@@ -466,7 +466,7 @@ class RetroAchievementsService internal constructor(
     /** Hold this only for native operations. HTTP, retry delay and UI work run outside it. */
     private suspend fun <T> withCore(action: () -> T): T {
         while (!core.lock.tryLock(0, TimeUnit.MILLISECONDS)) delay(5)
-        return try { action() } finally { core.lock.unlock() }
+        return try { core.executeOnCoreThread(action) } finally { core.lock.unlock() }
     }
 
     private class Sample(

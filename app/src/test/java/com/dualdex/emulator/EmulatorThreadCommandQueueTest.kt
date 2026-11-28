@@ -598,8 +598,12 @@ class EmulatorThreadCommandQueueTest {
         val observations = AtomicInteger()
 
         val switcher = Workers()
+        val workersReady = CountDownLatch(3)
+        val frameDuringSwitch = CountDownLatch(1)
+        val pollDuringSwitch = CountDownLatch(1)
         switcher.start("rom-switch") {
             try {
+                assertTrue("workers failed to start before ROM switching", workersReady.await(10, TimeUnit.SECONDS))
                 repeat(switchCount) { index ->
                     val next = identities[(index + 1) % identities.size]
                     // Mirrors RomSessionManager's switch transaction: flush, unload, load, SRAM, cheats.
@@ -614,6 +618,10 @@ class EmulatorThreadCommandQueueTest {
                         core.cheatSet(0, true, "82025840 0044")
                         assertEquals(next.sha256, core.loadedRomSnapshot().sha256)
                     }
+                    if (index == switchCount / 2) {
+                        assertTrue("frame stepper did not advance during ROM switches", frameDuringSwitch.await(10, TimeUnit.SECONDS))
+                        assertTrue("companion pollers did not observe during ROM switches", pollDuringSwitch.await(10, TimeUnit.SECONDS))
+                    }
                 }
             } finally {
                 switching.set(false)
@@ -621,16 +629,20 @@ class EmulatorThreadCommandQueueTest {
         }
         val others = Workers()
         others.start("fast-forward") {
+            workersReady.countDown()
             while (switching.get()) {
                 repeat(8) {
                     attemptedFrames.incrementAndGet()
-                    if (core.stepFrame()) steppedFrames.incrementAndGet()
+                    if (core.stepFrame()) {
+                        if (steppedFrames.incrementAndGet() > 0) frameDuringSwitch.countDown()
+                    }
                 }
                 Thread.yield()
             }
         }
         repeat(2) { index ->
             others.start("companion-poll-$index") {
+                workersReady.countDown()
                 var lastCoreGeneration = Long.MIN_VALUE
                 var lastBinding = Long.MIN_VALUE
                 while (switching.get()) {
@@ -648,6 +660,7 @@ class EmulatorThreadCommandQueueTest {
                         core.readBag(FIRERED_GAME_ID, trust)
                     }
                     observations.incrementAndGet()
+                    pollDuringSwitch.countDown()
                 }
             }
         }
@@ -662,8 +675,9 @@ class EmulatorThreadCommandQueueTest {
         assertEquals(initialBinding + 2L * switchCount, core.romBindingGeneration)
         assertEquals(initialGeneration + 3L * switchCount, core.stateGeneration)
         // A frame can only ever see a fully switched, loaded ROM.
+        assertTrue("expected positive stepped frames during stress run", steppedFrames.get() > 0)
         assertEquals(attemptedFrames.get(), steppedFrames.get())
-        assertTrue(observations.get() > 0)
+        assertTrue("expected positive companion observations during stress run", observations.get() > 0)
         val finalIdentity = identities[switchCount % identities.size]
         val finalSnapshot = core.loadedRomSnapshot()
         assertEquals(LoadedRomStatus.BOUND, finalSnapshot.status)
@@ -671,5 +685,165 @@ class EmulatorThreadCommandQueueTest {
         assertTrue(core.executeExclusive { core.isCheatRom(finalIdentity) })
         assertSingleOwnerThread(recorder, switcher.threads + others.threads + Thread.currentThread())
         assertFalse(core.isExclusiveLocked)
+    }
+
+    @Test fun pinnedOwnerThreadSurvivesIdleTimeoutWhileCoreIsLoadedAndRetiresAfterCleanup() {
+        val recorder = ThreadRecordingBridge()
+        val idleTimeoutMs = 40L
+        val core = LibretroCoreCoordinator(bridge = recorder, coreIdleTimeoutMs = idleTimeoutMs)
+
+        assertTrue(core.loadCore("synthetic-core.so"))
+        assertTrue(core.coreThread.isPinned)
+        assertTrue(core.loadRom("first.gba"))
+        val initialOwner = recorder.threads.single()
+        assertTrue(initialOwner.isAlive)
+
+        // Wait well past 3x idleTimeoutMs; the pinned owner thread must stay alive.
+        Thread.sleep(idleTimeoutMs * 4)
+        assertTrue("pinned owner thread must stay alive across idle pauses", initialOwner.isAlive)
+
+        assertTrue(core.stepFrame())
+        assertTrue(core.unloadRom())
+        assertTrue(core.loadRom("second.gba"))
+        assertTrue(core.stepFrame())
+        assertSame(initialOwner, recorder.threads.single())
+
+        core.cleanup()
+        assertFalse(core.coreThread.isPinned)
+        initialOwner.join(5_000L)
+        assertFalse("owner thread must retire cleanly after cleanup unpins it", initialOwner.isAlive)
+    }
+
+    @Test fun interruptedCallerStillRunsUnloadRomToCompletionAndPreservesInterruptFlag() {
+        val core = ThreadRecordingCore()
+        bindSyntheticRom(core, RomIdentity(FIRERED_REV0, "Synthetic FireRed"))
+        val unloadSucceeded = AtomicBoolean(false)
+        val interruptPreserved = AtomicBoolean(false)
+        val nestedSucceeded = AtomicBoolean(false)
+        val nestedInterruptPreserved = AtomicBoolean(false)
+
+        val workers = Workers()
+        val topLevelCaller = workers.start("interrupted-top-level-unload") {
+            Thread.currentThread().interrupt()
+            unloadSucceeded.set(core.unloadRom())
+            interruptPreserved.set(Thread.interrupted())
+        }
+        workers.joinAll(timeoutMs = 10_000L)
+
+        assertTrue("top-level unloadRom must execute despite pre-set interrupt flag", unloadSucceeded.get())
+        assertTrue("top-level caller interrupt flag must be preserved", interruptPreserved.get())
+        assertEquals(LoadedRomStatus.UNLOADED, core.loadedRomSnapshot().status)
+
+        bindSyntheticRom(core, RomIdentity(FIRERED_REV1, "Synthetic FireRed Rev 1"))
+        val nestedWorkers = Workers()
+        val nestedCaller = nestedWorkers.start("interrupted-nested-unload") {
+            core.executeExclusive {
+                Thread.currentThread().interrupt()
+                nestedSucceeded.set(core.unloadRom())
+                nestedInterruptPreserved.set(Thread.interrupted())
+            }
+        }
+        nestedWorkers.joinAll(timeoutMs = 10_000L)
+
+        assertTrue("nested unloadRom must execute despite interrupt flag", nestedSucceeded.get())
+        assertTrue("nested caller interrupt flag must be preserved", nestedInterruptPreserved.get())
+        assertEquals(LoadedRomStatus.UNLOADED, core.loadedRomSnapshot().status)
+        assertSingleOwnerThread(core.recorder, listOf(topLevelCaller, nestedCaller, Thread.currentThread()))
+    }
+
+    @Test fun threadStartFailureLeavesQueueCleanForSubsequentCalls() {
+        var failStart = true
+        val executions = AtomicInteger()
+        val executor = EmulatorThreadExecutor(
+            threadName = "DualDexFailSafe",
+            idleTimeoutMs = 50L,
+            threadFactory = { task, name ->
+                if (failStart) throw OutOfMemoryError("synthetic thread creation failure")
+                Thread(task, name)
+            }
+        )
+
+        assertThrows(OutOfMemoryError::class.java) {
+            executor.execute { executions.incrementAndGet() }
+        }
+        assertEquals(0, executions.get())
+        assertFalse(executor.isCurrentThread)
+
+        failStart = false
+        val owner = executor.execute {
+            executions.incrementAndGet()
+            Thread.currentThread()
+        }
+        assertEquals(1, executions.get())
+        owner.join(5_000L)
+        assertFalse(owner.isAlive)
+    }
+
+    @Test fun stoppedPacingSessionStepsZeroAdditionalFramesAndNeverClobbersReplacement() {
+        val frame1Entered = CountDownLatch(1)
+        val frame1Release = CountDownLatch(1)
+        val session2Started = CountDownLatch(1)
+        val session2AllowStep = CountDownLatch(1)
+        val session2Stepped = CountDownLatch(1)
+        val stepCount = AtomicInteger()
+        val reportedSpeeds = Collections.synchronizedList(mutableListOf<Float>())
+
+        val bridge = object : LibretroCoreBridge {
+            override fun loadRom(romPath: String) = true
+            override fun stepFrame(): Boolean {
+                val n = stepCount.incrementAndGet()
+                if (n == 1) {
+                    frame1Entered.countDown()
+                    check(frame1Release.await(10, TimeUnit.SECONDS))
+                } else {
+                    session2Stepped.countDown()
+                }
+                return true
+            }
+        }
+        val coordinator = LibretroCoreCoordinator(bridge = bridge)
+        assertTrue(coordinator.loadRom("synthetic.gba"))
+        val controller = EmulationLoopController(coordinator = coordinator, joinTimeoutMs = 300L)
+
+        controller.start(
+            rateProvider = { 2.0f },
+            onEffectiveSpeedChanged = { reportedSpeeds.add(it) }
+        )
+        assertTrue("first session never entered stepFrame", frame1Entered.await(5, TimeUnit.SECONDS))
+
+        // stop() waits out the 300ms join budget while frame 1 is still held.
+        controller.stop { reportedSpeeds.add(it) }
+        assertEquals(1, controller.retiringCount)
+        assertFalse(coordinator.emulationRunning)
+
+        // Immediately start replacement session while session 1 is still blocked in stepFrame().
+        controller.start(
+            rateProvider = {
+                session2Started.countDown()
+                check(session2AllowStep.await(10, TimeUnit.SECONDS))
+                3.0f
+            },
+            onEffectiveSpeedChanged = { reportedSpeeds.add(it) }
+        )
+        assertTrue("replacement session never started", session2Started.await(5, TimeUnit.SECONDS))
+        assertTrue(controller.isRunning)
+        assertTrue(coordinator.emulationRunning)
+
+        // Unblock session 1 while session 2 is gated before its own stepFrame().
+        frame1Release.countDown()
+        assertTrue("retiring session 1 thread did not exit", controller.awaitRetiringForTest(5_000L))
+
+        assertEquals("stopped session 1 must step zero additional frames after unblocking", 1, stepCount.get())
+        assertTrue("stopped session 1 must not clear replacement emulationRunning", coordinator.emulationRunning)
+        assertTrue(controller.isRunning)
+
+        // Allow replacement session to step, then stop cleanly.
+        session2AllowStep.countDown()
+        assertTrue("replacement session did not step a frame", session2Stepped.await(5, TimeUnit.SECONDS))
+        controller.stop { reportedSpeeds.add(it) }
+        assertFalse(controller.isRunning)
+        assertFalse(coordinator.emulationRunning)
+        assertEquals(0, controller.retiringCount)
+        assertEquals(1.0f, reportedSpeeds.last())
     }
 }

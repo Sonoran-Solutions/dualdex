@@ -66,7 +66,16 @@ open class LibretroCoreCoordinator(
     val lock: ReentrantLock = ReentrantLock(true)
 ) {
     /** Owner thread for every libretro call this coordinator makes; see the class KDoc. */
-    private val coreThread = EmulatorThreadExecutor("DualDexEmuCore")
+    internal var coreThread = EmulatorThreadExecutor("DualDexEmuCore")
+        private set
+
+    internal constructor(
+        bridge: LibretroCoreBridge? = null,
+        coreIdleTimeoutMs: Long,
+        lock: ReentrantLock = ReentrantLock(true)
+    ) : this(bridge, lock) {
+        coreThread = EmulatorThreadExecutor("DualDexEmuCore", coreIdleTimeoutMs)
+    }
 
     /**
      * True when the current thread may touch the core: it holds [lock], or it is the owner thread
@@ -79,6 +88,12 @@ open class LibretroCoreCoordinator(
         check(ownsCore()) { "libretro call outside a core transaction" }
         return coreThread.execute(call)
     }
+
+    /**
+     * Runs [block] on the dedicated emulator owner thread for the caller's held core transaction.
+     * Callers must already hold [lock] (or already be executing on the owner thread).
+     */
+    internal fun <T> executeOnCoreThread(block: () -> T): T = onCoreThread(block)
 
     companion object {
         private const val TAG = "LibretroCoordinator"
@@ -131,10 +146,20 @@ open class LibretroCoreCoordinator(
 
     internal open fun syncRaHardcoreProtectedNative(protectedSession: Boolean) {
         if (bridge == null) {
-            try {
-                LibretroHost.nativeSetRaHardcoreProtected(protectedSession)
-            } catch (_: UnsatisfiedLinkError) {}
+            onCoreThread { setRaHardcoreProtectedNative(protectedSession) }
         }
+    }
+
+    internal open fun setRaHardcoreProtectedNative(protectedSession: Boolean) {
+        try {
+            LibretroHost.nativeSetRaHardcoreProtected(protectedSession)
+        } catch (_: UnsatisfiedLinkError) {}
+    }
+
+    internal open fun raHardcoreNative(active: Boolean) {
+        try {
+            LibretroHost.nativeRaHardcore(active)
+        } catch (_: UnsatisfiedLinkError) {}
     }
 
     internal fun setRaHardcoreLocked(active: Boolean) {
@@ -151,9 +176,7 @@ open class LibretroCoreCoordinator(
         }
         syncRaHardcoreProtectedNative(isPolicyProtected(policy))
         if (changed && bridge == null) {
-            try {
-                LibretroHost.nativeRaHardcore(active)
-            } catch (_: UnsatisfiedLinkError) {}
+            onCoreThread { raHardcoreNative(active) }
         }
     }
 
@@ -233,6 +256,29 @@ open class LibretroCoreCoordinator(
      * this coordinator run on the owner thread. If [lock] cannot be acquired within [timeoutMs],
      * [block] never runs and [LockTimeoutException] is thrown.
      */
+    private fun tryAcquireLock(timeoutMs: Long): Boolean {
+        if (lock.isHeldByCurrentThread) {
+            lock.lock()
+            return true
+        }
+        if (timeoutMs <= 0) return lock.tryLock()
+        val deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
+        var interrupted = Thread.interrupted()
+        try {
+            while (true) {
+                val remainingNs = deadlineNs - System.nanoTime()
+                if (remainingNs <= 0L) return false
+                try {
+                    return lock.tryLock(remainingNs, TimeUnit.NANOSECONDS)
+                } catch (_: InterruptedException) {
+                    interrupted = true
+                }
+            }
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt()
+        }
+    }
+
     open fun <T> executeExclusive(timeoutMs: Long = 5000L, block: () -> T): T {
         // Called from inside a libretro call: the owner thread already acts for the lock holder,
         // which is blocked waiting for it, so waiting for the lock here would self-deadlock.
@@ -240,11 +286,7 @@ open class LibretroCoreCoordinator(
         // Nested reader holds overlap their enclosing poll; measure the outer transaction once.
         val diag = FastForwardDiagnostics.enabled && !lock.isHeldByCurrentThread
         val waitStart = if (diag) SystemClock.elapsedRealtimeNanos() else 0L
-        val acquired = if (timeoutMs > 0) {
-            lock.tryLock(timeoutMs, TimeUnit.MILLISECONDS)
-        } else {
-            lock.tryLock()
-        }
+        val acquired = tryAcquireLock(timeoutMs)
         if (!acquired) {
             if (diag) FastForwardDiagnostics.onCompanionTimeout()
             val msg = "Timed out after ${timeoutMs}ms waiting for Libretro core exclusive lock"
@@ -320,11 +362,21 @@ open class LibretroCoreCoordinator(
         romUnloaded = true
         updateRaRom()
         advanceGeneration()
-        onCoreThread {
-            try {
-                LibretroHost.nativeLoadCore(coreLibPath)
-            } catch (_: UnsatisfiedLinkError) {
-                true
+        val wasPinned = coreThread.isPinned
+        coreThread.setPinned(true)
+        var loaded = false
+        try {
+            loaded = onCoreThread {
+                try {
+                    LibretroHost.nativeLoadCore(coreLibPath)
+                } catch (_: UnsatisfiedLinkError) {
+                    true
+                }
+            }
+            return@executeExclusive loaded
+        } finally {
+            if (!loaded && !wasPinned) {
+                coreThread.setPinned(false)
             }
         }
     }
@@ -474,12 +526,16 @@ open class LibretroCoreCoordinator(
         romUnloaded = true
         updateRaRom()
         advanceGeneration()
-        if (bridge == null) {
-            onCoreThread {
-                try {
-                    LibretroHost.nativeCleanup()
-                } catch (_: UnsatisfiedLinkError) {}
+        try {
+            if (bridge == null) {
+                onCoreThread {
+                    try {
+                        LibretroHost.nativeCleanup()
+                    } catch (_: UnsatisfiedLinkError) {}
+                }
             }
+        } finally {
+            coreThread.setPinned(false)
         }
     }
 

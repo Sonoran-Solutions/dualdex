@@ -25,7 +25,8 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 internal class EmulatorThreadExecutor(
     private val threadName: String,
-    private val idleTimeoutMs: Long = DEFAULT_IDLE_TIMEOUT_MS
+    private val idleTimeoutMs: Long = DEFAULT_IDLE_TIMEOUT_MS,
+    private val threadFactory: (Runnable, String) -> Thread = { task, name -> Thread(task, name) }
 ) {
     private class Command(private val call: () -> Any?) {
         private val done = CountDownLatch(1)
@@ -61,18 +62,41 @@ internal class EmulatorThreadExecutor(
     private val queue = LinkedBlockingQueue<Command>()
     private val startLock = Any()
     @Volatile private var owner: Thread? = null
+    @Volatile private var pinned = false
 
     /** True only on the live owner thread. */
     val isCurrentThread: Boolean
         get() = Thread.currentThread() === owner
 
+    val isPinned: Boolean
+        get() = pinned
+
+    /**
+     * Pins or unpins the owner thread's idle retirement.
+     *
+     * While pinned (e.g. while a native core is initialized), the owner thread never retires on
+     * idle timeout so single-thread affinity survives pauses and ROM switches. Unpinning wakes a
+     * parked idle thread without interrupting any active command so it can retire after
+     * [idleTimeoutMs].
+     */
+    fun setPinned(value: Boolean) {
+        synchronized(startLock) {
+            pinned = value
+            if (!value && owner != null) {
+                queue.offer(WAKEUP)
+            }
+        }
+    }
+
     fun <T> execute(call: () -> T): T {
         if (isCurrentThread) return call()
         val command = Command(call)
         synchronized(startLock) {
-            queue.put(command)
             if (owner == null) {
-                val thread = Thread({ runLoop() }, "$threadName-${threadIds.incrementAndGet()}").apply {
+                val thread = threadFactory(
+                    Runnable { runLoop() },
+                    "$threadName-${threadIds.incrementAndGet()}"
+                ).apply {
                     isDaemon = true
                     priority = Thread.MAX_PRIORITY
                 }
@@ -81,10 +105,11 @@ internal class EmulatorThreadExecutor(
                     thread.start()
                 } catch (t: Throwable) {
                     owner = null
-                    queue.remove(command)
                     throw t
                 }
             }
+            // LinkedBlockingQueue.offer is non-blocking and non-interruptible on an unbounded queue.
+            queue.offer(command)
         }
         @Suppress("UNCHECKED_CAST")
         return command.await() as T
@@ -93,16 +118,19 @@ internal class EmulatorThreadExecutor(
     private fun runLoop() {
         while (true) {
             val command = try {
-                queue.poll(idleTimeoutMs, TimeUnit.MILLISECONDS)
+                if (pinned) queue.take() else queue.poll(idleTimeoutMs, TimeUnit.MILLISECONDS)
             } catch (_: InterruptedException) {
                 continue
             }
+            if (command === WAKEUP) {
+                continue
+            }
             if (command == null) {
-                // Retire only when nothing was queued in the meantime; execute() checks [owner]
-                // under the same lock, so a racing submission either is seen here or starts a
-                // replacement thread.
+                // Retire only when nothing was queued and the thread is not pinned; execute() and
+                // setPinned() take the same lock, so a racing submission or pin either is seen
+                // here or starts a replacement thread.
                 synchronized(startLock) {
-                    if (queue.isEmpty()) {
+                    if (queue.isEmpty() && !pinned) {
                         owner = null
                         return
                     }
@@ -118,5 +146,6 @@ internal class EmulatorThreadExecutor(
     companion object {
         const val DEFAULT_IDLE_TIMEOUT_MS = 10_000L
         private val threadIds = AtomicInteger()
+        private val WAKEUP = Command {}
     }
 }

@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.nio.ByteBuffer
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantLock
 
 enum class LoadedRomStatus { UNLOADED, UNBOUND, BOUND }
@@ -94,6 +95,41 @@ open class LibretroCoreCoordinator(
      * Callers must already hold [lock] (or already be executing on the owner thread).
      */
     internal fun <T> executeOnCoreThread(block: () -> T): T = onCoreThread(block)
+
+    private val pacingLock = Any()
+    private val nextPacingToken = AtomicLong(0L)
+    @Volatile private var activePacingToken: Long = 0L
+
+    /**
+     * Claims shared pacing ownership on this coordinator, superseding any earlier pacing session
+     * across views/controllers sharing this coordinator.
+     */
+    internal fun beginPacingSession(): Long = synchronized(pacingLock) {
+        val token = nextPacingToken.incrementAndGet()
+        activePacingToken = token
+        emulationRunning = true
+        token
+    }
+
+    /**
+     * Releases shared pacing ownership only if [token] is still the current active pacing session.
+     * Returns true if this call cleared [emulationRunning].
+     */
+    internal fun endPacingSession(token: Long): Boolean = synchronized(pacingLock) {
+        if (token != 0L && activePacingToken == token) {
+            activePacingToken = 0L
+            emulationRunning = false
+            true
+        } else {
+            false
+        }
+    }
+
+    internal fun isPacingSessionActive(token: Long): Boolean =
+        token != 0L && activePacingToken == token
+
+    /** Test hook executed on the owner thread during [cleanup] when running with a fake [bridge]. */
+    internal var onCleanupHookForTest: (() -> Unit)? = null
 
     companion object {
         private const val TAG = "LibretroCoordinator"
@@ -315,8 +351,20 @@ open class LibretroCoreCoordinator(
      * The calling thread (DualDexEmuLoop) only paces frames and takes the fair [lock] in turn with
      * queued control commands; retro_run itself executes on the owner thread.
      */
-    fun stepFrame(): Boolean {
-        if (coreThread.isCurrentThread) return stepFrameOwned()
+    fun stepFrame(): Boolean = stepFrameInternal(pacingToken = null)
+
+    /**
+     * Advances one frame only if [token] is still the coordinator's active pacing session,
+     * checking session validity before lock acquisition, after acquiring the core lock, and again
+     * at frame admission on the emulator owner thread.
+     */
+    internal fun stepFrameForSession(token: Long): Boolean {
+        if (!isPacingSessionActive(token)) return false
+        return stepFrameInternal(pacingToken = token)
+    }
+
+    private fun stepFrameInternal(pacingToken: Long?): Boolean {
+        if (coreThread.isCurrentThread) return stepFrameOwned(pacingToken)
         val diag = FastForwardDiagnostics.enabled
         val waitStart = if (diag) SystemClock.elapsedRealtimeNanos() else 0L
         try {
@@ -326,7 +374,8 @@ open class LibretroCoreCoordinator(
         }
         val acquiredNs = if (diag) SystemClock.elapsedRealtimeNanos() else 0L
         try {
-            return stepFrameOwned()
+            if (pacingToken != null && !isPacingSessionActive(pacingToken)) return false
+            return stepFrameOwned(pacingToken)
         } finally {
             if (diag) {
                 FastForwardDiagnostics.noteStepLock(
@@ -338,9 +387,13 @@ open class LibretroCoreCoordinator(
         }
     }
 
-    private fun stepFrameOwned(): Boolean {
+    private fun stepFrameOwned(pacingToken: Long? = null): Boolean {
         if (romUnloaded) return false
+        if (pacingToken != null && !isPacingSessionActive(pacingToken)) return false
         val stepped = onCoreThread {
+            if (pacingToken != null && !isPacingSessionActive(pacingToken)) {
+                return@onCoreThread false
+            }
             val coreBridge = bridge
             if (coreBridge != null) {
                 coreBridge.stepFrame()
@@ -526,17 +579,20 @@ open class LibretroCoreCoordinator(
         romUnloaded = true
         updateRaRom()
         advanceGeneration()
-        try {
-            if (bridge == null) {
-                onCoreThread {
-                    try {
-                        LibretroHost.nativeCleanup()
-                    } catch (_: UnsatisfiedLinkError) {}
-                }
+        if (bridge == null) {
+            onCoreThread {
+                try {
+                    LibretroHost.nativeCleanup()
+                } catch (_: UnsatisfiedLinkError) {}
             }
-        } finally {
-            coreThread.setPinned(false)
+        } else {
+            onCleanupHookForTest?.let { hook ->
+                onCoreThread { hook() }
+            }
         }
+        // Unpin only after teardown succeeds so a failed cleanup never allows the owner thread
+        // to retire while the native core is still initialized.
+        coreThread.setPinned(false)
     }
 
     fun cheatReset(): Unit = executeExclusive {

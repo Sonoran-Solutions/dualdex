@@ -22,6 +22,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -599,8 +600,9 @@ class EmulatorThreadCommandQueueTest {
 
         val switcher = Workers()
         val workersReady = CountDownLatch(3)
-        val frameDuringSwitch = CountDownLatch(1)
-        val pollDuringSwitch = CountDownLatch(1)
+        val firstSwitchDone = CountDownLatch(1)
+        val frameBetweenSwitches = CountDownLatch(1)
+        val pollBetweenSwitches = CountDownLatch(1)
         switcher.start("rom-switch") {
             try {
                 assertTrue("workers failed to start before ROM switching", workersReady.await(10, TimeUnit.SECONDS))
@@ -618,9 +620,16 @@ class EmulatorThreadCommandQueueTest {
                         core.cheatSet(0, true, "82025840 0044")
                         assertEquals(next.sha256, core.loadedRomSnapshot().sha256)
                     }
-                    if (index == switchCount / 2) {
-                        assertTrue("frame stepper did not advance during ROM switches", frameDuringSwitch.await(10, TimeUnit.SECONDS))
-                        assertTrue("companion pollers did not observe during ROM switches", pollDuringSwitch.await(10, TimeUnit.SECONDS))
+                    if (index == 0) {
+                        firstSwitchDone.countDown()
+                        assertTrue(
+                            "frame stepper did not advance between switch 1 and switch 2",
+                            frameBetweenSwitches.await(10, TimeUnit.SECONDS)
+                        )
+                        assertTrue(
+                            "companion pollers did not observe between switch 1 and switch 2",
+                            pollBetweenSwitches.await(10, TimeUnit.SECONDS)
+                        )
                     }
                 }
             } finally {
@@ -630,11 +639,12 @@ class EmulatorThreadCommandQueueTest {
         val others = Workers()
         others.start("fast-forward") {
             workersReady.countDown()
+            assertTrue("first ROM switch did not complete", firstSwitchDone.await(10, TimeUnit.SECONDS))
             while (switching.get()) {
                 repeat(8) {
                     attemptedFrames.incrementAndGet()
                     if (core.stepFrame()) {
-                        if (steppedFrames.incrementAndGet() > 0) frameDuringSwitch.countDown()
+                        if (steppedFrames.incrementAndGet() > 0) frameBetweenSwitches.countDown()
                     }
                 }
                 Thread.yield()
@@ -643,6 +653,7 @@ class EmulatorThreadCommandQueueTest {
         repeat(2) { index ->
             others.start("companion-poll-$index") {
                 workersReady.countDown()
+                assertTrue("first ROM switch did not complete", firstSwitchDone.await(10, TimeUnit.SECONDS))
                 var lastCoreGeneration = Long.MIN_VALUE
                 var lastBinding = Long.MIN_VALUE
                 while (switching.get()) {
@@ -660,7 +671,7 @@ class EmulatorThreadCommandQueueTest {
                         core.readBag(FIRERED_GAME_ID, trust)
                     }
                     observations.incrementAndGet()
-                    pollDuringSwitch.countDown()
+                    pollBetweenSwitches.countDown()
                 }
             }
         }
@@ -845,5 +856,172 @@ class EmulatorThreadCommandQueueTest {
         assertFalse(coordinator.emulationRunning)
         assertEquals(0, controller.retiringCount)
         assertEquals(1.0f, reportedSpeeds.last())
+    }
+
+    @Test fun failedCleanupPreservesOwnerPinSoRetryUsesOriginalOwnerThread() {
+        val bridge = object : LibretroCoreBridge {
+            override fun loadCore(corePath: String) = true
+            override fun loadRom(romPath: String) = true
+        }
+        val coordinator = LibretroCoreCoordinator(bridge = bridge, coreIdleTimeoutMs = 40L)
+        assertTrue(coordinator.loadCore("/fake/mgba.so"))
+        val originalOwner = coordinator.executeExclusive {
+            coordinator.executeOnCoreThread { Thread.currentThread() }
+        }
+        assertTrue(coordinator.coreThread.isPinned)
+
+        val cleanupThreads = Collections.synchronizedList(mutableListOf<Thread>())
+        val shouldFail = AtomicBoolean(true)
+        coordinator.onCleanupHookForTest = {
+            cleanupThreads.add(Thread.currentThread())
+            if (shouldFail.get()) {
+                throw IllegalStateException("synthetic cleanup failure")
+            }
+        }
+
+        assertThrows(IllegalStateException::class.java) {
+            coordinator.cleanup()
+        }
+        assertTrue("failed cleanup must keep owner thread pinned", coordinator.coreThread.isPinned)
+
+        // Wait well beyond idle timeout: original owner must remain alive while teardown is incomplete.
+        Thread.sleep(160L)
+        assertTrue("original owner retired despite failed cleanup", originalOwner.isAlive)
+
+        shouldFail.set(false)
+        coordinator.cleanup()
+        assertFalse("successful cleanup must release owner pin", coordinator.coreThread.isPinned)
+        assertEquals(2, cleanupThreads.size)
+        assertSame(originalOwner, cleanupThreads[0])
+        assertSame(originalOwner, cleanupThreads[1])
+
+        originalOwner.join(5_000L)
+        assertFalse("unpinned owner thread should retire after cleanup succeeds", originalOwner.isAlive)
+    }
+
+    @Test fun cancelledPacingSessionGatedBeforeSubmissionSubmitsZeroFrames() {
+        val session1AtGate = CountDownLatch(1)
+        val releaseSession1Gate = CountDownLatch(1)
+        val session2Stepped = CountDownLatch(1)
+        val session1Token = AtomicLong(0L)
+        val totalSteps = AtomicInteger()
+        val session2Ready = AtomicBoolean(false)
+
+        val bridge = object : LibretroCoreBridge {
+            override fun loadRom(romPath: String) = true
+            override fun stepFrame(): Boolean {
+                totalSteps.incrementAndGet()
+                if (session2Ready.get()) {
+                    session2Stepped.countDown()
+                }
+                return true
+            }
+        }
+        val coordinator = LibretroCoreCoordinator(bridge = bridge)
+        assertTrue(coordinator.loadRom("synthetic.gba"))
+        val controller = EmulationLoopController(coordinator = coordinator, joinTimeoutMs = 150L)
+
+        // Gate session 1 AFTER loop entry check and BEFORE stepFrameForSession() submission.
+        controller.beforeStepHookForTest = { token ->
+            if (session1Token.compareAndSet(0L, token)) {
+                session1AtGate.countDown()
+                // Wait non-interruptibly for release so stop()'s interrupt cannot bypass the test gate.
+                var done = false
+                while (!done) {
+                    try {
+                        done = releaseSession1Gate.await(10, TimeUnit.SECONDS)
+                    } catch (_: InterruptedException) {
+                        // Stay gated until the test explicitly releases session 1.
+                    }
+                }
+            }
+        }
+
+        controller.start(rateProvider = { 1.0f })
+        assertTrue("session 1 never reached pre-submission gate", session1AtGate.await(5, TimeUnit.SECONDS))
+
+        // Stop session 1 while it is paused between entry check and frame submission.
+        controller.stop()
+        assertFalse(coordinator.emulationRunning)
+
+        // Even direct coordinator admission with the stale token must submit zero frames.
+        assertFalse(coordinator.stepFrameForSession(session1Token.get()))
+        assertEquals(0, totalSteps.get())
+
+        // Start session 2, then release session 1 before session 2 steps.
+        val session2Gate = CountDownLatch(1)
+        val session2AtGate = CountDownLatch(1)
+        controller.beforeStepHookForTest = { token ->
+            if (token != session1Token.get()) {
+                session2AtGate.countDown()
+                session2Gate.await(10, TimeUnit.SECONDS)
+            }
+        }
+        controller.start(rateProvider = { 1.0f })
+        assertTrue("session 2 never started", session2AtGate.await(5, TimeUnit.SECONDS))
+        assertTrue(coordinator.emulationRunning)
+
+        // Release session 1: it must exit with zero frames submitted and leave session 2 running.
+        releaseSession1Gate.countDown()
+        assertTrue("retiring session 1 thread did not exit", controller.awaitRetiringForTest(5_000L))
+        assertEquals("cancelled session 1 must submit zero frames", 0, totalSteps.get())
+        assertTrue("session 1 exit must not clear session 2 emulationRunning", coordinator.emulationRunning)
+
+        // Now let session 2 step and stop cleanly.
+        session2Ready.set(true)
+        session2Gate.countDown()
+        assertTrue("session 2 did not step a frame", session2Stepped.await(5, TimeUnit.SECONDS))
+        controller.stop()
+        assertFalse(coordinator.emulationRunning)
+    }
+
+    @Test fun twoPacingControllersSharingCoordinatorSupersedeCleanlyWithoutClobberingFlag() {
+        val stepsAfterController1Stopped = AtomicInteger()
+        val controller1Stopped = AtomicBoolean(false)
+        val c1Stepped = CountDownLatch(1)
+        val c2Stepped = CountDownLatch(1)
+
+        val bridge = object : LibretroCoreBridge {
+            override fun loadRom(romPath: String) = true
+            override fun stepFrame(): Boolean {
+                if (!controller1Stopped.get()) {
+                    c1Stepped.countDown()
+                } else {
+                    stepsAfterController1Stopped.incrementAndGet()
+                    c2Stepped.countDown()
+                }
+                return true
+            }
+        }
+        val coordinator = LibretroCoreCoordinator(bridge = bridge)
+        assertTrue(coordinator.loadRom("synthetic.gba"))
+
+        val controller1 = EmulationLoopController(coordinator = coordinator, joinTimeoutMs = 300L)
+        val controller2 = EmulationLoopController(coordinator = coordinator, joinTimeoutMs = 300L)
+
+        controller1.start(rateProvider = { 1.0f })
+        assertTrue("controller 1 never stepped", c1Stepped.await(5, TimeUnit.SECONDS))
+        assertTrue(coordinator.emulationRunning)
+        assertTrue(controller1.isRunning)
+
+        // Newer view starts BEFORE older view stops, superseding controller 1 on the shared coordinator.
+        controller2.start(rateProvider = { 1.0f })
+        assertTrue(coordinator.emulationRunning)
+        assertFalse("superseded controller 1 must report not running", controller1.isRunning)
+        assertTrue(controller2.isRunning)
+
+        // Older view stops after newer view started: must NOT clear coordinator.emulationRunning!
+        controller1.stop()
+        assertEquals("controller 1 thread should have exited cleanly", 0, controller1.retiringCount)
+        assertTrue("older controller.stop() must not clear newer controller's emulationRunning", coordinator.emulationRunning)
+        assertTrue(controller2.isRunning)
+
+        controller1Stopped.set(true)
+        assertTrue("controller 2 never stepped after controller 1 stopped", c2Stepped.await(5, TimeUnit.SECONDS))
+        assertTrue(stepsAfterController1Stopped.get() > 0)
+
+        controller2.stop()
+        assertFalse(controller2.isRunning)
+        assertFalse(coordinator.emulationRunning)
     }
 }

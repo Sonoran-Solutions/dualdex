@@ -12,7 +12,6 @@ import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicLong
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 
@@ -22,18 +21,23 @@ internal class EmulationLoopController(
     private val onWarn: (String) -> Unit = {},
     private val onError: (String, Throwable) -> Unit = { _, _ -> }
 ) {
-    internal class RunSession(val runId: Long) {
+    internal class RunSession(val token: Long) {
         val cancelled = AtomicBoolean(false)
         @Volatile var thread: Thread? = null
     }
 
     private val lifecycleLock = Any()
-    private val nextRunId = AtomicLong(0L)
     @Volatile private var activeSession: RunSession? = null
     private val retiringThreads = mutableListOf<Thread>()
 
+    /** Optional test hook invoked after the loop entry check and before [coordinator.stepFrameForSession]. */
+    internal var beforeStepHookForTest: ((Long) -> Unit)? = null
+
     val isRunning: Boolean
-        get() = activeSession != null
+        get() {
+            val session = activeSession ?: return false
+            return !session.cancelled.get() && coordinator.isPacingSessionActive(session.token)
+        }
 
     val retiringCount: Int
         get() = synchronized(lifecycleLock) {
@@ -47,25 +51,42 @@ internal class EmulationLoopController(
     ) {
         synchronized(lifecycleLock) {
             retiringThreads.removeAll { !it.isAlive }
-            if (activeSession != null) return
-            val session = RunSession(nextRunId.incrementAndGet())
-            val thread = Thread(
-                { runLoop(session, rateProvider, onEffectiveSpeedChanged) },
-                "DualDexEmuLoop-${session.runId}"
-            ).apply {
-                isDaemon = true
-                priority = Thread.MAX_PRIORITY
+            val existing = activeSession
+            if (existing != null && !existing.cancelled.get() && coordinator.isPacingSessionActive(existing.token)) {
+                return
+            }
+            if (existing != null) {
+                existing.cancelled.set(true)
+                existing.thread?.let { thread ->
+                    if (thread.isAlive && thread !in retiringThreads) {
+                        retiringThreads.add(thread)
+                    }
+                }
+                activeSession = null
+            }
+            val token = coordinator.beginPacingSession()
+            val session = RunSession(token)
+            val thread = try {
+                Thread(
+                    { runLoop(session, rateProvider, onEffectiveSpeedChanged) },
+                    "DualDexEmuLoop-${session.token}"
+                ).apply {
+                    isDaemon = true
+                    priority = Thread.MAX_PRIORITY
+                }
+            } catch (t: Throwable) {
+                coordinator.endPacingSession(token)
+                throw t
             }
             session.thread = thread
             activeSession = session
-            coordinator.emulationRunning = true
             try {
                 thread.start()
             } catch (t: Throwable) {
                 if (activeSession === session) {
                     activeSession = null
-                    coordinator.emulationRunning = false
                 }
+                coordinator.endPacingSession(token)
                 throw t
             }
         }
@@ -73,24 +94,23 @@ internal class EmulationLoopController(
 
     fun stop(onEffectiveSpeedChanged: ((Float) -> Unit)? = null) {
         val threadsToStop = mutableListOf<Thread>()
-        var stoppedActive = false
+        var stoppedCoordinatorSession = false
         synchronized(lifecycleLock) {
             retiringThreads.removeAll { !it.isAlive }
             val session = activeSession
             if (session != null) {
-                stoppedActive = true
                 session.cancelled.set(true)
                 activeSession = null
-                coordinator.emulationRunning = false
+                stoppedCoordinatorSession = coordinator.endPacingSession(session.token)
                 session.thread?.let { thread ->
-                    if (thread.isAlive) {
+                    if (thread.isAlive && thread !in retiringThreads) {
                         retiringThreads.add(thread)
                     }
                 }
             }
             threadsToStop.addAll(retiringThreads)
         }
-        if (stoppedActive) {
+        if (stoppedCoordinatorSession) {
             onEffectiveSpeedChanged?.invoke(1.0f)
         }
         val deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(joinTimeoutMs)
@@ -141,7 +161,7 @@ internal class EmulationLoopController(
         var lastReportedRate = 1.0f
 
         try {
-            while (!session.cancelled.get()) {
+            while (!session.cancelled.get() && coordinator.isPacingSessionActive(session.token)) {
                 val rate = rateProvider().coerceAtLeast(0.01f)
                 if (rate != lastReportedRate) {
                     lastReportedRate = rate
@@ -153,18 +173,21 @@ internal class EmulationLoopController(
                 FastForwardDiagnostics.setTargetInterval(targetIntervalNs)
                 FastForwardDiagnostics.onLoopIteration()
 
+                beforeStepHookForTest?.invoke(session.token)
+                if (session.cancelled.get() || !coordinator.isPacingSessionActive(session.token)) break
+
                 // A throw here previously killed the loop silently, leaving a permanently black
                 // screen with audio still playing and no diagnostic anywhere.
-                // This thread only paces frames: stepFrame() takes the fair core lock in turn
-                // with queued save/load/ROM-switch/polling commands and runs retro_run on the
-                // coordinator's single emulator owner thread.
+                // This thread only paces frames: stepFrameForSession() takes the fair core lock in
+                // turn with queued save/load/ROM-switch/polling commands, re-checks the session
+                // token at admission, and runs retro_run on the coordinator's single owner thread.
                 try {
-                    coordinator.stepFrame()
+                    coordinator.stepFrameForSession(session.token)
                 } catch (t: Throwable) {
                     onError("stepFrame() failed; emulation loop is aborting", t)
                     break
                 }
-                if (session.cancelled.get()) break
+                if (session.cancelled.get() || !coordinator.isPacingSessionActive(session.token)) break
 
                 nextDeadlineNs += targetIntervalNs
                 val now = System.nanoTime()
@@ -193,17 +216,14 @@ internal class EmulationLoopController(
                 FastForwardDiagnostics.tick()
             }
         } finally {
-            val wasActive = synchronized(lifecycleLock) {
+            val endedCoordinatorSession = synchronized(lifecycleLock) {
                 retiringThreads.remove(Thread.currentThread())
                 if (activeSession === session) {
                     activeSession = null
-                    coordinator.emulationRunning = false
-                    true
-                } else {
-                    false
                 }
+                coordinator.endPacingSession(session.token)
             }
-            if (wasActive) {
+            if (endedCoordinatorSession) {
                 onEffectiveSpeedChanged(1.0f)
             }
         }

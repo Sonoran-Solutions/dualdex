@@ -3,8 +3,10 @@ package com.dualdex
 import com.dualdex.emulator.CoreLocator
 import com.dualdex.emulator.CoreProvenance
 import com.dualdex.romhack.RomCompatibilityStatus
+import com.dualdex.romhack.RomHackProfile
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -280,18 +282,92 @@ class DiagnosticsFormatterTest {
             engine = null,
             baseGame = null,
             capabilities = CompanionCapabilitiesSummary(),
-            coreVersion = CoreProvenance.diagnosticsSummary("x86_64", "")
+            coreVersion = CoreProvenance.diagnosticsSummary("x86_64", null)
         )
         val formattedMissing = DiagnosticsFormatter.format(missingCoreSnapshot)
         assertTrue(formattedMissing.contains("- **Core:** missing (libmgba_libretro.so not found)"))
+        assertEquals("missing (libmgba_libretro.so not found)", CoreProvenance.diagnosticsSummary("x86_64", ""))
+        assertEquals("missing (libmgba_libretro.so not found)", CoreProvenance.diagnosticsSummary("x86_64", null))
 
         assertEquals(
             "mGBA 0.11-1-e31759b (libretro, commit e31759b, NDK r27c / clang 18.0.3, MPL-2.0, arm64-v8a)",
-            CoreProvenance.diagnosticsSummary("arm64-v8a", CoreLocator.CANONICAL_CORE_FILENAME)
+            CoreProvenance.diagnosticsSummary(
+                "arm64-v8a",
+                CoreLocator.CANONICAL_CORE_FILENAME,
+                CoreProvenance.PINNED_SHA256_BY_ABI["arm64-v8a"]
+            )
         )
+
+        val fallbackSummary = CoreProvenance.diagnosticsSummary("unknown-abi", CoreLocator.DEV_FALLBACK_CORE_FILENAME)
+        assertEquals("mGBA (libretro, unverified binary: mgba_libretro.so)", fallbackSummary)
+        assertFalse(fallbackSummary.contains(CoreProvenance.EMBEDDED_PROJECT_VERSION))
+        assertFalse(fallbackSummary.contains(CoreProvenance.TOOLCHAIN_SUMMARY))
+
+        val tamperedCanonical = CoreProvenance.diagnosticsSummary(
+            "arm64-v8a",
+            CoreLocator.CANONICAL_CORE_FILENAME,
+            "0".repeat(64)
+        )
+        assertTrue(tamperedCanonical.contains("unverified binary"))
+        assertFalse(tamperedCanonical.contains(CoreProvenance.EMBEDDED_PROJECT_VERSION))
+    }
+
+    @Test
+    fun selectSafeRomTitle_neverLeaksPrivateLibraryFilename() {
+        // Private filename "Alice-private-run.gba" -> library title "Alice-private-run" must NEVER appear.
+        val unsupportedTitle = DiagnosticsFormatter.selectSafeRomTitle(
+            headerTitle = null,
+            profileId = RomHackProfile.UNSUPPORTED.id,
+            profileName = RomHackProfile.UNSUPPORTED.name,
+            compatibilityStatus = RomCompatibilityStatus.UNSUPPORTED
+        )
+        assertNull(unsupportedTitle)
+
+        val unsupportedReport = DiagnosticsFormatter.format(
+            DiagnosticsSnapshot(
+                versionName = "0.9.0-dev",
+                versionCode = 1,
+                buildType = "debug",
+                androidRelease = "14",
+                androidSdkInt = 34,
+                deviceManufacturer = "AYN",
+                deviceModel = "Thor",
+                cpuAbi = "arm64-v8a",
+                displays = dualDisplays,
+                activeRomSha256 = sampleSha256,
+                activeProfileId = RomHackProfile.UNSUPPORTED.id,
+                activeProfileName = RomHackProfile.UNSUPPORTED.name,
+                compatibilityStatus = RomCompatibilityStatus.UNSUPPORTED,
+                exactRuntimeVerified = false,
+                engine = "Unknown",
+                baseGame = "Unknown",
+                capabilities = CompanionCapabilitiesSummary(),
+                activeRomTitle = unsupportedTitle
+            )
+        )
+        assertTrue(unsupportedReport.contains("- **ROM Title:** none"))
+        assertFalse(unsupportedReport.contains("Alice-private-run"))
+
+        // Internal 12-byte GBA header title is allowed even when profile is unsupported.
         assertEquals(
-            "mGBA 0.11-1-e31759b (libretro, commit e31759b, NDK r27c / clang 18.0.3, MPL-2.0, binary: mgba_libretro.so)",
-            CoreProvenance.diagnosticsSummary("unknown-abi", CoreLocator.DEV_FALLBACK_CORE_FILENAME)
+            "POKEMON EMER",
+            DiagnosticsFormatter.selectSafeRomTitle(
+                headerTitle = "POKEMON EMER",
+                profileId = RomHackProfile.UNSUPPORTED.id,
+                profileName = RomHackProfile.UNSUPPORTED.name,
+                compatibilityStatus = RomCompatibilityStatus.UNSUPPORTED
+            )
+        )
+
+        // Known bundled profile name is allowed when header title is unavailable.
+        assertEquals(
+            "Pokemon Emerald",
+            DiagnosticsFormatter.selectSafeRomTitle(
+                headerTitle = null,
+                profileId = "vanilla_emerald",
+                profileName = "Pokemon Emerald",
+                compatibilityStatus = RomCompatibilityStatus.VERIFIED
+            )
         )
     }
 }

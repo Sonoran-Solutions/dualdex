@@ -173,9 +173,9 @@ open class RomSessionManager(
                         cause = e
                     )
                 } catch (e: Exception) {
-                    Log.w(TAG, "Exception opening ROM stream: ${e.message}")
+                    Log.w(TAG, "Exception opening ROM stream: ${e.message}", e)
                     return@withLock SwitchResult.Failure(
-                        reason = UserFacingErrorMapper.fromThrowable(e, UserFacingErrorMapper.ErrorContext.ROM_OPEN),
+                        reason = UserFacingErrorMapper.fromThrowable(e, UserFacingErrorMapper.ErrorOperation.LOAD_ROM),
                         isAccessError = true,
                         cause = e
                     )
@@ -183,7 +183,7 @@ open class RomSessionManager(
 
                 if (inputStream == null) {
                     return@withLock SwitchResult.Failure(
-                        reason = UserFacingErrorMapper.revokedOrMissingSafUri(UserFacingErrorMapper.SafTarget.ROM),
+                        reason = UserFacingErrorMapper.nullSourceStream(UserFacingErrorMapper.ErrorOperation.LOAD_ROM),
                         isAccessError = true
                     )
                 }
@@ -226,26 +226,30 @@ open class RomSessionManager(
                 } catch (e: RomSourceReadException) {
                     if (tmpIncoming.exists()) tmpIncoming.delete()
                     val cause = e.cause ?: e
-                    Log.w(TAG, "Exception reading ROM source stream: ${cause.message}")
+                    Log.w(TAG, "Exception reading ROM source stream: ${cause.message}", cause)
                     return@withLock SwitchResult.Failure(
-                        reason = UserFacingErrorMapper.fromThrowable(cause, UserFacingErrorMapper.ErrorContext.ROM_OPEN),
+                        reason = UserFacingErrorMapper.fromThrowable(cause, UserFacingErrorMapper.ErrorOperation.LOAD_ROM),
                         isAccessError = true,
                         cause = cause
                     )
                 } catch (e: LocalCacheWriteException) {
                     if (tmpIncoming.exists()) tmpIncoming.delete()
                     val cause = e.cause ?: e
-                    Log.w(TAG, "Exception writing ROM to cache: ${cause.message}")
+                    Log.w(TAG, "Exception writing ROM to cache: ${cause.message}", cause)
                     return@withLock SwitchResult.Failure(
-                        reason = UserFacingErrorMapper.romCacheWriteFailed(),
+                        reason = UserFacingErrorMapper.fromThrowable(
+                            cause,
+                            UserFacingErrorMapper.ErrorOperation.LOAD_ROM,
+                            isLocalCachePath = true
+                        ),
                         isAccessError = false,
                         cause = cause
                     )
                 } catch (e: Exception) {
                     if (tmpIncoming.exists()) tmpIncoming.delete()
-                    Log.w(TAG, "Unexpected error copying ROM: ${e.message}")
+                    Log.w(TAG, "Unexpected error copying ROM: ${e.message}", e)
                     return@withLock SwitchResult.Failure(
-                        reason = UserFacingErrorMapper.fromThrowable(e, UserFacingErrorMapper.ErrorContext.ROM_OPEN),
+                        reason = UserFacingErrorMapper.fromThrowable(e, UserFacingErrorMapper.ErrorOperation.LOAD_ROM),
                         isAccessError = false,
                         cause = e
                     )
@@ -256,7 +260,7 @@ open class RomSessionManager(
                     if (tmpIncoming.exists()) tmpIncoming.delete()
                     return@withLock SwitchResult.Failure(
                         reason = UserFacingErrorMapper.invalidRom(),
-                        isAccessError = true
+                        isAccessError = false
                     )
                 }
 
@@ -462,11 +466,13 @@ open class RomSessionManager(
                 } else {
                     null
                 }
+                val headerTitle = readGbaHeaderTitle(cachedRomFile)
                 viewModel?.setRomSession(
                     compatibility = detection,
                     identity = newIdentity,
                     iconRomBytes = verifiedIconBytes,
-                    iconTableSpec = if (verifiedIconBytes != null) iconSpec else null
+                    iconTableSpec = if (verifiedIconBytes != null) iconSpec else null,
+                    headerTitle = headerTitle
                 )
 
                 viewModel?.startPolling(100L)
@@ -534,6 +540,20 @@ open class RomSessionManager(
                 }
             }.getOrNull()
         }
+
+        internal fun readGbaHeaderTitle(romFile: File): String? = runCatching {
+            val headerBytes = ByteArray(com.dualdex.library.RomInfo.HEADER_SIZE)
+            romFile.inputStream().use { input ->
+                var offset = 0
+                while (offset < headerBytes.size) {
+                    val read = input.read(headerBytes, offset, headerBytes.size - offset)
+                    if (read <= 0) break
+                    offset += read
+                }
+                if (offset < headerBytes.size) return null
+            }
+            com.dualdex.library.RomInfo.parseHeader(headerBytes)?.title?.takeIf { it.isNotBlank() }
+        }.getOrNull()
 
         /**
          * Session title, which is also the display name in [RomIdentity.legacyStorageKey]. An

@@ -2,7 +2,9 @@ package com.dualdex.emulator
 
 import android.content.Context
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.util.Log
+import androidx.documentfile.provider.DocumentFile
 import com.dualdex.emulator.storage.AtomicSaveFile
 import com.dualdex.emulator.storage.LegacyCandidate
 import com.dualdex.emulator.storage.LegacySaveCatalog
@@ -21,9 +23,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.InputStream
 import java.io.OutputStream
+import java.nio.file.Files
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -78,7 +83,8 @@ open class SaveStateManager(
     private val customSafStore: SafMirrorStore? = null,
     private val customLegacyCatalog: LegacySaveCatalog? = null,
     coreBridge: LibretroCoreBridge? = null,
-    customCoordinator: LibretroCoreCoordinator? = null
+    customCoordinator: LibretroCoreCoordinator? = null,
+    private val customSettingsManager: SettingsManager? = null
 ) {
     var coreCoordinator: LibretroCoreCoordinator = customCoordinator
         ?: (if (coreBridge != null) LibretroCoreCoordinator(coreBridge) else LibretroCoreCoordinator.defaultInstance)
@@ -95,7 +101,9 @@ open class SaveStateManager(
         }
     }
 
-    private val settingsManager by lazy { context?.let { SettingsManager(it) } }
+    private val settingsManager by lazy { customSettingsManager ?: context?.let { SettingsManager(it) } }
+
+    private fun isStorageSchemaReadOnly(): Boolean = settingsManager?.isSchemaReadOnly == true
     private val safMirrorStore by lazy { customSafStore ?: SafMirrorStore(context) }
     private val legacyCatalog by lazy { customLegacyCatalog ?: LegacySaveCatalog(context) }
     val saveShareStore by lazy { SaveShareStore(context) }
@@ -198,7 +206,7 @@ open class SaveStateManager(
         profileId: String?,
         explicitStatus: MirrorStatus? = null
     ) {
-        if (!identity.isValid) return
+        if (!identity.isValid || isStorageSchemaReadOnly()) return
         val metaFile = getCanonicalFile(identity, "metadata.json")
         val existing = if (metaFile.exists()) {
             RomSaveMetadata.fromJson(metaFile.readText())
@@ -231,7 +239,7 @@ open class SaveStateManager(
     // ---------------------------------------------------------
 
     fun migrateOldBranchDirIfPresent(identity: RomIdentity): Boolean {
-        if (!identity.isValid) return false
+        if (!identity.isValid || isStorageSchemaReadOnly()) return false
         val canonicalDir = getCanonicalRomDir(identity)
 
         // Check fallbackBaseDir for <sanitizedTitle>__<shortHash>
@@ -383,7 +391,7 @@ open class SaveStateManager(
     }
 
     fun saveSlot(identity: RomIdentity, slotIndex: Int): Boolean = synchronized(globalSaveLock) {
-        if (refuse("saveSlot", identity)) return false
+        if (refuse("saveSlot", identity) || isStorageSchemaReadOnly()) return false
         if (slotIndex !in 1..SaveStateFiles.SLOT_COUNT) return false
         val fileName = SaveStateFiles.slotState(slotIndex)
         val canonicalFile = writeState(identity, fileName) ?: return false
@@ -464,7 +472,7 @@ open class SaveStateManager(
     // ---------------------------------------------------------
 
     fun quickSave(identity: RomIdentity): Boolean = synchronized(globalSaveLock) {
-        if (refuse("quickSave", identity)) return false
+        if (refuse("quickSave", identity) || isStorageSchemaReadOnly()) return false
         val canonicalFile = writeState(identity, SaveStateFiles.QUICK_SAVE) ?: return false
         safMirrorStore.mirrorFile(identity, SaveStateFiles.QUICK_SAVE, canonicalFile)
         recordMetadata(identity, activeProfileId)
@@ -691,7 +699,7 @@ open class SaveStateManager(
     }
 
     fun saveAutoResume(identity: RomIdentity): Boolean = synchronized(globalSaveLock) {
-        if (refuse("saveAutoResume", identity)) return false
+        if (refuse("saveAutoResume", identity) || isStorageSchemaReadOnly()) return false
         if (hasFailedAutoResumePreservationLocked(identity)) {
             Log.e(TAG, "Refusing saveAutoResume for ${identity.storageKey}: durable preservation of skipped boot-resume state failed")
             return false
@@ -746,7 +754,7 @@ open class SaveStateManager(
      * Manual slots stay on disk and remain loadable by hand.
      */
     fun clearAutoResume(identity: RomIdentity): Boolean = synchronized(globalSaveLock) {
-        if (!identity.isValid) return false
+        if (!identity.isValid || isStorageSchemaReadOnly()) return false
         clearPreservedAutoResumeLocked(identity)
         val dir = getCanonicalRomDir(identity)
         val autoResumeFile = File(dir, SaveStateFiles.AUTO_RESUME)
@@ -910,6 +918,7 @@ open class SaveStateManager(
         // An activity can hold an identity captured before another entry point switched ROMs;
         // flushing then would write the loaded ROM's SRAM into this ROM's save.
         if (refuse("flushBatterySave", identity)) return SaveWriteResult.Failure("Not the loaded ROM")
+        if (isStorageSchemaReadOnly()) return SaveWriteResult.Failure(SCHEMA_READ_ONLY_MESSAGE)
 
         val stagingFile = getStagingFile(identity, "battery.sav")
         val flushed = nativeFlushSaveRam(stagingFile.absolutePath)
@@ -971,21 +980,39 @@ open class SaveStateManager(
         if (refuse("importBatterySave", identity)) {
             return SaveOpOutcome(false, UserFacingErrorMapper.invalidBatterySave())
         }
+        if (isStorageSchemaReadOnly()) {
+            return SaveOpOutcome(false, SCHEMA_READ_ONLY_MESSAGE)
+        }
 
         try {
-            val rawBytes = inputStream.use { it.readBytes() }
-            if (rawBytes.isEmpty()) {
-                Log.e(TAG, "Import rejected: input bytes are empty")
-                return SaveOpOutcome(false, UserFacingErrorMapper.invalidBatterySave())
-            }
-
-            // 1. Determine active core's expected SRAM size (FAIL CLOSED if not determinable)
+            // 1. Determine active core's expected SRAM size FIRST (FAIL CLOSED if not determinable)
             val coreRamSize = nativeGetSaveRamSize()
-            if (coreRamSize <= 0) {
+            if (coreRamSize <= 0L || coreRamSize > MAX_SUPPORTED_SRAM_BYTES) {
                 Log.e(TAG, "Import rejected: loaded core SRAM size cannot be determined ($coreRamSize)")
                 return SaveOpOutcome(false, UserFacingErrorMapper.invalidBatterySave())
             }
             val expectedRamSize = coreRamSize.toInt()
+            val maxAllowedBytes = expectedRamSize + MAX_SUPPORTED_RTC_FOOTER_BYTES
+
+            val rawBytes = inputStream.use { stream ->
+                when (val bounded = readStreamBounded(stream, maxAllowedBytes)) {
+                    is BoundedReadResult.TooLarge -> {
+                        Log.e(TAG, "Import rejected: candidate .sav exceeded max allowed size ($maxAllowedBytes bytes)")
+                        return SaveOpOutcome(
+                            false,
+                            UserFacingErrorMapper.invalidBatterySave(
+                                expectedBytes = expectedRamSize,
+                                exceededMaxBytes = true
+                            )
+                        )
+                    }
+                    is BoundedReadResult.Success -> bounded.bytes
+                }
+            }
+            if (rawBytes.isEmpty()) {
+                Log.e(TAG, "Import rejected: input bytes are empty")
+                return SaveOpOutcome(false, UserFacingErrorMapper.invalidBatterySave())
+            }
 
             // 2. Normalize known emulator footer formats ONLY when appropriate
             // Standalone mGBA on PC adds a 16-byte RTC footer (expectedRamSize + 16)
@@ -1118,7 +1145,7 @@ open class SaveStateManager(
      * shared file through [importBatterySave] (size-validated, rollback-safe, clears auto-resume).
      */
     fun loadSharedSave(identity: RomIdentity): Boolean = synchronized(globalSaveLock) {
-        if (refuse("loadSharedSave", identity)) return false
+        if (refuse("loadSharedSave", identity) || isStorageSchemaReadOnly()) return false
         val (name, bytes) = saveShareStore.readShared(identity) ?: return false
         val canonicalFile = getCanonicalFile(identity, "battery.sav")
         if (flushBatterySave(identity) !is SaveWriteResult.Success) return false
@@ -1132,15 +1159,21 @@ open class SaveStateManager(
         importBatterySaveDetailed(identity, uri).success
 
     fun importBatterySaveDetailed(identity: RomIdentity, uri: Uri): SaveOpOutcome {
+        if (isStorageSchemaReadOnly()) {
+            return SaveOpOutcome(false, SCHEMA_READ_ONLY_MESSAGE)
+        }
         return try {
             val stream = context?.contentResolver?.openInputStream(uri)
-                ?: return SaveOpOutcome(false, UserFacingErrorMapper.revokedOrMissingSafUri(UserFacingErrorMapper.SafTarget.GENERAL))
+                ?: return SaveOpOutcome(
+                    false,
+                    UserFacingErrorMapper.nullSourceStream(UserFacingErrorMapper.ErrorOperation.IMPORT_BATTERY_SAVE)
+                )
             stream.use { importBatterySaveDetailed(identity, it) }
         } catch (e: Exception) {
             Log.e(TAG, "Error opening import URI: ${e.message}", e)
             SaveOpOutcome(
                 false,
-                UserFacingErrorMapper.fromThrowable(e, UserFacingErrorMapper.ErrorContext.BATTERY_SAVE_IMPORT)
+                UserFacingErrorMapper.fromThrowable(e, UserFacingErrorMapper.ErrorOperation.IMPORT_BATTERY_SAVE)
             )
         }
     }
@@ -1158,43 +1191,122 @@ open class SaveStateManager(
             Log.e(TAG, "Error opening export URI: ${e.message}", e)
             SaveOpOutcome(
                 false,
-                UserFacingErrorMapper.fromThrowable(e, UserFacingErrorMapper.ErrorContext.BATTERY_SAVE_EXPORT)
+                UserFacingErrorMapper.fromThrowable(e, UserFacingErrorMapper.ErrorOperation.EXPORT_BATTERY_SAVE)
             )
         }
+    }
+
+    private fun stageBackupForExport(): SaveBackupExporter.StagedBackup = synchronized(globalSaveLock) {
+        val active = activeIdentity?.takeIf { it.isValid }
+        if (active != null && isLoadedRom(active) && !isStorageSchemaReadOnly()) {
+            val flushResult = flushBatterySave(active, mirrorSafAsync = false)
+            if (flushResult !is SaveWriteResult.Success) {
+                val detail = (flushResult as? SaveWriteResult.Failure)?.reason ?: "Unknown SRAM flush error"
+                Log.e(TAG, "Aborting full save backup: failed to flush live SRAM for ${active.storageKey}: $detail")
+                return SaveBackupExporter.StagedBackup.Failed(
+                    SaveBackupExporter.ExportResult.Failure(
+                        UserFacingErrorMapper.batterySaveFlushFailed()
+                    )
+                )
+            }
+        }
+        val schemaVersion = settingsManager?.storageSchemaVersion ?: StorageSchemaMigration.CURRENT_STORAGE_SCHEMA_VERSION
+        SaveBackupExporter.stageBackupArchive(
+            canonicalBaseDir = canonicalBaseDir,
+            stagingDir = stagingDir,
+            storageSchemaVersion = schemaVersion
+        )
     }
 
     /**
      * Exports all canonical battery saves (`.sav`) and save states across every ROM into a
      * deterministic ZIP archive with `manifest.json`.
      */
-    fun exportAllSavesBackup(outputStream: OutputStream): SaveBackupExporter.ExportResult = synchronized(globalSaveLock) {
-        val active = activeIdentity?.takeIf { it.isValid }
-        if (active != null && isLoadedRom(active)) {
-            // Best-effort flush of live SRAM before snapshotting all saves.
-            flushBatterySave(active, mirrorSafAsync = false)
+    fun exportAllSavesBackup(outputStream: OutputStream): SaveBackupExporter.ExportResult {
+        val staged = when (val stageResult = stageBackupForExport()) {
+            is SaveBackupExporter.StagedBackup.Ready -> stageResult
+            is SaveBackupExporter.StagedBackup.Failed -> return stageResult.failure
         }
-        val schemaVersion = settingsManager?.storageSchemaVersion ?: StorageSchemaMigration.CURRENT_STORAGE_SCHEMA_VERSION
-        SaveBackupExporter.exportToStream(
-            canonicalBaseDir = canonicalBaseDir,
-            outputStream = outputStream,
-            stagingDir = stagingDir,
-            storageSchemaVersion = schemaVersion
-        )
+        // globalSaveLock is released BEFORE streaming so slow SAF/cloud I/O never blocks onPause().
+        return try {
+            FileInputStream(staged.tempFile).use { input ->
+                val buffer = ByteArray(BACKUP_STREAM_BUFFER_SIZE)
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    if (read > 0) {
+                        outputStream.write(buffer, 0, read)
+                    }
+                }
+            }
+            outputStream.flush()
+            staged.result
+        } catch (e: Exception) {
+            Log.e(TAG, "Error streaming all saves backup: ${e.message}", e)
+            SaveBackupExporter.ExportResult.Failure(
+                UserFacingErrorMapper.fromThrowable(e, UserFacingErrorMapper.ErrorOperation.BACKUP_EXPORT),
+                e
+            )
+        } finally {
+            runCatching { Files.deleteIfExists(staged.tempFile.toPath()) }
+        }
     }
 
     fun exportAllSavesBackup(uri: Uri): SaveBackupExporter.ExportResult {
+        val staged = when (val stageResult = stageBackupForExport()) {
+            is SaveBackupExporter.StagedBackup.Ready -> stageResult
+            is SaveBackupExporter.StagedBackup.Failed -> return stageResult.failure
+        }
+        val ctx = context ?: run {
+            runCatching { Files.deleteIfExists(staged.tempFile.toPath()) }
+            return SaveBackupExporter.ExportResult.Failure(
+                UserFacingErrorMapper.revokedOrMissingSafUri(UserFacingErrorMapper.SafTarget.BACKUP_DOCUMENT)
+            )
+        }
+        // Only open the SAF destination AFTER staging succeeded and globalSaveLock was released.
         return try {
-            val stream = context?.contentResolver?.openOutputStream(uri)
-                ?: return SaveBackupExporter.ExportResult.Failure(
+            val stream = ctx.contentResolver.openOutputStream(uri)
+            if (stream == null) {
+                Log.e(TAG, "SAF openOutputStream returned null for backup URI")
+                deleteSafDocumentBestEffort(ctx, uri)
+                return SaveBackupExporter.ExportResult.Failure(
                     UserFacingErrorMapper.revokedOrMissingSafUri(UserFacingErrorMapper.SafTarget.BACKUP_DOCUMENT)
                 )
-            stream.use { exportAllSavesBackup(it) }
+            }
+            stream.use { out ->
+                FileInputStream(staged.tempFile).use { input ->
+                    val buffer = ByteArray(BACKUP_STREAM_BUFFER_SIZE)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        if (read > 0) {
+                            out.write(buffer, 0, read)
+                        }
+                    }
+                }
+                out.flush()
+            }
+            staged.result
         } catch (e: Exception) {
-            Log.e(TAG, "Error exporting all saves backup: ${e.message}", e)
+            Log.e(TAG, "Error exporting all saves backup to SAF: ${e.message}", e)
+            deleteSafDocumentBestEffort(ctx, uri)
             SaveBackupExporter.ExportResult.Failure(
-                UserFacingErrorMapper.fromThrowable(e, UserFacingErrorMapper.ErrorContext.BACKUP_EXPORT),
+                UserFacingErrorMapper.fromThrowable(e, UserFacingErrorMapper.ErrorOperation.BACKUP_EXPORT),
                 e
             )
+        } finally {
+            runCatching { Files.deleteIfExists(staged.tempFile.toPath()) }
+        }
+    }
+
+    private fun deleteSafDocumentBestEffort(ctx: Context, uri: Uri) {
+        try {
+            val deleted = DocumentsContract.deleteDocument(ctx.contentResolver, uri)
+            if (!deleted) {
+                DocumentFile.fromSingleUri(ctx, uri)?.delete()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Best-effort cleanup of failed SAF backup document failed: ${e.message}")
         }
     }
 
@@ -1224,11 +1336,30 @@ open class SaveStateManager(
     // SAF Mirror Sync
     // ---------------------------------------------------------
 
-    fun syncCanonicalToSaf(identity: RomIdentity): Int = synchronized(globalSaveLock) {
-        if (!identity.isValid) return 0
+    fun syncCanonicalToSafDetailed(identity: RomIdentity): SafMirrorStore.MirrorSyncResult = synchronized(globalSaveLock) {
+        if (!identity.isValid) return SafMirrorStore.MirrorSyncResult(SafMirrorStore.MirrorSyncState.NO_SAVES_TO_SYNC)
         val canonicalDir = getCanonicalRomDir(identity)
-        return safMirrorStore.syncCanonicalToSaf(identity, canonicalDir)
+        return safMirrorStore.syncCanonicalToSafDetailed(identity, canonicalDir)
     }
+
+    fun syncCanonicalToSafOutcome(identity: RomIdentity): SaveOpOutcome {
+        val result = syncCanonicalToSafDetailed(identity)
+        return when (result.state) {
+            SafMirrorStore.MirrorSyncState.SYNCED ->
+                SaveOpOutcome(true, "Synced ${result.syncedCount} save file(s) to mirror folder.")
+            SafMirrorStore.MirrorSyncState.NO_SAVES_TO_SYNC ->
+                SaveOpOutcome(true, "Mirror folder up to date (no save files on disk yet).")
+            SafMirrorStore.MirrorSyncState.NOT_CONFIGURED ->
+                SaveOpOutcome(false, "No mirror folder configured. Choose a folder first to enable sync.")
+            SafMirrorStore.MirrorSyncState.PERMISSION_REVOKED ->
+                SaveOpOutcome(false, UserFacingErrorMapper.revokedOrMissingSafUri(UserFacingErrorMapper.SafTarget.SAVES_FOLDER))
+            SafMirrorStore.MirrorSyncState.FAILED ->
+                SaveOpOutcome(false, UserFacingErrorMapper.mirrorSyncFailed(result.syncedCount, result.failedCount))
+        }
+    }
+
+    fun syncCanonicalToSaf(identity: RomIdentity): Int =
+        syncCanonicalToSafDetailed(identity).syncedCount
 
     // ---------------------------------------------------------
     // Legacy Save Management
@@ -1239,6 +1370,7 @@ open class SaveStateManager(
     }
 
     fun assignLegacyCandidate(candidate: LegacyCandidate, targetIdentity: RomIdentity): MigrationResult = synchronized(globalSaveLock) {
+        if (isStorageSchemaReadOnly()) return MigrationResult.FAILURE
         val canonicalDir = getCanonicalRomDir(targetIdentity)
         return legacyCatalog.assignCandidateToRom(candidate, targetIdentity, canonicalDir)
     }
@@ -1319,9 +1451,40 @@ open class SaveStateManager(
     fun exportBatterySave(gameKey: String, uri: Uri): Boolean =
         exportBatterySave(identityFromKey(gameKey), uri)
 
+    internal sealed class BoundedReadResult {
+        data class Success(val bytes: ByteArray) : BoundedReadResult()
+        data object TooLarge : BoundedReadResult()
+    }
+
     companion object {
         private const val TAG = "SaveStateManager"
+        private const val MAX_SUPPORTED_SRAM_BYTES = 512 * 1024L
+        private const val MAX_SUPPORTED_RTC_FOOTER_BYTES = 48
+        private const val BACKUP_STREAM_BUFFER_SIZE = 16 * 1024
+        internal const val SCHEMA_READ_ONLY_MESSAGE =
+            "Saves were written by a newer version of DualDex; save modifications are disabled to protect your data."
         val globalSaveLock = Any()
+
+        internal fun readStreamBounded(inputStream: InputStream, maxBytes: Int): BoundedReadResult {
+            val out = ByteArrayOutputStream(minOf(maxBytes.coerceAtLeast(0), 65536))
+            val buffer = ByteArray(8192)
+            var total = 0
+            while (true) {
+                val remainingWithProbe = (maxBytes + 1) - total
+                if (remainingWithProbe <= 0) {
+                    return BoundedReadResult.TooLarge
+                }
+                val toRead = minOf(buffer.size, remainingWithProbe)
+                val read = inputStream.read(buffer, 0, toRead)
+                if (read < 0) break
+                total += read
+                if (total > maxBytes) {
+                    return BoundedReadResult.TooLarge
+                }
+                out.write(buffer, 0, read)
+            }
+            return BoundedReadResult.Success(out.toByteArray())
+        }
 
         @Volatile
         private var instance: SaveStateManager? = null

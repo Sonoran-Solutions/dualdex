@@ -137,7 +137,10 @@ class SavesAndSettingsUiTest {
                 assertTrue(row.action.isNotBlank())
             }
             val xy = rows.first { it.control == ControllerMappingSummary.CONTROL_XY }
-            assertFalse(xy.action.contains("Turbo", ignoreCase = true))
+            assertTrue(xy.action.contains("Turbo A", ignoreCase = true))
+            assertTrue(xy.action.contains("Turbo B", ignoreCase = true))
+            assertFalse(xy.action.contains("Menu", ignoreCase = true))
+            assertFalse(xy.action.contains("Unassigned", ignoreCase = true))
         }
     }
 }

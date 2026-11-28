@@ -2,6 +2,7 @@ package com.dualdex
 
 import com.dualdex.emulator.CoreProvenance
 import com.dualdex.romhack.RomCompatibilityStatus
+import com.dualdex.romhack.RomHackProfile
 
 /**
  * Summary of enabled/disabled companion capabilities for diagnostics reporting.
@@ -186,5 +187,30 @@ object DiagnosticsFormatter {
             return "[redacted]"
         }
         return stripped
+    }
+
+    /**
+     * Selects a privacy-safe ROM title strictly from the internal 12-byte GBA ROM header title
+     * or a known bundled [RomHackProfile] name. Never accepts raw user/library filenames.
+     */
+    fun selectSafeRomTitle(
+        headerTitle: String?,
+        profileId: String?,
+        profileName: String?,
+        compatibilityStatus: RomCompatibilityStatus?
+    ): String? {
+        val cleanHeader = headerTitle?.replace('\n', ' ')?.replace('\r', ' ')?.trim().orEmpty()
+        if (cleanHeader.isNotEmpty() && !PATH_SEPARATOR_OR_SCHEME_REGEX.containsMatchIn(cleanHeader)) {
+            return sanitizeRomTitle(cleanHeader, "").takeIf { it.isNotEmpty() }
+        }
+        val knownProfile = !profileId.isNullOrBlank() &&
+            profileId != RomHackProfile.UNSUPPORTED.id &&
+            compatibilityStatus != null &&
+            compatibilityStatus != RomCompatibilityStatus.UNSUPPORTED
+        if (knownProfile) {
+            return profileName?.replace('\n', ' ')?.replace('\r', ' ')?.trim()
+                ?.takeIf { it.isNotEmpty() && !PATH_SEPARATOR_OR_SCHEME_REGEX.containsMatchIn(it) }
+        }
+        return null
     }
 }

@@ -31,6 +31,35 @@ class DocsScreenPolicyTest {
     }
 
     @Test
+    fun normalizeDocsUrl_andUpgrade_preservePercentEncodingAndNormalizeDefaultPorts() {
+        assertEquals(
+            "https://example.com/guide%20v1/a%2Fb?query=one%20two#sec%201",
+            DocsWebViewPolicy.normalizeDocsUrl("http://example.com:80/guide%20v1/a%2Fb?query=one%20two#sec%201")
+        )
+        assertEquals(
+            "https://example.com/guide%20v1",
+            DocsWebViewPolicy.normalizeDocsUrl("https://example.com:443/guide%20v1")
+        )
+        assertEquals(
+            "https://example.com:8443/guide%20v1",
+            DocsWebViewPolicy.normalizeDocsUrl("http://example.com:8443/guide%20v1")
+        )
+
+        val activeDocs = "https://example.com/docs"
+        val upgradedSameHost = DocsWebViewPolicy.decideNavigation(
+            targetUrl = "http://example.com:80/guide%20v1?x=a%20b#top",
+            activeDocsUrl = activeDocs,
+            isForMainFrame = true
+        )
+        assertEquals(
+            DocsWebViewPolicy.NavDecision.UpgradeToHttpsInWebView(
+                "https://example.com/guide%20v1?x=a%20b#top"
+            ),
+            upgradedSameHost
+        )
+    }
+
+    @Test
     fun decideNavigation_allowsSameHostHttpsAndUpgradesSameHostHttp() {
         val activeDocs = "https://pokemonhns-development.github.io/pokehns-expansion-documentation/"
 
@@ -58,26 +87,111 @@ class DocsScreenPolicyTest {
     }
 
     @Test
-    fun decideNavigation_routesExternalHostsToSystemBrowserWithHttpsPreference() {
+    fun decideNavigation_restrictsExternalBrowserLaunchToMainFrameOnly() {
         val activeDocs = "https://dex.radicalred.net"
 
-        val externalHttps = DocsWebViewPolicy.decideNavigation(
+        val externalMain = DocsWebViewPolicy.decideNavigation(
             targetUrl = "https://github.com/example/repo",
-            activeDocsUrl = activeDocs
+            activeDocsUrl = activeDocs,
+            isForMainFrame = true
         )
         assertEquals(
             DocsWebViewPolicy.NavDecision.OpenInExternalBrowser("https://github.com/example/repo"),
-            externalHttps
+            externalMain
         )
 
-        val externalHttp = DocsWebViewPolicy.decideNavigation(
-            targetUrl = "http://example.org/guide",
-            activeDocsUrl = activeDocs
+        val externalHttpMain = DocsWebViewPolicy.decideNavigation(
+            targetUrl = "http://example.org:80/guide%20v2",
+            activeDocsUrl = activeDocs,
+            isForMainFrame = true
         )
         assertEquals(
-            DocsWebViewPolicy.NavDecision.OpenInExternalBrowser("https://example.org/guide"),
-            externalHttp
+            DocsWebViewPolicy.NavDecision.OpenInExternalBrowser("https://example.org/guide%20v2"),
+            externalHttpMain
         )
+
+        // Subframes must NEVER trigger external browser launches or non-HTTPS loads.
+        val externalSubframe = DocsWebViewPolicy.decideNavigation(
+            targetUrl = "https://github.com/example/repo",
+            activeDocsUrl = activeDocs,
+            isForMainFrame = false
+        )
+        assertTrue(externalSubframe is DocsWebViewPolicy.NavDecision.Block)
+
+        val httpSubframe = DocsWebViewPolicy.decideNavigation(
+            targetUrl = "http://dex.radicalred.net/frame",
+            activeDocsUrl = activeDocs,
+            isForMainFrame = false
+        )
+        assertTrue(httpSubframe is DocsWebViewPolicy.NavDecision.Block)
+
+        val sameHostHttpsSubframe = DocsWebViewPolicy.decideNavigation(
+            targetUrl = "https://dex.radicalred.net/embed",
+            activeDocsUrl = activeDocs,
+            isForMainFrame = false
+        )
+        assertTrue(sameHostHttpsSubframe is DocsWebViewPolicy.NavDecision.AllowInWebView)
+    }
+
+    @Test
+    fun decideRequest_blocksCrossHostPostsNonHttpsAndDangerousSchemes() {
+        val activeDocs = "https://dex.radicalred.net/docs"
+
+        assertEquals(
+            DocsWebViewPolicy.RequestDecision.Allow,
+            DocsWebViewPolicy.decideRequest(
+                requestUrl = "https://dex.radicalred.net/assets/app.css",
+                method = "GET",
+                isForMainFrame = false,
+                activeDocsUrl = activeDocs
+            )
+        )
+
+        assertTrue(
+            DocsWebViewPolicy.decideRequest(
+                requestUrl = "https://evil.example/collect",
+                method = "POST",
+                isForMainFrame = true,
+                activeDocsUrl = activeDocs
+            ) is DocsWebViewPolicy.RequestDecision.Block
+        )
+        assertTrue(
+            DocsWebViewPolicy.decideRequest(
+                requestUrl = "https://evil.example/collect",
+                method = "POST",
+                isForMainFrame = false,
+                activeDocsUrl = activeDocs
+            ) is DocsWebViewPolicy.RequestDecision.Block
+        )
+        assertTrue(
+            DocsWebViewPolicy.decideRequest(
+                requestUrl = "https://evil.example/page",
+                method = "GET",
+                isForMainFrame = true,
+                activeDocsUrl = activeDocs
+            ) is DocsWebViewPolicy.RequestDecision.Block
+        )
+        assertTrue(
+            DocsWebViewPolicy.decideRequest(
+                requestUrl = "https://evil.example/frame.html",
+                method = "GET",
+                isForMainFrame = false,
+                activeDocsUrl = activeDocs,
+                requestHeaders = mapOf("Sec-Fetch-Dest" to "iframe")
+            ) is DocsWebViewPolicy.RequestDecision.Block
+        )
+
+        val disallowedRequests = listOf(
+            "http://dex.radicalred.net/style.css",
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "content://com.android.externalstorage.documents/doc/1",
+            "data:text/html,<script>alert(1)</script>"
+        )
+        for (url in disallowedRequests) {
+            val res = DocsWebViewPolicy.decideRequest(url, "GET", isForMainFrame = false, activeDocsUrl = activeDocs)
+            assertTrue("Expected Block for $url", res is DocsWebViewPolicy.RequestDecision.Block)
+        }
     }
 
     @Test
@@ -100,7 +214,7 @@ class DocsScreenPolicyTest {
     }
 
     @Test
-    fun offlineGuide_scopesGhostGreyVariantsStrictlyToGhostGreyProfile() {
+    fun offlineGuide_scopesGhostGreyVariantsStrictlyToCanonicalProfileId() {
         val ghostGrey = RomHackProfile(
             id = "ghost_grey",
             name = "Pokemon Ghost Grey",
@@ -109,10 +223,24 @@ class DocsScreenPolicyTest {
             developer = "Community",
             engine = "CFRU"
         )
-        val ghostDoc = OfflineGuideContent.build(ghostGrey, hasActiveRom = true)
+        val ghostDoc = OfflineGuideContent.build(ghostGrey, hasActiveRom = true, exactRuntimeVerified = false)
+        assertTrue(OfflineGuideContent.isGhostGreyProfile(ghostGrey))
         assertTrue(ghostDoc.body.contains("Lichtoise"))
         assertTrue(ghostDoc.body.contains("Spectrasaur"))
         assertTrue(ghostDoc.body.contains("Phantomander"))
+
+        // Display-name substring alone must NEVER trigger Ghost Grey content.
+        val spoofedByName = RomHackProfile(
+            id = "custom_hack",
+            name = "Pokemon Ghost Grey Tribute",
+            baseGame = "FireRed",
+            gameId = 99
+        )
+        assertFalse(OfflineGuideContent.isGhostGreyProfile(spoofedByName))
+        val spoofedDoc = OfflineGuideContent.build(spoofedByName, hasActiveRom = true, exactRuntimeVerified = false)
+        assertFalse(spoofedDoc.body.contains("Lichtoise"))
+        assertFalse(spoofedDoc.body.contains("Spectrasaur"))
+        assertFalse(spoofedDoc.body.contains("Phantomander"))
 
         val unrelatedProfiles = listOf(
             RomHackProfile.UNSUPPORTED to false,
@@ -130,6 +258,29 @@ class DocsScreenPolicyTest {
             assertFalse("${profile.id} leaked Spectrasaur", doc.body.contains("Spectrasaur"))
             assertFalse("${profile.id} leaked Phantomander", doc.body.contains("Phantomander"))
             assertFalse("${profile.id} leaked Assistant dev note", doc.body.contains("Assistant: removed"))
+        }
+    }
+
+    @Test
+    fun offlineGuide_unverifiedRuntimeNeverClaimsLiveMemoryOrBattleFeaturesEnabled() {
+        val profiles = listOf(
+            RomHackProfile.DEFAULT_FIRERED,
+            RomHackProfile(id = "heart_and_soul", name = "Pokemon Heart & Soul 2.0.5", baseGame = "Emerald", gameId = 4, engine = "pokeemerald-expansion", isVerified = true, memoryLayoutVerified = true),
+            RomHackProfile(id = "unbound", name = "Pokemon Unbound", baseGame = "FireRed", gameId = 5, engine = "CFRU", isVerified = true, memoryLayoutVerified = true),
+            RomHackProfile(id = "rowe", name = "Pokemon R.O.W.E. v2.1.9.1", baseGame = "Emerald", gameId = 10, engine = "pokeemerald-expansion", isVerified = true, memoryLayoutVerified = true)
+        )
+
+        for (profile in profiles) {
+            val unverifiedDoc = OfflineGuideContent.build(
+                profile = profile,
+                hasActiveRom = true,
+                exactRuntimeVerified = false
+            )
+            assertTrue("${profile.id} should report unverified status", unverifiedDoc.body.contains("unverified", ignoreCase = true))
+            assertTrue("${profile.id} should state features stay disabled", unverifiedDoc.body.contains("disabled", ignoreCase = true))
+            assertFalse("${profile.id} must not claim live features are supported", unverifiedDoc.body.contains("are supported"))
+            assertFalse("${profile.id} must not claim live features are active", unverifiedDoc.body.contains("are active"))
+            assertFalse("${profile.id} must not claim live features are enabled", unverifiedDoc.body.contains("are enabled"))
         }
     }
 

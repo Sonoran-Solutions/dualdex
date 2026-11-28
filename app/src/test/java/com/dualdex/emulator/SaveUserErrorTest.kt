@@ -103,6 +103,34 @@ class SaveUserErrorTest {
     }
 
     @Test
+    fun operationAwareMapping_distinguishesLocalCacheAndNullStreams() {
+        val localCacheMissing = SwitchResult.Failure(
+            reason = "cache write error",
+            isAccessError = false,
+            cause = FileNotFoundException("/data/user/0/com.dualdex/files/rom_cache/incoming.tmp (ENOENT)")
+        )
+        val cacheMsg = UserFacingErrorMapper.forRomSwitchFailure(localCacheMissing)
+        assertNoRawTechnicalLeaks(cacheMsg)
+        assertEquals(UserFacingErrorMapper.romCacheWriteFailed(), cacheMsg)
+
+        val nullRomStream = UserFacingErrorMapper.nullSourceStream(UserFacingErrorMapper.ErrorOperation.LOAD_ROM)
+        val nullSaveStream = UserFacingErrorMapper.nullSourceStream(UserFacingErrorMapper.ErrorOperation.IMPORT_BATTERY_SAVE)
+        assertEquals(UserFacingErrorMapper.revokedOrMissingSafUri(UserFacingErrorMapper.SafTarget.ROM), nullRomStream)
+        assertEquals(UserFacingErrorMapper.invalidBatterySave(), nullSaveStream)
+
+        val cacheFromThrowable = UserFacingErrorMapper.fromThrowable(
+            FileNotFoundException("/data/user/0/com.dualdex/files/rom_cache/tmp"),
+            UserFacingErrorMapper.ErrorOperation.LOAD_ROM,
+            isLocalCachePath = true
+        )
+        assertEquals(UserFacingErrorMapper.romCacheWriteFailed(), cacheFromThrowable)
+
+        val mirrorMsg = UserFacingErrorMapper.mirrorSyncFailed(syncedCount = 1, failedCount = 2)
+        assertNoRawTechnicalLeaks(mirrorMsg)
+        assertTrue(mirrorMsg.contains("mirror folder"))
+    }
+
+    @Test
     fun sanitizeUserMessage_rejectsTechnicalOrLeakyStrings() {
         val fallback = "Something went wrong."
         assertEquals(

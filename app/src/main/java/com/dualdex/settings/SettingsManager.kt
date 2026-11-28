@@ -3,6 +3,7 @@ package com.dualdex.settings
 import android.content.Context
 import android.content.SharedPreferences
 import com.dualdex.companion.ui.CompanionVisualStyle
+import com.dualdex.emulator.InputManager
 import com.dualdex.emulator.ShaderFilter
 
 /** When the on-screen touch controls are shown (#153). */
@@ -16,14 +17,74 @@ enum class TriggerShortcutMode(val label: String) {
     DISABLED("Disabled")
 }
 
+/**
+ * Tracks independent L2 (slow-mo) and R2 (fast-forward) hold state for
+ * [TriggerShortcutMode.HOLD_SPEED].
+ *
+ * When both triggers are held simultaneously, the most recently pressed trigger takes precedence.
+ * Releasing one trigger while the other remains held restores the remaining trigger's speed override
+ * rather than resetting speed back to 1x.
+ */
+class HoldSpeedState {
+    var holdSlowActive: Boolean = false
+        private set
+    var holdFastActive: Boolean = false
+        private set
+    private var lastPressed: InputManager.Trigger? = null
+
+    fun onTriggerHold(trigger: InputManager.Trigger, held: Boolean): Float {
+        when (trigger) {
+            InputManager.Trigger.L2 -> {
+                val wasHeld = holdSlowActive
+                holdSlowActive = held
+                if (held && !wasHeld) lastPressed = InputManager.Trigger.L2
+            }
+            InputManager.Trigger.R2 -> {
+                val wasHeld = holdFastActive
+                holdFastActive = held
+                if (held && !wasHeld) lastPressed = InputManager.Trigger.R2
+            }
+        }
+        return effectiveSpeed()
+    }
+
+    fun reset() {
+        holdSlowActive = false
+        holdFastActive = false
+        lastPressed = null
+    }
+
+    fun effectiveSpeed(): Float = when {
+        holdSlowActive && holdFastActive ->
+            if (lastPressed == InputManager.Trigger.L2) {
+                SettingsManager.HOLD_SLOW_SPEED
+            } else {
+                SettingsManager.HOLD_FAST_SPEED
+            }
+        holdSlowActive -> SettingsManager.HOLD_SLOW_SPEED
+        holdFastActive -> SettingsManager.HOLD_FAST_SPEED
+        else -> 0f
+    }
+}
+
 open class SettingsManager(private val prefs: SharedPreferences) {
 
     val lastSchemaMigrationOutcome: StorageSchemaMigration.Outcome
 
+    val schemaMigrationResult: StorageSchemaMigration.Outcome
+        get() = lastSchemaMigrationOutcome
+
+    /**
+     * True when persisted storage/settings schema is newer than supported by this build.
+     * All preference writes and destructive legacy cleanups are blocked to protect newer data.
+     */
+    val isSchemaReadOnly: Boolean
+        get() = lastSchemaMigrationOutcome is StorageSchemaMigration.Outcome.UnsupportedNewerSchema
+
     init {
         lastSchemaMigrationOutcome = StorageSchemaMigration.migrate(prefs)
         // Only scrub retired keys when the stored schema is not from a newer unsupported version.
-        if (lastSchemaMigrationOutcome !is StorageSchemaMigration.Outcome.UnsupportedNewerSchema &&
+        if (!isSchemaReadOnly &&
             (prefs.contains("key_gemini_api_key") || prefs.contains("key_gemini_model"))
         ) {
             prefs.edit()
@@ -36,6 +97,11 @@ open class SettingsManager(private val prefs: SharedPreferences) {
     constructor(context: Context) : this(
         context.getSharedPreferences("dualdex_settings", Context.MODE_PRIVATE)
     )
+
+    private inline fun editIfWritable(block: SharedPreferences.Editor.() -> Unit) {
+        if (isSchemaReadOnly) return
+        prefs.edit().apply(block).apply()
+    }
 
     val storageSchemaVersion: Int
         get() = prefs.getInt(StorageSchemaMigration.KEY_STORAGE_SCHEMA_VERSION, 0)
@@ -53,7 +119,7 @@ open class SettingsManager(private val prefs: SharedPreferences) {
             }
         }
         set(value) {
-            prefs.edit().putString(KEY_SHADER_FILTER, value.name).apply()
+            editIfWritable { putString(KEY_SHADER_FILTER, value.name) }
         }
 
     /** Companion visual style (#133). Navigator by default; Quiet Handheld stays selectable for A/B. */
@@ -62,31 +128,34 @@ open class SettingsManager(private val prefs: SharedPreferences) {
             ?.let { name -> CompanionVisualStyle.values().firstOrNull { it.name == name } }
             ?: CompanionVisualStyle.NAVIGATOR
         set(value) {
-            prefs.edit().putString(KEY_COMPANION_VISUAL_STYLE, value.name).apply()
+            editIfWritable { putString(KEY_COMPANION_VISUAL_STYLE, value.name) }
         }
 
     var fastForwardMultiplier: Int
         get() = prefs.getInt(KEY_FAST_FORWARD, MIN_SPEED).coerceIn(MIN_SPEED, MAX_SPEED)
         set(value) {
-            prefs.edit().putInt(KEY_FAST_FORWARD, value).apply()
+            editIfWritable { putInt(KEY_FAST_FORWARD, value) }
         }
 
     var triggerShortcutMode: TriggerShortcutMode
         get() = TriggerShortcutMode.values().firstOrNull { it.name == prefs.getString(KEY_TRIGGER_MODE, null) }
             ?: TriggerShortcutMode.QUICK_SAVE_LOAD
         set(value) {
-            prefs.edit().putString(KEY_TRIGGER_MODE, value.name).apply()
+            editIfWritable { putString(KEY_TRIGGER_MODE, value.name) }
         }
 
     var swapAB: Boolean
         get() = prefs.getBoolean(KEY_SWAP_AB, false)
-        set(value) { prefs.edit().putBoolean(KEY_SWAP_AB, value).apply() }
+        set(value) {
+            editIfWritable { putBoolean(KEY_SWAP_AB, value) }
+        }
 
     /**
      * One-time device default for [swapAB]: only an untouched config (no stored value) takes the
-     * device default; the marker stops it ever running again.
+     * device default; the marker stops it ever running again. Skipped when schema is read-only.
      */
     fun migrateSwapABDefault(manufacturer: String?, brand: String?, model: String?) {
+        if (isSchemaReadOnly) return
         if (prefs.getBoolean(KEY_SWAP_AB_MIGRATED, false)) return
         val e = prefs.edit().putBoolean(KEY_SWAP_AB_MIGRATED, true)
         if (!prefs.contains(KEY_SWAP_AB)) e.putBoolean(KEY_SWAP_AB, swapABByDefault(manufacturer, brand, model))
@@ -96,7 +165,9 @@ open class SettingsManager(private val prefs: SharedPreferences) {
     var touchOverlayMode: TouchOverlayMode
         get() = TouchOverlayMode.values().firstOrNull { it.name == prefs.getString(KEY_TOUCH_OVERLAY, null) }
             ?: TouchOverlayMode.AUTO
-        set(value) { prefs.edit().putString(KEY_TOUCH_OVERLAY, value.name).apply() }
+        set(value) {
+            editIfWritable { putString(KEY_TOUCH_OVERLAY, value.name) }
+        }
 
     /** Speed step remembered per ROM (by storage key); falls back to the global step. */
     fun romSpeed(romKey: String?): Int =
@@ -104,9 +175,10 @@ open class SettingsManager(private val prefs: SharedPreferences) {
             ?: fastForwardMultiplier
 
     fun setRomSpeed(romKey: String?, speed: Int) {
-        val e = prefs.edit().putInt(KEY_FAST_FORWARD, speed)
-        if (romKey != null) e.putInt(KEY_ROM_SPEED_PREFIX + romKey, speed)
-        e.apply()
+        editIfWritable {
+            putInt(KEY_FAST_FORWARD, speed)
+            if (romKey != null) putInt(KEY_ROM_SPEED_PREFIX + romKey, speed)
+        }
     }
 
     fun registerChangeListener(l: SharedPreferences.OnSharedPreferenceChangeListener) =
@@ -119,98 +191,102 @@ open class SettingsManager(private val prefs: SharedPreferences) {
         // ponytail: off until verified on a real ROM (#153 review); flip the default once it is.
         get() = prefs.getBoolean(KEY_SMART_FAST_FORWARD, false)
         set(value) {
-            prefs.edit().putBoolean(KEY_SMART_FAST_FORWARD, value).apply()
+            editIfWritable { putBoolean(KEY_SMART_FAST_FORWARD, value) }
         }
 
     /** Boot-time resume (#153): on ROM load, boot the newest eligible save state. */
     var isBootResumeEnabled: Boolean
         get() = prefs.getBoolean(KEY_BOOT_RESUME, true)
         set(value) {
-            prefs.edit().putBoolean(KEY_BOOT_RESUME, value).apply()
+            editIfWritable { putBoolean(KEY_BOOT_RESUME, value) }
         }
 
     var retroAchievementsHardcore: Boolean
         get() = prefs.getBoolean("key_ra_hardcore", false)
-        set(value) { prefs.edit().putBoolean("key_ra_hardcore", value).apply() }
+        set(value) {
+            editIfWritable { putBoolean("key_ra_hardcore", value) }
+        }
 
     var retroAchievementsBanners: Boolean
         get() = prefs.getBoolean("key_ra_banners", true)
-        set(value) { prefs.edit().putBoolean("key_ra_banners", value).apply() }
+        set(value) {
+            editIfWritable { putBoolean("key_ra_banners", value) }
+        }
 
     var retroAchievementsSound: Boolean
         get() = prefs.getBoolean("key_ra_sound", false)
-        set(value) { prefs.edit().putBoolean("key_ra_sound", value).apply() }
+        set(value) {
+            editIfWritable { putBoolean("key_ra_sound", value) }
+        }
 
     /** Smart fast-forward's learned field/battle callbacks, per ROM SHA-256. */
     fun smartFastForwardLearned(romSha256: String): String? = prefs.getString(KEY_SMART_FF_LEARNED + romSha256, null)
 
     fun setSmartFastForwardLearned(romSha256: String, encoded: String) =
-        prefs.edit().putString(KEY_SMART_FF_LEARNED + romSha256, encoded).apply()
+        editIfWritable { putString(KEY_SMART_FF_LEARNED + romSha256, encoded) }
 
     var isAudioEnabled: Boolean
         get() = prefs.getBoolean(KEY_AUDIO_ENABLED, true)
         set(value) {
-            prefs.edit().putBoolean(KEY_AUDIO_ENABLED, value).apply()
+            editIfWritable { putBoolean(KEY_AUDIO_ENABLED, value) }
         }
 
     var isStretchToFitEnabled: Boolean
         get() = prefs.getBoolean(KEY_STRETCH_TO_FIT, false)
         set(value) {
-            prefs.edit().putBoolean(KEY_STRETCH_TO_FIT, value).apply()
+            editIfWritable { putBoolean(KEY_STRETCH_TO_FIT, value) }
         }
 
     var romsFolderUri: String?
         get() = prefs.getString(KEY_ROMS_FOLDER_URI, null)
         set(value) {
-            prefs.edit().putString(KEY_ROMS_FOLDER_URI, value).apply()
+            editIfWritable { putString(KEY_ROMS_FOLDER_URI, value) }
         }
 
     var savesFolderUri: String?
         get() = prefs.getString(KEY_SAVES_FOLDER_URI, null)
         set(value) {
-            prefs.edit().putString(KEY_SAVES_FOLDER_URI, value).apply()
+            editIfWritable { putString(KEY_SAVES_FOLDER_URI, value) }
         }
 
     /** #153 opt-in: SAF tree where `<rom>.sav` is shared with other emulators; null = sharing off. */
     var shareSavesFolderUri: String?
         get() = prefs.getString(KEY_SHARE_SAVES_FOLDER_URI, null)
         set(value) {
-            prefs.edit().putString(KEY_SHARE_SAVES_FOLDER_URI, value).apply()
+            editIfWritable { putString(KEY_SHARE_SAVES_FOLDER_URI, value) }
         }
 
     var lastPlayedRomUri: String?
         get() = prefs.getString(KEY_LAST_PLAYED_ROM_URI, null)
         set(value) {
-            if (value == null) {
-                prefs.edit().remove(KEY_LAST_PLAYED_ROM_URI).apply()
-            } else {
-                prefs.edit().putString(KEY_LAST_PLAYED_ROM_URI, value).apply()
+            editIfWritable {
+                if (value == null) remove(KEY_LAST_PLAYED_ROM_URI)
+                else putString(KEY_LAST_PLAYED_ROM_URI, value)
             }
         }
 
     var lastPlayedRomTitle: String?
         get() = prefs.getString(KEY_LAST_PLAYED_ROM_TITLE, null)
         set(value) {
-            if (value == null) {
-                prefs.edit().remove(KEY_LAST_PLAYED_ROM_TITLE).apply()
-            } else {
-                prefs.edit().putString(KEY_LAST_PLAYED_ROM_TITLE, value).apply()
+            editIfWritable {
+                if (value == null) remove(KEY_LAST_PLAYED_ROM_TITLE)
+                else putString(KEY_LAST_PLAYED_ROM_TITLE, value)
             }
         }
 
     /** Clears recorded Continue state atomically. */
     fun clearLastPlayedRom() {
-        prefs.edit()
-            .remove(KEY_LAST_PLAYED_ROM_URI)
-            .remove(KEY_LAST_PLAYED_ROM_TITLE)
-            .apply()
+        editIfWritable {
+            remove(KEY_LAST_PLAYED_ROM_URI)
+            remove(KEY_LAST_PLAYED_ROM_TITLE)
+        }
     }
 
     /** Optional status bar above the game (#153). Off by default. */
     var isGameStatusBarEnabled: Boolean
         get() = prefs.getBoolean(KEY_GAME_STATUS_BAR, false)
         set(value) {
-            prefs.edit().putBoolean(KEY_GAME_STATUS_BAR, value).apply()
+            editIfWritable { putBoolean(KEY_GAME_STATUS_BAR, value) }
         }
 
     /** Whether the Battle Console opens automatically when a battle starts. */
@@ -226,8 +302,9 @@ open class SettingsManager(private val prefs: SharedPreferences) {
                 hasLegacyValue = hasLegacyValue,
                 legacyValue = legacyValue
             )
-            // Preserve the former preference while migrating its now-correct meaning.
-            if (!hasCurrentValue && hasLegacyValue) {
+            // Preserve the former preference while migrating its now-correct meaning,
+            // unless schema is read-only from a newer unsupported version.
+            if (!isSchemaReadOnly && !hasCurrentValue && hasLegacyValue) {
                 prefs.edit()
                     .putBoolean(KEY_BATTLE_AUTO_OPEN, resolvedValue)
                     .remove(LEGACY_KEY_BATTLE_AUTO_OPEN)
@@ -236,36 +313,36 @@ open class SettingsManager(private val prefs: SharedPreferences) {
             return resolvedValue
         }
         set(value) {
-            prefs.edit()
-                .putBoolean(KEY_BATTLE_AUTO_OPEN, value)
-                .remove(LEGACY_KEY_BATTLE_AUTO_OPEN)
-                .apply()
+            editIfWritable {
+                putBoolean(KEY_BATTLE_AUTO_OPEN, value)
+                remove(LEGACY_KEY_BATTLE_AUTO_OPEN)
+            }
         }
 
     var isInteractiveBattleControlsEnabled: Boolean
         get() = prefs.getBoolean(KEY_INTERACTIVE_BATTLE_CONTROLS_ENABLED, false)
         set(value) {
-            prefs.edit().putBoolean(KEY_INTERACTIVE_BATTLE_CONTROLS_ENABLED, value).apply()
+            editIfWritable { putBoolean(KEY_INTERACTIVE_BATTLE_CONTROLS_ENABLED, value) }
         }
 
     /** Whether Battle-tab move tiles show the damage % line. Display only; Details keeps it. */
     var isMoveTileDamageShown: Boolean
         get() = prefs.getBoolean(KEY_MOVE_TILE_DAMAGE_SHOWN, true)
         set(value) {
-            prefs.edit().putBoolean(KEY_MOVE_TILE_DAMAGE_SHOWN, value).apply()
+            editIfWritable { putBoolean(KEY_MOVE_TILE_DAMAGE_SHOWN, value) }
         }
 
     /** Whether Battle-tab move tiles show the effectiveness label. Display only; Details keeps it. */
     var isMoveTileEffectivenessShown: Boolean
         get() = prefs.getBoolean(KEY_MOVE_TILE_EFFECTIVENESS_SHOWN, true)
         set(value) {
-            prefs.edit().putBoolean(KEY_MOVE_TILE_EFFECTIVENESS_SHOWN, value).apply()
+            editIfWritable { putBoolean(KEY_MOVE_TILE_EFFECTIVENESS_SHOWN, value) }
         }
 
     var legacySavesCheckedOnFirstOpen: Boolean
         get() = prefs.getBoolean(KEY_LEGACY_SAVES_CHECKED, false)
         set(value) {
-            prefs.edit().putBoolean(KEY_LEGACY_SAVES_CHECKED, value).apply()
+            editIfWritable { putBoolean(KEY_LEGACY_SAVES_CHECKED, value) }
         }
 
     companion object {

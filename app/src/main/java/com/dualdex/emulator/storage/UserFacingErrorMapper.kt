@@ -1,5 +1,6 @@
 package com.dualdex.emulator.storage
 
+import android.util.Log
 import com.dualdex.emulator.RomUriPermissionManager
 import com.dualdex.emulator.SwitchResult
 import com.dualdex.romhack.RomCompatibilityMessages
@@ -11,9 +12,27 @@ import java.io.IOException
  * Maps internal failures and exceptions to clear, actionable, exception-free messages.
  *
  * Guarantees that raw `Throwable.message` strings, Java class names, stack traces,
- * filesystem paths, and SAF URIs are never surfaced directly to users.
+ * filesystem paths, and SAF URIs are never surfaced directly to users, while always logging
+ * the underlying cause internally.
  */
 object UserFacingErrorMapper {
+
+    private const val TAG = "UserFacingErrorMapper"
+
+    enum class ErrorOperation {
+        LOAD_CORE,
+        LOAD_ROM,
+        IMPORT_BATTERY_SAVE,
+        EXPORT_BATTERY_SAVE,
+        LOAD_SAVE_STATE,
+        SAVE_STATE,
+        BACKUP_EXPORT,
+        MIRROR_SYNC,
+        SAF_ACCESS,
+        FRONTEND_LAUNCH,
+        LIBRARY_ACTION,
+        STARTUP
+    }
 
     enum class ErrorContext {
         STARTUP,
@@ -23,7 +42,18 @@ object UserFacingErrorMapper {
         BATTERY_SAVE_IMPORT,
         BATTERY_SAVE_EXPORT,
         BACKUP_EXPORT,
-        SAF_ACCESS
+        SAF_ACCESS;
+
+        internal fun toOperation(): ErrorOperation = when (this) {
+            STARTUP -> ErrorOperation.STARTUP
+            ROM_OPEN -> ErrorOperation.LOAD_ROM
+            SAVE_STATE_LOAD -> ErrorOperation.LOAD_SAVE_STATE
+            SAVE_STATE_SAVE -> ErrorOperation.SAVE_STATE
+            BATTERY_SAVE_IMPORT -> ErrorOperation.IMPORT_BATTERY_SAVE
+            BATTERY_SAVE_EXPORT -> ErrorOperation.EXPORT_BATTERY_SAVE
+            BACKUP_EXPORT -> ErrorOperation.BACKUP_EXPORT
+            SAF_ACCESS -> ErrorOperation.SAF_ACCESS
+        }
     }
 
     enum class SafTarget {
@@ -50,7 +80,14 @@ object UserFacingErrorMapper {
     fun romFlushBeforeSwitchFailed(): String =
         "Could not safely save the current game's progress before switching. Your current session was kept open."
 
-    fun invalidBatterySave(expectedBytes: Int? = null, actualBytes: Int? = null): String {
+    fun invalidBatterySave(
+        expectedBytes: Int? = null,
+        actualBytes: Int? = null,
+        exceededMaxBytes: Boolean = false
+    ): String {
+        if (exceededMaxBytes && expectedBytes != null && expectedBytes > 0) {
+            return "Could not import battery save (.sav): file exceeds the expected ${formatSize(expectedBytes)} save size for this game. Select a matching GBA .sav file."
+        }
         if (expectedBytes != null && expectedBytes > 0 && actualBytes != null && actualBytes >= 0 && actualBytes != expectedBytes) {
             return "Could not import battery save (.sav): expected ${formatSize(expectedBytes)} for this game, got ${formatSize(actualBytes)}. Select a matching GBA .sav file."
         }
@@ -82,6 +119,16 @@ object UserFacingErrorMapper {
     fun backupExportFailed(): String =
         "Could not create the save backup archive. Check available storage and folder write permissions, then try again."
 
+    fun mirrorSyncFailed(syncedCount: Int = 0, failedCount: Int = 0): String = when {
+        syncedCount > 0 && failedCount > 0 ->
+            "Synced $syncedCount save file(s), but $failedCount file(s) failed to write to the mirror folder. Check folder permissions and available space."
+        else ->
+            "Could not write saves to the mirror folder. Check folder permissions and available storage, then try again."
+    }
+
+    fun libraryActionFailed(): String =
+        "Could not complete that library action right now. Please try again."
+
     fun unsupportedOrUnverifiedRom(
         status: RomCompatibilityStatus,
         profileName: String? = null
@@ -110,61 +157,112 @@ object UserFacingErrorMapper {
             "File or folder access was revoked or the item no longer exists. Please select it again."
     }
 
+    fun nullSourceStream(operation: ErrorOperation): String {
+        logInternal(operation, "Source stream returned null", null)
+        return when (operation) {
+            ErrorOperation.LOAD_CORE -> missingCore()
+            ErrorOperation.LOAD_ROM,
+            ErrorOperation.FRONTEND_LAUNCH -> revokedOrMissingSafUri(SafTarget.ROM)
+            ErrorOperation.IMPORT_BATTERY_SAVE -> invalidBatterySave()
+            ErrorOperation.LOAD_SAVE_STATE -> invalidOrIncompatibleSaveState()
+            ErrorOperation.EXPORT_BATTERY_SAVE -> batterySaveExportFailed()
+            ErrorOperation.BACKUP_EXPORT -> revokedOrMissingSafUri(SafTarget.BACKUP_DOCUMENT)
+            ErrorOperation.MIRROR_SYNC,
+            ErrorOperation.SAF_ACCESS -> revokedOrMissingSafUri(SafTarget.SAVES_FOLDER)
+            ErrorOperation.SAVE_STATE -> saveStateWriteFailed()
+            ErrorOperation.LIBRARY_ACTION -> libraryActionFailed()
+            ErrorOperation.STARTUP -> "DualDex encountered a storage error during startup. Check available device storage and try again."
+        }
+    }
+
     fun forRomSwitchFailure(failure: SwitchResult.Failure, coreMissing: Boolean = false): String {
         if (coreMissing) return missingCore()
+        if (failure.cause != null) {
+            logInternal(ErrorOperation.LOAD_ROM, failure.reason, failure.cause)
+        }
+        val root = unwrapCause(failure.cause)
         if (failure.isAccessError) {
-            return if (failure.cause is SecurityException || failure.cause is FileNotFoundException) {
-                revokedOrMissingSafUri(SafTarget.ROM)
-            } else {
-                invalidRom()
+            return when (root) {
+                is SecurityException, is FileNotFoundException -> revokedOrMissingSafUri(SafTarget.ROM)
+                is IOException -> invalidRom()
+                null -> sanitizeUserMessage(failure.reason, revokedOrMissingSafUri(SafTarget.ROM))
+                else -> invalidRom()
             }
         }
-        return when (val cause = failure.cause) {
-            is SecurityException, is FileNotFoundException -> revokedOrMissingSafUri(SafTarget.ROM)
+        return when (root) {
+            is SecurityException -> revokedOrMissingSafUri(SafTarget.ROM)
+            is FileNotFoundException -> romCacheWriteFailed()
             is IOException -> romCacheWriteFailed()
             else -> sanitizeUserMessage(failure.reason, invalidRom())
         }
     }
 
-    fun fromThrowable(throwable: Throwable?, context: ErrorContext): String {
+    fun fromThrowable(throwable: Throwable?, context: ErrorContext): String =
+        fromThrowable(throwable, context.toOperation(), isLocalCachePath = false)
+
+    fun fromThrowable(
+        throwable: Throwable?,
+        operation: ErrorOperation,
+        isLocalCachePath: Boolean = false
+    ): String {
+        logInternal(operation, throwable?.message, throwable)
         val root = unwrapCause(throwable)
         return when (root) {
-            is SecurityException -> when (context) {
-                ErrorContext.ROM_OPEN -> revokedOrMissingSafUri(SafTarget.ROM)
-                ErrorContext.BACKUP_EXPORT -> revokedOrMissingSafUri(SafTarget.BACKUP_DOCUMENT)
-                ErrorContext.BATTERY_SAVE_EXPORT,
-                ErrorContext.BATTERY_SAVE_IMPORT,
-                ErrorContext.SAF_ACCESS -> revokedOrMissingSafUri(SafTarget.SAVES_FOLDER)
+            is SecurityException -> when (operation) {
+                ErrorOperation.LOAD_CORE -> missingCore()
+                ErrorOperation.LOAD_ROM,
+                ErrorOperation.FRONTEND_LAUNCH -> revokedOrMissingSafUri(SafTarget.ROM)
+                ErrorOperation.BACKUP_EXPORT -> revokedOrMissingSafUri(SafTarget.BACKUP_DOCUMENT)
+                ErrorOperation.EXPORT_BATTERY_SAVE,
+                ErrorOperation.IMPORT_BATTERY_SAVE,
+                ErrorOperation.MIRROR_SYNC,
+                ErrorOperation.SAF_ACCESS -> revokedOrMissingSafUri(SafTarget.SAVES_FOLDER)
                 else -> revokedOrMissingSafUri(SafTarget.GENERAL)
             }
-            is FileNotFoundException -> when (context) {
-                ErrorContext.ROM_OPEN -> revokedOrMissingSafUri(SafTarget.ROM)
-                ErrorContext.BATTERY_SAVE_IMPORT -> invalidBatterySave()
-                ErrorContext.SAVE_STATE_LOAD -> invalidOrIncompatibleSaveState()
-                ErrorContext.BACKUP_EXPORT -> revokedOrMissingSafUri(SafTarget.BACKUP_DOCUMENT)
+            is FileNotFoundException -> when {
+                isLocalCachePath && (operation == ErrorOperation.LOAD_ROM || operation == ErrorOperation.FRONTEND_LAUNCH) ->
+                    romCacheWriteFailed()
+                operation == ErrorOperation.LOAD_CORE -> missingCore()
+                operation == ErrorOperation.LOAD_ROM ||
+                    operation == ErrorOperation.FRONTEND_LAUNCH -> revokedOrMissingSafUri(SafTarget.ROM)
+                operation == ErrorOperation.IMPORT_BATTERY_SAVE -> invalidBatterySave()
+                operation == ErrorOperation.EXPORT_BATTERY_SAVE -> batterySaveExportFailed()
+                operation == ErrorOperation.LOAD_SAVE_STATE -> invalidOrIncompatibleSaveState()
+                operation == ErrorOperation.SAVE_STATE -> saveStateWriteFailed()
+                operation == ErrorOperation.BACKUP_EXPORT -> revokedOrMissingSafUri(SafTarget.BACKUP_DOCUMENT)
+                operation == ErrorOperation.MIRROR_SYNC -> revokedOrMissingSafUri(SafTarget.SAVES_FOLDER)
+                operation == ErrorOperation.LIBRARY_ACTION -> libraryActionFailed()
                 else -> revokedOrMissingSafUri(SafTarget.GENERAL)
             }
             is UnsatisfiedLinkError -> missingCore()
             is OutOfMemoryError -> "DualDex ran out of memory while completing this operation. Close other apps and try again."
-            is IOException -> when (context) {
-                ErrorContext.ROM_OPEN -> romCacheWriteFailed()
-                ErrorContext.BATTERY_SAVE_IMPORT -> invalidBatterySave()
-                ErrorContext.BATTERY_SAVE_EXPORT -> batterySaveExportFailed()
-                ErrorContext.SAVE_STATE_LOAD -> invalidOrIncompatibleSaveState()
-                ErrorContext.SAVE_STATE_SAVE -> saveStateWriteFailed()
-                ErrorContext.BACKUP_EXPORT -> backupExportFailed()
-                ErrorContext.SAF_ACCESS -> revokedOrMissingSafUri(SafTarget.SAVES_FOLDER)
-                ErrorContext.STARTUP -> "DualDex encountered a storage error during startup. Check available device storage and try again."
+            is IOException -> when (operation) {
+                ErrorOperation.LOAD_CORE -> missingCore()
+                ErrorOperation.LOAD_ROM,
+                ErrorOperation.FRONTEND_LAUNCH -> romCacheWriteFailed()
+                ErrorOperation.IMPORT_BATTERY_SAVE -> invalidBatterySave()
+                ErrorOperation.EXPORT_BATTERY_SAVE -> batterySaveExportFailed()
+                ErrorOperation.LOAD_SAVE_STATE -> invalidOrIncompatibleSaveState()
+                ErrorOperation.SAVE_STATE -> saveStateWriteFailed()
+                ErrorOperation.BACKUP_EXPORT -> backupExportFailed()
+                ErrorOperation.MIRROR_SYNC -> mirrorSyncFailed()
+                ErrorOperation.SAF_ACCESS -> revokedOrMissingSafUri(SafTarget.SAVES_FOLDER)
+                ErrorOperation.LIBRARY_ACTION -> libraryActionFailed()
+                ErrorOperation.STARTUP -> "DualDex encountered a storage error during startup. Check available device storage and try again."
             }
-            else -> when (context) {
-                ErrorContext.STARTUP -> "DualDex could not finish starting up. Restart the app or reinstall if the problem continues."
-                ErrorContext.ROM_OPEN -> invalidRom()
-                ErrorContext.SAVE_STATE_LOAD -> invalidOrIncompatibleSaveState()
-                ErrorContext.SAVE_STATE_SAVE -> saveStateWriteFailed()
-                ErrorContext.BATTERY_SAVE_IMPORT -> invalidBatterySave()
-                ErrorContext.BATTERY_SAVE_EXPORT -> batterySaveExportFailed()
-                ErrorContext.BACKUP_EXPORT -> backupExportFailed()
-                ErrorContext.SAF_ACCESS -> revokedOrMissingSafUri(SafTarget.GENERAL)
+            else -> when (operation) {
+                ErrorOperation.LOAD_CORE -> missingCore()
+                ErrorOperation.STARTUP -> "DualDex could not finish starting up. Restart the app or reinstall if the problem continues."
+                ErrorOperation.LOAD_ROM,
+                ErrorOperation.FRONTEND_LAUNCH -> invalidRom()
+                ErrorOperation.LOAD_SAVE_STATE -> invalidOrIncompatibleSaveState()
+                ErrorOperation.SAVE_STATE -> saveStateWriteFailed()
+                ErrorOperation.IMPORT_BATTERY_SAVE -> invalidBatterySave()
+                ErrorOperation.EXPORT_BATTERY_SAVE -> batterySaveExportFailed()
+                ErrorOperation.BACKUP_EXPORT -> backupExportFailed()
+                ErrorOperation.MIRROR_SYNC -> mirrorSyncFailed()
+                ErrorOperation.SAF_ACCESS -> revokedOrMissingSafUri(SafTarget.GENERAL)
+                ErrorOperation.LIBRARY_ACTION -> libraryActionFailed()
             }
         }
     }
@@ -178,6 +276,17 @@ object UserFacingErrorMapper {
         if (cleaned.isEmpty()) return fallback
         if (LEAKY_RAW_ERROR_REGEX.containsMatchIn(cleaned)) return fallback
         return cleaned
+    }
+
+    private fun logInternal(operation: ErrorOperation, detail: String?, throwable: Throwable?) {
+        runCatching {
+            val msg = "[$operation] ${detail?.takeIf { it.isNotBlank() } ?: "Operation failed"}"
+            if (throwable != null) {
+                Log.w(TAG, msg, throwable)
+            } else {
+                Log.w(TAG, msg)
+            }
+        }
     }
 
     private fun unwrapCause(throwable: Throwable?): Throwable? {

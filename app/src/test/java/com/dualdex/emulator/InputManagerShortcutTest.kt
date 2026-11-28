@@ -2,6 +2,8 @@ package com.dualdex.emulator
 
 import android.view.KeyEvent
 import com.dualdex.settings.ControllerMappingSummary
+import com.dualdex.settings.HoldSpeedState
+import com.dualdex.settings.SettingsManager
 import com.dualdex.settings.TriggerShortcutMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -89,12 +91,15 @@ class InputManagerShortcutTest {
             ControllerInputRouter.reset()
         }
 
-        // Settings summary matches real bindings and advertises no phantom Turbo/Menu shortcut on X/Y
+        // Settings summary matches real bindings: X/Y are Turbo A / Turbo B in mGBA core (not Unassigned or Menu)
         val rows = ControllerMappingSummary.rows(TriggerShortcutMode.QUICK_SAVE_LOAD, swapAB = false)
         val byControl = rows.associate { it.control to it.action }
-        assertTrue(byControl[ControllerMappingSummary.CONTROL_XY]!!.contains("Unassigned", ignoreCase = true))
-        assertFalse(byControl[ControllerMappingSummary.CONTROL_XY]!!.contains("Turbo", ignoreCase = true))
-        assertFalse(byControl[ControllerMappingSummary.CONTROL_XY]!!.contains("Menu", ignoreCase = true))
+        val xyDesc = byControl[ControllerMappingSummary.CONTROL_XY]!!
+        assertTrue(xyDesc.contains("Turbo A", ignoreCase = true))
+        assertTrue(xyDesc.contains("Turbo B", ignoreCase = true))
+        assertTrue(xyDesc.contains("mGBA", ignoreCase = true))
+        assertFalse(xyDesc.contains("Unassigned", ignoreCase = true))
+        assertFalse(xyDesc.contains("Menu", ignoreCase = true))
         assertEquals("Quick Save (L2) / Quick Load (R2)", byControl[ControllerMappingSummary.CONTROL_L2_R2])
         assertTrue(byControl[ControllerMappingSummary.CONTROL_SELECT_R1]!!.contains("Fast-forward", ignoreCase = true))
 
@@ -112,5 +117,33 @@ class InputManagerShortcutTest {
                 TriggerShortcutMode.DISABLED -> assertTrue(modeRows[ControllerMappingSummary.CONTROL_L2_R2]!!.contains("Disabled"))
             }
         }
+    }
+
+    @Test
+    fun holdSpeedState_handlesDualL2R2PressAndReleaseDeterministically() {
+        val state = HoldSpeedState()
+        assertEquals(0f, state.effectiveSpeed())
+
+        // Hold L2 -> slow-mo, release L2 -> 1x (0f)
+        assertEquals(SettingsManager.HOLD_SLOW_SPEED, state.onTriggerHold(InputManager.Trigger.L2, true))
+        assertEquals(0f, state.onTriggerHold(InputManager.Trigger.L2, false))
+
+        // Hold L2, then hold R2 (most recent wins -> fast), release R2 while L2 still held -> restores slow-mo
+        assertEquals(SettingsManager.HOLD_SLOW_SPEED, state.onTriggerHold(InputManager.Trigger.L2, true))
+        assertEquals(SettingsManager.HOLD_FAST_SPEED, state.onTriggerHold(InputManager.Trigger.R2, true))
+        assertEquals(SettingsManager.HOLD_SLOW_SPEED, state.onTriggerHold(InputManager.Trigger.R2, false))
+        assertEquals(0f, state.onTriggerHold(InputManager.Trigger.L2, false))
+
+        // Hold R2, then hold L2 (most recent wins -> slow), release L2 while R2 still held -> restores fast
+        assertEquals(SettingsManager.HOLD_FAST_SPEED, state.onTriggerHold(InputManager.Trigger.R2, true))
+        assertEquals(SettingsManager.HOLD_SLOW_SPEED, state.onTriggerHold(InputManager.Trigger.L2, true))
+        assertEquals(SettingsManager.HOLD_FAST_SPEED, state.onTriggerHold(InputManager.Trigger.L2, false))
+        assertEquals(0f, state.onTriggerHold(InputManager.Trigger.R2, false))
+
+        // Hold L2, then hold R2, release L2 first -> stays fast until R2 released
+        assertEquals(SettingsManager.HOLD_SLOW_SPEED, state.onTriggerHold(InputManager.Trigger.L2, true))
+        assertEquals(SettingsManager.HOLD_FAST_SPEED, state.onTriggerHold(InputManager.Trigger.R2, true))
+        assertEquals(SettingsManager.HOLD_FAST_SPEED, state.onTriggerHold(InputManager.Trigger.L2, false))
+        assertEquals(0f, state.onTriggerHold(InputManager.Trigger.R2, false))
     }
 }

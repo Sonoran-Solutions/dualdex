@@ -5,6 +5,7 @@ import android.net.Uri
 import android.text.Editable
 import android.text.TextWatcher
 import android.text.TextUtils
+import android.util.Log
 import android.view.View
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -15,6 +16,8 @@ import com.dualdex.companion.CompanionViewModel
 import com.dualdex.companion.RomItem
 import com.dualdex.emulator.RomIdentity
 import com.dualdex.emulator.SaveStateManager
+import com.dualdex.emulator.storage.UserFacingErrorMapper
+import java.io.FileNotFoundException
 import com.dualdex.library.AppUpdater
 import com.dualdex.library.CoverArt
 import com.dualdex.library.LibraryPrefs
@@ -397,20 +400,34 @@ class HomeScreenView(
                 runCatching { CoverArt.fetchSteamGridDbIcon(context, rom.sha256, term, key) }
             }
             result.onSuccess { filterRoms(searchInput.text.toString()) }
-                .onFailure { Toast.makeText(context, "Icon fetch failed: ${it.message}", Toast.LENGTH_LONG).show() }
+                .onFailure { err ->
+                    Log.w("DualDex", "Icon fetch failed: ${err.message}", err)
+                    Toast.makeText(
+                        context,
+                        UserFacingErrorMapper.fromThrowable(err, UserFacingErrorMapper.ErrorOperation.LIBRARY_ACTION),
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
         }
     }
 
     private fun showRomInfo(rom: RomItem) {
         Toast.makeText(context, "Reading ${rom.fileName}…", Toast.LENGTH_SHORT).show()
         viewScope?.launch {
-            val text = withContext(Dispatchers.IO) { runCatching { buildRomInfo(rom) }.getOrElse { "Could not read ROM: ${it.message}" } }
+            val text = withContext(Dispatchers.IO) {
+                runCatching { buildRomInfo(rom) }.getOrElse { err ->
+                    Log.w("DualDex", "Could not read ROM info: ${err.message}", err)
+                    UserFacingErrorMapper.fromThrowable(err, UserFacingErrorMapper.ErrorOperation.LOAD_ROM)
+                }
+            }
             dialog { b -> b.setTitle(displayTitle(rom)).setMessage(text).setPositiveButton("Close", null) }
         }
     }
 
     private fun buildRomInfo(rom: RomItem): String {
-        val sums = RomInfo.checksums(context.contentResolver.openInputStream(rom.uri) ?: error("cannot open"))
+        val stream = context.contentResolver.openInputStream(rom.uri)
+            ?: throw FileNotFoundException("ROM stream returned null")
+        val sums = RomInfo.checksums(stream)
         val h = sums.header
         val identity = RomIdentity.create(sums.sha256, displayTitle(rom))
         val saveDir = SaveStateManager.getInstance(context).getCanonicalRomDir(identity)
@@ -438,7 +455,14 @@ class HomeScreenView(
     private fun dialog(build: (AlertDialog.Builder) -> AlertDialog.Builder) {
         if (!isAttachedToWindow) return
         runCatching { DualDexComponents.showDialog(build(AlertDialog.Builder(context)), owner = this) }
-            .onFailure { Toast.makeText(context, "Could not open dialog: ${it.message}", Toast.LENGTH_SHORT).show() }
+            .onFailure { err ->
+                Log.w("DualDex", "Could not open dialog: ${err.message}", err)
+                Toast.makeText(
+                    context,
+                    UserFacingErrorMapper.fromThrowable(err, UserFacingErrorMapper.ErrorOperation.LIBRARY_ACTION),
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
     }
 
     override fun onAttachedToWindow() {

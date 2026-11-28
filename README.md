@@ -116,17 +116,17 @@ See [docs/EARLY_ACCESS_PLAN.md](docs/EARLY_ACCESS_PLAN.md) for the full roadmap 
 
 ## Controls
 
-Standard GBA controls are mapped to the AYN Thor's physical controls: **D-Pad / Left Stick**, **A / B** (with a Settings toggle to swap physical A/B layout on AYN/Retroid handhelds), **L1 / R1**, **Start**, and **Select**. **Button X / Y** map only to libretro retropad X / Y and have no assigned GBA or DualDex shortcut.
+Standard GBA controls are mapped to the AYN Thor's physical controls: **D-Pad / Left Stick**, **A / B** (with a Settings toggle to swap physical A/B layout on AYN/Retroid handhelds), **L1 / R1**, **Start**, and **Select**. **Button X / Y** are forwarded to libretro (`RETRO_DEVICE_ID_JOYPAD_X` / `Y`), which the shipped mGBA core maps to **Turbo A / Turbo B** (not an app menu shortcut).
 
-App-level shortcuts are implemented on `main` and configurable in Settings (`Settings -> Controls`):
+App-level shortcuts are implemented on `main`; only the **L2 / R2** trigger mode is configurable in Settings (`Settings -> Controls`):
 
 - **L2 / R2** — behaviour follows the Settings "L2 / R2 Behavior" mode:
   - **Quick Save / Load** (default): L2 quick-saves, R2 quick-loads (refuses stale-ROM saves; Quick Load is disabled in RetroAchievements Hardcore mode)
   - **Speed Down / Up**: L2 steps emulation speed down, R2 steps it up (`1x`–`4x`)
   - **Hold Slow / Fast**: holding L2 runs at `0.5x` slow-mo; holding R2 runs at `4x` fast-forward
   - **Disabled**: L2 / R2 perform no action
-- **Select + R1** — hotkey chord that toggles fast-forward between `1x` and your last fast-forward step (with Smart fast-forward optionally dropping to `1x` in menus and on the region map)
-- Shortcut inputs (**L2**, **R2**, and the completing **R1** press of **Select + R1**) are consumed by DualDex and never passed through to the GBA core
+- **Select + R1** — fixed hotkey chord (not configurable) that toggles fast-forward between `1x` and your last fast-forward step (with Smart fast-forward optionally dropping to `1x` in menus and on the region map)
+- Shortcut inputs (**L2**, **R2**, and whichever button — **Select** or **R1** — completes the **Select + R1** chord) are consumed by DualDex and withheld from the GBA core
 
 Further remapping and per-game binding options remain post-beta backlog. Shortcut behaviour is still subject to the remaining hardware soak before `0.9.0-beta.1`.
 

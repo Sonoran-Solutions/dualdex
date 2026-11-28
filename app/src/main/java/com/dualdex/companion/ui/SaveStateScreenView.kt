@@ -398,9 +398,8 @@ class SaveStateScreenView(
 
                 syncSafBtn = DualDexComponents.secondaryButton(context, "Sync to Folder") {
                     val identity = getRomIdentity() ?: return@secondaryButton
-                    performAsyncOperation("Saves synced to mirror folder", "Mirror folder up to date") {
-                        val count = saveStateManager.syncCanonicalToSaf(identity)
-                        count > 0
+                    performDetailedOperation("Saves synced to mirror folder") {
+                        saveStateManager.syncCanonicalToSafOutcome(identity)
                     }
                 }
                 addView(syncSafBtn, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f))
@@ -617,7 +616,7 @@ class SaveStateScreenView(
                 endBusyOperation(operationId)
                 if (isAttachedToWindow) {
                     val message = if (outcome.success) {
-                        successMsg
+                        outcome.userMessage?.takeIf { it.isNotBlank() } ?: successMsg
                     } else {
                         UserFacingErrorMapper.sanitizeUserMessage(
                             outcome.userMessage,
@@ -643,7 +642,7 @@ class SaveStateScreenView(
             "On: in-game saves are also copied to <rom>.sav in the shared folder. A save changed by another " +
                 "emulator is never overwritten; use LOAD SAVE to bring it in."
         } else {
-            "Off. Pick a folder (e.g. RetroArch/saves/mGBA) to keep a plain <rom>.sav that other emulators can use."
+            "Off. Pick the folder where your other emulator stores battery saves to keep a plain <rom>.sav that other emulators can use."
         }
         if (identity == null || !identity.isValid) {
             hasUndo = false

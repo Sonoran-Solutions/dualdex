@@ -80,6 +80,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
     private val audioDriver = AudioDriver(32768)
     private var romScanJob: kotlinx.coroutines.Job? = null
     @Volatile private var coreLoadFailureMessage: String? = null
+    private val holdSpeedState = com.dualdex.settings.HoldSpeedState()
 
     private fun dpToPx(dp: Int): Int = (dp * resources.displayMetrics.density).toInt()
 
@@ -187,12 +188,13 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
             settingsManager.savesFolderUri = uri.toString()
             CoroutineScope(Dispatchers.IO).launch {
                 val identity = viewModel.activeRomIdentity.value
-                val count = if (identity != null && identity.isValid) {
-                    saveStateManager.syncCanonicalToSaf(identity)
-                } else 0
+                val outcome = if (identity != null && identity.isValid) {
+                    saveStateManager.syncCanonicalToSafOutcome(identity)
+                } else null
                 withContext(Dispatchers.Main) {
-                    if (count > 0) {
-                        Toast.makeText(this@MainActivity, "Synced $count save file(s) to selected folder!", Toast.LENGTH_SHORT).show()
+                    val msg = outcome?.userMessage
+                    if (!msg.isNullOrBlank()) {
+                        Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
                     }
                     companionPresentation?.refreshSavesTab()
                     currentCompanionScreenView?.refreshSavesTab()
@@ -387,6 +389,13 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
             displayManager?.registerDisplayListener(this, null)
 
             // 5. Apply feature gates
+            if (settingsManager.isSchemaReadOnly) {
+                Toast.makeText(
+                    this,
+                    "Settings and saves belong to a newer DualDex version; changes stay disabled to protect your data.",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
             viewModel.setBattleAutoOpenEnabled(settingsManager.isBattleAutoOpenEnabled)
             viewModel.setInteractiveBattleControlsEnabled(settingsManager.isInteractiveBattleControlsEnabled)
             viewModel.setMoveTileDamageShown(settingsManager.isMoveTileDamageShown)
@@ -620,13 +629,13 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
     }
 
     private fun onTriggerHold(trigger: InputManager.Trigger, held: Boolean) {
-        if (settingsManager.triggerShortcutMode != TriggerShortcutMode.HOLD_SPEED) return
-        val emu = emulatorView ?: return
-        emu.holdSpeed = when {
-            held && trigger == InputManager.Trigger.L2 -> SettingsManager.HOLD_SLOW_SPEED
-            held -> SettingsManager.HOLD_FAST_SPEED
-            else -> 0f
+        if (settingsManager.triggerShortcutMode != TriggerShortcutMode.HOLD_SPEED) {
+            holdSpeedState.reset()
+            emulatorView?.holdSpeed = 0f
+            return
         }
+        val emu = emulatorView ?: return
+        emu.holdSpeed = holdSpeedState.onTriggerHold(trigger, held)
     }
 
     /** Explicit speed step: applied now and remembered for this ROM (and as the global default). */
@@ -918,6 +927,8 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
 
     override fun onPause() {
         super.onPause()
+        holdSpeedState.reset()
+        emulatorView?.holdSpeed = 0f
         emulatorView?.onPause()
         audioDriver.stop()
         // Auto-flush cartridge battery save (.sav) and save auto-resume state on pause
@@ -949,7 +960,10 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
     private val inputPrefsListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
         emulatorView?.setSwapAB(settingsManager.swapAB)
         touchOverlay?.mode = settingsManager.touchOverlayMode
-        if (settingsManager.triggerShortcutMode != TriggerShortcutMode.HOLD_SPEED) emulatorView?.holdSpeed = 0f
+        if (settingsManager.triggerShortcutMode != TriggerShortcutMode.HOLD_SPEED) {
+            holdSpeedState.reset()
+            emulatorView?.holdSpeed = 0f
+        }
     }
 
     override fun onDestroy() {

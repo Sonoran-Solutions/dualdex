@@ -1,6 +1,5 @@
 package com.dualdex.companion.ui
 
-import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.graphics.Typeface
@@ -12,6 +11,7 @@ import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -20,14 +20,18 @@ import android.widget.ScrollView
 import android.widget.TextView
 import com.dualdex.companion.CompanionViewModel
 import com.dualdex.romhack.RomHackProfile
+import java.io.ByteArrayInputStream
 import java.net.URI
 import java.util.Locale
 
 /**
- * Pure JVM WebView URL normalization and navigation policy for [DocsScreenView].
+ * Pure JVM WebView URL normalization, navigation policy, and subresource/POST request gate
+ * for [DocsScreenView].
  *
- * Enforces HTTPS preference, blocks dangerous schemes (`javascript:`, `file:`, `content:`, `data:`),
- * and routes links outside the active documentation host to the external system browser.
+ * Enforces HTTPS preference without double-escaping percent-encoded paths/queries, normalizes
+ * default ports (`:80` / `:443`), blocks dangerous schemes (`javascript:`, `file:`, `content:`,
+ * `data:`), restricts external browser launches to main-frame navigation only, and blocks
+ * cross-host form POSTs and non-HTTPS requests at interception time.
  */
 object DocsWebViewPolicy {
 
@@ -38,24 +42,31 @@ object DocsWebViewPolicy {
         data class Block(val reason: String) : NavDecision()
     }
 
+    sealed class RequestDecision {
+        data object Allow : RequestDecision()
+        data class Block(val reason: String) : RequestDecision()
+    }
+
     private val ALLOWED_WEB_SCHEMES = setOf("https", "http")
+    private val BLOCKED_CROSS_HOST_FETCH_DESTS = setOf("document", "iframe", "frame", "object", "embed")
 
     /**
-     * Validates a documentation URL and normalizes `http://` to `https://`.
-     * Returns `null` for blank, malformed, hostless, or non-HTTP(S) URLs.
+     * Validates a documentation URL, normalizes `http://` to `https://`, strips default ports
+     * (`:80` / `:443`), and preserves raw percent-encoded path/query/fragment segments.
+     * Returns `null` for blank, malformed, hostless, userinfo-bearing, or non-HTTP(S) URLs.
      */
     fun normalizeDocsUrl(rawUrl: String?): String? {
         val trimmed = rawUrl?.trim().orEmpty()
         if (trimmed.isEmpty()) return null
         val uri = parseValidWebUri(trimmed) ?: return null
-        return if (uri.scheme.equals("http", ignoreCase = true)) {
-            upgradeUriToHttps(uri)
-        } else {
-            uri.toString()
-        }
+        return buildNormalizedHttpsString(uri)
     }
 
-    fun decideNavigation(targetUrl: String?, activeDocsUrl: String?): NavDecision {
+    fun decideNavigation(
+        targetUrl: String?,
+        activeDocsUrl: String?,
+        isForMainFrame: Boolean = true
+    ): NavDecision {
         val trimmed = targetUrl?.trim().orEmpty()
         if (trimmed.isEmpty()) {
             return NavDecision.Block("Blocked empty URL")
@@ -70,20 +81,73 @@ object DocsWebViewPolicy {
 
         if (activeHost != null && targetHost == activeHost && portsCompatible(targetUri, activeUri)) {
             return if (targetUri.scheme.equals("http", ignoreCase = true)) {
-                val upgraded = upgradeUriToHttps(targetUri)
+                if (!isForMainFrame) {
+                    return NavDecision.Block("Blocked non-HTTPS subframe navigation")
+                }
+                val upgraded = buildNormalizedHttpsString(targetUri)
                     ?: return NavDecision.Block("Could not upgrade documentation link to HTTPS")
                 NavDecision.UpgradeToHttpsInWebView(upgraded)
             } else {
-                NavDecision.AllowInWebView(targetUri.toString())
+                val normalized = buildNormalizedHttpsString(targetUri) ?: targetUri.toString()
+                NavDecision.AllowInWebView(normalized)
             }
         }
 
-        val externalPreferred = if (targetUri.scheme.equals("http", ignoreCase = true)) {
-            upgradeUriToHttps(targetUri) ?: targetUri.toString()
-        } else {
-            targetUri.toString()
+        if (!isForMainFrame) {
+            return NavDecision.Block("Blocked cross-host subframe navigation")
         }
+
+        val externalPreferred = buildNormalizedHttpsString(targetUri) ?: targetUri.toString()
         return NavDecision.OpenInExternalBrowser(externalPreferred)
+    }
+
+    /**
+     * Evaluates network requests intercepted via `WebViewClient.shouldInterceptRequest`.
+     * Blocks non-HTTPS / disallowed schemes, cross-host form POSTs (any non-GET/HEAD method),
+     * cross-host main-frame requests, and cross-host embedded document/iframe loads.
+     */
+    fun decideRequest(
+        requestUrl: String?,
+        method: String?,
+        isForMainFrame: Boolean,
+        activeDocsUrl: String?,
+        requestHeaders: Map<String, String> = emptyMap()
+    ): RequestDecision {
+        val trimmed = requestUrl?.trim().orEmpty()
+        if (trimmed.isEmpty()) {
+            return RequestDecision.Block("Blocked empty request URL")
+        }
+        val targetUri = parseValidWebUri(trimmed)
+            ?: return RequestDecision.Block("Blocked unsafe or malformed request URL")
+        if (!targetUri.scheme.equals("https", ignoreCase = true)) {
+            return RequestDecision.Block("Blocked non-HTTPS request")
+        }
+
+        val normalizedActive = normalizeDocsUrl(activeDocsUrl)
+            ?: return RequestDecision.Block("Blocked request without active docs origin")
+        val activeUri = parseValidWebUri(normalizedActive)
+            ?: return RequestDecision.Block("Blocked request without valid docs origin")
+
+        val sameOrigin = targetUri.host.equals(activeUri.host, ignoreCase = true) &&
+            portsCompatible(targetUri, activeUri)
+        val normalizedMethod = method?.trim()?.uppercase(Locale.ROOT)?.ifEmpty { "GET" } ?: "GET"
+
+        if (!sameOrigin) {
+            if (normalizedMethod != "GET" && normalizedMethod != "HEAD") {
+                return RequestDecision.Block("Blocked cross-host $normalizedMethod request")
+            }
+            if (isForMainFrame) {
+                return RequestDecision.Block("Blocked cross-host main-frame request")
+            }
+            val fetchDest = requestHeaders.entries
+                .firstOrNull { it.key.equals("Sec-Fetch-Dest", ignoreCase = true) }
+                ?.value?.trim()?.lowercase(Locale.ROOT)
+            if (fetchDest != null && fetchDest in BLOCKED_CROSS_HOST_FETCH_DESTS) {
+                return RequestDecision.Block("Blocked cross-host $fetchDest request")
+            }
+        }
+
+        return RequestDecision.Allow
     }
 
     private fun parseValidWebUri(raw: String): URI? {
@@ -97,13 +161,16 @@ object DocsWebViewPolicy {
         return uri
     }
 
+    private fun isDefaultWebPort(uri: URI): Boolean =
+        uri.port == -1 ||
+            (uri.scheme.equals("http", ignoreCase = true) && uri.port == 80) ||
+            (uri.scheme.equals("https", ignoreCase = true) && uri.port == 443)
+
     private fun portsCompatible(targetUri: URI, activeUri: URI): Boolean {
-        val targetPort = effectivePort(targetUri)
-        val activePort = effectivePort(activeUri)
-        if (targetUri.scheme.equals("http", ignoreCase = true) && targetUri.port == -1 && activePort == 443) {
+        if (isDefaultWebPort(targetUri) && isDefaultWebPort(activeUri)) {
             return true
         }
-        return targetPort == activePort
+        return effectivePort(targetUri) == effectivePort(activeUri)
     }
 
     private fun effectivePort(uri: URI): Int = when {
@@ -113,26 +180,33 @@ object DocsWebViewPolicy {
         else -> -1
     }
 
-    private fun upgradeUriToHttps(uri: URI): String? = runCatching {
-        val newPort = if (uri.port == 80) -1 else uri.port
-        URI(
-            "https",
-            null,
-            uri.host,
-            newPort,
-            uri.rawPath,
-            uri.rawQuery,
-            uri.rawFragment
-        ).toString()
+    /**
+     * Reconstructs an HTTPS URI string from raw components rather than `URI(scheme, ...)`'s
+     * unencoded 7-argument constructor so `%20` and `%2F` are never double-escaped to `%2520`.
+     */
+    private fun buildNormalizedHttpsString(uri: URI): String? = runCatching {
+        val host = uri.host?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        if (host.isEmpty()) return null
+        val keepPort = if (isDefaultWebPort(uri)) -1 else uri.port
+        val portPart = if (keepPort > 0) ":$keepPort" else ""
+        val rawPath = uri.rawPath.orEmpty()
+        val rawQuery = uri.rawQuery?.let { "?$it" }.orEmpty()
+        val rawFragment = uri.rawFragment?.let { "#$it" }.orEmpty()
+        val rebuilt = "https://$host$portPart$rawPath$rawQuery$rawFragment"
+        URI(rebuilt)
+        rebuilt
     }.getOrNull()
 }
 
 /**
  * Pure JVM builder for profile-scoped offline documentation shown when no online `docsUrl`
  * is active. Ensures hack-specific content (e.g. Ghost Grey variants) never leaks into
- * unrelated profiles or the no-ROM state.
+ * unrelated profiles or the no-ROM state, and never claims live companion features are active
+ * when [exactRuntimeVerified] is false.
  */
 object OfflineGuideContent {
+
+    private val GHOST_GREY_CANONICAL_IDS = setOf("ghost_grey")
 
     data class GuideDocument(
         val subtitle: String,
@@ -141,12 +215,12 @@ object OfflineGuideContent {
     )
 
     fun isGhostGreyProfile(profile: RomHackProfile): Boolean =
-        profile.id.equals("ghost_grey", ignoreCase = true) ||
-            profile.name.contains("Ghost Grey", ignoreCase = true)
+        profile.id.trim().lowercase(Locale.ROOT) in GHOST_GREY_CANONICAL_IDS
 
     fun build(
         profile: RomHackProfile,
-        hasActiveRom: Boolean = !RomHackProfile.isUnsupportedPlaceholder(profile)
+        hasActiveRom: Boolean = !RomHackProfile.isUnsupportedPlaceholder(profile),
+        exactRuntimeVerified: Boolean = profile.isVerified && profile.memoryLayoutVerified
     ): GuideDocument {
         if (!hasActiveRom || RomHackProfile.isUnsupportedPlaceholder(profile)) {
             val subtitle = if (!hasActiveRom) "DualDex Reference · Offline" else "Active ROM · Offline Guide"
@@ -185,10 +259,18 @@ object OfflineGuideContent {
             isGhostGreyProfile(profile) -> {
                 sb.appendLine()
                 sb.appendLine("Ghost Grey Notes & Notable Regional Variants:")
-                sb.appendLine("• Profile Status: Recognized / unverified (emulation and saves work normally).")
+                sb.appendLine("• Profile Status: Recognized / unverified (emulation and saves work normally; live companion features stay disabled).")
                 sb.appendLine("• Lichtoise (#500): Water / Ghost (Base: 79/63/100/85/105/78)")
                 sb.appendLine("• Spectrasaur (#501): Grass / Ghost (Base: 80/82/83/100/100/80)")
                 sb.append("• Phantomander (#502): Fire / Ghost (Base: 78/84/78/109/85/100)")
+            }
+            !exactRuntimeVerified -> {
+                sb.appendLine()
+                sb.appendLine("Companion Status:")
+                sb.append(
+                    "• Recognized / unverified build for $profileTitle: emulation and saves work normally, " +
+                        "but live memory reads, Battle Console, Map, and live companion calculator features stay disabled until an exact verified ROM is loaded."
+                )
             }
             profile.id == "vanilla_firered" || profile.id == "vanilla_emerald" -> {
                 sb.appendLine()
@@ -224,17 +306,19 @@ object OfflineGuideContent {
  * Redesigned Docs companion screen adhering to the Quiet Handheld Companion design system.
  * Delivers maximum viewing area for web documentation, a compact navigation toolbar (Back,
  * Forward, Reload, Browser), profile-accurate offline fallback notes, hardened HTTPS-first
- * WebView settings, and a safe cached WebView lifecycle that survives tab switches without destruction.
+ * WebView settings (JavaScript disabled), and a safe cached WebView lifecycle that survives
+ * tab switches without destruction.
  */
-@SuppressLint("SetJavaScriptEnabled")
 class DocsScreenView(
     context: Context,
     private val viewModel: CompanionViewModel
 ) : LinearLayout(context) {
 
     private val webView: WebView = WebView(context).apply {
-        settings.javaScriptEnabled = true
-        settings.domStorageEnabled = true
+        settings.javaScriptEnabled = false
+        settings.domStorageEnabled = false
+        settings.javaScriptCanOpenWindowsAutomatically = false
+        settings.setSupportMultipleWindows(false)
         settings.loadWithOverviewMode = true
         settings.useWideViewPort = true
         settings.allowFileAccess = false
@@ -365,21 +449,58 @@ class DocsScreenView(
         // 2. Full-height WebView
         webView.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                val isForMainFrame = request?.isForMainFrame ?: true
                 val targetUrl = request?.url?.toString()
-                return when (val decision = DocsWebViewPolicy.decideNavigation(targetUrl, activeNormalizedDocsUrl)) {
+                return when (
+                    val decision = DocsWebViewPolicy.decideNavigation(
+                        targetUrl = targetUrl,
+                        activeDocsUrl = activeNormalizedDocsUrl,
+                        isForMainFrame = isForMainFrame
+                    )
+                ) {
                     is DocsWebViewPolicy.NavDecision.AllowInWebView -> false
                     is DocsWebViewPolicy.NavDecision.UpgradeToHttpsInWebView -> {
-                        view?.loadUrl(decision.httpsUrl)
+                        if (isForMainFrame) {
+                            view?.loadUrl(decision.httpsUrl)
+                        }
                         true
                     }
                     is DocsWebViewPolicy.NavDecision.OpenInExternalBrowser -> {
-                        openInExternalBrowser(decision.url)
+                        if (isForMainFrame) {
+                            openInExternalBrowser(decision.url)
+                        }
                         true
                     }
                     is DocsWebViewPolicy.NavDecision.Block -> {
-                        showStatusBanner("Blocked unsafe or unsupported navigation link.", isError = true)
+                        if (isForMainFrame) {
+                            showStatusBanner("Blocked unsafe or unsupported navigation link.", isError = true)
+                        }
                         true
                     }
+                }
+            }
+
+            override fun shouldInterceptRequest(
+                view: WebView?,
+                request: WebResourceRequest?
+            ): WebResourceResponse? {
+                val decision = DocsWebViewPolicy.decideRequest(
+                    requestUrl = request?.url?.toString(),
+                    method = request?.method,
+                    isForMainFrame = request?.isForMainFrame ?: false,
+                    activeDocsUrl = activeNormalizedDocsUrl,
+                    requestHeaders = request?.requestHeaders ?: emptyMap()
+                )
+                return when (decision) {
+                    DocsWebViewPolicy.RequestDecision.Allow -> null
+                    is DocsWebViewPolicy.RequestDecision.Block -> WebResourceResponse(
+                        "text/plain",
+                        "utf-8",
+                        403,
+                        "Blocked",
+                        emptyMap(),
+                        ByteArrayInputStream(ByteArray(0))
+                    )
                 }
             }
 
@@ -457,7 +578,9 @@ class DocsScreenView(
 
     fun refreshUI() {
         val profile = viewModel.activeProfile.value
+        val trust = viewModel.runtimeRomTrust.value
         val hasActiveRom = viewModel.activeRomIdentity.value != null ||
+            trust.hasActiveRom ||
             !RomHackProfile.isUnsupportedPlaceholder(profile)
         val docsUrl = DocsWebViewPolicy.normalizeDocsUrl(profile.docsUrl)
         activeNormalizedDocsUrl = docsUrl
@@ -476,7 +599,12 @@ class DocsScreenView(
             }
             updateNavButtons()
         } else {
-            val guide = OfflineGuideContent.build(profile, hasActiveRom)
+            webView.stopLoading()
+            val guide = OfflineGuideContent.build(
+                profile = profile,
+                hasActiveRom = hasActiveRom,
+                exactRuntimeVerified = trust.exactRuntimeVerified
+            )
             subtitleView.text = guide.subtitle
             browserBtn.visibility = View.GONE
             backBtn.visibility = View.GONE

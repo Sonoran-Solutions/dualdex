@@ -132,9 +132,14 @@ class SettingsScreenView(
         val profile = viewModel.activeProfile.value
         val hasActiveRom = identity != null
         val cpuAbi = Build.SUPPORTED_ABIS?.firstOrNull().orEmpty().ifBlank { "unknown" }
-        val locatedCoreFilename = CoreLocator.locate(context.applicationInfo?.nativeLibraryDir)?.name ?: ""
+        val locatedCoreFilename = CoreLocator.locate(context.applicationInfo?.nativeLibraryDir)?.name
         val romTitle = if (hasActiveRom) {
-            viewModel.activeRomTitle.value.ifBlank { identity?.displayName.orEmpty() }.takeIf { it.isNotBlank() }
+            DiagnosticsFormatter.selectSafeRomTitle(
+                headerTitle = viewModel.activeRomHeaderTitle.value,
+                profileId = profile.id,
+                profileName = profile.name,
+                compatibilityStatus = trust.activeStatus
+            )
         } else {
             null
         }

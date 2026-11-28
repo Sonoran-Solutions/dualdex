@@ -42,7 +42,7 @@ object ControllerMappingSummary {
     ): List<MappingRow> = listOf(
         MappingRow(CONTROL_DPAD, "GBA Directional Movement"),
         MappingRow(CONTROL_AB, abMappingText(swapAB)),
-        MappingRow(CONTROL_XY, "Unassigned on GBA (no app shortcut)"),
+        MappingRow(CONTROL_XY, "Turbo A (X) / Turbo B (Y) (mGBA core)"),
         MappingRow(CONTROL_L1_R1, "GBA Left / Right Triggers"),
         MappingRow(CONTROL_L2_R2, triggerMappingText(triggerShortcutMode)),
         MappingRow(CONTROL_START_SELECT, "GBA Start / Select Buttons"),
@@ -55,7 +55,7 @@ object ControllerMappingSummary {
         }
         val expectedMask = InputManager.BTN_SELECT or InputManager.BTN_R
         return if (ffChord?.mask == expectedMask) {
-            "Toggle Fast-forward (1x / last step)"
+            "Toggle Fast-forward (fixed chord, 1x / last step)"
         } else {
             "Unbound"
         }

@@ -18,7 +18,8 @@ class PartySlotModelTest {
         shiny: Boolean = false,
         isEgg: Boolean = false,
         selected: Boolean = false,
-        isFallenNuzlocke: Boolean = false
+        isFallenNuzlocke: Boolean = false,
+        isActiveLead: Boolean = false
     ) = PartySlotState(
         name = name,
         level = level,
@@ -29,7 +30,8 @@ class PartySlotModelTest {
         shiny = shiny,
         isEgg = isEgg,
         selected = selected,
-        isFallenNuzlocke = isFallenNuzlocke
+        isFallenNuzlocke = isFallenNuzlocke,
+        isActiveLead = isActiveLead
     )
 
     @Test

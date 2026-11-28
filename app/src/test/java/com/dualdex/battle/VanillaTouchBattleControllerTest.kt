@@ -6,12 +6,12 @@ import com.dualdex.emulator.LibretroCoreBridge
 import com.dualdex.emulator.LibretroCoreCoordinator
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
-import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
-import kotlin.coroutines.CoroutineContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -55,6 +55,7 @@ internal class FakeGbaBattleMachine(
 
     var initialPartyCursorOnOpen: Int? = 0
     var reorderOnPartyMenuOpen: ((List<Long>, List<Boolean>) -> Pair<List<Long>, List<Boolean>>)? = null
+    var moveMenuDelayPolls = 0
     var partyMenuDelayPolls = 0
     var partyCursorStallRemaining = 0
 
@@ -71,7 +72,12 @@ internal class FakeGbaBattleMachine(
     )
 
     fun context(): VanillaBattleControlContext {
-        if (uiState == BattleUiState.ANIMATION_OR_TEXT && partyMenuDelayPolls > 0) {
+        if (uiState == BattleUiState.ANIMATION_OR_TEXT && moveMenuDelayPolls > 0) {
+            moveMenuDelayPolls--
+            if (moveMenuDelayPolls == 0) {
+                uiState = BattleUiState.MOVE_MENU
+            }
+        } else if (uiState == BattleUiState.ANIMATION_OR_TEXT && partyMenuDelayPolls > 0) {
             partyMenuDelayPolls--
             if (partyMenuDelayPolls == 0) {
                 enterPartyMenu()
@@ -124,6 +130,14 @@ internal class FakeGbaBattleMachine(
         return true
     }
 
+    override suspend fun sendFrameButton(buttonMask: Int, settleFrames: Int): Boolean {
+        return sendAuthorizedButton(buttonMask, 0L, 0L, stateGeneration)
+    }
+
+    override suspend fun waitFrames(frames: Int): Boolean {
+        return isInteractiveAllowed && !failNextButton
+    }
+
     private fun applyButton(buttonMask: Int) {
         when (uiState) {
             BattleUiState.COMMAND_MENU -> when (buttonMask) {
@@ -132,7 +146,11 @@ internal class FakeGbaBattleMachine(
                 InputManager.BTN_UP -> actionCursor = actionCursor and 1
                 InputManager.BTN_DOWN -> actionCursor = actionCursor or 2
                 InputManager.BTN_A -> when (actionCursor) {
-                    0 -> uiState = BattleUiState.MOVE_MENU
+                    0 -> if (moveMenuDelayPolls > 0) {
+                        uiState = BattleUiState.ANIMATION_OR_TEXT
+                    } else {
+                        uiState = BattleUiState.MOVE_MENU
+                    }
                     1 -> uiState = BattleUiState.BAG_MENU
                     2 -> if (partyMenuDelayPolls > 0) {
                         uiState = BattleUiState.ANIMATION_OR_TEXT
@@ -299,6 +317,20 @@ class VanillaTouchBattleControllerTest {
         )
         assertTrue(unknownMoves.controller().selectMove(0) { unknownMoves.context() } is TouchBattleOutcome.Refused)
         assertTrue(unknownMoves.recordedButtons.isEmpty())
+
+        // Delayed transition into MOVE_MENU waits for entry; failed transition aborts without confirming a move.
+        val delayedMoveMenu = FakeGbaBattleMachine(uiState = BattleUiState.COMMAND_MENU).apply {
+            moveMenuDelayPolls = 2
+        }
+        assertEquals(TouchBattleOutcome.Accepted, delayedMoveMenu.controller().selectMove(3) { delayedMoveMenu.context() })
+        assertEquals(3, delayedMoveMenu.selectedMove)
+
+        val stuckBeforeMoveMenu = FakeGbaBattleMachine(uiState = BattleUiState.COMMAND_MENU).apply {
+            moveMenuDelayPolls = VanillaTouchBattleController.MAX_MOVE_MENU_POLL_STEPS + 5
+        }
+        assertTrue(stuckBeforeMoveMenu.controller().selectMove(3) { stuckBeforeMoveMenu.context() } is TouchBattleOutcome.Aborted)
+        assertNull(stuckBeforeMoveMenu.selectedMove)
+        assertEquals(1, stuckBeforeMoveMenu.recordedButtons.count { it == InputManager.BTN_A })
     }
 
     @Test
@@ -605,22 +637,26 @@ class VanillaTouchBattleControllerTest {
             override fun loadRom(romPath: String) = true
             override fun loadState(statePath: String) = true
             override fun loadSaveRam(savePath: String) = true
+            override fun stepFrame() = true
         }
         val core = LibretroCoreCoordinator(bridge)
+        assertTrue(core.loadRom("synthetic.gba"))
         val dispatcher = DefaultBattleInputDispatcher { core }
         val controller = VanillaTouchBattleController(
             dispatcher = dispatcher,
             pressMs = 1L,
             delayMs = 0L,
-            pollDelayMs = 0L
+            pollDelayMs = 0L,
+            settleFrames = 0
         )
-        val ctx = VanillaBattleControlContext(
+        var currentUiState = BattleUiState.COMMAND_MENU
+        fun liveCtx() = VanillaBattleControlContext(
             exactRuntimeVerified = true,
             userEnabled = true,
             inBattle = true,
             isWildBattle = true,
             playerBattlerCount = 1,
-            uiState = BattleUiState.MOVE_MENU,
+            uiState = currentUiState,
             activePartySlot = 0,
             partyPids = listOf(101L),
             partyAliveMask = listOf(true),
@@ -635,17 +671,27 @@ class VanillaTouchBattleControllerTest {
             // 1. Holding a physical button before the macro aborts cleanly with zero deadlock.
             ControllerInputRouter.setPhysicalMask(InputManager.BTN_RIGHT)
             val heldOutcome = withTimeout(2_000L) {
-                controller.selectMove(1) { ctx }
+                controller.selectMove(1) { liveCtx() }
             }
             assertEquals(TouchBattleOutcome.Aborted("Physical button held"), heldOutcome)
 
-            // 2. With no physical button held, the macro completes inside exclusive automation
-            //    without deadlocking, suppresses mid-macro physical D-pad presses, and prevents both
-            //    independent and token-inheriting child coroutines from interleaving timed presses.
+            // 2. Paused / zero-frame core must abort fail-closed and never report Accepted.
             ControllerInputRouter.setPhysicalMask(0)
-            val macroEntered = CompletableDeferred<CoroutineContext>()
+            core.emulationRunning = false
+            val stalledOutcome = withTimeout(2_000L) {
+                controller.selectMove(1) { liveCtx() }
+            }
+            assertTrue("Zero-frame stalled core must abort, not accept", stalledOutcome is TouchBattleOutcome.Aborted)
+            assertEquals(0L, core.completedFrames)
+
+            // 3. Exclusive automation suppresses mid-macro physical D-pad presses, rejects a
+            //    structured child coroutine inheriting the session token immediately (no deadlock),
+            //    and blocks an independent concurrent coroutine until teardown.
+            ControllerInputRouter.setPhysicalMask(0)
+            val macroEntered = CompletableDeferred<Unit>()
             val releaseMacro = CompletableDeferred<Unit>()
             var concurrentEnteredDuringExclusive = false
+            var structuredChildResult: Boolean? = null
             val exclusiveOwnerJob = async(start = CoroutineStart.UNDISPATCHED) {
                 dispatcher.withExclusiveAutomation {
                     // Inject physical input mid-session: effective mask must suppress it.
@@ -654,13 +700,21 @@ class VanillaTouchBattleControllerTest {
                     // Owning coroutine can send timed authorized buttons without deadlocking.
                     assertTrue(dispatcher.sendAuthorizedButton(InputManager.BTN_UP, 1L, 0L, core.stateGeneration))
                     assertEquals(0, ControllerInputRouter.getEffectiveMask() and InputManager.BTN_RIGHT)
-                    // Signal only AFTER the owner's press finishes so inputMutex is free and only
-                    // automationMutex guards the session when contenders start.
-                    macroEntered.complete(currentCoroutineContext())
+                    // A real structured child launched inside withExclusiveAutomation inherits the
+                    // token with a distinct Job and must be rejected immediately (never deadlock).
+                    structuredChildResult = coroutineScope {
+                        async {
+                            dispatcher.sendAuthorizedButton(InputManager.BTN_B, 0L, 0L, core.stateGeneration)
+                        }.await()
+                    }
+                    // Signal after the owner's press finishes so inputMutex is free and only
+                    // automationMutex guards the session when external contenders start.
+                    macroEntered.complete(Unit)
                     releaseMacro.await()
                 }
             }
-            val capturedExclusiveContext = macroEntered.await()
+            macroEntered.await()
+            assertEquals(false, structuredChildResult)
 
             val intruderJob = async(start = CoroutineStart.UNDISPATCHED) {
                 val ok = dispatcher.sendAuthorizedButton(InputManager.BTN_B, 0L, 0L, core.stateGeneration)
@@ -669,40 +723,45 @@ class VanillaTouchBattleControllerTest {
                 }
                 ok
             }
-            // A child coroutine inheriting the exclusive context's token still has a distinct Job
-            // and must also block on automationMutex until the owning session exits. With zero
-            // duration and inputMutex free, any bypass of automationMutex completes immediately.
-            val inheritedTokenIntruderJob = async(
-                context = capturedExclusiveContext + Job(),
-                start = CoroutineStart.UNDISPATCHED
-            ) {
-                val ok = dispatcher.sendAuthorizedButton(InputManager.BTN_B, 0L, 0L, core.stateGeneration)
-                if (!releaseMacro.isCompleted) {
-                    concurrentEnteredDuringExclusive = true
-                }
-                ok
-            }
-            // Yield so any undispatched/zero-duration bypass would finish before the assertion.
             kotlinx.coroutines.yield()
             assertFalse("Concurrent timed press must not interleave with exclusive session", intruderJob.isCompleted)
-            assertFalse("Token-inheriting child coroutine must not bypass automationMutex", inheritedTokenIntruderJob.isCompleted)
             assertFalse(concurrentEnteredDuringExclusive)
 
             releaseMacro.complete(Unit)
             withTimeout(2_000L) {
                 exclusiveOwnerJob.await()
                 assertTrue(intruderJob.await())
-                assertTrue(inheritedTokenIntruderJob.await())
             }
             assertFalse(concurrentEnteredDuringExclusive)
 
-            // End-to-end controller selectMove through real DefaultBattleInputDispatcher.
+            // 4. End-to-end frame-acknowledged selectMove through real DefaultBattleInputDispatcher
+            //    verifies entry from COMMAND_MENU into MOVE_MENU as real core frames advance.
             ControllerInputRouter.setPhysicalMask(0)
-            val acceptedOutcome = withTimeout(2_000L) {
-                controller.selectMove(1) { ctx }
+            currentUiState = BattleUiState.COMMAND_MENU
+            core.emulationRunning = true
+            val frameDriver = launch {
+                var sawFirstA = false
+                while (isActive) {
+                    if (!sawFirstA && (ControllerInputRouter.getEffectiveMask() and InputManager.BTN_A) != 0) {
+                        sawFirstA = true
+                        currentUiState = BattleUiState.MOVE_MENU
+                    }
+                    core.stepFrame()
+                    kotlinx.coroutines.delay(1L)
+                }
             }
-            assertEquals(TouchBattleOutcome.Accepted, acceptedOutcome)
-            assertEquals(0, ControllerInputRouter.getEffectiveMask())
+            try {
+                val acceptedOutcome = withTimeout(2_000L) {
+                    controller.selectMove(1) { liveCtx() }
+                }
+                assertEquals(TouchBattleOutcome.Accepted, acceptedOutcome)
+                assertTrue("Expected real core frames to advance", core.completedFrames > 0L)
+                assertEquals(BattleUiState.MOVE_MENU, currentUiState)
+                assertEquals(0, ControllerInputRouter.getEffectiveMask())
+            } finally {
+                frameDriver.cancel()
+                core.emulationRunning = false
+            }
         } finally {
             ControllerInputRouter.reset()
             ControllerInputRouter.coordinatorProvider = prevProvider

@@ -435,11 +435,12 @@ class CompanionViewModel(
         val pack = activeGameDataPack
         val sha = _activeRomIdentity.value?.sha256?.lowercase()
         val gameId = _activeGameId.value
-        val dex = _pokedexSnapshot.value
+        val generationCurrent = lastObservedCoreGeneration == coreCoordinator.stateGeneration
+        val dex = if (generationCurrent) _pokedexSnapshot.value else null
         val trust = _runtimeRomTrust.value
         BagTrainerRenderSnapshot(
-            trainerCard = _trainerCardSnapshot.value,
-            bag = _bagSnapshot.value,
+            trainerCard = if (generationCurrent) _trainerCardSnapshot.value else null,
+            bag = if (generationCurrent) _bagSnapshot.value else null,
             pokedexCaught = dex?.caughtCount,
             pokedexSeen = dex?.seenCount,
             activeGameId = gameId,
@@ -465,9 +466,12 @@ class CompanionViewModel(
         val trust = _runtimeRomTrust.value
         val gameId = _activeGameId.value
         val sha = _activeRomIdentity.value?.sha256?.lowercase()
-        val card = _trainerCardSnapshot.value
-        val dex = _pokedexSnapshot.value
-        val partyDexIds = _playerParty.value.mapNotNull { mon ->
+        val generationCurrent = lastObservedCoreGeneration == coreCoordinator.stateGeneration
+        val card = if (generationCurrent) _trainerCardSnapshot.value else null
+        val dex = if (generationCurrent) _pokedexSnapshot.value else null
+        val party = if (generationCurrent) _playerParty.value else emptyList()
+        val areaName = if (generationCurrent) _resolvedLocation.value?.name else null
+        val partyDexIds = party.mapNotNull { mon ->
             if (!mon.isValid || mon.isEmpty || mon.isEgg || mon.species <= 0) {
                 null
             } else if (gameId == 1 || gameId == 2) {
@@ -486,8 +490,8 @@ class CompanionViewModel(
             context = com.dualdex.guide.GuideLiveContext(
                 profileId = profile.id,
                 gameId = gameId,
-                isSupportedProfile = trust.isVerified && profile.isVerified,
-                areaName = _resolvedLocation.value?.name,
+                isSupportedProfile = trust.exactRuntimeVerified && profile.isVerified,
+                areaName = areaName,
                 badgeBits = card?.badgeBits,
                 badgeCount = card?.badgeCount,
                 partyNationalDexIds = partyDexIds,
@@ -878,6 +882,9 @@ class CompanionViewModel(
     fun updatePokedexSnapshot(snapshot: PokedexSnapshot?) {
         synchronized(observationSessionLock) {
             _pokedexSnapshot.value = snapshot
+            if (snapshot != null) {
+                lastObservedCoreGeneration = coreCoordinator.stateGeneration
+            }
         }
     }
 

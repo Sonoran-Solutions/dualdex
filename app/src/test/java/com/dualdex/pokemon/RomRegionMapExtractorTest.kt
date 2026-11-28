@@ -426,17 +426,20 @@ class RomRegionMapExtractorTest {
         val second = cache.getMap(shaA, specA, expectedBindingGeneration = genA)
         assertEquals(first, second)
         assertEquals(1, decodeCalls.get())
-        assertEquals(first, cache.getCached(shaA, specA.id, expectedBindingGeneration = genA))
+        assertEquals(first, cache.getCached(shaA, specA, expectedBindingGeneration = genA))
+        // getCached must also require full descriptor equality (different crop sharing specId must miss)
+        assertNull(cache.getCached(shaA, specA.copy(cropWidth = 4), expectedBindingGeneration = genA))
 
         // A spec reusing the same id with a different allowlist must fail closed before cache lookup
         val foreignAllowlistSameId = specA.copy(romSha256Allowlist = setOf(shaB))
+        assertNull(cache.getCached(shaA, foreignAllowlistSameId, expectedBindingGeneration = genA))
         assertNull(cache.getMap(shaA, foreignAllowlistSameId, expectedBindingGeneration = genA))
         assertNull(cache.getOrDecode(shaA, romA, foreignAllowlistSameId, expectedBindingGeneration = genA))
         assertEquals(1, decodeCalls.get())
 
         // getOrDecode with a foreign SHA while ROM A is bound must fail closed without polluting cache
         assertNull(cache.getOrDecode(shaB, romB, specB))
-        assertNull(cache.getCached(shaB, specB.id))
+        assertNull(cache.getCached(shaB, specB))
         assertEquals(1, cache.size())
         assertEquals(1, decodeCalls.get())
 
@@ -448,7 +451,7 @@ class RomRegionMapExtractorTest {
         // Caller-supplied bytes differing from the bound ROM must fail closed and never poison getMap
         val poisonedSpec = minimalSpec("map_a_poison", shaA)
         assertNull(cache.getOrDecode(shaA, romB, poisonedSpec, expectedBindingGeneration = genA))
-        assertNull(cache.getCached(shaA, poisonedSpec.id, expectedBindingGeneration = genA))
+        assertNull(cache.getCached(shaA, poisonedSpec, expectedBindingGeneration = genA))
         // Mutating the array previously passed to bindRom must not affect the bound snapshot or cache
         val mutatedRomA = romA.copyOf()
         cache.bindRom(shaA, mutatedRomA)
@@ -465,7 +468,7 @@ class RomRegionMapExtractorTest {
         val genB = cache.bindingGeneration()
         assertTrue(genB > genA)
         assertEquals(0, cache.size())
-        assertNull(cache.getCached(shaA, specA.id))
+        assertNull(cache.getCached(shaA, specA))
         assertNull(cache.getMap(shaA, specA))
         assertNull(cache.getMap(shaB, specB, expectedBindingGeneration = genA))
 
@@ -479,7 +482,7 @@ class RomRegionMapExtractorTest {
         val genB2 = cache.bindingGeneration()
         assertTrue(genB2 > genB)
         assertEquals(0, cache.size())
-        assertNull(cache.getCached(shaB, specB.id, expectedBindingGeneration = genB))
+        assertNull(cache.getCached(shaB, specB, expectedBindingGeneration = genB))
 
         // LRU eviction at maxEntries = 2 using getOrDecode
         cache.bindRom(shaA, romA)
@@ -488,12 +491,12 @@ class RomRegionMapExtractorTest {
         assertNotNull(cache.getOrDecode(shaA, romA, specA2))
         assertEquals(2, cache.size())
         // Touch specA so specA2 becomes LRU, then insert specA3 -> specA2 evicted
-        assertNotNull(cache.getCached(shaA, specA.id))
+        assertNotNull(cache.getCached(shaA, specA))
         assertNotNull(cache.getOrDecode(shaA, romA, specA3))
         assertEquals(2, cache.size())
-        assertNotNull(cache.getCached(shaA, specA.id))
-        assertNull(cache.getCached(shaA, specA2.id))
-        assertNotNull(cache.getCached(shaA, specA3.id))
+        assertNotNull(cache.getCached(shaA, specA))
+        assertNull(cache.getCached(shaA, specA2))
+        assertNotNull(cache.getCached(shaA, specA3))
 
         // In-flight decode discarded if bindRom bumps generation mid-flight
         val entered = CountDownLatch(1)

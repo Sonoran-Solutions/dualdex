@@ -458,19 +458,20 @@ class RomRegionMapCache(
     /** Monotonically increases on every [bindRom] and [clear] call. */
     fun bindingGeneration(): Long = synchronized(lock) { bindingGeneration }
 
-    /** Returns an already-cached backdrop for the current binding, or `null` on miss/mismatch. */
+    /** Returns an already-cached backdrop matching the exact [spec] for the current binding, or `null` on miss/mismatch. */
     fun getCached(
         romSha256: String?,
-        specId: String,
+        spec: RegionMapGraphicsSpec,
         expectedBindingGeneration: Long? = null
     ): DecodedRegionMap? {
         val canonical = canonicalSha(romSha256)
-        if (canonical.isEmpty() || specId.isEmpty()) return null
+        if (canonical.isEmpty() || spec.id.isEmpty()) return null
+        if (spec.romSha256Allowlist.none { it.equals(canonical, ignoreCase = true) }) return null
         synchronized(lock) {
             if (expectedBindingGeneration != null && bindingGeneration != expectedBindingGeneration) {
                 return null
             }
-            return cache[Key(canonical, specId, bindingGeneration)]?.map
+            return cache[Key(canonical, spec.id, bindingGeneration)]?.takeIf { it.spec == spec }?.map
         }
     }
 

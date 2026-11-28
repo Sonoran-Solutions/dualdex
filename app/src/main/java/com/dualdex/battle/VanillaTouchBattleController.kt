@@ -45,7 +45,8 @@ class VanillaTouchBattleController(
     private val dispatcher: BattleInputDispatcher,
     private val pressMs: Long = DEFAULT_PRESS_MS,
     private val delayMs: Long = DEFAULT_DELAY_MS,
-    private val pollDelayMs: Long = DEFAULT_POLL_DELAY_MS
+    private val pollDelayMs: Long = DEFAULT_POLL_DELAY_MS,
+    private val settleFrames: Int = DEFAULT_SETTLE_FRAMES
 ) {
     private val actionMutex = Mutex()
 
@@ -53,12 +54,15 @@ class VanillaTouchBattleController(
         require(pressMs >= 0L) { "pressMs must be non-negative" }
         require(delayMs >= 0L) { "delayMs must be non-negative" }
         require(pollDelayMs >= 0L) { "pollDelayMs must be non-negative" }
+        require(settleFrames >= 0) { "settleFrames must be non-negative" }
     }
 
     companion object {
         const val DEFAULT_PRESS_MS = 45L
         const val DEFAULT_DELAY_MS = 45L
         const val DEFAULT_POLL_DELAY_MS = 30L
+        const val DEFAULT_SETTLE_FRAMES = 1
+        const val MAX_MOVE_MENU_POLL_STEPS = 10
         const val MAX_PARTY_WALK_STEPS = 8
         const val MAX_PARTY_MENU_POLL_STEPS = 10
         const val MAX_PARTY_STALL_PRESSES = 2
@@ -95,6 +99,7 @@ class VanillaTouchBattleController(
             if (ctx.uiState == BattleUiState.COMMAND_MENU) {
                 normalizeGrid(expectedGen)
                 press(InputManager.BTN_A, expectedGen)
+                waitForMoveMenu(expectedGen, contextProvider)
             }
             normalizeGrid(expectedGen)
             if ((moveIndex and 1) != 0) press(InputManager.BTN_RIGHT, expectedGen)
@@ -273,9 +278,9 @@ class VanillaTouchBattleController(
 
     private suspend fun press(buttonMask: Int, expectedGen: Long) {
         ensureAuthorized(expectedGen)
-        val accepted = dispatcher.sendAuthorizedButton(buttonMask, pressMs, delayMs, expectedGen)
+        val accepted = dispatcher.sendFrameButton(buttonMask, settleFrames)
         if (!accepted || dispatcher.stateGeneration != expectedGen) {
-            abort("Input dispatch rejected or state generation changed")
+            abort("Frame-acknowledged input dispatch failed or core stalled")
         }
         ensureAuthorized(expectedGen)
     }
@@ -283,6 +288,29 @@ class VanillaTouchBattleController(
     private suspend fun normalizeGrid(expectedGen: Long) {
         press(InputManager.BTN_UP, expectedGen)
         press(InputManager.BTN_LEFT, expectedGen)
+    }
+
+    private suspend fun waitForMoveMenu(
+        expectedGen: Long,
+        contextProvider: () -> VanillaBattleControlContext
+    ) {
+        for (step in 0 until MAX_MOVE_MENU_POLL_STEPS) {
+            ensureAuthorized(expectedGen)
+            val polled = contextProvider()
+            if (!polled.inBattle) {
+                abort("Battle ended before move menu opened")
+            }
+            if (polled.uiState == BattleUiState.MOVE_MENU) {
+                return
+            }
+            if (step + 1 < MAX_MOVE_MENU_POLL_STEPS) {
+                if (!dispatcher.waitFrames(1)) {
+                    abort("Core stalled waiting for move menu")
+                }
+                if (pollDelayMs > 0L) delay(pollDelayMs)
+            }
+        }
+        abort("Timed out waiting for move menu")
     }
 
     private suspend fun waitForPartyMenu(
@@ -298,8 +326,11 @@ class VanillaTouchBattleController(
             if (polled.uiState == BattleUiState.PARTY_MENU) {
                 return
             }
-            if (step + 1 < MAX_PARTY_MENU_POLL_STEPS && pollDelayMs > 0L) {
-                delay(pollDelayMs)
+            if (step + 1 < MAX_PARTY_MENU_POLL_STEPS) {
+                if (!dispatcher.waitFrames(1)) {
+                    abort("Core stalled waiting for party menu")
+                }
+                if (pollDelayMs > 0L) delay(pollDelayMs)
             }
         }
         abort("Timed out waiting for party menu")

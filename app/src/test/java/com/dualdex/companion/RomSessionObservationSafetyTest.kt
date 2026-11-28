@@ -557,4 +557,76 @@ class RomSessionObservationSafetyTest {
         }
     }
 
+    @Test fun bagAndGuideRenderSnapshotsWithholdStaleObservationsImmediatelyAfterSameRomStateLoad() {
+        val core = object : LibretroCoreCoordinator(bridge = syntheticRomBridge()) {
+            override fun readPartyFromCore(gameId: Int): Array<ParsedPokemon>? = arrayOf(mon(25))
+            override fun readTrainerCard(gameId: Int, runtimeTrust: com.dualdex.romhack.RuntimeRomTrust) =
+                com.dualdex.pokemon.TrainerCardSnapshot(
+                    playerName = "RED", isFemale = false, trainerId = 1, secretId = 2,
+                    money = 5000L, playHours = 1, playMinutes = 2, playSeconds = 3,
+                    badgeBits = 0b11, badgeCount = 2
+                )
+            override fun readBag(gameId: Int, runtimeTrust: com.dualdex.romhack.RuntimeRomTrust) =
+                com.dualdex.pokemon.BagSnapshot(
+                    mapOf(com.dualdex.pokemon.BagPocketType.ITEMS to listOf(com.dualdex.pokemon.BagItemSlot(13, 3)))
+                )
+            override fun readPokedex(gameId: Int, runtimeTrust: com.dualdex.romhack.RuntimeRomTrust): com.dualdex.pokemon.PokedexSnapshot {
+                val seen = ByteArray(49).apply { this[3] = 0x01 } // National Dex #25 (bit 24)
+                return com.dualdex.pokemon.PokedexSnapshot(
+                    seenBits = seen, caughtBits = seen.copyOf(), maxDexEntries = 386
+                )
+            }
+        }
+        val vm = CompanionViewModel(coreCoordinator = core)
+        vm.setRomSession(RomCompatibility.verified(profileA, shaA), identityA)
+        bindSyntheticRom(core, identityA)
+        vm.pollTick()
+        vm.refreshBagAndTrainerCardSync()
+        vm.refreshPokedexSync()
+
+        // Current generation: both snapshots expose live data.
+        val bagBefore = vm.bagTrainerRenderSnapshot()
+        assertNotNull(bagBefore.trainerCard)
+        assertNotNull(bagBefore.bag)
+        assertEquals(1, bagBefore.pokedexSeen)
+        val guideBefore = vm.guideRenderSnapshot()
+        assertTrue(guideBefore.context.isSupportedProfile)
+        assertEquals(0b11, guideBefore.context.badgeBits)
+        assertEquals(setOf(25), guideBefore.context.partyNationalDexIds)
+        assertEquals(setOf(25), guideBefore.context.seenDexIds)
+
+        // Same-ROM save-state load advances stateGeneration synchronously without running the async watcher.
+        assertTrue(core.loadState("earlier.state"))
+
+        val bagAfter = vm.bagTrainerRenderSnapshot()
+        assertNull(bagAfter.trainerCard)
+        assertNull(bagAfter.bag)
+        assertNull(bagAfter.pokedexSeen)
+        assertNull(bagAfter.pokedexCaught)
+
+        val guideAfter = vm.guideRenderSnapshot()
+        assertNull(guideAfter.context.areaName)
+        assertNull(guideAfter.context.badgeBits)
+        assertNull(guideAfter.context.badgeCount)
+        assertTrue(guideAfter.context.partyNationalDexIds.isEmpty())
+        assertNull(guideAfter.context.seenDexIds)
+        assertNull(guideAfter.context.caughtDexIds)
+    }
+
+    @Test fun guideRenderSnapshotRequiresExactRuntimeVerifiedNotJustExplicitVerifiedStatus() {
+        val core = ObservationCore()
+        val vm = CompanionViewModel(coreCoordinator = core)
+        // Explicit VERIFIED compatibility for shaA paired with mismatched active identity shaB:
+        // trust.isVerified is true, but trust.exactRuntimeVerified is false.
+        vm.setRomSession(RomCompatibility.verified(profileA, shaA), identityB)
+        assertTrue(vm.runtimeRomTrust.value.isVerified)
+        assertFalse(vm.runtimeRomTrust.value.exactRuntimeVerified)
+        assertFalse(vm.guideRenderSnapshot().context.isSupportedProfile)
+
+        // Matching identity restores exactRuntimeVerified and admits the guide.
+        vm.setRomSession(RomCompatibility.verified(profileA, shaA), identityA)
+        assertTrue(vm.runtimeRomTrust.value.exactRuntimeVerified)
+        assertTrue(vm.guideRenderSnapshot().context.isSupportedProfile)
+    }
+
 }

@@ -400,8 +400,8 @@ object ControllerInputRouter {
     ): Boolean {
         val callerToken = coroutineContext[ExclusiveAutomationToken]?.token
         val callerJob = coroutineContext[Job]
-        val holdsActiveExclusive = callerToken != null && callerJob != null && synchronized(lock) {
-            exclusive && activeExclusiveToken === callerToken && activeExclusiveJob === callerJob
+        val isSameExclusiveSession = callerToken != null && synchronized(lock) {
+            exclusive && activeExclusiveToken === callerToken
         }
         suspend fun runPress(): Boolean = inputMutex.withLock {
             try {
@@ -413,11 +413,18 @@ object ControllerInputRouter {
             if (delayMs > 0) delay(delayMs)
             true
         }
-        return if (holdsActiveExclusive) {
-            runPress()
-        } else {
-            automationMutex.withLock { runPress() }
+        if (isSameExclusiveSession) {
+            val isOwnerJob = callerJob != null && synchronized(lock) {
+                exclusive && activeExclusiveToken === callerToken && activeExclusiveJob === callerJob
+            }
+            if (!isOwnerJob) {
+                // Reject token-inheriting child coroutines immediately: a structured child waiting
+                // on automationMutex would deadlock withContext() teardown.
+                return false
+            }
+            return runPress()
         }
+        return automationMutex.withLock { runPress() }
     }
 
     /** Each edge spans a completed core frame. Cancellation always releases automation. */

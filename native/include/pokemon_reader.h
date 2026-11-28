@@ -496,6 +496,28 @@ int pokemon_read_pokedex_gba(
 );
 
 /**
+ * Read the trainer card from verified vanilla FireRed or Emerald RAM.
+ * Both save blocks must fit entirely in EWRAM and in the supplied buffer.
+ * A non-NULL output is cleared on failure.
+ */
+bool pokemon_read_trainer_card(
+    const uint8_t* ewram, size_t ewram_size,
+    const uint8_t* iwram, size_t iwram_size,
+    int game_id, TrainerCardData* out
+);
+
+/**
+ * Read the bag from the same verified save layouts as the trainer card.
+ * Each pocket contains its occupied slots in save order. A non-NULL output
+ * is cleared on failure.
+ */
+bool pokemon_read_bag(
+    const uint8_t* ewram, size_t ewram_size,
+    const uint8_t* iwram, size_t iwram_size,
+    int game_id, BagData* out
+);
+
+/**
  * Parse the active player party from a 256 KB EWRAM buffer.
  *
  * Fails closed: returns 0 with a zeroed snapshot when @p config is NULL or describes

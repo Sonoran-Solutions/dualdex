@@ -247,29 +247,46 @@ class CompanionViewModel(
     val activeGameDataPack: com.dualdex.pokemon.GameDataPack
         get() {
             val current = _activeGameDataPack
-            if (current is com.dualdex.pokemon.RuntimeRomDataPack) {
-                val activeSha = _activeRomIdentity.value?.sha256
-                val currentBindingGen = coreCoordinator.romBindingGeneration
-                val currentRaRom = coreCoordinator.raRom.value
-                val romUnloadedOrSwitched =
-                    currentBindingGen != activeGameDataPackRomBindingGeneration ||
-                        currentRaRom !== activeGameDataPackRaRom
-                if (activeSha == null ||
-                    !activeSha.equals(current.romSha256, ignoreCase = true) ||
-                    romUnloadedOrSwitched ||
-                    com.dualdex.pokemon.GameDataPackRegistry.resolveForSession(_activeProfile.value, activeSha) !== current
+            if (current !is com.dualdex.pokemon.RuntimeRomDataPack) return current
+            val activeSha = _activeRomIdentity.value?.sha256
+            val currentBindingGen = coreCoordinator.romBindingGeneration
+            val currentRaRom = coreCoordinator.raRom.value
+            val romUnloadedOrSwitched =
+                currentBindingGen != activeGameDataPackRomBindingGeneration ||
+                    currentRaRom !== activeGameDataPackRaRom
+            if (activeSha != null &&
+                activeSha.equals(current.romSha256, ignoreCase = true) &&
+                !romUnloadedOrSwitched &&
+                com.dualdex.pokemon.GameDataPackRegistry.resolveForSession(_activeProfile.value, activeSha) === current
+            ) {
+                return current
+            }
+            return synchronized(observationSessionLock) {
+                val lockedCurrent = _activeGameDataPack
+                if (lockedCurrent !is com.dualdex.pokemon.RuntimeRomDataPack) return@synchronized lockedCurrent
+                val lockedSha = _activeRomIdentity.value?.sha256
+                val lockedBindingGen = coreCoordinator.romBindingGeneration
+                val lockedRaRom = coreCoordinator.raRom.value
+                val lockedUnloadedOrSwitched =
+                    lockedBindingGen != activeGameDataPackRomBindingGeneration ||
+                        lockedRaRom !== activeGameDataPackRaRom
+                if (lockedSha == null ||
+                    !lockedSha.equals(lockedCurrent.romSha256, ignoreCase = true) ||
+                    lockedUnloadedOrSwitched ||
+                    com.dualdex.pokemon.GameDataPackRegistry.resolveForSession(_activeProfile.value, lockedSha) !== lockedCurrent
                 ) {
                     val refreshed = com.dualdex.pokemon.GameDataPackRegistry.getForProfile(
                         _activeProfile.value,
-                        if (romUnloadedOrSwitched) null else activeSha
+                        if (lockedUnloadedOrSwitched) null else lockedSha
                     )
                     _activeGameDataPack = refreshed
-                    activeGameDataPackRomBindingGeneration = currentBindingGen
-                    activeGameDataPackRaRom = currentRaRom
-                    return refreshed
+                    activeGameDataPackRomBindingGeneration = lockedBindingGen
+                    activeGameDataPackRaRom = lockedRaRom
+                    refreshed
+                } else {
+                    lockedCurrent
                 }
             }
-            return current
         }
 
     /** Called under observationSessionLock whenever the profile or loaded identity changes. */

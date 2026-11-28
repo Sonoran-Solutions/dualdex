@@ -376,26 +376,43 @@ class PartyScreenView(
 
     private fun updateSlots(party: List<ParsedPokemon>, selectedIdx: Int) {
         val pack = viewModel.activeGameDataPack
+        val romSha = viewModel.activeRomIdentity.value?.sha256
         val nuzlocke = viewModel.nuzlockeState.value
         val fallenKeys = if (nuzlocke?.enabled == true) nuzlocke.fallen.keys else emptySet()
         slotGrid.slots.forEachIndexed { index, slot ->
             val mon = party.getOrNull(index)
-            slot.bind(mon?.let {
-                val species = pack.resolveSpecies(it.species)
-                val monKey = monIdentityKey(it)
-                PartySlotState(
-                    name = it.nickname.ifBlank { species.name.ifBlank { "#${it.species}" } },
-                    level = it.level,
-                    currentHp = it.currentHp,
-                    maxHp = it.maxHp,
-                    status = PartySlotModel.statusLabel(it),
-                    gender = PartySlotModel.gender(it.pid, species.genderRatio),
-                    shiny = it.isShiny,
-                    isEgg = it.isEgg,
-                    selected = index == selectedIdx,
-                    isFallenNuzlocke = monKey.isNotEmpty() && monKey in fallenKeys,
+            if (mon != null) {
+                val species = pack.resolveSpecies(mon.species)
+                val monKey = monIdentityKey(mon)
+                slot.bind(
+                    PartySlotState(
+                        name = mon.nickname.ifBlank { species.name.ifBlank { "#${mon.species}" } },
+                        level = mon.level,
+                        currentHp = mon.currentHp,
+                        maxHp = mon.maxHp,
+                        status = PartySlotModel.statusLabel(mon),
+                        gender = PartySlotModel.gender(mon.pid, species.genderRatio),
+                        shiny = mon.isShiny,
+                        isEgg = mon.isEgg,
+                        selected = index == selectedIdx,
+                        isFallenNuzlocke = monKey.isNotEmpty() && monKey in fallenKeys,
+                    )
                 )
-            })
+                val icon = if (mon.species > 0 && !mon.isEgg) {
+                    viewModel.romIconCache.getIcon(
+                        romSha256 = romSha,
+                        speciesId = mon.species,
+                        primaryType = species.type1,
+                        secondaryType = species.type2
+                    )
+                } else {
+                    null
+                }
+                slot.setSpeciesIcon(icon)
+            } else {
+                slot.bind(null)
+                slot.setSpeciesIcon(null)
+            }
         }
     }
 

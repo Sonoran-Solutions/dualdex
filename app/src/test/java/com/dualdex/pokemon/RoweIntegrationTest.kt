@@ -401,74 +401,109 @@ class RoweIntegrationTest {
             defender = CalcPokemonInput("Dragonite"),
             move = CalcMoveInput("Moonblast")
         )
-        val manualOutcome = CalcRequestBoundary.build(rowe, trust, request)
-        assertTrue(manualOutcome is CalcRequestOutcome.Ready)
-        val ready = manualOutcome as CalcRequestOutcome.Ready
-        assertEquals(CalcRuleset.EXPANSION_TIER_B, ready.verdict.ruleset)
-        assertEquals(CalcSupport.ESTIMATED, ready.verdict.support)
-        assertTrue(CalcLimitation.TIER_B_ESTIMATED_ENGINE in ready.verdict.limitations)
-
-        // Surf refused fail-closed.
-        val surfOutcome = CalcRequestBoundary.build(rowe, trust, request.copy(move = CalcMoveInput("Surf")))
-        assertTrue(surfOutcome is CalcRequestOutcome.Refused)
+        // Without verified ROM move-category evidence, static RoweDataPack must fail closed
+        // instead of guessing Gen III or generic move categories.
+        val unhydratedOutcome = CalcRequestBoundary.build(rowe, trust, request)
+        assertTrue("Unhydrated static ROWE pack must fail closed on unverified move category", unhydratedOutcome is CalcRequestOutcome.Refused)
         assertTrue(
             CalcLimitation.TIER_B_MOVE_NOT_MODELLED in
-                (surfOutcome as CalcRequestOutcome.Refused).verdict.blockingLimitations
+                (unhydratedOutcome as CalcRequestOutcome.Refused).verdict.blockingLimitations
         )
 
-        // Active battle refused fail-closed.
-        val activeBattleOutcome = CalcRequestBoundary.build(
-            profile = rowe,
-            trust = trust,
-            request = request,
-            activeBattle = true
-        )
-        assertTrue(activeBattleOutcome is CalcRequestOutcome.Refused)
-        assertTrue(
-            CalcLimitation.FIELD_CONDITION_NOT_MODELLED in
-                (activeBattleOutcome as CalcRequestOutcome.Refused).verdict.blockingLimitations
-        )
-
-        // Live read with UNKNOWN battle presence refused fail-closed; confirmed NOT_OBSERVED succeeds as ESTIMATED.
-        val liveReq = DamageCalculationRequest(
-            attacker = CalcPokemonInput(
-                species = "Sylveon",
-                level = 50,
-                boosts = StatBlock(),
-                origin = CalcInputOrigin.LIVE_READ,
-                unknownFields = listOf(CalcInputField.ABILITY),
-                unbound = CalcUnboundParticipant(
-                    speciesId = 700,
-                    stats = CalcRawStats(90, 90, 80, 145, 150),
-                    maxHp = 180,
-                    types = listOf(PokemonType.FAIRY)
-                )
+        // Register a verified-category hydrated pack for the exact R.O.W.E. SHA-256 to verify
+        // Tier-B admission, disallowed-move refusal, active-battle refusal, and presence gating.
+        val verifiedPack = RuntimeRomDataPack(
+            romSha256 = RoweDataPack.ROM_SHA256,
+            id = "rowe_2_1_9_1_runtime",
+            generation = 9,
+            hasFairyType = true,
+            hasPhysicalSpecialSplit = true,
+            speciesById = mapOf(
+                700 to SpeciesInfo(700, "Sylveon", PokemonType.FAIRY, null, 95, 65, 65, 110, 130, 60),
+                149 to SpeciesInfo(149, "Dragonite", PokemonType.DRAGON, PokemonType.FLYING, 91, 134, 95, 100, 100, 80)
             ),
-            defender = CalcPokemonInput("Dragonite"),
-            move = CalcMoveInput("Moonblast")
-        )
-        val unknownPresence = CalcRequestBoundary.build(
-            profile = rowe,
-            trust = trust,
-            request = liveReq,
-            activeBattle = false,
-            battlePresence = BattlePresence.UNKNOWN
-        )
-        assertTrue(unknownPresence is CalcRequestOutcome.Refused)
-        assertTrue(
-            CalcLimitation.FIELD_CONDITION_NOT_MODELLED in
-                (unknownPresence as CalcRequestOutcome.Refused).verdict.blockingLimitations
+            movesById = mapOf(
+                585 to MoveInfo(585, "Moonblast", PokemonType.FAIRY, MoveCategory.SPECIAL, 95, 100, 15, categoryVerified = true),
+                57 to MoveInfo(57, "Surf", PokemonType.WATER, MoveCategory.SPECIAL, 90, 100, 15, categoryVerified = true)
+            ),
+            itemsById = emptyMap(),
+            typeChart = null
         )
 
-        val outOfBattle = CalcRequestBoundary.build(
-            profile = rowe,
-            trust = trust,
-            request = liveReq,
-            activeBattle = false,
-            battlePresence = BattlePresence.NOT_OBSERVED
-        )
-        assertTrue(outOfBattle is CalcRequestOutcome.Ready)
-        assertEquals(CalcSupport.ESTIMATED, (outOfBattle as CalcRequestOutcome.Ready).verdict.support)
+        try {
+            GameDataPackRegistry.registerRuntimePack(RoweDataPack.ROM_SHA256, verifiedPack, rowe.id) { true }
+
+            val manualOutcome = CalcRequestBoundary.build(rowe, trust, request)
+            assertTrue(manualOutcome is CalcRequestOutcome.Ready)
+            val ready = manualOutcome as CalcRequestOutcome.Ready
+            assertEquals(CalcRuleset.EXPANSION_TIER_B, ready.verdict.ruleset)
+            assertEquals(CalcSupport.ESTIMATED, ready.verdict.support)
+            assertTrue(CalcLimitation.TIER_B_ESTIMATED_ENGINE in ready.verdict.limitations)
+
+            // Surf refused fail-closed.
+            val surfOutcome = CalcRequestBoundary.build(rowe, trust, request.copy(move = CalcMoveInput("Surf")))
+            assertTrue(surfOutcome is CalcRequestOutcome.Refused)
+            assertTrue(
+                CalcLimitation.TIER_B_MOVE_NOT_MODELLED in
+                    (surfOutcome as CalcRequestOutcome.Refused).verdict.blockingLimitations
+            )
+
+            // Active battle refused fail-closed.
+            val activeBattleOutcome = CalcRequestBoundary.build(
+                profile = rowe,
+                trust = trust,
+                request = request,
+                activeBattle = true
+            )
+            assertTrue(activeBattleOutcome is CalcRequestOutcome.Refused)
+            assertTrue(
+                CalcLimitation.FIELD_CONDITION_NOT_MODELLED in
+                    (activeBattleOutcome as CalcRequestOutcome.Refused).verdict.blockingLimitations
+            )
+
+            // Live read with UNKNOWN battle presence refused fail-closed; confirmed NOT_OBSERVED succeeds as ESTIMATED.
+            val liveReq = DamageCalculationRequest(
+                attacker = CalcPokemonInput(
+                    species = "Sylveon",
+                    level = 50,
+                    boosts = StatBlock(),
+                    origin = CalcInputOrigin.LIVE_READ,
+                    unknownFields = listOf(CalcInputField.ABILITY),
+                    unbound = CalcUnboundParticipant(
+                        speciesId = 700,
+                        stats = CalcRawStats(90, 90, 80, 145, 150),
+                        maxHp = 180,
+                        types = listOf(PokemonType.FAIRY)
+                    )
+                ),
+                defender = CalcPokemonInput("Dragonite"),
+                move = CalcMoveInput("Moonblast")
+            )
+            val unknownPresence = CalcRequestBoundary.build(
+                profile = rowe,
+                trust = trust,
+                request = liveReq,
+                activeBattle = false,
+                battlePresence = BattlePresence.UNKNOWN
+            )
+            assertTrue(unknownPresence is CalcRequestOutcome.Refused)
+            assertTrue(
+                CalcLimitation.FIELD_CONDITION_NOT_MODELLED in
+                    (unknownPresence as CalcRequestOutcome.Refused).verdict.blockingLimitations
+            )
+
+            val outOfBattle = CalcRequestBoundary.build(
+                profile = rowe,
+                trust = trust,
+                request = liveReq,
+                activeBattle = false,
+                battlePresence = BattlePresence.NOT_OBSERVED
+            )
+            assertTrue(outOfBattle is CalcRequestOutcome.Ready)
+            assertEquals(CalcSupport.ESTIMATED, (outOfBattle as CalcRequestOutcome.Ready).verdict.support)
+        } finally {
+            GameDataPackRegistry.clearRuntimePack(RoweDataPack.ROM_SHA256)
+        }
     }
 
     private fun sampleRoweMon(
@@ -723,7 +758,7 @@ class RoweIntegrationTest {
 
         try {
             // Hydrated pack with unverified move category must refuse fail-closed.
-            GameDataPackRegistry.registerRuntimePack(RoweDataPack.ROM_SHA256, unverifiedCategoryPack, rowe.id)
+            GameDataPackRegistry.registerRuntimePack(RoweDataPack.ROM_SHA256, unverifiedCategoryPack, rowe.id) { true }
             val refused = CalcRequestBoundary.build(rowe, trust, req)
             assertTrue("Unverified move category must be refused, got $refused", refused is CalcRequestOutcome.Refused)
             assertTrue(
@@ -733,7 +768,7 @@ class RoweIntegrationTest {
 
             // Hydrated pack with verified move category resolves hydrated-only species "Rowemon"
             // through the exact same session pack as the UI.
-            GameDataPackRegistry.registerRuntimePack(RoweDataPack.ROM_SHA256, verifiedCategoryPack, rowe.id)
+            GameDataPackRegistry.registerRuntimePack(RoweDataPack.ROM_SHA256, verifiedCategoryPack, rowe.id) { true }
             val ready = CalcRequestBoundary.build(rowe, trust, req)
             assertTrue("Verified hydrated species/move should authorize Tier-B estimate, got $ready", ready is CalcRequestOutcome.Ready)
             val operands = (ready as CalcRequestOutcome.Ready).request.expansionTierBOperands

@@ -373,15 +373,23 @@ class RuntimeRomDataPackTest {
 
             // 1b. Same-ROM core state transitions (reset, save-state load, SRAM load) advance
             // stateGeneration without unloading or switching the ROM and MUST preserve the
-            // active hydrated RuntimeRomDataPack (including across pollTick).
-            core.resetCore()
-            assertSame("resetCore must preserve active hydrated pack", pack, vm.activeGameDataPack)
-            core.loadState("synthetic.ss0")
-            assertSame("loadState must preserve active hydrated pack", pack, vm.activeGameDataPack)
-            core.loadSaveRam("synthetic.sav")
-            assertSame("loadSaveRam must preserve active hydrated pack", pack, vm.activeGameDataPack)
-            vm.pollTick()
-            assertSame("pollTick after same-ROM state transitions must keep hydrated pack", pack, vm.activeGameDataPack)
+            // active hydrated RuntimeRomDataPack (including with generationWatcherJob running).
+            vm.startPolling(intervalMs = 25L)
+            try {
+                core.resetCore()
+                Thread.sleep(60L)
+                assertSame("resetCore with active watcher must preserve hydrated pack", pack, vm.activeGameDataPack)
+                core.loadState("synthetic.ss0")
+                Thread.sleep(60L)
+                assertSame("loadState with active watcher must preserve hydrated pack", pack, vm.activeGameDataPack)
+                core.loadSaveRam("synthetic.sav")
+                Thread.sleep(60L)
+                assertSame("loadSaveRam with active watcher must preserve hydrated pack", pack, vm.activeGameDataPack)
+                vm.pollTick()
+                assertSame("pollTick after same-ROM state transitions must keep hydrated pack", pack, vm.activeGameDataPack)
+            } finally {
+                vm.stopPolling()
+            }
 
             // 2. Unloading the core without calling clearRomSession() must immediately drop the
             // retained RuntimeRomDataPack from CompanionViewModel.activeGameDataPack.

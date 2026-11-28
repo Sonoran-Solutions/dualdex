@@ -24,7 +24,8 @@ data class RuntimeRomTableConfig(
     val steelResistsGhostDark: Boolean,
     val typeChart: RuntimeTypeChartSpec? = null,
     val hasStellarType: Boolean = false,
-    val formPointerTableAddress: Long? = null
+    val formPointerTableAddress: Long? = null,
+    val iconTableSpec: RomIconTableSpec? = null
 )
 
 sealed class HydrationResult {

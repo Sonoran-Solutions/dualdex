@@ -7,6 +7,8 @@ import com.dualdex.cheats.CheatManager
 import com.dualdex.companion.CompanionViewModel
 import com.dualdex.pokemon.GameDataPackRegistry
 import com.dualdex.pokemon.HydrationResult
+import com.dualdex.pokemon.RomIconDecoder
+import com.dualdex.pokemon.RomIconTableSpec
 import com.dualdex.pokemon.RuntimeRomDataPack
 import com.dualdex.pokemon.RuntimeRomPackHydrator
 import com.dualdex.pokemon.RuntimeRomTableConfig
@@ -43,10 +45,12 @@ open class RomSessionManager(
     coreBridge: LibretroCoreBridge? = null,
     customCoordinator: LibretroCoreCoordinator? = null,
     private val customStreamOpener: ((Uri) -> java.io.InputStream?)? = null,
-    runtimeTableConfigs: Map<String, RuntimeRomTableConfig> = emptyMap()
+    runtimeTableConfigs: Map<String, RuntimeRomTableConfig> = emptyMap(),
+    iconTableSpecs: Map<String, RomIconTableSpec> = emptyMap()
 ) {
     // Layout addresses belong to a specific build. Header/profile heuristics supply no spec.
     private val runtimeTableConfigs = runtimeTableConfigs.mapKeys { it.key.lowercase() }
+    private val iconTableSpecs = iconTableSpecs.mapKeys { it.key.lowercase() }
     private val runtimeHydrator = RuntimeRomPackHydrator()
 
     var coreCoordinator: LibretroCoreCoordinator = customCoordinator
@@ -437,6 +441,21 @@ open class RomSessionManager(
                 }
 
                 viewModel?.setRomSession(detection, newIdentity)
+
+                // Bind verified ROM icon table bytes strictly by exact lowercase ROM SHA-256
+                // after setRomSession clears the prior session's icon cache. ROMs without a
+                // reviewed icon spec bind null bytes/spec so procedural fallbacks remain
+                // SHA-isolated without retaining unused ROM bytes in memory.
+                val iconSpec = iconTableSpecs[finalHash.lowercase()]
+                    ?: runtimeTableConfigs[finalHash.lowercase()]?.iconTableSpec
+                val iconRomBytes = if (iconSpec != null &&
+                    cachedRomFile.length() in 1L..RomIconDecoder.MAX_GBA_ROM_BYTES
+                ) {
+                    runCatching { cachedRomFile.readBytes() }.getOrNull()
+                } else {
+                    null
+                }
+                viewModel?.romIconCache?.bindRom(finalHash, iconRomBytes, if (iconRomBytes != null) iconSpec else null)
 
                 viewModel?.startPolling(100L)
                 onEmulationResume?.invoke()

@@ -101,7 +101,10 @@ object RoweDataPack : GameDataPack {
     private val staticMovesById: Map<Int, MoveInfo> by lazy {
         buildMap {
             for (moveId in 1..SAFE_MOVE_MAX_ID) {
-                MoveDatabase.getRaw(moveId)?.let { put(moveId, it) }
+                // Move split/category offsets are not yet verified for R.O.W.E. v2.1.9.1
+                // (`rowe_data_contract.json`: effective_battle_values = NOT_VERIFIED), so static
+                // fallback moves never bypass the Tier-B verified-category gate.
+                MoveDatabase.getRaw(moveId)?.let { put(moveId, it.copy(categoryVerified = false)) }
             }
         }
     }

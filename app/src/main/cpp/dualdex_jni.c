@@ -352,6 +352,24 @@ Java_com_dualdex_pokemon_PokemonBridge_readPlayerParty(
             return NULL;
         }
         count = (uint8_t)rowe_res;
+    } else if (cfg->player_party_count_offset != 0) {
+        if (cfg->player_party_offset == 0 ||
+            (size_t)cfg->player_party_count_offset >= (size_t)len) {
+            (*env)->ReleaseByteArrayElements(env, ewram_bytes, bytes, JNI_ABORT);
+            return NULL;
+        }
+        uint8_t declared_count = ((const uint8_t*)bytes)[cfg->player_party_count_offset];
+        if (declared_count > 6) {
+            (*env)->ReleaseByteArrayElements(env, ewram_bytes, bytes, JNI_ABORT);
+            return NULL;
+        }
+        count = pokemon_read_player_party((const uint8_t*)bytes, (size_t)len, cfg, &snapshot);
+        (*env)->ReleaseByteArrayElements(env, ewram_bytes, bytes, JNI_ABORT);
+        // Distinguish a legitimate empty party (declared_count == 0) from a bounds/corrupt-slot
+        // failure (declared_count > 0 but parser failed closed with 0).
+        if (declared_count > 0 && count != declared_count) {
+            return NULL;
+        }
     } else {
         count = pokemon_read_player_party((const uint8_t*)bytes, (size_t)len, cfg, &snapshot);
         (*env)->ReleaseByteArrayElements(env, ewram_bytes, bytes, JNI_ABORT);
@@ -379,7 +397,12 @@ Java_com_dualdex_pokemon_PokemonBridge_readEnemyParty(
     if (!bytes) return NULL;
 
     const GameMemoryConfig* cfg = pokemon_get_game_config((GbaGameId)game_id);
-    if (!cfg || cfg->storage_layout == PKMN_STORAGE_ROWE_76) {
+    // Authoritative enemy-party layouts require the GBA battle-lifecycle gate (IWRAM + EWRAM),
+    // which is unavailable from an EWRAM-only buffer. Fail closed (NULL) instead of returning an
+    // empty array that looks like a valid empty opponent party.
+    if (!cfg ||
+        cfg->storage_layout == PKMN_STORAGE_ROWE_76 ||
+        cfg->enemy_party_count_offset != 0) {
         (*env)->ReleaseByteArrayElements(env, ewram_bytes, bytes, JNI_ABORT);
         return NULL;
     }

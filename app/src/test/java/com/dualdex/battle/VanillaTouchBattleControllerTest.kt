@@ -648,39 +648,42 @@ class VanillaTouchBattleControllerTest {
             var concurrentEnteredDuringExclusive = false
             val exclusiveOwnerJob = async(start = CoroutineStart.UNDISPATCHED) {
                 dispatcher.withExclusiveAutomation {
-                    macroEntered.complete(currentCoroutineContext())
                     // Inject physical input mid-session: effective mask must suppress it.
                     ControllerInputRouter.setPhysicalMask(InputManager.BTN_RIGHT)
                     assertEquals(0, ControllerInputRouter.getEffectiveMask() and InputManager.BTN_RIGHT)
                     // Owning coroutine can send timed authorized buttons without deadlocking.
                     assertTrue(dispatcher.sendAuthorizedButton(InputManager.BTN_UP, 1L, 0L, core.stateGeneration))
                     assertEquals(0, ControllerInputRouter.getEffectiveMask() and InputManager.BTN_RIGHT)
+                    // Signal only AFTER the owner's press finishes so inputMutex is free and only
+                    // automationMutex guards the session when contenders start.
+                    macroEntered.complete(currentCoroutineContext())
                     releaseMacro.await()
                 }
             }
             val capturedExclusiveContext = macroEntered.await()
 
             val intruderJob = async(start = CoroutineStart.UNDISPATCHED) {
-                val ok = dispatcher.sendAuthorizedButton(InputManager.BTN_B, 1L, 0L, core.stateGeneration)
+                val ok = dispatcher.sendAuthorizedButton(InputManager.BTN_B, 0L, 0L, core.stateGeneration)
                 if (!releaseMacro.isCompleted) {
                     concurrentEnteredDuringExclusive = true
                 }
                 ok
             }
             // A child coroutine inheriting the exclusive context's token still has a distinct Job
-            // and must also block on automationMutex until the owning session exits.
+            // and must also block on automationMutex until the owning session exits. With zero
+            // duration and inputMutex free, any bypass of automationMutex completes immediately.
             val inheritedTokenIntruderJob = async(
                 context = capturedExclusiveContext + Job(),
                 start = CoroutineStart.UNDISPATCHED
             ) {
-                val ok = dispatcher.sendAuthorizedButton(InputManager.BTN_B, 1L, 0L, core.stateGeneration)
+                val ok = dispatcher.sendAuthorizedButton(InputManager.BTN_B, 0L, 0L, core.stateGeneration)
                 if (!releaseMacro.isCompleted) {
                     concurrentEnteredDuringExclusive = true
                 }
                 ok
             }
-            // Give both intruders a chance to run; neither may enter before releaseMacro.
-            kotlinx.coroutines.delay(25L)
+            // Yield so any undispatched/zero-duration bypass would finish before the assertion.
+            kotlinx.coroutines.yield()
             assertFalse("Concurrent timed press must not interleave with exclusive session", intruderJob.isCompleted)
             assertFalse("Token-inheriting child coroutine must not bypass automationMutex", inheritedTokenIntruderJob.isCompleted)
             assertFalse(concurrentEnteredDuringExclusive)

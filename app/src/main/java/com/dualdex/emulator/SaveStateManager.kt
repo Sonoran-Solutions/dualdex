@@ -1358,8 +1358,11 @@ open class SaveStateManager(
         }
     }
 
-    fun syncCanonicalToSaf(identity: RomIdentity): Int =
-        syncCanonicalToSafDetailed(identity).syncedCount
+    fun syncCanonicalToSaf(identity: RomIdentity): Int = synchronized(globalSaveLock) {
+        if (!identity.isValid) return 0
+        val canonicalDir = getCanonicalRomDir(identity)
+        return safMirrorStore.syncCanonicalToSaf(identity, canonicalDir)
+    }
 
     // ---------------------------------------------------------
     // Legacy Save Management

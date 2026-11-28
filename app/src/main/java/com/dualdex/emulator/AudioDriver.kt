@@ -7,9 +7,13 @@ import android.util.Log
 
 class AudioDriver(private val defaultSampleRate: Int = 48000) {
 
+    @Volatile var speedMultiplier: Float = 1.0f
+    @Volatile var pitchSteadyFastForwardEnabled: Boolean = true
+
     private var audioTrack: AudioTrack? = null
     @Volatile private var isRunning = false
     private var audioThread: Thread? = null
+    private var audioProcessor: PitchSteadyAudioProcessor? = null
 
     fun start() {
         if (isRunning) return
@@ -57,16 +61,35 @@ class AudioDriver(private val defaultSampleRate: Int = 48000) {
 
             audioTrack = builder.build()
             audioTrack?.play()
+            val processor = PitchSteadyAudioProcessor(sampleRate = effectiveRate, channels = 2)
+            audioProcessor = processor
             isRunning = true
 
             audioThread = Thread({
                 val sampleBuf = ShortArray(1024)
+                val ffOutputBuf = ShortArray(4096)
+                var wasFastForwardActive = false
 
                 while (isRunning) {
+                    val currentSpeed = speedMultiplier
+                    val ffActive = pitchSteadyFastForwardEnabled &&
+                        currentSpeed > PitchSteadyAudioProcessor.BYPASS_SPEED_THRESHOLD
+                    if (wasFastForwardActive && !ffActive) {
+                        processor.reset()
+                    }
+                    wasFastForwardActive = ffActive
+
                     val count = LibretroCoreCoordinator.defaultInstance.getAudioSamples(sampleBuf)
                     if (count > 0) {
                         try {
-                            audioTrack?.write(sampleBuf, 0, count)
+                            if (ffActive) {
+                                val outCount = processor.process(sampleBuf, count, ffOutputBuf, currentSpeed)
+                                if (outCount > 0) {
+                                    audioTrack?.write(ffOutputBuf, 0, outCount)
+                                }
+                            } else {
+                                audioTrack?.write(sampleBuf, 0, count)
+                            }
                         } catch (e: Exception) {
                             // ignore write error during track shutdown
                         }
@@ -103,6 +126,8 @@ class AudioDriver(private val defaultSampleRate: Int = 48000) {
             // ignore
         }
         audioThread = null
+        audioProcessor?.reset()
+        audioProcessor = null
         try {
             audioTrack?.stop()
             audioTrack?.release()

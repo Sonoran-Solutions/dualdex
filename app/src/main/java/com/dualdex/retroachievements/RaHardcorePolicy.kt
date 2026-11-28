@@ -6,6 +6,7 @@ data class RaHardcorePolicy(val isHardcoreActive: Boolean = false) {
     val mayUseCheats: Boolean get() = !isHardcoreActive
     val mayUseInteractiveBattleControls: Boolean get() = !isHardcoreActive
     val mayAutoResumeState: Boolean get() = mayLoadSaveState
+    val mayUseRewind: Boolean get() = mayLoadSaveState
 
     companion object {
         const val SUMMARY =

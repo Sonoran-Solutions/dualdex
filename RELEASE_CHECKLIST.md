@@ -65,7 +65,7 @@ Steps:
 
 **Deferred to post-beta (owner decision):**
 
-- **R.O.W.E. (#59).** Bespoke unencrypted 76-byte party layout; experimental Wave 3 integration (`PKMN_STORAGE_ROWE_76` player-only party reader, `rowe.json` exact-hash `fdf6a69e…4a772d3`, `RoweDataPack` + runtime table hydration, `EXPANSION_TIER_B` Singles calc) is merged on `main` (PR #217 @ `2b0507d`), while `battleStateReadVerified = false`, base-stat/move offset verification, and Thor hardware validation remain open. Not a beta blocker.
+- **R.O.W.E. (#59).** Bespoke unencrypted 76-byte party layout; experimental Wave 3 integration (`PKMN_STORAGE_ROWE_76` player-only party reader, `rowe.json` exact-hash `fdf6a69e…4a772d3`, `RoweDataPack` + runtime table hydration) is merged on `main` (PR #217 @ `2b0507d`) with `EXPANSION_TIER_B` configured at an `ESTIMATED` ceiling, while ordinary-hit calculator requests still refuse fail-closed because bundled/hydrated move tables mark move categories unverified; `battleStateReadVerified = false`, base-stat/move offset verification, and Thor hardware validation remain open. Not a beta blocker.
 - **Quota-aware cloud backup (#186/#194).** [docs/ANDROID_CLOUD_BACKUP_DESIGN.md](docs/ANDROID_CLOUD_BACKUP_DESIGN.md) is a design spike only; PR #185 allowlists, local atomic saves, and save sharing cover sideloaded Early Access.
 - **Ghost Grey** stays unverified (`ghost_grey.json` has `isVerified: false` and no hashes) pending the author's opt-out confirmation. Do not claim support.
 
@@ -357,16 +357,16 @@ Should define:
 
 ### In-App Diagnostics
 
-- [x] Add `Copy Diagnostics` button. **Merged in Wave 1 (PR #215); pending Thor smoke check.**
-- [x] Include:
+- [x] Add `Copy Diagnostics` button. **Merged in Wave 1 (PR #215, `SettingsScreenView`); pending Thor smoke check.**
+- [ ] Include all diagnostics fields (**partially landed in `DiagnosticsFormatter`; mGBA/core version and ROM title are not yet included**):
   - DualDex version
   - Git commit/build ID
   - Android version
   - Device model
   - Display information
   - CPU ABI
-  - mGBA/core version
-  - ROM title
+  - mGBA/core version *(not yet included in `DiagnosticsFormatter`)*
+  - ROM title *(not yet included in `DiagnosticsFormatter`)*
   - ROM SHA-256 or shortened hash
   - Detected profile
   - Compatibility state
@@ -450,7 +450,7 @@ Should define:
 ### About Page
 
 - [ ] Add DualDex version, open-source link, license information, mGBA attribution/license, support/Patreon link, bug-report link, compatibility documentation, and privacy policy.
-- [ ] Add `Copy Diagnostics`.
+- [x] Add `Copy Diagnostics`. **Implemented in `SettingsScreenView` (Wave 1, PR #215); pending Thor smoke check and optional surfacing on a dedicated About page.**
 
 ### APK Cleanup
 

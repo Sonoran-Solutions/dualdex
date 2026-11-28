@@ -28,6 +28,27 @@ header checksums, a **family**, and the closest base config in `gamedata/gen3/`.
 
 Expansion builds relocate symbols per build, so treat their base as a starting point only.
 
+Use the table extractor for the identified family with `--rom /private/hack.gba`.
+
+| Family | Extractor |
+|---|---|
+| `firered-inplace` / `emerald-inplace` | [vanilla_inplace_extract.py](../tools/rom-evidence/vanilla_inplace_extract.py) |
+| `cfru-inplace` | [cfru_extract.py](../tools/rom-evidence/cfru_extract.py) |
+| `pokeemerald-expansion` | [expansion_extract.py](../tools/rom-evidence/expansion_extract.py) |
+
+Same-size vanilla-layout hacks can keep their retail header. When the SHA-256 differs from the
+pinned retail release, the vanilla in-place extractor can probe those games too. It locates the
+vanilla-sized species, move, and item tables and the triple-format type chart, including relocated
+tables with intact anchors. It prints addresses, counts, and hashes, and includes a
+`runtime_config` spec only when all six probes pass. Use `--output /private/tables.json` for a
+private report file. Ambiguous table matches require symbol or pointer evidence for the exact build.
+
+Bind a reviewed `RuntimeRomTableConfig` to the report's exact `rom_sha256` in
+`RomSessionManager.runtimeTableConfigs` at construction. The app validates that image with
+`RuntimeRomTableReader` and uses the profile's static pack if hydration is unavailable.
+The pinned Heart & Soul and Unbound packs retain precedence. Runtime table evidence covers
+ROM data only. Live RAM layout verification follows steps 2–6.
+
 ## 2. Inherit a base config
 
 Add `gamedata/gen3/<hack>.json` with `"base": "<base id>"` and put **only the fields the hack

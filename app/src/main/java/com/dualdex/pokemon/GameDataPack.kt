@@ -266,15 +266,76 @@ private object UnverifiedDataPack : GameDataPack {
 }
 
 object GameDataPackRegistry {
+    private val exactPackIds = setOf("hns_2_0_5", "heart_and_soul", "hns", "unbound_exact")
+    private val sha256Format = Regex("[0-9a-f]{64}")
+
+    private data class RuntimeBinding(
+        val pack: RuntimeRomDataPack,
+        val optedInProfileId: String?,
+        val isSessionActive: () -> Boolean
+    )
+
+    @Volatile private var runtimeBinding: RuntimeBinding? = null
+
+    fun registerRuntimePack(romSha256: String, pack: RuntimeRomDataPack) {
+        registerRuntimePack(romSha256, pack, optedInProfileId = null) { true }
+    }
+
+    @Synchronized
+    internal fun registerRuntimePack(
+        romSha256: String,
+        pack: RuntimeRomDataPack,
+        optedInProfileId: String?,
+        isSessionActive: () -> Boolean
+    ) {
+        val hash = romSha256.lowercase()
+        require(sha256Format.matches(hash) && hash == pack.romSha256)
+        runtimeBinding = RuntimeBinding(pack, optedInProfileId, isSessionActive)
+    }
+
+    @Synchronized
+    fun clearRuntimePack(romSha256: String) {
+        if (runtimeBinding?.pack?.romSha256 == romSha256.lowercase()) runtimeBinding = null
+    }
+
+    @Synchronized
+    internal fun clearRuntimePack(pack: RuntimeRomDataPack) {
+        if (runtimeBinding?.pack === pack) runtimeBinding = null
+    }
+
+    internal fun permitsRuntimeTables(profile: RomHackProfile): Boolean =
+        profile.gameDataPackId?.lowercase() !in exactPackIds
+
     fun getForProfile(profile: RomHackProfile, romSha256: String? = null): GameDataPack {
-        return getForProfile(
+        return if (romSha256 == null) staticPack(profile, null) else resolveForSession(profile, romSha256)
+    }
+
+    fun resolveForSession(profile: RomHackProfile, romSha256: String): GameDataPack {
+        val static = staticPack(profile, romSha256)
+        if (!permitsRuntimeTables(profile)) return static
+        val binding = runtimeBinding ?: return static
+        if (binding.pack.romSha256 != romSha256.lowercase()) return static
+        if (!binding.isSessionActive()) {
+            synchronized(this) {
+                if (runtimeBinding === binding) runtimeBinding = null
+            }
+            return static
+        }
+        val base = (static as? ProfileOverlayDataPack)?.basePack ?: static
+        val optedInProfile = binding.optedInProfileId
+        if (optedInProfile != null && optedInProfile != profile.id) return static
+        if (base === Gen3VanillaDataPack && optedInProfile == null) return static
+        return if (runtimeBinding === binding) binding.pack else static
+    }
+
+    private fun staticPack(profile: RomHackProfile, romSha256: String?): GameDataPack =
+        getForProfile(
             engine = profile.engine,
             hasPhysSpecSplit = profile.hasPhysSpecSplit,
             customPackId = profile.gameDataPackId,
             customSpecies = profile.customSpecies,
             romSha256 = romSha256
         )
-    }
 
     fun getForProfile(
         engine: String,

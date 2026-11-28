@@ -319,6 +319,31 @@ class CompanionViewModel(
         )
     }
 
+    /**
+     * Atomic PC Box render snapshot pairing the current [PcBoxSnapshot], runtime trust flag, and
+     * [SessionVisualSnapshot] from a single [observationSessionLock] critical section so PC Box
+     * grid/detail renders can never pair an old box observation with a newer ROM's pack or icon
+     * binding.
+     */
+    data class PcBoxRenderSnapshot(
+        val pcBox: PcBoxSnapshot,
+        val mayReadLiveMemory: Boolean,
+        val visual: SessionVisualSnapshot
+    )
+
+    fun pcBoxRenderSnapshot(): PcBoxRenderSnapshot = synchronized(observationSessionLock) {
+        val pack = activeGameDataPack
+        PcBoxRenderSnapshot(
+            pcBox = _pcBoxSnapshot.value,
+            mayReadLiveMemory = _runtimeRomTrust.value.mayReadLiveMemory,
+            visual = SessionVisualSnapshot(
+                romSha256 = _activeRomIdentity.value?.sha256?.lowercase(),
+                pack = pack,
+                iconBindingGeneration = romIconCache.bindingGeneration()
+            )
+        )
+    }
+
     /** Test-only direct read of the retained pack field without triggering getter reconciliation. */
     internal fun retainedGameDataPackForTest(): com.dualdex.pokemon.GameDataPack = _activeGameDataPack
 

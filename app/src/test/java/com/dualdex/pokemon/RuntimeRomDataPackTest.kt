@@ -404,9 +404,7 @@ class RuntimeRomDataPackTest {
             awaitWatcherGeneration(core.stateGeneration)
             assertSame("loadSaveRam with active watcher must preserve retained pack", pack, vm.retainedGameDataPackForTest())
 
-            // 1c. Refreshing PC Boxes on the same bound ROM must NOT discard the hydrated pack,
-            // including when a queued refresh becomes stale due to a same-ROM resetCore() before
-            // the refresh acquires the core lock.
+            // 1c. Refreshing PC Boxes on the same bound ROM must NOT discard the hydrated pack.
             vm.refreshPcBox(0)
             val pcDeadline = System.nanoTime() + 2_000_000_000L
             while (vm.pcBoxSnapshot.value.availability == PcBoxAvailability.LOADING && System.nanoTime() < pcDeadline) {
@@ -414,37 +412,14 @@ class RuntimeRomDataPackTest {
             }
             assertSame("refreshPcBox on matching ROM must preserve retained pack", pack, vm.retainedGameDataPackForTest())
 
-            // Queue a refreshPcBox while holding the core lock, advance core generation via
-            // resetCore() on the same ROM before releasing, and confirm the stale refresh rejects
-            // the box read without evicting the hydrated pack.
-            val staleLockEntered = java.util.concurrent.CountDownLatch(1)
-            val releaseStaleLock = java.util.concurrent.CountDownLatch(1)
-            val holder = Thread {
-                core.executeExclusive {
-                    staleLockEntered.countDown()
-                    releaseStaleLock.await(5, java.util.concurrent.TimeUnit.SECONDS)
-                    core.resetCore()
-                }
-            }
-            holder.start()
-            assertTrue(staleLockEntered.await(5, java.util.concurrent.TimeUnit.SECONDS))
-            vm.refreshPcBox(0)
-            releaseStaleLock.countDown()
-            holder.join(5000)
-            awaitWatcherGeneration(core.stateGeneration)
-            val staleDeadline = System.nanoTime() + 2_000_000_000L
-            while (vm.pcBoxSnapshot.value.availability == PcBoxAvailability.LOADING && System.nanoTime() < staleDeadline) {
-                Thread.sleep(5L)
-            }
-            assertSame(
-                "Stale same-ROM refreshPcBox after resetCore must not evict hydrated pack",
-                pack,
-                vm.retainedGameDataPackForTest()
-            )
-            // Verify Gen3VanillaDataPack translates Hoenn National Dex -> ROM internal row consistently.
+            // Verify Gen3VanillaDataPack maps between National Dex and Gen III ROM rows consistently.
             assertEquals(277, Gen3VanillaDataPack.romSpeciesIdForNationalDex(252)) // Treecko
             assertEquals(305, Gen3VanillaDataPack.romSpeciesIdForNationalDex(277)) // Swellow
             assertEquals(411, Gen3VanillaDataPack.romSpeciesIdForNationalDex(358)) // Chimecho
+            assertEquals("Treecko", Gen3VanillaDataPack.getSpeciesByRomSpeciesId(277)?.name)
+            assertEquals(PokemonType.GRASS, Gen3VanillaDataPack.getSpeciesByRomSpeciesId(277)?.type1)
+            assertEquals("Swellow", Gen3VanillaDataPack.getSpeciesByRomSpeciesId(305)?.name)
+            assertNull(Gen3VanillaDataPack.getSpeciesByRomSpeciesId(252))
 
             // 2. Unloading the core while only the watcher is running must drop the retained
             // RuntimeRomDataPack BEFORE calling the activeGameDataPack getter.
@@ -472,6 +447,85 @@ class RuntimeRomDataPackTest {
             assertSame(ModernDataPack, vm.activeGameDataPack)
         } finally {
             vm.stopPolling()
+            GameDataPackRegistry.clearRuntimePack(hash)
+        }
+    }
+
+    @Test
+    fun staleSameRomPcBoxRefreshReachesGenerationBranchWithoutEvictingHydratedPack() {
+        val (rom, config) = fixture(expansion = false)
+        val pack = hydrate(RuntimeRomPackHydrator(), rom, config)
+        val hash = pack.romSha256
+        val profile = RomHackProfile(
+            id = "fixture_cfru",
+            name = "Fixture CFRU",
+            baseGame = "FireRed",
+            gameId = 2,
+            engine = "CFRU",
+            hasPhysSpecSplit = true,
+            isVerified = true,
+            memoryLayoutVerified = true,
+            sha256Hashes = listOf(hash)
+        )
+        val identity = RomIdentity(hash, "Fixture CFRU A", md5 = "a".repeat(32))
+        var pcBoxReadCalls = 0
+        val core = object : LibretroCoreCoordinator(bridge = syntheticRomBridge()) {
+            override fun readPcBoxFromCore(gameId: Int, boxIndex: Int): PcBoxSnapshot {
+                pcBoxReadCalls++
+                return PcBoxSnapshot.unavailable(PcBoxAvailability.UNREADABLE)
+            }
+        }
+        // Intentionally do NOT start generationWatcherJob so pcBoxRequest cannot be cleared
+        // before refreshPcBox acquires the core lock; this deterministically exercises the
+        // `loaded.coreGeneration != request.coreGeneration` branch inside refreshPcBox().
+        val vm = CompanionViewModel(coreCoordinator = core)
+
+        try {
+            bindSyntheticRom(core, identity)
+            val loadToken = core.raRom.value
+            assertNotNull(loadToken)
+            GameDataPackRegistry.registerRuntimePack(hash, pack, profile.id) {
+                core.raRom.value === loadToken
+            }
+            vm.setRomSession(RomCompatibility.verified(profile, hash), identity)
+            assertSame(pack, vm.retainedGameDataPackForTest())
+
+            val lockEntered = java.util.concurrent.CountDownLatch(1)
+            val releaseLock = java.util.concurrent.CountDownLatch(1)
+            val holder = Thread {
+                core.executeExclusive {
+                    lockEntered.countDown()
+                    releaseLock.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                    core.resetCore()
+                }
+            }
+            holder.start()
+            assertTrue(lockEntered.await(5, java.util.concurrent.TimeUnit.SECONDS))
+
+            // Queue refreshPcBox at pre-reset generation; release lock immediately after resetCore
+            // so the coroutine acquires the lock well within its 50ms timeout and hits the stale
+            // generation branch (UNSUPPORTED, NOT UNREADABLE timeout and NOT AVAILABLE).
+            vm.refreshPcBox(0)
+            assertEquals(PcBoxAvailability.LOADING, vm.pcBoxSnapshot.value.availability)
+            releaseLock.countDown()
+            holder.join(5000)
+
+            val deadline = System.nanoTime() + 2_000_000_000L
+            while (vm.pcBoxSnapshot.value.availability == PcBoxAvailability.LOADING && System.nanoTime() < deadline) {
+                Thread.sleep(5L)
+            }
+            assertEquals(
+                "Stale same-ROM PC Box refresh must reach stale-generation branch (UNSUPPORTED)",
+                PcBoxAvailability.UNSUPPORTED,
+                vm.pcBoxSnapshot.value.availability
+            )
+            assertEquals("Stale same-ROM refresh must perform zero native PC Box reads", 0, pcBoxReadCalls)
+            assertSame(
+                "Stale same-ROM PC Box refresh must preserve hydrated pack",
+                pack,
+                vm.retainedGameDataPackForTest()
+            )
+        } finally {
             GameDataPackRegistry.clearRuntimePack(hash)
         }
     }

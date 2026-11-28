@@ -42,6 +42,14 @@ interface GameDataPack {
     fun getSpeciesByNationalDex(nationalDex: Int): SpeciesInfo? = getSpecies(nationalDex)
 
     /**
+     * Looks up species metadata by raw ROM internal species ID (as stored in GBA party and PC Box
+     * structs). Packs keyed by ROM row inherit [getSpecies]; [Gen3VanillaDataPack] (keyed by
+     * National Dex) translates Gen III internal rows `277..411` to `#252..#386` (e.g., row `277`
+     * -> Treecko `#252`) and returns `null` for the empty `252..276` slots.
+     */
+    fun getSpeciesByRomSpeciesId(romSpeciesId: Int): SpeciesInfo? = getSpecies(romSpeciesId)
+
+    /**
      * Maps a 1-based National Pokédex number to the ROM internal species table row ID used to
      * index `gMonIconTable` / `gSpeciesInfo`.
      *
@@ -121,6 +129,11 @@ object Gen3VanillaDataPack : GameDataPack {
 
     override fun romSpeciesIdForNationalDex(nationalDex: Int): Int? =
         nationalDexToRomSpeciesId[nationalDex]
+
+    override fun getSpeciesByRomSpeciesId(romSpeciesId: Int): SpeciesInfo? {
+        val nationalDex = RuntimeRomTableReader.GEN3_INTERNAL_TO_NATIONAL_DEX[romSpeciesId] ?: return null
+        return getSpecies(nationalDex)
+    }
 
     private val speciesOverrides = mapOf(
         35 to Pair(PokemonType.NORMAL, null),                     // Clefairy

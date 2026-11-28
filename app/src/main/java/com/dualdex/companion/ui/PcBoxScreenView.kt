@@ -112,7 +112,9 @@ internal class PcBoxScreenView(
         load(if (current.availability == PcBoxAvailability.AVAILABLE) current.boxIndex else PcBoxSnapshot.CURRENT_BOX)
     }
 
-    fun render(newSnapshot: PcBoxSnapshot) {
+    fun render(@Suppress("UNUSED_PARAMETER") ignoredSnapshot: PcBoxSnapshot? = null) {
+        val renderState = viewModel.pcBoxRenderSnapshot()
+        val newSnapshot = renderState.pcBox
         if (snapshot.boxIndex != newSnapshot.boxIndex) selectedSlot = null
         snapshot = newSnapshot
         val available = snapshot.availability == PcBoxAvailability.AVAILABLE
@@ -125,7 +127,7 @@ internal class PcBoxScreenView(
         boxLabel.text = if (available) "Box ${snapshot.boxIndex + 1} / ${snapshot.boxCount}$gameBox" else "PC Boxes"
         previous.isEnabled = available && snapshot.boxIndex > 0
         next.isEnabled = available && snapshot.boxIndex < snapshot.boxCount - 1
-        val trusted = viewModel.runtimeRomTrust.value.mayReadLiveMemory
+        val trusted = renderState.mayReadLiveMemory
         refresh.isEnabled = !loading && trusted
         grid.visibility = if (available) View.VISIBLE else View.GONE
         status.text = when (snapshot.availability) {
@@ -138,7 +140,7 @@ internal class PcBoxScreenView(
         }
         status.visibility = if (status.text.isEmpty()) View.GONE else View.VISIBLE
 
-        val visual = viewModel.sessionVisualSnapshot()
+        val visual = renderState.visual
         lastRenderedVisual = visual
         val pack = visual.pack
         val activeSha = visual.romSha256.orEmpty()
@@ -191,17 +193,16 @@ internal class PcBoxScreenView(
         val visual = if (renderVisual != null) {
             renderVisual
         } else {
-            val currentSnapshot = viewModel.pcBoxSnapshot.value
-            val currentVisual = viewModel.sessionVisualSnapshot()
+            val currentState = viewModel.pcBoxRenderSnapshot()
             val rendered = lastRenderedVisual
-            if (currentSnapshot !== snapshot ||
+            if (currentState.pcBox !== snapshot ||
                 rendered == null ||
-                currentVisual.romSha256 != rendered.romSha256 ||
-                currentVisual.iconBindingGeneration != rendered.iconBindingGeneration
+                currentState.visual.romSha256 != rendered.romSha256 ||
+                currentState.visual.iconBindingGeneration != rendered.iconBindingGeneration
             ) {
                 // Observation or session binding changed since the grid was rendered: re-render
                 // atomically instead of mixing old grid bitmaps/slots with a newer binding.
-                render(currentSnapshot)
+                render()
                 return
             }
             rendered
@@ -298,7 +299,7 @@ internal class PcBoxScreenView(
         if (romSpeciesId <= 0) return null
         val bmp = iconBitmaps[romSpeciesId]?.takeUnless { it.isRecycled } ?: run {
             val species = slot.nationalDex?.let { pack.getSpeciesByNationalDex(it) }
-                ?: pack.getSpecies(romSpeciesId)
+                ?: pack.getSpeciesByRomSpeciesId(romSpeciesId)
             val decoded = viewModel.romIconCache.getIcon(
                 romSha256 = romSha.ifEmpty { null },
                 speciesId = romSpeciesId,

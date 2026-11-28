@@ -290,13 +290,17 @@ class CompanionViewModel(
         }
 
     /** Called under observationSessionLock whenever the profile or loaded identity changes. */
-    private fun publishGameDataPackLocked() {
+    private fun publishGameDataPackLocked(
+        profile: RomHackProfile = _activeProfile.value,
+        sha256: String? = _activeRomIdentity.value?.sha256
+    ) {
         activeGameDataPackRomBindingGeneration = coreCoordinator.romBindingGeneration
         activeGameDataPackRaRom = coreCoordinator.raRom.value
-        _activeGameDataPack = com.dualdex.pokemon.GameDataPackRegistry.getForProfile(
-            _activeProfile.value, _activeRomIdentity.value?.sha256
-        )
+        _activeGameDataPack = com.dualdex.pokemon.GameDataPackRegistry.getForProfile(profile, sha256)
     }
+
+    /** Test-only direct read of the retained pack field without triggering getter reconciliation. */
+    internal fun retainedGameDataPackForTest(): com.dualdex.pokemon.GameDataPack = _activeGameDataPack
 
     /**
      * Called under observationSessionLock whenever the core unloads or changes ROM bindings
@@ -714,9 +718,10 @@ class CompanionViewModel(
     }
 
     /**
-     * Publishes a completed ROM switch. Observations are cleared and [romIconCache] is bound
-     * before the new identity is published so no consumer can render fallback icons or stale
-     * observations for the new ROM during a partial transition.
+     * Publishes a completed ROM switch. Observations are cleared, the new [GameDataPack] is
+     * installed, and [romIconCache] is bound BEFORE `_activeRomIdentity` is published so no UI
+     * observer can render fallback icons with the previous pack or stale observations during
+     * transition.
      */
     fun setRomSession(
         compatibility: RomCompatibility,
@@ -726,23 +731,23 @@ class CompanionViewModel(
     ) {
         synchronized(observationSessionLock) {
             unboundMapNames.reset()
-            if (iconRomBytes != null && iconTableSpec != null) {
-                romIconCache.bindRom(identity.sha256, iconRomBytes, iconTableSpec)
-            } else {
-                romIconCache.bindRom(identity.sha256, null, null)
-            }
             observationSessionRevision++
             clearLiveMemoryObservationsLocked()
 
             _activeProfile.value = compatibility.profile
             _activeGameId.value = compatibility.profile.gameId
-            _activeRomIdentity.value = identity
+            publishGameDataPackLocked(compatibility.profile, identity.sha256)
+            if (iconRomBytes != null && iconTableSpec != null) {
+                romIconCache.bindRom(identity.sha256, iconRomBytes, iconTableSpec)
+            } else {
+                romIconCache.bindRom(identity.sha256, null, null)
+            }
             _activeRomTitle.value = identity.displayName
             _runtimeRomTrust.value = RuntimeRomTrust.from(compatibility, identity.sha256)
+            _activeRomIdentity.value = identity
 
             // The strategy follows the newly published profile, and publishing it
             // drops observations taken under the previous one.
-            publishGameDataPackLocked()
             publishLocationStrategy()
             ensureNuzlockeForRomLocked(identity.sha256)
 
@@ -753,8 +758,29 @@ class CompanionViewModel(
         }
     }
 
-    internal fun observedCoreGeneration(): Long = synchronized(observationSessionLock) {
+    internal fun observedCoreGeneration(): Long? = synchronized(observationSessionLock) {
         lastObservedCoreGeneration
+    }
+
+    internal fun startGenerationWatcherOnlyForTest() {
+        if (generationWatcherJob?.isActive == true) return
+        generationWatcherJob = scope.launch {
+            coreCoordinator.stateGenerationFlow.collect { generation ->
+                synchronized(observationSessionLock) {
+                    if (lastObservedCoreGeneration != generation) {
+                        observationSessionRevision++
+                        clearLiveMemoryObservationsLocked(keepPcBoxRequestFor = generation)
+                        lastObservedCoreGeneration = generation
+                        val romUnloadedOrSwitched =
+                            coreCoordinator.romBindingGeneration != activeGameDataPackRomBindingGeneration ||
+                                coreCoordinator.raRom.value !== activeGameDataPackRaRom
+                        if (romUnloadedOrSwitched) {
+                            invalidateRetainedRuntimePackLocked(clearForUnloadOrMismatch = true)
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /**
@@ -764,16 +790,16 @@ class CompanionViewModel(
     fun clearRomSession() {
         synchronized(observationSessionLock) {
             unboundMapNames.reset()
-            romIconCache.clear()
             observationSessionRevision++
             clearLiveMemoryObservationsLocked()
             battlePresenceStabilizer.reset()
-            _runtimeRomTrust.value = RuntimeRomTrust()
-            _activeRomIdentity.value = null
-            _activeRomTitle.value = ""
             _activeProfile.value = RomHackProfile.UNSUPPORTED
             _activeGameId.value = 0
-            publishGameDataPackLocked()
+            publishGameDataPackLocked(RomHackProfile.UNSUPPORTED, null)
+            romIconCache.clear()
+            _runtimeRomTrust.value = RuntimeRomTrust()
+            _activeRomTitle.value = ""
+            _activeRomIdentity.value = null
             publishLocationStrategy()
             clearNuzlockeSessionLocked()
         }
@@ -797,23 +823,7 @@ class CompanionViewModel(
     fun startPolling(intervalMs: Long = 200L) {
         if (pollingJob?.isActive == true) return
 
-        generationWatcherJob = scope.launch {
-            coreCoordinator.stateGenerationFlow.collect { generation ->
-                synchronized(observationSessionLock) {
-                    if (lastObservedCoreGeneration != generation) {
-                        observationSessionRevision++
-                        clearLiveMemoryObservationsLocked(keepPcBoxRequestFor = generation)
-                        lastObservedCoreGeneration = generation
-                        val romUnloadedOrSwitched =
-                            coreCoordinator.romBindingGeneration != activeGameDataPackRomBindingGeneration ||
-                                coreCoordinator.raRom.value !== activeGameDataPackRaRom
-                        if (romUnloadedOrSwitched) {
-                            invalidateRetainedRuntimePackLocked(clearForUnloadOrMismatch = true)
-                        }
-                    }
-                }
-            }
-        }
+        startGenerationWatcherOnlyForTest()
 
         pollingJob = scope.launch(Dispatchers.IO) {
             while (isActive) {

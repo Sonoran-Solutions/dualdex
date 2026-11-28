@@ -440,16 +440,14 @@ open class RomSessionManager(
                     settingsManager?.clearLastPlayedRom()
                 }
 
-                // Load and verify the bounded ROM byte snapshot for icon decoding BEFORE
+                // Load and verify a strictly bounded ROM byte snapshot for icon decoding BEFORE
                 // publishing the new session identity so observers never cache fallback bitmaps
-                // under the new SHA prior to binding, and a file mutated between reads can never
-                // be paired with a layout selected for a different digest.
+                // under the new SHA prior to binding, a growing file can never allocate past
+                // MAX_GBA_ROM_BYTES, and a mutated file can never be paired with another digest's layout.
                 val iconSpec = iconTableSpecs[finalHash.lowercase()]
                     ?: runtimeTableConfigs[finalHash.lowercase()]?.iconTableSpec
-                val verifiedIconBytes = if (iconSpec != null &&
-                    cachedRomFile.length() in 1L..RomIconDecoder.MAX_GBA_ROM_BYTES
-                ) {
-                    runCatching { cachedRomFile.readBytes() }.getOrNull()?.takeIf { bytes ->
+                val verifiedIconBytes = if (iconSpec != null) {
+                    readBoundedRomBytes(cachedRomFile, RomIconDecoder.MAX_GBA_ROM_BYTES.toInt())?.takeIf { bytes ->
                         val actualSha = java.security.MessageDigest.getInstance("SHA-256")
                             .digest(bytes)
                             .joinToString("") { "%02x".format(it) }
@@ -494,6 +492,32 @@ open class RomSessionManager(
 
     companion object {
         private const val TAG = "RomSessionManager"
+
+        /**
+         * Reads a ROM file using a bounded streaming cap so a file that grows after an initial
+         * size check can never allocate or read past [maxBytes]. Returns `null` if empty, over
+         * cap, or unreadable.
+         */
+        internal fun readBoundedRomBytes(file: File, maxBytes: Int): ByteArray? {
+            if (maxBytes <= 0) return null
+            return runCatching {
+                file.inputStream().use { input ->
+                    val out = java.io.ByteArrayOutputStream()
+                    val buffer = ByteArray(64 * 1024)
+                    var total = 0
+                    while (true) {
+                        val remaining = maxBytes - total
+                        val toRead = minOf(buffer.size, remaining + 1)
+                        val n = input.read(buffer, 0, toRead)
+                        if (n <= 0) break
+                        total += n
+                        if (total > maxBytes) return null
+                        out.write(buffer, 0, n)
+                    }
+                    if (total <= 0) null else out.toByteArray()
+                }
+            }.getOrNull()
+        }
 
         /**
          * Session title, which is also the display name in [RomIdentity.legacyStorageKey]. An

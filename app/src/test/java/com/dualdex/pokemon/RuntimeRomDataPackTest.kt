@@ -383,35 +383,37 @@ class RuntimeRomDataPackTest {
             vm.setRomSession(RomCompatibility.verified(profile, hash), identityA)
             assertSame(pack, vm.activeGameDataPack)
 
-            // Start the watcher with a long polling interval so pollTick() does NOT run after the
-            // initial tick, isolating generationWatcherJob's own handling of every state transition.
-            vm.startPolling(intervalMs = 60_000L)
+            // Start ONLY generationWatcherJob (no pollingJob / zero pollTick calls) and assert
+            // directly on retainedGameDataPackForTest() (bypassing getter reconciliation) so the
+            // watcher itself is proven to preserve same-ROM state transitions and clear on unload/switch.
+            vm.startGenerationWatcherOnlyForTest()
             awaitWatcherGeneration(core.stateGeneration)
 
             // 1b. Same-ROM core state transitions (reset, save-state load, SRAM load) advance
             // stateGeneration without unloading or switching the ROM and MUST preserve the
-            // active hydrated RuntimeRomDataPack strictly via generationWatcherJob (no pollTick).
+            // retained RuntimeRomDataPack strictly inside generationWatcherJob.
             core.resetCore()
             awaitWatcherGeneration(core.stateGeneration)
-            assertSame("resetCore with active watcher must preserve hydrated pack", pack, vm.activeGameDataPack)
+            assertSame("resetCore with active watcher must preserve retained pack", pack, vm.retainedGameDataPackForTest())
 
             core.loadState("synthetic.ss0")
             awaitWatcherGeneration(core.stateGeneration)
-            assertSame("loadState with active watcher must preserve hydrated pack", pack, vm.activeGameDataPack)
+            assertSame("loadState with active watcher must preserve retained pack", pack, vm.retainedGameDataPackForTest())
 
             core.loadSaveRam("synthetic.sav")
             awaitWatcherGeneration(core.stateGeneration)
-            assertSame("loadSaveRam with active watcher must preserve hydrated pack", pack, vm.activeGameDataPack)
+            assertSame("loadSaveRam with active watcher must preserve retained pack", pack, vm.retainedGameDataPackForTest())
 
-            // 2. Unloading the core while the watcher is still running must immediately drop the
-            // retained RuntimeRomDataPack from CompanionViewModel.activeGameDataPack.
+            // 2. Unloading the core while only the watcher is running must drop the retained
+            // RuntimeRomDataPack BEFORE calling the activeGameDataPack getter.
             core.unloadRom()
             awaitWatcherGeneration(core.stateGeneration)
-            assertNotSame(pack, vm.activeGameDataPack)
+            assertNotSame(pack, vm.retainedGameDataPackForTest())
+            assertSame(ModernDataPack, vm.retainedGameDataPackForTest())
             assertSame(ModernDataPack, vm.activeGameDataPack)
 
-            // 3. Reload ROM A, then switch directly to ROM B on the core while watcher is running:
-            // retained pack for A must be invalidated immediately so ROM A's tables never leak into ROM B.
+            // 3. Reload ROM A, then switch directly to ROM B on the core while only the watcher is
+            // running: retained pack for A must be invalidated directly by the watcher.
             bindSyntheticRom(core, identityA)
             val loadTokenA2 = core.raRom.value
             GameDataPackRegistry.registerRuntimePack(hash, pack, profile.id) {
@@ -419,11 +421,12 @@ class RuntimeRomDataPackTest {
             }
             vm.setRomSession(RomCompatibility.verified(profile, hash), identityA)
             awaitWatcherGeneration(core.stateGeneration)
-            assertSame(pack, vm.activeGameDataPack)
+            assertSame(pack, vm.retainedGameDataPackForTest())
 
             bindSyntheticRom(core, identityB)
             awaitWatcherGeneration(core.stateGeneration)
-            assertNotSame(pack, vm.activeGameDataPack)
+            assertNotSame(pack, vm.retainedGameDataPackForTest())
+            assertSame(ModernDataPack, vm.retainedGameDataPackForTest())
             assertSame(ModernDataPack, vm.activeGameDataPack)
         } finally {
             vm.stopPolling()

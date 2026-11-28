@@ -255,12 +255,12 @@ open class LibretroCoreCoordinator(
     }
 
     fun loadCore(coreLibPath: String): Boolean = executeExclusive {
-        advanceGeneration()
         romBindingGeneration++
         cheatRomSha256 = null
         loadedRomSha256 = null
         romUnloaded = true
         updateRaRom()
+        advanceGeneration()
         try {
             LibretroHost.nativeLoadCore(coreLibPath)
         } catch (_: UnsatisfiedLinkError) {
@@ -280,11 +280,12 @@ open class LibretroCoreCoordinator(
 
     private fun loadRomLocked(romPath: String, authorizedSha256: String?, md5: String?): Boolean {
         check(lock.isHeldByCurrentThread)
-        advanceGeneration()
         romBindingGeneration++
         cheatRomSha256 = null
         loadedRomSha256 = null
         romUnloaded = true
+        updateRaRom()
+        advanceGeneration()
         val ok = bridge?.loadRom(romPath) ?: try {
             LibretroHost.nativeLoadRom(romPath)
         } catch (_: UnsatisfiedLinkError) {
@@ -297,12 +298,12 @@ open class LibretroCoreCoordinator(
     }
 
     fun unloadRom(): Boolean = executeExclusive {
-        advanceGeneration()
         romBindingGeneration++
         cheatRomSha256 = null
         romUnloaded = true
         loadedRomSha256 = null
         updateRaRom()
+        advanceGeneration()
         bridge?.unloadRom() ?: try {
             LibretroHost.nativeUnloadRom()
         } catch (_: UnsatisfiedLinkError) {
@@ -381,12 +382,12 @@ open class LibretroCoreCoordinator(
     }
 
     fun cleanup(): Unit = executeExclusive {
-        advanceGeneration()
         romBindingGeneration++
         cheatRomSha256 = null
         loadedRomSha256 = null
         romUnloaded = true
         updateRaRom()
+        advanceGeneration()
         if (bridge == null) {
             try {
                 LibretroHost.nativeCleanup()

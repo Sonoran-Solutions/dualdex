@@ -248,10 +248,10 @@ class GuideEngineTest {
             buildCards(GuidePage.EVOLUTIONS, ctx(seen = seen, spoilerSafe = false), GuideRevealState(), query = "gengar").map { it.entry.id })
 
         // Missing Pokédex seen data (e.g. H&S or before Pokédex read) still masks non-party evolutions.
-        val noDexSafe = hns.copy(partyNationalDexIds = setOf(155), seenDexIds = null, spoilerSafe = true)
+        val noDexSafe = hns.copy(partyNationalDexIds = setOf(175), seenDexIds = null, spoilerSafe = true)
         val hnsCards = buildCards(GuidePage.EVOLUTIONS, noDexSafe, GuideRevealState())
         assertTrue(hnsCards.any { it.isTitleMasked && it.displayTitle == GUIDE_MASKED_SPECIES_TITLE })
-        assertFalse(hnsCards.single { it.entry.requiredSpeciesDex == 155 }.isTitleMasked)
+        assertFalse(hnsCards.single { it.entry.requiredSpeciesDex == 175 }.isTitleMasked)
 
         // Collapsed/hint answers are never searchable in spoiler-safe mode (even without spoilerSpeciesDexIds).
         val emState = GuideRevealState()

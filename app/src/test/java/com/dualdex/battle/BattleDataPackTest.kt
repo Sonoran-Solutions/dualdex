@@ -75,6 +75,7 @@ class BattleDataPackTest {
     }
 
     @Test fun vanillaGen3BattleBuildersResolveRomRow277AsTreeckoNotSwellow() {
+        val emeraldSha = "a".repeat(64)
         val emeraldProfile = RomHackProfile.DEFAULT_FIRERED.copy(
             id = "vanilla_emerald",
             name = "Pokemon Emerald",
@@ -83,6 +84,7 @@ class BattleDataPackTest {
             engine = "Vanilla",
             hasPhysSpecSplit = false,
             steelResistsGhostDark = true,
+            sha256Hashes = listOf(emeraldSha),
             isVerified = true,
             memoryLayoutVerified = true
         )
@@ -102,9 +104,10 @@ class BattleDataPackTest {
         // MoveEffectiveness.evaluate must check species authority on the resolved species ID
         // (row 280 = Torchic #255 -> ESTIMATE, row 392 = Ralts #280 -> VERIFIED with Surf #57).
         val exactTrust = com.dualdex.romhack.RuntimeRomTrust.from(
-            com.dualdex.romhack.RomCompatibility.verified(emeraldProfile, "a".repeat(64)),
-            "a".repeat(64)
+            com.dualdex.romhack.RomCompatibility.verified(emeraldProfile, emeraldSha),
+            emeraldSha
         )
+        assertTrue("Fixture trust must establish exactRuntimeVerified", exactTrust.exactRuntimeVerified)
         val torchicRow280 = mon.copy(species = 280)
         val (torchicEff, torchicConf) = MoveEffectiveness.evaluate(
             moveId = 57, // Surf (authoritative in Gen3VanillaDataPack)

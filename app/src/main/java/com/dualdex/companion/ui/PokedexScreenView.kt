@@ -333,9 +333,11 @@ class PokedexScreenView(
                 !render.hasActiveRom ->
                     "No ROM loaded. Browsing static species reference; load a verified vanilla FireRed or Emerald ROM for live Seen/Caught tracking."
                 !trust.mayReadLiveMemory ->
-                    "Live Pokédex disabled for unverified ROM build. Reference stats remain browsable."
+                    "Live Pokédex disabled for unverified ROM build. Reference data remains browsable."
+                render.pokedexLayoutVerified ->
+                    "Live Pokédex data is currently unavailable for ${render.activeProfileName} (waiting for a readable in-game save state). Reference data remains browsable."
                 else ->
-                    "Live Pokédex memory offsets are not yet verified for ${render.activeProfileName}. Reference species stats remain browsable."
+                    "Live Pokédex memory offsets are not yet verified for ${render.activeProfileName}. Reference data remains browsable."
             }
             noticeBanner.visibility = View.VISIBLE
         }

@@ -394,19 +394,23 @@ class CompanionViewModel(
         val runtimeRomTrust: RuntimeRomTrust,
         val hasActiveRom: Boolean,
         val activeProfileName: String,
+        val pokedexLayoutVerified: Boolean,
         val visual: SessionVisualSnapshot
     )
 
     fun pokedexRenderSnapshot(): PokedexRenderSnapshot = synchronized(observationSessionLock) {
         val pack = activeGameDataPack
+        val sha = _activeRomIdentity.value?.sha256?.lowercase()
+        val gameId = _activeGameId.value
         PokedexRenderSnapshot(
             pokedexSnapshot = _pokedexSnapshot.value,
-            activeGameId = _activeGameId.value,
+            activeGameId = gameId,
             runtimeRomTrust = _runtimeRomTrust.value,
             hasActiveRom = _activeRomIdentity.value != null,
             activeProfileName = _activeProfile.value.name,
+            pokedexLayoutVerified = LibretroCoreCoordinator.isPokedexLayoutVerified(gameId, sha),
             visual = SessionVisualSnapshot(
-                romSha256 = _activeRomIdentity.value?.sha256?.lowercase(),
+                romSha256 = sha,
                 pack = pack,
                 iconBindingGeneration = romIconCache.bindingGeneration()
             )

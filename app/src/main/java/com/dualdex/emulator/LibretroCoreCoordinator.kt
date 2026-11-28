@@ -64,6 +64,12 @@ open class LibretroCoreCoordinator(
             )
         )
 
+        /** True only when live Pokédex memory offsets are verified for this exact `(gameId, sha256)`. */
+        fun isPokedexLayoutVerified(gameId: Int, romSha256: String?): Boolean {
+            val normalized = romSha256?.takeIf { it.isNotBlank() }?.lowercase() ?: return false
+            return POKEDEX_LAYOUT_SHA256_BY_GAME_ID[gameId]?.contains(normalized) == true
+        }
+
         @JvmStatic
         val defaultInstance = LibretroCoreCoordinator()
     }

@@ -305,6 +305,10 @@ class PokedexTest {
         )
 
         // Unloaded core fails closed.
+        assertTrue(LibretroCoreCoordinator.isPokedexLayoutVerified(2, fireRedSha))
+        assertTrue(LibretroCoreCoordinator.isPokedexLayoutVerified(1, emeraldSha))
+        assertFalse(LibretroCoreCoordinator.isPokedexLayoutVerified(1, otherSha))
+        assertFalse(LibretroCoreCoordinator.isPokedexLayoutVerified(6, fireRedSha))
         assertNull(core.readPokedex(2, fireRedTrust))
         assertEquals(0, nativeCalls)
 

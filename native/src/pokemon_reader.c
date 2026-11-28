@@ -475,8 +475,59 @@ PcBoxAvailability pokemon_read_pc_box_gba(
 }
 
 typedef struct {
+    uint16_t offset;
+    uint8_t capacity;
+} BagPocketLayout;
+
+typedef struct {
     uint32_t sb1_ptr_addr;
     uint32_t sb2_ptr_addr;
+    uint32_t sb1_size;
+    uint32_t sb2_size;
+    uint16_t key_offset;
+    uint16_t money_offset;
+    uint16_t flags_offset;
+    uint16_t first_badge_flag;
+    BagPocketLayout pockets[BAG_POCKET_COUNT];
+} VanillaSaveLayout;
+
+// Offsets and sizes from pret/pokefirered and pret/pokeemerald include/global.h,
+// flags from include/constants/flags.h, and pointer addresses from the symbols branches.
+static const VanillaSaveLayout* vanilla_save_layout_for_game(int game_id) {
+    static const VanillaSaveLayout firered = {
+        .sb1_ptr_addr = 0x03005008u, .sb2_ptr_addr = 0x0300500Cu,
+        .sb1_size = 0x3D68u, .sb2_size = 0xF24u,
+        .key_offset = 0xF20u, .money_offset = 0x290u,
+        .flags_offset = 0xEE0u, .first_badge_flag = 0x820u,
+        .pockets = {
+            [BAG_POCKET_ITEMS] = {0x310u, 42},
+            [BAG_POCKET_KEY_ITEMS] = {0x3B8u, 30},
+            [BAG_POCKET_POKE_BALLS] = {0x430u, 13},
+            [BAG_POCKET_TMS_HMS] = {0x464u, 58},
+            [BAG_POCKET_BERRIES] = {0x54Cu, 43},
+        },
+    };
+    static const VanillaSaveLayout emerald = {
+        .sb1_ptr_addr = 0x03005D8Cu, .sb2_ptr_addr = 0x03005D90u,
+        .sb1_size = 0x3D88u, .sb2_size = 0xF2Cu,
+        .key_offset = 0xACu, .money_offset = 0x490u,
+        .flags_offset = 0x1270u, .first_badge_flag = 0x867u,
+        .pockets = {
+            [BAG_POCKET_ITEMS] = {0x560u, 30},
+            [BAG_POCKET_KEY_ITEMS] = {0x5D8u, 30},
+            [BAG_POCKET_POKE_BALLS] = {0x650u, 16},
+            [BAG_POCKET_TMS_HMS] = {0x690u, 64},
+            [BAG_POCKET_BERRIES] = {0x790u, 46},
+        },
+    };
+    switch (game_id) {
+        case GAME_FIRERED: return &firered;
+        case GAME_EMERALD: return &emerald;
+        default: return NULL;
+    }
+}
+
+typedef struct {
     uint32_t sb1_seen1_off;
     uint32_t sb1_seen2_off;
     uint32_t sb1_nat_flag_byte_off;
@@ -495,8 +546,6 @@ static bool pokedex_layout_for_game(GbaGameId game_id, PokedexLayout* out_layout
     if (!out_layout) return false;
     switch (game_id) {
         case GAME_FIRERED:
-            out_layout->sb1_ptr_addr          = 0x03005008u;
-            out_layout->sb2_ptr_addr          = 0x0300500Cu;
             out_layout->sb1_seen1_off         = 0x05F8u;
             out_layout->sb1_seen2_off         = 0x3A18u;
             out_layout->sb1_nat_flag_byte_off = 0x0FE8u; // SB1.flags(0xEE0) + (FLAG_SYS_NATIONAL_DEX(0x840) >> 3)
@@ -511,8 +560,6 @@ static bool pokedex_layout_for_game(GbaGameId game_id, PokedexLayout* out_layout
             out_layout->max_dex_entries       = 386;
             return true;
         case GAME_EMERALD:
-            out_layout->sb1_ptr_addr          = 0x03005D8Cu;
-            out_layout->sb2_ptr_addr          = 0x03005D90u;
             out_layout->sb1_seen1_off         = 0x0988u;
             out_layout->sb1_seen2_off         = 0x3B24u;
             out_layout->sb1_nat_flag_byte_off = 0x1382u; // SB1.flags(0x1270) + (FLAG_SYS_NATIONAL_DEX(0x896) >> 3)
@@ -531,12 +578,140 @@ static bool pokedex_layout_for_game(GbaGameId game_id, PokedexLayout* out_layout
     }
 }
 
-static bool pokedex_ptr_valid_in_ewram(uint32_t base, uint32_t required_span) {
+static bool save_block_ptr_valid_in_ewram(uint32_t base, uint32_t required_span) {
     if ((base & 3u) != 0u) return false;
     if (required_span == 0u || required_span > DUALDEX_GBA_EWRAM_SIZE) return false;
     const uint32_t ewram_start = DUALDEX_GBA_EWRAM_BASE;
     const uint32_t ewram_end = DUALDEX_GBA_EWRAM_BASE + DUALDEX_GBA_EWRAM_SIZE;
     return base >= ewram_start && base <= ewram_end - required_span;
+}
+
+static const uint8_t* resolve_vanilla_save_block(
+    const uint8_t* ewram, size_t ewram_size,
+    const uint8_t* iwram, size_t iwram_size,
+    uint32_t ptr_addr, uint32_t block_size
+) {
+    if (!iwram || !ewram || ptr_addr < DUALDEX_GBA_IWRAM_BASE) return NULL;
+    const size_t ptr_offset = ptr_addr - DUALDEX_GBA_IWRAM_BASE;
+    if (ptr_offset > DUALDEX_GBA_IWRAM_SIZE - 4u ||
+        ptr_offset > iwram_size || iwram_size - ptr_offset < 4u) {
+        return NULL;
+    }
+    const uint32_t base = read32_le(iwram + ptr_offset);
+    if (!save_block_ptr_valid_in_ewram(base, block_size)) return NULL;
+    const size_t offset = base - DUALDEX_GBA_EWRAM_BASE;
+    if (offset > ewram_size || block_size > ewram_size - offset) return NULL;
+    return ewram + offset;
+}
+
+static bool resolve_vanilla_save_blocks(
+    const uint8_t* ewram, size_t ewram_size,
+    const uint8_t* iwram, size_t iwram_size,
+    const VanillaSaveLayout* layout, const uint8_t** sb1, const uint8_t** sb2
+) {
+    if (!layout) return false;
+    *sb1 = resolve_vanilla_save_block(ewram, ewram_size, iwram, iwram_size,
+                                      layout->sb1_ptr_addr, layout->sb1_size);
+    *sb2 = resolve_vanilla_save_block(ewram, ewram_size, iwram, iwram_size,
+                                      layout->sb2_ptr_addr, layout->sb2_size);
+    return *sb1 && *sb2 &&
+           (*sb1 + layout->sb1_size <= *sb2 || *sb2 + layout->sb2_size <= *sb1);
+}
+
+static bool validate_vanilla_save_header(
+    const uint8_t* sb1,
+    const uint8_t* sb2,
+    const VanillaSaveLayout* layout,
+    TrainerCardData* out_card
+) {
+    TrainerCardData card = {0};
+    const size_t encoded_name_size = 8;
+    if (!memchr(sb2, 0xFF, encoded_name_size)) return false;
+    const size_t name_length = pokemon_decode_string(sb2, encoded_name_size,
+                                                     card.player_name, sizeof(card.player_name));
+    if (strspn(card.player_name, " ") == name_length) return false;
+
+    card.player_gender = sb2[0x08];
+    card.trainer_id = read16_le(sb2 + 0x0A);
+    card.secret_id = read16_le(sb2 + 0x0C);
+    card.play_hours = read16_le(sb2 + 0x0E);
+    card.play_minutes = sb2[0x10];
+    card.play_seconds = sb2[0x11];
+    card.money = read32_le(sb1 + layout->money_offset) ^ read32_le(sb2 + layout->key_offset);
+    if (card.player_gender > 1 || card.play_minutes >= 60 || card.play_seconds >= 60 ||
+        card.money > 999999u) {
+        return false;
+    }
+    if (out_card) *out_card = card;
+    return true;
+}
+
+bool pokemon_read_trainer_card(
+    const uint8_t* ewram, size_t ewram_size,
+    const uint8_t* iwram, size_t iwram_size,
+    int game_id, TrainerCardData* out
+) {
+    if (!out) return false;
+    memset(out, 0, sizeof(*out));
+    const VanillaSaveLayout* layout = vanilla_save_layout_for_game(game_id);
+    const uint8_t *sb1, *sb2;
+    if (!resolve_vanilla_save_blocks(ewram, ewram_size, iwram, iwram_size,
+                                     layout, &sb1, &sb2)) {
+        return false;
+    }
+
+    TrainerCardData card = {0};
+    if (!validate_vanilla_save_header(sb1, sb2, layout, &card)) {
+        return false;
+    }
+
+    const uint8_t* flags = sb1 + layout->flags_offset;
+    for (unsigned i = 0; i < 8; i++) {
+        const unsigned flag = layout->first_badge_flag + i;
+        if ((flags[flag / 8u] & (1u << (flag % 8u))) != 0u) {
+            card.badge_bits |= (uint16_t)(1u << i);
+            card.badge_count++;
+        }
+    }
+    card.valid = true;
+    *out = card;
+    return true;
+}
+
+bool pokemon_read_bag(
+    const uint8_t* ewram, size_t ewram_size,
+    const uint8_t* iwram, size_t iwram_size,
+    int game_id, BagData* out
+) {
+    if (!out) return false;
+    memset(out, 0, sizeof(*out));
+    const VanillaSaveLayout* layout = vanilla_save_layout_for_game(game_id);
+    const uint8_t *sb1, *sb2;
+    if (!resolve_vanilla_save_blocks(ewram, ewram_size, iwram, iwram_size,
+                                     layout, &sb1, &sb2)) {
+        return false;
+    }
+    // Reject zero-filled / uninitialized SaveBlock RAM consistently with Trainer Card validation.
+    if (!validate_vanilla_save_header(sb1, sb2, layout, NULL)) {
+        return false;
+    }
+
+    BagData bag = {0};
+    const uint16_t key = (uint16_t)read32_le(sb2 + layout->key_offset);
+    for (size_t pocket = 0; pocket < BAG_POCKET_COUNT; pocket++) {
+        const BagPocketLayout* spec = &layout->pockets[pocket];
+        for (size_t i = 0; i < spec->capacity; i++) {
+            const uint8_t* slot = sb1 + spec->offset + i * 4u;
+            const uint16_t item = read16_le(slot);
+            if (item == 0) continue;
+            const uint16_t quantity = read16_le(slot + 2) ^ key;
+            if (item > 0x178u || quantity == 0 || quantity > 999u) return false;
+            bag.pockets[pocket][bag.pocket_counts[pocket]++] = (BagSlotData){item, quantity};
+        }
+    }
+    bag.valid = true;
+    *out = bag;
+    return true;
 }
 
 static int pokedex_popcount_bits(const uint8_t* bits, int max_entries) {
@@ -559,8 +734,9 @@ int pokemon_read_pokedex_gba(
     memset(out, 0, sizeof(*out));
     if (!read || !config_is_usable(cfg)) return 0;
 
+    const VanillaSaveLayout* save_layout = vanilla_save_layout_for_game(cfg->game_id);
     PokedexLayout layout;
-    if (!pokedex_layout_for_game(cfg->game_id, &layout)) {
+    if (!save_layout || !pokedex_layout_for_game(cfg->game_id, &layout)) {
         return 0;
     }
     if (layout.dex_bytes == 0u || layout.dex_bytes > DUALDEX_POKEDEX_MAX_BYTES ||
@@ -588,13 +764,13 @@ int pokemon_read_pokedex_gba(
     }
 
     uint8_t ptr_raw[4];
-    if (!read(user, layout.sb1_ptr_addr, ptr_raw, sizeof(ptr_raw))) return 0;
+    if (!read(user, save_layout->sb1_ptr_addr, ptr_raw, sizeof(ptr_raw))) return 0;
     const uint32_t sb1_base = read32_le(ptr_raw);
-    if (!read(user, layout.sb2_ptr_addr, ptr_raw, sizeof(ptr_raw))) return 0;
+    if (!read(user, save_layout->sb2_ptr_addr, ptr_raw, sizeof(ptr_raw))) return 0;
     const uint32_t sb2_base = read32_le(ptr_raw);
 
-    if (!pokedex_ptr_valid_in_ewram(sb1_base, sb1_needed) ||
-        !pokedex_ptr_valid_in_ewram(sb2_base, sb2_needed)) {
+    if (!save_block_ptr_valid_in_ewram(sb1_base, sb1_needed) ||
+        !save_block_ptr_valid_in_ewram(sb2_base, sb2_needed)) {
         return 0;
     }
 

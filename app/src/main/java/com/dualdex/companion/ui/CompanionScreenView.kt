@@ -103,6 +103,9 @@ class CompanionScreenView(
     }
     private val mapView: MapScreenView by lazy { MapScreenView(context, viewModel) }
     private val pokedexView: PokedexScreenView by lazy { PokedexScreenView(context, viewModel) }
+    private val bagTrainerView: BagTrainerScreenView by lazy { BagTrainerScreenView(context) }
+    private val guideView: GuideScreenView by lazy { GuideScreenView(context) }
+    private var lastGuideRender: CompanionViewModel.GuideRenderSnapshot? = null
     private val calcView: CalcTabScreenView by lazy { CalcTabScreenView(context, viewModel) }
     private val battleView: BattleConsoleScreenView by lazy {
         BattleConsoleScreenView(context, viewModel) { navigateTo(CompanionTab.CALC) }
@@ -342,6 +345,8 @@ class CompanionScreenView(
             CompanionTab.PARTY -> partyView.also { refreshParty() }
             CompanionTab.MAP -> mapView.apply { refreshUI() }
             CompanionTab.POKEDEX -> pokedexView.apply { refreshUI() }
+            CompanionTab.BAG -> bagTrainerView.also { refreshBagTrainer() }
+            CompanionTab.GUIDE -> guideView.also { refreshGuide(force = true) }
             CompanionTab.CALC -> calcView.apply { refreshUI() }
             CompanionTab.BATTLE -> battleView.apply {
                 CompanionNavigation.battleModeForGlobalDestination(tab)?.let(::selectMode)
@@ -371,6 +376,28 @@ class CompanionScreenView(
         else -> Unit
     }
 
+    private fun refreshBagTrainer() {
+        val snap = viewModel.bagTrainerRenderSnapshot()
+        bagTrainerView.render(
+            trainerCard = snap.trainerCard,
+            bag = snap.bag,
+            pokedexCaught = snap.pokedexCaught,
+            pokedexSeen = snap.pokedexSeen,
+            gameId = snap.activeGameId,
+            pack = snap.visual.pack,
+            romLoaded = snap.romLoaded,
+            layoutSupported = snap.layoutSupported,
+            profileName = snap.profileName
+        )
+    }
+
+    private fun refreshGuide(force: Boolean = false) {
+        val snap = viewModel.guideRenderSnapshot()
+        if (!force && snap == lastGuideRender) return
+        lastGuideRender = snap
+        guideView.render(snap.context, snap.romSha256, snap.profileName)
+    }
+
     fun refreshHomeScreen() {
         post {
             homeView.updateResumeCard()
@@ -386,6 +413,8 @@ class CompanionScreenView(
                 CompanionTab.PARTY -> refreshParty()
                 CompanionTab.MAP -> mapView.refreshUI()
                 CompanionTab.POKEDEX -> pokedexView.refreshUI()
+                CompanionTab.BAG -> refreshBagTrainer()
+                CompanionTab.GUIDE -> refreshGuide()
                 CompanionTab.CALC -> calcView.refreshUI()
                 CompanionTab.BATTLE,
                 CompanionTab.TYPES -> battleView.refreshUI()
@@ -401,6 +430,7 @@ class CompanionScreenView(
             updateContextBar()
             when (viewModel.selectedTab.value) {
                 CompanionTab.PARTY -> refreshParty()
+                CompanionTab.GUIDE -> refreshGuide()
                 CompanionTab.CALC -> calcView.refreshUI()
                 CompanionTab.BATTLE -> battleView.refreshUI()
                 else -> Unit
@@ -518,6 +548,34 @@ class CompanionScreenView(
         scope.launch { viewModel.activeRomIdentity.collectLatest { notifyProfileChanged() } }
         scope.launch { viewModel.runtimeRomTrust.collectLatest { notifyProfileChanged() } }
         scope.launch { viewModel.achievementsOpen.collectLatest { switchTab(viewModel.selectedTab.value) } }
+        scope.launch {
+            viewModel.trainerCardSnapshot.collectLatest {
+                when (viewModel.selectedTab.value) {
+                    CompanionTab.BAG -> refreshBagTrainer()
+                    CompanionTab.GUIDE -> refreshGuide()
+                    else -> Unit
+                }
+            }
+        }
+        scope.launch {
+            viewModel.bagSnapshot.collectLatest {
+                if (viewModel.selectedTab.value == CompanionTab.BAG) refreshBagTrainer()
+            }
+        }
+        scope.launch {
+            viewModel.resolvedLocation.collectLatest {
+                if (viewModel.selectedTab.value == CompanionTab.GUIDE) refreshGuide()
+            }
+        }
+        scope.launch {
+            viewModel.pokedexSnapshot.collectLatest {
+                when (viewModel.selectedTab.value) {
+                    CompanionTab.BAG -> refreshBagTrainer()
+                    CompanionTab.GUIDE -> refreshGuide()
+                    else -> Unit
+                }
+            }
+        }
         scope.launch {
             viewModel.coreCoordinator.raHardcoreChanges.collectLatest {
                 if (currentTab == CompanionTab.CHEATS) switchTab(currentTab)

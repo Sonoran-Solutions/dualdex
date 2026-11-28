@@ -519,6 +519,133 @@ Java_com_dualdex_pokemon_PokemonBridge_nativeReadPokedex(
     return result;
 }
 
+static void write16_le_buf(uint8_t* dst, uint16_t value) {
+    dst[0] = (uint8_t)(value & 0xFFu);
+    dst[1] = (uint8_t)((value >> 8) & 0xFFu);
+}
+
+static bool jni_copy_gba_iwram(uint8_t* dst, size_t dst_size) {
+    if (!dst || dst_size < 0x8000u) return false;
+    return libretro_host_read_gba_address(0x03000000u, dst, 0x8000u);
+}
+
+/**
+ * Live Trainer Card snapshot from the running Libretro core (verified FireRed / Emerald).
+ *
+ * Wire format (36 bytes):
+ *   [0..15]  player_name[16] (NUL-padded ASCII)
+ *   [16]     player_gender (0 = Male, 1 = Female)
+ *   [17]     badge_count
+ *   [18..19] trainer_id (u16 LE)
+ *   [20..21] secret_id (u16 LE)
+ *   [22..25] money (u32 LE)
+ *   [26..27] play_hours (u16 LE)
+ *   [28]     play_minutes (u8)
+ *   [29]     play_seconds (u8)
+ *   [30..31] badge_bits (u16 LE)
+ *   [32..35] reserved (0)
+ */
+JNIEXPORT jbyteArray JNICALL
+Java_com_dualdex_pokemon_PokemonBridge_nativeReadTrainerCard(
+    JNIEnv* env,
+    jobject thiz,
+    jint game_id
+) {
+    (void)thiz;
+    size_t ewram_sz = 0;
+    const uint8_t* ewram = libretro_host_get_ewram(&ewram_sz);
+    if (!ewram || ewram_sz == 0) return NULL;
+
+    uint8_t* iwram = (uint8_t*)malloc(0x8000u);
+    if (!iwram) return NULL;
+    if (!jni_copy_gba_iwram(iwram, 0x8000u)) {
+        free(iwram);
+        return NULL;
+    }
+
+    TrainerCardData card;
+    bool ok = pokemon_read_trainer_card(ewram, ewram_sz, iwram, 0x8000u, (int)game_id, &card) && card.valid;
+    free(iwram);
+    if (!ok) return NULL;
+
+    uint8_t wire[36];
+    memset(wire, 0, sizeof(wire));
+    memcpy(wire, card.player_name, sizeof(card.player_name));
+    wire[16] = card.player_gender;
+    wire[17] = card.badge_count;
+    write16_le_buf(wire + 18, card.trainer_id);
+    write16_le_buf(wire + 20, card.secret_id);
+    write32_le_buf(wire + 22, card.money);
+    write16_le_buf(wire + 26, card.play_hours);
+    wire[28] = card.play_minutes;
+    wire[29] = card.play_seconds;
+    write16_le_buf(wire + 30, card.badge_bits);
+
+    jbyteArray result = (*env)->NewByteArray(env, (jsize)sizeof(wire));
+    if (!result) return NULL;
+    (*env)->SetByteArrayRegion(env, result, 0, (jsize)sizeof(wire), (const jbyte*)wire);
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->DeleteLocalRef(env, result);
+        return NULL;
+    }
+    return result;
+}
+
+/**
+ * Live 5-pocket Bag snapshot from the running Libretro core (verified FireRed / Emerald).
+ *
+ * Wire format (5 + 4 * sum(pocket_counts) bytes):
+ *   [0..4]  pocket_counts[0..4] (each <= BAG_MAX_SLOTS_PER_POCKET)
+ *   [...]   For each pocket 0..4, pocket_counts[p] pairs of (item_id u16 LE, quantity u16 LE).
+ */
+JNIEXPORT jbyteArray JNICALL
+Java_com_dualdex_pokemon_PokemonBridge_nativeReadBag(
+    JNIEnv* env,
+    jobject thiz,
+    jint game_id
+) {
+    (void)thiz;
+    size_t ewram_sz = 0;
+    const uint8_t* ewram = libretro_host_get_ewram(&ewram_sz);
+    if (!ewram || ewram_sz == 0) return NULL;
+
+    uint8_t* iwram = (uint8_t*)malloc(0x8000u);
+    if (!iwram) return NULL;
+    if (!jni_copy_gba_iwram(iwram, 0x8000u)) {
+        free(iwram);
+        return NULL;
+    }
+
+    BagData bag;
+    bool ok = pokemon_read_bag(ewram, ewram_sz, iwram, 0x8000u, (int)game_id, &bag) && bag.valid;
+    free(iwram);
+    if (!ok) return NULL;
+
+    for (int p = 0; p < BAG_POCKET_COUNT; p++) {
+        if (bag.pocket_counts[p] > BAG_MAX_SLOTS_PER_POCKET) return NULL;
+    }
+
+    uint8_t wire[BAG_POCKET_COUNT + (BAG_POCKET_COUNT * BAG_MAX_SLOTS_PER_POCKET * 4)];
+    size_t pos = BAG_POCKET_COUNT;
+    for (int p = 0; p < BAG_POCKET_COUNT; p++) {
+        wire[p] = bag.pocket_counts[p];
+        for (uint8_t s = 0; s < bag.pocket_counts[p]; s++) {
+            write16_le_buf(wire + pos, bag.pockets[p][s].item_id);
+            write16_le_buf(wire + pos + 2, bag.pockets[p][s].quantity);
+            pos += 4;
+        }
+    }
+
+    jbyteArray result = (*env)->NewByteArray(env, (jsize)pos);
+    if (!result) return NULL;
+    (*env)->SetByteArrayRegion(env, result, 0, (jsize)pos, (const jbyte*)wire);
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->DeleteLocalRef(env, result);
+        return NULL;
+    }
+    return result;
+}
+
 // -------------------------------------------------------------
 // Libretro Emulator Host JNI
 // -------------------------------------------------------------

@@ -23,6 +23,8 @@ class CompanionNavigationTest {
             CompanionTab.MAP to CompanionTab.MAP,
             CompanionTab.MORE to CompanionTab.MORE,
             CompanionTab.POKEDEX to CompanionTab.MORE,
+            CompanionTab.BAG to CompanionTab.MORE,
+            CompanionTab.GUIDE to CompanionTab.MORE,
             CompanionTab.CALC to CompanionTab.MORE,
             CompanionTab.TYPES to CompanionTab.MORE,
             CompanionTab.SAVES to CompanionTab.MORE,

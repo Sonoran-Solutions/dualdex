@@ -625,6 +625,254 @@ static void fake_gba_init(FakeGba* gba, bool map_iwram, bool map_ewram) {
     }
 }
 
+typedef struct {
+    int game_id;
+    size_t sb1_ptr_offset;
+    size_t sb2_ptr_offset;
+    uint32_t sb1_size;
+    uint32_t sb2_size;
+    size_t key_offset;
+    size_t money_offset;
+    size_t pocket_offsets[BAG_POCKET_COUNT];
+    uint8_t capacities[BAG_POCKET_COUNT];
+} BagTrainerTestLayout;
+
+static const BagTrainerTestLayout BAG_TRAINER_TEST_LAYOUTS[] = {
+    {GAME_FIRERED, 0x5008, 0x500C, 0x3D68, 0xF24, 0xF20, 0x290,
+     {0x310, 0x3B8, 0x430, 0x464, 0x54C}, {42, 30, 13, 58, 43}},
+    {GAME_EMERALD, 0x5D8C, 0x5D90, 0x3D88, 0xF2C, 0xAC, 0x490,
+     {0x560, 0x5D8, 0x650, 0x690, 0x790}, {30, 30, 16, 64, 46}},
+};
+
+enum {
+    BAG_TRAINER_SB1_OFFSET = 0x10000,
+    BAG_TRAINER_SB2_OFFSET = 0x8000,
+};
+
+static const uint32_t BAG_TRAINER_KEY = 0xC9F3B61Du;
+
+static void seed_bag_trainer_save(FakeGba* gba, const BagTrainerTestLayout* layout) {
+    fake_gba_init(gba, false, false);
+    write32_le_t(gba->iwram + layout->sb1_ptr_offset, DUALDEX_GBA_EWRAM_BASE + BAG_TRAINER_SB1_OFFSET);
+    write32_le_t(gba->iwram + layout->sb2_ptr_offset, DUALDEX_GBA_EWRAM_BASE + BAG_TRAINER_SB2_OFFSET);
+    uint8_t* sb2 = gba->ewram + BAG_TRAINER_SB2_OFFSET;
+    const uint8_t name[] = {0xBF, 0xD8, 0xD9, 0xE2, 0xFF}; // Eden
+    memcpy(sb2, name, sizeof(name));
+    sb2[0x08] = layout->game_id == GAME_EMERALD;
+    write16_le_t(sb2 + 0x0A, 12345);
+    write16_le_t(sb2 + 0x0C, 54321);
+    write16_le_t(sb2 + 0x0E, 312);
+    sb2[0x10] = 59;
+    sb2[0x11] = 42;
+    write32_le_t(sb2 + layout->key_offset, BAG_TRAINER_KEY);
+    uint8_t* sb1 = gba->ewram + BAG_TRAINER_SB1_OFFSET;
+    write32_le_t(sb1 + layout->money_offset, 999999u ^ BAG_TRAINER_KEY);
+    if (layout->game_id == GAME_FIRERED) {
+        sb1[0xFE3] = 0x80; // flag immediately before the badges
+        sb1[0xFE4] = 0xA5; // badges 1, 3, 6, 8
+        sb1[0xFE5] = 0x01; // flag immediately after the badges
+    } else {
+        sb1[0x137C] = 0xC0; // badge 1 and a preceding flag
+        sb1[0x137D] = 0xD2; // badges 3, 6, 8 and a following flag
+    }
+}
+
+static void write_bag_trainer_slot(uint8_t* slot, uint16_t item, uint16_t quantity) {
+    write16_le_t(slot, item);
+    write16_le_t(slot + 2, quantity ^ (uint16_t)BAG_TRAINER_KEY);
+}
+
+static void test_bag_trainer_valid(int variant) {
+    const BagTrainerTestLayout* layout = &BAG_TRAINER_TEST_LAYOUTS[variant];
+    printf("Running test_bag_trainer_valid for game %d...\n", layout->game_id);
+    static FakeGba gba;
+    seed_bag_trainer_save(&gba, layout);
+    TrainerCardData card;
+    TEST_ASSERT(pokemon_read_trainer_card(gba.ewram, sizeof(gba.ewram), gba.iwram, sizeof(gba.iwram),
+                                          layout->game_id, &card) && card.valid,
+                "valid trainer card");
+    TEST_ASSERT(strcmp(card.player_name, "Eden") == 0 && card.player_gender == (layout->game_id == GAME_EMERALD),
+                "trainer name and gender");
+    TEST_ASSERT(card.trainer_id == 12345 && card.secret_id == 54321, "trainer and secret IDs");
+    TEST_ASSERT(card.money == 999999, "money uses the full encryption key");
+    TEST_ASSERT(card.play_hours == 312 && card.play_minutes == 59 && card.play_seconds == 42,
+                "trainer play time");
+    TEST_ASSERT(card.badge_bits == 0xA5 && card.badge_count == 4,
+                "badge order and count exclude adjacent flags");
+
+    BagData bag;
+    TEST_ASSERT(pokemon_read_bag(gba.ewram, sizeof(gba.ewram), gba.iwram, sizeof(gba.iwram),
+                                 layout->game_id, &bag) && bag.valid,
+                "readable empty bag");
+    uint8_t* sb1 = gba.ewram + BAG_TRAINER_SB1_OFFSET;
+    for (unsigned pocket = 0; pocket < BAG_POCKET_COUNT; pocket++) {
+        TEST_ASSERT(bag.pocket_counts[pocket] == 0, "empty pocket has zero slots");
+        uint8_t* slots = sb1 + layout->pocket_offsets[pocket];
+        write_bag_trainer_slot(slots, (uint16_t)(pocket + 1), 1);
+        write_bag_trainer_slot(slots + 4, 0, 65535); // Quantity is ignored for holes.
+        write_bag_trainer_slot(slots + (layout->capacities[pocket] - 1) * 4, 0x178, 999);
+    }
+    TEST_ASSERT(pokemon_read_bag(gba.ewram, sizeof(gba.ewram), gba.iwram, sizeof(gba.iwram),
+                                 layout->game_id, &bag) && bag.valid,
+                "valid sparse bag");
+    for (unsigned pocket = 0; pocket < BAG_POCKET_COUNT; pocket++) {
+        TEST_ASSERT(bag.pocket_counts[pocket] == 2, "occupied slots are compacted");
+        TEST_ASSERT(bag.pockets[pocket][0].item_id == pocket + 1 && bag.pockets[pocket][0].quantity == 1,
+                    "first slot and decrypted quantity");
+        TEST_ASSERT(bag.pockets[pocket][1].item_id == 0x178 && bag.pockets[pocket][1].quantity == 999,
+                    "last slot and maximum item and quantity");
+    }
+    const uint8_t capacity = layout->capacities[BAG_POCKET_TMS_HMS];
+    uint8_t* tms = sb1 + layout->pocket_offsets[BAG_POCKET_TMS_HMS];
+    for (unsigned i = 0; i < capacity; i++) {
+        write_bag_trainer_slot(tms + i * 4, 289, 2);
+    }
+    TEST_ASSERT(pokemon_read_bag(gba.ewram, sizeof(gba.ewram), gba.iwram, sizeof(gba.iwram),
+                                 layout->game_id, &bag) && bag.valid &&
+                bag.pocket_counts[BAG_POCKET_TMS_HMS] == capacity &&
+                bag.pockets[BAG_POCKET_TMS_HMS][capacity - 1].quantity == 2,
+                "read a full TM/HM pocket");
+    g_tests_passed++;
+}
+
+static bool bag_trainer_reads_fail_closed(
+    const uint8_t* ewram, size_t ewram_size, const uint8_t* iwram, size_t iwram_size, int game_id
+) {
+    TrainerCardData card = {.valid = true, .money = 1};
+    BagData bag = {.valid = true, .pocket_counts = {1}};
+    return !pokemon_read_trainer_card(ewram, ewram_size, iwram, iwram_size, game_id, &card) &&
+           !card.valid && card.money == 0 &&
+           !pokemon_read_bag(ewram, ewram_size, iwram, iwram_size, game_id, &bag) &&
+           !bag.valid && bag.pocket_counts[0] == 0;
+}
+
+static void test_bag_trainer_bad_pointers(int variant) {
+    const BagTrainerTestLayout* layout = &BAG_TRAINER_TEST_LAYOUTS[variant];
+    printf("Running test_bag_trainer_bad_pointers for game %d...\n", layout->game_id);
+    static FakeGba gba;
+    seed_bag_trainer_save(&gba, layout);
+    const int game_id = layout->game_id;
+    TEST_ASSERT(bag_trainer_reads_fail_closed(NULL, sizeof(gba.ewram), gba.iwram, sizeof(gba.iwram), game_id) &&
+                bag_trainer_reads_fail_closed(gba.ewram, sizeof(gba.ewram), NULL, sizeof(gba.iwram), game_id),
+                "both RAM buffers are required");
+    TEST_ASSERT(bag_trainer_reads_fail_closed(gba.ewram, sizeof(gba.ewram), gba.iwram,
+                                             layout->sb2_ptr_offset + 3, game_id),
+                "both pointer words must fit inside IWRAM");
+    TEST_ASSERT(bag_trainer_reads_fail_closed(gba.ewram, BAG_TRAINER_SB1_OFFSET + layout->sb1_size - 1,
+                                             gba.iwram, sizeof(gba.iwram), game_id),
+                "full SaveBlock1 must fit inside the supplied buffer");
+
+    const size_t ptr_offsets[] = {layout->sb1_ptr_offset, layout->sb2_ptr_offset};
+    const uint32_t valid_bases[] = {DUALDEX_GBA_EWRAM_BASE + BAG_TRAINER_SB1_OFFSET,
+                                    DUALDEX_GBA_EWRAM_BASE + BAG_TRAINER_SB2_OFFSET};
+    const uint32_t sizes[] = {layout->sb1_size, layout->sb2_size};
+    for (unsigned block = 0; block < 2; block++) {
+        const uint32_t invalid_bases[] = {
+            0, DUALDEX_GBA_IWRAM_BASE, DUALDEX_GBA_EWRAM_BASE - 4u, valid_bases[block] + 1u,
+            DUALDEX_GBA_EWRAM_BASE + DUALDEX_GBA_EWRAM_SIZE - sizes[block] + 4u,
+            valid_bases[1 - block],
+        };
+        for (size_t i = 0; i < sizeof(invalid_bases) / sizeof(invalid_bases[0]); i++) {
+            write32_le_t(gba.iwram + ptr_offsets[block], invalid_bases[i]);
+            TEST_ASSERT(bag_trainer_reads_fail_closed(gba.ewram, sizeof(gba.ewram), gba.iwram,
+                                                     sizeof(gba.iwram), game_id),
+                        "invalid, unaligned, truncated, or overlapping save block rejected");
+        }
+        write32_le_t(gba.iwram + ptr_offsets[block], valid_bases[block]);
+    }
+    memcpy(gba.ewram + 0x20000u, gba.ewram + BAG_TRAINER_SB2_OFFSET, layout->sb2_size);
+    write32_le_t(gba.iwram + layout->sb2_ptr_offset, DUALDEX_GBA_EWRAM_BASE + 0x20000u);
+    TEST_ASSERT(bag_trainer_reads_fail_closed(gba.ewram, 0x20000u + layout->sb2_size - 1,
+                                             gba.iwram, sizeof(gba.iwram), game_id),
+                "full SaveBlock2 must fit inside the supplied buffer");
+    g_tests_passed++;
+}
+
+static void test_bag_trainer_invalid_fields(int variant) {
+    const BagTrainerTestLayout* layout = &BAG_TRAINER_TEST_LAYOUTS[variant];
+    printf("Running test_bag_trainer_invalid_fields for game %d...\n", layout->game_id);
+    static FakeGba gba;
+    seed_bag_trainer_save(&gba, layout);
+    const int game_id = layout->game_id;
+    uint8_t* sb1 = gba.ewram + BAG_TRAINER_SB1_OFFSET;
+    uint8_t* sb2 = gba.ewram + BAG_TRAINER_SB2_OFFSET;
+    const size_t bad_offsets[] = {0x08, 0x10, 0x11};
+    const uint8_t bad_values[] = {2, 60, 60};
+    TrainerCardData card;
+    for (size_t i = 0; i < sizeof(bad_values); i++) {
+        uint8_t* field = sb2 + bad_offsets[i];
+        const uint8_t original = *field;
+        *field = bad_values[i];
+        card.valid = true;
+        TEST_ASSERT(!pokemon_read_trainer_card(gba.ewram, sizeof(gba.ewram), gba.iwram, sizeof(gba.iwram),
+                                               game_id, &card) && !card.valid,
+                    "invalid gender, minutes, or seconds");
+        *field = original;
+    }
+    write32_le_t(sb1 + layout->money_offset, 1000000u ^ BAG_TRAINER_KEY);
+    card.valid = true;
+    TEST_ASSERT(!pokemon_read_trainer_card(gba.ewram, sizeof(gba.ewram), gba.iwram, sizeof(gba.iwram),
+                                           game_id, &card) && !card.valid, "out-of-range money");
+    write32_le_t(sb1 + layout->money_offset, BAG_TRAINER_KEY);
+
+    const uint8_t invalid_names[][8] = {
+        {0}, {0xFF}, {0, 0, 0, 0xFF}, {0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB},
+    };
+    for (size_t i = 0; i < sizeof(invalid_names) / sizeof(invalid_names[0]); i++) {
+        memcpy(sb2, invalid_names[i], sizeof(invalid_names[i]));
+        card.valid = true;
+        TEST_ASSERT(!pokemon_read_trainer_card(gba.ewram, sizeof(gba.ewram), gba.iwram, sizeof(gba.iwram),
+                                               game_id, &card) && !card.valid,
+                    "zero, empty, blank, and unterminated names are rejected");
+    }
+
+    write_bag_trainer_slot(sb1 + layout->pocket_offsets[BAG_POCKET_ITEMS], 13, 1);
+    uint8_t* berries = sb1 + layout->pocket_offsets[BAG_POCKET_BERRIES];
+    uint8_t* last = berries + (layout->capacities[BAG_POCKET_BERRIES] - 1) * 4;
+    const BagSlotData invalid_slots[] = {{0x179, 1}, {1, 0}, {1, 1000}};
+    for (size_t i = 0; i < sizeof(invalid_slots) / sizeof(invalid_slots[0]); i++) {
+        write_bag_trainer_slot(last, invalid_slots[i].item_id, invalid_slots[i].quantity);
+        BagData bag = {.valid = true, .pocket_counts = {1}};
+        TEST_ASSERT(!pokemon_read_bag(gba.ewram, sizeof(gba.ewram), gba.iwram, sizeof(gba.iwram),
+                                      game_id, &bag) && !bag.valid && bag.pocket_counts[0] == 0,
+                    "bad ID or decrypted quantity clears the entire bag");
+    }
+
+    // Zero-filled SaveBlock1/SaveBlock2 (uninitialized/title-screen RAM) must fail closed for both bag and trainer card.
+    memset(sb1, 0, layout->sb1_size);
+    memset(sb2, 0, layout->sb2_size);
+    card.valid = true;
+    TEST_ASSERT(!pokemon_read_trainer_card(gba.ewram, sizeof(gba.ewram), gba.iwram, sizeof(gba.iwram),
+                                           game_id, &card) && !card.valid,
+                "zero-filled SaveBlock RAM must fail closed for trainer card");
+    BagData zero_bag = {.valid = true, .pocket_counts = {1}};
+    TEST_ASSERT(!pokemon_read_bag(gba.ewram, sizeof(gba.ewram), gba.iwram, sizeof(gba.iwram),
+                                  game_id, &zero_bag) && !zero_bag.valid && zero_bag.pocket_counts[0] == 0,
+                "zero-filled SaveBlock RAM must fail closed for bag");
+    g_tests_passed++;
+}
+
+static void test_bag_trainer_unsupported_games(void) {
+    printf("Running test_bag_trainer_unsupported_games...\n");
+    static FakeGba gba;
+    seed_bag_trainer_save(&gba, &BAG_TRAINER_TEST_LAYOUTS[0]);
+    const int unsupported[] = {
+        GAME_HEART_AND_SOUL, GAME_UNBOUND, GAME_ROWE_2_1_9_1, GAME_UNKNOWN,
+        GAME_LEAFGREEN, GAME_RUBY, GAME_SAPPHIRE, GAME_GHOST_GREY, GAME_RADICAL_RED, -1, 99,
+    };
+    for (size_t i = 0; i < sizeof(unsupported) / sizeof(unsupported[0]); i++) {
+        TEST_ASSERT(bag_trainer_reads_fail_closed(gba.ewram, sizeof(gba.ewram), gba.iwram,
+                                                 sizeof(gba.iwram), unsupported[i]),
+                    "only vanilla FireRed and Emerald are supported");
+    }
+    TEST_ASSERT(!pokemon_read_trainer_card(gba.ewram, sizeof(gba.ewram), gba.iwram, sizeof(gba.iwram),
+                                           GAME_FIRERED, NULL) &&
+                !pokemon_read_bag(gba.ewram, sizeof(gba.ewram), gba.iwram, sizeof(gba.iwram),
+                                  GAME_FIRERED, NULL),
+                "null outputs are rejected");
+    g_tests_passed++;
+}
+
 static bool count_pc_read(void* user, uint32_t address, uint8_t* out, size_t length) {
     (void)address;
     (void)out;
@@ -7444,6 +7692,12 @@ int main(void) {
     test_pokedex_emerald_valid();
     test_pokedex_anticheat_and_subset_fail_closed();
     test_pokedex_invalid_pointers_and_unsupported_games();
+    for (size_t i = 0; i < sizeof(BAG_TRAINER_TEST_LAYOUTS) / sizeof(BAG_TRAINER_TEST_LAYOUTS[0]); i++) {
+        test_bag_trainer_valid(i);
+        test_bag_trainer_bad_pointers(i);
+        test_bag_trainer_invalid_fields(i);
+    }
+    test_bag_trainer_unsupported_games();
 
     // R.O.W.E. v2.1.9.1 Experimental packed 76-byte player party reader (issue #59).
     test_rowe_player_party_valid_1_and_6_mons();

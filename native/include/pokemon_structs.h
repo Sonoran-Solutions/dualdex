@@ -84,6 +84,41 @@ typedef struct {
 
 #pragma pack(pop)
 
+typedef struct {
+    bool valid;
+    char player_name[16];
+    uint8_t player_gender;
+    uint16_t trainer_id;
+    uint16_t secret_id;
+    uint32_t money;
+    uint16_t play_hours;
+    uint8_t play_minutes;
+    uint8_t play_seconds;
+    uint16_t badge_bits; // Bit 0 is badge 1.
+    uint8_t badge_count;
+} TrainerCardData;
+
+typedef struct {
+    uint16_t item_id;
+    uint16_t quantity;
+} BagSlotData;
+
+enum {
+    BAG_POCKET_ITEMS = 0,
+    BAG_POCKET_KEY_ITEMS = 1,
+    BAG_POCKET_POKE_BALLS = 2,
+    BAG_POCKET_TMS_HMS = 3,
+    BAG_POCKET_BERRIES = 4,
+    BAG_POCKET_COUNT = 5,
+    BAG_MAX_SLOTS_PER_POCKET = 64
+};
+
+typedef struct {
+    bool valid;
+    uint8_t pocket_counts[BAG_POCKET_COUNT];
+    BagSlotData pockets[BAG_POCKET_COUNT][BAG_MAX_SLOTS_PER_POCKET];
+} BagData;
+
 /**
  * Gender enum
  */

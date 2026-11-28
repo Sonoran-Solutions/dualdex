@@ -1,10 +1,15 @@
 package com.dualdex.emulator
 
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.util.Collections
 import java.util.IdentityHashMap
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.coroutineContext
 
 /** Physical state is retained; move macros exclusively own the effective input mask. */
 object ControllerInputRouter {
@@ -28,6 +33,14 @@ object ControllerInputRouter {
     private var dirtyAutomatedAny = false
     private var latchedMask = 0
     private var exclusive = false
+    private var activeExclusiveToken: Any? = null
+    private var activeExclusiveJob: Job? = null
+
+    private class ExclusiveAutomationToken(
+        val token: Any
+    ) : AbstractCoroutineContextElement(Key) {
+        companion object Key : CoroutineContext.Key<ExclusiveAutomationToken>
+    }
 
     internal var coordinatorProvider: () -> LibretroCoreCoordinator = {
         LibretroCoreCoordinator.defaultInstance
@@ -295,13 +308,21 @@ object ControllerInputRouter {
         setButtons: (Int) -> Unit = defaultDispatch,
         block: suspend () -> T
     ): T = automationMutex.withLock {
+        val token = Any()
         synchronized(lock) {
             if (physicalMask != 0) throw PhysicalButtonHeld()
             exclusive = true
+            activeExclusiveToken = token
         }
         try {
             setAutomatedMask(0, setButtons)
-            block()
+            withContext(ExclusiveAutomationToken(token)) {
+                val ownerJob = coroutineContext[Job]
+                synchronized(lock) {
+                    activeExclusiveJob = ownerJob
+                }
+                block()
+            }
         } finally {
             synchronized(dispatchLock) {
                 synchronized(lock) {
@@ -310,6 +331,8 @@ object ControllerInputRouter {
                     automatedCoordinator = null
                     latchedMask = latchedMask or physicalMask
                     exclusive = false
+                    activeExclusiveToken = null
+                    activeExclusiveJob = null
                 }
                 beforeExclusiveTeardownWriteHook?.invoke()
                 // Restore physical routing, but held buttons need release/repress for JOY_NEW.
@@ -361,6 +384,11 @@ object ControllerInputRouter {
      * Sends a timed automated button press bound to [coordinator] and [expectedGeneration].
      * Concurrent physical input updates validate the automated portion under [coordinator]'s lock
      * so revoked automated bits can never be reasserted during Hardcore or after a state change.
+     *
+     * When invoked from within the coroutine that currently owns [withExclusiveAutomation]
+     * (verified via a coroutine-scoped token matching [activeExclusiveToken]), avoids re-acquiring
+     * the non-reentrant [automationMutex]; any concurrent caller outside that coroutine blocks on
+     * [automationMutex] until the exclusive session ends.
      */
     suspend fun sendAuthorizedAutomatedButton(
         buttonMask: Int,
@@ -369,8 +397,13 @@ object ControllerInputRouter {
         expectedGeneration: Long,
         coordinator: LibretroCoreCoordinator,
         setCombinedButtons: (physicalMask: Int, automatedMask: Int) -> Unit
-    ): Boolean = automationMutex.withLock {
-        inputMutex.withLock {
+    ): Boolean {
+        val callerToken = coroutineContext[ExclusiveAutomationToken]?.token
+        val callerJob = coroutineContext[Job]
+        val isSameExclusiveSession = callerToken != null && synchronized(lock) {
+            exclusive && activeExclusiveToken === callerToken
+        }
+        suspend fun runPress(): Boolean = inputMutex.withLock {
             try {
                 setAutomatedState(buttonMask, expectedGeneration, coordinator, setCombinedButtons)
                 delay(durationMs)
@@ -380,6 +413,18 @@ object ControllerInputRouter {
             if (delayMs > 0) delay(delayMs)
             true
         }
+        if (isSameExclusiveSession) {
+            val isOwnerJob = callerJob != null && synchronized(lock) {
+                exclusive && activeExclusiveToken === callerToken && activeExclusiveJob === callerJob
+            }
+            if (!isOwnerJob) {
+                // Reject token-inheriting child coroutines immediately: a structured child waiting
+                // on automationMutex would deadlock withContext() teardown.
+                return false
+            }
+            return runPress()
+        }
+        return automationMutex.withLock { runPress() }
     }
 
     /** Each edge spans a completed core frame. Cancellation always releases automation. */
@@ -414,6 +459,8 @@ object ControllerInputRouter {
                 dirtyAutomatedAny = false
                 latchedMask = 0
                 exclusive = false
+                activeExclusiveToken = null
+                activeExclusiveJob = null
                 dispatchEffectiveMask(0)
             }
         }

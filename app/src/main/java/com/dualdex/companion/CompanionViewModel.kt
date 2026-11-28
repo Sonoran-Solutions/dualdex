@@ -59,6 +59,8 @@ enum class CompanionTab(val title: String) {
     PARTY("Party"),
     MAP("Map"),
     POKEDEX("Pokédex"),
+    BAG("Bag & Trainer"),
+    GUIDE("Guide"),
     CALC("Calculator"),
     TYPES("Type Matchups"),
     DOCS("Docs"),
@@ -417,6 +419,91 @@ class CompanionViewModel(
         )
     }
 
+    data class BagTrainerRenderSnapshot(
+        val trainerCard: com.dualdex.pokemon.TrainerCardSnapshot?,
+        val bag: com.dualdex.pokemon.BagSnapshot?,
+        val pokedexCaught: Int?,
+        val pokedexSeen: Int?,
+        val activeGameId: Int,
+        val romLoaded: Boolean,
+        val layoutSupported: Boolean,
+        val profileName: String,
+        val visual: SessionVisualSnapshot
+    )
+
+    fun bagTrainerRenderSnapshot(): BagTrainerRenderSnapshot = synchronized(observationSessionLock) {
+        val pack = activeGameDataPack
+        val sha = _activeRomIdentity.value?.sha256?.lowercase()
+        val gameId = _activeGameId.value
+        val generationCurrent = lastObservedCoreGeneration == coreCoordinator.stateGeneration
+        val dex = if (generationCurrent) _pokedexSnapshot.value else null
+        val trust = _runtimeRomTrust.value
+        BagTrainerRenderSnapshot(
+            trainerCard = if (generationCurrent) _trainerCardSnapshot.value else null,
+            bag = if (generationCurrent) _bagSnapshot.value else null,
+            pokedexCaught = dex?.caughtCount,
+            pokedexSeen = dex?.seenCount,
+            activeGameId = gameId,
+            romLoaded = _activeRomIdentity.value != null,
+            layoutSupported = trust.mayReadLiveMemory && LibretroCoreCoordinator.isBagTrainerLayoutVerified(gameId, sha),
+            profileName = _activeProfile.value.name,
+            visual = SessionVisualSnapshot(
+                romSha256 = sha,
+                pack = pack,
+                iconBindingGeneration = romIconCache.bindingGeneration()
+            )
+        )
+    }
+
+    data class GuideRenderSnapshot(
+        val context: com.dualdex.guide.GuideLiveContext,
+        val romSha256: String?,
+        val profileName: String
+    )
+
+    fun guideRenderSnapshot(): GuideRenderSnapshot = synchronized(observationSessionLock) {
+        val profile = _activeProfile.value
+        val trust = _runtimeRomTrust.value
+        val gameId = _activeGameId.value
+        val sha = _activeRomIdentity.value?.sha256?.lowercase()
+        val generationCurrent = lastObservedCoreGeneration == coreCoordinator.stateGeneration
+        val card = if (generationCurrent) _trainerCardSnapshot.value else null
+        val dex = if (generationCurrent) _pokedexSnapshot.value else null
+        val party = if (generationCurrent) _playerParty.value else emptyList()
+        val areaName = if (generationCurrent) _resolvedLocation.value?.name else null
+        val partyDexIds = party.mapNotNull { mon ->
+            if (!mon.isValid || mon.isEmpty || mon.isEgg || mon.species <= 0) {
+                null
+            } else if (gameId == 1 || gameId == 2) {
+                com.dualdex.pokemon.RuntimeRomTableReader.GEN3_INTERNAL_TO_NATIONAL_DEX[mon.species]
+            } else {
+                mon.species
+            }
+        }.toSet()
+        val seenIds = dex?.let { snap ->
+            (1..snap.maxDexEntries).filterTo(LinkedHashSet()) { snap.isSeen(it) }
+        }
+        val caughtIds = dex?.let { snap ->
+            (1..snap.maxDexEntries).filterTo(LinkedHashSet()) { snap.isCaught(it) }
+        }
+        GuideRenderSnapshot(
+            context = com.dualdex.guide.GuideLiveContext(
+                profileId = profile.id,
+                gameId = gameId,
+                isSupportedProfile = trust.exactRuntimeVerified && profile.isVerified,
+                areaName = areaName,
+                badgeBits = card?.badgeBits,
+                badgeCount = card?.badgeCount,
+                partyNationalDexIds = partyDexIds,
+                seenDexIds = seenIds,
+                caughtDexIds = caughtIds,
+                spoilerSafe = true
+            ),
+            romSha256 = sha,
+            profileName = profile.name
+        )
+    }
+
     /** Test-only direct read of the retained pack field without triggering getter reconciliation. */
     internal fun retainedGameDataPackForTest(): com.dualdex.pokemon.GameDataPack = _activeGameDataPack
 
@@ -502,6 +589,12 @@ class CompanionViewModel(
 
     private val _nuzlockePersistenceError = MutableStateFlow<String?>(null)
     val nuzlockePersistenceError: StateFlow<String?> = _nuzlockePersistenceError.asStateFlow()
+
+    private val _trainerCardSnapshot = MutableStateFlow<com.dualdex.pokemon.TrainerCardSnapshot?>(null)
+    val trainerCardSnapshot: StateFlow<com.dualdex.pokemon.TrainerCardSnapshot?> = _trainerCardSnapshot.asStateFlow()
+
+    private val _bagSnapshot = MutableStateFlow<com.dualdex.pokemon.BagSnapshot?>(null)
+    val bagSnapshot: StateFlow<com.dualdex.pokemon.BagSnapshot?> = _bagSnapshot.asStateFlow()
 
     private var nuzlockeWriteQueue: NuzlockeWriteQueue? = null
     private var nuzlockeErrorRevision = 0L
@@ -641,8 +734,80 @@ class CompanionViewModel(
     fun selectTab(tab: CompanionTab) {
         _achievementsOpen.value = false
         _selectedTab.value = tab
-        if (tab == CompanionTab.POKEDEX && _runtimeRomTrust.value.mayReadLiveMemory) {
-            refreshPokedex()
+        if (_runtimeRomTrust.value.mayReadLiveMemory) {
+            if (tab == CompanionTab.POKEDEX || tab == CompanionTab.BAG || tab == CompanionTab.GUIDE) {
+                refreshPokedex()
+            }
+            if (tab == CompanionTab.BAG || tab == CompanionTab.GUIDE) {
+                refreshBagAndTrainerCard()
+            }
+        }
+    }
+
+    /**
+     * Reads the live Trainer Card and Bag snapshots on demand under the core lock.
+     * Fails closed to `null` if the active ROM is untrusted, unbound, or unsupported.
+     */
+    fun refreshBagAndTrainerCard() {
+        val shouldAttempt = synchronized(observationSessionLock) {
+            val allowed = _runtimeRomTrust.value.mayReadLiveMemory && _activeRomIdentity.value != null
+            if (!allowed) {
+                if (_trainerCardSnapshot.value != null) _trainerCardSnapshot.value = null
+                if (_bagSnapshot.value != null) _bagSnapshot.value = null
+            }
+            allowed
+        }
+        if (!shouldAttempt) return
+        scope.launch {
+            refreshBagAndTrainerCardSync()
+        }
+    }
+
+    internal fun refreshBagAndTrainerCardSync() {
+        val coordinator = coreCoordinator
+        val (revision, identity, trust) = synchronized(observationSessionLock) {
+            Triple(observationSessionRevision, _activeRomIdentity.value, _runtimeRomTrust.value)
+        }
+        if (!trust.mayReadLiveMemory || identity == null) {
+            synchronized(observationSessionLock) {
+                if (revision == observationSessionRevision) {
+                    if (_trainerCardSnapshot.value != null) _trainerCardSnapshot.value = null
+                    if (_bagSnapshot.value != null) _bagSnapshot.value = null
+                }
+            }
+            return
+        }
+        try {
+            coordinator.executeExclusive(50L) {
+                synchronized(observationSessionLock) {
+                    if (revision != observationSessionRevision ||
+                        trust != _runtimeRomTrust.value ||
+                        identity != _activeRomIdentity.value
+                    ) {
+                        return@executeExclusive
+                    }
+                    val loaded = coordinator.loadedRomSnapshotLocked()
+                    if (loaded.status != LoadedRomStatus.BOUND ||
+                        !loaded.sha256.equals(identity.sha256, ignoreCase = true) ||
+                        !loaded.sha256.equals(trust.activeRomSha256, ignoreCase = true)
+                    ) {
+                        invalidateMismatchedLoadedSessionLocked(loaded.coreGeneration)
+                        return@executeExclusive
+                    }
+                    if (lastObservedCoreGeneration != loaded.coreGeneration) {
+                        observationSessionRevision++
+                        clearLiveMemoryObservationsLocked(keepPcBoxRequestFor = loaded.coreGeneration)
+                        lastObservedCoreGeneration = loaded.coreGeneration
+                    }
+                    val gid = _activeGameId.value
+                    val nextCard = coordinator.readTrainerCard(gid, trust)
+                    if (nextCard != _trainerCardSnapshot.value) _trainerCardSnapshot.value = nextCard
+                    val nextBag = coordinator.readBag(gid, trust)
+                    if (nextBag != _bagSnapshot.value) _bagSnapshot.value = nextBag
+                }
+            }
+        } catch (_: LibretroCoreCoordinator.LockTimeoutException) {
+            // Retain last valid observation for this session; cleared on session change.
         }
     }
 
@@ -696,6 +861,11 @@ class CompanionViewModel(
                         invalidateMismatchedLoadedSessionLocked(loaded.coreGeneration)
                         return@executeExclusive null
                     }
+                    if (lastObservedCoreGeneration != loaded.coreGeneration) {
+                        observationSessionRevision++
+                        clearLiveMemoryObservationsLocked(keepPcBoxRequestFor = loaded.coreGeneration)
+                        lastObservedCoreGeneration = loaded.coreGeneration
+                    }
                     val snap = coordinator.readPokedex(_activeGameId.value, trust)
                     if (snap != _pokedexSnapshot.value) {
                         _pokedexSnapshot.value = snap
@@ -711,6 +881,12 @@ class CompanionViewModel(
     /** Test/UI injection seam for Pokédex snapshots. */
     fun updatePokedexSnapshot(snapshot: PokedexSnapshot?) {
         synchronized(observationSessionLock) {
+            val currentCoreGen = coreCoordinator.stateGeneration
+            if (lastObservedCoreGeneration != currentCoreGen) {
+                observationSessionRevision++
+                clearLiveMemoryObservationsLocked(keepPcBoxRequestFor = currentCoreGen)
+                lastObservedCoreGeneration = currentCoreGen
+            }
             _pokedexSnapshot.value = snapshot
         }
     }
@@ -1320,11 +1496,25 @@ class CompanionViewModel(
             }
         }
 
-        // Live Pokédex: read strictly on demand while the Pokédex tab is active (zero overhead on other tabs).
-        if (_selectedTab.value == CompanionTab.POKEDEX) {
+        // Live Pokédex, Bag, & Trainer Card: read strictly on demand while those tabs are active
+        // (zero overhead on Party/Battle/Map/Home tabs).
+        val activeTab = _selectedTab.value
+        if (activeTab == CompanionTab.POKEDEX || activeTab == CompanionTab.BAG || activeTab == CompanionTab.GUIDE) {
             val nextPokedex = coreCoordinator.readPokedex(gameId, _runtimeRomTrust.value)
             if (nextPokedex != _pokedexSnapshot.value) {
                 _pokedexSnapshot.value = nextPokedex
+            }
+        }
+        if (activeTab == CompanionTab.BAG || activeTab == CompanionTab.GUIDE) {
+            val nextCard = coreCoordinator.readTrainerCard(gameId, _runtimeRomTrust.value)
+            if (nextCard != _trainerCardSnapshot.value) {
+                _trainerCardSnapshot.value = nextCard
+            }
+            if (activeTab == CompanionTab.BAG) {
+                val nextBag = coreCoordinator.readBag(gameId, _runtimeRomTrust.value)
+                if (nextBag != _bagSnapshot.value) {
+                    _bagSnapshot.value = nextBag
+                }
             }
         }
     }
@@ -1481,6 +1671,8 @@ class CompanionViewModel(
         _locationUnavailableReason.value = null
         _challengeSettings.value = null
         if (_pokedexSnapshot.value != null) _pokedexSnapshot.value = null
+        if (_trainerCardSnapshot.value != null) _trainerCardSnapshot.value = null
+        if (_bagSnapshot.value != null) _bagSnapshot.value = null
         playerPartyStabilizer.reset()
         enemyPartyStabilizer.reset()
         playerLocationStabilizer.reset()

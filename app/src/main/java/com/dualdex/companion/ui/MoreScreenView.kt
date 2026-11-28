@@ -36,6 +36,7 @@ class MoreScreenView(
         ).apply { bottomMargin = context.dp(DualDexTheme.Spacing.section) })
 
         content.addView(sectionTitle("Battle tools"))
+        content.addView(row("Pokédex", "Live seen/caught progress and species stats", CompanionTab.POKEDEX))
         content.addView(row("Calculator", "Manual damage calculations", CompanionTab.CALC))
         content.addView(row("Type Matchups", "Manual strengths and weaknesses", CompanionTab.TYPES))
 

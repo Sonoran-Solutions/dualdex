@@ -18,6 +18,7 @@ object CompanionNavigation {
         CompanionTab.BATTLE,
         CompanionTab.MAP -> tab
         CompanionTab.MORE,
+        CompanionTab.POKEDEX,
         CompanionTab.CALC,
         CompanionTab.TYPES,
         CompanionTab.SAVES,

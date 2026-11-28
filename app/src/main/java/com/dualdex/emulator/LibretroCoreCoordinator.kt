@@ -7,7 +7,9 @@ import com.dualdex.pokemon.ParsedPokemon
 import com.dualdex.pokemon.PcBoxAvailability
 import com.dualdex.pokemon.PcBoxSnapshot
 import com.dualdex.pokemon.PlayerLocation
+import com.dualdex.pokemon.PokedexSnapshot
 import com.dualdex.pokemon.PokemonBridge
+import com.dualdex.romhack.RuntimeRomTrust
 import com.dualdex.retroachievements.RaHardcorePolicy
 import com.dualdex.retroachievements.RaRom
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -547,6 +549,37 @@ open class LibretroCoreCoordinator(
         PcBoxSnapshot.unavailable(PcBoxAvailability.UNREADABLE)
     } catch (_: LockTimeoutException) {
         PcBoxSnapshot.unavailable(PcBoxAvailability.UNREADABLE)
+    }
+
+    /**
+     * Thread-safe live Pokédex seen/caught read under the core lock with timeout.
+     *
+     * Gated on [runtimeTrust] (`mayReadLiveMemory`) and a bound ROM on the core. Returns `null`
+     * whenever the profile is unverified, anti-cheat verification fails, or the core is busy.
+     */
+    open fun readPokedex(gameId: Int, runtimeTrust: RuntimeRomTrust? = null): PokedexSnapshot? = try {
+        if (runtimeTrust != null && !runtimeTrust.mayReadLiveMemory) {
+            null
+        } else {
+            executeExclusive(50L) {
+                val loaded = loadedRomSnapshotLocked()
+                if (loaded.status != LoadedRomStatus.BOUND && bridge == null) {
+                    return@executeExclusive null
+                }
+                if (runtimeTrust != null &&
+                    !loaded.sha256.equals(runtimeTrust.activeRomSha256, ignoreCase = true)
+                ) {
+                    return@executeExclusive null
+                }
+                PokemonBridge.readPokedexFromCore(gameId)
+            }
+        }
+    } catch (_: LinkageError) {
+        null
+    } catch (_: LockTimeoutException) {
+        null
+    } catch (_: Exception) {
+        null
     }
 
     open fun readEnemyPartyFromCore(gameId: Int): Array<ParsedPokemon>? = try {

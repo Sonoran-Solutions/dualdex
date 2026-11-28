@@ -102,6 +102,7 @@ class CompanionScreenView(
         if (DualDexTheme.isNavigator) PartyScreenView(context, viewModel) else ClassicPartyScreenView(context, viewModel)
     }
     private val mapView: MapScreenView by lazy { MapScreenView(context, viewModel) }
+    private val pokedexView: PokedexScreenView by lazy { PokedexScreenView(context, viewModel) }
     private val calcView: CalcTabScreenView by lazy { CalcTabScreenView(context, viewModel) }
     private val battleView: BattleConsoleScreenView by lazy {
         BattleConsoleScreenView(context, viewModel) { navigateTo(CompanionTab.CALC) }
@@ -340,6 +341,7 @@ class CompanionScreenView(
             }
             CompanionTab.PARTY -> partyView.also { refreshParty() }
             CompanionTab.MAP -> mapView.apply { refreshUI() }
+            CompanionTab.POKEDEX -> pokedexView.apply { refreshUI() }
             CompanionTab.CALC -> calcView.apply { refreshUI() }
             CompanionTab.BATTLE -> battleView.apply {
                 CompanionNavigation.battleModeForGlobalDestination(tab)?.let(::selectMode)
@@ -383,6 +385,7 @@ class CompanionScreenView(
                 CompanionTab.HOME -> homeView.updateResumeCard()
                 CompanionTab.PARTY -> refreshParty()
                 CompanionTab.MAP -> mapView.refreshUI()
+                CompanionTab.POKEDEX -> pokedexView.refreshUI()
                 CompanionTab.CALC -> calcView.refreshUI()
                 CompanionTab.BATTLE,
                 CompanionTab.TYPES -> battleView.refreshUI()

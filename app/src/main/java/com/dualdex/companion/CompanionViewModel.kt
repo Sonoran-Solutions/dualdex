@@ -327,6 +327,7 @@ class CompanionViewModel(
      */
     data class PcBoxRenderSnapshot(
         val pcBox: PcBoxSnapshot,
+        val activeGameId: Int,
         val mayReadLiveMemory: Boolean,
         val visual: SessionVisualSnapshot
     )
@@ -335,6 +336,7 @@ class CompanionViewModel(
         val pack = activeGameDataPack
         PcBoxRenderSnapshot(
             pcBox = _pcBoxSnapshot.value,
+            activeGameId = _activeGameId.value,
             mayReadLiveMemory = _runtimeRomTrust.value.mayReadLiveMemory,
             visual = SessionVisualSnapshot(
                 romSha256 = _activeRomIdentity.value?.sha256?.lowercase(),
@@ -649,6 +651,10 @@ class CompanionViewModel(
         }
     }
 
+    /** Test hook invoked after queuing [pcBoxRequest] and before acquiring the core lock. */
+    @Volatile
+    internal var onBeforePcBoxExecuteForTest: (() -> Unit)? = null
+
     /** Take a single observation after opening the viewer or requesting another box. */
     fun refreshPcBox(boxIndex: Int = PcBoxSnapshot.CURRENT_BOX) {
         val coordinator = coreCoordinator
@@ -659,6 +665,7 @@ class CompanionViewModel(
         }
         scope.launch {
             try {
+                onBeforePcBoxExecuteForTest?.invoke()
                 coordinator.executeExclusive(50L) {
                     synchronized(observationSessionLock) {
                         if (pcBoxRequest !== request) return@executeExclusive

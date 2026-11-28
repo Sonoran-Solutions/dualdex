@@ -31,7 +31,7 @@ internal class PcBoxScreenView(
     private var requestedBox = PcBoxSnapshot.CURRENT_BOX
     private var lastIconRomSha: String? = null
     private var lastIconBindingGen: Long = -1L
-    private var lastRenderedVisual: CompanionViewModel.SessionVisualSnapshot? = null
+    private var lastRenderedState: CompanionViewModel.PcBoxRenderSnapshot? = null
     private val iconBitmaps = HashMap<Int, Bitmap>()
 
     private val previous = DualDexComponents.secondaryButton(context, "‹") { load(snapshot.boxIndex - 1) }
@@ -141,7 +141,7 @@ internal class PcBoxScreenView(
         status.visibility = if (status.text.isEmpty()) View.GONE else View.VISIBLE
 
         val visual = renderState.visual
-        lastRenderedVisual = visual
+        lastRenderedState = renderState
         val pack = visual.pack
         val activeSha = visual.romSha256.orEmpty()
         val currentIconGen = visual.iconBindingGeneration
@@ -181,7 +181,7 @@ internal class PcBoxScreenView(
                 if (mon?.isShiny == true) append(", shiny")
             }
         }
-        updateSelection(visual)
+        updateSelection(renderState)
     }
 
     private fun load(boxIndex: Int) {
@@ -189,24 +189,26 @@ internal class PcBoxScreenView(
         viewModel.refreshPcBox(boxIndex)
     }
 
-    private fun updateSelection(renderVisual: CompanionViewModel.SessionVisualSnapshot? = null) {
-        val visual = if (renderVisual != null) {
-            renderVisual
+    private fun updateSelection(incomingState: CompanionViewModel.PcBoxRenderSnapshot? = null) {
+        val state = if (incomingState != null) {
+            incomingState
         } else {
             val currentState = viewModel.pcBoxRenderSnapshot()
-            val rendered = lastRenderedVisual
+            val rendered = lastRenderedState
             if (currentState.pcBox !== snapshot ||
                 rendered == null ||
-                currentState.visual.romSha256 != rendered.romSha256 ||
-                currentState.visual.iconBindingGeneration != rendered.iconBindingGeneration
+                currentState.activeGameId != rendered.activeGameId ||
+                currentState.visual.romSha256 != rendered.visual.romSha256 ||
+                currentState.visual.iconBindingGeneration != rendered.visual.iconBindingGeneration
             ) {
-                // Observation or session binding changed since the grid was rendered: re-render
-                // atomically instead of mixing old grid bitmaps/slots with a newer binding.
+                // Observation, gameId, or session binding changed since the grid was rendered:
+                // re-render atomically instead of mixing old grid bitmaps/slots with a newer binding.
                 render()
                 return
             }
             rendered
         }
+        val visual = state.visual
         val slot = selectedSlot?.let(snapshot.slots::getOrNull)?.takeIf { it.isOccupied }
         cells.forEachIndexed { index, cell -> cell.isSelected = index == slot?.index }
         detail.removeAllViews()
@@ -246,7 +248,7 @@ internal class PcBoxScreenView(
         if (!mon.isEgg) detail.addView(label(PcBoxSnapshot.LEVEL_NOTE))
         detail.addView(label("Nature  ${mon.natureName}"))
         detail.addView(label("Ability  ${slot.abilityName ?: "Unavailable"}"))
-        val item = resolveHeldItem(mon.heldItem, viewModel.activeGameId.value, pack)
+        val item = resolveHeldItem(mon.heldItem, state.activeGameId, pack)
         detail.addView(label("Held item  ${item.name}"))
         val moves = mon.moves.filter { it > 0 }.joinToString(" · ") { pack.resolveMove(it).name }
         detail.addView(label("Moves  ${moves.ifEmpty { "None" }}"))

@@ -490,25 +490,17 @@ class RuntimeRomDataPackTest {
             vm.setRomSession(RomCompatibility.verified(profile, hash), identity)
             assertSame(pack, vm.retainedGameDataPackForTest())
 
-            val lockEntered = java.util.concurrent.CountDownLatch(1)
-            val releaseLock = java.util.concurrent.CountDownLatch(1)
-            val holder = Thread {
-                core.executeExclusive {
-                    lockEntered.countDown()
-                    releaseLock.await(5, java.util.concurrent.TimeUnit.SECONDS)
-                    core.resetCore()
-                }
+            // Deterministically advance core generation on the same bound ROM AFTER refreshPcBox
+            // captures PcBoxRequest(gen1) and BEFORE coordinator.executeExclusive(50L) acquires
+            // the uncontested lock — zero thread-timing race or 50ms timeout flakiness.
+            val hookInvoked = java.util.concurrent.CountDownLatch(1)
+            vm.onBeforePcBoxExecuteForTest = {
+                core.resetCore()
+                hookInvoked.countDown()
             }
-            holder.start()
-            assertTrue(lockEntered.await(5, java.util.concurrent.TimeUnit.SECONDS))
 
-            // Queue refreshPcBox at pre-reset generation; release lock immediately after resetCore
-            // so the coroutine acquires the lock well within its 50ms timeout and hits the stale
-            // generation branch (UNSUPPORTED, NOT UNREADABLE timeout and NOT AVAILABLE).
             vm.refreshPcBox(0)
-            assertEquals(PcBoxAvailability.LOADING, vm.pcBoxSnapshot.value.availability)
-            releaseLock.countDown()
-            holder.join(5000)
+            assertTrue(hookInvoked.await(5, java.util.concurrent.TimeUnit.SECONDS))
 
             val deadline = System.nanoTime() + 2_000_000_000L
             while (vm.pcBoxSnapshot.value.availability == PcBoxAvailability.LOADING && System.nanoTime() < deadline) {
@@ -526,6 +518,7 @@ class RuntimeRomDataPackTest {
                 vm.retainedGameDataPackForTest()
             )
         } finally {
+            vm.onBeforePcBoxExecuteForTest = null
             GameDataPackRegistry.clearRuntimePack(hash)
         }
     }

@@ -31,26 +31,55 @@ data class LoadedRomSnapshot(
 /**
  * Single-owner execution and synchronization coordinator for the native Libretro core.
  *
- * Ensures mutual exclusion between the high-frequency emulation loop (retro_run / nativeStepFrame)
- * and mutating operations (save, load, flush, import, unload, switch ROM, reset, cheat changes)
- * invoked from background coroutines or lifecycle callbacks.
+ * Two layers:
  *
- * Employs a fair ReentrantLock to prevent thread starvation and guarantees that composite
- * transactions (e.g. ROM switch, SRAM backup and commit) execute atomically with respect to the core.
+ * - [lock] (fair, reentrant) is the *transaction* boundary. It orders the high-frequency emulation
+ *   loop ([stepFrame]) against mutating operations (save, load, flush, import, unload, switch ROM,
+ *   reset, cheat changes) and protected memory readers invoked from background coroutines or
+ *   lifecycle callbacks, prevents starvation, and makes composite transactions
+ *   ([executeExclusive], e.g. ROM switch, SRAM backup and commit) atomic with respect to the core.
+ * - Every libretro call itself (bridge or JNI: retro_run, core/ROM load and unload, serialize and
+ *   unserialize, SRAM, reset, cheats, live memory reads) runs on one dedicated daemon owner thread
+ *   through a FIFO command queue ([EmulatorThreadExecutor]). The core and the callbacks it fires
+ *   are therefore only ever entered from that thread, never from whichever caller won the lock.
+ *
+ * A caller first acquires [lock] within its timeout. If that fails, nothing is queued, nothing runs
+ * and [LockTimeoutException] is thrown. Once it holds the lock, it hands each libretro call to the
+ * owner thread and waits for the outcome, which is returned or rethrown on the caller. Transaction
+ * blocks run on the calling thread, so lock-holder identity, reentrancy and
+ * `lock.isHeldByCurrentThread` checks are unchanged. Nested coordinator calls inside a block reuse
+ * the held lock, and coordinator calls made *from* the owner thread (inside a libretro call) run
+ * inline, so neither can deadlock on the queue.
  *
  * Scope of the lock: it serializes access to *core state*, i.e. anything that runs inside or
  * reads the emulated machine's memory. That is [stepFrame] plus every core mutation and every
  * protected memory reader below.
  *
  * It deliberately does NOT serialize the high-frequency framebuffer and audio-ring snapshots
- * ([getVideoFrame], [getAudioSamples]). Those buffers are owned natively and protected by
- * g_video_mutex / g_audio_mutex, and they hold no core state. Serializing them through the core
- * lock made the render thread lose frames whenever the core was busy; see [getVideoFrame].
+ * ([getVideoFrame], [getAudioSamples], [clearAudio]). Those buffers are owned natively and
+ * protected by g_video_mutex / g_audio_mutex, and they hold no core state. Serializing them
+ * through the core lock made the render thread lose frames whenever the core was busy; see
+ * [getVideoFrame]. They never wait for the lock or the owner thread.
  */
 open class LibretroCoreCoordinator(
     var bridge: LibretroCoreBridge? = null,
     val lock: ReentrantLock = ReentrantLock(true)
 ) {
+    /** Owner thread for every libretro call this coordinator makes; see the class KDoc. */
+    private val coreThread = EmulatorThreadExecutor("DualDexEmuCore")
+
+    /**
+     * True when the current thread may touch the core: it holds [lock], or it is the owner thread
+     * running a libretro call handed over by the lock holder.
+     */
+    private fun ownsCore(): Boolean = lock.isHeldByCurrentThread || coreThread.isCurrentThread
+
+    /** Runs one libretro call on the owner thread on behalf of the current core owner. */
+    private fun <T> onCoreThread(call: () -> T): T {
+        check(ownsCore()) { "libretro call outside a core transaction" }
+        return coreThread.execute(call)
+    }
+
     companion object {
         private const val TAG = "LibretroCoordinator"
 
@@ -109,7 +138,7 @@ open class LibretroCoreCoordinator(
     }
 
     internal fun setRaHardcoreLocked(active: Boolean) {
-        check(lock.isHeldByCurrentThread)
+        check(ownsCore())
         val changed = raHardcorePolicy.isHardcoreActive != active
         val policy = RaHardcorePolicy(active)
         if (changed) {
@@ -157,7 +186,7 @@ open class LibretroCoreCoordinator(
         private set
 
     internal fun bindCheatRom(identity: RomIdentity) {
-        check(lock.isHeldByCurrentThread)
+        check(ownsCore())
         cheatRomSha256 = identity.sha256.takeIf { identity.isValid }?.lowercase()
     }
 
@@ -169,7 +198,7 @@ open class LibretroCoreCoordinator(
 
     /** Must be called under [lock]; arbitrary display/profile code cannot assert provenance. */
     internal fun loadedRomSnapshotLocked(): LoadedRomSnapshot {
-        check(lock.isHeldByCurrentThread)
+        check(ownsCore())
         val hash = loadedRomSha256
         return LoadedRomSnapshot(
             status = when {
@@ -186,7 +215,7 @@ open class LibretroCoreCoordinator(
     fun loadedRomSnapshot(): LoadedRomSnapshot = executeExclusive { loadedRomSnapshotLocked() }
 
     internal fun isCheatRom(identity: RomIdentity): Boolean {
-        check(lock.isHeldByCurrentThread)
+        check(ownsCore())
         return identity.isValid && cheatRomSha256 == identity.sha256.lowercase()
     }
 
@@ -199,8 +228,15 @@ open class LibretroCoreCoordinator(
      * Executes an exclusive operation with respect to the Libretro core.
      * While held, frame execution (nativeStepFrame) and other operations yield.
      * Supports reentrant execution on the same thread without self-deadlock.
+     *
+     * [block] runs on the calling thread while it holds [lock]; the libretro calls it makes through
+     * this coordinator run on the owner thread. If [lock] cannot be acquired within [timeoutMs],
+     * [block] never runs and [LockTimeoutException] is thrown.
      */
     open fun <T> executeExclusive(timeoutMs: Long = 5000L, block: () -> T): T {
+        // Called from inside a libretro call: the owner thread already acts for the lock holder,
+        // which is blocked waiting for it, so waiting for the lock here would self-deadlock.
+        if (coreThread.isCurrentThread) return block()
         // Nested reader holds overlap their enclosing poll; measure the outer transaction once.
         val diag = FastForwardDiagnostics.enabled && !lock.isHeldByCurrentThread
         val waitStart = if (diag) SystemClock.elapsedRealtimeNanos() else 0L
@@ -233,8 +269,12 @@ open class LibretroCoreCoordinator(
      * Advances the emulation core by one frame.
      * Called by EmulatorSurfaceView at display refresh rate (~60fps).
      * Yields cleanly if an exclusive operation (save/load/switch) holds the core lock.
+     *
+     * The calling thread (DualDexEmuLoop) only paces frames and takes the fair [lock] in turn with
+     * queued control commands; retro_run itself executes on the owner thread.
      */
     fun stepFrame(): Boolean {
+        if (coreThread.isCurrentThread) return stepFrameOwned()
         val diag = FastForwardDiagnostics.enabled
         val waitStart = if (diag) SystemClock.elapsedRealtimeNanos() else 0L
         try {
@@ -244,15 +284,7 @@ open class LibretroCoreCoordinator(
         }
         val acquiredNs = if (diag) SystemClock.elapsedRealtimeNanos() else 0L
         try {
-            if (romUnloaded) return false
-            if (bridge != null) {
-                val stepped = bridge?.stepFrame() ?: false
-                if (stepped) _frameCompletions.value++
-                return stepped
-            }
-            LibretroHost.nativeStepFrame()
-            _frameCompletions.value++
-            return true
+            return stepFrameOwned()
         } finally {
             if (diag) {
                 FastForwardDiagnostics.noteStepLock(
@@ -264,6 +296,23 @@ open class LibretroCoreCoordinator(
         }
     }
 
+    private fun stepFrameOwned(): Boolean {
+        if (romUnloaded) return false
+        val stepped = onCoreThread {
+            val coreBridge = bridge
+            if (coreBridge != null) {
+                coreBridge.stepFrame()
+            } else {
+                LibretroHost.nativeStepFrame()
+                true
+            }
+        }
+        // Published by the core owner (the lock holder), as before, so frame waiters resume on
+        // the same thread and under the same lock as they did when retro_run ran inline.
+        if (stepped) _frameCompletions.value++
+        return stepped
+    }
+
     fun loadCore(coreLibPath: String): Boolean = executeExclusive {
         romBindingGeneration++
         cheatRomSha256 = null
@@ -271,10 +320,12 @@ open class LibretroCoreCoordinator(
         romUnloaded = true
         updateRaRom()
         advanceGeneration()
-        try {
-            LibretroHost.nativeLoadCore(coreLibPath)
-        } catch (_: UnsatisfiedLinkError) {
-            true
+        onCoreThread {
+            try {
+                LibretroHost.nativeLoadCore(coreLibPath)
+            } catch (_: UnsatisfiedLinkError) {
+                true
+            }
         }
     }
 
@@ -289,16 +340,18 @@ open class LibretroCoreCoordinator(
     }
 
     private fun loadRomLocked(romPath: String, authorizedSha256: String?, md5: String?): Boolean {
-        check(lock.isHeldByCurrentThread)
+        check(ownsCore())
         romBindingGeneration++
         cheatRomSha256 = null
         loadedRomSha256 = null
         romUnloaded = true
         advanceGeneration()
-        val ok = bridge?.loadRom(romPath) ?: try {
-            LibretroHost.nativeLoadRom(romPath)
-        } catch (_: UnsatisfiedLinkError) {
-            false
+        val ok = onCoreThread {
+            bridge?.loadRom(romPath) ?: try {
+                LibretroHost.nativeLoadRom(romPath)
+            } catch (_: UnsatisfiedLinkError) {
+                false
+            }
         }
         romUnloaded = !ok
         if (ok) loadedRomSha256 = authorizedSha256
@@ -313,76 +366,100 @@ open class LibretroCoreCoordinator(
         loadedRomSha256 = null
         updateRaRom()
         advanceGeneration()
-        bridge?.unloadRom() ?: try {
-            LibretroHost.nativeUnloadRom()
-        } catch (_: UnsatisfiedLinkError) {
-            true
+        onCoreThread {
+            bridge?.unloadRom() ?: try {
+                LibretroHost.nativeUnloadRom()
+            } catch (_: UnsatisfiedLinkError) {
+                true
+            }
         }
     }
 
     fun getSaveRamSize(): Long = executeExclusive {
-        bridge?.getSaveRamSize() ?: try {
-            LibretroHost.nativeGetSaveRamSize()
-        } catch (_: UnsatisfiedLinkError) {
-            0L
+        onCoreThread {
+            bridge?.getSaveRamSize() ?: try {
+                LibretroHost.nativeGetSaveRamSize()
+            } catch (_: UnsatisfiedLinkError) {
+                0L
+            }
         }
     }
 
     fun getSaveStateSize(): Long = executeExclusive {
-        bridge?.getSaveStateSize() ?: try {
-            LibretroHost.nativeGetSaveStateSize()
-        } catch (_: UnsatisfiedLinkError) {
-            0L
+        onCoreThread {
+            bridge?.getSaveStateSize() ?: try {
+                LibretroHost.nativeGetSaveStateSize()
+            } catch (_: UnsatisfiedLinkError) {
+                0L
+            }
         }
     }
 
     fun saveState(statePath: String): Boolean = executeExclusive {
-        bridge?.saveState(statePath) ?: try {
-            LibretroHost.nativeSaveState(statePath)
-        } catch (_: UnsatisfiedLinkError) {
-            false
+        onCoreThread {
+            bridge?.saveState(statePath) ?: try {
+                LibretroHost.nativeSaveState(statePath)
+            } catch (_: UnsatisfiedLinkError) {
+                false
+            }
         }
     }
 
     fun loadState(statePath: String): Boolean = executeExclusive {
         if (!raHardcorePolicy.mayLoadSaveState) return@executeExclusive false
         advanceGeneration()
-        bridge?.loadState(statePath) ?: try {
-            LibretroHost.nativeLoadState(statePath)
-        } catch (_: UnsatisfiedLinkError) {
-            false
+        onCoreThread {
+            bridge?.loadState(statePath) ?: try {
+                LibretroHost.nativeLoadState(statePath)
+            } catch (_: UnsatisfiedLinkError) {
+                false
+            }
         }
     }
 
     fun loadSaveRam(savePath: String): Boolean = executeExclusive {
         advanceGeneration()
-        bridge?.loadSaveRam(savePath) ?: try {
-            LibretroHost.nativeLoadSaveRam(savePath)
-        } catch (_: UnsatisfiedLinkError) {
-            false
+        onCoreThread {
+            bridge?.loadSaveRam(savePath) ?: try {
+                LibretroHost.nativeLoadSaveRam(savePath)
+            } catch (_: UnsatisfiedLinkError) {
+                false
+            }
         }
     }
 
     fun flushSaveRam(savePath: String): Boolean = executeExclusive {
-        bridge?.flushSaveRam(savePath) ?: try {
-            LibretroHost.nativeFlushSaveRam(savePath)
-        } catch (_: UnsatisfiedLinkError) {
-            false
+        onCoreThread {
+            bridge?.flushSaveRam(savePath) ?: try {
+                LibretroHost.nativeFlushSaveRam(savePath)
+            } catch (_: UnsatisfiedLinkError) {
+                false
+            }
         }
     }
 
     fun resetCore(): Unit = executeExclusive {
         advanceGeneration()
-        if (bridge != null) {
-            bridge?.resetCore()
-        } else {
-            try {
-                LibretroHost.nativeResetCore()
-            } catch (_: UnsatisfiedLinkError) {}
+        onCoreThread {
+            val coreBridge = bridge
+            if (coreBridge != null) {
+                coreBridge.resetCore()
+            } else {
+                try {
+                    LibretroHost.nativeResetCore()
+                } catch (_: UnsatisfiedLinkError) {}
+            }
         }
     }
 
-    fun clearAudio(): Unit = executeExclusive {
+    /**
+     * Drops buffered PCM from the native audio ring.
+     *
+     * Deliberately NOT serialized by the coordinator lock or the owner thread, like
+     * [getAudioSamples]: it only resets the ring, which g_audio_mutex protects, and never touches
+     * core state. A UI-thread caller (Activity resume) therefore never waits for a busy core.
+     */
+    fun clearAudio() {
         if (bridge == null) {
             try {
                 LibretroHost.nativeClearAudio()
@@ -398,31 +475,39 @@ open class LibretroCoreCoordinator(
         updateRaRom()
         advanceGeneration()
         if (bridge == null) {
-            try {
-                LibretroHost.nativeCleanup()
-            } catch (_: UnsatisfiedLinkError) {}
+            onCoreThread {
+                try {
+                    LibretroHost.nativeCleanup()
+                } catch (_: UnsatisfiedLinkError) {}
+            }
         }
     }
 
     fun cheatReset(): Unit = executeExclusive {
-        if (bridge != null) {
-            bridge?.cheatReset()
-        } else {
-            try {
-                LibretroHost.nativeCheatReset()
-            } catch (_: UnsatisfiedLinkError) {}
+        onCoreThread {
+            val coreBridge = bridge
+            if (coreBridge != null) {
+                coreBridge.cheatReset()
+            } else {
+                try {
+                    LibretroHost.nativeCheatReset()
+                } catch (_: UnsatisfiedLinkError) {}
+            }
         }
     }
 
     fun cheatSet(index: Int, enabled: Boolean, code: String): Unit = executeExclusive {
         // Reject every cheatSet (including enabled=false): packaged mGBA ignores the enabled flag.
         if (!raHardcorePolicy.mayUseCheats) return@executeExclusive
-        if (bridge != null) {
-            bridge?.cheatSet(index, enabled, code)
-        } else {
-            try {
-                LibretroHost.nativeCheatSet(index, enabled, code)
-            } catch (_: UnsatisfiedLinkError) {}
+        onCoreThread {
+            val coreBridge = bridge
+            if (coreBridge != null) {
+                coreBridge.cheatSet(index, enabled, code)
+            } else {
+                try {
+                    LibretroHost.nativeCheatSet(index, enabled, code)
+                } catch (_: UnsatisfiedLinkError) {}
+            }
         }
     }
 
@@ -490,7 +575,7 @@ open class LibretroCoreCoordinator(
         buttonMask: Int,
         expectedGeneration: Long
     ): Boolean {
-        check(lock.isHeldByCurrentThread)
+        check(ownsCore())
         if (buttonMask != 0 &&
             (!raHardcorePolicy.mayUseInteractiveBattleControls || stateGeneration != expectedGeneration)) {
             return false
@@ -513,7 +598,7 @@ open class LibretroCoreCoordinator(
         automatedMask: Int,
         expectedGeneration: Long?
     ): Boolean {
-        check(lock.isHeldByCurrentThread)
+        check(ownsCore())
         if (automatedMask == 0) {
             setInputButtons(physicalMask)
             return true
@@ -535,7 +620,7 @@ open class LibretroCoreCoordinator(
         automatedMask: Int,
         expectedGeneration: Long?
     ): Boolean {
-        check(lock.isHeldByCurrentThread)
+        check(ownsCore())
         if (automatedMask == 0) {
             ControllerInputRouter.writeLiveMaskFor(this)
             return true
@@ -567,7 +652,7 @@ open class LibretroCoreCoordinator(
 
     // Protected memory reader access
     open fun readPartyFromCore(gameId: Int): Array<ParsedPokemon>? = try {
-        executeExclusive(50L) { LibretroHost.nativeReadPartyFromCore(gameId) }
+        executeExclusive(50L) { onCoreThread { LibretroHost.nativeReadPartyFromCore(gameId) } }
     } catch (_: UnsatisfiedLinkError) {
         null
     } catch (_: Exception) {
@@ -575,7 +660,7 @@ open class LibretroCoreCoordinator(
     }
 
     open fun readPcBoxFromCore(gameId: Int, boxIndex: Int): PcBoxSnapshot = try {
-        executeExclusive(50L) { PokemonBridge.readPcBoxFromCore(gameId, boxIndex) }
+        executeExclusive(50L) { onCoreThread { PokemonBridge.readPcBoxFromCore(gameId, boxIndex) } }
     } catch (_: LinkageError) {
         PcBoxSnapshot.unavailable(PcBoxAvailability.UNREADABLE)
     } catch (_: LockTimeoutException) {
@@ -612,7 +697,7 @@ open class LibretroCoreCoordinator(
                 if (loadedSha !in allowedHashes) {
                     return@executeExclusive null
                 }
-                readPokedexNative(gameId)
+                onCoreThread { readPokedexNative(gameId) }
             }
         }
     } catch (_: LinkageError) {
@@ -660,7 +745,7 @@ open class LibretroCoreCoordinator(
                 ) {
                     return@executeExclusive null
                 }
-                reader()
+                onCoreThread { reader() }
             }
         }
     } catch (_: LinkageError) {
@@ -672,7 +757,7 @@ open class LibretroCoreCoordinator(
     }
 
     open fun readEnemyPartyFromCore(gameId: Int): Array<ParsedPokemon>? = try {
-        executeExclusive(50L) { LibretroHost.nativeReadEnemyPartyFromCore(gameId) }
+        executeExclusive(50L) { onCoreThread { LibretroHost.nativeReadEnemyPartyFromCore(gameId) } }
     } catch (_: UnsatisfiedLinkError) {
         null
     } catch (_: Exception) {
@@ -680,7 +765,7 @@ open class LibretroCoreCoordinator(
     }
 
     open fun getActiveBattlerSlot(gameId: Int): Int = try {
-        executeExclusive(50L) { LibretroHost.nativeGetActiveBattlerSlot(gameId) }
+        executeExclusive(50L) { onCoreThread { LibretroHost.nativeGetActiveBattlerSlot(gameId) } }
     } catch (_: UnsatisfiedLinkError) {
         -1
     } catch (_: Exception) {
@@ -688,7 +773,7 @@ open class LibretroCoreCoordinator(
     }
 
     open fun getActiveEnemyBattlerSlot(gameId: Int): Int = try {
-        executeExclusive(50L) { LibretroHost.nativeGetActiveEnemyBattlerSlot(gameId) }
+        executeExclusive(50L) { onCoreThread { LibretroHost.nativeGetActiveEnemyBattlerSlot(gameId) } }
     } catch (_: UnsatisfiedLinkError) {
         -1
     } catch (_: Exception) {
@@ -705,7 +790,7 @@ open class LibretroCoreCoordinator(
      */
     open fun resolveActiveEnemy(gameId: Int): ActiveEnemyResolution = try {
         ActiveEnemyResolution.fromNativeArray(
-            executeExclusive(50L) { LibretroHost.nativeResolveActiveEnemy(gameId) }
+            executeExclusive(50L) { onCoreThread { LibretroHost.nativeResolveActiveEnemy(gameId) } }
         )
     } catch (_: UnsatisfiedLinkError) {
         ActiveEnemyResolution()
@@ -714,7 +799,7 @@ open class LibretroCoreCoordinator(
     }
 
     open fun readBattleStatStages(gameId: Int, battlerIndex: Int): IntArray? = try {
-        executeExclusive(50L) { LibretroHost.nativeReadBattleStatStages(gameId, battlerIndex) }
+        executeExclusive(50L) { onCoreThread { LibretroHost.nativeReadBattleStatStages(gameId, battlerIndex) } }
     } catch (_: UnsatisfiedLinkError) {
         null
     } catch (_: Exception) {
@@ -722,7 +807,7 @@ open class LibretroCoreCoordinator(
     }
 
     open fun readBattleUiState(gameId: Int): Int? = try {
-        executeExclusive(50L) { LibretroHost.nativeReadBattleUiState(gameId) }
+        executeExclusive(50L) { onCoreThread { LibretroHost.nativeReadBattleUiState(gameId) } }
     } catch (_: UnsatisfiedLinkError) {
         null
     } catch (_: Exception) {
@@ -730,7 +815,7 @@ open class LibretroCoreCoordinator(
     }
 
     open fun readBattlePresence(gameId: Int): Int = try {
-        executeExclusive(50L) { LibretroHost.nativeReadBattlePresence(gameId) }
+        executeExclusive(50L) { onCoreThread { LibretroHost.nativeReadBattlePresence(gameId) } }
     } catch (_: UnsatisfiedLinkError) {
         2
     } catch (_: Exception) {
@@ -740,7 +825,7 @@ open class LibretroCoreCoordinator(
     /** Raw emulated-memory read for smart fast-forward; null when unmapped or unavailable. */
     open fun readGbaMemory(address: Int, length: Int): ByteArray? = try {
         val out = ByteArray(length)
-        if (executeExclusive(50L) { LibretroHost.nativeReadGbaMemory(address, out) }) out else null
+        if (executeExclusive(50L) { onCoreThread { LibretroHost.nativeReadGbaMemory(address, out) } }) out else null
     } catch (_: UnsatisfiedLinkError) {
         null
     } catch (_: Exception) {
@@ -754,7 +839,7 @@ open class LibretroCoreCoordinator(
     }
 
     open fun readPlayerLocation(gameId: Int): PlayerLocation? = try {
-        executeExclusive(50L) { LibretroHost.nativeReadPlayerLocation(gameId) }
+        executeExclusive(50L) { onCoreThread { LibretroHost.nativeReadPlayerLocation(gameId) } }
     } catch (_: UnsatisfiedLinkError) {
         null
     } catch (_: Exception) {
@@ -767,7 +852,7 @@ open class LibretroCoreCoordinator(
      */
     open fun readChallengeSettings(gameId: Int): com.dualdex.pokemon.hns.HnsChallengeSettingsSnapshot = try {
         com.dualdex.pokemon.hns.HnsChallengeSettingsSnapshot.fromNativeArray(
-            executeExclusive(50L) { LibretroHost.nativeReadChallengeSettings(gameId) }
+            executeExclusive(50L) { onCoreThread { LibretroHost.nativeReadChallengeSettings(gameId) } }
         )
     } catch (_: UnsatisfiedLinkError) {
         com.dualdex.pokemon.hns.HnsChallengeSettingsSnapshot()
@@ -785,7 +870,7 @@ open class LibretroCoreCoordinator(
         role: Int
     ): com.dualdex.pokemon.hns.HnsBattlerRuntimeState = try {
         com.dualdex.pokemon.hns.HnsBattlerRuntimeState.fromNativeArray(
-            executeExclusive(50L) { LibretroHost.nativeReadBattlerRuntimeState(gameId, role) }
+            executeExclusive(50L) { onCoreThread { LibretroHost.nativeReadBattlerRuntimeState(gameId, role) } }
         )
     } catch (_: UnsatisfiedLinkError) {
         com.dualdex.pokemon.hns.HnsBattlerRuntimeState()
@@ -797,8 +882,10 @@ open class LibretroCoreCoordinator(
      * remain ambiguous in Doubles; this API never selects a participant for the user. */
     open fun readHnsBattlers(gameId: Int): List<com.dualdex.pokemon.hns.HnsBattlerRuntimeState> = try {
         executeExclusive(50L) {
-            (0..3).map { index -> com.dualdex.pokemon.hns.HnsBattlerRuntimeState.fromNativeArray(
-                LibretroHost.nativeReadBattlerRuntimeState(gameId, index + 2)) }
+            onCoreThread {
+                (0..3).map { index -> com.dualdex.pokemon.hns.HnsBattlerRuntimeState.fromNativeArray(
+                    LibretroHost.nativeReadBattlerRuntimeState(gameId, index + 2)) }
+            }
         }
     } catch (_: UnsatisfiedLinkError) { emptyList() }
       catch (_: Exception) { emptyList() }

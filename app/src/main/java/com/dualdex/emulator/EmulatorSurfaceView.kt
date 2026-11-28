@@ -159,6 +159,9 @@ class EmulatorSurfaceView @JvmOverloads constructor(
 
                     // A throw here previously killed the loop silently, leaving a permanently black
                     // screen with audio still playing and no diagnostic anywhere.
+                    // This thread only paces frames: stepFrame() takes the fair core lock in turn
+                    // with queued save/load/ROM-switch/polling commands and runs retro_run on the
+                    // coordinator's single emulator owner thread.
                     try {
                         LibretroCoreCoordinator.defaultInstance.stepFrame()
                     } catch (t: Throwable) {
@@ -387,7 +390,8 @@ class EmulatorSurfaceView @JvmOverloads constructor(
     override fun onDrawFrame(gl: GL10?) {
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
 
-        // Fetch latest frame pixels from native buffer (stepped at 59.7275 FPS on DualDexEmuLoop)
+        // Fetch latest frame pixels from native buffer (paced at 59.7275 FPS by DualDexEmuLoop;
+        // retro_run itself executes on the coordinator's emulator owner thread)
         pixelBuffer.position(0)
         val hasFrame = LibretroCoreCoordinator.defaultInstance.getVideoFrame(pixelBuffer, frameMetadata)
 

@@ -23,7 +23,8 @@ typedef enum {
     GAME_GHOST_GREY,     // Custom FireRed binary hack
     GAME_RADICAL_RED,    // CFRU FireRed hack
     GAME_HEART_AND_SOUL, // pokeemerald-expansion Heart & Soul 2.0
-    GAME_UNBOUND         // CFRU FireRed hack (Pokemon Unbound)
+    GAME_UNBOUND,        // CFRU FireRed hack (Pokemon Unbound)
+    GAME_ROWE_2_1_9_1 = 10 // pokeemerald-expansion R.O.W.E. v2.1.9.1 Experimental (76-byte packed player party)
 } GbaGameId;
 
 /**
@@ -452,6 +453,48 @@ PcBoxAvailability pokemon_read_pc_box_gba(
     DualDexGbaReadFn read, void* user, GbaGameId game_id, int box_index, PcBoxRawSnapshot* out
 );
 
+/** Maximum byte width of Pokédex seen/caught bitfields (160 bytes = 1280 bits). */
+#define DUALDEX_POKEDEX_MAX_BYTES 160
+
+/**
+ * Point-in-time, anti-cheat-verified Pokédex seen/caught snapshot.
+ *
+ * Bit `(dexNum - 1)` in `seen_bits` / `caught_bits` corresponds to National Dex #`dexNum`
+ * (`1 .. max_dex_entries`). When `valid == 0`, all fields are zeroed and callers must treat
+ * live Pokédex state as unavailable rather than empty.
+ */
+typedef struct {
+    int valid;                                    // 1 = read verified, 0 = unavailable / failed closed
+    int max_dex_entries;                          // e.g. 386 for vanilla Gen III, up to 1280 for Expansion
+    int national_dex_unlocked;                    // 0 or 1
+    uint8_t seen_bits[DUALDEX_POKEDEX_MAX_BYTES]; // bit (dexNum - 1)
+    uint8_t caught_bits[DUALDEX_POKEDEX_MAX_BYTES];
+    int seen_count;
+    int caught_count;
+} PokedexSnapshot;
+
+/**
+ * Read the live Pokédex seen/caught bitfields and National Dex unlock flag through the
+ * bounds-checked absolute-address reader.
+ *
+ * Fail-closed contract:
+ *   - `*out` is zeroed on entry and remains zeroed (`valid == 0`) on every failure;
+ *   - only layouts with proven SaveBlock1/SaveBlock2 Pokédex offsets (currently vanilla FireRed
+ *     and vanilla Emerald) are read; all other profiles return 0 without touching memory;
+ *   - `gSaveBlock1Ptr` and `gSaveBlock2Ptr` must resolve to 4-byte-aligned EWRAM addresses
+ *     whose required SaveBlock spans stay inside EWRAM;
+ *   - SaveBlock2 `seen` must match BOTH SaveBlock1 anti-cheat copies (`seen1` and `seen2`);
+ *   - `caught` must be a subset of `seen` (`(owned[i] & ~seen[i]) == 0` for all bytes).
+ *
+ * @return 1 when `out->valid == 1`, 0 otherwise.
+ */
+int pokemon_read_pokedex_gba(
+    DualDexGbaReadFn read,
+    void* user,
+    const GameMemoryConfig* cfg,
+    PokedexSnapshot* out
+);
+
 /**
  * Parse the active player party from a 256 KB EWRAM buffer.
  *
@@ -498,6 +541,27 @@ uint8_t pokemon_read_player_party(
  * @param user Opaque pointer forwarded to @p read.
  */
 uint8_t pokemon_read_player_party_gba(
+    DualDexGbaReadFn read,
+    void* user,
+    const uint8_t* ewram,
+    size_t ewram_size,
+    const GameMemoryConfig* config,
+    PartySnapshot* out_snapshot
+);
+
+/**
+ * Dedicated R.O.W.E. v2.1.9.1 Experimental packed 76-byte player-only party reader.
+ *
+ * Performs the five-read coherence check (count -> 456 bytes -> count -> 456 bytes -> count)
+ * through rowe_raw_read_player_party() over the bounded GBA reader (or bounded EWRAM buffer
+ * when @p read is NULL). Never scans EWRAM and never touches enemy, battle, or location state.
+ *
+ * Returns:
+ *   0..6 on a coherent read (0 = valid empty party, 1..6 = occupied party count)
+ *   -1   on any invalid configuration, count > 6, out-of-bounds/short read, coherence mismatch,
+ *        or partially initialized occupied slot (species == 0); out_snapshot is cleared.
+ */
+int pokemon_read_rowe_player_party_gba(
     DualDexGbaReadFn read,
     void* user,
     const uint8_t* ewram,

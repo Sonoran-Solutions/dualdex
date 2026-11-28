@@ -127,7 +127,8 @@ typedef enum {
     PKMN_STORAGE_VANILLA_GEN3 = 0,
     PKMN_STORAGE_EXPANSION    = 1,
     PKMN_STORAGE_CFRU         = 2, // exact Unbound semantics; retain the diagnostic ABI value
-    PKMN_STORAGE_CFRU_UNVERIFIED = 3
+    PKMN_STORAGE_CFRU_UNVERIFIED = 3,
+    PKMN_STORAGE_ROWE_76      = 4  // R.O.W.E. v2.1.9.1 packed 76-byte unencrypted player party
 } PokemonStorageLayout;
 
 /**
@@ -161,6 +162,7 @@ typedef struct {
 
     // Core attributes
     uint16_t species;
+    uint8_t  raw_form;          // Raw 5-bit form index (PKMN_STORAGE_ROWE_76 only; 0 otherwise)
     uint16_t held_item;
     uint8_t  level;
     uint8_t  nature;            // 0 - 24
@@ -197,6 +199,8 @@ typedef struct {
     // Layout-dependent interpretation (see PokemonStorageLayout)
     PokemonStorageLayout storage_layout;
     bool     ability_slot_known;  // false when the layout does not expose a usable ability slot
+    bool     held_item_known;     // false when the layout does not expose a held-item field
+    bool     ivs_evs_known;       // false when the layout does not expose IV/EV fields
     uint8_t  ability_num;         // raw abilityNum (0..3) for the expansion layout
     bool     gigantamax_factor;   // expansion-only: bit that vanilla parsing mistook for ability
     uint8_t  hidden_nature;       // stat-effective nature: (pid % 25) ^ hiddenNatureModifier

@@ -74,7 +74,8 @@ REGIONS = {
     'iwram': (IWRAM_BASE, IWRAM_SIZE),
     'rom': (ROM_BASE, ROM_SIZE),
 }
-PARTY_BYTES = 6 * 100           # PARTY_SIZE x sizeof(struct Pokemon), every supported layout
+PARTY_BYTES = 6 * 100           # PARTY_SIZE x sizeof(struct Pokemon), legacy 100-byte layouts
+ROWE_76_PARTY_BYTES = 6 * 76    # PARTY_SIZE x ROWE_RAW_SLOT_BYTES, packed 76-byte player layout
 BOX_MON_BYTES = 80
 MAX_BOX_SLOTS = 30
 GEN3_SPECIES_COUNT = 412        # includes index 0 and excludes the egg sentinel
@@ -88,6 +89,16 @@ REQUIRED_TOP_LEVEL = ('schemaVersion', 'id', 'cSymbol', 'gameId', 'gameName', 'e
 # Members every resolved config must declare (directly or through `base`).
 REQUIRED_FIELDS = ('player_party_offset', 'player_party_count_offset', 'enemy_party_offset',
                    'enemy_party_count_offset', 'player_party_policy', 'has_evs', 'has_ivs')
+# Player-only packed 76-byte layout (PKMN_STORAGE_ROWE_76): enemy/battle/location stay undeclared.
+ROWE_76_REQUIRED_FIELDS = ('player_party_offset', 'player_party_count_offset', 'storage_layout',
+                           'player_party_policy', 'has_evs', 'has_ivs')
+ROWE_76_FORBIDDEN_FIELDS = (
+    'enemy_party_offset', 'enemy_party_count_offset',
+    'battle_mons_offset', 'battle_mons_size', 'battlers_count_offset',
+    'battle_type_flags_offset', 'battle_outcome_offset', 'main_struct_gba_address',
+    'save_block1_ptr_gba_address', 'save_block3_ptr_gba_address',
+    'pokemon_storage_ptr_gba_address',
+)
 VALUE_TAGS = {'ewram', 'iwram', 'gba', 'symbol', 'value'}
 
 EWRAM_OFFSET_FIELDS = {
@@ -486,7 +497,7 @@ class Value:
         self.number, self.text, self.note = number, text, note
 
 
-def parse_field(facts, where, name, raw):
+def parse_field(facts, where, name, raw, *, rowe_76=False):
     kind = classify(name)
     note = None
     if isinstance(raw, dict):
@@ -555,7 +566,7 @@ def parse_field(facts, where, name, raw):
             fail(where, 'offset 0 means "undeclared" to the reader; use null to leave it undeclared')
         if number >= EWRAM_SIZE:
             fail(where, f'EWRAM offset 0x{number:X} is outside EWRAM (size 0x{EWRAM_SIZE:X})')
-        width = EWRAM_OFFSET_WIDTHS[name]
+        width = ROWE_76_PARTY_BYTES if (rowe_76 and name == 'player_party_offset') else EWRAM_OFFSET_WIDTHS[name]
         if number + width > EWRAM_SIZE:
             fail(where, f'EWRAM offset 0x{number:X} + {width} bytes runs past the end of EWRAM (size 0x{EWRAM_SIZE:X})')
     elif kind == 'gba_address':
@@ -620,9 +631,13 @@ def resolve(facts, configs, config_id):
             if kind == 'top':
                 fail(field_where, f'{name} is set through the top-level gameId/gameName keys')
     values = {}
-    for name, (entry, origin) in merged_fields(configs, config_id).items():
-        values[name] = parse_field(facts, f'{origin}.json: fields.{name}', name, entry)
-    for name in REQUIRED_FIELDS:
+    merged = merged_fields(configs, config_id)
+    is_rowe_76 = ('storage_layout' in merged and merged['storage_layout'][0] == 'PKMN_STORAGE_ROWE_76')
+    for name, (entry, origin) in merged.items():
+        values[name] = parse_field(facts, f'{origin}.json: fields.{name}', name, entry,
+                                   rowe_76=is_rowe_76)
+    required_fields = ROWE_76_REQUIRED_FIELDS if is_rowe_76 else REQUIRED_FIELDS
+    for name in required_fields:
         if name not in values:
             fail(where, f'missing required field {name!r} (declare it or inherit it through base)')
     resolved = Resolved(raw, chain, values)
@@ -669,18 +684,33 @@ def check_consistency(where, config):
             fail(where, f'[ewram-extent] {name} 0x{start:X} + {size} bytes runs past the end of EWRAM')
 
     # Party arrays and their count bytes must stay within EWRAM (non-waivable) and not overlap.
-    ewram_extent('player_party_offset', PARTY_BYTES)
-    ewram_extent('enemy_party_offset', PARTY_BYTES)
-    player, enemy = get('player_party_offset'), get('enemy_party_offset')
-    if abs(player - enemy) < PARTY_BYTES:
-        problem('party-overlap', 'player_party_offset and enemy_party_offset overlap (6 x 100-byte parties)')
-    for count in ('player_party_count_offset', 'enemy_party_count_offset'):
-        for party in (player, enemy):
-            if party <= get(count) < party + PARTY_BYTES:
-                problem('party-count-inside-party',
-                        f'{count} 0x{get(count):X} lies inside the party array at 0x{party:X}')
-    if get('player_party_count_offset') == get('enemy_party_count_offset'):
-        problem('party-counts-shared', 'player and enemy party counts share one byte')
+    storage = config.values.get('storage_layout')
+    is_rowe_76 = storage is not None and storage.text == 'PKMN_STORAGE_ROWE_76'
+    if is_rowe_76:
+        if config.values['player_party_policy'].text != 'PARTY_DISCOVERY_AUTHORITATIVE_STATIC':
+            fail(where, 'PKMN_STORAGE_ROWE_76 requires PARTY_DISCOVERY_AUTHORITATIVE_STATIC')
+        for forbidden in ROWE_76_FORBIDDEN_FIELDS:
+            if forbidden in config.values:
+                fail(where, f'PKMN_STORAGE_ROWE_76 must leave {forbidden} undeclared (fail-closed)')
+        ewram_extent('player_party_offset', ROWE_76_PARTY_BYTES)
+        player = get('player_party_offset')
+        count_off = get('player_party_count_offset')
+        if player <= count_off < player + ROWE_76_PARTY_BYTES:
+            problem('party-count-inside-party',
+                    f'player_party_count_offset 0x{count_off:X} lies inside the party array at 0x{player:X}')
+    else:
+        ewram_extent('player_party_offset', PARTY_BYTES)
+        ewram_extent('enemy_party_offset', PARTY_BYTES)
+        player, enemy = get('player_party_offset'), get('enemy_party_offset')
+        if abs(player - enemy) < PARTY_BYTES:
+            problem('party-overlap', 'player_party_offset and enemy_party_offset overlap (6 x 100-byte parties)')
+        for count in ('player_party_count_offset', 'enemy_party_count_offset'):
+            for party in (player, enemy):
+                if party <= get(count) < party + PARTY_BYTES:
+                    problem('party-count-inside-party',
+                            f'{count} 0x{get(count):X} lies inside the party array at 0x{party:X}')
+        if get('player_party_count_offset') == get('enemy_party_count_offset'):
+            problem('party-counts-shared', 'player and enemy party counts share one byte')
 
     # Two-side EWRAM extent for gSideStatuses[] when stride is declared (non-waivable).
     if get('side_statuses_offset') is not None and get('side_statuses_stride') is not None:

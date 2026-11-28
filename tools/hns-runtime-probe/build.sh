@@ -22,6 +22,7 @@ fi
   -I "$REPO_ROOT/native/include" \
   runtime_battle_probe.c \
   "$REPO_ROOT/native/src/pokemon_reader.c" \
+  "$REPO_ROOT/native/src/rowe_raw_decoder.c" \
   "$REPO_ROOT/native/src/pokemon_text.c" \
   "$REPO_ROOT/native/src/gba_memory_map.c" \
   "$REPO_ROOT/native/src/libretro_host.c" \

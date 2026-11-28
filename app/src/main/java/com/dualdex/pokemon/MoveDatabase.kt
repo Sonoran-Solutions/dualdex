@@ -14,7 +14,8 @@ data class MoveInfo(
     val power: Int,
     val accuracy: Int,
     val pp: Int,
-    val variablePowerDescription: String? = null
+    val variablePowerDescription: String? = null,
+    val categoryVerified: Boolean = true
 ) {
     val powerDisplay: String get() = variablePowerDescription ?: movePowerDisplay(id, power)
 }

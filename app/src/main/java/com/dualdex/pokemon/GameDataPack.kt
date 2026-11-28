@@ -1,6 +1,7 @@
 package com.dualdex.pokemon
 
 import com.dualdex.pokemon.hns.HeartAndSoul205DataPack
+import com.dualdex.pokemon.rowe.RoweDataPack
 import com.dualdex.pokemon.unbound.UnboundDataPack
 import com.dualdex.pokemon.unbound.UnboundSpeciesTable
 import com.dualdex.romhack.RomHackProfile
@@ -31,6 +32,42 @@ interface GameDataPack {
     fun getEffectiveness(attackType: PokemonType, defType: PokemonType): Double
 
     /**
+     * Looks up a species by its 1-based National Pokédex number.
+     *
+     * Packs keyed directly by National Dex number inherit the default delegation to [getSpecies].
+     * Packs keyed by ROM internal species row IDs (such as vanilla Gen 3 runtime-hydrated tables
+     * where Treecko is ROM row 277 and National Dex #252) override this method to translate
+     * between the two ID domains without misidentifying Hoenn species.
+     */
+    fun getSpeciesByNationalDex(nationalDex: Int): SpeciesInfo? = getSpecies(nationalDex)
+
+    /**
+     * Looks up species metadata by raw ROM internal species ID (as stored in GBA party and PC Box
+     * structs). Packs keyed by ROM row inherit [getSpecies]; [Gen3VanillaDataPack] (keyed by
+     * National Dex) translates Gen III internal rows `277..411` to `#252..#386` (e.g., row `277`
+     * -> Treecko `#252`) and returns `null` for the empty `252..276` slots.
+     */
+    fun getSpeciesByRomSpeciesId(romSpeciesId: Int): SpeciesInfo? = getSpecies(romSpeciesId)
+
+    /**
+     * Maps a 1-based National Pokédex number to the ROM internal species table row ID used to
+     * index `gMonIconTable` / `gSpeciesInfo`.
+     *
+     * Vanilla Gen 3 (`Gen3VanillaDataPack` and vanilla `RuntimeRomDataPack`) maps Hoenn National
+     * Dex `#252..#386` to ROM rows `277..411` (e.g., Treecko `#252 -> 277`, Swellow `#277 -> 305`,
+     * Chimecho `#358 -> 411`) so Pokédex and PC Box views share a single collision-free icon key.
+     */
+    fun romSpeciesIdForNationalDex(nationalDex: Int): Int? =
+        if (nationalDex > 0) nationalDex else null
+
+    /**
+     * Resolves a verified alternate-form species ID for a `(rawSpeciesId, rawFormId)` pair when
+     * backed by a verified form table in this pack; returns `null` when form resolution is not
+     * verified so callers keep non-zero forms explicitly unresolved rather than guessing form 0.
+     */
+    fun resolveFormSpecies(rawSpeciesId: Int, rawFormId: Int): Int? = null
+
+    /**
      * Authoritative name -> entry lookups.
      *
      * The damage-calculator bridge selects content by name, so a caller must be able to prove that
@@ -44,6 +81,13 @@ interface GameDataPack {
 
     /** True only when this pack has an explicitly verified value for the entry. */
     fun isSpeciesAuthoritative(id: Int): Boolean = false
+
+    /**
+     * True only when this pack supplies verified base stats for [romSpeciesId] (e.g., source-pinned
+     * ROM tables or runtime-hydrated ROM tables with verified base-stat offsets). Packs that only
+     * override typings on top of shared later-generation base stats return `false`.
+     */
+    fun hasVerifiedBaseStats(romSpeciesId: Int): Boolean = isSpeciesAuthoritative(romSpeciesId)
 
     /** True only when this pack has an explicitly verified value for the entry. */
     fun isMoveAuthoritative(id: Int): Boolean = false
@@ -81,6 +125,22 @@ object Gen3VanillaDataPack : GameDataPack {
     override val hasFairyType: Boolean = false
     override val hasStellarType: Boolean = false
     override val hasPhysicalSpecialSplit: Boolean = false
+
+    private val nationalDexToRomSpeciesId: Map<Int, Int> by lazy {
+        buildMap {
+            for ((romId, dex) in RuntimeRomTableReader.GEN3_INTERNAL_TO_NATIONAL_DEX.toSortedMap()) {
+                if (dex > 0) putIfAbsent(dex, romId)
+            }
+        }
+    }
+
+    override fun romSpeciesIdForNationalDex(nationalDex: Int): Int? =
+        nationalDexToRomSpeciesId[nationalDex]
+
+    override fun getSpeciesByRomSpeciesId(romSpeciesId: Int): SpeciesInfo? {
+        val nationalDex = RuntimeRomTableReader.GEN3_INTERNAL_TO_NATIONAL_DEX[romSpeciesId] ?: return null
+        return getSpecies(nationalDex)
+    }
 
     private val speciesOverrides = mapOf(
         35 to Pair(PokemonType.NORMAL, null),                     // Clefairy
@@ -152,6 +212,10 @@ object Gen3VanillaDataPack : GameDataPack {
 
     override fun isSpeciesAuthoritative(id: Int): Boolean = id in authoritativeSpeciesIds
 
+    // speciesOverrides only pins Gen 3 typings (e.g. Clefable/Wigglytuff Normal); base stats still
+    // come from the shared later-generation SpeciesDatabase and are not Gen 3-verified.
+    override fun hasVerifiedBaseStats(romSpeciesId: Int): Boolean = false
+
     override fun isMoveAuthoritative(id: Int): Boolean = id in authoritativeMoveIds
 }
 
@@ -216,6 +280,24 @@ class ProfileOverlayDataPack(
         return convertedSpecies[id] ?: basePack.getSpecies(id)
     }
 
+    override fun getSpeciesByRomSpeciesId(romSpeciesId: Int): SpeciesInfo? {
+        return convertedSpecies[romSpeciesId] ?: basePack.getSpeciesByRomSpeciesId(romSpeciesId)
+    }
+
+    override fun romSpeciesIdForNationalDex(nationalDex: Int): Int? {
+        return if (nationalDex in convertedSpecies) nationalDex else basePack.romSpeciesIdForNationalDex(nationalDex)
+    }
+
+    override fun getSpeciesByNationalDex(nationalDex: Int): SpeciesInfo? {
+        return convertedSpecies[nationalDex] ?: basePack.getSpeciesByNationalDex(nationalDex)
+    }
+
+    override fun hasVerifiedBaseStats(romSpeciesId: Int): Boolean =
+        romSpeciesId in convertedSpecies || basePack.hasVerifiedBaseStats(romSpeciesId)
+
+    override fun resolveFormSpecies(rawSpeciesId: Int, rawFormId: Int): Int? =
+        basePack.resolveFormSpecies(rawSpeciesId, rawFormId)
+
     override fun getMove(id: Int): MoveInfo? = basePack.getMove(id)
 
     override fun getSpeciesByName(name: String): SpeciesInfo? {
@@ -266,15 +348,77 @@ private object UnverifiedDataPack : GameDataPack {
 }
 
 object GameDataPackRegistry {
+    private val exactPackIds = setOf("hns_2_0_5", "heart_and_soul", "hns", "unbound_exact")
+    private val sha256Format = Regex("[0-9a-f]{64}")
+
+    private data class RuntimeBinding(
+        val pack: RuntimeRomDataPack,
+        val optedInProfileId: String?,
+        val isSessionActive: () -> Boolean
+    )
+
+    @Volatile private var runtimeBinding: RuntimeBinding? = null
+
+    fun registerRuntimePack(romSha256: String, pack: RuntimeRomDataPack) {
+        registerRuntimePack(romSha256, pack, optedInProfileId = null) { true }
+    }
+
+    @Synchronized
+    internal fun registerRuntimePack(
+        romSha256: String,
+        pack: RuntimeRomDataPack,
+        optedInProfileId: String?,
+        isSessionActive: () -> Boolean
+    ) {
+        val hash = romSha256.lowercase()
+        require(sha256Format.matches(hash) && hash == pack.romSha256)
+        runtimeBinding = RuntimeBinding(pack, optedInProfileId, isSessionActive)
+    }
+
+    @Synchronized
+    fun clearRuntimePack(romSha256: String) {
+        if (runtimeBinding?.pack?.romSha256 == romSha256.lowercase()) runtimeBinding = null
+    }
+
+    @Synchronized
+    internal fun clearRuntimePack(pack: RuntimeRomDataPack) {
+        if (runtimeBinding?.pack === pack) runtimeBinding = null
+    }
+
+    internal fun permitsRuntimeTables(profile: RomHackProfile): Boolean =
+        profile.gameDataPackId?.lowercase() !in exactPackIds
+
     fun getForProfile(profile: RomHackProfile, romSha256: String? = null): GameDataPack {
-        return getForProfile(
+        return if (romSha256 == null) staticPack(profile, null) else resolveForSession(profile, romSha256)
+    }
+
+    fun resolveForSession(profile: RomHackProfile, romSha256: String): GameDataPack {
+        val static = staticPack(profile, romSha256)
+        if (static === UnverifiedDataPack) return static
+        if (!permitsRuntimeTables(profile)) return static
+        val binding = runtimeBinding ?: return static
+        if (binding.pack.romSha256 != romSha256.lowercase()) return static
+        if (!binding.isSessionActive()) {
+            synchronized(this) {
+                if (runtimeBinding === binding) runtimeBinding = null
+            }
+            return static
+        }
+        val base = (static as? ProfileOverlayDataPack)?.basePack ?: static
+        val optedInProfile = binding.optedInProfileId
+        if (optedInProfile != null && optedInProfile != profile.id) return static
+        if (base === Gen3VanillaDataPack && optedInProfile == null) return static
+        return if (runtimeBinding === binding) binding.pack else static
+    }
+
+    private fun staticPack(profile: RomHackProfile, romSha256: String?): GameDataPack =
+        getForProfile(
             engine = profile.engine,
             hasPhysSpecSplit = profile.hasPhysSpecSplit,
             customPackId = profile.gameDataPackId,
             customSpecies = profile.customSpecies,
             romSha256 = romSha256
         )
-    }
 
     fun getForProfile(
         engine: String,
@@ -287,10 +431,16 @@ object GameDataPackRegistry {
             !UnboundSpeciesTable.ROM_SHA256.equals(romSha256, ignoreCase = true)) {
             return UnverifiedDataPack
         }
+        if (customPackId.equals("rowe_2_1_9_1", ignoreCase = true) &&
+            romSha256 != null &&
+            !RoweDataPack.ROM_SHA256.equals(romSha256, ignoreCase = true)) {
+            return UnverifiedDataPack
+        }
         val basePack: GameDataPack = if (!customPackId.isNullOrBlank()) {
             when (customPackId.lowercase()) {
                 "hns_2_0_5", "heart_and_soul", "hns" -> HeartAndSoul205DataPack
                 "unbound_exact" -> UnboundDataPack
+                "rowe_2_1_9_1" -> RoweDataPack
                 "modern", "modern_cfru", "cfru" -> ModernDataPack
                 "gen3_vanilla", "vanilla" -> Gen3VanillaDataPack
                 else -> Gen3VanillaDataPack
@@ -325,6 +475,38 @@ fun GameDataPack.resolveSpecies(id: Int): SpeciesInfo {
     return SpeciesInfo(
         id = id,
         name = "Unknown Species #$id",
+        type1 = PokemonType.NORMAL,
+        type2 = null,
+        baseHP = 0,
+        baseAtk = 0,
+        baseDef = 0,
+        baseSpA = 0,
+        baseSpD = 0,
+        baseSpe = 0
+    )
+}
+
+/**
+ * Resolves a raw ROM internal species ID (as stored in GBA party/PC Box structs) in this pack's
+ * species domain. For [Gen3VanillaDataPack], row `277` resolves to Treecko (`#252`) instead of
+ * Swellow (`#277`), and empty Gen III slots (`252..276`) return `"Unknown Species #<id>"`.
+ */
+fun GameDataPack.resolveSpeciesByRomSpeciesId(romSpeciesId: Int): SpeciesInfo {
+    val found = getSpeciesByRomSpeciesId(romSpeciesId)
+    if (found != null) return found
+    if (allowGlobalFallback) {
+        val fallbackDex = if (generation == 3) {
+            RuntimeRomTableReader.GEN3_INTERNAL_TO_NATIONAL_DEX[romSpeciesId]
+        } else {
+            romSpeciesId
+        }
+        if (fallbackDex != null) {
+            return SpeciesDatabase.get(fallbackDex, this)
+        }
+    }
+    return SpeciesInfo(
+        id = romSpeciesId,
+        name = "Unknown Species #$romSpeciesId",
         type1 = PokemonType.NORMAL,
         type2 = null,
         baseHP = 0,

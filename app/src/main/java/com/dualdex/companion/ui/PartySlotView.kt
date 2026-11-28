@@ -9,6 +9,7 @@ import android.graphics.Rect
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ScrollView
+import com.dualdex.pokemon.DecodedIcon
 
 /**
  * One in-game-style party slot (issue #151), drawn procedurally on the GBA pixel grid.
@@ -28,10 +29,14 @@ class PartySlotView(context: Context) : View(context) {
     private var windowWidth = PartySlotModel.MIN_WINDOW_WIDTH
     private var bitmap: Bitmap? = null
     private var bitmapCanvas: Canvas? = null
+    private var speciesIcon: DecodedIcon? = null
+    private var speciesIconFrames: List<Bitmap> = emptyList()
+    private var externalIconBitmap: Bitmap? = null
     private var bobUp = false
     private val pixel = Paint().apply { isAntiAlias = false }
     private val blit = Paint().apply { isFilterBitmap = false; isAntiAlias = false; isDither = false }
     private val dest = Rect()
+    private val iconDest = Rect()
 
     private val bobTick = object : Runnable {
         override fun run() {
@@ -87,14 +92,53 @@ class PartySlotView(context: Context) : View(context) {
         render()
     }
 
+    /**
+     * Binds an optional decoded species mini-icon (ROM 4bpp or procedural fallback).
+     * When null, the slot gracefully falls back to its built-in procedural Poké Ball artwork.
+     */
+    fun setSpeciesIcon(icon: DecodedIcon?) {
+        if (speciesIcon == icon && externalIconBitmap == null) return
+        recycleSpeciesIconFrames()
+        speciesIcon = icon
+        externalIconBitmap = null
+        render()
+    }
+
+    /** Binds a pre-rendered species mini-icon [Bitmap]; pass null to restore fallback rendering. */
+    fun setSpeciesIconBitmap(iconBitmap: Bitmap?) {
+        if (externalIconBitmap === iconBitmap && speciesIcon == null) return
+        recycleSpeciesIconFrames()
+        speciesIcon = null
+        externalIconBitmap = iconBitmap
+        render()
+    }
+
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         updateBob()
+        if (speciesIcon != null) render()
     }
 
     override fun onDetachedFromWindow() {
         removeCallbacks(bobTick)
+        recycleSpeciesIconFrames()
         super.onDetachedFromWindow()
+    }
+
+    private fun recycleSpeciesIconFrames() {
+        speciesIconFrames.forEach { if (!it.isRecycled) it.recycle() }
+        speciesIconFrames = emptyList()
+    }
+
+    private fun resolveIconBitmap(bobFrame: Boolean): Bitmap? {
+        externalIconBitmap?.takeUnless { it.isRecycled }?.let { return it }
+        val icon = speciesIcon ?: return null
+        if (speciesIconFrames.isEmpty() || speciesIconFrames.any { it.isRecycled }) {
+            recycleSpeciesIconFrames()
+            speciesIconFrames = icon.frames.indices.map { idx -> icon.toBitmap(idx) }
+        }
+        val frameIndex = if (bobFrame && speciesIconFrames.size > 1) 1 else 0
+        return speciesIconFrames.getOrNull(frameIndex)
     }
 
     override fun drawableStateChanged() {
@@ -151,6 +195,16 @@ class PartySlotView(context: Context) : View(context) {
             if (s.isFallenNuzlocke && !s.isEgg) {
                 shape(c, ox + 1, oy + 1, w - 2, h - 2, INNER_CORNER, FALLEN_SCRIM, 0 until h - 2)
                 drawGravestone(c, ox + 3, oy + 4)
+            } else if (!s.isEgg) {
+                val iconBmp = resolveIconBitmap(bobUp)
+                if (iconBmp != null) {
+                    val iconLeft = ox + 2
+                    val iconTop = oy + 1 + bob
+                    iconDest.set(iconLeft, iconTop, iconLeft + ICON_DRAW_SIZE, iconTop + ICON_DRAW_SIZE)
+                    c.drawBitmap(iconBmp, null, iconDest, blit)
+                } else {
+                    drawBall(c, ox + 3, oy + 3 + bob, open)
+                }
             } else {
                 drawBall(c, ox + 3, oy + 3 + bob, open)
             }
@@ -307,6 +361,7 @@ class PartySlotView(context: Context) : View(context) {
     private companion object {
         const val BOB_INTERVAL_MS = 300L
         const val BAND_SPLIT = 26
+        const val ICON_DRAW_SIZE = 14
         val OUTER_CORNER = intArrayOf(2, 1)
         val INNER_CORNER = intArrayOf(1)
 

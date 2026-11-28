@@ -122,6 +122,14 @@ def next_steps(family, base, base_exists):
     steps = []
     if family == 'vanilla-retail':
         steps.append('Compare the SHA-256 with a pinned release before relying on an existing config.')
+    extractor = {
+        'pokeemerald-expansion': 'expansion_extract.py',
+        'cfru-inplace': 'cfru_extract.py',
+        'firered-inplace': 'vanilla_inplace_extract.py',
+        'emerald-inplace': 'vanilla_inplace_extract.py',
+    }.get(family)
+    if extractor:
+        steps.append(f'Run python3 tools/rom-evidence/{extractor} --rom /private/hack.gba to locate ROM tables.')
     if base and base_exists:
         steps.append(f'Create gamedata/gen3/<hack>.json with "base": "{base}" and list only the '
                      'fields the hack changes.')

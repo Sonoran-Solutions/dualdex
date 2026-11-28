@@ -45,7 +45,7 @@ graph TB
 
     subgraph "Native C Layer (NDK / CMake)"
         LH["libretro_host.c"]
-        MGBA["mgba_libretro.so"]
+        MGBA["libmgba_libretro.so"]
         EWRAM[("mGBA EWRAM (256KB)")]
         PR["pokemon_reader.c (Gen 3 Decryptor)"]
         QJS["js_calc_engine.c (QuickJS-NG)"]
@@ -95,7 +95,7 @@ The Assistant was removed from the app build and Settings. The project decided n
 
 ### Minimal Libretro Frontend (`libretro_host.c`)
 Unlike RetroArch or large multi-system emulators, DualDex uses a custom, lightweight C11 frontend designed for zero overhead:
-- **Dynamic Symbol Resolution**: Loads `mgba_libretro.so` using `dlopen()` and resolves only the 21 essential core callbacks via `RESOLVE_SYM`.
+- **Dynamic Symbol Resolution**: `CoreLocator` resolves the canonical packaged `libmgba_libretro.so` inside `nativeLibraryDir` (`mgba_libretro.so` is retained only as a secondary local-development fallback and is never packaged in `jniLibs/`), and `libretro_host.c` loads it using `dlopen()` and resolves the essential core callbacks via `RESOLVE_SYM` (see [docs/MGBA_CORE_PROVENANCE.md](docs/MGBA_CORE_PROVENANCE.md)).
 - **Zero-Copy Memory Access**: Obtains the direct pointer to the 256KB External Work RAM (EWRAM) via `retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM)`. This allows reading party data without pausing the emulation thread.
 - **Audio Ring Buffer**: 65,536-sample lock-free stereo PCM buffer fed by `core_audio_sample_batch_cb` and consumed by Android's low-latency `AudioTrack` at $32,768\text{ Hz}$.
 - **Video Pipeline**: OpenGL ES 2.0 textured quad with nearest-neighbor and sharp bilinear filtering, rendering with $0.84375\times$ horizontal scale to maintain exact GBA $3:2$ pixel aspect ratio on 16:9 top screens.

@@ -34,6 +34,7 @@ add_library(
     SHARED
     dualdex_jni.c
     "${NATIVE_ROOT}/src/pokemon_reader.c"
+    "${NATIVE_ROOT}/src/rowe_raw_decoder.c"
     "${NATIVE_ROOT}/src/pokemon_text.c"
     "${NATIVE_ROOT}/src/gba_memory_map.c"
     "${NATIVE_ROOT}/src/libretro_host.c"

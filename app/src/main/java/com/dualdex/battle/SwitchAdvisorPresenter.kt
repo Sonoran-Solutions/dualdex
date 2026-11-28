@@ -227,6 +227,11 @@ class SwitchAdvisorPresenter(
         cachedRecommendations = emptyList()
     }
 
+    internal fun resolveSpeciesName(input: SwitchAdvisorInput, mon: ParsedPokemon): String =
+        input.profile.customSpecies[mon.species]?.name
+            ?: input.dataPack.getSpeciesByRomSpeciesId(mon.species)?.name
+            ?: ""
+
     internal fun buildAuthorizedEvaluator(input: SwitchAdvisorInput): SwitchDamageEvaluator {
         val capability = CalcCapabilityPolicy.capabilityFor(input.profile)
             ?: return { _, _, _ -> null }
@@ -234,10 +239,7 @@ class SwitchAdvisorPresenter(
         val isExpansionItems = input.profile.hasPhysSpecSplit
         val opponent = input.opponent ?: return { _, _, _ -> null }
 
-        fun speciesNameOf(mon: ParsedPokemon): String =
-            input.profile.customSpecies[mon.species]?.name
-                ?: input.dataPack.getSpecies(mon.species)?.name
-                ?: ""
+        fun speciesNameOf(mon: ParsedPokemon): String = resolveSpeciesName(input, mon)
 
         fun partySlotOf(mon: ParsedPokemon): Int? {
             for (i in input.playerParty.indices) {

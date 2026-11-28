@@ -294,15 +294,22 @@ object CalcInputPreparation {
         var itemUnknown = false
         when (effectiveItem) {
             is EffectiveItemResolution.GenericDatabase -> {
-                resolvedItem = itemName
-                    ?: if (parsed.heldItem > 0) {
-                        ItemDatabase.get(parsed.heldItem, isExpansionItems).name
-                    } else {
-                        // An empty held-item slot is an observation, not a gap.
-                        NO_ITEM
-                    }
-                resolvedItemId = null
-                itemProvenance = CalcItemProvenance.PARTY_STORAGE
+                if (!parsed.heldItemKnown) {
+                    resolvedItem = null
+                    resolvedItemId = null
+                    itemProvenance = CalcItemProvenance.UNKNOWN
+                    itemUnknown = true
+                } else {
+                    resolvedItem = itemName
+                        ?: if (parsed.heldItem > 0) {
+                            ItemDatabase.get(parsed.heldItem, isExpansionItems).name
+                        } else {
+                            // An empty held-item slot is an observation, not a gap.
+                            NO_ITEM
+                        }
+                    resolvedItemId = null
+                    itemProvenance = CalcItemProvenance.PARTY_STORAGE
+                }
             }
             is EffectiveItemResolution.BattleEffective -> {
                 val resolved = resolveHnsItem(effectiveItem.itemId, CalcItemProvenance.BATTLE_EFFECTIVE)
@@ -343,22 +350,22 @@ object CalcInputPreparation {
             status = statusNameOf(parsed),
             boosts = boosts,
             curHP = parsed.currentHp.takeIf { it > 0 },
-            ivs = StatBlock(
+            ivs = if (parsed.ivsEvsKnown) StatBlock(
                 hp = parsed.hpIv,
                 atk = parsed.attackIv,
                 def = parsed.defenseIv,
                 spa = parsed.spAttackIv,
                 spd = parsed.spDefenseIv,
                 spe = parsed.speedIv
-            ),
-            evs = StatBlock(
+            ) else null,
+            evs = if (parsed.ivsEvsKnown) StatBlock(
                 hp = parsed.hpEv,
                 atk = parsed.attackEv,
                 def = parsed.defenseEv,
                 spa = parsed.spAttackEv,
                 spd = parsed.spDefenseEv,
                 spe = parsed.speedEv
-            ),
+            ) else null,
             origin = CalcInputOrigin.LIVE_READ,
             // The generic party reader supplies only an ability slot. Only an exact-trusted H&S
             // battle-state reader (gBattleMons) can name the live effective ability or the current
@@ -368,6 +375,10 @@ object CalcInputPreparation {
                 if (abilityUnknown) add(CalcInputField.ABILITY)
                 if (itemUnknown) add(CalcInputField.ITEM)
                 if (boosts == null) add(CalcInputField.BOOSTS)
+                if (!parsed.ivsEvsKnown) {
+                    add(CalcInputField.IVS)
+                    add(CalcInputField.EVS)
+                }
                 // A non-zero condition matching no known bit is lost information, not a healthy
                 // Pokemon, so it is recorded as unknown as well as sent for rejection.
                 if (statusNameOf(parsed) == UNKNOWN_STATUS) add(CalcInputField.STATUS)
@@ -383,7 +394,7 @@ object CalcInputPreparation {
                     stats = CalcRawStats(it.attack, it.defense, it.speed, it.spAttack, it.spDefense),
                     maxHp = it.maxHp,
                     partyMoveIds = it.moves.toList(),
-                    partyHeldItemId = it.heldItem,
+                    partyHeldItemId = if (it.heldItemKnown) it.heldItem else null,
                     partyStatus = it.statusCondition
                 )
             }

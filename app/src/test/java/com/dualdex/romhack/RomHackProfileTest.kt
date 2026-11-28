@@ -6,6 +6,7 @@ import com.dualdex.calculator.CalcRuleset
 import com.dualdex.calculator.CalcSupport
 import com.dualdex.pokemon.GameDataPackRegistry
 import com.dualdex.pokemon.GbaGame
+import com.dualdex.pokemon.rowe.RoweDataPack
 import com.dualdex.pokemon.unbound.UnboundDataPack
 import org.junit.Assert.*
 import org.junit.Test
@@ -34,7 +35,7 @@ class RomHackProfileTest {
         val enumBody = Regex("""typedef enum\s*\{([\s\S]*?)}\s*GbaGameId\s*;""")
             .find(header)?.groupValues?.get(1)
             ?: throw AssertionError("Unable to locate native GbaGameId enum")
-        val entryPattern = Regex("""^\s*(GAME_[A-Z_]+)(?:\s*=\s*(\d+))?\s*,?\s*(?://.*)?$""")
+        val entryPattern = Regex("""^\s*(GAME_[A-Z0-9_]+)(?:\s*=\s*(\d+))?\s*,?\s*(?://.*)?$""")
         var nextId = 0
 
         return enumBody.lineSequence().mapNotNull { line ->
@@ -106,13 +107,18 @@ class RomHackProfileTest {
         val profiles = loadBundledProfiles()
         val nativeIds = nativeGameIds()
 
-        assertEquals(GbaGame.values().map { "GAME_${it.name}" }.toSet(), nativeIds.keys)
+        assertEquals(GbaGame.values().map { "GAME_${it.name}" }.toSet() + "GAME_ROWE_2_1_9_1", nativeIds.keys)
+        assertEquals(10, nativeIds.getValue("GAME_ROWE_2_1_9_1"))
         GbaGame.values().forEach { game ->
             assertEquals("${game.name} Kotlin/native mapping", nativeIds.getValue("GAME_${game.name}"), game.id)
         }
-        assertEquals(expectedGames.keys, profiles.map { it.id }.toSet())
+        assertEquals(expectedGames.keys + "rowe", profiles.map { it.id }.toSet())
         profiles.forEach { profile ->
-            assertNativeGameId(profile, expectedGames.getValue(profile.id), nativeIds)
+            if (profile.id == "rowe") {
+                assertEquals("rowe profile gameId", nativeIds.getValue("GAME_ROWE_2_1_9_1"), profile.gameId)
+            } else {
+                assertNativeGameId(profile, expectedGames.getValue(profile.id), nativeIds)
+            }
         }
     }
 
@@ -538,5 +544,57 @@ class RomHackProfileTest {
         val dummyHeader = ByteArray(192)
         val detected = RomHackDetector.detectProfileFromBytes(dummyHeader, sha256 = "abcdef1234567890", profiles = profiles)
         assertEquals("ghost_grey", detected.id)
+    }
+
+    @Test
+    fun exactRoweHashVerifiesAndNeverStealsEmeraldOrOtherHashes() {
+        val profiles = loadBundledProfiles()
+        val rowe = profiles.single { it.id == "rowe" }
+        assertEquals("Pokemon R.O.W.E. v2.1.9.1", rowe.name)
+        assertEquals("Emerald", rowe.baseGame)
+        assertEquals("pokeemerald-expansion", rowe.engine)
+        assertEquals(10, rowe.gameId)
+        assertEquals(listOf(RoweDataPack.ROM_SHA256), rowe.sha256Hashes)
+        assertTrue("rowe must never match bare header titles", rowe.headerTitles.isEmpty())
+        assertTrue(rowe.hasPhysSpecSplit)
+        assertFalse(rowe.steelResistsGhostDark)
+        assertTrue(rowe.isVerified)
+        assertTrue(rowe.memoryLayoutVerified)
+        assertFalse(rowe.battleStateReadVerified)
+        assertFalse(rowe.battleUiVerified)
+        assertFalse(rowe.interactiveControlsVerified)
+        assertEquals(RoweDataPack.id, rowe.gameDataPackId)
+
+        for (sha in listOf(RoweDataPack.ROM_SHA256, RoweDataPack.ROM_SHA256.uppercase())) {
+            for (name in listOf("rom.gba", "Pokemon Emerald.gba", "ROWE_2.1.9.1.gba", "")) {
+                val result = RomHackDetector.detectCompatibilityFromBytes(
+                    gbaHeader("POKEMON EMER", "BPEE"), sha, profiles, name, RoweDataPack.ROM_SIZE_BYTES.toLong()
+                )
+                assertEquals("rowe", result.profile.id)
+                assertEquals(RomCompatibilityStatus.VERIFIED, result.status)
+                assertEquals(ProfileMatchMethod.EXACT_SHA256, result.matchMethod)
+                assertTrue(result.mayReadLiveMemory)
+                val trust = RuntimeRomTrust.from(result, sha)
+                assertTrue(trust.mayReadLiveMemory)
+                assertFalse("R.O.W.E. battle reads must stay fail-closed", trust.mayReadBattleState)
+                assertSame(RoweDataPack, GameDataPackRegistry.getForProfile(result.profile, sha))
+            }
+        }
+
+        // Bare Emerald headers with non-matching hashes never verify as R.O.W.E.
+        val alteredSha = RoweDataPack.ROM_SHA256.dropLast(1) + "0"
+        val nonMatching = RomHackDetector.detectCompatibilityFromBytes(
+            gbaHeader("POKEMON EMER", "BPEE"), alteredSha, profiles, "rom.gba", RoweDataPack.ROM_SIZE_BYTES.toLong()
+        )
+        assertNotEquals("rowe", nonMatching.profile.id)
+        assertFalse(nonMatching.mayReadLiveMemory)
+        assertFalse(RuntimeRomTrust.from(nonMatching, alteredSha).mayReadLiveMemory)
+
+        // Retail Emerald with unknown hash remains recognized as vanilla_emerald (unverified), never R.O.W.E.
+        val retailEmerald = RomHackDetector.detectCompatibilityFromBytes(
+            gbaHeader("POKEMON EMER", "BPEE"), unknownSha, profiles, "emerald.gba", RomHackDetector.RETAIL_ROM_SIZE
+        )
+        assertEquals("vanilla_emerald", retailEmerald.profile.id)
+        assertFalse(retailEmerald.mayReadLiveMemory)
     }
 }

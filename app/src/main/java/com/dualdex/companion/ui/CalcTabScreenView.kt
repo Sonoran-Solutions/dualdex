@@ -419,7 +419,7 @@ class CalcTabScreenView(
             opponents.forEach { o ->
                 val index = o.state.battlerIndex!!
                 doublesTargetSelector.addView(android.widget.Button(context).apply {
-                    text = "Target: ${dataPack.resolveSpecies(o.state.speciesId!!).name}"
+                    text = "Target: ${dataPack.resolveSpeciesByRomSpeciesId(o.state.speciesId!!).name}"
                     isSelected = viewModel.selectedHnsEnemyBattler.value == index
                     setOnClickListener { viewModel.selectHnsEnemyBattler(index) }
                 })
@@ -506,7 +506,7 @@ class CalcTabScreenView(
                         refreshUI()
                     }
                 }
-                val monName = if (mon.nickname.isNotBlank()) mon.nickname else dataPack.resolveSpecies(mon.species).name
+                val monName = if (mon.nickname.isNotBlank()) mon.nickname else dataPack.resolveSpeciesByRomSpeciesId(mon.species).name
                 val nameLabel = TextView(context).apply {
                     text = "$monName (Lv.${mon.level})"
                     setTextColor(if (isSelected) Color.WHITE else 0xFFAAAAAA.toInt())
@@ -536,7 +536,7 @@ class CalcTabScreenView(
         } else null
         if (observedEnemy != null) {
             val enemyMon = observedEnemy
-            val speciesName = dataPack.resolveSpecies(enemyMon.species).name
+            val speciesName = dataPack.resolveSpeciesByRomSpeciesId(enemyMon.species).name
             selectedDefenderSpecies = speciesName
             if (defenderAutoInput.text.toString() != selectedDefenderSpecies) {
                 defenderAutoInput.setText(selectedDefenderSpecies, false)
@@ -552,9 +552,9 @@ class CalcTabScreenView(
         }
 
         val atkSpeciesName = boxedSlot?.nationalDex?.let { SpeciesDatabase.get(it).name }
-            ?: attacker?.let { dataPack.resolveSpecies(it.species).name }
+            ?: attacker?.let { dataPack.resolveSpeciesByRomSpeciesId(it.species).name }
         val atkName = attacker?.let {
-            val sp = atkSpeciesName ?: dataPack.resolveSpecies(it.species).name
+            val sp = atkSpeciesName ?: dataPack.resolveSpeciesByRomSpeciesId(it.species).name
             if (it.nickname.isNotBlank()) "${it.nickname} ($sp)" else sp
         } ?: "Salamence"
         val atkLevel = boxedSlot?.estimatedLevel ?: attacker?.level ?: 50
@@ -570,10 +570,16 @@ class CalcTabScreenView(
                     "   EVs: HP ${attacker.hpEv} | Atk ${attacker.attackEv} | Def ${attacker.defenseEv} | SpA ${attacker.spAttackEv} | SpD ${attacker.spDefenseEv} | Spe ${attacker.speedEv}\n" +
                     "   Ability: ${boxedSlot.abilityName ?: "Unknown"} | Nature: ${attacker.natureName}"
         } else if (attacker != null) {
-            attackerStatView.text = "📊 Party Attacker Stats:\n" +
-                    "   IVs: HP ${attacker.hpIv} | Atk ${attacker.attackIv} | Def ${attacker.defenseIv} | SpA ${attacker.spAttackIv} | SpD ${attacker.spDefenseIv} | Spe ${attacker.speedIv}\n" +
-                    "   EVs: HP ${attacker.hpEv} | Atk ${attacker.attackEv} | Def ${attacker.defenseEv} | SpA ${attacker.spAttackEv} | SpD ${attacker.spDefenseEv} | Spe ${attacker.speedEv}\n" +
-                    "   HP: ${attacker.currentHp}/${attacker.maxHp} | Nature: ${attacker.natureName}"
+            attackerStatView.text = if (attacker.ivsEvsKnown) {
+                "📊 Party Attacker Stats:\n" +
+                        "   IVs: HP ${attacker.hpIv} | Atk ${attacker.attackIv} | Def ${attacker.defenseIv} | SpA ${attacker.spAttackIv} | SpD ${attacker.spDefenseIv} | Spe ${attacker.speedIv}\n" +
+                        "   EVs: HP ${attacker.hpEv} | Atk ${attacker.attackEv} | Def ${attacker.defenseEv} | SpA ${attacker.spAttackEv} | SpD ${attacker.spDefenseEv} | Spe ${attacker.speedEv}\n" +
+                        "   HP: ${attacker.currentHp}/${attacker.maxHp} | Nature: ${attacker.natureName}"
+            } else {
+                "📊 Party Attacker Stats:\n" +
+                        "   IVs / EVs: Unavailable for this profile\n" +
+                        "   HP: ${attacker.currentHp}/${attacker.maxHp} | Nature: ${attacker.natureName}"
+            }
         } else {
             attackerStatView.text = "Standard benchmark attacker"
         }
@@ -704,7 +710,7 @@ class CalcTabScreenView(
         } ?: CalcParticipantPresenter.attacker(
             party = party,
             selectedIndex = selectedIdx,
-            speciesNameOf = { dataPack.resolveSpecies(it.species).name },
+            speciesNameOf = { dataPack.resolveSpeciesByRomSpeciesId(it.species).name },
             playerStages = playerStagesSnapshot,
             isExpansionItems = isExpansionItems,
             playerBattlerState = playerBattlerSnapshot,
@@ -713,7 +719,7 @@ class CalcTabScreenView(
         )
         val defenderState = CalcParticipantPresenter.defender(
             observedOpponent = enemyMon,
-            chosenSpecies = if (enemyMon != null) dataPack.resolveSpecies(enemyMon.species).name else selectedDefenderSpecies,
+            chosenSpecies = if (enemyMon != null) dataPack.resolveSpeciesByRomSpeciesId(enemyMon.species).name else selectedDefenderSpecies,
             enemyStages = enemyStagesSnapshot,
             isExpansionItems = isExpansionItems,
             enemyBattlerState = enemyBattlerSnapshot,

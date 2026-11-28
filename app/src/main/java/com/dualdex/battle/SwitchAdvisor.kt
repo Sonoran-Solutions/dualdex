@@ -593,7 +593,7 @@ object SwitchAdvisor {
             val t2 = PokemonType.fromString(rawType2) ?: return emptyList()
             return if (t2 != t1) listOf(t1, t2) else listOf(t1)
         }
-        val species = dataPack.getSpecies(mon.species) ?: return emptyList()
+        val species = dataPack.getSpeciesByRomSpeciesId(mon.species) ?: return emptyList()
         if (species.baseHP <= 0 || species.name.trim().endsWith(UnboundDataPack.FORM_UNVERIFIED_SUFFIX, ignoreCase = true)) {
             return emptyList()
         }
@@ -607,7 +607,7 @@ object SwitchAdvisor {
         dataPack: GameDataPack
     ): String {
         profile.customSpecies[mon.species]?.name?.takeIf { it.isNotBlank() }?.let { return it }
-        dataPack.getSpecies(mon.species)?.name?.takeIf { it.isNotBlank() }?.let { return it }
+        dataPack.getSpeciesByRomSpeciesId(mon.species)?.name?.takeIf { it.isNotBlank() }?.let { return it }
         return "Pokemon #${mon.species}"
     }
 

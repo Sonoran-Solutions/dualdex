@@ -403,6 +403,21 @@ class RuntimeRomTableReaderTest {
         assertEquals("Master Ball", snapshot.items[1])
         assertEquals("Item19", snapshot.items[19])
 
+        // Packed expansion layouts must honor accuracyPpVerified = false by withholding accuracy/PP
+        // and keeping move authority disabled.
+        val unverifiedAccResult = RuntimeRomTableReader.read(
+            rom,
+            expSpec.copy(moves = expSpec.moves.copy(accuracyPpVerified = false))
+        )
+        assertTrue(unverifiedAccResult is RuntimeRomTableResult.Success)
+        val unverifiedSnapshot = (unverifiedAccResult as RuntimeRomTableResult.Success).snapshot
+        assertEquals(0, unverifiedSnapshot.moves[33]!!.accuracy)
+        assertEquals(0, unverifiedSnapshot.moves[33]!!.pp)
+        assertEquals(40, unverifiedSnapshot.moves[33]!!.power)
+        assertFalse(unverifiedSnapshot.moveAccuracyPpVerified)
+        val unverifiedPack = unverifiedSnapshot.toGameDataPack(basePack = ModernDataPack)
+        assertFalse(unverifiedPack.isMoveAuthoritative(33))
+
         // Pointer-name item layout (EXPANSION_V1_13_PTR_ITEM, verified against expansion/1.13.0 include/item.h)
         // reads pointer at +0x14 and rejects inline items (used by expansion/1.9.0 and expansion/1.10.0).
         assertTrue(

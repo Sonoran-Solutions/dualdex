@@ -4,6 +4,7 @@ import com.dualdex.pokemon.GameDataPack
 import com.dualdex.pokemon.GameDataPackRegistry
 import com.dualdex.pokemon.hasMoveByName
 import com.dualdex.pokemon.hasSpeciesByName
+import com.dualdex.pokemon.rowe.RoweDataPack
 import com.dualdex.pokemon.unbound.UnboundDataPack
 import com.dualdex.pokemon.unbound.UnboundSpeciesTable
 import com.dualdex.romhack.RomHackProfile
@@ -1357,12 +1358,34 @@ object CalcCapabilityPolicy {
             )
         }
 
+        if (profile.id.equals("rowe", ignoreCase = true)) {
+            if (packId == RoweDataPack.id &&
+                expansionEngine &&
+                profile.isVerified &&
+                profile.memoryLayoutVerified &&
+                profile.sha256Hashes.isNotEmpty() &&
+                profile.hasPhysSpecSplit &&
+                profile.customSpecies.isEmpty()
+            ) {
+                return CalcCapability(
+                    ruleset = CalcRuleset.EXPANSION_TIER_B,
+                    mechanicsGeneration = 8,
+                    contentSource = RoweDataPack.id,
+                    ceiling = CalcSupport.ESTIMATED,
+                    alwaysLimitations = listOf(CalcLimitation.TIER_B_ESTIMATED_ENGINE),
+                    label = "${profile.name} (Expansion Tier-B)"
+                )
+            }
+            return null
+        }
+
         // Tier-B modular ESTIMATED rulesets for verified pokeemerald-expansion and CFRU hacks
         // that are not already owned by a bespoke ruleset or custom species overlay.
         val isBespokeProfileId = profile.id.isBlank() ||
             RomHackProfile.isUnsupportedPlaceholder(profile) ||
             profile.id.equals("heart_and_soul", ignoreCase = true) ||
             profile.id.equals("unbound", ignoreCase = true) ||
+            profile.id.equals("rowe", ignoreCase = true) ||
             profile.id.startsWith("vanilla_", ignoreCase = true)
         val isTierBCompatiblePack = packId == null || packId in setOf("modern", "modern_cfru", "cfru")
         val cfruEngine = profile.engine.trim().equals("CFRU", ignoreCase = true)
@@ -1451,12 +1474,14 @@ object CalcCapabilityPolicy {
             }
             val exact = profile.isVerified && profile.memoryLayoutVerified &&
                 profile.customSpecies.isEmpty() &&
-                isExactRuntimeVerified(profile, trust)
+                isExactRuntimeVerified(profile, trust) &&
+                (!profile.id.equals("rowe", ignoreCase = true) ||
+                    RoweDataPack.ROM_SHA256.equals(trust?.activeRomSha256, ignoreCase = true))
             if (!exact) limitations += CalcLimitation.TIER_B_ROM_NOT_EXACT_VERIFIED
             val authorizedRequest = if (limitations.any { it.blocksCalculation }) {
                 null
             } else if (capability.ruleset == CalcRuleset.EXPANSION_TIER_B) {
-                TierBCalcInputs.prepareExpansion(profile, request, limitations)?.let { operands ->
+                TierBCalcInputs.prepareExpansion(profile, request, limitations, trust?.activeRomSha256)?.let { operands ->
                     request.copy(
                         gen = capability.mechanicsGeneration,
                         typeSystem = TierBCalcInputs.EXPANSION_TYPE_SYSTEM,
@@ -1470,7 +1495,7 @@ object CalcCapabilityPolicy {
                     )
                 }
             } else {
-                TierBCalcInputs.prepareCfru(profile, request, limitations)?.let { operands ->
+                TierBCalcInputs.prepareCfru(profile, request, limitations, trust?.activeRomSha256)?.let { operands ->
                     request.copy(
                         gen = capability.mechanicsGeneration,
                         typeSystem = UnboundCalcInputs.TYPE_SYSTEM,

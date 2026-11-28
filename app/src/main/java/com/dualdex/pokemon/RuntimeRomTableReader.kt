@@ -46,7 +46,8 @@ object Gen3TextDecoder {
         val limit = minOf(maxLength, bytes.size - offset)
         val out = StringBuilder(limit)
         var terminated = false
-        for (i in 0 until limit) {
+        var i = 0
+        while (i < limit) {
             val b = bytes[offset + i].toInt() and 0xFF
             if (b == 0xFF) {
                 terminated = true
@@ -54,10 +55,29 @@ object Gen3TextDecoder {
             }
             if (allowNewline && b == 0xFE) {
                 out.append('\n')
+                i++
+                continue
+            }
+            // Documented Gen III multi-tile tokens from pokeemerald/pokefirered charmap.txt:
+            // {POKEBLOCK} = 55 56 57 58 59, {PK}{MN} = 53 54.
+            if (b == 0x55 && i + 4 < limit &&
+                (bytes[offset + i + 1].toInt() and 0xFF) == 0x56 &&
+                (bytes[offset + i + 2].toInt() and 0xFF) == 0x57 &&
+                (bytes[offset + i + 3].toInt() and 0xFF) == 0x58 &&
+                (bytes[offset + i + 4].toInt() and 0xFF) == 0x59
+            ) {
+                out.append("Pokéblock")
+                i += 5
+                continue
+            }
+            if (b == 0x53 && i + 1 < limit && (bytes[offset + i + 1].toInt() and 0xFF) == 0x54) {
+                out.append("PKMN")
+                i += 2
                 continue
             }
             val ch = glyphTable[b] ?: return null
             out.append(ch)
+            i++
         }
         if (requireTerminator && !terminated) return null
         return out.toString()
@@ -72,7 +92,14 @@ enum class MoveCategoryRule {
     BYTE_FIELD,
 
     /** Pinned pokeemerald-expansion v1.9+ (`MoveInfo`): 2-bit category inside packed combat `u16`. */
-    PACKED_BITFIELD
+    PACKED_BITFIELD,
+
+    /**
+     * Physical/Special split is active on the game, but the split/category field offset is not yet
+     * statically verified in the ROM table contract. Decoded moves carry `categoryVerified = false`
+     * so damage calculation fails closed instead of guessing Gen 3 type-based categories.
+     */
+    UNVERIFIED
 }
 
 enum class TableLayoutVersion {
@@ -112,7 +139,13 @@ data class SpeciesTableSpec(
     val namesStride: Int = 11,
     val inlineNameOffset: Int? = null,
     val inlineNameMaxLength: Int = 12,
-    val inlineNameIsPointer: Boolean = false
+    val inlineNameIsPointer: Boolean = false,
+    /**
+     * False when only stride, type offsets, and species names are statically verified (e.g.,
+     * R.O.W.E. v2.1.9.1 `rowe_data_contract.json`). Unverified base-stat offsets are not read,
+     * base stats remain `0`, and `RuntimeRomDataPack.isSpeciesAuthoritative` stays `false`.
+     */
+    val baseStatsVerified: Boolean = true
 )
 
 data class MoveTableSpec(
@@ -131,7 +164,13 @@ data class MoveTableSpec(
     val inlineNameMaxLength: Int = 17,
     val inlineNameIsPointer: Boolean = false,
     val packedCombatWordOffset: Int? = null,
-    val packedAccuracyWordOffset: Int? = null
+    val packedAccuracyWordOffset: Int? = null,
+    /**
+     * False when accuracy and PP field offsets are not statically verified (e.g., R.O.W.E.
+     * v2.1.9.1 `rowe_data_contract.json`). Unverified accuracy/PP offsets are not read (`0` is
+     * stored) and `RuntimeRomDataPack.isMoveAuthoritative` stays `false`.
+     */
+    val accuracyPpVerified: Boolean = true
 )
 
 data class ItemTableSpec(
@@ -164,7 +203,14 @@ data class RuntimeRomTableSpec(
     val sanity: SanityProbeSpec = SanityProbeSpec(),
     val layoutVersion: TableLayoutVersion = TableLayoutVersion.GEN3_VANILLA_BYTE,
     val layoutRevisionId: String? = null,
-    val items: ItemTableSpec? = null
+    val items: ItemTableSpec? = null,
+    /**
+     * Optional ROM internal species row ID -> 1-based National Dex mapping.
+     * When null on vanilla Gen 3 (`GEN3_VANILLA_BYTE`, generation 3), hydration applies
+     * [RuntimeRomTableReader.GEN3_INTERNAL_TO_NATIONAL_DEX] so Hoenn rows (`277..411`) map
+     * to National Dex `#252..#386` (e.g., Treecko row `277` -> `#252`, Chimecho row `411` -> `#358`).
+     */
+    val speciesToNationalDex: Map<Int, Int>? = null
 )
 
 data class RuntimeRomTableSnapshot(
@@ -173,7 +219,10 @@ data class RuntimeRomTableSnapshot(
     val moves: Map<Int, MoveInfo>,
     val speciesCount: Int,
     val moveCount: Int,
-    val items: Map<Int, String> = emptyMap()
+    val items: Map<Int, String> = emptyMap(),
+    val speciesToNationalDex: Map<Int, Int>? = null,
+    val speciesBaseStatsVerified: Boolean = true,
+    val moveAccuracyPpVerified: Boolean = true
 ) {
     /**
      * Wraps the validated ROM tables in a [GameDataPack] overlay, delegating type effectiveness
@@ -183,24 +232,43 @@ data class RuntimeRomTableSnapshot(
         basePack: GameDataPack,
         hasFairyType: Boolean = basePack.hasFairyType,
         hasPhysicalSpecialSplit: Boolean = basePack.hasPhysicalSpecialSplit
-    ): GameDataPack = object : GameDataPack {
-        override val id: String = "${basePack.id}_runtime_$specId"
-        override val generation: Int = basePack.generation
-        override val hasFairyType: Boolean = hasFairyType
-        override val hasStellarType: Boolean = basePack.hasStellarType
-        override val hasPhysicalSpecialSplit: Boolean = hasPhysicalSpecialSplit
-        override val allowGlobalFallback: Boolean = false
+    ): GameDataPack {
+        val nationalDexToRomId: Map<Int, Int>? = speciesToNationalDex?.let { mapping ->
+            buildMap {
+                for ((romId, dex) in mapping.toSortedMap()) {
+                    if (dex > 0 && romId in species) {
+                        putIfAbsent(dex, romId)
+                    }
+                }
+            }
+        }
+        return object : GameDataPack {
+            override val id: String = "${basePack.id}_runtime_$specId"
+            override val generation: Int = basePack.generation
+            override val hasFairyType: Boolean = hasFairyType
+            override val hasStellarType: Boolean = basePack.hasStellarType
+            override val hasPhysicalSpecialSplit: Boolean = hasPhysicalSpecialSplit
+            override val allowGlobalFallback: Boolean = false
 
-        override fun getSpecies(id: Int): SpeciesInfo? = species[id]
-        override fun getMove(id: Int): MoveInfo? = moves[id]
-        override fun getSpeciesByName(name: String): SpeciesInfo? =
-            species.values.firstOrNull { it.name.equals(name.trim(), ignoreCase = true) }
-        override fun getMoveByName(name: String): MoveInfo? =
-            moves.values.firstOrNull { it.name.equals(name.trim(), ignoreCase = true) }
-        override fun getEffectiveness(attackType: PokemonType, defType: PokemonType): Double =
-            basePack.getEffectiveness(attackType, defType)
-        override fun isSpeciesAuthoritative(id: Int): Boolean = id in species
-        override fun isMoveAuthoritative(id: Int): Boolean = id in moves
+            override fun getSpecies(id: Int): SpeciesInfo? = species[id]
+            override fun getSpeciesByNationalDex(nationalDex: Int): SpeciesInfo? =
+                if (nationalDexToRomId != null) nationalDexToRomId[nationalDex]?.let { species[it] }
+                else species[nationalDex]
+            override fun romSpeciesIdForNationalDex(nationalDex: Int): Int? =
+                if (nationalDexToRomId != null) nationalDexToRomId[nationalDex]
+                else nationalDex.takeIf { it in species }
+            override fun getMove(id: Int): MoveInfo? = moves[id]
+            override fun getSpeciesByName(name: String): SpeciesInfo? =
+                species.values.firstOrNull { it.name.equals(name.trim(), ignoreCase = true) }
+            override fun getMoveByName(name: String): MoveInfo? =
+                moves.values.firstOrNull { it.name.equals(name.trim(), ignoreCase = true) }
+            override fun getEffectiveness(attackType: PokemonType, defType: PokemonType): Double =
+                basePack.getEffectiveness(attackType, defType)
+            override fun isSpeciesAuthoritative(id: Int): Boolean =
+                speciesBaseStatsVerified && id in species
+            override fun isMoveAuthoritative(id: Int): Boolean =
+                moveAccuracyPpVerified && moves[id]?.categoryVerified == true
+        }
     }
 }
 
@@ -298,6 +366,35 @@ object RuntimeRomTableReader {
         0x17 to PokemonType.FAIRY
     )
 
+    /**
+     * Canonical vanilla Gen 3 (`pokeemerald` / `pokefirered` `gSpeciesToNationalPokedexNum`)
+     * Hoenn internal species row (`277..411`) -> National Dex (`252..386`) ordering.
+     * Rows `1..251` are identity-mapped; rows `252..276` are empty `?` slots and intentionally unmapped.
+     */
+    private val GEN3_HOENN_INTERNAL_TO_NATIONAL_DEX: IntArray = intArrayOf(
+        /* 277 */ 252, 253, 254, 255, 256, 257, 258, 259, 260, 261, 262,
+        /* 288 */ 263, 264, 265, 266, 267, 268, 269, 270, 271, 272, 273, 274, 275, 290, 291, 292,
+        /* 304 */ 276, 277, 285, 286, 327, 278, 279, 283, 284, 320, 321, 300, 301, 352, 343, 344,
+        /* 320 */ 299, 324, 302, 339, 340, 370, 341, 342, 349, 350, 318, 319, 328, 329, 330, 296,
+        /* 336 */ 297, 309, 310, 322, 323, 363, 364, 365, 331, 332, 361, 362, 337, 338, 298, 325,
+        /* 352 */ 326, 311, 312, 303, 307, 308, 333, 334, 360, 355, 356, 315, 287, 288, 289, 316,
+        /* 368 */ 317, 357, 293, 294, 295, 366, 367, 368, 359, 353, 354, 336, 335, 369, 304, 305,
+        /* 384 */ 306, 351, 313, 314, 345, 346, 347, 348, 280, 281, 282, 371, 372, 373, 374, 375,
+        /* 400 */ 376, 377, 378, 379, 382, 383, 384, 380, 381, 385, 386, 358
+    )
+
+    /** Canonical vanilla Gen 3 internal species row ID (`1..251`, `277..411`) -> National Dex (`1..386`). */
+    val GEN3_INTERNAL_TO_NATIONAL_DEX: Map<Int, Int> = buildMap(386) {
+        for (id in 1..251) put(id, id)
+        for (i in GEN3_HOENN_INTERNAL_TO_NATIONAL_DEX.indices) {
+            put(277 + i, GEN3_HOENN_INTERNAL_TO_NATIONAL_DEX[i])
+        }
+    }
+
+    /** Canonical vanilla Gen 3 National Dex (`1..386`) -> internal species row ID (`1..251`, `277..411`). */
+    val GEN3_NATIONAL_DEX_TO_INTERNAL: Map<Int, Int> =
+        GEN3_INTERNAL_TO_NATIONAL_DEX.entries.associate { (romId, dex) -> dex to romId }
+
     fun read(romBytes: ByteArray, spec: RuntimeRomTableSpec): RuntimeRomTableResult {
         if (romBytes.isEmpty() || romBytes.size > MAX_ROM_BYTES) {
             return RuntimeRomTableResult.Unavailable("ROM size ${romBytes.size} is outside supported bounds")
@@ -367,40 +464,6 @@ object RuntimeRomTableReader {
         for (id in 0 until sSpec.count) {
             val rowOffL = speciesBaseOffset + id.toLong() * sSpec.baseStatsStride.toLong()
             val rowOff = rowOffL.toInt()
-            val hp = u8(romBytes, rowOff + sSpec.hpOffset)
-            val atk = u8(romBytes, rowOff + sSpec.atkOffset)
-            val def = u8(romBytes, rowOff + sSpec.defOffset)
-            val spe = u8(romBytes, rowOff + sSpec.speOffset)
-            val spa = u8(romBytes, rowOff + sSpec.spaOffset)
-            val spd = u8(romBytes, rowOff + sSpec.spdOffset)
-            val t1Raw = u8(romBytes, rowOff + sSpec.type1Offset)
-            val t2Raw = u8(romBytes, rowOff + sSpec.type2Offset)
-
-            val allZeroStats = hp == 0 && atk == 0 && def == 0 && spe == 0 && spa == 0 && spd == 0
-            if (id > 0 && !allZeroStats) {
-                if (hp == 0 || atk == 0 || def == 0 || spe == 0 || spa == 0 || spd == 0) {
-                    return RuntimeRomTableResult.Unavailable("Species $id has partial zero base stats")
-                }
-                nonZeroStatSpecies++
-            }
-
-            val type1 = if (allZeroStats) {
-                resolvedTypeMap[t1Raw] ?: PokemonType.NORMAL
-            } else {
-                resolvedTypeMap[t1Raw]
-                    ?: return RuntimeRomTableResult.Unavailable("Species $id has unmapped type1 ID $t1Raw")
-            }
-            val type2 = if (allZeroStats) {
-                if (t2Raw == t1Raw) null else resolvedTypeMap[t2Raw]
-            } else if (t2Raw == 0 && 0 !in resolvedTypeMap) {
-                // pokeemerald-expansion represents monotype second slots with TYPE_NONE (0) or repeated type1.
-                null
-            } else {
-                val mapped2 = resolvedTypeMap[t2Raw]
-                    ?: return RuntimeRomTableResult.Unavailable("Species $id has unmapped type2 ID $t2Raw")
-                if (t2Raw == t1Raw) null else mapped2
-            }
-
             val decodedName = readEntryName(
                 romBytes = romBytes,
                 effectiveRomBytes = effectiveRomBytes,
@@ -420,7 +483,55 @@ object RuntimeRomTableReader {
                 validSpeciesNames++
             }
 
-            if (id > 0 && !allZeroStats) {
+            val hp: Int
+            val atk: Int
+            val def: Int
+            val spe: Int
+            val spa: Int
+            val spd: Int
+            val populated: Boolean
+            if (sSpec.baseStatsVerified) {
+                hp = u8(romBytes, rowOff + sSpec.hpOffset)
+                atk = u8(romBytes, rowOff + sSpec.atkOffset)
+                def = u8(romBytes, rowOff + sSpec.defOffset)
+                spe = u8(romBytes, rowOff + sSpec.speOffset)
+                spa = u8(romBytes, rowOff + sSpec.spaOffset)
+                spd = u8(romBytes, rowOff + sSpec.spdOffset)
+                val allZeroStats = hp == 0 && atk == 0 && def == 0 && spe == 0 && spa == 0 && spd == 0
+                if (id > 0 && !allZeroStats) {
+                    if (hp == 0 || atk == 0 || def == 0 || spe == 0 || spa == 0 || spd == 0) {
+                        return RuntimeRomTableResult.Unavailable("Species $id has partial zero base stats")
+                    }
+                    nonZeroStatSpecies++
+                }
+                populated = id > 0 && !allZeroStats
+            } else {
+                // Unverified base-stat offsets are never read; rows are gated on verified species names.
+                hp = 0; atk = 0; def = 0; spe = 0; spa = 0; spd = 0
+                populated = id > 0 && !nameStr.isNullOrBlank()
+            }
+
+            val t1Raw = u8(romBytes, rowOff + sSpec.type1Offset)
+            val t2Raw = u8(romBytes, rowOff + sSpec.type2Offset)
+
+            val type1 = if (!populated) {
+                resolvedTypeMap[t1Raw] ?: PokemonType.NORMAL
+            } else {
+                resolvedTypeMap[t1Raw]
+                    ?: return RuntimeRomTableResult.Unavailable("Species $id has unmapped type1 ID $t1Raw")
+            }
+            val type2 = if (!populated) {
+                if (t2Raw == t1Raw) null else resolvedTypeMap[t2Raw]
+            } else if (t2Raw == 0 && 0 !in resolvedTypeMap) {
+                // pokeemerald-expansion represents monotype second slots with TYPE_NONE (0) or repeated type1.
+                null
+            } else {
+                val mapped2 = resolvedTypeMap[t2Raw]
+                    ?: return RuntimeRomTableResult.Unavailable("Species $id has unmapped type2 ID $t2Raw")
+                if (t2Raw == t1Raw) null else mapped2
+            }
+
+            if (populated) {
                 speciesMap[id] = SpeciesInfo(
                     id = id,
                     name = nameStr?.takeIf { it.isNotBlank() } ?: "Species #$id",
@@ -437,10 +548,16 @@ object RuntimeRomTableReader {
         }
 
         val activeSpeciesSlots = (sSpec.count - 1).coerceAtLeast(1)
-        val nonZeroRatio = nonZeroStatSpecies.toDouble() / activeSpeciesSlots
-        if (nonZeroRatio < sanity.minNonZeroStatSpeciesRatio) {
+        if (sSpec.baseStatsVerified) {
+            val nonZeroRatio = nonZeroStatSpecies.toDouble() / activeSpeciesSlots
+            if (nonZeroRatio < sanity.minNonZeroStatSpeciesRatio) {
+                return RuntimeRomTableResult.Unavailable(
+                    "Non-zero stat species ratio $nonZeroRatio below threshold ${sanity.minNonZeroStatSpeciesRatio}"
+                )
+            }
+        } else if (speciesMap.size < sanity.minSpeciesCount) {
             return RuntimeRomTableResult.Unavailable(
-                "Non-zero stat species ratio $nonZeroRatio below threshold ${sanity.minNonZeroStatSpeciesRatio}"
+                "Populated species count ${speciesMap.size} below threshold ${sanity.minSpeciesCount}"
             )
         }
         if (speciesNamesConfigured) {
@@ -489,20 +606,30 @@ object RuntimeRomTableReader {
                     typeRaw = combatWord and 0x1F
                     packedCategoryRaw = (combatWord ushr 5) and 0x03
                     power = (combatWord ushr 7) and 0x1FF
-                    val accWord = u16(romBytes, rowOff + accWordOff)
-                    accuracy = accWord and 0x7F
-                    pp = u8(romBytes, rowOff + movePpOff)
+                    if (mSpec.accuracyPpVerified) {
+                        val accWord = u16(romBytes, rowOff + accWordOff)
+                        accuracy = accWord and 0x7F
+                        pp = u8(romBytes, rowOff + movePpOff)
+                    } else {
+                        accuracy = 0
+                        pp = 0
+                    }
                 }
                 TableLayoutVersion.GEN3_VANILLA_BYTE -> {
                     power = u8(romBytes, rowOff + mSpec.powerOffset)
                     typeRaw = u8(romBytes, rowOff + mSpec.typeOffset)
-                    accuracy = u8(romBytes, rowOff + mSpec.accuracyOffset)
-                    pp = u8(romBytes, rowOff + movePpOff)
+                    if (mSpec.accuracyPpVerified) {
+                        accuracy = u8(romBytes, rowOff + mSpec.accuracyOffset)
+                        pp = u8(romBytes, rowOff + movePpOff)
+                    } else {
+                        accuracy = 0
+                        pp = 0
+                    }
                     packedCategoryRaw = null
                 }
             }
 
-            if (id > 0 && accuracy > 100) {
+            if (id > 0 && mSpec.accuracyPpVerified && accuracy > 100) {
                 return RuntimeRomTableResult.Unavailable("Move $id has invalid accuracy $accuracy")
             }
 
@@ -513,6 +640,7 @@ object RuntimeRomTableReader {
                     ?: return RuntimeRomTableResult.Unavailable("Move $id has unmapped type ID $typeRaw")
             }
 
+            val categoryVerified = mSpec.categoryRule != MoveCategoryRule.UNVERIFIED
             val category = when (mSpec.categoryRule) {
                 MoveCategoryRule.BY_TYPE_GEN3 -> {
                     if (power == 0) MoveCategory.STATUS else gen3CategoryForType(moveType)
@@ -533,6 +661,9 @@ object RuntimeRomTableReader {
                         2 -> MoveCategory.STATUS
                         else -> return RuntimeRomTableResult.Unavailable("Move $id has invalid packed category $catBits")
                     }
+                }
+                MoveCategoryRule.UNVERIFIED -> {
+                    if (power == 0) MoveCategory.STATUS else MoveCategory.PHYSICAL
                 }
             }
 
@@ -563,7 +694,8 @@ object RuntimeRomTableReader {
                     category = category,
                     power = power,
                     accuracy = accuracy,
-                    pp = pp
+                    pp = pp,
+                    categoryVerified = categoryVerified
                 )
             }
         }
@@ -610,7 +742,10 @@ object RuntimeRomTableReader {
                 moves = movesMap,
                 speciesCount = speciesMap.size,
                 moveCount = movesMap.size,
-                items = resolvedItems
+                items = resolvedItems,
+                speciesToNationalDex = spec.speciesToNationalDex?.toMap(),
+                speciesBaseStatsVerified = sSpec.baseStatsVerified,
+                moveAccuracyPpVerified = mSpec.accuracyPpVerified
             )
         )
     }
@@ -673,11 +808,18 @@ object RuntimeRomTableReader {
 
     private fun validateSpeciesSpecBounds(spec: SpeciesTableSpec, effectiveRomBytes: Long): String? {
         if (spec.baseStatsStride < 8) return "Species stride ${spec.baseStatsStride} is too small"
-        val statOffsets = listOf(
-            spec.hpOffset, spec.atkOffset, spec.defOffset,
-            spec.speOffset, spec.spaOffset, spec.spdOffset,
-            spec.type1Offset, spec.type2Offset
-        )
+        val statOffsets = if (spec.baseStatsVerified) {
+            listOf(
+                spec.hpOffset, spec.atkOffset, spec.defOffset,
+                spec.speOffset, spec.spaOffset, spec.spdOffset,
+                spec.type1Offset, spec.type2Offset
+            )
+        } else {
+            if (spec.namesAddress == null && spec.inlineNameOffset == null) {
+                return "Unverified base-stat species spec requires species names"
+            }
+            listOf(spec.type1Offset, spec.type2Offset)
+        }
         if (statOffsets.any { !isFieldInStride(it, 1, spec.baseStatsStride) }) {
             return "Species field offset outside stride ${spec.baseStatsStride}"
         }
@@ -723,7 +865,11 @@ object RuntimeRomTableReader {
                 resolvedPpOffset = spec.ppOffset ?: VANILLA_MOVE_PP_OFFSET
                 resolvedCombatWordOff = EXPANSION_MOVE_COMBAT_WORD_OFFSET
                 resolvedAccWordOff = EXPANSION_MOVE_ACCURACY_WORD_OFFSET
-                val offsets = mutableListOf(spec.powerOffset, spec.typeOffset, spec.accuracyOffset, resolvedPpOffset)
+                val offsets = mutableListOf(spec.powerOffset, spec.typeOffset)
+                if (spec.accuracyPpVerified) {
+                    offsets.add(spec.accuracyOffset)
+                    offsets.add(resolvedPpOffset)
+                }
                 if (spec.categoryRule == MoveCategoryRule.BYTE_FIELD) {
                     val split = spec.splitOffset
                         ?: return ResolvedMoveOffsets(error = "BYTE_FIELD category rule requires splitOffset")

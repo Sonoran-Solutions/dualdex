@@ -1,14 +1,19 @@
 package com.dualdex.companion.ui
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Rect
+import android.graphics.drawable.BitmapDrawable
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import com.dualdex.companion.CompanionViewModel
+import com.dualdex.pokemon.GameDataPack
+import com.dualdex.pokemon.ParsedPokemon
 import com.dualdex.pokemon.PcBoxAvailability
 import com.dualdex.pokemon.PcBoxSlot
 import com.dualdex.pokemon.PcBoxSnapshot
@@ -19,9 +24,15 @@ internal class PcBoxScreenView(
     private val viewModel: CompanionViewModel
 ) : LinearLayout(context) {
     private val gap = context.dp(4)
+    private val cellIconPx = context.dp(24)
+    private val detailIconPx = context.dp(40)
     private var snapshot = viewModel.pcBoxSnapshot.value
     private var selectedSlot: Int? = null
     private var requestedBox = PcBoxSnapshot.CURRENT_BOX
+    private var lastIconRomSha: String? = null
+    private var lastIconBindingGen: Long = -1L
+    private var lastRenderedState: CompanionViewModel.PcBoxRenderSnapshot? = null
+    private val iconBitmaps = HashMap<Int, Bitmap>()
 
     private val previous = DualDexComponents.secondaryButton(context, "‹") { load(snapshot.boxIndex - 1) }
     private val next = DualDexComponents.secondaryButton(context, "›") { load(snapshot.boxIndex + 1) }
@@ -101,7 +112,9 @@ internal class PcBoxScreenView(
         load(if (current.availability == PcBoxAvailability.AVAILABLE) current.boxIndex else PcBoxSnapshot.CURRENT_BOX)
     }
 
-    fun render(newSnapshot: PcBoxSnapshot) {
+    fun render(@Suppress("UNUSED_PARAMETER") ignoredSnapshot: PcBoxSnapshot? = null) {
+        val renderState = viewModel.pcBoxRenderSnapshot()
+        val newSnapshot = renderState.pcBox
         if (snapshot.boxIndex != newSnapshot.boxIndex) selectedSlot = null
         snapshot = newSnapshot
         val available = snapshot.availability == PcBoxAvailability.AVAILABLE
@@ -114,7 +127,7 @@ internal class PcBoxScreenView(
         boxLabel.text = if (available) "Box ${snapshot.boxIndex + 1} / ${snapshot.boxCount}$gameBox" else "PC Boxes"
         previous.isEnabled = available && snapshot.boxIndex > 0
         next.isEnabled = available && snapshot.boxIndex < snapshot.boxCount - 1
-        val trusted = viewModel.runtimeRomTrust.value.mayReadLiveMemory
+        val trusted = renderState.mayReadLiveMemory
         refresh.isEnabled = !loading && trusted
         grid.visibility = if (available) View.VISIBLE else View.GONE
         status.text = when (snapshot.availability) {
@@ -127,7 +140,18 @@ internal class PcBoxScreenView(
         }
         status.visibility = if (status.text.isEmpty()) View.GONE else View.VISIBLE
 
-        val pack = viewModel.activeGameDataPack
+        val visual = renderState.visual
+        lastRenderedState = renderState
+        val pack = visual.pack
+        val activeSha = visual.romSha256.orEmpty()
+        val currentIconGen = visual.iconBindingGeneration
+        if (activeSha != lastIconRomSha || currentIconGen != lastIconBindingGen) {
+            cells.forEach { it.setCompoundDrawables(null, null, null, null) }
+            detail.removeAllViews()
+            recycleIconBitmaps()
+            lastIconRomSha = activeSha
+            lastIconBindingGen = currentIconGen
+        }
         if (available) cells.forEachIndexed { index, cell ->
             val slot = snapshot.slots.getOrNull(index)
             val mon = slot?.pokemon
@@ -135,6 +159,13 @@ internal class PcBoxScreenView(
             val occupied = name != null
             cell.isEnabled = occupied
             cell.isFocusable = occupied
+            val iconDrawable = if (occupied && mon != null && !mon.isEgg) {
+                resolveIconDrawable(activeSha, currentIconGen, slot, mon, pack, cellIconPx)
+            } else {
+                null
+            }
+            cell.compoundDrawablePadding = context.dp(2)
+            cell.setCompoundDrawables(null, iconDrawable, null, null)
             cell.text = if (name == null || mon == null) "—" else buildString {
                 append(name)
                 if (mon.isEgg || mon.isShiny) {
@@ -150,7 +181,7 @@ internal class PcBoxScreenView(
                 if (mon?.isShiny == true) append(", shiny")
             }
         }
-        updateSelection()
+        updateSelection(renderState)
     }
 
     private fun load(boxIndex: Int) {
@@ -158,13 +189,34 @@ internal class PcBoxScreenView(
         viewModel.refreshPcBox(boxIndex)
     }
 
-    private fun updateSelection() {
+    private fun updateSelection(incomingState: CompanionViewModel.PcBoxRenderSnapshot? = null) {
+        val state = if (incomingState != null) {
+            incomingState
+        } else {
+            val currentState = viewModel.pcBoxRenderSnapshot()
+            val rendered = lastRenderedState
+            if (currentState.pcBox !== snapshot ||
+                rendered == null ||
+                currentState.activeGameId != rendered.activeGameId ||
+                currentState.visual.romSha256 != rendered.visual.romSha256 ||
+                currentState.visual.iconBindingGeneration != rendered.visual.iconBindingGeneration
+            ) {
+                // Observation, gameId, or session binding changed since the grid was rendered:
+                // re-render atomically instead of mixing old grid bitmaps/slots with a newer binding.
+                render()
+                return
+            }
+            rendered
+        }
+        val visual = state.visual
         val slot = selectedSlot?.let(snapshot.slots::getOrNull)?.takeIf { it.isOccupied }
         cells.forEachIndexed { index, cell -> cell.isSelected = index == slot?.index }
         detail.removeAllViews()
         detail.visibility = View.GONE
         val mon = slot?.pokemon ?: return
-        val pack = viewModel.activeGameDataPack
+        val pack = visual.pack
+        val activeSha = visual.romSha256.orEmpty()
+        val currentIconGen = visual.iconBindingGeneration
         val name = slot.speciesName(pack)
         val title = mon.nickname.takeIf { it.isNotBlank() && !it.equals(name, ignoreCase = true) }
             ?.let { "$it · $name" } ?: name
@@ -172,11 +224,31 @@ internal class PcBoxScreenView(
             mon.isEgg -> "Egg"
             else -> slot.estimatedLevel?.let { "Lv. $it" } ?: "Level unavailable"
         }
-        detail.addView(DualDexComponents.sectionTitle(context, "$title · $level"))
+        val headerRow = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        if (!mon.isEgg) {
+            resolveIconDrawable(activeSha, currentIconGen, slot, mon, pack, detailIconPx)?.let { drawable ->
+                headerRow.addView(
+                    ImageView(context).apply {
+                        setImageDrawable(drawable)
+                        scaleType = ImageView.ScaleType.FIT_CENTER
+                        contentDescription = null
+                    },
+                    LayoutParams(detailIconPx, detailIconPx).apply { marginEnd = context.dp(DualDexTheme.Spacing.compact) }
+                )
+            }
+        }
+        headerRow.addView(
+            DualDexComponents.sectionTitle(context, "$title · $level"),
+            LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
+        )
+        detail.addView(headerRow)
         if (!mon.isEgg) detail.addView(label(PcBoxSnapshot.LEVEL_NOTE))
         detail.addView(label("Nature  ${mon.natureName}"))
         detail.addView(label("Ability  ${slot.abilityName ?: "Unavailable"}"))
-        val item = resolveHeldItem(mon.heldItem, viewModel.activeGameId.value, pack)
+        val item = resolveHeldItem(mon.heldItem, state.activeGameId, pack)
         detail.addView(label("Held item  ${item.name}"))
         val moves = mon.moves.filter { it > 0 }.joinToString(" · ") { pack.resolveMove(it).name }
         detail.addView(label("Moves  ${moves.ifEmpty { "None" }}"))
@@ -198,6 +270,59 @@ internal class PcBoxScreenView(
             viewModel.sendPcBoxToCalc(displayed, slot)
         }.apply { isEnabled = slot.canSendToCalc })
         detail.visibility = View.VISIBLE
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        render(viewModel.pcBoxSnapshot.value)
+    }
+
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        cells.forEach { it.setCompoundDrawables(null, null, null, null) }
+        detail.removeAllViews()
+        detail.visibility = View.GONE
+        recycleIconBitmaps()
+    }
+
+    private fun resolveIconDrawable(
+        romSha: String,
+        iconBindingGen: Long,
+        slot: PcBoxSlot,
+        mon: ParsedPokemon,
+        pack: GameDataPack,
+        sizePx: Int
+    ): BitmapDrawable? {
+        // Index the ROM icon table by the raw ROM species row (`mon.species`, e.g., 277 for
+        // Treecko in vanilla Gen III) rather than National Dex number (`#252`), and resolve
+        // fallback typing via National Dex first so vanilla Gen III packs (keyed by National Dex)
+        // never misidentify row 277 as Swellow instead of Treecko (#252).
+        val romSpeciesId = mon.species
+        if (romSpeciesId <= 0) return null
+        val bmp = iconBitmaps[romSpeciesId]?.takeUnless { it.isRecycled } ?: run {
+            val species = slot.nationalDex?.let { pack.getSpeciesByNationalDex(it) }
+                ?: pack.getSpeciesByRomSpeciesId(romSpeciesId)
+            val decoded = viewModel.romIconCache.getIcon(
+                romSha256 = romSha.ifEmpty { null },
+                speciesId = romSpeciesId,
+                primaryType = species?.type1,
+                secondaryType = species?.type2,
+                expectedBindingGeneration = iconBindingGen
+            )
+            decoded.toBitmap(0).also { iconBitmaps[romSpeciesId] = it }
+        }
+        return BitmapDrawable(resources, bmp).apply {
+            setFilterBitmap(false)
+            paint.isFilterBitmap = false
+            paint.isAntiAlias = false
+            paint.isDither = false
+            setBounds(0, 0, sizePx, sizePx)
+        }
+    }
+
+    private fun recycleIconBitmaps() {
+        iconBitmaps.values.forEach { if (!it.isRecycled) it.recycle() }
+        iconBitmaps.clear()
     }
 
     private fun label(value: String) = TextView(context).apply {

@@ -18,9 +18,11 @@ import com.dualdex.pokemon.PcBoxAvailability
 import com.dualdex.pokemon.PcBoxSlot
 import com.dualdex.pokemon.PcBoxSnapshot
 import com.dualdex.pokemon.PlayerLocation
+import com.dualdex.pokemon.PokedexSnapshot
 import com.dualdex.pokemon.RegionMapDatabase
 import com.dualdex.pokemon.RegionMapSection
-import com.dualdex.pokemon.resolveSpecies
+import com.dualdex.pokemon.RomIconCache
+import com.dualdex.pokemon.resolveSpeciesByRomSpeciesId
 import com.dualdex.pokemon.unbound.UnboundMapNames
 import com.dualdex.romhack.RomCompatibility
 import com.dualdex.romhack.RomHackProfile
@@ -56,6 +58,7 @@ enum class CompanionTab(val title: String) {
     HOME("Library"),
     PARTY("Party"),
     MAP("Map"),
+    POKEDEX("Pokédex"),
     CALC("Calculator"),
     TYPES("Type Matchups"),
     DOCS("Docs"),
@@ -102,6 +105,16 @@ class CompanionViewModel(
     private var pcBoxRequest: PcBoxRequest? = null // guarded by observationSessionLock
     private val _pcBoxCalcAttacker = MutableStateFlow<PcBoxSlot?>(null)
     val pcBoxCalcAttacker: StateFlow<PcBoxSlot?> = _pcBoxCalcAttacker.asStateFlow()
+
+    /** Session-isolated species mini-icon cache (cleared on every ROM switch/unload). */
+    val romIconCache = RomIconCache()
+
+    /**
+     * Live anti-cheat-verified Pokédex snapshot (issue #154 §3). Populated only on demand when
+     * the Pokédex tab is active and cleared immediately on ROM switch/unload or untrusted ROMs.
+     */
+    private val _pokedexSnapshot = MutableStateFlow<PokedexSnapshot?>(null)
+    val pokedexSnapshot: StateFlow<PokedexSnapshot?> = _pokedexSnapshot.asStateFlow()
 
     /** Indexed by native party slot; empty/invalid records stay null instead of shifting slots. */
     private val _enemyParty = MutableStateFlow<List<ParsedPokemon?>>(emptyList())
@@ -185,6 +198,10 @@ class CompanionViewModel(
                     observationSessionRevision++
                     clearLiveMemoryObservationsLocked()
                     lastObservedCoreGeneration = loaded.coreGeneration
+                    invalidateRetainedRuntimePackLocked(
+                        clearForUnloadOrMismatch = loaded.status != LoadedRomStatus.BOUND ||
+                            !loaded.sha256.equals(identity?.sha256, ignoreCase = true)
+                    )
                 }
                 if (identity == null || !trust.mayReadLiveMemory ||
                     loaded.status != LoadedRomStatus.BOUND ||
@@ -218,15 +235,207 @@ class CompanionViewModel(
     }
 
     @Volatile
-    var activeGameDataPack: com.dualdex.pokemon.GameDataPack =
+    private var activeGameDataPackRomBindingGeneration: Long = coreCoordinator.romBindingGeneration
+
+    @Volatile
+    private var activeGameDataPackRaRom: com.dualdex.retroachievements.RaRom? = coreCoordinator.raRom.value
+
+    @Volatile
+    private var _activeGameDataPack: com.dualdex.pokemon.GameDataPack =
         com.dualdex.pokemon.GameDataPackRegistry.getForProfile(_activeProfile.value, _activeRomIdentity.value?.sha256)
-        private set
+
+    val activeGameDataPack: com.dualdex.pokemon.GameDataPack
+        get() {
+            val current = _activeGameDataPack
+            if (current !is com.dualdex.pokemon.RuntimeRomDataPack) return current
+            val activeSha = _activeRomIdentity.value?.sha256
+            val currentBindingGen = coreCoordinator.romBindingGeneration
+            val currentRaRom = coreCoordinator.raRom.value
+            val romUnloadedOrSwitched =
+                currentBindingGen != activeGameDataPackRomBindingGeneration ||
+                    currentRaRom !== activeGameDataPackRaRom
+            if (activeSha != null &&
+                activeSha.equals(current.romSha256, ignoreCase = true) &&
+                !romUnloadedOrSwitched &&
+                com.dualdex.pokemon.GameDataPackRegistry.resolveForSession(_activeProfile.value, activeSha) === current
+            ) {
+                return current
+            }
+            return synchronized(observationSessionLock) {
+                val lockedCurrent = _activeGameDataPack
+                if (lockedCurrent !is com.dualdex.pokemon.RuntimeRomDataPack) return@synchronized lockedCurrent
+                val lockedSha = _activeRomIdentity.value?.sha256
+                val lockedBindingGen = coreCoordinator.romBindingGeneration
+                val lockedRaRom = coreCoordinator.raRom.value
+                val lockedUnloadedOrSwitched =
+                    lockedBindingGen != activeGameDataPackRomBindingGeneration ||
+                        lockedRaRom !== activeGameDataPackRaRom
+                if (lockedSha == null ||
+                    !lockedSha.equals(lockedCurrent.romSha256, ignoreCase = true) ||
+                    lockedUnloadedOrSwitched ||
+                    com.dualdex.pokemon.GameDataPackRegistry.resolveForSession(_activeProfile.value, lockedSha) !== lockedCurrent
+                ) {
+                    val refreshed = com.dualdex.pokemon.GameDataPackRegistry.getForProfile(
+                        _activeProfile.value,
+                        if (lockedUnloadedOrSwitched) null else lockedSha
+                    )
+                    _activeGameDataPack = refreshed
+                    activeGameDataPackRomBindingGeneration = lockedBindingGen
+                    activeGameDataPackRaRom = lockedRaRom
+                    refreshed
+                } else {
+                    lockedCurrent
+                }
+            }
+        }
 
     /** Called under observationSessionLock whenever the profile or loaded identity changes. */
-    private fun publishGameDataPackLocked() {
-        activeGameDataPack = com.dualdex.pokemon.GameDataPackRegistry.getForProfile(
-            _activeProfile.value, _activeRomIdentity.value?.sha256
+    private fun publishGameDataPackLocked(
+        profile: RomHackProfile = _activeProfile.value,
+        sha256: String? = _activeRomIdentity.value?.sha256
+    ) {
+        activeGameDataPackRomBindingGeneration = coreCoordinator.romBindingGeneration
+        activeGameDataPackRaRom = coreCoordinator.raRom.value
+        _activeGameDataPack = com.dualdex.pokemon.GameDataPackRegistry.getForProfile(profile, sha256)
+    }
+
+    /**
+     * Atomic snapshot of ROM identity, active [GameDataPack], and [romIconCache] binding
+     * generation captured together under [observationSessionLock] so UI render passes can never
+     * mix ROM A's data pack with ROM B's SHA-256 or icon binding.
+     */
+    data class SessionVisualSnapshot(
+        val romSha256: String?,
+        val pack: com.dualdex.pokemon.GameDataPack,
+        val iconBindingGeneration: Long
+    )
+
+    fun sessionVisualSnapshot(): SessionVisualSnapshot = synchronized(observationSessionLock) {
+        val pack = activeGameDataPack
+        SessionVisualSnapshot(
+            romSha256 = _activeRomIdentity.value?.sha256?.lowercase(),
+            pack = pack,
+            iconBindingGeneration = romIconCache.bindingGeneration()
         )
+    }
+
+    /**
+     * Atomic PC Box render snapshot pairing the current [PcBoxSnapshot], runtime trust flag, and
+     * [SessionVisualSnapshot] from a single [observationSessionLock] critical section so PC Box
+     * grid/detail renders can never pair an old box observation with a newer ROM's pack or icon
+     * binding.
+     */
+    data class PcBoxRenderSnapshot(
+        val pcBox: PcBoxSnapshot,
+        val activeGameId: Int,
+        val mayReadLiveMemory: Boolean,
+        val visual: SessionVisualSnapshot
+    )
+
+    fun pcBoxRenderSnapshot(): PcBoxRenderSnapshot = synchronized(observationSessionLock) {
+        val pack = activeGameDataPack
+        PcBoxRenderSnapshot(
+            pcBox = _pcBoxSnapshot.value,
+            activeGameId = _activeGameId.value,
+            mayReadLiveMemory = _runtimeRomTrust.value.mayReadLiveMemory,
+            visual = SessionVisualSnapshot(
+                romSha256 = _activeRomIdentity.value?.sha256?.lowercase(),
+                pack = pack,
+                iconBindingGeneration = romIconCache.bindingGeneration()
+            )
+        )
+    }
+
+    /**
+     * Atomic Party render snapshot pairing the current party, selection, game ID, Nuzlocke state,
+     * runtime trust, and [SessionVisualSnapshot] from a single [observationSessionLock] critical
+     * section so Party slot/detail renders can never mix two ROM sessions.
+     */
+    data class PartyRenderSnapshot(
+        val party: List<ParsedPokemon>,
+        val selectedMemberIndex: Int,
+        val activeGameId: Int,
+        val nuzlockeState: NuzlockeRunState?,
+        val playerLocation: PlayerLocation?,
+        val resolvedLocation: RegionMapSection?,
+        val nuzlockePersistenceError: String?,
+        val runtimeRomTrust: RuntimeRomTrust,
+        val visual: SessionVisualSnapshot
+    )
+
+    fun partyRenderSnapshot(): PartyRenderSnapshot = synchronized(observationSessionLock) {
+        val pack = activeGameDataPack
+        PartyRenderSnapshot(
+            party = _playerParty.value,
+            selectedMemberIndex = _selectedMemberIndex.value,
+            activeGameId = _activeGameId.value,
+            nuzlockeState = _nuzlockeState.value,
+            playerLocation = _playerLocation.value,
+            resolvedLocation = _resolvedLocation.value,
+            nuzlockePersistenceError = _nuzlockePersistenceError.value,
+            runtimeRomTrust = _runtimeRomTrust.value,
+            visual = SessionVisualSnapshot(
+                romSha256 = _activeRomIdentity.value?.sha256?.lowercase(),
+                pack = pack,
+                iconBindingGeneration = romIconCache.bindingGeneration()
+            )
+        )
+    }
+
+    /**
+     * Atomic Pokédex render snapshot pairing the current [PokedexSnapshot], game ID, runtime trust,
+     * active ROM/profile metadata, and [SessionVisualSnapshot] from a single
+     * [observationSessionLock] critical section so Pokédex list/detail renders can never mix one
+     * ROM's seen/caught flags with another ROM's pack, profile name, or icons.
+     */
+    data class PokedexRenderSnapshot(
+        val pokedexSnapshot: PokedexSnapshot?,
+        val activeGameId: Int,
+        val runtimeRomTrust: RuntimeRomTrust,
+        val hasActiveRom: Boolean,
+        val activeProfileName: String,
+        val pokedexLayoutVerified: Boolean,
+        val visual: SessionVisualSnapshot
+    )
+
+    fun pokedexRenderSnapshot(): PokedexRenderSnapshot = synchronized(observationSessionLock) {
+        val pack = activeGameDataPack
+        val sha = _activeRomIdentity.value?.sha256?.lowercase()
+        val gameId = _activeGameId.value
+        PokedexRenderSnapshot(
+            pokedexSnapshot = _pokedexSnapshot.value,
+            activeGameId = gameId,
+            runtimeRomTrust = _runtimeRomTrust.value,
+            hasActiveRom = _activeRomIdentity.value != null,
+            activeProfileName = _activeProfile.value.name,
+            pokedexLayoutVerified = LibretroCoreCoordinator.isPokedexLayoutVerified(gameId, sha),
+            visual = SessionVisualSnapshot(
+                romSha256 = sha,
+                pack = pack,
+                iconBindingGeneration = romIconCache.bindingGeneration()
+            )
+        )
+    }
+
+    /** Test-only direct read of the retained pack field without triggering getter reconciliation. */
+    internal fun retainedGameDataPackForTest(): com.dualdex.pokemon.GameDataPack = _activeGameDataPack
+
+    /**
+     * Called under observationSessionLock whenever the core unloads or changes ROM bindings
+     * so a retained [com.dualdex.pokemon.RuntimeRomDataPack] is dropped immediately while
+     * same-ROM resets and save-state loads preserve the active hydrated pack.
+     */
+    private fun invalidateRetainedRuntimePackLocked(clearForUnloadOrMismatch: Boolean) {
+        val current = _activeGameDataPack
+        val refreshed = com.dualdex.pokemon.GameDataPackRegistry.getForProfile(
+            _activeProfile.value,
+            if (clearForUnloadOrMismatch) null else _activeRomIdentity.value?.sha256
+        )
+        if (current is com.dualdex.pokemon.RuntimeRomDataPack || refreshed !== current) {
+            _activeGameDataPack = refreshed
+        }
+        activeGameDataPackRomBindingGeneration = coreCoordinator.romBindingGeneration
+        activeGameDataPackRaRom = coreCoordinator.raRom.value
     }
 
     private val _playerLocation = MutableStateFlow<PlayerLocation?>(null)
@@ -432,6 +641,78 @@ class CompanionViewModel(
     fun selectTab(tab: CompanionTab) {
         _achievementsOpen.value = false
         _selectedTab.value = tab
+        if (tab == CompanionTab.POKEDEX && _runtimeRomTrust.value.mayReadLiveMemory) {
+            refreshPokedex()
+        }
+    }
+
+    /**
+     * Reads the live Pokédex snapshot on demand under the core lock.
+     * Fails closed to `null` if the active ROM is untrusted, unbound, or unsupported.
+     */
+    fun refreshPokedex() {
+        val shouldAttempt = synchronized(observationSessionLock) {
+            val allowed = _runtimeRomTrust.value.mayReadLiveMemory && _activeRomIdentity.value != null
+            if (!allowed && _pokedexSnapshot.value != null) {
+                _pokedexSnapshot.value = null
+            }
+            allowed
+        }
+        if (!shouldAttempt) {
+            return
+        }
+        scope.launch {
+            refreshPokedexSync()
+        }
+    }
+
+    internal fun refreshPokedexSync(): PokedexSnapshot? {
+        val coordinator = coreCoordinator
+        val (revision, identity, trust) = synchronized(observationSessionLock) {
+            Triple(observationSessionRevision, _activeRomIdentity.value, _runtimeRomTrust.value)
+        }
+        if (!trust.mayReadLiveMemory || identity == null) {
+            synchronized(observationSessionLock) {
+                if (revision == observationSessionRevision && _pokedexSnapshot.value != null) {
+                    _pokedexSnapshot.value = null
+                }
+            }
+            return null
+        }
+        return try {
+            coordinator.executeExclusive(50L) {
+                synchronized(observationSessionLock) {
+                    if (revision != observationSessionRevision ||
+                        trust != _runtimeRomTrust.value ||
+                        identity != _activeRomIdentity.value
+                    ) {
+                        return@executeExclusive _pokedexSnapshot.value
+                    }
+                    val loaded = coordinator.loadedRomSnapshotLocked()
+                    if (loaded.status != LoadedRomStatus.BOUND ||
+                        !loaded.sha256.equals(identity.sha256, ignoreCase = true) ||
+                        !loaded.sha256.equals(trust.activeRomSha256, ignoreCase = true)
+                    ) {
+                        invalidateMismatchedLoadedSessionLocked(loaded.coreGeneration)
+                        return@executeExclusive null
+                    }
+                    val snap = coordinator.readPokedex(_activeGameId.value, trust)
+                    if (snap != _pokedexSnapshot.value) {
+                        _pokedexSnapshot.value = snap
+                    }
+                    snap
+                }
+            }
+        } catch (_: LibretroCoreCoordinator.LockTimeoutException) {
+            _pokedexSnapshot.value
+        }
+    }
+
+    /** Test/UI injection seam for Pokédex snapshots. */
+    fun updatePokedexSnapshot(snapshot: PokedexSnapshot?) {
+        synchronized(observationSessionLock) {
+            _pokedexSnapshot.value = snapshot
+        }
     }
 
     fun setScannedRoms(roms: List<RomItem>) {
@@ -444,6 +725,10 @@ class CompanionViewModel(
         }
     }
 
+    /** Test hook invoked after queuing [pcBoxRequest] and before acquiring the core lock. */
+    @Volatile
+    internal var onBeforePcBoxExecuteForTest: (() -> Unit)? = null
+
     /** Take a single observation after opening the viewer or requesting another box. */
     fun refreshPcBox(boxIndex: Int = PcBoxSnapshot.CURRENT_BOX) {
         val coordinator = coreCoordinator
@@ -454,6 +739,7 @@ class CompanionViewModel(
         }
         scope.launch {
             try {
+                onBeforePcBoxExecuteForTest?.invoke()
                 coordinator.executeExclusive(50L) {
                     synchronized(observationSessionLock) {
                         if (pcBoxRequest !== request) return@executeExclusive
@@ -465,15 +751,22 @@ class CompanionViewModel(
                         val loaded = coordinator.loadedRomSnapshotLocked()
                         val identity = _activeRomIdentity.value
                         val trust = _runtimeRomTrust.value
-                        invalidateMismatchedLoadedSessionLocked(loaded.coreGeneration)
-                        _pcBoxSnapshot.value = if (loaded.coreGeneration == request.coreGeneration &&
-                            loaded.status == LoadedRomStatus.BOUND && identity != null &&
-                            trust.mayReadLiveMemory && loaded.sha256.equals(identity.sha256, ignoreCase = true) &&
+                        val romMatches = loaded.status == LoadedRomStatus.BOUND &&
+                            identity != null &&
+                            trust.mayReadLiveMemory &&
+                            loaded.sha256.equals(identity.sha256, ignoreCase = true) &&
                             loaded.sha256.equals(trust.activeRomSha256, ignoreCase = true)
-                        ) {
-                            coordinator.readPcBoxFromCore(_activeGameId.value, boxIndex)
-                        } else {
-                            PcBoxSnapshot.unavailable()
+                        _pcBoxSnapshot.value = when {
+                            !romMatches -> {
+                                invalidateMismatchedLoadedSessionLocked(loaded.coreGeneration)
+                                PcBoxSnapshot.unavailable()
+                            }
+                            loaded.coreGeneration != request.coreGeneration -> {
+                                // Stale box request queued before a same-ROM reset or save-state
+                                // load: reject the box read without evicting the hydrated pack.
+                                PcBoxSnapshot.unavailable()
+                            }
+                            else -> coordinator.readPcBoxFromCore(_activeGameId.value, boxIndex)
                         }
                         pcBoxRequest = null
                     }
@@ -522,6 +815,7 @@ class CompanionViewModel(
     fun setRomInfo(gameId: Int, romTitle: String, profile: RomHackProfile? = null) {
         synchronized(observationSessionLock) {
             unboundMapNames.reset()
+            romIconCache.clear()
             observationSessionRevision++
             _activeGameId.value = gameId
             _activeRomTitle.value = romTitle
@@ -540,6 +834,7 @@ class CompanionViewModel(
     fun setRomIdentity(identity: RomIdentity?) {
         synchronized(observationSessionLock) {
             unboundMapNames.reset()
+            romIconCache.clear()
             observationSessionRevision++
             _activeRomIdentity.value = identity
             _activeRomTitle.value = identity?.displayName.orEmpty()
@@ -556,10 +851,17 @@ class CompanionViewModel(
     }
 
     /**
-     * Publishes a completed ROM switch. Observations are cleared before the new identity is
-     * published so a consumer can never see the new ROM paired with data read from the previous one.
+     * Publishes a completed ROM switch. Observations are cleared, the new [GameDataPack] is
+     * installed, and [romIconCache] is bound BEFORE `_activeRomIdentity` is published so no UI
+     * observer can render fallback icons with the previous pack or stale observations during
+     * transition.
      */
-    fun setRomSession(compatibility: RomCompatibility, identity: RomIdentity) {
+    fun setRomSession(
+        compatibility: RomCompatibility,
+        identity: RomIdentity,
+        iconRomBytes: ByteArray? = null,
+        iconTableSpec: com.dualdex.pokemon.RomIconTableSpec? = null
+    ) {
         synchronized(observationSessionLock) {
             unboundMapNames.reset()
             observationSessionRevision++
@@ -567,19 +869,49 @@ class CompanionViewModel(
 
             _activeProfile.value = compatibility.profile
             _activeGameId.value = compatibility.profile.gameId
-            _activeRomIdentity.value = identity
+            publishGameDataPackLocked(compatibility.profile, identity.sha256)
+            if (iconRomBytes != null && iconTableSpec != null) {
+                romIconCache.bindRom(identity.sha256, iconRomBytes, iconTableSpec)
+            } else {
+                romIconCache.bindRom(identity.sha256, null, null)
+            }
             _activeRomTitle.value = identity.displayName
             _runtimeRomTrust.value = RuntimeRomTrust.from(compatibility, identity.sha256)
+            _activeRomIdentity.value = identity
 
             // The strategy follows the newly published profile, and publishing it
             // drops observations taken under the previous one.
-            publishGameDataPackLocked()
             publishLocationStrategy()
             ensureNuzlockeForRomLocked(identity.sha256)
 
             // A ROM that is not exactly verified never authorizes memory parsing.
             if (!_runtimeRomTrust.value.mayReadLiveMemory) {
                 clearLiveMemoryObservationsLocked()
+            }
+        }
+    }
+
+    internal fun observedCoreGeneration(): Long? = synchronized(observationSessionLock) {
+        lastObservedCoreGeneration
+    }
+
+    internal fun startGenerationWatcherOnlyForTest() {
+        if (generationWatcherJob?.isActive == true) return
+        generationWatcherJob = scope.launch {
+            coreCoordinator.stateGenerationFlow.collect { generation ->
+                synchronized(observationSessionLock) {
+                    if (lastObservedCoreGeneration != generation) {
+                        observationSessionRevision++
+                        clearLiveMemoryObservationsLocked(keepPcBoxRequestFor = generation)
+                        lastObservedCoreGeneration = generation
+                        val romUnloadedOrSwitched =
+                            coreCoordinator.romBindingGeneration != activeGameDataPackRomBindingGeneration ||
+                                coreCoordinator.raRom.value !== activeGameDataPackRaRom
+                        if (romUnloadedOrSwitched) {
+                            invalidateRetainedRuntimePackLocked(clearForUnloadOrMismatch = true)
+                        }
+                    }
+                }
             }
         }
     }
@@ -594,12 +926,13 @@ class CompanionViewModel(
             observationSessionRevision++
             clearLiveMemoryObservationsLocked()
             battlePresenceStabilizer.reset()
-            _runtimeRomTrust.value = RuntimeRomTrust()
-            _activeRomIdentity.value = null
-            _activeRomTitle.value = ""
             _activeProfile.value = RomHackProfile.UNSUPPORTED
             _activeGameId.value = 0
-            publishGameDataPackLocked()
+            publishGameDataPackLocked(RomHackProfile.UNSUPPORTED, null)
+            romIconCache.clear()
+            _runtimeRomTrust.value = RuntimeRomTrust()
+            _activeRomTitle.value = ""
+            _activeRomIdentity.value = null
             publishLocationStrategy()
             clearNuzlockeSessionLocked()
         }
@@ -608,6 +941,7 @@ class CompanionViewModel(
     fun setProfile(profile: RomHackProfile) {
         synchronized(observationSessionLock) {
             unboundMapNames.reset()
+            romIconCache.clear()
             observationSessionRevision++
             _activeProfile.value = profile
             _activeGameId.value = profile.gameId
@@ -622,17 +956,7 @@ class CompanionViewModel(
     fun startPolling(intervalMs: Long = 200L) {
         if (pollingJob?.isActive == true) return
 
-        generationWatcherJob = scope.launch {
-            coreCoordinator.stateGenerationFlow.collect { generation ->
-                synchronized(observationSessionLock) {
-                    if (lastObservedCoreGeneration != generation) {
-                        observationSessionRevision++
-                        clearLiveMemoryObservationsLocked(keepPcBoxRequestFor = generation)
-                        lastObservedCoreGeneration = generation
-                    }
-                }
-            }
-        }
+        startGenerationWatcherOnlyForTest()
 
         pollingJob = scope.launch(Dispatchers.IO) {
             while (isActive) {
@@ -687,6 +1011,10 @@ class CompanionViewModel(
                         clearLiveMemoryObservationsLocked(keepPcBoxRequestFor = loaded.coreGeneration)
                         lastObservedCoreGeneration = loaded.coreGeneration
                     }
+                    // Always reconcile the active pack once the loaded ROM is verified as BOUND
+                    // with a matching hash so same-ROM resets, save-state loads, or watcher races
+                    // never strand a verified session on static fallback data.
+                    invalidateRetainedRuntimePackLocked(clearForUnloadOrMismatch = false)
                     val token = SessionObservationToken(
                         romSha256 = loaded.sha256!!,
                         coreGeneration = loaded.coreGeneration,
@@ -707,11 +1035,47 @@ class CompanionViewModel(
 
     /** Caller holds the core lock, then [observationSessionLock]. */
     private fun invalidateMismatchedLoadedSessionLocked(generation: Long) {
+        invalidateRetainedRuntimePackLocked(clearForUnloadOrMismatch = true)
         if (lastObservedCoreGeneration != generation) {
             unboundMapNames.reset()
             observationSessionRevision++
             clearLiveMemoryObservationsLocked(keepPcBoxRequestFor = generation)
             lastObservedCoreGeneration = generation
+        }
+    }
+
+    internal fun sanitizeRoweParty(
+        rawParty: Array<out ParsedPokemon?>?,
+        pack: com.dualdex.pokemon.GameDataPack = activeGameDataPack
+    ): List<ParsedPokemon> {
+        if (rawParty == null) return emptyList()
+        val result = ArrayList<ParsedPokemon>(rawParty.size)
+        for (member in rawParty) {
+            if (member == null || member.isEmpty || !member.isValid) {
+                return emptyList()
+            }
+            val normalized = resolveRoweMemberForm(member, pack)
+            if (normalized.rawForm == 0 && normalized.species <= 0) {
+                return emptyList()
+            }
+            result.add(normalized)
+        }
+        return result
+    }
+
+    internal fun resolveRoweMemberForm(
+        member: ParsedPokemon,
+        pack: com.dualdex.pokemon.GameDataPack = activeGameDataPack
+    ): ParsedPokemon {
+        if (member.rawForm == 0) return member
+        val resolvedSpecies = pack.resolveFormSpecies(member.rawSpecies, member.rawForm)
+            ?.takeIf { it > 0 && pack.getSpecies(it) != null }
+        return if (resolvedSpecies != null) {
+            member.copy(species = resolvedSpecies, rawSpecies = member.rawSpecies, rawForm = member.rawForm)
+        } else {
+            // Keep unverified alternate forms explicitly unresolved (species = 0) instead of
+            // silently mislabeling them as form 0 (rawSpecies) or publishing an unvalidated target.
+            member.copy(species = 0, rawSpecies = member.rawSpecies, rawForm = member.rawForm)
         }
     }
 
@@ -721,6 +1085,40 @@ class CompanionViewModel(
      */
     internal fun pollVerifiedRomMemory() {
         val gameId = _activeGameId.value
+
+        // R.O.W.E. v2.1.9.1 Experimental (gameId = 10): strictly player-party-only.
+        // Never invoke enemy, battle, location, or H&S challenge readers; distinguish valid empty
+        // party (emptyArray -> publish empty immediately) from failed/incoherent read (null or
+        // null/invalid element -> clear immediately without retaining stale party state).
+        if (gameId == ROWE_2_1_9_1_GAME_ID) {
+            val rowePartyRaw: Array<out ParsedPokemon?>? = coreCoordinator.readPartyFromCore(gameId)
+            val nextParty = sanitizeRoweParty(rowePartyRaw, activeGameDataPack)
+            if (nextParty != _playerParty.value) {
+                _playerParty.value = nextParty
+            }
+            if (nextParty.isEmpty() && _selectedMemberIndex.value != 0) {
+                _selectedMemberIndex.value = 0
+            } else if (_selectedMemberIndex.value !in nextParty.indices && nextParty.isNotEmpty()) {
+                _selectedMemberIndex.value = 0
+            }
+            if (_enemyParty.value.isNotEmpty()) _enemyParty.value = emptyList()
+            _battlePresence.value = com.dualdex.battle.BattlePresence.UNKNOWN
+            if (_isInBattle.value) updateCoverageBattlePresence(false)
+            if (_activeEnemyMemberIndex.value != -1) _activeEnemyMemberIndex.value = -1
+            if (_activeEnemyResolution.value != com.dualdex.battle.ActiveEnemyResolution()) {
+                _activeEnemyResolution.value = com.dualdex.battle.ActiveEnemyResolution()
+            }
+            _activePlayerBattlerIndex.value = -1
+            _playerStatStages.value = null
+            _enemyStatStages.value = null
+            _battleUiSnapshot.value = com.dualdex.battle.BattleUiSnapshot()
+            if (_playerBattlerState.value != null) _playerBattlerState.value = null
+            if (_enemyBattlerState.value != null) _enemyBattlerState.value = null
+            if (_hnsBattlers.value.isNotEmpty()) _hnsBattlers.value = emptyList()
+            if (_selectedHnsEnemyBattler.value != null) _selectedHnsEnemyBattler.value = null
+            if (_challengeSettings.value != null) _challengeSettings.value = null
+            return
+        }
 
         val playerPartyRaw = coreCoordinator.readPartyFromCore(gameId)
         val freshParty = playerPartyRaw
@@ -914,11 +1312,19 @@ class CompanionViewModel(
                 location = _playerLocation.value,
                 areaName = _resolvedLocation.value?.name,
                 speciesNameResolver = { speciesId ->
-                    pack.resolveSpecies(speciesId).name.ifBlank { "#$speciesId" }
+                    pack.resolveSpeciesByRomSpeciesId(speciesId).name.ifBlank { "#$speciesId" }
                 }
             )
             if (changed) {
                 publishAndEnqueueNuzlockeLocked(tracker.state)
+            }
+        }
+
+        // Live Pokédex: read strictly on demand while the Pokédex tab is active (zero overhead on other tabs).
+        if (_selectedTab.value == CompanionTab.POKEDEX) {
+            val nextPokedex = coreCoordinator.readPokedex(gameId, _runtimeRomTrust.value)
+            if (nextPokedex != _pokedexSnapshot.value) {
+                _pokedexSnapshot.value = nextPokedex
             }
         }
     }
@@ -1074,6 +1480,7 @@ class CompanionViewModel(
         _resolvedLocation.value = null
         _locationUnavailableReason.value = null
         _challengeSettings.value = null
+        if (_pokedexSnapshot.value != null) _pokedexSnapshot.value = null
         playerPartyStabilizer.reset()
         enemyPartyStabilizer.reset()
         playerLocationStabilizer.reset()
@@ -1203,6 +1610,7 @@ class CompanionViewModel(
 
     private companion object {
         const val HNS_GAME_ID = 8
+        const val ROWE_2_1_9_1_GAME_ID = 10
         const val HNS_205_SHA256 = "edf76ecf2a1c23a65c62ab63b1c0e775965978c81baeed20e249e96b3417679b"
         const val HNS_BATTLE_TYPE_FLAGS_ADDR = 0x020000AC
         const val HNS_BATTLERS_COUNT_ADDR = 0x020000B0

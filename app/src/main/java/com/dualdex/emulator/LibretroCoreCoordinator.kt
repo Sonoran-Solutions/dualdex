@@ -7,7 +7,9 @@ import com.dualdex.pokemon.ParsedPokemon
 import com.dualdex.pokemon.PcBoxAvailability
 import com.dualdex.pokemon.PcBoxSnapshot
 import com.dualdex.pokemon.PlayerLocation
+import com.dualdex.pokemon.PokedexSnapshot
 import com.dualdex.pokemon.PokemonBridge
+import com.dualdex.romhack.RuntimeRomTrust
 import com.dualdex.retroachievements.RaHardcorePolicy
 import com.dualdex.retroachievements.RaRom
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -51,6 +53,22 @@ open class LibretroCoreCoordinator(
 ) {
     companion object {
         private const val TAG = "LibretroCoordinator"
+
+        private val POKEDEX_LAYOUT_SHA256_BY_GAME_ID: Map<Int, Set<String>> = mapOf(
+            // vanilla_emerald (GAME_EMERALD = 1)
+            1 to setOf("a9dec84dfe7f62ab2220bafaef7479da0929d066ece16a6885f6226db19085af"),
+            // vanilla_firered Rev 0 & Rev 1 (GAME_FIRERED = 2)
+            2 to setOf(
+                "3d0c79f1627022e18765766f6cb5ea067f6b5bf7dca115552189ad65a5c3a8ac",
+                "729041b940afe031302d630fdbe57c0c145f3f7b6d9b8eca5e98678d0ca4d059"
+            )
+        )
+
+        /** True only when live Pokédex memory offsets are verified for this exact `(gameId, sha256)`. */
+        fun isPokedexLayoutVerified(gameId: Int, romSha256: String?): Boolean {
+            val normalized = romSha256?.takeIf { it.isNotBlank() }?.lowercase() ?: return false
+            return POKEDEX_LAYOUT_SHA256_BY_GAME_ID[gameId]?.contains(normalized) == true
+        }
 
         @JvmStatic
         val defaultInstance = LibretroCoreCoordinator()
@@ -126,6 +144,13 @@ open class LibretroCoreCoordinator(
         private set
     private val _stateGenerationFlow = MutableStateFlow(0L)
     val stateGenerationFlow: StateFlow<Long> = _stateGenerationFlow
+
+    /**
+     * Advances ONLY when the bound ROM image itself changes (`loadCore`, `loadRom`, `unloadRom`,
+     * `cleanup`), NOT on same-ROM state transitions (`resetCore`, `loadState`, `loadSaveRam`).
+     */
+    @Volatile internal var romBindingGeneration = 0L
+        private set
 
     internal fun bindCheatRom(identity: RomIdentity) {
         check(lock.isHeldByCurrentThread)
@@ -236,11 +261,12 @@ open class LibretroCoreCoordinator(
     }
 
     fun loadCore(coreLibPath: String): Boolean = executeExclusive {
-        advanceGeneration()
+        romBindingGeneration++
         cheatRomSha256 = null
         loadedRomSha256 = null
         romUnloaded = true
         updateRaRom()
+        advanceGeneration()
         try {
             LibretroHost.nativeLoadCore(coreLibPath)
         } catch (_: UnsatisfiedLinkError) {
@@ -260,10 +286,11 @@ open class LibretroCoreCoordinator(
 
     private fun loadRomLocked(romPath: String, authorizedSha256: String?, md5: String?): Boolean {
         check(lock.isHeldByCurrentThread)
-        advanceGeneration()
+        romBindingGeneration++
         cheatRomSha256 = null
         loadedRomSha256 = null
         romUnloaded = true
+        advanceGeneration()
         val ok = bridge?.loadRom(romPath) ?: try {
             LibretroHost.nativeLoadRom(romPath)
         } catch (_: UnsatisfiedLinkError) {
@@ -276,11 +303,12 @@ open class LibretroCoreCoordinator(
     }
 
     fun unloadRom(): Boolean = executeExclusive {
-        advanceGeneration()
+        romBindingGeneration++
         cheatRomSha256 = null
         romUnloaded = true
         loadedRomSha256 = null
         updateRaRom()
+        advanceGeneration()
         bridge?.unloadRom() ?: try {
             LibretroHost.nativeUnloadRom()
         } catch (_: UnsatisfiedLinkError) {
@@ -359,11 +387,12 @@ open class LibretroCoreCoordinator(
     }
 
     fun cleanup(): Unit = executeExclusive {
-        advanceGeneration()
+        romBindingGeneration++
         cheatRomSha256 = null
         loadedRomSha256 = null
         romUnloaded = true
         updateRaRom()
+        advanceGeneration()
         if (bridge == null) {
             try {
                 LibretroHost.nativeCleanup()
@@ -548,6 +577,50 @@ open class LibretroCoreCoordinator(
     } catch (_: LockTimeoutException) {
         PcBoxSnapshot.unavailable(PcBoxAvailability.UNREADABLE)
     }
+
+    /**
+     * Thread-safe live Pokédex seen/caught read under the core lock with timeout.
+     *
+     * Requires non-optional [runtimeTrust] (`mayReadLiveMemory`), a [LoadedRomStatus.BOUND] core
+     * ROM whose SHA-256 matches both [runtimeTrust] and the requested [gameId] layout allowlist.
+     * Returns `null` whenever trust, binding, layout, or anti-cheat verification fails, or the
+     * core is busy.
+     */
+    open fun readPokedex(gameId: Int, runtimeTrust: RuntimeRomTrust): PokedexSnapshot? = try {
+        if (!runtimeTrust.mayReadLiveMemory) {
+            null
+        } else {
+            executeExclusive(50L) {
+                val loaded = loadedRomSnapshotLocked()
+                if (loaded.status != LoadedRomStatus.BOUND) {
+                    return@executeExclusive null
+                }
+                val loadedSha = loaded.sha256?.takeIf { it.isNotBlank() }?.lowercase()
+                    ?: return@executeExclusive null
+                if (!loadedSha.equals(runtimeTrust.activeRomSha256, ignoreCase = true) ||
+                    !loadedSha.equals(runtimeTrust.detectedSha256, ignoreCase = true) ||
+                    runtimeTrust.profileSha256Hashes.none { it.equals(loadedSha, ignoreCase = true) }
+                ) {
+                    return@executeExclusive null
+                }
+                val allowedHashes = POKEDEX_LAYOUT_SHA256_BY_GAME_ID[gameId]
+                    ?: return@executeExclusive null
+                if (loadedSha !in allowedHashes) {
+                    return@executeExclusive null
+                }
+                readPokedexNative(gameId)
+            }
+        }
+    } catch (_: LinkageError) {
+        null
+    } catch (_: LockTimeoutException) {
+        null
+    } catch (_: Exception) {
+        null
+    }
+
+    protected open fun readPokedexNative(gameId: Int): PokedexSnapshot? =
+        PokemonBridge.readPokedexFromCore(gameId)
 
     open fun readEnemyPartyFromCore(gameId: Int): Array<ParsedPokemon>? = try {
         executeExclusive(50L) { LibretroHost.nativeReadEnemyPartyFromCore(gameId) }

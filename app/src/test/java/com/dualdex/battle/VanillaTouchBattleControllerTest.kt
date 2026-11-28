@@ -1,0 +1,574 @@
+package com.dualdex.battle
+
+import com.dualdex.emulator.InputManager
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * Deterministic ROM-free simulation of Gen III battle menus (2x2 action/move grids,
+ * reordered party menu with cursor walk, and wild-run text dismissal).
+ */
+internal class FakeGbaBattleMachine(
+    var exactRuntimeVerified: Boolean = true,
+    var userEnabled: Boolean = true,
+    var inBattle: Boolean = true,
+    var isWildBattle: Boolean = true,
+    var playerBattlerCount: Int? = 1,
+    var uiState: BattleUiState = BattleUiState.COMMAND_MENU,
+    var actionCursor: Int = 0,
+    var moveCursor: Int = 0,
+    var activePartySlot: Int = 0,
+    var partyPids: List<Long> = listOf(101L, 102L, 103L, 104L),
+    var partyAliveMask: List<Boolean> = listOf(true, true, true, true),
+    var partyMenuCursorSlot: Int? = null
+) : BattleInputDispatcher {
+
+    override var stateGeneration: Long = 1L
+    override var isInteractiveAllowed: Boolean = true
+
+    val recordedButtons = mutableListOf<Int>()
+    var inExclusiveAutomation = false
+        private set
+    var exclusiveAutomationEntries = 0
+        private set
+
+    var selectedMove: Int? = null
+    var switchedToPid: Long? = null
+    var partyActionConfirmed = false
+    var partyActionMenuOpen = false
+    var partyActionOpenCount = 0
+
+    var initialPartyCursorOnOpen: Int? = 0
+    var reorderOnPartyMenuOpen: ((List<Long>, List<Boolean>) -> Pair<List<Long>, List<Boolean>>)? = null
+    var partyMenuDelayPolls = 0
+    var partyCursorStallRemaining = 0
+
+    var runDismissRemaining = 2
+    var runEscapeFailsToCommandMenu = false
+    var failNextButton = false
+    var onBeforeButton: (suspend (buttonMask: Int, sentCount: Int) -> Unit)? = null
+
+    fun controller() = VanillaTouchBattleController(
+        dispatcher = this,
+        pressMs = 0L,
+        delayMs = 0L,
+        pollDelayMs = 0L
+    )
+
+    fun context(): VanillaBattleControlContext {
+        if (uiState == BattleUiState.ANIMATION_OR_TEXT && partyMenuDelayPolls > 0) {
+            partyMenuDelayPolls--
+            if (partyMenuDelayPolls == 0) {
+                enterPartyMenu()
+            }
+        }
+        return VanillaBattleControlContext(
+            exactRuntimeVerified = exactRuntimeVerified,
+            userEnabled = userEnabled,
+            inBattle = inBattle,
+            isWildBattle = isWildBattle,
+            playerBattlerCount = playerBattlerCount,
+            uiState = uiState,
+            activePartySlot = activePartySlot,
+            partyPids = partyPids,
+            partyAliveMask = partyAliveMask,
+            partyMenuCursorSlot = partyMenuCursorSlot
+        )
+    }
+
+    override suspend fun <T> withExclusiveAutomation(block: suspend () -> T): T {
+        check(!inExclusiveAutomation) { "Nested exclusive automation is invalid" }
+        exclusiveAutomationEntries++
+        inExclusiveAutomation = true
+        return try {
+            block()
+        } finally {
+            inExclusiveAutomation = false
+        }
+    }
+
+    override suspend fun sendButton(buttonMask: Int, durationMs: Long, delayMs: Long): Boolean {
+        return sendAuthorizedButton(buttonMask, durationMs, delayMs, stateGeneration)
+    }
+
+    override suspend fun sendAuthorizedButton(
+        buttonMask: Int,
+        durationMs: Long,
+        delayMs: Long,
+        expectedGeneration: Long
+    ): Boolean {
+        check(inExclusiveAutomation) { "Button dispatched outside withExclusiveAutomation" }
+        onBeforeButton?.invoke(buttonMask, recordedButtons.size)
+        if (!isInteractiveAllowed || expectedGeneration != stateGeneration || failNextButton) {
+            failNextButton = false
+            return false
+        }
+        recordedButtons += buttonMask
+        applyButton(buttonMask)
+        return true
+    }
+
+    private fun applyButton(buttonMask: Int) {
+        when (uiState) {
+            BattleUiState.COMMAND_MENU -> when (buttonMask) {
+                InputManager.BTN_LEFT -> actionCursor = actionCursor and 2
+                InputManager.BTN_RIGHT -> actionCursor = actionCursor or 1
+                InputManager.BTN_UP -> actionCursor = actionCursor and 1
+                InputManager.BTN_DOWN -> actionCursor = actionCursor or 2
+                InputManager.BTN_A -> when (actionCursor) {
+                    0 -> uiState = BattleUiState.MOVE_MENU
+                    1 -> uiState = BattleUiState.BAG_MENU
+                    2 -> if (partyMenuDelayPolls > 0) {
+                        uiState = BattleUiState.ANIMATION_OR_TEXT
+                    } else {
+                        enterPartyMenu()
+                    }
+                    3 -> if (isWildBattle) {
+                        uiState = BattleUiState.ANIMATION_OR_TEXT
+                    }
+                }
+            }
+            BattleUiState.MOVE_MENU -> when (buttonMask) {
+                InputManager.BTN_LEFT -> moveCursor = moveCursor and 2
+                InputManager.BTN_RIGHT -> moveCursor = moveCursor or 1
+                InputManager.BTN_UP -> moveCursor = moveCursor and 1
+                InputManager.BTN_DOWN -> moveCursor = moveCursor or 2
+                InputManager.BTN_A -> {
+                    selectedMove = moveCursor
+                    uiState = BattleUiState.TURN_RUNNING
+                }
+            }
+            BattleUiState.PARTY_MENU -> {
+                if (partyActionMenuOpen) {
+                    when (buttonMask) {
+                        InputManager.BTN_A -> {
+                            switchedToPid = partyMenuCursorSlot?.let { partyPids.getOrNull(it) }
+                            partyActionConfirmed = true
+                            uiState = BattleUiState.TURN_RUNNING
+                        }
+                        InputManager.BTN_B -> partyActionMenuOpen = false
+                    }
+                } else {
+                    when (buttonMask) {
+                        InputManager.BTN_DOWN -> {
+                            if (partyCursorStallRemaining > 0) {
+                                partyCursorStallRemaining--
+                            } else {
+                                partyMenuCursorSlot = partyMenuCursorSlot?.let {
+                                    (it + 1).coerceAtMost(partyPids.lastIndex.coerceAtLeast(0))
+                                }
+                            }
+                        }
+                        InputManager.BTN_UP -> {
+                            if (partyCursorStallRemaining > 0) {
+                                partyCursorStallRemaining--
+                            } else {
+                                partyMenuCursorSlot = partyMenuCursorSlot?.let {
+                                    (it - 1).coerceAtLeast(0)
+                                }
+                            }
+                        }
+                        InputManager.BTN_A -> {
+                            partyActionMenuOpen = true
+                            partyActionOpenCount++
+                        }
+                    }
+                }
+            }
+            BattleUiState.ANIMATION_OR_TEXT -> {
+                if (buttonMask == InputManager.BTN_B && isWildBattle) {
+                    if (runDismissRemaining > 0) {
+                        runDismissRemaining--
+                    }
+                    if (runDismissRemaining == 0) {
+                        if (runEscapeFailsToCommandMenu) {
+                            uiState = BattleUiState.COMMAND_MENU
+                        } else {
+                            inBattle = false
+                            uiState = BattleUiState.UNKNOWN
+                        }
+                    }
+                }
+            }
+            else -> Unit
+        }
+    }
+
+    private fun enterPartyMenu() {
+        uiState = BattleUiState.PARTY_MENU
+        reorderOnPartyMenuOpen?.let { reorder ->
+            val (newPids, newMask) = reorder(partyPids, partyAliveMask)
+            partyPids = newPids
+            partyAliveMask = newMask
+        }
+        partyMenuCursorSlot = initialPartyCursorOnOpen
+    }
+}
+
+class VanillaTouchBattleControllerTest {
+
+    @Test
+    fun selectMoveFromCommandMenuHitsExactMoveAcrossAllStartingCursors() = runBlocking {
+        for (startAction in 0..3) {
+            for (startMove in 0..3) {
+                for (targetMove in 0..3) {
+                    val machine = FakeGbaBattleMachine(
+                        uiState = BattleUiState.COMMAND_MENU,
+                        actionCursor = startAction,
+                        moveCursor = startMove
+                    )
+                    val outcome = machine.controller().selectMove(targetMove) { machine.context() }
+                    assertEquals(
+                        "Expected Accepted for action=$startAction move=$startMove target=$targetMove",
+                        TouchBattleOutcome.Accepted,
+                        outcome
+                    )
+                    assertEquals(targetMove, machine.selectedMove)
+                    assertEquals(BattleUiState.TURN_RUNNING, machine.uiState)
+                    assertEquals(1, machine.exclusiveAutomationEntries)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun selectMoveFromMoveMenuSkipsCommandMenuNavigation() = runBlocking {
+        for (startMove in 0..3) {
+            for (targetMove in 0..3) {
+                val machine = FakeGbaBattleMachine(
+                    uiState = BattleUiState.MOVE_MENU,
+                    actionCursor = 3,
+                    moveCursor = startMove
+                )
+                val outcome = machine.controller().selectMove(targetMove) { machine.context() }
+                assertEquals(TouchBattleOutcome.Accepted, outcome)
+                assertEquals(targetMove, machine.selectedMove)
+                assertEquals(
+                    "Should press A exactly once when already in MOVE_MENU",
+                    1,
+                    machine.recordedButtons.count { it == InputManager.BTN_A }
+                )
+                assertEquals(InputManager.BTN_UP, machine.recordedButtons[0])
+                assertEquals(InputManager.BTN_LEFT, machine.recordedButtons[1])
+                assertEquals(InputManager.BTN_A, machine.recordedButtons.last())
+            }
+        }
+    }
+
+    @Test
+    fun selectMoveRefusesOutOfRangeAndInvalidStates() = runBlocking {
+        val outOfBounds = FakeGbaBattleMachine(uiState = BattleUiState.COMMAND_MENU)
+        assertTrue(outOfBounds.controller().selectMove(4) { outOfBounds.context() } is TouchBattleOutcome.Refused)
+        assertTrue(outOfBounds.controller().selectMove(-1) { outOfBounds.context() } is TouchBattleOutcome.Refused)
+        assertTrue(outOfBounds.recordedButtons.isEmpty())
+
+        val wrongState = FakeGbaBattleMachine(uiState = BattleUiState.PARTY_MENU)
+        assertTrue(wrongState.controller().selectMove(0) { wrongState.context() } is TouchBattleOutcome.Refused)
+        assertTrue(wrongState.recordedButtons.isEmpty())
+    }
+
+    @Test
+    fun openBagNavigatesToBagFromAnyCommandCursor() = runBlocking {
+        for (startAction in 0..3) {
+            val machine = FakeGbaBattleMachine(
+                uiState = BattleUiState.COMMAND_MENU,
+                actionCursor = startAction
+            )
+            val outcome = machine.controller().openBag { machine.context() }
+            assertEquals(TouchBattleOutcome.Accepted, outcome)
+            assertEquals(BattleUiState.BAG_MENU, machine.uiState)
+            assertEquals(
+                listOf(InputManager.BTN_UP, InputManager.BTN_LEFT, InputManager.BTN_RIGHT, InputManager.BTN_A),
+                machine.recordedButtons
+            )
+        }
+    }
+
+    @Test
+    fun runFromBattleSucceedsInWildAndStopsEarlyOnExit() = runBlocking {
+        for (startAction in 0..3) {
+            val machine = FakeGbaBattleMachine(
+                uiState = BattleUiState.COMMAND_MENU,
+                isWildBattle = true,
+                actionCursor = startAction
+            ).apply {
+                runDismissRemaining = 2
+            }
+            val outcome = machine.controller().runFromBattle { machine.context() }
+            assertEquals(TouchBattleOutcome.Accepted, outcome)
+            assertFalse(machine.inBattle)
+            assertEquals(2, machine.recordedButtons.count { it == InputManager.BTN_B })
+            assertEquals(
+                listOf(
+                    InputManager.BTN_UP,
+                    InputManager.BTN_LEFT,
+                    InputManager.BTN_RIGHT,
+                    InputManager.BTN_DOWN,
+                    InputManager.BTN_A,
+                    InputManager.BTN_B,
+                    InputManager.BTN_B
+                ),
+                machine.recordedButtons
+            )
+        }
+    }
+
+    @Test
+    fun runFromBattleStopsDismissLoopWhenReturnedToCommandMenu() = runBlocking {
+        val machine = FakeGbaBattleMachine(
+            uiState = BattleUiState.COMMAND_MENU,
+            isWildBattle = true,
+            actionCursor = 0
+        ).apply {
+            runDismissRemaining = 1
+            runEscapeFailsToCommandMenu = true
+        }
+        val outcome = machine.controller().runFromBattle { machine.context() }
+        assertEquals(TouchBattleOutcome.Accepted, outcome)
+        assertTrue(machine.inBattle)
+        assertEquals(BattleUiState.COMMAND_MENU, machine.uiState)
+        assertEquals(1, machine.recordedButtons.count { it == InputManager.BTN_B })
+    }
+
+    @Test
+    fun runFromBattleRefusesTrainerBattleWithZeroButtons() = runBlocking {
+        val machine = FakeGbaBattleMachine(
+            uiState = BattleUiState.COMMAND_MENU,
+            isWildBattle = false
+        )
+        val outcome = machine.controller().runFromBattle { machine.context() }
+        assertTrue(outcome is TouchBattleOutcome.Refused)
+        assertTrue(machine.recordedButtons.isEmpty())
+        assertTrue(machine.inBattle)
+    }
+
+    @Test
+    fun switchToPokemonSucceedsWithReorderedPartyPidsFromArbitraryCursors() = runBlocking {
+        val pids = listOf(1001L, 1002L, 1003L, 1004L, 1005L)
+        for (startAction in 0..3) {
+            for (initialPartyCursor in 0..4) {
+                val targetPid = 1004L
+                val machine = FakeGbaBattleMachine(
+                    uiState = BattleUiState.COMMAND_MENU,
+                    actionCursor = startAction,
+                    activePartySlot = 0,
+                    partyPids = pids,
+                    partyAliveMask = listOf(true, true, true, true, true)
+                ).apply {
+                    initialPartyCursorOnOpen = initialPartyCursor
+                    partyMenuDelayPolls = 2
+                    // Reorder gPlayerParty on open: target 1004L moves from slot 3 -> slot 1
+                    reorderOnPartyMenuOpen = { curPids, curMask ->
+                        listOf(curPids[0], curPids[3], curPids[4], curPids[1], curPids[2]) to
+                            listOf(curMask[0], curMask[3], curMask[4], curMask[1], curMask[2])
+                    }
+                }
+
+                val outcome = machine.controller().switchToPokemon(targetPid) { machine.context() }
+                assertEquals(
+                    "Failed for action=$startAction partyCursor=$initialPartyCursor",
+                    TouchBattleOutcome.Accepted,
+                    outcome
+                )
+                assertEquals(targetPid, machine.switchedToPid)
+                assertTrue(machine.partyActionConfirmed)
+            }
+        }
+    }
+
+    @Test
+    fun switchToPokemonFromPartyMenuWalksBothDirectionsAndRecoversSingleStall() = runBlocking {
+        val pids = listOf(11L, 22L, 33L, 44L, 55L, 66L)
+        for (startCursor in 0..5) {
+            for (targetIdx in 0..5) {
+                val machine = FakeGbaBattleMachine(
+                    uiState = BattleUiState.PARTY_MENU,
+                    activePartySlot = 0,
+                    partyPids = pids,
+                    partyAliveMask = List(6) { true },
+                    partyMenuCursorSlot = startCursor
+                ).apply {
+                    if (startCursor != targetIdx) {
+                        partyCursorStallRemaining = 1
+                    }
+                }
+                val outcome = machine.controller().switchToPokemon(pids[targetIdx]) { machine.context() }
+                assertEquals(TouchBattleOutcome.Accepted, outcome)
+                assertEquals(pids[targetIdx], machine.switchedToPid)
+                assertTrue(machine.partyActionConfirmed)
+            }
+        }
+    }
+
+    @Test
+    fun switchToPokemonRefusesFaintedOrActiveTarget() = runBlocking {
+        val faintedMachine = FakeGbaBattleMachine(
+            uiState = BattleUiState.COMMAND_MENU,
+            activePartySlot = 0,
+            partyPids = listOf(101L, 102L, 103L),
+            partyAliveMask = listOf(true, false, true)
+        )
+        val faintedOutcome = faintedMachine.controller().switchToPokemon(102L) { faintedMachine.context() }
+        assertTrue(faintedOutcome is TouchBattleOutcome.Refused)
+        assertTrue(faintedMachine.recordedButtons.isEmpty())
+
+        val activeMachine = FakeGbaBattleMachine(
+            uiState = BattleUiState.COMMAND_MENU,
+            activePartySlot = 1,
+            partyPids = listOf(101L, 102L, 103L),
+            partyAliveMask = listOf(true, true, true)
+        )
+        val activeOutcome = activeMachine.controller().switchToPokemon(102L) { activeMachine.context() }
+        assertTrue(activeOutcome is TouchBattleOutcome.Refused)
+        assertTrue(activeMachine.recordedButtons.isEmpty())
+    }
+
+    @Test
+    fun switchToPokemonAbortsWithoutPressingAOnStalledOrNullCursor() = runBlocking {
+        val stalledMachine = FakeGbaBattleMachine(
+            uiState = BattleUiState.PARTY_MENU,
+            partyPids = listOf(101L, 102L, 103L),
+            partyAliveMask = listOf(true, true, true),
+            partyMenuCursorSlot = 0
+        ).apply {
+            partyCursorStallRemaining = 2
+        }
+        val stalledOutcome = stalledMachine.controller().switchToPokemon(103L) { stalledMachine.context() }
+        assertTrue(stalledOutcome is TouchBattleOutcome.Aborted)
+        assertEquals(0, stalledMachine.partyActionOpenCount)
+        assertFalse(stalledMachine.partyActionConfirmed)
+        assertFalse(InputManager.BTN_A in stalledMachine.recordedButtons)
+
+        val nullCursorMachine = FakeGbaBattleMachine(
+            uiState = BattleUiState.COMMAND_MENU,
+            partyPids = listOf(101L, 102L, 103L),
+            partyAliveMask = listOf(true, true, true)
+        ).apply {
+            initialPartyCursorOnOpen = null
+        }
+        val nullOutcome = nullCursorMachine.controller().switchToPokemon(103L) { nullCursorMachine.context() }
+        assertTrue(nullOutcome is TouchBattleOutcome.Aborted)
+        assertEquals(0, nullCursorMachine.partyActionOpenCount)
+        assertFalse(nullCursorMachine.partyActionConfirmed)
+        // Only the 1 A press used to open PARTY_MENU from COMMAND_MENU; never A inside PARTY_MENU.
+        assertEquals(1, nullCursorMachine.recordedButtons.count { it == InputManager.BTN_A })
+    }
+
+    @Test
+    fun switchToPokemonAbortsWhenPartyMenuTransitionTimesOut() = runBlocking {
+        val timeoutMachine = FakeGbaBattleMachine(
+            uiState = BattleUiState.COMMAND_MENU,
+            partyPids = listOf(101L, 102L, 103L),
+            partyAliveMask = listOf(true, true, true)
+        ).apply {
+            partyMenuDelayPolls = VanillaTouchBattleController.MAX_PARTY_MENU_POLL_STEPS + 5
+        }
+        val outcome = timeoutMachine.controller().switchToPokemon(102L) { timeoutMachine.context() }
+        assertTrue(outcome is TouchBattleOutcome.Aborted)
+        assertEquals(0, timeoutMachine.partyActionOpenCount)
+        assertFalse(timeoutMachine.partyActionConfirmed)
+    }
+
+    @Test
+    fun preflightGatesFailClosedWithZeroButtons() = runBlocking {
+        val cases: List<Triple<String, String, (FakeGbaBattleMachine) -> Unit>> = listOf(
+            Triple("RA Hardcore", "Blocked by RetroAchievements Hardcore mode") { it.isInteractiveAllowed = false },
+            Triple("Not exact verified", "ROM/profile is not exact-verified") { it.exactRuntimeVerified = false },
+            Triple("User disabled", "Touch battle controls disabled in Settings") { it.userEnabled = false },
+            Triple("Not in battle", "No active battle") { it.inBattle = false },
+            Triple("Doubles battle", "Singles battle required (doubles disabled)") { it.playerBattlerCount = 2 },
+            Triple("Unknown battler count", "Singles battle required (doubles disabled)") { it.playerBattlerCount = null }
+        )
+
+        for ((label, expectedReason, mutate) in cases) {
+            val m1 = FakeGbaBattleMachine(uiState = BattleUiState.COMMAND_MENU).also(mutate)
+            assertEquals("$label selectMove", TouchBattleOutcome.Refused(expectedReason), m1.controller().selectMove(0) { m1.context() })
+            assertTrue("$label selectMove buttons", m1.recordedButtons.isEmpty())
+
+            val m2 = FakeGbaBattleMachine(uiState = BattleUiState.COMMAND_MENU).also(mutate)
+            assertEquals("$label openBag", TouchBattleOutcome.Refused(expectedReason), m2.controller().openBag { m2.context() })
+            assertTrue("$label openBag buttons", m2.recordedButtons.isEmpty())
+
+            val m3 = FakeGbaBattleMachine(uiState = BattleUiState.COMMAND_MENU).also(mutate)
+            assertEquals("$label runFromBattle", TouchBattleOutcome.Refused(expectedReason), m3.controller().runFromBattle { m3.context() })
+            assertTrue("$label runFromBattle buttons", m3.recordedButtons.isEmpty())
+
+            val m4 = FakeGbaBattleMachine(uiState = BattleUiState.COMMAND_MENU).also(mutate)
+            assertEquals("$label switchToPokemon", TouchBattleOutcome.Refused(expectedReason), m4.controller().switchToPokemon(102L) { m4.context() })
+            assertTrue("$label switchToPokemon buttons", m4.recordedButtons.isEmpty())
+        }
+    }
+
+    @Test
+    fun abortsImmediatelyWhenStateGenerationAdvancesMidSequence() = runBlocking {
+        val moveMachine = FakeGbaBattleMachine(uiState = BattleUiState.COMMAND_MENU).apply {
+            onBeforeButton = { _, sentCount ->
+                if (sentCount == 2) stateGeneration++
+            }
+        }
+        val moveOutcome = moveMachine.controller().selectMove(2) { moveMachine.context() }
+        assertTrue(moveOutcome is TouchBattleOutcome.Aborted)
+        assertNull(moveMachine.selectedMove)
+        assertEquals(2, moveMachine.recordedButtons.size)
+
+        val runMachine = FakeGbaBattleMachine(uiState = BattleUiState.COMMAND_MENU).apply {
+            runDismissRemaining = 4
+            onBeforeButton = { buttonMask, _ ->
+                if (buttonMask == InputManager.BTN_B) stateGeneration++
+            }
+        }
+        val runOutcome = runMachine.controller().runFromBattle { runMachine.context() }
+        assertTrue(runOutcome is TouchBattleOutcome.Aborted)
+        assertFalse(InputManager.BTN_B in runMachine.recordedButtons)
+
+        val switchMachine = FakeGbaBattleMachine(
+            uiState = BattleUiState.PARTY_MENU,
+            partyPids = listOf(101L, 102L, 103L, 104L),
+            partyAliveMask = listOf(true, true, true, true),
+            partyMenuCursorSlot = 0
+        ).apply {
+            onBeforeButton = { _, sentCount ->
+                if (sentCount == 1) stateGeneration++
+            }
+        }
+        val switchOutcome = switchMachine.controller().switchToPokemon(104L) { switchMachine.context() }
+        assertTrue(switchOutcome is TouchBattleOutcome.Aborted)
+        assertFalse(switchMachine.partyActionConfirmed)
+        assertEquals(1, switchMachine.recordedButtons.size)
+    }
+
+    @Test
+    fun concurrentTapIsRefusedWithoutQueuing() = runBlocking {
+        val machine = FakeGbaBattleMachine(uiState = BattleUiState.COMMAND_MENU)
+        val controller = machine.controller()
+        val firstStarted = CompletableDeferred<Unit>()
+        val releaseFirst = CompletableDeferred<Unit>()
+
+        machine.onBeforeButton = { _, sentCount ->
+            if (sentCount == 0) {
+                firstStarted.complete(Unit)
+                releaseFirst.await()
+            }
+        }
+
+        val firstJob = async(start = CoroutineStart.UNDISPATCHED) {
+            controller.selectMove(0) { machine.context() }
+        }
+        firstStarted.await()
+
+        val secondOutcome = controller.openBag { machine.context() }
+        assertTrue(secondOutcome is TouchBattleOutcome.Refused)
+
+        releaseFirst.complete(Unit)
+        assertEquals(TouchBattleOutcome.Accepted, firstJob.await())
+        assertEquals(0, machine.selectedMove)
+        assertEquals(BattleUiState.TURN_RUNNING, machine.uiState)
+    }
+}

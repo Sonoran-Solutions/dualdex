@@ -108,4 +108,44 @@ class BagTrainerTest {
         )
         assertTrue(BagTrainerLogic.filterPocketItems(slots, "berries", fireRed, pack).isEmpty())
     }
+
+    @Test
+    fun nativeWireDecodersRoundTripValidPayloadsAndRejectMalformedInput() {
+        val cardBytes = ByteArray(TrainerCardSnapshot.NATIVE_WIRE_BYTES)
+        "RED".toByteArray(Charsets.UTF_8).copyInto(cardBytes, 0)
+        cardBytes[16] = 0 // Male
+        cardBytes[17] = 3 // 3 badges
+        cardBytes[18] = 0x39; cardBytes[19] = 0x30 // TID 12345
+        cardBytes[20] = 0x56; cardBytes[21] = 0x12 // SID 4694
+        cardBytes[22] = 0x40; cardBytes[23] = 0x42; cardBytes[24] = 0x0F; cardBytes[25] = 0x00 // 1,000,000 -> out of range!
+        assertNull(TrainerCardSnapshot.fromNativeBytes(cardBytes))
+
+        // Fix money to 999,999 (0x0F423F)
+        cardBytes[22] = 0x3F; cardBytes[23] = 0x42; cardBytes[24] = 0x0F; cardBytes[25] = 0x00
+        cardBytes[26] = 12; cardBytes[27] = 0 // 12 hours
+        cardBytes[28] = 34 // minutes
+        cardBytes[29] = 56 // seconds
+        cardBytes[30] = 0b0000_0111; cardBytes[31] = 0 // 3 badges
+        val decodedCard = TrainerCardSnapshot.fromNativeBytes(cardBytes)
+        assertNotNull(decodedCard)
+        assertEquals("RED", decodedCard!!.playerName)
+        assertFalse(decodedCard.isFemale)
+        assertEquals(12345, decodedCard.trainerId)
+        assertEquals(999_999L, decodedCard.money)
+        assertEquals(3, decodedCard.badgeCount)
+        assertTrue(decodedCard.hasBadge(0) && decodedCard.hasBadge(1) && decodedCard.hasBadge(2))
+        assertNull(TrainerCardSnapshot.fromNativeBytes(ByteArray(10)))
+
+        val bagBytes = byteArrayOf(
+            1, 0, 1, 0, 0, // 1 item in ITEMS, 1 item in POKE_BALLS
+            13, 0, 5, 0,   // Potion x5
+            4, 0, 10, 0    // Poke Ball x10
+        )
+        val decodedBag = BagSnapshot.fromNativeBytes(bagBytes)
+        assertNotNull(decodedBag)
+        assertEquals(listOf(BagItemSlot(13, 5)), decodedBag!!.itemsIn(BagPocketType.ITEMS))
+        assertEquals(listOf(BagItemSlot(4, 10)), decodedBag.itemsIn(BagPocketType.POKE_BALLS))
+        assertEquals(15, decodedBag.totalItems)
+        assertNull(BagSnapshot.fromNativeBytes(byteArrayOf(1, 0, 0, 0, 0))) // truncated
+    }
 }

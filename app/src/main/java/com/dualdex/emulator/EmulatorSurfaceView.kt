@@ -44,6 +44,8 @@ class EmulatorSurfaceView @JvmOverloads constructor(
     private var speedMultiplier: Int = 1
     /** Per-ROM smart fast-forward; null disables it. Set from MainActivity after a ROM loads. */
     @Volatile var smartFastForward: SmartFastForward? = null
+    /** Optional callback fired when effective frame speed changes (used by pitch-steady FF audio). */
+    @Volatile var onEffectiveSpeedChanged: ((Float) -> Unit)? = null
 
     @Volatile
     private var currentFilter: ShaderFilter = ShaderFilter.NEAREST
@@ -136,6 +138,7 @@ class EmulatorSurfaceView @JvmOverloads constructor(
 
             FastForwardDiagnostics.refreshFromSystemProperty()
             FastForwardDiagnostics.onEmulationLoopStart()
+            var lastReportedRate = 1.0f
 
             try {
                 while (isEmulating) {
@@ -144,6 +147,10 @@ class EmulatorSurfaceView @JvmOverloads constructor(
                     val hold = holdSpeed
                     var rate = if (hold > 0f) hold else speedMultiplier.coerceIn(1, 8).toFloat()
                     if (smartSlow) rate = rate.coerceAtMost(1f)
+                    if (rate != lastReportedRate) {
+                        lastReportedRate = rate
+                        onEffectiveSpeedChanged?.invoke(rate)
+                    }
                     val speed = rate.toInt().coerceIn(1, 8)
                     val targetIntervalNs = (baseIntervalNs / rate).toLong().coerceAtLeast(1_000_000L)
                     FastForwardDiagnostics.onSpeedChanged(speed)
@@ -186,6 +193,7 @@ class EmulatorSurfaceView @JvmOverloads constructor(
                     FastForwardDiagnostics.tick()
                 }
             } finally {
+                onEffectiveSpeedChanged?.invoke(1.0f)
                 LibretroCoreCoordinator.defaultInstance.emulationRunning = false
             }
         }, "DualDexEmuLoop").apply {

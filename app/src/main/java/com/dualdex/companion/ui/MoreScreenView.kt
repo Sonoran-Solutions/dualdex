@@ -37,6 +37,8 @@ class MoreScreenView(
 
         content.addView(sectionTitle("Battle tools"))
         content.addView(row("Pokédex", "Live seen/caught progress and species stats", CompanionTab.POKEDEX))
+        content.addView(row("Bag & Trainer", "Live Trainer Card badges, money, and 5-pocket Bag", CompanionTab.BAG))
+        content.addView(row("Hint-First Guide", "Spoiler-safe area hints, next boss, and evolutions", CompanionTab.GUIDE))
         content.addView(row("Calculator", "Manual damage calculations", CompanionTab.CALC))
         content.addView(row("Type Matchups", "Manual strengths and weaknesses", CompanionTab.TYPES))
 

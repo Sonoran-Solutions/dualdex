@@ -52,6 +52,18 @@ object PokemonBridge {
     internal fun readPokedexFromCore(gameId: Int): PokedexSnapshot? =
         PokedexSnapshot.fromNativeBytes(nativeReadPokedex(gameId))
 
+    /** Read the verified live Trainer Card from the running Libretro core (caller holds core lock). */
+    external fun nativeReadTrainerCard(gameId: Int): ByteArray?
+
+    internal fun readTrainerCardFromCore(gameId: Int): TrainerCardSnapshot? =
+        TrainerCardSnapshot.fromNativeBytes(nativeReadTrainerCard(gameId))
+
+    /** Read the verified live 5-pocket Bag from the running Libretro core (caller holds core lock). */
+    external fun nativeReadBag(gameId: Int): ByteArray?
+
+    internal fun readBagFromCore(gameId: Int): BagSnapshot? =
+        BagSnapshot.fromNativeBytes(nativeReadBag(gameId))
+
     /**
      * Read the player's live map coordinates and location from EWRAM.
      */

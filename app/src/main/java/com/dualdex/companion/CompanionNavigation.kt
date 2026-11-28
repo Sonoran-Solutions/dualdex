@@ -19,6 +19,8 @@ object CompanionNavigation {
         CompanionTab.MAP -> tab
         CompanionTab.MORE,
         CompanionTab.POKEDEX,
+        CompanionTab.BAG,
+        CompanionTab.GUIDE,
         CompanionTab.CALC,
         CompanionTab.TYPES,
         CompanionTab.SAVES,

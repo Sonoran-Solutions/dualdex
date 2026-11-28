@@ -70,6 +70,10 @@ open class LibretroCoreCoordinator(
             return POKEDEX_LAYOUT_SHA256_BY_GAME_ID[gameId]?.contains(normalized) == true
         }
 
+        /** True only when live Bag / Trainer Card memory offsets are verified for this exact `(gameId, sha256)`. */
+        fun isBagTrainerLayoutVerified(gameId: Int, romSha256: String?): Boolean =
+            isPokedexLayoutVerified(gameId, romSha256)
+
         @JvmStatic
         val defaultInstance = LibretroCoreCoordinator()
     }
@@ -621,6 +625,51 @@ open class LibretroCoreCoordinator(
 
     protected open fun readPokedexNative(gameId: Int): PokedexSnapshot? =
         PokemonBridge.readPokedexFromCore(gameId)
+
+    open fun readTrainerCard(gameId: Int, runtimeTrust: RuntimeRomTrust): com.dualdex.pokemon.TrainerCardSnapshot? =
+        readSaveBlockSurface(gameId, runtimeTrust) { readTrainerCardNative(gameId) }
+
+    open fun readBag(gameId: Int, runtimeTrust: RuntimeRomTrust): com.dualdex.pokemon.BagSnapshot? =
+        readSaveBlockSurface(gameId, runtimeTrust) { readBagNative(gameId) }
+
+    protected open fun readTrainerCardNative(gameId: Int): com.dualdex.pokemon.TrainerCardSnapshot? =
+        PokemonBridge.readTrainerCardFromCore(gameId)
+
+    protected open fun readBagNative(gameId: Int): com.dualdex.pokemon.BagSnapshot? =
+        PokemonBridge.readBagFromCore(gameId)
+
+    private fun <T> readSaveBlockSurface(
+        gameId: Int,
+        runtimeTrust: RuntimeRomTrust,
+        reader: () -> T?
+    ): T? = try {
+        if (!runtimeTrust.mayReadLiveMemory) {
+            null
+        } else {
+            executeExclusive(50L) {
+                val loaded = loadedRomSnapshotLocked()
+                if (loaded.status != LoadedRomStatus.BOUND) {
+                    return@executeExclusive null
+                }
+                val loadedSha = loaded.sha256?.takeIf { it.isNotBlank() }?.lowercase()
+                    ?: return@executeExclusive null
+                if (!loadedSha.equals(runtimeTrust.activeRomSha256, ignoreCase = true) ||
+                    !loadedSha.equals(runtimeTrust.detectedSha256, ignoreCase = true) ||
+                    runtimeTrust.profileSha256Hashes.none { it.equals(loadedSha, ignoreCase = true) } ||
+                    !isBagTrainerLayoutVerified(gameId, loadedSha)
+                ) {
+                    return@executeExclusive null
+                }
+                reader()
+            }
+        }
+    } catch (_: LinkageError) {
+        null
+    } catch (_: LockTimeoutException) {
+        null
+    } catch (_: Exception) {
+        null
+    }
 
     open fun readEnemyPartyFromCore(gameId: Int): Array<ParsedPokemon>? = try {
         executeExclusive(50L) { LibretroHost.nativeReadEnemyPartyFromCore(gameId) }

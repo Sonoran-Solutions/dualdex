@@ -545,6 +545,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
             }
         }
         emulatorView = emu
+        emu.onEffectiveSpeedChanged = { rate -> audioDriver.speedMultiplier = rate }
         val overlay = TouchOverlayView(this) { mask -> emu.setTouchMask(mask) }.apply {
             mode = settingsManager.touchOverlayMode
         }

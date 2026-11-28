@@ -809,6 +809,44 @@ class CompanionViewModel(
     internal fun pollVerifiedRomMemory() {
         val gameId = _activeGameId.value
 
+        // R.O.W.E. v2.1.9.1 Experimental (gameId = 10): strictly player-party-only.
+        // Never invoke enemy, battle, location, or H&S challenge readers; distinguish valid empty
+        // party (emptyArray -> publish empty immediately) from failed/incoherent read (null ->
+        // clear immediately without retaining stale party state).
+        if (gameId == ROWE_2_1_9_1_GAME_ID) {
+            val rowePartyRaw = coreCoordinator.readPartyFromCore(gameId)
+            val nextParty = if (rowePartyRaw != null && rowePartyRaw.all { !it.isEmpty && it.isValid }) {
+                rowePartyRaw.toList()
+            } else {
+                emptyList()
+            }
+            if (nextParty != _playerParty.value) {
+                _playerParty.value = nextParty
+            }
+            if (nextParty.isEmpty() && _selectedMemberIndex.value != 0) {
+                _selectedMemberIndex.value = 0
+            } else if (_selectedMemberIndex.value !in nextParty.indices && nextParty.isNotEmpty()) {
+                _selectedMemberIndex.value = 0
+            }
+            if (_enemyParty.value.isNotEmpty()) _enemyParty.value = emptyList()
+            _battlePresence.value = com.dualdex.battle.BattlePresence.UNKNOWN
+            if (_isInBattle.value) updateCoverageBattlePresence(false)
+            if (_activeEnemyMemberIndex.value != -1) _activeEnemyMemberIndex.value = -1
+            if (_activeEnemyResolution.value != com.dualdex.battle.ActiveEnemyResolution()) {
+                _activeEnemyResolution.value = com.dualdex.battle.ActiveEnemyResolution()
+            }
+            _activePlayerBattlerIndex.value = -1
+            _playerStatStages.value = null
+            _enemyStatStages.value = null
+            _battleUiSnapshot.value = com.dualdex.battle.BattleUiSnapshot()
+            if (_playerBattlerState.value != null) _playerBattlerState.value = null
+            if (_enemyBattlerState.value != null) _enemyBattlerState.value = null
+            if (_hnsBattlers.value.isNotEmpty()) _hnsBattlers.value = emptyList()
+            if (_selectedHnsEnemyBattler.value != null) _selectedHnsEnemyBattler.value = null
+            if (_challengeSettings.value != null) _challengeSettings.value = null
+            return
+        }
+
         val playerPartyRaw = coreCoordinator.readPartyFromCore(gameId)
         val freshParty = playerPartyRaw
             ?.filterNotNull()
@@ -1299,6 +1337,7 @@ class CompanionViewModel(
 
     private companion object {
         const val HNS_GAME_ID = 8
+        const val ROWE_2_1_9_1_GAME_ID = 10
         const val HNS_205_SHA256 = "edf76ecf2a1c23a65c62ab63b1c0e775965978c81baeed20e249e96b3417679b"
         const val HNS_BATTLE_TYPE_FLAGS_ADDR = 0x020000AC
         const val HNS_BATTLERS_COUNT_ADDR = 0x020000B0

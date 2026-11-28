@@ -501,4 +501,32 @@ static const GameMemoryConfig CONFIG_UNBOUND = {
     .has_ivs = true,
 };
 
+/*
+ * CONFIG_ROWE_2_1_9_1 - gamedata/gen3/rowe_2_1_9_1.json
+ *
+ * Evidence:
+ *   - Exact-release ROM identity: Pokemon R.O.W.E. v2.1.9.1 Experimental, 33,554,432 bytes, CRC32 ad252fd3, SHA-256 fdf6a69e9556efd4b7ff96829c0fba85072e6d91c3ec96faed744765c4a772d3 (tools/rom-evidence/evidence/patch-identity.json).
+ *   - docs/ROWE_2_1_9_1_RELEASE_EVIDENCE.md: embedded symbols gPlayerPartyCount 0x02025125, gPlayerParty 0x02025128.
+ *   - docs/ROWE_2_1_9_1_PARTY_LAYOUT_EVIDENCE.md and docs/ROWE_PLAYER_PARTY_ADAPTER_DESIGN.md: packed 76-byte unencrypted player party (6 slots, 456 bytes), five-read coherence protocol via rowe_raw_read_player_party.
+ *   - Enemy party, battle lifecycle, battle mons, SaveBlock1 location, SaveBlock3, and PC storage remain deliberately undeclared (zero) so all non-player reads fail closed.
+ *
+ * Notes:
+ *   Deliberately a root config (no base): R.O.W.E. v2.1.9.1 uses a packed 76-byte unencrypted
+ *   player party layout (PKMN_STORAGE_ROWE_76) that is binary-incompatible with the legacy
+ *   100-byte Gen III / pokeemerald-expansion encrypted parser.
+ *   Only player party reads are authorized; enemy, battle, and location pointers stay zeroed.
+ */
+static const GameMemoryConfig CONFIG_ROWE_2_1_9_1 = {
+    .game_id = GAME_ROWE_2_1_9_1,
+    .game_name = "Pokemon R.O.W.E. v2.1.9.1",
+    // gPlayerParty (6 x 76-byte packed slots = 456 bytes; 0x02025128)
+    .player_party_offset = 0x25128,
+    // gPlayerPartyCount (u8, 0..6; 0x02025125)
+    .player_party_count_offset = 0x25125,
+    .storage_layout = PKMN_STORAGE_ROWE_76,
+    .player_party_policy = PARTY_DISCOVERY_AUTHORITATIVE_STATIC,
+    .has_evs = true,
+    .has_ivs = true,
+};
+
 #endif /* DUALDEX_GAMEDATA_CONFIGS_GEN_H */

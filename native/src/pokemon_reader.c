@@ -1,4 +1,5 @@
 #include "pokemon_reader.h"
+#include "rowe_raw_decoder.h"
 #include "pokemon_text.h"
 #include "gba_memory_map.h"
 #include "hns_battle_pokemon_layout_gen.h"
@@ -111,6 +112,7 @@ const GameMemoryConfig* pokemon_get_game_config(GbaGameId game_id) {
         case GAME_GHOST_GREY: return &CONFIG_GHOST_GREY;
         case GAME_RADICAL_RED: return &CONFIG_RADICAL_RED;
         case GAME_UNBOUND: return &CONFIG_UNBOUND;
+        case GAME_ROWE_2_1_9_1: return &CONFIG_ROWE_2_1_9_1;
         // Fail closed: an unknown game has no memory layout. Returning a FireRed configuration
         // here would silently reinterpret arbitrary ROM memory as FireRed and is exactly the
         // fail-open behaviour this boundary exists to prevent.
@@ -179,6 +181,9 @@ bool pokemon_parse_single_layout(
 
     memset(out, 0, sizeof(ParsedPokemon));
     out->storage_layout = storage_layout;
+    // R.O.W.E. v2.1.9.1 uses a packed 76-byte unencrypted layout and must NEVER
+    // enter the legacy 100-byte encrypted Gen III parser.
+    if (storage_layout == PKMN_STORAGE_ROWE_76) return false;
     const bool is_cfru = storage_layout == PKMN_STORAGE_CFRU ||
                          storage_layout == PKMN_STORAGE_CFRU_UNVERIFIED;
 
@@ -1015,7 +1020,9 @@ BattleLifecycleState pokemon_read_battle_lifecycle(
 
     // Fail closed: an unknown game has no battle layout at all, and a NULL reader cannot reach
     // the IWRAM lifecycle flag, so neither may produce "active".
-    if (!config_is_usable(config)) {
+    if (!config_is_usable(config) ||
+        config->game_id == GAME_ROWE_2_1_9_1 ||
+        config->storage_layout == PKMN_STORAGE_ROWE_76) {
         s_last_battle_lifecycle = BATTLE_LIFECYCLE_UNKNOWN;
         return BATTLE_LIFECYCLE_UNKNOWN;
     }
@@ -1622,6 +1629,123 @@ static uint8_t read_heuristic_player_party(
     return count;
 }
 
+typedef struct {
+    DualDexGbaReadFn read;
+    void* user;
+} RoweGbaReadCtx;
+
+static size_t rowe_gba_read_adapter(void* context, uint32_t address, uint8_t* out, size_t length) {
+    const RoweGbaReadCtx* ctx = (const RoweGbaReadCtx*)context;
+    if (!ctx || !ctx->read || !out || length == 0) return 0;
+    return ctx->read(ctx->user, address, out, length) ? length : 0;
+}
+
+typedef struct {
+    const uint8_t* ewram;
+    size_t ewram_size;
+} RoweEwramReadCtx;
+
+static size_t rowe_ewram_read_adapter(void* context, uint32_t address, uint8_t* out, size_t length) {
+    const RoweEwramReadCtx* ctx = (const RoweEwramReadCtx*)context;
+    if (!ctx || !ctx->ewram || !out || length == 0) return 0;
+    if (address < DUALDEX_GBA_EWRAM_BASE) return 0;
+    const uint32_t offset = address - DUALDEX_GBA_EWRAM_BASE;
+    if (length > ctx->ewram_size || (size_t)offset > ctx->ewram_size - length) return 0;
+    memcpy(out, ctx->ewram + offset, length);
+    return length;
+}
+
+int pokemon_read_rowe_player_party_gba(
+    DualDexGbaReadFn read,
+    void* user,
+    const uint8_t* ewram,
+    size_t ewram_size,
+    const GameMemoryConfig* config,
+    PartySnapshot* out_snapshot
+) {
+    if (!out_snapshot) return -1;
+    memset(out_snapshot, 0, sizeof(PartySnapshot));
+    out_snapshot->active_battler_slot = -1;
+    out_snapshot->active_battler_index = -1;
+
+    if (!config_is_usable(config) ||
+        config->storage_layout != PKMN_STORAGE_ROWE_76 ||
+        config->player_party_policy != PARTY_DISCOVERY_AUTHORITATIVE_STATIC ||
+        config->player_party_count_offset != (ROWE_RAW_PLAYER_COUNT_ADDRESS - DUALDEX_GBA_EWRAM_BASE) ||
+        config->player_party_offset != (ROWE_RAW_PLAYER_PARTY_ADDRESS - DUALDEX_GBA_EWRAM_BASE)) {
+        return -1;
+    }
+
+    RoweRawParty raw_party;
+    bool read_ok = false;
+    if (read != NULL) {
+        RoweGbaReadCtx ctx = { .read = read, .user = user };
+        read_ok = rowe_raw_read_player_party(rowe_gba_read_adapter, &ctx, &raw_party);
+    } else if (ewram != NULL && ewram_size > 0) {
+        RoweEwramReadCtx ctx = { .ewram = ewram, .ewram_size = ewram_size };
+        read_ok = rowe_raw_read_player_party(rowe_ewram_read_adapter, &ctx, &raw_party);
+    } else {
+        return -1;
+    }
+
+    if (!read_ok || raw_party.count > ROWE_RAW_CAPACITY) {
+        memset(out_snapshot, 0, sizeof(PartySnapshot));
+        out_snapshot->active_battler_slot = -1;
+        out_snapshot->active_battler_index = -1;
+        return -1;
+    }
+
+    for (uint8_t i = 0; i < raw_party.count; i++) {
+        const RoweRawSlot* slot = &raw_party.members[i];
+        // A zero species inside an occupied slot indicates partial initialization: fail closed all-or-nothing.
+        if (slot->species == 0) {
+            memset(out_snapshot, 0, sizeof(PartySnapshot));
+            out_snapshot->active_battler_slot = -1;
+            out_snapshot->active_battler_index = -1;
+            return -1;
+        }
+        ParsedPokemon* m = &out_snapshot->members[i];
+        m->is_valid = true;
+        m->is_empty = false;
+        m->storage_layout = PKMN_STORAGE_ROWE_76;
+        m->pid = slot->pid;
+        m->tid = (uint16_t)(slot->otid & 0xFFFFu);
+        m->sid = (uint16_t)((slot->otid >> 16) & 0xFFFFu);
+        pokemon_decode_string(slot->nickname, sizeof(slot->nickname), m->nickname, sizeof(m->nickname));
+        m->ot_name[0] = '\0';
+        m->species = slot->species;
+        m->raw_form = slot->form;
+        m->held_item = 0;
+        m->level = slot->level;
+        m->nature = slot->nature;
+        m->nature_name = (slot->nature < 25) ? pokemon_get_nature_name(slot->nature) : "";
+        m->hidden_nature = slot->nature;
+        m->nature_modified = false;
+        m->is_shiny = false;
+        m->shiny_state = PKMN_SHINY_UNKNOWN;
+        m->ability_slot = 0;
+        m->ability_slot_known = false;
+        m->is_egg = false;
+        m->friendship = 0;
+        m->experience = slot->experience;
+        for (int j = 0; j < 4; j++) {
+            m->moves[j] = slot->moves[j];
+            m->pp[j] = slot->pp[j];
+        }
+        m->current_hp = slot->hp;
+        m->max_hp = slot->max_hp;
+        m->attack = slot->attack;
+        m->defense = slot->defense;
+        m->speed = slot->speed;
+        m->sp_attack = slot->sp_attack;
+        m->sp_defense = slot->sp_defense;
+        m->status_condition = slot->status;
+    }
+
+    out_snapshot->count = raw_party.count;
+    return (int)raw_party.count;
+}
+
 uint8_t pokemon_read_player_party(
     const uint8_t* ewram,
     size_t ewram_size,
@@ -1639,7 +1763,7 @@ uint8_t pokemon_read_player_party_gba(
     const GameMemoryConfig* config,
     PartySnapshot* out_snapshot
 ) {
-    if (!ewram || !out_snapshot) return 0;
+    if (!out_snapshot) return 0;
     memset(out_snapshot, 0, sizeof(PartySnapshot));
     out_snapshot->active_battler_slot = -1;
     out_snapshot->active_battler_index = -1;
@@ -1648,6 +1772,15 @@ uint8_t pokemon_read_player_party_gba(
     // static offsets, the cached scan offset, nor the blind EWRAM scan may run for an unknown
     // game, or arbitrary memory would be presented as a party.
     if (!config_is_usable(config)) return 0;
+
+    // Distinct packed 76-byte R.O.W.E. player-only path: dispatch before any battle lifecycle
+    // helper or legacy 100-byte / heuristic EWRAM code can run.
+    if (config->storage_layout == PKMN_STORAGE_ROWE_76) {
+        int res = pokemon_read_rowe_player_party_gba(read, user, ewram, ewram_size, config, out_snapshot);
+        return res > 0 ? (uint8_t)res : 0;
+    }
+
+    if (!ewram) return 0;
 
     // Battle state is only consulted to place the active battler and to sync live HP. The party
     // itself is read the same way with or without it, so a layout without battle symbols still
@@ -1916,8 +2049,10 @@ uint8_t pokemon_read_enemy_party_gba(
     out_snapshot->active_battler_index = -1;
 
     // Fail closed: enemy-party candidates are derived from layout offsets, so an unknown game
-    // must not be scanned at all.
-    if (!config_is_usable(config)) return 0;
+    // or player-only layout (R.O.W.E. 76-byte) must not be read or scanned at all.
+    if (!config_is_usable(config) ||
+        config->game_id == GAME_ROWE_2_1_9_1 ||
+        config->storage_layout == PKMN_STORAGE_ROWE_76) return 0;
 
     BattleStateRaw battle_state;
     bool have_battle_state = false;
@@ -2199,9 +2334,10 @@ bool pokemon_read_player_location_gba(
         return decode_location_fields(sb1, span, config, out_location);
     }
 
-    // CFRU needs its own verified SaveBlock1 path, never a guess inside the enemy party.
+    // CFRU and R.O.W.E. 76-byte need their own verified SaveBlock1 path, never a legacy guess.
     if (config->storage_layout == PKMN_STORAGE_CFRU ||
-        config->storage_layout == PKMN_STORAGE_CFRU_UNVERIFIED) return false;
+        config->storage_layout == PKMN_STORAGE_CFRU_UNVERIFIED ||
+        config->storage_layout == PKMN_STORAGE_ROWE_76) return false;
 
     // Legacy layouts: SaveBlock1 is located relative to the live party offset.
     if (!ewram || ewram_size == 0) return false;

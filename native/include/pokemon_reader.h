@@ -23,7 +23,8 @@ typedef enum {
     GAME_GHOST_GREY,     // Custom FireRed binary hack
     GAME_RADICAL_RED,    // CFRU FireRed hack
     GAME_HEART_AND_SOUL, // pokeemerald-expansion Heart & Soul 2.0
-    GAME_UNBOUND         // CFRU FireRed hack (Pokemon Unbound)
+    GAME_UNBOUND,        // CFRU FireRed hack (Pokemon Unbound)
+    GAME_ROWE_2_1_9_1 = 10 // pokeemerald-expansion R.O.W.E. v2.1.9.1 Experimental (76-byte packed player party)
 } GbaGameId;
 
 /**
@@ -540,6 +541,27 @@ uint8_t pokemon_read_player_party(
  * @param user Opaque pointer forwarded to @p read.
  */
 uint8_t pokemon_read_player_party_gba(
+    DualDexGbaReadFn read,
+    void* user,
+    const uint8_t* ewram,
+    size_t ewram_size,
+    const GameMemoryConfig* config,
+    PartySnapshot* out_snapshot
+);
+
+/**
+ * Dedicated R.O.W.E. v2.1.9.1 Experimental packed 76-byte player-only party reader.
+ *
+ * Performs the five-read coherence check (count -> 456 bytes -> count -> 456 bytes -> count)
+ * through rowe_raw_read_player_party() over the bounded GBA reader (or bounded EWRAM buffer
+ * when @p read is NULL). Never scans EWRAM and never touches enemy, battle, or location state.
+ *
+ * Returns:
+ *   0..6 on a coherent read (0 = valid empty party, 1..6 = occupied party count)
+ *   -1   on any invalid configuration, count > 6, out-of-bounds/short read, coherence mismatch,
+ *        or partially initialized occupied slot (species == 0); out_snapshot is cleared.
+ */
+int pokemon_read_rowe_player_party_gba(
     DualDexGbaReadFn read,
     void* user,
     const uint8_t* ewram,

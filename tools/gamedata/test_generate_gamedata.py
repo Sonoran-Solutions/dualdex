@@ -398,7 +398,7 @@ class PcStorageTest(GamedataFixture):
                 cfg = self.resolved(game)
                 self.assertEqual(tuple(cfg.get(name) for name in g.PC_STORAGE_FIELDS),
                                  (pointer, base, 128, 0x83D0, 0, 4, 14, 30, 80))
-        for game in ('unbound', 'ghost_grey', 'radical_red', 'leafgreen', 'heart_and_soul_2_0_5'):
+        for game in ('unbound', 'ghost_grey', 'radical_red', 'leafgreen', 'heart_and_soul_2_0_5', 'rowe_2_1_9_1'):
             with self.subTest(game=game):
                 self.assertIsNone(self.resolved(game).get('pokemon_storage_ptr_gba_address'))
 
@@ -503,6 +503,32 @@ class CliTest(GamedataFixture):
         resolved = json.loads(out.getvalue())
         self.assertEqual(resolved['chain'], ['leafgreen', 'firered_rev0'])
         self.assertEqual(resolved['fields']['player_party_offset'], '0x24284')
+
+
+class Rowe76LayoutTest(GamedataFixture):
+    def test_rowe_2_1_9_1_config_resolves_player_only_76_byte_layout(self):
+        cfg = self.resolved('rowe_2_1_9_1')
+        self.assertEqual(cfg.game_id, 'GAME_ROWE_2_1_9_1')
+        self.assertEqual(cfg.c_symbol, 'CONFIG_ROWE_2_1_9_1')
+        self.assertEqual(cfg.get('player_party_count_offset'), 0x25125)
+        self.assertEqual(cfg.get('player_party_offset'), 0x25128)
+        self.assertEqual(cfg.values['storage_layout'].text, 'PKMN_STORAGE_ROWE_76')
+        self.assertEqual(cfg.values['player_party_policy'].text, 'PARTY_DISCOVERY_AUTHORITATIVE_STATIC')
+        for forbidden in g.ROWE_76_FORBIDDEN_FIELDS:
+            self.assertIsNone(cfg.get(forbidden))
+
+    def test_rowe_76_rejects_enemy_battle_location_and_heuristic_policy(self):
+        self.set_field('rowe_2_1_9_1', 'player_party_policy', 'PARTY_DISCOVERY_HEURISTIC')
+        self.assert_rejected(r'PKMN_STORAGE_ROWE_76 requires PARTY_DISCOVERY_AUTHORITATIVE_STATIC')
+        shutil.copy(g.CONFIG_DIR / 'rowe_2_1_9_1.json', self.dir / 'rowe_2_1_9_1.json')
+        self.set_field('rowe_2_1_9_1', 'enemy_party_offset', {'ewram': '0x252F0'})
+        self.assert_rejected(r'PKMN_STORAGE_ROWE_76 must leave enemy_party_offset undeclared')
+        shutil.copy(g.CONFIG_DIR / 'rowe_2_1_9_1.json', self.dir / 'rowe_2_1_9_1.json')
+        self.set_field('rowe_2_1_9_1', 'player_party_offset', {'ewram': '0x3FE39'})
+        self.assert_rejected(r'runs past the end of EWRAM')
+        shutil.copy(g.CONFIG_DIR / 'rowe_2_1_9_1.json', self.dir / 'rowe_2_1_9_1.json')
+        self.set_field('rowe_2_1_9_1', 'player_party_offset', {'ewram': '0x3FE38'})
+        self.assertEqual(self.resolved('rowe_2_1_9_1').get('player_party_offset'), 0x3FE38)
 
 
 if __name__ == '__main__':

@@ -635,10 +635,22 @@ Java_com_dualdex_emulator_LibretroHost_nativeReadPartyFromCore(JNIEnv* env, jobj
     }
 
     PartySnapshot snapshot;
-    uint8_t count = pokemon_read_player_party_gba(
-        dualdex_jni_gba_read, NULL, ewram, ewram_sz, cfg, &snapshot);
-    s_last_active_battler_known = snapshot.active_battler_known;
-    s_last_active_battler_slot = snapshot.active_battler_known ? snapshot.active_battler_slot : -1;
+    uint8_t count = 0;
+    if (cfg->storage_layout == PKMN_STORAGE_ROWE_76) {
+        s_last_active_battler_known = false;
+        s_last_active_battler_slot = -1;
+        int rowe_res = pokemon_read_rowe_player_party_gba(
+            dualdex_jni_gba_read, NULL, ewram, ewram_sz, cfg, &snapshot);
+        if (rowe_res < 0) {
+            return NULL;
+        }
+        count = (uint8_t)rowe_res;
+    } else {
+        count = pokemon_read_player_party_gba(
+            dualdex_jni_gba_read, NULL, ewram, ewram_sz, cfg, &snapshot);
+        s_last_active_battler_known = snapshot.active_battler_known;
+        s_last_active_battler_slot = snapshot.active_battler_known ? snapshot.active_battler_slot : -1;
+    }
 
     static int s_party_log_counter = 0;
     if ((++s_party_log_counter % 30) == 1) {
@@ -681,14 +693,14 @@ Java_com_dualdex_emulator_LibretroHost_nativeReadEnemyPartyFromCore(JNIEnv* env,
     }
 
     const GameMemoryConfig* cfg = pokemon_get_game_config((GbaGameId)game_id);
-    if (!cfg) {
+    if (!cfg || cfg->storage_layout == PKMN_STORAGE_ROWE_76) {
         s_last_active_enemy_battler_slot = -1;
         s_last_active_enemy_battler_known = false;
         s_last_active_enemy_state = ACTIVE_ENEMY_UNKNOWN;
         s_last_active_enemy_battler_index = -1;
         s_last_opponent_battler_count = 0;
         s_last_active_enemy_fainted = false;
-        LOGI("nativeReadEnemyPartyFromCore: game_id=%d has no supported layout; enemy party unavailable", game_id);
+        LOGI("nativeReadEnemyPartyFromCore: game_id=%d has no supported enemy layout; enemy party unavailable", game_id);
         return NULL;
     }
 

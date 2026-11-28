@@ -932,4 +932,82 @@ class CalcTierBCapabilityTest {
         val radicalRed = bundledProfile("radical_red")
         assertNull(CalcCapabilityPolicy.capabilityFor(radicalRed))
     }
+
+    @Test
+    fun `bundled verified ROWE profile resolves to EXPANSION_TIER_B with ESTIMATED ceiling and fail-closed battle gate`() {
+        val rowe = bundledProfile("rowe")
+        assertFalse("bundled rowe.json must keep battleStateReadVerified=false", rowe.battleStateReadVerified)
+        val cap = CalcCapabilityPolicy.capabilityFor(rowe)
+        assertNotNull(cap)
+        assertEquals(CalcRuleset.EXPANSION_TIER_B, cap!!.ruleset)
+        assertEquals(CalcSupport.ESTIMATED, cap.ceiling)
+        assertEquals(listOf(CalcLimitation.TIER_B_ESTIMATED_ENGINE), cap.alwaysLimitations)
+
+        // Manual calc on exact-verified R.O.W.E. authorizes as ESTIMATED.
+        val manualReady = CalcRequestBoundary.build(
+            profile = rowe,
+            trust = exactTrust(rowe),
+            request = baselineRequest
+        )
+        assertTrue("Expected Ready for manual ROWE calc, got $manualReady", manualReady is CalcRequestOutcome.Ready)
+        val ready = manualReady as CalcRequestOutcome.Ready
+        assertEquals(CalcRuleset.EXPANSION_TIER_B, ready.verdict.ruleset)
+        assertEquals(CalcSupport.ESTIMATED, ready.verdict.support)
+        assertNotNull(ready.request.expansionTierBOperands)
+
+        // Surf is refused under EXPANSION_TIER_B.
+        assertRefused(
+            profile = rowe,
+            input = baselineRequest.copy(move = CalcMoveInput("Surf")),
+            expectedReason = CalcLimitation.TIER_B_MOVE_NOT_MODELLED
+        )
+
+        // Confirmed out-of-battle live party calc authorizes as ESTIMATED; active battle and UNKNOWN presence fail closed.
+        val livePartyReq = DamageCalculationRequest(
+            attacker = CalcPokemonInput(
+                species = "Sylveon",
+                level = 50,
+                boosts = StatBlock(),
+                origin = CalcInputOrigin.LIVE_READ,
+                unknownFields = listOf(CalcInputField.ABILITY),
+                unbound = CalcUnboundParticipant(
+                    speciesId = 700,
+                    stats = CalcRawStats(90, 90, 80, 145, 150),
+                    maxHp = 180,
+                    types = listOf(PokemonType.FAIRY)
+                )
+            ),
+            defender = CalcPokemonInput("Dragonite"),
+            move = CalcMoveInput("Moonblast")
+        )
+        val outOfBattle = CalcRequestBoundary.build(
+            profile = rowe,
+            trust = exactTrust(rowe),
+            request = livePartyReq,
+            activeBattle = false,
+            battlePresence = BattlePresence.NOT_OBSERVED
+        )
+        assertTrue("Expected Ready for confirmed out-of-battle ROWE party calc, got $outOfBattle", outOfBattle is CalcRequestOutcome.Ready)
+        assertEquals(CalcSupport.ESTIMATED, (outOfBattle as CalcRequestOutcome.Ready).verdict.support)
+
+        assertRefused(
+            profile = rowe,
+            input = livePartyReq,
+            activeBattle = false,
+            battlePresence = BattlePresence.UNKNOWN,
+            expectedReason = CalcLimitation.FIELD_CONDITION_NOT_MODELLED
+        )
+        assertRefused(
+            profile = rowe,
+            input = baselineRequest,
+            activeBattle = true,
+            expectedReason = CalcLimitation.FIELD_CONDITION_NOT_MODELLED
+        )
+        assertRefused(
+            profile = rowe,
+            input = baselineRequest,
+            trust = exactTrust(rowe).copy(activeRomSha256 = "0".repeat(64)),
+            expectedReason = CalcLimitation.TIER_B_ROM_NOT_EXACT_VERIFIED
+        )
+    }
 }

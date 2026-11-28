@@ -3610,7 +3610,8 @@ static void test_generated_game_configs_are_wired_to_lookup(void) {
     printf("Running test_generated_game_configs_are_wired_to_lookup...\n");
     static const GbaGameId SUPPORTED[] = {
         GAME_EMERALD, GAME_FIRERED, GAME_LEAFGREEN, GAME_RUBY, GAME_SAPPHIRE,
-        GAME_GHOST_GREY, GAME_RADICAL_RED, GAME_HEART_AND_SOUL, GAME_UNBOUND
+        GAME_GHOST_GREY, GAME_RADICAL_RED, GAME_HEART_AND_SOUL, GAME_UNBOUND,
+        GAME_ROWE_2_1_9_1
     };
     const size_t count = sizeof(SUPPORTED) / sizeof(SUPPORTED[0]);
     for (size_t i = 0; i < count; i++) {
@@ -3624,7 +3625,7 @@ static void test_generated_game_configs_are_wired_to_lookup(void) {
             TEST_ASSERT(pokemon_get_game_config(SUPPORTED[j]) != cfg, "configs must not be shared");
         }
     }
-    TEST_ASSERT(GAME_UNBOUND == (GbaGameId)count, "a new GbaGameId needs a gamedata config and this list");
+    TEST_ASSERT(GAME_ROWE_2_1_9_1 == (GbaGameId)count, "a new GbaGameId needs a gamedata config and this list");
     TEST_ASSERT(pokemon_get_game_config(GAME_UNKNOWN) == NULL, "GAME_UNKNOWN must fail closed");
     TEST_ASSERT(pokemon_get_game_config((GbaGameId)(count + 1)) == NULL, "an out-of-range id must fail closed");
     // Spot-check one inherited and one overridden member through the generated table.
@@ -7259,7 +7260,7 @@ static void test_hns_battle_menu_reader(void) {
     result = pokemon_read_battle_ui_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram), cfg);
     TEST_ASSERT((result & 15) == 5 && ((result >> 16) & 7) == 2 && ((result >> 4) & 7) == 0,
                 "doubles never arbitrarily selects a player battler");
-    for (int game = GAME_UNKNOWN; game <= GAME_UNBOUND; game++) {
+    for (int game = GAME_UNKNOWN; game <= GAME_ROWE_2_1_9_1; game++) {
         if (game == GAME_HEART_AND_SOUL) continue;
         const GameMemoryConfig* other = pokemon_get_game_config(game);
         TEST_ASSERT(pokemon_read_battle_ui_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram), other) ==
@@ -7285,6 +7286,9 @@ static void test_pokedex_firered_valid(void);
 static void test_pokedex_emerald_valid(void);
 static void test_pokedex_anticheat_and_subset_fail_closed(void);
 static void test_pokedex_invalid_pointers_and_unsupported_games(void);
+static void test_rowe_player_party_valid_1_and_6_mons(void);
+static void test_rowe_player_party_empty_vs_failure_and_coherence(void);
+static void test_rowe_enemy_battle_and_location_fail_closed(void);
 
 int main(void) {
     printf("===================================================\n");
@@ -7440,6 +7444,11 @@ int main(void) {
     test_pokedex_emerald_valid();
     test_pokedex_anticheat_and_subset_fail_closed();
     test_pokedex_invalid_pointers_and_unsupported_games();
+
+    // R.O.W.E. v2.1.9.1 Experimental packed 76-byte player party reader (issue #59).
+    test_rowe_player_party_valid_1_and_6_mons();
+    test_rowe_player_party_empty_vs_failure_and_coherence();
+    test_rowe_enemy_battle_and_location_fail_closed();
 
     printf("===================================================\n");
     printf("Results: %d Passed, %d Failed\n", g_tests_passed, g_tests_failed);
@@ -8063,7 +8072,7 @@ static void test_pokedex_invalid_pointers_and_unsupported_games(void) {
     TEST_ASSERT(pokemon_read_pokedex_gba(count_pc_read, &reads, NULL, &snap) == 0 && reads == 0 && snap.valid == 0,
                 "NULL config must fail closed without reading memory");
     const GbaGameId unsupported[] = {
-        GAME_UNKNOWN, GAME_HEART_AND_SOUL, GAME_UNBOUND,
+        GAME_UNKNOWN, GAME_HEART_AND_SOUL, GAME_UNBOUND, GAME_ROWE_2_1_9_1,
         GAME_RADICAL_RED, GAME_GHOST_GREY, GAME_LEAFGREEN, GAME_RUBY, GAME_SAPPHIRE
     };
     for (size_t i = 0; i < sizeof(unsupported) / sizeof(unsupported[0]); i++) {
@@ -8075,4 +8084,288 @@ static void test_pokedex_invalid_pointers_and_unsupported_games(void) {
 
     g_tests_passed++;
     printf(ANSI_GREEN "  [PASS] test_pokedex_invalid_pointers_and_unsupported_games" ANSI_RESET "\n");
+}
+
+// =========================================================================
+// R.O.W.E. v2.1.9.1 Experimental packed 76-byte player party tests (#59)
+// =========================================================================
+
+static void rowe_put16_le(uint8_t* p, uint16_t v) {
+    p[0] = (uint8_t)(v & 0xFFu);
+    p[1] = (uint8_t)((v >> 8) & 0xFFu);
+}
+
+static void rowe_put32_le(uint8_t* p, uint32_t v) {
+    p[0] = (uint8_t)(v & 0xFFu);
+    p[1] = (uint8_t)((v >> 8) & 0xFFu);
+    p[2] = (uint8_t)((v >> 16) & 0xFFu);
+    p[3] = (uint8_t)((v >> 24) & 0xFFu);
+}
+
+static void rowe_build_slot_76(
+    uint8_t* dst,
+    uint32_t pid,
+    uint32_t otid,
+    const uint8_t nickname12[12],
+    uint16_t species,
+    uint8_t form,
+    uint8_t nature,
+    uint32_t experience,
+    const uint16_t moves[4],
+    const uint8_t pp[4],
+    uint32_t status,
+    uint8_t level,
+    uint16_t hp,
+    uint16_t max_hp,
+    uint16_t atk,
+    uint16_t def,
+    uint16_t spe,
+    uint16_t spa,
+    uint16_t spd
+) {
+    memset(dst, 0, 76);
+    rowe_put32_le(dst + 0x00, pid);
+    rowe_put32_le(dst + 0x04, otid);
+    memcpy(dst + 0x08, nickname12, 12);
+    uint32_t word20 = ((uint32_t)(moves[0] & 0x3FFu)) | ((experience & 0x1FFFFFu) << 10);
+    uint32_t word24 = ((uint32_t)(moves[1] & 0x3FFu)) | (((uint32_t)(moves[2] & 0x3FFu)) << 10);
+    uint32_t word28 = ((uint32_t)(species & 0xFFFu)) | (((uint32_t)(form & 0x1Fu)) << 12) |
+                      (((uint32_t)(moves[3] & 0x3FFu)) << 17);
+    rowe_put32_le(dst + 0x14, word20);
+    rowe_put32_le(dst + 0x18, word24);
+    rowe_put32_le(dst + 0x1C, word28);
+    dst[0x27] = (uint8_t)((nature & 0x1Fu) << 2);
+    memcpy(dst + 0x34, pp, 4);
+    rowe_put32_le(dst + 0x38, status);
+    dst[0x3C] = level;
+    rowe_put16_le(dst + 0x3E, hp);
+    rowe_put16_le(dst + 0x40, max_hp);
+    rowe_put16_le(dst + 0x42, atk);
+    rowe_put16_le(dst + 0x44, def);
+    rowe_put16_le(dst + 0x46, spe);
+    rowe_put16_le(dst + 0x48, spa);
+    rowe_put16_le(dst + 0x4A, spd);
+}
+
+typedef struct {
+    FakeGba* gba;
+    unsigned calls;
+    unsigned mutate_count_on_call;
+    unsigned mutate_party_on_call;
+    unsigned fail_on_call;
+} RoweCoherenceCtx;
+
+static bool rowe_coherence_read(void* user, uint32_t gba_address, uint8_t* out, size_t length) {
+    RoweCoherenceCtx* ctx = (RoweCoherenceCtx*)user;
+    unsigned call = ++ctx->calls;
+    if (ctx->fail_on_call == call) return false;
+    if (ctx->mutate_count_on_call == call) ctx->gba->ewram[0x25125]++;
+    if (ctx->mutate_party_on_call == call) ctx->gba->ewram[0x25128 + 75] ^= 0xFFu;
+    return gba_memory_map_read(&ctx->gba->table, gba_address, out, length);
+}
+
+static void test_rowe_player_party_valid_1_and_6_mons(void) {
+    printf("Running test_rowe_player_party_valid_1_and_6_mons...\n");
+    const GameMemoryConfig* cfg = pokemon_get_game_config(GAME_ROWE_2_1_9_1);
+    TEST_ASSERT(cfg != NULL, "GAME_ROWE_2_1_9_1 must resolve to CONFIG_ROWE_2_1_9_1");
+    TEST_ASSERT(cfg->storage_layout == PKMN_STORAGE_ROWE_76, "R.O.W.E. must use PKMN_STORAGE_ROWE_76");
+    TEST_ASSERT(cfg->player_party_policy == PARTY_DISCOVERY_AUTHORITATIVE_STATIC,
+                "R.O.W.E. must use authoritative static discovery");
+    TEST_ASSERT(cfg->player_party_count_offset == 0x25125 && cfg->player_party_offset == 0x25128,
+                "R.O.W.E. player offsets must match pinned symbols");
+    TEST_ASSERT(cfg->enemy_party_offset == 0 && cfg->enemy_party_count_offset == 0 &&
+                cfg->battle_mons_offset == 0 && cfg->save_block1_ptr_gba_address == 0,
+                "R.O.W.E. non-player offsets must stay zeroed");
+
+    // Legacy 100-byte single parser must strictly reject PKMN_STORAGE_ROWE_76.
+    uint8_t dummy100[100];
+    memset(dummy100, 0x55, sizeof(dummy100));
+    ParsedPokemon rejected;
+    TEST_ASSERT(!pokemon_parse_single_layout(dummy100, true, PKMN_STORAGE_ROWE_76, &rejected),
+                "legacy 100-byte parser must reject PKMN_STORAGE_ROWE_76");
+
+    static FakeGba gba;
+    fake_gba_init(&gba, true, true);
+
+    // 1-mon party: Sentret (161), form 0, Lax (9), observed Gen 3 nickname bytes.
+    const uint8_t sentret_name[12] = {0xCD, 0xD9, 0xE2, 0xE8, 0xE6, 0xD9, 0xE8, 0xFF, 0, 0, 0, 0};
+    const uint16_t m0[4] = {33, 45, 98, 111};
+    const uint8_t pp0[4] = {35, 40, 30, 40};
+    rowe_build_slot_76(
+        gba.ewram + 0x25128,
+        0x12345678u, (0xABCDu << 16) | 61656u, sentret_name,
+        161, 0, 9, 12345u, m0, pp0, 0x10u, 10, 44, 44, 25, 24, 14, 11, 19
+    );
+    gba.ewram[0x25125] = 1;
+
+    PartySnapshot snap;
+    RoweCoherenceCtx ctx = { .gba = &gba };
+    int rc = pokemon_read_rowe_player_party_gba(rowe_coherence_read, &ctx, gba.ewram, sizeof(gba.ewram), cfg, &snap);
+    TEST_ASSERT(rc == 1 && snap.count == 1 && ctx.calls == 5,
+                "1-mon R.O.W.E. party must perform five-read check and decode slot 0");
+    const ParsedPokemon* p0 = &snap.members[0];
+    TEST_ASSERT(p0->is_valid && !p0->is_empty && p0->storage_layout == PKMN_STORAGE_ROWE_76,
+                "decoded R.O.W.E. slot must carry PKMN_STORAGE_ROWE_76");
+    TEST_ASSERT(p0->species == 161 && p0->raw_form == 0 && p0->level == 10, "species/form/level match");
+    TEST_ASSERT(p0->pid == 0x12345678u && p0->tid == 61656u && p0->sid == 0xABCDu, "pid/tid/sid match");
+    TEST_ASSERT(strcmp(p0->nickname, "Sentret") == 0, "Gen 3 nickname decoded cleanly");
+    TEST_ASSERT(p0->nature == 9 && strcmp(p0->nature_name, "Lax") == 0, "stored nature decoded");
+    TEST_ASSERT(p0->experience == 12345u && p0->status_condition == 0x10u, "exp/status match");
+    TEST_ASSERT(p0->current_hp == 44 && p0->max_hp == 44 && p0->attack == 25 &&
+                p0->defense == 24 && p0->speed == 14 && p0->sp_attack == 11 && p0->sp_defense == 19,
+                "all 7 battle stat words match");
+    for (int j = 0; j < 4; j++) {
+        TEST_ASSERT(p0->moves[j] == m0[j] && p0->pp[j] == pp0[j], "move and PP match");
+    }
+    TEST_ASSERT(p0->shiny_state == PKMN_SHINY_UNKNOWN && !p0->is_shiny && !p0->ability_slot_known,
+                "unverified shiny/ability fields stay honest unknown");
+    TEST_ASSERT(snap.active_battler_slot == -1 && !snap.active_battler_known,
+                "no battle slot reported on R.O.W.E.");
+
+    // Also verify via pokemon_read_player_party_gba and EWRAM-only pokemon_read_player_party.
+    uint8_t n_gba = pokemon_read_player_party_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram), cfg, &snap);
+    TEST_ASSERT(n_gba == 1 && snap.members[0].species == 161, "pokemon_read_player_party_gba dispatches to ROWE");
+    uint8_t n_ewram = pokemon_read_player_party(gba.ewram, sizeof(gba.ewram), cfg, &snap);
+    TEST_ASSERT(n_ewram == 1 && snap.members[0].species == 161, "pokemon_read_player_party dispatches to ROWE");
+
+    // 6-mon party including nonzero form (Meowth 52 form 1) and high species ID (Fletchling 661).
+    const uint16_t six_species[6] = {161, 538, 661, 52, 129, 700};
+    const uint8_t six_forms[6] = {0, 0, 0, 1, 0, 0};
+    for (uint8_t i = 0; i < 6; i++) {
+        const uint16_t mv[4] = {(uint16_t)(20 + i), (uint16_t)(43 + i), (uint16_t)(561 + i), 117};
+        const uint8_t pp[4] = {(uint8_t)(20 - i), 30, 15, 10};
+        rowe_build_slot_76(
+            gba.ewram + 0x25128 + (size_t)i * 76u,
+            0x80000000u + i, 0x00010000u + i, sentret_name,
+            six_species[i], six_forms[i], (uint8_t)(i % 25), 50000u + i, mv, pp,
+            0, (uint8_t)(10 + i), (uint16_t)(30 + i), (uint16_t)(40 + i),
+            20, 21, 22, 23, 24
+        );
+    }
+    gba.ewram[0x25125] = 6;
+    n_gba = pokemon_read_player_party_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram), cfg, &snap);
+    TEST_ASSERT(n_gba == 6 && snap.count == 6, "6-mon R.O.W.E. party must decode all 6 slots");
+    for (uint8_t i = 0; i < 6; i++) {
+        TEST_ASSERT(snap.members[i].species == six_species[i] &&
+                    snap.members[i].raw_form == six_forms[i] &&
+                    snap.members[i].level == (uint8_t)(10 + i),
+                    "each 6-mon slot preserves species, form, and level");
+    }
+
+    g_tests_passed++;
+    printf(ANSI_GREEN "  [PASS] test_rowe_player_party_valid_1_and_6_mons" ANSI_RESET "\n");
+}
+
+static void test_rowe_player_party_empty_vs_failure_and_coherence(void) {
+    printf("Running test_rowe_player_party_empty_vs_failure_and_coherence...\n");
+    const GameMemoryConfig* cfg = pokemon_get_game_config(GAME_ROWE_2_1_9_1);
+    static FakeGba gba;
+    fake_gba_init(&gba, true, true);
+
+    const uint8_t name[12] = {0xCD, 0xD9, 0xE2, 0xFF, 0, 0, 0, 0, 0, 0, 0, 0};
+    const uint16_t mv[4] = {33, 0, 0, 0};
+    const uint8_t pp[4] = {35, 0, 0, 0};
+    rowe_build_slot_76(gba.ewram + 0x25128, 1, 2, name, 161, 0, 0, 100, mv, pp, 0, 5, 20, 20, 10, 10, 10, 10, 10);
+
+    // Valid empty party (count == 0) returns 0 (distinct from -1 failure).
+    gba.ewram[0x25125] = 0;
+    PartySnapshot snap;
+    int rc = pokemon_read_rowe_player_party_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram), cfg, &snap);
+    TEST_ASSERT(rc == 0 && snap.count == 0 && snap.members[0].species == 0,
+                "count == 0 must return valid empty (0), not error (-1)");
+
+    // Invalid counts (> 6) fail closed (-1).
+    const uint8_t bad_counts[2] = {7, 255};
+    for (size_t i = 0; i < 2; i++) {
+        gba.ewram[0x25125] = bad_counts[i];
+        rc = pokemon_read_rowe_player_party_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram), cfg, &snap);
+        TEST_ASSERT(rc == -1 && snap.count == 0, "count > 6 must fail closed with -1");
+        TEST_ASSERT(pokemon_read_player_party_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram), cfg, &snap) == 0,
+                    "pokemon_read_player_party_gba must return 0 on count > 6");
+    }
+
+    // Partially initialized occupied slot (species == 0) fails closed all-or-nothing.
+    gba.ewram[0x25125] = 2;
+    rowe_build_slot_76(gba.ewram + 0x25128 + 76, 3, 4, name, 0, 0, 0, 0, mv, pp, 0, 5, 20, 20, 10, 10, 10, 10, 10);
+    rc = pokemon_read_rowe_player_party_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram), cfg, &snap);
+    TEST_ASSERT(rc == -1 && snap.count == 0 && snap.members[0].species == 0,
+                "occupied slot with species == 0 must fail closed all-or-nothing");
+
+    // Five-read coherence failures (count mutation, party mutation, failed read).
+    gba.ewram[0x25125] = 1;
+    RoweCoherenceCtx bad_count = { .gba = &gba, .mutate_count_on_call = 3 };
+    rc = pokemon_read_rowe_player_party_gba(rowe_coherence_read, &bad_count, gba.ewram, sizeof(gba.ewram), cfg, &snap);
+    TEST_ASSERT(rc == -1 && snap.count == 0, "count change between reads must fail closed");
+
+    gba.ewram[0x25125] = 1;
+    RoweCoherenceCtx bad_party = { .gba = &gba, .mutate_party_on_call = 4 };
+    rc = pokemon_read_rowe_player_party_gba(rowe_coherence_read, &bad_party, gba.ewram, sizeof(gba.ewram), cfg, &snap);
+    TEST_ASSERT(rc == -1 && snap.count == 0, "party byte change between reads must fail closed");
+
+    RoweCoherenceCtx bad_read = { .gba = &gba, .fail_on_call = 2 };
+    rc = pokemon_read_rowe_player_party_gba(rowe_coherence_read, &bad_read, gba.ewram, sizeof(gba.ewram), cfg, &snap);
+    TEST_ASSERT(rc == -1 && snap.count == 0, "failed read must fail closed");
+
+    // Unmapped memory map fails closed.
+    static FakeGba unmapped;
+    fake_gba_init(&unmapped, false, false);
+    rc = pokemon_read_rowe_player_party_gba(fake_gba_read, &unmapped.table, unmapped.ewram, sizeof(unmapped.ewram), cfg, &snap);
+    TEST_ASSERT(rc == -1 && snap.count == 0, "unmapped memory must fail closed with -1");
+
+    // Short EWRAM buffer fails closed.
+    rc = pokemon_read_rowe_player_party_gba(NULL, NULL, gba.ewram, 0x25128 + 455, cfg, &snap);
+    TEST_ASSERT(rc == -1 && snap.count == 0, "truncated EWRAM must fail closed");
+
+    g_tests_passed++;
+    printf(ANSI_GREEN "  [PASS] test_rowe_player_party_empty_vs_failure_and_coherence" ANSI_RESET "\n");
+}
+
+static void test_rowe_enemy_battle_and_location_fail_closed(void) {
+    printf("Running test_rowe_enemy_battle_and_location_fail_closed...\n");
+    const GameMemoryConfig* cfg = pokemon_get_game_config(GAME_ROWE_2_1_9_1);
+    static FakeGba gba;
+    fake_gba_init(&gba, true, true);
+
+    // Populate plausible enemy/battle bytes in EWRAM; none may be read or reported.
+    gba.ewram[0x25126] = 2;
+    memset(gba.ewram + 0x252F0, 0x42, 456);
+
+    PartySnapshot enemy_snap;
+    unsigned reads = 0;
+    TEST_ASSERT(pokemon_read_enemy_party_gba(count_pc_read, &reads, gba.ewram, sizeof(gba.ewram), cfg, &enemy_snap) == 0 &&
+                reads == 0 && enemy_snap.count == 0,
+                "R.O.W.E. enemy party read must return 0 without touching memory");
+    TEST_ASSERT(pokemon_read_enemy_party(gba.ewram, sizeof(gba.ewram), cfg, &enemy_snap) == 0 &&
+                enemy_snap.count == 0,
+                "R.O.W.E. EWRAM enemy party read must return 0");
+
+    BattleStateRaw battle_raw;
+    BattleLifecycleState lc = pokemon_read_battle_lifecycle(
+        count_pc_read, &reads, gba.ewram, sizeof(gba.ewram), cfg, &battle_raw);
+    TEST_ASSERT(lc == BATTLE_LIFECYCLE_UNKNOWN && reads == 0,
+                "R.O.W.E. battle lifecycle must return UNKNOWN without reading memory");
+
+    ActiveEnemyInfo enemy_info;
+    ActiveEnemyState es = pokemon_resolve_active_enemy(
+        count_pc_read, &reads, gba.ewram, sizeof(gba.ewram), cfg, &enemy_snap, &enemy_info);
+    TEST_ASSERT(es == ACTIVE_ENEMY_UNKNOWN && reads == 0,
+                "R.O.W.E. active enemy resolution must return UNKNOWN");
+
+    TEST_ASSERT(pokemon_read_battle_presence_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram), cfg) == 2,
+                "R.O.W.E. battle presence must return UNKNOWN (2)");
+
+    PlayerLocationRaw loc;
+    TEST_ASSERT(!pokemon_read_player_location_gba(count_pc_read, &reads, gba.ewram, sizeof(gba.ewram), cfg, &loc) &&
+                reads == 0 && !loc.is_valid,
+                "R.O.W.E. player location must fail closed without guessing SaveBlock1");
+    TEST_ASSERT(!pokemon_read_player_location(gba.ewram, sizeof(gba.ewram), cfg, &loc) && !loc.is_valid,
+                "R.O.W.E. EWRAM player location must fail closed");
+
+    PcBoxRawSnapshot box;
+    TEST_ASSERT(pokemon_read_pc_box_gba(count_pc_read, &reads, GAME_ROWE_2_1_9_1, -1, &box) == PC_BOX_UNSUPPORTED &&
+                reads == 0,
+                "R.O.W.E. PC box must return UNSUPPORTED without touching memory");
+
+    g_tests_passed++;
+    printf(ANSI_GREEN "  [PASS] test_rowe_enemy_battle_and_location_fail_closed" ANSI_RESET "\n");
 }

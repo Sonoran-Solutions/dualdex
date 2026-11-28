@@ -494,27 +494,37 @@ open class RomSessionManager(
         private const val TAG = "RomSessionManager"
 
         /**
-         * Reads a ROM file using a bounded streaming cap so a file that grows after an initial
-         * size check can never allocate or read past [maxBytes]. Returns `null` if empty, over
-         * cap, or unreadable.
+         * Reads a ROM file using a strictly capped chunked read so neither read volume nor
+         * intermediate backing-buffer allocations can grow beyond [maxBytes] (plus one 64 KiB
+         * chunk buffer). Returns `null` if empty, larger than [maxBytes], or unreadable.
          */
         internal fun readBoundedRomBytes(file: File, maxBytes: Int): ByteArray? {
             if (maxBytes <= 0) return null
             return runCatching {
                 file.inputStream().use { input ->
-                    val out = java.io.ByteArrayOutputStream()
-                    val buffer = ByteArray(64 * 1024)
+                    val chunkSize = 64 * 1024
+                    val chunks = ArrayList<ByteArray>()
                     var total = 0
-                    while (true) {
+                    while (total < maxBytes) {
                         val remaining = maxBytes - total
-                        val toRead = minOf(buffer.size, remaining + 1)
-                        val n = input.read(buffer, 0, toRead)
+                        val bufSize = minOf(chunkSize, remaining)
+                        val chunk = ByteArray(bufSize)
+                        val n = input.read(chunk, 0, bufSize)
                         if (n <= 0) break
+                        chunks.add(if (n == bufSize) chunk else chunk.copyOf(n))
                         total += n
-                        if (total > maxBytes) return null
-                        out.write(buffer, 0, n)
                     }
-                    if (total <= 0) null else out.toByteArray()
+                    if (total <= 0) return null
+                    // If we hit the exact cap, probe for 1 trailing byte to reject oversized files
+                    // without ever allocating a buffer larger than maxBytes.
+                    if (total == maxBytes && input.read() != -1) return null
+                    val result = ByteArray(total)
+                    var pos = 0
+                    for (chunk in chunks) {
+                        System.arraycopy(chunk, 0, result, pos, chunk.size)
+                        pos += chunk.size
+                    }
+                    result
                 }
             }.getOrNull()
         }

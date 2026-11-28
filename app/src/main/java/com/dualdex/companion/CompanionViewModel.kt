@@ -299,6 +299,26 @@ class CompanionViewModel(
         _activeGameDataPack = com.dualdex.pokemon.GameDataPackRegistry.getForProfile(profile, sha256)
     }
 
+    /**
+     * Atomic snapshot of ROM identity, active [GameDataPack], and [romIconCache] binding
+     * generation captured together under [observationSessionLock] so UI render passes can never
+     * mix ROM A's data pack with ROM B's SHA-256 or icon binding.
+     */
+    data class SessionVisualSnapshot(
+        val romSha256: String?,
+        val pack: com.dualdex.pokemon.GameDataPack,
+        val iconBindingGeneration: Long
+    )
+
+    fun sessionVisualSnapshot(): SessionVisualSnapshot = synchronized(observationSessionLock) {
+        val pack = activeGameDataPack
+        SessionVisualSnapshot(
+            romSha256 = _activeRomIdentity.value?.sha256?.lowercase(),
+            pack = pack,
+            iconBindingGeneration = romIconCache.bindingGeneration()
+        )
+    }
+
     /** Test-only direct read of the retained pack field without triggering getter reconciliation. */
     internal fun retainedGameDataPackForTest(): com.dualdex.pokemon.GameDataPack = _activeGameDataPack
 
@@ -625,14 +645,14 @@ class CompanionViewModel(
                         val loaded = coordinator.loadedRomSnapshotLocked()
                         val identity = _activeRomIdentity.value
                         val trust = _runtimeRomTrust.value
-                        invalidateMismatchedLoadedSessionLocked(loaded.coreGeneration)
-                        _pcBoxSnapshot.value = if (loaded.coreGeneration == request.coreGeneration &&
+                        val loadedMatches = loaded.coreGeneration == request.coreGeneration &&
                             loaded.status == LoadedRomStatus.BOUND && identity != null &&
                             trust.mayReadLiveMemory && loaded.sha256.equals(identity.sha256, ignoreCase = true) &&
                             loaded.sha256.equals(trust.activeRomSha256, ignoreCase = true)
-                        ) {
+                        _pcBoxSnapshot.value = if (loadedMatches) {
                             coordinator.readPcBoxFromCore(_activeGameId.value, boxIndex)
                         } else {
+                            invalidateMismatchedLoadedSessionLocked(loaded.coreGeneration)
                             PcBoxSnapshot.unavailable()
                         }
                         pcBoxRequest = null

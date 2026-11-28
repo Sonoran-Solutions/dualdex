@@ -404,6 +404,14 @@ class RuntimeRomDataPackTest {
             awaitWatcherGeneration(core.stateGeneration)
             assertSame("loadSaveRam with active watcher must preserve retained pack", pack, vm.retainedGameDataPackForTest())
 
+            // 1c. Refreshing PC Boxes on the same bound ROM must NOT discard the hydrated pack.
+            vm.refreshPcBox(0)
+            val pcDeadline = System.nanoTime() + 2_000_000_000L
+            while (vm.pcBoxSnapshot.value.availability == PcBoxAvailability.LOADING && System.nanoTime() < pcDeadline) {
+                Thread.sleep(5L)
+            }
+            assertSame("refreshPcBox on matching ROM must preserve retained pack", pack, vm.retainedGameDataPackForTest())
+
             // 2. Unloading the core while only the watcher is running must drop the retained
             // RuntimeRomDataPack BEFORE calling the activeGameDataPack getter.
             core.unloadRom()

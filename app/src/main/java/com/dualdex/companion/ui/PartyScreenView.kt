@@ -375,8 +375,9 @@ class PartyScreenView(
     }
 
     private fun updateSlots(party: List<ParsedPokemon>, selectedIdx: Int) {
-        val pack = viewModel.activeGameDataPack
-        val romSha = viewModel.activeRomIdentity.value?.sha256
+        val visual = viewModel.sessionVisualSnapshot()
+        val pack = visual.pack
+        val romSha = visual.romSha256
         val nuzlocke = viewModel.nuzlockeState.value
         val fallenKeys = if (nuzlocke?.enabled == true) nuzlocke.fallen.keys else emptySet()
         slotGrid.slots.forEachIndexed { index, slot ->
@@ -404,7 +405,8 @@ class PartyScreenView(
                         romSha256 = romSha,
                         speciesId = mon.species,
                         primaryType = knownSpecies.type1,
-                        secondaryType = knownSpecies.type2
+                        secondaryType = knownSpecies.type2,
+                        expectedBindingGeneration = visual.iconBindingGeneration
                     )
                 } else {
                     null

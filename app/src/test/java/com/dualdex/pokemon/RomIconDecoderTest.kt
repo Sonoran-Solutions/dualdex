@@ -372,6 +372,62 @@ class RomIconDecoderTest {
         assertNull(cache.activeRomSha256())
     }
 
+    @Test
+    fun staleExpectedBindingGenerationNeverInsertsFallbackUnderReboundRom() {
+        val shaA = "a".repeat(64)
+        val shaB = "b".repeat(64)
+        val cache = RomIconCache(maxEntries = 4)
+        cache.bindRom(shaA, null, null)
+        val genA = cache.bindingGeneration()
+
+        // ROM B binds before an in-flight render from ROM A reaches getIcon().
+        cache.bindRom(shaB, null, null)
+        val genB = cache.bindingGeneration()
+        assertTrue(genB > genA)
+
+        // Passing genA must not insert ROM A's Fairy-typed Clefairy fallback under ROM B's SHA.
+        val stale = cache.getIcon(
+            romSha256 = shaB,
+            speciesId = 35,
+            primaryType = PokemonType.FAIRY,
+            expectedBindingGeneration = genA
+        )
+        assertTrue(stale.isFallback)
+        assertEquals("Stale expectedBindingGeneration must not populate cache", 0, cache.size())
+
+        // Passing the current genB caches normally.
+        val fresh = cache.getIcon(
+            romSha256 = shaB,
+            speciesId = 35,
+            primaryType = PokemonType.NORMAL,
+            expectedBindingGeneration = genB
+        )
+        assertTrue(fresh.isFallback)
+        assertEquals(1, cache.size())
+    }
+
+    @Test
+    fun readBoundedRomBytesEnforcesExactCapWithoutOversizedReads() {
+        val exact = java.io.File.createTempFile("bounded-rom-exact", ".gba")
+        val over = java.io.File.createTempFile("bounded-rom-over", ".gba")
+        val empty = java.io.File.createTempFile("bounded-rom-empty", ".gba")
+        try {
+            exact.writeBytes(ByteArray(128) { it.toByte() })
+            over.writeBytes(ByteArray(129) { it.toByte() })
+            empty.writeBytes(ByteArray(0))
+
+            val readExact = com.dualdex.emulator.RomSessionManager.readBoundedRomBytes(exact, 128)
+            assertNotNull(readExact)
+            assertEquals(128, readExact!!.size)
+            assertNull(com.dualdex.emulator.RomSessionManager.readBoundedRomBytes(over, 128))
+            assertNull(com.dualdex.emulator.RomSessionManager.readBoundedRomBytes(empty, 128))
+        } finally {
+            exact.delete()
+            over.delete()
+            empty.delete()
+        }
+    }
+
     private fun singleSpeciesSpec() = VanillaMonIconSpec(
         iconPtrTableGba = RomIconDecoder.ROM_BASE + 0x0100,
         paletteIndexTableGba = RomIconDecoder.ROM_BASE + 0x0300,

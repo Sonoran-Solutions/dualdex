@@ -272,8 +272,9 @@ class PokedexScreenView(
     }
 
     fun refreshUI() {
-        val currentSha = viewModel.activeRomIdentity.value?.sha256?.lowercase().orEmpty()
-        val currentIconGen = viewModel.romIconCache.bindingGeneration()
+        val visual = viewModel.sessionVisualSnapshot()
+        val currentSha = visual.romSha256.orEmpty()
+        val currentIconGen = visual.iconBindingGeneration
         if (currentSha != lastRomShaForBitmaps) {
             recycleBitmaps()
             lastRomShaForBitmaps = currentSha
@@ -288,7 +289,7 @@ class PokedexScreenView(
 
         val snapshot = viewModel.pokedexSnapshot.value
         val gameId = viewModel.activeGameId.value
-        val pack = viewModel.activeGameDataPack
+        val pack = visual.pack
         val trust = viewModel.runtimeRomTrust.value
 
         if (!regionUserSelected && snapshot != null) {
@@ -358,15 +359,16 @@ class PokedexScreenView(
                     spoilerSafe = spoilerSafe
                 ).firstOrNull()
         }
-        renderDetailCard(selectedEntry, snapshot, pack, currentSha)
-        renderEntriesList(entries, snapshot != null, currentSha)
+        renderDetailCard(selectedEntry, snapshot, pack, currentSha, currentIconGen)
+        renderEntriesList(entries, snapshot != null, currentSha, currentIconGen)
     }
 
     private fun renderDetailCard(
         entry: PokedexEntry?,
         snapshot: PokedexSnapshot?,
         pack: com.dualdex.pokemon.GameDataPack,
-        romSha: String
+        romSha: String,
+        iconBindingGen: Long
     ) {
         detailCard.removeAllViews()
         if (entry == null) {
@@ -382,7 +384,7 @@ class PokedexScreenView(
         val iconView = PixelIconView(context).apply {
             setIconBitmap(
                 if (entry.spoilerMasked) getSilhouetteBitmap()
-                else getSpeciesBitmap(romSha, entry)
+                else getSpeciesBitmap(romSha, iconBindingGen, entry)
             )
         }
         topRow.addView(iconView, LayoutParams(context.dp(48), context.dp(48)).apply {
@@ -519,7 +521,12 @@ class PokedexScreenView(
         })
     }
 
-    private fun renderEntriesList(entries: List<PokedexEntry>, liveActive: Boolean, romSha: String) {
+    private fun renderEntriesList(
+        entries: List<PokedexEntry>,
+        liveActive: Boolean,
+        romSha: String,
+        iconBindingGen: Long
+    ) {
         listContainer.removeAllViews()
         if (entries.isEmpty()) {
             val detail = if (!liveActive && (activeFilter == PokedexFilter.SEEN || activeFilter == PokedexFilter.CAUGHT)) {
@@ -533,7 +540,7 @@ class PokedexScreenView(
 
         val shown = entries.take(visibleLimit)
         for (entry in shown) {
-            listContainer.addView(buildEntryRow(entry, liveActive, romSha), LayoutParams(
+            listContainer.addView(buildEntryRow(entry, liveActive, romSha, iconBindingGen), LayoutParams(
                 LayoutParams.MATCH_PARENT,
                 LayoutParams.WRAP_CONTENT
             ).apply {
@@ -560,7 +567,12 @@ class PokedexScreenView(
         }
     }
 
-    private fun buildEntryRow(entry: PokedexEntry, liveActive: Boolean, romSha: String): View {
+    private fun buildEntryRow(
+        entry: PokedexEntry,
+        liveActive: Boolean,
+        romSha: String,
+        iconBindingGen: Long
+    ): View {
         val selected = entry.dexNum == selectedDexNum
         val row = LinearLayout(context).apply {
             orientation = HORIZONTAL
@@ -596,7 +608,7 @@ class PokedexScreenView(
         val iconView = PixelIconView(context).apply {
             setIconBitmap(
                 if (entry.spoilerMasked) getSilhouetteBitmap()
-                else getSpeciesBitmap(romSha, entry)
+                else getSpeciesBitmap(romSha, iconBindingGen, entry)
             )
         }
         row.addView(iconView, LayoutParams(context.dp(32), context.dp(32)).apply {
@@ -655,13 +667,14 @@ class PokedexScreenView(
         )
     }
 
-    private fun getSpeciesBitmap(romSha: String, entry: PokedexEntry): Bitmap {
+    private fun getSpeciesBitmap(romSha: String, iconBindingGen: Long, entry: PokedexEntry): Bitmap {
         bitmapCache[entry.dexNum]?.takeUnless { it.isRecycled }?.let { return it }
         val decoded: DecodedIcon = viewModel.romIconCache.getIcon(
             romSha256 = romSha.ifEmpty { null },
             speciesId = entry.species.id,
             primaryType = entry.species.type1,
-            secondaryType = entry.species.type2
+            secondaryType = entry.species.type2,
+            expectedBindingGeneration = iconBindingGen
         )
         return decoded.toBitmap(0).also { bitmapCache[entry.dexNum] = it }
     }

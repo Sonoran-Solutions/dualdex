@@ -137,9 +137,10 @@ internal class PcBoxScreenView(
         }
         status.visibility = if (status.text.isEmpty()) View.GONE else View.VISIBLE
 
-        val pack = viewModel.activeGameDataPack
-        val activeSha = viewModel.activeRomIdentity.value?.sha256?.lowercase().orEmpty()
-        val currentIconGen = viewModel.romIconCache.bindingGeneration()
+        val visual = viewModel.sessionVisualSnapshot()
+        val pack = visual.pack
+        val activeSha = visual.romSha256.orEmpty()
+        val currentIconGen = visual.iconBindingGeneration
         if (activeSha != lastIconRomSha || currentIconGen != lastIconBindingGen) {
             recycleIconBitmaps()
             lastIconRomSha = activeSha
@@ -153,7 +154,7 @@ internal class PcBoxScreenView(
             cell.isEnabled = occupied
             cell.isFocusable = occupied
             val iconDrawable = if (occupied && mon != null && !mon.isEgg) {
-                resolveIconDrawable(activeSha, slot, mon, pack, cellIconPx)
+                resolveIconDrawable(activeSha, currentIconGen, slot, mon, pack, cellIconPx)
             } else {
                 null
             }
@@ -188,7 +189,15 @@ internal class PcBoxScreenView(
         detail.removeAllViews()
         detail.visibility = View.GONE
         val mon = slot?.pokemon ?: return
-        val pack = viewModel.activeGameDataPack
+        val visual = viewModel.sessionVisualSnapshot()
+        val pack = visual.pack
+        val activeSha = visual.romSha256.orEmpty()
+        val currentIconGen = visual.iconBindingGeneration
+        if (activeSha != lastIconRomSha || currentIconGen != lastIconBindingGen) {
+            recycleIconBitmaps()
+            lastIconRomSha = activeSha
+            lastIconBindingGen = currentIconGen
+        }
         val name = slot.speciesName(pack)
         val title = mon.nickname.takeIf { it.isNotBlank() && !it.equals(name, ignoreCase = true) }
             ?.let { "$it · $name" } ?: name
@@ -196,13 +205,12 @@ internal class PcBoxScreenView(
             mon.isEgg -> "Egg"
             else -> slot.estimatedLevel?.let { "Lv. $it" } ?: "Level unavailable"
         }
-        val activeSha = viewModel.activeRomIdentity.value?.sha256?.lowercase().orEmpty()
         val headerRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
         if (!mon.isEgg) {
-            resolveIconDrawable(activeSha, slot, mon, pack, detailIconPx)?.let { drawable ->
+            resolveIconDrawable(activeSha, currentIconGen, slot, mon, pack, detailIconPx)?.let { drawable ->
                 headerRow.addView(
                     ImageView(context).apply {
                         setImageDrawable(drawable)
@@ -260,22 +268,28 @@ internal class PcBoxScreenView(
 
     private fun resolveIconDrawable(
         romSha: String,
+        iconBindingGen: Long,
         slot: PcBoxSlot,
         mon: ParsedPokemon,
         pack: GameDataPack,
         sizePx: Int
     ): BitmapDrawable? {
-        val speciesId = slot.nationalDex ?: mon.species
-        if (speciesId <= 0) return null
-        val bmp = iconBitmaps[speciesId]?.takeUnless { it.isRecycled } ?: run {
-            val species = pack.getSpecies(speciesId)
+        // Index the ROM icon table by the raw ROM species row (`mon.species`, e.g., 277 for
+        // Treecko in vanilla Gen III) rather than National Dex number (`#252`), and resolve
+        // fallback typing through the pack's ROM-row or National-Dex lookup.
+        val romSpeciesId = mon.species
+        if (romSpeciesId <= 0) return null
+        val bmp = iconBitmaps[romSpeciesId]?.takeUnless { it.isRecycled } ?: run {
+            val species = pack.getSpecies(romSpeciesId)
+                ?: slot.nationalDex?.let { pack.getSpeciesByNationalDex(it) }
             val decoded = viewModel.romIconCache.getIcon(
                 romSha256 = romSha.ifEmpty { null },
-                speciesId = speciesId,
+                speciesId = romSpeciesId,
                 primaryType = species?.type1,
-                secondaryType = species?.type2
+                secondaryType = species?.type2,
+                expectedBindingGeneration = iconBindingGen
             )
-            decoded.toBitmap(0).also { iconBitmaps[speciesId] = it }
+            decoded.toBitmap(0).also { iconBitmaps[romSpeciesId] = it }
         }
         return BitmapDrawable(resources, bmp).apply {
             setFilterBitmap(false)

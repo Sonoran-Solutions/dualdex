@@ -82,7 +82,8 @@ class RomIconCache(
         romSha256: String?,
         speciesId: Int,
         primaryType: PokemonType? = null,
-        secondaryType: PokemonType? = null
+        secondaryType: PokemonType? = null,
+        expectedBindingGeneration: Long? = null
     ): DecodedIcon {
         val canonical = canonicalSha(romSha256)
         val key = Key(canonical, speciesId)
@@ -91,6 +92,9 @@ class RomIconCache(
         val romBytesSnapshot: ByteArray?
         val specSnapshot: RomIconTableSpec?
         synchronized(lock) {
+            if (expectedBindingGeneration != null && bindingGeneration != expectedBindingGeneration) {
+                return RomIconDecoder.renderFallbackIcon(speciesId, primaryType, secondaryType)
+            }
             cache[key]?.let { return it }
             capturedGen = bindingGeneration
             capturedBoundSha = boundRomSha256
@@ -111,7 +115,10 @@ class RomIconCache(
 
         synchronized(lock) {
             // Discard stale decodes if bindRom/clear advanced bindingGeneration mid-flight.
-            if (bindingGeneration == capturedGen && boundRomSha256 == capturedBoundSha) {
+            if (bindingGeneration == capturedGen &&
+                boundRomSha256 == capturedBoundSha &&
+                (expectedBindingGeneration == null || bindingGeneration == expectedBindingGeneration)
+            ) {
                 cache[key] = decoded
                 return decoded
             }

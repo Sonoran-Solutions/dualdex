@@ -1,5 +1,6 @@
 package com.dualdex.emulator
 
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -33,6 +34,7 @@ object ControllerInputRouter {
     private var latchedMask = 0
     private var exclusive = false
     private var activeExclusiveToken: Any? = null
+    private var activeExclusiveJob: Job? = null
 
     private class ExclusiveAutomationToken(
         val token: Any
@@ -315,6 +317,10 @@ object ControllerInputRouter {
         try {
             setAutomatedMask(0, setButtons)
             withContext(ExclusiveAutomationToken(token)) {
+                val ownerJob = coroutineContext[Job]
+                synchronized(lock) {
+                    activeExclusiveJob = ownerJob
+                }
                 block()
             }
         } finally {
@@ -326,6 +332,7 @@ object ControllerInputRouter {
                     latchedMask = latchedMask or physicalMask
                     exclusive = false
                     activeExclusiveToken = null
+                    activeExclusiveJob = null
                 }
                 beforeExclusiveTeardownWriteHook?.invoke()
                 // Restore physical routing, but held buttons need release/repress for JOY_NEW.
@@ -392,8 +399,9 @@ object ControllerInputRouter {
         setCombinedButtons: (physicalMask: Int, automatedMask: Int) -> Unit
     ): Boolean {
         val callerToken = coroutineContext[ExclusiveAutomationToken]?.token
-        val holdsActiveExclusive = callerToken != null && synchronized(lock) {
-            exclusive && activeExclusiveToken === callerToken
+        val callerJob = coroutineContext[Job]
+        val holdsActiveExclusive = callerToken != null && callerJob != null && synchronized(lock) {
+            exclusive && activeExclusiveToken === callerToken && activeExclusiveJob === callerJob
         }
         suspend fun runPress(): Boolean = inputMutex.withLock {
             try {
@@ -445,6 +453,7 @@ object ControllerInputRouter {
                 latchedMask = 0
                 exclusive = false
                 activeExclusiveToken = null
+                activeExclusiveJob = null
                 dispatchEffectiveMask(0)
             }
         }

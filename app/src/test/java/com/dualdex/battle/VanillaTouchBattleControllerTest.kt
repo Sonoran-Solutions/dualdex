@@ -6,9 +6,12 @@ import com.dualdex.emulator.LibretroCoreBridge
 import com.dualdex.emulator.LibretroCoreCoordinator
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlin.coroutines.CoroutineContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -637,15 +640,15 @@ class VanillaTouchBattleControllerTest {
             assertEquals(TouchBattleOutcome.Aborted("Physical button held"), heldOutcome)
 
             // 2. With no physical button held, the macro completes inside exclusive automation
-            //    without deadlocking, suppresses mid-macro physical D-pad presses, and prevents a
-            //    concurrent coroutine's timed press from interleaving inside the exclusive session.
+            //    without deadlocking, suppresses mid-macro physical D-pad presses, and prevents both
+            //    independent and token-inheriting child coroutines from interleaving timed presses.
             ControllerInputRouter.setPhysicalMask(0)
-            val macroEntered = CompletableDeferred<Unit>()
+            val macroEntered = CompletableDeferred<CoroutineContext>()
             val releaseMacro = CompletableDeferred<Unit>()
             var concurrentEnteredDuringExclusive = false
             val exclusiveOwnerJob = async(start = CoroutineStart.UNDISPATCHED) {
                 dispatcher.withExclusiveAutomation {
-                    macroEntered.complete(Unit)
+                    macroEntered.complete(currentCoroutineContext())
                     // Inject physical input mid-session: effective mask must suppress it.
                     ControllerInputRouter.setPhysicalMask(InputManager.BTN_RIGHT)
                     assertEquals(0, ControllerInputRouter.getEffectiveMask() and InputManager.BTN_RIGHT)
@@ -655,7 +658,7 @@ class VanillaTouchBattleControllerTest {
                     releaseMacro.await()
                 }
             }
-            macroEntered.await()
+            val capturedExclusiveContext = macroEntered.await()
 
             val intruderJob = async(start = CoroutineStart.UNDISPATCHED) {
                 val ok = dispatcher.sendAuthorizedButton(InputManager.BTN_B, 1L, 0L, core.stateGeneration)
@@ -664,15 +667,29 @@ class VanillaTouchBattleControllerTest {
                 }
                 ok
             }
-            // Give the intruder a chance to run; it must block on automationMutex until releaseMacro.
+            // A child coroutine inheriting the exclusive context's token still has a distinct Job
+            // and must also block on automationMutex until the owning session exits.
+            val inheritedTokenIntruderJob = async(
+                context = capturedExclusiveContext + Job(),
+                start = CoroutineStart.UNDISPATCHED
+            ) {
+                val ok = dispatcher.sendAuthorizedButton(InputManager.BTN_B, 1L, 0L, core.stateGeneration)
+                if (!releaseMacro.isCompleted) {
+                    concurrentEnteredDuringExclusive = true
+                }
+                ok
+            }
+            // Give both intruders a chance to run; neither may enter before releaseMacro.
             kotlinx.coroutines.delay(25L)
             assertFalse("Concurrent timed press must not interleave with exclusive session", intruderJob.isCompleted)
+            assertFalse("Token-inheriting child coroutine must not bypass automationMutex", inheritedTokenIntruderJob.isCompleted)
             assertFalse(concurrentEnteredDuringExclusive)
 
             releaseMacro.complete(Unit)
             withTimeout(2_000L) {
                 exclusiveOwnerJob.await()
                 assertTrue(intruderJob.await())
+                assertTrue(inheritedTokenIntruderJob.await())
             }
             assertFalse(concurrentEnteredDuringExclusive)
 

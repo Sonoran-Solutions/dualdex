@@ -860,7 +860,6 @@ class EmulatorThreadCommandQueueTest {
 
     @Test fun failedCleanupPreservesOwnerPinSoRetryUsesOriginalOwnerThread() {
         val bridge = object : LibretroCoreBridge {
-            override fun loadCore(corePath: String) = true
             override fun loadRom(romPath: String) = true
         }
         val coordinator = LibretroCoreCoordinator(bridge = bridge, coreIdleTimeoutMs = 40L)

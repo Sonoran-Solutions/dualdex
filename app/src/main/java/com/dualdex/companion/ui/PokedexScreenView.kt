@@ -117,7 +117,6 @@ class PokedexScreenView(
         )
         spoilerBtn = DualDexComponents.smallButton(context, "Spoilers: Hide") {
             spoilerSafe = !spoilerSafe
-            spoilerBtn.text = if (spoilerSafe) "Spoilers: Hide" else "Spoilers: Show"
             refreshUI()
         }
         val refreshBtn = DualDexComponents.smallButton(context, "Refresh") {
@@ -193,19 +192,6 @@ class PokedexScreenView(
         }
         searchInput = DualDexComponents.styledInput(context, "Search # or species…").apply {
             isSingleLine = true
-            addTextChangedListener(object : TextWatcher {
-                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
-                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
-                override fun afterTextChanged(s: Editable?) {
-                    val next = s?.toString().orEmpty()
-                    if (next != searchQuery) {
-                        searchQuery = next
-                        visibleLimit = PAGE_SIZE
-                        clearSearchBtn.visibility = if (next.isNotEmpty()) View.VISIBLE else View.GONE
-                        refreshUI()
-                    }
-                }
-            })
         }
         clearSearchBtn = DualDexComponents.smallButton(context, "×") {
             searchInput.setText("")
@@ -213,6 +199,19 @@ class PokedexScreenView(
             contentDescription = "Clear search"
             visibility = View.GONE
         }
+        searchInput.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                val next = s?.toString().orEmpty()
+                if (next != searchQuery) {
+                    searchQuery = next
+                    visibleLimit = PAGE_SIZE
+                    clearSearchBtn.visibility = if (next.isNotEmpty()) View.VISIBLE else View.GONE
+                    refreshUI()
+                }
+            }
+        })
         searchRow.addView(searchInput, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         searchRow.addView(clearSearchBtn, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
             marginStart = tight

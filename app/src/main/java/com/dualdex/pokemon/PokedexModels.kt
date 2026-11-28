@@ -257,9 +257,10 @@ object PokedexLogic {
         val term = query.trim()
         val result = ArrayList<PokedexEntry>()
         for (dexNum in dexRange) {
-            val species = pack.getSpecies(dexNum)
-                ?: if (pack.allowGlobalFallback) SpeciesDatabase.getRaw(dexNum) else null
-                ?: continue
+            val species = (
+                pack.getSpecies(dexNum)
+                    ?: if (pack.allowGlobalFallback) SpeciesDatabase.getRaw(dexNum) else null
+                ) ?: continue
             val seen = snapshot?.isSeen(dexNum) == true
             val caught = snapshot?.isCaught(dexNum) == true
             val passesFilter = when (filter) {

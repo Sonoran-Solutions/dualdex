@@ -382,6 +382,33 @@ object ControllerInputRouter {
         }
     }
 
+    /**
+     * Sends a timed authorized automated button press while the caller ALREADY owns
+     * [automationMutex] via [withExclusiveAutomation] (so [exclusive] is true and physical input
+     * edges are suppressed). Acquires only [inputMutex] to avoid self-deadlocking on
+     * non-reentrant [automationMutex].
+     */
+    internal suspend fun sendExclusiveAuthorizedAutomatedButton(
+        buttonMask: Int,
+        durationMs: Long,
+        delayMs: Long,
+        expectedGeneration: Long,
+        coordinator: LibretroCoreCoordinator,
+        setCombinedButtons: (physicalMask: Int, automatedMask: Int) -> Unit
+    ): Boolean = inputMutex.withLock {
+        check(synchronized(lock) { exclusive }) {
+            "sendExclusiveAuthorizedAutomatedButton requires active withExclusiveAutomation"
+        }
+        try {
+            setAutomatedState(buttonMask, expectedGeneration, coordinator, setCombinedButtons)
+            delay(durationMs)
+        } finally {
+            setAutomatedState(0, null, coordinator, setCombinedButtons)
+        }
+        if (delayMs > 0) delay(delayMs)
+        true
+    }
+
     /** Each edge spans a completed core frame. Cancellation always releases automation. */
     suspend fun sendAutomatedFrameButton(
         buttonMask: Int,

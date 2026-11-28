@@ -406,9 +406,14 @@ class RomRegionMapCache(
         val bindingGeneration: Long
     )
 
+    private data class CacheEntry(
+        val spec: RegionMapGraphicsSpec,
+        val map: DecodedRegionMap
+    )
+
     private val lock = Any()
-    private val cache = object : LinkedHashMap<Key, DecodedRegionMap>(maxEntries + 1, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Key, DecodedRegionMap>?): Boolean {
+    private val cache = object : LinkedHashMap<Key, CacheEntry>(maxEntries + 1, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Key, CacheEntry>?): Boolean {
             return size > maxEntries
         }
     }
@@ -465,7 +470,7 @@ class RomRegionMapCache(
             if (expectedBindingGeneration != null && bindingGeneration != expectedBindingGeneration) {
                 return null
             }
-            return cache[Key(canonical, specId, bindingGeneration)]
+            return cache[Key(canonical, specId, bindingGeneration)]?.map
         }
     }
 
@@ -498,7 +503,7 @@ class RomRegionMapCache(
                 return null
             }
             key = Key(canonical, spec.id, bindingGeneration)
-            cache[key]?.let { return it }
+            cache[key]?.takeIf { it.spec == spec }?.let { return it.map }
             capturedGen = bindingGeneration
             capturedBoundSha = boundRomSha256
             romBytesSnapshot = boundRomBytes
@@ -515,7 +520,7 @@ class RomRegionMapCache(
                 boundRomSha256 == capturedBoundSha &&
                 (expectedBindingGeneration == null || bindingGeneration == expectedBindingGeneration)
             ) {
-                cache[key] = decoded
+                cache[key] = CacheEntry(spec, decoded)
                 return decoded
             }
         }
@@ -526,9 +531,9 @@ class RomRegionMapCache(
      * Decodes (or fetches from cache) using caller-supplied [romBytes] and [spec], keyed by
      * `(romSha256, spec.id, bindingGeneration)`.
      *
-     * Refuses specs whose allowlist excludes [romSha256] and never caches a foreign SHA into an
-     * actively bound ROM's generation. Discards and never caches the result if [bindRom] or [clear]
-     * advances [bindingGeneration] while decoding is in flight.
+     * Refuses specs whose allowlist excludes [romSha256], requires exact descriptor equality on
+     * cache hits, and refuses foreign SHAs or mismatched caller bytes while a ROM is actively
+     * bound so caller-supplied bytes can never poison [getMap] for the bound ROM.
      */
     fun getOrDecode(
         romSha256: String,
@@ -542,23 +547,31 @@ class RomRegionMapCache(
 
         val capturedGen: Long
         val capturedBoundSha: String?
+        val decodeBytes: ByteArray?
         val key: Key
 
         synchronized(lock) {
             if (expectedBindingGeneration != null && bindingGeneration != expectedBindingGeneration) {
                 return null
             }
-            if (boundRomSha256 != null && canonical != boundRomSha256) {
-                return null
+            if (boundRomSha256 != null) {
+                if (canonical != boundRomSha256) return null
+                val boundBytes = boundRomBytes ?: return null
+                if (romBytes == null || (romBytes !== boundBytes && !romBytes.contentEquals(boundBytes))) {
+                    return null
+                }
+                decodeBytes = boundBytes
+            } else {
+                decodeBytes = romBytes
             }
             key = Key(canonical, spec.id, bindingGeneration)
-            cache[key]?.let { return it }
+            cache[key]?.takeIf { it.spec == spec }?.let { return it.map }
             capturedGen = bindingGeneration
             capturedBoundSha = boundRomSha256
         }
 
-        val decoded = if (romBytes != null) {
-            mapDecoder(romBytes, canonical, spec)
+        val decoded = if (decodeBytes != null) {
+            mapDecoder(decodeBytes, canonical, spec)
         } else {
             null
         } ?: return null
@@ -568,7 +581,7 @@ class RomRegionMapCache(
                 boundRomSha256 == capturedBoundSha &&
                 (expectedBindingGeneration == null || bindingGeneration == expectedBindingGeneration)
             ) {
-                cache[key] = decoded
+                cache[key] = CacheEntry(spec, decoded)
                 return decoded
             }
         }

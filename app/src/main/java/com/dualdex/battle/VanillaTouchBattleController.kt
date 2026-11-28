@@ -229,12 +229,11 @@ class VanillaTouchBattleController(
         expectedGen: Long,
         block: suspend () -> TouchBattleOutcome
     ): TouchBattleOutcome {
-        // Do not wrap sendAuthorizedButton() inside dispatcher.withExclusiveAutomation():
-        // DefaultBattleInputDispatcher.sendAuthorizedButton() acquires ControllerInputRouter's
-        // non-reentrant automationMutex per press, so nesting both would deadlock on the first button.
         return try {
-            ensureAuthorized(expectedGen)
-            block()
+            dispatcher.withExclusiveAutomation {
+                ensureAuthorized(expectedGen)
+                block()
+            }
         } catch (abort: MacroAbortException) {
             abort.outcome
         } catch (_: ControllerInputRouter.PhysicalButtonHeld) {

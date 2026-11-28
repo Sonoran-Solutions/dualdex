@@ -621,10 +621,8 @@ Java_com_dualdex_pokemon_PokemonBridge_nativeReadBag(
     free(iwram);
     if (!ok) return NULL;
 
-    size_t total_slots = 0;
     for (int p = 0; p < BAG_POCKET_COUNT; p++) {
         if (bag.pocket_counts[p] > BAG_MAX_SLOTS_PER_POCKET) return NULL;
-        total_slots += bag.pocket_counts[p];
     }
 
     uint8_t wire[BAG_POCKET_COUNT + (BAG_POCKET_COUNT * BAG_MAX_SLOTS_PER_POCKET * 4)];

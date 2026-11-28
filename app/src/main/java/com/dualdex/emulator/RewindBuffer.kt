@@ -292,13 +292,12 @@ class RewindBuffer(
         }
     }
 
-    fun popState(expectedRomSha256: String, expectedStateGeneration: Long? = null): ByteArray? {
+    fun popState(expectedRomSha256: String, expectedStateGeneration: Long): ByteArray? {
         val normalized = normalizeSha(expectedRomSha256) ?: return null
         synchronized(lock) {
             if (!isEffectivelyEnabled) return null
             val boundSha = boundRomSha256 ?: return null
-            if (normalized != boundSha || entries.isEmpty()) return null
-            if (expectedStateGeneration != null && expectedStateGeneration != boundStateGeneration) return null
+            if (normalized != boundSha || expectedStateGeneration != boundStateGeneration || entries.isEmpty()) return null
 
             var kfIdx = entries.lastIndex
             while (kfIdx >= 0 && !entries[kfIdx].isKeyframe) {

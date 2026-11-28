@@ -1,10 +1,14 @@
 package com.dualdex.battle
 
+import com.dualdex.emulator.ControllerInputRouter
 import com.dualdex.emulator.InputManager
+import com.dualdex.emulator.LibretroCoreBridge
+import com.dualdex.emulator.LibretroCoreCoordinator
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -106,9 +110,7 @@ internal class FakeGbaBattleMachine(
         delayMs: Long,
         expectedGeneration: Long
     ): Boolean {
-        check(!inExclusiveAutomation) {
-            "sendAuthorizedButton must not be called inside withExclusiveAutomation (deadlocks automationMutex)"
-        }
+        check(inExclusiveAutomation) { "Button dispatched outside withExclusiveAutomation" }
         onBeforeButton?.invoke(buttonMask, recordedButtons.size)
         if (!isInteractiveAllowed || expectedGeneration != stateGeneration || failNextButton) {
             failNextButton = false
@@ -236,7 +238,7 @@ class VanillaTouchBattleControllerTest {
                     )
                     assertEquals(targetMove, machine.selectedMove)
                     assertEquals(BattleUiState.TURN_RUNNING, machine.uiState)
-                    assertEquals(0, machine.exclusiveAutomationEntries)
+                    assertEquals(1, machine.exclusiveAutomationEntries)
                 }
             }
         }
@@ -592,5 +594,59 @@ class VanillaTouchBattleControllerTest {
         assertEquals(TouchBattleOutcome.Accepted, firstJob.await())
         assertEquals(0, machine.selectedMove)
         assertEquals(BattleUiState.TURN_RUNNING, machine.uiState)
+    }
+
+    @Test
+    fun realDefaultDispatcherExecutesExclusivelyWithoutDeadlockAndBlocksPhysicalInput() = runBlocking {
+        val bridge = object : LibretroCoreBridge {
+            override fun loadRom(romPath: String) = true
+            override fun loadState(statePath: String) = true
+            override fun loadSaveRam(savePath: String) = true
+        }
+        val core = LibretroCoreCoordinator(bridge)
+        val dispatcher = DefaultBattleInputDispatcher { core }
+        val controller = VanillaTouchBattleController(
+            dispatcher = dispatcher,
+            pressMs = 1L,
+            delayMs = 0L,
+            pollDelayMs = 0L
+        )
+        val ctx = VanillaBattleControlContext(
+            exactRuntimeVerified = true,
+            userEnabled = true,
+            inBattle = true,
+            isWildBattle = true,
+            playerBattlerCount = 1,
+            uiState = BattleUiState.MOVE_MENU,
+            activePartySlot = 0,
+            partyPids = listOf(101L),
+            partyAliveMask = listOf(true),
+            partyMenuCursorSlot = null,
+            moveSlotOccupied = listOf(true, true, true, true)
+        )
+
+        val prevProvider = ControllerInputRouter.coordinatorProvider
+        ControllerInputRouter.coordinatorProvider = { core }
+        ControllerInputRouter.reset()
+        try {
+            // 1. Holding a physical button before the macro aborts cleanly with zero deadlock.
+            ControllerInputRouter.setPhysicalMask(InputManager.BTN_RIGHT)
+            val heldOutcome = withTimeout(2_000L) {
+                controller.selectMove(1) { ctx }
+            }
+            assertEquals(TouchBattleOutcome.Aborted("Physical button held"), heldOutcome)
+
+            // 2. With no physical button held, the macro completes inside exclusive automation
+            //    without deadlocking on ControllerInputRouter.automationMutex.
+            ControllerInputRouter.setPhysicalMask(0)
+            val acceptedOutcome = withTimeout(2_000L) {
+                controller.selectMove(1) { ctx }
+            }
+            assertEquals(TouchBattleOutcome.Accepted, acceptedOutcome)
+            assertEquals(0, ControllerInputRouter.getEffectiveMask())
+        } finally {
+            ControllerInputRouter.reset()
+            ControllerInputRouter.coordinatorProvider = prevProvider
+        }
     }
 }

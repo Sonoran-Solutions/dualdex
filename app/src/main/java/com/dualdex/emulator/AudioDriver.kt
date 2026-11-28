@@ -12,12 +12,15 @@ class AudioDriver(private val defaultSampleRate: Int = 48000) {
     @Volatile var pitchSteadyFastForwardEnabled: Boolean = true
 
     private val lifecycleLock = Any()
+    private val audioDrainLock = Any()
     private var audioTrack: AudioTrack? = null
     private var sessionRunning: AtomicBoolean? = null
+    @Volatile private var activeSessionFlag: AtomicBoolean? = null
     private var audioThread: Thread? = null
 
-    fun start() = synchronized(lifecycleLock) {
-        if (sessionRunning?.get() == true) return
+    fun start() {
+        synchronized(lifecycleLock) {
+            if (sessionRunning?.get() == true) return@synchronized
 
         try {
             // Android native mixer runs at 48000 Hz on modern Snapdragon chipsets
@@ -66,9 +69,13 @@ class AudioDriver(private val defaultSampleRate: Int = 48000) {
             val runFlag = AtomicBoolean(true)
             audioTrack = track
             sessionRunning = runFlag
+            synchronized(audioDrainLock) {
+                activeSessionFlag = runFlag
+            }
 
             // Each session owns its own runFlag, AudioTrack, and WSOLA processor so a slow-exiting
-            // previous worker can never be re-enabled by a later start() or write into a new track.
+            // previous worker can never be re-enabled by a later start(), drain the shared native
+            // PCM ring after stop()/restart, or write into a new track.
             audioThread = Thread({
                 val sampleBuf = ShortArray(1024)
                 val ffOutputBuf = ShortArray(4096)
@@ -84,8 +91,11 @@ class AudioDriver(private val defaultSampleRate: Int = 48000) {
                         }
                         wasFastForwardActive = ffActive
 
-                        val count = LibretroCoreCoordinator.defaultInstance.getAudioSamples(sampleBuf)
-                        if (!runFlag.get()) break
+                        val count = synchronized(audioDrainLock) {
+                            if (!runFlag.get() || activeSessionFlag !== runFlag) 0
+                            else LibretroCoreCoordinator.defaultInstance.getAudioSamples(sampleBuf)
+                        }
+                        if (!runFlag.get() || activeSessionFlag !== runFlag) break
                         if (count > 0) {
                             try {
                                 if (ffActive) {
@@ -127,32 +137,40 @@ class AudioDriver(private val defaultSampleRate: Int = 48000) {
         } catch (e: Exception) {
             Log.e("DualDexAudio", "Failed to start AudioDriver: ${e.message}")
         }
+        }
     }
 
-    fun updateSampleRate() = synchronized(lifecycleLock) {
-        stop()
-        start()
+    fun updateSampleRate() {
+        synchronized(lifecycleLock) {
+            stop()
+            start()
+        }
     }
 
-    fun stop() = synchronized(lifecycleLock) {
-        sessionRunning?.set(false)
-        sessionRunning = null
-        val track = audioTrack
-        audioTrack = null
-        // Pause/flush/stop the track before joining so any blocking AudioTrack.write() unblocks immediately.
-        try {
-            track?.pause()
-            track?.flush()
-            track?.stop()
-        } catch (_: Exception) {
+    fun stop() {
+        synchronized(lifecycleLock) {
+            synchronized(audioDrainLock) {
+                sessionRunning?.set(false)
+                sessionRunning = null
+                activeSessionFlag = null
+            }
+            val track = audioTrack
+            audioTrack = null
+            // Pause/flush/stop the track before joining so any blocking AudioTrack.write() unblocks immediately.
+            try {
+                track?.pause()
+                track?.flush()
+                track?.stop()
+            } catch (_: Exception) {
+            }
+            val thread = audioThread
+            audioThread = null
+            thread?.interrupt()
+            try {
+                thread?.join(300)
+            } catch (_: InterruptedException) {
+            }
+            Log.i("DualDexAudio", "AudioDriver stopped")
         }
-        val thread = audioThread
-        audioThread = null
-        thread?.interrupt()
-        try {
-            thread?.join(300)
-        } catch (_: InterruptedException) {
-        }
-        Log.i("DualDexAudio", "AudioDriver stopped")
     }
 }

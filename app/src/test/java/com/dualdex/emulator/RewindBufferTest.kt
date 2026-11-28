@@ -85,11 +85,11 @@ class RewindBufferTest {
         assertTrue("Delta compression should use far less than 25 raw states", stats.usedBytes < 25 * stateSize / 2)
 
         for (frame in 24 downTo 0) {
-            val popped = buffer.popState(romA)
+            val popped = buffer.popState(romA, 1L)
             assertArrayEquals("Frame $frame must reconstruct byte-for-byte", expectedStates[frame], popped)
         }
 
-        assertNull(buffer.popState(romA))
+        assertNull(buffer.popState(romA, 1L))
         assertEquals(0, buffer.peekStats().frameCount)
         assertEquals(0, buffer.peekStats().usedBytes)
     }
@@ -122,7 +122,7 @@ class RewindBufferTest {
         // Pop all remaining frames and verify exact LIFO byte equality against the tail of `pushed`.
         val poppedList = mutableListOf<ByteArray>()
         while (true) {
-            val next = buffer.popState(romA) ?: break
+            val next = buffer.popState(romA, 7L) ?: break
             poppedList += next
         }
         assertEquals(remainingCount, poppedList.size)
@@ -137,7 +137,7 @@ class RewindBufferTest {
         assertFalse(buffer.pushState(ByteArray(maxBytes + 1) { 1 }, romA, 7L))
         assertFalse(buffer.pushState(ByteArray(0), romA, 7L))
         assertEquals(1, buffer.peekStats().frameCount)
-        assertArrayEquals(pushed.last(), buffer.popState(romA))
+        assertArrayEquals(pushed.last(), buffer.popState(romA, 7L))
     }
 
     @Test
@@ -156,7 +156,7 @@ class RewindBufferTest {
         assertFalse(buffer.pushState(stateA, romB, 1L))
         assertFalse(buffer.pushState(stateA, romA, 2L))
         assertFalse(buffer.pushState(stateA, "", 1L))
-        assertNull(buffer.popState(romB))
+        assertNull(buffer.popState(romB, 1L))
         assertEquals(1, buffer.peekStats().frameCount)
 
         // Switching ROM clears all buffered frames immediately.
@@ -164,8 +164,8 @@ class RewindBufferTest {
         assertEquals(0, buffer.peekStats().frameCount)
         assertEquals(0, buffer.peekStats().usedBytes)
         assertEquals(romB, buffer.peekStats().boundRomSha256)
-        assertNull(buffer.popState(romA))
-        assertNull(buffer.popState(romB))
+        assertNull(buffer.popState(romA, 1L))
+        assertNull(buffer.popState(romB, 1L))
 
         // Changing stateGeneration on the same ROM also clears buffered frames, and popState rejects stale generations.
         assertTrue(buffer.pushState(stateA, romB, 1L))
@@ -173,7 +173,7 @@ class RewindBufferTest {
         assertEquals(1, buffer.peekStats().frameCount)
         buffer.bindSession(romB, 2L)
         assertEquals(0, buffer.peekStats().frameCount)
-        assertNull(buffer.popState(romB))
+        assertNull(buffer.popState(romB, 2L))
 
         // Pushing under generation 2 and popping with matching vs stale expectedStateGeneration.
         assertTrue(buffer.pushState(stateA, romB, 2L))
@@ -211,7 +211,7 @@ class RewindBufferTest {
         assertEquals(0, hcStats.usedBytes)
         assertFalse(buffer.shouldCaptureFrame(10L))
         assertFalse(buffer.pushState(state, romA, 1L))
-        assertNull(buffer.popState(romA))
+        assertNull(buffer.popState(romA, 1L))
 
         // Calling setEnabled(true) cannot override active Hardcore protection.
         buffer.setEnabled(true)
@@ -226,6 +226,6 @@ class RewindBufferTest {
         assertFalse(buffer.peekStats().enabled)
         assertEquals(0, buffer.peekStats().frameCount)
         assertFalse(buffer.pushState(state, romA, 1L))
-        assertNull(buffer.popState(romA))
+        assertNull(buffer.popState(romA, 1L))
     }
 }

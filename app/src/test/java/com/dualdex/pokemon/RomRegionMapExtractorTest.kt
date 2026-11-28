@@ -440,6 +440,20 @@ class RomRegionMapExtractorTest {
         assertEquals(1, cache.size())
         assertEquals(1, decodeCalls.get())
 
+        // Same specId with altered/invalid geometry must NOT hit the previous spec's cached entry
+        val invalidGeometrySameId = specA.copy(cropWidth = 0)
+        assertNull(cache.getMap(shaA, invalidGeometrySameId, expectedBindingGeneration = genA))
+        assertNull(cache.getOrDecode(shaA, romA, invalidGeometrySameId, expectedBindingGeneration = genA))
+
+        // Caller-supplied bytes differing from the bound ROM must fail closed and never poison getMap
+        val poisonedSpec = minimalSpec("map_a_poison", shaA)
+        assertNull(cache.getOrDecode(shaA, romB, poisonedSpec, expectedBindingGeneration = genA))
+        assertNull(cache.getCached(shaA, poisonedSpec.id, expectedBindingGeneration = genA))
+        val genuine = cache.getMap(shaA, poisonedSpec, expectedBindingGeneration = genA)
+        assertNotNull(genuine)
+        assertEquals(0xFFFF0000.toInt(), genuine!!.argbPixels[0])
+        val callsAfterPoisonCheck = decodeCalls.get()
+
         // Switching ROM invalidates immediately and advances generation
         cache.bindRom(shaB, romB)
         val genB = cache.bindingGeneration()
@@ -452,7 +466,7 @@ class RomRegionMapExtractorTest {
         val mapB = cache.getMap(shaB, specB, expectedBindingGeneration = genB)
         assertNotNull(mapB)
         assertEquals(0xFF0000FF.toInt(), mapB!!.argbPixels[0])
-        assertEquals(2, decodeCalls.get())
+        assertEquals(callsAfterPoisonCheck + 1, decodeCalls.get())
 
         // Generation bump even with the SAME SHA-256 invalidates previous generation cache
         cache.bindRom(shaB, romB)

@@ -573,7 +573,12 @@ class RomSessionObservationSafetyTest {
             override fun readPokedex(gameId: Int, runtimeTrust: com.dualdex.romhack.RuntimeRomTrust): com.dualdex.pokemon.PokedexSnapshot {
                 val seen = ByteArray(49).apply { this[3] = 0x01 } // National Dex #25 (bit 24)
                 return com.dualdex.pokemon.PokedexSnapshot(
-                    seenBits = seen, caughtBits = seen.copyOf(), maxDexEntries = 386
+                    maxDexEntries = 386,
+                    nationalUnlocked = false,
+                    seenBits = seen,
+                    caughtBits = seen.copyOf(),
+                    seenCount = 1,
+                    caughtCount = 1
                 )
             }
         }

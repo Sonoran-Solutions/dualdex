@@ -67,6 +67,9 @@ class RomIconCache(
 
     fun activeRomSha256(): String? = synchronized(lock) { boundRomSha256 }
 
+    /** Monotonically increases on every [bindRom] and [clear] call for downstream bitmap-cache invalidation. */
+    fun bindingGeneration(): Long = synchronized(lock) { bindingGeneration }
+
     /**
      * Returns a cached or lazily decoded mini-icon for `(romSha256, speciesId)`.
      *

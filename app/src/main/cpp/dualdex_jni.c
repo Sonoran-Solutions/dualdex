@@ -352,7 +352,8 @@ Java_com_dualdex_pokemon_PokemonBridge_readPlayerParty(
             return NULL;
         }
         count = (uint8_t)rowe_res;
-    } else if (cfg->player_party_count_offset != 0) {
+    } else if (cfg->player_party_policy == PARTY_DISCOVERY_AUTHORITATIVE_STATIC &&
+               cfg->player_party_count_offset != 0) {
         if (cfg->player_party_offset == 0 ||
             (size_t)cfg->player_party_count_offset >= (size_t)len) {
             (*env)->ReleaseByteArrayElements(env, ewram_bytes, bytes, JNI_ABORT);

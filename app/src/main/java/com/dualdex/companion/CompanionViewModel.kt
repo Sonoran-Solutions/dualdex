@@ -714,13 +714,23 @@ class CompanionViewModel(
     }
 
     /**
-     * Publishes a completed ROM switch. Observations are cleared before the new identity is
-     * published so a consumer can never see the new ROM paired with data read from the previous one.
+     * Publishes a completed ROM switch. Observations are cleared and [romIconCache] is bound
+     * before the new identity is published so no consumer can render fallback icons or stale
+     * observations for the new ROM during a partial transition.
      */
-    fun setRomSession(compatibility: RomCompatibility, identity: RomIdentity) {
+    fun setRomSession(
+        compatibility: RomCompatibility,
+        identity: RomIdentity,
+        iconRomBytes: ByteArray? = null,
+        iconTableSpec: com.dualdex.pokemon.RomIconTableSpec? = null
+    ) {
         synchronized(observationSessionLock) {
             unboundMapNames.reset()
-            romIconCache.clear()
+            if (iconRomBytes != null && iconTableSpec != null) {
+                romIconCache.bindRom(identity.sha256, iconRomBytes, iconTableSpec)
+            } else {
+                romIconCache.bindRom(identity.sha256, null, null)
+            }
             observationSessionRevision++
             clearLiveMemoryObservationsLocked()
 
@@ -741,6 +751,10 @@ class CompanionViewModel(
                 clearLiveMemoryObservationsLocked()
             }
         }
+    }
+
+    internal fun observedCoreGeneration(): Long = synchronized(observationSessionLock) {
+        lastObservedCoreGeneration
     }
 
     /**

@@ -30,6 +30,7 @@ internal class PcBoxScreenView(
     private var selectedSlot: Int? = null
     private var requestedBox = PcBoxSnapshot.CURRENT_BOX
     private var lastIconRomSha: String? = null
+    private var lastIconBindingGen: Long = -1L
     private val iconBitmaps = HashMap<Int, Bitmap>()
 
     private val previous = DualDexComponents.secondaryButton(context, "‹") { load(snapshot.boxIndex - 1) }
@@ -138,9 +139,11 @@ internal class PcBoxScreenView(
 
         val pack = viewModel.activeGameDataPack
         val activeSha = viewModel.activeRomIdentity.value?.sha256?.lowercase().orEmpty()
-        if (activeSha != lastIconRomSha) {
+        val currentIconGen = viewModel.romIconCache.bindingGeneration()
+        if (activeSha != lastIconRomSha || currentIconGen != lastIconBindingGen) {
             recycleIconBitmaps()
             lastIconRomSha = activeSha
+            lastIconBindingGen = currentIconGen
         }
         if (available) cells.forEachIndexed { index, cell ->
             val slot = snapshot.slots.getOrNull(index)

@@ -360,6 +360,18 @@ class RuntimeRomDataPackTest {
         val core = LibretroCoreCoordinator(bridge = syntheticRomBridge())
         val vm = CompanionViewModel(coreCoordinator = core)
 
+        fun awaitWatcherGeneration(expectedGeneration: Long) {
+            val deadlineNs = System.nanoTime() + 2_000_000_000L
+            while (vm.observedCoreGeneration() != expectedGeneration && System.nanoTime() < deadlineNs) {
+                Thread.sleep(5L)
+            }
+            assertEquals(
+                "generationWatcherJob did not observe core generation $expectedGeneration",
+                expectedGeneration,
+                vm.observedCoreGeneration()
+            )
+        }
+
         try {
             // 1. Load ROM A and register its hydrated pack bound to the core's load token.
             bindSyntheticRom(core, identityA)
@@ -371,46 +383,50 @@ class RuntimeRomDataPackTest {
             vm.setRomSession(RomCompatibility.verified(profile, hash), identityA)
             assertSame(pack, vm.activeGameDataPack)
 
+            // Start the watcher with a long polling interval so pollTick() does NOT run after the
+            // initial tick, isolating generationWatcherJob's own handling of every state transition.
+            vm.startPolling(intervalMs = 60_000L)
+            awaitWatcherGeneration(core.stateGeneration)
+
             // 1b. Same-ROM core state transitions (reset, save-state load, SRAM load) advance
             // stateGeneration without unloading or switching the ROM and MUST preserve the
-            // active hydrated RuntimeRomDataPack (including with generationWatcherJob running).
-            vm.startPolling(intervalMs = 25L)
-            try {
-                core.resetCore()
-                Thread.sleep(60L)
-                assertSame("resetCore with active watcher must preserve hydrated pack", pack, vm.activeGameDataPack)
-                core.loadState("synthetic.ss0")
-                Thread.sleep(60L)
-                assertSame("loadState with active watcher must preserve hydrated pack", pack, vm.activeGameDataPack)
-                core.loadSaveRam("synthetic.sav")
-                Thread.sleep(60L)
-                assertSame("loadSaveRam with active watcher must preserve hydrated pack", pack, vm.activeGameDataPack)
-                vm.pollTick()
-                assertSame("pollTick after same-ROM state transitions must keep hydrated pack", pack, vm.activeGameDataPack)
-            } finally {
-                vm.stopPolling()
-            }
+            // active hydrated RuntimeRomDataPack strictly via generationWatcherJob (no pollTick).
+            core.resetCore()
+            awaitWatcherGeneration(core.stateGeneration)
+            assertSame("resetCore with active watcher must preserve hydrated pack", pack, vm.activeGameDataPack)
 
-            // 2. Unloading the core without calling clearRomSession() must immediately drop the
+            core.loadState("synthetic.ss0")
+            awaitWatcherGeneration(core.stateGeneration)
+            assertSame("loadState with active watcher must preserve hydrated pack", pack, vm.activeGameDataPack)
+
+            core.loadSaveRam("synthetic.sav")
+            awaitWatcherGeneration(core.stateGeneration)
+            assertSame("loadSaveRam with active watcher must preserve hydrated pack", pack, vm.activeGameDataPack)
+
+            // 2. Unloading the core while the watcher is still running must immediately drop the
             // retained RuntimeRomDataPack from CompanionViewModel.activeGameDataPack.
             core.unloadRom()
+            awaitWatcherGeneration(core.stateGeneration)
             assertNotSame(pack, vm.activeGameDataPack)
             assertSame(ModernDataPack, vm.activeGameDataPack)
 
-            // 3. Reload ROM A, then switch directly to ROM B on the core: retained pack for A
-            // must be invalidated immediately so ROM A's tables never leak into ROM B.
+            // 3. Reload ROM A, then switch directly to ROM B on the core while watcher is running:
+            // retained pack for A must be invalidated immediately so ROM A's tables never leak into ROM B.
             bindSyntheticRom(core, identityA)
             val loadTokenA2 = core.raRom.value
             GameDataPackRegistry.registerRuntimePack(hash, pack, profile.id) {
                 core.raRom.value === loadTokenA2
             }
             vm.setRomSession(RomCompatibility.verified(profile, hash), identityA)
+            awaitWatcherGeneration(core.stateGeneration)
             assertSame(pack, vm.activeGameDataPack)
 
             bindSyntheticRom(core, identityB)
+            awaitWatcherGeneration(core.stateGeneration)
             assertNotSame(pack, vm.activeGameDataPack)
             assertSame(ModernDataPack, vm.activeGameDataPack)
         } finally {
+            vm.stopPolling()
             GameDataPackRegistry.clearRuntimePack(hash)
         }
     }

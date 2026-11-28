@@ -80,6 +80,7 @@ class PokedexScreenView(
     private var selectedDexNum: Int? = null
     private var visibleLimit: Int = PAGE_SIZE
     private var lastRomShaForBitmaps: String? = null
+    private var lastIconBindingGen: Long = -1L
     private val bitmapCache = HashMap<Int, Bitmap>()
     private var silhouetteBitmap: Bitmap? = null
     private var viewScope: CoroutineScope? = null
@@ -272,12 +273,17 @@ class PokedexScreenView(
 
     fun refreshUI() {
         val currentSha = viewModel.activeRomIdentity.value?.sha256?.lowercase().orEmpty()
+        val currentIconGen = viewModel.romIconCache.bindingGeneration()
         if (currentSha != lastRomShaForBitmaps) {
             recycleBitmaps()
             lastRomShaForBitmaps = currentSha
+            lastIconBindingGen = currentIconGen
             regionUserSelected = false
             selectedDexNum = null
             visibleLimit = PAGE_SIZE
+        } else if (currentIconGen != lastIconBindingGen) {
+            recycleBitmaps()
+            lastIconBindingGen = currentIconGen
         }
 
         val snapshot = viewModel.pokedexSnapshot.value

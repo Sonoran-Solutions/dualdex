@@ -398,12 +398,13 @@ class PartyScreenView(
                         isFallenNuzlocke = monKey.isNotEmpty() && monKey in fallenKeys,
                     )
                 )
-                val icon = if (mon.species > 0 && !mon.isEgg) {
+                val knownSpecies = if (mon.species > 0) pack.getSpecies(mon.species) else null
+                val icon = if (knownSpecies != null && !mon.isEgg) {
                     viewModel.romIconCache.getIcon(
                         romSha256 = romSha,
                         speciesId = mon.species,
-                        primaryType = species.type1,
-                        secondaryType = species.type2
+                        primaryType = knownSpecies.type1,
+                        secondaryType = knownSpecies.type2
                     )
                 } else {
                     null

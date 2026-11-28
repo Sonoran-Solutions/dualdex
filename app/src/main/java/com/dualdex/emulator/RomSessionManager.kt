@@ -440,22 +440,30 @@ open class RomSessionManager(
                     settingsManager?.clearLastPlayedRom()
                 }
 
-                viewModel?.setRomSession(detection, newIdentity)
-
-                // Bind verified ROM icon table bytes strictly by exact lowercase ROM SHA-256
-                // after setRomSession clears the prior session's icon cache. ROMs without a
-                // reviewed icon spec bind null bytes/spec so procedural fallbacks remain
-                // SHA-isolated without retaining unused ROM bytes in memory.
+                // Load and verify the bounded ROM byte snapshot for icon decoding BEFORE
+                // publishing the new session identity so observers never cache fallback bitmaps
+                // under the new SHA prior to binding, and a file mutated between reads can never
+                // be paired with a layout selected for a different digest.
                 val iconSpec = iconTableSpecs[finalHash.lowercase()]
                     ?: runtimeTableConfigs[finalHash.lowercase()]?.iconTableSpec
-                val iconRomBytes = if (iconSpec != null &&
+                val verifiedIconBytes = if (iconSpec != null &&
                     cachedRomFile.length() in 1L..RomIconDecoder.MAX_GBA_ROM_BYTES
                 ) {
-                    runCatching { cachedRomFile.readBytes() }.getOrNull()
+                    runCatching { cachedRomFile.readBytes() }.getOrNull()?.takeIf { bytes ->
+                        val actualSha = java.security.MessageDigest.getInstance("SHA-256")
+                            .digest(bytes)
+                            .joinToString("") { "%02x".format(it) }
+                        actualSha.equals(finalHash, ignoreCase = true)
+                    }
                 } else {
                     null
                 }
-                viewModel?.romIconCache?.bindRom(finalHash, iconRomBytes, if (iconRomBytes != null) iconSpec else null)
+                viewModel?.setRomSession(
+                    compatibility = detection,
+                    identity = newIdentity,
+                    iconRomBytes = verifiedIconBytes,
+                    iconTableSpec = if (verifiedIconBytes != null) iconSpec else null
+                )
 
                 viewModel?.startPolling(100L)
                 onEmulationResume?.invoke()

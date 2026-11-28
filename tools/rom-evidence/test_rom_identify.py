@@ -87,6 +87,20 @@ class IdentifyTest(unittest.TestCase):
                          ('unknown', None, None))
         self.assertEqual(len(report['next_steps']), 1)
 
+    def test_family_recommends_its_table_extractor(self):
+        cases = [
+            (synthetic(title='POKEMON HACK'), 'vanilla_inplace_extract.py'),
+            (synthetic('BPEE', 'POKEMON HACK'), 'vanilla_inplace_extract.py'),
+            (synthetic(size=ri.CFRU_SIZE), 'cfru_extract.py'),
+            (synthetic('BPEE', 'POKEMON EMER', marker=b'RHHEXP'), 'expansion_extract.py'),
+        ]
+        for rom, script in cases:
+            with self.subTest(script=script):
+                extractors = [step for step in ri.inspect(rom)['next_steps'] if '_extract.py' in step]
+                self.assertEqual(len(extractors), 1)
+                self.assertIn(f'tools/rom-evidence/{script} --rom', extractors[0])
+        self.assertFalse(any('_extract.py' in step for step in ri.inspect(synthetic())['next_steps']))
+
     def test_size_bounds_fail_closed(self):
         for rom in (b'', bytes(ri.HEADER_END - 1)):
             with self.subTest(size=len(rom)), self.assertRaises(ValueError):

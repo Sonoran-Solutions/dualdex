@@ -5,6 +5,11 @@ import android.net.Uri
 import android.util.Log
 import com.dualdex.cheats.CheatManager
 import com.dualdex.companion.CompanionViewModel
+import com.dualdex.pokemon.GameDataPackRegistry
+import com.dualdex.pokemon.HydrationResult
+import com.dualdex.pokemon.RuntimeRomDataPack
+import com.dualdex.pokemon.RuntimeRomPackHydrator
+import com.dualdex.pokemon.RuntimeRomTableConfig
 import com.dualdex.romhack.RomCompatibility
 import com.dualdex.romhack.RomHackDetector
 import com.dualdex.romhack.RomHackProfile
@@ -37,8 +42,13 @@ open class RomSessionManager(
     private val customRomCacheDir: File? = null,
     coreBridge: LibretroCoreBridge? = null,
     customCoordinator: LibretroCoreCoordinator? = null,
-    private val customStreamOpener: ((Uri) -> java.io.InputStream?)? = null
+    private val customStreamOpener: ((Uri) -> java.io.InputStream?)? = null,
+    runtimeTableConfigs: Map<String, RuntimeRomTableConfig> = emptyMap()
 ) {
+    // Layout addresses belong to a specific build. Header/profile heuristics supply no spec.
+    private val runtimeTableConfigs = runtimeTableConfigs.mapKeys { it.key.lowercase() }
+    private val runtimeHydrator = RuntimeRomPackHydrator()
+
     var coreCoordinator: LibretroCoreCoordinator = customCoordinator
         ?: saveStateManager.coreCoordinator
 
@@ -133,6 +143,7 @@ open class RomSessionManager(
     ): SwitchResult = withContext(Dispatchers.IO) {
         sessionMutex.withLock {
             var coreMutationStarted = false
+            var installedRuntimePack: RuntimeRomDataPack? = null
             try {
                 // 1. Prepare new ROM in cache before touching running session
                 val tmpIncoming = File(romCacheDir, "incoming_${System.currentTimeMillis()}.tmp")
@@ -300,6 +311,19 @@ open class RomSessionManager(
                     return@withLock SwitchResult.Failure("Computed invalid ROM identity for ${cachedRomFile.name}")
                 }
 
+                val runtimePack = runtimeTableConfigs[finalHash.lowercase()]
+                    ?.takeIf { GameDataPackRegistry.permitsRuntimeTables(profile) }
+                    ?.let { config ->
+                        when (val result = runtimeHydrator.hydrate(cachedRomFile, config, finalHash)) {
+                            is HydrationResult.Success -> result.pack
+                            is HydrationResult.Unavailable -> {
+                                Log.i(TAG, "Runtime ROM tables unavailable: ${result.reason}")
+                                null
+                            }
+                        }
+                    }
+                runtimeHydrator.clearActive()
+
                 // 2. Pause emulation and memory polling
                 onEmulationPause?.invoke()
                 audioDriver?.stop()
@@ -308,12 +332,12 @@ open class RomSessionManager(
                 // 3. Execute the entire core-sensitive switch sequence in ONE continuous exclusive transaction
                 // The save manager's identity is process-wide and names what the core holds; a
                 // view model can be stale when another entry point switched ROMs meanwhile.
-                val oldIdentity = saveStateManager.activeIdentity
                 var switchAbortedDueToFlush = false
                 var switchFailureReason: String? = null
 
                 val switchSuccess = synchronized(SaveStateManager.globalSaveLock) {
                     coreCoordinator.executeExclusive {
+                        val oldIdentity = saveStateManager.activeIdentity
                         if (oldIdentity != null && oldIdentity.isValid) {
                             val flushResult = saveStateManager.flushBatterySave(oldIdentity)
                             if (flushResult !is com.dualdex.emulator.storage.SaveWriteResult.Success) {
@@ -325,6 +349,7 @@ open class RomSessionManager(
                         }
 
                         coreMutationStarted = true
+                        oldIdentity?.let { GameDataPackRegistry.clearRuntimePack(it.sha256) }
                         coreCoordinator.unloadRom()
                         coreCoordinator.clearAudio()
 
@@ -371,6 +396,16 @@ open class RomSessionManager(
 
                         coreCoordinator.bindCheatRom(newIdentity)
                         cheatManager.applyCheats(newIdentity)
+                        val loadedRom = coreCoordinator.raRom
+                        val loadToken = loadedRom.value
+                        if (runtimePack != null && loadToken != null) {
+                            // The core publishes a new token per verified load and drops it on
+                            // unload, including Close Game through SaveStateManager.
+                            GameDataPackRegistry.registerRuntimePack(finalHash, runtimePack, profile.id) {
+                                loadedRom.value === loadToken
+                            }
+                            installedRuntimePack = runtimePack
+                        }
                         true
                     }
                 }
@@ -413,6 +448,7 @@ open class RomSessionManager(
                 // An exception before unload leaves the old core/session intact. Once the
                 // transaction started mutating the core, never keep UI identity claiming it.
                 if (coreMutationStarted) {
+                    installedRuntimePack?.let { GameDataPackRegistry.clearRuntimePack(it) }
                     saveStateManager.activeIdentity = null
                     viewModel?.clearRomSession()
                     viewModel?.stopPolling()

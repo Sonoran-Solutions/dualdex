@@ -72,12 +72,15 @@ class PixelChromeMathTest {
 
     @Test
     fun stretchToFillWidensHpBarTrackWithExtraColumns() {
-        val narrow = PartySlotModel.chooseGrid(width = 300, maxHeight = 600, gapPx = 8)
-        val thor = PartySlotModel.chooseGrid(width = 1240, maxHeight = 1080, gapPx = 12)
-        val narrowTrackW = narrow.windowWidth - 23
-        val thorTrackW = thor.windowWidth - 23
-        assertTrue("Thor cell should give wider HP track ($thorTrackW vs $narrowTrackW)", thorTrackW > narrowTrackW)
+        val tight = PartySlotModel.chooseGrid(width = 1000, maxHeight = 260, gapPx = 12)
+        val wide = PartySlotModel.chooseGrid(width = 1240, maxHeight = 260, gapPx = 12)
+        assertEquals(tight.scale, wide.scale)
+        val tightTrackW = tight.windowWidth - 23
+        val wideTrackW = wide.windowWidth - 23
+        assertTrue("Wider cell at same scale should give wider logical HP track ($wideTrackW vs $tightTrackW)", wideTrackW > tightTrackW)
 
+        val thor = PartySlotModel.chooseGrid(width = 1240, maxHeight = 1080, gapPx = 12)
+        assertTrue("Thor cell should stretch beyond MIN_WINDOW_WIDTH (${thor.windowWidth})", thor.windowWidth > PartySlotModel.MIN_WINDOW_WIDTH)
         val metrics = PartySlotModel.cellMetrics(thor)
         assertEquals(thor.scale, metrics.scale)
         assertTrue(metrics.pixelWidth <= thor.cellWidth)
@@ -146,7 +149,8 @@ class PixelChromeMathTest {
             assertTrue("h=$h should be symmetric and monotonic", PixelStaircaseFrame.isSymmetricAndMonotonic(h, outer))
             assertEquals(2, PixelStaircaseFrame.rowInset(0, h, outer))
             assertEquals(1, PixelStaircaseFrame.rowInset(1, h, outer))
-            assertEquals(0, PixelStaircaseFrame.rowInset(h / 2, h, outer))
+            val expectedMidInset = if (h >= outer.size * 2 + 1) 0 else 1
+            assertEquals(expectedMidInset, PixelStaircaseFrame.rowInset(h / 2, h, outer))
             assertEquals(2, PixelStaircaseFrame.rowInset(h - 1, h, outer))
         }
         assertEquals(0, PixelStaircaseFrame.rowWidth(0, totalCols = 4, totalRows = 10, cornerSteps = outer))

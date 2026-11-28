@@ -51,7 +51,7 @@ object PixelGridMetrics {
         val safeCellH = cellH.coerceAtLeast(0)
         val floorScale = minScale.coerceAtLeast(1)
 
-        val fitScale = if (safeCellW == 0 || safeCellH == 0) {
+        val fitScale = if (safeCellW == 0 || safeCellH == 0 || baseW <= 0 || baseH <= 0) {
             floorScale
         } else {
             minOf(safeCellW / safeBaseW, safeCellH / safeBaseH).coerceAtLeast(1)

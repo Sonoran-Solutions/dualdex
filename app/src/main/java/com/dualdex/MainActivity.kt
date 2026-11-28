@@ -44,6 +44,8 @@ import com.dualdex.emulator.SmartFastForward
 import com.dualdex.emulator.SaveStateManager
 import com.dualdex.emulator.ShaderFilter
 import com.dualdex.emulator.RomUriPermissionManager
+import com.dualdex.emulator.storage.SaveBackupExporter
+import com.dualdex.emulator.storage.UserFacingErrorMapper
 import com.dualdex.romhack.ProfileLoader
 import com.dualdex.romhack.RomCompatibilityMessages
 import com.dualdex.romhack.RomHackDetector
@@ -77,6 +79,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
     private var loadedProfiles: List<RomHackProfile> = emptyList()
     private val audioDriver = AudioDriver(32768)
     private var romScanJob: kotlinx.coroutines.Job? = null
+    @Volatile private var coreLoadFailureMessage: String? = null
 
     private fun dpToPx(dp: Int): Int = (dp * resources.displayMetrics.density).toInt()
 
@@ -116,20 +119,31 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
     private fun quickStateShortcut(save: Boolean) {
         val identity = viewModel.activeRomIdentity.value?.takeIf { it.isValid } ?: return
         if (!save && !LibretroCoreCoordinator.defaultInstance.raHardcorePolicy.mayLoadSaveState) {
-            Toast.makeText(this, "Save state loading is disabled in RetroAchievements Hardcore mode.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(
+                this,
+                UserFacingErrorMapper.invalidOrIncompatibleSaveState("Quick Save", hardcoreBlocked = true),
+                Toast.LENGTH_SHORT
+            ).show()
             return
         }
         CoroutineScope(Dispatchers.IO).launch {
-            val ok = try {
-                if (save) saveStateManager.quickSave(identity) else saveStateManager.quickLoad(identity)
+            val msg = try {
+                if (save) {
+                    if (saveStateManager.quickSave(identity)) "Quick saved"
+                    else UserFacingErrorMapper.saveStateWriteFailed("Quick Save")
+                } else {
+                    val outcome = saveStateManager.quickLoadDetailed(identity)
+                    if (outcome.success) "Quick loaded"
+                    else outcome.userMessage ?: UserFacingErrorMapper.invalidOrIncompatibleSaveState("Quick Save")
+                }
             } catch (e: Exception) {
-                false
+                UserFacingErrorMapper.fromThrowable(
+                    e,
+                    if (save) UserFacingErrorMapper.ErrorContext.SAVE_STATE_SAVE
+                    else UserFacingErrorMapper.ErrorContext.SAVE_STATE_LOAD
+                )
             }
             withContext(Dispatchers.Main) {
-                val msg = when {
-                    save -> if (ok) "Quick saved" else "Quick save failed"
-                    else -> if (ok) "Quick loaded" else "No quick save found"
-                }
                 Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
             }
         }
@@ -152,13 +166,23 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
 
     private val chooseSavesFolderLauncher = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
         if (uri != null) {
-            try {
+            val permissionGranted = try {
                 contentResolver.takePersistableUriPermission(
                     uri,
                     Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                 )
+                true
             } catch (e: Exception) {
                 Log.w("DualDex", "Could not take persistable URI permission for saves: ${e.message}")
+                false
+            }
+            if (!permissionGranted) {
+                Toast.makeText(
+                    this,
+                    UserFacingErrorMapper.revokedOrMissingSafUri(UserFacingErrorMapper.SafTarget.SAVES_FOLDER),
+                    Toast.LENGTH_LONG
+                ).show()
+                return@registerForActivityResult
             }
             settingsManager.savesFolderUri = uri.toString()
             CoroutineScope(Dispatchers.IO).launch {
@@ -188,7 +212,11 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                 settingsManager.shareSavesFolderUri = uri.toString()
                 Toast.makeText(this, "Save sharing on: saves are copied as <rom>.sav", Toast.LENGTH_SHORT).show()
             } catch (e: Exception) {
-                Toast.makeText(this, "Could not get write access to that folder", Toast.LENGTH_LONG).show()
+                Toast.makeText(
+                    this,
+                    UserFacingErrorMapper.revokedOrMissingSafUri(UserFacingErrorMapper.SafTarget.SHARE_FOLDER),
+                    Toast.LENGTH_LONG
+                ).show()
             }
             companionPresentation?.refreshSavesTab()
             currentCompanionScreenView?.refreshSavesTab()
@@ -203,14 +231,18 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                 return@registerForActivityResult
             }
             CoroutineScope(Dispatchers.IO).launch {
-                val success = saveStateManager.importBatterySave(identity, uri)
+                val outcome = saveStateManager.importBatterySaveDetailed(identity, uri)
                 withContext(Dispatchers.Main) {
-                    if (success) {
+                    if (outcome.success) {
                         Toast.makeText(this@MainActivity, "Imported battery save! Core reset to load save.", Toast.LENGTH_LONG).show()
                         companionPresentation?.refreshSavesTab()
                         currentCompanionScreenView?.refreshSavesTab()
                     } else {
-                        Toast.makeText(this@MainActivity, "Failed to import battery save (.sav): invalid format or size", Toast.LENGTH_LONG).show()
+                        Toast.makeText(
+                            this@MainActivity,
+                            outcome.userMessage ?: UserFacingErrorMapper.invalidBatterySave(),
+                            Toast.LENGTH_LONG
+                        ).show()
                     }
                 }
             }
@@ -225,13 +257,33 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                 return@registerForActivityResult
             }
             CoroutineScope(Dispatchers.IO).launch {
-                val success = saveStateManager.exportBatterySave(identity, uri)
+                val outcome = saveStateManager.exportBatterySaveDetailed(identity, uri)
                 withContext(Dispatchers.Main) {
-                    if (success) {
+                    if (outcome.success) {
                         Toast.makeText(this@MainActivity, "Exported battery save successfully!", Toast.LENGTH_LONG).show()
                     } else {
-                        Toast.makeText(this@MainActivity, "Failed to export battery save: SRAM capture failed", Toast.LENGTH_LONG).show()
+                        Toast.makeText(
+                            this@MainActivity,
+                            outcome.userMessage ?: UserFacingErrorMapper.batterySaveExportFailed(),
+                            Toast.LENGTH_LONG
+                        ).show()
                     }
+                }
+            }
+        }
+    }
+
+    private val exportAllSavesLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri: Uri? ->
+        if (uri != null) {
+            CoroutineScope(Dispatchers.IO).launch {
+                val result = saveStateManager.exportAllSavesBackup(uri)
+                saveStateManager.publishBackupStatus(result)
+                withContext(Dispatchers.Main) {
+                    val statusMsg = saveStateManager.backupStatus.value?.message
+                        ?: UserFacingErrorMapper.backupExportFailed()
+                    Toast.makeText(this@MainActivity, statusMsg, Toast.LENGTH_LONG).show()
+                    companionPresentation?.refreshSavesTab()
+                    currentCompanionScreenView?.refreshSavesTab()
                 }
             }
         }
@@ -318,10 +370,16 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                 val loaded = LibretroCoreCoordinator.defaultInstance.loadCore(coreFile.absolutePath)
                 Log.i("DualDex", "Loaded mGBA Libretro core: $loaded (path=${coreFile.absolutePath})")
                 if (loaded) {
+                    coreLoadFailureMessage = null
                     audioDriver.start()
+                } else {
+                    coreLoadFailureMessage = UserFacingErrorMapper.missingCore()
+                    Toast.makeText(this, coreLoadFailureMessage, Toast.LENGTH_LONG).show()
                 }
             } else {
                 Log.w("DualDex", "Core file not found in $libDir")
+                coreLoadFailureMessage = UserFacingErrorMapper.missingCore()
+                Toast.makeText(this, coreLoadFailureMessage, Toast.LENGTH_LONG).show()
             }
 
             // 4. Register DisplayManager listener for AYN Thor secondary display
@@ -351,6 +409,9 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
             )
             com.dualdex.emulator.storage.SaveShareStore.requestFolderPicker = { initial ->
                 runOnUiThread { chooseShareSavesFolderLauncher.launch(initial) }
+            }
+            SaveBackupExporter.requestBackupExport = {
+                runOnUiThread { exportAllSavesLauncher.launch(SaveBackupExporter.suggestedFileName()) }
             }
 
             // 6. Setup display UI
@@ -410,7 +471,11 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
             if (savedInstanceState == null) handleLaunchIntent(intent)
         } catch (e: Throwable) {
             Log.e("DualDex", "Fatal error in onCreate: ${e.message}", e)
-            Toast.makeText(this, "Startup error: ${e.message}", Toast.LENGTH_LONG).show()
+            Toast.makeText(
+                this,
+                UserFacingErrorMapper.fromThrowable(e, UserFacingErrorMapper.ErrorContext.STARTUP),
+                Toast.LENGTH_LONG
+            ).show()
         }
     }
 
@@ -503,19 +568,16 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                             currentCompanionScreenView?.refreshHomeScreen()
                             Toast.makeText(
                                 this@MainActivity,
-                                RomUriPermissionManager.RECOVERY_MESSAGE,
-                                Toast.LENGTH_LONG
-                            ).show()
-                        } else if (result.isAccessError) {
-                            Toast.makeText(
-                                this@MainActivity,
-                                RomUriPermissionManager.RECOVERY_MESSAGE,
+                                UserFacingErrorMapper.revokedOrMissingSafUri(UserFacingErrorMapper.SafTarget.ROM),
                                 Toast.LENGTH_LONG
                             ).show()
                         } else {
                             Toast.makeText(
                                 this@MainActivity,
-                                "Error opening ROM: ${result.reason}",
+                                UserFacingErrorMapper.forRomSwitchFailure(
+                                    failure = result,
+                                    coreMissing = coreLoadFailureMessage != null
+                                ),
                                 Toast.LENGTH_LONG
                             ).show()
                         }
@@ -895,6 +957,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         currentCompanionScreenView?.release()
         com.dualdex.library.PatchFlow.pickPatchRequest = null
         com.dualdex.emulator.storage.SaveShareStore.requestFolderPicker = null
+        SaveBackupExporter.requestBackupExport = null
         super.onDestroy()
         val owner = CoreOwner.process.release(this)
         val identity = viewModel.activeRomIdentity.value

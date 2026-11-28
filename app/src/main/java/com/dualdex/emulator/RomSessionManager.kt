@@ -5,6 +5,7 @@ import android.net.Uri
 import android.util.Log
 import com.dualdex.cheats.CheatManager
 import com.dualdex.companion.CompanionViewModel
+import com.dualdex.emulator.storage.UserFacingErrorMapper
 import com.dualdex.pokemon.GameDataPackRegistry
 import com.dualdex.pokemon.HydrationResult
 import com.dualdex.pokemon.RomIconDecoder
@@ -105,7 +106,10 @@ open class RomSessionManager(
         onEmulationPause: (() -> Unit)? = null,
         onEmulationResume: (() -> Unit)? = null
     ): SwitchResult {
-        if (uri == null) return SwitchResult.Failure(reason = "ROM URI is null", isAccessError = true)
+        if (uri == null) return SwitchResult.Failure(
+            reason = UserFacingErrorMapper.revokedOrMissingSafUri(UserFacingErrorMapper.SafTarget.ROM),
+            isAccessError = true
+        )
         return executeSwitch(
             streamProvider = { openRomStream(uri) },
             identifierStr = uri.toString(),
@@ -157,21 +161,21 @@ open class RomSessionManager(
                 } catch (e: SecurityException) {
                     Log.w(TAG, "SecurityException opening ROM stream: ${e.message}")
                     return@withLock SwitchResult.Failure(
-                        reason = "Permission denied accessing ROM stream: ${e.message}",
+                        reason = UserFacingErrorMapper.revokedOrMissingSafUri(UserFacingErrorMapper.SafTarget.ROM),
                         isAccessError = true,
                         cause = e
                     )
                 } catch (e: java.io.FileNotFoundException) {
                     Log.w(TAG, "FileNotFoundException opening ROM stream: ${e.message}")
                     return@withLock SwitchResult.Failure(
-                        reason = "ROM file not found: ${e.message}",
+                        reason = UserFacingErrorMapper.revokedOrMissingSafUri(UserFacingErrorMapper.SafTarget.ROM),
                         isAccessError = true,
                         cause = e
                     )
                 } catch (e: Exception) {
                     Log.w(TAG, "Exception opening ROM stream: ${e.message}")
                     return@withLock SwitchResult.Failure(
-                        reason = "Failed to open ROM stream from source: ${e.message}",
+                        reason = UserFacingErrorMapper.fromThrowable(e, UserFacingErrorMapper.ErrorContext.ROM_OPEN),
                         isAccessError = true,
                         cause = e
                     )
@@ -179,7 +183,7 @@ open class RomSessionManager(
 
                 if (inputStream == null) {
                     return@withLock SwitchResult.Failure(
-                        reason = "ROM stream provider returned null (access denied or file missing)",
+                        reason = UserFacingErrorMapper.revokedOrMissingSafUri(UserFacingErrorMapper.SafTarget.ROM),
                         isAccessError = true
                     )
                 }
@@ -190,7 +194,7 @@ open class RomSessionManager(
                     try { inputStream.close() } catch (_: Exception) {}
                     Log.w(TAG, "Failed to create cache file for ROM: ${e.message}", e)
                     return@withLock SwitchResult.Failure(
-                        reason = "Failed to create local cache file: ${e.message}",
+                        reason = UserFacingErrorMapper.romCacheWriteFailed(),
                         isAccessError = false,
                         cause = e
                     )
@@ -224,7 +228,7 @@ open class RomSessionManager(
                     val cause = e.cause ?: e
                     Log.w(TAG, "Exception reading ROM source stream: ${cause.message}")
                     return@withLock SwitchResult.Failure(
-                        reason = "Failed to read ROM stream from source: ${cause.message}",
+                        reason = UserFacingErrorMapper.fromThrowable(cause, UserFacingErrorMapper.ErrorContext.ROM_OPEN),
                         isAccessError = true,
                         cause = cause
                     )
@@ -233,7 +237,7 @@ open class RomSessionManager(
                     val cause = e.cause ?: e
                     Log.w(TAG, "Exception writing ROM to cache: ${cause.message}")
                     return@withLock SwitchResult.Failure(
-                        reason = "Failed to write ROM to local cache: ${cause.message}",
+                        reason = UserFacingErrorMapper.romCacheWriteFailed(),
                         isAccessError = false,
                         cause = cause
                     )
@@ -241,7 +245,7 @@ open class RomSessionManager(
                     if (tmpIncoming.exists()) tmpIncoming.delete()
                     Log.w(TAG, "Unexpected error copying ROM: ${e.message}")
                     return@withLock SwitchResult.Failure(
-                        reason = "Unexpected error copying ROM: ${e.message}",
+                        reason = UserFacingErrorMapper.fromThrowable(e, UserFacingErrorMapper.ErrorContext.ROM_OPEN),
                         isAccessError = false,
                         cause = e
                     )
@@ -251,7 +255,7 @@ open class RomSessionManager(
                 if (bytesCopied == 0L || !tmpIncoming.exists() || incomingLength == 0L) {
                     if (tmpIncoming.exists()) tmpIncoming.delete()
                     return@withLock SwitchResult.Failure(
-                        reason = "ROM stream was empty or zero bytes read",
+                        reason = UserFacingErrorMapper.invalidRom(),
                         isAccessError = true
                     )
                 }
@@ -259,7 +263,7 @@ open class RomSessionManager(
                 val hash = RomIdentity.calculateSha256(tmpIncoming)
                 if (hash.isEmpty() || hash.length != 64) {
                     if (tmpIncoming.exists()) tmpIncoming.delete()
-                    return@withLock SwitchResult.Failure("Failed to compute SHA-256 for incoming ROM")
+                    return@withLock SwitchResult.Failure(UserFacingErrorMapper.invalidRom())
                 }
 
                 val cachedRomFile = File(romCacheDir, "$hash.gba")
@@ -286,22 +290,19 @@ open class RomSessionManager(
                     }
                     if (!installed) {
                         if (tmpIncoming.exists()) tmpIncoming.delete()
-                        return@withLock SwitchResult.Failure("Failed to install ROM into cache: ${cachedRomFile.name}")
+                        return@withLock SwitchResult.Failure(UserFacingErrorMapper.romCacheWriteFailed())
                     }
                 } else {
                     tmpIncoming.delete()
                 }
 
                 // Verify cache installation: existence, size, and re-hash
-                if (!cachedRomFile.exists()) {
-                    return@withLock SwitchResult.Failure("Cached ROM file does not exist after install: ${cachedRomFile.name}")
-                }
-                if (cachedRomFile.length() != incomingLength) {
-                    return@withLock SwitchResult.Failure("Cached ROM file size mismatch: expected $incomingLength, got ${cachedRomFile.length()}")
+                if (!cachedRomFile.exists() || cachedRomFile.length() != incomingLength) {
+                    return@withLock SwitchResult.Failure(UserFacingErrorMapper.romCacheWriteFailed())
                 }
                 val finalHash = RomIdentity.calculateSha256(cachedRomFile)
                 if (!finalHash.equals(hash, ignoreCase = true)) {
-                    return@withLock SwitchResult.Failure("Cached ROM SHA-256 verification failed: expected $hash, got $finalHash")
+                    return@withLock SwitchResult.Failure(UserFacingErrorMapper.romCacheWriteFailed())
                 }
 
                 val detection = RomHackDetector.detectCompatibility(cachedRomFile, loadedProfiles, preferredTitle)
@@ -312,7 +313,7 @@ open class RomSessionManager(
                 if (!newIdentity.isValid || !newIdentity.sha256.equals(finalHash, ignoreCase = true) ||
                     !detection.sha256.equals(finalHash, ignoreCase = true)
                 ) {
-                    return@withLock SwitchResult.Failure("Computed invalid ROM identity for ${cachedRomFile.name}")
+                    return@withLock SwitchResult.Failure(UserFacingErrorMapper.invalidRom())
                 }
 
                 val runtimePack = runtimeTableConfigs[finalHash.lowercase()]
@@ -418,14 +419,19 @@ open class RomSessionManager(
                     audioDriver?.start()
                     viewModel?.startPolling(100L)
                     onEmulationResume?.invoke()
-                    return@withLock SwitchResult.Failure("Could not safely flush previous game save. ROM switch aborted.")
+                    return@withLock SwitchResult.Failure(UserFacingErrorMapper.romFlushBeforeSwitchFailed())
                 }
 
                 if (!switchSuccess) {
                     saveStateManager.activeIdentity = null
                     viewModel?.clearRomSession()
                     viewModel?.stopPolling()
-                    return@withLock SwitchResult.Failure(switchFailureReason ?: "Core rejected ROM file")
+                    return@withLock SwitchResult.Failure(
+                        UserFacingErrorMapper.sanitizeUserMessage(
+                            switchFailureReason,
+                            UserFacingErrorMapper.invalidRom()
+                        )
+                    )
                 }
 
                 // 4. Post-switch initialization: audio and settings
@@ -479,7 +485,7 @@ open class RomSessionManager(
                     viewModel?.stopPolling()
                 }
                 return@withLock SwitchResult.Failure(
-                    reason = "Exception during ROM switch: ${e.message}",
+                    reason = UserFacingErrorMapper.fromThrowable(e, UserFacingErrorMapper.ErrorContext.ROM_OPEN),
                     isAccessError = false,
                     cause = e
                 )

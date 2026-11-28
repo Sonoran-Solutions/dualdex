@@ -10,10 +10,13 @@ import com.dualdex.emulator.storage.MigrationResult
 import com.dualdex.emulator.storage.MirrorStatus
 import com.dualdex.emulator.storage.RomSaveMetadata
 import com.dualdex.emulator.storage.SafMirrorStore
+import com.dualdex.emulator.storage.SaveBackupExporter
 import com.dualdex.emulator.storage.SaveShareStore
 import com.dualdex.emulator.storage.SaveStateFiles
 import com.dualdex.emulator.storage.SaveWriteResult
+import com.dualdex.emulator.storage.UserFacingErrorMapper
 import com.dualdex.settings.SettingsManager
+import com.dualdex.settings.StorageSchemaMigration
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -58,6 +61,17 @@ sealed class PreserveAutoResumeResult {
     data class Failed(val reason: String) : PreserveAutoResumeResult()
 }
 
+data class SaveOpOutcome(
+    val success: Boolean,
+    val userMessage: String? = null
+)
+
+data class BackupStatus(
+    val isSuccess: Boolean,
+    val message: String,
+    val timestampMs: Long = System.currentTimeMillis()
+)
+
 open class SaveStateManager(
     private val context: Context? = null,
     private val customBaseDir: File? = null,
@@ -89,6 +103,8 @@ open class SaveStateManager(
     private var romSessionGeneration: Long = 0L
     private val _preservedAutoResume = MutableStateFlow<PreservedAutoResume?>(null)
     val preservedAutoResume: StateFlow<PreservedAutoResume?> = _preservedAutoResume.asStateFlow()
+    private val _backupStatus = MutableStateFlow<BackupStatus?>(null)
+    val backupStatus: StateFlow<BackupStatus?> = _backupStatus.asStateFlow()
     private var failedAutoResumePreservationGeneration: Long? = null
 
     var activeIdentity: RomIdentity? = null
@@ -382,8 +398,21 @@ open class SaveStateManager(
         slotIndex: Int,
         profileName: String? = null,
         profileId: String? = null
-    ): Boolean = synchronized(globalSaveLock) {
-        if (refuse("loadSlot", identity)) return false
+    ): Boolean = loadSlotDetailed(identity, slotIndex, profileName, profileId).success
+
+    fun loadSlotDetailed(
+        identity: RomIdentity,
+        slotIndex: Int,
+        profileName: String? = null,
+        profileId: String? = null
+    ): SaveOpOutcome = synchronized(globalSaveLock) {
+        val label = "Slot $slotIndex"
+        if (refuse("loadSlot", identity)) {
+            return SaveOpOutcome(false, UserFacingErrorMapper.invalidOrIncompatibleSaveState(label))
+        }
+        if (!coreCoordinator.raHardcorePolicy.mayLoadSaveState) {
+            return SaveOpOutcome(false, UserFacingErrorMapper.invalidOrIncompatibleSaveState(label, hardcoreBlocked = true))
+        }
         val fileName = SaveStateFiles.slotState(slotIndex)
         val loaded = loadStateFile(identity, fileName, snapshotUndo = true)
         if (loaded) {
@@ -391,8 +420,9 @@ open class SaveStateManager(
             if (preservedAutoResumeFor(identity)?.resumeFileName == fileName) {
                 clearPreservedAutoResumeLocked(identity)
             }
+            return SaveOpOutcome(true)
         }
-        return loaded
+        return SaveOpOutcome(false, UserFacingErrorMapper.invalidOrIncompatibleSaveState(label))
     }
 
     /** Reverts the most recent slot/quick load by restoring the state captured just before it. */
@@ -445,16 +475,29 @@ open class SaveStateManager(
         identity: RomIdentity,
         profileName: String? = null,
         profileId: String? = null
-    ): Boolean = synchronized(globalSaveLock) {
-        if (refuse("quickLoad", identity)) return false
+    ): Boolean = quickLoadDetailed(identity, profileName, profileId).success
+
+    fun quickLoadDetailed(
+        identity: RomIdentity,
+        profileName: String? = null,
+        profileId: String? = null
+    ): SaveOpOutcome = synchronized(globalSaveLock) {
+        val label = "Quick Save"
+        if (refuse("quickLoad", identity)) {
+            return SaveOpOutcome(false, UserFacingErrorMapper.invalidOrIncompatibleSaveState(label))
+        }
+        if (!coreCoordinator.raHardcorePolicy.mayLoadSaveState) {
+            return SaveOpOutcome(false, UserFacingErrorMapper.invalidOrIncompatibleSaveState(label, hardcoreBlocked = true))
+        }
         val loaded = loadStateFile(identity, SaveStateFiles.QUICK_SAVE, snapshotUndo = true)
         if (loaded) {
             AtomicSaveFile.clearAutoLoadExcluded(getCanonicalFile(identity, SaveStateFiles.QUICK_SAVE))
             if (preservedAutoResumeFor(identity)?.resumeFileName == SaveStateFiles.QUICK_SAVE) {
                 clearPreservedAutoResumeLocked(identity)
             }
+            return SaveOpOutcome(true)
         }
-        return loaded
+        return SaveOpOutcome(false, UserFacingErrorMapper.invalidOrIncompatibleSaveState(label))
     }
 
     private fun deleteDurablePreservedMarkerLocked(identity: RomIdentity) {
@@ -921,21 +964,26 @@ open class SaveStateManager(
         )
     }
 
-    fun importBatterySave(identity: RomIdentity, inputStream: InputStream): Boolean = synchronized(globalSaveLock) {
-        if (refuse("importBatterySave", identity)) return false
+    fun importBatterySave(identity: RomIdentity, inputStream: InputStream): Boolean =
+        importBatterySaveDetailed(identity, inputStream).success
+
+    fun importBatterySaveDetailed(identity: RomIdentity, inputStream: InputStream): SaveOpOutcome = synchronized(globalSaveLock) {
+        if (refuse("importBatterySave", identity)) {
+            return SaveOpOutcome(false, UserFacingErrorMapper.invalidBatterySave())
+        }
 
         try {
             val rawBytes = inputStream.use { it.readBytes() }
             if (rawBytes.isEmpty()) {
                 Log.e(TAG, "Import rejected: input bytes are empty")
-                return false
+                return SaveOpOutcome(false, UserFacingErrorMapper.invalidBatterySave())
             }
 
             // 1. Determine active core's expected SRAM size (FAIL CLOSED if not determinable)
             val coreRamSize = nativeGetSaveRamSize()
             if (coreRamSize <= 0) {
                 Log.e(TAG, "Import rejected: loaded core SRAM size cannot be determined ($coreRamSize)")
-                return false
+                return SaveOpOutcome(false, UserFacingErrorMapper.invalidBatterySave())
             }
             val expectedRamSize = coreRamSize.toInt()
 
@@ -951,7 +999,13 @@ open class SaveStateManager(
             // 3. Require normalized size to match active game's expected SRAM size
             if (cleanBytes.size != expectedRamSize) {
                 Log.e(TAG, "Import rejected: candidate file size ${cleanBytes.size} != expected SRAM size $expectedRamSize")
-                return false
+                return SaveOpOutcome(
+                    false,
+                    UserFacingErrorMapper.invalidBatterySave(
+                        expectedBytes = expectedRamSize,
+                        actualBytes = cleanBytes.size
+                    )
+                )
             }
 
             val sramBackup = File(stagingDir, "${identity.storageKey}__import_rollback.sav")
@@ -999,7 +1053,7 @@ open class SaveStateManager(
             }
 
             if (!transactionSuccess) {
-                return false
+                return SaveOpOutcome(false, UserFacingErrorMapper.invalidBatterySave())
             }
 
             // 7. Mirror to SAF and record metadata
@@ -1009,10 +1063,13 @@ open class SaveStateManager(
             clearAutoResume(identity)
 
             Log.i(TAG, "Import battery save succeeded for ${identity.storageKey} ($expectedRamSize bytes)")
-            return true
+            return SaveOpOutcome(true)
         } catch (e: Exception) {
             Log.e(TAG, "Error importing battery save: ${e.message}", e)
-            return false
+            return SaveOpOutcome(
+                false,
+                UserFacingErrorMapper.fromThrowable(e, UserFacingErrorMapper.ErrorContext.BATTERY_SAVE_IMPORT)
+            )
         }
     }
 
@@ -1071,25 +1128,95 @@ open class SaveStateManager(
         return true
     }
 
-    fun importBatterySave(identity: RomIdentity, uri: Uri): Boolean {
+    fun importBatterySave(identity: RomIdentity, uri: Uri): Boolean =
+        importBatterySaveDetailed(identity, uri).success
+
+    fun importBatterySaveDetailed(identity: RomIdentity, uri: Uri): SaveOpOutcome {
         return try {
-            context?.contentResolver?.openInputStream(uri)?.use { stream ->
-                importBatterySave(identity, stream)
-            } ?: false
+            val stream = context?.contentResolver?.openInputStream(uri)
+                ?: return SaveOpOutcome(false, UserFacingErrorMapper.revokedOrMissingSafUri(UserFacingErrorMapper.SafTarget.GENERAL))
+            stream.use { importBatterySaveDetailed(identity, it) }
         } catch (e: Exception) {
             Log.e(TAG, "Error opening import URI: ${e.message}", e)
-            false
+            SaveOpOutcome(
+                false,
+                UserFacingErrorMapper.fromThrowable(e, UserFacingErrorMapper.ErrorContext.BATTERY_SAVE_IMPORT)
+            )
         }
     }
 
-    fun exportBatterySave(identity: RomIdentity, uri: Uri): Boolean {
+    fun exportBatterySave(identity: RomIdentity, uri: Uri): Boolean =
+        exportBatterySaveDetailed(identity, uri).success
+
+    fun exportBatterySaveDetailed(identity: RomIdentity, uri: Uri): SaveOpOutcome {
         return try {
-            context?.contentResolver?.openOutputStream(uri)?.use { stream ->
-                exportBatterySave(identity, stream)
-            } ?: false
+            val stream = context?.contentResolver?.openOutputStream(uri)
+                ?: return SaveOpOutcome(false, UserFacingErrorMapper.batterySaveExportFailed())
+            val ok = stream.use { exportBatterySave(identity, it) }
+            if (ok) SaveOpOutcome(true) else SaveOpOutcome(false, UserFacingErrorMapper.batterySaveExportFailed())
         } catch (e: Exception) {
             Log.e(TAG, "Error opening export URI: ${e.message}", e)
-            false
+            SaveOpOutcome(
+                false,
+                UserFacingErrorMapper.fromThrowable(e, UserFacingErrorMapper.ErrorContext.BATTERY_SAVE_EXPORT)
+            )
+        }
+    }
+
+    /**
+     * Exports all canonical battery saves (`.sav`) and save states across every ROM into a
+     * deterministic ZIP archive with `manifest.json`.
+     */
+    fun exportAllSavesBackup(outputStream: OutputStream): SaveBackupExporter.ExportResult = synchronized(globalSaveLock) {
+        val active = activeIdentity?.takeIf { it.isValid }
+        if (active != null && isLoadedRom(active)) {
+            // Best-effort flush of live SRAM before snapshotting all saves.
+            flushBatterySave(active, mirrorSafAsync = false)
+        }
+        val schemaVersion = settingsManager?.storageSchemaVersion ?: StorageSchemaMigration.CURRENT_STORAGE_SCHEMA_VERSION
+        SaveBackupExporter.exportToStream(
+            canonicalBaseDir = canonicalBaseDir,
+            outputStream = outputStream,
+            stagingDir = stagingDir,
+            storageSchemaVersion = schemaVersion
+        )
+    }
+
+    fun exportAllSavesBackup(uri: Uri): SaveBackupExporter.ExportResult {
+        return try {
+            val stream = context?.contentResolver?.openOutputStream(uri)
+                ?: return SaveBackupExporter.ExportResult.Failure(
+                    UserFacingErrorMapper.revokedOrMissingSafUri(UserFacingErrorMapper.SafTarget.BACKUP_DOCUMENT)
+                )
+            stream.use { exportAllSavesBackup(it) }
+        } catch (e: Exception) {
+            Log.e(TAG, "Error exporting all saves backup: ${e.message}", e)
+            SaveBackupExporter.ExportResult.Failure(
+                UserFacingErrorMapper.fromThrowable(e, UserFacingErrorMapper.ErrorContext.BACKUP_EXPORT),
+                e
+            )
+        }
+    }
+
+    fun publishBackupStatus(result: SaveBackupExporter.ExportResult) {
+        _backupStatus.value = when (result) {
+            is SaveBackupExporter.ExportResult.Success -> {
+                val msg = if (result.fileCount == 0) {
+                    "Backup archive created (no saved games on disk yet)."
+                } else {
+                    "Backed up ${result.fileCount} save file(s) across ${result.romCount} game(s)."
+                }
+                BackupStatus(isSuccess = true, message = msg)
+            }
+            is SaveBackupExporter.ExportResult.Failure -> {
+                BackupStatus(
+                    isSuccess = false,
+                    message = UserFacingErrorMapper.sanitizeUserMessage(
+                        result.reason,
+                        UserFacingErrorMapper.backupExportFailed()
+                    )
+                )
+            }
         }
     }
 

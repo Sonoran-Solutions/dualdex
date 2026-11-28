@@ -1,6 +1,9 @@
 package com.dualdex
 
+import com.dualdex.emulator.CoreLocator
+import com.dualdex.emulator.CoreProvenance
 import com.dualdex.romhack.RomCompatibilityStatus
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -54,16 +57,20 @@ class DiagnosticsFormatterTest {
                 smartFastForward = false,
                 moveTileDamage = true,
                 moveTileEffectiveness = true
-            )
+            ),
+            coreVersion = CoreProvenance.diagnosticsSummary("arm64-v8a", CoreLocator.CANONICAL_CORE_FILENAME),
+            activeRomTitle = "Pokemon Heart & Soul"
         )
 
         val formatted = DiagnosticsFormatter.format(snapshot)
 
         assertTrue(formatted.contains("### DualDex Diagnostics"))
         assertTrue(formatted.contains("DualDex 0.9.0-beta.1 (versionCode 7, release)"))
+        assertTrue(formatted.contains("- **Core:** mGBA 0.11-1-e31759b (libretro, commit e31759b, NDK r27c / clang 18.0.3, MPL-2.0, arm64-v8a)"))
         assertTrue(formatted.contains("14 (SDK 34)"))
         assertTrue(formatted.contains("AYN / Thor (ABI: arm64-v8a)"))
         assertTrue(formatted.contains("2 (id=0 1920x1080 [default], id=1 1240x1080 [presentation])"))
+        assertTrue(formatted.contains("- **ROM Title:** Pokemon Heart & Soul"))
         assertTrue(formatted.contains("- **ROM SHA-256:** $sampleSha256"))
         assertTrue(formatted.contains("Pokemon Heart & Soul 2.0.5 (`heart_and_soul_205`)"))
         assertTrue(formatted.contains("VERIFIED (exactRuntimeVerified=true)"))
@@ -146,16 +153,19 @@ class DiagnosticsFormatterTest {
             exactRuntimeVerified = false,
             engine = "Unknown",
             baseGame = "Unknown",
-            capabilities = CompanionCapabilitiesSummary()
+            capabilities = CompanionCapabilitiesSummary(),
+            activeRomTitle = "Stale ROM Title"
         )
 
         val formatted = DiagnosticsFormatter.format(snapshot)
 
+        assertTrue(formatted.contains("- **ROM Title:** none"))
         assertTrue(formatted.contains("- **ROM SHA-256:** none"))
         assertTrue(formatted.contains("- **Profile:** none"))
         assertTrue(formatted.contains("- **Compatibility:** none (no ROM loaded)"))
         assertTrue(formatted.contains("- **Engine / Base Game:** none"))
         assertTrue(formatted.contains("Enabled: none"))
+        assertFalse(formatted.contains("Stale ROM Title"))
     }
 
     @Test
@@ -192,13 +202,96 @@ class DiagnosticsFormatterTest {
         assertFalse("Must not leak .gba filename", formatted.contains(".gba"))
         assertTrue(formatted.contains("- **ROM SHA-256:** none"))
 
-        // Also test when SHA-256 IS valid, path-like strings in profile fields are still redacted
-        val validShaWithLeakyProfile = snapshot.copy(activeRomSha256 = sampleSha256)
+        // Also test when SHA-256 IS valid, path-like strings in profile fields and ROM title are still redacted
+        val validShaWithLeakyProfile = snapshot.copy(
+            activeRomSha256 = sampleSha256,
+            activeRomTitle = leakyPath
+        )
         val formattedWithSha = DiagnosticsFormatter.format(validShaWithLeakyProfile)
         assertFalse(formattedWithSha.contains("file://"))
         assertFalse(formattedWithSha.contains("/storage/"))
         assertFalse(formattedWithSha.contains("/sdcard/"))
         assertFalse(formattedWithSha.contains(".gba"))
+        assertFalse(formattedWithSha.contains("secret_hack"))
+        assertTrue(formattedWithSha.contains("- **ROM Title:** [redacted]"))
         assertTrue(formattedWithSha.contains("[redacted]"))
+    }
+
+    @Test
+    fun format_romTitle_handlesNullBlankAndStripsExtensionsSafely() {
+        val baseSnapshot = DiagnosticsSnapshot(
+            versionName = "0.9.0-dev",
+            versionCode = 1,
+            buildType = "debug",
+            androidRelease = "14",
+            androidSdkInt = 34,
+            deviceManufacturer = "AYN",
+            deviceModel = "Thor",
+            cpuAbi = "arm64-v8a",
+            displays = dualDisplays,
+            activeRomSha256 = sampleSha256,
+            activeProfileId = "vanilla_emerald",
+            activeProfileName = "Pokemon Emerald",
+            compatibilityStatus = RomCompatibilityStatus.VERIFIED,
+            exactRuntimeVerified = true,
+            engine = "Vanilla",
+            baseGame = "Emerald",
+            capabilities = CompanionCapabilitiesSummary()
+        )
+
+        val blankTitle = DiagnosticsFormatter.format(baseSnapshot.copy(activeRomTitle = "   "))
+        assertTrue(blankTitle.contains("- **ROM Title:** none"))
+
+        val nullTitle = DiagnosticsFormatter.format(baseSnapshot.copy(activeRomTitle = null))
+        assertTrue(nullTitle.contains("- **ROM Title:** none"))
+
+        val withExtension = DiagnosticsFormatter.format(baseSnapshot.copy(activeRomTitle = "Pokemon Emerald.gba"))
+        assertTrue(withExtension.contains("- **ROM Title:** Pokemon Emerald"))
+        assertFalse(withExtension.contains(".gba"))
+
+        val withSavExtension = DiagnosticsFormatter.format(baseSnapshot.copy(activeRomTitle = "Pokemon Emerald.sav"))
+        assertTrue(withSavExtension.contains("- **ROM Title:** Pokemon Emerald"))
+        assertFalse(withSavExtension.contains(".sav"))
+
+        val withContentUri = DiagnosticsFormatter.format(
+            baseSnapshot.copy(activeRomTitle = "content://com.android.externalstorage.documents/document/primary%3Aemerald.gba")
+        )
+        assertTrue(withContentUri.contains("- **ROM Title:** [redacted]"))
+        assertFalse(withContentUri.contains("content://"))
+    }
+
+    @Test
+    fun format_coreVersion_handlesFallbackAndMissingCoreHonestly() {
+        val missingCoreSnapshot = DiagnosticsSnapshot(
+            versionName = "0.9.0-dev",
+            versionCode = 1,
+            buildType = "debug",
+            androidRelease = "14",
+            androidSdkInt = 34,
+            deviceManufacturer = "AYN",
+            deviceModel = "Thor",
+            cpuAbi = "arm64-v8a",
+            displays = dualDisplays,
+            activeRomSha256 = null,
+            activeProfileId = null,
+            activeProfileName = null,
+            compatibilityStatus = null,
+            exactRuntimeVerified = false,
+            engine = null,
+            baseGame = null,
+            capabilities = CompanionCapabilitiesSummary(),
+            coreVersion = CoreProvenance.diagnosticsSummary("x86_64", "")
+        )
+        val formattedMissing = DiagnosticsFormatter.format(missingCoreSnapshot)
+        assertTrue(formattedMissing.contains("- **Core:** missing (libmgba_libretro.so not found)"))
+
+        assertEquals(
+            "mGBA 0.11-1-e31759b (libretro, commit e31759b, NDK r27c / clang 18.0.3, MPL-2.0, arm64-v8a)",
+            CoreProvenance.diagnosticsSummary("arm64-v8a", CoreLocator.CANONICAL_CORE_FILENAME)
+        )
+        assertEquals(
+            "mGBA 0.11-1-e31759b (libretro, commit e31759b, NDK r27c / clang 18.0.3, MPL-2.0, binary: mgba_libretro.so)",
+            CoreProvenance.diagnosticsSummary("unknown-abi", CoreLocator.DEV_FALLBACK_CORE_FILENAME)
+        )
     }
 }

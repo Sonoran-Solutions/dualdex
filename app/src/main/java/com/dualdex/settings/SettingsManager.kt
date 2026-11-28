@@ -18,9 +18,14 @@ enum class TriggerShortcutMode(val label: String) {
 
 open class SettingsManager(private val prefs: SharedPreferences) {
 
+    val lastSchemaMigrationOutcome: StorageSchemaMigration.Outcome
+
     init {
-        // Remove credentials and model selection saved by the retired Assistant feature.
-        if (prefs.contains("key_gemini_api_key") || prefs.contains("key_gemini_model")) {
+        lastSchemaMigrationOutcome = StorageSchemaMigration.migrate(prefs)
+        // Only scrub retired keys when the stored schema is not from a newer unsupported version.
+        if (lastSchemaMigrationOutcome !is StorageSchemaMigration.Outcome.UnsupportedNewerSchema &&
+            (prefs.contains("key_gemini_api_key") || prefs.contains("key_gemini_model"))
+        ) {
             prefs.edit()
                 .remove("key_gemini_api_key")
                 .remove("key_gemini_model")
@@ -31,6 +36,12 @@ open class SettingsManager(private val prefs: SharedPreferences) {
     constructor(context: Context) : this(
         context.getSharedPreferences("dualdex_settings", Context.MODE_PRIVATE)
     )
+
+    val storageSchemaVersion: Int
+        get() = prefs.getInt(StorageSchemaMigration.KEY_STORAGE_SCHEMA_VERSION, 0)
+
+    val settingsSchemaVersion: Int
+        get() = prefs.getInt(StorageSchemaMigration.KEY_SETTINGS_SCHEMA_VERSION, 0)
 
     var shaderFilter: ShaderFilter
         get() {
@@ -258,6 +269,9 @@ open class SettingsManager(private val prefs: SharedPreferences) {
         }
 
     companion object {
+        const val STORAGE_SCHEMA_VERSION = StorageSchemaMigration.CURRENT_STORAGE_SCHEMA_VERSION
+        const val SETTINGS_SCHEMA_VERSION = StorageSchemaMigration.CURRENT_SETTINGS_SCHEMA_VERSION
+
         const val MIN_SPEED = 1
         const val MAX_SPEED = 4
 

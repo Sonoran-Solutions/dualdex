@@ -122,6 +122,7 @@ class SaveShareStore(private val context: Context?) {
         @Volatile
         var requestFolderPicker: ((Uri?) -> Unit)? = null
 
+        // Internal compatibility auto-scan paths for external emulator save folders (never shown in UI).
         private val EMULATOR_SAVE_DIRS = listOf(
             "RetroArch/saves/mGBA", "RetroArch/saves/gpSP", "RetroArch/saves/VBA-M",
             "RetroArch/saves/VBA Next", "RetroArch/saves/Beetle GBA", "RetroArch/saves",

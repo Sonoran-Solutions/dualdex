@@ -237,6 +237,9 @@ object RoweDataPack : GameDataPack {
         return staticSpeciesById[nationalDex]
     }
 
+    override fun romSpeciesIdForNationalDex(nationalDex: Int): Int? =
+        hydratedPack?.romSpeciesIdForNationalDex(nationalDex) ?: nationalDex.takeIf { it > 0 }
+
     override fun resolveFormSpecies(rawSpeciesId: Int, rawFormId: Int): Int? =
         hydratedPack?.resolveFormSpecies(rawSpeciesId, rawFormId)
 

@@ -404,13 +404,47 @@ class RuntimeRomDataPackTest {
             awaitWatcherGeneration(core.stateGeneration)
             assertSame("loadSaveRam with active watcher must preserve retained pack", pack, vm.retainedGameDataPackForTest())
 
-            // 1c. Refreshing PC Boxes on the same bound ROM must NOT discard the hydrated pack.
+            // 1c. Refreshing PC Boxes on the same bound ROM must NOT discard the hydrated pack,
+            // including when a queued refresh becomes stale due to a same-ROM resetCore() before
+            // the refresh acquires the core lock.
             vm.refreshPcBox(0)
             val pcDeadline = System.nanoTime() + 2_000_000_000L
             while (vm.pcBoxSnapshot.value.availability == PcBoxAvailability.LOADING && System.nanoTime() < pcDeadline) {
                 Thread.sleep(5L)
             }
             assertSame("refreshPcBox on matching ROM must preserve retained pack", pack, vm.retainedGameDataPackForTest())
+
+            // Queue a refreshPcBox while holding the core lock, advance core generation via
+            // resetCore() on the same ROM before releasing, and confirm the stale refresh rejects
+            // the box read without evicting the hydrated pack.
+            val staleLockEntered = java.util.concurrent.CountDownLatch(1)
+            val releaseStaleLock = java.util.concurrent.CountDownLatch(1)
+            val holder = Thread {
+                core.executeExclusive {
+                    staleLockEntered.countDown()
+                    releaseStaleLock.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                    core.resetCore()
+                }
+            }
+            holder.start()
+            assertTrue(staleLockEntered.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            vm.refreshPcBox(0)
+            releaseStaleLock.countDown()
+            holder.join(5000)
+            awaitWatcherGeneration(core.stateGeneration)
+            val staleDeadline = System.nanoTime() + 2_000_000_000L
+            while (vm.pcBoxSnapshot.value.availability == PcBoxAvailability.LOADING && System.nanoTime() < staleDeadline) {
+                Thread.sleep(5L)
+            }
+            assertSame(
+                "Stale same-ROM refreshPcBox after resetCore must not evict hydrated pack",
+                pack,
+                vm.retainedGameDataPackForTest()
+            )
+            // Verify Gen3VanillaDataPack translates Hoenn National Dex -> ROM internal row consistently.
+            assertEquals(277, Gen3VanillaDataPack.romSpeciesIdForNationalDex(252)) // Treecko
+            assertEquals(305, Gen3VanillaDataPack.romSpeciesIdForNationalDex(277)) // Swellow
+            assertEquals(411, Gen3VanillaDataPack.romSpeciesIdForNationalDex(358)) // Chimecho
 
             // 2. Unloading the core while only the watcher is running must drop the retained
             // RuntimeRomDataPack BEFORE calling the activeGameDataPack getter.

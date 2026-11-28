@@ -645,15 +645,22 @@ class CompanionViewModel(
                         val loaded = coordinator.loadedRomSnapshotLocked()
                         val identity = _activeRomIdentity.value
                         val trust = _runtimeRomTrust.value
-                        val loadedMatches = loaded.coreGeneration == request.coreGeneration &&
-                            loaded.status == LoadedRomStatus.BOUND && identity != null &&
-                            trust.mayReadLiveMemory && loaded.sha256.equals(identity.sha256, ignoreCase = true) &&
+                        val romMatches = loaded.status == LoadedRomStatus.BOUND &&
+                            identity != null &&
+                            trust.mayReadLiveMemory &&
+                            loaded.sha256.equals(identity.sha256, ignoreCase = true) &&
                             loaded.sha256.equals(trust.activeRomSha256, ignoreCase = true)
-                        _pcBoxSnapshot.value = if (loadedMatches) {
-                            coordinator.readPcBoxFromCore(_activeGameId.value, boxIndex)
-                        } else {
-                            invalidateMismatchedLoadedSessionLocked(loaded.coreGeneration)
-                            PcBoxSnapshot.unavailable()
+                        _pcBoxSnapshot.value = when {
+                            !romMatches -> {
+                                invalidateMismatchedLoadedSessionLocked(loaded.coreGeneration)
+                                PcBoxSnapshot.unavailable()
+                            }
+                            loaded.coreGeneration != request.coreGeneration -> {
+                                // Stale box request queued before a same-ROM reset or save-state
+                                // load: reject the box read without evicting the hydrated pack.
+                                PcBoxSnapshot.unavailable()
+                            }
+                            else -> coordinator.readPcBoxFromCore(_activeGameId.value, boxIndex)
                         }
                         pcBoxRequest = null
                     }

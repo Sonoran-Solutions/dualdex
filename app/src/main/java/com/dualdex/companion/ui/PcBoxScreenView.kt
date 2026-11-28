@@ -31,6 +31,7 @@ internal class PcBoxScreenView(
     private var requestedBox = PcBoxSnapshot.CURRENT_BOX
     private var lastIconRomSha: String? = null
     private var lastIconBindingGen: Long = -1L
+    private var lastRenderedVisual: CompanionViewModel.SessionVisualSnapshot? = null
     private val iconBitmaps = HashMap<Int, Bitmap>()
 
     private val previous = DualDexComponents.secondaryButton(context, "‹") { load(snapshot.boxIndex - 1) }
@@ -138,10 +139,13 @@ internal class PcBoxScreenView(
         status.visibility = if (status.text.isEmpty()) View.GONE else View.VISIBLE
 
         val visual = viewModel.sessionVisualSnapshot()
+        lastRenderedVisual = visual
         val pack = visual.pack
         val activeSha = visual.romSha256.orEmpty()
         val currentIconGen = visual.iconBindingGeneration
         if (activeSha != lastIconRomSha || currentIconGen != lastIconBindingGen) {
+            cells.forEach { it.setCompoundDrawables(null, null, null, null) }
+            detail.removeAllViews()
             recycleIconBitmaps()
             lastIconRomSha = activeSha
             lastIconBindingGen = currentIconGen
@@ -175,7 +179,7 @@ internal class PcBoxScreenView(
                 if (mon?.isShiny == true) append(", shiny")
             }
         }
-        updateSelection()
+        updateSelection(visual)
     }
 
     private fun load(boxIndex: Int) {
@@ -183,21 +187,33 @@ internal class PcBoxScreenView(
         viewModel.refreshPcBox(boxIndex)
     }
 
-    private fun updateSelection() {
+    private fun updateSelection(renderVisual: CompanionViewModel.SessionVisualSnapshot? = null) {
+        val visual = if (renderVisual != null) {
+            renderVisual
+        } else {
+            val currentSnapshot = viewModel.pcBoxSnapshot.value
+            val currentVisual = viewModel.sessionVisualSnapshot()
+            val rendered = lastRenderedVisual
+            if (currentSnapshot !== snapshot ||
+                rendered == null ||
+                currentVisual.romSha256 != rendered.romSha256 ||
+                currentVisual.iconBindingGeneration != rendered.iconBindingGeneration
+            ) {
+                // Observation or session binding changed since the grid was rendered: re-render
+                // atomically instead of mixing old grid bitmaps/slots with a newer binding.
+                render(currentSnapshot)
+                return
+            }
+            rendered
+        }
         val slot = selectedSlot?.let(snapshot.slots::getOrNull)?.takeIf { it.isOccupied }
         cells.forEachIndexed { index, cell -> cell.isSelected = index == slot?.index }
         detail.removeAllViews()
         detail.visibility = View.GONE
         val mon = slot?.pokemon ?: return
-        val visual = viewModel.sessionVisualSnapshot()
         val pack = visual.pack
         val activeSha = visual.romSha256.orEmpty()
         val currentIconGen = visual.iconBindingGeneration
-        if (activeSha != lastIconRomSha || currentIconGen != lastIconBindingGen) {
-            recycleIconBitmaps()
-            lastIconRomSha = activeSha
-            lastIconBindingGen = currentIconGen
-        }
         val name = slot.speciesName(pack)
         val title = mon.nickname.takeIf { it.isNotBlank() && !it.equals(name, ignoreCase = true) }
             ?.let { "$it · $name" } ?: name
@@ -276,12 +292,13 @@ internal class PcBoxScreenView(
     ): BitmapDrawable? {
         // Index the ROM icon table by the raw ROM species row (`mon.species`, e.g., 277 for
         // Treecko in vanilla Gen III) rather than National Dex number (`#252`), and resolve
-        // fallback typing through the pack's ROM-row or National-Dex lookup.
+        // fallback typing via National Dex first so vanilla Gen III packs (keyed by National Dex)
+        // never misidentify row 277 as Swellow instead of Treecko (#252).
         val romSpeciesId = mon.species
         if (romSpeciesId <= 0) return null
         val bmp = iconBitmaps[romSpeciesId]?.takeUnless { it.isRecycled } ?: run {
-            val species = pack.getSpecies(romSpeciesId)
-                ?: slot.nationalDex?.let { pack.getSpeciesByNationalDex(it) }
+            val species = slot.nationalDex?.let { pack.getSpeciesByNationalDex(it) }
+                ?: pack.getSpecies(romSpeciesId)
             val decoded = viewModel.romIconCache.getIcon(
                 romSha256 = romSha.ifEmpty { null },
                 speciesId = romSpeciesId,

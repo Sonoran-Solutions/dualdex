@@ -42,6 +42,17 @@ interface GameDataPack {
     fun getSpeciesByNationalDex(nationalDex: Int): SpeciesInfo? = getSpecies(nationalDex)
 
     /**
+     * Maps a 1-based National Pokédex number to the ROM internal species table row ID used to
+     * index `gMonIconTable` / `gSpeciesInfo`.
+     *
+     * Vanilla Gen 3 (`Gen3VanillaDataPack` and vanilla `RuntimeRomDataPack`) maps Hoenn National
+     * Dex `#252..#386` to ROM rows `277..411` (e.g., Treecko `#252 -> 277`, Swellow `#277 -> 305`,
+     * Chimecho `#358 -> 411`) so Pokédex and PC Box views share a single collision-free icon key.
+     */
+    fun romSpeciesIdForNationalDex(nationalDex: Int): Int? =
+        if (nationalDex > 0) nationalDex else null
+
+    /**
      * Resolves a verified alternate-form species ID for a `(rawSpeciesId, rawFormId)` pair when
      * backed by a verified form table in this pack; returns `null` when form resolution is not
      * verified so callers keep non-zero forms explicitly unresolved rather than guessing form 0.
@@ -99,6 +110,17 @@ object Gen3VanillaDataPack : GameDataPack {
     override val hasFairyType: Boolean = false
     override val hasStellarType: Boolean = false
     override val hasPhysicalSpecialSplit: Boolean = false
+
+    private val nationalDexToRomSpeciesId: Map<Int, Int> by lazy {
+        buildMap {
+            for ((romId, dex) in RuntimeRomTableReader.GEN3_INTERNAL_TO_NATIONAL_DEX.toSortedMap()) {
+                if (dex > 0) putIfAbsent(dex, romId)
+            }
+        }
+    }
+
+    override fun romSpeciesIdForNationalDex(nationalDex: Int): Int? =
+        nationalDexToRomSpeciesId[nationalDex]
 
     private val speciesOverrides = mapOf(
         35 to Pair(PokemonType.NORMAL, null),                     // Clefairy

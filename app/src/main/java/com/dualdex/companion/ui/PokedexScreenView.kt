@@ -360,7 +360,7 @@ class PokedexScreenView(
                 ).firstOrNull()
         }
         renderDetailCard(selectedEntry, snapshot, pack, currentSha, currentIconGen)
-        renderEntriesList(entries, snapshot != null, currentSha, currentIconGen)
+        renderEntriesList(entries, snapshot != null, pack, currentSha, currentIconGen)
     }
 
     private fun renderDetailCard(
@@ -384,7 +384,7 @@ class PokedexScreenView(
         val iconView = PixelIconView(context).apply {
             setIconBitmap(
                 if (entry.spoilerMasked) getSilhouetteBitmap()
-                else getSpeciesBitmap(romSha, iconBindingGen, entry)
+                else getSpeciesBitmap(romSha, iconBindingGen, pack, entry)
             )
         }
         topRow.addView(iconView, LayoutParams(context.dp(48), context.dp(48)).apply {
@@ -524,6 +524,7 @@ class PokedexScreenView(
     private fun renderEntriesList(
         entries: List<PokedexEntry>,
         liveActive: Boolean,
+        pack: com.dualdex.pokemon.GameDataPack,
         romSha: String,
         iconBindingGen: Long
     ) {
@@ -540,7 +541,7 @@ class PokedexScreenView(
 
         val shown = entries.take(visibleLimit)
         for (entry in shown) {
-            listContainer.addView(buildEntryRow(entry, liveActive, romSha, iconBindingGen), LayoutParams(
+            listContainer.addView(buildEntryRow(entry, liveActive, pack, romSha, iconBindingGen), LayoutParams(
                 LayoutParams.MATCH_PARENT,
                 LayoutParams.WRAP_CONTENT
             ).apply {
@@ -570,6 +571,7 @@ class PokedexScreenView(
     private fun buildEntryRow(
         entry: PokedexEntry,
         liveActive: Boolean,
+        pack: com.dualdex.pokemon.GameDataPack,
         romSha: String,
         iconBindingGen: Long
     ): View {
@@ -608,7 +610,7 @@ class PokedexScreenView(
         val iconView = PixelIconView(context).apply {
             setIconBitmap(
                 if (entry.spoilerMasked) getSilhouetteBitmap()
-                else getSpeciesBitmap(romSha, iconBindingGen, entry)
+                else getSpeciesBitmap(romSha, iconBindingGen, pack, entry)
             )
         }
         row.addView(iconView, LayoutParams(context.dp(32), context.dp(32)).apply {
@@ -667,11 +669,19 @@ class PokedexScreenView(
         )
     }
 
-    private fun getSpeciesBitmap(romSha: String, iconBindingGen: Long, entry: PokedexEntry): Bitmap {
+    private fun getSpeciesBitmap(
+        romSha: String,
+        iconBindingGen: Long,
+        pack: com.dualdex.pokemon.GameDataPack,
+        entry: PokedexEntry
+    ): Bitmap {
         bitmapCache[entry.dexNum]?.takeUnless { it.isRecycled }?.let { return it }
+        // Translate National Dex -> ROM internal species row (e.g., Gen III Treecko #252 -> 277,
+        // Swellow #277 -> 305) so Pokédex and PC Box share a single collision-free icon cache key.
+        val iconSpeciesId = pack.romSpeciesIdForNationalDex(entry.dexNum) ?: entry.species.id
         val decoded: DecodedIcon = viewModel.romIconCache.getIcon(
             romSha256 = romSha.ifEmpty { null },
-            speciesId = entry.species.id,
+            speciesId = iconSpeciesId,
             primaryType = entry.species.type1,
             secondaryType = entry.species.type2,
             expectedBindingGeneration = iconBindingGen

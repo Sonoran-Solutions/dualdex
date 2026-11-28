@@ -51,7 +51,7 @@ class RuntimeRomDataPack(
     fun nationalDexForSpecies(romSpeciesId: Int): Int? =
         if (romIdToNationalDex != null) romIdToNationalDex[romSpeciesId]
         else romSpeciesId.takeIf { it in species }
-    fun romSpeciesIdForNationalDex(nationalDex: Int): Int? =
+    override fun romSpeciesIdForNationalDex(nationalDex: Int): Int? =
         if (nationalDexToRomId != null) nationalDexToRomId[nationalDex]
         else nationalDex.takeIf { it in species }
     override fun resolveFormSpecies(rawSpeciesId: Int, rawFormId: Int): Int? =

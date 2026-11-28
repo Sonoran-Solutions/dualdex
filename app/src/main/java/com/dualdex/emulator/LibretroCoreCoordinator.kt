@@ -284,7 +284,6 @@ open class LibretroCoreCoordinator(
         cheatRomSha256 = null
         loadedRomSha256 = null
         romUnloaded = true
-        updateRaRom()
         advanceGeneration()
         val ok = bridge?.loadRom(romPath) ?: try {
             LibretroHost.nativeLoadRom(romPath)

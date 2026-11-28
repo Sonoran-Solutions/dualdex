@@ -119,6 +119,17 @@ class NavigatorPartyUiTest {
     }
 
     @Test
+    fun sixVisualSlotStatesCoverNormalSelectedFaintedEmptyAndEggs() {
+        assertEquals(PartySlotVisualState.NORMAL, state().visualState)
+        assertEquals(PartySlotVisualState.SELECTED, state(selected = true).visualState)
+        assertEquals(PartySlotVisualState.FAINTED, state(hp = 0).visualState)
+        assertEquals(PartySlotVisualState.SELECTED_FAINTED, state(hp = 0, selected = true).visualState)
+        assertEquals(PartySlotVisualState.NO_HP_NORMAL, state(egg = true, hp = 0).visualState)
+        assertEquals(PartySlotVisualState.NO_HP_NORMAL, PartySlotModel.visualStateFor(null))
+        assertEquals(PartySlotVisualState.NO_HP_SELECTED, state(egg = true, selected = true).visualState)
+    }
+
+    @Test
     fun gridUsesThreeColumnsAtFourTimesOnTheThorBottomScreen() {
         // Thor lower screen: ~1194 px of viewport width; the grid may take 55% of ~805 px.
         val spec = PartySlotModel.chooseGrid(width = 1157, maxHeight = 443, gapPx = 9)

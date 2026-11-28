@@ -97,4 +97,22 @@ class PartySlotModelTest {
             PartySlotModel.accessibilityLabel(2, egg)
         )
     }
+
+    @Test
+    fun activeLeadDefaultsFalseParticipatesInEqualityAndLabelsCorrectly() {
+        val nonLead = slotState(name = "Swampert", level = 36, currentHp = 120, maxHp = 120)
+        assertFalse(nonLead.isActiveLead)
+        val lead = nonLead.copy(isActiveLead = true)
+        assertTrue(lead.isActiveLead)
+        assertNotEquals(nonLead, lead)
+        assertEquals(
+            "Party slot 1, Swampert, level 36, HP 120 of 120, active lead",
+            PartySlotModel.accessibilityLabel(0, lead)
+        )
+        val leadEgg = slotState(isEgg = true, selected = true, isActiveLead = true)
+        assertEquals(
+            "Party slot 2, Egg, active lead, selected",
+            PartySlotModel.accessibilityLabel(1, leadEgg)
+        )
+    }
 }

@@ -119,3 +119,39 @@ class NavigatorFrameDrawable(
     @Deprecated("Deprecated in Java")
     override fun getOpacity(): Int = PixelFormat.OPAQUE
 }
+
+/** Crisp two-row GBA pixel bevel divider (dark rule above subtle highlight). */
+class PixelBevelDividerDrawable(
+    private val topColor: Int = DualDexTheme.Pixel.borderOuter,
+    private val bottomColor: Int = DualDexTheme.Pixel.bevelHighlight,
+    pixelSize: Int = 2
+) : Drawable() {
+    private val pSize = pixelSize.coerceAtLeast(1)
+    private val paint = Paint().apply { isAntiAlias = false; style = Paint.Style.FILL }
+
+    override fun getIntrinsicHeight(): Int = pSize * 2
+
+    override fun draw(canvas: Canvas) {
+        val b = bounds
+        if (b.isEmpty) return
+        val p = pSize.toFloat()
+        val midY = b.top + p.coerceAtMost(b.height() / 2f)
+        paint.color = topColor
+        canvas.drawRect(b.left.toFloat(), b.top.toFloat(), b.right.toFloat(), midY, paint)
+        paint.color = bottomColor
+        canvas.drawRect(b.left.toFloat(), midY, b.right.toFloat(), (midY + p).coerceAtMost(b.bottom.toFloat()), paint)
+    }
+
+    override fun setAlpha(alpha: Int) {
+        paint.alpha = alpha
+        invalidateSelf()
+    }
+
+    override fun setColorFilter(colorFilter: ColorFilter?) {
+        paint.colorFilter = colorFilter
+        invalidateSelf()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+}

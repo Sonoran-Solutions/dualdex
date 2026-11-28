@@ -457,6 +457,176 @@ object DualDexComponents {
             setStroke(context.dp(strokeDp), strokeColor)
         }
     }
+
+    /** Integer GBA pixel step aligned to screen density (`>= 1`). */
+    fun pixelSize(context: Context, baseDp: Int = 24): Int =
+        PixelChromeMath.gbaPixelSize(baseDp, context.resources.displayMetrics.density).coerceAtLeast(2)
+
+    /** Procedural multi-layered GBA staircase frame background. */
+    fun pixelFrameBackground(
+        context: Context,
+        fillColor: Int = DualDexTheme.Color.surface,
+        outerBorderColor: Int = DualDexTheme.Pixel.borderOuter,
+        innerBorderColor: Int = DualDexTheme.Pixel.borderInner,
+        highlightColor: Int = DualDexTheme.Pixel.bevelHighlight,
+        shadowColor: Int = DualDexTheme.Pixel.bevelShadow,
+        borderPixels: Int = 1,
+        cornerSteps: IntArray = DualDexTheme.Pixel.cornerSteps,
+        pixelSize: Int = pixelSize(context),
+        topBandColor: Int? = null,
+        splitRowPixels: Int? = null
+    ): Drawable = PixelFrameDrawable(
+        spec = PixelFrameSpec(
+            layers = listOf(
+                PixelFrameLayer(outerBorderColor, borderPixels),
+                PixelFrameLayer(innerBorderColor, borderPixels)
+            ),
+            fillColor = fillColor,
+            topBandColor = topBandColor,
+            splitRowPixels = splitRowPixels,
+            highlightColor = highlightColor,
+            shadowColor = shadowColor,
+            cornerSteps = cornerSteps
+        ),
+        pixelSize = pixelSize
+    )
+
+    /** Clean-room GBA pixel-framed card container. */
+    fun pixelCard(
+        context: Context,
+        elevated: Boolean = false,
+        accentHeader: Boolean = false
+    ): LinearLayout {
+        val fill = if (elevated) DualDexTheme.Color.elevatedSurface else DualDexTheme.Color.surface
+        val pSize = pixelSize(context)
+        val innerBorder = if (accentHeader) DualDexTheme.Color.accent else DualDexTheme.Pixel.borderInner
+        val topBand = if (accentHeader) DualDexTheme.Color.surfaceSelected else null
+        return LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            background = pixelFrameBackground(
+                context = context,
+                fillColor = fill,
+                innerBorderColor = innerBorder,
+                pixelSize = pSize,
+                topBandColor = topBand,
+                splitRowPixels = if (accentHeader) 10 else null
+            )
+            val pad = context.dp(DualDexTheme.Spacing.standard)
+            setPadding(pad, pad, pad, pad)
+        }
+    }
+
+    /** Crisp 1-pixel offset drop-shadow for headings/labels on pixel panels. */
+    fun applyPixelTextShadow(
+        view: TextView,
+        shadowColor: Int = DualDexTheme.Pixel.textShadow,
+        offsetPx: Float = 1f
+    ) {
+        view.setShadowLayer(0.01f, offsetPx, offsetPx, shadowColor)
+    }
+
+    /** Device-styled text view with crisp 1-pixel drop shadow. */
+    fun pixelText(
+        context: Context,
+        text: CharSequence,
+        textSizeSp: Float = DualDexTheme.Type.body,
+        color: Int = DualDexTheme.Color.textPrimary,
+        shadowColor: Int = DualDexTheme.Pixel.textShadow,
+        bold: Boolean = true
+    ): TextView = TextView(context).apply {
+        this.text = text
+        setTextColor(color)
+        textSize = textSizeSp
+        typeface = if (bold) DualDexTheme.Type.device else Typeface.DEFAULT
+        includeFontPadding = false
+        applyPixelTextShadow(this, shadowColor, pixelSize(context, 16).toFloat().coerceAtLeast(1f))
+    }
+
+    /** Clean-room GBA pixel status badge (`PSN`, `PAR`, `SLP`, `FRZ`, `BRN`, `FNT`, etc.). */
+    fun pixelStatusPill(context: Context, label: String): TextView {
+        val style = PixelStatusPalette.forLabel(label)
+        val pSize = pixelSize(context, 16)
+        return TextView(context).apply {
+            text = style.code
+            setTextColor(style.textColor)
+            textSize = DualDexTheme.Type.micro
+            typeface = DualDexTheme.Type.device
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            isSingleLine = true
+            contentDescription = style.fullName
+            background = PixelStatusPillDrawable(style, pSize)
+            setPadding(
+                context.dp(DualDexTheme.Spacing.compact),
+                context.dp(2),
+                context.dp(DualDexTheme.Spacing.compact),
+                context.dp(2)
+            )
+        }
+    }
+
+    /** Updates a [pixelStatusPill] in-place without allocating new views or drawables. */
+    fun bindPixelStatusPill(pill: TextView, label: String) {
+        val style = PixelStatusPalette.forLabel(label)
+        if (pill.text != style.code) pill.text = style.code
+        pill.setTextColor(style.textColor)
+        pill.contentDescription = style.fullName
+        (pill.background as? PixelStatusPillDrawable)?.setStatusStyle(style)
+    }
+
+    /** Procedural GBA pixel section banner with drop-shadow title and bevel divider rule. */
+    fun pixelSectionBanner(
+        context: Context,
+        title: CharSequence,
+        accentColor: Int = DualDexTheme.Color.accent
+    ): LinearLayout = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val pip = View(context).apply {
+            val pSize = pixelSize(context)
+            background = PixelFrameDrawable(
+                PixelFrameSpec(
+                    layers = listOf(PixelFrameLayer(DualDexTheme.Pixel.borderOuter, 1)),
+                    fillColor = accentColor,
+                    cornerSteps = IntArray(0)
+                ),
+                pixelSize = pSize
+            )
+        }
+        val p = pixelSize(context)
+        row.addView(pip, LinearLayout.LayoutParams(p * 3, p * 4).apply {
+            marginEnd = context.dp(DualDexTheme.Spacing.compact)
+        })
+        row.addView(
+            pixelText(
+                context = context,
+                text = title,
+                textSizeSp = DualDexTheme.Type.meta,
+                color = accentColor
+            ),
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        addView(row, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        addView(
+            pixelDivider(context),
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, p * 2).apply {
+                topMargin = context.dp(DualDexTheme.Spacing.tight)
+            }
+        )
+    }
+
+    /** Two-row stepped GBA bevel divider. */
+    fun pixelDivider(context: Context): View = View(context).apply {
+        background = PixelBevelDividerDrawable(pixelSize = pixelSize(context, 16))
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+
+    /** Procedural GBA pixel HP bar view with `"HP"` tag and Gen 3 color bands. */
+    fun pixelHpBar(context: Context, showLabel: Boolean = true): PixelHpBarView =
+        PixelHpBarView(context, pixelSize = pixelSize(context, 24), showLabel = showLabel)
 }
 
 class DualDexNavigationItem(

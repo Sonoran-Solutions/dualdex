@@ -178,9 +178,11 @@ class BattleDataPackTest {
             runtimeTrust = exactTrust,
             enemyStages = StatStages()
         )
+        assertEquals("Treecko", presenter.resolveSpeciesName(advisorInput, treecko))
+        assertEquals("Pikachu", presenter.resolveSpeciesName(advisorInput, pikachu))
+        // Incomplete live vanilla Emerald data (unobserved effective battle ability) still fails closed.
         val eval = presenter.buildAuthorizedEvaluator(advisorInput)
-        eval(pikachu, treecko, 85)
-        assertTrue("Expected SwitchAdvisorPresenter to authorize vanilla Emerald request", capturedRequests.isNotEmpty())
-        assertEquals("Treecko", capturedRequests.first().defender.species)
+        assertNull(eval(pikachu, treecko, 85))
+        assertTrue(capturedRequests.isEmpty())
     }
 }

@@ -73,10 +73,21 @@ data class ParsedPokemon(
     /** Raw `shinyModifier` bit; pokeemerald-expansion games only, otherwise 0. */
     val shinyModifier: Int = 0,
     /** False when the native layout cannot prove the stored ability slot. */
-    val abilitySlotKnown: Boolean = true
+    val abilitySlotKnown: Boolean = true,
+    /** Raw 5-bit form index (`PKMN_STORAGE_ROWE_76` only; 0 otherwise). */
+    val rawForm: Int = 0,
+    /** Raw species ID as stored in memory before any form-table resolution. */
+    val rawSpecies: Int = species
 ) {
     /** True when the shiny verdict is exactly known, false when it depends on unread settings. */
     val shinyIsKnown: Boolean get() = shinyState != SHINY_UNKNOWN
+
+    /**
+     * True when [rawForm] is non-zero and this entry has not been resolved to a verified
+     * form-specific [species] ID (`species == 0`). Callers must never silently mislabel an
+     * unresolved alternate form as form 0 ([rawSpecies]).
+     */
+    val hasUnresolvedForm: Boolean get() = rawForm != 0 && species == 0
 
     companion object {
         const val SHINY_UNKNOWN = 0
@@ -141,6 +152,8 @@ data class ParsedPokemon(
         if (gigantamaxFactor != other.gigantamaxFactor) return false
         if (shinyState != other.shinyState) return false
         if (shinyModifier != other.shinyModifier) return false
+        if (rawForm != other.rawForm) return false
+        if (rawSpecies != other.rawSpecies) return false
 
         return true
     }
@@ -191,6 +204,8 @@ data class ParsedPokemon(
         result = 31 * result + gigantamaxFactor.hashCode()
         result = 31 * result + shinyState
         result = 31 * result + shinyModifier
+        result = 31 * result + rawForm
+        result = 31 * result + rawSpecies
         return result
     }
 }

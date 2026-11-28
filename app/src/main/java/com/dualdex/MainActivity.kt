@@ -65,7 +65,8 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
             viewModel = viewModel,
             saveStateManager = saveStateManager,
             settingsManager = settingsManager,
-            audioDriver = audioDriver
+            audioDriver = audioDriver,
+            runtimeTableConfigs = com.dualdex.pokemon.RuntimeRomPackHydrator.defaultReviewedConfigs()
         )
     }
     private var emulatorView: EmulatorSurfaceView? = null

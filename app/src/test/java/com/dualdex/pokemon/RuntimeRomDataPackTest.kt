@@ -1,8 +1,15 @@
 package com.dualdex.pokemon
 
+import com.dualdex.companion.CompanionViewModel
+import com.dualdex.emulator.LibretroCoreCoordinator
+import com.dualdex.emulator.RomIdentity
+import com.dualdex.emulator.bindSyntheticRom
+import com.dualdex.emulator.syntheticRomBridge
 import com.dualdex.pokemon.hns.HeartAndSoul205DataPack
+import com.dualdex.pokemon.rowe.RoweDataPack
 import com.dualdex.pokemon.unbound.UnboundDataPack
 import com.dualdex.pokemon.unbound.UnboundSpeciesTable
+import com.dualdex.romhack.RomCompatibility
 import com.dualdex.romhack.RomHackProfile
 import java.io.File
 import java.io.RandomAccessFile
@@ -185,6 +192,220 @@ class RuntimeRomDataPackTest {
         } finally {
             GameDataPackRegistry.clearRuntimePack(hash)
         }
+    }
+
+    @Test
+    fun defaultReviewedConfigsRegistersRoweExactHashAndPermitsExactSessionHydration() {
+        val configs = RuntimeRomPackHydrator.defaultReviewedConfigs()
+        val roweConfig = configs[RoweDataPack.ROM_SHA256.lowercase()]
+        assertNotNull("defaultReviewedConfigs must contain R.O.W.E. exact SHA-256", roweConfig)
+        assertEquals(RoweDataPack.runtimeTableConfig(), roweConfig)
+        assertEquals(RoweDataPack.FORM_POINTER_TABLE_ADDRESS, roweConfig?.formPointerTableAddress)
+
+        val roweProfile = RomHackProfile(
+            id = "rowe",
+            name = "Pokemon R.O.W.E. v2.1.9.1",
+            baseGame = "Emerald",
+            gameId = 10,
+            engine = "pokeemerald-expansion",
+            hasPhysSpecSplit = true,
+            steelResistsGhostDark = false,
+            isVerified = true,
+            memoryLayoutVerified = true,
+            sha256Hashes = listOf(RoweDataPack.ROM_SHA256),
+            gameDataPackId = RoweDataPack.id
+        )
+        assertTrue(GameDataPackRegistry.permitsRuntimeTables(roweProfile))
+
+        val rowePack = RuntimeRomDataPack(
+            romSha256 = RoweDataPack.ROM_SHA256,
+            id = "rowe_2_1_9_1_runtime",
+            generation = 9,
+            hasFairyType = true,
+            hasPhysicalSpecialSplit = true,
+            speciesById = mapOf(252 to SpeciesInfo(252, "Treecko", PokemonType.GRASS)),
+            movesById = emptyMap(),
+            itemsById = emptyMap(),
+            typeChart = null
+        )
+        try {
+            GameDataPackRegistry.registerRuntimePack(RoweDataPack.ROM_SHA256, rowePack, roweProfile.id) { true }
+            assertSame(rowePack, GameDataPackRegistry.resolveForSession(roweProfile, RoweDataPack.ROM_SHA256))
+            // Mismatched hash must still fail closed to unverified and never return a runtime pack.
+            assertEquals("unverified", GameDataPackRegistry.resolveForSession(roweProfile, "0".repeat(64)).id)
+        } finally {
+            GameDataPackRegistry.clearRuntimePack(RoweDataPack.ROM_SHA256)
+        }
+        // Without an active hydrated pack, falls back to static RoweDataPack on exact hash.
+        assertSame(RoweDataPack, GameDataPackRegistry.resolveForSession(roweProfile, RoweDataPack.ROM_SHA256))
+    }
+
+    @Test
+    fun vanillaGen3HydrationMapsInternalRow277ToNationalDex252WithoutMisidentification() {
+        val speciesCount = 412
+        val moveCount = 17
+        val speciesOff = 0x200
+        val speciesNamesOff = 0x4000
+        val movesOff = 0x6000
+        val moveNamesOff = 0x6400
+        val rom = ByteArray(0x8000)
+
+        // Populate vanilla Gen 3 rows: 1..251 (Kanto/Johto) and 277..411 (Hoenn);
+        // leave rows 252..276 all-zero as in FireRed/Emerald ROMs.
+        for (rowId in (1..251) + (277..411)) {
+            val row = speciesOff + rowId * 28
+            val name = when (rowId) {
+                1 -> "Bulbasaur"
+                251 -> "Celebi"
+                277 -> "Treecko"
+                305 -> "Swellow"
+                392 -> "Ralts"
+                411 -> "Chimecho"
+                else -> "Mon$rowId"
+            }
+            val type1 = when (rowId) {
+                277 -> 0x0C // Grass
+                305 -> 0x00 // Normal
+                392, 411 -> 0x0E // Psychic
+                else -> 0x00
+            }
+            val type2 = when (rowId) {
+                305 -> 0x02 // Flying
+                else -> type1
+            }
+            byteArrayOf(40, 45, 35, 70, 65, 55, type1.toByte(), type2.toByte()).copyInto(rom, row)
+            putTextWithDigits(rom, speciesNamesOff + rowId * 11, name)
+        }
+        for (moveId in 1 until moveCount) {
+            val row = movesOff + moveId * 12
+            byteArrayOf(35, 0x00, 95, 35).copyInto(rom, row + 1)
+            putTextWithDigits(rom, moveNamesOff + moveId * 13, "Move$moveId")
+        }
+
+        val vanillaConfig = RuntimeRomTableConfig(
+            tables = RuntimeRomTableSpec(
+                id = "vanilla_emerald_fixture",
+                species = SpeciesTableSpec(
+                    baseStatsAddress = address(speciesOff),
+                    baseStatsStride = 28,
+                    count = speciesCount,
+                    namesAddress = address(speciesNamesOff),
+                    namesStride = 11
+                ),
+                moves = MoveTableSpec(
+                    movesAddress = address(movesOff),
+                    movesStride = 12,
+                    count = moveCount,
+                    categoryRule = MoveCategoryRule.BY_TYPE_GEN3,
+                    namesAddress = address(moveNamesOff),
+                    namesStride = 13
+                ),
+                layoutVersion = TableLayoutVersion.GEN3_VANILLA_BYTE
+            ),
+            generation = 3,
+            hasFairyType = false,
+            hasPhysicalSpecialSplit = false,
+            steelResistsGhostDark = true
+        )
+
+        val pack = hydrate(RuntimeRomPackHydrator(), rom, vanillaConfig)
+
+        // Internal ROM row lookup (used by GBA RAM party/battle structs)
+        assertEquals("Bulbasaur", pack.getSpecies(1)?.name)
+        assertEquals("Celebi", pack.getSpecies(251)?.name)
+        assertNull("Empty Gen 3 slot 252 must not resolve as a species", pack.getSpecies(252))
+        assertEquals("Treecko", pack.getSpecies(277)?.name)
+        assertEquals(PokemonType.GRASS, pack.getSpecies(277)?.type1)
+        assertEquals("Swellow", pack.getSpecies(305)?.name)
+        assertEquals("Chimecho", pack.getSpecies(411)?.name)
+
+        // National Dex lookup (used by Pokédex)
+        assertEquals("Bulbasaur", pack.getSpeciesByNationalDex(1)?.name)
+        assertEquals("Celebi", pack.getSpeciesByNationalDex(251)?.name)
+        assertEquals("Treecko", pack.getSpeciesByNationalDex(252)?.name)
+        assertEquals(277, pack.getSpeciesByNationalDex(252)?.id)
+        assertEquals("Swellow", pack.getSpeciesByNationalDex(277)?.name)
+        assertEquals(305, pack.getSpeciesByNationalDex(277)?.id)
+        assertEquals("Ralts", pack.getSpeciesByNationalDex(280)?.name)
+        assertEquals(392, pack.getSpeciesByNationalDex(280)?.id)
+        assertEquals("Chimecho", pack.getSpeciesByNationalDex(358)?.name)
+        assertEquals(411, pack.getSpeciesByNationalDex(358)?.id)
+
+        // Bidirectional helper checks
+        assertEquals(252, pack.nationalDexForSpecies(277))
+        assertEquals(277, pack.romSpeciesIdForNationalDex(252))
+        assertEquals(358, pack.nationalDexForSpecies(411))
+        assertEquals(411, pack.romSpeciesIdForNationalDex(358))
+        assertNull(pack.nationalDexForSpecies(252))
+    }
+
+    @Test
+    fun companionViewModelDropsRetainedHydratedPackOnCoreUnloadAndRomSwitch() {
+        val (rom, config) = fixture(expansion = false)
+        val pack = hydrate(RuntimeRomPackHydrator(), rom, config)
+        val hash = pack.romSha256
+        val profile = RomHackProfile(
+            id = "fixture_cfru",
+            name = "Fixture CFRU",
+            baseGame = "FireRed",
+            gameId = 2,
+            engine = "CFRU",
+            hasPhysSpecSplit = true,
+            isVerified = true,
+            memoryLayoutVerified = true,
+            sha256Hashes = listOf(hash)
+        )
+        val identityA = RomIdentity(hash, "Fixture CFRU A", md5 = "a".repeat(32))
+        val identityB = RomIdentity("b".repeat(64), "Fixture CFRU B", md5 = "b".repeat(32))
+        val core = LibretroCoreCoordinator(bridge = syntheticRomBridge())
+        val vm = CompanionViewModel(coreCoordinator = core)
+
+        try {
+            // 1. Load ROM A and register its hydrated pack bound to the core's load token.
+            bindSyntheticRom(core, identityA)
+            val loadTokenA = core.raRom.value
+            assertNotNull(loadTokenA)
+            GameDataPackRegistry.registerRuntimePack(hash, pack, profile.id) {
+                core.raRom.value === loadTokenA
+            }
+            vm.setRomSession(RomCompatibility.verified(profile, hash), identityA)
+            assertSame(pack, vm.activeGameDataPack)
+
+            // 2. Unloading the core without calling clearRomSession() must immediately drop the
+            // retained RuntimeRomDataPack from CompanionViewModel.activeGameDataPack.
+            core.unloadRom()
+            assertNotSame(pack, vm.activeGameDataPack)
+            assertSame(ModernDataPack, vm.activeGameDataPack)
+
+            // 3. Reload ROM A, then switch directly to ROM B on the core: retained pack for A
+            // must be invalidated immediately so ROM A's tables never leak into ROM B.
+            bindSyntheticRom(core, identityA)
+            val loadTokenA2 = core.raRom.value
+            GameDataPackRegistry.registerRuntimePack(hash, pack, profile.id) {
+                core.raRom.value === loadTokenA2
+            }
+            vm.setRomSession(RomCompatibility.verified(profile, hash), identityA)
+            assertSame(pack, vm.activeGameDataPack)
+
+            bindSyntheticRom(core, identityB)
+            assertNotSame(pack, vm.activeGameDataPack)
+            assertSame(ModernDataPack, vm.activeGameDataPack)
+        } finally {
+            GameDataPackRegistry.clearRuntimePack(hash)
+        }
+    }
+
+    private fun putTextWithDigits(rom: ByteArray, offset: Int, text: String) {
+        for ((index, char) in text.withIndex()) {
+            rom[offset + index] = when (char) {
+                in 'A'..'Z' -> 0xBB + (char - 'A')
+                in 'a'..'z' -> 0xD5 + (char - 'a')
+                in '0'..'9' -> 0xA1 + (char - '0')
+                ' ' -> 0
+                else -> error("Unsupported fixture glyph: $char")
+            }.toByte()
+        }
+        rom[offset + text.length] = 0xFF.toByte()
     }
 
     private fun hydrate(hydrator: RuntimeRomPackHydrator, rom: ByteArray, config: RuntimeRomTableConfig): RuntimeRomDataPack {

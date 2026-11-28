@@ -18,7 +18,9 @@ class RuntimeRomDataPack(
         it.getEffectiveness(PokemonType.GHOST, PokemonType.STEEL) == 0.5 &&
             it.getEffectiveness(PokemonType.DARK, PokemonType.STEEL) == 0.5
     } ?: (generation in 2..5),
-    override val hasStellarType: Boolean = fallbackPack?.hasStellarType ?: false
+    override val hasStellarType: Boolean = fallbackPack?.hasStellarType ?: false,
+    speciesToNationalDex: Map<Int, Int>? = null,
+    formResolutions: Map<Pair<Int, Int>, Int> = emptyMap()
 ) : GameDataPack {
     override val allowGlobalFallback = false
 
@@ -26,12 +28,34 @@ class RuntimeRomDataPack(
     private val moves = movesById.toMap()
     private val items = itemsById.toMap()
     private val chart = typeChart?.toMap()
+    private val romIdToNationalDex = speciesToNationalDex?.toMap()
+    private val nationalDexToRomId: Map<Int, Int>? = romIdToNationalDex?.let { mapping ->
+        buildMap {
+            for ((romId, dex) in mapping.toSortedMap()) {
+                if (dex > 0 && romId in species) {
+                    putIfAbsent(dex, romId)
+                }
+            }
+        }
+    }
+    private val verifiedFormResolutions = formResolutions.toMap()
 
     // Multiple forms can share the same display name. Prefer the lowest ROM ID.
     private val speciesByName = species.toSortedMap(reverseOrder()).values.associateBy { normalize(it.name) }
     private val movesByName = moves.toSortedMap(reverseOrder()).values.associateBy { normalize(it.name) }
 
     override fun getSpecies(id: Int): SpeciesInfo? = species[id]
+    override fun getSpeciesByNationalDex(nationalDex: Int): SpeciesInfo? =
+        if (nationalDexToRomId != null) nationalDexToRomId[nationalDex]?.let { species[it] }
+        else species[nationalDex]
+    fun nationalDexForSpecies(romSpeciesId: Int): Int? =
+        if (romIdToNationalDex != null) romIdToNationalDex[romSpeciesId]
+        else romSpeciesId.takeIf { it in species }
+    fun romSpeciesIdForNationalDex(nationalDex: Int): Int? =
+        if (nationalDexToRomId != null) nationalDexToRomId[nationalDex]
+        else nationalDex.takeIf { it in species }
+    override fun resolveFormSpecies(rawSpeciesId: Int, rawFormId: Int): Int? =
+        verifiedFormResolutions[rawSpeciesId to rawFormId]
     override fun getMove(id: Int): MoveInfo? = moves[id]
     override fun getSpeciesByName(name: String): SpeciesInfo? = speciesByName[normalize(name)]
     override fun getMoveByName(name: String): MoveInfo? = movesByName[normalize(name)]

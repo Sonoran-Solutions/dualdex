@@ -195,6 +195,57 @@ object RoweFormResolver {
         )
     }
 
+    /**
+     * Extracts all statically verified `(rawSpeciesId, rawFormId) -> resolvedSpeciesId` mappings
+     * from valid, `0xFFFF`-terminated form-species pointer lists in [romBytes].
+     *
+     * Null table pointers and malformed/unterminated lists are skipped (never guessed), so
+     * non-zero forms without a verified list entry remain explicitly unresolved.
+     */
+    fun extractVerifiedFormMap(
+        romBytes: ByteArray,
+        formPointerTableAddress: Long = DEFAULT_FORM_POINTER_TABLE,
+        speciesCount: Int = SPECIES_POINTER_SLOTS
+    ): Map<Pair<Int, Int>, Int> {
+        val romLen = romBytes.size.toLong()
+        if (speciesCount <= 1 || romLen <= 0L || romLen > ROM_MAX_SIZE) return emptyMap()
+        if (!isValidAlignedRomPointer(formPointerTableAddress, romLen, 4L)) return emptyMap()
+
+        val result = LinkedHashMap<Pair<Int, Int>, Int>()
+        val entries = IntArray(FORM_LIMIT)
+        for (speciesId in 1 until speciesCount) {
+            val ptrEntryAddr = formPointerTableAddress + speciesId.toLong() * 4L
+            if (!isValidAlignedRomPointer(ptrEntryAddr, romLen, 4L)) break
+            val formTablePtr = readU32Le(romBytes, (ptrEntryAddr - ROM_BASE).toInt())
+            if (formTablePtr == 0L) continue
+            if (!isValidAlignedRomPointer(formTablePtr, romLen, 2L)) continue
+
+            var entryCount = 0
+            var terminated = false
+            for (i in 0 until FORM_LIMIT) {
+                val entryAddr = formTablePtr + i.toLong() * 2L
+                if (entryAddr < ROM_BASE || entryAddr > ROM_END_CAP - 2L) break
+                val fileOffset = entryAddr - ROM_BASE
+                if (fileOffset < 0L || fileOffset > romLen - 2L) break
+                val value = readU16Le(romBytes, fileOffset.toInt())
+                if (value == FORM_SENTINEL) {
+                    terminated = true
+                    break
+                }
+                entries[entryCount++] = value
+            }
+            if (!terminated || entryCount == 0) continue
+
+            for (formId in 0 until entryCount) {
+                val resolved = entries[formId]
+                if (resolved in 1 until speciesCount) {
+                    result[speciesId to formId] = resolved
+                }
+            }
+        }
+        return result
+    }
+
     private fun isValidAlignedRomPointer(address: Long, romLen: Long, minBytes: Long): Boolean {
         if (address < ROM_BASE || address >= ROM_END_CAP) return false
         if ((address and 3L) != 0L) return false

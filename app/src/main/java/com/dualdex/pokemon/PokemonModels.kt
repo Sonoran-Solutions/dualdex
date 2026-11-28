@@ -77,7 +77,11 @@ data class ParsedPokemon(
     /** Raw 5-bit form index (`PKMN_STORAGE_ROWE_76` only; 0 otherwise). */
     val rawForm: Int = 0,
     /** Raw species ID as stored in memory before any form-table resolution. */
-    val rawSpecies: Int = species
+    val rawSpecies: Int = species,
+    /** False when the native storage layout does not expose a held-item field (e.g., R.O.W.E. 76-byte). */
+    val heldItemKnown: Boolean = true,
+    /** False when the native storage layout does not expose IV/EV fields (e.g., R.O.W.E. 76-byte). */
+    val ivsEvsKnown: Boolean = true
 ) {
     /** True when the shiny verdict is exactly known, false when it depends on unread settings. */
     val shinyIsKnown: Boolean get() = shinyState != SHINY_UNKNOWN
@@ -154,6 +158,8 @@ data class ParsedPokemon(
         if (shinyModifier != other.shinyModifier) return false
         if (rawForm != other.rawForm) return false
         if (rawSpecies != other.rawSpecies) return false
+        if (heldItemKnown != other.heldItemKnown) return false
+        if (ivsEvsKnown != other.ivsEvsKnown) return false
 
         return true
     }
@@ -206,6 +212,8 @@ data class ParsedPokemon(
         result = 31 * result + shinyModifier
         result = 31 * result + rawForm
         result = 31 * result + rawSpecies
+        result = 31 * result + heldItemKnown.hashCode()
+        result = 31 * result + ivsEvsKnown.hashCode()
         return result
     }
 }

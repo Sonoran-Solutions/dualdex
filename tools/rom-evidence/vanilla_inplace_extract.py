@@ -106,6 +106,25 @@ def _valid_moves(rom, offset, stride, count):
     )
 
 
+# Documented multi-tile Gen III item-name tokens from pret/pokeemerald & pret/pokefirered charmap.txt:
+# {POKEBLOCK} = 55 56 57 58 59 (used in "{POKEBLOCK} CASE"), {PK}{MN} = 53 54.
+ITEM_SPECIAL_TOKENS = (b"\x55\x56\x57\x58\x59", b"\x53\x54")
+
+
+def _valid_item_name(raw, *, allow_empty=False):
+    if not raw or 0xFF not in raw:
+        return False
+    term = raw.index(0xFF)
+    if term == 0:
+        return allow_empty and all(b in (0x00, 0xFF) for b in raw[1:])
+    if any(b not in (0x00, 0xFF) for b in raw[term + 1:]):
+        return False
+    prefix = bytes(raw[:term])
+    for token in ITEM_SPECIAL_TOKENS:
+        prefix = prefix.replace(token, b"\x00")
+    return _valid_gen3_terminated(prefix + b"\xff", allow_empty=False)
+
+
 def _valid_items(rom, offset, stride, count):
     for index in range(count):
         pos = offset + index * stride
@@ -116,7 +135,7 @@ def _valid_items(rom, offset, stride, count):
         pointer = struct.unpack_from("<I", row, 20)[0]
         if item_id not in (0, index) or (index in range(1, 5) and item_id != index):
             return False
-        if not _valid_gen3_terminated(row[:14], allow_empty=index == 0):
+        if not _valid_item_name(row[:14], allow_empty=index == 0):
             return False
         if index == 0 and pointer == 0:
             continue

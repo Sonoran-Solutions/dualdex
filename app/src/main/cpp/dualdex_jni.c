@@ -22,7 +22,7 @@ static jmethodID g_player_location_ctor = NULL;
 
 // Trailing "IZZIIZII" carries hiddenNature, natureModified, gigantamaxFactor, shinyState,
 // shinyModifier, abilitySlotKnown, rawForm and rawSpecies, in ParsedPokemon constructor order.
-#define PARSED_POKEMON_SIG "(ZZJIILjava/lang/String;Ljava/lang/String;IIIILjava/lang/String;ZIZIJIIIIIIIIIIII[I[IIIIIIIIJIZZIIZII)V"
+#define PARSED_POKEMON_SIG "(ZZJIILjava/lang/String;Ljava/lang/String;IIIILjava/lang/String;ZIZIJIIIIIIIIIIII[I[IIIIIIIIJIZZIIZIIZZ)V"
 #define PLAYER_LOCATION_SIG "(IIIIIIIIIZZ)V"
 
 static void init_class_cache(JNIEnv* env) {
@@ -195,7 +195,9 @@ static jobject create_parsed_pokemon_object(JNIEnv* env, const ParsedPokemon* p)
         (jint)p->shiny_modifier,
         (jboolean)p->ability_slot_known,
         (jint)p->raw_form,
-        (jint)p->species
+        (jint)p->species,
+        (jboolean)p->held_item_known,
+        (jboolean)p->ivs_evs_known
     );
 
     if (!obj || (*env)->ExceptionCheck(env)) {

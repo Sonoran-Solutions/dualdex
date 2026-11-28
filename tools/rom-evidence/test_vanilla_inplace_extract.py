@@ -270,6 +270,28 @@ class VanillaInplaceTest(unittest.TestCase):
                 self.assertEqual(vi.main(["--rom", str(source)]), 2)
             self.assertIn("size limit", err.getvalue())
 
+    def test_accepts_retail_pokeblock_case_token_in_items_table(self):
+        # Retail FireRed & Emerald item "{POKEBLOCK} CASE" uses 55 56 57 58 59 from charmap.txt.
+        pokeblock_case = b"\x55\x56\x57\x58\x59\x00\xbd\xbb\xcd\xbf\xff\x00\x00\x00"
+        for code in ("BPRE", "BPEE"):
+            rom, positions, _ = build_rom(code)
+            item_pos = positions["gItems"] + 261 * STRIDES["gItems"]
+            rom[item_pos:item_pos + 14] = pokeblock_case
+            report = vi.extract_tables(bytes(rom))
+            self.assertEqual(report["status"], "OK", f"{code} failed with {{POKEBLOCK}} CASE: {report}")
+            self.assertTrue(report["tables"]["gItems"]["sanity_ok"])
+            self.assertIsNotNone(report["runtime_config"])
+
+        # Isolated invalid bytes outside documented multi-tile tokens must still be rejected.
+        rom, positions, _ = build_rom("BPEE")
+        item_pos = positions["gItems"] + 261 * STRIDES["gItems"]
+        rom[item_pos:item_pos + 14] = b"\x55\x00\xbd\xbb\xcd\xbf\xff" + b"\x00" * 7
+        report = vi.extract_tables(bytes(rom))
+        self.assertNotEqual(report["status"], "OK")
+        self.assertFalse(report["tables"]["gItems"]["sanity_ok"])
+        self.assertEqual(report["tables"]["gItems"]["reason"], "no_valid_anchor")
+        self.assertIsNone(report["runtime_config"])
+
 
 if __name__ == "__main__":
     unittest.main()

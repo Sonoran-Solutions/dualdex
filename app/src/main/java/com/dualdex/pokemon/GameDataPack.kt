@@ -82,6 +82,13 @@ interface GameDataPack {
     /** True only when this pack has an explicitly verified value for the entry. */
     fun isSpeciesAuthoritative(id: Int): Boolean = false
 
+    /**
+     * True only when this pack supplies verified base stats for [romSpeciesId] (e.g., source-pinned
+     * ROM tables or runtime-hydrated ROM tables with verified base-stat offsets). Packs that only
+     * override typings on top of shared later-generation base stats return `false`.
+     */
+    fun hasVerifiedBaseStats(romSpeciesId: Int): Boolean = isSpeciesAuthoritative(romSpeciesId)
+
     /** True only when this pack has an explicitly verified value for the entry. */
     fun isMoveAuthoritative(id: Int): Boolean = false
 
@@ -205,6 +212,10 @@ object Gen3VanillaDataPack : GameDataPack {
 
     override fun isSpeciesAuthoritative(id: Int): Boolean = id in authoritativeSpeciesIds
 
+    // speciesOverrides only pins Gen 3 typings (e.g. Clefable/Wigglytuff Normal); base stats still
+    // come from the shared later-generation SpeciesDatabase and are not Gen 3-verified.
+    override fun hasVerifiedBaseStats(romSpeciesId: Int): Boolean = false
+
     override fun isMoveAuthoritative(id: Int): Boolean = id in authoritativeMoveIds
 }
 
@@ -269,9 +280,20 @@ class ProfileOverlayDataPack(
         return convertedSpecies[id] ?: basePack.getSpecies(id)
     }
 
+    override fun getSpeciesByRomSpeciesId(romSpeciesId: Int): SpeciesInfo? {
+        return convertedSpecies[romSpeciesId] ?: basePack.getSpeciesByRomSpeciesId(romSpeciesId)
+    }
+
+    override fun romSpeciesIdForNationalDex(nationalDex: Int): Int? {
+        return if (nationalDex in convertedSpecies) nationalDex else basePack.romSpeciesIdForNationalDex(nationalDex)
+    }
+
     override fun getSpeciesByNationalDex(nationalDex: Int): SpeciesInfo? {
         return convertedSpecies[nationalDex] ?: basePack.getSpeciesByNationalDex(nationalDex)
     }
+
+    override fun hasVerifiedBaseStats(romSpeciesId: Int): Boolean =
+        romSpeciesId in convertedSpecies || basePack.hasVerifiedBaseStats(romSpeciesId)
 
     override fun resolveFormSpecies(rawSpeciesId: Int, rawFormId: Int): Int? =
         basePack.resolveFormSpecies(rawSpeciesId, rawFormId)
@@ -453,6 +475,38 @@ fun GameDataPack.resolveSpecies(id: Int): SpeciesInfo {
     return SpeciesInfo(
         id = id,
         name = "Unknown Species #$id",
+        type1 = PokemonType.NORMAL,
+        type2 = null,
+        baseHP = 0,
+        baseAtk = 0,
+        baseDef = 0,
+        baseSpA = 0,
+        baseSpD = 0,
+        baseSpe = 0
+    )
+}
+
+/**
+ * Resolves a raw ROM internal species ID (as stored in GBA party/PC Box structs) in this pack's
+ * species domain. For [Gen3VanillaDataPack], row `277` resolves to Treecko (`#252`) instead of
+ * Swellow (`#277`), and empty Gen III slots (`252..276`) return `"Unknown Species #<id>"`.
+ */
+fun GameDataPack.resolveSpeciesByRomSpeciesId(romSpeciesId: Int): SpeciesInfo {
+    val found = getSpeciesByRomSpeciesId(romSpeciesId)
+    if (found != null) return found
+    if (allowGlobalFallback) {
+        val fallbackDex = if (generation == 3) {
+            RuntimeRomTableReader.GEN3_INTERNAL_TO_NATIONAL_DEX[romSpeciesId]
+        } else {
+            romSpeciesId
+        }
+        if (fallbackDex != null) {
+            return SpeciesDatabase.get(fallbackDex, this)
+        }
+    }
+    return SpeciesInfo(
+        id = romSpeciesId,
+        name = "Unknown Species #$romSpeciesId",
         type1 = PokemonType.NORMAL,
         type2 = null,
         baseHP = 0,

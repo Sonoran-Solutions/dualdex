@@ -295,6 +295,8 @@ bool pokemon_parse_single_layout(
     out->sp_attack_iv = (uint8_t)((iv_word >> 20) & 0x1F);
     out->sp_defense_iv = (uint8_t)((iv_word >> 25) & 0x1F);
     out->is_egg = (bool)((iv_word >> 30) & 0x01);
+    out->held_item_known = true;
+    out->ivs_evs_known = true;
 
     uint16_t pid_hi = (uint16_t)((out->pid >> 16) & 0xFFFF);
     uint16_t pid_lo = (uint16_t)(out->pid & 0xFFFF);
@@ -1743,6 +1745,8 @@ int pokemon_read_rowe_player_party_gba(
         m->species = slot->species;
         m->raw_form = slot->form;
         m->held_item = 0;
+        m->held_item_known = false;
+        m->ivs_evs_known = false;
         m->level = slot->level;
         m->nature = slot->nature;
         m->nature_name = (slot->nature < 25) ? pokemon_get_nature_name(slot->nature) : "";

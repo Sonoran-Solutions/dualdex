@@ -199,6 +199,8 @@ typedef struct {
     // Layout-dependent interpretation (see PokemonStorageLayout)
     PokemonStorageLayout storage_layout;
     bool     ability_slot_known;  // false when the layout does not expose a usable ability slot
+    bool     held_item_known;     // false when the layout does not expose a held-item field
+    bool     ivs_evs_known;       // false when the layout does not expose IV/EV fields
     uint8_t  ability_num;         // raw abilityNum (0..3) for the expansion layout
     bool     gigantamax_factor;   // expansion-only: bit that vanilla parsing mistook for ability
     uint8_t  hidden_nature;       // stat-effective nature: (pid % 25) ^ hiddenNatureModifier

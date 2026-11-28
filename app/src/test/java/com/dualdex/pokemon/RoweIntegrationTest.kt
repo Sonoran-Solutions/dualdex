@@ -337,7 +337,8 @@ class RoweIntegrationTest {
                     type1Offset = 12,
                     type2Offset = 13,
                     namesAddress = RuntimeRomTableReader.ROM_BASE + speciesNamesOff,
-                    namesStride = 13
+                    namesStride = 13,
+                    baseStatsVerified = false
                 ),
                 moves = MoveTableSpec(
                     movesAddress = RuntimeRomTableReader.ROM_BASE + battleMovesOff,
@@ -345,11 +346,10 @@ class RoweIntegrationTest {
                     count = moveCount,
                     powerOffset = 2,
                     typeOffset = 3,
-                    accuracyOffset = 4,
-                    ppOffset = 5,
                     categoryRule = MoveCategoryRule.UNVERIFIED,
                     namesAddress = RuntimeRomTableReader.ROM_BASE + moveNamesOff,
-                    namesStride = 17
+                    namesStride = 17,
+                    accuracyPpVerified = false
                 ),
                 typeMapping = RoweDataPack.ROWE_TYPE_MAP,
                 layoutVersion = TableLayoutVersion.GEN3_VANILLA_BYTE
@@ -372,13 +372,17 @@ class RoweIntegrationTest {
             assertTrue(RoweDataPack.isHydrated())
             assertEquals("Rowemon", RoweDataPack.getSpecies(1)?.name)
             assertEquals(PokemonType.FAIRY, RoweDataPack.getSpecies(1)?.type1)
-            assertTrue(RoweDataPack.isSpeciesAuthoritative(1))
+            assertEquals("Unverified base stats must be withheld (0)", 0, RoweDataPack.getSpecies(1)?.baseHP)
+            assertFalse("Unverified base stats must not grant species authority", RoweDataPack.isSpeciesAuthoritative(1))
             assertEquals("Rowebeam", RoweDataPack.getMove(1)?.name)
+            assertEquals(90, RoweDataPack.getMove(1)?.power)
+            assertEquals("Unverified accuracy must be withheld (0)", 0, RoweDataPack.getMove(1)?.accuracy)
+            assertEquals("Unverified PP must be withheld (0)", 0, RoweDataPack.getMove(1)?.pp)
             assertFalse(
                 "R.O.W.E. hydrated moves must keep categoryVerified=false until split byte is verified",
                 RoweDataPack.getMove(1)?.categoryVerified == true
             )
-            assertTrue(RoweDataPack.isMoveAuthoritative(1))
+            assertFalse("Unverified move accuracy/PP/category must not grant move authority", RoweDataPack.isMoveAuthoritative(1))
             assertNull("Hydrated pack must never fall back globally on miss", RoweDataPack.getSpecies(161))
         } finally {
             RoweDataPack.clearHydratedRom()
@@ -778,5 +782,30 @@ class RoweIntegrationTest {
         } finally {
             GameDataPackRegistry.clearRuntimePack(RoweDataPack.ROM_SHA256)
         }
+    }
+
+    @Test
+    fun `ROWE unread heldItemKnown and ivsEvsKnown propagate into CalcInputPreparation as unknown fields`() {
+        val roweMon = sampleRoweMon(species = 52, rawForm = 0, nickname = "Meowth").copy(
+            heldItemKnown = false,
+            ivsEvsKnown = false
+        )
+        val vanillaMon = sampleRoweMon(species = 52, rawForm = 0, nickname = "Meowth").copy(
+            heldItemKnown = true,
+            ivsEvsKnown = true
+        )
+        assertNotEquals(roweMon, vanillaMon)
+        assertNotEquals(roweMon.hashCode(), vanillaMon.hashCode())
+
+        val prepared = com.dualdex.calculator.CalcInputPreparation.fromParsed(
+            parsed = roweMon,
+            speciesName = "Meowth"
+        )
+        assertNull("Unread held item must remain null (unknown), not None", prepared.item)
+        assertNull("Unread IVs must remain null", prepared.ivs)
+        assertNull("Unread EVs must remain null", prepared.evs)
+        assertTrue(CalcInputField.ITEM in prepared.unknownFields)
+        assertTrue(CalcInputField.IVS in prepared.unknownFields)
+        assertTrue(CalcInputField.EVS in prepared.unknownFields)
     }
 }

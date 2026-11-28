@@ -161,7 +161,9 @@ class RuntimeRomPackHydrator {
             steelResistsGhostDark = stableConfig.steelResistsGhostDark,
             hasStellarType = stableConfig.hasStellarType,
             speciesToNationalDex = effectiveSpeciesToNationalDex,
-            formResolutions = formResolutions
+            formResolutions = formResolutions,
+            speciesBaseStatsVerified = snapshot.speciesBaseStatsVerified,
+            moveAccuracyPpVerified = snapshot.moveAccuracyPpVerified
         )
         cache[sha256] = Cached(stableConfig, pack)
         if (cache.size > CACHE_SIZE) cache.remove(cache.keys.first())

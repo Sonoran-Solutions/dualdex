@@ -422,6 +422,88 @@ class PokedexTest {
         assertFalse(entries[1].caught)
     }
 
+    @Test
+    fun unboundDataPackMapsNationalDexEntriesAfter251ViaPinnedBaseFormInverse() {
+        val unbound = com.dualdex.pokemon.unbound.UnboundDataPack
+        assertEquals(277, unbound.romSpeciesIdForNationalDex(252))
+        assertEquals("Treecko", unbound.getSpeciesByNationalDex(252)?.name)
+        assertEquals(277, unbound.getSpeciesByNationalDex(252)?.id)
+
+        assertEquals(305, unbound.romSpeciesIdForNationalDex(277))
+        assertEquals("Swellow", unbound.getSpeciesByNationalDex(277)?.name)
+        assertEquals(305, unbound.getSpeciesByNationalDex(277)?.id)
+
+        assertEquals(411, unbound.romSpeciesIdForNationalDex(358))
+        assertEquals("Chimecho", unbound.getSpeciesByNationalDex(358)?.name)
+
+        val entries = PokedexLogic.buildEntries(
+            dexNumbers = listOf(252, 277, 358),
+            pack = unbound,
+            snapshot = null
+        )
+        assertEquals(listOf("Treecko", "Swellow", "Chimecho"), entries.map { it.displayName })
+    }
+
+    @Test
+    fun baseStatsDisplayGateRefusesUnverifiedVanillaGen3AndAcceptsAuthoritativePacks() {
+        // Static Gen3VanillaDataPack inherits Gen VI+ base stats from SpeciesDatabase (Pikachu 40/50/320
+        // vs Gen III 30/40/300) and must NOT report base stats as verified.
+        assertFalse(PokedexLogic.hasVerifiedBaseStats(25, Gen3VanillaDataPack))
+        assertFalse(PokedexLogic.hasVerifiedBaseStats(252, Gen3VanillaDataPack))
+        assertFalse(PokedexLogic.hasVerifiedBaseStats(252, com.dualdex.pokemon.unbound.UnboundDataPack))
+        assertFalse(PokedexLogic.hasVerifiedBaseStats(25, com.dualdex.pokemon.rowe.RoweDataPack))
+
+        // Source-pinned H&S and verified hydrated packs report base stats as verified.
+        // Type-overridden Gen3VanillaDataPack species (e.g. #36 Clefable, #40 Wigglytuff) still
+        // back their stats with later-generation SpeciesDatabase and MUST report false.
+        assertFalse(PokedexLogic.hasVerifiedBaseStats(36, Gen3VanillaDataPack))
+        assertFalse(PokedexLogic.hasVerifiedBaseStats(40, Gen3VanillaDataPack))
+        assertTrue(PokedexLogic.hasVerifiedBaseStats(25, com.dualdex.pokemon.hns.HeartAndSoul205DataPack))
+        val verifiedHydrated = RuntimeRomDataPack(
+            romSha256 = "c".repeat(64),
+            id = "runtime_emerald",
+            generation = 3,
+            hasFairyType = false,
+            hasPhysicalSpecialSplit = false,
+            speciesById = mapOf(25 to SpeciesInfo(25, "Pikachu", PokemonType.ELECTRIC, null, 35, 55, 30, 50, 40, 90)),
+            movesById = emptyMap(),
+            itemsById = emptyMap(),
+            typeChart = null,
+            speciesBaseStatsVerified = true
+        )
+        assertTrue(PokedexLogic.hasVerifiedBaseStats(25, verifiedHydrated))
+        val unverifiedHydrated = RuntimeRomDataPack(
+            romSha256 = "d".repeat(64),
+            id = "runtime_rowe",
+            generation = 9,
+            hasFairyType = true,
+            hasPhysicalSpecialSplit = true,
+            speciesById = mapOf(25 to SpeciesInfo(25, "Pikachu", PokemonType.ELECTRIC, null, 0, 0, 0, 0, 0, 0)),
+            movesById = emptyMap(),
+            itemsById = emptyMap(),
+            typeChart = null,
+            speciesBaseStatsVerified = false
+        )
+        assertFalse(PokedexLogic.hasVerifiedBaseStats(25, unverifiedHydrated))
+    }
+
+    @Test
+    fun vanillaGen3RomRowResolutionMapsRow277ToTreeckoAndDecodesPokeblockToken() {
+        val treecko = Gen3VanillaDataPack.resolveSpeciesByRomSpeciesId(277)
+        assertEquals("Treecko", treecko.name)
+        assertEquals(PokemonType.GRASS, treecko.type1)
+        assertNull(treecko.type2)
+
+        val emptySlot = Gen3VanillaDataPack.resolveSpeciesByRomSpeciesId(252)
+        assertEquals("Unknown Species #252", emptySlot.name)
+
+        val pokeblockCase = byteArrayOf(
+            0x55, 0x56, 0x57, 0x58, 0x59, 0x00,
+            0xBD.toByte(), 0xBB.toByte(), 0xCD.toByte(), 0xBF.toByte(), 0xFF.toByte()
+        )
+        assertEquals("Pokéblock CASE", Gen3TextDecoder.decode(pokeblockCase, 0, pokeblockCase.size))
+    }
+
     private fun compatibility(identity: RomIdentity): RomCompatibility {
         val profile = RomHackProfile(
             id = "synthetic-firered",

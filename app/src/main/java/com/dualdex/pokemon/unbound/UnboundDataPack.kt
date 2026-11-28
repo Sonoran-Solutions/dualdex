@@ -38,6 +38,24 @@ object UnboundDataPack : GameDataPack {
 
     const val FORM_UNVERIFIED_SUFFIX = " (form unverified)"
 
+    /** Inverse of [UnboundSpeciesTable] base-form entries: National Dex -> internal ROM species ID. */
+    private val nationalDexToBaseRomSpeciesId: Map<Int, Int> by lazy {
+        buildMap {
+            for (internalId in 1 until UnboundSpeciesTable.SPECIES_COUNT) {
+                if (UnboundSpeciesTable.FORM_CLASS[internalId] == UnboundSpeciesTable.FORM_BASE) {
+                    val dex = UnboundSpeciesTable.NATIONAL_DEX[internalId]
+                    if (dex > 0) putIfAbsent(dex, internalId)
+                }
+            }
+        }
+    }
+
+    override fun romSpeciesIdForNationalDex(nationalDex: Int): Int? =
+        nationalDexToBaseRomSpeciesId[nationalDex]
+
+    override fun getSpeciesByNationalDex(nationalDex: Int): SpeciesInfo? =
+        nationalDexToBaseRomSpeciesId[nationalDex]?.let(::getSpecies)
+
     override fun getSpecies(id: Int): SpeciesInfo? {
         if (id !in 0 until UnboundSpeciesTable.SPECIES_COUNT) return null
         val dex = UnboundSpeciesTable.NATIONAL_DEX[id]

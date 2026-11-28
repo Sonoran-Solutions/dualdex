@@ -20,7 +20,9 @@ class RuntimeRomDataPack(
     } ?: (generation in 2..5),
     override val hasStellarType: Boolean = fallbackPack?.hasStellarType ?: false,
     speciesToNationalDex: Map<Int, Int>? = null,
-    formResolutions: Map<Pair<Int, Int>, Int> = emptyMap()
+    formResolutions: Map<Pair<Int, Int>, Int> = emptyMap(),
+    val speciesBaseStatsVerified: Boolean = true,
+    val moveAccuracyPpVerified: Boolean = true
 ) : GameDataPack {
     override val allowGlobalFallback = false
 
@@ -59,8 +61,8 @@ class RuntimeRomDataPack(
     override fun getMove(id: Int): MoveInfo? = moves[id]
     override fun getSpeciesByName(name: String): SpeciesInfo? = speciesByName[normalize(name)]
     override fun getMoveByName(name: String): MoveInfo? = movesByName[normalize(name)]
-    override fun isSpeciesAuthoritative(id: Int): Boolean = id in species
-    override fun isMoveAuthoritative(id: Int): Boolean = id in moves
+    override fun isSpeciesAuthoritative(id: Int): Boolean = speciesBaseStatsVerified && id in species
+    override fun isMoveAuthoritative(id: Int): Boolean = moveAccuracyPpVerified && moves[id]?.categoryVerified == true
     fun getItem(id: Int): RuntimeItemEntry? = items[id]
     fun getItemName(id: Int): String? = getItem(id)?.name
 

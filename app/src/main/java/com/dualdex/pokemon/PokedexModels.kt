@@ -372,6 +372,18 @@ object PokedexLogic {
         return result
     }
 
+    /**
+     * True only when [pack] supplies verified base stats for [dexNum] (e.g., source-pinned H&S or
+     * a runtime-hydrated ROM whose base-stat offsets are verified). Prevents live vanilla FireRed /
+     * Emerald Pokédex views from displaying later-generation (Gen VI+) base stats from the shared
+     * fallback database.
+     */
+    fun hasVerifiedBaseStats(dexNum: Int, pack: GameDataPack): Boolean {
+        val romSpeciesId = pack.romSpeciesIdForNationalDex(dexNum) ?: return false
+        val species = pack.getSpeciesByNationalDex(dexNum) ?: return false
+        return species.baseHP > 0 && pack.hasVerifiedBaseStats(romSpeciesId)
+    }
+
     /** Collects source-backed declared abilities for slots 0..2 from [pack], preserving slot labels. */
     fun declaredAbilitiesFor(speciesId: Int, pack: GameDataPack): List<Pair<String, String>> {
         val labels = arrayOf("Ability 1", "Ability 2", "Hidden")

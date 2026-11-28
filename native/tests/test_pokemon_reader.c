@@ -8276,8 +8276,9 @@ static void test_rowe_player_party_valid_1_and_6_mons(void) {
     for (int j = 0; j < 4; j++) {
         TEST_ASSERT(p0->moves[j] == m0[j] && p0->pp[j] == pp0[j], "move and PP match");
     }
-    TEST_ASSERT(p0->shiny_state == PKMN_SHINY_UNKNOWN && !p0->is_shiny && !p0->ability_slot_known,
-                "unverified shiny/ability fields stay honest unknown");
+    TEST_ASSERT(p0->shiny_state == PKMN_SHINY_UNKNOWN && !p0->is_shiny &&
+                !p0->ability_slot_known && !p0->held_item_known && !p0->ivs_evs_known,
+                "unverified shiny/ability/held-item/IV-EV fields stay honest unknown on R.O.W.E.");
     TEST_ASSERT(snap.active_battler_slot == -1 && !snap.active_battler_known,
                 "no battle slot reported on R.O.W.E.");
 

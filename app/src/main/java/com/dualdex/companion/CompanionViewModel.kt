@@ -22,7 +22,7 @@ import com.dualdex.pokemon.PokedexSnapshot
 import com.dualdex.pokemon.RegionMapDatabase
 import com.dualdex.pokemon.RegionMapSection
 import com.dualdex.pokemon.RomIconCache
-import com.dualdex.pokemon.resolveSpecies
+import com.dualdex.pokemon.resolveSpeciesByRomSpeciesId
 import com.dualdex.pokemon.unbound.UnboundMapNames
 import com.dualdex.romhack.RomCompatibility
 import com.dualdex.romhack.RomHackProfile
@@ -1238,7 +1238,7 @@ class CompanionViewModel(
                 location = _playerLocation.value,
                 areaName = _resolvedLocation.value?.name,
                 speciesNameResolver = { speciesId ->
-                    pack.resolveSpecies(speciesId).name.ifBlank { "#$speciesId" }
+                    pack.resolveSpeciesByRomSpeciesId(speciesId).name.ifBlank { "#$speciesId" }
                 }
             )
             if (changed) {

@@ -454,55 +454,65 @@ class PokedexScreenView(
             return
         }
 
-        // Base stats breakdown + BST.
-        detailCard.addView(
-            DualDexComponents.microLabel(context, "BASE STATS · BST ${entry.baseStatTotal}"),
-            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                topMargin = compact
-                bottomMargin = tight
-            }
-        )
+        // Base stats breakdown + BST — displayed only when verified for the active data pack
+        // (avoids presenting Gen VI+ base stats like Pikachu 40/50/320 on Gen III FireRed/Emerald).
         val sp = entry.species
-        val stats = listOf(
-            "HP" to sp.baseHP,
-            "ATK" to sp.baseAtk,
-            "DEF" to sp.baseDef,
-            "SPA" to sp.baseSpA,
-            "SPD" to sp.baseSpD,
-            "SPE" to sp.baseSpe
-        )
-        for ((statLabel, statValue) in stats) {
-            val row = LinearLayout(context).apply {
-                orientation = HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
+        if (PokedexLogic.hasVerifiedBaseStats(entry.dexNum, pack)) {
+            detailCard.addView(
+                DualDexComponents.microLabel(context, "BASE STATS · BST ${entry.baseStatTotal}"),
+                LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = compact
+                    bottomMargin = tight
+                }
+            )
+            val stats = listOf(
+                "HP" to sp.baseHP,
+                "ATK" to sp.baseAtk,
+                "DEF" to sp.baseDef,
+                "SPA" to sp.baseSpA,
+                "SPD" to sp.baseSpD,
+                "SPE" to sp.baseSpe
+            )
+            for ((statLabel, statValue) in stats) {
+                val row = LinearLayout(context).apply {
+                    orientation = HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                row.addView(TextView(context).apply {
+                    text = statLabel
+                    setTextColor(DualDexTheme.Color.textSecondary)
+                    textSize = DualDexTheme.Type.compact
+                    typeface = DualDexTheme.Type.device
+                }, LayoutParams(context.dp(34), LayoutParams.WRAP_CONTENT))
+                row.addView(TextView(context).apply {
+                    text = statValue.toString().padStart(3, ' ')
+                    setTextColor(DualDexTheme.Color.textPrimary)
+                    textSize = DualDexTheme.Type.compact
+                    typeface = DualDexTheme.Type.device
+                    gravity = Gravity.END
+                }, LayoutParams(context.dp(32), LayoutParams.WRAP_CONTENT).apply {
+                    marginEnd = compact
+                })
+                val barColor = when {
+                    statValue >= 110 -> DualDexTheme.Color.success
+                    statValue >= 70 -> DualDexTheme.Color.accent
+                    statValue >= 50 -> DualDexTheme.Color.warning
+                    else -> DualDexTheme.Color.danger
+                }
+                val bar = SegmentedMeterView(context, segments = 20).apply {
+                    setValue(statValue, 255, barColor)
+                }
+                row.addView(bar, LayoutParams(0, context.dp(8), 1f))
+                detailCard.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = context.dp(2)
+                })
             }
-            row.addView(TextView(context).apply {
-                text = statLabel
+        } else {
+            detailCard.addView(TextView(context).apply {
+                text = "Base stats unavailable (not verified for active data pack: ${pack.id})."
                 setTextColor(DualDexTheme.Color.textSecondary)
                 textSize = DualDexTheme.Type.compact
-                typeface = DualDexTheme.Type.device
-            }, LayoutParams(context.dp(34), LayoutParams.WRAP_CONTENT))
-            row.addView(TextView(context).apply {
-                text = statValue.toString().padStart(3, ' ')
-                setTextColor(DualDexTheme.Color.textPrimary)
-                textSize = DualDexTheme.Type.compact
-                typeface = DualDexTheme.Type.device
-                gravity = Gravity.END
-            }, LayoutParams(context.dp(32), LayoutParams.WRAP_CONTENT).apply {
-                marginEnd = compact
-            })
-            val barColor = when {
-                statValue >= 110 -> DualDexTheme.Color.success
-                statValue >= 70 -> DualDexTheme.Color.accent
-                statValue >= 50 -> DualDexTheme.Color.warning
-                else -> DualDexTheme.Color.danger
-            }
-            val bar = SegmentedMeterView(context, segments = 20).apply {
-                setValue(statValue, 255, barColor)
-            }
-            row.addView(bar, LayoutParams(0, context.dp(8), 1f))
-            detailCard.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = context.dp(2)
+                setPadding(0, compact, 0, 0)
             })
         }
 

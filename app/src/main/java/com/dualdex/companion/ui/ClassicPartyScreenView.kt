@@ -24,7 +24,7 @@ import com.dualdex.pokemon.SpeciesDatabase
 import com.dualdex.pokemon.TypeChart
 import com.dualdex.pokemon.NatureTable
 import com.dualdex.pokemon.resolveMove
-import com.dualdex.pokemon.resolveSpecies
+import com.dualdex.pokemon.resolveSpeciesByRomSpeciesId
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -285,7 +285,7 @@ class ClassicPartyScreenView(
 
     private fun bindMember(holder: MemberHolder, mon: ParsedPokemon, selected: Boolean) {
         val pack = viewModel.activeGameDataPack
-        val species = pack.resolveSpecies(mon.species)
+        val species = pack.resolveSpeciesByRomSpeciesId(mon.species)
         holder.root.isSelected = selected
         holder.name.text = mon.nickname.ifBlank { species.name }
         holder.name.setTextColor(if (selected) DualDexTheme.Color.accent else DualDexTheme.Color.textPrimary)
@@ -504,7 +504,7 @@ class ClassicPartyScreenView(
 
     private fun bindDetail(holder: DetailHolder, mon: ParsedPokemon, gameId: Int) {
         val pack = viewModel.activeGameDataPack
-        val species = pack.resolveSpecies(mon.species)
+        val species = pack.resolveSpeciesByRomSpeciesId(mon.species)
         val speciesDisplayName = if (species.name.isNotBlank()) species.name else "Unknown Species #${mon.species}"
         holder.title.text = buildString {
             append(mon.nickname.ifBlank { speciesDisplayName })
@@ -517,15 +517,15 @@ class ClassicPartyScreenView(
         updateHpBar(holder.hpBar, mon.currentHp, mon.maxHp)
 
         val nature = NatureTable.get(mon.nature)
-        val item = resolveHeldItem(mon.heldItem, gameId, pack)
         val isHns = !pack.allowGlobalFallback || pack.id.startsWith("hns")
         holder.nature.text = "Nature  ${nature.formattedDescription}"
-        holder.heldItem.text = if (mon.heldItem <= 0) {
+        holder.heldItem.text = if (!mon.heldItemKnown) {
+            "Held item  Unavailable"
+        } else if (mon.heldItem <= 0) {
             "Held item  None"
-        } else if (isHns) {
-            "Held item  ${item.name} (unverified)"
         } else {
-            "Held item  ${item.name}"
+            val item = resolveHeldItem(mon.heldItem, gameId, pack)
+            if (isHns) "Held item  ${item.name} (unverified)" else "Held item  ${item.name}"
         }
 
         val values = listOf(mon.maxHp, mon.attack, mon.defense, mon.spAttack, mon.spDefense, mon.speed)
@@ -533,9 +533,9 @@ class ClassicPartyScreenView(
         val evs = listOf(mon.hpEv, mon.attackEv, mon.defenseEv, mon.spAttackEv, mon.spDefenseEv, mon.speedEv)
         holder.stats.forEachIndexed { index, stat ->
             stat.value.text = values[index].toString()
-            stat.detail.text = "IV ${ivs[index]} · EV ${evs[index]}"
+            stat.detail.text = if (mon.ivsEvsKnown) "IV ${ivs[index]} · EV ${evs[index]}" else "IV — · EV —"
         }
-        holder.evTotal.text = "EV total  ${mon.totalEvs} / 510"
+        holder.evTotal.text = if (mon.ivsEvsKnown) "EV total  ${mon.totalEvs} / 510" else "EV total  Unavailable"
 
         holder.moves.forEachIndexed { index, moveHolder ->
             val moveId = mon.moves.getOrNull(index) ?: 0

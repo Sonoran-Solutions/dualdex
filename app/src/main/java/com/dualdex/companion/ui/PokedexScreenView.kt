@@ -303,24 +303,24 @@ class PokedexScreenView(
         spoilerBtn.text = if (spoilerSafe) "Spoilers: Hide" else "Spoilers: Show"
 
         val maxEntries = PokedexLogic.defaultMaxEntries(gameId, snapshot, pack)
-        val range = PokedexLogic.dexRange(regionMode, gameId, maxEntries)
-        val rangeSize = (range.last - range.first + 1).coerceAtLeast(1)
+        val dexNumbers = PokedexLogic.dexNumbers(regionMode, gameId, maxEntries)
+        val dexTotal = dexNumbers.size.coerceAtLeast(1)
 
         if (snapshot != null) {
-            val seenInView = snapshot.seenInRange(range)
-            val caughtInView = snapshot.caughtInRange(range)
-            val pct = PokedexLogic.completionPercent(caughtInView, rangeSize)
+            val seenInView = snapshot.seenInList(dexNumbers)
+            val caughtInView = snapshot.caughtInList(dexNumbers)
+            val pct = PokedexLogic.completionPercent(caughtInView, dexTotal)
             val dexScope = if (regionMode == PokedexRegionMode.NATIONAL) {
                 if (snapshot.nationalUnlocked) "National" else "National (Locked)"
             } else {
                 "Regional"
             }
-            counterSummary.text = "$dexScope · Seen $seenInView/$rangeSize · Caught $caughtInView/$rangeSize ($pct%)"
-            progressMeter.setValue(caughtInView, rangeSize, DualDexTheme.Color.success)
+            counterSummary.text = "$dexScope · Seen $seenInView/$dexTotal · Caught $caughtInView/$dexTotal ($pct%)"
+            progressMeter.setValue(caughtInView, dexTotal, DualDexTheme.Color.success)
             noticeBanner.visibility = View.GONE
         } else {
-            counterSummary.text = "Reference Pokédex · ${rangeSize} entries (${regionMode.label})"
-            progressMeter.setValue(0, rangeSize, DualDexTheme.Color.accent)
+            counterSummary.text = "Reference Pokédex · ${dexTotal} entries (${regionMode.label})"
+            progressMeter.setValue(0, dexTotal, DualDexTheme.Color.accent)
             noticeBanner.text = when {
                 viewModel.activeRomIdentity.value == null ->
                     "No ROM loaded. Browsing static species reference; load a verified vanilla FireRed or Emerald ROM for live Seen/Caught tracking."
@@ -333,7 +333,7 @@ class PokedexScreenView(
         }
 
         val entries = PokedexLogic.buildEntries(
-            dexRange = range,
+            dexNumbers = dexNumbers,
             pack = pack,
             snapshot = snapshot,
             filter = activeFilter,

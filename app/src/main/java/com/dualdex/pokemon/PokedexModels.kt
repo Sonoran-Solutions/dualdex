@@ -43,17 +43,21 @@ data class PokedexSnapshot(
         return ((caughtBits[byteIndex].toInt() and 0xFF) and (1 shl (bitIndex and 7))) != 0
     }
 
-    fun seenInRange(range: IntRange): Int {
+    fun seenInRange(range: IntRange): Int = seenInList(range)
+
+    fun caughtInRange(range: IntRange): Int = caughtInList(range)
+
+    fun seenInList(dexNumbers: Iterable<Int>): Int {
         var total = 0
-        for (dex in range) {
+        for (dex in dexNumbers) {
             if (isSeen(dex)) total++
         }
         return total
     }
 
-    fun caughtInRange(range: IntRange): Int {
+    fun caughtInList(dexNumbers: Iterable<Int>): Int {
         var total = 0
-        for (dex in range) {
+        for (dex in dexNumbers) {
             if (isCaught(dex)) total++
         }
         return total
@@ -89,6 +93,7 @@ data class PokedexSnapshot(
         const val KANTO_REGIONAL_MAX: Int = 151
         const val JOHTO_REGIONAL_MAX: Int = 251
         const val HOENN_REGIONAL_START: Int = 252
+        const val HOENN_REGIONAL_COUNT: Int = 202
 
         /**
          * Decodes the 336-byte wire buffer returned by `PokemonBridge.nativeReadPokedex`.
@@ -204,6 +209,35 @@ object PokedexLogic {
     private const val GAME_SAPPHIRE = 5
     private const val GAME_HEART_AND_SOUL = 8
 
+    /**
+     * Canonical 202-species Gen III Hoenn Regional Pokédex mapped to National Dex IDs in official
+     * Hoenn Dex order (#001 Treecko #252 through #202 Deoxys #386), including all 67 Gen I/II
+     * Hoenn residents alongside the 135 Gen III species.
+     */
+    val HOENN_REGIONAL_DEX_NUMBERS: List<Int> = listOf(
+        252, 253, 254, 255, 256, 257, 258, 259, 260, 261,
+        262, 263, 264, 265, 266, 267, 268, 269, 270, 271,
+        272, 273, 274, 275, 276, 277, 278, 279, 280, 281,
+        282, 283, 284, 285, 286, 287, 288, 289, 63, 64,
+        65, 290, 291, 292, 293, 294, 295, 296, 297, 118,
+        119, 129, 130, 298, 183, 184, 74, 75, 76, 299,
+        300, 301, 41, 42, 169, 72, 73, 302, 303, 304,
+        305, 306, 66, 67, 68, 307, 308, 309, 310, 311,
+        312, 81, 82, 100, 101, 313, 314, 43, 44, 45,
+        182, 84, 85, 315, 316, 317, 318, 319, 320, 321,
+        322, 323, 218, 219, 324, 88, 89, 109, 110, 325,
+        326, 27, 28, 327, 227, 328, 329, 330, 331, 332,
+        333, 334, 335, 336, 337, 338, 339, 340, 341, 342,
+        343, 344, 345, 346, 347, 348, 174, 39, 40, 349,
+        350, 351, 120, 121, 352, 353, 354, 355, 356, 357,
+        358, 359, 37, 38, 172, 25, 26, 54, 55, 360,
+        202, 177, 178, 203, 231, 232, 127, 214, 111, 112,
+        361, 362, 363, 364, 365, 366, 367, 368, 369, 222,
+        170, 171, 370, 116, 117, 230, 371, 372, 373, 374,
+        375, 376, 377, 378, 379, 380, 381, 382, 383, 384,
+        385, 386
+    )
+
     fun defaultMaxEntries(gameId: Int, snapshot: PokedexSnapshot?, pack: GameDataPack): Int {
         if (snapshot != null) return snapshot.maxDexEntries
         return when {
@@ -214,11 +248,30 @@ object PokedexLogic {
     }
 
     /**
-     * Resolves the National Dex ID range shown for [regionMode].
+     * Resolves the ordered National Dex IDs shown for [regionMode].
      *
-     * Regional mode caps FireRed/LeafGreen to Kanto (`#1..#151`), Emerald/Ruby/Sapphire to Hoenn
-     * native species (`#252..#386`), and Heart & Soul to Johto/Kanto (`#1..#251`). National mode
-     * spans `1..maxDexEntries`.
+     * Regional mode shows Kanto (`#1..#151`) for FireRed/LeafGreen, the exact 202-species Hoenn
+     * roster for Emerald/Ruby/Sapphire, and Johto/Kanto (`#1..#251`) for Heart & Soul. National
+     * mode spans `1..maxDexEntries`.
+     */
+    fun dexNumbers(regionMode: PokedexRegionMode, gameId: Int, maxDexEntries: Int): List<Int> {
+        val clampedMax = maxDexEntries.coerceAtLeast(1)
+        if (regionMode == PokedexRegionMode.NATIONAL) {
+            return (1..clampedMax).toList()
+        }
+        return when (gameId) {
+            GAME_FIRERED, GAME_LEAFGREEN -> (1..minOf(PokedexSnapshot.KANTO_REGIONAL_MAX, clampedMax)).toList()
+            GAME_EMERALD, GAME_RUBY, GAME_SAPPHIRE -> HOENN_REGIONAL_DEX_NUMBERS.filter { it <= clampedMax }
+            GAME_HEART_AND_SOUL -> (1..minOf(PokedexSnapshot.JOHTO_REGIONAL_MAX, clampedMax)).toList()
+            else -> (1..minOf(PokedexSnapshot.KANTO_REGIONAL_MAX, clampedMax)).toList()
+        }
+    }
+
+    /**
+     * Resolves a contiguous National Dex ID range shown for [regionMode].
+     *
+     * Prefer [dexNumbers] for regional mode because Hoenn's 202-entry roster is non-contiguous in
+     * National Dex numbering.
      */
     fun dexRange(regionMode: PokedexRegionMode, gameId: Int, maxDexEntries: Int): IntRange {
         val clampedMax = maxDexEntries.coerceAtLeast(1)
@@ -240,12 +293,22 @@ object PokedexLogic {
     }
 
     /**
-     * Builds filtered Pokédex rows for [dexRange].
+     * Builds filtered Pokédex rows for [dexNumbers].
      *
      * When a live [snapshot] is active and [spoilerSafe] is enabled, unseen species are masked as
      * `"???"` and excluded from name-based search matches so spoilers cannot leak through search.
      * When [snapshot] is `null` (reference mode), entries remain unmasked for lookup.
      */
+    fun buildEntries(
+        dexNumbers: List<Int>,
+        pack: GameDataPack,
+        snapshot: PokedexSnapshot?,
+        filter: PokedexFilter = PokedexFilter.ALL,
+        query: String = "",
+        spoilerSafe: Boolean = true
+    ): List<PokedexEntry> = buildEntriesInternal(dexNumbers, pack, snapshot, filter, query, spoilerSafe)
+
+    /** Builds filtered Pokédex rows for a contiguous [dexRange]. */
     fun buildEntries(
         dexRange: IntRange,
         pack: GameDataPack,
@@ -253,10 +316,19 @@ object PokedexLogic {
         filter: PokedexFilter = PokedexFilter.ALL,
         query: String = "",
         spoilerSafe: Boolean = true
+    ): List<PokedexEntry> = buildEntriesInternal(dexRange, pack, snapshot, filter, query, spoilerSafe)
+
+    private fun buildEntriesInternal(
+        dexNumbers: Iterable<Int>,
+        pack: GameDataPack,
+        snapshot: PokedexSnapshot?,
+        filter: PokedexFilter,
+        query: String,
+        spoilerSafe: Boolean
     ): List<PokedexEntry> {
         val term = query.trim()
         val result = ArrayList<PokedexEntry>()
-        for (dexNum in dexRange) {
+        for (dexNum in dexNumbers) {
             val species = (
                 pack.getSpecies(dexNum)
                     ?: if (pack.allowGlobalFallback) SpeciesDatabase.getRaw(dexNum) else null

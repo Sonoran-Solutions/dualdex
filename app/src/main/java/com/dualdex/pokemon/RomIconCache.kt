@@ -29,15 +29,20 @@ class RomIconCache(
     private var boundRomSha256: String? = null
     private var boundRomBytes: ByteArray? = null
     private var boundSpec: RomIconTableSpec? = null
+    private var bindingGeneration: Long = 0L
+
+    @Volatile
+    internal var iconDecoder: (ByteArray, Int, RomIconTableSpec) -> DecodedIcon? = RomIconDecoder::decode
 
     /**
      * Binds the active ROM image and optional [RomIconTableSpec] for lazy on-demand decoding.
      * Changing the active ROM SHA-256 (or binding a new spec) immediately clears all cached entries
-     * so mini-icons never leak across ROM sessions.
+     * and advances [bindingGeneration] so in-flight decodes from any prior binding never publish.
      */
     fun bindRom(romSha256: String?, romBytes: ByteArray?, spec: RomIconTableSpec?) {
         val canonical = canonicalSha(romSha256)
         synchronized(lock) {
+            bindingGeneration++
             if (boundRomSha256 != canonical || boundSpec != spec || boundRomBytes !== romBytes) {
                 cache.clear()
             }
@@ -50,6 +55,7 @@ class RomIconCache(
     /** Clears all cached icons and releases any bound ROM reference (call on ROM switch/unload). */
     fun clear() {
         synchronized(lock) {
+            bindingGeneration++
             cache.clear()
             boundRomSha256 = null
             boundRomBytes = null
@@ -66,7 +72,8 @@ class RomIconCache(
      *
      * Attempts runtime 4bpp ROM decoding when [romSha256] matches the currently bound ROM and both
      * ROM bytes and a [RomIconTableSpec] are present; otherwise falls back cleanly to
-     * [RomIconDecoder.renderFallbackIcon].
+     * [RomIconDecoder.renderFallbackIcon]. If [bindRom] or [clear] changes [bindingGeneration]
+     * while a decode is in flight, the stale decode is discarded without caching.
      */
     fun getIcon(
         romSha256: String?,
@@ -76,10 +83,14 @@ class RomIconCache(
     ): DecodedIcon {
         val canonical = canonicalSha(romSha256)
         val key = Key(canonical, speciesId)
+        val capturedGen: Long
+        val capturedBoundSha: String?
         val romBytesSnapshot: ByteArray?
         val specSnapshot: RomIconTableSpec?
         synchronized(lock) {
             cache[key]?.let { return it }
+            capturedGen = bindingGeneration
+            capturedBoundSha = boundRomSha256
             if (canonical.isNotEmpty() && canonical == boundRomSha256) {
                 romBytesSnapshot = boundRomBytes
                 specSnapshot = boundSpec
@@ -90,23 +101,28 @@ class RomIconCache(
         }
 
         val decoded = if (romBytesSnapshot != null && specSnapshot != null) {
-            RomIconDecoder.decode(romBytesSnapshot, speciesId, specSnapshot)
+            iconDecoder(romBytesSnapshot, speciesId, specSnapshot)
         } else {
             null
         } ?: RomIconDecoder.renderFallbackIcon(speciesId, primaryType, secondaryType)
 
         synchronized(lock) {
-            // Only cache if the ROM binding did not change mid-decode (when decoding from a bound ROM).
-            if (romBytesSnapshot == null || boundRomSha256 == canonical) {
+            // Discard stale decodes if bindRom/clear advanced bindingGeneration mid-flight.
+            if (bindingGeneration == capturedGen && boundRomSha256 == capturedBoundSha) {
                 cache[key] = decoded
+                return decoded
             }
         }
-        return decoded
+        return RomIconDecoder.renderFallbackIcon(speciesId, primaryType, secondaryType)
     }
 
     /**
      * Explicitly decodes (or fetches from cache) using caller-supplied [romBytes] and [spec],
      * keyed by `(romSha256, speciesId)`, falling back to [RomIconDecoder.renderFallbackIcon] on failure.
+     *
+     * Captures the active [bindingGeneration] before decoding and verifies it has not changed
+     * before caching or returning the decoded icon, so an in-flight decode never repopulates a
+     * cleared or rebound cache.
      */
     fun getOrDecode(
         romSha256: String,
@@ -118,19 +134,26 @@ class RomIconCache(
     ): DecodedIcon {
         val canonical = canonicalSha(romSha256)
         val key = Key(canonical, speciesId)
+        val capturedGen: Long
+        val capturedBoundSha: String?
         synchronized(lock) {
             cache[key]?.let { return it }
+            capturedGen = bindingGeneration
+            capturedBoundSha = boundRomSha256
         }
         val decoded = if (romBytes != null && spec != null) {
-            RomIconDecoder.decode(romBytes, speciesId, spec)
+            iconDecoder(romBytes, speciesId, spec)
         } else {
             null
         } ?: RomIconDecoder.renderFallbackIcon(speciesId, primaryType, secondaryType)
 
         synchronized(lock) {
-            cache[key] = decoded
+            if (bindingGeneration == capturedGen && boundRomSha256 == capturedBoundSha) {
+                cache[key] = decoded
+                return decoded
+            }
         }
-        return decoded
+        return RomIconDecoder.renderFallbackIcon(speciesId, primaryType, secondaryType)
     }
 
     companion object {

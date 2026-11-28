@@ -1,5 +1,9 @@
 package com.dualdex.pokemon
 
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.concurrent.thread
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -267,6 +271,103 @@ class RomIconDecoderTest {
         assertTrue(fallback.isFallback)
 
         cache.clear()
+        assertEquals(0, cache.size())
+        assertNull(cache.activeRomSha256())
+    }
+
+    @Test
+    fun sameDigestRebindDuringInFlightDecodeDiscardsStaleIconAndNeverCachesIt() {
+        val romRed = buildSingleSpeciesRom(speciesId = 25, bgr555Color = 0x001F) // red
+        val romBlue = buildSingleSpeciesRom(speciesId = 25, bgr555Color = 0x7C00) // blue
+        val specOld = singleSpeciesSpec()
+        val specNew = specOld.copy(paletteCount = 4)
+        val sha = "a".repeat(64)
+
+        val cache = RomIconCache(maxEntries = 4)
+        cache.bindRom(sha, romRed, specOld)
+
+        val entered = CountDownLatch(1)
+        val proceed = CountDownLatch(1)
+        cache.iconDecoder = { bytes, speciesId, spec ->
+            entered.countDown()
+            assertTrue(proceed.await(5, TimeUnit.SECONDS))
+            RomIconDecoder.decode(bytes, speciesId, spec)
+        }
+
+        val inFlightResult = AtomicReference<DecodedIcon>()
+        val worker = thread {
+            inFlightResult.set(cache.getIcon(sha, 25, PokemonType.ELECTRIC))
+        }
+
+        assertTrue(entered.await(5, TimeUnit.SECONDS))
+        // Rebind with the SAME SHA-256 digest but a new spec/image while decode is in flight.
+        cache.bindRom(sha, romBlue, specNew)
+        proceed.countDown()
+        worker.join(5000)
+        assertFalse(worker.isAlive)
+
+        // Stale red decode must be discarded (fallback returned) and never cached.
+        assertTrue(inFlightResult.get().isFallback)
+        assertEquals(0, cache.size())
+
+        // Also test getOrDecode under same-digest rebind while decode is in flight.
+        val enteredOrDecode = CountDownLatch(1)
+        val proceedOrDecode = CountDownLatch(1)
+        cache.iconDecoder = { bytes, speciesId, spec ->
+            enteredOrDecode.countDown()
+            assertTrue(proceedOrDecode.await(5, TimeUnit.SECONDS))
+            RomIconDecoder.decode(bytes, speciesId, spec)
+        }
+        val orDecodeResult = AtomicReference<DecodedIcon>()
+        val worker2 = thread {
+            orDecodeResult.set(cache.getOrDecode(sha, 25, romRed, specOld, PokemonType.ELECTRIC))
+        }
+        assertTrue(enteredOrDecode.await(5, TimeUnit.SECONDS))
+        cache.bindRom(sha, romBlue, specNew.copy(paletteCount = 5))
+        proceedOrDecode.countDown()
+        worker2.join(5000)
+        assertFalse(worker2.isAlive)
+
+        assertTrue(orDecodeResult.get().isFallback)
+        assertEquals(0, cache.size())
+
+        // Reset decoder to normal and verify subsequent lookup uses the new binding (blue).
+        cache.iconDecoder = RomIconDecoder::decode
+        val freshBlue = cache.getIcon(sha, 25, PokemonType.ELECTRIC)
+        assertFalse(freshBlue.isFallback)
+        assertEquals(0xFF0000FF.toInt(), freshBlue.frameAt(0)[0])
+        assertEquals(1, cache.size())
+    }
+
+    @Test
+    fun clearDuringInFlightGetOrDecodeNeverRepopulatesClearedCache() {
+        val rom = buildSingleSpeciesRom(speciesId = 25, bgr555Color = 0x001F)
+        val spec = singleSpeciesSpec()
+        val sha = "b".repeat(64)
+
+        val cache = RomIconCache(maxEntries = 4)
+        cache.bindRom(sha, rom, spec)
+
+        val entered = CountDownLatch(1)
+        val proceed = CountDownLatch(1)
+        cache.iconDecoder = { bytes, speciesId, tableSpec ->
+            entered.countDown()
+            assertTrue(proceed.await(5, TimeUnit.SECONDS))
+            RomIconDecoder.decode(bytes, speciesId, tableSpec)
+        }
+
+        val result = AtomicReference<DecodedIcon>()
+        val worker = thread {
+            result.set(cache.getOrDecode(sha, 25, rom, spec, PokemonType.ELECTRIC))
+        }
+
+        assertTrue(entered.await(5, TimeUnit.SECONDS))
+        cache.clear()
+        proceed.countDown()
+        worker.join(5000)
+        assertFalse(worker.isAlive)
+
+        assertTrue(result.get().isFallback)
         assertEquals(0, cache.size())
         assertNull(cache.activeRomSha256())
     }

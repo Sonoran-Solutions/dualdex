@@ -20,6 +20,19 @@ object PixelChromeMath {
         if (basePx <= 0f) return 1
         return (basePx / 16f).roundToInt().coerceAtLeast(1)
     }
+
+    /**
+     * Multiplies [argb]'s source alpha by [drawableAlpha] (`0..255`).
+     * Returns `0` (fully transparent) when `drawableAlpha <= 0`.
+     */
+    fun applyDrawableAlpha(argb: Int, drawableAlpha: Int): Int {
+        val alpha = drawableAlpha.coerceIn(0, 255)
+        if (alpha <= 0) return 0
+        if (alpha == 255) return argb
+        val srcAlpha = argb ushr 24
+        val combinedAlpha = (srcAlpha * alpha) / 255
+        return (combinedAlpha shl 24) or (argb and 0x00FFFFFF)
+    }
 }
 
 /** Result of sizing a logical pixel-grid cell inside [cellW]×[cellH] physical pixels. */
@@ -135,6 +148,7 @@ object PixelStaircaseFrame {
     val DEFAULT_OUTER_CORNER = intArrayOf(2, 1)
     val DEFAULT_INNER_CORNER = intArrayOf(1)
     val PILL_CORNER = intArrayOf(1)
+    val NO_CORNER = IntArray(0)
 
     /** Horizontal pixel inset on both left and right edges for [row] in `0 until totalRows`. */
     fun rowInset(row: Int, totalRows: Int, cornerSteps: IntArray): Int {
@@ -151,15 +165,195 @@ object PixelStaircaseFrame {
         return (totalCols - inset * 2).coerceAtLeast(0)
     }
 
+    /**
+     * Horizontal inset (in physical pixels) on both left and right edges for physical row
+     * [y] in `0 until height` at scale [pixelSize].
+     */
+    fun physicalRowInset(y: Int, height: Int, pixelSize: Int, cornerSteps: IntArray): Int {
+        if (height <= 0 || y !in 0 until height || cornerSteps.isEmpty()) return 0
+        val px = pixelSize.coerceAtLeast(1)
+        val band = minOf(y, height - 1 - y) / px
+        return cornerSteps.getOrElse(band) { 0 }.coerceAtLeast(0) * px
+    }
+
+    /**
+     * Active physical pixel width for physical row [y] inside a [width]×[height] frame at scale
+     * [pixelSize].
+     */
+    fun physicalRowSpan(y: Int, width: Int, height: Int, pixelSize: Int, cornerSteps: IntArray): Int {
+        if (width <= 0 || height <= 0 || y !in 0 until height) return 0
+        val inset = physicalRowInset(y, height, pixelSize, cornerSteps)
+        return (width - inset * 2).coerceAtLeast(0)
+    }
+
     /** Computes nested staircase corner steps inset by [insetPixels] inside [outerSteps]. */
     fun innerCornerSteps(outerSteps: IntArray, insetPixels: Int): IntArray {
         val safeInset = insetPixels.coerceAtLeast(0)
         if (safeInset == 0) return outerSteps.copyOf()
         val remainingRows = (outerSteps.size - safeInset).coerceAtLeast(0)
-        if (remainingRows == 0) return IntArray(0)
+        if (remainingRows == 0) return NO_CORNER
         return IntArray(remainingRows) { idx ->
             (outerSteps[idx] - safeInset).coerceAtLeast(0)
         }
+    }
+
+    /**
+     * Emits horizontal spans `(rLeft, rTop, rRight, rBottom)` covering `[left, top, right, bottom)`
+     * with staircase corner insets at physical pixel scale [pixelSize]. Matches [physicalRowInset]
+     * on every physical row `0 until (bottom - top)` so odd heights (e.g. `20×7` at `px = 2`)
+     * never drop a middle row, and never emits rectangles outside `[left, top, right, bottom)`.
+     */
+    inline fun forEachStaircaseSpan(
+        left: Int,
+        top: Int,
+        right: Int,
+        bottom: Int,
+        pixelSize: Int,
+        cornerSteps: IntArray,
+        emit: (rLeft: Int, rTop: Int, rRight: Int, rBottom: Int) -> Unit
+    ) {
+        val w = right - left
+        val h = bottom - top
+        if (w <= 0 || h <= 0) return
+        if (cornerSteps.isEmpty()) {
+            emit(left, top, right, bottom)
+            return
+        }
+        val px = pixelSize.coerceAtLeast(1)
+        val midUpper = (h + 1) / 2
+        val steps = cornerSteps.size
+        for (band in 0 until steps) {
+            val xIn = cornerSteps[band].coerceAtLeast(0) * px
+            val rLeft = left + xIn
+            val rRight = right - xIn
+            if (rRight <= rLeft) continue
+
+            val t0 = band * px
+            val t1 = minOf((band + 1) * px, midUpper)
+            val b0 = maxOf(h - (band + 1) * px, midUpper)
+            val b1 = h - band * px
+
+            if (t0 < t1) {
+                if (t1 == b0 && b0 < b1) {
+                    emit(rLeft, top + t0, rRight, top + b1)
+                } else {
+                    emit(rLeft, top + t0, rRight, top + t1)
+                    if (b0 < b1) emit(rLeft, top + b0, rRight, top + b1)
+                }
+            } else if (b0 < b1) {
+                emit(rLeft, top + b0, rRight, top + b1)
+            }
+        }
+        val cornerLimit = steps * px
+        val midTop = top + cornerLimit
+        val midBottom = bottom - cornerLimit
+        if (midBottom > midTop) {
+            emit(left, midTop, right, midBottom)
+        }
+    }
+
+    /**
+     * Emits all clipped integer rectangles `(left, top, right, bottom, color)` for [spec] inside
+     * `[boundsLeft, boundsTop, boundsRight, boundsBottom)` using precomputed layer tables so draw
+     * callers perform zero allocations.
+     */
+    inline fun forEachFrameRect(
+        boundsLeft: Int,
+        boundsTop: Int,
+        boundsRight: Int,
+        boundsBottom: Int,
+        pixelSize: Int,
+        spec: PixelFrameSpec,
+        layerInsets: IntArray,
+        layerSteps: Array<IntArray>,
+        interiorInset: Int,
+        interiorSteps: IntArray,
+        emit: (left: Int, top: Int, right: Int, bottom: Int, color: Int) -> Unit
+    ) {
+        if (boundsRight <= boundsLeft || boundsBottom <= boundsTop) return
+        val px = pixelSize.coerceAtLeast(1)
+
+        for (i in spec.layers.indices) {
+            val layer = spec.layers[i]
+            if (layer.borderPixels <= 0 || (layer.color ushr 24) == 0) continue
+            val insetPx = layerInsets[i] * px
+            forEachStaircaseSpan(
+                left = boundsLeft + insetPx,
+                top = boundsTop + insetPx,
+                right = boundsRight - insetPx,
+                bottom = boundsBottom - insetPx,
+                pixelSize = px,
+                cornerSteps = layerSteps[i]
+            ) { l, t, r, b -> emit(l, t, r, b, layer.color) }
+        }
+
+        val intInsetPx = interiorInset * px
+        val intLeft = boundsLeft + intInsetPx
+        val intTop = boundsTop + intInsetPx
+        val intRight = boundsRight - intInsetPx
+        val intBottom = boundsBottom - intInsetPx
+        if (intRight <= intLeft || intBottom <= intTop) return
+
+        if ((spec.fillColor ushr 24) != 0) {
+            forEachStaircaseSpan(intLeft, intTop, intRight, intBottom, px, interiorSteps) { l, t, r, b ->
+                emit(l, t, r, b, spec.fillColor)
+            }
+        }
+
+        val topBand = spec.topBandColor
+        val splitRows = spec.splitRowPixels
+        if (topBand != null && (topBand ushr 24) != 0 && splitRows != null && splitRows > 0) {
+            val bandBottom = minOf(intTop + splitRows * px, intBottom)
+            forEachStaircaseSpan(intLeft, intTop, intRight, intBottom, px, interiorSteps) { l, t, r, b ->
+                val clippedB = minOf(b, bandBottom)
+                if (clippedB > t) emit(l, t, r, clippedB, topBand)
+            }
+        }
+
+        val topRowInset = (interiorSteps.firstOrNull()?.coerceAtLeast(0) ?: 0) * px
+        val hlLeft = intLeft + topRowInset
+        val hlRight = intRight - topRowInset
+        if ((spec.highlightColor ushr 24) != 0 && intBottom - intTop >= px && hlRight > hlLeft) {
+            emit(hlLeft, intTop, hlRight, intTop + px, spec.highlightColor)
+        }
+        if ((spec.shadowColor ushr 24) != 0 && intBottom - intTop >= px * 2 && hlRight > hlLeft) {
+            emit(hlLeft, intBottom - px, hlRight, intBottom, spec.shadowColor)
+        }
+    }
+
+    /** Convenience overload computing layer tables for [spec] (for pure-JVM tests). */
+    inline fun forEachFrameRect(
+        boundsLeft: Int,
+        boundsTop: Int,
+        boundsRight: Int,
+        boundsBottom: Int,
+        pixelSize: Int,
+        spec: PixelFrameSpec,
+        emit: (left: Int, top: Int, right: Int, bottom: Int, color: Int) -> Unit
+    ) {
+        val count = spec.layers.size
+        val layerInsets = IntArray(count)
+        val layerSteps = Array(count) { NO_CORNER }
+        var acc = 0
+        for (i in 0 until count) {
+            layerInsets[i] = acc
+            layerSteps[i] = innerCornerSteps(spec.cornerSteps, acc)
+            acc += spec.layers[i].borderPixels.coerceAtLeast(0)
+        }
+        val interiorSteps = innerCornerSteps(spec.cornerSteps, acc)
+        forEachFrameRect(
+            boundsLeft = boundsLeft,
+            boundsTop = boundsTop,
+            boundsRight = boundsRight,
+            boundsBottom = boundsBottom,
+            pixelSize = pixelSize,
+            spec = spec,
+            layerInsets = layerInsets,
+            layerSteps = layerSteps,
+            interiorInset = acc,
+            interiorSteps = interiorSteps,
+            emit = emit
+        )
     }
 
     /** Verifies top/bottom symmetry and corner-to-center monotonicity of [cornerSteps]. */
@@ -189,8 +383,16 @@ data class PixelHpBarColors(
     val labelColor: Int
 )
 
-/** Pure JVM threshold and pixel-fill math for GBA-style HP bars. */
+/**
+ * Pure JVM threshold and pixel-fill math for GBA-style HP bars.
+ *
+ * Colour bands intentionally follow Gen 3 `battle_interface.c` `GetHPBarLevel` 48-px quantization
+ * (via [PartySlotModel.hpBarLevel]) rather than raw unquantized percentages: for example, `52/100`
+ * scales to `24/48` (`YELLOW`), while `53/100` scales to `25/48` (`GREEN`).
+ */
 object PixelHpBarMath {
+    const val LOGICAL_HEIGHT = 9
+    val HP_TAG_WIDTH = PixelFont.measure("HP")
     const val OUTLINE = 0xFF1A2430.toInt()
     const val EMPTY_TRACK = 0xFF3A4652.toInt()
     const val LABEL = 0xFFF8D048.toInt()
@@ -201,6 +403,16 @@ object PixelHpBarMath {
     const val RED = 0xFFF05040.toInt()
     const val RED_HI = 0xFFFFA090.toInt()
 
+    private val GREEN_COLORS = PixelHpBarColors(GREEN, GREEN_HI, OUTLINE, EMPTY_TRACK, LABEL)
+    private val YELLOW_COLORS = PixelHpBarColors(YELLOW, YELLOW_HI, OUTLINE, EMPTY_TRACK, LABEL)
+    private val RED_COLORS = PixelHpBarColors(RED, RED_HI, OUTLINE, EMPTY_TRACK, LABEL)
+    private val EMPTY_COLORS = PixelHpBarColors(EMPTY_TRACK, EMPTY_TRACK, OUTLINE, EMPTY_TRACK, LABEL)
+
+    /**
+     * Returns the Gen 3 `GetHPBarLevel` band using 48-px quantization (via [PartySlotModel.hpBarLevel]):
+     * full is `GREEN`; `scaled(48) > 24` is `GREEN`; `scaled(48) > 9` is `YELLOW`; `> 0` is `RED`;
+     * `0` is `EMPTY`. Note that `52/100` quantizes to `24/48` (`YELLOW`), matching the Gen 3 HUD.
+     */
     fun levelFor(currentHp: Int, maxHp: Int): HpBarLevel =
         PartySlotModel.hpBarLevel(currentHp, maxHp)
 
@@ -210,10 +422,93 @@ object PixelHpBarMath {
     }
 
     fun colorsFor(level: HpBarLevel): PixelHpBarColors = when (level) {
-        HpBarLevel.GREEN -> PixelHpBarColors(GREEN, GREEN_HI, OUTLINE, EMPTY_TRACK, LABEL)
-        HpBarLevel.YELLOW -> PixelHpBarColors(YELLOW, YELLOW_HI, OUTLINE, EMPTY_TRACK, LABEL)
-        HpBarLevel.RED -> PixelHpBarColors(RED, RED_HI, OUTLINE, EMPTY_TRACK, LABEL)
-        HpBarLevel.EMPTY -> PixelHpBarColors(EMPTY_TRACK, EMPTY_TRACK, OUTLINE, EMPTY_TRACK, LABEL)
+        HpBarLevel.GREEN -> GREEN_COLORS
+        HpBarLevel.YELLOW -> YELLOW_COLORS
+        HpBarLevel.RED -> RED_COLORS
+        HpBarLevel.EMPTY -> EMPTY_COLORS
+    }
+
+    /**
+     * Emits clipped integer rectangles `(left, top, right, bottom, color)` for an HP bar inside
+     * `[boundsLeft, boundsTop, boundsRight, boundsBottom)`. Every emitted rectangle is strictly
+     * clamped to the offered bounds so tiny bounds (e.g. `1×1` or `20×7`) never overflow.
+     */
+    inline fun forEachRect(
+        boundsLeft: Int,
+        boundsTop: Int,
+        boundsRight: Int,
+        boundsBottom: Int,
+        pixelSize: Int,
+        showLabel: Boolean,
+        currentHp: Int,
+        maxHp: Int,
+        emit: (left: Int, top: Int, right: Int, bottom: Int, color: Int) -> Unit
+    ) {
+        val w = boundsRight - boundsLeft
+        val h = boundsBottom - boundsTop
+        if (w <= 0 || h <= 0) return
+        val px = pixelSize.coerceAtLeast(1)
+        val level = levelFor(currentHp, maxHp)
+        val colors = colorsFor(level)
+
+        val drawH = LOGICAL_HEIGHT * px
+        val barTop = boundsTop + ((h - drawH) / 2).coerceAtLeast(0)
+        var barLeft = boundsLeft
+
+        if (showLabel) {
+            val tagW = (HP_TAG_WIDTH + 2) * px
+            val tagRight = minOf(barLeft + tagW, boundsRight)
+            val tagBottom = minOf(barTop + drawH, boundsBottom)
+            if (tagRight > barLeft && tagBottom > barTop) {
+                emit(barLeft, barTop, tagRight, tagBottom, colors.outline)
+            }
+            val textOriginX = barLeft + px
+            val textOriginY = barTop + px
+            PixelFont.forEachInk("HP", 0, 0) { gx, gy ->
+                val x0 = maxOf(textOriginX + gx * px, boundsLeft)
+                val y0 = maxOf(textOriginY + gy * px, boundsTop)
+                val x1 = minOf(textOriginX + (gx + 1) * px, boundsRight)
+                val y1 = minOf(textOriginY + (gy + 1) * px, boundsBottom)
+                if (x1 > x0 && y1 > y0) {
+                    emit(x0, y0, x1, y1, colors.labelColor)
+                }
+            }
+            barLeft += tagW
+        }
+
+        val bezelRight = boundsRight
+        if (bezelRight - barLeft < px * 4) return
+
+        val bezelTop = maxOf(barTop + px, boundsTop)
+        val bezelBottom = minOf(barTop + (LOGICAL_HEIGHT - 1) * px, boundsBottom)
+        if (bezelRight <= barLeft || bezelBottom <= bezelTop) return
+
+        emit(barLeft, bezelTop, bezelRight, bezelBottom, colors.outline)
+
+        val trackLeft = barLeft + px
+        val trackRight = bezelRight - px
+        val trackTop = maxOf(bezelTop + px, boundsTop)
+        val trackBottom = minOf(bezelBottom - px, boundsBottom)
+        val trackLogicalW = ((trackRight - trackLeft) / px).coerceAtLeast(0)
+        if (trackLogicalW <= 0 || trackBottom <= trackTop) return
+
+        emit(trackLeft, trackTop, trackRight, trackBottom, colors.emptyTrack)
+
+        val filledLogical = scaledFillPixels(currentHp, maxHp, trackLogicalW)
+        if (filledLogical > 0) {
+            val fillRight = if (filledLogical >= trackLogicalW) {
+                trackRight
+            } else {
+                minOf(trackLeft + filledLogical * px, trackRight)
+            }
+            val hiBottom = minOf(trackTop + px, trackBottom)
+            if (hiBottom > trackTop && fillRight > trackLeft) {
+                emit(trackLeft, trackTop, fillRight, hiBottom, colors.highlight)
+            }
+            if (trackBottom > hiBottom && fillRight > trackLeft) {
+                emit(trackLeft, hiBottom, fillRight, trackBottom, colors.main)
+            }
+        }
     }
 }
 
@@ -264,6 +559,7 @@ object PixelPokeBallArt {
     const val SIZE = 12
     const val COMPACT_SIZE = 7
     const val SPLIT_ROW = 4
+    const val TRANSPARENT = 0
 
     val MATRIX_12: List<String> = listOf(
         "....kkkk....",
@@ -322,7 +618,8 @@ object PixelPokeBallArt {
         else -> MATRIX_12
     }
 
-    fun colorForChar(ch: Char, state: PixelBallState): Int? = when (state) {
+    /** Returns the ARGB color for [ch] in [state], or [TRANSPARENT] (`0`) for empty cells. */
+    fun colorForChar(ch: Char, state: PixelBallState): Int = when (state) {
         PixelBallState.CLOSED -> when (ch) {
             'k' -> 0xFF1D222B.toInt()
             'r' -> 0xFFE23838.toInt()
@@ -330,7 +627,7 @@ object PixelPokeBallArt {
             'w' -> 0xFFF4F6FA.toInt()
             'g' -> 0xFFB2BAC8.toInt()
             'l' -> 0xFFF8F8F8.toInt()
-            else -> null
+            else -> TRANSPARENT
         }
         PixelBallState.OPEN -> when (ch) {
             'k' -> 0xFF1D222B.toInt()
@@ -339,7 +636,7 @@ object PixelPokeBallArt {
             'w' -> 0xFFFFFFFF.toInt()
             'g' -> 0xFFB8C4D4.toInt()
             'l' -> 0xFF7CEEFF.toInt()
-            else -> null
+            else -> TRANSPARENT
         }
         PixelBallState.MUTED -> when (ch) {
             'k' -> 0xFF282D38.toInt()
@@ -348,7 +645,7 @@ object PixelPokeBallArt {
             'w' -> 0xFFA2AAB8.toInt()
             'g' -> 0xFF6E7684.toInt()
             'l' -> 0xFF8C94A4.toInt()
-            else -> null
+            else -> TRANSPARENT
         }
     }
 
@@ -362,9 +659,40 @@ object PixelPokeBallArt {
         for (row in rows.indices) {
             val line = rows[row]
             for (col in line.indices) {
-                val color = colorForChar(line[col], state) ?: continue
+                val color = colorForChar(line[col], state)
+                if (color == TRANSPARENT) continue
                 plot(col, row, color)
             }
+        }
+    }
+
+    /**
+     * Emits integer-aligned rectangles `(left, top, right, bottom, color)` for the Poké Ball
+     * centered inside `[boundsLeft, boundsTop, boundsRight, boundsBottom)`. Emits nothing when the
+     * bounds cannot fit at least 1 pixel per logical cell.
+     */
+    inline fun forEachScaledRect(
+        boundsLeft: Int,
+        boundsTop: Int,
+        boundsRight: Int,
+        boundsBottom: Int,
+        state: PixelBallState,
+        compact: Boolean = false,
+        emit: (left: Int, top: Int, right: Int, bottom: Int, color: Int) -> Unit
+    ) {
+        val w = boundsRight - boundsLeft
+        val h = boundsBottom - boundsTop
+        if (w <= 0 || h <= 0) return
+        val size = if (compact) COMPACT_SIZE else SIZE
+        val cellPx = minOf(w / size, h / size)
+        if (cellPx <= 0) return
+        val drawSize = size * cellPx
+        val ox = boundsLeft + (w - drawSize) / 2
+        val oy = boundsTop + (h - drawSize) / 2
+        forEachPixel(state, compact) { col, row, color ->
+            val x0 = ox + col * cellPx
+            val y0 = oy + row * cellPx
+            emit(x0, y0, x0 + cellPx, y0 + cellPx, color)
         }
     }
 }

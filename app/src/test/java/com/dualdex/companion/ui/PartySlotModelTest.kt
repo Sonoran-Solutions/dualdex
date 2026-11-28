@@ -117,4 +117,30 @@ class PartySlotModelTest {
             PartySlotModel.accessibilityLabel(1, leadEgg)
         )
     }
+
+    @Test
+    fun resolveActiveLeadIndexHandlesBattleTransitionsAndOutOfBattle() {
+        // In battle with a valid battler index highlights that exact party slot.
+        assertEquals(0, PartySlotModel.resolveActiveLeadIndex(isInBattle = true, activePlayerBattlerIndex = 0, partySize = 6))
+        assertEquals(2, PartySlotModel.resolveActiveLeadIndex(isInBattle = true, activePlayerBattlerIndex = 2, partySize = 6))
+        assertEquals(5, PartySlotModel.resolveActiveLeadIndex(isInBattle = true, activePlayerBattlerIndex = 5, partySize = 6))
+
+        // In battle with -1 (doubles or faint-and-replace transition) must NOT fall back to slot 0.
+        assertEquals(-1, PartySlotModel.resolveActiveLeadIndex(isInBattle = true, activePlayerBattlerIndex = -1, partySize = 6))
+
+        // In battle with any out-of-range battler index returns -1.
+        assertEquals(-1, PartySlotModel.resolveActiveLeadIndex(isInBattle = true, activePlayerBattlerIndex = -2, partySize = 6))
+        assertEquals(-1, PartySlotModel.resolveActiveLeadIndex(isInBattle = true, activePlayerBattlerIndex = 6, partySize = 6))
+        assertEquals(-1, PartySlotModel.resolveActiveLeadIndex(isInBattle = true, activePlayerBattlerIndex = 99, partySize = 2))
+
+        // Out of battle always highlights party slot 0 when non-empty.
+        assertEquals(0, PartySlotModel.resolveActiveLeadIndex(isInBattle = false, activePlayerBattlerIndex = -1, partySize = 6))
+        assertEquals(0, PartySlotModel.resolveActiveLeadIndex(isInBattle = false, activePlayerBattlerIndex = 3, partySize = 6))
+        assertEquals(0, PartySlotModel.resolveActiveLeadIndex(isInBattle = false, activePlayerBattlerIndex = 99, partySize = 1))
+
+        // Empty party always resolves to -1.
+        assertEquals(-1, PartySlotModel.resolveActiveLeadIndex(isInBattle = true, activePlayerBattlerIndex = 0, partySize = 0))
+        assertEquals(-1, PartySlotModel.resolveActiveLeadIndex(isInBattle = false, activePlayerBattlerIndex = 0, partySize = 0))
+        assertEquals(-1, PartySlotModel.resolveActiveLeadIndex(isInBattle = false, activePlayerBattlerIndex = 0, partySize = -1))
+    }
 }

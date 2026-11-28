@@ -84,9 +84,9 @@ class PartySlotView(context: Context) : View(context) {
         isClickable = !empty
         isFocusable = !empty
         contentDescription = PartySlotModel.accessibilityLabel(index, newState)
-        // Re-evaluate on selection, frame, fallen, or active-lead changes.
+        // Re-evaluate on selection, visual state, fallen, or active-lead changes.
         if (previous?.selected != newState?.selected ||
-            previous?.frame != newState?.frame ||
+            previous?.visualState != newState?.visualState ||
             previous?.isFallenNuzlocke != newState?.isFallenNuzlocke ||
             previous?.isActiveLead != newState?.isActiveLead
         ) updateBob()
@@ -156,7 +156,7 @@ class PartySlotView(context: Context) : View(context) {
 
     private fun shouldBob(): Boolean {
         val s = state ?: return false
-        return s.selected && s.frame != SlotFrame.SELECTED_FAINTED && !s.isFallenNuzlocke &&
+        return s.selected && s.visualState != PartySlotVisualState.SELECTED_FAINTED && !s.isFallenNuzlocke &&
             isAttachedToWindow && ValueAnimator.areAnimatorsEnabled()
     }
 
@@ -176,8 +176,8 @@ class PartySlotView(context: Context) : View(context) {
         val c = bitmapCanvas ?: return
         c.drawColor(0, android.graphics.PorterDuff.Mode.CLEAR)
         val s = state
-        val frame = s?.frame ?: SlotFrame.EMPTY
-        val pal = paletteFor(frame)
+        val visualState = PartySlotModel.visualStateFor(s)
+        val pal = paletteFor(visualState)
         val ox = PartySlotModel.PAD
         val oy = PartySlotModel.PAD
         val w = windowWidth
@@ -194,7 +194,10 @@ class PartySlotView(context: Context) : View(context) {
             if (s.isActiveLead) {
                 drawLeadAccent(c, ox, oy, w, h)
             }
-            val faintedOrFallen = frame == SlotFrame.FAINTED || frame == SlotFrame.SELECTED_FAINTED || s.isFallenNuzlocke
+            val faintedOrFallen =
+                visualState == PartySlotVisualState.FAINTED ||
+                    visualState == PartySlotVisualState.SELECTED_FAINTED ||
+                    s.isFallenNuzlocke
             val ballState = when {
                 faintedOrFallen -> PixelBallState.MUTED
                 s.selected || s.isActiveLead -> PixelBallState.OPEN
@@ -387,14 +390,13 @@ class PartySlotView(context: Context) : View(context) {
         }
     }
 
-    private fun paletteFor(frame: SlotFrame): SlotPalette = when (frame) {
-        SlotFrame.NORMAL -> NORMAL
-        SlotFrame.SELECTED -> SELECTED
-        SlotFrame.FAINTED -> FAINTED
-        SlotFrame.SELECTED_FAINTED -> SELECTED_FAINTED
-        SlotFrame.NO_HP -> NO_HP
-        SlotFrame.NO_HP_SELECTED -> NO_HP_SELECTED
-        SlotFrame.EMPTY -> EMPTY
+    private fun paletteFor(visualState: PartySlotVisualState): SlotPalette = when (visualState) {
+        PartySlotVisualState.NORMAL -> NORMAL
+        PartySlotVisualState.SELECTED -> SELECTED
+        PartySlotVisualState.FAINTED -> FAINTED
+        PartySlotVisualState.SELECTED_FAINTED -> SELECTED_FAINTED
+        PartySlotVisualState.NO_HP_NORMAL -> NO_HP
+        PartySlotVisualState.NO_HP_SELECTED -> NO_HP_SELECTED
     }
 
     private companion object {
@@ -411,10 +413,9 @@ class PartySlotView(context: Context) : View(context) {
         val SELECTED_FAINTED = SlotPalette(0xFFF8F8F8.toInt(), 0xFFC8626F.toInt(), 0xFFB04F5D.toInt(), 0xFFF8B8C0.toInt(), 0xFF8A3846.toInt())
         val NO_HP = NORMAL.copy(bottom = NORMAL.top)
         val NO_HP_SELECTED = SELECTED.copy(bottom = SELECTED.top)
-        val EMPTY = SlotPalette(0xFF1C4652.toInt(), 0xFF0C303B.toInt(), 0xFF0C303B.toInt(), 0xFF16424F.toInt(), 0xFF08242D.toInt())
 
         val TEXT = 0xFFF8F8F8.toInt()
-        val MUTED_TEXT = 0xFF5C7E8A.toInt()
+        val MUTED_TEXT = 0xFFD8EEFC.toInt()
         val TEXT_SHADOW = 0xFF1A2A3A.toInt()
         val MALE = 0xFF9CC4FF.toInt()
         val FEMALE = 0xFFFFA8B4.toInt()

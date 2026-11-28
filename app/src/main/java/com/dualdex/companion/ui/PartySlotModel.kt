@@ -133,6 +133,27 @@ object PartySlotModel {
         }
     }
 
+    /**
+     * Resolves which party slot should carry the active-lead emphasis (`0 until partySize`),
+     * or `-1` when no slot can be identified as active lead.
+     *
+     * In battle, an unresolved or out-of-range [activePlayerBattlerIndex] (e.g., doubles or
+     * faint-and-replace transitions) returns `-1` rather than falsely marking slot `0` as lead.
+     * Out of battle, slot `0` is the party lead whenever the party is non-empty.
+     */
+    fun resolveActiveLeadIndex(
+        isInBattle: Boolean,
+        activePlayerBattlerIndex: Int,
+        partySize: Int
+    ): Int {
+        if (partySize <= 0) return -1
+        return if (isInBattle) {
+            if (activePlayerBattlerIndex in 0 until partySize) activePlayerBattlerIndex else -1
+        } else {
+            0
+        }
+    }
+
     /** Returns pixel-grid cell metrics (stretch-to-fill extra columns) for [spec]. */
     fun cellMetrics(spec: PartyGridSpec): PixelCellMetrics =
         PixelGridMetrics.computeCellMetrics(

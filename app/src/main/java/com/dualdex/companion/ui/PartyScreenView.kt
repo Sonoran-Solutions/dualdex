@@ -5,6 +5,7 @@ import android.graphics.Typeface
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -62,11 +63,13 @@ class PartyScreenView(
         val pid: Long,
         var species: Int,
         val title: TextView,
+        val identitySuffix: TextView,
         val leadPill: TextView,
         val statusPill: TextView,
         val level: TextView,
         val speciesLabel: TextView,
-        val typeRow: LinearLayout,
+        val typeRow: WrappingChipLayout,
+        val badgesRow: WrappingChipLayout,
         val hpLabel: TextView,
         val hpMeter: PixelHpBarView,
         val expLabel: TextView,
@@ -384,11 +387,12 @@ class PartyScreenView(
         updateDetail(render, party, selected, activeLeadIdx)
     }
 
-    private fun resolveActiveLeadIndex(party: List<ParsedPokemon>): Int {
-        if (party.isEmpty()) return -1
-        val battlerIdx = viewModel.activePlayerBattlerIndex.value
-        return if (viewModel.isInBattle.value && battlerIdx in party.indices) battlerIdx else 0
-    }
+    private fun resolveActiveLeadIndex(party: List<ParsedPokemon>): Int =
+        PartySlotModel.resolveActiveLeadIndex(
+            isInBattle = viewModel.isInBattle.value,
+            activePlayerBattlerIndex = viewModel.activePlayerBattlerIndex.value,
+            partySize = party.size
+        )
 
     private fun updateSlots(
         render: CompanionViewModel.PartyRenderSnapshot,
@@ -744,14 +748,24 @@ class PartyScreenView(
             color = DualDexTheme.Color.textPrimary
         ).apply {
             isSingleLine = true
+            maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
+        }
+        val identitySuffix = DualDexComponents.pixelText(
+            context = context,
+            text = "",
+            textSizeSp = DualDexTheme.Type.sectionTitle,
+            color = DualDexTheme.Color.textPrimary
+        ).apply {
+            isSingleLine = true
+            setPadding(tight, 0, 0, 0)
+            visibility = View.GONE
         }
         val speciesLabel = TextView(context).apply {
             setTextColor(DualDexTheme.Color.textSecondary)
             textSize = DualDexTheme.Type.meta
             isSingleLine = true
             ellipsize = TextUtils.TruncateAt.END
-            setPadding(gap, 0, gap, 0)
         }
         val leadPill = TextView(context).apply {
             text = "LEAD"
@@ -775,27 +789,31 @@ class PartyScreenView(
         val statusPill = DualDexComponents.pixelStatusPill(context, "PSN").apply {
             visibility = View.GONE
         }
-        val typeRow = LinearLayout(context).apply { orientation = HORIZONTAL }
+        val typeRow = WrappingChipLayout(context, hGap = tight, vGap = tight)
         val level = DualDexComponents.pixelText(
             context = context,
             text = "",
             textSizeSp = DualDexTheme.Type.body,
             color = DualDexTheme.Color.accent
         ).apply {
+            isSingleLine = true
             gravity = Gravity.END
             setPadding(gap, 0, 0, 0)
         }
-        titleRow.addView(title, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
-        titleRow.addView(speciesLabel, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-        titleRow.addView(leadPill, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-            marginEnd = tight
-        })
-        titleRow.addView(statusPill, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-            marginEnd = tight
-        })
-        titleRow.addView(typeRow)
-        titleRow.addView(level)
+        titleRow.addView(title, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        titleRow.addView(identitySuffix, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+        titleRow.addView(level, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
         summary.addView(titleRow)
+
+        val badgesRow = WrappingChipLayout(context, hGap = tight, vGap = tight).apply {
+            addView(leadPill, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+            addView(statusPill, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+            addView(speciesLabel, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+            addView(typeRow, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+        }
+        summary.addView(badgesRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            topMargin = tight
+        })
 
         summary.addView(DualDexComponents.pixelDivider(context), LayoutParams(
             LayoutParams.MATCH_PARENT,
@@ -965,8 +983,8 @@ class PartyScreenView(
         }
 
         return DetailHolder(
-            mon.pid, mon.species, title, leadPill, statusPill, level, speciesLabel, typeRow,
-            hpLabel, hpMeter, expLabel, nature, heldItem, ability,
+            mon.pid, mon.species, title, identitySuffix, leadPill, statusPill, level, speciesLabel,
+            typeRow, badgesRow, hpLabel, hpMeter, expLabel, nature, heldItem, ability,
             statHolders, evTotal, moveHolders, defenseContent, pack, iconBindingGeneration
         ).also { bindDetail(it, mon, gameId, pack, isActiveLead, forceTypes = true) }
     }
@@ -983,17 +1001,27 @@ class PartyScreenView(
         val species = knownSpecies ?: pack.resolveSpeciesByRomSpeciesId(mon.species)
         val speciesDisplayName = if (species.name.isNotBlank()) species.name else "Unknown Species #${mon.species}"
         val gender = if (mon.isEgg) null else PartySlotModel.gender(mon.pid, species.genderRatio)
-        holder.title.text = buildString {
-            if (mon.isEgg) {
-                append("Egg")
-            } else {
-                append(mon.nickname.ifBlank { speciesDisplayName })
-                if (gender != null) append(" $gender")
-                if (mon.isShiny) append(" ★")
+        holder.title.text = if (mon.isEgg) "Egg" else mon.nickname.ifBlank { speciesDisplayName }
+        val suffix = if (mon.isEgg) {
+            ""
+        } else {
+            buildString {
+                if (gender != null) append(gender)
+                if (mon.isShiny) {
+                    if (isNotEmpty()) append(' ')
+                    append('★')
+                }
             }
         }
+        holder.identitySuffix.text = suffix
+        holder.identitySuffix.visibility = if (suffix.isEmpty()) View.GONE else View.VISIBLE
         holder.level.text = if (mon.isEgg) "EGG" else "Lv. ${mon.level}"
-        holder.speciesLabel.text = if (mon.isEgg) "" else speciesDisplayName
+
+        val showSpeciesChip = !mon.isEgg &&
+            mon.nickname.isNotBlank() &&
+            !mon.nickname.equals(speciesDisplayName, ignoreCase = true)
+        holder.speciesLabel.text = if (showSpeciesChip) speciesDisplayName else ""
+        holder.speciesLabel.visibility = if (showSpeciesChip) View.VISIBLE else View.GONE
         holder.leadPill.visibility = if (isActiveLead) View.VISIBLE else View.GONE
 
         val statusLabel = PartySlotModel.statusLabel(mon)
@@ -1007,6 +1035,11 @@ class PartyScreenView(
         // Same band authority as the pixel slot (Gen 3 quantised), not the raw-ratio colour.
         val hpColor = PartySlotModel.hpColor(mon.currentHp, mon.maxHp)
         holder.hpLabel.text = "${mon.currentHp}/${mon.maxHp}"
+        holder.hpLabel.contentDescription = when {
+            mon.isEgg -> "No HP, Egg"
+            mon.maxHp <= 0 -> "HP unavailable"
+            else -> "HP ${mon.currentHp} of ${mon.maxHp}"
+        }
         holder.hpLabel.setTextColor(hpColor)
         holder.hpMeter.setHp(mon.currentHp, mon.maxHp)
         holder.expLabel.text = if (mon.isEgg) "" else "EXP ${formatExp(mon.experience)}"
@@ -1024,7 +1057,7 @@ class PartyScreenView(
         } else {
             "Held item  ${item.name}"
         }
-        holder.ability.text = "Ability  ${resolveAbilityLabel(mon, knownSpecies, pack)}"
+        holder.ability.text = "Declared ability  ${resolveAbilityLabel(mon, knownSpecies, pack)}"
 
         val values = listOf(mon.maxHp, mon.attack, mon.defense, mon.spAttack, mon.spDefense, mon.speed)
         val ivs = listOf(mon.hpIv, mon.attackIv, mon.defenseIv, mon.spAttackIv, mon.spDefenseIv, mon.speedIv)
@@ -1083,7 +1116,7 @@ class PartyScreenView(
     private fun formatExp(exp: Long): String =
         java.text.NumberFormat.getIntegerInstance(java.util.Locale.US).format(exp.coerceAtLeast(0L))
 
-    private fun renderTypeRow(row: LinearLayout, type1: PokemonType?, type2: PokemonType?) {
+    private fun renderTypeRow(row: ViewGroup, type1: PokemonType?, type2: PokemonType?) {
         row.removeAllViews()
         if (type1 == null) {
             row.addView(TextView(context).apply {
@@ -1094,11 +1127,7 @@ class PartyScreenView(
             return
         }
         row.addView(DualDexComponents.typeBadge(context, type1))
-        type2?.let {
-            row.addView(DualDexComponents.typeBadge(context, it), LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { marginStart = context.dp(DualDexTheme.Spacing.tight) })
-        }
+        type2?.let { row.addView(DualDexComponents.typeBadge(context, it)) }
     }
 
     private fun renderDefenseSummary(
@@ -1153,6 +1182,92 @@ class PartyScreenView(
             ).apply { marginEnd = context.dp(DualDexTheme.Spacing.tight) })
         }
         container.addView(row)
+    }
+
+    /** Horizontal wrapping layout for badges/chips so items flow to extra rows on narrow screens. */
+    private class WrappingChipLayout(
+        context: Context,
+        private val hGap: Int,
+        private val vGap: Int
+    ) : ViewGroup(context) {
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val widthMode = MeasureSpec.getMode(widthMeasureSpec)
+            val availWidth = (MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight).coerceAtLeast(0)
+            val hasWidthBound = widthMode != MeasureSpec.UNSPECIFIED
+            val childWSpec = if (hasWidthBound) {
+                MeasureSpec.makeMeasureSpec(availWidth, MeasureSpec.AT_MOST)
+            } else {
+                widthMeasureSpec
+            }
+            val childHSpec = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+
+            var totalWidth = 0
+            var totalHeight = 0
+            var lineWidth = 0
+            var lineHeight = 0
+
+            for (i in 0 until childCount) {
+                val child = getChildAt(i)
+                if (child.visibility == View.GONE) continue
+                child.measure(childWSpec, childHSpec)
+                val cw = child.measuredWidth
+                val ch = child.measuredHeight
+                if (hasWidthBound && lineWidth > 0 && lineWidth + hGap + cw > availWidth) {
+                    totalWidth = maxOf(totalWidth, lineWidth)
+                    totalHeight += lineHeight + vGap
+                    lineWidth = cw
+                    lineHeight = ch
+                } else {
+                    lineWidth = if (lineWidth == 0) cw else lineWidth + hGap + cw
+                    lineHeight = maxOf(lineHeight, ch)
+                }
+            }
+            if (lineWidth > 0 || lineHeight > 0) {
+                totalWidth = maxOf(totalWidth, lineWidth)
+                totalHeight += lineHeight
+            }
+            setMeasuredDimension(
+                resolveSize(totalWidth + paddingLeft + paddingRight, widthMeasureSpec),
+                resolveSize(totalHeight + paddingTop + paddingBottom, heightMeasureSpec)
+            )
+        }
+
+        override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+            val availWidth = (r - l) - paddingLeft - paddingRight
+            var y = paddingTop
+            var i = 0
+            while (i < childCount) {
+                var lineWidth = 0
+                var lineHeight = 0
+                var lineEnd = i
+                while (lineEnd < childCount) {
+                    val child = getChildAt(lineEnd)
+                    if (child.visibility == View.GONE) {
+                        lineEnd++
+                        continue
+                    }
+                    val cw = child.measuredWidth
+                    val ch = child.measuredHeight
+                    if (lineWidth > 0 && lineWidth + hGap + cw > availWidth) break
+                    lineWidth = if (lineWidth == 0) cw else lineWidth + hGap + cw
+                    lineHeight = maxOf(lineHeight, ch)
+                    lineEnd++
+                }
+                var x = paddingLeft
+                for (j in i until lineEnd) {
+                    val child = getChildAt(j)
+                    if (child.visibility == View.GONE) continue
+                    val cw = child.measuredWidth
+                    val ch = child.measuredHeight
+                    val childTop = y + (lineHeight - ch) / 2
+                    child.layout(x, childTop, x + cw, childTop + ch)
+                    x += cw + hGap
+                }
+                if (lineHeight > 0) y += lineHeight + vGap
+                i = lineEnd
+            }
+        }
     }
 
     companion object {

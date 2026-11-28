@@ -4,6 +4,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -179,6 +180,9 @@ class PixelChromeMathTest {
             PixelPokeBallArt.colorForChar('r', PixelBallState.CLOSED),
             PixelPokeBallArt.colorForChar('r', PixelBallState.MUTED)
         )
+        assertEquals(PixelPokeBallArt.TRANSPARENT, PixelPokeBallArt.colorForChar('.', PixelBallState.CLOSED))
+        assertEquals(PixelPokeBallArt.TRANSPARENT, PixelPokeBallArt.colorForChar('.', PixelBallState.OPEN))
+        assertEquals(PixelPokeBallArt.TRANSPARENT, PixelPokeBallArt.colorForChar('.', PixelBallState.MUTED))
 
         for (code in listOf("PSN", "TOX", "PAR", "SLP", "FRZ", "BRN", "FNT", "???")) {
             val style = PixelStatusPalette.forLabel(code)
@@ -186,5 +190,135 @@ class PixelChromeMathTest {
             assertTrue(style.fullName.isNotBlank())
             assertNotEquals(style.fillColor, style.textColor)
         }
+    }
+
+    @Test
+    fun staircasePhysicalSpansAtOddHeightNeverDropMiddleRow() {
+        val outer = PixelStaircaseFrame.DEFAULT_OUTER_CORNER
+        val width = 20
+        val height = 7
+        val px = 2
+
+        val expectedSpans = intArrayOf(12, 12, 16, 16, 16, 12, 12)
+        val actualSpans = IntArray(height) { y ->
+            PixelStaircaseFrame.physicalRowSpan(y, width, height, px, outer)
+        }
+        assertArrayEquals(expectedSpans, actualSpans)
+
+        // Rasterize forEachStaircaseSpan onto a 20x7 grid and verify exact row widths with zero overlap.
+        val rowCounts = IntArray(height)
+        val rowWidths = IntArray(height)
+        PixelStaircaseFrame.forEachStaircaseSpan(0, 0, width, height, px, outer) { l, t, r, b ->
+            assertTrue("non-empty span [$l,$t,$r,$b)", r > l && b > t)
+            for (y in t until b) {
+                rowCounts[y]++
+                rowWidths[y] += (r - l)
+            }
+        }
+        assertArrayEquals(IntArray(height) { 1 }, rowCounts)
+        assertArrayEquals(expectedSpans, rowWidths)
+    }
+
+    @Test
+    fun pureRasterEmittersNeverPaintOutsideBoundsEvenForTinyBounds() {
+        val pad = 4
+        val sentinel = 0x13572468
+        val frameSpec = PixelFrameSpec(
+            layers = listOf(
+                PixelFrameLayer(0xFF071E26.toInt(), 1),
+                PixelFrameLayer(0xFF2A6572.toInt(), 1)
+            ),
+            fillColor = 0xFF0D3541.toInt(),
+            topBandColor = 0xFF15505C.toInt(),
+            splitRowPixels = 10,
+            highlightColor = 0xFF397D8C.toInt(),
+            shadowColor = 0xFF062029.toInt(),
+            cornerSteps = PixelStaircaseFrame.DEFAULT_OUTER_CORNER
+        )
+
+        val cases = listOf(0 to 0, 1 to 1, 2 to 2, 3 to 3, 20 to 7, 25 to 25)
+        for ((w, h) in cases) {
+            val canvasW = w + pad * 2
+            val canvasH = h + pad * 2
+            val bLeft = pad
+            val bTop = pad
+            val bRight = pad + w
+            val bBottom = pad + h
+
+            fun checkEmitter(label: String, run: ((Int, Int, Int, Int, Int) -> Unit) -> Unit) {
+                val grid = IntArray(canvasW * canvasH) { sentinel }
+                run { l, t, r, b, color ->
+                    assertTrue("$label (${w}x$h): empty rect [$l,$t,$r,$b)", r > l && b > t)
+                    assertTrue("$label (${w}x$h): left $l < $bLeft", l >= bLeft)
+                    assertTrue("$label (${w}x$h): top $t < $bTop", t >= bTop)
+                    assertTrue("$label (${w}x$h): right $r > $bRight", r <= bRight)
+                    assertTrue("$label (${w}x$h): bottom $b > $bBottom", b <= bBottom)
+                    for (y in t until b) for (x in l until r) {
+                        grid[y * canvasW + x] = color
+                    }
+                }
+                for (y in 0 until canvasH) for (x in 0 until canvasW) {
+                    if (x !in bLeft until bRight || y !in bTop until bBottom) {
+                        assertEquals("$label (${w}x$h) overwrote sentinel at ($x,$y)", sentinel, grid[y * canvasW + x])
+                    }
+                }
+            }
+
+            checkEmitter("staircase") { emit ->
+                PixelStaircaseFrame.forEachStaircaseSpan(bLeft, bTop, bRight, bBottom, 2, PixelStaircaseFrame.DEFAULT_OUTER_CORNER) { l, t, r, b ->
+                    emit(l, t, r, b, 0xFF112233.toInt())
+                }
+            }
+            checkEmitter("frame") { emit ->
+                PixelStaircaseFrame.forEachFrameRect(bLeft, bTop, bRight, bBottom, 2, frameSpec) { l, t, r, b, c ->
+                    emit(l, t, r, b, c)
+                }
+            }
+            checkEmitter("hpBarWithLabel") { emit ->
+                PixelHpBarMath.forEachRect(bLeft, bTop, bRight, bBottom, 2, true, 50, 100) { l, t, r, b, c ->
+                    emit(l, t, r, b, c)
+                }
+            }
+            checkEmitter("hpBarNoLabel") { emit ->
+                PixelHpBarMath.forEachRect(bLeft, bTop, bRight, bBottom, 2, false, 50, 100) { l, t, r, b, c ->
+                    emit(l, t, r, b, c)
+                }
+            }
+            checkEmitter("pokeBall12") { emit ->
+                PixelPokeBallArt.forEachScaledRect(bLeft, bTop, bRight, bBottom, PixelBallState.OPEN, false) { l, t, r, b, c ->
+                    emit(l, t, r, b, c)
+                }
+            }
+            checkEmitter("pokeBall7") { emit ->
+                PixelPokeBallArt.forEachScaledRect(bLeft, bTop, bRight, bBottom, PixelBallState.CLOSED, true) { l, t, r, b, c ->
+                    emit(l, t, r, b, c)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun cachedPaletteObjectsAndAlphaMultiplicationAvoidAllocationsAndPreserveRgb() {
+        assertSame(PixelHpBarMath.colorsFor(HpBarLevel.GREEN), PixelHpBarMath.colorsFor(HpBarLevel.GREEN))
+        assertSame(PixelHpBarMath.colorsFor(HpBarLevel.YELLOW), PixelHpBarMath.colorsFor(HpBarLevel.YELLOW))
+        assertSame(PixelHpBarMath.colorsFor(HpBarLevel.RED), PixelHpBarMath.colorsFor(HpBarLevel.RED))
+        assertSame(PixelHpBarMath.colorsFor(HpBarLevel.EMPTY), PixelHpBarMath.colorsFor(HpBarLevel.EMPTY))
+        assertSame(PixelStaircaseFrame.NO_CORNER, PixelStaircaseFrame.innerCornerSteps(PixelStaircaseFrame.DEFAULT_OUTER_CORNER, 2))
+
+        val opaque = 0xFF123456.toInt()
+        val semi = 0x80123456.toInt()
+        assertEquals(0, PixelChromeMath.applyDrawableAlpha(opaque, 0))
+        assertEquals(0, PixelChromeMath.applyDrawableAlpha(opaque, -10))
+        assertEquals(opaque, PixelChromeMath.applyDrawableAlpha(opaque, 255))
+        assertEquals(semi, PixelChromeMath.applyDrawableAlpha(semi, 255))
+        assertEquals(opaque, PixelChromeMath.applyDrawableAlpha(opaque, 300))
+
+        val halfOpaque = PixelChromeMath.applyDrawableAlpha(opaque, 128)
+        assertEquals(0x80, halfOpaque ushr 24)
+        assertEquals(0x123456, halfOpaque and 0x00FFFFFF)
+
+        val halfSemi = PixelChromeMath.applyDrawableAlpha(semi, 128)
+        assertEquals(0x40, halfSemi ushr 24)
+        assertEquals(0x123456, halfSemi and 0x00FFFFFF)
     }
 }

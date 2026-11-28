@@ -524,35 +524,9 @@ static void write16_le_buf(uint8_t* dst, uint16_t value) {
     dst[1] = (uint8_t)((value >> 8) & 0xFFu);
 }
 
-static bool jni_get_gba_ewram_and_iwram(
-    const uint8_t** out_ewram,
-    size_t* out_ewram_sz,
-    const uint8_t** out_iwram,
-    size_t* out_iwram_sz
-) {
-    const uint8_t* ewram = NULL;
-    size_t ewram_sz = 0;
-    const uint8_t* iwram = NULL;
-    size_t iwram_sz = 0;
-
-    size_t count = libretro_host_get_gba_region_count();
-    for (size_t i = 0; i < count; i++) {
-        DualDexGbaMemoryRegion reg;
-        if (!libretro_host_get_gba_region(i, &reg) || !reg.data || reg.size == 0) continue;
-        if (reg.base_address == 0x02000000u) {
-            ewram = reg.data;
-            ewram_sz = reg.size;
-        } else if (reg.base_address == 0x03000000u) {
-            iwram = reg.data;
-            iwram_sz = reg.size;
-        }
-    }
-    if (!ewram || ewram_sz == 0 || !iwram || iwram_sz == 0) return false;
-    *out_ewram = ewram;
-    *out_ewram_sz = ewram_sz;
-    *out_iwram = iwram;
-    *out_iwram_sz = iwram_sz;
-    return true;
+static bool jni_copy_gba_iwram(uint8_t* dst, size_t dst_size) {
+    if (!dst || dst_size < 0x8000u) return false;
+    return libretro_host_read_gba_address(0x03000000u, dst, 0x8000u);
 }
 
 /**
@@ -578,16 +552,21 @@ Java_com_dualdex_pokemon_PokemonBridge_nativeReadTrainerCard(
     jint game_id
 ) {
     (void)thiz;
-    const uint8_t* ewram = NULL;
     size_t ewram_sz = 0;
-    const uint8_t* iwram = NULL;
-    size_t iwram_sz = 0;
-    if (!jni_get_gba_ewram_and_iwram(&ewram, &ewram_sz, &iwram, &iwram_sz)) return NULL;
+    const uint8_t* ewram = libretro_host_get_ewram(&ewram_sz);
+    if (!ewram || ewram_sz == 0) return NULL;
 
-    TrainerCardData card;
-    if (!pokemon_read_trainer_card(ewram, ewram_sz, iwram, iwram_sz, (int)game_id, &card) || !card.valid) {
+    uint8_t* iwram = (uint8_t*)malloc(0x8000u);
+    if (!iwram) return NULL;
+    if (!jni_copy_gba_iwram(iwram, 0x8000u)) {
+        free(iwram);
         return NULL;
     }
+
+    TrainerCardData card;
+    bool ok = pokemon_read_trainer_card(ewram, ewram_sz, iwram, 0x8000u, (int)game_id, &card) && card.valid;
+    free(iwram);
+    if (!ok) return NULL;
 
     uint8_t wire[36];
     memset(wire, 0, sizeof(wire));
@@ -626,16 +605,21 @@ Java_com_dualdex_pokemon_PokemonBridge_nativeReadBag(
     jint game_id
 ) {
     (void)thiz;
-    const uint8_t* ewram = NULL;
     size_t ewram_sz = 0;
-    const uint8_t* iwram = NULL;
-    size_t iwram_sz = 0;
-    if (!jni_get_gba_ewram_and_iwram(&ewram, &ewram_sz, &iwram, &iwram_sz)) return NULL;
+    const uint8_t* ewram = libretro_host_get_ewram(&ewram_sz);
+    if (!ewram || ewram_sz == 0) return NULL;
 
-    BagData bag;
-    if (!pokemon_read_bag(ewram, ewram_sz, iwram, iwram_sz, (int)game_id, &bag) || !bag.valid) {
+    uint8_t* iwram = (uint8_t*)malloc(0x8000u);
+    if (!iwram) return NULL;
+    if (!jni_copy_gba_iwram(iwram, 0x8000u)) {
+        free(iwram);
         return NULL;
     }
+
+    BagData bag;
+    bool ok = pokemon_read_bag(ewram, ewram_sz, iwram, 0x8000u, (int)game_id, &bag) && bag.valid;
+    free(iwram);
+    if (!ok) return NULL;
 
     size_t total_slots = 0;
     for (int p = 0; p < BAG_POCKET_COUNT; p++) {

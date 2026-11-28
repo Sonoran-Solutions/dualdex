@@ -167,11 +167,20 @@ class RewindBufferTest {
         assertNull(buffer.popState(romA))
         assertNull(buffer.popState(romB))
 
-        // Changing stateGeneration on the same ROM also clears buffered frames.
+        // Changing stateGeneration on the same ROM also clears buffered frames, and popState rejects stale generations.
         assertTrue(buffer.pushState(stateA, romB, 1L))
+        assertNull(buffer.popState(romB, expectedStateGeneration = 99L))
+        assertEquals(1, buffer.peekStats().frameCount)
         buffer.bindSession(romB, 2L)
         assertEquals(0, buffer.peekStats().frameCount)
         assertNull(buffer.popState(romB))
+
+        // Pushing under generation 2 and popping with matching vs stale expectedStateGeneration.
+        assertTrue(buffer.pushState(stateA, romB, 2L))
+        assertNull(buffer.popState(romB, expectedStateGeneration = 1L))
+        assertEquals(1, buffer.peekStats().frameCount)
+        assertArrayEquals(stateA, buffer.popState(romB, expectedStateGeneration = 2L))
+        assertEquals(0, buffer.peekStats().frameCount)
 
         // Binding null clears and unbinds.
         assertTrue(buffer.pushState(stateA, romB, 2L))

@@ -20,7 +20,8 @@ data class VanillaBattleControlContext(
     val activePartySlot: Int,
     val partyPids: List<Long>,
     val partyAliveMask: List<Boolean>,
-    val partyMenuCursorSlot: Int?
+    val partyMenuCursorSlot: Int?,
+    val moveSlotOccupied: List<Boolean> = emptyList()
 )
 
 /**
@@ -80,6 +81,9 @@ class VanillaTouchBattleController(
 
         if (moveIndex !in 0..3) {
             return@runExclusiveAction TouchBattleOutcome.Refused("Move index $moveIndex out of bounds (0..3)")
+        }
+        if (ctx.moveSlotOccupied.getOrNull(moveIndex) != true) {
+            return@runExclusiveAction TouchBattleOutcome.Refused("Move slot $moveIndex is empty or unavailable")
         }
         if (ctx.uiState != BattleUiState.COMMAND_MENU && ctx.uiState != BattleUiState.MOVE_MENU) {
             return@runExclusiveAction TouchBattleOutcome.Refused(
@@ -225,11 +229,12 @@ class VanillaTouchBattleController(
         expectedGen: Long,
         block: suspend () -> TouchBattleOutcome
     ): TouchBattleOutcome {
+        // Do not wrap sendAuthorizedButton() inside dispatcher.withExclusiveAutomation():
+        // DefaultBattleInputDispatcher.sendAuthorizedButton() acquires ControllerInputRouter's
+        // non-reentrant automationMutex per press, so nesting both would deadlock on the first button.
         return try {
-            dispatcher.withExclusiveAutomation {
-                ensureAuthorized(expectedGen)
-                block()
-            }
+            ensureAuthorized(expectedGen)
+            block()
         } catch (abort: MacroAbortException) {
             abort.outcome
         } catch (_: ControllerInputRouter.PhysicalButtonHeld) {

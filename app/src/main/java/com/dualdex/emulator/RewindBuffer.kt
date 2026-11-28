@@ -221,7 +221,6 @@ class RewindBuffer(
     private var hardcoreBlocked: Boolean = false
     private var boundRomSha256: String? = null
     private var boundStateGeneration: Long = 0L
-    private var lastRawState: ByteArray? = null
 
     private val isEffectivelyEnabled: Boolean
         get() = userEnabled && !hardcoreBlocked
@@ -289,17 +288,17 @@ class RewindBuffer(
 
             entries.addLast(newEntry)
             usedBytes += newEntry.data.size
-            lastRawState = state.copyOf()
             return true
         }
     }
 
-    fun popState(expectedRomSha256: String): ByteArray? {
+    fun popState(expectedRomSha256: String, expectedStateGeneration: Long? = null): ByteArray? {
         val normalized = normalizeSha(expectedRomSha256) ?: return null
         synchronized(lock) {
             if (!isEffectivelyEnabled) return null
             val boundSha = boundRomSha256 ?: return null
             if (normalized != boundSha || entries.isEmpty()) return null
+            if (expectedStateGeneration != null && expectedStateGeneration != boundStateGeneration) return null
 
             var kfIdx = entries.lastIndex
             while (kfIdx >= 0 && !entries[kfIdx].isKeyframe) {
@@ -310,7 +309,6 @@ class RewindBuffer(
             if (kfIdx == entries.lastIndex) {
                 val popped = entries.removeLast()
                 usedBytes -= popped.data.size
-                lastRawState = if (entries.isEmpty()) null else reconstructStateAtLocked(entries.lastIndex)
                 return popped.data
             }
 
@@ -323,7 +321,6 @@ class RewindBuffer(
 
             val popped = entries.removeLast()
             usedBytes -= popped.data.size
-            lastRawState = prev.copyOf()
             return curr
         }
     }
@@ -351,7 +348,7 @@ class RewindBuffer(
         if (forceKeyframe) {
             return Entry(isKeyframe = true, data = state.copyOf())
         }
-        val prev = lastRawState ?: reconstructStateAtLocked(entries.lastIndex)
+        val prev = reconstructStateAtLocked(entries.lastIndex)
         val encoded = RewindCodec.encode(prev, state)
         return if (encoded.size >= state.size) {
             Entry(isKeyframe = true, data = state.copyOf())
@@ -375,7 +372,6 @@ class RewindBuffer(
         usedBytes -= oldest.data.size
         if (entries.isEmpty()) {
             usedBytes = 0
-            lastRawState = null
             return
         }
         val next = entries.first()
@@ -403,7 +399,6 @@ class RewindBuffer(
     private fun clearLocked() {
         entries.clear()
         usedBytes = 0
-        lastRawState = null
     }
 
     private fun normalizeSha(sha: String?): String? =

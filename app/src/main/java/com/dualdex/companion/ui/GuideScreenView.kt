@@ -186,7 +186,8 @@ class GuideScreenView(context: Context) : LinearLayout(context) {
     fun render(context: GuideLiveContext, romSha256: String?, profileName: String) {
         val nextRomKey = romSha256?.trim()?.lowercase()?.ifEmpty { null } ?: "profile:${context.profileId}"
         val romSwitched = revealState.resetForRom(romSha256)
-        if (romSwitched || nextRomKey != romKey) {
+        val shouldResetScroll = romSwitched || nextRomKey != romKey
+        if (shouldResetScroll) {
             revealState.collapseAll()
             romKey = nextRomKey
             activePage = GuidePage.HERE
@@ -197,7 +198,9 @@ class GuideScreenView(context: Context) : LinearLayout(context) {
         liveContext = context
         subtitle.text = profileName.ifBlank { context.profileId }
         refresh()
-        listScroll.scrollTo(0, 0)
+        if (shouldResetScroll) {
+            listScroll.scrollTo(0, 0)
+        }
     }
 
     private fun selectPage(page: GuidePage) {
@@ -255,7 +258,13 @@ class GuideScreenView(context: Context) : LinearLayout(context) {
             return
         }
 
-        val note = if (activePage == GuidePage.HERE) guideAreaNote(effective) else null
+        val note = when (activePage) {
+            GuidePage.HERE -> guideAreaNote(effective)
+            GuidePage.NEXT_BOSS -> if (effective.badgeBits == null && effective.badgeCount == null) {
+                com.dualdex.guide.GUIDE_BADGE_UNAVAILABLE_NOTE
+            } else null
+            else -> null
+        }
         areaNote.text = note.orEmpty()
         areaNote.visibility = if (note != null) View.VISIBLE else View.GONE
 

@@ -483,6 +483,7 @@ class RomRegionMapCache(
     ): DecodedRegionMap? {
         val canonical = canonicalSha(romSha256)
         if (canonical.isEmpty() || spec.id.isEmpty()) return null
+        if (spec.romSha256Allowlist.none { it.equals(canonical, ignoreCase = true) }) return null
 
         val capturedGen: Long
         val capturedBoundSha: String?
@@ -525,8 +526,9 @@ class RomRegionMapCache(
      * Decodes (or fetches from cache) using caller-supplied [romBytes] and [spec], keyed by
      * `(romSha256, spec.id, bindingGeneration)`.
      *
-     * Discards and never caches the result if [bindRom] or [clear] advances [bindingGeneration]
-     * while decoding is in flight.
+     * Refuses specs whose allowlist excludes [romSha256] and never caches a foreign SHA into an
+     * actively bound ROM's generation. Discards and never caches the result if [bindRom] or [clear]
+     * advances [bindingGeneration] while decoding is in flight.
      */
     fun getOrDecode(
         romSha256: String,
@@ -536,6 +538,7 @@ class RomRegionMapCache(
     ): DecodedRegionMap? {
         val canonical = canonicalSha(romSha256)
         if (canonical.isEmpty() || spec == null || spec.id.isEmpty()) return null
+        if (spec.romSha256Allowlist.none { it.equals(canonical, ignoreCase = true) }) return null
 
         val capturedGen: Long
         val capturedBoundSha: String?
@@ -543,6 +546,9 @@ class RomRegionMapCache(
 
         synchronized(lock) {
             if (expectedBindingGeneration != null && bindingGeneration != expectedBindingGeneration) {
+                return null
+            }
+            if (boundRomSha256 != null && canonical != boundRomSha256) {
                 return null
             }
             key = Key(canonical, spec.id, bindingGeneration)

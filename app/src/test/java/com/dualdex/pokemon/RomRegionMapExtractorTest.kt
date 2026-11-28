@@ -428,6 +428,18 @@ class RomRegionMapExtractorTest {
         assertEquals(1, decodeCalls.get())
         assertEquals(first, cache.getCached(shaA, specA.id, expectedBindingGeneration = genA))
 
+        // A spec reusing the same id with a different allowlist must fail closed before cache lookup
+        val foreignAllowlistSameId = specA.copy(romSha256Allowlist = setOf(shaB))
+        assertNull(cache.getMap(shaA, foreignAllowlistSameId, expectedBindingGeneration = genA))
+        assertNull(cache.getOrDecode(shaA, romA, foreignAllowlistSameId, expectedBindingGeneration = genA))
+        assertEquals(1, decodeCalls.get())
+
+        // getOrDecode with a foreign SHA while ROM A is bound must fail closed without polluting cache
+        assertNull(cache.getOrDecode(shaB, romB, specB))
+        assertNull(cache.getCached(shaB, specB.id))
+        assertEquals(1, cache.size())
+        assertEquals(1, decodeCalls.get())
+
         // Switching ROM invalidates immediately and advances generation
         cache.bindRom(shaB, romB)
         val genB = cache.bindingGeneration()

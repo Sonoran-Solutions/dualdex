@@ -7,6 +7,9 @@ import java.util.Locale
 /** Inline note shown on [GuidePage.HERE] when the live area is unknown or has no guide entry. */
 const val GUIDE_AREA_UNAVAILABLE_NOTE = "Current area unavailable — browsing all areas"
 
+/** Inline note shown on [GuidePage.NEXT_BOSS] when live badge progress is unavailable. */
+const val GUIDE_BADGE_UNAVAILABLE_NOTE = "Live badge progress unavailable — tap any boss card for a spoiler-safe hint"
+
 /** Title shown instead of an unseen species' name while spoiler-safe mode is active. */
 const val GUIDE_MASKED_SPECIES_TITLE = "Unseen Pokémon"
 
@@ -80,7 +83,7 @@ fun buildCards(
         .filter { it.page == page }
     if (entries.isEmpty()) return emptyList()
 
-    val known: Set<Int>? = context.seenDexIds?.let { it + context.partyNationalDexIds }
+    val known: Set<Int> = context.seenDexIds.orEmpty() + context.partyNationalDexIds
     val party = context.partyNationalDexIds
 
     val ordered: List<Pair<GuideEntry, Boolean>> = when (page) {
@@ -105,7 +108,7 @@ fun buildCards(
     return ordered.mapNotNull { (entry, isCurrentArea) ->
         val stage = revealState.stageOf(page, entry.id)
         val masked = isTitleMasked(entry, stage, context.spoilerSafe, known)
-        if (foldedQuery.isNotEmpty() && !matchesQuery(entry, stage, masked, context.spoilerSafe, known, foldedQuery)) {
+        if (foldedQuery.isNotEmpty() && !matchesQuery(entry, stage, masked, context.spoilerSafe, foldedQuery)) {
             return@mapNotNull null
         }
         RenderedGuideCard(
@@ -149,9 +152,9 @@ private fun isInParty(entry: GuideEntry, party: Set<Int>): Boolean {
     return (required != null && required in party) || entry.spoilerSpeciesDexIds.any { it in party }
 }
 
-/** Masking needs seen data: without it the hint-first reveal is the only protection. */
-private fun isTitleMasked(entry: GuideEntry, stage: GuideRevealStage, spoilerSafe: Boolean, known: Set<Int>?): Boolean {
-    if (!spoilerSafe || stage == GuideRevealStage.ANSWER || known == null) return false
+/** Masks unseen species titles in spoiler-safe mode even when Pokédex data is unavailable. */
+private fun isTitleMasked(entry: GuideEntry, stage: GuideRevealStage, spoilerSafe: Boolean, known: Set<Int>): Boolean {
+    if (!spoilerSafe || stage == GuideRevealStage.ANSWER) return false
     val species = entry.requiredSpeciesDex ?: return false
     return species !in known
 }
@@ -161,13 +164,9 @@ private fun matchesQuery(
     stage: GuideRevealStage,
     titleMasked: Boolean,
     spoilerSafe: Boolean,
-    known: Set<Int>?,
     foldedQuery: String
 ): Boolean {
-    val answerSearchable = !spoilerSafe ||
-        stage == GuideRevealStage.ANSWER ||
-        entry.spoilerSpeciesDexIds.isEmpty() ||
-        (known != null && known.containsAll(entry.spoilerSpeciesDexIds))
+    val answerSearchable = !spoilerSafe || stage == GuideRevealStage.ANSWER
     val haystack = buildList {
         add(if (titleMasked) GUIDE_MASKED_SPECIES_TITLE else entry.title)
         add(entry.hint)

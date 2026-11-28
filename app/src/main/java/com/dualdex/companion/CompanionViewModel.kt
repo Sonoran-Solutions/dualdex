@@ -790,6 +790,11 @@ class CompanionViewModel(
                         invalidateMismatchedLoadedSessionLocked(loaded.coreGeneration)
                         return@executeExclusive
                     }
+                    if (lastObservedCoreGeneration != loaded.coreGeneration) {
+                        observationSessionRevision++
+                        clearLiveMemoryObservationsLocked(keepPcBoxRequestFor = loaded.coreGeneration)
+                        lastObservedCoreGeneration = loaded.coreGeneration
+                    }
                     val gid = _activeGameId.value
                     val nextCard = coordinator.readTrainerCard(gid, trust)
                     if (nextCard != _trainerCardSnapshot.value) _trainerCardSnapshot.value = nextCard
@@ -851,6 +856,11 @@ class CompanionViewModel(
                     ) {
                         invalidateMismatchedLoadedSessionLocked(loaded.coreGeneration)
                         return@executeExclusive null
+                    }
+                    if (lastObservedCoreGeneration != loaded.coreGeneration) {
+                        observationSessionRevision++
+                        clearLiveMemoryObservationsLocked(keepPcBoxRequestFor = loaded.coreGeneration)
+                        lastObservedCoreGeneration = loaded.coreGeneration
                     }
                     val snap = coordinator.readPokedex(_activeGameId.value, trust)
                     if (snap != _pokedexSnapshot.value) {

@@ -837,6 +837,18 @@ static void test_bag_trainer_invalid_fields(int variant) {
                                       game_id, &bag) && !bag.valid && bag.pocket_counts[0] == 0,
                     "bad ID or decrypted quantity clears the entire bag");
     }
+
+    // Zero-filled SaveBlock1/SaveBlock2 (uninitialized/title-screen RAM) must fail closed for both bag and trainer card.
+    memset(sb1, 0, layout->sb1_size);
+    memset(sb2, 0, layout->sb2_size);
+    card.valid = true;
+    TEST_ASSERT(!pokemon_read_trainer_card(gba.ewram, sizeof(gba.ewram), gba.iwram, sizeof(gba.iwram),
+                                           game_id, &card) && !card.valid,
+                "zero-filled SaveBlock RAM must fail closed for trainer card");
+    BagData zero_bag = {.valid = true, .pocket_counts = {1}};
+    TEST_ASSERT(!pokemon_read_bag(gba.ewram, sizeof(gba.ewram), gba.iwram, sizeof(gba.iwram),
+                                  game_id, &zero_bag) && !zero_bag.valid && zero_bag.pocket_counts[0] == 0,
+                "zero-filled SaveBlock RAM must fail closed for bag");
     g_tests_passed++;
 }
 

@@ -27,7 +27,8 @@ internal class FakeGbaBattleMachine(
     var activePartySlot: Int = 0,
     var partyPids: List<Long> = listOf(101L, 102L, 103L, 104L),
     var partyAliveMask: List<Boolean> = listOf(true, true, true, true),
-    var partyMenuCursorSlot: Int? = null
+    var partyMenuCursorSlot: Int? = null,
+    var moveSlotOccupied: List<Boolean> = listOf(true, true, true, true)
 ) : BattleInputDispatcher {
 
     override var stateGeneration: Long = 1L
@@ -79,7 +80,8 @@ internal class FakeGbaBattleMachine(
             activePartySlot = activePartySlot,
             partyPids = partyPids,
             partyAliveMask = partyAliveMask,
-            partyMenuCursorSlot = partyMenuCursorSlot
+            partyMenuCursorSlot = partyMenuCursorSlot,
+            moveSlotOccupied = moveSlotOccupied
         )
     }
 
@@ -104,7 +106,9 @@ internal class FakeGbaBattleMachine(
         delayMs: Long,
         expectedGeneration: Long
     ): Boolean {
-        check(inExclusiveAutomation) { "Button dispatched outside withExclusiveAutomation" }
+        check(!inExclusiveAutomation) {
+            "sendAuthorizedButton must not be called inside withExclusiveAutomation (deadlocks automationMutex)"
+        }
         onBeforeButton?.invoke(buttonMask, recordedButtons.size)
         if (!isInteractiveAllowed || expectedGeneration != stateGeneration || failNextButton) {
             failNextButton = false
@@ -232,7 +236,7 @@ class VanillaTouchBattleControllerTest {
                     )
                     assertEquals(targetMove, machine.selectedMove)
                     assertEquals(BattleUiState.TURN_RUNNING, machine.uiState)
-                    assertEquals(1, machine.exclusiveAutomationEntries)
+                    assertEquals(0, machine.exclusiveAutomationEntries)
                 }
             }
         }
@@ -272,6 +276,24 @@ class VanillaTouchBattleControllerTest {
         val wrongState = FakeGbaBattleMachine(uiState = BattleUiState.PARTY_MENU)
         assertTrue(wrongState.controller().selectMove(0) { wrongState.context() } is TouchBattleOutcome.Refused)
         assertTrue(wrongState.recordedButtons.isEmpty())
+
+        // Empty or unknown move slots must fail closed with zero buttons dispatched.
+        val twoMoveMon = FakeGbaBattleMachine(
+            uiState = BattleUiState.COMMAND_MENU,
+            moveSlotOccupied = listOf(true, true, false, false)
+        )
+        assertTrue(twoMoveMon.controller().selectMove(2) { twoMoveMon.context() } is TouchBattleOutcome.Refused)
+        assertTrue(twoMoveMon.controller().selectMove(3) { twoMoveMon.context() } is TouchBattleOutcome.Refused)
+        assertTrue(twoMoveMon.recordedButtons.isEmpty())
+        assertEquals(TouchBattleOutcome.Accepted, twoMoveMon.controller().selectMove(1) { twoMoveMon.context() })
+        assertEquals(1, twoMoveMon.selectedMove)
+
+        val unknownMoves = FakeGbaBattleMachine(
+            uiState = BattleUiState.COMMAND_MENU,
+            moveSlotOccupied = emptyList()
+        )
+        assertTrue(unknownMoves.controller().selectMove(0) { unknownMoves.context() } is TouchBattleOutcome.Refused)
+        assertTrue(unknownMoves.recordedButtons.isEmpty())
     }
 
     @Test

@@ -246,5 +246,26 @@ class GuideEngineTest {
         assertTrue(buildCards(GuidePage.EVOLUTIONS, safe, GuideRevealState(), query = "haunter").isEmpty())
         assertEquals(listOf("frlg.evo.haunter"),
             buildCards(GuidePage.EVOLUTIONS, ctx(seen = seen, spoilerSafe = false), GuideRevealState(), query = "gengar").map { it.entry.id })
+
+        // Missing Pokédex seen data (e.g. H&S or before Pokédex read) still masks non-party evolutions.
+        val noDexSafe = hns.copy(partyNationalDexIds = setOf(155), seenDexIds = null, spoilerSafe = true)
+        val hnsCards = buildCards(GuidePage.EVOLUTIONS, noDexSafe, GuideRevealState())
+        assertTrue(hnsCards.any { it.isTitleMasked && it.displayTitle == GUIDE_MASKED_SPECIES_TITLE })
+        assertFalse(hnsCards.single { it.entry.requiredSpeciesDex == 155 }.isTitleMasked)
+
+        // Collapsed/hint answers are never searchable in spoiler-safe mode (even without spoilerSpeciesDexIds).
+        val emState = GuideRevealState()
+        assertTrue(buildCards(GuidePage.TIPS, emerald.copy(spoilerSafe = true), emState, query = "rayquaza").isEmpty())
+        emState.tap(GuidePage.TIPS, "em.tip.rayquaza") // HINT
+        assertTrue(buildCards(GuidePage.TIPS, emerald.copy(spoilerSafe = true), emState, query = "rayquaza").isEmpty())
+        emState.tap(GuidePage.TIPS, "em.tip.rayquaza") // ANSWER
+        assertEquals(
+            listOf("em.tip.rayquaza"),
+            buildCards(GuidePage.TIPS, emerald.copy(spoilerSafe = true), emState, query = "rayquaza").map { it.entry.id }
+        )
+        assertEquals(
+            listOf("em.tip.rayquaza"),
+            buildCards(GuidePage.TIPS, emerald.copy(spoilerSafe = false), GuideRevealState(), query = "rayquaza").map { it.entry.id }
+        )
     }
 }

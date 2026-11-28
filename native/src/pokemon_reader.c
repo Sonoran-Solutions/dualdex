@@ -618,20 +618,12 @@ static bool resolve_vanilla_save_blocks(
            (*sb1 + layout->sb1_size <= *sb2 || *sb2 + layout->sb2_size <= *sb1);
 }
 
-bool pokemon_read_trainer_card(
-    const uint8_t* ewram, size_t ewram_size,
-    const uint8_t* iwram, size_t iwram_size,
-    int game_id, TrainerCardData* out
+static bool validate_vanilla_save_header(
+    const uint8_t* sb1,
+    const uint8_t* sb2,
+    const VanillaSaveLayout* layout,
+    TrainerCardData* out_card
 ) {
-    if (!out) return false;
-    memset(out, 0, sizeof(*out));
-    const VanillaSaveLayout* layout = vanilla_save_layout_for_game(game_id);
-    const uint8_t *sb1, *sb2;
-    if (!resolve_vanilla_save_blocks(ewram, ewram_size, iwram, iwram_size,
-                                     layout, &sb1, &sb2)) {
-        return false;
-    }
-
     TrainerCardData card = {0};
     const size_t encoded_name_size = 8;
     if (!memchr(sb2, 0xFF, encoded_name_size)) return false;
@@ -648,6 +640,28 @@ bool pokemon_read_trainer_card(
     card.money = read32_le(sb1 + layout->money_offset) ^ read32_le(sb2 + layout->key_offset);
     if (card.player_gender > 1 || card.play_minutes >= 60 || card.play_seconds >= 60 ||
         card.money > 999999u) {
+        return false;
+    }
+    if (out_card) *out_card = card;
+    return true;
+}
+
+bool pokemon_read_trainer_card(
+    const uint8_t* ewram, size_t ewram_size,
+    const uint8_t* iwram, size_t iwram_size,
+    int game_id, TrainerCardData* out
+) {
+    if (!out) return false;
+    memset(out, 0, sizeof(*out));
+    const VanillaSaveLayout* layout = vanilla_save_layout_for_game(game_id);
+    const uint8_t *sb1, *sb2;
+    if (!resolve_vanilla_save_blocks(ewram, ewram_size, iwram, iwram_size,
+                                     layout, &sb1, &sb2)) {
+        return false;
+    }
+
+    TrainerCardData card = {0};
+    if (!validate_vanilla_save_header(sb1, sb2, layout, &card)) {
         return false;
     }
 
@@ -675,6 +689,10 @@ bool pokemon_read_bag(
     const uint8_t *sb1, *sb2;
     if (!resolve_vanilla_save_blocks(ewram, ewram_size, iwram, iwram_size,
                                      layout, &sb1, &sb2)) {
+        return false;
+    }
+    // Reject zero-filled / uninitialized SaveBlock RAM consistently with Trainer Card validation.
+    if (!validate_vanilla_save_header(sb1, sb2, layout, NULL)) {
         return false;
     }
 

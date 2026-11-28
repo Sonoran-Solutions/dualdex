@@ -51,9 +51,9 @@ existing repository compatibility records:
   `docs/HNS_ISSUE_1_CLOSURE_AUDIT.md`, and `docs/CHEAT_COMPATIBILITY.md`; built
   originally from a local `cores/mgba-src` checkout that is not vendored in this
   repository).
-- **Toolchain observed in `.comment` / ELF notes:**
-  `Android (12470979, +pgo, +bolt, +lto, +mlgo, based on r522817c) clang version 18.0.3`
-  (Android NDK r27b).
+- **Toolchain observed in `.comment` / `.note.android.ident` (both `arm64-v8a` and `x86_64`):**
+  - `.comment`: `Android (12470979, +pgo, +bolt, +lto, +mlgo, based on r522817c) clang version 18.0.3`, `Linker: LLD 18.0.3`.
+  - `.note.android.ident`: Android API `28`, NDK `r27c` (build `12479018`).
 - **ELF characteristics (both ABIs):**
   - `ET_DYN` 64-bit LSB shared objects (`ARM aarch64` and `x86-64`), `BIND_NOW`.
   - `DT_NEEDED`: `libm.so`, `libz.so`, `libdl.so`, `libc.so`.

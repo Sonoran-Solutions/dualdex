@@ -86,7 +86,7 @@ guesses.
 
 | Deferred / held item | Reason | Tracked |
 |---|---|---|
-| R.O.W.E. (`#59`) | Bespoke unencrypted 76-byte party layout; host decoder and extensive runtime/identity research exist, but no production profile/calculator. Moving it out keeps the beta date honest. | Post-beta, issue #59 |
+| R.O.W.E. (`#59`) | **Deferred out of `0.9.0-beta.1` at base revision `0683edc`** (bespoke unencrypted 76-byte party layout). **Experimental Wave 3 integration added on this branch:** exact-hash `rowe.json` for R.O.W.E. v2.1.9.1 Experimental (`fdf6a69e…4a772d3`) with player-only 76-byte native party reads (`PKMN_STORAGE_ROWE_76`), `RoweDataPack` + runtime table hydration, and `EXPANSION_TIER_B` `ESTIMATED` Singles ordinary-hit calc; `battleStateReadVerified = false` (no enemy/battle/location/PC box reads) and Thor hardware verification remain open. | Post-beta / Experimental Wave 3, issue #59 |
 | Quota-Aware Cloud Backup (`#186`, `#194`, Draft PR #188) | Held for real-GMS retention verification. PR #185 D2D/cloud allowlists, local atomic saves, and save sharing already cover sideloaded Early Access needs. | Held / Post-beta, Draft PR #188, [ANDROID_CLOUD_BACKUP_DESIGN.md](ANDROID_CLOUD_BACKUP_DESIGN.md) |
 | Unverified scaffold profiles (Wave 2 + `radical_red.json`) | Seven Wave 2 scaffold profiles (`emerald_imperium`, `emerald_kaizo`, `emerald_legacy`, `emerald_seaglass`, `gs_chronicles`, `pokemon_lazarus`, `pokemon_odyssey`) and `radical_red.json` have `isVerified: false` and empty `sha256Hashes`. They degrade to `RECOGNIZED_UNVERIFIED` / emulation-only until exact hashes and memory layouts are verified. | Post-beta / Tier B onboarding |
 

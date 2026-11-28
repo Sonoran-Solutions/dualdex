@@ -20,9 +20,9 @@ static jmethodID g_parsed_pokemon_ctor = NULL;
 static jclass g_player_location_cls = NULL;
 static jmethodID g_player_location_ctor = NULL;
 
-// Trailing "IZZIIZ" carries hiddenNature, natureModified, gigantamaxFactor, shinyState,
-// shinyModifier and abilitySlotKnown, in ParsedPokemon constructor order.
-#define PARSED_POKEMON_SIG "(ZZJIILjava/lang/String;Ljava/lang/String;IIIILjava/lang/String;ZIZIJIIIIIIIIIIII[I[IIIIIIIIJIZZIIZ)V"
+// Trailing "IZZIIZII" carries hiddenNature, natureModified, gigantamaxFactor, shinyState,
+// shinyModifier, abilitySlotKnown, rawForm and rawSpecies, in ParsedPokemon constructor order.
+#define PARSED_POKEMON_SIG "(ZZJIILjava/lang/String;Ljava/lang/String;IIIILjava/lang/String;ZIZIJIIIIIIIIIIII[I[IIIIIIIIJIZZIIZII)V"
 #define PLAYER_LOCATION_SIG "(IIIIIIIIIZZ)V"
 
 static void init_class_cache(JNIEnv* env) {
@@ -101,20 +101,49 @@ static jobject create_parsed_pokemon_object(JNIEnv* env, const ParsedPokemon* p)
     }
 
     jstring j_nickname = (*env)->NewStringUTF(env, p->nickname);
+    if (!j_nickname) return NULL;
     jstring j_otname = (*env)->NewStringUTF(env, p->ot_name);
+    if (!j_otname) {
+        (*env)->DeleteLocalRef(env, j_nickname);
+        return NULL;
+    }
     jstring j_nature_name = (*env)->NewStringUTF(env, p->nature_name ? p->nature_name : "");
+    if (!j_nature_name) {
+        (*env)->DeleteLocalRef(env, j_nickname);
+        (*env)->DeleteLocalRef(env, j_otname);
+        return NULL;
+    }
 
     jintArray j_moves = (*env)->NewIntArray(env, 4);
-    if (!j_moves) return NULL;
+    if (!j_moves) {
+        (*env)->DeleteLocalRef(env, j_nickname);
+        (*env)->DeleteLocalRef(env, j_otname);
+        (*env)->DeleteLocalRef(env, j_nature_name);
+        return NULL;
+    }
     jint moves_buf[4];
     for (int i = 0; i < 4; i++) moves_buf[i] = p->moves[i];
     (*env)->SetIntArrayRegion(env, j_moves, 0, 4, moves_buf);
 
     jintArray j_pp = (*env)->NewIntArray(env, 4);
-    if (!j_pp) { (*env)->DeleteLocalRef(env, j_moves); return NULL; }
+    if (!j_pp) {
+        (*env)->DeleteLocalRef(env, j_nickname);
+        (*env)->DeleteLocalRef(env, j_otname);
+        (*env)->DeleteLocalRef(env, j_nature_name);
+        (*env)->DeleteLocalRef(env, j_moves);
+        return NULL;
+    }
     jint pp_buf[4];
     for (int i = 0; i < 4; i++) pp_buf[i] = p->pp[i];
     (*env)->SetIntArrayRegion(env, j_pp, 0, 4, pp_buf);
+
+    // For R.O.W.E. packed 76-byte slots, an unverified non-zero raw_form must never be
+    // silently published as form 0 (species = raw_species); keep species unresolved (0)
+    // while carrying both rawForm and rawSpecies across JNI for verified form resolution.
+    const jint effective_species =
+        (p->storage_layout == PKMN_STORAGE_ROWE_76 && p->raw_form != 0)
+            ? 0
+            : (jint)p->species;
 
     jobject obj = (*env)->NewObject(
         env,
@@ -127,7 +156,7 @@ static jobject create_parsed_pokemon_object(JNIEnv* env, const ParsedPokemon* p)
         (jint)p->sid,
         j_nickname,
         j_otname,
-        (jint)p->species,
+        effective_species,
         (jint)p->held_item,
         (jint)p->level,
         (jint)p->nature,
@@ -164,14 +193,21 @@ static jobject create_parsed_pokemon_object(JNIEnv* env, const ParsedPokemon* p)
         (jboolean)p->gigantamax_factor,
         (jint)p->shiny_state,
         (jint)p->shiny_modifier,
-        (jboolean)p->ability_slot_known
+        (jboolean)p->ability_slot_known,
+        (jint)p->raw_form,
+        (jint)p->species
     );
 
-    if (!obj) {
-        LOGE("create_parsed_pokemon_object: NewObject returned NULL! Species: %d", p->species);
+    if (!obj || (*env)->ExceptionCheck(env)) {
+        LOGE("create_parsed_pokemon_object: NewObject failed! Species: %d, raw_form: %d",
+             p->species, p->raw_form);
         if ((*env)->ExceptionCheck(env)) {
             (*env)->ExceptionDescribe(env);
             (*env)->ExceptionClear(env);
+        }
+        if (obj) {
+            (*env)->DeleteLocalRef(env, obj);
+            obj = NULL;
         }
     }
 
@@ -182,6 +218,55 @@ static jobject create_parsed_pokemon_object(JNIEnv* env, const ParsedPokemon* p)
     (*env)->DeleteLocalRef(env, j_pp);
 
     return obj;
+}
+
+/**
+ * Builds a ParsedPokemon[] of length [count] from [snapshot].
+ * Fail-closed: if converting any member returns NULL or raises a JNI exception,
+ * aborts immediately and returns NULL so a partial/null-element array can never escape.
+ */
+static jobjectArray create_party_array(JNIEnv* env, const PartySnapshot* snapshot, uint8_t count) {
+    if (!g_parsed_pokemon_cls || !g_parsed_pokemon_ctor) {
+        init_class_cache(env);
+        if (!g_parsed_pokemon_cls || !g_parsed_pokemon_ctor) return NULL;
+    }
+    if (count > 6) return NULL;
+
+    jobjectArray array = (*env)->NewObjectArray(env, count, g_parsed_pokemon_cls, NULL);
+    if (!array) {
+        if ((*env)->ExceptionCheck(env)) {
+            (*env)->ExceptionDescribe(env);
+            (*env)->ExceptionClear(env);
+        }
+        return NULL;
+    }
+
+    for (uint8_t i = 0; i < count; i++) {
+        jobject p_obj = create_parsed_pokemon_object(env, &snapshot->members[i]);
+        if (!p_obj || (*env)->ExceptionCheck(env)) {
+            if (p_obj) (*env)->DeleteLocalRef(env, p_obj);
+            if ((*env)->ExceptionCheck(env)) {
+                (*env)->ExceptionDescribe(env);
+                (*env)->ExceptionClear(env);
+            }
+            (*env)->DeleteLocalRef(env, array);
+            LOGE("create_party_array: failed converting slot %u (species=%u, raw_form=%u)",
+                 (unsigned)i,
+                 (unsigned)snapshot->members[i].species,
+                 (unsigned)snapshot->members[i].raw_form);
+            return NULL;
+        }
+        (*env)->SetObjectArrayElement(env, array, i, p_obj);
+        (*env)->DeleteLocalRef(env, p_obj);
+        if ((*env)->ExceptionCheck(env)) {
+            (*env)->ExceptionDescribe(env);
+            (*env)->ExceptionClear(env);
+            (*env)->DeleteLocalRef(env, array);
+            return NULL;
+        }
+    }
+
+    return array;
 }
 
 // -------------------------------------------------------------
@@ -242,36 +327,37 @@ Java_com_dualdex_pokemon_PokemonBridge_readPlayerParty(
 ) {
     (void)thiz;
     init_class_cache(env);
-    if (!g_parsed_pokemon_cls) return NULL;
+    if (!g_parsed_pokemon_cls || !g_parsed_pokemon_ctor) return NULL;
 
-    if (!ewram_bytes) {
-        return (*env)->NewObjectArray(env, 0, g_parsed_pokemon_cls, NULL);
-    }
+    if (!ewram_bytes) return NULL;
 
     jsize len = (*env)->GetArrayLength(env, ewram_bytes);
+    if (len <= 0) return NULL;
     jbyte* bytes = (*env)->GetByteArrayElements(env, ewram_bytes, NULL);
+    if (!bytes) return NULL;
 
     const GameMemoryConfig* cfg = pokemon_get_game_config((GbaGameId)game_id);
     if (!cfg) {
         (*env)->ReleaseByteArrayElements(env, ewram_bytes, bytes, JNI_ABORT);
-        return (*env)->NewObjectArray(env, 0, g_parsed_pokemon_cls, NULL);
+        return NULL;
     }
 
     PartySnapshot snapshot;
-    uint8_t count = pokemon_read_player_party((const uint8_t*)bytes, (size_t)len, cfg, &snapshot);
-    (*env)->ReleaseByteArrayElements(env, ewram_bytes, bytes, JNI_ABORT);
-
-    jobjectArray array = (*env)->NewObjectArray(env, count, g_parsed_pokemon_cls, NULL);
-    if (!array) return NULL;
-    for (uint8_t i = 0; i < count; i++) {
-        jobject p_obj = create_parsed_pokemon_object(env, &snapshot.members[i]);
-        if (p_obj) {
-            (*env)->SetObjectArrayElement(env, array, i, p_obj);
-            (*env)->DeleteLocalRef(env, p_obj);
+    uint8_t count = 0;
+    if (cfg->storage_layout == PKMN_STORAGE_ROWE_76) {
+        int rowe_res = pokemon_read_rowe_player_party_gba(
+            NULL, NULL, (const uint8_t*)bytes, (size_t)len, cfg, &snapshot);
+        (*env)->ReleaseByteArrayElements(env, ewram_bytes, bytes, JNI_ABORT);
+        if (rowe_res < 0) {
+            return NULL;
         }
+        count = (uint8_t)rowe_res;
+    } else {
+        count = pokemon_read_player_party((const uint8_t*)bytes, (size_t)len, cfg, &snapshot);
+        (*env)->ReleaseByteArrayElements(env, ewram_bytes, bytes, JNI_ABORT);
     }
 
-    return array;
+    return create_party_array(env, &snapshot, count);
 }
 
 JNIEXPORT jobjectArray JNICALL
@@ -283,36 +369,26 @@ Java_com_dualdex_pokemon_PokemonBridge_readEnemyParty(
 ) {
     (void)thiz;
     init_class_cache(env);
-    if (!g_parsed_pokemon_cls) return NULL;
+    if (!g_parsed_pokemon_cls || !g_parsed_pokemon_ctor) return NULL;
 
-    if (!ewram_bytes) {
-        return (*env)->NewObjectArray(env, 0, g_parsed_pokemon_cls, NULL);
-    }
+    if (!ewram_bytes) return NULL;
 
     jsize len = (*env)->GetArrayLength(env, ewram_bytes);
+    if (len <= 0) return NULL;
     jbyte* bytes = (*env)->GetByteArrayElements(env, ewram_bytes, NULL);
+    if (!bytes) return NULL;
 
     const GameMemoryConfig* cfg = pokemon_get_game_config((GbaGameId)game_id);
-    if (!cfg) {
+    if (!cfg || cfg->storage_layout == PKMN_STORAGE_ROWE_76) {
         (*env)->ReleaseByteArrayElements(env, ewram_bytes, bytes, JNI_ABORT);
-        return (*env)->NewObjectArray(env, 0, g_parsed_pokemon_cls, NULL);
+        return NULL;
     }
 
     PartySnapshot snapshot;
     uint8_t count = pokemon_read_enemy_party((const uint8_t*)bytes, (size_t)len, cfg, &snapshot);
     (*env)->ReleaseByteArrayElements(env, ewram_bytes, bytes, JNI_ABORT);
 
-    jobjectArray array = (*env)->NewObjectArray(env, count, g_parsed_pokemon_cls, NULL);
-    if (!array) return NULL;
-    for (uint8_t i = 0; i < count; i++) {
-        jobject p_obj = create_parsed_pokemon_object(env, &snapshot.members[i]);
-        if (p_obj) {
-            (*env)->SetObjectArrayElement(env, array, i, p_obj);
-            (*env)->DeleteLocalRef(env, p_obj);
-        }
-    }
-
-    return array;
+    return create_party_array(env, &snapshot, count);
 }
 
 JNIEXPORT jobject JNICALL
@@ -613,8 +689,8 @@ JNIEXPORT jobjectArray JNICALL
 Java_com_dualdex_emulator_LibretroHost_nativeReadPartyFromCore(JNIEnv* env, jobject thiz, jint game_id) {
     (void)thiz;
     init_class_cache(env);
-    if (!g_parsed_pokemon_cls) {
-        LOGE("nativeReadPartyFromCore: g_parsed_pokemon_cls is NULL!");
+    if (!g_parsed_pokemon_cls || !g_parsed_pokemon_ctor) {
+        LOGE("nativeReadPartyFromCore: g_parsed_pokemon_cls or ctor is NULL!");
         return NULL;
     }
 
@@ -661,28 +737,15 @@ Java_com_dualdex_emulator_LibretroHost_nativeReadPartyFromCore(JNIEnv* env, jobj
              count > 0 ? snapshot.members[0].level : 0);
     }
 
-    jobjectArray array = (*env)->NewObjectArray(env, count, g_parsed_pokemon_cls, NULL);
-    if (!array) return NULL;
-    for (uint8_t i = 0; i < count; i++) {
-        jobject p_obj = create_parsed_pokemon_object(env, &snapshot.members[i]);
-        if (p_obj) {
-            (*env)->SetObjectArrayElement(env, array, i, p_obj);
-            (*env)->DeleteLocalRef(env, p_obj);
-        } else {
-            LOGE("nativeReadPartyFromCore: create_parsed_pokemon_object returned NULL for slot %d (species=%d)!",
-                 i, snapshot.members[i].species);
-        }
-    }
-
-    return array;
+    return create_party_array(env, &snapshot, count);
 }
 
 JNIEXPORT jobjectArray JNICALL
 Java_com_dualdex_emulator_LibretroHost_nativeReadEnemyPartyFromCore(JNIEnv* env, jobject thiz, jint game_id) {
     (void)thiz;
     init_class_cache(env);
-    if (!g_parsed_pokemon_cls) {
-        LOGE("nativeReadEnemyPartyFromCore: g_parsed_pokemon_cls is NULL!");
+    if (!g_parsed_pokemon_cls || !g_parsed_pokemon_ctor) {
+        LOGE("nativeReadEnemyPartyFromCore: g_parsed_pokemon_cls or ctor is NULL!");
         return NULL;
     }
 
@@ -718,17 +781,7 @@ Java_com_dualdex_emulator_LibretroHost_nativeReadEnemyPartyFromCore(JNIEnv* env,
     s_last_active_enemy_battler_slot =
         (enemy_info.state == ACTIVE_ENEMY_SLOT) ? enemy_info.party_slot : -1;
 
-    jobjectArray array = (*env)->NewObjectArray(env, count, g_parsed_pokemon_cls, NULL);
-    if (!array) return NULL;
-    for (uint8_t i = 0; i < count; i++) {
-        jobject p_obj = create_parsed_pokemon_object(env, &snapshot.members[i]);
-        if (p_obj) {
-            (*env)->SetObjectArrayElement(env, array, i, p_obj);
-            (*env)->DeleteLocalRef(env, p_obj);
-        }
-    }
-
-    return array;
+    return create_party_array(env, &snapshot, count);
 }
 
 JNIEXPORT jint JNICALL

@@ -32,6 +32,23 @@ interface GameDataPack {
     fun getEffectiveness(attackType: PokemonType, defType: PokemonType): Double
 
     /**
+     * Looks up a species by its 1-based National Pokédex number.
+     *
+     * Packs keyed directly by National Dex number inherit the default delegation to [getSpecies].
+     * Packs keyed by ROM internal species row IDs (such as vanilla Gen 3 runtime-hydrated tables
+     * where Treecko is ROM row 277 and National Dex #252) override this method to translate
+     * between the two ID domains without misidentifying Hoenn species.
+     */
+    fun getSpeciesByNationalDex(nationalDex: Int): SpeciesInfo? = getSpecies(nationalDex)
+
+    /**
+     * Resolves a verified alternate-form species ID for a `(rawSpeciesId, rawFormId)` pair when
+     * backed by a verified form table in this pack; returns `null` when form resolution is not
+     * verified so callers keep non-zero forms explicitly unresolved rather than guessing form 0.
+     */
+    fun resolveFormSpecies(rawSpeciesId: Int, rawFormId: Int): Int? = null
+
+    /**
      * Authoritative name -> entry lookups.
      *
      * The damage-calculator bridge selects content by name, so a caller must be able to prove that
@@ -217,6 +234,13 @@ class ProfileOverlayDataPack(
         return convertedSpecies[id] ?: basePack.getSpecies(id)
     }
 
+    override fun getSpeciesByNationalDex(nationalDex: Int): SpeciesInfo? {
+        return convertedSpecies[nationalDex] ?: basePack.getSpeciesByNationalDex(nationalDex)
+    }
+
+    override fun resolveFormSpecies(rawSpeciesId: Int, rawFormId: Int): Int? =
+        basePack.resolveFormSpecies(rawSpeciesId, rawFormId)
+
     override fun getMove(id: Int): MoveInfo? = basePack.getMove(id)
 
     override fun getSpeciesByName(name: String): SpeciesInfo? {
@@ -267,7 +291,7 @@ private object UnverifiedDataPack : GameDataPack {
 }
 
 object GameDataPackRegistry {
-    private val exactPackIds = setOf("hns_2_0_5", "heart_and_soul", "hns", "unbound_exact", "rowe_2_1_9_1")
+    private val exactPackIds = setOf("hns_2_0_5", "heart_and_soul", "hns", "unbound_exact")
     private val sha256Format = Regex("[0-9a-f]{64}")
 
     private data class RuntimeBinding(
@@ -313,6 +337,7 @@ object GameDataPackRegistry {
 
     fun resolveForSession(profile: RomHackProfile, romSha256: String): GameDataPack {
         val static = staticPack(profile, romSha256)
+        if (static === UnverifiedDataPack) return static
         if (!permitsRuntimeTables(profile)) return static
         val binding = runtimeBinding ?: return static
         if (binding.pack.romSha256 != romSha256.lowercase()) return static

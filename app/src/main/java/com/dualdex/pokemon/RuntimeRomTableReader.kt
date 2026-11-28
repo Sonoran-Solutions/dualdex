@@ -164,7 +164,14 @@ data class RuntimeRomTableSpec(
     val sanity: SanityProbeSpec = SanityProbeSpec(),
     val layoutVersion: TableLayoutVersion = TableLayoutVersion.GEN3_VANILLA_BYTE,
     val layoutRevisionId: String? = null,
-    val items: ItemTableSpec? = null
+    val items: ItemTableSpec? = null,
+    /**
+     * Optional ROM internal species row ID -> 1-based National Dex mapping.
+     * When null on vanilla Gen 3 (`GEN3_VANILLA_BYTE`, generation 3), hydration applies
+     * [RuntimeRomTableReader.GEN3_INTERNAL_TO_NATIONAL_DEX] so Hoenn rows (`277..411`) map
+     * to National Dex `#252..#386` (e.g., Treecko row `277` -> `#252`, Chimecho row `411` -> `#358`).
+     */
+    val speciesToNationalDex: Map<Int, Int>? = null
 )
 
 data class RuntimeRomTableSnapshot(
@@ -173,7 +180,8 @@ data class RuntimeRomTableSnapshot(
     val moves: Map<Int, MoveInfo>,
     val speciesCount: Int,
     val moveCount: Int,
-    val items: Map<Int, String> = emptyMap()
+    val items: Map<Int, String> = emptyMap(),
+    val speciesToNationalDex: Map<Int, Int>? = null
 ) {
     /**
      * Wraps the validated ROM tables in a [GameDataPack] overlay, delegating type effectiveness
@@ -183,24 +191,38 @@ data class RuntimeRomTableSnapshot(
         basePack: GameDataPack,
         hasFairyType: Boolean = basePack.hasFairyType,
         hasPhysicalSpecialSplit: Boolean = basePack.hasPhysicalSpecialSplit
-    ): GameDataPack = object : GameDataPack {
-        override val id: String = "${basePack.id}_runtime_$specId"
-        override val generation: Int = basePack.generation
-        override val hasFairyType: Boolean = hasFairyType
-        override val hasStellarType: Boolean = basePack.hasStellarType
-        override val hasPhysicalSpecialSplit: Boolean = hasPhysicalSpecialSplit
-        override val allowGlobalFallback: Boolean = false
+    ): GameDataPack {
+        val nationalDexToRomId: Map<Int, Int>? = speciesToNationalDex?.let { mapping ->
+            buildMap {
+                for ((romId, dex) in mapping.toSortedMap()) {
+                    if (dex > 0 && romId in species) {
+                        putIfAbsent(dex, romId)
+                    }
+                }
+            }
+        }
+        return object : GameDataPack {
+            override val id: String = "${basePack.id}_runtime_$specId"
+            override val generation: Int = basePack.generation
+            override val hasFairyType: Boolean = hasFairyType
+            override val hasStellarType: Boolean = basePack.hasStellarType
+            override val hasPhysicalSpecialSplit: Boolean = hasPhysicalSpecialSplit
+            override val allowGlobalFallback: Boolean = false
 
-        override fun getSpecies(id: Int): SpeciesInfo? = species[id]
-        override fun getMove(id: Int): MoveInfo? = moves[id]
-        override fun getSpeciesByName(name: String): SpeciesInfo? =
-            species.values.firstOrNull { it.name.equals(name.trim(), ignoreCase = true) }
-        override fun getMoveByName(name: String): MoveInfo? =
-            moves.values.firstOrNull { it.name.equals(name.trim(), ignoreCase = true) }
-        override fun getEffectiveness(attackType: PokemonType, defType: PokemonType): Double =
-            basePack.getEffectiveness(attackType, defType)
-        override fun isSpeciesAuthoritative(id: Int): Boolean = id in species
-        override fun isMoveAuthoritative(id: Int): Boolean = id in moves
+            override fun getSpecies(id: Int): SpeciesInfo? = species[id]
+            override fun getSpeciesByNationalDex(nationalDex: Int): SpeciesInfo? =
+                if (nationalDexToRomId != null) nationalDexToRomId[nationalDex]?.let { species[it] }
+                else species[nationalDex]
+            override fun getMove(id: Int): MoveInfo? = moves[id]
+            override fun getSpeciesByName(name: String): SpeciesInfo? =
+                species.values.firstOrNull { it.name.equals(name.trim(), ignoreCase = true) }
+            override fun getMoveByName(name: String): MoveInfo? =
+                moves.values.firstOrNull { it.name.equals(name.trim(), ignoreCase = true) }
+            override fun getEffectiveness(attackType: PokemonType, defType: PokemonType): Double =
+                basePack.getEffectiveness(attackType, defType)
+            override fun isSpeciesAuthoritative(id: Int): Boolean = id in species
+            override fun isMoveAuthoritative(id: Int): Boolean = id in moves
+        }
     }
 }
 
@@ -297,6 +319,35 @@ object RuntimeRomTableReader {
     val CFRU_TYPE_MAP: Map<Int, PokemonType> = GEN3_TYPE_MAP + mapOf(
         0x17 to PokemonType.FAIRY
     )
+
+    /**
+     * Canonical vanilla Gen 3 (`pokeemerald` / `pokefirered` `gSpeciesToNationalPokedexNum`)
+     * Hoenn internal species row (`277..411`) -> National Dex (`252..386`) ordering.
+     * Rows `1..251` are identity-mapped; rows `252..276` are empty `?` slots and intentionally unmapped.
+     */
+    private val GEN3_HOENN_INTERNAL_TO_NATIONAL_DEX: IntArray = intArrayOf(
+        /* 277 */ 252, 253, 254, 255, 256, 257, 258, 259, 260, 261, 262,
+        /* 288 */ 263, 264, 265, 266, 267, 268, 269, 270, 271, 272, 273, 274, 275, 290, 291, 292,
+        /* 304 */ 276, 277, 285, 286, 327, 278, 279, 283, 284, 320, 321, 300, 301, 352, 343, 344,
+        /* 320 */ 299, 324, 302, 339, 340, 370, 341, 342, 349, 350, 318, 319, 328, 329, 330, 296,
+        /* 336 */ 297, 309, 310, 322, 323, 363, 364, 365, 331, 332, 361, 362, 337, 338, 298, 325,
+        /* 352 */ 326, 311, 312, 303, 307, 308, 333, 334, 360, 355, 356, 315, 287, 288, 289, 316,
+        /* 368 */ 317, 357, 293, 294, 295, 366, 367, 368, 359, 353, 354, 336, 335, 369, 304, 305,
+        /* 384 */ 306, 351, 313, 314, 345, 346, 347, 348, 280, 281, 282, 371, 372, 373, 374, 375,
+        /* 400 */ 376, 377, 378, 379, 382, 383, 384, 380, 381, 385, 386, 358
+    )
+
+    /** Canonical vanilla Gen 3 internal species row ID (`1..251`, `277..411`) -> National Dex (`1..386`). */
+    val GEN3_INTERNAL_TO_NATIONAL_DEX: Map<Int, Int> = buildMap(386) {
+        for (id in 1..251) put(id, id)
+        for (i in GEN3_HOENN_INTERNAL_TO_NATIONAL_DEX.indices) {
+            put(277 + i, GEN3_HOENN_INTERNAL_TO_NATIONAL_DEX[i])
+        }
+    }
+
+    /** Canonical vanilla Gen 3 National Dex (`1..386`) -> internal species row ID (`1..251`, `277..411`). */
+    val GEN3_NATIONAL_DEX_TO_INTERNAL: Map<Int, Int> =
+        GEN3_INTERNAL_TO_NATIONAL_DEX.entries.associate { (romId, dex) -> dex to romId }
 
     fun read(romBytes: ByteArray, spec: RuntimeRomTableSpec): RuntimeRomTableResult {
         if (romBytes.isEmpty() || romBytes.size > MAX_ROM_BYTES) {
@@ -610,7 +661,8 @@ object RuntimeRomTableReader {
                 moves = movesMap,
                 speciesCount = speciesMap.size,
                 moveCount = movesMap.size,
-                items = resolvedItems
+                items = resolvedItems,
+                speciesToNationalDex = spec.speciesToNationalDex?.toMap()
             )
         )
     }

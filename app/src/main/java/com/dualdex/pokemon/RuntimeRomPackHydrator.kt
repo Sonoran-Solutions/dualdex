@@ -23,7 +23,8 @@ data class RuntimeRomTableConfig(
     val hasPhysicalSpecialSplit: Boolean,
     val steelResistsGhostDark: Boolean,
     val typeChart: RuntimeTypeChartSpec? = null,
-    val hasStellarType: Boolean = false
+    val hasStellarType: Boolean = false,
+    val formPointerTableAddress: Long? = null
 )
 
 sealed class HydrationResult {
@@ -113,6 +114,7 @@ class RuntimeRomPackHydrator {
         val spec = config.tables
         val stableConfig = config.copy(tables = spec.copy(
             typeMapping = spec.typeMapping?.toMap(),
+            speciesToNationalDex = spec.speciesToNationalDex?.toMap(),
             sanity = spec.sanity.copy(
                 expectedMoveAnchors = spec.sanity.expectedMoveAnchors.toMap(),
                 expectedSpeciesAnchors = spec.sanity.expectedSpeciesAnchors.toMap()
@@ -130,6 +132,21 @@ class RuntimeRomPackHydrator {
         val chart = stableConfig.typeChart?.let {
             readTypeChart(bytes, stableConfig.tables, it) ?: return unavailable("Invalid runtime type chart")
         }
+        val effectiveSpeciesToNationalDex = stableConfig.tables.speciesToNationalDex
+            ?: if (stableConfig.generation == 3 &&
+                stableConfig.tables.layoutVersion == TableLayoutVersion.GEN3_VANILLA_BYTE
+            ) {
+                RuntimeRomTableReader.GEN3_INTERNAL_TO_NATIONAL_DEX
+            } else {
+                null
+            }
+        val formResolutions = stableConfig.formPointerTableAddress?.let { ptrTableAddr ->
+            com.dualdex.pokemon.rowe.RoweFormResolver.extractVerifiedFormMap(
+                romBytes = bytes,
+                formPointerTableAddress = ptrTableAddr,
+                speciesCount = stableConfig.tables.species.count
+            )
+        } ?: emptyMap()
         val pack = RuntimeRomDataPack(
             romSha256 = sha256,
             id = "${snapshot.specId}_runtime",
@@ -141,7 +158,9 @@ class RuntimeRomPackHydrator {
             itemsById = snapshot.items.mapValues { (id, name) -> RuntimeItemEntry(id, name) },
             typeChart = chart,
             steelResistsGhostDark = stableConfig.steelResistsGhostDark,
-            hasStellarType = stableConfig.hasStellarType
+            hasStellarType = stableConfig.hasStellarType,
+            speciesToNationalDex = effectiveSpeciesToNationalDex,
+            formResolutions = formResolutions
         )
         cache[sha256] = Cached(stableConfig, pack)
         if (cache.size > CACHE_SIZE) cache.remove(cache.keys.first())
@@ -224,5 +243,16 @@ class RuntimeRomPackHydrator {
     companion object {
         private const val CACHE_SIZE = 4
         const val MAX_ROM_BYTES = 32 * 1024 * 1024
+
+        /**
+         * Reviewed exact-SHA-256 runtime table configurations shipped by DualDex.
+         *
+         * Keyed strictly by lowercase 64-hex SHA-256 so hydration activates only for reviewed
+         * builds with pinned table addresses and never from ROM header/title heuristics.
+         */
+        fun defaultReviewedConfigs(): Map<String, RuntimeRomTableConfig> = mapOf(
+            com.dualdex.pokemon.rowe.RoweDataPack.ROM_SHA256.lowercase() to
+                com.dualdex.pokemon.rowe.RoweDataPack.runtimeTableConfig()
+        )
     }
 }

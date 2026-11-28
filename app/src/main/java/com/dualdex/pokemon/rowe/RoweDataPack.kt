@@ -178,7 +178,8 @@ object RoweDataPack : GameDataPack {
             count = TYPE_CHART_DIMENSION,
             encoding = RuntimeTypeChartEncoding.EXPANSION_UQ4_12_MATRIX
         ),
-        hasStellarType = hasStellarType
+        hasStellarType = hasStellarType,
+        formPointerTableAddress = FORM_POINTER_TABLE_ADDRESS
     )
 
     @Synchronized
@@ -227,6 +228,14 @@ object RoweDataPack : GameDataPack {
         hydratedPack?.let { return it.getSpecies(id) }
         return staticSpeciesById[id]
     }
+
+    override fun getSpeciesByNationalDex(nationalDex: Int): SpeciesInfo? {
+        hydratedPack?.let { return it.getSpeciesByNationalDex(nationalDex) }
+        return staticSpeciesById[nationalDex]
+    }
+
+    override fun resolveFormSpecies(rawSpeciesId: Int, rawFormId: Int): Int? =
+        hydratedPack?.resolveFormSpecies(rawSpeciesId, rawFormId)
 
     override fun getMove(id: Int): MoveInfo? {
         hydratedPack?.let { return it.getMove(id) }

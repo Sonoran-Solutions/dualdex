@@ -198,6 +198,10 @@ class CompanionViewModel(
                     observationSessionRevision++
                     clearLiveMemoryObservationsLocked()
                     lastObservedCoreGeneration = loaded.coreGeneration
+                    invalidateRetainedRuntimePackLocked(
+                        clearForUnloadOrMismatch = loaded.status != LoadedRomStatus.BOUND ||
+                            !loaded.sha256.equals(identity?.sha256, ignoreCase = true)
+                    )
                 }
                 if (identity == null || !trust.mayReadLiveMemory ||
                     loaded.status != LoadedRomStatus.BOUND ||
@@ -231,15 +235,67 @@ class CompanionViewModel(
     }
 
     @Volatile
-    var activeGameDataPack: com.dualdex.pokemon.GameDataPack =
+    private var activeGameDataPackCoreGeneration: Long = coreCoordinator.stateGeneration
+
+    @Volatile
+    private var activeGameDataPackRaRom: com.dualdex.retroachievements.RaRom? = coreCoordinator.raRom.value
+
+    @Volatile
+    private var _activeGameDataPack: com.dualdex.pokemon.GameDataPack =
         com.dualdex.pokemon.GameDataPackRegistry.getForProfile(_activeProfile.value, _activeRomIdentity.value?.sha256)
-        private set
+
+    val activeGameDataPack: com.dualdex.pokemon.GameDataPack
+        get() {
+            val current = _activeGameDataPack
+            if (current is com.dualdex.pokemon.RuntimeRomDataPack) {
+                val activeSha = _activeRomIdentity.value?.sha256
+                val currentGen = coreCoordinator.stateGeneration
+                val currentRaRom = coreCoordinator.raRom.value
+                val coreUnloadedOrSwitched =
+                    currentGen != activeGameDataPackCoreGeneration ||
+                        currentRaRom !== activeGameDataPackRaRom
+                if (activeSha == null ||
+                    !activeSha.equals(current.romSha256, ignoreCase = true) ||
+                    coreUnloadedOrSwitched ||
+                    com.dualdex.pokemon.GameDataPackRegistry.resolveForSession(_activeProfile.value, activeSha) !== current
+                ) {
+                    val refreshed = com.dualdex.pokemon.GameDataPackRegistry.getForProfile(
+                        _activeProfile.value,
+                        if (coreUnloadedOrSwitched) null else activeSha
+                    )
+                    _activeGameDataPack = refreshed
+                    activeGameDataPackCoreGeneration = currentGen
+                    activeGameDataPackRaRom = currentRaRom
+                    return refreshed
+                }
+            }
+            return current
+        }
 
     /** Called under observationSessionLock whenever the profile or loaded identity changes. */
     private fun publishGameDataPackLocked() {
-        activeGameDataPack = com.dualdex.pokemon.GameDataPackRegistry.getForProfile(
+        activeGameDataPackCoreGeneration = coreCoordinator.stateGeneration
+        activeGameDataPackRaRom = coreCoordinator.raRom.value
+        _activeGameDataPack = com.dualdex.pokemon.GameDataPackRegistry.getForProfile(
             _activeProfile.value, _activeRomIdentity.value?.sha256
         )
+    }
+
+    /**
+     * Called under observationSessionLock whenever the core unloads or changes ROM generations
+     * so a retained [com.dualdex.pokemon.RuntimeRomDataPack] is dropped immediately.
+     */
+    private fun invalidateRetainedRuntimePackLocked(clearForUnloadOrMismatch: Boolean) {
+        val current = _activeGameDataPack
+        val refreshed = com.dualdex.pokemon.GameDataPackRegistry.getForProfile(
+            _activeProfile.value,
+            if (clearForUnloadOrMismatch) null else _activeRomIdentity.value?.sha256
+        )
+        if (current is com.dualdex.pokemon.RuntimeRomDataPack || refreshed !== current) {
+            _activeGameDataPack = refreshed
+        }
+        activeGameDataPackCoreGeneration = coreCoordinator.stateGeneration
+        activeGameDataPackRaRom = coreCoordinator.raRom.value
     }
 
     private val _playerLocation = MutableStateFlow<PlayerLocation?>(null)
@@ -716,6 +772,7 @@ class CompanionViewModel(
                         observationSessionRevision++
                         clearLiveMemoryObservationsLocked(keepPcBoxRequestFor = generation)
                         lastObservedCoreGeneration = generation
+                        invalidateRetainedRuntimePackLocked(clearForUnloadOrMismatch = true)
                     }
                 }
             }
@@ -773,6 +830,7 @@ class CompanionViewModel(
                         observationSessionRevision++
                         clearLiveMemoryObservationsLocked(keepPcBoxRequestFor = loaded.coreGeneration)
                         lastObservedCoreGeneration = loaded.coreGeneration
+                        invalidateRetainedRuntimePackLocked(clearForUnloadOrMismatch = false)
                     }
                     val token = SessionObservationToken(
                         romSha256 = loaded.sha256!!,
@@ -794,11 +852,47 @@ class CompanionViewModel(
 
     /** Caller holds the core lock, then [observationSessionLock]. */
     private fun invalidateMismatchedLoadedSessionLocked(generation: Long) {
+        invalidateRetainedRuntimePackLocked(clearForUnloadOrMismatch = true)
         if (lastObservedCoreGeneration != generation) {
             unboundMapNames.reset()
             observationSessionRevision++
             clearLiveMemoryObservationsLocked(keepPcBoxRequestFor = generation)
             lastObservedCoreGeneration = generation
+        }
+    }
+
+    internal fun sanitizeRoweParty(
+        rawParty: Array<out ParsedPokemon?>?,
+        pack: com.dualdex.pokemon.GameDataPack = activeGameDataPack
+    ): List<ParsedPokemon> {
+        if (rawParty == null) return emptyList()
+        val result = ArrayList<ParsedPokemon>(rawParty.size)
+        for (member in rawParty) {
+            if (member == null || member.isEmpty || !member.isValid) {
+                return emptyList()
+            }
+            val normalized = resolveRoweMemberForm(member, pack)
+            if (normalized.rawForm == 0 && normalized.species <= 0) {
+                return emptyList()
+            }
+            result.add(normalized)
+        }
+        return result
+    }
+
+    internal fun resolveRoweMemberForm(
+        member: ParsedPokemon,
+        pack: com.dualdex.pokemon.GameDataPack = activeGameDataPack
+    ): ParsedPokemon {
+        if (member.rawForm == 0) return member
+        val resolvedSpecies = pack.resolveFormSpecies(member.rawSpecies, member.rawForm)
+            ?.takeIf { it > 0 }
+        return if (resolvedSpecies != null) {
+            member.copy(species = resolvedSpecies, rawSpecies = member.rawSpecies, rawForm = member.rawForm)
+        } else {
+            // Keep unverified alternate forms explicitly unresolved (species = 0) instead of
+            // silently mislabeling them as form 0 (rawSpecies).
+            member.copy(species = 0, rawSpecies = member.rawSpecies, rawForm = member.rawForm)
         }
     }
 
@@ -811,15 +905,11 @@ class CompanionViewModel(
 
         // R.O.W.E. v2.1.9.1 Experimental (gameId = 10): strictly player-party-only.
         // Never invoke enemy, battle, location, or H&S challenge readers; distinguish valid empty
-        // party (emptyArray -> publish empty immediately) from failed/incoherent read (null ->
-        // clear immediately without retaining stale party state).
+        // party (emptyArray -> publish empty immediately) from failed/incoherent read (null or
+        // null/invalid element -> clear immediately without retaining stale party state).
         if (gameId == ROWE_2_1_9_1_GAME_ID) {
-            val rowePartyRaw = coreCoordinator.readPartyFromCore(gameId)
-            val nextParty = if (rowePartyRaw != null && rowePartyRaw.all { !it.isEmpty && it.isValid }) {
-                rowePartyRaw.toList()
-            } else {
-                emptyList()
-            }
+            val rowePartyRaw: Array<out ParsedPokemon?>? = coreCoordinator.readPartyFromCore(gameId)
+            val nextParty = sanitizeRoweParty(rowePartyRaw, activeGameDataPack)
             if (nextParty != _playerParty.value) {
                 _playerParty.value = nextParty
             }

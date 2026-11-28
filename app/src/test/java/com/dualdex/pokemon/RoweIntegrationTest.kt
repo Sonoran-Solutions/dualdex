@@ -1,6 +1,11 @@
 package com.dualdex.pokemon
 
 import com.dualdex.battle.BattlePresence
+import com.dualdex.companion.CompanionViewModel
+import com.dualdex.emulator.LibretroCoreCoordinator
+import com.dualdex.emulator.RomIdentity
+import com.dualdex.emulator.bindSyntheticRom
+import com.dualdex.emulator.syntheticRomBridge
 import com.dualdex.calculator.CalcCapabilityPolicy
 import com.dualdex.calculator.CalcInputField
 import com.dualdex.calculator.CalcInputOrigin
@@ -460,5 +465,162 @@ class RoweIntegrationTest {
         )
         assertTrue(outOfBattle is CalcRequestOutcome.Ready)
         assertEquals(CalcSupport.ESTIMATED, (outOfBattle as CalcRequestOutcome.Ready).verdict.support)
+    }
+
+    private fun sampleRoweMon(
+        species: Int,
+        rawForm: Int = 0,
+        rawSpecies: Int = species,
+        nickname: String = "Mon"
+    ): ParsedPokemon = ParsedPokemon(
+        isValid = true,
+        isEmpty = false,
+        pid = 0x12345678L,
+        tid = 1234,
+        sid = 5678,
+        nickname = nickname,
+        otName = "",
+        species = species,
+        heldItem = 0,
+        level = 25,
+        nature = 0,
+        natureName = "Hardy",
+        isShiny = false,
+        abilitySlot = -1,
+        isEgg = false,
+        friendship = 70,
+        experience = 10000L,
+        hpIv = 15,
+        attackIv = 15,
+        defenseIv = 15,
+        speedIv = 15,
+        spAttackIv = 15,
+        spDefenseIv = 15,
+        hpEv = 0,
+        attackEv = 0,
+        defenseEv = 0,
+        speedEv = 0,
+        spAttackEv = 0,
+        spDefenseEv = 0,
+        moves = intArrayOf(33, 0, 0, 0),
+        pp = intArrayOf(35, 0, 0, 0),
+        currentHp = 60,
+        maxHp = 60,
+        attack = 40,
+        defense = 40,
+        speed = 40,
+        spAttack = 40,
+        spDefense = 40,
+        statusCondition = 0L,
+        abilitySlotKnown = false,
+        rawForm = rawForm,
+        rawSpecies = rawSpecies
+    )
+
+    @Test
+    fun `ParsedPokemon propagates rawForm and rawSpecies and keeps unverified non-zero forms unresolved`() {
+        val baseForm = sampleRoweMon(species = 19, rawForm = 0)
+        assertEquals(0, baseForm.rawForm)
+        assertEquals(19, baseForm.rawSpecies)
+        assertFalse(baseForm.hasUnresolvedForm)
+
+        val altFormUnresolved = sampleRoweMon(species = 0, rawForm = 1, rawSpecies = 19)
+        assertEquals(1, altFormUnresolved.rawForm)
+        assertEquals(19, altFormUnresolved.rawSpecies)
+        assertTrue(altFormUnresolved.hasUnresolvedForm)
+        assertNotEquals(baseForm, altFormUnresolved)
+        assertNotEquals(baseForm.hashCode(), altFormUnresolved.hashCode())
+
+        val altFormResolved = sampleRoweMon(species = 1551, rawForm = 1, rawSpecies = 19)
+        assertEquals(1, altFormResolved.rawForm)
+        assertEquals(19, altFormResolved.rawSpecies)
+        assertFalse(altFormResolved.hasUnresolvedForm)
+        assertNotEquals(altFormUnresolved, altFormResolved)
+
+        RoweDataPack.clearHydratedRom()
+        var partyToReturn: Array<ParsedPokemon>? = null
+        val coordinator = object : LibretroCoreCoordinator(bridge = syntheticRomBridge()) {
+            override fun readPartyFromCore(gameId: Int): Array<ParsedPokemon>? = partyToReturn
+        }
+        val rowe = bundledRoweProfile()
+        val identity = RomIdentity(RoweDataPack.ROM_SHA256, "Pokemon R.O.W.E. v2.1.9.1")
+        val compat = RomCompatibility.verified(rowe, RoweDataPack.ROM_SHA256)
+        bindSyntheticRom(coordinator, identity)
+        val vm = CompanionViewModel(coreCoordinator = coordinator)
+        vm.setRomSession(compat, identity)
+
+        // Non-zero rawForm without verified form table must stay explicitly unresolved (species = 0),
+        // never silently mislabeled as form 0 (species = 19).
+        partyToReturn = arrayOf(
+            sampleRoweMon(species = 161, rawForm = 0, nickname = "Sentret"),
+            sampleRoweMon(species = 19, rawForm = 1, rawSpecies = 19, nickname = "AlolanRattata")
+        )
+        vm.pollTick()
+        assertEquals(2, vm.playerParty.value.size)
+        assertEquals(161, vm.playerParty.value[0].species)
+        assertEquals(0, vm.playerParty.value[0].rawForm)
+        assertFalse(vm.playerParty.value[0].hasUnresolvedForm)
+
+        val unresolvedMon = vm.playerParty.value[1]
+        assertEquals(0, unresolvedMon.species)
+        assertEquals(19, unresolvedMon.rawSpecies)
+        assertEquals(1, unresolvedMon.rawForm)
+        assertTrue(unresolvedMon.hasUnresolvedForm)
+
+        // Failed snapshot (null) must clear previous party immediately (never retain stale party).
+        partyToReturn = null
+        vm.pollTick()
+        assertTrue("Failed/null read must clear stale party immediately", vm.playerParty.value.isEmpty())
+
+        // Populate again, then simulate a JNI array containing a null slot (failed member conversion):
+        // must not throw NPE and must clear stale party immediately.
+        partyToReturn = arrayOf(sampleRoweMon(species = 161, rawForm = 0, nickname = "Sentret"))
+        vm.pollTick()
+        assertEquals(1, vm.playerParty.value.size)
+
+        @Suppress("UNCHECKED_CAST")
+        partyToReturn = arrayOf<ParsedPokemon?>(
+            sampleRoweMon(species = 161, rawForm = 0, nickname = "Sentret"),
+            null
+        ) as Array<ParsedPokemon>
+        vm.pollTick()
+        assertTrue("Array containing null element must clear stale party immediately", vm.playerParty.value.isEmpty())
+    }
+
+    @Test
+    fun `verified hydrated form table resolves non-zero rawForm while keeping unmapped forms unresolved`() {
+        val packWithForms = RuntimeRomDataPack(
+            romSha256 = RoweDataPack.ROM_SHA256,
+            id = "rowe_2_1_9_1_runtime",
+            generation = 9,
+            hasFairyType = true,
+            hasPhysicalSpecialSplit = true,
+            speciesById = mapOf(
+                19 to SpeciesInfo(19, "Rattata", PokemonType.NORMAL),
+                1551 to SpeciesInfo(1551, "Rattata-Alola", PokemonType.DARK, PokemonType.NORMAL)
+            ),
+            movesById = emptyMap(),
+            itemsById = emptyMap(),
+            typeChart = null,
+            formResolutions = mapOf((19 to 1) to 1551)
+        )
+        val vm = CompanionViewModel()
+        val resolved = vm.resolveRoweMemberForm(
+            sampleRoweMon(species = 0, rawForm = 1, rawSpecies = 19),
+            packWithForms
+        )
+        assertEquals(1551, resolved.species)
+        assertEquals(19, resolved.rawSpecies)
+        assertEquals(1, resolved.rawForm)
+        assertFalse(resolved.hasUnresolvedForm)
+
+        val unmappedForm = vm.resolveRoweMemberForm(
+            sampleRoweMon(species = 19, rawForm = 2, rawSpecies = 19),
+            packWithForms
+        )
+        assertEquals(0, unmappedForm.species)
+        assertEquals(19, unmappedForm.rawSpecies)
+        assertEquals(2, unmappedForm.rawForm)
+        assertTrue(unmappedForm.hasUnresolvedForm)
     }
 }

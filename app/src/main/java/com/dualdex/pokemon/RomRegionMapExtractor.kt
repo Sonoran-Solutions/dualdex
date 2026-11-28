@@ -437,7 +437,7 @@ class RomRegionMapCache(
             bindingGeneration++
             cache.clear()
             boundRomSha256 = canonical.takeIf { it.isNotEmpty() }
-            boundRomBytes = romBytes
+            boundRomBytes = romBytes?.copyOf()
         }
     }
 

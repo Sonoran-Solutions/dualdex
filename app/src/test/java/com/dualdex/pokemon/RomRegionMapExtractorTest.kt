@@ -449,7 +449,13 @@ class RomRegionMapExtractorTest {
         val poisonedSpec = minimalSpec("map_a_poison", shaA)
         assertNull(cache.getOrDecode(shaA, romB, poisonedSpec, expectedBindingGeneration = genA))
         assertNull(cache.getCached(shaA, poisonedSpec.id, expectedBindingGeneration = genA))
-        val genuine = cache.getMap(shaA, poisonedSpec, expectedBindingGeneration = genA)
+        // Mutating the array previously passed to bindRom must not affect the bound snapshot or cache
+        val mutatedRomA = romA.copyOf()
+        cache.bindRom(shaA, mutatedRomA)
+        val genA2 = cache.bindingGeneration()
+        writeU16(mutatedRomA, 0x100 + 2, 0x03E0) // mutate caller's array to green after bindRom
+        assertNull(cache.getOrDecode(shaA, mutatedRomA, poisonedSpec, expectedBindingGeneration = genA2))
+        val genuine = cache.getMap(shaA, poisonedSpec, expectedBindingGeneration = genA2)
         assertNotNull(genuine)
         assertEquals(0xFFFF0000.toInt(), genuine!!.argbPixels[0])
         val callsAfterPoisonCheck = decodeCalls.get()

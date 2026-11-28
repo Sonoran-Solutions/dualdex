@@ -87,46 +87,29 @@ class DefaultBattleInputDispatcher(
             core.stateGeneration != expectedGeneration) {
             return false
         }
-        val session = inputSession
-        if (session != null && (session.first !== core || session.second != expectedGeneration)) {
-            return false
-        }
         var pressStage = true
-        val dispatch: (Int, Int) -> Unit = { _, automatedMask ->
-            if (pressStage) {
-                pressStage = false
-                if (automatedMask != 0) {
-                    if (!writeAuthorizedCombinedMask(core, automatedMask, expectedGeneration)) {
-                        throw InputAuthorizationRejected()
+        return try {
+            ControllerInputRouter.sendAuthorizedAutomatedButton(
+                buttonMask = buttonMask,
+                durationMs = durationMs,
+                delayMs = delayMs,
+                expectedGeneration = expectedGeneration,
+                coordinator = core
+            ) { _, automatedMask ->
+                if (pressStage) {
+                    pressStage = false
+                    if (automatedMask != 0) {
+                        if (!writeAuthorizedCombinedMask(core, automatedMask, expectedGeneration)) {
+                            throw InputAuthorizationRejected()
+                        }
+                    } else {
+                        writeReleaseMask(core)
                     }
                 } else {
+                    // Always permit button release so keys never stick if Hardcore engages mid-press.
+                    // automatedMask is 0 here; writeLiveMaskFor preserves the latest held physical input.
                     writeReleaseMask(core)
                 }
-            } else {
-                // Always permit button release so keys never stick if Hardcore engages mid-press.
-                // automatedMask is 0 here; writeLiveMaskFor preserves the latest held physical input.
-                writeReleaseMask(core)
-            }
-        }
-        return try {
-            if (session != null) {
-                ControllerInputRouter.sendExclusiveAuthorizedAutomatedButton(
-                    buttonMask = buttonMask,
-                    durationMs = durationMs,
-                    delayMs = delayMs,
-                    expectedGeneration = expectedGeneration,
-                    coordinator = core,
-                    setCombinedButtons = dispatch
-                )
-            } else {
-                ControllerInputRouter.sendAuthorizedAutomatedButton(
-                    buttonMask = buttonMask,
-                    durationMs = durationMs,
-                    delayMs = delayMs,
-                    expectedGeneration = expectedGeneration,
-                    coordinator = core,
-                    setCombinedButtons = dispatch
-                )
             }
         } catch (_: InputAuthorizationRejected) {
             false

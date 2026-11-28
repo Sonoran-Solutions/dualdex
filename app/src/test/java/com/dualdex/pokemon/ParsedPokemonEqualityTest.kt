@@ -27,7 +27,9 @@ class ParsedPokemonEqualityTest {
         val source = sequenceOf(java.io.File("src/main/cpp/dualdex_jni.c"), java.io.File("app/src/main/cpp/dualdex_jni.c"))
             .first { it.isFile }.readText()
         val signature = Regex("#define PARSED_POKEMON_SIG \"([^\"]+)\"").find(source)!!.groupValues[1]
-        val constructor = ParsedPokemon::class.java.constructors.single { it.parameterTypes.last() == Boolean::class.javaPrimitiveType }
+        val constructor = ParsedPokemon::class.java.constructors.single {
+            it.parameterTypes.lastOrNull()?.name != "kotlin.jvm.internal.DefaultConstructorMarker"
+        }
         fun descriptor(type: Class<*>): String = when (type) {
             Boolean::class.javaPrimitiveType -> "Z"
             Int::class.javaPrimitiveType -> "I"

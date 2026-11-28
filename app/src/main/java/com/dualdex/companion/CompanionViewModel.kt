@@ -235,7 +235,7 @@ class CompanionViewModel(
     }
 
     @Volatile
-    private var activeGameDataPackCoreGeneration: Long = coreCoordinator.stateGeneration
+    private var activeGameDataPackRomBindingGeneration: Long = coreCoordinator.romBindingGeneration
 
     @Volatile
     private var activeGameDataPackRaRom: com.dualdex.retroachievements.RaRom? = coreCoordinator.raRom.value
@@ -249,22 +249,22 @@ class CompanionViewModel(
             val current = _activeGameDataPack
             if (current is com.dualdex.pokemon.RuntimeRomDataPack) {
                 val activeSha = _activeRomIdentity.value?.sha256
-                val currentGen = coreCoordinator.stateGeneration
+                val currentBindingGen = coreCoordinator.romBindingGeneration
                 val currentRaRom = coreCoordinator.raRom.value
-                val coreUnloadedOrSwitched =
-                    currentGen != activeGameDataPackCoreGeneration ||
+                val romUnloadedOrSwitched =
+                    currentBindingGen != activeGameDataPackRomBindingGeneration ||
                         currentRaRom !== activeGameDataPackRaRom
                 if (activeSha == null ||
                     !activeSha.equals(current.romSha256, ignoreCase = true) ||
-                    coreUnloadedOrSwitched ||
+                    romUnloadedOrSwitched ||
                     com.dualdex.pokemon.GameDataPackRegistry.resolveForSession(_activeProfile.value, activeSha) !== current
                 ) {
                     val refreshed = com.dualdex.pokemon.GameDataPackRegistry.getForProfile(
                         _activeProfile.value,
-                        if (coreUnloadedOrSwitched) null else activeSha
+                        if (romUnloadedOrSwitched) null else activeSha
                     )
                     _activeGameDataPack = refreshed
-                    activeGameDataPackCoreGeneration = currentGen
+                    activeGameDataPackRomBindingGeneration = currentBindingGen
                     activeGameDataPackRaRom = currentRaRom
                     return refreshed
                 }
@@ -274,7 +274,7 @@ class CompanionViewModel(
 
     /** Called under observationSessionLock whenever the profile or loaded identity changes. */
     private fun publishGameDataPackLocked() {
-        activeGameDataPackCoreGeneration = coreCoordinator.stateGeneration
+        activeGameDataPackRomBindingGeneration = coreCoordinator.romBindingGeneration
         activeGameDataPackRaRom = coreCoordinator.raRom.value
         _activeGameDataPack = com.dualdex.pokemon.GameDataPackRegistry.getForProfile(
             _activeProfile.value, _activeRomIdentity.value?.sha256
@@ -282,8 +282,9 @@ class CompanionViewModel(
     }
 
     /**
-     * Called under observationSessionLock whenever the core unloads or changes ROM generations
-     * so a retained [com.dualdex.pokemon.RuntimeRomDataPack] is dropped immediately.
+     * Called under observationSessionLock whenever the core unloads or changes ROM bindings
+     * so a retained [com.dualdex.pokemon.RuntimeRomDataPack] is dropped immediately while
+     * same-ROM resets and save-state loads preserve the active hydrated pack.
      */
     private fun invalidateRetainedRuntimePackLocked(clearForUnloadOrMismatch: Boolean) {
         val current = _activeGameDataPack
@@ -294,7 +295,7 @@ class CompanionViewModel(
         if (current is com.dualdex.pokemon.RuntimeRomDataPack || refreshed !== current) {
             _activeGameDataPack = refreshed
         }
-        activeGameDataPackCoreGeneration = coreCoordinator.stateGeneration
+        activeGameDataPackRomBindingGeneration = coreCoordinator.romBindingGeneration
         activeGameDataPackRaRom = coreCoordinator.raRom.value
     }
 
@@ -772,7 +773,12 @@ class CompanionViewModel(
                         observationSessionRevision++
                         clearLiveMemoryObservationsLocked(keepPcBoxRequestFor = generation)
                         lastObservedCoreGeneration = generation
-                        invalidateRetainedRuntimePackLocked(clearForUnloadOrMismatch = true)
+                        val romUnloadedOrSwitched =
+                            coreCoordinator.romBindingGeneration != activeGameDataPackRomBindingGeneration ||
+                                coreCoordinator.raRom.value !== activeGameDataPackRaRom
+                        if (romUnloadedOrSwitched) {
+                            invalidateRetainedRuntimePackLocked(clearForUnloadOrMismatch = true)
+                        }
                     }
                 }
             }
@@ -830,8 +836,11 @@ class CompanionViewModel(
                         observationSessionRevision++
                         clearLiveMemoryObservationsLocked(keepPcBoxRequestFor = loaded.coreGeneration)
                         lastObservedCoreGeneration = loaded.coreGeneration
-                        invalidateRetainedRuntimePackLocked(clearForUnloadOrMismatch = false)
                     }
+                    // Always reconcile the active pack once the loaded ROM is verified as BOUND
+                    // with a matching hash so same-ROM resets, save-state loads, or watcher races
+                    // never strand a verified session on static fallback data.
+                    invalidateRetainedRuntimePackLocked(clearForUnloadOrMismatch = false)
                     val token = SessionObservationToken(
                         romSha256 = loaded.sha256!!,
                         coreGeneration = loaded.coreGeneration,
@@ -886,12 +895,12 @@ class CompanionViewModel(
     ): ParsedPokemon {
         if (member.rawForm == 0) return member
         val resolvedSpecies = pack.resolveFormSpecies(member.rawSpecies, member.rawForm)
-            ?.takeIf { it > 0 }
+            ?.takeIf { it > 0 && pack.getSpecies(it) != null }
         return if (resolvedSpecies != null) {
             member.copy(species = resolvedSpecies, rawSpecies = member.rawSpecies, rawForm = member.rawForm)
         } else {
             // Keep unverified alternate forms explicitly unresolved (species = 0) instead of
-            // silently mislabeling them as form 0 (rawSpecies).
+            // silently mislabeling them as form 0 (rawSpecies) or publishing an unvalidated target.
             member.copy(species = 0, rawSpecies = member.rawSpecies, rawForm = member.rawForm)
         }
     }

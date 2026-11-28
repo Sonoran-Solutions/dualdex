@@ -347,7 +347,7 @@ class RoweIntegrationTest {
                     typeOffset = 3,
                     accuracyOffset = 4,
                     ppOffset = 5,
-                    categoryRule = MoveCategoryRule.BY_TYPE_GEN3,
+                    categoryRule = MoveCategoryRule.UNVERIFIED,
                     namesAddress = RuntimeRomTableReader.ROM_BASE + moveNamesOff,
                     namesStride = 17
                 ),
@@ -374,6 +374,10 @@ class RoweIntegrationTest {
             assertEquals(PokemonType.FAIRY, RoweDataPack.getSpecies(1)?.type1)
             assertTrue(RoweDataPack.isSpeciesAuthoritative(1))
             assertEquals("Rowebeam", RoweDataPack.getMove(1)?.name)
+            assertFalse(
+                "R.O.W.E. hydrated moves must keep categoryVerified=false until split byte is verified",
+                RoweDataPack.getMove(1)?.categoryVerified == true
+            )
             assertTrue(RoweDataPack.isMoveAuthoritative(1))
             assertNull("Hydrated pack must never fall back globally on miss", RoweDataPack.getSpecies(161))
         } finally {
@@ -622,5 +626,122 @@ class RoweIntegrationTest {
         assertEquals(19, unmappedForm.rawSpecies)
         assertEquals(2, unmappedForm.rawForm)
         assertTrue(unmappedForm.hasUnresolvedForm)
+
+        // Form mapping whose target species row is NOT in validated speciesById must be rejected
+        // by both RuntimeRomDataPack and CompanionViewModel.resolveRoweMemberForm.
+        val packWithUnvalidatedTarget = RuntimeRomDataPack(
+            romSha256 = RoweDataPack.ROM_SHA256,
+            id = "rowe_2_1_9_1_runtime",
+            generation = 9,
+            hasFairyType = true,
+            hasPhysicalSpecialSplit = true,
+            speciesById = mapOf(19 to SpeciesInfo(19, "Rattata", PokemonType.NORMAL)),
+            movesById = emptyMap(),
+            itemsById = emptyMap(),
+            typeChart = null,
+            formResolutions = mapOf((19 to 1) to 1599)
+        )
+        assertNull(packWithUnvalidatedTarget.resolveFormSpecies(19, 1))
+        val unvalidatedTargetMon = vm.resolveRoweMemberForm(
+            sampleRoweMon(species = 0, rawForm = 1, rawSpecies = 19),
+            packWithUnvalidatedTarget
+        )
+        assertEquals(0, unvalidatedTargetMon.species)
+        assertTrue(unvalidatedTargetMon.hasUnresolvedForm)
+
+        // Even if a custom GameDataPack returns an unvalidated target species ID, ViewModel refuses it.
+        val unvalidatedPack = object : GameDataPack by packWithUnvalidatedTarget {
+            override fun resolveFormSpecies(rawSpeciesId: Int, rawFormId: Int): Int = 1599
+        }
+        val refusedTargetMon = vm.resolveRoweMemberForm(
+            sampleRoweMon(species = 0, rawForm = 1, rawSpecies = 19),
+            unvalidatedPack
+        )
+        assertEquals(0, refusedTargetMon.species)
+        assertTrue(refusedTargetMon.hasUnresolvedForm)
+    }
+
+    @Test
+    fun `Tier-B calculator uses active hydrated ROWE pack and refuses unverified move categories`() {
+        val rowe = bundledRoweProfile()
+        val trust = exactRoweTrust(rowe)
+        val unverifiedCategoryPack = RuntimeRomDataPack(
+            romSha256 = RoweDataPack.ROM_SHA256,
+            id = "rowe_2_1_9_1_runtime",
+            generation = 9,
+            hasFairyType = true,
+            hasPhysicalSpecialSplit = true,
+            speciesById = mapOf(
+                1551 to SpeciesInfo(1551, "Rowemon", PokemonType.FAIRY, null, 95, 65, 65, 110, 130, 60),
+                149 to SpeciesInfo(149, "Dragonite", PokemonType.DRAGON, PokemonType.FLYING, 91, 134, 95, 100, 100, 80)
+            ),
+            movesById = mapOf(
+                585 to MoveInfo(
+                    id = 585,
+                    name = "Moonblast",
+                    type = PokemonType.FAIRY,
+                    category = MoveCategory.PHYSICAL,
+                    power = 95,
+                    accuracy = 100,
+                    pp = 15,
+                    categoryVerified = false
+                )
+            ),
+            itemsById = emptyMap(),
+            typeChart = null
+        )
+        val verifiedCategoryPack = RuntimeRomDataPack(
+            romSha256 = RoweDataPack.ROM_SHA256,
+            id = "rowe_2_1_9_1_runtime",
+            generation = 9,
+            hasFairyType = true,
+            hasPhysicalSpecialSplit = true,
+            speciesById = mapOf(
+                1551 to SpeciesInfo(1551, "Rowemon", PokemonType.FAIRY, null, 95, 65, 65, 110, 130, 60),
+                149 to SpeciesInfo(149, "Dragonite", PokemonType.DRAGON, PokemonType.FLYING, 91, 134, 95, 100, 100, 80)
+            ),
+            movesById = mapOf(
+                585 to MoveInfo(
+                    id = 585,
+                    name = "Moonblast",
+                    type = PokemonType.FAIRY,
+                    category = MoveCategory.SPECIAL,
+                    power = 95,
+                    accuracy = 100,
+                    pp = 15,
+                    categoryVerified = true
+                )
+            ),
+            itemsById = emptyMap(),
+            typeChart = null
+        )
+        val req = DamageCalculationRequest(
+            attacker = CalcPokemonInput("Rowemon"),
+            defender = CalcPokemonInput("Dragonite"),
+            move = CalcMoveInput("Moonblast")
+        )
+
+        try {
+            // Hydrated pack with unverified move category must refuse fail-closed.
+            GameDataPackRegistry.registerRuntimePack(RoweDataPack.ROM_SHA256, unverifiedCategoryPack, rowe.id)
+            val refused = CalcRequestBoundary.build(rowe, trust, req)
+            assertTrue("Unverified move category must be refused, got $refused", refused is CalcRequestOutcome.Refused)
+            assertTrue(
+                CalcLimitation.TIER_B_MOVE_NOT_MODELLED in
+                    (refused as CalcRequestOutcome.Refused).verdict.blockingLimitations
+            )
+
+            // Hydrated pack with verified move category resolves hydrated-only species "Rowemon"
+            // through the exact same session pack as the UI.
+            GameDataPackRegistry.registerRuntimePack(RoweDataPack.ROM_SHA256, verifiedCategoryPack, rowe.id)
+            val ready = CalcRequestBoundary.build(rowe, trust, req)
+            assertTrue("Verified hydrated species/move should authorize Tier-B estimate, got $ready", ready is CalcRequestOutcome.Ready)
+            val operands = (ready as CalcRequestOutcome.Ready).request.expansionTierBOperands
+            assertNotNull(operands)
+            assertEquals("Rowemon", operands!!.attackerName)
+            assertEquals("Special", operands.category)
+        } finally {
+            GameDataPackRegistry.clearRuntimePack(RoweDataPack.ROM_SHA256)
+        }
     }
 }

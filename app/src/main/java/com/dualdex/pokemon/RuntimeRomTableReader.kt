@@ -72,7 +72,14 @@ enum class MoveCategoryRule {
     BYTE_FIELD,
 
     /** Pinned pokeemerald-expansion v1.9+ (`MoveInfo`): 2-bit category inside packed combat `u16`. */
-    PACKED_BITFIELD
+    PACKED_BITFIELD,
+
+    /**
+     * Physical/Special split is active on the game, but the split/category field offset is not yet
+     * statically verified in the ROM table contract. Decoded moves carry `categoryVerified = false`
+     * so damage calculation fails closed instead of guessing Gen 3 type-based categories.
+     */
+    UNVERIFIED
 }
 
 enum class TableLayoutVersion {
@@ -564,6 +571,7 @@ object RuntimeRomTableReader {
                     ?: return RuntimeRomTableResult.Unavailable("Move $id has unmapped type ID $typeRaw")
             }
 
+            val categoryVerified = mSpec.categoryRule != MoveCategoryRule.UNVERIFIED
             val category = when (mSpec.categoryRule) {
                 MoveCategoryRule.BY_TYPE_GEN3 -> {
                     if (power == 0) MoveCategory.STATUS else gen3CategoryForType(moveType)
@@ -584,6 +592,9 @@ object RuntimeRomTableReader {
                         2 -> MoveCategory.STATUS
                         else -> return RuntimeRomTableResult.Unavailable("Move $id has invalid packed category $catBits")
                     }
+                }
+                MoveCategoryRule.UNVERIFIED -> {
+                    if (power == 0) MoveCategory.STATUS else MoveCategory.PHYSICAL
                 }
             }
 
@@ -614,7 +625,8 @@ object RuntimeRomTableReader {
                     category = category,
                     power = power,
                     accuracy = accuracy,
-                    pp = pp
+                    pp = pp,
+                    categoryVerified = categoryVerified
                 )
             }
         }

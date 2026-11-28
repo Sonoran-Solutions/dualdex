@@ -145,7 +145,7 @@ class RuntimeRomPackHydrator {
                 romBytes = bytes,
                 formPointerTableAddress = ptrTableAddr,
                 speciesCount = stableConfig.tables.species.count
-            )
+            ).filterValues { targetSpeciesId -> targetSpeciesId in snapshot.species }
         } ?: emptyMap()
         val pack = RuntimeRomDataPack(
             romSha256 = sha256,

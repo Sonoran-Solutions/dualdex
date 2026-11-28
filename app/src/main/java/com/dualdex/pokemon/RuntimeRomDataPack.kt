@@ -38,7 +38,7 @@ class RuntimeRomDataPack(
             }
         }
     }
-    private val verifiedFormResolutions = formResolutions.toMap()
+    private val verifiedFormResolutions = formResolutions.filterValues { it in species }
 
     // Multiple forms can share the same display name. Prefer the lowest ROM ID.
     private val speciesByName = species.toSortedMap(reverseOrder()).values.associateBy { normalize(it.name) }

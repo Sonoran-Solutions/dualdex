@@ -7875,8 +7875,8 @@ static void setup_firered_pokedex_fixture(FakeGba* gba, uint32_t sb1_off, uint32
     memcpy(gba->ewram + sb1_off + 0x3A18u, seen52, 52u);
     gba->ewram[sb2_off + 0x001Bu] = nat_magic;
     gba->ewram[sb1_off + 0x0FE8u] |= 0x01u; // FLAG_SYS_NATIONAL_DEX (0x840)
-    gba->ewram[sb1_off + 0x109Cu] = 0x02u;  // VAR_NATIONAL_DEX (0x404E) == 0x0302
-    gba->ewram[sb1_off + 0x109Du] = 0x03u;
+    gba->ewram[sb1_off + 0x109Cu] = 0x58u;  // VAR_NATIONAL_DEX (0x404E) == 0x6258 (pokefirered)
+    gba->ewram[sb1_off + 0x109Du] = 0x62u;
 }
 
 static void setup_emerald_pokedex_fixture(FakeGba* gba, uint32_t sb1_off, uint32_t sb2_off,
@@ -7941,25 +7941,27 @@ static void test_pokedex_firered_valid(void) {
                 snap.seen_count == 5 && snap.caught_count == 3,
                 "FireRed missing FLAG_SYS_NATIONAL_DEX must report national_dex_unlocked == 0");
 
-    // Wrong VAR_NATIONAL_DEX keeps National Dex locked even with magic and flag set.
+    // Emerald's VAR_NATIONAL_DEX value (0x0302) must NOT unlock FireRed's National Dex (0x6258).
     gba.ewram[0x2552Cu + 0x0FE8u] |= 0x01u;
-    gba.ewram[0x2552Cu + 0x109Cu] = 0x00u;
+    gba.ewram[0x2552Cu + 0x109Cu] = 0x02u;
+    gba.ewram[0x2552Cu + 0x109Du] = 0x03u;
     TEST_ASSERT(pokemon_read_pokedex_gba(fake_gba_read, &gba.table, cfg, &snap) == 1 &&
                 snap.valid == 1 && snap.national_dex_unlocked == 0 &&
                 snap.seen_count == 5 && snap.caught_count == 3,
-                "FireRed wrong VAR_NATIONAL_DEX must report national_dex_unlocked == 0");
+                "FireRed with Emerald's 0x0302 VAR_NATIONAL_DEX must stay locked");
 
     // Magic byte alone (missing both flag and var) keeps National Dex locked.
     gba.ewram[0x2552Cu + 0x0FE8u] &= (uint8_t)~0x01u;
+    gba.ewram[0x2552Cu + 0x109Cu] = 0x00u;
     gba.ewram[0x2552Cu + 0x109Du] = 0x00u;
     TEST_ASSERT(pokemon_read_pokedex_gba(fake_gba_read, &gba.table, cfg, &snap) == 1 &&
                 snap.valid == 1 && snap.national_dex_unlocked == 0,
                 "FireRed magic byte alone must report national_dex_unlocked == 0");
 
-    // Non-0xB9 nationalMagic keeps National Dex locked even with flag and var set.
+    // Non-0xB9 nationalMagic keeps National Dex locked even with flag and 0x6258 var set.
     gba.ewram[0x2552Cu + 0x0FE8u] |= 0x01u;
-    gba.ewram[0x2552Cu + 0x109Cu] = 0x02u;
-    gba.ewram[0x2552Cu + 0x109Du] = 0x03u;
+    gba.ewram[0x2552Cu + 0x109Cu] = 0x58u;
+    gba.ewram[0x2552Cu + 0x109Du] = 0x62u;
     gba.ewram[0x24EA4u + 0x001Bu] = 0x00u;
     TEST_ASSERT(pokemon_read_pokedex_gba(fake_gba_read, &gba.table, cfg, &snap) == 1 &&
                 snap.valid == 1 && snap.national_dex_unlocked == 0,

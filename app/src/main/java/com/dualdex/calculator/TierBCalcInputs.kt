@@ -148,9 +148,10 @@ internal object TierBCalcInputs {
     fun prepareExpansion(
         profile: RomHackProfile,
         request: DamageCalculationRequest,
-        limitations: MutableSet<CalcLimitation>
+        limitations: MutableSet<CalcLimitation>,
+        activeRomSha256: String? = null
     ): CalcExpansionTierBOperands? {
-        val validated = validateCommon(profile, request, EXPANSION_MAX_POWER, limitations) ?: return null
+        val validated = validateCommon(profile, request, EXPANSION_MAX_POWER, limitations, activeRomSha256) ?: return null
         val weatherName = when (validated.weather) {
             TierBWeather.NONE -> "None"
             TierBWeather.RAIN -> "Rain"
@@ -186,9 +187,10 @@ internal object TierBCalcInputs {
     fun prepareCfru(
         profile: RomHackProfile,
         request: DamageCalculationRequest,
-        limitations: MutableSet<CalcLimitation>
+        limitations: MutableSet<CalcLimitation>,
+        activeRomSha256: String? = null
     ): CalcUnboundOperands? {
-        val validated = validateCommon(profile, request, CFRU_MAX_POWER, limitations) ?: return null
+        val validated = validateCommon(profile, request, CFRU_MAX_POWER, limitations, activeRomSha256) ?: return null
         val moveTypeId = cfruTypeIds[validated.moveType]
         val atkTypeIds = validated.attacker.types.mapNotNull(cfruTypeIds::get)
         val defTypeIds = validated.defender.types.mapNotNull(cfruTypeIds::get)
@@ -265,7 +267,8 @@ internal object TierBCalcInputs {
         profile: RomHackProfile,
         request: DamageCalculationRequest,
         maxPower: Int,
-        limitations: MutableSet<CalcLimitation>
+        limitations: MutableSet<CalcLimitation>,
+        activeRomSha256: String? = null
     ): ValidatedCommon? {
         fun refuse(reason: CalcLimitation): Nothing? {
             limitations += reason
@@ -287,13 +290,16 @@ internal object TierBCalcInputs {
             else -> return refuse(CalcLimitation.FIELD_CONDITION_NOT_MODELLED)
         }
 
-        val pack = GameDataPackRegistry.getForProfile(profile)
+        val pack = GameDataPackRegistry.getForProfile(profile, activeRomSha256)
         val move = pack.getMoveByName(request.move.name)
             ?: return refuse(CalcLimitation.MOVE_NOT_IN_PINNED_DATA)
 
-        // Strictly gate on the reviewed ordinary single-hit allowlist; status, zero-power,
-        // variable-power, multi-hit, defense-swap, recoil, and unreviewed moves fail closed.
-        if (move.id !in ordinaryHitMoveIds || move.category == MoveCategory.STATUS || move.power !in 2..maxPower) {
+        // Strictly gate on the reviewed ordinary single-hit allowlist and verified move category;
+        // status, unverified-category, zero-power, variable-power, multi-hit, defense-swap, recoil,
+        // and unreviewed moves fail closed.
+        if (move.id !in ordinaryHitMoveIds || !move.categoryVerified ||
+            move.category == MoveCategory.STATUS || move.power !in 2..maxPower
+        ) {
             return refuse(CalcLimitation.TIER_B_MOVE_NOT_MODELLED)
         }
         if (move.type !in modernTypes) {

@@ -145,7 +145,7 @@ object RoweDataPack : GameDataPack {
                 typeOffset = 3,
                 accuracyOffset = 4,
                 ppOffset = 5,
-                categoryRule = MoveCategoryRule.BY_TYPE_GEN3,
+                categoryRule = MoveCategoryRule.UNVERIFIED,
                 namesAddress = G_MOVE_NAMES_ADDRESS,
                 namesStride = MOVE_NAME_STRIDE
             ),

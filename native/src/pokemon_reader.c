@@ -500,7 +500,7 @@ static bool pokedex_layout_for_game(GbaGameId game_id, PokedexLayout* out_layout
             out_layout->sb1_nat_flag_byte_off = 0x0FE8u; // SB1.flags(0xEE0) + (FLAG_SYS_NATIONAL_DEX(0x840) >> 3)
             out_layout->sb1_nat_flag_mask     = 0x01u;   // bit (0x840 & 7)
             out_layout->sb1_nat_var_off       = 0x109Cu; // SB1.vars(0x1000) + (VAR_NATIONAL_DEX(0x404E) - 0x4000) * 2
-            out_layout->nat_var_val           = 0x0302u;
+            out_layout->nat_var_val           = 0x6258u; // pokefirered src/event_data.c EnableNationalPokedex/IsNationalPokedexEnabled
             out_layout->sb2_owned_off         = 0x0028u;
             out_layout->sb2_seen_off          = 0x005Cu;
             out_layout->sb2_nat_magic_off     = 0x001Bu;

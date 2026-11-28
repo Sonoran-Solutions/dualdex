@@ -1481,7 +1481,7 @@ object CalcCapabilityPolicy {
             val authorizedRequest = if (limitations.any { it.blocksCalculation }) {
                 null
             } else if (capability.ruleset == CalcRuleset.EXPANSION_TIER_B) {
-                TierBCalcInputs.prepareExpansion(profile, request, limitations)?.let { operands ->
+                TierBCalcInputs.prepareExpansion(profile, request, limitations, trust?.activeRomSha256)?.let { operands ->
                     request.copy(
                         gen = capability.mechanicsGeneration,
                         typeSystem = TierBCalcInputs.EXPANSION_TYPE_SYSTEM,
@@ -1495,7 +1495,7 @@ object CalcCapabilityPolicy {
                     )
                 }
             } else {
-                TierBCalcInputs.prepareCfru(profile, request, limitations)?.let { operands ->
+                TierBCalcInputs.prepareCfru(profile, request, limitations, trust?.activeRomSha256)?.let { operands ->
                     request.copy(
                         gen = capability.mechanicsGeneration,
                         typeSystem = UnboundCalcInputs.TYPE_SYSTEM,

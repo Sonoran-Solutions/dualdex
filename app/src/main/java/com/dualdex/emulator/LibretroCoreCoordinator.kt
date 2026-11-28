@@ -139,6 +139,13 @@ open class LibretroCoreCoordinator(
     private val _stateGenerationFlow = MutableStateFlow(0L)
     val stateGenerationFlow: StateFlow<Long> = _stateGenerationFlow
 
+    /**
+     * Advances ONLY when the bound ROM image itself changes (`loadCore`, `loadRom`, `unloadRom`,
+     * `cleanup`), NOT on same-ROM state transitions (`resetCore`, `loadState`, `loadSaveRam`).
+     */
+    @Volatile internal var romBindingGeneration = 0L
+        private set
+
     internal fun bindCheatRom(identity: RomIdentity) {
         check(lock.isHeldByCurrentThread)
         cheatRomSha256 = identity.sha256.takeIf { identity.isValid }?.lowercase()
@@ -249,6 +256,7 @@ open class LibretroCoreCoordinator(
 
     fun loadCore(coreLibPath: String): Boolean = executeExclusive {
         advanceGeneration()
+        romBindingGeneration++
         cheatRomSha256 = null
         loadedRomSha256 = null
         romUnloaded = true
@@ -273,6 +281,7 @@ open class LibretroCoreCoordinator(
     private fun loadRomLocked(romPath: String, authorizedSha256: String?, md5: String?): Boolean {
         check(lock.isHeldByCurrentThread)
         advanceGeneration()
+        romBindingGeneration++
         cheatRomSha256 = null
         loadedRomSha256 = null
         romUnloaded = true
@@ -289,6 +298,7 @@ open class LibretroCoreCoordinator(
 
     fun unloadRom(): Boolean = executeExclusive {
         advanceGeneration()
+        romBindingGeneration++
         cheatRomSha256 = null
         romUnloaded = true
         loadedRomSha256 = null
@@ -372,6 +382,7 @@ open class LibretroCoreCoordinator(
 
     fun cleanup(): Unit = executeExclusive {
         advanceGeneration()
+        romBindingGeneration++
         cheatRomSha256 = null
         loadedRomSha256 = null
         romUnloaded = true

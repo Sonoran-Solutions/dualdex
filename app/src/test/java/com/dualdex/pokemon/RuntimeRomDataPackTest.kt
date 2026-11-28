@@ -371,6 +371,18 @@ class RuntimeRomDataPackTest {
             vm.setRomSession(RomCompatibility.verified(profile, hash), identityA)
             assertSame(pack, vm.activeGameDataPack)
 
+            // 1b. Same-ROM core state transitions (reset, save-state load, SRAM load) advance
+            // stateGeneration without unloading or switching the ROM and MUST preserve the
+            // active hydrated RuntimeRomDataPack (including across pollTick).
+            core.resetCore()
+            assertSame("resetCore must preserve active hydrated pack", pack, vm.activeGameDataPack)
+            core.loadState("synthetic.ss0")
+            assertSame("loadState must preserve active hydrated pack", pack, vm.activeGameDataPack)
+            core.loadSaveRam("synthetic.sav")
+            assertSame("loadSaveRam must preserve active hydrated pack", pack, vm.activeGameDataPack)
+            vm.pollTick()
+            assertSame("pollTick after same-ROM state transitions must keep hydrated pack", pack, vm.activeGameDataPack)
+
             // 2. Unloading the core without calling clearRomSession() must immediately drop the
             // retained RuntimeRomDataPack from CompanionViewModel.activeGameDataPack.
             core.unloadRom()

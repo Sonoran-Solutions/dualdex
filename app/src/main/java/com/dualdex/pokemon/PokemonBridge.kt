@@ -23,13 +23,19 @@ object PokemonBridge {
 
     /**
      * Read the entire player party (up to 6 Pokemon) from a 256KB EWRAM buffer.
+     *
+     * Returns `null` on read, validation, or JNI conversion failure (fail-closed) and an empty
+     * array (`size == 0`) for a valid 0-member party.
      */
-    external fun readPlayerParty(ewramBytes: ByteArray, gameId: Int): Array<ParsedPokemon>
+    external fun readPlayerParty(ewramBytes: ByteArray, gameId: Int): Array<ParsedPokemon>?
 
     /**
      * Read the active enemy/opponent party from EWRAM during battle.
+     *
+     * Returns `null` on read, unsupported-layout, validation, or JNI conversion failure
+     * (fail-closed) and an empty array (`size == 0`) for a valid 0-member party.
      */
-    external fun readEnemyParty(ewramBytes: ByteArray, gameId: Int): Array<ParsedPokemon>
+    external fun readEnemyParty(ewramBytes: ByteArray, gameId: Int): Array<ParsedPokemon>?
 
     internal fun readPcBoxFromCore(gameId: Int, boxIndex: Int): PcBoxSnapshot {
         val metadata = IntArray(PcBoxSnapshot.NATIVE_METADATA_WORDS).apply { this[0] = 1 }

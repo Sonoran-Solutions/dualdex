@@ -106,12 +106,18 @@ class PokedexTest {
             nationalUnlocked = false
         )
 
-        val frRegional = PokedexLogic.dexRange(PokedexRegionMode.REGIONAL, gameId = 2, maxDexEntries = 386)
-        val frNational = PokedexLogic.dexRange(PokedexRegionMode.NATIONAL, gameId = 2, maxDexEntries = 386)
-        val emRegional = PokedexLogic.dexRange(PokedexRegionMode.REGIONAL, gameId = 1, maxDexEntries = 386)
-        assertEquals(1..151, frRegional)
-        assertEquals(1..386, frNational)
-        assertEquals(252..386, emRegional)
+        val frRegional = PokedexLogic.dexNumbers(PokedexRegionMode.REGIONAL, gameId = 2, maxDexEntries = 386)
+        val frNational = PokedexLogic.dexNumbers(PokedexRegionMode.NATIONAL, gameId = 2, maxDexEntries = 386)
+        val emRegional = PokedexLogic.dexNumbers(PokedexRegionMode.REGIONAL, gameId = 1, maxDexEntries = 386)
+        assertEquals((1..151).toList(), frRegional)
+        assertEquals((1..386).toList(), frNational)
+        assertEquals(202, emRegional.size)
+        assertEquals(202, emRegional.toSet().size)
+        assertTrue(emRegional.all { it in 1..386 })
+        assertEquals(252, emRegional.first())
+        assertEquals(386, emRegional.last())
+        assertTrue(25 in emRegional && 183 in emRegional && 227 in emRegional && 384 in emRegional && 385 in emRegional)
+        assertFalse(1 in emRegional || 150 in emRegional)
 
         val allRegional = PokedexLogic.buildEntries(frRegional, Gen3VanillaDataPack, snap, PokedexFilter.ALL)
         val seenRegional = PokedexLogic.buildEntries(frRegional, Gen3VanillaDataPack, snap, PokedexFilter.SEEN)
@@ -123,6 +129,17 @@ class PokedexTest {
         assertEquals(listOf(1), caughtRegional.map { it.dexNum })
         assertEquals(150, missingRegional.size)
         assertFalse(missingRegional.any { it.dexNum == 1 })
+
+        // Emerald Regional mode lists all 202 Hoenn residents (including Pikachu #25) and computes /202 totals.
+        val allHoenn = PokedexLogic.buildEntries(emRegional, Gen3VanillaDataPack, snap, PokedexFilter.ALL)
+        val seenHoenn = PokedexLogic.buildEntries(emRegional, Gen3VanillaDataPack, snap, PokedexFilter.SEEN)
+        val caughtHoenn = PokedexLogic.buildEntries(emRegional, Gen3VanillaDataPack, snap, PokedexFilter.CAUGHT)
+        assertEquals(202, allHoenn.size)
+        assertEquals(listOf(252, 25), seenHoenn.map { it.dexNum })
+        assertEquals(listOf(252), caughtHoenn.map { it.dexNum })
+        assertEquals(2, snap.seenInList(emRegional))
+        assertEquals(1, snap.caughtInList(emRegional))
+        assertEquals(50, PokedexLogic.completionPercent(101, emRegional.size))
 
         // National scope includes Treecko (#252).
         val caughtNational = PokedexLogic.buildEntries(frNational, Gen3VanillaDataPack, snap, PokedexFilter.CAUGHT)
@@ -184,7 +201,7 @@ class PokedexTest {
         )
         var dexReads = 0
         val core = object : LibretroCoreCoordinator(bridge = syntheticRomBridge()) {
-            override fun readPokedex(gameId: Int, runtimeTrust: RuntimeRomTrust?): PokedexSnapshot? {
+            override fun readPokedex(gameId: Int, runtimeTrust: RuntimeRomTrust): PokedexSnapshot? {
                 assertTrue(lock.isHeldByCurrentThread)
                 assertEquals(2, gameId)
                 dexReads++
@@ -234,6 +251,114 @@ class PokedexTest {
         vm.clearRomSession()
         assertNull(vm.pokedexSnapshot.value)
         assertEquals(0, vm.romIconCache.size())
+    }
+
+    @Test
+    fun coordinatorReadPokedexValidatesTrustBoundRomAndLayoutHash() {
+        val expectedDex = PokedexSnapshot.fromDexSets(
+            seen = setOf(25, 252),
+            caught = setOf(252),
+            maxDexEntries = 386,
+            nationalUnlocked = true
+        )
+        var nativeCalls = 0
+        val core = object : LibretroCoreCoordinator(bridge = syntheticRomBridge()) {
+            override fun readPokedexNative(gameId: Int): PokedexSnapshot? {
+                nativeCalls++
+                return expectedDex
+            }
+        }
+
+        val fireRedSha = "3d0c79f1627022e18765766f6cb5ea067f6b5bf7dca115552189ad65a5c3a8ac"
+        val emeraldSha = "a9dec84dfe7f62ab2220bafaef7479da0929d066ece16a6885f6226db19085af"
+        val otherSha = "c".repeat(64)
+
+        val fireRedTrust = RuntimeRomTrust.from(
+            RomCompatibility.verified(
+                RomHackProfile(
+                    id = "vanilla_firered",
+                    name = "Pokemon FireRed",
+                    baseGame = "FireRed",
+                    gameId = 2,
+                    sha256Hashes = listOf(fireRedSha),
+                    isVerified = true,
+                    memoryLayoutVerified = true
+                ),
+                fireRedSha
+            ),
+            fireRedSha
+        )
+        val emeraldTrust = RuntimeRomTrust.from(
+            RomCompatibility.verified(
+                RomHackProfile(
+                    id = "vanilla_emerald",
+                    name = "Pokemon Emerald",
+                    baseGame = "Emerald",
+                    gameId = 1,
+                    sha256Hashes = listOf(emeraldSha),
+                    isVerified = true,
+                    memoryLayoutVerified = true
+                ),
+                emeraldSha
+            ),
+            emeraldSha
+        )
+
+        // Unloaded core fails closed.
+        assertNull(core.readPokedex(2, fireRedTrust))
+        assertEquals(0, nativeCalls)
+
+        // Unbound ROM fails closed even with valid trust.
+        assertTrue(core.loadRom("synthetic:unbound"))
+        assertNull(core.readPokedex(2, fireRedTrust))
+        assertEquals(0, nativeCalls)
+
+        // Bind FireRed ROM.
+        bindSyntheticRom(core, RomIdentity(fireRedSha, "Pokemon FireRed"))
+
+        // Untrusted RuntimeRomTrust fails closed.
+        assertNull(core.readPokedex(2, RuntimeRomTrust()))
+        assertEquals(0, nativeCalls)
+
+        // Mismatched trust hash fails closed.
+        assertNull(core.readPokedex(2, emeraldTrust))
+        assertEquals(0, nativeCalls)
+
+        // Mismatched gameId layout (Emerald layout 1 requested while FireRed ROM is bound) fails closed.
+        assertNull(core.readPokedex(1, fireRedTrust))
+        assertEquals(0, nativeCalls)
+
+        // Unsupported layout gameId fails closed even if trust matches the bound hash.
+        val hnsTrust = RuntimeRomTrust.from(
+            RomCompatibility.verified(
+                RomHackProfile(
+                    id = "heart_and_soul",
+                    name = "Heart & Soul",
+                    baseGame = "Emerald",
+                    gameId = 8,
+                    sha256Hashes = listOf(otherSha),
+                    isVerified = true,
+                    memoryLayoutVerified = true
+                ),
+                otherSha
+            ),
+            otherSha
+        )
+        bindSyntheticRom(core, RomIdentity(otherSha, "Heart & Soul"))
+        assertNull(core.readPokedex(8, hnsTrust))
+        assertNull(core.readPokedex(1, hnsTrust))
+        assertEquals(0, nativeCalls)
+
+        // Matching FireRed hash + trust + gameId = 2 succeeds.
+        bindSyntheticRom(core, RomIdentity(fireRedSha, "Pokemon FireRed"))
+        assertEquals(expectedDex, core.readPokedex(2, fireRedTrust))
+        assertEquals(1, nativeCalls)
+
+        // Matching Emerald hash + trust + gameId = 1 succeeds.
+        bindSyntheticRom(core, RomIdentity(emeraldSha, "Pokemon Emerald"))
+        assertNull(core.readPokedex(2, emeraldTrust))
+        assertEquals(expectedDex, core.readPokedex(1, emeraldTrust))
+        assertEquals(2, nativeCalls)
     }
 
     private fun compatibility(identity: RomIdentity): RomCompatibility {

@@ -14,6 +14,7 @@ DualDex reads game state directly from the emulator for supported ROM profiles, 
 > - **Save safety:** SHA-256 ROM identity, atomic battery saves, SAF mirror, session identity binding with stale-observation rejection, and save-only Android backup/device-transfer allowlists.
 > - **Quick wins:** smart fast-forward, hotkey chords, frontend launch, save sharing, GitHub Releases updater, ten save-state slots with thumbnails, status bar, touch overlay, foe-team panel, L2/R2 quick save/load.
 > - **Pokémon Unbound 2.1.1.1:** native party/location/map-name reading, a 579-case host CFRU damage oracle corpus, and production calculator **`ESTIMATED` mode** (Singles ordinary-hit, capped at `ESTIMATED` with `UNBOUND_CFRU_SOURCE_APPROXIMATE` behind the exact candidate SHA-256 gate) are enabled; live battle-state reads remain disabled on the shipped `unbound.json` profile (`battleStateReadVerified = false` / `mayReadBattleState = false`, so active-battle live-state requests fail closed) and exact-ROM table/oracle parity remains unverified.
+> - **Waves 1–3 differentiators & ROM onboarding pipeline (merged on `main` @ `2b0507d`, pending Thor verification):** declarative `gamedata/` native reader (`#8`, `#152`), Nuzlocke tracker + gravestone Party UI, Calc-Driven Best Switch panel, in-app BPS/UPS ROM patcher, `Copy Diagnostics` + multi-handheld display selection, PC Box viewer + Send-to-Calc, vendored MIT RetroAchievements (`rcheevos v12.5.0`) with Hardcore policy, CFRU/expansion/vanilla-inplace extractors + runtime ROM table hydration, clean-room 4bpp ROM icons & Live Pokédex, experimental R.O.W.E. v2.1.9.1 player-party support, and CI-enforced mGBA core deduplication (`#19`).
 >
 > **`0.9.0-beta.1` ROM list (owner-approved):** exact Vanilla FireRed (rev 0/1), exact Vanilla Emerald, exact Heart & Soul 2.0.5, and exact Pokémon Unbound 2.1.1.1. **R.O.W.E. (#59)** and **quota-aware cloud backup (#186/#194)** are deliberately deferred to post-beta. Compatibility tiers are **Tier A** (verified live memory + `VERIFIED` calculator) and **Tier B** (verified live memory + `ESTIMATED` calculator), so new CFRU and pokeemerald-expansion hacks can onboard safely without waiting for a full oracle campaign.
 >
@@ -97,7 +98,7 @@ Profile presence does **not** mean every release of that game or hack is verifie
 
 For `0.9.0-beta.1` the owner-approved ROM list is **exact Vanilla FireRed, exact Vanilla Emerald, exact Heart & Soul 2.0.5, and exact Pokémon Unbound 2.1.1.1**.
 
-- **R.O.W.E. (#59)** is deferred to post-beta. It uses a bespoke unencrypted 76-byte party layout; host research and a decoder exist, but no production support is claimed.
+- **R.O.W.E. (#59)** is **not** a `0.9.0-beta.1` blocker; experimental Wave 3 player-only 76-byte party support (`rowe.json`, `RoweDataPack` + runtime table hydration, `EXPANSION_TIER_B` Singles calc) is merged on `main` with `battleStateReadVerified = false`, while base-stat/move/battle verification and Thor testing remain open.
 - **Quota-aware cloud backup (#186/#194)** is deferred to post-beta; local atomic saves, device-to-device allowlists, and save sharing cover Early Access needs.
 
 Compatibility is organised in tiers so new hacks can onboard without a full calculator-oracle campaign first:

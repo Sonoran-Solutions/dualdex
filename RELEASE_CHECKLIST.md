@@ -65,7 +65,7 @@ Steps:
 
 **Deferred to post-beta (owner decision):**
 
-- **R.O.W.E. (#59).** Bespoke unencrypted 76-byte party layout; host decoder, startup-guard, and identity research are merged under [#59](https://github.com/Sonoran-Solutions/dualdex/issues/59), but no production profile, JNI/Kotlin integration, or calculator capability exists. Not a beta blocker.
+- **R.O.W.E. (#59).** Bespoke unencrypted 76-byte party layout; experimental Wave 3 integration (`PKMN_STORAGE_ROWE_76` player-only party reader, `rowe.json` exact-hash `fdf6a69e…4a772d3`, `RoweDataPack` + runtime table hydration, `EXPANSION_TIER_B` Singles calc) is merged on `main` (PR #217 @ `2b0507d`), while `battleStateReadVerified = false`, base-stat/move offset verification, and Thor hardware validation remain open. Not a beta blocker.
 - **Quota-aware cloud backup (#186/#194).** [docs/ANDROID_CLOUD_BACKUP_DESIGN.md](docs/ANDROID_CLOUD_BACKUP_DESIGN.md) is a design spike only; PR #185 allowlists, local atomic saves, and save sharing cover sideloaded Early Access.
 - **Ghost Grey** stays unverified (`ghost_grey.json` has `isVerified: false` and no hashes) pending the author's opt-out confirmation. Do not claim support.
 
@@ -357,8 +357,8 @@ Should define:
 
 ### In-App Diagnostics
 
-- [ ] Add `Copy Diagnostics` button.
-- [ ] Include:
+- [x] Add `Copy Diagnostics` button. **Merged in Wave 1 (PR #215); pending Thor smoke check.**
+- [x] Include:
   - DualDex version
   - Git commit/build ID
   - Android version
@@ -372,17 +372,17 @@ Should define:
   - Compatibility state
   - Engine/layout profile
   - Current companion features enabled/disabled
-- [ ] Never include ROM contents, save contents, or user-supplied credentials in diagnostics/crash output.
+- [x] Never include ROM contents, save contents, or user-supplied credentials in diagnostics/crash output.
 - [ ] Add optional debug-log export later.
 
 ### GitHub Issue Templates
 
-- [ ] Create `Bug Report` template.
-- [ ] Create `ROM Compatibility Request` template.
-- [ ] Create `Feature Request` template.
-- [ ] Ask users to paste DualDex diagnostics.
-- [ ] Require hack version/patch version for compatibility reports.
-- [ ] Make clear that ROM files should never be uploaded to GitHub issues.
+- [x] Create `Bug Report` template. **Merged in Wave 1 (PR #215, `.github/ISSUE_TEMPLATE/`).**
+- [x] Create `ROM Compatibility Request` template.
+- [x] Create `Feature Request` template.
+- [x] Ask users to paste DualDex diagnostics.
+- [x] Require hack version/patch version for compatibility reports.
+- [x] Make clear that ROM files should never be uploaded to GitHub issues.
 
 ### Crash Handling
 
@@ -454,8 +454,8 @@ Should define:
 
 ### APK Cleanup
 
-- [ ] Remove duplicated mGBA shared library.
-- [ ] Check other ABIs for duplicate native binaries.
+- [x] Remove duplicated mGBA shared library. **Merged in Wave 3 (PR #217 @ `2b0507d`); provenance in [docs/MGBA_CORE_PROVENANCE.md](docs/MGBA_CORE_PROVENANCE.md) and enforced in CI by `tools/ci/check_native_core_packaging.py`.**
+- [x] Check other ABIs for duplicate native binaries. **Verified (`arm64-v8a`, `x86_64`) and CI-enforced.**
 - [ ] Audit packaged assets for other duplicates.
 - [ ] Check final APK size.
 - [ ] Enable release optimization/minification after confirming it does not break JNI.
@@ -678,7 +678,7 @@ The static audit produced GitHub issues **#1–#19**. Work through the following
 16. [ ] **#15 — Eliminate stale/duplicated `gameId` assumptions across native, Kotlin, tests, and docs.**
 17. [ ] **#17 — Key cheat presets to verified ROM versions instead of display-name heuristics.** Implementation and ROM-free evidence: [cheat compatibility](docs/CHEAT_COMPATIBILITY.md). Empty production catalog; legacy built-ins quarantined. Pending reviewed merge and hardware smoke checks.
 18. [ ] **#18 — Fix the HomeScreenView coroutine/lifecycle leak.**
-19. [ ] **#19 — Remove duplicate packaged mGBA core binaries.**
+19. [x] **#19 — Remove duplicate packaged mGBA core binaries.** **Merged in Wave 3 (PR #217 @ `2b0507d`), CI-enforced by `tools/ci/check_native_core_packaging.py`.**
 
 ### Audit Exit Gate
 

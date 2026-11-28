@@ -1,11 +1,11 @@
 # DualDex Early Access Plan (`0.9.0-beta.1`)
 
-**Status: planning document, reconciled against `main` @ `0683edc` (2026-11-28; Wave 1 PR #215 @ `a59e668`, Wave 2 PR #216 @ `0683edc`).**
+**Status: planning document, reconciled against `main` @ `2b0507d` (2026-11-28; Wave 1 PR #215 @ `a59e668`, Wave 2 PR #216 @ `0683edc`, Wave 3 PR #217 @ `2b0507d`).**
 
 `0.9.0-beta.1` has **not** been cut or shipped. DualDex is still pre-beta
 (`versionName = 0.9.0-dev`, `versionCode = 1`). This document is the single
 source of truth for what the first Early Access build promises, what has landed
-on `main` through Waves 1 and 2, what remains held or deferred, and how the
+on `main` through Waves 1–3, what remains held or deferred, and how the
 release gates fit together.
 
 - Release gates and per-item checkboxes: [RELEASE_CHECKLIST.md](../RELEASE_CHECKLIST.md)
@@ -19,7 +19,7 @@ release gates fit together.
 
 ## 1. What is already done on `main`
 
-Verified by code, tests, committed evidence, or merged PRs on `main` (`0683edc`).
+Verified by code, tests, committed evidence, or merged PRs on `main` (`2b0507d`).
 
 | Area | State | Key references |
 |---|---|---|
@@ -39,6 +39,10 @@ Verified by code, tests, committed evidence, or merged PRs on `main` (`0683edc`)
 | **Wave 2:** PC Box Viewer + Send-to-Calc | **Done on `main` (pending Thor verification).** Read-only PC Box reader (`gamedata/` box layouts, `pokemon_reader.c`, `dualdex_jni.c`, `PcBoxModels`, `PcBoxScreenView`) with Send-to-Calc attacker integration. | Wave 2 PR #216 (`0683edc`) |
 | **Wave 2:** RetroAchievements (`rcheevos v12.5.0`) | **Done on `main` (pending Thor verification).** Vendored MIT `rcheevos v12.5.0` (`native/rcheevos/`, commit `14331732`), bounds-checked `ra_bridge.c` GBA bus mapping, `RetroAchievementsService`, `AchievementsScreenView`, and `RaHardcorePolicy` enforcement (blocking state loads including preserved auto-resume, cheats, and companion battle inputs). | Wave 2 PR #216 (`0683edc`), [RETROACHIEVEMENTS.md](RETROACHIEVEMENTS.md) |
 | **Wave 2:** Family extractors, Tier-B calc & 7 scaffold profiles | **Done on `main` (scaffolds unverified).** CFRU & Expansion extractors (`cfru_extract.py`, `expansion_extract.py`), fail-closed `RuntimeRomTableReader`, `docs/playbooks/`, `CalcRuleset.EXPANSION_TIER_B` & `CalcRuleset.CFRU_TIER_B` (`expansion_tierb_calc_bundle.js` + `TierBCalcInputs.kt`, `ESTIMATED` Singles ordinary-hit), and 7 unverified scaffold profiles (`isVerified: false`, `sha256Hashes: []`). | Wave 2 PR #216 (`0683edc`), `docs/playbooks/` |
+| **Wave 3:** R.O.W.E. v2.1.9.1 Experimental integration (`#59`) | **Done on `main` (Experimental, pending Thor verification).** Exact-hash `rowe.json` (`fdf6a69e…4a772d3`), player-only 76-byte native party reader (`PKMN_STORAGE_ROWE_76`) with `held_item_known` / `ivs_evs_known` provenance, `RoweDataPack` + runtime table hydration (unverified base-stat & accuracy/PP offsets withheld), and `EXPANSION_TIER_B` `ESTIMATED` Singles calc; `battleStateReadVerified = false` (no enemy/battle/location/PC Box reads). | Wave 3 PR #217 (`2b0507d`), issue #59 |
+| **Wave 3:** Runtime ROM hydration & vanilla in-place extractor | **Done on `main`.** `RuntimeRomPackHydrator` + `RuntimeRomDataPack` (atomic session-scoped hydration, ROM-row vs. National Dex domain separation across Party/Battle/Switch Advisor/PC Box/Pokédex), `tools/rom-evidence/vanilla_inplace_extract.py` (including retail `{POKEBLOCK} CASE` / `{PK}{MN}` tokens), and `docs/playbooks/vanilla_inplace.md`. | Wave 3 PR #217 (`2b0507d`) |
+| **Wave 3:** 4bpp ROM Icons & Live Pokédex (`#154` #3) | **Done on `main` (pending Thor verification).** Clean-room runtime 4bpp GBA icon decoder (`RomSpriteExtractor`, `RomIconCache` with generation-safe invalidation), native anti-cheat-verified Pokédex bitfield reader (`pokemon_reader.c` + `LibretroCoreCoordinator.isPokedexLayoutVerified`), and `PokedexScreenView` (with verified base-stat gating and spoiler-safe filtering). | Wave 3 PR #217 (`2b0507d`), issue #154 |
+| **Wave 3:** mGBA core binary deduplication (`#19`) | **Done on `main` (CI-enforced).** Duplicate packaged mGBA shared libraries removed, provenance documented in [MGBA_CORE_PROVENANCE.md](MGBA_CORE_PROVENANCE.md), and enforced by `tools/ci/check_native_core_packaging.py` in `./ci.sh test`. | Wave 3 PR #217 (`2b0507d`), issue #19 |
 | Targeted Thor validation (`#168`) | **HOLD (not an RC gate sign-off).** Initial Thor gate ([THOR_HARDWARE_ACCEPTANCE.md](THOR_HARDWARE_ACCEPTANCE.md), `#168`) remains **HOLD** with outstanding §5 matrix rows/subchecks and the continuous `>= 60`-minute soak (`F1`) open. Subsequent Oct 15 targeted ~37-minute mixed session passed selected normal/4× pacing and save/ROM-switch checks ([ROM_SESSION_HARDWARE_ACCEPTANCE.md](ROM_SESSION_HARDWARE_ACCEPTANCE.md)); `F1` soak and cloud/D2D restore remain `NOT_RUN`. | [THOR_HARDWARE_ACCEPTANCE.md](THOR_HARDWARE_ACCEPTANCE.md), [ROM_SESSION_HARDWARE_ACCEPTANCE.md](ROM_SESSION_HARDWARE_ACCEPTANCE.md) |
 
 Nothing above implies that unrun AYN Thor hardware checks, signing-key
@@ -86,7 +90,7 @@ guesses.
 
 | Deferred / held item | Reason | Tracked |
 |---|---|---|
-| R.O.W.E. (`#59`) | **Deferred out of `0.9.0-beta.1` at base revision `0683edc`** (bespoke unencrypted 76-byte party layout). **Experimental Wave 3 integration added on this branch:** exact-hash `rowe.json` for R.O.W.E. v2.1.9.1 Experimental (`fdf6a69e…4a772d3`) with player-only 76-byte native party reads (`PKMN_STORAGE_ROWE_76`), `RoweDataPack` + runtime table hydration, and `EXPANSION_TIER_B` `ESTIMATED` Singles ordinary-hit calc; `battleStateReadVerified = false` (no enemy/battle/location/PC box reads) and Thor hardware verification remain open. | Post-beta / Experimental Wave 3, issue #59 |
+| R.O.W.E. (`#59`) | **Experimental Wave 3 integration merged on `main` (`2b0507d`), not a `0.9.0-beta.1` blocker.** Exact-hash `rowe.json` for R.O.W.E. v2.1.9.1 Experimental (`fdf6a69e…4a772d3`) with player-only 76-byte native party reads (`PKMN_STORAGE_ROWE_76`), explicit `held_item_known`/`ivs_evs_known` unavailability reporting, `RoweDataPack` + runtime table hydration, and `EXPANSION_TIER_B` `ESTIMATED` Singles ordinary-hit calc; `battleStateReadVerified = false` (no enemy/battle/location/PC box reads) and Thor hardware verification remain open. | Experimental Wave 3 (PR #217), issue #59 |
 | Quota-Aware Cloud Backup (`#186`, `#194`, Draft PR #188) | Held for real-GMS retention verification. PR #185 D2D/cloud allowlists, local atomic saves, and save sharing already cover sideloaded Early Access needs. | Held / Post-beta, Draft PR #188, [ANDROID_CLOUD_BACKUP_DESIGN.md](ANDROID_CLOUD_BACKUP_DESIGN.md) |
 | Unverified scaffold profiles (Wave 2 + `radical_red.json`) | Seven Wave 2 scaffold profiles (`emerald_imperium`, `emerald_kaizo`, `emerald_legacy`, `emerald_seaglass`, `gs_chronicles`, `pokemon_lazarus`, `pokemon_odyssey`) and `radical_red.json` have `isVerified: false` and empty `sha256Hashes`. They degrade to `RECOGNIZED_UNVERIFIED` / emulation-only until exact hashes and memory layouts are verified. | Post-beta / Tier B onboarding |
 
@@ -118,14 +122,14 @@ Reference implementation: `app/src/main/java/com/dualdex/calculator/CalcCapabili
 
 ---
 
-## 4. Wave 1 & Wave 2 tracks (code landed; hardware gate preserved)
+## 4. Wave 1–3 tracks (code landed; hardware gate preserved)
 
-These differentiator tracks landed across Wave 1 (PR #215 @ `a59e668`) and
-Wave 2 (PR #216 @ `0683edc`). None of them waive the `0.9.0-beta.1` hardware
-or signing gates: each ships in the beta only once Thor-verified before the RC
-cut.
+These differentiator tracks landed across Wave 1 (PR #215 @ `a59e668`),
+Wave 2 (PR #216 @ `0683edc`), and Wave 3 (PR #217 @ `2b0507d`). None of them
+waive the `0.9.0-beta.1` hardware or signing gates: each ships in the beta only
+once Thor-verified before the RC cut.
 
-| Track | Scope | Current status on `main` (`0683edc`) |
+| Track | Scope | Current status on `main` (`2b0507d`) |
 |---|---|---|
 | Declarative `gamedata/` + `#8` / `#152` | Profile-driven native reader (`generate_gamedata.py`), `rom_identify.py`, `rom_observe.py` | **Merged (Wave 1, PR #215)**; host tests in `./ci.sh` |
 | Nuzlocke Tracker | Companion tracker for encounters, catches, deaths + gravestone Party UI | **Merged (Wave 1, PR #215)**; unit-tested, pending Thor verification |
@@ -135,39 +139,44 @@ cut.
 | PC Box Viewer + Send-to-Calc | Read-only PC Box viewer (`PcBoxScreenView`) and Send-to-Calc attacker integration | **Merged (Wave 2, PR #216)**; unit-tested, pending Thor verification |
 | RetroAchievements (`rcheevos v12.5.0`) | Vendored MIT client, Hardcore enforcement, preserved auto-resume | **Merged (Wave 2, PR #216)**; native + Kotlin tested, pending Thor verification |
 | Family Extractors + Tier-B Calc + Scaffolds | `cfru_extract.py`, `expansion_extract.py`, `RuntimeRomTableReader`, `EXPANSION_TIER_B` / `CFRU_TIER_B`, 7 unverified scaffolds | **Merged (Wave 2, PR #216)**; scaffolds remain `isVerified: false` |
+| R.O.W.E. v2.1.9.1 Experimental (`#59`) | Player-only 76-byte native reader, `RoweDataPack`, runtime hydration, `EXPANSION_TIER_B` | **Merged (Wave 3, PR #217)**; unit + native tested, pending Thor verification |
+| Runtime ROM Hydration + Vanilla In-Place Extractor | `RuntimeRomPackHydrator`, `RuntimeRomDataPack`, `vanilla_inplace_extract.py` | **Merged (Wave 3, PR #217)**; host + Kotlin tested |
+| 4bpp ROM Icons & Live Pokédex (`#154` #3) | Clean-room `RomSpriteExtractor` / `RomIconCache`, native Pokédex reader, `PokedexScreenView` | **Merged (Wave 3, PR #217)**; native + Kotlin tested, pending Thor verification |
+| mGBA Core Deduplication (`#19`) | Removed duplicate `libmgba_libretro.so`, added provenance doc + CI packaging guard | **Merged (Wave 3, PR #217)**; CI-enforced (`#19` complete) |
 
 ---
 
 ## 5. Remaining post-beta backlog
 
-With Wave 1 and Wave 2 infrastructure landed on `main`, the post-`0.9.0-beta.1`
-backlog focuses on:
+With Waves 1–3 landed on `main` (`2b0507d`), the remaining post-`0.9.0-beta.1`
+and Wave 4 backlog focuses on:
 
-1. **R.O.W.E. (`#59`)** as the first new post-beta ROM integration, using the
-   host decoder work under issue #59.
+1. **Wave 4 companion features (`#154` / `#155`):** Hint-first spoiler-safe Guide tab, Live Bag & Trainer Card views, Ring-buffer Rewind (RA Hardcore-gated) & pitch-steady Fast-Forward audio, expanded vanilla Touch Battle Controls, and runtime-extracted Region Map upgrade.
 2. **Quota-Aware Cloud Backup (`#186`/`#194`, Draft PR #188)** held until
    real-GMS retention verification passes on a disposable Android device.
-3. **Verifying & onboarding Tier-B hacks** on top of the Wave 2 CFRU /
-   pokeemerald-expansion extractors, `RuntimeRomTableReader`, and Tier-B
-   calculator rulesets (starting with exact-hash and layout verification for the
-   7 scaffold profiles as evidence is captured).
+3. **Verifying & onboarding Tier-B hacks** on top of the Wave 2–3 CFRU /
+   pokeemerald-expansion / vanilla-inplace extractors, `RuntimeRomPackHydrator`,
+   and Tier-B calculator rulesets (promoting the 7 scaffold profiles + `radical_red`
+   as exact-ROM evidence is captured, and deepening R.O.W.E. base-stat/move/battle
+   evidence).
 4. **Calculator freeze lifted** by the owner after `0.9.0-beta.1`; new mechanic
    coverage resumes per the exception rules in [CALCULATOR_BETA_FREEZE.md](CALCULATOR_BETA_FREEZE.md).
-5. **Single-screen Android layouts** and the remaining `#154`/`#155` backlog.
+5. **Single-screen Android layouts** and Play Store readiness.
 
 ---
 
 ## 6. Execution matrix
 
-| Workstream | `0.9.0-beta.1` | Wave 1 / Wave 2 status (`0683edc`) | Post-beta |
+| Workstream | `0.9.0-beta.1` | Waves 1–3 status (`2b0507d`) | Post-beta |
 |---|---|---|---|
 | Heart & Soul 2.0.5 | Complete, frozen (`ESTIMATED` calc ceiling, 16/16 frozen hashes); Thor gate (`#168` / `F1`) **HOLD** | Frozen (unchanged) | Freeze lifted by owner after release |
-| Unbound 2.1.1.1 | `ESTIMATED` Singles calc enabled (`unbound_calc_bundle.js`); `battleStateReadVerified = false` | Wave 1 moved calc into `unbound_calc_bundle.js` | Exact-ROM verification / Tier A promotion |
-| FireRed / Emerald | Verify at RC time (`battleStateReadVerified = false` on shipped profiles) | `gamedata/` configs + box layouts added | Keep as regression baselines |
-| R.O.W.E. (`#59`) | **Deferred** | — | First post-beta ROM integration |
+| Unbound 2.1.1.1 | `ESTIMATED` Singles calc enabled (`unbound_calc_bundle.js`); `battleStateReadVerified = false` | Wave 1 moved calc into `unbound_calc_bundle.js`; Wave 3 fixed National Dex lookup | Exact-ROM verification / Tier A promotion |
+| FireRed / Emerald | Verify at RC time (`battleStateReadVerified = false` on shipped profiles) | `gamedata/` configs, box layouts, Live Pokédex, 4bpp ROM icons, vanilla in-place extractor | Keep as regression baselines |
+| R.O.W.E. (`#59`) | **Experimental / non-blocker** | **Merged (Wave 3, PR #217)** — player-only 76-byte reader + hydration | Verify base stats, move splits, and enemy/battle reads |
 | Cloud Backup (`#186`/`#194`, Draft PR #188) | **Held** (real-GMS retention unverified) | — | Resumes once real-GMS retention verified |
-| `gamedata/` + `#8` / `#152` + Extractors | Active foundation | **Merged (Wave 1 + Wave 2)** | Continues for new ROM onboarding |
+| `gamedata/` + `#8` / `#152` + Extractors + Hydration | Active foundation | **Merged (Waves 1–3)** | Continues for new ROM onboarding |
 | Nuzlocke / Best Switch / Patcher / Diagnostics | Optional (ship if Thor-verified) | **Merged (Wave 1, PR #215)**; Thor check open | Continues |
 | PC Box Viewer / RetroAchievements / Tier-B Calc | Optional (ship if Thor-verified) | **Merged (Wave 2, PR #216)**; Thor check open | Tier-B scaffold verification continues |
+| 4bpp ROM Icons / Live Pokédex / mGBA Core Dedup (`#19`) | Optional (`#19` complete) | **Merged (Wave 3, PR #217)**; icons/Pokédex pending Thor check | Continues |
 | 7 Scaffold Profiles + `radical_red` + `ghost_grey` | **Unverified** (emulation-only) | Scaffolds merged (`isVerified: false`) | Verify exact hashes/layouts (or confirm Ghost Grey opt-out) |
 | Thor soak (`#168` / `F1` / §5 **HOLD**), signing, rings | **Required** | **HOLD** (open) | — |

@@ -33,6 +33,7 @@ import com.dualdex.companion.CompanionViewModel
 import com.dualdex.companion.ui.CompanionScreenView
 import com.dualdex.companion.ui.DualDexTheme
 import com.dualdex.emulator.AudioDriver
+import com.dualdex.emulator.CoreLocator
 import com.dualdex.emulator.CoreOwner
 import com.dualdex.emulator.EmulatorSurfaceView
 import com.dualdex.emulator.InputManager
@@ -310,10 +311,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
 
             // 3. Initialize mGBA Libretro core
             val libDir = applicationInfo.nativeLibraryDir
-            val coreFile = listOf(
-                File(libDir, "libmgba_libretro.so"),
-                File(libDir, "mgba_libretro.so")
-            ).firstOrNull { it.exists() }
+            val coreFile = CoreLocator.locate(libDir)
 
             if (coreFile != null) {
                 val loaded = LibretroCoreCoordinator.defaultInstance.loadCore(coreFile.absolutePath)

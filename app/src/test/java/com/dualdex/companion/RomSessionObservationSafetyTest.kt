@@ -616,6 +616,32 @@ class RomSessionObservationSafetyTest {
         assertTrue(guideAfter.context.partyNationalDexIds.isEmpty())
         assertNull(guideAfter.context.seenDexIds)
         assertNull(guideAfter.context.caughtDexIds)
+
+        // A Pokédex-only update on the new generation must clear prior-generation bag/card/party/location
+        // rather than re-exposing them alongside the fresh Pokédex snapshot.
+        val freshEmptyDex = com.dualdex.pokemon.PokedexSnapshot(
+            maxDexEntries = 386,
+            nationalUnlocked = false,
+            seenBits = ByteArray(49),
+            caughtBits = ByteArray(49),
+            seenCount = 0,
+            caughtCount = 0
+        )
+        vm.updatePokedexSnapshot(freshEmptyDex)
+
+        val bagAfterDexUpdate = vm.bagTrainerRenderSnapshot()
+        assertNull(bagAfterDexUpdate.trainerCard)
+        assertNull(bagAfterDexUpdate.bag)
+        assertEquals(0, bagAfterDexUpdate.pokedexSeen)
+        assertEquals(0, bagAfterDexUpdate.pokedexCaught)
+
+        val guideAfterDexUpdate = vm.guideRenderSnapshot()
+        assertNull(guideAfterDexUpdate.context.areaName)
+        assertNull(guideAfterDexUpdate.context.badgeBits)
+        assertNull(guideAfterDexUpdate.context.badgeCount)
+        assertTrue(guideAfterDexUpdate.context.partyNationalDexIds.isEmpty())
+        assertEquals(emptySet<Int>(), guideAfterDexUpdate.context.seenDexIds)
+        assertEquals(emptySet<Int>(), guideAfterDexUpdate.context.caughtDexIds)
     }
 
     @Test fun guideRenderSnapshotRequiresExactRuntimeVerifiedNotJustExplicitVerifiedStatus() {

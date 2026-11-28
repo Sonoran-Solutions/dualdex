@@ -881,10 +881,13 @@ class CompanionViewModel(
     /** Test/UI injection seam for Pokédex snapshots. */
     fun updatePokedexSnapshot(snapshot: PokedexSnapshot?) {
         synchronized(observationSessionLock) {
-            _pokedexSnapshot.value = snapshot
-            if (snapshot != null) {
-                lastObservedCoreGeneration = coreCoordinator.stateGeneration
+            val currentCoreGen = coreCoordinator.stateGeneration
+            if (lastObservedCoreGeneration != currentCoreGen) {
+                observationSessionRevision++
+                clearLiveMemoryObservationsLocked(keepPcBoxRequestFor = currentCoreGen)
+                lastObservedCoreGeneration = currentCoreGen
             }
+            _pokedexSnapshot.value = snapshot
         }
     }
 

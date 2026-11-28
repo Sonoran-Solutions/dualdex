@@ -272,7 +272,8 @@ class PokedexScreenView(
     }
 
     fun refreshUI() {
-        val visual = viewModel.sessionVisualSnapshot()
+        val render = viewModel.pokedexRenderSnapshot()
+        val visual = render.visual
         val currentSha = visual.romSha256.orEmpty()
         val currentIconGen = visual.iconBindingGeneration
         if (currentSha != lastRomShaForBitmaps) {
@@ -287,10 +288,10 @@ class PokedexScreenView(
             lastIconBindingGen = currentIconGen
         }
 
-        val snapshot = viewModel.pokedexSnapshot.value
-        val gameId = viewModel.activeGameId.value
+        val snapshot = render.pokedexSnapshot
+        val gameId = render.activeGameId
         val pack = visual.pack
-        val trust = viewModel.runtimeRomTrust.value
+        val trust = render.runtimeRomTrust
 
         if (!regionUserSelected && snapshot != null) {
             regionMode = if (snapshot.nationalUnlocked) {
@@ -654,10 +655,17 @@ class PokedexScreenView(
                 entry.seen -> row.addView(statusPill("Seen", DualDexTheme.Color.accent))
                 else -> row.addView(statusPill("—", DualDexTheme.Color.textDisabled))
             }
-        } else {
+        } else if (PokedexLogic.hasVerifiedBaseStats(entry.dexNum, pack)) {
             row.addView(TextView(context).apply {
                 text = "BST ${entry.baseStatTotal}"
                 setTextColor(DualDexTheme.Color.textSecondary)
+                textSize = DualDexTheme.Type.compact
+                typeface = DualDexTheme.Type.device
+            })
+        } else {
+            row.addView(TextView(context).apply {
+                text = "BST —"
+                setTextColor(DualDexTheme.Color.textDisabled)
                 textSize = DualDexTheme.Type.compact
                 typeface = DualDexTheme.Type.device
             })

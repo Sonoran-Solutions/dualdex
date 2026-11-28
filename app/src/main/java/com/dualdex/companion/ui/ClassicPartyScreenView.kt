@@ -160,16 +160,21 @@ class ClassicPartyScreenView(
     }
 
     fun refreshUI() {
-        val party = viewModel.playerParty.value
-        val selected = viewModel.selectedMemberIndex.value.coerceIn(0, (party.size - 1).coerceAtLeast(0))
-        updateSelector(party, selected)
-        updateDetail(party, selected, viewModel.activeGameId.value)
+        val render = viewModel.partyRenderSnapshot()
+        val party = render.party
+        val selected = render.selectedMemberIndex.coerceIn(0, (party.size - 1).coerceAtLeast(0))
+        updateSelector(render, party, selected)
+        updateDetail(render, party, selected)
     }
 
-    private fun updateSelector(party: List<ParsedPokemon>, selectedIdx: Int) {
+    private fun updateSelector(
+        render: CompanionViewModel.PartyRenderSnapshot,
+        party: List<ParsedPokemon>,
+        selectedIdx: Int
+    ) {
+        val pack = render.visual.pack
         if (party.isEmpty()) {
-            val trust = viewModel.runtimeRomTrust.value
-            val label = PartyScreenView.resolveSelectorEmptyLabel(trust)
+            val label = PartyScreenView.resolveSelectorEmptyLabel(render.runtimeRomTrust)
             if (lastSelectorEmptyText != label) {
                 lastSelectorEmptyText = label
                 chipHolders.clear()
@@ -197,12 +202,12 @@ class ClassicPartyScreenView(
                 ).apply {
                     marginEnd = if (index == party.lastIndex) 0 else context.dp(DualDexTheme.Spacing.compact)
                 })
-                bindMember(holder, mon, index == selectedIdx)
+                bindMember(holder, mon, index == selectedIdx, pack)
             }
             return
         }
 
-        party.forEachIndexed { index, mon -> bindMember(chipHolders[index], mon, index == selectedIdx) }
+        party.forEachIndexed { index, mon -> bindMember(chipHolders[index], mon, index == selectedIdx, pack) }
     }
 
     private fun createMemberSlot(index: Int, selected: Boolean): MemberHolder {
@@ -283,8 +288,12 @@ class ClassicPartyScreenView(
         }
     }
 
-    private fun bindMember(holder: MemberHolder, mon: ParsedPokemon, selected: Boolean) {
-        val pack = viewModel.activeGameDataPack
+    private fun bindMember(
+        holder: MemberHolder,
+        mon: ParsedPokemon,
+        selected: Boolean,
+        pack: com.dualdex.pokemon.GameDataPack
+    ) {
         val species = pack.resolveSpeciesByRomSpeciesId(mon.species)
         holder.root.isSelected = selected
         holder.name.text = mon.nickname.ifBlank { species.name }
@@ -301,10 +310,15 @@ class ClassicPartyScreenView(
         refreshUI()
     }
 
-    private fun updateDetail(party: List<ParsedPokemon>, selectedIdx: Int, gameId: Int) {
+    private fun updateDetail(
+        render: CompanionViewModel.PartyRenderSnapshot,
+        party: List<ParsedPokemon>,
+        selectedIdx: Int
+    ) {
+        val gameId = render.activeGameId
+        val pack = render.visual.pack
         if (party.isEmpty()) {
-            val trust = viewModel.runtimeRomTrust.value
-            val (emptyTitle, emptyDetail) = PartyScreenView.resolveDetailEmptyState(trust)
+            val (emptyTitle, emptyDetail) = PartyScreenView.resolveDetailEmptyState(render.runtimeRomTrust)
             val key = "$emptyTitle|$emptyDetail"
             if (detailHolder != null || lastDetailEmptyKey != key || detailContainer.childCount == 0) {
                 detailHolder = null
@@ -323,13 +337,17 @@ class ClassicPartyScreenView(
         val mon = party[selectedIdx]
         val holder = detailHolder
         if (holder == null || holder.pid != mon.pid) {
-            detailHolder = createDetail(mon, gameId)
+            detailHolder = createDetail(mon, gameId, pack)
         } else {
-            bindDetail(holder, mon, gameId)
+            bindDetail(holder, mon, gameId, pack)
         }
     }
 
-    private fun createDetail(mon: ParsedPokemon, gameId: Int): DetailHolder {
+    private fun createDetail(
+        mon: ParsedPokemon,
+        gameId: Int,
+        pack: com.dualdex.pokemon.GameDataPack
+    ): DetailHolder {
         detailContainer.removeAllViews()
 
         val summary = LinearLayout(context).apply {
@@ -499,12 +517,17 @@ class ClassicPartyScreenView(
         return DetailHolder(
             mon.pid, mon.species, title, level, speciesLabel, typeRow, hpLabel, hpBar, nature, heldItem,
             statHolders, evTotal, moveHolders, defenseContent
-        ).also { bindDetail(it, mon, gameId) }
+        ).also { bindDetail(it, mon, gameId, pack) }
     }
 
-    private fun bindDetail(holder: DetailHolder, mon: ParsedPokemon, gameId: Int) {
-        val pack = viewModel.activeGameDataPack
-        val species = pack.resolveSpeciesByRomSpeciesId(mon.species)
+    private fun bindDetail(
+        holder: DetailHolder,
+        mon: ParsedPokemon,
+        gameId: Int,
+        pack: com.dualdex.pokemon.GameDataPack
+    ) {
+        val knownSpecies = if (mon.species > 0) pack.getSpeciesByRomSpeciesId(mon.species) else null
+        val species = knownSpecies ?: pack.resolveSpeciesByRomSpeciesId(mon.species)
         val speciesDisplayName = if (species.name.isNotBlank()) species.name else "Unknown Species #${mon.species}"
         holder.title.text = buildString {
             append(mon.nickname.ifBlank { speciesDisplayName })
@@ -554,18 +577,25 @@ class ClassicPartyScreenView(
             moveHolder.typeContainer.addView(DualDexComponents.typeBadge(context, move.type))
         }
 
-        if (holder.species != mon.species) {
+        val typeCacheKey = "${pack.id}:${mon.species}:${knownSpecies != null}:$gameId"
+        if (holder.species != mon.species || holder.typeRow.childCount == 0 || holder.typeRow.tag != typeCacheKey) {
             holder.species = mon.species
-            renderTypeRow(holder.typeRow, species.type1, species.type2)
-            renderDefenseSummary(holder.defenseContent, species.type1, species.type2, gameId)
-        } else if (holder.typeRow.childCount == 0) {
-            renderTypeRow(holder.typeRow, species.type1, species.type2)
-            renderDefenseSummary(holder.defenseContent, species.type1, species.type2, gameId)
+            holder.typeRow.tag = typeCacheKey
+            renderTypeRow(holder.typeRow, knownSpecies?.type1, knownSpecies?.type2)
+            renderDefenseSummary(holder.defenseContent, knownSpecies?.type1, knownSpecies?.type2, gameId, pack)
         }
     }
 
-    private fun renderTypeRow(row: LinearLayout, type1: PokemonType, type2: PokemonType?) {
+    private fun renderTypeRow(row: LinearLayout, type1: PokemonType?, type2: PokemonType?) {
         row.removeAllViews()
+        if (type1 == null) {
+            row.addView(TextView(context).apply {
+                text = "Type unavailable"
+                setTextColor(DualDexTheme.Color.textSecondary)
+                textSize = DualDexTheme.Type.compact
+            })
+            return
+        }
         row.addView(DualDexComponents.typeBadge(context, type1))
         type2?.let {
             row.addView(DualDexComponents.typeBadge(context, it), LinearLayout.LayoutParams(
@@ -574,13 +604,27 @@ class ClassicPartyScreenView(
         }
     }
 
-    private fun renderDefenseSummary(container: LinearLayout, type1: PokemonType, type2: PokemonType?, gameId: Int) {
+    private fun renderDefenseSummary(
+        container: LinearLayout,
+        type1: PokemonType?,
+        type2: PokemonType?,
+        gameId: Int,
+        pack: com.dualdex.pokemon.GameDataPack
+    ) {
         container.removeAllViews()
+        if (type1 == null) {
+            container.addView(TextView(context).apply {
+                text = "Type defenses unavailable (unresolved species)"
+                setTextColor(DualDexTheme.Color.textSecondary)
+                textSize = DualDexTheme.Type.meta
+            })
+            return
+        }
         val profile = TypeChart.getDefenseProfile(
             type1,
             type2,
             steelResistsGhostDark = gameId == 6,
-            pack = viewModel.activeGameDataPack
+            pack = pack
         )
         addDefenseRow(container, "Weak", profile.weaknesses4x + profile.weaknesses2x)
         addDefenseRow(container, "Resists", profile.resistancesHalf + profile.resistancesQuarter)

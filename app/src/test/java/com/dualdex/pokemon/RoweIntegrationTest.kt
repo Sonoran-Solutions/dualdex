@@ -802,6 +802,7 @@ class RoweIntegrationTest {
             speciesName = "Meowth"
         )
         assertNull("Unread held item must remain null (unknown), not None", prepared.item)
+        assertNull("Unread held item must not publish observed empty slot 0 in unbound.partyHeldItemId", prepared.unbound?.partyHeldItemId)
         assertNull("Unread IVs must remain null", prepared.ivs)
         assertNull("Unread EVs must remain null", prepared.evs)
         assertTrue(CalcInputField.ITEM in prepared.unknownFields)

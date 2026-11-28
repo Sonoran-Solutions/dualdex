@@ -634,12 +634,7 @@ object MoveEffectiveness {
             val t2 = PokemonType.fromString(customOverride.type2)?.takeIf { it != t1 }
             return t1 to t2
         }
-        val species = if (profile.gameDataPackId.equals("unbound_exact", true)) {
-            dataPack.getSpecies(defender.species) ?: return null to null
-        } else {
-            if (!SpeciesDatabase.isKnown(defender.species)) return null to null
-            SpeciesDatabase.get(defender.species, dataPack)
-        }
+        val species = dataPack.getSpeciesByRomSpeciesId(defender.species) ?: return null to null
         val t1 = species.type1
         val t2 = species.type2?.takeIf { it != t1 }
         return t1 to t2
@@ -830,9 +825,10 @@ object ParticipantSummaryBuilder {
         if (!isMemoryVerified(mon, runtimeTrust)) return false
         val pack = dataPack
         val custom = profile.customSpecies[mon.species]
-        val species = pack.getSpecies(mon.species)
+        val species = pack.getSpeciesByRomSpeciesId(mon.species)
         if (custom == null && species == null) return false
-        val metadataAuthoritative = profile.customSpecies.containsKey(mon.species) || pack.isSpeciesAuthoritative(mon.species)
+        val authorityId = species?.id ?: mon.species
+        val metadataAuthoritative = profile.customSpecies.containsKey(mon.species) || pack.isSpeciesAuthoritative(authorityId)
         return metadataAuthoritative &&
             (custom?.name?.isNotBlank() == true || species?.name?.isNotBlank() == true)
     }
@@ -865,9 +861,10 @@ object ParticipantSummaryBuilder {
         }
         val custom = profile.customSpecies[mon.species]
         val pack = dataPack
-        val packSpecies = pack.getSpecies(mon.species)
+        val packSpecies = pack.getSpeciesByRomSpeciesId(mon.species)
         val isKnown = custom != null || packSpecies != null
-        val metadataAuthoritative = custom != null || pack.isSpeciesAuthoritative(mon.species)
+        val authorityId = packSpecies?.id ?: mon.species
+        val metadataAuthoritative = custom != null || pack.isSpeciesAuthoritative(authorityId)
         val memoryVerified = isMemoryVerified(mon, runtimeTrust)
         val verified = memoryVerified && metadataAuthoritative
 
@@ -1257,7 +1254,7 @@ fun buildDamageRequest(
 ): DamageCalculationRequest {
     val pack = dataPack
     val attackerSpecies = profile.customSpecies[attacker.species]?.name
-        ?: pack.getSpecies(attacker.species)?.name
+        ?: pack.getSpeciesByRomSpeciesId(attacker.species)?.name
         ?: "Pokemon #${attacker.species}"
     val attackerStatusStr = when {
         (attacker.statusCondition and (1L shl 7)) != 0L -> "tox"
@@ -1271,7 +1268,7 @@ fun buildDamageRequest(
     val attackerInput = CalcPokemonInput(
         species = attackerSpecies,
         level = attacker.level.takeIf { it > 0 } ?: 50,
-        item = if (attacker.heldItem > 0) ItemDatabase.get(attacker.heldItem).name else null,
+        item = if (attacker.heldItemKnown && attacker.heldItem > 0) ItemDatabase.get(attacker.heldItem).name else null,
         nature = natureName,
         curHP = attacker.currentHp.takeIf { it > 0 } ?: attacker.maxHp.takeIf { it > 0 },
         status = attackerStatusStr,
@@ -1295,7 +1292,7 @@ fun buildDamageRequest(
     )
     val defenderSpecies = defender?.let {
         profile.customSpecies[it.species]?.name
-            ?: pack.getSpecies(it.species)?.name
+            ?: pack.getSpeciesByRomSpeciesId(it.species)?.name
             ?: "Pokemon #${it.species}"
     }
         ?: attackerSpecies
@@ -1312,7 +1309,7 @@ fun buildDamageRequest(
         CalcPokemonInput(
             species = defenderSpecies,
             level = defender.level.takeIf { it > 0 } ?: 50,
-            item = if (defender.heldItem > 0) ItemDatabase.get(defender.heldItem).name else null,
+            item = if (defender.heldItemKnown && defender.heldItem > 0) ItemDatabase.get(defender.heldItem).name else null,
             nature = defender.natureName,
             curHP = defender.currentHp.takeIf { it > 0 } ?: defender.maxHp.takeIf { it > 0 },
             status = defenderStatusStr,

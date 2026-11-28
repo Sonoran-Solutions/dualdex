@@ -346,6 +346,63 @@ class CompanionViewModel(
         )
     }
 
+    /**
+     * Atomic Party render snapshot pairing the current party, selection, game ID, Nuzlocke state,
+     * runtime trust, and [SessionVisualSnapshot] from a single [observationSessionLock] critical
+     * section so Party slot/detail renders can never mix two ROM sessions.
+     */
+    data class PartyRenderSnapshot(
+        val party: List<ParsedPokemon>,
+        val selectedMemberIndex: Int,
+        val activeGameId: Int,
+        val nuzlockeState: NuzlockeRunState?,
+        val runtimeRomTrust: RuntimeRomTrust,
+        val visual: SessionVisualSnapshot
+    )
+
+    fun partyRenderSnapshot(): PartyRenderSnapshot = synchronized(observationSessionLock) {
+        val pack = activeGameDataPack
+        PartyRenderSnapshot(
+            party = _playerParty.value,
+            selectedMemberIndex = _selectedMemberIndex.value,
+            activeGameId = _activeGameId.value,
+            nuzlockeState = _nuzlockeState.value,
+            runtimeRomTrust = _runtimeRomTrust.value,
+            visual = SessionVisualSnapshot(
+                romSha256 = _activeRomIdentity.value?.sha256?.lowercase(),
+                pack = pack,
+                iconBindingGeneration = romIconCache.bindingGeneration()
+            )
+        )
+    }
+
+    /**
+     * Atomic Pokédex render snapshot pairing the current [PokedexSnapshot], game ID, runtime trust,
+     * and [SessionVisualSnapshot] from a single [observationSessionLock] critical section so
+     * Pokédex list/detail renders can never mix one ROM's seen/caught flags with another ROM's
+     * pack or icons.
+     */
+    data class PokedexRenderSnapshot(
+        val pokedexSnapshot: PokedexSnapshot?,
+        val activeGameId: Int,
+        val runtimeRomTrust: RuntimeRomTrust,
+        val visual: SessionVisualSnapshot
+    )
+
+    fun pokedexRenderSnapshot(): PokedexRenderSnapshot = synchronized(observationSessionLock) {
+        val pack = activeGameDataPack
+        PokedexRenderSnapshot(
+            pokedexSnapshot = _pokedexSnapshot.value,
+            activeGameId = _activeGameId.value,
+            runtimeRomTrust = _runtimeRomTrust.value,
+            visual = SessionVisualSnapshot(
+                romSha256 = _activeRomIdentity.value?.sha256?.lowercase(),
+                pack = pack,
+                iconBindingGeneration = romIconCache.bindingGeneration()
+            )
+        )
+    }
+
     /** Test-only direct read of the retained pack field without triggering getter reconciliation. */
     internal fun retainedGameDataPackForTest(): com.dualdex.pokemon.GameDataPack = _activeGameDataPack
 
@@ -581,10 +638,13 @@ class CompanionViewModel(
      */
     fun refreshPokedex() {
         val shouldAttempt = synchronized(observationSessionLock) {
-            _runtimeRomTrust.value.mayReadLiveMemory && _activeRomIdentity.value != null
+            val allowed = _runtimeRomTrust.value.mayReadLiveMemory && _activeRomIdentity.value != null
+            if (!allowed && _pokedexSnapshot.value != null) {
+                _pokedexSnapshot.value = null
+            }
+            allowed
         }
         if (!shouldAttempt) {
-            _pokedexSnapshot.value = null
             return
         }
         scope.launch {

@@ -73,4 +73,20 @@ class BattleDataPackTest {
             assertEquals(request.attacker.species, request.defender.species)
         }
     }
+
+    @Test fun vanillaGen3BattleBuildersResolveRomRow277AsTreeckoNotSwellow() {
+        val emeraldProfile = RomHackProfile.DEFAULT_EMERALD
+        val pack = com.dualdex.pokemon.Gen3VanillaDataPack
+        val summary = ParticipantSummaryBuilder.build(mon, 0, emeraldProfile, dataPack = pack)
+        assertEquals("Treecko", summary.speciesName)
+        assertEquals(listOf("Grass"), summary.typeNames)
+
+        val types = MoveEffectiveness.defenderTypesOf(mon, emeraldProfile, pack)
+        assertEquals(PokemonType.GRASS, types.first)
+        assertNull(types.second)
+
+        val request = buildDamageRequest(mon, mon, "Pound", "Hardy", emeraldProfile, dataPack = pack)
+        assertEquals("Treecko", request.attacker.species)
+        assertEquals("Treecko", request.defender.species)
+    }
 }

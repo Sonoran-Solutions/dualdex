@@ -394,7 +394,7 @@ object CalcInputPreparation {
                     stats = CalcRawStats(it.attack, it.defense, it.speed, it.spAttack, it.spDefense),
                     maxHp = it.maxHp,
                     partyMoveIds = it.moves.toList(),
-                    partyHeldItemId = it.heldItem,
+                    partyHeldItemId = if (it.heldItemKnown) it.heldItem else null,
                     partyStatus = it.statusCondition
                 )
             }

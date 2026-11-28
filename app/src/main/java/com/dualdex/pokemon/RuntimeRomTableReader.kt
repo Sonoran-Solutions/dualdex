@@ -606,9 +606,14 @@ object RuntimeRomTableReader {
                     typeRaw = combatWord and 0x1F
                     packedCategoryRaw = (combatWord ushr 5) and 0x03
                     power = (combatWord ushr 7) and 0x1FF
-                    val accWord = u16(romBytes, rowOff + accWordOff)
-                    accuracy = accWord and 0x7F
-                    pp = u8(romBytes, rowOff + movePpOff)
+                    if (mSpec.accuracyPpVerified) {
+                        val accWord = u16(romBytes, rowOff + accWordOff)
+                        accuracy = accWord and 0x7F
+                        pp = u8(romBytes, rowOff + movePpOff)
+                    } else {
+                        accuracy = 0
+                        pp = 0
+                    }
                 }
                 TableLayoutVersion.GEN3_VANILLA_BYTE -> {
                     power = u8(romBytes, rowOff + mSpec.powerOffset)

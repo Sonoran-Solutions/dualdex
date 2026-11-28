@@ -330,7 +330,7 @@ object PokedexLogic {
         val result = ArrayList<PokedexEntry>()
         for (dexNum in dexNumbers) {
             val species = (
-                pack.getSpecies(dexNum)
+                pack.getSpeciesByNationalDex(dexNum)
                     ?: if (pack.allowGlobalFallback) SpeciesDatabase.getRaw(dexNum) else null
                 ) ?: continue
             val seen = snapshot?.isSeen(dexNum) == true

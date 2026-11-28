@@ -361,6 +361,67 @@ class PokedexTest {
         assertEquals(2, nativeCalls)
     }
 
+    @Test
+    fun buildEntriesUsesNationalDexLookupForRuntimeRomDataPack() {
+        val treecko = SpeciesInfo(
+            id = 277,
+            name = "Treecko",
+            type1 = PokemonType.GRASS,
+            type2 = null,
+            baseHP = 40,
+            baseAtk = 45,
+            baseDef = 35,
+            baseSpA = 65,
+            baseSpD = 55,
+            baseSpe = 70
+        )
+        val chimecho = SpeciesInfo(
+            id = 411,
+            name = "Chimecho",
+            type1 = PokemonType.PSYCHIC,
+            type2 = null,
+            baseHP = 65,
+            baseAtk = 50,
+            baseDef = 70,
+            baseSpA = 95,
+            baseSpD = 80,
+            baseSpe = 65
+        )
+        val pack = RuntimeRomDataPack(
+            romSha256 = "f".repeat(64),
+            id = "runtime_emerald",
+            generation = 3,
+            hasFairyType = false,
+            hasPhysicalSpecialSplit = false,
+            speciesById = mapOf(277 to treecko, 411 to chimecho),
+            movesById = emptyMap(),
+            itemsById = emptyMap(),
+            typeChart = null,
+            speciesToNationalDex = mapOf(277 to 252, 411 to 358)
+        )
+        val snapshot = PokedexSnapshot.fromDexSets(
+            seen = setOf(252, 358),
+            caught = setOf(252),
+            maxDexEntries = 386,
+            nationalUnlocked = false
+        )
+
+        val entries = PokedexLogic.buildEntries(
+            dexNumbers = listOf(252, 358),
+            pack = pack,
+            snapshot = snapshot
+        )
+
+        assertEquals(2, entries.size)
+        assertEquals(252, entries[0].dexNum)
+        assertEquals("Treecko", entries[0].displayName)
+        assertTrue(entries[0].caught)
+        assertEquals(358, entries[1].dexNum)
+        assertEquals("Chimecho", entries[1].displayName)
+        assertTrue(entries[1].seen)
+        assertFalse(entries[1].caught)
+    }
+
     private fun compatibility(identity: RomIdentity): RomCompatibility {
         val profile = RomHackProfile(
             id = "synthetic-firered",

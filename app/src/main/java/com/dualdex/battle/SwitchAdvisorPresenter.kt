@@ -236,7 +236,7 @@ class SwitchAdvisorPresenter(
 
         fun speciesNameOf(mon: ParsedPokemon): String =
             input.profile.customSpecies[mon.species]?.name
-                ?: input.dataPack.getSpecies(mon.species)?.name
+                ?: input.dataPack.getSpeciesByRomSpeciesId(mon.species)?.name
                 ?: ""
 
         fun partySlotOf(mon: ParsedPokemon): Int? {

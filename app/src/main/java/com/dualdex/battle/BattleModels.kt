@@ -593,8 +593,10 @@ object MoveEffectiveness {
         val pack = dataPack
         val moveInfo = MoveDatabase.get(moveId, pack)
         val label = confidence(moveInfo.type, defT1, defT2, profile.steelResistsGhostDark, pack)
+        val resolvedDefender = pack.getSpeciesByRomSpeciesId(defender.species)
+        val defenderAuthorityId = resolvedDefender?.id ?: defender.species
         val defenderDataAuthoritative = profile.customSpecies.containsKey(defender.species) ||
-                pack.isSpeciesAuthoritative(defender.species)
+                pack.isSpeciesAuthoritative(defenderAuthorityId)
         val confidence = if (label != null && runtimeTrust?.exactRuntimeVerified == true &&
             pack.isMoveAuthoritative(moveId) && defenderDataAuthoritative) {
             DataConfidence.VERIFIED

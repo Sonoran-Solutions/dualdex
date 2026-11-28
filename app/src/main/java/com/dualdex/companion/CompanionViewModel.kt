@@ -356,6 +356,9 @@ class CompanionViewModel(
         val selectedMemberIndex: Int,
         val activeGameId: Int,
         val nuzlockeState: NuzlockeRunState?,
+        val playerLocation: PlayerLocation?,
+        val resolvedLocation: RegionMapSection?,
+        val nuzlockePersistenceError: String?,
         val runtimeRomTrust: RuntimeRomTrust,
         val visual: SessionVisualSnapshot
     )
@@ -367,6 +370,9 @@ class CompanionViewModel(
             selectedMemberIndex = _selectedMemberIndex.value,
             activeGameId = _activeGameId.value,
             nuzlockeState = _nuzlockeState.value,
+            playerLocation = _playerLocation.value,
+            resolvedLocation = _resolvedLocation.value,
+            nuzlockePersistenceError = _nuzlockePersistenceError.value,
             runtimeRomTrust = _runtimeRomTrust.value,
             visual = SessionVisualSnapshot(
                 romSha256 = _activeRomIdentity.value?.sha256?.lowercase(),
@@ -378,14 +384,16 @@ class CompanionViewModel(
 
     /**
      * Atomic Pokédex render snapshot pairing the current [PokedexSnapshot], game ID, runtime trust,
-     * and [SessionVisualSnapshot] from a single [observationSessionLock] critical section so
-     * Pokédex list/detail renders can never mix one ROM's seen/caught flags with another ROM's
-     * pack or icons.
+     * active ROM/profile metadata, and [SessionVisualSnapshot] from a single
+     * [observationSessionLock] critical section so Pokédex list/detail renders can never mix one
+     * ROM's seen/caught flags with another ROM's pack, profile name, or icons.
      */
     data class PokedexRenderSnapshot(
         val pokedexSnapshot: PokedexSnapshot?,
         val activeGameId: Int,
         val runtimeRomTrust: RuntimeRomTrust,
+        val hasActiveRom: Boolean,
+        val activeProfileName: String,
         val visual: SessionVisualSnapshot
     )
 
@@ -395,6 +403,8 @@ class CompanionViewModel(
             pokedexSnapshot = _pokedexSnapshot.value,
             activeGameId = _activeGameId.value,
             runtimeRomTrust = _runtimeRomTrust.value,
+            hasActiveRom = _activeRomIdentity.value != null,
+            activeProfileName = _activeProfile.value.name,
             visual = SessionVisualSnapshot(
                 romSha256 = _activeRomIdentity.value?.sha256?.lowercase(),
                 pack = pack,

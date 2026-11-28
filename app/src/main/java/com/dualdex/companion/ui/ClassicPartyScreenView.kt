@@ -74,7 +74,9 @@ class ClassicPartyScreenView(
         val stats: List<StatHolder>,
         val evTotal: TextView,
         val moves: List<MoveHolder>,
-        val defenseContent: LinearLayout
+        val defenseContent: LinearLayout,
+        val pack: com.dualdex.pokemon.GameDataPack,
+        val iconBindingGeneration: Long
     )
 
     private val memberSelectorLayout: LinearLayout
@@ -336,8 +338,9 @@ class ClassicPartyScreenView(
 
         val mon = party[selectedIdx]
         val holder = detailHolder
-        if (holder == null || holder.pid != mon.pid) {
-            detailHolder = createDetail(mon, gameId, pack)
+        val iconGen = render.visual.iconBindingGeneration
+        if (holder == null || holder.pid != mon.pid || holder.pack !== pack || holder.iconBindingGeneration != iconGen) {
+            detailHolder = createDetail(mon, gameId, pack, iconGen)
         } else {
             bindDetail(holder, mon, gameId, pack)
         }
@@ -346,7 +349,8 @@ class ClassicPartyScreenView(
     private fun createDetail(
         mon: ParsedPokemon,
         gameId: Int,
-        pack: com.dualdex.pokemon.GameDataPack
+        pack: com.dualdex.pokemon.GameDataPack,
+        iconBindingGeneration: Long
     ): DetailHolder {
         detailContainer.removeAllViews()
 
@@ -516,7 +520,7 @@ class ClassicPartyScreenView(
 
         return DetailHolder(
             mon.pid, mon.species, title, level, speciesLabel, typeRow, hpLabel, hpBar, nature, heldItem,
-            statHolders, evTotal, moveHolders, defenseContent
+            statHolders, evTotal, moveHolders, defenseContent, pack, iconBindingGeneration
         ).also { bindDetail(it, mon, gameId, pack) }
     }
 

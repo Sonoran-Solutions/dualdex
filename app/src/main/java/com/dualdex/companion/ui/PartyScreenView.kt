@@ -71,7 +71,9 @@ class PartyScreenView(
         val stats: List<StatHolder>,
         val evTotal: TextView,
         val moves: List<MoveHolder>,
-        val defenseContent: LinearLayout
+        val defenseContent: LinearLayout,
+        val pack: com.dualdex.pokemon.GameDataPack,
+        val iconBindingGeneration: Long
     )
 
     private data class NuzlockeStripKey(
@@ -371,7 +373,7 @@ class PartyScreenView(
         val party = render.party
         val selected = render.selectedMemberIndex.coerceIn(0, (party.size - 1).coerceAtLeast(0))
         updateSlots(render, party, selected)
-        updateNuzlockeStrip(render.nuzlockeState)
+        updateNuzlockeStrip(render)
         updateDetail(render, party, selected)
     }
 
@@ -424,16 +426,17 @@ class PartyScreenView(
         }
     }
 
-    private fun updateNuzlockeStrip(state: com.dualdex.nuzlocke.NuzlockeRunState? = viewModel.nuzlockeState.value) {
+    private fun updateNuzlockeStrip(render: CompanionViewModel.PartyRenderSnapshot = viewModel.partyRenderSnapshot()) {
+        val state = render.nuzlockeState
         if (state?.romSha256 != lastNuzlockeRomSha) {
             lastNuzlockeRomSha = state?.romSha256
             nuzlockeResetConfirmPending = false
         }
-        val loc = viewModel.playerLocation.value?.takeIf { it.isValid }
+        val loc = render.playerLocation?.takeIf { it.isValid }
         val areaKey = loc?.let { areaKeyOf(it) }
-        val areaName = viewModel.resolvedLocation.value?.name?.takeIf { it.isNotBlank() }
+        val areaName = render.resolvedLocation?.name?.takeIf { it.isNotBlank() }
             ?: areaKey?.let { "Area $it" }
-        val persistenceError = viewModel.nuzlockePersistenceError.value
+        val persistenceError = render.nuzlockePersistenceError
 
         val renderKey = NuzlockeStripKey(
             state = state,
@@ -693,8 +696,9 @@ class PartyScreenView(
 
         val mon = party[selectedIdx]
         val holder = detailHolder
-        if (holder == null || holder.pid != mon.pid) {
-            detailHolder = createDetail(mon, gameId, pack)
+        val iconGen = render.visual.iconBindingGeneration
+        if (holder == null || holder.pid != mon.pid || holder.pack !== pack || holder.iconBindingGeneration != iconGen) {
+            detailHolder = createDetail(mon, gameId, pack, iconGen)
         } else {
             bindDetail(holder, mon, gameId, pack)
         }
@@ -703,7 +707,8 @@ class PartyScreenView(
     private fun createDetail(
         mon: ParsedPokemon,
         gameId: Int,
-        pack: com.dualdex.pokemon.GameDataPack
+        pack: com.dualdex.pokemon.GameDataPack,
+        iconBindingGeneration: Long
     ): DetailHolder {
         detailContainer.removeAllViews()
         val gap = context.dp(DualDexTheme.Spacing.compact)
@@ -872,7 +877,7 @@ class PartyScreenView(
 
         return DetailHolder(
             mon.pid, mon.species, title, level, speciesLabel, typeRow, hpLabel, hpMeter, nature, heldItem,
-            statHolders, evTotal, moveHolders, defensePage
+            statHolders, evTotal, moveHolders, defensePage, pack, iconBindingGeneration
         ).also { bindDetail(it, mon, gameId, pack, forceTypes = true) }
     }
 

@@ -330,12 +330,12 @@ class PokedexScreenView(
             counterSummary.text = "Reference Pokédex · ${dexTotal} entries (${regionMode.label})"
             progressMeter.setValue(0, dexTotal, DualDexTheme.Color.accent)
             noticeBanner.text = when {
-                viewModel.activeRomIdentity.value == null ->
+                !render.hasActiveRom ->
                     "No ROM loaded. Browsing static species reference; load a verified vanilla FireRed or Emerald ROM for live Seen/Caught tracking."
                 !trust.mayReadLiveMemory ->
                     "Live Pokédex disabled for unverified ROM build. Reference stats remain browsable."
                 else ->
-                    "Live Pokédex memory offsets are not yet verified for ${viewModel.activeProfile.value.name}. Reference species stats remain browsable."
+                    "Live Pokédex memory offsets are not yet verified for ${render.activeProfileName}. Reference species stats remain browsable."
             }
             noticeBanner.visibility = View.VISIBLE
         }

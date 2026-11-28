@@ -75,7 +75,17 @@ class BattleDataPackTest {
     }
 
     @Test fun vanillaGen3BattleBuildersResolveRomRow277AsTreeckoNotSwellow() {
-        val emeraldProfile = RomHackProfile.DEFAULT_EMERALD
+        val emeraldProfile = RomHackProfile.DEFAULT_FIRERED.copy(
+            id = "vanilla_emerald",
+            name = "Pokemon Emerald",
+            baseGame = "Emerald",
+            gameId = 1,
+            engine = "Vanilla",
+            hasPhysSpecSplit = false,
+            steelResistsGhostDark = true,
+            isVerified = true,
+            memoryLayoutVerified = true
+        )
         val pack = com.dualdex.pokemon.Gen3VanillaDataPack
         val summary = ParticipantSummaryBuilder.build(mon, 0, emeraldProfile, dataPack = pack)
         assertEquals("Treecko", summary.speciesName)
@@ -88,5 +98,86 @@ class BattleDataPackTest {
         val request = buildDamageRequest(mon, mon, "Pound", "Hardy", emeraldProfile, dataPack = pack)
         assertEquals("Treecko", request.attacker.species)
         assertEquals("Treecko", request.defender.species)
+
+        // MoveEffectiveness.evaluate must check species authority on the resolved species ID
+        // (row 280 = Torchic #255 -> ESTIMATE, row 392 = Ralts #280 -> VERIFIED with Surf #57).
+        val exactTrust = com.dualdex.romhack.RuntimeRomTrust.from(
+            com.dualdex.romhack.RomCompatibility.verified(emeraldProfile, "a".repeat(64)),
+            "a".repeat(64)
+        )
+        val torchicRow280 = mon.copy(species = 280)
+        val (torchicEff, torchicConf) = MoveEffectiveness.evaluate(
+            moveId = 57, // Surf (authoritative in Gen3VanillaDataPack)
+            category = MoveCategory.SPECIAL,
+            defender = torchicRow280,
+            profile = emeraldProfile,
+            runtimeTrust = exactTrust,
+            dataPack = pack
+        )
+        assertEquals(EffectivenessLabel.SUPER_EFFECTIVE, torchicEff)
+        assertEquals(DataConfidence.ESTIMATE, torchicConf)
+
+        val raltsRow392 = mon.copy(species = 392)
+        val (raltsEff, raltsConf) = MoveEffectiveness.evaluate(
+            moveId = 57,
+            category = MoveCategory.SPECIAL,
+            defender = raltsRow392,
+            profile = emeraldProfile,
+            runtimeTrust = exactTrust,
+            dataPack = pack
+        )
+        assertEquals(EffectivenessLabel.NEUTRAL, raltsEff)
+        assertEquals(DataConfidence.VERIFIED, raltsConf)
+
+        // SwitchAdvisor and SwitchAdvisorPresenter must also resolve Emerald row 277 as Treecko.
+        val pikachu = mon.copy(pid = 2L, species = 25, moves = intArrayOf(85, 0, 0, 0)) // Thunderbolt (Electric)
+        val treecko = mon.copy(pid = 3L, species = 277, moves = intArrayOf(33, 0, 0, 0)) // Tackle
+        val recs = SwitchAdvisor.rankSwitches(
+            playerParty = listOf(pikachu, treecko),
+            activePlayerSlot = 0,
+            opponent = pikachu,
+            profile = emeraldProfile,
+            dataPack = pack,
+            runtimeTrust = exactTrust,
+            damageEvaluator = { _, _, _ ->
+                SwitchDamageEstimate(
+                    minDamage = 20,
+                    maxDamage = 25,
+                    defenderMaxHp = 100,
+                    support = com.dualdex.calculator.CalcSupport.ESTIMATED
+                )
+            }
+        )
+        assertEquals(1, recs.size)
+        assertEquals("Treecko", recs[0].speciesName)
+        // Grass resists Electric (0.5x); Swellow (Normal/Flying) would be weak (2.0x).
+        assertEquals(0.5, recs[0].worstDefensiveMultiplier!!, 0.001)
+
+        val capturedRequests = mutableListOf<com.dualdex.calculator.DamageCalculationRequest>()
+        val presenter = SwitchAdvisorPresenter(
+            calculator = BattleDamageCalculator { req ->
+                capturedRequests += req
+                com.dualdex.calculator.DamageCalculationResponse(
+                    success = true,
+                    minDamage = 10,
+                    maxDamage = 12,
+                    defenderMaxHP = 100
+                )
+            }
+        )
+        val advisorInput = SwitchAdvisorInput(
+            playerParty = listOf(pikachu, treecko),
+            activePlayerSlot = 0,
+            opponent = pikachu,
+            activeEnemySlot = 0,
+            profile = emeraldProfile,
+            dataPack = pack,
+            runtimeTrust = exactTrust,
+            enemyStages = StatStages()
+        )
+        val eval = presenter.buildAuthorizedEvaluator(advisorInput)
+        eval(pikachu, treecko, 85)
+        assertTrue("Expected SwitchAdvisorPresenter to authorize vanilla Emerald request", capturedRequests.isNotEmpty())
+        assertEquals("Treecko", capturedRequests.first().defender.species)
     }
 }

@@ -639,7 +639,12 @@ class VanillaTouchBattleControllerTest {
             override fun loadSaveRam(savePath: String) = true
             override fun stepFrame() = true
         }
-        val core = LibretroCoreCoordinator(bridge)
+        var lastNativeMask = 0
+        val core = object : LibretroCoreCoordinator(bridge) {
+            override fun setInputButtons(buttonMask: Int) {
+                lastNativeMask = buttonMask
+            }
+        }
         assertTrue(core.loadRom("synthetic.gba"))
         val dispatcher = DefaultBattleInputDispatcher { core }
         val controller = VanillaTouchBattleController(
@@ -742,7 +747,7 @@ class VanillaTouchBattleControllerTest {
             val frameDriver = launch {
                 var sawFirstA = false
                 while (isActive) {
-                    if (!sawFirstA && (ControllerInputRouter.getEffectiveMask() and InputManager.BTN_A) != 0) {
+                    if (!sawFirstA && (lastNativeMask and InputManager.BTN_A) != 0) {
                         sawFirstA = true
                         currentUiState = BattleUiState.MOVE_MENU
                     }

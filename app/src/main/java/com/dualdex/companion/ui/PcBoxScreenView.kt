@@ -1,14 +1,19 @@
 package com.dualdex.companion.ui
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Rect
+import android.graphics.drawable.BitmapDrawable
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import com.dualdex.companion.CompanionViewModel
+import com.dualdex.pokemon.GameDataPack
+import com.dualdex.pokemon.ParsedPokemon
 import com.dualdex.pokemon.PcBoxAvailability
 import com.dualdex.pokemon.PcBoxSlot
 import com.dualdex.pokemon.PcBoxSnapshot
@@ -19,9 +24,13 @@ internal class PcBoxScreenView(
     private val viewModel: CompanionViewModel
 ) : LinearLayout(context) {
     private val gap = context.dp(4)
+    private val cellIconPx = context.dp(24)
+    private val detailIconPx = context.dp(40)
     private var snapshot = viewModel.pcBoxSnapshot.value
     private var selectedSlot: Int? = null
     private var requestedBox = PcBoxSnapshot.CURRENT_BOX
+    private var lastIconRomSha: String? = null
+    private val iconBitmaps = HashMap<Int, Bitmap>()
 
     private val previous = DualDexComponents.secondaryButton(context, "‹") { load(snapshot.boxIndex - 1) }
     private val next = DualDexComponents.secondaryButton(context, "›") { load(snapshot.boxIndex + 1) }
@@ -128,6 +137,11 @@ internal class PcBoxScreenView(
         status.visibility = if (status.text.isEmpty()) View.GONE else View.VISIBLE
 
         val pack = viewModel.activeGameDataPack
+        val activeSha = viewModel.activeRomIdentity.value?.sha256?.lowercase().orEmpty()
+        if (activeSha != lastIconRomSha) {
+            recycleIconBitmaps()
+            lastIconRomSha = activeSha
+        }
         if (available) cells.forEachIndexed { index, cell ->
             val slot = snapshot.slots.getOrNull(index)
             val mon = slot?.pokemon
@@ -135,6 +149,13 @@ internal class PcBoxScreenView(
             val occupied = name != null
             cell.isEnabled = occupied
             cell.isFocusable = occupied
+            val iconDrawable = if (occupied && mon != null && !mon.isEgg) {
+                resolveIconDrawable(activeSha, slot, mon, pack, cellIconPx)
+            } else {
+                null
+            }
+            cell.compoundDrawablePadding = context.dp(2)
+            cell.setCompoundDrawables(null, iconDrawable, null, null)
             cell.text = if (name == null || mon == null) "—" else buildString {
                 append(name)
                 if (mon.isEgg || mon.isShiny) {
@@ -172,7 +193,28 @@ internal class PcBoxScreenView(
             mon.isEgg -> "Egg"
             else -> slot.estimatedLevel?.let { "Lv. $it" } ?: "Level unavailable"
         }
-        detail.addView(DualDexComponents.sectionTitle(context, "$title · $level"))
+        val activeSha = viewModel.activeRomIdentity.value?.sha256?.lowercase().orEmpty()
+        val headerRow = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        if (!mon.isEgg) {
+            resolveIconDrawable(activeSha, slot, mon, pack, detailIconPx)?.let { drawable ->
+                headerRow.addView(
+                    ImageView(context).apply {
+                        setImageDrawable(drawable)
+                        scaleType = ImageView.ScaleType.FIT_CENTER
+                        contentDescription = null
+                    },
+                    LayoutParams(detailIconPx, detailIconPx).apply { marginEnd = context.dp(DualDexTheme.Spacing.compact) }
+                )
+            }
+        }
+        headerRow.addView(
+            DualDexComponents.sectionTitle(context, "$title · $level"),
+            LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
+        )
+        detail.addView(headerRow)
         if (!mon.isEgg) detail.addView(label(PcBoxSnapshot.LEVEL_NOTE))
         detail.addView(label("Nature  ${mon.natureName}"))
         detail.addView(label("Ability  ${slot.abilityName ?: "Unavailable"}"))
@@ -198,6 +240,52 @@ internal class PcBoxScreenView(
             viewModel.sendPcBoxToCalc(displayed, slot)
         }.apply { isEnabled = slot.canSendToCalc })
         detail.visibility = View.VISIBLE
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        render(viewModel.pcBoxSnapshot.value)
+    }
+
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        cells.forEach { it.setCompoundDrawables(null, null, null, null) }
+        detail.removeAllViews()
+        detail.visibility = View.GONE
+        recycleIconBitmaps()
+    }
+
+    private fun resolveIconDrawable(
+        romSha: String,
+        slot: PcBoxSlot,
+        mon: ParsedPokemon,
+        pack: GameDataPack,
+        sizePx: Int
+    ): BitmapDrawable? {
+        val speciesId = slot.nationalDex ?: mon.species
+        if (speciesId <= 0) return null
+        val bmp = iconBitmaps[speciesId]?.takeUnless { it.isRecycled } ?: run {
+            val species = pack.getSpecies(speciesId)
+            val decoded = viewModel.romIconCache.getIcon(
+                romSha256 = romSha.ifEmpty { null },
+                speciesId = speciesId,
+                primaryType = species?.type1,
+                secondaryType = species?.type2
+            )
+            decoded.toBitmap(0).also { iconBitmaps[speciesId] = it }
+        }
+        return BitmapDrawable(resources, bmp).apply {
+            setFilterBitmap(false)
+            paint.isFilterBitmap = false
+            paint.isAntiAlias = false
+            paint.isDither = false
+            setBounds(0, 0, sizePx, sizePx)
+        }
+    }
+
+    private fun recycleIconBitmaps() {
+        iconBitmaps.values.forEach { if (!it.isRecycled) it.recycle() }
+        iconBitmaps.clear()
     }
 
     private fun label(value: String) = TextView(context).apply {

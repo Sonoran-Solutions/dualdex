@@ -4,7 +4,11 @@ import com.dualdex.emulator.LibretroHost
 
 object PokemonBridge {
     init {
-        System.loadLibrary("dualdex_native")
+        try {
+            System.loadLibrary("dualdex_native")
+        } catch (_: UnsatisfiedLinkError) {
+            // Expected in host JVM unit tests where dualdex_native is built for Android targets.
+        }
     }
 
     /**
@@ -32,6 +36,15 @@ object PokemonBridge {
         val mons = LibretroHost.nativeReadPcBoxFromCore(gameId, boxIndex, metadata)
         return PcBoxSnapshot.fromNative(metadata, mons)
     }
+
+    /**
+     * Read the verified live Pokédex seen/caught bitfields from the running Libretro core.
+     * Callers must hold the core lock and verify runtime ROM trust. Returns null when unavailable.
+     */
+    external fun nativeReadPokedex(gameId: Int): ByteArray?
+
+    internal fun readPokedexFromCore(gameId: Int): PokedexSnapshot? =
+        PokedexSnapshot.fromNativeBytes(nativeReadPokedex(gameId))
 
     /**
      * Read the player's live map coordinates and location from EWRAM.

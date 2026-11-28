@@ -7281,6 +7281,10 @@ static void test_unbound_battle_stat_stages(void);
 static void test_unbound_battle_stat_stages_gate(void);
 static void test_unbound_battle_stat_stages_invalid(void);
 static void test_battle_stat_stages_gba_legacy(void);
+static void test_pokedex_firered_valid(void);
+static void test_pokedex_emerald_valid(void);
+static void test_pokedex_anticheat_and_subset_fail_closed(void);
+static void test_pokedex_invalid_pointers_and_unsupported_games(void);
 
 int main(void) {
     printf("===================================================\n");
@@ -7430,6 +7434,12 @@ int main(void) {
     test_unbound_battle_stat_stages_gate();
     test_unbound_battle_stat_stages_invalid();
     test_battle_stat_stages_gba_legacy();
+
+    // Live Pokédex reader (issue #154 §3).
+    test_pokedex_firered_valid();
+    test_pokedex_emerald_valid();
+    test_pokedex_anticheat_and_subset_fail_closed();
+    test_pokedex_invalid_pointers_and_unsupported_games();
 
     printf("===================================================\n");
     printf("Results: %d Passed, %d Failed\n", g_tests_passed, g_tests_failed);
@@ -7832,4 +7842,237 @@ static void test_unbound_battle_invalid_shapes(void) {
     TEST_ASSERT(unbound_lifecycle(&gba, &state) == BATTLE_LIFECYCLE_UNKNOWN,
                 "two player battlers cannot claim the same party slot");
     g_tests_passed++;
+}
+
+static void pokedex_set_bit(uint8_t* bits, int dex_num) {
+    int idx = dex_num - 1;
+    bits[idx >> 3] |= (uint8_t)(1u << (idx & 7));
+}
+
+static bool pokedex_get_bit(const uint8_t* bits, int dex_num) {
+    int idx = dex_num - 1;
+    return (bits[idx >> 3] & (uint8_t)(1u << (idx & 7))) != 0u;
+}
+
+static void setup_firered_pokedex_fixture(FakeGba* gba, uint32_t sb1_off, uint32_t sb2_off,
+                                          const uint8_t* seen52, const uint8_t* owned52,
+                                          uint8_t nat_magic) {
+    fake_gba_init(gba, true, true);
+    write32_le_t(gba->iwram + 0x5008u, DUALDEX_GBA_EWRAM_BASE + sb1_off);
+    write32_le_t(gba->iwram + 0x500Cu, DUALDEX_GBA_EWRAM_BASE + sb2_off);
+    memcpy(gba->ewram + sb2_off + 0x0028u, owned52, 52u);
+    memcpy(gba->ewram + sb2_off + 0x005Cu, seen52, 52u);
+    memcpy(gba->ewram + sb1_off + 0x05F8u, seen52, 52u);
+    memcpy(gba->ewram + sb1_off + 0x3A18u, seen52, 52u);
+    gba->ewram[sb2_off + 0x001Bu] = nat_magic;
+}
+
+static void setup_emerald_pokedex_fixture(FakeGba* gba, uint32_t sb1_off, uint32_t sb2_off,
+                                          const uint8_t* seen52, const uint8_t* owned52,
+                                          uint8_t nat_magic) {
+    fake_gba_init(gba, true, true);
+    write32_le_t(gba->iwram + 0x5D8Cu, DUALDEX_GBA_EWRAM_BASE + sb1_off);
+    write32_le_t(gba->iwram + 0x5D90u, DUALDEX_GBA_EWRAM_BASE + sb2_off);
+    memcpy(gba->ewram + sb2_off + 0x0028u, owned52, 52u);
+    memcpy(gba->ewram + sb2_off + 0x005Cu, seen52, 52u);
+    memcpy(gba->ewram + sb1_off + 0x0988u, seen52, 52u);
+    memcpy(gba->ewram + sb1_off + 0x3B24u, seen52, 52u);
+    gba->ewram[sb2_off + 0x001Au] = nat_magic;
+}
+
+static void test_pokedex_firered_valid(void) {
+    printf("Running test_pokedex_firered_valid...\n");
+    static FakeGba gba;
+    const GameMemoryConfig* cfg = pokemon_get_game_config(GAME_FIRERED);
+    TEST_ASSERT(cfg != NULL, "FireRed config must exist");
+
+    uint8_t seen[52] = {0};
+    uint8_t owned[52] = {0};
+    pokedex_set_bit(seen, 1);    // Bulbasaur
+    pokedex_set_bit(seen, 25);   // Pikachu
+    pokedex_set_bit(seen, 150);  // Mewtwo
+    pokedex_set_bit(seen, 385);  // Jirachi
+    pokedex_set_bit(seen, 386);  // Deoxys
+    pokedex_set_bit(owned, 1);
+    pokedex_set_bit(owned, 25);
+    pokedex_set_bit(owned, 386);
+    // Also set unused padding bits above #386 identically across all seen copies;
+    // reader must mask them out so seen_count/caught_count stay strictly in 1..386.
+    seen[48] |= 0x04u; // bit 386 (dex #387, out of Gen III range)
+
+    setup_firered_pokedex_fixture(&gba, 0x2552Cu, 0x24EA4u, seen, owned, 0xB9u);
+
+    PokedexSnapshot snap;
+    memset(&snap, 0xAA, sizeof(snap));
+    TEST_ASSERT(pokemon_read_pokedex_gba(fake_gba_read, &gba.table, cfg, &snap) == 1,
+                "FireRed valid Pokédex read must succeed");
+    TEST_ASSERT(snap.valid == 1, "snapshot must be marked valid");
+    TEST_ASSERT(snap.max_dex_entries == 386, "FireRed max dex entries must be 386");
+    TEST_ASSERT(snap.national_dex_unlocked == 1, "FireRed nationalMagic 0xB9 unlocks National Dex");
+    TEST_ASSERT(snap.seen_count == 5, "FireRed seen_count must be 5");
+    TEST_ASSERT(snap.caught_count == 3, "FireRed caught_count must be 3");
+    TEST_ASSERT(pokedex_get_bit(snap.seen_bits, 1) && pokedex_get_bit(snap.seen_bits, 25) &&
+                pokedex_get_bit(snap.seen_bits, 150) && pokedex_get_bit(snap.seen_bits, 385) &&
+                pokedex_get_bit(snap.seen_bits, 386), "FireRed seen bits must match dex positions");
+    TEST_ASSERT(pokedex_get_bit(snap.caught_bits, 1) && pokedex_get_bit(snap.caught_bits, 25) &&
+                !pokedex_get_bit(snap.caught_bits, 150) && pokedex_get_bit(snap.caught_bits, 386),
+                "FireRed caught bits must match dex positions");
+    TEST_ASSERT((snap.seen_bits[48] & 0xFCu) == 0u, "unused padding bits above #386 must be cleared");
+
+    // Non-0xB9 nationalMagic keeps National Dex locked.
+    gba.ewram[0x24EA4u + 0x001Bu] = 0x00u;
+    TEST_ASSERT(pokemon_read_pokedex_gba(fake_gba_read, &gba.table, cfg, &snap) == 1 &&
+                snap.valid == 1 && snap.national_dex_unlocked == 0,
+                "FireRed non-0xB9 magic must report national_dex_unlocked == 0");
+
+    g_tests_passed++;
+    printf(ANSI_GREEN "  [PASS] test_pokedex_firered_valid" ANSI_RESET "\n");
+}
+
+static void test_pokedex_emerald_valid(void) {
+    printf("Running test_pokedex_emerald_valid...\n");
+    static FakeGba gba;
+    const GameMemoryConfig* cfg = pokemon_get_game_config(GAME_EMERALD);
+    TEST_ASSERT(cfg != NULL, "Emerald config must exist");
+
+    uint8_t seen[52] = {0};
+    uint8_t owned[52] = {0};
+    pokedex_set_bit(seen, 252); // Treecko
+    pokedex_set_bit(seen, 255); // Torchic
+    pokedex_set_bit(seen, 258); // Mudkip
+    pokedex_set_bit(seen, 384); // Rayquaza
+    pokedex_set_bit(owned, 252);
+    pokedex_set_bit(owned, 384);
+
+    setup_emerald_pokedex_fixture(&gba, 0x25A00u, 0x24A54u, seen, owned, 0xDAu);
+
+    PokedexSnapshot snap;
+    TEST_ASSERT(pokemon_read_pokedex_gba(fake_gba_read, &gba.table, cfg, &snap) == 1,
+                "Emerald valid Pokédex read must succeed");
+    TEST_ASSERT(snap.valid == 1 && snap.max_dex_entries == 386 &&
+                snap.national_dex_unlocked == 1 && snap.seen_count == 4 && snap.caught_count == 2,
+                "Emerald counts and nationalMagic 0xDA must match");
+    TEST_ASSERT(pokedex_get_bit(snap.seen_bits, 252) && pokedex_get_bit(snap.seen_bits, 384) &&
+                pokedex_get_bit(snap.caught_bits, 252) && !pokedex_get_bit(snap.caught_bits, 255),
+                "Emerald bit positions must match dex numbers");
+
+    gba.ewram[0x24A54u + 0x001Au] = 0xB9u; // FireRed magic must NOT unlock Emerald National Dex
+    TEST_ASSERT(pokemon_read_pokedex_gba(fake_gba_read, &gba.table, cfg, &snap) == 1 &&
+                snap.valid == 1 && snap.national_dex_unlocked == 0,
+                "Emerald requires 0xDA specifically for National Dex unlock");
+
+    g_tests_passed++;
+    printf(ANSI_GREEN "  [PASS] test_pokedex_emerald_valid" ANSI_RESET "\n");
+}
+
+static void test_pokedex_anticheat_and_subset_fail_closed(void) {
+    printf("Running test_pokedex_anticheat_and_subset_fail_closed...\n");
+    static FakeGba gba;
+    const GameMemoryConfig* fr = pokemon_get_game_config(GAME_FIRERED);
+    const GameMemoryConfig* em = pokemon_get_game_config(GAME_EMERALD);
+
+    uint8_t seen[52] = {0};
+    uint8_t owned[52] = {0};
+    pokedex_set_bit(seen, 1);
+    pokedex_set_bit(seen, 4);
+    pokedex_set_bit(owned, 1);
+
+    // 1. FireRed: SB1 seen1 mismatch fails closed and clears reused snapshot.
+    setup_firered_pokedex_fixture(&gba, 0x2552Cu, 0x24EA4u, seen, owned, 0xB9u);
+    PokedexSnapshot snap;
+    TEST_ASSERT(pokemon_read_pokedex_gba(fake_gba_read, &gba.table, fr, &snap) == 1 && snap.valid == 1,
+                "baseline FireRed read should pass before fault injection");
+    gba.ewram[0x2552Cu + 0x05F8u] ^= 0x02u;
+    TEST_ASSERT(pokemon_read_pokedex_gba(fake_gba_read, &gba.table, fr, &snap) == 0 &&
+                snap.valid == 0 && snap.seen_count == 0 && snap.caught_count == 0 && snap.seen_bits[0] == 0,
+                "FireRed SB1 seen1 mismatch must fail closed and clear snapshot");
+
+    // 2. FireRed: SB1 seen2 mismatch fails closed.
+    setup_firered_pokedex_fixture(&gba, 0x2552Cu, 0x24EA4u, seen, owned, 0xB9u);
+    gba.ewram[0x2552Cu + 0x3A18u + 3u] ^= 0x01u;
+    TEST_ASSERT(pokemon_read_pokedex_gba(fake_gba_read, &gba.table, fr, &snap) == 0 && snap.valid == 0,
+                "FireRed SB1 seen2 mismatch must fail closed");
+
+    // 3. Emerald: SB1 seen1 and seen2 mismatches fail closed.
+    setup_emerald_pokedex_fixture(&gba, 0x25A00u, 0x24A54u, seen, owned, 0xDAu);
+    gba.ewram[0x25A00u + 0x0988u] ^= 0x80u;
+    TEST_ASSERT(pokemon_read_pokedex_gba(fake_gba_read, &gba.table, em, &snap) == 0 && snap.valid == 0,
+                "Emerald SB1 seen1 mismatch must fail closed");
+    setup_emerald_pokedex_fixture(&gba, 0x25A00u, 0x24A54u, seen, owned, 0xDAu);
+    gba.ewram[0x25A00u + 0x3B24u + 51u] ^= 0x01u;
+    TEST_ASSERT(pokemon_read_pokedex_gba(fake_gba_read, &gba.table, em, &snap) == 0 && snap.valid == 0,
+                "Emerald SB1 seen2 mismatch must fail closed");
+
+    // 4. Caught-without-seen corruption (owned & ~seen != 0) fails closed.
+    pokedex_set_bit(owned, 7); // Squirtle caught but NOT in seen!
+    setup_firered_pokedex_fixture(&gba, 0x2552Cu, 0x24EA4u, seen, owned, 0xB9u);
+    TEST_ASSERT(pokemon_read_pokedex_gba(fake_gba_read, &gba.table, fr, &snap) == 0 &&
+                snap.valid == 0 && snap.caught_count == 0,
+                "FireRed caught-without-seen corruption must fail closed");
+    setup_emerald_pokedex_fixture(&gba, 0x25A00u, 0x24A54u, seen, owned, 0xDAu);
+    TEST_ASSERT(pokemon_read_pokedex_gba(fake_gba_read, &gba.table, em, &snap) == 0 &&
+                snap.valid == 0 && snap.caught_count == 0,
+                "Emerald caught-without-seen corruption must fail closed");
+
+    g_tests_passed++;
+    printf(ANSI_GREEN "  [PASS] test_pokedex_anticheat_and_subset_fail_closed" ANSI_RESET "\n");
+}
+
+static void test_pokedex_invalid_pointers_and_unsupported_games(void) {
+    printf("Running test_pokedex_invalid_pointers_and_unsupported_games...\n");
+    static FakeGba gba;
+    const GameMemoryConfig* fr = pokemon_get_game_config(GAME_FIRERED);
+    uint8_t seen[52] = {0};
+    uint8_t owned[52] = {0};
+    pokedex_set_bit(seen, 25);
+    pokedex_set_bit(owned, 25);
+
+    const uint32_t bad_ptrs[] = {
+        0x00000000u,
+        0x01FFFFFCu, // below EWRAM
+        0x02000001u, // misaligned
+        0x02000002u, // misaligned
+        0x0203F000u, // inside EWRAM, but SB1 span overflows EWRAM end
+        0x02040000u, // at EWRAM end
+        0x03005008u, // IWRAM address
+        0x08000000u, // ROM address
+        0xFFFFFFFFu  // wraparound / sentinel
+    };
+    PokedexSnapshot snap;
+    for (size_t i = 0; i < sizeof(bad_ptrs) / sizeof(bad_ptrs[0]); i++) {
+        setup_firered_pokedex_fixture(&gba, 0x2552Cu, 0x24EA4u, seen, owned, 0xB9u);
+        write32_le_t(gba.iwram + 0x5008u, bad_ptrs[i]);
+        TEST_ASSERT(pokemon_read_pokedex_gba(fake_gba_read, &gba.table, fr, &snap) == 0 && snap.valid == 0,
+                    "invalid SaveBlock1 pointer must fail closed");
+    }
+    const uint32_t bad_sb2_ptrs[] = {0u, 0x02000001u, 0x0203FFC0u, 0x03000000u, 0xFFFFFFFFu};
+    for (size_t i = 0; i < sizeof(bad_sb2_ptrs) / sizeof(bad_sb2_ptrs[0]); i++) {
+        setup_firered_pokedex_fixture(&gba, 0x2552Cu, 0x24EA4u, seen, owned, 0xB9u);
+        write32_le_t(gba.iwram + 0x500Cu, bad_sb2_ptrs[i]);
+        TEST_ASSERT(pokemon_read_pokedex_gba(fake_gba_read, &gba.table, fr, &snap) == 0 && snap.valid == 0,
+                    "invalid SaveBlock2 pointer must fail closed");
+    }
+
+    // Unmapped memory map fails closed.
+    fake_gba_init(&gba, false, false);
+    TEST_ASSERT(pokemon_read_pokedex_gba(fake_gba_read, &gba.table, fr, &snap) == 0 && snap.valid == 0,
+                "unmapped memory must fail closed");
+
+    // Unsupported/unverified games and NULL config fail closed without touching memory.
+    unsigned reads = 0;
+    TEST_ASSERT(pokemon_read_pokedex_gba(count_pc_read, &reads, NULL, &snap) == 0 && reads == 0 && snap.valid == 0,
+                "NULL config must fail closed without reading memory");
+    const GbaGameId unsupported[] = {
+        GAME_UNKNOWN, GAME_HEART_AND_SOUL, GAME_UNBOUND,
+        GAME_RADICAL_RED, GAME_GHOST_GREY, GAME_LEAFGREEN, GAME_RUBY, GAME_SAPPHIRE
+    };
+    for (size_t i = 0; i < sizeof(unsupported) / sizeof(unsupported[0]); i++) {
+        const GameMemoryConfig* cfg = pokemon_get_game_config(unsupported[i]);
+        TEST_ASSERT(pokemon_read_pokedex_gba(count_pc_read, &reads, cfg, &snap) == 0 &&
+                    reads == 0 && snap.valid == 0,
+                    "unsupported game must fail closed without reading memory");
+    }
+
+    g_tests_passed++;
+    printf(ANSI_GREEN "  [PASS] test_pokedex_invalid_pointers_and_unsupported_games" ANSI_RESET "\n");
 }

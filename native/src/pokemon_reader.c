@@ -467,6 +467,170 @@ PcBoxAvailability pokemon_read_pc_box_gba(
     return PC_BOX_AVAILABLE;
 }
 
+typedef struct {
+    uint32_t sb1_ptr_addr;
+    uint32_t sb2_ptr_addr;
+    uint32_t sb1_seen1_off;
+    uint32_t sb1_seen2_off;
+    uint32_t sb2_owned_off;
+    uint32_t sb2_seen_off;
+    uint32_t sb2_nat_magic_off;
+    uint8_t  nat_magic_val;
+    uint32_t dex_bytes;
+    int      max_dex_entries;
+} PokedexLayout;
+
+static bool pokedex_layout_for_game(GbaGameId game_id, PokedexLayout* out_layout) {
+    if (!out_layout) return false;
+    switch (game_id) {
+        case GAME_FIRERED:
+            out_layout->sb1_ptr_addr      = 0x03005008u;
+            out_layout->sb2_ptr_addr      = 0x0300500Cu;
+            out_layout->sb1_seen1_off     = 0x05F8u;
+            out_layout->sb1_seen2_off     = 0x3A18u;
+            out_layout->sb2_owned_off     = 0x0028u;
+            out_layout->sb2_seen_off      = 0x005Cu;
+            out_layout->sb2_nat_magic_off = 0x001Bu;
+            out_layout->nat_magic_val     = 0xB9u;
+            out_layout->dex_bytes         = 52u;
+            out_layout->max_dex_entries   = 386;
+            return true;
+        case GAME_EMERALD:
+            out_layout->sb1_ptr_addr      = 0x03005D8Cu;
+            out_layout->sb2_ptr_addr      = 0x03005D90u;
+            out_layout->sb1_seen1_off     = 0x0988u;
+            out_layout->sb1_seen2_off     = 0x3B24u;
+            out_layout->sb2_owned_off     = 0x0028u;
+            out_layout->sb2_seen_off      = 0x005Cu;
+            out_layout->sb2_nat_magic_off = 0x001Au;
+            out_layout->nat_magic_val     = 0xDAu;
+            out_layout->dex_bytes         = 52u;
+            out_layout->max_dex_entries   = 386;
+            return true;
+        default:
+            return false;
+    }
+}
+
+static bool pokedex_ptr_valid_in_ewram(uint32_t base, uint32_t required_span) {
+    if ((base & 3u) != 0u) return false;
+    if (required_span == 0u || required_span > DUALDEX_GBA_EWRAM_SIZE) return false;
+    const uint32_t ewram_start = DUALDEX_GBA_EWRAM_BASE;
+    const uint32_t ewram_end = DUALDEX_GBA_EWRAM_BASE + DUALDEX_GBA_EWRAM_SIZE;
+    return base >= ewram_start && base <= ewram_end - required_span;
+}
+
+static int pokedex_popcount_bits(const uint8_t* bits, int max_entries) {
+    int count = 0;
+    for (int i = 0; i < max_entries; i++) {
+        if ((bits[i >> 3] & (uint8_t)(1u << (i & 7))) != 0u) {
+            count++;
+        }
+    }
+    return count;
+}
+
+int pokemon_read_pokedex_gba(
+    DualDexGbaReadFn read,
+    void* user,
+    const GameMemoryConfig* cfg,
+    PokedexSnapshot* out
+) {
+    if (!out) return 0;
+    memset(out, 0, sizeof(*out));
+    if (!read || !config_is_usable(cfg)) return 0;
+
+    PokedexLayout layout;
+    if (!pokedex_layout_for_game(cfg->game_id, &layout)) {
+        return 0;
+    }
+    if (layout.dex_bytes == 0u || layout.dex_bytes > DUALDEX_POKEDEX_MAX_BYTES ||
+        layout.max_dex_entries <= 0 ||
+        (uint32_t)layout.max_dex_entries > layout.dex_bytes * 8u) {
+        return 0;
+    }
+
+    uint32_t sb1_needed = layout.sb1_seen1_off + layout.dex_bytes;
+    if (layout.sb1_seen2_off + layout.dex_bytes > sb1_needed) {
+        sb1_needed = layout.sb1_seen2_off + layout.dex_bytes;
+    }
+    uint32_t sb2_needed = layout.sb2_owned_off + layout.dex_bytes;
+    if (layout.sb2_seen_off + layout.dex_bytes > sb2_needed) {
+        sb2_needed = layout.sb2_seen_off + layout.dex_bytes;
+    }
+    if (layout.sb2_nat_magic_off + 1u > sb2_needed) {
+        sb2_needed = layout.sb2_nat_magic_off + 1u;
+    }
+
+    uint8_t ptr_raw[4];
+    if (!read(user, layout.sb1_ptr_addr, ptr_raw, sizeof(ptr_raw))) return 0;
+    const uint32_t sb1_base = read32_le(ptr_raw);
+    if (!read(user, layout.sb2_ptr_addr, ptr_raw, sizeof(ptr_raw))) return 0;
+    const uint32_t sb2_base = read32_le(ptr_raw);
+
+    if (!pokedex_ptr_valid_in_ewram(sb1_base, sb1_needed) ||
+        !pokedex_ptr_valid_in_ewram(sb2_base, sb2_needed)) {
+        return 0;
+    }
+
+    uint8_t owned[DUALDEX_POKEDEX_MAX_BYTES];
+    uint8_t seen[DUALDEX_POKEDEX_MAX_BYTES];
+    uint8_t seen1[DUALDEX_POKEDEX_MAX_BYTES];
+    uint8_t seen2[DUALDEX_POKEDEX_MAX_BYTES];
+    uint8_t nat_magic = 0u;
+
+    if (!read(user, sb2_base + layout.sb2_owned_off, owned, layout.dex_bytes) ||
+        !read(user, sb2_base + layout.sb2_seen_off, seen, layout.dex_bytes) ||
+        !read(user, sb1_base + layout.sb1_seen1_off, seen1, layout.dex_bytes) ||
+        !read(user, sb1_base + layout.sb1_seen2_off, seen2, layout.dex_bytes) ||
+        !read(user, sb2_base + layout.sb2_nat_magic_off, &nat_magic, 1u)) {
+        return 0;
+    }
+
+    // Anti-cheat invariant: SaveBlock2 seen must match both SaveBlock1 mirror copies.
+    if (memcmp(seen, seen1, layout.dex_bytes) != 0 ||
+        memcmp(seen, seen2, layout.dex_bytes) != 0) {
+        return 0;
+    }
+
+    // Structural invariant: caught must be a subset of seen across every byte.
+    for (uint32_t i = 0; i < layout.dex_bytes; i++) {
+        if ((owned[i] & (uint8_t)(~seen[i])) != 0u) {
+            return 0;
+        }
+    }
+
+    memcpy(out->seen_bits, seen, layout.dex_bytes);
+    memcpy(out->caught_bits, owned, layout.dex_bytes);
+
+    // Clear trailing padding bits beyond max_dex_entries so stored bits match counts exactly.
+    const uint32_t full_bytes = (uint32_t)layout.max_dex_entries / 8u;
+    const uint32_t rem_bits = (uint32_t)layout.max_dex_entries % 8u;
+    if (full_bytes < layout.dex_bytes) {
+        if (rem_bits > 0u) {
+            const uint8_t mask = (uint8_t)((1u << rem_bits) - 1u);
+            out->seen_bits[full_bytes] &= mask;
+            out->caught_bits[full_bytes] &= mask;
+            for (uint32_t i = full_bytes + 1u; i < layout.dex_bytes; i++) {
+                out->seen_bits[i] = 0u;
+                out->caught_bits[i] = 0u;
+            }
+        } else {
+            for (uint32_t i = full_bytes; i < layout.dex_bytes; i++) {
+                out->seen_bits[i] = 0u;
+                out->caught_bits[i] = 0u;
+            }
+        }
+    }
+
+    out->valid = 1;
+    out->max_dex_entries = layout.max_dex_entries;
+    out->national_dex_unlocked = (nat_magic == layout.nat_magic_val) ? 1 : 0;
+    out->seen_count = pokedex_popcount_bits(out->seen_bits, layout.max_dex_entries);
+    out->caught_count = pokedex_popcount_bits(out->caught_bits, layout.max_dex_entries);
+    return 1;
+}
+
 static uint32_t s_cached_player_party_offset = 0;
 static uint32_t s_cached_enemy_party_offset = 0;
 

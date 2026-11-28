@@ -452,6 +452,48 @@ PcBoxAvailability pokemon_read_pc_box_gba(
     DualDexGbaReadFn read, void* user, GbaGameId game_id, int box_index, PcBoxRawSnapshot* out
 );
 
+/** Maximum byte width of Pokédex seen/caught bitfields (160 bytes = 1280 bits). */
+#define DUALDEX_POKEDEX_MAX_BYTES 160
+
+/**
+ * Point-in-time, anti-cheat-verified Pokédex seen/caught snapshot.
+ *
+ * Bit `(dexNum - 1)` in `seen_bits` / `caught_bits` corresponds to National Dex #`dexNum`
+ * (`1 .. max_dex_entries`). When `valid == 0`, all fields are zeroed and callers must treat
+ * live Pokédex state as unavailable rather than empty.
+ */
+typedef struct {
+    int valid;                                    // 1 = read verified, 0 = unavailable / failed closed
+    int max_dex_entries;                          // e.g. 386 for vanilla Gen III, up to 1280 for Expansion
+    int national_dex_unlocked;                    // 0 or 1
+    uint8_t seen_bits[DUALDEX_POKEDEX_MAX_BYTES]; // bit (dexNum - 1)
+    uint8_t caught_bits[DUALDEX_POKEDEX_MAX_BYTES];
+    int seen_count;
+    int caught_count;
+} PokedexSnapshot;
+
+/**
+ * Read the live Pokédex seen/caught bitfields and National Dex unlock flag through the
+ * bounds-checked absolute-address reader.
+ *
+ * Fail-closed contract:
+ *   - `*out` is zeroed on entry and remains zeroed (`valid == 0`) on every failure;
+ *   - only layouts with proven SaveBlock1/SaveBlock2 Pokédex offsets (currently vanilla FireRed
+ *     and vanilla Emerald) are read; all other profiles return 0 without touching memory;
+ *   - `gSaveBlock1Ptr` and `gSaveBlock2Ptr` must resolve to 4-byte-aligned EWRAM addresses
+ *     whose required SaveBlock spans stay inside EWRAM;
+ *   - SaveBlock2 `seen` must match BOTH SaveBlock1 anti-cheat copies (`seen1` and `seen2`);
+ *   - `caught` must be a subset of `seen` (`(owned[i] & ~seen[i]) == 0` for all bytes).
+ *
+ * @return 1 when `out->valid == 1`, 0 otherwise.
+ */
+int pokemon_read_pokedex_gba(
+    DualDexGbaReadFn read,
+    void* user,
+    const GameMemoryConfig* cfg,
+    PokedexSnapshot* out
+);
+
 /**
  * Parse the active player party from a 256 KB EWRAM buffer.
  *

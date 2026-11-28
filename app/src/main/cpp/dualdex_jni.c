@@ -363,6 +363,60 @@ Java_com_dualdex_pokemon_PokemonBridge_readPlayerLocation(
     );
 }
 
+static void write32_le_buf(uint8_t* dst, uint32_t value) {
+    dst[0] = (uint8_t)(value & 0xFFu);
+    dst[1] = (uint8_t)((value >> 8) & 0xFFu);
+    dst[2] = (uint8_t)((value >> 16) & 0xFFu);
+    dst[3] = (uint8_t)((value >> 24) & 0xFFu);
+}
+
+/**
+ * Live Pokédex seen/caught bitfields from the running Libretro core.
+ *
+ * Wire format (336 bytes):
+ *   [0..3]     max_dex_entries (int32 LE)
+ *   [4..7]     national_dex_unlocked (int32 LE: 0 or 1)
+ *   [8..11]    seen_count (int32 LE)
+ *   [12..15]   caught_count (int32 LE)
+ *   [16..175]  seen_bits[160]
+ *   [176..335] caught_bits[160]
+ *
+ * Returns NULL when unavailable or when anti-cheat/bounds verification fails closed.
+ */
+JNIEXPORT jbyteArray JNICALL
+Java_com_dualdex_pokemon_PokemonBridge_nativeReadPokedex(
+    JNIEnv* env,
+    jobject thiz,
+    jint game_id
+) {
+    (void)thiz;
+    const GameMemoryConfig* cfg = pokemon_get_game_config((GbaGameId)game_id);
+    if (!cfg) return NULL;
+
+    PokedexSnapshot snapshot;
+    if (!pokemon_read_pokedex_gba(jni_gba_read_cb, NULL, cfg, &snapshot) || !snapshot.valid) {
+        return NULL;
+    }
+
+    enum { HEADER_BYTES = 16, WIRE_BYTES = HEADER_BYTES + 2 * DUALDEX_POKEDEX_MAX_BYTES };
+    uint8_t wire[WIRE_BYTES];
+    write32_le_buf(wire + 0, (uint32_t)snapshot.max_dex_entries);
+    write32_le_buf(wire + 4, (uint32_t)snapshot.national_dex_unlocked);
+    write32_le_buf(wire + 8, (uint32_t)snapshot.seen_count);
+    write32_le_buf(wire + 12, (uint32_t)snapshot.caught_count);
+    memcpy(wire + HEADER_BYTES, snapshot.seen_bits, DUALDEX_POKEDEX_MAX_BYTES);
+    memcpy(wire + HEADER_BYTES + DUALDEX_POKEDEX_MAX_BYTES, snapshot.caught_bits, DUALDEX_POKEDEX_MAX_BYTES);
+
+    jbyteArray result = (*env)->NewByteArray(env, (jsize)WIRE_BYTES);
+    if (!result) return NULL;
+    (*env)->SetByteArrayRegion(env, result, 0, (jsize)WIRE_BYTES, (const jbyte*)wire);
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->DeleteLocalRef(env, result);
+        return NULL;
+    }
+    return result;
+}
+
 // -------------------------------------------------------------
 // Libretro Emulator Host JNI
 // -------------------------------------------------------------

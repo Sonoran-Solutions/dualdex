@@ -1,5 +1,8 @@
 package com.dualdex.emulator
 
+import java.io.File
+import java.security.MessageDigest
+
 /**
  * Verified provenance metadata for the bundled mGBA libretro core shared libraries.
  *
@@ -14,6 +17,8 @@ object CoreProvenance {
     const val TOOLCHAIN_SUMMARY = "NDK r27c / clang 18.0.3"
     const val LICENSE_SPDX = "MPL-2.0"
 
+    private val SHA256_HEX_REGEX = Regex("^[0-9a-fA-F]{64}$")
+
     val PINNED_SHA256_BY_ABI: Map<String, String> = mapOf(
         "arm64-v8a" to "84c3b528dd71727bef2f8c388c153675e865435316b67142128df0a87d9a6805",
         "x86_64" to "ddb02b2bf406a0a42795c9f7feb5a1f34e2fcc50abe531eb2f4bc14ddcb9db11"
@@ -24,36 +29,42 @@ object CoreProvenance {
      *
      * - Missing (`null` or blank) [locatedFilename] reports `"missing (...)"`.
      * - Pinned version/commit/toolchain/license provenance is reserved strictly for the canonical
-     *   packaged library ([CANONICAL_FILENAME]) or an explicitly verified pinned SHA-256 digest.
-     * - Unverified fallback binaries (e.g. `mgba_libretro.so`) or mismatched digests are reported
-     *   honestly as unverified without fabricating packaged provenance.
+     *   packaged library ([CANONICAL_FILENAME]) whose actual [locatedSha256] matches the pinned
+     *   ABI digest.
+     * - Missing, malformed, or mismatched digests (and fallback filenames) are reported honestly
+     *   as unverified without fabricating packaged provenance.
      */
     fun diagnosticsSummary(
         cpuAbi: String? = null,
-        locatedFilename: String? = CANONICAL_FILENAME,
+        locatedFilename: String? = null,
         locatedSha256: String? = null
     ): String {
-        val filename = locatedFilename?.trim().orEmpty()
-        if (filename.isEmpty()) {
+        val safeFilename = locatedFilename
+            ?.trim()
+            ?.substringAfterLast('/')
+            ?.substringAfterLast('\\')
+            .orEmpty()
+        if (safeFilename.isEmpty()) {
             return "missing ($CANONICAL_FILENAME not found)"
         }
 
-        val normalizedAbi = cpuAbi?.trim()?.lowercase()?.takeIf { it in PINNED_SHA256_BY_ABI }
-        val normalizedSha = locatedSha256?.trim()?.lowercase()?.takeIf { it.length == 64 }
+        val trimmedAbi = cpuAbi?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        val normalizedAbi = trimmedAbi?.takeIf { it in PINNED_SHA256_BY_ABI }
         val expectedPinnedSha = normalizedAbi?.let { PINNED_SHA256_BY_ABI[it] }
+        val rawSha = locatedSha256?.trim()
+        val validHexSha = rawSha?.takeIf { SHA256_HEX_REGEX.matches(it) }
 
-        val isPinnedVerified = when {
-            normalizedSha != null && expectedPinnedSha != null ->
-                filename == CANONICAL_FILENAME && normalizedSha.equals(expectedPinnedSha, ignoreCase = true)
-            normalizedSha != null ->
-                PINNED_SHA256_BY_ABI.values.any { it.equals(normalizedSha, ignoreCase = true) }
-            else ->
-                filename == CANONICAL_FILENAME
-        }
+        val isPinnedVerified = safeFilename == CANONICAL_FILENAME &&
+            validHexSha != null &&
+            when {
+                expectedPinnedSha != null -> validHexSha.equals(expectedPinnedSha, ignoreCase = true)
+                trimmedAbi == null -> PINNED_SHA256_BY_ABI.values.any { it.equals(validHexSha, ignoreCase = true) }
+                else -> false
+            }
 
         if (!isPinnedVerified) {
             val abiSuffix = normalizedAbi?.let { ", $it" }.orEmpty()
-            return "mGBA (libretro, unverified binary: $filename$abiSuffix)"
+            return "mGBA (libretro, unverified binary: $safeFilename$abiSuffix)"
         }
 
         val details = buildList {
@@ -65,4 +76,33 @@ object CoreProvenance {
         }
         return "mGBA $EMBEDDED_PROJECT_VERSION (${details.joinToString(", ")})"
     }
+
+    /**
+     * Computes the actual SHA-256 of [coreFile] and formats a verified diagnostics summary
+     * without leaking full filesystem paths.
+     */
+    fun diagnosticsSummaryForFile(coreFile: File?, cpuAbi: String? = null): String {
+        if (coreFile == null || !coreFile.isFile || !coreFile.canRead()) {
+            return diagnosticsSummary(cpuAbi = cpuAbi, locatedFilename = null, locatedSha256 = null)
+        }
+        val digest = computeSha256(coreFile)
+        return diagnosticsSummary(
+            cpuAbi = cpuAbi,
+            locatedFilename = coreFile.name,
+            locatedSha256 = digest
+        )
+    }
+
+    internal fun computeSha256(file: File): String? = runCatching {
+        val md = MessageDigest.getInstance("SHA-256")
+        val buffer = ByteArray(16 * 1024)
+        file.inputStream().use { input ->
+            while (true) {
+                val read = input.read(buffer)
+                if (read <= 0) break
+                md.update(buffer, 0, read)
+            }
+        }
+        md.digest().joinToString("") { "%02x".format(it) }
+    }.getOrNull()
 }

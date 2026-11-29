@@ -39,9 +39,13 @@ object SaveBackupExporter {
     @Volatile
     var requestBackupExport: (() -> Unit)? = null
 
-    /** Internal test seam to simulate a failure while closing/finishing a staged ZIP. */
+    /** Internal test seam to inject `fd.sync()` failures during backup staging/export. */
     @Volatile
-    internal var beforeFinishHookForTest: (() -> Unit)? = null
+    internal var syncHookForTest: ((FileOutputStream) -> Unit)? = null
+
+    /** Internal test seam to inject atomic move failures (e.g. `AtomicMoveNotSupportedException`). */
+    @Volatile
+    internal var moveFileHookForTest: ((Path, Path) -> Unit)? = null
 
     data class BackupEntry(
         val archivePath: String,
@@ -224,6 +228,34 @@ object SaveBackupExporter {
         stagingDir: File? = null,
         storageSchemaVersion: Int = StorageSchemaMigration.CURRENT_STORAGE_SCHEMA_VERSION,
         exportedAtMs: Long = System.currentTimeMillis()
+    ): StagedBackup = stageBackupArchiveInternal(
+        canonicalBaseDir = canonicalBaseDir,
+        stagingDir = stagingDir,
+        storageSchemaVersion = storageSchemaVersion,
+        exportedAtMs = exportedAtMs,
+        outputStreamWrapper = null
+    )
+
+    internal fun stageBackupArchive(
+        canonicalBaseDir: File,
+        stagingDir: File?,
+        storageSchemaVersion: Int,
+        exportedAtMs: Long,
+        outputStreamWrapper: ((OutputStream) -> OutputStream)?
+    ): StagedBackup = stageBackupArchiveInternal(
+        canonicalBaseDir = canonicalBaseDir,
+        stagingDir = stagingDir,
+        storageSchemaVersion = storageSchemaVersion,
+        exportedAtMs = exportedAtMs,
+        outputStreamWrapper = outputStreamWrapper
+    )
+
+    private fun stageBackupArchiveInternal(
+        canonicalBaseDir: File,
+        stagingDir: File?,
+        storageSchemaVersion: Int,
+        exportedAtMs: Long,
+        outputStreamWrapper: ((OutputStream) -> OutputStream)?
     ): StagedBackup {
         val tempZip = try {
             if (stagingDir != null) {
@@ -239,7 +271,11 @@ object SaveBackupExporter {
             runCatching { Log.w(TAG, "Failed to create staging temp file for backup: ${e.message}", e) }
             return StagedBackup.Failed(
                 ExportResult.Failure(
-                    UserFacingErrorMapper.fromThrowable(e, UserFacingErrorMapper.ErrorOperation.BACKUP_EXPORT),
+                    UserFacingErrorMapper.fromThrowable(
+                        e,
+                        UserFacingErrorMapper.ErrorOperation.BACKUP_EXPORT,
+                        isLocalCachePath = true
+                    ),
                     e
                 )
             )
@@ -251,10 +287,18 @@ object SaveBackupExporter {
                     canonicalBaseDir = canonicalBaseDir,
                     outputStream = fos,
                     storageSchemaVersion = storageSchemaVersion,
-                    exportedAtMs = exportedAtMs
-                ).also {
-                    fos.flush()
-                    runCatching { fos.fd.sync() }
+                    exportedAtMs = exportedAtMs,
+                    outputStreamWrapper = outputStreamWrapper
+                ).also { res ->
+                    if (res is ExportResult.Success) {
+                        fos.flush()
+                        val hook = syncHookForTest
+                        if (hook != null) {
+                            hook(fos)
+                        } else {
+                            fos.fd.sync()
+                        }
+                    }
                 }
             }
             when (writeResult) {
@@ -269,7 +313,11 @@ object SaveBackupExporter {
             runCatching { Log.w(TAG, "Failed staging backup archive: ${e.message}", e) }
             StagedBackup.Failed(
                 ExportResult.Failure(
-                    UserFacingErrorMapper.fromThrowable(e, UserFacingErrorMapper.ErrorOperation.BACKUP_EXPORT),
+                    UserFacingErrorMapper.fromThrowable(
+                        e,
+                        UserFacingErrorMapper.ErrorOperation.BACKUP_EXPORT,
+                        isLocalCachePath = true
+                    ),
                     e
                 )
             )
@@ -286,11 +334,46 @@ object SaveBackupExporter {
         destFile: File,
         storageSchemaVersion: Int = StorageSchemaMigration.CURRENT_STORAGE_SCHEMA_VERSION,
         exportedAtMs: Long = System.currentTimeMillis()
+    ): ExportResult = exportToFileInternal(
+        canonicalBaseDir = canonicalBaseDir,
+        destFile = destFile,
+        storageSchemaVersion = storageSchemaVersion,
+        exportedAtMs = exportedAtMs,
+        outputStreamWrapper = null
+    )
+
+    internal fun exportToFile(
+        canonicalBaseDir: File,
+        destFile: File,
+        storageSchemaVersion: Int,
+        exportedAtMs: Long,
+        outputStreamWrapper: ((OutputStream) -> OutputStream)?
+    ): ExportResult = exportToFileInternal(
+        canonicalBaseDir = canonicalBaseDir,
+        destFile = destFile,
+        storageSchemaVersion = storageSchemaVersion,
+        exportedAtMs = exportedAtMs,
+        outputStreamWrapper = outputStreamWrapper
+    )
+
+    private fun exportToFileInternal(
+        canonicalBaseDir: File,
+        destFile: File,
+        storageSchemaVersion: Int,
+        exportedAtMs: Long,
+        outputStreamWrapper: ((OutputStream) -> OutputStream)?
     ): ExportResult {
+        val fileName = destFile.name
+        if (fileName.isEmpty() || fileName == "." || fileName == ".." || !isSafeArchiveComponent(fileName)) {
+            return ExportResult.Failure(UserFacingErrorMapper.backupExportFailed())
+        }
         val parent = destFile.parentFile ?: return ExportResult.Failure(
             UserFacingErrorMapper.backupExportFailed()
         )
         val destPath = destFile.toPath()
+        if (hasParentTraversalComponent(destPath) || hasParentTraversalComponent(destPath.toAbsolutePath())) {
+            return ExportResult.Failure(UserFacingErrorMapper.backupExportFailed())
+        }
         if (Files.isSymbolicLink(destPath)) {
             return ExportResult.Failure(UserFacingErrorMapper.backupExportFailed())
         }
@@ -307,13 +390,22 @@ object SaveBackupExporter {
         } catch (e: Exception) {
             runCatching { Log.w(TAG, "Failed resolving saves root: ${e.message}", e) }
             return ExportResult.Failure(
-                UserFacingErrorMapper.fromThrowable(e, UserFacingErrorMapper.ErrorOperation.BACKUP_EXPORT),
+                UserFacingErrorMapper.fromThrowable(
+                    e,
+                    UserFacingErrorMapper.ErrorOperation.BACKUP_EXPORT,
+                    isLocalCachePath = true
+                ),
                 e
             )
         }
 
-        val resolvedDestPath = resolvePathWithRealAncestor(destPath)
-        if (resolvedDestPath.startsWith(canonicalRootRealPath)) {
+        val preCreateResolvedDest = try {
+            resolvePathWithRealAncestor(destPath)
+        } catch (e: Exception) {
+            runCatching { Log.w(TAG, "Refusing unsafe backup destination path: ${e.message}", e) }
+            return ExportResult.Failure(UserFacingErrorMapper.backupExportFailed(), e)
+        }
+        if (preCreateResolvedDest.startsWith(canonicalRootRealPath)) {
             return ExportResult.Failure(
                 "Choose a backup destination outside DualDex internal save storage."
             )
@@ -321,24 +413,58 @@ object SaveBackupExporter {
 
         val parentPath = parent.toPath()
         try {
-            if (!Files.exists(parentPath)) {
+            if (!Files.exists(parentPath, LinkOption.NOFOLLOW_LINKS)) {
                 Files.createDirectories(parentPath)
             }
         } catch (e: Exception) {
             runCatching { Log.w(TAG, "Failed creating backup parent directory: ${e.message}", e) }
             return ExportResult.Failure(
-                UserFacingErrorMapper.fromThrowable(e, UserFacingErrorMapper.ErrorOperation.BACKUP_EXPORT),
+                UserFacingErrorMapper.fromThrowable(
+                    e,
+                    UserFacingErrorMapper.ErrorOperation.BACKUP_EXPORT,
+                    isLocalCachePath = true
+                ),
                 e
             )
         }
 
-        val safePrefix = (destFile.name.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(32).padEnd(3, '_')) + "."
+        val resolvedParent = try {
+            parentPath.toRealPath()
+        } catch (e: Exception) {
+            runCatching { Log.w(TAG, "Failed resolving backup parent directory: ${e.message}", e) }
+            return ExportResult.Failure(
+                UserFacingErrorMapper.fromThrowable(
+                    e,
+                    UserFacingErrorMapper.ErrorOperation.BACKUP_EXPORT,
+                    isLocalCachePath = true
+                ),
+                e
+            )
+        }
+        if (!Files.isDirectory(resolvedParent, LinkOption.NOFOLLOW_LINKS)) {
+            return ExportResult.Failure(UserFacingErrorMapper.backupExportFailed())
+        }
+        val targetPath = resolvedParent.resolve(fileName)
+        if (resolvedParent.startsWith(canonicalRootRealPath) || targetPath.startsWith(canonicalRootRealPath)) {
+            return ExportResult.Failure(
+                "Choose a backup destination outside DualDex internal save storage."
+            )
+        }
+        if (Files.isSymbolicLink(targetPath)) {
+            return ExportResult.Failure(UserFacingErrorMapper.backupExportFailed())
+        }
+
+        val safePrefix = (fileName.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(32).padEnd(3, '_')) + "."
         val tmpPath: Path = try {
-            Files.createTempFile(parentPath, safePrefix, ".tmp")
+            Files.createTempFile(resolvedParent, safePrefix, ".tmp")
         } catch (e: Exception) {
             runCatching { Log.w(TAG, "Failed creating temp archive file: ${e.message}", e) }
             return ExportResult.Failure(
-                UserFacingErrorMapper.fromThrowable(e, UserFacingErrorMapper.ErrorOperation.BACKUP_EXPORT),
+                UserFacingErrorMapper.fromThrowable(
+                    e,
+                    UserFacingErrorMapper.ErrorOperation.BACKUP_EXPORT,
+                    isLocalCachePath = true
+                ),
                 e
             )
         }
@@ -349,11 +475,17 @@ object SaveBackupExporter {
                     canonicalBaseDir = canonicalBaseDir,
                     outputStream = fos,
                     storageSchemaVersion = storageSchemaVersion,
-                    exportedAtMs = exportedAtMs
+                    exportedAtMs = exportedAtMs,
+                    outputStreamWrapper = outputStreamWrapper
                 ).also { res ->
                     if (res is ExportResult.Success) {
                         fos.flush()
-                        runCatching { fos.fd.sync() }
+                        val hook = syncHookForTest
+                        if (hook != null) {
+                            hook(fos)
+                        } else {
+                            fos.fd.sync()
+                        }
                     }
                 }
             }
@@ -362,26 +494,37 @@ object SaveBackupExporter {
             }
 
             try {
-                Files.move(
-                    tmpPath,
-                    destPath,
-                    StandardCopyOption.ATOMIC_MOVE,
-                    StandardCopyOption.REPLACE_EXISTING
-                )
-            } catch (_: AtomicMoveNotSupportedException) {
-                Files.move(tmpPath, destPath, StandardCopyOption.REPLACE_EXISTING)
-            } catch (_: UnsupportedOperationException) {
-                Files.move(tmpPath, destPath, StandardCopyOption.REPLACE_EXISTING)
+                val moveHook = moveFileHookForTest
+                if (moveHook != null) {
+                    moveHook(tmpPath, targetPath)
+                } else {
+                    Files.move(
+                        tmpPath,
+                        targetPath,
+                        StandardCopyOption.ATOMIC_MOVE,
+                        StandardCopyOption.REPLACE_EXISTING
+                    )
+                }
+            } catch (e: AtomicMoveNotSupportedException) {
+                runCatching { Log.w(TAG, "Atomic move not supported for backup destination: ${e.message}", e) }
+                return ExportResult.Failure(UserFacingErrorMapper.backupExportFailed(), e)
+            } catch (e: UnsupportedOperationException) {
+                runCatching { Log.w(TAG, "Atomic move unsupported for backup destination: ${e.message}", e) }
+                return ExportResult.Failure(UserFacingErrorMapper.backupExportFailed(), e)
             }
 
-            if (!Files.isRegularFile(destPath, LinkOption.NOFOLLOW_LINKS) || Files.size(destPath) == 0L) {
+            if (!Files.isRegularFile(targetPath, LinkOption.NOFOLLOW_LINKS) || Files.size(targetPath) == 0L) {
                 return ExportResult.Failure(UserFacingErrorMapper.backupExportFailed())
             }
             result
         } catch (e: Exception) {
             runCatching { Log.w(TAG, "Backup file export failed: ${e.message}", e) }
             ExportResult.Failure(
-                UserFacingErrorMapper.fromThrowable(e, UserFacingErrorMapper.ErrorOperation.BACKUP_EXPORT),
+                UserFacingErrorMapper.fromThrowable(
+                    e,
+                    UserFacingErrorMapper.ErrorOperation.BACKUP_EXPORT,
+                    isLocalCachePath = true
+                ),
                 e
             )
         } finally {
@@ -441,25 +584,48 @@ object SaveBackupExporter {
         canonicalBaseDir: File,
         outputStream: OutputStream,
         storageSchemaVersion: Int,
-        exportedAtMs: Long
+        exportedAtMs: Long,
+        outputStreamWrapper: ((OutputStream) -> OutputStream)? = null
     ): ExportResult {
         return try {
+            val rootPath = canonicalBaseDir.toPath()
+            if (Files.isSymbolicLink(rootPath) ||
+                !Files.exists(rootPath, LinkOption.NOFOLLOW_LINKS) ||
+                !Files.isDirectory(rootPath, LinkOption.NOFOLLOW_LINKS) ||
+                !Files.isReadable(rootPath)
+            ) {
+                throw IOException("Canonical saves root directory is missing or unreadable")
+            }
+            val canonicalRootRealPath = rootPath.toRealPath()
+
             val collected = collectBackupFiles(canonicalBaseDir)
             val entries = ArrayList<BackupEntry>(collected.size)
             val buffer = ByteArray(STREAM_BUFFER_SIZE)
 
+            val wrappedOutputStream = outputStreamWrapper?.invoke(outputStream) ?: outputStream
             val countingStream = CountingOutputStream(
-                BufferedOutputStream(NonClosingOutputStream(outputStream), STREAM_BUFFER_SIZE)
+                BufferedOutputStream(NonClosingOutputStream(wrappedOutputStream), STREAM_BUFFER_SIZE)
             )
             ZipOutputStream(countingStream).use { zip ->
                 for ((romKey, file) in collected) {
+                    val filePath = file.toPath()
+                    if (Files.isSymbolicLink(filePath) ||
+                        !Files.isRegularFile(filePath, LinkOption.NOFOLLOW_LINKS)
+                    ) {
+                        throw IOException("Refusing symlink or non-regular save file in $romKey")
+                    }
+                    val fileRealPath = filePath.toRealPath()
+                    if (!fileRealPath.startsWith(canonicalRootRealPath)) {
+                        throw IOException("Refusing save file escaping canonical saves root")
+                    }
+
                     val fileName = file.name
                     val archivePath = "saves/$romKey/$fileName"
                     val lastModifiedMs = file.lastModified()
                     val digest = MessageDigest.getInstance("SHA-256")
                     var totalBytes = 0L
 
-                    FileInputStream(file).use { input ->
+                    Files.newInputStream(filePath, LinkOption.NOFOLLOW_LINKS).use { input ->
                         val firstRead = input.read(buffer)
                         if (firstRead <= 0) {
                             return@use
@@ -509,7 +675,6 @@ object SaveBackupExporter {
                 zip.putNextEntry(manifestEntry)
                 zip.write(manifestBytes)
                 zip.closeEntry()
-                beforeFinishHookForTest?.invoke()
                 zip.finish()
                 zip.flush()
             }
@@ -524,14 +689,32 @@ object SaveBackupExporter {
         } catch (e: Exception) {
             runCatching { Log.w(TAG, "Writing backup ZIP failed: ${e.message}", e) }
             ExportResult.Failure(
-                UserFacingErrorMapper.fromThrowable(e, UserFacingErrorMapper.ErrorOperation.BACKUP_EXPORT),
+                UserFacingErrorMapper.fromThrowable(
+                    e,
+                    UserFacingErrorMapper.ErrorOperation.BACKUP_EXPORT,
+                    isLocalCachePath = true
+                ),
                 e
             )
         }
     }
 
+    private fun hasParentTraversalComponent(path: Path): Boolean {
+        for (i in 0 until path.nameCount) {
+            val part = path.getName(i).toString()
+            if (part == "..") return true
+        }
+        return false
+    }
+
     private fun resolvePathWithRealAncestor(path: Path): Path {
-        val abs = path.toAbsolutePath().normalize()
+        if (hasParentTraversalComponent(path)) {
+            throw IOException("Refusing parent-traversal component in backup destination path")
+        }
+        val abs = path.toAbsolutePath()
+        if (hasParentTraversalComponent(abs)) {
+            throw IOException("Refusing parent-traversal component in backup destination path")
+        }
         var cur: Path? = abs
         val missingParts = ArrayDeque<Path>()
         while (cur != null && !Files.exists(cur, LinkOption.NOFOLLOW_LINKS)) {

@@ -55,7 +55,7 @@ object ControllerMappingSummary {
         }
         val expectedMask = InputManager.BTN_SELECT or InputManager.BTN_R
         return if (ffChord?.mask == expectedMask) {
-            "Toggle Fast-forward (fixed chord, 1x / last step)"
+            "Toggle Fast-forward (fixed chord, 1x / last step; completing button Select or R1 is withheld from game)"
         } else {
             "Unbound"
         }

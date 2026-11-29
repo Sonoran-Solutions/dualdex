@@ -9,6 +9,7 @@ import com.dualdex.settings.SettingsManager
 import java.io.File
 import java.io.FileInputStream
 import java.io.InputStream
+import java.io.OutputStream
 import java.security.MessageDigest
 
 open class SafMirrorStore(private val context: Context? = null) {
@@ -55,6 +56,9 @@ open class SafMirrorStore(private val context: Context? = null) {
         }
     }
 
+    internal open fun openMirrorOutputStream(doc: DocumentFile): OutputStream? =
+        context?.contentResolver?.openOutputStream(doc.uri)
+
     /**
      * Mirror a single canonical file to SAF storage.
      */
@@ -83,11 +87,16 @@ open class SafMirrorStore(private val context: Context? = null) {
                 ?: romDir.createFile("application/octet-stream", fileName)
                 ?: return MirrorStatus.FAILED
 
-            val resolver = context?.contentResolver ?: return MirrorStatus.FAILED
-            resolver.openOutputStream(doc.uri)?.use { output ->
-                FileInputStream(canonicalFile).use { input ->
-                    input.copyTo(output)
+            val output = openMirrorOutputStream(doc)
+                ?: run {
+                    Log.w(TAG, "SAF mirror openOutputStream returned null for $fileName")
+                    return MirrorStatus.FAILED
                 }
+            output.use { stream ->
+                FileInputStream(canonicalFile).use { input ->
+                    input.copyTo(stream)
+                }
+                stream.flush()
             }
 
             if (doc.length() == canonicalFile.length()) {

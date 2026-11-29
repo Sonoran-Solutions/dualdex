@@ -119,6 +119,12 @@ object UserFacingErrorMapper {
     fun backupExportFailed(): String =
         "Could not create the save backup archive. Check available storage and folder write permissions, then try again."
 
+    fun backupStagingFailed(): String =
+        "Could not create the save backup archive in app storage. Check available device storage and try again."
+
+    fun missingSavesRoot(): String =
+        "No internal save storage directory exists yet. Play or save a game first, then try again."
+
     fun mirrorSyncFailed(syncedCount: Int = 0, failedCount: Int = 0): String = when {
         syncedCount > 0 && failedCount > 0 ->
             "Synced $syncedCount save file(s), but $failedCount file(s) failed to write to the mirror folder. Check folder permissions and available space."
@@ -208,20 +214,26 @@ object UserFacingErrorMapper {
         logInternal(operation, throwable?.message, throwable)
         val root = unwrapCause(throwable)
         return when (root) {
-            is SecurityException -> when (operation) {
-                ErrorOperation.LOAD_CORE -> missingCore()
-                ErrorOperation.LOAD_ROM,
-                ErrorOperation.FRONTEND_LAUNCH -> revokedOrMissingSafUri(SafTarget.ROM)
-                ErrorOperation.BACKUP_EXPORT -> revokedOrMissingSafUri(SafTarget.BACKUP_DOCUMENT)
-                ErrorOperation.EXPORT_BATTERY_SAVE,
-                ErrorOperation.IMPORT_BATTERY_SAVE,
-                ErrorOperation.MIRROR_SYNC,
-                ErrorOperation.SAF_ACCESS -> revokedOrMissingSafUri(SafTarget.SAVES_FOLDER)
+            is SecurityException -> when {
+                isLocalCachePath && (operation == ErrorOperation.LOAD_ROM || operation == ErrorOperation.FRONTEND_LAUNCH) ->
+                    romCacheWriteFailed()
+                isLocalCachePath && operation == ErrorOperation.BACKUP_EXPORT ->
+                    backupStagingFailed()
+                operation == ErrorOperation.LOAD_CORE -> missingCore()
+                operation == ErrorOperation.LOAD_ROM ||
+                    operation == ErrorOperation.FRONTEND_LAUNCH -> revokedOrMissingSafUri(SafTarget.ROM)
+                operation == ErrorOperation.BACKUP_EXPORT -> revokedOrMissingSafUri(SafTarget.BACKUP_DOCUMENT)
+                operation == ErrorOperation.EXPORT_BATTERY_SAVE ||
+                    operation == ErrorOperation.IMPORT_BATTERY_SAVE ||
+                    operation == ErrorOperation.MIRROR_SYNC ||
+                    operation == ErrorOperation.SAF_ACCESS -> revokedOrMissingSafUri(SafTarget.SAVES_FOLDER)
                 else -> revokedOrMissingSafUri(SafTarget.GENERAL)
             }
             is FileNotFoundException -> when {
                 isLocalCachePath && (operation == ErrorOperation.LOAD_ROM || operation == ErrorOperation.FRONTEND_LAUNCH) ->
                     romCacheWriteFailed()
+                isLocalCachePath && operation == ErrorOperation.BACKUP_EXPORT ->
+                    backupStagingFailed()
                 operation == ErrorOperation.LOAD_CORE -> missingCore()
                 operation == ErrorOperation.LOAD_ROM ||
                     operation == ErrorOperation.FRONTEND_LAUNCH -> revokedOrMissingSafUri(SafTarget.ROM)
@@ -236,33 +248,42 @@ object UserFacingErrorMapper {
             }
             is UnsatisfiedLinkError -> missingCore()
             is OutOfMemoryError -> "DualDex ran out of memory while completing this operation. Close other apps and try again."
-            is IOException -> when (operation) {
-                ErrorOperation.LOAD_CORE -> missingCore()
-                ErrorOperation.LOAD_ROM,
-                ErrorOperation.FRONTEND_LAUNCH -> romCacheWriteFailed()
-                ErrorOperation.IMPORT_BATTERY_SAVE -> invalidBatterySave()
-                ErrorOperation.EXPORT_BATTERY_SAVE -> batterySaveExportFailed()
-                ErrorOperation.LOAD_SAVE_STATE -> invalidOrIncompatibleSaveState()
-                ErrorOperation.SAVE_STATE -> saveStateWriteFailed()
-                ErrorOperation.BACKUP_EXPORT -> backupExportFailed()
-                ErrorOperation.MIRROR_SYNC -> mirrorSyncFailed()
-                ErrorOperation.SAF_ACCESS -> revokedOrMissingSafUri(SafTarget.SAVES_FOLDER)
-                ErrorOperation.LIBRARY_ACTION -> libraryActionFailed()
-                ErrorOperation.STARTUP -> "DualDex encountered a storage error during startup. Check available device storage and try again."
+            is IOException -> when {
+                isLocalCachePath && (operation == ErrorOperation.LOAD_ROM || operation == ErrorOperation.FRONTEND_LAUNCH) ->
+                    romCacheWriteFailed()
+                isLocalCachePath && operation == ErrorOperation.BACKUP_EXPORT ->
+                    backupStagingFailed()
+                operation == ErrorOperation.LOAD_CORE -> missingCore()
+                operation == ErrorOperation.LOAD_ROM ||
+                    operation == ErrorOperation.FRONTEND_LAUNCH -> romCacheWriteFailed()
+                operation == ErrorOperation.IMPORT_BATTERY_SAVE -> invalidBatterySave()
+                operation == ErrorOperation.EXPORT_BATTERY_SAVE -> batterySaveExportFailed()
+                operation == ErrorOperation.LOAD_SAVE_STATE -> invalidOrIncompatibleSaveState()
+                operation == ErrorOperation.SAVE_STATE -> saveStateWriteFailed()
+                operation == ErrorOperation.BACKUP_EXPORT -> backupExportFailed()
+                operation == ErrorOperation.MIRROR_SYNC -> mirrorSyncFailed()
+                operation == ErrorOperation.SAF_ACCESS -> revokedOrMissingSafUri(SafTarget.SAVES_FOLDER)
+                operation == ErrorOperation.LIBRARY_ACTION -> libraryActionFailed()
+                operation == ErrorOperation.STARTUP -> "DualDex encountered a storage error during startup. Check available device storage and try again."
             }
-            else -> when (operation) {
-                ErrorOperation.LOAD_CORE -> missingCore()
-                ErrorOperation.STARTUP -> "DualDex could not finish starting up. Restart the app or reinstall if the problem continues."
-                ErrorOperation.LOAD_ROM,
-                ErrorOperation.FRONTEND_LAUNCH -> invalidRom()
-                ErrorOperation.LOAD_SAVE_STATE -> invalidOrIncompatibleSaveState()
-                ErrorOperation.SAVE_STATE -> saveStateWriteFailed()
-                ErrorOperation.IMPORT_BATTERY_SAVE -> invalidBatterySave()
-                ErrorOperation.EXPORT_BATTERY_SAVE -> batterySaveExportFailed()
-                ErrorOperation.BACKUP_EXPORT -> backupExportFailed()
-                ErrorOperation.MIRROR_SYNC -> mirrorSyncFailed()
-                ErrorOperation.SAF_ACCESS -> revokedOrMissingSafUri(SafTarget.GENERAL)
-                ErrorOperation.LIBRARY_ACTION -> libraryActionFailed()
+            else -> when {
+                isLocalCachePath && (operation == ErrorOperation.LOAD_ROM || operation == ErrorOperation.FRONTEND_LAUNCH) ->
+                    romCacheWriteFailed()
+                isLocalCachePath && operation == ErrorOperation.BACKUP_EXPORT ->
+                    backupStagingFailed()
+                operation == ErrorOperation.LOAD_CORE -> missingCore()
+                operation == ErrorOperation.STARTUP -> "DualDex could not finish starting up. Restart the app or reinstall if the problem continues."
+                operation == ErrorOperation.LOAD_ROM ||
+                    operation == ErrorOperation.FRONTEND_LAUNCH -> invalidRom()
+                operation == ErrorOperation.LOAD_SAVE_STATE -> invalidOrIncompatibleSaveState()
+                operation == ErrorOperation.SAVE_STATE -> saveStateWriteFailed()
+                operation == ErrorOperation.IMPORT_BATTERY_SAVE -> invalidBatterySave()
+                operation == ErrorOperation.EXPORT_BATTERY_SAVE -> batterySaveExportFailed()
+                operation == ErrorOperation.BACKUP_EXPORT -> backupExportFailed()
+                operation == ErrorOperation.MIRROR_SYNC -> mirrorSyncFailed()
+                operation == ErrorOperation.SAF_ACCESS -> revokedOrMissingSafUri(SafTarget.GENERAL)
+                operation == ErrorOperation.LIBRARY_ACTION -> libraryActionFailed()
+                else -> "Could not complete this operation. Please try again."
             }
         }
     }

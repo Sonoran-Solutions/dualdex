@@ -101,7 +101,12 @@ class InputManagerShortcutTest {
         assertFalse(xyDesc.contains("Unassigned", ignoreCase = true))
         assertFalse(xyDesc.contains("Menu", ignoreCase = true))
         assertEquals("Quick Save (L2) / Quick Load (R2)", byControl[ControllerMappingSummary.CONTROL_L2_R2])
-        assertTrue(byControl[ControllerMappingSummary.CONTROL_SELECT_R1]!!.contains("Fast-forward", ignoreCase = true))
+        val selectR1Desc = byControl[ControllerMappingSummary.CONTROL_SELECT_R1]!!
+        assertTrue(selectR1Desc.contains("Fast-forward", ignoreCase = true))
+        assertTrue(selectR1Desc.contains("fixed chord", ignoreCase = true))
+        assertTrue(selectR1Desc.contains("withheld", ignoreCase = true))
+        assertTrue(selectR1Desc.contains("Select", ignoreCase = false))
+        assertTrue(selectR1Desc.contains("R1", ignoreCase = false))
 
         // Every TriggerShortcutMode produces an accurate description
         for (mode in TriggerShortcutMode.values()) {

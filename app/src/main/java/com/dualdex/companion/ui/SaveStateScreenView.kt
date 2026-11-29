@@ -221,7 +221,11 @@ class SaveStateScreenView(
                 orientation = HORIZONTAL
                 resumePreservedBtn = DualDexComponents.primaryButton(context, "Resume Previous") {
                     val (identity, expected) = displayedPreservedResume ?: return@primaryButton
-                    performAsyncOperation("Previous session restored!", "Could not restore previous session!") {
+                    performAsyncOperation(
+                        "Previous session restored!",
+                        "Could not restore previous session!",
+                        UserFacingErrorMapper.ErrorOperation.LOAD_SAVE_STATE
+                    ) {
                         saveStateManager.restorePreservedAutoResume(identity, expected)
                     }
                 }
@@ -231,7 +235,11 @@ class SaveStateScreenView(
 
                 keepCurrentSessionBtn = DualDexComponents.secondaryButton(context, "Keep Current") {
                     val (identity, expected) = displayedPreservedResume ?: return@secondaryButton
-                    performAsyncOperation("Keeping current session", "No preserved auto-resume to clear") {
+                    performAsyncOperation(
+                        "Keeping current session",
+                        "No preserved auto-resume to clear",
+                        UserFacingErrorMapper.ErrorOperation.SAVE_STATE
+                    ) {
                         saveStateManager.keepCurrentSessionOverPreservedAutoResume(identity, expected)
                     }
                 }
@@ -265,7 +273,7 @@ class SaveStateScreenView(
                 orientation = HORIZONTAL
                 qSaveBtn = DualDexComponents.primaryButton(context, "Quick Save") {
                     val identity = getRomIdentity() ?: return@primaryButton
-                    performDetailedOperation("Quick state saved!") {
+                    performDetailedOperation("Quick state saved!", UserFacingErrorMapper.ErrorOperation.SAVE_STATE) {
                         val ok = saveStateManager.quickSave(identity)
                         SaveOpOutcome(ok, if (ok) null else UserFacingErrorMapper.saveStateWriteFailed("Quick Save"))
                     }
@@ -276,7 +284,7 @@ class SaveStateScreenView(
 
                 qLoadBtn = DualDexComponents.secondaryButton(context, "Quick Load") {
                     val identity = getRomIdentity() ?: return@secondaryButton
-                    performDetailedOperation("Quick state loaded!") {
+                    performDetailedOperation("Quick state loaded!", UserFacingErrorMapper.ErrorOperation.LOAD_SAVE_STATE) {
                         saveStateManager.quickLoadDetailed(identity)
                     }
                 }
@@ -286,7 +294,10 @@ class SaveStateScreenView(
 
             undoLoadBtn = DualDexComponents.ghostControl(context, "Undo Last Load") {
                 val identity = getRomIdentity() ?: return@ghostControl
-                performDetailedOperation("Restored the game from before the last load") {
+                performDetailedOperation(
+                    "Restored the game from before the last load",
+                    UserFacingErrorMapper.ErrorOperation.LOAD_SAVE_STATE
+                ) {
                     val ok = saveStateManager.undoLoad(identity)
                     SaveOpOutcome(ok, if (ok) null else UserFacingErrorMapper.invalidOrIncompatibleSaveState("previous state"))
                 }
@@ -398,7 +409,10 @@ class SaveStateScreenView(
 
                 syncSafBtn = DualDexComponents.secondaryButton(context, "Sync to Folder") {
                     val identity = getRomIdentity() ?: return@secondaryButton
-                    performDetailedOperation("Saves synced to mirror folder") {
+                    performDetailedOperation(
+                        "Saves synced to mirror folder",
+                        UserFacingErrorMapper.ErrorOperation.MIRROR_SYNC
+                    ) {
                         saveStateManager.syncCanonicalToSafOutcome(identity)
                     }
                 }
@@ -468,7 +482,11 @@ class SaveStateScreenView(
                         "Load Save",
                         owner = this@SaveStateScreenView,
                         isCurrent = { getRomIdentity()?.sha256.equals(identity.sha256, ignoreCase = true) }) {
-                        performAsyncOperation("Shared save loaded", "Could not load shared save (missing, wrong size, or backup failed)") {
+                        performAsyncOperation(
+                            "Shared save loaded",
+                            "Could not load shared save (missing, wrong size, or backup failed)",
+                            UserFacingErrorMapper.ErrorOperation.IMPORT_BATTERY_SAVE
+                        ) {
                             saveStateManager.loadSharedSave(identity)
                         }
                     }
@@ -589,9 +607,10 @@ class SaveStateScreenView(
     private fun performAsyncOperation(
         successMsg: String,
         failureMsg: String,
+        errorOperation: UserFacingErrorMapper.ErrorOperation,
         operation: suspend () -> Boolean
     ) {
-        performDetailedOperation(successMsg) {
+        performDetailedOperation(successMsg, errorOperation) {
             val ok = operation()
             SaveOpOutcome(ok, if (ok) null else failureMsg)
         }
@@ -599,6 +618,7 @@ class SaveStateScreenView(
 
     private fun performDetailedOperation(
         successMsg: String,
+        errorOperation: UserFacingErrorMapper.ErrorOperation,
         operation: suspend () -> SaveOpOutcome
     ) {
         val scope = viewScope ?: return
@@ -609,7 +629,7 @@ class SaveStateScreenView(
             } catch (e: Exception) {
                 SaveOpOutcome(
                     false,
-                    UserFacingErrorMapper.fromThrowable(e, UserFacingErrorMapper.ErrorContext.SAVE_STATE_LOAD)
+                    UserFacingErrorMapper.fromThrowable(e, errorOperation)
                 )
             }
             withContext(NonCancellable + Dispatchers.Main) {
@@ -620,7 +640,7 @@ class SaveStateScreenView(
                     } else {
                         UserFacingErrorMapper.sanitizeUserMessage(
                             outcome.userMessage,
-                            UserFacingErrorMapper.invalidOrIncompatibleSaveState()
+                            UserFacingErrorMapper.fromThrowable(null, errorOperation)
                         )
                     }
                     showInlineStatus(message, outcome.success)
@@ -831,7 +851,10 @@ class SaveStateScreenView(
                     Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                     return@setOnClickListener
                 }
-                performDetailedOperation("Slot ${slot.slotIndex} loaded (Undo Last Load reverts)") {
+                performDetailedOperation(
+                    "Slot ${slot.slotIndex} loaded (Undo Last Load reverts)",
+                    UserFacingErrorMapper.ErrorOperation.LOAD_SAVE_STATE
+                ) {
                     saveStateManager.loadSlotDetailed(identity, slot.slotIndex, profile.name, profile.id)
                 }
             }
@@ -839,7 +862,10 @@ class SaveStateScreenView(
 
         val saveBtn = DualDexComponents.secondaryButton(context, "SAVE") {
             val doSave = {
-                performDetailedOperation("Slot ${slot.slotIndex} saved!") {
+                performDetailedOperation(
+                    "Slot ${slot.slotIndex} saved!",
+                    UserFacingErrorMapper.ErrorOperation.SAVE_STATE
+                ) {
                     val ok = saveStateManager.saveSlot(identity, slot.slotIndex)
                     SaveOpOutcome(ok, if (ok) null else UserFacingErrorMapper.saveStateWriteFailed("Slot ${slot.slotIndex}"))
                 }
@@ -905,7 +931,11 @@ class SaveStateScreenView(
             candRow.addView(textLayout, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
 
             val migrateBtn = DualDexComponents.secondaryButton(context, "Migrate") {
-                performAsyncOperation("Migrated ${cand.sourceFile.name}!", "Migration failed") {
+                performAsyncOperation(
+                    "Migrated ${cand.sourceFile.name}!",
+                    "Migration failed",
+                    UserFacingErrorMapper.ErrorOperation.SAVE_STATE
+                ) {
                     val res = saveStateManager.assignLegacyCandidate(cand, identity)
                     res.isSuccess
                 }

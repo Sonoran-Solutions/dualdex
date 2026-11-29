@@ -9,6 +9,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
+import java.nio.file.Files
 
 class DiagnosticsFormatterTest {
 
@@ -60,7 +62,11 @@ class DiagnosticsFormatterTest {
                 moveTileDamage = true,
                 moveTileEffectiveness = true
             ),
-            coreVersion = CoreProvenance.diagnosticsSummary("arm64-v8a", CoreLocator.CANONICAL_CORE_FILENAME),
+            coreVersion = CoreProvenance.diagnosticsSummary(
+                "arm64-v8a",
+                CoreLocator.CANONICAL_CORE_FILENAME,
+                CoreProvenance.PINNED_SHA256_BY_ABI["arm64-v8a"]
+            ),
             activeRomTitle = "Pokemon Heart & Soul"
         )
 
@@ -286,6 +292,7 @@ class DiagnosticsFormatterTest {
         )
         val formattedMissing = DiagnosticsFormatter.format(missingCoreSnapshot)
         assertTrue(formattedMissing.contains("- **Core:** missing (libmgba_libretro.so not found)"))
+        assertEquals("missing (libmgba_libretro.so not found)", CoreProvenance.diagnosticsSummary())
         assertEquals("missing (libmgba_libretro.so not found)", CoreProvenance.diagnosticsSummary("x86_64", ""))
         assertEquals("missing (libmgba_libretro.so not found)", CoreProvenance.diagnosticsSummary("x86_64", null))
 
@@ -297,6 +304,23 @@ class DiagnosticsFormatterTest {
                 CoreProvenance.PINNED_SHA256_BY_ABI["arm64-v8a"]
             )
         )
+
+        // Canonical filename WITHOUT verified digest must report unverified, never pinned provenance.
+        val canonicalWithoutDigest = CoreProvenance.diagnosticsSummary("arm64-v8a", CoreLocator.CANONICAL_CORE_FILENAME, null)
+        assertEquals("mGBA (libretro, unverified binary: libmgba_libretro.so, arm64-v8a)", canonicalWithoutDigest)
+        assertFalse(canonicalWithoutDigest.contains(CoreProvenance.EMBEDDED_PROJECT_VERSION))
+        assertFalse(canonicalWithoutDigest.contains(CoreProvenance.TOOLCHAIN_SUMMARY))
+
+        // Malformed digests (wrong length or non-hex) must report unverified, never trusted.
+        for (malformed in listOf("", "   ", "not-a-sha256", "g".repeat(64))) {
+            val malformedSummary = CoreProvenance.diagnosticsSummary(
+                "arm64-v8a",
+                CoreLocator.CANONICAL_CORE_FILENAME,
+                malformed
+            )
+            assertTrue("Expected unverified for malformed digest '$malformed'", malformedSummary.contains("unverified binary"))
+            assertFalse(malformedSummary.contains(CoreProvenance.EMBEDDED_PROJECT_VERSION))
+        }
 
         val fallbackSummary = CoreProvenance.diagnosticsSummary("unknown-abi", CoreLocator.DEV_FALLBACK_CORE_FILENAME)
         assertEquals("mGBA (libretro, unverified binary: mgba_libretro.so)", fallbackSummary)
@@ -310,6 +334,33 @@ class DiagnosticsFormatterTest {
         )
         assertTrue(tamperedCanonical.contains("unverified binary"))
         assertFalse(tamperedCanonical.contains(CoreProvenance.EMBEDDED_PROJECT_VERSION))
+
+        val wrongAbiDigest = CoreProvenance.diagnosticsSummary(
+            "arm64-v8a",
+            CoreLocator.CANONICAL_CORE_FILENAME,
+            CoreProvenance.PINNED_SHA256_BY_ABI["x86_64"]
+        )
+        assertTrue(wrongAbiDigest.contains("unverified binary"))
+        assertFalse(wrongAbiDigest.contains(CoreProvenance.EMBEDDED_PROJECT_VERSION))
+
+        // File-based verification hashes actual bytes and never leaks filesystem paths.
+        val tempDir = Files.createTempDirectory("dualdex_core_prov_test_").toFile()
+        try {
+            val fakeCore = File(tempDir, CoreLocator.CANONICAL_CORE_FILENAME).apply {
+                writeBytes("not-the-pinned-core".toByteArray())
+            }
+            val fileSummary = CoreProvenance.diagnosticsSummaryForFile(fakeCore, "arm64-v8a")
+            assertEquals("mGBA (libretro, unverified binary: libmgba_libretro.so, arm64-v8a)", fileSummary)
+            assertFalse(fileSummary.contains(tempDir.absolutePath))
+            assertFalse(fileSummary.contains(CoreProvenance.EMBEDDED_PROJECT_VERSION))
+
+            assertEquals(
+                "missing (libmgba_libretro.so not found)",
+                CoreProvenance.diagnosticsSummaryForFile(null, "arm64-v8a")
+            )
+        } finally {
+            tempDir.deleteRecursively()
+        }
     }
 
     @Test

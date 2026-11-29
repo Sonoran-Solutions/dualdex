@@ -71,7 +71,13 @@ class FrontendLaunchActivity : AppCompatActivity() {
             val copy = withContext(Dispatchers.IO) {
                 runCatching {
                     val target = File(File(filesDir, "frontend_roms"), name)
-                    val length = contentResolver.openAssetFileDescriptor(source, "r")?.use { it.length } ?: -1L
+                    val length = try {
+                        contentResolver.openAssetFileDescriptor(source, "r")?.use { it.length } ?: -1L
+                    } catch (e: SecurityException) {
+                        throw FrontendLaunch.SourceOpenException(e)
+                    } catch (e: FileNotFoundException) {
+                        throw FrontendLaunch.SourceOpenException(e)
+                    }
                     FrontendLaunch.copyIfChanged(
                         openSource = {
                             contentResolver.openInputStream(source)
@@ -87,7 +93,8 @@ class FrontendLaunchActivity : AppCompatActivity() {
                 Log.w("DualDex", "Frontend ROM copy failed: ${it.message}", it)
                 val userMessage = UserFacingErrorMapper.fromThrowable(
                     it,
-                    UserFacingErrorMapper.ErrorOperation.FRONTEND_LAUNCH
+                    UserFacingErrorMapper.ErrorOperation.FRONTEND_LAUNCH,
+                    isLocalCachePath = it is FrontendLaunch.CacheWriteException
                 )
                 Toast.makeText(this@FrontendLaunchActivity, userMessage, Toast.LENGTH_LONG).show()
                 finishAndRemoveTask()

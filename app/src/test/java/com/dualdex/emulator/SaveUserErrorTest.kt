@@ -1,13 +1,21 @@
 package com.dualdex.emulator
 
+import androidx.documentfile.provider.DocumentFile
+import com.dualdex.emulator.storage.MirrorStatus
+import com.dualdex.emulator.storage.SafMirrorStore
 import com.dualdex.emulator.storage.UserFacingErrorMapper
+import com.dualdex.library.FrontendLaunch
 import com.dualdex.romhack.RomCompatibilityStatus
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
+import java.io.OutputStream
+import java.nio.file.Files
 
 class SaveUserErrorTest {
 
@@ -151,5 +159,86 @@ class SaveUserErrorTest {
             "Save slot 1 is empty.",
             UserFacingErrorMapper.sanitizeUserMessage("Save slot 1 is empty.", fallback)
         )
+    }
+
+    @Test
+    fun frontendLaunch_distinguishesSourceOpenFromLocalCacheWriteFailure() {
+        val tempDir = Files.createTempDirectory("dualdex_frontend_err_").toFile()
+        try {
+            // 1. Source URI open failure -> asks user to reselect ROM / permission revoked.
+            val targetOk = File(tempDir, "cache/game.gba")
+            val sourceFailure = try {
+                FrontendLaunch.copyIfChanged(
+                    openSource = { throw FileNotFoundException("content://provider/missing.gba") },
+                    sourceLength = 1024L,
+                    target = targetOk
+                )
+                null
+            } catch (t: Throwable) {
+                t
+            }
+            assertTrue(sourceFailure is FrontendLaunch.SourceOpenException)
+            val sourceMsg = UserFacingErrorMapper.fromThrowable(
+                sourceFailure,
+                UserFacingErrorMapper.ErrorOperation.FRONTEND_LAUNCH,
+                isLocalCachePath = sourceFailure is FrontendLaunch.CacheWriteException
+            )
+            assertNoRawTechnicalLeaks(sourceMsg)
+            assertEquals(UserFacingErrorMapper.revokedOrMissingSafUri(UserFacingErrorMapper.SafTarget.ROM), sourceMsg)
+
+            // 2. Local cache parent/part creation failure -> reports app-storage cache failure, NOT SAF ROM reselect.
+            val occupiedParent = File(tempDir, "occupied_parent").apply { writeText("not-a-dir") }
+            val unreachableTarget = File(occupiedParent, "game.gba")
+            val cacheFailure = try {
+                FrontendLaunch.copyIfChanged(
+                    openSource = { byteArrayOf(1, 2, 3, 4).inputStream() },
+                    sourceLength = 4L,
+                    target = unreachableTarget
+                )
+                null
+            } catch (t: Throwable) {
+                t
+            }
+            assertTrue(cacheFailure is FrontendLaunch.CacheWriteException)
+            val cacheMsg = UserFacingErrorMapper.fromThrowable(
+                cacheFailure,
+                UserFacingErrorMapper.ErrorOperation.FRONTEND_LAUNCH,
+                isLocalCachePath = cacheFailure is FrontendLaunch.CacheWriteException
+            )
+            assertNoRawTechnicalLeaks(cacheMsg)
+            assertEquals(UserFacingErrorMapper.romCacheWriteFailed(), cacheMsg)
+            assertFalse(cacheMsg.contains("Pick the ROM again", ignoreCase = true))
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun safMirrorStore_nullOutputStreamReturnsFailedEvenWithExistingSameSizeFile() {
+        val tempDir = Files.createTempDirectory("dualdex_saf_mirror_null_").toFile()
+        try {
+            val safRoot = File(tempDir, "saf").apply { mkdirs() }
+            val identity = RomIdentity.create(RomSaveIntegrityTest.HASH_A, "Emerald")
+            val safRomDir = File(safRoot, "DualDex/Saves/${identity.storageKey}").apply { mkdirs() }
+            val existingMirrorBytes = ByteArray(128) { 0x11 }
+            val existingMirrorFile = File(safRomDir, "battery.sav").apply {
+                writeBytes(existingMirrorBytes)
+            }
+            val canonicalFile = File(tempDir, "canonical.sav").apply {
+                writeBytes(ByteArray(128) { 0x22 })
+            }
+
+            val mirrorStore = object : SafMirrorStore() {
+                override fun isSafConfigured(): Boolean = true
+                override fun getSafFolder(): DocumentFile = DocumentFile.fromFile(safRoot)
+                override fun openMirrorOutputStream(doc: DocumentFile): OutputStream? = null
+            }
+
+            val status = mirrorStore.mirrorFile(identity, "battery.sav", canonicalFile)
+            assertEquals(MirrorStatus.FAILED, status)
+            assertArrayEquals(existingMirrorBytes, existingMirrorFile.readBytes())
+        } finally {
+            tempDir.deleteRecursively()
+        }
     }
 }

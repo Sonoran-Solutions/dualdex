@@ -21,8 +21,12 @@ import android.widget.TextView
 import com.dualdex.companion.CompanionViewModel
 import com.dualdex.romhack.RomHackProfile
 import java.io.ByteArrayInputStream
+import java.io.FilterInputStream
+import java.io.InputStream
 import java.net.URI
+import java.net.URL
 import java.util.Locale
+import javax.net.ssl.HttpsURLConnection
 
 /**
  * Pure JVM WebView URL normalization, navigation policy, and subresource/POST request gate
@@ -47,8 +51,14 @@ object DocsWebViewPolicy {
         data class Block(val reason: String) : RequestDecision()
     }
 
+    sealed class RedirectDecision {
+        data class Follow(val nextUrl: String) : RedirectDecision()
+        data class Block(val reason: String) : RedirectDecision()
+    }
+
     private val ALLOWED_WEB_SCHEMES = setOf("https", "http")
-    private val BLOCKED_CROSS_HOST_FETCH_DESTS = setOf("document", "iframe", "frame", "object", "embed")
+    private val ALLOWED_READ_ONLY_METHODS = setOf("GET", "HEAD")
+    const val MAX_REDIRECT_HOPS = 5
 
     /**
      * Validates a documentation URL, normalizes `http://` to `https://`, strips default ports
@@ -103,15 +113,15 @@ object DocsWebViewPolicy {
 
     /**
      * Evaluates network requests intercepted via `WebViewClient.shouldInterceptRequest`.
-     * Blocks non-HTTPS / disallowed schemes, cross-host form POSTs (any non-GET/HEAD method),
-     * cross-host main-frame requests, and cross-host embedded document/iframe loads.
+     * Fails closed for all non-HTTPS / disallowed schemes, all non-GET/HEAD methods (including POST),
+     * and all cross-origin requests regardless of `Sec-Fetch-Dest` or frame type.
      */
     fun decideRequest(
         requestUrl: String?,
         method: String?,
         isForMainFrame: Boolean,
         activeDocsUrl: String?,
-        requestHeaders: Map<String, String> = emptyMap()
+        @Suppress("UNUSED_PARAMETER") requestHeaders: Map<String, String> = emptyMap()
     ): RequestDecision {
         val trimmed = requestUrl?.trim().orEmpty()
         if (trimmed.isEmpty()) {
@@ -123,6 +133,11 @@ object DocsWebViewPolicy {
             return RequestDecision.Block("Blocked non-HTTPS request")
         }
 
+        val normalizedMethod = method?.trim()?.uppercase(Locale.ROOT).orEmpty()
+        if (normalizedMethod !in ALLOWED_READ_ONLY_METHODS) {
+            return RequestDecision.Block("Blocked $normalizedMethod request in read-only docs viewer")
+        }
+
         val normalizedActive = normalizeDocsUrl(activeDocsUrl)
             ?: return RequestDecision.Block("Blocked request without active docs origin")
         val activeUri = parseValidWebUri(normalizedActive)
@@ -130,24 +145,67 @@ object DocsWebViewPolicy {
 
         val sameOrigin = targetUri.host.equals(activeUri.host, ignoreCase = true) &&
             portsCompatible(targetUri, activeUri)
-        val normalizedMethod = method?.trim()?.uppercase(Locale.ROOT)?.ifEmpty { "GET" } ?: "GET"
-
         if (!sameOrigin) {
-            if (normalizedMethod != "GET" && normalizedMethod != "HEAD") {
-                return RequestDecision.Block("Blocked cross-host $normalizedMethod request")
-            }
-            if (isForMainFrame) {
-                return RequestDecision.Block("Blocked cross-host main-frame request")
-            }
-            val fetchDest = requestHeaders.entries
-                .firstOrNull { it.key.equals("Sec-Fetch-Dest", ignoreCase = true) }
-                ?.value?.trim()?.lowercase(Locale.ROOT)
-            if (fetchDest != null && fetchDest in BLOCKED_CROSS_HOST_FETCH_DESTS) {
-                return RequestDecision.Block("Blocked cross-host $fetchDest request")
-            }
+            return RequestDecision.Block(
+                if (isForMainFrame) "Blocked cross-host main-frame request" else "Blocked cross-origin request"
+            )
         }
 
         return RequestDecision.Allow
+    }
+
+    fun shouldAllowRequest(
+        requestUrl: String?,
+        method: String?,
+        isForMainFrame: Boolean,
+        activeDocsUrl: String?,
+        requestHeaders: Map<String, String> = emptyMap()
+    ): Boolean = decideRequest(
+        requestUrl = requestUrl,
+        method = method,
+        isForMainFrame = isForMainFrame,
+        activeDocsUrl = activeDocsUrl,
+        requestHeaders = requestHeaders
+    ) is RequestDecision.Allow
+
+    /**
+     * Validates a single HTTP redirect hop (`Location` header) against the active docs HTTPS
+     * origin before following it. Fails closed on cross-origin, non-HTTPS, dangerous scheme,
+     * missing `Location`, or excessive redirect chain depth.
+     */
+    fun validateRedirectHop(
+        currentUrl: String?,
+        locationHeader: String?,
+        activeDocsUrl: String?,
+        hopCount: Int
+    ): RedirectDecision {
+        if (hopCount < 0 || hopCount >= MAX_REDIRECT_HOPS) {
+            return RedirectDecision.Block("Blocked excessive redirect chain")
+        }
+        val baseRaw = currentUrl?.trim().orEmpty()
+        val baseUri = parseValidWebUri(baseRaw)
+            ?: return RedirectDecision.Block("Blocked redirect from invalid base URL")
+        val rawLocation = locationHeader?.trim().orEmpty()
+        if (rawLocation.isEmpty()) {
+            return RedirectDecision.Block("Blocked redirect without Location")
+        }
+        val resolvedUri = runCatching { baseUri.resolve(rawLocation) }.getOrNull()
+            ?: return RedirectDecision.Block("Blocked malformed redirect Location")
+        val resolvedString = resolvedUri.toString()
+        return when (
+            val decision = decideRequest(
+                requestUrl = resolvedString,
+                method = "GET",
+                isForMainFrame = true,
+                activeDocsUrl = activeDocsUrl
+            )
+        ) {
+            RequestDecision.Allow -> {
+                val normalized = buildNormalizedHttpsString(resolvedUri) ?: resolvedString
+                RedirectDecision.Follow(normalized)
+            }
+            is RequestDecision.Block -> RedirectDecision.Block(decision.reason)
+        }
     }
 
     private fun parseValidWebUri(raw: String): URI? {
@@ -340,6 +398,7 @@ class DocsScreenView(
     private val forwardBtn: TextView
     private val reloadBtn: TextView
     private val browserBtn: TextView
+    @Volatile
     private var activeNormalizedDocsUrl: String? = null
     private var isReleased = false
 
@@ -483,25 +542,28 @@ class DocsScreenView(
             override fun shouldInterceptRequest(
                 view: WebView?,
                 request: WebResourceRequest?
-            ): WebResourceResponse? {
-                val decision = DocsWebViewPolicy.decideRequest(
-                    requestUrl = request?.url?.toString(),
-                    method = request?.method,
-                    isForMainFrame = request?.isForMainFrame ?: false,
-                    activeDocsUrl = activeNormalizedDocsUrl,
-                    requestHeaders = request?.requestHeaders ?: emptyMap()
-                )
-                return when (decision) {
-                    DocsWebViewPolicy.RequestDecision.Allow -> null
-                    is DocsWebViewPolicy.RequestDecision.Block -> WebResourceResponse(
-                        "text/plain",
-                        "utf-8",
-                        403,
-                        "Blocked",
-                        emptyMap(),
-                        ByteArrayInputStream(ByteArray(0))
+            ): WebResourceResponse {
+                val requestUrl = request?.url?.toString()
+                val method = request?.method
+                val isForMainFrame = request?.isForMainFrame ?: false
+                val requestHeaders = request?.requestHeaders ?: emptyMap()
+                val activeDocs = activeNormalizedDocsUrl
+                if (!DocsWebViewPolicy.shouldAllowRequest(
+                        requestUrl = requestUrl,
+                        method = method,
+                        isForMainFrame = isForMainFrame,
+                        activeDocsUrl = activeDocs,
+                        requestHeaders = requestHeaders
                     )
+                ) {
+                    return blockedWebResponse()
                 }
+                return fetchSameOriginHttpsWithValidatedRedirects(
+                    initialUrl = requestUrl!!,
+                    method = method!!.trim().uppercase(Locale.ROOT),
+                    activeDocsUrl = activeDocs,
+                    requestHeaders = requestHeaders
+                )
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
@@ -655,6 +717,135 @@ class DocsScreenView(
             webView.onPause()
         } catch (e: Exception) {
             // ignore
+        }
+    }
+
+    private fun blockedWebResponse(): WebResourceResponse = WebResourceResponse(
+        "text/plain",
+        "utf-8",
+        403,
+        "Blocked",
+        emptyMap(),
+        ByteArrayInputStream(ByteArray(0))
+    )
+
+    private fun errorWebResponse(statusCode: Int, reason: String): WebResourceResponse = WebResourceResponse(
+        "text/plain",
+        "utf-8",
+        statusCode,
+        reason,
+        emptyMap(),
+        ByteArrayInputStream(ByteArray(0))
+    )
+
+    private fun fetchSameOriginHttpsWithValidatedRedirects(
+        initialUrl: String,
+        method: String,
+        activeDocsUrl: String?,
+        requestHeaders: Map<String, String>
+    ): WebResourceResponse {
+        var currentUrl = initialUrl
+        var hopCount = 0
+        while (true) {
+            val conn = try {
+                (URL(currentUrl).openConnection() as? HttpsURLConnection)
+                    ?: return blockedWebResponse()
+            } catch (_: Exception) {
+                return blockedWebResponse()
+            }
+
+            var handOffStreamToWebView = false
+            try {
+                conn.instanceFollowRedirects = false
+                conn.requestMethod = method
+                conn.connectTimeout = 15_000
+                conn.readTimeout = 15_000
+                conn.useCaches = true
+                for ((k, v) in requestHeaders) {
+                    if (k.equals("Accept", ignoreCase = true) ||
+                        k.equals("Accept-Language", ignoreCase = true) ||
+                        k.equals("User-Agent", ignoreCase = true)
+                    ) {
+                        conn.setRequestProperty(k, v)
+                    }
+                }
+                conn.connect()
+                val statusCode = conn.responseCode
+                if (statusCode in 300..399) {
+                    if (statusCode == 304) {
+                        return WebResourceResponse(
+                            "text/plain",
+                            "utf-8",
+                            304,
+                            "Not Modified",
+                            emptyMap(),
+                            ByteArrayInputStream(ByteArray(0))
+                        )
+                    }
+                    val location = conn.getHeaderField("Location")
+                    when (
+                        val redirectDecision = DocsWebViewPolicy.validateRedirectHop(
+                            currentUrl = currentUrl,
+                            locationHeader = location,
+                            activeDocsUrl = activeDocsUrl,
+                            hopCount = hopCount
+                        )
+                    ) {
+                        is DocsWebViewPolicy.RedirectDecision.Follow -> {
+                            currentUrl = redirectDecision.nextUrl
+                            hopCount++
+                            continue
+                        }
+                        is DocsWebViewPolicy.RedirectDecision.Block -> {
+                            return blockedWebResponse()
+                        }
+                    }
+                }
+
+                val safeStatus = if (statusCode in 100..599) statusCode else 502
+                val reason = conn.responseMessage?.takeIf { it.isNotBlank() } ?: "OK"
+                val contentType = conn.contentType
+                val mimeType = contentType?.substringBefore(';')?.trim()?.ifEmpty { null } ?: "text/html"
+                val charset = contentType?.let { ct ->
+                    Regex("(?i)charset=([^;\\s]+)").find(ct)?.groupValues?.getOrNull(1)?.trim('"', '\'')
+                } ?: conn.contentEncoding ?: "utf-8"
+                val headers = LinkedHashMap<String, String>()
+                for ((key, values) in conn.headerFields) {
+                    if (key != null && !values.isNullOrEmpty() && !key.equals("Set-Cookie", ignoreCase = true)) {
+                        headers[key] = values.joinToString(", ")
+                    }
+                }
+
+                val rawStream: InputStream = when {
+                    method == "HEAD" || safeStatus == 204 -> ByteArrayInputStream(ByteArray(0))
+                    safeStatus >= 400 -> conn.errorStream ?: ByteArrayInputStream(ByteArray(0))
+                    else -> conn.inputStream
+                }
+                val wrappedStream = object : FilterInputStream(rawStream) {
+                    override fun close() {
+                        try {
+                            super.close()
+                        } finally {
+                            conn.disconnect()
+                        }
+                    }
+                }
+                handOffStreamToWebView = true
+                return WebResourceResponse(
+                    mimeType,
+                    charset,
+                    safeStatus,
+                    reason,
+                    headers,
+                    wrappedStream
+                )
+            } catch (_: Exception) {
+                return errorWebResponse(502, "Bad Gateway")
+            } finally {
+                if (!handOffStreamToWebView) {
+                    runCatching { conn.disconnect() }
+                }
+            }
         }
     }
 

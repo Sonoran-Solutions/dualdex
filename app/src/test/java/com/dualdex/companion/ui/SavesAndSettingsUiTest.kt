@@ -141,6 +141,9 @@ class SavesAndSettingsUiTest {
             assertTrue(xy.action.contains("Turbo B", ignoreCase = true))
             assertFalse(xy.action.contains("Menu", ignoreCase = true))
             assertFalse(xy.action.contains("Unassigned", ignoreCase = true))
+            val selectR1 = rows.first { it.control == ControllerMappingSummary.CONTROL_SELECT_R1 }
+            assertTrue(selectR1.action.contains("fixed chord", ignoreCase = true))
+            assertTrue(selectR1.action.contains("withheld", ignoreCase = true))
         }
     }
 }

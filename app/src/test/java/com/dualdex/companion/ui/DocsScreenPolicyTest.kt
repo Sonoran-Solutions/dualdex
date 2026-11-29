@@ -146,7 +146,32 @@ class DocsScreenPolicyTest {
                 activeDocsUrl = activeDocs
             )
         )
+        assertTrue(
+            DocsWebViewPolicy.shouldAllowRequest(
+                requestUrl = "https://dex.radicalred.net/assets/app.css",
+                method = "HEAD",
+                isForMainFrame = false,
+                activeDocsUrl = activeDocs
+            )
+        )
 
+        // All non-GET/HEAD methods (including same-origin POST) must be blocked in read-only docs viewer.
+        assertTrue(
+            DocsWebViewPolicy.decideRequest(
+                requestUrl = "https://dex.radicalred.net/submit",
+                method = "POST",
+                isForMainFrame = true,
+                activeDocsUrl = activeDocs
+            ) is DocsWebViewPolicy.RequestDecision.Block
+        )
+        assertFalse(
+            DocsWebViewPolicy.shouldAllowRequest(
+                requestUrl = "https://dex.radicalred.net/submit",
+                method = "POST",
+                isForMainFrame = false,
+                activeDocsUrl = activeDocs
+            )
+        )
         assertTrue(
             DocsWebViewPolicy.decideRequest(
                 requestUrl = "https://evil.example/collect",
@@ -171,6 +196,25 @@ class DocsScreenPolicyTest {
                 activeDocsUrl = activeDocs
             ) is DocsWebViewPolicy.RequestDecision.Block
         )
+        // Cross-origin subresource requests must fail closed even when Sec-Fetch-Dest is absent or benign.
+        assertTrue(
+            DocsWebViewPolicy.decideRequest(
+                requestUrl = "https://evil.example/beacon.png",
+                method = "GET",
+                isForMainFrame = false,
+                activeDocsUrl = activeDocs,
+                requestHeaders = emptyMap()
+            ) is DocsWebViewPolicy.RequestDecision.Block
+        )
+        assertFalse(
+            DocsWebViewPolicy.shouldAllowRequest(
+                requestUrl = "https://evil.example/script.js",
+                method = "GET",
+                isForMainFrame = false,
+                activeDocsUrl = activeDocs,
+                requestHeaders = mapOf("Sec-Fetch-Dest" to "script")
+            )
+        )
         assertTrue(
             DocsWebViewPolicy.decideRequest(
                 requestUrl = "https://evil.example/frame.html",
@@ -192,6 +236,62 @@ class DocsScreenPolicyTest {
             val res = DocsWebViewPolicy.decideRequest(url, "GET", isForMainFrame = false, activeDocsUrl = activeDocs)
             assertTrue("Expected Block for $url", res is DocsWebViewPolicy.RequestDecision.Block)
         }
+    }
+
+    @Test
+    fun validateRedirectHop_allowsOnlyBoundedSameOriginHttpsRedirects() {
+        val activeDocs = "https://dex.radicalred.net/docs/"
+
+        val sameOriginAbs = DocsWebViewPolicy.validateRedirectHop(
+            currentUrl = "https://dex.radicalred.net/docs/start",
+            locationHeader = "https://dex.radicalred.net/docs/faq?section=1",
+            activeDocsUrl = activeDocs,
+            hopCount = 0
+        )
+        assertEquals(
+            DocsWebViewPolicy.RedirectDecision.Follow("https://dex.radicalred.net/docs/faq?section=1"),
+            sameOriginAbs
+        )
+
+        val sameOriginRelative = DocsWebViewPolicy.validateRedirectHop(
+            currentUrl = "https://dex.radicalred.net/docs/start",
+            locationHeader = "../guide/intro",
+            activeDocsUrl = activeDocs,
+            hopCount = 1
+        )
+        assertEquals(
+            DocsWebViewPolicy.RedirectDecision.Follow("https://dex.radicalred.net/guide/intro"),
+            sameOriginRelative
+        )
+
+        val disallowedRedirects = listOf(
+            "https://evil.example/phish",
+            "//evil.example/protocol-relative",
+            "http://dex.radicalred.net/docs/downgrade",
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "content://com.android.providers/doc/1",
+            "data:text/html,<h1>x</h1>",
+            "https://user:pass@dex.radicalred.net/docs",
+            ""
+        )
+        for (loc in disallowedRedirects) {
+            val res = DocsWebViewPolicy.validateRedirectHop(
+                currentUrl = "https://dex.radicalred.net/docs/start",
+                locationHeader = loc,
+                activeDocsUrl = activeDocs,
+                hopCount = 0
+            )
+            assertTrue("Expected Block for redirect '$loc', got $res", res is DocsWebViewPolicy.RedirectDecision.Block)
+        }
+
+        val maxHopsExceeded = DocsWebViewPolicy.validateRedirectHop(
+            currentUrl = "https://dex.radicalred.net/docs/start",
+            locationHeader = "https://dex.radicalred.net/docs/next",
+            activeDocsUrl = activeDocs,
+            hopCount = DocsWebViewPolicy.MAX_REDIRECT_HOPS
+        )
+        assertTrue(maxHopsExceeded is DocsWebViewPolicy.RedirectDecision.Block)
     }
 
     @Test

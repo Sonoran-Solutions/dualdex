@@ -7,7 +7,9 @@ import android.util.Log
 import androidx.documentfile.provider.DocumentFile
 import com.dualdex.emulator.RomIdentity
 import com.dualdex.settings.SettingsManager
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
 import java.security.MessageDigest
 
 /**
@@ -18,7 +20,7 @@ import java.security.MessageDigest
  * or still exactly what DualDex last wrote. If another emulator changed it, the export is skipped
  * ([ExportAction.CONFLICT]) until the user picks LOAD SAVE (import it) in the Saves tab.
  */
-class SaveShareStore(private val context: Context?) {
+open class SaveShareStore(private val context: Context? = null) {
 
     enum class ExportAction { WRITE, IN_SYNC, CONFLICT }
 
@@ -55,7 +57,7 @@ class SaveShareStore(private val context: Context?) {
     private fun lastExportFile(canonicalDir: File) = File(canonicalDir, LAST_EXPORT)
 
     /** Copies the canonical battery save out, unless that would clobber another emulator's newer save. */
-    fun export(identity: RomIdentity, canonicalSave: File): Status {
+    open fun export(identity: RomIdentity, canonicalSave: File): Status {
         if (!isEnabled()) return Status.OFF
         val dir = folder() ?: return Status.FAILED
         return try {
@@ -63,7 +65,7 @@ class SaveShareStore(private val context: Context?) {
             val bytes = canonicalSave.readBytes()
             val canonicalHash = sha256(bytes)
             val existing = sharedFile(dir, base)
-            val sharedHash = existing?.let { f -> context!!.contentResolver.openInputStream(f.uri)?.use { sha256(it.readBytes()) } }
+            val sharedHash = existing?.let { f -> context!!.contentResolver.openInputStream(f.uri)?.use { sha256Stream(it) } }
             val lastFile = lastExportFile(canonicalSave.parentFile!!)
             val last = lastFile.takeIf { it.exists() }?.readText()?.trim()
             when (exportAction(sharedHash, last, canonicalHash)) {
@@ -86,16 +88,31 @@ class SaveShareStore(private val context: Context?) {
         }
     }
 
-    /** Reads the shared save, or null if sharing is off or there is none for this ROM. */
-    fun readShared(identity: RomIdentity): Pair<String, ByteArray>? {
+    internal open fun openSharedInputStream(identity: RomIdentity): Pair<String, InputStream>? {
         val dir = folder() ?: return null
         val f = sharedFile(dir, romBaseName(identity)) ?: return null
-        val bytes = context!!.contentResolver.openInputStream(f.uri)?.use { it.readBytes() } ?: return null
-        return (f.name ?: "") to bytes
+        val stream = context?.contentResolver?.openInputStream(f.uri) ?: return null
+        return (f.name ?: "") to stream
+    }
+
+    /**
+     * Reads the shared save up to [maxAllowedBytes], or null if sharing is off, there is no
+     * shared file for this ROM, or the provider stream exceeds [maxAllowedBytes].
+     */
+    open fun readShared(
+        identity: RomIdentity,
+        maxAllowedBytes: Int = DEFAULT_MAX_SHARED_SAVE_BYTES
+    ): Pair<String, ByteArray>? {
+        val (name, stream) = openSharedInputStream(identity) ?: return null
+        val bytes = stream.use { readStreamBounded(it, maxAllowedBytes) } ?: run {
+            Log.w(TAG, "Rejected oversized shared save stream for ${identity.storageKey} (> $maxAllowedBytes bytes)")
+            return null
+        }
+        return name to bytes
     }
 
     /** Writes [canonicalSave] to `<rom>.backup-<yyyyMMdd-HHmmss>.<ext>` next to the shared save. */
-    fun writeBackup(identity: RomIdentity, canonicalSave: File, ext: String): Boolean {
+    open fun writeBackup(identity: RomIdentity, canonicalSave: File, ext: String): Boolean {
         val dir = folder() ?: return false
         if (!canonicalSave.isFile || canonicalSave.length() == 0L) return true // nothing to protect
         return try {
@@ -110,13 +127,14 @@ class SaveShareStore(private val context: Context?) {
         }
     }
 
-    fun markInSync(canonicalDir: File, bytes: ByteArray) {
+    open fun markInSync(canonicalDir: File, bytes: ByteArray) {
         lastExportFile(canonicalDir).writeText(sha256(bytes))
     }
 
     companion object {
         private const val TAG = "SaveShareStore"
         const val LAST_EXPORT = "shared_export.sha256"
+        const val DEFAULT_MAX_SHARED_SAVE_BYTES = 512 * 1024 + 48
 
         /** Set by the activity: launches the folder picker, starting at the given suggestion. */
         @Volatile
@@ -128,6 +146,32 @@ class SaveShareStore(private val context: Context?) {
             "RetroArch/saves/VBA Next", "RetroArch/saves/Beetle GBA", "RetroArch/saves",
             "mGBA", "Pizza Boy GBA", "My Boy", "Saves"
         )
+
+        /**
+         * Reads at most [maxBytes] + 1 bytes from [inputStream]. Returns null if the stream
+         * exceeds [maxBytes] so oversized provider streams fail closed without unbounded allocation.
+         */
+        internal fun readStreamBounded(inputStream: InputStream, maxBytes: Int): ByteArray? {
+            if (maxBytes < 0) return null
+            val out = ByteArrayOutputStream(minOf(maxBytes, 65536))
+            val buffer = ByteArray(8192)
+            var total = 0
+            while (true) {
+                val remainingWithProbe = (maxBytes + 1) - total
+                if (remainingWithProbe <= 0) {
+                    return null
+                }
+                val toRead = minOf(buffer.size, remainingWithProbe)
+                val read = inputStream.read(buffer, 0, toRead)
+                if (read < 0) break
+                total += read
+                if (total > maxBytes) {
+                    return null
+                }
+                out.write(buffer, 0, read)
+            }
+            return out.toByteArray()
+        }
 
         fun exportAction(sharedHash: String?, lastExportedHash: String?, canonicalHash: String): ExportAction = when {
             sharedHash == null -> ExportAction.WRITE
@@ -162,5 +206,16 @@ class SaveShareStore(private val context: Context?) {
 
         private fun sha256(bytes: ByteArray): String =
             MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+        private fun sha256Stream(inputStream: InputStream): String {
+            val digest = MessageDigest.getInstance("SHA-256")
+            val buffer = ByteArray(8192)
+            while (true) {
+                val read = inputStream.read(buffer)
+                if (read < 0) break
+                if (read > 0) digest.update(buffer, 0, read)
+            }
+            return digest.digest().joinToString("") { "%02x".format(it) }
+        }
     }
 }

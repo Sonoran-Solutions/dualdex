@@ -126,13 +126,32 @@ class SettingsScreenView(
         }
     }
 
+    private var cachedCoreKey: String? = null
+    private var cachedCoreSummary: String? = null
+
+    private fun resolveCoreVersionSummary(coreFile: java.io.File?, cpuAbi: String): String {
+        val key = if (coreFile != null && coreFile.isFile) {
+            "${coreFile.absolutePath}|${coreFile.length()}|${coreFile.lastModified()}|$cpuAbi"
+        } else {
+            "missing|$cpuAbi"
+        }
+        val existing = cachedCoreSummary
+        if (cachedCoreKey == key && existing != null) {
+            return existing
+        }
+        val computed = CoreProvenance.diagnosticsSummaryForFile(coreFile, cpuAbi)
+        cachedCoreKey = key
+        cachedCoreSummary = computed
+        return computed
+    }
+
     private fun buildDiagnosticsSnapshot(): DiagnosticsSnapshot {
         val identity = viewModel.activeRomIdentity.value?.takeIf { it.isValid }
         val trust = viewModel.runtimeRomTrust.value
         val profile = viewModel.activeProfile.value
         val hasActiveRom = identity != null
         val cpuAbi = Build.SUPPORTED_ABIS?.firstOrNull().orEmpty().ifBlank { "unknown" }
-        val locatedCoreFilename = CoreLocator.locate(context.applicationInfo?.nativeLibraryDir)?.name
+        val locatedCoreFile = CoreLocator.locate(context.applicationInfo?.nativeLibraryDir)
         val romTitle = if (hasActiveRom) {
             DiagnosticsFormatter.selectSafeRomTitle(
                 headerTitle = viewModel.activeRomHeaderTitle.value,
@@ -171,10 +190,7 @@ class SettingsScreenView(
                 moveTileDamage = viewModel.isMoveTileDamageShown.value,
                 moveTileEffectiveness = viewModel.isMoveTileEffectivenessShown.value
             ),
-            coreVersion = CoreProvenance.diagnosticsSummary(
-                cpuAbi = cpuAbi,
-                locatedFilename = locatedCoreFilename
-            ),
+            coreVersion = resolveCoreVersionSummary(locatedCoreFile, cpuAbi),
             activeRomTitle = romTitle
         )
     }

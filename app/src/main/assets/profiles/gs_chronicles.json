@@ -1,4 +1,5 @@
 {
+  "schemaVersion": 1,
   "id": "gs_chronicles",
   "name": "Pokemon GS Chronicles",
   "baseGame": "FireRed",

@@ -26,7 +26,8 @@ class RomHackProfileTest {
         val profilesDir = File(repositoryRoot(), "app/src/main/assets/profiles")
 
         return profilesDir.listFiles { file -> file.extension == "json" }
-            ?.map { ProfileLoader.parseProfile(it.readText()) }
+            ?.sortedBy { it.name }
+            ?.map { ProfileLoader.parseValidatedProfile(it.readText()) }
             ?: throw AssertionError("No bundled ROM profiles found")
     }
 
@@ -596,5 +597,23 @@ class RomHackProfileTest {
         )
         assertEquals("vanilla_emerald", retailEmerald.profile.id)
         assertFalse(retailEmerald.mayReadLiveMemory)
+    }
+
+    @Test
+    fun bundledProfilesPassSchemaVersionCatalogAndBattleReadGuards() {
+        val profilesDir = File(repositoryRoot(), "app/src/main/assets/profiles")
+        val loaded = ProfileLoader.loadAllProfilesValidated(profilesDir)
+        assertTrue("Unexpected profile load failures: ${loaded.failures}", loaded.failures.isEmpty())
+        assertEquals(14, loaded.profiles.size)
+        loaded.profiles.forEach { profile ->
+            assertEquals("${profile.id} schemaVersion", RomHackProfile.CURRENT_SCHEMA_VERSION, profile.schemaVersion)
+        }
+        assertEquals(ProfileSchemaValidator.ValidationResult.Valid, ProfileSchemaValidator.validateCatalog(loaded.profiles))
+
+        val byId = loaded.profiles.associateBy { it.id }
+        for (guardedId in listOf("vanilla_firered", "vanilla_emerald", "unbound", "rowe")) {
+            val guarded = byId.getValue(guardedId)
+            assertFalse("$guardedId must keep battleStateReadVerified=false", guarded.battleStateReadVerified)
+        }
     }
 }

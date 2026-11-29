@@ -77,13 +77,13 @@ Compatibility scales through the **Tier A / Tier B** model in [docs/EARLY_ACCESS
 - [ ] Generate and begin testing with the permanent production signing key before public beta.
 - [x] Establish release versioning infrastructure and policy before the first public APK. **Policy established: monotonic `versionCode` (+1 per distributed build) with `versionName` carrying the semantic version. Current development identity on `main` is `0.9.0-dev`, `versionCode = 1`.** (see [RELEASE_ENGINEERING.md](RELEASE_ENGINEERING.md))
 - [ ] Set/cut the actual first public beta as `0.9.0-beta.1`. **Not yet cut: DualDex remains pre-beta pending compatibility work. The beta `versionName` is set intentionally at release time; `versionCode 1` may be used for it if no `versionCode 1` build has been distributed externally.**
-- [ ] Introduce a persistent storage/settings schema version so future releases can run explicit migrations rather than relying on old files continuing to work by accident.
+- [x] Introduce a persistent storage/settings schema version so future releases can run explicit migrations rather than relying on old files continuing to work by accident. **Merged in Wave 5 PR #220 (`c470c08`): `StorageSchemaMigration` (v1) + `SettingsManager.isSchemaReadOnly` read-only downgrade guard.**
 - [ ] Create a known-good pre-hardening tag/branch before the deeper save/core/profile refactors so regressions are easy to bisect or revert.
 
 ### Make Save Protection a Product Rule
 
 - [ ] Treat preservation of the user's battery save as higher priority than preserving UI state, save states, or convenience features.
-- [ ] Add a simple `Export/Backup All Saves` path before public beta if practical.
+- [x] Add a simple `Export/Backup All Saves` path before public beta if practical. **Merged in Wave 5 PR #220 (`c470c08`): `SaveBackupExporter` pre-staged ZIP with `SecureDirectoryStream` & checksummed `manifest.json` via `More → Saves → Export / Backup All Saves`.**
 - [ ] Never perform a destructive save/storage migration without retaining the previous data until the new format is confirmed valid.
 - [ ] Test migrations from existing development storage into the new per-ROM identity scheme.
 
@@ -188,8 +188,8 @@ Before promoting a release candidate (AYN Thor gate currently **HOLD** per [docs
 
 ### Save Import / Export Cleanup
 
-- [ ] Remove My Boy!-specific wording from the import UI.
-- [ ] Rename the feature to something emulator-neutral such as `Import Battery Save (.sav)` or `Import GBA Save`.
+- [x] Remove My Boy!-specific wording from the import UI. **Merged in Wave 5 PR #220 (`c470c08`) (`SaveStateScreenView`, `UserFacingErrorMapper`).**
+- [x] Rename the feature to something emulator-neutral such as `Import Battery Save (.sav)` or `Import GBA Save`. **Merged in Wave 5 PR #220 (`c470c08`): `Import .sav` / `Import Battery Save (.sav)` wording.**
 - [ ] Update help text to explain that standard GBA `.sav` files from compatible emulators are supported.
 - [ ] Mention tested compatibility rather than implying exclusivity.
   - DualDex
@@ -275,9 +275,9 @@ Should define:
 
 ### Emulator Core Thread Safety
 
-- [ ] Make one thread responsible for operations that mutate mGBA state.
-- [ ] Add an emulator command queue or equivalent.
-- [ ] Route core operations through it:
+- [x] Make one thread responsible for operations that mutate mGBA state. **Merged in Wave 5 PR #222 (`bc42c2b`): `EmulatorThreadExecutor` (`"DualDexEmuCore"`).**
+- [x] Add an emulator command queue or equivalent. **Merged in Wave 5 PR #222 (`bc42c2b`): serialized queue in `LibretroCoreCoordinator`.**
+- [x] Route core operations through it:
   - Load ROM
   - Unload ROM
   - Reset
@@ -285,10 +285,10 @@ Should define:
   - Load state
   - Apply cheats
   - Flush/load SRAM
-- [ ] Ensure these operations do not race against `retro_run()`.
+- [x] Ensure these operations do not race against `retro_run()`. **Verified on JVM via `EmulatorThreadCommandQueueTest` (PR #222).**
 - [ ] Keep read-only memory polling clearly separated and verified as safe.
-- [ ] Stress-test save states while fast-forwarding.
-- [ ] Stress-test ROM switching while companion polling is active.
+- [ ] Stress-test save states while fast-forwarding. *(Host stress coverage in `EmulatorThreadCommandQueueTest`; AYN Thor hardware soak remains open.)*
+- [ ] Stress-test ROM switching while companion polling is active. *(Host stress coverage in `EmulatorThreadCommandQueueTest`; AYN Thor hardware soak remains open.)*
 
 ### Controller Functionality
 
@@ -296,9 +296,8 @@ Should define:
 - [x] Wire R2 to actual quick-load behavior. **PR #170**, same stale-ROM guard.
 - [x] Wire the fast-forward shortcut to the emulator speed toggle. Persistent speed is restored at startup (PR #170).
 - [x] Ensure shortcut buttons are not passed through to the GBA core. Trigger chords are consumed by DualDex.
-- [x] Hotkey chords and optional analog-trigger fast-forward/slow motion are selectable in Settings ("L2 / R2 Behavior", PR #172 / #170).
-- [ ] Reconcile the Settings controller map with the implementation.
-  - Settings still lists `Button X / Y` as "Turbo / Menu Shortcut", but `X`/`Y` currently map only to the unused `BTN_X`/`BTN_Y` GBA bits and no app shortcut handler exists for them. Either wire them or correct the Settings copy before the beta.
+- [x] Hotkey chords and optional analog-trigger fast-forward/slow motion are selectable in Settings ("L2 / R2 Behavior", PR #172 / #170; dual-trigger `HoldSpeedState` in PR #220; Rewind hotkey `Select + L1` / `L2` / `Off` in PR #223).
+- [x] Reconcile the Settings controller map with the implementation. **Merged in Wave 5 PR #220 (`c470c08`): `ControllerMappingSummary` maps `X / Y` to `Turbo A (X) / Turbo B (Y) (mGBA core)` and removes phantom Menu shortcuts (`SavesAndSettingsUiTest`).**
 - [ ] Add optional per-game button remapping later if practical ([#153](https://github.com/Sonoran-Solutions/dualdex/issues/153), post-beta).
 - [ ] Verify every controller feature advertised in README and Settings actually works on the exact beta build (hardware gate; not yet run).
 
@@ -347,10 +346,10 @@ Should define:
 - [x] Document specific supported hack versions rather than only hack names. **Exact hashes are in the profile JSON and [docs/EARLY_ACCESS_PLAN.md](docs/EARLY_ACCESS_PLAN.md).**
 - [x] Mark experimental/unverified support clearly. **Three-state runtime model plus the Tier A/B model.**
 - [x] Remove outdated feature claims. **README status/roadmap/controls sections reconciled with `main`.**
-- [ ] Verify README controller mappings against the shipped Settings UI (see the `X`/`Y` reconcile item above).
-- [ ] Add installation instructions for sideloading.
-- [ ] Add an FAQ.
-- [ ] Add troubleshooting instructions.
+- [x] Verify README controller mappings against the shipped Settings UI (`ControllerMappingSummary`, PR #220 + PR 5).
+- [x] Add installation instructions for sideloading. **Added in `README.md` (Wave 5 PR 5).**
+- [x] Add an FAQ. **Added in `README.md` (Wave 5 PR 5).**
+- [x] Add troubleshooting instructions. **Added in `README.md` (Wave 5 PR 5).**
 - [x] Document the Assistant's removal from the build and Settings, and the decision not to use it for now.
 
 ## Phase 3 — Diagnostics and Supportability
@@ -358,15 +357,15 @@ Should define:
 ### In-App Diagnostics
 
 - [x] Add `Copy Diagnostics` button. **Merged in Wave 1 (PR #215, `SettingsScreenView`); pending Thor smoke check.**
-- [ ] Include all diagnostics fields (**partially landed in `DiagnosticsFormatter`; mGBA/core version and ROM title are not yet included**):
+- [ ] Include all diagnostics fields (**mGBA/core version and ROM title landed in Wave 5 PR #220 (`c470c08`); DualDex git commit/build ID is not yet surfaced in `BuildInfo`**):
   - DualDex version
-  - Git commit/build ID
+  - Git commit/build ID *(not yet included in `BuildInfo`)*
   - Android version
   - Device model
   - Display information
   - CPU ABI
-  - mGBA/core version *(not yet included in `DiagnosticsFormatter`)*
-  - ROM title *(not yet included in `DiagnosticsFormatter`)*
+  - mGBA/core version *(landed in PR #220 via `CoreProvenance` + stripped APK SHA-256 verification)*
+  - ROM title *(landed in PR #220 via `DiagnosticsFormatter.selectSafeRomTitle`)*
   - ROM SHA-256 or shortened hash
   - Detected profile
   - Compatibility state
@@ -386,8 +385,8 @@ Should define:
 
 ### Crash Handling
 
-- [ ] Improve user-facing errors instead of showing raw exception messages where possible.
-- [ ] Handle missing mGBA core, invalid ROM, invalid save, corrupt save state, unsupported ROM, missing storage permission, and invalid persisted ROM URI.
+- [x] Improve user-facing errors instead of showing raw exception messages where possible. **Merged in Wave 5 PR #220 (`c470c08`): `UserFacingErrorMapper` + `SaveUserErrorTest`.**
+- [x] Handle missing mGBA core, invalid ROM, invalid save, corrupt save state, unsupported ROM, missing storage permission, and invalid persisted ROM URI. **Merged in Wave 5 PR #220 (`c470c08`).**
 - [ ] Preserve saves when something crashes.
 - [ ] Consider opt-in crash reporting later.
 
@@ -412,8 +411,8 @@ Should define:
 
 ### Privacy Policy
 
-- [ ] Write a basic privacy policy before adding advertising or Play Store distribution.
-- [ ] Explain networking behavior.
+- [x] Write a basic privacy policy before adding advertising or Play Store distribution. **Added `docs/PRIVACY_POLICY.md` + inline Settings offline privacy summary (Wave 5 PR 5).**
+- [x] Explain networking behavior. **Documented in `docs/PRIVACY_POLICY.md` (opt-in RetroAchievements, GitHub Releases `AppUpdater`, optional SteamGridDB `CoverArt`, `DocsScreenView` WebView).**
 - [ ] Explain any future crash analytics.
 - [ ] Explain advertising SDK behavior if ads are eventually introduced.
 
@@ -449,13 +448,13 @@ Should define:
 
 ### About Page
 
-- [ ] Add DualDex version, open-source link, license information, mGBA attribution/license, support/Patreon link, bug-report link, compatibility documentation, and privacy policy.
+- [ ] Add DualDex version, open-source link, license information, mGBA attribution/license, support/Patreon link, bug-report link, compatibility documentation, and privacy policy. *(Inline `#178`-safe Settings About section landed in Wave 5 PR 5 with DualDex version, MIT/MPL-2.0/mGBA/rcheevos/QuickJS-NG attributions, bug-report/compatibility/privacy links, and offline privacy summary; Patreon/support link and Thor smoke check remain open.)*
 - [x] Add `Copy Diagnostics`. **Implemented in `SettingsScreenView` (Wave 1, PR #215); pending Thor smoke check and optional surfacing on a dedicated About page.**
 
 ### APK Cleanup
 
 - [x] Remove duplicated mGBA shared library. **Merged in Wave 3 (PR #217 @ `2b0507d`); provenance in [docs/MGBA_CORE_PROVENANCE.md](docs/MGBA_CORE_PROVENANCE.md) and enforced in CI by `tools/ci/check_native_core_packaging.py`.**
-- [x] Check other ABIs for duplicate native binaries. **Verified (`arm64-v8a`, `x86_64`) and CI-enforced.**
+- [x] Check other ABIs for duplicate native binaries. **Verified (`arm64-v8a`, `x86_64`) and CI-enforced; stripped APK SHA-256 verification added in Wave 5 PR #220 (`c470c08`).**
 - [ ] Audit packaged assets for other duplicates.
 - [ ] Check final APK size.
 - [ ] Enable release optimization/minification after confirming it does not break JNI.
@@ -463,10 +462,10 @@ Should define:
 
 ### Documentation / WebView Polish
 
-- [ ] Fix the offline guide so hack-specific Ghost Grey information is not shown for unrelated profiles.
-- [ ] Review embedded docs WebView security and navigation behavior.
-- [ ] Prefer HTTPS documentation sources.
-- [ ] Consider restricting external navigation or opening unrelated links in the system browser.
+- [x] Fix the offline guide so hack-specific Ghost Grey information is not shown for unrelated profiles. **Verified in `OfflineGuideContent` (PR #220 `c470c08` + `SecondaryScreensUiTest`).**
+- [x] Review embedded docs WebView security and navigation behavior. **Hardened in Wave 5 PR #220 (`c470c08`): `DocsWebViewPolicy` + `DocsScreenPolicyTest`.**
+- [x] Prefer HTTPS documentation sources. **Enforced in `DocsWebViewPolicy.normalizeDocsUrl` (PR #220).**
+- [x] Consider restricting external navigation or opening unrelated links in the system browser. **Enforced in `DocsWebViewPolicy.decideNavigation` (PR #220).**
 
 ## Phase 6 — ROM Hack Compatibility
 
@@ -647,8 +646,8 @@ The static audit produced GitHub issues **#1–#19**. Work through the following
    - This prevents different ROMs or hack versions from sharing SRAM, save states, or cheats.
 2. [ ] **#3 — Make battery-save writes/imports atomic and recoverable.**
    - Add backups before relying on public testers' real saves.
-3. [ ] **#5 — Serialize libretro mutations on the emulator thread.**
-   - Establish the command queue/core-owner architecture before routing more operations through it.
+3. [x] **#5 — Serialize libretro mutations on the emulator thread.**
+   - **Merged in Wave 5 PR #222 (`bc42c2b`):** `EmulatorThreadExecutor` (`"DualDexEmuCore"`) + serialized command queue in `LibretroCoreCoordinator` + `EmulatorThreadCommandQueueTest`. AYN Thor long-soak (`F1`) remains open.
 4. [ ] **#4 — Make ROM switching a safe transaction.**
    - Build the switch process on top of #2, #3, and #5 so it can flush, unload, reset, load, and restore safely.
 

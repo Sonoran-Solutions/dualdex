@@ -36,6 +36,34 @@ enum class BattleMode(val title: String) {
 typealias ConsoleSubtab = BattleMode
 
 /**
+ * Owns the attach-scoped [CoroutineScope] for [BattleConsoleScreenView].
+ * Only [onAttach] may allocate a scope and [onDetach] cancels and clears it so detached
+ * refreshes or click handlers never leak an orphaned [CoroutineScope].
+ */
+internal class AttachedScopeController(
+    private val scopeFactory: () -> CoroutineScope = {
+        CoroutineScope(Dispatchers.Main + SupervisorJob())
+    }
+) {
+    var currentScope: CoroutineScope? = null
+        private set
+
+    fun onAttach(onAttached: (CoroutineScope) -> Unit): CoroutineScope {
+        currentScope?.cancel()
+        val scope = scopeFactory()
+        currentScope = scope
+        onAttached(scope)
+        return scope
+    }
+
+    fun onDetach(beforeCancel: () -> Unit = {}) {
+        beforeCancel()
+        currentScope?.cancel()
+        currentScope = null
+    }
+}
+
+/**
  * Redesigned Battle Console. Built as a quiet handheld companion instrument panel.
  * View hierarchy is retained across 10 Hz polling updates to preserve touch, scroll,
  * and controller focus states without creating emulator fast-forward hitches.
@@ -139,6 +167,9 @@ class BattleConsoleScreenView(
     // host a Dialog (Window type mismatch crash), so details render in the view hierarchy.
     private val moveDetailsPanel: TextView
     private var moveDetailsSlot: Int? = null
+    private val vanillaActionRow: LinearLayout
+    private val bagActionButton: TextView
+    private val runActionButton: TextView
     private val partyRowHolders = ArrayList<PartyMemberRowHolder>(6)
     private val partyRowsContainer: LinearLayout
     private val switchAdvisorSection: LinearLayout
@@ -158,7 +189,9 @@ class BattleConsoleScreenView(
     private var actionFeedbackMessage: String? = null
     private var actionFeedbackResetJob: Job? = null
 
-    private var viewScope: CoroutineScope? = null
+    private val scopeController = AttachedScopeController()
+    private val viewScope: CoroutineScope?
+        get() = scopeController.currentScope
     private var calculationJob: Job? = null
     private val damageCalculator: BattleDamageCalculator = CachingBattleDamageCalculator()
     private val switchAdvisorPresenter = SwitchAdvisorPresenter(calculator = damageCalculator)
@@ -346,6 +379,56 @@ class BattleConsoleScreenView(
             }
         }
         liveBattleContainer.addView(moveDetailsPanel, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = context.dp(DualDexTheme.Spacing.compact)
+        })
+
+        // Vanilla Gen III Touch Battle quick action buttons (Bag / Run), shown only for verified vanilla singles
+        bagActionButton = DualDexComponents.secondaryButton(context, "Bag") {
+            val scope = viewScope ?: return@secondaryButton
+            if (!viewModel.isVanillaTouchBattleActive()) {
+                val reason = if (!viewModel.coreCoordinator.raHardcorePolicy.mayUseInteractiveBattleControls) {
+                    "Blocked by RetroAchievements Hardcore mode"
+                } else {
+                    "Touch battle controls disabled in Settings"
+                }
+                showFeedback("Refused: $reason")
+                return@secondaryButton
+            }
+            showFeedback("Opening Bag...")
+            scope.launch {
+                showTouchBattleOutcome(viewModel.openVanillaBag(), "Opened Bag")
+            }
+        }
+        runActionButton = DualDexComponents.secondaryButton(context, "Run") {
+            val scope = viewScope ?: return@secondaryButton
+            if (!viewModel.isVanillaTouchBattleActive()) {
+                val reason = if (!viewModel.coreCoordinator.raHardcorePolicy.mayUseInteractiveBattleControls) {
+                    "Blocked by RetroAchievements Hardcore mode"
+                } else {
+                    "Touch battle controls disabled in Settings"
+                }
+                showFeedback("Refused: $reason")
+                return@secondaryButton
+            }
+            showFeedback("Attempting to run...")
+            scope.launch {
+                val (outcome, acceptedMessage) = viewModel.executeVanillaRun()
+                if (outcome == TouchBattleOutcome.Accepted && acceptedMessage != null) {
+                    showFeedback(acceptedMessage)
+                } else {
+                    showTouchBattleOutcome(outcome, "Sent Run input")
+                }
+            }
+        }
+        vanillaActionRow = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            visibility = View.GONE
+            addView(bagActionButton, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f).apply {
+                marginEnd = context.dp(DualDexTheme.Spacing.compact)
+            })
+            addView(runActionButton, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f))
+        }
+        liveBattleContainer.addView(vanillaActionRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = context.dp(DualDexTheme.Spacing.compact)
         })
 
@@ -1018,38 +1101,48 @@ class BattleConsoleScreenView(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        viewScope?.cancel()
-        val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
-        viewScope = scope
+        scopeController.onAttach { scope ->
+            scope.launch { viewModel.selectedMemberIndex.collectLatest { refreshUI() } }
+            scope.launch { viewModel.hnsBattlers.collectLatest { refreshUI() } }
+            scope.launch { viewModel.selectedHnsEnemyBattler.collectLatest { refreshUI() } }
+            scope.launch { viewModel.playerParty.collectLatest { refreshUI() } }
+            scope.launch { viewModel.enemyParty.collectLatest { refreshUI() } }
+            scope.launch { viewModel.isInBattle.collectLatest { refreshUI() } }
+            scope.launch { viewModel.activePlayerBattlerIndex.collectLatest { refreshUI() } }
+            scope.launch { viewModel.activeEnemyMemberIndex.collectLatest { refreshUI() } }
+            scope.launch { viewModel.activeProfile.collectLatest { refreshUI() } }
+            scope.launch { viewModel.runtimeRomTrust.collectLatest { refreshUI() } }
+            scope.launch { viewModel.playerStatStages.collectLatest { refreshUI() } }
+            scope.launch { viewModel.enemyStatStages.collectLatest { refreshUI() } }
+            scope.launch { viewModel.challengeSettings.collectLatest { refreshUI() } }
+            scope.launch { viewModel.playerBattlerState.collectLatest { refreshUI() } }
+            scope.launch { viewModel.enemyBattlerState.collectLatest { refreshUI() } }
+            scope.launch { viewModel.battleUiSnapshot.collectLatest { refreshUI() } }
+            scope.launch { viewModel.isInteractiveBattleControlsEnabled.collectLatest { refreshUI() } }
+            scope.launch { viewModel.coreCoordinator.raHardcoreChanges.collectLatest { refreshUI() } }
+            scope.launch { viewModel.isMoveTileDamageShown.collectLatest { refreshUI() } }
+            scope.launch { viewModel.isMoveTileEffectivenessShown.collectLatest { refreshUI() } }
+        }
+        refreshUI()
+    }
 
-        scope.launch { viewModel.selectedMemberIndex.collectLatest { refreshUI() } }
-        scope.launch { viewModel.hnsBattlers.collectLatest { refreshUI() } }
-        scope.launch { viewModel.selectedHnsEnemyBattler.collectLatest { refreshUI() } }
-        scope.launch { viewModel.playerParty.collectLatest { refreshUI() } }
-        scope.launch { viewModel.enemyParty.collectLatest { refreshUI() } }
-        scope.launch { viewModel.isInBattle.collectLatest { refreshUI() } }
-        scope.launch { viewModel.activePlayerBattlerIndex.collectLatest { refreshUI() } }
-        scope.launch { viewModel.activeEnemyMemberIndex.collectLatest { refreshUI() } }
-        scope.launch { viewModel.activeProfile.collectLatest { refreshUI() } }
-        scope.launch { viewModel.runtimeRomTrust.collectLatest { refreshUI() } }
-        scope.launch { viewModel.playerStatStages.collectLatest { refreshUI() } }
-        scope.launch { viewModel.enemyStatStages.collectLatest { refreshUI() } }
-        scope.launch { viewModel.challengeSettings.collectLatest { refreshUI() } }
-        scope.launch { viewModel.playerBattlerState.collectLatest { refreshUI() } }
-        scope.launch { viewModel.enemyBattlerState.collectLatest { refreshUI() } }
-        scope.launch { viewModel.battleUiSnapshot.collectLatest { refreshUI() } }
-        scope.launch { viewModel.isMoveTileDamageShown.collectLatest { refreshUI() } }
-        scope.launch { viewModel.isMoveTileEffectivenessShown.collectLatest { refreshUI() } }
+    private fun showTouchBattleOutcome(outcome: TouchBattleOutcome, successMessage: String) {
+        when (outcome) {
+            TouchBattleOutcome.Accepted -> showFeedback(successMessage)
+            is TouchBattleOutcome.Refused -> showFeedback("Refused: ${outcome.reason}")
+            is TouchBattleOutcome.Aborted -> showFeedback("Aborted: ${outcome.reason}")
+        }
     }
 
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
-        calculationJob?.cancel()
-        calculationJob = null
-        switchAdvisorPresenter.cancel()
-        actionFeedbackResetJob?.cancel()
-        viewScope?.cancel()
-        viewScope = null
+        scopeController.onDetach {
+            calculationJob?.cancel()
+            calculationJob = null
+            switchAdvisorPresenter.cancel()
+            actionFeedbackResetJob?.cancel()
+            actionFeedbackResetJob = null
+        }
     }
 
     private fun showFeedback(msg: String, durationMs: Long = 2500L) {
@@ -1058,7 +1151,7 @@ class BattleConsoleScreenView(
         actionFeedbackText.visibility = View.VISIBLE
 
         actionFeedbackResetJob?.cancel()
-        actionFeedbackResetJob = (viewScope ?: CoroutineScope(Dispatchers.Main)).launch {
+        actionFeedbackResetJob = viewScope?.launch {
             delay(durationMs)
             actionFeedbackMessage = null
             actionFeedbackText.visibility = View.GONE
@@ -1183,6 +1276,9 @@ class BattleConsoleScreenView(
             // Read-only warning, plus the honest degradation notice when no single opponent can
             // be named. The opponent slot is only honoured when the native resolution says SLOT,
             // so a doubles battle or an unresolved transition can never show the wrong enemy.
+            val hardcoreBlocked = !viewModel.coreCoordinator.raHardcorePolicy.mayUseInteractiveBattleControls
+            val vanillaSupported = viewModel.isVanillaTouchBattleSupported()
+
             val opponentNotice = when {
                 enemyResolution.state == com.dualdex.battle.ActiveEnemyState.AMBIGUOUS ->
                     "${enemyResolution.state.displayName}: ${enemyResolution.state.detail}"
@@ -1190,6 +1286,35 @@ class BattleConsoleScreenView(
                 else -> null
             }
             when {
+                vanillaSupported -> when {
+                    hardcoreBlocked -> {
+                        readOnlyNoticeText.text =
+                            "Read-only: touch battle controls are disabled in RetroAchievements Hardcore mode."
+                        readOnlyNoticeView.visibility = View.VISIBLE
+                    }
+                    !viewModel.isInteractiveBattleControlsEnabled.value -> {
+                        readOnlyNoticeText.text = "Read-only: touch battle controls are disabled in Settings."
+                        readOnlyNoticeView.visibility = View.VISIBLE
+                    }
+                    uiSnap.playerBattlerCount != 1 -> {
+                        readOnlyNoticeText.text = "Read-only: touch battle controls require a verified singles battle."
+                        readOnlyNoticeView.visibility = View.VISIBLE
+                    }
+                    uiSnap.state != BattleUiState.COMMAND_MENU && uiSnap.state != BattleUiState.MOVE_MENU -> {
+                        readOnlyNoticeText.text = "Read-only: waiting for battle command or move menu."
+                        readOnlyNoticeView.visibility = View.VISIBLE
+                    }
+                    opponentNotice != null -> {
+                        readOnlyNoticeText.text = opponentNotice
+                        readOnlyNoticeView.visibility = View.VISIBLE
+                    }
+                    else -> readOnlyNoticeView.visibility = View.GONE
+                }
+                hardcoreBlocked && BattleInteractionPolicy.isInteractiveVerified(profile, runtimeTrust) -> {
+                    readOnlyNoticeText.text =
+                        "Read-only: interactive battle controls are disabled in RetroAchievements Hardcore mode."
+                    readOnlyNoticeView.visibility = View.VISIBLE
+                }
                 !uiSnap.inputSafe -> {
                     readOnlyNoticeText.text = uiSnap.readOnlyReason
                         ?: "Read-only: interactive battle controls are unavailable."
@@ -1200,6 +1325,39 @@ class BattleConsoleScreenView(
                     readOnlyNoticeView.visibility = View.VISIBLE
                 }
                 else -> readOnlyNoticeView.visibility = View.GONE
+            }
+
+            if (vanillaSupported) {
+                val availability = viewModel.currentVanillaTouchActionAvailability()
+                vanillaActionRow.visibility = View.VISIBLE
+
+                bagActionButton.isEnabled = availability.canOpenBag
+                bagActionButton.isClickable = availability.canOpenBag
+                bagActionButton.isFocusable = availability.canOpenBag
+                bagActionButton.alpha = if (availability.canOpenBag) 1.0f else 0.55f
+                bagActionButton.contentDescription = if (availability.canOpenBag) {
+                    "Bag, open battle bag menu"
+                } else {
+                    "Bag, unavailable"
+                }
+
+                runActionButton.isEnabled = availability.canRun
+                runActionButton.isClickable = availability.canRun
+                runActionButton.isFocusable = availability.canRun
+                runActionButton.alpha = if (availability.canRun) 1.0f else 0.55f
+                runActionButton.contentDescription = if (availability.canRun) {
+                    "Run, attempt to flee wild battle"
+                } else {
+                    "Run, unavailable"
+                }
+            } else {
+                vanillaActionRow.visibility = View.GONE
+                bagActionButton.isEnabled = false
+                bagActionButton.isClickable = false
+                bagActionButton.isFocusable = false
+                runActionButton.isEnabled = false
+                runActionButton.isClickable = false
+                runActionButton.isFocusable = false
             }
 
             bindFoeTeam(
@@ -1346,7 +1504,8 @@ class BattleConsoleScreenView(
     }
 
     private fun bindMoves(defender: ParsedPokemon?, uiSnap: BattleUiSnapshot) {
-        val canSelectMoves = uiSnap.inputSafe && uiSnap.capabilities.selectMove
+        val hnsSelectable = uiSnap.inputSafe && uiSnap.capabilities.selectMove
+        val availability = viewModel.currentVanillaTouchActionAvailability()
         val showDamage = viewModel.isMoveTileDamageShown.value
         val showEffectiveness = viewModel.isMoveTileEffectivenessShown.value
         val defenderMaxHp = defender?.maxHp?.takeIf { it > 0 }
@@ -1354,6 +1513,7 @@ class BattleConsoleScreenView(
         for (i in 0 until 4) {
             val holder = moveHolders[i]
             val pres = lastCachedMoves.getOrNull(i)?.takeIf { it.moveId > 0 }
+            val canSelectMove = hnsSelectable || availability.canSelectMove(i)
 
             if (pres == null) {
                 // Keep the 2×2 shape for Pokémon that know fewer than four moves.
@@ -1375,7 +1535,7 @@ class BattleConsoleScreenView(
                 continue
             }
 
-            val tile = MoveTileModels.from(pres, defenderMaxHp, showDamage, showEffectiveness, canSelectMoves)
+            val tile = MoveTileModels.from(pres, defenderMaxHp, showDamage, showEffectiveness, canSelectMove)
             val type = PokemonType.fromString(tile.typeName)
 
             holder.placeholderView.visibility = View.GONE
@@ -1423,21 +1583,32 @@ class BattleConsoleScreenView(
             if (tile.selectable) {
                 holder.root.isFocusable = true
                 holder.root.setOnClickListener {
-                    val currentUi = viewModel.battleUiSnapshot.value
-                    if (!currentUi.inputSafe) {
-                        showFeedback("Selection unavailable: ${currentUi.readOnlyReason ?: "Read-only"}")
-                        return@setOnClickListener
-                    }
-                    showFeedback("Selecting ${pres.name}...")
-                    val scope = viewScope ?: CoroutineScope(Dispatchers.Main)
-                    scope.launch {
-                        when (val result = viewModel.battleInputAdapter.executeSelectMove(i, currentUi)) {
-                            com.dualdex.battle.BattleInputResult.Success -> Unit
-                            com.dualdex.battle.BattleInputResult.MoveRefused -> showFeedback("The game refused that move — dismiss its message")
-                            com.dualdex.battle.BattleInputResult.ConfirmNotRegistered -> showFeedback("The game didn't register the selection — tap again")
-                            com.dualdex.battle.BattleInputResult.TargetSelectionRequired -> showFeedback("Choose a target in the game")
-                            is com.dualdex.battle.BattleInputResult.Cancelled -> showFeedback(result.reason)
-                            else -> showFeedback("Move selection aborted")
+                    val scope = viewScope ?: return@setOnClickListener
+                    if (hnsSelectable) {
+                        val currentUi = viewModel.battleUiSnapshot.value
+                        if (!currentUi.inputSafe) {
+                            showFeedback("Selection unavailable: ${currentUi.readOnlyReason ?: "Read-only"}")
+                            return@setOnClickListener
+                        }
+                        showFeedback("Selecting ${pres.name}...")
+                        scope.launch {
+                            when (val result = viewModel.battleInputAdapter.executeSelectMove(i, currentUi)) {
+                                com.dualdex.battle.BattleInputResult.Success -> Unit
+                                com.dualdex.battle.BattleInputResult.MoveRefused -> showFeedback("The game refused that move — dismiss its message")
+                                com.dualdex.battle.BattleInputResult.ConfirmNotRegistered -> showFeedback("The game didn't register the selection — tap again")
+                                com.dualdex.battle.BattleInputResult.TargetSelectionRequired -> showFeedback("Choose a target in the game")
+                                is com.dualdex.battle.BattleInputResult.Cancelled -> showFeedback(result.reason)
+                                else -> showFeedback("Move selection aborted")
+                            }
+                        }
+                    } else {
+                        if (!viewModel.isVanillaTouchBattleActive()) {
+                            showFeedback("Selection unavailable: touch controls disabled")
+                            return@setOnClickListener
+                        }
+                        showFeedback("Selecting ${pres.name}...")
+                        scope.launch {
+                            showTouchBattleOutcome(viewModel.selectVanillaMove(i), "Selected ${pres.name}")
                         }
                     }
                 }
@@ -1521,13 +1692,13 @@ class BattleConsoleScreenView(
                     holder.actionWidget.isClickable = true
                     holder.actionWidget.isFocusable = true
                     holder.actionWidget.setOnClickListener {
+                        val scope = viewScope ?: return@setOnClickListener
                         val currentSnap = viewModel.battleUiSnapshot.value
                         if (!currentSnap.inputSafe) {
                             showFeedback("Switch unavailable: ${currentSnap.readOnlyReason ?: "Read-only"}")
                             return@setOnClickListener
                         }
                         showFeedback("Switching to ${mon.nickname}...")
-                        val scope = viewScope ?: CoroutineScope(Dispatchers.Main)
                         scope.launch {
                             val ok = viewModel.battleInputAdapter.switchPokemon(
                                 targetSlot = slot,
@@ -1538,6 +1709,23 @@ class BattleConsoleScreenView(
                             if (!ok) {
                                 showFeedback("Switch aborted (illegal or blocked)")
                             }
+                        }
+                    }
+                }
+                inBattle && viewModel.isVanillaSwitchEligible(uiSnap) -> {
+                    holder.actionWidget.text = "Switch In"
+                    holder.actionWidget.setTextColor(DualDexTheme.Color.textPrimary)
+                    holder.actionWidget.background = DualDexComponents.controlBackground(context, DualDexButtonStyle.SECONDARY, selected = false)
+                    holder.actionWidget.isClickable = true
+                    holder.actionWidget.isFocusable = true
+                    holder.actionWidget.setOnClickListener {
+                        val scope = viewScope ?: return@setOnClickListener
+                        showFeedback("Switching to ${mon.nickname}...")
+                        scope.launch {
+                            showTouchBattleOutcome(
+                                viewModel.switchVanillaPokemon(mon.pid),
+                                "Switched to ${mon.nickname}"
+                            )
                         }
                     }
                 }
@@ -1729,12 +1917,12 @@ class BattleConsoleScreenView(
             return
         }
 
-        latestMovePresentationKey = key
         // Do not leave a previous frame's range or category visible while the new live state is
         // being prepared. refreshUI binds this empty list before the background job completes.
         lastCachedMoves = emptyList()
         calculationJob?.cancel()
-        val scope = viewScope ?: CoroutineScope(Dispatchers.Main + SupervisorJob()).also { viewScope = it }
+        val scope = viewScope ?: return
+        latestMovePresentationKey = key
         val dataPack = viewModel.activeGameDataPack
         calculationJob = scope.launch {
             val presentations = withContext(Dispatchers.Default) {
@@ -1798,7 +1986,11 @@ class BattleConsoleScreenView(
             bindSwitchAdvisor(emptyList())
             return
         }
-        val scope = viewScope ?: CoroutineScope(Dispatchers.Main + SupervisorJob()).also { viewScope = it }
+        val scope = viewScope ?: run {
+            switchAdvisorPresenter.clear()
+            bindSwitchAdvisor(emptyList())
+            return
+        }
         val current = switchAdvisorPresenter.requestUpdate(scope, input) { ranked ->
             if (activeMode == BattleMode.BATTLE) {
                 bindSwitchAdvisor(ranked)

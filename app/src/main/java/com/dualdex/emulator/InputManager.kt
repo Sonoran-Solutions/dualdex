@@ -32,6 +32,16 @@ class InputManager {
 
     private val chords = ChordMatcher(DEFAULT_CHORDS)
 
+    /** Enable or disable the `Select + L1` rewind chord without withholding L1 when disabled. */
+    @Volatile
+    var rewindChordEnabled: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                chords.updateChords(if (value) DEFAULT_CHORDS + REWIND_CHORD else DEFAULT_CHORDS)
+            }
+        }
+
     private var l2Held = false
     private var r2Held = false
     private val keyHeld = BooleanArray(Trigger.values().size)
@@ -43,7 +53,9 @@ class InputManager {
 
     companion object {
         const val CHORD_TOGGLE_FAST_FORWARD = "toggle_fast_forward"
+        const val CHORD_REWIND = "rewind"
         val DEFAULT_CHORDS = listOf(ChordMatcher.Chord((1 shl 2) or (1 shl 11), CHORD_TOGGLE_FAST_FORWARD)) // SELECT+R
+        val REWIND_CHORD = ChordMatcher.Chord((1 shl 2) or (1 shl 10), CHORD_REWIND) // SELECT+L
 
         private const val TRIGGER_PRESS = 0.75f
         private const val TRIGGER_RELEASE = 0.35f
@@ -109,6 +121,14 @@ class InputManager {
         source[t.ordinal] = down
         val after = keyHeld[t.ordinal] || axisHeld[t.ordinal]
         if (before != after) onTriggerHold?.invoke(t, after)
+    }
+
+    /** Clears held trigger tracking on pause, focus loss, or ROM unload without synthesizing presses. */
+    fun resetTriggers() {
+        l2Held = false
+        r2Held = false
+        keyHeld.fill(false)
+        axisHeld.fill(false)
     }
 
     fun onGenericMotionEvent(event: MotionEvent): Boolean {

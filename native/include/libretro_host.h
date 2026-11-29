@@ -143,6 +143,11 @@ bool libretro_host_get_gba_region(size_t index, DualDexGbaMemoryRegion* out_regi
 void libretro_host_clear_memory_regions(void);
 
 /**
+ * Maximum state buffer size (16 MiB) accepted for in-memory rewind snapshots.
+ */
+#define DUALDEX_MAX_REWIND_STATE_BYTES (16u * 1024u * 1024u)
+
+/**
  * Save state to file.
  */
 bool libretro_host_save_state(const char* save_state_path);
@@ -151,6 +156,19 @@ bool libretro_host_save_state(const char* save_state_path);
  * Load state from file.
  */
 bool libretro_host_load_state(const char* save_state_path);
+
+/**
+ * Serialize the active core state directly into a caller-provided memory buffer.
+ * Fails closed if no ROM is loaded, retro_serialize_size() is 0 or exceeds
+ * DUALDEX_MAX_REWIND_STATE_BYTES, or @p capacity is insufficient.
+ */
+bool libretro_host_serialize_state_bytes(uint8_t* out_buf, size_t capacity, size_t* out_size);
+
+/**
+ * Restore the active core state from an in-memory snapshot buffer and clear stale audio.
+ * Fails closed under RetroAchievements Hardcore protection or on size mismatch.
+ */
+bool libretro_host_unserialize_state_bytes(const uint8_t* data, size_t size);
 
 /**
  * Load cartridge battery save RAM (SRAM / Flash 128KB) from a .sav file.

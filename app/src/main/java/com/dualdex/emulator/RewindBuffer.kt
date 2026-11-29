@@ -239,6 +239,26 @@ class RewindBuffer(
         }
     }
 
+    /**
+     * Re-binds the remaining rewind stack to [newStateGeneration] after a rewind restore
+     * advances the coordinator's state generation, preserving earlier snapshots for consecutive
+     * rewind steps while still rejecting stale-generation pushes or pops.
+     */
+    fun advanceGenerationForRewind(
+        romSha256: String,
+        expectedOldGeneration: Long,
+        newStateGeneration: Long
+    ): Boolean {
+        val normalized = normalizeSha(romSha256) ?: return false
+        synchronized(lock) {
+            if (!isEffectivelyEnabled) return false
+            val boundSha = boundRomSha256 ?: return false
+            if (normalized != boundSha || expectedOldGeneration != boundStateGeneration) return false
+            boundStateGeneration = newStateGeneration
+            return true
+        }
+    }
+
     fun setEnabled(enabled: Boolean) {
         synchronized(lock) {
             userEnabled = enabled

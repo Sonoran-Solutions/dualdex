@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import com.dualdex.companion.ui.CompanionVisualStyle
 import com.dualdex.emulator.InputManager
 import com.dualdex.emulator.ShaderFilter
+import com.dualdex.retroachievements.RaHardcorePolicy
 
 /** When the on-screen touch controls are shown (#153). */
 enum class TouchOverlayMode(val label: String) { AUTO("Auto"), ALWAYS("Always"), NEVER("Never") }
@@ -67,6 +68,23 @@ class HoldSpeedState {
     }
 }
 
+/** Hotkey binding for triggering in-memory rewind. */
+enum class RewindHotkey(val label: String) {
+    SELECT_L1("Select + L1"),
+    L2("L2"),
+    OFF("Off")
+}
+
+/**
+ * Resolves the effective runtime rewind hotkey binding. Returns [RewindHotkey.OFF] whenever
+ * rewind is disabled by the user or blocked by [RaHardcorePolicy], so physical buttons (`Select`,
+ * `L1`, `L2`) pass through untouched under Hardcore mode.
+ */
+fun effectiveRewindHotkey(
+    rewindEnabled: Boolean,
+    configuredHotkey: RewindHotkey,
+    policy: RaHardcorePolicy
+): RewindHotkey = if (!rewindEnabled || !policy.mayUseRewind) RewindHotkey.OFF else configuredHotkey
 open class SettingsManager(private val prefs: SharedPreferences) {
 
     val lastSchemaMigrationOutcome: StorageSchemaMigration.Outcome
@@ -192,6 +210,19 @@ open class SettingsManager(private val prefs: SharedPreferences) {
         get() = prefs.getBoolean(KEY_SMART_FAST_FORWARD, false)
         set(value) {
             editIfWritable { putBoolean(KEY_SMART_FAST_FORWARD, value) }
+        }
+
+    var isRewindEnabled: Boolean
+        get() = prefs.getBoolean(KEY_REWIND_ENABLED, false)
+        set(value) {
+            editIfWritable { putBoolean(KEY_REWIND_ENABLED, value) }
+        }
+
+    var rewindHotkey: RewindHotkey
+        get() = RewindHotkey.values().firstOrNull { it.name == prefs.getString(KEY_REWIND_HOTKEY, null) }
+            ?: RewindHotkey.SELECT_L1
+        set(value) {
+            editIfWritable { putString(KEY_REWIND_HOTKEY, value.name) }
         }
 
     /** Boot-time resume (#153): on ROM load, boot the newest eligible save state. */
@@ -374,6 +405,8 @@ open class SettingsManager(private val prefs: SharedPreferences) {
         private const val KEY_SHADER_FILTER = "key_shader_filter"
         private const val KEY_FAST_FORWARD = "key_fast_forward"
         private const val KEY_SMART_FAST_FORWARD = "key_smart_fast_forward"
+        private const val KEY_REWIND_ENABLED = "key_rewind_enabled"
+        private const val KEY_REWIND_HOTKEY = "key_rewind_hotkey"
         private const val KEY_SMART_FF_LEARNED = "key_smart_ff_learned_"
         private const val KEY_BOOT_RESUME = "key_boot_resume"
         private const val KEY_COMPANION_VISUAL_STYLE = "key_companion_visual_style"

@@ -63,6 +63,8 @@ object LibretroHost {
     external fun nativeReadBattlerRuntimeState(gameId: Int, role: Int): IntArray?
     external fun nativeSaveState(statePath: String): Boolean
     external fun nativeLoadState(statePath: String): Boolean
+    external fun nativeSerializeState(): ByteArray?
+    external fun nativeUnserializeState(data: ByteArray): Boolean
     external fun nativeLoadSaveRam(savePath: String): Boolean
     external fun nativeFlushSaveRam(savePath: String): Boolean
     external fun nativeResetCore()

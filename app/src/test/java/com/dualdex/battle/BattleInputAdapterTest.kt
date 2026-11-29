@@ -686,6 +686,58 @@ class BattleInputAdapterTest {
         }
     }
 
+    @Test fun selectMoveRevalidatesLiveSafetyInsideNonzeroWriteTransaction() = runBlocking {
+        ControllerInputRouter.reset()
+        val prevProvider = ControllerInputRouter.coordinatorProvider
+        try {
+            val writes = mutableListOf<Int>()
+            var inputSafeNow = true
+            var dropSafetyBeforeWrite = false
+            val core = object : LibretroCoreCoordinator(bridge = syntheticRomBridge()) {
+                override fun <T> executeExclusive(timeoutMs: Long, block: () -> T): T {
+                    if (dropSafetyBeforeWrite && timeoutMs == 17L) {
+                        dropSafetyBeforeWrite = false
+                        inputSafeNow = false
+                    }
+                    return super.executeExclusive(timeoutMs, block)
+                }
+
+                override fun setInputButtons(buttonMask: Int) {
+                    writes += buttonMask
+                }
+            }
+            ControllerInputRouter.coordinatorProvider = { core }
+            assertTrue(core.loadRom("synthetic.gba"))
+            core.emulationRunning = true
+            val cached = BattleUiSnapshot(
+                state = BattleUiState.MOVE_MENU,
+                selectedMoveIndex = 0,
+                battlerIndex = 0,
+                playerBattlerCount = 1,
+                stateConfidence = DataConfidence.VERIFIED,
+                isInputAccepted = true,
+                capabilities = BattleInteractionCapabilities.FULL_VERIFIED
+            )
+            dropSafetyBeforeWrite = true
+            val adapter = BattleInputAdapter(
+                dispatcher = DefaultBattleInputDispatcher { core },
+                isPaused = { false },
+                frameReader = { core.completedFrames },
+                macroDispatcher = Dispatchers.Unconfined
+            ) {
+                cached.copy(isInputAccepted = inputSafeNow)
+            }
+            val result = adapter.executeSelectMove(1, cached)
+            assertTrue("Expected UnsupportedProfile when inputSafe flips false before write, got $result",
+                result is BattleInputResult.UnsupportedProfile)
+            assertTrue("Zero nonzero presses may reach core", writes.none { it != 0 })
+            assertEquals(0, ControllerInputRouter.getEffectiveMask())
+        } finally {
+            ControllerInputRouter.reset()
+            ControllerInputRouter.coordinatorProvider = prevProvider
+        }
+    }
+
     private fun syntheticMon(species: Int, currentHp: Int = 100): ParsedPokemon = ParsedPokemon(
         isValid = true,
         isEmpty = false,

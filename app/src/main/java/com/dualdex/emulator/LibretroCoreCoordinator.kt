@@ -581,9 +581,7 @@ open class LibretroCoreCoordinator(
         advanceGeneration()
         if (bridge == null) {
             onCoreThread {
-                try {
-                    LibretroHost.nativeCleanup()
-                } catch (_: UnsatisfiedLinkError) {}
+                LibretroHost.nativeCleanup()
             }
         } else {
             onCleanupHookForTest?.let { hook ->

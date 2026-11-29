@@ -898,6 +898,35 @@ class EmulatorThreadCommandQueueTest {
         assertFalse("unpinned owner thread should retire after cleanup succeeds", originalOwner.isAlive)
     }
 
+    @Test fun nativeCleanupLinkageFailureKeepsOwnerPinnedThroughProductionPath() {
+        // Production path (bridge == null): on the host JVM without JNI loaded, LibretroHost.nativeCleanup()
+        // throws UnsatisfiedLinkError. cleanup() must propagate it and keep the owner thread pinned.
+        val coordinator = LibretroCoreCoordinator(bridge = null, coreIdleTimeoutMs = 40L)
+        coordinator.coreThread.setPinned(true)
+        val originalOwner = coordinator.executeExclusive {
+            coordinator.executeOnCoreThread { Thread.currentThread() }
+        }
+        assertTrue(coordinator.coreThread.isPinned)
+
+        try {
+            assertThrows(UnsatisfiedLinkError::class.java) {
+                coordinator.cleanup()
+            }
+            assertTrue("linkage failure in nativeCleanup must keep owner pinned", coordinator.coreThread.isPinned)
+
+            Thread.sleep(160L)
+            assertTrue("original owner retired despite failed nativeCleanup", originalOwner.isAlive)
+            val ownerAfterIdle = coordinator.executeExclusive {
+                coordinator.executeOnCoreThread { Thread.currentThread() }
+            }
+            assertSame(originalOwner, ownerAfterIdle)
+        } finally {
+            coordinator.coreThread.setPinned(false)
+            originalOwner.join(5_000L)
+        }
+        assertFalse("owner thread should retire once explicitly unpinned in test cleanup", originalOwner.isAlive)
+    }
+
     @Test fun cancelledPacingSessionGatedBeforeSubmissionSubmitsZeroFrames() {
         val session1AtGate = CountDownLatch(1)
         val releaseSession1Gate = CountDownLatch(1)

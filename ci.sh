@@ -739,12 +739,20 @@ native_core_packaging_check() {
   python3 -m unittest discover -s tools/ci -p 'test_check_native_core_packaging.py' -v
 }
 
+proguard_jni_check() {
+  echo "== R8/ProGuard JNI keep-rule guard =="
+  python3 tools/ci/check_proguard_jni_rules.py
+  python3 tools/ci/test_check_proguard_jni_rules.py -v
+  python3 tools/ci/test_check_apk_assets_audit.py -v
+}
+
 gradle_build() {
   native_core_packaging_check
   echo "== gradle assembleDebug =="
   init_submodules
   ./gradlew assembleDebug
   python3 tools/ci/check_native_core_packaging.py --apk app/build/outputs/apk/debug/app-debug.apk
+  python3 tools/ci/check_apk_assets_audit.py --apk app/build/outputs/apk/debug/app-debug.apk
 }
 
 gradle_release() {
@@ -758,14 +766,14 @@ gradle_release() {
 # regen_upstream_headers directly), the command vocabulary must not run.
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 case "${1:-all}" in
-  test)         native_core_packaging_check; native_test; fixture_test; tracker_selftest; calc_test; hns_damage_oracle_test; unbound_damage_oracle_test; calc_goldens_check; hns_map_data_check; unbound_data_pack_check; hns_generator_test; gradle_test ;;
+  test)         native_core_packaging_check; proguard_jni_check; native_test; fixture_test; tracker_selftest; calc_test; hns_damage_oracle_test; unbound_damage_oracle_test; calc_goldens_check; hns_map_data_check; unbound_data_pack_check; hns_generator_test; gradle_test ;;
   coverage-test) python3 tools/ci/check_hns_coverage_release.py; ./gradlew testDebugUnitTest --tests "com.dualdex.coverage.HnsCoverageTest" --tests "com.dualdex.battle.BattleConsoleTest.battleCoverage*" ;;
   fixture-test) fixture_test ;;
   rowe-test)    rowe_raw_test ;;
   rowe-sanitize) rowe_raw_test -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all ;;
   source-check) source_check ;;
   build)        gradle_build ;;
-  all)          native_core_packaging_check; native_test; fixture_test; tracker_selftest; calc_test; hns_damage_oracle_test; unbound_damage_oracle_test; calc_goldens_check; hns_map_data_check; unbound_data_pack_check; hns_generator_test; gradle_test; gradle_build ;;
+  all)          native_core_packaging_check; proguard_jni_check; native_test; fixture_test; tracker_selftest; calc_test; hns_damage_oracle_test; unbound_damage_oracle_test; calc_goldens_check; hns_map_data_check; unbound_data_pack_check; hns_generator_test; gradle_test; gradle_build ;;
   release)      gradle_release ;;
   *)            echo "usage: $0 [test|fixture-test|rowe-test|rowe-sanitize|coverage-test|source-check|build|all|release]" >&2; exit 2 ;;
 esac

@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""Fail-closed check: every JNI-referenced com.dualdex class is kept in proguard-rules.pro."""
+
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+from pathlib import Path
+
+C_DIRS = ("app/src/main/cpp", "native/src")
+RULES = "app/proguard-rules.pro"
+FIND_CLASS_RE = re.compile(r'FindClass\s*\(\s*\w+\s*,\s*"(com/dualdex/[^"]+)"')
+SYMBOL_RE = re.compile(r"\bJava_(com_dualdex_[A-Za-z0-9_]+)\b")
+
+
+def decode_symbol(mangled: str) -> list[str]:
+    """Decode a JNI short name tail (after `Java_`) into [package parts..., Class, method]."""
+    result = []
+    cur = []
+    i = 0
+    while i < len(mangled):
+        if mangled.startswith("_0", i) and i + 6 <= len(mangled) and re.fullmatch(
+            r"[0-9a-fA-F]{4}", mangled[i + 2 : i + 6]
+        ):
+            cur.append(chr(int(mangled[i + 2 : i + 6], 16)))
+            i += 6
+        elif mangled.startswith("_1", i):
+            cur.append("_")
+            i += 2
+        elif mangled.startswith("_2", i):
+            cur.append(";")
+            i += 2
+        elif mangled.startswith("_3", i):
+            cur.append("[")
+            i += 2
+        elif mangled[i] == "_":
+            result.append("".join(cur))
+            cur = []
+            i += 1
+        else:
+            cur.append(mangled[i])
+            i += 1
+    result.append("".join(cur))
+    return result
+
+
+def native_class_from_symbol(mangled: str) -> str:
+    parts = decode_symbol(mangled)
+    if len(parts) < 3:
+        raise ValueError(f"unparseable JNI symbol Java_{mangled}")
+    return ".".join(parts[:-1])  # last part is the method name (overload suffix not used here)
+
+
+def discover(root: Path) -> dict[str, set[str]]:
+    """Return {dotted class name: {citations}}."""
+    found: dict[str, set[str]] = {}
+    for d in C_DIRS:
+        base = root / d
+        if not base.is_dir():
+            raise SystemExit(f"FAIL: missing source dir {d}")
+        for path in sorted(base.rglob("*")):
+            if path.suffix not in (".c", ".h", ".cpp", ".cc"):
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+            rel = path.relative_to(root).as_posix()
+            for m in FIND_CLASS_RE.finditer(text):
+                found.setdefault(m.group(1).replace("/", "."), set()).add(rel)
+            for m in SYMBOL_RE.finditer(text):
+                found.setdefault(native_class_from_symbol(m.group(1)), set()).add(rel)
+    return found
+
+
+def rules_cover(rules_text: str, cls: str) -> bool:
+    lines = [ln.split("#", 1)[0] for ln in rules_text.splitlines()]
+    text = "\n".join(lines)
+    return re.search(r"-keep[a-z,]*\s+(?:[a-z,]+\s+)*class\s+" + re.escape(cls) + r"\b", text) is not None
+
+
+def check(root: Path) -> list[str]:
+    rules_path = root / RULES
+    if not rules_path.is_file():
+        return [f"{RULES}: file missing"]
+    rules = rules_path.read_text(encoding="utf-8")
+    errors = []
+    if not re.search(r"-keepclasseswithmembernames[^\n{]*\{[^}]*native\s+<methods>", rules):
+        errors.append(f"{RULES}: missing -keepclasseswithmembernames for native <methods>")
+    classes = discover(root)
+    if not classes:
+        errors.append("no JNI classes discovered (scanner misconfigured?)")
+    for cls, cites in sorted(classes.items()):
+        if not rules_cover(rules, cls):
+            errors.append(f"{RULES}: no -keep for JNI class {cls} (referenced in {', '.join(sorted(cites))})")
+    return errors
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--root", type=Path, default=Path.cwd())
+    args = ap.parse_args()
+    errors = check(args.root)
+    if errors:
+        for e in errors:
+            print(f"FAIL: {e}", file=sys.stderr)
+        return 1
+    print(f"OK: proguard JNI rules cover {len(discover(args.root))} JNI classes")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

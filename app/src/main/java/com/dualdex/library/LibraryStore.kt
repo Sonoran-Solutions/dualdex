@@ -1,40 +1,115 @@
 package com.dualdex.library
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
 import com.dualdex.companion.RomItem
 import com.dualdex.romhack.RomCompatibilityStatus
 import com.dualdex.romhack.RomHackDetector
 import com.dualdex.romhack.RomHackProfile
+import com.dualdex.settings.SettingsManager
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
 import java.io.InputStream
 import java.io.SequenceInputStream
 import java.util.Locale
 
-/** Per-ROM library preferences (hidden, custom name, cover, SteamGridDB key). Local only. */
-class LibraryPrefs(context: Context) {
-    private val prefs = context.applicationContext.getSharedPreferences("dualdex_library", Context.MODE_PRIVATE)
+/** Per-ROM library preferences (hidden, custom name, cover, SteamGridDB key, persisted URIs, last-played). Local only. */
+class LibraryPrefs internal constructor(
+    private val prefs: SharedPreferences,
+    private val isReadOnly: () -> Boolean = { false }
+) {
+    constructor(context: Context) : this(
+        prefs = context.applicationContext.getSharedPreferences("dualdex_library", Context.MODE_PRIVATE),
+        isReadOnly = { SettingsManager(context.applicationContext).isSchemaReadOnly }
+    )
+
+    private inline fun editIfWritable(block: SharedPreferences.Editor.() -> Unit) {
+        if (isReadOnly()) return
+        prefs.edit().apply(block).apply()
+    }
 
     fun isHidden(uri: String) = uri in hidden()
     fun hidden(): Set<String> = prefs.getStringSet("hidden", emptySet()).orEmpty()
     fun setHidden(uri: String, hide: Boolean) {
         val next = hidden().toMutableSet().apply { if (hide) add(uri) else remove(uri) }
-        prefs.edit().putStringSet("hidden", next).apply()
+        editIfWritable { putStringSet("hidden", next) }
     }
 
     fun customName(uri: String): String? = prefs.getString("name:$uri", null)
-    fun setCustomName(uri: String, name: String?) =
-        prefs.edit().apply { if (name.isNullOrBlank()) remove("name:$uri") else putString("name:$uri", name.trim()) }.apply()
+    fun setCustomName(uri: String, name: String?) {
+        editIfWritable {
+            if (name.isNullOrBlank()) remove("name:$uri") else putString("name:$uri", name.trim())
+        }
+    }
 
     /** Explicit "play anyway" acknowledgement for an unsupported ROM, keyed by SHA-256. */
     fun isUnsupportedAccepted(sha256: String) = prefs.getBoolean("accept:$sha256", false)
-    fun acceptUnsupported(sha256: String) = prefs.edit().putBoolean("accept:$sha256", true).apply()
+    fun acceptUnsupported(sha256: String) {
+        editIfWritable { putBoolean("accept:$sha256", true) }
+    }
 
     /** User-supplied SteamGridDB API key. Stored only in app-private prefs; never bundled. */
     var steamGridDbKey: String?
         get() = prefs.getString("steamgriddb_key", null)
-        set(value) = prefs.edit().apply { if (value.isNullOrBlank()) remove("steamgriddb_key") else putString("steamgriddb_key", value.trim()) }.apply()
+        set(value) {
+            editIfWritable {
+                if (value.isNullOrBlank()) remove("steamgriddb_key") else putString("steamgriddb_key", value.trim())
+            }
+        }
+
+    fun lastPlayedAtMs(uriString: String, sha256: String? = null): Long? {
+        val map = RomLibraryIndex.parseLastPlayedMap(prefs.getString(KEY_LAST_PLAYED_MAP, null))
+        return RomLibraryIndex.lookupLastPlayed(map, uriString, sha256)
+    }
+
+    fun recordLastPlayed(uriString: String, sha256: String?, playedAtMs: Long) {
+        if (isReadOnly() || playedAtMs <= 0L) return
+        val existing = RomLibraryIndex.parseLastPlayedMap(prefs.getString(KEY_LAST_PLAYED_MAP, null))
+        val updated = RomLibraryIndex.withRecordedLastPlayed(existing, uriString, sha256, playedAtMs)
+        editIfWritable {
+            putString(KEY_LAST_PLAYED_MAP, RomLibraryIndex.encodeLastPlayedMap(updated))
+        }
+    }
+
+    fun persistedRomUris(): List<String> =
+        RomLibraryIndex.parsePersistedUriList(prefs.getString(KEY_PERSISTED_ROM_URIS, null))
+
+    fun addPersistedRomUri(uriString: String) {
+        val trimmed = uriString.trim()
+        if (isReadOnly() || trimmed.isEmpty()) return
+        val current = persistedRomUris()
+        if (trimmed in current) return
+        val updated = current + trimmed
+        editIfWritable {
+            putString(KEY_PERSISTED_ROM_URIS, RomLibraryIndex.encodePersistedUriList(updated))
+        }
+    }
+
+    fun removePersistedRomUri(uriString: String) {
+        prunePersistedRomUris(setOf(uriString))
+    }
+
+    fun prunePersistedRomUris(staleUris: Set<String>): Int {
+        if (isReadOnly() || staleUris.isEmpty()) return 0
+        val current = persistedRomUris()
+        val remaining = RomLibraryIndex.prunePersistedUriList(current, staleUris)
+        val removed = current.size - remaining.size
+        if (removed > 0) {
+            editIfWritable {
+                putString(KEY_PERSISTED_ROM_URIS, RomLibraryIndex.encodePersistedUriList(remaining))
+            }
+        }
+        return removed
+    }
+
+    companion object {
+        private const val KEY_LAST_PLAYED_MAP = "last_played_at_ms_json"
+        private const val KEY_PERSISTED_ROM_URIS = "persisted_rom_uris_json"
+    }
 }
 
 internal data class ScannedRomRecord(
@@ -83,19 +158,54 @@ internal class PatchRefreshTracker(initialHandledSavedKey: Any? = null) {
     }
 }
 
-/** Recursive linked-folder scan plus app-private patched ROM enumeration. */
+data class LibraryScanDiagnostics(
+    val folderAccessRevoked: Boolean = false,
+    val stalePersistedUris: List<String> = emptyList()
+) {
+    val hasIssues: Boolean
+        get() = folderAccessRevoked || stalePersistedUris.isNotEmpty()
+}
+
+/** Recursive linked-folder scan, persisted single-ROM scan, and app-private patched ROM enumeration. */
 object LibraryScanner {
     const val PATCHED_ROMS_DIR = "patched_roms"
+
+    private val _scanDiagnostics = MutableStateFlow(LibraryScanDiagnostics())
+    val scanDiagnostics: StateFlow<LibraryScanDiagnostics> = _scanDiagnostics.asStateFlow()
+
+    fun isRomUriReadable(context: Context, uri: Uri): Boolean {
+        return when (uri.scheme) {
+            null, "file" -> {
+                val path = uri.path ?: uri.toString()
+                val file = File(path)
+                file.exists() && file.isFile && file.canRead() && file.length() > 0L
+            }
+            "content" -> runCatching {
+                val doc = DocumentFile.fromSingleUri(context, uri)
+                if (doc != null && doc.exists() && !doc.canRead()) return@runCatching false
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    stream.read() >= 0
+                } ?: false
+            }.getOrDefault(false)
+            else -> false
+        }
+    }
 
     fun scan(context: Context, folder: Uri?, profiles: List<RomHackProfile>): List<RomItem> {
         val cache = RomScanCache(File(context.filesDir, "library_scan_cache.json"), profiles)
         val seen = mutableSetOf<String>()
+        var folderAccessRevoked = false
 
         val linkedRecords = if (folder != null) {
-            val root = DocumentFile.fromTreeUri(context, folder)?.takeIf { it.isDirectory }
+            val root = runCatching {
+                DocumentFile.fromTreeUri(context, folder)?.takeIf { it.isDirectory && it.canRead() }
+            }.getOrNull()
             if (root != null) {
                 val found = mutableListOf<DocumentFile>()
-                collect(root, 0, found)
+                val collectedOk = runCatching { collect(root, 0, found) }.isSuccess
+                if (!collectedOk) {
+                    folderAccessRevoked = true
+                }
                 found.mapNotNull { doc ->
                     val key = doc.uri.toString()
                     seen += key
@@ -112,7 +222,10 @@ object LibraryScanner {
                         profileName = verdict?.profileName.orEmpty()
                     )
                 }
-            } else emptyList()
+            } else {
+                folderAccessRevoked = true
+                emptyList()
+            }
         } else emptyList()
 
         val privateRecords = scanPrivateRomDirectory(
@@ -123,8 +236,67 @@ object LibraryScanner {
             uriForFile = { Uri.fromFile(it).toString() }
         )
 
+        val stalePersisted = mutableListOf<String>()
+        val persistedRecords = mutableListOf<ScannedRomRecord>()
+        val libraryPrefs = LibraryPrefs(context)
+        for (uriStr in libraryPrefs.persistedRomUris()) {
+            if (uriStr in seen) continue
+            val uri = runCatching { Uri.parse(uriStr) }.getOrNull()
+            if (uri == null || !isRomUriReadable(context, uri)) {
+                stalePersisted += uriStr
+                continue
+            }
+            if (uri.scheme == null || uri.scheme == "file") {
+                val file = File(uri.path ?: uriStr)
+                val size = file.length()
+                val mtime = file.lastModified()
+                val verdict = cache.lookup(uriStr, size, mtime)
+                    ?: runCatching {
+                        val (header, sums) = headerAndChecksums(file.inputStream())
+                        val compat = RomHackDetector.detectCompatibilityFromBytes(header, sums.sha256, profiles, file.name, size)
+                        ScanVerdict(uriStr, size, mtime, sums.sha256, compat.status, compat.detectedProfile?.name.orEmpty())
+                    }.getOrNull()?.also { cache.put(it) }
+                seen += uriStr
+                persistedRecords += ScannedRomRecord(
+                    title = file.name.substringBeforeLast('.'),
+                    fileName = file.name,
+                    uriString = uriStr,
+                    sizeBytes = size,
+                    status = verdict?.status,
+                    sha256 = verdict?.sha256.orEmpty(),
+                    profileName = verdict?.profileName.orEmpty()
+                )
+            } else {
+                val doc = runCatching { DocumentFile.fromSingleUri(context, uri) }.getOrNull()
+                val name = doc?.name
+                if (doc == null || name.isNullOrBlank()) {
+                    stalePersisted += uriStr
+                    continue
+                }
+                val size = doc.length()
+                val mtime = doc.lastModified()
+                val verdict = cache.lookup(uriStr, size, mtime)
+                    ?: runCatching { inspect(context, doc, profiles) }.getOrNull()?.also { cache.put(it) }
+                seen += uriStr
+                persistedRecords += ScannedRomRecord(
+                    title = name.substringBeforeLast('.'),
+                    fileName = name,
+                    uriString = uriStr,
+                    sizeBytes = size,
+                    status = verdict?.status,
+                    sha256 = verdict?.sha256.orEmpty(),
+                    profileName = verdict?.profileName.orEmpty()
+                )
+            }
+        }
+
+        _scanDiagnostics.value = LibraryScanDiagnostics(
+            folderAccessRevoked = folderAccessRevoked,
+            stalePersistedUris = stalePersisted
+        )
+
         runCatching { cache.retainAndSave(seen) }
-        return mergeAndDeduplicateRoms(linkedRecords, privateRecords).map { record ->
+        return RomLibraryIndex.mergeUniqueUriRecords(linkedRecords, persistedRecords, privateRecords).map { record ->
             RomItem(
                 title = record.title,
                 fileName = record.fileName,

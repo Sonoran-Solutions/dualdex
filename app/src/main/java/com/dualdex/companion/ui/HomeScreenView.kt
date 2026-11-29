@@ -1,43 +1,54 @@
 package com.dualdex.companion.ui
 
 import android.content.Context
+import android.graphics.BitmapFactory
+import android.graphics.Typeface
 import android.net.Uri
 import android.text.Editable
-import android.text.TextWatcher
 import android.text.TextUtils
+import android.text.TextWatcher
 import android.util.Log
+import android.view.Gravity
 import android.view.View
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import com.dualdex.companion.CompanionTab
 import com.dualdex.companion.CompanionViewModel
 import com.dualdex.companion.RomItem
 import com.dualdex.emulator.RomIdentity
 import com.dualdex.emulator.SaveStateManager
 import com.dualdex.emulator.storage.UserFacingErrorMapper
-import java.io.FileNotFoundException
 import com.dualdex.library.AppUpdater
 import com.dualdex.library.CoverArt
 import com.dualdex.library.LibraryPrefs
+import com.dualdex.library.LibraryScanDiagnostics
+import com.dualdex.library.LibraryScanner
+import com.dualdex.library.OnboardingPolicy
 import com.dualdex.library.PatchFlow
 import com.dualdex.library.RomInfo
+import com.dualdex.library.RomLibraryIndex
 import com.dualdex.romhack.RomCompatibilityMessages
 import com.dualdex.romhack.RomCompatibilityStatus
-import android.app.AlertDialog
-import android.graphics.BitmapFactory
-import android.widget.ImageView
-import kotlinx.coroutines.withContext
 import com.dualdex.settings.SettingsManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.FileNotFoundException
 
-/** The ROM library. Scan-time ROM metadata intentionally stays conservative and never infers trust. */
+/**
+ * The ROM library. Scan-time ROM metadata intentionally stays conservative and never infers trust.
+ * All confirmations, ROM actions, info panels, and first-run onboarding render strictly inline
+ * (#178-safe: zero modal or popup windows).
+ */
 class HomeScreenView(
     context: Context,
     private val viewModel: CompanionViewModel,
@@ -47,19 +58,59 @@ class HomeScreenView(
     private val onOpenRomRequested: (() -> Unit)? = null
 ) : LinearLayout(context) {
 
+    private sealed class InlineRowPanel {
+        data class UnsupportedConfirm(val uriString: String) : InlineRowPanel()
+        data class Actions(val uriString: String) : InlineRowPanel()
+        data class Rename(val uriString: String) : InlineRowPanel()
+        data class SteamGridKey(val uriString: String) : InlineRowPanel()
+        data class Info(val uriString: String, val loading: Boolean, val text: String) : InlineRowPanel()
+
+        val targetUriString: String
+            get() = when (this) {
+                is UnsupportedConfirm -> uriString
+                is Actions -> uriString
+                is Rename -> uriString
+                is SteamGridKey -> uriString
+                is Info -> uriString
+            }
+    }
+
     private val settingsManager = SettingsManager(context)
+    private val libraryPrefs = LibraryPrefs(context)
     private var viewScope: CoroutineScope? = null
-    private val romsContainer: LinearLayout
-    private val folderStatusText: TextView
+
+    private val onboardingCard: LinearLayout
+    private val onboardingTitle: TextView
+    private val onboardingBody: TextView
+    private val onboardingChooseFolderBtn: TextView
+    private val onboardingSettingsBtn: TextView
+    private val onboardingSavesBtn: TextView
+    private val onboardingDismissBtn: TextView
+    private var dismissedOnboardingInSession = false
+
+    private val staleBannerCard: LinearLayout
+    private val staleBannerMessage: TextView
+    private val staleChooseFolderBtn: TextView
+    private val staleRefreshBtn: TextView
+    private val stalePruneBtn: TextView
+    private val staleDismissBtn: TextView
+
     private val resumeCard: LinearLayout
     private val resumeGameLabel: TextView
+    private val folderStatusText: TextView
     private val searchInput: EditText
     private val patchButton: TextView
     private val patchBanner: LinearLayout
     private val patchMessage: TextView
     private val playPatchedButton: TextView
+    private val romsContainer: LinearLayout
+
     private var allRoms: List<RomItem> = emptyList()
-    private val libraryPrefs = LibraryPrefs(context)
+    private var scanDiagnostics = LibraryScanDiagnostics()
+    private val unreadableUris = LinkedHashSet<String>()
+    private var transientAccessNotice: String? = null
+    private var transientContinueUri: String? = null
+    private var activeRowPanel: InlineRowPanel? = null
     private var showHidden = false
 
     init {
@@ -85,6 +136,122 @@ class HomeScreenView(
             LayoutParams.WRAP_CONTENT
         ).apply { bottomMargin = context.dp(DualDexTheme.Spacing.section) })
 
+        // First-run inline onboarding card (#178-safe, zero dialogs)
+        onboardingCard = DualDexComponents.surfaceCard(context, elevated = true).apply {
+            val headerRow = LinearLayout(context).apply {
+                orientation = HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            onboardingTitle = DualDexComponents.sectionTitle(context, OnboardingPolicy.TITLE)
+            headerRow.addView(onboardingTitle, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+            onboardingDismissBtn = DualDexComponents.smallButton(
+                context,
+                OnboardingPolicy.DISMISS_LABEL,
+                DualDexButtonStyle.GHOST
+            ) {
+                dismissedOnboardingInSession = true
+                settingsManager.isOnboardingDismissed = true
+                updateOnboardingCard()
+            }
+            headerRow.addView(onboardingDismissBtn, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+            addView(headerRow)
+
+            onboardingBody = TextView(context).apply {
+                setTextColor(DualDexTheme.Color.textSecondary)
+                textSize = DualDexTheme.Type.meta
+                setPadding(0, context.dp(DualDexTheme.Spacing.compact), 0, context.dp(DualDexTheme.Spacing.standard))
+            }
+            addView(onboardingBody)
+
+            onboardingChooseFolderBtn = DualDexComponents.primaryButton(
+                context,
+                OnboardingPolicy.PRIMARY_ACTION_CHOOSE_FOLDER
+            ) {
+                onChooseRomsFolderRequested?.invoke()
+            }
+            addView(onboardingChooseFolderBtn, LayoutParams(
+                LayoutParams.MATCH_PARENT,
+                context.dp(DualDexTheme.Spacing.touchTarget)
+            ))
+
+            val quickLinksRow = LinearLayout(context).apply {
+                orientation = HORIZONTAL
+                onboardingSettingsBtn = DualDexComponents.secondaryButton(context, OnboardingPolicy.SETTINGS_LINK_LABEL) {
+                    viewModel.selectTab(CompanionTab.SETTINGS)
+                }
+                addView(onboardingSettingsBtn, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply {
+                    marginEnd = context.dp(DualDexTheme.Spacing.compact)
+                })
+                onboardingSavesBtn = DualDexComponents.secondaryButton(context, OnboardingPolicy.SAVES_LINK_LABEL) {
+                    viewModel.selectTab(CompanionTab.SAVES)
+                }
+                addView(onboardingSavesBtn, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
+            }
+            addView(quickLinksRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                topMargin = context.dp(DualDexTheme.Spacing.compact)
+            })
+        }
+        content.addView(onboardingCard, LayoutParams(
+            LayoutParams.MATCH_PARENT,
+            LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = context.dp(DualDexTheme.Spacing.section) })
+
+        // Inline stale/revoked ROM access banner (#178-safe)
+        staleBannerCard = DualDexComponents.surfaceCard(context, elevated = true).apply {
+            visibility = View.GONE
+            addView(DualDexComponents.sectionTitle(context, "ROM Access Notice"))
+            staleBannerMessage = TextView(context).apply {
+                setTextColor(DualDexTheme.Color.warning)
+                textSize = DualDexTheme.Type.meta
+                accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+                setPadding(0, context.dp(DualDexTheme.Spacing.tight), 0, context.dp(DualDexTheme.Spacing.compact))
+            }
+            addView(staleBannerMessage)
+
+            val row1 = LinearLayout(context).apply {
+                orientation = HORIZONTAL
+                staleRefreshBtn = DualDexComponents.secondaryButton(context, "Refresh Library") {
+                    transientAccessNotice = null
+                    transientContinueUri = null
+                    unreadableUris.clear()
+                    onRefreshRomsRequested?.invoke()
+                    renderStaleBanner()
+                    refilter()
+                }
+                addView(staleRefreshBtn, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f).apply {
+                    marginEnd = context.dp(DualDexTheme.Spacing.compact)
+                })
+                stalePruneBtn = DualDexComponents.secondaryButton(context, "Prune Stale") {
+                    pruneStaleEntries()
+                }
+                addView(stalePruneBtn, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f))
+            }
+            addView(row1)
+
+            val row2 = LinearLayout(context).apply {
+                orientation = HORIZONTAL
+                staleChooseFolderBtn = DualDexComponents.secondaryButton(context, "Choose ROM Folder") {
+                    onChooseRomsFolderRequested?.invoke()
+                }
+                addView(staleChooseFolderBtn, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f).apply {
+                    marginEnd = context.dp(DualDexTheme.Spacing.compact)
+                })
+                staleDismissBtn = DualDexComponents.ghostControl(context, "Dismiss") {
+                    transientAccessNotice = null
+                    transientContinueUri = null
+                    renderStaleBanner()
+                }
+                addView(staleDismissBtn, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f))
+            }
+            addView(row2, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                topMargin = context.dp(DualDexTheme.Spacing.compact)
+            })
+        }
+        content.addView(staleBannerCard, LayoutParams(
+            LayoutParams.MATCH_PARENT,
+            LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = context.dp(DualDexTheme.Spacing.section) })
+
         resumeCard = LinearLayout(context).apply {
             orientation = VERTICAL
             background = DualDexComponents.surface(context, elevated = true)
@@ -100,17 +267,18 @@ class HomeScreenView(
                 textSize = DualDexTheme.Type.body
                 isSingleLine = true
                 ellipsize = TextUtils.TruncateAt.END
-                typeface = android.graphics.Typeface.DEFAULT_BOLD
+                typeface = Typeface.DEFAULT_BOLD
                 setPadding(0, context.dp(DualDexTheme.Spacing.tight), 0, context.dp(DualDexTheme.Spacing.standard))
             }
             addView(resumeGameLabel)
             addView(DualDexComponents.primaryButton(context, "Resume") {
-                val uri = settingsManager.lastPlayedRomUri
-                if (!uri.isNullOrBlank()) {
-                    onPlayRomRequested?.invoke(Uri.parse(uri), settingsManager.lastPlayedRomTitle ?: "Game")
-                } else {
+                val uriStr = settingsManager.lastPlayedRomUri
+                val title = settingsManager.lastPlayedRomTitle ?: "Game"
+                if (uriStr.isNullOrBlank()) {
                     Toast.makeText(context, "No previous game recorded", Toast.LENGTH_SHORT).show()
+                    return@primaryButton
                 }
+                launchWithReadabilityCheck(Uri.parse(uriStr), title, isContinueTarget = true)
             }, LayoutParams(LayoutParams.MATCH_PARENT, context.dp(DualDexTheme.Spacing.touchTarget)))
         }
         content.addView(resumeCard, LayoutParams(
@@ -206,8 +374,81 @@ class HomeScreenView(
         }
         content.addView(romsContainer)
 
+        updateOnboardingCard()
+        renderStaleBanner()
         updateResumeCard()
         updateFolderStatus()
+    }
+
+    fun updateOnboardingCard() {
+        val model = OnboardingPolicy.build(
+            isOnboardingDismissed = settingsManager.isOnboardingDismissed,
+            dismissedInSession = dismissedOnboardingInSession,
+            hasConfiguredFolder = !settingsManager.romsFolderUri.isNullOrBlank()
+        )
+        if (!model.isVisible) {
+            onboardingCard.visibility = View.GONE
+            return
+        }
+        onboardingCard.visibility = View.VISIBLE
+        onboardingTitle.text = model.title
+        onboardingBody.text = model.summaryPoints.joinToString("\n\n") { "• $it" }
+        onboardingChooseFolderBtn.text = model.primaryActionLabel
+        onboardingSettingsBtn.text = model.settingsLinkLabel
+        onboardingSavesBtn.text = model.savesLinkLabel
+        onboardingDismissBtn.text = model.dismissLabel
+    }
+
+    private fun renderStaleBanner() {
+        val hasStalePersisted = scanDiagnostics.stalePersistedUris.isNotEmpty()
+        val hasUnreadable = unreadableUris.isNotEmpty()
+        val folderRevoked = scanDiagnostics.folderAccessRevoked
+        val message = when {
+            transientAccessNotice != null -> transientAccessNotice!!
+            folderRevoked && hasStalePersisted ->
+                "Access to your ROM folder and ${scanDiagnostics.stalePersistedUris.size} opened ROM file(s) was lost or moved. Your DualDex saves are safe."
+            folderRevoked ->
+                "Access to your configured ROM folder was revoked or moved. Re-select the folder to scan your games; DualDex saves remain safe."
+            hasStalePersisted ->
+                "${scanDiagnostics.stalePersistedUris.size} previously opened ROM file(s) could not be read (deleted, moved, or permission revoked). Your saves remain intact."
+            else -> null
+        }
+
+        if (message == null) {
+            staleBannerCard.visibility = View.GONE
+            return
+        }
+
+        staleBannerCard.visibility = View.VISIBLE
+        staleBannerMessage.text = message
+        stalePruneBtn.visibility = if (hasStalePersisted || hasUnreadable || transientContinueUri != null) {
+            View.VISIBLE
+        } else {
+            View.GONE
+        }
+        staleChooseFolderBtn.visibility = if (folderRevoked) View.VISIBLE else View.GONE
+        staleDismissBtn.visibility = if (transientAccessNotice != null) View.VISIBLE else View.GONE
+    }
+
+    private fun pruneStaleEntries() {
+        val toPrune = LinkedHashSet<String>()
+        toPrune.addAll(scanDiagnostics.stalePersistedUris)
+        toPrune.addAll(unreadableUris)
+        if (toPrune.isNotEmpty()) {
+            libraryPrefs.prunePersistedRomUris(toPrune)
+        }
+        transientContinueUri?.let { uriStr ->
+            if (settingsManager.lastPlayedRomUri == uriStr) {
+                settingsManager.clearLastPlayedRom()
+                updateResumeCard()
+            }
+        }
+        unreadableUris.clear()
+        transientAccessNotice = null
+        transientContinueUri = null
+        onRefreshRomsRequested?.invoke()
+        renderStaleBanner()
+        refilter()
     }
 
     fun updateResumeCard() {
@@ -222,13 +463,16 @@ class HomeScreenView(
     }
 
     fun updateFolderStatus() {
+        updateOnboardingCard()
         folderStatusText.text = when {
+            scanDiagnostics.folderAccessRevoked ->
+                "ROM folder unavailable · re-select folder or refresh"
             settingsManager.romsFolderUri != null ->
                 "ROM folder configured · ${allRoms.size} game${if (allRoms.size == 1) "" else "s"} found"
             allRoms.isNotEmpty() ->
-                "${allRoms.size} patched game${if (allRoms.size == 1) "" else "s"} in DualDex storage"
+                "${allRoms.size} game${if (allRoms.size == 1) "" else "s"} in library"
             else ->
-                "Choose a ROM folder to add games to your library."
+                "Choose a ROM folder or open a ROM file to add games to your library."
         }
     }
 
@@ -268,9 +512,35 @@ class HomeScreenView(
     private fun filterRoms(query: String) {
         romsContainer.removeAllViews()
         val hidden = libraryPrefs.hidden()
-        val visible = if (showHidden) allRoms else allRoms.filter { it.uri.toString() !in hidden }
-        val filtered = if (query.isBlank()) visible else visible.filter {
-            displayTitle(it).contains(query, ignoreCase = true) || it.fileName.contains(query, ignoreCase = true)
+        val entriesByUri = allRoms.associateBy { it.uri.toString() }
+        val annotatedAll = RomLibraryIndex.annotate(
+            entries = allRoms.map { rom ->
+                RomLibraryIndex.LibraryEntryInput(
+                    title = displayTitle(rom),
+                    fileName = rom.fileName,
+                    uriString = rom.uri.toString(),
+                    sizeFormatted = rom.sizeFormatted,
+                    status = rom.status,
+                    sha256 = rom.sha256,
+                    profileName = rom.profileName
+                )
+            },
+            lastPlayedLookup = { uriStr, sha -> libraryPrefs.lastPlayedAtMs(uriStr, sha) }
+        )
+
+        val visible = if (showHidden) {
+            annotatedAll
+        } else {
+            annotatedAll.filter { it.entry.uriString !in hidden }
+        }
+        val filtered = if (query.isBlank()) {
+            visible
+        } else {
+            visible.filter {
+                it.entry.title.contains(query, ignoreCase = true) ||
+                    it.entry.fileName.contains(query, ignoreCase = true) ||
+                    (it.hackVersionLabel?.contains(query, ignoreCase = true) == true)
+            }
         }
 
         if (filtered.isEmpty()) {
@@ -283,33 +553,25 @@ class HomeScreenView(
             return
         }
 
-        filtered.forEachIndexed { index, rom ->
-            val title = displayTitle(rom)
-            val badge = rom.status?.let { RomCompatibilityMessages.badge(it) } ?: "Not inspected"
-            val hiddenNote = if (rom.uri.toString() in hidden) " · hidden" else ""
-            val row = DualDexComponents.menuRow(
-                context = context,
-                title = title,
-                subtitle = "${rom.fileName} · ${rom.sizeFormatted} · $badge$hiddenNote",
-                onClick = { requestPlay(rom) }
-            )
-            row.setOnLongClickListener { showRomActions(rom); true }
-            row.contentDescription = "$title. Long-press for info and options."
-            if (rom.sha256.isNotEmpty()) {
-                val cover = CoverArt.file(context, rom.sha256)
-                if (cover.exists()) {
-                    BitmapFactory.decodeFile(cover.absolutePath)?.let { bmp ->
-                        row.addView(ImageView(context).apply {
-                            setImageBitmap(bmp)
-                            scaleType = ImageView.ScaleType.FIT_CENTER
-                            contentDescription = null
-                        }, 0, LayoutParams(context.dp(40), context.dp(40)).apply {
-                            marginEnd = context.dp(DualDexTheme.Spacing.compact)
-                        })
+        filtered.forEachIndexed { index, annotated ->
+            val rom = entriesByUri[annotated.entry.uriString] ?: return@forEachIndexed
+            val uriStr = annotated.entry.uriString
+            val isHidden = uriStr in hidden
+            val isUnavailable = uriStr in unreadableUris
+
+            val rowView = buildRomRowView(rom, annotated, isHidden, isUnavailable)
+            romsContainer.addView(rowView)
+
+            if (activeRowPanel?.targetUriString == uriStr) {
+                romsContainer.addView(
+                    buildInlineRowPanel(rom, activeRowPanel!!),
+                    LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                        topMargin = context.dp(DualDexTheme.Spacing.tight)
+                        bottomMargin = context.dp(DualDexTheme.Spacing.compact)
                     }
-                }
+                )
             }
-            romsContainer.addView(row)
+
             if (index < filtered.lastIndex) {
                 romsContainer.addView(DualDexComponents.divider(context), LayoutParams(
                     LayoutParams.MATCH_PARENT,
@@ -322,76 +584,348 @@ class HomeScreenView(
         }
     }
 
-    /** Unsupported (or uninspectable) ROMs need a one-time "add anyway?" confirmation. */
+    private fun buildRomRowView(
+        rom: RomItem,
+        annotated: RomLibraryIndex.AnnotatedLibraryEntry,
+        isHidden: Boolean,
+        isUnavailable: Boolean
+    ): LinearLayout {
+        val title = annotated.entry.title
+        val row = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = context.dp(DualDexTheme.Spacing.touchTarget)
+            setPadding(
+                context.dp(DualDexTheme.Spacing.standard),
+                context.dp(DualDexTheme.Spacing.compact),
+                context.dp(DualDexTheme.Spacing.compact),
+                context.dp(DualDexTheme.Spacing.compact)
+            )
+            background = DualDexComponents.controlBackground(context, DualDexButtonStyle.GHOST, selected = false)
+            isFocusable = true
+            isFocusableInTouchMode = false
+            isClickable = true
+            contentDescription = "$title, ${annotated.compatibilityBadge}. Tap to play, long-press for info and options."
+            setOnClickListener { requestPlay(rom) }
+            setOnLongClickListener {
+                activeRowPanel = if (activeRowPanel?.targetUriString == annotated.entry.uriString) {
+                    null
+                } else {
+                    InlineRowPanel.Actions(annotated.entry.uriString)
+                }
+                refilter()
+                true
+            }
+        }
+
+        if (rom.sha256.isNotEmpty()) {
+            val cover = CoverArt.file(context, rom.sha256)
+            if (cover.exists()) {
+                BitmapFactory.decodeFile(cover.absolutePath)?.let { bmp ->
+                    row.addView(ImageView(context).apply {
+                        setImageBitmap(bmp)
+                        scaleType = ImageView.ScaleType.FIT_CENTER
+                        contentDescription = null
+                    }, LayoutParams(context.dp(40), context.dp(40)).apply {
+                        marginEnd = context.dp(DualDexTheme.Spacing.compact)
+                    })
+                }
+            }
+        }
+
+        val textCol = LinearLayout(context).apply {
+            orientation = VERTICAL
+        }
+        textCol.addView(TextView(context).apply {
+            text = title
+            setTextColor(if (isUnavailable) DualDexTheme.Color.textDisabled else DualDexTheme.Color.textPrimary)
+            textSize = DualDexTheme.Type.body
+            typeface = Typeface.DEFAULT_BOLD
+            isSingleLine = true
+            ellipsize = TextUtils.TruncateAt.END
+        })
+
+        // Compatibility badge + hack/version + Duplicate + Unavailable + Hidden tags
+        val badgeParts = mutableListOf<String>()
+        badgeParts += annotated.compatibilityBadge
+        annotated.hackVersionLabel?.let { badgeParts += it }
+        if (annotated.isDuplicate) badgeParts += "Duplicate"
+        if (isUnavailable) badgeParts += "Unavailable"
+        if (isHidden) badgeParts += "Hidden"
+
+        val badgeColor = when {
+            isUnavailable -> DualDexTheme.Color.danger
+            rom.status == RomCompatibilityStatus.VERIFIED -> DualDexTheme.Color.success
+            rom.status == RomCompatibilityStatus.RECOGNIZED_UNVERIFIED -> DualDexTheme.Color.warning
+            rom.status == RomCompatibilityStatus.UNSUPPORTED -> DualDexTheme.Color.textSecondary
+            else -> DualDexTheme.Color.textSecondary
+        }
+        textCol.addView(TextView(context).apply {
+            text = badgeParts.joinToString(" · ")
+            setTextColor(badgeColor)
+            textSize = DualDexTheme.Type.compact
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(0, context.dp(2), 0, 0)
+        })
+
+        val metaParts = mutableListOf(rom.fileName, rom.sizeFormatted)
+        annotated.lastPlayedLabel?.let { metaParts += it }
+        textCol.addView(TextView(context).apply {
+            text = metaParts.joinToString(" · ")
+            setTextColor(DualDexTheme.Color.textSecondary)
+            textSize = DualDexTheme.Type.meta
+            isSingleLine = true
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(0, context.dp(2), 0, 0)
+        })
+
+        row.addView(textCol, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(TextView(context).apply {
+            text = "›"
+            setTextColor(DualDexTheme.Color.textSecondary)
+            textSize = DualDexTheme.Type.chevron
+            gravity = Gravity.CENTER
+            contentDescription = null
+        }, LayoutParams(context.dp(DualDexTheme.Spacing.major), LayoutParams.MATCH_PARENT))
+        return row
+    }
+
+    private fun buildInlineRowPanel(rom: RomItem, panel: InlineRowPanel): LinearLayout {
+        val card = DualDexComponents.surfaceCard(context, elevated = true)
+        val uriStr = rom.uri.toString()
+        val title = displayTitle(rom)
+
+        when (panel) {
+            is InlineRowPanel.UnsupportedConfirm -> {
+                card.addView(DualDexComponents.sectionTitle(context, "Play unverified ROM?"))
+                card.addView(TextView(context).apply {
+                    text = "DualDex doesn't recognize \"${rom.fileName}\". It will run as plain GBA emulation with no companion data."
+                    setTextColor(DualDexTheme.Color.textSecondary)
+                    textSize = DualDexTheme.Type.meta
+                    setPadding(0, context.dp(DualDexTheme.Spacing.tight), 0, context.dp(DualDexTheme.Spacing.standard))
+                })
+                val btnRow = LinearLayout(context).apply {
+                    orientation = HORIZONTAL
+                    addView(DualDexComponents.primaryButton(context, "Play anyway") {
+                        activeRowPanel = null
+                        if (rom.sha256.isNotEmpty()) libraryPrefs.acceptUnsupported(rom.sha256)
+                        launchWithReadabilityCheck(rom.uri, title, isContinueTarget = false)
+                    }, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f).apply {
+                        marginEnd = context.dp(DualDexTheme.Spacing.compact)
+                    })
+                    addView(DualDexComponents.secondaryButton(context, "Cancel") {
+                        activeRowPanel = null
+                        refilter()
+                    }, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f))
+                }
+                card.addView(btnRow)
+            }
+
+            is InlineRowPanel.Actions -> {
+                val hidden = libraryPrefs.isHidden(uriStr)
+                card.addView(DualDexComponents.sectionTitle(context, title))
+
+                val row1 = LinearLayout(context).apply {
+                    orientation = HORIZONTAL
+                    addView(DualDexComponents.secondaryButton(context, "Info") {
+                        loadRomInfoInline(rom)
+                    }, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f).apply {
+                        marginEnd = context.dp(DualDexTheme.Spacing.compact)
+                    })
+                    addView(DualDexComponents.secondaryButton(context, "Rename") {
+                        activeRowPanel = InlineRowPanel.Rename(uriStr)
+                        refilter()
+                    }, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f).apply {
+                        marginEnd = context.dp(DualDexTheme.Spacing.compact)
+                    })
+                    addView(DualDexComponents.secondaryButton(context, if (hidden) "Unhide" else "Hide") {
+                        libraryPrefs.setHidden(uriStr, !hidden)
+                        activeRowPanel = null
+                        refilter()
+                    }, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f))
+                }
+                card.addView(row1, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = context.dp(DualDexTheme.Spacing.compact)
+                })
+
+                val row2 = LinearLayout(context).apply {
+                    orientation = HORIZONTAL
+                    if (rom.sha256.isNotEmpty() && CoverArt.pickRequest != null) {
+                        addView(DualDexComponents.secondaryButton(context, "Set cover") {
+                            CoverArt.pickRequest?.invoke(rom.sha256)
+                        }, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f).apply {
+                            marginEnd = context.dp(DualDexTheme.Spacing.compact)
+                        })
+                    }
+                    if (rom.sha256.isNotEmpty()) {
+                        addView(DualDexComponents.secondaryButton(context, "Fetch icon") {
+                            startFetchIcon(rom)
+                        }, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f).apply {
+                            marginEnd = context.dp(DualDexTheme.Spacing.compact)
+                        })
+                    }
+                    if (uriStr in libraryPrefs.persistedRomUris()) {
+                        addView(DualDexComponents.secondaryButton(context, "Forget") {
+                            libraryPrefs.removePersistedRomUri(uriStr)
+                            activeRowPanel = null
+                            onRefreshRomsRequested?.invoke()
+                            refilter()
+                        }, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f).apply {
+                            marginEnd = context.dp(DualDexTheme.Spacing.compact)
+                        })
+                    }
+                    addView(DualDexComponents.ghostControl(context, "Close") {
+                        activeRowPanel = null
+                        refilter()
+                    }, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f))
+                }
+                card.addView(row2, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = context.dp(DualDexTheme.Spacing.compact)
+                })
+            }
+
+            is InlineRowPanel.Rename -> {
+                card.addView(DualDexComponents.sectionTitle(context, "Rename ROM"))
+                val input = DualDexComponents.styledInput(context, rom.title).apply { setText(title) }
+                card.addView(input, LayoutParams(
+                    LayoutParams.MATCH_PARENT,
+                    context.dp(DualDexTheme.Spacing.touchTarget)
+                ).apply { topMargin = context.dp(DualDexTheme.Spacing.compact) })
+                val btnRow = LinearLayout(context).apply {
+                    orientation = HORIZONTAL
+                    addView(DualDexComponents.primaryButton(context, "Save") {
+                        val name = input.text.toString().trim()
+                        libraryPrefs.setCustomName(uriStr, name.takeIf { it != rom.title })
+                        activeRowPanel = null
+                        refilter()
+                    }, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f).apply {
+                        marginEnd = context.dp(DualDexTheme.Spacing.compact)
+                    })
+                    addView(DualDexComponents.secondaryButton(context, "Reset") {
+                        libraryPrefs.setCustomName(uriStr, null)
+                        activeRowPanel = null
+                        refilter()
+                    }, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f).apply {
+                        marginEnd = context.dp(DualDexTheme.Spacing.compact)
+                    })
+                    addView(DualDexComponents.ghostControl(context, "Cancel") {
+                        activeRowPanel = InlineRowPanel.Actions(uriStr)
+                        refilter()
+                    }, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f))
+                }
+                card.addView(btnRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = context.dp(DualDexTheme.Spacing.compact)
+                })
+            }
+
+            is InlineRowPanel.SteamGridKey -> {
+                card.addView(DualDexComponents.sectionTitle(context, "SteamGridDB API key"))
+                card.addView(TextView(context).apply {
+                    text = "Optional. Your own key from steamgriddb.com/profile/preferences/api. Stored only on this device."
+                    setTextColor(DualDexTheme.Color.textSecondary)
+                    textSize = DualDexTheme.Type.meta
+                    setPadding(0, context.dp(DualDexTheme.Spacing.tight), 0, context.dp(DualDexTheme.Spacing.compact))
+                })
+                val input = DualDexComponents.styledInput(context, "SteamGridDB API key")
+                card.addView(input, LayoutParams(
+                    LayoutParams.MATCH_PARENT,
+                    context.dp(DualDexTheme.Spacing.touchTarget)
+                ))
+                val btnRow = LinearLayout(context).apply {
+                    orientation = HORIZONTAL
+                    addView(DualDexComponents.primaryButton(context, "Save") {
+                        libraryPrefs.steamGridDbKey = input.text.toString()
+                        if (!libraryPrefs.steamGridDbKey.isNullOrBlank()) {
+                            startFetchIcon(rom)
+                        } else {
+                            activeRowPanel = InlineRowPanel.Actions(uriStr)
+                            refilter()
+                        }
+                    }, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f).apply {
+                        marginEnd = context.dp(DualDexTheme.Spacing.compact)
+                    })
+                    addView(DualDexComponents.ghostControl(context, "Cancel") {
+                        activeRowPanel = InlineRowPanel.Actions(uriStr)
+                        refilter()
+                    }, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f))
+                }
+                card.addView(btnRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = context.dp(DualDexTheme.Spacing.compact)
+                })
+            }
+
+            is InlineRowPanel.Info -> {
+                card.addView(DualDexComponents.sectionTitle(context, "$title — Info"))
+                card.addView(TextView(context).apply {
+                    text = if (panel.loading) "Reading ${rom.fileName}…" else panel.text
+                    setTextColor(DualDexTheme.Color.textSecondary)
+                    textSize = DualDexTheme.Type.meta
+                    setTextIsSelectable(true)
+                    setPadding(0, context.dp(DualDexTheme.Spacing.tight), 0, context.dp(DualDexTheme.Spacing.compact))
+                })
+                card.addView(DualDexComponents.ghostControl(context, "Close") {
+                    activeRowPanel = null
+                    refilter()
+                }, LayoutParams(LayoutParams.MATCH_PARENT, context.dp(DualDexTheme.Spacing.touchTarget)))
+            }
+        }
+        return card
+    }
+
+    /** Unsupported (or uninspectable) ROMs need an inline one-time "add anyway?" confirmation. */
     private fun requestPlay(rom: RomItem) {
         val title = displayTitle(rom)
         val supported = rom.status != null && rom.status != RomCompatibilityStatus.UNSUPPORTED
         if (supported || (rom.sha256.isNotEmpty() && libraryPrefs.isUnsupportedAccepted(rom.sha256))) {
-            onPlayRomRequested?.invoke(rom.uri, title)
+            launchWithReadabilityCheck(rom.uri, title, isContinueTarget = false)
             return
         }
-        dialog { b ->
-            b.setTitle("Add anyway?")
-                .setMessage("DualDex doesn't recognize \"${rom.fileName}\". It will run as plain GBA emulation with no companion data.")
-                .setPositiveButton("Play anyway") { _, _ ->
-                    if (rom.sha256.isNotEmpty()) libraryPrefs.acceptUnsupported(rom.sha256)
-                    onPlayRomRequested?.invoke(rom.uri, title)
-                }
-                .setNegativeButton("Cancel", null)
-        }
+        activeRowPanel = InlineRowPanel.UnsupportedConfirm(rom.uri.toString())
+        refilter()
     }
 
-    private fun showRomActions(rom: RomItem) {
-        val key = rom.uri.toString()
-        val hidden = libraryPrefs.isHidden(key)
-        val actions = mutableListOf<Pair<String, () -> Unit>>(
-            "Info" to { showRomInfo(rom) },
-            "Rename" to { showRename(rom) },
-            (if (hidden) "Unhide" else "Hide") to {
-                libraryPrefs.setHidden(key, !hidden)
-                filterRoms(searchInput.text.toString())
+    private fun launchWithReadabilityCheck(uri: Uri, title: String, isContinueTarget: Boolean) {
+        val uriStr = uri.toString()
+        val scope = viewScope
+        if (scope == null) {
+            onPlayRomRequested?.invoke(uri, title)
+            return
+        }
+        scope.launch {
+            val readable = withContext(Dispatchers.IO) {
+                LibraryScanner.isRomUriReadable(context, uri)
             }
-        )
-        if (rom.sha256.isNotEmpty()) {
-            if (CoverArt.pickRequest != null) actions += "Set cover" to { CoverArt.pickRequest?.invoke(rom.sha256) }
-            actions += "Fetch icon (SteamGridDB)" to { fetchIcon(rom) }
-        }
-        dialog { b ->
-            b.setTitle(displayTitle(rom)).setItems(actions.map { it.first }.toTypedArray()) { _, i -> actions[i].second() }
+            if (!isActive || !isAttachedToWindow) return@launch
+            if (readable) {
+                unreadableUris.remove(uriStr)
+                if (transientContinueUri == uriStr) {
+                    transientContinueUri = null
+                    transientAccessNotice = null
+                }
+                renderStaleBanner()
+                onPlayRomRequested?.invoke(uri, title)
+            } else {
+                unreadableUris += uriStr
+                if (isContinueTarget) {
+                    transientContinueUri = uriStr
+                    transientAccessNotice =
+                        "Could not resume \"$title\": the ROM was deleted, moved, or folder permission was revoked. Your DualDex saves are preserved."
+                } else {
+                    transientContinueUri = null
+                    transientAccessNotice =
+                        "Could not open \"$title\": the ROM was deleted, moved, or permission was revoked. Refresh the library or prune stale entries; your DualDex saves are preserved."
+                }
+                renderStaleBanner()
+                refilter()
+            }
         }
     }
 
-    private fun showRename(rom: RomItem) {
-        val input = DualDexComponents.styledInput(context, rom.title).apply { setText(displayTitle(rom)) }
-        dialog { b ->
-            b.setTitle("Rename").setView(input)
-                .setPositiveButton("Save") { _, _ ->
-                    val name = input.text.toString().trim()
-                    libraryPrefs.setCustomName(rom.uri.toString(), name.takeIf { it != rom.title })
-                    filterRoms(searchInput.text.toString())
-                }
-                .setNeutralButton("Reset") { _, _ ->
-                    libraryPrefs.setCustomName(rom.uri.toString(), null)
-                    filterRoms(searchInput.text.toString())
-                }
-                .setNegativeButton("Cancel", null)
-        }
-    }
-
-    private fun fetchIcon(rom: RomItem) {
+    private fun startFetchIcon(rom: RomItem) {
         val key = libraryPrefs.steamGridDbKey
         if (key.isNullOrBlank()) {
-            val input = DualDexComponents.styledInput(context, "SteamGridDB API key")
-            dialog { b ->
-                b.setTitle("SteamGridDB key")
-                    .setMessage("Optional. Your own key from steamgriddb.com/profile/preferences/api. Stored only on this device.")
-                    .setView(input)
-                    .setPositiveButton("Save") { _, _ ->
-                        libraryPrefs.steamGridDbKey = input.text.toString()
-                        if (!libraryPrefs.steamGridDbKey.isNullOrBlank()) fetchIcon(rom)
-                    }
-                    .setNegativeButton("Cancel", null)
-            }
+            activeRowPanel = InlineRowPanel.SteamGridKey(rom.uri.toString())
+            refilter()
             return
         }
         val term = rom.profileName.ifBlank { displayTitle(rom) }
@@ -399,28 +933,42 @@ class HomeScreenView(
             val result = withContext(Dispatchers.IO) {
                 runCatching { CoverArt.fetchSteamGridDbIcon(context, rom.sha256, term, key) }
             }
-            result.onSuccess { filterRoms(searchInput.text.toString()) }
-                .onFailure { err ->
-                    Log.w("DualDex", "Icon fetch failed: ${err.message}", err)
-                    Toast.makeText(
-                        context,
-                        UserFacingErrorMapper.fromThrowable(err, UserFacingErrorMapper.ErrorOperation.LIBRARY_ACTION),
-                        Toast.LENGTH_LONG
-                    ).show()
-                }
+            if (!isAttachedToWindow) return@launch
+            result.onSuccess {
+                activeRowPanel = null
+                refilter()
+            }.onFailure { err ->
+                Log.w("DualDex", "Icon fetch failed: ${err.message}", err)
+                Toast.makeText(
+                    context,
+                    UserFacingErrorMapper.fromThrowable(err, UserFacingErrorMapper.ErrorOperation.LIBRARY_ACTION),
+                    Toast.LENGTH_LONG
+                ).show()
+            }
         }
     }
 
-    private fun showRomInfo(rom: RomItem) {
-        Toast.makeText(context, "Reading ${rom.fileName}…", Toast.LENGTH_SHORT).show()
+    private fun loadRomInfoInline(rom: RomItem) {
+        val uriStr = rom.uri.toString()
+        activeRowPanel = InlineRowPanel.Info(uriStr, loading = true, text = "")
+        refilter()
         viewScope?.launch {
-            val text = withContext(Dispatchers.IO) {
-                runCatching { buildRomInfo(rom) }.getOrElse { err ->
-                    Log.w("DualDex", "Could not read ROM info: ${err.message}", err)
-                    UserFacingErrorMapper.fromThrowable(err, UserFacingErrorMapper.ErrorOperation.LOAD_ROM)
-                }
+            val result = withContext(Dispatchers.IO) {
+                runCatching { buildRomInfo(rom) }
             }
-            dialog { b -> b.setTitle(displayTitle(rom)).setMessage(text).setPositiveButton("Close", null) }
+            if (!isAttachedToWindow) return@launch
+            val text = result.getOrElse { err ->
+                Log.w("DualDex", "Could not read ROM info: ${err.message}", err)
+                if (err is FileNotFoundException || err is SecurityException) {
+                    unreadableUris += uriStr
+                    transientAccessNotice =
+                        "Could not inspect \"${displayTitle(rom)}\": the file was deleted, moved, or permission was revoked."
+                    renderStaleBanner()
+                }
+                UserFacingErrorMapper.fromThrowable(err, UserFacingErrorMapper.ErrorOperation.LOAD_ROM)
+            }
+            activeRowPanel = InlineRowPanel.Info(uriStr, loading = false, text = text)
+            refilter()
         }
     }
 
@@ -433,13 +981,16 @@ class HomeScreenView(
         val saveDir = SaveStateManager.getInstance(context).canonicalRomDirPath(identity)
         val files = saveDir.listFiles()?.filter { it.length() > 0 }.orEmpty()
         val slots = files.mapNotNull { Regex("""slot_(\d+)\.state""").matchEntire(it.name)?.groupValues?.get(1)?.toInt() }.sorted()
-        val backups = files.filter { it.name.endsWith(".bak") || ".backup" in it.name }
+        val backups = files.filter { it.name.endsWith(".bak") || ".backup" in it.name || ".pre-import-" in it.name }
         val resume = files.firstOrNull { it.name == "auto_resume.state" }
         val fmt = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.getDefault())
+        val lastPlayed = libraryPrefs.lastPlayedAtMs(rom.uri.toString(), sums.sha256)
+            ?.let { RomLibraryIndex.formatLastPlayed(it) }
         return buildString {
             appendLine("Header title: ${h?.title ?: "?"}")
             appendLine("Game code: ${h?.gameCode ?: "?"}  Maker: ${h?.makerCode ?: "?"}  Revision: ${h?.revision ?: "?"}")
-            appendLine("Status: ${rom.status?.let { RomCompatibilityMessages.badge(it) } ?: "Not inspected"}${rom.profileName.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""}")
+            appendLine("Status: ${RomLibraryIndex.compatibilityBadge(rom.status)}${rom.profileName.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""}")
+            lastPlayed?.let { appendLine("Last played: $it") }
             appendLine("Size: ${sums.size} bytes")
             appendLine("CRC32: ${sums.crc32}")
             appendLine("SHA-1: ${sums.sha1}")
@@ -452,19 +1003,6 @@ class HomeScreenView(
         }
     }
 
-    private fun dialog(build: (AlertDialog.Builder) -> AlertDialog.Builder) {
-        if (!isAttachedToWindow) return
-        runCatching { DualDexComponents.showDialog(build(AlertDialog.Builder(context)), owner = this) }
-            .onFailure { err ->
-                Log.w("DualDex", "Could not open dialog: ${err.message}", err)
-                Toast.makeText(
-                    context,
-                    UserFacingErrorMapper.fromThrowable(err, UserFacingErrorMapper.ErrorOperation.LIBRARY_ACTION),
-                    Toast.LENGTH_SHORT
-                ).show()
-            }
-    }
-
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         viewScope?.cancel()
@@ -474,6 +1012,13 @@ class HomeScreenView(
                 PatchFlow.status.collectLatest(::renderPatchStatus)
             }
             scope.launch {
+                LibraryScanner.scanDiagnostics.collectLatest { diag ->
+                    scanDiagnostics = diag
+                    renderStaleBanner()
+                    updateFolderStatus()
+                }
+            }
+            scope.launch {
                 viewModel.scannedRoms.collectLatest { roms ->
                     allRoms = roms
                     filterRoms(searchInput.text.toString())
@@ -481,6 +1026,8 @@ class HomeScreenView(
                 }
             }
         }
+        updateOnboardingCard()
+        renderStaleBanner()
     }
 
     override fun onDetachedFromWindow() {

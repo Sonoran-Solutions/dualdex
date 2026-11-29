@@ -5,6 +5,8 @@ import com.dualdex.romhack.RomHackProfile
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 
 /** One scanned ROM's verdict. Valid only while [size] and [mtime] still match the file. */
@@ -33,9 +35,18 @@ class RomScanCache(private val file: File, profiles: List<RomHackProfile>) {
                     json.optString("profileFingerprint") != profileFingerprint) return@runCatching
                 val cached = json.getJSONObject("entries")
                 for (key in cached.keys()) {
-                    val o = cached.getJSONObject(key)
-                    val status = runCatching { RomCompatibilityStatus.valueOf(o.getString("status")) }.getOrNull() ?: continue
-                    entries[key] = ScanVerdict(key, o.getLong("size"), o.getLong("mtime"), o.getString("sha256"), status, o.optString("profile"))
+                    runCatching {
+                        val o = cached.getJSONObject(key)
+                        val status = RomCompatibilityStatus.valueOf(o.getString("status"))
+                        entries[key] = ScanVerdict(
+                            key,
+                            o.getLong("size"),
+                            o.getLong("mtime"),
+                            o.getString("sha256"),
+                            status,
+                            o.optString("profile")
+                        )
+                    }
                 }
             }
         }
@@ -45,6 +56,8 @@ class RomScanCache(private val file: File, profiles: List<RomHackProfile>) {
         entries[path]?.takeIf { it.size == size && it.mtime == mtime }
 
     fun put(verdict: ScanVerdict) { entries[verdict.path] = verdict }
+
+    fun remove(path: String) { entries.remove(path) }
 
     /** Drop entries for files that no longer exist in the scan, then write to disk. */
     fun retainAndSave(seenPaths: Set<String>) {
@@ -58,7 +71,14 @@ class RomScanCache(private val file: File, profiles: List<RomHackProfile>) {
         file.parentFile?.mkdirs()
         val tmp = File(file.parentFile, file.name + ".tmp")
         tmp.writeText(JSONObject().put("version", FORMAT_VERSION).put("profileFingerprint", profileFingerprint).put("entries", json).toString())
-        if (!tmp.renameTo(file)) { file.delete(); tmp.renameTo(file) }
+        try {
+            Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        } catch (_: Exception) {
+            if (!tmp.renameTo(file)) {
+                file.delete()
+                tmp.renameTo(file)
+            }
+        }
     }
 
     companion object {

@@ -66,4 +66,28 @@ class SettingsManagerTest {
         assertFalse(prefs.contains("key_gemini_api_key"))
         assertFalse(prefs.contains("key_gemini_model"))
     }
+
+    @Test
+    fun onboardingDismissedDefaultsFalseAndRespectsReadOnlySchemaGuard() {
+        val writablePrefs = com.dualdex.emulator.RomDurableResumeTest.FakeSharedPreferences()
+        val writableSettings = SettingsManager(writablePrefs)
+        assertFalse(writableSettings.isOnboardingDismissed)
+
+        writableSettings.isOnboardingDismissed = true
+        assertTrue(SettingsManager(writablePrefs).isOnboardingDismissed)
+
+        val readOnlyPrefs = com.dualdex.emulator.RomDurableResumeTest.FakeSharedPreferences().apply {
+            edit()
+                .putInt(StorageSchemaMigration.KEY_STORAGE_SCHEMA_VERSION, 99)
+                .putInt(StorageSchemaMigration.KEY_SETTINGS_SCHEMA_VERSION, 99)
+                .apply()
+        }
+        val readOnlySettings = SettingsManager(readOnlyPrefs)
+        assertTrue(readOnlySettings.isSchemaReadOnly)
+        assertFalse(readOnlySettings.isOnboardingDismissed)
+
+        readOnlySettings.isOnboardingDismissed = true
+        assertFalse(readOnlySettings.isOnboardingDismissed)
+        assertFalse(readOnlyPrefs.contains("key_onboarding_dismissed"))
+    }
 }

@@ -105,7 +105,7 @@ class PokedexScreenView(
         // Header card: title, Refresh, Spoilers toggle, Seen/Caught counters, progress bar, notice.
         val headerCard = LinearLayout(context).apply {
             orientation = VERTICAL
-            background = DualDexComponents.surface(context, elevated = true)
+            background = DualDexComponents.pixelFrameBackground(context, fillColor = DualDexTheme.Color.elevatedSurface)
             setPadding(standard, compact, standard, compact)
         }
         val titleRow = LinearLayout(context).apply {
@@ -227,7 +227,7 @@ class PokedexScreenView(
         }
         detailCard = LinearLayout(context).apply {
             orientation = VERTICAL
-            background = DualDexComponents.surface(context, elevated = true)
+            background = DualDexComponents.pixelFrameBackground(context, fillColor = DualDexTheme.Color.elevatedSurface)
             setPadding(standard, compact, standard, compact)
             visibility = View.GONE
         }

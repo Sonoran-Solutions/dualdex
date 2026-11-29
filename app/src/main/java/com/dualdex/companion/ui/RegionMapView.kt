@@ -7,6 +7,7 @@ import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
+import com.dualdex.pokemon.DecodedRegionMap
 import com.dualdex.pokemon.LocationStrategy
 import com.dualdex.pokemon.MapNodeType
 import com.dualdex.pokemon.PlayerLocation
@@ -84,6 +85,22 @@ class RegionMapView @JvmOverloads constructor(
             canvasRegion = currentRegion,
         )
 
+    /**
+     * Optional ROM-extracted backdrop for the browsed region. `null` renders the clean-room
+     * procedural vector map. Compared by identity: the session cache returns one instance per
+     * binding, so the [Bitmap] is only rebuilt when the session's map actually changes.
+     */
+    var backdrop: DecodedRegionMap? = null
+        set(value) {
+            if (field === value) return
+            field = value
+            backdropBitmap?.recycle()
+            backdropBitmap = value?.toBitmap()
+            invalidate()
+        }
+
+    private var backdropBitmap: Bitmap? = null
+
     /** Invoked when the user deliberately selects a section by tapping the canvas. */
     var onSectionSelected: ((RegionMapSection) -> Unit)? = null
 
@@ -119,6 +136,8 @@ class RegionMapView @JvmOverloads constructor(
         color = if (DualDexTheme.isNavigator) 0xFF06232D.toInt() else 0xFF0D1B2A.toInt()
         style = Paint.Style.FILL
     }
+
+    private val backdropPaint = Paint().apply { isFilterBitmap = false; isAntiAlias = false }
 
     private val gridPaint = Paint().apply {
         color = if (DualDexTheme.isNavigator) 0x1A6BE4E8 else 0x1A4A9EFF
@@ -402,6 +421,11 @@ class RegionMapView @JvmOverloads constructor(
         canvas.translate(translationX, translationY)
         canvas.scale(scaleFactor, scaleFactor)
 
+        val bitmap = backdropBitmap
+        if (bitmap != null) {
+            drawBackdrop(canvas, bitmap, w, h)
+        }
+
         // Draw soft grid lines
         for (c in 0..gridCols) {
             val gx = startX + c * tileSize
@@ -442,6 +466,20 @@ class RegionMapView @JvmOverloads constructor(
 
         // Keep radar pulse animating smoothly
         postInvalidateDelayed(50L)
+    }
+
+    /**
+     * Draws the extracted backdrop at the largest integer scale that fits so GBA pixels stay
+     * crisp (no bitmap filtering), centered in the view.
+     */
+    private fun drawBackdrop(canvas: Canvas, bitmap: Bitmap, w: Float, h: Float) {
+        val step = max(1, min((w / bitmap.width).toInt(), (h / bitmap.height).toInt()))
+        val dw = bitmap.width * step.toFloat()
+        val dh = bitmap.height * step.toFloat()
+        val left = ((w - dw) / 2f).toInt().toFloat()
+        val top = ((h - dh) / 2f).toInt().toFloat()
+        tempRect.set(left, top, left + dw, top + dh)
+        canvas.drawBitmap(bitmap, null, tempRect, backdropPaint)
     }
 
     private fun drawRouteNode(canvas: Canvas, sec: RegionMapSection, startX: Float, startY: Float, tileSize: Float) {

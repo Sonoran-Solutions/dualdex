@@ -21,22 +21,25 @@ class BagTrainerScreenView(context: Context) : LinearLayout(context) {
     private val standard = context.dp(DualDexTheme.Spacing.standard)
 
     private val status = label("Load a ROM to view the Trainer Card and Bag.").apply {
+        background = DualDexComponents.pixelFrameBackground(context, fillColor = DualDexTheme.Color.elevatedSurface)
         setPadding(standard, compact, standard, compact)
-        background = DualDexComponents.surface(context, elevated = true)
         accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
     }
     private val trainerNotice = label("Trainer Card data is unavailable.")
     private val trainerDetails = LinearLayout(context).apply { orientation = VERTICAL }
     private val name = DualDexComponents.sectionTitle(context, "")
     private val gender = label("", DualDexTheme.Type.meta).apply {
-        background = DualDexComponents.surface(context)
+        background = DualDexComponents.pixelFrameBackground(context, fillColor = DualDexTheme.Color.surface)
         setPadding(compact, tight, compact, tight)
     }
     private val stats = label("", DualDexTheme.Type.meta)
     private val dex = label("", DualDexTheme.Type.meta)
     private val badges = LinearLayout(context)
     private var shownBadges: Pair<Int, Int>? = null
-    private val trainerSection = DualDexComponents.surfaceCard(context, elevated = true)
+    private val trainerSection = DualDexComponents.surfaceCard(context, elevated = true).apply {
+        background = DualDexComponents.pixelFrameBackground(context, fillColor = DualDexTheme.Color.elevatedSurface)
+        context.dp(DualDexTheme.Spacing.section).let { setPadding(it, it, it, it) }
+    }
 
     private var selectedPocket = BagPocketType.ITEMS
     private var bagSnapshot: BagSnapshot? = null
@@ -59,7 +62,10 @@ class BagTrainerScreenView(context: Context) : LinearLayout(context) {
         accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
     }
     private val itemRows = LinearLayout(context).apply { orientation = VERTICAL }
-    private val bagSection = DualDexComponents.surfaceCard(context, elevated = true)
+    private val bagSection = DualDexComponents.surfaceCard(context, elevated = true).apply {
+        background = DualDexComponents.pixelFrameBackground(context, fillColor = DualDexTheme.Color.elevatedSurface)
+        context.dp(DualDexTheme.Spacing.section).let { setPadding(it, it, it, it) }
+    }
 
     init {
         orientation = VERTICAL
@@ -213,8 +219,8 @@ class BagTrainerScreenView(context: Context) : LinearLayout(context) {
         items.forEach { (slot, itemName) ->
             itemRows.addView(LinearLayout(context).apply {
                 gravity = Gravity.CENTER_VERTICAL
+                background = DualDexComponents.pixelFrameBackground(context, fillColor = DualDexTheme.Color.surface)
                 setPadding(standard, compact, standard, compact)
-                background = DualDexComponents.surface(context)
                 addView(label(itemName, DualDexTheme.Type.body), LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
                 addView(label("×${slot.quantity}", DualDexTheme.Type.meta).apply {
                     typeface = DualDexTheme.Type.device

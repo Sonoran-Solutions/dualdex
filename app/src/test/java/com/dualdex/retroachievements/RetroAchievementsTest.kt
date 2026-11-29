@@ -16,12 +16,15 @@ import com.dualdex.emulator.storage.LegacySaveCatalog
 import com.dualdex.emulator.storage.MigrationResult
 import com.dualdex.emulator.storage.SaveStateFiles
 import com.dualdex.settings.SettingsManager
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -1623,6 +1626,168 @@ class RetroAchievementsTest {
         assertEquals(-2, response.status)
         assertFalse(response.body.decodeToString().contains("private-password"))
         assertFalse(request.toString().contains("private-password"))
+    }
+
+    @Test
+    fun hardcoreActivationAndResponseCompletionExecuteOnCoordinatorOwnerThread() = runBlocking {
+        val callerThread = Thread.currentThread()
+        val bridgeThreads = ConcurrentHashMap.newKeySet<Thread>()
+        val bridge = object : LibretroCoreBridge {
+            override fun loadRom(romPath: String): Boolean {
+                bridgeThreads.add(Thread.currentThread())
+                return true
+            }
+            override fun cheatReset() {
+                bridgeThreads.add(Thread.currentThread())
+            }
+            override fun resetCore() {
+                bridgeThreads.add(Thread.currentThread())
+            }
+        }
+        val core = LibretroCoreCoordinator(bridge = bridge)
+        val identity = RomIdentity("a".repeat(64), "OwnerThreadTest", md5 = "b".repeat(32))
+        assertTrue(core.loadVerifiedRom("synthetic.gba", identity))
+        val ownerThread = bridgeThreads.single()
+        assertTrue(ownerThread.name.startsWith("DualDexEmuCore"))
+        assertNotSame(callerThread, ownerThread)
+
+        val nativeThreads = ConcurrentHashMap.newKeySet<Thread>()
+        val completeThreads = ConcurrentHashMap.newKeySet<Thread>()
+        val delegate = FakeRaNativeBackend()
+        val queuedOnce = AtomicBoolean(false)
+        val httpDone = CountDownLatch(1)
+        val completed = CountDownLatch(1)
+
+        val recordingNative = object : RaNativeBackend {
+            private fun record(): Thread = Thread.currentThread().also { nativeThreads.add(it) }
+            override fun login(username: ByteArray, secret: ByteArray, useToken: Boolean): Boolean {
+                record()
+                return delegate.login(username, secret, useToken)
+            }
+            override fun logout() {
+                record()
+                delegate.logout()
+            }
+            override fun setHardcore(enabled: Boolean) {
+                record()
+                delegate.setHardcore(enabled)
+            }
+            override fun loadGame(md5: String) {
+                record()
+                delegate.loadGame(md5)
+            }
+            override fun idle() {
+                record()
+                delegate.idle()
+            }
+            override fun status(): IntArray {
+                record()
+                return delegate.status()
+            }
+            override fun user(): Array<ByteArray>? {
+                record()
+                return delegate.user()
+            }
+            override fun nextRequest(): Array<ByteArray?>? {
+                record()
+                if (delegate.gameStatus == 2 && queuedOnce.compareAndSet(false, true)) {
+                    return arrayOf(
+                        "42".encodeToByteArray(),
+                        "https://retroachievements.org/dorequest.php".encodeToByteArray(),
+                        null,
+                        null
+                    )
+                }
+                return delegate.nextRequest()
+            }
+            override fun complete(id: Long, status: Int, body: ByteArray) {
+                val thread = record()
+                completeThreads.add(thread)
+                delegate.complete(id, status, body)
+                completed.countDown()
+            }
+            override fun game(): Array<String?>? {
+                record()
+                return delegate.game()
+            }
+            override fun achievements(): Array<String?>? {
+                record()
+                return delegate.achievements()
+            }
+            override fun nextUnlock(): Array<String?>? {
+                record()
+                return delegate.nextUnlock()
+            }
+        }
+
+        val tokens = RaTokenStore(RomDurableResumeTest.FakeSharedPreferences()).apply {
+            save(RaCredentials("player", "saved-token"))
+        }
+        val settings = SettingsManager(RomDurableResumeTest.FakeSharedPreferences()).apply {
+            retroAchievementsHardcore = false
+        }
+        val service = RetroAchievementsService(
+            core = core,
+            tokens = tokens,
+            settings = settings,
+            native = recordingNative,
+            httpExecute = {
+                httpDone.countDown()
+                RaHttpResponse(200, "{}".encodeToByteArray())
+            },
+            autoStart = false
+        )
+
+        delegate.loginStatus = 2 // NATIVE_READY
+        service.drainForTest()
+        delegate.gameStatus = 2 // NATIVE_ACTIVE
+        service.drainForTest()
+
+        // Activate Hardcore while ACTIVE -> triggers cheatReset, setRaHardcoreLocked, resetCore.
+        service.setHardcore(true)
+        service.drainForTest()
+        assertTrue(core.raHardcorePolicy.isHardcoreActive)
+        assertTrue(delegate.hardcoreEnabled)
+
+        // Wait for async HTTP request and complete it via drainForTest().
+        assertTrue("synthetic RA HTTP request did not complete", httpDone.await(5, TimeUnit.SECONDS))
+        withTimeout(5_000L) {
+            while (completed.count > 0) {
+                service.drainForTest()
+                if (completed.count > 0) delay(5)
+            }
+        }
+
+        assertEquals(setOf(ownerThread), bridgeThreads)
+        assertEquals(setOf(ownerThread), nativeThreads)
+        assertEquals(setOf(ownerThread), completeThreads)
+    }
+
+    @Test
+    fun setRaHardcoreLockedDispatchesNativeHardcoreAndProtectionOnOwnerThread() {
+        val callerThread = Thread.currentThread()
+        val protectedThreads = ConcurrentHashMap.newKeySet<Thread>()
+        val hardcoreThreads = ConcurrentHashMap.newKeySet<Thread>()
+        val core = object : LibretroCoreCoordinator(bridge = null) {
+            override fun setRaHardcoreProtectedNative(protectedSession: Boolean) {
+                protectedThreads.add(Thread.currentThread())
+            }
+            override fun raHardcoreNative(active: Boolean) {
+                hardcoreThreads.add(Thread.currentThread())
+            }
+        }
+
+        core.executeExclusive {
+            core.setRaHardcoreLocked(true)
+            core.setRaHardcoreLocked(false)
+        }
+
+        assertEquals(1, protectedThreads.size)
+        assertEquals(1, hardcoreThreads.size)
+        val ownerThread = hardcoreThreads.single()
+        assertSame(ownerThread, protectedThreads.single())
+        assertTrue(ownerThread.name.startsWith("DualDexEmuCore"))
+        assertNotSame(callerThread, ownerThread)
     }
 
     @Test

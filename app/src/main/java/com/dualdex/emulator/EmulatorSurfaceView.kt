@@ -10,8 +10,229 @@ import android.view.SurfaceHolder
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
+
+internal class EmulationLoopController(
+    private val coordinator: LibretroCoreCoordinator = LibretroCoreCoordinator.defaultInstance,
+    private val joinTimeoutMs: Long = DEFAULT_JOIN_TIMEOUT_MS,
+    private val onWarn: (String) -> Unit = {},
+    private val onError: (String, Throwable) -> Unit = { _, _ -> }
+) {
+    internal class RunSession(val token: Long) {
+        val cancelled = AtomicBoolean(false)
+        @Volatile var thread: Thread? = null
+    }
+
+    private val lifecycleLock = Any()
+    @Volatile private var activeSession: RunSession? = null
+    private val retiringThreads = mutableListOf<Thread>()
+
+    /** Optional test hook invoked after the loop entry check and before [coordinator.stepFrameForSession]. */
+    internal var beforeStepHookForTest: ((Long) -> Unit)? = null
+
+    val isRunning: Boolean
+        get() {
+            val session = activeSession ?: return false
+            return !session.cancelled.get() && coordinator.isPacingSessionActive(session.token)
+        }
+
+    val retiringCount: Int
+        get() = synchronized(lifecycleLock) {
+            retiringThreads.removeAll { !it.isAlive }
+            retiringThreads.size
+        }
+
+    fun start(
+        rateProvider: () -> Float,
+        onEffectiveSpeedChanged: (Float) -> Unit = {}
+    ) {
+        synchronized(lifecycleLock) {
+            retiringThreads.removeAll { !it.isAlive }
+            val existing = activeSession
+            if (existing != null && !existing.cancelled.get() && coordinator.isPacingSessionActive(existing.token)) {
+                return
+            }
+            if (existing != null) {
+                existing.cancelled.set(true)
+                existing.thread?.let { thread ->
+                    if (thread.isAlive && thread !in retiringThreads) {
+                        retiringThreads.add(thread)
+                    }
+                }
+                activeSession = null
+            }
+            val token = coordinator.beginPacingSession()
+            val session = RunSession(token)
+            val thread = try {
+                Thread(
+                    { runLoop(session, rateProvider, onEffectiveSpeedChanged) },
+                    "DualDexEmuLoop-${session.token}"
+                ).apply {
+                    isDaemon = true
+                    priority = Thread.MAX_PRIORITY
+                }
+            } catch (t: Throwable) {
+                coordinator.endPacingSession(token)
+                throw t
+            }
+            session.thread = thread
+            activeSession = session
+            try {
+                thread.start()
+            } catch (t: Throwable) {
+                if (activeSession === session) {
+                    activeSession = null
+                }
+                coordinator.endPacingSession(token)
+                throw t
+            }
+        }
+    }
+
+    fun stop(onEffectiveSpeedChanged: ((Float) -> Unit)? = null) {
+        val threadsToStop = mutableListOf<Thread>()
+        var stoppedCoordinatorSession = false
+        synchronized(lifecycleLock) {
+            retiringThreads.removeAll { !it.isAlive }
+            val session = activeSession
+            if (session != null) {
+                session.cancelled.set(true)
+                activeSession = null
+                stoppedCoordinatorSession = coordinator.endPacingSession(session.token)
+                session.thread?.let { thread ->
+                    if (thread.isAlive && thread !in retiringThreads) {
+                        retiringThreads.add(thread)
+                    }
+                }
+            }
+            threadsToStop.addAll(retiringThreads)
+        }
+        if (stoppedCoordinatorSession) {
+            onEffectiveSpeedChanged?.invoke(1.0f)
+        }
+        val deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(joinTimeoutMs)
+        for (thread in threadsToStop) {
+            thread.interrupt()
+            val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime())
+            if (remainingMs > 0) {
+                try {
+                    thread.join(remainingMs)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    break
+                }
+            }
+        }
+        synchronized(lifecycleLock) {
+            retiringThreads.removeAll { !it.isAlive }
+            for (thread in retiringThreads) {
+                onWarn("emulation thread ${thread.name} still alive ${joinTimeoutMs}ms after stop; retaining retiring reference")
+            }
+        }
+    }
+
+    internal fun awaitRetiringForTest(timeoutMs: Long = 5_000L): Boolean {
+        val snapshot = synchronized(lifecycleLock) {
+            retiringThreads.removeAll { !it.isAlive }
+            retiringThreads.toList()
+        }
+        val deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
+        for (thread in snapshot) {
+            val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime()).coerceAtLeast(1L)
+            thread.join(remainingMs)
+        }
+        return retiringCount == 0
+    }
+
+    private fun runLoop(
+        session: RunSession,
+        rateProvider: () -> Float,
+        onEffectiveSpeedChanged: (Float) -> Unit
+    ) {
+        val targetFps = 59.7275
+        val baseIntervalNs = (1_000_000_000.0 / targetFps).toLong() // 16,742,706 ns
+        var nextDeadlineNs = System.nanoTime()
+
+        FastForwardDiagnostics.refreshFromSystemProperty()
+        FastForwardDiagnostics.onEmulationLoopStart()
+        var lastReportedRate = 1.0f
+
+        try {
+            while (!session.cancelled.get() && coordinator.isPacingSessionActive(session.token)) {
+                val rate = rateProvider().coerceAtLeast(0.01f)
+                if (rate != lastReportedRate) {
+                    lastReportedRate = rate
+                    onEffectiveSpeedChanged(rate)
+                }
+                val speed = rate.toInt().coerceIn(1, 8)
+                val targetIntervalNs = (baseIntervalNs / rate).toLong().coerceAtLeast(1_000_000L)
+                FastForwardDiagnostics.onSpeedChanged(speed)
+                FastForwardDiagnostics.setTargetInterval(targetIntervalNs)
+                FastForwardDiagnostics.onLoopIteration()
+
+                beforeStepHookForTest?.invoke(session.token)
+                if (session.cancelled.get() || !coordinator.isPacingSessionActive(session.token)) break
+
+                // A throw here previously killed the loop silently, leaving a permanently black
+                // screen with audio still playing and no diagnostic anywhere.
+                // This thread only paces frames: stepFrameForSession() takes the fair core lock in
+                // turn with queued save/load/ROM-switch/polling commands, re-checks the session
+                // token at admission, and runs retro_run on the coordinator's single owner thread.
+                try {
+                    coordinator.stepFrameForSession(session.token)
+                } catch (t: Throwable) {
+                    onError("stepFrame() failed; emulation loop is aborting", t)
+                    break
+                }
+                if (session.cancelled.get() || !coordinator.isPacingSessionActive(session.token)) break
+
+                nextDeadlineNs += targetIntervalNs
+                val now = System.nanoTime()
+                val sleepNs = nextDeadlineNs - now
+
+                if (sleepNs > 0) {
+                    val sleepMs = sleepNs / 1_000_000L
+                    val sleepRemNs = (sleepNs % 1_000_000L).toInt()
+                    if (sleepMs > 0 || sleepRemNs > 200_000) {
+                        try {
+                            Thread.sleep(sleepMs, sleepRemNs)
+                        } catch (_: InterruptedException) {
+                            break
+                        }
+                    }
+                    FastForwardDiagnostics.noteWakeLateness(System.nanoTime() - nextDeadlineNs)
+                } else {
+                    FastForwardDiagnostics.onLeftOverDeadline(-sleepNs)
+                    if (sleepNs < -targetIntervalNs * 3) {
+                        // Fell behind deadline by more than 3 frames (e.g. hitch or pause) -> reset deadline
+                        FastForwardDiagnostics.onDeadlineReset(-sleepNs / targetIntervalNs)
+                        nextDeadlineNs = now
+                    }
+                }
+
+                FastForwardDiagnostics.tick()
+            }
+        } finally {
+            val endedCoordinatorSession = synchronized(lifecycleLock) {
+                retiringThreads.remove(Thread.currentThread())
+                if (activeSession === session) {
+                    activeSession = null
+                }
+                coordinator.endPacingSession(session.token)
+            }
+            if (endedCoordinatorSession) {
+                onEffectiveSpeedChanged(1.0f)
+            }
+        }
+    }
+
+    companion object {
+        const val DEFAULT_JOIN_TIMEOUT_MS = 300L
+    }
+}
 
 class EmulatorSurfaceView @JvmOverloads constructor(
     context: Context,
@@ -124,97 +345,28 @@ class EmulatorSurfaceView @JvmOverloads constructor(
     private var surfaceWidth: Int = 1920
     private var surfaceHeight: Int = 1080
 
-    @Volatile private var isEmulating = false
-    private var emuThread: Thread? = null
+    private val loopController = EmulationLoopController(
+        coordinator = LibretroCoreCoordinator.defaultInstance,
+        onWarn = { Log.w(TAG, it) },
+        onError = { msg, t -> Log.e(TAG, msg, t) }
+    )
 
     fun startEmulation() {
-        if (isEmulating) return
-        isEmulating = true
-        LibretroCoreCoordinator.defaultInstance.emulationRunning = true
-        emuThread = Thread({
-            val targetFps = 59.7275
-            val baseIntervalNs = (1_000_000_000.0 / targetFps).toLong() // 16,742,706 ns
-            var nextDeadlineNs = System.nanoTime()
-
-            FastForwardDiagnostics.refreshFromSystemProperty()
-            FastForwardDiagnostics.onEmulationLoopStart()
-            var lastReportedRate = 1.0f
-
-            try {
-                while (isEmulating) {
-                    // Smart FF runs every frame (it counts frames to learn/verify) but only ever slows down.
-                    val smartSlow = smartFastForward?.onFrame() == true
-                    val hold = holdSpeed
-                    var rate = if (hold > 0f) hold else speedMultiplier.coerceIn(1, 8).toFloat()
-                    if (smartSlow) rate = rate.coerceAtMost(1f)
-                    if (rate != lastReportedRate) {
-                        lastReportedRate = rate
-                        onEffectiveSpeedChanged?.invoke(rate)
-                    }
-                    val speed = rate.toInt().coerceIn(1, 8)
-                    val targetIntervalNs = (baseIntervalNs / rate).toLong().coerceAtLeast(1_000_000L)
-                    FastForwardDiagnostics.onSpeedChanged(speed)
-                    FastForwardDiagnostics.setTargetInterval(targetIntervalNs)
-                    FastForwardDiagnostics.onLoopIteration()
-
-                    // A throw here previously killed the loop silently, leaving a permanently black
-                    // screen with audio still playing and no diagnostic anywhere.
-                    try {
-                        LibretroCoreCoordinator.defaultInstance.stepFrame()
-                    } catch (t: Throwable) {
-                        Log.e(TAG, "stepFrame() failed; emulation loop is aborting", t)
-                        break
-                    }
-
-                    nextDeadlineNs += targetIntervalNs
-                    val now = System.nanoTime()
-                    val sleepNs = nextDeadlineNs - now
-
-                    if (sleepNs > 0) {
-                        val sleepMs = sleepNs / 1_000_000L
-                        val sleepRemNs = (sleepNs % 1_000_000L).toInt()
-                        if (sleepMs > 0 || sleepRemNs > 200_000) {
-                            try {
-                                Thread.sleep(sleepMs, sleepRemNs)
-                            } catch (e: InterruptedException) {
-                                break
-                            }
-                        }
-                        FastForwardDiagnostics.noteWakeLateness(System.nanoTime() - nextDeadlineNs)
-                    } else {
-                        FastForwardDiagnostics.onLeftOverDeadline(-sleepNs)
-                        if (sleepNs < -targetIntervalNs * 3) {
-                            // Fell behind deadline by more than 3 frames (e.g. hitch or pause) -> reset deadline
-                            FastForwardDiagnostics.onDeadlineReset(-sleepNs / targetIntervalNs)
-                            nextDeadlineNs = now
-                        }
-                    }
-
-                    FastForwardDiagnostics.tick()
-                }
-            } finally {
-                onEffectiveSpeedChanged?.invoke(1.0f)
-                LibretroCoreCoordinator.defaultInstance.emulationRunning = false
-            }
-        }, "DualDexEmuLoop").apply {
-            priority = Thread.MAX_PRIORITY
-            start()
-        }
+        loopController.start(
+            rateProvider = {
+                // Smart FF runs every frame (it counts frames to learn/verify) but only ever slows down.
+                val smartSlow = smartFastForward?.onFrame() == true
+                val hold = holdSpeed
+                var rate = if (hold > 0f) hold else speedMultiplier.coerceIn(1, 8).toFloat()
+                if (smartSlow) rate = rate.coerceAtMost(1f)
+                rate
+            },
+            onEffectiveSpeedChanged = { rate -> onEffectiveSpeedChanged?.invoke(rate) }
+        )
     }
 
     fun stopEmulation() {
-        isEmulating = false
-        LibretroCoreCoordinator.defaultInstance.emulationRunning = false
-        emuThread?.interrupt()
-        try {
-            emuThread?.join(300)
-        } catch (e: InterruptedException) {
-            // ignore
-        }
-        if (emuThread?.isAlive == true) {
-            Log.w(TAG, "emulation thread still alive 300ms after stop; it may keep stepping the core")
-        }
-        emuThread = null
+        loopController.stop { rate -> onEffectiveSpeedChanged?.invoke(rate) }
     }
 
     /**
@@ -387,7 +539,8 @@ class EmulatorSurfaceView @JvmOverloads constructor(
     override fun onDrawFrame(gl: GL10?) {
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
 
-        // Fetch latest frame pixels from native buffer (stepped at 59.7275 FPS on DualDexEmuLoop)
+        // Fetch latest frame pixels from native buffer (paced at 59.7275 FPS by DualDexEmuLoop;
+        // retro_run itself executes on the coordinator's emulator owner thread)
         pixelBuffer.position(0)
         val hasFrame = LibretroCoreCoordinator.defaultInstance.getVideoFrame(pixelBuffer, frameMetadata)
 

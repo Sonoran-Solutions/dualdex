@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <unistd.h>
 
 // Core function pointers
@@ -39,14 +40,15 @@ static void (*p_retro_cheat_set)(unsigned, bool, const char*);
 
 static void* g_core_handle = NULL;
 static bool g_is_game_loaded = false;
-static bool g_ra_hardcore_protected = false;
+static _Atomic bool g_ra_hardcore_protected = false;
 #ifdef DUALDEX_WITH_RCHEEVOS
 static RaBridge* g_ra;
 #endif
-static uint32_t g_current_buttons = 0;
+static _Atomic uint32_t g_current_buttons = 0;
 static enum retro_pixel_format g_pixel_format = RETRO_PIXEL_FORMAT_RGB565;
 static double g_target_fps = 59.7275;
 static double g_audio_sample_rate = 32768.0;
+static pthread_mutex_t g_timing_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 // Framebuffer storage (GBA max native resolution 240x160)
 #define MAX_FB_WIDTH 512
@@ -147,11 +149,11 @@ bool libretro_host_read_gba_address(uint32_t address, void* out, size_t length) 
 }
 
 void libretro_host_set_ra_hardcore_protected(bool protected_session) {
-    g_ra_hardcore_protected = protected_session;
+    atomic_store_explicit(&g_ra_hardcore_protected, protected_session, memory_order_release);
 }
 
 bool libretro_host_is_ra_hardcore_protected(void) {
-    if (g_ra_hardcore_protected) return true;
+    if (atomic_load_explicit(&g_ra_hardcore_protected, memory_order_acquire)) return true;
 #ifdef DUALDEX_WITH_RCHEEVOS
     return ra_bridge_is_active(g_ra) && ra_bridge_is_hardcore(g_ra);
 #else
@@ -305,7 +307,10 @@ void libretro_host_set_target_audio_sample_rate(uint32_t rate) {
 }
 
 uint32_t libretro_host_get_output_sample_rate(void) {
-    return g_target_audio_rate;
+    pthread_mutex_lock(&g_audio_mutex);
+    uint32_t rate = g_target_audio_rate;
+    pthread_mutex_unlock(&g_audio_mutex);
+    return rate;
 }
 
 static inline void push_audio_sample(int16_t left, int16_t right) {
@@ -318,9 +323,13 @@ static inline void push_audio_sample(int16_t left, int16_t right) {
 static size_t core_audio_sample_batch_cb(const int16_t *data, size_t frames) {
     if (!data || frames == 0) return 0;
 
+    pthread_mutex_lock(&g_timing_mutex);
+    double sample_rate = g_audio_sample_rate;
+    pthread_mutex_unlock(&g_timing_mutex);
+
     pthread_mutex_lock(&g_audio_mutex);
 
-    double in_rate = g_audio_sample_rate > 8000.0 ? g_audio_sample_rate : 65536.0;
+    double in_rate = sample_rate > 8000.0 ? sample_rate : 65536.0;
     double out_rate = (double)g_target_audio_rate;
 
     if (in_rate == out_rate) {
@@ -414,21 +423,22 @@ static int16_t core_input_state_cb(unsigned port, unsigned device, unsigned inde
     (void)index;
     if (port != 0 || device != RETRO_DEVICE_JOYPAD) return 0;
 
+    uint32_t buttons = atomic_load_explicit(&g_current_buttons, memory_order_acquire);
     switch (id) {
-        case RETRO_DEVICE_ID_JOYPAD_B:      return (g_current_buttons & DUALDEX_BTN_B) ? 1 : 0;
-        case RETRO_DEVICE_ID_JOYPAD_Y:      return (g_current_buttons & DUALDEX_BTN_Y) ? 1 : 0;
-        case RETRO_DEVICE_ID_JOYPAD_SELECT: return (g_current_buttons & DUALDEX_BTN_SELECT) ? 1 : 0;
-        case RETRO_DEVICE_ID_JOYPAD_START:  return (g_current_buttons & DUALDEX_BTN_START) ? 1 : 0;
-        case RETRO_DEVICE_ID_JOYPAD_UP:     return (g_current_buttons & DUALDEX_BTN_UP) ? 1 : 0;
-        case RETRO_DEVICE_ID_JOYPAD_DOWN:   return (g_current_buttons & DUALDEX_BTN_DOWN) ? 1 : 0;
-        case RETRO_DEVICE_ID_JOYPAD_LEFT:   return (g_current_buttons & DUALDEX_BTN_LEFT) ? 1 : 0;
-        case RETRO_DEVICE_ID_JOYPAD_RIGHT:  return (g_current_buttons & DUALDEX_BTN_RIGHT) ? 1 : 0;
-        case RETRO_DEVICE_ID_JOYPAD_A:      return (g_current_buttons & DUALDEX_BTN_A) ? 1 : 0;
-        case RETRO_DEVICE_ID_JOYPAD_X:      return (g_current_buttons & DUALDEX_BTN_X) ? 1 : 0;
-        case RETRO_DEVICE_ID_JOYPAD_L:      return (g_current_buttons & DUALDEX_BTN_L) ? 1 : 0;
-        case RETRO_DEVICE_ID_JOYPAD_R:      return (g_current_buttons & DUALDEX_BTN_R) ? 1 : 0;
-        case RETRO_DEVICE_ID_JOYPAD_L2:     return (g_current_buttons & DUALDEX_BTN_L2) ? 1 : 0;
-        case RETRO_DEVICE_ID_JOYPAD_R2:     return (g_current_buttons & DUALDEX_BTN_R2) ? 1 : 0;
+        case RETRO_DEVICE_ID_JOYPAD_B:      return (buttons & DUALDEX_BTN_B) ? 1 : 0;
+        case RETRO_DEVICE_ID_JOYPAD_Y:      return (buttons & DUALDEX_BTN_Y) ? 1 : 0;
+        case RETRO_DEVICE_ID_JOYPAD_SELECT: return (buttons & DUALDEX_BTN_SELECT) ? 1 : 0;
+        case RETRO_DEVICE_ID_JOYPAD_START:  return (buttons & DUALDEX_BTN_START) ? 1 : 0;
+        case RETRO_DEVICE_ID_JOYPAD_UP:     return (buttons & DUALDEX_BTN_UP) ? 1 : 0;
+        case RETRO_DEVICE_ID_JOYPAD_DOWN:   return (buttons & DUALDEX_BTN_DOWN) ? 1 : 0;
+        case RETRO_DEVICE_ID_JOYPAD_LEFT:   return (buttons & DUALDEX_BTN_LEFT) ? 1 : 0;
+        case RETRO_DEVICE_ID_JOYPAD_RIGHT:  return (buttons & DUALDEX_BTN_RIGHT) ? 1 : 0;
+        case RETRO_DEVICE_ID_JOYPAD_A:      return (buttons & DUALDEX_BTN_A) ? 1 : 0;
+        case RETRO_DEVICE_ID_JOYPAD_X:      return (buttons & DUALDEX_BTN_X) ? 1 : 0;
+        case RETRO_DEVICE_ID_JOYPAD_L:      return (buttons & DUALDEX_BTN_L) ? 1 : 0;
+        case RETRO_DEVICE_ID_JOYPAD_R:      return (buttons & DUALDEX_BTN_R) ? 1 : 0;
+        case RETRO_DEVICE_ID_JOYPAD_L2:     return (buttons & DUALDEX_BTN_L2) ? 1 : 0;
+        case RETRO_DEVICE_ID_JOYPAD_R2:     return (buttons & DUALDEX_BTN_R2) ? 1 : 0;
         default: return 0;
     }
 }
@@ -491,7 +501,7 @@ bool libretro_host_init(const char* core_lib_path) {
 }
 
 bool libretro_host_unload_rom(void) {
-    g_ra_hardcore_protected = false;
+    atomic_store_explicit(&g_ra_hardcore_protected, false, memory_order_release);
 #ifdef DUALDEX_WITH_RCHEEVOS
     ra_bridge_unload_game(g_ra);
 #endif
@@ -558,12 +568,14 @@ bool libretro_host_load_rom(const char* rom_file_path) {
             struct retro_system_av_info av_info;
             memset(&av_info, 0, sizeof(av_info));
             p_retro_get_system_av_info(&av_info);
+            pthread_mutex_lock(&g_timing_mutex);
             if (av_info.timing.fps > 10.0 && av_info.timing.fps < 200.0) {
                 g_target_fps = av_info.timing.fps;
             }
             if (av_info.timing.sample_rate >= 8000.0 && av_info.timing.sample_rate <= 96000.0) {
                 g_audio_sample_rate = av_info.timing.sample_rate;
             }
+            pthread_mutex_unlock(&g_timing_mutex);
         }
         libretro_host_clear_audio();
         pokemon_reader_reset();
@@ -613,7 +625,7 @@ bool libretro_host_copy_video_frame(void* dst, size_t dst_capacity, unsigned int
 }
 
 void libretro_host_set_input_buttons(uint32_t button_mask) {
-    g_current_buttons = button_mask;
+    atomic_store_explicit(&g_current_buttons, button_mask, memory_order_release);
 }
 
 uint8_t* libretro_host_get_ewram(size_t* out_size) {
@@ -787,11 +799,17 @@ void libretro_host_reset(void) {
 }
 
 double libretro_host_get_target_fps(void) {
-    return g_target_fps;
+    pthread_mutex_lock(&g_timing_mutex);
+    double fps = g_target_fps;
+    pthread_mutex_unlock(&g_timing_mutex);
+    return fps;
 }
 
 double libretro_host_get_sample_rate(void) {
-    return g_audio_sample_rate;
+    pthread_mutex_lock(&g_timing_mutex);
+    double rate = g_audio_sample_rate;
+    pthread_mutex_unlock(&g_timing_mutex);
+    return rate;
 }
 
 void libretro_host_cleanup(void) {

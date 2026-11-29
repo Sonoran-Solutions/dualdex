@@ -1095,7 +1095,12 @@ class SaveBackupExportTest {
         var shareCalled = false
         val lockCheckingShareStore = object : SaveShareStore() {
             override fun isEnabled(): Boolean = true
-            override fun export(identity: RomIdentity, canonicalDir: File, canonicalBytes: ByteArray): Status {
+            override fun export(
+                identity: RomIdentity,
+                canonicalDir: File,
+                canonicalBytes: ByteArray,
+                targetBaseName: String?
+            ): Status {
                 shareCalled = true
                 lockHeldDuringShareExport = Thread.holdsLock(SaveStateManager.globalSaveLock)
                 return Status.WRITTEN

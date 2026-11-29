@@ -80,8 +80,8 @@ object AboutSectionSummary {
             offlinePrivacySummary = buildString {
                 appendLine("Offline Privacy Summary:")
                 appendLine("• Zero telemetry, analytics, crash-reporting SDKs, ads, or tracking identifiers.")
-                appendLine("• ROM caches, credentials, and ordinary settings stay on-device (excluded from Android backup); Android encrypted cloud backup & device transfer allowlist saves_v2/, saves/, saves_fallback/ (saves, states, thumbnails, ROM metadata, .bak copies) and dualdex_legacy_catalog.xml.")
-                appendLine("• RetroAchievements is opt-in only (password used for sign-in only and never persisted; username & token stored privately).")
+                appendLine("• Android encrypted cloud backup & device transfer exclude ROM caches, credentials, and ordinary settings, and allowlist saves_v2/, saves/, saves_fallback/ (saves, states, thumbnails, ROM metadata, .bak copies) and dualdex_legacy_catalog.xml.")
+                appendLine("• RetroAchievements is opt-in only (password sent over HTTPS for sign-in only and never persisted; username & token stored privately). Optional SteamGridDB cover-art lookup sends your API key and title query only if configured and requested.")
                 appendLine("• Release builds automatically check GitHub Releases when Library opens (may retry if interrupted); debug builds check only on tap.")
                 append("• Copy Diagnostics writes only to your local clipboard when tapped; nothing uploads automatically.")
             },
@@ -93,9 +93,8 @@ object AboutSectionSummary {
 
     /** Returns true only for exact allowlisted `https://github.com/Sonoran-Solutions/dualdex` URLs. */
     fun isAllowedExternalUrl(rawUrl: String?): Boolean {
-        val trimmed = rawUrl?.trim().orEmpty()
-        if (trimmed !in ALLOWED_EXTERNAL_URLS) return false
-        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return false
+        if (rawUrl == null || rawUrl !in ALLOWED_EXTERNAL_URLS) return false
+        val uri = runCatching { URI(rawUrl) }.getOrNull() ?: return false
         if (!uri.scheme.equals("https", ignoreCase = true)) return false
         if (uri.userInfo != null || uri.port != -1) return false
         if (!uri.host.equals("github.com", ignoreCase = true)) return false

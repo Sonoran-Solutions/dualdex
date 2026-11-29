@@ -101,8 +101,11 @@ class AboutSectionSummaryTest {
         assertFalse(AboutSectionSummary.isAllowedExternalUrl("javascript:alert(1)"))
         assertFalse(AboutSectionSummary.isAllowedExternalUrl("https://evil.example/Sonoran-Solutions/dualdex"))
         assertFalse(AboutSectionSummary.isAllowedExternalUrl("https://github.com/Sonoran-Solutions/dualdex/blob/main/../../other-org/repo"))
-        assertFalse(AboutSectionSummary.isAllowedExternalUrl("https://github.com/Sonoran-Solutions/dualdex:8443/issues/new"))
+        assertFalse(AboutSectionSummary.isAllowedExternalUrl("https://github.com:8443/Sonoran-Solutions/dualdex/issues/new"))
         assertFalse(AboutSectionSummary.isAllowedExternalUrl("https://github.com/Sonoran-Solutions/dualdex/settings"))
+        val paddedPrivacyUrl = " ${AboutSectionSummary.PRIVACY_POLICY_URL} "
+        assertFalse(AboutSectionSummary.isAllowedExternalUrl(paddedPrivacyUrl))
+        assertEquals(null, AboutSectionSummary.repoRelativePathFromBlobUrl(paddedPrivacyUrl))
     }
 
     @Test

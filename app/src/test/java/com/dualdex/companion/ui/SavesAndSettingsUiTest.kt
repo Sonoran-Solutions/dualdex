@@ -3,6 +3,8 @@ package com.dualdex.companion.ui
 import com.dualdex.emulator.SaveSlotInfo
 import com.dualdex.emulator.ShaderFilter
 import com.dualdex.settings.BattleAutoOpenPreference
+import com.dualdex.settings.ControllerMappingSummary
+import com.dualdex.settings.TriggerShortcutMode
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -121,5 +123,27 @@ class SavesAndSettingsUiTest {
             legacyValue = true
         )
         assertFalse(resolvedFalse)
+    }
+
+    @Test
+    fun controllerMappingSummaryHasNoPhantomShortcutsOrEmojis() {
+        for (mode in TriggerShortcutMode.values()) {
+            val rows = ControllerMappingSummary.rows(mode, swapAB = false)
+            assertEquals(7, rows.size)
+            rows.forEach { row ->
+                assertFalse("Control label should not contain emoji: ${row.control}", row.control.any { it.code > 127 })
+                assertFalse("Action label should not contain emoji: ${row.action}", row.action.any { it.code > 127 })
+                assertTrue(row.control.isNotBlank())
+                assertTrue(row.action.isNotBlank())
+            }
+            val xy = rows.first { it.control == ControllerMappingSummary.CONTROL_XY }
+            assertTrue(xy.action.contains("Turbo A", ignoreCase = true))
+            assertTrue(xy.action.contains("Turbo B", ignoreCase = true))
+            assertFalse(xy.action.contains("Menu", ignoreCase = true))
+            assertFalse(xy.action.contains("Unassigned", ignoreCase = true))
+            val selectR1 = rows.first { it.control == ControllerMappingSummary.CONTROL_SELECT_R1 }
+            assertTrue(selectR1.action.contains("fixed chord", ignoreCase = true))
+            assertTrue(selectR1.action.contains("withheld", ignoreCase = true))
+        }
     }
 }

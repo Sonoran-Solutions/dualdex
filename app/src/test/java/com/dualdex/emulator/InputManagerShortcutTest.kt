@@ -1,7 +1,12 @@
 package com.dualdex.emulator
 
 import android.view.KeyEvent
+import com.dualdex.settings.ControllerMappingSummary
+import com.dualdex.settings.HoldSpeedState
+import com.dualdex.settings.SettingsManager
+import com.dualdex.settings.TriggerShortcutMode
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -56,5 +61,94 @@ class InputManagerShortcutTest {
         val m = manager(log)
         m.onTriggerAxes(0.5f, 0.6f)
         assertEquals(emptyList<InputManager.Trigger>(), log)
+    }
+
+    @Test
+    fun controllerMappingSummaryMatchesActualInputManagerBindingsAndChords() {
+        try {
+            val m = InputManager()
+            val firedChords = mutableListOf<String>()
+            m.onChord = { firedChords += it.id }
+
+            // X and Y map strictly to BTN_X / BTN_Y with no shortcut or chord side-effects
+            assertTrue(m.onKeyDown(KeyEvent.KEYCODE_BUTTON_X))
+            assertEquals(InputManager.BTN_X, m.getCurrentMask())
+            assertTrue(m.onKeyUp(KeyEvent.KEYCODE_BUTTON_X))
+            assertTrue(m.onKeyDown(KeyEvent.KEYCODE_BUTTON_Y))
+            assertEquals(InputManager.BTN_Y, m.getCurrentMask())
+            assertTrue(m.onKeyUp(KeyEvent.KEYCODE_BUTTON_Y))
+            assertTrue(firedChords.isEmpty())
+
+            // Select + R1 triggers CHORD_TOGGLE_FAST_FORWARD and withholds completing R1 from GBA
+            assertTrue(m.onKeyDown(KeyEvent.KEYCODE_BUTTON_SELECT))
+            assertEquals(InputManager.BTN_SELECT, m.getCurrentMask())
+            assertTrue(m.onKeyDown(KeyEvent.KEYCODE_BUTTON_R1))
+            assertEquals(listOf(InputManager.CHORD_TOGGLE_FAST_FORWARD), firedChords)
+            assertEquals(InputManager.BTN_SELECT, m.getCurrentMask())
+            assertTrue(m.onKeyUp(KeyEvent.KEYCODE_BUTTON_R1))
+            assertTrue(m.onKeyUp(KeyEvent.KEYCODE_BUTTON_SELECT))
+        } finally {
+            ControllerInputRouter.reset()
+        }
+
+        // Settings summary matches real bindings: X/Y are Turbo A / Turbo B in mGBA core (not Unassigned or Menu)
+        val rows = ControllerMappingSummary.rows(TriggerShortcutMode.QUICK_SAVE_LOAD, swapAB = false)
+        val byControl = rows.associate { it.control to it.action }
+        val xyDesc = byControl[ControllerMappingSummary.CONTROL_XY]!!
+        assertTrue(xyDesc.contains("Turbo A", ignoreCase = true))
+        assertTrue(xyDesc.contains("Turbo B", ignoreCase = true))
+        assertTrue(xyDesc.contains("mGBA", ignoreCase = true))
+        assertFalse(xyDesc.contains("Unassigned", ignoreCase = true))
+        assertFalse(xyDesc.contains("Menu", ignoreCase = true))
+        assertEquals("Quick Save (L2) / Quick Load (R2)", byControl[ControllerMappingSummary.CONTROL_L2_R2])
+        val selectR1Desc = byControl[ControllerMappingSummary.CONTROL_SELECT_R1]!!
+        assertTrue(selectR1Desc.contains("Fast-forward", ignoreCase = true))
+        assertTrue(selectR1Desc.contains("fixed chord", ignoreCase = true))
+        assertTrue(selectR1Desc.contains("withheld", ignoreCase = true))
+        assertTrue(selectR1Desc.contains("Select", ignoreCase = false))
+        assertTrue(selectR1Desc.contains("R1", ignoreCase = false))
+
+        // Every TriggerShortcutMode produces an accurate description
+        for (mode in TriggerShortcutMode.values()) {
+            val modeRows = ControllerMappingSummary.rows(mode, swapAB = true).associate { it.control to it.action }
+            assertTrue(modeRows[ControllerMappingSummary.CONTROL_AB]!!.contains("Swapped"))
+            when (mode) {
+                TriggerShortcutMode.QUICK_SAVE_LOAD -> assertTrue(modeRows[ControllerMappingSummary.CONTROL_L2_R2]!!.contains("Quick Save"))
+                TriggerShortcutMode.FAST_FORWARD -> assertTrue(modeRows[ControllerMappingSummary.CONTROL_L2_R2]!!.contains("Speed Down"))
+                TriggerShortcutMode.HOLD_SPEED -> {
+                    val desc = modeRows[ControllerMappingSummary.CONTROL_L2_R2]!!
+                    assertTrue(desc.contains("0.5x") && desc.contains("4x"))
+                }
+                TriggerShortcutMode.DISABLED -> assertTrue(modeRows[ControllerMappingSummary.CONTROL_L2_R2]!!.contains("Disabled"))
+            }
+        }
+    }
+
+    @Test
+    fun holdSpeedState_handlesDualL2R2PressAndReleaseDeterministically() {
+        val state = HoldSpeedState()
+        assertEquals(0f, state.effectiveSpeed())
+
+        // Hold L2 -> slow-mo, release L2 -> 1x (0f)
+        assertEquals(SettingsManager.HOLD_SLOW_SPEED, state.onTriggerHold(InputManager.Trigger.L2, true))
+        assertEquals(0f, state.onTriggerHold(InputManager.Trigger.L2, false))
+
+        // Hold L2, then hold R2 (most recent wins -> fast), release R2 while L2 still held -> restores slow-mo
+        assertEquals(SettingsManager.HOLD_SLOW_SPEED, state.onTriggerHold(InputManager.Trigger.L2, true))
+        assertEquals(SettingsManager.HOLD_FAST_SPEED, state.onTriggerHold(InputManager.Trigger.R2, true))
+        assertEquals(SettingsManager.HOLD_SLOW_SPEED, state.onTriggerHold(InputManager.Trigger.R2, false))
+        assertEquals(0f, state.onTriggerHold(InputManager.Trigger.L2, false))
+
+        // Hold R2, then hold L2 (most recent wins -> slow), release L2 while R2 still held -> restores fast
+        assertEquals(SettingsManager.HOLD_FAST_SPEED, state.onTriggerHold(InputManager.Trigger.R2, true))
+        assertEquals(SettingsManager.HOLD_SLOW_SPEED, state.onTriggerHold(InputManager.Trigger.L2, true))
+        assertEquals(SettingsManager.HOLD_FAST_SPEED, state.onTriggerHold(InputManager.Trigger.L2, false))
+        assertEquals(0f, state.onTriggerHold(InputManager.Trigger.R2, false))
+
+        // Hold L2, then hold R2, release L2 first -> stays fast until R2 released
+        assertEquals(SettingsManager.HOLD_SLOW_SPEED, state.onTriggerHold(InputManager.Trigger.L2, true))
+        assertEquals(SettingsManager.HOLD_FAST_SPEED, state.onTriggerHold(InputManager.Trigger.R2, true))
+        assertEquals(SettingsManager.HOLD_FAST_SPEED, state.onTriggerHold(InputManager.Trigger.L2, false))
+        assertEquals(0f, state.onTriggerHold(InputManager.Trigger.R2, false))
     }
 }

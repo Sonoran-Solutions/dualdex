@@ -418,6 +418,7 @@ class CompanionScreenView(
                 CompanionTab.CALC -> calcView.refreshUI()
                 CompanionTab.BATTLE,
                 CompanionTab.TYPES -> battleView.refreshUI()
+                CompanionTab.DOCS -> docsView.refreshUI()
                 CompanionTab.CHEATS -> if (viewModel.coreCoordinator.raHardcorePolicy.mayUseCheats) cheatsView.refreshUI()
                 CompanionTab.SAVES -> savesView.refreshUI()
                 else -> Unit

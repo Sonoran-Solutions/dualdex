@@ -20,6 +20,20 @@ in `app/build.gradle.kts`).
 | `arm64-v8a` | `libmgba_libretro.so` | `6708656` | `84c3b528dd71727bef2f8c388c153675e865435316b67142128df0a87d9a6805` | `e8e895ea40f98a7410e0079dd6381b54be8eb99a` |
 | `x86_64` | `libmgba_libretro.so` | `6574680` | `ddb02b2bf406a0a42795c9f7feb5a1f34e2fcc50abe531eb2f4bc14ddcb9db11` | `5466b2d28a22e5ad7704a2919b38a3ab46eae391` |
 
+### Packaged APK Binaries (AGP `llvm-strip --strip-unneeded`)
+
+During APK packaging (`assembleDebug` / `assembleRelease`), AGP strips
+`app/src/main/jniLibs/<abi>/libmgba_libretro.so` with NDK `27.2.12479018`
+`llvm-strip --strip-unneeded`. `CoreProvenance.PINNED_SHA256_BY_ABI` pins these
+runtime-extracted APK digests, and
+`tools/ci/check_native_core_packaging.py --apk <apk>` verifies the built APK
+entries against them:
+
+| Packaged APK Entry | ABI | Stripped Size (bytes) | Stripped SHA-256 |
+|---|---|---:|---|
+| `lib/arm64-v8a/libmgba_libretro.so` | `arm64-v8a` | `2470552` | `7f66653496d5b832e4a6de60f350327f91a900337d23dac87cd69bd9fa4848b4` |
+| `lib/x86_64/libmgba_libretro.so` | `x86_64` | `2506488` | `80a9429e74ffb6d9b016e3f594e002f613ae1767be471e7466d138cca449896c` |
+
 ### Core lookup in the app
 
 - `com.dualdex.emulator.CoreLocator` resolves `libmgba_libretro.so` first inside

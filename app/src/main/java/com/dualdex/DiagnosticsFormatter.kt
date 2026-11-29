@@ -1,6 +1,8 @@
 package com.dualdex
 
+import com.dualdex.emulator.CoreProvenance
 import com.dualdex.romhack.RomCompatibilityStatus
+import com.dualdex.romhack.RomHackProfile
 
 /**
  * Summary of enabled/disabled companion capabilities for diagnostics reporting.
@@ -38,7 +40,9 @@ data class DiagnosticsSnapshot(
     val exactRuntimeVerified: Boolean,
     val engine: String?,
     val baseGame: String?,
-    val capabilities: CompanionCapabilitiesSummary
+    val capabilities: CompanionCapabilitiesSummary,
+    val coreVersion: String = CoreProvenance.diagnosticsSummary(),
+    val activeRomTitle: String? = null
 )
 
 /**
@@ -50,10 +54,13 @@ object DiagnosticsFormatter {
     private val SENSITIVE_PATH_OR_URI_REGEX = Regex(
         pattern = "(?i)(content://|file://|https?://|/storage/|/sdcard/|/data/|/mnt/|/emulated/|[a-z]:\\\\|\\.gba\\b|\\.sav\\b|\\.srm\\b|\\.ss[0-9]\\b)"
     )
+    private val PATH_SEPARATOR_OR_SCHEME_REGEX = Regex("(?i)(://|[a-z]:\\\\|[/\\\\])")
+    private val ROM_EXTENSION_SUFFIX_REGEX = Regex("(?i)\\.(gba|gb|gbc|sav|srm|ss[0-9]|zip|bps|ups)$")
 
     fun format(snapshot: DiagnosticsSnapshot): String {
         val versionLine = "${BuildInfoFormatter.versionLabel(sanitizeField(snapshot.versionName, "unknown"))} " +
             "(versionCode ${snapshot.versionCode}, ${sanitizeField(snapshot.buildType, "unknown")})"
+        val coreLine = sanitizeField(snapshot.coreVersion, "unknown")
         val androidLine = "${sanitizeField(snapshot.androidRelease, "unknown")} (SDK ${snapshot.androidSdkInt})"
         val manufacturer = sanitizeField(snapshot.deviceManufacturer, "unknown")
         val model = sanitizeField(snapshot.deviceModel, "unknown")
@@ -64,6 +71,11 @@ object DiagnosticsFormatter {
         val normalizedSha = normalizeSha256(snapshot.activeRomSha256)
         val hasRom = normalizedSha != null
 
+        val romTitleLine = if (!hasRom) {
+            "none"
+        } else {
+            sanitizeRomTitle(snapshot.activeRomTitle, "none")
+        }
         val shaLine = normalizedSha ?: "none"
         val profileLine = if (!hasRom) {
             "none"
@@ -106,9 +118,11 @@ object DiagnosticsFormatter {
         return buildString {
             appendLine("### DualDex Diagnostics")
             appendLine("- **App:** $versionLine")
+            appendLine("- **Core:** $coreLine")
             appendLine("- **Android:** $androidLine")
             appendLine("- **Device:** $deviceLine")
             appendLine("- **Displays:** $displaysLine")
+            appendLine("- **ROM Title:** $romTitleLine")
             appendLine("- **ROM SHA-256:** $shaLine")
             appendLine("- **Profile:** $profileLine")
             appendLine("- **Compatibility:** $compatibilityLine")
@@ -151,5 +165,52 @@ object DiagnosticsFormatter {
             return "[redacted]"
         }
         return cleaned
+    }
+
+    /**
+     * Sanitizes a ROM display/header title for privacy-safe diagnostics:
+     * redacts any path or URI, and strips trailing `.gba`/`.sav`/state extensions.
+     */
+    internal fun sanitizeRomTitle(raw: String?, fallback: String = "none"): String {
+        val cleaned = raw
+            ?.replace('\n', ' ')
+            ?.replace('\r', ' ')
+            ?.trim()
+            .orEmpty()
+        if (cleaned.isEmpty()) return fallback
+        if (PATH_SEPARATOR_OR_SCHEME_REGEX.containsMatchIn(cleaned)) {
+            return "[redacted]"
+        }
+        val stripped = cleaned.replace(ROM_EXTENSION_SUFFIX_REGEX, "").trim()
+        if (stripped.isEmpty()) return "[redacted]"
+        if (SENSITIVE_PATH_OR_URI_REGEX.containsMatchIn(stripped)) {
+            return "[redacted]"
+        }
+        return stripped
+    }
+
+    /**
+     * Selects a privacy-safe ROM title strictly from the internal 12-byte GBA ROM header title
+     * or a known bundled [RomHackProfile] name. Never accepts raw user/library filenames.
+     */
+    fun selectSafeRomTitle(
+        headerTitle: String?,
+        profileId: String?,
+        profileName: String?,
+        compatibilityStatus: RomCompatibilityStatus?
+    ): String? {
+        val cleanHeader = headerTitle?.replace('\n', ' ')?.replace('\r', ' ')?.trim().orEmpty()
+        if (cleanHeader.isNotEmpty() && !PATH_SEPARATOR_OR_SCHEME_REGEX.containsMatchIn(cleanHeader)) {
+            return sanitizeRomTitle(cleanHeader, "").takeIf { it.isNotEmpty() }
+        }
+        val knownProfile = !profileId.isNullOrBlank() &&
+            profileId != RomHackProfile.UNSUPPORTED.id &&
+            compatibilityStatus != null &&
+            compatibilityStatus != RomCompatibilityStatus.UNSUPPORTED
+        if (knownProfile) {
+            return profileName?.replace('\n', ' ')?.replace('\r', ' ')?.trim()
+                ?.takeIf { it.isNotEmpty() && !PATH_SEPARATOR_OR_SCHEME_REGEX.containsMatchIn(it) }
+        }
+        return null
     }
 }

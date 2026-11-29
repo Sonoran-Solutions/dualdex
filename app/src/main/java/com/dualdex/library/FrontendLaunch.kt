@@ -1,6 +1,8 @@
 package com.dualdex.library
 
 import java.io.File
+import java.io.FileNotFoundException
+import java.io.IOException
 import java.io.InputStream
 
 /**
@@ -8,6 +10,18 @@ import java.io.InputStream
  * `intent.data` or as one of a handful of string extras; see docs/FRONTEND_LAUNCH.md.
  */
 object FrontendLaunch {
+    sealed class CopyException(
+        message: String,
+        cause: Throwable,
+        val isLocalCacheError: Boolean
+    ) : IOException(message, cause)
+
+    class SourceOpenException(cause: Throwable) :
+        CopyException("Failed to open or read frontend ROM source", cause, isLocalCacheError = false)
+
+    class CacheWriteException(cause: Throwable) :
+        CopyException("Failed to write frontend ROM cache file", cause, isLocalCacheError = true)
+
     /** Extra keys checked in order after `intent.data`. */
     val ROM_EXTRA_KEYS = listOf("rom", "ROM", "path", "file", "uri")
 
@@ -44,22 +58,104 @@ object FrontendLaunch {
         if (target.exists() && (sourceLength < 0 || target.length() == sourceLength) && sameBytes(openSource, target)) {
             return false
         }
-        target.parentFile?.mkdirs()
-        val part = File(target.parentFile, target.name + ".part")
-        openSource().use { input -> part.outputStream().use { input.copyTo(it) } }
-        if (!part.renameTo(target)) {
-            target.delete()
-            check(part.renameTo(target)) { "Could not install ${target.name}" }
+        val parentDir = target.parentFile
+        if (parentDir != null) {
+            if (parentDir.exists()) {
+                if (!parentDir.isDirectory) {
+                    throw CacheWriteException(
+                        FileNotFoundException("Cache parent path is not a directory: ${parentDir.name}")
+                    )
+                }
+            } else if (!parentDir.mkdirs() && !parentDir.isDirectory) {
+                throw CacheWriteException(
+                    FileNotFoundException("Could not create cache directory: ${parentDir.name}")
+                )
+            }
+        }
+        val part = File(parentDir, target.name + ".part")
+        val input = try {
+            openSource()
+        } catch (e: SourceOpenException) {
+            throw e
+        } catch (e: Throwable) {
+            throw SourceOpenException(e)
+        }
+        val out = try {
+            part.outputStream()
+        } catch (e: Throwable) {
+            runCatching { input.close() }
+            throw CacheWriteException(e)
+        }
+        var completed = false
+        try {
+            input.use { src ->
+                out.use { dst ->
+                    val buffer = ByteArray(16 * 1024)
+                    while (true) {
+                        val read = try {
+                            src.read(buffer)
+                        } catch (e: Throwable) {
+                            throw SourceOpenException(e)
+                        }
+                        if (read < 0) break
+                        if (read > 0) {
+                            try {
+                                dst.write(buffer, 0, read)
+                            } catch (e: Throwable) {
+                                throw CacheWriteException(e)
+                            }
+                        }
+                    }
+                    try {
+                        dst.flush()
+                    } catch (e: Throwable) {
+                        throw CacheWriteException(e)
+                    }
+                }
+            }
+            if (!part.renameTo(target)) {
+                target.delete()
+                if (!part.renameTo(target)) {
+                    throw CacheWriteException(IOException("Could not install ${target.name}"))
+                }
+            }
+            completed = true
+        } finally {
+            if (!completed) {
+                runCatching { part.delete() }
+            }
         }
         return true
     }
 
     private fun sameBytes(openSource: () -> InputStream, target: File): Boolean {
-        openSource().buffered().use { a ->
-            target.inputStream().buffered().use { b ->
+        val srcStream = try {
+            openSource()
+        } catch (e: SourceOpenException) {
+            throw e
+        } catch (e: Throwable) {
+            throw SourceOpenException(e)
+        }
+        val targetStream = try {
+            target.inputStream()
+        } catch (e: Throwable) {
+            runCatching { srcStream.close() }
+            throw CacheWriteException(e)
+        }
+        srcStream.buffered().use { a ->
+            targetStream.buffered().use { b ->
                 while (true) {
-                    val x = a.read()
-                    if (x != b.read()) return false
+                    val x = try {
+                        a.read()
+                    } catch (e: Throwable) {
+                        throw SourceOpenException(e)
+                    }
+                    val y = try {
+                        b.read()
+                    } catch (e: Throwable) {
+                        throw CacheWriteException(e)
+                    }
+                    if (x != y) return false
                     if (x == -1) return true
                 }
             }

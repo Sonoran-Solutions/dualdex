@@ -84,8 +84,11 @@ class SecondaryScreensUiTest {
             developer = "Game Freak",
             engine = "Vanilla"
         )
-        assertFalse(vanillaProfile.id == "ghost_grey")
-        assertFalse(vanillaProfile.name.contains("Ghost Grey", ignoreCase = true))
+        val vanillaDoc = OfflineGuideContent.build(vanillaProfile, hasActiveRom = true)
+        assertFalse(vanillaDoc.body.contains("Lichtoise"))
+        assertFalse(vanillaDoc.body.contains("Spectrasaur"))
+        assertFalse(vanillaDoc.body.contains("Phantomander"))
+        assertFalse(vanillaDoc.body.contains("Ghost Grey", ignoreCase = true))
 
         val ghostProfile = RomHackProfile(
             id = "ghost_grey",
@@ -95,7 +98,10 @@ class SecondaryScreensUiTest {
             developer = "Community",
             engine = "CFRU"
         )
-        assertTrue(ghostProfile.id == "ghost_grey" || ghostProfile.name.contains("Ghost Grey", ignoreCase = true))
+        val ghostDoc = OfflineGuideContent.build(ghostProfile, hasActiveRom = true)
+        assertTrue(ghostDoc.body.contains("Lichtoise"))
+        assertTrue(ghostDoc.body.contains("Spectrasaur"))
+        assertTrue(ghostDoc.body.contains("Phantomander"))
     }
 
     @Test

@@ -7,11 +7,13 @@ import android.util.Log
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
+import com.dualdex.emulator.storage.UserFacingErrorMapper
 import com.dualdex.library.FrontendLaunch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileNotFoundException
 
 /**
  * Launch target for frontends (ES-DE, Cocoon, iiSU, Daijisho). Exported with no intent filter so
@@ -69,9 +71,18 @@ class FrontendLaunchActivity : AppCompatActivity() {
             val copy = withContext(Dispatchers.IO) {
                 runCatching {
                     val target = File(File(filesDir, "frontend_roms"), name)
-                    val length = contentResolver.openAssetFileDescriptor(source, "r")?.use { it.length } ?: -1L
+                    val length = try {
+                        contentResolver.openAssetFileDescriptor(source, "r")?.use { it.length } ?: -1L
+                    } catch (e: SecurityException) {
+                        throw FrontendLaunch.SourceOpenException(e)
+                    } catch (e: FileNotFoundException) {
+                        throw FrontendLaunch.SourceOpenException(e)
+                    }
                     FrontendLaunch.copyIfChanged(
-                        openSource = { contentResolver.openInputStream(source) ?: error("cannot open $source") },
+                        openSource = {
+                            contentResolver.openInputStream(source)
+                                ?: throw FileNotFoundException("Frontend ROM stream returned null")
+                        },
                         sourceLength = length,
                         target = target
                     )
@@ -79,8 +90,13 @@ class FrontendLaunchActivity : AppCompatActivity() {
                 }
             }
             copy.onSuccess { playRom(it, title) }.onFailure {
-                Log.w("DualDex", "Frontend ROM copy failed: ${it.message}")
-                Toast.makeText(this@FrontendLaunchActivity, "Cannot read ROM: ${it.message}", Toast.LENGTH_LONG).show()
+                Log.w("DualDex", "Frontend ROM copy failed: ${it.message}", it)
+                val userMessage = UserFacingErrorMapper.fromThrowable(
+                    it,
+                    UserFacingErrorMapper.ErrorOperation.FRONTEND_LAUNCH,
+                    isLocalCachePath = it is FrontendLaunch.CacheWriteException
+                )
+                Toast.makeText(this@FrontendLaunchActivity, userMessage, Toast.LENGTH_LONG).show()
                 finishAndRemoveTask()
             }
         }

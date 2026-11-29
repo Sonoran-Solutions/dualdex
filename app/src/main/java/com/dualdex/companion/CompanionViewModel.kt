@@ -164,6 +164,9 @@ class CompanionViewModel(
     private val _activeRomTitle = MutableStateFlow("")
     val activeRomTitle: StateFlow<String> = _activeRomTitle.asStateFlow()
 
+    private val _activeRomHeaderTitle = MutableStateFlow<String?>(null)
+    val activeRomHeaderTitle: StateFlow<String?> = _activeRomHeaderTitle.asStateFlow()
+
     private val _activeRomIdentity = MutableStateFlow<RomIdentity?>(null)
     val activeRomIdentity: StateFlow<RomIdentity?> = _activeRomIdentity.asStateFlow()
 
@@ -995,6 +998,7 @@ class CompanionViewModel(
             observationSessionRevision++
             _activeGameId.value = gameId
             _activeRomTitle.value = romTitle
+            _activeRomHeaderTitle.value = null
             if (profile != null) {
                 _activeProfile.value = profile
                 _activeGameId.value = profile.gameId
@@ -1014,6 +1018,7 @@ class CompanionViewModel(
             observationSessionRevision++
             _activeRomIdentity.value = identity
             _activeRomTitle.value = identity?.displayName.orEmpty()
+            _activeRomHeaderTitle.value = null
             _runtimeRomTrust.value = RuntimeRomTrust()
             if (identity == null) {
                 _activeProfile.value = RomHackProfile.UNSUPPORTED
@@ -1036,7 +1041,8 @@ class CompanionViewModel(
         compatibility: RomCompatibility,
         identity: RomIdentity,
         iconRomBytes: ByteArray? = null,
-        iconTableSpec: com.dualdex.pokemon.RomIconTableSpec? = null
+        iconTableSpec: com.dualdex.pokemon.RomIconTableSpec? = null,
+        headerTitle: String? = null
     ) {
         synchronized(observationSessionLock) {
             unboundMapNames.reset()
@@ -1052,6 +1058,7 @@ class CompanionViewModel(
                 romIconCache.bindRom(identity.sha256, null, null)
             }
             _activeRomTitle.value = identity.displayName
+            _activeRomHeaderTitle.value = headerTitle?.trim()?.takeIf { it.isNotEmpty() }
             _runtimeRomTrust.value = RuntimeRomTrust.from(compatibility, identity.sha256)
             _activeRomIdentity.value = identity
 
@@ -1108,6 +1115,7 @@ class CompanionViewModel(
             romIconCache.clear()
             _runtimeRomTrust.value = RuntimeRomTrust()
             _activeRomTitle.value = ""
+            _activeRomHeaderTitle.value = null
             _activeRomIdentity.value = null
             publishLocationStrategy()
             clearNuzlockeSessionLocked()
@@ -1122,6 +1130,7 @@ class CompanionViewModel(
             _activeProfile.value = profile
             _activeGameId.value = profile.gameId
             _activeRomTitle.value = profile.name
+            _activeRomHeaderTitle.value = null
             _runtimeRomTrust.value = RuntimeRomTrust()
             publishGameDataPackLocked()
             publishLocationStrategy()

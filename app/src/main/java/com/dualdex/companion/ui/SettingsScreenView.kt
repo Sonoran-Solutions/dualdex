@@ -24,12 +24,15 @@ import com.dualdex.DiagnosticsSnapshot
 import com.dualdex.DisplayDescriptor
 import com.dualdex.battle.BattleInteractionPolicy
 import com.dualdex.companion.CompanionViewModel
+import com.dualdex.emulator.CoreLocator
+import com.dualdex.emulator.CoreProvenance
 import com.dualdex.emulator.SaveStateManager
 import com.dualdex.emulator.ShaderFilter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.dualdex.settings.ControllerMappingSummary
 import com.dualdex.settings.SettingsManager
 import com.dualdex.settings.TouchOverlayMode
 import com.dualdex.settings.TriggerShortcutMode
@@ -54,25 +57,25 @@ class SettingsScreenView(
     private val settingsManager = SettingsManager(context)
     private lateinit var speedSegment: DualDexSegmentedControl
     private lateinit var triggerSegment: DualDexSegmentedControl
+    private lateinit var abLayoutSegment: DualDexSegmentedControl
     private lateinit var triggerMappingValue: TextView
+    private lateinit var abMappingValue: TextView
     private val speedValues = listOf(1, 2, 3, 4)
     private val triggerModes = TriggerShortcutMode.values().toList()
 
     // Keeps the Emulation speed and L2/R2 mode controls in step with changes made by the controller shortcut.
     private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> post { syncControllerSettings() } }
 
-    private fun triggerMappingText(mode: TriggerShortcutMode) = when (mode) {
-        TriggerShortcutMode.QUICK_SAVE_LOAD -> "Quick Save (L2) / Quick Load (R2)"
-        TriggerShortcutMode.FAST_FORWARD -> "Speed Down (L2) / Speed Up (R2)"
-        TriggerShortcutMode.HOLD_SPEED -> "Hold: Slow-mo (L2) / Fast-forward (R2)"
-        TriggerShortcutMode.DISABLED -> "Disabled"
-    }
+    private fun triggerMappingText(mode: TriggerShortcutMode) = ControllerMappingSummary.triggerMappingText(mode)
 
     private fun syncControllerSettings() {
         speedSegment.setSelectedIndex(speedValues.indexOf(settingsManager.fastForwardMultiplier).coerceAtLeast(0))
         val mode = settingsManager.triggerShortcutMode
         triggerSegment.setSelectedIndex(triggerModes.indexOf(mode))
         triggerMappingValue.text = triggerMappingText(mode)
+        val swapped = settingsManager.swapAB
+        abLayoutSegment.setSelectedIndex(if (swapped) 1 else 0)
+        abMappingValue.text = ControllerMappingSummary.abMappingText(swapped)
     }
 
     private fun runSessionAction(ok: String, failed: String, action: () -> Boolean) {
@@ -123,11 +126,42 @@ class SettingsScreenView(
         }
     }
 
+    private var cachedCoreKey: String? = null
+    private var cachedCoreSummary: String? = null
+
+    private fun resolveCoreVersionSummary(coreFile: java.io.File?, cpuAbi: String): String {
+        val key = if (coreFile != null && coreFile.isFile) {
+            "${coreFile.absolutePath}|${coreFile.length()}|${coreFile.lastModified()}|$cpuAbi"
+        } else {
+            "missing|$cpuAbi"
+        }
+        val existing = cachedCoreSummary
+        if (cachedCoreKey == key && existing != null) {
+            return existing
+        }
+        val computed = CoreProvenance.diagnosticsSummaryForFile(coreFile, cpuAbi)
+        cachedCoreKey = key
+        cachedCoreSummary = computed
+        return computed
+    }
+
     private fun buildDiagnosticsSnapshot(): DiagnosticsSnapshot {
         val identity = viewModel.activeRomIdentity.value?.takeIf { it.isValid }
         val trust = viewModel.runtimeRomTrust.value
         val profile = viewModel.activeProfile.value
         val hasActiveRom = identity != null
+        val cpuAbi = Build.SUPPORTED_ABIS?.firstOrNull().orEmpty().ifBlank { "unknown" }
+        val locatedCoreFile = CoreLocator.locate(context.applicationInfo?.nativeLibraryDir)
+        val romTitle = if (hasActiveRom) {
+            DiagnosticsFormatter.selectSafeRomTitle(
+                headerTitle = viewModel.activeRomHeaderTitle.value,
+                profileId = profile.id,
+                profileName = profile.name,
+                compatibilityStatus = trust.activeStatus
+            )
+        } else {
+            null
+        }
 
         return DiagnosticsSnapshot(
             versionName = BuildInfo.versionName,
@@ -137,7 +171,7 @@ class SettingsScreenView(
             androidSdkInt = Build.VERSION.SDK_INT,
             deviceManufacturer = Build.MANUFACTURER ?: "unknown",
             deviceModel = Build.MODEL ?: "unknown",
-            cpuAbi = Build.SUPPORTED_ABIS?.firstOrNull().orEmpty().ifBlank { "unknown" },
+            cpuAbi = cpuAbi,
             displays = collectDisplayDescriptors(),
             activeRomSha256 = identity?.sha256,
             activeProfileId = if (hasActiveRom) profile.id else null,
@@ -155,7 +189,9 @@ class SettingsScreenView(
                 smartFastForward = settingsManager.isSmartFastForwardEnabled,
                 moveTileDamage = viewModel.isMoveTileDamageShown.value,
                 moveTileEffectiveness = viewModel.isMoveTileEffectivenessShown.value
-            )
+            ),
+            coreVersion = resolveCoreVersionSummary(locatedCoreFile, cpuAbi),
+            activeRomTitle = romTitle
         )
     }
 
@@ -593,12 +629,17 @@ class SettingsScreenView(
                 textSize = DualDexTheme.Type.meta
                 setPadding(0, context.dp(DualDexTheme.Spacing.compact), 0, context.dp(DualDexTheme.Spacing.tight))
             })
-            addView(DualDexComponents.segmentedControl(
+            abLayoutSegment = DualDexComponents.segmentedControl(
                 context = context,
                 items = listOf("Standard", "Swapped"),
                 initialIndex = if (settingsManager.swapAB) 1 else 0,
-                onItemSelected = { idx -> settingsManager.swapAB = idx == 1 }
-            ))
+                onItemSelected = { idx ->
+                    val swapped = idx == 1
+                    settingsManager.swapAB = swapped
+                    abMappingValue.text = ControllerMappingSummary.abMappingText(swapped)
+                }
+            )
+            addView(abLayoutSegment)
             addView(TextView(context).apply {
                 text = "Touch Controls"
                 setTextColor(DualDexTheme.Color.textSecondary)
@@ -614,30 +655,26 @@ class SettingsScreenView(
             ))
             addView(View(context), LayoutParams(LayoutParams.MATCH_PARENT, context.dp(DualDexTheme.Spacing.compact)))
 
-            val mappingRows = listOf(
-                "D-Pad / Left Stick" to "GBA Directional Movement",
-                "Button A / B" to "A: Confirm / B: Cancel or Run",
-                "Button X / Y" to "Turbo / Menu Shortcut",
-                "L1 / R1" to "GBA Left / Right Triggers",
-                "L2 / R2" to triggerMappingText(settingsManager.triggerShortcutMode),
-                "Start / Select" to "GBA Start / Select Buttons",
-                "Select + R" to "Toggle Fast-forward"
+            val mappingRows = ControllerMappingSummary.rows(
+                triggerShortcutMode = settingsManager.triggerShortcutMode,
+                swapAB = settingsManager.swapAB
             )
 
-            mappingRows.forEachIndexed { index, (key, value) ->
+            mappingRows.forEachIndexed { index, rowSpec ->
                 val row = LinearLayout(context).apply {
                     orientation = HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
                     minimumHeight = context.dp(28)
                     val keyTv = TextView(context).apply {
-                        text = key
+                        text = rowSpec.control
                         setTextColor(DualDexTheme.Color.textPrimary)
                         textSize = DualDexTheme.Type.body
                         typeface = Typeface.DEFAULT_BOLD
                     }
                     val valTv = TextView(context).apply {
-                        if (key == "L2 / R2") triggerMappingValue = this
-                        text = value
+                        if (rowSpec.control == ControllerMappingSummary.CONTROL_L2_R2) triggerMappingValue = this
+                        if (rowSpec.control == ControllerMappingSummary.CONTROL_AB) abMappingValue = this
+                        text = rowSpec.action
                         setTextColor(DualDexTheme.Color.textSecondary)
                         textSize = DualDexTheme.Type.body
                         gravity = Gravity.END

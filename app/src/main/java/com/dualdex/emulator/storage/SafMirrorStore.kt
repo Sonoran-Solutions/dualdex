@@ -9,6 +9,7 @@ import com.dualdex.settings.SettingsManager
 import java.io.File
 import java.io.FileInputStream
 import java.io.InputStream
+import java.io.OutputStream
 import java.security.MessageDigest
 
 open class SafMirrorStore(private val context: Context? = null) {
@@ -55,6 +56,9 @@ open class SafMirrorStore(private val context: Context? = null) {
         }
     }
 
+    internal open fun openMirrorOutputStream(doc: DocumentFile): OutputStream? =
+        context?.contentResolver?.openOutputStream(doc.uri)
+
     /**
      * Mirror a single canonical file to SAF storage.
      */
@@ -83,11 +87,16 @@ open class SafMirrorStore(private val context: Context? = null) {
                 ?: romDir.createFile("application/octet-stream", fileName)
                 ?: return MirrorStatus.FAILED
 
-            val resolver = context?.contentResolver ?: return MirrorStatus.FAILED
-            resolver.openOutputStream(doc.uri)?.use { output ->
-                FileInputStream(canonicalFile).use { input ->
-                    input.copyTo(output)
+            val output = openMirrorOutputStream(doc)
+                ?: run {
+                    Log.w(TAG, "SAF mirror openOutputStream returned null for $fileName")
+                    return MirrorStatus.FAILED
                 }
+            output.use { stream ->
+                FileInputStream(canonicalFile).use { input ->
+                    input.copyTo(stream)
+                }
+                stream.flush()
             }
 
             if (doc.length() == canonicalFile.length()) {
@@ -160,42 +169,108 @@ open class SafMirrorStore(private val context: Context? = null) {
         }
     }
 
-    /**
-     * Push all canonical files in canonicalDir to SAF mirror.
-     */
-    open fun syncCanonicalToSaf(identity: RomIdentity, canonicalDir: File): Int {
-        val safRoot = getSafFolder() ?: return 0
-        if (!canonicalDir.exists() || !canonicalDir.isDirectory) return 0
+    enum class MirrorSyncState {
+        NOT_CONFIGURED,
+        PERMISSION_REVOKED,
+        NO_SAVES_TO_SYNC,
+        SYNCED,
+        FAILED
+    }
 
-        val romDir = getOrCreateSafRomDir(safRoot, identity.storageKey) ?: return 0
-        var count = 0
+    data class MirrorSyncResult(
+        val state: MirrorSyncState,
+        val syncedCount: Int = 0,
+        val failedCount: Int = 0
+    )
+
+    /**
+     * Push all canonical files in canonicalDir to SAF mirror with explicit sync outcome.
+     */
+    open fun syncCanonicalToSafDetailed(identity: RomIdentity, canonicalDir: File): MirrorSyncResult {
+        if (!isSafConfigured()) {
+            return MirrorSyncResult(MirrorSyncState.NOT_CONFIGURED)
+        }
+        val safRoot = try {
+            getSafFolder()
+        } catch (e: SecurityException) {
+            Log.w(TAG, "SAF permission revoked during mirror sync: ${e.message}", e)
+            return MirrorSyncResult(MirrorSyncState.PERMISSION_REVOKED)
+        }
+        if (safRoot == null) {
+            return MirrorSyncResult(MirrorSyncState.PERMISSION_REVOKED)
+        }
+        if (!canonicalDir.exists() || !canonicalDir.isDirectory) {
+            return MirrorSyncResult(MirrorSyncState.NO_SAVES_TO_SYNC)
+        }
+
+        val romDir = getOrCreateSafRomDir(safRoot, identity.storageKey)
+            ?: return MirrorSyncResult(MirrorSyncState.FAILED, failedCount = 1)
 
         val files = canonicalDir.listFiles { f ->
             f.isFile && !AtomicSaveFile.isInternalSidecarName(f.name)
-        } ?: return 0
+        } ?: return MirrorSyncResult(MirrorSyncState.FAILED, failedCount = 1)
+
+        if (files.isEmpty()) {
+            return MirrorSyncResult(MirrorSyncState.NO_SAVES_TO_SYNC)
+        }
+
+        var syncedCount = 0
+        var failedCount = 0
+        var permissionRevoked = false
 
         for (file in files) {
             try {
                 val doc = romDir.findFile(file.name)
                     ?: romDir.createFile("application/octet-stream", file.name)
 
-                if (doc != null) {
-                    context?.contentResolver?.openOutputStream(doc.uri)?.use { out ->
-                        FileInputStream(file).use { inp ->
-                            inp.copyTo(out)
-                        }
-                    }
-                    if (doc.length() == file.length()) {
-                        count++
-                    }
+                if (doc == null) {
+                    failedCount++
+                    continue
                 }
+                val resolver = context?.contentResolver
+                if (resolver == null) {
+                    failedCount++
+                    continue
+                }
+                val stream = resolver.openOutputStream(doc.uri)
+                if (stream == null) {
+                    failedCount++
+                    continue
+                }
+                stream.use { out ->
+                    FileInputStream(file).use { inp ->
+                        inp.copyTo(out)
+                    }
+                    out.flush()
+                }
+                if (doc.length() == file.length()) {
+                    syncedCount++
+                } else {
+                    failedCount++
+                }
+            } catch (e: SecurityException) {
+                Log.w(TAG, "SAF permission revoked syncing ${file.name}: ${e.message}", e)
+                permissionRevoked = true
+                failedCount++
             } catch (e: Exception) {
-                Log.w(TAG, "Failed to sync ${file.name} to SAF: ${e.message}")
+                Log.w(TAG, "Failed to sync ${file.name} to SAF: ${e.message}", e)
+                failedCount++
             }
         }
 
-        return count
+        return when {
+            permissionRevoked -> MirrorSyncResult(MirrorSyncState.PERMISSION_REVOKED, syncedCount, failedCount)
+            failedCount > 0 -> MirrorSyncResult(MirrorSyncState.FAILED, syncedCount, failedCount)
+            syncedCount == 0 -> MirrorSyncResult(MirrorSyncState.NO_SAVES_TO_SYNC)
+            else -> MirrorSyncResult(MirrorSyncState.SYNCED, syncedCount, 0)
+        }
     }
+
+    /**
+     * Push all canonical files in canonicalDir to SAF mirror.
+     */
+    open fun syncCanonicalToSaf(identity: RomIdentity, canonicalDir: File): Int =
+        syncCanonicalToSafDetailed(identity, canonicalDir).syncedCount
 
     companion object {
         private const val TAG = "SafMirrorStore"

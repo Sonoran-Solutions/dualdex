@@ -13,13 +13,17 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import com.dualdex.companion.CompanionViewModel
+import com.dualdex.emulator.BackupStatus
 import com.dualdex.emulator.PreservedAutoResume
 import com.dualdex.emulator.RomIdentity
+import com.dualdex.emulator.SaveOpOutcome
 import com.dualdex.emulator.SaveSlotInfo
 import com.dualdex.emulator.SaveStateManager
 import com.dualdex.emulator.storage.LegacyCandidate
+import com.dualdex.emulator.storage.SaveBackupExporter
 import com.dualdex.emulator.storage.SaveShareStore
 import com.dualdex.emulator.storage.SaveStateFiles
+import com.dualdex.emulator.storage.UserFacingErrorMapper
 import com.dualdex.settings.SettingsManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -44,7 +48,8 @@ class SaveStateScreenView(
     private val viewModel: CompanionViewModel,
     private val onImportSaveRequested: (() -> Unit)? = null,
     private val onExportSaveRequested: (() -> Unit)? = null,
-    private val onChooseSavesFolderRequested: (() -> Unit)? = null
+    private val onChooseSavesFolderRequested: (() -> Unit)? = null,
+    private val onBackupAllSavesRequested: (() -> Unit)? = null
 ) : LinearLayout(context) {
 
     private val saveStateManager = SaveStateManager.getInstance(context)
@@ -53,6 +58,9 @@ class SaveStateScreenView(
     private val activeOperationIds = mutableSetOf<Long>()
     private var nextOperationId = 0L
     private var refreshGeneration = 0L
+
+    // Inline feedback banner (#178-safe: never uses raw Dialog/PopupWindow)
+    private val inlineStatusBannerView: TextView
 
     // Active Game Context Views
     private val emptyGameView: LinearLayout
@@ -93,6 +101,8 @@ class SaveStateScreenView(
     private val storageMirrorStatusView: TextView
     private val chooseFolderBtn: TextView
     private val syncSafBtn: TextView
+    private val backupAllBtn: TextView
+    private val backupStatusView: TextView
 
     // Save sharing with other emulators (#153, opt-in)
     private val shareStatusView: TextView
@@ -128,6 +138,26 @@ class SaveStateScreenView(
         // 1. Screen Title
         content.addView(
             DualDexComponents.screenTitle(context, "Saves"),
+            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = context.dp(DualDexTheme.Spacing.compact)
+            }
+        )
+
+        inlineStatusBannerView = TextView(context).apply {
+            textSize = DualDexTheme.Type.meta
+            setTextColor(DualDexTheme.Color.textPrimary)
+            background = DualDexComponents.surface(context, elevated = true)
+            setPadding(
+                context.dp(DualDexTheme.Spacing.standard),
+                context.dp(DualDexTheme.Spacing.compact),
+                context.dp(DualDexTheme.Spacing.standard),
+                context.dp(DualDexTheme.Spacing.compact)
+            )
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            visibility = View.GONE
+        }
+        content.addView(
+            inlineStatusBannerView,
             LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
                 bottomMargin = context.dp(DualDexTheme.Spacing.section)
             }
@@ -191,7 +221,11 @@ class SaveStateScreenView(
                 orientation = HORIZONTAL
                 resumePreservedBtn = DualDexComponents.primaryButton(context, "Resume Previous") {
                     val (identity, expected) = displayedPreservedResume ?: return@primaryButton
-                    performAsyncOperation("Previous session restored!", "Could not restore previous session!") {
+                    performAsyncOperation(
+                        "Previous session restored!",
+                        "Could not restore previous session!",
+                        UserFacingErrorMapper.ErrorOperation.LOAD_SAVE_STATE
+                    ) {
                         saveStateManager.restorePreservedAutoResume(identity, expected)
                     }
                 }
@@ -201,7 +235,11 @@ class SaveStateScreenView(
 
                 keepCurrentSessionBtn = DualDexComponents.secondaryButton(context, "Keep Current") {
                     val (identity, expected) = displayedPreservedResume ?: return@secondaryButton
-                    performAsyncOperation("Keeping current session", "No preserved auto-resume to clear") {
+                    performAsyncOperation(
+                        "Keeping current session",
+                        "No preserved auto-resume to clear",
+                        UserFacingErrorMapper.ErrorOperation.SAVE_STATE
+                    ) {
                         saveStateManager.keepCurrentSessionOverPreservedAutoResume(identity, expected)
                     }
                 }
@@ -217,6 +255,13 @@ class SaveStateScreenView(
         quickSaveCard = DualDexComponents.surfaceCard(context, elevated = true).apply {
             addView(DualDexComponents.sectionTitle(context, "Quick Save"))
 
+            addView(TextView(context).apply {
+                text = "Instant single-slot snapshot for quick retries, kept separate from manual save slots and automatic pause resume."
+                setTextColor(DualDexTheme.Color.textSecondary)
+                textSize = DualDexTheme.Type.compact
+                setPadding(0, context.dp(DualDexTheme.Spacing.tight), 0, 0)
+            })
+
             quickSaveStatusView = TextView(context).apply {
                 setTextColor(DualDexTheme.Color.textSecondary)
                 textSize = DualDexTheme.Type.meta
@@ -228,8 +273,9 @@ class SaveStateScreenView(
                 orientation = HORIZONTAL
                 qSaveBtn = DualDexComponents.primaryButton(context, "Quick Save") {
                     val identity = getRomIdentity() ?: return@primaryButton
-                    performAsyncOperation("Quick state saved!", "Save failed!") {
-                        saveStateManager.quickSave(identity)
+                    performDetailedOperation("Quick state saved!", UserFacingErrorMapper.ErrorOperation.SAVE_STATE) {
+                        val ok = saveStateManager.quickSave(identity)
+                        SaveOpOutcome(ok, if (ok) null else UserFacingErrorMapper.saveStateWriteFailed("Quick Save"))
                     }
                 }
                 addView(qSaveBtn, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f).apply {
@@ -238,8 +284,8 @@ class SaveStateScreenView(
 
                 qLoadBtn = DualDexComponents.secondaryButton(context, "Quick Load") {
                     val identity = getRomIdentity() ?: return@secondaryButton
-                    performAsyncOperation("Quick state loaded!", "No quick save found!") {
-                        saveStateManager.quickLoad(identity)
+                    performDetailedOperation("Quick state loaded!", UserFacingErrorMapper.ErrorOperation.LOAD_SAVE_STATE) {
+                        saveStateManager.quickLoadDetailed(identity)
                     }
                 }
                 addView(qLoadBtn, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f))
@@ -248,8 +294,12 @@ class SaveStateScreenView(
 
             undoLoadBtn = DualDexComponents.ghostControl(context, "Undo Last Load") {
                 val identity = getRomIdentity() ?: return@ghostControl
-                performAsyncOperation("Restored the game from before the last load", "Nothing to undo") {
-                    saveStateManager.undoLoad(identity)
+                performDetailedOperation(
+                    "Restored the game from before the last load",
+                    UserFacingErrorMapper.ErrorOperation.LOAD_SAVE_STATE
+                ) {
+                    val ok = saveStateManager.undoLoad(identity)
+                    SaveOpOutcome(ok, if (ok) null else UserFacingErrorMapper.invalidOrIncompatibleSaveState("previous state"))
                 }
             }
             addView(undoLoadBtn, LayoutParams(LayoutParams.MATCH_PARENT, context.dp(DualDexTheme.Spacing.touchTarget)).apply {
@@ -260,13 +310,20 @@ class SaveStateScreenView(
             bottomMargin = context.dp(DualDexTheme.Spacing.section)
         })
 
-        // 4. Save Slots Section (1 - 5)
+        // 4. Save Slots Section (1 - 10)
         slotsSection = LinearLayout(context).apply {
             orientation = VERTICAL
             addView(DualDexComponents.sectionTitle(context, "Save Slots"), LayoutParams(
                 LayoutParams.MATCH_PARENT,
                 LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = context.dp(DualDexTheme.Spacing.compact) })
+            ).apply { bottomMargin = context.dp(DualDexTheme.Spacing.tight) })
+
+            addView(TextView(context).apply {
+                text = "Manual save states capture emulator memory across 10 slots. Save states may not remain compatible across emulator or core updates; use in-game saves (.sav) for long-term progress."
+                setTextColor(DualDexTheme.Color.textSecondary)
+                textSize = DualDexTheme.Type.compact
+                setPadding(0, 0, 0, context.dp(DualDexTheme.Spacing.compact))
+            })
 
             slotsContainer = LinearLayout(context).apply {
                 orientation = VERTICAL
@@ -282,7 +339,7 @@ class SaveStateScreenView(
             addView(DualDexComponents.sectionTitle(context, "Battery Save (.sav)"))
 
             val desc = TextView(context).apply {
-                text = "In-game cartridge saves are automatically preserved in protected app storage."
+                text = "In-game cartridge saves (.sav) are preserved in protected app storage and remain compatible across emulator versions and standard GBA emulators."
                 setTextColor(DualDexTheme.Color.textSecondary)
                 textSize = DualDexTheme.Type.meta
                 setPadding(0, context.dp(DualDexTheme.Spacing.tight), 0, context.dp(DualDexTheme.Spacing.compact))
@@ -352,14 +409,41 @@ class SaveStateScreenView(
 
                 syncSafBtn = DualDexComponents.secondaryButton(context, "Sync to Folder") {
                     val identity = getRomIdentity() ?: return@secondaryButton
-                    performAsyncOperation("Saves synced to mirror folder", "Mirror folder up to date") {
-                        val count = saveStateManager.syncCanonicalToSaf(identity)
-                        count > 0
+                    performDetailedOperation(
+                        "Saves synced to mirror folder",
+                        UserFacingErrorMapper.ErrorOperation.MIRROR_SYNC
+                    ) {
+                        saveStateManager.syncCanonicalToSafOutcome(identity)
                     }
                 }
                 addView(syncSafBtn, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f))
             }
             addView(btnRow)
+
+            addView(DualDexComponents.sectionTitle(context, "Backup All Saves"), LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = context.dp(DualDexTheme.Spacing.section) })
+            addView(TextView(context).apply {
+                text = "Export every game's battery saves (.sav), save states, and a checksummed manifest.json to a single ZIP archive."
+                setTextColor(DualDexTheme.Color.textSecondary)
+                textSize = DualDexTheme.Type.meta
+                setPadding(0, context.dp(DualDexTheme.Spacing.tight), 0, context.dp(DualDexTheme.Spacing.compact))
+            })
+            backupAllBtn = DualDexComponents.secondaryButton(context, "Export / Backup All Saves") {
+                val handler = onBackupAllSavesRequested ?: SaveBackupExporter.requestBackupExport
+                if (handler != null) {
+                    handler.invoke()
+                } else {
+                    showInlineStatus(UserFacingErrorMapper.backupExportFailed(), isSuccess = false)
+                }
+            }
+            addView(backupAllBtn, LayoutParams(LayoutParams.MATCH_PARENT, context.dp(DualDexTheme.Spacing.touchTarget)))
+            backupStatusView = TextView(context).apply {
+                textSize = DualDexTheme.Type.compact
+                setPadding(0, context.dp(DualDexTheme.Spacing.tight), 0, 0)
+                visibility = View.GONE
+            }
+            addView(backupStatusView)
 
             addView(DualDexComponents.sectionTitle(context, "Share With Other Emulators"), LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT
@@ -398,7 +482,11 @@ class SaveStateScreenView(
                         "Load Save",
                         owner = this@SaveStateScreenView,
                         isCurrent = { getRomIdentity()?.sha256.equals(identity.sha256, ignoreCase = true) }) {
-                        performAsyncOperation("Shared save loaded", "Could not load shared save (missing, wrong size, or backup failed)") {
+                        performAsyncOperation(
+                            "Shared save loaded",
+                            "Could not load shared save (missing, wrong size, or backup failed)",
+                            UserFacingErrorMapper.ErrorOperation.IMPORT_BATTERY_SAVE
+                        ) {
                             saveStateManager.loadSharedSave(identity)
                         }
                     }
@@ -478,9 +566,31 @@ class SaveStateScreenView(
         exportBtn.isEnabled = !isBusy && hasGame
         chooseFolderBtn.isEnabled = !isBusy
         syncSafBtn.isEnabled = !isBusy && hasGame
+        backupAllBtn.isEnabled = !isBusy
         busyDependentButtons.forEach { (button, enabledWithoutBusy) ->
             button.isEnabled = !isBusy && enabledWithoutBusy
         }
+    }
+
+    private fun showInlineStatus(message: String, isSuccess: Boolean) {
+        inlineStatusBannerView.text = message
+        inlineStatusBannerView.setTextColor(
+            if (isSuccess) DualDexTheme.Color.accent else DualDexTheme.Color.danger
+        )
+        inlineStatusBannerView.visibility = View.VISIBLE
+    }
+
+    private fun renderBackupStatus(status: BackupStatus?) {
+        if (status == null) {
+            backupStatusView.visibility = View.GONE
+            return
+        }
+        backupStatusView.text = status.message
+        backupStatusView.setTextColor(
+            if (status.isSuccess) DualDexTheme.Color.accent else DualDexTheme.Color.danger
+        )
+        backupStatusView.visibility = View.VISIBLE
+        showInlineStatus(status.message, status.isSuccess)
     }
 
     private fun beginBusyOperation(): Long {
@@ -497,20 +607,44 @@ class SaveStateScreenView(
     private fun performAsyncOperation(
         successMsg: String,
         failureMsg: String,
+        errorOperation: UserFacingErrorMapper.ErrorOperation,
         operation: suspend () -> Boolean
+    ) {
+        performDetailedOperation(successMsg, errorOperation) {
+            val ok = operation()
+            SaveOpOutcome(ok, if (ok) null else failureMsg)
+        }
+    }
+
+    private fun performDetailedOperation(
+        successMsg: String,
+        errorOperation: UserFacingErrorMapper.ErrorOperation,
+        operation: suspend () -> SaveOpOutcome
     ) {
         val scope = viewScope ?: return
         val operationId = beginBusyOperation()
         scope.launch(Dispatchers.IO) {
-            val ok = try {
+            val outcome = try {
                 operation()
             } catch (e: Exception) {
-                false
+                SaveOpOutcome(
+                    false,
+                    UserFacingErrorMapper.fromThrowable(e, errorOperation)
+                )
             }
             withContext(NonCancellable + Dispatchers.Main) {
                 endBusyOperation(operationId)
                 if (isAttachedToWindow) {
-                    Toast.makeText(context, if (ok) successMsg else failureMsg, Toast.LENGTH_SHORT).show()
+                    val message = if (outcome.success) {
+                        outcome.userMessage?.takeIf { it.isNotBlank() } ?: successMsg
+                    } else {
+                        UserFacingErrorMapper.sanitizeUserMessage(
+                            outcome.userMessage,
+                            UserFacingErrorMapper.fromThrowable(null, errorOperation)
+                        )
+                    }
+                    showInlineStatus(message, outcome.success)
+                    Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
                     refreshUI()
                 }
             }
@@ -528,7 +662,7 @@ class SaveStateScreenView(
             "On: in-game saves are also copied to <rom>.sav in the shared folder. A save changed by another " +
                 "emulator is never overwritten; use LOAD SAVE to bring it in."
         } else {
-            "Off. Pick a folder (e.g. RetroArch/saves/mGBA) to keep a plain <rom>.sav that other emulators can use."
+            "Off. Pick the folder where your other emulator stores battery saves to keep a plain <rom>.sav that other emulators can use."
         }
         if (identity == null || !identity.isValid) {
             hasUndo = false
@@ -575,7 +709,7 @@ class SaveStateScreenView(
             val dirDesc = saveStateManager.getSaveDirectoryDescription()
 
             val bInfo = saveStateManager.getBatterySaveInfo(identity, profile.name, profile.id)
-            val qFile = saveStateManager.getCanonicalFile(identity, "quicksave.state")
+            val qFile = saveStateManager.canonicalFilePath(identity, "quicksave.state")
             val qLastModified = if (qFile.exists()) qFile.lastModified() else 0L
 
             val slots = saveStateManager.getAllSlotsInfo(identity, SaveStateFiles.SLOT_COUNT, profile.name, profile.id)
@@ -709,19 +843,31 @@ class SaveStateScreenView(
             setOnClickListener {
                 if (isBusy) return@setOnClickListener
                 if (!viewModel.coreCoordinator.raHardcorePolicy.mayLoadSaveState) {
-                    Toast.makeText(context, "Save state loading is disabled in RetroAchievements Hardcore mode.", Toast.LENGTH_SHORT).show()
+                    val msg = UserFacingErrorMapper.invalidOrIncompatibleSaveState(
+                        "Slot ${slot.slotIndex}",
+                        hardcoreBlocked = true
+                    )
+                    showInlineStatus(msg, isSuccess = false)
+                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                     return@setOnClickListener
                 }
-                performAsyncOperation("Slot ${slot.slotIndex} loaded (Undo Last Load reverts)", "Load failed!") {
-                    saveStateManager.loadSlot(identity, slot.slotIndex, profile.name, profile.id)
+                performDetailedOperation(
+                    "Slot ${slot.slotIndex} loaded (Undo Last Load reverts)",
+                    UserFacingErrorMapper.ErrorOperation.LOAD_SAVE_STATE
+                ) {
+                    saveStateManager.loadSlotDetailed(identity, slot.slotIndex, profile.name, profile.id)
                 }
             }
         }
 
         val saveBtn = DualDexComponents.secondaryButton(context, "SAVE") {
             val doSave = {
-                performAsyncOperation("Slot ${slot.slotIndex} saved!", "Save failed!") {
-                    saveStateManager.saveSlot(identity, slot.slotIndex)
+                performDetailedOperation(
+                    "Slot ${slot.slotIndex} saved!",
+                    UserFacingErrorMapper.ErrorOperation.SAVE_STATE
+                ) {
+                    val ok = saveStateManager.saveSlot(identity, slot.slotIndex)
+                    SaveOpOutcome(ok, if (ok) null else UserFacingErrorMapper.saveStateWriteFailed("Slot ${slot.slotIndex}"))
                 }
             }
             if (slot.exists) {
@@ -785,7 +931,11 @@ class SaveStateScreenView(
             candRow.addView(textLayout, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
 
             val migrateBtn = DualDexComponents.secondaryButton(context, "Migrate") {
-                performAsyncOperation("Migrated ${cand.sourceFile.name}!", "Migration failed") {
+                performAsyncOperation(
+                    "Migrated ${cand.sourceFile.name}!",
+                    "Migration failed",
+                    UserFacingErrorMapper.ErrorOperation.SAVE_STATE
+                ) {
                     val res = saveStateManager.assignLegacyCandidate(cand, identity)
                     res.isSuccess
                 }
@@ -819,7 +969,11 @@ class SaveStateScreenView(
             scope.launch {
                 saveStateManager.preservedAutoResume.collectLatest { refreshUI() }
             }
+            scope.launch {
+                saveStateManager.backupStatus.collectLatest { renderBackupStatus(it) }
+            }
         }
+        renderBackupStatus(saveStateManager.backupStatus.value)
         refreshUI()
     }
 

@@ -114,6 +114,11 @@ class VanillaTouchBattleController(
         private val COMMAND_ONLY = setOf(BattleUiState.COMMAND_MENU)
         private val MOVE_ONLY = setOf(BattleUiState.MOVE_MENU)
         private val PARTY_ONLY = setOf(BattleUiState.PARTY_MENU)
+        private val RUN_DISMISS_STATES = setOf(
+            BattleUiState.ANIMATION_OR_TEXT,
+            BattleUiState.TURN_RUNNING,
+            BattleUiState.SELECTION_MESSAGE
+        )
     }
 
     private class MacroAbortException(val outcome: TouchBattleOutcome.Aborted) : RuntimeException()
@@ -227,7 +232,16 @@ class VanillaTouchBattleController(
                     if (live.playerBattlerCount != 1) {
                         abort("Singles battle required (doubles disabled)")
                     }
-                    press(InputManager.BTN_B, expectedGen, contextProvider, extraCheck = requireWild)
+                    if (live.uiState !in RUN_DISMISS_STATES) {
+                        abort("Unexpected battle UI state during run dismissal: ${live.uiState}")
+                    }
+                    press(
+                        InputManager.BTN_B,
+                        expectedGen,
+                        contextProvider,
+                        expectedStates = RUN_DISMISS_STATES,
+                        extraCheck = requireWild
+                    )
                 }
                 TouchBattleOutcome.Accepted
             }

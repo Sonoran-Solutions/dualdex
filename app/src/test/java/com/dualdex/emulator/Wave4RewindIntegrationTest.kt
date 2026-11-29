@@ -516,22 +516,17 @@ class Wave4RewindIntegrationTest {
             assertTrue(errors.single() is LibretroCoreCoordinator.LockTimeoutException)
             assertEquals(true, appliedHistory.last())
 
-            // 3. Exhausted TimeoutException retries do not crash; next update reconciles cleanly.
+            // 3. Prolonged TimeoutException contention spanning >2 attempts automatically retries
+            // and converges to false without crashing or needing another requestSync call.
             errors.clear()
             throwTimeoutException.set(true)
-            failNextAttempts.set(2)
+            failNextAttempts.set(3)
             settings.isRewindEnabled = false
             sync.requestSync { settings.isRewindEnabled }
             withTimeout(5_000L) { sync.awaitIdleForTest() }
-            assertEquals(2, errors.size)
+            assertEquals(3, errors.size)
             assertTrue(errors.all { it is TimeoutException })
-            assertEquals("Previous value remained until next reconcile", true, appliedHistory.last())
-
-            // Next request recovers and converges to latest persisted preference.
-            throwTimeoutException.set(false)
-            sync.requestSync { settings.isRewindEnabled }
-            withTimeout(5_000L) { sync.awaitIdleForTest() }
-            assertEquals(false, appliedHistory.last())
+            assertEquals("Synchronizer must converge to false automatically once contention clears", false, appliedHistory.last())
         } finally {
             scope.cancel()
         }
@@ -606,6 +601,8 @@ class Wave4RewindIntegrationTest {
         val holdSpeedWrites = mutableListOf<Float>()
         var currentHoldSpeed = 0f
 
+        var fakeClockNs = 1_000_000_000L
+        val holdSpeedState = com.dualdex.settings.HoldSpeedState()
         val tracker = L2TriggerPressTracker(
             effectiveRewindHotkey = {
                 effectiveRewindHotkey(
@@ -618,11 +615,11 @@ class Wave4RewindIntegrationTest {
             onTriggerRewind = { rewindStarted++ },
             onStopRewind = { rewindStopped++ },
             onSetHoldSpeed = { speed ->
-                currentHoldSpeed = speed
-                holdSpeedWrites += speed
+                currentHoldSpeed = holdSpeedState.onTriggerHold(InputManager.Trigger.L2, speed > 0f)
+                holdSpeedWrites += currentHoldSpeed
             }
         )
-        val input = InputManager().apply {
+        val input = InputManager(nanoClock = { fakeClockNs }).apply {
             onShortcut = { trigger ->
                 if (trigger == InputManager.Trigger.L2) tracker.onL2ShortcutPressed()
             }
@@ -631,23 +628,33 @@ class Wave4RewindIntegrationTest {
             }
         }
 
-        // 1. L2 pressed while Hardcore is ON -> HOLD_SPEED owns the press.
-        // Hardcore clears before release -> release MUST still clear holdSpeed to 0f.
+        // 1. L2 pressed via key-down while Hardcore is ON -> HOLD_SPEED owns the press.
+        // Hardcore clears mid-press AND analog threshold crosses >300ms later while key is still held:
+        // owner MUST stay HOLD_SPEED (never overwritten by REWIND) and release clears HoldSpeedState.
         input.onKeyDown(KeyEvent.KEYCODE_BUTTON_L2)
         assertEquals(L2PressAction.HOLD_SPEED, tracker.activeAction)
         assertEquals(SettingsManager.HOLD_SLOW_SPEED, currentHoldSpeed, 0.001f)
         assertEquals(0, rewindStarted)
 
         hardcore = false // Restores effective RewindHotkey.L2 mid-press.
+        fakeClockNs += 500_000_000L // Past 300ms cooldown.
+        input.onTriggerAxes(1.0f, 0.0f) // Analog threshold while key still held.
+        assertEquals(L2PressAction.HOLD_SPEED, tracker.activeAction)
+        assertEquals(0, rewindStarted)
+
         input.onKeyUp(KeyEvent.KEYCODE_BUTTON_L2)
+        assertEquals(L2PressAction.HOLD_SPEED, tracker.activeAction) // Still held via analog.
+        input.onTriggerAxes(0.0f, 0.0f)
         assertEquals(L2PressAction.NONE, tracker.activeAction)
         assertEquals(0f, currentHoldSpeed, 0.001f)
+        assertFalse(holdSpeedState.holdSlowActive)
         assertEquals(listOf(SettingsManager.HOLD_SLOW_SPEED, 0f), holdSpeedWrites)
         assertEquals(0, rewindStarted)
         assertEquals(0, rewindStopped)
 
-        // 2. L2 pressed while Hardcore is OFF -> REWIND owns the press.
+        // 2. Separate physical press past cooldown while Hardcore is OFF -> REWIND owns the press.
         // Hardcore engages before release -> release stops rewind without touching holdSpeed.
+        fakeClockNs += 500_000_000L
         holdSpeedWrites.clear()
         currentHoldSpeed = 2.0f // Simulate unrelated active state (e.g. R2) that must not be touched.
         input.onKeyDown(KeyEvent.KEYCODE_BUTTON_L2)
@@ -663,6 +670,7 @@ class Wave4RewindIntegrationTest {
         assertEquals(2.0f, currentHoldSpeed, 0.001f)
 
         // 3. Reset on pause / focus loss / ROM unload unwinds active HOLD_SPEED and clears triggers.
+        fakeClockNs += 500_000_000L
         currentHoldSpeed = 0f
         holdSpeedWrites.clear()
         input.onKeyDown(KeyEvent.KEYCODE_BUTTON_L2)
@@ -670,6 +678,7 @@ class Wave4RewindIntegrationTest {
         assertEquals(SettingsManager.HOLD_SLOW_SPEED, currentHoldSpeed, 0.001f)
 
         tracker.reset()
+        holdSpeedState.reset()
         input.resetTriggers()
         assertEquals(L2PressAction.NONE, tracker.activeAction)
         assertEquals(0f, currentHoldSpeed, 0.001f)

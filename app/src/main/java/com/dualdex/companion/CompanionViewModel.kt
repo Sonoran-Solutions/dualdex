@@ -57,12 +57,14 @@ internal data class SessionObservationToken(
  * Single serialized, coalescing/reconciling writer for syncing the persisted rewind preference to
  * [LibretroCoreCoordinator]. Guarantees at most one apply cycle runs at a time, always reads the
  * latest preference on each attempt, catches coordinator timeout/contention exceptions without
- * crashing (rethrowing [CancellationException]), and retries once if contended.
+ * crashing (rethrowing [CancellationException]), and retries with bounded exponential backoff
+ * while dirty until converged or cancelled.
  */
 internal class RewindPreferenceSynchronizer(
     private val scope: CoroutineScope,
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val retryDelayMs: Long = 100L,
+    private val maxRetryDelayMs: Long = 2_000L,
     private val onError: (String, Throwable) -> Unit = { msg, t ->
         android.util.Log.w("DualDex", msg, t)
     },
@@ -108,6 +110,7 @@ internal class RewindPreferenceSynchronizer(
 
     private suspend fun runSyncLoop() {
         var exitedNormally = false
+        var consecutiveFailures = 0
         try {
             while (true) {
                 val reader: (() -> Boolean)?
@@ -122,52 +125,56 @@ internal class RewindPreferenceSynchronizer(
                 }
                 if (reader == null) continue
 
-                var appliedValue: Boolean? = null
-                for (attempt in 0 until 2) {
-                    val target = try {
-                        reader()
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        onError("Failed reading latest rewind preference", e)
-                        break
-                    }
-
-                    val succeeded = try {
-                        applyToCore(target)
-                        appliedValue = target
-                        true
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: IllegalStateException) {
-                        onError("Rewind preference sync timed out or contended (attempt ${attempt + 1})", e)
-                        false
-                    } catch (e: java.util.concurrent.TimeoutException) {
-                        onError("Rewind preference sync timed out (attempt ${attempt + 1})", e)
-                        false
-                    } catch (e: Exception) {
-                        onError("Rewind preference sync failed (attempt ${attempt + 1})", e)
-                        false
-                    }
-
-                    if (succeeded) break
-                    if (attempt == 0 && retryDelayMs > 0L) {
-                        delay(retryDelayMs)
-                    }
+                val target = try {
+                    reader()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    onError("Failed reading latest rewind preference", e)
+                    continue
                 }
 
-                if (appliedValue != null) {
+                val succeeded = try {
+                    applyToCore(target)
+                    true
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: IllegalStateException) {
+                    onError("Rewind preference sync timed out or contended (attempt ${consecutiveFailures + 1})", e)
+                    false
+                } catch (e: java.util.concurrent.TimeoutException) {
+                    onError("Rewind preference sync timed out (attempt ${consecutiveFailures + 1})", e)
+                    false
+                } catch (e: Exception) {
+                    onError("Rewind preference sync failed (attempt ${consecutiveFailures + 1})", e)
+                    false
+                }
+
+                if (succeeded) {
+                    consecutiveFailures = 0
                     val currentAfter = try {
                         reader()
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
-                        appliedValue
+                        target
                     }
-                    if (currentAfter != appliedValue) {
+                    if (currentAfter != target) {
                         synchronized(stateLock) {
                             dirty = true
                         }
+                    }
+                } else {
+                    consecutiveFailures++
+                    synchronized(stateLock) {
+                        dirty = true
+                    }
+                    if (retryDelayMs > 0L) {
+                        val shift = (consecutiveFailures - 1).coerceAtMost(4)
+                        val backoffMs = (retryDelayMs shl shift).coerceAtMost(maxRetryDelayMs)
+                        delay(backoffMs)
+                    } else {
+                        kotlinx.coroutines.yield()
                     }
                 }
             }
@@ -1024,6 +1031,7 @@ class CompanionViewModel(
     private val nuzlockeQueueListener: (String, Long, Result<Unit>) -> Unit = ::onNuzlockeWriteFinished
 
     init {
+        coreCoordinator.setInteractiveBattleControlsAllowed(_isInteractiveBattleControlsEnabled.value)
         nuzlockeStore?.let { store ->
             nuzlockeWriteQueue = NuzlockeWriteQueue.sharedFor(store).also {
                 it.addWeakListener(nuzlockeQueueListener)
@@ -2146,6 +2154,7 @@ class CompanionViewModel(
 
     fun setInteractiveBattleControlsEnabled(enabled: Boolean) {
         _isInteractiveBattleControlsEnabled.value = enabled
+        coreCoordinator.setInteractiveBattleControlsAllowed(enabled)
     }
 
     fun setMoveTileDamageShown(shown: Boolean) {

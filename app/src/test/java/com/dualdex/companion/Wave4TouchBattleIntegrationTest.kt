@@ -107,7 +107,7 @@ class Wave4TouchBattleIntegrationTest {
         statusCondition = 0L
     )
 
-    private class SyntheticBattleCoordinator : LibretroCoreCoordinator(
+    private open class SyntheticBattleCoordinator : LibretroCoreCoordinator(
         bridge = object : LibretroCoreBridge {
             override fun loadRom(romPath: String) = true
             override fun unloadRom() = true

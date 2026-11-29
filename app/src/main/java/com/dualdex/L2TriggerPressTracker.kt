@@ -32,6 +32,9 @@ internal class L2TriggerPressTracker(
      * Returns true when L2 was claimed as the Rewind hotkey.
      */
     fun onL2ShortcutPressed(): Boolean {
+        if (activeAction != L2PressAction.NONE) {
+            return activeAction == L2PressAction.REWIND
+        }
         if (effectiveRewindHotkey() == RewindHotkey.L2) {
             activeAction = L2PressAction.REWIND
             onTriggerRewind()

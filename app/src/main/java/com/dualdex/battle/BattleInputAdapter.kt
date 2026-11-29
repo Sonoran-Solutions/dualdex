@@ -68,7 +68,10 @@ class DefaultBattleInputDispatcher(
     private val coordinator: () -> LibretroCoreCoordinator = { LibretroCoreCoordinator.defaultInstance }
 ) : BattleInputDispatcher {
     override val stateGeneration: Long get() = coordinator().stateGeneration
-    override val isInteractiveAllowed: Boolean get() = coordinator().raHardcorePolicy.mayUseInteractiveBattleControls
+    override val isInteractiveAllowed: Boolean
+        get() = coordinator().let {
+            it.raHardcorePolicy.mayUseInteractiveBattleControls && it.interactiveBattleControlsAllowed
+        }
     // Accessed only by the macro owning the router's automation mutex.
     private var inputSession: Pair<LibretroCoreCoordinator, Long>? = null
     private var sessionStats: EdgeWriteStats? = null
@@ -104,6 +107,7 @@ class DefaultBattleInputDispatcher(
     ): Boolean {
         val core = coordinator()
         if (!core.raHardcorePolicy.mayUseInteractiveBattleControls ||
+            !core.interactiveBattleControlsAllowed ||
             core.stateGeneration != expectedGeneration) {
             return false
         }
@@ -469,7 +473,10 @@ class BattleInputAdapter(
             if (cursor(ui) !in 0..3) abort(BattleInputResult.CursorUnavailable("Battle menu cursor is unknown"))
             return ui
         }
-        fun isSelectMoveWriteAuthorized(expectedState: BattleUiState): Boolean {
+        fun isSelectMoveWriteAuthorized(
+            expectedState: BattleUiState,
+            expectedCursor: Int? = null
+        ): Boolean {
             if (isPaused() ||
                 !dispatcher.isInteractiveAllowed ||
                 dispatcher.stateGeneration != generation ||
@@ -482,14 +489,19 @@ class BattleInputAdapter(
                 live.inputSafe &&
                 live.battlerIndex == currentUi.battlerIndex &&
                 live.playerBattlerCount == 1 &&
-                live.capabilities.selectMove
+                live.capabilities.selectMove &&
+                (expectedCursor == null || cursor(live) == expectedCursor)
         }
-        suspend fun press(button: Int, expectedState: BattleUiState) {
+        suspend fun press(
+            button: Int,
+            expectedState: BattleUiState,
+            expectedCursor: Int? = null
+        ) {
             running()
             val settle = if (button == InputManager.BTN_A) 0 else DIRECTION_SETTLE_FRAMES
             trace.pressStarted()
             val sent = dispatcher.sendFrameButton(button, settle) {
-                isSelectMoveWriteAuthorized(expectedState)
+                isSelectMoveWriteAuthorized(expectedState, expectedCursor)
             }
             trace.pressed(button)
             if (!sent) {
@@ -502,6 +514,9 @@ class BattleInputAdapter(
                     authority(live)
                     if (!live.inputSafe) {
                         abort(BattleInputResult.UnsupportedProfile("Battle input authority changed"))
+                    }
+                    if (expectedCursor != null && cursor(live) != expectedCursor) {
+                        abort(BattleInputResult.CursorUnavailable("Target cursor changed before confirmation"))
                     }
                 }
                 abort(BattleInputResult.Timeout("Core frames or input dispatch unavailable"))
@@ -520,7 +535,7 @@ class BattleInputAdapter(
                     if (target and bit == 0) InputManager.BTN_UP else InputManager.BTN_DOWN
                 }
                 val expected = (from and bit.inv()) or (target and bit)
-                press(button, state)
+                press(button, state, expectedCursor = from)
                 ui = menu(state)
                 if (cursor(ui) != expected) {
                     abort(BattleInputResult.CursorUnavailable("Directional press did not reach the expected cursor"))
@@ -533,7 +548,7 @@ class BattleInputAdapter(
         return dispatcher.withExclusiveAutomation {
             if (currentUi.state == BattleUiState.COMMAND_MENU) {
                 walk(BattleUiState.COMMAND_MENU, 0)
-                press(InputManager.BTN_A, BattleUiState.COMMAND_MENU)
+                press(InputManager.BTN_A, BattleUiState.COMMAND_MENU, expectedCursor = 0)
                 var observed = read()
                 trace.observed(observed.state)
                 var frames = 0
@@ -550,7 +565,7 @@ class BattleInputAdapter(
                 }
             }
             walk(BattleUiState.MOVE_MENU, slot)
-            press(InputManager.BTN_A, BattleUiState.MOVE_MENU)
+            press(InputManager.BTN_A, BattleUiState.MOVE_MENU, expectedCursor = slot)
             val confirmStartFrame = frameReader()
             var nonMenuObserved = false
             for (frames in 0..OBSERVATION_FRAMES) {
@@ -628,9 +643,10 @@ class BattleInputAdapter(
         suspend fun sendStep(buttonMask: Int, durationMs: Long, delayMs: Long) {
             ensureAuthorized()
             val sent = dispatcher.sendAuthorizedButton(buttonMask, durationMs, delayMs, generation) {
+                val sr = stateReader
                 dispatcher.isInteractiveAllowed &&
                     dispatcher.stateGeneration == generation &&
-                    (stateReader?.invoke()?.let { it.inputSafe && it.capabilities.switchPokemon } ?: true)
+                    (sr == null || sr.invoke()?.let { it.inputSafe && it.capabilities.switchPokemon } == true)
             }
             if (!sent) {
                 ensureAuthorized()
@@ -741,9 +757,10 @@ class BattleInputAdapter(
             dispatcher.sendAuthorizedButton(
                 InputManager.BTN_B, BTN_PRESS_DURATION_MS, BTN_INTER_DELAY_MS, generation
             ) {
+                val sr = stateReader
                 dispatcher.isInteractiveAllowed &&
                     dispatcher.stateGeneration == generation &&
-                    (stateReader?.invoke()?.inputSafe ?: true)
+                    (sr == null || sr.invoke()?.inputSafe == true)
             }
         }
     }

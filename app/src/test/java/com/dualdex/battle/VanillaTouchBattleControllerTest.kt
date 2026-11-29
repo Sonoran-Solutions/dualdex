@@ -873,6 +873,8 @@ class VanillaTouchBattleControllerTest {
         val prevProvider = ControllerInputRouter.coordinatorProvider
         ControllerInputRouter.coordinatorProvider = { core }
         ControllerInputRouter.reset()
+        writtenMasks.clear()
+        writtenUnderLock.clear()
 
         val controller = VanillaTouchBattleController(
             dispatcher = DefaultBattleInputDispatcher { core },
@@ -915,20 +917,14 @@ class VanillaTouchBattleControllerTest {
             assertEquals("Release 0 must clean up after earlier press", 0, writtenMasks.last())
             assertTrue("All mask writes ran under core lock", writtenUnderLock.all { it })
 
-            // Also verify userEnabled toggling off right before first nonzero write sends zero nonzero presses.
+            // Also verify toggling interactive battle controls OFF AFTER context authorization
+            // has already read userEnabled == true still prevents any nonzero write from reaching
+            // the native core (serialized via LibretroCoreCoordinator.interactivePolicyLock).
             writtenMasks.clear()
             inBattle = true
             userEnabled = true
-            var dropUserOnFirstPress = true
+            var dropAllowedInsideContextRead = true
             val core2 = object : LibretroCoreCoordinator(bridge) {
-                override fun <T> executeExclusive(timeoutMs: Long, block: () -> T): T {
-                    if (dropUserOnFirstPress && timeoutMs == 17L) {
-                        dropUserOnFirstPress = false
-                        userEnabled = false
-                    }
-                    return super.executeExclusive(timeoutMs, block)
-                }
-
                 override fun setInputButtons(buttonMask: Int) {
                     writtenMasks += buttonMask
                 }
@@ -936,6 +932,8 @@ class VanillaTouchBattleControllerTest {
             assertTrue(core2.loadRom("synthetic.gba"))
             core2.emulationRunning = true
             ControllerInputRouter.coordinatorProvider = { core2 }
+            ControllerInputRouter.reset()
+            writtenMasks.clear()
             val controller2 = VanillaTouchBattleController(
                 dispatcher = DefaultBattleInputDispatcher { core2 },
                 pressMs = 0L,
@@ -943,17 +941,31 @@ class VanillaTouchBattleControllerTest {
                 pollDelayMs = 0L,
                 settleFrames = 0
             )
+            var contextReadCount = 0
             val outcome2 = withTimeout(2_000L) {
-                controller2.openBag { liveCtx() }
+                controller2.openBag {
+                    contextReadCount++
+                    val snap = liveCtx()
+                    // On the locked write-time context read (3rd read: preflight, pre-press,
+                    // inside setAuthorizedAutomatedInputLocked), snapshot already saw userEnabled=true,
+                    // then Settings disables controls BEFORE the native write executes.
+                    if (dropAllowedInsideContextRead && contextReadCount >= 3) {
+                        dropAllowedInsideContextRead = false
+                        core2.setInteractiveBattleControlsAllowed(false)
+                    }
+                    snap
+                }
             }
-            assertTrue("Toggling userEnabled off before write must abort", outcome2 is TouchBattleOutcome.Aborted)
+            assertTrue("Disabling controls after context read must abort", outcome2 is TouchBattleOutcome.Aborted)
             assertTrue("Zero nonzero button presses may reach core", writtenMasks.none { it != 0 })
             assertEquals(0, ControllerInputRouter.getEffectiveMask())
+            core2.cleanup()
         } finally {
             frameDriver.cancel()
             core.emulationRunning = false
             ControllerInputRouter.reset()
             ControllerInputRouter.coordinatorProvider = prevProvider
+            core.cleanup()
         }
     }
 

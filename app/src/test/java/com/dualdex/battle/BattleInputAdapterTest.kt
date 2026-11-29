@@ -732,6 +732,55 @@ class BattleInputAdapterTest {
                 result is BattleInputResult.UnsupportedProfile)
             assertTrue("Zero nonzero presses may reach core", writes.none { it != 0 })
             assertEquals(0, ControllerInputRouter.getEffectiveMask())
+
+            // Cursor drift inside the write lock right before BTN_A confirmation must also abort.
+            writes.clear()
+            var liveCursor = 1
+            var shiftCursorBeforeWrite = true
+            val coreCursor = object : LibretroCoreCoordinator(bridge = syntheticRomBridge()) {
+                override fun <T> executeExclusive(timeoutMs: Long, block: () -> T): T {
+                    if (shiftCursorBeforeWrite && timeoutMs == 17L) {
+                        shiftCursorBeforeWrite = false
+                        liveCursor = 3
+                    }
+                    return super.executeExclusive(timeoutMs, block)
+                }
+
+                override fun setInputButtons(buttonMask: Int) {
+                    writes += buttonMask
+                }
+            }
+            ControllerInputRouter.coordinatorProvider = { coreCursor }
+            assertTrue(coreCursor.loadRom("synthetic.gba"))
+            coreCursor.emulationRunning = true
+            val cursorAdapter = BattleInputAdapter(
+                dispatcher = DefaultBattleInputDispatcher { coreCursor },
+                isPaused = { false },
+                frameReader = { coreCursor.completedFrames },
+                macroDispatcher = Dispatchers.Unconfined
+            ) {
+                cached.copy(selectedMoveIndex = liveCursor)
+            }
+            val cursorResult = cursorAdapter.executeSelectMove(1, cached.copy(selectedMoveIndex = 1))
+            assertTrue(
+                "Expected CursorUnavailable when move cursor drifts before A write, got $cursorResult",
+                cursorResult is BattleInputResult.CursorUnavailable
+            )
+            assertTrue("Zero nonzero presses may reach core on cursor drift", writes.none { it != 0 })
+
+            // Timed cancel() with a non-null stateReader that returns null must fail closed.
+            writes.clear()
+            val nullReadAdapter = BattleInputAdapter(
+                dispatcher = DefaultBattleInputDispatcher { coreCursor },
+                isPaused = { false },
+                frameReader = { coreCursor.completedFrames },
+                macroDispatcher = Dispatchers.Unconfined,
+                stateReader = { null }
+            )
+            assertFalse("cancel() must fail closed when live stateReader returns null", nullReadAdapter.cancel())
+            assertTrue("Zero nonzero presses may reach core on null live read", writes.none { it != 0 })
+            coreCursor.cleanup()
+            core.cleanup()
         } finally {
             ControllerInputRouter.reset()
             ControllerInputRouter.coordinatorProvider = prevProvider

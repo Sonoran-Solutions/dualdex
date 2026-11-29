@@ -3,9 +3,11 @@ package com.dualdex.companion.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.content.SharedPreferences
 import android.graphics.Typeface
 import android.hardware.display.DisplayManager
+import android.net.Uri
 import android.os.Build
 import android.text.TextUtils
 import android.util.DisplayMetrics
@@ -36,6 +38,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.dualdex.settings.AboutSectionSummary
 import com.dualdex.settings.ControllerMappingSummary
 import com.dualdex.settings.RewindHotkey
 import com.dualdex.settings.SettingsManager
@@ -71,6 +74,7 @@ class SettingsScreenView(
     private lateinit var rewindMappingValue: TextView
     private lateinit var touchSegment: DualDexSegmentedControl
     private lateinit var touchDisclaimer: TextView
+    private lateinit var coreAttributionTv: TextView
     private var viewScope: CoroutineScope? = null
     private val speedValues = listOf(1, 2, 3, 4)
     private val triggerModes = TriggerShortcutMode.values().toList()
@@ -193,6 +197,7 @@ class SettingsScreenView(
         }
     }
 
+    private val coreCacheLock = Any()
     private var cachedCoreKey: String? = null
     private var cachedCoreSummary: String? = null
 
@@ -202,14 +207,32 @@ class SettingsScreenView(
         } else {
             "missing|$cpuAbi"
         }
-        val existing = cachedCoreSummary
-        if (cachedCoreKey == key && existing != null) {
-            return existing
+        synchronized(coreCacheLock) {
+            val existing = cachedCoreSummary
+            if (cachedCoreKey == key && existing != null) {
+                return existing
+            }
         }
         val computed = CoreProvenance.diagnosticsSummaryForFile(coreFile, cpuAbi)
-        cachedCoreKey = key
-        cachedCoreSummary = computed
+        synchronized(coreCacheLock) {
+            cachedCoreKey = key
+            cachedCoreSummary = computed
+        }
         return computed
+    }
+
+    private fun openExternalHttpsLink(url: String) {
+        if (!AboutSectionSummary.isAllowedExternalUrl(url)) {
+            Toast.makeText(context, "Unsupported external link", Toast.LENGTH_SHORT).show()
+            return
+        }
+        runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+        }.onFailure {
+            Toast.makeText(context, "No web browser app available to open link", Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun buildDiagnosticsSnapshot(): DiagnosticsSnapshot {
@@ -270,6 +293,19 @@ class SettingsScreenView(
         viewScope = scope
         scope.launch { viewModel.coreCoordinator.raHardcoreChanges.collectLatest { syncHardcoreAndPolicyStatus() } }
         scope.launch { viewModel.runtimeRomTrust.collectLatest { syncHardcoreAndPolicyStatus() } }
+        scope.launch {
+            val cpuAbi = Build.SUPPORTED_ABIS?.firstOrNull().orEmpty().ifBlank { "unknown" }
+            val nativeLibDir = context.applicationInfo?.nativeLibraryDir
+            val resolved = withContext(Dispatchers.IO) {
+                resolveCoreVersionSummary(CoreLocator.locate(nativeLibDir), cpuAbi)
+            }
+            coreAttributionTv.text = AboutSectionSummary.build(
+                versionName = BuildInfo.versionName,
+                versionCode = BuildInfo.versionCode,
+                buildType = BuildInfo.buildType,
+                coreSummary = resolved
+            ).coreAttributionLine
+        }
         syncControllerSettings()
     }
 
@@ -832,8 +868,14 @@ class SettingsScreenView(
         val aboutCard = DualDexComponents.surfaceCard(context, elevated = false).apply {
             addView(DualDexComponents.sectionTitle(context, "About & Diagnostics"))
 
+            val aboutSummary = AboutSectionSummary.build(
+                versionName = BuildInfo.versionName,
+                versionCode = BuildInfo.versionCode,
+                buildType = BuildInfo.buildType
+            )
+
             val versionTv = TextView(context).apply {
-                text = BuildInfoFormatter.versionLabel(BuildInfo.versionName)
+                text = aboutSummary.appVersionLine
                 setTextColor(DualDexTheme.Color.textPrimary)
                 textSize = DualDexTheme.Type.body
                 typeface = Typeface.DEFAULT_BOLD
@@ -842,12 +884,20 @@ class SettingsScreenView(
             addView(versionTv)
 
             val buildMetaTv = TextView(context).apply {
-                text = BuildInfoFormatter.buildMetaLine(BuildInfo.versionCode, BuildInfo.buildType)
+                text = aboutSummary.buildMetaLine
+                setTextColor(DualDexTheme.Color.textSecondary)
+                textSize = DualDexTheme.Type.meta
+                setPadding(0, context.dp(DualDexTheme.Spacing.tight), 0, 0)
+            }
+            addView(buildMetaTv)
+
+            coreAttributionTv = TextView(context).apply {
+                text = aboutSummary.coreAttributionLine
                 setTextColor(DualDexTheme.Color.textSecondary)
                 textSize = DualDexTheme.Type.meta
                 setPadding(0, context.dp(DualDexTheme.Spacing.tight), 0, context.dp(DualDexTheme.Spacing.compact))
             }
-            addView(buildMetaTv)
+            addView(coreAttributionTv)
 
             val diagnosticsTv = TextView(context).apply {
                 text = "Target: 59.7 FPS · EWRAM Poller: 10 Hz · Audio: 32,768 Hz stereo PCM"
@@ -900,8 +950,63 @@ class SettingsScreenView(
 
             com.dualdex.coverage.HnsCoverageFactory.addSettingsActions(this)
 
+            addView(
+                DualDexComponents.divider(context),
+                LayoutParams(LayoutParams.MATCH_PARENT, context.dp(1)).apply {
+                    topMargin = context.dp(DualDexTheme.Spacing.compact)
+                    bottomMargin = context.dp(DualDexTheme.Spacing.compact)
+                }
+            )
+
+            aboutSummary.actionLinks.forEach { link ->
+                addView(
+                    DualDexComponents.secondaryButton(context, link.label) {
+                        openExternalHttpsLink(link.url)
+                    },
+                    LayoutParams(LayoutParams.MATCH_PARENT, context.dp(DualDexTheme.Spacing.touchTarget)).apply {
+                        bottomMargin = context.dp(DualDexTheme.Spacing.tight)
+                    }
+                )
+            }
+
+            val offlinePrivacyTv = TextView(context).apply {
+                text = aboutSummary.offlinePrivacySummary
+                setTextColor(DualDexTheme.Color.textSecondary)
+                textSize = DualDexTheme.Type.compact
+                setLineSpacing(4f, 1f)
+                visibility = View.GONE
+                setPadding(0, context.dp(DualDexTheme.Spacing.tight), 0, context.dp(DualDexTheme.Spacing.compact))
+            }
+            var privacyExpanded = false
+            lateinit var privacyToggleBtn: TextView
+            privacyToggleBtn = DualDexComponents.ghostControl(context, "Show Privacy Summary (Offline)") {
+                privacyExpanded = !privacyExpanded
+                offlinePrivacyTv.visibility = if (privacyExpanded) View.VISIBLE else View.GONE
+                privacyToggleBtn.text = if (privacyExpanded) {
+                    "Hide Privacy Summary (Offline)"
+                } else {
+                    "Show Privacy Summary (Offline)"
+                }
+            }
+            addView(
+                privacyToggleBtn,
+                LayoutParams(LayoutParams.MATCH_PARENT, context.dp(DualDexTheme.Spacing.touchTarget)).apply {
+                    bottomMargin = context.dp(DualDexTheme.Spacing.tight)
+                }
+            )
+            addView(offlinePrivacyTv)
+
+            val licensesTv = TextView(context).apply {
+                text = aboutSummary.licenseAttributionText
+                setTextColor(DualDexTheme.Color.textSecondary)
+                textSize = DualDexTheme.Type.compact
+                setLineSpacing(4f, 1f)
+                setPadding(0, context.dp(DualDexTheme.Spacing.tight), 0, context.dp(DualDexTheme.Spacing.compact))
+            }
+            addView(licensesTv)
+
             val noticesTv = TextView(context).apply {
-                text = "Core: mGBA (MPL-2.0) · Calculator: @smogon/calc via QuickJS-NG\nNot affiliated with Nintendo, The Pokémon Company, or Game Freak."
+                text = aboutSummary.nonAffiliationNotice
                 setTextColor(DualDexTheme.Color.textDisabled)
                 textSize = DualDexTheme.Type.compact
                 setPadding(0, context.dp(DualDexTheme.Spacing.tight), 0, 0)

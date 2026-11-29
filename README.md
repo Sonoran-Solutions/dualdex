@@ -15,6 +15,12 @@ DualDex reads game state directly from the emulator for supported ROM profiles, 
 > - **Quick wins:** smart fast-forward, hotkey chords, frontend launch, save sharing, GitHub Releases updater, ten save-state slots with thumbnails, status bar, touch overlay, foe-team panel, L2/R2 quick save/load.
 > - **Pokémon Unbound 2.1.1.1:** native party/location/map-name reading, a 579-case host CFRU damage oracle corpus, and production calculator **`ESTIMATED` mode** (Singles ordinary-hit, capped at `ESTIMATED` with `UNBOUND_CFRU_SOURCE_APPROXIMATE` behind the exact candidate SHA-256 gate) are enabled; live battle-state reads remain disabled on the shipped `unbound.json` profile (`battleStateReadVerified = false` / `mayReadBattleState = false`, so active-battle live-state requests fail closed) and exact-ROM table/oracle parity remains unverified.
 > - **Waves 1–3 differentiators & ROM onboarding pipeline (merged on `main` @ `2b0507d`, pending Thor verification):** declarative `gamedata/` native reader (`#8`, `#152`), Nuzlocke tracker + gravestone Party UI, Calc-Driven Best Switch panel, in-app BPS/UPS ROM patcher, `Copy Diagnostics` + multi-handheld display selection, PC Box viewer + Send-to-Calc, vendored MIT RetroAchievements (`rcheevos v12.5.0`) with Hardcore policy, CFRU/expansion/vanilla-inplace extractors + runtime ROM table hydration, clean-room 4bpp `RomIconDecoder` / `RomIconCache` (runtime decoder landed; production currently renders fallback artwork until verified ROM icon-table layouts are populated) & Live Pokédex, experimental R.O.W.E. v2.1.9.1 player-party support (calculator requests stay fail-closed until verified move categories exist), and CI-enforced mGBA core deduplication (`#19`).
+> - **Wave 4 (`e218316`) & Wave 5 (`7d13aaa` + PR 5, pending Thor verification):**
+>   - **Wave 4 (`#219`):** Live Bag & Trainer Card native reader + UI, hint-first spoiler-safe Guide tab (`GuideEngine` / `GuideScreenView`), bounded `RewindBuffer` & WSOLA pitch-steady Fast-Forward audio (`PitchSteadyAudioProcessor`), `VanillaTouchBattleController`, and clean-room LZ77 runtime Region Map extractor (`RomRegionMapExtractor`).
+>   - **Wave 5 (`#221`):** GBA pixel-grid Party tab (`PartyScreenView`, `PartySlotModel`) & clean-room procedural pixel chrome (`PixelChrome`, `DualDexTheme`, `DualDexComponents`, `#178`-safe; Thor visual check & optional ROM-art phase 2 remain open).
+>   - **Wave 5 (`#222`):** Dedicated single-owner emulator thread (`EmulatorThreadExecutor`) & serialized command queue in `LibretroCoreCoordinator` with mutex-guarded framebuffer & audio snapshot reads that bypass the emulator command queue (`#5`; Thor long-soak gate remains open).
+>   - **Wave 5 (`#220`):** Verified mGBA core provenance (`CoreProvenance` + stripped APK SHA-256 verification in `ci.sh`) & safe ROM title in `DiagnosticsFormatter`; reconciled Settings controller mappings (`X/Y -> Turbo A/Turbo B (mGBA core)`, dual-trigger `HoldSpeedState`); `#75` emulator-neutral `Import .sav` wording, pre-staged `Export / Backup All Saves` ZIP with `SecureDirectoryStream` + checksummed `manifest.json`, persistent schema versioning (`StorageSchemaMigration` v1) with read-only downgrade guard, `UserFacingErrorMapper`, serialized `SaveShareStore`; and `OfflineGuideContent` / `DocsWebViewPolicy` HTTPS hardening (`DocsScreenView`).
+>   - **Wave 5 (`#223` & PR 5):** Production runtime wiring of `RewindBuffer` (`Select + L1` / `L2` / `Off`, Hardcore enforcement clearing rewind history) and `VanillaTouchBattleController` (`interactivePolicyLock`, tri-state `BattlePresence` Run feedback — **note: shipped `vanilla_firered.json` and `vanilla_emerald.json` keep `battleStateReadVerified = false`, so vanilla touch battle controls remain fail-closed until exact ROM battle-UI offsets are verified**), plus the inline `#178`-safe About section, [Privacy Policy](docs/PRIVACY_POLICY.md), sideloading install instructions, and FAQ/troubleshooting.
 >
 > **`0.9.0-beta.1` ROM list (owner-approved):** exact Vanilla FireRed (rev 0/1), exact Vanilla Emerald, exact Heart & Soul 2.0.5, and exact Pokémon Unbound 2.1.1.1. **R.O.W.E. (#59)** and **quota-aware cloud backup (#186/#194)** are deliberately deferred to post-beta. Compatibility tiers are **Tier A** (verified live memory + `VERIFIED` calculator) and **Tier B** (verified live memory + `ESTIMATED` calculator), so new CFRU and pokeemerald-expansion hacks can onboard safely without waiting for a full oracle campaign.
 >
@@ -123,14 +129,53 @@ App-level shortcuts are implemented on `main`; only the **L2 / R2** trigger mode
 - **L2 / R2** — behaviour follows the Settings "L2 / R2 Behavior" mode:
   - **Quick Save / Load** (default): L2 quick-saves, R2 quick-loads (refuses stale-ROM saves; Quick Load is disabled in RetroAchievements Hardcore mode)
   - **Speed Down / Up**: L2 steps emulation speed down, R2 steps it up (`1x`–`4x`)
-  - **Hold Slow / Fast**: holding L2 runs at `0.5x` slow-mo; holding R2 runs at `4x` fast-forward
+  - **Hold Slow / Fast**: holding L2 runs at `0.5x` slow-mo; holding R2 runs at `4x` fast-forward (handled via `HoldSpeedState`)
   - **Disabled**: L2 / R2 perform no action
 - **Select + R1** — fixed hotkey chord (not configurable) that toggles fast-forward between `1x` and your last fast-forward step (with Smart fast-forward optionally dropping to `1x` in menus and on the region map)
-- Shortcut inputs (**L2**, **R2**, and whichever button — **Select** or **R1** — completes the **Select + R1** chord) are consumed by DualDex and withheld from the GBA core
+- **Rewind (`Select + L1`, `L2`, or `Off`)** — configurable in `Settings -> Emulation -> Rewind Hotkey` when Rewind is enabled (disabled and history cleared automatically while RetroAchievements Hardcore mode is active; setting Rewind Hotkey to `L2` overrides the `L2 / R2` trigger shortcut for `L2`)
+- Shortcut inputs (**L2**, **R2**, and whichever button completes the **Select + R1** or **Select + L1** chord) are consumed by DualDex and withheld from the GBA core
 
 Further remapping and per-game binding options remain post-beta backlog. Shortcut behaviour is still subject to the remaining hardware soak before `0.9.0-beta.1`.
 
 The companion itself can be controlled through the Thor's bottom touchscreen (plus the optional translucent on-screen GBA touch overlay in `Auto` / `Always` / `Never` modes).
+
+## Installing DualDex (Android / AYN Thor Sideloading)
+
+> **Note:** Pre-beta `0.9.0-beta.1` has not shipped yet. Only install builds compiled from source or official releases published on the [GitHub Releases](https://github.com/Sonoran-Solutions/dualdex/releases) page. Android refuses to install a release-signed APK over a debug-signed APK (or vice versa): switching signers requires **uninstalling** the existing app, which permanently deletes its app-private storage. **More → Saves → Export / Backup All Saves** archives only canonical `.sav` and `.state` files under `saves_v2/` (it does **not** include legacy `saves/` / `saves_fallback/` files or `.bak` recovery copies), so verify you have exported or copied every save you need before uninstalling.
+
+1. **Enable sideloading ("Install unknown apps"):**
+   - Download or transfer the DualDex `.apk` onto your AYN Thor or Android handheld.
+   - Open the `.apk` from your file manager or browser. When Android prompts you, tap **Settings** and enable **Allow from this source** for that file manager/browser (or configure **Settings → Apps → Special app access → Install unknown apps**).
+   - If you also use DualDex's built-in GitHub Releases updater later, Android will prompt you to grant **Install unknown apps** to DualDex itself (`Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES`).
+2. **Launch DualDex & verify dual-screen setup:**
+   - Open **DualDex**. On dual-screen handhelds such as the AYN Thor, the main top screen hosts the GBA emulator (`MainActivity`) while the secondary bottom display opens `CompanionPresentation` automatically via `DisplaySelectionPolicy`.
+   - On single-display devices (or if no presentation display is attached), DualDex falls back to a split-screen layout.
+3. **Select your ROMs folder (SAF):**
+   - DualDex ships **zero ROMs or BIOS files**. Supply your own legally obtained `.gba` ROMs.
+   - On the companion **Library** tab, tap **ROM Folder** (to grant persistent Storage Access Framework read access to a folder of `.gba` files and tap **Refresh**) or **Open ROM File** to pick a single `.gba` file directly.
+4. **Optional: Configure Save Storage mirroring & Save Sharing (SAF):**
+   - By default, DualDex stores canonical SHA-256-keyed battery saves (`.sav`) and save states in private internal app storage.
+   - In **More → Saves** (or **More → Settings → Save Storage**), you can optionally tap **Choose Folder** to mirror saves to a shared external folder (for example in `Documents`) or **Share Folder** under **Share With Other Emulators** to exchange `<rom>.sav` / `<rom>.srm` files with RetroArch/mGBA/Pizza Boy/My Boy.
+   - Use **More → Saves → Export / Backup All Saves** periodically to create a checksummed `.zip` backup archive with `manifest.json`.
+
+## FAQ & Troubleshooting
+
+- **I see an invalid ROM, missing core, or save error message.**
+  - DualDex maps internal storage and core errors through `UserFacingErrorMapper` without exposing raw stack traces.
+  - *Missing core (`libmgba_libretro.so`):* Reinstall an APK built for your device ABI (`arm64-v8a` for AYN Thor/Android handhelds, `x86_64` for emulators).
+  - *Invalid ROM:* Confirm the file is an uncompressed, readable `.gba` ROM (use **Patch ROM (.bps/.ups)** in **Library** if you have a base ROM and patch file).
+  - *Invalid battery save (`.sav`):* GBA saves must match the game's expected cartridge save size (for example 64 KiB or 128 KiB). Choose a matching `.sav` exported from a standard GBA emulator.
+- **Why are Rewind, Save-State Loads, Cheats, and Interactive Battle Controls disabled?**
+  - Check **More → Achievements**: when **RetroAchievements Hardcore mode** is active, DualDex enforces Hardcore policy by locking **Rewind** (and clearing rewind history), blocking **Save-State Loads** (including Quick Load and automatic resume states), disabling **Cheats**, and keeping **Interactive Battle Controls** read-only. Switch to Softcore or sign out of RetroAchievements if you want those features unlocked.
+  - Also note: for **Interactive Battle Controls**, shipped `vanilla_firered.json` and `vanilla_emerald.json` profiles keep `battleStateReadVerified = false`, so vanilla FireRed and Emerald touch battle controls remain **fail-closed (read-only)** even when allowed in Settings until exact ROM battle-UI offsets are verified.
+- **Why did Save Sharing report a conflict instead of overwriting `<rom>.sav`?**
+  - `SaveShareStore` uses a **never-clobber** rule: DualDex only overwrites the shared `<rom>.sav` / `<rom>.srm` if it is missing, identical to DualDex's save, or unchanged since DualDex's last export. If another emulator modified the shared file, DualDex leaves it untouched and reports a conflict until you open **More → Saves** and tap **LOAD SAVE** under **Share With Other Emulators** (which backs up your current save as `<rom>.backup-<date>.sav` first).
+- **Why did DualDex say my settings/saves are read-only from a newer version?**
+  - DualDex embeds persistent storage and settings schema versions (`StorageSchemaMigration`). If you downgrade to an older DualDex build whose supported schema version is lower than the one on disk, DualDex enters read-only schema protection (`isSchemaReadOnly`) and blocks preference/destructive migration writes to protect your newer data. Reinstall the newer DualDex version (or export your saves first).
+- **The bottom companion display disconnected or disappeared after sleep/lid fold.**
+  - If the secondary `CompanionPresentation` closes or detaches during display transitions, DualDex shows a **Restore Companion** button in the top-right corner of the main emulator screen when a presentation display is available. Tap it to reattach `CompanionPresentation` without interrupting your running game.
+- **How do I report a bug without leaking ROMs or saves?**
+  - Open **More → Settings → About & Diagnostics**, tap **Copy Diagnostics** (which copies sanitized version, core provenance, display, ROM SHA-256, and capability flags to your local clipboard—never ROM bytes, file paths, or save contents), then tap **Report a Bug** (or open a [GitHub issue](https://github.com/Sonoran-Solutions/dualdex/issues/new)) and paste the diagnostics block.
 
 ## Building DualDex
 
@@ -204,9 +249,9 @@ contract, and the bundle regeneration recipe are documented in
 
 DualDex does not include Pokémon ROMs, BIOS files, or other commercial game data. You are responsible for supplying your own legally obtained game files.
 
-Because DualDex is still pre-beta, keep external backups of any save files you care about. Save safety and recovery are release blockers for the first public beta.
+Because DualDex is still pre-beta, keep external backups of any save files you care about (**More → Saves → Export / Backup All Saves** creates a checksummed ZIP archive + `manifest.json` of canonical `.sav` and `.state` files under `saves_v2/`; legacy `saves/` / `saves_fallback/` files and `.bak` recovery copies are outside that archive, so verify every save you need before uninstalling). Save safety and recovery are release blockers for the first public beta.
 
-Android's save-only backup and device-transfer policy, including its cloud-backup limits, is documented in [docs/ANDROID_BACKUP_POLICY.md](docs/ANDROID_BACKUP_POLICY.md).
+Android's save-only backup and device-transfer policy, including its cloud-backup limits, is documented in [docs/ANDROID_BACKUP_POLICY.md](docs/ANDROID_BACKUP_POLICY.md). Network and local-data handling are documented in [docs/PRIVACY_POLICY.md](docs/PRIVACY_POLICY.md).
 
 ## Project roadmap
 
@@ -257,17 +302,19 @@ Long term, the goal is to make DualDex a multi-generation Pokémon companion pla
 
 - [ARCHITECTURE.md](ARCHITECTURE.md) — current emulator, native-memory, rendering, and companion architecture
 - [CONTRIBUTING.md](CONTRIBUTING.md) — information for contributing code and ROM profiles
+- [docs/PRIVACY_POLICY.md](docs/PRIVACY_POLICY.md) — zero-telemetry policy, opt-in network behavior, and local storage details
+- [docs/MGBA_CORE_PROVENANCE.md](docs/MGBA_CORE_PROVENANCE.md) — pinned mGBA libretro core digests, build toolchain, and MPL-2.0 provenance
 
 ## Contributing
 
 DualDex is still early, so bug reports and testing feedback are useful, especially around save behavior, ROM compatibility, battle tracking, and AYN Thor hardware behavior.
 
-If you're reporting a ROM-hack compatibility issue, include the exact hack version whenever possible. Do not upload ROM files to GitHub issues.
+If you're reporting a ROM-hack compatibility issue, include the exact hack version whenever possible and paste the **Copy Diagnostics** block from **More → Settings**. Do not upload ROM files to GitHub issues.
 
 ## License
 
 DualDex is licensed under the [MIT License](LICENSE).
 
-The bundled mGBA libretro core is licensed separately under the [Mozilla Public License 2.0](https://www.mozilla.org/MPL/2.0/). Additional third-party notices and dependency provenance are being prepared as part of the public release process.
+The bundled mGBA libretro core is licensed separately under the [Mozilla Public License 2.0](https://www.mozilla.org/MPL/2.0/) (loaded dynamically at runtime via `dlopen()`). Vendored `rcheevos` (`v12.5.0`), `QuickJS-NG`, and the bundled `@smogon/calc` calculator library are MIT-licensed.
 
 DualDex is an independent open-source project and is not affiliated with Nintendo, The Pokémon Company, Game Freak, AYN, or individual ROM-hack authors.

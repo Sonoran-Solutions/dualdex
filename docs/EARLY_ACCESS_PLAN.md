@@ -1,15 +1,16 @@
 # DualDex Early Access Plan (`0.9.0-beta.1`)
 
-**Status: planning document, reconciled against `main` @ `2b0507d` (2026-11-28; Wave 1 PR #215 @ `a59e668`, Wave 2 PR #216 @ `0683edc`, Wave 3 PR #217 @ `2b0507d`).**
+**Status: planning document, reconciled against `main` @ `7d13aaa` (2026-11-28; Wave 1 PR #215 @ `a59e668`, Wave 2 PR #216 @ `0683edc`, Wave 3 PR #217 @ `2b0507d`, Wave 4 PR #219 @ `e218316`, Wave 5 PRs #221 @ `fcda719`, #222 @ `bc42c2b`, #220 @ `c470c08`, #223 @ `7d13aaa`, plus PR 5 About/Privacy/Docs).**
 
 `0.9.0-beta.1` has **not** been cut or shipped. DualDex is still pre-beta
 (`versionName = 0.9.0-dev`, `versionCode = 1`). This document is the single
 source of truth for what the first Early Access build promises, what has landed
-on `main` through Waves 1–3, what remains held or deferred, and how the
+on `main` through Waves 1–5, what remains held or deferred, and how the
 release gates fit together.
 
 - Release gates and per-item checkboxes: [RELEASE_CHECKLIST.md](../RELEASE_CHECKLIST.md)
-- User-facing description: [README.md](../README.md)
+- User-facing description, sideloading install & FAQ: [README.md](../README.md)
+- Privacy policy: [PRIVACY_POLICY.md](PRIVACY_POLICY.md)
 - H&S capability boundary: [HNS_ISSUE_40_CLOSURE_AUDIT.md](HNS_ISSUE_40_CLOSURE_AUDIT.md)
 - Unbound calculator posture: [UNBOUND_CALCULATOR_PLAN.md](UNBOUND_CALCULATOR_PLAN.md), [UNBOUND_DAMAGE_ORACLE.md](UNBOUND_DAMAGE_ORACLE.md)
 - ROM onboarding pipeline: [ROM_COMPATIBILITY_PIPELINE.md](ROM_COMPATIBILITY_PIPELINE.md)
@@ -19,7 +20,7 @@ release gates fit together.
 
 ## 1. What is already done on `main`
 
-Verified by code, tests, committed evidence, or merged PRs on `main` (`2b0507d`).
+Verified by code, tests, committed evidence, or merged PRs on `main` (`7d13aaa`, plus PR 5 About/Privacy/Docs).
 
 | Area | State | Key references |
 |---|---|---|
@@ -43,6 +44,12 @@ Verified by code, tests, committed evidence, or merged PRs on `main` (`2b0507d`)
 | **Wave 3:** Runtime ROM hydration & vanilla in-place extractor | **Done on `main`.** `RuntimeRomPackHydrator` + `RuntimeRomDataPack` (atomic session-scoped hydration, ROM-row vs. National Dex domain separation across Party/Battle/Switch Advisor/PC Box/Pokédex), `tools/rom-evidence/vanilla_inplace_extract.py` (including retail `{POKEBLOCK} CASE` / `{PK}{MN}` tokens), and `docs/playbooks/vanilla_inplace.md`. | Wave 3 PR #217 (`2b0507d`) |
 | **Wave 3:** 4bpp ROM Icon Decoder & Live Pokédex (`#154` #3) | **Done on `main` (pending Thor verification; production icons use fallback artwork).** Clean-room runtime 4bpp GBA icon decoder (`RomIconDecoder`, `RomIconCache` with generation-safe invalidation; production sessions currently supply no verified icon-table layout for FireRed/Emerald and render fallback artwork), native anti-cheat-verified Pokédex bitfield reader (`pokemon_reader.c` + `LibretroCoreCoordinator.isPokedexLayoutVerified`), and `PokedexScreenView` (with verified base-stat gating and spoiler-safe filtering). | Wave 3 PR #217 (`2b0507d`), issue #154 |
 | **Wave 3:** mGBA core binary deduplication (`#19`) | **Done on `main` (CI-enforced).** Duplicate packaged mGBA shared libraries removed, provenance documented in [MGBA_CORE_PROVENANCE.md](MGBA_CORE_PROVENANCE.md), and enforced by `tools/ci/check_native_core_packaging.py` in `./ci.sh test`. | Wave 3 PR #217 (`2b0507d`), issue #19 |
+| **Wave 4:** Bag & Trainer Card, Guide, Rewind/WSOLA Audio, Vanilla Touch Battle, Region Map | **Done on `main` (pending Thor verification).** Live Bag & Trainer Card (`pokemon_reader.c`, `dualdex_jni.c`), hint-first spoiler-safe Guide tab (`GuideEngine`, `GuideScreenView`), `RewindBuffer` & `PitchSteadyAudioProcessor` (WSOLA FF audio), `VanillaTouchBattleController` (normalize-then-walk), and clean-room LZ77 `RomRegionMapExtractor`. Note: shipped `vanilla_firered.json` and `vanilla_emerald.json` still set `battleStateReadVerified = false`, so vanilla touch battle controls remain fail-closed until exact ROM battle-UI offsets are verified. | Wave 4 PR #219 (`e218316`), issues #154 / #155 |
+| **Wave 5 (#221):** GBA Pixel-Grid Party Tab & Clean-Room Pixel Chrome (`#151`, `#154`) | **Done on `main` (pending Thor visual verification & optional ROM-art phase 2).** `PartyScreenView.kt` / `PartySlotModel` / `PartySlotView.kt` and clean-room procedural `PixelChrome.kt` / `PixelChromeDrawables.kt` / `DualDexTheme.kt` / `DualDexComponents.kt` (`#178`-safe). | Wave 5 PR #221 (`fcda719`) |
+| **Wave 5 (#222):** Dedicated Emulator Thread & Command Queue (`#5`) | **Done on `main` (pending Thor long-soak hardware gate).** Single-owner `EmulatorThreadExecutor` (`"DualDexEmuCore"`) and serialized command queue in `LibretroCoreCoordinator.kt` with mutex-guarded framebuffer & audio snapshot reads that bypass the command queue (`EmulatorSurfaceView.kt`, `libretro_host.c`) and stress tests (`EmulatorThreadCommandQueueTest.kt`). | Wave 5 PR #222 (`bc42c2b`), issue #5 |
+| **Wave 5 (#220):** Beta Hardening (`#14`, `#75`, Diagnostics, Docs WebView) | **Done on `main` (pending Thor verification).** `CoreProvenance.kt` + `ci.sh` stripped APK SHA-256 verification and safe ROM title in `DiagnosticsFormatter`; reconciled `ControllerMappingSummary` (`X/Y -> Turbo A/Turbo B (mGBA core)`, dual-trigger `HoldSpeedState`); `#75` emulator-neutral `Import .sav` / `Import Battery Save (.sav)` wording, pre-staged `Export / Backup All Saves` ZIP (`SaveBackupExporter` with `SecureDirectoryStream` + `manifest.json`), `StorageSchemaMigration` v1 + read-only downgrade guard, `UserFacingErrorMapper`, serialized `SaveShareStore`; and `OfflineGuideContent` / `DocsWebViewPolicy` hardening (`DocsScreenView.kt`). | Wave 5 PR #220 (`c470c08`), issues #14, #75 |
+| **Wave 5 (#223):** Production Wiring for Rewind & Vanilla Touch Battle | **Done on `main` (pending Thor verification).** `RewindBuffer` wired on the emulator thread (Settings toggle, hotkey `Select + L1` / `L2` / `Off`, `L2TriggerPressTracker` + `HoldSpeedState`, `RewindPreferenceSynchronizer`, Hardcore enforcement clearing rewind history) and `VanillaTouchBattleController` wired into `BattleConsoleScreenView` / `CompanionViewModel` (atomic locked write revalidation under `interactivePolicyLock`, tri-state `BattlePresence` Run feedback; shipped `vanilla_firered.json` / `vanilla_emerald.json` stay fail-closed with `battleStateReadVerified = false`). | Wave 5 PR #223 (`7d13aaa`) |
+| **Wave 5 (PR 5):** In-App `#178`-Safe About Section, Privacy Policy & Docs Reconciliation | **Done in this PR.** Pure-JVM `AboutSectionSummary` + inline Settings About card (version, mGBA core attribution, MIT/MPL-2.0 notices, inline offline privacy summary, strict `https://` action links), `docs/PRIVACY_POLICY.md`, sideloading install & FAQ/troubleshooting in `README.md`, and Wave 4–5 doc/audit reconciliation. | PR 5 (`w5-about-docs`), [PRIVACY_POLICY.md](PRIVACY_POLICY.md) |
 | Targeted Thor validation (`#168`) | **HOLD (not an RC gate sign-off).** Initial Thor gate ([THOR_HARDWARE_ACCEPTANCE.md](THOR_HARDWARE_ACCEPTANCE.md), `#168`) remains **HOLD** with outstanding §5 matrix rows/subchecks and the continuous `>= 60`-minute soak (`F1`) open. Subsequent Oct 15 targeted ~37-minute mixed session passed selected normal/4× pacing and save/ROM-switch checks ([ROM_SESSION_HARDWARE_ACCEPTANCE.md](ROM_SESSION_HARDWARE_ACCEPTANCE.md)); `F1` soak and cloud/D2D restore remain `NOT_RUN`. | [THOR_HARDWARE_ACCEPTANCE.md](THOR_HARDWARE_ACCEPTANCE.md), [ROM_SESSION_HARDWARE_ACCEPTANCE.md](ROM_SESSION_HARDWARE_ACCEPTANCE.md) |
 
 Nothing above implies that unrun AYN Thor hardware checks, signing-key
@@ -122,36 +129,42 @@ Reference implementation: `app/src/main/java/com/dualdex/calculator/CalcCapabili
 
 ---
 
-## 4. Wave 1–3 tracks (code landed; hardware gate preserved)
+## 4. Wave 1–5 tracks (code landed; hardware gate preserved)
 
-These differentiator tracks landed across Wave 1 (PR #215 @ `a59e668`),
-Wave 2 (PR #216 @ `0683edc`), and Wave 3 (PR #217 @ `2b0507d`). None of them
-waive the `0.9.0-beta.1` hardware or signing gates: each ships in the beta only
-once Thor-verified before the RC cut.
+These differentiator and hardening tracks landed across Wave 1 (PR #215 @ `a59e668`),
+Wave 2 (PR #216 @ `0683edc`), Wave 3 (PR #217 @ `2b0507d`), Wave 4 (PR #219 @ `e218316`),
+and Wave 5 (PRs #221 @ `fcda719`, #222 @ `bc42c2b`, #220 @ `c470c08`, #223 @ `7d13aaa`,
+plus PR 5). None of them waive the `0.9.0-beta.1` hardware or signing gates: each
+ships in the beta only once Thor-verified before the RC cut.
 
-| Track | Scope | Current status on `main` (`2b0507d`) |
+| Track | Scope | Current status on `main` (`7d13aaa` + PR 5) |
 |---|---|---|
 | Declarative `gamedata/` + `#8` / `#152` | Profile-driven native reader (`generate_gamedata.py`), `rom_identify.py`, `rom_observe.py` | **Merged (Wave 1, PR #215)**; host tests in `./ci.sh` |
 | Nuzlocke Tracker | Companion tracker for encounters, catches, deaths + gravestone Party UI | **Merged (Wave 1, PR #215)**; unit-tested, pending Thor verification |
 | Calc-Driven Best Switch Panel | Uses the verified/bounded calculator to suggest switches in Battle Console | **Merged (Wave 1, PR #215)**; unit-tested, pending Thor verification |
 | In-App BPS/UPS Auto-Patcher | Patch a base ROM in-app to a supported hack build | **Merged (Wave 1, PR #215)**; unit-tested, pending Thor verification |
-| Diagnostics + Multi-Handheld Display Fix | `Copy Diagnostics`, GitHub issue templates, non-Thor display selection policy | **Merged (Wave 1, PR #215)**; unit-tested, pending Thor verification |
+| Diagnostics + Multi-Handheld Display Fix | `Copy Diagnostics`, GitHub issue templates, non-Thor display selection policy | **Merged (Wave 1, PR #215)**; enhanced in Wave 5 PR #220; pending Thor verification |
 | PC Box Viewer + Send-to-Calc | Read-only PC Box viewer (`PcBoxScreenView`) and Send-to-Calc attacker integration | **Merged (Wave 2, PR #216)**; unit-tested, pending Thor verification |
 | RetroAchievements (`rcheevos v12.5.0`) | Vendored MIT client, Hardcore enforcement, preserved auto-resume | **Merged (Wave 2, PR #216)**; native + Kotlin tested, pending Thor verification |
 | Family Extractors + Tier-B Calc + Scaffolds | `cfru_extract.py`, `expansion_extract.py`, `RuntimeRomTableReader`, `EXPANSION_TIER_B` / `CFRU_TIER_B`, 7 unverified scaffolds | **Merged (Wave 2, PR #216)**; scaffolds remain `isVerified: false` |
 | R.O.W.E. v2.1.9.1 Experimental (`#59`) | Player-only 76-byte native reader, `RoweDataPack`, runtime hydration, `EXPANSION_TIER_B` ceiling (calc refuses fail-closed while move categories are unverified) | **Merged (Wave 3, PR #217)**; unit + native tested, pending Thor verification |
 | Runtime ROM Hydration + Vanilla In-Place Extractor | `RuntimeRomPackHydrator`, `RuntimeRomDataPack`, `vanilla_inplace_extract.py` | **Merged (Wave 3, PR #217)**; host + Kotlin tested |
 | 4bpp ROM Icon Decoder & Live Pokédex (`#154` #3) | Clean-room `RomIconDecoder` / `RomIconCache` (production currently uses fallback artwork pending verified icon-table layouts), native Pokédex reader, `PokedexScreenView` | **Merged (Wave 3, PR #217)**; native + Kotlin tested, pending Thor verification |
-| mGBA Core Deduplication (`#19`) | Removed duplicate `mgba_libretro.so` (retaining canonical `libmgba_libretro.so` across `arm64-v8a` and `x86_64`), added provenance doc + CI packaging guard | **Merged (Wave 3, PR #217)**; CI-enforced (`#19` complete) |
+| mGBA Core Deduplication (`#19`) | Removed duplicate `mgba_libretro.so` (retaining canonical `libmgba_libretro.so` across `arm64-v8a` and `x86_64`), added provenance doc + CI packaging guard | **Merged (Wave 3, PR #217)**; stripped APK digest check added in Wave 5 PR #220 (`#19` complete) |
+| Bag & Trainer Card, Guide, Rewind/WSOLA, Vanilla Touch Battle, Region Map | Live Bag & Trainer Card, hint-first `GuideEngine`/`GuideScreenView`, `RewindBuffer`, `PitchSteadyAudioProcessor`, `VanillaTouchBattleController`, `RomRegionMapExtractor` | **Merged (Wave 4, PR #219)**; Rewind & Vanilla Touch Battle wired into production runtime in Wave 5 PR #223 (`vanilla_firered.json` / `vanilla_emerald.json` stay `battleStateReadVerified = false`); pending Thor verification |
+| GBA Pixel-Grid Party Tab & Procedural Pixel Chrome (`#151`, `#154`) | `PartyScreenView`, `PartySlotModel`, `PixelChrome`, `DualDexTheme`, `DualDexComponents` (`#178`-safe) | **Merged (Wave 5, PR #221)**; unit-tested; Thor visual verification & optional ROM-art phase 2 open |
+| Dedicated Emulator Thread & Command Queue (`#5`) | `EmulatorThreadExecutor` (`"DualDexEmuCore"`), serialized `LibretroCoreCoordinator` queue, snapshot isolation | **Merged (Wave 5, PR #222)**; stress-tested on JVM; Thor long-soak `F1` open |
+| Diagnostics, `#14` Controls, `#75` Backup/Schema/Errors, Docs WebView | `CoreProvenance`, `ControllerMappingSummary`, `HoldSpeedState`, `SaveBackupExporter`, `StorageSchemaMigration`, `UserFacingErrorMapper`, `DocsWebViewPolicy`, `OfflineGuideContent` | **Merged (Wave 5, PR #220)**; unit-tested, pending Thor verification |
+| In-App About Section, Privacy Policy & Docs Sync | `AboutSectionSummary`, inline `#178`-safe Settings About card, `docs/PRIVACY_POLICY.md`, sideloading/FAQ docs | **This PR (Wave 5 PR 5)**; unit-tested |
 
 ---
 
 ## 5. Remaining post-beta backlog
 
-With Waves 1–3 landed on `main` (`2b0507d`), the remaining post-`0.9.0-beta.1`
-and Wave 4 backlog focuses on:
+With Waves 1–5 landed on `main` (`7d13aaa`, plus PR 5), the remaining post-`0.9.0-beta.1`
+backlog focuses on:
 
-1. **Wave 4 companion features (`#154` / `#155`):** Hint-first spoiler-safe Guide tab, Live Bag & Trainer Card views, Ring-buffer Rewind (RA Hardcore-gated) & pitch-steady Fast-Forward audio, expanded vanilla Touch Battle Controls, and runtime-extracted Region Map upgrade.
+1. **Verifying hardware & optional Phase 2 enhancements:** AYN Thor visual verification of Navigator/pixel-grid Party chrome and optional ROM-art phase 2 (`#151`), plus verifying vanilla FireRed/Emerald exact battle-UI offsets before unlocking `battleStateReadVerified = true` on `vanilla_firered.json` / `vanilla_emerald.json`.
 2. **Quota-Aware Cloud Backup (`#186`/`#194`, Draft PR #188)** held until
    real-GMS retention verification passes on a disposable Android device.
 3. **Verifying & onboarding Tier-B hacks** on top of the Wave 2–3 CFRU /
@@ -167,16 +180,18 @@ and Wave 4 backlog focuses on:
 
 ## 6. Execution matrix
 
-| Workstream | `0.9.0-beta.1` | Waves 1–3 status (`2b0507d`) | Post-beta |
+| Workstream | `0.9.0-beta.1` | Waves 1–5 status (`7d13aaa` + PR 5) | Post-beta |
 |---|---|---|---|
 | Heart & Soul 2.0.5 | Complete, frozen (`ESTIMATED` calc ceiling, 16/16 frozen hashes); Thor gate (`#168` / `F1`) **HOLD** | Frozen (unchanged) | Freeze lifted by owner after release |
 | Unbound 2.1.1.1 | `ESTIMATED` Singles calc enabled (`unbound_calc_bundle.js`); `battleStateReadVerified = false` | Wave 1 moved calc into `unbound_calc_bundle.js`; Wave 3 fixed National Dex lookup | Exact-ROM verification / Tier A promotion |
-| FireRed / Emerald | Verify at RC time (`battleStateReadVerified = false` on shipped profiles) | `gamedata/` configs, box layouts, Live Pokédex, `RomIconDecoder` (production uses fallback icons pending verified table layouts), vanilla in-place extractor | Keep as regression baselines |
+| FireRed / Emerald | Verify at RC time (`battleStateReadVerified = false` on shipped profiles) | `gamedata/` configs, box layouts, Live Pokédex, `RomIconDecoder` (fallback icons pending table layouts), vanilla in-place extractor, `VanillaTouchBattleController` wired (stays fail-closed until `battleStateReadVerified = true`) | Keep as regression baselines; verify battle-UI offsets |
 | R.O.W.E. (`#59`) | **Experimental / non-blocker** | **Merged (Wave 3, PR #217)** — player-only 76-byte reader + hydration | Verify base stats, move splits, and enemy/battle reads |
 | Cloud Backup (`#186`/`#194`, Draft PR #188) | **Held** (real-GMS retention unverified) | — | Resumes once real-GMS retention verified |
 | `gamedata/` + `#8` / `#152` + Extractors + Hydration | Active foundation | **Merged (Waves 1–3)** | Continues for new ROM onboarding |
-| Nuzlocke / Best Switch / Patcher / Diagnostics | Optional (ship if Thor-verified) | **Merged (Wave 1, PR #215)**; Thor check open | Continues |
+| Nuzlocke / Best Switch / Patcher / Diagnostics | Optional (ship if Thor-verified) | **Merged (Wave 1, PR #215)**; hardened in Wave 5 PR #220; Thor check open | Continues |
 | PC Box Viewer / RetroAchievements / Tier-B Calc | Optional (ship if Thor-verified) | **Merged (Wave 2, PR #216)**; Thor check open | Tier-B scaffold verification continues |
-| `RomIconDecoder` / Live Pokédex / mGBA Core Dedup (`#19`) | Optional (`#19` complete) | **Merged (Wave 3, PR #217)**; production icons use fallback pending table layouts; Pokédex pending Thor check | Continues |
+| `RomIconDecoder` / Live Pokédex / mGBA Core Dedup (`#19`) | Optional (`#19` complete) | **Merged (Wave 3, PR #217)**; stripped APK digest check in Wave 5 PR #220; production icons use fallback pending table layouts; Pokédex pending Thor check | Continues |
+| Bag & Trainer Card / Guide / Rewind & WSOLA Audio / Region Map | Optional (ship if Thor-verified) | **Merged (Wave 4, PR #219)**; Rewind wired in Wave 5 PR #223; Thor check open | Continues |
+| Pixel-Grid Party Tab / Dedicated Core Thread (`#5`) / `#75` Backup & Schema / About & Privacy | Core stability & polish | **Merged (Wave 5 PRs #221, #222, #220, #223 + PR 5)**; Thor visual/soak checks open | Optional ROM-art phase 2 (`#151`) |
 | 7 Scaffold Profiles + `radical_red` + `ghost_grey` | **Unverified** (emulation-only) | Scaffolds merged (`isVerified: false`) | Verify exact hashes/layouts (or confirm Ghost Grey opt-out) |
 | Thor soak (`#168` / `F1` / §5 **HOLD**), signing, rings | **Required** | **HOLD** (open) | — |

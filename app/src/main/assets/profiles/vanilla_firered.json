@@ -1,4 +1,5 @@
 {
+  "schemaVersion": 1,
   "id": "vanilla_firered",
   "name": "Pokemon FireRed",
   "baseGame": "FireRed",

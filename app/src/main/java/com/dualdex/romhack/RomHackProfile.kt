@@ -62,12 +62,15 @@ data class RomHackProfile(
     val moveSelectionVerified: Boolean = false,
     val partySwitchVerified: Boolean = false,
     val partyActionMenuVerified: Boolean = false,
-    val gameDataPackId: String? = null
+    val gameDataPackId: String? = null,
+    val schemaVersion: Int = CURRENT_SCHEMA_VERSION
 ) {
     fun isSupportedVanillaGen3(): Boolean =
         isVerified && memoryLayoutVerified && engine.equals("Vanilla", ignoreCase = true) && !hasPhysSpecSplit && customSpecies.isEmpty() && gameId in 1..5
 
     companion object {
+        const val CURRENT_SCHEMA_VERSION: Int = 1
+
         val DEFAULT_FIRERED = RomHackProfile(
             id = "vanilla_firered",
             name = "Pokemon FireRed",

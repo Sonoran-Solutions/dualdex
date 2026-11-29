@@ -1,4 +1,5 @@
 {
+  "schemaVersion": 1,
   "id": "unbound",
   "name": "Pokemon Unbound",
   "baseGame": "FireRed",

@@ -1,4 +1,5 @@
 {
+  "schemaVersion": 1,
   "id": "emerald_legacy",
   "name": "Pokemon Emerald Legacy",
   "baseGame": "Emerald",

@@ -25,6 +25,7 @@ object ControllerInputRouter {
     private var automatedMask = 0
     private var automatedGeneration: Long? = null
     private var automatedCoordinator: LibretroCoreCoordinator? = null
+    private var automatedAuthorizeWrite: (() -> Boolean)? = null
     // Tracks cores whose native button mask may still hold an automated bit (including after
     // router automatedMask has been cleared to 0 while the release write is still acquiring
     // core.lock). Guarded exclusively by leaf [lock].
@@ -78,6 +79,7 @@ object ControllerInputRouter {
             automatedMask = 0
             automatedGeneration = null
             automatedCoordinator = null
+            automatedAuthorizeWrite = null
         }
         val physical = physicalEffectiveMask()
         if (needsNativeSync) {
@@ -92,6 +94,25 @@ object ControllerInputRouter {
             }
         }
         physical
+    }
+
+    internal fun writeExplicitMaskFor(
+        coordinator: LibretroCoreCoordinator,
+        mask: Int,
+        markDirty: Boolean
+    ) {
+        synchronized(lock) {
+            if (markDirty) {
+                dirtyAutomatedCores.add(coordinator)
+            }
+            coordinator.setInputButtons(mask)
+            if (!markDirty && automatedMask == 0) {
+                dirtyAutomatedCores.remove(coordinator)
+                if (dirtyAutomatedCores.isEmpty()) {
+                    dirtyAutomatedAny = false
+                }
+            }
+        }
     }
 
     /**
@@ -134,6 +155,7 @@ object ControllerInputRouter {
             automatedMask = 0
             automatedGeneration = null
             automatedCoordinator = null
+            automatedAuthorizeWrite = null
         }
     }
 
@@ -169,11 +191,13 @@ object ControllerInputRouter {
                 val automated: Int
                 val generation: Long?
                 val targetCore: LibretroCoreCoordinator
+                val authorize: (() -> Boolean)?
                 synchronized(lock) {
                     if (exclusive) return
                     automated = automatedMask
                     generation = automatedGeneration
                     targetCore = automatedCoordinator ?: coordinatorProvider()
+                    authorize = automatedAuthorizeWrite
                     if (automated == 0) {
                         try {
                             targetCore.setInputButtons(physicalEffectiveMask())
@@ -184,7 +208,7 @@ object ControllerInputRouter {
                         return
                     }
                 }
-                dispatchCombinedMask(targetCore, automated, generation)
+                dispatchCombinedMask(targetCore, automated, generation, authorize)
             }
         }
     }
@@ -205,7 +229,8 @@ object ControllerInputRouter {
     private fun dispatchCombinedMask(
         coordinator: LibretroCoreCoordinator,
         automated: Int,
-        generation: Long?
+        generation: Long?,
+        authorizeWrite: (() -> Boolean)? = null
     ) {
         if (automated == 0) {
             writeLiveMaskFor(coordinator)
@@ -213,21 +238,25 @@ object ControllerInputRouter {
         }
         val allowed = try {
             coordinator.executeExclusive(COMBINED_LOCK_TIMEOUT_MS) {
-                coordinator.setRoutedCombinedInputLocked(automated, generation)
+                coordinator.setRoutedCombinedInputLocked(automated, generation, authorizeWrite)
             }
-        } catch (_: LibretroCoreCoordinator.LockTimeoutException) {
-            // Never write unvalidated automated bits when core lock is contended; preserve live physical input.
+        } catch (_: UnsatisfiedLinkError) {
+            // Host JVM checks without a native library cannot write native buttons.
+            true
+        } catch (_: Exception) {
+            // Never write unvalidated automated bits when core lock is contended or authorizeWrite
+            // throws; clear matching automated state under dispatchLock and preserve live physical input.
             synchronized(lock) {
                 clearAutomatedMaskIfMatchesLocked(coordinator, generation)
                 try {
                     coordinator.setInputButtons(physicalEffectiveMask())
                 } catch (_: UnsatisfiedLinkError) {}
                 dirtyAutomatedCores.remove(coordinator)
+                if (dirtyAutomatedCores.isEmpty() && automatedMask == 0) {
+                    dirtyAutomatedAny = false
+                }
             }
             return
-        } catch (_: UnsatisfiedLinkError) {
-            // Host JVM checks without a native library cannot write native buttons.
-            true
         }
         if (!allowed) {
             clearAutomatedMaskIfMatches(coordinator, generation)
@@ -245,6 +274,7 @@ object ControllerInputRouter {
                 } else {
                     automatedGeneration = null
                     automatedCoordinator = null
+                    automatedAuthorizeWrite = null
                 }
                 effectiveMask()
             }
@@ -266,6 +296,7 @@ object ControllerInputRouter {
         mask: Int,
         expectedGeneration: Long?,
         coordinator: LibretroCoreCoordinator?,
+        authorizeWrite: (() -> Boolean)? = null,
         setCombinedButtons: (physicalMask: Int, automatedMask: Int) -> Unit
     ) {
         synchronized(dispatchLock) {
@@ -276,6 +307,7 @@ object ControllerInputRouter {
                 automatedMask = mask
                 automatedGeneration = if (mask != 0) expectedGeneration else null
                 automatedCoordinator = if (mask != 0) coordinator else null
+                automatedAuthorizeWrite = if (mask != 0) authorizeWrite else null
                 if (mask != 0) {
                     if (coordinator != null) {
                         dirtyAutomatedCores.add(coordinator)
@@ -288,7 +320,29 @@ object ControllerInputRouter {
             if (clearedAutomated) {
                 beforeAutomatedReleaseWriteHook?.invoke()
             }
-            setCombinedButtons(physical, mask)
+            try {
+                setCombinedButtons(physical, mask)
+            } catch (t: Throwable) {
+                if (mask != 0) {
+                    // Clear rejected/failed automated state BEFORE releasing dispatchLock so a
+                    // concurrent physical update cannot redispatch the rejected mask.
+                    synchronized(lock) {
+                        if (coordinator == null || automatedCoordinator === coordinator) {
+                            automatedMask = 0
+                            automatedGeneration = null
+                            automatedCoordinator = null
+                            automatedAuthorizeWrite = null
+                        }
+                        if (coordinator != null) {
+                            dirtyAutomatedCores.remove(coordinator)
+                        }
+                        if (automatedMask == 0 && dirtyAutomatedCores.isEmpty()) {
+                            dirtyAutomatedAny = false
+                        }
+                    }
+                }
+                throw t
+            }
             if (mask == 0) {
                 synchronized(lock) {
                     if (automatedMask == 0) {
@@ -396,6 +450,7 @@ object ControllerInputRouter {
         delayMs: Long,
         expectedGeneration: Long,
         coordinator: LibretroCoreCoordinator,
+        authorizeWrite: (() -> Boolean)? = null,
         setCombinedButtons: (physicalMask: Int, automatedMask: Int) -> Unit
     ): Boolean {
         val callerToken = coroutineContext[ExclusiveAutomationToken]?.token
@@ -405,10 +460,10 @@ object ControllerInputRouter {
         }
         suspend fun runPress(): Boolean = inputMutex.withLock {
             try {
-                setAutomatedState(buttonMask, expectedGeneration, coordinator, setCombinedButtons)
+                setAutomatedState(buttonMask, expectedGeneration, coordinator, authorizeWrite, setCombinedButtons)
                 delay(durationMs)
             } finally {
-                setAutomatedState(0, null, coordinator, setCombinedButtons)
+                setAutomatedState(0, null, coordinator, null, setCombinedButtons)
             }
             if (delayMs > 0) delay(delayMs)
             true
@@ -455,6 +510,7 @@ object ControllerInputRouter {
                 automatedMask = 0
                 automatedGeneration = null
                 automatedCoordinator = null
+                automatedAuthorizeWrite = null
                 dirtyAutomatedCores.clear()
                 dirtyAutomatedAny = false
                 latchedMask = 0

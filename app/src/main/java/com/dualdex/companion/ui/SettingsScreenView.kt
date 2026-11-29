@@ -30,9 +30,14 @@ import com.dualdex.emulator.SaveStateManager
 import com.dualdex.emulator.ShaderFilter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.dualdex.settings.ControllerMappingSummary
+import com.dualdex.settings.RewindHotkey
 import com.dualdex.settings.SettingsManager
 import com.dualdex.settings.TouchOverlayMode
 import com.dualdex.settings.TriggerShortcutMode
@@ -60,13 +65,30 @@ class SettingsScreenView(
     private lateinit var abLayoutSegment: DualDexSegmentedControl
     private lateinit var triggerMappingValue: TextView
     private lateinit var abMappingValue: TextView
+    private lateinit var rewindSegment: DualDexSegmentedControl
+    private lateinit var rewindHotkeySegment: DualDexSegmentedControl
+    private lateinit var rewindStatusText: TextView
+    private lateinit var rewindMappingValue: TextView
+    private lateinit var touchSegment: DualDexSegmentedControl
+    private lateinit var touchDisclaimer: TextView
+    private var viewScope: CoroutineScope? = null
     private val speedValues = listOf(1, 2, 3, 4)
     private val triggerModes = TriggerShortcutMode.values().toList()
+    private val rewindHotkeys = RewindHotkey.values().toList()
 
     // Keeps the Emulation speed and L2/R2 mode controls in step with changes made by the controller shortcut.
     private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> post { syncControllerSettings() } }
 
     private fun triggerMappingText(mode: TriggerShortcutMode) = ControllerMappingSummary.triggerMappingText(mode)
+
+    private fun rewindMappingText(): String {
+        val policy = viewModel.coreCoordinator.raHardcorePolicy
+        return when {
+            !policy.mayUseRewind -> "Locked (RA Hardcore)"
+            !settingsManager.isRewindEnabled -> "Off"
+            else -> settingsManager.rewindHotkey.label
+        }
+    }
 
     private fun syncControllerSettings() {
         speedSegment.setSelectedIndex(speedValues.indexOf(settingsManager.fastForwardMultiplier).coerceAtLeast(0))
@@ -76,6 +98,51 @@ class SettingsScreenView(
         val swapped = settingsManager.swapAB
         abLayoutSegment.setSelectedIndex(if (swapped) 1 else 0)
         abMappingValue.text = ControllerMappingSummary.abMappingText(swapped)
+        syncHardcoreAndPolicyStatus()
+    }
+
+    private fun syncHardcoreAndPolicyStatus() {
+        val policy = viewModel.coreCoordinator.raHardcorePolicy
+        val rewindAllowed = policy.mayUseRewind
+        val rewindOn = rewindAllowed && settingsManager.isRewindEnabled
+        val hk = settingsManager.rewindHotkey
+
+        rewindSegment.setSelectedIndex(if (rewindOn) 1 else 0)
+        rewindSegment.alpha = if (rewindAllowed) 1.0f else 0.5f
+        rewindHotkeySegment.setSelectedIndex(rewindHotkeys.indexOf(hk).coerceAtLeast(0))
+        rewindHotkeySegment.alpha = if (rewindAllowed) 1.0f else 0.5f
+        rewindMappingValue.text = rewindMappingText()
+
+        if (!rewindAllowed) {
+            rewindStatusText.text = "Locked by RetroAchievements Hardcore mode — Rewind is disabled and history is cleared."
+            rewindStatusText.setTextColor(DualDexTheme.Color.warning)
+        } else if (rewindOn) {
+            val l2Note = if (hk == RewindHotkey.L2) " (L2 overrides L2/R2 trigger shortcut)" else ""
+            rewindStatusText.text = "Captures compressed states in RAM every 0.5s (32 MiB cap) · Hotkey: ${hk.label}$l2Note."
+            rewindStatusText.setTextColor(DualDexTheme.Color.textSecondary)
+        } else {
+            rewindStatusText.text = "Off — no RAM snapshots buffered."
+            rewindStatusText.setTextColor(DualDexTheme.Color.textSecondary)
+        }
+
+        val interactiveAllowed = policy.mayUseInteractiveBattleControls
+        touchSegment.setSelectedIndex(if (settingsManager.isInteractiveBattleControlsEnabled) 1 else 0)
+        touchSegment.alpha = if (interactiveAllowed) 1.0f else 0.5f
+        val trust = viewModel.runtimeRomTrust.value
+        when {
+            !interactiveAllowed -> {
+                touchDisclaimer.text = "Blocked by RetroAchievements Hardcore mode — interactive battle controls stay read-only."
+                touchDisclaimer.setTextColor(DualDexTheme.Color.warning)
+            }
+            trust.hasActiveRom && !trust.exactRuntimeVerified -> {
+                touchDisclaimer.text = "Current ROM is unverified — interactive battle controls stay read-only."
+                touchDisclaimer.setTextColor(DualDexTheme.Color.textSecondary)
+            }
+            else -> {
+                touchDisclaimer.text = "Allows verified touch controls in singles battles on exact-verified supported ROMs (Heart & Soul 2.0.5 move selection, and verified vanilla FireRed/Emerald when battle UI state is available). All other ROMs stay read-only."
+                touchDisclaimer.setTextColor(DualDexTheme.Color.textDisabled)
+            }
+        }
     }
 
     private fun runSessionAction(ok: String, failed: String, action: () -> Boolean) {
@@ -198,10 +265,17 @@ class SettingsScreenView(
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         settingsManager.registerChangeListener(prefsListener)
+        viewScope?.cancel()
+        val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+        viewScope = scope
+        scope.launch { viewModel.coreCoordinator.raHardcoreChanges.collectLatest { syncHardcoreAndPolicyStatus() } }
+        scope.launch { viewModel.runtimeRomTrust.collectLatest { syncHardcoreAndPolicyStatus() } }
         syncControllerSettings()
     }
 
     override fun onDetachedFromWindow() {
+        viewScope?.cancel()
+        viewScope = null
         settingsManager.unregisterChangeListener(prefsListener)
         super.onDetachedFromWindow()
     }
@@ -376,6 +450,59 @@ class SettingsScreenView(
                 initialIndex = if (settingsManager.isSmartFastForwardEnabled) 1 else 0,
                 onItemSelected = { idx -> settingsManager.isSmartFastForwardEnabled = idx == 1 }
             ))
+
+            addView(TextView(context).apply {
+                text = "Rewind (In-Memory Snapshots)"
+                setTextColor(DualDexTheme.Color.textSecondary)
+                textSize = DualDexTheme.Type.meta
+                setPadding(0, context.dp(DualDexTheme.Spacing.standard), 0, context.dp(DualDexTheme.Spacing.tight))
+            })
+            rewindSegment = DualDexComponents.segmentedControl(
+                context = context,
+                items = listOf("Off", "On"),
+                initialIndex = if (viewModel.coreCoordinator.raHardcorePolicy.mayUseRewind && settingsManager.isRewindEnabled) 1 else 0,
+                onItemSelected = { idx ->
+                    val wantOn = (idx == 1)
+                    if (wantOn && !viewModel.coreCoordinator.raHardcorePolicy.mayUseRewind) {
+                        rewindSegment.setSelectedIndex(0)
+                        syncHardcoreAndPolicyStatus()
+                        Toast.makeText(
+                            context,
+                            "Rewind is locked while RetroAchievements Hardcore is active",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    } else {
+                        settingsManager.isRewindEnabled = wantOn
+                        viewModel.syncRewindEnabled { settingsManager.isRewindEnabled }
+                        syncHardcoreAndPolicyStatus()
+                    }
+                }
+            )
+            addView(rewindSegment)
+
+            addView(TextView(context).apply {
+                text = "Rewind Hotkey"
+                setTextColor(DualDexTheme.Color.textSecondary)
+                textSize = DualDexTheme.Type.meta
+                setPadding(0, context.dp(DualDexTheme.Spacing.compact), 0, context.dp(DualDexTheme.Spacing.tight))
+            })
+            rewindHotkeySegment = DualDexComponents.segmentedControl(
+                context = context,
+                items = rewindHotkeys.map { it.label },
+                initialIndex = rewindHotkeys.indexOf(settingsManager.rewindHotkey).coerceAtLeast(0),
+                onItemSelected = { idx ->
+                    settingsManager.rewindHotkey = rewindHotkeys[idx]
+                    syncHardcoreAndPolicyStatus()
+                }
+            )
+            addView(rewindHotkeySegment)
+
+            rewindStatusText = TextView(context).apply {
+                setTextColor(DualDexTheme.Color.textSecondary)
+                textSize = DualDexTheme.Type.compact
+                setPadding(0, context.dp(DualDexTheme.Spacing.tight), 0, 0)
+            }
+            addView(rewindStatusText)
         }
         content.addView(emulationCard, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = context.dp(DualDexTheme.Spacing.section)
@@ -566,7 +693,7 @@ class SettingsScreenView(
             addView(touchControlsLabel)
 
             val isInteractive = settingsManager.isInteractiveBattleControlsEnabled
-            val touchSegment = DualDexComponents.segmentedControl(
+            touchSegment = DualDexComponents.segmentedControl(
                 context = context,
                 items = listOf("Read-Only (Default)", "Allowed"),
                 initialIndex = if (isInteractive) 1 else 0,
@@ -574,17 +701,19 @@ class SettingsScreenView(
                     val enabled = (idx == 1)
                     settingsManager.isInteractiveBattleControlsEnabled = enabled
                     viewModel.setInteractiveBattleControlsEnabled(enabled)
-                    Toast.makeText(
-                        context,
-                        if (enabled) "Verified touch controls allowed when supported" else "Touch controls set to read-only",
-                        Toast.LENGTH_SHORT
-                    ).show()
+                    syncHardcoreAndPolicyStatus()
+                    val msg = when {
+                        enabled && !viewModel.coreCoordinator.raHardcorePolicy.mayUseInteractiveBattleControls ->
+                            "Saved preference, but RetroAchievements Hardcore blocks battle touch controls"
+                        enabled -> "Verified touch controls allowed when supported"
+                        else -> "Touch controls set to read-only"
+                    }
+                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                 }
             )
             addView(touchSegment)
 
-            val touchDisclaimer = TextView(context).apply {
-                text = "Tap-to-select moves is supported in singles battles on the verified Pokémon Heart & Soul 2.0.5 ROM. Every other ROM, and party switching everywhere, stays read-only."
+            touchDisclaimer = TextView(context).apply {
                 setTextColor(DualDexTheme.Color.textDisabled)
                 textSize = DualDexTheme.Type.compact
                 setPadding(0, context.dp(DualDexTheme.Spacing.tight), 0, 0)
@@ -658,7 +787,7 @@ class SettingsScreenView(
             val mappingRows = ControllerMappingSummary.rows(
                 triggerShortcutMode = settingsManager.triggerShortcutMode,
                 swapAB = settingsManager.swapAB
-            )
+            ) + ControllerMappingSummary.MappingRow("Rewind", rewindMappingText())
 
             mappingRows.forEachIndexed { index, rowSpec ->
                 val row = LinearLayout(context).apply {
@@ -674,6 +803,7 @@ class SettingsScreenView(
                     val valTv = TextView(context).apply {
                         if (rowSpec.control == ControllerMappingSummary.CONTROL_L2_R2) triggerMappingValue = this
                         if (rowSpec.control == ControllerMappingSummary.CONTROL_AB) abMappingValue = this
+                        if (rowSpec.control == "Rewind") rewindMappingValue = this
                         text = rowSpec.action
                         setTextColor(DualDexTheme.Color.textSecondary)
                         textSize = DualDexTheme.Type.body
@@ -779,5 +909,6 @@ class SettingsScreenView(
             addView(noticesTv)
         }
         content.addView(aboutCard, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        syncHardcoreAndPolicyStatus()
     }
 }

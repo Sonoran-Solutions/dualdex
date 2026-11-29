@@ -32,6 +32,16 @@ class InputManager {
 
     private val chords = ChordMatcher(DEFAULT_CHORDS)
 
+    /** Enable or disable the `Select + L1` rewind chord without withholding L1 when disabled. */
+    @Volatile
+    var rewindChordEnabled: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                chords.updateChords(if (value) DEFAULT_CHORDS + REWIND_CHORD else DEFAULT_CHORDS)
+            }
+        }
+
     private var l2Held = false
     private var r2Held = false
     private val keyHeld = BooleanArray(Trigger.values().size)
@@ -43,7 +53,9 @@ class InputManager {
 
     companion object {
         const val CHORD_TOGGLE_FAST_FORWARD = "toggle_fast_forward"
+        const val CHORD_REWIND = "rewind"
         val DEFAULT_CHORDS = listOf(ChordMatcher.Chord((1 shl 2) or (1 shl 11), CHORD_TOGGLE_FAST_FORWARD)) // SELECT+R
+        val REWIND_CHORD = ChordMatcher.Chord((1 shl 2) or (1 shl 10), CHORD_REWIND) // SELECT+L
 
         private const val TRIGGER_PRESS = 0.75f
         private const val TRIGGER_RELEASE = 0.35f
@@ -79,8 +91,9 @@ class InputManager {
 
     fun onKeyDown(keyCode: Int, repeatCount: Int = 0): Boolean {
         triggerFor(keyCode)?.let {
-            // Consumed; key-repeat from a held button must not re-trigger a save/load.
-            if (repeatCount == 0) fire(it)
+            // Consumed; key-repeat or a second source on an already-held trigger must not re-fire.
+            val wasHeld = keyHeld[it.ordinal] || axisHeld[it.ordinal]
+            if (repeatCount == 0 && !wasHeld) fire(it)
             setHold(it, keyHeld, true)
             return true
         }
@@ -109,6 +122,14 @@ class InputManager {
         source[t.ordinal] = down
         val after = keyHeld[t.ordinal] || axisHeld[t.ordinal]
         if (before != after) onTriggerHold?.invoke(t, after)
+    }
+
+    /** Clears held trigger tracking on pause, focus loss, or ROM unload without synthesizing presses. */
+    fun resetTriggers() {
+        l2Held = false
+        r2Held = false
+        keyHeld.fill(false)
+        axisHeld.fill(false)
     }
 
     fun onGenericMotionEvent(event: MotionEvent): Boolean {
@@ -143,10 +164,24 @@ class InputManager {
 
     /** Analog L2/R2: fire on the press edge (with hysteresis) so a held trigger fires once. */
     fun onTriggerAxes(l2: Float, r2: Float) {
-        if (!l2Held && l2 > TRIGGER_PRESS) { l2Held = true; fire(Trigger.L2); setHold(Trigger.L2, axisHeld, true) }
-        else if (l2Held && l2 < TRIGGER_RELEASE) { l2Held = false; setHold(Trigger.L2, axisHeld, false) }
-        if (!r2Held && r2 > TRIGGER_PRESS) { r2Held = true; fire(Trigger.R2); setHold(Trigger.R2, axisHeld, true) }
-        else if (r2Held && r2 < TRIGGER_RELEASE) { r2Held = false; setHold(Trigger.R2, axisHeld, false) }
+        if (!l2Held && l2 > TRIGGER_PRESS) {
+            val wasHeld = keyHeld[Trigger.L2.ordinal] || axisHeld[Trigger.L2.ordinal]
+            l2Held = true
+            if (!wasHeld) fire(Trigger.L2)
+            setHold(Trigger.L2, axisHeld, true)
+        } else if (l2Held && l2 < TRIGGER_RELEASE) {
+            l2Held = false
+            setHold(Trigger.L2, axisHeld, false)
+        }
+        if (!r2Held && r2 > TRIGGER_PRESS) {
+            val wasHeld = keyHeld[Trigger.R2.ordinal] || axisHeld[Trigger.R2.ordinal]
+            r2Held = true
+            if (!wasHeld) fire(Trigger.R2)
+            setHold(Trigger.R2, axisHeld, true)
+        } else if (r2Held && r2 < TRIGGER_RELEASE) {
+            r2Held = false
+            setHold(Trigger.R2, axisHeld, false)
+        }
     }
 
     private fun fire(s: Trigger) {

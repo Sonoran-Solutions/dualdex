@@ -50,8 +50,10 @@ import com.dualdex.romhack.ProfileLoader
 import com.dualdex.romhack.RomCompatibilityMessages
 import com.dualdex.romhack.RomHackDetector
 import com.dualdex.romhack.RomHackProfile
+import com.dualdex.settings.RewindHotkey
 import com.dualdex.settings.SettingsManager
 import com.dualdex.settings.TriggerShortcutMode
+import com.dualdex.settings.effectiveRewindHotkey
 import com.dualdex.emulator.TouchOverlayView
 import java.io.File
 import java.io.FileOutputStream
@@ -102,8 +104,47 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         }
     }
 
-    /** L2/R2 (#14): behaviour follows the Settings "L2 / R2 Behavior" mode. */
+    private val rewindInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+    @Volatile private var lastRewindTriggerMs: Long = 0L
+    private val l2PressTracker by lazy {
+        L2TriggerPressTracker(
+            effectiveRewindHotkey = ::currentEffectiveRewindHotkey,
+            triggerShortcutMode = { settingsManager.triggerShortcutMode },
+            onTriggerRewind = ::triggerRewindShortcut,
+            onSetHoldSpeed = { speed ->
+                val held = speed > 0f
+                emulatorView?.holdSpeed = holdSpeedState.onTriggerHold(InputManager.Trigger.L2, held)
+            }
+        )
+    }
+
+    private fun resetActiveTriggerPresses() {
+        l2PressTracker.reset()
+        holdSpeedState.reset()
+        emulatorView?.holdSpeed = 0f
+        emulatorView?.resetTriggerHolds()
+    }
+
+    private fun currentEffectiveRewindHotkey(): RewindHotkey =
+        effectiveRewindHotkey(
+            rewindEnabled = settingsManager.isRewindEnabled,
+            configuredHotkey = settingsManager.rewindHotkey,
+            policy = LibretroCoreCoordinator.defaultInstance.raHardcorePolicy
+        )
+
+    private fun syncEffectiveRewindBinding(syncCoordinatorRewindFlag: Boolean = true) {
+        val effective = currentEffectiveRewindHotkey()
+        emulatorView?.setRewindChordEnabled(effective == RewindHotkey.SELECT_L1)
+        if (syncCoordinatorRewindFlag) {
+            viewModel.syncRewindEnabled { settingsManager.isRewindEnabled }
+        }
+    }
+
+    /** L2/R2 (#14): behaviour follows the Settings "L2 / R2 Behavior" mode (or Rewind L2 hotkey). */
     private fun onControllerShortcut(trigger: InputManager.Trigger) {
+        if (trigger == InputManager.Trigger.L2 && l2PressTracker.onL2ShortcutPressed()) {
+            return
+        }
         when (settingsManager.triggerShortcutMode) {
             TriggerShortcutMode.DISABLED, TriggerShortcutMode.HOLD_SPEED -> Unit
             TriggerShortcutMode.FAST_FORWARD -> {
@@ -114,6 +155,47 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                 Toast.makeText(this, "Speed ${speed}x", Toast.LENGTH_SHORT).show()
             }
             TriggerShortcutMode.QUICK_SAVE_LOAD -> quickStateShortcut(trigger == InputManager.Trigger.L2)
+        }
+    }
+
+    private fun triggerRewindShortcut() {
+        if (!settingsManager.isRewindEnabled || settingsManager.rewindHotkey == RewindHotkey.OFF) {
+            return
+        }
+        val coordinator = LibretroCoreCoordinator.defaultInstance
+        val now = android.os.SystemClock.uptimeMillis()
+        if (!coordinator.raHardcorePolicy.mayUseRewind) {
+            if (now - lastRewindTriggerMs >= 1000L) {
+                lastRewindTriggerMs = now
+                Toast.makeText(
+                    this,
+                    "Rewind is disabled in RetroAchievements Hardcore mode.",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+            return
+        }
+        if (now - lastRewindTriggerMs < 200L) return
+        if (!rewindInFlight.compareAndSet(false, true)) return
+        lastRewindTriggerMs = now
+        lifecycleScope.launch(Dispatchers.IO) {
+            val rewound = try {
+                coordinator.rewindStep()
+            } catch (_: Exception) {
+                false
+            } finally {
+                rewindInFlight.set(false)
+            }
+            if (!rewound) {
+                withContext(Dispatchers.Main) {
+                    val msg = if (!coordinator.raHardcorePolicy.mayUseRewind) {
+                        "Rewind is disabled in RetroAchievements Hardcore mode."
+                    } else {
+                        "No rewind snapshots available"
+                    }
+                    Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
+                }
+            }
         }
     }
 
@@ -461,6 +543,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                     Toast.LENGTH_LONG
                 ).show()
             }
+            syncEffectiveRewindBinding(syncCoordinatorRewindFlag = true)
             viewModel.setBattleAutoOpenEnabled(settingsManager.isBattleAutoOpenEnabled)
             viewModel.setInteractiveBattleControlsEnabled(settingsManager.isInteractiveBattleControlsEnabled)
             viewModel.setMoveTileDamageShown(settingsManager.isMoveTileDamageShown)
@@ -491,10 +574,20 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
             // 6. Setup display UI
             DualDexTheme.style = settingsManager.companionVisualStyle
             setupDisplays()
+            syncEffectiveRewindBinding(syncCoordinatorRewindFlag = false)
+
+            lifecycleScope.launch {
+                LibretroCoreCoordinator.defaultInstance.raHardcoreChanges.collect {
+                    syncEffectiveRewindBinding(syncCoordinatorRewindFlag = false)
+                }
+            }
 
             // Re-apply the remembered speed step whenever the active ROM changes.
             lifecycleScope.launch {
                 viewModel.activeRomIdentity.collect { id ->
+                    if (id == null) {
+                        resetActiveTriggerPresses()
+                    }
                     emulatorView?.setSpeedMultiplier(settingsManager.romSpeed(id?.takeIf { it.isValid }?.storageKey))
                 }
             }
@@ -592,7 +685,10 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                     // onPause()/onResume() pair instead would tear down the render thread for the
                     // whole switch; because opening a ROM does not pause the Activity, the
                     // matching onResume() never arrives and the top screen stays black.
-                    runOnUiThread { emulatorView?.pauseEmulationLoop() }
+                    runOnUiThread {
+                        resetActiveTriggerPresses()
+                        emulatorView?.pauseEmulationLoop()
+                    }
                 },
                 onEmulationResume = {
                     runOnUiThread {
@@ -673,10 +769,16 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
             setSwapAB(settingsManager.swapAB)
             setShortcutHandler(::onControllerShortcut)
             setTriggerHoldHandler(::onTriggerHold)
+            setRewindChordEnabled(currentEffectiveRewindHotkey() == RewindHotkey.SELECT_L1)
             setChordHandler { chord ->
-                if (chord.id == InputManager.CHORD_TOGGLE_FAST_FORWARD) post {
-                    val speed = toggleFastForward()
-                    Toast.makeText(this@MainActivity, "Speed ${speed}x", Toast.LENGTH_SHORT).show()
+                when (chord.id) {
+                    InputManager.CHORD_TOGGLE_FAST_FORWARD -> post {
+                        val speed = toggleFastForward()
+                        Toast.makeText(this@MainActivity, "Speed ${speed}x", Toast.LENGTH_SHORT).show()
+                    }
+                    InputManager.CHORD_REWIND -> post {
+                        triggerRewindShortcut()
+                    }
                 }
             }
         }
@@ -694,6 +796,10 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
     }
 
     private fun onTriggerHold(trigger: InputManager.Trigger, held: Boolean) {
+        if (trigger == InputManager.Trigger.L2) {
+            l2PressTracker.onL2HoldChanged(held)
+            return
+        }
         if (settingsManager.triggerShortcutMode != TriggerShortcutMode.HOLD_SPEED) {
             holdSpeedState.reset()
             emulatorView?.holdSpeed = 0f
@@ -990,10 +1096,16 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         }
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) {
+            resetActiveTriggerPresses()
+        }
+    }
+
     override fun onPause() {
         super.onPause()
-        holdSpeedState.reset()
-        emulatorView?.holdSpeed = 0f
+        resetActiveTriggerPresses()
         emulatorView?.onPause()
         audioDriver.stop()
         // Auto-flush cartridge battery save (.sav) and save auto-resume state on pause
@@ -1024,8 +1136,12 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
 
     private val inputPrefsListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
         emulatorView?.setSwapAB(settingsManager.swapAB)
+        syncEffectiveRewindBinding(syncCoordinatorRewindFlag = true)
         touchOverlay?.mode = settingsManager.touchOverlayMode
         if (settingsManager.triggerShortcutMode != TriggerShortcutMode.HOLD_SPEED) {
+            if (l2PressTracker.activeAction == L2PressAction.HOLD_SPEED) {
+                l2PressTracker.reset()
+            }
             holdSpeedState.reset()
             emulatorView?.holdSpeed = 0f
         }

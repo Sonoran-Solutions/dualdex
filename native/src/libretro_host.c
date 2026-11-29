@@ -736,6 +736,47 @@ bool libretro_host_load_state(const char* save_state_path) {
     return ok;
 }
 
+bool libretro_host_serialize_state_bytes(uint8_t* out_buf, size_t capacity, size_t* out_size) {
+    if (out_size) *out_size = 0;
+    if (libretro_host_is_ra_hardcore_protected()) return false;
+    if (!g_core_handle || !g_is_game_loaded || !out_buf || !p_retro_serialize_size || !p_retro_serialize) {
+        return false;
+    }
+
+    size_t sz = p_retro_serialize_size();
+    if (sz == 0 || sz > DUALDEX_MAX_REWIND_STATE_BYTES || capacity < sz) {
+        return false;
+    }
+
+    if (!p_retro_serialize(out_buf, sz)) {
+        return false;
+    }
+    if (out_size) *out_size = sz;
+    return true;
+}
+
+bool libretro_host_unserialize_state_bytes(const uint8_t* data, size_t size) {
+    if (libretro_host_is_ra_hardcore_protected()) return false;
+    if (!g_core_handle || !g_is_game_loaded || !data || size == 0 ||
+        size > DUALDEX_MAX_REWIND_STATE_BYTES || !p_retro_unserialize) {
+        return false;
+    }
+
+    size_t expected_sz = p_retro_serialize_size ? p_retro_serialize_size() : 0;
+    if (expected_sz == 0 || expected_sz > DUALDEX_MAX_REWIND_STATE_BYTES || size != expected_sz) {
+        return false;
+    }
+
+    bool ok = p_retro_unserialize(data, size);
+    if (ok) {
+#ifdef DUALDEX_WITH_RCHEEVOS
+        ra_bridge_reset(g_ra);
+#endif
+        libretro_host_clear_audio();
+    }
+    return ok;
+}
+
 bool libretro_host_load_save_ram(const char* save_path) {
     if (!g_core_handle || !g_is_game_loaded || !p_retro_get_memory_data || !p_retro_get_memory_size || !save_path) {
         return false;

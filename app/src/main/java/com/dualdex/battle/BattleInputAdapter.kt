@@ -29,7 +29,19 @@ fun interface BattleInputDispatcher {
         delayMs: Long,
         expectedGeneration: Long
     ): Boolean = sendButton(buttonMask, durationMs, delayMs)
+    suspend fun sendAuthorizedButton(
+        buttonMask: Int,
+        durationMs: Long,
+        delayMs: Long,
+        expectedGeneration: Long,
+        authorizeWrite: (() -> Boolean)?
+    ): Boolean = sendAuthorizedButton(buttonMask, durationMs, delayMs, expectedGeneration)
     suspend fun sendFrameButton(buttonMask: Int, settleFrames: Int): Boolean = false
+    suspend fun sendFrameButton(
+        buttonMask: Int,
+        settleFrames: Int,
+        authorizeWrite: (() -> Boolean)?
+    ): Boolean = sendFrameButton(buttonMask, settleFrames)
     suspend fun waitFrames(frames: Int): Boolean = false
     /** Lock-timeout retries of the most recent input session, for acceptance evidence (#175). */
     val writeStats: EdgeWriteStats? get() = null
@@ -56,7 +68,10 @@ class DefaultBattleInputDispatcher(
     private val coordinator: () -> LibretroCoreCoordinator = { LibretroCoreCoordinator.defaultInstance }
 ) : BattleInputDispatcher {
     override val stateGeneration: Long get() = coordinator().stateGeneration
-    override val isInteractiveAllowed: Boolean get() = coordinator().raHardcorePolicy.mayUseInteractiveBattleControls
+    override val isInteractiveAllowed: Boolean
+        get() = coordinator().let {
+            it.raHardcorePolicy.mayUseInteractiveBattleControls && it.interactiveBattleControlsAllowed
+        }
     // Accessed only by the macro owning the router's automation mutex.
     private var inputSession: Pair<LibretroCoreCoordinator, Long>? = null
     private var sessionStats: EdgeWriteStats? = null
@@ -81,9 +96,18 @@ class DefaultBattleInputDispatcher(
         durationMs: Long,
         delayMs: Long,
         expectedGeneration: Long
+    ): Boolean = sendAuthorizedButton(buttonMask, durationMs, delayMs, expectedGeneration, null)
+
+    override suspend fun sendAuthorizedButton(
+        buttonMask: Int,
+        durationMs: Long,
+        delayMs: Long,
+        expectedGeneration: Long,
+        authorizeWrite: (() -> Boolean)?
     ): Boolean {
         val core = coordinator()
         if (!core.raHardcorePolicy.mayUseInteractiveBattleControls ||
+            !core.interactiveBattleControlsAllowed ||
             core.stateGeneration != expectedGeneration) {
             return false
         }
@@ -94,12 +118,13 @@ class DefaultBattleInputDispatcher(
                 durationMs = durationMs,
                 delayMs = delayMs,
                 expectedGeneration = expectedGeneration,
-                coordinator = core
+                coordinator = core,
+                authorizeWrite = authorizeWrite
             ) { _, automatedMask ->
                 if (pressStage) {
                     pressStage = false
                     if (automatedMask != 0) {
-                        if (!writeAuthorizedCombinedMask(core, automatedMask, expectedGeneration)) {
+                        if (!writeAuthorizedCombinedMask(core, automatedMask, expectedGeneration, authorizeWrite)) {
                             throw InputAuthorizationRejected()
                         }
                     } else {
@@ -123,13 +148,14 @@ class DefaultBattleInputDispatcher(
     private fun writeAuthorizedCombinedMask(
         core: LibretroCoreCoordinator,
         automatedMask: Int,
-        generation: Long
+        generation: Long,
+        authorizeWrite: (() -> Boolean)? = null
     ): Boolean {
         repeat(WRITE_ATTEMPTS) { attempt ->
             try {
                 return core.executeExclusive(PRESS_WRITE_TIMEOUT_MS) {
                     if (coordinator() !== core) false
-                    else core.setRoutedCombinedInputLocked(automatedMask, generation)
+                    else core.setRoutedCombinedInputLocked(automatedMask, generation, authorizeWrite)
                 }
             } catch (e: LibretroCoreCoordinator.LockTimeoutException) {
                 val last = attempt + 1 == WRITE_ATTEMPTS
@@ -185,7 +211,12 @@ class DefaultBattleInputDispatcher(
         } ?: false
     }
 
-    private fun writeMask(core: LibretroCoreCoordinator, mask: Int, generation: Long) {
+    private fun writeMask(
+        core: LibretroCoreCoordinator,
+        mask: Int,
+        generation: Long,
+        authorizeWrite: (() -> Boolean)? = null
+    ) {
         val timeoutMs = if (mask == 0) RELEASE_WRITE_TIMEOUT_MS else PRESS_WRITE_TIMEOUT_MS
         try {
             repeat(WRITE_ATTEMPTS) { attempt ->
@@ -196,7 +227,7 @@ class DefaultBattleInputDispatcher(
                         } else {
                             // Check under the same lock as load/switch/Hardcore: a queued press cannot cross a boundary.
                             check(coordinator() === core &&
-                                core.setAuthorizedAutomatedInputLocked(mask, generation)) {
+                                core.setAuthorizedAutomatedInputLocked(mask, generation, authorizeWrite)) {
                                 "Core state or Hardcore policy changed during automated input"
                             }
                         }
@@ -233,12 +264,19 @@ class DefaultBattleInputDispatcher(
         }
     }
 
-    override suspend fun sendFrameButton(buttonMask: Int, settleFrames: Int): Boolean {
+    override suspend fun sendFrameButton(buttonMask: Int, settleFrames: Int): Boolean =
+        sendFrameButton(buttonMask, settleFrames, null)
+
+    override suspend fun sendFrameButton(
+        buttonMask: Int,
+        settleFrames: Int,
+        authorizeWrite: (() -> Boolean)?
+    ): Boolean {
         val (core, generation) = inputSession ?: coordinator().let { it to it.stateGeneration }
         return try {
             ControllerInputRouter.sendAutomatedFrameButton(buttonMask, settleFrames, ::waitFrames) { mask ->
                 // Router state is unlocked before waiting for a boundary between retro_run calls.
-                writeMask(core, mask, generation)
+                writeMask(core, mask, generation, authorizeWrite)
             }
         } catch (e: CancellationException) {
             throw e
@@ -436,14 +474,52 @@ class BattleInputAdapter(
             if (cursor(ui) !in 0..3) abort(BattleInputResult.CursorUnavailable("Battle menu cursor is unknown"))
             return ui
         }
-        suspend fun press(button: Int) {
+        fun isSelectMoveWriteAuthorized(
+            expectedState: BattleUiState,
+            expectedCursor: Int? = null
+        ): Boolean {
+            if (isPaused() ||
+                !dispatcher.isInteractiveAllowed ||
+                dispatcher.stateGeneration != generation ||
+                frameReader() - startFrame >= WATCHDOG_FRAMES
+            ) {
+                return false
+            }
+            val live = reader() ?: return false
+            return live.state == expectedState &&
+                live.inputSafe &&
+                live.battlerIndex == currentUi.battlerIndex &&
+                live.playerBattlerCount == 1 &&
+                live.capabilities.selectMove &&
+                (expectedCursor == null || cursor(live) == expectedCursor)
+        }
+        suspend fun press(
+            button: Int,
+            expectedState: BattleUiState,
+            expectedCursor: Int? = null
+        ) {
             running()
             val settle = if (button == InputManager.BTN_A) 0 else DIRECTION_SETTLE_FRAMES
             trace.pressStarted()
-            val sent = dispatcher.sendFrameButton(button, settle)
+            val sent = dispatcher.sendFrameButton(button, settle) {
+                isSelectMoveWriteAuthorized(expectedState, expectedCursor)
+            }
             trace.pressed(button)
             if (!sent) {
                 running()
+                val live = reader()
+                if (live != null) {
+                    if (live.state != expectedState) {
+                        abort(BattleInputResult.UnexpectedTransition(expectedState, live.state))
+                    }
+                    authority(live)
+                    if (!live.inputSafe) {
+                        abort(BattleInputResult.UnsupportedProfile("Battle input authority changed"))
+                    }
+                    if (expectedCursor != null && cursor(live) != expectedCursor) {
+                        abort(BattleInputResult.CursorUnavailable("Target cursor changed before confirmation"))
+                    }
+                }
                 abort(BattleInputResult.Timeout("Core frames or input dispatch unavailable"))
             }
             running()
@@ -460,7 +536,7 @@ class BattleInputAdapter(
                     if (target and bit == 0) InputManager.BTN_UP else InputManager.BTN_DOWN
                 }
                 val expected = (from and bit.inv()) or (target and bit)
-                press(button)
+                press(button, state, expectedCursor = from)
                 ui = menu(state)
                 if (cursor(ui) != expected) {
                     abort(BattleInputResult.CursorUnavailable("Directional press did not reach the expected cursor"))
@@ -473,7 +549,7 @@ class BattleInputAdapter(
         return dispatcher.withExclusiveAutomation {
             if (currentUi.state == BattleUiState.COMMAND_MENU) {
                 walk(BattleUiState.COMMAND_MENU, 0)
-                press(InputManager.BTN_A)
+                press(InputManager.BTN_A, BattleUiState.COMMAND_MENU, expectedCursor = 0)
                 var observed = read()
                 trace.observed(observed.state)
                 var frames = 0
@@ -490,7 +566,7 @@ class BattleInputAdapter(
                 }
             }
             walk(BattleUiState.MOVE_MENU, slot)
-            press(InputManager.BTN_A)
+            press(InputManager.BTN_A, BattleUiState.MOVE_MENU, expectedCursor = slot)
             val confirmStartFrame = frameReader()
             var nonMenuObserved = false
             for (frames in 0..OBSERVATION_FRAMES) {
@@ -567,7 +643,12 @@ class BattleInputAdapter(
         ensureAuthorized()
         suspend fun sendStep(buttonMask: Int, durationMs: Long, delayMs: Long) {
             ensureAuthorized()
-            val sent = dispatcher.sendAuthorizedButton(buttonMask, durationMs, delayMs, generation)
+            val sent = dispatcher.sendAuthorizedButton(buttonMask, durationMs, delayMs, generation) {
+                val sr = stateReader
+                dispatcher.isInteractiveAllowed &&
+                    dispatcher.stateGeneration == generation &&
+                    (sr == null || sr.invoke()?.let { it.inputSafe && it.capabilities.switchPokemon } == true)
+            }
             if (!sent) {
                 ensureAuthorized()
                 abort(BattleInputResult.Cancelled("Automated input rejected"))
@@ -676,7 +757,12 @@ class BattleInputAdapter(
             }
             dispatcher.sendAuthorizedButton(
                 InputManager.BTN_B, BTN_PRESS_DURATION_MS, BTN_INTER_DELAY_MS, generation
-            )
+            ) {
+                val sr = stateReader
+                dispatcher.isInteractiveAllowed &&
+                    dispatcher.stateGeneration == generation &&
+                    (sr == null || sr.invoke()?.inputSafe == true)
+            }
         }
     }
 

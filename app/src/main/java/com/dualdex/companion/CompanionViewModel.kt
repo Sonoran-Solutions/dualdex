@@ -53,6 +53,151 @@ internal data class SessionObservationToken(
     val compatibility: RuntimeRomTrust
 )
 
+/**
+ * Single serialized, coalescing/reconciling writer for syncing the persisted rewind preference to
+ * [LibretroCoreCoordinator]. Guarantees at most one apply cycle runs at a time, always reads the
+ * latest preference on each attempt, catches coordinator timeout/contention exceptions without
+ * crashing (rethrowing [CancellationException]), and retries with bounded exponential backoff
+ * while dirty until converged or cancelled.
+ */
+internal class RewindPreferenceSynchronizer(
+    private val scope: CoroutineScope,
+    private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val retryDelayMs: Long = 100L,
+    private val maxRetryDelayMs: Long = 2_000L,
+    private val onError: (String, Throwable) -> Unit = { msg, t ->
+        android.util.Log.w("DualDex", msg, t)
+    },
+    private val applyToCore: (Boolean) -> Unit
+) {
+    private val stateLock = Any()
+    private var dirty = false
+    private var workerRunning = false
+    private var latestReader: (() -> Boolean)? = null
+    @Volatile
+    private var activeJob: Job? = null
+
+    fun requestSync(readLatestEnabled: () -> Boolean) {
+        val shouldLaunch: Boolean
+        synchronized(stateLock) {
+            latestReader = readLatestEnabled
+            dirty = true
+            shouldLaunch = !workerRunning
+            if (shouldLaunch) {
+                workerRunning = true
+            }
+        }
+        if (shouldLaunch) {
+            val job = scope.launch(dispatcher, start = CoroutineStart.LAZY) {
+                runSyncLoop()
+            }
+            synchronized(stateLock) {
+                activeJob = job
+            }
+            job.start()
+        }
+    }
+
+    internal suspend fun awaitIdleForTest() {
+        while (true) {
+            val job = synchronized(stateLock) {
+                if (!workerRunning && !dirty) return
+                activeJob
+            }
+            job?.join()
+        }
+    }
+
+    private suspend fun runSyncLoop() {
+        var exitedNormally = false
+        var consecutiveFailures = 0
+        try {
+            while (true) {
+                val reader: (() -> Boolean)?
+                synchronized(stateLock) {
+                    if (!dirty) {
+                        workerRunning = false
+                        exitedNormally = true
+                        return
+                    }
+                    dirty = false
+                    reader = latestReader
+                }
+                if (reader == null) continue
+
+                val target: Boolean? = try {
+                    reader()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    onError("Failed reading latest rewind preference (attempt ${consecutiveFailures + 1})", e)
+                    null
+                }
+
+                val succeeded = if (target == null) {
+                    false
+                } else {
+                    try {
+                        applyToCore(target)
+                        true
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: IllegalStateException) {
+                        onError("Rewind preference sync timed out or contended (attempt ${consecutiveFailures + 1})", e)
+                        false
+                    } catch (e: java.util.concurrent.TimeoutException) {
+                        onError("Rewind preference sync timed out (attempt ${consecutiveFailures + 1})", e)
+                        false
+                    } catch (e: Exception) {
+                        onError("Rewind preference sync failed (attempt ${consecutiveFailures + 1})", e)
+                        false
+                    }
+                }
+
+                var verified = false
+                if (succeeded && target != null) {
+                    val currentAfter: Boolean? = try {
+                        reader()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        onError("Failed verifying latest rewind preference after apply (attempt ${consecutiveFailures + 1})", e)
+                        null
+                    }
+                    if (currentAfter != null) {
+                        verified = true
+                        consecutiveFailures = 0
+                        if (currentAfter != target) {
+                            synchronized(stateLock) {
+                                dirty = true
+                            }
+                        }
+                    }
+                }
+                if (!verified) {
+                    consecutiveFailures++
+                    synchronized(stateLock) {
+                        dirty = true
+                    }
+                    if (retryDelayMs > 0L) {
+                        val shift = (consecutiveFailures - 1).coerceAtMost(4)
+                        val backoffMs = (retryDelayMs shl shift).coerceAtMost(maxRetryDelayMs)
+                        delay(backoffMs)
+                    } else {
+                        kotlinx.coroutines.yield()
+                    }
+                }
+            }
+        } finally {
+            if (!exitedNormally) {
+                synchronized(stateLock) {
+                    workerRunning = false
+                }
+            }
+        }
+    }
+}
+
 enum class CompanionTab(val title: String) {
     // Existing screen identities remain stable for direct navigation callers.
     HOME("Library"),
@@ -74,7 +219,8 @@ enum class CompanionTab(val title: String) {
 class CompanionViewModel(
     private val scope: CoroutineScope = CoroutineScope(Dispatchers.Default + SupervisorJob()),
     var coreCoordinator: LibretroCoreCoordinator = LibretroCoreCoordinator.defaultInstance,
-    nuzlockeStore: NuzlockeStore? = null
+    nuzlockeStore: NuzlockeStore? = null,
+    vanillaTouchBattleControllerFactory: ((com.dualdex.battle.BattleInputDispatcher) -> com.dualdex.battle.VanillaTouchBattleController)? = null
 ) {
     /**
      * Session setters and observation publication share this monitor. Polling takes the core
@@ -186,12 +332,298 @@ class CompanionViewModel(
     private val _battleUiSnapshot = MutableStateFlow(com.dualdex.battle.BattleUiSnapshot())
     val battleUiSnapshot: StateFlow<com.dualdex.battle.BattleUiSnapshot> = _battleUiSnapshot.asStateFlow()
 
+    private val _vanillaIsWildBattle = MutableStateFlow(false)
+
     var battleInputAdapter: com.dualdex.battle.BattleInputAdapter = com.dualdex.battle.BattleInputAdapter(
         dispatcher = com.dualdex.battle.DefaultBattleInputDispatcher { coreCoordinator },
         isPaused = { !coreCoordinator.emulationRunning || !coreCoordinator.raHardcorePolicy.mayUseInteractiveBattleControls },
         frameReader = { coreCoordinator.completedFrames },
         stateReader = { readBattleUiSnapshot() }
     )
+
+    internal val vanillaTouchDispatcher: com.dualdex.battle.BattleInputDispatcher =
+        com.dualdex.battle.DefaultBattleInputDispatcher { coreCoordinator }
+
+    var vanillaTouchBattleController: com.dualdex.battle.VanillaTouchBattleController =
+        vanillaTouchBattleControllerFactory?.invoke(vanillaTouchDispatcher)
+            ?: com.dualdex.battle.VanillaTouchBattleController(dispatcher = vanillaTouchDispatcher)
+
+    /**
+     * Authoritative live reader seams for vanilla wild-battle flags and battle party-menu cursor.
+     * Both default to null so unimplemented/unverified reads fail closed without guessing.
+     */
+    internal var vanillaWildBattleProvider: ((gameId: Int, romSha256: String) -> Boolean?)? = null
+    internal var vanillaPartyMenuCursorProvider: ((gameId: Int, romSha256: String) -> Int?)? = null
+
+    fun isVanillaTouchBattleSupported(): Boolean =
+        isVanillaGen3Verified(_activeProfile.value, _runtimeRomTrust.value)
+
+    fun isVanillaTouchBattleActive(): Boolean =
+        isVanillaTouchBattleSupported() &&
+            _isInteractiveBattleControlsEnabled.value &&
+            coreCoordinator.raHardcorePolicy.mayUseInteractiveBattleControls
+
+    fun hasVerifiedVanillaPartyCursor(): Boolean {
+        val identity = _activeRomIdentity.value ?: return false
+        val profile = _activeProfile.value
+        if (!profile.partyCursorVerified || !profile.partySwitchVerified || !profile.partyActionMenuVerified) {
+            return false
+        }
+        val provider = vanillaPartyMenuCursorProvider ?: return false
+        return isVanillaGen3Verified(profile, _runtimeRomTrust.value) &&
+            provider(profile.gameId, identity.sha256) != null
+    }
+
+    fun isVanillaSwitchEligible(uiSnap: com.dualdex.battle.BattleUiSnapshot = _battleUiSnapshot.value): Boolean =
+        isVanillaTouchBattleActive() &&
+            uiSnap.playerBattlerCount == 1 &&
+            (uiSnap.state == com.dualdex.battle.BattleUiState.COMMAND_MENU ||
+                uiSnap.state == com.dualdex.battle.BattleUiState.PARTY_MENU) &&
+            hasVerifiedVanillaPartyCursor()
+
+    fun currentVanillaTouchActionAvailability(): com.dualdex.battle.BattleTouchActionAvailability {
+        val profile = _activeProfile.value
+        val trust = _runtimeRomTrust.value
+        val identity = _activeRomIdentity.value
+        val userEnabled = _isInteractiveBattleControlsEnabled.value &&
+            coreCoordinator.raHardcorePolicy.mayUseInteractiveBattleControls
+        val verified = identity != null &&
+            trust.mayReadBattleState &&
+            identity.sha256.equals(trust.activeRomSha256, ignoreCase = true) &&
+            isVanillaGen3Verified(profile, trust)
+        if (!verified || identity == null) {
+            return com.dualdex.battle.BattleTouchActionAvailability.from(
+                com.dualdex.battle.VanillaBattleControlContext(
+                    exactRuntimeVerified = false,
+                    userEnabled = userEnabled,
+                    inBattle = false,
+                    isWildBattle = false,
+                    playerBattlerCount = null,
+                    uiState = com.dualdex.battle.BattleUiState.UNKNOWN,
+                    activePartySlot = -1,
+                    partyPids = emptyList(),
+                    partyAliveMask = emptyList(),
+                    partyMenuCursorSlot = null,
+                    moveSlotOccupied = emptyList(),
+                    partyMenuCursorSupported = false
+                )
+            )
+        }
+        val uiSnap = _battleUiSnapshot.value
+        val party = _playerParty.value
+        val activeSlot = _activePlayerBattlerIndex.value
+        val activeMon = party.getOrNull(activeSlot)?.takeIf { it.isValid && !it.isEmpty }
+        val moveSlotOccupied = if (activeMon != null) {
+            (0 until 4).map { idx -> (activeMon.moves.getOrNull(idx) ?: 0) > 0 }
+        } else {
+            emptyList()
+        }
+        val isWild = vanillaWildBattleProvider?.invoke(profile.gameId, identity.sha256)
+            ?: _vanillaIsWildBattle.value
+        val partyCursor = vanillaPartyMenuCursorProvider?.invoke(profile.gameId, identity.sha256)
+        val partyCursorSupported = profile.partyCursorVerified &&
+            profile.partySwitchVerified &&
+            profile.partyActionMenuVerified &&
+            vanillaPartyMenuCursorProvider != null
+        return com.dualdex.battle.BattleTouchActionAvailability.from(
+            com.dualdex.battle.VanillaBattleControlContext(
+                exactRuntimeVerified = true,
+                userEnabled = userEnabled,
+                inBattle = _isInBattle.value,
+                isWildBattle = isWild,
+                playerBattlerCount = uiSnap.playerBattlerCount,
+                uiState = uiSnap.state,
+                activePartySlot = activeSlot,
+                partyPids = party.map { if (it.isValid && !it.isEmpty) it.pid else 0L },
+                partyAliveMask = party.map { it.isValid && !it.isEmpty && it.currentHp > 0 },
+                partyMenuCursorSlot = partyCursor,
+                moveSlotOccupied = moveSlotOccupied,
+                partyMenuCursorSupported = partyCursorSupported
+            )
+        )
+    }
+
+    internal fun buildVanillaBattleControlContext(): com.dualdex.battle.VanillaBattleControlContext {
+        fun closedContext(
+            userEnabled: Boolean = false,
+            stateGeneration: Long = 0L
+        ) = com.dualdex.battle.VanillaBattleControlContext(
+            exactRuntimeVerified = false,
+            userEnabled = userEnabled,
+            inBattle = false,
+            isWildBattle = false,
+            playerBattlerCount = null,
+            uiState = com.dualdex.battle.BattleUiState.UNKNOWN,
+            activePartySlot = -1,
+            partyPids = emptyList(),
+            partyAliveMask = emptyList(),
+            partyMenuCursorSlot = null,
+            moveSlotOccupied = emptyList(),
+            partyMenuCursorSupported = false,
+            battlePresence = com.dualdex.battle.BattlePresence.UNKNOWN,
+            stateGeneration = stateGeneration
+        )
+        return try {
+            coreCoordinator.executeExclusive(50L) {
+                synchronized(observationSessionLock) {
+                    val identity = _activeRomIdentity.value
+                    val trust = _runtimeRomTrust.value
+                    val profile = _activeProfile.value
+                    val loaded = coreCoordinator.loadedRomSnapshotLocked()
+                    val sessionMatches = identity != null &&
+                        trust.mayReadBattleState &&
+                        loaded.status == LoadedRomStatus.BOUND &&
+                        loaded.sha256.equals(identity.sha256, ignoreCase = true) &&
+                        loaded.sha256.equals(trust.activeRomSha256, ignoreCase = true)
+                    val userEnabled = _isInteractiveBattleControlsEnabled.value &&
+                        coreCoordinator.raHardcorePolicy.mayUseInteractiveBattleControls
+                    if (!sessionMatches || !isVanillaGen3Verified(profile, trust)) {
+                        return@synchronized closedContext(
+                            userEnabled = userEnabled,
+                            stateGeneration = coreCoordinator.stateGeneration
+                        )
+                    }
+
+                    val expectedGen = loaded.coreGeneration
+                    if (expectedGen != coreCoordinator.stateGeneration) {
+                        return@synchronized closedContext(
+                            userEnabled = userEnabled,
+                            stateGeneration = coreCoordinator.stateGeneration
+                        )
+                    }
+
+                    val presence = com.dualdex.battle.BattlePresence.fromNativeCode(
+                        coreCoordinator.readBattlePresence(profile.gameId)
+                    )
+                    if (coreCoordinator.stateGeneration != expectedGen) {
+                        return@synchronized closedContext(
+                            userEnabled = userEnabled,
+                            stateGeneration = coreCoordinator.stateGeneration
+                        )
+                    }
+                    if (presence != com.dualdex.battle.BattlePresence.OBSERVED) {
+                        return@synchronized com.dualdex.battle.VanillaBattleControlContext(
+                            exactRuntimeVerified = true,
+                            userEnabled = userEnabled,
+                            inBattle = false,
+                            isWildBattle = false,
+                            playerBattlerCount = null,
+                            uiState = com.dualdex.battle.BattleUiState.UNKNOWN,
+                            activePartySlot = -1,
+                            partyPids = emptyList(),
+                            partyAliveMask = emptyList(),
+                            partyMenuCursorSlot = null,
+                            moveSlotOccupied = emptyList(),
+                            partyMenuCursorSupported = false,
+                            battlePresence = presence,
+                            stateGeneration = expectedGen
+                        )
+                    }
+
+                    val parsedUi = coreCoordinator.readBattleUiState(profile.gameId)
+                        ?.let { com.dualdex.battle.BattleUiSnapshot.fromNativePacked(it) }
+                    val partySlots = coreCoordinator.readPartyFromCore(profile.gameId)
+                        ?.map { it?.takeIf { mon -> mon.isValid && !mon.isEmpty } }
+                    val activeSlot = if (partySlots != null) {
+                        coreCoordinator.getActiveBattlerSlot(profile.gameId)
+                    } else {
+                        -1
+                    }
+                    val activeMon = if (partySlots != null && activeSlot in partySlots.indices) {
+                        partySlots[activeSlot]
+                    } else {
+                        null
+                    }
+                    if (coreCoordinator.stateGeneration != expectedGen ||
+                        parsedUi == null ||
+                        partySlots == null ||
+                        activeMon == null
+                    ) {
+                        val currentGen = coreCoordinator.stateGeneration
+                        return@synchronized com.dualdex.battle.VanillaBattleControlContext(
+                            exactRuntimeVerified = true,
+                            userEnabled = userEnabled,
+                            inBattle = true,
+                            isWildBattle = false,
+                            playerBattlerCount = null,
+                            uiState = com.dualdex.battle.BattleUiState.UNKNOWN,
+                            activePartySlot = -1,
+                            partyPids = emptyList(),
+                            partyAliveMask = emptyList(),
+                            partyMenuCursorSlot = null,
+                            moveSlotOccupied = emptyList(),
+                            partyMenuCursorSupported = false,
+                            battlePresence = if (currentGen == expectedGen) {
+                                com.dualdex.battle.BattlePresence.OBSERVED
+                            } else {
+                                com.dualdex.battle.BattlePresence.UNKNOWN
+                            },
+                            stateGeneration = currentGen
+                        )
+                    }
+
+                    val moveSlotOccupied = (0 until 4).map { idx ->
+                        (activeMon.moves.getOrNull(idx) ?: 0) > 0
+                    }
+                    val loadedSha = loaded.sha256.orEmpty()
+                    val isWild = vanillaWildBattleProvider?.invoke(profile.gameId, loadedSha) ?: false
+                    val partyCursor = vanillaPartyMenuCursorProvider?.invoke(profile.gameId, loadedSha)
+                    val partyCursorSupported = profile.partyCursorVerified &&
+                        profile.partySwitchVerified &&
+                        profile.partyActionMenuVerified &&
+                        vanillaPartyMenuCursorProvider != null
+
+                    com.dualdex.battle.VanillaBattleControlContext(
+                        exactRuntimeVerified = true,
+                        userEnabled = userEnabled,
+                        inBattle = true,
+                        isWildBattle = isWild,
+                        playerBattlerCount = parsedUi.playerBattlerCount,
+                        uiState = parsedUi.state,
+                        activePartySlot = activeSlot,
+                        partyPids = partySlots.map { it?.pid ?: 0L },
+                        partyAliveMask = partySlots.map { it != null && it.currentHp > 0 },
+                        partyMenuCursorSlot = partyCursor,
+                        moveSlotOccupied = moveSlotOccupied,
+                        partyMenuCursorSupported = partyCursorSupported,
+                        battlePresence = com.dualdex.battle.BattlePresence.OBSERVED,
+                        stateGeneration = expectedGen
+                    )
+                }
+            }
+        } catch (_: LibretroCoreCoordinator.LockTimeoutException) {
+            closedContext()
+        }
+    }
+
+    suspend fun selectVanillaMove(moveIndex: Int): com.dualdex.battle.TouchBattleOutcome =
+        vanillaTouchBattleController.selectMove(moveIndex) { buildVanillaBattleControlContext() }
+
+    suspend fun openVanillaBag(): com.dualdex.battle.TouchBattleOutcome =
+        vanillaTouchBattleController.openBag { buildVanillaBattleControlContext() }
+
+    suspend fun runFromVanillaBattle(): com.dualdex.battle.TouchBattleOutcome =
+        vanillaTouchBattleController.runFromBattle { buildVanillaBattleControlContext() }
+
+    /**
+     * Executes [runFromVanillaBattle] and evaluates post-run feedback against the tri-state
+     * [com.dualdex.battle.BattlePresence] on the exact same [LibretroCoreCoordinator.stateGeneration].
+     */
+    internal suspend fun executeVanillaRun(): Pair<com.dualdex.battle.TouchBattleOutcome, String?> {
+        val (outcome, actionGen) = vanillaTouchBattleController.runFromBattleWithGeneration {
+            buildVanillaBattleControlContext()
+        }
+        if (outcome != com.dualdex.battle.TouchBattleOutcome.Accepted) {
+            return outcome to null
+        }
+        val postCtx = withContext(Dispatchers.IO) {
+            buildVanillaBattleControlContext()
+        }
+        return outcome to formatVanillaRunFeedback(actionGen, postCtx)
+    }
+
+    suspend fun switchVanillaPokemon(targetPid: Long): com.dualdex.battle.TouchBattleOutcome =
+        vanillaTouchBattleController.switchToPokemon(targetPid) { buildVanillaBattleControlContext() }
 
     internal fun readBattleUiSnapshot(): com.dualdex.battle.BattleUiSnapshot? = try {
         coreCoordinator.executeExclusive(50L) {
@@ -218,6 +650,9 @@ class CompanionViewModel(
                 }
 
                 val profile = _activeProfile.value
+                if (!trust.mayReadBattleState || !profile.battleUiVerified) {
+                    return@synchronized com.dualdex.battle.BattleUiSnapshot()
+                }
                 val raw = com.dualdex.battle.BattleUiSnapshot.fromNativePacked(
                     coreCoordinator.readBattleUiState(profile.gameId) ?: return@synchronized null
                 )
@@ -606,6 +1041,7 @@ class CompanionViewModel(
     private val nuzlockeQueueListener: (String, Long, Result<Unit>) -> Unit = ::onNuzlockeWriteFinished
 
     init {
+        coreCoordinator.setInteractiveBattleControlsAllowed(_isInteractiveBattleControlsEnabled.value)
         nuzlockeStore?.let { store ->
             nuzlockeWriteQueue = NuzlockeWriteQueue.sharedFor(store).also {
                 it.addWeakListener(nuzlockeQueueListener)
@@ -1400,7 +1836,14 @@ class CompanionViewModel(
             _enemyStatStages.value = com.dualdex.battle.StatStages.fromRawArray(eStages)
 
             readBattleUiSnapshot()?.let { _battleUiSnapshot.value = it }
+            val loadedSha = _activeRomIdentity.value?.sha256
+            _vanillaIsWildBattle.value = if (loadedSha != null && isVanillaGen3Verified(_activeProfile.value, _runtimeRomTrust.value)) {
+                vanillaWildBattleProvider?.invoke(gameId, loadedSha) ?: false
+            } else {
+                false
+            }
         } else {
+            _vanillaIsWildBattle.value = false
             if (_activeEnemyMemberIndex.value != -1) {
                 _activeEnemyMemberIndex.value = -1
             }
@@ -1670,6 +2113,7 @@ class CompanionViewModel(
         }
         _playerStatStages.value = null
         _enemyStatStages.value = null
+        _vanillaIsWildBattle.value = false
         if (_battleUiSnapshot.value != com.dualdex.battle.BattleUiSnapshot()) {
             _battleUiSnapshot.value = com.dualdex.battle.BattleUiSnapshot()
         }
@@ -1700,12 +2144,27 @@ class CompanionViewModel(
         generationWatcherJob = null
     }
 
+    internal val rewindPreferenceSynchronizer = RewindPreferenceSynchronizer(
+        scope = scope
+    ) { enabled ->
+        coreCoordinator.setRewindEnabled(enabled)
+    }
+
+    /**
+     * Serialized, coalescing entrypoint for syncing the latest persisted rewind enabled flag to
+     * [coreCoordinator]. Shared by [com.dualdex.MainActivity] and [com.dualdex.companion.ui.SettingsScreenView].
+     */
+    fun syncRewindEnabled(readLatestEnabled: () -> Boolean) {
+        rewindPreferenceSynchronizer.requestSync(readLatestEnabled)
+    }
+
     fun setBattleAutoOpenEnabled(enabled: Boolean) {
         _isBattleAutoOpenEnabled.value = enabled
     }
 
     fun setInteractiveBattleControlsEnabled(enabled: Boolean) {
         _isInteractiveBattleControlsEnabled.value = enabled
+        coreCoordinator.setInteractiveBattleControlsAllowed(enabled)
     }
 
     fun setMoveTileDamageShown(shown: Boolean) {
@@ -1756,6 +2215,7 @@ class CompanionViewModel(
             _playerStatStages.value = null
             _enemyStatStages.value = null
             _battleUiSnapshot.value = com.dualdex.battle.BattleUiSnapshot()
+            _vanillaIsWildBattle.value = false
         }
     }
 
@@ -1779,6 +2239,7 @@ class CompanionViewModel(
             _playerStatStages.value = null
             _enemyStatStages.value = null
             _battleUiSnapshot.value = com.dualdex.battle.BattleUiSnapshot()
+            _vanillaIsWildBattle.value = false
         }
     }
 
@@ -1809,19 +2270,67 @@ class CompanionViewModel(
         _battleUiSnapshot.value = snapshot
     }
 
-    private companion object {
-        const val HNS_GAME_ID = 8
-        const val ROWE_2_1_9_1_GAME_ID = 10
-        const val HNS_205_SHA256 = "edf76ecf2a1c23a65c62ab63b1c0e775965978c81baeed20e249e96b3417679b"
-        const val HNS_BATTLE_TYPE_FLAGS_ADDR = 0x020000AC
-        const val HNS_BATTLERS_COUNT_ADDR = 0x020000B0
-        const val HNS_BATTLE_TYPE_DOUBLE = 1 shl 0
-        const val HNS_BATTLE_TYPE_LINK = 1 shl 1
-        const val HNS_BATTLE_TYPE_TRAINER = 1 shl 3
-        const val HNS_BATTLE_TYPE_MULTI = 1 shl 6
-        const val HNS_BATTLE_TYPE_TWO_OPPONENTS = 1 shl 15
-        const val HNS_BATTLE_TYPE_INGAME_PARTNER = 1 shl 22
-        const val HNS_BATTLE_TYPE_MULTI_MASK =
+    companion object {
+        internal fun formatVanillaRunFeedback(
+            actionGeneration: Long,
+            postCtx: com.dualdex.battle.VanillaBattleControlContext
+        ): String {
+            val sameGeneration = postCtx.stateGeneration == actionGeneration
+            val confirmedOutOfBattle = postCtx.exactRuntimeVerified &&
+                sameGeneration &&
+                !postCtx.inBattle &&
+                postCtx.battlePresence == com.dualdex.battle.BattlePresence.NOT_OBSERVED
+            return when {
+                confirmedOutOfBattle -> "Ran from battle"
+                postCtx.exactRuntimeVerified &&
+                    sameGeneration &&
+                    postCtx.inBattle &&
+                    postCtx.battlePresence == com.dualdex.battle.BattlePresence.OBSERVED -> "Sent Run input"
+                else -> "Run input sent — battle state unconfirmed"
+            }
+        }
+
+        private val VANILLA_GEN3_TOUCH_SHA256_BY_GAME_ID: Map<Int, Set<String>> = mapOf(
+            // vanilla_emerald (GAME_EMERALD = 1)
+            1 to setOf("a9dec84dfe7f62ab2220bafaef7479da0929d066ece16a6885f6226db19085af"),
+            // vanilla_firered Rev 0 & Rev 1 (GAME_FIRERED = 2)
+            2 to setOf(
+                "3d0c79f1627022e18765766f6cb5ea067f6b5bf7dca115552189ad65a5c3a8ac",
+                "729041b940afe031302d630fdbe57c0c145f3f7b6d9b8eca5e98678d0ca4d059"
+            )
+        )
+
+        /**
+         * True only for exact-verified vanilla FireRed (Rev 0 / Rev 1) and vanilla Emerald builds
+         * whose profile, metadata layout, and running ROM SHA-256 all match the verified allowlist.
+         */
+        fun isVanillaGen3Verified(
+            profile: RomHackProfile,
+            runtimeTrust: RuntimeRomTrust?
+        ): Boolean {
+            if (runtimeTrust?.mayReadBattleState != true) return false
+            if (!profile.battleStateReadVerified || !profile.battleUiVerified || !profile.interactiveControlsVerified) {
+                return false
+            }
+            if (!profile.isSupportedVanillaGen3()) return false
+            if (profile.id != "vanilla_firered" && profile.id != "vanilla_emerald") return false
+            val activeSha = runtimeTrust.activeRomSha256?.takeIf { it.isNotBlank() }?.lowercase() ?: return false
+            if (profile.sha256Hashes.none { it.equals(activeSha, ignoreCase = true) }) return false
+            return VANILLA_GEN3_TOUCH_SHA256_BY_GAME_ID[profile.gameId]?.contains(activeSha) == true
+        }
+
+        private const val HNS_GAME_ID = 8
+        private const val ROWE_2_1_9_1_GAME_ID = 10
+        private const val HNS_205_SHA256 = "edf76ecf2a1c23a65c62ab63b1c0e775965978c81baeed20e249e96b3417679b"
+        private const val HNS_BATTLE_TYPE_FLAGS_ADDR = 0x020000AC
+        private const val HNS_BATTLERS_COUNT_ADDR = 0x020000B0
+        private const val HNS_BATTLE_TYPE_DOUBLE = 1 shl 0
+        private const val HNS_BATTLE_TYPE_LINK = 1 shl 1
+        private const val HNS_BATTLE_TYPE_TRAINER = 1 shl 3
+        private const val HNS_BATTLE_TYPE_MULTI = 1 shl 6
+        private const val HNS_BATTLE_TYPE_TWO_OPPONENTS = 1 shl 15
+        private const val HNS_BATTLE_TYPE_INGAME_PARTNER = 1 shl 22
+        private const val HNS_BATTLE_TYPE_MULTI_MASK =
             HNS_BATTLE_TYPE_MULTI or HNS_BATTLE_TYPE_TWO_OPPONENTS or HNS_BATTLE_TYPE_INGAME_PARTNER or HNS_BATTLE_TYPE_LINK
     }
 }

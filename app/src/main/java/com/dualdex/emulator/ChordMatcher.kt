@@ -7,9 +7,16 @@ package com.dualdex.emulator
  * key is withheld from the game, and only until it is released, so SELECT alone (or SELECT held
  * while walking) still reaches the game.
  */
-class ChordMatcher(private val chords: List<Chord>) {
+class ChordMatcher(chords: List<Chord>) {
 
     data class Chord(val mask: Int, val id: String)
+
+    @Volatile
+    private var chords: List<Chord> = chords
+
+    fun updateChords(newChords: List<Chord>) {
+        chords = newChords
+    }
 
     var held = 0
         private set

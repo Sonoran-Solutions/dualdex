@@ -64,7 +64,8 @@ data class LoadedRomSnapshot(
  */
 open class LibretroCoreCoordinator(
     var bridge: LibretroCoreBridge? = null,
-    val lock: ReentrantLock = ReentrantLock(true)
+    val lock: ReentrantLock = ReentrantLock(true),
+    val rewindBuffer: RewindBuffer = RewindBuffer()
 ) {
     /** Owner thread for every libretro call this coordinator makes; see the class KDoc. */
     internal var coreThread = EmulatorThreadExecutor("DualDexEmuCore")
@@ -73,8 +74,9 @@ open class LibretroCoreCoordinator(
     internal constructor(
         bridge: LibretroCoreBridge? = null,
         coreIdleTimeoutMs: Long,
-        lock: ReentrantLock = ReentrantLock(true)
-    ) : this(bridge, lock) {
+        lock: ReentrantLock = ReentrantLock(true),
+        rewindBuffer: RewindBuffer = RewindBuffer()
+    ) : this(bridge, lock, rewindBuffer) {
         coreThread = EmulatorThreadExecutor("DualDexEmuCore", coreIdleTimeoutMs)
     }
 
@@ -209,6 +211,12 @@ open class LibretroCoreCoordinator(
                 // before a reset starts a protected run.
                 advanceGeneration()
             }
+            rewindBuffer.bindSession(loadedRomSha256, stateGeneration)
+            rewindFrameCounter = 0L
+        }
+        rewindBuffer.enforceHardcorePolicy(policy)
+        if (!policy.mayUseRewind) {
+            rewindFrameCounter = 0L
         }
         syncRaHardcoreProtectedNative(isPolicyProtected(policy))
         if (changed && bridge == null) {
@@ -221,12 +229,73 @@ open class LibretroCoreCoordinator(
             ?.let { RaRom(it, stateGeneration) }
         val policy = RaHardcorePolicy(raHardcoreArmed && rom != null)
         _raHardcore.value = policy
+        rewindBuffer.enforceHardcorePolicy(policy)
+        if (!policy.mayUseRewind) {
+            rewindFrameCounter = 0L
+        }
         syncRaHardcoreProtectedNative(isPolicyProtected(policy))
         _raRom.value = rom
     }
 
     @Volatile var emulationRunning = false
         internal set
+    @Volatile private var _rewindEnabled = false
+    private val pendingRewindEnabled = java.util.concurrent.atomic.AtomicReference<Boolean?>(null)
+    val rewindEnabled: Boolean
+        get() = _rewindEnabled
+    private var rewindFrameCounter = 0L
+
+    /**
+     * Leaf policy lock serializing interactive battle-control permission changes against native
+     * automated button writes (strict lock order: core.lock -> interactivePolicyLock ->
+     * ControllerInputRouter.lock). Never acquires core.lock or observationSessionLock.
+     */
+    private val interactivePolicyLock = Any()
+    @Volatile private var _interactiveBattleControlsAllowed = true
+    val interactiveBattleControlsAllowed: Boolean
+        get() = _interactiveBattleControlsAllowed
+
+    fun setInteractiveBattleControlsAllowed(allowed: Boolean) {
+        synchronized(interactivePolicyLock) {
+            _interactiveBattleControlsAllowed = allowed
+            if (!allowed) {
+                ControllerInputRouter.revokeAutomatedMaskAndSync(this)
+            }
+        }
+    }
+
+    init {
+        rewindBuffer.setEnabled(_rewindEnabled)
+        rewindBuffer.enforceHardcorePolicy(raHardcorePolicy)
+    }
+
+    private fun applyRewindEnabledLocked(enabled: Boolean) {
+        check(ownsCore())
+        _rewindEnabled = enabled
+        if (!enabled) {
+            rewindFrameCounter = 0L
+        }
+        rewindBuffer.setEnabled(enabled)
+        if (enabled) {
+            rewindBuffer.bindSession(loadedRomSha256, stateGeneration)
+        } else {
+            rewindBuffer.clear()
+        }
+    }
+
+    private fun reconcilePendingRewindEnabledLocked() {
+        val pending = pendingRewindEnabled.getAndSet(null) ?: return
+        applyRewindEnabledLocked(pending)
+    }
+
+    fun setRewindEnabled(enabled: Boolean) {
+        pendingRewindEnabled.set(enabled)
+        executeExclusive {
+            reconcilePendingRewindEnabledLocked()
+        }
+    }
+
+    fun rewindStats(): RewindStats = rewindBuffer.peekStats()
     private val _frameCompletions = MutableStateFlow(0L)
     val frameCompletions = _frameCompletions.asStateFlow()
     val completedFrames: Long get() = frameCompletions.value
@@ -395,12 +464,16 @@ open class LibretroCoreCoordinator(
                 return@onCoreThread false
             }
             val coreBridge = bridge
-            if (coreBridge != null) {
+            val didStep = if (coreBridge != null) {
                 coreBridge.stepFrame()
             } else {
                 LibretroHost.nativeStepFrame()
                 true
             }
+            if (didStep) {
+                captureRewindSnapshotOnCoreThreadIfDue()
+            }
+            didStep
         }
         // Published by the core owner (the lock holder), as before, so frame waiters resume on
         // the same thread and under the same lock as they did when retro_run ran inline.
@@ -408,13 +481,93 @@ open class LibretroCoreCoordinator(
         return stepped
     }
 
+    private fun captureRewindSnapshotOnCoreThreadIfDue() {
+        reconcilePendingRewindEnabledLocked()
+        if (!_rewindEnabled || !raHardcorePolicy.mayUseRewind || romUnloaded) return
+        val sha = loadedRomSha256 ?: return
+        val gen = stateGeneration
+        val frameNum = ++rewindFrameCounter
+        if (!rewindBuffer.shouldCaptureFrame(frameNum)) return
+        val rawBytes = try {
+            val coreBridge = bridge
+            if (coreBridge != null) {
+                coreBridge.serializeStateBytes()
+            } else {
+                try {
+                    LibretroHost.nativeSerializeState()
+                } catch (_: UnsatisfiedLinkError) {
+                    null
+                }
+            }
+        } catch (_: Throwable) {
+            null
+        }
+        if (rawBytes != null && rawBytes.isNotEmpty()) {
+            rewindBuffer.enforceHardcorePolicy(raHardcorePolicy)
+            rewindBuffer.pushState(rawBytes, sha, gen)
+        }
+    }
+
+    /**
+     * Restores the most recent buffered rewind snapshot strictly on the emulator owner thread.
+     * Preserves earlier snapshots for consecutive rewind steps while advancing [stateGeneration]
+     * so in-flight battle macros and stale companion observations cancel immediately.
+     */
+    fun rewindStep(): Boolean = executeExclusive {
+        reconcilePendingRewindEnabledLocked()
+        if (!_rewindEnabled || !raHardcorePolicy.mayUseRewind || romUnloaded) {
+            return@executeExclusive false
+        }
+        val sha = loadedRomSha256 ?: return@executeExclusive false
+        rewindBuffer.enforceHardcorePolicy(raHardcorePolicy)
+        if (!raHardcorePolicy.mayUseRewind) {
+            return@executeExclusive false
+        }
+        val oldGen = stateGeneration
+        val snapshot = rewindBuffer.popState(sha, oldGen) ?: return@executeExclusive false
+        advanceGeneration()
+        val newGen = stateGeneration
+        var transferSucceeded = false
+        try {
+            val restored = onCoreThread {
+                val coreBridge = bridge
+                val ok = if (coreBridge != null) {
+                    coreBridge.unserializeStateBytes(snapshot)
+                } else {
+                    try {
+                        LibretroHost.nativeUnserializeState(snapshot)
+                    } catch (_: UnsatisfiedLinkError) {
+                        false
+                    }
+                }
+                if (ok && coreBridge == null) {
+                    try {
+                        LibretroHost.nativeClearAudio()
+                    } catch (_: UnsatisfiedLinkError) {}
+                }
+                ok
+            }
+            if (restored) {
+                transferSucceeded = rewindBuffer.advanceGenerationForRewind(sha, oldGen, newGen)
+            }
+            restored
+        } finally {
+            rewindFrameCounter = 0L
+            if (!transferSucceeded) {
+                rewindBuffer.bindSession(loadedRomSha256, stateGeneration)
+            }
+        }
+    }
+
     fun loadCore(coreLibPath: String): Boolean = executeExclusive {
         romBindingGeneration++
         cheatRomSha256 = null
         loadedRomSha256 = null
         romUnloaded = true
+        rewindFrameCounter = 0L
         updateRaRom()
         advanceGeneration()
+        rewindBuffer.bindSession(null, stateGeneration)
         val wasPinned = coreThread.isPinned
         coreThread.setPinned(true)
         var loaded = false
@@ -450,7 +603,9 @@ open class LibretroCoreCoordinator(
         cheatRomSha256 = null
         loadedRomSha256 = null
         romUnloaded = true
+        rewindFrameCounter = 0L
         advanceGeneration()
+        rewindBuffer.bindSession(null, stateGeneration)
         val ok = onCoreThread {
             bridge?.loadRom(romPath) ?: try {
                 LibretroHost.nativeLoadRom(romPath)
@@ -461,6 +616,9 @@ open class LibretroCoreCoordinator(
         romUnloaded = !ok
         if (ok) loadedRomSha256 = authorizedSha256
         updateRaRom(md5.takeIf { ok })
+        rewindFrameCounter = 0L
+        rewindBuffer.bindSession(if (ok) authorizedSha256 else null, stateGeneration)
+        rewindBuffer.enforceHardcorePolicy(raHardcorePolicy)
         return ok
     }
 
@@ -469,8 +627,10 @@ open class LibretroCoreCoordinator(
         cheatRomSha256 = null
         romUnloaded = true
         loadedRomSha256 = null
+        rewindFrameCounter = 0L
         updateRaRom()
         advanceGeneration()
+        rewindBuffer.bindSession(null, stateGeneration)
         onCoreThread {
             bridge?.unloadRom() ?: try {
                 LibretroHost.nativeUnloadRom()
@@ -513,6 +673,8 @@ open class LibretroCoreCoordinator(
     fun loadState(statePath: String): Boolean = executeExclusive {
         if (!raHardcorePolicy.mayLoadSaveState) return@executeExclusive false
         advanceGeneration()
+        rewindFrameCounter = 0L
+        rewindBuffer.bindSession(loadedRomSha256, stateGeneration)
         onCoreThread {
             bridge?.loadState(statePath) ?: try {
                 LibretroHost.nativeLoadState(statePath)
@@ -524,6 +686,8 @@ open class LibretroCoreCoordinator(
 
     fun loadSaveRam(savePath: String): Boolean = executeExclusive {
         advanceGeneration()
+        rewindFrameCounter = 0L
+        rewindBuffer.bindSession(loadedRomSha256, stateGeneration)
         onCoreThread {
             bridge?.loadSaveRam(savePath) ?: try {
                 LibretroHost.nativeLoadSaveRam(savePath)
@@ -545,6 +709,8 @@ open class LibretroCoreCoordinator(
 
     fun resetCore(): Unit = executeExclusive {
         advanceGeneration()
+        rewindFrameCounter = 0L
+        rewindBuffer.bindSession(loadedRomSha256, stateGeneration)
         onCoreThread {
             val coreBridge = bridge
             if (coreBridge != null) {
@@ -577,8 +743,10 @@ open class LibretroCoreCoordinator(
         cheatRomSha256 = null
         loadedRomSha256 = null
         romUnloaded = true
+        rewindFrameCounter = 0L
         updateRaRom()
         advanceGeneration()
+        rewindBuffer.bindSession(null, stateGeneration)
         if (bridge == null) {
             onCoreThread {
                 LibretroHost.nativeCleanup()
@@ -679,29 +847,42 @@ open class LibretroCoreCoordinator(
     /**
      * Writes an automated battle-console button mask under the core lock.
      * Release (`buttonMask == 0`) is always permitted so buttons never stick; any non-zero press
-     * requires matching [expectedGeneration] and [RaHardcorePolicy.mayUseInteractiveBattleControls].
+     * requires matching [expectedGeneration], [RaHardcorePolicy.mayUseInteractiveBattleControls],
+     * and any caller-supplied [authorizeWrite] check evaluated under the same core lock.
      */
     internal fun setAuthorizedAutomatedInputLocked(
         buttonMask: Int,
-        expectedGeneration: Long
+        expectedGeneration: Long,
+        authorizeWrite: (() -> Boolean)? = null
     ): Boolean {
         check(ownsCore())
-        if (buttonMask != 0 &&
-            (!raHardcorePolicy.mayUseInteractiveBattleControls || stateGeneration != expectedGeneration)) {
+        if (buttonMask == 0) {
+            setInputButtons(0)
+            return true
+        }
+        if (!_interactiveBattleControlsAllowed ||
+            !raHardcorePolicy.mayUseInteractiveBattleControls ||
+            stateGeneration != expectedGeneration ||
+            (authorizeWrite != null && !authorizeWrite())) {
             return false
         }
-        if (buttonMask != 0) {
-            ControllerInputRouter.markAutomatedNativeDirty(this)
+        return synchronized(interactivePolicyLock) {
+            if (!_interactiveBattleControlsAllowed ||
+                !raHardcorePolicy.mayUseInteractiveBattleControls ||
+                stateGeneration != expectedGeneration) {
+                return@synchronized false
+            }
+            ControllerInputRouter.writeExplicitMaskFor(this, buttonMask, markDirty = true)
+            true
         }
-        setInputButtons(buttonMask)
-        return true
     }
 
     /**
      * Writes combined physical + automated button bits under the core lock.
      * Physical input and unconditional release (`automatedMask == 0`) are always preserved;
      * non-zero automated bits are included only when [expectedGeneration] matches
-     * [stateGeneration] and [RaHardcorePolicy.mayUseInteractiveBattleControls] allows automation.
+     * [stateGeneration], [interactiveBattleControlsAllowed] is true, and
+     * [RaHardcorePolicy.mayUseInteractiveBattleControls] allows automation.
      */
     internal fun setCombinedInputLocked(
         physicalMask: Int,
@@ -713,33 +894,49 @@ open class LibretroCoreCoordinator(
             setInputButtons(physicalMask)
             return true
         }
-        val allowed = expectedGeneration != null &&
-            raHardcorePolicy.mayUseInteractiveBattleControls &&
-            stateGeneration == expectedGeneration
-        setInputButtons(if (allowed) physicalMask or automatedMask else physicalMask)
-        return allowed
+        return synchronized(interactivePolicyLock) {
+            val allowed = expectedGeneration != null &&
+                _interactiveBattleControlsAllowed &&
+                raHardcorePolicy.mayUseInteractiveBattleControls &&
+                stateGeneration == expectedGeneration
+            ControllerInputRouter.writeExplicitMaskFor(
+                this,
+                if (allowed) physicalMask or automatedMask else physicalMask,
+                markDirty = allowed
+            )
+            allowed
+        }
     }
 
     /**
-     * Validates [automatedMask] against [expectedGeneration] and [raHardcorePolicy] under the
-     * core lock, then atomically combines it with the live physical mask inside
-     * [ControllerInputRouter]'s leaf lock so concurrent physical releases are never overwritten
-     * by a pre-release physical snapshot.
+     * Validates [automatedMask] against [expectedGeneration], [raHardcorePolicy],
+     * [interactiveBattleControlsAllowed], and optional [authorizeWrite] under the core lock,
+     * then atomically re-checks [interactiveBattleControlsAllowed] under [interactivePolicyLock]
+     * and combines it with the live physical mask inside [ControllerInputRouter]'s leaf lock.
      */
     internal fun setRoutedCombinedInputLocked(
         automatedMask: Int,
-        expectedGeneration: Long?
+        expectedGeneration: Long?,
+        authorizeWrite: (() -> Boolean)? = null
     ): Boolean {
         check(ownsCore())
         if (automatedMask == 0) {
             ControllerInputRouter.writeLiveMaskFor(this)
             return true
         }
-        val allowed = expectedGeneration != null &&
+        val preAllowed = expectedGeneration != null &&
+            _interactiveBattleControlsAllowed &&
             raHardcorePolicy.mayUseInteractiveBattleControls &&
-            stateGeneration == expectedGeneration
-        ControllerInputRouter.writeLiveMaskFor(this, automatedMask, includeAutomated = allowed)
-        return allowed
+            stateGeneration == expectedGeneration &&
+            (authorizeWrite == null || authorizeWrite())
+        return synchronized(interactivePolicyLock) {
+            val allowed = preAllowed &&
+                _interactiveBattleControlsAllowed &&
+                raHardcorePolicy.mayUseInteractiveBattleControls &&
+                stateGeneration == expectedGeneration
+            ControllerInputRouter.writeLiveMaskFor(this, automatedMask, includeAutomated = allowed)
+            allowed
+        }
     }
 
     open fun setAuthorizedAutomatedInput(

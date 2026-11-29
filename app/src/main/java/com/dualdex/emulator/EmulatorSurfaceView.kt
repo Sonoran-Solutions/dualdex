@@ -248,6 +248,8 @@ class EmulatorSurfaceView @JvmOverloads constructor(
     fun setShortcutHandler(handler: ((InputManager.Trigger) -> Unit)?) { inputManager.onShortcut = handler }
     fun setTriggerHoldHandler(handler: ((InputManager.Trigger, Boolean) -> Unit)?) { inputManager.onTriggerHold = handler }
     fun setChordHandler(handler: ((ChordMatcher.Chord) -> Unit)?) { inputManager.onChord = handler }
+    fun setRewindChordEnabled(enabled: Boolean) { inputManager.rewindChordEnabled = enabled }
+    fun resetTriggerHolds() { inputManager.resetTriggers() }
     fun setSwapAB(swap: Boolean) { inputManager.swapAB = swap }
     fun setTouchMask(mask: Int) { inputManager.touchMask = mask }
 

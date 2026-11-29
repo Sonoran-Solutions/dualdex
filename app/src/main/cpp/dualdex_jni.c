@@ -1446,6 +1446,54 @@ Java_com_dualdex_emulator_LibretroHost_nativeLoadState(JNIEnv* env, jobject thiz
     return ok ? JNI_TRUE : JNI_FALSE;
 }
 
+JNIEXPORT jbyteArray JNICALL
+Java_com_dualdex_emulator_LibretroHost_nativeSerializeState(JNIEnv* env, jobject thiz) {
+    (void)thiz;
+    size_t sz = libretro_host_get_save_state_size();
+    if (sz == 0 || sz > DUALDEX_MAX_REWIND_STATE_BYTES) return NULL;
+
+    uint8_t* buf = (uint8_t*)malloc(sz);
+    if (!buf) return NULL;
+
+    size_t actual_sz = 0;
+    bool ok = libretro_host_serialize_state_bytes(buf, sz, &actual_sz);
+    if (!ok || actual_sz == 0 || actual_sz > sz) {
+        free(buf);
+        return NULL;
+    }
+
+    jbyteArray result = (*env)->NewByteArray(env, (jsize)actual_sz);
+    if (!result || (*env)->ExceptionCheck(env)) {
+        if (result) (*env)->DeleteLocalRef(env, result);
+        free(buf);
+        return NULL;
+    }
+
+    (*env)->SetByteArrayRegion(env, result, 0, (jsize)actual_sz, (const jbyte*)buf);
+    free(buf);
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->DeleteLocalRef(env, result);
+        return NULL;
+    }
+    return result;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_dualdex_emulator_LibretroHost_nativeUnserializeState(JNIEnv* env, jobject thiz, jbyteArray data) {
+    (void)thiz;
+    if (!data) return JNI_FALSE;
+
+    jsize len = (*env)->GetArrayLength(env, data);
+    if (len <= 0 || (size_t)len > DUALDEX_MAX_REWIND_STATE_BYTES) return JNI_FALSE;
+
+    jbyte* bytes = (*env)->GetByteArrayElements(env, data, NULL);
+    if (!bytes) return JNI_FALSE;
+
+    bool ok = libretro_host_unserialize_state_bytes((const uint8_t*)bytes, (size_t)len);
+    (*env)->ReleaseByteArrayElements(env, data, bytes, JNI_ABORT);
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
 JNIEXPORT jboolean JNICALL
 Java_com_dualdex_emulator_LibretroHost_nativeLoadSaveRam(JNIEnv* env, jobject thiz, jstring save_path) {
     (void)thiz;

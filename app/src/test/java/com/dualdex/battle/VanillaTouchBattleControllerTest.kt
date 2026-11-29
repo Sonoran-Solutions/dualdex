@@ -110,7 +110,7 @@ internal class FakeGbaBattleMachine(
     }
 
     override suspend fun sendButton(buttonMask: Int, durationMs: Long, delayMs: Long): Boolean {
-        return sendAuthorizedButton(buttonMask, durationMs, delayMs, stateGeneration)
+        return sendAuthorizedButton(buttonMask, durationMs, delayMs, stateGeneration, null)
     }
 
     override suspend fun sendAuthorizedButton(
@@ -118,10 +118,22 @@ internal class FakeGbaBattleMachine(
         durationMs: Long,
         delayMs: Long,
         expectedGeneration: Long
+    ): Boolean = sendAuthorizedButton(buttonMask, durationMs, delayMs, expectedGeneration, null)
+
+    override suspend fun sendAuthorizedButton(
+        buttonMask: Int,
+        durationMs: Long,
+        delayMs: Long,
+        expectedGeneration: Long,
+        authorizeWrite: (() -> Boolean)?
     ): Boolean {
         check(inExclusiveAutomation) { "Button dispatched outside withExclusiveAutomation" }
         onBeforeButton?.invoke(buttonMask, recordedButtons.size)
-        if (!isInteractiveAllowed || expectedGeneration != stateGeneration || failNextButton) {
+        if (!isInteractiveAllowed ||
+            expectedGeneration != stateGeneration ||
+            failNextButton ||
+            (buttonMask != 0 && authorizeWrite != null && !authorizeWrite())
+        ) {
             failNextButton = false
             return false
         }
@@ -131,7 +143,15 @@ internal class FakeGbaBattleMachine(
     }
 
     override suspend fun sendFrameButton(buttonMask: Int, settleFrames: Int): Boolean {
-        return sendAuthorizedButton(buttonMask, 0L, 0L, stateGeneration)
+        return sendAuthorizedButton(buttonMask, 0L, 0L, stateGeneration, null)
+    }
+
+    override suspend fun sendFrameButton(
+        buttonMask: Int,
+        settleFrames: Int,
+        authorizeWrite: (() -> Boolean)?
+    ): Boolean {
+        return sendAuthorizedButton(buttonMask, 0L, 0L, stateGeneration, authorizeWrite)
     }
 
     override suspend fun waitFrames(frames: Int): Boolean {
@@ -771,5 +791,260 @@ class VanillaTouchBattleControllerTest {
             ControllerInputRouter.reset()
             ControllerInputRouter.coordinatorProvider = prevProvider
         }
+    }
+
+    @Test
+    fun midMacroUserDisabledOrBattleEndedAbortsWithZeroUnauthorizedPress() = runBlocking {
+        // 1. User disables touch battle controls right before the first nonzero write (stateGeneration unchanged).
+        // Zero unauthorized presses may reach the core.
+        val disabledBeforeFirst = FakeGbaBattleMachine(uiState = BattleUiState.COMMAND_MENU).apply {
+            onBeforeButton = { _, sentCount ->
+                if (sentCount == 0) userEnabled = false
+            }
+        }
+        val disabledFirstOutcome = disabledBeforeFirst.controller().selectMove(1) { disabledBeforeFirst.context() }
+        assertTrue("Disabling controls before write must abort", disabledFirstOutcome is TouchBattleOutcome.Aborted)
+        assertNull(disabledBeforeFirst.selectedMove)
+        assertTrue("Zero unauthorized buttons may reach the core", disabledBeforeFirst.recordedButtons.isEmpty())
+
+        // 2. Battle ends right before the first nonzero write (stateGeneration unchanged).
+        // Zero unauthorized presses may reach the core.
+        val endedBeforeFirst = FakeGbaBattleMachine(uiState = BattleUiState.COMMAND_MENU).apply {
+            onBeforeButton = { _, sentCount ->
+                if (sentCount == 0) inBattle = false
+            }
+        }
+        val endedFirstOutcome = endedBeforeFirst.controller().openBag { endedBeforeFirst.context() }
+        assertTrue("Ending battle before write must abort", endedFirstOutcome is TouchBattleOutcome.Aborted)
+        assertEquals(BattleUiState.COMMAND_MENU, endedBeforeFirst.uiState)
+        assertTrue("Zero unauthorized buttons may reach the core", endedBeforeFirst.recordedButtons.isEmpty())
+
+        // 3. Disabling userEnabled or ending battle right before button 1 aborts without leaking button 1.
+        val disabledBeforeSecond = FakeGbaBattleMachine(uiState = BattleUiState.COMMAND_MENU).apply {
+            onBeforeButton = { _, sentCount ->
+                if (sentCount == 1) userEnabled = false
+            }
+        }
+        assertTrue(disabledBeforeSecond.controller().selectMove(1) { disabledBeforeSecond.context() } is TouchBattleOutcome.Aborted)
+        assertEquals(1, disabledBeforeSecond.recordedButtons.size)
+
+        val endedBeforeSecond = FakeGbaBattleMachine(uiState = BattleUiState.COMMAND_MENU).apply {
+            onBeforeButton = { _, sentCount ->
+                if (sentCount == 1) inBattle = false
+            }
+        }
+        assertTrue(endedBeforeSecond.controller().openBag { endedBeforeSecond.context() } is TouchBattleOutcome.Aborted)
+        assertEquals(1, endedBeforeSecond.recordedButtons.size)
+    }
+
+    @Test
+    fun realDispatcherRevalidatesLiveContextInsideCoreLockAndAlwaysAllowsRelease() = runBlocking {
+        val bridge = object : LibretroCoreBridge {
+            override fun loadRom(romPath: String) = true
+            override fun stepFrame() = true
+        }
+        val writtenMasks = java.util.Collections.synchronizedList(mutableListOf<Int>())
+        val nonzeroCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val writtenUnderLock = java.util.Collections.synchronizedList(mutableListOf<Boolean>())
+        var inBattle = true
+        var userEnabled = true
+        var expireOnAttempt = false
+
+        lateinit var core: LibretroCoreCoordinator
+        core = object : LibretroCoreCoordinator(bridge) {
+            override fun <T> executeExclusive(timeoutMs: Long, block: () -> T): T {
+                if (expireOnAttempt && timeoutMs == 17L) {
+                    // Simulate battle ending / user toggling off right before the nonzero write
+                    // acquires the core transaction (without changing stateGeneration).
+                    expireOnAttempt = false
+                    inBattle = false
+                }
+                return super.executeExclusive(timeoutMs, block)
+            }
+
+            override fun setInputButtons(buttonMask: Int) {
+                writtenMasks += buttonMask
+                if (buttonMask != 0) nonzeroCount.incrementAndGet()
+                writtenUnderLock += lock.isHeldByCurrentThread
+            }
+        }
+        assertTrue(core.loadRom("synthetic.gba"))
+        core.emulationRunning = true
+        val prevProvider = ControllerInputRouter.coordinatorProvider
+        ControllerInputRouter.coordinatorProvider = { core }
+        ControllerInputRouter.reset()
+        writtenMasks.clear()
+        writtenUnderLock.clear()
+
+        val controller = VanillaTouchBattleController(
+            dispatcher = DefaultBattleInputDispatcher { core },
+            pressMs = 0L,
+            delayMs = 0L,
+            pollDelayMs = 0L,
+            settleFrames = 0
+        )
+        fun liveCtx() = VanillaBattleControlContext(
+            exactRuntimeVerified = true,
+            userEnabled = userEnabled,
+            inBattle = inBattle,
+            isWildBattle = true,
+            playerBattlerCount = 1,
+            uiState = BattleUiState.COMMAND_MENU,
+            activePartySlot = 0,
+            partyPids = listOf(101L),
+            partyAliveMask = listOf(true),
+            partyMenuCursorSlot = null,
+            moveSlotOccupied = listOf(true, true, true, true)
+        )
+
+        val frameDriver = launch {
+            while (isActive) {
+                if (nonzeroCount.get() >= 1) {
+                    expireOnAttempt = true
+                }
+                core.stepFrame()
+                kotlinx.coroutines.delay(1L)
+            }
+        }
+        try {
+            val outcome = withTimeout(2_000L) {
+                controller.openBag { liveCtx() }
+            }
+            assertTrue("Expired inBattle inside write lock must abort", outcome is TouchBattleOutcome.Aborted)
+            // First button (BTN_UP) was written and released with 0; second nonzero press (BTN_LEFT) never leaked.
+            val nonzeroPresses = writtenMasks.filter { it != 0 }
+            assertEquals(listOf(InputManager.BTN_UP), nonzeroPresses)
+            assertEquals("Release 0 must clean up after earlier press", 0, writtenMasks.last())
+            assertTrue("All mask writes ran under core lock", writtenUnderLock.all { it })
+
+            // Also verify toggling interactive battle controls OFF AFTER context authorization
+            // has already read userEnabled == true still prevents any nonzero write from reaching
+            // the native core (serialized via LibretroCoreCoordinator.interactivePolicyLock).
+            writtenMasks.clear()
+            inBattle = true
+            userEnabled = true
+            var dropAllowedInsideContextRead = true
+            val core2 = object : LibretroCoreCoordinator(bridge) {
+                override fun setInputButtons(buttonMask: Int) {
+                    writtenMasks += buttonMask
+                }
+            }
+            assertTrue(core2.loadRom("synthetic.gba"))
+            core2.emulationRunning = true
+            ControllerInputRouter.coordinatorProvider = { core2 }
+            ControllerInputRouter.reset()
+            writtenMasks.clear()
+            val controller2 = VanillaTouchBattleController(
+                dispatcher = DefaultBattleInputDispatcher { core2 },
+                pressMs = 0L,
+                delayMs = 0L,
+                pollDelayMs = 0L,
+                settleFrames = 0
+            )
+            var disabledInsideLockedAuthorize = false
+            val outcome2 = withTimeout(2_000L) {
+                controller2.openBag {
+                    val snap = liveCtx()
+                    // Trigger ONLY inside the core-locked authorizeWrite() callback AFTER snap
+                    // already observed userEnabled == true, right before the native write runs.
+                    if (dropAllowedInsideContextRead && core2.lock.isHeldByCurrentThread) {
+                        dropAllowedInsideContextRead = false
+                        disabledInsideLockedAuthorize = true
+                        core2.setInteractiveBattleControlsAllowed(false)
+                    }
+                    snap
+                }
+            }
+            assertTrue("Disable hook must have executed inside core-locked authorizeWrite", disabledInsideLockedAuthorize)
+            assertTrue("Disabling controls after context read must abort", outcome2 is TouchBattleOutcome.Aborted)
+            assertTrue("Zero nonzero button presses may reach core", writtenMasks.none { it != 0 })
+            assertEquals(0, ControllerInputRouter.getEffectiveMask())
+            core2.cleanup()
+        } finally {
+            frameDriver.cancel()
+            core.emulationRunning = false
+            ControllerInputRouter.reset()
+            ControllerInputRouter.coordinatorProvider = prevProvider
+            core.cleanup()
+        }
+    }
+
+    @Test
+    fun unsupportedPartyCursorRefusesSwitchAtPreflightWithZeroButtons() = runBlocking {
+        val base = FakeGbaBattleMachine(
+            uiState = BattleUiState.COMMAND_MENU,
+            activePartySlot = 0,
+            partyPids = listOf(101L, 102L, 103L),
+            partyAliveMask = listOf(true, true, true),
+            partyMenuCursorSlot = 0
+        )
+        val unsupportedCtx = base.context().copy(partyMenuCursorSupported = false)
+        val outcome = base.controller().switchToPokemon(102L) { unsupportedCtx }
+        assertTrue(outcome is TouchBattleOutcome.Refused)
+        assertTrue("Must refuse with zero buttons dispatched", base.recordedButtons.isEmpty())
+    }
+
+    @Test
+    fun actionAvailabilityReflectsMenuWildDoublesVerificationAndHardcore() {
+        val baseWildCommand = VanillaBattleControlContext(
+            exactRuntimeVerified = true,
+            userEnabled = true,
+            inBattle = true,
+            isWildBattle = true,
+            playerBattlerCount = 1,
+            uiState = BattleUiState.COMMAND_MENU,
+            activePartySlot = 0,
+            partyPids = listOf(101L, 102L),
+            partyAliveMask = listOf(true, true),
+            partyMenuCursorSlot = null,
+            moveSlotOccupied = listOf(true, true, false, false),
+            partyMenuCursorSupported = false
+        )
+        val wildCmd = BattleTouchActionAvailability.from(baseWildCommand)
+        assertTrue(wildCmd.canOpenBag)
+        assertTrue(wildCmd.canRun)
+        assertFalse(wildCmd.canSwitch)
+        assertTrue(wildCmd.canSelectMove(0))
+        assertTrue(wildCmd.canSelectMove(1))
+        assertFalse(wildCmd.canSelectMove(2))
+        assertFalse(wildCmd.canSelectMove(3))
+
+        val moveMenu = BattleTouchActionAvailability.from(
+            baseWildCommand.copy(uiState = BattleUiState.MOVE_MENU, partyMenuCursorSupported = true)
+        )
+        assertFalse(moveMenu.canOpenBag)
+        assertFalse(moveMenu.canRun)
+        assertFalse(moveMenu.canSwitch)
+        assertTrue(moveMenu.canSelectMove(0))
+
+        val trainerCmd = BattleTouchActionAvailability.from(baseWildCommand.copy(isWildBattle = false))
+        assertTrue(trainerCmd.canOpenBag)
+        assertFalse(trainerCmd.canRun)
+        assertTrue(trainerCmd.canSelectMove(0))
+
+        val doublesCmd = BattleTouchActionAvailability.from(baseWildCommand.copy(playerBattlerCount = 2))
+        assertFalse(doublesCmd.canOpenBag)
+        assertFalse(doublesCmd.canRun)
+        assertFalse(doublesCmd.canSelectMove(0))
+
+        val unknownMenu = BattleTouchActionAvailability.from(baseWildCommand.copy(uiState = BattleUiState.UNKNOWN))
+        assertFalse(unknownMenu.canOpenBag)
+        assertFalse(unknownMenu.canRun)
+        assertFalse(unknownMenu.canSelectMove(0))
+
+        val unverified = BattleTouchActionAvailability.from(baseWildCommand.copy(exactRuntimeVerified = false))
+        assertFalse(unverified.canOpenBag)
+        assertFalse(unverified.canRun)
+        assertFalse(unverified.canSelectMove(0))
+
+        val hardcoreOrDisabled = BattleTouchActionAvailability.from(baseWildCommand.copy(userEnabled = false))
+        assertFalse(hardcoreOrDisabled.canOpenBag)
+        assertFalse(hardcoreOrDisabled.canRun)
+        assertFalse(hardcoreOrDisabled.canSelectMove(0))
+
+        val supportedSwitch = BattleTouchActionAvailability.from(
+            baseWildCommand.copy(partyMenuCursorSupported = true)
+        )
+        assertTrue(supportedSwitch.canSwitch)
     }
 }

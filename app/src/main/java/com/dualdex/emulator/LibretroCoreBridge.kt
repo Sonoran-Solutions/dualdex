@@ -7,6 +7,8 @@ interface LibretroCoreBridge {
     fun getSaveStateSize(): Long = 262144L
     fun saveState(statePath: String): Boolean = true
     fun loadState(statePath: String): Boolean = true
+    fun serializeStateBytes(): ByteArray? = null
+    fun unserializeStateBytes(data: ByteArray): Boolean = false
     fun loadSaveRam(savePath: String): Boolean = true
     fun flushSaveRam(savePath: String): Boolean = true
     fun resetCore() {}

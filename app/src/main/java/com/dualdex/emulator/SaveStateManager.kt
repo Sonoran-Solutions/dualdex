@@ -1141,8 +1141,15 @@ open class SaveStateManager(
         val identity: RomIdentity,
         val canonicalDir: File,
         val bytes: ByteArray,
-        val sequence: Long
+        val sequence: Long,
+        val targetBaseName: String = identity.sanitizedTitle
     )
+
+    /**
+     * Serializes background share-store exports against shared-save imports without ever acquiring
+     * [globalSaveLock] from the share-export worker (strict lock order: shareExportIoLock -> globalSaveLock).
+     */
+    private val shareExportIoLock = Any()
 
     private fun nextShareExportSeqLocked(identity: RomIdentity): Long =
         shareExportSeqByRom.computeIfAbsent(identity.storageKey) { AtomicLong(0L) }.incrementAndGet()
@@ -1158,14 +1165,21 @@ open class SaveStateManager(
     }
 
     private fun runShareExportTask(snapshot: ShareExportSnapshot) {
-        val latestSeq = currentShareExportSeq(snapshot.identity)
-        if (snapshot.sequence < latestSeq) {
-            return
-        }
-        try {
-            saveShareStore.export(snapshot.identity, snapshot.canonicalDir, snapshot.bytes)
-        } catch (e: Exception) {
-            Log.w(TAG, "Background share export failed: ${e.message}")
+        synchronized(shareExportIoLock) {
+            val latestSeq = currentShareExportSeq(snapshot.identity)
+            if (snapshot.sequence < latestSeq) {
+                return
+            }
+            try {
+                saveShareStore.export(
+                    identity = snapshot.identity,
+                    canonicalDir = snapshot.canonicalDir,
+                    canonicalBytes = snapshot.bytes,
+                    targetBaseName = snapshot.targetBaseName
+                )
+            } catch (e: Exception) {
+                Log.w(TAG, "Background share export failed: ${e.message}")
+            }
         }
     }
 
@@ -1191,11 +1205,15 @@ open class SaveStateManager(
                     null
                 }
                 if (shareDir != null && shareBytes != null) {
+                    // Freeze the ROM's shared-save filename at snapshot time so a delayed export
+                    // after a ROM switch cannot write this ROM's bytes under the next ROM's name.
+                    val frozenBaseName = saveShareStore.romBaseName(identity)
                     shareSnapshot = ShareExportSnapshot(
                         identity = identity,
                         canonicalDir = shareDir,
                         bytes = shareBytes,
-                        sequence = nextShareExportSeqLocked(identity)
+                        sequence = nextShareExportSeqLocked(identity),
+                        targetBaseName = frozenBaseName
                     )
                 }
             }
@@ -1240,7 +1258,20 @@ open class SaveStateManager(
     fun importBatterySave(identity: RomIdentity, inputStream: InputStream): Boolean =
         importBatterySaveDetailed(identity, inputStream).success
 
-    fun importBatterySaveDetailed(identity: RomIdentity, inputStream: InputStream): SaveOpOutcome = synchronized(globalSaveLock) {
+    fun importBatterySaveDetailed(identity: RomIdentity, inputStream: InputStream): SaveOpOutcome {
+        // Invalidate queued older exports before waiting for any in-flight share export to finish
+        // (unless the caller already holds globalSaveLock, e.g. from loadSharedSave which already
+        // holds shareExportIoLock).
+        if (!Thread.holdsLock(globalSaveLock)) {
+            nextShareExportSeqLocked(identity)
+            return synchronized(shareExportIoLock) {
+                importBatterySaveDetailedLocked(identity, inputStream)
+            }
+        }
+        return importBatterySaveDetailedLocked(identity, inputStream)
+    }
+
+    private fun importBatterySaveDetailedLocked(identity: RomIdentity, inputStream: InputStream): SaveOpOutcome = synchronized(globalSaveLock) {
         if (refuse("importBatterySave", identity)) {
             return SaveOpOutcome(false, UserFacingErrorMapper.invalidBatterySave())
         }
@@ -1435,18 +1466,26 @@ open class SaveStateManager(
      * `<rom>.backup-<yyyyMMdd-HHmmss>.<ext>` beside it (aborting if that fails), then imports the
      * shared file through [importBatterySave] (size-validated, rollback-safe, clears auto-resume).
      */
-    fun loadSharedSave(identity: RomIdentity): Boolean = synchronized(globalSaveLock) {
-        if (refuse("loadSharedSave", identity) || isStorageSchemaReadOnly()) return false
-        val coreRamSize = nativeGetSaveRamSize()
-        if (coreRamSize <= 0L || coreRamSize > MAX_SUPPORTED_SRAM_BYTES) return false
-        val maxAllowedBytes = coreRamSize.toInt() + MAX_SUPPORTED_RTC_FOOTER_BYTES
-        val (name, bytes) = saveShareStore.readShared(identity, maxAllowedBytes) ?: return false
-        val canonicalFile = getCanonicalFile(identity, "battery.sav")
-        if (flushBatterySaveCanonicalOnlyLocked(identity) !is SaveWriteResult.Success) return false
-        if (!saveShareStore.writeBackup(identity, canonicalFile, name.substringAfterLast('.', "sav"))) return false
-        if (!importBatterySave(identity, bytes.inputStream())) return false
-        saveShareStore.markInSync(getCanonicalRomDir(identity), bytes)
-        return true
+    fun loadSharedSave(identity: RomIdentity): Boolean {
+        // Advance sequence first so queued older exports skip immediately, then wait for any
+        // already-in-flight share export under shareExportIoLock BEFORE reading/importing/marking
+        // in sync so an older in-flight export can never overwrite the imported save or hash.
+        nextShareExportSeqLocked(identity)
+        return synchronized(shareExportIoLock) {
+            synchronized(globalSaveLock) {
+                if (refuse("loadSharedSave", identity) || isStorageSchemaReadOnly()) return false
+                val coreRamSize = nativeGetSaveRamSize()
+                if (coreRamSize <= 0L || coreRamSize > MAX_SUPPORTED_SRAM_BYTES) return false
+                val maxAllowedBytes = coreRamSize.toInt() + MAX_SUPPORTED_RTC_FOOTER_BYTES
+                val (name, bytes) = saveShareStore.readShared(identity, maxAllowedBytes) ?: return false
+                val canonicalFile = getCanonicalFile(identity, "battery.sav")
+                if (flushBatterySaveCanonicalOnlyLocked(identity) !is SaveWriteResult.Success) return false
+                if (!saveShareStore.writeBackup(identity, canonicalFile, name.substringAfterLast('.', "sav"))) return false
+                if (!importBatterySaveDetailedLocked(identity, bytes.inputStream()).success) return false
+                saveShareStore.markInSync(getCanonicalRomDir(identity), bytes)
+                true
+            }
+        }
     }
 
     fun importBatterySave(identity: RomIdentity, uri: Uri): Boolean =

@@ -134,18 +134,26 @@ object SaveBackupExporter {
         }
         val canonicalRootRealPath = rootPath.toRealPath()
         return openSecureDirectoryStream(canonicalRootRealPath).use { secureRoot ->
-            collectBackupFilesFromSecureRoot(canonicalRootRealPath, secureRoot)
+            collectBackupFilesFromSecureRoot(canonicalRootRealPath, secureRoot).map { item ->
+                item.romKey to canonicalRootRealPath.resolve(item.romKey).resolve(item.fileName).toFile()
+            }
         }
     }
+
+    private data class CollectedBackupFile(
+        val romKey: String,
+        val fileName: String,
+        val lastModifiedMs: Long
+    )
 
     @Throws(IOException::class)
     private fun collectBackupFilesFromSecureRoot(
         canonicalRootRealPath: Path,
         secureRoot: SecureDirectoryStream<Path>
-    ): List<Pair<String, File>> {
+    ): List<CollectedBackupFile> {
         val fs = canonicalRootRealPath.fileSystem
-        val romDirs = ArrayList<Pair<String, Path>>()
-        val result = ArrayList<Pair<String, File>>()
+        val romDirs = ArrayList<String>()
+        val result = ArrayList<CollectedBackupFile>()
         for (entry in secureRoot) {
             val romKey = entry.fileName?.toString().orEmpty()
             if (!isSafeArchiveComponent(romKey)) {
@@ -170,12 +178,12 @@ object SaveBackupExporter {
             if (!Files.isReadable(romRealPath)) {
                 throw IOException("Unreadable ROM save directory: $romKey")
             }
-            romDirs += romKey to romRealPath
+            romDirs += romKey
         }
-        romDirs.sortBy { it.first }
+        romDirs.sort()
 
-        for ((romKey, romRealPath) in romDirs) {
-            val romFiles = ArrayList<Pair<String, File>>()
+        for (romKey in romDirs) {
+            val romFiles = ArrayList<CollectedBackupFile>()
             val romRelPath = fs.getPath(romKey)
             secureRoot.newDirectoryStream(romRelPath, LinkOption.NOFOLLOW_LINKS).use { fileStream ->
                 for (filePath in fileStream) {
@@ -198,22 +206,17 @@ object SaveBackupExporter {
                     if (AtomicSaveFile.isInternalSidecarName(fileName) || !isBackupIncludedFile(fileName)) {
                         continue
                     }
-                    val fileRealPath = romRealPath.resolve(fileName).toRealPath()
-                    if (!fileRealPath.startsWith(romRealPath) || !fileRealPath.startsWith(canonicalRootRealPath)) {
-                        throw IOException("Refusing save file escaping canonical saves root")
-                    }
-                    if (!Files.isReadable(fileRealPath)) {
-                        throw IOException("Unreadable save file in $romKey")
-                    }
                     if (fileAttrs.size() > 0L) {
-                        romFiles += fileName to fileRealPath.toFile()
+                        romFiles += CollectedBackupFile(
+                            romKey = romKey,
+                            fileName = fileName,
+                            lastModifiedMs = fileAttrs.lastModifiedTime().toMillis()
+                        )
                     }
                 }
             }
-            romFiles.sortBy { it.first }
-            for ((_, file) in romFiles) {
-                result += romKey to file
-            }
+            romFiles.sortBy { it.fileName }
+            result.addAll(romFiles)
         }
         return result
     }
@@ -650,10 +653,11 @@ object SaveBackupExporter {
                 val builtEntries = ArrayList<BackupEntry>(collected.size)
                 val buffer = ByteArray(STREAM_BUFFER_SIZE)
                 ZipOutputStream(zipTargetStream).use { zip ->
-                    for ((romKey, file) in collected) {
-                        val fileName = file.name
+                    for (item in collected) {
+                        val romKey = item.romKey
+                        val fileName = item.fileName
                         val archivePath = "saves/$romKey/$fileName"
-                        val lastModifiedMs = file.lastModified()
+                        val lastModifiedMs = item.lastModifiedMs
                         val digest = MessageDigest.getInstance("SHA-256")
                         var totalBytes = 0L
 

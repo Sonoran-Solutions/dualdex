@@ -38,6 +38,7 @@ import java.util.concurrent.AbstractExecutorService
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 
@@ -815,26 +816,46 @@ class SaveBackupExportTest {
         assertNoBackupTempFilesRemain()
 
         // 4. Confirmed freshly created 0-byte document (initialSize == 0L) whose copy/write fails
-        // mid-stream MUST clean up both the remote 0L document (deleteDocument) and the local staged temp file.
+        // mid-stream AFTER writing partial bytes MUST clean up both the partial remote document
+        // (deleteDocument) and the local staged temp file.
         val emptyFreshFile = File(tempRoot, "fresh_empty.zip").apply { writeBytes(ByteArray(0)) }
         var freshOpenCalls = 0
         var freshDeleteCalls = 0
+        var partialBytesWritten = 0
+        var fileLengthBeforeDelete = -1L
         val freshMidWriteFailGateway = object : SaveStateManager.SafBackupTargetGateway {
             override fun queryDocumentSizeBytes(uri: Uri): Long = 0L
             override fun openOutputStream(uri: Uri): OutputStream {
                 freshOpenCalls++
+                val backing = emptyFreshFile.outputStream()
                 return object : OutputStream() {
                     override fun write(b: Int) {
-                        throw IOException("SAF mid-stream write failed")
+                        backing.write(b)
+                        backing.flush()
+                        partialBytesWritten++
+                        if (partialBytesWritten >= 64) {
+                            throw IOException("SAF mid-stream write failed after partial bytes")
+                        }
                     }
 
                     override fun write(b: ByteArray, off: Int, len: Int) {
-                        throw IOException("SAF mid-stream write failed")
+                        val toWrite = minOf(len, (64 - partialBytesWritten).coerceAtLeast(1))
+                        backing.write(b, off, toWrite)
+                        backing.flush()
+                        partialBytesWritten += toWrite
+                        if (partialBytesWritten >= 64) {
+                            throw IOException("SAF mid-stream write failed after partial bytes")
+                        }
+                    }
+
+                    override fun close() {
+                        backing.close()
                     }
                 }
             }
             override fun deleteDocument(uri: Uri): Boolean {
                 freshDeleteCalls++
+                fileLengthBeforeDelete = emptyFreshFile.length()
                 return emptyFreshFile.delete()
             }
         }
@@ -843,6 +864,8 @@ class SaveBackupExportTest {
         val freshFailResult = ssmOkStage.exportStagedBackupWithGateway(stagedForMidWrite, fakeUri, freshMidWriteFailGateway)
         assertTrue(freshFailResult is SaveBackupExporter.ExportResult.Failure)
         assertEquals(1, freshOpenCalls)
+        assertTrue("Expected partial bytes written before mid-stream failure", partialBytesWritten >= 64)
+        assertTrue("Expected partial destination file before cleanup", fileLengthBeforeDelete >= 64L)
         assertEquals(1, freshDeleteCalls)
         assertFalse(emptyFreshFile.exists())
         assertFalse("Local staged temp file must be cleaned up on failure", stagedForMidWrite.tempFile.exists())
@@ -1136,7 +1159,12 @@ class SaveBackupExportTest {
 
         val shareStore = object : SaveShareStore() {
             override fun isEnabled(): Boolean = true
-            override fun export(identity: RomIdentity, canonicalDir: File, canonicalBytes: ByteArray): Status {
+            override fun export(
+                identity: RomIdentity,
+                canonicalDir: File,
+                canonicalBytes: ByteArray,
+                targetBaseName: String?
+            ): Status {
                 lockStatesDuringExport.add(Thread.holdsLock(SaveStateManager.globalSaveLock))
                 exportStarted.countDown()
                 allowExportToFinish.await(2, TimeUnit.SECONDS)
@@ -1190,7 +1218,12 @@ class SaveBackupExportTest {
         val recordedBytes = ArrayList<Byte>()
         val orderedShareStore = object : SaveShareStore() {
             override fun isEnabled(): Boolean = true
-            override fun export(identity: RomIdentity, canonicalDir: File, canonicalBytes: ByteArray): Status {
+            override fun export(
+                identity: RomIdentity,
+                canonicalDir: File,
+                canonicalBytes: ByteArray,
+                targetBaseName: String?
+            ): Status {
                 assertFalse("Share export must never hold globalSaveLock", Thread.holdsLock(SaveStateManager.globalSaveLock))
                 recordedBytes.add(canonicalBytes[0])
                 return Status.WRITTEN
@@ -1231,5 +1264,145 @@ class SaveBackupExportTest {
         queuedTasks.forEach { it.run() }
         queuedTasks.clear()
         assertEquals(listOf(0x33.toByte()), recordedBytes)
+    }
+
+    @Test
+    fun delayedShareExportAcrossRomSwitchTargetsOriginalRomFilename() {
+        val romA = RomIdentity.create(RomSaveIntegrityTest.HASH_A, "FireRed")
+        val romB = RomIdentity.create(RomSaveIntegrityTest.HASH_B, "Emerald")
+        var activeRomUriName = "CustomFireRedRun"
+        val exportedTargets = ArrayList<Pair<String?, Byte>>()
+        val queuedTasks = ArrayList<Runnable>()
+        val manualExecutor = object : AbstractExecutorService() {
+            override fun shutdown() {}
+            override fun shutdownNow(): MutableList<Runnable> = mutableListOf()
+            override fun isShutdown(): Boolean = false
+            override fun isTerminated(): Boolean = false
+            override fun awaitTermination(timeout: Long, unit: TimeUnit): Boolean = true
+            override fun execute(command: Runnable) { queuedTasks.add(command) }
+        }
+        val shareStore = object : SaveShareStore() {
+            override fun isEnabled(): Boolean = true
+            override fun romBaseName(identity: RomIdentity): String = activeRomUriName
+            override fun export(
+                identity: RomIdentity,
+                canonicalDir: File,
+                canonicalBytes: ByteArray,
+                targetBaseName: String?
+            ): Status {
+                exportedTargets.add(targetBaseName to canonicalBytes[0])
+                return Status.WRITTEN
+            }
+        }
+        val bridge = RomSaveIntegrityTest.TestCoreBridge().apply {
+            currentSramBytes = ByteArray(RomSaveIntegrityTest.SRAM_SIZE_128K) { 0x41 }
+        }
+        val ssm = SaveStateManager(
+            customBaseDir = tempRoot,
+            coreBridge = bridge,
+            customShareStore = shareStore,
+            customShareExportExecutor = manualExecutor
+        )
+        ssm.setActiveGame(romA)
+
+        // Flush ROM A inside globalSaveLock (as RomSessionManager does before switching to ROM B).
+        synchronized(SaveStateManager.globalSaveLock) {
+            assertTrue(ssm.flushBatterySave(romA, mirrorSafAsync = false) is SaveWriteResult.Success)
+        }
+        // Switch lastPlayedRomUri to ROM B BEFORE the delayed export task runs.
+        activeRomUriName = "CustomEmeraldRun"
+        ssm.setActiveGame(romB)
+
+        assertEquals(1, queuedTasks.size)
+        queuedTasks.forEach { it.run() }
+
+        assertEquals(
+            "Delayed export must target ROM A's frozen base name, not ROM B's",
+            listOf("CustomFireRedRun" to 0x41.toByte()),
+            exportedTargets
+        )
+    }
+
+    @Test
+    fun inFlightShareExportCannotOverwriteCompletedSharedImport() {
+        val identity = RomIdentity.create(RomSaveIntegrityTest.HASH_A, "Emerald")
+        val exportInFlight = CountDownLatch(1)
+        val allowExportToFinish = CountDownLatch(1)
+        val importedBytes = ByteArray(RomSaveIntegrityTest.SRAM_SIZE_128K) { 0x99.toByte() }
+        val eventOrder = CopyOnWriteArrayList<String>()
+
+        val shareStore = object : SaveShareStore() {
+            override fun isEnabled(): Boolean = true
+            override fun export(
+                identity: RomIdentity,
+                canonicalDir: File,
+                canonicalBytes: ByteArray,
+                targetBaseName: String?
+            ): Status {
+                eventOrder.add("export_start")
+                exportInFlight.countDown()
+                allowExportToFinish.await(3, TimeUnit.SECONDS)
+                // Simulate writing older export's hash marker while finishing.
+                markInSync(canonicalDir, canonicalBytes)
+                eventOrder.add("export_end")
+                return Status.WRITTEN
+            }
+
+            override fun readShared(identity: RomIdentity, maxAllowedBytes: Int): Pair<String, ByteArray> {
+                eventOrder.add("import_read")
+                return "Emerald.sav" to importedBytes
+            }
+
+            override fun writeBackup(identity: RomIdentity, canonicalSave: File, ext: String): Boolean = true
+
+            override fun markInSync(canonicalDir: File, bytes: ByteArray) {
+                super.markInSync(canonicalDir, bytes)
+                if (bytes[0] == 0x99.toByte()) {
+                    eventOrder.add("import_mark_in_sync")
+                }
+            }
+        }
+
+        val bridge = RomSaveIntegrityTest.TestCoreBridge().apply {
+            currentSramBytes = ByteArray(RomSaveIntegrityTest.SRAM_SIZE_128K) { 0x11 }
+        }
+        val ssm = SaveStateManager(
+            customBaseDir = tempRoot,
+            coreBridge = bridge,
+            customShareStore = shareStore
+        )
+        ssm.setActiveGame(identity)
+
+        // Start an in-flight background share export with older bytes (0x11).
+        synchronized(SaveStateManager.globalSaveLock) {
+            assertTrue(ssm.flushBatterySave(identity, mirrorSafAsync = false) is SaveWriteResult.Success)
+        }
+        assertTrue("Background share export never started", exportInFlight.await(3, TimeUnit.SECONDS))
+
+        // Start loadSharedSave (0x99) concurrently while the older export is mid-flight.
+        val importResult = AtomicReference<Boolean?>(null)
+        val importThread = Thread {
+            importResult.set(ssm.loadSharedSave(identity))
+        }.apply { start() }
+
+        // Give importThread time to block on shareExportIoLock, then release the in-flight export.
+        Thread.sleep(80L)
+        allowExportToFinish.countDown()
+        importThread.join(5_000L)
+
+        assertEquals(true, importResult.get())
+        val exportEndIdx = eventOrder.indexOf("export_end")
+        val importReadIdx = eventOrder.indexOf("import_read")
+        val importMarkIdx = eventOrder.indexOf("import_mark_in_sync")
+        assertTrue("In-flight export must finish before import proceeds: $eventOrder", exportEndIdx in 0 until importReadIdx)
+        assertTrue("Import must mark in sync after export finishes: $eventOrder", importMarkIdx > exportEndIdx)
+
+        val expectedImportHash = SaveShareStore.sha256(importedBytes)
+        val actualLastHash = File(ssm.canonicalRomDirPath(identity), SaveShareStore.LAST_EXPORT).readText().trim()
+        assertEquals(
+            "Final shared_export.sha256 must match the imported save, not the older in-flight export",
+            expectedImportHash,
+            actualLastHash
+        )
     }
 }

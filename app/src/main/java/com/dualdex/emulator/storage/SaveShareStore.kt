@@ -126,11 +126,23 @@ open class SaveShareStore(private val context: Context? = null) {
      * Never overwrites an existing shared file whose stream cannot be opened/hashed or exceeds
      * [DEFAULT_MAX_SHARED_SAVE_BYTES].
      */
-    open fun export(identity: RomIdentity, canonicalDir: File, canonicalBytes: ByteArray): Status = synchronized(shareIoLock) {
+    open fun export(identity: RomIdentity, canonicalDir: File, canonicalBytes: ByteArray): Status =
+        export(identity, canonicalDir, canonicalBytes, targetBaseName = null)
+
+    /**
+     * Snapshot-based share export with an optional pre-captured [targetBaseName] so a delayed
+     * export after a ROM switch still targets the original ROM's shared save file.
+     */
+    open fun export(
+        identity: RomIdentity,
+        canonicalDir: File,
+        canonicalBytes: ByteArray,
+        targetBaseName: String?
+    ): Status = synchronized(shareIoLock) {
         if (!isEnabled()) return Status.OFF
         val dir = shareFolder() ?: return Status.FAILED
         return try {
-            val base = romBaseName(identity)
+            val base = targetBaseName?.takeIf { it.isNotBlank() } ?: romBaseName(identity)
             val canonicalHash = sha256(canonicalBytes)
             val (existing, lookup) = inspectExistingSharedHash(dir, base)
             val sharedHash = when (lookup) {
@@ -280,7 +292,7 @@ open class SaveShareStore(private val context: Context? = null) {
             return DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", docId)
         }
 
-        private fun sha256(bytes: ByteArray): String =
+        internal fun sha256(bytes: ByteArray): String =
             MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
         internal fun sha256StreamBounded(inputStream: InputStream, maxBytes: Int): String? {

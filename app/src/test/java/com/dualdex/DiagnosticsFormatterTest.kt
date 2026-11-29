@@ -34,6 +34,57 @@ class DiagnosticsFormatterTest {
         )
     )
 
+    private fun commitSnapshot(sha: String) = DiagnosticsSnapshot(
+        versionName = "0.9.0-dev",
+        versionCode = 1,
+        buildType = "debug",
+        androidRelease = "14",
+        androidSdkInt = 34,
+        deviceManufacturer = "Acme",
+        deviceModel = "Phone",
+        cpuAbi = "arm64-v8a",
+        displays = dualDisplays,
+        activeRomSha256 = null,
+        activeProfileId = null,
+        activeProfileName = null,
+        compatibilityStatus = null,
+        exactRuntimeVerified = false,
+        engine = null,
+        baseGame = null,
+        capabilities = CompanionCapabilitiesSummary(),
+        gitCommitSha = sha
+    )
+
+    @Test
+    fun format_buildCommit_rendersValidShaAndFallsBackToUnknown() {
+        assertTrue(DiagnosticsFormatter.format(commitSnapshot("0123456789ab"))
+            .contains("- **Build Commit:** 0123456789ab\n"))
+        assertTrue(DiagnosticsFormatter.format(commitSnapshot("  ABCDEF1234AB "))
+            .contains("- **Build Commit:** abcdef1234ab\n"))
+        assertTrue(DiagnosticsFormatter.format(commitSnapshot(""))
+            .contains("- **Build Commit:** unknown\n"))
+        assertTrue(DiagnosticsFormatter.format(commitSnapshot("unknown"))
+            .contains("- **Build Commit:** unknown\n"))
+    }
+
+    @Test
+    fun format_buildCommit_rejectsInjectionAndControlCharacters() {
+        val injected = "abc123\n- **Injected:** yes"
+        val formatted = DiagnosticsFormatter.format(commitSnapshot(injected))
+        assertTrue(formatted.contains("- **Build Commit:** unknown\n"))
+        assertFalse(formatted.contains("Injected"))
+        assertEquals("unknown", BuildInfoFormatter.commitLabel("abc\u0000def1234"))
+        assertEquals("unknown", BuildInfoFormatter.commitLabel(null))
+        assertEquals(
+            "versionCode 1 · build type debug · commit 0123456789ab",
+            BuildInfoFormatter.buildMetaLine(1, "debug", "0123456789ab")
+        )
+        assertEquals(
+            "versionCode 1 · build type debug",
+            BuildInfoFormatter.buildMetaLine(1, "debug")
+        )
+    }
+
     @Test
     fun format_loadedVerifiedRom_includesRequiredFieldsAndCapabilities() {
         val snapshot = DiagnosticsSnapshot(

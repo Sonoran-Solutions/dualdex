@@ -45,6 +45,40 @@ val RELEASE_SIGNING_ERROR: String =
         "DUALDEX_KEY_ALIAS, and DUALDEX_KEY_PASSWORD.\n" +
         "See RELEASE_ENGINEERING.md for the release-signing workflow."
 
+// ---------------------------------------------------------------------------
+// Build commit identity for diagnostics.
+//
+// GIT_COMMIT_SHA is the first 12 characters of `git rev-parse HEAD`, lowercase
+// hex, or the literal "unknown" when git/.git is unavailable (e.g. a source
+// tarball) or returns anything else. Resolution never fails the build.
+// ---------------------------------------------------------------------------
+val gitCommitSha: String = try {
+    val process = ProcessBuilder("git", "rev-parse", "HEAD")
+        .directory(rootProject.projectDir)
+        .redirectErrorStream(false)
+        .start()
+    process.outputStream.close()
+    val finished = process.waitFor(10, java.util.concurrent.TimeUnit.SECONDS)
+    if (!finished) {
+        process.destroyForcibly()
+        "unknown"
+    } else {
+        val out = process.inputStream.bufferedReader().readText().trim().lowercase()
+        if (process.exitValue() == 0 && Regex("^[0-9a-f]{40}([0-9a-f]{24})?$").matches(out)) {
+            out.take(12)
+        } else {
+            "unknown"
+        }
+    }
+} catch (e: Exception) {
+    "unknown"
+}
+
+// Opt-in release R8 dry run: -Pdualdex.enableMinify=true. Default stays off
+// until a signed release is verified on hardware.
+val enableMinify: Boolean =
+    (project.findProperty("dualdex.enableMinify") as String?)?.toBoolean() ?: false
+
 android {
     namespace = "com.dualdex"
     compileSdk = 34
@@ -65,6 +99,8 @@ android {
         // actual release cut. versionCode stays 1 until a build is distributed.
         versionCode = 1
         versionName = "0.9.0-dev"
+
+        buildConfigField("String", "GIT_COMMIT_SHA", "\"$gitCommitSha\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -103,7 +139,7 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = enableMinify
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

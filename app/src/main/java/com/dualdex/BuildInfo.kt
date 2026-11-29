@@ -13,5 +13,6 @@ object BuildInfo {
     val versionCode: Int = BuildConfig.VERSION_CODE
     val buildType: String = BuildConfig.BUILD_TYPE
     val applicationId: String = BuildConfig.APPLICATION_ID
+    val gitCommitSha: String get() = BuildConfig.GIT_COMMIT_SHA
     val isDebuggable: Boolean = BuildConfig.DEBUG
 }

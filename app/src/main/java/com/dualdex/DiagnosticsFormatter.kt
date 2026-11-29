@@ -42,7 +42,8 @@ data class DiagnosticsSnapshot(
     val baseGame: String?,
     val capabilities: CompanionCapabilitiesSummary,
     val coreVersion: String = CoreProvenance.diagnosticsSummary(),
-    val activeRomTitle: String? = null
+    val activeRomTitle: String? = null,
+    val gitCommitSha: String = BuildInfo.gitCommitSha
 )
 
 /**
@@ -118,6 +119,7 @@ object DiagnosticsFormatter {
         return buildString {
             appendLine("### DualDex Diagnostics")
             appendLine("- **App:** $versionLine")
+            appendLine("- **Build Commit:** ${BuildInfoFormatter.commitLabel(snapshot.gitCommitSha)}")
             appendLine("- **Core:** $coreLine")
             appendLine("- **Android:** $androidLine")
             appendLine("- **Device:** $deviceLine")

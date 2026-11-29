@@ -5,6 +5,9 @@ import com.dualdex.pokemon.ParsedPokemon
 /** Frame states of an in-game-style party slot (issue #151). */
 enum class SlotFrame { NORMAL, SELECTED, FAINTED, SELECTED_FAINTED, NO_HP, NO_HP_SELECTED, EMPTY }
 
+/** Six canonical GBA pixel-grid slot visual states (eggs and empty slots share the no-HP states). */
+enum class PartySlotVisualState { NORMAL, SELECTED, FAINTED, SELECTED_FAINTED, NO_HP_NORMAL, NO_HP_SELECTED }
+
 /** Gen 3 HP bar colour bands (`GetHPBarLevel`). */
 enum class HpBarLevel { GREEN, YELLOW, RED, EMPTY }
 
@@ -20,8 +23,10 @@ data class PartySlotState(
     val isEgg: Boolean,
     val selected: Boolean,
     val isFallenNuzlocke: Boolean = false,
+    val isActiveLead: Boolean = false,
 ) {
     val frame: SlotFrame get() = PartySlotModel.frameFor(this)
+    val visualState: PartySlotVisualState get() = PartySlotModel.visualStateFor(this)
 }
 
 /**
@@ -117,6 +122,48 @@ object PartySlotModel {
         }
     }
 
+    /** Maps a slot state (or null for an empty slot) onto the 6 canonical visual slot states. */
+    fun visualStateFor(state: PartySlotState?): PartySlotVisualState {
+        if (state == null) return PartySlotVisualState.NO_HP_NORMAL
+        val fainted = !state.isEgg && state.maxHp > 0 && state.currentHp <= 0
+        return when {
+            state.isEgg -> if (state.selected) PartySlotVisualState.NO_HP_SELECTED else PartySlotVisualState.NO_HP_NORMAL
+            fainted -> if (state.selected) PartySlotVisualState.SELECTED_FAINTED else PartySlotVisualState.FAINTED
+            else -> if (state.selected) PartySlotVisualState.SELECTED else PartySlotVisualState.NORMAL
+        }
+    }
+
+    /**
+     * Resolves which party slot should carry the active-lead emphasis (`0 until partySize`),
+     * or `-1` when no slot can be identified as active lead.
+     *
+     * In battle, an unresolved or out-of-range [activePlayerBattlerIndex] (e.g., doubles or
+     * faint-and-replace transitions) returns `-1` rather than falsely marking slot `0` as lead.
+     * Out of battle, slot `0` is the party lead whenever the party is non-empty.
+     */
+    fun resolveActiveLeadIndex(
+        isInBattle: Boolean,
+        activePlayerBattlerIndex: Int,
+        partySize: Int
+    ): Int {
+        if (partySize <= 0) return -1
+        return if (isInBattle) {
+            if (activePlayerBattlerIndex in 0 until partySize) activePlayerBattlerIndex else -1
+        } else {
+            0
+        }
+    }
+
+    /** Returns pixel-grid cell metrics (stretch-to-fill extra columns) for [spec]. */
+    fun cellMetrics(spec: PartyGridSpec): PixelCellMetrics =
+        PixelGridMetrics.computeCellMetrics(
+            cellW = spec.cellWidth,
+            cellH = spec.slotPixelHeight,
+            baseW = MIN_WINDOW_WIDTH + PAD * 2,
+            baseH = slotViewHeight,
+            minScale = spec.scale
+        )
+
     /** Logical size of one slot view including the focus padding. */
     val slotViewHeight: Int get() = WINDOW_HEIGHT + PAD * 2
 
@@ -166,7 +213,13 @@ object PartySlotModel {
     fun accessibilityLabel(index: Int, state: PartySlotState?): String {
         val slot = "Party slot ${index + 1}"
         if (state == null) return "$slot, empty"
-        if (state.isEgg) return "$slot, Egg" + if (state.selected) ", selected" else ""
+        if (state.isEgg) {
+            return buildString {
+                append("$slot, Egg")
+                if (state.isActiveLead) append(", active lead")
+                if (state.selected) append(", selected")
+            }
+        }
         return buildString {
             append("$slot, ${state.name}, level ${state.level}, HP ${state.currentHp} of ${state.maxHp}")
             when (state.status) {
@@ -175,6 +228,7 @@ object PartySlotModel {
                 else -> append(", status ${state.status}")
             }
             if (state.isFallenNuzlocke) append(", fallen (Nuzlocke)")
+            if (state.isActiveLead) append(", active lead")
             if (state.selected) append(", selected")
         }
     }

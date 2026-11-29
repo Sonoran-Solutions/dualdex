@@ -119,3 +119,53 @@ class NavigatorFrameDrawable(
     @Deprecated("Deprecated in Java")
     override fun getOpacity(): Int = PixelFormat.OPAQUE
 }
+
+/** Crisp two-row GBA pixel bevel divider (dark rule above subtle highlight). */
+class PixelBevelDividerDrawable(
+    private val topColor: Int = DualDexTheme.Pixel.borderOuter,
+    private val bottomColor: Int = DualDexTheme.Pixel.bevelHighlight,
+    pixelSize: Int = 2
+) : Drawable() {
+    private val pSize = pixelSize.coerceAtLeast(1)
+    private var drawableAlpha: Int = 255
+    private val paint = Paint().apply { isAntiAlias = false; style = Paint.Style.FILL }
+
+    override fun getIntrinsicHeight(): Int = pSize * 2
+
+    override fun draw(canvas: Canvas) {
+        val b = bounds
+        if (b.isEmpty || drawableAlpha <= 0) return
+        val save = canvas.save()
+        canvas.clipRect(b)
+        try {
+            val topH = minOf(pSize, (b.height() + 1) / 2)
+            val midY = b.top + topH
+            val botBottom = minOf(midY + pSize, b.bottom)
+            val effectiveTop = PixelChromeMath.applyDrawableAlpha(topColor, drawableAlpha)
+            if ((effectiveTop ushr 24) != 0 && midY > b.top) {
+                paint.color = effectiveTop
+                canvas.drawRect(b.left.toFloat(), b.top.toFloat(), b.right.toFloat(), midY.toFloat(), paint)
+            }
+            val effectiveBottom = PixelChromeMath.applyDrawableAlpha(bottomColor, drawableAlpha)
+            if ((effectiveBottom ushr 24) != 0 && botBottom > midY) {
+                paint.color = effectiveBottom
+                canvas.drawRect(b.left.toFloat(), midY.toFloat(), b.right.toFloat(), botBottom.toFloat(), paint)
+            }
+        } finally {
+            canvas.restoreToCount(save)
+        }
+    }
+
+    override fun setAlpha(alpha: Int) {
+        drawableAlpha = alpha.coerceIn(0, 255)
+        invalidateSelf()
+    }
+
+    override fun setColorFilter(colorFilter: ColorFilter?) {
+        paint.colorFilter = colorFilter
+        invalidateSelf()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+}

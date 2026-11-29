@@ -18,7 +18,8 @@ class PartySlotModelTest {
         shiny: Boolean = false,
         isEgg: Boolean = false,
         selected: Boolean = false,
-        isFallenNuzlocke: Boolean = false
+        isFallenNuzlocke: Boolean = false,
+        isActiveLead: Boolean = false
     ) = PartySlotState(
         name = name,
         level = level,
@@ -29,7 +30,8 @@ class PartySlotModelTest {
         shiny = shiny,
         isEgg = isEgg,
         selected = selected,
-        isFallenNuzlocke = isFallenNuzlocke
+        isFallenNuzlocke = isFallenNuzlocke,
+        isActiveLead = isActiveLead
     )
 
     @Test
@@ -96,5 +98,49 @@ class PartySlotModelTest {
             "Party slot 3, Egg, selected",
             PartySlotModel.accessibilityLabel(2, egg)
         )
+    }
+
+    @Test
+    fun activeLeadDefaultsFalseParticipatesInEqualityAndLabelsCorrectly() {
+        val nonLead = slotState(name = "Swampert", level = 36, currentHp = 120, maxHp = 120)
+        assertFalse(nonLead.isActiveLead)
+        val lead = nonLead.copy(isActiveLead = true)
+        assertTrue(lead.isActiveLead)
+        assertNotEquals(nonLead, lead)
+        assertEquals(
+            "Party slot 1, Swampert, level 36, HP 120 of 120, active lead",
+            PartySlotModel.accessibilityLabel(0, lead)
+        )
+        val leadEgg = slotState(isEgg = true, selected = true, isActiveLead = true)
+        assertEquals(
+            "Party slot 2, Egg, active lead, selected",
+            PartySlotModel.accessibilityLabel(1, leadEgg)
+        )
+    }
+
+    @Test
+    fun resolveActiveLeadIndexHandlesBattleTransitionsAndOutOfBattle() {
+        // In battle with a valid battler index highlights that exact party slot.
+        assertEquals(0, PartySlotModel.resolveActiveLeadIndex(isInBattle = true, activePlayerBattlerIndex = 0, partySize = 6))
+        assertEquals(2, PartySlotModel.resolveActiveLeadIndex(isInBattle = true, activePlayerBattlerIndex = 2, partySize = 6))
+        assertEquals(5, PartySlotModel.resolveActiveLeadIndex(isInBattle = true, activePlayerBattlerIndex = 5, partySize = 6))
+
+        // In battle with -1 (doubles or faint-and-replace transition) must NOT fall back to slot 0.
+        assertEquals(-1, PartySlotModel.resolveActiveLeadIndex(isInBattle = true, activePlayerBattlerIndex = -1, partySize = 6))
+
+        // In battle with any out-of-range battler index returns -1.
+        assertEquals(-1, PartySlotModel.resolveActiveLeadIndex(isInBattle = true, activePlayerBattlerIndex = -2, partySize = 6))
+        assertEquals(-1, PartySlotModel.resolveActiveLeadIndex(isInBattle = true, activePlayerBattlerIndex = 6, partySize = 6))
+        assertEquals(-1, PartySlotModel.resolveActiveLeadIndex(isInBattle = true, activePlayerBattlerIndex = 99, partySize = 2))
+
+        // Out of battle always highlights party slot 0 when non-empty.
+        assertEquals(0, PartySlotModel.resolveActiveLeadIndex(isInBattle = false, activePlayerBattlerIndex = -1, partySize = 6))
+        assertEquals(0, PartySlotModel.resolveActiveLeadIndex(isInBattle = false, activePlayerBattlerIndex = 3, partySize = 6))
+        assertEquals(0, PartySlotModel.resolveActiveLeadIndex(isInBattle = false, activePlayerBattlerIndex = 99, partySize = 1))
+
+        // Empty party always resolves to -1.
+        assertEquals(-1, PartySlotModel.resolveActiveLeadIndex(isInBattle = true, activePlayerBattlerIndex = 0, partySize = 0))
+        assertEquals(-1, PartySlotModel.resolveActiveLeadIndex(isInBattle = false, activePlayerBattlerIndex = 0, partySize = 0))
+        assertEquals(-1, PartySlotModel.resolveActiveLeadIndex(isInBattle = false, activePlayerBattlerIndex = 0, partySize = -1))
     }
 }

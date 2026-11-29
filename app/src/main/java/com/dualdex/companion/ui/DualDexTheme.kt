@@ -181,6 +181,19 @@ object DualDexTheme {
         /** Condensed device face for short labels, values, and soft keys; body text stays sans. */
         val device: Typeface get() = if (isNavigator) Typeface.create(Typeface.MONOSPACE, Typeface.BOLD) else Typeface.DEFAULT_BOLD
     }
+
+    /** Clean-room GBA pixel chrome tokens (issues #151, #154). */
+    object Pixel {
+        const val baseTilePx = 16
+        val cornerSteps: IntArray = intArrayOf(2, 1)
+        val borderOuter get() = if (isNavigator) 0xFF071E26.toInt() else 0xFF0D0F14.toInt()
+        val borderInner get() = Color.border
+        val bevelHighlight get() = if (isNavigator) 0xFF397D8C.toInt() else 0xFF4B5464.toInt()
+        val bevelShadow get() = if (isNavigator) 0xFF062029.toInt() else 0xFF101319.toInt()
+        val textShadow get() = if (isNavigator) 0xFF051820.toInt() else 0xFF0A0C10.toInt()
+        val leadAccent get() = 0xFFFFD447.toInt()
+        val leadAccentSoft get() = 0xFF3D3314.toInt()
+    }
 }
 
 fun Context.dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()

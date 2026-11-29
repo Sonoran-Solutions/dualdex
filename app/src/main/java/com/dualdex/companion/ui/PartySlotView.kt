@@ -84,10 +84,11 @@ class PartySlotView(context: Context) : View(context) {
         isClickable = !empty
         isFocusable = !empty
         contentDescription = PartySlotModel.accessibilityLabel(index, newState)
-        // Re-evaluate on selection, frame, or fallen changes (e.g. selected -> selected+fainted).
+        // Re-evaluate on selection, visual state, fallen, or active-lead changes.
         if (previous?.selected != newState?.selected ||
-            previous?.frame != newState?.frame ||
-            previous?.isFallenNuzlocke != newState?.isFallenNuzlocke
+            previous?.visualState != newState?.visualState ||
+            previous?.isFallenNuzlocke != newState?.isFallenNuzlocke ||
+            previous?.isActiveLead != newState?.isActiveLead
         ) updateBob()
         render()
     }
@@ -155,7 +156,7 @@ class PartySlotView(context: Context) : View(context) {
 
     private fun shouldBob(): Boolean {
         val s = state ?: return false
-        return s.selected && s.frame != SlotFrame.SELECTED_FAINTED && !s.isFallenNuzlocke &&
+        return s.selected && s.visualState != PartySlotVisualState.SELECTED_FAINTED && !s.isFallenNuzlocke &&
             isAttachedToWindow && ValueAnimator.areAnimatorsEnabled()
     }
 
@@ -175,8 +176,8 @@ class PartySlotView(context: Context) : View(context) {
         val c = bitmapCanvas ?: return
         c.drawColor(0, android.graphics.PorterDuff.Mode.CLEAR)
         val s = state
-        val frame = s?.frame ?: SlotFrame.EMPTY
-        val pal = paletteFor(frame)
+        val visualState = PartySlotModel.visualStateFor(s)
+        val pal = paletteFor(visualState)
         val ox = PartySlotModel.PAD
         val oy = PartySlotModel.PAD
         val w = windowWidth
@@ -190,8 +191,20 @@ class PartySlotView(context: Context) : View(context) {
         shape(c, ox + 1, oy + 1, w - 2, h - 2, INNER_CORNER, pal.shadow, h - 3 until h - 2)
 
         if (s != null) {
-            val open = s.selected
+            if (s.isActiveLead) {
+                drawLeadAccent(c, ox, oy, w, h)
+            }
+            val faintedOrFallen =
+                visualState == PartySlotVisualState.FAINTED ||
+                    visualState == PartySlotVisualState.SELECTED_FAINTED ||
+                    s.isFallenNuzlocke
+            val ballState = when {
+                faintedOrFallen -> PixelBallState.MUTED
+                s.selected || s.isActiveLead -> PixelBallState.OPEN
+                else -> PixelBallState.CLOSED
+            }
             val bob = if (bobUp) -1 else 0
+            var hasSpeciesIcon = false
             if (s.isFallenNuzlocke && !s.isEgg) {
                 shape(c, ox + 1, oy + 1, w - 2, h - 2, INNER_CORNER, FALLEN_SCRIM, 0 until h - 2)
                 drawGravestone(c, ox + 3, oy + 4)
@@ -202,17 +215,24 @@ class PartySlotView(context: Context) : View(context) {
                     val iconTop = oy + 1 + bob
                     iconDest.set(iconLeft, iconTop, iconLeft + ICON_DRAW_SIZE, iconTop + ICON_DRAW_SIZE)
                     c.drawBitmap(iconBmp, null, iconDest, blit)
+                    hasSpeciesIcon = true
                 } else {
-                    drawBall(c, ox + 3, oy + 3 + bob, open)
+                    drawBall(c, ox + 3, oy + 3 + bob, ballState, compact = false)
                 }
             } else {
-                drawBall(c, ox + 3, oy + 3 + bob, open)
+                drawBall(c, ox + 3, oy + 3 + bob, ballState, compact = false)
             }
             if (s.isEgg) {
                 text(c, "Egg", ox + 4, oy + 16, TEXT, TEXT_SHADOW, w - 8)
+                if (s.isActiveLead) {
+                    drawLeadBadge(c, ox + 18, oy + 4, (ox + w - 4) - (ox + 18))
+                }
             } else {
-                drawDetails(c, s, ox, oy, w)
+                drawDetails(c, s, ox, oy, w, hasSpeciesIcon, ballState)
             }
+        } else {
+            drawBall(c, ox + 3, oy + 3, PixelBallState.MUTED, compact = false)
+            text(c, "---", ox + 4, oy + 18, MUTED_TEXT, TEXT_SHADOW, w - 8, shadow = false)
         }
 
         if (isPressed && s != null) {
@@ -223,7 +243,15 @@ class PartySlotView(context: Context) : View(context) {
         invalidate()
     }
 
-    private fun drawDetails(c: Canvas, s: PartySlotState, ox: Int, oy: Int, w: Int) {
+    private fun drawDetails(
+        c: Canvas,
+        s: PartySlotState,
+        ox: Int,
+        oy: Int,
+        w: Int,
+        hasSpeciesIcon: Boolean,
+        ballState: PixelBallState
+    ) {
         val levelText = "Lv${s.level}"
         text(c, levelText, ox + 18, oy + 5, TEXT, TEXT_SHADOW, w - 22)
         var right = ox + w - 4
@@ -232,30 +260,39 @@ class PartySlotView(context: Context) : View(context) {
             text(c, g.toString(), right - gw, oy + 5, if (g == '♀') FEMALE else MALE, TEXT_SHADOW, gw)
             right -= gw + 2
         }
+        var leftCursor = ox + 18 + PixelFont.measure(levelText) + 2
         if (s.shiny) {
-            val sx = ox + 18 + PixelFont.measure(levelText) + 3
-            if (sx + 5 <= right) text(c, "★", sx, oy + 5, STAR, TEXT_SHADOW, 5)
+            if (leftCursor + 5 <= right) {
+                text(c, "★", leftCursor, oy + 5, STAR, TEXT_SHADOW, 5)
+                leftCursor += 7
+            }
         }
-        text(c, s.name, ox + 4, oy + 16, TEXT, TEXT_SHADOW, w - 8)
+        if (s.isActiveLead && right > leftCursor) {
+            drawLeadBadge(c, leftCursor, oy + 4, right - leftCursor)
+        }
 
-        // HP label + bar.
-        text(c, "HP", ox + 4, oy + 28, HP_LABEL, TEXT_SHADOW, 11)
+        val nameMaxWidth = if (hasSpeciesIcon) {
+            drawBall(c, ox + w - 4 - PixelPokeBallArt.COMPACT_SIZE, oy + 16, ballState, compact = true)
+            w - 16
+        } else {
+            w - 8
+        }
+        text(c, s.name, ox + 4, oy + 16, TEXT, TEXT_SHADOW, nameMaxWidth)
+
+        // HP label + bar (shared PixelHpBarMath thresholds and colors).
+        val level = PixelHpBarMath.levelFor(s.currentHp, s.maxHp)
+        val hpColors = PixelHpBarMath.colorsFor(level)
+        text(c, "HP", ox + 4, oy + 28, hpColors.labelColor, TEXT_SHADOW, 11)
         val barX = ox + 17
         val barW = (ox + w - 4) - barX
         val barY = oy + 29
-        rect(c, barX, barY, barW, 5, BAR_OUTLINE)
+        rect(c, barX, barY, barW, 5, hpColors.outline)
         val inner = barW - 2
-        rect(c, barX + 1, barY + 1, inner, 3, BAR_EMPTY)
-        val filled = PartySlotModel.scaledHp(s.currentHp, s.maxHp, inner)
-        val (main, hi) = when (PartySlotModel.hpBarLevel(s.currentHp, s.maxHp)) {
-            HpBarLevel.GREEN -> HP_GREEN to HP_GREEN_HI
-            HpBarLevel.YELLOW -> HP_YELLOW to HP_YELLOW_HI
-            HpBarLevel.RED -> HP_RED to HP_RED_HI
-            HpBarLevel.EMPTY -> BAR_EMPTY to BAR_EMPTY
-        }
+        rect(c, barX + 1, barY + 1, inner, 3, hpColors.emptyTrack)
+        val filled = PixelHpBarMath.scaledFillPixels(s.currentHp, s.maxHp, inner)
         if (filled > 0) {
-            rect(c, barX + 1, barY + 1, filled, 1, hi)
-            rect(c, barX + 1, barY + 2, filled, 2, main)
+            rect(c, barX + 1, barY + 1, filled, 1, hpColors.highlight)
+            rect(c, barX + 1, barY + 2, filled, 2, hpColors.main)
         }
 
         val hpText = "${s.currentHp}/${s.maxHp}"
@@ -263,16 +300,37 @@ class PartySlotView(context: Context) : View(context) {
         text(c, hpText, ox + w - 4 - hpW, oy + 37, TEXT, TEXT_SHADOW, hpW)
 
         s.status?.let { label ->
-            val bw = PixelFont.measure(label) + 4
+            val style = PixelStatusPalette.forLabel(label)
+            val bw = PixelFont.measure(style.code) + 4
             val bx = ox + 4
             val by = oy + 36
             if (bx + bw < ox + w - 4 - hpW) {
-                rect(c, bx, by, bw, 9, STATUS_OUTLINE)
-                rect(c, bx + 1, by + 1, bw - 2, 7, statusColor(label))
+                rect(c, bx, by, bw, 9, style.borderColor)
+                rect(c, bx + 1, by + 1, bw - 2, 7, style.fillColor)
                 // Badge text uses the cap rows only, so it fits the 7px plate.
-                text(c, label, bx + 2, by + 1, TEXT, TEXT_SHADOW, bw - 4, shadow = false)
+                text(c, style.code, bx + 2, by + 1, style.textColor, TEXT_SHADOW, bw - 4, shadow = false)
             }
         }
+    }
+
+    private fun drawLeadAccent(c: Canvas, ox: Int, oy: Int, w: Int, h: Int) {
+        // Crisp 1px top lead bevel + 2px left lead tab inside the outer staircase border.
+        rect(c, ox + 2, oy + 1, w - 4, 1, LEAD_ACCENT)
+        rect(c, ox + 1, oy + 2, 1, h - 4, LEAD_ACCENT)
+    }
+
+    private fun drawLeadBadge(c: Canvas, x: Int, y: Int, availableWidth: Int) {
+        val label = when {
+            PixelFont.measure("LEAD") + 4 <= availableWidth -> "LEAD"
+            PixelFont.measure("1ST") + 4 <= availableWidth -> "1ST"
+            PixelFont.measure("L") + 4 <= availableWidth -> "L"
+            else -> return
+        }
+        val bw = PixelFont.measure(label) + 4
+        val bx = x + (availableWidth - bw).coerceAtLeast(0)
+        rect(c, bx, y, bw, 9, LEAD_BADGE_OUTLINE)
+        rect(c, bx + 1, y + 1, bw - 2, 7, LEAD_ACCENT)
+        text(c, label, bx + 2, y + 1, LEAD_BADGE_TEXT, TEXT_SHADOW, bw - 4, shadow = false)
     }
 
     private fun drawFocusCursor(c: Canvas, w: Int, h: Int) {
@@ -285,14 +343,9 @@ class PartySlotView(context: Context) : View(context) {
         rect(c, w - len, h - 2, len, 2, pixel.color); rect(c, w - 2, h - len, 2, len, pixel.color)
     }
 
-    private fun drawBall(c: Canvas, x: Int, y: Int, open: Boolean) {
-        BALL.forEachIndexed { row, line ->
-            // An open ball lifts its top half two pixels, like a ball popping open.
-            val dy = if (open && row <= BALL_SPLIT_ROW) -2 else 0
-            line.forEachIndexed { col, ch ->
-                val color = BALL_COLORS[ch] ?: return@forEachIndexed
-                rect(c, x + col, y + row + dy, 1, 1, color)
-            }
+    private fun drawBall(c: Canvas, x: Int, y: Int, ballState: PixelBallState, compact: Boolean) {
+        PixelPokeBallArt.forEachPixel(ballState, compact) { col, row, color ->
+            rect(c, x + col, y + row, 1, 1, color)
         }
     }
 
@@ -337,82 +390,41 @@ class PartySlotView(context: Context) : View(context) {
         }
     }
 
-    private fun paletteFor(frame: SlotFrame): SlotPalette = when (frame) {
-        SlotFrame.NORMAL -> NORMAL
-        SlotFrame.SELECTED -> SELECTED
-        SlotFrame.FAINTED -> FAINTED
-        SlotFrame.SELECTED_FAINTED -> SELECTED_FAINTED
-        SlotFrame.NO_HP -> NORMAL.copy(bottom = NORMAL.top)
-        SlotFrame.NO_HP_SELECTED -> SELECTED.copy(bottom = SELECTED.top)
-        SlotFrame.EMPTY -> EMPTY
-    }
-
-    private fun statusColor(label: String): Int = when (label) {
-        "PSN" -> 0xFFA35BC4.toInt()
-        "TOX" -> 0xFF7A3E9C.toInt()
-        "PAR" -> 0xFFB08A10.toInt()
-        "SLP" -> 0xFF6E7A8A.toInt()
-        "FRZ" -> 0xFF3F97C6.toInt()
-        "BRN" -> 0xFFD0602F.toInt()
-        "FNT" -> 0xFFC23B3B.toInt()
-        else -> 0xFF5A5A5A.toInt()
+    private fun paletteFor(visualState: PartySlotVisualState): SlotPalette = when (visualState) {
+        PartySlotVisualState.NORMAL -> NORMAL
+        PartySlotVisualState.SELECTED -> SELECTED
+        PartySlotVisualState.FAINTED -> FAINTED
+        PartySlotVisualState.SELECTED_FAINTED -> SELECTED_FAINTED
+        PartySlotVisualState.NO_HP_NORMAL -> NO_HP
+        PartySlotVisualState.NO_HP_SELECTED -> NO_HP_SELECTED
     }
 
     private companion object {
         const val BOB_INTERVAL_MS = 300L
         const val BAND_SPLIT = 26
         const val ICON_DRAW_SIZE = 14
-        val OUTER_CORNER = intArrayOf(2, 1)
-        val INNER_CORNER = intArrayOf(1)
+        val OUTER_CORNER = PixelStaircaseFrame.DEFAULT_OUTER_CORNER
+        val INNER_CORNER = PixelStaircaseFrame.DEFAULT_INNER_CORNER
 
         // Original palette, tuned to sit on the Navigator LCD without outshining the game.
         val NORMAL = SlotPalette(0xFF0E2A3C.toInt(), 0xFF3D7DB5.toInt(), 0xFF2F6898.toInt(), 0xFF86C4EE.toInt(), 0xFF22507A.toInt())
         val SELECTED = SlotPalette(0xFFF8F8F8.toInt(), 0xFF5AAAE2.toInt(), 0xFF4A93CB.toInt(), 0xFFC0E8FF.toInt(), 0xFF3473A8.toInt())
         val FAINTED = SlotPalette(0xFF3A121C.toInt(), 0xFFA84A5A.toInt(), 0xFF8E3A4A.toInt(), 0xFFE29098.toInt(), 0xFF6E2A38.toInt())
         val SELECTED_FAINTED = SlotPalette(0xFFF8F8F8.toInt(), 0xFFC8626F.toInt(), 0xFFB04F5D.toInt(), 0xFFF8B8C0.toInt(), 0xFF8A3846.toInt())
-        val EMPTY = SlotPalette(0xFF1C4652.toInt(), 0xFF0C303B.toInt(), 0xFF0C303B.toInt(), 0xFF0C303B.toInt(), 0xFF0C303B.toInt())
+        val NO_HP = NORMAL.copy(bottom = NORMAL.top)
+        val NO_HP_SELECTED = SELECTED.copy(bottom = SELECTED.top)
 
         val TEXT = 0xFFF8F8F8.toInt()
+        val MUTED_TEXT = 0xFFD8EEFC.toInt()
         val TEXT_SHADOW = 0xFF1A2A3A.toInt()
-        val HP_LABEL = 0xFFF8D048.toInt()
         val MALE = 0xFF9CC4FF.toInt()
         val FEMALE = 0xFFFFA8B4.toInt()
         val STAR = 0xFFFFE178.toInt()
-        val BAR_OUTLINE = 0xFF1A2430.toInt()
-        val BAR_EMPTY = 0xFF3A4652.toInt()
-        val HP_GREEN = 0xFF4CC878.toInt()
-        val HP_GREEN_HI = 0xFF9CF0B4.toInt()
-        val HP_YELLOW = 0xFFF0C030.toInt()
-        val HP_YELLOW_HI = 0xFFFFE890.toInt()
-        val HP_RED = 0xFFF05040.toInt()
-        val HP_RED_HI = 0xFFFFA090.toInt()
-        val STATUS_OUTLINE = 0xFF1A2430.toInt()
+        val LEAD_ACCENT = DualDexTheme.Pixel.leadAccent
+        val LEAD_BADGE_OUTLINE = 0xFF18202B.toInt()
+        val LEAD_BADGE_TEXT = 0xFF141820.toInt()
         val PRESS_OVERLAY = 0x30FFFFFF
         val FALLEN_SCRIM = 0x340A1018
-
-        /** Original 12×12 Poké Ball sprite. k outline, r/R red and highlight, w/g white and shade. */
-        val BALL = listOf(
-            "....kkkk....",
-            "..kkrrrrkk..",
-            ".kRRrrrrrrk.",
-            ".kRrrrrrrrk.",
-            "krrrkkkkrrrk",
-            "kkkkwwwwkkkk",
-            "kkkkwwwwkkkk",
-            "kwwwkkkkwwwk",
-            ".kwwwwwwwwk.",
-            ".kwwwwwwwgk.",
-            "..kkggggkk..",
-            "....kkkk....",
-        )
-        const val BALL_SPLIT_ROW = 4
-        val BALL_COLORS = mapOf(
-            'k' to 0xFF202028.toInt(),
-            'r' to 0xFFE83838.toInt(),
-            'R' to 0xFFF8A0A0.toInt(),
-            'w' to 0xFFF8F8F8.toInt(),
-            'g' to 0xFFB8B8C8.toInt(),
-        )
 
         /** Original 11×11 pixel-art gravestone icon for fallen Nuzlocke Pokémon. */
         val GRAVESTONE = listOf(

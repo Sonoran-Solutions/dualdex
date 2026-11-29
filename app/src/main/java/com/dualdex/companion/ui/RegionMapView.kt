@@ -94,7 +94,9 @@ class RegionMapView @JvmOverloads constructor(
         set(value) {
             if (field === value) return
             field = value
-            backdropBitmap?.recycle()
+            val previous = backdropBitmap
+            backdropBitmap = null
+            previous?.recycle()
             backdropBitmap = value?.toBitmap()
             invalidate()
         }
@@ -422,7 +424,7 @@ class RegionMapView @JvmOverloads constructor(
         canvas.scale(scaleFactor, scaleFactor)
 
         val bitmap = backdropBitmap
-        if (bitmap != null) {
+        if (bitmap != null && !bitmap.isRecycled) {
             drawBackdrop(canvas, bitmap, w, h)
         }
 

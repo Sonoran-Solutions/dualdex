@@ -265,6 +265,7 @@ object UserFacingErrorMapper {
                 operation == ErrorOperation.SAF_ACCESS -> revokedOrMissingSafUri(SafTarget.SAVES_FOLDER)
                 operation == ErrorOperation.LIBRARY_ACTION -> libraryActionFailed()
                 operation == ErrorOperation.STARTUP -> "DualDex encountered a storage error during startup. Check available device storage and try again."
+                else -> "DualDex encountered a storage error while completing this operation. Check available device storage and try again."
             }
             else -> when {
                 isLocalCachePath && (operation == ErrorOperation.LOAD_ROM || operation == ErrorOperation.FRONTEND_LAUNCH) ->

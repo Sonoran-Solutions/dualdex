@@ -9,12 +9,19 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.io.OutputStream
+import java.nio.channels.Channels
 import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.DirectoryStream
 import java.nio.file.Files
 import java.nio.file.LinkOption
+import java.nio.file.OpenOption
 import java.nio.file.Path
+import java.nio.file.SecureDirectoryStream
 import java.nio.file.StandardCopyOption
+import java.nio.file.StandardOpenOption
+import java.nio.file.attribute.BasicFileAttributeView
 import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -602,81 +609,86 @@ object SaveBackupExporter {
             val entries = ArrayList<BackupEntry>(collected.size)
             val buffer = ByteArray(STREAM_BUFFER_SIZE)
 
-            val wrappedOutputStream = outputStreamWrapper?.invoke(outputStream) ?: outputStream
             val countingStream = CountingOutputStream(
-                BufferedOutputStream(NonClosingOutputStream(wrappedOutputStream), STREAM_BUFFER_SIZE)
+                BufferedOutputStream(NonClosingOutputStream(outputStream), STREAM_BUFFER_SIZE)
             )
-            ZipOutputStream(countingStream).use { zip ->
-                for ((romKey, file) in collected) {
-                    val filePath = file.toPath()
-                    if (Files.isSymbolicLink(filePath) ||
-                        !Files.isRegularFile(filePath, LinkOption.NOFOLLOW_LINKS)
-                    ) {
-                        throw IOException("Refusing symlink or non-regular save file in $romKey")
-                    }
-                    val fileRealPath = filePath.toRealPath()
-                    if (!fileRealPath.startsWith(canonicalRootRealPath)) {
-                        throw IOException("Refusing save file escaping canonical saves root")
-                    }
+            val zipTargetStream = outputStreamWrapper?.invoke(countingStream) ?: countingStream
+            val rootDirStream: DirectoryStream<Path>? = runCatching {
+                Files.newDirectoryStream(canonicalRootRealPath)
+            }.getOrNull()
+            try {
+                @Suppress("UNCHECKED_CAST")
+                val secureRoot = rootDirStream as? SecureDirectoryStream<Path>
+                ZipOutputStream(zipTargetStream).use { zip ->
+                    for ((romKey, file) in collected) {
+                        val filePath = file.toPath()
+                        val fileName = file.name
+                        val archivePath = "saves/$romKey/$fileName"
+                        val lastModifiedMs = file.lastModified()
+                        val digest = MessageDigest.getInstance("SHA-256")
+                        var totalBytes = 0L
 
-                    val fileName = file.name
-                    val archivePath = "saves/$romKey/$fileName"
-                    val lastModifiedMs = file.lastModified()
-                    val digest = MessageDigest.getInstance("SHA-256")
-                    var totalBytes = 0L
-
-                    Files.newInputStream(filePath, LinkOption.NOFOLLOW_LINKS).use { input ->
-                        val firstRead = input.read(buffer)
-                        if (firstRead <= 0) {
-                            return@use
-                        }
-                        val zipEntry = ZipEntry(archivePath).apply {
-                            time = 0L
-                        }
-                        zip.putNextEntry(zipEntry)
-                        zip.write(buffer, 0, firstRead)
-                        digest.update(buffer, 0, firstRead)
-                        totalBytes += firstRead.toLong()
-
-                        while (true) {
-                            val read = input.read(buffer)
-                            if (read < 0) break
-                            if (read > 0) {
-                                zip.write(buffer, 0, read)
-                                digest.update(buffer, 0, read)
-                                totalBytes += read.toLong()
-                            }
-                        }
-                        zip.closeEntry()
-                    }
-
-                    if (totalBytes > 0L) {
-                        entries += BackupEntry(
-                            archivePath = archivePath,
+                        openValidatedSourceInputStream(
+                            canonicalRootRealPath = canonicalRootRealPath,
+                            secureRoot = secureRoot,
                             romKey = romKey,
                             fileName = fileName,
-                            kind = classifyKind(fileName),
-                            sizeBytes = totalBytes,
-                            sha256 = digest.digest().joinToString("") { "%02x".format(it) },
-                            lastModifiedMs = lastModifiedMs
-                        )
+                            filePath = filePath
+                        ).use { input ->
+                            val firstRead = input.read(buffer)
+                            if (firstRead <= 0) {
+                                return@use
+                            }
+                            val zipEntry = ZipEntry(archivePath).apply {
+                                time = 0L
+                            }
+                            zip.putNextEntry(zipEntry)
+                            zip.write(buffer, 0, firstRead)
+                            digest.update(buffer, 0, firstRead)
+                            totalBytes += firstRead.toLong()
+
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read < 0) break
+                                if (read > 0) {
+                                    zip.write(buffer, 0, read)
+                                    digest.update(buffer, 0, read)
+                                    totalBytes += read.toLong()
+                                }
+                            }
+                            zip.closeEntry()
+                        }
+
+                        if (totalBytes > 0L) {
+                            entries += BackupEntry(
+                                archivePath = archivePath,
+                                romKey = romKey,
+                                fileName = fileName,
+                                kind = classifyKind(fileName),
+                                sizeBytes = totalBytes,
+                                sha256 = digest.digest().joinToString("") { "%02x".format(it) },
+                                lastModifiedMs = lastModifiedMs
+                            )
+                        }
                     }
-                }
 
-                val manifestBytes = buildManifestJson(
-                    entries = entries,
-                    storageSchemaVersion = storageSchemaVersion,
-                    exportedAtMs = exportedAtMs
-                ).toByteArray(Charsets.UTF_8)
+                    val manifestBytes = buildManifestJson(
+                        entries = entries,
+                        storageSchemaVersion = storageSchemaVersion,
+                        exportedAtMs = exportedAtMs
+                    ).toByteArray(Charsets.UTF_8)
 
-                val manifestEntry = ZipEntry(MANIFEST_FILE_NAME).apply {
-                    time = 0L
+                    val manifestEntry = ZipEntry(MANIFEST_FILE_NAME).apply {
+                        time = 0L
+                    }
+                    zip.putNextEntry(manifestEntry)
+                    zip.write(manifestBytes)
+                    zip.closeEntry()
+                    zip.finish()
+                    zip.flush()
                 }
-                zip.putNextEntry(manifestEntry)
-                zip.write(manifestBytes)
-                zip.closeEntry()
-                zip.finish()
-                zip.flush()
+            } finally {
+                runCatching { rootDirStream?.close() }
             }
 
             val romCount = entries.map { it.romKey }.distinct().size
@@ -697,6 +709,50 @@ object SaveBackupExporter {
                 e
             )
         }
+    }
+
+    @Throws(IOException::class)
+    private fun openValidatedSourceInputStream(
+        canonicalRootRealPath: Path,
+        secureRoot: SecureDirectoryStream<Path>?,
+        romKey: String,
+        fileName: String,
+        filePath: Path
+    ): InputStream {
+        if (!isSafeArchiveComponent(romKey) || !isSafeArchiveComponent(fileName)) {
+            throw IOException("Refusing unsafe save component in $romKey")
+        }
+        if (secureRoot != null) {
+            val fs = canonicalRootRealPath.fileSystem
+            val romRelPath = fs.getPath(romKey)
+            val fileRelPath = fs.getPath(fileName)
+            secureRoot.newDirectoryStream(romRelPath, LinkOption.NOFOLLOW_LINKS).use { romDirStream ->
+                val attrView = romDirStream.getFileAttributeView(
+                    fileRelPath,
+                    BasicFileAttributeView::class.java,
+                    LinkOption.NOFOLLOW_LINKS
+                )
+                val attrs = attrView?.readAttributes()
+                if (attrs == null || attrs.isSymbolicLink || !attrs.isRegularFile) {
+                    throw IOException("Refusing symlink or non-regular save file in $romKey")
+                }
+                val channel = romDirStream.newByteChannel(
+                    fileRelPath,
+                    setOf<OpenOption>(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)
+                )
+                return Channels.newInputStream(channel)
+            }
+        }
+        if (Files.isSymbolicLink(filePath) ||
+            !Files.isRegularFile(filePath, LinkOption.NOFOLLOW_LINKS)
+        ) {
+            throw IOException("Refusing symlink or non-regular save file in $romKey")
+        }
+        val fileRealPath = filePath.toRealPath()
+        if (!fileRealPath.startsWith(canonicalRootRealPath)) {
+            throw IOException("Refusing save file escaping canonical saves root")
+        }
+        return Files.newInputStream(filePath, LinkOption.NOFOLLOW_LINKS)
     }
 
     private fun hasParentTraversalComponent(path: Path): Boolean {

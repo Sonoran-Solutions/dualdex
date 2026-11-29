@@ -3,6 +3,7 @@ package com.dualdex.emulator.storage
 import android.util.Log
 import com.dualdex.emulator.RomUriPermissionManager
 import com.dualdex.emulator.SwitchResult
+import com.dualdex.library.FrontendLaunch
 import com.dualdex.romhack.RomCompatibilityMessages
 import com.dualdex.romhack.RomCompatibilityStatus
 import java.io.FileNotFoundException
@@ -62,6 +63,12 @@ object UserFacingErrorMapper {
         SHARE_FOLDER,
         BACKUP_DOCUMENT,
         GENERAL
+    }
+
+    enum class ErrorOrigin {
+        UNSPECIFIED,
+        SOURCE_OPEN,
+        LOCAL_CACHE_WRITE
     }
 
     private val LEAKY_RAW_ERROR_REGEX = Regex(
@@ -209,15 +216,42 @@ object UserFacingErrorMapper {
     fun fromThrowable(
         throwable: Throwable?,
         operation: ErrorOperation,
-        isLocalCachePath: Boolean = false
+        isLocalCachePath: Boolean = false,
+        origin: ErrorOrigin = ErrorOrigin.UNSPECIFIED
     ): String {
         logInternal(operation, throwable?.message, throwable)
+        // Classify typed frontend/source wrappers BEFORE unwrapping so a generic IOException
+        // inside SourceOpenException is never misattributed as a local cache-write failure.
+        val resolvedOrigin = when {
+            origin != ErrorOrigin.UNSPECIFIED -> origin
+            else -> classifyFrontendOrigin(throwable) ?: if (isLocalCachePath) ErrorOrigin.LOCAL_CACHE_WRITE else ErrorOrigin.UNSPECIFIED
+        }
         val root = unwrapCause(throwable)
+        if (resolvedOrigin == ErrorOrigin.SOURCE_OPEN &&
+            (operation == ErrorOperation.FRONTEND_LAUNCH || operation == ErrorOperation.LOAD_ROM)
+        ) {
+            return when (root) {
+                is OutOfMemoryError ->
+                    "DualDex ran out of memory while completing this operation. Close other apps and try again."
+                is SecurityException, is FileNotFoundException -> revokedOrMissingSafUri(SafTarget.ROM)
+                else -> invalidRom()
+            }
+        }
+        if (resolvedOrigin == ErrorOrigin.LOCAL_CACHE_WRITE &&
+            (operation == ErrorOperation.FRONTEND_LAUNCH || operation == ErrorOperation.LOAD_ROM)
+        ) {
+            return when (root) {
+                is OutOfMemoryError ->
+                    "DualDex ran out of memory while completing this operation. Close other apps and try again."
+                else -> romCacheWriteFailed()
+            }
+        }
+        val effectiveLocalCache = isLocalCachePath || resolvedOrigin == ErrorOrigin.LOCAL_CACHE_WRITE
         return when (root) {
             is SecurityException -> when {
-                isLocalCachePath && (operation == ErrorOperation.LOAD_ROM || operation == ErrorOperation.FRONTEND_LAUNCH) ->
+                effectiveLocalCache && (operation == ErrorOperation.LOAD_ROM || operation == ErrorOperation.FRONTEND_LAUNCH) ->
                     romCacheWriteFailed()
-                isLocalCachePath && operation == ErrorOperation.BACKUP_EXPORT ->
+                effectiveLocalCache && operation == ErrorOperation.BACKUP_EXPORT ->
                     backupStagingFailed()
                 operation == ErrorOperation.LOAD_CORE -> missingCore()
                 operation == ErrorOperation.LOAD_ROM ||
@@ -230,9 +264,9 @@ object UserFacingErrorMapper {
                 else -> revokedOrMissingSafUri(SafTarget.GENERAL)
             }
             is FileNotFoundException -> when {
-                isLocalCachePath && (operation == ErrorOperation.LOAD_ROM || operation == ErrorOperation.FRONTEND_LAUNCH) ->
+                effectiveLocalCache && (operation == ErrorOperation.LOAD_ROM || operation == ErrorOperation.FRONTEND_LAUNCH) ->
                     romCacheWriteFailed()
-                isLocalCachePath && operation == ErrorOperation.BACKUP_EXPORT ->
+                effectiveLocalCache && operation == ErrorOperation.BACKUP_EXPORT ->
                     backupStagingFailed()
                 operation == ErrorOperation.LOAD_CORE -> missingCore()
                 operation == ErrorOperation.LOAD_ROM ||
@@ -249,9 +283,9 @@ object UserFacingErrorMapper {
             is UnsatisfiedLinkError -> missingCore()
             is OutOfMemoryError -> "DualDex ran out of memory while completing this operation. Close other apps and try again."
             is IOException -> when {
-                isLocalCachePath && (operation == ErrorOperation.LOAD_ROM || operation == ErrorOperation.FRONTEND_LAUNCH) ->
+                effectiveLocalCache && (operation == ErrorOperation.LOAD_ROM || operation == ErrorOperation.FRONTEND_LAUNCH) ->
                     romCacheWriteFailed()
-                isLocalCachePath && operation == ErrorOperation.BACKUP_EXPORT ->
+                effectiveLocalCache && operation == ErrorOperation.BACKUP_EXPORT ->
                     backupStagingFailed()
                 operation == ErrorOperation.LOAD_CORE -> missingCore()
                 operation == ErrorOperation.LOAD_ROM ||
@@ -268,9 +302,9 @@ object UserFacingErrorMapper {
                 else -> "DualDex encountered a storage error while completing this operation. Check available device storage and try again."
             }
             else -> when {
-                isLocalCachePath && (operation == ErrorOperation.LOAD_ROM || operation == ErrorOperation.FRONTEND_LAUNCH) ->
+                effectiveLocalCache && (operation == ErrorOperation.LOAD_ROM || operation == ErrorOperation.FRONTEND_LAUNCH) ->
                     romCacheWriteFailed()
-                isLocalCachePath && operation == ErrorOperation.BACKUP_EXPORT ->
+                effectiveLocalCache && operation == ErrorOperation.BACKUP_EXPORT ->
                     backupStagingFailed()
                 operation == ErrorOperation.LOAD_CORE -> missingCore()
                 operation == ErrorOperation.STARTUP -> "DualDex could not finish starting up. Restart the app or reinstall if the problem continues."
@@ -309,6 +343,22 @@ object UserFacingErrorMapper {
                 Log.w(TAG, msg)
             }
         }
+    }
+
+    private fun classifyFrontendOrigin(throwable: Throwable?): ErrorOrigin? {
+        var cur = throwable
+        var depth = 0
+        while (cur != null && depth < 6) {
+            when (cur) {
+                is FrontendLaunch.SourceOpenException -> return ErrorOrigin.SOURCE_OPEN
+                is FrontendLaunch.CacheWriteException -> return ErrorOrigin.LOCAL_CACHE_WRITE
+            }
+            val next = cur.cause
+            if (next === cur) break
+            cur = next
+            depth++
+        }
+        return null
     }
 
     private fun unwrapCause(throwable: Throwable?): Throwable? {

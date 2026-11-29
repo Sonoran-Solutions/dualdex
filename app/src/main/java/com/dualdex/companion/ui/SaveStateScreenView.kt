@@ -709,7 +709,7 @@ class SaveStateScreenView(
             val dirDesc = saveStateManager.getSaveDirectoryDescription()
 
             val bInfo = saveStateManager.getBatterySaveInfo(identity, profile.name, profile.id)
-            val qFile = saveStateManager.getCanonicalFile(identity, "quicksave.state")
+            val qFile = saveStateManager.canonicalFilePath(identity, "quicksave.state")
             val qLastModified = if (qFile.exists()) qFile.lastModified() else 0L
 
             val slots = saveStateManager.getAllSlotsInfo(identity, SaveStateFiles.SLOT_COUNT, profile.name, profile.id)

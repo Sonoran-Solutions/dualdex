@@ -744,6 +744,7 @@ gradle_build() {
   echo "== gradle assembleDebug =="
   init_submodules
   ./gradlew assembleDebug
+  python3 tools/ci/check_native_core_packaging.py --apk app/build/outputs/apk/debug/app-debug.apk
 }
 
 gradle_release() {

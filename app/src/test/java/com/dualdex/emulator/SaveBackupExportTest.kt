@@ -1,5 +1,8 @@
 package com.dualdex.emulator
 
+import android.net.FakeUri
+import android.net.Uri
+import androidx.documentfile.provider.DocumentFile
 import com.dualdex.emulator.storage.AtomicSaveFile
 import com.dualdex.emulator.storage.MirrorStatus
 import com.dualdex.emulator.storage.SaveBackupExporter
@@ -30,6 +33,7 @@ import java.nio.file.Files
 import java.security.MessageDigest
 import java.util.Random
 import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
 
 class SaveBackupExportTest {
 
@@ -188,7 +192,7 @@ class SaveBackupExportTest {
             File(this, "battery.sav").writeBytes(payloadA)
         }
 
-        // (a) Real mid-write failure AFTER payload bytes have already been written to the staging file.
+        // (a) Real mid-write failure AFTER payload bytes have already been flushed past the 16 KiB buffer.
         var bytesWrittenBeforeFailure = 0L
         val partialResult = SaveBackupExporter.exportToFile(
             canonicalBaseDir = canonicalBaseDir,
@@ -198,7 +202,7 @@ class SaveBackupExportTest {
         ) { raw ->
             object : FilterOutputStream(raw) {
                 override fun write(b: Int) {
-                    if (bytesWrittenBeforeFailure > 0L) {
+                    if (bytesWrittenBeforeFailure > 20_000L) {
                         throw IOException("/data/user/0/com.dualdex/secret: ENOSPC mid-write")
                     }
                     out.write(b)
@@ -206,7 +210,7 @@ class SaveBackupExportTest {
                 }
 
                 override fun write(b: ByteArray, off: Int, len: Int) {
-                    if (bytesWrittenBeforeFailure > 0L) {
+                    if (bytesWrittenBeforeFailure > 20_000L) {
                         throw IOException("/data/user/0/com.dualdex/secret: ENOSPC mid-write")
                     }
                     out.write(b, off, len)
@@ -214,7 +218,7 @@ class SaveBackupExportTest {
                 }
             }
         }
-        assertTrue(bytesWrittenBeforeFailure > 0L)
+        assertTrue(bytesWrittenBeforeFailure > 20_000L)
         assertTrue(partialResult is SaveBackupExporter.ExportResult.Failure)
         val partialFailure = partialResult as SaveBackupExporter.ExportResult.Failure
         assertFalse(partialFailure.reason.contains("/data/"))
@@ -222,9 +226,10 @@ class SaveBackupExportTest {
         assertArrayEquals(sentinel, destZip.readBytes())
         assertEquals(listOf(destZip.name), destDir.listFiles()?.map { it.name })
 
-        // (b) Real central-directory failure inside ZipOutputStream.finish()/flush()/close()
+        // (b) Real central-directory failure directly inside ZipOutputStream.finish()
         // after all entries (including manifest.json) are closed.
         var cenFailureInjected = false
+        var cenTriggeredInsideFinish = false
         val finishFailResult = SaveBackupExporter.exportToFile(
             canonicalBaseDir = canonicalBaseDir,
             destFile = destZip,
@@ -232,23 +237,37 @@ class SaveBackupExportTest {
             exportedAtMs = 1_750_000_000_000L
         ) { raw ->
             object : FilterOutputStream(raw) {
-                private fun containsCenHeader(buf: ByteArray, off: Int, len: Int): Boolean {
-                    for (i in off..(off + len - 4)) {
-                        if (buf[i] == 0x50.toByte() &&
-                            buf[i + 1] == 0x4B.toByte() &&
-                            buf[i + 2] == 0x01.toByte() &&
-                            buf[i + 3] == 0x02.toByte()
-                        ) {
-                            return true
+                private val window = ByteArray(4)
+                private var seen = 0
+
+                private fun pushAndCheckCen(byteVal: Int) {
+                    window[0] = window[1]
+                    window[1] = window[2]
+                    window[2] = window[3]
+                    window[3] = byteVal.toByte()
+                    if (seen < 4) seen++
+                    if (seen == 4 &&
+                        window[0] == 0x50.toByte() &&
+                        window[1] == 0x4B.toByte() &&
+                        window[2] == 0x01.toByte() &&
+                        window[3] == 0x02.toByte()
+                    ) {
+                        cenFailureInjected = true
+                        cenTriggeredInsideFinish = Thread.currentThread().stackTrace.any { frame ->
+                            frame.className == ZipOutputStream::class.java.name && frame.methodName == "finish"
                         }
+                        throw IOException("/data/user/0/com.dualdex/secret: ENOSPC during central directory")
                     }
-                    return false
+                }
+
+                override fun write(b: Int) {
+                    pushAndCheckCen(b)
+                    out.write(b)
                 }
 
                 override fun write(b: ByteArray, off: Int, len: Int) {
-                    if (containsCenHeader(b, off, len)) {
-                        cenFailureInjected = true
-                        throw IOException("/data/user/0/com.dualdex/secret: ENOSPC during central directory")
+                    for (i in off until (off + len)) {
+                        pushAndCheckCen(b[i].toInt())
                     }
                     out.write(b, off, len)
                 }
@@ -256,6 +275,7 @@ class SaveBackupExportTest {
         }
 
         assertTrue("Expected failure injection while writing ZIP central directory", cenFailureInjected)
+        assertTrue("Expected central-directory failure to trigger inside ZipOutputStream.finish()", cenTriggeredInsideFinish)
         assertTrue(finishFailResult is SaveBackupExporter.ExportResult.Failure)
         val failure = finishFailResult as SaveBackupExporter.ExportResult.Failure
         assertFalse(failure.reason.contains("/data/"))
@@ -700,5 +720,330 @@ class SaveBackupExportTest {
         assertTrue(preservedMarkerTmp.exists())
         assertTrue(undo.exists())
         assertTrue(metadata.exists())
+    }
+
+    @Test
+    fun saveStateManager_safBackupExportNeverDeletesPreExistingBackupOnStagingOrWriteFailure() {
+        val sentinelFile = File(tempRoot, "existing_backup_sentinel.zip")
+        val sentinelBytes = "PREEXISTING_SENTINEL_BACKUP_ZIP".toByteArray()
+        sentinelFile.writeBytes(sentinelBytes)
+        val fakeUri = FakeUri("content://com.example.provider/doc/existing_backup.zip")
+
+        var deleteCalls = 0
+        val sentinelGateway = object : SaveStateManager.SafBackupTargetGateway {
+            override fun queryDocumentSizeBytes(uri: Uri): Long = sentinelFile.length()
+            override fun openOutputStream(uri: Uri): OutputStream? = null
+            override fun deleteDocument(uri: Uri): Boolean {
+                deleteCalls++
+                return sentinelFile.delete()
+            }
+        }
+
+        // 1. Staging failure (live SRAM flush fails) must NEVER delete pre-existing SAF document.
+        val failingBridge = RomSaveIntegrityTest.TestCoreBridge().apply { flushSaveRamResult = false }
+        val ssmFailStage = SaveStateManager(customBaseDir = tempRoot, coreBridge = failingBridge)
+        val identity = RomIdentity.create(RomSaveIntegrityTest.HASH_A, "Emerald")
+        ssmFailStage.setActiveGame(identity)
+
+        val stageFailResult = ssmFailStage.exportAllSavesBackup(fakeUri, sentinelGateway)
+        assertTrue(stageFailResult is SaveBackupExporter.ExportResult.Failure)
+        assertEquals(0, deleteCalls)
+        assertTrue(sentinelFile.exists())
+        assertArrayEquals(sentinelBytes, sentinelFile.readBytes())
+
+        // 2. Publish failure (openOutputStream null or write IOException) on pre-existing non-empty
+        // document must NEVER delete the existing backup.
+        val okBridge = RomSaveIntegrityTest.TestCoreBridge().apply {
+            currentSramBytes = ByteArray(RomSaveIntegrityTest.SRAM_SIZE_128K) { 0x41 }
+        }
+        val ssmOkStage = SaveStateManager(customBaseDir = tempRoot, coreBridge = okBridge)
+        ssmOkStage.setActiveGame(identity)
+
+        val nullStreamResult = ssmOkStage.exportAllSavesBackup(fakeUri, sentinelGateway)
+        assertTrue(nullStreamResult is SaveBackupExporter.ExportResult.Failure)
+        assertEquals(0, deleteCalls)
+        assertTrue(sentinelFile.exists())
+        assertArrayEquals(sentinelBytes, sentinelFile.readBytes())
+
+        val throwingStreamGateway = object : SaveStateManager.SafBackupTargetGateway {
+            override fun queryDocumentSizeBytes(uri: Uri): Long = sentinelFile.length()
+            override fun openOutputStream(uri: Uri): OutputStream = object : OutputStream() {
+                override fun write(b: Int) {
+                    throw IOException("SAF write failed")
+                }
+
+                override fun write(b: ByteArray, off: Int, len: Int) {
+                    throw IOException("SAF write failed")
+                }
+            }
+            override fun deleteDocument(uri: Uri): Boolean {
+                deleteCalls++
+                return sentinelFile.delete()
+            }
+        }
+        val writeFailResult = ssmOkStage.exportAllSavesBackup(fakeUri, throwingStreamGateway)
+        assertTrue(writeFailResult is SaveBackupExporter.ExportResult.Failure)
+        assertEquals(0, deleteCalls)
+        assertTrue(sentinelFile.exists())
+        assertArrayEquals(sentinelBytes, sentinelFile.readBytes())
+
+        // 3. Only a confirmed freshly created 0-byte document is eligible for best-effort cleanup on write failure.
+        val emptyFreshFile = File(tempRoot, "fresh_empty.zip").apply { writeBytes(ByteArray(0)) }
+        var freshDeleteCalls = 0
+        val freshGateway = object : SaveStateManager.SafBackupTargetGateway {
+            override fun queryDocumentSizeBytes(uri: Uri): Long = 0L
+            override fun openOutputStream(uri: Uri): OutputStream? = null
+            override fun deleteDocument(uri: Uri): Boolean {
+                freshDeleteCalls++
+                return emptyFreshFile.delete()
+            }
+        }
+        val freshFailResult = ssmOkStage.exportAllSavesBackup(fakeUri, freshGateway)
+        assertTrue(freshFailResult is SaveBackupExporter.ExportResult.Failure)
+        assertEquals(1, freshDeleteCalls)
+        assertFalse(emptyFreshFile.exists())
+    }
+
+    @Test
+    fun saveStateManager_stageBackupValidatesContainmentAndCatchesLocalIoFailures() {
+        val bridge = RomSaveIntegrityTest.TestCoreBridge()
+        val ssm = SaveStateManager(customBaseDir = tempRoot, coreBridge = bridge)
+        val identity = RomIdentity.create(RomSaveIntegrityTest.HASH_A, "Emerald")
+        ssm.setActiveGame(identity)
+
+        // Symlinked battery.sav in active ROM directory must fail closed BEFORE nativeFlushSaveRam runs.
+        val romDir = ssm.getCanonicalRomDir(identity)
+        val outsideTarget = File(tempRoot, "outside_target.sav").apply { writeBytes(ByteArray(64)) }
+        Files.createSymbolicLink(File(romDir, "battery.sav").toPath(), outsideTarget.toPath())
+        bridge.events.clear()
+
+        val symlinkStaged = ssm.stageBackupForExport()
+        assertTrue(symlinkStaged is SaveBackupExporter.StagedBackup.Failed)
+        assertFalse(
+            "Must fail containment check before calling nativeFlushSaveRam",
+            bridge.events.any { it.startsWith("flushSaveRam") }
+        )
+
+        // Uncaught RuntimeException inside nativeFlushSaveRam must be caught and mapped inside stageBackupForExport().
+        File(romDir, "battery.sav").delete()
+        val throwingBridge = object : LibretroCoreBridge by bridge {
+            override fun flushSaveRam(savePath: String): Boolean {
+                throw IllegalStateException("/data/user/0/com.dualdex/boom")
+            }
+        }
+        val ssmThrowing = SaveStateManager(customBaseDir = tempRoot, coreBridge = throwingBridge)
+        ssmThrowing.setActiveGame(identity)
+        val mappedFailure = ssmThrowing.stageBackupForExport()
+        assertTrue(mappedFailure is SaveBackupExporter.StagedBackup.Failed)
+        val failureReason = (mappedFailure as SaveBackupExporter.StagedBackup.Failed).failure.reason
+        assertEquals(UserFacingErrorMapper.backupStagingFailed(), failureReason)
+        assertFalse(failureReason.contains("/data/"))
+    }
+
+    @Test
+    fun saveStateManager_readOnlyInspectionCreatesNoDirsAndDisablesStaleUndo() {
+        val prefs = RomDurableResumeTest.FakeSharedPreferences().apply {
+            edit()
+                .putInt(StorageSchemaMigration.KEY_STORAGE_SCHEMA_VERSION, 99)
+                .putInt(StorageSchemaMigration.KEY_SETTINGS_SCHEMA_VERSION, 99)
+                .apply()
+        }
+        val settings = SettingsManager(prefs)
+        val bridge = RomSaveIntegrityTest.TestCoreBridge()
+        val ssm = SaveStateManager(
+            customBaseDir = tempRoot,
+            coreBridge = bridge,
+            customSettingsManager = settings
+        )
+
+        val unvisitedRom = RomIdentity.create(RomSaveIntegrityTest.HASH_B, "Ruby")
+        val inspectedDir = ssm.canonicalRomDirPath(unvisitedRom)
+        val inspectedQuick = ssm.canonicalFilePath(unvisitedRom, SaveStateFiles.QUICK_SAVE)
+        assertFalse(inspectedDir.exists())
+        assertFalse(inspectedQuick.exists())
+        assertFalse(ssm.getSlotInfo(unvisitedRom, 1).exists)
+        assertFalse(ssm.getBatterySaveInfo(unvisitedRom).exists)
+        assertFalse("Read-only inspection must not create ROM directory", inspectedDir.exists())
+
+        // Pre-populate slot_1.state and an OLD stale undo_load.state on disk before activating in read-only mode.
+        val rom = RomIdentity.create(RomSaveIntegrityTest.HASH_A, "FireRed")
+        val romDir = File(canonicalBaseDir, rom.storageKey).apply { mkdirs() }
+        val slot1 = File(romDir, "slot_1.state").apply {
+            writeBytes(ByteArray(RomSaveIntegrityTest.STATE_SIZE_256K) { 0x11 })
+        }
+        val staleUndoBytes = ByteArray(RomSaveIntegrityTest.STATE_SIZE_256K) { 0x77 }
+        val staleUndo = File(romDir, SaveStateFiles.UNDO_LOAD).apply {
+            writeBytes(staleUndoBytes)
+        }
+
+        ssm.setActiveGame(rom)
+        assertFalse("Pre-existing undo_load.state must NOT be advertised in read-only mode", ssm.hasUndoLoad(rom))
+        assertTrue(ssm.loadSlotDetailed(rom, 1).success)
+        assertFalse("Load in read-only mode skips undo snapshot, so hasUndoLoad must stay false", ssm.hasUndoLoad(rom))
+
+        bridge.events.clear()
+        assertFalse("undoLoad must refuse in read-only mode", ssm.undoLoad(rom))
+        assertFalse(bridge.events.any { it.startsWith("loadState") })
+        assertArrayEquals(staleUndoBytes, staleUndo.readBytes())
+        assertTrue(slot1.exists())
+    }
+
+    @Test
+    fun saveStateManager_readOnlyStartupKeepsPendingResumeInMemoryAndFailedLiveExportFailsClosed() {
+        val prefs = RomDurableResumeTest.FakeSharedPreferences().apply {
+            edit()
+                .putInt(StorageSchemaMigration.KEY_STORAGE_SCHEMA_VERSION, 99)
+                .putInt(StorageSchemaMigration.KEY_SETTINGS_SCHEMA_VERSION, 99)
+                .apply()
+        }
+        val settings = SettingsManager(prefs)
+        val bridge = RomSaveIntegrityTest.TestCoreBridge()
+        val ssm = SaveStateManager(
+            customBaseDir = tempRoot,
+            coreBridge = bridge,
+            customSettingsManager = settings
+        )
+
+        val rom = RomIdentity.create(RomSaveIntegrityTest.HASH_A, "Emerald")
+        val romDir = File(canonicalBaseDir, rom.storageKey).apply { mkdirs() }
+        val staleDiskSav = ByteArray(RomSaveIntegrityTest.SRAM_SIZE_128K) { 0x22 }
+        File(romDir, SaveStateFiles.BATTERY).writeBytes(staleDiskSav)
+        val autoResume = File(romDir, SaveStateFiles.AUTO_RESUME).apply {
+            writeBytes(ByteArray(RomSaveIntegrityTest.STATE_SIZE_256K) { 0x33 })
+        }
+        val markerFile = File(romDir, SaveStateFiles.PRESERVED_AUTO_RESUME)
+
+        // 1. Read-only startup with pending resume keeps ROM loaded and preserves reference in memory only.
+        val romFile = File(tempRoot, "emerald.gba").apply { writeBytes(ByteArray(2048) { 0x44 }) }
+        val detectedIdentity = RomIdentity.fromFile(romFile, "Pokemon Emerald")
+        val detectedRomDir = File(canonicalBaseDir, detectedIdentity.storageKey).apply { mkdirs() }
+        val baseTime = 1_700_000_000_000L
+        File(detectedRomDir, SaveStateFiles.BATTERY).apply {
+            writeBytes(staleDiskSav)
+            setLastModified(baseTime)
+        }
+        File(detectedRomDir, SaveStateFiles.AUTO_RESUME).apply {
+            writeBytes(ByteArray(RomSaveIntegrityTest.STATE_SIZE_256K) { 0x33 })
+            setLastModified(baseTime + 5_000L)
+        }
+        val detectedMarker = File(detectedRomDir, SaveStateFiles.PRESERVED_AUTO_RESUME)
+
+        ssm.coreCoordinator.armRaHardcore(true)
+        val sessionManager = RomSessionManager(
+            saveStateManager = ssm,
+            settingsManager = settings,
+            customRomCacheDir = File(tempRoot, "rom_cache"),
+            coreBridge = bridge
+        )
+        val switchRes = kotlinx.coroutines.runBlocking {
+            sessionManager.switchRomFile(romFile, loadedProfiles = emptyList(), preferredTitle = "Pokemon Emerald")
+        }
+        assertTrue("Read-only startup with pending resume must keep ROM loaded", switchRes is SwitchResult.Success)
+        assertEquals(LoadedRomStatus.BOUND, ssm.coreCoordinator.loadedRomSnapshot().status)
+        assertTrue(ssm.hasPreservedAutoResume(detectedIdentity))
+        assertFalse("Must NOT write marker file in read-only mode", detectedMarker.exists())
+        val preserved = ssm.preservedAutoResumeFor(detectedIdentity)!!
+        assertTrue(ssm.keepCurrentSessionOverPreservedAutoResume(detectedIdentity, preserved))
+        assertFalse(ssm.hasPreservedAutoResume(detectedIdentity))
+        assertFalse(detectedMarker.exists())
+
+        // 2. Active battery export must fail closed if live SRAM capture fails (never fall back to stale canonical file).
+        ssm.setActiveGame(rom)
+        assertTrue(autoResume.exists())
+        assertFalse(markerFile.exists())
+        bridge.flushSaveRamResult = false
+        val failedExportOut = ByteArrayOutputStream()
+        assertFalse(
+            "Live battery export must fail when live SRAM capture fails in read-only mode",
+            ssm.exportBatterySave(rom, failedExportOut)
+        )
+        assertEquals(0, failedExportOut.size())
+    }
+
+    @Test
+    fun saveShareStore_rejectsNullStreamAndOversizedStreamWithoutOverwrite_andRunsOffGlobalSaveLock() {
+        val shareDir = File(tempRoot, "share_folder").apply { mkdirs() }
+        val canonicalDir = File(tempRoot, "canonical_rom").apply { mkdirs() }
+        val canonicalSav = File(canonicalDir, "battery.sav").apply {
+            writeBytes(ByteArray(RomSaveIntegrityTest.SRAM_SIZE_128K) { 0x11 })
+        }
+        val existingShareBytes = "EXTERNAL_EMULATOR_SAVE_DO_NOT_CLOBBER".toByteArray()
+        val existingShareFile = File(shareDir, "Emerald.sav").apply {
+            writeBytes(existingShareBytes)
+        }
+        val identity = RomIdentity.create(RomSaveIntegrityTest.HASH_A, "Emerald")
+
+        // (a) Existing shared doc whose openInputStream returns null must FAIL CLOSED (no overwrite).
+        var outputOpenedOnNull = false
+        val nullStreamStore = object : SaveShareStore() {
+            override fun isEnabled(): Boolean = true
+            override fun shareFolder(): DocumentFile = DocumentFile.fromFile(shareDir)
+            override fun romBaseName(identity: RomIdentity): String = "Emerald"
+            override fun openSharedFileInputStream(doc: DocumentFile): InputStream? = null
+            override fun openSharedFileOutputStream(doc: DocumentFile): OutputStream? {
+                outputOpenedOnNull = true
+                return super.openSharedFileOutputStream(doc)
+            }
+        }
+        assertEquals(SaveShareStore.Status.FAILED, nullStreamStore.export(identity, canonicalSav))
+        assertFalse(outputOpenedOnNull)
+        assertArrayEquals(existingShareBytes, existingShareFile.readBytes())
+
+        // (b) Oversized existing shared doc fails closed with CONFLICT without reading unbounded bytes.
+        var bytesRead = 0L
+        var outputOpenedOnOversize = false
+        val oversizedStore = object : SaveShareStore() {
+            override fun isEnabled(): Boolean = true
+            override fun shareFolder(): DocumentFile = DocumentFile.fromFile(shareDir)
+            override fun romBaseName(identity: RomIdentity): String = "Emerald"
+            override fun openSharedFileInputStream(doc: DocumentFile): InputStream = object : InputStream() {
+                private val totalSimulated = 300L * 1024L * 1024L
+                override fun read(): Int {
+                    if (bytesRead >= totalSimulated) return -1
+                    bytesRead++
+                    return 0x3A
+                }
+
+                override fun read(b: ByteArray, off: Int, len: Int): Int {
+                    if (bytesRead >= totalSimulated) return -1
+                    val chunk = minOf(len.toLong(), totalSimulated - bytesRead).toInt()
+                    java.util.Arrays.fill(b, off, off + chunk, 0x3A.toByte())
+                    bytesRead += chunk
+                    return chunk
+                }
+            }
+            override fun openSharedFileOutputStream(doc: DocumentFile): OutputStream? {
+                outputOpenedOnOversize = true
+                return super.openSharedFileOutputStream(doc)
+            }
+        }
+        assertEquals(SaveShareStore.Status.CONFLICT, oversizedStore.export(identity, canonicalSav))
+        assertFalse(outputOpenedOnOversize)
+        assertTrue("Provider hash read must be strictly bounded, read=$bytesRead", bytesRead <= SaveShareStore.DEFAULT_MAX_SHARED_SAVE_BYTES + 1L)
+        assertArrayEquals(existingShareBytes, existingShareFile.readBytes())
+
+        // (c) SaveStateManager.flushBatterySave must release globalSaveLock BEFORE invoking SaveShareStore.export.
+        var lockHeldDuringShareExport = true
+        var shareCalled = false
+        val lockCheckingShareStore = object : SaveShareStore() {
+            override fun isEnabled(): Boolean = true
+            override fun export(identity: RomIdentity, canonicalDir: File, canonicalBytes: ByteArray): Status {
+                shareCalled = true
+                lockHeldDuringShareExport = Thread.holdsLock(SaveStateManager.globalSaveLock)
+                return Status.WRITTEN
+            }
+        }
+        val bridge = RomSaveIntegrityTest.TestCoreBridge().apply {
+            currentSramBytes = ByteArray(RomSaveIntegrityTest.SRAM_SIZE_128K) { 0x55 }
+        }
+        val ssm = SaveStateManager(
+            customBaseDir = tempRoot,
+            coreBridge = bridge,
+            customShareStore = lockCheckingShareStore
+        )
+        ssm.setActiveGame(identity)
+        assertTrue(ssm.flushBatterySave(identity, mirrorSafAsync = false) is SaveWriteResult.Success)
+        assertTrue(shareCalled)
+        assertFalse("SaveShareStore.export must NOT run while holding globalSaveLock", lockHeldDuringShareExport)
     }
 }

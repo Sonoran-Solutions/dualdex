@@ -275,18 +275,74 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         }
     }
 
-    private val exportAllSavesLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri: Uri? ->
-        if (uri != null) {
-            CoroutineScope(Dispatchers.IO).launch {
-                val result = saveStateManager.exportAllSavesBackup(uri)
-                saveStateManager.publishBackupStatus(result)
+    private var pendingStagedBackup: SaveBackupExporter.StagedBackup.Ready? = null
+    private var isStagingBackupExport: Boolean = false
+
+    private fun clearPendingStagedBackup() {
+        val stale = pendingStagedBackup
+        pendingStagedBackup = null
+        if (stale != null) {
+            saveStateManager.discardStagedBackup(stale)
+        }
+    }
+
+    private fun startBackupExportFlow() {
+        if (isStagingBackupExport) return
+        clearPendingStagedBackup()
+        isStagingBackupExport = true
+        CoroutineScope(Dispatchers.IO).launch {
+            val staged = saveStateManager.stageBackupForExport()
+            var handedOff = false
+            try {
                 withContext(Dispatchers.Main) {
-                    val statusMsg = saveStateManager.backupStatus.value?.message
-                        ?: UserFacingErrorMapper.backupExportFailed()
-                    Toast.makeText(this@MainActivity, statusMsg, Toast.LENGTH_LONG).show()
-                    companionPresentation?.refreshSavesTab()
-                    currentCompanionScreenView?.refreshSavesTab()
+                    isStagingBackupExport = false
+                    when (staged) {
+                        is SaveBackupExporter.StagedBackup.Ready -> {
+                            if (!isDestroyed && !isFinishing) {
+                                clearPendingStagedBackup()
+                                pendingStagedBackup = staged
+                                handedOff = true
+                                exportAllSavesLauncher.launch(SaveBackupExporter.suggestedFileName())
+                            }
+                        }
+                        is SaveBackupExporter.StagedBackup.Failed -> {
+                            saveStateManager.publishBackupStatus(staged.failure)
+                            val statusMsg = saveStateManager.backupStatus.value?.message
+                                ?: UserFacingErrorMapper.backupExportFailed()
+                            Toast.makeText(this@MainActivity, statusMsg, Toast.LENGTH_LONG).show()
+                            companionPresentation?.refreshSavesTab()
+                            currentCompanionScreenView?.refreshSavesTab()
+                        }
+                    }
                 }
+            } finally {
+                if (!handedOff && staged is SaveBackupExporter.StagedBackup.Ready) {
+                    saveStateManager.discardStagedBackup(staged)
+                }
+            }
+        }
+    }
+
+    private val exportAllSavesLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri: Uri? ->
+        val staged = pendingStagedBackup
+        pendingStagedBackup = null
+        if (uri == null) {
+            saveStateManager.discardStagedBackup(staged)
+            return@registerForActivityResult
+        }
+        CoroutineScope(Dispatchers.IO).launch {
+            val result = if (staged != null) {
+                saveStateManager.exportStagedBackup(staged, uri)
+            } else {
+                saveStateManager.exportAllSavesBackup(uri)
+            }
+            saveStateManager.publishBackupStatus(result)
+            withContext(Dispatchers.Main) {
+                val statusMsg = saveStateManager.backupStatus.value?.message
+                    ?: UserFacingErrorMapper.backupExportFailed()
+                Toast.makeText(this@MainActivity, statusMsg, Toast.LENGTH_LONG).show()
+                companionPresentation?.refreshSavesTab()
+                currentCompanionScreenView?.refreshSavesTab()
             }
         }
     }
@@ -420,7 +476,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                 runOnUiThread { chooseShareSavesFolderLauncher.launch(initial) }
             }
             SaveBackupExporter.requestBackupExport = {
-                runOnUiThread { exportAllSavesLauncher.launch(SaveBackupExporter.suggestedFileName()) }
+                runOnUiThread { startBackupExportFlow() }
             }
 
             // 6. Setup display UI
@@ -972,6 +1028,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         com.dualdex.library.PatchFlow.pickPatchRequest = null
         com.dualdex.emulator.storage.SaveShareStore.requestFolderPicker = null
         SaveBackupExporter.requestBackupExport = null
+        clearPendingStagedBackup()
         super.onDestroy()
         val owner = CoreOwner.process.release(this)
         val identity = viewModel.activeRomIdentity.value

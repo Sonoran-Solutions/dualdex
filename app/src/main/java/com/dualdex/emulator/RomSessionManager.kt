@@ -228,7 +228,11 @@ open class RomSessionManager(
                     val cause = e.cause ?: e
                     Log.w(TAG, "Exception reading ROM source stream: ${cause.message}", cause)
                     return@withLock SwitchResult.Failure(
-                        reason = UserFacingErrorMapper.fromThrowable(cause, UserFacingErrorMapper.ErrorOperation.LOAD_ROM),
+                        reason = UserFacingErrorMapper.fromThrowable(
+                            cause,
+                            UserFacingErrorMapper.ErrorOperation.LOAD_ROM,
+                            origin = UserFacingErrorMapper.ErrorOrigin.SOURCE_OPEN
+                        ),
                         isAccessError = true,
                         cause = cause
                     )

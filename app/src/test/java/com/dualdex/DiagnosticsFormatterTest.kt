@@ -297,6 +297,14 @@ class DiagnosticsFormatterTest {
         assertEquals("missing (libmgba_libretro.so not found)", CoreProvenance.diagnosticsSummary("x86_64", null))
 
         assertEquals(
+            "7f66653496d5b832e4a6de60f350327f91a900337d23dac87cd69bd9fa4848b4",
+            CoreProvenance.PINNED_SHA256_BY_ABI["arm64-v8a"]
+        )
+        assertEquals(
+            "80a9429e74ffb6d9b016e3f594e002f613ae1767be471e7466d138cca449896c",
+            CoreProvenance.PINNED_SHA256_BY_ABI["x86_64"]
+        )
+        assertEquals(
             "mGBA 0.11-1-e31759b (libretro, commit e31759b, NDK r27c / clang 18.0.3, MPL-2.0, arm64-v8a)",
             CoreProvenance.diagnosticsSummary(
                 "arm64-v8a",
@@ -304,6 +312,22 @@ class DiagnosticsFormatterTest {
                 CoreProvenance.PINNED_SHA256_BY_ABI["arm64-v8a"]
             )
         )
+        assertEquals(
+            "mGBA 0.11-1-e31759b (libretro, commit e31759b, NDK r27c / clang 18.0.3, MPL-2.0, x86_64)",
+            CoreProvenance.diagnosticsSummary(
+                "x86_64",
+                CoreLocator.CANONICAL_CORE_FILENAME,
+                CoreProvenance.PINNED_SHA256_BY_ABI["x86_64"]
+            )
+        )
+
+        // Unstripped jniLibs source digest must NOT be accepted as the runtime packaged APK binary.
+        val unstrippedRuntimeSummary = CoreProvenance.diagnosticsSummary(
+            "arm64-v8a",
+            CoreLocator.CANONICAL_CORE_FILENAME,
+            CoreProvenance.PINNED_UNSTRIPPED_SHA256_BY_ABI["arm64-v8a"]
+        )
+        assertEquals("mGBA (libretro, unverified binary: libmgba_libretro.so, arm64-v8a)", unstrippedRuntimeSummary)
 
         // Canonical filename WITHOUT verified digest must report unverified, never pinned provenance.
         val canonicalWithoutDigest = CoreProvenance.diagnosticsSummary("arm64-v8a", CoreLocator.CANONICAL_CORE_FILENAME, null)

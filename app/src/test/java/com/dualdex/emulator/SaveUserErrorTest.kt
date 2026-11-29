@@ -186,6 +186,16 @@ class SaveUserErrorTest {
             assertNoRawTechnicalLeaks(sourceMsg)
             assertEquals(UserFacingErrorMapper.revokedOrMissingSafUri(UserFacingErrorMapper.SafTarget.ROM), sourceMsg)
 
+            // 1b. Generic IOException wrapped in SourceOpenException must STILL map to a source ROM failure, never local cache write!
+            val sourceIoFailure = FrontendLaunch.SourceOpenException(IOException("/storage/provider: read failed"))
+            val sourceIoMsg = UserFacingErrorMapper.fromThrowable(
+                sourceIoFailure,
+                UserFacingErrorMapper.ErrorOperation.FRONTEND_LAUNCH
+            )
+            assertNoRawTechnicalLeaks(sourceIoMsg)
+            assertEquals(UserFacingErrorMapper.invalidRom(), sourceIoMsg)
+            assertFalse(sourceIoMsg == UserFacingErrorMapper.romCacheWriteFailed())
+
             // 2. Local cache parent/part creation failure -> reports app-storage cache failure, NOT SAF ROM reselect.
             val occupiedParent = File(tempDir, "occupied_parent").apply { writeText("not-a-dir") }
             val unreachableTarget = File(occupiedParent, "game.gba")
@@ -208,6 +218,14 @@ class SaveUserErrorTest {
             assertNoRawTechnicalLeaks(cacheMsg)
             assertEquals(UserFacingErrorMapper.romCacheWriteFailed(), cacheMsg)
             assertFalse(cacheMsg.contains("Pick the ROM again", ignoreCase = true))
+
+            // 2b. Generic IOException wrapped in CacheWriteException maps to local cache write failure even without isLocalCachePath flag.
+            val cacheIoMsg = UserFacingErrorMapper.fromThrowable(
+                FrontendLaunch.CacheWriteException(IOException("ENOSPC")),
+                UserFacingErrorMapper.ErrorOperation.FRONTEND_LAUNCH
+            )
+            assertNoRawTechnicalLeaks(cacheIoMsg)
+            assertEquals(UserFacingErrorMapper.romCacheWriteFailed(), cacheIoMsg)
         } finally {
             tempDir.deleteRecursively()
         }

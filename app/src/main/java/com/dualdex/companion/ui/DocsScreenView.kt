@@ -56,6 +56,48 @@ object DocsWebViewPolicy {
         data class Block(val reason: String) : RedirectDecision()
     }
 
+    sealed class DocsFetchResult {
+        data class Response(
+            val mimeType: String,
+            val charset: String,
+            val statusCode: Int,
+            val reasonPhrase: String,
+            val headers: Map<String, String>,
+            val bodyStream: InputStream
+        ) : DocsFetchResult()
+
+        data class RedirectTo(val finalUrl: String) : DocsFetchResult()
+
+        data class Blocked(
+            val statusCode: Int = 403,
+            val reasonPhrase: String = "Blocked"
+        ) : DocsFetchResult()
+
+        data class Error(
+            val statusCode: Int = 502,
+            val reasonPhrase: String = "Bad Gateway"
+        ) : DocsFetchResult()
+    }
+
+    interface DocsHttpConnection {
+        fun configure(
+            method: String,
+            headers: Map<String, String>,
+            followRedirects: Boolean,
+            useCaches: Boolean
+        )
+        fun connect()
+        val responseCode: Int
+        val responseMessage: String?
+        val contentType: String?
+        val contentEncoding: String?
+        val headerFields: Map<String?, List<String>?>
+        fun getHeaderField(name: String): String?
+        val inputStream: InputStream
+        val errorStream: InputStream?
+        fun disconnect()
+    }
+
     private val ALLOWED_WEB_SCHEMES = setOf("https", "http")
     private val ALLOWED_READ_ONLY_METHODS = setOf("GET", "HEAD")
     const val MAX_REDIRECT_HOPS = 5
@@ -254,6 +296,201 @@ object DocsWebViewPolicy {
         URI(rebuilt)
         rebuilt
     }.getOrNull()
+
+    internal fun sanitizeReasonPhrase(raw: String?, fallback: String = "OK"): String {
+        val cleaned = raw?.trim().orEmpty()
+        if (cleaned.isEmpty()) return fallback
+        val asciiPrintable = cleaned.all { ch -> ch.code in 0x20..0x7E }
+        return if (asciiPrintable) cleaned else fallback
+    }
+
+    internal fun sanitizeResponseStatus(statusCode: Int): Int =
+        if (statusCode in 100..599 && statusCode !in 300..399) statusCode else 502
+
+    fun fetchWithPolicy(
+        initialUrl: String?,
+        method: String?,
+        isForMainFrame: Boolean,
+        activeDocsUrl: String?,
+        requestHeaders: Map<String, String> = emptyMap(),
+        connectionFactory: (String) -> DocsHttpConnection?
+    ): DocsFetchResult {
+        if (!shouldAllowRequest(
+                requestUrl = initialUrl,
+                method = method,
+                isForMainFrame = isForMainFrame,
+                activeDocsUrl = activeDocsUrl,
+                requestHeaders = requestHeaders
+            )
+        ) {
+            return DocsFetchResult.Blocked()
+        }
+
+        val safeMethod = method!!.trim().uppercase(Locale.ROOT)
+        var currentUrl = initialUrl!!
+        var hopCount = 0
+        var retried304 = false
+
+        while (true) {
+            val conn = try {
+                connectionFactory(currentUrl) ?: return DocsFetchResult.Blocked()
+            } catch (_: Exception) {
+                return DocsFetchResult.Blocked()
+            }
+
+            var handOffStreamToCaller = false
+            try {
+                // Send strictly unconditional requests so upstream never depends on conditional cache validators.
+                val outboundHeaders = LinkedHashMap<String, String>()
+                for ((k, v) in requestHeaders) {
+                    if (k.equals("Accept", ignoreCase = true) ||
+                        k.equals("Accept-Language", ignoreCase = true) ||
+                        k.equals("User-Agent", ignoreCase = true)
+                    ) {
+                        outboundHeaders[k] = v
+                    }
+                }
+                if (retried304) {
+                    outboundHeaders["Cache-Control"] = "no-cache"
+                    outboundHeaders["Pragma"] = "no-cache"
+                }
+
+                conn.configure(
+                    method = safeMethod,
+                    headers = outboundHeaders,
+                    followRedirects = false,
+                    useCaches = false
+                )
+                conn.connect()
+                val statusCode = conn.responseCode
+
+                if (statusCode == 304) {
+                    if (!retried304) {
+                        retried304 = true
+                        continue
+                    }
+                    return DocsFetchResult.Error(502, "Bad Gateway")
+                }
+
+                if (statusCode in 300..399) {
+                    val location = conn.getHeaderField("Location")
+                    when (
+                        val redirectDecision = validateRedirectHop(
+                            currentUrl = currentUrl,
+                            locationHeader = location,
+                            activeDocsUrl = activeDocsUrl,
+                            hopCount = hopCount
+                        )
+                    ) {
+                        is RedirectDecision.Follow -> {
+                            currentUrl = redirectDecision.nextUrl
+                            hopCount++
+                            retried304 = false
+                            continue
+                        }
+                        is RedirectDecision.Block -> return DocsFetchResult.Blocked()
+                    }
+                }
+
+                if (isForMainFrame && hopCount > 0) {
+                    return DocsFetchResult.RedirectTo(currentUrl)
+                }
+
+                val safeStatus = sanitizeResponseStatus(statusCode)
+                val defaultReason = if (safeStatus >= 400) "Error" else "OK"
+                val reason = sanitizeReasonPhrase(conn.responseMessage, fallback = defaultReason)
+                val contentType = conn.contentType
+                val mimeType = contentType?.substringBefore(';')?.trim()?.ifEmpty { null } ?: "text/html"
+                val charset = contentType?.let { ct ->
+                    Regex("(?i)charset=([^;\\s]+)").find(ct)?.groupValues?.getOrNull(1)?.trim('"', '\'')
+                } ?: conn.contentEncoding ?: "utf-8"
+
+                val headers = LinkedHashMap<String, String>()
+                for ((key, values) in conn.headerFields) {
+                    if (key != null && !values.isNullOrEmpty() && !key.equals("Set-Cookie", ignoreCase = true)) {
+                        headers[key] = values.joinToString(", ")
+                    }
+                }
+
+                val rawStream: InputStream = when {
+                    safeMethod == "HEAD" || safeStatus == 204 || safeStatus == 205 -> {
+                        ByteArrayInputStream(ByteArray(0))
+                    }
+                    safeStatus >= 400 -> conn.errorStream ?: ByteArrayInputStream(ByteArray(0))
+                    else -> conn.inputStream
+                }
+                val wrappedStream = object : FilterInputStream(rawStream) {
+                    override fun close() {
+                        try {
+                            super.close()
+                        } finally {
+                            conn.disconnect()
+                        }
+                    }
+                }
+                handOffStreamToCaller = true
+                return DocsFetchResult.Response(
+                    mimeType = mimeType,
+                    charset = charset,
+                    statusCode = safeStatus,
+                    reasonPhrase = reason,
+                    headers = headers,
+                    bodyStream = wrappedStream
+                )
+            } catch (_: Exception) {
+                return DocsFetchResult.Error(502, "Bad Gateway")
+            } finally {
+                if (!handOffStreamToCaller) {
+                    runCatching { conn.disconnect() }
+                }
+            }
+        }
+    }
+
+    internal fun toWebResourceResponse(
+        result: DocsFetchResult,
+        onMainFrameRedirect: ((String) -> Unit)? = null
+    ): WebResourceResponse = when (result) {
+        is DocsFetchResult.Response -> {
+            val safeStatus = sanitizeResponseStatus(result.statusCode)
+            val safeReason = sanitizeReasonPhrase(result.reasonPhrase, fallback = if (safeStatus >= 400) "Error" else "OK")
+            WebResourceResponse(
+                result.mimeType,
+                result.charset,
+                safeStatus,
+                safeReason,
+                result.headers,
+                result.bodyStream
+            )
+        }
+        is DocsFetchResult.RedirectTo -> {
+            onMainFrameRedirect?.invoke(result.finalUrl)
+            WebResourceResponse(
+                "text/html",
+                "utf-8",
+                204,
+                "No Content",
+                emptyMap(),
+                ByteArrayInputStream(ByteArray(0))
+            )
+        }
+        is DocsFetchResult.Blocked -> WebResourceResponse(
+            "text/plain",
+            "utf-8",
+            sanitizeResponseStatus(result.statusCode),
+            sanitizeReasonPhrase(result.reasonPhrase, "Blocked"),
+            emptyMap(),
+            ByteArrayInputStream(ByteArray(0))
+        )
+        is DocsFetchResult.Error -> WebResourceResponse(
+            "text/plain",
+            "utf-8",
+            sanitizeResponseStatus(result.statusCode),
+            sanitizeReasonPhrase(result.reasonPhrase, "Bad Gateway"),
+            emptyMap(),
+            ByteArrayInputStream(ByteArray(0))
+        )
+    }
 }
 
 /**
@@ -400,6 +637,7 @@ class DocsScreenView(
     private val browserBtn: TextView
     @Volatile
     private var activeNormalizedDocsUrl: String? = null
+    private var loadedBaseDocsUrl: String? = null
     private var isReleased = false
 
     init {
@@ -548,22 +786,21 @@ class DocsScreenView(
                 val isForMainFrame = request?.isForMainFrame ?: false
                 val requestHeaders = request?.requestHeaders ?: emptyMap()
                 val activeDocs = activeNormalizedDocsUrl
-                if (!DocsWebViewPolicy.shouldAllowRequest(
-                        requestUrl = requestUrl,
-                        method = method,
-                        isForMainFrame = isForMainFrame,
-                        activeDocsUrl = activeDocs,
-                        requestHeaders = requestHeaders
-                    )
-                ) {
-                    return blockedWebResponse()
-                }
-                return fetchSameOriginHttpsWithValidatedRedirects(
-                    initialUrl = requestUrl!!,
-                    method = method!!.trim().uppercase(Locale.ROOT),
+                val fetchResult = DocsWebViewPolicy.fetchWithPolicy(
+                    initialUrl = requestUrl,
+                    method = method,
+                    isForMainFrame = isForMainFrame,
                     activeDocsUrl = activeDocs,
-                    requestHeaders = requestHeaders
+                    requestHeaders = requestHeaders,
+                    connectionFactory = ::openHttpsConnection
                 )
+                return DocsWebViewPolicy.toWebResourceResponse(fetchResult) { finalUrl ->
+                    webView.post {
+                        if (!isReleased) {
+                            webView.loadUrl(finalUrl)
+                        }
+                    }
+                }
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
@@ -656,11 +893,13 @@ class DocsScreenView(
             webView.visibility = View.VISIBLE
             offlineGuideContainer.visibility = View.GONE
 
-            if (webView.url != docsUrl) {
+            if (loadedBaseDocsUrl != docsUrl || webView.url.isNullOrBlank()) {
+                loadedBaseDocsUrl = docsUrl
                 webView.loadUrl(docsUrl)
             }
             updateNavButtons()
         } else {
+            loadedBaseDocsUrl = null
             webView.stopLoading()
             val guide = OfflineGuideContent.build(
                 profile = profile,
@@ -720,132 +959,35 @@ class DocsScreenView(
         }
     }
 
-    private fun blockedWebResponse(): WebResourceResponse = WebResourceResponse(
-        "text/plain",
-        "utf-8",
-        403,
-        "Blocked",
-        emptyMap(),
-        ByteArrayInputStream(ByteArray(0))
-    )
-
-    private fun errorWebResponse(statusCode: Int, reason: String): WebResourceResponse = WebResourceResponse(
-        "text/plain",
-        "utf-8",
-        statusCode,
-        reason,
-        emptyMap(),
-        ByteArrayInputStream(ByteArray(0))
-    )
-
-    private fun fetchSameOriginHttpsWithValidatedRedirects(
-        initialUrl: String,
-        method: String,
-        activeDocsUrl: String?,
-        requestHeaders: Map<String, String>
-    ): WebResourceResponse {
-        var currentUrl = initialUrl
-        var hopCount = 0
-        while (true) {
-            val conn = try {
-                (URL(currentUrl).openConnection() as? HttpsURLConnection)
-                    ?: return blockedWebResponse()
-            } catch (_: Exception) {
-                return blockedWebResponse()
-            }
-
-            var handOffStreamToWebView = false
-            try {
-                conn.instanceFollowRedirects = false
+    private fun openHttpsConnection(url: String): DocsWebViewPolicy.DocsHttpConnection? {
+        val conn = (URL(url).openConnection() as? HttpsURLConnection) ?: return null
+        return object : DocsWebViewPolicy.DocsHttpConnection {
+            override fun configure(
+                method: String,
+                headers: Map<String, String>,
+                followRedirects: Boolean,
+                useCaches: Boolean
+            ) {
+                conn.instanceFollowRedirects = followRedirects
                 conn.requestMethod = method
                 conn.connectTimeout = 15_000
                 conn.readTimeout = 15_000
-                conn.useCaches = true
-                for ((k, v) in requestHeaders) {
-                    if (k.equals("Accept", ignoreCase = true) ||
-                        k.equals("Accept-Language", ignoreCase = true) ||
-                        k.equals("User-Agent", ignoreCase = true)
-                    ) {
-                        conn.setRequestProperty(k, v)
-                    }
-                }
-                conn.connect()
-                val statusCode = conn.responseCode
-                if (statusCode in 300..399) {
-                    if (statusCode == 304) {
-                        return WebResourceResponse(
-                            "text/plain",
-                            "utf-8",
-                            304,
-                            "Not Modified",
-                            emptyMap(),
-                            ByteArrayInputStream(ByteArray(0))
-                        )
-                    }
-                    val location = conn.getHeaderField("Location")
-                    when (
-                        val redirectDecision = DocsWebViewPolicy.validateRedirectHop(
-                            currentUrl = currentUrl,
-                            locationHeader = location,
-                            activeDocsUrl = activeDocsUrl,
-                            hopCount = hopCount
-                        )
-                    ) {
-                        is DocsWebViewPolicy.RedirectDecision.Follow -> {
-                            currentUrl = redirectDecision.nextUrl
-                            hopCount++
-                            continue
-                        }
-                        is DocsWebViewPolicy.RedirectDecision.Block -> {
-                            return blockedWebResponse()
-                        }
-                    }
-                }
-
-                val safeStatus = if (statusCode in 100..599) statusCode else 502
-                val reason = conn.responseMessage?.takeIf { it.isNotBlank() } ?: "OK"
-                val contentType = conn.contentType
-                val mimeType = contentType?.substringBefore(';')?.trim()?.ifEmpty { null } ?: "text/html"
-                val charset = contentType?.let { ct ->
-                    Regex("(?i)charset=([^;\\s]+)").find(ct)?.groupValues?.getOrNull(1)?.trim('"', '\'')
-                } ?: conn.contentEncoding ?: "utf-8"
-                val headers = LinkedHashMap<String, String>()
-                for ((key, values) in conn.headerFields) {
-                    if (key != null && !values.isNullOrEmpty() && !key.equals("Set-Cookie", ignoreCase = true)) {
-                        headers[key] = values.joinToString(", ")
-                    }
-                }
-
-                val rawStream: InputStream = when {
-                    method == "HEAD" || safeStatus == 204 -> ByteArrayInputStream(ByteArray(0))
-                    safeStatus >= 400 -> conn.errorStream ?: ByteArrayInputStream(ByteArray(0))
-                    else -> conn.inputStream
-                }
-                val wrappedStream = object : FilterInputStream(rawStream) {
-                    override fun close() {
-                        try {
-                            super.close()
-                        } finally {
-                            conn.disconnect()
-                        }
-                    }
-                }
-                handOffStreamToWebView = true
-                return WebResourceResponse(
-                    mimeType,
-                    charset,
-                    safeStatus,
-                    reason,
-                    headers,
-                    wrappedStream
-                )
-            } catch (_: Exception) {
-                return errorWebResponse(502, "Bad Gateway")
-            } finally {
-                if (!handOffStreamToWebView) {
-                    runCatching { conn.disconnect() }
+                conn.useCaches = useCaches
+                for ((k, v) in headers) {
+                    conn.setRequestProperty(k, v)
                 }
             }
+
+            override fun connect() = conn.connect()
+            override val responseCode: Int get() = conn.responseCode
+            override val responseMessage: String? get() = conn.responseMessage
+            override val contentType: String? get() = conn.contentType
+            override val contentEncoding: String? get() = conn.contentEncoding
+            override val headerFields: Map<String?, List<String>?> get() = conn.headerFields
+            override fun getHeaderField(name: String): String? = conn.getHeaderField(name)
+            override val inputStream: InputStream get() = conn.inputStream
+            override val errorStream: InputStream? get() = conn.errorStream
+            override fun disconnect() = conn.disconnect()
         }
     }
 

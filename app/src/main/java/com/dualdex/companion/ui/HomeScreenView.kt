@@ -430,7 +430,7 @@ class HomeScreenView(
         val sums = RomInfo.checksums(stream)
         val h = sums.header
         val identity = RomIdentity.create(sums.sha256, displayTitle(rom))
-        val saveDir = SaveStateManager.getInstance(context).getCanonicalRomDir(identity)
+        val saveDir = SaveStateManager.getInstance(context).canonicalRomDirPath(identity)
         val files = saveDir.listFiles()?.filter { it.length() > 0 }.orEmpty()
         val slots = files.mapNotNull { Regex("""slot_(\d+)\.state""").matchEntire(it.name)?.groupValues?.get(1)?.toInt() }.sorted()
         val backups = files.filter { it.name.endsWith(".bak") || ".backup" in it.name }

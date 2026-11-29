@@ -118,7 +118,8 @@ class DefaultBattleInputDispatcher(
                 durationMs = durationMs,
                 delayMs = delayMs,
                 expectedGeneration = expectedGeneration,
-                coordinator = core
+                coordinator = core,
+                authorizeWrite = authorizeWrite
             ) { _, automatedMask ->
                 if (pressStage) {
                     pressStage = false

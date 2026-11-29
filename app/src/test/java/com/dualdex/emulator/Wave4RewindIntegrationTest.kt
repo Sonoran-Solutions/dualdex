@@ -619,7 +619,8 @@ class Wave4RewindIntegrationTest {
                 holdSpeedWrites += currentHoldSpeed
             }
         )
-        val input = InputManager(nanoClock = { fakeClockNs }).apply {
+        val input = InputManager().apply {
+            nanoClock = { fakeClockNs }
             onShortcut = { trigger ->
                 if (trigger == InputManager.Trigger.L2) tracker.onL2ShortcutPressed()
             }

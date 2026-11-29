@@ -240,7 +240,7 @@ open class LibretroCoreCoordinator(
     @Volatile var emulationRunning = false
         internal set
     @Volatile private var _rewindEnabled = false
-    @Volatile private var pendingRewindEnabled: Boolean? = null
+    private val pendingRewindEnabled = java.util.concurrent.atomic.AtomicReference<Boolean?>(null)
     val rewindEnabled: Boolean
         get() = _rewindEnabled
     private var rewindFrameCounter = 0L
@@ -284,17 +284,14 @@ open class LibretroCoreCoordinator(
     }
 
     private fun reconcilePendingRewindEnabledLocked() {
-        val pending = pendingRewindEnabled ?: return
-        pendingRewindEnabled = null
+        val pending = pendingRewindEnabled.getAndSet(null) ?: return
         applyRewindEnabledLocked(pending)
     }
 
     fun setRewindEnabled(enabled: Boolean) {
-        pendingRewindEnabled = enabled
+        pendingRewindEnabled.set(enabled)
         executeExclusive {
-            val latest = pendingRewindEnabled ?: enabled
-            pendingRewindEnabled = null
-            applyRewindEnabledLocked(latest)
+            reconcilePendingRewindEnabledLocked()
         }
     }
 
@@ -903,6 +900,9 @@ open class LibretroCoreCoordinator(
                 _interactiveBattleControlsAllowed &&
                 raHardcorePolicy.mayUseInteractiveBattleControls &&
                 stateGeneration == expectedGeneration
+            if (allowed) {
+                ControllerInputRouter.markAutomatedNativeDirty(this)
+            }
             setInputButtons(if (allowed) physicalMask or automatedMask else physicalMask)
             allowed
         }

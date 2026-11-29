@@ -125,32 +125,36 @@ internal class RewindPreferenceSynchronizer(
                 }
                 if (reader == null) continue
 
-                val target = try {
+                val target: Boolean? = try {
                     reader()
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    onError("Failed reading latest rewind preference", e)
-                    continue
+                    onError("Failed reading latest rewind preference (attempt ${consecutiveFailures + 1})", e)
+                    null
                 }
 
-                val succeeded = try {
-                    applyToCore(target)
-                    true
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: IllegalStateException) {
-                    onError("Rewind preference sync timed out or contended (attempt ${consecutiveFailures + 1})", e)
+                val succeeded = if (target == null) {
                     false
-                } catch (e: java.util.concurrent.TimeoutException) {
-                    onError("Rewind preference sync timed out (attempt ${consecutiveFailures + 1})", e)
-                    false
-                } catch (e: Exception) {
-                    onError("Rewind preference sync failed (attempt ${consecutiveFailures + 1})", e)
-                    false
+                } else {
+                    try {
+                        applyToCore(target)
+                        true
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: IllegalStateException) {
+                        onError("Rewind preference sync timed out or contended (attempt ${consecutiveFailures + 1})", e)
+                        false
+                    } catch (e: java.util.concurrent.TimeoutException) {
+                        onError("Rewind preference sync timed out (attempt ${consecutiveFailures + 1})", e)
+                        false
+                    } catch (e: Exception) {
+                        onError("Rewind preference sync failed (attempt ${consecutiveFailures + 1})", e)
+                        false
+                    }
                 }
 
-                if (succeeded) {
+                if (succeeded && target != null) {
                     consecutiveFailures = 0
                     val currentAfter = try {
                         reader()

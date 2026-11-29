@@ -941,21 +941,21 @@ class VanillaTouchBattleControllerTest {
                 pollDelayMs = 0L,
                 settleFrames = 0
             )
-            var contextReadCount = 0
+            var disabledInsideLockedAuthorize = false
             val outcome2 = withTimeout(2_000L) {
                 controller2.openBag {
-                    contextReadCount++
                     val snap = liveCtx()
-                    // On the locked write-time context read (3rd read: preflight, pre-press,
-                    // inside setAuthorizedAutomatedInputLocked), snapshot already saw userEnabled=true,
-                    // then Settings disables controls BEFORE the native write executes.
-                    if (dropAllowedInsideContextRead && contextReadCount >= 3) {
+                    // Trigger ONLY inside the core-locked authorizeWrite() callback AFTER snap
+                    // already observed userEnabled == true, right before the native write runs.
+                    if (dropAllowedInsideContextRead && core2.lock.isHeldByCurrentThread) {
                         dropAllowedInsideContextRead = false
+                        disabledInsideLockedAuthorize = true
                         core2.setInteractiveBattleControlsAllowed(false)
                     }
                     snap
                 }
             }
+            assertTrue("Disable hook must have executed inside core-locked authorizeWrite", disabledInsideLockedAuthorize)
             assertTrue("Disabling controls after context read must abort", outcome2 is TouchBattleOutcome.Aborted)
             assertTrue("Zero nonzero button presses may reach core", writtenMasks.none { it != 0 })
             assertEquals(0, ControllerInputRouter.getEffectiveMask())

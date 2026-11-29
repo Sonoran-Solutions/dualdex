@@ -24,11 +24,12 @@ import com.dualdex.emulator.storage.SaveBackupExporter
 import com.dualdex.emulator.storage.SaveShareStore
 import com.dualdex.emulator.storage.SaveStateFiles
 import com.dualdex.emulator.storage.UserFacingErrorMapper
+import com.dualdex.romhack.RomHackProfile
 import com.dualdex.settings.SettingsManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
@@ -38,10 +39,136 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+data class PendingSlotOverwrite(
+    val romSha256: String,
+    val slotIndex: Int,
+    val existingFormattedDate: String
+)
+
+/**
+ * Pure-JVM state machine for inline `#178`-safe save-slot overwrite confirmations.
+ * Empty slots save immediately; occupied slots require explicit confirmation and auto-reset
+ * if the active ROM changes before confirmation.
+ */
+class SaveSlotOverwriteState {
+    var pending: PendingSlotOverwrite? = null
+        private set
+
+    enum class TapAction { SAVE_IMMEDIATELY, PROMPT_CONFIRMATION }
+
+    fun onSaveTapped(
+        romSha256: String?,
+        slotIndex: Int,
+        slotExists: Boolean,
+        existingFormattedDate: String
+    ): TapAction {
+        if (romSha256.isNullOrBlank() || !slotExists) {
+            pending = null
+            return TapAction.SAVE_IMMEDIATELY
+        }
+        pending = PendingSlotOverwrite(
+            romSha256 = romSha256.lowercase(Locale.US),
+            slotIndex = slotIndex,
+            existingFormattedDate = existingFormattedDate
+        )
+        return TapAction.PROMPT_CONFIRMATION
+    }
+
+    fun confirm(currentRomSha256: String?): Int? {
+        val current = pending ?: return null
+        pending = null
+        if (currentRomSha256.isNullOrBlank() ||
+            !current.romSha256.equals(currentRomSha256, ignoreCase = true)
+        ) {
+            return null
+        }
+        return current.slotIndex
+    }
+
+    fun cancel() {
+        pending = null
+    }
+
+    fun syncActiveRom(currentRomSha256: String?) {
+        val current = pending ?: return
+        if (currentRomSha256.isNullOrBlank() ||
+            !current.romSha256.equals(currentRomSha256, ignoreCase = true)
+        ) {
+            pending = null
+        }
+    }
+}
+
+/**
+ * Pure-JVM state machine for inline `#178`-safe battery save import confirmation when a
+ * canonical `battery.sav` already exists for the active ROM.
+ */
+class BatterySaveImportConfirmationState {
+    var pendingRomSha256: String? = null
+        private set
+
+    enum class TapAction { LAUNCH_PICKER_IMMEDIATELY, PROMPT_CONFIRMATION }
+
+    fun onImportTapped(
+        romSha256: String?,
+        hasExistingBatterySave: Boolean
+    ): TapAction {
+        if (romSha256.isNullOrBlank() || !hasExistingBatterySave) {
+            pendingRomSha256 = null
+            return TapAction.LAUNCH_PICKER_IMMEDIATELY
+        }
+        pendingRomSha256 = romSha256.lowercase(Locale.US)
+        return TapAction.PROMPT_CONFIRMATION
+    }
+
+    fun isPendingFor(currentRomSha256: String?): Boolean {
+        val expected = pendingRomSha256 ?: return false
+        return !currentRomSha256.isNullOrBlank() && expected.equals(currentRomSha256, ignoreCase = true)
+    }
+
+    fun confirm(currentRomSha256: String?): Boolean {
+        val expected = pendingRomSha256 ?: return false
+        pendingRomSha256 = null
+        return !currentRomSha256.isNullOrBlank() && expected.equals(currentRomSha256, ignoreCase = true)
+    }
+
+    fun cancel() {
+        pendingRomSha256 = null
+    }
+
+    fun syncActiveRom(currentRomSha256: String?) {
+        val expected = pendingRomSha256 ?: return
+        if (currentRomSha256.isNullOrBlank() || !expected.equals(currentRomSha256, ignoreCase = true)) {
+            pendingRomSha256 = null
+        }
+    }
+}
+
+/** Plain-language save-type distinctions shown inline on the Saves screen. */
+object SaveUxCopy {
+    const val OVERVIEW_BULLETS =
+        "• Battery Save (.sav): persistent in-game cartridge save and canonical source of truth.\n" +
+            "• Save States (Slot 1–10): emulator RAM snapshots; may not remain compatible across emulator/core versions.\n" +
+            "• Quick Save & Auto-Resume: automatic pause resume is separate from manual Quick Save so pausing never overwrites your Quick Save."
+
+    const val QUICK_SAVE_DESC =
+        "Manual Quick Save is an intentional single-slot snapshot. Automatic pause resume (auto_resume.state) runs on pause/close and is stored separately so onPause() never overwrites your Quick Save."
+
+    const val SLOTS_DESC =
+        "Emulator RAM snapshots across Slots 1–10. Save states may not remain compatible across emulator or core versions; keep in-game Battery Saves (.sav) as your canonical save."
+
+    const val BATTERY_DESC =
+        "Persistent in-game cartridge save (.sav) — your canonical source of truth in protected app storage, compatible across emulator versions and standard GBA emulators."
+
+    const val BATTERY_IMPORT_WARNING =
+        "Replacing existing battery save — current save will be backed up first."
+}
+
 /**
  * Redesigned Saves screen adhering to the Quiet Handheld Companion design system.
  * Provides fast quick-save/load, compact manual slot management, cartridge battery save
- * import/export, and plain-language storage mirror status.
+ * import/export, and plain-language storage mirror status, with 100% inline `#178`-safe
+ * confirmations.
  */
 class SaveStateScreenView(
     context: Context,
@@ -52,6 +179,11 @@ class SaveStateScreenView(
     private val onBackupAllSavesRequested: (() -> Unit)? = null
 ) : LinearLayout(context) {
 
+    private sealed class SharePendingConfirmation {
+        data object StopSharing : SharePendingConfirmation()
+        data class LoadShared(val romSha256: String) : SharePendingConfirmation()
+    }
+
     private val saveStateManager = SaveStateManager.getInstance(context)
     private var viewScope: CoroutineScope? = null
     private val busyDependentButtons = mutableListOf<Pair<TextView, Boolean>>()
@@ -59,7 +191,14 @@ class SaveStateScreenView(
     private var nextOperationId = 0L
     private var refreshGeneration = 0L
 
-    // Inline feedback banner (#178-safe: never uses raw Dialog/PopupWindow)
+    private val slotOverwriteState = SaveSlotOverwriteState()
+    private val batteryImportConfirmState = BatterySaveImportConfirmationState()
+    private var sharePendingConfirmation: SharePendingConfirmation? = null
+    private var hasCanonicalBatterySave = false
+    private var cachedSlots: List<SaveSlotInfo> = emptyList()
+    private var cachedThumbs: Map<Int, Bitmap?> = emptyMap()
+
+    // Inline feedback banner (#178-safe: strictly inline)
     private val inlineStatusBannerView: TextView
 
     // Active Game Context Views
@@ -69,7 +208,7 @@ class SaveStateScreenView(
     private val gameMetaView: TextView
     private val gameStorageKeyView: TextView
 
-    // Preserved Auto-Resume Views (inline, never Dialog/PopupWindow)
+    // Preserved Auto-Resume Views (strictly inline)
     private val preservedResumeCard: LinearLayout
     private val preservedResumeStatusView: TextView
     private val preservedResumeBtnRow: LinearLayout
@@ -77,9 +216,10 @@ class SaveStateScreenView(
     private val keepCurrentSessionBtn: TextView
     private var displayedPreservedResume: Pair<RomIdentity, PreservedAutoResume>? = null
 
-    // Quick Save Views
+    // Quick Save & Auto-Resume Views
     private val quickSaveCard: LinearLayout
     private val quickSaveStatusView: TextView
+    private val autoResumeStatusView: TextView
     private val qSaveBtn: TextView
     private val qLoadBtn: TextView
     private val undoLoadBtn: TextView
@@ -94,6 +234,9 @@ class SaveStateScreenView(
     private val batterySaveStatusView: TextView
     private val importBtn: TextView
     private val exportBtn: TextView
+    private val batteryImportConfirmCard: LinearLayout
+    private val batteryImportConfirmProceedBtn: TextView
+    private val batteryImportConfirmCancelBtn: TextView
 
     // Storage Views
     private val storageCard: LinearLayout
@@ -108,6 +251,10 @@ class SaveStateScreenView(
     private val shareStatusView: TextView
     private val shareFolderBtn: TextView
     private val loadSharedBtn: TextView
+    private val shareConfirmCard: LinearLayout
+    private val shareConfirmMessageView: TextView
+    private val shareConfirmProceedBtn: TextView
+    private val shareConfirmCancelBtn: TextView
     private val settingsManager = SettingsManager(context)
 
     // Legacy Migration Views
@@ -158,6 +305,23 @@ class SaveStateScreenView(
         }
         content.addView(
             inlineStatusBannerView,
+            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = context.dp(DualDexTheme.Spacing.section)
+            }
+        )
+
+        // 1.5 Save Types Overview Card (inline distinction)
+        val saveTypesCard = DualDexComponents.surfaceCard(context, elevated = false).apply {
+            addView(DualDexComponents.sectionTitle(context, "How DualDex Saves Work"))
+            addView(TextView(context).apply {
+                text = SaveUxCopy.OVERVIEW_BULLETS
+                setTextColor(DualDexTheme.Color.textSecondary)
+                textSize = DualDexTheme.Type.compact
+                setPadding(0, context.dp(DualDexTheme.Spacing.tight), 0, 0)
+            })
+        }
+        content.addView(
+            saveTypesCard,
             LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
                 bottomMargin = context.dp(DualDexTheme.Spacing.section)
             }
@@ -251,23 +415,30 @@ class SaveStateScreenView(
             bottomMargin = context.dp(DualDexTheme.Spacing.section)
         })
 
-        // 3. Quick Save Section
+        // 3. Quick Save & Auto-Resume Section
         quickSaveCard = DualDexComponents.surfaceCard(context, elevated = true).apply {
-            addView(DualDexComponents.sectionTitle(context, "Quick Save"))
+            addView(DualDexComponents.sectionTitle(context, "Quick Save & Auto-Resume"))
 
             addView(TextView(context).apply {
-                text = "Instant single-slot snapshot for quick retries, kept separate from manual save slots and automatic pause resume."
+                text = SaveUxCopy.QUICK_SAVE_DESC
                 setTextColor(DualDexTheme.Color.textSecondary)
                 textSize = DualDexTheme.Type.compact
                 setPadding(0, context.dp(DualDexTheme.Spacing.tight), 0, 0)
             })
 
             quickSaveStatusView = TextView(context).apply {
-                setTextColor(DualDexTheme.Color.textSecondary)
+                setTextColor(DualDexTheme.Color.textPrimary)
                 textSize = DualDexTheme.Type.meta
-                setPadding(0, context.dp(DualDexTheme.Spacing.tight), 0, context.dp(DualDexTheme.Spacing.standard))
+                setPadding(0, context.dp(DualDexTheme.Spacing.tight), 0, 0)
             }
             addView(quickSaveStatusView)
+
+            autoResumeStatusView = TextView(context).apply {
+                setTextColor(DualDexTheme.Color.textSecondary)
+                textSize = DualDexTheme.Type.compact
+                setPadding(0, context.dp(2), 0, context.dp(DualDexTheme.Spacing.standard))
+            }
+            addView(autoResumeStatusView)
 
             val btnRow = LinearLayout(context).apply {
                 orientation = HORIZONTAL
@@ -313,13 +484,13 @@ class SaveStateScreenView(
         // 4. Save Slots Section (1 - 10)
         slotsSection = LinearLayout(context).apply {
             orientation = VERTICAL
-            addView(DualDexComponents.sectionTitle(context, "Save Slots"), LayoutParams(
+            addView(DualDexComponents.sectionTitle(context, "Save States (Slots 1–10)"), LayoutParams(
                 LayoutParams.MATCH_PARENT,
                 LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = context.dp(DualDexTheme.Spacing.tight) })
 
             addView(TextView(context).apply {
-                text = "Manual save states capture emulator memory across 10 slots. Save states may not remain compatible across emulator or core updates; use in-game saves (.sav) for long-term progress."
+                text = SaveUxCopy.SLOTS_DESC
                 setTextColor(DualDexTheme.Color.textSecondary)
                 textSize = DualDexTheme.Type.compact
                 setPadding(0, 0, 0, context.dp(DualDexTheme.Spacing.compact))
@@ -339,7 +510,7 @@ class SaveStateScreenView(
             addView(DualDexComponents.sectionTitle(context, "Battery Save (.sav)"))
 
             val desc = TextView(context).apply {
-                text = "In-game cartridge saves (.sav) are preserved in protected app storage and remain compatible across emulator versions and standard GBA emulators."
+                text = SaveUxCopy.BATTERY_DESC
                 setTextColor(DualDexTheme.Color.textSecondary)
                 textSize = DualDexTheme.Type.meta
                 setPadding(0, context.dp(DualDexTheme.Spacing.tight), 0, context.dp(DualDexTheme.Spacing.compact))
@@ -355,19 +526,66 @@ class SaveStateScreenView(
 
             val btnRow = LinearLayout(context).apply {
                 orientation = HORIZONTAL
-                importBtn = DualDexComponents.secondaryButton(context, "Import .sav") {
-                    onImportSaveRequested?.invoke()
+                importBtn = DualDexComponents.secondaryButton(context, "Import Battery Save (.sav)") {
+                    val identity = getRomIdentity() ?: return@secondaryButton
+                    val existsOnDisk = hasCanonicalBatterySave ||
+                        saveStateManager.canonicalFilePath(identity, SaveStateFiles.BATTERY).let { it.isFile && it.length() > 0L }
+                    when (batteryImportConfirmState.onImportTapped(identity.sha256, existsOnDisk)) {
+                        BatterySaveImportConfirmationState.TapAction.LAUNCH_PICKER_IMMEDIATELY -> {
+                            renderBatteryImportConfirmation()
+                            onImportSaveRequested?.invoke()
+                        }
+                        BatterySaveImportConfirmationState.TapAction.PROMPT_CONFIRMATION -> {
+                            renderBatteryImportConfirmation()
+                        }
+                    }
                 }
-                addView(importBtn, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f).apply {
+                addView(importBtn, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply {
                     marginEnd = context.dp(DualDexTheme.Spacing.compact)
                 })
 
                 exportBtn = DualDexComponents.secondaryButton(context, "Export .sav") {
                     onExportSaveRequested?.invoke()
                 }
-                addView(exportBtn, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f))
+                addView(exportBtn, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
             }
             addView(btnRow)
+
+            // Inline #178-safe warning & confirmation before replacing existing battery.sav
+            batteryImportConfirmCard = DualDexComponents.surfaceCard(context, elevated = true).apply {
+                visibility = View.GONE
+                addView(TextView(context).apply {
+                    text = SaveUxCopy.BATTERY_IMPORT_WARNING
+                    setTextColor(DualDexTheme.Color.warning)
+                    textSize = DualDexTheme.Type.meta
+                    typeface = Typeface.DEFAULT_BOLD
+                    accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+                    setPadding(0, 0, 0, context.dp(DualDexTheme.Spacing.compact))
+                })
+                val confirmRow = LinearLayout(context).apply {
+                    orientation = HORIZONTAL
+                    batteryImportConfirmProceedBtn = DualDexComponents.primaryButton(context, "Choose .sav File") {
+                        val sha = getRomIdentity()?.sha256
+                        val confirmed = batteryImportConfirmState.confirm(sha)
+                        renderBatteryImportConfirmation()
+                        if (confirmed) {
+                            onImportSaveRequested?.invoke()
+                        }
+                    }
+                    addView(batteryImportConfirmProceedBtn, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f).apply {
+                        marginEnd = context.dp(DualDexTheme.Spacing.compact)
+                    })
+                    batteryImportConfirmCancelBtn = DualDexComponents.secondaryButton(context, "Cancel") {
+                        batteryImportConfirmState.cancel()
+                        renderBatteryImportConfirmation()
+                    }
+                    addView(batteryImportConfirmCancelBtn, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f))
+                }
+                addView(confirmRow)
+            }
+            addView(batteryImportConfirmCard, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                topMargin = context.dp(DualDexTheme.Spacing.compact)
+            })
         }
         content.addView(batterySaveCard, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = context.dp(DualDexTheme.Spacing.section)
@@ -459,12 +677,8 @@ class SaveStateScreenView(
                 orientation = HORIZONTAL
                 shareFolderBtn = DualDexComponents.secondaryButton(context, "Share Folder") {
                     if (settingsManager.shareSavesFolderUri != null) {
-                        DualDexComponents.confirm(context, "Stop sharing saves?",
-                            "DualDex stops copying <rom>.sav to the shared folder. Files already there are left alone.",
-                            "Stop Sharing", owner = this@SaveStateScreenView) {
-                            settingsManager.shareSavesFolderUri = null
-                            refreshUI()
-                        }
+                        sharePendingConfirmation = SharePendingConfirmation.StopSharing
+                        renderShareConfirmation()
                     } else {
                         SaveShareStore.requestFolderPicker?.invoke(SaveShareStore.initialPickerUri(context))
                     }
@@ -475,25 +689,64 @@ class SaveStateScreenView(
 
                 loadSharedBtn = DualDexComponents.secondaryButton(context, "LOAD SAVE") {
                     val identity = getRomIdentity() ?: return@secondaryButton
-                    DualDexComponents.confirm(context, "Load the shared save?",
-                        "Your current save is backed up as <rom>.backup-<date>.sav in the shared folder, then the " +
-                            "shared <rom>.sav replaces it and the game restarts. Auto-resume is cleared so an old " +
-                            "state can't overwrite it.",
-                        "Load Save",
-                        owner = this@SaveStateScreenView,
-                        isCurrent = { getRomIdentity()?.sha256.equals(identity.sha256, ignoreCase = true) }) {
-                        performAsyncOperation(
-                            "Shared save loaded",
-                            "Could not load shared save (missing, wrong size, or backup failed)",
-                            UserFacingErrorMapper.ErrorOperation.IMPORT_BATTERY_SAVE
-                        ) {
-                            saveStateManager.loadSharedSave(identity)
-                        }
-                    }
+                    sharePendingConfirmation = SharePendingConfirmation.LoadShared(identity.sha256)
+                    renderShareConfirmation()
                 }
                 addView(loadSharedBtn, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f))
             }
             addView(shareRow)
+
+            // Inline #178-safe confirmation for share folder actions
+            shareConfirmCard = DualDexComponents.surfaceCard(context, elevated = true).apply {
+                visibility = View.GONE
+                shareConfirmMessageView = TextView(context).apply {
+                    setTextColor(DualDexTheme.Color.warning)
+                    textSize = DualDexTheme.Type.meta
+                    setPadding(0, 0, 0, context.dp(DualDexTheme.Spacing.compact))
+                }
+                addView(shareConfirmMessageView)
+                val confirmRow = LinearLayout(context).apply {
+                    orientation = HORIZONTAL
+                    shareConfirmProceedBtn = DualDexComponents.destructiveButton(context, "Confirm") {
+                        val pending = sharePendingConfirmation
+                        sharePendingConfirmation = null
+                        renderShareConfirmation()
+                        when (pending) {
+                            SharePendingConfirmation.StopSharing -> {
+                                settingsManager.shareSavesFolderUri = null
+                                refreshUI()
+                            }
+                            is SharePendingConfirmation.LoadShared -> {
+                                val identity = getRomIdentity()
+                                if (identity == null || !identity.sha256.equals(pending.romSha256, ignoreCase = true)) {
+                                    showInlineStatus("Active game changed; review and try again.", isSuccess = false)
+                                    return@destructiveButton
+                                }
+                                performAsyncOperation(
+                                    "Shared save loaded",
+                                    "Could not load shared save (missing, wrong size, or backup failed)",
+                                    UserFacingErrorMapper.ErrorOperation.IMPORT_BATTERY_SAVE
+                                ) {
+                                    saveStateManager.loadSharedSave(identity)
+                                }
+                            }
+                            null -> Unit
+                        }
+                    }
+                    addView(shareConfirmProceedBtn, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f).apply {
+                        marginEnd = context.dp(DualDexTheme.Spacing.compact)
+                    })
+                    shareConfirmCancelBtn = DualDexComponents.secondaryButton(context, "Cancel") {
+                        sharePendingConfirmation = null
+                        renderShareConfirmation()
+                    }
+                    addView(shareConfirmCancelBtn, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f))
+                }
+                addView(confirmRow)
+            }
+            addView(shareConfirmCard, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                topMargin = context.dp(DualDexTheme.Spacing.compact)
+            })
         }
         content.addView(storageCard, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = context.dp(DualDexTheme.Spacing.section)
@@ -528,6 +781,43 @@ class SaveStateScreenView(
 
     private val isBusy: Boolean
         get() = activeOperationIds.isNotEmpty()
+
+    private fun renderBatteryImportConfirmation() {
+        val sha = getRomIdentity()?.sha256
+        val show = !isBusy && batteryImportConfirmState.isPendingFor(sha)
+        batteryImportConfirmCard.visibility = if (show) View.VISIBLE else View.GONE
+        batteryImportConfirmProceedBtn.isEnabled = !isBusy && sha != null
+        batteryImportConfirmCancelBtn.isEnabled = !isBusy
+    }
+
+    private fun renderShareConfirmation() {
+        val currentSha = getRomIdentity()?.sha256
+        val pending = sharePendingConfirmation
+        if (pending is SharePendingConfirmation.LoadShared &&
+            (currentSha == null || !pending.romSha256.equals(currentSha, ignoreCase = true))
+        ) {
+            sharePendingConfirmation = null
+        }
+        when (sharePendingConfirmation) {
+            SharePendingConfirmation.StopSharing -> {
+                shareConfirmCard.visibility = View.VISIBLE
+                shareConfirmMessageView.text =
+                    "Stop sharing saves? DualDex stops copying <rom>.sav to the shared folder. Files already there are left alone."
+                shareConfirmProceedBtn.text = "Stop Sharing"
+            }
+            is SharePendingConfirmation.LoadShared -> {
+                shareConfirmCard.visibility = View.VISIBLE
+                shareConfirmMessageView.text =
+                    "Load the shared save? Your current save is backed up as <rom>.backup-<date>.sav in the shared folder, then the shared <rom>.sav replaces it and the game restarts. Auto-resume is cleared so an old state can't overwrite it."
+                shareConfirmProceedBtn.text = "Load Save"
+            }
+            null -> {
+                shareConfirmCard.visibility = View.GONE
+            }
+        }
+        shareConfirmProceedBtn.isEnabled = !isBusy
+        shareConfirmCancelBtn.isEnabled = !isBusy
+    }
 
     private fun renderBusyState() {
         val identity = getRomIdentity()
@@ -570,6 +860,8 @@ class SaveStateScreenView(
         busyDependentButtons.forEach { (button, enabledWithoutBusy) ->
             button.isEnabled = !isBusy && enabledWithoutBusy
         }
+        renderBatteryImportConfirmation()
+        renderShareConfirmation()
     }
 
     private fun showInlineStatus(message: String, isSuccess: Boolean) {
@@ -656,6 +948,9 @@ class SaveStateScreenView(
         val identity = getRomIdentity()
         val profile = viewModel.activeProfile.value
 
+        slotOverwriteState.syncActiveRom(identity?.sha256)
+        batteryImportConfirmState.syncActiveRom(identity?.sha256)
+
         val sharing = settingsManager.shareSavesFolderUri != null
         shareFolderBtn.text = if (sharing) "Stop Sharing" else "Share Folder"
         shareStatusView.text = if (sharing) {
@@ -666,12 +961,16 @@ class SaveStateScreenView(
         }
         if (identity == null || !identity.isValid) {
             hasUndo = false
+            hasCanonicalBatterySave = false
+            cachedSlots = emptyList()
+            cachedThumbs = emptyMap()
             gameContextCard.visibility = View.GONE
             emptyGameView.visibility = View.VISIBLE
             busyDependentButtons.clear()
             renderBusyState()
 
             quickSaveStatusView.text = "No active game loaded."
+            autoResumeStatusView.text = "Auto-Resume: inactive (no active game)."
             batterySaveStatusView.text = "No active game loaded."
             storageLocationView.text = "Internal Storage: Active (Private)"
             storageMirrorStatusView.text = "Shared Mirror: Inactive"
@@ -699,6 +998,7 @@ class SaveStateScreenView(
         renderBusyState()
 
         quickSaveStatusView.text = "Checking quick save status..."
+        autoResumeStatusView.text = "Checking auto-resume status..."
         batterySaveStatusView.text = "Checking battery save status..."
         storageMirrorStatusView.text = "Checking mirror status..."
 
@@ -709,8 +1009,10 @@ class SaveStateScreenView(
             val dirDesc = saveStateManager.getSaveDirectoryDescription()
 
             val bInfo = saveStateManager.getBatterySaveInfo(identity, profile.name, profile.id)
-            val qFile = saveStateManager.canonicalFilePath(identity, "quicksave.state")
-            val qLastModified = if (qFile.exists()) qFile.lastModified() else 0L
+            val qFile = saveStateManager.canonicalFilePath(identity, SaveStateFiles.QUICK_SAVE)
+            val qLastModified = if (qFile.exists() && qFile.length() > 0L) qFile.lastModified() else 0L
+            val autoResumeFile = saveStateManager.canonicalFilePath(identity, SaveStateFiles.AUTO_RESUME)
+            val autoResumeModified = if (autoResumeFile.exists() && autoResumeFile.length() > 0L) autoResumeFile.lastModified() else 0L
 
             val slots = saveStateManager.getAllSlotsInfo(identity, SaveStateFiles.SLOT_COUNT, profile.name, profile.id)
             val thumbs = slots.associate { slot ->
@@ -724,12 +1026,19 @@ class SaveStateScreenView(
                 if (!isActive || !isAttachedToWindow || myGeneration != refreshGeneration) return@withContext
                 if (getRomIdentity() != identity || viewModel.activeProfile.value != profile) return@withContext
 
-                // Quick Save status
+                hasCanonicalBatterySave = bInfo.exists
+
+                // Quick Save & Auto-Resume status
+                val sdf = SimpleDateFormat("MMM d, yyyy · h:mm a", Locale.getDefault())
                 quickSaveStatusView.text = if (qLastModified > 0L) {
-                    val sdf = SimpleDateFormat("MMM d, yyyy · h:mm a", Locale.getDefault())
-                    "Saved: ${sdf.format(Date(qLastModified))}"
+                    "Quick Save: ${sdf.format(Date(qLastModified))}"
                 } else {
-                    "No quick save created yet."
+                    "Quick Save: none created yet."
+                }
+                autoResumeStatusView.text = if (autoResumeModified > 0L) {
+                    "Auto-Resume (onPause/close): ${sdf.format(Date(autoResumeModified))} — kept separate from Quick Save"
+                } else {
+                    "Auto-Resume (onPause/close): none saved yet — kept separate from Quick Save"
                 }
 
                 // Battery Save status
@@ -750,6 +1059,8 @@ class SaveStateScreenView(
 
                 // Slots
                 hasUndo = undoAvailable
+                cachedSlots = slots
+                cachedThumbs = thumbs
                 renderSlots(slots, thumbs, identity, profile)
 
                 // Legacy Candidates
@@ -759,18 +1070,21 @@ class SaveStateScreenView(
     }
 
     /**
-     * Thumbnail grid, two per row. Tap a filled tile to load it; SAVE writes the slot (asking first
-     * when it would overwrite). The most recently written slot is highlighted as the current one.
+     * Thumbnail grid, two per row. Tap a filled tile to load it; SAVE writes the slot (showing
+     * an inline `#178`-safe overwrite prompt directly below the row when it would overwrite).
      */
     private fun renderSlots(
         slots: List<SaveSlotInfo>,
         thumbs: Map<Int, Bitmap?>,
         identity: RomIdentity,
-        profile: com.dualdex.romhack.RomHackProfile
+        profile: RomHackProfile
     ) {
         busyDependentButtons.clear()
         slotsContainer.removeAllViews()
         val current = slots.filter { it.exists }.maxByOrNull { it.timestampMs }?.slotIndex
+        val pendingOverwrite = slotOverwriteState.pending?.takeIf {
+            it.romSha256.equals(identity.sha256, ignoreCase = true)
+        }
         slots.chunked(2).forEachIndexed { rowIndex, pair ->
             val row = LinearLayout(context).apply { orientation = HORIZONTAL }
             pair.forEachIndexed { i, slot ->
@@ -783,8 +1097,67 @@ class SaveStateScreenView(
             slotsContainer.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
                 if (rowIndex > 0) topMargin = context.dp(DualDexTheme.Spacing.compact)
             })
+
+            if (pendingOverwrite != null && pair.any { it.slotIndex == pendingOverwrite.slotIndex }) {
+                slotsContainer.addView(
+                    slotOverwriteConfirmCard(pendingOverwrite, identity),
+                    LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                        topMargin = context.dp(DualDexTheme.Spacing.compact)
+                    }
+                )
+            }
         }
         renderBusyState()
+    }
+
+    private fun slotOverwriteConfirmCard(
+        pending: PendingSlotOverwrite,
+        identity: RomIdentity
+    ): LinearLayout = DualDexComponents.surfaceCard(context, elevated = true).apply {
+        addView(TextView(context).apply {
+            text = "Overwrite Slot ${pending.slotIndex}?"
+            setTextColor(DualDexTheme.Color.warning)
+            textSize = DualDexTheme.Type.body
+            typeface = Typeface.DEFAULT_BOLD
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        })
+        addView(TextView(context).apply {
+            text = "Saved ${pending.existingFormattedDate}. The previous state is kept as a .bak until the next overwrite."
+            setTextColor(DualDexTheme.Color.textSecondary)
+            textSize = DualDexTheme.Type.meta
+            setPadding(0, context.dp(DualDexTheme.Spacing.tight), 0, context.dp(DualDexTheme.Spacing.compact))
+        })
+        val btnRow = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            val confirmBtn = DualDexComponents.destructiveButton(context, "Confirm Overwrite") {
+                val active = getRomIdentity()
+                val slotToWrite = slotOverwriteState.confirm(active?.sha256)
+                renderSlots(cachedSlots, cachedThumbs, identity, viewModel.activeProfile.value)
+                if (slotToWrite == null || active == null || !active.sha256.equals(identity.sha256, ignoreCase = true)) {
+                    showInlineStatus("Active game changed; slot overwrite canceled.", isSuccess = false)
+                    return@destructiveButton
+                }
+                performDetailedOperation(
+                    "Slot $slotToWrite saved!",
+                    UserFacingErrorMapper.ErrorOperation.SAVE_STATE
+                ) {
+                    val ok = saveStateManager.saveSlot(active, slotToWrite)
+                    SaveOpOutcome(ok, if (ok) null else UserFacingErrorMapper.saveStateWriteFailed("Slot $slotToWrite"))
+                }
+            }
+            busyDependentButtons += confirmBtn to true
+            addView(confirmBtn, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f).apply {
+                marginEnd = context.dp(DualDexTheme.Spacing.compact)
+            })
+
+            val cancelBtn = DualDexComponents.secondaryButton(context, "Cancel") {
+                slotOverwriteState.cancel()
+                renderSlots(cachedSlots, cachedThumbs, identity, viewModel.activeProfile.value)
+            }
+            busyDependentButtons += cancelBtn to true
+            addView(cancelBtn, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f))
+        }
+        addView(btnRow)
     }
 
     private fun slotTile(
@@ -792,7 +1165,7 @@ class SaveStateScreenView(
         thumb: Bitmap?,
         isCurrent: Boolean,
         identity: RomIdentity,
-        profile: com.dualdex.romhack.RomHackProfile
+        profile: RomHackProfile
     ): View = LinearLayout(context).apply {
         orientation = VERTICAL
         background = if (isCurrent) {
@@ -861,23 +1234,25 @@ class SaveStateScreenView(
         }
 
         val saveBtn = DualDexComponents.secondaryButton(context, "SAVE") {
-            val doSave = {
-                performDetailedOperation(
-                    "Slot ${slot.slotIndex} saved!",
-                    UserFacingErrorMapper.ErrorOperation.SAVE_STATE
-                ) {
-                    val ok = saveStateManager.saveSlot(identity, slot.slotIndex)
-                    SaveOpOutcome(ok, if (ok) null else UserFacingErrorMapper.saveStateWriteFailed("Slot ${slot.slotIndex}"))
+            val action = slotOverwriteState.onSaveTapped(
+                romSha256 = identity.sha256,
+                slotIndex = slot.slotIndex,
+                slotExists = slot.exists,
+                existingFormattedDate = slot.formattedDate
+            )
+            when (action) {
+                SaveSlotOverwriteState.TapAction.SAVE_IMMEDIATELY -> {
+                    performDetailedOperation(
+                        "Slot ${slot.slotIndex} saved!",
+                        UserFacingErrorMapper.ErrorOperation.SAVE_STATE
+                    ) {
+                        val ok = saveStateManager.saveSlot(identity, slot.slotIndex)
+                        SaveOpOutcome(ok, if (ok) null else UserFacingErrorMapper.saveStateWriteFailed("Slot ${slot.slotIndex}"))
+                    }
                 }
-            }
-            if (slot.exists) {
-                DualDexComponents.confirm(context, "Overwrite slot ${slot.slotIndex}?",
-                    "Saved ${slot.formattedDate}. The previous state is kept as a .bak until the next overwrite.",
-                    "Overwrite",
-                    owner = this@SaveStateScreenView,
-                    isCurrent = { getRomIdentity()?.sha256.equals(identity.sha256, ignoreCase = true) }) { doSave() }
-            } else {
-                doSave()
+                SaveSlotOverwriteState.TapAction.PROMPT_CONFIRMATION -> {
+                    renderSlots(cachedSlots, cachedThumbs, identity, profile)
+                }
             }
         }
         busyDependentButtons += saveBtn to true

@@ -27,6 +27,18 @@ object RomInfo {
         return GbaHeader(ascii(0xA0, 12), ascii(0xAC, 4), ascii(0xB0, 2), bytes[0xBC].toInt() and 0xFF)
     }
 
+    /** Reads only the 192-byte GBA header from [input] and closes it safely. */
+    fun readHeader(input: InputStream): GbaHeader? = input.use { stream ->
+        val header = ByteArray(HEADER_SIZE)
+        var offset = 0
+        while (offset < header.size) {
+            val n = stream.read(header, offset, header.size - offset)
+            if (n < 0) break
+            offset += n
+        }
+        if (offset < HEADER_SIZE) null else parseHeader(header)
+    }
+
     private val SAVE_MARKERS = listOf("FLASH1M_V", "FLASH512_V", "FLASH_V", "SRAM_F_V", "SRAM_V", "EEPROM_V")
 
     /** Save chip type from the library ID strings the Nintendo SDK embeds in the ROM. */

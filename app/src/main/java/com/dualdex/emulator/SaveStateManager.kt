@@ -1328,10 +1328,17 @@ open class SaveStateManager(
 
             val sramBackup = File(stagingDir, "${identity.storageKey}__import_rollback.sav")
             val tempCandidate = File(stagingDir, "${identity.storageKey}__import_candidate.tmp")
-            val canonicalFile = getCanonicalFile(identity, "battery.sav")
+            val canonicalDir = getCanonicalRomDir(identity)
+            val canonicalFile = File(canonicalDir, SaveStateFiles.BATTERY)
+            var preImportBackupCreated = false
 
             val transactionSuccess = try {
                 coreCoordinator.executeExclusive {
+                    validateActiveSaveContainmentLocked(identity)?.let { containmentReason ->
+                        Log.e(TAG, "Import aborted: active save containment failed for ${identity.storageKey}: $containmentReason")
+                        return@executeExclusive false
+                    }
+
                     // 4. Capture current SRAM from active core to rollback file before mutating
                     val backupOk = nativeFlushSaveRam(sramBackup.absolutePath)
                     if (!backupOk || !sramBackup.exists() || sramBackup.length() != expectedRamSize.toLong()) {
@@ -1349,6 +1356,18 @@ open class SaveStateManager(
                         return@executeExclusive false
                     }
 
+                    // 5.5 Write bounded timestamped pre-import backup copy before replacing an
+                    // existing non-empty canonical battery.sav (preserving existing .bak behavior).
+                    if (canonicalFile.isFile && canonicalFile.length() > 0L) {
+                        val backupFile = createPreImportBatteryBackupLocked(canonicalDir, canonicalFile)
+                        if (backupFile == null) {
+                            Log.e(TAG, "Import aborted: failed to write pre-import battery backup")
+                            nativeLoadSaveRam(sramBackup.absolutePath) // Rollback live SRAM
+                            return@executeExclusive false
+                        }
+                        preImportBackupCreated = true
+                    }
+
                     // 6. Commit candidate atomically to canonical store
                     val committed = AtomicSaveFile.writeBytes(
                         targetFile = canonicalFile,
@@ -1359,6 +1378,10 @@ open class SaveStateManager(
                         Log.e(TAG, "Import failed: atomic canonical commit failed, rolling back live SRAM")
                         nativeLoadSaveRam(sramBackup.absolutePath) // Rollback live SRAM
                         return@executeExclusive false
+                    }
+
+                    if (preImportBackupCreated) {
+                        prunePreImportBatteryBackups(canonicalDir, MAX_PRE_IMPORT_BACKUPS)
                     }
 
                     // 8. Reset core only after entire transaction succeeds
@@ -1385,7 +1408,14 @@ open class SaveStateManager(
             clearAutoResume(identity)
 
             Log.i(TAG, "Import battery save succeeded for ${identity.storageKey} ($expectedRamSize bytes)")
-            return SaveOpOutcome(true)
+            return SaveOpOutcome(
+                success = true,
+                userMessage = if (preImportBackupCreated) {
+                    "Imported battery save (previous save backed up)!"
+                } else {
+                    null
+                }
+            )
         } catch (e: Exception) {
             Log.e(TAG, "Error importing battery save: ${e.message}", e)
             return SaveOpOutcome(
@@ -1393,6 +1423,35 @@ open class SaveStateManager(
                 UserFacingErrorMapper.fromThrowable(e, UserFacingErrorMapper.ErrorContext.BATTERY_SAVE_IMPORT)
             )
         }
+    }
+
+    private fun createPreImportBatteryBackupLocked(
+        canonicalDir: File,
+        canonicalFile: File,
+        nowMs: Long = System.currentTimeMillis()
+    ): File? {
+        if (!canonicalFile.isFile || canonicalFile.length() == 0L) return null
+        val existingBytes = runCatching { canonicalFile.readBytes() }.getOrNull()
+        if (existingBytes == null || existingBytes.isEmpty()) return null
+        val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date(nowMs))
+        val highestSuffixForStamp = canonicalDir.listFiles { file ->
+            file.isFile && isPreImportBatteryBackupName(file.name)
+        }.orEmpty().mapNotNull { file ->
+            val match = PRE_IMPORT_BACKUP_REGEX.matchEntire(file.name) ?: return@mapNotNull null
+            if (match.groupValues[1] != stamp) return@mapNotNull null
+            match.groupValues[2].toIntOrNull() ?: 1
+        }.maxOrNull() ?: 0
+
+        val nextSuffix = highestSuffixForStamp + 1
+        val targetName = if (nextSuffix <= 1) {
+            "battery.pre-import-$stamp.sav"
+        } else {
+            "battery.pre-import-$stamp-${nextSuffix.toString().padStart(2, '0')}.sav"
+        }
+        val target = File(canonicalDir, targetName)
+        if (target.exists()) return null
+        val written = AtomicSaveFile.writeBytes(targetFile = target, bytes = existingBytes)
+        return target.takeIf { written && it.isFile && it.length() == existingBytes.size.toLong() }
     }
 
     fun exportBatterySave(identity: RomIdentity, outputStream: OutputStream): Boolean = synchronized(globalSaveLock) {
@@ -1923,9 +1982,41 @@ open class SaveStateManager(
         private const val MAX_SUPPORTED_SRAM_BYTES = 512 * 1024L
         private const val MAX_SUPPORTED_RTC_FOOTER_BYTES = 48
         private const val BACKUP_STREAM_BUFFER_SIZE = 16 * 1024
+        internal const val MAX_PRE_IMPORT_BACKUPS = 3
+        private val PRE_IMPORT_BACKUP_REGEX = Regex("""^battery\.pre-import-(\d{8}-\d{6})(?:-(\d+))?\.sav$""")
         internal const val SCHEMA_READ_ONLY_MESSAGE =
             "Saves were written by a newer version of DualDex; save modifications are disabled to protect your data."
         val globalSaveLock = Any()
+
+        internal fun isPreImportBatteryBackupName(fileName: String): Boolean =
+            PRE_IMPORT_BACKUP_REGEX.matches(fileName)
+
+        internal fun prunePreImportBatteryBackups(
+            canonicalDir: File,
+            maxToKeep: Int = MAX_PRE_IMPORT_BACKUPS
+        ): Int {
+            val backups = canonicalDir.listFiles { file ->
+                file.isFile && isPreImportBatteryBackupName(file.name)
+            }.orEmpty()
+            if (backups.size <= maxToKeep.coerceAtLeast(0)) return 0
+            val sortedNewestFirst = backups.sortedWith(
+                compareByDescending<File> { it.lastModified() }
+                    .thenByDescending { file ->
+                        val match = PRE_IMPORT_BACKUP_REGEX.matchEntire(file.name)
+                        match?.groupValues?.get(1).orEmpty()
+                    }
+                    .thenByDescending { file ->
+                        val match = PRE_IMPORT_BACKUP_REGEX.matchEntire(file.name)
+                        match?.groupValues?.get(2)?.toIntOrNull() ?: 1
+                    }
+                    .thenByDescending { it.name }
+            )
+            var deleted = 0
+            for (stale in sortedNewestFirst.drop(maxToKeep.coerceAtLeast(0))) {
+                if (stale.delete()) deleted++
+            }
+            return deleted
+        }
         private val DEFAULT_SHARE_EXPORT_EXECUTOR: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
             Thread(runnable, "dualdex-share-export").apply {
                 isDaemon = true

@@ -376,6 +376,13 @@ open class SettingsManager(private val prefs: SharedPreferences) {
             editIfWritable { putBoolean(KEY_LEGACY_SAVES_CHECKED, value) }
         }
 
+    /** Whether the first-run inline onboarding card on the Library screen has been dismissed. */
+    var isOnboardingDismissed: Boolean
+        get() = prefs.getBoolean(KEY_ONBOARDING_DISMISSED, false)
+        set(value) {
+            editIfWritable { putBoolean(KEY_ONBOARDING_DISMISSED, value) }
+        }
+
     companion object {
         const val STORAGE_SCHEMA_VERSION = StorageSchemaMigration.CURRENT_STORAGE_SCHEMA_VERSION
         const val SETTINGS_SCHEMA_VERSION = StorageSchemaMigration.CURRENT_SETTINGS_SCHEMA_VERSION
@@ -424,5 +431,6 @@ open class SettingsManager(private val prefs: SharedPreferences) {
         private const val KEY_MOVE_TILE_DAMAGE_SHOWN = "key_move_tile_damage_shown"
         private const val KEY_MOVE_TILE_EFFECTIVENESS_SHOWN = "key_move_tile_effectiveness_shown"
         private const val KEY_LEGACY_SAVES_CHECKED = "key_legacy_saves_checked"
+        private const val KEY_ONBOARDING_DISMISSED = "key_onboarding_dismissed"
     }
 }

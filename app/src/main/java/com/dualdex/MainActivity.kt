@@ -99,7 +99,8 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                 uri = uri,
                 isDurable = isDurable,
                 previousDurableUriToRelease = previousDurableUriToRelease,
-                newlyAcquiredPersistableGrant = grantResult.isNewlyAcquired
+                newlyAcquiredPersistableGrant = grantResult.isNewlyAcquired,
+                trackAsPersistedLibraryRom = isDurable
             )
         }
     }
@@ -672,7 +673,8 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         preferredTitle: String? = null,
         isDurable: Boolean = true,
         previousDurableUriToRelease: String? = null,
-        newlyAcquiredPersistableGrant: Boolean = false
+        newlyAcquiredPersistableGrant: Boolean = false,
+        trackAsPersistedLibraryRom: Boolean = false
     ) {
         CoroutineScope(Dispatchers.IO).launch {
             val result = romSessionManager.switchRom(
@@ -703,16 +705,32 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
             )
 
             withContext(Dispatchers.Main) {
+                val libraryPrefs = com.dualdex.library.LibraryPrefs(this@MainActivity)
+                val persistedLibraryUris = libraryPrefs.persistedRomUris().toSet()
                 when (result) {
                     is com.dualdex.emulator.SwitchResult.Success -> {
+                        libraryPrefs.recordLastPlayed(
+                            uriString = uri.toString(),
+                            sha256 = result.identity.sha256,
+                            playedAtMs = System.currentTimeMillis()
+                        )
+                        if (trackAsPersistedLibraryRom && isDurable) {
+                            libraryPrefs.addPersistedRomUri(uri.toString())
+                            scanCurrentLibrary()
+                        }
                         if (previousDurableUriToRelease != null) {
                             RomUriPermissionManager.releasePersistableReadPermissionIfRedundant(
                                 contentResolver = contentResolver,
                                 oldUriStr = previousDurableUriToRelease,
                                 newUriStr = uri.toString(),
-                                protectedUris = setOfNotNull(settingsManager.romsFolderUri, settingsManager.savesFolderUri)
+                                protectedUris = setOfNotNull(
+                                    settingsManager.romsFolderUri,
+                                    settingsManager.savesFolderUri
+                                ) + persistedLibraryUris
                             )
                         }
+                        companionPresentation?.refreshHomeScreen()
+                        currentCompanionScreenView?.refreshHomeScreen()
                         emulatorView?.smartFastForward = createSmartFastForward(result.identity, result.profile.gameId)
                         Toast.makeText(
                             this@MainActivity,
@@ -727,7 +745,10 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                                 contentResolver = contentResolver,
                                 candidateUriStr = uri.toString(),
                                 currentContinueUriStr = settingsManager.lastPlayedRomUri,
-                                protectedUris = setOfNotNull(settingsManager.romsFolderUri, settingsManager.savesFolderUri),
+                                protectedUris = setOfNotNull(
+                                    settingsManager.romsFolderUri,
+                                    settingsManager.savesFolderUri
+                                ) + persistedLibraryUris,
                                 isNewlyAcquired = true
                             )
                         }
@@ -742,6 +763,9 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                                 Toast.LENGTH_LONG
                             ).show()
                         } else {
+                            if (result.isAccessError) {
+                                scanCurrentLibrary()
+                            }
                             Toast.makeText(
                                 this@MainActivity,
                                 UserFacingErrorMapper.forRomSwitchFailure(

@@ -570,6 +570,23 @@ class DocsScreenPolicyTest {
         }
         assertEquals(2, persistentAttempts.size)
         assertEquals(DocsWebViewPolicy.DocsFetchResult.Error(502, "Bad Gateway"), failed304)
+        val failedHttpResponse = DocsWebViewPolicy.toHttpResponse(failed304)
+        assertEquals(502, failedHttpResponse.statusCode)
+        assertTrue(failedHttpResponse.statusCode != 304)
+        assertTrue(failedHttpResponse.reasonPhrase.isNotBlank())
+        assertEquals("Bad Gateway", failedHttpResponse.reasonPhrase)
+        assertTrue(failedHttpResponse.mimeType.isNotBlank())
+        assertEquals("text/plain", failedHttpResponse.mimeType)
+        assertNotNull(DocsWebViewPolicy.toWebResourceResponse(failed304))
+
+        val sanitizedDirect304 = DocsWebViewPolicy.toHttpResponse(
+            DocsWebViewPolicy.DocsFetchResult.Error(304, "\r\n")
+        )
+        assertEquals(502, sanitizedDirect304.statusCode)
+        assertTrue(sanitizedDirect304.statusCode != 304)
+        assertEquals("Bad Gateway", sanitizedDirect304.reasonPhrase)
+        assertEquals("text/plain", sanitizedDirect304.mimeType)
+
         assertEquals(502, DocsWebViewPolicy.sanitizeResponseStatus(304))
         assertEquals(502, DocsWebViewPolicy.sanitizeResponseStatus(302))
         assertEquals(502, DocsWebViewPolicy.sanitizeResponseStatus(99))

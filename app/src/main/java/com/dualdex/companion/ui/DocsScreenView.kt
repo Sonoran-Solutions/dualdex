@@ -447,48 +447,72 @@ object DocsWebViewPolicy {
         }
     }
 
-    internal fun toWebResourceResponse(
+    data class DocsHttpResponse(
+        val mimeType: String,
+        val encoding: String,
+        val statusCode: Int,
+        val reasonPhrase: String,
+        val headers: Map<String, String>,
+        val data: InputStream
+    )
+
+    internal fun toHttpResponse(
         result: DocsFetchResult,
         onMainFrameRedirect: ((String) -> Unit)? = null
-    ): WebResourceResponse = when (result) {
+    ): DocsHttpResponse = when (result) {
         is DocsFetchResult.Response -> {
             val safeStatus = sanitizeResponseStatus(result.statusCode)
             val safeReason = sanitizeReasonPhrase(result.reasonPhrase, fallback = if (safeStatus >= 400) "Error" else "OK")
-            WebResourceResponse(
-                result.mimeType,
-                result.charset,
-                safeStatus,
-                safeReason,
-                result.headers,
-                result.bodyStream
+            DocsHttpResponse(
+                mimeType = result.mimeType,
+                encoding = result.charset,
+                statusCode = safeStatus,
+                reasonPhrase = safeReason,
+                headers = result.headers,
+                data = result.bodyStream
             )
         }
         is DocsFetchResult.RedirectTo -> {
             onMainFrameRedirect?.invoke(result.finalUrl)
-            WebResourceResponse(
-                "text/html",
-                "utf-8",
-                204,
-                "No Content",
-                emptyMap(),
-                ByteArrayInputStream(ByteArray(0))
+            DocsHttpResponse(
+                mimeType = "text/html",
+                encoding = "utf-8",
+                statusCode = 204,
+                reasonPhrase = "No Content",
+                headers = emptyMap(),
+                data = ByteArrayInputStream(ByteArray(0))
             )
         }
-        is DocsFetchResult.Blocked -> WebResourceResponse(
-            "text/plain",
-            "utf-8",
-            sanitizeResponseStatus(result.statusCode),
-            sanitizeReasonPhrase(result.reasonPhrase, "Blocked"),
-            emptyMap(),
-            ByteArrayInputStream(ByteArray(0))
+        is DocsFetchResult.Blocked -> DocsHttpResponse(
+            mimeType = "text/plain",
+            encoding = "utf-8",
+            statusCode = sanitizeResponseStatus(result.statusCode),
+            reasonPhrase = sanitizeReasonPhrase(result.reasonPhrase, "Blocked"),
+            headers = emptyMap(),
+            data = ByteArrayInputStream(ByteArray(0))
         )
-        is DocsFetchResult.Error -> WebResourceResponse(
-            "text/plain",
-            "utf-8",
-            sanitizeResponseStatus(result.statusCode),
-            sanitizeReasonPhrase(result.reasonPhrase, "Bad Gateway"),
-            emptyMap(),
-            ByteArrayInputStream(ByteArray(0))
+        is DocsFetchResult.Error -> DocsHttpResponse(
+            mimeType = "text/plain",
+            encoding = "utf-8",
+            statusCode = sanitizeResponseStatus(result.statusCode),
+            reasonPhrase = sanitizeReasonPhrase(result.reasonPhrase, "Bad Gateway"),
+            headers = emptyMap(),
+            data = ByteArrayInputStream(ByteArray(0))
+        )
+    }
+
+    internal fun toWebResourceResponse(
+        result: DocsFetchResult,
+        onMainFrameRedirect: ((String) -> Unit)? = null
+    ): WebResourceResponse {
+        val http = toHttpResponse(result, onMainFrameRedirect)
+        return WebResourceResponse(
+            http.mimeType,
+            http.encoding,
+            http.statusCode,
+            http.reasonPhrase,
+            http.headers,
+            http.data
         )
     }
 }

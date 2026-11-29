@@ -54,6 +54,21 @@ object SaveBackupExporter {
     @Volatile
     internal var moveFileHookForTest: ((Path, Path) -> Unit)? = null
 
+    /** Internal test seam to simulate non-`SecureDirectoryStream` or failing directory streams. */
+    @Volatile
+    internal var directoryStreamOpenerForTest: ((Path) -> DirectoryStream<Path>)? = null
+
+    @Throws(IOException::class)
+    private fun openSecureDirectoryStream(path: Path): SecureDirectoryStream<Path> {
+        val dirStream = directoryStreamOpenerForTest?.invoke(path) ?: Files.newDirectoryStream(path)
+        if (dirStream is SecureDirectoryStream<*>) {
+            @Suppress("UNCHECKED_CAST")
+            return dirStream as SecureDirectoryStream<Path>
+        }
+        runCatching { dirStream.close() }
+        throw IOException("Filesystem does not support SecureDirectoryStream for canonical saves root")
+    }
+
     data class BackupEntry(
         val archivePath: String,
         val romKey: String,
@@ -118,58 +133,79 @@ object SaveBackupExporter {
             throw IOException("Canonical saves root directory is missing or unreadable")
         }
         val canonicalRootRealPath = rootPath.toRealPath()
+        return openSecureDirectoryStream(canonicalRootRealPath).use { secureRoot ->
+            collectBackupFilesFromSecureRoot(canonicalRootRealPath, secureRoot)
+        }
+    }
 
+    @Throws(IOException::class)
+    private fun collectBackupFilesFromSecureRoot(
+        canonicalRootRealPath: Path,
+        secureRoot: SecureDirectoryStream<Path>
+    ): List<Pair<String, File>> {
+        val fs = canonicalRootRealPath.fileSystem
         val romDirs = ArrayList<Pair<String, Path>>()
-        Files.newDirectoryStream(canonicalRootRealPath).use { dirStream ->
-            for (entry in dirStream) {
-                if (Files.isSymbolicLink(entry)) {
-                    throw IOException("Refusing symlink inside saves directory: ${entry.fileName}")
-                }
-                if (!Files.isDirectory(entry, LinkOption.NOFOLLOW_LINKS)) {
-                    continue
-                }
-                val romKey = entry.fileName?.toString().orEmpty()
-                if (!isSafeArchiveComponent(romKey)) {
-                    throw IOException("Refusing unsafe ROM directory name in saves root")
-                }
-                val romRealPath = entry.toRealPath()
-                if (!romRealPath.startsWith(canonicalRootRealPath) || romRealPath == canonicalRootRealPath) {
-                    throw IOException("Refusing ROM directory escaping canonical saves root")
-                }
-                if (!Files.isReadable(romRealPath)) {
-                    throw IOException("Unreadable ROM save directory: $romKey")
-                }
-                romDirs += romKey to romRealPath
+        val result = ArrayList<Pair<String, File>>()
+        for (entry in secureRoot) {
+            val romKey = entry.fileName?.toString().orEmpty()
+            if (!isSafeArchiveComponent(romKey)) {
+                throw IOException("Refusing unsafe ROM directory name in saves root")
             }
+            val romRelPath = fs.getPath(romKey)
+            val romAttrs = secureRoot.getFileAttributeView(
+                romRelPath,
+                BasicFileAttributeView::class.java,
+                LinkOption.NOFOLLOW_LINKS
+            )?.readAttributes() ?: throw IOException("Unreadable ROM save entry: $romKey")
+            if (romAttrs.isSymbolicLink) {
+                throw IOException("Refusing symlink inside saves directory: ${entry.fileName}")
+            }
+            if (!romAttrs.isDirectory) {
+                continue
+            }
+            val romRealPath = canonicalRootRealPath.resolve(romKey).toRealPath()
+            if (!romRealPath.startsWith(canonicalRootRealPath) || romRealPath == canonicalRootRealPath) {
+                throw IOException("Refusing ROM directory escaping canonical saves root")
+            }
+            if (!Files.isReadable(romRealPath)) {
+                throw IOException("Unreadable ROM save directory: $romKey")
+            }
+            romDirs += romKey to romRealPath
         }
         romDirs.sortBy { it.first }
 
-        val result = ArrayList<Pair<String, File>>()
         for ((romKey, romRealPath) in romDirs) {
             val romFiles = ArrayList<Pair<String, File>>()
-            Files.newDirectoryStream(romRealPath).use { fileStream ->
+            val romRelPath = fs.getPath(romKey)
+            secureRoot.newDirectoryStream(romRelPath, LinkOption.NOFOLLOW_LINKS).use { fileStream ->
                 for (filePath in fileStream) {
-                    if (Files.isSymbolicLink(filePath)) {
-                        throw IOException("Refusing symlink save file in $romKey")
-                    }
-                    if (!Files.isRegularFile(filePath, LinkOption.NOFOLLOW_LINKS)) {
-                        continue
-                    }
                     val fileName = filePath.fileName?.toString().orEmpty()
-                    if (AtomicSaveFile.isInternalSidecarName(fileName) || !isBackupIncludedFile(fileName)) {
-                        continue
-                    }
                     if (!isSafeArchiveComponent(fileName)) {
                         throw IOException("Refusing unsafe save filename in $romKey")
                     }
-                    val fileRealPath = filePath.toRealPath()
+                    val fileRelPath = fs.getPath(fileName)
+                    val fileAttrs = fileStream.getFileAttributeView(
+                        fileRelPath,
+                        BasicFileAttributeView::class.java,
+                        LinkOption.NOFOLLOW_LINKS
+                    )?.readAttributes()
+                    if (fileAttrs == null || fileAttrs.isSymbolicLink) {
+                        throw IOException("Refusing symlink save file in $romKey")
+                    }
+                    if (!fileAttrs.isRegularFile) {
+                        continue
+                    }
+                    if (AtomicSaveFile.isInternalSidecarName(fileName) || !isBackupIncludedFile(fileName)) {
+                        continue
+                    }
+                    val fileRealPath = romRealPath.resolve(fileName).toRealPath()
                     if (!fileRealPath.startsWith(romRealPath) || !fileRealPath.startsWith(canonicalRootRealPath)) {
                         throw IOException("Refusing save file escaping canonical saves root")
                     }
                     if (!Files.isReadable(fileRealPath)) {
                         throw IOException("Unreadable save file in $romKey")
                     }
-                    if (Files.size(fileRealPath) > 0L) {
+                    if (fileAttrs.size() > 0L) {
                         romFiles += fileName to fileRealPath.toFile()
                     }
                 }
@@ -605,23 +641,16 @@ object SaveBackupExporter {
             }
             val canonicalRootRealPath = rootPath.toRealPath()
 
-            val collected = collectBackupFiles(canonicalBaseDir)
-            val entries = ArrayList<BackupEntry>(collected.size)
-            val buffer = ByteArray(STREAM_BUFFER_SIZE)
-
             val countingStream = CountingOutputStream(
                 BufferedOutputStream(NonClosingOutputStream(outputStream), STREAM_BUFFER_SIZE)
             )
             val zipTargetStream = outputStreamWrapper?.invoke(countingStream) ?: countingStream
-            val rootDirStream: DirectoryStream<Path>? = runCatching {
-                Files.newDirectoryStream(canonicalRootRealPath)
-            }.getOrNull()
-            try {
-                @Suppress("UNCHECKED_CAST")
-                val secureRoot = rootDirStream as? SecureDirectoryStream<Path>
+            val entries = openSecureDirectoryStream(canonicalRootRealPath).use { secureRoot ->
+                val collected = collectBackupFilesFromSecureRoot(canonicalRootRealPath, secureRoot)
+                val builtEntries = ArrayList<BackupEntry>(collected.size)
+                val buffer = ByteArray(STREAM_BUFFER_SIZE)
                 ZipOutputStream(zipTargetStream).use { zip ->
                     for ((romKey, file) in collected) {
-                        val filePath = file.toPath()
                         val fileName = file.name
                         val archivePath = "saves/$romKey/$fileName"
                         val lastModifiedMs = file.lastModified()
@@ -632,8 +661,7 @@ object SaveBackupExporter {
                             canonicalRootRealPath = canonicalRootRealPath,
                             secureRoot = secureRoot,
                             romKey = romKey,
-                            fileName = fileName,
-                            filePath = filePath
+                            fileName = fileName
                         ).use { input ->
                             val firstRead = input.read(buffer)
                             if (firstRead <= 0) {
@@ -660,7 +688,7 @@ object SaveBackupExporter {
                         }
 
                         if (totalBytes > 0L) {
-                            entries += BackupEntry(
+                            builtEntries += BackupEntry(
                                 archivePath = archivePath,
                                 romKey = romKey,
                                 fileName = fileName,
@@ -673,7 +701,7 @@ object SaveBackupExporter {
                     }
 
                     val manifestBytes = buildManifestJson(
-                        entries = entries,
+                        entries = builtEntries,
                         storageSchemaVersion = storageSchemaVersion,
                         exportedAtMs = exportedAtMs
                     ).toByteArray(Charsets.UTF_8)
@@ -687,8 +715,7 @@ object SaveBackupExporter {
                     zip.finish()
                     zip.flush()
                 }
-            } finally {
-                runCatching { rootDirStream?.close() }
+                builtEntries
             }
 
             val romCount = entries.map { it.romKey }.distinct().size
@@ -714,45 +741,40 @@ object SaveBackupExporter {
     @Throws(IOException::class)
     private fun openValidatedSourceInputStream(
         canonicalRootRealPath: Path,
-        secureRoot: SecureDirectoryStream<Path>?,
+        secureRoot: SecureDirectoryStream<Path>,
         romKey: String,
-        fileName: String,
-        filePath: Path
+        fileName: String
     ): InputStream {
         if (!isSafeArchiveComponent(romKey) || !isSafeArchiveComponent(fileName)) {
             throw IOException("Refusing unsafe save component in $romKey")
         }
-        if (secureRoot != null) {
-            val fs = canonicalRootRealPath.fileSystem
-            val romRelPath = fs.getPath(romKey)
-            val fileRelPath = fs.getPath(fileName)
-            secureRoot.newDirectoryStream(romRelPath, LinkOption.NOFOLLOW_LINKS).use { romDirStream ->
-                val attrView = romDirStream.getFileAttributeView(
-                    fileRelPath,
-                    BasicFileAttributeView::class.java,
-                    LinkOption.NOFOLLOW_LINKS
-                )
-                val attrs = attrView?.readAttributes()
-                if (attrs == null || attrs.isSymbolicLink || !attrs.isRegularFile) {
-                    throw IOException("Refusing symlink or non-regular save file in $romKey")
-                }
-                val channel = romDirStream.newByteChannel(
-                    fileRelPath,
-                    setOf<OpenOption>(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)
-                )
-                return Channels.newInputStream(channel)
+        val fs = canonicalRootRealPath.fileSystem
+        val romRelPath = fs.getPath(romKey)
+        val fileRelPath = fs.getPath(fileName)
+        val romDirAttrs = secureRoot.getFileAttributeView(
+            romRelPath,
+            BasicFileAttributeView::class.java,
+            LinkOption.NOFOLLOW_LINKS
+        )?.readAttributes()
+        if (romDirAttrs == null || romDirAttrs.isSymbolicLink || !romDirAttrs.isDirectory) {
+            throw IOException("Refusing symlink or non-directory ROM save folder: $romKey")
+        }
+        secureRoot.newDirectoryStream(romRelPath, LinkOption.NOFOLLOW_LINKS).use { romDirStream ->
+            val attrView = romDirStream.getFileAttributeView(
+                fileRelPath,
+                BasicFileAttributeView::class.java,
+                LinkOption.NOFOLLOW_LINKS
+            )
+            val attrs = attrView?.readAttributes()
+            if (attrs == null || attrs.isSymbolicLink || !attrs.isRegularFile) {
+                throw IOException("Refusing symlink or non-regular save file in $romKey")
             }
+            val channel = romDirStream.newByteChannel(
+                fileRelPath,
+                setOf<OpenOption>(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)
+            )
+            return Channels.newInputStream(channel)
         }
-        if (Files.isSymbolicLink(filePath) ||
-            !Files.isRegularFile(filePath, LinkOption.NOFOLLOW_LINKS)
-        ) {
-            throw IOException("Refusing symlink or non-regular save file in $romKey")
-        }
-        val fileRealPath = filePath.toRealPath()
-        if (!fileRealPath.startsWith(canonicalRootRealPath)) {
-            throw IOException("Refusing save file escaping canonical saves root")
-        }
-        return Files.newInputStream(filePath, LinkOption.NOFOLLOW_LINKS)
     }
 
     private fun hasParentTraversalComponent(path: Path): Boolean {

@@ -34,6 +34,11 @@ import java.nio.file.LinkOption
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.atomic.AtomicLong
 
 data class SaveSlotInfo(
     val slotIndex: Int,
@@ -87,7 +92,8 @@ open class SaveStateManager(
     coreBridge: LibretroCoreBridge? = null,
     customCoordinator: LibretroCoreCoordinator? = null,
     private val customSettingsManager: SettingsManager? = null,
-    private val customShareStore: SaveShareStore? = null
+    private val customShareStore: SaveShareStore? = null,
+    private val customShareExportExecutor: ExecutorService? = null
 ) {
     var coreCoordinator: LibretroCoreCoordinator = customCoordinator
         ?: (if (coreBridge != null) LibretroCoreCoordinator(coreBridge) else LibretroCoreCoordinator.defaultInstance)
@@ -120,6 +126,7 @@ open class SaveStateManager(
     private val _backupStatus = MutableStateFlow<BackupStatus?>(null)
     val backupStatus: StateFlow<BackupStatus?> = _backupStatus.asStateFlow()
     private var failedAutoResumePreservationGeneration: Long? = null
+    private val shareExportSeqByRom = ConcurrentHashMap<String, AtomicLong>()
 
     var activeIdentity: RomIdentity? = null
         set(value) {
@@ -1130,11 +1137,43 @@ open class SaveStateManager(
         )
     }
 
+    internal data class ShareExportSnapshot(
+        val identity: RomIdentity,
+        val canonicalDir: File,
+        val bytes: ByteArray,
+        val sequence: Long
+    )
+
+    private fun nextShareExportSeqLocked(identity: RomIdentity): Long =
+        shareExportSeqByRom.computeIfAbsent(identity.storageKey) { AtomicLong(0L) }.incrementAndGet()
+
+    internal fun currentShareExportSeq(identity: RomIdentity): Long =
+        shareExportSeqByRom[identity.storageKey]?.get() ?: 0L
+
+    internal fun submitShareExport(snapshot: ShareExportSnapshot): Future<*> {
+        val executor = customShareExportExecutor ?: DEFAULT_SHARE_EXPORT_EXECUTOR
+        return executor.submit {
+            runShareExportTask(snapshot)
+        }
+    }
+
+    private fun runShareExportTask(snapshot: ShareExportSnapshot) {
+        val latestSeq = currentShareExportSeq(snapshot.identity)
+        if (snapshot.sequence < latestSeq) {
+            return
+        }
+        try {
+            saveShareStore.export(snapshot.identity, snapshot.canonicalDir, snapshot.bytes)
+        } catch (e: Exception) {
+            Log.w(TAG, "Background share export failed: ${e.message}")
+        }
+    }
+
     fun flushBatterySave(
         identity: RomIdentity,
         mirrorSafAsync: Boolean = false
     ): SaveWriteResult {
-        var syncShareSnapshot: Pair<File, ByteArray>? = null
+        var shareSnapshot: ShareExportSnapshot? = null
         val initialStatus: MirrorStatus
         synchronized(globalSaveLock) {
             val canonicalResult = flushBatterySaveCanonicalOnlyLocked(identity)
@@ -1144,20 +1183,26 @@ open class SaveStateManager(
 
             val canonicalFile = getCanonicalFile(identity, "battery.sav")
             val profileIdSnapshot = activeProfileId
-            val shareEnabled = saveShareStore.isEnabled()
-            val shareDir = canonicalFile.parentFile
-            val shareBytes = if (shareEnabled && shareDir != null) {
-                runCatching { canonicalFile.readBytes() }.getOrNull()
-            } else {
-                null
+            if (saveShareStore.isEnabled()) {
+                val shareDir = canonicalFile.parentFile
+                val shareBytes = if (shareDir != null) {
+                    runCatching { canonicalFile.readBytes() }.getOrNull()
+                } else {
+                    null
+                }
+                if (shareDir != null && shareBytes != null) {
+                    shareSnapshot = ShareExportSnapshot(
+                        identity = identity,
+                        canonicalDir = shareDir,
+                        bytes = shareBytes,
+                        sequence = nextShareExportSeqLocked(identity)
+                    )
+                }
             }
 
             initialStatus = if (!mirrorSafAsync) {
                 val status = safMirrorStore.mirrorFile(identity, "battery.sav", canonicalFile)
                 recordMetadata(identity, profileIdSnapshot, explicitStatus = status)
-                if (shareDir != null && shareBytes != null) {
-                    syncShareSnapshot = shareDir to shareBytes
-                }
                 status
             } else {
                 val pendingStatus = if (safMirrorStore.isSafConfigured()) MirrorStatus.PENDING else MirrorStatus.UNAVAILABLE
@@ -1169,9 +1214,6 @@ open class SaveStateManager(
                     try {
                         val finalStatus = safMirrorStore.mirrorFile(identity, "battery.sav", canonicalFile)
                         recordMetadata(identity, profileIdSnapshot, explicitStatus = finalStatus)
-                        if (shareDir != null && shareBytes != null) {
-                            saveShareStore.export(identity, shareDir, shareBytes)
-                        }
                     } catch (e: Exception) {
                         Log.w(TAG, "Background SAF mirror failed: ${e.message}")
                         recordMetadata(identity, profileIdSnapshot, explicitStatus = MirrorStatus.FAILED)
@@ -1181,9 +1223,12 @@ open class SaveStateManager(
             }
         }
 
-        // Run slow SAF share export off globalSaveLock using the immutable snapshot captured under lock.
-        syncShareSnapshot?.let { (dir, bytes) ->
-            saveShareStore.export(identity, dir, bytes)
+        // Run slow SAF share export on the sequential share-export executor, never while holding globalSaveLock.
+        shareSnapshot?.let { snapshot ->
+            val future = submitShareExport(snapshot)
+            if (!mirrorSafAsync && !Thread.holdsLock(globalSaveLock)) {
+                runCatching { future.get() }
+            }
         }
 
         return SaveWriteResult.Success(
@@ -1302,6 +1347,10 @@ open class SaveStateManager(
                 return SaveOpOutcome(false, UserFacingErrorMapper.invalidBatterySave())
             }
 
+            // Supersede any pending earlier share-export snapshot for this ROM so an older SRAM
+            // flush can never overwrite a newly imported battery save.
+            nextShareExportSeqLocked(identity)
+
             // 7. Mirror to SAF and record metadata
             safMirrorStore.mirrorFile(identity, "battery.sav", canonicalFile)
             recordMetadata(identity, activeProfileId)
@@ -1393,7 +1442,7 @@ open class SaveStateManager(
         val maxAllowedBytes = coreRamSize.toInt() + MAX_SUPPORTED_RTC_FOOTER_BYTES
         val (name, bytes) = saveShareStore.readShared(identity, maxAllowedBytes) ?: return false
         val canonicalFile = getCanonicalFile(identity, "battery.sav")
-        if (flushBatterySave(identity) !is SaveWriteResult.Success) return false
+        if (flushBatterySaveCanonicalOnlyLocked(identity) !is SaveWriteResult.Success) return false
         if (!saveShareStore.writeBackup(identity, canonicalFile, name.substringAfterLast('.', "sav"))) return false
         if (!importBatterySave(identity, bytes.inputStream())) return false
         saveShareStore.markInSync(getCanonicalRomDir(identity), bytes)
@@ -1615,20 +1664,29 @@ open class SaveStateManager(
         uri: Uri,
         gateway: SafBackupTargetGateway
     ): SaveBackupExporter.ExportResult {
-        // Check initial document size BEFORE opening output stream so we only clean up
-        // genuinely empty freshly-created documents and NEVER delete a pre-existing backup.
-        val confirmedFreshEmpty = try {
-            gateway.queryDocumentSizeBytes(uri) == 0L
-        } catch (_: Exception) {
-            false
-        }
+        var confirmedFreshEmpty = false
         return try {
+            // Check initial document size BEFORE opening output stream so we refuse pre-existing
+            // or unknown-size destinations without opening or deleting them, and only clean up
+            // genuinely empty freshly-created documents on write failure.
+            val initialSize = try {
+                gateway.queryDocumentSizeBytes(uri)
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed querying SAF backup destination size: ${e.message}")
+                null
+            }
+            if (initialSize == null || initialSize != 0L) {
+                Log.w(TAG, "Refusing SAF backup export to non-empty or unknown-size destination (initialSize=$initialSize)")
+                return SaveBackupExporter.ExportResult.Failure(
+                    "Selected destination already contains data or could not be verified as a new empty file. Choose a new file name to protect existing backups."
+                )
+            }
+            confirmedFreshEmpty = true
+
             val stream = gateway.openOutputStream(uri)
             if (stream == null) {
                 Log.e(TAG, "SAF openOutputStream returned null for backup URI")
-                if (confirmedFreshEmpty) {
-                    runCatching { gateway.deleteDocument(uri) }
-                }
+                runCatching { gateway.deleteDocument(uri) }
                 return SaveBackupExporter.ExportResult.Failure(
                     UserFacingErrorMapper.revokedOrMissingSafUri(UserFacingErrorMapper.SafTarget.BACKUP_DOCUMENT)
                 )
@@ -1834,6 +1892,11 @@ open class SaveStateManager(
         internal const val SCHEMA_READ_ONLY_MESSAGE =
             "Saves were written by a newer version of DualDex; save modifications are disabled to protect your data."
         val globalSaveLock = Any()
+        private val DEFAULT_SHARE_EXPORT_EXECUTOR: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "dualdex-share-export").apply {
+                isDaemon = true
+            }
+        }
 
         internal fun readStreamBounded(inputStream: InputStream, maxBytes: Int): BoundedReadResult {
             val out = ByteArrayOutputStream(minOf(maxBytes.coerceAtLeast(0), 65536))

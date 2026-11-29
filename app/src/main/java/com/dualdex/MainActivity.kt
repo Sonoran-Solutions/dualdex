@@ -331,12 +331,20 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
             saveStateManager.discardStagedBackup(staged)
             return@registerForActivityResult
         }
+        if (staged == null) {
+            val expiredFailure = SaveBackupExporter.ExportResult.Failure(
+                "Backup session expired before export completed. Please tap Export / Backup All Saves again."
+            )
+            saveStateManager.publishBackupStatus(expiredFailure)
+            val statusMsg = saveStateManager.backupStatus.value?.message
+                ?: UserFacingErrorMapper.backupExportFailed()
+            Toast.makeText(this@MainActivity, statusMsg, Toast.LENGTH_LONG).show()
+            companionPresentation?.refreshSavesTab()
+            currentCompanionScreenView?.refreshSavesTab()
+            return@registerForActivityResult
+        }
         CoroutineScope(Dispatchers.IO).launch {
-            val result = if (staged != null) {
-                saveStateManager.exportStagedBackup(staged, uri)
-            } else {
-                saveStateManager.exportAllSavesBackup(uri)
-            }
+            val result = saveStateManager.exportStagedBackup(staged, uri)
             saveStateManager.publishBackupStatus(result)
             withContext(Dispatchers.Main) {
                 val statusMsg = saveStateManager.backupStatus.value?.message

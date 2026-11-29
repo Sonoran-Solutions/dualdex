@@ -96,6 +96,25 @@ object ControllerInputRouter {
         physical
     }
 
+    internal fun writeExplicitMaskFor(
+        coordinator: LibretroCoreCoordinator,
+        mask: Int,
+        markDirty: Boolean
+    ) {
+        synchronized(lock) {
+            if (markDirty) {
+                dirtyAutomatedCores.add(coordinator)
+            }
+            coordinator.setInputButtons(mask)
+            if (!markDirty && automatedMask == 0) {
+                dirtyAutomatedCores.remove(coordinator)
+                if (dirtyAutomatedCores.isEmpty()) {
+                    dirtyAutomatedAny = false
+                }
+            }
+        }
+    }
+
     /**
      * Atomically reads the live effective physical mask under leaf [lock], optionally combines it
      * with [automatedMask], and writes the native button mask. Callers may hold [dispatchLock]
@@ -221,19 +240,23 @@ object ControllerInputRouter {
             coordinator.executeExclusive(COMBINED_LOCK_TIMEOUT_MS) {
                 coordinator.setRoutedCombinedInputLocked(automated, generation, authorizeWrite)
             }
-        } catch (_: LibretroCoreCoordinator.LockTimeoutException) {
-            // Never write unvalidated automated bits when core lock is contended; preserve live physical input.
+        } catch (_: UnsatisfiedLinkError) {
+            // Host JVM checks without a native library cannot write native buttons.
+            true
+        } catch (_: Exception) {
+            // Never write unvalidated automated bits when core lock is contended or authorizeWrite
+            // throws; clear matching automated state under dispatchLock and preserve live physical input.
             synchronized(lock) {
                 clearAutomatedMaskIfMatchesLocked(coordinator, generation)
                 try {
                     coordinator.setInputButtons(physicalEffectiveMask())
                 } catch (_: UnsatisfiedLinkError) {}
                 dirtyAutomatedCores.remove(coordinator)
+                if (dirtyAutomatedCores.isEmpty() && automatedMask == 0) {
+                    dirtyAutomatedAny = false
+                }
             }
             return
-        } catch (_: UnsatisfiedLinkError) {
-            // Host JVM checks without a native library cannot write native buttons.
-            true
         }
         if (!allowed) {
             clearAutomatedMaskIfMatches(coordinator, generation)

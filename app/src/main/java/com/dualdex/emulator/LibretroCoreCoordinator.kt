@@ -872,8 +872,7 @@ open class LibretroCoreCoordinator(
                 stateGeneration != expectedGeneration) {
                 return@synchronized false
             }
-            ControllerInputRouter.markAutomatedNativeDirty(this)
-            setInputButtons(buttonMask)
+            ControllerInputRouter.writeExplicitMaskFor(this, buttonMask, markDirty = true)
             true
         }
     }
@@ -900,10 +899,11 @@ open class LibretroCoreCoordinator(
                 _interactiveBattleControlsAllowed &&
                 raHardcorePolicy.mayUseInteractiveBattleControls &&
                 stateGeneration == expectedGeneration
-            if (allowed) {
-                ControllerInputRouter.markAutomatedNativeDirty(this)
-            }
-            setInputButtons(if (allowed) physicalMask or automatedMask else physicalMask)
+            ControllerInputRouter.writeExplicitMaskFor(
+                this,
+                if (allowed) physicalMask or automatedMask else physicalMask,
+                markDirty = allowed
+            )
             allowed
         }
     }

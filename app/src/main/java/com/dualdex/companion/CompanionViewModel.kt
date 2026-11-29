@@ -154,21 +154,27 @@ internal class RewindPreferenceSynchronizer(
                     }
                 }
 
+                var verified = false
                 if (succeeded && target != null) {
-                    consecutiveFailures = 0
-                    val currentAfter = try {
+                    val currentAfter: Boolean? = try {
                         reader()
                     } catch (e: CancellationException) {
                         throw e
-                    } catch (_: Exception) {
-                        target
+                    } catch (e: Exception) {
+                        onError("Failed verifying latest rewind preference after apply (attempt ${consecutiveFailures + 1})", e)
+                        null
                     }
-                    if (currentAfter != target) {
-                        synchronized(stateLock) {
-                            dirty = true
+                    if (currentAfter != null) {
+                        verified = true
+                        consecutiveFailures = 0
+                        if (currentAfter != target) {
+                            synchronized(stateLock) {
+                                dirty = true
+                            }
                         }
                     }
-                } else {
+                }
+                if (!verified) {
                     consecutiveFailures++
                     synchronized(stateLock) {
                         dirty = true

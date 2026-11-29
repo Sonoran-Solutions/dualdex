@@ -13,6 +13,7 @@ import com.dualdex.nuzlocke.NuzlockeWriteQueue
 import com.dualdex.pokemon.ParsedPokemon
 import com.dualdex.pokemon.LocationResolution
 import com.dualdex.pokemon.LocationStrategy
+import com.dualdex.pokemon.RegionId
 import com.dualdex.pokemon.LocationUnavailableReason
 import com.dualdex.pokemon.PcBoxAvailability
 import com.dualdex.pokemon.PcBoxSlot
@@ -256,6 +257,10 @@ class CompanionViewModel(
 
     /** Session-isolated species mini-icon cache (cleared on every ROM switch/unload). */
     val romIconCache = RomIconCache()
+
+    /** Session-bound decoded region-map backdrops; empty unless a verified spec was supplied. */
+    val romRegionMapCache = com.dualdex.pokemon.RomRegionMapCache()
+    private var activeRegionMapSpecs: Map<RegionId, com.dualdex.pokemon.RegionMapGraphicsSpec> = emptyMap()
 
     /**
      * Live anti-cheat-verified Pokédex snapshot (issue #154 §3). Populated only on demand when
@@ -1431,6 +1436,7 @@ class CompanionViewModel(
         synchronized(observationSessionLock) {
             unboundMapNames.reset()
             romIconCache.clear()
+            clearRegionMapSessionLocked()
             observationSessionRevision++
             _activeGameId.value = gameId
             _activeRomTitle.value = romTitle
@@ -1451,6 +1457,7 @@ class CompanionViewModel(
         synchronized(observationSessionLock) {
             unboundMapNames.reset()
             romIconCache.clear()
+            clearRegionMapSessionLocked()
             observationSessionRevision++
             _activeRomIdentity.value = identity
             _activeRomTitle.value = identity?.displayName.orEmpty()
@@ -1478,7 +1485,9 @@ class CompanionViewModel(
         identity: RomIdentity,
         iconRomBytes: ByteArray? = null,
         iconTableSpec: com.dualdex.pokemon.RomIconTableSpec? = null,
-        headerTitle: String? = null
+        headerTitle: String? = null,
+        regionMapRomBytes: ByteArray? = null,
+        regionMapSpecs: Map<RegionId, com.dualdex.pokemon.RegionMapGraphicsSpec> = emptyMap()
     ) {
         synchronized(observationSessionLock) {
             unboundMapNames.reset()
@@ -1492,6 +1501,15 @@ class CompanionViewModel(
                 romIconCache.bindRom(identity.sha256, iconRomBytes, iconTableSpec)
             } else {
                 romIconCache.bindRom(identity.sha256, null, null)
+            }
+            // Fail closed: bytes are retained only when a verified spec exists; otherwise the
+            // procedural vector map is used and no ROM reference is held for the map.
+            if (regionMapRomBytes != null && regionMapSpecs.isNotEmpty()) {
+                activeRegionMapSpecs = regionMapSpecs.toMap()
+                romRegionMapCache.bindRom(identity.sha256, regionMapRomBytes)
+            } else {
+                clearRegionMapSessionLocked()
+                romRegionMapCache.bindRom(identity.sha256, null)
             }
             _activeRomTitle.value = identity.displayName
             _activeRomHeaderTitle.value = headerTitle?.trim()?.takeIf { it.isNotEmpty() }
@@ -1509,6 +1527,22 @@ class CompanionViewModel(
             }
         }
     }
+
+    private fun clearRegionMapSessionLocked() {
+        activeRegionMapSpecs = emptyMap()
+        romRegionMapCache.clear()
+    }
+
+    /**
+     * Region-map backdrop decoded from the active ROM for [region], or `null` (procedural vector
+     * fallback) when no verified spec exists, decoding fails, or no ROM session is active.
+     */
+    fun regionMapBackdrop(region: RegionId): com.dualdex.pokemon.DecodedRegionMap? =
+        synchronized(observationSessionLock) {
+            val sha = _activeRomIdentity.value?.sha256 ?: return null
+            val spec = activeRegionMapSpecs[region] ?: return null
+            romRegionMapCache.getMap(sha, spec, romRegionMapCache.bindingGeneration())
+        }
 
     internal fun observedCoreGeneration(): Long? = synchronized(observationSessionLock) {
         lastObservedCoreGeneration
@@ -1549,6 +1583,7 @@ class CompanionViewModel(
             _activeGameId.value = 0
             publishGameDataPackLocked(RomHackProfile.UNSUPPORTED, null)
             romIconCache.clear()
+            clearRegionMapSessionLocked()
             _runtimeRomTrust.value = RuntimeRomTrust()
             _activeRomTitle.value = ""
             _activeRomHeaderTitle.value = null
@@ -1562,6 +1597,7 @@ class CompanionViewModel(
         synchronized(observationSessionLock) {
             unboundMapNames.reset()
             romIconCache.clear()
+            clearRegionMapSessionLocked()
             observationSessionRevision++
             _activeProfile.value = profile
             _activeGameId.value = profile.gameId

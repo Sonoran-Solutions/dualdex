@@ -90,13 +90,13 @@ class MapScreenView(
         // 2. Top Floating Control Pill
         val topPill = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
+            background = consoleBackground()
             setPadding(
                 context.dp(DualDexTheme.Spacing.standard),
                 context.dp(DualDexTheme.Spacing.compact),
                 context.dp(DualDexTheme.Spacing.standard),
                 context.dp(DualDexTheme.Spacing.compact)
             )
-            background = consoleBackground()
             if (DualDexTheme.isNavigator) addView(DualDexComponents.microLabel(context, "NAVIGATOR · LOCATION"))
         }
         val topLp = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
@@ -191,13 +191,13 @@ class MapScreenView(
         // 3. Bottom Floating Collapsible Detail Sheet
         val bottomCard = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
+            background = consoleBackground()
             setPadding(
                 context.dp(DualDexTheme.Spacing.standard),
                 context.dp(DualDexTheme.Spacing.compact),
                 context.dp(DualDexTheme.Spacing.standard),
                 context.dp(DualDexTheme.Spacing.compact)
             )
-            background = consoleBackground()
             if (DualDexTheme.isNavigator) addView(DualDexComponents.microLabel(context, "AREA INFO"))
         }
         val bottomLp = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
@@ -314,12 +314,12 @@ class MapScreenView(
         displayNoSelection()
     }
 
-    /** Navigator title plate / info console: LCD panel with a header strip in its border. */
-    private fun consoleBackground() = if (DualDexTheme.isNavigator) {
-        DualDexComponents.lcdPanel(context, headerColor = DualDexTheme.Color.accent)
-    } else {
-        DualDexComponents.surface(context, elevated = true)
-    }
+    /** Clean-room procedural GBA pixel frame; palette tokens keep it valid in either companion style. */
+    private fun consoleBackground() = DualDexComponents.pixelFrameBackground(
+        context = context,
+        fillColor = DualDexTheme.Color.elevatedSurface,
+        innerBorderColor = if (DualDexTheme.isNavigator) DualDexTheme.Color.accent else DualDexTheme.Pixel.borderInner
+    )
 
     private fun toggleSheetExpansion() {
         isSheetExpanded = !isSheetExpanded
@@ -383,6 +383,8 @@ class MapScreenView(
             // A strategy change is detected inside renderLiveState and routed to
             // the state machine, which drops the old game's browsing override.
             scope.launch { viewModel.locationStrategy.collectLatest { renderLiveState() } }
+            // ROM switch/unload: the session-bound backdrop must be re-resolved (or dropped).
+            scope.launch { viewModel.activeRomIdentity.collectLatest { renderLiveState() } }
         }
     }
 
@@ -416,6 +418,7 @@ class MapScreenView(
 
         // The renderer must use the same table the resolver did.
         regionMapView.strategy = strategy
+        refreshBackdrop()
 
         if (state.strategy != strategy) {
             // A different game's map table: the machine revalidates the retained
@@ -446,6 +449,7 @@ class MapScreenView(
         if (regionMapView.currentRegion != state.canvas.region) {
             regionMapView.currentRegion = state.canvas.region
         }
+        refreshBackdrop()
         updateRegionTabStyles(state.canvas.region)
         regionMapView.selectedSection = state.highlight
 
@@ -454,6 +458,11 @@ class MapScreenView(
             is MapSelection.Browsing -> displaySectionDetails(current.section)
             MapSelection.None -> displayNoSelection()
         }
+    }
+
+    /** Session-matched extracted backdrop for the browsed region, else `null` (procedural map). */
+    private fun refreshBackdrop() {
+        regionMapView.backdrop = viewModel.regionMapBackdrop(regionMapView.currentRegion)
     }
 
     private fun renderLiveHeader(header: MapHeaderState.Live) {

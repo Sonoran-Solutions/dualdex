@@ -8,6 +8,8 @@ import com.dualdex.companion.CompanionViewModel
 import com.dualdex.emulator.storage.UserFacingErrorMapper
 import com.dualdex.pokemon.GameDataPackRegistry
 import com.dualdex.pokemon.HydrationResult
+import com.dualdex.pokemon.RegionId
+import com.dualdex.pokemon.RegionMapGraphicsSpec
 import com.dualdex.pokemon.RomIconDecoder
 import com.dualdex.pokemon.RomIconTableSpec
 import com.dualdex.pokemon.RuntimeRomDataPack
@@ -47,11 +49,15 @@ open class RomSessionManager(
     customCoordinator: LibretroCoreCoordinator? = null,
     private val customStreamOpener: ((Uri) -> java.io.InputStream?)? = null,
     runtimeTableConfigs: Map<String, RuntimeRomTableConfig> = emptyMap(),
-    iconTableSpecs: Map<String, RomIconTableSpec> = emptyMap()
+    iconTableSpecs: Map<String, RomIconTableSpec> = emptyMap(),
+    regionMapSpecs: Map<String, Map<RegionId, RegionMapGraphicsSpec>> = emptyMap()
 ) {
     // Layout addresses belong to a specific build. Header/profile heuristics supply no spec.
     private val runtimeTableConfigs = runtimeTableConfigs.mapKeys { it.key.lowercase() }
     private val iconTableSpecs = iconTableSpecs.mapKeys { it.key.lowercase() }
+    // Explicit, verified region-map graphics only (keyed by ROM SHA-256); empty means the
+    // procedural vector map. Offsets are never guessed or derived from header heuristics.
+    private val regionMapSpecs = regionMapSpecs.mapKeys { it.key.lowercase() }
     private val runtimeHydrator = RuntimeRomPackHydrator()
 
     var coreCoordinator: LibretroCoreCoordinator = customCoordinator
@@ -460,7 +466,9 @@ open class RomSessionManager(
                 // MAX_GBA_ROM_BYTES, and a mutated file can never be paired with another digest's layout.
                 val iconSpec = iconTableSpecs[finalHash.lowercase()]
                     ?: runtimeTableConfigs[finalHash.lowercase()]?.iconTableSpec
-                val verifiedIconBytes = if (iconSpec != null) {
+                val regionMapSpecsForRom = regionMapSpecs[finalHash.lowercase()].orEmpty()
+                // One bounded read feeds both the icon and region-map decoders.
+                val verifiedIconBytes = if (iconSpec != null || regionMapSpecsForRom.isNotEmpty()) {
                     readBoundedRomBytes(cachedRomFile, RomIconDecoder.MAX_GBA_ROM_BYTES.toInt())?.takeIf { bytes ->
                         val actualSha = java.security.MessageDigest.getInstance("SHA-256")
                             .digest(bytes)
@@ -476,7 +484,9 @@ open class RomSessionManager(
                     identity = newIdentity,
                     iconRomBytes = verifiedIconBytes,
                     iconTableSpec = if (verifiedIconBytes != null) iconSpec else null,
-                    headerTitle = headerTitle
+                    headerTitle = headerTitle,
+                    regionMapRomBytes = verifiedIconBytes,
+                    regionMapSpecs = if (verifiedIconBytes != null) regionMapSpecsForRom else emptyMap()
                 )
 
                 viewModel?.startPolling(100L)

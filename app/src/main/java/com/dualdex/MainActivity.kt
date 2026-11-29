@@ -314,6 +314,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                             currentCompanionScreenView?.refreshSavesTab()
                         }
                     }
+                    Unit
                 }
             } finally {
                 if (!handedOff && staged is SaveBackupExporter.StagedBackup.Ready) {

@@ -65,6 +65,8 @@ class AboutSectionSummaryTest {
         )
 
         assertTrue(summary.offlinePrivacySummary.contains("Zero telemetry", ignoreCase = true))
+        assertTrue(summary.offlinePrivacySummary.contains("saves_v2/", ignoreCase = false))
+        assertTrue(summary.offlinePrivacySummary.contains("cloud backup", ignoreCase = true))
         assertTrue(summary.offlinePrivacySummary.contains("RetroAchievements", ignoreCase = true))
         assertTrue(summary.offlinePrivacySummary.contains("GitHub Releases", ignoreCase = true))
         assertTrue(summary.offlinePrivacySummary.contains("Copy Diagnostics", ignoreCase = true))
@@ -98,6 +100,9 @@ class AboutSectionSummaryTest {
         assertFalse(AboutSectionSummary.isAllowedExternalUrl("http://github.com/Sonoran-Solutions/dualdex"))
         assertFalse(AboutSectionSummary.isAllowedExternalUrl("javascript:alert(1)"))
         assertFalse(AboutSectionSummary.isAllowedExternalUrl("https://evil.example/Sonoran-Solutions/dualdex"))
+        assertFalse(AboutSectionSummary.isAllowedExternalUrl("https://github.com/Sonoran-Solutions/dualdex/blob/main/../../other-org/repo"))
+        assertFalse(AboutSectionSummary.isAllowedExternalUrl("https://github.com/Sonoran-Solutions/dualdex:8443/issues/new"))
+        assertFalse(AboutSectionSummary.isAllowedExternalUrl("https://github.com/Sonoran-Solutions/dualdex/settings"))
     }
 
     @Test

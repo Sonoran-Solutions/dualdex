@@ -18,7 +18,7 @@ DualDex reads game state directly from the emulator for supported ROM profiles, 
 > - **Wave 4 (`e218316`) & Wave 5 (`7d13aaa` + PR 5, pending Thor verification):**
 >   - **Wave 4 (`#219`):** Live Bag & Trainer Card native reader + UI, hint-first spoiler-safe Guide tab (`GuideEngine` / `GuideScreenView`), bounded `RewindBuffer` & WSOLA pitch-steady Fast-Forward audio (`PitchSteadyAudioProcessor`), `VanillaTouchBattleController`, and clean-room LZ77 runtime Region Map extractor (`RomRegionMapExtractor`).
 >   - **Wave 5 (`#221`):** GBA pixel-grid Party tab (`PartyScreenView`, `PartySlotModel`) & clean-room procedural pixel chrome (`PixelChrome`, `DualDexTheme`, `DualDexComponents`, `#178`-safe; Thor visual check & optional ROM-art phase 2 remain open).
->   - **Wave 5 (`#222`):** Dedicated single-owner emulator thread (`EmulatorThreadExecutor`) & serialized command queue in `LibretroCoreCoordinator` with mutex/lock-free framebuffer & audio snapshots (`#5`; Thor long-soak gate remains open).
+>   - **Wave 5 (`#222`):** Dedicated single-owner emulator thread (`EmulatorThreadExecutor`) & serialized command queue in `LibretroCoreCoordinator` with mutex-guarded framebuffer & audio snapshot reads that bypass the emulator command queue (`#5`; Thor long-soak gate remains open).
 >   - **Wave 5 (`#220`):** Verified mGBA core provenance (`CoreProvenance` + stripped APK SHA-256 verification in `ci.sh`) & safe ROM title in `DiagnosticsFormatter`; reconciled Settings controller mappings (`X/Y -> Turbo A/Turbo B (mGBA core)`, dual-trigger `HoldSpeedState`); `#75` emulator-neutral `Import .sav` wording, pre-staged `Export / Backup All Saves` ZIP with `SecureDirectoryStream` + checksummed `manifest.json`, persistent schema versioning (`StorageSchemaMigration` v1) with read-only downgrade guard, `UserFacingErrorMapper`, serialized `SaveShareStore`; and `OfflineGuideContent` / `DocsWebViewPolicy` HTTPS hardening (`DocsScreenView`).
 >   - **Wave 5 (`#223` & PR 5):** Production runtime wiring of `RewindBuffer` (`Select + L1` / `L2` / `Off`, Hardcore enforcement clearing rewind history) and `VanillaTouchBattleController` (`interactivePolicyLock`, tri-state `BattlePresence` Run feedback — **note: shipped `vanilla_firered.json` and `vanilla_emerald.json` keep `battleStateReadVerified = false`, so vanilla touch battle controls remain fail-closed until exact ROM battle-UI offsets are verified**), plus the inline `#178`-safe About section, [Privacy Policy](docs/PRIVACY_POLICY.md), sideloading install instructions, and FAQ/troubleshooting.
 >
@@ -141,7 +141,7 @@ The companion itself can be controlled through the Thor's bottom touchscreen (pl
 
 ## Installing DualDex (Android / AYN Thor Sideloading)
 
-> **Note:** Pre-beta `0.9.0-beta.1` has not shipped yet. Only install builds compiled from source or official releases published on the [GitHub Releases](https://github.com/Sonoran-Solutions/dualdex/releases) page, and remember Android will not install a release-signed APK over a debug-signed APK (or vice versa) without exporting your saves first.
+> **Note:** Pre-beta `0.9.0-beta.1` has not shipped yet. Only install builds compiled from source or official releases published on the [GitHub Releases](https://github.com/Sonoran-Solutions/dualdex/releases) page. Android refuses to install a release-signed APK over a debug-signed APK (or vice versa): switching signers requires **uninstalling** the existing app, which permanently deletes its app-private storage. **More → Saves → Export / Backup All Saves** archives only canonical `.sav` and `.state` files under `saves_v2/` (it does **not** include legacy `saves/` / `saves_fallback/` files or `.bak` recovery copies), so verify you have exported or copied every save you need before uninstalling.
 
 1. **Enable sideloading ("Install unknown apps"):**
    - Download or transfer the DualDex `.apk` onto your AYN Thor or Android handheld.
@@ -249,7 +249,7 @@ contract, and the bundle regeneration recipe are documented in
 
 DualDex does not include Pokémon ROMs, BIOS files, or other commercial game data. You are responsible for supplying your own legally obtained game files.
 
-Because DualDex is still pre-beta, keep external backups of any save files you care about (you can use **More → Saves → Export / Backup All Saves** for a full ZIP + `manifest.json` backup). Save safety and recovery are release blockers for the first public beta.
+Because DualDex is still pre-beta, keep external backups of any save files you care about (**More → Saves → Export / Backup All Saves** creates a checksummed ZIP archive + `manifest.json` of canonical `.sav` and `.state` files under `saves_v2/`; legacy `saves/` / `saves_fallback/` files and `.bak` recovery copies are outside that archive, so verify every save you need before uninstalling). Save safety and recovery are release blockers for the first public beta.
 
 Android's save-only backup and device-transfer policy, including its cloud-backup limits, is documented in [docs/ANDROID_BACKUP_POLICY.md](docs/ANDROID_BACKUP_POLICY.md). Network and local-data handling are documented in [docs/PRIVACY_POLICY.md](docs/PRIVACY_POLICY.md).
 

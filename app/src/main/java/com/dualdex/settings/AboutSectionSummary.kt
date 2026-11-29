@@ -39,6 +39,13 @@ object AboutSectionSummary {
     val DEFAULT_CORE_ATTRIBUTION: String =
         "${CoreProvenance.CORE_NAME} ${CoreProvenance.EMBEDDED_PROJECT_VERSION} (${CoreProvenance.LICENSE_SPDX})"
 
+    val ALLOWED_EXTERNAL_URLS: Set<String> = setOf(
+        REPORT_BUG_URL,
+        COMPATIBILITY_GUIDE_URL,
+        PRIVACY_POLICY_URL,
+        LICENSE_URL
+    )
+
     val DEFAULT_ACTION_LINKS: List<ActionLink> = listOf(
         ActionLink(id = "report_bug", label = "Report a Bug", url = REPORT_BUG_URL),
         ActionLink(id = "compatibility_guide", label = "Compatibility Guide", url = COMPATIBILITY_GUIDE_URL),
@@ -73,9 +80,9 @@ object AboutSectionSummary {
             offlinePrivacySummary = buildString {
                 appendLine("Offline Privacy Summary:")
                 appendLine("• Zero telemetry, analytics, crash-reporting SDKs, ads, or tracking identifiers.")
-                appendLine("• User-supplied ROMs and saves stay on-device (plus any SAF folders you explicitly grant).")
-                appendLine("• RetroAchievements is opt-in only (username & token stored privately; password never persisted).")
-                appendLine("• Release builds check GitHub Releases on Library open; debug builds check only on tap.")
+                appendLine("• ROM caches, credentials, and ordinary settings stay on-device (excluded from Android backup); Android encrypted cloud backup & device transfer allowlist saves_v2/, saves/, saves_fallback/ (saves, states, thumbnails, ROM metadata, .bak copies) and dualdex_legacy_catalog.xml.")
+                appendLine("• RetroAchievements is opt-in only (password used for sign-in only and never persisted; username & token stored privately).")
+                appendLine("• Release builds automatically check GitHub Releases when Library opens (may retry if interrupted); debug builds check only on tap.")
                 append("• Copy Diagnostics writes only to your local clipboard when tapped; nothing uploads automatically.")
             },
             nonAffiliationNotice =
@@ -84,16 +91,17 @@ object AboutSectionSummary {
         )
     }
 
-    /** Returns true only for well-formed `https://` URLs targeting `github.com/Sonoran-Solutions/dualdex`. */
+    /** Returns true only for exact allowlisted `https://github.com/Sonoran-Solutions/dualdex` URLs. */
     fun isAllowedExternalUrl(rawUrl: String?): Boolean {
         val trimmed = rawUrl?.trim().orEmpty()
-        if (trimmed.isEmpty()) return false
+        if (trimmed !in ALLOWED_EXTERNAL_URLS) return false
         val uri = runCatching { URI(trimmed) }.getOrNull() ?: return false
         if (!uri.scheme.equals("https", ignoreCase = true)) return false
-        if (uri.userInfo != null) return false
+        if (uri.userInfo != null || uri.port != -1) return false
         if (!uri.host.equals("github.com", ignoreCase = true)) return false
-        val path = uri.path.orEmpty()
-        return path == "/$REPO_OWNER/$REPO_NAME" || path.startsWith("/$REPO_OWNER/$REPO_NAME/")
+        val normalized = uri.normalize().path.orEmpty()
+        return normalized == uri.path &&
+            (normalized == "/$REPO_OWNER/$REPO_NAME" || normalized.startsWith("/$REPO_OWNER/$REPO_NAME/"))
     }
 
     /** Extracts the repository-relative file path when [url] points to `/blob/main/<path>`. */

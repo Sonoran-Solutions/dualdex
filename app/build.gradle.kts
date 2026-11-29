@@ -1,4 +1,5 @@
 import java.util.Properties
+import java.util.concurrent.TimeUnit
 
 plugins {
     id("com.android.application")
@@ -58,7 +59,7 @@ val gitCommitSha: String = try {
         .redirectErrorStream(false)
         .start()
     process.outputStream.close()
-    val finished = process.waitFor(10, java.util.concurrent.TimeUnit.SECONDS)
+    val finished = process.waitFor(10L, TimeUnit.SECONDS)
     if (!finished) {
         process.destroyForcibly()
         "unknown"

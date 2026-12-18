@@ -17,7 +17,11 @@
     "The id names Rev 0 as the reference build; Rev 1 shares this RAM layout (see evidence) and the",
     "shipped vanilla_firered profile accepts both exact hashes.",
     "Policy audit: PARTY_DISCOVERY_AUTHORITATIVE_STATIC. Offset 0x24029 is the true gPlayerPartyCount",
-    "global (upstream orders gEnemyParty at 0x2402C before gPlayerParty at 0x24284), not padding."
+    "global (upstream orders gEnemyParty at 0x2402C before gPlayerParty at 0x24284), not padding.",
+    "Battle-UI & lifecycle audit (docs/VANILLA_BATTLE_UI_EVIDENCE.md): battle_mons_offset 0x23F90 is",
+    "UNPROVEN on retail FireRed (0 literal hits; runtime probe saw 0x02023BE4 in one scene), and",
+    "gMain.inBattle / battle globals / battle-UI controller & cursor offsets are undeclared,",
+    "so vanilla_firered.json keeps battleStateReadVerified=false and battleUiVerified=false."
   ],
   "fields": {
     "pokemon_storage_ptr_gba_address": {"gba": "0x03005010"},

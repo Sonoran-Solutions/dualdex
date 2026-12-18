@@ -17,7 +17,11 @@
     "Enemy count: always the byte immediately after the player count, never a separate",
     "gEnemyParty - 4. The previous value 0x24740 named the byte after the enemy party array, not the",
     "symbol; it was latent because pokemon_read_enemy_party_gba returns before reading a count for",
-    "any layout that does not declare the full battle lifecycle gate (every vanilla title today)."
+    "any layout that does not declare the full battle lifecycle gate (every vanilla title today).",
+    "Battle-UI & lifecycle audit (docs/VANILLA_BATTLE_UI_EVIDENCE.md): battle_mons_offset 0x24064 is",
+    "UNPROVEN on retail Emerald (runtime probe saw 0x02024084 in one opening scene), and",
+    "gMain.inBattle / battle globals / battle-UI controller & cursor offsets are undeclared,",
+    "so vanilla_emerald.json keeps battleStateReadVerified=false and battleUiVerified=false."
   ],
   "fields": {
     "pokemon_storage_ptr_gba_address": {"gba": "0x03005D94"},

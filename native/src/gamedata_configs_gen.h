@@ -36,6 +36,10 @@
  *   gEnemyParty - 4. The previous value 0x24740 named the byte after the enemy party array, not the
  *   symbol; it was latent because pokemon_read_enemy_party_gba returns before reading a count for
  *   any layout that does not declare the full battle lifecycle gate (every vanilla title today).
+ *   Battle-UI & lifecycle audit (docs/VANILLA_BATTLE_UI_EVIDENCE.md): battle_mons_offset 0x24064 is
+ *   UNPROVEN on retail Emerald (runtime probe saw 0x02024084 in one opening scene), and
+ *   gMain.inBattle / battle globals / battle-UI controller & cursor offsets are undeclared,
+ *   so vanilla_emerald.json keeps battleStateReadVerified=false and battleUiVerified=false.
  */
 static const GameMemoryConfig CONFIG_EMERALD = {
     .game_id = GAME_EMERALD,
@@ -81,6 +85,10 @@ static const GameMemoryConfig CONFIG_EMERALD = {
  *   shipped vanilla_firered profile accepts both exact hashes.
  *   Policy audit: PARTY_DISCOVERY_AUTHORITATIVE_STATIC. Offset 0x24029 is the true gPlayerPartyCount
  *   global (upstream orders gEnemyParty at 0x2402C before gPlayerParty at 0x24284), not padding.
+ *   Battle-UI & lifecycle audit (docs/VANILLA_BATTLE_UI_EVIDENCE.md): battle_mons_offset 0x23F90 is
+ *   UNPROVEN on retail FireRed (0 literal hits; runtime probe saw 0x02023BE4 in one scene), and
+ *   gMain.inBattle / battle globals / battle-UI controller & cursor offsets are undeclared,
+ *   so vanilla_firered.json keeps battleStateReadVerified=false and battleUiVerified=false.
  */
 static const GameMemoryConfig CONFIG_FIRERED = {
     .game_id = GAME_FIRERED,

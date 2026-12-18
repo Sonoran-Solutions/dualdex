@@ -115,13 +115,13 @@ const GameMemoryConfig* pokemon_get_game_config(GbaGameId game_id) {
         case GAME_ROWE_2_1_9_1: return &CONFIG_ROWE_2_1_9_1;
         case GAME_EMERALD_LEGACY: return &CONFIG_EMERALD_LEGACY;
         case GAME_EMERALD_KAIZO: return &CONFIG_EMERALD_KAIZO;
+        case GAME_EMERALD_IMPERIUM: return &CONFIG_EMERALD_IMPERIUM;
+        case GAME_EMERALD_SEAGLASS: return &CONFIG_EMERALD_SEAGLASS;
+        case GAME_POKEMON_LAZARUS: return &CONFIG_POKEMON_LAZARUS;
         // Fail closed: unknown or pre-allocated Wave 2 IDs without a generated
         // gamedata/gen3/<hack>.json config have no memory layout. Returning another game's
         // configuration here would silently reinterpret arbitrary ROM memory and is exactly the
         // fail-open behaviour this boundary exists to prevent.
-        case GAME_EMERALD_IMPERIUM:
-        case GAME_EMERALD_SEAGLASS:
-        case GAME_POKEMON_LAZARUS:
         case GAME_GS_CHRONICLES:
         case GAME_POKEMON_ODYSSEY:
         case GAME_UNKNOWN:
@@ -2654,9 +2654,10 @@ bool pokemon_read_player_location_gba(
         return decode_location_fields(sb1, span, config, out_location);
     }
 
-    // CFRU and R.O.W.E. 76-byte need their own verified SaveBlock1 pointer path, never a static or
-    // legacy guess. ASLR-windowed SaveBlock1 layouts also require a pointer symbol.
-    if (config->storage_layout == PKMN_STORAGE_CFRU ||
+    // Expansion, CFRU, and R.O.W.E. 76-byte need their own verified SaveBlock1 pointer path,
+    // never a static or legacy guess. ASLR-windowed SaveBlock1 layouts also require a pointer symbol.
+    if (config->storage_layout == PKMN_STORAGE_EXPANSION ||
+        config->storage_layout == PKMN_STORAGE_CFRU ||
         config->storage_layout == PKMN_STORAGE_CFRU_UNVERIFIED ||
         config->storage_layout == PKMN_STORAGE_ROWE_76 ||
         config->save_block1_aslr_range != 0) return false;

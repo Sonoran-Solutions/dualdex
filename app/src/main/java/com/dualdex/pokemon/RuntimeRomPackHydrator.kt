@@ -7,7 +7,8 @@ import java.security.MessageDigest
 enum class RuntimeTypeChartEncoding {
     GEN3_TRIPLES,
     CFRU_BYTE_MATRIX,
-    EXPANSION_UQ4_12_MATRIX
+    EXPANSION_UQ4_12_MATRIX,
+    EXPANSION_UQ4_12_U32_MATRIX
 }
 
 data class RuntimeTypeChartSpec(
@@ -217,8 +218,14 @@ class RuntimeRomPackHydrator {
             return null
         }
 
-        val fixedPoint = spec.encoding == RuntimeTypeChartEncoding.EXPANSION_UQ4_12_MATRIX
-        val cellWidth = if (fixedPoint) 2 else 1
+        val isFixedU16 = spec.encoding == RuntimeTypeChartEncoding.EXPANSION_UQ4_12_MATRIX
+        val isFixedU32 = spec.encoding == RuntimeTypeChartEncoding.EXPANSION_UQ4_12_U32_MATRIX
+        val fixedPoint = isFixedU16 || isFixedU32
+        val cellWidth = when {
+            isFixedU32 -> 4
+            isFixedU16 -> 2
+            else -> 1
+        }
         val dimension = spec.count
         if (dimension !in 1..32 || canonicalTypes.keys.any { it !in 0 until dimension } ||
             offset > bytes.size - dimension * dimension * cellWidth
@@ -229,8 +236,14 @@ class RuntimeRomPackHydrator {
         for ((attack, attackType) in canonicalTypes) {
             for ((defend, defendType) in canonicalTypes) {
                 val pos = offset + (attack * dimension + defend) * cellWidth
-                val multiplier = if (fixedPoint) unsigned(bytes, pos) or (unsigned(bytes, pos + 1) shl 8)
-                    else unsigned(bytes, pos)
+                val multiplier = when {
+                    isFixedU32 -> {
+                        if (unsigned(bytes, pos + 2) != 0 || unsigned(bytes, pos + 3) != 0) return null
+                        unsigned(bytes, pos) or (unsigned(bytes, pos + 1) shl 8)
+                    }
+                    isFixedU16 -> unsigned(bytes, pos) or (unsigned(bytes, pos + 1) shl 8)
+                    else -> unsigned(bytes, pos)
+                }
                 if (multiplier !in validMultipliers) return null
                 seen += multiplier
                 chart[attackType to defendType] =

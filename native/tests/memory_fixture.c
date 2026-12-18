@@ -62,9 +62,11 @@ bool memory_fixture_replay(MemoryFixture* fixture, GbaGameId game, MemoryReplay*
     out->battle.kind = BATTLE_KIND_UNKNOWN;
     const uint8_t* ewram = memory_fixture_ewram(fixture);
     if (!ewram) return false;
-    /* ponytail: replay covers three existing layouts; add a layout here only with its
+    /* ponytail: replay covers verified layouts; add a layout here only with its
      * own fixture assertions. This allowlist is test coverage, never runtime ROM trust. */
-    if (game != GAME_FIRERED && game != GAME_EMERALD && game != GAME_HEART_AND_SOUL)
+    if (game != GAME_FIRERED && game != GAME_EMERALD && game != GAME_HEART_AND_SOUL &&
+        game != GAME_EMERALD_IMPERIUM && game != GAME_EMERALD_SEAGLASS &&
+        game != GAME_POKEMON_LAZARUS)
         return false;
     const GameMemoryConfig* config = pokemon_get_game_config(game);
     pokemon_read_player_party_gba(memory_fixture_read, fixture, ewram,

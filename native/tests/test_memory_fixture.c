@@ -686,6 +686,73 @@ static void test_wave2_vanilla_inplace_replay(void) {
     }
 }
 
+static void test_wave2_expansion_replay(void) {
+    /* Literal addresses independent of production config (Phase 0B evidence bundles:
+     * tools/rom-evidence/evidence/{emerald-imperium-1_3_1,emerald-seaglass-3_0,pokemon-lazarus-2_0}.json).
+     * Every mon byte is synthetic; no ROM, save, or player identity. */
+    static const struct {
+        GbaGameId game;
+        uint32_t party, count, enemy, enemy_count;
+    } wave2[] = {
+        {GAME_EMERALD_IMPERIUM, 0x375F8, 0x375F5, 0x37850, 0x375F6},
+        {GAME_EMERALD_SEAGLASS, 0x19C20, 0x19C1D, 0x19E78, 0x19C1E},
+        {GAME_POKEMON_LAZARUS,  0x1B960, 0x1B95D, 0x1BBB8, 0x1B95E}
+    };
+    for (size_t i = 0; i < sizeof(wave2) / sizeof(wave2[0]); i++) {
+        memset(ewram, 0, sizeof(ewram));
+        memset(iwram, 0, sizeof(iwram));
+        ewram[wave2[i].count] = 1;
+        ewram[wave2[i].enemy_count] = 1;
+        mon(ewram + wave2[i].party, 1001, true);
+        mon(ewram + wave2[i].enemy, 19, true);
+        /* Seed legacy vanilla-relative SaveBlock1 bytes to prove PKMN_STORAGE_EXPANSION
+         * without verified SaveBlock1 pointers fails closed instead of guessing. */
+        location(wave2[i].party - 0x238, false);
+        write_pair();
+        CHECK(memory_fixture_load(&fixture, regions, 2) == FIXTURE_OK);
+
+        MemoryReplay out;
+        CHECK(memory_fixture_replay(&fixture, wave2[i].game, &out));
+        checks++;
+        CHECK(out.player.count == 1);
+        const ParsedPokemon* p = &out.player.members[0];
+        CHECK(p->is_valid && p->species == 1001);
+        CHECK(p->level == 20 && p->max_hp == 60 && p->current_hp == 40 && p->attack == 30);
+        CHECK(p->held_item == 15 && p->experience == 8000 && p->hp_ev == 10 && p->hp_iv == 31);
+        CHECK(p->moves[0] == 900 && p->pp[0] == 20);
+        CHECK(p->ability_slot_known && p->ability_slot == 2);
+        CHECK(p->gigantamax_factor);
+        CHECK(p->hidden_nature == (24 ^ 4));
+        /* Unverified battle, enemy, location, and PC surfaces must stay strictly fail-closed. */
+        CHECK(out.battle.lifecycle == BATTLE_LIFECYCLE_UNKNOWN);
+        CHECK(!out.player.active_battler_known && out.player.active_battler_slot == -1);
+        CHECK(out.enemy.count == 0);
+        CHECK(!out.location.is_valid);
+        PcBoxRawSnapshot pc;
+        CHECK(pokemon_read_pc_box_gba(memory_fixture_read, &fixture, wave2[i].game, -1, &pc) == PC_BOX_UNSUPPORTED);
+
+        /* Authoritative static count and checksum fail-closed checks. */
+        const uint8_t bad_counts[] = {0, 2, 7, 255};
+        for (size_t c = 0; c < sizeof(bad_counts); c++) {
+            ewram[wave2[i].count] = bad_counts[c];
+            write_pair();
+            CHECK(memory_fixture_load(&fixture, regions, 2) == FIXTURE_OK);
+            MemoryReplay bad;
+            CHECK(memory_fixture_replay(&fixture, wave2[i].game, &bad));
+            CHECK(bad.player.count == 0 && !bad.player.members[0].is_valid);
+            checks++;
+        }
+        ewram[wave2[i].count] = 1;
+        ewram[wave2[i].party + 32] ^= 1; /* Corrupt checksum. */
+        write_pair();
+        CHECK(memory_fixture_load(&fixture, regions, 2) == FIXTURE_OK);
+        MemoryReplay corrupt;
+        CHECK(memory_fixture_replay(&fixture, wave2[i].game, &corrupt));
+        CHECK(corrupt.player.count == 0);
+        checks++;
+    }
+}
+
 int main(int argc, char** argv) {
     if (argc == 5 && strcmp(argv[1], "--replay") == 0) {
         GbaGameId game = strcmp(argv[2], "firered") == 0 ? GAME_FIRERED :
@@ -714,7 +781,7 @@ int main(int argc, char** argv) {
     CHECK(atexit(cleanup) == 0);
     regions[0] = (MemoryFixtureRegion){DUALDEX_GBA_EWRAM_BASE, ewram_path};
     regions[1] = (MemoryFixtureRegion){DUALDEX_GBA_IWRAM_BASE, iwram_path};
-    test_replay(); test_bad_content(); test_pointers(); test_loading(); test_unsupported(); test_pc_box_replay(); test_vanilla_battle_ui_and_lifecycle(); test_wave2_vanilla_inplace_replay();
+    test_replay(); test_bad_content(); test_pointers(); test_loading(); test_unsupported(); test_pc_box_replay(); test_vanilla_battle_ui_and_lifecycle(); test_wave2_vanilla_inplace_replay(); test_wave2_expansion_replay();
     printf("Memory fixture replay: %u replay/rejection cases passed (all synthetic, ROM-free).\n", checks);
     return 0;
 }

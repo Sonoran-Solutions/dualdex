@@ -598,4 +598,82 @@ static const GameMemoryConfig CONFIG_EMERALD_KAIZO = {
     .has_ivs = true,
 };
 
+/*
+ * CONFIG_EMERALD_IMPERIUM - gamedata/gen3/emerald_imperium.json
+ *
+ * Evidence:
+ *   - Phase 0B sanitized static + multiboot runtime evidence: tools/rom-evidence/evidence/emerald-imperium-1_3_1.json.
+ *   - Exact release ROM SHA-256 79bfd6266f7980452c864a20ffe47783b8bb91ec9957174ed416b77d3facb3a0 (32 MiB, RHHEXP v1.10.0).
+ *   - Static Thumb analysis confirms standard encrypted 100-byte Gen III Pokemon structs (PKMN_STORAGE_EXPANSION; EncryptBoxMon/DecryptBoxMon at 0x081bdc9c; gEnemyParty - gPlayerParty = 600 bytes).
+ *   - 3-boot runtime observation in bundled mGBA core confirms gPlayerPartyCount 0x020375F5, gEnemyPartyCount 0x020375F6, gPlayerParty 0x020375F8, gEnemyParty 0x02037850.
+ *
+ * Notes:
+ *   Root config (no base): every address is pinned to Emerald Imperium v1.3.1 so vanilla Emerald edits cannot shift this build.
+ *   Battle lifecycle globals, gBattleMons, SaveBlock1, SaveBlock3, and PC storage stay undeclared (fail-closed) until verified.
+ */
+static const GameMemoryConfig CONFIG_EMERALD_IMPERIUM = {
+    .game_id = GAME_EMERALD_IMPERIUM,
+    .game_name = "Pokemon Emerald Imperium",
+    .player_party_offset = 0x375F8,
+    .player_party_count_offset = 0x375F5,
+    .enemy_party_offset = 0x37850,
+    .enemy_party_count_offset = 0x375F6,
+    .storage_layout = PKMN_STORAGE_EXPANSION,
+    .player_party_policy = PARTY_DISCOVERY_AUTHORITATIVE_STATIC,
+    .has_evs = true,
+    .has_ivs = true,
+};
+
+/*
+ * CONFIG_EMERALD_SEAGLASS - gamedata/gen3/emerald_seaglass.json
+ *
+ * Evidence:
+ *   - Phase 0B sanitized static + multiboot runtime evidence: tools/rom-evidence/evidence/emerald-seaglass-3_0.json.
+ *   - Exact release ROM SHA-256 6098296dca53655bb51493658d74ba206abe6bacbbe60db8d4f497367926809f (16 MiB, RHHEXP v1.9.2).
+ *   - Static Thumb analysis confirms standard encrypted 100-byte Gen III Pokemon structs (PKMN_STORAGE_EXPANSION; EncryptBoxMon/DecryptBoxMon at 0x081a92e4; gEnemyParty - gPlayerParty = 600 bytes).
+ *   - 3-boot runtime observation in bundled mGBA core confirms gPlayerPartyCount 0x02019C1D, gEnemyPartyCount 0x02019C1E, gPlayerParty 0x02019C20, gEnemyParty 0x02019E78.
+ *
+ * Notes:
+ *   Root config (no base): every address is pinned to Emerald Seaglass v3.0 so vanilla Emerald edits cannot shift this build.
+ *   Battle lifecycle globals, gBattleMons, SaveBlock1, SaveBlock3, and PC storage stay undeclared (fail-closed) until verified.
+ */
+static const GameMemoryConfig CONFIG_EMERALD_SEAGLASS = {
+    .game_id = GAME_EMERALD_SEAGLASS,
+    .game_name = "Pokemon Emerald Seaglass",
+    .player_party_offset = 0x19C20,
+    .player_party_count_offset = 0x19C1D,
+    .enemy_party_offset = 0x19E78,
+    .enemy_party_count_offset = 0x19C1E,
+    .storage_layout = PKMN_STORAGE_EXPANSION,
+    .player_party_policy = PARTY_DISCOVERY_AUTHORITATIVE_STATIC,
+    .has_evs = true,
+    .has_ivs = true,
+};
+
+/*
+ * CONFIG_POKEMON_LAZARUS - gamedata/gen3/pokemon_lazarus.json
+ *
+ * Evidence:
+ *   - Phase 0B sanitized static + multiboot runtime evidence: tools/rom-evidence/evidence/pokemon-lazarus-2_0.json.
+ *   - Exact release ROM SHA-256 d756b2783dede0bb2c534d1f07713bef733cf53500388e3912f14220a7e16e97 (32 MiB, RHHEXP v1.9.4).
+ *   - Static Thumb analysis confirms standard encrypted 100-byte Gen III Pokemon structs (PKMN_STORAGE_EXPANSION; EncryptBoxMon/DecryptBoxMon at 0x081c2df0; gEnemyParty - gPlayerParty = 600 bytes).
+ *   - 3-boot runtime observation in bundled mGBA core confirms gPlayerPartyCount 0x0201B95D, gEnemyPartyCount 0x0201B95E, gPlayerParty 0x0201B960, gEnemyParty 0x0201BBB8.
+ *
+ * Notes:
+ *   Root config (no base): every address is pinned to Pokemon Lazarus v2.0 so vanilla Emerald edits cannot shift this build.
+ *   Battle lifecycle globals, gBattleMons, SaveBlock1, SaveBlock3, and PC storage stay undeclared (fail-closed) until verified.
+ */
+static const GameMemoryConfig CONFIG_POKEMON_LAZARUS = {
+    .game_id = GAME_POKEMON_LAZARUS,
+    .game_name = "Pokemon Lazarus",
+    .player_party_offset = 0x1B960,
+    .player_party_count_offset = 0x1B95D,
+    .enemy_party_offset = 0x1BBB8,
+    .enemy_party_count_offset = 0x1B95E,
+    .storage_layout = PKMN_STORAGE_EXPANSION,
+    .player_party_policy = PARTY_DISCOVERY_AUTHORITATIVE_STATIC,
+    .has_evs = true,
+    .has_ivs = true,
+};
+
 #endif /* DUALDEX_GAMEDATA_CONFIGS_GEN_H */

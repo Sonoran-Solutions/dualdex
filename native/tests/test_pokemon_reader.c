@@ -3859,7 +3859,8 @@ static void test_generated_game_configs_are_wired_to_lookup(void) {
     static const GbaGameId SUPPORTED[] = {
         GAME_EMERALD, GAME_FIRERED, GAME_LEAFGREEN, GAME_RUBY, GAME_SAPPHIRE,
         GAME_GHOST_GREY, GAME_RADICAL_RED, GAME_HEART_AND_SOUL, GAME_UNBOUND,
-        GAME_ROWE_2_1_9_1, GAME_EMERALD_LEGACY, GAME_EMERALD_KAIZO
+        GAME_ROWE_2_1_9_1, GAME_EMERALD_LEGACY, GAME_EMERALD_KAIZO,
+        GAME_EMERALD_IMPERIUM, GAME_EMERALD_SEAGLASS, GAME_POKEMON_LAZARUS
     };
     const size_t count = sizeof(SUPPORTED) / sizeof(SUPPORTED[0]);
     for (size_t i = 0; i < count; i++) {
@@ -3876,16 +3877,17 @@ static void test_generated_game_configs_are_wired_to_lookup(void) {
             TEST_ASSERT(pokemon_get_game_config(SUPPORTED[j]) != cfg, "configs must not be shared");
         }
     }
-    TEST_ASSERT(GAME_EMERALD_KAIZO == (GbaGameId)count, "a new GbaGameId needs a gamedata config and this list");
+    TEST_ASSERT(GAME_POKEMON_LAZARUS == (GbaGameId)count, "a new GbaGameId needs a gamedata config and this list");
     TEST_ASSERT(pokemon_get_game_config(GAME_UNKNOWN) == NULL, "GAME_UNKNOWN must fail closed");
-    // Pre-allocated Wave 2 enum slots (13..17) have no gamedata/gen3/<hack>.json yet and must fail closed.
+    // Remaining pre-allocated Wave 2 enum slots (16..17) without gamedata/gen3/<hack>.json must fail closed.
     static const GbaGameId RESERVED_WAVE2[] = {
-        GAME_EMERALD_IMPERIUM, GAME_EMERALD_SEAGLASS,
-        GAME_POKEMON_LAZARUS, GAME_GS_CHRONICLES, GAME_POKEMON_ODYSSEY
+        GAME_GS_CHRONICLES, GAME_POKEMON_ODYSSEY
     };
     const size_t reserved_count = sizeof(RESERVED_WAVE2) / sizeof(RESERVED_WAVE2[0]);
+    TEST_ASSERT(count + reserved_count == (size_t)GAME_POKEMON_ODYSSEY,
+                "every GbaGameId 1..GAME_POKEMON_ODYSSEY must be classified as supported or reserved");
     for (size_t i = 0; i < reserved_count; i++) {
-        TEST_ASSERT(RESERVED_WAVE2[i] == (GbaGameId)(13 + i), "pre-allocated Wave 2 slots must stay 13..17");
+        TEST_ASSERT(RESERVED_WAVE2[i] == (GbaGameId)(16 + i), "pre-allocated Wave 2 slots must stay 16..17");
         TEST_ASSERT(pokemon_get_game_config(RESERVED_WAVE2[i]) == NULL,
                     "pre-allocated Wave 2 id without gamedata config must fail closed");
     }

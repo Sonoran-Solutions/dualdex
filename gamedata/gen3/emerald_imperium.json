@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "id": "emerald_imperium",
+  "cSymbol": "CONFIG_EMERALD_IMPERIUM",
+  "gameId": "GAME_EMERALD_IMPERIUM",
+  "gameName": "Pokemon Emerald Imperium",
+  "evidence": [
+    "Phase 0B sanitized static + multiboot runtime evidence: tools/rom-evidence/evidence/emerald-imperium-1_3_1.json.",
+    "Exact release ROM SHA-256 79bfd6266f7980452c864a20ffe47783b8bb91ec9957174ed416b77d3facb3a0 (32 MiB, RHHEXP v1.10.0).",
+    "Static Thumb analysis confirms standard encrypted 100-byte Gen III Pokemon structs (PKMN_STORAGE_EXPANSION; EncryptBoxMon/DecryptBoxMon at 0x081bdc9c; gEnemyParty - gPlayerParty = 600 bytes).",
+    "3-boot runtime observation in bundled mGBA core confirms gPlayerPartyCount 0x020375F5, gEnemyPartyCount 0x020375F6, gPlayerParty 0x020375F8, gEnemyParty 0x02037850."
+  ],
+  "notes": [
+    "Root config (no base): every address is pinned to Emerald Imperium v1.3.1 so vanilla Emerald edits cannot shift this build.",
+    "Battle lifecycle globals, gBattleMons, SaveBlock1, SaveBlock3, and PC storage stay undeclared (fail-closed) until verified."
+  ],
+  "fields": {
+    "player_party_offset": {"ewram": "0x375F8"},
+    "player_party_count_offset": {"ewram": "0x375F5"},
+    "enemy_party_offset": {"ewram": "0x37850"},
+    "enemy_party_count_offset": {"ewram": "0x375F6"},
+    "storage_layout": "PKMN_STORAGE_EXPANSION",
+    "player_party_policy": "PARTY_DISCOVERY_AUTHORITATIVE_STATIC",
+    "has_evs": true,
+    "has_ivs": true
+  }
+}

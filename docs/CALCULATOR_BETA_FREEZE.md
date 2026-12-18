@@ -1,10 +1,10 @@
 # Damage Calculator Feature Freeze: First Public Beta
 
-**Status:** **LIFTED BY PROJECT OWNER ON 2026-12-17.** The pre-beta freeze took effect upon merge of PR #167 for the `0.9.0-beta.1` milestone and was explicitly lifted by the project owner on **2026-12-17** so post-beta move, ability, and item backlog work can proceed. The 422-move `0.9.0-beta.1` admitted set and its immutable pre-beta slice evidence remain enforced monotonically as a no-regression floor.
+**Status:** **LIFTED EARLY BY PROJECT OWNER ON 2026-12-17.** The pre-beta freeze took effect upon merge of PR #167 for the `0.9.0-beta.1` milestone. Although `0.9.0-beta.1` has not yet been cut or shipped, the project owner explicitly waived the post-beta precondition on **2026-12-17** so post-beta move, ability, and item backlog work can proceed alongside beta hardening. The 422-move `0.9.0-beta.1` admitted set and its 14 immutable pre-beta evidence artifacts (including `corpus.json`) remain enforced monotonically as a no-regression floor.
 
-**Milestone:** `0.9.0-beta.1` (first public beta — pre-beta freeze lifted 2026-12-17 for post-beta backlog work).
-**Duration:** from merge of PR #167 through project-owner lift approval on **2026-12-17**.
-**Lifting:** explicitly approved by the project owner on **2026-12-17** (`state: "lifted-by-owner"` in `calculator_beta_freeze.json`). Post-beta admissions are now permitted provided they preserve all 422 baseline admitted moves without silent regressions and maintain integrity of the historical pre-beta slice evidence artifacts.
+**Milestone:** `0.9.0-beta.1` (first public beta — not yet shipped; pre-beta freeze lifted early via project-owner waiver on 2026-12-17).
+**Duration:** from merge of PR #167 through explicit project-owner lift waiver on **2026-12-17**.
+**Lifting:** explicitly approved by the project owner on **2026-12-17** (`state: "lifted-by-owner"` in `calculator_beta_freeze.json`), waiving the original post-beta precondition. Post-beta admissions are now permitted provided they preserve all 422 baseline admitted moves without silent regressions and maintain SHA-256 integrity of all 14 immutable pre-beta evidence artifacts.
 
 Machine-readable record: [tools/hns-move-mechanics/calculator_beta_freeze.json](../tools/hns-move-mechanics/calculator_beta_freeze.json). The enforcing test is `HnsCalculatorBetaFreezeGuardTest`, which verifies that the production registry monotonically preserves at least the frozen 422 baseline H&S move IDs and families while permitting new post-beta admissions cleanly.
 
@@ -81,7 +81,7 @@ This exception is **not** permission to add unrelated H&S move families while de
 With the pre-beta freeze lifted by project-owner approval on **2026-12-17** (`state: "lifted-by-owner"`):
 
 - `HnsCalculatorBetaFreezeGuardTest` enforces the frozen 422-move `0.9.0-beta.1` snapshot as a **monotonic floor**: every baseline move ID must remain admitted in its recorded family (no silent removals or reclassifications), while new post-beta move admissions (IDs beyond the 422 baseline) are permitted cleanly.
-- `tools/hns-move-mechanics/check_calculator_beta_freeze.py` verifies the owner-lift metadata, the intact 422-move baseline snapshot, exact SHA-256 hashes for all immutable pre-beta slice evidence artifacts (`tools/hns-damage-oracle/*-evidence.json` and `Hns205MoveEffects.kt`), and presence/non-emptiness of active post-beta calculator artifacts (`calc_bundle.js`, `corpus.json`, `census.json.gz`), which are validated by their own dedicated CI suites as post-beta work lands.
+- `tools/hns-move-mechanics/check_calculator_beta_freeze.py` verifies the owner-lift metadata, the intact 422-move baseline snapshot, exact SHA-256 hashes for all 14 immutable pre-beta evidence artifacts (`tools/hns-damage-oracle/*-evidence.json`, `tools/hns-damage-oracle/corpus.json`, and `Hns205MoveEffects.kt`), and presence/non-emptiness of the 2 active post-beta calculator artifacts (`calc_bundle.js` and `census.json.gz`), which are validated by their own dedicated CI suites as post-beta work lands.
 - Removing or reclassifying any of the 422 baseline admissions still fails until a reviewed exception explicitly updates the snapshot (`DUALDEX_FREEZE_RECORD=true`).
 - Every new post-beta move, ability, or item admission still requires source audit, oracle/unit evidence, and fail-closed refusal of unmodelled interactions.
 

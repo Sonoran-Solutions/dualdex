@@ -67,6 +67,14 @@ class CalculatorBetaFreezeCheckTest(unittest.TestCase):
             bundle.unlink()
             self.assertEqual(["missing: app/src/main/assets/calc_bundle.js"], freeze.verify(root))
 
+    def test_lifted_state_keeps_corpus_json_hash_locked(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            self._copy_tree(root)
+            corpus = root / "tools/hns-damage-oracle/corpus.json"
+            corpus.write_bytes(corpus.read_bytes() + b"\n")
+            self.assertEqual(["sha256 mismatch: tools/hns-damage-oracle/corpus.json"], freeze.verify(root))
+
     def test_lifted_state_requires_owner_approval_metadata(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

@@ -59,6 +59,9 @@ enum class CalcLimitation {
      */
     VANILLA_GEN3_HACK_ESTIMATED,
 
+    /** Non-retail Gen III hack calculator authorization requires an exact SHA-256 verified ROM. */
+    VANILLA_GEN3_HACK_ROM_NOT_EXACT_VERIFIED,
+
     /** Tier-B calculator authorization requires an exact SHA-256 verified ROM. */
     TIER_B_ROM_NOT_EXACT_VERIFIED,
 
@@ -640,6 +643,7 @@ enum class CalcLimitation {
             UNBOUND_LIVE_BATTLE_STATE_UNAVAILABLE,
             UNBOUND_MODIFIER_NOT_MODELLED,
             TIER_B_ROM_NOT_EXACT_VERIFIED,
+            VANILLA_GEN3_HACK_ROM_NOT_EXACT_VERIFIED,
             TIER_B_MOVE_NOT_MODELLED,
             TIER_B_MODIFIER_NOT_MODELLED,
             CHALLENGE_SETTINGS_UNREADABLE,
@@ -961,6 +965,8 @@ data class CalcCapabilityVerdict(
                 "Tier-B engine estimate for ordinary single hits in Singles (abilities, held items, and hack-specific overrides are not verified)"
             CalcLimitation.VANILLA_GEN3_HACK_ESTIMATED ->
                 "Gen III hack estimate using the vanilla Generation III damage pipeline (hack-specific stat, move, or ability edits are not individually audited)"
+            CalcLimitation.VANILLA_GEN3_HACK_ROM_NOT_EXACT_VERIFIED ->
+                "the running ROM must match a verified SHA-256 hash for this Gen III hack"
             CalcLimitation.TIER_B_ROM_NOT_EXACT_VERIFIED ->
                 "the running ROM must match a verified SHA-256 hash for Tier-B calculation"
             CalcLimitation.TIER_B_MOVE_NOT_MODELLED ->
@@ -1300,6 +1306,14 @@ object CalcCapabilityPolicy {
     const val HNS_PINNED_COMMIT = "1f42b74dff0e9fe942419845d040663dd829a973"
     const val HNS_LABEL = "Pokemon Heart & Soul 2.0.5 (Release-v2.0.5, $HNS_PINNED_COMMIT)"
 
+    /** Explicit allowlist of Tier-B-compatible pack IDs actually resolved by [GameDataPackRegistry]. */
+    private val TIER_B_COMPATIBLE_PACK_IDS: Set<String> = setOf(
+        "modern",
+        "modern_cfru",
+        "cfru",
+        "rowe_2_1_9_1"
+    )
+
     private val UNSUPPORTED_CAPABILITY = CalcCapability(
         ruleset = CalcRuleset.VANILLA_GEN3,
         mechanicsGeneration = 3,
@@ -1390,6 +1404,7 @@ object CalcCapabilityPolicy {
         val isBespokeOtherPack = packId in setOf(
             HNS_DATA_PACK_ID, "heart_and_soul", "hns", UnboundDataPack.id
         )
+        val isTierBCompatiblePack = packId == null || packId in TIER_B_COMPATIBLE_PACK_IDS
         if (!isBespokeProfileId &&
             !isBespokeOtherPack &&
             profile.isVerified &&
@@ -1407,7 +1422,10 @@ object CalcCapabilityPolicy {
                     label = "${profile.name} (Generation III)"
                 )
             }
-            if (profile.hasPhysSpecSplit && packId != "gen3_vanilla") {
+            if (profile.hasPhysSpecSplit &&
+                isTierBCompatiblePack &&
+                GameDataPackRegistry.getForProfile(profile) !== Gen3VanillaDataPack
+            ) {
                 val contentSource = packId
                     ?.takeIf { it.isNotBlank() && it !in setOf("modern", "modern_cfru", "cfru") }
                     ?: "modern_tier_b"
@@ -1608,11 +1626,7 @@ object CalcCapabilityPolicy {
 
             // 6. Type chart modelling (Gap C1):
             // Types must be representable in the H&S type chart (standard 18 types or ???)
-            val pack = if (capability.ruleset == CalcRuleset.VANILLA_GEN3) {
-            Gen3VanillaDataPack
-        } else {
-            GameDataPackRegistry.getForProfile(profile)
-        }
+            val pack = GameDataPackRegistry.getForProfile(profile)
             val requestTypes = mutableListOf<String>()
             if (request.attackerOverride != null) {
                 requestTypes.addAll(request.attackerOverride.types)
@@ -1717,7 +1731,11 @@ object CalcCapabilityPolicy {
         }
 
         if (!isExactRuntimeVerified(profile, trust)) {
-            limitations.add(CalcLimitation.ROM_NOT_EXACT_VERIFIED)
+            if (capability.ruleset == CalcRuleset.VANILLA_GEN3 && capability.ceiling != CalcSupport.VERIFIED) {
+                limitations.add(CalcLimitation.VANILLA_GEN3_HACK_ROM_NOT_EXACT_VERIFIED)
+            } else {
+                limitations.add(CalcLimitation.ROM_NOT_EXACT_VERIFIED)
+            }
         }
 
         val ignoredMechanics = collectIgnoredMechanics(

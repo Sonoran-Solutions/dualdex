@@ -6,8 +6,8 @@ match its committed file exactly.
 
 When the freeze has been explicitly lifted by the project owner (state == "lifted-by-owner"),
 owner-lift metadata is required, the 422-move pre-beta baseline snapshot must stay intact, every
-immutable historical slice evidence artifact must still match its recorded SHA-256 exactly, and
-post-beta evolving calculator artifacts (calc_bundle.js, corpus.json, census.json.gz) must exist
+immutable pre-beta evidence artifact (including corpus.json) must still match its recorded SHA-256
+exactly, and post-beta evolving calculator artifacts (calc_bundle.js, census.json.gz) must exist
 and remain non-empty while being validated by their own CI suites as post-beta mechanics land.
 
 Pass --root to check a copied tree (used by test_calculator_beta_freeze_check.py for negative
@@ -25,10 +25,9 @@ FROZEN_BASELINE_MOVE_COUNT = 422
 LIFTED_STATE = "lifted-by-owner"
 FROZEN_STATE = "effective-on-reviewed-PR-merge"
 # Active post-beta calculator artifacts that legitimately evolve once the freeze is lifted.
-# Historical pre-beta slice *-evidence.json files and pinned Hns205MoveEffects.kt stay hash-locked.
+# Historical pre-beta slice *-evidence.json files, corpus.json, and pinned Hns205MoveEffects.kt stay hash-locked.
 POST_BETA_EVOLVING_ARTIFACTS = frozenset({
     "app/src/main/assets/calc_bundle.js",
-    "tools/hns-damage-oracle/corpus.json",
     "tools/hns-calc-census/census.json.gz",
 })
 

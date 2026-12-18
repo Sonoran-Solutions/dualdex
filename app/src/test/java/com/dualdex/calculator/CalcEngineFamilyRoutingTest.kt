@@ -1,5 +1,6 @@
 package com.dualdex.calculator
 
+import com.dualdex.romhack.ProfileMatchMethod
 import com.dualdex.romhack.RomCompatibility
 import com.dualdex.romhack.RomHackProfile
 import com.dualdex.romhack.RuntimeRomTrust
@@ -13,7 +14,7 @@ import org.junit.Test
 /**
  * Verifies engine-family calculator routing in [CalcCapabilityPolicy] for verified exact-SHA-256
  * Wave 2 profiles without requiring per-hack hardcoded branches:
- * - `Vanilla` / `pokeemerald` (`!hasPhysSpecSplit`) -> [CalcRuleset.VANILLA_GEN3] (`ESTIMATED`)
+ * - `Vanilla` / `pokeemerald` (`!hasPhysSpecSplit`) -> [CalcRuleset.VANILLA_GEN3] (`ESTIMATED`, exact-ROM gated)
  * - `CFRU` (`hasPhysSpecSplit`)                     -> [CalcRuleset.CFRU_TIER_B] (`ESTIMATED`)
  * - `pokeemerald-expansion` (`hasPhysSpecSplit`)    -> [CalcRuleset.EXPANSION_TIER_B] (`ESTIMATED`)
  */
@@ -86,6 +87,28 @@ class CalcEngineFamilyRoutingTest {
             assertNull(ready.request.expansionTierBOperands)
             assertNull(ready.request.unboundOperands)
 
+            // Exact-ROM gate: null trust, filename/header-only match, and wrong hash fail closed.
+            val unverifiedTrusts = listOf(
+                null,
+                exactTrust(profile).copy(matchMethod = ProfileMatchMethod.DEFAULT_FALLBACK),
+                exactTrust(profile).copy(activeRomSha256 = "0".repeat(64))
+            )
+            for (badTrust in unverifiedTrusts) {
+                val unverifiedOutcome = CalcRequestBoundary.build(profile, badTrust, gen3Req)
+                assertTrue(
+                    "Non-exact trust ($badTrust) must fail closed for ${profile.id}, got $unverifiedOutcome",
+                    unverifiedOutcome is CalcRequestOutcome.Refused
+                )
+                val unverifiedRefused = unverifiedOutcome as CalcRequestOutcome.Refused
+                assertEquals(CalcSupport.UNSUPPORTED, unverifiedRefused.verdict.support)
+                assertNull(unverifiedRefused.verdict.request)
+                assertFalse(unverifiedRefused.verdict.mayRunEngine)
+                assertTrue(
+                    CalcLimitation.VANILLA_GEN3_HACK_ROM_NOT_EXACT_VERIFIED in
+                        unverifiedRefused.verdict.blockingLimitations
+                )
+            }
+
             // Non-Gen-3 species/moves fail closed even when profile.gameDataPackId == "modern".
             val modernOutcome = CalcRequestBoundary.build(profile, exactTrust(profile), modernReq)
             assertTrue("Non-Gen-3 species must fail closed for ${profile.id}", modernOutcome is CalcRequestOutcome.Refused)
@@ -102,7 +125,7 @@ class CalcEngineFamilyRoutingTest {
     }
 
     @Test
-    fun `verified CFRU and pokeemerald-expansion Wave 2 profiles route by engine family without per-hack branches`() {
+    fun `verified CFRU and pokeemerald-expansion Wave 2 profiles route by engine family and reject unregistered packs`() {
         val cfruProfile = RomHackProfile(
             id = "gs_chronicles",
             name = "Pokemon GS Chronicles",
@@ -128,7 +151,7 @@ class CalcEngineFamilyRoutingTest {
             sha256Hashes = listOf("f".repeat(64)),
             isVerified = true,
             memoryLayoutVerified = true,
-            gameDataPackId = "emerald_seaglass_v3"
+            gameDataPackId = "modern"
         )
 
         val cfruCap = CalcCapabilityPolicy.capabilityFor(cfruProfile)
@@ -141,6 +164,30 @@ class CalcEngineFamilyRoutingTest {
         assertNotNull(expCap)
         assertEquals(CalcRuleset.EXPANSION_TIER_B, expCap!!.ruleset)
         assertEquals(CalcSupport.ESTIMATED, expCap.ceiling)
-        assertEquals("emerald_seaglass_v3", expCap.contentSource)
+        assertEquals("modern_tier_b", expCap.contentSource)
+
+        // Registered hack-specific Tier-B pack ID ("rowe_2_1_9_1") resolves via allowlist.
+        val rowePackCap = CalcCapabilityPolicy.capabilityFor(
+            expansionProfile.copy(id = "rowe", gameDataPackId = "rowe_2_1_9_1")
+        )
+        assertNotNull(rowePackCap)
+        assertEquals(CalcRuleset.EXPANSION_TIER_B, rowePackCap!!.ruleset)
+        assertEquals("rowe_2_1_9_1", rowePackCap.contentSource)
+
+        // Unregistered/unknown pack IDs must fail closed rather than silently falling back to Gen3VanillaDataPack.
+        val unregisteredExpansion = expansionProfile.copy(gameDataPackId = "emerald_seaglass_v3")
+        val unregisteredCfru = cfruProfile.copy(gameDataPackId = "gs_chronicles_unregistered")
+        assertNull(CalcCapabilityPolicy.capabilityFor(unregisteredExpansion))
+        assertNull(CalcCapabilityPolicy.capabilityFor(unregisteredCfru))
+        val unregisteredOutcome = CalcRequestBoundary.build(
+            unregisteredExpansion,
+            exactTrust(unregisteredExpansion),
+            DamageCalculationRequest(
+                attacker = CalcPokemonInput("Sylveon"),
+                defender = CalcPokemonInput("Dragonite"),
+                move = CalcMoveInput("Moonblast")
+            )
+        )
+        assertTrue(unregisteredOutcome is CalcRequestOutcome.Refused)
     }
 }

@@ -432,6 +432,86 @@ class ExpansionExtractTest(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertEqual(json.loads(out.getvalue())["status"], "OK")
 
+    def test_v110_wide_species_stride_disabled_starters_rhh_header_and_u32_type_chart(self):
+        # Exercises wide SpeciesInfo stride (260), disabled sp[1..9] families (species_enabled.h),
+        # extended Gen 3 glyphs (% / ( / ) / {PK}{MN}), RHHEXP header counts, and anchor-discovered
+        # gTypesInfo + adjacent 21x21 u32 UQ4.12 gTypeEffectivenessTable.
+        rom = _build_synthetic_expansion_rom(
+            marker=b"RHHEXP",
+            marker_offset=0x1FC,
+            layout=ee.LAYOUT_EXPANSION_V1_9_BITFIELD,
+            species_stride=260,
+            moves_stride=52,
+            items_stride=80,
+            include_types=False,
+        )
+        # Populate RHHEXP header block at 0x1FC (version 1.10.0, moves=50, species=40, abilities=20, items=30, types=20)
+        struct.pack_into("<BBBBHHH", rom, 0x1FC + 6, 1, 10, 0, 0, 50, 40, 20)
+        struct.pack_into("<IHH", rom, 0x1FC + 16, ee.ROM_BASE + 0x720000, 30, 20)
+
+        # Wipe sp[1..9] (disabled Kanto starters) and set Caterpie(10)/Metapod(11)/Weedle(13)/Kakuna(14)/Pikachu(25)
+        sp_off = 0x400000
+        for i in range(1, 10):
+            rom[sp_off + i * 260:sp_off + (i + 1) * 260] = bytes(260)
+        for idx, (t1, t2) in (
+            (10, (ee.TYPE_BUG, ee.TYPE_BUG)),
+            (11, (ee.TYPE_BUG, ee.TYPE_BUG)),
+            (13, (ee.TYPE_BUG, ee.TYPE_POISON)),
+            (14, (ee.TYPE_BUG, ee.TYPE_POISON)),
+            (25, (ee.TYPE_ELECTRIC, ee.TYPE_ELECTRIC)),
+        ):
+            rom[sp_off + idx * 260 + 6] = t1
+            rom[sp_off + idx * 260 + 7] = t2
+        # Add inline Gen 3 species names at +0x2C on populated rows
+        for idx in range(10, 40):
+            enc = _encode_gen3(f"Mon{idx}")
+            rom[sp_off + idx * 260 + 0x2C:sp_off + idx * 260 + 0x2C + len(enc)] = enc
+
+        # Inject extended Gen 3 glyphs (0x5B '%', 0x5C '(', 0x5D ')') into move 20 desc and item 10 desc
+        ext_desc_off = 0x730000
+        rom[ext_desc_off:ext_desc_off + 9] = bytes([0xBB, 0x5C, 0xE7, 0x5D, 0x00, 0xA1, 0x5B, 0xAD, 0xFF])
+        struct.pack_into("<I", rom, 0x500000 + 20 * 52 + 0x04, ee.ROM_BASE + ext_desc_off)
+        struct.pack_into("<I", rom, 0x600000 + 10 * 80 + 0x0C, ee.ROM_BASE + ext_desc_off)
+
+        # Place 21x21 u32 UQ4.12 gTypeEffectivenessTable immediately before gTypesInfo (stride 40)
+        dim = 21
+        chart_off = 0x740000
+        types_off = chart_off + dim * dim * 4
+        vals = [0x1000] * (dim * dim)
+        vals[ee.TYPE_NORMAL * dim + ee.TYPE_GHOST] = 0x0000
+        vals[ee.TYPE_NORMAL * dim + ee.TYPE_ROCK] = 0x0800
+        vals[ee.TYPE_FIGHTING * dim + ee.TYPE_NORMAL] = 0x2000
+        vals[ee.TYPE_FIGHTING * dim + ee.TYPE_GHOST] = 0x0000
+        struct.pack_into(f"<{dim * dim}I", rom, chart_off, *vals)
+        type_names = [
+            "None", "Normal", "Fighting", "Flying", "Poison", "Ground", "Rock", "Bug", "Ghost",
+            "Steel", "Mystery", "Fire", "Water", "Grass", "Electric", "Psychic", "Ice",
+            "Dragon", "Dark", "Fairy", "Stellar",
+        ]
+        for i, tname in enumerate(type_names):
+            enc = _encode_gen3(tname)
+            rom[types_off + i * 40:types_off + i * 40 + len(enc)] = enc
+            # Non-zero trailing field bytes inside struct TypeInfo after name[13]
+            rom[types_off + i * 40 + 13] = 0x42
+
+        report = ee.extract_expansion_tables(bytes(rom))
+        self.assertEqual(report["status"], "OK")
+        self.assertEqual(report["rhh_header"]["version"], "1.10.0")
+        self.assertEqual(report["tables"]["gSpeciesInfo"]["stride"], 260)
+        self.assertEqual(report["tables"]["gSpeciesInfo"]["count_estimate"], 40)
+        self.assertEqual(report["tables"]["gSpeciesInfo"]["inline_name_offset"], 0x2C)
+        self.assertTrue(report["tables"]["gTypesInfo"]["sanity_ok"])
+        self.assertEqual(report["tables"]["gTypesInfo"]["stride"], 40)
+        self.assertEqual(report["tables"]["gTypesInfo"]["count_estimate"], 21)
+        self.assertTrue(report["tables"]["gTypeEffectivenessTable"]["sanity_ok"])
+        self.assertEqual(report["tables"]["gTypeEffectivenessTable"]["encoding"], "EXPANSION_UQ4_12_U32_MATRIX")
+        self.assertEqual(report["tables"]["gTypeEffectivenessTable"]["element_bytes"], 4)
+        self.assertIsNotNone(report["runtime_config"])
+        self.assertEqual(report["runtime_config"]["tables"]["species"]["baseStatsStride"], 260)
+        self.assertEqual(report["runtime_config"]["tables"]["species"]["inlineNameOffset"], 0x2C)
+        self.assertEqual(report["runtime_config"]["typeChart"]["address"], ee.ROM_BASE + chart_off)
+        self.assertTrue(report["runtime_config"]["hasStellarType"])
+
 
 if __name__ == "__main__":
     unittest.main()

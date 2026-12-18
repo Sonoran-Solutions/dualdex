@@ -101,7 +101,7 @@ class CommittedOutputTest(GamedataFixture):
         fields = {m.group(1): int(m.group(2), 0)
                   for m in re.finditer(r'\.([a-z0-9_]+)\s*=\s*(0x[0-9A-Fa-f]+|\d+)\s*,', body)}
         self.assertEqual(fields['player_party_offset'], 0x244EC)
-        self.assertEqual(fields['battle_mons_offset'], 0x24064)
+        self.assertEqual(fields['battle_mons_offset'], 0x24084)
 
 
 class InheritanceTest(GamedataFixture):
@@ -134,6 +134,8 @@ class InheritanceTest(GamedataFixture):
 
     def test_base_changes_propagate_through_multi_level_chain(self):
         self.edit('unbound', lambda data: data.__setitem__('base', 'leafgreen'))
+        self.set_field('unbound', 'battle_mons_size', 88)
+        self.set_field('unbound', 'battle_mons_hp_offset', 40)
         self.set_field('firered_rev0', 'player_party_offset', {'ewram': '0x24288'})
         self.set_field('leafgreen', 'player_party_policy', 'PARTY_DISCOVERY_HEURISTIC')
         unbound = self.resolved('unbound')

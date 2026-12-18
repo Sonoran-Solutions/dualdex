@@ -23,7 +23,7 @@ class ProbeControls(unittest.TestCase):
         for game, build in probe.BUILDS.items():
             profile = json.loads((probe.ROOT / 'app/src/main/assets/profiles' /
                                   (build['profile'] + '.json')).read_text())
-            self.assertFalse(profile['battleStateReadVerified'])
+            self.assertTrue(profile['battleStateReadVerified'])
             for case in probe.CASES:
                 with self.subTest(game=game, case=case):
                     record = json.loads((probe.HERE / 'evidence' / f'{game}-{case}.json').read_text())

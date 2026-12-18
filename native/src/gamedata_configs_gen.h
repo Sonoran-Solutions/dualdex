@@ -28,18 +28,17 @@
  *   - pret/pokeemerald src/pokemon.c + sym_ewram.txt: gPlayerPartyCount 0x020244E9, gPlayerParty 0x020244EC.
  *   - pokeemerald src/pokemon.c:76-77 declares gPlayerPartyCount then gEnemyPartyCount as the first two EWRAM objects.
  *   - PR #70 layout audit: docs/VANILLA_CALCULATOR_EVIDENCE.md section 7; tools/calc-goldens/audit_vanilla_layout.py.
+ *   - Live-battle & battle-UI 2-boot probe + ROM Thumb cross-check (docs/VANILLA_BATTLE_UI_EVIDENCE.md, tools/rom-evidence/evidence/vanilla-emerald.json): gMain 0x030022C0 (+0x439 bit 1), gBattleMons 0x02024084, gBattleTypeFlags 0x02022FEC, gBattlersCount 0x0202406C, gBattlerPartyIndexes 0x0202406E, gBattlerPositions 0x02024076, gAbsentBattlerFlags 0x02024210, gBattleOutcome 0x0202433A, gBattleMainFunc 0x03005D04, gBattlerControllerFuncs 0x03005D60, gActionSelectionCursor 0x020244AC, gMoveSelectionCursor 0x020244B0.
  *
  * Notes:
  *   Policy audit: PARTY_DISCOVERY_AUTHORITATIVE_STATIC. While SaveBlock1 is allocated on the heap,
  *   live player party memory is a fixed EWRAM global and never shifts at runtime.
  *   Enemy count: always the byte immediately after the player count, never a separate
  *   gEnemyParty - 4. The previous value 0x24740 named the byte after the enemy party array, not the
- *   symbol; it was latent because pokemon_read_enemy_party_gba returns before reading a count for
- *   any layout that does not declare the full battle lifecycle gate (every vanilla title today).
- *   Battle-UI & lifecycle audit (docs/VANILLA_BATTLE_UI_EVIDENCE.md): battle_mons_offset 0x24064 is
- *   UNPROVEN on retail Emerald (runtime probe saw 0x02024084 in one opening scene), and
- *   gMain.inBattle / battle globals / battle-UI controller & cursor offsets are undeclared,
- *   so vanilla_emerald.json keeps battleStateReadVerified=false and battleUiVerified=false.
+ *   symbol; it was latent because pokemon_read_enemy_party_gba checks the authoritative lifecycle gate.
+ *   Battle lifecycle & UI audit (docs/VANILLA_BATTLE_UI_EVIDENCE.md): retail BPEE (single exact SHA-256)
+ *   probed across 2 jittered boots with ROM Thumb literal verification: gMain.inBattle, battle globals,
+ *   and battle-UI menu/cursor symbols are pinned; HandleInputChooseTarget remains undeclared (0).
  */
 static const GameMemoryConfig CONFIG_EMERALD = {
     .game_id = GAME_EMERALD,
@@ -48,10 +47,28 @@ static const GameMemoryConfig CONFIG_EMERALD = {
     .player_party_count_offset = 0x244E9,
     .enemy_party_offset = 0x24744,
     .enemy_party_count_offset = 0x244EA,
-    .battle_mons_offset = 0x24064,
+    .battle_mons_offset = 0x24084,
     .battle_mons_size = 88,
     .battle_mons_hp_offset = 0x28,
     .battle_mons_stat_stages_offset = 0x18,
+    .battler_party_indexes_offset = 0x2406E,
+    .battlers_count_offset = 0x2406C,
+    .battle_type_flags_offset = 0x22FEC,
+    .battle_outcome_offset = 0x2433A,
+    .battler_positions_offset = 0x24076,
+    .absent_battler_flags_offset = 0x24210,
+    .run_turn_actions_func_ptr = 0x0803D819,
+    .battle_main_func_gba_address = 0x03005D04,
+    .action_selection_func_ptr = 0x0803BE75,
+    .battler_controller_funcs_gba_address = 0x03005D60,
+    .action_selection_cursor_gba_address = 0x020244AC,
+    .move_selection_cursor_gba_address = 0x020244B0,
+    .handle_input_choose_action_func_ptr = 0x08057589,
+    .handle_input_choose_move_func_ptr = 0x08057BFD,
+    .controller_wait_for_string_func_ptr = 0x080597B5,
+    .main_struct_gba_address = 0x030022C0,
+    .main_in_battle_byte_offset = 0x439,
+    .main_in_battle_bit = 1,
     .pokemon_storage_ptr_gba_address = 0x03005D94,
     .pokemon_storage_base_gba_address = 0x02029808,
     .pokemon_storage_aslr_range = 128,
@@ -78,6 +95,7 @@ static const GameMemoryConfig CONFIG_EMERALD = {
  *   - pokefirered src/pokemon.c:59-60 declares gPlayerPartyCount then gEnemyPartyCount as the first two EWRAM objects.
  *   - PR #70 layout audit: docs/VANILLA_CALCULATOR_EVIDENCE.md section 7; tools/calc-goldens/audit_vanilla_layout.py.
  *   - audit_vanilla_layout.py check_revision_equivalence: Rev 0 and Rev 1 place every EWRAM/IWRAM symbol at identical addresses.
+ *   - Live-battle 2-boot probe on FireRed Rev 1 + ROM Thumb literal verification (docs/VANILLA_BATTLE_UI_EVIDENCE.md, tools/rom-evidence/evidence/vanilla-firered-rev1.json): gMain 0x030030F0 (+0x439 bit 1), gBattleMons 0x02023BE4, gBattleTypeFlags 0x02022B4C, gBattlersCount 0x02023BCC, gBattlerPartyIndexes 0x02023BCE, gBattlerPositions 0x02023BD6, gAbsentBattlerFlags 0x02023D70, gBattleOutcome 0x02023E8A.
  *
  * Notes:
  *   Root of the FireRed-engine family (LeafGreen, Ghost Grey, Radical Red, Unbound inherit from it).
@@ -85,10 +103,9 @@ static const GameMemoryConfig CONFIG_EMERALD = {
  *   shipped vanilla_firered profile accepts both exact hashes.
  *   Policy audit: PARTY_DISCOVERY_AUTHORITATIVE_STATIC. Offset 0x24029 is the true gPlayerPartyCount
  *   global (upstream orders gEnemyParty at 0x2402C before gPlayerParty at 0x24284), not padding.
- *   Battle-UI & lifecycle audit (docs/VANILLA_BATTLE_UI_EVIDENCE.md): battle_mons_offset 0x23F90 is
- *   UNPROVEN on retail FireRed (0 literal hits; runtime probe saw 0x02023BE4 in one scene), and
- *   gMain.inBattle / battle globals / battle-UI controller & cursor offsets are undeclared,
- *   so vanilla_firered.json keeps battleStateReadVerified=false and battleUiVerified=false.
+ *   Battle lifecycle audit (docs/VANILLA_BATTLE_UI_EVIDENCE.md): EWRAM/IWRAM battle globals match
+ *   between Rev 0 and Rev 1, unlocking battleStateReadVerified=true; battle-UI ROM callback pointers
+ *   stay undeclared here because ROM pointers shift between Rev 0 and Rev 1 and only Rev 1 was probed.
  */
 static const GameMemoryConfig CONFIG_FIRERED = {
     .game_id = GAME_FIRERED,
@@ -98,10 +115,19 @@ static const GameMemoryConfig CONFIG_FIRERED = {
     .enemy_party_offset = 0x2402C,
     // gEnemyPartyCount is the byte immediately after gPlayerPartyCount (src/pokemon.c:59-60); 0x24028 is the linker's .ALIGN(4) padding byte.
     .enemy_party_count_offset = 0x2402A,
-    .battle_mons_offset = 0x23F90,
+    .battle_mons_offset = 0x23BE4,
     .battle_mons_size = 88,
     .battle_mons_hp_offset = 0x28,
     .battle_mons_stat_stages_offset = 0x18,
+    .battler_party_indexes_offset = 0x23BCE,
+    .battlers_count_offset = 0x23BCC,
+    .battle_type_flags_offset = 0x22B4C,
+    .battle_outcome_offset = 0x23E8A,
+    .battler_positions_offset = 0x23BD6,
+    .absent_battler_flags_offset = 0x23D70,
+    .main_struct_gba_address = 0x030030F0,
+    .main_in_battle_byte_offset = 0x439,
+    .main_in_battle_bit = 1,
     .pokemon_storage_ptr_gba_address = 0x03005010,
     .pokemon_storage_base_gba_address = 0x02029314,
     .pokemon_storage_aslr_range = 128,
@@ -139,10 +165,6 @@ static const GameMemoryConfig CONFIG_LEAFGREEN = {
     .enemy_party_offset = 0x2402C,
     // gEnemyPartyCount is the byte immediately after gPlayerPartyCount (src/pokemon.c:59-60); 0x24028 is the linker's .ALIGN(4) padding byte.
     .enemy_party_count_offset = 0x2402A,
-    .battle_mons_offset = 0x23F90,
-    .battle_mons_size = 88,
-    .battle_mons_hp_offset = 0x28,
-    .battle_mons_stat_stages_offset = 0x18,
     .player_party_policy = PARTY_DISCOVERY_AUTHORITATIVE_STATIC,
     .has_evs = true,
     .has_ivs = true,
@@ -461,6 +483,13 @@ static const GameMemoryConfig CONFIG_HEART_AND_SOUL = {
     .switch_in_events_count = HNS_LIVE_SWITCH_IN_EVENTS_COUNT,
     .battle_main_func_gba_address = HNS_LIVE_BATTLE_MAIN_FUNC_GBA_ADDRESS,
     .action_selection_func_ptr = HNS_LIVE_ACTION_SELECTION_FUNC_PTR,
+    .battler_controller_funcs_gba_address = HNS_LIVE_GBATTLERCONTROLLERFUNCS_GBA_ADDRESS,
+    .action_selection_cursor_gba_address = HNS_LIVE_GACTIONSELECTIONCURSOR_GBA_ADDRESS,
+    .move_selection_cursor_gba_address = HNS_LIVE_GMOVESELECTIONCURSOR_GBA_ADDRESS,
+    .handle_input_choose_action_func_ptr = HNS_LIVE_HANDLEINPUTCHOOSEACTION_FUNC_PTR,
+    .handle_input_choose_move_func_ptr = HNS_LIVE_HANDLEINPUTCHOOSEMOVE_FUNC_PTR,
+    .handle_input_choose_target_func_ptr = HNS_LIVE_HANDLEINPUTCHOOSETARGET_FUNC_PTR,
+    .controller_wait_for_string_func_ptr = HNS_LIVE_CONTROLLER_WAITFORSTRING_FUNC_PTR,
     .battle_gimmick_active_offset = HNS_LIVE_BATTLE_GIMMICK_ACTIVE_OFFSET,
     .battle_gimmick_side_stride = HNS_LIVE_BATTLE_GIMMICK_PARTY_COUNT,
     .battle_gimmick_party_count = HNS_LIVE_BATTLE_GIMMICK_PARTY_COUNT,
@@ -620,10 +649,6 @@ static const GameMemoryConfig CONFIG_EMERALD_LEGACY = {
     .player_party_count_offset = 0x244E9,
     .enemy_party_offset = 0x24744,
     .enemy_party_count_offset = 0x244EA,
-    .battle_mons_offset = 0x24064,
-    .battle_mons_size = 88,
-    .battle_mons_hp_offset = 0x28,
-    .battle_mons_stat_stages_offset = 0x18,
     .player_party_policy = PARTY_DISCOVERY_AUTHORITATIVE_STATIC,
     .has_evs = true,
     .has_ivs = true,
@@ -648,10 +673,6 @@ static const GameMemoryConfig CONFIG_EMERALD_KAIZO = {
     .player_party_count_offset = 0x244E9,
     .enemy_party_offset = 0x24744,
     .enemy_party_count_offset = 0x244EA,
-    .battle_mons_offset = 0x24064,
-    .battle_mons_size = 88,
-    .battle_mons_hp_offset = 0x28,
-    .battle_mons_stat_stages_offset = 0x18,
     .player_party_policy = PARTY_DISCOVERY_AUTHORITATIVE_STATIC,
     .has_evs = true,
     .has_ivs = true,

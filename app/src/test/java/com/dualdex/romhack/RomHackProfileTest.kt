@@ -78,8 +78,17 @@ class RomHackProfileTest {
             interactiveFlags(hns)
         )
         assertEquals(listOf("edf76ecf2a1c23a65c62ab63b1c0e775965978c81baeed20e249e96b3417679b"), hns.sha256Hashes)
+        val vanillaEmerald = profiles.single { it.id == "vanilla_emerald" }
+        assertEquals(
+            setOf("battleUiVerified", "commandCursorVerified", "moveCursorVerified"),
+            interactiveFlags(vanillaEmerald)
+        )
         profiles.filter { it.id != "heart_and_soul" }.forEach { profile ->
-            assertEquals("${profile.id} must stay read-only for battle controls", emptySet<String>(), interactiveFlags(profile))
+            assertFalse("${profile.id} must not enable moveSelectionVerified", profile.moveSelectionVerified)
+            assertFalse("${profile.id} must not enable interactiveControlsVerified", profile.interactiveControlsVerified)
+            if (profile.id != "vanilla_emerald") {
+                assertEquals("${profile.id} must stay read-only for battle controls", emptySet<String>(), interactiveFlags(profile))
+            }
         }
         profiles.forEach { profile ->
             assertFalse("${profile.id} must not enable party cursor reads", profile.partyCursorVerified)
@@ -635,8 +644,15 @@ class RomHackProfileTest {
         assertEquals(ProfileSchemaValidator.ValidationResult.Valid, ProfileSchemaValidator.validateCatalog(loaded.profiles))
 
         val byId = loaded.profiles.associateBy { it.id }
+        assertTrue("vanilla_firered battleStateReadVerified unlocked", byId.getValue("vanilla_firered").battleStateReadVerified)
+        assertFalse("vanilla_firered must keep battleUiVerified=false", byId.getValue("vanilla_firered").battleUiVerified)
+        assertTrue("vanilla_emerald battleStateReadVerified unlocked", byId.getValue("vanilla_emerald").battleStateReadVerified)
+        assertTrue("vanilla_emerald battleUiVerified unlocked", byId.getValue("vanilla_emerald").battleUiVerified)
+        assertTrue("vanilla_emerald commandCursorVerified unlocked", byId.getValue("vanilla_emerald").commandCursorVerified)
+        assertTrue("vanilla_emerald moveCursorVerified unlocked", byId.getValue("vanilla_emerald").moveCursorVerified)
+        assertFalse("vanilla_emerald must keep interactiveControlsVerified=false", byId.getValue("vanilla_emerald").interactiveControlsVerified)
         for (guardedId in listOf(
-            "vanilla_firered", "vanilla_emerald", "vanilla_leafgreen", "vanilla_ruby",
+            "vanilla_leafgreen", "vanilla_ruby",
             "vanilla_sapphire", "emerald_legacy", "emerald_kaizo", "unbound", "rowe"
         )) {
             val guarded = byId.getValue(guardedId)

@@ -10,7 +10,8 @@
     "pret/pokefirered src/pokemon.c + sym_ewram.txt: gPlayerPartyCount 0x02024029, gPlayerParty 0x02024284, gEnemyParty 0x0202402C.",
     "pokefirered src/pokemon.c:59-60 declares gPlayerPartyCount then gEnemyPartyCount as the first two EWRAM objects.",
     "PR #70 layout audit: docs/VANILLA_CALCULATOR_EVIDENCE.md section 7; tools/calc-goldens/audit_vanilla_layout.py.",
-    "audit_vanilla_layout.py check_revision_equivalence: Rev 0 and Rev 1 place every EWRAM/IWRAM symbol at identical addresses."
+    "audit_vanilla_layout.py check_revision_equivalence: Rev 0 and Rev 1 place every EWRAM/IWRAM symbol at identical addresses.",
+    "Live-battle 2-boot probe on FireRed Rev 1 + ROM Thumb literal verification (docs/VANILLA_BATTLE_UI_EVIDENCE.md, tools/rom-evidence/evidence/vanilla-firered-rev1.json): gMain 0x030030F0 (+0x439 bit 1), gBattleMons 0x02023BE4, gBattleTypeFlags 0x02022B4C, gBattlersCount 0x02023BCC, gBattlerPartyIndexes 0x02023BCE, gBattlerPositions 0x02023BD6, gAbsentBattlerFlags 0x02023D70, gBattleOutcome 0x02023E8A."
   ],
   "notes": [
     "Root of the FireRed-engine family (LeafGreen, Ghost Grey, Radical Red, Unbound inherit from it).",
@@ -18,10 +19,9 @@
     "shipped vanilla_firered profile accepts both exact hashes.",
     "Policy audit: PARTY_DISCOVERY_AUTHORITATIVE_STATIC. Offset 0x24029 is the true gPlayerPartyCount",
     "global (upstream orders gEnemyParty at 0x2402C before gPlayerParty at 0x24284), not padding.",
-    "Battle-UI & lifecycle audit (docs/VANILLA_BATTLE_UI_EVIDENCE.md): battle_mons_offset 0x23F90 is",
-    "UNPROVEN on retail FireRed (0 literal hits; runtime probe saw 0x02023BE4 in one scene), and",
-    "gMain.inBattle / battle globals / battle-UI controller & cursor offsets are undeclared,",
-    "so vanilla_firered.json keeps battleStateReadVerified=false and battleUiVerified=false."
+    "Battle lifecycle audit (docs/VANILLA_BATTLE_UI_EVIDENCE.md): EWRAM/IWRAM battle globals match",
+    "between Rev 0 and Rev 1, unlocking battleStateReadVerified=true; battle-UI ROM callback pointers",
+    "stay undeclared here because ROM pointers shift between Rev 0 and Rev 1 and only Rev 1 was probed."
   ],
   "fields": {
     "pokemon_storage_ptr_gba_address": {"gba": "0x03005010"},
@@ -40,10 +40,19 @@
     "player_party_count_offset": {"ewram": "0x24029"},
     "enemy_party_offset": {"ewram": "0x2402C"},
     "enemy_party_count_offset": {"ewram": "0x2402A", "note": "gEnemyPartyCount is the byte immediately after gPlayerPartyCount (src/pokemon.c:59-60); 0x24028 is the linker's .ALIGN(4) padding byte."},
-    "battle_mons_offset": {"ewram": "0x23F90"},
+    "battle_mons_offset": {"ewram": "0x23BE4"},
     "battle_mons_size": 88,
     "battle_mons_hp_offset": 40,
     "battle_mons_stat_stages_offset": "0x18",
+    "battler_party_indexes_offset": {"ewram": "0x23BCE"},
+    "battlers_count_offset": {"ewram": "0x23BCC"},
+    "battle_type_flags_offset": {"ewram": "0x22B4C"},
+    "battle_outcome_offset": {"ewram": "0x23E8A"},
+    "battler_positions_offset": {"ewram": "0x23BD6"},
+    "absent_battler_flags_offset": {"ewram": "0x23D70"},
+    "main_struct_gba_address": {"gba": "0x030030F0"},
+    "main_in_battle_byte_offset": "0x439",
+    "main_in_battle_bit": 1,
     "player_party_policy": "PARTY_DISCOVERY_AUTHORITATIVE_STATIC",
     "has_evs": true,
     "has_ivs": true

@@ -4399,10 +4399,14 @@ static void test_legacy_location_never_falls_back_to_ewram(void) {
 
 static void test_battle_presence_and_unknown_ui_state(void) {
     printf("Running test_battle_presence_and_unknown_ui_state...\n");
-    const GameMemoryConfig* cfg = pokemon_get_game_config(GAME_FIRERED);
+    const GameMemoryConfig* fr_prod = pokemon_get_game_config(GAME_FIRERED);
     const size_t ewram_size = 0x40000;
     uint8_t* ewram = calloc(1, ewram_size);
-    TEST_ASSERT(cfg != NULL && ewram != NULL, "FireRed config and EWRAM allocation required");
+    TEST_ASSERT(fr_prod != NULL && ewram != NULL, "FireRed config and EWRAM allocation required");
+    GameMemoryConfig legacy_cfg = *fr_prod;
+    legacy_cfg.main_struct_gba_address = 0;
+    legacy_cfg.main_in_battle_byte_offset = 0;
+    const GameMemoryConfig* cfg = &legacy_cfg;
 
     TEST_ASSERT(pokemon_read_battle_presence(ewram, ewram_size, cfg) == 0,
                 "No valid battle mon must be NOT_OBSERVED");
@@ -4426,6 +4430,18 @@ static void test_battle_presence_and_unknown_ui_state(void) {
 
     TEST_ASSERT(pokemon_read_battle_presence(ewram, 1, cfg) == 2,
                 "Malformed memory range must be unavailable/unknown");
+
+    // Lifecycle-gated layouts (FireRed, Emerald) never infer battle presence from EWRAM alone.
+    for (int g = 0; g < 2; g++) {
+        const GameMemoryConfig* gated = pokemon_get_game_config(g == 0 ? GAME_FIRERED : GAME_EMERALD);
+        TEST_ASSERT(gated != NULL, "gated vanilla config required");
+        uint8_t* bm = ewram + gated->battle_mons_offset;
+        bm[0] = 25;
+        bm[1] = 0;
+        TEST_ASSERT(pokemon_read_battle_presence(ewram, ewram_size, gated) == 2,
+                    "lifecycle-gated layout must report UNKNOWN without IWRAM reader");
+    }
+
     free(ewram);
     g_tests_passed++;
     printf(ANSI_GREEN "  [PASS] test_battle_presence_and_unknown_ui_state" ANSI_RESET "\n");
@@ -7622,11 +7638,86 @@ static void test_hns_battle_menu_reader(void) {
     for (int game = GAME_UNKNOWN; game <= GAME_ROWE_2_1_9_1; game++) {
         if (game == GAME_HEART_AND_SOUL) continue;
         const GameMemoryConfig* other = pokemon_get_game_config(game);
+        if (game == GAME_EMERALD) {
+            TEST_ASSERT(pokemon_read_battle_ui_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram), other) == 5,
+                        "Emerald battle UI returns UNKNOWN when Emerald inBattle is inactive");
+            continue;
+        }
+        if (game == GAME_FIRERED) {
+            TEST_ASSERT(pokemon_read_battle_ui_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram), other) == 0,
+                        "FireRed lifecycle-gated layout returns NONE when FireRed inBattle is inactive");
+            continue;
+        }
         TEST_ASSERT(pokemon_read_battle_ui_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram), other) ==
                     pokemon_read_battle_ui_state(gba.ewram, sizeof(gba.ewram), other), "other layouts retain legacy behavior");
     }
     g_tests_passed++;
     printf(ANSI_GREEN "  [PASS] test_hns_battle_menu_reader" ANSI_RESET "\n");
+}
+
+static void test_vanilla_emerald_battle_menu_reader(void) {
+    printf("Running test_vanilla_emerald_battle_menu_reader...\n");
+    static FakeGba gba;
+    fake_gba_init(&gba, true, true);
+    const GameMemoryConfig* cfg = pokemon_get_game_config(GAME_EMERALD);
+    TEST_ASSERT(cfg != NULL && cfg->handle_input_choose_target_func_ptr == 0,
+                "Vanilla Emerald config must declare verified battle UI without target callback");
+
+    const uint32_t main_inb = (cfg->main_struct_gba_address - 0x03000000u) + cfg->main_in_battle_byte_offset;
+    const uint32_t main_cb = cfg->battle_main_func_gba_address - 0x03000000u;
+    const uint32_t ctrl = cfg->battler_controller_funcs_gba_address - 0x03000000u;
+    const uint32_t action = cfg->action_selection_cursor_gba_address - 0x02000000u;
+    const uint32_t move = cfg->move_selection_cursor_gba_address - 0x02000000u;
+
+    gba.iwram[main_inb] = (uint8_t)(1u << cfg->main_in_battle_bit);
+    write32_le_t(gba.ewram + cfg->battle_type_flags_offset, 0x14u); // IS_MASTER | FIRST_BATTLE
+    gba.ewram[cfg->battlers_count_offset] = 2;
+    gba.ewram[cfg->battle_outcome_offset] = 0;
+    gba.ewram[cfg->battler_positions_offset] = 0;
+    gba.ewram[cfg->battler_positions_offset + 1] = 1;
+    write16_le_t(gba.ewram + cfg->battler_party_indexes_offset, 0);
+    write16_le_t(gba.ewram + cfg->battler_party_indexes_offset + 2, 0);
+    gba.ewram[cfg->absent_battler_flags_offset] = 0;
+    write32_le_t(gba.iwram + main_cb, cfg->action_selection_func_ptr);
+
+    const uint32_t handlers[] = {
+        cfg->handle_input_choose_action_func_ptr,
+        cfg->handle_input_choose_move_func_ptr,
+        cfg->controller_wait_for_string_func_ptr,
+        0x08000001u
+    };
+    const uint8_t states[] = {1, 2, 8, 4};
+    for (int i = 0; i < 4; i++) {
+        for (int thumb = 0; thumb < 2; thumb++) {
+            write32_le_t(gba.iwram + ctrl, (handlers[i] & ~1u) | (uint32_t)thumb);
+            gba.ewram[action] = 2;
+            gba.ewram[move] = 1;
+            uint32_t res = pokemon_read_battle_ui_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram), cfg);
+            TEST_ASSERT((res & 15u) == states[i], "Emerald handler maps to menu state, masking Thumb bit");
+            TEST_ASSERT(((res >> 4) & 7u) == 1u && ((res >> 16) & 7u) == 1u, "battler 1 singles topology");
+            TEST_ASSERT(((res >> 8) & 7u) == 3u && ((res >> 12) & 7u) == 2u, "Emerald cursor slots decoded");
+        }
+    }
+    write32_le_t(gba.iwram + main_cb, cfg->run_turn_actions_func_ptr);
+    uint32_t turn = pokemon_read_battle_ui_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram), cfg);
+    TEST_ASSERT((turn & 15u) == 7u && ((turn >> 8) & 7u) == 0u && ((turn >> 12) & 7u) == 0u,
+                "Emerald RunTurnActions reports TURN_RUNNING without stale cursors");
+
+    gba.ewram[cfg->battlers_count_offset] = 4;
+    write32_le_t(gba.ewram + cfg->battle_type_flags_offset, 1u); // BATTLE_TYPE_DOUBLE
+    gba.ewram[cfg->battler_positions_offset + 2] = 2;
+    gba.ewram[cfg->battler_positions_offset + 3] = 3;
+    write16_le_t(gba.ewram + cfg->battler_party_indexes_offset + 4, 1);
+    write16_le_t(gba.ewram + cfg->battler_party_indexes_offset + 6, 1);
+    TEST_ASSERT(pokemon_read_battle_ui_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram), cfg) == (5u | (2u << 16)),
+                "Emerald Doubles refuses interactive battler selection");
+
+    gba.iwram[main_inb] = 0;
+    TEST_ASSERT(pokemon_read_battle_ui_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram), cfg) == 5u,
+                "Emerald inactive gate withholds stale menu cursors");
+
+    g_tests_passed++;
+    printf(ANSI_GREEN "  [PASS] test_vanilla_emerald_battle_menu_reader" ANSI_RESET "\n");
 }
 
 static void test_unbound_battle_config(void);
@@ -7665,6 +7756,7 @@ int main(void) {
     // Heart & Soul 2.0.5 evidence-backed foundation (issue #40, first implementation phase).
     test_hns_config_matches_release_runtime_evidence();
     test_hns_battle_menu_reader();
+    test_vanilla_emerald_battle_menu_reader();
     test_hns_release_rom_party_fixture();
     test_hns_party_counts_are_independent_symbols();
     test_vanilla_party_count_symbols_are_adjacent();

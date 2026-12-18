@@ -432,8 +432,12 @@ class Wave4TouchBattleIntegrationTest {
             val profilesDir = File(repositoryRoot(), "app/src/main/assets/profiles")
             val shippedFireRed = ProfileLoader.parseProfile(File(profilesDir, "vanilla_firered.json").readText())
             val shippedEmerald = ProfileLoader.parseProfile(File(profilesDir, "vanilla_emerald.json").readText())
-            assertFalse(shippedFireRed.battleStateReadVerified)
-            assertFalse(shippedEmerald.battleStateReadVerified)
+            assertTrue(shippedFireRed.battleStateReadVerified)
+            assertFalse(shippedFireRed.battleUiVerified)
+            assertTrue(shippedEmerald.battleStateReadVerified)
+            assertTrue(shippedEmerald.battleUiVerified)
+            assertFalse(shippedFireRed.interactiveControlsVerified)
+            assertFalse(shippedEmerald.interactiveControlsVerified)
 
             for ((profile, sha) in listOf(shippedFireRed to fireRedRev0Sha, shippedEmerald to emeraldSha)) {
                 coordinator.readBattleUiStateCalls = 0

@@ -4085,16 +4085,29 @@ bool pokemon_read_battle_stat_stages_gba(
     return true;
 }
 
+static bool layout_declares_battle_ui_gba(const GameMemoryConfig* config) {
+    return config != NULL &&
+           layout_declares_lifecycle_gate(config) &&
+           config->battle_main_func_gba_address != 0 &&
+           config->action_selection_func_ptr != 0 &&
+           config->battler_controller_funcs_gba_address != 0 &&
+           config->action_selection_cursor_gba_address != 0 &&
+           config->move_selection_cursor_gba_address != 0 &&
+           config->handle_input_choose_action_func_ptr != 0 &&
+           config->handle_input_choose_move_func_ptr != 0;
+}
+
 uint32_t pokemon_read_battle_ui_gba(
     DualDexGbaReadFn read, void* user, const uint8_t* ewram, size_t ewram_size,
     const GameMemoryConfig* config
 ) {
-    if (config && config->game_id == GAME_UNBOUND) {
-        // No captured controller/menu layout; even the party menu is still inBattle.
-        return pokemon_read_battle_lifecycle(read, user, ewram, ewram_size, config, NULL) ==
-               BATTLE_LIFECYCLE_ACTIVE ? 5 : 0;
-    }
-    if (config != pokemon_get_game_config(GAME_HEART_AND_SOUL)) {
+    if (!layout_declares_battle_ui_gba(config)) {
+        if (layout_declares_lifecycle_gate(config)) {
+            // Authoritative lifecycle without verified controller/menu layout fails closed to
+            // UNKNOWN (5) while ACTIVE, or NONE (0) when not in battle.
+            return pokemon_read_battle_lifecycle(read, user, ewram, ewram_size, config, NULL) ==
+                   BATTLE_LIFECYCLE_ACTIVE ? 5 : 0;
+        }
         return pokemon_read_battle_ui_state(ewram, ewram_size, config);
     }
     BattleStateRaw battle;
@@ -4117,24 +4130,27 @@ uint32_t pokemon_read_battle_ui_gba(
     // No arbitrary flank is chosen; gActiveBattler (battle-loop scratch) is never read.
     if (players != 1 || battler < 0) return 5u | ((uint32_t)players << 16);
     if (battle.kind != BATTLE_KIND_WILD_SINGLE && battle.kind != BATTLE_KIND_TRAINER_SINGLE) return 5;
-    if (callback == (config->run_turn_actions_func_ptr & ~1u)) {
+    if (config->run_turn_actions_func_ptr != 0 &&
+        callback == (config->run_turn_actions_func_ptr & ~1u)) {
         return 7u | ((uint32_t)(battler + 1) << 4) | ((uint32_t)players << 16);
     }
     // A different callback is not evidence that the selected move was accepted.
     if (callback != (config->action_selection_func_ptr & ~1u)) return 5;
-    if (!read(user, HNS_LIVE_GBATTLERCONTROLLERFUNCS_GBA_ADDRESS + (uint32_t)battler * 4u,
+    if (!read(user, config->battler_controller_funcs_gba_address + (uint32_t)battler * 4u,
               bytes, sizeof(bytes))) return 5;
     uint32_t handler = read32_le(bytes) & ~1u;
     uint32_t state = 4;
-    if (handler == (HNS_LIVE_HANDLEINPUTCHOOSEACTION_FUNC_PTR & ~1u)) state = 1;
-    else if (handler == (HNS_LIVE_HANDLEINPUTCHOOSEMOVE_FUNC_PTR & ~1u)) state = 2;
-    else if (handler == (HNS_LIVE_HANDLEINPUTCHOOSETARGET_FUNC_PTR & ~1u)) state = 6;
+    if (handler == (config->handle_input_choose_action_func_ptr & ~1u)) state = 1;
+    else if (handler == (config->handle_input_choose_move_func_ptr & ~1u)) state = 2;
+    else if (config->handle_input_choose_target_func_ptr != 0 &&
+             handler == (config->handle_input_choose_target_func_ptr & ~1u)) state = 6;
     // Still in action selection, so this string is a selection-time refusal (choice lock, Disable,
-    // Taunt, no PP). H&S waits for the player's A/B on it; it never returns to the menu by itself.
-    else if (handler == (HNS_LIVE_CONTROLLER_WAITFORSTRING_FUNC_PTR & ~1u)) state = 8;
+    // Taunt, no PP). The engine waits for the player's A/B on it; it never returns to the menu by itself.
+    else if (config->controller_wait_for_string_func_ptr != 0 &&
+             handler == (config->controller_wait_for_string_func_ptr & ~1u)) state = 8;
     uint8_t action, move;
-    if (!read(user, HNS_LIVE_GACTIONSELECTIONCURSOR_GBA_ADDRESS + battler, &action, 1) ||
-        !read(user, HNS_LIVE_GMOVESELECTIONCURSOR_GBA_ADDRESS + battler, &move, 1)) return 5;
+    if (!read(user, config->action_selection_cursor_gba_address + (uint32_t)battler, &action, 1) ||
+        !read(user, config->move_selection_cursor_gba_address + (uint32_t)battler, &move, 1)) return 5;
     return state | ((uint32_t)(battler + 1) << 4) | ((uint32_t)players << 16) |
            (action < 4 ? (uint32_t)(action + 1) << 8 : 0) |
            (move < 4 ? (uint32_t)(move + 1) << 12 : 0);

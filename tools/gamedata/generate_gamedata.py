@@ -144,6 +144,9 @@ GBA_ADDRESS_FIELDS = {
     'battle_battler_attacker_gba_address': ('ewram', 'iwram'),
     'battle_battlers_count_gba_address': ('ewram', 'iwram'),
     'battle_main_func_gba_address': ('ewram', 'iwram'),
+    'battler_controller_funcs_gba_address': ('ewram', 'iwram'),
+    'action_selection_cursor_gba_address': ('ewram', 'iwram'),
+    'move_selection_cursor_gba_address': ('ewram', 'iwram'),
     'main_struct_gba_address': ('iwram',),
     'save_block1_ptr_gba_address': ('iwram',),
     'save_block1_base_gba_address': ('ewram',),
@@ -159,6 +162,10 @@ GBA_ADDRESS_FIELDS = {
     'action_selection_func_ptr': ('rom',),
     'run_turn_actions_func_ptr': ('rom',),
     'battle_main_cb1_func_ptr': ('rom',),
+    'handle_input_choose_action_func_ptr': ('rom',),
+    'handle_input_choose_move_func_ptr': ('rom',),
+    'handle_input_choose_target_func_ptr': ('rom',),
+    'controller_wait_for_string_func_ptr': ('rom',),
 }
 # Bytes the reader touches at each absolute address member. Region membership of the start
 # address alone is not enough: the whole [address, address + width) span must stay inside the one
@@ -177,6 +184,9 @@ GBA_ADDRESS_WIDTHS = {
     'battle_battler_attacker_gba_address': 1,
     'battle_battlers_count_gba_address': 1,
     'battle_main_func_gba_address': 4,                 # a function pointer
+    'battler_controller_funcs_gba_address': 16,        # gBattlerControllerFuncs[4]
+    'action_selection_cursor_gba_address': 4,          # gActionSelectionCursor[4]
+    'move_selection_cursor_gba_address': 4,            # gMoveSelectionCursor[4]
     'main_struct_gba_address': 1,                      # composite reads are checked per member
     'save_block1_ptr_gba_address': 4,                  # a pointer
     'save_block1_base_gba_address': 4,
@@ -192,6 +202,10 @@ GBA_ADDRESS_WIDTHS = {
     'action_selection_func_ptr': 1,
     'run_turn_actions_func_ptr': 1,
     'battle_main_cb1_func_ptr': 1,
+    'handle_input_choose_action_func_ptr': 1,
+    'handle_input_choose_move_func_ptr': 1,
+    'handle_input_choose_target_func_ptr': 1,
+    'controller_wait_for_string_func_ptr': 1,
 }
 STRUCT_OFFSET_FIELDS = {
     'battle_mons_hp_offset', 'battle_mons_stat_stages_offset', 'battle_mons_ability_offset',

@@ -733,21 +733,24 @@ class RomCompatibilityTest {
 
     @Test
     fun bundledVanillaProfilesDoNotClaimProvenBattleStateAddresses() {
-        // The bundled FireRed dump's `gBattleMons` base 0x02023F90 does not appear anywhere in the
-        // retail image, while the party addresses it sits beside do (audit evidence, §7.3), so the
-        // profile must not assert this until the address is actually proven.
+        // Retail FireRed (Rev 0 & Rev 1 EWRAM/IWRAM identical) and Emerald live-battle globals were
+        // verified by 2-boot probes + ROM literal scans, unlocking battleStateReadVerified=true.
+        // FireRed keeps battleUiVerified=false because ROM UI callbacks shift between Rev 0 & Rev 1.
         val dir = generateSequence(java.io.File(System.getProperty("user.dir") ?: ".")) { it.parentFile }
             .map { java.io.File(it, "app/src/main/assets/profiles") }
             .firstOrNull { it.isDirectory }
             ?: throw AssertionError("Unable to locate bundled ROM profiles")
-        for (id in listOf("vanilla_firered", "vanilla_emerald")) {
-            val profile = ProfileLoader.parseProfile(java.io.File(dir, "$id.json").readText())
-            assertTrue("$id must still be an exactly supported build", profile.isSupportedVanillaGen3())
-            assertFalse(
-                "$id must not claim proven battle-state addresses until they are proven",
-                profile.battleStateReadVerified
-            )
-        }
+        val firered = ProfileLoader.parseProfile(java.io.File(dir, "vanilla_firered.json").readText())
+        assertTrue("vanilla_firered must still be an exactly supported build", firered.isSupportedVanillaGen3())
+        assertTrue("vanilla_firered battleStateReadVerified unlocked", firered.battleStateReadVerified)
+        assertFalse("vanilla_firered keeps battleUiVerified=false across Rev 0/Rev 1", firered.battleUiVerified)
+
+        val emerald = ProfileLoader.parseProfile(java.io.File(dir, "vanilla_emerald.json").readText())
+        assertTrue("vanilla_emerald must still be an exactly supported build", emerald.isSupportedVanillaGen3())
+        assertTrue("vanilla_emerald battleStateReadVerified unlocked", emerald.battleStateReadVerified)
+        assertTrue("vanilla_emerald battleUiVerified unlocked", emerald.battleUiVerified)
+        assertFalse("vanilla_emerald keeps interactiveControlsVerified=false", emerald.interactiveControlsVerified)
+
         // H&S 2.0.5 does: its battle globals are compiled-symbol verified and runtime cross-checked.
         val hns = bundledHeartAndSoul()
         assertTrue("heart_and_soul battle offsets are proven", hns.battleStateReadVerified)

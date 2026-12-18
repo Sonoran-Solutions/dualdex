@@ -32,53 +32,99 @@ class VanillaBattleUiAuditTest {
         )
 
     @Test
-    fun shippedVanillaProfilesKeepBattleStateUiAndCursorFlagsClosed() {
+    fun shippedVanillaProfilesEnforceVerifiedReadAndInteractiveBoundaries() {
         val emerald = loadBundledProfile("vanilla_emerald.json")
         val firered = loadBundledProfile("vanilla_firered.json")
 
-        for (profile in listOf(emerald, firered)) {
-            assertTrue("${profile.id} must remain verified", profile.isVerified)
-            assertTrue("${profile.id} must remain memoryLayoutVerified", profile.memoryLayoutVerified)
-            assertFalse("${profile.id} must keep battleStateReadVerified=false", profile.battleStateReadVerified)
-            assertFalse("${profile.id} must keep battleUiVerified=false", profile.battleUiVerified)
-            assertFalse("${profile.id} must keep interactiveControlsVerified=false", profile.interactiveControlsVerified)
-            assertFalse("${profile.id} must keep commandCursorVerified=false", profile.commandCursorVerified)
-            assertFalse("${profile.id} must keep moveCursorVerified=false", profile.moveCursorVerified)
-            assertFalse("${profile.id} must keep partyCursorVerified=false", profile.partyCursorVerified)
-            assertFalse("${profile.id} must keep moveSelectionVerified=false", profile.moveSelectionVerified)
-            assertFalse("${profile.id} must keep partySwitchVerified=false", profile.partySwitchVerified)
-            assertFalse("${profile.id} must keep partyActionMenuVerified=false", profile.partyActionMenuVerified)
+        assertTrue("vanilla_emerald verified", emerald.isVerified && emerald.memoryLayoutVerified)
+        assertTrue("vanilla_emerald battleStateReadVerified", emerald.battleStateReadVerified)
+        assertTrue("vanilla_emerald battleUiVerified", emerald.battleUiVerified)
+        assertTrue("vanilla_emerald commandCursorVerified", emerald.commandCursorVerified)
+        assertTrue("vanilla_emerald moveCursorVerified", emerald.moveCursorVerified)
+        assertFalse("vanilla_emerald keeps interactiveControlsVerified=false", emerald.interactiveControlsVerified)
+        assertFalse("vanilla_emerald keeps moveSelectionVerified=false", emerald.moveSelectionVerified)
+        assertFalse("vanilla_emerald keeps partyCursorVerified=false", emerald.partyCursorVerified)
+        assertFalse("vanilla_emerald keeps partySwitchVerified=false", emerald.partySwitchVerified)
+        assertFalse("vanilla_emerald keeps partyActionMenuVerified=false", emerald.partyActionMenuVerified)
 
-            for (sha in profile.sha256Hashes) {
-                val trust = RuntimeRomTrust.from(RomCompatibility.verified(profile, sha), sha)
-                assertTrue("${profile.id} ($sha) allows party/location live reads", trust.mayReadLiveMemory)
-                assertFalse("${profile.id} ($sha) must keep battle-state reads closed", trust.mayReadBattleState)
-                assertFalse("${profile.id} ($sha) must keep interactive controls closed",
-                    BattleInteractionPolicy.isInteractiveVerified(profile, trust))
+        assertTrue("vanilla_firered verified", firered.isVerified && firered.memoryLayoutVerified)
+        assertTrue("vanilla_firered battleStateReadVerified", firered.battleStateReadVerified)
+        assertFalse("vanilla_firered keeps battleUiVerified=false", firered.battleUiVerified)
+        assertFalse("vanilla_firered keeps interactiveControlsVerified=false", firered.interactiveControlsVerified)
+        assertFalse("vanilla_firered keeps commandCursorVerified=false", firered.commandCursorVerified)
+        assertFalse("vanilla_firered keeps moveCursorVerified=false", firered.moveCursorVerified)
+        assertFalse("vanilla_firered keeps partyCursorVerified=false", firered.partyCursorVerified)
+        assertFalse("vanilla_firered keeps moveSelectionVerified=false", firered.moveSelectionVerified)
+        assertFalse("vanilla_firered keeps partySwitchVerified=false", firered.partySwitchVerified)
+        assertFalse("vanilla_firered keeps partyActionMenuVerified=false", firered.partyActionMenuVerified)
 
-                val evaluated = BattleInteractionPolicy.evaluate(
-                    profile = profile,
-                    runtimeTrust = trust,
-                    userEnabled = true,
-                    inBattle = true,
-                    uiState = BattleUiState.COMMAND_MENU,
-                    selectedActionIndex = 0,
-                    selectedMoveIndex = 0,
-                    selectedPartySlot = 0,
-                    battlerIndex = 0,
-                    playerBattlerCount = 1
-                )
-                assertFalse(evaluated.capabilities.readBattleState)
-                assertFalse(evaluated.capabilities.selectMove)
-                assertFalse(evaluated.capabilities.switchPokemon)
-                assertFalse(evaluated.isInputAccepted)
-                assertEquals(DataConfidence.UNAVAILABLE, evaluated.stateConfidence)
-                assertEquals(
-                    "Read-only: verified battle UI readers are unavailable.",
-                    evaluated.readOnlyReason
-                )
-            }
+        for (sha in firered.sha256Hashes) {
+            val trust = RuntimeRomTrust.from(RomCompatibility.verified(firered, sha), sha)
+            assertTrue("vanilla_firered ($sha) allows party/location live reads", trust.mayReadLiveMemory)
+            assertTrue("vanilla_firered ($sha) allows battle-state reads", trust.mayReadBattleState)
+            assertFalse("vanilla_firered ($sha) keeps interactive controls closed",
+                BattleInteractionPolicy.isInteractiveVerified(firered, trust))
+
+            val evaluated = BattleInteractionPolicy.evaluate(
+                profile = firered,
+                runtimeTrust = trust,
+                userEnabled = true,
+                inBattle = true,
+                uiState = BattleUiState.COMMAND_MENU,
+                selectedActionIndex = 0,
+                selectedMoveIndex = 0,
+                selectedPartySlot = 0,
+                battlerIndex = 0,
+                playerBattlerCount = 1
+            )
+            assertFalse(evaluated.capabilities.readBattleState)
+            assertFalse(evaluated.capabilities.selectMove)
+            assertFalse(evaluated.capabilities.switchPokemon)
+            assertFalse(evaluated.isInputAccepted)
+            assertEquals(DataConfidence.UNAVAILABLE, evaluated.stateConfidence)
+            assertEquals(
+                "Read-only: verified battle UI readers are unavailable.",
+                evaluated.readOnlyReason
+            )
         }
+
+        for (sha in emerald.sha256Hashes) {
+            val trust = RuntimeRomTrust.from(RomCompatibility.verified(emerald, sha), sha)
+            assertTrue("vanilla_emerald ($sha) allows party/location live reads", trust.mayReadLiveMemory)
+            assertTrue("vanilla_emerald ($sha) allows battle-state reads", trust.mayReadBattleState)
+            assertFalse("vanilla_emerald ($sha) keeps interactive controls closed without moveSelectionVerified",
+                BattleInteractionPolicy.isInteractiveVerified(emerald, trust))
+
+            val evaluated = BattleInteractionPolicy.evaluate(
+                profile = emerald,
+                runtimeTrust = trust,
+                userEnabled = true,
+                inBattle = true,
+                uiState = BattleUiState.COMMAND_MENU,
+                selectedActionIndex = 2,
+                selectedMoveIndex = 1,
+                selectedPartySlot = 0,
+                battlerIndex = 0,
+                playerBattlerCount = 1
+            )
+            assertTrue(evaluated.capabilities.readBattleState)
+            assertTrue(evaluated.capabilities.readCommandCursor)
+            assertTrue(evaluated.capabilities.readMoveCursor)
+            assertFalse(evaluated.capabilities.readPartyCursor)
+            assertFalse(evaluated.capabilities.selectMove)
+            assertFalse(evaluated.capabilities.switchPokemon)
+            assertFalse(evaluated.isInputAccepted)
+            assertEquals(DataConfidence.VERIFIED, evaluated.stateConfidence)
+        }
+
+        val cmdSnap = BattleUiSnapshot.fromNativePacked(
+            1 or (1 shl 4) or (3 shl 8) or (2 shl 12) or (1 shl 16)
+        )
+        assertEquals(BattleUiState.COMMAND_MENU, cmdSnap.state)
+        assertEquals(0, cmdSnap.battlerIndex)
+        assertEquals(2, cmdSnap.selectedActionIndex)
+        assertEquals(1, cmdSnap.selectedMoveIndex)
+        assertEquals(1, cmdSnap.playerBattlerCount)
     }
 
     @Test

@@ -134,6 +134,8 @@ class InheritanceTest(GamedataFixture):
 
     def test_base_changes_propagate_through_multi_level_chain(self):
         self.edit('unbound', lambda data: data.__setitem__('base', 'leafgreen'))
+        self.set_field('unbound', 'battle_mons_size', 88)
+        self.set_field('unbound', 'battle_mons_hp_offset', 40)
         self.set_field('firered_rev0', 'player_party_offset', {'ewram': '0x24288'})
         self.set_field('leafgreen', 'player_party_policy', 'PARTY_DISCOVERY_HEURISTIC')
         unbound = self.resolved('unbound')

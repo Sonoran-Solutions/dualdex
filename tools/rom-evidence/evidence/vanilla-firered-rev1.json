@@ -3515,8 +3515,8 @@
   },
   "live_battle_probe": {
     "boots": [
-      {"jitter_frames": 0, "in_battle_overworld": 0, "in_battle_active": 1, "in_battle_post_exit": 0, "battle_type_flags": "0x0000001C", "battlers_count": 2, "battler_positions": [0, 1], "battler_party_indexes": [0, 0], "absent_battler_flags_active": 0, "battle_outcome_active": 0, "battle_outcome_post_exit": 2, "action_cursor_sequence": [0, 1, 3, 2, 0], "move_cursor_sequence": [0, 1, 0], "stale_species0_after_exit": 1},
-      {"jitter_frames": 60, "in_battle_overworld": 0, "in_battle_active": 1, "in_battle_post_exit": 0, "battle_type_flags": "0x0000001C", "battlers_count": 2, "battler_positions": [0, 1], "battler_party_indexes": [0, 0], "absent_battler_flags_active": 0, "battle_outcome_active": 0, "battle_outcome_post_exit": 2, "action_cursor_sequence": [0, 1, 3, 2, 0], "move_cursor_sequence": [0, 1, 0], "stale_species0_after_exit": 1}
+      {"jitter_frames": 0, "in_battle_overworld": 0, "in_battle_active": 1, "in_battle_post_exit": 0, "battle_type_flags": "0x0000001C", "battlers_count": 2, "battler_positions": [0, 1], "battler_party_indexes": [0, 0], "nonko_returned_to_action": true, "nonko_turn_action_number_values": [0, 1, 2], "absent_battler_flags_values": [0], "battle_outcome_active": 0, "battle_outcome_post_exit": 1, "action_cursor_sequence": [0, 1, 3, 2, 0], "move_cursor_sequence": [0, 1, 0], "stale_species0_after_exit": 1},
+      {"jitter_frames": 60, "in_battle_overworld": 0, "in_battle_active": 1, "in_battle_post_exit": 0, "battle_type_flags": "0x0000001C", "battlers_count": 2, "battler_positions": [0, 1], "battler_party_indexes": [0, 0], "nonko_returned_to_action": true, "nonko_turn_action_number_values": [0, 1, 2], "absent_battler_flags_values": [0], "battle_outcome_active": 0, "battle_outcome_post_exit": 2, "action_cursor_sequence": [0, 1, 3, 2, 0], "move_cursor_sequence": [0, 1, 0], "stale_species0_after_exit": 1}
     ],
     "ram_symbols_shared_with_rev0": {
       "gMain": {"gba_address": "0x030030F0", "in_battle_byte_offset": "0x439", "in_battle_bit": 1, "rom_literal_hits": 586},
@@ -3525,7 +3525,8 @@
       "gBattlersCount": {"gba_address": "0x02023BCC", "rom_literal_hits": 154},
       "gBattlerPartyIndexes": {"gba_address": "0x02023BCE", "rom_literal_hits": 293},
       "gBattlerPositions": {"gba_address": "0x02023BD6", "rom_literal_hits": 30},
-      "gAbsentBattlerFlags": {"gba_address": "0x02023BE2", "rom_literal_hits": 20, "faint_mask_observed": 1},
+      "gAbsentBattlerFlags": {"gba_address": "0x02023D70", "rom_literal_hits": 68, "nonko_turn_observed": 0},
+      "gCurrentTurnActionNumber": {"gba_address": "0x02023BE2", "rom_literal_hits": 20, "nonko_turn_values": [0, 1, 2]},
       "gBattleOutcome": {"gba_address": "0x02023E8A", "rom_literal_hits": 47},
       "gBattleMainFunc": {"gba_address": "0x03004F84", "rom_literal_hits": 46},
       "gBattlerControllerFuncs": {"gba_address": "0x03004FE0", "rom_literal_hits": 230},

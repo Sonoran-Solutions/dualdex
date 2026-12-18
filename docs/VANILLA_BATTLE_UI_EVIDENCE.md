@@ -37,7 +37,7 @@ as well as battle-UI callbacks & action/move cursors for **Vanilla Emerald (`BPE
 | `gBattlersCount` | `0x0202406C` (155 ROM hits) | `0x02023BCC` (154 ROM hits) | `2` in Singles |
 | `gBattlerPartyIndexes` | `0x0202406E` (386 ROM hits) | `0x02023BCE` (293 ROM hits) | `[0, 0]` |
 | `gBattlerPositions` | `0x02024076` (32 ROM hits) | `0x02023BD6` (30 ROM hits) | `[0, 1]` |
-| `gAbsentBattlerFlags` | `0x02024082` (20 ROM hits) | `0x02023BE2` (20 ROM hits) | Observed bit `1<<1` (`0x02`) on Emerald opponent KO; `1<<0` (`0x01`) on FireRed player faint |
+| `gAbsentBattlerFlags` | `0x02024210` (67 ROM hits) | `0x02023D70` (68 ROM hits) | Stays `0x00` throughout full 2-boot non-KO turn while `gCurrentTurnActionNumber` (`0x02024082` / `0x02023BE2`) cycles `[0, 1, 2]`; `Cmd_faintpokemon`/`bics` Thumb sites verified |
 | `gBattleOutcome` | `0x0202433A` (61 ROM hits) | `0x02023E8A` (47 ROM hits) | `0x00 -> 0x01` (`WON`, Emerald) and `0x00 -> 0x02` (`LOST`, FireRed) prior to teardown |
 
 ### 2.2 Battle-UI Callbacks & Cursors (Emerald Shipped; FireRed Rev 1 Evidence Only)

@@ -28,7 +28,7 @@
  *   - pret/pokeemerald src/pokemon.c + sym_ewram.txt: gPlayerPartyCount 0x020244E9, gPlayerParty 0x020244EC.
  *   - pokeemerald src/pokemon.c:76-77 declares gPlayerPartyCount then gEnemyPartyCount as the first two EWRAM objects.
  *   - PR #70 layout audit: docs/VANILLA_CALCULATOR_EVIDENCE.md section 7; tools/calc-goldens/audit_vanilla_layout.py.
- *   - Live-battle & battle-UI 2-boot probe + ROM Thumb cross-check (docs/VANILLA_BATTLE_UI_EVIDENCE.md, tools/rom-evidence/evidence/vanilla-emerald.json): gMain 0x030022C0 (+0x439 bit 1), gBattleMons 0x02024084, gBattleTypeFlags 0x02022FEC, gBattlersCount 0x0202406C, gBattlerPartyIndexes 0x0202406E, gBattlerPositions 0x02024076, gAbsentBattlerFlags 0x02024082, gBattleOutcome 0x0202433A, gBattleMainFunc 0x03005D04, gBattlerControllerFuncs 0x03005D60, gActionSelectionCursor 0x020244AC, gMoveSelectionCursor 0x020244B0.
+ *   - Live-battle & battle-UI 2-boot probe + ROM Thumb cross-check (docs/VANILLA_BATTLE_UI_EVIDENCE.md, tools/rom-evidence/evidence/vanilla-emerald.json): gMain 0x030022C0 (+0x439 bit 1), gBattleMons 0x02024084, gBattleTypeFlags 0x02022FEC, gBattlersCount 0x0202406C, gBattlerPartyIndexes 0x0202406E, gBattlerPositions 0x02024076, gAbsentBattlerFlags 0x02024210, gBattleOutcome 0x0202433A, gBattleMainFunc 0x03005D04, gBattlerControllerFuncs 0x03005D60, gActionSelectionCursor 0x020244AC, gMoveSelectionCursor 0x020244B0.
  *
  * Notes:
  *   Policy audit: PARTY_DISCOVERY_AUTHORITATIVE_STATIC. While SaveBlock1 is allocated on the heap,
@@ -56,7 +56,7 @@ static const GameMemoryConfig CONFIG_EMERALD = {
     .battle_type_flags_offset = 0x22FEC,
     .battle_outcome_offset = 0x2433A,
     .battler_positions_offset = 0x24076,
-    .absent_battler_flags_offset = 0x24082,
+    .absent_battler_flags_offset = 0x24210,
     .run_turn_actions_func_ptr = 0x0803D819,
     .battle_main_func_gba_address = 0x03005D04,
     .action_selection_func_ptr = 0x0803BE75,
@@ -95,7 +95,7 @@ static const GameMemoryConfig CONFIG_EMERALD = {
  *   - pokefirered src/pokemon.c:59-60 declares gPlayerPartyCount then gEnemyPartyCount as the first two EWRAM objects.
  *   - PR #70 layout audit: docs/VANILLA_CALCULATOR_EVIDENCE.md section 7; tools/calc-goldens/audit_vanilla_layout.py.
  *   - audit_vanilla_layout.py check_revision_equivalence: Rev 0 and Rev 1 place every EWRAM/IWRAM symbol at identical addresses.
- *   - Live-battle 2-boot probe on FireRed Rev 1 + ROM Thumb literal verification (docs/VANILLA_BATTLE_UI_EVIDENCE.md, tools/rom-evidence/evidence/vanilla-firered-rev1.json): gMain 0x030030F0 (+0x439 bit 1), gBattleMons 0x02023BE4, gBattleTypeFlags 0x02022B4C, gBattlersCount 0x02023BCC, gBattlerPartyIndexes 0x02023BCE, gBattlerPositions 0x02023BD6, gAbsentBattlerFlags 0x02023BE2, gBattleOutcome 0x02023E8A.
+ *   - Live-battle 2-boot probe on FireRed Rev 1 + ROM Thumb literal verification (docs/VANILLA_BATTLE_UI_EVIDENCE.md, tools/rom-evidence/evidence/vanilla-firered-rev1.json): gMain 0x030030F0 (+0x439 bit 1), gBattleMons 0x02023BE4, gBattleTypeFlags 0x02022B4C, gBattlersCount 0x02023BCC, gBattlerPartyIndexes 0x02023BCE, gBattlerPositions 0x02023BD6, gAbsentBattlerFlags 0x02023D70, gBattleOutcome 0x02023E8A.
  *
  * Notes:
  *   Root of the FireRed-engine family (LeafGreen, Ghost Grey, Radical Red, Unbound inherit from it).
@@ -124,7 +124,7 @@ static const GameMemoryConfig CONFIG_FIRERED = {
     .battle_type_flags_offset = 0x22B4C,
     .battle_outcome_offset = 0x23E8A,
     .battler_positions_offset = 0x23BD6,
-    .absent_battler_flags_offset = 0x23BE2,
+    .absent_battler_flags_offset = 0x23D70,
     .main_struct_gba_address = 0x030030F0,
     .main_in_battle_byte_offset = 0x439,
     .main_in_battle_bit = 1,
@@ -165,10 +165,6 @@ static const GameMemoryConfig CONFIG_LEAFGREEN = {
     .enemy_party_offset = 0x2402C,
     // gEnemyPartyCount is the byte immediately after gPlayerPartyCount (src/pokemon.c:59-60); 0x24028 is the linker's .ALIGN(4) padding byte.
     .enemy_party_count_offset = 0x2402A,
-    .battle_mons_offset = 0x23BE4,
-    .battle_mons_size = 88,
-    .battle_mons_hp_offset = 0x28,
-    .battle_mons_stat_stages_offset = 0x18,
     .player_party_policy = PARTY_DISCOVERY_AUTHORITATIVE_STATIC,
     .has_evs = true,
     .has_ivs = true,

@@ -387,6 +387,7 @@ static void test_vanilla_battle_ui_and_lifecycle(void) {
         CHECK(prod_cfg != NULL);
         CHECK(prod_cfg->main_struct_gba_address != 0);
         CHECK(prod_cfg->battle_mons_offset == ((game == GAME_FIRERED) ? 0x23BE4u : 0x24084u));
+        CHECK(prod_cfg->absent_battler_flags_offset == ((game == GAME_FIRERED) ? 0x23D70u : 0x24210u));
 
         /* 1. Out-of-battle / stale EWRAM stays INACTIVE with gMain.inBattle == 0. */
         vanilla_setup_two_mon_sides(l);
@@ -509,6 +510,33 @@ static void test_vanilla_battle_ui_and_lifecycle(void) {
                   memory_fixture_ewram(&fixture), sizeof(ewram), prod_cfg);
             CHECK((ui & 15u) == 7u && ((ui >> 8) & 7u) == 0u && ((ui >> 12) & 7u) == 0u);
         }
+
+        /* Regression (#115): gCurrentTurnActionNumber (2 bytes before gBattleMons:
+         * 0x24082 Emerald / 0x23BE2 FireRed) advances 1 -> 2 during normal non-KO turns while
+         * real gAbsentBattlerFlags (0x24210 / 0x23D70) stays 0. Both active battlers and
+         * Emerald TURN_RUNNING UI state (7) must keep resolving cleanly. */
+        for (uint8_t turn_idx = 1u; turn_idx <= 2u; turn_idx++) {
+            ewram[prod_cfg->battle_mons_offset - 2u] = turn_idx;
+            ewram[prod_cfg->absent_battler_flags_offset] = 0u;
+            write_pair();
+            CHECK(memory_fixture_load(&fixture, regions, 2) == FIXTURE_OK);
+            CHECK(pokemon_read_battle_lifecycle(memory_fixture_read, &fixture,
+                  memory_fixture_ewram(&fixture), sizeof(ewram), prod_cfg, &raw_battle) ==
+                  BATTLE_LIFECYCLE_ACTIVE);
+            CHECK(pokemon_read_player_party_gba(memory_fixture_read, &fixture,
+                  memory_fixture_ewram(&fixture), sizeof(ewram), prod_cfg, &player_snap) == 2);
+            CHECK(player_snap.active_battler_known && player_snap.active_battler_slot == 1);
+            CHECK(pokemon_resolve_active_enemy(memory_fixture_read, &fixture,
+                  memory_fixture_ewram(&fixture), sizeof(ewram), prod_cfg,
+                  &enemy_snap, &enemy_info) == ACTIVE_ENEMY_SLOT);
+            CHECK(enemy_info.party_slot == 0 && enemy_info.battler_index == 1);
+            if (game == GAME_EMERALD) {
+                uint32_t ui_turn = pokemon_read_battle_ui_gba(memory_fixture_read, &fixture,
+                      memory_fixture_ewram(&fixture), sizeof(ewram), prod_cfg);
+                CHECK((ui_turn & 15u) == 7u && ((ui_turn >> 4) & 7u) == 1u && ((ui_turn >> 16) & 7u) == 1u);
+            }
+        }
+        ewram[prod_cfg->battle_mons_offset - 2u] = 0u;
 
         put32(ewram + prod_cfg->battle_type_flags_offset, 1u << 3); /* Trainer single */
         write_pair();

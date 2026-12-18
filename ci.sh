@@ -251,6 +251,8 @@ hns_generator_test() {
   (cd tools/hns-move-mechanics && python3 -m unittest test_calculator_beta_freeze_check -v)
   echo "== H&S fixed-point accumulator tests =="
   node tools/calc-bundler/test_fixed_point.js
+  echo "== Expansion Tier-B UQ4.12 calculator tests =="
+  node tools/calc-bundler/test_expansion_tierb.js
   echo "== H&S runtime-layout and release-phase evidence tests =="
   (cd tools/hns-layout && python3 -m unittest test_hns_live_layout -v)
   echo "== H&S data-pack generator tests =="

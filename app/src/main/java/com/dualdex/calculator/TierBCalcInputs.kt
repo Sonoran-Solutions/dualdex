@@ -32,12 +32,23 @@ data class CalcExpansionTierBOperands internal constructor(
     internal val attackerName: String,
     internal val defenderName: String,
     internal val moveName: String,
-    internal val defenderMaxHp: Int
+    internal val defenderMaxHp: Int,
+    internal val attackerAbility: String = "None",
+    internal val defenderAbility: String = "None",
+    internal val attackerItem: String = "None",
+    internal val defenderItem: String = "None",
+    internal val attackerHp: Int? = null,
+    internal val attackerMaxHp: Int? = null,
+    internal val defenderHp: Int? = null,
+    internal val defenderCanEvolve: Boolean? = null,
+    internal val isContact: Boolean = false,
+    internal val isPunch: Boolean = false,
+    internal val isBite: Boolean = false,
+    internal val isSheerForce: Boolean = false,
+    internal val isRecoil: Boolean = false
 ) {
-    internal fun toJson(): JSONObject = JSONObject()
-        .put("typeSystem", TierBCalcInputs.EXPANSION_TYPE_SYSTEM)
-        .put("field", JSONObject().put("gameType", CalcGameTypes.SINGLES))
-        .put("expansion", JSONObject()
+    internal fun toJson(): JSONObject {
+        val expansion = JSONObject()
             .put("level", level)
             .put("power", power)
             .put("category", category)
@@ -56,12 +67,36 @@ data class CalcExpansionTierBOperands internal constructor(
             .put("weather", weather)
             .put("isReflect", isReflect)
             .put("isLightScreen", isLightScreen)
-            .put("isCrit", isCrit))
-        .put("display", JSONObject()
-            .put("attackerName", attackerName)
-            .put("defenderName", defenderName)
-            .put("moveName", moveName)
-            .put("defenderMaxHP", defenderMaxHp))
+            .put("isCrit", isCrit)
+            .put("attackerAbility", attackerAbility)
+            .put("defenderAbility", defenderAbility)
+            .put("attackerItem", attackerItem)
+            .put("defenderItem", defenderItem)
+            .put("isContact", isContact)
+            .put("isPunch", isPunch)
+            .put("isBite", isBite)
+            .put("isSheerForce", isSheerForce)
+            .put("isRecoil", isRecoil)
+        if (attackerHp != null && attackerMaxHp != null) {
+            expansion.put("attackerHp", attackerHp)
+            expansion.put("attackerMaxHp", attackerMaxHp)
+        }
+        if (defenderHp != null) {
+            expansion.put("defenderHp", defenderHp)
+        }
+        if (defenderCanEvolve != null) {
+            expansion.put("defenderCanEvolve", defenderCanEvolve)
+        }
+        return JSONObject()
+            .put("typeSystem", TierBCalcInputs.EXPANSION_TYPE_SYSTEM)
+            .put("field", JSONObject().put("gameType", CalcGameTypes.SINGLES))
+            .put("expansion", expansion)
+            .put("display", JSONObject()
+                .put("attackerName", attackerName)
+                .put("defenderName", defenderName)
+                .put("moveName", moveName)
+                .put("defenderMaxHP", defenderMaxHp))
+    }
 }
 
 /**
@@ -78,31 +113,192 @@ internal object TierBCalcInputs {
     private const val EXPANSION_MAX_POWER = 250
     private const val CFRU_MAX_POWER = 150
 
+    private const val FLAG_CONTACT = 1
+    private const val FLAG_PUNCH = 2
+    private const val FLAG_BITE = 4
+    private const val FLAG_SHEER_FORCE = 8
+
     /**
-     * Strictly reviewed ordinary single-hit fixed-power move IDs (superset of
-     * [UnboundCalcInputs]'s reviewed ordinary-hit set across all 18 modern types).
+     * Strictly reviewed ordinary single-hit fixed-power move IDs across Gen 1-9 (National Dex IDs).
      *
-     * Excludes multi-hit moves (e.g. Double Kick, Double Slap, Bonemerang), defense-swap moves
-     * (Psyshock, Psystrike, Secret Sword), attack-swap moves (Foul Play, Body Press), fixed/level/
-     * OHKO damage, weight/speed/HP/stat-scaled or variable-power moves, semi-invulnerable
-     * power-doubling moves (e.g. Surf against a submerged target), recoil/explosion/drain,
-     * screen-breaking moves (Brick Break), always-crit moves, and dynamic/dual-type overrides.
+     * Excludes multi-hit moves (e.g. Double Kick, Double Slap, Bonemerang, Scale Shot),
+     * defense-swap moves (Psyshock, Psystrike, Secret Sword), attack-swap / cross-stat moves
+     * (Foul Play, Body Press), fixed/level/OHKO damage, weight/speed/HP/stat/status/terrain/
+     * turn-order/item-scaled or variable-power moves, semi-invulnerable & Minimize power-doubling
+     * moves (e.g. Surf, Earthquake, Gust, Body Slam), recoil/explosion/drain/two-turn moves,
+     * screen-breaking/protect-breaking/Mold-Breaker moves (Brick Break, Psychic Fangs, Darkest
+     * Lariat), always-crit moves, and dynamic/dual-type overrides (Freeze-Dry, Flying Press).
      */
     private val ordinaryHitMoveIds: Set<Int> = setOf(
-        1, 2, 5, 7, 8, 9, 10, 15, 17, 21, 22, 25,
-        29, 33, 40, 44, 51, 52, 53, 55, 56, 58, 59,
-        60, 61, 62, 63, 64, 65, 70, 75, 84, 85, 87, 88,
-        93, 94, 98, 122, 124, 126, 127, 129, 152, 157, 161, 163,
-        172, 177, 181, 183, 185, 188, 189, 196, 209, 211, 221, 223,
-        224, 225, 231, 232, 238, 242, 245, 246, 247, 249, 257, 276,
-        295, 296, 299, 304, 305, 309, 310, 314, 315, 317, 318, 324,
-        325, 326, 330, 332, 337, 341, 342, 345, 348, 351, 352, 354,
-        359, 370, 395, 396, 398, 399, 400, 401, 402, 403, 404, 405,
-        406, 408, 410, 411, 412, 414, 416, 418, 420, 421, 422, 423,
-        424, 425, 426, 427, 428, 430, 434, 435, 436, 437, 438, 439,
-        440, 441, 442, 443, 444, 453, 454, 460, 466, 482, 488, 490,
-        503, 522, 529, 534, 539, 555, 556, 572, 574, 583, 584, 585,
-        586, 595, 605
+        1, 2, 5, 6, 7, 8, 9, 10, 11, 15, 17, 20, 21, 22, 25, 27,
+        29, 30, 33, 35, 37, 40, 44, 51, 52, 53, 55, 56, 58, 59, 60, 61,
+        62, 63, 64, 65, 70, 75, 80, 83, 84, 85, 87, 88, 93, 94, 98, 121,
+        122, 123, 124, 125, 126, 127, 128, 129, 132, 145, 146, 152, 157, 158, 161, 163,
+        172, 177, 181, 183, 185, 188, 189, 190, 192, 196, 200, 209, 211, 221, 223, 224,
+        225, 231, 232, 233, 238, 242, 245, 246, 247, 249, 257, 276, 290, 295, 296, 299,
+        302, 304, 305, 306, 307, 308, 309, 310, 314, 315, 317, 318, 324, 325, 326, 327,
+        328, 330, 332, 337, 338, 341, 342, 345, 348, 351, 352, 354, 359, 369, 370, 395,
+        396, 398, 399, 400, 401, 402, 403, 404, 405, 406, 408, 410, 411, 412, 414, 416,
+        418, 420, 421, 422, 423, 424, 425, 426, 427, 428, 429, 430, 431, 434, 435, 436,
+        437, 438, 439, 440, 441, 442, 443, 444, 448, 451, 453, 454, 459, 460, 463, 465,
+        466, 481, 482, 488, 490, 491, 503, 517, 521, 522, 527, 529, 531, 534, 536, 539,
+        542, 545, 547, 549, 550, 551, 552, 555, 556, 557, 572, 574, 583, 584, 585, 586,
+        591, 592, 595, 605, 609, 611, 612, 615, 616, 618, 619, 620, 662, 664, 665, 667,
+        670, 675, 676, 677, 679, 680, 684, 687, 688, 691, 692, 693, 705, 708, 709, 710,
+        711, 716, 745, 746, 778, 779, 780, 784, 785, 786, 787, 789, 790, 793, 794, 795,
+        803, 806, 807, 812, 815, 819, 821, 822, 823, 824, 825, 826, 827, 828, 830, 831,
+        832, 833, 836, 838, 840, 841, 843, 845, 846, 847, 848, 855, 857, 859, 864, 869,
+        871, 872, 874, 884, 885, 886, 890, 893, 895, 901, 903, 917, 919
+    )
+
+    /**
+     * Exact reviewed ordinary-hit move allowlist & modern Gen 8/9 move flags keyed by normalized
+     * lowercase move name so hydrated `pokeemerald-expansion` ROM packs (whose numeric IDs above
+     * Gen 6 omit Z-Moves/Max Moves) match unambiguously without ID drift.
+     *
+     * Bitmask: 1 = contact (Tough Claws), 2 = punch (Iron Fist), 4 = bite (Strong Jaw),
+     * 8 = secondary effect (Sheer Force).
+     */
+    internal val expansionOrdinaryMoveFlagsByName: Map<String, Int> = mapOf(
+        "pound" to 1, "karate chop" to 1, "mega punch" to 3, "pay day" to 0,
+        "fire punch" to 11, "ice punch" to 11, "thunder punch" to 11, "scratch" to 1,
+        "vise grip" to 1, "cut" to 1, "wing attack" to 1, "bind" to 1,
+        "slam" to 1, "vine whip" to 1, "mega kick" to 1, "rolling kick" to 9,
+        "headbutt" to 9, "horn attack" to 1, "tackle" to 1, "wrap" to 1,
+        "thrash" to 1, "poison sting" to 8, "bite" to 13, "acid" to 8,
+        "ember" to 8, "flamethrower" to 8, "water gun" to 0, "hydro pump" to 0,
+        "ice beam" to 8, "blizzard" to 8, "psybeam" to 8, "bubble beam" to 8,
+        "aurora beam" to 8, "hyper beam" to 0, "peck" to 1, "drill peck" to 1,
+        "strength" to 1, "razor leaf" to 0, "petal dance" to 1, "fire spin" to 0,
+        "thunder shock" to 8, "thunderbolt" to 8, "thunder" to 8, "rock throw" to 0,
+        "confusion" to 8, "psychic" to 8, "quick attack" to 1, "egg bomb" to 0,
+        "lick" to 9, "smog" to 8, "sludge" to 8, "bone club" to 8,
+        "fire blast" to 8, "waterfall" to 9, "clamp" to 1, "swift" to 0,
+        "constrict" to 9, "bubble" to 8, "dizzy punch" to 11, "crabhammer" to 1,
+        "rock slide" to 8, "hyper fang" to 13, "tri attack" to 8, "slash" to 1,
+        "flame wheel" to 9, "aeroblast" to 0, "powder snow" to 8, "mach punch" to 3,
+        "feint attack" to 1, "sludge bomb" to 8, "mud-slap" to 8, "octazooka" to 8,
+        "zap cannon" to 8, "icy wind" to 8, "outrage" to 1, "spark" to 9,
+        "steel wing" to 9, "sacred fire" to 8, "dynamic punch" to 11, "megahorn" to 1,
+        "dragon breath" to 8, "iron tail" to 9, "metal claw" to 9, "vital throw" to 1,
+        "cross chop" to 1, "crunch" to 13, "extreme speed" to 1, "ancient power" to 8,
+        "shadow ball" to 8, "rock smash" to 9, "heat wave" to 8, "superpower" to 1,
+        "secret power" to 8, "luster purge" to 8, "mist ball" to 8, "blaze kick" to 9,
+        "needle arm" to 9, "hyper voice" to 0, "poison fang" to 13, "crush claw" to 9,
+        "blast burn" to 0, "hydro cannon" to 0, "meteor mash" to 11, "astonish" to 9,
+        "air cutter" to 0, "overheat" to 0, "rock tomb" to 8, "silver wind" to 8,
+        "signal beam" to 8, "shadow punch" to 3, "extrasensory" to 8, "sky uppercut" to 3,
+        "sand tomb" to 0, "muddy water" to 8, "aerial ace" to 1, "dragon claw" to 1,
+        "frenzy plant" to 0, "mud shot" to 8, "poison tail" to 9, "magical leaf" to 0,
+        "leaf blade" to 1, "shock wave" to 0, "water pulse" to 8, "psycho boost" to 0,
+        "hammer arm" to 3, "u-turn" to 1, "close combat" to 1, "force palm" to 9,
+        "aura sphere" to 0, "poison jab" to 9, "dark pulse" to 8, "night slash" to 1,
+        "aqua tail" to 1, "seed bomb" to 0, "air slash" to 8, "x-scissor" to 1,
+        "bug buzz" to 8, "dragon pulse" to 0, "power gem" to 0, "vacuum wave" to 0,
+        "focus blast" to 8, "energy ball" to 8, "earth power" to 8, "giga impact" to 1,
+        "bullet punch" to 3, "ice shard" to 0, "shadow claw" to 1, "thunder fang" to 13,
+        "ice fang" to 13, "fire fang" to 13, "shadow sneak" to 1, "mud bomb" to 8,
+        "psycho cut" to 0, "zen headbutt" to 9, "mirror shot" to 8, "flash cannon" to 8,
+        "rock climb" to 9, "draco meteor" to 0, "discharge" to 8, "lava plume" to 8,
+        "leaf storm" to 0, "power whip" to 1, "rock wrecker" to 0, "cross poison" to 9,
+        "gunk shot" to 8, "iron head" to 9, "magnet bomb" to 0, "stone edge" to 0,
+        "chatter" to 8, "charge beam" to 8, "aqua jet" to 1, "attack order" to 0,
+        "roar of time" to 0, "spacial rend" to 0, "magma storm" to 0, "seed flare" to 8,
+        "ominous wind" to 8, "flame burst" to 0, "sludge wave" to 8, "flame charge" to 9,
+        "low sweep" to 9, "acid spray" to 8, "scald" to 8, "inferno" to 8,
+        "volt switch" to 0, "struggle bug" to 8, "electroweb" to 8, "drill run" to 1,
+        "heart stamp" to 9, "razor shell" to 9, "leaf tornado" to 8, "night daze" to 8,
+        "hurricane" to 8, "searing shot" to 8, "relic song" to 8, "glaciate" to 8,
+        "bolt strike" to 9, "blue flare" to 8, "fiery dance" to 8, "snarl" to 8,
+        "icicle crash" to 8, "v-create" to 1, "petal blizzard" to 0, "disarming voice" to 0,
+        "play rough" to 9, "fairy wind" to 0, "moonblast" to 8, "boomburst" to 0,
+        "diamond storm" to 8, "steam eruption" to 8, "mystical fire" to 8, "dazzling gleam" to 0,
+        "nuzzle" to 9, "infestation" to 1, "power-up punch" to 11, "thousand waves" to 0,
+        "land's wrath" to 0, "origin pulse" to 0, "precipice blades" to 0, "dragon ascent" to 1,
+        "spirit shackle" to 8, "sparkling aria" to 8, "ice hammer" to 3, "high horsepower" to 1,
+        "leafage" to 0, "throat chop" to 9, "pollen puff" to 0, "anchor shot" to 9,
+        "lunge" to 9, "fire lash" to 9, "smart strike" to 1, "core enforcer" to 0,
+        "trop kick" to 9, "clanging scales" to 0, "dragon hammer" to 1, "brutal swing" to 1,
+        "fleur cannon" to 0, "shadow bone" to 8, "accelerock" to 1, "liquidation" to 9,
+        "prismatic laser" to 0, "zing zap" to 9, "snipe shot" to 0, "jaw lock" to 5,
+        "drum beating" to 8, "snap trap" to 1, "pyro ball" to 8, "breaking swipe" to 9,
+        "branch poke" to 1, "overdrive" to 0, "apple acid" to 8, "spirit break" to 9,
+        "strange steam" to 8, "false surrender" to 1, "meteor assault" to 0, "eternabeam" to 0,
+        "grassy glide" to 1, "skitter smack" to 9, "burning jealousy" to 8, "flip turn" to 1,
+        "scorching sands" to 8, "thunder cage" to 0, "freezing glare" to 8, "fiery wrath" to 8,
+        "thunderous kick" to 9, "glacial lance" to 0, "astral barrage" to 0, "eerie spell" to 8,
+        "dire claw" to 9, "psyshield bash" to 9, "stone axe" to 9, "springtide storm" to 8,
+        "mystical power" to 8, "raging fury" to 0, "mountain gale" to 8, "headlong rush" to 3,
+        "esper wing" to 8, "bitter malice" to 8, "triple arrows" to 8, "ceaseless edge" to 9,
+        "bleakwind storm" to 8, "wildbolt storm" to 8, "sandsear storm" to 8, "lumina crash" to 8,
+        "jet punch" to 3, "spin out" to 1, "salt cure" to 8, "kowtow cleave" to 1,
+        "torch song" to 8, "aqua step" to 9, "make it rain" to 0, "pounce" to 9,
+        "trailblaze" to 9, "chilling water" to 8, "armor cannon" to 0, "gigaton hammer" to 0,
+        "aqua cutter" to 0, "blood moon" to 0, "syrup bomb" to 8, "psychic noise" to 8,
+        "malignant chain" to 8
+    )
+
+    private val expansionAbilitiesByLowercase: Map<String, String> = listOf(
+        "None",
+        "Huge Power", "Pure Power", "Hustle", "Guts",
+        "Blaze", "Torrent", "Overgrow", "Swarm",
+        "Technician", "Adaptability", "Tough Claws", "Iron Fist", "Strong Jaw",
+        "Sheer Force", "Reckless", "Sniper", "Tinted Lens",
+        "Thick Fat", "Filter", "Solid Rock", "Multiscale", "Fur Coat",
+        "Levitate", "Flash Fire", "Water Absorb", "Volt Absorb", "Sap Sipper",
+        "Lightning Rod", "Storm Drain", "Dry Skin",
+        "Sand Force", "Solar Power"
+    ).associateBy { it.lowercase() }
+
+    private val pinchAbilityTypes: Map<String, PokemonType> = mapOf(
+        "Blaze" to PokemonType.FIRE,
+        "Torrent" to PokemonType.WATER,
+        "Overgrow" to PokemonType.GRASS,
+        "Swarm" to PokemonType.BUG
+    )
+
+    private val expansionItemsByLowercase: Map<String, String> = listOf(
+        "None",
+        "Choice Band", "Choice Specs", "Life Orb", "Muscle Band", "Wise Glasses",
+        "Expert Belt", "Eviolite", "Assault Vest",
+        "Silk Scarf", "Black Belt", "Sharp Beak", "Poison Barb", "Soft Sand", "Hard Stone",
+        "Silver Powder", "Spell Tag", "Metal Coat", "Charcoal", "Mystic Water", "Miracle Seed",
+        "Magnet", "Twisted Spoon", "Never-Melt Ice", "Dragon Fang", "Black Glasses",
+        "Fairy Feather", "Pixie Plate"
+    ).associateBy { it.lowercase() }
+
+    /**
+     * Canonical Gen 1-8 National Dex (1..898) Not-Fully-Evolved species IDs (Gen 9 evolution rules)
+     * used to gate Eviolite's 1.5x Def/SpD boost in Expansion Tier-B. Species outside 1..898
+     * (custom/alternate form slots) fail closed when Eviolite is equipped.
+     */
+    private val gen1To8NfeSpeciesIds: Set<Int> = setOf(
+        1, 2, 4, 5, 7, 8, 10, 11, 13, 14, 16, 17, 19, 21, 23, 25,
+        27, 29, 30, 32, 33, 35, 37, 39, 41, 42, 43, 44, 46, 48, 50, 52,
+        54, 56, 57, 58, 60, 61, 63, 64, 66, 67, 69, 70, 72, 74, 75, 77,
+        79, 81, 82, 84, 86, 88, 90, 92, 93, 95, 96, 98, 100, 102, 104, 108,
+        109, 111, 112, 113, 114, 116, 117, 118, 120, 123, 125, 126, 129, 133, 137, 138,
+        140, 147, 148, 152, 153, 155, 156, 158, 159, 161, 163, 165, 167, 170, 172, 173,
+        174, 175, 176, 177, 179, 180, 183, 187, 188, 190, 191, 193, 194, 198, 200, 203,
+        204, 206, 207, 209, 215, 216, 217, 218, 220, 221, 223, 228, 231, 233, 234, 236,
+        238, 239, 240, 246, 247, 252, 253, 255, 256, 258, 259, 261, 263, 265, 266, 268,
+        270, 271, 273, 274, 276, 278, 280, 281, 283, 285, 287, 288, 290, 293, 294, 296,
+        298, 299, 300, 304, 305, 307, 309, 315, 316, 318, 320, 322, 325, 328, 329, 331,
+        333, 339, 341, 343, 345, 347, 349, 353, 355, 356, 360, 361, 363, 364, 366, 371,
+        372, 374, 375, 387, 388, 390, 391, 393, 394, 396, 397, 399, 401, 403, 404, 406,
+        408, 410, 412, 415, 418, 420, 422, 425, 427, 431, 433, 434, 436, 438, 439, 440,
+        443, 444, 446, 447, 449, 451, 453, 456, 458, 459, 495, 496, 498, 499, 501, 502,
+        504, 506, 507, 509, 511, 513, 515, 517, 519, 520, 522, 524, 525, 527, 529, 532,
+        533, 535, 536, 540, 541, 543, 544, 546, 548, 551, 552, 554, 557, 559, 562, 564,
+        566, 568, 570, 572, 574, 575, 577, 578, 580, 582, 583, 585, 588, 590, 592, 595,
+        597, 599, 600, 602, 603, 605, 607, 608, 610, 611, 613, 616, 619, 622, 624, 625,
+        627, 629, 633, 634, 636, 650, 651, 653, 654, 656, 657, 659, 661, 662, 664, 665,
+        667, 669, 670, 672, 674, 677, 679, 680, 682, 684, 686, 688, 690, 692, 694, 696,
+        698, 704, 705, 708, 710, 712, 714, 722, 723, 725, 726, 728, 729, 731, 732, 734,
+        736, 737, 739, 742, 744, 747, 749, 751, 753, 755, 757, 759, 761, 762, 767, 769,
+        772, 782, 783, 789, 790, 803, 810, 811, 813, 814, 816, 817, 819, 821, 822, 824,
+        825, 827, 829, 831, 833, 835, 837, 838, 840, 843, 846, 848, 850, 852, 854, 856,
+        857, 859, 860, 868, 872, 878, 884, 885, 886, 891
     )
 
     /** Exact 18 modern types (excludes Stellar and any unknown/custom type). */
@@ -129,6 +325,12 @@ internal object TierBCalcInputs {
     fun isNoItem(name: String?): Boolean =
         name == null || name.trim().equals(CalcInputPreparation.NO_ITEM, ignoreCase = true)
 
+    fun canonicalExpansionAbility(name: String?): String? =
+        if (isNeutralAbility(name)) "None" else expansionAbilitiesByLowercase[name!!.trim().lowercase()]
+
+    fun canonicalExpansionItem(name: String?): String? =
+        if (isNoItem(name)) "None" else expansionItemsByLowercase[name!!.trim().lowercase()]
+
     /**
      * Live reads on Tier-B hacks carry an unknown ability because no per-hack gBattleMons
      * effective-ability reader is required for Tier-B. Only ABILITY may be unknown; missing
@@ -151,12 +353,57 @@ internal object TierBCalcInputs {
         limitations: MutableSet<CalcLimitation>,
         activeRomSha256: String? = null
     ): CalcExpansionTierBOperands? {
-        val validated = validateCommon(profile, request, EXPANSION_MAX_POWER, limitations, activeRomSha256) ?: return null
+        val validated = validateCommon(
+            profile = profile,
+            request = request,
+            maxPower = EXPANSION_MAX_POWER,
+            allowSandWeather = true,
+            allowExpansionModifiers = true,
+            limitations = limitations,
+            activeRomSha256 = activeRomSha256
+        ) ?: return null
+
         val weatherName = when (validated.weather) {
             TierBWeather.NONE -> "None"
             TierBWeather.RAIN -> "Rain"
             TierBWeather.SUN -> "Sun"
+            TierBWeather.SAND -> "Sand"
         }
+
+        // Flash Fire on an attacker using a Fire move depends on whether Flash Fire was activated.
+        if (validated.attacker.ability == "Flash Fire" && validated.moveType == PokemonType.FIRE) {
+            limitations += CalcLimitation.TIER_B_MODIFIER_NOT_MODELLED
+            return null
+        }
+
+        // HP-dependent abilities require authoritative HP on live reads; manual defaults to full HP.
+        val pinchActiveType = pinchAbilityTypes[validated.attacker.ability]
+        if (request.attacker.origin == CalcInputOrigin.LIVE_READ &&
+            pinchActiveType == validated.moveType &&
+            request.attacker.curHP == null
+        ) {
+            limitations += CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN
+            return null
+        }
+        if (request.defender.origin == CalcInputOrigin.LIVE_READ &&
+            validated.defender.ability == "Multiscale" &&
+            request.defender.curHP == null
+        ) {
+            limitations += CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN
+            return null
+        }
+
+        val defenderCanEvolve = if (validated.defender.item == "Eviolite") {
+            if (validated.defender.speciesId !in 1..898) {
+                limitations += CalcLimitation.TIER_B_MODIFIER_NOT_MODELLED
+                return null
+            }
+            validated.defender.speciesId in gen1To8NfeSpeciesIds
+        } else {
+            null
+        }
+
+        val moveFlags = validated.expansionMoveFlags
         return CalcExpansionTierBOperands(
             level = request.attacker.level,
             power = validated.movePower,
@@ -180,7 +427,20 @@ internal object TierBCalcInputs {
             attackerName = validated.attacker.name,
             defenderName = validated.defender.name,
             moveName = validated.moveName,
-            defenderMaxHp = validated.defender.maxHp
+            defenderMaxHp = validated.defender.maxHp,
+            attackerAbility = validated.attacker.ability,
+            defenderAbility = validated.defender.ability,
+            attackerItem = validated.attacker.item,
+            defenderItem = validated.defender.item,
+            attackerHp = validated.attacker.curHp,
+            attackerMaxHp = validated.attacker.maxHp,
+            defenderHp = validated.defender.curHp,
+            defenderCanEvolve = defenderCanEvolve,
+            isContact = (moveFlags and FLAG_CONTACT) != 0,
+            isPunch = (moveFlags and FLAG_PUNCH) != 0,
+            isBite = (moveFlags and FLAG_BITE) != 0,
+            isSheerForce = (moveFlags and FLAG_SHEER_FORCE) != 0,
+            isRecoil = false
         )
     }
 
@@ -190,7 +450,15 @@ internal object TierBCalcInputs {
         limitations: MutableSet<CalcLimitation>,
         activeRomSha256: String? = null
     ): CalcUnboundOperands? {
-        val validated = validateCommon(profile, request, CFRU_MAX_POWER, limitations, activeRomSha256) ?: return null
+        val validated = validateCommon(
+            profile = profile,
+            request = request,
+            maxPower = CFRU_MAX_POWER,
+            allowSandWeather = false,
+            allowExpansionModifiers = false,
+            limitations = limitations,
+            activeRomSha256 = activeRomSha256
+        ) ?: return null
         val moveTypeId = cfruTypeIds[validated.moveType]
         val atkTypeIds = validated.attacker.types.mapNotNull(cfruTypeIds::get)
         val defTypeIds = validated.defender.types.mapNotNull(cfruTypeIds::get)
@@ -204,6 +472,10 @@ internal object TierBCalcInputs {
             TierBWeather.NONE -> 0
             TierBWeather.RAIN -> 1
             TierBWeather.SUN -> 32
+            TierBWeather.SAND -> {
+                limitations += CalcLimitation.FIELD_CONDITION_NOT_MODELLED
+                return null
+            }
         }
         val screens = (if (validated.isReflect) 1 else 0) + (if (validated.isLightScreen) 2 else 0)
         return CalcUnboundOperands(
@@ -240,15 +512,19 @@ internal object TierBCalcInputs {
         )
     }
 
-    private enum class TierBWeather { NONE, RAIN, SUN }
+    private enum class TierBWeather { NONE, RAIN, SUN, SAND }
 
     private data class ValidatedParticipant(
+        val speciesId: Int,
         val name: String,
         val stats: CalcRawStats,
         val maxHp: Int,
+        val curHp: Int,
         val types: List<PokemonType>,
         val boosts: StatBlock,
-        val burned: Boolean
+        val burned: Boolean,
+        val ability: String,
+        val item: String
     )
 
     private data class ValidatedCommon(
@@ -258,6 +534,7 @@ internal object TierBCalcInputs {
         val movePower: Int,
         val moveType: PokemonType,
         val isPhysical: Boolean,
+        val expansionMoveFlags: Int,
         val weather: TierBWeather,
         val isReflect: Boolean,
         val isLightScreen: Boolean
@@ -267,6 +544,8 @@ internal object TierBCalcInputs {
         profile: RomHackProfile,
         request: DamageCalculationRequest,
         maxPower: Int,
+        allowSandWeather: Boolean,
+        allowExpansionModifiers: Boolean,
         limitations: MutableSet<CalcLimitation>,
         activeRomSha256: String? = null
     ): ValidatedCommon? {
@@ -287,6 +566,7 @@ internal object TierBCalcInputs {
             null -> TierBWeather.NONE
             "Rain" -> TierBWeather.RAIN
             "Sun" -> TierBWeather.SUN
+            "Sand" -> if (allowSandWeather) TierBWeather.SAND else return refuse(CalcLimitation.FIELD_CONDITION_NOT_MODELLED)
             else -> return refuse(CalcLimitation.FIELD_CONDITION_NOT_MODELLED)
         }
 
@@ -297,7 +577,14 @@ internal object TierBCalcInputs {
         // Strictly gate on the reviewed ordinary single-hit allowlist and verified move category;
         // status, unverified-category, zero-power, variable-power, multi-hit, defense-swap, recoil,
         // and unreviewed moves fail closed.
-        if (move.id !in ordinaryHitMoveIds || !move.categoryVerified ||
+        val normalizedMoveName = move.name.trim().lowercase()
+        val expansionMoveFlags = expansionOrdinaryMoveFlagsByName[normalizedMoveName]
+        val moveAllowed = if (allowExpansionModifiers) {
+            expansionMoveFlags != null
+        } else {
+            move.id in ordinaryHitMoveIds
+        }
+        if (!moveAllowed || !move.categoryVerified ||
             move.category == MoveCategory.STATUS || move.power !in 2..maxPower
         ) {
             return refuse(CalcLimitation.TIER_B_MOVE_NOT_MODELLED)
@@ -306,8 +593,8 @@ internal object TierBCalcInputs {
             return refuse(CalcLimitation.UNREPRESENTABLE_TYPE_NOT_MODELLED)
         }
 
-        val attacker = validateParticipant(request.attacker, pack, limitations)
-        val defender = validateParticipant(request.defender, pack, limitations)
+        val attacker = validateParticipant(request.attacker, pack, allowExpansionModifiers, limitations)
+        val defender = validateParticipant(request.defender, pack, allowExpansionModifiers, limitations)
         if (attacker == null || defender == null) return null
 
         val side = request.field.defenderSide
@@ -318,6 +605,7 @@ internal object TierBCalcInputs {
             movePower = move.power,
             moveType = move.type,
             isPhysical = move.category == MoveCategory.PHYSICAL,
+            expansionMoveFlags = expansionMoveFlags ?: 0,
             weather = weather,
             isReflect = side?.isReflect == true,
             isLightScreen = side?.isLightScreen == true
@@ -327,6 +615,7 @@ internal object TierBCalcInputs {
     private fun validateParticipant(
         input: CalcPokemonInput,
         pack: com.dualdex.pokemon.GameDataPack,
+        allowExpansionModifiers: Boolean,
         limitations: MutableSet<CalcLimitation>
     ): ValidatedParticipant? {
         fun refuse(reason: CalcLimitation): Nothing? {
@@ -393,23 +682,47 @@ internal object TierBCalcInputs {
             else -> return refuse(CalcLimitation.STATUS_NOT_MODELLED)
         }
 
-        if (!isNeutralAbility(input.ability) || (input.abilityId != null && input.abilityId != 0)) {
-            return refuse(CalcLimitation.TIER_B_MODIFIER_NOT_MODELLED)
-        }
-        if (input.itemOutOfDomain || !isNoItem(input.item) ||
-            (input.itemId != null && input.itemId != 0) ||
-            (observed?.partyHeldItemId != null && observed.partyHeldItemId != 0)
-        ) {
-            return refuse(CalcLimitation.TIER_B_MODIFIER_NOT_MODELLED)
+        val canonicalAbility: String
+        val canonicalItem: String
+        if (allowExpansionModifiers) {
+            if (input.abilityId != null && input.abilityId != 0) {
+                return refuse(CalcLimitation.TIER_B_MODIFIER_NOT_MODELLED)
+            }
+            canonicalAbility = canonicalExpansionAbility(input.ability)
+                ?: return refuse(CalcLimitation.TIER_B_MODIFIER_NOT_MODELLED)
+            if (input.itemOutOfDomain ||
+                (input.itemId != null && input.itemId != 0) ||
+                (observed?.partyHeldItemId != null && observed.partyHeldItemId != 0)
+            ) {
+                return refuse(CalcLimitation.TIER_B_MODIFIER_NOT_MODELLED)
+            }
+            canonicalItem = canonicalExpansionItem(input.item)
+                ?: return refuse(CalcLimitation.TIER_B_MODIFIER_NOT_MODELLED)
+        } else {
+            if (!isNeutralAbility(input.ability) || (input.abilityId != null && input.abilityId != 0)) {
+                return refuse(CalcLimitation.TIER_B_MODIFIER_NOT_MODELLED)
+            }
+            if (input.itemOutOfDomain || !isNoItem(input.item) ||
+                (input.itemId != null && input.itemId != 0) ||
+                (observed?.partyHeldItemId != null && observed.partyHeldItemId != 0)
+            ) {
+                return refuse(CalcLimitation.TIER_B_MODIFIER_NOT_MODELLED)
+            }
+            canonicalAbility = "None"
+            canonicalItem = "None"
         }
 
         return ValidatedParticipant(
+            speciesId = species.id,
             name = species.name,
             stats = stats,
             maxHp = maxHp,
+            curHp = input.curHP ?: maxHp,
             types = types,
             boosts = boosts,
-            burned = burned
+            burned = burned,
+            ability = canonicalAbility,
+            item = canonicalItem
         )
     }
 

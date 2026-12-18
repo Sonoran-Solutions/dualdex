@@ -401,6 +401,120 @@ class CfruExtractTest(unittest.TestCase):
         self.assertEqual((s2, c2), (0, 0))
         self.assertEqual(err2, "conflicting_type_effectiveness")
 
+    def _write_move_names(self, buf: bytearray, offset: int, count: int, stride: int = 13) -> None:
+        names = {0: "-", 1: "Pound", 2: "Karate Chop"}
+        for i in range(count):
+            label = names.get(i, f"Move{i}")
+            enc = _encode_gen3(label)[:stride]
+            if enc[-1] != 0xFF:
+                enc = enc[:-1] + b"\xFF"
+            buf[offset + i * stride:offset + (i + 1) * stride] = enc.ljust(stride, b"\x00")
+
+    def test_cfru_sparse_24x24_matrix_preferred_over_dead_vanilla_triples(self):
+        _, cfru = _build_synthetic_pair()
+        rom = bytearray(cfru)
+        # Clear legacy literal-pool pointer at 0x01E300 and wire a dead vanilla triple table at Rev 1 pool 0x01E958.
+        struct.pack_into("<I", rom, 0x01E300, 0)
+        dead_triples = self._build_valid_triple_table()
+        rom[0x24F050:0x24F050 + len(dead_triples)] = dead_triples
+        struct.pack_into("<I", rom, 0x01E958, ce.ROM_BASE + 0x24F050)
+
+        # Write a real CFRU zero-initialized sparse 24x24 matrix (neutral=0, immune=1, half=5, double=20)
+        # in upper ROM and reference it from an aligned code literal pool word (not in static anchor list).
+        sparse_off = 0x1244000
+        _write_type_matrix(rom, sparse_off, dim=24, neutral=0)
+        # Replace dense immune=0 entries with CFRU sparse immune=1.
+        for atk, dfn in ((0, 7), (1, 7), (4, 2), (7, 0), (13, 4), (14, 17), (16, 23)):
+            rom[sparse_off + atk * 24 + dfn] = 1
+        # Keep TYPE_BLANK (0x14) row/col at 0 (neutral).
+        struct.pack_into("<I", rom, 0x1280000, ce.ROM_BASE + sparse_off)
+        # Also provide gMoveNames via GF header 0x000148 so runtime_config is emitted.
+        move_names_off = 0x1270000
+        self._write_move_names(rom, move_names_off, 48, stride=13)
+        struct.pack_into("<I", rom, 0x000148, ce.ROM_BASE + move_names_off)
+
+        report = ce.extract_tables(bytes(rom))
+        self.assertEqual(report["status"], "OK")
+        entry = report["tables"]["gTypeEffectiveness"]
+        self.assertTrue(entry["sanity_ok"])
+        self.assertEqual(entry["gba_address"], f"0x{ce.ROM_BASE + sparse_off:08x}")
+        self.assertEqual(entry["stride"], 24)
+        self.assertEqual(entry["count_estimate"], 24)
+        rc = report["runtime_config"]
+        self.assertIsNotNone(rc)
+        self.assertEqual(rc["typeChart"]["encoding"], "CFRU_BYTE_MATRIX")
+        self.assertEqual(rc["typeChart"]["count"], 24)
+        self.assertEqual(rc["typeChart"]["neutralByte"], 0)
+        self.assertEqual(rc["typeChart"]["immuneByte"], 1)
+
+    def test_gf_header_icon_move_names_fallback_and_rev1_base(self):
+        base, cfru = _build_synthetic_pair()
+        base_rev1 = bytearray(base)
+        base_rev1[0xBC] = 1  # FireRed Rev 1 version byte
+        # Recompute GBA header complement checksum.
+        base_rev1[0xBD] = (-(sum(base_rev1[0xA0:0xBD]) + 0x19)) & 0xFF
+
+        rom = bytearray(cfru)
+        # Clear primary icon pool site; expose gMonIconTable ONLY via GF header 0x000138.
+        struct.pack_into("<I", rom, 0x096C68, 0)
+        struct.pack_into("<I", rom, 0x000138, ce.ROM_BASE + 0x1250000)
+
+        # Place gMoveNames at 0x1270000 and wire GF header 0x000148.
+        move_names_off = 0x1270000
+        self._write_move_names(rom, move_names_off, 48, stride=13)
+        struct.pack_into("<I", rom, 0x000148, ce.ROM_BASE + move_names_off)
+
+        for label, report in (
+            ("rev1_base", ce.extract_tables(bytes(rom), bytes(base_rev1))),
+            ("standalone", ce.extract_tables(bytes(rom))),
+        ):
+            with self.subTest(mode=label):
+                self.assertEqual(report["status"], "OK")
+                self.assertEqual(report["tables"]["gMonIconTable"]["gba_address"], "0x09250000")
+                rc = report["runtime_config"]
+                self.assertIsNotNone(rc)
+                self.assertEqual(rc["tables"]["moves"]["namesAddress"], ce.ROM_BASE + move_names_off)
+                self.assertEqual(rc["tables"]["moves"]["namesStride"], 13)
+                self.assertNotIn("Karate Chop", json.dumps(report))
+
+        # Now clear 0x000148 and verify direct scan fallback requires a 32-bit ROM literal pointer ref.
+        struct.pack_into("<I", rom, 0x000148, 0)
+        rep_unref = ce.extract_tables(bytes(rom))
+        self.assertEqual(rep_unref["status"], "OK")
+        self.assertIsNone(rep_unref["runtime_config"])
+
+        struct.pack_into("<I", rom, 0x1280004, ce.ROM_BASE + move_names_off)
+        rep_ref = ce.extract_tables(bytes(rom))
+        self.assertEqual(rep_ref["status"], "OK")
+        self.assertIsNotNone(rep_ref["runtime_config"])
+        self.assertEqual(rep_ref["runtime_config"]["tables"]["moves"]["namesAddress"], ce.ROM_BASE + move_names_off)
+
+    def test_cfru_edge_rows_zero_stats_move_gap_empty_items_and_poke_ligatures(self):
+        _, cfru = _build_synthetic_pair()
+        rom = bytearray(cfru)
+
+        # gBaseStats: insert an egg/placeholder row at slot 20 with 0 stats but nonzero genderRatio.
+        egg_off = 0x1210000 + 20 * 28
+        rom[egg_off:egg_off + 28] = b"\x00" * 28
+        rom[egg_off + 16] = 0xFF  # genderRatio = genderless
+
+        # gBattleMoves: expand to 70 rows with a 19-row all-zero Z-move gap at indices 25..43.
+        _write_battle_moves(rom, 0x1220000, 70)
+        rom[0x1220000 + 25 * 12:0x1220000 + 44 * 12] = b"\x00" * (19 * 12)
+
+        # gItems: add Poke-ligature (0x53 0x54) + trailing residue after 0xFF in slot 10,
+        # and an empty 0xFF placeholder slot at index 20 (past 1..15 sample validation).
+        item10 = 0x1230000 + 10 * 44
+        rom[item10:item10 + 14] = bytes([0x53, 0x54, 0xBC, 0xD5, 0xE0, 0xE0, 0xFF, 0xDE, 0xAD, 0x00, 0x00, 0x00, 0x00, 0x00])
+        item20 = 0x1230000 + 20 * 44
+        rom[item20:item20 + 14] = bytes([0xFF]) + b"\x00" * 13
+
+        report = ce.extract_tables(bytes(rom))
+        self.assertEqual(report["status"], "OK")
+        self.assertEqual(report["tables"]["gBaseStats"]["count_estimate"], 64)
+        self.assertEqual(report["tables"]["gBattleMoves"]["count_estimate"], 70)
+        self.assertEqual(report["tables"]["gItems"]["count_estimate"], 32)
+
 
 if __name__ == "__main__":
     unittest.main()

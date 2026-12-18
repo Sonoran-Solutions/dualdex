@@ -5,9 +5,7 @@ import com.dualdex.pokemon.MoveCategory
 import com.dualdex.pokemon.PokemonType
 import com.dualdex.pokemon.SpeciesDatabase
 import com.dualdex.pokemon.SpeciesInfo
-import com.dualdex.pokemon.hns.Hns205MoveEffects
 import com.dualdex.pokemon.unbound.UnboundDataPack
-import com.dualdex.pokemon.unbound.UnboundNameTables
 import com.dualdex.pokemon.unbound.UnboundSpeciesTable
 import com.dualdex.romhack.RomHackProfile
 import org.json.JSONObject
@@ -74,9 +72,32 @@ internal object UnboundCalcInputs {
         742, 753
     )
 
-    // Standard Gen 5+ Sheer Force moves omitted from H&S's conditional macro map (app move IDs:
-    // Waterfall, Rock Slide, Tri Attack, Crunch).
-    private val extraSheerForceAppMoveIds = setOf(127, 157, 161, 242)
+    // Audited move-flag sets keyed directly by Unbound internal move ID (never aliased to
+    // National Dex or H&S internal IDs, which diverge for Gen 7-9 moves).
+    private val sheerForceMoveIds: Set<Int> = setOf(
+        7, 8, 9, 29, 34, 40, 44, 51, 52, 53, 58, 59, 60, 61, 62, 84,
+        85, 87, 93, 94, 122, 124, 126, 127, 157, 158, 161, 172, 181, 188, 189, 196,
+        209, 211, 221, 223, 225, 231, 232, 242, 246, 247, 249, 257, 295, 296, 299, 305,
+        309, 310, 317, 318, 324, 326, 330, 341, 342, 344, 352, 356, 362, 366, 367, 368,
+        372, 373, 374, 375, 378, 382, 383, 385, 388, 401, 404, 406, 413, 417, 418, 419,
+        424, 431, 432, 433, 434, 449, 455, 459, 463, 464, 531, 537, 549, 550, 551, 575,
+        596, 607, 737
+    )
+    private val contactMoveIds: Set<Int> = setOf(
+        1, 2, 5, 7, 8, 9, 10, 15, 17, 21, 22, 25, 29, 33, 34, 36,
+        38, 44, 64, 65, 66, 70, 98, 122, 127, 141, 152, 158, 163, 172, 183, 185,
+        209, 211, 223, 224, 231, 232, 238, 242, 245, 249, 276, 299, 305, 309, 310, 325,
+        332, 337, 342, 344, 348, 357, 358, 361, 363, 365, 366, 371, 375, 376, 379, 380,
+        382, 387, 390, 397, 398, 400, 401, 403, 406, 410, 417, 423, 424, 431, 432, 433,
+        434, 442, 447, 455, 463, 545, 550, 559, 593, 596, 610, 663, 728, 753
+    )
+    private val punchMoveIds: Set<Int> = setOf(
+        5, 7, 8, 9, 183, 223, 309, 325, 363, 371, 379, 593, 663, 753
+    )
+    private val biteMoveIds: Set<Int> = setOf(44, 158, 242, 305, 431, 432, 433)
+    private val recoilMoveIds: Set<Int> = setOf(36, 38, 66, 344, 361, 380, 423, 434, 447, 545)
+    private val pulseMoveIds: Set<Int> = setOf(352, 359, 367, 370, 517)
+    private val soundMoveIds: Set<Int> = setOf(304, 362, 418, 473)
 
     private val typeIds = ((0..8) + (10..17) + 23).associateBy(PokemonType::fromGbaId)
 
@@ -216,22 +237,14 @@ internal object UnboundCalcInputs {
         if (isNoItem(name)) 0 else modelledItemIdsByNormalizedName[normalizeItemKey(name!!)]
 
     private fun computeMoveFlags(unboundMoveId: Int): Int {
-        val appId = UnboundNameTables.MOVE.getOrNull(unboundMoveId)?.takeIf { it > 0 } ?: return 0
         var flags = 0
-        if (Hns205MoveEffects.sheerForceAffectedById[appId] == true || appId in extraSheerForceAppMoveIds) {
-            flags = flags or MOVE_FLAG_SHEER_FORCE
-        }
-        if (Hns205MoveEffects.makesContactById[appId] == true) {
-            flags = flags or MOVE_FLAG_CONTACT
-        }
-        val abilityFlags = Hns205MoveEffects.abilityMoveFlagsById[appId].orEmpty()
-        if ("punchingMove" in abilityFlags) flags = flags or MOVE_FLAG_PUNCH
-        if ("bitingMove" in abilityFlags) flags = flags or MOVE_FLAG_BITE
-        if (appId in Hns205MoveEffects.fixedSingleHitRecoilMoveIds) flags = flags or MOVE_FLAG_RECOIL
-        if ("pulseMove" in abilityFlags) flags = flags or MOVE_FLAG_PULSE
-        if ("soundMove" in Hns205MoveEffects.immunityFlagsById[appId].orEmpty()) {
-            flags = flags or MOVE_FLAG_SOUND
-        }
+        if (unboundMoveId in sheerForceMoveIds) flags = flags or MOVE_FLAG_SHEER_FORCE
+        if (unboundMoveId in contactMoveIds) flags = flags or MOVE_FLAG_CONTACT
+        if (unboundMoveId in punchMoveIds) flags = flags or MOVE_FLAG_PUNCH
+        if (unboundMoveId in biteMoveIds) flags = flags or MOVE_FLAG_BITE
+        if (unboundMoveId in recoilMoveIds) flags = flags or MOVE_FLAG_RECOIL
+        if (unboundMoveId in pulseMoveIds) flags = flags or MOVE_FLAG_PULSE
+        if (unboundMoveId in soundMoveIds) flags = flags or MOVE_FLAG_SOUND
         return flags
     }
 

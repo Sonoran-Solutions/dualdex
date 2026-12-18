@@ -456,6 +456,34 @@ class CalcUnboundCapabilityTest {
     }
 
     @Test
+    fun `shifted Gen 7 to 9 moves emit exact Unbound move flags without H and S ID aliasing`() {
+        // Every shifted Gen 7-9 move in ordinaryMoves must compute flags by its own Unbound ID
+        // (bits: 1=SHEER_FORCE, 2=CONTACT, 4=PUNCH).
+        val expectedFlags = mapOf(
+            "Ice Hammer" to (2 or 4),     // CONTACT | PUNCH
+            "Leafage" to 0,               // neither contact nor secondary
+            "Liquidation" to (1 or 2),    // SHEER_FORCE | CONTACT
+            "Shadow Bone" to 1,           // SHEER_FORCE only (non-contact)
+            "Smart Strike" to 2,          // CONTACT only
+            "Plasma Fists" to (2 or 4),   // CONTACT | PUNCH
+            "Flip Turn" to 2,             // CONTACT only
+            "Fiery Wrath" to 1,           // SHEER_FORCE only (non-contact)
+            "Glacial Lance" to 0,         // neither contact nor secondary
+            "Headlong Rush" to (2 or 4)   // CONTACT | PUNCH
+        )
+        for ((moveName, expected) in expectedFlags) {
+            val outcome = ready(request.copy(
+                attacker = request.attacker.copy(ability = "Tough Claws"),
+                move = CalcMoveInput(moveName)
+            ))
+            val actualFlags = JSONObject(buildCalcRequestJson(outcome.request))
+                .getJSONObject("unbound")
+                .getInt("move_flags")
+            assertEquals("exact move_flags for $moveName", expected, actualFlags)
+        }
+    }
+
+    @Test
     fun `live battle Singles preparation gates on battleStateReadVerified and fails closed on Doubles or gaps`() {
         val atkRaw = CalcUnboundParticipant(4, CalcRawStats(123, 100, 90, 137, 110), 150,
             types = listOf(PokemonType.FIRE))

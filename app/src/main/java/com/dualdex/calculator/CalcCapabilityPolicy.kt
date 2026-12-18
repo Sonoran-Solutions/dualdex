@@ -1226,6 +1226,10 @@ object CalcCapabilityPolicy {
     /** Level range both supported builds share. */
     val LEVEL_RANGE: IntRange = 1..100
 
+    /** Exact Gen I–III National Dex species and move ID bounds for [CalcRuleset.VANILLA_GEN3]. */
+    const val GEN3_MAX_SPECIES_ID: Int = 386
+    const val GEN3_MAX_MOVE_ID: Int = 354
+
     /**
      * The status conditions the engine models for the generation III pipeline.
      *
@@ -2809,7 +2813,14 @@ object CalcCapabilityPolicy {
         // The bridge selects content by name. If a name is not in this build's pinned data, the
         // engine would fall back to its own record and produce a confident number from another
         // game's base stats, typing, or base power.
+        // For VANILLA_GEN3, Gen3VanillaDataPack falls back to SpeciesDatabase/MoveDatabase (which
+        // carry Gen 4+ records for display); bound VANILLA_GEN3 strictly to Gen I–III National Dex
+        // species (1..386) and moves (1..354) so post-Gen-3 content fails closed.
         fun speciesKnown(name: String, id: Int?, override: CalcSpeciesOverride?): Boolean {
+            if (capability.ruleset == CalcRuleset.VANILLA_GEN3) {
+                val species = pack.getSpeciesByName(name)
+                return species != null && species.id in 1..GEN3_MAX_SPECIES_ID
+            }
             if (pack.hasSpeciesByName(name)) return true
             if (capability.ruleset != CalcRuleset.HNS_2_0_5 || id == null || override == null) return false
             return override == CalcDataOverrides.buildSpeciesOverride(
@@ -2819,7 +2830,13 @@ object CalcCapabilityPolicy {
             !speciesKnown(request.defender.species, request.hnsLiveBattleState?.defenderSpeciesId, request.defenderOverride)) {
             limitations.add(CalcLimitation.SPECIES_NOT_IN_PINNED_DATA)
         }
-        if (!pack.hasMoveByName(request.move.name)) {
+        val moveKnown = if (capability.ruleset == CalcRuleset.VANILLA_GEN3) {
+            val move = pack.getMoveByName(request.move.name)
+            move != null && move.id in 1..GEN3_MAX_MOVE_ID
+        } else {
+            pack.hasMoveByName(request.move.name)
+        }
+        if (!moveKnown) {
             limitations.add(CalcLimitation.MOVE_NOT_IN_PINNED_DATA)
         }
 

@@ -91,6 +91,7 @@ class CalcEngineFamilyRoutingTest {
             assertTrue("Non-Gen-3 species must fail closed for ${profile.id}", modernOutcome is CalcRequestOutcome.Refused)
             val refused = modernOutcome as CalcRequestOutcome.Refused
             assertTrue(CalcLimitation.SPECIES_NOT_IN_PINNED_DATA in refused.verdict.blockingLimitations)
+            assertTrue(CalcLimitation.MOVE_NOT_IN_PINNED_DATA in refused.verdict.blockingLimitations)
 
             // Split-mechanics or unverified variants fail closed.
             assertNull(CalcCapabilityPolicy.capabilityFor(profile.copy(hasPhysSpecSplit = true)))

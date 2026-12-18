@@ -147,10 +147,15 @@ data class SpeciesTableSpec(
     val inlineNameIsPointer: Boolean = false,
     /**
      * False when only stride, type offsets, and species names are statically verified (e.g.,
-     * R.O.W.E. v2.1.9.1 `rowe_data_contract.json`). Unverified base-stat offsets are not read,
-     * base stats remain `0`, and `RuntimeRomDataPack.isSpeciesAuthoritative` stays `false`.
+     * unverified ROM contracts). Unverified base-stat offsets are not read, base stats remain `0`,
+     * and `RuntimeRomDataPack.isSpeciesAuthoritative` stays `false`.
      */
-    val baseStatsVerified: Boolean = true
+    val baseStatsVerified: Boolean = true,
+    /**
+     * True when the six base-stat fields are little-endian `u16` (2 bytes each, values `0..255`)
+     * instead of `u8` (e.g. R.O.W.E. v2.1.9.1 `gBaseStats` at `+0/+2/+4/+6/+8/+10`).
+     */
+    val baseStatsAreU16: Boolean = false
 )
 
 data class MoveTableSpec(
@@ -171,11 +176,18 @@ data class MoveTableSpec(
     val packedCombatWordOffset: Int? = null,
     val packedAccuracyWordOffset: Int? = null,
     /**
-     * False when accuracy and PP field offsets are not statically verified (e.g., R.O.W.E.
-     * v2.1.9.1 `rowe_data_contract.json`). Unverified accuracy/PP offsets are not read (`0` is
-     * stored) and `RuntimeRomDataPack.isMoveAuthoritative` stays `false`.
+     * False when accuracy and PP field offsets are not statically verified. Unverified accuracy/PP
+     * offsets are not read (`0` is stored) and `RuntimeRomDataPack.isMoveAuthoritative` stays `false`.
      */
-    val accuracyPpVerified: Boolean = true
+    val accuracyPpVerified: Boolean = true,
+    /**
+     * Optional adaptive split byte value (must be in `3..255`, only valid with
+     * [MoveCategoryRule.BYTE_FIELD], e.g. R.O.W.E. v2.1.9.1 `split == 3` for moves that switch
+     * category dynamically at runtime). Matching moves decode with `categoryVerified = false`
+     * (failing closed in the calculator) instead of rejecting the entire move table, while all
+     * other unknown split bytes still fail closed.
+     */
+    val adaptiveSplitByte: Int? = null
 )
 
 data class ItemTableSpec(
@@ -185,7 +197,13 @@ data class ItemTableSpec(
     val nameOffset: Int? = null,
     val nameMaxLength: Int? = null,
     val nameIsPointer: Boolean? = null,
-    val descPtrOffset: Int? = null
+    val descPtrOffset: Int? = null,
+    /**
+     * True by default (strict 4-byte alignment on description string target addresses). Set false
+     * only for reviewed ROMs whose `const u8 *` item descriptions are 1-byte-aligned in ROM
+     * (e.g. R.O.W.E. v2.1.9.1); the struct's 32-bit pointer field itself still requires 4-byte alignment.
+     */
+    val descPtrTargetAligned: Boolean = true
 )
 
 data class SanityProbeSpec(
@@ -497,12 +515,24 @@ object RuntimeRomTableReader {
             val spd: Int
             val populated: Boolean
             if (sSpec.baseStatsVerified) {
-                hp = u8(romBytes, rowOff + sSpec.hpOffset)
-                atk = u8(romBytes, rowOff + sSpec.atkOffset)
-                def = u8(romBytes, rowOff + sSpec.defOffset)
-                spe = u8(romBytes, rowOff + sSpec.speOffset)
-                spa = u8(romBytes, rowOff + sSpec.spaOffset)
-                spd = u8(romBytes, rowOff + sSpec.spdOffset)
+                if (sSpec.baseStatsAreU16) {
+                    hp = u16(romBytes, rowOff + sSpec.hpOffset)
+                    atk = u16(romBytes, rowOff + sSpec.atkOffset)
+                    def = u16(romBytes, rowOff + sSpec.defOffset)
+                    spe = u16(romBytes, rowOff + sSpec.speOffset)
+                    spa = u16(romBytes, rowOff + sSpec.spaOffset)
+                    spd = u16(romBytes, rowOff + sSpec.spdOffset)
+                } else {
+                    hp = u8(romBytes, rowOff + sSpec.hpOffset)
+                    atk = u8(romBytes, rowOff + sSpec.atkOffset)
+                    def = u8(romBytes, rowOff + sSpec.defOffset)
+                    spe = u8(romBytes, rowOff + sSpec.speOffset)
+                    spa = u8(romBytes, rowOff + sSpec.spaOffset)
+                    spd = u8(romBytes, rowOff + sSpec.spdOffset)
+                }
+                if (id > 0 && (hp > 255 || atk > 255 || def > 255 || spe > 255 || spa > 255 || spd > 255)) {
+                    return RuntimeRomTableResult.Unavailable("Species $id has out-of-range base stats")
+                }
                 val allZeroStats = hp == 0 && atk == 0 && def == 0 && spe == 0 && spa == 0 && spd == 0
                 if (id > 0 && !allZeroStats) {
                     if (hp == 0 || atk == 0 || def == 0 || spe == 0 || spa == 0 || spd == 0) {
@@ -653,30 +683,49 @@ object RuntimeRomTableReader {
                     ?: return RuntimeRomTableResult.Unavailable("Move $id has unmapped type ID $typeRaw")
             }
 
-            val categoryVerified = mSpec.categoryRule != MoveCategoryRule.UNVERIFIED
-            val category = when (mSpec.categoryRule) {
+            val category: MoveCategory
+            val categoryVerified: Boolean
+            when (mSpec.categoryRule) {
                 MoveCategoryRule.BY_TYPE_GEN3 -> {
-                    if (power == 0) MoveCategory.STATUS else gen3CategoryForType(moveType)
+                    category = if (power == 0) MoveCategory.STATUS else gen3CategoryForType(moveType)
+                    categoryVerified = true
                 }
                 MoveCategoryRule.BYTE_FIELD -> {
                     val splitOff = mSpec.splitOffset!!
-                    when (val splitByte = u8(romBytes, rowOff + splitOff)) {
-                        0 -> MoveCategory.PHYSICAL
-                        1 -> MoveCategory.SPECIAL
-                        2 -> MoveCategory.STATUS
-                        else -> return RuntimeRomTableResult.Unavailable("Move $id has invalid split byte $splitByte")
+                    val splitByte = u8(romBytes, rowOff + splitOff)
+                    when (splitByte) {
+                        0 -> {
+                            category = MoveCategory.PHYSICAL
+                            categoryVerified = true
+                        }
+                        1 -> {
+                            category = MoveCategory.SPECIAL
+                            categoryVerified = true
+                        }
+                        2 -> {
+                            category = MoveCategory.STATUS
+                            categoryVerified = true
+                        }
+                        else -> if (mSpec.adaptiveSplitByte != null && splitByte == mSpec.adaptiveSplitByte) {
+                            category = if (power == 0) MoveCategory.STATUS else MoveCategory.PHYSICAL
+                            categoryVerified = false
+                        } else {
+                            return RuntimeRomTableResult.Unavailable("Move $id has invalid split byte $splitByte")
+                        }
                     }
                 }
                 MoveCategoryRule.PACKED_BITFIELD -> {
-                    when (val catBits = packedCategoryRaw!!) {
+                    category = when (val catBits = packedCategoryRaw!!) {
                         0 -> MoveCategory.PHYSICAL
                         1 -> MoveCategory.SPECIAL
                         2 -> MoveCategory.STATUS
                         else -> return RuntimeRomTableResult.Unavailable("Move $id has invalid packed category $catBits")
                     }
+                    categoryVerified = true
                 }
                 MoveCategoryRule.UNVERIFIED -> {
-                    if (power == 0) MoveCategory.STATUS else MoveCategory.PHYSICAL
+                    category = if (power == 0) MoveCategory.STATUS else MoveCategory.PHYSICAL
+                    categoryVerified = false
                 }
             }
 
@@ -821,19 +870,22 @@ object RuntimeRomTableReader {
 
     private fun validateSpeciesSpecBounds(spec: SpeciesTableSpec, effectiveRomBytes: Long): String? {
         if (spec.baseStatsStride < 8) return "Species stride ${spec.baseStatsStride} is too small"
-        val statOffsets = if (spec.baseStatsVerified) {
-            listOf(
+        val statWidth = if (spec.baseStatsAreU16) 2 else 1
+        if (spec.baseStatsVerified) {
+            val baseStatOffsets = listOf(
                 spec.hpOffset, spec.atkOffset, spec.defOffset,
-                spec.speOffset, spec.spaOffset, spec.spdOffset,
-                spec.type1Offset, spec.type2Offset
+                spec.speOffset, spec.spaOffset, spec.spdOffset
             )
+            if (baseStatOffsets.any { !isFieldInStride(it, statWidth, spec.baseStatsStride) }) {
+                return "Species field offset outside stride ${spec.baseStatsStride}"
+            }
         } else {
             if (spec.namesAddress == null && spec.inlineNameOffset == null) {
                 return "Unverified base-stat species spec requires species names"
             }
-            listOf(spec.type1Offset, spec.type2Offset)
         }
-        if (statOffsets.any { !isFieldInStride(it, 1, spec.baseStatsStride) }) {
+        val typeOffsets = listOf(spec.type1Offset, spec.type2Offset)
+        if (typeOffsets.any { !isFieldInStride(it, 1, spec.baseStatsStride) }) {
             return "Species field offset outside stride ${spec.baseStatsStride}"
         }
         validateTableSpan(spec.baseStatsAddress, spec.count, spec.baseStatsStride, effectiveRomBytes, "species baseStats")
@@ -925,6 +977,14 @@ object RuntimeRomTableReader {
                 }
             }
             else -> return ResolvedMoveOffsets(error = "Unsupported layout version $layoutVersion")
+        }
+        if (spec.adaptiveSplitByte != null) {
+            if (spec.categoryRule != MoveCategoryRule.BYTE_FIELD) {
+                return ResolvedMoveOffsets(error = "adaptiveSplitByte requires BYTE_FIELD category rule")
+            }
+            if (spec.adaptiveSplitByte !in 3..255) {
+                return ResolvedMoveOffsets(error = "adaptiveSplitByte ${spec.adaptiveSplitByte} must be in [3, 255]")
+            }
         }
         validateTableSpan(spec.movesAddress, spec.count, spec.movesStride, effectiveRomBytes, "moves")
             ?.let { return ResolvedMoveOffsets(error = it) }
@@ -1047,7 +1107,15 @@ object RuntimeRomTableReader {
                 continue
             }
             val descFieldOffL = rowOffL + offsets.descPtrOffset.toLong()
-            when (val descPtrRes = readAlignedRomPointer(romBytes, effectiveRomBytes, descFieldOffL, "Item $id description")) {
+            when (
+                val descPtrRes = readAlignedRomPointer(
+                    romBytes,
+                    effectiveRomBytes,
+                    descFieldOffL,
+                    "Item $id description",
+                    requireTargetAligned = iSpec.descPtrTargetAligned
+                )
+            ) {
                 is RomPointerResult.BadPointer -> return ItemReadResult.Failure(descPtrRes.reason)
                 RomPointerResult.Null -> {
                     if (id > 0) {
@@ -1135,7 +1203,8 @@ object RuntimeRomTableReader {
         romBytes: ByteArray,
         effectiveRomBytes: Long,
         fieldOffL: Long,
-        label: String
+        label: String,
+        requireTargetAligned: Boolean = true
     ): RomPointerResult {
         if (fieldOffL < 0L || fieldOffL > effectiveRomBytes - 4L) {
             return RomPointerResult.BadPointer("$label pointer field offset $fieldOffL out of ROM bounds")
@@ -1149,7 +1218,7 @@ object RuntimeRomTableReader {
         if (ptr == 0L) {
             return RomPointerResult.Null
         }
-        if ((ptr and 3L) != 0L) {
+        if (requireTargetAligned && (ptr and 3L) != 0L) {
             return RomPointerResult.BadPointer("$label pointer 0x${ptr.toString(16)} is not 4-byte aligned")
         }
         if (ptr < ROM_BASE || ptr >= ROM_END_CAP) {

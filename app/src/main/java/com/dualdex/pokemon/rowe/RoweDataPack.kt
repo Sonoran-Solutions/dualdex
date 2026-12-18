@@ -178,11 +178,18 @@ object RoweDataPack : GameDataPack {
                 baseStatsAddress = G_BASE_STATS_ADDRESS,
                 baseStatsStride = SPECIES_BASE_STATS_STRIDE,
                 count = SPECIES_RECORD_COUNT,
+                hpOffset = 0,
+                atkOffset = 2,
+                defOffset = 4,
+                speOffset = 6,
+                spaOffset = 8,
+                spdOffset = 10,
                 type1Offset = 12,
                 type2Offset = 13,
                 namesAddress = G_SPECIES_NAMES_ADDRESS,
                 namesStride = SPECIES_NAME_STRIDE,
-                baseStatsVerified = false
+                baseStatsVerified = true,
+                baseStatsAreU16 = true
             ),
             moves = MoveTableSpec(
                 movesAddress = G_BATTLE_MOVES_ADDRESS,
@@ -190,10 +197,14 @@ object RoweDataPack : GameDataPack {
                 count = MOVE_RECORD_COUNT,
                 powerOffset = 2,
                 typeOffset = 3,
-                categoryRule = MoveCategoryRule.UNVERIFIED,
+                accuracyOffset = 4,
+                ppOffset = 5,
+                categoryRule = MoveCategoryRule.BYTE_FIELD,
+                splitOffset = 16,
                 namesAddress = G_MOVE_NAMES_ADDRESS,
                 namesStride = MOVE_NAME_STRIDE,
-                accuracyPpVerified = false
+                accuracyPpVerified = true,
+                adaptiveSplitByte = 3
             ),
             typeMapping = ROWE_TYPE_MAP,
             sanity = SanityProbeSpec(
@@ -212,7 +223,8 @@ object RoweDataPack : GameDataPack {
                 nameOffset = 0,
                 nameMaxLength = 18,
                 nameIsPointer = false,
-                descPtrOffset = 28
+                descPtrOffset = 28,
+                descPtrTargetAligned = false
             )
         ),
         generation = generation,

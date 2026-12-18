@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "id": "emerald_seaglass",
+  "cSymbol": "CONFIG_EMERALD_SEAGLASS",
+  "gameId": "GAME_EMERALD_SEAGLASS",
+  "gameName": "Pokemon Emerald Seaglass",
+  "evidence": [
+    "Phase 0B sanitized static + multiboot runtime evidence: tools/rom-evidence/evidence/emerald-seaglass-3_0.json.",
+    "Exact release ROM SHA-256 6098296dca53655bb51493658d74ba206abe6bacbbe60db8d4f497367926809f (16 MiB, RHHEXP v1.9.2).",
+    "Static Thumb analysis confirms standard encrypted 100-byte Gen III Pokemon structs (PKMN_STORAGE_EXPANSION; EncryptBoxMon/DecryptBoxMon at 0x081a92e4; gEnemyParty - gPlayerParty = 600 bytes).",
+    "3-boot title stability + 2-boot jittered (0/60 frames) party-loaded runtime observation in bundled mGBA core via production pokemon_read_player_party() verifies gPlayerPartyCount 0x02019C1D (count=1, c_reader_count=1) and checksum-valid starter decode at gPlayerParty 0x02019C20 (species 255, Lv 5, moves [10, 45])."
+  ],
+  "notes": [
+    "Root config (no base): every address is pinned to Emerald Seaglass v3.0 so vanilla Emerald edits cannot shift this build.",
+    "Battle lifecycle globals, gBattleMons, SaveBlock1, SaveBlock3, and PC storage stay undeclared (fail-closed) until verified."
+  ],
+  "fields": {
+    "player_party_offset": {"ewram": "0x19C20"},
+    "player_party_count_offset": {"ewram": "0x19C1D"},
+    "enemy_party_offset": {"ewram": "0x19E78"},
+    "enemy_party_count_offset": {"ewram": "0x19C1E"},
+    "storage_layout": "PKMN_STORAGE_EXPANSION",
+    "player_party_policy": "PARTY_DISCOVERY_AUTHORITATIVE_STATIC",
+    "has_evs": true,
+    "has_ivs": true
+  }
+}

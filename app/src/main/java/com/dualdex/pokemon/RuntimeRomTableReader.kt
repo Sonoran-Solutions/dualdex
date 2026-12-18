@@ -11,6 +11,11 @@ object Gen3TextDecoder {
     private val glyphTable: Map<Int, Char> = buildMap {
         put(0x00, ' ')
         put(0x1B, 'é')
+        put(0x2D, '&')
+        put(0x36, ';')
+        put(0x5B, '%')
+        put(0x5C, '(')
+        put(0x5D, ')')
         put(0xAB, '!')
         put(0xAC, '?')
         put(0xAD, '.')
@@ -459,6 +464,7 @@ object RuntimeRomTableReader {
         val speciesMap = LinkedHashMap<Int, SpeciesInfo>(sSpec.count)
         var nonZeroStatSpecies = 0
         var validSpeciesNames = 0
+        var validPopulatedSpeciesNames = 0
         val speciesNamesConfigured = sSpec.namesAddress != null || sSpec.inlineNameOffset != null
 
         for (id in 0 until sSpec.count) {
@@ -532,6 +538,9 @@ object RuntimeRomTableReader {
             }
 
             if (populated) {
+                if (!nameStr.isNullOrBlank()) {
+                    validPopulatedSpeciesNames++
+                }
                 speciesMap[id] = SpeciesInfo(
                     id = id,
                     name = nameStr?.takeIf { it.isNotBlank() } ?: "Species #$id",
@@ -561,7 +570,11 @@ object RuntimeRomTableReader {
             )
         }
         if (speciesNamesConfigured) {
-            val nameRatio = validSpeciesNames.toDouble() / activeSpeciesSlots
+            val nameRatio = if (sSpec.baseStatsVerified) {
+                validPopulatedSpeciesNames.toDouble() / nonZeroStatSpecies.coerceAtLeast(1)
+            } else {
+                validSpeciesNames.toDouble() / activeSpeciesSlots
+            }
             if (nameRatio < sanity.minValidDecodedNameRatio) {
                 return RuntimeRomTableResult.Unavailable(
                     "Decoded species name ratio $nameRatio below threshold ${sanity.minValidDecodedNameRatio}"
@@ -1030,6 +1043,9 @@ object RuntimeRomTableReader {
 
         for (id in 0 until iSpec.count) {
             val rowOffL = itemsBaseOffset + id.toLong() * iSpec.itemsStride.toLong()
+            if (id > 0 && isAllZeroRow(romBytes, rowOffL.toInt(), iSpec.itemsStride)) {
+                continue
+            }
             val descFieldOffL = rowOffL + offsets.descPtrOffset.toLong()
             when (val descPtrRes = readAlignedRomPointer(romBytes, effectiveRomBytes, descFieldOffL, "Item $id description")) {
                 is RomPointerResult.BadPointer -> return ItemReadResult.Failure(descPtrRes.reason)
@@ -1197,6 +1213,13 @@ object RuntimeRomTableReader {
         PokemonType.POISON, PokemonType.GROUND, PokemonType.ROCK,
         PokemonType.BUG, PokemonType.GHOST, PokemonType.STEEL -> MoveCategory.PHYSICAL
         else -> MoveCategory.SPECIAL
+    }
+
+    private fun isAllZeroRow(bytes: ByteArray, offset: Int, stride: Int): Boolean {
+        for (i in 0 until stride) {
+            if (bytes[offset + i].toInt() != 0) return false
+        }
+        return true
     }
 
     private fun u8(bytes: ByteArray, offset: Int): Int = bytes[offset].toInt() and 0xFF

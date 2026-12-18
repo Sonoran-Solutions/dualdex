@@ -445,7 +445,7 @@ class ExpansionExtractTest(unittest.TestCase):
             items_stride=80,
             include_types=False,
         )
-        # Populate RHHEXP header block at 0x1FC (version 1.10.0, moves=50, species=40, abilities=20, items=30, types=20)
+        # Populate RHHEXP header block at 0x1FC (version 1.10.0, moves=50, species=40, abilities=20, items=30, itemNameLength=20)
         struct.pack_into("<BBBBHHH", rom, 0x1FC + 6, 1, 10, 0, 0, 50, 40, 20)
         struct.pack_into("<IHH", rom, 0x1FC + 16, ee.ROM_BASE + 0x720000, 30, 20)
 
@@ -497,6 +497,8 @@ class ExpansionExtractTest(unittest.TestCase):
         report = ee.extract_expansion_tables(bytes(rom))
         self.assertEqual(report["status"], "OK")
         self.assertEqual(report["rhh_header"]["version"], "1.10.0")
+        self.assertEqual(report["rhh_header"]["item_name_length"], 20)
+        self.assertNotIn("types_count", report["rhh_header"])
         self.assertEqual(report["tables"]["gSpeciesInfo"]["stride"], 260)
         self.assertEqual(report["tables"]["gSpeciesInfo"]["count_estimate"], 40)
         self.assertEqual(report["tables"]["gSpeciesInfo"]["inline_name_offset"], 0x2C)

@@ -25,7 +25,7 @@ Verified by code, tests, committed evidence, or merged PRs on `main` (`7d13aaa`,
 | Area | State | Key references |
 |---|---|---|
 | Exact Heart & Soul 2.0.5 core integration | **Done.** Exact `Release-v2.0.5` / `1f42b74`, SHA-256 `edf76ecf…7679b`; party, data, battle lifecycle (`battleStateReadVerified = true`), location/map, bounded calculator; unsupported surfaces fail closed. | PR #167 (calculator freeze), [HNS_ISSUE_40_CLOSURE_AUDIT.md](HNS_ISSUE_40_CLOSURE_AUDIT.md) |
-| H&S calculator coverage | **Done (frozen, `ESTIMATED` ceiling).** Verified arithmetic/oracle evidence across 17 slices (422 admitted move IDs, 2,523-scenario oracle corpus); 16/16 frozen evidence hashes enforced by `check_calculator_beta_freeze.py`; production live-session ceiling remains `CalcSupport.ESTIMATED`; only correctness/beta-blocking fixes until after `0.9.0-beta.1`. | [CALCULATOR_BETA_FREEZE.md](CALCULATOR_BETA_FREEZE.md), [HNS_CALCULATOR_FINAL_PREBETA_ACCEPTANCE.md](HNS_CALCULATOR_FINAL_PREBETA_ACCEPTANCE.md) |
+| H&S calculator coverage | **Pre-beta baseline done; freeze lifted early by owner waiver (2026-12-17, `ESTIMATED` ceiling).** Verified arithmetic/oracle evidence across 17 pre-beta slices (422 admitted move IDs, 2,523-scenario oracle corpus); 422-move baseline enforced monotonically (`HnsCalculatorBetaFreezeGuardTest`) and 14 immutable pre-beta evidence hashes (incl. `corpus.json`) locked by `check_calculator_beta_freeze.py`; production live-session ceiling remains `CalcSupport.ESTIMATED`; bounded source-audited post-beta backlog work unblocked by owner waiver (`state: "lifted-by-owner"`). | [CALCULATOR_BETA_FREEZE.md](CALCULATOR_BETA_FREEZE.md), [HNS_CALCULATOR_FINAL_PREBETA_ACCEPTANCE.md](HNS_CALCULATOR_FINAL_PREBETA_ACCEPTANCE.md) |
 | H&S battle UI / move selection | **Done.** DS-style 2×2 move grid; tap-to-select moves with macro evidence; MoveRefused reporting. | PRs #176, #179, #180, [HNS_BATTLE_MOVE_SELECT_EVIDENCE.md](HNS_BATTLE_MOVE_SELECT_EVIDENCE.md) |
 | Navigator shell + in-game-style Party slots | **Done.** | PR #171, [NAVIGATOR_DESIGN.md](NAVIGATOR_DESIGN.md), [navigator/](navigator/) |
 | `#153` quick wins | **Done.** Smart fast-forward, hotkey chords, frontend launch (`FrontendLaunchActivity`), save sharing (`SaveShareStore`), GitHub Releases updater, 10 save-state slots with thumbnails, status bar, touch overlay, foe-team panel, L2/R2 quick save/load. | PR #172 (`feat/issue-153-quick-wins`), PR #170 (L2/R2) |
@@ -69,7 +69,7 @@ saves, and trustworthy live companion data for an explicitly verified ROM list.
 |---|---|---|
 | Exact Vanilla FireRed (rev 0/1) | Regression baseline; party/location + Gen 3 calculator (battle-state reads disabled on shipped profile) | Verified profile, merged, tested; native layout evidence exists (`CONFIG_FIRERED`), while shipped `vanilla_firered.json` sets `battleStateReadVerified = false` (`mayReadBattleState = false`) |
 | Exact Vanilla Emerald | Regression baseline; party/location + Gen 3 calculator (battle-state reads disabled on shipped profile) | Verified profile, merged, tested; native layout evidence exists (`CONFIG_EMERALD`), while shipped `vanilla_emerald.json` sets `battleStateReadVerified = false` (`mayReadBattleState = false`) |
-| Exact Heart & Soul 2.0.5 | Full supported companion contract (live + `ESTIMATED` bounded calculator) | Complete; frozen (`ESTIMATED` calc ceiling with verified arithmetic/oracle evidence, 16/16 frozen hashes); Thor hardware gate (`#168` / `F1` soak) remains **HOLD** per [THOR_HARDWARE_ACCEPTANCE.md](THOR_HARDWARE_ACCEPTANCE.md) |
+| Exact Heart & Soul 2.0.5 | Full supported companion contract (live + `ESTIMATED` bounded calculator) | Complete; pre-beta freeze lifted early by owner waiver on 2026-12-17 (`ESTIMATED` calc ceiling, 422-move monotonic floor + 14 hash-locked pre-beta evidence artifacts); Thor hardware gate (`#168` / `F1` soak) remains **HOLD** per [THOR_HARDWARE_ACCEPTANCE.md](THOR_HARDWARE_ACCEPTANCE.md) |
 | Exact Pokémon Unbound 2.1.1.1 | Live party/location/map-name reads + `ESTIMATED` Singles ordinary-hit calculator (or explicit exact-ROM deferral) | Party/location/map-name reader merged; `ESTIMATED` Singles calculator enabled behind exact-hash gate (`UNBOUND_CFRU_SOURCE_APPROXIMATE`); `battleStateReadVerified = false` disables live battle-state reads on shipped `unbound.json` |
 
 Every supported ROM must be documented with its exact SHA-256, and unsupported
@@ -172,8 +172,12 @@ backlog focuses on:
    and Tier-B calculator rulesets (promoting the 7 scaffold profiles + `radical_red`
    as exact-ROM evidence is captured, and deepening R.O.W.E. base-stat/move/battle
    evidence).
-4. **Calculator freeze lifted** by the owner after `0.9.0-beta.1`; new mechanic
-   coverage resumes per the exception rules in [CALCULATOR_BETA_FREEZE.md](CALCULATOR_BETA_FREEZE.md).
+4. **Calculator freeze lifted early (2026-12-17 owner waiver):** Although
+   `0.9.0-beta.1` has not yet shipped, the project owner explicitly lifted the
+   pre-beta freeze (`state: "lifted-by-owner"`) so bounded, source-audited
+   move/ability/item backlog work can proceed while monotonically preserving the
+   422-move baseline and 14 immutable pre-beta evidence hashes per
+   [CALCULATOR_BETA_FREEZE.md](CALCULATOR_BETA_FREEZE.md).
 5. **Single-screen Android layouts** and Play Store readiness.
 
 ---
@@ -182,7 +186,7 @@ backlog focuses on:
 
 | Workstream | `0.9.0-beta.1` | Waves 1–5 status (`7d13aaa` + PR 5) | Post-beta |
 |---|---|---|---|
-| Heart & Soul 2.0.5 | Complete, frozen (`ESTIMATED` calc ceiling, 16/16 frozen hashes); Thor gate (`#168` / `F1`) **HOLD** | Frozen (unchanged) | Freeze lifted by owner after release |
+| Heart & Soul 2.0.5 | Complete (`ESTIMATED` calc ceiling; freeze lifted early by owner waiver 2026-12-17, 422-move floor + 14 immutable hashes enforced); Thor gate (`#168` / `F1`) **HOLD** | Freeze lifted early by owner (`state: "lifted-by-owner"`, 2026-12-17) | Bounded source-audited move/ability/item backlog work active |
 | Unbound 2.1.1.1 | `ESTIMATED` Singles calc enabled (`unbound_calc_bundle.js`); `battleStateReadVerified = false` | Wave 1 moved calc into `unbound_calc_bundle.js`; Wave 3 fixed National Dex lookup | Exact-ROM verification / Tier A promotion |
 | FireRed / Emerald | Verify at RC time (`battleStateReadVerified = false` on shipped profiles) | `gamedata/` configs, box layouts, Live Pokédex, `RomIconDecoder` (fallback icons pending table layouts), vanilla in-place extractor, `VanillaTouchBattleController` wired (stays fail-closed until `battleStateReadVerified = true`) | Keep as regression baselines; verify battle-UI offsets |
 | R.O.W.E. (`#59`) | **Experimental / non-blocker** | **Merged (Wave 3, PR #217)** — player-only 76-byte reader + hydration | Verify base stats, move splits, and enemy/battle reads |

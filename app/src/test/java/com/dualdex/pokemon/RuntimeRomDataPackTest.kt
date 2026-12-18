@@ -241,6 +241,41 @@ class RuntimeRomDataPackTest {
     }
 
     @Test
+    fun reviewedRomConfigsAssemblesModularEntriesAndRejectsInvalidOrDuplicateHashes() {
+        val (_, configA) = fixture(expansion = true)
+        val (_, configB) = fixture(expansion = false)
+        val hashA = "A".repeat(64)
+        val hashB = "b".repeat(64)
+
+        val assembled = ReviewedRomConfigs.assemble(
+            listOf(
+                ReviewedRomConfigs.Entry(id = "hack_a", sha256 = hashA, configProvider = { configA }),
+                ReviewedRomConfigs.Entry(id = "hack_b", sha256 = hashB, configProvider = { configB })
+            )
+        )
+        assertEquals(setOf(hashA.lowercase(), hashB), assembled.keys)
+        assertEquals(configA, assembled[hashA.lowercase()])
+        assertEquals(configB, assembled[hashB])
+
+        // Invalid SHA-256 fails closed.
+        assertThrows(IllegalArgumentException::class.java) {
+            ReviewedRomConfigs.assemble(
+                listOf(ReviewedRomConfigs.Entry(id = "bad_hash", sha256 = "not-a-sha256", configProvider = { configA }))
+            )
+        }
+
+        // Duplicate SHA-256 across entries (even differing in case) fails closed.
+        assertThrows(IllegalArgumentException::class.java) {
+            ReviewedRomConfigs.assemble(
+                listOf(
+                    ReviewedRomConfigs.Entry(id = "hack_a", sha256 = hashA, configProvider = { configA }),
+                    ReviewedRomConfigs.Entry(id = "hack_dup", sha256 = hashA.lowercase(), configProvider = { configB })
+                )
+            )
+        }
+    }
+
+    @Test
     fun vanillaGen3HydrationMapsInternalRow277ToNationalDex252WithoutMisidentification() {
         val speciesCount = 412
         val moveCount = 17

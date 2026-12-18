@@ -113,9 +113,17 @@ const GameMemoryConfig* pokemon_get_game_config(GbaGameId game_id) {
         case GAME_RADICAL_RED: return &CONFIG_RADICAL_RED;
         case GAME_UNBOUND: return &CONFIG_UNBOUND;
         case GAME_ROWE_2_1_9_1: return &CONFIG_ROWE_2_1_9_1;
-        // Fail closed: an unknown game has no memory layout. Returning a FireRed configuration
-        // here would silently reinterpret arbitrary ROM memory as FireRed and is exactly the
+        // Fail closed: unknown or pre-allocated Wave 2 IDs without a generated
+        // gamedata/gen3/<hack>.json config have no memory layout. Returning another game's
+        // configuration here would silently reinterpret arbitrary ROM memory and is exactly the
         // fail-open behaviour this boundary exists to prevent.
+        case GAME_EMERALD_LEGACY:
+        case GAME_EMERALD_KAIZO:
+        case GAME_EMERALD_IMPERIUM:
+        case GAME_EMERALD_SEAGLASS:
+        case GAME_POKEMON_LAZARUS:
+        case GAME_GS_CHRONICLES:
+        case GAME_POKEMON_ODYSSEY:
         case GAME_UNKNOWN:
         default: return NULL;
     }

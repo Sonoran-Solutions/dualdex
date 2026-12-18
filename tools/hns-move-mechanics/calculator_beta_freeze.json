@@ -103,7 +103,10 @@
     "caveatedEstimate": 462,
     "displayableLeadPairs": "684/1302"
   },
-  "state": "effective-on-reviewed-PR-merge",
+  "state": "lifted-by-owner",
+  "liftedBy": "project-owner",
+  "liftedDate": "2026-12-17",
+  "liftNote": "Pre-beta H&S calculator freeze explicitly lifted early by project-owner waiver on 2026-12-17 (waiving the post-0.9.0-beta.1 precondition) for post-beta move/ability/item backlog work. The 422 admittedMoves remain enforced monotonically as a no-regression floor alongside 14 hash-locked immutable pre-beta evidence artifacts (including corpus.json).",
   "admittedMoves": {
     "1": "ORDINARY_PROVEN_EQUIVALENT",
     "2": "ORDINARY_PROVEN_EQUIVALENT",

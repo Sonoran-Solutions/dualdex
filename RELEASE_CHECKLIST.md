@@ -12,14 +12,14 @@ Before working down the individual tasks, keep the following release-level rules
 
 ### Scope and Product Focus
 
-- **H&S calculator feature freeze (takes effect automatically on merge of PR #167; remains active until explicitly lifted by the project owner after the public `0.9.0-beta.1` release).**
-  - The H&S calculator has completed its planned pre-beta feature development. New mechanic coverage is deferred until after the first public beta.
-  - Only correctness and beta-blocking fixes are allowed during the freeze. Follow the exception rules in [docs/CALCULATOR_BETA_FREEZE.md](docs/CALCULATOR_BETA_FREEZE.md) §3.
-  - Do not start another calculator slice. Future agents should work on general beta hardening (AYN Thor acceptance, save protection and recovery, presentation verification, controller shortcuts, and release-candidate validation), not another damage-mechanic coverage slice.
-  - Only the project owner may lift the freeze, and only after the public beta release.
+- **H&S calculator feature freeze (lifted early by explicit project-owner waiver on 2026-12-17; `state: "lifted-by-owner"`).**
+  - The H&S calculator completed its planned pre-beta feature set (422 admitted move IDs, 2,523-scenario oracle corpus) under PR #167. Although `0.9.0-beta.1` has not yet shipped, the project owner explicitly waived the post-beta precondition on **2026-12-17** so bounded, source-audited move/ability/item backlog work can proceed alongside beta hardening.
+  - The 422-move `0.9.0-beta.1` admitted set remains enforced monotonically as a no-regression floor (`HnsCalculatorBetaFreezeGuardTest`), and all 14 immutable pre-beta evidence artifacts (including `corpus.json`) remain SHA-256 hash-locked (`check_calculator_beta_freeze.py`). See [docs/CALCULATOR_BETA_FREEZE.md](docs/CALCULATOR_BETA_FREEZE.md).
+  - Every new post-beta move, ability, or item admission still requires source audit against the pinned H&S 2.0.5 commit, oracle/unit evidence, and fail-closed refusal of unmodelled interactions.
+  - General beta hardening gates (AYN Thor acceptance, save protection and recovery, presentation verification, controller shortcuts, and release-candidate validation) remain open and unwaived.
 - [ ] **Feature-freeze major additions until the beta blockers are complete.**
   - Do not add new major companion features, broad single-screen work, ads, cloud saves, or speculative emulator features during hardening.
-  - H&S 2.0.5 is complete (calculator frozen at an `ESTIMATED` live-session ceiling); Unbound production calculator `ESTIMATED` mode (Singles ordinary-hit, exact-hash gated, `battleStateReadVerified = false`) is enabled, and remaining compatibility work is either keeping that scoped `ESTIMATED` / live-battle-disabled beta posture documented or completing exact-ROM verification.
+  - H&S 2.0.5 retains an `ESTIMATED` live-session calculator ceiling (pre-beta freeze lifted early by owner waiver on 2026-12-17 with the 422-move baseline monotonically preserved); Unbound production calculator `ESTIMATED` mode (Singles ordinary-hit, exact-hash gated, `battleStateReadVerified = false`) is enabled, and remaining compatibility work is either keeping that scoped `ESTIMATED` / live-battle-disabled beta posture documented or completing exact-ROM verification.
   - **Owner decision:** R.O.W.E. (#59) and quota-aware cloud backup (#186/#194) are deferred to post-beta; they are no longer beta prerequisites.
   - Put other good new ideas into issues/backlog instead of expanding the beta scope.
 - [ ] Keep the initial beta promise narrow:

@@ -24,7 +24,15 @@ typedef enum {
     GAME_RADICAL_RED,    // CFRU FireRed hack
     GAME_HEART_AND_SOUL, // pokeemerald-expansion Heart & Soul 2.0
     GAME_UNBOUND,        // CFRU FireRed hack (Pokemon Unbound)
-    GAME_ROWE_2_1_9_1 = 10 // pokeemerald-expansion R.O.W.E. v2.1.9.1 Experimental (76-byte packed player party)
+    GAME_ROWE_2_1_9_1 = 10, // pokeemerald-expansion R.O.W.E. v2.1.9.1 Experimental (76-byte packed player party)
+    // Pre-allocated Wave 2 ROM hack slots (fail closed until gamedata/gen3/<hack>.json lands)
+    GAME_EMERALD_LEGACY = 11,
+    GAME_EMERALD_KAIZO = 12,
+    GAME_EMERALD_IMPERIUM = 13,
+    GAME_EMERALD_SEAGLASS = 14,
+    GAME_POKEMON_LAZARUS = 15,
+    GAME_GS_CHRONICLES = 16,
+    GAME_POKEMON_ODYSSEY = 17
 } GbaGameId;
 
 /**

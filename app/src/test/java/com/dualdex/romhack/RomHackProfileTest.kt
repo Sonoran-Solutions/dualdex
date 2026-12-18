@@ -108,8 +108,23 @@ class RomHackProfileTest {
         val profiles = loadBundledProfiles()
         val nativeIds = nativeGameIds()
 
-        assertEquals(GbaGame.values().map { "GAME_${it.name}" }.toSet() + "GAME_ROWE_2_1_9_1", nativeIds.keys)
+        val reservedWave2NativeIds = mapOf(
+            "GAME_EMERALD_LEGACY" to 11,
+            "GAME_EMERALD_KAIZO" to 12,
+            "GAME_EMERALD_IMPERIUM" to 13,
+            "GAME_EMERALD_SEAGLASS" to 14,
+            "GAME_POKEMON_LAZARUS" to 15,
+            "GAME_GS_CHRONICLES" to 16,
+            "GAME_POKEMON_ODYSSEY" to 17
+        )
+        assertEquals(
+            GbaGame.values().map { "GAME_${it.name}" }.toSet() + "GAME_ROWE_2_1_9_1" + reservedWave2NativeIds.keys,
+            nativeIds.keys
+        )
         assertEquals(10, nativeIds.getValue("GAME_ROWE_2_1_9_1"))
+        reservedWave2NativeIds.forEach { (symbol, expectedId) ->
+            assertEquals("Pre-allocated Wave 2 native ID $symbol", expectedId, nativeIds.getValue(symbol))
+        }
         GbaGame.values().forEach { game ->
             assertEquals("${game.name} Kotlin/native mapping", nativeIds.getValue("GAME_${game.name}"), game.id)
         }

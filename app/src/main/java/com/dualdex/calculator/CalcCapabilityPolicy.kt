@@ -2,9 +2,9 @@ package com.dualdex.calculator
 
 import com.dualdex.pokemon.GameDataPack
 import com.dualdex.pokemon.GameDataPackRegistry
+import com.dualdex.pokemon.Gen3VanillaDataPack
 import com.dualdex.pokemon.hasMoveByName
 import com.dualdex.pokemon.hasSpeciesByName
-import com.dualdex.pokemon.rowe.RoweDataPack
 import com.dualdex.pokemon.unbound.UnboundDataPack
 import com.dualdex.pokemon.unbound.UnboundSpeciesTable
 import com.dualdex.romhack.RomHackProfile
@@ -51,6 +51,16 @@ enum class CalcLimitation {
 
     /** Tier-B engine estimate for ordinary single hits in Singles on verified Expansion/CFRU hacks. */
     TIER_B_ESTIMATED_ENGINE,
+
+    /**
+     * Verified non-retail Gen III (`Vanilla`/`pokeemerald`) ROM hack routed to the Generation III
+     * calculator pipeline as an estimate because hack-specific stat/move/ability edits are not
+     * individually audited.
+     */
+    VANILLA_GEN3_HACK_ESTIMATED,
+
+    /** Non-retail Gen III hack calculator authorization requires an exact SHA-256 verified ROM. */
+    VANILLA_GEN3_HACK_ROM_NOT_EXACT_VERIFIED,
 
     /** Tier-B calculator authorization requires an exact SHA-256 verified ROM. */
     TIER_B_ROM_NOT_EXACT_VERIFIED,
@@ -616,6 +626,7 @@ enum class CalcLimitation {
             UNBOUND_CFRU_SOURCE_APPROXIMATE,
             UNBOUND_PARTY_OPERANDS_ASSUMED,
             TIER_B_ESTIMATED_ENGINE,
+            VANILLA_GEN3_HACK_ESTIMATED,
             ROM_NOT_EXACT_VERIFIED,
             BUILDS_NOT_HASH_VERIFIED,
             ABILITY_NOT_MODELLED,
@@ -632,6 +643,7 @@ enum class CalcLimitation {
             UNBOUND_LIVE_BATTLE_STATE_UNAVAILABLE,
             UNBOUND_MODIFIER_NOT_MODELLED,
             TIER_B_ROM_NOT_EXACT_VERIFIED,
+            VANILLA_GEN3_HACK_ROM_NOT_EXACT_VERIFIED,
             TIER_B_MOVE_NOT_MODELLED,
             TIER_B_MODIFIER_NOT_MODELLED,
             CHALLENGE_SETTINGS_UNREADABLE,
@@ -951,6 +963,10 @@ data class CalcCapabilityVerdict(
                 "the ability or held item is outside the supported Unbound calculator inputs"
             CalcLimitation.TIER_B_ESTIMATED_ENGINE ->
                 "Tier-B engine estimate for ordinary single hits in Singles (abilities, held items, and hack-specific overrides are not verified)"
+            CalcLimitation.VANILLA_GEN3_HACK_ESTIMATED ->
+                "Gen III hack estimate using the vanilla Generation III damage pipeline (hack-specific stat, move, or ability edits are not individually audited)"
+            CalcLimitation.VANILLA_GEN3_HACK_ROM_NOT_EXACT_VERIFIED ->
+                "the running ROM must match a verified SHA-256 hash for this Gen III hack"
             CalcLimitation.TIER_B_ROM_NOT_EXACT_VERIFIED ->
                 "the running ROM must match a verified SHA-256 hash for Tier-B calculation"
             CalcLimitation.TIER_B_MOVE_NOT_MODELLED ->
@@ -1216,6 +1232,10 @@ object CalcCapabilityPolicy {
     /** Level range both supported builds share. */
     val LEVEL_RANGE: IntRange = 1..100
 
+    /** Exact Gen I–III National Dex species and move ID bounds for [CalcRuleset.VANILLA_GEN3]. */
+    const val GEN3_MAX_SPECIES_ID: Int = 386
+    const val GEN3_MAX_MOVE_ID: Int = 354
+
     /**
      * The status conditions the engine models for the generation III pipeline.
      *
@@ -1286,6 +1306,14 @@ object CalcCapabilityPolicy {
     const val HNS_PINNED_COMMIT = "1f42b74dff0e9fe942419845d040663dd829a973"
     const val HNS_LABEL = "Pokemon Heart & Soul 2.0.5 (Release-v2.0.5, $HNS_PINNED_COMMIT)"
 
+    /** Explicit allowlist of Tier-B-compatible pack IDs actually resolved by [GameDataPackRegistry]. */
+    private val TIER_B_COMPATIBLE_PACK_IDS: Set<String> = setOf(
+        "modern",
+        "modern_cfru",
+        "cfru",
+        "rowe_2_1_9_1"
+    )
+
     private val UNSUPPORTED_CAPABILITY = CalcCapability(
         ruleset = CalcRuleset.VANILLA_GEN3,
         mechanicsGeneration = 3,
@@ -1304,10 +1332,14 @@ object CalcCapabilityPolicy {
      */
     fun capabilityFor(profile: RomHackProfile): CalcCapability? {
         val packId = profile.gameDataPackId?.trim()?.lowercase()
-        val expansionEngine = profile.engine.trim().equals(HNS_ENGINE, ignoreCase = true)
+        val engine = profile.engine.trim()
+        val vanillaOrPokeemeraldEngine = engine.equals("Vanilla", ignoreCase = true) ||
+            engine.equals("pokeemerald", ignoreCase = true)
+        val expansionEngine = engine.equals(HNS_ENGINE, ignoreCase = true)
+        val cfruEngine = engine.equals("CFRU", ignoreCase = true)
 
         if (profile.id == "unbound" && profile.gameDataPackId == UnboundDataPack.id &&
-            profile.engine.equals("CFRU", ignoreCase = true) && profile.hasPhysSpecSplit
+            cfruEngine && profile.hasPhysSpecSplit
         ) {
             return CalcCapability(
                 ruleset = CalcRuleset.UNBOUND_CFRU,
@@ -1343,8 +1375,9 @@ object CalcCapabilityPolicy {
             )
         }
 
-        // Exact vanilla Gen III only. A split-mechanics vanilla build, a CFRU hack, or any other
-        // unnamed ROM must not inherit these numbers: it gets its own row or nothing.
+        // Exact retail vanilla Gen III only. A split-mechanics vanilla build, a CFRU hack, or any
+        // other unnamed ROM must not inherit verified vanilla status: it gets its own engine-family
+        // row or nothing.
         if (profile.isSupportedVanillaGen3() && !profile.hasPhysSpecSplit) {
             return CalcCapability(
                 ruleset = CalcRuleset.VANILLA_GEN3,
@@ -1358,64 +1391,64 @@ object CalcCapabilityPolicy {
             )
         }
 
-        if (profile.id.equals("rowe", ignoreCase = true)) {
-            if (packId == RoweDataPack.id &&
-                expansionEngine &&
-                profile.isVerified &&
-                profile.memoryLayoutVerified &&
-                profile.sha256Hashes.isNotEmpty() &&
-                profile.hasPhysSpecSplit &&
-                profile.customSpecies.isEmpty()
-            ) {
-                return CalcCapability(
-                    ruleset = CalcRuleset.EXPANSION_TIER_B,
-                    mechanicsGeneration = 8,
-                    contentSource = RoweDataPack.id,
-                    ceiling = CalcSupport.ESTIMATED,
-                    alwaysLimitations = listOf(CalcLimitation.TIER_B_ESTIMATED_ENGINE),
-                    label = "${profile.name} (Expansion Tier-B)"
-                )
-            }
-            return null
-        }
-
-        // Tier-B modular ESTIMATED rulesets for verified pokeemerald-expansion and CFRU hacks
-        // that are not already owned by a bespoke ruleset or custom species overlay.
+        // Engine-family routing for verified exact-SHA-256 profiles that are not owned by a
+        // bespoke exact-oracle ruleset or custom-species overlay:
+        //   - Vanilla / pokeemerald (!hasPhysSpecSplit) -> VANILLA_GEN3 (ESTIMATED)
+        //   - CFRU (hasPhysSpecSplit)                   -> CFRU_TIER_B (ESTIMATED)
+        //   - pokeemerald-expansion (hasPhysSpecSplit)  -> EXPANSION_TIER_B (ESTIMATED)
         val isBespokeProfileId = profile.id.isBlank() ||
             RomHackProfile.isUnsupportedPlaceholder(profile) ||
             profile.id.equals("heart_and_soul", ignoreCase = true) ||
             profile.id.equals("unbound", ignoreCase = true) ||
-            profile.id.equals("rowe", ignoreCase = true) ||
             profile.id.startsWith("vanilla_", ignoreCase = true)
-        val isTierBCompatiblePack = packId == null || packId in setOf("modern", "modern_cfru", "cfru")
-        val cfruEngine = profile.engine.trim().equals("CFRU", ignoreCase = true)
+        val isBespokeOtherPack = packId in setOf(
+            HNS_DATA_PACK_ID, "heart_and_soul", "hns", UnboundDataPack.id
+        )
+        val isTierBCompatiblePack = packId == null || packId in TIER_B_COMPATIBLE_PACK_IDS
         if (!isBespokeProfileId &&
-            isTierBCompatiblePack &&
+            !isBespokeOtherPack &&
             profile.isVerified &&
             profile.memoryLayoutVerified &&
             profile.sha256Hashes.isNotEmpty() &&
-            profile.hasPhysSpecSplit &&
             profile.customSpecies.isEmpty()
         ) {
-            if (expansionEngine) {
+            if (vanillaOrPokeemeraldEngine && !profile.hasPhysSpecSplit) {
                 return CalcCapability(
-                    ruleset = CalcRuleset.EXPANSION_TIER_B,
-                    mechanicsGeneration = 8,
-                    contentSource = "modern_tier_b",
+                    ruleset = CalcRuleset.VANILLA_GEN3,
+                    mechanicsGeneration = 3,
+                    contentSource = "gen3_vanilla",
                     ceiling = CalcSupport.ESTIMATED,
-                    alwaysLimitations = listOf(CalcLimitation.TIER_B_ESTIMATED_ENGINE),
-                    label = "${profile.name} (Expansion Tier-B)"
+                    alwaysLimitations = listOf(CalcLimitation.VANILLA_GEN3_HACK_ESTIMATED),
+                    label = "${profile.name} (Generation III)"
                 )
             }
-            if (cfruEngine) {
-                return CalcCapability(
-                    ruleset = CalcRuleset.CFRU_TIER_B,
-                    mechanicsGeneration = 8,
-                    contentSource = "modern_tier_b",
-                    ceiling = CalcSupport.ESTIMATED,
-                    alwaysLimitations = listOf(CalcLimitation.TIER_B_ESTIMATED_ENGINE),
-                    label = "${profile.name} (CFRU Tier-B)"
-                )
+            if (profile.hasPhysSpecSplit &&
+                isTierBCompatiblePack &&
+                GameDataPackRegistry.getForProfile(profile) !== Gen3VanillaDataPack
+            ) {
+                val contentSource = packId
+                    ?.takeIf { it.isNotBlank() && it !in setOf("modern", "modern_cfru", "cfru") }
+                    ?: "modern_tier_b"
+                if (expansionEngine) {
+                    return CalcCapability(
+                        ruleset = CalcRuleset.EXPANSION_TIER_B,
+                        mechanicsGeneration = 8,
+                        contentSource = contentSource,
+                        ceiling = CalcSupport.ESTIMATED,
+                        alwaysLimitations = listOf(CalcLimitation.TIER_B_ESTIMATED_ENGINE),
+                        label = "${profile.name} (Expansion Tier-B)"
+                    )
+                }
+                if (cfruEngine) {
+                    return CalcCapability(
+                        ruleset = CalcRuleset.CFRU_TIER_B,
+                        mechanicsGeneration = 8,
+                        contentSource = contentSource,
+                        ceiling = CalcSupport.ESTIMATED,
+                        alwaysLimitations = listOf(CalcLimitation.TIER_B_ESTIMATED_ENGINE),
+                        label = "${profile.name} (CFRU Tier-B)"
+                    )
+                }
             }
         }
 
@@ -1474,9 +1507,7 @@ object CalcCapabilityPolicy {
             }
             val exact = profile.isVerified && profile.memoryLayoutVerified &&
                 profile.customSpecies.isEmpty() &&
-                isExactRuntimeVerified(profile, trust) &&
-                (!profile.id.equals("rowe", ignoreCase = true) ||
-                    RoweDataPack.ROM_SHA256.equals(trust?.activeRomSha256, ignoreCase = true))
+                isExactRuntimeVerified(profile, trust)
             if (!exact) limitations += CalcLimitation.TIER_B_ROM_NOT_EXACT_VERIFIED
             val authorizedRequest = if (limitations.any { it.blocksCalculation }) {
                 null
@@ -1700,7 +1731,11 @@ object CalcCapabilityPolicy {
         }
 
         if (!isExactRuntimeVerified(profile, trust)) {
-            limitations.add(CalcLimitation.ROM_NOT_EXACT_VERIFIED)
+            if (capability.ruleset == CalcRuleset.VANILLA_GEN3 && capability.ceiling != CalcSupport.VERIFIED) {
+                limitations.add(CalcLimitation.VANILLA_GEN3_HACK_ROM_NOT_EXACT_VERIFIED)
+            } else {
+                limitations.add(CalcLimitation.ROM_NOT_EXACT_VERIFIED)
+            }
         }
 
         val ignoredMechanics = collectIgnoredMechanics(
@@ -2786,13 +2821,24 @@ object CalcCapabilityPolicy {
         abilityDecisions: MutableList<HnsAbilityRequestDecision>,
         itemDecisions: MutableList<HnsItemRequestDecision>
     ) {
-        val pack = GameDataPackRegistry.getForProfile(profile)
+        val pack = if (capability.ruleset == CalcRuleset.VANILLA_GEN3) {
+            Gen3VanillaDataPack
+        } else {
+            GameDataPackRegistry.getForProfile(profile)
+        }
         val selectedStrikeModelled = if (capability.ruleset == CalcRuleset.HNS_2_0_5) hnsSelectedStrikeModelled(pack, request) else null
 
         // The bridge selects content by name. If a name is not in this build's pinned data, the
         // engine would fall back to its own record and produce a confident number from another
         // game's base stats, typing, or base power.
+        // For VANILLA_GEN3, Gen3VanillaDataPack falls back to SpeciesDatabase/MoveDatabase (which
+        // carry Gen 4+ records for display); bound VANILLA_GEN3 strictly to Gen I–III National Dex
+        // species (1..386) and moves (1..354) so post-Gen-3 content fails closed.
         fun speciesKnown(name: String, id: Int?, override: CalcSpeciesOverride?): Boolean {
+            if (capability.ruleset == CalcRuleset.VANILLA_GEN3) {
+                val species = pack.getSpeciesByName(name)
+                return species != null && species.id in 1..GEN3_MAX_SPECIES_ID
+            }
             if (pack.hasSpeciesByName(name)) return true
             if (capability.ruleset != CalcRuleset.HNS_2_0_5 || id == null || override == null) return false
             return override == CalcDataOverrides.buildSpeciesOverride(
@@ -2802,7 +2848,13 @@ object CalcCapabilityPolicy {
             !speciesKnown(request.defender.species, request.hnsLiveBattleState?.defenderSpeciesId, request.defenderOverride)) {
             limitations.add(CalcLimitation.SPECIES_NOT_IN_PINNED_DATA)
         }
-        if (!pack.hasMoveByName(request.move.name)) {
+        val moveKnown = if (capability.ruleset == CalcRuleset.VANILLA_GEN3) {
+            val move = pack.getMoveByName(request.move.name)
+            move != null && move.id in 1..GEN3_MAX_MOVE_ID
+        } else {
+            pack.hasMoveByName(request.move.name)
+        }
+        if (!moveKnown) {
             limitations.add(CalcLimitation.MOVE_NOT_IN_PINNED_DATA)
         }
 
@@ -2945,7 +2997,8 @@ object CalcCapabilityPolicy {
         profile.id.isBlank() -> "no active ROM profile; no calculator capability is documented"
         profile.customSpecies.isNotEmpty() ->
             "profile '${profile.id}' defines custom species; no calculator capability is documented for it"
-        profile.engine.equals("Vanilla", ignoreCase = true) && profile.hasPhysSpecSplit ->
+        (profile.engine.equals("Vanilla", ignoreCase = true) ||
+            profile.engine.equals("pokeemerald", ignoreCase = true)) && profile.hasPhysSpecSplit ->
             "profile '${profile.id}' is a split-mechanics vanilla build; no calculator capability is documented for it"
         !profile.isVerified || !profile.memoryLayoutVerified ->
             "profile '${profile.id}' is not a verified build; no calculator capability is documented for it"

@@ -37,7 +37,7 @@ class Wave2CfruPackTest {
     private fun exactTrust(profile: RomHackProfile): RuntimeRomTrust {
         val hash = profile.sha256Hashes.single()
         return RuntimeRomTrust(
-            matchMethod = ProfileMatchMethod.EXACT_HASH,
+            matchMethod = ProfileMatchMethod.EXACT_SHA256,
             detectedSha256 = hash,
             activeRomSha256 = hash,
             profileVerified = profile.isVerified,

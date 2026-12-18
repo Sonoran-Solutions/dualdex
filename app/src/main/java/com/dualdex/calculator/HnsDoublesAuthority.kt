@@ -67,6 +67,10 @@ internal object HnsDoublesAuthority {
         if (live.any { it.effectiveAbility == 279 || it.semiInvulnerable == 6 })
             return null to CalcLimitation.HNS_DOUBLES_SELECTED_TARGET_UNRESOLVED
         val move = HeartAndSoul205DataPack.getMoveByName(request.move.name)
+        if (move != null && HnsPostBetaMoveAuthority.isPostBetaCategory(
+                HnsMoveMechanicsRegistry.classify(move.id).category
+            )
+        ) return null to CalcLimitation.HNS_MOVE_MECHANICS_NOT_MODELLED
         if (move?.id?.let { "ignoresTargetAbility" in Hns205MoveEffects.immunityFlagsById[it].orEmpty() } == true)
             return null to CalcLimitation.HNS_DOUBLES_SUPPRESSION_UNRESOLVED
         val target = move?.id?.let { Hns205MoveEffects.targetClassByMoveId[it] }

@@ -339,8 +339,42 @@ const HNS_BREAKABLE_DEFENDER_ABILITIES = new Set([
   'Soundproof', 'Bulletproof', 'Wind Rider',
   'Queenly Majesty', 'Dazzling', 'Armor Tail',
   'Heatproof', 'Water Bubble',
-  'Filter', 'Solid Rock', 'Multiscale', 'Ice Scales', 'Punk Rock', 'Fur Coat', 'Fluffy'
+  'Filter', 'Solid Rock', 'Multiscale', 'Ice Scales', 'Punk Rock', 'Fur Coat', 'Fluffy',
+  'Unaware'
 ]);
+
+// Post-beta H&S 2.0.5 fixed/level/HP-scaled/situational/Mortal Spin descriptor specs.
+// Every move ID, effect, contact, Sheer Force, and base power matches pinned src/data/moves_info.h.
+const HNS_FIXED_DAMAGE_SPECS = {
+  49:  { name: 'sonic boom',   effect: 'EFFECT_FIXED_HP_DAMAGE',      makesContact: false, kind: 'fixed_hp',      amount: 20, scope: 'Fixed HP damage (20 HP).' },
+  69:  { name: 'seismic toss', effect: 'EFFECT_LEVEL_DAMAGE',         makesContact: true,  kind: 'level',         amount: 0,  scope: 'Fixed level-based damage (equals attacker level).' },
+  82:  { name: 'dragon rage',  effect: 'EFFECT_FIXED_HP_DAMAGE',      makesContact: false, kind: 'fixed_hp',      amount: 40, scope: 'Fixed HP damage (40 HP).' },
+  101: { name: 'night shade',  effect: 'EFFECT_LEVEL_DAMAGE',         makesContact: false, kind: 'level',         amount: 0,  scope: 'Fixed level-based damage (equals attacker level).' },
+  162: { name: 'super fang',   effect: 'EFFECT_FIXED_PERCENT_DAMAGE', makesContact: true,  kind: 'half_target_hp', amount: 0, scope: 'Fixed 50% current target HP damage (minimum 1).' }
+};
+const HNS_HP_SCALED_SPECS = {
+  175: { name: 'flail',       effect: 'EFFECT_FLAIL',                 makesContact: true,  kind: 'flail' },
+  179: { name: 'reversal',    effect: 'EFFECT_FLAIL',                 makesContact: true,  kind: 'flail' },
+  284: { name: 'eruption',    effect: 'EFFECT_POWER_BASED_ON_USER_HP', makesContact: false, kind: 'user_hp', power: 150 },
+  323: { name: 'water spout', effect: 'EFFECT_POWER_BASED_ON_USER_HP', makesContact: false, kind: 'user_hp', power: 150 }
+};
+const HNS_SITUATIONAL_SPECS = {
+  228: { name: 'pursuit',      effect: 'EFFECT_PURSUIT',      makesContact: true, power: 40 },
+  372: { name: 'assurance',    effect: 'EFFECT_ASSURANCE',    makesContact: true, power: 60 },
+  387: { name: 'last resort',  effect: 'EFFECT_LAST_RESORT',  makesContact: true, power: 140 },
+  389: { name: 'sucker punch', effect: 'EFFECT_SUCKER_PUNCH', makesContact: true, power: 70 }
+};
+const HNS_MORTAL_SPIN_SPEC = { id: 794, name: 'mortal spin', effect: 'EFFECT_RAPID_SPIN', makesContact: true, power: 30 };
+
+function hnsFlailBasePower(hp, maxHp) {
+  const hpFraction = Math.floor((48 * hp) / maxHp);
+  if (hpFraction <= 1) return 200;
+  if (hpFraction <= 4) return 150;
+  if (hpFraction <= 9) return 100;
+  if (hpFraction <= 16) return 80;
+  if (hpFraction <= 32) return 40;
+  return 20;
+}
 
 // One source-backed IsMoveMakingContact decision shared by Tough Claws and Fluffy.
 // Shell Side Arm is EFFECT_SHELL_SIDE_ARM and remains outside the ordinary request gate.
@@ -353,6 +387,10 @@ function hnsContactAuthority(move, attacker, input) {
           hnsMoveMetadata.moves[String(id)]?.semiInvulnerablePreview === true ||
         input.move?.hnsMoveEffect === 'EFFECT_HIT_ESCAPE' && input.move?.hnsMoveFamily === 'FIXED_SINGLE_HIT_ESCAPE' && hnsMoveMetadata.moves[String(id)]?.fixedSingleHitEscape === true ||
         input.move?.hnsMoveEffect === 'EFFECT_RAPID_SPIN' && input.move?.hnsMoveFamily === 'FIXED_SINGLE_HIT_RAPID_SPIN' && hnsMoveMetadata.moves[String(id)]?.fixedSingleHitRapidSpin === true ||
+        id === 794 && input.move?.hnsMoveEffect === 'EFFECT_RAPID_SPIN' && (input.move?.hnsMoveFamily === undefined || input.move?.hnsMoveFamily === 'FIXED_SINGLE_HIT_MORTAL_SPIN') ||
+        Boolean(HNS_FIXED_DAMAGE_SPECS[id]) && input.move?.hnsMoveEffect === HNS_FIXED_DAMAGE_SPECS[id].effect && (input.move?.hnsMoveFamily === undefined || input.move?.hnsMoveFamily === 'FIXED_SINGLE_HIT_FIXED_DAMAGE') ||
+        Boolean(HNS_HP_SCALED_SPECS[id]) && input.move?.hnsMoveEffect === HNS_HP_SCALED_SPECS[id].effect && (input.move?.hnsMoveFamily === undefined || input.move?.hnsMoveFamily === 'FIXED_SINGLE_HIT_HP_SCALED') ||
+        Boolean(HNS_SITUATIONAL_SPECS[id]) && input.move?.hnsMoveEffect === HNS_SITUATIONAL_SPECS[id].effect && (input.move?.hnsMoveFamily === undefined || input.move?.hnsMoveFamily === 'FIXED_SINGLE_HIT_SITUATIONAL') ||
         input.move?.hnsMoveEffect === 'EFFECT_ROLLOUT' && input.move?.hnsMoveFamily === 'FIXED_SINGLE_HIT_ROLLOUT' && hnsMoveMetadata.moves[String(id)]?.fixedSingleHitRollout === true ||
         input.move?.hnsMoveEffect === 'EFFECT_ELECTRO_BALL' && input.move?.hnsMoveFamily === 'FIXED_SINGLE_HIT_ELECTRO_BALL' && hnsMoveMetadata.moves[String(id)]?.fixedSingleHitElectroBall === true ||
         input.move?.hnsMoveEffect === 'EFFECT_GYRO_BALL' && input.move?.hnsMoveFamily === 'FIXED_SINGLE_HIT_GYRO_BALL' && hnsMoveMetadata.moves[String(id)]?.fixedSingleHitGyroBall === true ||
@@ -616,11 +654,30 @@ function validateSemiInvulnerablePreview(input, move, gameType, semiState) {
 }
 
 function calculateHnsDamage(gen, attacker, defender, move, field, input) {
-  // Rapid Spin: one selected hit. Sheer Force is source-proven TRUE (guaranteed Speed effect), so the
-  // shared base-power modifier applies; the Speed boost and move-end cleanup happen after damage.
+  // Rapid Spin (ID 229) and Mortal Spin (ID 794): both are EFFECT_RAPID_SPIN selected hits where
+  // Sheer Force applies (x1.3) and post-damage hazard/status cleanup happens after damage.
   const rapidSpinMetadata = hnsMoveMetadata.moves[String(input.move?.hnsMoveId)];
-  const rapidSpinFamily = rapidSpinMetadata?.fixedSingleHitRapidSpin === true;
-  if (rapidSpinFamily || input.move?.hnsMoveEffect === 'EFFECT_RAPID_SPIN' || input.move?.hnsMoveFamily === 'FIXED_SINGLE_HIT_RAPID_SPIN') {
+  const mortalSpinFamily = input.move?.hnsMoveId === HNS_MORTAL_SPIN_SPEC.id ||
+    input.move?.hnsMoveFamily === 'FIXED_SINGLE_HIT_MORTAL_SPIN';
+  if (mortalSpinFamily) {
+    if (input.move?.hnsMoveId !== HNS_MORTAL_SPIN_SPEC.id ||
+        input.move.name?.toLowerCase() !== HNS_MORTAL_SPIN_SPEC.name ||
+        (input.move.hnsMoveFamily !== undefined && input.move.hnsMoveFamily !== 'FIXED_SINGLE_HIT_MORTAL_SPIN') ||
+        input.move.hnsMoveEffect !== HNS_MORTAL_SPIN_SPEC.effect ||
+        rapidSpinMetadata?.effect !== HNS_MORTAL_SPIN_SPEC.effect ||
+        input.move.hnsFixedSingleHit !== true || input.move.hnsIsOrdinary !== false ||
+        move.bp !== HNS_MORTAL_SPIN_SPEC.power ||
+        input.move.hnsMakesContact !== true || input.move.hnsUnknownContact !== false ||
+        input.move.hnsUnknownPunching !== false || input.move.hnsUnknownSheerForce !== false ||
+        input.move.hnsSheerForceAffected !== true ||
+        !Array.isArray(input.move.hnsMoveFlags) || input.move.hnsMoveFlags.length !== 0 ||
+        !Array.isArray(input.move.hnsMoveAbilityFlags) || input.move.hnsMoveAbilityFlags.length !== 0 ||
+        input.defender?.hnsSemiInvulnerableState !== 0 || input.defender?.hnsSubstitute !== false ||
+        normalizeGameType(field.gameType || input.field?.gameType) !== 'Singles')
+      throw new Error('H&S Mortal Spin requires pinned selected-hit metadata');
+  }
+  const rapidSpinFamily = !mortalSpinFamily && rapidSpinMetadata?.fixedSingleHitRapidSpin === true;
+  if (!mortalSpinFamily && (rapidSpinFamily || input.move?.hnsMoveEffect === 'EFFECT_RAPID_SPIN' || input.move?.hnsMoveFamily === 'FIXED_SINGLE_HIT_RAPID_SPIN')) {
     if (!rapidSpinFamily || input.move.hnsMoveId !== 229 || input.move.name?.toLowerCase() !== 'rapid spin' ||
         input.move.hnsMoveFamily !== 'FIXED_SINGLE_HIT_RAPID_SPIN' ||
         input.move.hnsMoveEffect !== 'EFFECT_RAPID_SPIN' || rapidSpinMetadata.effect !== 'EFFECT_RAPID_SPIN' ||
@@ -702,6 +759,121 @@ function calculateHnsDamage(gen, attacker, defender, move, field, input) {
   const statusMetadata = hnsStatusContract.moves[String(input.move?.hnsMoveId)];
   const statusFamily = statusMetadata?.fixedSingleHitStatusDouble === true;
   let moveBasePower = move.bp;
+  let postBetaDamageScope = null;
+
+  // Post-beta fixed/level/percent damage family: Seismic Toss, Night Shade, Dragon Rage, Sonic Boom, Super Fang.
+  const fixedDamageSpec = HNS_FIXED_DAMAGE_SPECS[input.move?.hnsMoveId];
+  const fixedDamageEffectMatch = ['EFFECT_LEVEL_DAMAGE', 'EFFECT_FIXED_HP_DAMAGE', 'EFFECT_FIXED_PERCENT_DAMAGE']
+    .includes(input.move?.hnsMoveEffect);
+  const fixedDamageFamily = Boolean(fixedDamageSpec) ||
+    fixedDamageEffectMatch ||
+    input.move?.hnsMoveFamily === 'FIXED_SINGLE_HIT_FIXED_DAMAGE';
+  let fixedDamageValue = null;
+  if (fixedDamageFamily) {
+    if (!fixedDamageSpec ||
+        input.move?.name?.toLowerCase() !== fixedDamageSpec.name ||
+        (input.move.hnsMoveFamily !== undefined && input.move.hnsMoveFamily !== 'FIXED_SINGLE_HIT_FIXED_DAMAGE') ||
+        input.move.hnsMoveEffect !== fixedDamageSpec.effect ||
+        input.move.hnsFixedSingleHit !== true || input.move.hnsIsOrdinary !== false ||
+        input.move.hnsMakesContact !== fixedDamageSpec.makesContact ||
+        input.move.hnsUnknownContact !== false || input.move.hnsUnknownPunching !== false ||
+        input.move.hnsUnknownSheerForce !== false || input.move.hnsSheerForceAffected !== false ||
+        !Array.isArray(input.move.hnsMoveFlags) || input.move.hnsMoveFlags.length !== 0 ||
+        !Array.isArray(input.move.hnsMoveAbilityFlags) || input.move.hnsMoveAbilityFlags.length !== 0 ||
+        semiState !== 0 || input.defender?.hnsSubstitute !== false || gameType !== 'Singles')
+      throw new Error('H&S fixed-damage move authority missing or invalid');
+    if (fixedDamageSpec.kind === 'fixed_hp') {
+      fixedDamageValue = fixedDamageSpec.amount;
+    } else if (fixedDamageSpec.kind === 'level') {
+      const lvl = attacker.level;
+      if (!Number.isInteger(lvl) || lvl < 1 || lvl > 100)
+        throw new Error('H&S level-based damage requires a valid attacker level (1..100)');
+      fixedDamageValue = lvl;
+    } else if (fixedDamageSpec.kind === 'half_target_hp') {
+      const defHp = input.defender?.hpAtHit;
+      const defMaxHp = input.defender?.maxHpAtHit;
+      if (!Number.isInteger(defHp) || !Number.isInteger(defMaxHp) ||
+          defMaxHp <= 0 || defMaxHp > 65535 || defHp <= 0 || defHp > defMaxHp)
+        throw new Error('H&S Super Fang requires authoritative live defender HP');
+      fixedDamageValue = Math.max(1, Math.floor(defHp / 2));
+    }
+    postBetaDamageScope = fixedDamageSpec.scope;
+  }
+
+  // Post-beta HP-ratio scaled moves: Flail, Reversal, Eruption, Water Spout.
+  const hpScaledSpec = HNS_HP_SCALED_SPECS[input.move?.hnsMoveId];
+  const hpScaledEffectMatch = ['EFFECT_FLAIL', 'EFFECT_POWER_BASED_ON_USER_HP']
+    .includes(input.move?.hnsMoveEffect);
+  if (hpScaledSpec || hpScaledEffectMatch || input.move?.hnsMoveFamily === 'FIXED_SINGLE_HIT_HP_SCALED') {
+    const atkHp = input.attacker?.hp;
+    const atkMaxHp = input.attacker?.maxHP;
+    if (!hpScaledSpec ||
+        input.move?.name?.toLowerCase() !== hpScaledSpec.name ||
+        (input.move.hnsMoveFamily !== undefined && input.move.hnsMoveFamily !== 'FIXED_SINGLE_HIT_HP_SCALED') ||
+        input.move.hnsMoveEffect !== hpScaledSpec.effect ||
+        input.move.hnsFixedSingleHit !== true || input.move.hnsIsOrdinary !== false ||
+        input.move.hnsMakesContact !== hpScaledSpec.makesContact ||
+        input.move.hnsUnknownContact !== false || input.move.hnsUnknownPunching !== false ||
+        input.move.hnsUnknownSheerForce !== false || input.move.hnsSheerForceAffected !== false ||
+        !Array.isArray(input.move.hnsMoveFlags) || input.move.hnsMoveFlags.length !== 0 ||
+        !Array.isArray(input.move.hnsMoveAbilityFlags) || input.move.hnsMoveAbilityFlags.length !== 0 ||
+        semiState !== 0 || input.defender?.hnsSubstitute !== false || gameType !== 'Singles' ||
+        !Number.isInteger(atkHp) || !Number.isInteger(atkMaxHp) ||
+        atkMaxHp <= 0 || atkMaxHp > 65535 || atkHp <= 0 || atkHp > atkMaxHp)
+      throw new Error('H&S HP-scaled move live attacker HP or authority missing or invalid');
+    if (hpScaledSpec.kind === 'flail') {
+      moveBasePower = hnsFlailBasePower(atkHp, atkMaxHp);
+    } else {
+      if (move.bp !== hpScaledSpec.power)
+        throw new Error('H&S user-HP scaled move source power invalid');
+      moveBasePower = Math.max(1, Math.floor((atkHp * hpScaledSpec.power) / atkMaxHp));
+    }
+  }
+
+  // Post-beta situational / conditional moves: Pursuit, Assurance, Last Resort, Sucker Punch.
+  const situationalSpec = HNS_SITUATIONAL_SPECS[input.move?.hnsMoveId];
+  const situationalEffectMatch = ['EFFECT_PURSUIT', 'EFFECT_ASSURANCE', 'EFFECT_LAST_RESORT', 'EFFECT_SUCKER_PUNCH']
+    .includes(input.move?.hnsMoveEffect);
+  if (situationalSpec || situationalEffectMatch || input.move?.hnsMoveFamily === 'FIXED_SINGLE_HIT_SITUATIONAL') {
+    if (!situationalSpec ||
+        input.move?.name?.toLowerCase() !== situationalSpec.name ||
+        (input.move.hnsMoveFamily !== undefined && input.move.hnsMoveFamily !== 'FIXED_SINGLE_HIT_SITUATIONAL') ||
+        input.move.hnsMoveEffect !== situationalSpec.effect ||
+        input.move.hnsFixedSingleHit !== true || input.move.hnsIsOrdinary !== false ||
+        move.bp !== situationalSpec.power ||
+        input.move.hnsMakesContact !== situationalSpec.makesContact ||
+        input.move.hnsUnknownContact !== false || input.move.hnsUnknownPunching !== false ||
+        input.move.hnsUnknownSheerForce !== false || input.move.hnsSheerForceAffected !== false ||
+        !Array.isArray(input.move.hnsMoveFlags) || input.move.hnsMoveFlags.length !== 0 ||
+        !Array.isArray(input.move.hnsMoveAbilityFlags) || input.move.hnsMoveAbilityFlags.length !== 0 ||
+        semiState !== 0 || input.defender?.hnsSubstitute !== false || gameType !== 'Singles')
+      throw new Error('H&S situational move authority missing or invalid');
+    if (input.move.hnsMoveId === 228) {
+      if (input.move.hnsPursuitSwitching !== undefined && typeof input.move.hnsPursuitSwitching !== 'boolean')
+        throw new Error('H&S Pursuit hnsPursuitSwitching must be boolean');
+      if (input.move.hnsPursuitSwitching === true) {
+        moveBasePower = 80;
+        postBetaDamageScope = 'Switching target hit (80 BP).';
+      } else {
+        moveBasePower = 40;
+        postBetaDamageScope = 'Base non-switching hit (40 BP). Doubles to 80 BP if the target switches out.';
+      }
+    } else if (input.move.hnsMoveId === 372) {
+      if (input.move.hnsAssuranceTargetDamaged !== undefined && typeof input.move.hnsAssuranceTargetDamaged !== 'boolean')
+        throw new Error('H&S Assurance hnsAssuranceTargetDamaged must be boolean');
+      if (input.move.hnsAssuranceTargetDamaged === true) {
+        moveBasePower = 120;
+        postBetaDamageScope = 'Target-damaged hit (120 BP).';
+      } else {
+        moveBasePower = 60;
+        postBetaDamageScope = 'Base hit (60 BP; assumes target has not taken damage this turn). Doubles to 120 BP if target already took damage this turn.';
+      }
+    } else if (input.move.hnsMoveId === 387) {
+      postBetaDamageScope = 'Assumes all other known moves have been used this battle; otherwise Last Resort fails.';
+    } else if (input.move.hnsMoveId === 389) {
+      postBetaDamageScope = 'Assumes target selects a damaging move this turn; fails if target uses a status move or acts first.';
+    }
+  }
   const rolloutMetadata = hnsMoveMetadata.moves[String(input.move?.hnsMoveId)];
   const rolloutFamily = rolloutMetadata?.fixedSingleHitRollout === true;
   if (rolloutFamily || input.move?.hnsMoveEffect === 'EFFECT_ROLLOUT' || input.move?.hnsMoveFamily === 'FIXED_SINGLE_HIT_ROLLOUT') {
@@ -790,11 +962,14 @@ function calculateHnsDamage(gen, attacker, defender, move, field, input) {
   const ringTarget = hnsActiveHoldEffect(input.defender, 'HOLD_EFFECT_RING_TARGET', 'ring target');
   const defenderHasAbilityShield = input.defender?.hnsAbilityShield === true ||
     hnsActiveHoldEffect(input.defender, 'HOLD_EFFECT_ABILITY_SHIELD', 'ability shield');
+  const scrappyBypass = (attacker.ability === 'Scrappy' || attacker.ability === "Mind's Eye") &&
+    (effectiveMoveType === 'Normal' || effectiveMoveType === 'Fighting');
   if (moveTypeRecord && defender.types) {
     for (const defType of defender.types) {
       if (defType && moveTypeRecord.effectiveness[defType] !== undefined) {
         const cell = moveTypeRecord.effectiveness[defType];
-        typeEffectiveness *= ringTarget && cell === 0 ? 1.0 : cell;
+        const bypass = cell === 0 && (ringTarget || (scrappyBypass && String(defType).toLowerCase() === 'ghost'));
+        typeEffectiveness *= bypass ? 1.0 : cell;
       }
     }
   }
@@ -911,7 +1086,42 @@ function calculateHnsDamage(gen, attacker, defender, move, field, input) {
       defenderItem: defender.item || null,
       ...(semiInvulnerablePreview ? {
         damageScope: 'Damaging-turn preview. Assumes current conditions when the strike occurs.'
+      } : postBetaDamageScope ? {
+        damageScope: postBetaDamageScope
       } : {})
+    };
+  }
+
+  if (fixedDamageFamily) {
+    const fixedRolls = Array(16).fill(fixedDamageValue);
+    const pct = ((fixedDamageValue / maxHP) * 100).toFixed(1);
+    const descStr = attacker.name + ' ' + move.name + ' vs. ' + defender.name + ': ' +
+      fixedDamageValue + '-' + fixedDamageValue + ' (' + pct + ' - ' + pct + '%)';
+    return {
+      success: true,
+      damage: fixedRolls,
+      minDamage: fixedDamageValue,
+      maxDamage: fixedDamageValue,
+      range: [fixedDamageValue, fixedDamageValue],
+      desc: descStr,
+      moveName: move.name,
+      moveCategory: move.category,
+      moveType: effectiveMoveType,
+      movePower: move.bp,
+      attackerName: attacker.name,
+      attackerTypes: attacker.types,
+      defenderName: defender.name,
+      defenderTypes: defender.types,
+      defenderMaxHP: maxHP,
+      koChanceText: "",
+      effectiveness: typeEffectiveness,
+      immunityCause: null,
+      immunityCauses: [],
+      attackerAbility: attacker.ability || null,
+      defenderAbility: defender.ability || null,
+      attackerItem: attacker.item || null,
+      defenderItem: defender.item || null,
+      ...(postBetaDamageScope ? { damageScope: postBetaDamageScope } : {})
     };
   }
 
@@ -969,6 +1179,12 @@ function calculateHnsDamage(gen, attacker, defender, move, field, input) {
     defStage = isPhysical ? (defender.boosts.def || 0) : (defender.boosts.spd || 0);
   }
 
+  if (attacker.ability === 'Unaware') {
+    defStage = 0;
+  }
+  if (defender.ability === 'Unaware' && !defenderAbilitySuppressed) {
+    atkStage = 0;
+  }
   if (move.isCrit) {
     if (atkStage < 0) atkStage = 0;
     if (defStage > 0) defStage = 0;
@@ -1521,7 +1737,7 @@ function calculateHnsDamage(gen, attacker, defender, move, field, input) {
     !(attacker.ability === 'Guts' && hasStatusForGuts);
 
   let screenModifier = HNS_UQ4_12_ONE;
-  if (!move.isCrit) {
+  if (!move.isCrit && attacker.ability !== 'Infiltrator') {
     const defSide = field.defenderSide || input.field?.defenderSide;
     if (isPhysical && defSide?.isReflect) screenModifier = 2048;
     if (!isPhysical && defSide?.isLightScreen) screenModifier = 2048;
@@ -1698,6 +1914,8 @@ function calculateHnsDamage(gen, attacker, defender, move, field, input) {
   };
   if (semiInvulnerablePreview)
     response.damageScope = 'Damaging-turn preview. Assumes current conditions when the strike occurs.';
+  else if (postBetaDamageScope)
+    response.damageScope = postBetaDamageScope;
   return response;
 }
 

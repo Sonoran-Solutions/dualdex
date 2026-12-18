@@ -304,6 +304,24 @@ object HnsFieldContextPolicy {
                     source = "src/battle_util.c:2394",
                     rationale = "Psychic Terrain makes a positive-priority move fail against a grounded target."
                 )
+                (com.dualdex.pokemon.hns.Hns205MoveEffects.basePriorityById[c.moveId] ?: 0) > 0 ||
+                    c.moveId in com.dualdex.pokemon.hns.Hns205MoveEffects.unknownPriorityMoveIds ->
+                    when (c.defenderTerrainApplicability) {
+                        HnsTerrainApplicability.NOT_AFFECTED -> if (
+                            c.moveId == HnsPostBetaMoveAuthority.MOVE_SUCKER_PUNCH &&
+                            type != null && type != PokemonType.PSYCHIC
+                        ) proof(
+                            rule = "psychic_terrain_non_psychic_nonpriority_move",
+                            source = "src/battle_util.c:2394",
+                            rationale = "Sucker Punch (+1 priority) is not blocked by Psychic Terrain against a source-proven terrain-unaffected target, and the move is non-Psychic."
+                        ) else null
+                        HnsTerrainApplicability.AFFECTED -> relevant(
+                            rule = "psychic_terrain_priority_move",
+                            source = "src/battle_util.c:2394",
+                            rationale = "Psychic Terrain makes this positive-priority move fail against the observed grounded target."
+                        )
+                        else -> null
+                    }
                 type == null || attacker == null || attacker == HnsFieldStatusData.ABILITY_GALE_WINGS -> null
                 type == PokemonType.PSYCHIC && (c.attackerTerrainApplicability == null ||
                     c.attackerTerrainApplicability == HnsTerrainApplicability.UNKNOWN) -> null

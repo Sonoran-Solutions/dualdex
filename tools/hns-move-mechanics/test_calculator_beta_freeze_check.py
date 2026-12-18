@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Negative mutation tests for the calculator-beta freeze record and evidence inventory."""
+import hashlib
 import json
 import shutil
 import tempfile
@@ -101,7 +102,11 @@ class CalculatorBetaFreezeCheckTest(unittest.TestCase):
             root = Path(temp)
             doc = self._copy_tree(root)
             doc["state"] = freeze.FROZEN_STATE
+            for entry in doc["evidenceInventory"]:
+                if entry["path"] in freeze.POST_BETA_EVOLVING_ARTIFACTS:
+                    entry["sha256"] = hashlib.sha256((root / entry["path"]).read_bytes()).hexdigest()
             (root / freeze.SNAPSHOT).write_text(json.dumps(doc), encoding="utf-8")
+            self.assertEqual([], freeze.verify(root))
             bundle = root / "app/src/main/assets/calc_bundle.js"
             bundle.write_bytes(bundle.read_bytes() + b"\n// unauthorized drift\n")
             self.assertEqual(["sha256 mismatch: app/src/main/assets/calc_bundle.js"], freeze.verify(root))

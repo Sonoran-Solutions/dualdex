@@ -58,6 +58,18 @@ enum class HnsMoveMechanicsCategory {
     /** Singles selected Rapid Spin hit; Sheer Force applies, and the Speed boost and cleanup are post-damage. */
     FIXED_SINGLE_HIT_RAPID_SPIN,
 
+    /** Singles selected Mortal Spin hit (EFFECT_RAPID_SPIN, ID 794); Sheer Force applies, post-hit poison/cleanup excluded. */
+    FIXED_SINGLE_HIT_MORTAL_SPIN,
+
+    /** Singles fixed/level/percent damage (Sonic Boom, Seismic Toss, Dragon Rage, Night Shade, Super Fang). */
+    FIXED_SINGLE_HIT_FIXED_DAMAGE,
+
+    /** Singles attacker-HP-ratio scaled base power (Flail, Reversal, Eruption, Water Spout). */
+    FIXED_SINGLE_HIT_HP_SCALED,
+
+    /** Singles situational/conditional hit with explicit scope caveat (Pursuit, Assurance, Last Resort, Sucker Punch). */
+    FIXED_SINGLE_HIT_SITUATIONAL,
+
     /** Plain fixed-two EFFECT_HIT; sequence stability is authorized separately. */
     FIXED_TWO_HIT_PLAIN,
 
@@ -94,7 +106,7 @@ enum class HnsMoveMechanicsCategory {
 
     /** True when a request may pass the move-mechanics gate with no blocker from this registry. */
     val isSupportedFixedSingleHit: Boolean
-        get() = this == ORDINARY_PROVEN_EQUIVALENT || this == FIXED_SINGLE_HIT_RECOIL || this == FIXED_SINGLE_HIT_DRAIN || this == FIXED_SINGLE_HIT_EARTHQUAKE || this == FIXED_SINGLE_HIT_EXPLOSION || this == FIXED_SINGLE_HIT_UNDERWATER || this == FIXED_SINGLE_HIT_SEMI_INVULNERABLE_PREVIEW || this == FIXED_SINGLE_HIT_STATUS_DOUBLE || this == FIXED_SINGLE_HIT_BRINE || this == FIXED_SINGLE_HIT_GYRO_BALL || this == FIXED_SINGLE_HIT_ELECTRO_BALL || this == FIXED_SINGLE_HIT_ROLLOUT || this == FIXED_SINGLE_HIT_ESCAPE || this == FIXED_SINGLE_HIT_RAPID_SPIN || this == FIXED_SINGLE_HIT_BELCH
+        get() = this == ORDINARY_PROVEN_EQUIVALENT || this == FIXED_SINGLE_HIT_RECOIL || this == FIXED_SINGLE_HIT_DRAIN || this == FIXED_SINGLE_HIT_EARTHQUAKE || this == FIXED_SINGLE_HIT_EXPLOSION || this == FIXED_SINGLE_HIT_UNDERWATER || this == FIXED_SINGLE_HIT_SEMI_INVULNERABLE_PREVIEW || this == FIXED_SINGLE_HIT_STATUS_DOUBLE || this == FIXED_SINGLE_HIT_BRINE || this == FIXED_SINGLE_HIT_GYRO_BALL || this == FIXED_SINGLE_HIT_ELECTRO_BALL || this == FIXED_SINGLE_HIT_ROLLOUT || this == FIXED_SINGLE_HIT_ESCAPE || this == FIXED_SINGLE_HIT_RAPID_SPIN || this == FIXED_SINGLE_HIT_BELCH || this == FIXED_SINGLE_HIT_MORTAL_SPIN || this == FIXED_SINGLE_HIT_FIXED_DAMAGE || this == FIXED_SINGLE_HIT_HP_SCALED || this == FIXED_SINGLE_HIT_SITUATIONAL
 
     /** Arithmetic eligibility for one strike, never a sequence-stability verdict. */
     val isSupportedSelectedStrike: Boolean
@@ -139,6 +151,25 @@ data class HnsMoveMechanicsEntry(
  * recoil family are admitted. Item-dependent and other move shapes remain independently refused.
  */
 object HnsMoveMechanicsRegistry {
+
+    /** Post-beta Singles fixed/level/percent damage move IDs. */
+    val fixedSingleHitFixedDamageMoveIds: Set<Int> = setOf(49, 69, 82, 101, 162)
+
+    /** Post-beta Singles attacker-HP-ratio scaled move IDs. */
+    val fixedSingleHitHpScaledMoveIds: Set<Int> = setOf(175, 179, 284, 323)
+
+    /** Post-beta Singles situational/conditional move IDs with explicit damageScope caveats. */
+    val fixedSingleHitSituationalMoveIds: Set<Int> = setOf(228, 372, 387, 389)
+
+    /** Post-beta Singles Mortal Spin ID (same EFFECT_RAPID_SPIN family as Rapid Spin 229). */
+    val fixedSingleHitMortalSpinMoveIds: Set<Int> = setOf(794)
+
+    /**
+     * Reflect-damage moves (Counter 68, Mirror Coat 243, Metal Burst 368) remain explicitly refused:
+     * they require live incoming damage taken earlier in the turn (`gProtectStructs.physicalDmg` /
+     * `specialDmg` / `bideDmg`), which is not observable at the pre-action battle menu.
+     */
+    val deferredIncomingDamageMoveIds: Set<Int> = setOf(68, 243, 368)
 
     /**
      * Effects whose damage depends on battle state the request shape cannot express. Used only to
@@ -310,6 +341,31 @@ object HnsMoveMechanicsRegistry {
             return HnsMoveMechanicsEntry(moveId, "EFFECT_BELCH",
                 HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_BELCH,
                 "Pinned Singles Belch; selection requires this party member's source ateBerry flag.")
+        }
+        if (moveId in fixedSingleHitMortalSpinMoveIds) {
+            return HnsMoveMechanicsEntry(moveId, Hns205MoveEffects.effectById[moveId] ?: "EFFECT_RAPID_SPIN",
+                HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_MORTAL_SPIN,
+                "Pinned Singles Mortal Spin selected hit; Sheer Force applies, post-hit poison and hazard cleanup excluded.")
+        }
+        if (moveId in fixedSingleHitFixedDamageMoveIds) {
+            return HnsMoveMechanicsEntry(moveId, Hns205MoveEffects.effectById[moveId],
+                HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_FIXED_DAMAGE,
+                "Pinned Singles fixed/level/percent damage hit; Group C type/ability immunities apply before fixed damage.")
+        }
+        if (moveId in fixedSingleHitHpScaledMoveIds) {
+            return HnsMoveMechanicsEntry(moveId, Hns205MoveEffects.effectById[moveId],
+                HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_HP_SCALED,
+                "Pinned Singles HP-ratio scaled hit; requires authoritative live attacker current and max HP.")
+        }
+        if (moveId in fixedSingleHitSituationalMoveIds) {
+            return HnsMoveMechanicsEntry(moveId, Hns205MoveEffects.effectById[moveId],
+                HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_SITUATIONAL,
+                "Pinned Singles situational hit with explicit damageScope caveat for unforecasted turn conditions.")
+        }
+        if (moveId in deferredIncomingDamageMoveIds) {
+            return HnsMoveMechanicsEntry(moveId, Hns205MoveEffects.effectById[moveId] ?: "EFFECT_REFLECT_DAMAGE",
+                HnsMoveMechanicsCategory.UNSUPPORTED_STATE_DEPENDENT,
+                "Reflect-damage move requires incoming damage received earlier in the turn, which is not observed at the pre-action battle menu.")
         }
         val effect = Hns205MoveEffects.effectById[moveId]
         if (effect == null) {

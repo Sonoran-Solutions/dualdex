@@ -715,6 +715,74 @@ object HnsAbilityContextPolicy {
             )
             140 -> singlesProof(c, "telepathy_singles_no_partner", "src/battle_util.c:8422",
                 "Telepathy zeroes damage only when its holder is the attacker's battle partner.")
+            // Post-beta high-impact request-local ability clearances (census top blockers).
+            134, 135 -> if (c.selectedStrikeModelled == true && abilityObserved(c) &&
+                c.moveId != null &&
+                com.dualdex.pokemon.hns.Hns205MoveEffects.effectById[c.moveId]
+                    ?.let { it !in setOf("EFFECT_LOW_KICK", "EFFECT_HEAT_CRASH") } == true
+            ) proof(
+                "weight_ability_non_weight_move", "src/battle_util.c:6053-6087",
+                "Heavy Metal and Light Metal only scale GetBattlerWeight for weight-based moves; this move's pinned effect does not read battler weight."
+            ) else null
+            113, 300 -> when {
+                c.selectedStrikeModelled != true || !abilityObserved(c) -> null
+                c.side == HnsAbilitySide.DEFENDER -> proof(
+                    if (abilityId == 113) "scrappy_defender_side" else "minds_eye_defender_side",
+                    "src/battle_util.c:8365",
+                    "Scrappy and Mind's Eye only affect the attacking battler's Normal/Fighting Ghost immunity bypass."
+                )
+                else -> {
+                    val moveType = effectiveMoveType(c)
+                    val defTypes = c.defenderTypes
+                    if (moveType != null && defTypes != null &&
+                        (moveType !in setOf(PokemonType.NORMAL, PokemonType.FIGHTING) || PokemonType.GHOST !in defTypes)
+                    ) proof(
+                        if (abilityId == 113) "scrappy_non_ghost_or_type" else "minds_eye_non_ghost_or_type",
+                        "src/battle_util.c:8365",
+                        "Attacker Scrappy / Mind's Eye only bypasses Ghost immunity on Normal or Fighting moves."
+                    ) else null
+                }
+            }
+            151 -> when {
+                c.selectedStrikeModelled != true || !abilityObserved(c) -> null
+                c.side == HnsAbilitySide.DEFENDER -> proof(
+                    "infiltrator_defender_side", "src/battle_util.c:7561",
+                    "Infiltrator applies only when the attacking battler bypasses defender screens or Substitute."
+                )
+                else -> {
+                    val live = c.liveBattleState
+                    if (live != null && live.defenderScreensObserved && live.defenderSideStatuses == 0 &&
+                        live.defenderPersistentVolatiles?.observed == true && !live.defenderPersistentVolatiles.substitute
+                    ) proof(
+                        "infiltrator_no_screens_or_substitute", "src/battle_util.c:7561",
+                        "Defender has no observed Reflect, Light Screen, Aurora Veil, or Substitute, so attacker Infiltrator does not modify this hit."
+                    ) else null
+                }
+            }
+            109 -> when {
+                c.selectedStrikeModelled != true || !abilityObserved(c) || c.moveCategory == null -> null
+                c.side == HnsAbilitySide.ATTACKER -> {
+                    val stages = c.defenderStatStages
+                    if (stages != null && stages.size >= 6) {
+                        // Wonder Room swaps raw Def/SpD only, keeping each stat's own stage slot.
+                        val stage = if (c.moveCategory == MoveCategory.PHYSICAL) stages[2] else stages[5]
+                        if (stage == 0) proof(
+                            "unaware_attacker_neutral_defense_stage", "src/battle_util.c:6890",
+                            "Defender defense stat stage is zero, so attacker Unaware does not change this hit."
+                        ) else null
+                    } else null
+                }
+                else -> {
+                    val stages = c.attackerStatStages
+                    if (stages != null && stages.size >= 6) {
+                        val stage = if (c.moveCategory == MoveCategory.PHYSICAL) stages[1] else stages[4]
+                        if (stage == 0) proof(
+                            "unaware_defender_neutral_offense_stage", "src/battle_util.c:6890",
+                            "Attacker offense stat stage is zero, so defender Unaware does not change this hit."
+                        ) else null
+                    } else null
+                }
+            }
             89, 173, 178, 292 -> moveFlagAbilityProof(abilityId, c)
             96, 174, 182, 184, 204, 206 -> moveTypeRewriteAbilityProof(abilityId, c)
             244 -> punkRockProof(c)
@@ -725,6 +793,10 @@ object HnsAbilityContextPolicy {
                     "Technician is checked only for abilityAtk and cannot modify the selected incoming hit."
                 )
                 c.selectedStrikeModelled != true || c.moveId == null -> null
+                HnsPostBetaMoveAuthority.isFixedDamageMove(c.moveId) -> proof(
+                    "technician_fixed_damage_irrelevant", "src/battle_util.c:6655",
+                    "Fixed/level/percent damage moves bypass CalcMoveBasePowerAfterModifiers, so Technician does not apply."
+                )
                 c.moveBasePower == null || c.moveBasePower !in 1..(if (c.moveId in com.dualdex.pokemon.hns.Hns205MoveEffects.fixedSingleHitRolloutMoveIds) 960 else 255) -> null
                 c.moveId in com.dualdex.pokemon.hns.Hns205MoveEffects.fixedSingleHitStatusDoubleMoveIds && statusDoubleBasePower(c) == null -> null
                 statusDoubleBasePower(c)?.let { it > 60 } == true -> proof(
@@ -1533,8 +1605,13 @@ object HnsAbilityContextPolicy {
             attackerStatus1 = live?.attackerStatus1,
             defenderStatus1 = live?.defenderStatus1,
             moveId = moveId,
-            moveBasePower = if (moveId in com.dualdex.pokemon.hns.Hns205MoveEffects.fixedSingleHitRolloutMoveIds)
-                HnsRolloutAuthority.forRequest(request).basePower else pinnedMove?.power,
+            moveBasePower = when {
+                moveId in com.dualdex.pokemon.hns.Hns205MoveEffects.fixedSingleHitRolloutMoveIds ->
+                    HnsRolloutAuthority.forRequest(request).basePower
+                moveId != null && HnsPostBetaMoveAuthority.isHpScaledMove(moveId) ->
+                    HnsPostBetaMoveAuthority.dynamicBasePower(request, moveId)
+                else -> pinnedMove?.power
+            },
             moveAbilityFlags = moveId?.let {
                 com.dualdex.pokemon.hns.Hns205MoveEffects.abilityMoveFlagsById[it].orEmpty()
             },

@@ -78,8 +78,17 @@ class RomHackProfileTest {
             interactiveFlags(hns)
         )
         assertEquals(listOf("edf76ecf2a1c23a65c62ab63b1c0e775965978c81baeed20e249e96b3417679b"), hns.sha256Hashes)
+        val vanillaEmerald = profiles.single { it.id == "vanilla_emerald" }
+        assertEquals(
+            setOf("battleUiVerified", "commandCursorVerified", "moveCursorVerified"),
+            interactiveFlags(vanillaEmerald)
+        )
         profiles.filter { it.id != "heart_and_soul" }.forEach { profile ->
-            assertEquals("${profile.id} must stay read-only for battle controls", emptySet<String>(), interactiveFlags(profile))
+            assertFalse("${profile.id} must not enable moveSelectionVerified", profile.moveSelectionVerified)
+            assertFalse("${profile.id} must not enable interactiveControlsVerified", profile.interactiveControlsVerified)
+            if (profile.id != "vanilla_emerald") {
+                assertEquals("${profile.id} must stay read-only for battle controls", emptySet<String>(), interactiveFlags(profile))
+            }
         }
         profiles.forEach { profile ->
             assertFalse("${profile.id} must not enable party cursor reads", profile.partyCursorVerified)

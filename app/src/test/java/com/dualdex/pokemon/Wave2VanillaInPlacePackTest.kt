@@ -254,9 +254,9 @@ class Wave2VanillaInPlacePackTest {
             assertEquals("Thunderbolt", pack.getMove(85)?.name)
             assertEquals(PokemonType.ELECTRIC, pack.getMove(85)?.type)
             assertEquals(MoveCategory.SPECIAL, pack.getMove(85)?.category)
-            assertEquals(2.0, pack.getTypeEffectiveness(PokemonType.FIRE, PokemonType.GRASS, null), 0.001)
-            assertEquals(0.5, pack.getTypeEffectiveness(PokemonType.NORMAL, PokemonType.ROCK, null), 0.001)
-            assertEquals(0.0, pack.getTypeEffectiveness(PokemonType.NORMAL, PokemonType.GHOST, null), 0.001)
+            assertEquals(2.0, pack.getEffectiveness(PokemonType.FIRE, PokemonType.GRASS), 0.001)
+            assertEquals(0.5, pack.getEffectiveness(PokemonType.NORMAL, PokemonType.ROCK), 0.001)
+            assertEquals(0.0, pack.getEffectiveness(PokemonType.NORMAL, PokemonType.GHOST), 0.001)
 
             // Verify GameDataPackRegistry session routing:
             // - vanilla_* keep Gen3VanillaDataPack by default unless opted in

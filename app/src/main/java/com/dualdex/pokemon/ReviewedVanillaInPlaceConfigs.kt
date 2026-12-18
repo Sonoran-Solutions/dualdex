@@ -25,8 +25,6 @@ object ReviewedVanillaInPlaceConfigs {
         speciesNamesAddress: Long,
         movesAddress: Long,
         moveNamesAddress: Long,
-        itemsAddress: Long,
-        itemsCount: Int,
         typeEffectivenessAddress: Long
     ): RuntimeRomTableConfig = RuntimeRomTableConfig(
         tables = RuntimeRomTableSpec(
@@ -57,15 +55,9 @@ object ReviewedVanillaInPlaceConfigs {
                 minValidDecodedNameRatio = 0.8
             ),
             layoutVersion = TableLayoutVersion.GEN3_VANILLA_BYTE,
-            items = ItemTableSpec(
-                itemsAddress = itemsAddress,
-                itemsStride = 44,
-                count = itemsCount,
-                nameOffset = 0,
-                nameMaxLength = 14,
-                nameIsPointer = false,
-                descPtrOffset = 20
-            )
+            // Vanilla Gen III item descriptions are 1-byte aligned (and Ruby/Sapphire contain empty
+            // 0xFF dummy descriptions), so items stay null until unaligned descriptions are supported.
+            items = null
         ),
         generation = 3,
         hasFairyType = false,
@@ -84,8 +76,6 @@ object ReviewedVanillaInPlaceConfigs {
         speciesNamesAddress = 0x08245F2CL,
         movesAddress = 0x08250C50L,
         moveNamesAddress = 0x082470E0L,
-        itemsAddress = 0x083DAED4L,
-        itemsCount = 375,
         typeEffectivenessAddress = 0x0824F09CL
     )
 
@@ -95,8 +85,6 @@ object ReviewedVanillaInPlaceConfigs {
         speciesNamesAddress = 0x08340B58L,
         movesAddress = 0x08344EA0L,
         moveNamesAddress = 0x08341D2DL,
-        itemsAddress = 0x085B6210L,
-        itemsCount = 377,
         typeEffectivenessAddress = 0x083432B0L
     )
 
@@ -106,8 +94,6 @@ object ReviewedVanillaInPlaceConfigs {
         speciesNamesAddress = 0x083185C8L,
         movesAddress = 0x0831C898L,
         moveNamesAddress = 0x0831977CL,
-        itemsAddress = 0x085839A0L,
-        itemsCount = 377,
         typeEffectivenessAddress = 0x0831ACE8L
     )
 
@@ -117,8 +103,6 @@ object ReviewedVanillaInPlaceConfigs {
         speciesNamesAddress = 0x081F7184L,
         movesAddress = 0x081FB144L,
         moveNamesAddress = 0x081F8338L,
-        itemsAddress = 0x083C5580L,
-        itemsCount = 349,
         typeEffectivenessAddress = 0x081F9738L
     )
 
@@ -128,8 +112,6 @@ object ReviewedVanillaInPlaceConfigs {
         speciesNamesAddress = 0x081F7114L,
         movesAddress = 0x081FB0D4L,
         moveNamesAddress = 0x081F82C8L,
-        itemsAddress = 0x083C55DCL,
-        itemsCount = 349,
         typeEffectivenessAddress = 0x081F96C8L
     )
 

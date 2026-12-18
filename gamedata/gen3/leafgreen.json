@@ -26,6 +26,15 @@
     "pc_box_species_info_gba_address": null,
     "pc_box_species_dex_gba_address": null,
     "pc_box_rev1_rom_shift": null,
+    "battler_party_indexes_offset": null,
+    "battlers_count_offset": null,
+    "battle_type_flags_offset": null,
+    "battle_outcome_offset": null,
+    "battler_positions_offset": null,
+    "absent_battler_flags_offset": null,
+    "main_struct_gba_address": null,
+    "main_in_battle_byte_offset": null,
+    "main_in_battle_bit": null,
     "player_party_policy": "PARTY_DISCOVERY_AUTHORITATIVE_STATIC"
   }
 }

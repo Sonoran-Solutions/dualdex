@@ -31,7 +31,7 @@ class RetailAuditTest(unittest.TestCase):
         return audit.check_retail_rom('Emerald (synthetic)', str(self.path), self.profile, self.config)
 
     def test_known_wrong_emerald_literal_cannot_pass_cli(self):
-        self.assertEqual(audit.EWRAM_BASE + self.config['battle_mons_offset'], 0x02024064)
+        self.assertEqual(audit.EWRAM_BASE + self.config['battle_mons_offset'], 0x02024084)
         for count in (1, 1147):
             with self.subTest(literal_count=count):
                 self.write_literals(self.parties + [self.config['battle_mons_offset']] * count)
@@ -44,7 +44,7 @@ class RetailAuditTest(unittest.TestCase):
                 self.assertIn('[OK] Emerald (retail): positive control gPlayerParty', report)
                 self.assertIn('[OK] Emerald (retail): positive control gEnemyParty', report)
                 self.assertIn('[UNPROVEN] Emerald (retail): battle_mons_offset', report)
-                self.assertIn(f'0x02024064 appears as a literal at {count} ROM offset(s)', report)
+                self.assertIn(f'0x02024084 appears as a literal at {count} ROM offset(s)', report)
                 self.assertIn('Independent symbol evidence is required', report)
                 self.assertNotIn('[OK] Emerald (retail): battle_mons_offset', report)
 
@@ -52,7 +52,13 @@ class RetailAuditTest(unittest.TestCase):
         self.write_literals(self.parties)
         notes, problems = self.check()
         self.assertEqual(sum('positive control' in note for note in notes), 2)
-        self.assertEqual(len(problems), 1)
+        expected_audited = 1 + sum(
+            1 for f in ('battlers_count_offset', 'battle_type_flags_offset', 'battle_outcome_offset',
+                        'battler_party_indexes_offset', 'battler_positions_offset',
+                        'absent_battler_flags_offset', 'side_statuses_offset')
+            if self.config.get(f)
+        )
+        self.assertEqual(len(problems), expected_audited)
         self.assertIn('no literal', problems[0])
         self.assertIn('UNPROVEN', problems[0])
 

@@ -301,6 +301,13 @@ typedef struct {
     // release-ROM symbols; 0 disables the phase proof for other layouts.
     uint32_t battle_main_func_gba_address;    // IWRAM address of gBattleMainFunc
     uint32_t action_selection_func_ptr;       // Thumb pointer to HandleTurnActionSelectionState
+    uint32_t battler_controller_funcs_gba_address; // GBA address of gBattlerControllerFuncs[4]
+    uint32_t action_selection_cursor_gba_address;  // GBA address of gActionSelectionCursor[4]
+    uint32_t move_selection_cursor_gba_address;    // GBA address of gMoveSelectionCursor[4]
+    uint32_t handle_input_choose_action_func_ptr;  // Thumb pointer to HandleInputChooseAction
+    uint32_t handle_input_choose_move_func_ptr;    // Thumb pointer to HandleInputChooseMove
+    uint32_t handle_input_choose_target_func_ptr;  // Thumb pointer to HandleInputChooseTarget (0 if undeclared)
+    uint32_t controller_wait_for_string_func_ptr;  // Thumb pointer to Controller_WaitForString (0 if undeclared)
     uint32_t battle_gimmick_active_offset;   // struct BattleGimmickData-relative activeGimmick
     uint32_t battle_gimmick_side_stride;     // activeGimmick bytes per side (PARTY_SIZE)
     uint32_t battle_gimmick_party_count;     // PARTY_SIZE

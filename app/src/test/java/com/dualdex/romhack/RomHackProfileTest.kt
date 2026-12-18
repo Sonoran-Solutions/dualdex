@@ -635,8 +635,15 @@ class RomHackProfileTest {
         assertEquals(ProfileSchemaValidator.ValidationResult.Valid, ProfileSchemaValidator.validateCatalog(loaded.profiles))
 
         val byId = loaded.profiles.associateBy { it.id }
+        assertTrue("vanilla_firered battleStateReadVerified unlocked", byId.getValue("vanilla_firered").battleStateReadVerified)
+        assertFalse("vanilla_firered must keep battleUiVerified=false", byId.getValue("vanilla_firered").battleUiVerified)
+        assertTrue("vanilla_emerald battleStateReadVerified unlocked", byId.getValue("vanilla_emerald").battleStateReadVerified)
+        assertTrue("vanilla_emerald battleUiVerified unlocked", byId.getValue("vanilla_emerald").battleUiVerified)
+        assertTrue("vanilla_emerald commandCursorVerified unlocked", byId.getValue("vanilla_emerald").commandCursorVerified)
+        assertTrue("vanilla_emerald moveCursorVerified unlocked", byId.getValue("vanilla_emerald").moveCursorVerified)
+        assertFalse("vanilla_emerald must keep interactiveControlsVerified=false", byId.getValue("vanilla_emerald").interactiveControlsVerified)
         for (guardedId in listOf(
-            "vanilla_firered", "vanilla_emerald", "vanilla_leafgreen", "vanilla_ruby",
+            "vanilla_leafgreen", "vanilla_ruby",
             "vanilla_sapphire", "emerald_legacy", "emerald_kaizo", "unbound", "rowe"
         )) {
             val guarded = byId.getValue(guardedId)

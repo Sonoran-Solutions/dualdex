@@ -101,7 +101,7 @@ class CommittedOutputTest(GamedataFixture):
         fields = {m.group(1): int(m.group(2), 0)
                   for m in re.finditer(r'\.([a-z0-9_]+)\s*=\s*(0x[0-9A-Fa-f]+|\d+)\s*,', body)}
         self.assertEqual(fields['player_party_offset'], 0x244EC)
-        self.assertEqual(fields['battle_mons_offset'], 0x24064)
+        self.assertEqual(fields['battle_mons_offset'], 0x24084)
 
 
 class InheritanceTest(GamedataFixture):

@@ -3513,6 +3513,33 @@
       "table_sha256": "41c4a8c8f45ae719ee04912c7ae3b6e5ae75a83ec9a270e7555bd6eefa4943da"
     }
   },
+  "live_battle_probe": {
+    "boots": [
+      {"jitter_frames": 0, "in_battle_overworld": 0, "in_battle_active": 1, "in_battle_post_exit": 0, "battle_type_flags": "0x0000001C", "battlers_count": 2, "battler_positions": [0, 1], "battler_party_indexes": [0, 0], "absent_battler_flags_active": 0, "battle_outcome_active": 0, "battle_outcome_post_exit": 2, "action_cursor_sequence": [0, 1, 3, 2, 0], "move_cursor_sequence": [0, 1, 0], "stale_species0_after_exit": 1},
+      {"jitter_frames": 60, "in_battle_overworld": 0, "in_battle_active": 1, "in_battle_post_exit": 0, "battle_type_flags": "0x0000001C", "battlers_count": 2, "battler_positions": [0, 1], "battler_party_indexes": [0, 0], "absent_battler_flags_active": 0, "battle_outcome_active": 0, "battle_outcome_post_exit": 2, "action_cursor_sequence": [0, 1, 3, 2, 0], "move_cursor_sequence": [0, 1, 0], "stale_species0_after_exit": 1}
+    ],
+    "ram_symbols_shared_with_rev0": {
+      "gMain": {"gba_address": "0x030030F0", "in_battle_byte_offset": "0x439", "in_battle_bit": 1, "rom_literal_hits": 586},
+      "gBattleMons": {"gba_address": "0x02023BE4", "size": 88, "hp_offset": 40, "stat_stages_offset": "0x18", "rom_literal_hits": 380},
+      "gBattleTypeFlags": {"gba_address": "0x02022B4C", "rom_literal_hits": 305},
+      "gBattlersCount": {"gba_address": "0x02023BCC", "rom_literal_hits": 154},
+      "gBattlerPartyIndexes": {"gba_address": "0x02023BCE", "rom_literal_hits": 293},
+      "gBattlerPositions": {"gba_address": "0x02023BD6", "rom_literal_hits": 30},
+      "gAbsentBattlerFlags": {"gba_address": "0x02023BE2", "rom_literal_hits": 20, "faint_mask_observed": 1},
+      "gBattleOutcome": {"gba_address": "0x02023E8A", "rom_literal_hits": 47},
+      "gBattleMainFunc": {"gba_address": "0x03004F84", "rom_literal_hits": 46},
+      "gBattlerControllerFuncs": {"gba_address": "0x03004FE0", "rom_literal_hits": 230},
+      "gActionSelectionCursor": {"gba_address": "0x02023FF8", "rom_literal_hits": 29},
+      "gMoveSelectionCursor": {"gba_address": "0x02023FFC", "rom_literal_hits": 35}
+    },
+    "rev1_only_rom_callbacks": {
+      "HandleTurnActionSelectionState": "0x08014055",
+      "RunTurnActions": "0x080155DD",
+      "HandleInputChooseAction": "0x080E7651",
+      "HandleInputChooseMove": "0x080E799D"
+    },
+    "note": "ROM callbacks above are Rev 1 only and intentionally omitted from gamedata/gen3/firered_rev0.json until Rev 0 ROM callbacks are probed."
+  },
   "variant": "firered-inplace",
   "verdict": "NOT_A_SUPPORT_VERDICT"
 }

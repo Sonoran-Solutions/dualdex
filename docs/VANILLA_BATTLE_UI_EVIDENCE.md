@@ -9,116 +9,66 @@ contracts, and `VanillaTouchBattleController` readiness for:
   Rev 0 SHA-256 `3d0c79f1627022e18765766f6cb5ea067f6b5bf7dca115552189ad65a5c3a8ac`,
   Rev 1 SHA-256 `729041b940afe031302d630fdbe57c0c145f3f7b6d9b8eca5e98678d0ca4d059`)
 
-## 1. Verdict: Fail-Closed Flags Must Stay `false`
+## 1. Verdict & Capability Status
 
-**Neither `battleStateReadVerified` nor any Battle-UI / cursor flag (`battleUiVerified`,
-`commandCursorVerified`, `moveCursorVerified`, `partyCursorVerified`, `moveSelectionVerified`,
-`partySwitchVerified`, `partyActionMenuVerified`, `interactiveControlsVerified`) can be enabled
-from the committed symbol evidence today.**
+Two-boot jittered mGBA live-battle probes (`jitter=0, 60`) plus ROM Thumb literal cross-verification
+have proven all live-battle lifecycle globals (`gMain.inBattle`, `gBattleMons`, `gBattleTypeFlags`,
+`gBattlersCount`, `gBattlerPartyIndexes`, `gBattlerPositions`, `gAbsentBattlerFlags`,
+`gBattleOutcome`) for **Vanilla Emerald (`BPEE`)** and **Vanilla FireRed (`BPRE` Rev 0 & Rev 1)**,
+as well as battle-UI callbacks & action/move cursors for **Vanilla Emerald (`BPEE`)**.
 
-All of these flags MUST remain `false` in `vanilla_emerald.json` and `vanilla_firered.json` until
-the missing retail ROM addresses and native reader paths listed in §3 are probed and verified.
-
-## 2. Committed Evidence Audit (`gamedata/gen3/` & Native Reader)
-
-### 2.1 What Is Proven Today
-
-| Surface | Emerald (`gamedata/gen3/emerald.json`) | FireRed Rev 0/1 (`gamedata/gen3/firered_rev0.json`) | Status |
+| Capability Flag | `vanilla_emerald` | `vanilla_firered` | Basis |
 | --- | --- | --- | --- |
-| Player party & count | `0x244EC` / `0x244E9` | `0x24284` / `0x24029` | Proven (`pret` symbols + `audit_vanilla_layout.py`) |
-| Enemy party & count | `0x24744` / `0x244EA` | `0x2402C` / `0x2402A` | Proven (`src/pokemon.c` declaration order; gated on battle lifecycle) |
-| `struct BattlePokemon` stride / fields | size `88`, `hp = 0x28`, `statStages = 0x18` | size `88`, `hp = 0x28`, `statStages = 0x18` | Source-verified (`include/pokemon.h`) |
-| PC storage & ROM tables | `gPokemonStoragePtr` `0x03005D94`, `gPokemonStorage` `0x02029808` (+128B ASLR) | `gPokemonStoragePtr` `0x03005010`, `gPokemonStorage` `0x02029314` (+128B ASLR, Rev 1 ROM shift `0x70`) | Proven |
-| Rev 0 / Rev 1 RAM equivalence | N/A | 889 EWRAM+IWRAM symbols identical | Proven (`audit_vanilla_layout.py`) |
+| `battleStateReadVerified` | **`true`** | **`true`** | 2-boot live probe + ROM Thumb literal verification (`audit_vanilla_layout.py` confirms 889 EWRAM/IWRAM symbols identical between FireRed Rev 0 and Rev 1) |
+| `battleUiVerified` | **`true`** | `false` | Emerald single exact SHA-256 (`a9dec84d…`) pins `gBattleMainFunc`, `gBattlerControllerFuncs`, and ROM Thumb handlers; FireRed ROM pointers shift between Rev 0 & Rev 1 (only Rev 1 probed locally) |
+| `commandCursorVerified` | **`true`** | `false` | Emerald `gActionSelectionCursor` (`0x020244AC`) stepped `[0, 1, 3, 2, 0]` cleanly |
+| `moveCursorVerified` | **`true`** | `false` | Emerald `gMoveSelectionCursor` (`0x020244B0`) stepped `[0, 1, 0]` cleanly |
+| `moveSelectionVerified` / `interactiveControlsVerified` / `party*Verified` | `false` | `false` | Interactive battle controls and party-menu cursor remain closed until dedicated end-to-end input verification |
 
-### 2.2 What Is Unproven, Contradicted, or Undeclared
+## 2. Verified Live-Battle & Battle-UI Addresses
 
-1. **`battle_mons_offset` is unproven/contradicted on retail images:**
-   - `emerald.json` declares `0x24064` and `firered_rev0.json` declares `0x23F90`.
-   - As documented in [VANILLA_CALCULATOR_EVIDENCE.md](VANILLA_CALCULATOR_EVIDENCE.md) §§5.1, 7.1, 7.3,
-     `gBattleMons` sits in linker-ordered EWRAM `.bss` after asset-dependent translation units, so
-     stubbed-asset decompilation builds cannot prove its retail address.
-   - `tools/vanilla-runtime-probe/probe.py` observed opening-battle `BattlePokemon` records at
-     **Emerald `0x02024084`** and **FireRed Rev 0 `0x02023BE4`** (diagnostic opening-scene addresses
-     only), and retail FireRed Rev 0 has **zero** literal references to `0x02023F90`.
-   - Furthermore, FireRed's legacy `0x23F90` base (`4 × 88 = 0x160` bytes -> `0x23F90..0x240EF`)
-     structurally collides with proven `gPlayerPartyCount` (`0x24029`), `gEnemyPartyCount` (`0x2402A`),
-     and `gEnemyParty` (`0x2402C`) starting right inside `gBattleMons[1]` (`0x23FE8..0x2403F`), proving
-     `0x23F90` cannot hold 4 `BattlePokemon` structs in retail FireRed.
-2. **Battle lifecycle globals are completely undeclared:**
-   - Neither `emerald.json` nor `firered_rev0.json` declares `main_struct_gba_address`,
-     `main_in_battle_byte_offset`, `main_in_battle_bit` (`gMain.inBattle`), `battlers_count_offset`,
-     `battle_type_flags_offset`, `battle_outcome_offset`, `battler_party_indexes_offset`,
-     `battler_positions_offset`, or `absent_battler_flags_offset`.
-   - In `native/src/pokemon_reader.c`, `pokemon_read_battle_lifecycle()` returns
-     `BATTLE_LIFECYCLE_UNKNOWN` when `layout_declares_lifecycle_gate(config)` or the battle global
-     offsets are absent; `pokemon_read_enemy_party_gba()` returns `0`; `pokemon_resolve_active_enemy()`
-     returns `ACTIVE_ENEMY_UNKNOWN`.
-   - Enabling `battleStateReadVerified: true` without declaring `gMain.inBattle` would activate
-     `read_legacy_battle_presence()`, which inspects `gBattleMons[0].species` (not cleared on battle
-     exit) while leaving enemy-party reads disabled.
-3. **Battle UI controller/cursor offsets & native reader path are absent:**
-   - `pokemon_read_battle_ui_gba()` (`native/src/pokemon_reader.c`) currently reads controller
-     callbacks and cursors **only** for `GAME_HEART_AND_SOUL` (using hardcoded constants in
-     `native/src/hns_live_battle_layout_gen.h`). Every other game delegates to
-     `pokemon_read_battle_ui_state()`, which returns only `0` or `5` (`UNKNOWN`) with zero battler
-     index, zero player battler count, and zero cursor fields.
-   - `CompanionViewModel.vanillaWildBattleProvider` and `vanillaPartyMenuCursorProvider` default to
-     `null` (fail-closed) in production.
+### 2.1 Proven RAM Lifecycle & Battle Globals (`gamedata/gen3/emerald.json`, `firered_rev0.json`)
 
-## 3. Exact Offsets & Work Required Before Promotion
+| Symbol | Emerald (`BPEE`) | FireRed Rev 0/1 (`BPRE`) | Evidence Summary |
+| --- | --- | --- | --- |
+| `gMain` + `inBattle` | `0x030022C0` `+0x439` bit `1` (794 ROM hits) | `0x030030F0` `+0x439` bit `1` (586 ROM hits) | Overworld `0` -> Active `1` -> Post-exit `0` while `gBattleMons[0].species` stays stale (`280` / `1`) |
+| `gBattleMons` (size `88`, hp `+0x28`, statStages `+0x18`) | `0x02024084` (397 ROM hits; replaces legacy `0x24064`) | `0x02023BE4` (380 ROM hits; replaces colliding `0x23F90`) | Read live species & HP across 2 jittered boots |
+| `gBattleTypeFlags` | `0x02022FEC` (428 ROM hits) | `0x02022B4C` (305 ROM hits) | `0x14` (`IS_MASTER\|FIRST_BATTLE`) / `0x1C` (`+TRAINER`) |
+| `gBattlersCount` | `0x0202406C` (155 ROM hits) | `0x02023BCC` (154 ROM hits) | `2` in Singles |
+| `gBattlerPartyIndexes` | `0x0202406E` (386 ROM hits) | `0x02023BCE` (293 ROM hits) | `[0, 0]` |
+| `gBattlerPositions` | `0x02024076` (32 ROM hits) | `0x02023BD6` (30 ROM hits) | `[0, 1]` |
+| `gAbsentBattlerFlags` | `0x02024082` (20 ROM hits) | `0x02023BE2` (20 ROM hits) | Observed bit `1<<1` (`0x02`) on Emerald opponent KO; `1<<0` (`0x01`) on FireRed player faint |
+| `gBattleOutcome` | `0x0202433A` (61 ROM hits) | `0x02023E8A` (47 ROM hits) | `0x00 -> 0x01` (`WON`, Emerald) and `0x00 -> 0x02` (`LOST`, FireRed) prior to teardown |
 
-### 3.1 Phase 0 Local ROM Probe Targets for `battleStateReadVerified: true`
+### 2.2 Battle-UI Callbacks & Cursors (Emerald Shipped; FireRed Rev 1 Evidence Only)
 
-For retail **Emerald (`BPEE`)**, **FireRed Rev 0 (`BPRE` rev 0)**, and **FireRed Rev 1 (`BPRE` rev 1)**
-(note: confirm Rev 1 EWRAM/IWRAM addresses match Rev 0 for retail builds, not just stubbed builds):
+- **Vanilla Emerald (`gamedata/gen3/emerald.json`, config-driven `pokemon_read_battle_ui_gba`):**
+  - `gBattleMainFunc`: `0x03005D04` (`53` hits) — `HandleTurnActionSelectionState` = `0x0803BE75`, `RunTurnActions` = `0x0803D819`.
+  - `gBattlerControllerFuncs`: `0x03005D60` (`258` hits) — `HandleInputChooseAction` = `0x08057589`, `HandleInputChooseMove` = `0x08057BFD`, `Controller_WaitForString` = `0x080597B5` (`HandleInputChooseTarget` stays `0` until probed in Doubles).
+  - `gActionSelectionCursor`: `0x020244AC` (`21` hits); `gMoveSelectionCursor`: `0x020244B0` (`32` hits).
+- **Vanilla FireRed (`tools/rom-evidence/evidence/vanilla-firered-rev1.json` only):**
+  - Rev 1 observed `gBattleMainFunc` `0x03004F84` (`46` hits; Rev 1 `HandleTurnActionSelectionState` `0x08014055`, `RunTurnActions` `0x080155DD`), `gBattlerControllerFuncs` `0x03004FE0` (`230` hits; Rev 1 `HandleInputChooseAction` `0x080E7651`, `HandleInputChooseMove` `0x080E799D`), `gActionSelectionCursor` `0x02023FF8` (`29` hits), `gMoveSelectionCursor` `0x02023FFC` (`35` hits).
+  - Kept undeclared in `firered_rev0.json` because `GAME_FIRERED` is shared across Rev 0 & Rev 1 and ROM function pointers shift between revisions.
 
-- `gMain` (`main_struct_gba_address` in IWRAM) and `inBattle` byte/bit (`main_in_battle_byte_offset`,
-  `main_in_battle_bit`)
-- `gBattleMons` (`battle_mons_offset` in EWRAM)
-- `gBattlersCount` (`battlers_count_offset`)
-- `gBattleTypeFlags` (`battle_type_flags_offset`) + verification of `BATTLE_TYPE_DOUBLE`,
-  `BATTLE_TYPE_LINK`, `BATTLE_TYPE_TRAINER`, `BATTLE_TYPE_MULTI` bit positions
-- `gBattleOutcome` (`battle_outcome_offset`)
-- `gBattlerPartyIndexes` (`battler_party_indexes_offset`)
-- `gBattlerPositions` (`battler_positions_offset`)
-- `gAbsentBattlerFlags` (`absent_battler_flags_offset`)
-- Wire `CompanionViewModel.vanillaWildBattleProvider` to authoritative `gBattleTypeFlags` state.
+### 2.3 Remaining Targets Before Interactive Touch Controls / Party Switching
 
-### 3.2 Additional Targets for `battleUiVerified`, Cursor Flags, and Touch Controls
+- Probe FireRed Rev 0 ROM callbacks (`HandleTurnActionSelectionState`, `RunTurnActions`, `HandleInputChooseAction`, `HandleInputChooseMove`, `Controller_WaitForString`) and both games' `HandleInputChooseTarget`.
+- Probe battle party-menu cursor and action submenu state + wire `CompanionViewModel.vanillaWildBattleProvider` and `vanillaPartyMenuCursorProvider` (`moveSelectionVerified`, `partyCursorVerified`, `partySwitchVerified`, `partyActionMenuVerified`, `interactiveControlsVerified` stay `false`).
 
-1. **Command & Move Menu (`battleUiVerified`, `commandCursorVerified`, `moveCursorVerified`,
-   `moveSelectionVerified`, `interactiveControlsVerified`):**
-   - `gBattleMainFunc` (IWRAM) and ROM Thumb addresses for `HandleTurnActionSelectionState` and
-     `RunTurnActions`
-   - `gBattlerControllerFuncs` (IWRAM, 4 × `u32`) and ROM Thumb addresses for
-     `HandleInputChooseAction`, `HandleInputChooseMove`, `HandleInputChooseTarget`,
-     `Controller_WaitForString` (and disambiguation from Oak/Safari/link controllers)
-   - `gActionSelectionCursor` (EWRAM, 4 bytes) and `gMoveSelectionCursor` (EWRAM, 4 bytes)
-   - Extend `GameMemoryConfig` and `pokemon_read_battle_ui_gba()` to decode these config-driven fields
-     for `GAME_EMERALD` and `GAME_FIRERED` (never hardcoding H&S addresses).
-2. **Party Switching (`partyCursorVerified`, `partySwitchVerified`, `partyActionMenuVerified`):**
-   - Retail EWRAM/IWRAM addresses for battle party-menu cursor slot and action submenu state, plus
-     a native reader wired to `CompanionViewModel.vanillaPartyMenuCursorProvider`.
+## 3. Native Config-Driven UI Reader & Inheritance Isolation
+
+- `native/include/pokemon_reader.h`, `tools/gamedata/generate_gamedata.py`, and `pokemon_read_battle_ui_gba()` in `native/src/pokemon_reader.c` now drive battle-UI decoding purely from `GameMemoryConfig` fields (`GAME_HEART_AND_SOUL` and `GAME_EMERALD` share one implementation; lifecycle-gated layouts without UI fields like `GAME_FIRERED` and `GAME_UNBOUND` fail closed to `5` when `ACTIVE` and `0` when inactive).
+- All child configs inheriting from `emerald.json` (`emerald_legacy`, `emerald_kaizo`) and `firered_rev0.json` (`leafgreen`, `ghost_grey`, `radical_red`, `gs_chronicles`, `pokemon_odyssey`) explicitly override newly added battle lifecycle / UI fields to `null` (while `unbound.json` retains its own verified layout).
 
 ## 4. ROM-Free Test & Phase 0 Tooling Coverage
 
-- **Native C fixtures (`native/tests/test_memory_fixture.c`):** Exercises Vanilla Emerald and
-  FireRed fail-closed production behavior (lifecycle `UNKNOWN`, empty enemy party, `UNKNOWN` battle
-  UI state, stat stages) as well as synthetic config-driven Vanilla Singles, Doubles occupancy,
-  teardown (`gBattleOutcome != 0` / `gMain.inBattle == 0` with stale `gBattleMons`), and UI gating.
-- **Kotlin unit tests (`app/src/test/java/com/dualdex/battle/VanillaBattleUiAuditTest.kt`):**
-  Verifies that shipped `vanilla_emerald.json` and `vanilla_firered.json` keep all battle-state,
-  battle-UI, cursor, and interactive flags `false`, and verifies fail-closed controller/availability
-  behavior for Doubles, trainer Run blocks, and missing party-cursor support.
-- **Phase 0 batch extractor (`tools/rom-evidence/phase0_batch_extract.py`):** Scans a private local
-  ROM directory, runs `rom_identify.py --json`, dispatches `vanilla_inplace_extract.py` /
-  `cfru_extract.py` (with auto-detected FireRed Rev 0 `--base`) / `expansion_extract.py` (plus
-  optional `rom_observe.py`), and emits sanitized JSON reports outside Git checkouts.
+- **Native C fixtures (`native/tests/test_memory_fixture.c`, `native/tests/test_pokemon_reader.c`):** Exercises production `CONFIG_EMERALD` and `CONFIG_FIRERED` lifecycle gating, active Singles/Doubles occupancy, teardown (`gBattleOutcome != 0` / `gMain.inBattle == 0` with stale `gBattleMons`), and Emerald Battle UI menu/cursor decoding.
+- **Kotlin unit tests (`app/src/test/java/com/dualdex/battle/VanillaBattleUiAuditTest.kt`):** Verifies the unlocked read/UI capabilities on `vanilla_emerald.json` & `vanilla_firered.json` while keeping interactive battle controls, move selection, and party switching strictly `false`.
+- **Phase 0 batch extractor (`tools/rom-evidence/phase0_batch_extract.py`):** Scans a private local ROM directory, runs `rom_identify.py --json`, dispatches `vanilla_inplace_extract.py` / `cfru_extract.py` / `expansion_extract.py`, and emits sanitized JSON reports outside Git checkouts.
 
-## 5. Phase 0B Vanilla / In-Place Local Probe Findings
+## 5. Phase 0B & Live-Battle Evidence Manifests
 
-Sanitized, ROM-free evidence manifests are committed under `tools/rom-evidence/evidence/`:
+Sanitized, ROM-free evidence manifests are committed under `tools/rom-evidence/evidence/` (including 2-boot `live_battle_probe` addenda in `vanilla-emerald.json` and `vanilla-firered-rev1.json`):
 
 - `vanilla-emerald.json` (`BPEE`, `a9dec84d…`), `emerald-kaizo.json` (`BPEE`, `ceb218cf…`),
   `emerald-legacy-1_1_4.json` (`BPEE`, `9ca1c7be…`): all `6/6` tables extracted (`runtime_config`

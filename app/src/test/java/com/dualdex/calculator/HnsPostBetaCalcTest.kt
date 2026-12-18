@@ -250,6 +250,80 @@ class HnsPostBetaCalcTest {
     }
 
     @Test
+    fun `Sucker Punch under Psychic Terrain fails closed for AFFECTED and UNKNOWN or null and clears only NOT_AFFECTED`() {
+        val psychicMask = HnsFieldStatus.PSYCHIC_TERRAIN.mask
+
+        // End-to-end grounded defender (Water Blastoise -> AFFECTED) must be refused with HNS_PRIORITY_BLOCKED.
+        val grounded = build(
+            "Sucker Punch",
+            a = observation(true, fieldStatuses = psychicMask),
+            d = observation(false, fieldStatuses = psychicMask)
+        )
+        val groundedRefused = grounded as? CalcRequestOutcome.Refused
+            ?: error("Sucker Punch vs grounded defender under Psychic Terrain must refuse, got $grounded")
+        assertTrue(
+            "Grounded defender under Psychic Terrain must emit HNS_PRIORITY_BLOCKED",
+            CalcLimitation.HNS_PRIORITY_BLOCKED in groundedRefused.verdict.blockingLimitations
+        )
+
+        // End-to-end ungrounded defender (Flying Pidgeot -> NOT_AFFECTED) must clear Psychic Terrain cleanly.
+        val ungrounded = build(
+            "Sucker Punch",
+            a = observation(true, fieldStatuses = psychicMask),
+            d = observation(false, speciesId = 18, speciesName = "Pidgeot", types = listOf("Normal", "Flying"), fieldStatuses = psychicMask),
+            r = request("Sucker Punch", defenderSpecies = "Pidgeot")
+        )
+        val ungroundedReady = ungrounded as? CalcRequestOutcome.Ready
+            ?: error("Sucker Punch vs ungrounded Flying defender under Psychic Terrain must clear, got $ungrounded")
+        assertFalse(CalcLimitation.HNS_PRIORITY_BLOCKED in ungroundedReady.verdict.limitations)
+        assertFalse(CalcLimitation.HNS_FIELD_STATUS_NOT_MODELLED in ungroundedReady.verdict.limitations)
+
+        // Direct authority + field-policy verification for AFFECTED, UNKNOWN, null, and NOT_AFFECTED.
+        val baseReady = build("Sucker Punch") as CalcRequestOutcome.Ready
+        val baseLive = checkNotNull(baseReady.request.hnsLiveBattleState)
+
+        fun withTerrain(app: HnsTerrainApplicability?): DamageCalculationRequest =
+            baseReady.request.copy(
+                hnsLiveBattleState = baseLive.copy(
+                    fieldStatuses = psychicMask,
+                    defenderTerrainApplicability = app
+                )
+            )
+
+        assertTrue(
+            CalcLimitation.HNS_PRIORITY_BLOCKED in
+                HnsPostBetaMoveAuthority.limitations(withTerrain(HnsTerrainApplicability.AFFECTED), HnsPostBetaMoveAuthority.MOVE_SUCKER_PUNCH)
+        )
+        assertTrue(
+            CalcLimitation.HNS_IMMUNITY_CONTEXT_UNVERIFIED in
+                HnsPostBetaMoveAuthority.limitations(withTerrain(HnsTerrainApplicability.UNKNOWN), HnsPostBetaMoveAuthority.MOVE_SUCKER_PUNCH)
+        )
+        assertTrue(
+            CalcLimitation.HNS_IMMUNITY_CONTEXT_UNVERIFIED in
+                HnsPostBetaMoveAuthority.limitations(withTerrain(null), HnsPostBetaMoveAuthority.MOVE_SUCKER_PUNCH)
+        )
+        assertTrue(
+            HnsPostBetaMoveAuthority.limitations(withTerrain(HnsTerrainApplicability.NOT_AFFECTED), HnsPostBetaMoveAuthority.MOVE_SUCKER_PUNCH).isEmpty()
+        )
+
+        val psychicState = HnsFieldState.decode(psychicMask)
+        fun assessField(app: HnsTerrainApplicability?): HnsFieldRequestDecision =
+            HnsFieldContextPolicy.assess(
+                psychicState,
+                HnsFieldContextPolicy.contextForRequest(
+                    withTerrain(app),
+                    selectedStrikeModelled = true,
+                    moveId = HnsPostBetaMoveAuthority.MOVE_SUCKER_PUNCH
+                )
+            ).single()
+
+        assertEquals(HnsFieldRequestRelevance.RELEVANT, assessField(HnsTerrainApplicability.AFFECTED).relevance)
+        assertEquals(HnsFieldRequestRelevance.UNKNOWN, assessField(HnsTerrainApplicability.UNKNOWN).relevance)
+        assertEquals(HnsFieldRequestRelevance.UNKNOWN, assessField(null).relevance)
+        assertEquals(HnsFieldRequestRelevance.PROVEN_IRRELEVANT, assessField(HnsTerrainApplicability.NOT_AFFECTED).relevance)
+    }
+
+    @Test
     fun `newly handled abilities clear proven-irrelevant contexts and stay fail-closed when relevant or unknown`() {
         fun assertFullyCleared(label: String, outcome: CalcRequestOutcome) {
             val ready = outcome as? CalcRequestOutcome.Ready

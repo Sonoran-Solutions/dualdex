@@ -363,6 +363,8 @@ hns_damage_oracle_test() {
   python3 tools/hns-damage-oracle/belch_evidence.py check
   python3 tools/hns-damage-oracle/rapid_spin_evidence.py check
   (cd tools/hns-damage-oracle && python3 -m unittest test_rapid_spin_evidence_check -v)
+  python3 tools/hns-damage-oracle/post_beta_evidence.py check
+  (cd tools/hns-damage-oracle && python3 -m unittest test_post_beta_evidence -v)
   echo "== H&S differential damage oracle: shipped calculator vs pinned engine =="
   local cc
   cc="$(find_cc)"

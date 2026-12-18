@@ -716,9 +716,13 @@ object HnsAbilityContextPolicy {
             140 -> singlesProof(c, "telepathy_singles_no_partner", "src/battle_util.c:8422",
                 "Telepathy zeroes damage only when its holder is the attacker's battle partner.")
             // Post-beta high-impact request-local ability clearances (census top blockers).
-            134, 135 -> if (c.selectedStrikeModelled == true && abilityObserved(c)) proof(
+            134, 135 -> if (c.selectedStrikeModelled == true && abilityObserved(c) &&
+                c.moveId != null &&
+                com.dualdex.pokemon.hns.Hns205MoveEffects.effectById[c.moveId]
+                    ?.let { it !in setOf("EFFECT_LOW_KICK", "EFFECT_HEAT_CRASH") } == true
+            ) proof(
                 "weight_ability_non_weight_move", "src/battle_util.c:6053-6087",
-                "Heavy Metal and Light Metal only scale GetBattlerWeight for weight-based moves; no admitted selected-strike move reads battler weight."
+                "Heavy Metal and Light Metal only scale GetBattlerWeight for weight-based moves; this move's pinned effect does not read battler weight."
             ) else null
             113, 300 -> when {
                 c.selectedStrikeModelled != true || !abilityObserved(c) -> null

@@ -163,9 +163,13 @@ internal object HnsPostBetaMoveAuthority {
             HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_SITUATIONAL -> {
                 if (moveId == MOVE_SUCKER_PUNCH &&
                     live?.fieldStatuses?.let { HnsFieldState.decode(it).has(HnsFieldStatus.PSYCHIC_TERRAIN) } == true &&
-                    live.defenderTerrainApplicability == HnsTerrainApplicability.AFFECTED
+                    live.defenderTerrainApplicability != HnsTerrainApplicability.NOT_AFFECTED
                 ) {
-                    result += CalcLimitation.HNS_PRIORITY_BLOCKED
+                    result += if (live.defenderTerrainApplicability == HnsTerrainApplicability.AFFECTED) {
+                        CalcLimitation.HNS_PRIORITY_BLOCKED
+                    } else {
+                        CalcLimitation.HNS_IMMUNITY_CONTEXT_UNVERIFIED
+                    }
                 }
             }
             HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_MORTAL_SPIN -> Unit

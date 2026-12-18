@@ -753,6 +753,278 @@ static void test_wave2_expansion_replay(void) {
     }
 }
 
+/* === Unbound (CFRU) battle / party / location replay fixtures ===
+ * Provenance: docs/UNBOUND_PARTY_LAYOUT_EVIDENCE.md, docs/UNBOUND_LOCATION_EVIDENCE.md,
+ * docs/UNBOUND_BATTLE_LIFECYCLE_EVIDENCE.md, docs/UNBOUND_BATTLE_TRAINER_EVIDENCE.md.
+ * All bytes below are invented synthetic fixtures; zero ROM/save/RAM capture bytes. */
+
+static void unbound_cfru_mon(uint8_t* p, uint32_t pid, uint32_t otid,
+                             uint16_t species, uint16_t item, uint16_t move0,
+                             uint8_t level, uint16_t hp, uint16_t max_hp, bool hidden_ability) {
+    memset(p, 0, 100);
+    put32(p + 0, pid);
+    put32(p + 4, otid);
+    p[8] = p[20] = 0xFF; /* Empty nickname and OT. */
+    put16(p + 28, 0); /* CFRU unencrypted checksum word = 0x0000. */
+    /* Fixed GAEM order (plaintext at +32..+79, never PID-permuted or XOR-encrypted). */
+    put16(p + 32 + 0, species);
+    put16(p + 32 + 2, item);
+    put32(p + 32 + 4, 125000u);
+    put16(p + 32 + 12, move0);
+    p[32 + 20] = 15;
+    p[32 + 24] = 84; /* HP EV */
+    put32(p + 32 + 40, (hidden_ability ? 0x80000000u : 0u) | 0x1Fu); /* HP IV = 31 */
+    p[84] = level;
+    put16(p + 86, hp);
+    put16(p + 88, max_hp);
+    for (unsigned i = 90; i < 100; i += 2) put16(p + i, 100 + (i - 90));
+}
+
+static void unbound_battle_mon(uint8_t battler, uint32_t pid, uint32_t otid,
+                               uint16_t species, uint16_t hp, uint16_t max_hp,
+                               uint8_t type3, const uint8_t stages[7]) {
+    uint8_t* m = ewram + 0x23BE4u + (size_t)battler * 0x58u;
+    memset(m, 0, 0x58u);
+    put16(m + 0x00, species);
+    put16(m + 0x02, 120); put16(m + 0x04, 110); put16(m + 0x06, 105);
+    put16(m + 0x08, 130); put16(m + 0x0A, 115);
+    m[0x18] = type3; /* CFRU type3 (0x14 = TYPE_BLANK), NOT an HP stat stage. */
+    for (size_t i = 0; i < 7; i++) m[0x19 + i] = stages[i];
+    m[0x20] = 22; /* Intimidate */
+    m[0x21] = 11; m[0x22] = 2;
+    put16(m + 0x28, hp);
+    m[0x2A] = 60;
+    put16(m + 0x2C, max_hp);
+    put32(m + 0x48, pid);
+    put32(m + 0x54, otid);
+}
+
+static void unbound_setup_base(bool double_two_opponents) {
+    memset(ewram, 0, sizeof(ewram));
+    memset(iwram, 0, sizeof(iwram));
+    /* SaveBlock1 fixed base 0x0202552C via gSaveBlock1Ptr at 0x03005008. */
+    put32(iwram + 0x5008, 0x0202552Cu);
+    uint8_t* sb1 = ewram + 0x2552Cu;
+    put16(sb1 + 0x00, 21); put16(sb1 + 0x02, 12);
+    sb1[0x04] = 56; sb1[0x05] = 6; sb1[0x06] = 1;
+    put16(sb1 + 0x08, 21); put16(sb1 + 0x0A, 12);
+    sb1[0x24] = 3; sb1[0x25] = 6;
+
+    /* Player party at 0x02024284, count at 0x02024029 (3 members). */
+    ewram[0x24029] = 3;
+    unbound_cfru_mon(ewram + 0x24284 + 0 * 100, 0x11111113u, 0xAAAA0001u, 130, 176, 127, 60, 200, 250, false);
+    unbound_cfru_mon(ewram + 0x24284 + 1 * 100, 0x22222225u, 0xAAAA0001u, 230, 55, 57, 60, 210, 240, true);
+    unbound_cfru_mon(ewram + 0x24284 + 2 * 100, 0x33333337u, 0xAAAA0001u, 1002, 494, 434, 60, 180, 220, true);
+
+    /* Enemy party at 0x0202402C. Observed runtime: gEnemyPartyCount (0x0202402A) stays 0! */
+    ewram[0x2402A] = 0;
+    unbound_cfru_mon(ewram + 0x2402C + 0 * 100, 0x44444443u, 0xBBBB0001u, 646, 0, 57, 58, 201, 201, false);
+    unbound_cfru_mon(ewram + 0x2402C + 3 * 100, 0x55555555u, 0xBBBB0002u, 354, 0, 247, 59, 190, 210, false);
+
+    /* Lifecycle gate: gMain.inBattle at 0x030030F0 + 0x439 bit 1 (0x02). */
+    iwram[0x30F0 + 0x439] = 0x02;
+    ewram[0x23E8A] = 0; /* gBattleOutcome */
+    ewram[0x23D70] = 0; /* gAbsentBattlerFlags */
+
+    const uint8_t neutral[7] = {6, 6, 6, 6, 6, 6, 6};
+    const uint8_t intimidated[7] = {5, 6, 6, 7, 4, 6, 8};
+    if (!double_two_opponents) {
+        put32(ewram + 0x22B4C, 0x00000004u); /* BATTLE_TYPE_IS_MASTER (wild single) */
+        ewram[0x23BCC] = 2; /* gBattlersCount */
+        ewram[0x23BD6 + 0] = 0; ewram[0x23BD6 + 1] = 1;
+        ewram[0x23BD6 + 2] = 0xFF; ewram[0x23BD6 + 3] = 0xFF;
+        put16(ewram + 0x23BCE + 0, 0);
+        put16(ewram + 0x23BCE + 2, 0);
+        unbound_battle_mon(0, 0x11111113u, 0xAAAA0001u, 130, 175, 250, 0x14, neutral);
+        unbound_battle_mon(1, 0x44444443u, 0xBBBB0001u, 646, 48, 201, 0x14, intimidated);
+    } else {
+        put32(ewram + 0x22B4C, 0x0020000Du); /* DOUBLE | IS_MASTER | TRAINER | TWO_OPPONENTS */
+        ewram[0x23BCC] = 4;
+        ewram[0x23BD6 + 0] = 0; ewram[0x23BD6 + 1] = 1;
+        ewram[0x23BD6 + 2] = 2; ewram[0x23BD6 + 3] = 3;
+        put16(ewram + 0x23BCE + 0, 0);
+        put16(ewram + 0x23BCE + 2, 0);
+        put16(ewram + 0x23BCE + 4, 1);
+        put16(ewram + 0x23BCE + 6, 3);
+        unbound_battle_mon(0, 0x11111113u, 0xAAAA0001u, 130, 175, 250, 0x14, neutral);
+        unbound_battle_mon(1, 0x44444443u, 0xBBBB0001u, 646, 120, 201, 0x14, intimidated);
+        unbound_battle_mon(2, 0x22222225u, 0xAAAA0001u, 230, 205, 240, 23, neutral);
+        unbound_battle_mon(3, 0x55555555u, 0xBBBB0002u, 354, 150, 210, 0x14, intimidated);
+    }
+}
+
+static void unbound_load(void) {
+    write_pair();
+    CHECK(memory_fixture_load(&fixture, regions, 2) == FIXTURE_OK);
+}
+
+static void test_unbound_battle_and_location_fixtures(void) {
+    const GameMemoryConfig* cfg = pokemon_get_game_config(GAME_UNBOUND);
+    CHECK(cfg != NULL);
+    CHECK(cfg->storage_layout == PKMN_STORAGE_CFRU);
+    CHECK(cfg->battle_mons_offset == 0x23BE4u && cfg->battle_mons_size == 0x58u);
+    CHECK(cfg->battle_mons_stat_stages_offset == 0x18u);
+
+    /* 1. Active wild single battle + CFRU party + verified SaveBlock1 location + PC box fail-closed. */
+    unbound_setup_base(false);
+    unbound_load();
+    const uint8_t* mem = memory_fixture_ewram(&fixture);
+    BattleStateRaw battle;
+    CHECK(pokemon_read_battle_lifecycle(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &battle) ==
+          BATTLE_LIFECYCLE_ACTIVE);
+    CHECK(battle.kind == BATTLE_KIND_WILD_SINGLE && battle.battlers_count == 2);
+    CHECK(pokemon_read_battle_presence_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg) == 1);
+    CHECK(pokemon_read_battle_ui_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg) == 5);
+    CHECK(pokemon_read_battle_ui_state(mem, sizeof(ewram), cfg) == 0); /* EWRAM-only blocked */
+
+    PartySnapshot player, enemy;
+    CHECK(pokemon_read_player_party_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &player) == 3);
+    CHECK(player.members[0].species == 130 && player.members[0].held_item == 176 &&
+          player.members[0].current_hp == 175 && player.active_battler_known && player.active_battler_slot == 0);
+    CHECK(player.members[2].species == 1002 && player.members[2].held_item == 494 &&
+          player.members[2].moves[0] == 434 && player.members[2].ability_slot == 2);
+
+    /* Enemy count byte is 0, yet mapped opponent battler 1 publishes slot 0 with live HP 48. */
+    CHECK(pokemon_read_enemy_party_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &enemy) == 1);
+    CHECK(enemy.members[0].is_valid && enemy.members[0].species == 646 && enemy.members[0].current_hp == 48);
+    ActiveEnemyInfo active_info;
+    CHECK(pokemon_resolve_active_enemy(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &enemy, &active_info) ==
+          ACTIVE_ENEMY_SLOT);
+    CHECK(active_info.battler_index == 1 && active_info.party_slot == 0);
+
+    /* Stat stages skip +0x18 (type3 = 0x14 = 20) and decode +0x19..+0x1F; EWRAM-only API fails closed. */
+    int8_t stages[7] = {0};
+    CHECK(!pokemon_read_battle_stat_stages(mem, sizeof(ewram), cfg, 1, stages));
+    CHECK(pokemon_read_battle_stat_stages_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, 1, stages));
+    CHECK(stages[0] == -1 && stages[1] == 0 && stages[2] == 0 &&
+          stages[3] == 1 && stages[4] == -2 && stages[5] == 0 && stages[6] == 2);
+    CHECK(pokemon_read_battle_stat_stages_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, 0, stages));
+    for (int i = 0; i < 7; i++) CHECK(stages[i] == 0);
+
+    /* SaveBlock1 fixed-base location + PC Box fail-closed. */
+    PlayerLocationRaw loc;
+    CHECK(pokemon_read_player_location_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &loc));
+    CHECK(loc.is_valid && loc.map_group == 56 && loc.map_num == 6 && loc.x == 21 && loc.y == 12);
+    PcBoxRawSnapshot pc;
+    CHECK(pokemon_read_pc_box_gba(memory_fixture_read, &fixture, GAME_UNBOUND, -1, &pc) != PC_BOX_AVAILABLE);
+    checks++;
+
+    /* 2. Switch to party slot 2 updates active_battler_slot without reordering gPlayerParty. */
+    const uint8_t neutral[7] = {6, 6, 6, 6, 6, 6, 6};
+    put16(ewram + 0x23BCE + 0, 2);
+    unbound_battle_mon(0, 0x33333337u, 0xAAAA0001u, 1002, 160, 220, 0x14, neutral);
+    unbound_load();
+    CHECK(pokemon_read_player_party_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &player) == 3);
+    CHECK(player.active_battler_known && player.active_battler_slot == 2);
+    CHECK(player.members[0].species == 130 && player.members[2].current_hp == 160);
+    checks++;
+
+    /* 3. Two-opponent trainer double (0x20000D, 4 battlers, LoadPartyRange 0..2 / 3..5) + absent flank. */
+    unbound_setup_base(true);
+    unbound_load();
+    CHECK(pokemon_read_battle_lifecycle(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &battle) ==
+          BATTLE_LIFECYCLE_ACTIVE);
+    CHECK(battle.kind == BATTLE_KIND_MULTI_OR_PARTNER && battle.battlers_count == 4);
+    CHECK(pokemon_read_enemy_party_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &enemy) == 4);
+    CHECK(enemy.members[0].is_valid && enemy.members[0].species == 646 && enemy.members[0].current_hp == 120);
+    CHECK(!enemy.members[1].is_valid && !enemy.members[2].is_valid);
+    CHECK(enemy.members[3].is_valid && enemy.members[3].species == 354 && enemy.members[3].current_hp == 150);
+    CHECK(pokemon_read_battle_stat_stages_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, 2, stages));
+    CHECK(stages[0] == 0); /* type3 = 23 (Fairy) skipped cleanly */
+
+    /* Opponent A out of Pokemon: gAbsentBattlerFlags bit 1 set -> battler 1 omitted, battler 3 kept. */
+    ewram[0x23D70] = 0x02;
+    unbound_load();
+    CHECK(pokemon_read_battle_lifecycle(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &battle) ==
+          BATTLE_LIFECYCLE_ACTIVE);
+    CHECK(pokemon_read_enemy_party_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &enemy) == 4);
+    CHECK(!enemy.members[0].is_valid && enemy.members[3].is_valid && enemy.members[3].species == 354);
+
+    /* Out-of-range absent bit (bit 4 for 4 battlers) and LoadPartyRange violation fail closed. */
+    ewram[0x23D70] = 0x10;
+    unbound_load();
+    CHECK(pokemon_read_battle_lifecycle(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &battle) ==
+          BATTLE_LIFECYCLE_UNKNOWN);
+    CHECK(pokemon_read_enemy_party_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &enemy) == 0);
+    ewram[0x23D70] = 0;
+    put16(ewram + 0x23BCE + 2, 3); /* Opponent-left (pos 1) must be in 0..2, not 3..5 */
+    unbound_load();
+    CHECK(pokemon_read_battle_lifecycle(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &battle) ==
+          BATTLE_LIFECYCLE_UNKNOWN);
+    checks++;
+
+    /* 4. Outcome banner while inBattle=1 stays ACTIVE; teardown (inBattle=0) suppresses stale EWRAM. */
+    unbound_setup_base(false);
+    ewram[0x23E8A] = 4; /* BATTLE_OUTCOME_RAN while win/run text still inside inBattle=1 */
+    unbound_load();
+    CHECK(pokemon_read_battle_lifecycle(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &battle) ==
+          BATTLE_LIFECYCLE_ACTIVE);
+    iwram[0x30F0 + 0x439] = 0x00; /* Overworld after Run: all EWRAM battle globals stay stale! */
+    unbound_load();
+    CHECK(pokemon_read_battle_lifecycle(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &battle) ==
+          BATTLE_LIFECYCLE_INACTIVE);
+    CHECK(battle.kind == BATTLE_KIND_NONE);
+    CHECK(pokemon_read_battle_presence_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg) == 0);
+    CHECK(pokemon_read_enemy_party_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &enemy) == 0);
+    CHECK(!pokemon_read_battle_stat_stages_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, 1, stages));
+    CHECK(pokemon_read_battle_ui_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg) == 0);
+    checks++;
+
+    /* 5. Fail-closed transitions: unreadable IWRAM, pre-send-out species==0, stale PID mismatch,
+     * out-of-range stat stage (>12), uncaptured battle type flags (0xC, 0x5, 0xD, 0x40000D),
+     * and shifted SaveBlock1 pointer. */
+    unbound_setup_base(false);
+    unbound_load();
+    CHECK(pokemon_read_battle_lifecycle(NULL, NULL, mem, sizeof(ewram), cfg, &battle) == BATTLE_LIFECYCLE_UNKNOWN);
+    CHECK(pokemon_read_battle_presence_gba(NULL, NULL, mem, sizeof(ewram), cfg) == 2);
+    CHECK(pokemon_read_enemy_party_gba(NULL, NULL, mem, sizeof(ewram), cfg, &enemy) == 0);
+
+    put16(ewram + 0x23BE4, 0); /* species==0 before send-out */
+    unbound_load();
+    CHECK(pokemon_read_battle_lifecycle(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &battle) ==
+          BATTLE_LIFECYCLE_INITIALIZING);
+    CHECK(pokemon_read_battle_presence_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg) == 2);
+    CHECK(pokemon_read_enemy_party_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &enemy) == 0);
+
+    unbound_setup_base(false);
+    put32(ewram + 0x23BE4 + 0x48, 0xDEADBEEFu); /* Stale battler PID mismatch */
+    unbound_load();
+    CHECK(pokemon_read_battle_lifecycle(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &battle) ==
+          BATTLE_LIFECYCLE_INITIALIZING);
+
+    unbound_setup_base(false);
+    ewram[0x23BE4 + 0x19] = 13; /* Invalid Atk stage > 12 */
+    unbound_load();
+    CHECK(pokemon_read_battle_lifecycle(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &battle) ==
+          BATTLE_LIFECYCLE_UNKNOWN);
+    CHECK(!pokemon_read_battle_stat_stages_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, 0, stages));
+
+    const struct { uint32_t flags; uint8_t count; } uncaptured[] = {
+        {0x0000000Cu, 2}, /* Single-opponent trainer (NOT_RUN in Phase 0) */
+        {0x00000005u, 4}, /* Wild double (NOT_RUN) */
+        {0x0000000Du, 4}, /* Ordinary trainer double (NOT_RUN) */
+        {0x0040000Du, 4}, /* In-game partner double (NOT_RUN) */
+    };
+    for (size_t i = 0; i < sizeof(uncaptured) / sizeof(uncaptured[0]); i++) {
+        unbound_setup_base(uncaptured[i].count == 4);
+        put32(ewram + 0x22B4C, uncaptured[i].flags);
+        unbound_load();
+        CHECK(pokemon_read_battle_lifecycle(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &battle) ==
+              BATTLE_LIFECYCLE_UNKNOWN);
+        CHECK(pokemon_read_battle_presence_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg) == 2);
+        CHECK(pokemon_read_enemy_party_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &enemy) == 0);
+    }
+
+    /* SaveBlock1 outside ASLR window (0x0202552C + 4 -> invalid) fails closed without harming party. */
+    unbound_setup_base(false);
+    put32(iwram + 0x5008, 0x02025530u);
+    unbound_load();
+    CHECK(!pokemon_read_player_location_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &loc));
+    CHECK(!loc.is_valid);
+    CHECK(pokemon_read_player_party_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &player) == 3);
+    checks++;
+}
+
 int main(int argc, char** argv) {
     if (argc == 5 && strcmp(argv[1], "--replay") == 0) {
         GbaGameId game = strcmp(argv[2], "firered") == 0 ? GAME_FIRERED :
@@ -781,7 +1053,7 @@ int main(int argc, char** argv) {
     CHECK(atexit(cleanup) == 0);
     regions[0] = (MemoryFixtureRegion){DUALDEX_GBA_EWRAM_BASE, ewram_path};
     regions[1] = (MemoryFixtureRegion){DUALDEX_GBA_IWRAM_BASE, iwram_path};
-    test_replay(); test_bad_content(); test_pointers(); test_loading(); test_unsupported(); test_pc_box_replay(); test_vanilla_battle_ui_and_lifecycle(); test_wave2_vanilla_inplace_replay(); test_wave2_expansion_replay();
+    test_replay(); test_bad_content(); test_pointers(); test_loading(); test_unsupported(); test_pc_box_replay(); test_vanilla_battle_ui_and_lifecycle(); test_wave2_vanilla_inplace_replay(); test_wave2_expansion_replay(); test_unbound_battle_and_location_fixtures();
     printf("Memory fixture replay: %u replay/rejection cases passed (all synthetic, ROM-free).\n", checks);
     return 0;
 }

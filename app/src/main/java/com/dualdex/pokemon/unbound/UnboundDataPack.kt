@@ -72,7 +72,11 @@ object UnboundDataPack : GameDataPack {
 
     override fun getMove(id: Int): MoveInfo? =
         UnboundNameTables.MOVE.getOrNull(id)?.takeIf { it > 0 }
-            ?.let { MoveDatabase.getRaw(it)?.copy(id = id) }
+            ?.let { appId ->
+                val raw = MoveDatabase.getRaw(appId) ?: return@let null
+                val romPower = UnboundMovePowerTable.POWER.getOrNull(id) ?: raw.power
+                raw.copy(id = id, power = romPower)
+            }
 
     /** Numeric ability identity only; not a declaration of a species slot or effective state. */
     fun getAbility(id: Int): DeclaredAbility {

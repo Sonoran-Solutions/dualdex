@@ -133,7 +133,7 @@ class CalcUnboundCapabilityTest {
     fun `unsupported fields and numeric inputs produce no engine request`() {
         val reason = CalcLimitation.FIELD_CONDITION_NOT_MODELLED
         assertRefused(request.copy(field = CalcFieldInput(gameType = CalcGameTypes.DOUBLES)), reason)
-        assertRefused(request.copy(field = CalcFieldInput(weather = "Sand")), reason)
+        assertRefused(request.copy(field = CalcFieldInput(weather = "Hail")), reason)
         assertRefused(request.copy(field = CalcFieldInput(terrain = "Grassy")), reason)
         assertRefused(request, CalcLimitation.UNBOUND_LIVE_BATTLE_STATE_UNAVAILABLE, activeBattle = true)
         assertRefused(request.copy(defender = request.defender.copy(level = 101)), CalcLimitation.LEVEL_OUT_OF_RANGE)
@@ -168,7 +168,7 @@ class CalcUnboundCapabilityTest {
         val json = JSONObject(buildCalcRequestJson(result.request))
         val operands = json.getJSONObject("unbound")
         val expected = mapOf(
-            "level" to 51, "power" to 90, "category" to 1, "move_type" to 10,
+            "level" to 51, "power" to 95, "category" to 1, "move_type" to 10,
             "attack" to 123, "sp_attack" to 137, "defense" to 101, "sp_defense" to 119,
             "attacker_type_1" to 10, "attacker_type_2" to 23, "defender_type_1" to 12, "defender_type_2" to 3,
             "attack_stage" to 4, "sp_attack_stage" to 9, "defense_stage" to 10, "sp_defense_stage" to 5,
@@ -360,6 +360,216 @@ class CalcUnboundCapabilityTest {
         assertFalse(CalcAuthorizedExecution.calculate(result.verdict.copy(support = CalcSupport.VERIFIED)) {
             error("verified Unbound result reached engine")
         }.success)
+    }
+
+    @Test
+    fun `broadened ordinary moves cover all 18 types while keeping unmodelled move families refused`() {
+        assertTrue("ordinaryMoves must be far broader than original 24", UnboundCalcInputs.ordinaryMoves.size >= 180)
+        for (name in listOf(
+            "Earthquake", "Close Combat", "Moonblast", "Draco Meteor", "Flare Blitz",
+            "U-turn", "Giga Drain", "Boomburst", "Aura Sphere", "Crunch", "Fire Punch", "Rock Slide"
+        )) {
+            val outcome = ready(request.copy(move = CalcMoveInput(name)))
+            assertEquals(CalcSupport.ESTIMATED, outcome.verdict.support)
+            assertEquals("unbound_cfru", JSONObject(buildCalcRequestJson(outcome.request)).getString("typeSystem"))
+        }
+        for (excluded in listOf(
+            "Brick Break", "Foul Play", "Body Press", "Knock Off", "Acrobatics",
+            "Gyro Ball", "Facade", "Night Shade"
+        )) {
+            assertNotNull("excluded move must exist in pack", UnboundDataPack.getMoveByName(excluded))
+            assertRefused(request.copy(move = CalcMoveInput(excluded)), CalcLimitation.UNBOUND_MOVE_NOT_MODELLED)
+        }
+    }
+
+    @Test
+    fun `expanded abilities items sandstorm and move flags serialize exact CFRU operands`() {
+        // Sheer Force + Life Orb on Rock Slide (flag bit 0 = SHEER_FORCE = 1).
+        val sfResult = ready(request.copy(
+            attacker = request.attacker.copy(ability = "Sheer Force", item = "Life Orb"),
+            defender = request.defender.copy(ability = "Filter", item = "Eviolite"),
+            move = CalcMoveInput("Rock Slide")
+        ))
+        val sfOps = JSONObject(buildCalcRequestJson(sfResult.request)).getJSONObject("unbound")
+        assertEquals(92, sfOps.getInt("attacker_ability"))
+        assertEquals(101, sfOps.getInt("defender_ability"))
+        assertEquals(74, sfOps.getInt("attacker_hold_effect"))
+        assertEquals(71, sfOps.getInt("defender_hold_effect"))
+        assertEquals(1, sfOps.getInt("defender_can_evolve")) // Bulbasaur is NFE
+        assertEquals(1, sfOps.getInt("move_flags") and 1)
+
+        // Fully evolved Venusaur holding Eviolite emits defender_can_evolve = 0.
+        val fullyEvolved = ready(request.copy(
+            defender = CalcPokemonInput("Venusaur", item = "Eviolite")
+        ))
+        assertEquals(0, JSONObject(buildCalcRequestJson(fullyEvolved.request)).getJSONObject("unbound").getInt("defender_can_evolve"))
+
+        // Choice Band / Choice Specs / Pixie Plate / Never-Melt Ice / Assault Vest / Sand Force + Sandstorm.
+        val bandOps = JSONObject(buildCalcRequestJson(ready(request.copy(
+            attacker = request.attacker.copy(ability = "Tough Claws", item = "Choice Band"),
+            defender = request.defender.copy(ability = "Fluffy"),
+            move = CalcMoveInput("Fire Punch")
+        )).request)).getJSONObject("unbound")
+        assertEquals(128, bandOps.getInt("attacker_ability"))
+        assertEquals(161, bandOps.getInt("defender_ability"))
+        assertEquals(29, bandOps.getInt("attacker_hold_effect"))
+        assertEquals(0, bandOps.getInt("attacker_item_param"))
+        assertEquals(1 or 2 or 4, bandOps.getInt("move_flags")) // SHEER_FORCE | CONTACT | PUNCH
+
+        val specsPlateOps = JSONObject(buildCalcRequestJson(ready(request.copy(
+            attacker = request.attacker.copy(ability = "Sand Force", item = "Pixie Plate"),
+            defender = request.defender.copy(ability = "Multiscale", curHP = 100),
+            move = CalcMoveInput("Moonblast"),
+            field = CalcFieldInput(weather = "Sand")
+        )).request)).getJSONObject("unbound")
+        assertEquals(8, specsPlateOps.getInt("weather"))
+        assertEquals(95, specsPlateOps.getInt("attacker_ability"))
+        assertEquals(81, specsPlateOps.getInt("defender_ability"))
+        assertEquals(72, specsPlateOps.getInt("attacker_hold_effect"))
+        assertEquals(23, specsPlateOps.getInt("attacker_item_param"))
+        assertEquals(0, specsPlateOps.getInt("defender_full_hp")) // curHP 100 < Bulbasaur maxHp
+
+        // Never-Melt Ice hyphenated spelling normalizes cleanly; Assault Vest on attacker is neutral (0).
+        val iceOps = JSONObject(buildCalcRequestJson(ready(request.copy(
+            attacker = request.attacker.copy(item = "Never-Melt Ice"),
+            defender = request.defender.copy(item = "Choice Band"),
+            move = CalcMoveInput("Ice Beam")
+        )).request)).getJSONObject("unbound")
+        assertEquals(129, iceOps.getInt("attacker_hold_effect"))
+        assertEquals(15, iceOps.getInt("attacker_item_param"))
+        assertEquals(0, iceOps.getInt("defender_hold_effect"))
+
+        // Blaze active pinch vs inactive pinch.
+        val pinchActive = JSONObject(buildCalcRequestJson(ready(request.copy(
+            attacker = request.attacker.copy(ability = "Blaze", curHP = 10)
+        )).request)).getJSONObject("unbound")
+        assertEquals(66, pinchActive.getInt("attacker_ability"))
+        assertEquals(1, pinchActive.getInt("attacker_pinch_active"))
+
+        // Unmodelled items (Leftovers, Focus Sash) and spoofed item name/id mismatch fail closed.
+        assertRefused(request.copy(attacker = request.attacker.copy(item = "Leftovers")),
+            CalcLimitation.UNBOUND_MODIFIER_NOT_MODELLED)
+        assertRefused(request.copy(defender = request.defender.copy(item = "Focus Sash")),
+            CalcLimitation.UNBOUND_MODIFIER_NOT_MODELLED)
+        assertRefused(request.copy(attacker = request.attacker.copy(item = "Choice Band", itemId = 55)),
+            CalcLimitation.UNBOUND_MODIFIER_NOT_MODELLED)
+    }
+
+    @Test
+    fun `shifted Gen 7 to 9 moves emit exact Unbound move flags without H and S ID aliasing`() {
+        // Every shifted Gen 7-9 move in ordinaryMoves must compute flags by its own Unbound ID
+        // (bits: 1=SHEER_FORCE, 2=CONTACT, 4=PUNCH).
+        val expectedFlags = mapOf(
+            "Ice Hammer" to (2 or 4),     // CONTACT | PUNCH
+            "Leafage" to 0,               // neither contact nor secondary
+            "Liquidation" to (1 or 2),    // SHEER_FORCE | CONTACT
+            "Shadow Bone" to 1,           // SHEER_FORCE only (non-contact)
+            "Smart Strike" to 2,          // CONTACT only
+            "Plasma Fists" to (2 or 4),   // CONTACT | PUNCH
+            "Flip Turn" to 2,             // CONTACT only
+            "Fiery Wrath" to 1,           // SHEER_FORCE only (non-contact)
+            "Glacial Lance" to 0,         // neither contact nor secondary
+            "Headlong Rush" to 2          // CONTACT only (not in CFRU gPunchingMoves)
+        )
+        for ((moveName, expected) in expectedFlags) {
+            val outcome = ready(request.copy(
+                attacker = request.attacker.copy(ability = "Tough Claws"),
+                move = CalcMoveInput(moveName)
+            ))
+            val actualFlags = JSONObject(buildCalcRequestJson(outcome.request))
+                .getJSONObject("unbound")
+                .getInt("move_flags")
+            assertEquals("exact move_flags for $moveName", expected, actualFlags)
+        }
+    }
+
+    @Test
+    fun `unbound data pack and operands use exact pre-nerf ROM gBattleMoves powers`() {
+        val expectedRomPowers = mapOf(
+            "Flamethrower" to 95,
+            "Hydro Pump" to 120,
+            "Surf" to 95,
+            "Ice Beam" to 95,
+            "Blizzard" to 120,
+            "Thunderbolt" to 95,
+            "Thunder" to 120,
+            "Fire Blast" to 120,
+            "Leech Life" to 20,
+            "Draco Meteor" to 140,
+            "Leaf Storm" to 140,
+            "Glacial Lance" to 130
+        )
+        for ((moveName, romPower) in expectedRomPowers) {
+            assertEquals("$moveName ROM power in UnboundDataPack", romPower, UnboundDataPack.getMoveByName(moveName)?.power)
+            val outcome = ready(request.copy(move = CalcMoveInput(moveName)))
+            val operandPower = JSONObject(buildCalcRequestJson(outcome.request))
+                .getJSONObject("unbound")
+                .getInt("power")
+            assertEquals("$moveName serialized operand power", romPower, operandPower)
+        }
+    }
+
+    @Test
+    fun `live battle Singles preparation gates on battleStateReadVerified and fails closed on Doubles or gaps`() {
+        val atkRaw = CalcUnboundParticipant(4, CalcRawStats(123, 100, 90, 137, 110), 150,
+            types = listOf(PokemonType.FIRE))
+        val defRaw = CalcUnboundParticipant(1, CalcRawStats(100, 101, 90, 100, 119), 175,
+            types = listOf(PokemonType.GRASS, PokemonType.POISON))
+        val liveSinglesRequest = DamageCalculationRequest(
+            attacker = CalcPokemonInput(
+                species = "Charmander", level = 50, curHP = 40, status = "brn",
+                boosts = StatBlock(spa = 1), origin = CalcInputOrigin.LIVE_READ,
+                abilityId = 66, itemId = 177, unbound = atkRaw // Blaze + Choice Specs
+            ),
+            defender = CalcPokemonInput(
+                species = "Bulbasaur", level = 50, curHP = 175,
+                boosts = StatBlock(spd = -1), origin = CalcInputOrigin.LIVE_READ,
+                abilityId = 81, itemId = 494, unbound = defRaw // Multiscale + Assault Vest
+            ),
+            move = CalcMoveInput("Flamethrower"),
+            field = CalcFieldInput(weather = "Sun", defenderSide = SideConditions(isLightScreen = true))
+        )
+
+        // Shipped unbound.json has battleStateReadVerified == false -> must refuse!
+        val unverifiedLimits = linkedSetOf<CalcLimitation>()
+        assertNull(UnboundCalcInputs.prepareLiveBattleSingles(unbound, liveSinglesRequest, unverifiedLimits))
+        assertTrue(CalcLimitation.UNBOUND_LIVE_BATTLE_STATE_UNAVAILABLE in unverifiedLimits)
+
+        // When battleStateReadVerified == true, complete observed Singles succeeds with exact operands.
+        val verifiedBattleProfile = unbound.copy(battleStateReadVerified = true)
+        val okLimits = linkedSetOf<CalcLimitation>()
+        val operands = UnboundCalcInputs.prepareLiveBattleSingles(verifiedBattleProfile, liveSinglesRequest, okLimits)
+        assertNotNull(operands)
+        assertTrue(okLimits.isEmpty())
+        val json = operands!!.toJson().getJSONObject("unbound")
+        assertEquals(66, json.getInt("attacker_ability"))
+        assertEquals(1, json.getInt("attacker_pinch_active"))
+        assertEquals(29, json.getInt("attacker_hold_effect"))
+        assertEquals(1, json.getInt("attacker_item_param"))
+        assertEquals(81, json.getInt("defender_ability"))
+        assertEquals(1, json.getInt("defender_full_hp"))
+        assertEquals(70, json.getInt("defender_hold_effect"))
+        assertEquals(32, json.getInt("weather"))
+        assertEquals(2, json.getInt("screens"))
+        assertEquals(16, json.getInt("attacker_status"))
+
+        // Doubles must fail closed even when battleStateReadVerified == true.
+        val doublesLimits = linkedSetOf<CalcLimitation>()
+        assertNull(UnboundCalcInputs.prepareLiveBattleSingles(
+            verifiedBattleProfile,
+            liveSinglesRequest.copy(field = CalcFieldInput(gameType = CalcGameTypes.DOUBLES)),
+            doublesLimits
+        ))
+        assertTrue(CalcLimitation.FIELD_CONDITION_NOT_MODELLED in doublesLimits)
+
+        // Missing live curHP on Multiscale / Blaze must fail closed (never default to full HP).
+        val missingHpLimits = linkedSetOf<CalcLimitation>()
+        assertNull(UnboundCalcInputs.prepareLiveBattleSingles(
+            verifiedBattleProfile,
+            liveSinglesRequest.copy(defender = liveSinglesRequest.defender.copy(curHP = null)),
+            missingHpLimits
+        ))
+        assertTrue(CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN in missingHpLimits)
     }
 
     @Test

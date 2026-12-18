@@ -12,6 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 TARGET = Path(__file__).with_name("belch-coverage.json")
 START = "cd81bcc42a7916b62a7d2649549de43aa98a0425"
+SLICE17 = "1af2f6c4460f623ac8668955af41e476146d8465"
 MOVES = {"Belch"}
 APPROVED_RAPID_SPIN = Path(__file__).with_name("rapid-spin-approved-transitions.json")
 CENSUS_PATH = "tools/hns-calc-census/census.json.gz"
@@ -22,7 +23,8 @@ def census_from_bytes(data):
 
 
 def current():
-    return census_from_bytes((ROOT / CENSUS_PATH).read_bytes())
+    return census_from_bytes(subprocess.check_output(
+        ["git", "show", f"{SLICE17}:{CENSUS_PATH}"], cwd=ROOT))
 
 
 def previous():
@@ -69,7 +71,8 @@ def build():
         "startingSha": START,
         "startingCensusSha256": hashlib.sha256(subprocess.check_output(
             ["git", "show", f"{START}:{CENSUS_PATH}"], cwd=ROOT)).hexdigest(),
-        "currentCensusSha256": hashlib.sha256((ROOT / CENSUS_PATH).read_bytes()).hexdigest(),
+        "currentCensusSha256": hashlib.sha256(subprocess.check_output(
+            ["git", "show", f"{SLICE17}:{CENSUS_PATH}"], cwd=ROOT)).hexdigest(),
         "population": {"before": old["counts"], "after": new["counts"],
                        "beforeLeadMatchup": old["leadMatchup"], "afterLeadMatchup": new["leadMatchup"]},
         "opportunity": {

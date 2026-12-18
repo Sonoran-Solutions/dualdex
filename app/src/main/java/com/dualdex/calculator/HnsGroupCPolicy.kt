@@ -74,16 +74,19 @@ internal object HnsGroupCPolicy {
         if (request.typeSystem != "hns_2_0_5") return emptySet()
         val move = HeartAndSoul205DataPack.getMoveByName(request.move.name) ?: return emptySet()
         val moveId = move.id
+        val postBetaLimitations = HnsPostBetaMoveAuthority.limitations(request, moveId)
         val moveAuthority = HnsMoveAuthority.forRequest(request, selectedStrikeDamageMove(moveId))
-        val moveType = moveAuthority.effectiveType ?: return emptySet()
+        val moveType = moveAuthority.effectiveType ?: return postBetaLimitations
         val defenderAbility = abilityId(request.defender)
         val attackerAbility = abilityId(request.attacker)
         val defenderItem = itemId(request.defender)
         val flags = Hns205MoveEffects.immunityFlagsById[moveId].orEmpty()
         val unknownFlags = Hns205MoveEffects.unknownImmunityFlagsById[moveId].orEmpty()
         val damagingOrdinary = HnsMoveMechanicsRegistry.classify(moveId).category.isSupportedSelectedStrike && move.power > 0
-        if (!damagingOrdinary) return emptySet() // the independent move gate already refuses it
+        if (!damagingOrdinary) return postBetaLimitations // the independent move gate already refuses it
 
+        val limitations = linkedSetOf<CalcLimitation>()
+        limitations += postBetaLimitations
         val matchingFlag = when (defenderAbility) {
             SOUNDPROOF -> "soundMove"
             BULLETPROOF -> "ballisticMove"
@@ -91,25 +94,25 @@ internal object HnsGroupCPolicy {
             else -> null
         }
         if (defenderAbility == SOUNDPROOF && moveAuthority.soundMove == null) {
-            return setOf(CalcLimitation.HNS_IMMUNITY_CONTEXT_UNVERIFIED)
+            return limitations + CalcLimitation.HNS_IMMUNITY_CONTEXT_UNVERIFIED
         }
         if (matchingFlag != null && matchingFlag != "soundMove" &&
             matchingFlag in unknownFlags && matchingFlag !in flags
         ) {
-            return setOf(CalcLimitation.HNS_IMMUNITY_CONTEXT_UNVERIFIED)
+            return limitations + CalcLimitation.HNS_IMMUNITY_CONTEXT_UNVERIFIED
         }
 
         if (moveId in Hns205MoveEffects.fixedSingleHitDrainMoveIds &&
             defenderAbility in priorityBlockers && (effectivePriority(request, moveId) ?: 0) > 0 &&
-            attackerAbility !in moldBreakerFamilies) return setOf(CalcLimitation.HNS_PRIORITY_BLOCKED)
+            attackerAbility !in moldBreakerFamilies) return limitations + CalcLimitation.HNS_PRIORITY_BLOCKED
 
         if (defenderAbility in priorityBlockers) {
             val targetClass = Hns205MoveEffects.targetClassByMoveId[moveId]
-                ?: return setOf(CalcLimitation.HNS_IMMUNITY_CONTEXT_UNVERIFIED)
+                ?: return limitations + CalcLimitation.HNS_IMMUNITY_CONTEXT_UNVERIFIED
             if (targetClass != Hns205MoveEffects.SpreadTargetClass.TARGET_FIELD &&
                 targetClass != Hns205MoveEffects.SpreadTargetClass.TARGET_OPPONENTS_FIELD &&
                 effectivePriority(request, moveId) == null
-            ) return setOf(CalcLimitation.HNS_IMMUNITY_CONTEXT_UNVERIFIED)
+            ) return limitations + CalcLimitation.HNS_IMMUNITY_CONTEXT_UNVERIFIED
         }
 
         val abilityShieldActive = if (defenderItem == abilityShieldItem) {
@@ -117,7 +120,7 @@ internal object HnsGroupCPolicy {
         } else false
         if (defenderItem == abilityShieldItem && abilityShieldActive == null &&
             attackerAbility in moldBreakerFamilies && defenderAbility != null
-        ) return setOf(CalcLimitation.HNS_MOLD_BREAKER_SUPPRESSION_NOT_MODELLED)
+        ) return limitations + CalcLimitation.HNS_MOLD_BREAKER_SUPPRESSION_NOT_MODELLED
         val moveFlagModelsSuppression = "ignoresTargetAbility" in flags && abilityShieldActive != true
         val defenderFinalAbilityIsPinnedUnbreakable = defenderAbility in finalModifierAbilitiesNotBreakableByMoldBreaker
         val defenderFinalAbilityIsPinnedBreakable = defenderAbility in defenderDamageAbilitiesBreakableByMoldBreaker
@@ -128,9 +131,9 @@ internal object HnsGroupCPolicy {
             abilityShieldActive != true &&
             (defenderFinalAbilityIsPinnedBreakable || !defenderFinalAbilityIsPinnedUnbreakable)
         ) {
-            return setOf(CalcLimitation.HNS_MOLD_BREAKER_SUPPRESSION_NOT_MODELLED)
+            return limitations + CalcLimitation.HNS_MOLD_BREAKER_SUPPRESSION_NOT_MODELLED
         }
-        return emptySet()
+        return limitations
     }
 
     private fun defenderAbilityWouldChangeHit(
@@ -259,9 +262,12 @@ internal object HnsGroupCPolicy {
         }
         val ringTargetActive = activeHoldEffect(request, HnsItemSide.DEFENDER, "HOLD_EFFECT_RING_TARGET")
         if (item == ringTargetItem && ringTargetActive == null) return null
+        val scrappyBypass = abilityId(request.attacker) in setOf(113, 300) &&
+            (moveType == PokemonType.NORMAL || moveType == PokemonType.FIGHTING)
         return parsed.fold(1.0) { acc, type ->
             val cell = pack.getEffectiveness(moveType, type)
-            acc * if (cell == 0.0 && ringTargetActive == true) 1.0 else cell
+            val bypass = cell == 0.0 && (ringTargetActive == true || (scrappyBypass && type == PokemonType.GHOST))
+            acc * if (bypass) 1.0 else cell
         }
     }
 

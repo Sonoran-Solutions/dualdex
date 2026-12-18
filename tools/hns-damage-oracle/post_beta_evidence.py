@@ -1,0 +1,871 @@
+#!/usr/bin/env python3
+"""Post-beta H&S 2.0.5 differential damage oracle & JS parity check.
+
+Independent Python reference implementation of the pinned `pokehns-expansion`
+(`1f42b74dff0e9fe942419845d040663dd829a973`) formulas for the 14 newly admitted
+post-beta moves and newly modelled ability paths:
+
+  - Fixed / level / percent damage: Sonic Boom (49), Seismic Toss (69),
+    Dragon Rage (82), Night Shade (101), Super Fang (162)
+  - Attacker-HP-ratio scaled: Flail (175), Reversal (179),
+    Eruption (284), Water Spout (323)
+  - Situational / conditional: Pursuit (228), Assurance (372),
+    Last Resort (387), Sucker Punch (389)
+  - Rapid-Spin family expansion: Mortal Spin (794)
+  - Post-beta engine abilities: Scrappy (113), Mind's Eye (300),
+    Infiltrator (151), Unaware (109)
+
+Leaves the immutable pre-beta `corpus.json` untouched and stores post-beta
+vectors in `post-beta-evidence.json`.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+EVIDENCE_PATH = Path(__file__).with_name("post-beta-evidence.json")
+BUNDLE_PATH = ROOT / "app/src/main/assets/calc_bundle.js"
+RUNNER_PATH = ROOT / "tools/calc-bundler/run_production_request.js"
+PINNED_COMMIT = "1f42b74dff0e9fe942419845d040663dd829a973"
+
+Q12_ONE = 4096
+
+STAGE_RATIOS = [
+    (10, 40), (10, 35), (10, 30), (10, 25), (10, 20), (10, 15),
+    (10, 10),
+    (15, 10), (20, 10), (25, 10), (30, 10), (35, 10), (40, 10),
+]
+
+
+def half_down(mod: int, val: int) -> int:
+    return (mod * val + 2047) // Q12_ONE
+
+
+def half_up(mod: int, val: int) -> int:
+    return (mod * val + 2048) // Q12_ONE
+
+
+def flail_bp(hp: int, max_hp: int) -> int:
+    frac = (48 * hp) // max_hp
+    if frac <= 1:
+        return 200
+    if frac <= 4:
+        return 150
+    if frac <= 9:
+        return 100
+    if frac <= 16:
+        return 80
+    if frac <= 32:
+        return 40
+    return 20
+
+
+def user_hp_bp(source_power: int, hp: int, max_hp: int) -> int:
+    return max(1, (hp * source_power) // max_hp)
+
+
+def ref_ordinary_rolls(
+    *,
+    level: int,
+    bp: int,
+    atk: int,
+    dfn: int,
+    atk_stage: int = 0,
+    def_stage: int = 0,
+    stab: bool = False,
+    effectiveness: float = 1.0,
+    crit: bool = False,
+    bp_mods_half_up: tuple[int, ...] = (),
+    other_mods_half_down: tuple[int, ...] = (),
+) -> list[int]:
+    """Independent UQ4.12 reference for H&S 2.0.5 single-hit damage."""
+    if effectiveness == 0.0:
+        return [0] * 16
+    if crit:
+        atk_stage = max(0, atk_stage)
+        def_stage = min(0, def_stage)
+    ar_n, ar_d = STAGE_RATIOS[atk_stage + 6]
+    dr_n, dr_d = STAGE_RATIOS[def_stage + 6]
+    eff_atk = max(1, (atk * ar_n) // ar_d)
+    eff_def = max(1, (dfn * dr_n) // dr_d)
+
+    bp_acc = Q12_ONE
+    for m in bp_mods_half_up:
+        bp_acc = half_up(m, bp_acc)
+    final_bp = half_down(bp_acc, bp)
+
+    dmg = (final_bp * eff_atk * ((2 * level) // 5 + 2)) // eff_def // 50 + 2
+    if crit:
+        dmg = half_down(8192, dmg)
+
+    other_acc = Q12_ONE
+    for m in other_mods_half_down:
+        other_acc = half_down(m, other_acc)
+
+    rolls = []
+    for r in range(85, 101):
+        x = (dmg * r) // 100
+        if stab:
+            x = half_down(6144, x)
+        if effectiveness != 1.0:
+            x = half_down(int(round(effectiveness * Q12_ONE)), x)
+        x = half_down(other_acc, x)
+        if x == 0:
+            x = 1
+        rolls.append(x)
+    return rolls
+
+
+def make_req(
+    *,
+    move_id: int,
+    move_name: str,
+    move_effect: str,
+    move_family: str | None,
+    move_type: str,
+    move_category: str,
+    move_power: int,
+    makes_contact: bool,
+    sheer_force: bool = False,
+    is_ordinary: bool = False,
+    fixed_single_hit: bool = True,
+    effective_priority: int = 0,
+    atk_species: str = "Machamp",
+    atk_types: list[str] | None = None,
+    atk_level: int = 50,
+    atk_ability: str = "Insomnia",
+    atk_ability_id: int = 15,
+    atk_hp: int = 200,
+    atk_max_hp: int = 200,
+    atk_raw: int = 120,
+    atk_stages: list[int] | None = None,
+    atk_item: str | None = None,
+    atk_hold_effect: str | None = None,
+    def_species: str = "Blastoise",
+    def_types: list[str] | None = None,
+    def_ability: str = "Insomnia",
+    def_ability_id: int = 15,
+    def_hp: int = 200,
+    def_max_hp: int = 200,
+    def_raw: int = 100,
+    def_stages: list[int] | None = None,
+    def_item: str | None = None,
+    def_hold_effect: str | None = None,
+    def_ability_shield: bool = False,
+    def_semi: int = 0,
+    def_sub: bool = False,
+    reflect: bool = False,
+    light_screen: bool = False,
+    is_crit: bool = False,
+    game_type: str = "Singles",
+    extra_move: dict | None = None,
+) -> dict:
+    atk_types = atk_types or ["Fighting"]
+    def_types = def_types or ["Water"]
+    atk_stages = atk_stages or [0, 0, 0, 0, 0, 0, 0, 0]
+    def_stages = def_stages or [0, 0, 0, 0, 0, 0, 0, 0]
+    atk_obj = {
+        "species": atk_species,
+        "level": atk_level,
+        "ability": atk_ability,
+        "hnsEffectiveAbilityId": atk_ability_id,
+        "hp": atk_hp,
+        "maxHP": atk_max_hp,
+        "overrides": {"types": atk_types},
+        "rawStats": {
+            "attack": atk_raw, "defense": 100, "speed": 100,
+            "spAttack": atk_raw, "spDefense": 100,
+        },
+        "statStages": atk_stages,
+        "status1": 0,
+        "hnsSubstitute": False,
+        "hnsGastroAcid": False,
+        "hnsNeutralizingGas": False,
+        "hnsActiveGimmick": 0,
+        "hnsSelectedGimmick": 0,
+        "hnsHoldEffectState": "ACTIVE_EXACT" if atk_hold_effect else "SUPPRESSED_NONE",
+        "hnsEffectiveHoldEffect": atk_hold_effect or "HOLD_EFFECT_NONE",
+    }
+    if atk_item:
+        atk_obj["item"] = atk_item
+    def_obj = {
+        "species": def_species,
+        "level": 50,
+        "ability": def_ability,
+        "hnsEffectiveAbilityId": def_ability_id,
+        "hpAtHit": def_hp,
+        "maxHpAtHit": def_max_hp,
+        "overrides": {"types": def_types},
+        "rawStats": {
+            "attack": 100, "defense": def_raw, "speed": 90,
+            "spAttack": 100, "spDefense": def_raw,
+        },
+        "statStages": def_stages,
+        "status1": 0,
+        "hnsSemiInvulnerableState": def_semi,
+        "hnsSubstitute": def_sub,
+        "hnsGastroAcid": False,
+        "hnsNeutralizingGas": False,
+        "hnsAbilityShield": def_ability_shield,
+        "hnsHoldEffectState": "ACTIVE_EXACT" if def_hold_effect else "SUPPRESSED_NONE",
+        "hnsEffectiveHoldEffect": def_hold_effect or "HOLD_EFFECT_NONE",
+    }
+    if def_item:
+        def_obj["item"] = def_item
+    move_obj = {
+        "name": move_name,
+        "isCrit": is_crit,
+        "hnsMoveId": move_id,
+        "hnsMoveEffect": move_effect,
+        "hnsIsOrdinary": is_ordinary,
+        "hnsFixedSingleHit": fixed_single_hit,
+        "hnsMakesContact": makes_contact,
+        "hnsUnknownContact": False,
+        "hnsUnknownPunching": False,
+        "hnsSheerForceAffected": sheer_force,
+        "hnsUnknownSheerForce": False,
+        "hnsMoveFlags": [],
+        "hnsMoveAbilityFlags": [],
+        "effectivePriority": effective_priority,
+        "overrides": {
+            "basePower": move_power,
+            "type": move_type,
+            "category": move_category,
+        },
+    }
+    if move_family is not None:
+        move_obj["hnsMoveFamily"] = move_family
+    if extra_move:
+        move_obj.update(extra_move)
+    return {
+        "gen": 3,
+        "typeSystem": "hns_2_0_5",
+        "attacker": atk_obj,
+        "defender": def_obj,
+        "move": move_obj,
+        "field": {
+            "gameType": game_type,
+            "hnsFieldStatuses": 0,
+            "hnsWeatherWord": 0,
+            "defenderSide": {
+                "isReflect": reflect,
+                "isLightScreen": light_screen,
+            },
+        },
+    }
+
+
+def build_scenarios() -> dict:
+    positive = [
+        # --- 1. Fixed & level-based damage ---
+        {
+            "id": "fixed-seismic-toss-lv50",
+            "family": "FIXED_SINGLE_HIT_FIXED_DAMAGE",
+            "request": make_req(
+                move_id=69, move_name="Seismic Toss", move_effect="EFFECT_LEVEL_DAMAGE",
+                move_family="FIXED_SINGLE_HIT_FIXED_DAMAGE",
+                move_type="Fighting", move_category="Physical", move_power=1, makes_contact=True,
+                atk_level=50, def_types=["Water"],
+            ),
+            "expectedRolls": [50] * 16,
+            "expectedScope": "Fixed level-based damage (equals attacker level).",
+        },
+        {
+            "id": "fixed-seismic-toss-lv73-super-effective-still-fixed",
+            "family": "FIXED_SINGLE_HIT_FIXED_DAMAGE",
+            "request": make_req(
+                move_id=69, move_name="Seismic Toss", move_effect="EFFECT_LEVEL_DAMAGE",
+                move_family="FIXED_SINGLE_HIT_FIXED_DAMAGE",
+                move_type="Fighting", move_category="Physical", move_power=1, makes_contact=True,
+                atk_level=73, def_types=["Normal"], is_crit=True,
+            ),
+            "expectedRolls": [73] * 16,
+        },
+        {
+            "id": "fixed-seismic-toss-ghost-immune",
+            "family": "FIXED_SINGLE_HIT_FIXED_DAMAGE",
+            "request": make_req(
+                move_id=69, move_name="Seismic Toss", move_effect="EFFECT_LEVEL_DAMAGE",
+                move_family="FIXED_SINGLE_HIT_FIXED_DAMAGE",
+                move_type="Fighting", move_category="Physical", move_power=1, makes_contact=True,
+                atk_level=50, def_species="Gengar", def_types=["Ghost", "Poison"],
+            ),
+            "expectedRolls": [0] * 16,
+            "expectedImmunityKind": "type",
+        },
+        {
+            "id": "fixed-seismic-toss-scrappy-hits-ghost",
+            "family": "FIXED_SINGLE_HIT_FIXED_DAMAGE",
+            "request": make_req(
+                move_id=69, move_name="Seismic Toss", move_effect="EFFECT_LEVEL_DAMAGE",
+                move_family="FIXED_SINGLE_HIT_FIXED_DAMAGE",
+                move_type="Fighting", move_category="Physical", move_power=1, makes_contact=True,
+                atk_level=50, atk_ability="Scrappy", atk_ability_id=113,
+                def_species="Gengar", def_types=["Ghost", "Poison"],
+            ),
+            "expectedRolls": [50] * 16,
+        },
+        {
+            "id": "fixed-night-shade-lv64",
+            "family": "FIXED_SINGLE_HIT_FIXED_DAMAGE",
+            "request": make_req(
+                move_id=101, move_name="Night Shade", move_effect="EFFECT_LEVEL_DAMAGE",
+                move_family="FIXED_SINGLE_HIT_FIXED_DAMAGE",
+                move_type="Ghost", move_category="Special", move_power=1, makes_contact=False,
+                atk_level=64, def_types=["Water"],
+            ),
+            "expectedRolls": [64] * 16,
+        },
+        {
+            "id": "fixed-night-shade-normal-immune",
+            "family": "FIXED_SINGLE_HIT_FIXED_DAMAGE",
+            "request": make_req(
+                move_id=101, move_name="Night Shade", move_effect="EFFECT_LEVEL_DAMAGE",
+                move_family="FIXED_SINGLE_HIT_FIXED_DAMAGE",
+                move_type="Ghost", move_category="Special", move_power=1, makes_contact=False,
+                atk_level=64, def_species="Snorlax", def_types=["Normal"],
+            ),
+            "expectedRolls": [0] * 16,
+            "expectedImmunityKind": "type",
+        },
+        {
+            "id": "fixed-night-shade-ring-target-hits-normal",
+            "family": "FIXED_SINGLE_HIT_FIXED_DAMAGE",
+            "request": make_req(
+                move_id=101, move_name="Night Shade", move_effect="EFFECT_LEVEL_DAMAGE",
+                move_family="FIXED_SINGLE_HIT_FIXED_DAMAGE",
+                move_type="Ghost", move_category="Special", move_power=1, makes_contact=False,
+                atk_level=64, def_species="Snorlax", def_types=["Normal"],
+                def_item="Ring Target", def_hold_effect="HOLD_EFFECT_RING_TARGET",
+            ),
+            "expectedRolls": [64] * 16,
+        },
+        {
+            "id": "fixed-dragon-rage-40",
+            "family": "FIXED_SINGLE_HIT_FIXED_DAMAGE",
+            "request": make_req(
+                move_id=82, move_name="Dragon Rage", move_effect="EFFECT_FIXED_HP_DAMAGE",
+                move_family="FIXED_SINGLE_HIT_FIXED_DAMAGE",
+                move_type="Dragon", move_category="Special", move_power=1, makes_contact=False,
+                def_types=["Water"],
+            ),
+            "expectedRolls": [40] * 16,
+        },
+        {
+            "id": "fixed-dragon-rage-fairy-immune",
+            "family": "FIXED_SINGLE_HIT_FIXED_DAMAGE",
+            "request": make_req(
+                move_id=82, move_name="Dragon Rage", move_effect="EFFECT_FIXED_HP_DAMAGE",
+                move_family="FIXED_SINGLE_HIT_FIXED_DAMAGE",
+                move_type="Dragon", move_category="Special", move_power=1, makes_contact=False,
+                def_species="Clefable", def_types=["Fairy"],
+            ),
+            "expectedRolls": [0] * 16,
+            "expectedImmunityKind": "type",
+        },
+        {
+            "id": "fixed-dragon-rage-wonder-guard-blocked",
+            "family": "FIXED_SINGLE_HIT_FIXED_DAMAGE",
+            "request": make_req(
+                move_id=82, move_name="Dragon Rage", move_effect="EFFECT_FIXED_HP_DAMAGE",
+                move_family="FIXED_SINGLE_HIT_FIXED_DAMAGE",
+                move_type="Dragon", move_category="Special", move_power=1, makes_contact=False,
+                def_species="Shedinja", def_types=["Bug", "Ghost"],
+                def_ability="Wonder Guard", def_ability_id=25,
+            ),
+            "expectedRolls": [0] * 16,
+            "expectedImmunityKind": "ability",
+        },
+        {
+            "id": "fixed-sonic-boom-20",
+            "family": "FIXED_SINGLE_HIT_FIXED_DAMAGE",
+            "request": make_req(
+                move_id=49, move_name="Sonic Boom", move_effect="EFFECT_FIXED_HP_DAMAGE",
+                move_family="FIXED_SINGLE_HIT_FIXED_DAMAGE",
+                move_type="Normal", move_category="Special", move_power=1, makes_contact=False,
+                def_types=["Water"],
+            ),
+            "expectedRolls": [20] * 16,
+        },
+        {
+            "id": "fixed-sonic-boom-ghost-immune",
+            "family": "FIXED_SINGLE_HIT_FIXED_DAMAGE",
+            "request": make_req(
+                move_id=49, move_name="Sonic Boom", move_effect="EFFECT_FIXED_HP_DAMAGE",
+                move_family="FIXED_SINGLE_HIT_FIXED_DAMAGE",
+                move_type="Normal", move_category="Special", move_power=1, makes_contact=False,
+                def_species="Gengar", def_types=["Ghost", "Poison"],
+            ),
+            "expectedRolls": [0] * 16,
+            "expectedImmunityKind": "type",
+        },
+        {
+            "id": "fixed-super-fang-half-odd-hp",
+            "family": "FIXED_SINGLE_HIT_FIXED_DAMAGE",
+            "request": make_req(
+                move_id=162, move_name="Super Fang", move_effect="EFFECT_FIXED_PERCENT_DAMAGE",
+                move_family="FIXED_SINGLE_HIT_FIXED_DAMAGE",
+                move_type="Normal", move_category="Physical", move_power=1, makes_contact=True,
+                def_hp=151, def_max_hp=200, def_types=["Water"],
+            ),
+            "expectedRolls": [75] * 16,
+        },
+        {
+            "id": "fixed-super-fang-min-1-at-1hp",
+            "family": "FIXED_SINGLE_HIT_FIXED_DAMAGE",
+            "request": make_req(
+                move_id=162, move_name="Super Fang", move_effect="EFFECT_FIXED_PERCENT_DAMAGE",
+                move_family="FIXED_SINGLE_HIT_FIXED_DAMAGE",
+                move_type="Normal", move_category="Physical", move_power=1, makes_contact=True,
+                def_hp=1, def_max_hp=200, def_types=["Water"],
+            ),
+            "expectedRolls": [1] * 16,
+        },
+        {
+            "id": "fixed-super-fang-ghost-immune",
+            "family": "FIXED_SINGLE_HIT_FIXED_DAMAGE",
+            "request": make_req(
+                move_id=162, move_name="Super Fang", move_effect="EFFECT_FIXED_PERCENT_DAMAGE",
+                move_family="FIXED_SINGLE_HIT_FIXED_DAMAGE",
+                move_type="Normal", move_category="Physical", move_power=1, makes_contact=True,
+                def_hp=120, def_max_hp=120, def_species="Gengar", def_types=["Ghost", "Poison"],
+            ),
+            "expectedRolls": [0] * 16,
+            "expectedImmunityKind": "type",
+        },
+        # --- 2. HP-ratio scaled moves ---
+        {
+            "id": "hp-scaled-flail-full-hp-20bp",
+            "family": "FIXED_SINGLE_HIT_HP_SCALED",
+            "request": make_req(
+                move_id=175, move_name="Flail", move_effect="EFFECT_FLAIL",
+                move_family="FIXED_SINGLE_HIT_HP_SCALED",
+                move_type="Normal", move_category="Physical", move_power=1, makes_contact=True,
+                atk_hp=200, atk_max_hp=200, atk_raw=120, def_raw=100,
+            ),
+            "expectedRolls": ref_ordinary_rolls(level=50, bp=flail_bp(200, 200), atk=120, dfn=100),
+        },
+        {
+            "id": "hp-scaled-flail-1hp-200bp",
+            "family": "FIXED_SINGLE_HIT_HP_SCALED",
+            "request": make_req(
+                move_id=175, move_name="Flail", move_effect="EFFECT_FLAIL",
+                move_family="FIXED_SINGLE_HIT_HP_SCALED",
+                move_type="Normal", move_category="Physical", move_power=1, makes_contact=True,
+                atk_hp=1, atk_max_hp=200, atk_raw=120, def_raw=100,
+            ),
+            "expectedRolls": ref_ordinary_rolls(level=50, bp=flail_bp(1, 200), atk=120, dfn=100),
+        },
+        {
+            "id": "hp-scaled-flail-mid-hp-80bp-technician-inactive",
+            "family": "FIXED_SINGLE_HIT_HP_SCALED",
+            "request": make_req(
+                move_id=175, move_name="Flail", move_effect="EFFECT_FLAIL",
+                move_family="FIXED_SINGLE_HIT_HP_SCALED",
+                move_type="Normal", move_category="Physical", move_power=1, makes_contact=True,
+                atk_hp=60, atk_max_hp=200, atk_ability="Technician", atk_ability_id=101,
+                atk_raw=120, def_raw=100,
+            ),
+            "expectedRolls": ref_ordinary_rolls(level=50, bp=flail_bp(60, 200), atk=120, dfn=100),
+        },
+        {
+            "id": "hp-scaled-flail-40bp-technician-active",
+            "family": "FIXED_SINGLE_HIT_HP_SCALED",
+            "request": make_req(
+                move_id=175, move_name="Flail", move_effect="EFFECT_FLAIL",
+                move_family="FIXED_SINGLE_HIT_HP_SCALED",
+                move_type="Normal", move_category="Physical", move_power=1, makes_contact=True,
+                atk_hp=100, atk_max_hp=200, atk_ability="Technician", atk_ability_id=101,
+                atk_raw=120, def_raw=100,
+            ),
+            "expectedRolls": ref_ordinary_rolls(
+                level=50, bp=flail_bp(100, 200), atk=120, dfn=100, bp_mods_half_up=(6144,)
+            ),
+        },
+        {
+            "id": "hp-scaled-reversal-stab-150bp",
+            "family": "FIXED_SINGLE_HIT_HP_SCALED",
+            "request": make_req(
+                move_id=179, move_name="Reversal", move_effect="EFFECT_FLAIL",
+                move_family="FIXED_SINGLE_HIT_HP_SCALED",
+                move_type="Fighting", move_category="Physical", move_power=1, makes_contact=True,
+                atk_types=["Fighting"], atk_hp=16, atk_max_hp=200, atk_raw=130, def_raw=100,
+            ),
+            "expectedRolls": ref_ordinary_rolls(
+                level=50, bp=flail_bp(16, 200), atk=130, dfn=100, stab=True
+            ),
+        },
+        {
+            "id": "hp-scaled-eruption-full-hp-150bp",
+            "family": "FIXED_SINGLE_HIT_HP_SCALED",
+            "request": make_req(
+                move_id=284, move_name="Eruption", move_effect="EFFECT_POWER_BASED_ON_USER_HP",
+                move_family="FIXED_SINGLE_HIT_HP_SCALED",
+                move_type="Fire", move_category="Special", move_power=150, makes_contact=False,
+                atk_types=["Fire"], atk_hp=200, atk_max_hp=200, atk_raw=140, def_raw=100,
+                def_types=["Normal"],
+            ),
+            "expectedRolls": ref_ordinary_rolls(
+                level=50, bp=user_hp_bp(150, 200, 200), atk=140, dfn=100, stab=True
+            ),
+        },
+        {
+            "id": "hp-scaled-eruption-half-hp-75bp",
+            "family": "FIXED_SINGLE_HIT_HP_SCALED",
+            "request": make_req(
+                move_id=284, move_name="Eruption", move_effect="EFFECT_POWER_BASED_ON_USER_HP",
+                move_family="FIXED_SINGLE_HIT_HP_SCALED",
+                move_type="Fire", move_category="Special", move_power=150, makes_contact=False,
+                atk_types=["Fire"], atk_hp=100, atk_max_hp=200, atk_raw=140, def_raw=100,
+                def_types=["Normal"],
+            ),
+            "expectedRolls": ref_ordinary_rolls(
+                level=50, bp=user_hp_bp(150, 100, 200), atk=140, dfn=100, stab=True
+            ),
+        },
+        {
+            "id": "hp-scaled-water-spout-low-hp-min-1bp",
+            "family": "FIXED_SINGLE_HIT_HP_SCALED",
+            "request": make_req(
+                move_id=323, move_name="Water Spout", move_effect="EFFECT_POWER_BASED_ON_USER_HP",
+                move_family="FIXED_SINGLE_HIT_HP_SCALED",
+                move_type="Water", move_category="Special", move_power=150, makes_contact=False,
+                atk_types=["Water"], atk_hp=1, atk_max_hp=300, atk_raw=140, def_raw=100,
+                def_types=["Normal"],
+            ),
+            "expectedRolls": ref_ordinary_rolls(
+                level=50, bp=user_hp_bp(150, 1, 300), atk=140, dfn=100, stab=True
+            ),
+        },
+        # --- 3. Situational / conditional moves ---
+        {
+            "id": "situational-pursuit-base-40bp",
+            "family": "FIXED_SINGLE_HIT_SITUATIONAL",
+            "request": make_req(
+                move_id=228, move_name="Pursuit", move_effect="EFFECT_PURSUIT",
+                move_family="FIXED_SINGLE_HIT_SITUATIONAL",
+                move_type="Dark", move_category="Physical", move_power=40, makes_contact=True,
+                atk_types=["Dark"], atk_raw=120, def_raw=100, def_types=["Water"],
+            ),
+            "expectedRolls": ref_ordinary_rolls(level=50, bp=40, atk=120, dfn=100, stab=True),
+            "expectedScope": "Base non-switching hit (40 BP). Doubles to 80 BP if the target switches out.",
+        },
+        {
+            "id": "situational-pursuit-switching-80bp-technician-inactive",
+            "family": "FIXED_SINGLE_HIT_SITUATIONAL",
+            "request": make_req(
+                move_id=228, move_name="Pursuit", move_effect="EFFECT_PURSUIT",
+                move_family="FIXED_SINGLE_HIT_SITUATIONAL",
+                move_type="Dark", move_category="Physical", move_power=40, makes_contact=True,
+                atk_types=["Dark"], atk_ability="Technician", atk_ability_id=101,
+                atk_raw=120, def_raw=100, def_types=["Water"],
+                extra_move={"hnsPursuitSwitching": True},
+            ),
+            "expectedRolls": ref_ordinary_rolls(level=50, bp=80, atk=120, dfn=100, stab=True),
+            "expectedScope": "Switching target hit (80 BP).",
+        },
+        {
+            "id": "situational-assurance-base-60bp-technician-active",
+            "family": "FIXED_SINGLE_HIT_SITUATIONAL",
+            "request": make_req(
+                move_id=372, move_name="Assurance", move_effect="EFFECT_ASSURANCE",
+                move_family="FIXED_SINGLE_HIT_SITUATIONAL",
+                move_type="Dark", move_category="Physical", move_power=60, makes_contact=True,
+                atk_types=["Dark"], atk_ability="Technician", atk_ability_id=101,
+                atk_raw=120, def_raw=100, def_types=["Water"],
+            ),
+            "expectedRolls": ref_ordinary_rolls(
+                level=50, bp=60, atk=120, dfn=100, stab=True, bp_mods_half_up=(6144,)
+            ),
+            "expectedScope": "Base hit (60 BP; assumes target has not taken damage this turn). Doubles to 120 BP if target already took damage this turn.",
+        },
+        {
+            "id": "situational-assurance-damaged-120bp",
+            "family": "FIXED_SINGLE_HIT_SITUATIONAL",
+            "request": make_req(
+                move_id=372, move_name="Assurance", move_effect="EFFECT_ASSURANCE",
+                move_family="FIXED_SINGLE_HIT_SITUATIONAL",
+                move_type="Dark", move_category="Physical", move_power=60, makes_contact=True,
+                atk_types=["Dark"], atk_raw=120, def_raw=100, def_types=["Water"],
+                extra_move={"hnsAssuranceTargetDamaged": True},
+            ),
+            "expectedRolls": ref_ordinary_rolls(level=50, bp=120, atk=120, dfn=100, stab=True),
+            "expectedScope": "Target-damaged hit (120 BP).",
+        },
+        {
+            "id": "situational-last-resort-140bp",
+            "family": "FIXED_SINGLE_HIT_SITUATIONAL",
+            "request": make_req(
+                move_id=387, move_name="Last Resort", move_effect="EFFECT_LAST_RESORT",
+                move_family="FIXED_SINGLE_HIT_SITUATIONAL",
+                move_type="Normal", move_category="Physical", move_power=140, makes_contact=True,
+                atk_types=["Normal"], atk_raw=120, def_raw=100, def_types=["Water"],
+            ),
+            "expectedRolls": ref_ordinary_rolls(level=50, bp=140, atk=120, dfn=100, stab=True),
+            "expectedScope": "Assumes all other known moves have been used this battle; otherwise Last Resort fails.",
+        },
+        {
+            "id": "situational-sucker-punch-70bp-priority",
+            "family": "FIXED_SINGLE_HIT_SITUATIONAL",
+            "request": make_req(
+                move_id=389, move_name="Sucker Punch", move_effect="EFFECT_SUCKER_PUNCH",
+                move_family="FIXED_SINGLE_HIT_SITUATIONAL",
+                move_type="Dark", move_category="Physical", move_power=70, makes_contact=True,
+                effective_priority=1, atk_types=["Dark"], atk_raw=120, def_raw=100,
+                def_types=["Psychic"],
+            ),
+            "expectedRolls": ref_ordinary_rolls(
+                level=50, bp=70, atk=120, dfn=100, stab=True, effectiveness=2.0
+            ),
+            "expectedScope": "Assumes target selects a damaging move this turn; fails if target uses a status move or acts first.",
+        },
+        {
+            "id": "situational-sucker-punch-blocked-by-dazzling",
+            "family": "FIXED_SINGLE_HIT_SITUATIONAL",
+            "request": make_req(
+                move_id=389, move_name="Sucker Punch", move_effect="EFFECT_SUCKER_PUNCH",
+                move_family="FIXED_SINGLE_HIT_SITUATIONAL",
+                move_type="Dark", move_category="Physical", move_power=70, makes_contact=True,
+                effective_priority=1, atk_types=["Dark"], atk_raw=120, def_raw=100,
+                def_types=["Psychic"], def_ability="Dazzling", def_ability_id=219,
+            ),
+            "expectedRolls": [0] * 16,
+            "expectedImmunityKind": "ability",
+        },
+        # --- 4. Mortal Spin ---
+        {
+            "id": "mortal-spin-neutral-30bp",
+            "family": "FIXED_SINGLE_HIT_MORTAL_SPIN",
+            "request": make_req(
+                move_id=794, move_name="Mortal Spin", move_effect="EFFECT_RAPID_SPIN",
+                move_family="FIXED_SINGLE_HIT_MORTAL_SPIN",
+                move_type="Poison", move_category="Physical", move_power=30,
+                makes_contact=True, sheer_force=True,
+                atk_types=["Poison"], atk_raw=100, def_raw=100, def_types=["Water"],
+            ),
+            "expectedRolls": ref_ordinary_rolls(level=50, bp=30, atk=100, dfn=100, stab=True),
+        },
+        {
+            "id": "mortal-spin-sheer-force-life-orb",
+            "family": "FIXED_SINGLE_HIT_MORTAL_SPIN",
+            "request": make_req(
+                move_id=794, move_name="Mortal Spin", move_effect="EFFECT_RAPID_SPIN",
+                move_family="FIXED_SINGLE_HIT_MORTAL_SPIN",
+                move_type="Poison", move_category="Physical", move_power=30,
+                makes_contact=True, sheer_force=True,
+                atk_types=["Poison"], atk_ability="Sheer Force", atk_ability_id=125,
+                atk_item="Life Orb", atk_hold_effect="HOLD_EFFECT_LIFE_ORB",
+                atk_raw=100, def_raw=100, def_types=["Water"],
+            ),
+            "expectedRolls": ref_ordinary_rolls(
+                level=50, bp=30, atk=100, dfn=100, stab=True,
+                bp_mods_half_up=(5325,), other_mods_half_down=(5324,),
+            ),
+        },
+        {
+            "id": "mortal-spin-steel-immune",
+            "family": "FIXED_SINGLE_HIT_MORTAL_SPIN",
+            "request": make_req(
+                move_id=794, move_name="Mortal Spin", move_effect="EFFECT_RAPID_SPIN",
+                move_family="FIXED_SINGLE_HIT_MORTAL_SPIN",
+                move_type="Poison", move_category="Physical", move_power=30,
+                makes_contact=True, sheer_force=True,
+                atk_types=["Poison"], atk_raw=100, def_raw=100, def_types=["Steel"],
+            ),
+            "expectedRolls": [0] * 16,
+            "expectedImmunityKind": "type",
+        },
+        # --- 5. Post-beta abilities ---
+        {
+            "id": "ability-minds-eye-normal-hits-ghost",
+            "family": "POST_BETA_ABILITY",
+            "request": make_req(
+                move_id=33, move_name="Tackle", move_effect="EFFECT_HIT", move_family=None,
+                move_type="Normal", move_category="Physical", move_power=40, makes_contact=True,
+                is_ordinary=True, atk_types=["Normal"], atk_ability="Mind's Eye", atk_ability_id=300,
+                atk_raw=120, def_raw=100, def_species="Gengar", def_types=["Ghost", "Poison"],
+            ),
+            "expectedRolls": ref_ordinary_rolls(level=50, bp=40, atk=120, dfn=100, stab=True),
+        },
+        {
+            "id": "ability-infiltrator-bypasses-reflect",
+            "family": "POST_BETA_ABILITY",
+            "request": make_req(
+                move_id=33, move_name="Tackle", move_effect="EFFECT_HIT", move_family=None,
+                move_type="Normal", move_category="Physical", move_power=40, makes_contact=True,
+                is_ordinary=True, atk_types=["Normal"], atk_ability="Infiltrator", atk_ability_id=151,
+                atk_raw=120, def_raw=100, def_types=["Water"], reflect=True,
+            ),
+            "expectedRolls": ref_ordinary_rolls(level=50, bp=40, atk=120, dfn=100, stab=True),
+        },
+        {
+            "id": "ability-unaware-attacker-ignores-def-boost",
+            "family": "POST_BETA_ABILITY",
+            "request": make_req(
+                move_id=33, move_name="Tackle", move_effect="EFFECT_HIT", move_family=None,
+                move_type="Normal", move_category="Physical", move_power=40, makes_contact=True,
+                is_ordinary=True, atk_types=["Normal"], atk_ability="Unaware", atk_ability_id=109,
+                atk_raw=120, def_raw=100, def_stages=[0, 0, 4, 0, 0, 0, 0, 0], def_types=["Water"],
+            ),
+            "expectedRolls": ref_ordinary_rolls(level=50, bp=40, atk=120, dfn=100, stab=True),
+        },
+        {
+            "id": "ability-unaware-defender-ignores-atk-boost",
+            "family": "POST_BETA_ABILITY",
+            "request": make_req(
+                move_id=33, move_name="Tackle", move_effect="EFFECT_HIT", move_family=None,
+                move_type="Normal", move_category="Physical", move_power=40, makes_contact=True,
+                is_ordinary=True, atk_types=["Normal"], atk_stages=[0, 4, 0, 0, 0, 0, 0, 0],
+                atk_raw=120, def_raw=100, def_ability="Unaware", def_ability_id=109,
+                def_types=["Water"],
+            ),
+            "expectedRolls": ref_ordinary_rolls(level=50, bp=40, atk=120, dfn=100, stab=True),
+        },
+        {
+            "id": "ability-unaware-defender-suppressed-by-mold-breaker",
+            "family": "POST_BETA_ABILITY",
+            "request": make_req(
+                move_id=33, move_name="Tackle", move_effect="EFFECT_HIT", move_family=None,
+                move_type="Normal", move_category="Physical", move_power=40, makes_contact=True,
+                is_ordinary=True, atk_types=["Normal"], atk_ability="Mold Breaker", atk_ability_id=104,
+                atk_stages=[0, 2, 0, 0, 0, 0, 0, 0],
+                atk_raw=120, def_raw=100, def_ability="Unaware", def_ability_id=109,
+                def_types=["Water"],
+            ),
+            "expectedRolls": ref_ordinary_rolls(
+                level=50, bp=40, atk=120, dfn=100, atk_stage=2, stab=True
+            ),
+        },
+        {
+            "id": "ability-unaware-defender-preserved-by-ability-shield",
+            "family": "POST_BETA_ABILITY",
+            "request": make_req(
+                move_id=33, move_name="Tackle", move_effect="EFFECT_HIT", move_family=None,
+                move_type="Normal", move_category="Physical", move_power=40, makes_contact=True,
+                is_ordinary=True, atk_types=["Normal"], atk_ability="Mold Breaker", atk_ability_id=104,
+                atk_stages=[0, 2, 0, 0, 0, 0, 0, 0],
+                atk_raw=120, def_raw=100, def_ability="Unaware", def_ability_id=109,
+                def_ability_shield=True, def_types=["Water"],
+            ),
+            "expectedRolls": ref_ordinary_rolls(level=50, bp=40, atk=120, dfn=100, stab=True),
+        },
+    ]
+
+    # Fail-closed negative controls: missing live HP, Doubles, semi-invulnerable, forged metadata
+    missing_atk_hp = make_req(
+        move_id=175, move_name="Flail", move_effect="EFFECT_FLAIL",
+        move_family="FIXED_SINGLE_HIT_HP_SCALED",
+        move_type="Normal", move_category="Physical", move_power=1, makes_contact=True,
+    )
+    del missing_atk_hp["attacker"]["hp"]
+
+    missing_def_hp = make_req(
+        move_id=162, move_name="Super Fang", move_effect="EFFECT_FIXED_PERCENT_DAMAGE",
+        move_family="FIXED_SINGLE_HIT_FIXED_DAMAGE",
+        move_type="Normal", move_category="Physical", move_power=1, makes_contact=True,
+    )
+    del missing_def_hp["defender"]["hpAtHit"]
+
+    doubles_seismic = make_req(
+        move_id=69, move_name="Seismic Toss", move_effect="EFFECT_LEVEL_DAMAGE",
+        move_family="FIXED_SINGLE_HIT_FIXED_DAMAGE",
+        move_type="Fighting", move_category="Physical", move_power=1, makes_contact=True,
+        game_type="Doubles",
+    )
+
+    semi_pursuit = make_req(
+        move_id=228, move_name="Pursuit", move_effect="EFFECT_PURSUIT",
+        move_family="FIXED_SINGLE_HIT_SITUATIONAL",
+        move_type="Dark", move_category="Physical", move_power=40, makes_contact=True,
+        def_semi=1,
+    )
+
+    forged_mortal_spin = make_req(
+        move_id=794, move_name="Mortal Spin", move_effect="EFFECT_RAPID_SPIN",
+        move_family="FIXED_SINGLE_HIT_RAPID_SPIN",
+        move_type="Poison", move_category="Physical", move_power=30,
+        makes_contact=True, sheer_force=True,
+    )
+
+    negative = [
+        {"id": "fail-flail-missing-attacker-hp", "request": missing_atk_hp},
+        {"id": "fail-super-fang-missing-defender-hp", "request": missing_def_hp},
+        {"id": "fail-seismic-toss-doubles", "request": doubles_seismic},
+        {"id": "fail-pursuit-semi-invulnerable", "request": semi_pursuit},
+        {"id": "fail-mortal-spin-wrong-family", "request": forged_mortal_spin},
+    ]
+
+    return {
+        "schemaVersion": 1,
+        "pinnedCommit": PINNED_COMMIT,
+        "admittedMoveIds": [49, 69, 82, 101, 162, 175, 179, 228, 284, 323, 372, 387, 389, 794],
+        "deferredIncomingDamageMoveIds": [68, 243, 368],
+        "positiveVectors": positive,
+        "negativeVectors": negative,
+    }
+
+
+def run_js(request: dict) -> dict:
+    proc = subprocess.run(
+        ["node", str(RUNNER_PATH), str(BUNDLE_PATH)],
+        input=json.dumps(request),
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    return json.loads(proc.stdout)
+
+
+def verify_artifact(doc: dict | None = None) -> tuple[int, int]:
+    expected = build_scenarios()
+    if doc is None:
+        doc = json.loads(EVIDENCE_PATH.read_text())
+    if doc != expected:
+        raise AssertionError("post-beta-evidence.json is stale relative to post_beta_evidence.py")
+
+    for vec in doc["positiveVectors"]:
+        resp = run_js(vec["request"])
+        if not resp.get("success"):
+            raise AssertionError(f"{vec['id']}: JS returned failure: {resp}")
+        got = resp["damage"]
+        if got != vec["expectedRolls"]:
+            raise AssertionError(f"{vec['id']}: expected {vec['expectedRolls']}, got {got}")
+        if "expectedScope" in vec and resp.get("damageScope") != vec["expectedScope"]:
+            raise AssertionError(
+                f"{vec['id']}: expected damageScope={vec['expectedScope']!r}, got {resp.get('damageScope')!r}"
+            )
+        if "expectedImmunityKind" in vec:
+            cause = resp.get("immunityCause") or {}
+            if cause.get("kind") != vec["expectedImmunityKind"]:
+                raise AssertionError(
+                    f"{vec['id']}: expected immunity kind {vec['expectedImmunityKind']!r}, got {cause!r}"
+                )
+
+    for vec in doc["negativeVectors"]:
+        resp = run_js(vec["request"])
+        if resp.get("success"):
+            raise AssertionError(f"{vec['id']}: expected fail-closed refusal, got success: {resp}")
+
+    return len(doc["positiveVectors"]), len(doc["negativeVectors"])
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("command", choices=["write", "check"])
+    args = parser.parse_args()
+    doc = build_scenarios()
+    if args.command == "write":
+        EVIDENCE_PATH.write_text(json.dumps(doc, indent=2, sort_keys=True) + "\n")
+        pos, neg = verify_artifact(doc)
+        print(f"Wrote and verified post-beta-evidence.json ({pos} positive, {neg} negative vectors)")
+    else:
+        pos, neg = verify_artifact()
+        print(f"Verified post-beta-evidence.json ({pos} positive, {neg} negative vectors)")
+
+
+if __name__ == "__main__":
+    main()

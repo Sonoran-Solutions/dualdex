@@ -52,7 +52,7 @@ class Wave2ExpansionPackTest {
             romLength = 33_554_432L,
             playerPartyOffset = 0x020375F8L,
             enemyPartyOffset = 0x02037850L,
-            isPartyVerified = false,
+            isPartyVerified = true,
             configProvider = ReviewedExpansionConfigs::emeraldImperiumConfig
         ),
         ExpectedHack(
@@ -528,6 +528,25 @@ class Wave2ExpansionPackTest {
             )
             assertTrue(outOfBattle is CalcRequestOutcome.Ready)
             assertEquals(CalcSupport.ESTIMATED, (outOfBattle as CalcRequestOutcome.Ready).verdict.support)
+
+            // An unverified Expansion copy must still fail closed.
+            val unverifiedCopy = profile.copy(isVerified = false, memoryLayoutVerified = false)
+            assertNull("${hack.id} unverified copy must stay fail-closed", CalcCapabilityPolicy.capabilityFor(unverifiedCopy))
+            val unverifiedTrust = RuntimeRomTrust.from(
+                RomCompatibility.recognizedUnverified(
+                    profile = unverifiedCopy,
+                    sha256 = hack.sha256,
+                    matchMethod = ProfileMatchMethod.EXACT_SHA256,
+                    reason = "Synthetic unverified expansion guard"
+                ),
+                hack.sha256
+            )
+            val refused = CalcRequestBoundary.build(unverifiedCopy, unverifiedTrust, request)
+            assertTrue("${hack.id} unverified copy must be Refused", refused is CalcRequestOutcome.Refused)
+            val refusedVerdict = (refused as CalcRequestOutcome.Refused).verdict
+            assertEquals(CalcSupport.UNSUPPORTED, refusedVerdict.support)
+            assertFalse(refusedVerdict.mayRunEngine)
+            assertNull(refusedVerdict.request)
         }
     }
 }

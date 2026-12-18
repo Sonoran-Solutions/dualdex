@@ -948,17 +948,29 @@ class CalcTierBCapabilityTest {
         assertEquals(CalcSupport.ESTIMATED, unboundReady.verdict.support)
         assertEquals(listOf(CalcLimitation.UNBOUND_CFRU_SOURCE_APPROXIMATE), unboundReady.verdict.limitations)
 
-        val radicalRed = bundledProfile("radical_red")
-        assertNull(
-            "radical_red.json stays fail-closed until party-loaded runtime verification",
-            CalcCapabilityPolicy.capabilityFor(radicalRed)
+        for (cfruId in listOf("radical_red", "gs_chronicles", "pokemon_odyssey")) {
+            val cfruProfile = bundledProfile(cfruId)
+            val cfruCap = CalcCapabilityPolicy.capabilityFor(cfruProfile)
+            assertNotNull("$cfruId must resolve to CFRU_TIER_B capability", cfruCap)
+            assertEquals("$cfruId ruleset", CalcRuleset.CFRU_TIER_B, cfruCap!!.ruleset)
+            assertEquals("$cfruId ceiling", CalcSupport.ESTIMATED, cfruCap.ceiling)
+            assertEquals(listOf(CalcLimitation.TIER_B_ESTIMATED_ENGINE), cfruCap.alwaysLimitations)
+        }
+        val imperium = bundledProfile("emerald_imperium")
+        val impCap = CalcCapabilityPolicy.capabilityFor(imperium)
+        assertNotNull("emerald_imperium must resolve to EXPANSION_TIER_B capability", impCap)
+        assertEquals(CalcRuleset.EXPANSION_TIER_B, impCap!!.ruleset)
+        assertEquals(CalcSupport.ESTIMATED, impCap.ceiling)
+        assertEquals(listOf(CalcLimitation.TIER_B_ESTIMATED_ENGINE), impCap.alwaysLimitations)
+
+        val unverifiedCfru = bundledProfile("radical_red").copy(
+            isVerified = false,
+            memoryLayoutVerified = false
         )
-        val odyssey = bundledProfile("pokemon_odyssey")
-        val odCap = CalcCapabilityPolicy.capabilityFor(odyssey)
-        assertNotNull(odCap)
-        assertEquals(CalcRuleset.CFRU_TIER_B, odCap!!.ruleset)
-        assertEquals(CalcSupport.ESTIMATED, odCap.ceiling)
-        assertEquals(listOf(CalcLimitation.TIER_B_ESTIMATED_ENGINE), odCap.alwaysLimitations)
+        assertNull(
+            "unverified CFRU profile must stay fail-closed",
+            CalcCapabilityPolicy.capabilityFor(unverifiedCfru)
+        )
     }
 
     @Test

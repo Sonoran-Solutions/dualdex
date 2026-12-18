@@ -98,6 +98,90 @@
   },
   "hack_id": "gs-chronicles-2_7_6",
   "label": "Pokemon GS Chronicles v2.7.6",
+  "party_loaded_verification": {
+    "boots": [
+      {
+        "ability_slot_known": false,
+        "boot_jitter_frames": 0,
+        "checksum_header": 0,
+        "checksum_zero": true,
+        "frame": 18377,
+        "hp": 21,
+        "level": 5,
+        "max_hp": 21,
+        "moves": [
+          33,
+          45,
+          74
+        ],
+        "native_reader_count": 1,
+        "raw_party_count": 1,
+        "species_id": 152
+      },
+      {
+        "ability_slot_known": false,
+        "boot_jitter_frames": 60,
+        "checksum_header": 0,
+        "checksum_zero": true,
+        "frame": 18437,
+        "hp": 21,
+        "level": 5,
+        "max_hp": 21,
+        "moves": [
+          33,
+          45,
+          74
+        ],
+        "native_reader_count": 1,
+        "raw_party_count": 1,
+        "species_id": 152
+      }
+    ],
+    "core_sha256": "ca73e52df7d4c699c43c0f1d58dc757b9f40455f02bcc4db6f15f5566748eceb",
+    "native_game_id": 16,
+    "party_address": "0x02024284",
+    "party_count_address": "0x02024029",
+    "status": "VERIFIED_PARTY_LOADED",
+    "storage_layout": "PKMN_STORAGE_CFRU_UNVERIFIED"
+  },
+  "pc_box_runtime_verification": {
+    "boots": [
+      {
+        "available_boxes": 25,
+        "boot_jitter_frames": 0,
+        "box_count": 25,
+        "current_box": 0,
+        "default_status": "PC_BOX_AVAILABLE",
+        "failed_boxes": 0,
+        "frame": 18377,
+        "g_pokemon_storage_target": "0x02029314",
+        "occupied_slots": 0,
+        "oob_box_status": "PC_BOX_UNREADABLE",
+        "slot_count": 30
+      },
+      {
+        "available_boxes": 25,
+        "boot_jitter_frames": 60,
+        "box_count": 25,
+        "current_box": 0,
+        "default_status": "PC_BOX_AVAILABLE",
+        "failed_boxes": 0,
+        "frame": 18437,
+        "g_pokemon_storage_target": "0x02029314",
+        "occupied_slots": 0,
+        "oob_box_status": "PC_BOX_UNREADABLE",
+        "slot_count": 30
+      }
+    ],
+    "box_count": 25,
+    "core_sha256": "ca73e52df7d4c699c43c0f1d58dc757b9f40455f02bcc4db6f15f5566748eceb",
+    "g_pokemon_storage_ptr_iwram": "0x03005010",
+    "g_pokemon_storage_target": "0x02029314",
+    "native_game_id": 16,
+    "slot_count": 30,
+    "slot_stride_bytes": 58,
+    "status": "PC_BOX_AVAILABLE"
+  },
   "rom": {
     "bytes": 33554432,
     "crc32": "3da4e335",

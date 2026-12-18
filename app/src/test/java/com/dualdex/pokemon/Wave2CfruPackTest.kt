@@ -19,8 +19,8 @@ import org.junit.Test
 
 /**
  * Pure JVM, ROM-free verification for the Wave 2 CFRU pack:
- * - Pokemon Radical Red v4.10 (`gameId=7`, SHA-256 pinned, profile stays unverified until party-loaded capture)
- * - Pokemon GS Chronicles v2.7.6 (`gameId=16`, SHA-256 pinned, profile stays unverified until party-loaded capture)
+ * - Pokemon Radical Red v4.10 (`gameId=7`, 2-boot party-loaded runtime verified)
+ * - Pokemon GS Chronicles v2.7.6 (`gameId=16`, 2-boot party-loaded runtime verified)
  * - Pokemon Odyssey v4.1 (`gameId=17`, live 2-mon party + SaveBlock1 + PC Box verified)
  */
 class Wave2CfruPackTest {
@@ -104,22 +104,32 @@ class Wave2CfruPackTest {
         assertEquals(CalcSupport.ESTIMATED, odCap.ceiling)
         assertEquals(listOf(CalcLimitation.TIER_B_ESTIMATED_ENGINE), odCap.alwaysLimitations)
 
-        // Radical Red 4.10 and GS Chronicles 2.7.6 keep SHA-256 + native gameId pins,
-        // but honestly stay isVerified=false / memoryLayoutVerified=false until party-loaded capture.
-        val pendingPartyProfiles = listOf(
+        // Radical Red 4.10 and GS Chronicles 2.7.6 are verified via 2-boot party-loaded headless mGBA captures
+        // (tools/rom-evidence/evidence/{radical-red-4_10,gs-chronicles-2_7_6}.json); battle reads stay fail-closed.
+        val promotedCfruProfiles = listOf(
             Triple("radical_red", 7, ReviewedCfruConfigs.RADICAL_RED_4_10_SHA256),
             Triple("gs_chronicles", 16, ReviewedCfruConfigs.GS_CHRONICLES_2_7_6_SHA256)
         )
-        for ((id, gameId, hash) in pendingPartyProfiles) {
+        for ((id, gameId, hash) in promotedCfruProfiles) {
             val profile = bundledProfile(id)
             assertEquals("$id gameId", gameId, profile.gameId)
             assertEquals("$id sha256Hashes", listOf(hash), profile.sha256Hashes)
-            assertFalse("$id must stay isVerified=false pending party-loaded capture", profile.isVerified)
-            assertFalse("$id must stay memoryLayoutVerified=false pending party-loaded capture", profile.memoryLayoutVerified)
+            assertTrue("$id must be isVerified=true after 2-boot party-loaded capture", profile.isVerified)
+            assertTrue("$id must be memoryLayoutVerified=true after 2-boot party-loaded capture", profile.memoryLayoutVerified)
             assertFalse("$id battleStateReadVerified must stay false", profile.battleStateReadVerified)
+            assertFalse("$id battleUiVerified must stay false", profile.battleUiVerified)
+            assertFalse("$id interactiveControlsVerified must stay false", profile.interactiveControlsVerified)
             assertEquals("$id playerPartyOffset", 0x02024284, profile.playerPartyOffset)
             assertEquals("$id enemyPartyOffset", 0x0202402C, profile.enemyPartyOffset)
-            assertNull("$id must stay calculator-refused while unverified", CalcCapabilityPolicy.capabilityFor(profile))
+
+            val cap = CalcCapabilityPolicy.capabilityFor(profile)
+            assertNotNull("$id must resolve to CFRU_TIER_B capability", cap)
+            assertEquals("$id ruleset", CalcRuleset.CFRU_TIER_B, cap!!.ruleset)
+            assertEquals("$id ceiling", CalcSupport.ESTIMATED, cap.ceiling)
+            assertEquals(listOf(CalcLimitation.TIER_B_ESTIMATED_ENGINE), cap.alwaysLimitations)
+
+            val unverifiedCopy = profile.copy(isVerified = false, memoryLayoutVerified = false)
+            assertNull("$id must stay calculator-refused when unverified", CalcCapabilityPolicy.capabilityFor(unverifiedCopy))
         }
     }
 
@@ -162,10 +172,9 @@ class Wave2CfruPackTest {
 
     @Test
     fun hydratedCfruPackUsesCfruInternalMoveIdsAndRejectsNonOrdinaryCfruMoves() {
-        val verifiedRr = bundledProfile("radical_red").copy(
-            isVerified = true,
-            memoryLayoutVerified = true
-        )
+        val verifiedRr = bundledProfile("radical_red")
+        assertTrue("radical_red must be verified", verifiedRr.isVerified)
+        assertTrue("radical_red must be memoryLayoutVerified", verifiedRr.memoryLayoutVerified)
         val sha = ReviewedCfruConfigs.RADICAL_RED_4_10_SHA256
         val hydratedCfruPack = RuntimeRomDataPack(
             romSha256 = sha,

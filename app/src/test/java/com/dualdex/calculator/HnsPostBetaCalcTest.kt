@@ -251,29 +251,64 @@ class HnsPostBetaCalcTest {
 
     @Test
     fun `newly handled abilities clear proven-irrelevant contexts and stay fail-closed when relevant or unknown`() {
+        fun assertFullyCleared(label: String, outcome: CalcRequestOutcome) {
+            val ready = outcome as? CalcRequestOutcome.Ready
+                ?: error("$label expected Ready but got $outcome")
+            assertFalse(
+                "$label must not retain HNS_ABILITY_EFFECT_NOT_MODELLED",
+                CalcLimitation.HNS_ABILITY_EFFECT_NOT_MODELLED in ready.verdict.limitations
+            )
+            assertTrue(
+                "$label must not produce ignoredMechanics caveats",
+                ready.verdict.ignoredMechanics.isEmpty()
+            )
+        }
+
+        fun assertHardRefusedAbility(label: String, outcome: CalcRequestOutcome) {
+            // All 6 abilities have HnsGroupETier.HARD_REFUSAL in HnsGroupEData, so non-cleared
+            // contexts resolve to UNKNOWN -> softLimitationHasCompleteEvidence == false -> Refused.
+            val refused = outcome as? CalcRequestOutcome.Refused
+                ?: error("$label expected Refused (Group E HARD_REFUSAL) but got $outcome")
+            assertTrue(
+                "$label must block on HNS_ABILITY_EFFECT_NOT_MODELLED",
+                CalcLimitation.HNS_ABILITY_EFFECT_NOT_MODELLED in refused.verdict.blockingLimitations
+            )
+        }
+
         // Heavy Metal / Light Metal clear on non-weight moves on both sides.
         for (ab in listOf("Heavy Metal", "Light Metal")) {
-            assertTrue("Attacker $ab clears Tackle", build("Tackle", a = observation(true, ability = ab)) is CalcRequestOutcome.Ready)
-            assertTrue("Defender $ab clears Tackle", build("Tackle", d = observation(false, ability = ab)) is CalcRequestOutcome.Ready)
+            assertFullyCleared("Attacker $ab clears Tackle", build("Tackle", a = observation(true, ability = ab)))
+            assertFullyCleared("Defender $ab clears Tackle", build("Tackle", d = observation(false, ability = ab)))
         }
-        // Scrappy / Mind's Eye clear on defender side and on non-Ghost attacker contexts.
+        // Scrappy / Mind's Eye clear on defender side and on non-Ghost attacker contexts;
+        // Ghost-bypass attacker contexts stay refused by outer policy (Group E HARD_REFUSAL).
         for (ab in listOf("Scrappy", "Mind's Eye")) {
-            assertTrue("Defender $ab clears Tackle", build("Tackle", d = observation(false, ability = ab)) is CalcRequestOutcome.Ready)
-            assertTrue("Attacker $ab vs Water clears Tackle", build("Tackle", a = observation(true, ability = ab)) is CalcRequestOutcome.Ready)
+            assertFullyCleared("Defender $ab clears Tackle", build("Tackle", d = observation(false, ability = ab)))
+            assertFullyCleared("Attacker $ab vs Water clears Tackle", build("Tackle", a = observation(true, ability = ab)))
+            assertHardRefusedAbility(
+                "Attacker $ab vs Ghost stays refused by outer policy",
+                build(
+                    "Tackle",
+                    a = observation(true, ability = ab),
+                    d = observation(false, speciesId = 94, speciesName = "Gengar", types = listOf("Ghost", "Poison")),
+                    r = request("Tackle", defenderSpecies = "Gengar")
+                )
+            )
         }
-        // Infiltrator clears on defender side and on attacker side with no screens or Substitute.
-        assertTrue("Defender Infiltrator clears", build("Tackle", d = observation(false, ability = "Infiltrator")) is CalcRequestOutcome.Ready)
-        assertTrue("Attacker Infiltrator without screens clears", build("Tackle", a = observation(true, ability = "Infiltrator")) is CalcRequestOutcome.Ready)
-        assertTrue(
-            "Attacker Infiltrator with Reflect remains gated by outer policy",
-            build("Tackle", a = observation(true, ability = "Infiltrator"), d = observation(false, sideStatuses = 1)) is CalcRequestOutcome.Refused
+        // Infiltrator clears on defender side and on attacker side with no screens or Substitute;
+        // Reflect active stays refused by outer policy (Group E HARD_REFUSAL).
+        assertFullyCleared("Defender Infiltrator clears", build("Tackle", d = observation(false, ability = "Infiltrator")))
+        assertFullyCleared("Attacker Infiltrator without screens clears", build("Tackle", a = observation(true, ability = "Infiltrator")))
+        assertHardRefusedAbility(
+            "Attacker Infiltrator with Reflect remains refused by outer policy",
+            build("Tackle", a = observation(true, ability = "Infiltrator"), d = observation(false, sideStatuses = 1))
         )
-        // Unaware clears when opposing stat stage is 0, and stays gated when non-zero.
-        assertTrue("Attacker Unaware with 0 def stage clears", build("Tackle", a = observation(true, ability = "Unaware")) is CalcRequestOutcome.Ready)
-        assertTrue("Defender Unaware with 0 atk stage clears", build("Tackle", d = observation(false, ability = "Unaware")) is CalcRequestOutcome.Ready)
-        assertTrue(
-            "Attacker Unaware with +2 def stage stays gated",
-            build("Tackle", a = observation(true, ability = "Unaware"), d = observation(false, statStages = listOf(0, 0, 2, 0, 0, 0, 0, 0))) is CalcRequestOutcome.Refused
+        // Unaware clears when opposing stat stage is 0, and stays refused when non-zero.
+        assertFullyCleared("Attacker Unaware with 0 def stage clears", build("Tackle", a = observation(true, ability = "Unaware")))
+        assertFullyCleared("Defender Unaware with 0 atk stage clears", build("Tackle", d = observation(false, ability = "Unaware")))
+        assertHardRefusedAbility(
+            "Attacker Unaware with +2 def stage stays refused by outer policy",
+            build("Tackle", a = observation(true, ability = "Unaware"), d = observation(false, statStages = listOf(0, 0, 2, 0, 0, 0, 0, 0)))
         )
     }
 }

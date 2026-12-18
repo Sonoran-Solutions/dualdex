@@ -1723,12 +1723,6 @@ function calculateHnsDamage(gen, attacker, defender, move, field, input) {
     else if (effectiveMoveType === 'Fire') dmg = applyHnsFinalDamageModifiers(dmg, [6144]);
   }
 
-  if (attacker.ability === 'Unaware') {
-    defStage = 0;
-  }
-  if (defender.ability === 'Unaware' && !defenderAbilitySuppressed) {
-    atkStage = 0;
-  }
   if (move.isCrit) {
     dmg = applyHnsFinalDamageModifiers(dmg, [8192]);
   }

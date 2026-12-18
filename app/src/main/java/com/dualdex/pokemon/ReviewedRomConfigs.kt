@@ -32,7 +32,6 @@ object ReviewedRomConfigs {
             sha256 = RoweDataPack.ROM_SHA256,
             configProvider = RoweDataPack::runtimeTableConfig
         )
-        )
     ) + ReviewedVanillaInPlaceConfigs.entries + ReviewedExpansionConfigs.entries + ReviewedCfruConfigs.entries
 
     /** Assemble the immutable lowercase SHA-256 -> [RuntimeRomTableConfig] map for shipping builds. */

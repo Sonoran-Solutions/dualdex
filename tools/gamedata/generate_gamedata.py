@@ -229,19 +229,9 @@ ENUM_FIELDS = {'storage_layout': 'PokemonStorageLayout',
                'player_party_policy': 'PartyDiscoveryPolicy'}
 BOOL_FIELDS = {'has_evs', 'has_ivs'}
 TOP_LEVEL_FIELDS = {'game_id', 'game_name'}     # set through `gameId` / `gameName`
-# Pre-allocated Wave 2 GbaGameId enum slots that may exist in pokemon_reader.h before their
-# gamedata/gen3/<hack>.json lands. Once a Wave 2 PR adds its config JSON, resolve_all() emits
-# its CONFIG_* initializer automatically in enum order; until then, pokemon_get_game_config()
-# fails closed (returns NULL). Active/shipping GbaGameId members (1..10) are never optional.
-PREALLOCATED_OPTIONAL_GAME_IDS = frozenset({
-    'GAME_EMERALD_LEGACY',
-    'GAME_EMERALD_KAIZO',
-    'GAME_EMERALD_IMPERIUM',
-    'GAME_EMERALD_SEAGLASS',
-    'GAME_POKEMON_LAZARUS',
-    'GAME_GS_CHRONICLES',
-    'GAME_POKEMON_ODYSSEY',
-})
+# All Wave 2 GbaGameId enum slots (11..17) now have committed gamedata/gen3/<hack>.json
+# configs, so no enum slot may be missing silently.
+PREALLOCATED_OPTIONAL_GAME_IDS = frozenset()
 
 
 def classify(name):

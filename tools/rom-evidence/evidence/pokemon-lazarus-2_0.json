@@ -1,0 +1,445 @@
+{
+  "display_name": "Pokemon Lazarus v2.0",
+  "extraction": {
+    "expansion_marker": {
+      "file_offset": "0x00000204",
+      "in_rom_header_window": false,
+      "marker": "RHHEXP"
+    },
+    "gf_header_valid": true,
+    "layout_version": "EXPANSION_V1_9_BITFIELD",
+    "rhh_header": {
+      "abilities_count": 319,
+      "abilities_gba_address": "0x088dd968",
+      "items_count": 867,
+      "moves_count": 850,
+      "species_count": 1561,
+      "tagged": false,
+      "types_count": 20,
+      "version": "1.9.4"
+    },
+    "rom_sha256": "d756b2783dede0bb2c534d1f07713bef733cf53500388e3912f14220a7e16e97",
+    "rom_size": 33554432,
+    "runtime_config": {
+      "generation": 9,
+      "hasFairyType": true,
+      "hasPhysicalSpecialSplit": true,
+      "hasStellarType": true,
+      "steelResistsGhostDark": false,
+      "tables": {
+        "items": {
+          "count": 867,
+          "descPtrOffset": 12,
+          "itemsAddress": 143033672,
+          "itemsStride": 80,
+          "nameIsPointer": false,
+          "nameMaxLength": 20,
+          "nameOffset": 20
+        },
+        "layoutVersion": "EXPANSION_V1_9_BITFIELD",
+        "moves": {
+          "accuracyPpVerified": true,
+          "categoryRule": "PACKED_BITFIELD",
+          "count": 850,
+          "inlineNamePtrOffset": 0,
+          "movesAddress": 143456968,
+          "movesStride": 52,
+          "packedAccuracyWordOffset": 12,
+          "packedCombatWordOffset": 10,
+          "ppOffset": 14
+        },
+        "species": {
+          "baseStatsAddress": 147301176,
+          "baseStatsStride": 212,
+          "baseStatsVerified": true,
+          "count": 1561,
+          "inlineNameMaxLength": 13,
+          "inlineNameOffset": 44,
+          "type1Offset": 6,
+          "type2Offset": 7
+        }
+      },
+      "typeChart": {
+        "address": 139926392,
+        "count": 21,
+        "elementBytes": 4,
+        "encoding": "EXPANSION_UQ4_12_U32_MATRIX"
+      }
+    },
+    "schema_version": 1,
+    "status": "OK",
+    "tables": {
+      "gItemsInfo": {
+        "count_estimate": 867,
+        "gba_address": "0x08868548",
+        "item_layout": "EXPANSION_V1_9_INLINE_ITEM",
+        "sanity_ok": true,
+        "stride": 80,
+        "table_sha256": "0a9e4d4f43fe1b970a6a42f72c3b809d2237f2859f023532315d5a7b2e6d04b2"
+      },
+      "gMovesInfo": {
+        "count_estimate": 850,
+        "gba_address": "0x088cfac8",
+        "sanity_ok": true,
+        "stride": 52,
+        "table_sha256": "8d69c679f02f5d50ee702d2ff07ae65fc6464b573210b0ab0e1aa4601f24feb2"
+      },
+      "gSpeciesInfo": {
+        "count_estimate": 1561,
+        "gba_address": "0x08c7a338",
+        "inline_name_offset": 44,
+        "sanity_ok": true,
+        "stride": 212,
+        "table_sha256": "35e4289766855d782526ee9b70716095fe35a7d002a1279e550e4decb50b0ee2"
+      },
+      "gTypeEffectivenessTable": {
+        "count_estimate": 21,
+        "element_bytes": 4,
+        "encoding": "EXPANSION_UQ4_12_U32_MATRIX",
+        "gba_address": "0x08571b78",
+        "sanity_ok": true,
+        "stride": 84,
+        "table_sha256": "6aef40d3f9d3761500f5be9bbf4371bc3cbcb5f6c7f28a7605fabdfbca4828a3"
+      },
+      "gTypesInfo": {
+        "count_estimate": 21,
+        "gba_address": "0x0857225c",
+        "sanity_ok": true,
+        "stride": 40,
+        "table_sha256": "cb3a0cad63b98f2c9af74046f3637ac3f2559230088c8668c8813040e03c4edd"
+      }
+    }
+  },
+  "family": "pokeemerald-expansion",
+  "multiboot_stability": {
+    "boot_jitter_frames": 60,
+    "boots": 3,
+    "core_sha256": "ca73e52df7d4c699c43c0f1d58dc757b9f40455f02bcc4db6f15f5566748eceb",
+    "library_sha256": "df911e3629256e82384fb56f13cef7156390c02226392684c7bd9140b7d960e2",
+    "movie_sha256": "b2a5a69788463a5f9d4cc56624bc08784227bb3212872cfcac3b059c8d5d03ed",
+    "observations": {
+      "boot": {
+        "probes": [
+          {
+            "address": "0x0201b95d",
+            "name": "player_party_count",
+            "size": 1,
+            "verdict": "stable"
+          },
+          {
+            "address": "0x0201b95e",
+            "name": "enemy_party_count",
+            "size": 1,
+            "verdict": "stable"
+          },
+          {
+            "address": "0x0201b960",
+            "name": "player_party",
+            "size": 600,
+            "verdict": "stable"
+          },
+          {
+            "address": "0x0201bbb8",
+            "name": "enemy_party",
+            "size": 600,
+            "verdict": "drifting"
+          },
+          {
+            "address": "0x03003664",
+            "name": "saveblock1_ptr",
+            "size": 4,
+            "verdict": "drifting"
+          },
+          {
+            "address": "0x03003668",
+            "name": "saveblock2_ptr",
+            "size": 4,
+            "verdict": "drifting"
+          },
+          {
+            "address": "0x0300366c",
+            "name": "pokemon_storage_ptr",
+            "size": 4,
+            "verdict": "drifting"
+          },
+          {
+            "address": "0x03003bc0",
+            "name": "main_struct",
+            "size": 4,
+            "verdict": "stable"
+          }
+        ],
+        "regions": {
+          "ewram": {
+            "boot_sha256": [
+              "542747676bbd1eceb34bc19b5bdf31f469b9667dfa7609f7fd8e267eca5ceee3",
+              "9e2d1d4dd08d30ade291064b3c14979725267a7b26df65be245226eccb8cbbb1",
+              "17f9001bfced077cb5bb34627caceb4be9da25c06cbdd11df07e733ec6d688f5"
+            ],
+            "bytes": 262144,
+            "drifting_bytes": 1902,
+            "drifting_range_count": 354,
+            "stable_bytes": 260242
+          },
+          "iwram": {
+            "boot_sha256": [
+              "6fb25f3c616c95c8a6601196a23adb85476dc5c3f7a649258039f9b64e673d54",
+              "88b497766457e42b55cbc49c88ae4563f829b56424eb19ceb641452fd3318b44",
+              "7abda3f8d58f5ebefe402ac1a119e9f30a2c69372b4ecd90522e141e7254c0f4"
+            ],
+            "bytes": 32768,
+            "drifting_bytes": 450,
+            "drifting_range_count": 141,
+            "stable_bytes": 32318
+          }
+        }
+      },
+      "idle_after_title": {
+        "probes": [
+          {
+            "address": "0x0201b95d",
+            "name": "player_party_count",
+            "size": 1,
+            "verdict": "stable"
+          },
+          {
+            "address": "0x0201b95e",
+            "name": "enemy_party_count",
+            "size": 1,
+            "verdict": "stable"
+          },
+          {
+            "address": "0x0201b960",
+            "name": "player_party",
+            "size": 600,
+            "verdict": "stable"
+          },
+          {
+            "address": "0x0201bbb8",
+            "name": "enemy_party",
+            "size": 600,
+            "verdict": "stable"
+          },
+          {
+            "address": "0x03003664",
+            "name": "saveblock1_ptr",
+            "size": 4,
+            "verdict": "stable"
+          },
+          {
+            "address": "0x03003668",
+            "name": "saveblock2_ptr",
+            "size": 4,
+            "verdict": "stable"
+          },
+          {
+            "address": "0x0300366c",
+            "name": "pokemon_storage_ptr",
+            "size": 4,
+            "verdict": "stable"
+          },
+          {
+            "address": "0x03003bc0",
+            "name": "main_struct",
+            "size": 4,
+            "verdict": "stable"
+          }
+        ],
+        "regions": {
+          "ewram": {
+            "boot_sha256": [
+              "35ed2ea82953ca0fcfbe2cbb3628143d84b0514c0b497e4eebb6189de1b3979b",
+              "6e71e6283cdd0e851c507130110c872b304d5de57d0586db03b2775165fc58b7",
+              "84e0c1b57591eeb77f209643c697e9c31a4452fcbed38d30b7c48679de0d5593"
+            ],
+            "bytes": 262144,
+            "drifting_bytes": 341,
+            "drifting_range_count": 181,
+            "stable_bytes": 261803
+          },
+          "iwram": {
+            "boot_sha256": [
+              "8e02399d20e9e7560621ce3e4b0be251a691aa652c1200d0bd58b0408dfdf0f0",
+              "ce6df1b01374d56f1c344931f1f2170ffdbb9c593c223b6fa9783a3ec58d664b",
+              "e8a080da8baf434f7a657a32f747b0ef9ccd5b4fb542842fc6abb5eded69e479"
+            ],
+            "bytes": 32768,
+            "drifting_bytes": 3289,
+            "drifting_range_count": 79,
+            "stable_bytes": 29479
+          }
+        }
+      },
+      "restored_title": {
+        "probes": [
+          {
+            "address": "0x0201b95d",
+            "name": "player_party_count",
+            "size": 1,
+            "verdict": "stable"
+          },
+          {
+            "address": "0x0201b95e",
+            "name": "enemy_party_count",
+            "size": 1,
+            "verdict": "stable"
+          },
+          {
+            "address": "0x0201b960",
+            "name": "player_party",
+            "size": 600,
+            "verdict": "stable"
+          },
+          {
+            "address": "0x0201bbb8",
+            "name": "enemy_party",
+            "size": 600,
+            "verdict": "stable"
+          },
+          {
+            "address": "0x03003664",
+            "name": "saveblock1_ptr",
+            "size": 4,
+            "verdict": "stable"
+          },
+          {
+            "address": "0x03003668",
+            "name": "saveblock2_ptr",
+            "size": 4,
+            "verdict": "stable"
+          },
+          {
+            "address": "0x0300366c",
+            "name": "pokemon_storage_ptr",
+            "size": 4,
+            "verdict": "stable"
+          },
+          {
+            "address": "0x03003bc0",
+            "name": "main_struct",
+            "size": 4,
+            "verdict": "stable"
+          }
+        ],
+        "regions": {
+          "ewram": {
+            "boot_sha256": [
+              "5a1b824c2da3b29864a4efb7dcb72864712a5dadc85bcbdc6e72ab57354f2124",
+              "843e8939c1fcb233206e33e83bdc927b3ef9f94dec9f9c5c5dc0741681064ba4",
+              "a6d4b128c27b28a557fe659a969a9a3311baf0fed5b2ea241ec0a0f77b031981"
+            ],
+            "bytes": 262144,
+            "drifting_bytes": 341,
+            "drifting_range_count": 181,
+            "stable_bytes": 261803
+          },
+          "iwram": {
+            "boot_sha256": [
+              "db5dd24b7b9fd8ed6af79d00aff590ebe82c28d651c8bbf2321551b953659680",
+              "25dc2e75b43594c0315f159034e0d72cd3466ffa47238fa955ed9b4ffb3b8e27",
+              "b9f5a1790ba05d2640fe01ff744318f7081555a63a800f0b5efea8c05f5d42c9"
+            ],
+            "bytes": 32768,
+            "drifting_bytes": 3286,
+            "drifting_range_count": 73,
+            "stable_bytes": 29482
+          }
+        }
+      },
+      "title_menu": {
+        "probes": [
+          {
+            "address": "0x0201b95d",
+            "name": "player_party_count",
+            "size": 1,
+            "verdict": "stable"
+          },
+          {
+            "address": "0x0201b95e",
+            "name": "enemy_party_count",
+            "size": 1,
+            "verdict": "stable"
+          },
+          {
+            "address": "0x0201b960",
+            "name": "player_party",
+            "size": 600,
+            "verdict": "stable"
+          },
+          {
+            "address": "0x0201bbb8",
+            "name": "enemy_party",
+            "size": 600,
+            "verdict": "stable"
+          },
+          {
+            "address": "0x03003664",
+            "name": "saveblock1_ptr",
+            "size": 4,
+            "verdict": "stable"
+          },
+          {
+            "address": "0x03003668",
+            "name": "saveblock2_ptr",
+            "size": 4,
+            "verdict": "stable"
+          },
+          {
+            "address": "0x0300366c",
+            "name": "pokemon_storage_ptr",
+            "size": 4,
+            "verdict": "stable"
+          },
+          {
+            "address": "0x03003bc0",
+            "name": "main_struct",
+            "size": 4,
+            "verdict": "stable"
+          }
+        ],
+        "regions": {
+          "ewram": {
+            "boot_sha256": [
+              "049d1f7282ddbad45e112732e573d9a0ed2fabfdc9b825b80efee9922521b4c7",
+              "ae575a83196542b94979b9fc1d7bcbbd13d4a56ea82a13ad780e1406b4f57823",
+              "77ca77bd723c3d946cf4fb17ac43f171dbf7f6e0f6000679168f488f202bf60f"
+            ],
+            "bytes": 262144,
+            "drifting_bytes": 341,
+            "drifting_range_count": 181,
+            "stable_bytes": 261803
+          },
+          "iwram": {
+            "boot_sha256": [
+              "eb2ce91200fa826259fe5f5ae88eaf24019806a57b76deada18e3aa8b21abbe6",
+              "87828630dfd20412bd360f1b66a5e3f247a31bb71e20a9b35c498118de381fcf",
+              "8fdeb4395225ebce749e1083da753e893c6dcf0874c82b7c730cede241dd1b7b"
+            ],
+            "bytes": 32768,
+            "drifting_bytes": 3302,
+            "drifting_range_count": 84,
+            "stable_bytes": 29466
+          }
+        }
+      }
+    },
+    "rom_sha256": "d756b2783dede0bb2c534d1f07713bef733cf53500388e3912f14220a7e16e97",
+    "schema_version": 1,
+    "status": "OBSERVED",
+    "verdict": "NOT_A_SUPPORT_VERDICT"
+  },
+  "note": "pokeemerald-expansion v1.9.4; Kanto starter families 1..9 disabled via config/species_enabled.h (667/1561 nonzero species slots).",
+  "profile_id": "pokemon_lazarus",
+  "ram_symbols_candidate": {
+    "gEnemyParty": "0x0201bbb8",
+    "gEnemyPartyCount": "0x0201b95e",
+    "gMain": "0x03003bc0",
+    "gPlayerParty": "0x0201b960",
+    "gPlayerPartyCount": "0x0201b95d",
+    "gPokemonStoragePtr": "0x0300366c",
+    "gSaveBlock1Ptr": "0x03003664",
+    "gSaveBlock2Ptr": "0x03003668"
+  },
+  "schema_version": 1,
+  "verdict": "NOT_A_SUPPORT_VERDICT"
+}

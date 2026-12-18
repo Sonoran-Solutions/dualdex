@@ -154,6 +154,7 @@ class RomHackProfileTest {
             "gs_chronicles",
             "pokemon_odyssey"
         )
+        val wave2HackIds = setOf("emerald_legacy", "emerald_kaizo")
         val profiles = loadBundledProfiles()
         val scaffolds = profiles.filter { it.id in scaffoldIds }
         assertEquals(scaffoldIds, scaffolds.map { it.id }.toSet())
@@ -165,6 +166,13 @@ class RomHackProfileTest {
             assertTrue("${profile.id} must have empty sha256Hashes", profile.sha256Hashes.isEmpty())
             assertEquals("${profile.id} must have gameId=0", 0, profile.gameId)
             assertEquals("${profile.id} must use modern pack", "modern", profile.gameDataPackId)
+        }
+
+        // Both unverified scaffolds and verified Wave 2 hacks must stay fail-closed on unknown SHA
+        // (filename/header recognition only) and never declare bare BPRE/BPEE in headerTitles.
+        val unverifiedOrHackTargets = profiles.filter { it.id in (scaffoldIds + wave2HackIds) }
+        assertEquals(scaffoldIds + wave2HackIds, unverifiedOrHackTargets.map { it.id }.toSet())
+        for (profile in unverifiedOrHackTargets) {
             assertTrue(
                 "${profile.id} must never list bare BPRE/BPEE in headerTitles",
                 profile.headerTitles.none { it.equals("BPRE", ignoreCase = true) || it.equals("BPEE", ignoreCase = true) }
@@ -184,7 +192,7 @@ class RomHackProfileTest {
             assertFalse(RuntimeRomTrust.from(recognizedByFilename, unknownSha).mayReadLiveMemory)
         }
 
-        // Generic BPRE/BPEE headers with unknown filename must never match any scaffold.
+        // Generic BPRE/BPEE headers with unknown filename must never match any scaffold or Wave 2 hack.
         for ((title, code) in listOf("POKEMON FIRE" to "BPRE", "POKEMON EMER" to "BPEE", "UNKNOWN HACK" to "BPEE")) {
             val generic = RomHackDetector.detectCompatibilityFromBytes(
                 headerBytes = gbaHeader(title, code),
@@ -193,7 +201,7 @@ class RomHackProfileTest {
                 fileName = "unknown_hack.gba",
                 romLength = unboundLength
             )
-            assertFalse(generic.profile.id in scaffoldIds)
+            assertFalse(generic.profile.id in (scaffoldIds + wave2HackIds))
             assertFalse(generic.mayReadLiveMemory)
         }
     }

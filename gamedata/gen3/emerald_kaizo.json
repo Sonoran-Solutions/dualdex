@@ -7,7 +7,7 @@
   "gameName": "Pokemon Emerald Kaizo",
   "evidence": [
     "Inherits Emerald EWRAM party layout (gPlayerPartyCount 0x020244E9, gEnemyPartyCount 0x020244EA, gPlayerParty 0x020244EC, gEnemyParty 0x02024744).",
-    "Phase 0B ROM & runtime audit (tools/rom-evidence/evidence/emerald-kaizo.json) confirmed identical EWRAM party addresses on Emerald Kaizo."
+    "Phase 0B multiboot capture (tools/rom-evidence/evidence/emerald-kaizo.json) observed identical stable gPlayerPartyCount (0x020244E9) and gEnemyPartyCount (0x020244EA) plus matching 100-byte-stride boot-drift signatures and verified ROM literal pointers at gPlayerParty (0x020244EC) and gEnemyParty (0x02024744); no opening-battle probe was run."
   ],
   "notes": [
     "PC boxes stay disabled until Emerald Kaizo PC species tables are verified.",

@@ -548,7 +548,7 @@ static const GameMemoryConfig CONFIG_ROWE_2_1_9_1 = {
  *
  * Evidence:
  *   - Inherits Emerald EWRAM party layout (gPlayerPartyCount 0x020244E9, gEnemyPartyCount 0x020244EA, gPlayerParty 0x020244EC, gEnemyParty 0x02024744).
- *   - Phase 0B ROM & runtime audit (tools/rom-evidence/evidence/emerald-legacy-1_1_4.json) confirmed identical EWRAM party addresses on Emerald Legacy 1.1.4.
+ *   - Phase 0B multiboot capture (tools/rom-evidence/evidence/emerald-legacy-1_1_4.json) observed identical stable gPlayerPartyCount (0x020244E9) and gEnemyPartyCount (0x020244EA) plus matching 100-byte-stride boot-drift signatures at gPlayerParty (0x020244EC) and gEnemyParty (0x02024744); no opening-battle probe was run.
  *
  * Notes:
  *   PC boxes stay disabled until Emerald Legacy PC species tables are verified.
@@ -576,7 +576,7 @@ static const GameMemoryConfig CONFIG_EMERALD_LEGACY = {
  *
  * Evidence:
  *   - Inherits Emerald EWRAM party layout (gPlayerPartyCount 0x020244E9, gEnemyPartyCount 0x020244EA, gPlayerParty 0x020244EC, gEnemyParty 0x02024744).
- *   - Phase 0B ROM & runtime audit (tools/rom-evidence/evidence/emerald-kaizo.json) confirmed identical EWRAM party addresses on Emerald Kaizo.
+ *   - Phase 0B multiboot capture (tools/rom-evidence/evidence/emerald-kaizo.json) observed identical stable gPlayerPartyCount (0x020244E9) and gEnemyPartyCount (0x020244EA) plus matching 100-byte-stride boot-drift signatures and verified ROM literal pointers at gPlayerParty (0x020244EC) and gEnemyParty (0x02024744); no opening-battle probe was run.
  *
  * Notes:
  *   PC boxes stay disabled until Emerald Kaizo PC species tables are verified.

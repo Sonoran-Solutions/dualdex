@@ -417,7 +417,10 @@ class ConsistencyTest(GamedataFixture):
         self.set_field('ruby', 'player_party_offset', {'ewram': '0x24490'})
         self.assert_rejected(r'player party cannot mix EWRAM offsets and absolute GBA addresses')
         shutil.copy(g.CONFIG_DIR / 'ruby.json', self.dir / 'ruby.json')
-        # Static SaveBlock1 still requires save_block1_size and bounds.
+        # Static SaveBlock1 still requires save_block1_size, bounds, and zero/omitted ASLR range.
+        self.set_field('ruby', 'save_block1_aslr_range', 4)
+        self.assert_rejected(r'\[save-block1-window\] static save_block1_base_gba_address')
+        shutil.copy(g.CONFIG_DIR / 'ruby.json', self.dir / 'ruby.json')
         self.set_field('ruby', 'save_block1_size', 32)
         self.assert_rejected(r'\[save-block1-member-extent\] save_block1_escape_warp_offset')
 

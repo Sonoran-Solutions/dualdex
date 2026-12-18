@@ -831,9 +831,9 @@ def check_consistency(where, config):
             problem('save-block1-window', 'save_block1_base_gba_address and save_block1_aslr_range '
                                           'must be 4-byte aligned and non-zero')
     elif base is not None:
-        if sb1 is None or base % 4:
-            problem('save-block1-window', 'static save_block1_base_gba_address requires 4-byte alignment '
-                                          'and save_block1_size')
+        if sb1 is None or base % 4 or (window is not None and window != 0):
+            problem('save-block1-window', 'static save_block1_base_gba_address requires 4-byte alignment, '
+                                          'save_block1_size, and zero/omitted save_block1_aslr_range')
     for name, width in SAVE_BLOCK1_MEMBER_WIDTHS.items():
         offset = get(name)
         if offset is not None and (sb1 is None or offset + width > sb1):

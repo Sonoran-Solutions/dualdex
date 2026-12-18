@@ -21,14 +21,15 @@ const MOVE_FLAG_SOUND = 1 << 6;
 const MOVE_FLAGS_MAX = (1 << 7) - 1;
 
 const HOLD_EFFECT_NONE = 0;
-const HOLD_EFFECT_CHOICE = 47;      // param: 0 = Choice Band, 1 = Choice Specs
+const HOLD_EFFECT_CHOICE = 29;      // param: 0 = Choice Band, 1 = Choice Specs (Unbound gItems[176/177].holdEffect)
 const HOLD_EFFECT_ASSAULT_VEST = 70;
+const HOLD_EFFECT_EVIOLITE = 71;    // uses defender_can_evolve (0 or 1) (Unbound gItems[495].holdEffect)
+const HOLD_EFFECT_PLATE = 72;       // param: CFRU type ID in TYPES (Unbound Plates gItems[496..512].holdEffect)
 const HOLD_EFFECT_LIFE_ORB = 74;
-const HOLD_EFFECT_EVIOLITE = 82;    // uses defender_can_evolve (0 or 1)
 const HOLD_EFFECT_EXPERT_BELT = 92;
 const HOLD_EFFECT_MUSCLE_BAND = 112;
 const HOLD_EFFECT_WISE_GLASSES = 119;
-const HOLD_EFFECT_TYPE_BOOST = 130; // param: CFRU type ID in TYPES
+const HOLD_EFFECT_TYPE_BOOST = 129; // param: CFRU type ID in TYPES (Unbound type-boost/Incense holdEffect)
 
 const PINCH_ABILITIES = { 65: 12, 66: 10, 67: 11, 68: 6 }; // Overgrow, Blaze, Torrent, Swarm
 const FULL_HP_HALVE_ABILITIES = [81, 169]; // Multiscale, Shadow Shield
@@ -53,8 +54,9 @@ const VALUES = {
     166, 169, 177, 246, 248, 261,
   ],
   attacker_hold_effect: [
-    HOLD_EFFECT_NONE, HOLD_EFFECT_CHOICE, HOLD_EFFECT_LIFE_ORB, HOLD_EFFECT_EXPERT_BELT,
-    HOLD_EFFECT_MUSCLE_BAND, HOLD_EFFECT_WISE_GLASSES, HOLD_EFFECT_TYPE_BOOST,
+    HOLD_EFFECT_NONE, HOLD_EFFECT_CHOICE, HOLD_EFFECT_PLATE, HOLD_EFFECT_LIFE_ORB,
+    HOLD_EFFECT_EXPERT_BELT, HOLD_EFFECT_MUSCLE_BAND, HOLD_EFFECT_WISE_GLASSES,
+    HOLD_EFFECT_TYPE_BOOST,
   ],
   defender_hold_effect: [HOLD_EFFECT_NONE, HOLD_EFFECT_ASSAULT_VEST, HOLD_EFFECT_EVIOLITE],
 };
@@ -152,7 +154,7 @@ function calculateUnboundDamage(input) {
   let attackerItemParam = 0;
   if (item === HOLD_EFFECT_CHOICE) {
     attackerItemParam = readOptionalInt(input, 'attacker_item_param', 0, 1, true);
-  } else if (item === HOLD_EFFECT_TYPE_BOOST) {
+  } else if (item === HOLD_EFFECT_TYPE_BOOST || item === HOLD_EFFECT_PLATE) {
     if (!hasItemParam || !TYPES.includes(input.attacker_item_param)) {
       throw new RangeError('Unsupported operand: attacker_item_param');
     }
@@ -201,7 +203,7 @@ function calculateUnboundDamage(input) {
 
   if ((item === HOLD_EFFECT_MUSCLE_BAND && physical) || (item === HOLD_EFFECT_WISE_GLASSES && !physical)) {
     power = Math.floor(power * 11 / 10);
-  } else if (item === HOLD_EFFECT_TYPE_BOOST && type === attackerItemParam) {
+  } else if ((item === HOLD_EFFECT_TYPE_BOOST || item === HOLD_EFFECT_PLATE) && type === attackerItemParam) {
     power = Math.floor(power * 12 / 10);
   } else if (item === HOLD_EFFECT_LIFE_ORB) {
     power = Math.floor(power * 13 / 10);
@@ -268,8 +270,9 @@ function calculateUnboundDamage(input) {
     damage = Math.floor(damage / 2);
   }
   if (defenderAbility === 161) {
-    if (moveFlags & MOVE_FLAG_CONTACT) damage = Math.floor(damage / 2);
+    // CFRU damage_calc.c:3159-3167 doubles for Fire FIRST, then halves for contact.
     if (type === 10) damage *= 2;
+    if (moveFlags & MOVE_FLAG_CONTACT) damage = Math.floor(damage / 2);
   }
   if (defenderAbility === 246 && (moveFlags & MOVE_FLAG_SOUND)) damage = Math.floor(damage / 2);
   if (defenderAbility === 248 && !physical) damage = Math.floor(damage / 2);
@@ -299,8 +302,9 @@ module.exports = {
   HOLD_EFFECT_NONE,
   HOLD_EFFECT_CHOICE,
   HOLD_EFFECT_ASSAULT_VEST,
-  HOLD_EFFECT_LIFE_ORB,
   HOLD_EFFECT_EVIOLITE,
+  HOLD_EFFECT_PLATE,
+  HOLD_EFFECT_LIFE_ORB,
   HOLD_EFFECT_EXPERT_BELT,
   HOLD_EFFECT_MUSCLE_BAND,
   HOLD_EFFECT_WISE_GLASSES,

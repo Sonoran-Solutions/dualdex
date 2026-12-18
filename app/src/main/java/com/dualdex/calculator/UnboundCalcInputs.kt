@@ -42,14 +42,15 @@ internal object UnboundCalcInputs {
     private const val MOVE_FLAG_SOUND = 1 shl 6
 
     private const val HOLD_EFFECT_NONE = 0
-    private const val HOLD_EFFECT_CHOICE = 47      // param: 0 = Choice Band, 1 = Choice Specs
+    private const val HOLD_EFFECT_CHOICE = 29      // param: 0 = Choice Band, 1 = Choice Specs (Unbound gItems[176/177])
     private const val HOLD_EFFECT_ASSAULT_VEST = 70
+    private const val HOLD_EFFECT_EVIOLITE = 71    // Unbound gItems[495]
+    private const val HOLD_EFFECT_PLATE = 72       // param: CFRU type ID (Unbound Plates gItems[496..512])
     private const val HOLD_EFFECT_LIFE_ORB = 74
-    private const val HOLD_EFFECT_EVIOLITE = 82
     private const val HOLD_EFFECT_EXPERT_BELT = 92
     private const val HOLD_EFFECT_MUSCLE_BAND = 112
     private const val HOLD_EFFECT_WISE_GLASSES = 119
-    private const val HOLD_EFFECT_TYPE_BOOST = 130 // param: CFRU type ID
+    private const val HOLD_EFFECT_TYPE_BOOST = 129 // param: CFRU type ID (Unbound type-boost/Incense)
 
     // Audited exact-pack Unbound internal move IDs (194 ordinary single-hit fixed-power moves
     // across all 18 modern types). Strictly excludes status moves, multi-hit moves, fixed/level/
@@ -92,7 +93,7 @@ internal object UnboundCalcInputs {
         434, 442, 447, 455, 463, 545, 550, 559, 593, 596, 610, 663, 728, 753
     )
     private val punchMoveIds: Set<Int> = setOf(
-        5, 7, 8, 9, 183, 223, 309, 325, 363, 371, 379, 593, 663, 753
+        5, 7, 8, 9, 183, 223, 309, 325, 363, 371, 379, 593, 663
     )
     private val biteMoveIds: Set<Int> = setOf(44, 158, 242, 305, 431, 432, 433)
     private val recoilMoveIds: Set<Int> = setOf(36, 38, 66, 344, 361, 380, 423, 434, 447, 545)
@@ -141,43 +142,43 @@ internal object UnboundCalcInputs {
         // Type-boosting items, Plates, and Incenses (x12/10 BP in CFRU AdjustBasePower).
         ModelledItem(217, attackerEffect = HOLD_EFFECT_TYPE_BOOST, attackerParam = 0),  // Silk Scarf
         ModelledItem(207, attackerEffect = HOLD_EFFECT_TYPE_BOOST, attackerParam = 1),  // Black Belt
-        ModelledItem(496, attackerEffect = HOLD_EFFECT_TYPE_BOOST, attackerParam = 1),  // Fist Plate
+        ModelledItem(496, attackerEffect = HOLD_EFFECT_PLATE, attackerParam = 1),       // Fist Plate
         ModelledItem(210, attackerEffect = HOLD_EFFECT_TYPE_BOOST, attackerParam = 2),  // Sharp Beak
-        ModelledItem(497, attackerEffect = HOLD_EFFECT_TYPE_BOOST, attackerParam = 2),  // Sky Plate
+        ModelledItem(497, attackerEffect = HOLD_EFFECT_PLATE, attackerParam = 2),       // Sky Plate
         ModelledItem(211, attackerEffect = HOLD_EFFECT_TYPE_BOOST, attackerParam = 3),  // Poison Barb
-        ModelledItem(498, attackerEffect = HOLD_EFFECT_TYPE_BOOST, attackerParam = 3),  // Toxic Plate
+        ModelledItem(498, attackerEffect = HOLD_EFFECT_PLATE, attackerParam = 3),       // Toxic Plate
         ModelledItem(203, attackerEffect = HOLD_EFFECT_TYPE_BOOST, attackerParam = 4),  // Soft Sand
-        ModelledItem(499, attackerEffect = HOLD_EFFECT_TYPE_BOOST, attackerParam = 4),  // Earth Plate
+        ModelledItem(499, attackerEffect = HOLD_EFFECT_PLATE, attackerParam = 4),       // Earth Plate
         ModelledItem(204, attackerEffect = HOLD_EFFECT_TYPE_BOOST, attackerParam = 5),  // Hard Stone
-        ModelledItem(500, attackerEffect = HOLD_EFFECT_TYPE_BOOST, attackerParam = 5),  // Stone Plate
+        ModelledItem(500, attackerEffect = HOLD_EFFECT_PLATE, attackerParam = 5),       // Stone Plate
         ModelledItem(256, attackerEffect = HOLD_EFFECT_TYPE_BOOST, attackerParam = 5),  // Rock Incense
         ModelledItem(188, attackerEffect = HOLD_EFFECT_TYPE_BOOST, attackerParam = 6),  // Silver Powder
-        ModelledItem(501, attackerEffect = HOLD_EFFECT_TYPE_BOOST, attackerParam = 6),  // Insect Plate
+        ModelledItem(501, attackerEffect = HOLD_EFFECT_PLATE, attackerParam = 6),       // Insect Plate
         ModelledItem(213, attackerEffect = HOLD_EFFECT_TYPE_BOOST, attackerParam = 7),  // Spell Tag
-        ModelledItem(502, attackerEffect = HOLD_EFFECT_TYPE_BOOST, attackerParam = 7),  // Spooky Plate
+        ModelledItem(502, attackerEffect = HOLD_EFFECT_PLATE, attackerParam = 7),       // Spooky Plate
         ModelledItem(199, attackerEffect = HOLD_EFFECT_TYPE_BOOST, attackerParam = 8),  // Metal Coat
-        ModelledItem(503, attackerEffect = HOLD_EFFECT_TYPE_BOOST, attackerParam = 8),  // Iron Plate
+        ModelledItem(503, attackerEffect = HOLD_EFFECT_PLATE, attackerParam = 8),       // Iron Plate
         ModelledItem(215, attackerEffect = HOLD_EFFECT_TYPE_BOOST, attackerParam = 10), // Charcoal
-        ModelledItem(504, attackerEffect = HOLD_EFFECT_TYPE_BOOST, attackerParam = 10), // Flame Plate
+        ModelledItem(504, attackerEffect = HOLD_EFFECT_PLATE, attackerParam = 10),      // Flame Plate
         ModelledItem(209, attackerEffect = HOLD_EFFECT_TYPE_BOOST, attackerParam = 11), // Mystic Water
-        ModelledItem(505, attackerEffect = HOLD_EFFECT_TYPE_BOOST, attackerParam = 11), // Splash Plate
+        ModelledItem(505, attackerEffect = HOLD_EFFECT_PLATE, attackerParam = 11),      // Splash Plate
         ModelledItem(220, attackerEffect = HOLD_EFFECT_TYPE_BOOST, attackerParam = 11), // Sea Incense
         ModelledItem(258, attackerEffect = HOLD_EFFECT_TYPE_BOOST, attackerParam = 11), // Wave Incense
         ModelledItem(205, attackerEffect = HOLD_EFFECT_TYPE_BOOST, attackerParam = 12), // Miracle Seed
-        ModelledItem(506, attackerEffect = HOLD_EFFECT_TYPE_BOOST, attackerParam = 12), // Meadow Plate
+        ModelledItem(506, attackerEffect = HOLD_EFFECT_PLATE, attackerParam = 12),      // Meadow Plate
         ModelledItem(257, attackerEffect = HOLD_EFFECT_TYPE_BOOST, attackerParam = 12), // Rose Incense
         ModelledItem(208, attackerEffect = HOLD_EFFECT_TYPE_BOOST, attackerParam = 13), // Magnet
-        ModelledItem(507, attackerEffect = HOLD_EFFECT_TYPE_BOOST, attackerParam = 13), // Zap Plate
+        ModelledItem(507, attackerEffect = HOLD_EFFECT_PLATE, attackerParam = 13),      // Zap Plate
         ModelledItem(214, attackerEffect = HOLD_EFFECT_TYPE_BOOST, attackerParam = 14), // Twisted Spoon
-        ModelledItem(508, attackerEffect = HOLD_EFFECT_TYPE_BOOST, attackerParam = 14), // Mind Plate
+        ModelledItem(508, attackerEffect = HOLD_EFFECT_PLATE, attackerParam = 14),      // Mind Plate
         ModelledItem(254, attackerEffect = HOLD_EFFECT_TYPE_BOOST, attackerParam = 14), // Odd Incense
         ModelledItem(212, attackerEffect = HOLD_EFFECT_TYPE_BOOST, attackerParam = 15), // Never-Melt Ice
-        ModelledItem(509, attackerEffect = HOLD_EFFECT_TYPE_BOOST, attackerParam = 15), // Icicle Plate
+        ModelledItem(509, attackerEffect = HOLD_EFFECT_PLATE, attackerParam = 15),      // Icicle Plate
         ModelledItem(216, attackerEffect = HOLD_EFFECT_TYPE_BOOST, attackerParam = 16), // Dragon Fang
-        ModelledItem(510, attackerEffect = HOLD_EFFECT_TYPE_BOOST, attackerParam = 16), // Draco Plate
+        ModelledItem(510, attackerEffect = HOLD_EFFECT_PLATE, attackerParam = 16),      // Draco Plate
         ModelledItem(206, attackerEffect = HOLD_EFFECT_TYPE_BOOST, attackerParam = 17), // Black Glasses
-        ModelledItem(511, attackerEffect = HOLD_EFFECT_TYPE_BOOST, attackerParam = 17), // Dread Plate
-        ModelledItem(512, attackerEffect = HOLD_EFFECT_TYPE_BOOST, attackerParam = 23)  // Pixie Plate
+        ModelledItem(511, attackerEffect = HOLD_EFFECT_PLATE, attackerParam = 17),      // Dread Plate
+        ModelledItem(512, attackerEffect = HOLD_EFFECT_PLATE, attackerParam = 23)       // Pixie Plate
     ).associateBy { it.unboundItemId }
 
     private fun normalizeItemKey(name: String): String =
@@ -354,6 +355,7 @@ internal object UnboundCalcInputs {
             values["move_flags"] = computeMoveFlags(move.id)
         }
         if (attacker.item.attackerEffect == HOLD_EFFECT_CHOICE ||
+            attacker.item.attackerEffect == HOLD_EFFECT_PLATE ||
             attacker.item.attackerEffect == HOLD_EFFECT_TYPE_BOOST
         ) {
             values["attacker_item_param"] = attacker.item.attackerParam

@@ -168,7 +168,7 @@ class CalcUnboundCapabilityTest {
         val json = JSONObject(buildCalcRequestJson(result.request))
         val operands = json.getJSONObject("unbound")
         val expected = mapOf(
-            "level" to 51, "power" to 90, "category" to 1, "move_type" to 10,
+            "level" to 51, "power" to 95, "category" to 1, "move_type" to 10,
             "attack" to 123, "sp_attack" to 137, "defense" to 101, "sp_defense" to 119,
             "attacker_type_1" to 10, "attacker_type_2" to 23, "defender_type_1" to 12, "defender_type_2" to 3,
             "attack_stage" to 4, "sp_attack_stage" to 9, "defense_stage" to 10, "sp_defense_stage" to 5,
@@ -394,7 +394,7 @@ class CalcUnboundCapabilityTest {
         assertEquals(92, sfOps.getInt("attacker_ability"))
         assertEquals(101, sfOps.getInt("defender_ability"))
         assertEquals(74, sfOps.getInt("attacker_hold_effect"))
-        assertEquals(82, sfOps.getInt("defender_hold_effect"))
+        assertEquals(71, sfOps.getInt("defender_hold_effect"))
         assertEquals(1, sfOps.getInt("defender_can_evolve")) // Bulbasaur is NFE
         assertEquals(1, sfOps.getInt("move_flags") and 1)
 
@@ -412,7 +412,7 @@ class CalcUnboundCapabilityTest {
         )).request)).getJSONObject("unbound")
         assertEquals(128, bandOps.getInt("attacker_ability"))
         assertEquals(161, bandOps.getInt("defender_ability"))
-        assertEquals(47, bandOps.getInt("attacker_hold_effect"))
+        assertEquals(29, bandOps.getInt("attacker_hold_effect"))
         assertEquals(0, bandOps.getInt("attacker_item_param"))
         assertEquals(1 or 2 or 4, bandOps.getInt("move_flags")) // SHEER_FORCE | CONTACT | PUNCH
 
@@ -425,7 +425,7 @@ class CalcUnboundCapabilityTest {
         assertEquals(8, specsPlateOps.getInt("weather"))
         assertEquals(95, specsPlateOps.getInt("attacker_ability"))
         assertEquals(81, specsPlateOps.getInt("defender_ability"))
-        assertEquals(130, specsPlateOps.getInt("attacker_hold_effect"))
+        assertEquals(72, specsPlateOps.getInt("attacker_hold_effect"))
         assertEquals(23, specsPlateOps.getInt("attacker_item_param"))
         assertEquals(0, specsPlateOps.getInt("defender_full_hp")) // curHP 100 < Bulbasaur maxHp
 
@@ -435,7 +435,7 @@ class CalcUnboundCapabilityTest {
             defender = request.defender.copy(item = "Choice Band"),
             move = CalcMoveInput("Ice Beam")
         )).request)).getJSONObject("unbound")
-        assertEquals(130, iceOps.getInt("attacker_hold_effect"))
+        assertEquals(129, iceOps.getInt("attacker_hold_effect"))
         assertEquals(15, iceOps.getInt("attacker_item_param"))
         assertEquals(0, iceOps.getInt("defender_hold_effect"))
 
@@ -469,7 +469,7 @@ class CalcUnboundCapabilityTest {
             "Flip Turn" to 2,             // CONTACT only
             "Fiery Wrath" to 1,           // SHEER_FORCE only (non-contact)
             "Glacial Lance" to 0,         // neither contact nor secondary
-            "Headlong Rush" to (2 or 4)   // CONTACT | PUNCH
+            "Headlong Rush" to 2          // CONTACT only (not in CFRU gPunchingMoves)
         )
         for ((moveName, expected) in expectedFlags) {
             val outcome = ready(request.copy(
@@ -480,6 +480,32 @@ class CalcUnboundCapabilityTest {
                 .getJSONObject("unbound")
                 .getInt("move_flags")
             assertEquals("exact move_flags for $moveName", expected, actualFlags)
+        }
+    }
+
+    @Test
+    fun `unbound data pack and operands use exact pre-nerf ROM gBattleMoves powers`() {
+        val expectedRomPowers = mapOf(
+            "Flamethrower" to 95,
+            "Hydro Pump" to 120,
+            "Surf" to 95,
+            "Ice Beam" to 95,
+            "Blizzard" to 120,
+            "Thunderbolt" to 95,
+            "Thunder" to 120,
+            "Fire Blast" to 120,
+            "Leech Life" to 20,
+            "Draco Meteor" to 140,
+            "Leaf Storm" to 140,
+            "Glacial Lance" to 130
+        )
+        for ((moveName, romPower) in expectedRomPowers) {
+            assertEquals("$moveName ROM power in UnboundDataPack", romPower, UnboundDataPack.getMoveByName(moveName)?.power)
+            val outcome = ready(request.copy(move = CalcMoveInput(moveName)))
+            val operandPower = JSONObject(buildCalcRequestJson(outcome.request))
+                .getJSONObject("unbound")
+                .getInt("power")
+            assertEquals("$moveName serialized operand power", romPower, operandPower)
         }
     }
 
@@ -518,7 +544,7 @@ class CalcUnboundCapabilityTest {
         val json = operands!!.toJson().getJSONObject("unbound")
         assertEquals(66, json.getInt("attacker_ability"))
         assertEquals(1, json.getInt("attacker_pinch_active"))
-        assertEquals(47, json.getInt("attacker_hold_effect"))
+        assertEquals(29, json.getInt("attacker_hold_effect"))
         assertEquals(1, json.getInt("attacker_item_param"))
         assertEquals(81, json.getInt("defender_ability"))
         assertEquals(1, json.getInt("defender_full_hp"))

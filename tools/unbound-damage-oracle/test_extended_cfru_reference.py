@@ -43,29 +43,34 @@ def roll_vector(damage):
 class ExtendedCfruReferenceTest(unittest.TestCase):
     def test_extended_abilities_items_and_sandstorm_order_of_operations(self):
         scenarios = [
-            # Choice Band (47, 0) + Gorilla Tactics (215): Atk 123 -> 184 (GT) -> 276 (CB).
+            # Choice Band (29, 0) + Gorilla Tactics (215): Atk 123 -> 184 (GT) -> 276 (CB).
             # floor(22*80*276/101)=4809 -> /50+2=98 -> STAB 147.
-            (BASE | {"attacker_ability": 215, "attacker_hold_effect": 47, "attacker_item_param": 0}, roll_vector(147)),
-            # Choice Specs (47, 1) + Solar Power (96) + Sun (32) + Fire (10) STAB vs Normal:
+            (BASE | {"attacker_ability": 215, "attacker_hold_effect": 29, "attacker_item_param": 0}, roll_vector(147)),
+            # Choice Specs (29, 1) + Solar Power (96) + Sun (32) + Fire (10) STAB vs Normal:
             # SpA 137 -> 205 (SP) -> 307 (Specs); floor(22*80*307/119)=4540 -> /50+2=92;
             # Sun 1.5x -> 138; STAB 1.5x -> 207.
             (BASE | {
                 "category": 1, "move_type": 10, "attacker_type_1": 10, "attacker_type_2": 10,
-                "weather": 32, "attacker_ability": 96, "attacker_hold_effect": 47, "attacker_item_param": 1,
+                "weather": 32, "attacker_ability": 96, "attacker_hold_effect": 29, "attacker_item_param": 1,
             }, roll_vector(207)),
-            # Eviolite (82) + Sandstorm (8) on Rock (5) defender: SpD 119 -> 178 (Eviolite) -> 267 (Sand).
+            # Eviolite (71) + Sandstorm (8) on Rock (5) defender: SpD 119 -> 178 (Eviolite) -> 267 (Sand).
             # Special Water (11) BP 80 vs Rock (5) 2x, no STAB: floor(22*80*137/267)=903 -> /50+2=20 -> 2x=40.
             (BASE | {
                 "category": 1, "move_type": 11, "weather": 8, "defender_type_1": 5, "defender_type_2": 5,
-                "defender_hold_effect": 82, "defender_can_evolve": 1,
+                "defender_hold_effect": 71, "defender_can_evolve": 1,
             }, roll_vector(40)),
-            # Iron Fist (93) + Charcoal (130, 10) + Fire Punch (BP 75, contact+punch) vs Fluffy (161):
+            # Iron Fist (93) + Charcoal (129, 10) + Fire Punch (BP 75, contact+punch) vs Fluffy (161):
             # BP 75 -> 90 (IF) -> 108 (Charcoal); floor(22*108*123/101)=2893 -> /50+2=59;
-            # Fluffy: contact /2 -> 29, Fire *2 -> 58 (no STAB).
+            # CFRU damage_calc.c:3159-3167 Fluffy: Fire *2 -> 118, then contact /2 -> 59 (no STAB).
             (BASE | {
                 "power": 75, "move_type": 10, "attacker_ability": 93, "defender_ability": 161,
-                "attacker_hold_effect": 130, "attacker_item_param": 10, "move_flags": 2 | 4,
-            }, roll_vector(58)),
+                "attacker_hold_effect": 129, "attacker_item_param": 10, "move_flags": 2 | 4,
+            }, roll_vector(59)),
+            # Flame Plate (72, 10) gives the same x1.2 Fire BP boost as Charcoal (129, 10).
+            (BASE | {
+                "power": 75, "move_type": 10, "attacker_ability": 93, "defender_ability": 161,
+                "attacker_hold_effect": 72, "attacker_item_param": 10, "move_flags": 2 | 4,
+            }, roll_vector(59)),
             # Neuroforce (236) + Expert Belt (92) vs Filter (101) on 2x Fighting (1) vs Normal (0):
             # BP 80 -> 100 (NF); floor(22*100*123/101)=2679 -> /50+2=55;
             # Expert Belt 1.2x -> 66; Filter 0.75x -> 49; 2x -> 98.

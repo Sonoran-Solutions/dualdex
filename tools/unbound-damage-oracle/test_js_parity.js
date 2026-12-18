@@ -16,8 +16,9 @@ const {
   MOVE_FLAG_SOUND,
   HOLD_EFFECT_CHOICE,
   HOLD_EFFECT_ASSAULT_VEST,
-  HOLD_EFFECT_LIFE_ORB,
   HOLD_EFFECT_EVIOLITE,
+  HOLD_EFFECT_PLATE,
+  HOLD_EFFECT_LIFE_ORB,
   HOLD_EFFECT_EXPERT_BELT,
   HOLD_EFFECT_TYPE_BOOST,
 } = require('../calc-bundler/unbound-cfru');
@@ -97,7 +98,10 @@ const extendedCases = [
   { name: 'Multiscale full HP', input: { ...base, defender_ability: 81, defender_full_hp: 1 }, expected: rollsFrom(33) },
   // Multiscale damaged: base 44 -> STAB 66.
   { name: 'Multiscale damaged', input: { ...base, defender_ability: 81, defender_full_hp: 0 }, expected: rollsFrom(66) },
-  // Fluffy (161) on Fire (10) contact move vs Normal (0), no STAB: base 44 -> contact floor(44/2)=22 -> Fire *2 = 44.
+  // Fluffy (161) on Fire (10) contact move with odd pre-Fluffy damage (BP 75, Iron Fist -> 90, Charcoal -> 108 -> base 59):
+  // CFRU damage_calc.c:3159-3167 doubles for Fire FIRST (59*2=118), then halves for contact (floor(118/2)=59, NOT 58).
+  { name: 'Fluffy Fire contact odd damage order', input: { ...base, power: 75, move_type: 10, attacker_ability: 93, defender_ability: 161, attacker_hold_effect: HOLD_EFFECT_TYPE_BOOST, attacker_item_param: 10, move_flags: MOVE_FLAG_CONTACT | MOVE_FLAG_PUNCH }, expected: rollsFrom(59) },
+  // Fluffy (161) on Fire (10) contact move vs Normal (0), no STAB: base 44 -> Fire *2=88 -> contact floor(88/2)=44.
   { name: 'Fluffy Fire contact', input: { ...base, move_type: 10, defender_ability: 161, move_flags: MOVE_FLAG_CONTACT }, expected: rollsFrom(44) },
   // Fluffy (161) on Fire (10) non-contact: base 44 -> *2 = 88.
   { name: 'Fluffy Fire non-contact', input: { ...base, move_type: 10, defender_ability: 161, move_flags: 0 }, expected: rollsFrom(88) },
@@ -120,18 +124,21 @@ const extendedCases = [
   { name: 'Sap Sipper Grass immune', input: { ...base, move_type: 12, defender_ability: 113 }, expected: Array(16).fill(0) },
   { name: 'Wonder Guard neutral immune', input: { ...base, move_type: 0, defender_ability: 25 }, expected: Array(16).fill(0) },
   { name: 'Wonder Guard SE hits', input: { ...base, move_type: 1, defender_ability: 25 }, expected: rollsFrom(88) },
-  // Held Items: Choice Band (47, 0) Atk 123->184 -> floor(22*80*184/101)=3206 -> /50+2=66 -> STAB 99.
+  // Held Items: Choice Band (29, 0) Atk 123->184 -> floor(22*80*184/101)=3206 -> /50+2=66 -> STAB 99.
   { name: 'Choice Band physical', input: { ...base, attacker_hold_effect: HOLD_EFFECT_CHOICE, attacker_item_param: 0 }, expected: rollsFrom(99) },
-  // Choice Specs (47, 1) SpA 137->205 -> floor(22*80*205/119)=3031 -> /50+2=62 -> STAB 93.
+  // Choice Specs (29, 1) SpA 137->205 -> floor(22*80*205/119)=3031 -> /50+2=62 -> STAB 93.
   { name: 'Choice Specs special', input: { ...base, category: 1, attacker_hold_effect: HOLD_EFFECT_CHOICE, attacker_item_param: 1 }, expected: rollsFrom(93) },
-  // Pixie Plate (130, 23) Fairy (23) BP 80->96 vs Dragon (16) 2x, Fairy STAB:
+  // Pixie Plate (72, 23) Fairy (23) BP 80->96 vs Dragon (16) 2x, Fairy STAB:
   // floor(22*96*137/119)=2431 -> /50+2=50 -> STAB 75 -> 2x = 150.
-  { name: 'Pixie Plate Fairy boost', input: { ...base, category: 1, move_type: 23, attacker_type_1: 23, attacker_type_2: 23, defender_type_1: 16, defender_type_2: 16, attacker_hold_effect: HOLD_EFFECT_TYPE_BOOST, attacker_item_param: 23 }, expected: rollsFrom(150) },
-  // Eviolite (82) NFE Physical Def 101->151: floor(22*80*123/151)=1433 -> /50+2=30 -> STAB 45.
+  { name: 'Pixie Plate Fairy boost', input: { ...base, category: 1, move_type: 23, attacker_type_1: 23, attacker_type_2: 23, defender_type_1: 16, defender_type_2: 16, attacker_hold_effect: HOLD_EFFECT_PLATE, attacker_item_param: 23 }, expected: rollsFrom(150) },
+  // Charcoal (129, 10) Fire (10) BP 80->96 vs Grass (12) 2x, Fire STAB:
+  // floor(22*96*137/119)=2431 -> /50+2=50 -> STAB 75 -> 2x = 150.
+  { name: 'Charcoal Fire boost', input: { ...base, category: 1, move_type: 10, attacker_type_1: 10, attacker_type_2: 10, defender_type_1: 12, defender_type_2: 12, attacker_hold_effect: HOLD_EFFECT_TYPE_BOOST, attacker_item_param: 10 }, expected: rollsFrom(150) },
+  // Eviolite (71) NFE Physical Def 101->151: floor(22*80*123/151)=1433 -> /50+2=30 -> STAB 45.
   { name: 'Eviolite NFE physical', input: { ...base, defender_hold_effect: HOLD_EFFECT_EVIOLITE, defender_can_evolve: 1 }, expected: rollsFrom(45) },
-  // Eviolite (82) NFE Special SpD 119->178: floor(22*80*137/178)=1354 -> /50+2=29 -> STAB 43.
+  // Eviolite (71) NFE Special SpD 119->178: floor(22*80*137/178)=1354 -> /50+2=29 -> STAB 43.
   { name: 'Eviolite NFE special', input: { ...base, category: 1, defender_hold_effect: HOLD_EFFECT_EVIOLITE, defender_can_evolve: 1 }, expected: rollsFrom(43) },
-  // Eviolite (82) fully evolved (defender_can_evolve=0): neutral -> STAB 66.
+  // Eviolite (71) fully evolved (defender_can_evolve=0): neutral -> STAB 66.
   { name: 'Eviolite fully evolved neutral', input: { ...base, defender_hold_effect: HOLD_EFFECT_EVIOLITE, defender_can_evolve: 0 }, expected: rollsFrom(66) },
 ];
 
@@ -164,6 +171,11 @@ const invalid = [
   { ...base, attacker_hold_effect: HOLD_EFFECT_CHOICE, attacker_item_param: 2 },
   { ...base, attacker_hold_effect: HOLD_EFFECT_TYPE_BOOST }, // Type boost without type param
   { ...base, attacker_hold_effect: HOLD_EFFECT_TYPE_BOOST, attacker_item_param: 9 },
+  { ...base, attacker_hold_effect: HOLD_EFFECT_PLATE }, // Plate without type param
+  { ...base, attacker_hold_effect: HOLD_EFFECT_PLATE, attacker_item_param: 9 },
+  { ...base, attacker_hold_effect: 47, attacker_item_param: 0 }, // Legacy invented Choice ID refused
+  { ...base, defender_hold_effect: 82, defender_can_evolve: 1 }, // Legacy invented Eviolite ID refused
+  { ...base, attacker_hold_effect: 130, attacker_item_param: 10 }, // Legacy invented Type-boost ID refused
   { ...base, attacker_hold_effect: HOLD_EFFECT_LIFE_ORB, attacker_item_param: 1 },
   { ...base, attacker_hold_effect: HOLD_EFFECT_EXPERT_BELT, attacker_item_param: 1 },
   { ...base, defender_hold_effect: HOLD_EFFECT_ASSAULT_VEST, attacker_item_param: 1 },

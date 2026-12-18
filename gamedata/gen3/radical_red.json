@@ -6,13 +6,15 @@
   "gameId": "GAME_RADICAL_RED",
   "gameName": "Pokemon Radical Red",
   "evidence": [
-    "Values migrated unchanged from native/src/pokemon_reader.c CONFIG_RADICAL_RED at 3d0a0e4; no symbol or runtime evidence recorded.",
-    "app/src/main/assets/profiles/radical_red.json declares a CFRU FireRed hack with no exact hash."
+    "Phase 0B sanitized static & 3-boot stability evidence: tools/rom-evidence/evidence/radical-red-4_10.json.",
+    "Exact ROM SHA-256 679d112cdfe699c2793d82c7e7999ac9dfca9e222ad5a85d4f8f1e457cd0283f (app/src/main/assets/profiles/radical_red.json).",
+    "DecryptBoxMon (0x0803f8f8..0x0803f940) and GetSubstruct (0x0803f940..0x0803f9a0) match Unbound FIXED_GAEM_UNENCRYPTED byte-for-byte.",
+    "SetSaveBlocksPointers (0x0804c058) patches ASLR to 0 (00210021); 3-boot rom_observe pins gSaveBlock1Ptr=0x0202552C and stable EWRAM party globals."
   ],
   "notes": [
-    "PC storage layout is unverified for this build.",
-    "CFRU hack without exact-ROM evidence: storage is PKMN_STORAGE_CFRU_UNVERIFIED (never the exact",
-    "Unbound semantics), no gBattleMons is declared and the enemy count keeps the legacy 0x24028 value."
+    "PC storage uses CFRU 25-box x 30-slot x 58-byte non-contiguous CompressedPokemon (gBoxPtrTable 0x09148930); opted out until native compressed PC reader exists.",
+    "Battle globals remain null until full battle-mode captures are verified (battleStateReadVerified=false).",
+    "storage_layout stays PKMN_STORAGE_CFRU_UNVERIFIED so ability slot and shiny state remain fail-closed (UNKNOWN) without Unbound-specific assumptions."
   ],
   "fields": {
     "pokemon_storage_ptr_gba_address": null,
@@ -27,12 +29,18 @@
     "pc_box_species_info_gba_address": null,
     "pc_box_species_dex_gba_address": null,
     "pc_box_rev1_rom_shift": null,
-    "enemy_party_count_offset": {"ewram": "0x24028"},
     "battle_mons_offset": null,
     "battle_mons_size": null,
     "battle_mons_hp_offset": null,
     "battle_mons_stat_stages_offset": null,
-    "player_party_policy": "PARTY_DISCOVERY_HEURISTIC",
+    "save_block1_ptr_gba_address": {"gba": "0x03005008"},
+    "save_block1_base_gba_address": {"gba": "0x0202552C"},
+    "save_block1_aslr_range": 4,
+    "save_block1_size": {"value": "0x3D68", "note": "CFRU/FireRed extent for bounds only; not runtime-verified."},
+    "save_block1_pos_offset": "0x00",
+    "save_block1_location_offset": "0x04",
+    "save_block1_escape_warp_offset": "0x24",
+    "location_max_map_group": 56,
     "storage_layout": "PKMN_STORAGE_CFRU_UNVERIFIED"
   }
 }

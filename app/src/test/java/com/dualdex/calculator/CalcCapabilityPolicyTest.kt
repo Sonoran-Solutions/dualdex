@@ -363,9 +363,13 @@ class CalcCapabilityPolicyTest {
 
     @Test
     fun `recognised but unverified build with no capability row is refused`() {
-        // A CFRU hack: a real bundled profile, but not one of the two supported beta targets.
-        val radicalRed = bundledProfile("radical_red")
-        val outcome = CalcRequestBoundary.build(radicalRed, null, request())
+        // An unverified CFRU profile without an exact hash must stay refused fail-closed.
+        val unverifiedCfru = bundledProfile("radical_red").copy(
+            isVerified = false,
+            memoryLayoutVerified = false,
+            sha256Hashes = emptyList()
+        )
+        val outcome = CalcRequestBoundary.build(unverifiedCfru, null, request())
 
         val refused = outcome as? CalcRequestOutcome.Refused
             ?: throw AssertionError("a hack with no capability row must be refused")

@@ -118,12 +118,11 @@ const GameMemoryConfig* pokemon_get_game_config(GbaGameId game_id) {
         case GAME_EMERALD_IMPERIUM: return &CONFIG_EMERALD_IMPERIUM;
         case GAME_EMERALD_SEAGLASS: return &CONFIG_EMERALD_SEAGLASS;
         case GAME_POKEMON_LAZARUS: return &CONFIG_POKEMON_LAZARUS;
-        // Fail closed: unknown or pre-allocated Wave 2 IDs without a generated
-        // gamedata/gen3/<hack>.json config have no memory layout. Returning another game's
-        // configuration here would silently reinterpret arbitrary ROM memory and is exactly the
-        // fail-open behaviour this boundary exists to prevent.
-        case GAME_GS_CHRONICLES:
-        case GAME_POKEMON_ODYSSEY:
+        case GAME_GS_CHRONICLES: return &CONFIG_GS_CHRONICLES;
+        case GAME_POKEMON_ODYSSEY: return &CONFIG_POKEMON_ODYSSEY;
+        // Fail closed: unknown or out-of-range IDs have no memory layout. Returning another
+        // game's configuration here would silently reinterpret arbitrary ROM memory and is exactly
+        // the fail-open behaviour this boundary exists to prevent.
         case GAME_UNKNOWN:
         default: return NULL;
     }
@@ -2613,7 +2612,9 @@ static bool decode_location_fields(
     out_location->escape_map_group = esc_group;
     out_location->escape_map_num = esc_num;
     // CFRU map groups do not establish FireRed-style indoor/outdoor semantics.
-    out_location->is_indoors = config->storage_layout != PKMN_STORAGE_CFRU && map_group != 0;
+    out_location->is_indoors = config->storage_layout != PKMN_STORAGE_CFRU &&
+                               config->storage_layout != PKMN_STORAGE_CFRU_UNVERIFIED &&
+                               map_group != 0;
     out_location->is_valid = true;
     return true;
 }

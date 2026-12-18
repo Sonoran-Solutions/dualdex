@@ -949,7 +949,16 @@ class CalcTierBCapabilityTest {
         assertEquals(listOf(CalcLimitation.UNBOUND_CFRU_SOURCE_APPROXIMATE), unboundReady.verdict.limitations)
 
         val radicalRed = bundledProfile("radical_red")
-        assertNull(CalcCapabilityPolicy.capabilityFor(radicalRed))
+        val rrCap = CalcCapabilityPolicy.capabilityFor(radicalRed)
+        assertNotNull(rrCap)
+        assertEquals(CalcRuleset.CFRU_TIER_B, rrCap!!.ruleset)
+        assertEquals(CalcSupport.ESTIMATED, rrCap.ceiling)
+        assertEquals(listOf(CalcLimitation.TIER_B_ESTIMATED_ENGINE), rrCap.alwaysLimitations)
+        assertNull(
+            CalcCapabilityPolicy.capabilityFor(
+                radicalRed.copy(isVerified = false, memoryLayoutVerified = false, sha256Hashes = emptyList())
+            )
+        )
     }
 
     @Test

@@ -3,6 +3,7 @@ package com.dualdex.calculator
 import com.dualdex.pokemon.GameDataPackRegistry
 import com.dualdex.pokemon.MoveCategory
 import com.dualdex.pokemon.PokemonType
+import com.dualdex.pokemon.ReviewedCfruConfigs
 import com.dualdex.pokemon.SpeciesInfo
 import com.dualdex.romhack.RomHackProfile
 import org.json.JSONArray
@@ -459,6 +460,28 @@ internal object TierBCalcInputs {
             limitations = limitations,
             activeRomSha256 = activeRomSha256
         ) ?: return null
+        val isOdyssey = profile.id.equals("pokemon_odyssey", ignoreCase = true)
+        if (!validated.hasFairyType || isOdyssey) {
+            if (validated.moveType == PokemonType.FAIRY ||
+                PokemonType.FAIRY in validated.attacker.types ||
+                PokemonType.FAIRY in validated.defender.types
+            ) {
+                limitations += CalcLimitation.UNREPRESENTABLE_TYPE_NOT_MODELLED
+                return null
+            }
+        }
+        if (isOdyssey) {
+            if (validated.moveId in ReviewedCfruConfigs.ODYSSEY_AETHER_MOVE_IDS ||
+                validated.attacker.speciesId in ReviewedCfruConfigs.ODYSSEY_AETHER_SPECIES_IDS ||
+                validated.defender.speciesId in ReviewedCfruConfigs.ODYSSEY_AETHER_SPECIES_IDS ||
+                validated.defender.types.any { defType ->
+                    (validated.moveType to defType) in ReviewedCfruConfigs.ODYSSEY_ALTERED_TYPE_MATCHUPS
+                }
+            ) {
+                limitations += CalcLimitation.UNREPRESENTABLE_TYPE_NOT_MODELLED
+                return null
+            }
+        }
         val moveTypeId = cfruTypeIds[validated.moveType]
         val atkTypeIds = validated.attacker.types.mapNotNull(cfruTypeIds::get)
         val defTypeIds = validated.defender.types.mapNotNull(cfruTypeIds::get)
@@ -530,11 +553,13 @@ internal object TierBCalcInputs {
     private data class ValidatedCommon(
         val attacker: ValidatedParticipant,
         val defender: ValidatedParticipant,
+        val moveId: Int,
         val moveName: String,
         val movePower: Int,
         val moveType: PokemonType,
         val isPhysical: Boolean,
         val expansionMoveFlags: Int,
+        val hasFairyType: Boolean,
         val weather: TierBWeather,
         val isReflect: Boolean,
         val isLightScreen: Boolean
@@ -601,11 +626,13 @@ internal object TierBCalcInputs {
         return ValidatedCommon(
             attacker = attacker,
             defender = defender,
+            moveId = move.id,
             moveName = move.name,
             movePower = move.power,
             moveType = move.type,
             isPhysical = move.category == MoveCategory.PHYSICAL,
             expansionMoveFlags = expansionMoveFlags ?: 0,
+            hasFairyType = pack.hasFairyType,
             weather = weather,
             isReflect = side?.isReflect == true,
             isLightScreen = side?.isLightScreen == true

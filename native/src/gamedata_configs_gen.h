@@ -233,13 +233,15 @@ static const GameMemoryConfig CONFIG_GHOST_GREY = {
  * Inherits: firered_rev0.json
  *
  * Evidence:
- *   - Values migrated unchanged from native/src/pokemon_reader.c CONFIG_RADICAL_RED at 3d0a0e4; no symbol or runtime evidence recorded.
- *   - app/src/main/assets/profiles/radical_red.json declares a CFRU FireRed hack with no exact hash.
+ *   - Phase 0B sanitized static & 3-boot stability evidence: tools/rom-evidence/evidence/radical-red-4_10.json.
+ *   - Exact ROM SHA-256 679d112cdfe699c2793d82c7e7999ac9dfca9e222ad5a85d4f8f1e457cd0283f (app/src/main/assets/profiles/radical_red.json).
+ *   - DecryptBoxMon (0x0803f8f8..0x0803f940) and GetSubstruct (0x0803f940..0x0803f9a0) match Unbound FIXED_GAEM_UNENCRYPTED byte-for-byte.
+ *   - SetSaveBlocksPointers (0x0804c058) patches ASLR to 0 (00210021); 3-boot rom_observe pins gSaveBlock1Ptr=0x0202552C and stable EWRAM party globals.
  *
  * Notes:
- *   PC storage layout is unverified for this build.
- *   CFRU hack without exact-ROM evidence: storage is PKMN_STORAGE_CFRU_UNVERIFIED (never the exact
- *   Unbound semantics), no gBattleMons is declared and the enemy count keeps the legacy 0x24028 value.
+ *   PC storage uses CFRU 25-box x 30-slot x 58-byte non-contiguous CompressedPokemon (gBoxPtrTable 0x09148930); opted out until native compressed PC reader exists.
+ *   Battle globals remain null until full battle-mode captures are verified (battleStateReadVerified=false).
+ *   storage_layout stays PKMN_STORAGE_CFRU_UNVERIFIED so ability slot and shiny state remain fail-closed (UNKNOWN) without Unbound-specific assumptions.
  */
 static const GameMemoryConfig CONFIG_RADICAL_RED = {
     .game_id = GAME_RADICAL_RED,
@@ -247,9 +249,19 @@ static const GameMemoryConfig CONFIG_RADICAL_RED = {
     .player_party_offset = 0x24284,
     .player_party_count_offset = 0x24029,
     .enemy_party_offset = 0x2402C,
-    .enemy_party_count_offset = 0x24028,
+    // gEnemyPartyCount is the byte immediately after gPlayerPartyCount (src/pokemon.c:59-60); 0x24028 is the linker's .ALIGN(4) padding byte.
+    .enemy_party_count_offset = 0x2402A,
+    .save_block1_ptr_gba_address = 0x03005008,
+    .save_block1_base_gba_address = 0x0202552C,
+    .save_block1_aslr_range = 4,
+    // CFRU/FireRed extent for bounds only; not runtime-verified.
+    .save_block1_size = 15720,
+    .save_block1_pos_offset = 0x0,
+    .save_block1_location_offset = 0x4,
+    .save_block1_escape_warp_offset = 0x24,
+    .location_max_map_group = 56,
     .storage_layout = PKMN_STORAGE_CFRU_UNVERIFIED,
-    .player_party_policy = PARTY_DISCOVERY_HEURISTIC,
+    .player_party_policy = PARTY_DISCOVERY_AUTHORITATIVE_STATIC,
     .has_evs = true,
     .has_ivs = true,
 };
@@ -671,6 +683,95 @@ static const GameMemoryConfig CONFIG_POKEMON_LAZARUS = {
     .enemy_party_offset = 0x1BBB8,
     .enemy_party_count_offset = 0x1B95E,
     .storage_layout = PKMN_STORAGE_EXPANSION,
+    .player_party_policy = PARTY_DISCOVERY_AUTHORITATIVE_STATIC,
+    .has_evs = true,
+    .has_ivs = true,
+};
+
+/*
+ * CONFIG_GS_CHRONICLES - gamedata/gen3/gs_chronicles.json
+ * Inherits: firered_rev0.json
+ *
+ * Evidence:
+ *   - Phase 0B sanitized static & 3-boot stability evidence: tools/rom-evidence/evidence/gs-chronicles-2_7_6.json.
+ *   - Exact ROM SHA-256 83de12ab57692aa39d5eff5314d404aed06b466b038ace637a8b84c9c25f1569 (app/src/main/assets/profiles/gs_chronicles.json).
+ *   - DecryptBoxMon (0x0803f8f8..0x0803f940) and GetSubstruct (0x0803f940..0x0803f9a0) match Unbound FIXED_GAEM_UNENCRYPTED byte-for-byte.
+ *   - SetSaveBlocksPointers (0x0804c058) patches ASLR to 0 (00210021); 3-boot rom_observe pins gSaveBlock1Ptr=0x0202552C and stable EWRAM party globals.
+ *
+ * Notes:
+ *   PC storage uses CFRU 25-box x 30-slot x 58-byte non-contiguous CompressedPokemon (gBoxPtrTable 0x09d0ee10); opted out until native compressed PC reader exists.
+ *   Battle globals remain null until full battle-mode captures are verified (battleStateReadVerified=false).
+ *   storage_layout stays PKMN_STORAGE_CFRU_UNVERIFIED so ability slot and shiny state remain fail-closed (UNKNOWN) without Unbound-specific assumptions.
+ */
+static const GameMemoryConfig CONFIG_GS_CHRONICLES = {
+    .game_id = GAME_GS_CHRONICLES,
+    .game_name = "Pokemon GS Chronicles",
+    .player_party_offset = 0x24284,
+    .player_party_count_offset = 0x24029,
+    .enemy_party_offset = 0x2402C,
+    // gEnemyPartyCount is the byte immediately after gPlayerPartyCount (src/pokemon.c:59-60); 0x24028 is the linker's .ALIGN(4) padding byte.
+    .enemy_party_count_offset = 0x2402A,
+    .save_block1_ptr_gba_address = 0x03005008,
+    .save_block1_base_gba_address = 0x0202552C,
+    .save_block1_aslr_range = 4,
+    // CFRU/FireRed extent for bounds only; not runtime-verified.
+    .save_block1_size = 15720,
+    .save_block1_pos_offset = 0x0,
+    .save_block1_location_offset = 0x4,
+    .save_block1_escape_warp_offset = 0x24,
+    .location_max_map_group = 56,
+    .storage_layout = PKMN_STORAGE_CFRU_UNVERIFIED,
+    .player_party_policy = PARTY_DISCOVERY_AUTHORITATIVE_STATIC,
+    .has_evs = true,
+    .has_ivs = true,
+};
+
+/*
+ * CONFIG_POKEMON_ODYSSEY - gamedata/gen3/pokemon_odyssey.json
+ * Inherits: firered_rev0.json
+ *
+ * Evidence:
+ *   - Phase 0B sanitized static & 3-boot stability evidence: tools/rom-evidence/evidence/pokemon-odyssey-4_1.json.
+ *   - Exact ROM SHA-256 edbfda62690e299ed42c63e22f5849a86372514c69577cde8431ebdef362ecba (app/src/main/assets/profiles/pokemon_odyssey.json).
+ *   - DecryptBoxMon (0x0803f8f8..0x0803f940) and GetSubstruct (0x0803f940..0x0803f9a0) match Unbound FIXED_GAEM_UNENCRYPTED byte-for-byte.
+ *   - SetSaveBlocksPointers (0x0804c058) patches ASLR to 0 (00210021); 3-boot rom_observe pins gSaveBlock1Ptr=0x0202552C and gPokemonStoragePtr=0x02029314.
+ *   - GetBoxMonDataAt (0x0808ba18) is unhooked vanilla FireRed 14-box x 30-slot x 80-byte storage at 0x02029318 with gBaseStats 0x08254784 and gSpeciesToNationalPokedexNum 0x08251FEE.
+ *
+ * Notes:
+ *   Standard FireRed 14-box x 30-slot x 80-byte PC storage at fixed base 0x02029314 (ASLR patched to zero -> window 4) with unencrypted fixed-GAEM BoxPokemon.
+ *   Battle globals remain null until full battle-mode captures are verified (battleStateReadVerified=false).
+ *   storage_layout stays PKMN_STORAGE_CFRU_UNVERIFIED so ability slot and shiny state remain fail-closed (UNKNOWN) without Unbound-specific assumptions.
+ */
+static const GameMemoryConfig CONFIG_POKEMON_ODYSSEY = {
+    .game_id = GAME_POKEMON_ODYSSEY,
+    .game_name = "Pokemon Odyssey",
+    .player_party_offset = 0x24284,
+    .player_party_count_offset = 0x24029,
+    .enemy_party_offset = 0x2402C,
+    // gEnemyPartyCount is the byte immediately after gPlayerPartyCount (src/pokemon.c:59-60); 0x24028 is the linker's .ALIGN(4) padding byte.
+    .enemy_party_count_offset = 0x2402A,
+    .save_block1_ptr_gba_address = 0x03005008,
+    .save_block1_base_gba_address = 0x0202552C,
+    .save_block1_aslr_range = 4,
+    // CFRU/FireRed extent for bounds only; not runtime-verified.
+    .save_block1_size = 15720,
+    .save_block1_pos_offset = 0x0,
+    .save_block1_location_offset = 0x4,
+    .save_block1_escape_warp_offset = 0x24,
+    .location_max_map_group = 56,
+    .pokemon_storage_ptr_gba_address = 0x03005010,
+    .pokemon_storage_base_gba_address = 0x02029314,
+    .pokemon_storage_aslr_range = 4,
+    .pokemon_storage_size = 33744,
+    .pc_box_current_offset = 0x0,
+    .pc_box_mons_offset = 0x4,
+    .pc_box_count = 14,
+    .pc_box_slots = 30,
+    .pc_box_mon_stride = 80,
+    .pc_box_species_info_gba_address = 0x08254784,
+    .pc_box_species_dex_gba_address = 0x08251FEE,
+    .pc_box_rev1_rom_shift = 0,
+    .storage_layout = PKMN_STORAGE_CFRU_UNVERIFIED,
     .player_party_policy = PARTY_DISCOVERY_AUTHORITATIVE_STATIC,
     .has_evs = true,
     .has_ivs = true,

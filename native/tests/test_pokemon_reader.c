@@ -2480,10 +2480,33 @@ static void test_party_discovery_policy_assignments(void) {
                 "Ghost Grey is not a CFRU layout");
 
     const GameMemoryConfig* radical_red = pokemon_get_game_config(GAME_RADICAL_RED);
-    TEST_ASSERT(radical_red != NULL && radical_red->player_party_policy == PARTY_DISCOVERY_HEURISTIC,
-                "Radical Red must use PARTY_DISCOVERY_HEURISTIC");
+    TEST_ASSERT(radical_red != NULL && radical_red->player_party_policy == PARTY_DISCOVERY_AUTHORITATIVE_STATIC,
+                "Radical Red 4.10 must use PARTY_DISCOVERY_AUTHORITATIVE_STATIC");
     TEST_ASSERT(radical_red->storage_layout == PKMN_STORAGE_CFRU_UNVERIFIED,
                 "Radical Red must use CFRU storage without Unbound ability/shiny semantics");
+    TEST_ASSERT(radical_red->enemy_party_count_offset == 0x2402A &&
+                radical_red->save_block1_base_gba_address == 0x0202552C &&
+                radical_red->battle_mons_offset == 0,
+                "Radical Red 4.10 must use verified FireRed/CFRU party + SaveBlock1 and fail-closed battle");
+
+    const GameMemoryConfig* gs_chronicles = pokemon_get_game_config(GAME_GS_CHRONICLES);
+    TEST_ASSERT(gs_chronicles != NULL && gs_chronicles->player_party_policy == PARTY_DISCOVERY_AUTHORITATIVE_STATIC &&
+                gs_chronicles->storage_layout == PKMN_STORAGE_CFRU_UNVERIFIED &&
+                gs_chronicles->save_block1_base_gba_address == 0x0202552C &&
+                gs_chronicles->pokemon_storage_ptr_gba_address == 0 &&
+                gs_chronicles->battle_mons_offset == 0,
+                "GS Chronicles 2.7.6 must use verified CFRU party + SaveBlock1 with PC/battle fail-closed");
+
+    const GameMemoryConfig* odyssey = pokemon_get_game_config(GAME_POKEMON_ODYSSEY);
+    TEST_ASSERT(odyssey != NULL && odyssey->player_party_policy == PARTY_DISCOVERY_AUTHORITATIVE_STATIC &&
+                odyssey->storage_layout == PKMN_STORAGE_CFRU_UNVERIFIED &&
+                odyssey->save_block1_base_gba_address == 0x0202552C &&
+                odyssey->pokemon_storage_ptr_gba_address == 0x03005010 &&
+                odyssey->pokemon_storage_base_gba_address == 0x02029314 &&
+                odyssey->pokemon_storage_aslr_range == 4 &&
+                odyssey->pc_box_count == 14 && odyssey->pc_box_slots == 30 && odyssey->pc_box_mon_stride == 80 &&
+                odyssey->battle_mons_offset == 0,
+                "Pokemon Odyssey 4.1 must use verified CFRU party + SaveBlock1 + standard 14x30x80 PC Box");
 
     // Exact-ROM getters and runtime observations now establish Unbound's static party authority.
     const GameMemoryConfig* unbound = pokemon_get_game_config(GAME_UNBOUND);
@@ -3860,7 +3883,8 @@ static void test_generated_game_configs_are_wired_to_lookup(void) {
         GAME_EMERALD, GAME_FIRERED, GAME_LEAFGREEN, GAME_RUBY, GAME_SAPPHIRE,
         GAME_GHOST_GREY, GAME_RADICAL_RED, GAME_HEART_AND_SOUL, GAME_UNBOUND,
         GAME_ROWE_2_1_9_1, GAME_EMERALD_LEGACY, GAME_EMERALD_KAIZO,
-        GAME_EMERALD_IMPERIUM, GAME_EMERALD_SEAGLASS, GAME_POKEMON_LAZARUS
+        GAME_EMERALD_IMPERIUM, GAME_EMERALD_SEAGLASS, GAME_POKEMON_LAZARUS,
+        GAME_GS_CHRONICLES, GAME_POKEMON_ODYSSEY
     };
     const size_t count = sizeof(SUPPORTED) / sizeof(SUPPORTED[0]);
     for (size_t i = 0; i < count; i++) {
@@ -3877,20 +3901,8 @@ static void test_generated_game_configs_are_wired_to_lookup(void) {
             TEST_ASSERT(pokemon_get_game_config(SUPPORTED[j]) != cfg, "configs must not be shared");
         }
     }
-    TEST_ASSERT(GAME_POKEMON_LAZARUS == (GbaGameId)count, "a new GbaGameId needs a gamedata config and this list");
+    TEST_ASSERT(GAME_POKEMON_ODYSSEY == (GbaGameId)count, "every GbaGameId 1..GAME_POKEMON_ODYSSEY must have a gamedata config and this list");
     TEST_ASSERT(pokemon_get_game_config(GAME_UNKNOWN) == NULL, "GAME_UNKNOWN must fail closed");
-    // Remaining pre-allocated Wave 2 enum slots (16..17) without gamedata/gen3/<hack>.json must fail closed.
-    static const GbaGameId RESERVED_WAVE2[] = {
-        GAME_GS_CHRONICLES, GAME_POKEMON_ODYSSEY
-    };
-    const size_t reserved_count = sizeof(RESERVED_WAVE2) / sizeof(RESERVED_WAVE2[0]);
-    TEST_ASSERT(count + reserved_count == (size_t)GAME_POKEMON_ODYSSEY,
-                "every GbaGameId 1..GAME_POKEMON_ODYSSEY must be classified as supported or reserved");
-    for (size_t i = 0; i < reserved_count; i++) {
-        TEST_ASSERT(RESERVED_WAVE2[i] == (GbaGameId)(16 + i), "pre-allocated Wave 2 slots must stay 16..17");
-        TEST_ASSERT(pokemon_get_game_config(RESERVED_WAVE2[i]) == NULL,
-                    "pre-allocated Wave 2 id without gamedata config must fail closed");
-    }
     TEST_ASSERT(pokemon_get_game_config((GbaGameId)(GAME_POKEMON_ODYSSEY + 1)) == NULL,
                 "an out-of-range id must fail closed");
     // Spot-check inherited and overridden members through the generated table.

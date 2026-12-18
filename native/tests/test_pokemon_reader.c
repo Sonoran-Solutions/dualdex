@@ -2460,18 +2460,18 @@ static void test_party_discovery_policy_assignments(void) {
     TEST_ASSERT(firered != NULL && firered->player_party_policy == PARTY_DISCOVERY_AUTHORITATIVE_STATIC,
                 "FireRed must use PARTY_DISCOVERY_AUTHORITATIVE_STATIC");
 
-    // Other vanilla titles, Ghost Grey and Radical Red keep PARTY_DISCOVERY_HEURISTIC.
+    // LeafGreen, Ruby and Sapphire now use PARTY_DISCOVERY_AUTHORITATIVE_STATIC via Phase 0B exact-ROM verification.
     const GameMemoryConfig* leafgreen = pokemon_get_game_config(GAME_LEAFGREEN);
-    TEST_ASSERT(leafgreen != NULL && leafgreen->player_party_policy == PARTY_DISCOVERY_HEURISTIC,
-                "LeafGreen must use PARTY_DISCOVERY_HEURISTIC");
+    TEST_ASSERT(leafgreen != NULL && leafgreen->player_party_policy == PARTY_DISCOVERY_AUTHORITATIVE_STATIC,
+                "LeafGreen must use PARTY_DISCOVERY_AUTHORITATIVE_STATIC");
 
     const GameMemoryConfig* ruby = pokemon_get_game_config(GAME_RUBY);
-    TEST_ASSERT(ruby != NULL && ruby->player_party_policy == PARTY_DISCOVERY_HEURISTIC,
-                "Ruby must use PARTY_DISCOVERY_HEURISTIC");
+    TEST_ASSERT(ruby != NULL && ruby->player_party_policy == PARTY_DISCOVERY_AUTHORITATIVE_STATIC,
+                "Ruby must use PARTY_DISCOVERY_AUTHORITATIVE_STATIC");
 
     const GameMemoryConfig* sapphire = pokemon_get_game_config(GAME_SAPPHIRE);
-    TEST_ASSERT(sapphire != NULL && sapphire->player_party_policy == PARTY_DISCOVERY_HEURISTIC,
-                "Sapphire must use PARTY_DISCOVERY_HEURISTIC");
+    TEST_ASSERT(sapphire != NULL && sapphire->player_party_policy == PARTY_DISCOVERY_AUTHORITATIVE_STATIC,
+                "Sapphire must use PARTY_DISCOVERY_AUTHORITATIVE_STATIC");
 
     const GameMemoryConfig* ghost_grey = pokemon_get_game_config(GAME_GHOST_GREY);
     TEST_ASSERT(ghost_grey != NULL && ghost_grey->player_party_policy == PARTY_DISCOVERY_HEURISTIC,
@@ -3859,7 +3859,7 @@ static void test_generated_game_configs_are_wired_to_lookup(void) {
     static const GbaGameId SUPPORTED[] = {
         GAME_EMERALD, GAME_FIRERED, GAME_LEAFGREEN, GAME_RUBY, GAME_SAPPHIRE,
         GAME_GHOST_GREY, GAME_RADICAL_RED, GAME_HEART_AND_SOUL, GAME_UNBOUND,
-        GAME_ROWE_2_1_9_1
+        GAME_ROWE_2_1_9_1, GAME_EMERALD_LEGACY, GAME_EMERALD_KAIZO
     };
     const size_t count = sizeof(SUPPORTED) / sizeof(SUPPORTED[0]);
     for (size_t i = 0; i < count; i++) {
@@ -3867,34 +3867,45 @@ static void test_generated_game_configs_are_wired_to_lookup(void) {
         TEST_ASSERT(cfg != NULL, "every supported game id must have a generated config");
         TEST_ASSERT(cfg->game_id == SUPPORTED[i], "a config must carry the id it was looked up by");
         TEST_ASSERT(cfg->game_name != NULL && cfg->game_name[0] != '\0', "a config must be named");
-        TEST_ASSERT(cfg->player_party_offset != 0 && cfg->player_party_offset < 0x40000,
-                    "the required EWRAM-relative player party offset must be declared inside EWRAM");
+        bool has_ewram_party = (cfg->player_party_offset != 0 && cfg->player_party_offset < 0x40000);
+        bool has_iwram_party = (cfg->player_party_gba_address >= 0x03000000u &&
+                                cfg->player_party_gba_address < 0x03008000u);
+        TEST_ASSERT(has_ewram_party || has_iwram_party,
+                    "the required player party location must be declared inside EWRAM or IWRAM");
         for (size_t j = 0; j < i; j++) {
             TEST_ASSERT(pokemon_get_game_config(SUPPORTED[j]) != cfg, "configs must not be shared");
         }
     }
-    TEST_ASSERT(GAME_ROWE_2_1_9_1 == (GbaGameId)count, "a new GbaGameId needs a gamedata config and this list");
+    TEST_ASSERT(GAME_EMERALD_KAIZO == (GbaGameId)count, "a new GbaGameId needs a gamedata config and this list");
     TEST_ASSERT(pokemon_get_game_config(GAME_UNKNOWN) == NULL, "GAME_UNKNOWN must fail closed");
-    // Pre-allocated Wave 2 enum slots (11..17) have no gamedata/gen3/<hack>.json yet and must fail closed.
+    // Pre-allocated Wave 2 enum slots (13..17) have no gamedata/gen3/<hack>.json yet and must fail closed.
     static const GbaGameId RESERVED_WAVE2[] = {
-        GAME_EMERALD_LEGACY, GAME_EMERALD_KAIZO, GAME_EMERALD_IMPERIUM, GAME_EMERALD_SEAGLASS,
+        GAME_EMERALD_IMPERIUM, GAME_EMERALD_SEAGLASS,
         GAME_POKEMON_LAZARUS, GAME_GS_CHRONICLES, GAME_POKEMON_ODYSSEY
     };
     const size_t reserved_count = sizeof(RESERVED_WAVE2) / sizeof(RESERVED_WAVE2[0]);
     for (size_t i = 0; i < reserved_count; i++) {
-        TEST_ASSERT(RESERVED_WAVE2[i] == (GbaGameId)(11 + i), "pre-allocated Wave 2 slots must stay 11..17");
+        TEST_ASSERT(RESERVED_WAVE2[i] == (GbaGameId)(13 + i), "pre-allocated Wave 2 slots must stay 13..17");
         TEST_ASSERT(pokemon_get_game_config(RESERVED_WAVE2[i]) == NULL,
                     "pre-allocated Wave 2 id without gamedata config must fail closed");
     }
     TEST_ASSERT(pokemon_get_game_config((GbaGameId)(GAME_POKEMON_ODYSSEY + 1)) == NULL,
                 "an out-of-range id must fail closed");
-    // Spot-check one inherited and one overridden member through the generated table.
+    // Spot-check inherited and overridden members through the generated table.
     TEST_ASSERT(pokemon_get_game_config(GAME_UNBOUND)->player_party_offset ==
                 pokemon_get_game_config(GAME_FIRERED)->player_party_offset,
                 "Unbound inherits the FireRed party base through gamedata base inheritance");
-    TEST_ASSERT(pokemon_get_game_config(GAME_LEAFGREEN)->player_party_policy == PARTY_DISCOVERY_HEURISTIC &&
-                pokemon_get_game_config(GAME_FIRERED)->player_party_policy == PARTY_DISCOVERY_AUTHORITATIVE_STATIC,
-                "LeafGreen overrides only the discovery policy of its FireRed base");
+    TEST_ASSERT(pokemon_get_game_config(GAME_LEAFGREEN)->player_party_policy == PARTY_DISCOVERY_AUTHORITATIVE_STATIC &&
+                pokemon_get_game_config(GAME_LEAFGREEN)->pokemon_storage_ptr_gba_address == 0 &&
+                pokemon_get_game_config(GAME_FIRERED)->pokemon_storage_ptr_gba_address != 0,
+                "LeafGreen shares FireRed authoritative party policy while disabling PC storage");
+    TEST_ASSERT(pokemon_get_game_config(GAME_EMERALD_LEGACY)->player_party_offset ==
+                pokemon_get_game_config(GAME_EMERALD)->player_party_offset &&
+                pokemon_get_game_config(GAME_EMERALD_KAIZO)->player_party_offset ==
+                pokemon_get_game_config(GAME_EMERALD)->player_party_offset &&
+                pokemon_get_game_config(GAME_EMERALD_LEGACY)->pokemon_storage_ptr_gba_address == 0 &&
+                pokemon_get_game_config(GAME_EMERALD_KAIZO)->pokemon_storage_ptr_gba_address == 0,
+                "Emerald Legacy/Kaizo inherit Emerald party offsets while keeping PC storage disabled");
     g_tests_passed++;
     printf(ANSI_GREEN "  [PASS] test_generated_game_configs_are_wired_to_lookup" ANSI_RESET "\n");
 }

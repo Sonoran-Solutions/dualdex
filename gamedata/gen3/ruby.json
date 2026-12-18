@@ -5,21 +5,24 @@
   "gameId": "GAME_RUBY",
   "gameName": "Pokemon Ruby",
   "evidence": [
-    "Values migrated unchanged from native/src/pokemon_reader.c CONFIG_RUBY at 3d0a0e4; no symbol or runtime evidence recorded."
+    "Phase 0B ROM & runtime audit (tools/rom-evidence/evidence/vanilla-ruby-v11.json): retail Ruby places gPlayerPartyCount 0x03004350, gPlayerParty 0x03004360, gEnemyPartyCount 0x030045B8, and gEnemyParty 0x030045C0 in IWRAM, with static gSaveBlock1 at 0x02025734."
   ],
   "notes": [
-    "Root of the Ruby/Sapphire family. No gBattleMons or battle lifecycle symbols are declared, so",
-    "battle readers fail closed; party discovery is heuristic."
+    "Root of the Ruby/Sapphire family. Party discovery uses verified IWRAM addresses via",
+    "PARTY_DISCOVERY_AUTHORITATIVE_STATIC; battle symbols (gBattleMons, gMain.inBattle) are not yet",
+    "declared so battle state readers fail closed."
   ],
-  "waivers": {
-    "party-count-inside-party": "Legacy unverified value preserved bit-for-bit: 0x246E4 is the last word of the 600-byte window starting at player_party_offset 0x24490. No Ruby/Sapphire symbol audit exists; resolve with symbol evidence before promoting this layout."
-  },
   "fields": {
-    "player_party_offset": {"ewram": "0x24490"},
-    "player_party_count_offset": {"ewram": "0x2448C"},
-    "enemy_party_offset": {"ewram": "0x246E8"},
-    "enemy_party_count_offset": {"ewram": "0x246E4"},
-    "player_party_policy": "PARTY_DISCOVERY_HEURISTIC",
+    "player_party_gba_address": {"iwram": "0x4360"},
+    "player_party_count_gba_address": {"iwram": "0x4350"},
+    "enemy_party_gba_address": {"iwram": "0x45C0"},
+    "enemy_party_count_gba_address": {"iwram": "0x45B8"},
+    "save_block1_base_gba_address": {"ewram": "0x25734"},
+    "save_block1_size": 44,
+    "save_block1_pos_offset": 0,
+    "save_block1_location_offset": 4,
+    "save_block1_escape_warp_offset": 36,
+    "player_party_policy": "PARTY_DISCOVERY_AUTHORITATIVE_STATIC",
     "has_evs": true,
     "has_ivs": true
   }

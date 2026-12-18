@@ -125,11 +125,11 @@ static const GameMemoryConfig CONFIG_FIRERED = {
  *
  * Evidence:
  *   - Same FireRed/LeafGreen engine layout as firered_rev0 (pokefirered builds both from one source, src/pokemon.c:59-60).
- *   - Values migrated unchanged from native/src/pokemon_reader.c CONFIG_LEAFGREEN at 3d0a0e4.
+ *   - Phase 0B ROM & runtime audit (tools/rom-evidence/evidence/vanilla-leafgreen-v11.json) verified LeafGreen V1.1 matches firered_rev0 EWRAM party offsets (gPlayerPartyCount 0x02024029, gEnemyPartyCount 0x0202402A, gEnemyParty 0x0202402C, gPlayerParty 0x02024284).
  *
  * Notes:
- *   PC boxes are disabled until the App has an exact-ROM LeafGreen profile.
- *   No exact LeafGreen symbol or runtime evidence is recorded, so party discovery stays heuristic.
+ *   PC boxes stay disabled until LeafGreen-specific PC storage ROM tables are verified.
+ *   Promoted to PARTY_DISCOVERY_AUTHORITATIVE_STATIC after Phase 0B LeafGreen V1.1 verification.
  */
 static const GameMemoryConfig CONFIG_LEAFGREEN = {
     .game_id = GAME_LEAFGREEN,
@@ -143,7 +143,7 @@ static const GameMemoryConfig CONFIG_LEAFGREEN = {
     .battle_mons_size = 88,
     .battle_mons_hp_offset = 0x28,
     .battle_mons_stat_stages_offset = 0x18,
-    .player_party_policy = PARTY_DISCOVERY_HEURISTIC,
+    .player_party_policy = PARTY_DISCOVERY_AUTHORITATIVE_STATIC,
     .has_evs = true,
     .has_ivs = true,
 };
@@ -152,23 +152,26 @@ static const GameMemoryConfig CONFIG_LEAFGREEN = {
  * CONFIG_RUBY - gamedata/gen3/ruby.json
  *
  * Evidence:
- *   - Values migrated unchanged from native/src/pokemon_reader.c CONFIG_RUBY at 3d0a0e4; no symbol or runtime evidence recorded.
- *
- * Validation waivers (gamedata/gen3 consistency checks deliberately waived):
- *   - party-count-inside-party: Legacy unverified value preserved bit-for-bit: 0x246E4 is the last word of the 600-byte window starting at player_party_offset 0x24490. No Ruby/Sapphire symbol audit exists; resolve with symbol evidence before promoting this layout.
+ *   - Phase 0B ROM & runtime audit (tools/rom-evidence/evidence/vanilla-ruby-v11.json): retail Ruby places gPlayerPartyCount 0x03004350, gPlayerParty 0x03004360, gEnemyPartyCount 0x030045B8, and gEnemyParty 0x030045C0 in IWRAM, with static gSaveBlock1 at 0x02025734.
  *
  * Notes:
- *   Root of the Ruby/Sapphire family. No gBattleMons or battle lifecycle symbols are declared, so
- *   battle readers fail closed; party discovery is heuristic.
+ *   Root of the Ruby/Sapphire family. Party discovery uses verified IWRAM addresses via
+ *   PARTY_DISCOVERY_AUTHORITATIVE_STATIC; battle symbols (gBattleMons, gMain.inBattle) are not yet
+ *   declared so battle state readers fail closed.
  */
 static const GameMemoryConfig CONFIG_RUBY = {
     .game_id = GAME_RUBY,
     .game_name = "Pokemon Ruby",
-    .player_party_offset = 0x24490,
-    .player_party_count_offset = 0x2448C,
-    .enemy_party_offset = 0x246E8,
-    .enemy_party_count_offset = 0x246E4,
-    .player_party_policy = PARTY_DISCOVERY_HEURISTIC,
+    .player_party_gba_address = 0x03004360,
+    .player_party_count_gba_address = 0x03004350,
+    .enemy_party_gba_address = 0x030045C0,
+    .enemy_party_count_gba_address = 0x030045B8,
+    .save_block1_base_gba_address = 0x02025734,
+    .save_block1_size = 44,
+    .save_block1_pos_offset = 0x0,
+    .save_block1_location_offset = 0x4,
+    .save_block1_escape_warp_offset = 0x24,
+    .player_party_policy = PARTY_DISCOVERY_AUTHORITATIVE_STATIC,
     .has_evs = true,
     .has_ivs = true,
 };
@@ -178,19 +181,21 @@ static const GameMemoryConfig CONFIG_RUBY = {
  * Inherits: ruby.json
  *
  * Evidence:
- *   - Ruby and Sapphire share one engine build layout; values migrated unchanged from native/src/pokemon_reader.c CONFIG_SAPPHIRE at 3d0a0e4.
- *
- * Validation waivers (gamedata/gen3 consistency checks deliberately waived):
- *   - party-count-inside-party: Legacy unverified value preserved bit-for-bit: 0x246E4 is the last word of the 600-byte window starting at player_party_offset 0x24490. No Ruby/Sapphire symbol audit exists; resolve with symbol evidence before promoting this layout.
+ *   - Phase 0B ROM & runtime audit (tools/rom-evidence/evidence/vanilla-sapphire-rev2.json): Sapphire Rev 2 matches Ruby V1.1 IWRAM party symbols (gPlayerPartyCount 0x03004350, gPlayerParty 0x03004360, gEnemyPartyCount 0x030045B8, gEnemyParty 0x030045C0) and static EWRAM gSaveBlock1 0x02025734.
  */
 static const GameMemoryConfig CONFIG_SAPPHIRE = {
     .game_id = GAME_SAPPHIRE,
     .game_name = "Pokemon Sapphire",
-    .player_party_offset = 0x24490,
-    .player_party_count_offset = 0x2448C,
-    .enemy_party_offset = 0x246E8,
-    .enemy_party_count_offset = 0x246E4,
-    .player_party_policy = PARTY_DISCOVERY_HEURISTIC,
+    .player_party_gba_address = 0x03004360,
+    .player_party_count_gba_address = 0x03004350,
+    .enemy_party_gba_address = 0x030045C0,
+    .enemy_party_count_gba_address = 0x030045B8,
+    .save_block1_base_gba_address = 0x02025734,
+    .save_block1_size = 44,
+    .save_block1_pos_offset = 0x0,
+    .save_block1_location_offset = 0x4,
+    .save_block1_escape_warp_offset = 0x24,
+    .player_party_policy = PARTY_DISCOVERY_AUTHORITATIVE_STATIC,
     .has_evs = true,
     .has_ivs = true,
 };
@@ -532,6 +537,62 @@ static const GameMemoryConfig CONFIG_ROWE_2_1_9_1 = {
     // gPlayerPartyCount (u8, 0..6; 0x02025125)
     .player_party_count_offset = 0x25125,
     .storage_layout = PKMN_STORAGE_ROWE_76,
+    .player_party_policy = PARTY_DISCOVERY_AUTHORITATIVE_STATIC,
+    .has_evs = true,
+    .has_ivs = true,
+};
+
+/*
+ * CONFIG_EMERALD_LEGACY - gamedata/gen3/emerald_legacy.json
+ * Inherits: emerald.json
+ *
+ * Evidence:
+ *   - Inherits Emerald EWRAM party layout (gPlayerPartyCount 0x020244E9, gEnemyPartyCount 0x020244EA, gPlayerParty 0x020244EC, gEnemyParty 0x02024744).
+ *   - Phase 0B ROM & runtime audit (tools/rom-evidence/evidence/emerald-legacy-1_1_4.json) confirmed identical EWRAM party addresses on Emerald Legacy 1.1.4.
+ *
+ * Notes:
+ *   PC boxes stay disabled until Emerald Legacy PC species tables are verified.
+ *   Battle state lifecycle/UI remain unverified pending dedicated battle-state probe.
+ */
+static const GameMemoryConfig CONFIG_EMERALD_LEGACY = {
+    .game_id = GAME_EMERALD_LEGACY,
+    .game_name = "Pokemon Emerald Legacy",
+    .player_party_offset = 0x244EC,
+    .player_party_count_offset = 0x244E9,
+    .enemy_party_offset = 0x24744,
+    .enemy_party_count_offset = 0x244EA,
+    .battle_mons_offset = 0x24064,
+    .battle_mons_size = 88,
+    .battle_mons_hp_offset = 0x28,
+    .battle_mons_stat_stages_offset = 0x18,
+    .player_party_policy = PARTY_DISCOVERY_AUTHORITATIVE_STATIC,
+    .has_evs = true,
+    .has_ivs = true,
+};
+
+/*
+ * CONFIG_EMERALD_KAIZO - gamedata/gen3/emerald_kaizo.json
+ * Inherits: emerald.json
+ *
+ * Evidence:
+ *   - Inherits Emerald EWRAM party layout (gPlayerPartyCount 0x020244E9, gEnemyPartyCount 0x020244EA, gPlayerParty 0x020244EC, gEnemyParty 0x02024744).
+ *   - Phase 0B ROM & runtime audit (tools/rom-evidence/evidence/emerald-kaizo.json) confirmed identical EWRAM party addresses on Emerald Kaizo.
+ *
+ * Notes:
+ *   PC boxes stay disabled until Emerald Kaizo PC species tables are verified.
+ *   Battle state lifecycle/UI remain unverified pending dedicated battle-state probe.
+ */
+static const GameMemoryConfig CONFIG_EMERALD_KAIZO = {
+    .game_id = GAME_EMERALD_KAIZO,
+    .game_name = "Pokemon Emerald Kaizo",
+    .player_party_offset = 0x244EC,
+    .player_party_count_offset = 0x244E9,
+    .enemy_party_offset = 0x24744,
+    .enemy_party_count_offset = 0x244EA,
+    .battle_mons_offset = 0x24064,
+    .battle_mons_size = 88,
+    .battle_mons_hp_offset = 0x28,
+    .battle_mons_stat_stages_offset = 0x18,
     .player_party_policy = PARTY_DISCOVERY_AUTHORITATIVE_STATIC,
     .has_evs = true,
     .has_ivs = true,

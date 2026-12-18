@@ -6,10 +6,7 @@
   "gameId": "GAME_SAPPHIRE",
   "gameName": "Pokemon Sapphire",
   "evidence": [
-    "Ruby and Sapphire share one engine build layout; values migrated unchanged from native/src/pokemon_reader.c CONFIG_SAPPHIRE at 3d0a0e4."
+    "Phase 0B ROM & runtime audit (tools/rom-evidence/evidence/vanilla-sapphire-rev2.json): Sapphire Rev 2 matches Ruby V1.1 IWRAM party symbols (gPlayerPartyCount 0x03004350, gPlayerParty 0x03004360, gEnemyPartyCount 0x030045B8, gEnemyParty 0x030045C0) and static EWRAM gSaveBlock1 0x02025734."
   ],
-  "waivers": {
-    "party-count-inside-party": "Legacy unverified value preserved bit-for-bit: 0x246E4 is the last word of the 600-byte window starting at player_party_offset 0x24490. No Ruby/Sapphire symbol audit exists; resolve with symbol evidence before promoting this layout."
-  },
   "fields": {}
 }

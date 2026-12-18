@@ -119,15 +119,27 @@ def resolve_gamedata_fields(configs: dict[str, dict], cfg_id: str) -> dict[str, 
     return merged
 
 
-def extract_gamedata_ewram_address(field_val: object) -> int:
+IWRAM_BASE = 0x03000000
+
+
+def extract_gamedata_gba_address(field_val: object) -> int:
     if field_val is None:
         return 0
     if isinstance(field_val, dict):
         if "ewram" in field_val:
             return EWRAM_BASE + parse_int_or_hex(field_val["ewram"])
+        if "iwram" in field_val:
+            return IWRAM_BASE + parse_int_or_hex(field_val["iwram"])
         if "gba" in field_val:
             return parse_int_or_hex(field_val["gba"])
     return 0
+
+
+def extract_gamedata_party_address(resolved: dict[str, object], side: str) -> int:
+    addr = extract_gamedata_gba_address(resolved.get(f"{side}_party_offset"))
+    if addr != 0:
+        return addr
+    return extract_gamedata_gba_address(resolved.get(f"{side}_party_gba_address"))
 
 
 def extract_gamedata_bool(field_val: object) -> bool | None:
@@ -379,8 +391,8 @@ def verify_repository(root: Path) -> tuple[list[str], int]:
                 continue
             gd_doc = gd_by_game_id[gid]
             resolved = resolve_gamedata_fields(gd_configs, gd_doc["id"])
-            expected_player = extract_gamedata_ewram_address(resolved.get("player_party_offset"))
-            expected_enemy = extract_gamedata_ewram_address(resolved.get("enemy_party_offset"))
+            expected_player = extract_gamedata_party_address(resolved, "player")
+            expected_enemy = extract_gamedata_party_address(resolved, "enemy")
             actual_player = doc.get("playerPartyOffset", 0)
             actual_enemy = doc.get("enemyPartyOffset", 0)
             if actual_player != expected_player:

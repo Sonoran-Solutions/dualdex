@@ -161,6 +161,10 @@ typedef struct {
     uint32_t enemy_party_offset;       // EWRAM-relative (gEnemyParty)
     uint32_t enemy_party_count_offset; // EWRAM-relative (gEnemyPartyCount; never derived from
                                        // enemy_party_offset, which is a separate symbol)
+    uint32_t player_party_gba_address;       // absolute GBA address (e.g. IWRAM for Ruby/Sapphire), 0 = use player_party_offset
+    uint32_t player_party_count_gba_address; // absolute GBA address for player party count, 0 = use player_party_count_offset
+    uint32_t enemy_party_gba_address;        // absolute GBA address (e.g. IWRAM for Ruby/Sapphire), 0 = use enemy_party_offset
+    uint32_t enemy_party_count_gba_address;  // absolute GBA address for enemy party count, 0 = use enemy_party_count_offset
     uint32_t battle_mons_offset;       // EWRAM-relative for gBattleMons
     uint32_t battle_mons_size;         // sizeof(struct BattlePokemon)
     uint32_t battle_mons_hp_offset;    // offset of hp within struct BattlePokemon

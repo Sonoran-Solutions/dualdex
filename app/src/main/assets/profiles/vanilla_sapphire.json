@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "id": "vanilla_sapphire",
+  "name": "Pokemon Sapphire",
+  "baseGame": "Sapphire",
+  "gameId": 5,
+  "developer": "Game Freak",
+  "engine": "Vanilla",
+  "hasEvs": true,
+  "hasIvs": true,
+  "hasPhysSpecSplit": false,
+  "steelResistsGhostDark": true,
+  "cfruOffsets": false,
+  "playerPartyOffset": 50348896,
+  "enemyPartyOffset": 50349504,
+  "docsUrl": null,
+  "headerTitles": ["AXPE", "POKEMON SAPP"],
+  "sha256Hashes": [
+    "02ca41513580a8b780989dee428df747b52a0b1a55bec617886b4059eb1152fb"
+  ],
+  "isVerified": true,
+  "memoryLayoutVerified": true,
+  "battleStateReadVerified": false,
+  "battleUiVerified": false,
+  "interactiveControlsVerified": false,
+  "gameDataPackId": "gen3_vanilla"
+}

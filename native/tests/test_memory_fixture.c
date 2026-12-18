@@ -579,6 +579,113 @@ static void test_vanilla_battle_ui_and_lifecycle(void) {
     }
 }
 
+static void test_wave2_vanilla_inplace_replay(void) {
+    /* 1. Ruby V1.1 & Sapphire Rev 2: authoritative IWRAM parties + static EWRAM SaveBlock1. */
+    const GbaGameId rs_games[] = {GAME_RUBY, GAME_SAPPHIRE};
+    for (size_t g = 0; g < sizeof(rs_games) / sizeof(rs_games[0]); g++) {
+        const GameMemoryConfig* cfg = pokemon_get_game_config(rs_games[g]);
+        CHECK(cfg != NULL);
+        CHECK(cfg->player_party_gba_address == 0x03004360u);
+        CHECK(cfg->player_party_count_gba_address == 0x03004350u);
+        CHECK(cfg->enemy_party_gba_address == 0x030045C0u);
+        CHECK(cfg->enemy_party_count_gba_address == 0x030045B8u);
+        CHECK(cfg->save_block1_base_gba_address == 0x02025734u);
+        CHECK(cfg->save_block1_ptr_gba_address == 0u);
+
+        memset(ewram, 0, sizeof(ewram));
+        memset(iwram, 0, sizeof(iwram));
+        iwram[0x4350u] = 1;
+        mon(iwram + 0x4360u, 258 /* Mudkip */, false);
+        iwram[0x45B8u] = 1;
+        mon(iwram + 0x45C0u, 261 /* Poochyena */, false);
+        location(0x25734u, false);
+        write_pair();
+        CHECK(memory_fixture_load(&fixture, regions, 2) == FIXTURE_OK);
+        pokemon_reader_reset();
+
+        PartySnapshot player_snap;
+        CHECK(pokemon_read_player_party_gba(memory_fixture_read, &fixture,
+              memory_fixture_ewram(&fixture), sizeof(ewram), cfg, &player_snap) == 1);
+        CHECK(player_snap.count == 1 && player_snap.members[0].species == 258);
+        CHECK(player_snap.members[0].level == 20 && player_snap.members[0].hp_iv == 31);
+        /* Without DualDexGbaReadFn, IWRAM cannot be read and must fail closed instead of scanning EWRAM. */
+        CHECK(pokemon_read_player_party(memory_fixture_ewram(&fixture), sizeof(ewram), cfg, &player_snap) == 0);
+
+        /* Enemy party fails closed when no battle lifecycle gate is declared yet. */
+        PartySnapshot enemy_snap;
+        CHECK(pokemon_read_enemy_party_gba(memory_fixture_read, &fixture,
+              memory_fixture_ewram(&fixture), sizeof(ewram), cfg, &enemy_snap) == 0);
+
+        /* Static SaveBlock1 location reads cleanly without a pointer symbol. */
+        PlayerLocationRaw loc;
+        CHECK(pokemon_read_player_location_gba(memory_fixture_read, &fixture,
+              memory_fixture_ewram(&fixture), sizeof(ewram), cfg, &loc));
+        CHECK(loc.is_valid && loc.local_x == 12 && loc.local_y == 34 &&
+              loc.x == 100 && loc.y == 200 && loc.map_group == 3 && loc.map_num == 7);
+
+        /* With lifecycle symbols enabled on a synthetic Ruby config, IWRAM enemy party reads when ACTIVE. */
+        GameMemoryConfig active_rs = *cfg;
+        active_rs.main_struct_gba_address = 0x03001000u;
+        active_rs.main_in_battle_byte_offset = 0x439u;
+        active_rs.main_in_battle_bit = 1u;
+        active_rs.battle_type_flags_offset = 0x22000u;
+        active_rs.battlers_count_offset = 0x22004u;
+        active_rs.battle_outcome_offset = 0x22008u;
+        active_rs.battler_positions_offset = 0x22010u;
+        active_rs.battler_party_indexes_offset = 0x22018u;
+        active_rs.absent_battler_flags_offset = 0x22020u;
+        iwram[0x1000u + 0x439u] = 1u << 1;
+        ewram[0x22004u] = 2u;
+        ewram[0x22010u] = 0u;
+        ewram[0x22011u] = 1u;
+        write_pair();
+        CHECK(memory_fixture_load(&fixture, regions, 2) == FIXTURE_OK);
+        CHECK(pokemon_read_enemy_party_gba(memory_fixture_read, &fixture,
+              memory_fixture_ewram(&fixture), sizeof(ewram), &active_rs, &enemy_snap) == 1);
+        CHECK(enemy_snap.count == 1 && enemy_snap.members[0].species == 261);
+        iwram[0x1000u + 0x439u] = 0u;
+        write_pair();
+        CHECK(memory_fixture_load(&fixture, regions, 2) == FIXTURE_OK);
+        CHECK(pokemon_read_enemy_party_gba(memory_fixture_read, &fixture,
+              memory_fixture_ewram(&fixture), sizeof(ewram), &active_rs, &enemy_snap) == 0);
+        checks++;
+    }
+
+    /* 2. LeafGreen V1.1, Emerald Legacy 1.1.4, and Emerald Kaizo: authoritative static EWRAM party, PC off. */
+    const struct { GbaGameId game; uint16_t species; } ewram_cases[] = {
+        {GAME_LEAFGREEN, 1},
+        {GAME_EMERALD_LEGACY, 252},
+        {GAME_EMERALD_KAIZO, 255},
+    };
+    for (size_t i = 0; i < sizeof(ewram_cases) / sizeof(ewram_cases[0]); i++) {
+        const GameMemoryConfig* cfg = pokemon_get_game_config(ewram_cases[i].game);
+        CHECK(cfg != NULL);
+        CHECK(cfg->player_party_policy == PARTY_DISCOVERY_AUTHORITATIVE_STATIC);
+        CHECK(cfg->pokemon_storage_ptr_gba_address == 0u);
+
+        memset(ewram, 0, sizeof(ewram));
+        memset(iwram, 0, sizeof(iwram));
+        ewram[cfg->player_party_count_offset] = 1;
+        mon(ewram + cfg->player_party_offset, ewram_cases[i].species, false);
+        write_pair();
+        CHECK(memory_fixture_load(&fixture, regions, 2) == FIXTURE_OK);
+        pokemon_reader_reset();
+
+        PartySnapshot player_snap;
+        CHECK(pokemon_read_player_party_gba(memory_fixture_read, &fixture,
+              memory_fixture_ewram(&fixture), sizeof(ewram), cfg, &player_snap) == 1);
+        CHECK(player_snap.count == 1 && player_snap.members[0].species == ewram_cases[i].species);
+
+        /* Corrupt authoritative slot fails closed all-or-nothing (no EWRAM scan). */
+        ewram[cfg->player_party_offset + 28] ^= 0xFFu;
+        write_pair();
+        CHECK(memory_fixture_load(&fixture, regions, 2) == FIXTURE_OK);
+        CHECK(pokemon_read_player_party_gba(memory_fixture_read, &fixture,
+              memory_fixture_ewram(&fixture), sizeof(ewram), cfg, &player_snap) == 0);
+        checks++;
+    }
+}
+
 int main(int argc, char** argv) {
     if (argc == 5 && strcmp(argv[1], "--replay") == 0) {
         GbaGameId game = strcmp(argv[2], "firered") == 0 ? GAME_FIRERED :
@@ -607,7 +714,7 @@ int main(int argc, char** argv) {
     CHECK(atexit(cleanup) == 0);
     regions[0] = (MemoryFixtureRegion){DUALDEX_GBA_EWRAM_BASE, ewram_path};
     regions[1] = (MemoryFixtureRegion){DUALDEX_GBA_IWRAM_BASE, iwram_path};
-    test_replay(); test_bad_content(); test_pointers(); test_loading(); test_unsupported(); test_pc_box_replay(); test_vanilla_battle_ui_and_lifecycle();
+    test_replay(); test_bad_content(); test_pointers(); test_loading(); test_unsupported(); test_pc_box_replay(); test_vanilla_battle_ui_and_lifecycle(); test_wave2_vanilla_inplace_replay();
     printf("Memory fixture replay: %u replay/rejection cases passed (all synthetic, ROM-free).\n", checks);
     return 0;
 }

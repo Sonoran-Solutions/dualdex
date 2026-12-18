@@ -150,8 +150,14 @@ object RomHackDetector {
         val baseGameProfile = when {
             codeStr.startsWith("BPR") || titleStr.contains("FIRE", ignoreCase = true) ->
                 profiles.firstOrNull { it.id == "vanilla_firered" }
+            codeStr.startsWith("BPG") || titleStr.contains("LEAF", ignoreCase = true) ->
+                profiles.firstOrNull { it.id == "vanilla_leafgreen" }
             codeStr.startsWith("BPE") || titleStr.contains("EMER", ignoreCase = true) ->
                 profiles.firstOrNull { it.id == "vanilla_emerald" }
+            codeStr.startsWith("AXV") || titleStr.contains("RUBY", ignoreCase = true) ->
+                profiles.firstOrNull { it.id == "vanilla_ruby" }
+            codeStr.startsWith("AXP") || titleStr.contains("SAPP", ignoreCase = true) ->
+                profiles.firstOrNull { it.id == "vanilla_sapphire" }
             else -> null
         }
         if (baseGameProfile != null && !retailSize) {
@@ -183,7 +189,7 @@ object RomHackDetector {
 
     private fun isVanillaProfile(p: RomHackProfile): Boolean = p.id.startsWith("vanilla_")
 
-    private val GAME_CODE = Regex("^B[A-Z0-9]{2}[A-Z]$")
+    private val GAME_CODE = Regex("^[AB][A-Z0-9]{2}[A-Z]$")
     private const val MIN_SUBSTRING_KEYWORD = 6
 
     /**

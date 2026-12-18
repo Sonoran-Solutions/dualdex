@@ -87,8 +87,9 @@ TOP_LEVEL_KEYS = {'schemaVersion', 'id', 'base', 'cSymbol', 'gameId', 'gameName'
                   'evidence', 'notes', 'waivers', 'fields'}
 REQUIRED_TOP_LEVEL = ('schemaVersion', 'id', 'cSymbol', 'gameId', 'gameName', 'evidence', 'fields')
 # Members every resolved config must declare (directly or through `base`).
-REQUIRED_FIELDS = ('player_party_offset', 'player_party_count_offset', 'enemy_party_offset',
-                   'enemy_party_count_offset', 'player_party_policy', 'has_evs', 'has_ivs')
+# For non-ROWE76 configs, player/enemy party & count may be declared as either EWRAM offsets
+# (`*_offset`) or absolute GBA addresses (`*_gba_address`), checked in resolve().
+REQUIRED_FIELDS = ('player_party_policy', 'has_evs', 'has_ivs')
 # Player-only packed 76-byte layout (PKMN_STORAGE_ROWE_76): enemy/battle/location stay undeclared.
 ROWE_76_REQUIRED_FIELDS = ('player_party_offset', 'player_party_count_offset', 'storage_layout',
                            'player_party_policy', 'has_evs', 'has_ivs')
@@ -129,6 +130,10 @@ EWRAM_OFFSET_WIDTHS = {
 }
 # Absolute GBA address members and the regions each may point into.
 GBA_ADDRESS_FIELDS = {
+    'player_party_gba_address': ('ewram', 'iwram'),
+    'player_party_count_gba_address': ('ewram', 'iwram'),
+    'enemy_party_gba_address': ('ewram', 'iwram'),
+    'enemy_party_count_gba_address': ('ewram', 'iwram'),
     'battle_current_move_gba_address': ('ewram', 'iwram'),
     'battle_turn_action_number_gba_address': ('ewram', 'iwram'),
     'battle_actions_by_turn_order_gba_address': ('ewram', 'iwram'),
@@ -155,6 +160,10 @@ GBA_ADDRESS_FIELDS = {
 # region. The *_func_ptr members are code-pointer VALUES compared against reads, never read
 # themselves, so only their first byte must be inside ROM.
 GBA_ADDRESS_WIDTHS = {
+    'player_party_gba_address': PARTY_BYTES,
+    'player_party_count_gba_address': 1,
+    'enemy_party_gba_address': PARTY_BYTES,
+    'enemy_party_count_gba_address': 1,
     'battle_current_move_gba_address': 2,
     'battle_turn_action_number_gba_address': 1,
     'battle_actions_by_turn_order_gba_address': 4,     # HNS_LIVE_MAX_BATTLERS_COUNT
@@ -653,6 +662,22 @@ def resolve(facts, configs, config_id):
     for name in required_fields:
         if name not in values:
             fail(where, f'missing required field {name!r} (declare it or inherit it through base)')
+    if not is_rowe_76:
+        for side in ('player', 'enemy'):
+            off_pair = (f'{side}_party_offset', f'{side}_party_count_offset')
+            gba_pair = (f'{side}_party_gba_address', f'{side}_party_count_gba_address')
+            has_off = [f in values for f in off_pair]
+            has_gba = [f in values for f in gba_pair]
+            if any(has_off) and any(has_gba):
+                fail(where, f'{side} party cannot mix EWRAM offsets and absolute GBA addresses')
+            if any(has_off) and not all(has_off):
+                missing = off_pair[0] if not has_off[0] else off_pair[1]
+                fail(where, f'missing required field {missing!r} (declare it or inherit it through base)')
+            if any(has_gba) and not all(has_gba):
+                missing = gba_pair[0] if not has_gba[0] else gba_pair[1]
+                fail(where, f'missing required field {missing!r} (declare it or inherit it through base)')
+            if not any(has_off) and not any(has_gba):
+                fail(where, f'missing required field {off_pair[0]!r} (or {gba_pair[0]!r})')
     resolved = Resolved(raw, chain, values)
     check_consistency(where, resolved)
     check_pc_storage(where, resolved, raw['fields'])
@@ -714,15 +739,22 @@ def check_consistency(where, config):
     else:
         ewram_extent('player_party_offset', PARTY_BYTES)
         ewram_extent('enemy_party_offset', PARTY_BYTES)
-        player, enemy = get('player_party_offset'), get('enemy_party_offset')
+
+        def party_gba(side, kind='party'):
+            suffix = 'party' if kind == 'party' else 'party_count'
+            off = get(f'{side}_{suffix}_offset')
+            return EWRAM_BASE + off if off is not None else get(f'{side}_{suffix}_gba_address')
+
+        player, enemy = party_gba('player', 'party'), party_gba('enemy', 'party')
+        player_count, enemy_count = party_gba('player', 'count'), party_gba('enemy', 'count')
         if abs(player - enemy) < PARTY_BYTES:
             problem('party-overlap', 'player_party_offset and enemy_party_offset overlap (6 x 100-byte parties)')
-        for count in ('player_party_count_offset', 'enemy_party_count_offset'):
-            for party in (player, enemy):
-                if party <= get(count) < party + PARTY_BYTES:
+        for label, count_addr in (('player_party_count', player_count), ('enemy_party_count', enemy_count)):
+            for party_addr in (player, enemy):
+                if party_addr <= count_addr < party_addr + PARTY_BYTES:
                     problem('party-count-inside-party',
-                            f'{count} 0x{get(count):X} lies inside the party array at 0x{party:X}')
-        if get('player_party_count_offset') == get('enemy_party_count_offset'):
+                            f'{label} 0x{count_addr:X} lies inside the party array at 0x{party_addr:X}')
+        if player_count == enemy_count:
             problem('party-counts-shared', 'player and enemy party counts share one byte')
 
     # Two-side EWRAM extent for gSideStatuses[] when stride is declared (non-waivable).
@@ -798,6 +830,10 @@ def check_consistency(where, config):
         elif base % 4 or window == 0 or window % 4:
             problem('save-block1-window', 'save_block1_base_gba_address and save_block1_aslr_range '
                                           'must be 4-byte aligned and non-zero')
+    elif base is not None:
+        if sb1 is None or base % 4:
+            problem('save-block1-window', 'static save_block1_base_gba_address requires 4-byte alignment '
+                                          'and save_block1_size')
     for name, width in SAVE_BLOCK1_MEMBER_WIDTHS.items():
         offset = get(name)
         if offset is not None and (sb1 is None or offset + width > sb1):

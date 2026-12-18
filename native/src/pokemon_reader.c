@@ -390,7 +390,86 @@ bool pokemon_parse_single_layout(
     return (out->species > 0 && out->species < 2000);
 }
 
-enum { PC_BOX_MON_BYTES = 80, GEN3_LAST_SPECIES = 411, GEN3_LAST_ABILITY = 76 };
+enum {
+    PC_BOX_MON_BYTES = 80,
+    PC_BOX_CFRU_COMPRESSED_BYTES = 58,
+    GEN3_LAST_SPECIES = 411,
+    GEN3_LAST_ABILITY = 76
+};
+
+// Decompress a 58-byte CFRU CompressedPokemon (Unbound v2.1.1.1 DecompressPokemon 0x08a0478c,
+// Radical Red v4.10 0x090b6924, GS Chronicles v2.7.6 0x09cbde10) into an 80-byte plaintext
+// fixed-GAEM BoxPokemon (checksum == 0) suitable for pokemon_parse_single_layout().
+static void decompress_cfru_box_mon(const uint8_t src[PC_BOX_CFRU_COMPRESSED_BYTES],
+                                    uint8_t dst[PC_BOX_MON_BYTES]) {
+    memset(dst, 0, PC_BOX_MON_BYTES);
+    memcpy(dst + 0x00, src + 0x00, 0x1C); // pid, otid, nickname[10], language, flags, otName[7], markings
+    memcpy(dst + 0x20, src + 0x1C, 0x0B); // Growth: species, heldItem, exp, ppBonuses, friendship, pokeball
+    memcpy(dst + 0x38, src + 0x2C, 0x06); // EVs: hp, atk, def, spd, spa, spdef
+    memcpy(dst + 0x44, src + 0x32, 0x08); // Misc: pokerus, metLocation, metInfo, iv_egg_ability
+
+    // 4 x 10-bit packed moves across src[0x27..0x2B] -> little-endian u16s at dst[0x2C..0x33].
+    const uint16_t m0 = (uint16_t)(src[0x27] | ((uint16_t)(src[0x28] & 0x03u) << 8));
+    const uint16_t m1 = (uint16_t)((src[0x28] >> 2) | ((uint16_t)(src[0x29] & 0x0Fu) << 6));
+    const uint16_t m2 = (uint16_t)((src[0x29] >> 4) | ((uint16_t)(src[0x2A] & 0x3Fu) << 4));
+    const uint16_t m3 = (uint16_t)((src[0x2A] >> 6) | ((uint16_t)src[0x2B] << 2));
+    dst[0x2C] = (uint8_t)(m0 & 0xFFu); dst[0x2D] = (uint8_t)(m0 >> 8);
+    dst[0x2E] = (uint8_t)(m1 & 0xFFu); dst[0x2F] = (uint8_t)(m1 >> 8);
+    dst[0x30] = (uint8_t)(m2 & 0xFFu); dst[0x31] = (uint8_t)(m2 >> 8);
+    dst[0x32] = (uint8_t)(m3 & 0xFFu); dst[0x33] = (uint8_t)(m3 >> 8);
+}
+
+static bool resolve_cfru_pc_box_address(
+    const GameMemoryConfig* config,
+    uint32_t storage_base,
+    uint8_t box_index,
+    size_t box_bytes,
+    uint32_t* out_address
+) {
+    const uint32_t ewram_end = DUALDEX_GBA_EWRAM_BASE + DUALDEX_GBA_EWRAM_SIZE;
+    const uint8_t seg_starts[3] = {
+        config->pc_box_segment1_start_box,
+        config->pc_box_segment2_start_box,
+        config->pc_box_segment3_start_box
+    };
+    const uint32_t seg_addrs[3] = {
+        config->pc_box_segment1_gba_address,
+        config->pc_box_segment2_gba_address,
+        config->pc_box_segment3_gba_address
+    };
+
+    bool saw_empty = false;
+    uint8_t prev_start = 0;
+    for (int k = 0; k < 3; k++) {
+        const bool has_start = seg_starts[k] != 0;
+        const bool has_addr = seg_addrs[k] != 0;
+        if (has_start != has_addr) return false;
+        if (!has_start) {
+            saw_empty = true;
+            continue;
+        }
+        if (saw_empty || seg_starts[k] <= prev_start || seg_starts[k] >= config->pc_box_count) return false;
+        if (seg_addrs[k] < DUALDEX_GBA_EWRAM_BASE || (seg_addrs[k] & 3u)) return false;
+        const uint8_t next_start = (k + 1 < 3 && seg_starts[k + 1]) ? seg_starts[k + 1] : config->pc_box_count;
+        const uint64_t seg_bytes = (uint64_t)(next_start - seg_starts[k]) * box_bytes;
+        if ((uint64_t)seg_addrs[k] + seg_bytes > ewram_end) return false;
+        prev_start = seg_starts[k];
+    }
+
+    const uint8_t seg0_boxes = seg_starts[0] ? seg_starts[0] : config->pc_box_count;
+    const uint64_t seg0_end = (uint64_t)config->pc_box_mons_offset + (uint64_t)seg0_boxes * box_bytes;
+    if (seg0_end > config->pokemon_storage_size) return false;
+
+    uint32_t address = storage_base + config->pc_box_mons_offset + (uint32_t)box_index * (uint32_t)box_bytes;
+    for (int k = 0; k < 3 && seg_starts[k]; k++) {
+        if (box_index >= seg_starts[k]) {
+            address = seg_addrs[k] + (uint32_t)(box_index - seg_starts[k]) * (uint32_t)box_bytes;
+        }
+    }
+    if (address < DUALDEX_GBA_EWRAM_BASE || address > ewram_end - box_bytes) return false;
+    *out_address = address;
+    return true;
+}
 
 static void read_pc_box_species(DualDexGbaReadFn read, void* user, const GameMemoryConfig* config,
                                 uint32_t shift, PcBoxRawSlot* slot) {
@@ -427,12 +506,25 @@ PcBoxAvailability pokemon_read_pc_box_gba(
     const uint32_t ewram_end = DUALDEX_GBA_EWRAM_BASE + DUALDEX_GBA_EWRAM_SIZE;
     const uint32_t size = config->pokemon_storage_size;
     const uint32_t window = config->pokemon_storage_aslr_range;
+    const bool is_cfru_compressed = (config->pc_box_mon_stride == PC_BOX_CFRU_COMPRESSED_BYTES);
     const size_t box_bytes = (size_t)config->pc_box_slots * config->pc_box_mon_stride;
-    const uint64_t mons_end = (uint64_t)config->pc_box_mons_offset + config->pc_box_count * box_bytes;
     if (!size || size > DUALDEX_GBA_EWRAM_SIZE || window < 4 ||
         !config->pc_box_slots || config->pc_box_slots > DUALDEX_PC_BOX_MAX_SLOTS ||
-        config->pc_box_mon_stride != PC_BOX_MON_BYTES || mons_end > size ||
         config->pc_box_current_offset >= config->pc_box_mons_offset) return PC_BOX_UNREADABLE;
+
+    if (is_cfru_compressed) {
+        const bool is_cfru_layout = config->storage_layout == PKMN_STORAGE_CFRU ||
+                                    config->storage_layout == PKMN_STORAGE_CFRU_UNVERIFIED;
+        if (!is_cfru_layout || window != 4) return PC_BOX_UNREADABLE;
+    } else {
+        const uint64_t mons_end = (uint64_t)config->pc_box_mons_offset + config->pc_box_count * box_bytes;
+        if (config->pc_box_mon_stride != PC_BOX_MON_BYTES || mons_end > size ||
+            config->pc_box_segment1_start_box || config->pc_box_segment1_gba_address ||
+            config->pc_box_segment2_start_box || config->pc_box_segment2_gba_address ||
+            config->pc_box_segment3_start_box || config->pc_box_segment3_gba_address) {
+            return PC_BOX_UNREADABLE;
+        }
+    }
 
     uint8_t ptr[4];
     if (!read(user, config->pokemon_storage_ptr_gba_address, ptr, sizeof(ptr))) return PC_BOX_UNREADABLE;
@@ -446,8 +538,16 @@ PcBoxAvailability pokemon_read_pc_box_gba(
         current >= config->pc_box_count) return PC_BOX_UNREADABLE;
     if (box_index == -1) box_index = current;
 
+    uint32_t address = 0;
+    if (is_cfru_compressed) {
+        if (!resolve_cfru_pc_box_address(config, base, (uint8_t)box_index, box_bytes, &address)) {
+            return PC_BOX_UNREADABLE;
+        }
+    } else {
+        address = base + config->pc_box_mons_offset + (uint32_t)(box_index * box_bytes);
+    }
+
     _Alignas(4) uint8_t raw[DUALDEX_PC_BOX_MAX_SLOTS * PC_BOX_MON_BYTES];
-    const uint32_t address = base + config->pc_box_mons_offset + (uint32_t)(box_index * box_bytes);
     if (!read(user, address, raw, box_bytes)) return PC_BOX_UNREADABLE;
 
     out->box_index = (uint8_t)box_index;
@@ -456,10 +556,23 @@ PcBoxAvailability pokemon_read_pc_box_gba(
     out->slot_count = config->pc_box_slots;
 
     uint8_t revision = 0;
-    bool read_revision = config->pc_box_rev1_rom_shift != 0;
+    bool read_revision = !is_cfru_compressed && config->pc_box_rev1_rom_shift != 0;
     for (uint8_t i = 0; i < out->slot_count; i++) {
         ParsedPokemon mon;
-        const uint8_t* slot_bytes = raw + i * PC_BOX_MON_BYTES;
+        if (is_cfru_compressed) {
+            _Alignas(4) uint8_t decompressed[PC_BOX_MON_BYTES];
+            decompress_cfru_box_mon(raw + (size_t)i * PC_BOX_CFRU_COMPRESSED_BYTES, decompressed);
+            if (!pokemon_parse_single_layout(decompressed, false, config->storage_layout, &mon) ||
+                (decompressed[0x13] & 1u)) continue; // BoxPokemon.isBadEgg
+            PcBoxRawSlot* slot = &out->slots[i];
+            slot->mon = mon;
+            slot->national_dex = 0; // Resolved via CFRU data pack by raw species ID.
+            slot->ability_id = -1;
+            slot->growth_rate = -1;
+            continue;
+        }
+
+        const uint8_t* slot_bytes = raw + (size_t)i * PC_BOX_MON_BYTES;
         if (!pokemon_parse_single_layout(slot_bytes, false, config->storage_layout, &mon) ||
             (slot_bytes[0x13] & 1u) || // BoxPokemon.isBadEgg
             (mon.species > 251 && mon.species < 277) || mon.species > GEN3_LAST_SPECIES) continue;

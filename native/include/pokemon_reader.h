@@ -362,6 +362,12 @@ typedef struct {
     uint32_t pc_box_species_info_gba_address;  // ROM gSpeciesInfo (rev 0)
     uint32_t pc_box_species_dex_gba_address;   // ROM sSpeciesToNationalPokedexNum (rev 0)
     uint32_t pc_box_rev1_rom_shift;            // shift of both ROM tables in an admitted rev 1
+    uint8_t  pc_box_segment1_start_box;        // first box index in EWRAM segment 1 (0 = contiguous)
+    uint32_t pc_box_segment1_gba_address;      // absolute EWRAM base of segment 1
+    uint8_t  pc_box_segment2_start_box;        // first box index in EWRAM segment 2 (0 = unused)
+    uint32_t pc_box_segment2_gba_address;      // absolute EWRAM base of segment 2
+    uint8_t  pc_box_segment3_start_box;        // first box index in EWRAM segment 3 (0 = unused)
+    uint32_t pc_box_segment3_gba_address;      // absolute EWRAM base of segment 3
 
     PokemonStorageLayout storage_layout;     // which BoxPokemon bit layout to parse
     PartyDiscoveryPolicy player_party_policy;// Discovery policy: authoritative static vs heuristic

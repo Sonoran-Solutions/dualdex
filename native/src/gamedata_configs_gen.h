@@ -237,10 +237,11 @@ static const GameMemoryConfig CONFIG_GHOST_GREY = {
  *   - Exact ROM SHA-256 679d112cdfe699c2793d82c7e7999ac9dfca9e222ad5a85d4f8f1e457cd0283f (app/src/main/assets/profiles/radical_red.json).
  *   - DecryptBoxMon (0x0803f8f8..0x0803f940) and GetSubstruct (0x0803f940..0x0803f9a0) match Unbound FIXED_GAEM_UNENCRYPTED byte-for-byte.
  *   - SetSaveBlocksPointers (0x0804c058) patches ASLR to 0 (00210021); 3-boot rom_observe pins gSaveBlock1Ptr=0x0202552C and stable EWRAM party globals.
+ *   - PC storage: CFRU 25-box x 30-slot x 58-byte 4-segment CompressedPokemon (DecompressPokemon 0x090b6924, gBoxPtrTable 0x09148930), docs/UNBOUND_PC_BOX_EVIDENCE.md.
  *
  * Notes:
  *   Profile keeps isVerified=false and memoryLayoutVerified=false until a party-loaded (count>=1) runtime capture is observed (title/bedroom overworld count=0 observed).
- *   PC storage uses CFRU 25-box x 30-slot x 58-byte non-contiguous CompressedPokemon (gBoxPtrTable 0x09148930); opted out until native compressed PC reader exists.
+ *   PC storage uses CFRU 25-box x 30-slot x 58-byte CompressedPokemon across 4 fixed EWRAM segments (0..18 @ 0x02029318, 19..21 @ 0x0203CB44, 22..23 @ 0x02027434, 24 @ 0x02024638).
  *   Battle globals remain null until full battle-mode captures are verified (battleStateReadVerified=false).
  *   storage_layout stays PKMN_STORAGE_CFRU_UNVERIFIED so ability slot and shiny state remain fail-closed (UNKNOWN) without Unbound-specific assumptions.
  */
@@ -261,6 +262,22 @@ static const GameMemoryConfig CONFIG_RADICAL_RED = {
     .save_block1_location_offset = 0x4,
     .save_block1_escape_warp_offset = 0x24,
     .location_max_map_group = 56,
+    .pokemon_storage_ptr_gba_address = 0x03005010,
+    .pokemon_storage_base_gba_address = 0x02029314,
+    .pokemon_storage_aslr_range = 4,
+    // currentBox header (4B) + segment 0 (19 boxes x 30 slots x 58B = 33060B).
+    .pokemon_storage_size = 33064,
+    .pc_box_current_offset = 0x0,
+    .pc_box_mons_offset = 0x4,
+    .pc_box_count = 25,
+    .pc_box_slots = 30,
+    .pc_box_mon_stride = 58,
+    .pc_box_segment1_start_box = 19,
+    .pc_box_segment1_gba_address = 0x0203CB44,
+    .pc_box_segment2_start_box = 22,
+    .pc_box_segment2_gba_address = 0x02027434,
+    .pc_box_segment3_start_box = 24,
+    .pc_box_segment3_gba_address = 0x02024638,
     .storage_layout = PKMN_STORAGE_CFRU_UNVERIFIED,
     .player_party_policy = PARTY_DISCOVERY_AUTHORITATIVE_STATIC,
     .has_evs = true,
@@ -483,10 +500,11 @@ static const GameMemoryConfig CONFIG_HEART_AND_SOUL = {
  *   - Battle globals: exact-candidate globals, docs/UNBOUND_BATTLE_TRAINER_EVIDENCE.md (Production implications).
  *   - Battle lifecycle and BattlePokemon layout: docs/UNBOUND_BATTLE_LIFECYCLE_EVIDENCE.md.
  *   - SaveBlock1: fixed base, the pointer must match exactly, docs/UNBOUND_LOCATION_EVIDENCE.md.
+ *   - PC storage: CFRU 25-box x 30-slot x 58-byte 4-segment CompressedPokemon (DecompressPokemon 0x08a0478c, gBoxPtrTable 0x08a6cb2c), docs/UNBOUND_PC_BOX_EVIDENCE.md.
  *   - Exact ROM SHA-256 7aa25bbf568f7cfcf6ee1cf2e9e6ff637350b3d0705c2375cabb6baa7d9739f7 (app/src/main/assets/profiles/unbound.json).
  *
  * Notes:
- *   PC storage layout is unverified for this build.
+ *   PC storage uses CFRU 25-box x 30-slot x 58-byte CompressedPokemon across 4 fixed EWRAM segments (0..18 @ 0x02029318, 19..21 @ 0x0203CB44, 22..23 @ 0x02027434, 24 @ 0x02024638).
  *   CFRU on FireRed: player party, party counts, BattlePokemon size (0x58), hp (+0x28) and statStages
  *   (+0x18) are inherited unchanged from firered_rev0. Unbound's +0x18 is type3; stages 1..7 are at
  *   +0x19..0x1F. The enemy count byte stays zero; only mapped opponent battlers establish occupancy.
@@ -521,6 +539,22 @@ static const GameMemoryConfig CONFIG_UNBOUND = {
     .save_block1_location_offset = 0x4,
     .save_block1_escape_warp_offset = 0x24,
     .location_max_map_group = 56,
+    .pokemon_storage_ptr_gba_address = 0x03005010,
+    .pokemon_storage_base_gba_address = 0x02029314,
+    .pokemon_storage_aslr_range = 4,
+    // currentBox header (4B) + segment 0 (19 boxes x 30 slots x 58B = 33060B).
+    .pokemon_storage_size = 33064,
+    .pc_box_current_offset = 0x0,
+    .pc_box_mons_offset = 0x4,
+    .pc_box_count = 25,
+    .pc_box_slots = 30,
+    .pc_box_mon_stride = 58,
+    .pc_box_segment1_start_box = 19,
+    .pc_box_segment1_gba_address = 0x0203CB44,
+    .pc_box_segment2_start_box = 22,
+    .pc_box_segment2_gba_address = 0x02027434,
+    .pc_box_segment3_start_box = 24,
+    .pc_box_segment3_gba_address = 0x02024638,
     .storage_layout = PKMN_STORAGE_CFRU,
     .player_party_policy = PARTY_DISCOVERY_AUTHORITATIVE_STATIC,
     .has_evs = true,
@@ -698,10 +732,11 @@ static const GameMemoryConfig CONFIG_POKEMON_LAZARUS = {
  *   - Exact ROM SHA-256 83de12ab57692aa39d5eff5314d404aed06b466b038ace637a8b84c9c25f1569 (app/src/main/assets/profiles/gs_chronicles.json).
  *   - DecryptBoxMon (0x0803f8f8..0x0803f940) and GetSubstruct (0x0803f940..0x0803f9a0) match Unbound FIXED_GAEM_UNENCRYPTED byte-for-byte.
  *   - SetSaveBlocksPointers (0x0804c058) patches ASLR to 0 (00210021); 3-boot rom_observe pins gSaveBlock1Ptr=0x0202552C and stable EWRAM party globals.
+ *   - PC storage: CFRU 25-box x 30-slot x 58-byte 4-segment CompressedPokemon (DecompressPokemon 0x09cbde10, gBoxPtrTable 0x09d0ee10), docs/UNBOUND_PC_BOX_EVIDENCE.md.
  *
  * Notes:
  *   Profile keeps isVerified=false and memoryLayoutVerified=false until a party-loaded (count>=1) runtime capture is observed (title/overworld count=0 observed).
- *   PC storage uses CFRU 25-box x 30-slot x 58-byte non-contiguous CompressedPokemon (gBoxPtrTable 0x09d0ee10); opted out until native compressed PC reader exists.
+ *   PC storage uses CFRU 25-box x 30-slot x 58-byte CompressedPokemon across 4 fixed EWRAM segments (0..18 @ 0x02029318, 19..21 @ 0x0203CB44, 22..23 @ 0x02027434, 24 @ 0x02024638).
  *   Battle globals remain null until full battle-mode captures are verified (battleStateReadVerified=false).
  *   storage_layout stays PKMN_STORAGE_CFRU_UNVERIFIED so ability slot and shiny state remain fail-closed (UNKNOWN) without Unbound-specific assumptions.
  */
@@ -722,6 +757,22 @@ static const GameMemoryConfig CONFIG_GS_CHRONICLES = {
     .save_block1_location_offset = 0x4,
     .save_block1_escape_warp_offset = 0x24,
     .location_max_map_group = 56,
+    .pokemon_storage_ptr_gba_address = 0x03005010,
+    .pokemon_storage_base_gba_address = 0x02029314,
+    .pokemon_storage_aslr_range = 4,
+    // currentBox header (4B) + segment 0 (19 boxes x 30 slots x 58B = 33060B).
+    .pokemon_storage_size = 33064,
+    .pc_box_current_offset = 0x0,
+    .pc_box_mons_offset = 0x4,
+    .pc_box_count = 25,
+    .pc_box_slots = 30,
+    .pc_box_mon_stride = 58,
+    .pc_box_segment1_start_box = 19,
+    .pc_box_segment1_gba_address = 0x0203CB44,
+    .pc_box_segment2_start_box = 22,
+    .pc_box_segment2_gba_address = 0x02027434,
+    .pc_box_segment3_start_box = 24,
+    .pc_box_segment3_gba_address = 0x02024638,
     .storage_layout = PKMN_STORAGE_CFRU_UNVERIFIED,
     .player_party_policy = PARTY_DISCOVERY_AUTHORITATIVE_STATIC,
     .has_evs = true,

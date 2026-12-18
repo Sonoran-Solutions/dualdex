@@ -1088,7 +1088,7 @@ static void test_wave2_cfru_pack_fixtures(void) {
               BATTLE_LIFECYCLE_UNKNOWN);
         CHECK(pokemon_read_battle_presence_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg) == 2);
 
-        /* PC Box: Odyssey reads 14x30x80 at fixed 0x02029314; Radical Red & GS Chronicles opt out. */
+        /* PC Box: Odyssey reads 14x30x80; Radical Red & GS Chronicles read 25x30x58 4-segment CFRU. */
         PcBoxRawSnapshot pc;
         PcBoxAvailability pc_avail = pokemon_read_pc_box_gba(memory_fixture_read, &fixture, gid, -1, &pc);
         if (gid == GAME_POKEMON_ODYSSEY) {
@@ -1103,7 +1103,8 @@ static void test_wave2_cfru_pack_fixtures(void) {
             unbound_load();
             CHECK(pokemon_read_pc_box_gba(memory_fixture_read, &fixture, gid, -1, &pc) == PC_BOX_UNREADABLE);
         } else {
-            CHECK(pc_avail == PC_BOX_UNSUPPORTED);
+            CHECK(pc_avail == PC_BOX_AVAILABLE);
+            CHECK(pc.box_count == 25 && pc.slot_count == 30 && pc.current_box == 2 && pc.box_index == 2);
         }
 
         /* Shifted SaveBlock1 pointer outside fixed window must fail closed without harming party. */
@@ -1113,6 +1114,186 @@ static void test_wave2_cfru_pack_fixtures(void) {
         CHECK(!pokemon_read_player_location_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &loc));
         CHECK(!loc.is_valid);
         CHECK(pokemon_read_player_party_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &player) == 2);
+        checks++;
+    }
+}
+
+static void pack_cfru_compressed_mon(
+    uint8_t out[58],
+    uint32_t pid, uint32_t otid,
+    uint16_t species, uint16_t held_item, uint32_t exp,
+    const uint16_t moves[4],
+    const uint8_t evs[6],
+    uint32_t iv_egg_ability,
+    uint8_t flags
+) {
+    memset(out, 0, 58);
+    put32(out + 0x00, pid);
+    put32(out + 0x04, otid);
+    /* Nickname "BOX" in Gen 3 encoding (B=0xBC, O=0xC9, X=0xD2, terminator=0xFF). */
+    out[0x08] = 0xBC; out[0x09] = 0xC9; out[0x0A] = 0xD2; out[0x0B] = 0xFF;
+    out[0x12] = 0x02; /* language = English */
+    out[0x13] = flags;
+    out[0x14] = 0xBB; out[0x15] = 0xFF; /* OT "A" */
+    put16(out + 0x1C, species);
+    put16(out + 0x1E, held_item);
+    put32(out + 0x20, exp);
+    out[0x24] = 0x05; /* ppBonuses: +1 on moves 0 and 1 */
+    out[0x25] = 120;  /* friendship */
+    out[0x26] = 4;    /* pokeball */
+    const uint16_t m0 = moves[0] & 0x3FFu;
+    const uint16_t m1 = moves[1] & 0x3FFu;
+    const uint16_t m2 = moves[2] & 0x3FFu;
+    const uint16_t m3 = moves[3] & 0x3FFu;
+    out[0x27] = (uint8_t)(m0 & 0xFFu);
+    out[0x28] = (uint8_t)(((m0 >> 8) & 0x03u) | ((m1 & 0x3Fu) << 2));
+    out[0x29] = (uint8_t)(((m1 >> 6) & 0x0Fu) | ((m2 & 0x0Fu) << 4));
+    out[0x2A] = (uint8_t)(((m2 >> 4) & 0x3Fu) | ((m3 & 0x03u) << 6));
+    out[0x2B] = (uint8_t)((m3 >> 2) & 0xFFu);
+    memcpy(out + 0x2C, evs, 6);
+    out[0x32] = 0x12; /* pokerus */
+    out[0x33] = 0x42; /* metLocation */
+    put16(out + 0x34, 0x0105u);
+    put32(out + 0x36, iv_egg_ability);
+}
+
+/*
+ * ROM-free CFRU 25-box x 30-slot x 58-byte 4-segment PC Box replay & fail-closed rejection suite.
+ * Covers all 4 non-contiguous EWRAM segments (0..18, 19..21, 22..23, 24) shared by
+ * Pokemon Unbound v2.1.1.1, Radical Red v4.10, and GS Chronicles v2.7.6.
+ */
+static void test_cfru_25box_pc_box_replay(void) {
+    static const GbaGameId cfru_games[] = {GAME_UNBOUND, GAME_RADICAL_RED, GAME_GS_CHRONICLES};
+    static const struct {
+        uint8_t box;
+        uint32_t ewram_offset;
+        uint16_t species;
+        uint16_t held_item;
+        uint16_t moves[4];
+    } seg_probes[] = {
+        /* Segment 0 start (Box 0 @ 0x02029318) and end (Box 18 @ 0x02029318 + 18*1740 = 0x02030D70) */
+        {0,  0x29318u,                1002u, 200u, {742u, 528u, 85u, 1023u}},
+        {18, 0x29318u + 18u * 1740u,  1102u, 221u, {922u, 452u, 369u, 252u}},
+        /* Segment 1 start (Box 19 @ 0x0203CB44) and end (Box 21 @ 0x0203D8DC) */
+        {19, 0x3CB44u,                942u,  158u, {710u, 394u, 282u, 575u}},
+        {21, 0x3CB44u + 2u * 1740u,   445u,  240u, {89u,  200u, 442u, 530u}},
+        /* Segment 2 start (Box 22 @ 0x02027434) and end (Box 23 @ 0x02027B00) */
+        {22, 0x27434u,                277u,  179u, {412u, 348u, 182u, 521u}},
+        {23, 0x27434u + 1u * 1740u,   1293u, 538u, {800u, 611u, 1000u, 1u}},
+        /* Segment 3 (Box 24 @ 0x02024638) */
+        {24, 0x24638u,                25u,   236u, {85u,  98u,  528u, 417u}},
+    };
+
+    for (size_t g = 0; g < sizeof(cfru_games) / sizeof(cfru_games[0]); g++) {
+        const GbaGameId gid = cfru_games[g];
+        const bool is_unbound = (gid == GAME_UNBOUND);
+        memset(ewram, 0, sizeof(ewram));
+        memset(iwram, 0, sizeof(iwram));
+        put32(iwram + 0x5010, 0x02029314u);
+        ewram[0x29314 + 0] = 24; /* currentBox = 24 (segment 3) */
+
+        /* Shiny PID for Unbound (< 16): tid=0x0010, sid=0x0020, pid_lo=0x0030, pid_hi=0x0007 -> sv=7 < 16 */
+        const uint32_t shiny_pid = 0x00070030u;
+        const uint32_t otid = 0x00200010u;
+        const uint8_t evs[6] = {4, 252, 0, 252, 0, 0};
+        /* IVs: hp=31, atk=30, def=29, spe=28, spa=27, spdef=26; isEgg=0; hiddenAbility(bit31)=1 */
+        const uint32_t iv_hidden =
+            (31u << 0) | (30u << 5) | (29u << 10) | (28u << 15) | (27u << 20) | (26u << 25) | (1u << 31);
+        const uint32_t iv_egg =
+            (15u << 0) | (15u << 5) | (15u << 10) | (15u << 15) | (15u << 20) | (15u << 25) | (1u << 30);
+
+        for (size_t p = 0; p < sizeof(seg_probes) / sizeof(seg_probes[0]); p++) {
+            uint8_t mon58[58];
+            /* Slot 0: valid mon with hidden ability bit and shiny PID. */
+            pack_cfru_compressed_mon(mon58, shiny_pid, otid, seg_probes[p].species,
+                                     seg_probes[p].held_item, 125000u, seg_probes[p].moves,
+                                     evs, iv_hidden, 0x02u);
+            memcpy(ewram + seg_probes[p].ewram_offset + 0u * 58u, mon58, 58);
+
+            /* Slot 1: Bad Egg (flags bit 0 set) -> must be skipped. */
+            pack_cfru_compressed_mon(mon58, 0x11223344u, otid, 25u, 0u, 1000u,
+                                     seg_probes[p].moves, evs, iv_hidden, 0x03u);
+            memcpy(ewram + seg_probes[p].ewram_offset + 1u * 58u, mon58, 58);
+
+            /* Slot 2: valid Egg (bit 30 set, not Bad Egg) -> preserved as is_egg. */
+            pack_cfru_compressed_mon(mon58, 0x22334455u, otid, 443u, 0u, 0u,
+                                     seg_probes[p].moves, evs, iv_egg, 0x06u);
+            memcpy(ewram + seg_probes[p].ewram_offset + 2u * 58u, mon58, 58);
+
+            /* Slot 3: out-of-domain species (>= 2000) -> rejected. */
+            pack_cfru_compressed_mon(mon58, 0x33445566u, otid, 2000u, 0u, 500u,
+                                     seg_probes[p].moves, evs, iv_hidden, 0x02u);
+            memcpy(ewram + seg_probes[p].ewram_offset + 3u * 58u, mon58, 58);
+
+            /* Slot 29 (last slot in box): valid normal-ability mon (bit 31 = 0, pid & 1 = 1). */
+            pack_cfru_compressed_mon(mon58, 0x12345679u, otid, seg_probes[p].species,
+                                     0u, 8000u, seg_probes[p].moves, evs,
+                                     iv_hidden & ~(1u << 31), 0x02u);
+            memcpy(ewram + seg_probes[p].ewram_offset + 29u * 58u, mon58, 58);
+        }
+
+        unbound_load();
+
+        /* Current box (-1) resolves to Box 24 (segment 3). */
+        PcBoxRawSnapshot pc;
+        CHECK(pokemon_read_pc_box_gba(memory_fixture_read, &fixture, gid, -1, &pc) == PC_BOX_AVAILABLE);
+        CHECK(pc.box_index == 24 && pc.current_box == 24 && pc.box_count == 25 && pc.slot_count == 30);
+        CHECK(pc.slots[0].mon.species == 25u);
+
+        /* Verify every probed box across all 4 EWRAM segments. */
+        for (size_t p = 0; p < sizeof(seg_probes) / sizeof(seg_probes[0]); p++) {
+            CHECK(pokemon_read_pc_box_gba(memory_fixture_read, &fixture, gid, seg_probes[p].box, &pc) == PC_BOX_AVAILABLE);
+            CHECK(pc.box_index == seg_probes[p].box && pc.box_count == 25 && pc.current_box == 24 && pc.slot_count == 30);
+
+            const PcBoxRawSlot* s0 = &pc.slots[0];
+            CHECK(s0->mon.is_valid && !s0->mon.is_empty && !s0->mon.is_egg);
+            CHECK(s0->mon.species == seg_probes[p].species);
+            CHECK(s0->mon.held_item == seg_probes[p].held_item);
+            CHECK(s0->mon.experience == 125000u);
+            CHECK(s0->mon.friendship == 120u);
+            CHECK(s0->mon.moves[0] == seg_probes[p].moves[0]);
+            CHECK(s0->mon.moves[1] == seg_probes[p].moves[1]);
+            CHECK(s0->mon.moves[2] == seg_probes[p].moves[2]);
+            CHECK(s0->mon.moves[3] == seg_probes[p].moves[3]);
+            CHECK(s0->mon.hp_iv == 31 && s0->mon.attack_iv == 30 && s0->mon.defense_iv == 29 &&
+                  s0->mon.speed_iv == 28 && s0->mon.sp_attack_iv == 27 && s0->mon.sp_defense_iv == 26);
+            CHECK(s0->mon.hp_ev == 4 && s0->mon.attack_ev == 252 && s0->mon.speed_ev == 252);
+            CHECK(strcmp(s0->mon.nickname, "BOX") == 0);
+            CHECK(s0->national_dex == 0 && s0->ability_id == -1 && s0->growth_rate == -1);
+            if (is_unbound) {
+                CHECK(s0->mon.ability_slot_known && s0->mon.ability_slot == 2);
+                CHECK(s0->mon.is_shiny && s0->mon.shiny_state == PKMN_SHINY_YES);
+                CHECK(pc.slots[29].mon.ability_slot_known && pc.slots[29].mon.ability_slot == 1);
+                CHECK(!pc.slots[29].mon.is_shiny && pc.slots[29].mon.shiny_state == PKMN_SHINY_NO);
+            } else {
+                CHECK(!s0->mon.ability_slot_known && s0->mon.shiny_state == PKMN_SHINY_UNKNOWN && !s0->mon.is_shiny);
+                CHECK(!pc.slots[29].mon.ability_slot_known && pc.slots[29].mon.shiny_state == PKMN_SHINY_UNKNOWN);
+            }
+
+            /* Slot 1 (Bad Egg), Slot 3 (species >= 2000), Slot 4 (empty) rejected/empty; Slot 2 Egg kept. */
+            CHECK(!pc.slots[1].mon.is_valid && pc.slots[1].mon.species == 0);
+            CHECK(pc.slots[2].mon.is_valid && pc.slots[2].mon.is_egg && pc.slots[2].mon.species == 443u);
+            CHECK(!pc.slots[3].mon.is_valid && pc.slots[3].mon.species == 0);
+            CHECK(!pc.slots[4].mon.is_valid && pc.slots[4].mon.species == 0);
+            CHECK(pc.slots[29].mon.is_valid && pc.slots[29].mon.species == seg_probes[p].species);
+            checks++;
+        }
+
+        /* Out-of-range requested box (25 or -2) must fail closed. */
+        CHECK(pokemon_read_pc_box_gba(memory_fixture_read, &fixture, gid, 25, &pc) == PC_BOX_UNREADABLE);
+        CHECK(pokemon_read_pc_box_gba(memory_fixture_read, &fixture, gid, -2, &pc) == PC_BOX_UNREADABLE);
+
+        /* Out-of-range currentBox (>= 25) must fail closed. */
+        ewram[0x29314 + 0] = 25;
+        unbound_load();
+        CHECK(pokemon_read_pc_box_gba(memory_fixture_read, &fixture, gid, -1, &pc) == PC_BOX_UNREADABLE);
+        CHECK(pokemon_read_pc_box_gba(memory_fixture_read, &fixture, gid, 0, &pc) == PC_BOX_UNREADABLE);
+
+        /* Shifted gPokemonStoragePtr (fixed window = 4) must fail closed. */
+        ewram[0x29314 + 0] = 0;
+        put32(iwram + 0x5010, 0x02029318u);
+        unbound_load();
+        CHECK(pokemon_read_pc_box_gba(memory_fixture_read, &fixture, gid, 0, &pc) == PC_BOX_UNREADABLE);
         checks++;
     }
 }
@@ -1145,7 +1326,7 @@ int main(int argc, char** argv) {
     CHECK(atexit(cleanup) == 0);
     regions[0] = (MemoryFixtureRegion){DUALDEX_GBA_EWRAM_BASE, ewram_path};
     regions[1] = (MemoryFixtureRegion){DUALDEX_GBA_IWRAM_BASE, iwram_path};
-    test_replay(); test_bad_content(); test_pointers(); test_loading(); test_unsupported(); test_pc_box_replay(); test_vanilla_battle_ui_and_lifecycle(); test_wave2_vanilla_inplace_replay(); test_wave2_expansion_replay(); test_unbound_battle_and_location_fixtures(); test_wave2_cfru_pack_fixtures();
+    test_replay(); test_bad_content(); test_pointers(); test_loading(); test_unsupported(); test_pc_box_replay(); test_vanilla_battle_ui_and_lifecycle(); test_wave2_vanilla_inplace_replay(); test_wave2_expansion_replay(); test_unbound_battle_and_location_fixtures(); test_wave2_cfru_pack_fixtures(); test_cfru_25box_pc_box_replay();
     printf("Memory fixture replay: %u replay/rejection cases passed (all synthetic, ROM-free).\n", checks);
     return 0;
 }

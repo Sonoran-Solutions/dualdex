@@ -77,6 +77,7 @@ REGIONS = {
 PARTY_BYTES = 6 * 100           # PARTY_SIZE x sizeof(struct Pokemon), legacy 100-byte layouts
 ROWE_76_PARTY_BYTES = 6 * 76    # PARTY_SIZE x ROWE_RAW_SLOT_BYTES, packed 76-byte player layout
 BOX_MON_BYTES = 80
+CFRU_COMPRESSED_BOX_MON_BYTES = 58
 MAX_BOX_SLOTS = 30
 GEN3_SPECIES_COUNT = 412        # includes index 0 and excludes the egg sentinel
 GEN3_SPECIES_INFO_BYTES = 28
@@ -151,6 +152,9 @@ GBA_ADDRESS_FIELDS = {
     'pokemon_storage_base_gba_address': ('ewram',),
     'pc_box_species_info_gba_address': ('rom',),
     'pc_box_species_dex_gba_address': ('rom',),
+    'pc_box_segment1_gba_address': ('ewram',),
+    'pc_box_segment2_gba_address': ('ewram',),
+    'pc_box_segment3_gba_address': ('ewram',),
     'action_selection_func_ptr': ('rom',),
     'run_turn_actions_func_ptr': ('rom',),
     'battle_main_cb1_func_ptr': ('rom',),
@@ -181,6 +185,9 @@ GBA_ADDRESS_WIDTHS = {
     'pokemon_storage_base_gba_address': 1,
     'pc_box_species_info_gba_address': GEN3_SPECIES_COUNT * GEN3_SPECIES_INFO_BYTES,
     'pc_box_species_dex_gba_address': (GEN3_SPECIES_COUNT - 1) * 2,
+    'pc_box_segment1_gba_address': 1,                  # full segment span checked in check_pc_storage
+    'pc_box_segment2_gba_address': 1,
+    'pc_box_segment3_gba_address': 1,
     'action_selection_func_ptr': 1,
     'run_turn_actions_func_ptr': 1,
     'battle_main_cb1_func_ptr': 1,
@@ -214,6 +221,7 @@ COUNT_FIELDS = {
     'supreme_overlord_counter_count', 'battle_gimmick_party_count', 'battle_gimmick_count',
     'party_state_side_count', 'party_state_party_count', 'location_max_map_group',
     'pc_box_count', 'pc_box_slots',
+    'pc_box_segment1_start_box', 'pc_box_segment2_start_box', 'pc_box_segment3_start_box',
 }
 PC_STORAGE_FIELDS = (
     'pokemon_storage_ptr_gba_address', 'pokemon_storage_base_gba_address',
@@ -221,6 +229,12 @@ PC_STORAGE_FIELDS = (
     'pc_box_mons_offset', 'pc_box_count', 'pc_box_slots', 'pc_box_mon_stride',
 )
 PC_SPECIES_FIELDS = ('pc_box_species_info_gba_address', 'pc_box_species_dex_gba_address')
+PC_BOX_SEGMENT_PAIRS = (
+    ('pc_box_segment1_start_box', 'pc_box_segment1_gba_address'),
+    ('pc_box_segment2_start_box', 'pc_box_segment2_gba_address'),
+    ('pc_box_segment3_start_box', 'pc_box_segment3_gba_address'),
+)
+PC_BOX_SEGMENT_FIELDS = tuple(name for pair in PC_BOX_SEGMENT_PAIRS for name in pair)
 MASK_FIELDS = {'field_status_ion_deluge_mask', 'side_status_reflect_mask',
                'side_status_light_screen_mask'}
 VALUE_FIELDS = {'battle_gimmick_dynamax_value', 'battle_action_use_move_value',
@@ -840,7 +854,7 @@ def check_consistency(where, config):
 
 def check_pc_storage(where, config, own_fields):
     if not any(name in config.values for name in (*PC_STORAGE_FIELDS, *PC_SPECIES_FIELDS,
-                                                   'pc_box_rev1_rom_shift')):
+                                                   *PC_BOX_SEGMENT_FIELDS, 'pc_box_rev1_rom_shift')):
         return
     if 'pokemon_storage_ptr_gba_address' not in own_fields:
         fail(where, 'PC storage must be explicitly declared for this build')
@@ -851,23 +865,76 @@ def check_pc_storage(where, config, own_fields):
         fail(where, 'PC storage fields must be declared together')
     if pointer % 4 or base % 4 or window < 4 or window % 4:
         fail(where, 'PC storage pointer, base and ASLR window must be 4-byte aligned')
-    if stride != BOX_MON_BYTES:
-        fail(where, 'pc_box_mon_stride must be 80')
+    if stride not in (BOX_MON_BYTES, CFRU_COMPRESSED_BOX_MON_BYTES):
+        fail(where, f'pc_box_mon_stride must be {BOX_MON_BYTES} or {CFRU_COMPRESSED_BOX_MON_BYTES}')
     if not count or not 1 <= slots <= MAX_BOX_SLOTS:
         fail(where, f'PC box dimensions must be positive with at most {MAX_BOX_SLOTS} slots')
-    if current >= mons or mons % 4 or mons + count * slots * stride > size:
+    if current >= mons or mons % 4:
         fail(where, 'PC box dimensions and offsets must fit inside pokemon_storage_size')
     if base + window - 4 + size > EWRAM_BASE + EWRAM_SIZE:
         fail(where, 'PC storage base + ASLR shift + size runs past the end of EWRAM')
+
     shift = config.get('pc_box_rev1_rom_shift') or 0
-    if shift and config.game_id != 'GAME_FIRERED':
-        fail(where, 'pc_box_rev1_rom_shift is only supported for FireRed')
-    for name in PC_SPECIES_FIELDS:
-        address = config.get(name)
-        if address is None or address % 2 or not in_region(
-            address + shift + GBA_ADDRESS_WIDTHS[name] - 1, 'rom'
-        ):
-            fail(where, f'{name} and its revision shift must fit inside ROM')
+    if stride == BOX_MON_BYTES:
+        if any(config.get(name) is not None for name in PC_BOX_SEGMENT_FIELDS):
+            fail(where, '80-byte PC storage must be contiguous and cannot declare extra segments')
+        if mons + count * slots * stride > size:
+            fail(where, 'PC box dimensions and offsets must fit inside pokemon_storage_size')
+        if shift and config.game_id != 'GAME_FIRERED':
+            fail(where, 'pc_box_rev1_rom_shift is only supported for FireRed')
+        for name in PC_SPECIES_FIELDS:
+            address = config.get(name)
+            if address is None or address % 2 or not in_region(
+                address + shift + GBA_ADDRESS_WIDTHS[name] - 1, 'rom'
+            ):
+                fail(where, f'{name} and its revision shift must fit inside ROM')
+        return
+
+    # CFRU 58-byte compressed PC storage (supports 1..4 non-contiguous EWRAM segments).
+    layout = config.values.get('storage_layout')
+    if not layout or layout.text not in ('PKMN_STORAGE_CFRU', 'PKMN_STORAGE_CFRU_UNVERIFIED'):
+        fail(where, '58-byte compressed PC storage requires PKMN_STORAGE_CFRU or PKMN_STORAGE_CFRU_UNVERIFIED')
+    if window != 4:
+        fail(where, '58-byte compressed PC storage requires a fixed EWRAM base (pokemon_storage_aslr_range == 4)')
+    if shift or any(config.get(name) is not None for name in PC_SPECIES_FIELDS):
+        fail(where, '58-byte compressed PC storage must omit vanilla Gen 3 ROM species tables and revision shift')
+
+    extra_segments = []
+    saw_empty = False
+    prev_start = 0
+    for idx, (start_field, addr_field) in enumerate(PC_BOX_SEGMENT_PAIRS, start=1):
+        seg_start = config.get(start_field)
+        seg_addr = config.get(addr_field)
+        if (seg_start is None) != (seg_addr is None):
+            fail(where, f'{start_field} and {addr_field} must be declared together')
+        if seg_start is None:
+            saw_empty = True
+            continue
+        if saw_empty:
+            fail(where, f'PC box segment {idx} cannot be declared after an omitted segment')
+        if seg_start <= prev_start or seg_start >= count:
+            fail(where, f'{start_field} must be strictly increasing within 1..{count - 1}')
+        if seg_addr % 4:
+            fail(where, f'{addr_field} must be 4-byte aligned')
+        extra_segments.append((idx, seg_start, seg_addr))
+        prev_start = seg_start
+
+    seg0_boxes = extra_segments[0][1] if extra_segments else count
+    if mons + seg0_boxes * slots * stride > size:
+        fail(where, 'PC box segment 0 dimensions and offsets must fit inside pokemon_storage_size')
+
+    spans = [('segment 0', base, base + size)]
+    box_bytes = slots * stride
+    for pos, (idx, seg_start, seg_addr) in enumerate(extra_segments):
+        next_start = extra_segments[pos + 1][1] if pos + 1 < len(extra_segments) else count
+        seg_bytes = (next_start - seg_start) * box_bytes
+        if seg_addr + seg_bytes > EWRAM_BASE + EWRAM_SIZE:
+            fail(where, f'PC box segment {idx} (0x{seg_addr:08X} + {seg_bytes} bytes) runs past the end of EWRAM')
+        spans.append((f'segment {idx}', seg_addr, seg_addr + seg_bytes))
+    for i, (label_a, start_a, end_a) in enumerate(spans):
+        for label_b, start_b, end_b in spans[i + 1:]:
+            if start_a < end_b and start_b < end_a:
+                fail(where, f'PC box {label_a} and {label_b} overlap in EWRAM')
 
 
 def resolve_all(facts, configs):

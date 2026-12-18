@@ -927,12 +927,77 @@ static void test_pc_box_pointer_and_metadata(void) {
     unsigned reads = 0;
     TEST_ASSERT(pokemon_read_pc_box_gba(count_pc_read, &reads, GAME_FIRERED, 14, &pc) == PC_BOX_UNREADABLE
                 && reads == 0, "reject invalid requested box before touching memory");
-    const GbaGameId unsupported[] = {GAME_UNKNOWN, GAME_UNBOUND, GAME_HEART_AND_SOUL, GAME_GHOST_GREY,
-                                     GAME_RADICAL_RED, GAME_LEAFGREEN};
+    const GbaGameId unsupported[] = {GAME_UNKNOWN, GAME_HEART_AND_SOUL, GAME_GHOST_GREY,
+                                     GAME_LEAFGREEN};
     for (size_t i = 0; i < sizeof(unsupported) / sizeof(unsupported[0]); i++) {
         TEST_ASSERT(pokemon_read_pc_box_gba(count_pc_read, &reads, unsupported[i], 0, &pc) == PC_BOX_UNSUPPORTED
                     && reads == 0 && !pc.box_count, "unsupported configs never call the read callback");
     }
+    g_tests_passed++;
+}
+
+static void test_cfru_25box_compressed_pc_box(void) {
+    printf("Running test_cfru_25box_compressed_pc_box...\n");
+    FakeGba gba;
+    fake_gba_init(&gba, true, true);
+    write32_le_t(gba.iwram + 0x5010, 0x02029314u);
+    gba.ewram[0x29314] = 24; /* currentBox = 24 (segment 3) */
+
+    /* Pack a 58-byte CompressedPokemon at Box 19 (segment 1: 0x0203CB44), Slot 7. */
+    uint8_t mon58[58];
+    memset(mon58, 0, sizeof(mon58));
+    write32_le_t(mon58 + 0x00, 0x00030002u); /* pid */
+    write32_le_t(mon58 + 0x04, 0x00010004u); /* otid -> sv = 1^4^3^2 = 4 < 16 (Unbound shiny) */
+    mon58[0x08] = 0xC1; mon58[0x09] = 0xFF;  /* "G" */
+    mon58[0x13] = 0x02;                      /* hasSpecies */
+    write16_le_t(mon58 + 0x1C, 1002u);       /* species > 411 */
+    write16_le_t(mon58 + 0x1E, 270u);        /* heldItem */
+    write32_le_t(mon58 + 0x20, 50000u);      /* experience */
+    mon58[0x25] = 200u;                      /* friendship */
+    /* 4 x 10-bit moves: {742, 922, 1023, 512} */
+    const uint16_t m0 = 742u, m1 = 922u, m2 = 1023u, m3 = 512u;
+    mon58[0x27] = (uint8_t)(m0 & 0xFFu);
+    mon58[0x28] = (uint8_t)(((m0 >> 8) & 0x03u) | ((m1 & 0x3Fu) << 2));
+    mon58[0x29] = (uint8_t)(((m1 >> 6) & 0x0Fu) | ((m2 & 0x0Fu) << 4));
+    mon58[0x2A] = (uint8_t)(((m2 >> 4) & 0x3Fu) | ((m3 & 0x03u) << 6));
+    mon58[0x2B] = (uint8_t)((m3 >> 2) & 0xFFu);
+    mon58[0x2C] = 252u; mon58[0x2F] = 252u;  /* hp_ev, spe_ev */
+    write32_le_t(mon58 + 0x36, (31u << 0) | (31u << 15) | (1u << 31)); /* hidden ability */
+    memcpy(gba.ewram + 0x3CB44u + 7u * 58u, mon58, sizeof(mon58));
+
+    PcBoxRawSnapshot pc;
+    TEST_ASSERT(pokemon_read_pc_box_gba(fake_gba_read, &gba.table, GAME_UNBOUND, 19, &pc) == PC_BOX_AVAILABLE,
+                "Unbound reads segment 1 box 19");
+    TEST_ASSERT(pc.box_index == 19 && pc.box_count == 25 && pc.current_box == 24 && pc.slot_count == 30,
+                "Unbound 25-box metadata");
+    TEST_ASSERT(pc.slots[7].mon.is_valid && pc.slots[7].mon.species == 1002u && pc.slots[7].mon.held_item == 270u &&
+                pc.slots[7].mon.moves[0] == 742u && pc.slots[7].mon.moves[1] == 922u &&
+                pc.slots[7].mon.moves[2] == 1023u && pc.slots[7].mon.moves[3] == 512u &&
+                pc.slots[7].mon.ability_slot_known && pc.slots[7].mon.ability_slot == 2 &&
+                pc.slots[7].mon.is_shiny && pc.slots[7].national_dex == 0 &&
+                pc.slots[7].ability_id == -1 && pc.slots[7].growth_rate == -1,
+                "Unbound decompresses 58-byte slot and 4x10-bit moves");
+
+    /* Radical Red & GS Chronicles share the same segment layout but keep ability/shiny fail-closed. */
+    const GbaGameId unverified[] = {GAME_RADICAL_RED, GAME_GS_CHRONICLES};
+    for (size_t i = 0; i < 2; i++) {
+        TEST_ASSERT(pokemon_read_pc_box_gba(fake_gba_read, &gba.table, unverified[i], 19, &pc) == PC_BOX_AVAILABLE,
+                    "RR/GSC reads segment 1 box 19");
+        TEST_ASSERT(pc.slots[7].mon.is_valid && pc.slots[7].mon.species == 1002u &&
+                    pc.slots[7].mon.moves[3] == 512u && !pc.slots[7].mon.ability_slot_known &&
+                    pc.slots[7].mon.shiny_state == PKMN_SHINY_UNKNOWN && !pc.slots[7].mon.is_shiny,
+                    "RR/GSC keeps ability slot and shiny fail-closed");
+    }
+
+    /* Invalid box index >= 25 fails closed before touching memory. */
+    unsigned reads = 0;
+    TEST_ASSERT(pokemon_read_pc_box_gba(count_pc_read, &reads, GAME_UNBOUND, 25, &pc) == PC_BOX_UNREADABLE &&
+                reads == 0, "CFRU rejects box >= 25 without reading memory");
+
+    /* Shifted storage pointer fails closed (ASLR range is 4). */
+    write32_le_t(gba.iwram + 0x5010, 0x02029318u);
+    TEST_ASSERT(pokemon_read_pc_box_gba(fake_gba_read, &gba.table, GAME_UNBOUND, 19, &pc) == PC_BOX_UNREADABLE,
+                "CFRU rejects shifted gPokemonStoragePtr");
     g_tests_passed++;
 }
 
@@ -2486,16 +2551,25 @@ static void test_party_discovery_policy_assignments(void) {
                 "Radical Red must use CFRU storage without Unbound ability/shiny semantics");
     TEST_ASSERT(radical_red->enemy_party_count_offset == 0x2402A &&
                 radical_red->save_block1_base_gba_address == 0x0202552C &&
+                radical_red->pokemon_storage_ptr_gba_address == 0x03005010 &&
+                radical_red->pokemon_storage_base_gba_address == 0x02029314 &&
+                radical_red->pokemon_storage_aslr_range == 4 &&
+                radical_red->pc_box_count == 25 && radical_red->pc_box_slots == 30 &&
+                radical_red->pc_box_mon_stride == 58 &&
                 radical_red->battle_mons_offset == 0,
-                "Radical Red 4.10 must use verified FireRed/CFRU party + SaveBlock1 and fail-closed battle");
+                "Radical Red 4.10 must use verified FireRed/CFRU party + SaveBlock1 + 25x30x58 PC Box and fail-closed battle");
 
     const GameMemoryConfig* gs_chronicles = pokemon_get_game_config(GAME_GS_CHRONICLES);
     TEST_ASSERT(gs_chronicles != NULL && gs_chronicles->player_party_policy == PARTY_DISCOVERY_AUTHORITATIVE_STATIC &&
                 gs_chronicles->storage_layout == PKMN_STORAGE_CFRU_UNVERIFIED &&
                 gs_chronicles->save_block1_base_gba_address == 0x0202552C &&
-                gs_chronicles->pokemon_storage_ptr_gba_address == 0 &&
+                gs_chronicles->pokemon_storage_ptr_gba_address == 0x03005010 &&
+                gs_chronicles->pokemon_storage_base_gba_address == 0x02029314 &&
+                gs_chronicles->pokemon_storage_aslr_range == 4 &&
+                gs_chronicles->pc_box_count == 25 && gs_chronicles->pc_box_slots == 30 &&
+                gs_chronicles->pc_box_mon_stride == 58 &&
                 gs_chronicles->battle_mons_offset == 0,
-                "GS Chronicles 2.7.6 must use verified CFRU party + SaveBlock1 with PC/battle fail-closed");
+                "GS Chronicles 2.7.6 must use verified CFRU party + SaveBlock1 + 25x30x58 PC Box with battle fail-closed");
 
     const GameMemoryConfig* odyssey = pokemon_get_game_config(GAME_POKEMON_ODYSSEY);
     TEST_ASSERT(odyssey != NULL && odyssey->player_party_policy == PARTY_DISCOVERY_AUTHORITATIVE_STATIC &&
@@ -7607,6 +7681,7 @@ int main(void) {
     test_hns_battle_pokemon_layout_fields();
     test_generated_game_configs_are_wired_to_lookup();
     test_pc_box_pointer_and_metadata();
+    test_cfru_25box_compressed_pc_box();
     test_unknown_game_still_fails_closed();
     test_heart_and_soul_party_and_battle_hp_sync();
 

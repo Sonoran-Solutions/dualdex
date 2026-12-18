@@ -6,6 +6,7 @@ import com.dualdex.emulator.LibretroCoreCoordinator
 import com.dualdex.emulator.RomIdentity
 import com.dualdex.emulator.bindSyntheticRom
 import com.dualdex.emulator.syntheticRomBridge
+import com.dualdex.pokemon.unbound.UnboundDataPack
 import com.dualdex.romhack.RomCompatibility
 import com.dualdex.romhack.RomHackProfile
 import kotlinx.coroutines.runBlocking
@@ -52,6 +53,42 @@ class PcBoxModelsTest {
         assertEquals(PcBoxAvailability.UNREADABLE, PcBoxSnapshot.fromNative(metadata(), null).availability)
         assertTrue(empty.copy(slots = listOf(PcBoxSlot(0, mon(25))),
             availability = PcBoxAvailability.UNSUPPORTED).occupiedSlots().isEmpty())
+    }
+
+    @Test fun supportsCfru25BoxSnapshotsAndResolvesSpeciesByRomId() {
+        val mons = arrayOf(null, mon(1002, "Koko"), mon(1102, "Chimp"), mon(1294, "OutOfRange"))
+        val metadata = IntArray(PcBoxSnapshot.NATIVE_METADATA_WORDS).apply {
+            this[0] = 2 // PC_BOX_AVAILABLE
+            this[1] = 24 // 25th box (segment 3)
+            this[2] = 25 // CFRU 25-box layout
+            this[3] = 19 // currentBox in segment 1
+            // CFRU native reader leaves national_dex=0, ability_id=-1, growth_rate=-1
+            for (slot in 1..3) {
+                val off = 4 + slot * 3
+                this[off] = 0
+                this[off + 1] = -1
+                this[off + 2] = -1
+            }
+        }
+        val snapshot = PcBoxSnapshot.fromNative(metadata, mons)
+        assertEquals(PcBoxAvailability.AVAILABLE, snapshot.availability)
+        assertEquals(24, snapshot.boxIndex)
+        assertEquals(25, snapshot.boxCount)
+        assertEquals(19, snapshot.currentBoxIndex)
+        assertEquals("Tapu Koko", snapshot.slots[1].speciesName(UnboundDataPack))
+        assertEquals("Grookey", snapshot.slots[2].speciesName(UnboundDataPack))
+        assertEquals("Species #1294", snapshot.slots[3].speciesName(UnboundDataPack))
+        assertEquals(listOf(1), snapshot.findOccupiedSlots("tapu") { it.speciesName(UnboundDataPack) }.map(PcBoxSlot::index))
+        // Without native growthRate / abilityId, CFRU box mons fail closed for Send-to-Calc.
+        assertFalse(snapshot.slots[1].canSendToCalc)
+        assertNull(snapshot.slots[1].estimatedLevel)
+        assertNull(snapshot.slots[1].abilityName)
+
+        // Box index >= 25 or currentBox >= 25 must still be rejected as UNREADABLE.
+        val badBox = metadata.copyOf().apply { this[1] = 25 }
+        assertEquals(PcBoxAvailability.UNREADABLE, PcBoxSnapshot.fromNative(badBox, mons).availability)
+        val badCurrent = metadata.copyOf().apply { this[3] = 25 }
+        assertEquals(PcBoxAvailability.UNREADABLE, PcBoxSnapshot.fromNative(badCurrent, mons).availability)
     }
 
     @Test fun estimatesLevelsUsingTheCorrectGrowthCurveAndBoundaries() {

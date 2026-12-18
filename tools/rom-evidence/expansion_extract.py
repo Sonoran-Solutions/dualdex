@@ -230,7 +230,7 @@ def parse_rhh_header(rom: bytes, marker: dict | None) -> dict | None:
     major, minor, patch, tagged, moves_count, species_count, abilities_count = struct.unpack_from(
         "<BBBBHHH", rom, offset + 6
     )
-    abilities_ptr, items_count, types_count = struct.unpack_from("<IHH", rom, offset + 16)
+    abilities_ptr, items_count, item_name_length = struct.unpack_from("<IHH", rom, offset + 16)
     if not (1 <= major <= 9 and minor <= 99 and patch <= 99 and tagged in (0, 1)):
         return None
     if not (34 <= moves_count <= MAX_TABLE_COUNT and 10 <= species_count <= MAX_TABLE_COUNT):
@@ -247,7 +247,7 @@ def parse_rhh_header(rom: bytes, marker: dict | None) -> dict | None:
         "abilities_count": abilities_count,
         "abilities_gba_address": f"0x{abilities_ptr:08x}",
         "items_count": items_count,
-        "types_count": types_count,
+        "item_name_length": item_name_length,
     }
 
 

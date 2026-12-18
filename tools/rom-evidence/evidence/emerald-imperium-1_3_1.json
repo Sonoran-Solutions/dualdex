@@ -11,11 +11,11 @@
     "rhh_header": {
       "abilities_count": 328,
       "abilities_gba_address": "0x087134a0",
+      "item_name_length": 20,
       "items_count": 1002,
       "moves_count": 851,
       "species_count": 1536,
       "tagged": false,
-      "types_count": 20,
       "version": "1.10.0"
     },
     "rom_sha256": "79bfd6266f7980452c864a20ffe47783b8bb91ec9957174ed416b77d3facb3a0",
@@ -429,6 +429,15 @@
     "verdict": "NOT_A_SUPPORT_VERDICT"
   },
   "note": "pokeemerald-expansion v1.10.0; wide 260-byte struct SpeciesInfo (1534/1536 nonzero species slots).",
+  "party_loaded_verification": {
+    "core_sha256": "ca73e52df7d4c699c43c0f1d58dc757b9f40455f02bcc4db6f15f5566748eceb",
+    "native_game_id": 13,
+    "native_reader_count": 0,
+    "note": "Headless intro probe reached live overworld across Littleroot Town, Player 1F/2F, May 1F/2F, and Birch Lab with gSaveBlock1Ptr=0x03006218 and gPlayerPartyCount=0x020375f5 returning 0, but custom Littleroot starter progression did not yield count>=1 within the bounded probe; profile remains fail-closed (isVerified=false, memoryLayoutVerified=false) pending party-loaded capture.",
+    "raw_party_count": 0,
+    "status": "OVERWORLD_COUNT_ZERO_ONLY",
+    "storage_layout": "PKMN_STORAGE_EXPANSION"
+  },
   "profile_id": "emerald_imperium",
   "ram_symbols_candidate": {
     "gEnemyParty": "0x02037850",

@@ -11,11 +11,11 @@
     "rhh_header": {
       "abilities_count": 312,
       "abilities_gba_address": "0x086e15b0",
+      "item_name_length": 20,
       "items_count": 828,
       "moves_count": 848,
       "species_count": 1524,
       "tagged": false,
-      "types_count": 20,
       "version": "1.9.2"
     },
     "rom_sha256": "6098296dca53655bb51493658d74ba206abe6bacbbe60db8d4f497367926809f",
@@ -429,6 +429,48 @@
     "verdict": "NOT_A_SUPPORT_VERDICT"
   },
   "note": "pokeemerald-expansion v1.9.2; families 479..1023 disabled via config/species_enabled.h (502/1524 nonzero species slots).",
+  "party_loaded_verification": {
+    "boots": [
+      {
+        "ability_slot": 0,
+        "boot_jitter_frames": 0,
+        "checksum_valid": true,
+        "frame": 12795,
+        "hp": 21,
+        "level": 5,
+        "max_hp": 21,
+        "moves": [
+          10,
+          45
+        ],
+        "native_reader_count": 1,
+        "raw_party_count": 1,
+        "species_id": 255
+      },
+      {
+        "ability_slot": 0,
+        "boot_jitter_frames": 60,
+        "checksum_valid": true,
+        "frame": 12855,
+        "hp": 20,
+        "level": 5,
+        "max_hp": 20,
+        "moves": [
+          10,
+          45
+        ],
+        "native_reader_count": 1,
+        "raw_party_count": 1,
+        "species_id": 255
+      }
+    ],
+    "core_sha256": "ca73e52df7d4c699c43c0f1d58dc757b9f40455f02bcc4db6f15f5566748eceb",
+    "native_game_id": 14,
+    "party_address": "0x02019c20",
+    "party_count_address": "0x02019c1d",
+    "status": "VERIFIED_PARTY_LOADED",
+    "storage_layout": "PKMN_STORAGE_EXPANSION"
+  },
   "profile_id": "emerald_seaglass",
   "ram_symbols_candidate": {
     "gEnemyParty": "0x02019e78",

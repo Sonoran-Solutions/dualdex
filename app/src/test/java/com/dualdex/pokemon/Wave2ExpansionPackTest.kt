@@ -40,6 +40,7 @@ class Wave2ExpansionPackTest {
         val romLength: Long,
         val playerPartyOffset: Long,
         val enemyPartyOffset: Long,
+        val isPartyVerified: Boolean,
         val configProvider: () -> RuntimeRomTableConfig
     )
 
@@ -51,6 +52,7 @@ class Wave2ExpansionPackTest {
             romLength = 33_554_432L,
             playerPartyOffset = 0x020375F8L,
             enemyPartyOffset = 0x02037850L,
+            isPartyVerified = false,
             configProvider = ReviewedExpansionConfigs::emeraldImperiumConfig
         ),
         ExpectedHack(
@@ -60,6 +62,7 @@ class Wave2ExpansionPackTest {
             romLength = 16_777_216L,
             playerPartyOffset = 0x02019C20L,
             enemyPartyOffset = 0x02019E78L,
+            isPartyVerified = true,
             configProvider = ReviewedExpansionConfigs::emeraldSeaglassConfig
         ),
         ExpectedHack(
@@ -69,6 +72,7 @@ class Wave2ExpansionPackTest {
             romLength = 33_554_432L,
             playerPartyOffset = 0x0201B960L,
             enemyPartyOffset = 0x0201BBB8L,
+            isPartyVerified = true,
             configProvider = ReviewedExpansionConfigs::pokemonLazarusConfig
         )
     )
@@ -139,7 +143,7 @@ class Wave2ExpansionPackTest {
     }
 
     @Test
-    fun `all three Wave 2 Expansion profiles verify strictly by exact SHA-256 and keep battle reads fail-closed`() {
+    fun `Wave 2 Expansion profiles enforce exact SHA-256 verification and fail-closed gates`() {
         val profiles = loadBundledProfiles()
         val byId = profiles.associateBy { it.id }
 
@@ -155,8 +159,8 @@ class Wave2ExpansionPackTest {
             assertTrue(profile.hasIvs)
             assertTrue(profile.hasPhysSpecSplit)
             assertFalse(profile.steelResistsGhostDark)
-            assertTrue(profile.isVerified)
-            assertTrue(profile.memoryLayoutVerified)
+            assertEquals("${hack.id} isVerified", hack.isPartyVerified, profile.isVerified)
+            assertEquals("${hack.id} memoryLayoutVerified", hack.isPartyVerified, profile.memoryLayoutVerified)
             assertFalse("${hack.id} battleStateReadVerified must stay false", profile.battleStateReadVerified)
             assertFalse("${hack.id} battleUiVerified must stay false", profile.battleUiVerified)
             assertFalse("${hack.id} interactiveControlsVerified must stay false", profile.interactiveControlsVerified)
@@ -175,11 +179,17 @@ class Wave2ExpansionPackTest {
                         romLength = hack.romLength
                     )
                     assertEquals(hack.id, result.profile.id)
-                    assertEquals(RomCompatibilityStatus.VERIFIED, result.status)
                     assertEquals(ProfileMatchMethod.EXACT_SHA256, result.matchMethod)
-                    assertTrue(result.mayReadLiveMemory)
                     val trust = RuntimeRomTrust.from(result, sha)
-                    assertTrue(trust.mayReadLiveMemory)
+                    if (hack.isPartyVerified) {
+                        assertEquals(RomCompatibilityStatus.VERIFIED, result.status)
+                        assertTrue(result.mayReadLiveMemory)
+                        assertTrue(trust.mayReadLiveMemory)
+                    } else {
+                        assertEquals(RomCompatibilityStatus.RECOGNIZED_UNVERIFIED, result.status)
+                        assertFalse(result.mayReadLiveMemory)
+                        assertFalse(trust.mayReadLiveMemory)
+                    }
                     assertFalse("${hack.id} live battle reads must stay fail-closed", trust.mayReadBattleState)
                 }
             }
@@ -417,11 +427,35 @@ class Wave2ExpansionPackTest {
     }
 
     @Test
-    fun `all three Wave 2 Expansion profiles route to EXPANSION_TIER_B with fail-closed battle gates`() {
+    fun `verified Wave 2 Expansion profiles route to EXPANSION_TIER_B and unverified profiles stay fail-closed`() {
         val profilesById = loadBundledProfiles().associateBy { it.id }
 
         for (hack in wave2Hacks) {
             val profile = profilesById.getValue(hack.id)
+            val request = DamageCalculationRequest(
+                attacker = CalcPokemonInput("Sylveon"),
+                defender = CalcPokemonInput("Dragonite"),
+                move = CalcMoveInput("Moonblast")
+            )
+            if (!hack.isPartyVerified) {
+                assertNull("${hack.id} must stay fail-closed until party-loaded verified", CalcCapabilityPolicy.capabilityFor(profile))
+                val unverifiedTrust = RuntimeRomTrust.from(
+                    RomCompatibility.recognizedUnverified(
+                        profile = profile,
+                        sha256 = hack.sha256,
+                        matchMethod = ProfileMatchMethod.EXACT_SHA256,
+                        reason = "Pending party-loaded runtime verification"
+                    ),
+                    hack.sha256
+                )
+                val refused = CalcRequestBoundary.build(profile, unverifiedTrust, request)
+                assertTrue("${hack.id} unverified profile must be Refused", refused is CalcRequestOutcome.Refused)
+                val verdict = (refused as CalcRequestOutcome.Refused).verdict
+                assertEquals(CalcSupport.UNSUPPORTED, verdict.support)
+                assertFalse(verdict.mayRunEngine)
+                assertNull(verdict.request)
+                continue
+            }
             val trust = RuntimeRomTrust.from(RomCompatibility.verified(profile, hack.sha256), hack.sha256)
 
             val capability = CalcCapabilityPolicy.capabilityFor(profile)
@@ -430,11 +464,6 @@ class Wave2ExpansionPackTest {
             assertEquals(CalcSupport.ESTIMATED, capability.ceiling)
             assertTrue(CalcLimitation.TIER_B_ESTIMATED_ENGINE in capability.alwaysLimitations)
 
-            val request = DamageCalculationRequest(
-                attacker = CalcPokemonInput("Sylveon"),
-                defender = CalcPokemonInput("Dragonite"),
-                move = CalcMoveInput("Moonblast")
-            )
             val readyOutcome = CalcRequestBoundary.build(profile, trust, request)
             assertTrue("${hack.id} manual ordinary hit should be Ready", readyOutcome is CalcRequestOutcome.Ready)
             val ready = readyOutcome as CalcRequestOutcome.Ready

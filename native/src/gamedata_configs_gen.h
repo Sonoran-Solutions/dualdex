@@ -605,7 +605,7 @@ static const GameMemoryConfig CONFIG_EMERALD_KAIZO = {
  *   - Phase 0B sanitized static + multiboot runtime evidence: tools/rom-evidence/evidence/emerald-imperium-1_3_1.json.
  *   - Exact release ROM SHA-256 79bfd6266f7980452c864a20ffe47783b8bb91ec9957174ed416b77d3facb3a0 (32 MiB, RHHEXP v1.10.0).
  *   - Static Thumb analysis confirms standard encrypted 100-byte Gen III Pokemon structs (PKMN_STORAGE_EXPANSION; EncryptBoxMon/DecryptBoxMon at 0x081bdc9c; gEnemyParty - gPlayerParty = 600 bytes).
- *   - 3-boot runtime observation in bundled mGBA core confirms gPlayerPartyCount 0x020375F5, gEnemyPartyCount 0x020375F6, gPlayerParty 0x020375F8, gEnemyParty 0x02037850.
+ *   - 3-boot runtime observation in bundled mGBA core confirms stable EWRAM candidates gPlayerPartyCount 0x020375F5, gEnemyPartyCount 0x020375F6, gPlayerParty 0x020375F8, gEnemyParty 0x02037850 at title/overworld (count=0); profile stays fail-closed (isVerified=false, memoryLayoutVerified=false) pending party-loaded (count>=1) capture.
  *
  * Notes:
  *   Root config (no base): every address is pinned to Emerald Imperium v1.3.1 so vanilla Emerald edits cannot shift this build.
@@ -631,7 +631,7 @@ static const GameMemoryConfig CONFIG_EMERALD_IMPERIUM = {
  *   - Phase 0B sanitized static + multiboot runtime evidence: tools/rom-evidence/evidence/emerald-seaglass-3_0.json.
  *   - Exact release ROM SHA-256 6098296dca53655bb51493658d74ba206abe6bacbbe60db8d4f497367926809f (16 MiB, RHHEXP v1.9.2).
  *   - Static Thumb analysis confirms standard encrypted 100-byte Gen III Pokemon structs (PKMN_STORAGE_EXPANSION; EncryptBoxMon/DecryptBoxMon at 0x081a92e4; gEnemyParty - gPlayerParty = 600 bytes).
- *   - 3-boot runtime observation in bundled mGBA core confirms gPlayerPartyCount 0x02019C1D, gEnemyPartyCount 0x02019C1E, gPlayerParty 0x02019C20, gEnemyParty 0x02019E78.
+ *   - 3-boot title stability + 2-boot jittered (0/60 frames) party-loaded runtime observation in bundled mGBA core via production pokemon_read_player_party() verifies gPlayerPartyCount 0x02019C1D (count=1, c_reader_count=1) and checksum-valid starter decode at gPlayerParty 0x02019C20 (species 255, Lv 5, moves [10, 45]).
  *
  * Notes:
  *   Root config (no base): every address is pinned to Emerald Seaglass v3.0 so vanilla Emerald edits cannot shift this build.
@@ -657,7 +657,7 @@ static const GameMemoryConfig CONFIG_EMERALD_SEAGLASS = {
  *   - Phase 0B sanitized static + multiboot runtime evidence: tools/rom-evidence/evidence/pokemon-lazarus-2_0.json.
  *   - Exact release ROM SHA-256 d756b2783dede0bb2c534d1f07713bef733cf53500388e3912f14220a7e16e97 (32 MiB, RHHEXP v1.9.4).
  *   - Static Thumb analysis confirms standard encrypted 100-byte Gen III Pokemon structs (PKMN_STORAGE_EXPANSION; EncryptBoxMon/DecryptBoxMon at 0x081c2df0; gEnemyParty - gPlayerParty = 600 bytes).
- *   - 3-boot runtime observation in bundled mGBA core confirms gPlayerPartyCount 0x0201B95D, gEnemyPartyCount 0x0201B95E, gPlayerParty 0x0201B960, gEnemyParty 0x0201BBB8.
+ *   - 3-boot title stability + 2-boot jittered (0/60 frames) party-loaded runtime observation in bundled mGBA core via production pokemon_read_player_party() verifies gPlayerPartyCount 0x0201B95D (count=1, c_reader_count=1) and checksum-valid starter decode at gPlayerParty 0x0201B960 (species 728, Lv 5, moves [1, 55, 45]).
  *
  * Notes:
  *   Root config (no base): every address is pinned to Pokemon Lazarus v2.0 so vanilla Emerald edits cannot shift this build.

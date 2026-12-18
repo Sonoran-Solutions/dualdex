@@ -11,11 +11,11 @@
     "rhh_header": {
       "abilities_count": 319,
       "abilities_gba_address": "0x088dd968",
+      "item_name_length": 20,
       "items_count": 867,
       "moves_count": 850,
       "species_count": 1561,
       "tagged": false,
-      "types_count": 20,
       "version": "1.9.4"
     },
     "rom_sha256": "d756b2783dede0bb2c534d1f07713bef733cf53500388e3912f14220a7e16e97",
@@ -429,6 +429,50 @@
     "verdict": "NOT_A_SUPPORT_VERDICT"
   },
   "note": "pokeemerald-expansion v1.9.4; Kanto starter families 1..9 disabled via config/species_enabled.h (667/1561 nonzero species slots).",
+  "party_loaded_verification": {
+    "boots": [
+      {
+        "ability_slot": 1,
+        "boot_jitter_frames": 0,
+        "checksum_valid": true,
+        "frame": 15069,
+        "hp": 20,
+        "level": 5,
+        "max_hp": 20,
+        "moves": [
+          1,
+          55,
+          45
+        ],
+        "native_reader_count": 1,
+        "raw_party_count": 1,
+        "species_id": 728
+      },
+      {
+        "ability_slot": 1,
+        "boot_jitter_frames": 60,
+        "checksum_valid": true,
+        "frame": 15129,
+        "hp": 20,
+        "level": 5,
+        "max_hp": 20,
+        "moves": [
+          1,
+          55,
+          45
+        ],
+        "native_reader_count": 1,
+        "raw_party_count": 1,
+        "species_id": 728
+      }
+    ],
+    "core_sha256": "ca73e52df7d4c699c43c0f1d58dc757b9f40455f02bcc4db6f15f5566748eceb",
+    "native_game_id": 15,
+    "party_address": "0x0201b960",
+    "party_count_address": "0x0201b95d",
+    "status": "VERIFIED_PARTY_LOADED",
+    "storage_layout": "PKMN_STORAGE_EXPANSION"
+  },
   "profile_id": "pokemon_lazarus",
   "ram_symbols_candidate": {
     "gEnemyParty": "0x0201bbb8",

@@ -18,8 +18,8 @@
   "sha256Hashes": [
     "83de12ab57692aa39d5eff5314d404aed06b466b038ace637a8b84c9c25f1569"
   ],
-  "isVerified": false,
-  "memoryLayoutVerified": false,
+  "isVerified": true,
+  "memoryLayoutVerified": true,
   "battleStateReadVerified": false,
   "battleUiVerified": false,
   "interactiveControlsVerified": false,

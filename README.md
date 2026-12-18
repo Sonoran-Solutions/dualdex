@@ -98,7 +98,7 @@ DualDex currently includes profiles for:
 - Pokémon Heart & Soul (exact 2.0.5)
 - Pokémon Unbound (exact 2.1.1.1 candidate)
 - Pokémon Ghost Grey (recognized, **unverified** — no support claimed)
-- Pokémon Radical Red (recognized, **unverified**)
+- Pokémon Radical Red (exact 4.10 — Tier B, battle reads disabled)
 
 Profile presence does **not** mean every release of that game or hack is verified. Exact-version detection, memory-layout validation, and calculator accuracy are required before a profile can make authoritative companion claims.
 

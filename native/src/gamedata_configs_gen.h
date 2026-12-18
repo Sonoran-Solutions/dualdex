@@ -238,9 +238,10 @@ static const GameMemoryConfig CONFIG_GHOST_GREY = {
  *   - DecryptBoxMon (0x0803f8f8..0x0803f940) and GetSubstruct (0x0803f940..0x0803f9a0) match Unbound FIXED_GAEM_UNENCRYPTED byte-for-byte.
  *   - SetSaveBlocksPointers (0x0804c058) patches ASLR to 0 (00210021); 3-boot rom_observe pins gSaveBlock1Ptr=0x0202552C and stable EWRAM party globals.
  *   - PC storage: CFRU 25-box x 30-slot x 58-byte 4-segment CompressedPokemon (DecompressPokemon 0x090b6924, gBoxPtrTable 0x09148930), docs/UNBOUND_PC_BOX_EVIDENCE.md.
+ *   - 2-boot (jitter=0,60) party-loaded headless mGBA capture verifies production pokemon_read_player_party_gba (count=1, species=152, lv=5, HP=20/20, moves=[33,45], checksum_zero=true, ability_slot_known=false) and production pokemon_read_pc_box_gba (PC_BOX_AVAILABLE across all 25 boxes, current_box=0, gPokemonStoragePtr=0x02029314, 0 failed boxes, 0 phantom slots).
  *
  * Notes:
- *   Profile keeps isVerified=false and memoryLayoutVerified=false until a party-loaded (count>=1) runtime capture is observed (title/bedroom overworld count=0 observed).
+ *   Profile promotes isVerified=true and memoryLayoutVerified=true after 2-boot party-loaded runtime capture (tools/rom-evidence/evidence/radical-red-4_10.json).
  *   PC storage uses CFRU 25-box x 30-slot x 58-byte CompressedPokemon across 4 fixed EWRAM segments (0..18 @ 0x02029318, 19..21 @ 0x0203CB44, 22..23 @ 0x02027434, 24 @ 0x02024638).
  *   Battle globals remain null until full battle-mode captures are verified (battleStateReadVerified=false).
  *   storage_layout stays PKMN_STORAGE_CFRU_UNVERIFIED so ability slot and shiny state remain fail-closed (UNKNOWN) without Unbound-specific assumptions.
@@ -663,7 +664,7 @@ static const GameMemoryConfig CONFIG_EMERALD_KAIZO = {
  *   - Phase 0B sanitized static + multiboot runtime evidence: tools/rom-evidence/evidence/emerald-imperium-1_3_1.json.
  *   - Exact release ROM SHA-256 79bfd6266f7980452c864a20ffe47783b8bb91ec9957174ed416b77d3facb3a0 (32 MiB, RHHEXP v1.10.0).
  *   - Static Thumb analysis confirms standard encrypted 100-byte Gen III Pokemon structs (PKMN_STORAGE_EXPANSION; EncryptBoxMon/DecryptBoxMon at 0x081bdc9c; gEnemyParty - gPlayerParty = 600 bytes).
- *   - 3-boot runtime observation in bundled mGBA core confirms stable EWRAM candidates gPlayerPartyCount 0x020375F5, gEnemyPartyCount 0x020375F6, gPlayerParty 0x020375F8, gEnemyParty 0x02037850 at title/overworld (count=0); profile stays fail-closed (isVerified=false, memoryLayoutVerified=false) pending party-loaded (count>=1) capture.
+ *   - 2-boot (jitter=0,60) party-loaded headless mGBA capture verifies production pokemon_read_player_party_gba at gPlayerPartyCount 0x020375F5 / gPlayerParty 0x020375F8 (count=1, species=4, lv=5, HP=20/20, moves=[10,45,206], checksum_valid=true); profile promotes isVerified=true and memoryLayoutVerified=true while battleStateReadVerified stays false.
  *
  * Notes:
  *   Root config (no base): every address is pinned to Emerald Imperium v1.3.1 so vanilla Emerald edits cannot shift this build.
@@ -744,9 +745,10 @@ static const GameMemoryConfig CONFIG_POKEMON_LAZARUS = {
  *   - DecryptBoxMon (0x0803f8f8..0x0803f940) and GetSubstruct (0x0803f940..0x0803f9a0) match Unbound FIXED_GAEM_UNENCRYPTED byte-for-byte.
  *   - SetSaveBlocksPointers (0x0804c058) patches ASLR to 0 (00210021); 3-boot rom_observe pins gSaveBlock1Ptr=0x0202552C and stable EWRAM party globals.
  *   - PC storage: CFRU 25-box x 30-slot x 58-byte 4-segment CompressedPokemon (DecompressPokemon 0x09cbde10, gBoxPtrTable 0x09d0ee10), docs/UNBOUND_PC_BOX_EVIDENCE.md.
+ *   - 2-boot (jitter=0,60) party-loaded headless mGBA capture verifies production pokemon_read_player_party_gba (count=1, species=152, lv=5, HP=21/21, moves=[33,45,74], checksum_zero=true, ability_slot_known=false) and production pokemon_read_pc_box_gba (PC_BOX_AVAILABLE across all 25 boxes, current_box=0, gPokemonStoragePtr=0x02029314, 0 failed boxes, 0 phantom slots).
  *
  * Notes:
- *   Profile keeps isVerified=false and memoryLayoutVerified=false until a party-loaded (count>=1) runtime capture is observed (title/overworld count=0 observed).
+ *   Profile promotes isVerified=true and memoryLayoutVerified=true after 2-boot party-loaded runtime capture (tools/rom-evidence/evidence/gs-chronicles-2_7_6.json).
  *   PC storage uses CFRU 25-box x 30-slot x 58-byte CompressedPokemon across 4 fixed EWRAM segments (0..18 @ 0x02029318, 19..21 @ 0x0203CB44, 22..23 @ 0x02027434, 24 @ 0x02024638).
  *   Battle globals remain null until full battle-mode captures are verified (battleStateReadVerified=false).
  *   storage_layout stays PKMN_STORAGE_CFRU_UNVERIFIED so ability slot and shiny state remain fail-closed (UNKNOWN) without Unbound-specific assumptions.

@@ -7,11 +7,11 @@
   "gameName": "Pokemon LeafGreen",
   "evidence": [
     "Same FireRed/LeafGreen engine layout as firered_rev0 (pokefirered builds both from one source, src/pokemon.c:59-60).",
-    "Values migrated unchanged from native/src/pokemon_reader.c CONFIG_LEAFGREEN at 3d0a0e4."
+    "Phase 0B ROM & runtime audit (tools/rom-evidence/evidence/vanilla-leafgreen-v11.json) verified LeafGreen V1.1 matches firered_rev0 EWRAM party offsets (gPlayerPartyCount 0x02024029, gEnemyPartyCount 0x0202402A, gEnemyParty 0x0202402C, gPlayerParty 0x02024284)."
   ],
   "notes": [
-    "PC boxes are disabled until the App has an exact-ROM LeafGreen profile.",
-    "No exact LeafGreen symbol or runtime evidence is recorded, so party discovery stays heuristic."
+    "PC boxes stay disabled until LeafGreen-specific PC storage ROM tables are verified.",
+    "Promoted to PARTY_DISCOVERY_AUTHORITATIVE_STATIC after Phase 0B LeafGreen V1.1 verification."
   ],
   "fields": {
     "pokemon_storage_ptr_gba_address": null,
@@ -26,6 +26,6 @@
     "pc_box_species_info_gba_address": null,
     "pc_box_species_dex_gba_address": null,
     "pc_box_rev1_rom_shift": null,
-    "player_party_policy": "PARTY_DISCOVERY_HEURISTIC"
+    "player_party_policy": "PARTY_DISCOVERY_AUTHORITATIVE_STATIC"
   }
 }

@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "id": "vanilla_leafgreen",
+  "name": "Pokemon LeafGreen",
+  "baseGame": "LeafGreen",
+  "gameId": 3,
+  "developer": "Game Freak",
+  "engine": "Vanilla",
+  "hasEvs": true,
+  "hasIvs": true,
+  "hasPhysSpecSplit": false,
+  "steelResistsGhostDark": true,
+  "cfruOffsets": false,
+  "playerPartyOffset": 33702532,
+  "enemyPartyOffset": 33701932,
+  "docsUrl": null,
+  "headerTitles": ["BPGE", "POKEMON LEAF"],
+  "sha256Hashes": [
+    "2f978f635b9593f6ca26ec42481c53a6b39f6cddd894ad5c062c1419fac58825"
+  ],
+  "isVerified": true,
+  "memoryLayoutVerified": true,
+  "battleStateReadVerified": false,
+  "battleUiVerified": false,
+  "interactiveControlsVerified": false,
+  "gameDataPackId": "gen3_vanilla"
+}

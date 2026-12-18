@@ -354,6 +354,11 @@ Java_com_dualdex_pokemon_PokemonBridge_readPlayerParty(
             return NULL;
         }
         count = (uint8_t)rowe_res;
+    } else if (cfg->player_party_count_gba_address != 0 || cfg->player_party_gba_address != 0) {
+        // GBA-address party configs (e.g. Ruby/Sapphire IWRAM parties) cannot be read from an
+        // EWRAM-only buffer; fail closed (NULL) rather than falling through to an empty snapshot.
+        (*env)->ReleaseByteArrayElements(env, ewram_bytes, bytes, JNI_ABORT);
+        return NULL;
     } else if (cfg->player_party_policy == PARTY_DISCOVERY_AUTHORITATIVE_STATIC &&
                cfg->player_party_count_offset != 0) {
         if (cfg->player_party_offset == 0 ||
@@ -405,7 +410,8 @@ Java_com_dualdex_pokemon_PokemonBridge_readEnemyParty(
     // empty array that looks like a valid empty opponent party.
     if (!cfg ||
         cfg->storage_layout == PKMN_STORAGE_ROWE_76 ||
-        cfg->enemy_party_count_offset != 0) {
+        cfg->enemy_party_count_offset != 0 ||
+        cfg->enemy_party_count_gba_address != 0) {
         (*env)->ReleaseByteArrayElements(env, ewram_bytes, bytes, JNI_ABORT);
         return NULL;
     }

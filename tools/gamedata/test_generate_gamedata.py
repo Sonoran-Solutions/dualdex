@@ -135,14 +135,18 @@ class InheritanceTest(GamedataFixture):
     def test_base_changes_propagate_through_multi_level_chain(self):
         self.edit('unbound', lambda data: data.__setitem__('base', 'leafgreen'))
         self.set_field('firered_rev0', 'player_party_offset', {'ewram': '0x24288'})
+        self.set_field('leafgreen', 'player_party_policy', 'PARTY_DISCOVERY_HEURISTIC')
         unbound = self.resolved('unbound')
         self.assertEqual(unbound.chain, ['unbound', 'leafgreen', 'firered_rev0'])
         self.assertEqual(unbound.get('player_party_offset'), 0x24288)
         self.assertEqual(unbound.values['player_party_policy'].text, 'PARTY_DISCOVERY_HEURISTIC')
 
     def test_missing_required_field_without_base_is_refused(self):
-        self.edit('ruby', lambda data: data['fields'].pop('player_party_offset'))
-        self.assert_rejected(r"ruby\.json: missing required field 'player_party_offset'")
+        self.edit('emerald', lambda data: data['fields'].pop('player_party_offset'))
+        self.assert_rejected(r"emerald\.json: missing required field 'player_party_offset'")
+        shutil.copy(g.CONFIG_DIR / 'emerald.json', self.dir / 'emerald.json')
+        self.edit('ruby', lambda data: data['fields'].pop('player_party_gba_address'))
+        self.assert_rejected(r"ruby\.json: missing required field 'player_party_gba_address'")
 
     def test_required_field_satisfied_through_base(self):
         self.assertNotIn('player_party_offset', json.loads((self.dir / 'leafgreen.json').read_text())['fields'])
@@ -401,20 +405,44 @@ class ConsistencyTest(GamedataFixture):
         self.set_field('emerald', 'enemy_party_offset', {'ewram': '0x24600'})
         self.assert_rejected(r'\[party-overlap\]')
 
-    def test_waiver_is_required_explicit_and_not_stale(self):
-        self.edit('ruby', lambda data: data.pop('waivers'))
-        self.assert_rejected(r'ruby\.json: \[party-count-inside-party\] enemy_party_count_offset 0x246E4')
+    def test_iwram_party_and_static_saveblock1_accepted_and_checked(self):
+        ruby = self.resolved('ruby')
+        self.assertEqual(ruby.get('player_party_gba_address'), 0x03004360)
+        self.assertEqual(ruby.get('player_party_count_gba_address'), 0x03004350)
+        self.assertEqual(ruby.get('enemy_party_gba_address'), 0x030045C0)
+        self.assertEqual(ruby.get('enemy_party_count_gba_address'), 0x030045B8)
+        self.assertEqual(ruby.get('save_block1_base_gba_address'), 0x02025734)
+        self.assertNotIn('party-count-inside-party', ruby.waivers)
+        # Cannot mix EWRAM offset and absolute GBA address on the same party side.
+        self.set_field('ruby', 'player_party_offset', {'ewram': '0x24490'})
+        self.assert_rejected(r'player party cannot mix EWRAM offsets and absolute GBA addresses')
         shutil.copy(g.CONFIG_DIR / 'ruby.json', self.dir / 'ruby.json')
+        # Static SaveBlock1 still requires save_block1_size, bounds, and zero/omitted ASLR range.
+        self.set_field('ruby', 'save_block1_aslr_range', 4)
+        self.assert_rejected(r'\[save-block1-window\] static save_block1_base_gba_address')
+        shutil.copy(g.CONFIG_DIR / 'ruby.json', self.dir / 'ruby.json')
+        self.set_field('ruby', 'save_block1_size', 32)
+        self.assert_rejected(r'\[save-block1-member-extent\] save_block1_escape_warp_offset')
+
+    def test_waiver_is_required_explicit_and_not_stale(self):
+        self.set_field('emerald', 'enemy_party_count_offset', {'ewram': '0x24600'})
+        self.assert_rejected(r'emerald\.json: \[party-count-inside-party\] enemy_party_count 0x2024600')
+        shutil.copy(g.CONFIG_DIR / 'emerald.json', self.dir / 'emerald.json')
         self.edit('emerald', lambda data: data.__setitem__('waivers', {'party-overlap': 'not needed'}))
         self.assert_rejected(r'emerald\.json: waiver\(s\) for checks that pass; remove them: party-overlap')
         self.edit('emerald', lambda data: data.__setitem__('waivers', {'everything': 'x'}))
         self.assert_rejected(r"unknown waiver 'everything'")
 
     def test_waivers_are_not_inherited_and_are_emitted(self):
-        sapphire_block = self.generate().split('CONFIG_SAPPHIRE - gamedata')[1].split('};')[0]
-        self.assertIn('party-count-inside-party: Legacy unverified value', sapphire_block)
-        self.edit('sapphire', lambda data: data.pop('waivers'))
+        self.set_field('ruby', 'enemy_party_count_gba_address', {'iwram': '0x4400'})
+        self.edit('ruby', lambda data: data.__setitem__(
+            'waivers', {'party-count-inside-party': 'Synthetic parent waiver test'}))
+        # Child sapphire does not inherit parent ruby's waiver, so child must still fail until waived explicitly.
         self.assert_rejected(r'sapphire\.json: \[party-count-inside-party\]')
+        self.edit('sapphire', lambda data: data.__setitem__(
+            'waivers', {'party-count-inside-party': 'Synthetic child waiver test'}))
+        sapphire_block = self.generate().split('CONFIG_SAPPHIRE - gamedata')[1].split('};')[0]
+        self.assertIn('party-count-inside-party: Synthetic child waiver test', sapphire_block)
 
 
 class PcStorageTest(GamedataFixture):

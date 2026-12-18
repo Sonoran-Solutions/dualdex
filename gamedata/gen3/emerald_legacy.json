@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "id": "emerald_legacy",
+  "base": "emerald",
+  "cSymbol": "CONFIG_EMERALD_LEGACY",
+  "gameId": "GAME_EMERALD_LEGACY",
+  "gameName": "Pokemon Emerald Legacy",
+  "evidence": [
+    "Inherits Emerald EWRAM party layout (gPlayerPartyCount 0x020244E9, gEnemyPartyCount 0x020244EA, gPlayerParty 0x020244EC, gEnemyParty 0x02024744).",
+    "Phase 0B multiboot capture (tools/rom-evidence/evidence/emerald-legacy-1_1_4.json) observed identical stable gPlayerPartyCount (0x020244E9) and gEnemyPartyCount (0x020244EA) plus matching 100-byte-stride boot-drift signatures at gPlayerParty (0x020244EC) and gEnemyParty (0x02024744); no opening-battle probe was run."
+  ],
+  "notes": [
+    "PC boxes stay disabled until Emerald Legacy PC species tables are verified.",
+    "Battle state lifecycle/UI remain unverified pending dedicated battle-state probe."
+  ],
+  "fields": {
+    "pokemon_storage_ptr_gba_address": null,
+    "pokemon_storage_base_gba_address": null,
+    "pokemon_storage_aslr_range": null,
+    "pokemon_storage_size": null,
+    "pc_box_current_offset": null,
+    "pc_box_mons_offset": null,
+    "pc_box_count": null,
+    "pc_box_slots": null,
+    "pc_box_mon_stride": null,
+    "pc_box_species_info_gba_address": null,
+    "pc_box_species_dex_gba_address": null
+  }
+}

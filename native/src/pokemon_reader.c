@@ -113,12 +113,12 @@ const GameMemoryConfig* pokemon_get_game_config(GbaGameId game_id) {
         case GAME_RADICAL_RED: return &CONFIG_RADICAL_RED;
         case GAME_UNBOUND: return &CONFIG_UNBOUND;
         case GAME_ROWE_2_1_9_1: return &CONFIG_ROWE_2_1_9_1;
+        case GAME_EMERALD_LEGACY: return &CONFIG_EMERALD_LEGACY;
+        case GAME_EMERALD_KAIZO: return &CONFIG_EMERALD_KAIZO;
         // Fail closed: unknown or pre-allocated Wave 2 IDs without a generated
         // gamedata/gen3/<hack>.json config have no memory layout. Returning another game's
         // configuration here would silently reinterpret arbitrary ROM memory and is exactly the
         // fail-open behaviour this boundary exists to prevent.
-        case GAME_EMERALD_LEGACY:
-        case GAME_EMERALD_KAIZO:
         case GAME_EMERALD_IMPERIUM:
         case GAME_EMERALD_SEAGLASS:
         case GAME_POKEMON_LAZARUS:
@@ -1591,8 +1591,7 @@ static void sync_live_player_battle_mon(
     const BattleStateRaw* state,
     PartySnapshot* out_snapshot
 ) {
-    if (!config || !state || !out_snapshot) return;
-    if (out_snapshot->count == 0) return;
+    if (!config || !state || !out_snapshot || !ewram) return;
 
     if (config->game_id == GAME_UNBOUND && state->lifecycle == BATTLE_LIFECYCLE_ACTIVE) {
         // A double has no single active player, but both HP readings follow their mapped slots.
@@ -1664,10 +1663,9 @@ static void sync_live_enemy_battle_mon(
     const BattleStateRaw* state,
     PartySnapshot* out_snapshot
 ) {
-    if (!config || !state || !out_snapshot) return;
+    if (!config || !state || !out_snapshot || !ewram) return;
 
     out_snapshot->opponent_battlers = count_active_opponent_battlers(ewram, ewram_size, config, state);
-    if (state->lifecycle != BATTLE_LIFECYCLE_ACTIVE) return;
     if (!state->positions_readable || !state->party_indexes_readable) return;
     if (out_snapshot->opponent_battlers == 0) return;
 
@@ -1703,29 +1701,73 @@ static void sync_live_enemy_battle_mon(
     }
 }
 
+/**
+ * Read `length` bytes from either an explicit absolute GBA address (`gba_address != 0`, via the
+ * bounds-checked `DualDexGbaReadFn`, with fallback to `ewram` only when `gba_address` lies in
+ * EWRAM) or an EWRAM-relative `ewram_offset`. Fails closed on NULL/out-of-bounds/IWRAM-without-read.
+ */
+static bool read_party_region(
+    DualDexGbaReadFn read,
+    void* user,
+    const uint8_t* ewram,
+    size_t ewram_size,
+    uint32_t gba_address,
+    uint32_t ewram_offset,
+    uint8_t* out,
+    size_t length
+) {
+    if (!out || length == 0) return false;
+    if (gba_address != 0) {
+        if (read != NULL) {
+            return read(user, gba_address, out, length);
+        }
+        if (ewram != NULL && gba_address >= DUALDEX_GBA_EWRAM_BASE) {
+            uint32_t off = gba_address - DUALDEX_GBA_EWRAM_BASE;
+            if (length <= ewram_size && (size_t)off <= ewram_size - length) {
+                memcpy(out, ewram + off, length);
+                return true;
+            }
+        }
+        return false;
+    }
+    if (ewram_offset == 0 || ewram == NULL) return false;
+    if (length > ewram_size || (size_t)ewram_offset > ewram_size - length) return false;
+    memcpy(out, ewram + ewram_offset, length);
+    return true;
+}
+
 static uint8_t read_authoritative_player_party(
+    DualDexGbaReadFn read,
+    void* user,
     const uint8_t* ewram,
     size_t ewram_size,
     const GameMemoryConfig* config,
     const BattleStateRaw* battle_state,
     PartySnapshot* out_snapshot
 ) {
-    // 1. Config validation: must declare player_party_offset and player_party_count_offset
-    if (config->player_party_offset == 0 || config->player_party_count_offset == 0) {
+    // 1. Config validation: must declare both player party & count (either absolute GBA or EWRAM).
+    bool has_gba = (config->player_party_gba_address != 0 || config->player_party_count_gba_address != 0);
+    if (has_gba) {
+        if (config->player_party_gba_address == 0 || config->player_party_count_gba_address == 0) {
+            s_cached_player_party_offset = 0;
+            return 0;
+        }
+    } else if (config->player_party_offset == 0 || config->player_party_count_offset == 0) {
         s_cached_player_party_offset = 0;
         return 0;
     }
 
-    // 2. Count offset bounds check
-    if (config->player_party_count_offset >= ewram_size) {
+    // 2. Read authoritative count (bounds-checked through read_party_region)
+    uint8_t count = 0;
+    if (!read_party_region(read, user, ewram, ewram_size,
+                           config->player_party_count_gba_address,
+                           config->player_party_count_offset,
+                           &count, 1)) {
         s_cached_player_party_offset = 0;
         return 0;
     }
 
-    // 3. Read authoritative count
-    uint8_t count = ewram[config->player_party_count_offset];
-
-    // 4. Validate count range:
+    // 3. Validate count range:
     // A count of 0 is a legitimate empty party at boot.
     // Return empty snapshot immediately, clear any cached offset, and DO NOT scan EWRAM.
     if (count == 0) {
@@ -1739,18 +1781,22 @@ static uint8_t read_authoritative_player_party(
         return 0;
     }
 
-    // 5. Bounds check the entire count * sizeof(RawGbaPokemon) range
+    // 4. Read and bounds-check the entire count * sizeof(RawGbaPokemon) range
+    uint8_t raw_buf[6 * sizeof(RawGbaPokemon)];
     size_t party_bytes = (size_t)count * sizeof(RawGbaPokemon);
-    if (config->player_party_offset + party_bytes > ewram_size) {
+    if (!read_party_region(read, user, ewram, ewram_size,
+                           config->player_party_gba_address,
+                           config->player_party_offset,
+                           raw_buf, party_bytes)) {
         s_cached_player_party_offset = 0;
         return 0;
     }
 
-    // 6. Parse exactly count slots using config->storage_layout.
+    // 5. Parse exactly count slots using config->storage_layout.
     // Every claimed occupied slot must parse successfully. If any slot is corrupt or
     // fails validation, fail closed (all-or-nothing), clear cache, and do not scan.
     for (uint8_t i = 0; i < count; i++) {
-        const uint8_t* mon_ptr = ewram + config->player_party_offset + (i * sizeof(RawGbaPokemon));
+        const uint8_t* mon_ptr = raw_buf + ((size_t)i * sizeof(RawGbaPokemon));
         if (!parse_party_mon(mon_ptr, config->storage_layout, &out_snapshot->members[i])) {
             // Corrupt or invalid authoritative slot: fail closed all-or-nothing
             s_cached_player_party_offset = 0;
@@ -1761,13 +1807,13 @@ static uint8_t read_authoritative_player_party(
         }
     }
 
-    // 7. Authoritative snapshot valid:
+    // 6. Authoritative snapshot valid:
     // Snapshot count is bounded to exactly the authoritative count.
     // Slots count..5 remain zeroed from the initial memset in pokemon_read_player_party.
     out_snapshot->count = count;
     s_cached_player_party_offset = (uint32_t)config->player_party_offset;
 
-    // 8. Synchronize live battle HP and the active battler slot from authoritative battle state.
+    // 7. Synchronize live battle HP and the active battler slot from authoritative battle state.
     // Without battle state (no reader / no declared battle symbols) nothing is derived: the
     // snapshot keeps active_battler_slot == -1 and active_battler_known == false.
     sync_live_player_battle_mon(ewram, ewram_size, config, battle_state, out_snapshot);
@@ -1776,14 +1822,50 @@ static uint8_t read_authoritative_player_party(
 }
 
 static uint8_t read_heuristic_player_party(
+    DualDexGbaReadFn read,
+    void* user,
     const uint8_t* ewram,
     size_t ewram_size,
     const GameMemoryConfig* config,
     const BattleStateRaw* battle_state,
     PartySnapshot* out_snapshot
 ) {
-    // 1. Try configured static offset (fast, reliable path for vanilla & supported hacks)
-    if (config->player_party_offset + sizeof(RawGbaPokemon) <= ewram_size) {
+    // 1. Try configured static party address/offset (fast, reliable path for vanilla & supported hacks)
+    uint8_t raw_buf[6 * sizeof(RawGbaPokemon)];
+    if (config->player_party_gba_address != 0) {
+        if (read_party_region(read, user, ewram, ewram_size, config->player_party_gba_address, 0,
+                              raw_buf, sizeof(RawGbaPokemon))) {
+            ParsedPokemon first_mon;
+            if (parse_party_mon(raw_buf, config->storage_layout, &first_mon)) {
+                uint8_t valid_count = 0;
+                out_snapshot->members[valid_count++] = first_mon;
+                for (uint8_t i = 1; i < 6; i++) {
+                    if (read_party_region(read, user, ewram, ewram_size,
+                                          config->player_party_gba_address + ((uint32_t)i * sizeof(RawGbaPokemon)),
+                                          0, raw_buf, sizeof(RawGbaPokemon)) &&
+                        parse_party_mon(raw_buf, config->storage_layout, &out_snapshot->members[valid_count])) {
+                        valid_count++;
+                    } else break;
+                }
+                bool count_verified = true;
+                if (config->player_party_count_gba_address != 0) {
+                    uint8_t expected_count = 0;
+                    if (!read_party_region(read, user, ewram, ewram_size,
+                                           config->player_party_count_gba_address, 0, &expected_count, 1) ||
+                        expected_count != valid_count || expected_count == 0 || expected_count > 6) {
+                        count_verified = false;
+                    }
+                }
+                if (count_verified && valid_count > 0) {
+                    out_snapshot->count = valid_count;
+                    s_cached_player_party_offset = 0;
+                    sync_live_player_battle_mon(ewram, ewram_size, config, battle_state, out_snapshot);
+                    return valid_count;
+                }
+            }
+        }
+    }
+    if (config->player_party_offset != 0 && config->player_party_offset + sizeof(RawGbaPokemon) <= ewram_size) {
         ParsedPokemon first_mon;
         const uint8_t* mon_ptr = ewram + config->player_party_offset;
         if (parse_party_mon(mon_ptr, config->storage_layout, &first_mon)) {
@@ -1812,6 +1894,7 @@ static uint8_t read_heuristic_player_party(
             }
         }
     }
+    if (!ewram) return 0;
 
     // 2. Try cached dynamically scanned offset
     if (s_cached_player_party_offset > 0 && s_cached_player_party_offset + sizeof(RawGbaPokemon) <= ewram_size) {
@@ -1995,23 +2078,23 @@ uint8_t pokemon_read_player_party_gba(
         return res > 0 ? (uint8_t)res : 0;
     }
 
-    if (!ewram) return 0;
+    if (!ewram && (config->player_party_gba_address == 0 || !read)) return 0;
 
     // Battle state is only consulted to place the active battler and to sync live HP. The party
     // itself is read the same way with or without it, so a layout without battle symbols still
     // reports its party; it simply never claims to know which slot is active.
     BattleStateRaw battle_state;
     bool have_battle_state = false;
-    if (read && config->battlers_count_offset != 0 && config->battle_type_flags_offset != 0) {
+    if (read && ewram && config->battlers_count_offset != 0 && config->battle_type_flags_offset != 0) {
         have_battle_state = true;
         pokemon_read_battle_lifecycle(read, user, ewram, ewram_size, config, &battle_state);
     }
 
     if (config->player_party_policy == PARTY_DISCOVERY_AUTHORITATIVE_STATIC) {
-        return read_authoritative_player_party(ewram, ewram_size, config,
+        return read_authoritative_player_party(read, user, ewram, ewram_size, config,
                                                have_battle_state ? &battle_state : NULL, out_snapshot);
     }
-    return read_heuristic_player_party(ewram, ewram_size, config,
+    return read_heuristic_player_party(read, user, ewram, ewram_size, config,
                                        have_battle_state ? &battle_state : NULL, out_snapshot);
 }
 
@@ -2063,13 +2146,20 @@ static uint8_t read_unbound_enemy_party(
  * not be interpreted as a live opponent.
  */
 static uint8_t read_authoritative_enemy_party(
+    DualDexGbaReadFn read,
+    void* user,
     const uint8_t* ewram,
     size_t ewram_size,
     const GameMemoryConfig* config,
     const BattleStateRaw* battle_state,
     PartySnapshot* out_snapshot
 ) {
-    if (config->enemy_party_offset == 0 || config->enemy_party_count_offset == 0) return 0;
+    bool has_gba = (config->enemy_party_gba_address != 0 || config->enemy_party_count_gba_address != 0);
+    if (has_gba) {
+        if (config->enemy_party_gba_address == 0 || config->enemy_party_count_gba_address == 0) return 0;
+    } else if (config->enemy_party_offset == 0 || config->enemy_party_count_offset == 0) {
+        return 0;
+    }
 
     if (battle_state && battle_state->lifecycle != BATTLE_LIFECYCLE_ACTIVE) {
         // Overworld / initializing / ending: the enemy side has no active participant. Report
@@ -2078,12 +2168,14 @@ static uint8_t read_authoritative_enemy_party(
         return 0;
     }
 
-    if (config->enemy_party_count_offset >= ewram_size) {
+    uint8_t count = 0;
+    if (!read_party_region(read, user, ewram, ewram_size,
+                           config->enemy_party_count_gba_address,
+                           config->enemy_party_count_offset,
+                           &count, 1)) {
         clear_battle_derived_cache();
         return 0;
     }
-
-    const uint8_t count = ewram[config->enemy_party_count_offset];
     if (count == 0) {
         clear_battle_derived_cache();
         return 0;
@@ -2094,13 +2186,18 @@ static uint8_t read_authoritative_enemy_party(
         return 0;
     }
 
-    if (config->enemy_party_offset + ((size_t)count * sizeof(RawGbaPokemon)) > ewram_size) {
+    uint8_t raw_buf[6 * sizeof(RawGbaPokemon)];
+    size_t party_bytes = (size_t)count * sizeof(RawGbaPokemon);
+    if (!read_party_region(read, user, ewram, ewram_size,
+                           config->enemy_party_gba_address,
+                           config->enemy_party_offset,
+                           raw_buf, party_bytes)) {
         clear_battle_derived_cache();
         return 0;
     }
 
     for (uint8_t i = 0; i < count; i++) {
-        const uint8_t* mon_ptr = ewram + config->enemy_party_offset + ((size_t)i * sizeof(RawGbaPokemon));
+        const uint8_t* mon_ptr = raw_buf + ((size_t)i * sizeof(RawGbaPokemon));
         if (!parse_party_mon(mon_ptr, config->storage_layout, &out_snapshot->members[i])) {
             clear_battle_derived_cache();
             memset(out_snapshot, 0, sizeof(PartySnapshot));
@@ -2258,7 +2355,7 @@ uint8_t pokemon_read_enemy_party_gba(
     const GameMemoryConfig* config,
     PartySnapshot* out_snapshot
 ) {
-    if (!ewram || !out_snapshot) return 0;
+    if (!out_snapshot) return 0;
     memset(out_snapshot, 0, sizeof(PartySnapshot));
     out_snapshot->active_battler_slot = -1;
     out_snapshot->active_battler_index = -1;
@@ -2268,26 +2365,29 @@ uint8_t pokemon_read_enemy_party_gba(
     if (!config_is_usable(config) ||
         config->game_id == GAME_ROWE_2_1_9_1 ||
         config->storage_layout == PKMN_STORAGE_ROWE_76) return 0;
+    if (!ewram && (config->enemy_party_gba_address == 0 || !read)) return 0;
 
     BattleStateRaw battle_state;
     bool have_battle_state = false;
-    if (read && config->battlers_count_offset != 0 && config->battle_type_flags_offset != 0) {
+    if (read && ewram && config->battlers_count_offset != 0 && config->battle_type_flags_offset != 0) {
         have_battle_state = true;
         pokemon_read_battle_lifecycle(read, user, ewram, ewram_size, config, &battle_state);
-    } else if (config->enemy_party_count_offset != 0) {
+    } else if (config->enemy_party_count_offset != 0 || config->enemy_party_count_gba_address != 0) {
         // A layout with an authoritative enemy count still needs the lifecycle gate; without an
         // absolute-address reader that gate is unavailable, so no opponent may be reported.
         return 0;
     }
 
     if (config->game_id == GAME_UNBOUND) {
+        if (!ewram) return 0;
         return read_unbound_enemy_party(ewram, ewram_size, config,
                                        have_battle_state ? &battle_state : NULL, out_snapshot);
     }
-    if (config->enemy_party_count_offset != 0) {
-        return read_authoritative_enemy_party(ewram, ewram_size, config,
+    if (config->enemy_party_count_offset != 0 || config->enemy_party_count_gba_address != 0) {
+        return read_authoritative_enemy_party(read, user, ewram, ewram_size, config,
                                               have_battle_state ? &battle_state : NULL, out_snapshot);
     }
+    if (!ewram) return 0;
     return read_heuristic_enemy_party(ewram, ewram_size, config, out_snapshot);
 }
 
@@ -2518,6 +2618,13 @@ static bool decode_location_fields(
     return true;
 }
 
+static size_t save_block1_location_span(const GameMemoryConfig* config) {
+    size_t span = config->save_block1_escape_warp_offset + 8;
+    if (config->save_block1_location_offset + 8 > span) span = config->save_block1_location_offset + 8;
+    if (config->save_block1_pos_offset + 4 > span) span = config->save_block1_pos_offset + 4;
+    return span;
+}
+
 bool pokemon_read_player_location_gba(
     DualDexGbaReadFn read,
     void* user,
@@ -2540,19 +2647,32 @@ bool pokemon_read_player_location_gba(
         if (!resolve_save_block1_base(read, user, config, &base)) return false;
 
         uint8_t sb1[64];
-        size_t span = config->save_block1_escape_warp_offset + 8;
-        if (config->save_block1_location_offset + 8 > span) span = config->save_block1_location_offset + 8;
-        if (config->save_block1_pos_offset + 4 > span) span = config->save_block1_pos_offset + 4;
+        size_t span = save_block1_location_span(config);
         if (span > sizeof(sb1)) return false;
 
         if (!read(user, base, sb1, span)) return false;
         return decode_location_fields(sb1, span, config, out_location);
     }
 
-    // CFRU and R.O.W.E. 76-byte need their own verified SaveBlock1 path, never a legacy guess.
+    // CFRU and R.O.W.E. 76-byte need their own verified SaveBlock1 pointer path, never a static or
+    // legacy guess. ASLR-windowed SaveBlock1 layouts also require a pointer symbol.
     if (config->storage_layout == PKMN_STORAGE_CFRU ||
         config->storage_layout == PKMN_STORAGE_CFRU_UNVERIFIED ||
-        config->storage_layout == PKMN_STORAGE_ROWE_76) return false;
+        config->storage_layout == PKMN_STORAGE_ROWE_76 ||
+        config->save_block1_aslr_range != 0) return false;
+
+    // Static SaveBlock1 (e.g. Ruby/Sapphire fixed EWRAM gSaveBlock1 at 0x02025734).
+    if (config->save_block1_base_gba_address != 0) {
+        uint8_t sb1[64];
+        size_t span = save_block1_location_span(config);
+        if (span > sizeof(sb1) || config->save_block1_size < span) return false;
+
+        if (!read_party_region(read, user, ewram, ewram_size,
+                               config->save_block1_base_gba_address, 0, sb1, span)) {
+            return false;
+        }
+        return decode_location_fields(sb1, span, config, out_location);
+    }
 
     // Legacy layouts: SaveBlock1 is located relative to the live party offset.
     if (!ewram || ewram_size == 0) return false;

@@ -123,7 +123,7 @@ class ProfileSchemaValidatorTest {
             ?.sortedBy { it.name }
             ?: throw AssertionError("Profiles directory not found")
 
-        assertEquals(14, jsonFiles.size)
+        assertEquals(17, jsonFiles.size)
 
         for (file in jsonFiles) {
             val rawJson = file.readText()
@@ -140,8 +140,8 @@ class ProfileSchemaValidatorTest {
 
         val catalogLoad = ProfileLoader.loadAllProfilesValidated(profilesDir)
         assertTrue("Catalog load failures: ${catalogLoad.failures}", catalogLoad.failures.isEmpty())
-        assertEquals(14, catalogLoad.profiles.size)
-        assertEquals(14, catalogLoad.profiles.map { it.id }.toSet().size)
+        assertEquals(17, catalogLoad.profiles.size)
+        assertEquals(17, catalogLoad.profiles.map { it.id }.toSet().size)
 
         val allHashes = catalogLoad.profiles.flatMap { it.sha256Hashes }
         assertEquals(allHashes.size, allHashes.toSet().size)
@@ -158,7 +158,10 @@ class ProfileSchemaValidatorTest {
         val profiles = ProfileLoader.loadAllProfiles(File(root, "app/src/main/assets/profiles"))
         val byId = profiles.associateBy { it.id }
 
-        for (guardedId in listOf("vanilla_firered", "vanilla_emerald", "unbound", "rowe")) {
+        for (guardedId in listOf(
+            "vanilla_firered", "vanilla_emerald", "vanilla_leafgreen", "vanilla_ruby",
+            "vanilla_sapphire", "emerald_legacy", "emerald_kaizo", "unbound", "rowe"
+        )) {
             val profile = byId.getValue(guardedId)
             assertFalse("$guardedId must keep battleStateReadVerified=false", profile.battleStateReadVerified)
         }
@@ -187,8 +190,8 @@ class ProfileSchemaValidatorTest {
                 ?: throw AssertionError("${profile.id} (gameId=${profile.gameId}) has no matching gamedata/gen3 config")
 
             val resolvedFields = resolveGamedataFields(gdConfigs, gdCfg.getString("id"))
-            val expectedPlayerOffset = extractGamedataEwramAddress(resolvedFields["player_party_offset"])
-            val expectedEnemyOffset = extractGamedataEwramAddress(resolvedFields["enemy_party_offset"])
+            val expectedPlayerOffset = extractGamedataPartyAddress(resolvedFields, "player")
+            val expectedEnemyOffset = extractGamedataPartyAddress(resolvedFields, "enemy")
 
             assertEquals("${profile.id} playerPartyOffset vs gamedata/${gdCfg.getString("id")}", expectedPlayerOffset, profile.playerPartyOffset)
             assertEquals("${profile.id} enemyPartyOffset vs gamedata/${gdCfg.getString("id")}", expectedEnemyOffset, profile.enemyPartyOffset)
@@ -589,15 +592,23 @@ class ProfileSchemaValidatorTest {
         return merged
     }
 
-    private fun extractGamedataEwramAddress(fieldVal: Any?): Long {
+    private fun extractGamedataGbaAddress(fieldVal: Any?): Long {
         if (fieldVal !is JSONObject) return 0L
         if (fieldVal.has("ewram") && !fieldVal.isNull("ewram")) {
             return 0x02000000L + parseHexOrDecimal(fieldVal.get("ewram"))
+        }
+        if (fieldVal.has("iwram") && !fieldVal.isNull("iwram")) {
+            return 0x03000000L + parseHexOrDecimal(fieldVal.get("iwram"))
         }
         if (fieldVal.has("gba") && !fieldVal.isNull("gba")) {
             return parseHexOrDecimal(fieldVal.get("gba"))
         }
         return 0L
+    }
+
+    private fun extractGamedataPartyAddress(resolvedFields: Map<String, Any?>, side: String): Long {
+        val offset = extractGamedataGbaAddress(resolvedFields["${side}_party_offset"])
+        return if (offset != 0L) offset else extractGamedataGbaAddress(resolvedFields["${side}_party_gba_address"])
     }
 
     private fun extractGamedataBool(fieldVal: Any?): Boolean? = when (fieldVal) {

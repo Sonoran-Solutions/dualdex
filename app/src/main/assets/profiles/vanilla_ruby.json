@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "id": "vanilla_ruby",
+  "name": "Pokemon Ruby",
+  "baseGame": "Ruby",
+  "gameId": 4,
+  "developer": "Game Freak",
+  "engine": "Vanilla",
+  "hasEvs": true,
+  "hasIvs": true,
+  "hasPhysSpecSplit": false,
+  "steelResistsGhostDark": true,
+  "cfruOffsets": false,
+  "playerPartyOffset": 50348896,
+  "enemyPartyOffset": 50349504,
+  "docsUrl": null,
+  "headerTitles": ["AXVE", "POKEMON RUBY"],
+  "sha256Hashes": [
+    "0d80909998a901c7edef5942068585bc855a85aec7e083aa6aeff84a5b2f8ec0"
+  ],
+  "isVerified": true,
+  "memoryLayoutVerified": true,
+  "battleStateReadVerified": false,
+  "battleUiVerified": false,
+  "interactiveControlsVerified": false,
+  "gameDataPackId": "gen3_vanilla"
+}

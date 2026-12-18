@@ -93,6 +93,9 @@ class RomHackProfileTest {
         val expectedGames = mapOf(
             "vanilla_emerald" to GbaGame.EMERALD,
             "vanilla_firered" to GbaGame.FIRERED,
+            "vanilla_leafgreen" to GbaGame.LEAFGREEN,
+            "vanilla_ruby" to GbaGame.RUBY,
+            "vanilla_sapphire" to GbaGame.SAPPHIRE,
             "ghost_grey" to GbaGame.GHOST_GREY,
             "radical_red" to GbaGame.RADICAL_RED,
             "heart_and_soul" to GbaGame.HEART_AND_SOUL,
@@ -101,16 +104,17 @@ class RomHackProfileTest {
             "emerald_seaglass" to GbaGame.UNKNOWN,
             "pokemon_lazarus" to GbaGame.UNKNOWN,
             "gs_chronicles" to GbaGame.UNKNOWN,
-            "pokemon_odyssey" to GbaGame.UNKNOWN,
-            "emerald_legacy" to GbaGame.UNKNOWN,
-            "emerald_kaizo" to GbaGame.UNKNOWN
+            "pokemon_odyssey" to GbaGame.UNKNOWN
+        )
+        val activeCustomNativeIds = mapOf(
+            "rowe" to "GAME_ROWE_2_1_9_1",
+            "emerald_legacy" to "GAME_EMERALD_LEGACY",
+            "emerald_kaizo" to "GAME_EMERALD_KAIZO"
         )
         val profiles = loadBundledProfiles()
         val nativeIds = nativeGameIds()
 
         val reservedWave2NativeIds = mapOf(
-            "GAME_EMERALD_LEGACY" to 11,
-            "GAME_EMERALD_KAIZO" to 12,
             "GAME_EMERALD_IMPERIUM" to 13,
             "GAME_EMERALD_SEAGLASS" to 14,
             "GAME_POKEMON_LAZARUS" to 15,
@@ -118,20 +122,23 @@ class RomHackProfileTest {
             "GAME_POKEMON_ODYSSEY" to 17
         )
         assertEquals(
-            GbaGame.values().map { "GAME_${it.name}" }.toSet() + "GAME_ROWE_2_1_9_1" + reservedWave2NativeIds.keys,
+            GbaGame.values().map { "GAME_${it.name}" }.toSet() + activeCustomNativeIds.values + reservedWave2NativeIds.keys,
             nativeIds.keys
         )
         assertEquals(10, nativeIds.getValue("GAME_ROWE_2_1_9_1"))
+        assertEquals(11, nativeIds.getValue("GAME_EMERALD_LEGACY"))
+        assertEquals(12, nativeIds.getValue("GAME_EMERALD_KAIZO"))
         reservedWave2NativeIds.forEach { (symbol, expectedId) ->
             assertEquals("Pre-allocated Wave 2 native ID $symbol", expectedId, nativeIds.getValue(symbol))
         }
         GbaGame.values().forEach { game ->
             assertEquals("${game.name} Kotlin/native mapping", nativeIds.getValue("GAME_${game.name}"), game.id)
         }
-        assertEquals(expectedGames.keys + "rowe", profiles.map { it.id }.toSet())
+        assertEquals(expectedGames.keys + activeCustomNativeIds.keys, profiles.map { it.id }.toSet())
         profiles.forEach { profile ->
-            if (profile.id == "rowe") {
-                assertEquals("rowe profile gameId", nativeIds.getValue("GAME_ROWE_2_1_9_1"), profile.gameId)
+            val customNative = activeCustomNativeIds[profile.id]
+            if (customNative != null) {
+                assertEquals("${profile.id} profile gameId", nativeIds.getValue(customNative), profile.gameId)
             } else {
                 assertNativeGameId(profile, expectedGames.getValue(profile.id), nativeIds)
             }
@@ -145,10 +152,9 @@ class RomHackProfileTest {
             "emerald_seaglass",
             "pokemon_lazarus",
             "gs_chronicles",
-            "pokemon_odyssey",
-            "emerald_legacy",
-            "emerald_kaizo"
+            "pokemon_odyssey"
         )
+        val wave2HackIds = setOf("emerald_legacy", "emerald_kaizo")
         val profiles = loadBundledProfiles()
         val scaffolds = profiles.filter { it.id in scaffoldIds }
         assertEquals(scaffoldIds, scaffolds.map { it.id }.toSet())
@@ -160,6 +166,13 @@ class RomHackProfileTest {
             assertTrue("${profile.id} must have empty sha256Hashes", profile.sha256Hashes.isEmpty())
             assertEquals("${profile.id} must have gameId=0", 0, profile.gameId)
             assertEquals("${profile.id} must use modern pack", "modern", profile.gameDataPackId)
+        }
+
+        // Both unverified scaffolds and verified Wave 2 hacks must stay fail-closed on unknown SHA
+        // (filename/header recognition only) and never declare bare BPRE/BPEE in headerTitles.
+        val unverifiedOrHackTargets = profiles.filter { it.id in (scaffoldIds + wave2HackIds) }
+        assertEquals(scaffoldIds + wave2HackIds, unverifiedOrHackTargets.map { it.id }.toSet())
+        for (profile in unverifiedOrHackTargets) {
             assertTrue(
                 "${profile.id} must never list bare BPRE/BPEE in headerTitles",
                 profile.headerTitles.none { it.equals("BPRE", ignoreCase = true) || it.equals("BPEE", ignoreCase = true) }
@@ -179,7 +192,7 @@ class RomHackProfileTest {
             assertFalse(RuntimeRomTrust.from(recognizedByFilename, unknownSha).mayReadLiveMemory)
         }
 
-        // Generic BPRE/BPEE headers with unknown filename must never match any scaffold.
+        // Generic BPRE/BPEE headers with unknown filename must never match any scaffold or Wave 2 hack.
         for ((title, code) in listOf("POKEMON FIRE" to "BPRE", "POKEMON EMER" to "BPEE", "UNKNOWN HACK" to "BPEE")) {
             val generic = RomHackDetector.detectCompatibilityFromBytes(
                 headerBytes = gbaHeader(title, code),
@@ -188,7 +201,7 @@ class RomHackProfileTest {
                 fileName = "unknown_hack.gba",
                 romLength = unboundLength
             )
-            assertFalse(generic.profile.id in scaffoldIds)
+            assertFalse(generic.profile.id in (scaffoldIds + wave2HackIds))
             assertFalse(generic.mayReadLiveMemory)
         }
     }
@@ -619,14 +632,17 @@ class RomHackProfileTest {
         val profilesDir = File(repositoryRoot(), "app/src/main/assets/profiles")
         val loaded = ProfileLoader.loadAllProfilesValidated(profilesDir)
         assertTrue("Unexpected profile load failures: ${loaded.failures}", loaded.failures.isEmpty())
-        assertEquals(14, loaded.profiles.size)
+        assertEquals(17, loaded.profiles.size)
         loaded.profiles.forEach { profile ->
             assertEquals("${profile.id} schemaVersion", RomHackProfile.CURRENT_SCHEMA_VERSION, profile.schemaVersion)
         }
         assertEquals(ProfileSchemaValidator.ValidationResult.Valid, ProfileSchemaValidator.validateCatalog(loaded.profiles))
 
         val byId = loaded.profiles.associateBy { it.id }
-        for (guardedId in listOf("vanilla_firered", "vanilla_emerald", "unbound", "rowe")) {
+        for (guardedId in listOf(
+            "vanilla_firered", "vanilla_emerald", "vanilla_leafgreen", "vanilla_ruby",
+            "vanilla_sapphire", "emerald_legacy", "emerald_kaizo", "unbound", "rowe"
+        )) {
             val guarded = byId.getValue(guardedId)
             assertFalse("$guardedId must keep battleStateReadVerified=false", guarded.battleStateReadVerified)
         }

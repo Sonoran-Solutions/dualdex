@@ -21,6 +21,8 @@ COUNTS = {
 DEFAULTS = {
     "BPRE": (0x254784, 0x245EE0, 0x250C04, 0x247094, 0x3DB028, 0x24F0C0),
     "BPEE": (0x3203CC, 0x3185C8, 0x31C898, 0x31977C, 0x5839A0, 0x31AC8C),
+    "AXVE": (0x1FEC30, 0x1F7184, 0x1FB144, 0x1F8338, 0x3C5580, 0x1F9738),
+    "AXPE": (0x1FEBC0, 0x1F7114, 0x1FB0D4, 0x1F82C8, 0x3C55DC, 0x1F96C8),
 }
 CHART = (
     (0, 5, 5), (0, 8, 5), (10, 10, 5), (10, 11, 5), (10, 12, 20), (10, 15, 20),
@@ -50,7 +52,8 @@ def build_rom(code="BPRE", *, relocated=False, rebalanced=False, compact=False):
     else:
         offsets, size = DEFAULTS[code], 16 * 1024 * 1024
     positions = dict(zip(STRIDES, offsets))
-    counts = dict(COUNTS, gItems=375 if code == "BPRE" else 377, gTypeEffectiveness=len(CHART))
+    item_count = 375 if code in ("BPRE", "BPGE") else (377 if code == "BPEE" else 349)
+    counts = dict(COUNTS, gItems=item_count, gTypeEffectiveness=len(CHART))
     rom = bytearray(size)
     rom[0xA0:0xAC] = b"INPLACE TEST"
     rom[0xAC:0xB0] = code.encode("ascii")
@@ -202,7 +205,7 @@ class VanillaInplaceTest(unittest.TestCase):
         rom[0x120:0x126] = b"RHHEXP"
         with self.assertRaisesRegex(ValueError, "vanilla table layout"):
             vi.extract_tables(bytes(rom))
-        rom[0xAC:0xB0] = b"AXVE"
+        rom[0xAC:0xB0] = b"XXXX"
         with self.assertRaisesRegex(ValueError, "vanilla table layout"):
             vi.extract_tables(bytes(rom))
         with self.assertRaisesRegex(ValueError, "size out of bounds"):
@@ -291,6 +294,52 @@ class VanillaInplaceTest(unittest.TestCase):
         self.assertFalse(report["tables"]["gItems"]["sanity_ok"])
         self.assertEqual(report["tables"]["gItems"]["reason"], "no_valid_anchor")
         self.assertIsNone(report["runtime_config"])
+
+    def test_ruby_and_sapphire_extract_with_empty_dummy_placeholder_desc(self):
+        for code, variant in (("AXVE", "ruby-inplace"), ("AXPE", "sapphire-inplace")):
+            with self.subTest(code=code):
+                rom, _, counts = build_rom(code)
+                # Ruby/Sapphire placeholder slots (index 0 and >=5) point to an empty 0xFF dummy desc.
+                empty_desc = 0x3FE
+                rom[empty_desc] = 0xFF
+                item_pos = DEFAULTS[code][4]
+                for idx in (0, 52, 348):
+                    struct.pack_into("<I", rom, item_pos + idx * 44 + 20, vi.ROM_BASE + empty_desc)
+                report = vi.extract_tables(bytes(rom))
+                self.assertEqual((report["status"], report["variant"]), ("OK", variant))
+                self.assertEqual(report["tables"]["gItems"]["count_estimate"], 349)
+                self.assertEqual(report["runtime_config"]["tables"]["items"]["count"], 349)
+                self.assertEqual(counts["gItems"], 349)
+
+                # Core items 1..4 must still refuse an empty dummy description.
+                struct.pack_into("<I", rom, item_pos + 1 * 44 + 20, vi.ROM_BASE + empty_desc)
+                bad = vi.extract_tables(bytes(rom))
+                self.assertNotEqual(bad["status"], "OK")
+                self.assertFalse(bad["tables"]["gItems"]["sanity_ok"])
+
+    def test_inplace_move_name_trailing_glyphs_tolerate_small_edit_remnants(self):
+        rom, positions, _ = build_rom("BPEE", compact=True)
+        moves_off = positions["gMoveNames"]
+        # Simulate Kaizo-style in-place shortened name leaving old Gen III glyphs after 0xFF.
+        for idx in (188, 333):
+            row_off = moves_off + idx * 13
+            rom[row_off:row_off + 13] = b"\xbb\xbc\xbd\xbe\xbf\xc0\xc1\xc2\xc3\xff\xc4\xc5\xc6"
+        ok = vi.extract_tables(bytes(rom))
+        self.assertEqual(ok["status"], "OK")
+        self.assertTrue(ok["tables"]["gMoveNames"]["sanity_ok"])
+
+        # Non-glyph binary garbage after 0xFF must still fail immediately.
+        rom[moves_off + 10 * 13 + 10] = 0xFE
+        bad_tail = vi.extract_tables(bytes(rom))
+        self.assertFalse(bad_tail["tables"]["gMoveNames"]["sanity_ok"])
+
+        # Exceeding the 5% dirty-tail budget must also fail.
+        rom_many, pos_many, _ = build_rom("BPEE", compact=True)
+        for idx in range(10, 40):
+            row_off = pos_many["gMoveNames"] + idx * 13
+            rom_many[row_off:row_off + 13] = b"\xbb\xbc\xbd\xff\xc4\xc5\xc6\x00\x00\x00\x00\x00\x00"
+        too_many = vi.extract_tables(bytes(rom_many))
+        self.assertFalse(too_many["tables"]["gMoveNames"]["sanity_ok"])
 
 
 if __name__ == "__main__":

@@ -100,8 +100,6 @@ class RomHackProfileTest {
             "radical_red" to GbaGame.RADICAL_RED,
             "heart_and_soul" to GbaGame.HEART_AND_SOUL,
             "unbound" to GbaGame.UNBOUND,
-            "gs_chronicles" to GbaGame.UNKNOWN,
-            "pokemon_odyssey" to GbaGame.UNKNOWN
         )
         val activeCustomNativeIds = mapOf(
             "rowe" to "GAME_ROWE_2_1_9_1",
@@ -109,15 +107,14 @@ class RomHackProfileTest {
             "emerald_kaizo" to "GAME_EMERALD_KAIZO",
             "emerald_imperium" to "GAME_EMERALD_IMPERIUM",
             "emerald_seaglass" to "GAME_EMERALD_SEAGLASS",
-            "pokemon_lazarus" to "GAME_POKEMON_LAZARUS"
+            "pokemon_lazarus" to "GAME_POKEMON_LAZARUS",
+            "gs_chronicles" to "GAME_GS_CHRONICLES",
+            "pokemon_odyssey" to "GAME_POKEMON_ODYSSEY"
         )
         val profiles = loadBundledProfiles()
         val nativeIds = nativeGameIds()
 
-        val reservedWave2NativeIds = mapOf(
-            "GAME_GS_CHRONICLES" to 16,
-            "GAME_POKEMON_ODYSSEY" to 17
-        )
+        val reservedWave2NativeIds = emptyMap<String, Int>()
         assertEquals(
             GbaGame.values().map { "GAME_${it.name}" }.toSet() + activeCustomNativeIds.values + reservedWave2NativeIds.keys,
             nativeIds.keys
@@ -144,16 +141,15 @@ class RomHackProfileTest {
 
     @Test
     fun unverifiedProfileScaffoldsStayFailClosedAndNeverStealBaseGameRoms() {
-        val scaffoldIds = setOf(
-            "gs_chronicles",
-            "pokemon_odyssey"
-        )
+        val scaffoldIds = emptySet<String>()
         val wave2HackIds = setOf(
             "emerald_legacy",
             "emerald_kaizo",
             "emerald_imperium",
             "emerald_seaglass",
-            "pokemon_lazarus"
+            "pokemon_lazarus",
+            "gs_chronicles",
+            "pokemon_odyssey"
         )
         val profiles = loadBundledProfiles()
         val scaffolds = profiles.filter { it.id in scaffoldIds }

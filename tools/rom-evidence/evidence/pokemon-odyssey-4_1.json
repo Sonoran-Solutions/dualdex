@@ -96,6 +96,75 @@
   },
   "hack_id": "pokemon-odyssey-4_1",
   "label": "Pokemon Odyssey v4.1",
+  "live_party_runtime_verification": {
+    "boot_jitters_frames": [
+      0,
+      60
+    ],
+    "boots_verified": 2,
+    "c_reader_verified_slots": [
+      {
+        "ability_slot_known": false,
+        "checksum_zero": true,
+        "current_hp": 24,
+        "is_valid": true,
+        "level": 5,
+        "max_hp": 24,
+        "move_ids": [
+          84,
+          33,
+          270,
+          86
+        ],
+        "shiny_state": "PKMN_SHINY_UNKNOWN",
+        "slot": 0,
+        "species_id": 353
+      },
+      {
+        "ability_slot_known": false,
+        "checksum_zero": true,
+        "current_hp": 23,
+        "is_valid": true,
+        "level": 5,
+        "max_hp": 23,
+        "move_ids": [
+          84,
+          33,
+          270,
+          268
+        ],
+        "shiny_state": "PKMN_SHINY_UNKNOWN",
+        "slot": 1,
+        "species_id": 354
+      }
+    ],
+    "g_player_party_address": "0x02024284",
+    "g_player_party_count_address": "0x02024029",
+    "g_pokemon_storage_ptr_iwram": "0x03005010",
+    "g_pokemon_storage_target": "0x02029314",
+    "g_save_block1_ptr_iwram": "0x03005008",
+    "g_save_block1_target": "0x0202552c",
+    "notes": "Verified end-to-end through native pokemon_read_player_party_gba, pokemon_read_player_location_gba, and pokemon_read_pc_box_gba (GAME_POKEMON_ODYSSEY) on headless mGBA libretro core across 2 jittered boots; zero ROM/save/RAM bytes committed.",
+    "observation_frames": [
+      6040,
+      6100
+    ],
+    "observed_location": {
+      "is_indoors": false,
+      "map_group": 5,
+      "map_num": 1,
+      "x": 0,
+      "y": 2
+    },
+    "observed_party_count": 2,
+    "observed_pc_box": {
+      "availability": "PC_BOX_AVAILABLE",
+      "box_count": 14,
+      "current_box": 0,
+      "slot_count": 30
+    },
+    "status": "VERIFIED"
+  },
   "rom": {
     "bytes": 33554432,
     "crc32": "b1783af2",

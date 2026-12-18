@@ -1,0 +1,47 @@
+{
+  "schemaVersion": 1,
+  "id": "pokemon_odyssey",
+  "base": "firered_rev0",
+  "cSymbol": "CONFIG_POKEMON_ODYSSEY",
+  "gameId": "GAME_POKEMON_ODYSSEY",
+  "gameName": "Pokemon Odyssey",
+  "evidence": [
+    "Phase 0B sanitized static & 3-boot stability + live 2-mon party/SaveBlock1/PC-Box C-reader verification: tools/rom-evidence/evidence/pokemon-odyssey-4_1.json.",
+    "Exact ROM SHA-256 edbfda62690e299ed42c63e22f5849a86372514c69577cde8431ebdef362ecba (app/src/main/assets/profiles/pokemon_odyssey.json).",
+    "DecryptBoxMon (0x0803f8f8..0x0803f940) and GetSubstruct (0x0803f940..0x0803f9a0) match Unbound FIXED_GAEM_UNENCRYPTED byte-for-byte; live 2-mon party (species 353/354, Lv 5, HP 24/24 & 23/23) decoded cleanly across 2 jittered boots via pokemon_read_player_party_gba.",
+    "SetSaveBlocksPointers (0x0804c058) patches ASLR to 0 (00210021); live boots pin gSaveBlock1Ptr=0x0202552C and gPokemonStoragePtr=0x02029314.",
+    "GetBoxMonDataAt (0x0808ba18) is unhooked vanilla FireRed 14-box x 30-slot x 80-byte storage at 0x02029318 with gBaseStats 0x08254784 and gSpeciesToNationalPokedexNum 0x08251FEE; verified PC_BOX_AVAILABLE via pokemon_read_pc_box_gba."
+  ],
+  "notes": [
+    "Standard FireRed 14-box x 30-slot x 80-byte PC storage at fixed base 0x02029314 (ASLR patched to zero -> window 4) with unencrypted fixed-GAEM BoxPokemon.",
+    "Battle globals remain null until full battle-mode captures are verified (battleStateReadVerified=false).",
+    "storage_layout stays PKMN_STORAGE_CFRU_UNVERIFIED so ability slot and shiny state remain fail-closed (UNKNOWN) without Unbound-specific assumptions."
+  ],
+  "fields": {
+    "pokemon_storage_ptr_gba_address": {"gba": "0x03005010"},
+    "pokemon_storage_base_gba_address": {"gba": "0x02029314"},
+    "pokemon_storage_aslr_range": 4,
+    "pokemon_storage_size": "0x83D0",
+    "pc_box_current_offset": 0,
+    "pc_box_mons_offset": 4,
+    "pc_box_count": 14,
+    "pc_box_slots": 30,
+    "pc_box_mon_stride": 80,
+    "pc_box_species_info_gba_address": {"gba": "0x08254784"},
+    "pc_box_species_dex_gba_address": {"gba": "0x08251FEE"},
+    "pc_box_rev1_rom_shift": 0,
+    "battle_mons_offset": null,
+    "battle_mons_size": null,
+    "battle_mons_hp_offset": null,
+    "battle_mons_stat_stages_offset": null,
+    "save_block1_ptr_gba_address": {"gba": "0x03005008"},
+    "save_block1_base_gba_address": {"gba": "0x0202552C"},
+    "save_block1_aslr_range": 4,
+    "save_block1_size": {"value": "0x3D68", "note": "CFRU/FireRed extent for bounds only; not runtime-verified."},
+    "save_block1_pos_offset": "0x00",
+    "save_block1_location_offset": "0x04",
+    "save_block1_escape_warp_offset": "0x24",
+    "location_max_map_group": 56,
+    "storage_layout": "PKMN_STORAGE_CFRU_UNVERIFIED"
+  }
+}

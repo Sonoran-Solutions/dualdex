@@ -1025,6 +1025,98 @@ static void test_unbound_battle_and_location_fixtures(void) {
     checks++;
 }
 
+/* Wave 2 CFRU pack (Radical Red 4.10, GS Chronicles 2.7.6, Pokemon Odyssey 4.1) ROM-free fixtures.
+ * Verifies authoritative unencrypted fixed-GAEM party replay, fail-closed ability/shiny, fixed-base
+ * SaveBlock1 location replay + ASLR drift refusal, fail-closed battle state, and Odyssey's standard
+ * 14-box x 30-slot x 80-byte PC Box replay (while Radical Red and GS Chronicles opt out). */
+static void test_wave2_cfru_pack_fixtures(void) {
+    static const GbaGameId cfru_games[] = {
+        GAME_RADICAL_RED, GAME_GS_CHRONICLES, GAME_POKEMON_ODYSSEY
+    };
+
+    for (size_t idx = 0; idx < sizeof(cfru_games) / sizeof(cfru_games[0]); idx++) {
+        const GbaGameId gid = cfru_games[idx];
+        const GameMemoryConfig* cfg = pokemon_get_game_config(gid);
+        CHECK(cfg != NULL);
+        CHECK(cfg->player_party_policy == PARTY_DISCOVERY_AUTHORITATIVE_STATIC);
+        CHECK(cfg->storage_layout == PKMN_STORAGE_CFRU_UNVERIFIED);
+
+        memset(ewram, 0, sizeof(ewram));
+        memset(iwram, 0, sizeof(iwram));
+        ewram[0x24029] = 2; /* gPlayerPartyCount */
+        unbound_cfru_mon(ewram + 0x24284 + 0 * 100, 0x11223344u, 0x00010002u, 6, 0, 53, 50, 153, 153, false);
+        unbound_cfru_mon(ewram + 0x24284 + 1 * 100, 0x55667788u, 0x00010002u, 9, 0, 56, 50, 154, 154, true);
+
+        /* Fixed SaveBlock1 base (ASLR patched to 0 in SetSaveBlocksPointers). */
+        put32(iwram + 0x5008, 0x0202552Cu);
+        put16(ewram + 0x2552C + 0x00, 12);
+        put16(ewram + 0x2552C + 0x02, 7);
+        ewram[0x2552C + 0x04] = 3;  /* mapGroup */
+        ewram[0x2552C + 0x05] = 14; /* mapNum */
+        ewram[0x2552C + 0x06] = 0xFF;
+        put16(ewram + 0x2552C + 0x08, 12);
+        put16(ewram + 0x2552C + 0x0A, 7);
+
+        /* Odyssey standard 14-box x 30-slot x 80-byte PC Box at fixed base 0x02029314. */
+        put32(iwram + 0x5010, 0x02029314u);
+        ewram[0x29314 + 0] = 2; /* currentBox = 2 */
+        /* Write an unencrypted fixed-GAEM BoxPokemon in Box 2, Slot 5 (species #25, Pikachu). */
+        uint8_t box_mon_buf[100];
+        unbound_cfru_mon(box_mon_buf, 0x99AABBCCu, 0x00010002u, 25, 0, 85, 25, 60, 60, false);
+        memcpy(ewram + 0x29314 + 4 + 2 * 30 * 80 + 5 * 80, box_mon_buf, 80);
+
+        pokemon_reader_reset();
+        unbound_load();
+
+        const uint8_t* mem = memory_fixture_ewram(&fixture);
+        CHECK(mem != NULL);
+
+        PartySnapshot player;
+        CHECK(pokemon_read_player_party_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &player) == 2);
+        CHECK(player.count == 2 && player.members[0].species == 6 && player.members[1].species == 9);
+        CHECK(!player.members[0].ability_slot_known && player.members[0].shiny_state == PKMN_SHINY_UNKNOWN &&
+              !player.members[0].is_shiny);
+
+        PlayerLocationRaw loc;
+        CHECK(pokemon_read_player_location_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &loc));
+        CHECK(loc.is_valid && loc.map_group == 3 && loc.map_num == 14 && loc.x == 12 && loc.y == 7);
+        CHECK(!loc.is_indoors);
+
+        /* Battle globals are intentionally unverified -> fail closed. */
+        BattleStateRaw battle;
+        CHECK(pokemon_read_battle_lifecycle(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &battle) ==
+              BATTLE_LIFECYCLE_UNKNOWN);
+        CHECK(pokemon_read_battle_presence_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg) == 2);
+
+        /* PC Box: Odyssey reads 14x30x80 at fixed 0x02029314; Radical Red & GS Chronicles opt out. */
+        PcBoxRawSnapshot pc;
+        PcBoxAvailability pc_avail = pokemon_read_pc_box_gba(memory_fixture_read, &fixture, gid, -1, &pc);
+        if (gid == GAME_POKEMON_ODYSSEY) {
+            CHECK(pc_avail == PC_BOX_AVAILABLE);
+            CHECK(pc.box_count == 14 && pc.slot_count == 30 && pc.current_box == 2 && pc.box_index == 2);
+            CHECK(pc.slots[5].mon.is_valid && pc.slots[5].mon.species == 25 && pc.slots[5].national_dex == 25);
+            CHECK(!pc.slots[5].mon.ability_slot_known && pc.slots[5].mon.shiny_state == PKMN_SHINY_UNKNOWN);
+            CHECK(!pc.slots[0].mon.is_valid);
+
+            /* Shifted gPokemonStoragePtr outside ASLR window (4 bytes) must fail closed. */
+            put32(iwram + 0x5010, 0x02029318u);
+            unbound_load();
+            CHECK(pokemon_read_pc_box_gba(memory_fixture_read, &fixture, gid, -1, &pc) == PC_BOX_UNREADABLE);
+        } else {
+            CHECK(pc_avail == PC_BOX_UNSUPPORTED);
+        }
+
+        /* Shifted SaveBlock1 pointer outside fixed window must fail closed without harming party. */
+        put32(iwram + 0x5008, 0x02025530u);
+        unbound_load();
+        mem = memory_fixture_ewram(&fixture);
+        CHECK(!pokemon_read_player_location_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &loc));
+        CHECK(!loc.is_valid);
+        CHECK(pokemon_read_player_party_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &player) == 2);
+        checks++;
+    }
+}
+
 int main(int argc, char** argv) {
     if (argc == 5 && strcmp(argv[1], "--replay") == 0) {
         GbaGameId game = strcmp(argv[2], "firered") == 0 ? GAME_FIRERED :
@@ -1053,7 +1145,7 @@ int main(int argc, char** argv) {
     CHECK(atexit(cleanup) == 0);
     regions[0] = (MemoryFixtureRegion){DUALDEX_GBA_EWRAM_BASE, ewram_path};
     regions[1] = (MemoryFixtureRegion){DUALDEX_GBA_IWRAM_BASE, iwram_path};
-    test_replay(); test_bad_content(); test_pointers(); test_loading(); test_unsupported(); test_pc_box_replay(); test_vanilla_battle_ui_and_lifecycle(); test_wave2_vanilla_inplace_replay(); test_wave2_expansion_replay(); test_unbound_battle_and_location_fixtures();
+    test_replay(); test_bad_content(); test_pointers(); test_loading(); test_unsupported(); test_pc_box_replay(); test_vanilla_battle_ui_and_lifecycle(); test_wave2_vanilla_inplace_replay(); test_wave2_expansion_replay(); test_unbound_battle_and_location_fixtures(); test_wave2_cfru_pack_fixtures();
     printf("Memory fixture replay: %u replay/rejection cases passed (all synthetic, ROM-free).\n", checks);
     return 0;
 }

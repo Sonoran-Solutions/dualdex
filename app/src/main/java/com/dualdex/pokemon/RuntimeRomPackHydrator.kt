@@ -14,7 +14,15 @@ enum class RuntimeTypeChartEncoding {
 data class RuntimeTypeChartSpec(
     val address: Long,
     val count: Int,
-    val encoding: RuntimeTypeChartEncoding
+    val encoding: RuntimeTypeChartEncoding,
+    /**
+     * Optional explicit neutral/immune byte semantics for [RuntimeTypeChartEncoding.CFRU_BYTE_MATRIX].
+     * Real CFRU ROMs (Unbound, Radical Red 4.10, GS Chronicles 2.7.6) store a zero-initialized sparse
+     * 24x24 byte matrix where `neutralByte = 0` (1.0x), `immuneByte = 1` (0.0x), `5` (0.5x), `20` (2.0x).
+     * When both are null, legacy dense semantics apply (`0` = immune, `1` or `10` = neutral).
+     */
+    val neutralByte: Int? = null,
+    val immuneByte: Int? = null
 )
 
 data class RuntimeRomTableConfig(
@@ -231,7 +239,15 @@ class RuntimeRomPackHydrator {
             offset > bytes.size - dimension * dimension * cellWidth
         ) return null
         val scale = if (fixedPoint) 0x1000 else 10
-        val validMultipliers = if (fixedPoint) setOf(0, 0x800, 0x1000, 0x2000) else setOf(0, 1, 5, 10, 20)
+        val sparseCfru = !fixedPoint && spec.neutralByte == 0 && spec.immuneByte == 1
+        if (!fixedPoint && (spec.neutralByte != null || spec.immuneByte != null) && !sparseCfru) {
+            return null
+        }
+        val validMultipliers = when {
+            fixedPoint -> setOf(0, 0x800, 0x1000, 0x2000)
+            sparseCfru -> setOf(0, 1, 5, 20)
+            else -> setOf(0, 1, 5, 10, 20)
+        }
         val seen = mutableSetOf<Int>()
         for ((attack, attackType) in canonicalTypes) {
             for ((defend, defendType) in canonicalTypes) {
@@ -246,11 +262,20 @@ class RuntimeRomPackHydrator {
                 }
                 if (multiplier !in validMultipliers) return null
                 seen += multiplier
-                chart[attackType to defendType] =
-                    if (!fixedPoint && multiplier == 1) 1.0 else multiplier.toDouble() / scale
+                chart[attackType to defendType] = when {
+                    sparseCfru -> when (multiplier) {
+                        0 -> 1.0
+                        1 -> 0.0
+                        5 -> 0.5
+                        20 -> 2.0
+                        else -> return null
+                    }
+                    !fixedPoint && multiplier == 1 -> 1.0
+                    else -> multiplier.toDouble() / scale
+                }
             }
         }
-        if (!fixedPoint && 1 in seen && 10 in seen) return null
+        if (!fixedPoint && !sparseCfru && 1 in seen && 10 in seen) return null
         return chart.takeIf { 0.0 in it.values && 0.5 in it.values && 1.0 in it.values && 2.0 in it.values }
     }
 

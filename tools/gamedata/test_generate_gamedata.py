@@ -447,15 +447,16 @@ class ConsistencyTest(GamedataFixture):
 
 class PcStorageTest(GamedataFixture):
     def test_verified_pc_layouts_and_explicit_opt_outs(self):
-        for game, pointer, base in (
-            ('firered_rev0', 0x03005010, 0x02029314),
-            ('emerald', 0x03005D94, 0x02029808),
+        for game, pointer, base, aslr in (
+            ('firered_rev0', 0x03005010, 0x02029314, 128),
+            ('emerald', 0x03005D94, 0x02029808, 128),
+            ('pokemon_odyssey', 0x03005010, 0x02029314, 4),
         ):
             with self.subTest(game=game):
                 cfg = self.resolved(game)
                 self.assertEqual(tuple(cfg.get(name) for name in g.PC_STORAGE_FIELDS),
-                                 (pointer, base, 128, 0x83D0, 0, 4, 14, 30, 80))
-        for game in ('unbound', 'ghost_grey', 'radical_red', 'leafgreen', 'heart_and_soul_2_0_5', 'rowe_2_1_9_1'):
+                                 (pointer, base, aslr, 0x83D0, 0, 4, 14, 30, 80))
+        for game in ('unbound', 'ghost_grey', 'radical_red', 'gs_chronicles', 'leafgreen', 'heart_and_soul_2_0_5', 'rowe_2_1_9_1'):
             with self.subTest(game=game):
                 self.assertIsNone(self.resolved(game).get('pokemon_storage_ptr_gba_address'))
 

@@ -3,7 +3,7 @@
   "id": "gs_chronicles",
   "name": "Pokemon GS Chronicles",
   "baseGame": "FireRed",
-  "gameId": 0,
+  "gameId": 16,
   "developer": "RagingChaos",
   "engine": "CFRU",
   "hasEvs": true,
@@ -11,13 +11,16 @@
   "hasPhysSpecSplit": true,
   "steelResistsGhostDark": false,
   "cfruOffsets": true,
-  "playerPartyOffset": 0,
-  "enemyPartyOffset": 0,
+  "playerPartyOffset": 33702532,
+  "enemyPartyOffset": 33701932,
   "docsUrl": null,
   "headerTitles": ["GSCHRONICLES", "GS CHRONICLES"],
-  "sha256Hashes": [],
+  "sha256Hashes": [
+    "83de12ab57692aa39d5eff5314d404aed06b466b038ace637a8b84c9c25f1569"
+  ],
   "isVerified": false,
   "memoryLayoutVerified": false,
+  "battleStateReadVerified": false,
   "battleUiVerified": false,
   "interactiveControlsVerified": false,
   "gameDataPackId": "modern"

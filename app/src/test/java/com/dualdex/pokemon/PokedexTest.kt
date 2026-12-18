@@ -455,7 +455,8 @@ class PokedexTest {
         assertFalse(PokedexLogic.hasVerifiedBaseStats(25, Gen3VanillaDataPack))
         assertFalse(PokedexLogic.hasVerifiedBaseStats(252, Gen3VanillaDataPack))
         assertFalse(PokedexLogic.hasVerifiedBaseStats(252, com.dualdex.pokemon.unbound.UnboundDataPack))
-        assertFalse(PokedexLogic.hasVerifiedBaseStats(25, com.dualdex.pokemon.rowe.RoweDataPack))
+        // R.O.W.E. v2.1.9.1 pins exact u16 gBaseStats via RoweBaseStatsTable (0x08502C54).
+        assertTrue(PokedexLogic.hasVerifiedBaseStats(25, com.dualdex.pokemon.rowe.RoweDataPack))
 
         // Source-pinned H&S and verified hydrated packs report base stats as verified.
         // Type-overridden Gen3VanillaDataPack species (e.g. #36 Clefable, #40 Wigglytuff) still

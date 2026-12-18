@@ -91,14 +91,15 @@ REQUIRED_TOP_LEVEL = ('schemaVersion', 'id', 'cSymbol', 'gameId', 'gameName', 'e
 # For non-ROWE76 configs, player/enemy party & count may be declared as either EWRAM offsets
 # (`*_offset`) or absolute GBA addresses (`*_gba_address`), checked in resolve().
 REQUIRED_FIELDS = ('player_party_policy', 'has_evs', 'has_ivs')
-# Player-only packed 76-byte layout (PKMN_STORAGE_ROWE_76): enemy/battle/location stay undeclared.
+# Packed 76-byte layout (PKMN_STORAGE_ROWE_76): player party + verified SaveBlock1 location
+# pointer path are permitted; enemy/battle/SaveBlock3/PC stay undeclared (fail-closed).
 ROWE_76_REQUIRED_FIELDS = ('player_party_offset', 'player_party_count_offset', 'storage_layout',
                            'player_party_policy', 'has_evs', 'has_ivs')
 ROWE_76_FORBIDDEN_FIELDS = (
     'enemy_party_offset', 'enemy_party_count_offset',
     'battle_mons_offset', 'battle_mons_size', 'battlers_count_offset',
     'battle_type_flags_offset', 'battle_outcome_offset', 'main_struct_gba_address',
-    'save_block1_ptr_gba_address', 'save_block3_ptr_gba_address',
+    'save_block3_ptr_gba_address',
     'pokemon_storage_ptr_gba_address',
 )
 VALUE_TAGS = {'ewram', 'iwram', 'gba', 'symbol', 'value'}

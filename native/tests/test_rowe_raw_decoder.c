@@ -289,6 +289,63 @@ static void test_fixture_failures_and_coherence(void) {
     }
 }
 
+static void test_rowe_saveblock1_location_replay(void) {
+    const GameMemoryConfig *cfg = pokemon_get_game_config(GAME_ROWE_2_1_9_1);
+    CHECK(cfg != NULL);
+    CHECK(cfg->save_block1_ptr_gba_address == 0x03004AFCu);
+    CHECK(cfg->save_block1_base_gba_address == 0x0202642Cu);
+    CHECK(cfg->save_block1_aslr_range == 128u);
+    CHECK(cfg->save_block1_size == 0x35F0u);
+
+    /* Case 1: Littleroot Town (0, 9) at pos (15, 9), ASLR delta +88 (0x02026484) */
+    load_full_fixture();
+    const uint32_t sb1_town = 0x0202642Cu + 88u;
+    put32(fixture.iwram + 0x4AFCu, sb1_town);
+    uint8_t *s1 = fixture.ewram + (sb1_town - 0x02000000u);
+    put16(s1 + 0, 15); put16(s1 + 2, 9);
+    s1[4] = 0; s1[5] = 9; s1[6] = (uint8_t)-1;
+    put16(s1 + 8, 15); put16(s1 + 10, 9);
+    s1[0x24] = 0; s1[0x25] = 0;
+    PlayerLocationRaw loc;
+    CHECK(pokemon_read_player_location_gba(memory_fixture_read, &fixture,
+                                           memory_fixture_ewram(&fixture),
+                                           DUALDEX_GBA_EWRAM_SIZE, cfg, &loc));
+    CHECK(loc.is_valid);
+    CHECK(loc.map_group == 0 && loc.map_num == 9);
+    CHECK(loc.local_x == 15 && loc.local_y == 9);
+    CHECK(!loc.is_indoors);
+
+    /* Case 2: Route 101 (0, 16) at pos (10, 18), ASLR delta +120 (0x020264A4), plus indoor (25, 40) */
+    load_full_fixture();
+    const uint32_t sb1_r101 = 0x0202642Cu + 120u;
+    put32(fixture.iwram + 0x4AFCu, sb1_r101);
+    s1 = fixture.ewram + (sb1_r101 - 0x02000000u);
+    put16(s1 + 0, 10); put16(s1 + 2, 18);
+    s1[4] = 0; s1[5] = 16; s1[6] = (uint8_t)-1;
+    CHECK(pokemon_read_player_location_gba(memory_fixture_read, &fixture,
+                                           memory_fixture_ewram(&fixture),
+                                           DUALDEX_GBA_EWRAM_SIZE, cfg, &loc));
+    CHECK(loc.is_valid && loc.map_group == 0 && loc.map_num == 16);
+    CHECK(loc.local_x == 10 && loc.local_y == 18 && !loc.is_indoors);
+
+    s1[4] = 25; s1[5] = 40; put16(s1 + 0, 5); put16(s1 + 2, 5);
+    CHECK(pokemon_read_player_location_gba(memory_fixture_read, &fixture,
+                                           memory_fixture_ewram(&fixture),
+                                           DUALDEX_GBA_EWRAM_SIZE, cfg, &loc));
+    CHECK(loc.is_valid && loc.map_group == 25 && loc.map_num == 40);
+    CHECK(loc.is_indoors);
+
+    /* Case 3: Out-of-window and misaligned pointers fail closed */
+    const uint32_t bad_ptrs[] = {0u, 0x02026428u, 0x0202642Eu, 0x020264ACu, 0x03000000u};
+    for (unsigned i = 0; i < sizeof(bad_ptrs) / sizeof(bad_ptrs[0]); i++) {
+        put32(fixture.iwram + 0x4AFCu, bad_ptrs[i]);
+        CHECK(!pokemon_read_player_location_gba(memory_fixture_read, &fixture,
+                                                memory_fixture_ewram(&fixture),
+                                                DUALDEX_GBA_EWRAM_SIZE, cfg, &loc));
+        CHECK(!loc.is_valid);
+    }
+}
+
 int main(void) {
     CHECK(ROWE_RAW_SLOT_BYTES == 76 && ROWE_RAW_PARTY_BYTES == 456 && ROWE_RAW_CAPACITY == 6);
     CHECK(ROWE_RAW_PLAYER_COUNT_ADDRESS == 0x02025125u && ROWE_RAW_PLAYER_PARTY_ADDRESS == 0x02025128u);
@@ -299,6 +356,7 @@ int main(void) {
     test_lengths_nulls_and_clear();
     test_fixture_counts_reorder_and_scope();
     test_fixture_failures_and_coherence();
+    test_rowe_saveblock1_location_replay();
     printf("ROWE raw decoder: %u assertions passed (invented bytes; no ROM or gameplay verdict).\n", checks);
     return 0;
 }

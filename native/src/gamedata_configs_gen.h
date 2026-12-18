@@ -566,15 +566,17 @@ static const GameMemoryConfig CONFIG_UNBOUND = {
  *
  * Evidence:
  *   - Exact-release ROM identity: Pokemon R.O.W.E. v2.1.9.1 Experimental, 33,554,432 bytes, CRC32 ad252fd3, SHA-256 fdf6a69e9556efd4b7ff96829c0fba85072e6d91c3ec96faed744765c4a772d3 (tools/rom-evidence/evidence/patch-identity.json).
- *   - docs/ROWE_2_1_9_1_RELEASE_EVIDENCE.md: embedded symbols gPlayerPartyCount 0x02025125, gPlayerParty 0x02025128.
+ *   - docs/ROWE_2_1_9_1_RELEASE_EVIDENCE.md: embedded symbols gPlayerPartyCount 0x02025125, gPlayerParty 0x02025128, gSaveBlock1Ptr 0x03004AFC.
  *   - docs/ROWE_2_1_9_1_PARTY_LAYOUT_EVIDENCE.md and docs/ROWE_PLAYER_PARTY_ADAPTER_DESIGN.md: packed 76-byte unencrypted player party (6 slots, 456 bytes), five-read coherence protocol via rowe_raw_read_player_party.
- *   - Enemy party, battle lifecycle, battle mons, SaveBlock1 location, SaveBlock3, and PC storage remain deliberately undeclared (zero) so all non-player reads fail closed.
+ *   - docs/ROWE_LIVE_BATTLE_AND_LOCATION_EVIDENCE.md and tools/rom-evidence/evidence/rowe-phase0-runtime.json: SetSaveBlocksPointers (0x080b2c40) & MoveSaveBlocks_ResetHeap (0x080b2d6c) pin gSaveblock1 0x0202642C, ASLR mask 0x7C (range 128), sizeof(SaveBlock1) 0x35F0, verified across 2 jittered boots (Littleroot Town (0,9) -> Route 101 (0,16)) via pokemon_read_player_location_gba.
+ *   - Enemy party, battle lifecycle, battle mons (96-byte struct with species:11 bitfield), SaveBlock3, and PC storage remain deliberately undeclared (zero) until a dedicated pokemon_reader.c decoder supports PKMN_STORAGE_ROWE_76 enemy/battle structs.
  *
  * Notes:
  *   Deliberately a root config (no base): R.O.W.E. v2.1.9.1 uses a packed 76-byte unencrypted
  *   player party layout (PKMN_STORAGE_ROWE_76) that is binary-incompatible with the legacy
  *   100-byte Gen III / pokeemerald-expansion encrypted parser.
- *   Only player party reads are authorized; enemy, battle, and location pointers stay zeroed.
+ *   Player party reads and SaveBlock1 pointer-resolved location reads are authorized;
+ *   enemy, battle, and PC pointers stay zeroed so non-player battle/PC reads fail closed.
  */
 static const GameMemoryConfig CONFIG_ROWE_2_1_9_1 = {
     .game_id = GAME_ROWE_2_1_9_1,
@@ -583,6 +585,15 @@ static const GameMemoryConfig CONFIG_ROWE_2_1_9_1 = {
     .player_party_offset = 0x25128,
     // gPlayerPartyCount (u8, 0..6; 0x02025125)
     .player_party_count_offset = 0x25125,
+    // gSaveBlock1Ptr in IWRAM (embedded symbol 0x03004afc)
+    .save_block1_ptr_gba_address = 0x03004AFC,
+    // Compiled gSaveblock1 base in EWRAM (SetSaveBlocksPointers @ 0x080b2c40)
+    .save_block1_base_gba_address = 0x0202642C,
+    .save_block1_aslr_range = 128,
+    .save_block1_size = 13808,
+    .save_block1_pos_offset = 0x0,
+    .save_block1_location_offset = 0x4,
+    .save_block1_escape_warp_offset = 0x24,
     .storage_layout = PKMN_STORAGE_ROWE_76,
     .player_party_policy = PARTY_DISCOVERY_AUTHORITATIVE_STATIC,
     .has_evs = true,

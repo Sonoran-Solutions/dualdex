@@ -29,7 +29,7 @@ from ups_identity import MAX_ROM, require
 
 HERE = Path(__file__).resolve().parent
 RETAIL_FIRERED_REV0_SHA256 = "3d0c79f1627022e18765766f6cb5ea067f6b5bf7dca115552189ad65a5c3a8ac"
-VANILLA_INPLACE_CODES = ("BPRE", "BPGE", "BPEE")
+VANILLA_INPLACE_CODES = ("BPRE", "BPGE", "BPEE", "AXVE", "AXPE")
 
 
 def _safe_slug(stem: str, sha256: str) -> str:

@@ -12,7 +12,7 @@ import re
 import struct
 import sys
 
-from cfru_extract import ROM_BASE, ROM_END_CAP, _valid_gen3_terminated, is_valid_rom_pointer
+from cfru_extract import ROM_BASE, ROM_END_CAP, _GEN3_GLYPHS, _GEN3_PADDING, _valid_gen3_terminated, is_valid_rom_pointer
 from rom_identify import FIRERED_CODES, find_expansion_marker, header_fields
 from rowe_observe import require_private_directory
 from ups_identity import read_local, require
@@ -22,7 +22,8 @@ FIRST_DATA_OFFSET = 0xC0
 MAX_CANDIDATES = 128
 SPECIES_COUNT = 412  # Includes ID zero, through Chimecho. Egg is outside the base-stat table.
 MOVE_COUNT = 355
-ITEM_COUNTS = {"BPRE": 375, "BPGE": 375, "BPEE": 377}
+ITEM_COUNTS = {"BPRE": 375, "BPGE": 375, "BPEE": 377, "AXVE": 349, "AXPE": 349}
+RUBY_SAPPHIRE_CODES = ("AXVE", "AXPE")
 LAYOUT = "GEN3_VANILLA_BYTE"
 
 
@@ -65,14 +66,27 @@ TYPE_ANCHORS = {
 
 
 def _valid_names(rom, offset, stride, count):
+    dirty_tails = 0
     for index in range(count):
         row = rom[offset + index * stride:offset + (index + 1) * stride]
         if index == 0 and not any(row):
             continue
-        if not _valid_gen3_terminated(row, allow_empty=index == 0):
+        if 0xFF not in row:
             return False
-        if index > 0 and not any(row[:row.index(0xFF)]):
+        term = row.index(0xFF)
+        if not _valid_gen3_terminated(row[:term + 1], allow_empty=index == 0):
             return False
+        if index > 0 and not any(row[:term]):
+            return False
+        tail = row[term + 1:]
+        if any(b not in _GEN3_PADDING for b in tail):
+            # In-place hacks sometimes shorten a name without zero-filling past 0xFF;
+            # permit only valid Gen III glyph leftovers in <= 5% of rows.
+            if any(b not in (_GEN3_GLYPHS | _GEN3_PADDING | {0xFF}) for b in tail):
+                return False
+            dirty_tails += 1
+            if dirty_tails > max(1, count // 20):
+                return False
     return True
 
 
@@ -143,8 +157,14 @@ def _valid_items(rom, offset, stride, count):
             return False
         desc_offset = pointer - ROM_BASE
         terminator = rom.find(b"\xff", desc_offset, desc_offset + 256)
-        if terminator <= desc_offset or not any(rom[desc_offset:terminator]):
+        if terminator < desc_offset:
             return False
+        # Ruby/Sapphire placeholder slots (and index 0) may point to an empty 0xFF dummy desc.
+        if terminator == desc_offset or not any(rom[desc_offset:terminator]):
+            if 1 <= index <= 4:
+                return False
+            if index > 0 and rom[desc_offset] != 0xFF:
+                return False
     return True
 
 
@@ -246,9 +266,15 @@ def extract_tables(rom):
     }
     valid = sum(table["sanity_ok"] for table in tables.values())
     status = "OK" if valid == len(tables) else "PARTIAL" if valid else "NO_TABLES_FOUND"
+    variant = (
+        "firered-inplace" if code in FIRERED_CODES
+        else "emerald-inplace" if code == "BPEE"
+        else "ruby-inplace" if code == "AXVE"
+        else "sapphire-inplace"
+    )
     return dict(schema_version=1, rom_sha256=hashlib.sha256(rom).hexdigest(), rom_size=len(rom),
                 game_code=code, family="vanilla_inplace",
-                variant="firered-inplace" if code in FIRERED_CODES else "emerald-inplace",
+                variant=variant,
                 layout_version=LAYOUT, tables=tables, status=status,
                 runtime_config=_runtime_config(tables, code) if status == "OK" else None)
 

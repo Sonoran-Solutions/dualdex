@@ -115,3 +115,27 @@ For retail **Emerald (`BPEE`)**, **FireRed Rev 0 (`BPRE` rev 0)**, and **FireRed
   ROM directory, runs `rom_identify.py --json`, dispatches `vanilla_inplace_extract.py` /
   `cfru_extract.py` (with auto-detected FireRed Rev 0 `--base`) / `expansion_extract.py` (plus
   optional `rom_observe.py`), and emits sanitized JSON reports outside Git checkouts.
+
+## 5. Phase 0B Vanilla / In-Place Local Probe Findings
+
+Sanitized, ROM-free evidence manifests are committed under `tools/rom-evidence/evidence/`:
+
+- `vanilla-emerald.json` (`BPEE`, `a9dec84d…`), `emerald-kaizo.json` (`BPEE`, `ceb218cf…`),
+  `emerald-legacy-1_1_4.json` (`BPEE`, `9ca1c7be…`): all `6/6` tables extracted (`runtime_config`
+  valid, `gMoveNames` tolerates Kaizo's 2 in-place edited trailing-glyph rows within the <=5%
+  Gen III glyph-only guard). Opening-battle probe on Emerald & Emerald Kaizo confirmed
+  `gPlayerParty` (`0x020244EC`), `gEnemyParty` (`0x02024744`), and opening `gBattleMons`
+  (`0x02024084`, Torchic `280` vs Poochyena `288`).
+- `vanilla-firered-rev1.json` (`BPRE` Rev 1, `729041b9…`), `vanilla-leafgreen-v11.json` (`BPGE` V1.1,
+  `2f978f63…`): all `6/6` tables extracted (`runtime_config` valid); opening-battle probe confirmed
+  `gPlayerParty` (`0x02024284`), `gEnemyParty` (`0x0202402C`), and opening `gBattleMons`
+  (`0x02023BE4`, Bulbasaur `1` vs Charmander `4`), matching FireRed Rev 0.
+- `vanilla-ruby-v11.json` (`AXVE` V1.1, `0d809099…`), `vanilla-sapphire-rev2.json` (`AXPE` Rev 2,
+  `02ca4151…`): all `6/6` tables extracted (`runtime_config` valid with `349` items and empty `0xFF`
+  dummy placeholder descriptions). Literal-pool + Thumb `LDR` audit explains the legacy
+  `party-count-inside-party` waiver in `gamedata/gen3/ruby.json` / `sapphire.json`: the legacy
+  EWRAM offsets (`0x24490`/`0x2448C`/`0x246E8`/`0x246E4`) have `0` ROM literal hits; retail Ruby
+  and Sapphire store `gPlayerPartyCount` (`0x03004350`), `gPlayerParty` (`0x03004360`),
+  `gEnemyPartyCount` (`0x030045B8`), and `gEnemyParty` (`0x030045C0`) in **IWRAM** (plus static
+  `gSaveBlock1` at `0x02025734` EWRAM). Resolving that waiver cleanly requires adding IWRAM party
+  reader support to `GameMemoryConfig` / `pokemon_reader.c` in a dedicated native reader change.

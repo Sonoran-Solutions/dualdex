@@ -239,6 +239,7 @@ static const GameMemoryConfig CONFIG_GHOST_GREY = {
  *   - SetSaveBlocksPointers (0x0804c058) patches ASLR to 0 (00210021); 3-boot rom_observe pins gSaveBlock1Ptr=0x0202552C and stable EWRAM party globals.
  *
  * Notes:
+ *   Profile keeps isVerified=false and memoryLayoutVerified=false until a party-loaded (count>=1) runtime capture is observed (title/bedroom overworld count=0 observed).
  *   PC storage uses CFRU 25-box x 30-slot x 58-byte non-contiguous CompressedPokemon (gBoxPtrTable 0x09148930); opted out until native compressed PC reader exists.
  *   Battle globals remain null until full battle-mode captures are verified (battleStateReadVerified=false).
  *   storage_layout stays PKMN_STORAGE_CFRU_UNVERIFIED so ability slot and shiny state remain fail-closed (UNKNOWN) without Unbound-specific assumptions.
@@ -699,6 +700,7 @@ static const GameMemoryConfig CONFIG_POKEMON_LAZARUS = {
  *   - SetSaveBlocksPointers (0x0804c058) patches ASLR to 0 (00210021); 3-boot rom_observe pins gSaveBlock1Ptr=0x0202552C and stable EWRAM party globals.
  *
  * Notes:
+ *   Profile keeps isVerified=false and memoryLayoutVerified=false until a party-loaded (count>=1) runtime capture is observed (title/overworld count=0 observed).
  *   PC storage uses CFRU 25-box x 30-slot x 58-byte non-contiguous CompressedPokemon (gBoxPtrTable 0x09d0ee10); opted out until native compressed PC reader exists.
  *   Battle globals remain null until full battle-mode captures are verified (battleStateReadVerified=false).
  *   storage_layout stays PKMN_STORAGE_CFRU_UNVERIFIED so ability slot and shiny state remain fail-closed (UNKNOWN) without Unbound-specific assumptions.
@@ -731,11 +733,11 @@ static const GameMemoryConfig CONFIG_GS_CHRONICLES = {
  * Inherits: firered_rev0.json
  *
  * Evidence:
- *   - Phase 0B sanitized static & 3-boot stability evidence: tools/rom-evidence/evidence/pokemon-odyssey-4_1.json.
+ *   - Phase 0B sanitized static & 3-boot stability + live 2-mon party/SaveBlock1/PC-Box C-reader verification: tools/rom-evidence/evidence/pokemon-odyssey-4_1.json.
  *   - Exact ROM SHA-256 edbfda62690e299ed42c63e22f5849a86372514c69577cde8431ebdef362ecba (app/src/main/assets/profiles/pokemon_odyssey.json).
- *   - DecryptBoxMon (0x0803f8f8..0x0803f940) and GetSubstruct (0x0803f940..0x0803f9a0) match Unbound FIXED_GAEM_UNENCRYPTED byte-for-byte.
- *   - SetSaveBlocksPointers (0x0804c058) patches ASLR to 0 (00210021); 3-boot rom_observe pins gSaveBlock1Ptr=0x0202552C and gPokemonStoragePtr=0x02029314.
- *   - GetBoxMonDataAt (0x0808ba18) is unhooked vanilla FireRed 14-box x 30-slot x 80-byte storage at 0x02029318 with gBaseStats 0x08254784 and gSpeciesToNationalPokedexNum 0x08251FEE.
+ *   - DecryptBoxMon (0x0803f8f8..0x0803f940) and GetSubstruct (0x0803f940..0x0803f9a0) match Unbound FIXED_GAEM_UNENCRYPTED byte-for-byte; live 2-mon party (species 353/354, Lv 5, HP 24/24 & 23/23) decoded cleanly across 2 jittered boots via pokemon_read_player_party_gba.
+ *   - SetSaveBlocksPointers (0x0804c058) patches ASLR to 0 (00210021); live boots pin gSaveBlock1Ptr=0x0202552C and gPokemonStoragePtr=0x02029314.
+ *   - GetBoxMonDataAt (0x0808ba18) is unhooked vanilla FireRed 14-box x 30-slot x 80-byte storage at 0x02029318 with gBaseStats 0x08254784 and gSpeciesToNationalPokedexNum 0x08251FEE; verified PC_BOX_AVAILABLE via pokemon_read_pc_box_gba.
  *
  * Notes:
  *   Standard FireRed 14-box x 30-slot x 80-byte PC storage at fixed base 0x02029314 (ASLR patched to zero -> window 4) with unencrypted fixed-GAEM BoxPokemon.

@@ -4,6 +4,7 @@ import com.dualdex.pokemon.GameDataPackRegistry
 import com.dualdex.pokemon.MoveCategory
 import com.dualdex.pokemon.PokemonType
 import com.dualdex.pokemon.ReviewedCfruConfigs
+import com.dualdex.pokemon.RuntimeRomDataPack
 import com.dualdex.pokemon.SpeciesInfo
 import com.dualdex.romhack.RomHackProfile
 import org.json.JSONArray
@@ -302,6 +303,33 @@ internal object TierBCalcInputs {
         857, 859, 860, 868, 872, 878, 884, 885, 886, 891
     )
 
+    /**
+     * Strictly audited CFRU ROM-internal ordinary single-hit move IDs (157 moves), cross-checked
+     * directly against `gBattleMoves` effect/power/type/split bytes on Unbound v2.1.1.1,
+     * Radical Red v4.10, and GS Chronicles v2.7.6 (and Odyssey v4.1 for IDs < 355).
+     *
+     * Used whenever a CFRU profile is backed by a ROM-hydrated [RuntimeRomDataPack] (whose move
+     * IDs are CFRU ROM-internal rather than National/Expansion IDs), preventing CFRU-internal
+     * multi-hit / variable-power / special-effect moves (e.g. 437 Dual Chop, 438 Double Hit,
+     * 440 Acrobatics, 421 Storm Throw, 422 Venoshock, 430 Payback, 436 Hex, 454 Wake-Up Slap,
+     * 460 Brine, 482 Stored Power, 503 Round, 555/556 Fusion Flare/Bolt, 572 Thousand Arrows,
+     * 585 Darkest Lariat) from being misadmitted under National ID numbers.
+     */
+    internal val cfruOrdinaryHitMoveIds: Set<Int> = setOf(
+        1, 2, 5, 7, 8, 9, 10, 17, 21, 22, 25, 33, 34, 40, 44, 51,
+        52, 53, 55, 56, 58, 59, 60, 61, 62, 64, 65, 75, 84, 85, 88, 93,
+        94, 98, 122, 124, 126, 127, 129, 152, 157, 158, 161, 163, 177, 181, 183, 185,
+        188, 189, 196, 209, 211, 223, 224, 225, 231, 232, 238, 242, 245, 246, 247, 249,
+        257, 276, 295, 299, 304, 305, 309, 314, 315, 317, 318, 324, 325, 330, 332, 337,
+        341, 342, 345, 348, 351, 352, 356, 357, 358, 359, 362, 363, 365, 366, 367, 368,
+        369, 370, 372, 373, 374, 375, 378, 379, 381, 382, 383, 384, 385, 387, 388, 389,
+        390, 391, 396, 397, 398, 399, 400, 401, 403, 404, 413, 417, 418, 419, 424, 428,
+        429, 431, 432, 433, 434, 449, 455, 459, 461, 463, 464, 473, 493, 512, 517, 531,
+        537, 549, 550, 551, 559, 575, 593, 595, 596, 607, 610, 737, 753
+    )
+
+    private const val ODYSSEY_MAX_AUDITED_MOVE_ID = 354
+
     /** Exact 18 modern types (excludes Stellar and any unknown/custom type). */
     private val modernTypes: Set<PokemonType> = setOf(
         PokemonType.NORMAL, PokemonType.FIGHTING, PokemonType.FLYING, PokemonType.POISON,
@@ -360,10 +388,10 @@ internal object TierBCalcInputs {
             maxPower = EXPANSION_MAX_POWER,
             allowSandWeather = true,
             allowExpansionModifiers = true,
+            isCfru = false,
             limitations = limitations,
             activeRomSha256 = activeRomSha256
         ) ?: return null
-
         val weatherName = when (validated.weather) {
             TierBWeather.NONE -> "None"
             TierBWeather.RAIN -> "Rain"
@@ -457,6 +485,7 @@ internal object TierBCalcInputs {
             maxPower = CFRU_MAX_POWER,
             allowSandWeather = false,
             allowExpansionModifiers = false,
+            isCfru = true,
             limitations = limitations,
             activeRomSha256 = activeRomSha256
         ) ?: return null
@@ -571,6 +600,7 @@ internal object TierBCalcInputs {
         maxPower: Int,
         allowSandWeather: Boolean,
         allowExpansionModifiers: Boolean,
+        isCfru: Boolean,
         limitations: MutableSet<CalcLimitation>,
         activeRomSha256: String? = null
     ): ValidatedCommon? {
@@ -601,13 +631,18 @@ internal object TierBCalcInputs {
 
         // Strictly gate on the reviewed ordinary single-hit allowlist and verified move category;
         // status, unverified-category, zero-power, variable-power, multi-hit, defense-swap, recoil,
-        // and unreviewed moves fail closed.
+        // and unreviewed moves fail closed. Hydrated CFRU ROM packs use CFRU-internal move IDs
+        // (distinct from National/Expansion IDs), and Odyssey custom moves (>= 355) are refused.
         val normalizedMoveName = move.name.trim().lowercase()
         val expansionMoveFlags = expansionOrdinaryMoveFlagsByName[normalizedMoveName]
+        val allowedMoveIds = if (isCfru && pack is RuntimeRomDataPack) cfruOrdinaryHitMoveIds else ordinaryHitMoveIds
+        val isOdysseyCustomMove = isCfru &&
+            profile.id.equals("pokemon_odyssey", ignoreCase = true) &&
+            move.id > ODYSSEY_MAX_AUDITED_MOVE_ID
         val moveAllowed = if (allowExpansionModifiers) {
             expansionMoveFlags != null
         } else {
-            move.id in ordinaryHitMoveIds
+            !isOdysseyCustomMove && move.id in allowedMoveIds
         }
         if (!moveAllowed || !move.categoryVerified ||
             move.category == MoveCategory.STATUS || move.power !in 2..maxPower

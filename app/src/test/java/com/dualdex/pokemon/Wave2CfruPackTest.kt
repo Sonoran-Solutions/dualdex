@@ -19,9 +19,9 @@ import org.junit.Test
 
 /**
  * Pure JVM, ROM-free verification for the Wave 2 CFRU pack:
- * - Pokemon Radical Red v4.10 (`gameId=7`)
- * - Pokemon GS Chronicles v2.7.6 (`gameId=16`)
- * - Pokemon Odyssey v4.1 (`gameId=17`)
+ * - Pokemon Radical Red v4.10 (`gameId=7`, SHA-256 pinned, profile stays unverified until party-loaded capture)
+ * - Pokemon GS Chronicles v2.7.6 (`gameId=16`, SHA-256 pinned, profile stays unverified until party-loaded capture)
+ * - Pokemon Odyssey v4.1 (`gameId=17`, live 2-mon party + SaveBlock1 + PC Box verified)
  */
 class Wave2CfruPackTest {
     private fun repositoryRoot(): File =
@@ -86,29 +86,40 @@ class Wave2CfruPackTest {
     }
 
     @Test
-    fun bundledProfilesMatchVerifiedWave2CfruContract() {
-        val expected = listOf(
+    fun bundledProfilesReflectHonestPartyLoadedVerificationContract() {
+        val odyssey = bundledProfile("pokemon_odyssey")
+        assertEquals(17, odyssey.gameId)
+        assertEquals(listOf(ReviewedCfruConfigs.POKEMON_ODYSSEY_4_1_SHA256), odyssey.sha256Hashes)
+        assertTrue("pokemon_odyssey has live 2-mon party + PC Box runtime proof", odyssey.isVerified)
+        assertTrue("pokemon_odyssey memoryLayoutVerified", odyssey.memoryLayoutVerified)
+        assertFalse("pokemon_odyssey battleStateReadVerified must stay false", odyssey.battleStateReadVerified)
+        assertFalse(odyssey.battleUiVerified)
+        assertFalse(odyssey.interactiveControlsVerified)
+        assertEquals(0x02024284, odyssey.playerPartyOffset)
+        assertEquals(0x0202402C, odyssey.enemyPartyOffset)
+
+        val odCap = CalcCapabilityPolicy.capabilityFor(odyssey)
+        assertNotNull(odCap)
+        assertEquals(CalcRuleset.CFRU_TIER_B, odCap!!.ruleset)
+        assertEquals(CalcSupport.ESTIMATED, odCap.ceiling)
+        assertEquals(listOf(CalcLimitation.TIER_B_ESTIMATED_ENGINE), odCap.alwaysLimitations)
+
+        // Radical Red 4.10 and GS Chronicles 2.7.6 keep SHA-256 + native gameId pins,
+        // but honestly stay isVerified=false / memoryLayoutVerified=false until party-loaded capture.
+        val pendingPartyProfiles = listOf(
             Triple("radical_red", 7, ReviewedCfruConfigs.RADICAL_RED_4_10_SHA256),
-            Triple("gs_chronicles", 16, ReviewedCfruConfigs.GS_CHRONICLES_2_7_6_SHA256),
-            Triple("pokemon_odyssey", 17, ReviewedCfruConfigs.POKEMON_ODYSSEY_4_1_SHA256)
+            Triple("gs_chronicles", 16, ReviewedCfruConfigs.GS_CHRONICLES_2_7_6_SHA256)
         )
-        for ((id, gameId, hash) in expected) {
+        for ((id, gameId, hash) in pendingPartyProfiles) {
             val profile = bundledProfile(id)
             assertEquals("$id gameId", gameId, profile.gameId)
             assertEquals("$id sha256Hashes", listOf(hash), profile.sha256Hashes)
-            assertTrue("$id isVerified", profile.isVerified)
-            assertTrue("$id memoryLayoutVerified", profile.memoryLayoutVerified)
+            assertFalse("$id must stay isVerified=false pending party-loaded capture", profile.isVerified)
+            assertFalse("$id must stay memoryLayoutVerified=false pending party-loaded capture", profile.memoryLayoutVerified)
             assertFalse("$id battleStateReadVerified must stay false", profile.battleStateReadVerified)
-            assertFalse("$id battleUiVerified must stay false", profile.battleUiVerified)
-            assertFalse("$id interactiveControlsVerified must stay false", profile.interactiveControlsVerified)
             assertEquals("$id playerPartyOffset", 0x02024284, profile.playerPartyOffset)
             assertEquals("$id enemyPartyOffset", 0x0202402C, profile.enemyPartyOffset)
-
-            val cap = CalcCapabilityPolicy.capabilityFor(profile)
-            assertNotNull("$id capability", cap)
-            assertEquals(CalcRuleset.CFRU_TIER_B, cap!!.ruleset)
-            assertEquals(CalcSupport.ESTIMATED, cap.ceiling)
-            assertEquals(listOf(CalcLimitation.TIER_B_ESTIMATED_ENGINE), cap.alwaysLimitations)
+            assertNull("$id must stay calculator-refused while unverified", CalcCapabilityPolicy.capabilityFor(profile))
         }
     }
 
@@ -150,123 +161,231 @@ class Wave2CfruPackTest {
     }
 
     @Test
-    fun radicalRedAndGsChroniclesAuthorizeOrdinaryCfruHitsAndRequireExactHash() {
-        for (id in listOf("radical_red", "gs_chronicles")) {
-            val profile = bundledProfile(id)
-            val request = DamageCalculationRequest(
-                attacker = CalcPokemonInput("Charizard", level = 50),
-                defender = CalcPokemonInput("Venusaur", level = 50),
-                move = CalcMoveInput("Flamethrower")
-            )
-            val ready = CalcRequestBoundary.build(profile, exactTrust(profile), request)
-            assertTrue("$id should authorize ordinary Singles hit, got $ready", ready is CalcRequestOutcome.Ready)
-            val verdict = (ready as CalcRequestOutcome.Ready).verdict
-            assertEquals(CalcRuleset.CFRU_TIER_B, verdict.ruleset)
-            assertEquals(CalcSupport.ESTIMATED, verdict.support)
+    fun hydratedCfruPackUsesCfruInternalMoveIdsAndRejectsNonOrdinaryCfruMoves() {
+        val verifiedRr = bundledProfile("radical_red").copy(
+            isVerified = true,
+            memoryLayoutVerified = true
+        )
+        val sha = ReviewedCfruConfigs.RADICAL_RED_4_10_SHA256
+        val hydratedCfruPack = RuntimeRomDataPack(
+            romSha256 = sha,
+            id = "radical_red_4_10_runtime",
+            generation = 8,
+            hasFairyType = true,
+            hasPhysicalSpecialSplit = true,
+            speciesById = mapOf(
+                6 to SpeciesInfo(6, "Charizard", PokemonType.FIRE, PokemonType.FLYING, 78, 84, 78, 109, 85, 100),
+                3 to SpeciesInfo(3, "Venusaur", PokemonType.GRASS, PokemonType.POISON, 80, 82, 83, 100, 100, 80),
+                149 to SpeciesInfo(149, "Dragonite", PokemonType.DRAGON, PokemonType.FLYING, 91, 134, 95, 100, 100, 80)
+            ),
+            // CFRU-internal move IDs (distinct from National/Expansion IDs for Gen 4-8 moves!).
+            movesById = mapOf(
+                53 to MoveInfo(53, "Flamethrower", PokemonType.FIRE, MoveCategory.SPECIAL, 90, 100, 15, categoryVerified = true),
+                461 to MoveInfo(461, "Moonblast", PokemonType.FAIRY, MoveCategory.SPECIAL, 95, 100, 15, categoryVerified = true),
+                // Non-ordinary CFRU internal IDs that collided with National ordinaryHitMoveIds!
+                421 to MoveInfo(421, "Storm Throw", PokemonType.FIGHTING, MoveCategory.PHYSICAL, 60, 100, 10, categoryVerified = true),
+                437 to MoveInfo(437, "Dual Chop", PokemonType.DRAGON, MoveCategory.PHYSICAL, 40, 90, 15, categoryVerified = true),
+                438 to MoveInfo(438, "Double Hit", PokemonType.NORMAL, MoveCategory.PHYSICAL, 35, 90, 10, categoryVerified = true),
+                440 to MoveInfo(440, "Acrobatics", PokemonType.FLYING, MoveCategory.PHYSICAL, 55, 100, 15, categoryVerified = true),
+                482 to MoveInfo(482, "Stored Power", PokemonType.PSYCHIC, MoveCategory.SPECIAL, 20, 100, 10, categoryVerified = true),
+                585 to MoveInfo(585, "Darkest Lariat", PokemonType.DARK, MoveCategory.PHYSICAL, 85, 100, 10, categoryVerified = true)
+            ),
+            itemsById = emptyMap(),
+            typeChart = null
+        )
+
+        GameDataPackRegistry.registerRuntimePack(sha, hydratedCfruPack)
+        try {
+            val trust = exactTrust(verifiedRr)
+
+            // Valid CFRU internal ordinary moves (53 Flamethrower, 461 Moonblast) succeed!
+            for (goodMove in listOf("Flamethrower", "Moonblast")) {
+                val res = CalcRequestBoundary.build(
+                    verifiedRr,
+                    trust,
+                    DamageCalculationRequest(
+                        attacker = CalcPokemonInput("Charizard", level = 50),
+                        defender = CalcPokemonInput("Dragonite", level = 50),
+                        move = CalcMoveInput(goodMove)
+                    )
+                )
+                assertTrue("Hydrated CFRU move $goodMove should authorize, got $res", res is CalcRequestOutcome.Ready)
+                val verdict = (res as CalcRequestOutcome.Ready).verdict
+                assertEquals(CalcRuleset.CFRU_TIER_B, verdict.ruleset)
+                assertEquals(CalcSupport.ESTIMATED, verdict.support)
+            }
+
+            // Non-ordinary CFRU internal move IDs MUST fail closed with TIER_B_MOVE_NOT_MODELLED!
+            for (badMove in listOf("Storm Throw", "Dual Chop", "Double Hit", "Acrobatics", "Stored Power", "Darkest Lariat")) {
+                val res = CalcRequestBoundary.build(
+                    verifiedRr,
+                    trust,
+                    DamageCalculationRequest(
+                        attacker = CalcPokemonInput("Charizard", level = 50),
+                        defender = CalcPokemonInput("Venusaur", level = 50),
+                        move = CalcMoveInput(badMove)
+                    )
+                )
+                assertTrue("CFRU non-ordinary internal move $badMove must fail closed", res is CalcRequestOutcome.Refused)
+                assertTrue(
+                    "Expected TIER_B_MOVE_NOT_MODELLED for $badMove",
+                    CalcLimitation.TIER_B_MOVE_NOT_MODELLED in
+                        (res as CalcRequestOutcome.Refused).verdict.blockingLimitations
+                )
+            }
 
             // Without exact SHA-256 trust, Tier-B fails closed.
-            val untrusted = CalcRequestBoundary.build(profile, null, request)
-            assertTrue("$id must refuse untrusted session", untrusted is CalcRequestOutcome.Refused)
+            val untrusted = CalcRequestBoundary.build(
+                verifiedRr,
+                null,
+                DamageCalculationRequest(
+                    attacker = CalcPokemonInput("Charizard", level = 50),
+                    defender = CalcPokemonInput("Venusaur", level = 50),
+                    move = CalcMoveInput("Flamethrower")
+                )
+            )
+            assertTrue("Untrusted CFRU session must fail closed", untrusted is CalcRequestOutcome.Refused)
             assertTrue(
                 CalcLimitation.TIER_B_ROM_NOT_EXACT_VERIFIED in
                     (untrusted as CalcRequestOutcome.Refused).verdict.blockingLimitations
             )
+        } finally {
+            GameDataPackRegistry.clearRuntimePack(sha)
         }
     }
 
     @Test
-    fun pokemonOdysseyFailsClosedOnAetherSpeciesMovesAlteredMatchupsAndFairyWhileAllowingUnmodifiedHits() {
+    fun hydratedPokemonOdysseyPackFailsClosedOnCustomMovesAetherAndAlteredMatchups() {
         val odyssey = bundledProfile("pokemon_odyssey")
+        val sha = ReviewedCfruConfigs.POKEMON_ODYSSEY_4_1_SHA256
         val trust = exactTrust(odyssey)
 
-        // 1. Unmodified standard matchup (Fire -> Grass/Poison) authorizes cleanly as CFRU_TIER_B ESTIMATED.
-        val unmodified = CalcRequestBoundary.build(
-            odyssey,
-            trust,
-            DamageCalculationRequest(
-                attacker = CalcPokemonInput("Charizard", level = 50),
-                defender = CalcPokemonInput("Venusaur", level = 50),
-                move = CalcMoveInput("Flamethrower")
-            )
+        // Hydrated production-shape Odyssey RuntimeRomDataPack (GEN3_TYPE_MAP maps 0x09 -> NORMAL,
+        // hasFairyType = false, typeChart = null, internal Odyssey species/move IDs).
+        val hydratedOdysseyPack = RuntimeRomDataPack(
+            romSha256 = sha,
+            id = "pokemon_odyssey_4_1_runtime",
+            generation = 3,
+            hasFairyType = false,
+            hasPhysicalSpecialSplit = true,
+            speciesById = mapOf(
+                3 to SpeciesInfo(3, "Venusaur", PokemonType.GRASS, PokemonType.POISON, 80, 82, 83, 100, 100, 80),
+                6 to SpeciesInfo(6, "Charizard", PokemonType.FIRE, PokemonType.FLYING, 78, 84, 78, 109, 85, 100),
+                9 to SpeciesInfo(9, "Blastoise", PokemonType.WATER, null, 79, 83, 100, 85, 105, 78),
+                36 to SpeciesInfo(36, "Clefable", PokemonType.NORMAL, null, 95, 70, 73, 95, 90, 60),    // Odyssey Type 9 Aether
+                65 to SpeciesInfo(65, "Alakazam", PokemonType.PSYCHIC, null, 55, 50, 45, 135, 95, 120),
+                144 to SpeciesInfo(144, "Articuno", PokemonType.ICE, PokemonType.FLYING, 90, 85, 100, 95, 125, 85),
+                150 to SpeciesInfo(150, "Mewtwo", PokemonType.NORMAL, null, 106, 110, 90, 154, 90, 130), // Odyssey Type 9 Aether
+                248 to SpeciesInfo(248, "Tyranitar", PokemonType.ROCK, PokemonType.DARK, 100, 134, 110, 95, 100, 61)
+            ),
+            movesById = mapOf(
+                53 to MoveInfo(53, "Flamethrower", PokemonType.FIRE, MoveCategory.SPECIAL, 90, 100, 15, categoryVerified = true),
+                94 to MoveInfo(94, "Psychic", PokemonType.PSYCHIC, MoveCategory.SPECIAL, 90, 100, 10, categoryVerified = true),
+                129 to MoveInfo(129, "Swift", PokemonType.NORMAL, MoveCategory.SPECIAL, 60, 100, 20, categoryVerified = true), // Odyssey Type 9 Aether
+                188 to MoveInfo(188, "Sludge Bomb", PokemonType.POISON, MoveCategory.SPECIAL, 90, 100, 10, categoryVerified = true),
+                242 to MoveInfo(242, "Crunch", PokemonType.DARK, MoveCategory.PHYSICAL, 80, 100, 15, categoryVerified = true),
+                // Odyssey custom moves >= 355 (including 404/424 multi-hit moves that are ordinary on RR/GSC!)
+                404 to MoveInfo(404, "OdysseyMultiA", PokemonType.BUG, MoveCategory.PHYSICAL, 40, 100, 15, categoryVerified = true),
+                424 to MoveInfo(424, "OdysseyMultiB", PokemonType.FIRE, MoveCategory.PHYSICAL, 40, 100, 15, categoryVerified = true),
+                444 to MoveInfo(444, "OdysseyMultiC", PokemonType.ROCK, MoveCategory.PHYSICAL, 40, 100, 15, categoryVerified = true),
+                461 to MoveInfo(461, "OdysseyCustom461", PokemonType.WATER, MoveCategory.SPECIAL, 90, 100, 15, categoryVerified = true)
+            ),
+            itemsById = emptyMap(),
+            typeChart = null
         )
-        assertTrue("Unmodified Odyssey matchup should authorize, got $unmodified", unmodified is CalcRequestOutcome.Ready)
-        assertEquals(CalcRuleset.CFRU_TIER_B, (unmodified as CalcRequestOutcome.Ready).verdict.ruleset)
 
-        // 2. Odyssey Type 9 (Aether) species (Clefable #36, Mewtwo #150) fail closed.
-        for (aetherSpecies in listOf("Clefable", "Mewtwo")) {
-            val res = CalcRequestBoundary.build(
+        GameDataPackRegistry.registerRuntimePack(sha, hydratedOdysseyPack)
+        try {
+            // 1. Unmodified standard <355 matchup (Fire -> Grass/Poison) authorizes cleanly.
+            val unmodified = CalcRequestBoundary.build(
                 odyssey,
                 trust,
                 DamageCalculationRequest(
                     attacker = CalcPokemonInput("Charizard", level = 50),
-                    defender = CalcPokemonInput(aetherSpecies, level = 50),
+                    defender = CalcPokemonInput("Venusaur", level = 50),
                     move = CalcMoveInput("Flamethrower")
                 )
             )
-            assertTrue("Odyssey Aether species $aetherSpecies must fail closed", res is CalcRequestOutcome.Refused)
-            assertTrue(
-                CalcLimitation.UNREPRESENTABLE_TYPE_NOT_MODELLED in
-                    (res as CalcRequestOutcome.Refused).verdict.blockingLimitations
-            )
-        }
+            assertTrue("Unmodified hydrated Odyssey matchup should authorize, got $unmodified", unmodified is CalcRequestOutcome.Ready)
+            assertEquals(CalcRuleset.CFRU_TIER_B, (unmodified as CalcRequestOutcome.Ready).verdict.ruleset)
 
-        // 3. Odyssey Type 9 (Aether) ordinary-hit moves (Swift #129, Bullet Punch #418) fail closed.
-        for (aetherMove in listOf("Swift", "Bullet Punch")) {
-            val res = CalcRequestBoundary.build(
+            // 2. ALL Odyssey custom moves >= 355 fail closed with TIER_B_MOVE_NOT_MODELLED!
+            for (customMove in listOf("OdysseyMultiA", "OdysseyMultiB", "OdysseyMultiC", "OdysseyCustom461")) {
+                val res = CalcRequestBoundary.build(
+                    odyssey,
+                    trust,
+                    DamageCalculationRequest(
+                        attacker = CalcPokemonInput("Charizard", level = 50),
+                        defender = CalcPokemonInput("Venusaur", level = 50),
+                        move = CalcMoveInput(customMove)
+                    )
+                )
+                assertTrue("Odyssey custom move $customMove (>=355) must fail closed", res is CalcRequestOutcome.Refused)
+                assertTrue(
+                    CalcLimitation.TIER_B_MOVE_NOT_MODELLED in
+                        (res as CalcRequestOutcome.Refused).verdict.blockingLimitations
+                )
+            }
+
+            // 3. Odyssey Type 9 (Aether) internal species (36 Clefable, 150 Mewtwo) fail closed on hydrated pack!
+            for (aetherSpecies in listOf("Clefable", "Mewtwo")) {
+                val res = CalcRequestBoundary.build(
+                    odyssey,
+                    trust,
+                    DamageCalculationRequest(
+                        attacker = CalcPokemonInput("Charizard", level = 50),
+                        defender = CalcPokemonInput(aetherSpecies, level = 50),
+                        move = CalcMoveInput("Flamethrower")
+                    )
+                )
+                assertTrue("Hydrated Odyssey Aether species $aetherSpecies must fail closed", res is CalcRequestOutcome.Refused)
+                assertTrue(
+                    CalcLimitation.UNREPRESENTABLE_TYPE_NOT_MODELLED in
+                        (res as CalcRequestOutcome.Refused).verdict.blockingLimitations
+                )
+            }
+
+            // 4. Odyssey Type 9 (Aether) internal move (129 Swift) fails closed on hydrated pack!
+            val aetherMoveRes = CalcRequestBoundary.build(
                 odyssey,
                 trust,
                 DamageCalculationRequest(
                     attacker = CalcPokemonInput("Charizard", level = 50),
                     defender = CalcPokemonInput("Blastoise", level = 50),
-                    move = CalcMoveInput(aetherMove)
+                    move = CalcMoveInput("Swift")
                 )
             )
-            assertTrue("Odyssey Aether move $aetherMove must fail closed", res is CalcRequestOutcome.Refused)
+            assertTrue("Hydrated Odyssey Aether move Swift must fail closed", aetherMoveRes is CalcRequestOutcome.Refused)
             assertTrue(
                 CalcLimitation.UNREPRESENTABLE_TYPE_NOT_MODELLED in
-                    (res as CalcRequestOutcome.Refused).verdict.blockingLimitations
+                    (aetherMoveRes as CalcRequestOutcome.Refused).verdict.blockingLimitations
             )
-        }
 
-        // 4. Odyssey altered non-Aether matchups (Poison->Water, Psychic->Ice, Dark->Ice) fail closed.
-        // Uses non-Aether defenders (Blastoise #9, Articuno #144) so the altered-matchup guard itself is exercised.
-        val alteredRequests = listOf(
-            Triple("Venusaur", "Blastoise", "Sludge Bomb"), // Poison -> Water (2.0x in Odyssey vs 1.0x CFRU)
-            Triple("Alakazam", "Articuno", "Psychic"),      // Psychic -> Ice (0.5x in Odyssey vs 1.0x CFRU)
-            Triple("Tyranitar", "Articuno", "Crunch")       // Dark -> Ice (0.5x in Odyssey vs 1.0x CFRU)
-        )
-        for ((atk, def, move) in alteredRequests) {
-            val res = CalcRequestBoundary.build(
-                odyssey,
-                trust,
-                DamageCalculationRequest(
-                    attacker = CalcPokemonInput(atk, level = 50),
-                    defender = CalcPokemonInput(def, level = 50),
-                    move = CalcMoveInput(move)
+            // 5. Odyssey altered non-Aether matchups (Poison->Water, Psychic->Ice, Dark->Ice) fail closed on hydrated pack!
+            val alteredRequests = listOf(
+                Triple("Venusaur", "Blastoise", "Sludge Bomb"), // Poison -> Water (2.0x in Odyssey vs 1.0x CFRU)
+                Triple("Alakazam", "Articuno", "Psychic"),      // Psychic -> Ice (0.5x in Odyssey vs 1.0x CFRU)
+                Triple("Tyranitar", "Articuno", "Crunch")       // Dark -> Ice (0.5x in Odyssey vs 1.0x CFRU)
+            )
+            for ((atk, def, move) in alteredRequests) {
+                val res = CalcRequestBoundary.build(
+                    odyssey,
+                    trust,
+                    DamageCalculationRequest(
+                        attacker = CalcPokemonInput(atk, level = 50),
+                        defender = CalcPokemonInput(def, level = 50),
+                        move = CalcMoveInput(move)
+                    )
                 )
-            )
-            assertTrue("Odyssey altered matchup $move ($atk -> $def) must fail closed", res is CalcRequestOutcome.Refused)
-            assertTrue(
-                CalcLimitation.UNREPRESENTABLE_TYPE_NOT_MODELLED in
-                    (res as CalcRequestOutcome.Refused).verdict.blockingLimitations
-            )
+                assertTrue("Hydrated Odyssey altered matchup $move ($atk -> $def) must fail closed", res is CalcRequestOutcome.Refused)
+                assertTrue(
+                    CalcLimitation.UNREPRESENTABLE_TYPE_NOT_MODELLED in
+                        (res as CalcRequestOutcome.Refused).verdict.blockingLimitations
+                )
+            }
+        } finally {
+            GameDataPackRegistry.clearRuntimePack(sha)
         }
-
-        // 5. Fairy move fails closed because Odyssey has no Fairy type.
-        val fairyRes = CalcRequestBoundary.build(
-            odyssey,
-            trust,
-            DamageCalculationRequest(
-                attacker = CalcPokemonInput("Alakazam", level = 50),
-                defender = CalcPokemonInput("Dragonite", level = 50),
-                move = CalcMoveInput("Dazzling Gleam")
-            )
-        )
-        assertTrue("Odyssey must refuse Fairy moves", fairyRes is CalcRequestOutcome.Refused)
-        assertTrue(
-            CalcLimitation.UNREPRESENTABLE_TYPE_NOT_MODELLED in
-                (fairyRes as CalcRequestOutcome.Refused).verdict.blockingLimitations
-        )
     }
 
     private fun buildSyntheticSparseCfruRom(): ByteArray {

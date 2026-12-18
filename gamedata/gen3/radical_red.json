@@ -12,6 +12,7 @@
     "SetSaveBlocksPointers (0x0804c058) patches ASLR to 0 (00210021); 3-boot rom_observe pins gSaveBlock1Ptr=0x0202552C and stable EWRAM party globals."
   ],
   "notes": [
+    "Profile keeps isVerified=false and memoryLayoutVerified=false until a party-loaded (count>=1) runtime capture is observed (title/bedroom overworld count=0 observed).",
     "PC storage uses CFRU 25-box x 30-slot x 58-byte non-contiguous CompressedPokemon (gBoxPtrTable 0x09148930); opted out until native compressed PC reader exists.",
     "Battle globals remain null until full battle-mode captures are verified (battleStateReadVerified=false).",
     "storage_layout stays PKMN_STORAGE_CFRU_UNVERIFIED so ability slot and shiny state remain fail-closed (UNKNOWN) without Unbound-specific assumptions."

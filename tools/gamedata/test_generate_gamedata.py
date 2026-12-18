@@ -456,9 +456,47 @@ class PcStorageTest(GamedataFixture):
                 cfg = self.resolved(game)
                 self.assertEqual(tuple(cfg.get(name) for name in g.PC_STORAGE_FIELDS),
                                  (pointer, base, aslr, 0x83D0, 0, 4, 14, 30, 80))
-        for game in ('unbound', 'ghost_grey', 'radical_red', 'gs_chronicles', 'leafgreen', 'heart_and_soul_2_0_5', 'rowe_2_1_9_1'):
+        for game in ('unbound', 'radical_red', 'gs_chronicles'):
+            with self.subTest(game=game):
+                cfg = self.resolved(game)
+                self.assertEqual(tuple(cfg.get(name) for name in g.PC_STORAGE_FIELDS),
+                                 (0x03005010, 0x02029314, 4, 0x8128, 0, 4, 25, 30, 58))
+                self.assertEqual(tuple(cfg.get(name) for name in g.PC_BOX_SEGMENT_FIELDS),
+                                 (19, 0x0203CB44, 22, 0x02027434, 24, 0x02024638))
+                for species_field in g.PC_SPECIES_FIELDS:
+                    self.assertIsNone(cfg.get(species_field))
+        for game in ('ghost_grey', 'leafgreen', 'heart_and_soul_2_0_5', 'rowe_2_1_9_1'):
             with self.subTest(game=game):
                 self.assertIsNone(self.resolved(game).get('pokemon_storage_ptr_gba_address'))
+
+    def test_cfru_compressed_pc_storage_validation(self):
+        for field, value, error in (
+            ('pc_box_mon_stride', 57, 'pc_box_mon_stride must be 80 or 58'),
+            ('pokemon_storage_aslr_range', 8, 'requires a fixed EWRAM base'),
+            ('storage_layout', 'PKMN_STORAGE_VANILLA_GEN3', 'requires PKMN_STORAGE_CFRU'),
+            ('pc_box_species_info_gba_address', {'gba': '0x08254784'}, 'must omit vanilla Gen 3 ROM species tables'),
+            ('pokemon_storage_size', 33063, 'segment 0 dimensions and offsets must fit'),
+            ('pc_box_segment1_start_box', None, 'must be declared together'),
+            ('pc_box_segment2_start_box', 19, 'must be strictly increasing'),
+            ('pc_box_segment3_start_box', 25, 'must be strictly increasing'),
+            ('pc_box_segment3_gba_address', {'gba': '0x0202463A'}, 'must be 4-byte aligned'),
+            ('pc_box_segment1_gba_address', {'gba': '0x0203EBA0'}, 'runs past the end of EWRAM'),
+            ('pc_box_segment3_gba_address', {'gba': '0x02029400'}, 'overlap in EWRAM'),
+            ('pc_box_rev1_rom_shift', 0x70, 'must omit vanilla Gen 3 ROM species tables and revision shift'),
+        ):
+            with self.subTest(field=field):
+                shutil.copy(g.CONFIG_DIR / 'unbound.json', self.dir / 'unbound.json')
+                self.set_field('unbound', field, value)
+                self.assert_rejected(error)
+        # Omitted middle segment followed by a later segment must fail closed.
+        shutil.copy(g.CONFIG_DIR / 'unbound.json', self.dir / 'unbound.json')
+        self.set_field('unbound', 'pc_box_segment2_start_box', None)
+        self.set_field('unbound', 'pc_box_segment2_gba_address', None)
+        self.assert_rejected('cannot be declared after an omitted segment')
+        # 80-byte vanilla storage must reject extra segment declarations.
+        self.set_field('firered_rev0', 'pc_box_segment1_start_box', 10)
+        self.set_field('firered_rev0', 'pc_box_segment1_gba_address', {'gba': '0x0203CB44'})
+        self.assert_rejected('80-byte PC storage must be contiguous')
 
     def test_pc_layout_cannot_be_inherited_implicitly(self):
         self.edit('ghost_grey', lambda cfg: cfg['fields'].pop('pokemon_storage_ptr_gba_address'))

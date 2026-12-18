@@ -21,7 +21,9 @@ data class PcBoxSlot(
         get() = if (abilityId == 0) "None" else abilityId?.let(HnsAbilityRegistry::canonicalTitleCaseName)
 
     fun speciesName(pack: GameDataPack): String =
-        nationalDex?.let { pack.getSpeciesByNationalDex(it)?.name } ?: "Species #${pokemon?.species ?: 0}"
+        nationalDex?.let { pack.getSpeciesByNationalDex(it)?.name }
+            ?: pokemon?.species?.takeIf { it > 0 }?.let { pack.getSpeciesByRomSpeciesId(it)?.name }
+            ?: "Species #${pokemon?.species ?: 0}"
 }
 
 data class PcBoxSnapshot(

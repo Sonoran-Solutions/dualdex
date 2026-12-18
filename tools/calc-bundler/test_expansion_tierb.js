@@ -267,14 +267,24 @@ test('Fur Coat doubles Physical Defense only', () => {
   assert.deepEqual(spec.damage, refRolls(baseFormula(50, 80, 120, 100), []));
 });
 
-test('Sandstorm boosts Rock defender SpDef 1.5x before Assault Vest / Eviolite', () => {
+test('Sandstorm composes Rock defender SpDef 1.5x inside defenseModifier with Assault Vest / Eviolite', () => {
   const sandRockAv = expectSuccess(runReq({
     category: 'Special', moveType: 'Electric', weather: 'Sand',
     attackerTypes: ['Normal'], defenderTypes: ['Rock'],
     spAttack: 150, spDefense: 101, defenderItem: 'Assault Vest',
-  }), 'sand rock AV');
-  // 101 -> halfDown(6144, 101) = 151 -> halfDown(6144, 151) = 226
-  assert.deepEqual(sandRockAv.damage, refRolls(baseFormula(50, 80, 150, 226), []));
+  }), 'sand rock AV 101');
+  // UQ4.12 accumulator: 1.5 * 1.5 = 2.25 (9216); halfDown(9216, 101) = 227 (not sequential 226)
+  assert.deepEqual(sandRockAv.damage, refRolls(baseFormula(50, 80, 150, 227), []));
+
+  // Regression: Sandstorm + Rock + Assault Vest at Sp.Def 51 (halfDown(9216, 51) = 115, not sequential 114).
+  // Lv50, 90 BP, 150 SpA, 2x SE: base(115) = floor(22*90*150/115/50)+2 = 53 -> 2x = 106 (vs 54 -> 108 at Def 114).
+  const sandRockAv51 = expectSuccess(runReq({
+    category: 'Special', moveType: 'Water', power: 90, weather: 'Sand',
+    attackerTypes: ['Normal'], defenderTypes: ['Rock'],
+    spAttack: 150, spDefense: 51, defenderItem: 'Assault Vest',
+  }), 'sand rock AV 51 regression');
+  assert.deepEqual(sandRockAv51.damage, refRolls(baseFormula(50, 90, 150, 115), [8192]));
+  assert.equal(sandRockAv51.maxDamage, 106);
 
   const sandRockPhys = expectSuccess(runReq({
     category: 'Physical', moveType: 'Electric', weather: 'Sand',

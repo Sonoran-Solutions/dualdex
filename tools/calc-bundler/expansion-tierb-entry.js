@@ -330,10 +330,8 @@ function calculateExpansionTierBDamage(input, defenderMaxHP) {
   const offense = Math.max(1, attackModifier.apply(attackAfterStages));
 
   // CalcDefenseStat (pokeemerald-expansion):
-  // Sandstorm Rock Sp.Def 1.5x -> defenseModifier accumulator (Fur Coat, Assault Vest, Eviolite).
-  const defenseAfterWeather = (input.weather === 'Sand' && !isPhysical && defenderTypes.includes('Rock'))
-    ? Math.max(1, halfDown(UQ4_12_ONE_POINT_FIVE, defenseAfterStages))
-    : defenseAfterStages;
+  // Single defenseModifier accumulator (Fur Coat, Assault Vest, Eviolite, Sandstorm Rock Sp.Def 1.5x)
+  // applied once to defenseAfterStages.
   const defenseModifier = createHnsModifierAccumulator(halfDown);
   if (defenderAbility === 'Fur Coat' && isPhysical) {
     defenseModifier.addHalfDown(UQ4_12_TWO);
@@ -344,7 +342,10 @@ function calculateExpansionTierBDamage(input, defenderMaxHP) {
   if (defenderItem === 'Eviolite' && defenderCanEvolve) {
     defenseModifier.addHalfDown(UQ4_12_ONE_POINT_FIVE);
   }
-  const defense = Math.max(1, defenseModifier.apply(defenseAfterWeather));
+  if (input.weather === 'Sand' && !isPhysical && defenderTypes.includes('Rock')) {
+    defenseModifier.addHalfDown(UQ4_12_ONE_POINT_FIVE);
+  }
+  const defense = Math.max(1, defenseModifier.apply(defenseAfterStages));
 
   // CalcMoveBasePowerAfterModifiers (pokeemerald-expansion UQ4.12 half-up accumulator,
   // final integer conversion half-down):

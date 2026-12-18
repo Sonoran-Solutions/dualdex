@@ -250,12 +250,11 @@ class RuntimeRomPackHydrator {
         /**
          * Reviewed exact-SHA-256 runtime table configurations shipped by DualDex.
          *
-         * Keyed strictly by lowercase 64-hex SHA-256 so hydration activates only for reviewed
-         * builds with pinned table addresses and never from ROM header/title heuristics.
+         * Assembled from [ReviewedRomConfigs] and keyed strictly by lowercase 64-hex SHA-256 so
+         * hydration activates only for reviewed builds with pinned table addresses and never from
+         * ROM header/title heuristics.
          */
-        fun defaultReviewedConfigs(): Map<String, RuntimeRomTableConfig> = mapOf(
-            com.dualdex.pokemon.rowe.RoweDataPack.ROM_SHA256.lowercase() to
-                com.dualdex.pokemon.rowe.RoweDataPack.runtimeTableConfig()
-        )
+        fun defaultReviewedConfigs(): Map<String, RuntimeRomTableConfig> =
+            ReviewedRomConfigs.all()
     }
 }

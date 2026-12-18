@@ -50,10 +50,39 @@ class CommittedOutputTest(GamedataFixture):
 
     def test_every_game_is_generated_once_in_enum_order(self):
         text = self.generate()
-        order = [name for name in g.CFacts().enums['GbaGameId'] if name != 'GAME_UNKNOWN']
+        all_enum_ids = [name for name in g.CFacts().enums['GbaGameId'] if name != 'GAME_UNKNOWN']
+        self.assertTrue(g.PREALLOCATED_OPTIONAL_GAME_IDS.issubset(set(all_enum_ids)))
+        configured = {cfg['gameId'] for cfg in g.load_config_dir(self.dir).values()}
+        order = [name for name in all_enum_ids if name in configured]
         positions = [text.index(f'.game_id = {name},') for name in order]
         self.assertEqual(positions, sorted(positions))
         self.assertEqual(text.count('static const GameMemoryConfig CONFIG_'), len(order))
+        # Pre-allocated Wave 2 slots without a gamedata JSON stay absent (fail closed in C).
+        for reserved in sorted(g.PREALLOCATED_OPTIONAL_GAME_IDS - configured):
+            self.assertNotIn(f'.game_id = {reserved},', text)
+
+    def test_preallocated_wave2_slot_generates_cleanly_in_enum_order_when_added(self):
+        cfg = {
+            'schemaVersion': 1,
+            'id': 'emerald_legacy',
+            'cSymbol': 'CONFIG_EMERALD_LEGACY',
+            'gameId': 'GAME_EMERALD_LEGACY',
+            'gameName': 'Pokemon Emerald Legacy',
+            'evidence': ['Synthetic foundation test for pre-allocated slot 11'],
+            'fields': {
+                'player_party_offset': {'ewram': '0x244EC'},
+                'player_party_count_offset': {'ewram': '0x244E9'},
+                'enemy_party_offset': {'ewram': '0x24748'},
+                'enemy_party_count_offset': {'ewram': '0x24744'},
+                'player_party_policy': 'PARTY_DISCOVERY_AUTHORITATIVE_STATIC',
+                'has_evs': True,
+                'has_ivs': True,
+            },
+        }
+        (self.dir / 'emerald_legacy.json').write_text(json.dumps(cfg, indent=2), encoding='utf-8')
+        text = self.generate()
+        self.assertIn('static const GameMemoryConfig CONFIG_EMERALD_LEGACY = {', text)
+        self.assertLess(text.index('.game_id = GAME_ROWE_2_1_9_1,'), text.index('.game_id = GAME_EMERALD_LEGACY,'))
 
     def test_output_is_deterministic_and_independent_of_key_order(self):
         first = self.generate()

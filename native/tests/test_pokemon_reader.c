@@ -3875,7 +3875,19 @@ static void test_generated_game_configs_are_wired_to_lookup(void) {
     }
     TEST_ASSERT(GAME_ROWE_2_1_9_1 == (GbaGameId)count, "a new GbaGameId needs a gamedata config and this list");
     TEST_ASSERT(pokemon_get_game_config(GAME_UNKNOWN) == NULL, "GAME_UNKNOWN must fail closed");
-    TEST_ASSERT(pokemon_get_game_config((GbaGameId)(count + 1)) == NULL, "an out-of-range id must fail closed");
+    // Pre-allocated Wave 2 enum slots (11..17) have no gamedata/gen3/<hack>.json yet and must fail closed.
+    static const GbaGameId RESERVED_WAVE2[] = {
+        GAME_EMERALD_LEGACY, GAME_EMERALD_KAIZO, GAME_EMERALD_IMPERIUM, GAME_EMERALD_SEAGLASS,
+        GAME_POKEMON_LAZARUS, GAME_GS_CHRONICLES, GAME_POKEMON_ODYSSEY
+    };
+    const size_t reserved_count = sizeof(RESERVED_WAVE2) / sizeof(RESERVED_WAVE2[0]);
+    for (size_t i = 0; i < reserved_count; i++) {
+        TEST_ASSERT(RESERVED_WAVE2[i] == (GbaGameId)(11 + i), "pre-allocated Wave 2 slots must stay 11..17");
+        TEST_ASSERT(pokemon_get_game_config(RESERVED_WAVE2[i]) == NULL,
+                    "pre-allocated Wave 2 id without gamedata config must fail closed");
+    }
+    TEST_ASSERT(pokemon_get_game_config((GbaGameId)(GAME_POKEMON_ODYSSEY + 1)) == NULL,
+                "an out-of-range id must fail closed");
     // Spot-check one inherited and one overridden member through the generated table.
     TEST_ASSERT(pokemon_get_game_config(GAME_UNBOUND)->player_party_offset ==
                 pokemon_get_game_config(GAME_FIRERED)->player_party_offset,

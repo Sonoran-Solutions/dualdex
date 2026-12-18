@@ -1,12 +1,12 @@
 # Damage Calculator Feature Freeze: First Public Beta
 
-**Status:** The calculator freeze takes effect automatically upon merge of PR #167 and remains active until explicitly lifted by the project owner after the first public `0.9.0-beta.1` release. Until that merge, it is a decision record only. A release candidate, a local build, a successful CI run, or an internal device test does not lift or start the freeze.
+**Status:** **LIFTED BY PROJECT OWNER ON 2026-12-17.** The pre-beta freeze took effect upon merge of PR #167 for the `0.9.0-beta.1` milestone and was explicitly lifted by the project owner on **2026-12-17** so post-beta move, ability, and item backlog work can proceed. The 422-move `0.9.0-beta.1` admitted set and its immutable pre-beta slice evidence remain enforced monotonically as a no-regression floor.
 
-**Milestone:** `0.9.0-beta.1` (first public beta).
-**Duration:** from merge of the reviewed final-calculator PR until **after** the first public `0.9.0-beta.1` release.
-**Lifting:** only the project owner may explicitly approve lifting the freeze, and only after the public beta release. No other agent, reviewer, or CI result lifts it.
+**Milestone:** `0.9.0-beta.1` (first public beta — pre-beta freeze lifted 2026-12-17 for post-beta backlog work).
+**Duration:** from merge of PR #167 through project-owner lift approval on **2026-12-17**.
+**Lifting:** explicitly approved by the project owner on **2026-12-17** (`state: "lifted-by-owner"` in `calculator_beta_freeze.json`). Post-beta admissions are now permitted provided they preserve all 422 baseline admitted moves without silent regressions and maintain integrity of the historical pre-beta slice evidence artifacts.
 
-Machine-readable record: [tools/hns-move-mechanics/calculator_beta_freeze.json](../tools/hns-move-mechanics/calculator_beta_freeze.json). The enforcing test is `HnsCalculatorBetaFreezeGuardTest`, which compares the production registry's admitted H&S move IDs and families with that snapshot.
+Machine-readable record: [tools/hns-move-mechanics/calculator_beta_freeze.json](../tools/hns-move-mechanics/calculator_beta_freeze.json). The enforcing test is `HnsCalculatorBetaFreezeGuardTest`, which verifies that the production registry monotonically preserves at least the frozen 422 baseline H&S move IDs and families while permitting new post-beta admissions cleanly.
 
 Pinned source: `PokemonHnS-Development/pokehns-expansion`, `Release-v2.0.5`, commit `1f42b74dff0e9fe942419845d040663dd829a973`.
 
@@ -76,16 +76,18 @@ Every exception requires:
 
 This exception is **not** permission to add unrelated H&S move families while developing R.O.W.E. or Unbound. A nominal bugfix must not smuggle in a new feature family.
 
-## 4. Enforcement
+## 4. Enforcement (post-lift monotonic baseline)
 
-- `HnsCalculatorBetaFreezeGuardTest` fails when the production registry admits a new move ID, changes an admitted ID's family, or removes an admission. Correctness fixes that leave the admitted set unchanged pass.
-- Any intentionally changed admission scope requires a reviewed exception that names the added or removed IDs. `DUALDEX_FREEZE_RECORD=true` regenerates the snapshot and is only for that reviewed change.
-- Historical census reports accept only the exact approved Rapid Spin transitions in [tools/hns-calc-census/rapid-spin-approved-transitions.json](../tools/hns-calc-census/rapid-spin-approved-transitions.json): the 50 Singles REFUSED → FULLY_MODELLED upgrades, with the two Doubles requests required to remain REFUSED. Any other transition, including a reversal, fails.
-- The guard does not cover ability or item expansion, gimmick support, or UI feature growth. Those are covered by this document and by review.
+With the pre-beta freeze lifted by project-owner approval on **2026-12-17** (`state: "lifted-by-owner"`):
 
-## 5. Post-beta backlog (DEFERRED UNTIL AFTER PUBLIC BETA)
+- `HnsCalculatorBetaFreezeGuardTest` enforces the frozen 422-move `0.9.0-beta.1` snapshot as a **monotonic floor**: every baseline move ID must remain admitted in its recorded family (no silent removals or reclassifications), while new post-beta move admissions (IDs beyond the 422 baseline) are permitted cleanly.
+- `tools/hns-move-mechanics/check_calculator_beta_freeze.py` verifies the owner-lift metadata, the intact 422-move baseline snapshot, exact SHA-256 hashes for all immutable pre-beta slice evidence artifacts (`tools/hns-damage-oracle/*-evidence.json` and `Hns205MoveEffects.kt`), and presence/non-emptiness of active post-beta calculator artifacts (`calc_bundle.js`, `corpus.json`, `census.json.gz`), which are validated by their own dedicated CI suites as post-beta work lands.
+- Removing or reclassifying any of the 422 baseline admissions still fails until a reviewed exception explicitly updates the snapshot (`DUALDEX_FREEZE_RECORD=true`).
+- Every new post-beta move, ability, or item admission still requires source audit, oracle/unit evidence, and fail-closed refusal of unmodelled interactions.
 
-Every item below is **DEFERRED UNTIL AFTER PUBLIC BETA**. No implementation branch exists or should be created for them. This list is a backlog reference, not an active work queue.
+## 5. Post-beta backlog (UNBLOCKED ON 2026-12-17)
+
+Following explicit project-owner approval lifting the pre-beta freeze on **2026-12-17**, the items below are **open for bounded, source-audited post-beta implementation** (each item still requires its own source audit against the pinned H&S 2.0.5 commit and dedicated oracle/unit evidence before admission).
 
 Baseline counts are REFUSED census requests at Slice 17 (24,278 eligible requests), read from `tools/hns-calc-census/census.json.gz`. The "limitation" column summarizes earlier census reasons and general mechanics notes; it was **not** re-audited against the pinned source in this slice and must be source-audited before any post-beta work starts.
 

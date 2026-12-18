@@ -1,0 +1,38 @@
+# Phase 0 bounded fresh-boot stability and battle-entry probe for R.O.W.E. v2.1.9.1.
+# Compatible with both rom_observe.py (2-3 boots with --boot-jitter) and rowe_observe.py.
+# No RAM writes, no external save; labels describe input checkpoints, not support claims.
+run 180
+observe boot
+run 600
+mash 3 8
+run 600
+mash 10
+mash 4
+mash 1
+mash 1 8
+mash 5
+mash 8
+run 24 32
+mash 8
+mash 1
+mash 2 32
+mash 1
+mash 6
+mash 8
+run 20 256
+run 120
+mash 1 16
+mash 8
+observe starter_received
+save
+# Walk up/down in overworld to separate drifting vs stable EWRAM/IWRAM globals
+run 30 16
+run 60
+observe overworld_step_north
+run 30 32
+run 60
+observe overworld_step_south
+# Restore to starter_received checkpoint and confirm state coherence
+restore
+run 1
+observe restored_starter

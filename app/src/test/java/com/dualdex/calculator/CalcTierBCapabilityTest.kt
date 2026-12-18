@@ -300,7 +300,7 @@ class CalcTierBCapabilityTest {
             )
             assertRefused(
                 profile,
-                baselineRequest.copy(field = CalcFieldInput(weather = "Sand")),
+                baselineRequest.copy(field = CalcFieldInput(weather = "Hail")),
                 expectedReason = CalcLimitation.FIELD_CONDITION_NOT_MODELLED
             )
             assertRefused(
@@ -308,6 +308,13 @@ class CalcTierBCapabilityTest {
                 baselineRequest.copy(field = CalcFieldInput(weather = "rain")),
                 expectedReason = CalcLimitation.FIELD_CONDITION_NOT_MODELLED
             )
+            if (profile == verifiedCfruProfile) {
+                assertRefused(
+                    profile,
+                    baselineRequest.copy(field = CalcFieldInput(weather = "Sand")),
+                    expectedReason = CalcLimitation.FIELD_CONDITION_NOT_MODELLED
+                )
+            }
             assertRefused(
                 profile,
                 baselineRequest.copy(field = CalcFieldInput(terrain = "Electric")),
@@ -340,14 +347,26 @@ class CalcTierBCapabilityTest {
             )
             assertRefused(
                 profile,
-                baselineRequest.copy(attacker = baselineRequest.attacker.copy(ability = "Huge Power")),
+                baselineRequest.copy(attacker = baselineRequest.attacker.copy(ability = "Wonder Guard")),
                 expectedReason = CalcLimitation.TIER_B_MODIFIER_NOT_MODELLED
             )
             assertRefused(
                 profile,
-                baselineRequest.copy(defender = baselineRequest.defender.copy(item = "Choice Band")),
+                baselineRequest.copy(defender = baselineRequest.defender.copy(item = "Focus Sash")),
                 expectedReason = CalcLimitation.TIER_B_MODIFIER_NOT_MODELLED
             )
+            if (profile == verifiedCfruProfile) {
+                assertRefused(
+                    profile,
+                    baselineRequest.copy(attacker = baselineRequest.attacker.copy(ability = "Huge Power")),
+                    expectedReason = CalcLimitation.TIER_B_MODIFIER_NOT_MODELLED
+                )
+                assertRefused(
+                    profile,
+                    baselineRequest.copy(defender = baselineRequest.defender.copy(item = "Choice Band")),
+                    expectedReason = CalcLimitation.TIER_B_MODIFIER_NOT_MODELLED
+                )
+            }
             assertRefused(
                 profile,
                 baselineRequest.copy(attacker = baselineRequest.attacker.copy(status = "par")),
@@ -1047,5 +1066,253 @@ class CalcTierBCapabilityTest {
             trust = exactTrust(rowe).copy(activeRomSha256 = "0".repeat(64)),
             expectedReason = CalcLimitation.TIER_B_ROM_NOT_EXACT_VERIFIED
         )
+    }
+
+    @Test
+    fun `expansion tier-B authorizes modeled abilities items Sand weather and move flags with canonical JSON`() {
+        val req = DamageCalculationRequest(
+            attacker = CalcPokemonInput(
+                species = "Garchomp",
+                level = 50,
+                ability = "  sand force ",
+                item = "life orb",
+                curHP = 183
+            ),
+            defender = CalcPokemonInput(
+                species = "Tyranitar",
+                level = 50,
+                ability = "solid rock",
+                item = "assault vest",
+                curHP = 175
+            ),
+            move = CalcMoveInput("Earth Power"),
+            field = CalcFieldInput(weather = "Sand")
+        )
+        val outcome = CalcRequestBoundary.build(verifiedExpansionProfile, exactTrust(verifiedExpansionProfile), req)
+        assertTrue("Expected Ready, got $outcome", outcome is CalcRequestOutcome.Ready)
+        val ready = outcome as CalcRequestOutcome.Ready
+        assertEquals(CalcSupport.ESTIMATED, ready.verdict.support)
+        val exp = JSONObject(buildCalcRequestJson(ready.request)).getJSONObject("expansion")
+        assertEquals("Sand", exp.getString("weather"))
+        assertEquals("Sand Force", exp.getString("attackerAbility"))
+        assertEquals("Solid Rock", exp.getString("defenderAbility"))
+        assertEquals("Life Orb", exp.getString("attackerItem"))
+        assertEquals("Assault Vest", exp.getString("defenderItem"))
+        assertFalse(exp.getBoolean("isContact"))
+        assertFalse(exp.getBoolean("isPunch"))
+        assertFalse(exp.getBoolean("isBite"))
+        assertTrue(exp.getBoolean("isSheerForce"))
+        assertFalse(exp.getBoolean("isRecoil"))
+
+        // Contact / Punch / Bite / Sheer Force move flags are bound from the reviewed allowlist.
+        val firePunchJson = JSONObject(
+            buildCalcRequestJson(
+                (CalcRequestBoundary.build(
+                    verifiedExpansionProfile,
+                    exactTrust(verifiedExpansionProfile),
+                    DamageCalculationRequest(
+                        attacker = CalcPokemonInput("Arcanine", ability = "Iron Fist", item = "Charcoal"),
+                        defender = CalcPokemonInput("Snorlax", ability = "Thick Fat"),
+                        move = CalcMoveInput("Fire Punch")
+                    )
+                ) as CalcRequestOutcome.Ready).request
+            )
+        ).getJSONObject("expansion")
+        assertTrue(firePunchJson.getBoolean("isContact"))
+        assertTrue(firePunchJson.getBoolean("isPunch"))
+        assertFalse(firePunchJson.getBoolean("isBite"))
+        assertTrue(firePunchJson.getBoolean("isSheerForce"))
+
+        val crunchJson = JSONObject(
+            buildCalcRequestJson(
+                (CalcRequestBoundary.build(
+                    verifiedExpansionProfile,
+                    exactTrust(verifiedExpansionProfile),
+                    DamageCalculationRequest(
+                        attacker = CalcPokemonInput("Tyranitar", ability = "Strong Jaw", item = "Black Glasses"),
+                        defender = CalcPokemonInput("Dragonite", ability = "Multiscale", curHP = 166),
+                        move = CalcMoveInput("Crunch")
+                    )
+                ) as CalcRequestOutcome.Ready).request
+            )
+        ).getJSONObject("expansion")
+        assertTrue(crunchJson.getBoolean("isContact"))
+        assertFalse(crunchJson.getBoolean("isPunch"))
+        assertTrue(crunchJson.getBoolean("isBite"))
+        assertTrue(crunchJson.getBoolean("isSheerForce"))
+        assertEquals("Multiscale", crunchJson.getString("defenderAbility"))
+        assertEquals(166, crunchJson.getInt("defenderHp"))
+    }
+
+    @Test
+    fun `expansion tier-B Eviolite gates on NFE status and refuses out-of-range custom species`() {
+        val nfeReady = CalcRequestBoundary.build(
+            verifiedExpansionProfile,
+            exactTrust(verifiedExpansionProfile),
+            DamageCalculationRequest(
+                attacker = CalcPokemonInput("Sylveon", item = "Fairy Feather"),
+                defender = CalcPokemonInput("Chansey", item = "Eviolite"),
+                move = CalcMoveInput("Moonblast")
+            )
+        ) as CalcRequestOutcome.Ready
+        val nfeExp = JSONObject(buildCalcRequestJson(nfeReady.request)).getJSONObject("expansion")
+        assertEquals("Fairy Feather", nfeExp.getString("attackerItem"))
+        assertEquals("Eviolite", nfeExp.getString("defenderItem"))
+        assertTrue(nfeExp.getBoolean("defenderCanEvolve"))
+
+        val feReady = CalcRequestBoundary.build(
+            verifiedExpansionProfile,
+            exactTrust(verifiedExpansionProfile),
+            DamageCalculationRequest(
+                attacker = CalcPokemonInput("Sylveon", item = "Pixie Plate"),
+                defender = CalcPokemonInput("Dragonite", item = "Eviolite"),
+                move = CalcMoveInput("Moonblast")
+            )
+        ) as CalcRequestOutcome.Ready
+        val feExp = JSONObject(buildCalcRequestJson(feReady.request)).getJSONObject("expansion")
+        assertEquals("Pixie Plate", feExp.getString("attackerItem"))
+        assertEquals("Eviolite", feExp.getString("defenderItem"))
+        assertFalse(feExp.getBoolean("defenderCanEvolve"))
+
+        // Out-of-domain custom/alternate species ID (> 898) with Eviolite fails closed.
+        val rowe = bundledProfile("rowe")
+        val customFormPack = com.dualdex.pokemon.RuntimeRomDataPack(
+            romSha256 = com.dualdex.pokemon.rowe.RoweDataPack.ROM_SHA256,
+            id = "rowe_custom_form_test",
+            generation = 9,
+            hasFairyType = true,
+            hasPhysicalSpecialSplit = true,
+            speciesById = mapOf(
+                700 to com.dualdex.pokemon.SpeciesInfo(700, "Sylveon", PokemonType.FAIRY, null, 95, 65, 65, 110, 130, 60),
+                1551 to com.dualdex.pokemon.SpeciesInfo(1551, "Rattata-Alola", PokemonType.DARK, PokemonType.NORMAL, 30, 56, 35, 25, 35, 72)
+            ),
+            movesById = mapOf(
+                585 to com.dualdex.pokemon.MoveInfo(585, "Moonblast", PokemonType.FAIRY, com.dualdex.pokemon.MoveCategory.SPECIAL, 95, 100, 15, categoryVerified = true)
+            ),
+            itemsById = emptyMap(),
+            typeChart = null
+        )
+        try {
+            com.dualdex.pokemon.GameDataPackRegistry.registerRuntimePack(
+                com.dualdex.pokemon.rowe.RoweDataPack.ROM_SHA256,
+                customFormPack,
+                rowe.id
+            ) { true }
+            assertRefused(
+                profile = rowe,
+                input = DamageCalculationRequest(
+                    attacker = CalcPokemonInput("Sylveon"),
+                    defender = CalcPokemonInput("Rattata-Alola", item = "Eviolite"),
+                    move = CalcMoveInput("Moonblast")
+                ),
+                expectedReason = CalcLimitation.TIER_B_MODIFIER_NOT_MODELLED
+            )
+        } finally {
+            com.dualdex.pokemon.GameDataPackRegistry.clearRuntimePack(
+                com.dualdex.pokemon.rowe.RoweDataPack.ROM_SHA256
+            )
+        }
+    }
+
+    @Test
+    fun `expansion tier-B refuses attacker Flash Fire on Fire moves and live HP-dependent abilities without curHP`() {
+        // Attacker Flash Fire on Fire move fails closed; non-Fire move and defender Flash Fire succeed.
+        assertRefused(
+            verifiedExpansionProfile,
+            DamageCalculationRequest(
+                attacker = CalcPokemonInput("Arcanine", ability = "Flash Fire"),
+                defender = CalcPokemonInput("Snorlax"),
+                move = CalcMoveInput("Flamethrower")
+            ),
+            expectedReason = CalcLimitation.TIER_B_MODIFIER_NOT_MODELLED
+        )
+        val nonFireOutcome = CalcRequestBoundary.build(
+            verifiedExpansionProfile,
+            exactTrust(verifiedExpansionProfile),
+            DamageCalculationRequest(
+                attacker = CalcPokemonInput("Arcanine", ability = "Flash Fire"),
+                defender = CalcPokemonInput("Snorlax"),
+                move = CalcMoveInput("Crunch")
+            )
+        )
+        assertTrue("Expected Ready for attacker Flash Fire on non-Fire move, got $nonFireOutcome", nonFireOutcome is CalcRequestOutcome.Ready)
+
+        val defFlashFire = CalcRequestBoundary.build(
+            verifiedExpansionProfile,
+            exactTrust(verifiedExpansionProfile),
+            DamageCalculationRequest(
+                attacker = CalcPokemonInput("Charizard", ability = "Blaze", curHP = 40),
+                defender = CalcPokemonInput("Arcanine", ability = "Flash Fire"),
+                move = CalcMoveInput("Flamethrower")
+            )
+        )
+        assertTrue("Expected Ready for defender Flash Fire immunity, got $defFlashFire", defFlashFire is CalcRequestOutcome.Ready)
+
+        // Live read with Blaze on Fire move or Multiscale on defender requires curHP.
+        val liveAttackerNoHp = CalcPokemonInput(
+            species = "Charizard",
+            level = 50,
+            ability = "Blaze",
+            boosts = StatBlock(),
+            origin = CalcInputOrigin.LIVE_READ,
+            unbound = CalcUnboundParticipant(
+                speciesId = 6,
+                stats = CalcRawStats(104, 98, 120, 129, 105),
+                maxHp = 153,
+                types = listOf(PokemonType.FIRE, PokemonType.FLYING)
+            )
+        )
+        assertRefused(
+            profile = verifiedExpansionProfile,
+            input = DamageCalculationRequest(
+                attacker = liveAttackerNoHp,
+                defender = CalcPokemonInput("Snorlax"),
+                move = CalcMoveInput("Flamethrower")
+            ),
+            activeBattle = false,
+            battlePresence = BattlePresence.NOT_OBSERVED,
+            expectedReason = CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN
+        )
+        val liveBlazeWithHp = CalcRequestBoundary.build(
+            profile = verifiedExpansionProfile,
+            trust = exactTrust(verifiedExpansionProfile),
+            request = DamageCalculationRequest(
+                attacker = liveAttackerNoHp.copy(curHP = 50),
+                defender = CalcPokemonInput("Snorlax"),
+                move = CalcMoveInput("Flamethrower")
+            ),
+            activeBattle = false,
+            battlePresence = BattlePresence.NOT_OBSERVED
+        )
+        assertTrue("Expected Ready for live Blaze with curHP, got $liveBlazeWithHp", liveBlazeWithHp is CalcRequestOutcome.Ready)
+    }
+
+    @Test
+    fun `expansion tier-B broadened ordinary move allowlist accepts reviewed Gen 4-9 hits and refuses special-mechanic moves`() {
+        val admittedMoves = listOf(
+            "U-turn", "Volt Switch", "Flip Turn", "Liquidation", "High Horsepower",
+            "Headlong Rush", "Jet Punch", "Torch Song", "Blood Moon"
+        )
+        for (moveName in admittedMoves) {
+            val outcome = CalcRequestBoundary.build(
+                verifiedExpansionProfile,
+                exactTrust(verifiedExpansionProfile),
+                baselineRequest.copy(move = CalcMoveInput(moveName))
+            )
+            assertTrue("Expected $moveName to be admitted in EXPANSION_TIER_B, got $outcome", outcome is CalcRequestOutcome.Ready)
+        }
+
+        val refusedGen7To9Moves = listOf(
+            "Body Press", "Scale Shot", "Population Bomb", "Flower Trick",
+            "Freeze-Dry", "Psychic Fangs", "Knock Off", "Facade",
+            "Hydro Steam", "Expanding Force", "Acrobatics"
+        )
+        for (moveName in refusedGen7To9Moves) {
+            assertRefused(
+                verifiedExpansionProfile,
+                baselineRequest.copy(move = CalcMoveInput(moveName)),
+                expectedReason = CalcLimitation.TIER_B_MOVE_NOT_MODELLED
+            )
+        }
     }
 }

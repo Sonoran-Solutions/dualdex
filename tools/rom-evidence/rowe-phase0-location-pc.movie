@@ -1,0 +1,24 @@
+# Phase 0 bounded checkpoint movie for R.O.W.E. v2.1.9.1 location, enemy-party, and PC Box probes.
+# Run with rowe_observe.py --initial-state /private/<checkpoint>.state (never a fresh-boot claim)
+# or rom_observe.py to verify SaveBlock1 pointer/coordinate stability and battle/PC transitions.
+run 1
+observe checkpoint_start
+save
+# Step across overworld tiles (East then West) to observe SaveBlock1 x/y and mapGroup/mapNum changes
+run 30 128
+run 60
+observe step_east
+run 30 64
+run 60
+observe step_west
+# Open Start menu and close it to observe UI/menu RAM without mutating party state
+run 20 8
+run 90
+observe menu_open
+run 20 1
+run 90
+observe menu_closed
+# Restore initial checkpoint to verify clean state rollback
+restore
+run 1
+observe checkpoint_restored

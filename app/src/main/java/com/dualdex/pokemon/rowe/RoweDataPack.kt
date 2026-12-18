@@ -3,6 +3,7 @@ package com.dualdex.pokemon.rowe
 import com.dualdex.pokemon.GameDataPack
 import com.dualdex.pokemon.HydrationResult
 import com.dualdex.pokemon.ItemTableSpec
+import com.dualdex.pokemon.MoveCategory
 import com.dualdex.pokemon.MoveCategoryRule
 import com.dualdex.pokemon.MoveDatabase
 import com.dualdex.pokemon.MoveInfo
@@ -61,6 +62,12 @@ object RoweDataPack : GameDataPack {
     const val SPECIES_NAME_STRIDE: Int = 13
 
     const val SAFE_MOVE_MAX_ID: Int = 942
+    /**
+     * Gen 1-6 move IDs (`1..621`) align 1-to-1 with `MoveDatabase` names in R.O.W.E. v2.1.9.1;
+     * IDs `622..942` omit Z-Moves and diverge from National move IDs, so they are served only
+     * when the exact ROM is hydrated via [hydrateFromRom].
+     */
+    const val STATIC_MOVE_MAX_ID: Int = 621
     const val MOVE_RECORD_COUNT: Int = SAFE_MOVE_MAX_ID + 1
     const val BATTLE_MOVE_STRIDE: Int = 56
     const val MOVE_NAME_STRIDE: Int = 17
@@ -86,10 +93,10 @@ object RoweDataPack : GameDataPack {
     private val staticSpeciesById: Map<Int, SpeciesInfo> by lazy {
         buildMap {
             for (speciesId in 1..386) {
-                SpeciesDatabase.getRaw(speciesId)?.let { put(speciesId, it) }
+                SpeciesDatabase.getRaw(speciesId)?.let { put(speciesId, overlaySpecies(it)) }
             }
             for (speciesId in STATIC_EXTRA_SPECIES_IDS) {
-                SpeciesDatabase.getRaw(speciesId)?.let { put(speciesId, it) }
+                SpeciesDatabase.getRaw(speciesId)?.let { put(speciesId, overlaySpecies(it)) }
             }
         }
     }
@@ -100,11 +107,11 @@ object RoweDataPack : GameDataPack {
 
     private val staticMovesById: Map<Int, MoveInfo> by lazy {
         buildMap {
-            for (moveId in 1..SAFE_MOVE_MAX_ID) {
-                // Move split/category offsets are not yet verified for R.O.W.E. v2.1.9.1
-                // (`rowe_data_contract.json`: effective_battle_values = NOT_VERIFIED), so static
-                // fallback moves never bypass the Tier-B verified-category gate.
-                MoveDatabase.getRaw(moveId)?.let { put(moveId, it.copy(categoryVerified = false)) }
+            for (moveId in 1..STATIC_MOVE_MAX_ID) {
+                // Overlay exact ROM-verified R.O.W.E. v2.1.9.1 gBattleMoves numeric fields
+                // (power, type, accuracy, pp, and +0x10 split); adaptive split==3 moves
+                // (344 Volt Tackle, 729 Shell Side Arm, 825 Seasonal Beam) stay categoryVerified=false.
+                MoveDatabase.getRaw(moveId)?.let { put(moveId, overlayMove(it)) }
             }
         }
     }
@@ -112,6 +119,48 @@ object RoweDataPack : GameDataPack {
     private val staticMovesByName: Map<String, MoveInfo> by lazy {
         staticMovesById.values.associateBy { normalizeName(it.name) }
     }
+
+    private fun overlaySpecies(info: SpeciesInfo): SpeciesInfo {
+        if (!RoweBaseStatsTable.hasNonZeroStats(info.id)) return info
+        val type1 = ROWE_TYPE_MAP[RoweBaseStatsTable.type1Id(info.id)] ?: info.type1
+        val type2Raw = ROWE_TYPE_MAP[RoweBaseStatsTable.type2Id(info.id)]
+        val type2 = type2Raw?.takeIf { it != type1 }
+        return info.copy(
+            type1 = type1,
+            type2 = type2,
+            baseHP = RoweBaseStatsTable.baseHp(info.id),
+            baseAtk = RoweBaseStatsTable.baseAtk(info.id),
+            baseDef = RoweBaseStatsTable.baseDef(info.id),
+            baseSpA = RoweBaseStatsTable.baseSpA(info.id),
+            baseSpD = RoweBaseStatsTable.baseSpD(info.id),
+            baseSpe = RoweBaseStatsTable.baseSpe(info.id)
+        )
+    }
+
+    private fun overlayMove(info: MoveInfo): MoveInfo {
+        if (info.id !in 1 until RoweMoveMetaTable.MOVE_COUNT) {
+            return info.copy(categoryVerified = false)
+        }
+        val split = RoweMoveMetaTable.split(info.id)
+        val (category, verified) = when (split) {
+            RoweMoveMetaTable.SPLIT_PHYSICAL -> MoveCategory.PHYSICAL to true
+            RoweMoveMetaTable.SPLIT_SPECIAL -> MoveCategory.SPECIAL to true
+            RoweMoveMetaTable.SPLIT_STATUS -> MoveCategory.STATUS to true
+            else -> info.category to false // Adaptive (split == 3) or unknown fails closed
+        }
+        val type = ROWE_TYPE_MAP[RoweMoveMetaTable.typeId(info.id)] ?: info.type
+        return info.copy(
+            type = type,
+            category = category,
+            power = RoweMoveMetaTable.power(info.id),
+            accuracy = RoweMoveMetaTable.accuracy(info.id),
+            pp = RoweMoveMetaTable.pp(info.id),
+            categoryVerified = verified
+        )
+    }
+
+    private fun isPinnedRomHydrated(pack: RuntimeRomDataPack): Boolean =
+        pack.romSha256.equals(ROM_SHA256, ignoreCase = true)
 
     private val hydrator = RuntimeRomPackHydrator()
 
@@ -222,12 +271,18 @@ object RoweDataPack : GameDataPack {
     )
 
     override fun getSpecies(id: Int): SpeciesInfo? {
-        hydratedPack?.let { return it.getSpecies(id) }
+        hydratedPack?.let { pack ->
+            val sp = pack.getSpecies(id) ?: return null
+            return if (isPinnedRomHydrated(pack)) overlaySpecies(sp) else sp
+        }
         return staticSpeciesById[id]
     }
 
     override fun getSpeciesByNationalDex(nationalDex: Int): SpeciesInfo? {
-        hydratedPack?.let { return it.getSpeciesByNationalDex(nationalDex) }
+        hydratedPack?.let { pack ->
+            val sp = pack.getSpeciesByNationalDex(nationalDex) ?: return null
+            return if (isPinnedRomHydrated(pack)) overlaySpecies(sp) else sp
+        }
         return staticSpeciesById[nationalDex]
     }
 
@@ -238,17 +293,26 @@ object RoweDataPack : GameDataPack {
         hydratedPack?.resolveFormSpecies(rawSpeciesId, rawFormId)
 
     override fun getMove(id: Int): MoveInfo? {
-        hydratedPack?.let { return it.getMove(id) }
+        hydratedPack?.let { pack ->
+            val mv = pack.getMove(id) ?: return null
+            return if (isPinnedRomHydrated(pack)) overlayMove(mv) else mv
+        }
         return staticMovesById[id]
     }
 
     override fun getSpeciesByName(name: String): SpeciesInfo? {
-        hydratedPack?.let { return it.getSpeciesByName(name) }
+        hydratedPack?.let { pack ->
+            val sp = pack.getSpeciesByName(name) ?: return null
+            return if (isPinnedRomHydrated(pack)) overlaySpecies(sp) else sp
+        }
         return staticSpeciesByName[normalizeName(name)]
     }
 
     override fun getMoveByName(name: String): MoveInfo? {
-        hydratedPack?.let { return it.getMoveByName(name) }
+        hydratedPack?.let { pack ->
+            val mv = pack.getMoveByName(name) ?: return null
+            return if (isPinnedRomHydrated(pack)) overlayMove(mv) else mv
+        }
         return staticMovesByName[normalizeName(name)]
     }
 
@@ -257,11 +321,21 @@ object RoweDataPack : GameDataPack {
         return TypeChart.getEffectiveness(attackType, defType, steelResistsGhostDark = false).toDouble()
     }
 
-    override fun isSpeciesAuthoritative(id: Int): Boolean =
-        hydratedPack?.isSpeciesAuthoritative(id) ?: false
+    override fun isSpeciesAuthoritative(id: Int): Boolean {
+        hydratedPack?.let { pack ->
+            return pack.isSpeciesAuthoritative(id) ||
+                (isPinnedRomHydrated(pack) && pack.getSpecies(id) != null && RoweBaseStatsTable.hasNonZeroStats(id))
+        }
+        return staticSpeciesById[id] != null && RoweBaseStatsTable.hasNonZeroStats(id)
+    }
 
-    override fun isMoveAuthoritative(id: Int): Boolean =
-        hydratedPack?.isMoveAuthoritative(id) ?: false
+    override fun isMoveAuthoritative(id: Int): Boolean {
+        hydratedPack?.let { pack ->
+            return pack.isMoveAuthoritative(id) ||
+                (isPinnedRomHydrated(pack) && pack.getMove(id) != null && RoweMoveMetaTable.isSplitVerified(id))
+        }
+        return staticMovesById[id] != null && RoweMoveMetaTable.isSplitVerified(id)
+    }
 
     fun getItemName(id: Int): String? = hydratedPack?.getItemName(id)
 

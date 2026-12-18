@@ -112,6 +112,9 @@ rowe_raw_test() {
     native/tests/rowe_identity_adapter.c native/tests/test_rowe_identity_adapter.c \
     -o native/build/test_rowe_identity_adapter
   ./native/build/test_rowe_identity_adapter
+  echo "== R.O.W.E. v2.1.9.1 generated numeric tables integrity =="
+  python3 tools/rom-evidence/generate_rowe_tables.py --verify
+  (cd tools/rom-evidence && python3 -m unittest test_rowe_tables_generator -v)
 }
 
 native_test() {

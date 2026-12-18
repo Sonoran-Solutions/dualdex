@@ -602,18 +602,25 @@ class CliTest(GamedataFixture):
 
 
 class Rowe76LayoutTest(GamedataFixture):
-    def test_rowe_2_1_9_1_config_resolves_player_only_76_byte_layout(self):
+    def test_rowe_2_1_9_1_config_resolves_76_byte_player_and_saveblock1_location(self):
         cfg = self.resolved('rowe_2_1_9_1')
         self.assertEqual(cfg.game_id, 'GAME_ROWE_2_1_9_1')
         self.assertEqual(cfg.c_symbol, 'CONFIG_ROWE_2_1_9_1')
         self.assertEqual(cfg.get('player_party_count_offset'), 0x25125)
         self.assertEqual(cfg.get('player_party_offset'), 0x25128)
+        self.assertEqual(cfg.get('save_block1_ptr_gba_address'), 0x03004AFC)
+        self.assertEqual(cfg.get('save_block1_base_gba_address'), 0x0202642C)
+        self.assertEqual(cfg.get('save_block1_aslr_range'), 128)
+        self.assertEqual(cfg.get('save_block1_size'), 0x35F0)
+        self.assertEqual(cfg.get('save_block1_pos_offset'), 0)
+        self.assertEqual(cfg.get('save_block1_location_offset'), 4)
+        self.assertEqual(cfg.get('save_block1_escape_warp_offset'), 0x24)
         self.assertEqual(cfg.values['storage_layout'].text, 'PKMN_STORAGE_ROWE_76')
         self.assertEqual(cfg.values['player_party_policy'].text, 'PARTY_DISCOVERY_AUTHORITATIVE_STATIC')
         for forbidden in g.ROWE_76_FORBIDDEN_FIELDS:
             self.assertIsNone(cfg.get(forbidden))
 
-    def test_rowe_76_rejects_enemy_battle_location_and_heuristic_policy(self):
+    def test_rowe_76_rejects_enemy_battle_pc_and_heuristic_policy(self):
         self.set_field('rowe_2_1_9_1', 'player_party_policy', 'PARTY_DISCOVERY_HEURISTIC')
         self.assert_rejected(r'PKMN_STORAGE_ROWE_76 requires PARTY_DISCOVERY_AUTHORITATIVE_STATIC')
         shutil.copy(g.CONFIG_DIR / 'rowe_2_1_9_1.json', self.dir / 'rowe_2_1_9_1.json')

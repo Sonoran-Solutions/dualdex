@@ -971,11 +971,17 @@ class CalcTierBCapabilityTest {
         assertEquals(CalcSupport.ESTIMATED, cap.ceiling)
         assertEquals(listOf(CalcLimitation.TIER_B_ESTIMATED_ENGINE), cap.alwaysLimitations)
 
-        // Unhydrated static RoweDataPack fails closed because R.O.W.E. move categories are not
-        // yet statically verified in rowe_data_contract.json.
+        // Static RoweDataPack now pins exact ROM-verified u16 gBaseStats & gBattleMoves (+0x10 split),
+        // unlocking ordinary Singles calculation while strictly refusing adaptive split==3 moves.
+        val staticReady = CalcRequestBoundary.build(
+            profile = rowe,
+            trust = exactTrust(rowe),
+            request = baselineRequest
+        )
+        assertTrue("Expected Ready for static ROWE Moonblast, got $staticReady", staticReady is CalcRequestOutcome.Ready)
         assertRefused(
             profile = rowe,
-            input = baselineRequest,
+            input = baselineRequest.copy(move = CalcMoveInput("Volt Tackle")),
             expectedReason = CalcLimitation.TIER_B_MOVE_NOT_MODELLED
         )
 

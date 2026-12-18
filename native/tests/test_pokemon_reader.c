@@ -8599,8 +8599,13 @@ static void test_rowe_player_party_valid_1_and_6_mons(void) {
     TEST_ASSERT(cfg->player_party_count_offset == 0x25125 && cfg->player_party_offset == 0x25128,
                 "R.O.W.E. player offsets must match pinned symbols");
     TEST_ASSERT(cfg->enemy_party_offset == 0 && cfg->enemy_party_count_offset == 0 &&
-                cfg->battle_mons_offset == 0 && cfg->save_block1_ptr_gba_address == 0,
-                "R.O.W.E. non-player offsets must stay zeroed");
+                cfg->battle_mons_offset == 0 && cfg->pokemon_storage_ptr_gba_address == 0,
+                "R.O.W.E. enemy/battle/PC offsets must stay zeroed");
+    TEST_ASSERT(cfg->save_block1_ptr_gba_address == 0x03004AFCu &&
+                cfg->save_block1_base_gba_address == 0x0202642Cu &&
+                cfg->save_block1_aslr_range == 128u &&
+                cfg->save_block1_size == 0x35F0u,
+                "R.O.W.E. SaveBlock1 location config must match verified symbols");
 
     // Legacy 100-byte single parser must strictly reject PKMN_STORAGE_ROWE_76.
     uint8_t dummy100[100];
@@ -8781,11 +8786,33 @@ static void test_rowe_enemy_battle_and_location_fail_closed(void) {
                 "R.O.W.E. battle presence must return UNKNOWN (2)");
 
     PlayerLocationRaw loc;
-    TEST_ASSERT(!pokemon_read_player_location_gba(count_pc_read, &reads, gba.ewram, sizeof(gba.ewram), cfg, &loc) &&
-                reads == 0 && !loc.is_valid,
-                "R.O.W.E. player location must fail closed without guessing SaveBlock1");
     TEST_ASSERT(!pokemon_read_player_location(gba.ewram, sizeof(gba.ewram), cfg, &loc) && !loc.is_valid,
-                "R.O.W.E. EWRAM player location must fail closed");
+                "R.O.W.E. EWRAM-only player location must fail closed without IWRAM SaveBlock1 pointer");
+    TEST_ASSERT(!pokemon_read_player_location_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram), cfg, &loc) &&
+                !loc.is_valid,
+                "R.O.W.E. zero SaveBlock1 pointer must fail closed");
+
+    // Valid SaveBlock1 ASLR pointer inside [0x0202642C, 0x020264A8] decodes location cleanly.
+    const uint32_t rowe_sb1 = 0x0202642Cu + 88u;
+    write32_le_t(gba.iwram + 0x4AFCu, rowe_sb1);
+    uint8_t* sb1 = gba.ewram + (rowe_sb1 - 0x02000000u);
+    write16_le_t(sb1 + 0, 15);
+    write16_le_t(sb1 + 2, 9);
+    sb1[4] = 0;  // Littleroot mapGroup
+    sb1[5] = 9;  // Littleroot mapNum
+    sb1[6] = (uint8_t)-1;
+    write16_le_t(sb1 + 8, 15);
+    write16_le_t(sb1 + 10, 9);
+    TEST_ASSERT(pokemon_read_player_location_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram), cfg, &loc) &&
+                loc.is_valid && loc.map_group == 0 && loc.map_num == 9 &&
+                loc.local_x == 15 && loc.local_y == 9 && !loc.is_indoors,
+                "R.O.W.E. verified SaveBlock1 pointer must decode location");
+
+    // Out-of-window SaveBlock1 pointer must fail closed.
+    write32_le_t(gba.iwram + 0x4AFCu, 0x020264ACu);
+    TEST_ASSERT(!pokemon_read_player_location_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram), cfg, &loc) &&
+                !loc.is_valid,
+                "R.O.W.E. out-of-window SaveBlock1 pointer must fail closed");
 
     PcBoxRawSnapshot box;
     TEST_ASSERT(pokemon_read_pc_box_gba(count_pc_read, &reads, GAME_ROWE_2_1_9_1, -1, &box) == PC_BOX_UNSUPPORTED &&

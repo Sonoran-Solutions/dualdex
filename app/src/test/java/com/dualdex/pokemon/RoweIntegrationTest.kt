@@ -405,13 +405,16 @@ class RoweIntegrationTest {
             defender = CalcPokemonInput("Dragonite"),
             move = CalcMoveInput("Moonblast")
         )
-        // Without verified ROM move-category evidence, static RoweDataPack must fail closed
-        // instead of guessing Gen III or generic move categories.
-        val unhydratedOutcome = CalcRequestBoundary.build(rowe, trust, request)
-        assertTrue("Unhydrated static ROWE pack must fail closed on unverified move category", unhydratedOutcome is CalcRequestOutcome.Refused)
+        // Static RoweDataPack now pins exact ROM-verified u16 gBaseStats & gBattleMoves (+0x10 split):
+        // ordinary single-hit Moonblast (split=1 Special) authorizes as ESTIMATED, while adaptive
+        // Volt Tackle (id 344, split=3) fails closed with TIER_B_MOVE_NOT_MODELLED.
+        val staticMoonblastOutcome = CalcRequestBoundary.build(rowe, trust, request)
+        assertTrue("Static ROWE Moonblast should authorize under EXPANSION_TIER_B", staticMoonblastOutcome is CalcRequestOutcome.Ready)
+        val adaptiveOutcome = CalcRequestBoundary.build(rowe, trust, request.copy(move = CalcMoveInput("Volt Tackle")))
+        assertTrue("Adaptive split==3 move (Volt Tackle) must fail closed", adaptiveOutcome is CalcRequestOutcome.Refused)
         assertTrue(
             CalcLimitation.TIER_B_MOVE_NOT_MODELLED in
-                (unhydratedOutcome as CalcRequestOutcome.Refused).verdict.blockingLimitations
+                (adaptiveOutcome as CalcRequestOutcome.Refused).verdict.blockingLimitations
         )
 
         // Register a verified-category hydrated pack for the exact R.O.W.E. SHA-256 to verify

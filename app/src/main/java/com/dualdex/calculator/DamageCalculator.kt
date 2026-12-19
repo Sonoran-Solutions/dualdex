@@ -301,7 +301,9 @@ internal fun buildCalcRequestJson(request: DamageCalculationRequest): String =
                 })
             }
             val attackerOverride = request.attackerOverride
-            val attackerTypes = request.hnsLiveBattleState?.attackerTypes ?: attackerOverride?.types
+            val attackerTypes = request.hnsLiveBattleState?.attackerTypes
+                ?: request.vanillaLiveBattleState?.attackerTypes
+                ?: attackerOverride?.types
             if (attackerOverride != null || attackerTypes != null) {
                 put("overrides", JSONObject().apply {
                     attackerTypes?.let { put("types", JSONArray(it)) }
@@ -370,8 +372,9 @@ internal fun buildCalcRequestJson(request: DamageCalculationRequest): String =
                 )
                 putHnsHoldEffectDescriptor(this, request, HnsItemSide.ATTACKER)
             }
-            request.hnsLiveBattleState?.attackerRawStats?.let { raw ->
+            (request.hnsLiveBattleState?.attackerRawStats ?: request.vanillaLiveBattleState?.attackerRawStats)?.let { raw ->
                 put("rawStats", JSONObject().apply {
+                    request.vanillaLiveBattleState?.attackerMaxHp?.let { put("hp", it) }
                     put("attack", raw.attack)
                     put("defense", raw.defense)
                     put("speed", raw.speed)
@@ -436,7 +439,9 @@ internal fun buildCalcRequestJson(request: DamageCalculationRequest): String =
                 })
             }
             val defenderOverride = request.defenderOverride
-            val defenderTypes = request.hnsLiveBattleState?.defenderTypes ?: defenderOverride?.types
+            val defenderTypes = request.hnsLiveBattleState?.defenderTypes
+                ?: request.vanillaLiveBattleState?.defenderTypes
+                ?: defenderOverride?.types
             if (defenderOverride != null || defenderTypes != null) {
                 put("overrides", JSONObject().apply {
                     defenderTypes?.let { put("types", JSONArray(it)) }
@@ -452,8 +457,9 @@ internal fun buildCalcRequestJson(request: DamageCalculationRequest): String =
                     }
                 })
             }
-            request.hnsLiveBattleState?.defenderRawStats?.let { raw ->
+            (request.hnsLiveBattleState?.defenderRawStats ?: request.vanillaLiveBattleState?.defenderRawStats)?.let { raw ->
                 put("rawStats", JSONObject().apply {
+                    request.vanillaLiveBattleState?.defenderMaxHp?.let { put("hp", it) }
                     put("attack", raw.attack)
                     put("defense", raw.defense)
                     put("speed", raw.speed)

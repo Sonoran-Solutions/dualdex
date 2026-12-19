@@ -34,7 +34,6 @@ class VanillaBattleUiAuditTest {
     @Test
     fun shippedVanillaProfilesEnforceVerifiedReadAndInteractiveBoundaries() {
         val emerald = loadBundledProfile("vanilla_emerald.json")
-        val firered = loadBundledProfile("vanilla_firered.json")
 
         assertTrue("vanilla_emerald verified", emerald.isVerified && emerald.memoryLayoutVerified)
         assertTrue("vanilla_emerald battleStateReadVerified", emerald.battleStateReadVerified)

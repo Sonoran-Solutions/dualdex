@@ -4598,11 +4598,12 @@ bool pokemon_read_live_battler_state_gba(
     }
 
     // Explicit allowlist of 2-boot-verified non-H&S families. H&S 2.0.5 uses its
-    // dedicated BattlerRuntimeState pipeline; Vanilla and unknown layouts stay
-    // fail-closed without reading memory.
+    // dedicated BattlerRuntimeState pipeline; Ghost Grey and unknown
+    // layouts stay fail-closed without reading memory.
     bool is_cfru = false;
     bool is_odyssey = false;
     bool is_rowe = false;
+    bool is_vanilla_gen3 = false;
     bool requires_cfru_ext = false;
     bool requires_expansion_field = false;
     LiveBattlerTypeEncoding type_encoding = LIVE_BATTLER_TYPES_UNKNOWN;
@@ -4656,6 +4657,24 @@ bool pokemon_read_live_battler_state_gba(
             requires_expansion_field = true;
             type_encoding = LIVE_BATTLER_TYPES_ROWE_0BASED;
             max_species = 1960u;
+            break;
+
+        case GAME_EMERALD:
+        case GAME_FIRERED:
+        case GAME_LEAFGREEN:
+        case GAME_RUBY:
+        case GAME_SAPPHIRE:
+        case GAME_EMERALD_LEGACY:
+        case GAME_EMERALD_KAIZO:
+            if (config->battle_mons_offset == 0 ||
+                config->battle_mons_size != 0x58u ||
+                config->battle_mons_stat_stages_offset != 0x18u ||
+                config->side_statuses_stride != 2u) {
+                return false;
+            }
+            is_vanilla_gen3 = true;
+            type_encoding = LIVE_BATTLER_TYPES_VANILLA_GEN3;
+            max_species = GEN3_LAST_SPECIES + 1u;
             break;
 
         default:
@@ -4717,7 +4736,8 @@ bool pokemon_read_live_battler_state_gba(
     }
 
     // Positive per-game Singles battle-kind allowlist matching 2-boot evidence:
-    //   - Unbound / GS Chronicles / Odyssey / Pokemon Lazarus: WILD_SINGLE only
+    //   - Unbound / GS Chronicles / Odyssey / Pokemon Lazarus / Hoenn Vanilla+Kaizo+Legacy: WILD_SINGLE only
+    //   - FireRed / LeafGreen: TRAINER_SINGLE only
     //   - Radical Red / Emerald Imperium / Emerald Seaglass / R.O.W.E. 2.1.9.1: WILD_SINGLE or TRAINER_SINGLE
     bool kind_allowed = false;
     switch (config->game_id) {
@@ -4725,7 +4745,16 @@ bool pokemon_read_live_battler_state_gba(
         case GAME_GS_CHRONICLES:
         case GAME_POKEMON_ODYSSEY:
         case GAME_POKEMON_LAZARUS:
+        case GAME_EMERALD:
+        case GAME_RUBY:
+        case GAME_SAPPHIRE:
+        case GAME_EMERALD_LEGACY:
+        case GAME_EMERALD_KAIZO:
             kind_allowed = (battle.kind == BATTLE_KIND_WILD_SINGLE);
+            break;
+        case GAME_FIRERED:
+        case GAME_LEAFGREEN:
+            kind_allowed = (battle.kind == BATTLE_KIND_TRAINER_SINGLE);
             break;
         case GAME_RADICAL_RED:
         case GAME_EMERALD_IMPERIUM:
@@ -4775,10 +4804,10 @@ bool pokemon_read_live_battler_state_gba(
     const uint8_t* mon = ewram + mon_off;
 
     // Validate Atk..Eva stat stages at +0x19..+0x1F before publishing anything.
-    // On CFRU (Unbound/Radical Red), +0x18 is type3 (blank=20); on Odyssey
-    // (non-CFRU FireRed base), +0x18 is statStages[0] (validated <= 12, no 3rd type);
+    // On CFRU (Unbound/Radical Red), +0x18 is type3 (blank=20); on Odyssey & Vanilla Gen III
+    // (+Kaizo/+Legacy), +0x18 is statStages[0] (validated <= 12, no 3rd type);
     // on Expansion/R.O.W.E., +0x18 is the unused HP stage.
-    if (is_odyssey && mon[0x18u] > 12u) {
+    if ((is_odyssey || is_vanilla_gen3) && mon[0x18u] > 12u) {
         return false;
     }
     int8_t stages[8];
@@ -4814,17 +4843,17 @@ bool pokemon_read_live_battler_state_gba(
     uint32_t status1 = 0;
     uint32_t ot_id = 0;
 
-    if (is_cfru) {
-        // CFRU / FireRed struct BattlePokemon (0x58 bytes):
-        //   +0x0C..+0x12 moves[4], +0x18 type3 (CFRU) or statStages[0] (Odyssey),
-        //   +0x19..+0x1F statStages[1..7], +0x20 u8 ability (0..255; Radical Red folds
+    if (is_cfru || is_vanilla_gen3) {
+        // Gen III / CFRU struct BattlePokemon (0x58 bytes):
+        //   +0x0C..+0x12 moves[4], +0x18 type3 (CFRU) or statStages[0] (Odyssey/Vanilla),
+        //   +0x19..+0x1F statStages[1..7], +0x20 u8 ability (0..255; Vanilla 0..77; Radical Red folds
         //   Pure Power -> 37 and Filter -> 100 in ABILITY(bank) @ 0x090757D0),
         //   +0x21 type1, +0x22 type2, +0x28 hp, +0x2A level, +0x2C maxHP,
         //   +0x2E item, +0x48 personality, +0x4C status1, +0x54 otId
         ability     = mon[0x20u];
         types[0]    = mon[0x21u];
         types[1]    = mon[0x22u];
-        types[2]    = is_odyssey ? 20u : mon[0x18u];
+        types[2]    = is_vanilla_gen3 ? 0xFFu : (is_odyssey ? 20u : mon[0x18u]);
         hp          = read16_le(mon + 0x28u);
         level       = mon[0x2Au];
         max_hp      = read16_le(mon + 0x2Cu);
@@ -4853,10 +4882,11 @@ bool pokemon_read_live_battler_state_gba(
     // Bind live gBattleMons entry to its mapped party record via PID & OT ID so
     // stale post-battle or mid-send-out EWRAM can never be published.
     const uint32_t party_base = target_side ? config->enemy_party_offset : config->player_party_offset;
-    if (party_base == 0u) {
-        return false;
-    }
+    const uint32_t party_gba = target_side ? config->enemy_party_gba_address : config->player_party_gba_address;
     if (is_rowe) {
+        if (party_base == 0u) {
+            return false;
+        }
         const size_t party_off = (size_t)party_base + ((size_t)party_slot * ROWE_RAW_SLOT_BYTES);
         if (party_off + ROWE_RAW_SLOT_BYTES > ewram_size) {
             return false;
@@ -4867,18 +4897,21 @@ bool pokemon_read_live_battler_state_gba(
             return false;
         }
     } else {
-        const size_t party_off = (size_t)party_base + ((size_t)party_slot * sizeof(RawGbaPokemon));
-        if (party_off + sizeof(RawGbaPokemon) > ewram_size) {
+        uint8_t party_hdr[8] = {0};
+        const uint32_t slot_off = (uint32_t)party_slot * (uint32_t)sizeof(RawGbaPokemon);
+        const uint32_t party_addr = (party_gba != 0u) ? (party_gba + slot_off) : 0u;
+        const uint32_t ewram_slot_off = (party_base != 0u) ? (party_base + slot_off) : 0u;
+        if (!read_party_region(read, user, ewram, ewram_size, party_addr, ewram_slot_off, party_hdr, 8u)) {
             return false;
         }
-        if (personality != read32_le(ewram + party_off) ||
-            ot_id != read32_le(ewram + party_off + 4u)) {
+        if (personality != read32_le(party_hdr) || ot_id != read32_le(party_hdr + 4u)) {
             return false;
         }
     }
 
     // Strict field domain validation before publishing (fainted hp == 0 fails closed).
     if (species == 0u || species >= max_species ||
+        (is_vanilla_gen3 && ((species >= 252u && species <= 276u) || ability > 77u)) ||
         level == 0u || level > 100u ||
         max_hp == 0u || max_hp > 2000u ||
         hp == 0u || hp > max_hp ||

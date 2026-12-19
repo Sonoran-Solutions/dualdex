@@ -465,6 +465,15 @@ data class CalcHnsPersistentVolatiles(
             substitute || endured
 }
 
+data class CalcVanillaLiveBattleState(
+    val attackerRawStats: CalcRawStats,
+    val attackerMaxHp: Int,
+    val attackerTypes: List<String>,
+    val defenderRawStats: CalcRawStats,
+    val defenderMaxHp: Int,
+    val defenderTypes: List<String>
+)
+
 data class DamageCalculationRequest(
     val gen: Int = 3,
     val typeSystem: String? = null,
@@ -490,6 +499,7 @@ data class DamageCalculationRequest(
      * caller-supplied value from the exact-trusted runtime observation.
      */
     val hnsLiveBattleState: CalcHnsLiveBattleState? = null,
+    val vanillaLiveBattleState: CalcVanillaLiveBattleState? = null,
     val unboundOperands: CalcUnboundOperands? = null,
     val expansionTierBOperands: CalcExpansionTierBOperands? = null
 )

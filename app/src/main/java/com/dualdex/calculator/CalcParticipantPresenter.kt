@@ -181,10 +181,10 @@ object CalcParticipantPresenter {
         liveEnemyBattler: com.dualdex.pokemon.LiveBattlerSnapshot? = null,
         liveSpeciesNameOf: ((Int) -> String)? = null
     ): CalcParticipantState {
-        if (observedOpponent == null) return benchmarkDefender(chosenSpecies)
         if (!isExactHns && activeBattle && liveEnemyBattler != null &&
             liveEnemyBattler.status == com.dualdex.pokemon.LiveBattlerStatus.OBSERVED &&
-            activeEnemySlot != null && liveEnemyBattler.partySlot == activeEnemySlot
+            ((activeEnemySlot == null && observedOpponent == null) ||
+                (activeEnemySlot != null && liveEnemyBattler.partySlot == activeEnemySlot))
         ) {
             val liveSpeciesName = liveSpeciesNameOf?.invoke(liveEnemyBattler.species)
                 ?: chosenSpecies
@@ -193,6 +193,7 @@ object CalcParticipantPresenter {
                 speciesName = liveSpeciesName
             )
         }
+        if (observedOpponent == null) return benchmarkDefender(chosenSpecies)
         val effectiveAbility = resolveEffectiveAbility(
             observation = enemyBattlerState,
             expectedPartySlot = activeEnemySlot,

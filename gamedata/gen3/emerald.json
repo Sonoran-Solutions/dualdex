@@ -10,7 +10,7 @@
     "pret/pokeemerald src/pokemon.c + sym_ewram.txt: gPlayerPartyCount 0x020244E9, gPlayerParty 0x020244EC.",
     "pokeemerald src/pokemon.c:76-77 declares gPlayerPartyCount then gEnemyPartyCount as the first two EWRAM objects.",
     "PR #70 layout audit: docs/VANILLA_CALCULATOR_EVIDENCE.md section 7; tools/calc-goldens/audit_vanilla_layout.py.",
-    "Live-battle & battle-UI 2-boot probe + ROM Thumb cross-check (docs/VANILLA_BATTLE_UI_EVIDENCE.md, tools/rom-evidence/evidence/vanilla-emerald.json): gMain 0x030022C0 (+0x439 bit 1), gBattleMons 0x02024084, gBattleTypeFlags 0x02022FEC, gBattlersCount 0x0202406C, gBattlerPartyIndexes 0x0202406E, gBattlerPositions 0x02024076, gAbsentBattlerFlags 0x02024210, gBattleOutcome 0x0202433A, gBattleMainFunc 0x03005D04, gBattlerControllerFuncs 0x03005D60, gActionSelectionCursor 0x020244AC, gMoveSelectionCursor 0x020244B0.",
+    "Live-battle & battle-UI 2-boot probe + ROM Thumb cross-check (docs/VANILLA_BATTLE_UI_EVIDENCE.md, tools/rom-evidence/evidence/vanilla-emerald.json): gMain 0x030022C0 (+0x439 bit 1), gBattleMons 0x02024084, gBattleTypeFlags 0x02022FEC, gBattlersCount 0x0202406C, gBattlerPartyIndexes 0x0202406E, gBattlerPositions 0x02024076, gAbsentBattlerFlags 0x02024210, gBattleOutcome 0x0202433A, gSideStatuses 0x0202428E, gStatuses3 0x020242AC, gBattleWeather 0x020243CC, gBattleMainFunc 0x03005D04, gBattlerControllerFuncs 0x03005D60, gActionSelectionCursor 0x020244AC, gMoveSelectionCursor 0x020244B0.",
     "SaveBlock1 2-boot probe + SetSaveBlocksPointers (0x08076C14/0x08076D0C): gSaveBlock1Ptr 0x03005D8C -> [0x02025A00, 0x02025A80) (ASLR 128, size 0x3D88, pos 0x00, location 0x04, escapeWarp 0x24)."
   ],
   "notes": [
@@ -49,6 +49,10 @@
     "battle_outcome_offset": {"ewram": "0x2433A"},
     "battler_positions_offset": {"ewram": "0x24076"},
     "absent_battler_flags_offset": {"ewram": "0x24210"},
+    "battle_weather_offset": {"ewram": "0x243CC"},
+    "side_statuses_offset": {"ewram": "0x2428E"},
+    "side_statuses_stride": 2,
+    "statuses3_offset": {"ewram": "0x242AC"},
     "main_struct_gba_address": {"gba": "0x030022C0"},
     "main_in_battle_byte_offset": "0x439",
     "main_in_battle_bit": 1,

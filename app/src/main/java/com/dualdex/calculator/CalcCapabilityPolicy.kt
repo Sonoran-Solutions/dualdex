@@ -1764,6 +1764,7 @@ object CalcCapabilityPolicy {
             request.copy(
                 gen = capability.mechanicsGeneration,
                 typeSystem = if (capability.ruleset == CalcRuleset.VANILLA_GEN3) null else request.typeSystem,
+                vanillaLiveBattleState = null,
                 unboundOperands = null,
                 expansionTierBOperands = null
             )

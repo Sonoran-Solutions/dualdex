@@ -6,8 +6,8 @@
   "gameName": "Pokemon Ruby",
   "evidence": [
     "Phase 0B ROM & runtime audit (tools/rom-evidence/evidence/vanilla-ruby-v11.json): retail Ruby places gPlayerPartyCount 0x03004350, gPlayerParty 0x03004360, gEnemyPartyCount 0x030045B8, and gEnemyParty 0x030045C0 in IWRAM, with static gSaveBlock1 at 0x02025734.",
-    "2-boot live-battle & battle-UI probes + ROM hit scan (docs/VANILLA_BATTLE_UI_EVIDENCE.md, tools/rom-evidence/evidence/vanilla-ruby-v11.json): exact single SHA-256 (0d809099...) pins gMain 0x03001770 (+0x43D bit 1), gBattleMons 0x02024A80, gBattleTypeFlags 0x020239F8, gBattlersCount 0x02024A68, gBattlerPartyIndexes 0x02024A6A, gBattlerPositions 0x02024A72, gAbsentBattlerFlags 0x02024C0C, gBattleOutcome 0x02024D26, gBattleMainFunc 0x030042D4 (0x08012325, 0x080138F1), gBattlerControllerFuncs 0x03004330 (0x0802C099, 0x0802C68D, 0x0802D90D), gActionSelectionCursor 0x02024E60, gMoveSelectionCursor 0x02024E64.",
-    "Static PC storage (pret/pokeruby pokeruby_rev1.sym + 2-boot live PC Box probe): gPokemonStorage sits statically in EWRAM at 0x020300A0 (size 0x83D0, cur_box +0, boxes +4, 14 x 30 x 80), with gBaseStats 0x081FEC30 and gSpeciesToNationalPokedexNum 0x081FC52E."
+    "2-boot live-battle & battle-UI probes + ROM hit scan (docs/VANILLA_BATTLE_UI_EVIDENCE.md, tools/rom-evidence/evidence/vanilla-ruby-v11.json): exact single SHA-256 (0d809099...) pins gMain 0x03001770 (+0x43D bit 1), gBattleMons 0x02024A80, gBattleTypeFlags 0x020239F8, gBattlersCount 0x02024A68, gBattlerPartyIndexes 0x02024A6A, gBattlerPositions 0x02024A72, gAbsentBattlerFlags 0x02024C0C, gBattleOutcome 0x02024D26, gSideStatuses 0x02024C7A, gStatuses3 0x02024C98, gBattleWeather 0x02024DB8, gBattleMainFunc 0x030042D4 (0x08012325, 0x080138F1), gBattlerControllerFuncs 0x03004330 (0x0802C099, 0x0802C68D, 0x0802D90D), gActionSelectionCursor 0x02024E60, gMoveSelectionCursor 0x02024E64.",
+    "Static PC storage (pret/pokeruby pokeruby_rev1.sym + 2-boot live PC Box probe): gPokemonStorage sits statically in EWRAM at 0x020300A0 (size 0x83D0, cur_box +0, boxes +4, 14 x 30 x 80) (empty boxes; ROM tables from sym + table extraction), with gBaseStats 0x081FEC30 and gSpeciesToNationalPokedexNum 0x081FC52E."
   ],
   "notes": [
     "Root of the Ruby/Sapphire family. Party discovery uses verified IWRAM addresses via",
@@ -40,6 +40,10 @@
     "battle_outcome_offset": {"ewram": "0x24D26"},
     "battler_positions_offset": {"ewram": "0x24A72"},
     "absent_battler_flags_offset": {"ewram": "0x24C0C"},
+    "battle_weather_offset": {"ewram": "0x24DB8"},
+    "side_statuses_offset": {"ewram": "0x24C7A"},
+    "side_statuses_stride": 2,
+    "statuses3_offset": {"ewram": "0x24C98"},
     "main_struct_gba_address": {"gba": "0x03001770"},
     "main_in_battle_byte_offset": "0x43D",
     "main_in_battle_bit": 1,

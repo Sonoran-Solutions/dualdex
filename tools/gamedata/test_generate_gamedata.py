@@ -541,13 +541,16 @@ class PcStorageTest(GamedataFixture):
         self.set_field('firered_rev0', 'pc_box_segment1_gba_address', {'gba': '0x0203CB44'})
         self.assert_rejected('80-byte PC storage must be contiguous')
         shutil.copy(g.CONFIG_DIR / 'firered_rev0.json', self.dir / 'firered_rev0.json')
-        # Static-base PC storage rejects ASLR range != 0 and EWRAM overflow.
+        # Static-base PC storage rejects ASLR range != 0, EWRAM overflow, and unaligned bases.
         shutil.copy(g.CONFIG_DIR / 'ruby.json', self.dir / 'ruby.json')
         self.set_field('ruby', 'pokemon_storage_aslr_range', 4)
         self.assert_rejected('static pokemon_storage_base_gba_address requires 4-byte alignment')
         shutil.copy(g.CONFIG_DIR / 'ruby.json', self.dir / 'ruby.json')
         self.set_field('ruby', 'pokemon_storage_base_gba_address', {'ewram': '0x3F000'})
         self.assert_rejected('runs past the end of EWRAM')
+        shutil.copy(g.CONFIG_DIR / 'ruby.json', self.dir / 'ruby.json')
+        self.set_field('ruby', 'pokemon_storage_base_gba_address', {'gba': '0x020300A2'})
+        self.assert_rejected('static pokemon_storage_base_gba_address requires 4-byte alignment')
 
     def test_battle_ui_fields_are_not_inherited_and_shift_is_firered_only(self):
         ghost = self.resolved('ghost_grey')

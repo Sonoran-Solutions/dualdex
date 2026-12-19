@@ -2342,13 +2342,91 @@ static void test_live_battler_snapshot_replay(void) {
                                                exp, LIVE_BATTLER_ROLE_PLAYER, &p_snap) &&
           p_snap.status == LIVE_BATTLER_AMBIGUOUS && p_snap.battlers_count == 4u);
 
-    /* 3. H&S and Vanilla fail closed as UNAVAILABLE */
+    /* 3. Vanilla Gen III (Emerald WILD_SINGLE & Ruby IWRAM party) active Singles + teardown */
+    const GameMemoryConfig* em = pokemon_get_game_config(GAME_EMERALD);
+    const GameMemoryConfig* rb = pokemon_get_game_config(GAME_RUBY);
+    CHECK(em != NULL && rb != NULL);
+    memset(ewram, 0, sizeof(ewram));
+    memset(iwram, 0, sizeof(iwram));
+    iwram[(em->main_struct_gba_address - 0x03000000u) + em->main_in_battle_byte_offset] =
+        (uint8_t)(1u << em->main_in_battle_bit);
+    ewram[em->battlers_count_offset] = 2u;
+    put32(ewram + em->battle_type_flags_offset, 0x14u);
+    put16(ewram + em->battle_weather_offset, 0x0020u);
+    put16(ewram + em->side_statuses_offset + 2u, 0x0001u);
+    ewram[em->battler_positions_offset + 0] = 0u;
+    ewram[em->battler_positions_offset + 1] = 1u;
+    put16(ewram + em->battler_party_indexes_offset + 0, 0u);
+    put16(ewram + em->battler_party_indexes_offset + 2, 0u);
+    for (uint8_t b = 0; b < 2; b++) {
+        uint8_t* m = ewram + em->battle_mons_offset + b * 0x58u;
+        put16(m + 0x00, b == 0 ? 280u : 288u);
+        put16(m + 0x02, 60u); put16(m + 0x04, 55u); put16(m + 0x06, 65u);
+        put16(m + 0x08, 70u); put16(m + 0x0A, 58u);
+        put16(m + 0x0C, 53u); put16(m + 0x0E, 163u);
+        for (size_t s = 0x18; s < 0x20; s++) m[s] = 6u;
+        m[0x20] = b == 0 ? 66u : 53u;
+        m[0x21] = b == 0 ? 10u : 0u; m[0x22] = m[0x21];
+        put16(m + 0x28, 80u); m[0x2A] = 25u; put16(m + 0x2C, 80u); put16(m + 0x2E, 0u);
+        put32(m + 0x48, 0x77770000u + b); put32(m + 0x54, 0x88880000u + b);
+        uint8_t* party = ewram + (b == 0 ? em->player_party_offset : em->enemy_party_offset);
+        put32(party + 0x00, 0x77770000u + b); put32(party + 0x04, 0x88880000u + b);
+    }
+    unbound_load();
+    mem = memory_fixture_ewram(&fixture);
+    CHECK(pokemon_read_live_battler_state_gba(memory_fixture_read, &fixture, mem, sizeof(ewram),
+                                              em, LIVE_BATTLER_ROLE_PLAYER, &p_snap) &&
+          p_snap.status == LIVE_BATTLER_OBSERVED && p_snap.species == 280u &&
+          p_snap.type_encoding == LIVE_BATTLER_TYPES_VANILLA_GEN3 &&
+          p_snap.types[2] == 0xFFu && p_snap.battle_weather == 0x0020u &&
+          p_snap.field_state_observed);
+    CHECK(pokemon_read_live_battler_state_gba(memory_fixture_read, &fixture, mem, sizeof(ewram),
+                                              em, LIVE_BATTLER_ROLE_OPPONENT, &e_snap) &&
+          e_snap.status == LIVE_BATTLER_OBSERVED && e_snap.species == 288u &&
+          e_snap.side_status == 0x0001u);
+
+    /* Ruby IWRAM parties */
+    memset(ewram, 0, sizeof(ewram));
+    memset(iwram, 0, sizeof(iwram));
+    iwram[(rb->main_struct_gba_address - 0x03000000u) + rb->main_in_battle_byte_offset] =
+        (uint8_t)(1u << rb->main_in_battle_bit);
+    ewram[rb->battlers_count_offset] = 2u;
+    put32(ewram + rb->battle_type_flags_offset, 0x14u);
+    ewram[rb->battler_positions_offset + 0] = 0u;
+    ewram[rb->battler_positions_offset + 1] = 1u;
+    put16(ewram + rb->battler_party_indexes_offset + 0, 0u);
+    put16(ewram + rb->battler_party_indexes_offset + 2, 0u);
+    for (uint8_t b = 0; b < 2; b++) {
+        uint8_t* m = ewram + rb->battle_mons_offset + b * 0x58u;
+        put16(m + 0x00, b == 0 ? 283u : 286u);
+        put16(m + 0x02, 40u); put16(m + 0x04, 40u); put16(m + 0x06, 40u);
+        put16(m + 0x08, 40u); put16(m + 0x0A, 40u);
+        put16(m + 0x0C, 33u);
+        for (size_t s = 0x18; s < 0x20; s++) m[s] = 6u;
+        m[0x20] = b == 0 ? 67u : 50u;
+        m[0x21] = b == 0 ? 11u : 17u; m[0x22] = m[0x21];
+        put16(m + 0x28, 20u); m[0x2A] = 5u; put16(m + 0x2C, 20u);
+        put32(m + 0x48, 0x99990000u + b); put32(m + 0x54, 0xAAAA0000u + b);
+        uint32_t gba_addr = (b == 0 ? rb->player_party_gba_address : rb->enemy_party_gba_address);
+        uint8_t* party = iwram + (gba_addr - 0x03000000u);
+        put32(party + 0x00, 0x99990000u + b); put32(party + 0x04, 0xAAAA0000u + b);
+    }
+    unbound_load();
+    mem = memory_fixture_ewram(&fixture);
+    CHECK(pokemon_read_live_battler_state_gba(memory_fixture_read, &fixture, mem, sizeof(ewram),
+                                              rb, LIVE_BATTLER_ROLE_PLAYER, &p_snap) &&
+          p_snap.status == LIVE_BATTLER_OBSERVED && p_snap.species == 283u);
+    CHECK(pokemon_read_live_battler_state_gba(memory_fixture_read, &fixture, mem, sizeof(ewram),
+                                              rb, LIVE_BATTLER_ROLE_OPPONENT, &e_snap) &&
+          e_snap.status == LIVE_BATTLER_OBSERVED && e_snap.species == 286u);
+
+    /* 4. H&S and Ghost Grey fail closed as UNAVAILABLE */
     CHECK(!pokemon_read_live_battler_state_gba(memory_fixture_read, &fixture, mem, sizeof(ewram),
                                                pokemon_get_game_config(GAME_HEART_AND_SOUL),
                                                LIVE_BATTLER_ROLE_PLAYER, &p_snap) &&
           p_snap.status == LIVE_BATTLER_UNAVAILABLE);
     CHECK(!pokemon_read_live_battler_state_gba(memory_fixture_read, &fixture, mem, sizeof(ewram),
-                                               pokemon_get_game_config(GAME_EMERALD),
+                                               pokemon_get_game_config(GAME_GHOST_GREY),
                                                LIVE_BATTLER_ROLE_PLAYER, &p_snap) &&
           p_snap.status == LIVE_BATTLER_UNAVAILABLE);
     checks++;

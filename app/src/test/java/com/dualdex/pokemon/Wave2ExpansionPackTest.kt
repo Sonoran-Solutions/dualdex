@@ -161,13 +161,16 @@ class Wave2ExpansionPackTest {
             assertFalse(profile.steelResistsGhostDark)
             assertEquals("${hack.id} isVerified", hack.isPartyVerified, profile.isVerified)
             assertEquals("${hack.id} memoryLayoutVerified", hack.isPartyVerified, profile.memoryLayoutVerified)
-            // Wave 4: 2-boot wild-Single lifecycle evidence (docs/EXPANSION_TRIO_LIVE_EVIDENCE.md)
-            // unlocks battle-state reads only; battle UI, cursors and interactive controls stay closed.
+            // Wave 4-5: 2-boot wild-Single lifecycle + read-only battle UI/cursor evidence
+            // (docs/EXPANSION_TRIO_LIVE_EVIDENCE.md) unlocks battleStateReadVerified, battleUiVerified,
+            // commandCursorVerified, and moveCursorVerified; moveSelectionVerified, party cursors, and
+            // interactiveControlsVerified stay fail-closed.
             assertTrue("${hack.id} battleStateReadVerified is 2-boot verified", profile.battleStateReadVerified)
-            assertFalse("${hack.id} commandCursorVerified must stay false", profile.commandCursorVerified)
-            assertFalse("${hack.id} moveCursorVerified must stay false", profile.moveCursorVerified)
+            assertTrue("${hack.id} battleUiVerified is 2-boot verified", profile.battleUiVerified)
+            assertTrue("${hack.id} commandCursorVerified is 2-boot verified", profile.commandCursorVerified)
+            assertTrue("${hack.id} moveCursorVerified is 2-boot verified", profile.moveCursorVerified)
+            assertFalse("${hack.id} moveSelectionVerified must stay false", profile.moveSelectionVerified)
             assertFalse("${hack.id} partyCursorVerified must stay false", profile.partyCursorVerified)
-            assertFalse("${hack.id} battleUiVerified must stay false", profile.battleUiVerified)
             assertFalse("${hack.id} interactiveControlsVerified must stay false", profile.interactiveControlsVerified)
             assertTrue(
                 "${hack.id} must never list bare BPEE/BPRE in headerTitles",

@@ -85,6 +85,9 @@ class RomHackProfileTest {
             "vanilla_sapphire",
             "emerald_legacy",
             "emerald_kaizo",
+            "emerald_imperium",
+            "emerald_seaglass",
+            "pokemon_lazarus",
             "rowe"
         )
         for (id in readOnlyBattleUiIds) {

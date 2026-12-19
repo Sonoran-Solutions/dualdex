@@ -30,11 +30,13 @@ Method: Thumb literal-pool census and disassembly of `SetSaveBlocksPointers` /
 | Party (`isVerified`, `memoryLayoutVerified`) | `true` (unchanged) | `true` (unchanged) | `true` (unchanged) | Earlier party-loaded verification |
 | `SaveBlock1` location (gamedata `save_block1_*`) | **verified** | **verified** | **verified** | Section 2 |
 | `battleStateReadVerified` | **`true`** | **`true`** | **`true`** | Section 3 (wild Singles, 2 boots) |
-| `battleUiVerified`, cursor flags, `interactiveControlsVerified` | `false` | `false` | `false` | Not probed; callbacks/cursors undeclared |
-| PC Box | `PC_BOX_UNSUPPORTED` | `PC_BOX_UNSUPPORTED` | `PC_BOX_UNSUPPORTED` | Section 5 |
+| `battleUiVerified`, `commandCursorVerified`, `moveCursorVerified` | **`true`** | **`true`** | **`true`** | Section 4 (read-only UI + cursors, 2 boots) |
+| `moveSelectionVerified`, `partyCursorVerified`, `interactiveControlsVerified` | `false` | `false` | `false` | Interactive battle controls remain fail-closed |
+| PC Box (`14 × 30 × 80B` Expansion) | **`PC_BOX_AVAILABLE`** | **`PC_BOX_AVAILABLE`** | **`PC_BOX_AVAILABLE`** | Section 5 (14/14 boxes, 2 boots; `occupied_slots: 0` in new-game runs) |
 
-Not verified and kept fail-closed for all three: trainer battles, Doubles/Multi, battle-UI
-callbacks and cursors, the H&S `BattlePokemon` runtime-state ABI (ability/types/item/volatiles),
+Not verified and kept fail-closed for all three: trainer battles, Doubles/Multi,
+interactive battle controls (`moveSelectionVerified` / `partySwitchVerified` / `interactiveControlsVerified`),
+the H&S `BattlePokemon` runtime-state ABI (ability/types/item/volatiles),
 field/side statuses, `gBattleStruct`, `SaveBlock1` flags/badges, and `SaveBlock3`.
 
 ---
@@ -108,42 +110,85 @@ Wild Singles, 2 boots per build (Imperium 2 battles, Seaglass 4, Lazarus 2):
   `ACTIVE`; nothing battle-derived is published in that window.
 - A few isolated ACTIVE frames (1 / 17 / 9 in total) returned a party count of `0` while the game
   re-encrypted a party slot; these fail closed and never produced a wrong mon.
-- `pokemon_read_battle_ui_gba()` returned `5` (unknown) while ACTIVE and `0` otherwise.
+- Prior to Wave 5 UI callback wiring, `pokemon_read_battle_ui_gba()` failed closed to `5` while ACTIVE and `0` otherwise; Wave 5 wires the verified read-only callbacks and cursors below (Section 4).
 
 ---
 
-## 4. What Changed in the Repo
+## 4. Read-Only Battle UI & Cursors (2-Boot Production C Proof)
 
-- `gamedata/gen3/{emerald_imperium,emerald_seaglass,pokemon_lazarus}.json` declare the fields above
-  (`native/src/gamedata_configs_gen.h` regenerated). `native/src/pokemon_reader.c` is unchanged.
-- `app/src/main/assets/profiles/*.json` for the three profiles set `battleStateReadVerified: true`
-  only.
+Verified statically via Thumb disassembly (`RunTurnActions` loading `gBattleOutcome` /
+`gCurrentTurnActionNumber` / `gBattlersCount`, and `CompleteOnInactiveTextPrinter` calling
+`IsTextPrinterActive(0)` -> `gBattlerControllerEndFuncs[battler]`) and live across 2 jittered boots
+(`jitter = 0, 60`) through production `pokemon_read_battle_ui_gba()`:
+
+| Field | Imperium 1.3.1 | Seaglass 3.0 | Lazarus 2.0 |
+|---|---|---|---|
+| `battle_main_func_gba_address` | `0x03004F88` | `0x03002280` | `0x03002284` |
+| `action_selection_func_ptr` (`HandleTurnActionSelectionState`) | `0x0807DDD9` | `0x08083B99` | `0x08084D21` |
+| `run_turn_actions_func_ptr` (`RunTurnActions`) | `0x08080299` | `0x08085E25` | `0x080870A1` |
+| `battler_controller_funcs_gba_address` | `0x03004F5C` | `0x03002244` | `0x03002248` |
+| `handle_input_choose_action_func_ptr` (`HandleInputChooseAction`) | `0x0805648D` | `0x0805CD35` | `0x0805D649` |
+| `handle_input_choose_move_func_ptr` (`HandleInputChooseMove`) | `0x08056EA1` | `0x0805D5CD` | `0x0805DF0D` |
+| `controller_wait_for_string_func_ptr` (`CompleteOnInactiveTextPrinter`) | `0x0805F68D` | `0x080666D1` | `0x08066DB5` |
+| `action_selection_cursor_gba_address` | `0x02000840` | `0x02000834` | `0x0200083C` |
+| `move_selection_cursor_gba_address` | `0x02000844` | `0x02000838` | `0x02000840` |
+
+Across both jittered boots (`jitter = 0, 60`) for all three builds, `pokemon_read_battle_ui_gba()`
+reported:
+- Overworld / post-exit teardown (`BATTLE_LIFECYCLE_INACTIVE`): state `5` (`UNKNOWN`, cursors withheld);
+- Battle intro -> Action Menu: `[5, 4, 1]`, with 1-based action cursor transitions `[1, 2, 4, 3, 1]`
+  (`FIGHT -> BAG -> RUN -> POKEMON -> FIGHT`);
+- Move Menu: state `2`, with 1-based move cursor transitions `[1, 2, 1]`;
+- Non-KO Turn 1 execution (`RunTurnActions` -> back to `ACTION_MENU`): `[7, 5, 4, 1]`.
+
+Interactive controls (`moveSelectionVerified`, `partyCursorVerified`, `partyActionMenuVerified`,
+`partySwitchVerified`, `interactiveControlsVerified`) remain `false`.
+
+---
+
+## 5. PC Storage (`14 × 30 × 80`-Byte `PKMN_STORAGE_EXPANSION`, 2-Boot Proof)
+
+Static Thumb disassembly confirms identical `struct PokemonStorage` layouts (`sizeof = 0x8560`,
+`currentBox` at `+0`, `boxes` at `+4`, `14` boxes `0..13` (`cmp r0, #0xd`), `30` slots `0..29`
+(`cmp r3, #0x1d`), `80`-byte (`0x50`) encrypted `BoxPokemon`, `128`-byte ASLR window):
+
+| Field | Imperium 1.3.1 | Seaglass 3.0 | Lazarus 2.0 |
+|---|---|---|---|
+| `pokemon_storage_ptr_gba_address` | `0x03006220` | `0x030051C0` | `0x0300366C` |
+| `pokemon_storage_base_gba_address` | `0x020113F8` | `0x0200FF6C` | `0x020120C8` |
+| `StorageGetCurrentBox` / `StorageSetCurrentBox` / `GetBoxMonDataAt` | `0x081D784C` / `0x081D7858` / `0x081D786C` | `0x081C6C8C` / `0x081C6C98` / `0x081C6CAC` | `0x081E0DCC` / `0x081E0DD8` / `0x081E0DEC` |
+| 2-boot ASLR offsets (`jitter = 0, 60`) | `+32`, `+56` | `+80`, `+100` | `+16`, `+112` |
+| Production `pokemon_read_pc_box_gba()` (`0..13`) | `14/14 PC_BOX_AVAILABLE` (`0` failed) | `14/14 PC_BOX_AVAILABLE` (`0` failed) | `14/14 PC_BOX_AVAILABLE` (`0` failed) |
+| Out-of-bounds (`box = 14`, `box = -2`) | `PC_BOX_UNREADABLE` | `PC_BOX_UNREADABLE` | `PC_BOX_UNREADABLE` |
+
+**Empty-storage disclosure:** All 2-boot new-game runs observed `occupied_slots = 0` (every PC box
+was empty at the start of a new game). Encrypted `PKMN_STORAGE_EXPANSION` 80-byte `BoxPokemon`
+decryption (including Expansion species IDs `> 411`, e.g. `1001` and `700`, plus out-of-window ASLR
+pointer refusal) is verified via ROM-free C replay fixtures in `native/tests/test_memory_fixture.c`
+(`test_wave2_expansion_replay`) using the `PKMN_STORAGE_EXPANSION` species-domain support merged in
+PR #244.
+
+---
+
+## 6. What Changed in the Repo
+
+- `gamedata/gen3/{emerald_imperium,emerald_seaglass,pokemon_lazarus}.json` declare the verified
+  location, battle lifecycle, read-only Battle UI + cursors, and `14 × 30 × 80B` Expansion PC Box
+  fields (`native/src/gamedata_configs_gen.h` regenerated). `native/src/pokemon_reader.c` is unchanged.
+- `app/src/main/assets/profiles/{emerald_imperium,emerald_seaglass,pokemon_lazarus}.json` set
+  `battleStateReadVerified: true`, `battleUiVerified: true`, `commandCursorVerified: true`, and
+  `moveCursorVerified: true`, keeping `moveSelectionVerified`, `partyCursorVerified`, and
+  `interactiveControlsVerified` at `false`.
 - ROM-free tests: `native/tests/test_memory_fixture.c` (`test_wave2_expansion_replay`: relocated
-  `SaveBlock1`, wild-Single lifecycle, `gCurrentTurnActionNumber = 0,1,2` vs `gAbsentBattlerFlags = 0`,
-  ENDING, stale-global teardown), `native/tests/test_pokemon_reader.c` (per-build literals and
-  undeclared UI/PC fields), and `Wave2ExpansionPackTest.kt`.
+  `SaveBlock1`, relocated `14 × 30 × 80B` Expansion PC storage + OOB/ASLR rejection, wild-Single
+  lifecycle, `gCurrentTurnActionNumber = 0,1,2` vs `gAbsentBattlerFlags = 0`, Battle UI states
+  `1 / 2 / 8 / 7 / 5` + cursors, ENDING, stale-global teardown), `native/tests/test_pokemon_reader.c`,
+  `Wave2ExpansionPackTest.kt`, `RomHackProfileTest.kt`, and `ProfileSchemaValidatorTest.kt`.
 
 ---
 
-## 5. PC Storage (Observed, Not Shipped)
-
-Static: `gPokemonStoragePtr` `0x03006220` / `0x030051C0` / `0x0300366C` (Imperium / Seaglass /
-Lazarus), compiled `gPokemonStorage` `0x020113F8` / `0x0200FF6C` / `0x020120C8`, the same
-128-byte ASLR window, `sizeof(PokemonStorage) = 0x8560`, 14 boxes x 30 slots x 80-byte `BoxPokemon`
-(80-byte stride adds present, no 76-byte stride). Live: the pointer stayed inside the window on
-both boots, all 14 box names were terminated at `+0x8344`, and all 14 wallpaper bytes were in domain
-at `+0x83C2`; every box was empty in these new-game runs.
-
-It stays `PC_BOX_UNSUPPORTED` because no occupied box slot was ever decoded through
-`pokemon_read_pc_box_gba()` (new-game boxes are empty), `tools/gamedata/generate_gamedata.py`
-requires vanilla species tables for 80-byte storage, and the reader's species filter does not cover
-the expansion species domain. Promotion needs a deposited-mon capture on 2 boots plus that reader
-support.
-
----
-
-## 6. Remaining Gates
+## 7. Remaining Gates
 
 - Trainer and Doubles/Multi captures before relying on kinds other than `WILD_SINGLE`.
-- Battle-UI callbacks and cursors (`battleUiVerified` and cursor flags stay `false`).
-- PC Box (Section 5).
+- Interactive battle controls (`moveSelectionVerified`, `partySwitchVerified`, `interactiveControlsVerified`).
+- Live occupied-PC-box capture (post-deposit) when available on real saves.

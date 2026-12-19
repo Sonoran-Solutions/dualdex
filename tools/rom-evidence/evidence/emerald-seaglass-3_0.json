@@ -1742,9 +1742,8 @@
     "not_verified_fail_closed": [
       "trainer battles",
       "doubles / multi",
-      "battle UI callbacks and cursors",
-      "interactive controls",
-      "PC box (PC_BOX_UNSUPPORTED)",
+      "move selection and interactive battle controls",
+      "party menu cursors and switching",
       "BattlePokemon runtime-state ABI (ability/types/item/volatiles)",
       "field and side statuses",
       "SaveBlock1 flags/badges",
@@ -1825,6 +1824,10 @@
     "verified_capabilities": {
       "active_battler_resolution_singles": true,
       "battle_lifecycle_wild_single": true,
+      "battle_ui_read_only": true,
+      "command_cursor": true,
+      "move_cursor": true,
+      "pc_box_14x30x80_expansion": true,
       "save_block1_location": true,
       "stat_stages": true
     }
@@ -2348,5 +2351,156 @@
       "gMain"
     ]
   },
-  "verdict": "NOT_A_SUPPORT_VERDICT"
+  "verdict": "NOT_A_SUPPORT_VERDICT",
+  "wave5_pc_box_and_battle_ui_verification": {
+    "battle_ui_static": {
+      "action_selection_cursor_gba_address": "0x02000834",
+      "action_selection_func_ptr": "0x08083b99",
+      "battle_main_func_gba_address": "0x03002280",
+      "battler_controller_funcs_gba_address": "0x03002244",
+      "controller_wait_for_string_func_ptr": "0x080666d1",
+      "handle_input_choose_action_func_ptr": "0x0805cd35",
+      "handle_input_choose_move_func_ptr": "0x0805d5cd",
+      "move_selection_cursor_gba_address": "0x02000838",
+      "run_turn_actions_func_ptr": "0x08085e25"
+    },
+    "core_sha256": "ca73e52df7d4c699c43c0f1d58dc757b9f40455f02bcc4db6f15f5566748eceb",
+    "live_2boot_runs": [
+      {
+        "battle_ui": {
+          "action_cursor_1based_transitions": [
+            1,
+            2,
+            4,
+            3,
+            1
+          ],
+          "action_menu_ui_states": [
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "intro_ui_states": [
+            5,
+            4,
+            1
+          ],
+          "move_cursor_1based_transitions": [
+            1,
+            2,
+            1
+          ],
+          "move_menu_ui_states": [
+            2,
+            2,
+            2
+          ],
+          "post_exit_lifecycle": 1,
+          "post_exit_presence": 0,
+          "post_exit_ui_state": 5,
+          "turn1_ui_states": [
+            7,
+            5,
+            4,
+            1
+          ]
+        },
+        "boot_jitter_frames": 0,
+        "game": "sea",
+        "overworld_ui_state": 5,
+        "pc_box": {
+          "aslr_offset": 80,
+          "available_boxes": 14,
+          "box_count": 14,
+          "current_box": 0,
+          "default_status": "PC_BOX_AVAILABLE",
+          "failed_boxes": 0,
+          "neg2_status": "PC_BOX_UNREADABLE",
+          "occupied_slots": 0,
+          "oob_status": "PC_BOX_UNREADABLE",
+          "pointer_in_window": true,
+          "slot_count": 30
+        }
+      },
+      {
+        "battle_ui": {
+          "action_cursor_1based_transitions": [
+            1,
+            2,
+            4,
+            3,
+            1
+          ],
+          "action_menu_ui_states": [
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "intro_ui_states": [
+            5,
+            4,
+            1
+          ],
+          "move_cursor_1based_transitions": [
+            1,
+            2,
+            1
+          ],
+          "move_menu_ui_states": [
+            2,
+            2,
+            2
+          ],
+          "post_exit_lifecycle": 1,
+          "post_exit_presence": 0,
+          "post_exit_ui_state": 5,
+          "turn1_ui_states": [
+            7,
+            5,
+            4,
+            1
+          ]
+        },
+        "boot_jitter_frames": 60,
+        "game": "sea",
+        "overworld_ui_state": 5,
+        "pc_box": {
+          "aslr_offset": 100,
+          "available_boxes": 14,
+          "box_count": 14,
+          "current_box": 0,
+          "default_status": "PC_BOX_AVAILABLE",
+          "failed_boxes": 0,
+          "neg2_status": "PC_BOX_UNREADABLE",
+          "occupied_slots": 0,
+          "oob_status": "PC_BOX_UNREADABLE",
+          "pointer_in_window": true,
+          "slot_count": 30
+        }
+      }
+    ],
+    "method": "Static Thumb disassembly (StorageGetCurrentBox/StorageSetCurrentBox/GetBoxMonDataAt + Battle UI callbacks) and 2-boot (jitter=0,60) headless mGBA verification through production pokemon_read_pc_box_gba() and pokemon_read_battle_ui_gba().",
+    "occupied_slots_disclosure": "All 14/14 boxes returned PC_BOX_AVAILABLE with occupied_slots=0 in new-game runs (empty PC storage); Expansion 80-byte BoxPokemon decryption (including species > 411) is verified via ROM-free C fixtures in native/tests/test_memory_fixture.c.",
+    "pc_storage_static": {
+      "aslr_range": 128,
+      "box_count": 14,
+      "box_mon_stride_bytes": 80,
+      "current_box_offset": 0,
+      "gPokemonStoragePtr": "0x030051c0",
+      "gPokemonStorage_base": "0x0200ff6c",
+      "get_box_mon_data_at_addr": "0x081c6cac",
+      "mons_offset": 4,
+      "size_bytes": 34144,
+      "size_hex": "0x8560",
+      "slots_per_box": 30,
+      "storage_get_current_box_addr": "0x081c6c8c",
+      "storage_layout": "PKMN_STORAGE_EXPANSION",
+      "storage_set_current_box_addr": "0x081c6c98"
+    },
+    "status": "VERIFIED_2BOOT_AND_PRODUCTION_C_READER"
+  }
 }

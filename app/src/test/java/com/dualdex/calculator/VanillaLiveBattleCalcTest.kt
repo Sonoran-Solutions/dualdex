@@ -220,12 +220,12 @@ class VanillaLiveBattleCalcTest {
             liveSpeciesNameOf = { Gen3VanillaDataPack.getSpeciesByRomSpeciesId(it)!!.name }
         )
         assertEquals(CalcInputOrigin.LIVE_READ, wildDefState.origin)
-        assertEquals("Snorlax", wildDefState.input.species)
+        assertEquals("Snorlax", wildDefState.species)
 
         val atkState = CalcParticipantPresenter.attacker(
             party = listOf(parsedMon(280)),
             selectedIndex = 0,
-            speciesNameOf = { Gen3VanillaDataPack.resolveSpeciesByRomSpeciesId(it.species).name },
+            speciesNameOf = { Gen3VanillaDataPack.getSpeciesByRomSpeciesId(it.species)!!.name },
             activeBattle = true,
             livePlayerBattler = playerSnap,
             liveSpeciesNameOf = { Gen3VanillaDataPack.getSpeciesByRomSpeciesId(it)!!.name }

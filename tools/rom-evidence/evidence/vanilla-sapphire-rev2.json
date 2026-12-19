@@ -3318,6 +3318,30 @@
       "HandleInputChooseAction": "0x0802C099",
       "HandleInputChooseMove": "0x0802C68D",
       "Controller_WaitForString": "0x0802D90D"
+    },
+    "static_pc_box_probe": {
+      "gPokemonStorage_static_ewram": "0x020300A0",
+      "size": "0x83D0",
+      "box_count": 14,
+      "slots_per_box": 30,
+      "box_mon_stride": 80,
+      "gBaseStats": "0x081FEBC0",
+      "gSpeciesToNationalPokedexNum": "0x081FC4BE",
+      "occupied_slots": 0,
+      "boots": [
+        {
+          "jitter_frames": 0,
+          "default_cur_box": 0,
+          "boxes_0_to_13": "PC_BOX_AVAILABLE",
+          "box_14": "PC_BOX_UNREADABLE"
+        },
+        {
+          "jitter_frames": 60,
+          "default_cur_box": 0,
+          "boxes_0_to_13": "PC_BOX_AVAILABLE",
+          "box_14": "PC_BOX_UNREADABLE"
+        }
+      ]
     }
   }
 }

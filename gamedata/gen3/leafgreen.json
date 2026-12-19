@@ -8,7 +8,7 @@
   "evidence": [
     "Same FireRed/LeafGreen engine layout as firered_rev0 (pokefirered builds both from one source, src/pokemon.c:59-60).",
     "Phase 0B ROM & runtime audit (tools/rom-evidence/evidence/vanilla-leafgreen-v11.json) verified LeafGreen V1.1 matches firered_rev0 EWRAM party offsets (gPlayerPartyCount 0x02024029, gEnemyPartyCount 0x0202402A, gEnemyParty 0x0202402C, gPlayerParty 0x02024284).",
-    "2-boot live-battle, SaveBlock1, PC-Box, and battle-UI probes (docs/VANILLA_BATTLE_UI_EVIDENCE.md, tools/rom-evidence/evidence/vanilla-leafgreen-v11.json): exact single SHA-256 (2f978f63...) pins gSaveBlock1Ptr 0x03005008 (-> [0x0202552C, 0x020255AC)), gPokemonStoragePtr 0x03005010 (-> [0x02029314, 0x02029394)), gBaseStats 0x082547D0, gSpeciesToNationalPokedexNum 0x0825203A, plus live battle & battle-UI callbacks (0x08014055, 0x080155DD, 0x080E7629, 0x080E7975, 0x080E891D) and cursors (0x02023FF8, 0x02023FFC)."
+    "2-boot live-battle, SaveBlock1, PC-Box, and Route 1 battle-UI probes (docs/VANILLA_BATTLE_UI_EVIDENCE.md, tools/rom-evidence/evidence/vanilla-leafgreen-v11.json): exact single SHA-256 (2f978f63...) pins gSaveBlock1Ptr 0x03005008 (-> [0x0202552C, 0x020255AC)), gPokemonStoragePtr 0x03005010 (-> [0x02029314, 0x02029394)), gBaseStats 0x082547D0, gSpeciesToNationalPokedexNum 0x0825203A, plus live normal-battle player UI callbacks (0x08014055, 0x080155DD, 0x0802E44D, 0x0802EA25, 0x08030625) and cursors (0x02023FF8, 0x02023FFC)."
   ],
   "notes": [
     "Inherits FireRed RAM battle globals, gMain (0x030030F0 +0x439 bit 1), and SaveBlock1 (0x03005008) from firered_rev0.",
@@ -33,9 +33,9 @@
     "battler_controller_funcs_gba_address": {"gba": "0x03004FE0"},
     "action_selection_cursor_gba_address": {"gba": "0x02023FF8"},
     "move_selection_cursor_gba_address": {"gba": "0x02023FFC"},
-    "handle_input_choose_action_func_ptr": {"gba": "0x080E7629"},
-    "handle_input_choose_move_func_ptr": {"gba": "0x080E7975"},
-    "controller_wait_for_string_func_ptr": {"gba": "0x080E891D"},
+    "handle_input_choose_action_func_ptr": {"gba": "0x0802E44D"},
+    "handle_input_choose_move_func_ptr": {"gba": "0x0802EA25"},
+    "controller_wait_for_string_func_ptr": {"gba": "0x08030625"},
     "player_party_policy": "PARTY_DISCOVERY_AUTHORITATIVE_STATIC"
   }
 }

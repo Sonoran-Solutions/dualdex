@@ -47,49 +47,9 @@ class VanillaBattleUiAuditTest {
         assertFalse("vanilla_emerald keeps partySwitchVerified=false", emerald.partySwitchVerified)
         assertFalse("vanilla_emerald keeps partyActionMenuVerified=false", emerald.partyActionMenuVerified)
 
-        assertTrue("vanilla_firered verified", firered.isVerified && firered.memoryLayoutVerified)
-        assertTrue("vanilla_firered battleStateReadVerified", firered.battleStateReadVerified)
-        assertFalse("vanilla_firered keeps battleUiVerified=false", firered.battleUiVerified)
-        assertFalse("vanilla_firered keeps interactiveControlsVerified=false", firered.interactiveControlsVerified)
-        assertFalse("vanilla_firered keeps commandCursorVerified=false", firered.commandCursorVerified)
-        assertFalse("vanilla_firered keeps moveCursorVerified=false", firered.moveCursorVerified)
-        assertFalse("vanilla_firered keeps partyCursorVerified=false", firered.partyCursorVerified)
-        assertFalse("vanilla_firered keeps moveSelectionVerified=false", firered.moveSelectionVerified)
-        assertFalse("vanilla_firered keeps partySwitchVerified=false", firered.partySwitchVerified)
-        assertFalse("vanilla_firered keeps partyActionMenuVerified=false", firered.partyActionMenuVerified)
-
-        for (sha in firered.sha256Hashes) {
-            val trust = RuntimeRomTrust.from(RomCompatibility.verified(firered, sha), sha)
-            assertTrue("vanilla_firered ($sha) allows party/location live reads", trust.mayReadLiveMemory)
-            assertTrue("vanilla_firered ($sha) allows battle-state reads", trust.mayReadBattleState)
-            assertFalse("vanilla_firered ($sha) keeps interactive controls closed",
-                BattleInteractionPolicy.isInteractiveVerified(firered, trust))
-
-            val evaluated = BattleInteractionPolicy.evaluate(
-                profile = firered,
-                runtimeTrust = trust,
-                userEnabled = true,
-                inBattle = true,
-                uiState = BattleUiState.COMMAND_MENU,
-                selectedActionIndex = 0,
-                selectedMoveIndex = 0,
-                selectedPartySlot = 0,
-                battlerIndex = 0,
-                playerBattlerCount = 1
-            )
-            assertFalse(evaluated.capabilities.readBattleState)
-            assertFalse(evaluated.capabilities.selectMove)
-            assertFalse(evaluated.capabilities.switchPokemon)
-            assertFalse(evaluated.isInputAccepted)
-            assertEquals(DataConfidence.UNAVAILABLE, evaluated.stateConfidence)
-            assertEquals(
-                "Read-only: verified battle UI readers are unavailable.",
-                evaluated.readOnlyReason
-            )
-        }
-
         for (fileName in listOf(
             "vanilla_emerald.json",
+            "vanilla_firered.json",
             "vanilla_leafgreen.json",
             "vanilla_ruby.json",
             "vanilla_sapphire.json",

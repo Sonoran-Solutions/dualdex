@@ -228,7 +228,7 @@ BYTES_FIELDS = {
     'supreme_overlord_counter_stride', 'battle_gimmick_side_stride', 'party_state_entry_size',
     'party_state_side_stride', 'save_block1_aslr_range', 'save_block1_size',
     'pokemon_storage_aslr_range', 'pokemon_storage_size', 'pc_box_mon_stride',
-    'pc_box_rev1_rom_shift',
+    'pc_box_rev1_rom_shift', 'battle_ui_rev1_rom_shift',
 }
 COUNT_FIELDS = {
     'battle_mons_type_count', 'max_battlers_count', 'switch_in_events_count',
@@ -249,6 +249,22 @@ PC_BOX_SEGMENT_PAIRS = (
     ('pc_box_segment3_start_box', 'pc_box_segment3_gba_address'),
 )
 PC_BOX_SEGMENT_FIELDS = tuple(name for pair in PC_BOX_SEGMENT_PAIRS for name in pair)
+BATTLE_UI_ROM_PTR_FIELDS = (
+    'action_selection_func_ptr',
+    'run_turn_actions_func_ptr',
+    'handle_input_choose_action_func_ptr',
+    'handle_input_choose_move_func_ptr',
+    'handle_input_choose_target_func_ptr',
+    'controller_wait_for_string_func_ptr',
+)
+BATTLE_UI_FIELDS = frozenset({
+    'battle_main_func_gba_address',
+    'battler_controller_funcs_gba_address',
+    'action_selection_cursor_gba_address',
+    'move_selection_cursor_gba_address',
+    *BATTLE_UI_ROM_PTR_FIELDS,
+    'battle_ui_rev1_rom_shift',
+})
 MASK_FIELDS = {'field_status_ion_deluge_mask', 'side_status_reflect_mask',
                'side_status_light_screen_mask'}
 VALUE_FIELDS = {'battle_gimmick_dynamax_value', 'battle_action_use_move_value',
@@ -502,6 +518,9 @@ def merged_fields(configs, config_id):
     merged = {}
     for link in reversed(base_chain(configs, config_id)):
         for name, value in configs[link]['fields'].items():
+            # Battle UI callback/cursor pointers stay per-build (never inherited from a parent).
+            if link != config_id and name in BATTLE_UI_FIELDS:
+                continue
             if value is None:
                 merged.pop(name, None)
             else:
@@ -699,6 +718,7 @@ def resolve(facts, configs, config_id):
     resolved = Resolved(raw, chain, values)
     check_consistency(where, resolved)
     check_pc_storage(where, resolved, raw['fields'])
+    check_battle_ui(where, resolved)
     return resolved
 
 
@@ -887,17 +907,25 @@ def check_pc_storage(where, config, own_fields):
     pointer, base, window, size, current, mons, count, slots, stride = (
         config.get(name) for name in PC_STORAGE_FIELDS
     )
-    if None in (pointer, base, window, size, current, mons, count, slots, stride):
-        fail(where, 'PC storage fields must be declared together')
-    if pointer % 4 or base % 4 or window < 4 or window % 4:
-        fail(where, 'PC storage pointer, base and ASLR window must be 4-byte aligned')
+    if pointer is not None:
+        if None in (base, window, size, current, mons, count, slots, stride):
+            fail(where, 'PC storage fields must be declared together')
+        if pointer % 4 or base % 4 or window < 4 or window % 4:
+            fail(where, 'PC storage pointer, base and ASLR window must be 4-byte aligned')
+    else:
+        if None in (base, size, current, mons, count, slots, stride):
+            fail(where, 'PC storage fields must be declared together')
+        if base % 4 or (window is not None and window != 0):
+            fail(where, 'static pokemon_storage_base_gba_address requires 4-byte alignment '
+                        'and zero/omitted pokemon_storage_aslr_range')
     if stride not in (BOX_MON_BYTES, CFRU_COMPRESSED_BOX_MON_BYTES, ROWE_76_BOX_MON_BYTES):
         fail(where, f'pc_box_mon_stride must be {BOX_MON_BYTES}, {CFRU_COMPRESSED_BOX_MON_BYTES}, or {ROWE_76_BOX_MON_BYTES}')
     if not count or not 1 <= slots <= MAX_BOX_SLOTS:
         fail(where, f'PC box dimensions must be positive with at most {MAX_BOX_SLOTS} slots')
     if current >= mons or mons % 4:
         fail(where, 'PC box dimensions and offsets must fit inside pokemon_storage_size')
-    if base + window - 4 + size > EWRAM_BASE + EWRAM_SIZE:
+    window_slack = (window - 4) if pointer is not None else 0
+    if base + window_slack + size > EWRAM_BASE + EWRAM_SIZE:
         fail(where, 'PC storage base + ASLR shift + size runs past the end of EWRAM')
 
     shift = config.get('pc_box_rev1_rom_shift') or 0
@@ -978,6 +1006,27 @@ def check_pc_storage(where, config, own_fields):
         for label_b, start_b, end_b in spans[i + 1:]:
             if start_a < end_b and start_b < end_a:
                 fail(where, f'PC box {label_a} and {label_b} overlap in EWRAM')
+
+
+def check_battle_ui(where, config):
+    ui_shift = config.get('battle_ui_rev1_rom_shift') or 0
+    if not ui_shift:
+        return
+    if config.game_id != 'GAME_FIRERED':
+        fail(where, 'battle_ui_rev1_rom_shift is only supported for FireRed')
+    if ui_shift % 2:
+        fail(where, 'battle_ui_rev1_rom_shift must be even (Thumb alignment)')
+    required = ('action_selection_func_ptr', 'handle_input_choose_action_func_ptr',
+                'handle_input_choose_move_func_ptr')
+    if any(config.get(name) is None for name in required):
+        fail(where, 'battle_ui_rev1_rom_shift requires declared Battle UI callback pointers')
+    for name in BATTLE_UI_ROM_PTR_FIELDS:
+        ptr = config.get(name)
+        if ptr is None:
+            continue
+        shifted = (ptr & ~1) + ui_shift
+        if not in_region(shifted, 'rom') or not in_region(shifted + 1, 'rom'):
+            fail(where, f'{name} and its revision shift must fit inside ROM')
 
 
 def resolve_all(facts, configs):

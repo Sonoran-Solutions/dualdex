@@ -308,6 +308,7 @@ typedef struct {
     uint32_t handle_input_choose_move_func_ptr;    // Thumb pointer to HandleInputChooseMove
     uint32_t handle_input_choose_target_func_ptr;  // Thumb pointer to HandleInputChooseTarget (0 if undeclared)
     uint32_t controller_wait_for_string_func_ptr;  // Thumb pointer to Controller_WaitForString (0 if undeclared)
+    uint32_t battle_ui_rev1_rom_shift;             // shift of battle-UI ROM callbacks in an admitted rev 1 (0 = none)
     uint32_t battle_gimmick_active_offset;   // struct BattleGimmickData-relative activeGimmick
     uint32_t battle_gimmick_side_stride;     // activeGimmick bytes per side (PARTY_SIZE)
     uint32_t battle_gimmick_party_count;     // PARTY_SIZE
@@ -356,8 +357,11 @@ typedef struct {
     uint32_t save_block3_ptr_gba_address;    // absolute GBA address of `gSaveBlock3Ptr`, 0 = unavailable
     uint32_t save_block3_base_gba_address;   // absolute GBA address of the compiled `gSaveblock3`
 
-    // Exact-build PC storage. No pointer declaration means no reads.
-    uint32_t pokemon_storage_ptr_gba_address;  // gPokemonStoragePtr in IWRAM
+    // Exact-build PC storage. Either a dynamic IWRAM pointer + ASLR window
+    // (`pokemon_storage_ptr_gba_address != 0 && pokemon_storage_aslr_range >= 4`) or a static
+    // EWRAM base (`pokemon_storage_ptr_gba_address == 0 && pokemon_storage_base_gba_address != 0 &&
+    // pokemon_storage_aslr_range == 0`) must be declared; otherwise PC box reads fail closed.
+    uint32_t pokemon_storage_ptr_gba_address;  // gPokemonStoragePtr in IWRAM (0 = static EWRAM base)
     uint32_t pokemon_storage_base_gba_address; // compiled gPokemonStorage in EWRAM
     uint32_t pokemon_storage_aslr_range;       // 4-byte aligned window, including offset zero
     uint32_t pokemon_storage_size;             // sizeof(struct PokemonStorage), without ASLR padding

@@ -927,11 +927,37 @@ static void test_pc_box_pointer_and_metadata(void) {
     unsigned reads = 0;
     TEST_ASSERT(pokemon_read_pc_box_gba(count_pc_read, &reads, GAME_FIRERED, 14, &pc) == PC_BOX_UNREADABLE
                 && reads == 0, "reject invalid requested box before touching memory");
-    const GbaGameId unsupported[] = {GAME_UNKNOWN, GAME_GHOST_GREY,
-                                     GAME_RUBY, GAME_SAPPHIRE};
+    const GbaGameId unsupported[] = {GAME_UNKNOWN, GAME_GHOST_GREY};
     for (size_t i = 0; i < sizeof(unsupported) / sizeof(unsupported[0]); i++) {
         TEST_ASSERT(pokemon_read_pc_box_gba(count_pc_read, &reads, unsupported[i], 0, &pc) == PC_BOX_UNSUPPORTED
                     && reads == 0 && !pc.box_count, "unsupported configs never call the read callback");
+    }
+
+    /* Static EWRAM PC storage (Ruby V1.1 & Sapphire Rev 2: gPokemonStorage = 0x020300A0, ptr = 0, aslr = 0). */
+    const struct {
+        GbaGameId game;
+        uint32_t species_info;
+        uint32_t species_dex;
+    } static_rs[] = {
+        {GAME_RUBY,     0x081FEC30u, 0x081FC52Eu},
+        {GAME_SAPPHIRE, 0x081FEBC0u, 0x081FC4BEu},
+    };
+    for (size_t i = 0; i < sizeof(static_rs) / sizeof(static_rs[0]); i++) {
+        fake_gba_init(&gba, true, true);
+        TEST_ASSERT(gba_memory_map_add(&gba.table, species_info, static_rs[i].species_info + 277u * 28u + 0x13u,
+                                      sizeof(species_info), 0, 0, 0, 0), "map R/S species info");
+        TEST_ASSERT(gba_memory_map_add(&gba.table, dex, static_rs[i].species_dex + 276u * 2u,
+                                      sizeof(dex), 0, 0, 0, 0), "map R/S National Dex index");
+        gba.ewram[0x300A0u] = 13u;
+        build_vanilla_mon(&slot, 24, 25, 277, 30, 52, 31u | (1u << 31));
+        memcpy(gba.ewram + 0x300A4u + 13u * 30u * 80u + 80u, &slot, 80);
+        TEST_ASSERT(pokemon_read_pc_box_gba(fake_gba_read, &gba.table, static_rs[i].game, -1, &pc) == PC_BOX_AVAILABLE
+                    && pc.box_index == 13u && pc.current_box == 13u && pc.slots[1].mon.species == 277u
+                    && pc.slots[1].national_dex == 252u && pc.slots[1].ability_id == 34
+                    && pc.slots[1].growth_rate == 3,
+                    "static R/S PC Box decrypts mon and resolves ROM species/dex tables");
+        TEST_ASSERT(pokemon_read_pc_box_gba(count_pc_read, &reads, static_rs[i].game, 14, &pc) == PC_BOX_UNREADABLE
+                    && reads == 0, "reject out-of-range static PC box before reading memory");
     }
     g_tests_passed++;
 }
@@ -4130,11 +4156,19 @@ static void test_generated_game_configs_are_wired_to_lookup(void) {
                 pokemon_get_game_config(GAME_LEAFGREEN)->pc_box_species_info_gba_address == 0x082547D0u &&
                 pokemon_get_game_config(GAME_LEAFGREEN)->pc_box_species_dex_gba_address == 0x0825203Au &&
                 pokemon_get_game_config(GAME_LEAFGREEN)->pc_box_rev1_rom_shift == 0u &&
-                pokemon_get_game_config(GAME_LEAFGREEN)->handle_input_choose_action_func_ptr == 0x080E7629u &&
-                pokemon_get_game_config(GAME_LEAFGREEN)->handle_input_choose_move_func_ptr == 0x080E7975u &&
-                pokemon_get_game_config(GAME_LEAFGREEN)->controller_wait_for_string_func_ptr == 0x080E891Du &&
-                pokemon_get_game_config(GAME_FIRERED)->pokemon_storage_ptr_gba_address != 0,
-                "LeafGreen shares FireRed RAM layout while pinning LeafGreen V1.1 PC tables and battle UI");
+                pokemon_get_game_config(GAME_LEAFGREEN)->handle_input_choose_action_func_ptr == 0x0802E44Du &&
+                pokemon_get_game_config(GAME_LEAFGREEN)->handle_input_choose_move_func_ptr == 0x0802EA25u &&
+                pokemon_get_game_config(GAME_LEAFGREEN)->controller_wait_for_string_func_ptr == 0x08030625u &&
+                pokemon_get_game_config(GAME_FIRERED)->pokemon_storage_ptr_gba_address != 0 &&
+                pokemon_get_game_config(GAME_FIRERED)->action_selection_func_ptr == 0x08014041u &&
+                pokemon_get_game_config(GAME_FIRERED)->run_turn_actions_func_ptr == 0x080155C9u &&
+                pokemon_get_game_config(GAME_FIRERED)->handle_input_choose_action_func_ptr == 0x0802E439u &&
+                pokemon_get_game_config(GAME_FIRERED)->handle_input_choose_move_func_ptr == 0x0802EA11u &&
+                pokemon_get_game_config(GAME_FIRERED)->controller_wait_for_string_func_ptr == 0x08030611u &&
+                pokemon_get_game_config(GAME_FIRERED)->battle_ui_rev1_rom_shift == 0x14u &&
+                pokemon_get_game_config(GAME_GHOST_GREY)->handle_input_choose_action_func_ptr == 0u &&
+                pokemon_get_game_config(GAME_GHOST_GREY)->battle_ui_rev1_rom_shift == 0u,
+                "FireRed Rev 0/1 UI & LeafGreen V1.1 player controller pinned while Ghost Grey stays isolated");
     TEST_ASSERT(pokemon_get_game_config(GAME_EMERALD_LEGACY)->player_party_offset ==
                 pokemon_get_game_config(GAME_EMERALD)->player_party_offset &&
                 pokemon_get_game_config(GAME_EMERALD_LEGACY)->main_struct_gba_address == 0x030024A0u &&
@@ -4150,9 +4184,18 @@ static void test_generated_game_configs_are_wired_to_lookup(void) {
                 pokemon_get_game_config(GAME_SAPPHIRE)->battle_mons_offset == 0x24A80u &&
                 pokemon_get_game_config(GAME_RUBY)->main_struct_gba_address == 0x03001770u &&
                 pokemon_get_game_config(GAME_RUBY)->main_in_battle_byte_offset == 0x43Du &&
+                pokemon_get_game_config(GAME_RUBY)->pokemon_storage_ptr_gba_address == 0u &&
+                pokemon_get_game_config(GAME_RUBY)->pokemon_storage_base_gba_address == 0x020300A0u &&
+                pokemon_get_game_config(GAME_RUBY)->pokemon_storage_aslr_range == 0u &&
+                pokemon_get_game_config(GAME_RUBY)->pc_box_species_info_gba_address == 0x081FEC30u &&
+                pokemon_get_game_config(GAME_RUBY)->pc_box_species_dex_gba_address == 0x081FC52Eu &&
+                pokemon_get_game_config(GAME_SAPPHIRE)->pokemon_storage_ptr_gba_address == 0u &&
+                pokemon_get_game_config(GAME_SAPPHIRE)->pokemon_storage_base_gba_address == 0x020300A0u &&
+                pokemon_get_game_config(GAME_SAPPHIRE)->pc_box_species_info_gba_address == 0x081FEBC0u &&
+                pokemon_get_game_config(GAME_SAPPHIRE)->pc_box_species_dex_gba_address == 0x081FC4BEu &&
                 pokemon_get_game_config(GAME_SAPPHIRE)->handle_input_choose_action_func_ptr == 0x0802C099u &&
                 pokemon_get_game_config(GAME_SAPPHIRE)->handle_input_choose_move_func_ptr == 0x0802C68Du,
-                "Ruby V1.1 and Sapphire Rev 2 share verified battle and battle-UI layouts");
+                "Ruby V1.1 and Sapphire Rev 2 share battle/UI and static PC Box layouts with rev-exact ROM tables");
     // Expansion Trio (docs/EXPANSION_TRIO_LIVE_EVIDENCE.md): per-build literals for the 2-boot verified
     // lifecycle, SaveBlock1 location, read-only battle UI + cursors, and 14x30x80B Expansion PC storage.
     static const struct {
@@ -7866,11 +7909,6 @@ static void test_hns_battle_menu_reader(void) {
                         "verified battle-UI layout returns UNKNOWN when inBattle is inactive");
             continue;
         }
-        if (game == GAME_FIRERED) {
-            TEST_ASSERT(pokemon_read_battle_ui_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram), other) == 0,
-                        "FireRed lifecycle-gated layout returns NONE when FireRed inBattle is inactive");
-            continue;
-        }
         TEST_ASSERT(pokemon_read_battle_ui_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram), other) ==
                     pokemon_read_battle_ui_state(gba.ewram, sizeof(gba.ewram), other), "other layouts retain legacy behavior");
     }
@@ -7943,6 +7981,77 @@ static void test_vanilla_emerald_battle_menu_reader(void) {
     printf(ANSI_GREEN "  [PASS] test_vanilla_emerald_battle_menu_reader" ANSI_RESET "\n");
 }
 
+static void test_firered_rev0_rev1_battle_menu_reader(void) {
+    printf("Running test_firered_rev0_rev1_battle_menu_reader...\n");
+    static FakeGba gba;
+    const GameMemoryConfig* cfg = pokemon_get_game_config(GAME_FIRERED);
+    TEST_ASSERT(cfg != NULL && cfg->battle_ui_rev1_rom_shift == 0x14u &&
+                cfg->handle_input_choose_target_func_ptr == 0u,
+                "Vanilla FireRed config must pin +0x14 Rev 1 UI shift without target callback");
+
+    for (uint8_t rev = 0; rev <= 1; rev++) {
+        fake_gba_init(&gba, true, true);
+        uint8_t rom_rev = rev;
+        TEST_ASSERT(gba_memory_map_add(&gba.table, &rom_rev, 0x080000BCu, 1, 0, 0, 0, 0),
+                    "map FireRed revision byte");
+        const uint32_t shift = (uint32_t)rev * cfg->battle_ui_rev1_rom_shift;
+        const uint32_t main_inb = (cfg->main_struct_gba_address - DUALDEX_GBA_IWRAM_BASE) + cfg->main_in_battle_byte_offset;
+        const uint32_t bmf_off = cfg->battle_main_func_gba_address - DUALDEX_GBA_IWRAM_BASE;
+        const uint32_t ctrl_off = cfg->battler_controller_funcs_gba_address - DUALDEX_GBA_IWRAM_BASE;
+
+        gba.iwram[main_inb] = (uint8_t)(1u << cfg->main_in_battle_bit);
+        write32_le_t(gba.ewram + cfg->battle_type_flags_offset, 0u);
+        gba.ewram[cfg->battlers_count_offset] = 2u;
+        gba.ewram[cfg->battle_outcome_offset] = 0u;
+        gba.ewram[cfg->battler_positions_offset] = 0u;
+        gba.ewram[cfg->battler_positions_offset + 1] = 1u;
+        gba.ewram[cfg->absent_battler_flags_offset] = 0u;
+        write16_le_t(gba.ewram + cfg->battle_mons_offset, 1u);
+        write16_le_t(gba.ewram + cfg->battle_mons_offset + 88u, 19u);
+        gba.ewram[cfg->action_selection_cursor_gba_address - DUALDEX_GBA_EWRAM_BASE] = 1u;
+        gba.ewram[cfg->move_selection_cursor_gba_address - DUALDEX_GBA_EWRAM_BASE] = 2u;
+
+        write32_le_t(gba.iwram + bmf_off, (cfg->action_selection_func_ptr & ~1u) + shift + 1u);
+        write32_le_t(gba.iwram + ctrl_off, (cfg->handle_input_choose_action_func_ptr & ~1u) + shift + 1u);
+        uint32_t ui = pokemon_read_battle_ui_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram), cfg);
+        TEST_ASSERT((ui & 15u) == 1u && ((ui >> 8) & 7u) == 2u && ((ui >> 12) & 7u) == 3u,
+                    "FireRed matching revision decodes COMMAND_MENU and cursors");
+
+        write32_le_t(gba.iwram + ctrl_off, (cfg->handle_input_choose_move_func_ptr & ~1u) + shift + 1u);
+        ui = pokemon_read_battle_ui_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram), cfg);
+        TEST_ASSERT((ui & 15u) == 2u, "FireRed matching revision decodes MOVE_MENU");
+
+        write32_le_t(gba.iwram + ctrl_off, (cfg->controller_wait_for_string_func_ptr & ~1u) + shift + 1u);
+        ui = pokemon_read_battle_ui_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram), cfg);
+        TEST_ASSERT((ui & 15u) == 8u, "FireRed matching revision decodes WAIT_FOR_STRING");
+
+        /* Cross-revision mismatch must refuse (UNAVAILABLE 4). */
+        const uint32_t wrong_shift = (uint32_t)(1u - rev) * cfg->battle_ui_rev1_rom_shift;
+        write32_le_t(gba.iwram + ctrl_off, (cfg->handle_input_choose_action_func_ptr & ~1u) + wrong_shift + 1u);
+        TEST_ASSERT((pokemon_read_battle_ui_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram), cfg) & 15u) == 4u,
+                    "cross-revision handler refuses to decode menu");
+
+        write32_le_t(gba.iwram + bmf_off, (cfg->run_turn_actions_func_ptr & ~1u) + shift + 1u);
+        TEST_ASSERT((pokemon_read_battle_ui_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram), cfg) & 15u) == 7u,
+                    "FireRed matching revision decodes RUN_TURN_ACTIONS");
+    }
+
+    fake_gba_init(&gba, true, true);
+    uint8_t bad_rev = 2u;
+    TEST_ASSERT(gba_memory_map_add(&gba.table, &bad_rev, 0x080000BCu, 1, 0, 0, 0, 0),
+                "map out-of-range FireRed revision byte");
+    gba.iwram[(cfg->main_struct_gba_address - DUALDEX_GBA_IWRAM_BASE) + cfg->main_in_battle_byte_offset] =
+        (uint8_t)(1u << cfg->main_in_battle_bit);
+    gba.ewram[cfg->battlers_count_offset] = 2u;
+    gba.ewram[cfg->battler_positions_offset] = 0u;
+    gba.ewram[cfg->battler_positions_offset + 1] = 1u;
+    TEST_ASSERT(pokemon_read_battle_ui_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram), cfg) == 5u,
+                "unsupported revision byte > 1 fails closed to UNKNOWN");
+
+    g_tests_passed++;
+    printf(ANSI_GREEN "  [PASS] test_firered_rev0_rev1_battle_menu_reader" ANSI_RESET "\n");
+}
+
 static void test_unbound_battle_config(void);
 static void test_unbound_battle_gate(void);
 static void test_unbound_battle_send_out(void);
@@ -7980,6 +8089,7 @@ int main(void) {
     test_hns_config_matches_release_runtime_evidence();
     test_hns_battle_menu_reader();
     test_vanilla_emerald_battle_menu_reader();
+    test_firered_rev0_rev1_battle_menu_reader();
     test_hns_release_rom_party_fixture();
     test_hns_party_counts_are_independent_symbols();
     test_vanilla_party_count_symbols_are_adjacent();

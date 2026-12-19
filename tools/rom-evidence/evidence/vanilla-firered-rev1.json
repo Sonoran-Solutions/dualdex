@@ -3661,13 +3661,65 @@
         "rom_literal_hits": 35
       }
     },
-    "rev1_only_rom_callbacks": {
-      "HandleTurnActionSelectionState": "0x08014055",
-      "RunTurnActions": "0x080155DD",
-      "HandleInputChooseAction": "0x080E7651",
-      "HandleInputChooseMove": "0x080E799D"
+    "player_battle_ui_callbacks": {
+      "battle_ui_rev1_rom_shift": "0x14",
+      "rev0_pret_pokefirered_sym": {
+        "HandleTurnActionSelectionState": "0x08014041",
+        "RunTurnActionsFunctions": "0x080155C9",
+        "HandleInputChooseAction": "0x0802E439",
+        "HandleInputChooseMove": "0x0802EA11",
+        "CompleteOnInactiveTextPrinter2": "0x08030611"
+      },
+      "rev1_pokefirered_rev1_sym": {
+        "HandleTurnActionSelectionState": "0x08014055",
+        "RunTurnActionsFunctions": "0x080155DD",
+        "HandleInputChooseAction": "0x0802E44D",
+        "HandleInputChooseMove": "0x0802EA25",
+        "CompleteOnInactiveTextPrinter2": "0x08030625"
+      },
+      "oak_lab_tutorial_oak_old_man_ui_state": 4
     },
-    "note": "ROM callbacks above are Rev 1 only and intentionally omitted from gamedata/gen3/firered_rev0.json until Rev 0 ROM callbacks are probed."
+    "route1_normal_battle_2boot_c_verify": [
+      {
+        "jitter_frames": 0,
+        "oak_lab_ui_state": 4,
+        "act_cursor_seq": [
+          0,
+          1,
+          3,
+          2,
+          0
+        ],
+        "move_cursor_seq": [
+          0,
+          1,
+          0
+        ],
+        "saw_run_turn_actions_state7": true,
+        "post_exit_lifecycle": 1,
+        "post_exit_ui": 5
+      },
+      {
+        "jitter_frames": 60,
+        "oak_lab_ui_state": 4,
+        "act_cursor_seq": [
+          0,
+          1,
+          3,
+          2,
+          0
+        ],
+        "move_cursor_seq": [
+          0,
+          1,
+          0
+        ],
+        "saw_run_turn_actions_state7": true,
+        "post_exit_lifecycle": 1,
+        "post_exit_ui": 5
+      }
+    ],
+    "note": "Oak's Lab uses OakOldMan (fail-closed ui_state=4); Route 1 normal wild battles use battle_controller_player.c with exact +0x14 Rev 0 -> Rev 1 delta gated on header byte 0x080000BC."
   },
   "variant": "firered-inplace",
   "verdict": "NOT_A_SUPPORT_VERDICT",

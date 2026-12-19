@@ -30,6 +30,8 @@
     "action_selection_func_ptr": {"gba": "0x0803C385"},
     "run_turn_actions_func_ptr": {"gba": "0x0803DD29"},
     "battler_controller_funcs_gba_address": {"gba": "0x03005F40"},
+    "action_selection_cursor_gba_address": {"gba": "0x020244AC"},
+    "move_selection_cursor_gba_address": {"gba": "0x020244B0"},
     "handle_input_choose_action_func_ptr": {"gba": "0x08057E1D"},
     "handle_input_choose_move_func_ptr": {"gba": "0x08058491"},
     "controller_wait_for_string_func_ptr": {"gba": "0x0805A0E9"},

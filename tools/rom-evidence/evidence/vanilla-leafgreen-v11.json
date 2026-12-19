@@ -3713,10 +3713,50 @@
     },
     "callbacks": {
       "HandleTurnActionSelectionState": "0x08014055",
-      "RunTurnActions": "0x080155DD",
-      "HandleInputChooseAction": "0x080E7629",
-      "HandleInputChooseMove": "0x080E7975",
-      "Controller_WaitForString": "0x080E891D"
-    }
+      "RunTurnActionsFunctions": "0x080155DD",
+      "HandleInputChooseAction": "0x0802E44D",
+      "HandleInputChooseMove": "0x0802EA25",
+      "CompleteOnInactiveTextPrinter2": "0x08030625"
+    },
+    "route1_normal_battle_2boot_c_verify": [
+      {
+        "jitter_frames": 0,
+        "oak_lab_ui_state": 4,
+        "act_cursor_seq": [
+          0,
+          1,
+          3,
+          2,
+          0
+        ],
+        "move_cursor_seq": [
+          0,
+          1,
+          0
+        ],
+        "saw_run_turn_actions_state7": true,
+        "post_exit_lifecycle": 1,
+        "post_exit_ui": 5
+      },
+      {
+        "jitter_frames": 60,
+        "oak_lab_ui_state": 4,
+        "act_cursor_seq": [
+          0,
+          1,
+          3,
+          2,
+          0
+        ],
+        "move_cursor_seq": [
+          0,
+          1,
+          0
+        ],
+        "saw_run_turn_actions_state7": true,
+        "post_exit_lifecycle": 1,
+        "post_exit_ui": 5
+      }
+    ]
   }
 }

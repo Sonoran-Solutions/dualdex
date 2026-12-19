@@ -549,18 +549,23 @@ PcBoxAvailability pokemon_read_pc_box_gba(
     if (!out) return PC_BOX_UNREADABLE;
     memset(out, 0, sizeof(*out));
     const GameMemoryConfig* config = pokemon_get_game_config(game_id);
-    if (!config || !config->pokemon_storage_ptr_gba_address) return PC_BOX_UNSUPPORTED;
+    if (!config ||
+        (!config->pokemon_storage_ptr_gba_address && !config->pokemon_storage_base_gba_address)) {
+        return PC_BOX_UNSUPPORTED;
+    }
     if (!read || box_index < -1 || box_index >= config->pc_box_count) return PC_BOX_UNREADABLE;
 
     const uint32_t ewram_end = DUALDEX_GBA_EWRAM_BASE + DUALDEX_GBA_EWRAM_SIZE;
     const uint32_t size = config->pokemon_storage_size;
     const uint32_t window = config->pokemon_storage_aslr_range;
+    const bool has_pointer = (config->pokemon_storage_ptr_gba_address != 0);
     const bool is_cfru_compressed = (config->pc_box_mon_stride == PC_BOX_CFRU_COMPRESSED_BYTES);
     const bool is_expansion = (config->storage_layout == PKMN_STORAGE_EXPANSION);
     const bool is_rowe_box = (config->storage_layout == PKMN_STORAGE_ROWE_76 &&
                               config->pc_box_mon_stride == ROWE_RAW_BOX_SLOT_BYTES);
     const size_t box_bytes = (size_t)config->pc_box_slots * config->pc_box_mon_stride;
-    if (!size || size > DUALDEX_GBA_EWRAM_SIZE || window < 4 ||
+    if (!size || size > DUALDEX_GBA_EWRAM_SIZE ||
+        (has_pointer ? (window < 4) : (window != 0)) ||
         !config->pc_box_slots || config->pc_box_slots > DUALDEX_PC_BOX_MAX_SLOTS ||
         config->pc_box_current_offset >= config->pc_box_mons_offset) return PC_BOX_UNREADABLE;
 
@@ -592,12 +597,19 @@ PcBoxAvailability pokemon_read_pc_box_gba(
         }
     }
 
-    uint8_t ptr[4];
-    if (!read(user, config->pokemon_storage_ptr_gba_address, ptr, sizeof(ptr))) return PC_BOX_UNREADABLE;
-    const uint32_t base = read32_le(ptr);
-    const uint32_t window_start = config->pokemon_storage_base_gba_address;
-    if (base < DUALDEX_GBA_EWRAM_BASE || base > ewram_end - size || (base & 3u) ||
-        base < window_start || base - window_start > window - 4) return PC_BOX_UNREADABLE;
+    uint32_t base = config->pokemon_storage_base_gba_address;
+    if (has_pointer) {
+        uint8_t ptr[4];
+        if (!read(user, config->pokemon_storage_ptr_gba_address, ptr, sizeof(ptr))) return PC_BOX_UNREADABLE;
+        base = read32_le(ptr);
+        const uint32_t window_start = config->pokemon_storage_base_gba_address;
+        if (base < DUALDEX_GBA_EWRAM_BASE || base > ewram_end - size || (base & 3u) ||
+            base < window_start || base - window_start > window - 4) return PC_BOX_UNREADABLE;
+    } else {
+        if (base < DUALDEX_GBA_EWRAM_BASE || base > ewram_end - size || (base & 3u)) {
+            return PC_BOX_UNREADABLE;
+        }
+    }
 
     uint8_t current;
     if (!read(user, base + config->pc_box_current_offset, &current, 1) ||
@@ -4291,6 +4303,10 @@ static bool layout_declares_battle_ui_gba(const GameMemoryConfig* config) {
            config->handle_input_choose_move_func_ptr != 0;
 }
 
+static uint32_t shifted_thumb_target(uint32_t ptr, uint32_t shift) {
+    return ptr != 0 ? ((ptr & ~1u) + shift) : 0;
+}
+
 uint32_t pokemon_read_battle_ui_gba(
     DualDexGbaReadFn read, void* user, const uint8_t* ewram, size_t ewram_size,
     const GameMemoryConfig* config
@@ -4311,6 +4327,14 @@ uint32_t pokemon_read_battle_ui_gba(
         !read(user, config->battle_main_func_gba_address, bytes, sizeof(bytes))) {
         return 5;
     }
+    uint32_t ui_shift = 0;
+    if (config->battle_ui_rev1_rom_shift != 0) {
+        uint8_t revision = 0xFF;
+        if (!read(user, 0x080000BCu, &revision, 1) || revision > 1) {
+            return 5;
+        }
+        ui_shift = (uint32_t)revision * config->battle_ui_rev1_rom_shift;
+    }
     const uint32_t callback = read32_le(bytes) & ~1u;
     uint8_t players = 0;
     int battler = -1;
@@ -4324,24 +4348,26 @@ uint32_t pokemon_read_battle_ui_gba(
     // No arbitrary flank is chosen; gActiveBattler (battle-loop scratch) is never read.
     if (players != 1 || battler < 0) return 5u | ((uint32_t)players << 16);
     if (battle.kind != BATTLE_KIND_WILD_SINGLE && battle.kind != BATTLE_KIND_TRAINER_SINGLE) return 5;
-    if (config->run_turn_actions_func_ptr != 0 &&
-        callback == (config->run_turn_actions_func_ptr & ~1u)) {
+    const uint32_t run_turn_fn = shifted_thumb_target(config->run_turn_actions_func_ptr, ui_shift);
+    if (run_turn_fn != 0 && callback == run_turn_fn) {
         return 7u | ((uint32_t)(battler + 1) << 4) | ((uint32_t)players << 16);
     }
     // A different callback is not evidence that the selected move was accepted.
-    if (callback != (config->action_selection_func_ptr & ~1u)) return 5;
+    if (callback != shifted_thumb_target(config->action_selection_func_ptr, ui_shift)) return 5;
     if (!read(user, config->battler_controller_funcs_gba_address + (uint32_t)battler * 4u,
               bytes, sizeof(bytes))) return 5;
     uint32_t handler = read32_le(bytes) & ~1u;
     uint32_t state = 4;
-    if (handler == (config->handle_input_choose_action_func_ptr & ~1u)) state = 1;
-    else if (handler == (config->handle_input_choose_move_func_ptr & ~1u)) state = 2;
-    else if (config->handle_input_choose_target_func_ptr != 0 &&
-             handler == (config->handle_input_choose_target_func_ptr & ~1u)) state = 6;
-    // Still in action selection, so this string is a selection-time refusal (choice lock, Disable,
-    // Taunt, no PP). The engine waits for the player's A/B on it; it never returns to the menu by itself.
-    else if (config->controller_wait_for_string_func_ptr != 0 &&
-             handler == (config->controller_wait_for_string_func_ptr & ~1u)) state = 8;
+    if (handler == shifted_thumb_target(config->handle_input_choose_action_func_ptr, ui_shift)) state = 1;
+    else if (handler == shifted_thumb_target(config->handle_input_choose_move_func_ptr, ui_shift)) state = 2;
+    else {
+        const uint32_t target_fn = shifted_thumb_target(config->handle_input_choose_target_func_ptr, ui_shift);
+        const uint32_t wait_fn = shifted_thumb_target(config->controller_wait_for_string_func_ptr, ui_shift);
+        if (target_fn != 0 && handler == target_fn) state = 6;
+        // Still in action selection, so this string is a selection-time refusal (choice lock, Disable,
+        // Taunt, no PP). The engine waits for the player's A/B on it; it never returns to the menu by itself.
+        else if (wait_fn != 0 && handler == wait_fn) state = 8;
+    }
     uint8_t action, move;
     if (!read(user, config->action_selection_cursor_gba_address + (uint32_t)battler, &action, 1) ||
         !read(user, config->move_selection_cursor_gba_address + (uint32_t)battler, &move, 1)) return 5;

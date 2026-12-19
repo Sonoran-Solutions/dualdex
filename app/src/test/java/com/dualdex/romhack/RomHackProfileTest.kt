@@ -666,7 +666,7 @@ class RomHackProfileTest {
         assertFalse("rowe must keep interactiveControlsVerified=false", byId.getValue("rowe").interactiveControlsVerified)
         for (guardedId in listOf(
             "vanilla_leafgreen", "vanilla_ruby",
-            "vanilla_sapphire", "emerald_legacy", "emerald_kaizo", "unbound"
+            "vanilla_sapphire", "emerald_legacy", "emerald_kaizo", "gs_chronicles"
         )) {
             val guarded = byId.getValue(guardedId)
             assertFalse("$guardedId must keep battleStateReadVerified=false", guarded.battleStateReadVerified)

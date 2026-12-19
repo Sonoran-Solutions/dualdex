@@ -2311,6 +2311,7 @@ static uint8_t read_unbound_enemy_party(
         BattlerTacticalState tactical;
         read_battler_tactical_state(ewram, ewram_size, config, state, b, &tactical);
         if (!tactical.present || !position_is_opponent_side(tactical.position)) continue;
+        if (tactical.party_index < 0 || tactical.party_index >= 6) return 0;
         const uint8_t slot = (uint8_t)tactical.party_index;
         const uint8_t* raw = ewram + config->enemy_party_offset + slot * sizeof(RawGbaPokemon);
         if (!parse_party_mon(raw, config->storage_layout, &snapshot.members[slot]) ||
@@ -2321,6 +2322,21 @@ static uint8_t read_unbound_enemy_party(
     sync_live_enemy_battle_mon(ewram, ewram_size, config, state, &snapshot);
     *out_snapshot = snapshot;
     return snapshot.count;
+}
+
+/**
+ * CFRU ROMs other than Unbound whose live Singles battle was captured on two boots
+ * (docs/CFRU_LIVE_BATTLE_EVIDENCE.md). Like Unbound, their enemy count byte stays zero for the
+ * whole battle, so occupancy comes from mapped opponent battlers. Returns the one captured
+ * gBattleTypeFlags value for the ROM, or 0. Every other mode keeps an empty enemy snapshot
+ * (ACTIVE_ENEMY_UNKNOWN while a battle is active) until it is captured.
+ */
+static uint32_t cfru_captured_single_flags(const GameMemoryConfig* config) {
+    switch (config->game_id) {
+        case GAME_RADICAL_RED: return 0xCu;     // trainer single
+        case GAME_POKEMON_ODYSSEY: return 0x4u; // wild single
+        default: return 0;
+    }
 }
 
 /**
@@ -2640,7 +2656,19 @@ uint8_t pokemon_read_enemy_party_gba(
         return read_rowe_enemy_party(ewram, ewram_size, config, &battle_state, out_snapshot);
     }
 
-    if (config->game_id == GAME_UNBOUND) {
+    const uint32_t cfru_single = cfru_captured_single_flags(config);
+    if (cfru_single != 0 &&
+        (!have_battle_state || battle_state.battlers_count != 2 ||
+         battle_state.battle_type_flags != cfru_single)) {
+        // Uncaptured mode: name no enemy, but keep the opponent tally so the resolver reports
+        // UNKNOWN / AMBIGUOUS instead of claiming that nobody is there.
+        if (have_battle_state && battle_state.lifecycle == BATTLE_LIFECYCLE_ACTIVE) {
+            out_snapshot->opponent_battlers =
+                count_active_opponent_battlers(ewram, ewram_size, config, &battle_state);
+        }
+        return 0;
+    }
+    if (config->game_id == GAME_UNBOUND || cfru_single != 0) {
         if (!ewram) return 0;
         return read_unbound_enemy_party(ewram, ewram_size, config,
                                        have_battle_state ? &battle_state : NULL, out_snapshot);
@@ -4205,7 +4233,10 @@ bool pokemon_read_battle_stat_stages_gba(
     uint8_t battler_index,
     int8_t out_stages[7]
 ) {
-    if (!config || (config->game_id != GAME_UNBOUND && config->storage_layout != PKMN_STORAGE_ROWE_76)) {
+    // R.O.W.E., Unbound, and the captured CFRU ROMs keep stale gBattleMons after a battle, so their stages
+    // are only published behind the gMain.inBattle lifecycle gate.
+    if (!config || (config->game_id != GAME_UNBOUND && config->storage_layout != PKMN_STORAGE_ROWE_76 &&
+                    cfru_captured_single_flags(config) == 0)) {
         return pokemon_read_battle_stat_stages(ewram, ewram_size, config, battler_index, out_stages);
     }
 

@@ -870,5 +870,12 @@
     }
   },
   "task_id": "phase0-cfru-evidence",
-  "verdict": "NOT_A_SUPPORT_VERDICT"
+  "verdict": "NOT_A_SUPPORT_VERDICT",
+  "live_battle_verification": {
+    "task_id": "W4-CFRU-LIVE-BATTLE",
+    "verdict": "NOT_VERIFIED_NO_BATTLE_REACHED",
+    "reason": "The headless new-game route obtained a one-member party but an early story gate turned the player back at the town exit, so no wild or trainer battle was reached within the capture budget. No battle global was observed in a battle on this ROM.",
+    "consequence": "gamedata/gen3/gs_chronicles.json keeps every battle global null and the profile keeps battleStateReadVerified=false. The CFRU addresses verified on the sibling ROMs are NOT assumed here.",
+    "boots": []
+  }
 }

@@ -1496,13 +1496,28 @@ object CalcRequestBoundary {
             val isLiveRead = liveReadHint || request.isFromLiveRead()
             val hasPositiveOverworldEvidence = !activeBattle &&
                 battlePresence == com.dualdex.battle.BattlePresence.NOT_OBSERVED
-            val battleUnavailable = activeBattle ||
-                battlePresence == com.dualdex.battle.BattlePresence.OBSERVED ||
-                (isLiveRead && !hasPositiveOverworldEvidence)
-            val blockers = buildList {
-                if (battleUnavailable) add(CalcLimitation.UNBOUND_LIVE_BATTLE_STATE_UNAVAILABLE)
-                if (liveReadHint && !request.isFromLiveRead()) add(CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN)
+            val inBattle = activeBattle || battlePresence == com.dualdex.battle.BattlePresence.OBSERVED
+            val blockers = linkedSetOf<CalcLimitation>()
+            if (inBattle) {
+                // A live battle is forecast only from verified battle-state reads of an observed
+                // Singles battle whose two active battlers both carry complete battle observations
+                // (docs/CFRU_LIVE_BATTLE_EVIDENCE.md). Anything else names why and fails closed.
+                val observedBattlersCount = if (trust?.mayReadBattleState == true) {
+                    authoritativeObservedBattlersCount(
+                        playerBattlerState = playerBattlerState,
+                        enemyBattlerState = enemyBattlerState,
+                        isExactVerified = CalcCapabilityPolicy.isExactRuntimeVerified(profile, trust)
+                    )
+                } else null
+                when (observedBattlersCount) {
+                    null -> blockers += CalcLimitation.UNBOUND_LIVE_BATTLE_STATE_UNAVAILABLE
+                    2 -> UnboundCalcInputs.prepareLiveBattleSingles(profile, request, blockers)
+                    else -> blockers += CalcLimitation.FIELD_CONDITION_NOT_MODELLED
+                }
+            } else if (isLiveRead && !hasPositiveOverworldEvidence) {
+                blockers += CalcLimitation.UNBOUND_LIVE_BATTLE_STATE_UNAVAILABLE
             }
+            if (liveReadHint && !request.isFromLiveRead()) blockers += CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN
             val verdict = CalcCapabilityPolicy.evaluate(
                 profile, trust, request.copy(preparationLimitations = request.preparationLimitations + blockers)
             )

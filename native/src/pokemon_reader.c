@@ -1232,12 +1232,24 @@ static bool layout_declares_lifecycle_gate(const GameMemoryConfig* config) {
  * gBattleTypeFlags value for the ROM, or 0. Every other mode keeps an empty enemy snapshot
  * (ACTIVE_ENEMY_UNKNOWN while a battle is active) until it is captured.
  */
-static uint32_t cfru_captured_single_flags(const GameMemoryConfig* config) {
+static bool cfru_is_sibling_battle_layout(const GameMemoryConfig* config) {
+    if (!config) return false;
+    return config->game_id == GAME_RADICAL_RED ||
+           config->game_id == GAME_GS_CHRONICLES ||
+           config->game_id == GAME_POKEMON_ODYSSEY;
+}
+
+static bool cfru_captured_single_flags_match(const GameMemoryConfig* config, uint32_t battle_type_flags) {
+    if (!config) return false;
     switch (config->game_id) {
-        case GAME_RADICAL_RED: return 0xCu;     // trainer single
-        case GAME_GS_CHRONICLES: return 0x4u;   // wild single
-        case GAME_POKEMON_ODYSSEY: return 0x4u; // wild single
-        default: return 0;
+        case GAME_RADICAL_RED:
+            return battle_type_flags == 0x4u || battle_type_flags == 0xCu; // wild single & trainer single
+        case GAME_GS_CHRONICLES:
+            return battle_type_flags == 0x4u; // wild single
+        case GAME_POKEMON_ODYSSEY:
+            return battle_type_flags == 0x4u; // wild single
+        default:
+            return false;
     }
 }
 
@@ -1374,20 +1386,22 @@ static bool read_battle_globals(
         }
     }
 
-    const uint32_t cfru_single = cfru_captured_single_flags(config);
-    if (config->game_id == GAME_UNBOUND || cfru_single != 0) {
-        // Radical Red / Odyssey (docs/CFRU_LIVE_BATTLE_EVIDENCE.md): only the one captured
-        // Singles mode is trusted; every other mode stays UNKNOWN. They share Unbound's stale
-        // post-battle gBattleMons, so the same PID/OTID binding applies.
+    const bool cfru_sibling = cfru_is_sibling_battle_layout(config);
+    if (config->game_id == GAME_UNBOUND || cfru_sibling) {
+        // Radical Red / GS Chronicles / Odyssey (docs/CFRU_LIVE_BATTLE_EVIDENCE.md): only
+        // 2-boot-captured Singles modes are trusted; every other mode stays UNKNOWN. They share
+        // Unbound's stale post-battle gBattleMons, so the same PID/OTID binding applies.
         // docs/UNBOUND_BATTLE_TRAINER_EVIDENCE.md: only wild single (0x4) and
         // two-opponent trainer double (0x20000D) were captured. Single-opponent trainer,
         // wild double, ordinary trainer double and in-game partner fail closed until captured.
         // Other CFRU modes/bits are source-only too. Outcome is diagnostic; gMain.inBattle
         // stays authoritative through the win/run screen and teardown (both evidence docs).
-        const bool two_opponents = cfru_single == 0 &&
+        const bool two_opponents = !cfru_sibling &&
             out->battle_type_flags == 0x20000Du && out->battlers_count == 4;
-        const uint32_t single_flags = cfru_single != 0 ? cfru_single : 0x4u;
-        if ((!two_opponents && !(out->battle_type_flags == single_flags && out->battlers_count == 2)) ||
+        const bool single_ok = cfru_sibling
+            ? cfru_captured_single_flags_match(config, out->battle_type_flags)
+            : (out->battle_type_flags == 0x4u);
+        if ((!two_opponents && !(single_ok && out->battlers_count == 2)) ||
             !out->absent_flags_readable ||
             (out->absent_battler_flags >> out->battlers_count) != 0) {
             return true; // UNKNOWN, never fall back to the H&S flag definitions.
@@ -1435,7 +1449,7 @@ static bool read_battle_globals(
         }
         out->lifecycle = BATTLE_LIFECYCLE_ACTIVE;
         out->kind = two_opponents ? BATTLE_KIND_MULTI_OR_PARTNER
-                  : (cfru_single == 0xCu) ? BATTLE_KIND_TRAINER_SINGLE : BATTLE_KIND_WILD_SINGLE;
+                  : (out->battle_type_flags == 0xCu) ? BATTLE_KIND_TRAINER_SINGLE : BATTLE_KIND_WILD_SINGLE;
         return true;
     }
 
@@ -2676,10 +2690,10 @@ uint8_t pokemon_read_enemy_party_gba(
         return read_rowe_enemy_party(ewram, ewram_size, config, &battle_state, out_snapshot);
     }
 
-    const uint32_t cfru_single = cfru_captured_single_flags(config);
-    if (cfru_single != 0 &&
+    const bool cfru_sibling = cfru_is_sibling_battle_layout(config);
+    if (cfru_sibling &&
         (!have_battle_state || battle_state.battlers_count != 2 ||
-         battle_state.battle_type_flags != cfru_single)) {
+         !cfru_captured_single_flags_match(config, battle_state.battle_type_flags))) {
         // Uncaptured mode: name no enemy, but keep the opponent tally so the resolver reports
         // UNKNOWN / AMBIGUOUS instead of claiming that nobody is there.
         if (have_battle_state && battle_state.lifecycle == BATTLE_LIFECYCLE_ACTIVE) {
@@ -2688,7 +2702,7 @@ uint8_t pokemon_read_enemy_party_gba(
         }
         return 0;
     }
-    if (config->game_id == GAME_UNBOUND || cfru_single != 0) {
+    if (config->game_id == GAME_UNBOUND || cfru_sibling) {
         if (!ewram) return 0;
         return read_unbound_enemy_party(ewram, ewram_size, config,
                                        have_battle_state ? &battle_state : NULL, out_snapshot);
@@ -4209,7 +4223,7 @@ bool pokemon_read_battle_stat_stages(
     // This EWRAM-only API cannot reach the authoritative IWRAM gate of Unbound or the captured
     // CFRU ROMs. The H&S runtime ABI reader also deliberately remains unavailable for CFRU
     // (including type3).
-    if (config && (config->game_id == GAME_UNBOUND || cfru_captured_single_flags(config) != 0)) return false;
+    if (config && (config->game_id == GAME_UNBOUND || cfru_is_sibling_battle_layout(config))) return false;
     if (!ewram || !config_is_usable(config) || config->battle_mons_offset == 0 ||
         config->battle_mons_offset + ((size_t)(battler_index + 1) * config->battle_mons_size) > ewram_size) {
         return false;
@@ -4257,7 +4271,7 @@ bool pokemon_read_battle_stat_stages_gba(
     // R.O.W.E., Unbound, and the captured CFRU ROMs keep stale gBattleMons after a battle, so their stages
     // are only published behind the gMain.inBattle lifecycle gate.
     if (!config || (config->game_id != GAME_UNBOUND && config->storage_layout != PKMN_STORAGE_ROWE_76 &&
-                    cfru_captured_single_flags(config) == 0)) {
+                    !cfru_is_sibling_battle_layout(config))) {
         return pokemon_read_battle_stat_stages(ewram, ewram_size, config, battler_index, out_stages);
     }
 
@@ -4381,7 +4395,7 @@ uint8_t pokemon_read_battle_ui_state(
     size_t ewram_size,
     const GameMemoryConfig* config
 ) {
-    if (config && (config->game_id == GAME_UNBOUND || cfru_captured_single_flags(config) != 0)) {
+    if (config && (config->game_id == GAME_UNBOUND || cfru_is_sibling_battle_layout(config))) {
         return 0; // IWRAM gate unavailable
     }
     if (!ewram || !config_is_usable(config) || config->battle_mons_offset == 0 ||
@@ -4584,8 +4598,8 @@ bool pokemon_read_live_battler_state_gba(
     }
 
     // Explicit allowlist of 2-boot-verified non-H&S families. H&S 2.0.5 uses its
-    // dedicated BattlerRuntimeState pipeline; GS Chronicles, Vanilla, and unknown
-    // layouts stay fail-closed without reading memory.
+    // dedicated BattlerRuntimeState pipeline; Vanilla and unknown layouts stay
+    // fail-closed without reading memory.
     bool is_cfru = false;
     bool is_odyssey = false;
     bool is_rowe = false;
@@ -4597,6 +4611,7 @@ bool pokemon_read_live_battler_state_gba(
     switch (config->game_id) {
         case GAME_UNBOUND:
         case GAME_RADICAL_RED:
+        case GAME_GS_CHRONICLES:
             if (config->battle_mons_offset == 0 ||
                 config->battle_mons_size != 0x58u ||
                 config->battle_mons_stat_stages_offset != 0x18u) {
@@ -4702,12 +4717,12 @@ bool pokemon_read_live_battler_state_gba(
     }
 
     // Positive per-game Singles battle-kind allowlist matching 2-boot evidence:
-    //   - Unbound / Odyssey / Expansion Trio: WILD_SINGLE only
-    //   - Radical Red: TRAINER_SINGLE only
-    //   - R.O.W.E. 2.1.9.1: WILD_SINGLE or TRAINER_SINGLE
+    //   - Unbound / GS Chronicles / Odyssey / Expansion Trio: WILD_SINGLE only
+    //   - Radical Red / R.O.W.E. 2.1.9.1: WILD_SINGLE or TRAINER_SINGLE
     bool kind_allowed = false;
     switch (config->game_id) {
         case GAME_UNBOUND:
+        case GAME_GS_CHRONICLES:
         case GAME_POKEMON_ODYSSEY:
         case GAME_EMERALD_IMPERIUM:
         case GAME_EMERALD_SEAGLASS:
@@ -4715,8 +4730,6 @@ bool pokemon_read_live_battler_state_gba(
             kind_allowed = (battle.kind == BATTLE_KIND_WILD_SINGLE);
             break;
         case GAME_RADICAL_RED:
-            kind_allowed = (battle.kind == BATTLE_KIND_TRAINER_SINGLE);
-            break;
         case GAME_ROWE_2_1_9_1:
             kind_allowed = (battle.kind == BATTLE_KIND_WILD_SINGLE ||
                             battle.kind == BATTLE_KIND_TRAINER_SINGLE);
@@ -4902,9 +4915,10 @@ bool pokemon_read_live_battler_state_gba(
             extra_battle_flags |= 0x10u;
         } else {
             const size_t new_bs_off = (size_t)(new_bs_ptr - DUALDEX_GBA_EWRAM_BASE);
-            // Capstone-verified per-ROM gNewBS struct offsets (distinct layouts in Unbound vs Radical Red):
-            //   Unbound 2.1.1.1:   ability override +0x7C+b (0x089C2B4C), gem +0x105 & 0x80 (0x089D23C0), dynamax +0x1EA+b (0x089D9EDC)
-            //   Radical Red 4.10:  ability override +0x71+b (0x090755B0), gem +0xE7  & 0x02 (0x090855A8), dynamax +0x1A6+b (0x0908D7BC)
+            // Capstone-verified per-ROM gNewBS struct offsets (Unbound & GS Chronicles match; Radical Red differs):
+            //   Unbound 2.1.1.1:       ability override +0x7C+b (0x089C2B4C), gem +0x105 & 0x80 (0x089D23C0), dynamax +0x1EA+b (0x089D9EDC)
+            //   GS Chronicles 2.7.6:   ability override +0x7C+b (0x09C7E4FC), gem +0x105 & 0x80 (0x09C8D09C), dynamax +0x1EA+b (0x09C948B4)
+            //   Radical Red 4.10:      ability override +0x71+b (0x090755B0), gem +0xE7  & 0x02 (0x090855A8), dynamax +0x1A6+b (0x0908D7BC)
             const size_t dmax_off = (config->game_id == GAME_RADICAL_RED) ? 0x1A6u : 0x1EAu;
             const size_t gem_off  = (config->game_id == GAME_RADICAL_RED) ? 0xE7u  : 0x105u;
             const uint8_t gem_mask = (config->game_id == GAME_RADICAL_RED) ? 0x02u : 0x80u;

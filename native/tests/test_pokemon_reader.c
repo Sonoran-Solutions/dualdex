@@ -9457,6 +9457,8 @@ static void test_live_battler_snapshot_cfru(void) {
     static const struct { GbaGameId id; uint32_t single_flags; } cases[] = {
         { GAME_UNBOUND,         0x4u },
         { GAME_RADICAL_RED,     0xCu },
+        { GAME_RADICAL_RED,     0x4u },
+        { GAME_GS_CHRONICLES,   0x4u },
         { GAME_POKEMON_ODYSSEY, 0x4u },
     };
     const uint8_t p_stages[7] = { 8, 6, 7, 5, 6, 6, 6 }; /* +2 Atk, +1 Spe, -1 SpA */
@@ -9535,9 +9537,10 @@ static void test_live_battler_snapshot_cfru(void) {
                     "CFRU fainted battler (hp == 0) must fail closed as UNAVAILABLE");
         write16_le_t(gba.ewram + cfg->battle_mons_offset + 0x28u, 140u);
 
-        // Unverified battle kind for this hack fails closed (Trainer on Unbound/Odyssey; Wild on Radical Red).
+        // Unverified battle kind for this hack fails closed (Trainer 0xC on Unbound/GS Chronicles/Odyssey;
+        // uncaptured partner/double flag 0x0040000Du on Radical Red, which verified both 0x4 and 0xC Singles).
         write32_le_t(gba.ewram + cfg->battle_type_flags_offset,
-                     cases[i].id == GAME_RADICAL_RED ? 0x4u : 0xCu);
+                     cases[i].id == GAME_RADICAL_RED ? 0x0040000Du : 0xCu);
         TEST_ASSERT(!pokemon_read_live_battler_state_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram),
                                                          cfg, LIVE_BATTLER_ROLE_PLAYER, &p_snap) &&
                     p_snap.status == LIVE_BATTLER_UNAVAILABLE,
@@ -9829,10 +9832,10 @@ static void test_live_battler_snapshot_rowe_and_unsupported(void) {
                 p_snap.status == LIVE_BATTLER_OBSERVED,
                 "R.O.W.E. Trainer Single must also succeed");
 
-    // Unsupported games (H&S, Vanilla, GS Chronicles without battle_mons_offset, UNKNOWN) must fail closed without touching memory.
+    // Unsupported games (H&S, Vanilla, Ghost Grey, UNKNOWN) must fail closed without touching memory.
     const GbaGameId unsupported[] = {
         GAME_HEART_AND_SOUL, GAME_FIRERED, GAME_EMERALD, GAME_LEAFGREEN,
-        GAME_RUBY, GAME_SAPPHIRE, GAME_GS_CHRONICLES, GAME_UNKNOWN,
+        GAME_RUBY, GAME_SAPPHIRE, GAME_GHOST_GREY, GAME_UNKNOWN,
     };
     for (size_t i = 0; i < sizeof(unsupported) / sizeof(unsupported[0]); i++) {
         unsigned reads = 0;

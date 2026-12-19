@@ -101,7 +101,10 @@ class Wave2CfruPackTest {
         assertTrue("pokemon_odyssey has live 2-mon party + PC Box runtime proof", odyssey.isVerified)
         assertTrue("pokemon_odyssey memoryLayoutVerified", odyssey.memoryLayoutVerified)
         assertTrue("pokemon_odyssey battleStateReadVerified must be enabled after 2-boot capture", odyssey.battleStateReadVerified)
-        assertFalse(odyssey.battleUiVerified)
+        assertTrue("pokemon_odyssey battleUiVerified must be enabled after 2-boot UI capture", odyssey.battleUiVerified)
+        assertTrue("pokemon_odyssey commandCursorVerified must be enabled", odyssey.commandCursorVerified)
+        assertTrue("pokemon_odyssey moveCursorVerified must be enabled", odyssey.moveCursorVerified)
+        assertFalse(odyssey.moveSelectionVerified)
         assertFalse(odyssey.interactiveControlsVerified)
         assertEquals(0x02024284, odyssey.playerPartyOffset)
         assertEquals(0x0202402C, odyssey.enemyPartyOffset)
@@ -112,8 +115,8 @@ class Wave2CfruPackTest {
         assertEquals(CalcSupport.ESTIMATED, odCap.ceiling)
         assertEquals(listOf(CalcLimitation.TIER_B_ESTIMATED_ENGINE), odCap.alwaysLimitations)
 
-        // Radical Red 4.10 has 2-boot live trainer-single battle verification (CFRU_LIVE_BATTLE_EVIDENCE.md);
-        // GS Chronicles 2.7.6 keeps battle reads fail-closed (battleStateReadVerified=false).
+        // Radical Red 4.10 (trainer single 0xC) and GS Chronicles 2.7.6 (wild single 0x4) both have
+        // 2-boot live battle + read-only Battle UI/cursor verification (CFRU_LIVE_BATTLE_EVIDENCE.md).
         val promotedCfruProfiles = listOf(
             Triple("radical_red", 7, ReviewedCfruConfigs.RADICAL_RED_4_10_SHA256),
             Triple("gs_chronicles", 16, ReviewedCfruConfigs.GS_CHRONICLES_2_7_6_SHA256)
@@ -124,8 +127,11 @@ class Wave2CfruPackTest {
             assertEquals("$id sha256Hashes", listOf(hash), profile.sha256Hashes)
             assertTrue("$id must be isVerified=true after 2-boot party-loaded capture", profile.isVerified)
             assertTrue("$id must be memoryLayoutVerified=true after 2-boot party-loaded capture", profile.memoryLayoutVerified)
-            assertEquals("$id battleStateReadVerified", id == "radical_red", profile.battleStateReadVerified)
-            assertFalse("$id battleUiVerified must stay false", profile.battleUiVerified)
+            assertTrue("$id battleStateReadVerified must be true after 2-boot live capture", profile.battleStateReadVerified)
+            assertTrue("$id battleUiVerified must be true after 2-boot UI capture", profile.battleUiVerified)
+            assertTrue("$id commandCursorVerified must be true", profile.commandCursorVerified)
+            assertTrue("$id moveCursorVerified must be true", profile.moveCursorVerified)
+            assertFalse("$id moveSelectionVerified must stay false", profile.moveSelectionVerified)
             assertFalse("$id interactiveControlsVerified must stay false", profile.interactiveControlsVerified)
             assertEquals("$id playerPartyOffset", 0x02024284, profile.playerPartyOffset)
             assertEquals("$id enemyPartyOffset", 0x0202402C, profile.enemyPartyOffset)

@@ -48,9 +48,7 @@ BOOLEAN_FIELDS = (
     "partyActionMenuVerified",
 )
 
-BATTLE_READ_GUARD_IDS = (
-    "gs_chronicles",
-)
+BATTLE_READ_GUARD_IDS: tuple[str, ...] = ()
 
 
 def is_exact_int(value: object) -> bool:
@@ -348,7 +346,7 @@ def verify_repository(root: Path) -> tuple[list[str], int]:
                     else:
                         seen_hashes[norm] = str(pid)
 
-    # Regression guard: gs_chronicles (no live battle capture) keeps battleStateReadVerified=false; vanilla & rowe keep interactive controls closed.
+    # Regression guard: all 16 verified ROM profiles now have 2-boot live battle verification; vanilla, rowe & CFRU keep interactive controls closed.
     for guarded_id in BATTLE_READ_GUARD_IDS:
         if guarded_id not in profiles_by_id:
             errors.append(f"Missing expected profile '{guarded_id}'")
@@ -356,9 +354,19 @@ def verify_repository(root: Path) -> tuple[list[str], int]:
             errors.append(f"Regression: '{guarded_id}' must keep battleStateReadVerified=false")
     if profiles_by_id.get("vanilla_firered", {}).get("battleUiVerified", False) is not False:
         errors.append("Regression: 'vanilla_firered' must keep battleUiVerified=false")
-    for non_interactive_id in ("vanilla_firered", "vanilla_emerald", "rowe"):
+    for non_interactive_id in (
+        "vanilla_firered",
+        "vanilla_emerald",
+        "rowe",
+        "unbound",
+        "radical_red",
+        "gs_chronicles",
+        "pokemon_odyssey",
+    ):
         if profiles_by_id.get(non_interactive_id, {}).get("interactiveControlsVerified", False) is not False:
             errors.append(f"Regression: '{non_interactive_id}' must keep interactiveControlsVerified=false")
+        if profiles_by_id.get(non_interactive_id, {}).get("moveSelectionVerified", False) is not False:
+            errors.append(f"Regression: '{non_interactive_id}' must keep moveSelectionVerified=false")
 
     # Cross-check against gamedata/gen3/*.json and native/include/pokemon_reader.h.
     header_path = root / "native/include/pokemon_reader.h"

@@ -20,8 +20,10 @@
   ],
   "isVerified": true,
   "memoryLayoutVerified": true,
-  "battleStateReadVerified": false,
-  "battleUiVerified": false,
+  "battleStateReadVerified": true,
+  "battleUiVerified": true,
+  "commandCursorVerified": true,
+  "moveCursorVerified": true,
   "interactiveControlsVerified": false,
   "gameDataPackId": "modern"
 }

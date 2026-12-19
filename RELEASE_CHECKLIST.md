@@ -19,7 +19,7 @@ Before working down the individual tasks, keep the following release-level rules
   - General beta hardening gates (AYN Thor acceptance, save protection and recovery, presentation verification, controller shortcuts, and release-candidate validation) remain open and unwaived.
 - [ ] **Feature-freeze major additions until the beta blockers are complete.**
   - Do not add new major companion features, broad single-screen work, ads, cloud saves, or speculative emulator features during hardening.
-  - H&S 2.0.5 retains an `ESTIMATED` live-session calculator ceiling (pre-beta freeze lifted early by owner waiver on 2026-12-17 with the 422-move baseline monotonically preserved); Unbound production calculator `ESTIMATED` mode (Singles ordinary-hit, exact-hash gated, `battleStateReadVerified = false`) is enabled, and remaining compatibility work is either keeping that scoped `ESTIMATED` / live-battle-disabled beta posture documented or completing exact-ROM verification.
+  - H&S 2.0.5 retains an `ESTIMATED` live-session calculator ceiling (pre-beta freeze lifted early by owner waiver on 2026-12-17 with the 422-move baseline monotonically preserved); Unbound 2.1.1.1 now has 2-boot-verified live battle reads and read-only Battle UI/cursors (`battleStateReadVerified = true`, `battleUiVerified = true`, `interactiveControlsVerified = false`) alongside production `ESTIMATED` Singles ordinary-hit calculator mode, and remaining compatibility work is either keeping that scoped `ESTIMATED` beta posture documented or completing exact-ROM Thumb oracle verification.
   - **Owner decision:** R.O.W.E. (#59) and quota-aware cloud backup (#186/#194) are deferred to post-beta; they are no longer beta prerequisites.
   - Put other good new ideas into issues/backlog instead of expanding the beta scope.
 - [ ] Keep the initial beta promise narrow:
@@ -50,22 +50,22 @@ Steps:
    - This step certifies the core H&S live-companion/battle/map/calculator integration only. It does **not** certify optional **Cheats**: the #17 implementation now denies built-in cheats without exact-target code approval (the production catalog is empty; see [cheat compatibility](docs/CHEAT_COMPATIBILITY.md)). The Assistant has since been removed from the build, so its offline fallback issue (#13) is no longer in scope. Custom cheats remain user-supplied/unverified. Review and hardware acceptance remain part of step 2.
    - The AYN Thor RC matrix remains **HOLD** per [docs/THOR_HARDWARE_ACCEPTANCE.md](docs/THOR_HARDWARE_ACCEPTANCE.md) (outstanding §5 matrix rows/subchecks and the `>= 60`-minute continuous soak `F1` remain open) — it moves into step 2 below, which is where this checklist always placed it.
 2. [ ] **Finish the remaining general pre-beta product/release blockers using H&S as the primary complex validation ROM.**
-   - Keep exact vanilla FireRed/Emerald as regression baselines (noting their shipped profiles keep `battleStateReadVerified = false` / `mayReadBattleState = false`, disabling live battle-state reads in the app).
+   - Keep exact vanilla FireRed/Emerald as regression baselines (both now have `battleStateReadVerified = true`, and Emerald also has read-only `battleUiVerified = true`, while `interactiveControlsVerified = false` and `moveSelectionVerified = false` keep touch input injection closed).
    - Exercise H&S through save safety and recovery, ROM switching, process death/reboot, suspend/resume, fast-forward, save states, cheat gating, backup policy, controller shortcuts, second-display reconnect, and close the remaining [docs/THOR_HARDWARE_ACCEPTANCE.md](docs/THOR_HARDWARE_ACCEPTANCE.md) **HOLD** items (outstanding §5 matrix rows/subchecks and the continuous `>= 60`-minute soak `F1`).
    - **This is the active phase.** Hardware soak is required before beta but was never a prerequisite for declaring the H&S software integration complete. Carried-in items are listed as R1-R7 in the closure audit.
-3. [x] **Native Pokémon Unbound 2.1.1.1 integration (party, location, map names; native battle-layout evidence with `battleStateReadVerified = false` on shipped profile).**
-   - Exact candidate SHA-256 `7aa25bbf…739f7` is bound in `app/src/main/assets/profiles/unbound.json`; readers are behind the exact-hash runtime trust gate and fail closed otherwise. Shipped `unbound.json` leaves `battleStateReadVerified = false` (`mayReadBattleState = false`), so live battle-state reads remain disabled in the app.
+3. [x] **Native Pokémon Unbound 2.1.1.1 integration (party, location, map names, 25-box PC storage, 2-boot live battle reads & read-only Battle UI/cursors).**
+   - Exact candidate SHA-256 `7aa25bbf…739f7` is bound in `app/src/main/assets/profiles/unbound.json`; readers are behind the exact-hash runtime trust gate and fail closed otherwise. Shipped `unbound.json` enables 2-boot-verified `battleStateReadVerified = true` and read-only `battleUiVerified = true` / `commandCursorVerified = true` / `moveCursorVerified = true` (`moveSelectionVerified = false`, `interactiveControlsVerified = false`; see [docs/CFRU_LIVE_BATTLE_EVIDENCE.md](docs/CFRU_LIVE_BATTLE_EVIDENCE.md)).
    - `UnboundDataPack` and the generated exact-ROM species/name tables are merged (PRs #207-#213).
-   - Host CFRU damage oracle + 579-case × 16-roll golden corpus and the dependency-free JS core (`tools/calc-bundler/unbound-cfru.js`) are merged with host parity.
-4. [ ] **Finalize Unbound's beta calculator posture (`ESTIMATED` mode enabled; exact-ROM verification open).**
-   - Production calculator **`ESTIMATED` mode** (`CalcRuleset.UNBOUND_CFRU`, Singles ordinary-hit, capped at `CalcSupport.ESTIMATED` with `UNBOUND_CFRU_SOURCE_APPROXIMATE`) is **enabled** behind the exact candidate SHA-256 gate (`7aa25bbf…`), while shipped `unbound.json` keeps `battleStateReadVerified = false` (so active-battle live-state requests fail closed with `UNBOUND_LIVE_BATTLE_STATE_UNAVAILABLE`, and Doubles/items/unmodelled moves refuse fail-closed).
-   - Either keep `0.9.0-beta.1` scoped explicitly to `ESTIMATED` Singles forecasts (with live battle-state reads disabled) in release notes, or complete exact-ROM verification before enabling battle-state reads / promoting beyond `ESTIMATED`.
-   - Exact-ROM type-chart, move/item table correspondence, and exact-ROM Thumb oracle execution remain **UNVERIFIED** ([docs/UNBOUND_DAMAGE_ORACLE.md](docs/UNBOUND_DAMAGE_ORACLE.md)).
+   - Host CFRU damage oracle + golden corpus and the dependency-free JS core (`tools/calc-bundler/unbound-cfru.js`) are merged with host parity.
+4. [ ] **Finalize Unbound's beta calculator posture (`ESTIMATED` mode enabled; exact-ROM Thumb oracle verification open).**
+   - Production calculator **`ESTIMATED` mode** (`CalcRuleset.UNBOUND_CFRU`, Singles ordinary-hit, capped at `CalcSupport.ESTIMATED` with `UNBOUND_CFRU_SOURCE_APPROXIMATE`) is **enabled** behind the exact candidate SHA-256 gate (`7aa25bbf…`), with `battleStateReadVerified = true` enabling observed live Singles forecasts when live-battler observations are supplied (while Doubles/unmodelled moves/modifiers/incomplete live state refuse fail-closed).
+   - Either keep `0.9.0-beta.1` scoped explicitly to `ESTIMATED` Singles forecasts in release notes, or complete exact-ROM Thumb oracle verification before promoting beyond `ESTIMATED`.
+   - Exact-ROM Thumb oracle execution remains **UNVERIFIED** ([docs/UNBOUND_DAMAGE_ORACLE.md](docs/UNBOUND_DAMAGE_ORACLE.md)).
 5. [ ] **Only after the compatibility sequence above, cut the release candidate and proceed through the beta rings.**
 
 **Deferred to post-beta (owner decision):**
 
-- **R.O.W.E. (#59).** Bespoke unencrypted 76-byte party layout; experimental Wave 3 integration (`PKMN_STORAGE_ROWE_76` player-only party reader, `rowe.json` exact-hash `fdf6a69e…4a772d3`, `RoweDataPack` + runtime table hydration) is merged on `main` (PR #217 @ `2b0507d`) with `EXPANSION_TIER_B` configured at an `ESTIMATED` ceiling, while ordinary-hit calculator requests still refuse fail-closed because bundled/hydrated move tables mark move categories unverified; `battleStateReadVerified = false`, base-stat/move offset verification, and Thor hardware validation remain open. Not a beta blocker.
+- **R.O.W.E. (#59).** Bespoke unencrypted 76-byte party layout; exact-hash `rowe.json` (`fdf6a69e…4a772d3`) now ships with verified player & enemy 76-byte party decoding (`PKMN_STORAGE_ROWE_76`), 96-byte `gBattleMons`, `SaveBlock1` location, Singles wild + trainer live battle & read-only Battle UI + cursors (`battleStateReadVerified = true`, `battleUiVerified = true`, `interactiveControlsVerified = false`), `21 × 30 × 52`-byte PC Box storage, and ROM-verified `RoweBaseStatsTable`/`RoweMoveMetaTable` powering `EXPANSION_TIER_B` (`ESTIMATED` Singles ordinary-hit; Doubles and adaptive `split == 3` moves remain fail-closed). Thor hardware validation remains open; not a `0.9.0-beta.1` blocker.
 - **Quota-aware cloud backup (#186/#194).** [docs/ANDROID_CLOUD_BACKUP_DESIGN.md](docs/ANDROID_CLOUD_BACKUP_DESIGN.md) is a design spike only; PR #185 allowlists, local atomic saves, and save sharing cover sideloaded Early Access.
 - **Ghost Grey** stays unverified (`ghost_grey.json` has `isVerified: false` and no hashes) pending the author's opt-out confirmation. Do not claim support.
 
@@ -342,7 +342,7 @@ Should define:
 - [x] Fix incorrect Git clone URL. **README clone block now uses `https://github.com/Sonoran-Solutions/dualdex.git`.**
 - [x] Fix `gameId` documentation inconsistency. **Profile validation committed (PR #184, `fix/issue-15-game-id-drift`).**
 - [x] Audit tests for stale hard-coded `gameId` assumptions. **Covered by the same PR; `RomHackDetector`/profile tests own game identity.**
-- [x] Update supported-ROM list to match reality. **README now lists exact supported builds and marks Ghost Grey/Radical Red unverified.**
+- [x] Update supported-ROM list to match reality. **README now lists all 16 exact-hash verified builds (Vanilla Gen 3, Vanilla In-Place, H&S 2.0.5, CFRU, and Expansion) and marks Ghost Grey unverified.**
 - [x] Document specific supported hack versions rather than only hack names. **Exact hashes are in the profile JSON and [docs/EARLY_ACCESS_PLAN.md](docs/EARLY_ACCESS_PLAN.md).**
 - [x] Mark experimental/unverified support clearly. **Three-state runtime model plus the Tier A/B model.**
 - [x] Remove outdated feature claims. **README status/roadmap/controls sections reconciled with `main`.**
@@ -478,7 +478,7 @@ Do not block beta indefinitely for this. Aim for roughly **5–8 highly tested g
 - [ ] Exact Heart & Soul 2.0.5
 - [ ] Exact Pokémon Unbound 2.1.1.1
 
-Not in `0.9.0-beta.1`: **Radical Red** and **Ghost Grey** remain recognized/unverified (emulation only); **R.O.W.E.** is deferred to post-beta. Tier B is the intended path for onboarding additional CFRU/pokeemerald-expansion hacks in later waves rather than in this beta.
+Not in `0.9.0-beta.1` beta-blocker scope: **Ghost Grey** remains recognized/unverified (emulation only, no hashes). Additional Tier-B & Vanilla exact-hash profiles (**Radical Red 4.10**, **GS Chronicles 2.7.6**, **Pokémon Odyssey 4.1**, **R.O.W.E. 2.1.9.1**, **Emerald Imperium 1.3.1**, **Emerald Seaglass 3.0**, **Pokémon Lazarus 2.0**, **Emerald Legacy**, **Emerald Kaizo**, **LeafGreen v1.1**, **Ruby**, **Sapphire**) have exact-hash runtime/battle verification on `main` (16/16 verified profiles with `battleStateReadVerified = true`), but Thor hardware sign-off for those extra profiles is post-beta and does not expand the `0.9.0-beta.1` gate.
 
 ### For Every Supported Hack
 

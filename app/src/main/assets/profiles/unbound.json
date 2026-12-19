@@ -19,7 +19,9 @@
   "isVerified": true,
   "memoryLayoutVerified": true,
   "battleStateReadVerified": true,
-  "battleUiVerified": false,
+  "battleUiVerified": true,
+  "commandCursorVerified": true,
+  "moveCursorVerified": true,
   "interactiveControlsVerified": false,
   "gameDataPackId": "unbound_exact"
 }

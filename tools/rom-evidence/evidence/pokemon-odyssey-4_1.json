@@ -1109,5 +1109,53 @@
         ]
       }
     ]
+  },
+  "battle_ui_verification": {
+    "task_id": "W5-CFRU-GSC-BATTLE-AND-UI",
+    "verdict": "VERIFIED_2BOOT_READ_ONLY_UI_AND_CURSORS",
+    "method": "Production pokemon_read_battle_ui_gba() verified across 2 jittered boots (0 and 60 idle frames) in wild single (0x4): action menu (state=1) + 4-way cursor sweep, move menu (state=2) + cursor sweep, RunTurnActions (state=7), and post-exit fail-closed teardown (state=5). Interactive controls remain false.",
+    "addresses": {
+      "gBattleMainFunc": "0x03004F84",
+      "gBattlerControllerFuncs": "0x03004FE0",
+      "gActionSelectionCursor": "0x02023FF8",
+      "gMoveSelectionCursor": "0x02023FFC",
+      "HandleTurnActionSelectionState": "0x08014041",
+      "RunTurnActions": "0x080155C9",
+      "HandleInputChooseAction": "0x0802E439",
+      "HandleInputChooseMove": "0x0802EA11",
+      "CompleteOnInactiveTextPrinter": "0x08030611"
+    },
+    "boots": [
+      {
+        "jitter_frames": 0,
+        "battle_type_flags": "0x4",
+        "reader_kind": 1,
+        "ui_action_menu_raw_hex": "0x11111",
+        "ui_move_menu_raw_hex": "0x11112",
+        "action_cursor_ui_1based": [1, 2, 4, 3, 1],
+        "action_cursor_raw": [0, 1, 3, 2, 0],
+        "move_cursor_ui_1based": [1, 2, 1],
+        "move_cursor_raw": [0, 1, 0],
+        "turn_ui_states_observed": [7, 5, 4, 1],
+        "seen_turn_running_7": true,
+        "post_exit_lifecycle": 1,
+        "post_exit_ui_state": 5
+      },
+      {
+        "jitter_frames": 60,
+        "battle_type_flags": "0x4",
+        "reader_kind": 1,
+        "ui_action_menu_raw_hex": "0x11111",
+        "ui_move_menu_raw_hex": "0x11112",
+        "action_cursor_ui_1based": [1, 2, 4, 3, 1],
+        "action_cursor_raw": [0, 1, 3, 2, 0],
+        "move_cursor_ui_1based": [1, 2, 1],
+        "move_cursor_raw": [0, 1, 0],
+        "turn_ui_states_observed": [7, 5, 4, 1],
+        "seen_turn_running_7": true,
+        "post_exit_lifecycle": 1,
+        "post_exit_ui_state": 5
+      }
+    ]
   }
 }

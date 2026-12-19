@@ -366,11 +366,13 @@ static const GameMemoryConfig CONFIG_GHOST_GREY = {
  *   - SetSaveBlocksPointers (0x0804c058) patches ASLR to 0 (00210021); 3-boot rom_observe pins gSaveBlock1Ptr=0x0202552C and stable EWRAM party globals.
  *   - PC storage: CFRU 25-box x 30-slot x 58-byte 4-segment CompressedPokemon (DecompressPokemon 0x090b6924, gBoxPtrTable 0x09148930), docs/UNBOUND_PC_BOX_EVIDENCE.md.
  *   - 2-boot (jitter=0,60) party-loaded headless mGBA capture verifies production pokemon_read_player_party_gba (count=1, species=152, lv=5, HP=20/20, moves=[33,45], checksum_zero=true, ability_slot_known=false) and production pokemon_read_pc_box_gba (PC_BOX_AVAILABLE across all 25 boxes, current_box=0, gPokemonStoragePtr=0x02029314, 0 failed boxes, 0 phantom slots).
+ *   - Battle UI & cursors: 2-boot (jitter=0,60) live capture via pokemon_read_battle_ui_gba (gBattleMainFunc 0x03004F84, gBattlerControllerFuncs 0x03004FE0, cursors 0x02023FF8/0x02023FFC, callbacks 0x08014041/0x080155C9/0x0802E439/0x0802EA11/0x08030611), docs/CFRU_LIVE_BATTLE_EVIDENCE.md.
  *
  * Notes:
  *   Profile promotes isVerified=true and memoryLayoutVerified=true after 2-boot party-loaded runtime capture (tools/rom-evidence/evidence/radical-red-4_10.json).
  *   PC storage uses CFRU 25-box x 30-slot x 58-byte CompressedPokemon across 4 fixed EWRAM segments (0..18 @ 0x02029318, 19..21 @ 0x0203CB44, 22..23 @ 0x02027434, 24 @ 0x02024638).
  *   Battle globals: CFRU addresses shared with Unbound, verified by a 2-boot (jitter=0,60) live trainer-single capture (gBattleTypeFlags 0xC), docs/CFRU_LIVE_BATTLE_EVIDENCE.md. gEnemyPartyCount stays 0 in battle; the reader names an enemy only in that captured mode.
+ *   Read-only Battle UI callbacks and action/move cursors are 2-boot verified; interactive controls stay false.
  *   storage_layout stays PKMN_STORAGE_CFRU_UNVERIFIED so ability slot and shiny state remain fail-closed (UNKNOWN) without Unbound-specific assumptions.
  */
 static const GameMemoryConfig CONFIG_RADICAL_RED = {
@@ -391,6 +393,15 @@ static const GameMemoryConfig CONFIG_RADICAL_RED = {
     .battle_outcome_offset = 0x23E8A,
     .battler_positions_offset = 0x23BD6,
     .absent_battler_flags_offset = 0x23D70,
+    .run_turn_actions_func_ptr = 0x080155C9,
+    .battle_main_func_gba_address = 0x03004F84,
+    .action_selection_func_ptr = 0x08014041,
+    .battler_controller_funcs_gba_address = 0x03004FE0,
+    .action_selection_cursor_gba_address = 0x02023FF8,
+    .move_selection_cursor_gba_address = 0x02023FFC,
+    .handle_input_choose_action_func_ptr = 0x0802E439,
+    .handle_input_choose_move_func_ptr = 0x0802EA11,
+    .controller_wait_for_string_func_ptr = 0x08030611,
     .main_struct_gba_address = 0x030030F0,
     .main_in_battle_byte_offset = 0x439,
     .main_in_battle_bit = 1,
@@ -662,6 +673,7 @@ static const GameMemoryConfig CONFIG_HEART_AND_SOUL = {
  *   - Battle lifecycle and BattlePokemon layout: docs/UNBOUND_BATTLE_LIFECYCLE_EVIDENCE.md.
  *   - SaveBlock1: fixed base, the pointer must match exactly, docs/UNBOUND_LOCATION_EVIDENCE.md.
  *   - PC storage: CFRU 25-box x 30-slot x 58-byte 4-segment CompressedPokemon (DecompressPokemon 0x08a0478c, gBoxPtrTable 0x08a6cb2c), docs/UNBOUND_PC_BOX_EVIDENCE.md.
+ *   - Battle UI & cursors: 2-boot (jitter=0,60) live capture via pokemon_read_battle_ui_gba (gBattleMainFunc 0x03004F84, gBattlerControllerFuncs 0x03004FE0, cursors 0x02023FF8/0x02023FFC, callbacks 0x08014041/0x080155C9/0x0802E439/0x0802EA11/0x08030611), docs/CFRU_LIVE_BATTLE_EVIDENCE.md.
  *   - Exact ROM SHA-256 7aa25bbf568f7cfcf6ee1cf2e9e6ff637350b3d0705c2375cabb6baa7d9739f7 (app/src/main/assets/profiles/unbound.json).
  *
  * Notes:
@@ -669,6 +681,7 @@ static const GameMemoryConfig CONFIG_HEART_AND_SOUL = {
  *   CFRU on FireRed: player party, party counts, BattlePokemon size (0x58), hp (+0x28) and statStages
  *   (+0x18) are inherited unchanged from firered_rev0. Unbound's +0x18 is type3; stages 1..7 are at
  *   +0x19..0x1F. The enemy count byte stays zero; only mapped opponent battlers establish occupancy.
+ *   Read-only Battle UI callbacks and action/move cursors are 2-boot verified; interactive controls stay false.
  */
 static const GameMemoryConfig CONFIG_UNBOUND = {
     .game_id = GAME_UNBOUND,
@@ -688,6 +701,15 @@ static const GameMemoryConfig CONFIG_UNBOUND = {
     .battle_outcome_offset = 0x23E8A,
     .battler_positions_offset = 0x23BD6,
     .absent_battler_flags_offset = 0x23D70,
+    .run_turn_actions_func_ptr = 0x080155C9,
+    .battle_main_func_gba_address = 0x03004F84,
+    .action_selection_func_ptr = 0x08014041,
+    .battler_controller_funcs_gba_address = 0x03004FE0,
+    .action_selection_cursor_gba_address = 0x02023FF8,
+    .move_selection_cursor_gba_address = 0x02023FFC,
+    .handle_input_choose_action_func_ptr = 0x0802E439,
+    .handle_input_choose_move_func_ptr = 0x0802EA11,
+    .controller_wait_for_string_func_ptr = 0x08030611,
     .main_struct_gba_address = 0x030030F0,
     .main_in_battle_byte_offset = 0x439,
     .main_in_battle_bit = 1,
@@ -1168,11 +1190,13 @@ static const GameMemoryConfig CONFIG_POKEMON_LAZARUS = {
  *   - SetSaveBlocksPointers (0x0804c058) patches ASLR to 0 (00210021); 3-boot rom_observe pins gSaveBlock1Ptr=0x0202552C and stable EWRAM party globals.
  *   - PC storage: CFRU 25-box x 30-slot x 58-byte 4-segment CompressedPokemon (DecompressPokemon 0x09cbde10, gBoxPtrTable 0x09d0ee10), docs/UNBOUND_PC_BOX_EVIDENCE.md.
  *   - 2-boot (jitter=0,60) party-loaded headless mGBA capture verifies production pokemon_read_player_party_gba (count=1, species=152, lv=5, HP=21/21, moves=[33,45,74], checksum_zero=true, ability_slot_known=false) and production pokemon_read_pc_box_gba (PC_BOX_AVAILABLE across all 25 boxes, current_box=0, gPokemonStoragePtr=0x02029314, 0 failed boxes, 0 phantom slots).
+ *   - 2-boot (jitter=0,60) live Route 29 wild-single battle capture (gBattleTypeFlags 0x4) + non-KO turn + teardown + Battle UI/cursors verified via production C readers, docs/CFRU_LIVE_BATTLE_EVIDENCE.md.
  *
  * Notes:
  *   Profile promotes isVerified=true and memoryLayoutVerified=true after 2-boot party-loaded runtime capture (tools/rom-evidence/evidence/gs-chronicles-2_7_6.json).
  *   PC storage uses CFRU 25-box x 30-slot x 58-byte CompressedPokemon across 4 fixed EWRAM segments (0..18 @ 0x02029318, 19..21 @ 0x0203CB44, 22..23 @ 0x02027434, 24 @ 0x02024638).
- *   Battle globals remain null: the wave-4 live battle capture reached no battle on this ROM (docs/CFRU_LIVE_BATTLE_EVIDENCE.md), so battleStateReadVerified stays false.
+ *   Battle globals: CFRU addresses shared with Unbound, verified by a 2-boot (jitter=0,60) live Route 29 wild-single capture (gBattleTypeFlags 0x4), docs/CFRU_LIVE_BATTLE_EVIDENCE.md. gEnemyPartyCount stays 0 in battle; the reader names an enemy only in that captured mode.
+ *   Read-only Battle UI callbacks and action/move cursors are 2-boot verified; interactive controls stay false.
  *   storage_layout stays PKMN_STORAGE_CFRU_UNVERIFIED so ability slot and shiny state remain fail-closed (UNKNOWN) without Unbound-specific assumptions.
  */
 static const GameMemoryConfig CONFIG_GS_CHRONICLES = {
@@ -1183,6 +1207,28 @@ static const GameMemoryConfig CONFIG_GS_CHRONICLES = {
     .enemy_party_offset = 0x2402C,
     // gEnemyPartyCount is the byte immediately after gPlayerPartyCount (src/pokemon.c:59-60); 0x24028 is the linker's .ALIGN(4) padding byte.
     .enemy_party_count_offset = 0x2402A,
+    .battle_mons_offset = 0x23BE4,
+    .battle_mons_size = 88,
+    .battle_mons_hp_offset = 0x28,
+    .battle_mons_stat_stages_offset = 0x18,
+    .battler_party_indexes_offset = 0x23BCE,
+    .battlers_count_offset = 0x23BCC,
+    .battle_type_flags_offset = 0x22B4C,
+    .battle_outcome_offset = 0x23E8A,
+    .battler_positions_offset = 0x23BD6,
+    .absent_battler_flags_offset = 0x23D70,
+    .run_turn_actions_func_ptr = 0x080155C9,
+    .battle_main_func_gba_address = 0x03004F84,
+    .action_selection_func_ptr = 0x08014041,
+    .battler_controller_funcs_gba_address = 0x03004FE0,
+    .action_selection_cursor_gba_address = 0x02023FF8,
+    .move_selection_cursor_gba_address = 0x02023FFC,
+    .handle_input_choose_action_func_ptr = 0x0802E439,
+    .handle_input_choose_move_func_ptr = 0x0802EA11,
+    .controller_wait_for_string_func_ptr = 0x08030611,
+    .main_struct_gba_address = 0x030030F0,
+    .main_in_battle_byte_offset = 0x439,
+    .main_in_battle_bit = 1,
     .save_block1_ptr_gba_address = 0x03005008,
     .save_block1_base_gba_address = 0x0202552C,
     .save_block1_aslr_range = 4,
@@ -1224,10 +1270,12 @@ static const GameMemoryConfig CONFIG_GS_CHRONICLES = {
  *   - DecryptBoxMon (0x0803f8f8..0x0803f940) and GetSubstruct (0x0803f940..0x0803f9a0) match Unbound FIXED_GAEM_UNENCRYPTED byte-for-byte; live 2-mon party (species 353/354, Lv 5, HP 24/24 & 23/23) decoded cleanly across 2 jittered boots via pokemon_read_player_party_gba.
  *   - SetSaveBlocksPointers (0x0804c058) patches ASLR to 0 (00210021); live boots pin gSaveBlock1Ptr=0x0202552C and gPokemonStoragePtr=0x02029314.
  *   - GetBoxMonDataAt (0x0808ba18) is unhooked vanilla FireRed 14-box x 30-slot x 80-byte storage at 0x02029318 with gBaseStats 0x08254784 and gSpeciesToNationalPokedexNum 0x08251FEE; verified PC_BOX_AVAILABLE via pokemon_read_pc_box_gba.
+ *   - Battle UI & cursors: 2-boot (jitter=0,60) live capture via pokemon_read_battle_ui_gba (gBattleMainFunc 0x03004F84, gBattlerControllerFuncs 0x03004FE0, cursors 0x02023FF8/0x02023FFC, callbacks 0x08014041/0x080155C9/0x0802E439/0x0802EA11/0x08030611), docs/CFRU_LIVE_BATTLE_EVIDENCE.md.
  *
  * Notes:
  *   Standard FireRed 14-box x 30-slot x 80-byte PC storage at fixed base 0x02029314 (ASLR patched to zero -> window 4) with unencrypted fixed-GAEM BoxPokemon.
  *   Battle globals: CFRU addresses shared with Unbound, verified by a 2-boot (jitter=0,60) live wild-single capture (gBattleTypeFlags 0x4), docs/CFRU_LIVE_BATTLE_EVIDENCE.md. gEnemyPartyCount stays 0 in battle; the reader names an enemy only in that captured mode.
+ *   Read-only Battle UI callbacks and action/move cursors are 2-boot verified; interactive controls stay false.
  *   storage_layout stays PKMN_STORAGE_CFRU_UNVERIFIED so ability slot and shiny state remain fail-closed (UNKNOWN) without Unbound-specific assumptions.
  */
 static const GameMemoryConfig CONFIG_POKEMON_ODYSSEY = {
@@ -1248,6 +1296,15 @@ static const GameMemoryConfig CONFIG_POKEMON_ODYSSEY = {
     .battle_outcome_offset = 0x23E8A,
     .battler_positions_offset = 0x23BD6,
     .absent_battler_flags_offset = 0x23D70,
+    .run_turn_actions_func_ptr = 0x080155C9,
+    .battle_main_func_gba_address = 0x03004F84,
+    .action_selection_func_ptr = 0x08014041,
+    .battler_controller_funcs_gba_address = 0x03004FE0,
+    .action_selection_cursor_gba_address = 0x02023FF8,
+    .move_selection_cursor_gba_address = 0x02023FFC,
+    .handle_input_choose_action_func_ptr = 0x0802E439,
+    .handle_input_choose_move_func_ptr = 0x0802EA11,
+    .controller_wait_for_string_func_ptr = 0x08030611,
     .main_struct_gba_address = 0x030030F0,
     .main_in_battle_byte_offset = 0x439,
     .main_in_battle_bit = 1,

@@ -732,28 +732,57 @@ static void test_wave2_vanilla_inplace_replay(void) {
     }
 }
 
+static void expansion_write_battle_mon(uint8_t* dst, uint16_t species, uint16_t hp, uint8_t attack_stage) {
+    memset(dst, 0, 0x60);
+    put16(dst, species);
+    memset(dst + 0x18, 6, 8);
+    dst[0x18 + 1] = attack_stage;
+    put16(dst + 0x2A, hp);
+    dst[0x2C] = 20;
+    put16(dst + 0x2E, 60);
+}
+
 static void test_wave2_expansion_replay(void) {
-    /* Literal addresses independent of production config (Phase 0B evidence bundles:
-     * tools/rom-evidence/evidence/{emerald-imperium-1_3_1,emerald-seaglass-3_0,pokemon-lazarus-2_0}.json).
-     * Every mon byte is synthetic; no ROM, save, or player identity. */
+    /* Literal addresses independent of production config (sanitized evidence bundles:
+     * tools/rom-evidence/evidence/{emerald-imperium-1_3_1,emerald-seaglass-3_0,pokemon-lazarus-2_0}.json
+     * and docs/EXPANSION_TRIO_LIVE_EVIDENCE.md). Every mon byte is synthetic; no ROM, save,
+     * or player identity. */
     static const struct {
         GbaGameId game;
         uint32_t party, count, enemy, enemy_count;
+        uint32_t main_iwram, sb1_ptr_iwram, sb1_base, outcome;
     } wave2[] = {
-        {GAME_EMERALD_IMPERIUM, 0x375F8, 0x375F5, 0x37850, 0x375F6},
-        {GAME_EMERALD_SEAGLASS, 0x19C20, 0x19C1D, 0x19E78, 0x19C1E},
-        {GAME_POKEMON_LAZARUS,  0x1B960, 0x1B95D, 0x1BBB8, 0x1B95E}
+        {GAME_EMERALD_IMPERIUM, 0x375F8, 0x375F5, 0x37850, 0x375F6, 0x4218, 0x6218, 0x0DB34, 0x6A0},
+        {GAME_EMERALD_SEAGLASS, 0x19C20, 0x19C1D, 0x19E78, 0x19C1E, 0x14B4, 0x51B8, 0x0C958, 0x698},
+        {GAME_POKEMON_LAZARUS,  0x1B960, 0x1B95D, 0x1BBB8, 0x1B95E, 0x14B8, 0x3664, 0x0E50C, 0x6A0}
     };
+    /* Shared pokeemerald-expansion battle globals (identical in all three builds). */
+    enum { X_TYPE_FLAGS = 0x2C0, X_COUNT = 0x344, X_PARTY_IDX = 0x348, X_POSITIONS = 0x350,
+           X_TURN_ACTION = 0x35C, X_BATTLE_MONS = 0x360, X_MON_SIZE = 0x60, X_ABSENT = 0x50D,
+           X_IN_BATTLE = 0x439 };
     for (size_t i = 0; i < sizeof(wave2) / sizeof(wave2[0]); i++) {
+        const GameMemoryConfig* cfg = pokemon_get_game_config(wave2[i].game);
+        CHECK(cfg != NULL);
+        CHECK(cfg->battle_mons_offset == X_BATTLE_MONS && cfg->absent_battler_flags_offset == X_ABSENT);
+        CHECK(cfg->absent_battler_flags_offset != X_TURN_ACTION);
+        CHECK(cfg->main_struct_gba_address == DUALDEX_GBA_IWRAM_BASE + wave2[i].main_iwram);
+        CHECK(cfg->battle_outcome_offset == wave2[i].outcome);
+        /* Battle-UI callbacks/cursors and PC storage stay undeclared. */
+        CHECK(cfg->battle_main_func_gba_address == 0 && cfg->battler_controller_funcs_gba_address == 0);
+        CHECK(cfg->pokemon_storage_ptr_gba_address == 0);
+
+        /* 1. Overworld: party + ASLR SaveBlock1 location decode; battle surfaces INACTIVE. */
         memset(ewram, 0, sizeof(ewram));
         memset(iwram, 0, sizeof(iwram));
         ewram[wave2[i].count] = 1;
         ewram[wave2[i].enemy_count] = 1;
         mon(ewram + wave2[i].party, 1001, true);
         mon(ewram + wave2[i].enemy, 19, true);
-        /* Seed legacy vanilla-relative SaveBlock1 bytes to prove PKMN_STORAGE_EXPANSION
-         * without verified SaveBlock1 pointers fails closed instead of guessing. */
-        location(wave2[i].party - 0x238, false);
+        /* Legacy vanilla-relative SaveBlock1 bytes are decoys: location must come only from
+         * the verified gSaveBlock1Ptr window. */
+        put16(ewram + wave2[i].party - 0x238, 77);
+        put32(iwram + wave2[i].sb1_ptr_iwram, DUALDEX_GBA_EWRAM_BASE + wave2[i].sb1_base + 52);
+        location(wave2[i].sb1_base + 52, false);
         write_pair();
         CHECK(memory_fixture_load(&fixture, regions, 2) == FIXTURE_OK);
 
@@ -769,13 +798,98 @@ static void test_wave2_expansion_replay(void) {
         CHECK(p->ability_slot_known && p->ability_slot == 2);
         CHECK(p->gigantamax_factor);
         CHECK(p->hidden_nature == (24 ^ 4));
-        /* Unverified battle, enemy, location, and PC surfaces must stay strictly fail-closed. */
-        CHECK(out.battle.lifecycle == BATTLE_LIFECYCLE_UNKNOWN);
+        CHECK(out.location.is_valid && out.location.map_group == 3 && out.location.map_num == 7);
+        CHECK(out.location.local_x == 12 && out.location.local_y == 34);
+        CHECK(out.location.escape_map_group == 1 && out.location.escape_map_num == 2);
+        CHECK(out.battle.lifecycle == BATTLE_LIFECYCLE_INACTIVE && out.battle.kind == BATTLE_KIND_NONE);
         CHECK(!out.player.active_battler_known && out.player.active_battler_slot == -1);
         CHECK(out.enemy.count == 0);
-        CHECK(!out.location.is_valid);
+        CHECK(pokemon_read_battle_presence_gba(memory_fixture_read, &fixture,
+              memory_fixture_ewram(&fixture), sizeof(ewram), cfg) == 0);
+        CHECK(pokemon_read_battle_ui_gba(memory_fixture_read, &fixture,
+              memory_fixture_ewram(&fixture), sizeof(ewram), cfg) == 0u);
         PcBoxRawSnapshot pc;
         CHECK(pokemon_read_pc_box_gba(memory_fixture_read, &fixture, wave2[i].game, -1, &pc) == PC_BOX_UNSUPPORTED);
+
+        /* SaveBlock1 pointer outside the 128-byte ASLR window fails closed. */
+        const uint32_t bad_ptrs[] = {wave2[i].sb1_base + 128, wave2[i].sb1_base - 4, 0};
+        for (size_t b = 0; b < sizeof(bad_ptrs) / sizeof(bad_ptrs[0]); b++) {
+            put32(iwram + wave2[i].sb1_ptr_iwram, bad_ptrs[b] ? DUALDEX_GBA_EWRAM_BASE + bad_ptrs[b] : 0u);
+            write_pair();
+            CHECK(memory_fixture_load(&fixture, regions, 2) == FIXTURE_OK);
+            MemoryReplay bad_loc;
+            CHECK(memory_fixture_replay(&fixture, wave2[i].game, &bad_loc));
+            CHECK(!bad_loc.location.is_valid && bad_loc.player.count == 1);
+            checks++;
+        }
+        put32(iwram + wave2[i].sb1_ptr_iwram, DUALDEX_GBA_EWRAM_BASE + wave2[i].sb1_base + 52);
+
+        /* 2. Active wild Single. gCurrentTurnActionNumber (4 bytes before gBattleMons) cycles
+         * 0 -> 1 -> 2 on a normal non-KO turn while the real gAbsentBattlerFlags stays 0: both
+         * battlers must keep resolving for every value. */
+        iwram[wave2[i].main_iwram + X_IN_BATTLE] = 0x02;
+        put32(ewram + X_TYPE_FLAGS, 1u << 2);
+        ewram[X_COUNT] = 2;
+        ewram[X_POSITIONS] = 0; ewram[X_POSITIONS + 1] = 1;
+        put16(ewram + X_PARTY_IDX, 0); put16(ewram + X_PARTY_IDX + 2, 0);
+        ewram[X_ABSENT] = 0;
+        ewram[wave2[i].outcome] = 0;
+        expansion_write_battle_mon(ewram + X_BATTLE_MONS, 1001, 33, 6);
+        expansion_write_battle_mon(ewram + X_BATTLE_MONS + X_MON_SIZE, 19, 17, 5);
+        for (uint8_t turn_action = 0; turn_action <= 2; turn_action++) {
+            ewram[X_TURN_ACTION] = turn_action;
+            write_pair();
+            CHECK(memory_fixture_load(&fixture, regions, 2) == FIXTURE_OK);
+            MemoryReplay live;
+            CHECK(memory_fixture_replay(&fixture, wave2[i].game, &live));
+            checks++;
+            CHECK(live.battle.lifecycle == BATTLE_LIFECYCLE_ACTIVE && live.battle.kind == BATTLE_KIND_WILD_SINGLE);
+            CHECK(live.battle.in_battle_flag_readable && live.battle.in_battle_flag);
+            CHECK(live.battle.absent_flags_readable && live.battle.absent_battler_flags == 0);
+            CHECK(live.battle.battlers_count == 2 && live.battle.battle_type_flags == 4u);
+            CHECK(live.player.count == 1 && live.player.active_battler_known);
+            CHECK(live.player.active_battler_slot == 0 && live.player.active_battler_index == 0);
+            CHECK(live.player.members[0].current_hp == 33);
+            CHECK(live.enemy.count == 1 && live.enemy.members[0].current_hp == 17);
+            ActiveEnemyInfo info;
+            CHECK(pokemon_resolve_active_enemy(memory_fixture_read, &fixture,
+                  memory_fixture_ewram(&fixture), sizeof(ewram), cfg, &live.enemy, &info) == ACTIVE_ENEMY_SLOT);
+            CHECK(info.party_slot == 0 && info.battler_index == 1 && info.opponent_battlers == 1);
+            int8_t stages[7] = {0};
+            CHECK(pokemon_read_battle_stat_stages_gba(memory_fixture_read, &fixture,
+                  memory_fixture_ewram(&fixture), sizeof(ewram), cfg, 1, stages));
+            CHECK(stages[0] == -1 && stages[1] == 0);
+            CHECK(pokemon_read_battle_presence_gba(memory_fixture_read, &fixture,
+                  memory_fixture_ewram(&fixture), sizeof(ewram), cfg) == 1);
+            /* No battle-UI evidence: ACTIVE reports UNKNOWN (5), never a menu or cursor. */
+            CHECK(pokemon_read_battle_ui_gba(memory_fixture_read, &fixture,
+                  memory_fixture_ewram(&fixture), sizeof(ewram), cfg) == 5u);
+            CHECK(live.location.is_valid && live.location.map_num == 7);
+        }
+
+        /* 3. gBattleOutcome set -> ENDING: no enemy, no active battler. */
+        ewram[wave2[i].outcome] = 1;
+        write_pair();
+        CHECK(memory_fixture_load(&fixture, regions, 2) == FIXTURE_OK);
+        MemoryReplay ending;
+        CHECK(memory_fixture_replay(&fixture, wave2[i].game, &ending));
+        checks++;
+        CHECK(ending.battle.lifecycle == BATTLE_LIFECYCLE_ENDING);
+        CHECK(ending.enemy.count == 0 && !ending.player.active_battler_known && ending.player.count == 1);
+        CHECK(pokemon_read_battle_presence_gba(memory_fixture_read, &fixture,
+              memory_fixture_ewram(&fixture), sizeof(ewram), cfg) == 2);
+
+        /* 4. gMain.inBattle cleared with stale gBattlersCount / gBattleOutcome /
+         * gCurrentTurnActionNumber (and even stale gBattleMons) -> INACTIVE. */
+        iwram[wave2[i].main_iwram + X_IN_BATTLE] = 0;
+        write_pair();
+        CHECK(memory_fixture_load(&fixture, regions, 2) == FIXTURE_OK);
+        MemoryReplay after;
+        CHECK(memory_fixture_replay(&fixture, wave2[i].game, &after));
+        checks++;
+        CHECK(after.battle.lifecycle == BATTLE_LIFECYCLE_INACTIVE && after.battle.kind == BATTLE_KIND_NONE);
+        CHECK(after.enemy.count == 0 && !after.player.active_battler_known);
+        CHECK(after.player.count == 1 && after.player.members[0].current_hp == 40);
 
         /* Authoritative static count and checksum fail-closed checks. */
         const uint8_t bad_counts[] = {0, 2, 7, 255};

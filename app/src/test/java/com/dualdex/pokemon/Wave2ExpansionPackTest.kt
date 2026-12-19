@@ -161,7 +161,12 @@ class Wave2ExpansionPackTest {
             assertFalse(profile.steelResistsGhostDark)
             assertEquals("${hack.id} isVerified", hack.isPartyVerified, profile.isVerified)
             assertEquals("${hack.id} memoryLayoutVerified", hack.isPartyVerified, profile.memoryLayoutVerified)
-            assertFalse("${hack.id} battleStateReadVerified must stay false", profile.battleStateReadVerified)
+            // Wave 4: 2-boot wild-Single lifecycle evidence (docs/EXPANSION_TRIO_LIVE_EVIDENCE.md)
+            // unlocks battle-state reads only; battle UI, cursors and interactive controls stay closed.
+            assertTrue("${hack.id} battleStateReadVerified is 2-boot verified", profile.battleStateReadVerified)
+            assertFalse("${hack.id} commandCursorVerified must stay false", profile.commandCursorVerified)
+            assertFalse("${hack.id} moveCursorVerified must stay false", profile.moveCursorVerified)
+            assertFalse("${hack.id} partyCursorVerified must stay false", profile.partyCursorVerified)
             assertFalse("${hack.id} battleUiVerified must stay false", profile.battleUiVerified)
             assertFalse("${hack.id} interactiveControlsVerified must stay false", profile.interactiveControlsVerified)
             assertTrue(
@@ -190,7 +195,11 @@ class Wave2ExpansionPackTest {
                         assertFalse(result.mayReadLiveMemory)
                         assertFalse(trust.mayReadLiveMemory)
                     }
-                    assertFalse("${hack.id} live battle reads must stay fail-closed", trust.mayReadBattleState)
+                    assertEquals(
+                        "${hack.id} live battle reads follow exact-SHA verification",
+                        hack.isPartyVerified,
+                        trust.mayReadBattleState
+                    )
                 }
             }
 
@@ -479,7 +488,8 @@ class Wave2ExpansionPackTest {
                     (surfOutcome as CalcRequestOutcome.Refused).verdict.blockingLimitations
             )
 
-            // Active battle fails closed because battleStateReadVerified is false.
+            // Active battle still fails closed: Tier B does not model live field conditions,
+            // independent of battleStateReadVerified.
             val activeBattleOutcome = CalcRequestBoundary.build(
                 profile = profile,
                 trust = trust,

@@ -18,7 +18,7 @@
   "sha256Hashes": ["d756b2783dede0bb2c534d1f07713bef733cf53500388e3912f14220a7e16e97"],
   "isVerified": true,
   "memoryLayoutVerified": true,
-  "battleStateReadVerified": false,
+  "battleStateReadVerified": true,
   "battleUiVerified": false,
   "interactiveControlsVerified": false,
   "gameDataPackId": "modern"

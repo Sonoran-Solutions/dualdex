@@ -4112,6 +4112,36 @@ static void test_generated_game_configs_are_wired_to_lookup(void) {
                 pokemon_get_game_config(GAME_EMERALD_LEGACY)->pokemon_storage_ptr_gba_address == 0 &&
                 pokemon_get_game_config(GAME_EMERALD_KAIZO)->pokemon_storage_ptr_gba_address == 0,
                 "Emerald Legacy/Kaizo inherit Emerald party offsets while keeping PC storage disabled");
+    // Expansion Trio (docs/EXPANSION_TRIO_LIVE_EVIDENCE.md): per-build literals for the 2-boot verified
+    // lifecycle + SaveBlock1 location surfaces; battle UI, cursors and PC storage stay undeclared.
+    static const struct {
+        GbaGameId game;
+        uint32_t main_addr, sb1_ptr, sb1_base, sb1_size, outcome;
+    } TRIO[] = {
+        {GAME_EMERALD_IMPERIUM, 0x03004218u, 0x03006218u, 0x0200DB34u, 0x3844u, 0x6A0u},
+        {GAME_EMERALD_SEAGLASS, 0x030014B4u, 0x030051B8u, 0x0200C958u, 0x3594u, 0x698u},
+        {GAME_POKEMON_LAZARUS,  0x030014B8u, 0x03003664u, 0x0200E50Cu, 0x3B3Cu, 0x6A0u}
+    };
+    for (size_t i = 0; i < sizeof(TRIO) / sizeof(TRIO[0]); i++) {
+        const GameMemoryConfig* cfg = pokemon_get_game_config(TRIO[i].game);
+        TEST_ASSERT(cfg->main_struct_gba_address == TRIO[i].main_addr &&
+                    cfg->main_in_battle_byte_offset == 0x439u && cfg->main_in_battle_bit == 1u,
+                    "Expansion Trio gMain.inBattle gate must match the verified build literal");
+        TEST_ASSERT(cfg->save_block1_ptr_gba_address == TRIO[i].sb1_ptr &&
+                    cfg->save_block1_base_gba_address == TRIO[i].sb1_base &&
+                    cfg->save_block1_aslr_range == 128u && cfg->save_block1_size == TRIO[i].sb1_size,
+                    "Expansion Trio SaveBlock1 pointer window must match the verified build literal");
+        TEST_ASSERT(cfg->battle_mons_offset == 0x360u && cfg->battle_type_flags_offset == 0x2C0u &&
+                    cfg->battlers_count_offset == 0x344u && cfg->battler_party_indexes_offset == 0x348u &&
+                    cfg->battler_positions_offset == 0x350u && cfg->battle_outcome_offset == TRIO[i].outcome,
+                    "Expansion Trio battle globals must match the verified build literals");
+        TEST_ASSERT(cfg->absent_battler_flags_offset == 0x50Du &&
+                    cfg->absent_battler_flags_offset != cfg->battle_mons_offset - 4u,
+                    "gAbsentBattlerFlags must never alias gCurrentTurnActionNumber (gBattleMons - 4)");
+        TEST_ASSERT(cfg->battle_main_func_gba_address == 0 && cfg->battler_controller_funcs_gba_address == 0 &&
+                    cfg->action_selection_cursor_gba_address == 0 && cfg->pokemon_storage_ptr_gba_address == 0,
+                    "Expansion Trio battle UI, cursors and PC storage must stay undeclared");
+    }
     g_tests_passed++;
     printf(ANSI_GREEN "  [PASS] test_generated_game_configs_are_wired_to_lookup" ANSI_RESET "\n");
 }

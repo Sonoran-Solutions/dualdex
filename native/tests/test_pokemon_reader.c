@@ -927,7 +927,7 @@ static void test_pc_box_pointer_and_metadata(void) {
     unsigned reads = 0;
     TEST_ASSERT(pokemon_read_pc_box_gba(count_pc_read, &reads, GAME_FIRERED, 14, &pc) == PC_BOX_UNREADABLE
                 && reads == 0, "reject invalid requested box before touching memory");
-    const GbaGameId unsupported[] = {GAME_UNKNOWN, GAME_HEART_AND_SOUL, GAME_GHOST_GREY,
+    const GbaGameId unsupported[] = {GAME_UNKNOWN, GAME_GHOST_GREY,
                                      GAME_LEAFGREEN};
     for (size_t i = 0; i < sizeof(unsupported) / sizeof(unsupported[0]); i++) {
         TEST_ASSERT(pokemon_read_pc_box_gba(count_pc_read, &reads, unsupported[i], 0, &pc) == PC_BOX_UNSUPPORTED
@@ -998,6 +998,124 @@ static void test_cfru_25box_compressed_pc_box(void) {
     write32_le_t(gba.iwram + 0x5010, 0x02029318u);
     TEST_ASSERT(pokemon_read_pc_box_gba(fake_gba_read, &gba.table, GAME_UNBOUND, 19, &pc) == PC_BOX_UNREADABLE,
                 "CFRU rejects shifted gPokemonStoragePtr");
+    g_tests_passed++;
+}
+
+static void build_expansion_box_mon(uint8_t out[80], uint32_t pid, uint32_t otid,
+                                    uint16_t species, uint16_t move0,
+                                    uint8_t ability_num, uint8_t hidden_nature_mod,
+                                    bool is_egg, bool is_bad_egg, bool shiny_mod) {
+    memset(out, 0, 80);
+    write32_le_t(out + 0x00, pid);
+    write32_le_t(out + 0x04, otid);
+    out[0x08] = 0xFF; /* empty nickname */
+    out[0x12] = (uint8_t)((hidden_nature_mod & 0x1Fu) << 3);
+    out[0x13] = (uint8_t)((is_bad_egg ? 1u : 0u) | (1u << 1) | (is_egg ? (1u << 2) : 0u));
+    out[0x14] = 0xFF; /* empty OT */
+    if (shiny_mod) {
+        out[0x1F] |= (uint8_t)(1u << 6); /* bit 14 of u16 at 0x1E */
+    }
+    /* Substruct order 0 (GAEM) requires pid % 24 == 0. */
+    uint8_t plain[48];
+    memset(plain, 0, sizeof(plain));
+    const uint16_t sp_word = (uint16_t)((species & 0x07FFu) | (5u << 11)); /* teraType=5 in upper bits */
+    plain[0] = (uint8_t)(sp_word & 0xFFu);
+    plain[1] = (uint8_t)(sp_word >> 8);
+    plain[2] = 0x2Au; /* held_item = 42 */
+    write32_le_t(plain + 4, 125000u);
+    plain[9] = 70u;
+    const uint16_t mv_word = (uint16_t)((move0 & 0x07FFu) | (3u << 11)); /* evolutionTracker in upper bits */
+    plain[12] = (uint8_t)(mv_word & 0xFFu);
+    plain[13] = (uint8_t)(mv_word >> 8);
+    plain[20] = 15u; /* PP */
+    plain[24] = 252u; /* HP EV */
+    uint32_t iv_word = 31u | (1u << 31); /* HP IV=31, gigantamaxFactor=1 */
+    if (is_egg) iv_word |= (1u << 30);
+    write32_le_t(plain + 40, iv_word);
+    write32_le_t(plain + 44, (uint32_t)(ability_num & 0x03u) << 29);
+
+    uint16_t sum = 0;
+    for (size_t i = 0; i < sizeof(plain); i += 2) {
+        sum = (uint16_t)(sum + (uint16_t)(plain[i] | ((uint16_t)plain[i + 1] << 8)));
+    }
+    out[0x1C] = (uint8_t)(sum & 0xFFu);
+    out[0x1D] = (uint8_t)(sum >> 8);
+    const uint32_t key = pid ^ otid;
+    for (size_t i = 0; i < sizeof(plain); i++) {
+        out[0x20 + i] = (uint8_t)(plain[i] ^ (uint8_t)(key >> (8 * (i % 4))));
+    }
+}
+
+static void test_hns_pc_box_expansion_layout(void) {
+    printf("Running test_hns_pc_box_expansion_layout...\n");
+    static FakeGba gba;
+    fake_gba_init(&gba, true, true);
+
+    /* Official H&S 2.0.5 release ROM: gPokemonStoragePtr @ 0x030041DC -> 0x02009EC4 + ASLR (0..124). */
+    const uint32_t base = 0x02009EC4u;
+    const uint32_t aslr_offsets[] = {0u, 68u, 76u, 124u};
+    PcBoxRawSnapshot pc;
+
+    for (size_t a = 0; a < sizeof(aslr_offsets) / sizeof(aslr_offsets[0]); a++) {
+        memset(gba.ewram, 0, sizeof(gba.ewram));
+        memset(gba.iwram, 0, sizeof(gba.iwram));
+        const uint32_t storage = base + aslr_offsets[a];
+        const uint32_t storage_off = storage - DUALDEX_GBA_EWRAM_BASE;
+        write32_le_t(gba.iwram + 0x41DC, storage);
+        gba.ewram[storage_off + 0] = 13u; /* currentBox = 13 (last of 14 boxes) */
+
+        /* Box 13 (last box): offset +4 + 13 * 30 * 80 = +4 + 31200. */
+        const uint32_t box13_off = storage_off + 4u + 13u * 30u * 80u;
+        /* Slot 0: Treecko (252, inside old vanilla 252..276 gap) with 11-bit Expansion move 585 (Moonblast). */
+        build_expansion_box_mon(gba.ewram + box13_off + 0 * 80u, 24u, 0x00000018u, 252u, 585u, 2u, 5u, false, false, false);
+        /* Slot 1: Weavile (461, > GEN3_LAST_SPECIES 411) with abilityNum=1. */
+        build_expansion_box_mon(gba.ewram + box13_off + 1 * 80u, 48u, 0x11223344u, 461u, 700u, 1u, 0u, false, false, false);
+        /* Slot 2: Bad Egg (isBadEgg=1 at 0x13 bit 0) -> must be skipped. */
+        build_expansion_box_mon(gba.ewram + box13_off + 2 * 80u, 72u, 0x11223344u, 700u, 585u, 0u, 0u, false, true, false);
+        /* Slot 3: Real Egg (isEgg=1) -> must be preserved. */
+        build_expansion_box_mon(gba.ewram + box13_off + 3 * 80u, 96u, 0x11223344u, 700u, 33u, 0u, 0u, true, false, false);
+        /* Slot 4: Out-of-domain species (>= 2000) -> must be skipped. */
+        build_expansion_box_mon(gba.ewram + box13_off + 4 * 80u, 120u, 0x11223344u, 2000u, 33u, 0u, 0u, false, false, false);
+
+        TEST_ASSERT(pokemon_read_pc_box_gba(fake_gba_read, &gba.table, GAME_HEART_AND_SOUL, -1, &pc) == PC_BOX_AVAILABLE,
+                    "H&S 2.0.5 PC box reads current box cleanly across ASLR window");
+        TEST_ASSERT(pc.box_index == 13u && pc.box_count == 14u && pc.current_box == 13u && pc.slot_count == 30u,
+                    "H&S 2.0.5 PC box dimensions 14x30 and currentBox=13");
+        TEST_ASSERT(pc.slots[0].mon.is_valid && pc.slots[0].mon.species == 252u &&
+                    pc.slots[0].mon.moves[0] == 585u && pc.slots[0].mon.ability_slot_known &&
+                    pc.slots[0].mon.ability_slot == 2u && pc.slots[0].mon.gigantamax_factor &&
+                    pc.slots[0].mon.hidden_nature_modifier == 5u &&
+                    pc.slots[0].national_dex == 0 && pc.slots[0].ability_id == -1 && pc.slots[0].growth_rate == -1,
+                    "H&S 2.0.5 preserves species 252 (former vanilla gap), 11-bit move, Expansion bitfields, and omits vanilla ROM metadata");
+        TEST_ASSERT(pc.slots[1].mon.is_valid && pc.slots[1].mon.species == 461u &&
+                    pc.slots[1].mon.moves[0] == 700u && pc.slots[1].mon.ability_slot == 1u &&
+                    pc.slots[1].national_dex == 0,
+                    "H&S 2.0.5 preserves Gen 4+ species > 411");
+        TEST_ASSERT(pc.slots[2].mon.species == 0 && !pc.slots[2].mon.is_valid,
+                    "H&S 2.0.5 skips Bad Egg");
+        TEST_ASSERT(pc.slots[3].mon.is_valid && pc.slots[3].mon.is_egg && pc.slots[3].mon.species == 700u,
+                    "H&S 2.0.5 preserves real Egg");
+        TEST_ASSERT(pc.slots[4].mon.species == 0 && !pc.slots[4].mon.is_valid,
+                    "H&S 2.0.5 skips out-of-domain species >= 2000");
+    }
+
+    /* Fail-closed: invalid gPokemonStoragePtr values outside [0x02009EC4, 0x02009F40] or unaligned. */
+    const uint32_t bad_ptrs[] = {0u, base - 4u, base + 1u, base + 128u, 0x0203FFFCu, 0x030041DCu, 0xFFFFFFFFu};
+    for (size_t i = 0; i < sizeof(bad_ptrs) / sizeof(bad_ptrs[0]); i++) {
+        write32_le_t(gba.iwram + 0x41DC, bad_ptrs[i]);
+        TEST_ASSERT(pokemon_read_pc_box_gba(fake_gba_read, &gba.table, GAME_HEART_AND_SOUL, 0, &pc) == PC_BOX_UNREADABLE &&
+                    pc.box_count == 0 && pc.slots[0].mon.species == 0,
+                    "H&S 2.0.5 rejects invalid gPokemonStoragePtr and clears output");
+    }
+
+    /* Fail-closed: currentBox >= 14 and requested box >= 14. */
+    write32_le_t(gba.iwram + 0x41DC, base);
+    gba.ewram[0x9EC4] = 14u;
+    TEST_ASSERT(pokemon_read_pc_box_gba(fake_gba_read, &gba.table, GAME_HEART_AND_SOUL, -1, &pc) == PC_BOX_UNREADABLE,
+                "H&S 2.0.5 rejects currentBox >= 14");
+    unsigned reads = 0;
+    TEST_ASSERT(pokemon_read_pc_box_gba(count_pc_read, &reads, GAME_HEART_AND_SOUL, 14, &pc) == PC_BOX_UNREADABLE &&
+                reads == 0, "H&S 2.0.5 rejects box >= 14 before touching memory");
     g_tests_passed++;
 }
 
@@ -7774,6 +7892,7 @@ int main(void) {
     test_generated_game_configs_are_wired_to_lookup();
     test_pc_box_pointer_and_metadata();
     test_cfru_25box_compressed_pc_box();
+    test_hns_pc_box_expansion_layout();
     test_unknown_game_still_fails_closed();
     test_heart_and_soul_party_and_battle_hp_sync();
 

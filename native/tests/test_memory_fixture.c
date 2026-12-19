@@ -1344,6 +1344,65 @@ static void test_cfru_25box_pc_box_replay(void) {
     }
 }
 
+static void test_hns_pc_box_replay(void) {
+    /* Heart & Soul 2.0.5 PC Box replay (gPokemonStoragePtr @ 0x030041DC -> 0x02009EC4 + ASLR 0..124,
+     * 14 boxes x 30 slots x 80B Expansion BoxPokemon, sizeof(PokemonStorage) = 0x8560). */
+    const uint32_t base = 0x02009EC4u;
+    const uint32_t live_aslr[] = {0u, 68u, 76u, 124u};
+    PcBoxRawSnapshot pc;
+    for (size_t i = 0; i < sizeof(live_aslr) / sizeof(live_aslr[0]); i++) {
+        memset(ewram, 0, sizeof(ewram));
+        memset(iwram, 0, sizeof(iwram));
+        const uint32_t storage = base + live_aslr[i];
+        const uint32_t off = storage - DUALDEX_GBA_EWRAM_BASE;
+        put32(iwram + 0x41DC, storage);
+        ewram[off + 0] = 13u; /* currentBox = 13 */
+
+        /* Box 0 slot 0: Treecko (252, inside old vanilla gap); Box 13 slot 29: Sylveon (700, > 411). */
+        uint8_t mon100[100];
+        mon(mon100, 252u, true);
+        memcpy(ewram + off + 4u, mon100, 80);
+        mon(mon100, 700u, true);
+        memcpy(ewram + off + 4u + 13u * 30u * 80u + 29u * 80u, mon100, 80);
+        /* Box 0 slot 1: Bad Egg (bit 0 of 0x13) must be skipped. */
+        mon(mon100, 461u, true);
+        mon100[0x13] |= 1u;
+        memcpy(ewram + off + 4u + 80u, mon100, 80);
+
+        write_pair();
+        CHECK(memory_fixture_load(&fixture, regions, 2) == FIXTURE_OK);
+
+        CHECK(pokemon_read_pc_box_gba(memory_fixture_read, &fixture, GAME_HEART_AND_SOUL, 0, &pc) == PC_BOX_AVAILABLE);
+        CHECK(pc.box_index == 0u && pc.box_count == 14u && pc.current_box == 13u && pc.slot_count == 30u);
+        CHECK(pc.slots[0].mon.is_valid && pc.slots[0].mon.species == 252u &&
+              pc.slots[0].mon.moves[0] == 900u && pc.slots[0].mon.ability_slot_known &&
+              pc.slots[0].mon.ability_slot == 2u && pc.slots[0].mon.gigantamax_factor &&
+              pc.slots[0].national_dex == 0 && pc.slots[0].ability_id == -1 && pc.slots[0].growth_rate == -1);
+        CHECK(!pc.slots[1].mon.is_valid && pc.slots[1].mon.species == 0);
+
+        CHECK(pokemon_read_pc_box_gba(memory_fixture_read, &fixture, GAME_HEART_AND_SOUL, -1, &pc) == PC_BOX_AVAILABLE);
+        CHECK(pc.box_index == 13u && pc.slots[29].mon.is_valid && pc.slots[29].mon.species == 700u &&
+              pc.slots[29].national_dex == 0);
+        checks++;
+    }
+
+    /* Fail-closed: pointer below base (0x02009EC0), past 128B ASLR window (0x02009F44), unaligned, or bad currentBox. */
+    const uint32_t bad_ptrs[] = {base - 4u, base + 128u, base + 2u, 0u, 0x030041DCu};
+    for (size_t i = 0; i < sizeof(bad_ptrs) / sizeof(bad_ptrs[0]); i++) {
+        put32(iwram + 0x41DC, bad_ptrs[i]);
+        write_pair();
+        CHECK(memory_fixture_load(&fixture, regions, 2) == FIXTURE_OK);
+        CHECK(pokemon_read_pc_box_gba(memory_fixture_read, &fixture, GAME_HEART_AND_SOUL, 0, &pc) == PC_BOX_UNREADABLE);
+    }
+    put32(iwram + 0x41DC, base + 76u);
+    ewram[(base + 76u - DUALDEX_GBA_EWRAM_BASE) + 0] = 14u;
+    write_pair();
+    CHECK(memory_fixture_load(&fixture, regions, 2) == FIXTURE_OK);
+    CHECK(pokemon_read_pc_box_gba(memory_fixture_read, &fixture, GAME_HEART_AND_SOUL, -1, &pc) == PC_BOX_UNREADABLE);
+    CHECK(pokemon_read_pc_box_gba(memory_fixture_read, &fixture, GAME_HEART_AND_SOUL, 14, &pc) == PC_BOX_UNREADABLE);
+    checks++;
+}
+
 int main(int argc, char** argv) {
     if (argc == 5 && strcmp(argv[1], "--replay") == 0) {
         GbaGameId game = strcmp(argv[2], "firered") == 0 ? GAME_FIRERED :
@@ -1372,7 +1431,7 @@ int main(int argc, char** argv) {
     CHECK(atexit(cleanup) == 0);
     regions[0] = (MemoryFixtureRegion){DUALDEX_GBA_EWRAM_BASE, ewram_path};
     regions[1] = (MemoryFixtureRegion){DUALDEX_GBA_IWRAM_BASE, iwram_path};
-    test_replay(); test_bad_content(); test_pointers(); test_loading(); test_unsupported(); test_pc_box_replay(); test_vanilla_battle_ui_and_lifecycle(); test_wave2_vanilla_inplace_replay(); test_wave2_expansion_replay(); test_unbound_battle_and_location_fixtures(); test_wave2_cfru_pack_fixtures(); test_cfru_25box_pc_box_replay();
+    test_replay(); test_bad_content(); test_pointers(); test_loading(); test_unsupported(); test_pc_box_replay(); test_vanilla_battle_ui_and_lifecycle(); test_wave2_vanilla_inplace_replay(); test_wave2_expansion_replay(); test_unbound_battle_and_location_fixtures(); test_wave2_cfru_pack_fixtures(); test_cfru_25box_pc_box_replay(); test_hns_pc_box_replay();
     printf("Memory fixture replay: %u replay/rejection cases passed (all synthetic, ROM-free).\n", checks);
     return 0;
 }

@@ -210,6 +210,24 @@ object PartySlotModel {
         return spec(1, (width / minSlot).coerceAtLeast(1))
     }
 
+    /**
+     * Height the grid may fill. A constrained offer uses [maxHeightFraction] of it. An unbounded
+     * (UNSPECIFIED or zero) offer uses that fraction of the host's [viewportHeightBudgetPx], so a
+     * short rail or sheet is respected; only without a host budget does it fall back to half of
+     * [fallbackDisplayHeightPx].
+     */
+    fun resolveHeightBudget(
+        offeredHeightPx: Int,
+        isUnspecified: Boolean,
+        maxHeightFraction: Float,
+        viewportHeightBudgetPx: Int,
+        fallbackDisplayHeightPx: Int
+    ): Int = when {
+        !isUnspecified && offeredHeightPx > 0 -> (offeredHeightPx * maxHeightFraction).toInt()
+        viewportHeightBudgetPx > 0 -> (viewportHeightBudgetPx * maxHeightFraction).toInt().coerceAtLeast(1)
+        else -> fallbackDisplayHeightPx / 2
+    }
+
     fun accessibilityLabel(index: Int, state: PartySlotState?): String {
         val slot = "Party slot ${index + 1}"
         if (state == null) return "$slot, empty"

@@ -77,6 +77,17 @@ class InputManager {
         const val BTN_R: Int      = 1 shl 11
         const val BTN_L2: Int     = 1 shl 12
         const val BTN_R2: Int     = 1 shl 13
+
+        /** Mirrors `InputEvent.isFromSource`: every bit of [target] (class and device) must be set. */
+        internal fun isExactSource(source: Int, target: Int): Boolean = (source and target) == target
+
+        /**
+         * Joystick/gamepad axis motion only. A loose `source and SOURCE_GAMEPAD != 0` test also
+         * matched keyboards and D-pads through the shared SOURCE_CLASS_BUTTON bit.
+         */
+        internal fun isGamepadMotion(actionMasked: Int, source: Int): Boolean =
+            actionMasked == MotionEvent.ACTION_MOVE &&
+                (isExactSource(source, InputDevice.SOURCE_JOYSTICK) || isExactSource(source, InputDevice.SOURCE_GAMEPAD))
     }
 
     @Volatile
@@ -124,17 +135,30 @@ class InputManager {
         if (before != after) onTriggerHold?.invoke(t, after)
     }
 
-    /** Clears held trigger tracking on pause, focus loss, or ROM unload without synthesizing presses. */
-    fun resetTriggers() {
+    /**
+     * Releases every input this manager holds (pause, focus loss, ROM unload): buttons, stick/hat
+     * directions, withheld chord keys, the touch overlay mask, and L2/R2 holds. Each held trigger
+     * reports `onTriggerHold(t, false)` so hold-to-speed and rewind owners unwind; no shortcut
+     * presses are synthesized. Ends by publishing an empty mask to [ControllerInputRouter].
+     */
+    fun releaseAllInputs() {
+        chords.reset()
         l2Held = false
         r2Held = false
-        keyHeld.fill(false)
-        axisHeld.fill(false)
+        for (t in Trigger.values()) {
+            val wasHeld = keyHeld[t.ordinal] || axisHeld[t.ordinal]
+            keyHeld[t.ordinal] = false
+            axisHeld[t.ordinal] = false
+            if (wasHeld) onTriggerHold?.invoke(t, false)
+        }
+        touchMask = 0 // setter publishes the now-empty mask
     }
 
+    /** Kept for existing callers (`EmulatorSurfaceView.resetTriggerHolds`); releases all input. */
+    fun resetTriggers() = releaseAllInputs()
+
     fun onGenericMotionEvent(event: MotionEvent): Boolean {
-        if ((event.source and InputDevice.SOURCE_JOYSTICK) != 0 ||
-            (event.source and InputDevice.SOURCE_GAMEPAD) != 0) {
+        if (isGamepadMotion(event.actionMasked, event.source)) {
 
             onTriggerAxes(
                 maxOf(event.getAxisValue(MotionEvent.AXIS_LTRIGGER), event.getAxisValue(MotionEvent.AXIS_BRAKE)),

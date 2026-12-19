@@ -126,4 +126,19 @@ class InputQuickWinsTest {
         assertEquals(3, s.romSpeed("aaa"))
         assertEquals(2, s.romSpeed("ccc")) // unknown ROM falls back to last global step
     }
+
+    @Test
+    fun chordMatcherResetClearsHeldWithheldAndAnalogBits() {
+        val m = ChordMatcher(listOf(chord))
+        m.down(BTN_SELECT)
+        assertEquals(chord, m.down(BTN_R)) // R withheld
+        m.setHeldBits(BTN_UP or BTN_DOWN or BTN_LEFT or BTN_RIGHT, BTN_LEFT or BTN_UP) // stick/hat
+        m.reset()
+        assertEquals(0, m.held)
+        assertEquals(0, m.gameMask)
+        // Stale releases are harmless and the chord fires again on a fresh press.
+        m.up(BTN_R); m.up(BTN_SELECT)
+        assertNull(m.down(BTN_SELECT))
+        assertEquals(chord, m.down(BTN_R))
+    }
 }

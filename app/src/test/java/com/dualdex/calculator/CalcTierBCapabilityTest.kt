@@ -974,9 +974,9 @@ class CalcTierBCapabilityTest {
     }
 
     @Test
-    fun `bundled verified ROWE profile resolves to EXPANSION_TIER_B with ESTIMATED ceiling and fail-closed battle gate`() {
+    fun `bundled verified ROWE profile resolves to EXPANSION_TIER_B with ESTIMATED ceiling and live battle enabled`() {
         val rowe = bundledProfile("rowe")
-        assertFalse("bundled rowe.json must keep battleStateReadVerified=false", rowe.battleStateReadVerified)
+        assertTrue("bundled rowe.json unlocks battleStateReadVerified=true", rowe.battleStateReadVerified)
         val cap = CalcCapabilityPolicy.capabilityFor(rowe)
         assertNotNull(cap)
         assertEquals(CalcRuleset.EXPANSION_TIER_B, cap!!.ruleset)

@@ -163,9 +163,12 @@ class ProfileSchemaValidatorTest {
         assertTrue("vanilla_emerald battleStateReadVerified unlocked", byId.getValue("vanilla_emerald").battleStateReadVerified)
         assertTrue("vanilla_emerald battleUiVerified unlocked", byId.getValue("vanilla_emerald").battleUiVerified)
         assertFalse("vanilla_emerald must keep interactiveControlsVerified=false", byId.getValue("vanilla_emerald").interactiveControlsVerified)
+        assertTrue("rowe battleStateReadVerified unlocked", byId.getValue("rowe").battleStateReadVerified)
+        assertTrue("rowe battleUiVerified unlocked", byId.getValue("rowe").battleUiVerified)
+        assertFalse("rowe must keep interactiveControlsVerified=false", byId.getValue("rowe").interactiveControlsVerified)
         for (guardedId in listOf(
             "vanilla_leafgreen", "vanilla_ruby",
-            "vanilla_sapphire", "emerald_legacy", "emerald_kaizo", "unbound", "rowe"
+            "vanilla_sapphire", "emerald_legacy", "emerald_kaizo", "unbound"
         )) {
             val profile = byId.getValue(guardedId)
             assertFalse("$guardedId must keep battleStateReadVerified=false", profile.battleStateReadVerified)

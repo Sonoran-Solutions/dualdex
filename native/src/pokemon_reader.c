@@ -494,6 +494,55 @@ static void read_pc_box_species(DualDexGbaReadFn read, void* user, const GameMem
     }
 }
 
+static void populate_parsed_from_rowe_slot(
+    const RoweRawSlot* slot,
+    bool is_party_mon,
+    ParsedPokemon* m
+) {
+    memset(m, 0, sizeof(*m));
+    m->is_valid = true;
+    m->is_empty = false;
+    m->storage_layout = PKMN_STORAGE_ROWE_76;
+    m->pid = slot->pid;
+    m->tid = (uint16_t)(slot->otid & 0xFFFFu);
+    m->sid = (uint16_t)((slot->otid >> 16) & 0xFFFFu);
+    pokemon_decode_string(slot->nickname, sizeof(slot->nickname), m->nickname, sizeof(m->nickname));
+    m->ot_name[0] = '\0';
+    m->species = slot->species;
+    m->raw_form = slot->form;
+    m->held_item = 0;
+    m->held_item_known = false;
+    m->ivs_evs_known = false;
+    m->nature = slot->nature;
+    m->nature_name = (slot->nature < 25) ? pokemon_get_nature_name(slot->nature) : "";
+    m->hidden_nature = slot->nature;
+    m->nature_modified = false;
+    m->is_shiny = false;
+    m->shiny_state = PKMN_SHINY_UNKNOWN;
+    m->ability_slot = 0;
+    m->ability_slot_known = false;
+    m->is_egg = false;
+    m->friendship = 0;
+    m->experience = slot->experience;
+    for (int j = 0; j < 4; j++) {
+        m->moves[j] = slot->moves[j];
+    }
+    if (is_party_mon) {
+        m->level = slot->level;
+        for (int j = 0; j < 4; j++) {
+            m->pp[j] = slot->pp[j];
+        }
+        m->current_hp = slot->hp;
+        m->max_hp = slot->max_hp;
+        m->attack = slot->attack;
+        m->defense = slot->defense;
+        m->speed = slot->speed;
+        m->sp_attack = slot->sp_attack;
+        m->sp_defense = slot->sp_defense;
+        m->status_condition = slot->status;
+    }
+}
+
 PcBoxAvailability pokemon_read_pc_box_gba(
     DualDexGbaReadFn read, void* user, GbaGameId game_id, int box_index, PcBoxRawSnapshot* out
 ) {
@@ -508,6 +557,8 @@ PcBoxAvailability pokemon_read_pc_box_gba(
     const uint32_t window = config->pokemon_storage_aslr_range;
     const bool is_cfru_compressed = (config->pc_box_mon_stride == PC_BOX_CFRU_COMPRESSED_BYTES);
     const bool is_expansion = (config->storage_layout == PKMN_STORAGE_EXPANSION);
+    const bool is_rowe_box = (config->storage_layout == PKMN_STORAGE_ROWE_76 &&
+                              config->pc_box_mon_stride == ROWE_RAW_BOX_SLOT_BYTES);
     const size_t box_bytes = (size_t)config->pc_box_slots * config->pc_box_mon_stride;
     if (!size || size > DUALDEX_GBA_EWRAM_SIZE || window < 4 ||
         !config->pc_box_slots || config->pc_box_slots > DUALDEX_PC_BOX_MAX_SLOTS ||
@@ -517,6 +568,14 @@ PcBoxAvailability pokemon_read_pc_box_gba(
         const bool is_cfru_layout = config->storage_layout == PKMN_STORAGE_CFRU ||
                                     config->storage_layout == PKMN_STORAGE_CFRU_UNVERIFIED;
         if (!is_cfru_layout || window != 4) return PC_BOX_UNREADABLE;
+    } else if (is_rowe_box) {
+        const uint64_t mons_end = (uint64_t)config->pc_box_mons_offset + config->pc_box_count * box_bytes;
+        if (mons_end > size ||
+            config->pc_box_segment1_start_box || config->pc_box_segment1_gba_address ||
+            config->pc_box_segment2_start_box || config->pc_box_segment2_gba_address ||
+            config->pc_box_segment3_start_box || config->pc_box_segment3_gba_address) {
+            return PC_BOX_UNREADABLE;
+        }
     } else {
         const uint64_t mons_end = (uint64_t)config->pc_box_mons_offset + config->pc_box_count * box_bytes;
         if (config->pc_box_mon_stride != PC_BOX_MON_BYTES || mons_end > size ||
@@ -555,7 +614,7 @@ PcBoxAvailability pokemon_read_pc_box_gba(
     }
 
     _Alignas(4) uint8_t raw[DUALDEX_PC_BOX_MAX_SLOTS * PC_BOX_MON_BYTES];
-    if (!read(user, address, raw, box_bytes)) return PC_BOX_UNREADABLE;
+    if (box_bytes > sizeof(raw) || !read(user, address, raw, box_bytes)) return PC_BOX_UNREADABLE;
 
     out->box_index = (uint8_t)box_index;
     out->box_count = config->pc_box_count;
@@ -563,7 +622,7 @@ PcBoxAvailability pokemon_read_pc_box_gba(
     out->slot_count = config->pc_box_slots;
 
     uint8_t revision = 0;
-    bool read_revision = !is_cfru_compressed && config->pc_box_rev1_rom_shift != 0;
+    bool read_revision = !is_cfru_compressed && !is_rowe_box && config->pc_box_rev1_rom_shift != 0;
     for (uint8_t i = 0; i < out->slot_count; i++) {
         ParsedPokemon mon;
         if (is_cfru_compressed) {
@@ -574,6 +633,21 @@ PcBoxAvailability pokemon_read_pc_box_gba(
             PcBoxRawSlot* slot = &out->slots[i];
             slot->mon = mon;
             slot->national_dex = 0; // Resolved via CFRU data pack by raw species ID.
+            slot->ability_id = -1;
+            slot->growth_rate = -1;
+            continue;
+        }
+
+        if (is_rowe_box) {
+            const uint8_t* slot_bytes = raw + (size_t)i * ROWE_RAW_BOX_SLOT_BYTES;
+            RoweRawSlot raw_slot;
+            if (!rowe_raw_decode_box_slot(slot_bytes, ROWE_RAW_BOX_SLOT_BYTES, &raw_slot) ||
+                raw_slot.species == 0 || raw_slot.species >= 1960) {
+                continue;
+            }
+            PcBoxRawSlot* slot = &out->slots[i];
+            populate_parsed_from_rowe_slot(&raw_slot, false, &slot->mon);
+            slot->national_dex = 0; // Resolved via R.O.W.E. data pack by raw species ID.
             slot->ability_id = -1;
             slot->growth_rate = -1;
             continue;
@@ -1352,9 +1426,7 @@ BattleLifecycleState pokemon_read_battle_lifecycle(
 
     // Fail closed: an unknown game has no battle layout at all, and a NULL reader cannot reach
     // the IWRAM lifecycle flag, so neither may produce "active".
-    if (!config_is_usable(config) ||
-        config->game_id == GAME_ROWE_2_1_9_1 ||
-        config->storage_layout == PKMN_STORAGE_ROWE_76) {
+    if (!config_is_usable(config)) {
         s_last_battle_lifecycle = BATTLE_LIFECYCLE_UNKNOWN;
         return BATTLE_LIFECYCLE_UNKNOWN;
     }
@@ -1558,6 +1630,18 @@ typedef struct {
     uint16_t hp;
 } BattlerTacticalState;
 
+static inline uint16_t read_battle_mon_species(
+    const uint8_t* mon,
+    const GameMemoryConfig* config
+) {
+    uint16_t raw = read16_le(mon);
+    if (config && config->storage_layout == PKMN_STORAGE_ROWE_76) {
+        // R.O.W.E. v2.1.9.1 struct BattlePokemon packs species:11 at +0x00 (upper bits are flags).
+        return (uint16_t)(raw & 0x07FFu);
+    }
+    return raw;
+}
+
 static void read_battler_tactical_state(
     const uint8_t* ewram,
     size_t ewram_size,
@@ -1588,8 +1672,9 @@ static void read_battler_tactical_state(
     if (mon_off + config->battle_mons_size > ewram_size) return;
 
     const uint8_t* mon = ewram + mon_off;
-    out->species = read16_le(mon);
-    if (out->species == 0 || out->species >= 2000) return;
+    out->species = read_battle_mon_species(mon, config);
+    const uint16_t max_species = (config->storage_layout == PKMN_STORAGE_ROWE_76) ? 1960u : 2000u;
+    if (out->species == 0 || out->species >= max_species) return;
 
     if (config->battle_mons_hp_offset + 2 > config->battle_mons_size) return;
     out->hp = read16_le(mon + config->battle_mons_hp_offset);
@@ -2119,47 +2204,35 @@ int pokemon_read_rowe_player_party_gba(
             out_snapshot->active_battler_index = -1;
             return -1;
         }
-        ParsedPokemon* m = &out_snapshot->members[i];
-        m->is_valid = true;
-        m->is_empty = false;
-        m->storage_layout = PKMN_STORAGE_ROWE_76;
-        m->pid = slot->pid;
-        m->tid = (uint16_t)(slot->otid & 0xFFFFu);
-        m->sid = (uint16_t)((slot->otid >> 16) & 0xFFFFu);
-        pokemon_decode_string(slot->nickname, sizeof(slot->nickname), m->nickname, sizeof(m->nickname));
-        m->ot_name[0] = '\0';
-        m->species = slot->species;
-        m->raw_form = slot->form;
-        m->held_item = 0;
-        m->held_item_known = false;
-        m->ivs_evs_known = false;
-        m->level = slot->level;
-        m->nature = slot->nature;
-        m->nature_name = (slot->nature < 25) ? pokemon_get_nature_name(slot->nature) : "";
-        m->hidden_nature = slot->nature;
-        m->nature_modified = false;
-        m->is_shiny = false;
-        m->shiny_state = PKMN_SHINY_UNKNOWN;
-        m->ability_slot = 0;
-        m->ability_slot_known = false;
-        m->is_egg = false;
-        m->friendship = 0;
-        m->experience = slot->experience;
-        for (int j = 0; j < 4; j++) {
-            m->moves[j] = slot->moves[j];
-            m->pp[j] = slot->pp[j];
-        }
-        m->current_hp = slot->hp;
-        m->max_hp = slot->max_hp;
-        m->attack = slot->attack;
-        m->defense = slot->defense;
-        m->speed = slot->speed;
-        m->sp_attack = slot->sp_attack;
-        m->sp_defense = slot->sp_defense;
-        m->status_condition = slot->status;
+        populate_parsed_from_rowe_slot(slot, true, &out_snapshot->members[i]);
     }
 
     out_snapshot->count = raw_party.count;
+    if (out_snapshot->count > 0 && read != NULL && ewram != NULL && ewram_size > 0 &&
+        config->battlers_count_offset != 0 && config->battle_type_flags_offset != 0 &&
+        config->battle_mons_offset != 0 && config->battle_mons_size == 0x60u) {
+        BattleStateRaw battle_state;
+        if (pokemon_read_battle_lifecycle(read, user, ewram, ewram_size, config, &battle_state) ==
+            BATTLE_LIFECYCLE_ACTIVE) {
+            PlayerBattlerResolution player;
+            resolve_single_player_battler(ewram, ewram_size, config, &battle_state, &player);
+            if (player.resolved && player.party_index >= 0 &&
+                player.party_index < out_snapshot->count) {
+                const size_t mon_off = (size_t)config->battle_mons_offset +
+                                       ((size_t)player.battler * config->battle_mons_size);
+                if (mon_off + config->battle_mons_size <= ewram_size) {
+                    const uint8_t* mon = ewram + mon_off;
+                    const ParsedPokemon* pm = &out_snapshot->members[player.party_index];
+                    const uint32_t pm_otid = (uint32_t)pm->tid | ((uint32_t)pm->sid << 16);
+                    if (read32_le(mon + 0x4Cu) == pm->pid &&
+                        read32_le(mon + 0x58u) == pm_otid) {
+                        sync_live_player_battle_mon(ewram, ewram_size, config, &battle_state,
+                                                    out_snapshot);
+                    }
+                }
+            }
+        }
+    }
     return (int)raw_party.count;
 }
 
@@ -2466,6 +2539,71 @@ uint8_t pokemon_read_enemy_party(
     return pokemon_read_enemy_party_gba(NULL, NULL, ewram, ewram_size, config, out_snapshot);
 }
 
+/**
+ * Dedicated R.O.W.E. v2.1.9.1 Experimental packed 76-byte enemy party reader.
+ *
+ * R.O.W.E. leaves gEnemyPartyCount (0x02025126) at 0 during wild battles while storing the active
+ * opponent in gEnemyParty (0x020252F0, 6 x 76-byte packed slots) and 96-byte gBattleMons
+ * (0x02024C10, species:11 at +0x00, hp at +0x2A, personality at +0x4C, otId at +0x58).
+ * Publish only mapped, present opponent battlers bound by PID + OTID coherence, preserving physical
+ * slot indices and syncing live HP from gBattleMons.
+ */
+static uint8_t read_rowe_enemy_party(
+    const uint8_t* ewram,
+    size_t ewram_size,
+    const GameMemoryConfig* config,
+    const BattleStateRaw* state,
+    PartySnapshot* out_snapshot
+) {
+    if (!state || state->lifecycle != BATTLE_LIFECYCLE_ACTIVE) {
+        clear_battle_derived_cache();
+        return 0;
+    }
+    if (!ewram || !config->enemy_party_offset ||
+        (size_t)config->enemy_party_offset + ROWE_RAW_PARTY_BYTES > ewram_size ||
+        !config->battle_mons_offset || config->battle_mons_size != 0x60u) {
+        return 0;
+    }
+
+    PartySnapshot snapshot;
+    memset(&snapshot, 0, sizeof(snapshot));
+    snapshot.active_battler_slot = -1;
+    snapshot.active_battler_index = -1;
+
+    for (uint8_t b = 0; b < state->battlers_count && b < DUALDEX_MAX_BATTLERS; b++) {
+        BattlerTacticalState tactical;
+        read_battler_tactical_state(ewram, ewram_size, config, state, b, &tactical);
+        if (!tactical.present || !position_is_opponent_side(tactical.position)) continue;
+        if (tactical.party_index < 0 || tactical.party_index >= ROWE_RAW_CAPACITY) return 0;
+
+        const uint8_t slot = (uint8_t)tactical.party_index;
+        const uint8_t* raw = ewram + config->enemy_party_offset + ((size_t)slot * ROWE_RAW_SLOT_BYTES);
+        RoweRawSlot raw_slot;
+        if (!rowe_raw_decode_slot(raw, ROWE_RAW_SLOT_BYTES, &raw_slot) ||
+            raw_slot.species == 0 || raw_slot.species >= 1960 ||
+            raw_slot.max_hp == 0 || tactical.hp > raw_slot.max_hp) {
+            return 0;
+        }
+
+        const size_t mon_off = (size_t)config->battle_mons_offset +
+                               ((size_t)b * config->battle_mons_size);
+        if (mon_off + config->battle_mons_size > ewram_size) return 0;
+        const uint8_t* mon = ewram + mon_off;
+        if (read32_le(mon + 0x4Cu) != raw_slot.pid ||
+            read32_le(mon + 0x58u) != raw_slot.otid) {
+            return 0;
+        }
+
+        populate_parsed_from_rowe_slot(&raw_slot, true, &snapshot.members[slot]);
+        if (snapshot.count <= slot) snapshot.count = (uint8_t)(slot + 1);
+        apply_battle_mon_hp(ewram, ewram_size, config, b, &tactical, &snapshot);
+    }
+
+    sync_live_enemy_battle_mon(ewram, ewram_size, config, state, &snapshot);
+    *out_snapshot = snapshot;
+    return snapshot.count;
+}
+
 uint8_t pokemon_read_enemy_party_gba(
     DualDexGbaReadFn read,
     void* user,
@@ -2480,10 +2618,8 @@ uint8_t pokemon_read_enemy_party_gba(
     out_snapshot->active_battler_index = -1;
 
     // Fail closed: enemy-party candidates are derived from layout offsets, so an unknown game
-    // or player-only layout (R.O.W.E. 76-byte) must not be read or scanned at all.
-    if (!config_is_usable(config) ||
-        config->game_id == GAME_ROWE_2_1_9_1 ||
-        config->storage_layout == PKMN_STORAGE_ROWE_76) return 0;
+    // must not be read or scanned at all.
+    if (!config_is_usable(config)) return 0;
     if (!ewram && (config->enemy_party_gba_address == 0 || !read)) return 0;
 
     BattleStateRaw battle_state;
@@ -2491,10 +2627,17 @@ uint8_t pokemon_read_enemy_party_gba(
     if (read && ewram && config->battlers_count_offset != 0 && config->battle_type_flags_offset != 0) {
         have_battle_state = true;
         pokemon_read_battle_lifecycle(read, user, ewram, ewram_size, config, &battle_state);
-    } else if (config->enemy_party_count_offset != 0 || config->enemy_party_count_gba_address != 0) {
-        // A layout with an authoritative enemy count still needs the lifecycle gate; without an
+    } else if (config->storage_layout == PKMN_STORAGE_ROWE_76 ||
+               config->enemy_party_count_offset != 0 ||
+               config->enemy_party_count_gba_address != 0) {
+        // Authoritative / R.O.W.E. enemy layouts require the lifecycle gate; without an
         // absolute-address reader that gate is unavailable, so no opponent may be reported.
         return 0;
+    }
+
+    if (config->storage_layout == PKMN_STORAGE_ROWE_76) {
+        if (!ewram || !have_battle_state) return 0;
+        return read_rowe_enemy_party(ewram, ewram_size, config, &battle_state, out_snapshot);
     }
 
     if (config->game_id == GAME_UNBOUND) {
@@ -2533,7 +2676,9 @@ ActiveEnemyState pokemon_resolve_active_enemy(
     if (!config_is_usable(config) || !read || !ewram || ewram_size == 0) {
         return ACTIVE_ENEMY_UNKNOWN;
     }
-    if (config->enemy_party_count_offset == 0 || config->battler_party_indexes_offset == 0 ||
+    if ((config->enemy_party_count_offset == 0 && config->storage_layout != PKMN_STORAGE_ROWE_76) ||
+        (config->storage_layout == PKMN_STORAGE_ROWE_76 && config->enemy_party_offset == 0) ||
+        config->battler_party_indexes_offset == 0 ||
         config->battler_positions_offset == 0 || config->battlers_count_offset == 0) {
         return ACTIVE_ENEMY_UNKNOWN;
     }
@@ -4022,8 +4167,9 @@ bool pokemon_read_battle_stat_stages(
     }
 
     const uint8_t* b = ewram + config->battle_mons_offset + (battler_index * config->battle_mons_size);
-    uint16_t species = read16_le(b);
-    if (species == 0 || species >= 2000) return false;
+    uint16_t species = read_battle_mon_species(b, config);
+    const uint16_t max_species = (config->storage_layout == PKMN_STORAGE_ROWE_76) ? 1960u : 2000u;
+    if (species == 0 || species >= max_species) return false;
 
     // Stat stages in struct BattlePokemon live at a layout-declared offset (0x18 for both the
     // vanilla Gen 3 and the H&S 2.0.5 layouts, but declared per game rather than assumed).
@@ -4059,7 +4205,7 @@ bool pokemon_read_battle_stat_stages_gba(
     uint8_t battler_index,
     int8_t out_stages[7]
 ) {
-    if (!config || config->game_id != GAME_UNBOUND) {
+    if (!config || (config->game_id != GAME_UNBOUND && config->storage_layout != PKMN_STORAGE_ROWE_76)) {
         return pokemon_read_battle_stat_stages(ewram, ewram_size, config, battler_index, out_stages);
     }
 
@@ -4078,8 +4224,9 @@ bool pokemon_read_battle_stat_stages_gba(
         !stages_offset || stages_offset + 8 > config->battle_mons_size) {
         return false;
     }
-    const uint16_t species = read16_le(ewram + mon);
-    if (species == 0 || species >= 2000) return false;
+    const uint16_t species = read_battle_mon_species(ewram + mon, config);
+    const uint16_t max_species = (config->storage_layout == PKMN_STORAGE_ROWE_76) ? 1960u : 2000u;
+    if (species == 0 || species >= max_species) return false;
 
     // Skip CFRU type3 at the base, and validate everything before publishing any stages.
     const uint8_t* stages = ewram + mon + stages_offset + 1;
@@ -4175,7 +4322,7 @@ uint8_t pokemon_read_battle_ui_state(
     }
 
     const uint8_t* b0 = ewram + config->battle_mons_offset;
-    uint16_t b0_species = read16_le(b0);
+    uint16_t b0_species = read_battle_mon_species(b0, config);
     if (b0_species == 0 || b0_species >= 2000) {
         return 0; // NOT IN BATTLE
     }
@@ -4204,7 +4351,7 @@ static uint8_t read_legacy_battle_presence(
         return 2; // UNKNOWN: reader unavailable or malformed memory range
     }
 
-    uint16_t species = read16_le(ewram + config->battle_mons_offset);
+    uint16_t species = read_battle_mon_species(ewram + config->battle_mons_offset, config);
     if (species == 0) return 0;
     if (species >= 2000) return 2;
     return 1; // A plausible live battle-mon is observed; UI state remains unknown.

@@ -13,7 +13,12 @@ extern "C" {
  * storage contract (see docs/ROWE_2_1_9_1_RELEASE_EVIDENCE.md and
  * docs/ROWE_PLAYER_PARTY_ADAPTER_DESIGN.md). Single shared production + host
  * decoder; never passes through the legacy 100-byte encrypted Gen III parser. */
-enum { ROWE_RAW_SLOT_BYTES = 76, ROWE_RAW_CAPACITY = 6, ROWE_RAW_PARTY_BYTES = 456 };
+enum {
+    ROWE_RAW_BOX_SLOT_BYTES = 52,
+    ROWE_RAW_SLOT_BYTES = 76,
+    ROWE_RAW_CAPACITY = 6,
+    ROWE_RAW_PARTY_BYTES = 456
+};
 #define ROWE_RAW_PLAYER_COUNT_ADDRESS UINT32_C(0x02025125)
 #define ROWE_RAW_PLAYER_PARTY_ADDRESS UINT32_C(0x02025128)
 
@@ -38,6 +43,7 @@ typedef struct {
 /* Complete writable output required. On failure every output byte is cleared;
  * a NULL output returns false. Input/output overlap is supported. No domain,
  * checksum, encryption, text, PID-derived or ID-mapping interpretation. */
+bool rowe_raw_decode_box_slot(const uint8_t* bytes, size_t length, RoweRawSlot* out);
 bool rowe_raw_decode_slot(const uint8_t* bytes, size_t length, RoweRawSlot* out);
 bool rowe_raw_decode_party(const uint8_t* bytes, size_t length, uint8_t count,
                            RoweRawParty* out);

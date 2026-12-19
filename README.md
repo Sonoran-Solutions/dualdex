@@ -104,7 +104,7 @@ Profile presence does **not** mean every release of that game or hack is verifie
 
 For `0.9.0-beta.1` the owner-approved ROM list is **exact Vanilla FireRed, exact Vanilla Emerald, exact Heart & Soul 2.0.5, and exact Pokémon Unbound 2.1.1.1**.
 
-- **R.O.W.E. (#59)** is **not** a `0.9.0-beta.1` blocker; experimental Wave 3 player-only 76-byte party support (`rowe.json`, `RoweDataPack` + runtime table hydration) is merged on `main` with `battleStateReadVerified = false` and `EXPANSION_TIER_B` configured with an `ESTIMATED` ceiling, while ordinary-hit calculator requests still refuse fail-closed because move categories remain unverified (alongside base-stat/move/battle verification and Thor testing).
+- **R.O.W.E. (#59)** is **not** a `0.9.0-beta.1` blocker; exact-hash `rowe.json` (`R.O.W.E. v2.1.9.1 Experimental`) ships with verified 76-byte player & enemy party decoding (`PKMN_STORAGE_ROWE_76`), 96-byte `gBattleMons`, `SaveBlock1` location, Singles wild + trainer live battle & read-only Battle UI + cursors (`battleStateReadVerified = true`, `battleUiVerified = true`, `interactiveControlsVerified = false`), `21 × 30 × 52`-byte PC Box storage, and ROM-verified `RoweBaseStatsTable`/`RoweMoveMetaTable` powering `EXPANSION_TIER_B` (`ESTIMATED` Singles ordinary-hit; Doubles and adaptive `split == 3` moves remain fail-closed; Thor hardware testing remains open).
 - **Quota-aware cloud backup (#186/#194)** is deferred to post-beta; local atomic saves, device-to-device allowlists, and save sharing cover Early Access needs.
 
 Compatibility is organised in tiers so new hacks can onboard without a full calculator-oracle campaign first:

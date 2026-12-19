@@ -1,4 +1,4 @@
-# R.O.W.E. v2.1.9.1 Data Tables, Location, and Live Battle Evidence
+# R.O.W.E. v2.1.9.1 Data Tables, Location, Live Battle, UI, and PC Box Evidence
 
 Target release: **Pokémon R.O.W.E. v2.1.9.1 Experimental** (`33,554,432` bytes, CRC32 `ad252fd3`, SHA-256 `fdf6a69e9556efd4b7ff96829c0fba85072e6d91c3ec96faed744765c4a772d3`).
 Sanitized runtime evidence: [rowe-phase0-runtime.json](../tools/rom-evidence/evidence/rowe-phase0-runtime.json).
@@ -22,7 +22,7 @@ Generated via [generate_rowe_tables.py](../tools/rom-evidence/generate_rowe_tabl
 
 ## 2. Verified `SaveBlock1` Location (Wired into Production C Reader)
 
-Static disassembly of `SetSaveBlocksPointers` (`0x080b2c40`) and `MoveSaveBlocks_ResetHeap` (`0x080b2d6c`) plus 2-boot jittered (`jitter = 0, 60`) headless mGBA captures through production `pokemon_read_player_location_gba()`:
+Static disassembly of `SetSaveBlocksPointers` (`0x080b2c40`) and `MoveSaveBlocks_ResetHeap` (`0x080b2c90`) plus 2-boot jittered (`jitter = 0, 60`) headless mGBA captures through production `pokemon_read_player_location_gba()`:
 
 | Field | Value | Proof |
 |---|---|---|
@@ -32,22 +32,65 @@ Static disassembly of `SetSaveBlocksPointers` (`0x080b2c40`) and `MoveSaveBlocks
 | `save_block1_size` | `0x35F0` | `MoveSaveBlocks_ResetHeap` literal pool |
 | `pos` / `location` / `escapeWarp` | `+0x00` / `+0x04` / `+0x24` | 2-boot live decode: Room `(25,40)` `(5,5)` -> Littleroot `(0,9)` `(15,9)` -> Route 101 `(0,16)` `(10,18)` |
 
-Wired into [rowe_2_1_9_1.json](../gamedata/gen3/rowe_2_1_9_1.json) (`native/src/gamedata_configs_gen.h`) and covered by ROM-free C fixtures in `test_rowe_raw_decoder.c` and `test_pokemon_reader.c`.
+---
+
+## 3. Verified Live Battle, Enemy Party, and Battle UI (2-Boot Production C Proof)
+
+Verified across 2 independent jittered boots (`jitter = 0, 60`, mGBA core SHA-256 `ca73e52df7d4c699c43c0f1d58dc757b9f40455f02bcc4db6f15f5566748eceb`) through the compiled production C readers (`pokemon_read_battle_lifecycle`, `pokemon_read_battle_presence_gba`, `pokemon_read_rowe_player_party_gba`, `pokemon_read_enemy_party_gba`, `pokemon_resolve_active_enemy`, and `pokemon_read_battle_ui_gba`):
+
+### Lifecycle, Globals & Non-KO Turn Guard
+| Field | Value | Proof |
+|---|---|---|
+| `main_struct_gba_address` / `inBattle` | `0x03002B90`, `+0x439` bit `1` | Embedded symbol `gMain`; `0 -> 2 -> 0` (overworld -> active -> post-exit) |
+| `battle_type_flags_offset` | `0x24B6C` (`0x02024B6C`) | Embedded symbol `gBattleTypeFlags` (`0x00000004` wild single; `0x0000000c` Route 102 trainer single -> `BATTLE_KIND_TRAINER_SINGLE`) |
+| `battlers_count_offset` | `0x24BF8` (`0x02024BF8`) | Embedded symbol `gBattlersCount` (`2`) |
+| `battler_party_indexes_offset` | `0x24BFA` (`0x02024BFA`) | Embedded symbol `gBattlerPartyIndexes[4]` (`[0, 0]`) |
+| `battler_positions_offset` | `0x24C02` (`0x02024C02`) | Disassembly `0x08033684` (`34` ROM hits) + 2-boot live `[0, 1, 255, 255]` |
+| `absent_battler_flags_offset` | `0x24DBD` (`0x02024DBD`) | Embedded symbol `gAbsentBattlerFlags` (`63` ROM hits); stays `0` throughout full non-KO Turn 1 (wild + trainer) while `gCurrentTurnActionNumber` (`0x02024C0E`) steps `[0, 1, 2]` |
+| `battle_outcome_offset` | `0x24F32` (`0x02024F32`) | Embedded symbol `gBattleOutcome` (`0 -> 4` on RUN; `0 -> 1` on wild/trainer KO) |
+| `battle_mons_offset` / `size` | `0x24C10`, `96` bytes (`0x60`) | Embedded symbol `gBattleMons` (`905` ROM hits); `+0x00` **`species:11` bitfield** (`& 0x07FF`, proven on `0x0E26 -> 1574`), `+0x18` `statStages[8]` (live trainer Defense stage drop `6 -> 5` after Turn 1), `+0x20` `u16 ability`, `+0x2A` `hp`, `+0x2E` `maxHP`, `+0x4C` `personality`, `+0x58` `otId` |
+| `enemy_party_offset` | `0x252F0` (`0x020252F0`) | Embedded symbol `gEnemyParty` (`6 × 76`-byte packed `PKMN_STORAGE_ROWE_76`). `gEnemyPartyCount` (`0x02025126`) stays `0` during both wild and Route 102 trainer battles and remains deliberately undeclared; `read_rowe_enemy_party()` publishes mapped, PID+OTID-verified (`+0x4C`/`+0x58`) active opponent battlers and syncs live HP from `gBattleMons` |
+
+### Route 102 Trainer Battle 2-Boot Confirmation (`jitter = 0, 60`)
+- Both jittered boots reached Route 102 `(0, 17, 33, 16)` and triggered `BATTLE_TYPE_TRAINER` (`gBattleTypeFlags = 0x0000000c`, `gEnemyPartyCount = 0`).
+- Production C decoded `BATTLE_LIFECYCLE_ACTIVE` / `BATTLE_KIND_TRAINER_SINGLE`, `presence = 1`, `active_player_slot = 0`, `enemy_count = 1`, `ACTIVE_ENEMY_SLOT` (`slot = 0`, `battler = 1`), `ui = 1 (ACTION_MENU) -> 2 (MOVE_MENU) -> [7, 5, 4, 1]` across Turn 1 (`gCurrentTurnActionNumber = [0, 1, 2]`, `gAbsentBattlerFlags = [0]`), live stat stage change (`6 -> 5` at `+0x18` on `jitter = 0`), and clean post-KO teardown (`BATTLE_LIFECYCLE_INACTIVE`, `presence = 0`, `enemy_count = 0`, `ACTIVE_ENEMY_NONE_ACTIVE`, `ui = 5` on `jitter = 60`).
+- **Doubles remain fail-closed at the calculator/UI layer** until multi-battler Doubles captures are separately recorded.
+
+### Battle UI Callbacks & Cursors (Read-Only)
+| Field | Value | Proof |
+|---|---|---|
+| `battle_main_func_gba_address` | `0x03004A64` | Disassembly `0x0803CE00` (`40` ROM hits) + 2-boot live transitions |
+| `action_selection_func_ptr` | `0x08040E49` | `HandleTurnActionSelectionState` (2-boot live verified) |
+| `run_turn_actions_func_ptr` | `0x080433C1` | `RunTurnActions` (2-boot live verified -> UI state `7` `TURN_RUNNING`) |
+| `battler_controller_funcs_gba_address` | `0x03004AD0` | Embedded symbol `gBattlerControllerFuncs[4]` |
+| `handle_input_choose_action_func_ptr` | `0x08075791` | `HandleInputChooseAction` (2-boot live -> UI state `1` `ACTION_MENU`) |
+| `handle_input_choose_move_func_ptr` | `0x080760B1` | `HandleInputChooseMove` (2-boot live -> UI state `2` `MOVE_MENU`) |
+| `controller_wait_for_string_func_ptr` | `0x08077EF5` | `CompleteOnInactiveTextPrinter` (disassembly `0x08077EF4` + 2-boot live -> UI state `8`) |
+| `action_selection_cursor_gba_address` | `0x020250B4` | Embedded symbol `gActionSelectionCursor[4]`; 2-boot verified `[0, 1, 3, 2, 0]` (1-based `[1, 2, 4, 3, 1]`) |
+| `move_selection_cursor_gba_address` | `0x020250B8` | Embedded symbol `gMoveSelectionCursor[4]`; 2-boot verified `[0, 1, 0]` (1-based `[1, 2, 1]`) |
+
+Interactive controls (`moveSelectionVerified`, `partyCursorVerified`, `partyActionMenuVerified`, `partySwitchVerified`, `interactiveControlsVerified`) remain `false`.
 
 ---
 
-## 3. Observed Live Wild Battle Layout & Remaining Fail-Closed Gate
+## 4. Verified PC Box Storage (`21 × 30 × 52`-Byte `BoxPokemon`)
 
-2-boot jittered (`jitter = 0, 60`) wild battle captures on Route 101 verified:
+Disassembly of `SetSaveBlocksPointers` (`0x080b2c62`), `MoveSaveBlocks_ResetHeap` (`0x080b2cd2`), `StorageGetCurrentBox` (`0x08121b50`), `StorageSetCurrentBox` (`0x08121b5c`), `GetBoxMonDataAt` (`0x08121b74`), and `GetBoxMonData` (`0x0809b120`) plus 2-boot jittered (`jitter = 0, 60`) live verification through production `pokemon_read_pc_box_gba()`:
 
-- **Lifecycle gate**: `gMain = 0x03002B90`, `inBattle` at `+0x439` bit `1` (mask `0x02`: `0x00` overworld -> `0x02` active battle -> `0x00` post-RUN teardown), `gBattleTypeFlags = 0x02024B6C` (`0x4`), `gBattlersCount = 0x02024BF8` (`2`), `gBattlerPartyIndexes = 0x02024BFA`, `gAbsentBattlerFlags = 0x02024DBD`, `gBattleOutcome = 0x02024F32` (`0 -> 4`), `gActionSelectionCursor = 0x020250B4` (`0 -> 1 -> 3`), `gMoveSelectionCursor = 0x020250B8` (`0 -> 1`).
-- **`struct BattlePokemon` at `gBattleMons = 0x02024C10`**: **96-byte (`0x60`) stride** with:
-  - `+0x00` (`u16`): **`species:11` bitfield** (observed `0x0E26` on Galarian Farfetch'd = species `1574` with bit 11 set; requires `& 0x07FF` masking!)
-  - `+0x02..+0x0B`: `attack/defense/speed/spAttack/spDefense` (`5 × u16`)
-  - `+0x0C..+0x13`: `moves[4]` (`4 × u16`); `+0x18..+0x1F`: `statStages[8]` (`8 × u8`)
-  - `+0x20`: `ability` (`u16`); `+0x22..+0x24`: `type1/type2/type3` (`3 × u8`); `+0x25..+0x28`: `pp[4]` (`4 × u8`)
-  - `+0x2A`: `hp` (`u16`); `+0x2C`: `level` (`u8`); `+0x2E`: `maxHP` (`u16`); `+0x30`: `item` (`u16`)
-  - `+0x4C`: `personality` (`u32`); `+0x50`: `status1` (`u32`); `+0x54`: `status2` (`u32`); `+0x58`: `otId` (`u32`).
-- **`gEnemyParty` (`0x020252F0`)**: packed 76-byte slots matching `PKMN_STORAGE_ROWE_76`; wild battles leave `gEnemyPartyCount` (`0x02025126`) at `0`.
+| Field | Value | Proof |
+|---|---|---|
+| `pokemon_storage_ptr_gba_address` | `0x03004B04` | `SetSaveBlocksPointers` (`0x080b2c62`), `37` ROM literal hits |
+| `pokemon_storage_base_gba_address` | `0x02029A9C` | `SetSaveBlocksPointers` (`0x080b2c64`) |
+| `pokemon_storage_aslr_range` | `128` (`offset & 0x7C`) | Lockstep ASLR delta with `gSaveBlock1Ptr` (`+88` at `jitter=0`, `+120` at `jitter=60`) |
+| `pokemon_storage_size` | `0x80D0` (`32,976` bytes) | `MoveSaveBlocks_ResetHeap` (`0x080b2cd8`) |
+| `pc_box_current_offset` / `pc_box_mons_offset` | `0` / `4` | `StorageGetCurrentBox` (`+0`) & `GetBoxMonDataAt` (`+4`) |
+| `pc_box_count` / `pc_box_slots` / `pc_box_mon_stride` | `21` / `30` / `52` (`0x34`) | `cmp r0, #0x14; cmp r3, #0x1d; movs r1, #0x34` (`GetBoxMonDataAt`), `21 × 30 × 52 = 32,760` bytes; `GetBoxMonData` proves bytes `0x00..0x33` match `RoweRawSlot[0x00..0x33]` (`rowe_raw_decode_box_slot`) |
 
-**Why `battleStateReadVerified` stays `false` on `app/src/main/assets/profiles/rowe.json`**: `native/src/pokemon_reader.c` intentionally keeps `GAME_ROWE_2_1_9_1` / `PKMN_STORAGE_ROWE_76` fail-closed in `pokemon_read_battle_lifecycle()` and `pokemon_read_enemy_party_gba()`. Promoting `battleStateReadVerified: true` requires a dedicated `pokemon_reader.c` implementation for R.O.W.E.'s 76-byte enemy party and 96-byte `BattlePokemon` (`species & 0x07FF` bitfield) plus trainer/Doubles capture.
+Across both jittered boots, production `pokemon_read_pc_box_gba()` returned `PC_BOX_AVAILABLE` for all `21/21` boxes (`0` failed, `current_box = 0`) and failed closed (`PC_BOX_UNREADABLE`) for `box_index = 21` and out-of-window ASLR pointers.
+
+---
+
+## 5. Wired Configuration & ROM-Free Fixtures
+
+- Wired into [rowe_2_1_9_1.json](../gamedata/gen3/rowe_2_1_9_1.json) (`native/src/gamedata_configs_gen.h`) and [rowe.json](../app/src/main/assets/profiles/rowe.json) (`battleStateReadVerified: true`, `battleUiVerified: true`, `commandCursorVerified: true`, `moveCursorVerified: true`, `interactiveControlsVerified: false`).
+- Covered by ROM-free C unit & replay fixtures in `native/tests/test_rowe_raw_decoder.c`, `native/tests/test_pokemon_reader.c`, and `native/tests/test_memory_fixture.c` (ASan + UBSan clean via `./ci.sh rowe-sanitize`).

@@ -83,10 +83,15 @@ class RomHackProfileTest {
             setOf("battleUiVerified", "commandCursorVerified", "moveCursorVerified"),
             interactiveFlags(vanillaEmerald)
         )
+        val rowe = profiles.single { it.id == "rowe" }
+        assertEquals(
+            setOf("battleUiVerified", "commandCursorVerified", "moveCursorVerified"),
+            interactiveFlags(rowe)
+        )
         profiles.filter { it.id != "heart_and_soul" }.forEach { profile ->
             assertFalse("${profile.id} must not enable moveSelectionVerified", profile.moveSelectionVerified)
             assertFalse("${profile.id} must not enable interactiveControlsVerified", profile.interactiveControlsVerified)
-            if (profile.id != "vanilla_emerald") {
+            if (profile.id != "vanilla_emerald" && profile.id != "rowe") {
                 assertEquals("${profile.id} must stay read-only for battle controls", emptySet<String>(), interactiveFlags(profile))
             }
         }
@@ -594,8 +599,11 @@ class RomHackProfileTest {
         assertFalse(rowe.steelResistsGhostDark)
         assertTrue(rowe.isVerified)
         assertTrue(rowe.memoryLayoutVerified)
-        assertFalse(rowe.battleStateReadVerified)
-        assertFalse(rowe.battleUiVerified)
+        assertTrue(rowe.battleStateReadVerified)
+        assertTrue(rowe.battleUiVerified)
+        assertTrue(rowe.commandCursorVerified)
+        assertTrue(rowe.moveCursorVerified)
+        assertFalse(rowe.moveSelectionVerified)
         assertFalse(rowe.interactiveControlsVerified)
         assertEquals(RoweDataPack.id, rowe.gameDataPackId)
 
@@ -610,7 +618,7 @@ class RomHackProfileTest {
                 assertTrue(result.mayReadLiveMemory)
                 val trust = RuntimeRomTrust.from(result, sha)
                 assertTrue(trust.mayReadLiveMemory)
-                assertFalse("R.O.W.E. battle reads must stay fail-closed", trust.mayReadBattleState)
+                assertTrue("R.O.W.E. live battle reads verified across 2 jittered boots", trust.mayReadBattleState)
                 assertSame(RoweDataPack, GameDataPackRegistry.getForProfile(result.profile, sha))
             }
         }
@@ -651,9 +659,14 @@ class RomHackProfileTest {
         assertTrue("vanilla_emerald commandCursorVerified unlocked", byId.getValue("vanilla_emerald").commandCursorVerified)
         assertTrue("vanilla_emerald moveCursorVerified unlocked", byId.getValue("vanilla_emerald").moveCursorVerified)
         assertFalse("vanilla_emerald must keep interactiveControlsVerified=false", byId.getValue("vanilla_emerald").interactiveControlsVerified)
+        assertTrue("rowe battleStateReadVerified unlocked", byId.getValue("rowe").battleStateReadVerified)
+        assertTrue("rowe battleUiVerified unlocked", byId.getValue("rowe").battleUiVerified)
+        assertTrue("rowe commandCursorVerified unlocked", byId.getValue("rowe").commandCursorVerified)
+        assertTrue("rowe moveCursorVerified unlocked", byId.getValue("rowe").moveCursorVerified)
+        assertFalse("rowe must keep interactiveControlsVerified=false", byId.getValue("rowe").interactiveControlsVerified)
         for (guardedId in listOf(
             "vanilla_leafgreen", "vanilla_ruby",
-            "vanilla_sapphire", "emerald_legacy", "emerald_kaizo", "unbound", "rowe"
+            "vanilla_sapphire", "emerald_legacy", "emerald_kaizo", "unbound"
         )) {
             val guarded = byId.getValue(guardedId)
             assertFalse("$guardedId must keep battleStateReadVerified=false", guarded.battleStateReadVerified)

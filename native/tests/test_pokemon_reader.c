@@ -7786,9 +7786,9 @@ static void test_hns_battle_menu_reader(void) {
     for (int game = GAME_UNKNOWN; game <= GAME_ROWE_2_1_9_1; game++) {
         if (game == GAME_HEART_AND_SOUL) continue;
         const GameMemoryConfig* other = pokemon_get_game_config(game);
-        if (game == GAME_EMERALD) {
+        if (game == GAME_EMERALD || game == GAME_ROWE_2_1_9_1) {
             TEST_ASSERT(pokemon_read_battle_ui_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram), other) == 5,
-                        "Emerald battle UI returns UNKNOWN when Emerald inBattle is inactive");
+                        "Emerald/ROWE battle UI returns UNKNOWN when inBattle is inactive");
             continue;
         }
         if (game == GAME_FIRERED) {
@@ -8839,9 +8839,25 @@ static void test_rowe_player_party_valid_1_and_6_mons(void) {
                 "R.O.W.E. must use authoritative static discovery");
     TEST_ASSERT(cfg->player_party_count_offset == 0x25125 && cfg->player_party_offset == 0x25128,
                 "R.O.W.E. player offsets must match pinned symbols");
-    TEST_ASSERT(cfg->enemy_party_offset == 0 && cfg->enemy_party_count_offset == 0 &&
-                cfg->battle_mons_offset == 0 && cfg->pokemon_storage_ptr_gba_address == 0,
-                "R.O.W.E. enemy/battle/PC offsets must stay zeroed");
+    TEST_ASSERT(cfg->enemy_party_offset == 0x252F0u && cfg->enemy_party_count_offset == 0 &&
+                cfg->battle_mons_offset == 0x24C10u && cfg->battle_mons_size == 96u &&
+                cfg->battle_mons_hp_offset == 0x2Au && cfg->battle_mons_stat_stages_offset == 0x18u &&
+                cfg->battlers_count_offset == 0x24BF8u &&
+                cfg->battler_party_indexes_offset == 0x24BFAu &&
+                cfg->battler_positions_offset == 0x24C02u &&
+                cfg->battle_type_flags_offset == 0x24B6Cu &&
+                cfg->battle_outcome_offset == 0x24F32u &&
+                cfg->absent_battler_flags_offset == 0x24DBDu &&
+                cfg->main_struct_gba_address == 0x03002B90u &&
+                cfg->main_in_battle_byte_offset == 0x439u && cfg->main_in_battle_bit == 1u &&
+                cfg->pokemon_storage_ptr_gba_address == 0x03004B04u &&
+                cfg->pokemon_storage_base_gba_address == 0x02029A9Cu &&
+                cfg->pokemon_storage_aslr_range == 128u &&
+                cfg->pokemon_storage_size == 0x80D0u &&
+                cfg->pc_box_count == 21u && cfg->pc_box_slots == 30u &&
+                cfg->pc_box_mon_stride == 52u &&
+                cfg->save_block3_ptr_gba_address == 0,
+                "R.O.W.E. verified battle, UI, enemy, and 52-byte PC storage config must match symbols");
     TEST_ASSERT(cfg->save_block1_ptr_gba_address == 0x03004AFCu &&
                 cfg->save_block1_base_gba_address == 0x0202642Cu &&
                 cfg->save_block1_aslr_range == 128u &&
@@ -8872,8 +8888,8 @@ static void test_rowe_player_party_valid_1_and_6_mons(void) {
     PartySnapshot snap;
     RoweCoherenceCtx ctx = { .gba = &gba };
     int rc = pokemon_read_rowe_player_party_gba(rowe_coherence_read, &ctx, gba.ewram, sizeof(gba.ewram), cfg, &snap);
-    TEST_ASSERT(rc == 1 && snap.count == 1 && ctx.calls == 5,
-                "1-mon R.O.W.E. party must perform five-read check and decode slot 0");
+    TEST_ASSERT(rc == 1 && snap.count == 1 && ctx.calls == 6,
+                "1-mon R.O.W.E. party must perform five-read coherence check plus gMain.inBattle check");
     const ParsedPokemon* p0 = &snap.members[0];
     TEST_ASSERT(p0->is_valid && !p0->is_empty && p0->storage_layout == PKMN_STORAGE_ROWE_76,
                 "decoded R.O.W.E. slot must carry PKMN_STORAGE_ROWE_76");
@@ -8998,34 +9014,112 @@ static void test_rowe_enemy_battle_and_location_fail_closed(void) {
     static FakeGba gba;
     fake_gba_init(&gba, true, true);
 
-    // Populate plausible enemy/battle bytes in EWRAM; none may be read or reported.
-    gba.ewram[0x25126] = 2;
-    memset(gba.ewram + 0x252F0, 0x42, 456);
+    const uint8_t name[12] = {0xCD, 0xD9, 0xE2, 0xFF, 0, 0, 0, 0, 0, 0, 0, 0};
+    const uint16_t mv[4] = {33, 45, 0, 0};
+    const uint8_t pp[4] = {35, 40, 0, 0};
 
-    PartySnapshot enemy_snap;
-    unsigned reads = 0;
-    TEST_ASSERT(pokemon_read_enemy_party_gba(count_pc_read, &reads, gba.ewram, sizeof(gba.ewram), cfg, &enemy_snap) == 0 &&
-                reads == 0 && enemy_snap.count == 0,
-                "R.O.W.E. enemy party read must return 0 without touching memory");
-    TEST_ASSERT(pokemon_read_enemy_party(gba.ewram, sizeof(gba.ewram), cfg, &enemy_snap) == 0 &&
-                enemy_snap.count == 0,
-                "R.O.W.E. EWRAM enemy party read must return 0");
+    // Overworld (inBattle == 0) with stale gEnemyParty & gBattleMons -> all battle reads fail closed.
+    gba.ewram[0x25125] = 1;
+    rowe_build_slot_76(gba.ewram + 0x25128, 0x11112222u, 0x00010002u, name,
+                       1574, 0, 0, 1000, mv, pp, 0, 10, 30, 30, 20, 15, 15, 12, 12);
+    rowe_build_slot_76(gba.ewram + 0x252F0, 0x33334444u, 0x00010002u, name,
+                       261, 0, 3, 500, mv, pp, 0, 5, 18, 18, 12, 10, 10, 8, 8);
+    uint8_t* bm0 = gba.ewram + 0x24C10;
+    uint8_t* bm1 = gba.ewram + 0x24C10 + 96;
+    write16_le_t(bm0 + 0x00, 0x0E26u); // species:11 = 1574 | (1 << 11)
+    write16_le_t(bm0 + 0x2A, 22u);
+    write32_le_t(bm0 + 0x4C, 0x11112222u);
+    write32_le_t(bm0 + 0x58, 0x00010002u);
+    write16_le_t(bm1 + 0x00, 261u);
+    write16_le_t(bm1 + 0x2A, 11u);
+    write32_le_t(bm1 + 0x4C, 0x33334444u);
+    write32_le_t(bm1 + 0x58, 0x00010002u);
 
+    gba.ewram[0x24BF8] = 2;
+    write16_le_t(gba.ewram + 0x24BFA, 0);
+    write16_le_t(gba.ewram + 0x24BFC, 0);
+    gba.ewram[0x24C02] = 0;
+    gba.ewram[0x24C03] = 1;
+    write32_le_t(gba.ewram + 0x24B6C, 0x00000004u);
+    gba.ewram[0x24DBD] = 0;
+    gba.ewram[0x24F32] = 0;
+
+    PartySnapshot player_snap, enemy_snap;
     BattleStateRaw battle_raw;
-    BattleLifecycleState lc = pokemon_read_battle_lifecycle(
-        count_pc_read, &reads, gba.ewram, sizeof(gba.ewram), cfg, &battle_raw);
-    TEST_ASSERT(lc == BATTLE_LIFECYCLE_UNKNOWN && reads == 0,
-                "R.O.W.E. battle lifecycle must return UNKNOWN without reading memory");
-
     ActiveEnemyInfo enemy_info;
-    ActiveEnemyState es = pokemon_resolve_active_enemy(
-        count_pc_read, &reads, gba.ewram, sizeof(gba.ewram), cfg, &enemy_snap, &enemy_info);
-    TEST_ASSERT(es == ACTIVE_ENEMY_UNKNOWN && reads == 0,
-                "R.O.W.E. active enemy resolution must return UNKNOWN");
 
-    TEST_ASSERT(pokemon_read_battle_presence_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram), cfg) == 2,
-                "R.O.W.E. battle presence must return UNKNOWN (2)");
+    // 1. Overworld (gMain.inBattle == 0) suppresses stale gBattleMons / gEnemyParty.
+    gba.iwram[0x2B90u + 0x439u] = 0x00;
+    TEST_ASSERT(pokemon_read_battle_lifecycle(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram), cfg, &battle_raw) ==
+                BATTLE_LIFECYCLE_INACTIVE,
+                "R.O.W.E. overworld must report BATTLE_LIFECYCLE_INACTIVE");
+    TEST_ASSERT(pokemon_read_battle_presence_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram), cfg) == 0,
+                "R.O.W.E. overworld presence must be NOT_OBSERVED (0)");
+    TEST_ASSERT(pokemon_read_enemy_party_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram), cfg, &enemy_snap) == 0 &&
+                enemy_snap.count == 0,
+                "R.O.W.E. overworld enemy party must return 0");
+    TEST_ASSERT(pokemon_resolve_active_enemy(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram), cfg, &enemy_snap, &enemy_info) ==
+                ACTIVE_ENEMY_NONE_ACTIVE,
+                "R.O.W.E. overworld active enemy must be NONE_ACTIVE");
+    TEST_ASSERT(pokemon_read_enemy_party(gba.ewram, sizeof(gba.ewram), cfg, &enemy_snap) == 0 && enemy_snap.count == 0,
+                "R.O.W.E. EWRAM-only enemy party read must return 0");
 
+    // 2. Active wild battle with gCurrentTurnActionNumber stepping 1..2 while gAbsentBattlerFlags == 0.
+    gba.iwram[0x2B90u + 0x439u] = 0x02;
+    gba.ewram[0x24C0E] = 2;
+    TEST_ASSERT(pokemon_read_battle_lifecycle(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram), cfg, &battle_raw) ==
+                BATTLE_LIFECYCLE_ACTIVE && battle_raw.kind == BATTLE_KIND_WILD_SINGLE,
+                "R.O.W.E. active wild battle must report ACTIVE + WILD_SINGLE");
+    TEST_ASSERT(pokemon_read_battle_presence_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram), cfg) == 1,
+                "R.O.W.E. active battle presence must be OBSERVED (1)");
+    TEST_ASSERT(pokemon_read_rowe_player_party_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram), cfg, &player_snap) == 1 &&
+                player_snap.active_battler_known && player_snap.active_battler_slot == 0 &&
+                player_snap.members[0].current_hp == 22,
+                "R.O.W.E. active player must resolve species:11 (0x0E26->1574) and sync live HP (22)");
+    TEST_ASSERT(pokemon_read_enemy_party_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram), cfg, &enemy_snap) == 1 &&
+                enemy_snap.members[0].species == 261 && enemy_snap.members[0].current_hp == 11 &&
+                enemy_snap.active_battler_known && enemy_snap.active_battler_slot == 0,
+                "R.O.W.E. active wild enemy must decode 76-byte slot and sync live HP (11)");
+    TEST_ASSERT(pokemon_resolve_active_enemy(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram), cfg, &enemy_snap, &enemy_info) ==
+                ACTIVE_ENEMY_SLOT && enemy_info.party_slot == 0 && enemy_info.battler_index == 1 && !enemy_info.fainted,
+                "R.O.W.E. active enemy resolution must return ACTIVE_ENEMY_SLOT");
+
+    // 3. Battle UI callbacks and cursors: ACTION_MENU (1), MOVE_MENU (2), TURN_RUNNING (7), WAIT_FOR_STRING (8).
+    write32_le_t(gba.iwram + 0x4A64u, 0x08040E49u);
+    write32_le_t(gba.iwram + 0x4AD0u, 0x08075791u);
+    gba.ewram[0x250B4] = 3;
+    gba.ewram[0x250B8] = 1;
+    uint32_t ui = pokemon_read_battle_ui_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram), cfg);
+    TEST_ASSERT((ui & 0xFu) == 1u && ((ui >> 8) & 0xFu) == 4u && ((ui >> 12) & 0xFu) == 2u,
+                "R.O.W.E. battle UI must decode ACTION_MENU (1) + action cursor 4 + move cursor 2");
+
+    write32_le_t(gba.iwram + 0x4AD0u, 0x080760B1u);
+    ui = pokemon_read_battle_ui_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram), cfg);
+    TEST_ASSERT((ui & 0xFu) == 2u, "R.O.W.E. battle UI must decode MOVE_MENU (2)");
+
+    write32_le_t(gba.iwram + 0x4AD0u, 0x08077EF5u);
+    ui = pokemon_read_battle_ui_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram), cfg);
+    TEST_ASSERT((ui & 0xFu) == 8u, "R.O.W.E. battle UI must decode WAIT_FOR_STRING (8)");
+
+    write32_le_t(gba.iwram + 0x4A64u, 0x080433C1u);
+    ui = pokemon_read_battle_ui_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram), cfg);
+    TEST_ASSERT((ui & 0xFu) == 7u, "R.O.W.E. battle UI must decode TURN_RUNNING (7)");
+
+    // 4. Stale gBattleMons PID mismatch fails closed.
+    write32_le_t(bm1 + 0x4C, 0xDEADBEEFu);
+    TEST_ASSERT(pokemon_read_enemy_party_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram), cfg, &enemy_snap) == 0,
+                "R.O.W.E. stale gBattleMons PID mismatch must fail closed");
+    write32_le_t(bm1 + 0x4C, 0x33334444u);
+
+    // 5. Outcome non-zero (RUN=4) reports ENDING and suppresses enemy.
+    gba.ewram[0x24F32] = 4;
+    TEST_ASSERT(pokemon_read_battle_lifecycle(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram), cfg, &battle_raw) ==
+                BATTLE_LIFECYCLE_ENDING,
+                "R.O.W.E. outcome=4 must report ENDING");
+    TEST_ASSERT(pokemon_read_enemy_party_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram), cfg, &enemy_snap) == 0,
+                "R.O.W.E. ENDING battle must report 0 enemies");
+
+    // 6. SaveBlock1 location (pointer-resolved ASLR + out-of-window fail-closed).
     PlayerLocationRaw loc;
     TEST_ASSERT(!pokemon_read_player_location(gba.ewram, sizeof(gba.ewram), cfg, &loc) && !loc.is_valid,
                 "R.O.W.E. EWRAM-only player location must fail closed without IWRAM SaveBlock1 pointer");
@@ -9033,14 +9127,13 @@ static void test_rowe_enemy_battle_and_location_fail_closed(void) {
                 !loc.is_valid,
                 "R.O.W.E. zero SaveBlock1 pointer must fail closed");
 
-    // Valid SaveBlock1 ASLR pointer inside [0x0202642C, 0x020264A8] decodes location cleanly.
     const uint32_t rowe_sb1 = 0x0202642Cu + 88u;
     write32_le_t(gba.iwram + 0x4AFCu, rowe_sb1);
     uint8_t* sb1 = gba.ewram + (rowe_sb1 - 0x02000000u);
     write16_le_t(sb1 + 0, 15);
     write16_le_t(sb1 + 2, 9);
-    sb1[4] = 0;  // Littleroot mapGroup
-    sb1[5] = 9;  // Littleroot mapNum
+    sb1[4] = 0;
+    sb1[5] = 9;
     sb1[6] = (uint8_t)-1;
     write16_le_t(sb1 + 8, 15);
     write16_le_t(sb1 + 10, 9);
@@ -9049,16 +9142,39 @@ static void test_rowe_enemy_battle_and_location_fail_closed(void) {
                 loc.local_x == 15 && loc.local_y == 9 && !loc.is_indoors,
                 "R.O.W.E. verified SaveBlock1 pointer must decode location");
 
-    // Out-of-window SaveBlock1 pointer must fail closed.
     write32_le_t(gba.iwram + 0x4AFCu, 0x020264ACu);
     TEST_ASSERT(!pokemon_read_player_location_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram), cfg, &loc) &&
                 !loc.is_valid,
                 "R.O.W.E. out-of-window SaveBlock1 pointer must fail closed");
 
+    // 7. PC Box (21 boxes x 30 slots x 52-byte BoxPokemon, ASLR window 0x02029A9C + [0..124]).
     PcBoxRawSnapshot box;
-    TEST_ASSERT(pokemon_read_pc_box_gba(count_pc_read, &reads, GAME_ROWE_2_1_9_1, -1, &box) == PC_BOX_UNSUPPORTED &&
-                reads == 0,
-                "R.O.W.E. PC box must return UNSUPPORTED without touching memory");
+    const uint32_t rowe_stor = 0x02029A9Cu + 88u;
+    write32_le_t(gba.iwram + 0x4B04u, rowe_stor);
+    uint8_t* stor = gba.ewram + (rowe_stor - 0x02000000u);
+    stor[0] = 2;
+    uint8_t box_slot76[76];
+    rowe_build_slot_76(box_slot76, 0x55667788u, 0x00010002u, name,
+                       1551, 1, 7, 42000, mv, pp, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    memcpy(stor + 4 + 2 * 30 * 52 + 4 * 52, box_slot76, 52);
+    rowe_build_slot_76(box_slot76, 0x99887766u, 0x00010002u, name,
+                       1960, 0, 0, 100, mv, pp, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    memcpy(stor + 4 + 2 * 30 * 52 + 5 * 52, box_slot76, 52);
+
+    TEST_ASSERT(pokemon_read_pc_box_gba(fake_gba_read, &gba.table, GAME_ROWE_2_1_9_1, -1, &box) == PC_BOX_AVAILABLE &&
+                box.box_count == 21 && box.slot_count == 30 && box.current_box == 2 && box.box_index == 2 &&
+                box.slots[4].mon.is_valid && box.slots[4].mon.species == 1551 && box.slots[4].mon.raw_form == 1 &&
+                box.slots[4].mon.nature == 7 && box.slots[4].mon.experience == 42000 &&
+                !box.slots[5].mon.is_valid && !box.slots[0].mon.is_valid,
+                "R.O.W.E. 21x30x52 PC Box must decode valid 52-byte BoxPokemon and skip empty/out-of-domain slots");
+    TEST_ASSERT(pokemon_read_pc_box_gba(fake_gba_read, &gba.table, GAME_ROWE_2_1_9_1, 20, &box) == PC_BOX_AVAILABLE &&
+                box.box_index == 20,
+                "R.O.W.E. last box (20) must read cleanly");
+    TEST_ASSERT(pokemon_read_pc_box_gba(fake_gba_read, &gba.table, GAME_ROWE_2_1_9_1, 21, &box) == PC_BOX_UNREADABLE,
+                "R.O.W.E. out-of-range box (21) must fail closed");
+    write32_le_t(gba.iwram + 0x4B04u, 0x02029A9Cu + 128u);
+    TEST_ASSERT(pokemon_read_pc_box_gba(fake_gba_read, &gba.table, GAME_ROWE_2_1_9_1, -1, &box) == PC_BOX_UNREADABLE,
+                "R.O.W.E. out-of-window gPokemonStoragePtr must fail closed");
 
     g_tests_passed++;
     printf(ANSI_GREEN "  [PASS] test_rowe_enemy_battle_and_location_fail_closed" ANSI_RESET "\n");

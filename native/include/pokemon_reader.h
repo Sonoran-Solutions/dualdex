@@ -914,8 +914,8 @@ bool pokemon_read_battle_stat_stages(
 );
 
 /**
- * Read Atk..Evasion stages (-6..+6), using the IWRAM lifecycle gate for Unbound.
- * Unbound requires an active battle, an in-range battler with valid species, and
+ * Read Atk..Evasion stages (-6..+6), using the IWRAM lifecycle gate for Unbound and R.O.W.E.
+ * Both require an active battle, an in-range battler with valid species, and
  * all seven raw stages in 0..12; failure leaves out_stages untouched.
  * Other games delegate to pokemon_read_battle_stat_stages() unchanged.
  */

@@ -114,9 +114,13 @@ class RoweIntegrationTest {
         assertTrue(rowe.hasIvs)
         assertTrue(rowe.isVerified)
         assertTrue(rowe.memoryLayoutVerified)
-        assertFalse(rowe.battleStateReadVerified)
+        assertTrue(rowe.battleStateReadVerified)
+        assertTrue(rowe.battleUiVerified)
+        assertTrue(rowe.commandCursorVerified)
+        assertTrue(rowe.moveCursorVerified)
+        assertFalse(rowe.moveSelectionVerified)
         assertFalse(rowe.interactiveControlsVerified)
-        assertFalse(rowe.battleUiVerified)
+        assertEquals(33706736L, rowe.enemyPartyOffset)
         assertEquals("rowe_2_1_9_1", rowe.gameDataPackId)
 
         val verified = RomHackDetector.detectCompatibilityFromBytes(
@@ -131,7 +135,7 @@ class RoweIntegrationTest {
         assertEquals(ProfileMatchMethod.EXACT_SHA256, verified.matchMethod)
         val trust = RuntimeRomTrust.from(verified, RoweDataPack.ROM_SHA256)
         assertTrue(trust.mayReadLiveMemory)
-        assertFalse(trust.mayReadBattleState)
+        assertTrue(trust.mayReadBattleState)
 
         // Bare Emerald / other hashes must never verify as R.O.W.E.
         val otherHash = "1".repeat(64)
@@ -391,7 +395,7 @@ class RoweIntegrationTest {
     }
 
     @Test
-    fun `CalcCapabilityPolicy and CalcRequestBoundary authorize ROWE under EXPANSION_TIER_B and fail closed in battle`() {
+    fun `CalcCapabilityPolicy and CalcRequestBoundary authorize ROWE under EXPANSION_TIER_B across static and active battle states`() {
         val rowe = bundledRoweProfile()
         val trust = exactRoweTrust(rowe)
         val cap = CalcCapabilityPolicy.capabilityFor(rowe)

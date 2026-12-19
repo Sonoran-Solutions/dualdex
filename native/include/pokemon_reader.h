@@ -1393,7 +1393,7 @@ typedef struct {
  * Radical Red, Odyssey, Emerald Imperium, Emerald Seaglass, Pokemon Lazarus, R.O.W.E. 2.1.9.1,
  * Emerald, FireRed, LeafGreen, Ruby, Sapphire, Emerald Legacy, and Emerald Kaizo).
  *
- * Fails closed (LIVE_BATTLER_UNAVAILABLE, returns false) for H&S, Vanilla Gen 3,
+ * Fails closed (LIVE_BATTLER_UNAVAILABLE, returns false) for H&S, Ghost Grey,
  * GS Chronicles (unverified BattlePokemon/field ABI), GAME_UNKNOWN, inactive/initializing/
  * ending battles, uncaptured battle kinds (Expansion Trio/Unbound/Odyssey allow WILD_SINGLE
  * only; Radical Red allows TRAINER_SINGLE only; R.O.W.E. allows WILD_SINGLE/TRAINER_SINGLE),

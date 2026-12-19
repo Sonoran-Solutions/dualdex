@@ -176,6 +176,8 @@ class VanillaLiveBattleCalcTest {
         assertEquals("Charcoal", VanillaGen3CalcInputs.resolveItemName(215))
         assertFalse(VanillaGen3CalcInputs.isKnownItemId(175))
         assertNull(VanillaGen3CalcInputs.resolveItemName(175))
+        assertFalse("Expansion-range ID 442 must fail closed", VanillaGen3CalcInputs.isKnownItemId(442))
+        assertNull(VanillaGen3CalcInputs.resolveItemName(442))
         assertFalse(VanillaGen3CalcInputs.isKnownItemId(999))
         assertNull(VanillaGen3CalcInputs.resolveItemName(999))
     }
@@ -252,7 +254,12 @@ class VanillaLiveBattleCalcTest {
             assertTrue("$id live Singles should be Ready, got $outcome", outcome is CalcRequestOutcome.Ready)
             val ready = outcome as CalcRequestOutcome.Ready
             assertEquals(CalcRuleset.VANILLA_GEN3, ready.verdict.ruleset)
-            assertEquals("$id should be VERIFIED when both abilities and Charcoal are modelled", CalcSupport.VERIFIED, ready.verdict.support)
+            assertEquals(
+                "$id live Singles caps at ESTIMATED because player badge boosts are unread",
+                CalcSupport.ESTIMATED,
+                ready.verdict.support
+            )
+            assertTrue(CalcLimitation.VANILLA_LIVE_BADGE_BOOST_UNREAD in ready.verdict.limitations)
             assertEquals("Sun", ready.request.field.weather)
             assertEquals(SideConditions(isReflect = false, isLightScreen = true), ready.request.field.defenderSide)
             assertEquals("Blaze", ready.request.attacker.ability)
@@ -382,6 +389,31 @@ class VanillaLiveBattleCalcTest {
         val enigma = buildWith(p = okP.copy(item = 175))
         assertTrue(enigma is CalcRequestOutcome.Refused)
 
+        val expansionItem = buildWith(p = okP.copy(item = 442))
+        assertTrue("Expansion-domain item ID 442 must refuse", expansionItem is CalcRequestOutcome.Refused)
+        assertTrue(CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN in (expansionItem as CalcRequestOutcome.Refused).verdict.blockingLimitations)
+
+        val spoofSpecies = CalcRequestBoundary.build(
+            profile = em, trust = trust,
+            attacker = CalcInputPreparation.fromLiveBattler(okP, "Snorlax"),
+            defender = CalcInputPreparation.fromLiveBattler(okE, "Snorlax"),
+            move = CalcMoveInput("Flamethrower"), field = CalcFieldInput(gameType = CalcGameTypes.SINGLES),
+            activeBattle = true, battlePresence = BattlePresence.OBSERVED,
+            livePlayerBattler = okP, liveEnemyBattler = okE
+        )
+        assertTrue("Species name mismatch must refuse", spoofSpecies is CalcRequestOutcome.Refused)
+        assertTrue(CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN in (spoofSpecies as CalcRequestOutcome.Refused).verdict.blockingLimitations)
+
+        // 5b. Unread status2 / stateful chain-counter moves refuse
+        for ((moveId, moveName) in listOf(205 to "Rollout", 210 to "Fury Cutter", 255 to "Spit Up", 301 to "Ice Ball")) {
+            val stateful = buildWith(p = okP.copy(moves = listOf(moveId, 0, 0, 0)), move = moveName)
+            assertTrue("Stateful unread-status2 move $moveName must refuse", stateful is CalcRequestOutcome.Refused)
+            assertTrue(
+                CalcLimitation.FIELD_CONDITION_NOT_MODELLED in
+                    (stateful as CalcRequestOutcome.Refused).verdict.blockingLimitations
+            )
+        }
+
         val wrongFamily = buildWith(p = okP.copy(typeEncoding = LiveBattlerTypeEncoding.CFRU))
         assertTrue(wrongFamily is CalcRequestOutcome.Refused)
 
@@ -396,5 +428,71 @@ class VanillaLiveBattleCalcTest {
             livePlayerBattler = okP, liveEnemyBattler = okE
         )
         assertTrue(ghostRes is CalcRequestOutcome.Refused)
+    }
+
+    @Test
+    fun `vanilla live reads without live snapshots fall through to legacy path cleanly`() {
+        val em = bundledProfile("vanilla_emerald")
+        val prepared = CalcInputPreparation.prepare(
+            attacker = CalcParticipantState(
+                species = "Torchic",
+                level = 25,
+                nature = "Hardy",
+                ability = "Blaze",
+                boosts = CalcParticipantState.NONE,
+                ivs = StatBlock(31, 31, 31, 31, 31, 31),
+                evs = StatBlock(),
+                curHP = 82,
+                origin = CalcInputOrigin.LIVE_READ,
+                unknownFields = emptyList()
+            ),
+            defender = CalcParticipantState(
+                species = "Snorlax",
+                level = 30,
+                nature = "Hardy",
+                ability = "Thick Fat",
+                boosts = CalcParticipantState.NONE,
+                ivs = StatBlock(31, 31, 31, 31, 31, 31),
+                evs = StatBlock(),
+                curHP = 120
+            ),
+            move = CalcMoveInput("Flamethrower"),
+            field = CalcFieldInput(gameType = CalcGameTypes.SINGLES)
+        )
+
+        val trusted = CalcRequestBoundary.build(
+            profile = em,
+            trust = exactTrust(em),
+            request = prepared.request,
+            inputsFromLiveRead = true
+        )
+        assertTrue("Trusted live read without snapshots should pass legacy path", trusted is CalcRequestOutcome.Ready)
+        assertEquals(CalcSupport.VERIFIED, (trusted as CalcRequestOutcome.Ready).verdict.support)
+
+        val untrusted = CalcRequestBoundary.build(
+            profile = em,
+            trust = null,
+            request = prepared.request,
+            inputsFromLiveRead = true
+        )
+        assertTrue("Untrusted live read without snapshots must refuse", untrusted is CalcRequestOutcome.Refused)
+        assertTrue(
+            CalcLimitation.LIVE_INPUTS_NOT_VERIFIED in
+                (untrusted as CalcRequestOutcome.Refused).verdict.blockingLimitations
+        )
+
+        val outOfBattleUntrusted = CalcRequestBoundary.build(
+            profile = em,
+            trust = null,
+            request = prepared.request,
+            inputsFromLiveRead = true,
+            activeBattle = false,
+            battlePresence = BattlePresence.NOT_OBSERVED
+        )
+        assertTrue("NOT_OBSERVED untrusted live read must NOT fail open", outOfBattleUntrusted is CalcRequestOutcome.Refused)
+        assertTrue(
+            CalcLimitation.LIVE_INPUTS_NOT_VERIFIED in
+                (outOfBattleUntrusted as CalcRequestOutcome.Refused).verdict.blockingLimitations
+        )
     }
 }

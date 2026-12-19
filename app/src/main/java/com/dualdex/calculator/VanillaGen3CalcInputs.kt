@@ -99,17 +99,19 @@ object VanillaGen3CalcInputs {
 
     private const val ITEM_ENIGMA_BERRY = 175
     private const val ITEM_NEVER_MELT_ICE = 212
+    private const val MAX_VANILLA_ITEM_ID = 376
 
     fun resolveAbilityName(abilityId: Int): String? =
         GEN3_ABILITY_NAMES.getOrNull(abilityId)
 
     /**
-     * True when [itemId] is `0` (no held item) or a known non-e-Reader vanilla Gen III item.
-     * Refuses `ITEM_ENIGMA_BERRY` (175) because e-Reader berries carry programmable per-save hold effects.
+     * True when [itemId] is `0` (no held item) or a known non-e-Reader vanilla Gen III item (`1..376`).
+     * Refuses `ITEM_ENIGMA_BERRY` (175) because e-Reader berries carry programmable per-save hold
+     * effects, and refuses `> 376` so [ItemDatabase.get] never falls through into `expansionMap`.
      */
     fun isKnownItemId(itemId: Int): Boolean {
         if (itemId == 0) return true
-        if (itemId < 0 || itemId == ITEM_ENIGMA_BERRY) return false
+        if (itemId !in 1..MAX_VANILLA_ITEM_ID || itemId == ITEM_ENIGMA_BERRY) return false
         val info = ItemDatabase.get(itemId, isExpansion = false)
         return !info.name.startsWith("Item #")
     }

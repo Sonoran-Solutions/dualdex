@@ -53,6 +53,13 @@ sealed class CalcRequestOutcome {
 object CalcRequestBoundary {
 
     /**
+     * Gen III moves whose cartridge power depends on unread `BattlePokemon.status2` (`+0x50`)
+     * or `gDisableStruct` multi-turn / Stockpile counters (`Rollout`, `Fury Cutter`, `Spit Up`,
+     * `Ice Ball`).
+     */
+    private val VANILLA_UNREAD_STATEFUL_MOVE_IDS = setOf(205, 210, 255, 301)
+
+    /**
      * Build the request for a manual or already-assembled calculation on [profile].
      *
      * Live provenance is read from the request itself. A request whose participants declare
@@ -1780,12 +1787,11 @@ object CalcRequestBoundary {
             return CalcRequestOutcome.Ready(authorized, verdict)
         }
         if (ruleset == CalcRuleset.VANILLA_GEN3) {
-            val isLiveRead = liveReadHint || request.isFromLiveRead()
             val hasLiveSnapshots = livePlayerBattler != null || liveEnemyBattler != null
             val hasBattleEvidence = activeBattle ||
                 battlePresence == com.dualdex.battle.BattlePresence.OBSERVED ||
                 hasLiveSnapshots
-            if (hasBattleEvidence || isLiveRead) {
+            if (hasBattleEvidence && hasLiveSnapshots) {
                 val readIsTrusted = CalcCapabilityPolicy.isExactRuntimeVerified(profile, trust)
                 val observedBattlersCount = authoritativeObservedLiveBattlersCount(
                     profile = profile,
@@ -1794,33 +1800,28 @@ object CalcRequestBoundary {
                     liveEnemyBattler = liveEnemyBattler,
                     isExactVerified = readIsTrusted
                 )
-                val confirmedOutOfBattle = !hasBattleEvidence &&
-                    battlePresence == com.dualdex.battle.BattlePresence.NOT_OBSERVED
                 val boundaryBlockers = mutableListOf<CalcLimitation>()
                 var effectiveRequest = request
                 val validEncoding =
                     livePlayerBattler?.typeEncoding == com.dualdex.pokemon.LiveBattlerTypeEncoding.VANILLA_GEN3 &&
                         liveEnemyBattler?.typeEncoding == com.dualdex.pokemon.LiveBattlerTypeEncoding.VANILLA_GEN3
-                val topologyBlocked = if (hasBattleEvidence) {
-                    observedBattlersCount != 2
-                } else {
-                    isLiveRead && !confirmedOutOfBattle
-                }
-                if (request.field.gameType != CalcGameTypes.SINGLES || topologyBlocked) {
+                if (request.field.gameType != CalcGameTypes.SINGLES || observedBattlersCount != 2) {
                     boundaryBlockers += CalcLimitation.FIELD_CONDITION_NOT_MODELLED
                 }
-                if ((hasBattleEvidence && observedBattlersCount == 2 && !validEncoding) ||
+                if ((observedBattlersCount == 2 && !validEncoding) ||
                     (liveReadHint && !request.isFromLiveRead())
                 ) {
                     boundaryBlockers += CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN
                 }
                 var resolvedLiveState: CalcVanillaLiveBattleState? = null
-                if (hasBattleEvidence && hasLiveSnapshots && observedBattlersCount == 2 && validEncoding) {
+                if (observedBattlersCount == 2 && validEncoding) {
                     if (!liveParticipantsMatchSnapshots(request, livePlayerBattler, liveEnemyBattler)) {
                         boundaryBlockers += CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN
                     } else {
                         val lp = livePlayerBattler!!
                         val le = liveEnemyBattler!!
+                        val lpSpecies = com.dualdex.pokemon.Gen3VanillaDataPack.getSpeciesByRomSpeciesId(lp.species)?.name
+                        val leSpecies = com.dualdex.pokemon.Gen3VanillaDataPack.getSpeciesByRomSpeciesId(le.species)?.name
                         val lpAbility = VanillaGen3CalcInputs.resolveAbilityName(lp.ability)
                         val leAbility = VanillaGen3CalcInputs.resolveAbilityName(le.ability)
                         val lpItemOk = VanillaGen3CalcInputs.isKnownItemId(lp.item)
@@ -1829,7 +1830,9 @@ object CalcRequestBoundary {
                         val leItem = VanillaGen3CalcInputs.resolveItemName(le.item)
                         val lpTypes = lp.resolveTypes()?.map { it.displayName }
                         val leTypes = le.resolveTypes()?.map { it.displayName }
-                        if (lpAbility == null || leAbility == null || !lpItemOk || !leItemOk ||
+                        if (lpSpecies == null || leSpecies == null ||
+                            request.attacker.species != lpSpecies || request.defender.species != leSpecies ||
+                            lpAbility == null || leAbility == null || !lpItemOk || !leItemOk ||
                             lpTypes.isNullOrEmpty() || leTypes.isNullOrEmpty()
                         ) {
                             boundaryBlockers += CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN
@@ -1839,6 +1842,9 @@ object CalcRequestBoundary {
                             moveInfo.id !in lp.moves
                         ) {
                             boundaryBlockers += CalcLimitation.MOVE_NOT_IN_PINNED_DATA
+                        } else if (moveInfo.id in VANILLA_UNREAD_STATEFUL_MOVE_IDS) {
+                            // status2 (+0x50) and gDisableStruct chain/stockpile counters are unread.
+                            boundaryBlockers += CalcLimitation.FIELD_CONDITION_NOT_MODELLED
                         }
                         effectiveRequest = reconcileLiveBattleFieldState(
                             profile = profile,
@@ -1867,7 +1873,9 @@ object CalcRequestBoundary {
                     profile,
                     trust,
                     effectiveRequest.copy(
-                        preparationLimitations = effectiveRequest.preparationLimitations + boundaryBlockers
+                        preparationLimitations = effectiveRequest.preparationLimitations +
+                            CalcLimitation.VANILLA_LIVE_BADGE_BOOST_UNREAD +
+                            boundaryBlockers
                     )
                 )
                 if (boundaryBlockers.isNotEmpty()) {

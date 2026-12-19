@@ -59,6 +59,13 @@ enum class CalcLimitation {
      */
     VANILLA_GEN3_HACK_ESTIMATED,
 
+    /**
+     * Active Vanilla Gen III live battle snapshots do not read player badge flags from save memory,
+     * so live forecasts cannot assert unbadged vs ×1.1 badge-boosted stats and are capped at
+     * [CalcSupport.ESTIMATED].
+     */
+    VANILLA_LIVE_BADGE_BOOST_UNREAD,
+
     /** Non-retail Gen III hack calculator authorization requires an exact SHA-256 verified ROM. */
     VANILLA_GEN3_HACK_ROM_NOT_EXACT_VERIFIED,
 
@@ -627,6 +634,7 @@ enum class CalcLimitation {
             UNBOUND_PARTY_OPERANDS_ASSUMED,
             TIER_B_ESTIMATED_ENGINE,
             VANILLA_GEN3_HACK_ESTIMATED,
+            VANILLA_LIVE_BADGE_BOOST_UNREAD,
             ROM_NOT_EXACT_VERIFIED,
             BUILDS_NOT_HASH_VERIFIED,
             ABILITY_NOT_MODELLED,
@@ -965,6 +973,8 @@ data class CalcCapabilityVerdict(
                 "Tier-B engine estimate for ordinary single hits in Singles (abilities, held items, and hack-specific overrides are not verified)"
             CalcLimitation.VANILLA_GEN3_HACK_ESTIMATED ->
                 "Gen III hack estimate using the vanilla Generation III damage pipeline (hack-specific stat, move, or ability edits are not individually audited)"
+            CalcLimitation.VANILLA_LIVE_BADGE_BOOST_UNREAD ->
+                "live Vanilla Gen III forecasts do not read player badge flags from save memory, so damage assumes unbadged stats"
             CalcLimitation.VANILLA_GEN3_HACK_ROM_NOT_EXACT_VERIFIED ->
                 "the running ROM must match a verified SHA-256 hash for this Gen III hack"
             CalcLimitation.TIER_B_ROM_NOT_EXACT_VERIFIED ->

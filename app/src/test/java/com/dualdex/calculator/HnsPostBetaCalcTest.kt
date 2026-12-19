@@ -606,16 +606,18 @@ class HnsPostBetaCalcTest {
         assertEquals("Tackle is not minimizeDoubleDamage", tackleBase, tackleMin)
         // Unobserved defenderMinimize (volatilesObserved=false / null) must fail closed on minimizeDoubleDamage moves.
         val bodySlamReady = build("Body Slam") as CalcRequestOutcome.Ready
-        val bodySlamNoMin = CalcCapabilityPolicy.assess(
-            CalcRuleset.HNS_2_0_5,
+        val bodySlamNoMin = CalcCapabilityPolicy.evaluate(
+            Baseline.profile,
+            Baseline.trust,
             bodySlamReady.request.copy(
                 hnsLiveBattleState = bodySlamReady.request.hnsLiveBattleState!!.copy(defenderMinimize = null)
             )
         )
         assertTrue(CalcLimitation.HNS_LIVE_BATTLE_STATE_NOT_MODELLED in bodySlamNoMin.blockingLimitations)
         val heavySlamReady = build("Heavy Slam") as CalcRequestOutcome.Ready
-        val heavySlamNoMin = CalcCapabilityPolicy.assess(
-            CalcRuleset.HNS_2_0_5,
+        val heavySlamNoMin = CalcCapabilityPolicy.evaluate(
+            Baseline.profile,
+            Baseline.trust,
             heavySlamReady.request.copy(
                 hnsLiveBattleState = heavySlamReady.request.hnsLiveBattleState!!.copy(defenderMinimize = null)
             )

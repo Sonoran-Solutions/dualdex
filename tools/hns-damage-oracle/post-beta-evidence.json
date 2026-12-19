@@ -1,6 +1,7 @@
 {
   "admittedMoveIds": [
     49,
+    67,
     69,
     82,
     101,
@@ -13,6 +14,14 @@
     372,
     387,
     389,
+    447,
+    473,
+    484,
+    492,
+    535,
+    540,
+    548,
+    704,
     794
   ],
   "deferredIncomingDamageMoveIds": [
@@ -584,6 +593,925 @@
             "basePower": 30,
             "category": "Physical",
             "type": "Poison"
+          }
+        },
+        "typeSystem": "hns_2_0_5"
+      }
+    },
+    {
+      "id": "fail-low-kick-missing-defender-species-id",
+      "request": {
+        "attacker": {
+          "ability": "Insomnia",
+          "hnsActiveGimmick": 0,
+          "hnsEffectiveAbilityId": 15,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSelectedGimmick": 0,
+          "hnsSubstitute": false,
+          "hp": 200,
+          "level": 50,
+          "maxHP": 200,
+          "overrides": {
+            "types": [
+              "Fighting"
+            ]
+          },
+          "rawStats": {
+            "attack": 120,
+            "defense": 100,
+            "spAttack": 120,
+            "spDefense": 100,
+            "speed": 100
+          },
+          "species": "Machamp",
+          "statStages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "defender": {
+          "ability": "Insomnia",
+          "hnsAbilityShield": false,
+          "hnsEffectiveAbilityId": 15,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSemiInvulnerableState": 0,
+          "hnsSubstitute": false,
+          "hpAtHit": 200,
+          "level": 50,
+          "maxHpAtHit": 200,
+          "overrides": {
+            "types": [
+              "Water"
+            ]
+          },
+          "rawStats": {
+            "attack": 100,
+            "defense": 100,
+            "spAttack": 100,
+            "spDefense": 100,
+            "speed": 90
+          },
+          "species": "Blastoise",
+          "statStages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "field": {
+          "defenderSide": {
+            "isLightScreen": false,
+            "isReflect": false
+          },
+          "gameType": "Singles",
+          "hnsFieldStatuses": 0,
+          "hnsWeatherWord": 0
+        },
+        "gen": 3,
+        "move": {
+          "effectivePriority": 0,
+          "hnsFixedSingleHit": true,
+          "hnsIsOrdinary": false,
+          "hnsMakesContact": true,
+          "hnsMoveAbilityFlags": [],
+          "hnsMoveEffect": "EFFECT_LOW_KICK",
+          "hnsMoveFamily": "FIXED_SINGLE_HIT_WEIGHT_SCALED",
+          "hnsMoveFlags": [],
+          "hnsMoveId": 67,
+          "hnsSheerForceAffected": false,
+          "hnsUnknownContact": false,
+          "hnsUnknownPunching": false,
+          "hnsUnknownSheerForce": false,
+          "isCrit": false,
+          "name": "Low Kick",
+          "overrides": {
+            "basePower": 1,
+            "category": "Physical",
+            "type": "Fighting"
+          }
+        },
+        "typeSystem": "hns_2_0_5"
+      }
+    },
+    {
+      "id": "fail-low-kick-zero-weight-species",
+      "request": {
+        "attacker": {
+          "ability": "Insomnia",
+          "hnsActiveGimmick": 0,
+          "hnsEffectiveAbilityId": 15,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSelectedGimmick": 0,
+          "hnsSubstitute": false,
+          "hp": 200,
+          "level": 50,
+          "maxHP": 200,
+          "overrides": {
+            "types": [
+              "Fighting"
+            ]
+          },
+          "rawStats": {
+            "attack": 120,
+            "defense": 100,
+            "spAttack": 120,
+            "spDefense": 100,
+            "speed": 100
+          },
+          "species": "Machamp",
+          "statStages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "defender": {
+          "ability": "Insomnia",
+          "hnsAbilityShield": false,
+          "hnsEffectiveAbilityId": 15,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSemiInvulnerableState": 0,
+          "hnsSpeciesId": 1229,
+          "hnsSubstitute": false,
+          "hpAtHit": 200,
+          "level": 50,
+          "maxHpAtHit": 200,
+          "overrides": {
+            "types": [
+              "Water"
+            ]
+          },
+          "rawStats": {
+            "attack": 100,
+            "defense": 100,
+            "spAttack": 100,
+            "spDefense": 100,
+            "speed": 90
+          },
+          "species": "Blastoise",
+          "statStages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "field": {
+          "defenderSide": {
+            "isLightScreen": false,
+            "isReflect": false
+          },
+          "gameType": "Singles",
+          "hnsFieldStatuses": 0,
+          "hnsWeatherWord": 0
+        },
+        "gen": 3,
+        "move": {
+          "effectivePriority": 0,
+          "hnsFixedSingleHit": true,
+          "hnsIsOrdinary": false,
+          "hnsMakesContact": true,
+          "hnsMoveAbilityFlags": [],
+          "hnsMoveEffect": "EFFECT_LOW_KICK",
+          "hnsMoveFamily": "FIXED_SINGLE_HIT_WEIGHT_SCALED",
+          "hnsMoveFlags": [],
+          "hnsMoveId": 67,
+          "hnsSheerForceAffected": false,
+          "hnsUnknownContact": false,
+          "hnsUnknownPunching": false,
+          "hnsUnknownSheerForce": false,
+          "isCrit": false,
+          "name": "Low Kick",
+          "overrides": {
+            "basePower": 1,
+            "category": "Physical",
+            "type": "Fighting"
+          }
+        },
+        "typeSystem": "hns_2_0_5"
+      }
+    },
+    {
+      "id": "fail-low-kick-autotomize-active",
+      "request": {
+        "attacker": {
+          "ability": "Insomnia",
+          "hnsActiveGimmick": 0,
+          "hnsEffectiveAbilityId": 15,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSelectedGimmick": 0,
+          "hnsSubstitute": false,
+          "hp": 200,
+          "level": 50,
+          "maxHP": 200,
+          "overrides": {
+            "types": [
+              "Fighting"
+            ]
+          },
+          "rawStats": {
+            "attack": 120,
+            "defense": 100,
+            "spAttack": 120,
+            "spDefense": 100,
+            "speed": 100
+          },
+          "species": "Machamp",
+          "statStages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "defender": {
+          "ability": "Insomnia",
+          "hnsAbilityShield": false,
+          "hnsAutotomizeCount": 1,
+          "hnsEffectiveAbilityId": 15,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSemiInvulnerableState": 0,
+          "hnsSpeciesId": 143,
+          "hnsSubstitute": false,
+          "hpAtHit": 200,
+          "level": 50,
+          "maxHpAtHit": 200,
+          "overrides": {
+            "types": [
+              "Water"
+            ]
+          },
+          "rawStats": {
+            "attack": 100,
+            "defense": 100,
+            "spAttack": 100,
+            "spDefense": 100,
+            "speed": 90
+          },
+          "species": "Blastoise",
+          "statStages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "field": {
+          "defenderSide": {
+            "isLightScreen": false,
+            "isReflect": false
+          },
+          "gameType": "Singles",
+          "hnsFieldStatuses": 0,
+          "hnsWeatherWord": 0
+        },
+        "gen": 3,
+        "move": {
+          "effectivePriority": 0,
+          "hnsFixedSingleHit": true,
+          "hnsIsOrdinary": false,
+          "hnsMakesContact": true,
+          "hnsMoveAbilityFlags": [],
+          "hnsMoveEffect": "EFFECT_LOW_KICK",
+          "hnsMoveFamily": "FIXED_SINGLE_HIT_WEIGHT_SCALED",
+          "hnsMoveFlags": [],
+          "hnsMoveId": 67,
+          "hnsSheerForceAffected": false,
+          "hnsUnknownContact": false,
+          "hnsUnknownPunching": false,
+          "hnsUnknownSheerForce": false,
+          "isCrit": false,
+          "name": "Low Kick",
+          "overrides": {
+            "basePower": 1,
+            "category": "Physical",
+            "type": "Fighting"
+          }
+        },
+        "typeSystem": "hns_2_0_5"
+      }
+    },
+    {
+      "id": "fail-low-kick-float-stone-unknown-hold-state",
+      "request": {
+        "attacker": {
+          "ability": "Insomnia",
+          "hnsActiveGimmick": 0,
+          "hnsEffectiveAbilityId": 15,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSelectedGimmick": 0,
+          "hnsSubstitute": false,
+          "hp": 200,
+          "level": 50,
+          "maxHP": 200,
+          "overrides": {
+            "types": [
+              "Fighting"
+            ]
+          },
+          "rawStats": {
+            "attack": 120,
+            "defense": 100,
+            "spAttack": 120,
+            "spDefense": 100,
+            "speed": 100
+          },
+          "species": "Machamp",
+          "statStages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "defender": {
+          "ability": "Insomnia",
+          "hnsAbilityShield": false,
+          "hnsEffectiveAbilityId": 15,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsEffectiveItemId": 495,
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "UNKNOWN",
+          "hnsNeutralizingGas": false,
+          "hnsSemiInvulnerableState": 0,
+          "hnsSpeciesId": 143,
+          "hnsSubstitute": false,
+          "hpAtHit": 200,
+          "item": "Float Stone",
+          "level": 50,
+          "maxHpAtHit": 200,
+          "overrides": {
+            "types": [
+              "Water"
+            ]
+          },
+          "rawStats": {
+            "attack": 100,
+            "defense": 100,
+            "spAttack": 100,
+            "spDefense": 100,
+            "speed": 90
+          },
+          "species": "Blastoise",
+          "statStages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "field": {
+          "defenderSide": {
+            "isLightScreen": false,
+            "isReflect": false
+          },
+          "gameType": "Singles",
+          "hnsFieldStatuses": 0,
+          "hnsWeatherWord": 0
+        },
+        "gen": 3,
+        "move": {
+          "effectivePriority": 0,
+          "hnsFixedSingleHit": true,
+          "hnsIsOrdinary": false,
+          "hnsMakesContact": true,
+          "hnsMoveAbilityFlags": [],
+          "hnsMoveEffect": "EFFECT_LOW_KICK",
+          "hnsMoveFamily": "FIXED_SINGLE_HIT_WEIGHT_SCALED",
+          "hnsMoveFlags": [],
+          "hnsMoveId": 67,
+          "hnsSheerForceAffected": false,
+          "hnsUnknownContact": false,
+          "hnsUnknownPunching": false,
+          "hnsUnknownSheerForce": false,
+          "isCrit": false,
+          "name": "Low Kick",
+          "overrides": {
+            "basePower": 1,
+            "category": "Physical",
+            "type": "Fighting"
+          }
+        },
+        "typeSystem": "hns_2_0_5"
+      }
+    },
+    {
+      "id": "fail-heavy-slam-missing-attacker-species-id",
+      "request": {
+        "attacker": {
+          "ability": "Insomnia",
+          "hnsActiveGimmick": 0,
+          "hnsEffectiveAbilityId": 15,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSelectedGimmick": 0,
+          "hnsSubstitute": false,
+          "hp": 200,
+          "level": 50,
+          "maxHP": 200,
+          "overrides": {
+            "types": [
+              "Fighting"
+            ]
+          },
+          "rawStats": {
+            "attack": 120,
+            "defense": 100,
+            "spAttack": 120,
+            "spDefense": 100,
+            "speed": 100
+          },
+          "species": "Machamp",
+          "statStages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "defender": {
+          "ability": "Insomnia",
+          "hnsAbilityShield": false,
+          "hnsEffectiveAbilityId": 15,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSemiInvulnerableState": 0,
+          "hnsSpeciesId": 25,
+          "hnsSubstitute": false,
+          "hpAtHit": 200,
+          "level": 50,
+          "maxHpAtHit": 200,
+          "overrides": {
+            "types": [
+              "Water"
+            ]
+          },
+          "rawStats": {
+            "attack": 100,
+            "defense": 100,
+            "spAttack": 100,
+            "spDefense": 100,
+            "speed": 90
+          },
+          "species": "Blastoise",
+          "statStages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "field": {
+          "defenderSide": {
+            "isLightScreen": false,
+            "isReflect": false
+          },
+          "gameType": "Singles",
+          "hnsFieldStatuses": 0,
+          "hnsWeatherWord": 0
+        },
+        "gen": 3,
+        "move": {
+          "effectivePriority": 0,
+          "hnsFixedSingleHit": true,
+          "hnsIsOrdinary": false,
+          "hnsMakesContact": true,
+          "hnsMoveAbilityFlags": [],
+          "hnsMoveEffect": "EFFECT_HEAT_CRASH",
+          "hnsMoveFamily": "FIXED_SINGLE_HIT_WEIGHT_SCALED",
+          "hnsMoveFlags": [],
+          "hnsMoveId": 484,
+          "hnsSheerForceAffected": false,
+          "hnsUnknownContact": false,
+          "hnsUnknownPunching": false,
+          "hnsUnknownSheerForce": false,
+          "isCrit": false,
+          "name": "Heavy Slam",
+          "overrides": {
+            "basePower": 1,
+            "category": "Physical",
+            "type": "Steel"
+          }
+        },
+        "typeSystem": "hns_2_0_5"
+      }
+    },
+    {
+      "id": "fail-psyshock-doubles",
+      "request": {
+        "attacker": {
+          "ability": "Insomnia",
+          "hnsActiveGimmick": 0,
+          "hnsEffectiveAbilityId": 15,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSelectedGimmick": 0,
+          "hnsSubstitute": false,
+          "hp": 200,
+          "level": 50,
+          "maxHP": 200,
+          "overrides": {
+            "types": [
+              "Fighting"
+            ]
+          },
+          "rawStats": {
+            "attack": 120,
+            "defense": 100,
+            "spAttack": 120,
+            "spDefense": 100,
+            "speed": 100
+          },
+          "species": "Machamp",
+          "statStages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "defender": {
+          "ability": "Insomnia",
+          "hnsAbilityShield": false,
+          "hnsEffectiveAbilityId": 15,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSemiInvulnerableState": 0,
+          "hnsSubstitute": false,
+          "hpAtHit": 200,
+          "level": 50,
+          "maxHpAtHit": 200,
+          "overrides": {
+            "types": [
+              "Water"
+            ]
+          },
+          "rawStats": {
+            "attack": 100,
+            "defense": 100,
+            "spAttack": 100,
+            "spDefense": 100,
+            "speed": 90
+          },
+          "species": "Blastoise",
+          "statStages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "field": {
+          "defenderSide": {
+            "isLightScreen": false,
+            "isReflect": false
+          },
+          "gameType": "Doubles",
+          "hnsFieldStatuses": 0,
+          "hnsWeatherWord": 0
+        },
+        "gen": 3,
+        "move": {
+          "effectivePriority": 0,
+          "hnsFixedSingleHit": true,
+          "hnsIsOrdinary": false,
+          "hnsMakesContact": false,
+          "hnsMoveAbilityFlags": [],
+          "hnsMoveEffect": "EFFECT_PSYSHOCK",
+          "hnsMoveFamily": "FIXED_SINGLE_HIT_PSYSHOCK",
+          "hnsMoveFlags": [],
+          "hnsMoveId": 473,
+          "hnsSheerForceAffected": false,
+          "hnsUnknownContact": false,
+          "hnsUnknownPunching": false,
+          "hnsUnknownSheerForce": false,
+          "isCrit": false,
+          "name": "Psyshock",
+          "overrides": {
+            "basePower": 80,
+            "category": "Special",
+            "type": "Psychic"
+          }
+        },
+        "typeSystem": "hns_2_0_5"
+      }
+    },
+    {
+      "id": "fail-secret-sword-missing-slicing-flag",
+      "request": {
+        "attacker": {
+          "ability": "Insomnia",
+          "hnsActiveGimmick": 0,
+          "hnsEffectiveAbilityId": 15,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSelectedGimmick": 0,
+          "hnsSubstitute": false,
+          "hp": 200,
+          "level": 50,
+          "maxHP": 200,
+          "overrides": {
+            "types": [
+              "Fighting"
+            ]
+          },
+          "rawStats": {
+            "attack": 120,
+            "defense": 100,
+            "spAttack": 120,
+            "spDefense": 100,
+            "speed": 100
+          },
+          "species": "Machamp",
+          "statStages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "defender": {
+          "ability": "Insomnia",
+          "hnsAbilityShield": false,
+          "hnsEffectiveAbilityId": 15,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSemiInvulnerableState": 0,
+          "hnsSubstitute": false,
+          "hpAtHit": 200,
+          "level": 50,
+          "maxHpAtHit": 200,
+          "overrides": {
+            "types": [
+              "Water"
+            ]
+          },
+          "rawStats": {
+            "attack": 100,
+            "defense": 100,
+            "spAttack": 100,
+            "spDefense": 100,
+            "speed": 90
+          },
+          "species": "Blastoise",
+          "statStages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "field": {
+          "defenderSide": {
+            "isLightScreen": false,
+            "isReflect": false
+          },
+          "gameType": "Singles",
+          "hnsFieldStatuses": 0,
+          "hnsWeatherWord": 0
+        },
+        "gen": 3,
+        "move": {
+          "effectivePriority": 0,
+          "hnsFixedSingleHit": true,
+          "hnsIsOrdinary": false,
+          "hnsMakesContact": false,
+          "hnsMoveAbilityFlags": [],
+          "hnsMoveEffect": "EFFECT_PSYSHOCK",
+          "hnsMoveFamily": "FIXED_SINGLE_HIT_PSYSHOCK",
+          "hnsMoveFlags": [],
+          "hnsMoveId": 548,
+          "hnsSheerForceAffected": false,
+          "hnsUnknownContact": false,
+          "hnsUnknownPunching": false,
+          "hnsUnknownSheerForce": false,
+          "isCrit": false,
+          "name": "Secret Sword",
+          "overrides": {
+            "basePower": 85,
+            "category": "Special",
+            "type": "Fighting"
+          }
+        },
+        "typeSystem": "hns_2_0_5"
+      }
+    },
+    {
+      "id": "fail-body-press-wrong-move-id-776",
+      "request": {
+        "attacker": {
+          "ability": "Insomnia",
+          "hnsActiveGimmick": 0,
+          "hnsEffectiveAbilityId": 15,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSelectedGimmick": 0,
+          "hnsSubstitute": false,
+          "hp": 200,
+          "level": 50,
+          "maxHP": 200,
+          "overrides": {
+            "types": [
+              "Fighting"
+            ]
+          },
+          "rawStats": {
+            "attack": 120,
+            "defense": 100,
+            "spAttack": 120,
+            "spDefense": 100,
+            "speed": 100
+          },
+          "species": "Machamp",
+          "statStages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "defender": {
+          "ability": "Insomnia",
+          "hnsAbilityShield": false,
+          "hnsEffectiveAbilityId": 15,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSemiInvulnerableState": 0,
+          "hnsSubstitute": false,
+          "hpAtHit": 200,
+          "level": 50,
+          "maxHpAtHit": 200,
+          "overrides": {
+            "types": [
+              "Water"
+            ]
+          },
+          "rawStats": {
+            "attack": 100,
+            "defense": 100,
+            "spAttack": 100,
+            "spDefense": 100,
+            "speed": 90
+          },
+          "species": "Blastoise",
+          "statStages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "field": {
+          "defenderSide": {
+            "isLightScreen": false,
+            "isReflect": false
+          },
+          "gameType": "Singles",
+          "hnsFieldStatuses": 0,
+          "hnsWeatherWord": 0
+        },
+        "gen": 3,
+        "move": {
+          "effectivePriority": 0,
+          "hnsFixedSingleHit": true,
+          "hnsIsOrdinary": false,
+          "hnsMakesContact": true,
+          "hnsMoveAbilityFlags": [],
+          "hnsMoveEffect": "EFFECT_BODY_PRESS",
+          "hnsMoveFamily": "FIXED_SINGLE_HIT_CROSS_STAT_ATTACK",
+          "hnsMoveFlags": [],
+          "hnsMoveId": 776,
+          "hnsSheerForceAffected": false,
+          "hnsUnknownContact": false,
+          "hnsUnknownPunching": false,
+          "hnsUnknownSheerForce": false,
+          "isCrit": false,
+          "name": "Body Press",
+          "overrides": {
+            "basePower": 80,
+            "category": "Physical",
+            "type": "Fighting"
           }
         },
         "typeSystem": "hns_2_0_5"
@@ -5793,6 +6721,3215 @@
             "basePower": 40,
             "category": "Physical",
             "type": "Normal"
+          }
+        },
+        "typeSystem": "hns_2_0_5"
+      }
+    },
+    {
+      "expectedRolls": [
+        15,
+        15,
+        15,
+        15,
+        15,
+        15,
+        15,
+        16,
+        16,
+        16,
+        16,
+        16,
+        16,
+        16,
+        16,
+        18
+      ],
+      "expectedScope": "Weight-scaled base power (assumes no active Autotomize weight reduction).",
+      "family": "FIXED_SINGLE_HIT_WEIGHT_SCALED",
+      "id": "weight-low-kick-vs-pikachu-20bp",
+      "request": {
+        "attacker": {
+          "ability": "Insomnia",
+          "hnsActiveGimmick": 0,
+          "hnsEffectiveAbilityId": 15,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSelectedGimmick": 0,
+          "hnsSubstitute": false,
+          "hp": 200,
+          "level": 50,
+          "maxHP": 200,
+          "overrides": {
+            "types": [
+              "Fighting"
+            ]
+          },
+          "rawStats": {
+            "attack": 120,
+            "defense": 100,
+            "spAttack": 120,
+            "spDefense": 100,
+            "speed": 100
+          },
+          "species": "Machamp",
+          "statStages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "defender": {
+          "ability": "Insomnia",
+          "hnsAbilityShield": false,
+          "hnsEffectiveAbilityId": 15,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSemiInvulnerableState": 0,
+          "hnsSpeciesId": 25,
+          "hnsSubstitute": false,
+          "hpAtHit": 200,
+          "level": 50,
+          "maxHpAtHit": 200,
+          "overrides": {
+            "types": [
+              "Electric"
+            ]
+          },
+          "rawStats": {
+            "attack": 100,
+            "defense": 100,
+            "spAttack": 100,
+            "spDefense": 100,
+            "speed": 90
+          },
+          "species": "Pikachu",
+          "statStages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "field": {
+          "defenderSide": {
+            "isLightScreen": false,
+            "isReflect": false
+          },
+          "gameType": "Singles",
+          "hnsFieldStatuses": 0,
+          "hnsWeatherWord": 0
+        },
+        "gen": 3,
+        "move": {
+          "effectivePriority": 0,
+          "hnsFixedSingleHit": true,
+          "hnsIsOrdinary": false,
+          "hnsMakesContact": true,
+          "hnsMoveAbilityFlags": [],
+          "hnsMoveEffect": "EFFECT_LOW_KICK",
+          "hnsMoveFamily": "FIXED_SINGLE_HIT_WEIGHT_SCALED",
+          "hnsMoveFlags": [],
+          "hnsMoveId": 67,
+          "hnsSheerForceAffected": false,
+          "hnsUnknownContact": false,
+          "hnsUnknownPunching": false,
+          "hnsUnknownSheerForce": false,
+          "isCrit": false,
+          "name": "Low Kick",
+          "overrides": {
+            "basePower": 1,
+            "category": "Physical",
+            "type": "Fighting"
+          }
+        },
+        "typeSystem": "hns_2_0_5"
+      }
+    },
+    {
+      "expectedRolls": [
+        164,
+        164,
+        168,
+        170,
+        170,
+        174,
+        176,
+        176,
+        180,
+        182,
+        182,
+        186,
+        188,
+        188,
+        192,
+        194
+      ],
+      "family": "FIXED_SINGLE_HIT_WEIGHT_SCALED",
+      "id": "weight-low-kick-null-effect-production-shape-vs-snorlax-120bp",
+      "request": {
+        "attacker": {
+          "ability": "Insomnia",
+          "hnsActiveGimmick": 0,
+          "hnsEffectiveAbilityId": 15,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSelectedGimmick": 0,
+          "hnsSubstitute": false,
+          "hp": 200,
+          "level": 50,
+          "maxHP": 200,
+          "overrides": {
+            "types": [
+              "Fighting"
+            ]
+          },
+          "rawStats": {
+            "attack": 120,
+            "defense": 100,
+            "spAttack": 120,
+            "spDefense": 100,
+            "speed": 100
+          },
+          "species": "Machamp",
+          "statStages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "defender": {
+          "ability": "Insomnia",
+          "hnsAbilityShield": false,
+          "hnsEffectiveAbilityId": 15,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSemiInvulnerableState": 0,
+          "hnsSpeciesId": 143,
+          "hnsSubstitute": false,
+          "hpAtHit": 200,
+          "level": 50,
+          "maxHpAtHit": 200,
+          "overrides": {
+            "types": [
+              "Normal"
+            ]
+          },
+          "rawStats": {
+            "attack": 100,
+            "defense": 100,
+            "spAttack": 100,
+            "spDefense": 100,
+            "speed": 90
+          },
+          "species": "Snorlax",
+          "statStages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "field": {
+          "defenderSide": {
+            "isLightScreen": false,
+            "isReflect": false
+          },
+          "gameType": "Singles",
+          "hnsFieldStatuses": 0,
+          "hnsWeatherWord": 0
+        },
+        "gen": 3,
+        "move": {
+          "effectivePriority": 0,
+          "hnsFixedSingleHit": true,
+          "hnsIsOrdinary": false,
+          "hnsMakesContact": true,
+          "hnsMoveAbilityFlags": [],
+          "hnsMoveFlags": [],
+          "hnsMoveId": 67,
+          "hnsUnknownContact": false,
+          "hnsUnknownPunching": false,
+          "hnsUnknownSheerForce": true,
+          "isCrit": false,
+          "name": "Low Kick",
+          "overrides": {
+            "basePower": 1,
+            "category": "Physical",
+            "type": "Fighting"
+          }
+        },
+        "typeSystem": "hns_2_0_5"
+      }
+    },
+    {
+      "expectedRolls": [
+        67,
+        69,
+        69,
+        70,
+        72,
+        72,
+        73,
+        73,
+        75,
+        75,
+        76,
+        76,
+        78,
+        78,
+        79,
+        81
+      ],
+      "family": "FIXED_SINGLE_HIT_WEIGHT_SCALED",
+      "id": "weight-low-kick-vs-blastoise-heavy-metal-100bp",
+      "request": {
+        "attacker": {
+          "ability": "Insomnia",
+          "hnsActiveGimmick": 0,
+          "hnsEffectiveAbilityId": 15,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSelectedGimmick": 0,
+          "hnsSubstitute": false,
+          "hp": 200,
+          "level": 50,
+          "maxHP": 200,
+          "overrides": {
+            "types": [
+              "Fighting"
+            ]
+          },
+          "rawStats": {
+            "attack": 120,
+            "defense": 100,
+            "spAttack": 120,
+            "spDefense": 100,
+            "speed": 100
+          },
+          "species": "Machamp",
+          "statStages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "defender": {
+          "ability": "Heavy Metal",
+          "hnsAbilityShield": false,
+          "hnsEffectiveAbilityId": 134,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSemiInvulnerableState": 0,
+          "hnsSpeciesId": 9,
+          "hnsSubstitute": false,
+          "hpAtHit": 200,
+          "level": 50,
+          "maxHpAtHit": 200,
+          "overrides": {
+            "types": [
+              "Water"
+            ]
+          },
+          "rawStats": {
+            "attack": 100,
+            "defense": 100,
+            "spAttack": 100,
+            "spDefense": 100,
+            "speed": 90
+          },
+          "species": "Blastoise",
+          "statStages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "field": {
+          "defenderSide": {
+            "isLightScreen": false,
+            "isReflect": false
+          },
+          "gameType": "Singles",
+          "hnsFieldStatuses": 0,
+          "hnsWeatherWord": 0
+        },
+        "gen": 3,
+        "move": {
+          "effectivePriority": 0,
+          "hnsFixedSingleHit": true,
+          "hnsIsOrdinary": false,
+          "hnsMakesContact": true,
+          "hnsMoveAbilityFlags": [],
+          "hnsMoveEffect": "EFFECT_LOW_KICK",
+          "hnsMoveFamily": "FIXED_SINGLE_HIT_WEIGHT_SCALED",
+          "hnsMoveFlags": [],
+          "hnsMoveId": 67,
+          "hnsSheerForceAffected": false,
+          "hnsUnknownContact": false,
+          "hnsUnknownPunching": false,
+          "hnsUnknownSheerForce": false,
+          "isCrit": false,
+          "name": "Low Kick",
+          "overrides": {
+            "basePower": 1,
+            "category": "Physical",
+            "type": "Fighting"
+          }
+        },
+        "typeSystem": "hns_2_0_5"
+      }
+    },
+    {
+      "expectedRolls": [
+        42,
+        42,
+        42,
+        43,
+        43,
+        43,
+        45,
+        45,
+        45,
+        46,
+        46,
+        46,
+        48,
+        48,
+        48,
+        49
+      ],
+      "family": "FIXED_SINGLE_HIT_WEIGHT_SCALED",
+      "id": "weight-low-kick-vs-blastoise-light-metal-60bp",
+      "request": {
+        "attacker": {
+          "ability": "Insomnia",
+          "hnsActiveGimmick": 0,
+          "hnsEffectiveAbilityId": 15,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSelectedGimmick": 0,
+          "hnsSubstitute": false,
+          "hp": 200,
+          "level": 50,
+          "maxHP": 200,
+          "overrides": {
+            "types": [
+              "Fighting"
+            ]
+          },
+          "rawStats": {
+            "attack": 120,
+            "defense": 100,
+            "spAttack": 120,
+            "spDefense": 100,
+            "speed": 100
+          },
+          "species": "Machamp",
+          "statStages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "defender": {
+          "ability": "Light Metal",
+          "hnsAbilityShield": false,
+          "hnsEffectiveAbilityId": 135,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSemiInvulnerableState": 0,
+          "hnsSpeciesId": 9,
+          "hnsSubstitute": false,
+          "hpAtHit": 200,
+          "level": 50,
+          "maxHpAtHit": 200,
+          "overrides": {
+            "types": [
+              "Water"
+            ]
+          },
+          "rawStats": {
+            "attack": 100,
+            "defense": 100,
+            "spAttack": 100,
+            "spDefense": 100,
+            "speed": 90
+          },
+          "species": "Blastoise",
+          "statStages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "field": {
+          "defenderSide": {
+            "isLightScreen": false,
+            "isReflect": false
+          },
+          "gameType": "Singles",
+          "hnsFieldStatuses": 0,
+          "hnsWeatherWord": 0
+        },
+        "gen": 3,
+        "move": {
+          "effectivePriority": 0,
+          "hnsFixedSingleHit": true,
+          "hnsIsOrdinary": false,
+          "hnsMakesContact": true,
+          "hnsMoveAbilityFlags": [],
+          "hnsMoveEffect": "EFFECT_LOW_KICK",
+          "hnsMoveFamily": "FIXED_SINGLE_HIT_WEIGHT_SCALED",
+          "hnsMoveFlags": [],
+          "hnsMoveId": 67,
+          "hnsSheerForceAffected": false,
+          "hnsUnknownContact": false,
+          "hnsUnknownPunching": false,
+          "hnsUnknownSheerForce": false,
+          "isCrit": false,
+          "name": "Low Kick",
+          "overrides": {
+            "basePower": 1,
+            "category": "Physical",
+            "type": "Fighting"
+          }
+        },
+        "typeSystem": "hns_2_0_5"
+      }
+    },
+    {
+      "expectedRolls": [
+        55,
+        55,
+        57,
+        57,
+        58,
+        58,
+        60,
+        60,
+        60,
+        61,
+        61,
+        63,
+        63,
+        64,
+        64,
+        66
+      ],
+      "family": "FIXED_SINGLE_HIT_WEIGHT_SCALED",
+      "id": "weight-low-kick-mold-breaker-suppresses-heavy-metal-80bp",
+      "request": {
+        "attacker": {
+          "ability": "Mold Breaker",
+          "hnsActiveGimmick": 0,
+          "hnsEffectiveAbilityId": 104,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSelectedGimmick": 0,
+          "hnsSubstitute": false,
+          "hp": 200,
+          "level": 50,
+          "maxHP": 200,
+          "overrides": {
+            "types": [
+              "Fighting"
+            ]
+          },
+          "rawStats": {
+            "attack": 120,
+            "defense": 100,
+            "spAttack": 120,
+            "spDefense": 100,
+            "speed": 100
+          },
+          "species": "Machamp",
+          "statStages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "defender": {
+          "ability": "Heavy Metal",
+          "hnsAbilityShield": false,
+          "hnsEffectiveAbilityId": 134,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSemiInvulnerableState": 0,
+          "hnsSpeciesId": 9,
+          "hnsSubstitute": false,
+          "hpAtHit": 200,
+          "level": 50,
+          "maxHpAtHit": 200,
+          "overrides": {
+            "types": [
+              "Water"
+            ]
+          },
+          "rawStats": {
+            "attack": 100,
+            "defense": 100,
+            "spAttack": 100,
+            "spDefense": 100,
+            "speed": 90
+          },
+          "species": "Blastoise",
+          "statStages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "field": {
+          "defenderSide": {
+            "isLightScreen": false,
+            "isReflect": false
+          },
+          "gameType": "Singles",
+          "hnsFieldStatuses": 0,
+          "hnsWeatherWord": 0
+        },
+        "gen": 3,
+        "move": {
+          "effectivePriority": 0,
+          "hnsFixedSingleHit": true,
+          "hnsIsOrdinary": false,
+          "hnsMakesContact": true,
+          "hnsMoveAbilityFlags": [],
+          "hnsMoveEffect": "EFFECT_LOW_KICK",
+          "hnsMoveFamily": "FIXED_SINGLE_HIT_WEIGHT_SCALED",
+          "hnsMoveFlags": [],
+          "hnsMoveId": 67,
+          "hnsSheerForceAffected": false,
+          "hnsUnknownContact": false,
+          "hnsUnknownPunching": false,
+          "hnsUnknownSheerForce": false,
+          "isCrit": false,
+          "name": "Low Kick",
+          "overrides": {
+            "basePower": 1,
+            "category": "Physical",
+            "type": "Fighting"
+          }
+        },
+        "typeSystem": "hns_2_0_5"
+      }
+    },
+    {
+      "expectedRolls": [
+        67,
+        69,
+        69,
+        70,
+        72,
+        72,
+        73,
+        73,
+        75,
+        75,
+        76,
+        76,
+        78,
+        78,
+        79,
+        81
+      ],
+      "family": "FIXED_SINGLE_HIT_WEIGHT_SCALED",
+      "id": "weight-low-kick-ability-shield-preserves-heavy-metal-100bp",
+      "request": {
+        "attacker": {
+          "ability": "Mold Breaker",
+          "hnsActiveGimmick": 0,
+          "hnsEffectiveAbilityId": 104,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSelectedGimmick": 0,
+          "hnsSubstitute": false,
+          "hp": 200,
+          "level": 50,
+          "maxHP": 200,
+          "overrides": {
+            "types": [
+              "Fighting"
+            ]
+          },
+          "rawStats": {
+            "attack": 120,
+            "defense": 100,
+            "spAttack": 120,
+            "spDefense": 100,
+            "speed": 100
+          },
+          "species": "Machamp",
+          "statStages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "defender": {
+          "ability": "Heavy Metal",
+          "hnsAbilityShield": true,
+          "hnsEffectiveAbilityId": 134,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSemiInvulnerableState": 0,
+          "hnsSpeciesId": 9,
+          "hnsSubstitute": false,
+          "hpAtHit": 200,
+          "level": 50,
+          "maxHpAtHit": 200,
+          "overrides": {
+            "types": [
+              "Water"
+            ]
+          },
+          "rawStats": {
+            "attack": 100,
+            "defense": 100,
+            "spAttack": 100,
+            "spDefense": 100,
+            "speed": 90
+          },
+          "species": "Blastoise",
+          "statStages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "field": {
+          "defenderSide": {
+            "isLightScreen": false,
+            "isReflect": false
+          },
+          "gameType": "Singles",
+          "hnsFieldStatuses": 0,
+          "hnsWeatherWord": 0
+        },
+        "gen": 3,
+        "move": {
+          "effectivePriority": 0,
+          "hnsFixedSingleHit": true,
+          "hnsIsOrdinary": false,
+          "hnsMakesContact": true,
+          "hnsMoveAbilityFlags": [],
+          "hnsMoveEffect": "EFFECT_LOW_KICK",
+          "hnsMoveFamily": "FIXED_SINGLE_HIT_WEIGHT_SCALED",
+          "hnsMoveFlags": [],
+          "hnsMoveId": 67,
+          "hnsSheerForceAffected": false,
+          "hnsUnknownContact": false,
+          "hnsUnknownPunching": false,
+          "hnsUnknownSheerForce": false,
+          "isCrit": false,
+          "name": "Low Kick",
+          "overrides": {
+            "basePower": 1,
+            "category": "Physical",
+            "type": "Fighting"
+          }
+        },
+        "typeSystem": "hns_2_0_5"
+      }
+    },
+    {
+      "expectedRolls": [
+        28,
+        28,
+        30,
+        30,
+        30,
+        30,
+        30,
+        31,
+        31,
+        31,
+        31,
+        33,
+        33,
+        33,
+        33,
+        34
+      ],
+      "family": "FIXED_SINGLE_HIT_WEIGHT_SCALED",
+      "id": "weight-low-kick-light-metal-plus-float-stone-40bp",
+      "request": {
+        "attacker": {
+          "ability": "Insomnia",
+          "hnsActiveGimmick": 0,
+          "hnsEffectiveAbilityId": 15,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSelectedGimmick": 0,
+          "hnsSubstitute": false,
+          "hp": 200,
+          "level": 50,
+          "maxHP": 200,
+          "overrides": {
+            "types": [
+              "Fighting"
+            ]
+          },
+          "rawStats": {
+            "attack": 120,
+            "defense": 100,
+            "spAttack": 120,
+            "spDefense": 100,
+            "speed": 100
+          },
+          "species": "Machamp",
+          "statStages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "defender": {
+          "ability": "Light Metal",
+          "hnsAbilityShield": false,
+          "hnsEffectiveAbilityId": 135,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_FLOAT_STONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "ACTIVE_EXACT",
+          "hnsNeutralizingGas": false,
+          "hnsSemiInvulnerableState": 0,
+          "hnsSpeciesId": 9,
+          "hnsSubstitute": false,
+          "hpAtHit": 200,
+          "item": "Float Stone",
+          "level": 50,
+          "maxHpAtHit": 200,
+          "overrides": {
+            "types": [
+              "Water"
+            ]
+          },
+          "rawStats": {
+            "attack": 100,
+            "defense": 100,
+            "spAttack": 100,
+            "spDefense": 100,
+            "speed": 90
+          },
+          "species": "Blastoise",
+          "statStages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "field": {
+          "defenderSide": {
+            "isLightScreen": false,
+            "isReflect": false
+          },
+          "gameType": "Singles",
+          "hnsFieldStatuses": 0,
+          "hnsWeatherWord": 0
+        },
+        "gen": 3,
+        "move": {
+          "effectivePriority": 0,
+          "hnsFixedSingleHit": true,
+          "hnsIsOrdinary": false,
+          "hnsMakesContact": true,
+          "hnsMoveAbilityFlags": [],
+          "hnsMoveEffect": "EFFECT_LOW_KICK",
+          "hnsMoveFamily": "FIXED_SINGLE_HIT_WEIGHT_SCALED",
+          "hnsMoveFlags": [],
+          "hnsMoveId": 67,
+          "hnsSheerForceAffected": false,
+          "hnsUnknownContact": false,
+          "hnsUnknownPunching": false,
+          "hnsUnknownSheerForce": false,
+          "isCrit": false,
+          "name": "Low Kick",
+          "overrides": {
+            "basePower": 1,
+            "category": "Physical",
+            "type": "Fighting"
+          }
+        },
+        "typeSystem": "hns_2_0_5"
+      }
+    },
+    {
+      "expectedRolls": [
+        21,
+        21,
+        21,
+        21,
+        22,
+        22,
+        22,
+        22,
+        22,
+        22,
+        24,
+        24,
+        24,
+        24,
+        24,
+        25
+      ],
+      "family": "FIXED_SINGLE_HIT_WEIGHT_SCALED",
+      "id": "weight-low-kick-technician-active-at-20bp",
+      "request": {
+        "attacker": {
+          "ability": "Technician",
+          "hnsActiveGimmick": 0,
+          "hnsEffectiveAbilityId": 101,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSelectedGimmick": 0,
+          "hnsSubstitute": false,
+          "hp": 200,
+          "level": 50,
+          "maxHP": 200,
+          "overrides": {
+            "types": [
+              "Fighting"
+            ]
+          },
+          "rawStats": {
+            "attack": 120,
+            "defense": 100,
+            "spAttack": 120,
+            "spDefense": 100,
+            "speed": 100
+          },
+          "species": "Machamp",
+          "statStages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "defender": {
+          "ability": "Insomnia",
+          "hnsAbilityShield": false,
+          "hnsEffectiveAbilityId": 15,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSemiInvulnerableState": 0,
+          "hnsSpeciesId": 25,
+          "hnsSubstitute": false,
+          "hpAtHit": 200,
+          "level": 50,
+          "maxHpAtHit": 200,
+          "overrides": {
+            "types": [
+              "Electric"
+            ]
+          },
+          "rawStats": {
+            "attack": 100,
+            "defense": 100,
+            "spAttack": 100,
+            "spDefense": 100,
+            "speed": 90
+          },
+          "species": "Pikachu",
+          "statStages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "field": {
+          "defenderSide": {
+            "isLightScreen": false,
+            "isReflect": false
+          },
+          "gameType": "Singles",
+          "hnsFieldStatuses": 0,
+          "hnsWeatherWord": 0
+        },
+        "gen": 3,
+        "move": {
+          "effectivePriority": 0,
+          "hnsFixedSingleHit": true,
+          "hnsIsOrdinary": false,
+          "hnsMakesContact": true,
+          "hnsMoveAbilityFlags": [],
+          "hnsMoveEffect": "EFFECT_LOW_KICK",
+          "hnsMoveFamily": "FIXED_SINGLE_HIT_WEIGHT_SCALED",
+          "hnsMoveFlags": [],
+          "hnsMoveId": 67,
+          "hnsSheerForceAffected": false,
+          "hnsUnknownContact": false,
+          "hnsUnknownPunching": false,
+          "hnsUnknownSheerForce": false,
+          "isCrit": false,
+          "name": "Low Kick",
+          "overrides": {
+            "basePower": 1,
+            "category": "Physical",
+            "type": "Fighting"
+          }
+        },
+        "typeSystem": "hns_2_0_5"
+      }
+    },
+    {
+      "expectedRolls": [
+        88,
+        90,
+        90,
+        91,
+        93,
+        94,
+        94,
+        96,
+        97,
+        97,
+        99,
+        100,
+        100,
+        102,
+        103,
+        105
+      ],
+      "family": "FIXED_SINGLE_HIT_WEIGHT_SCALED",
+      "id": "weight-grass-knot-vs-snorlax-120bp",
+      "request": {
+        "attacker": {
+          "ability": "Insomnia",
+          "hnsActiveGimmick": 0,
+          "hnsEffectiveAbilityId": 15,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSelectedGimmick": 0,
+          "hnsSubstitute": false,
+          "hp": 200,
+          "level": 50,
+          "maxHP": 200,
+          "overrides": {
+            "types": [
+              "Grass"
+            ]
+          },
+          "rawStats": {
+            "attack": 130,
+            "defense": 100,
+            "spAttack": 130,
+            "spDefense": 100,
+            "speed": 100
+          },
+          "species": "Machamp",
+          "statStages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "defender": {
+          "ability": "Insomnia",
+          "hnsAbilityShield": false,
+          "hnsEffectiveAbilityId": 15,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSemiInvulnerableState": 0,
+          "hnsSpeciesId": 143,
+          "hnsSubstitute": false,
+          "hpAtHit": 200,
+          "level": 50,
+          "maxHpAtHit": 200,
+          "overrides": {
+            "types": [
+              "Normal"
+            ]
+          },
+          "rawStats": {
+            "attack": 100,
+            "defense": 100,
+            "spAttack": 100,
+            "spDefense": 100,
+            "speed": 90
+          },
+          "species": "Snorlax",
+          "statStages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "field": {
+          "defenderSide": {
+            "isLightScreen": false,
+            "isReflect": false
+          },
+          "gameType": "Singles",
+          "hnsFieldStatuses": 0,
+          "hnsWeatherWord": 0
+        },
+        "gen": 3,
+        "move": {
+          "effectivePriority": 0,
+          "hnsFixedSingleHit": true,
+          "hnsIsOrdinary": false,
+          "hnsMakesContact": true,
+          "hnsMoveAbilityFlags": [],
+          "hnsMoveEffect": "EFFECT_LOW_KICK",
+          "hnsMoveFamily": "FIXED_SINGLE_HIT_WEIGHT_SCALED",
+          "hnsMoveFlags": [],
+          "hnsMoveId": 447,
+          "hnsSheerForceAffected": false,
+          "hnsUnknownContact": false,
+          "hnsUnknownPunching": false,
+          "hnsUnknownSheerForce": false,
+          "isCrit": false,
+          "name": "Grass Knot",
+          "overrides": {
+            "basePower": 1,
+            "category": "Special",
+            "type": "Grass"
+          }
+        },
+        "typeSystem": "hns_2_0_5"
+      }
+    },
+    {
+      "expectedRolls": [
+        27,
+        27,
+        28,
+        28,
+        28,
+        29,
+        29,
+        29,
+        30,
+        30,
+        30,
+        31,
+        31,
+        31,
+        32,
+        32
+      ],
+      "expectedScope": "Weight-ratio base power (assumes no active Autotomize weight reduction or Minimize).",
+      "family": "FIXED_SINGLE_HIT_WEIGHT_SCALED",
+      "id": "weight-heavy-slam-snorlax-vs-pikachu-120bp",
+      "request": {
+        "attacker": {
+          "ability": "Insomnia",
+          "hnsActiveGimmick": 0,
+          "hnsEffectiveAbilityId": 15,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSelectedGimmick": 0,
+          "hnsSpeciesId": 143,
+          "hnsSubstitute": false,
+          "hp": 200,
+          "level": 50,
+          "maxHP": 200,
+          "overrides": {
+            "types": [
+              "Normal"
+            ]
+          },
+          "rawStats": {
+            "attack": 120,
+            "defense": 100,
+            "spAttack": 120,
+            "spDefense": 100,
+            "speed": 100
+          },
+          "species": "Snorlax",
+          "statStages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "defender": {
+          "ability": "Insomnia",
+          "hnsAbilityShield": false,
+          "hnsEffectiveAbilityId": 15,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSemiInvulnerableState": 0,
+          "hnsSpeciesId": 25,
+          "hnsSubstitute": false,
+          "hpAtHit": 200,
+          "level": 50,
+          "maxHpAtHit": 200,
+          "overrides": {
+            "types": [
+              "Electric"
+            ]
+          },
+          "rawStats": {
+            "attack": 100,
+            "defense": 100,
+            "spAttack": 100,
+            "spDefense": 100,
+            "speed": 90
+          },
+          "species": "Pikachu",
+          "statStages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "field": {
+          "defenderSide": {
+            "isLightScreen": false,
+            "isReflect": false
+          },
+          "gameType": "Singles",
+          "hnsFieldStatuses": 0,
+          "hnsWeatherWord": 0
+        },
+        "gen": 3,
+        "move": {
+          "effectivePriority": 0,
+          "hnsFixedSingleHit": true,
+          "hnsIsOrdinary": false,
+          "hnsMakesContact": true,
+          "hnsMoveAbilityFlags": [],
+          "hnsMoveEffect": "EFFECT_HEAT_CRASH",
+          "hnsMoveFamily": "FIXED_SINGLE_HIT_WEIGHT_SCALED",
+          "hnsMoveFlags": [],
+          "hnsMoveId": 484,
+          "hnsSheerForceAffected": false,
+          "hnsUnknownContact": false,
+          "hnsUnknownPunching": false,
+          "hnsUnknownSheerForce": false,
+          "isCrit": false,
+          "name": "Heavy Slam",
+          "overrides": {
+            "basePower": 1,
+            "category": "Physical",
+            "type": "Steel"
+          }
+        },
+        "typeSystem": "hns_2_0_5"
+      }
+    },
+    {
+      "expectedRolls": [
+        55,
+        55,
+        57,
+        57,
+        58,
+        58,
+        60,
+        60,
+        60,
+        61,
+        61,
+        63,
+        63,
+        64,
+        64,
+        66
+      ],
+      "family": "FIXED_SINGLE_HIT_WEIGHT_SCALED",
+      "id": "weight-heavy-slam-attacker-heavy-metal-ratio-3-80bp",
+      "request": {
+        "attacker": {
+          "ability": "Heavy Metal",
+          "hnsActiveGimmick": 0,
+          "hnsEffectiveAbilityId": 134,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSelectedGimmick": 0,
+          "hnsSpeciesId": 68,
+          "hnsSubstitute": false,
+          "hp": 200,
+          "level": 50,
+          "maxHP": 200,
+          "overrides": {
+            "types": [
+              "Steel"
+            ]
+          },
+          "rawStats": {
+            "attack": 120,
+            "defense": 100,
+            "spAttack": 120,
+            "spDefense": 100,
+            "speed": 100
+          },
+          "species": "Machamp",
+          "statStages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "defender": {
+          "ability": "Insomnia",
+          "hnsAbilityShield": false,
+          "hnsEffectiveAbilityId": 15,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSemiInvulnerableState": 0,
+          "hnsSpeciesId": 9,
+          "hnsSubstitute": false,
+          "hpAtHit": 200,
+          "level": 50,
+          "maxHpAtHit": 200,
+          "overrides": {
+            "types": [
+              "Normal"
+            ]
+          },
+          "rawStats": {
+            "attack": 100,
+            "defense": 100,
+            "spAttack": 100,
+            "spDefense": 100,
+            "speed": 90
+          },
+          "species": "Blastoise",
+          "statStages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "field": {
+          "defenderSide": {
+            "isLightScreen": false,
+            "isReflect": false
+          },
+          "gameType": "Singles",
+          "hnsFieldStatuses": 0,
+          "hnsWeatherWord": 0
+        },
+        "gen": 3,
+        "move": {
+          "effectivePriority": 0,
+          "hnsFixedSingleHit": true,
+          "hnsIsOrdinary": false,
+          "hnsMakesContact": true,
+          "hnsMoveAbilityFlags": [],
+          "hnsMoveEffect": "EFFECT_HEAT_CRASH",
+          "hnsMoveFamily": "FIXED_SINGLE_HIT_WEIGHT_SCALED",
+          "hnsMoveFlags": [],
+          "hnsMoveId": 484,
+          "hnsSheerForceAffected": false,
+          "hnsUnknownContact": false,
+          "hnsUnknownPunching": false,
+          "hnsUnknownSheerForce": false,
+          "isCrit": false,
+          "name": "Heavy Slam",
+          "overrides": {
+            "basePower": 1,
+            "category": "Physical",
+            "type": "Steel"
+          }
+        },
+        "typeSystem": "hns_2_0_5"
+      }
+    },
+    {
+      "expectedRolls": [
+        55,
+        55,
+        57,
+        57,
+        58,
+        58,
+        60,
+        60,
+        60,
+        61,
+        61,
+        63,
+        63,
+        64,
+        64,
+        66
+      ],
+      "family": "FIXED_SINGLE_HIT_WEIGHT_SCALED",
+      "id": "weight-heat-crash-defender-light-metal-ratio-3-80bp",
+      "request": {
+        "attacker": {
+          "ability": "Insomnia",
+          "hnsActiveGimmick": 0,
+          "hnsEffectiveAbilityId": 15,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSelectedGimmick": 0,
+          "hnsSpeciesId": 68,
+          "hnsSubstitute": false,
+          "hp": 200,
+          "level": 50,
+          "maxHP": 200,
+          "overrides": {
+            "types": [
+              "Fire"
+            ]
+          },
+          "rawStats": {
+            "attack": 120,
+            "defense": 100,
+            "spAttack": 120,
+            "spDefense": 100,
+            "speed": 100
+          },
+          "species": "Machamp",
+          "statStages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "defender": {
+          "ability": "Light Metal",
+          "hnsAbilityShield": false,
+          "hnsEffectiveAbilityId": 135,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSemiInvulnerableState": 0,
+          "hnsSpeciesId": 9,
+          "hnsSubstitute": false,
+          "hpAtHit": 200,
+          "level": 50,
+          "maxHpAtHit": 200,
+          "overrides": {
+            "types": [
+              "Normal"
+            ]
+          },
+          "rawStats": {
+            "attack": 100,
+            "defense": 100,
+            "spAttack": 100,
+            "spDefense": 100,
+            "speed": 90
+          },
+          "species": "Blastoise",
+          "statStages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "field": {
+          "defenderSide": {
+            "isLightScreen": false,
+            "isReflect": false
+          },
+          "gameType": "Singles",
+          "hnsFieldStatuses": 0,
+          "hnsWeatherWord": 0
+        },
+        "gen": 3,
+        "move": {
+          "effectivePriority": 0,
+          "hnsFixedSingleHit": true,
+          "hnsIsOrdinary": false,
+          "hnsMakesContact": true,
+          "hnsMoveAbilityFlags": [],
+          "hnsMoveEffect": "EFFECT_HEAT_CRASH",
+          "hnsMoveFamily": "FIXED_SINGLE_HIT_WEIGHT_SCALED",
+          "hnsMoveFlags": [],
+          "hnsMoveId": 535,
+          "hnsSheerForceAffected": false,
+          "hnsUnknownContact": false,
+          "hnsUnknownPunching": false,
+          "hnsUnknownSheerForce": false,
+          "isCrit": false,
+          "name": "Heat Crash",
+          "overrides": {
+            "basePower": 1,
+            "category": "Physical",
+            "type": "Fire"
+          }
+        },
+        "typeSystem": "hns_2_0_5"
+      }
+    },
+    {
+      "expectedRolls": [
+        84,
+        85,
+        87,
+        87,
+        88,
+        90,
+        90,
+        91,
+        93,
+        93,
+        94,
+        96,
+        96,
+        97,
+        99,
+        100
+      ],
+      "family": "FIXED_SINGLE_HIT_PSYSHOCK",
+      "id": "psyshock-targets-physical-defense-not-spdef",
+      "request": {
+        "attacker": {
+          "ability": "Insomnia",
+          "hnsActiveGimmick": 0,
+          "hnsEffectiveAbilityId": 15,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSelectedGimmick": 0,
+          "hnsSubstitute": false,
+          "hp": 200,
+          "level": 50,
+          "maxHP": 200,
+          "overrides": {
+            "types": [
+              "Psychic"
+            ]
+          },
+          "rawStats": {
+            "attack": 130,
+            "defense": 100,
+            "spAttack": 130,
+            "spDefense": 100,
+            "speed": 100
+          },
+          "species": "Machamp",
+          "statStages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "defender": {
+          "ability": "Insomnia",
+          "hnsAbilityShield": false,
+          "hnsEffectiveAbilityId": 15,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSemiInvulnerableState": 0,
+          "hnsSubstitute": false,
+          "hpAtHit": 200,
+          "level": 50,
+          "maxHpAtHit": 200,
+          "overrides": {
+            "types": [
+              "Water"
+            ]
+          },
+          "rawStats": {
+            "attack": 100,
+            "defense": 70,
+            "spAttack": 100,
+            "spDefense": 200,
+            "speed": 90
+          },
+          "species": "Blastoise",
+          "statStages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "field": {
+          "defenderSide": {
+            "isLightScreen": false,
+            "isReflect": false
+          },
+          "gameType": "Singles",
+          "hnsFieldStatuses": 0,
+          "hnsWeatherWord": 0
+        },
+        "gen": 3,
+        "move": {
+          "effectivePriority": 0,
+          "hnsFixedSingleHit": true,
+          "hnsIsOrdinary": false,
+          "hnsMakesContact": false,
+          "hnsMoveAbilityFlags": [],
+          "hnsMoveEffect": "EFFECT_PSYSHOCK",
+          "hnsMoveFamily": "FIXED_SINGLE_HIT_PSYSHOCK",
+          "hnsMoveFlags": [],
+          "hnsMoveId": 473,
+          "hnsSheerForceAffected": false,
+          "hnsUnknownContact": false,
+          "hnsUnknownPunching": false,
+          "hnsUnknownSheerForce": false,
+          "isCrit": false,
+          "name": "Psyshock",
+          "overrides": {
+            "basePower": 80,
+            "category": "Special",
+            "type": "Psychic"
+          }
+        },
+        "typeSystem": "hns_2_0_5"
+      }
+    },
+    {
+      "expectedRolls": [
+        42,
+        42,
+        43,
+        43,
+        44,
+        45,
+        45,
+        45,
+        46,
+        46,
+        47,
+        48,
+        48,
+        48,
+        49,
+        50
+      ],
+      "family": "FIXED_SINGLE_HIT_PSYSHOCK",
+      "id": "psyshock-reduced-by-light-screen-not-reflect",
+      "request": {
+        "attacker": {
+          "ability": "Insomnia",
+          "hnsActiveGimmick": 0,
+          "hnsEffectiveAbilityId": 15,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSelectedGimmick": 0,
+          "hnsSubstitute": false,
+          "hp": 200,
+          "level": 50,
+          "maxHP": 200,
+          "overrides": {
+            "types": [
+              "Psychic"
+            ]
+          },
+          "rawStats": {
+            "attack": 130,
+            "defense": 100,
+            "spAttack": 130,
+            "spDefense": 100,
+            "speed": 100
+          },
+          "species": "Machamp",
+          "statStages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "defender": {
+          "ability": "Insomnia",
+          "hnsAbilityShield": false,
+          "hnsEffectiveAbilityId": 15,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSemiInvulnerableState": 0,
+          "hnsSubstitute": false,
+          "hpAtHit": 200,
+          "level": 50,
+          "maxHpAtHit": 200,
+          "overrides": {
+            "types": [
+              "Water"
+            ]
+          },
+          "rawStats": {
+            "attack": 100,
+            "defense": 70,
+            "spAttack": 100,
+            "spDefense": 200,
+            "speed": 90
+          },
+          "species": "Blastoise",
+          "statStages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "field": {
+          "defenderSide": {
+            "isLightScreen": true,
+            "isReflect": false
+          },
+          "gameType": "Singles",
+          "hnsFieldStatuses": 0,
+          "hnsWeatherWord": 0
+        },
+        "gen": 3,
+        "move": {
+          "effectivePriority": 0,
+          "hnsFixedSingleHit": true,
+          "hnsIsOrdinary": false,
+          "hnsMakesContact": false,
+          "hnsMoveAbilityFlags": [],
+          "hnsMoveEffect": "EFFECT_PSYSHOCK",
+          "hnsMoveFamily": "FIXED_SINGLE_HIT_PSYSHOCK",
+          "hnsMoveFlags": [],
+          "hnsMoveId": 473,
+          "hnsSheerForceAffected": false,
+          "hnsUnknownContact": false,
+          "hnsUnknownPunching": false,
+          "hnsUnknownSheerForce": false,
+          "isCrit": false,
+          "name": "Psyshock",
+          "overrides": {
+            "basePower": 80,
+            "category": "Special",
+            "type": "Psychic"
+          }
+        },
+        "typeSystem": "hns_2_0_5"
+      }
+    },
+    {
+      "expectedRolls": [
+        84,
+        85,
+        87,
+        87,
+        88,
+        90,
+        90,
+        91,
+        93,
+        93,
+        94,
+        96,
+        96,
+        97,
+        99,
+        100
+      ],
+      "family": "FIXED_SINGLE_HIT_PSYSHOCK",
+      "id": "psyshock-reflect-does-not-reduce-special-move",
+      "request": {
+        "attacker": {
+          "ability": "Insomnia",
+          "hnsActiveGimmick": 0,
+          "hnsEffectiveAbilityId": 15,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSelectedGimmick": 0,
+          "hnsSubstitute": false,
+          "hp": 200,
+          "level": 50,
+          "maxHP": 200,
+          "overrides": {
+            "types": [
+              "Psychic"
+            ]
+          },
+          "rawStats": {
+            "attack": 130,
+            "defense": 100,
+            "spAttack": 130,
+            "spDefense": 100,
+            "speed": 100
+          },
+          "species": "Machamp",
+          "statStages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "defender": {
+          "ability": "Insomnia",
+          "hnsAbilityShield": false,
+          "hnsEffectiveAbilityId": 15,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSemiInvulnerableState": 0,
+          "hnsSubstitute": false,
+          "hpAtHit": 200,
+          "level": 50,
+          "maxHpAtHit": 200,
+          "overrides": {
+            "types": [
+              "Water"
+            ]
+          },
+          "rawStats": {
+            "attack": 100,
+            "defense": 70,
+            "spAttack": 100,
+            "spDefense": 200,
+            "speed": 90
+          },
+          "species": "Blastoise",
+          "statStages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "field": {
+          "defenderSide": {
+            "isLightScreen": false,
+            "isReflect": true
+          },
+          "gameType": "Singles",
+          "hnsFieldStatuses": 0,
+          "hnsWeatherWord": 0
+        },
+        "gen": 3,
+        "move": {
+          "effectivePriority": 0,
+          "hnsFixedSingleHit": true,
+          "hnsIsOrdinary": false,
+          "hnsMakesContact": false,
+          "hnsMoveAbilityFlags": [],
+          "hnsMoveEffect": "EFFECT_PSYSHOCK",
+          "hnsMoveFamily": "FIXED_SINGLE_HIT_PSYSHOCK",
+          "hnsMoveFlags": [],
+          "hnsMoveId": 473,
+          "hnsSheerForceAffected": false,
+          "hnsUnknownContact": false,
+          "hnsUnknownPunching": false,
+          "hnsUnknownSheerForce": false,
+          "isCrit": false,
+          "name": "Psyshock",
+          "overrides": {
+            "basePower": 80,
+            "category": "Special",
+            "type": "Psychic"
+          }
+        },
+        "typeSystem": "hns_2_0_5"
+      }
+    },
+    {
+      "expectedRolls": [
+        42,
+        43,
+        43,
+        43,
+        45,
+        45,
+        45,
+        46,
+        46,
+        46,
+        48,
+        48,
+        48,
+        49,
+        49,
+        51
+      ],
+      "family": "FIXED_SINGLE_HIT_PSYSHOCK",
+      "id": "psyshock-fur-coat-doubles-defense",
+      "request": {
+        "attacker": {
+          "ability": "Insomnia",
+          "hnsActiveGimmick": 0,
+          "hnsEffectiveAbilityId": 15,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSelectedGimmick": 0,
+          "hnsSubstitute": false,
+          "hp": 200,
+          "level": 50,
+          "maxHP": 200,
+          "overrides": {
+            "types": [
+              "Psychic"
+            ]
+          },
+          "rawStats": {
+            "attack": 130,
+            "defense": 100,
+            "spAttack": 130,
+            "spDefense": 100,
+            "speed": 100
+          },
+          "species": "Machamp",
+          "statStages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "defender": {
+          "ability": "Fur Coat",
+          "hnsAbilityShield": false,
+          "hnsEffectiveAbilityId": 169,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSemiInvulnerableState": 0,
+          "hnsSubstitute": false,
+          "hpAtHit": 200,
+          "level": 50,
+          "maxHpAtHit": 200,
+          "overrides": {
+            "types": [
+              "Water"
+            ]
+          },
+          "rawStats": {
+            "attack": 100,
+            "defense": 70,
+            "spAttack": 100,
+            "spDefense": 200,
+            "speed": 90
+          },
+          "species": "Blastoise",
+          "statStages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "field": {
+          "defenderSide": {
+            "isLightScreen": false,
+            "isReflect": false
+          },
+          "gameType": "Singles",
+          "hnsFieldStatuses": 0,
+          "hnsWeatherWord": 0
+        },
+        "gen": 3,
+        "move": {
+          "effectivePriority": 0,
+          "hnsFixedSingleHit": true,
+          "hnsIsOrdinary": false,
+          "hnsMakesContact": false,
+          "hnsMoveAbilityFlags": [],
+          "hnsMoveEffect": "EFFECT_PSYSHOCK",
+          "hnsMoveFamily": "FIXED_SINGLE_HIT_PSYSHOCK",
+          "hnsMoveFlags": [],
+          "hnsMoveId": 473,
+          "hnsSheerForceAffected": false,
+          "hnsUnknownContact": false,
+          "hnsUnknownPunching": false,
+          "hnsUnknownSheerForce": false,
+          "isCrit": false,
+          "name": "Psyshock",
+          "overrides": {
+            "basePower": 80,
+            "category": "Special",
+            "type": "Psychic"
+          }
+        },
+        "typeSystem": "hns_2_0_5"
+      }
+    },
+    {
+      "expectedRolls": [
+        16,
+        16,
+        16,
+        16,
+        16,
+        16,
+        16,
+        16,
+        18,
+        18,
+        18,
+        18,
+        18,
+        18,
+        18,
+        19
+      ],
+      "family": "FIXED_SINGLE_HIT_PSYSHOCK",
+      "id": "psyshock-wonder-room-uses-spdef-with-def-stage",
+      "request": {
+        "attacker": {
+          "ability": "Insomnia",
+          "hnsActiveGimmick": 0,
+          "hnsEffectiveAbilityId": 15,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSelectedGimmick": 0,
+          "hnsSubstitute": false,
+          "hp": 200,
+          "level": 50,
+          "maxHP": 200,
+          "overrides": {
+            "types": [
+              "Psychic"
+            ]
+          },
+          "rawStats": {
+            "attack": 130,
+            "defense": 100,
+            "spAttack": 130,
+            "spDefense": 100,
+            "speed": 100
+          },
+          "species": "Machamp",
+          "statStages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "defender": {
+          "ability": "Insomnia",
+          "hnsAbilityShield": false,
+          "hnsEffectiveAbilityId": 15,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSemiInvulnerableState": 0,
+          "hnsSubstitute": false,
+          "hpAtHit": 200,
+          "level": 50,
+          "maxHpAtHit": 200,
+          "overrides": {
+            "types": [
+              "Water"
+            ]
+          },
+          "rawStats": {
+            "attack": 100,
+            "defense": 70,
+            "spAttack": 100,
+            "spDefense": 200,
+            "speed": 90
+          },
+          "species": "Blastoise",
+          "statStages": [
+            0,
+            0,
+            2,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "field": {
+          "defenderSide": {
+            "isLightScreen": false,
+            "isReflect": false
+          },
+          "gameType": "Singles",
+          "hnsFieldStatuses": 4,
+          "hnsWeatherWord": 0
+        },
+        "gen": 3,
+        "move": {
+          "effectivePriority": 0,
+          "hnsFixedSingleHit": true,
+          "hnsIsOrdinary": false,
+          "hnsMakesContact": false,
+          "hnsMoveAbilityFlags": [],
+          "hnsMoveEffect": "EFFECT_PSYSHOCK",
+          "hnsMoveFamily": "FIXED_SINGLE_HIT_PSYSHOCK",
+          "hnsMoveFlags": [],
+          "hnsMoveId": 473,
+          "hnsSheerForceAffected": false,
+          "hnsUnknownContact": false,
+          "hnsUnknownPunching": false,
+          "hnsUnknownSheerForce": false,
+          "isCrit": false,
+          "name": "Psyshock",
+          "overrides": {
+            "basePower": 80,
+            "category": "Special",
+            "type": "Psychic"
+          }
+        },
+        "typeSystem": "hns_2_0_5"
+      }
+    },
+    {
+      "expectedRolls": [
+        93,
+        93,
+        94,
+        96,
+        96,
+        97,
+        99,
+        100,
+        100,
+        102,
+        103,
+        105,
+        105,
+        106,
+        108,
+        109
+      ],
+      "family": "FIXED_SINGLE_HIT_PSYSHOCK",
+      "id": "psystrike-100bp-attacker-unaware-ignores-def-boost",
+      "request": {
+        "attacker": {
+          "ability": "Unaware",
+          "hnsActiveGimmick": 0,
+          "hnsEffectiveAbilityId": 109,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSelectedGimmick": 0,
+          "hnsSubstitute": false,
+          "hp": 200,
+          "level": 50,
+          "maxHP": 200,
+          "overrides": {
+            "types": [
+              "Psychic"
+            ]
+          },
+          "rawStats": {
+            "attack": 130,
+            "defense": 100,
+            "spAttack": 130,
+            "spDefense": 100,
+            "speed": 100
+          },
+          "species": "Machamp",
+          "statStages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "defender": {
+          "ability": "Insomnia",
+          "hnsAbilityShield": false,
+          "hnsEffectiveAbilityId": 15,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSemiInvulnerableState": 0,
+          "hnsSubstitute": false,
+          "hpAtHit": 200,
+          "level": 50,
+          "maxHpAtHit": 200,
+          "overrides": {
+            "types": [
+              "Water"
+            ]
+          },
+          "rawStats": {
+            "attack": 100,
+            "defense": 80,
+            "spAttack": 100,
+            "spDefense": 200,
+            "speed": 90
+          },
+          "species": "Blastoise",
+          "statStages": [
+            0,
+            0,
+            4,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "field": {
+          "defenderSide": {
+            "isLightScreen": false,
+            "isReflect": false
+          },
+          "gameType": "Singles",
+          "hnsFieldStatuses": 0,
+          "hnsWeatherWord": 0
+        },
+        "gen": 3,
+        "move": {
+          "effectivePriority": 0,
+          "hnsFixedSingleHit": true,
+          "hnsIsOrdinary": false,
+          "hnsMakesContact": false,
+          "hnsMoveAbilityFlags": [],
+          "hnsMoveEffect": "EFFECT_PSYSHOCK",
+          "hnsMoveFamily": "FIXED_SINGLE_HIT_PSYSHOCK",
+          "hnsMoveFlags": [],
+          "hnsMoveId": 540,
+          "hnsSheerForceAffected": false,
+          "hnsUnknownContact": false,
+          "hnsUnknownPunching": false,
+          "hnsUnknownSheerForce": false,
+          "isCrit": false,
+          "name": "Psystrike",
+          "overrides": {
+            "basePower": 100,
+            "category": "Special",
+            "type": "Psychic"
+          }
+        },
+        "typeSystem": "hns_2_0_5"
+      }
+    },
+    {
+      "expectedRolls": [
+        234,
+        236,
+        240,
+        240,
+        242,
+        246,
+        248,
+        252,
+        254,
+        258,
+        260,
+        264,
+        266,
+        270,
+        272,
+        276
+      ],
+      "family": "FIXED_SINGLE_HIT_PSYSHOCK",
+      "id": "secret-sword-85bp-sharpness-slicing-boost",
+      "request": {
+        "attacker": {
+          "ability": "Sharpness",
+          "hnsActiveGimmick": 0,
+          "hnsEffectiveAbilityId": 292,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSelectedGimmick": 0,
+          "hnsSubstitute": false,
+          "hp": 200,
+          "level": 50,
+          "maxHP": 200,
+          "overrides": {
+            "types": [
+              "Fighting"
+            ]
+          },
+          "rawStats": {
+            "attack": 130,
+            "defense": 100,
+            "spAttack": 130,
+            "spDefense": 100,
+            "speed": 100
+          },
+          "species": "Machamp",
+          "statStages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "defender": {
+          "ability": "Insomnia",
+          "hnsAbilityShield": false,
+          "hnsEffectiveAbilityId": 15,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSemiInvulnerableState": 0,
+          "hnsSubstitute": false,
+          "hpAtHit": 200,
+          "level": 50,
+          "maxHpAtHit": 200,
+          "overrides": {
+            "types": [
+              "Normal"
+            ]
+          },
+          "rawStats": {
+            "attack": 100,
+            "defense": 80,
+            "spAttack": 100,
+            "spDefense": 200,
+            "speed": 90
+          },
+          "species": "Blastoise",
+          "statStages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "field": {
+          "defenderSide": {
+            "isLightScreen": false,
+            "isReflect": false
+          },
+          "gameType": "Singles",
+          "hnsFieldStatuses": 0,
+          "hnsWeatherWord": 0
+        },
+        "gen": 3,
+        "move": {
+          "effectivePriority": 0,
+          "hnsFixedSingleHit": true,
+          "hnsIsOrdinary": false,
+          "hnsMakesContact": false,
+          "hnsMoveAbilityFlags": [
+            "slicingMove"
+          ],
+          "hnsMoveEffect": "EFFECT_PSYSHOCK",
+          "hnsMoveFamily": "FIXED_SINGLE_HIT_PSYSHOCK",
+          "hnsMoveFlags": [],
+          "hnsMoveId": 548,
+          "hnsSheerForceAffected": false,
+          "hnsUnknownContact": false,
+          "hnsUnknownPunching": false,
+          "hnsUnknownSheerForce": false,
+          "isCrit": false,
+          "name": "Secret Sword",
+          "overrides": {
+            "basePower": 85,
+            "category": "Special",
+            "type": "Fighting"
+          }
+        },
+        "typeSystem": "hns_2_0_5"
+      }
+    },
+    {
+      "expectedRolls": [
+        193,
+        195,
+        198,
+        199,
+        202,
+        204,
+        207,
+        208,
+        211,
+        213,
+        216,
+        217,
+        220,
+        222,
+        225,
+        228
+      ],
+      "family": "FIXED_SINGLE_HIT_CROSS_STAT_ATTACK",
+      "id": "foul-play-uses-defender-attack-and-stage",
+      "request": {
+        "attacker": {
+          "ability": "Insomnia",
+          "hnsActiveGimmick": 0,
+          "hnsEffectiveAbilityId": 15,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSelectedGimmick": 0,
+          "hnsSubstitute": false,
+          "hp": 200,
+          "level": 50,
+          "maxHP": 200,
+          "overrides": {
+            "types": [
+              "Dark"
+            ]
+          },
+          "rawStats": {
+            "attack": 60,
+            "defense": 100,
+            "spAttack": 60,
+            "spDefense": 100,
+            "speed": 100
+          },
+          "species": "Machamp",
+          "statStages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "defender": {
+          "ability": "Insomnia",
+          "hnsAbilityShield": false,
+          "hnsEffectiveAbilityId": 15,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSemiInvulnerableState": 0,
+          "hnsSubstitute": false,
+          "hpAtHit": 200,
+          "level": 50,
+          "maxHpAtHit": 200,
+          "overrides": {
+            "types": [
+              "Water"
+            ]
+          },
+          "rawStats": {
+            "attack": 180,
+            "defense": 100,
+            "spAttack": 180,
+            "spDefense": 100,
+            "speed": 90
+          },
+          "species": "Blastoise",
+          "statStages": [
+            0,
+            2,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "field": {
+          "defenderSide": {
+            "isLightScreen": false,
+            "isReflect": false
+          },
+          "gameType": "Singles",
+          "hnsFieldStatuses": 0,
+          "hnsWeatherWord": 0
+        },
+        "gen": 3,
+        "move": {
+          "effectivePriority": 0,
+          "hnsFixedSingleHit": true,
+          "hnsIsOrdinary": false,
+          "hnsMakesContact": true,
+          "hnsMoveAbilityFlags": [],
+          "hnsMoveEffect": "EFFECT_FOUL_PLAY",
+          "hnsMoveFamily": "FIXED_SINGLE_HIT_CROSS_STAT_ATTACK",
+          "hnsMoveFlags": [],
+          "hnsMoveId": 492,
+          "hnsSheerForceAffected": false,
+          "hnsUnknownContact": false,
+          "hnsUnknownPunching": false,
+          "hnsUnknownSheerForce": false,
+          "isCrit": false,
+          "name": "Foul Play",
+          "overrides": {
+            "basePower": 95,
+            "category": "Physical",
+            "type": "Dark"
+          }
+        },
+        "typeSystem": "hns_2_0_5"
+      }
+    },
+    {
+      "expectedRolls": [
+        48,
+        49,
+        49,
+        50,
+        51,
+        51,
+        52,
+        52,
+        53,
+        54,
+        54,
+        54,
+        55,
+        56,
+        57,
+        57
+      ],
+      "family": "FIXED_SINGLE_HIT_CROSS_STAT_ATTACK",
+      "id": "foul-play-defender-unaware-ignores-defender-atk-stage-and-burn-halves",
+      "request": {
+        "attacker": {
+          "ability": "Insomnia",
+          "hnsActiveGimmick": 0,
+          "hnsEffectiveAbilityId": 15,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSelectedGimmick": 0,
+          "hnsSubstitute": false,
+          "hp": 200,
+          "level": 50,
+          "maxHP": 200,
+          "overrides": {
+            "types": [
+              "Dark"
+            ]
+          },
+          "rawStats": {
+            "attack": 60,
+            "defense": 100,
+            "spAttack": 60,
+            "spDefense": 100,
+            "speed": 100
+          },
+          "species": "Machamp",
+          "statStages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 16
+        },
+        "defender": {
+          "ability": "Unaware",
+          "hnsAbilityShield": false,
+          "hnsEffectiveAbilityId": 109,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSemiInvulnerableState": 0,
+          "hnsSubstitute": false,
+          "hpAtHit": 200,
+          "level": 50,
+          "maxHpAtHit": 200,
+          "overrides": {
+            "types": [
+              "Water"
+            ]
+          },
+          "rawStats": {
+            "attack": 180,
+            "defense": 100,
+            "spAttack": 180,
+            "spDefense": 100,
+            "speed": 90
+          },
+          "species": "Blastoise",
+          "statStages": [
+            0,
+            2,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "field": {
+          "defenderSide": {
+            "isLightScreen": false,
+            "isReflect": false
+          },
+          "gameType": "Singles",
+          "hnsFieldStatuses": 0,
+          "hnsWeatherWord": 0
+        },
+        "gen": 3,
+        "move": {
+          "effectivePriority": 0,
+          "hnsFixedSingleHit": true,
+          "hnsIsOrdinary": false,
+          "hnsMakesContact": true,
+          "hnsMoveAbilityFlags": [],
+          "hnsMoveEffect": "EFFECT_FOUL_PLAY",
+          "hnsMoveFamily": "FIXED_SINGLE_HIT_CROSS_STAT_ATTACK",
+          "hnsMoveFlags": [],
+          "hnsMoveId": 492,
+          "hnsSheerForceAffected": false,
+          "hnsUnknownContact": false,
+          "hnsUnknownPunching": false,
+          "hnsUnknownSheerForce": false,
+          "isCrit": false,
+          "name": "Foul Play",
+          "overrides": {
+            "basePower": 95,
+            "category": "Physical",
+            "type": "Dark"
+          }
+        },
+        "typeSystem": "hns_2_0_5"
+      }
+    },
+    {
+      "expectedRolls": [
+        171,
+        174,
+        175,
+        177,
+        180,
+        181,
+        183,
+        186,
+        187,
+        189,
+        192,
+        193,
+        195,
+        198,
+        199,
+        202
+      ],
+      "family": "FIXED_SINGLE_HIT_CROSS_STAT_ATTACK",
+      "id": "body-press-uses-attacker-defense-and-def-stage",
+      "request": {
+        "attacker": {
+          "ability": "Insomnia",
+          "hnsActiveGimmick": 0,
+          "hnsEffectiveAbilityId": 15,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSelectedGimmick": 0,
+          "hnsSubstitute": false,
+          "hp": 200,
+          "level": 50,
+          "maxHP": 200,
+          "overrides": {
+            "types": [
+              "Fighting"
+            ]
+          },
+          "rawStats": {
+            "attack": 60,
+            "defense": 190,
+            "spAttack": 60,
+            "spDefense": 100,
+            "speed": 100
+          },
+          "species": "Machamp",
+          "statStages": [
+            0,
+            0,
+            2,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "defender": {
+          "ability": "Insomnia",
+          "hnsAbilityShield": false,
+          "hnsEffectiveAbilityId": 15,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSemiInvulnerableState": 0,
+          "hnsSubstitute": false,
+          "hpAtHit": 200,
+          "level": 50,
+          "maxHpAtHit": 200,
+          "overrides": {
+            "types": [
+              "Water"
+            ]
+          },
+          "rawStats": {
+            "attack": 100,
+            "defense": 100,
+            "spAttack": 100,
+            "spDefense": 100,
+            "speed": 90
+          },
+          "species": "Blastoise",
+          "statStages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "field": {
+          "defenderSide": {
+            "isLightScreen": false,
+            "isReflect": false
+          },
+          "gameType": "Singles",
+          "hnsFieldStatuses": 0,
+          "hnsWeatherWord": 0
+        },
+        "gen": 3,
+        "move": {
+          "effectivePriority": 0,
+          "hnsFixedSingleHit": true,
+          "hnsIsOrdinary": false,
+          "hnsMakesContact": true,
+          "hnsMoveAbilityFlags": [],
+          "hnsMoveEffect": "EFFECT_BODY_PRESS",
+          "hnsMoveFamily": "FIXED_SINGLE_HIT_CROSS_STAT_ATTACK",
+          "hnsMoveFlags": [],
+          "hnsMoveId": 704,
+          "hnsSheerForceAffected": false,
+          "hnsUnknownContact": false,
+          "hnsUnknownPunching": false,
+          "hnsUnknownSheerForce": false,
+          "isCrit": false,
+          "name": "Body Press",
+          "overrides": {
+            "basePower": 80,
+            "category": "Physical",
+            "type": "Fighting"
+          }
+        },
+        "typeSystem": "hns_2_0_5"
+      }
+    },
+    {
+      "expectedRolls": [
+        85,
+        87,
+        88,
+        88,
+        90,
+        91,
+        91,
+        93,
+        94,
+        94,
+        96,
+        97,
+        97,
+        99,
+        100,
+        102
+      ],
+      "family": "FIXED_SINGLE_HIT_CROSS_STAT_ATTACK",
+      "id": "body-press-defender-unaware-ignores-attacker-def-stage",
+      "request": {
+        "attacker": {
+          "ability": "Insomnia",
+          "hnsActiveGimmick": 0,
+          "hnsEffectiveAbilityId": 15,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSelectedGimmick": 0,
+          "hnsSubstitute": false,
+          "hp": 200,
+          "level": 50,
+          "maxHP": 200,
+          "overrides": {
+            "types": [
+              "Fighting"
+            ]
+          },
+          "rawStats": {
+            "attack": 60,
+            "defense": 190,
+            "spAttack": 60,
+            "spDefense": 100,
+            "speed": 100
+          },
+          "species": "Machamp",
+          "statStages": [
+            0,
+            0,
+            4,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "defender": {
+          "ability": "Unaware",
+          "hnsAbilityShield": false,
+          "hnsEffectiveAbilityId": 109,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSemiInvulnerableState": 0,
+          "hnsSubstitute": false,
+          "hpAtHit": 200,
+          "level": 50,
+          "maxHpAtHit": 200,
+          "overrides": {
+            "types": [
+              "Water"
+            ]
+          },
+          "rawStats": {
+            "attack": 100,
+            "defense": 100,
+            "spAttack": 100,
+            "spDefense": 100,
+            "speed": 90
+          },
+          "species": "Blastoise",
+          "statStages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "field": {
+          "defenderSide": {
+            "isLightScreen": false,
+            "isReflect": false
+          },
+          "gameType": "Singles",
+          "hnsFieldStatuses": 0,
+          "hnsWeatherWord": 0
+        },
+        "gen": 3,
+        "move": {
+          "effectivePriority": 0,
+          "hnsFixedSingleHit": true,
+          "hnsIsOrdinary": false,
+          "hnsMakesContact": true,
+          "hnsMoveAbilityFlags": [],
+          "hnsMoveEffect": "EFFECT_BODY_PRESS",
+          "hnsMoveFamily": "FIXED_SINGLE_HIT_CROSS_STAT_ATTACK",
+          "hnsMoveFlags": [],
+          "hnsMoveId": 704,
+          "hnsSheerForceAffected": false,
+          "hnsUnknownContact": false,
+          "hnsUnknownPunching": false,
+          "hnsUnknownSheerForce": false,
+          "isCrit": false,
+          "name": "Body Press",
+          "overrides": {
+            "basePower": 80,
+            "category": "Physical",
+            "type": "Fighting"
+          }
+        },
+        "typeSystem": "hns_2_0_5"
+      }
+    },
+    {
+      "expectedRolls": [
+        123,
+        124,
+        126,
+        127,
+        129,
+        130,
+        132,
+        133,
+        135,
+        136,
+        138,
+        139,
+        141,
+        142,
+        144,
+        145
+      ],
+      "family": "FIXED_SINGLE_HIT_CROSS_STAT_ATTACK",
+      "id": "body-press-wonder-room-uses-attacker-spdef-stage-with-raw-defense",
+      "request": {
+        "attacker": {
+          "ability": "Insomnia",
+          "hnsActiveGimmick": 0,
+          "hnsEffectiveAbilityId": 15,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSelectedGimmick": 0,
+          "hnsSubstitute": false,
+          "hp": 200,
+          "level": 50,
+          "maxHP": 200,
+          "overrides": {
+            "types": [
+              "Fighting"
+            ]
+          },
+          "rawStats": {
+            "attack": 60,
+            "defense": 190,
+            "spAttack": 60,
+            "spDefense": 100,
+            "speed": 100
+          },
+          "species": "Machamp",
+          "statStages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            2,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "defender": {
+          "ability": "Insomnia",
+          "hnsAbilityShield": false,
+          "hnsEffectiveAbilityId": 15,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSemiInvulnerableState": 0,
+          "hnsSubstitute": false,
+          "hpAtHit": 200,
+          "level": 50,
+          "maxHpAtHit": 200,
+          "overrides": {
+            "types": [
+              "Water"
+            ]
+          },
+          "rawStats": {
+            "attack": 100,
+            "defense": 100,
+            "spAttack": 100,
+            "spDefense": 140,
+            "speed": 90
+          },
+          "species": "Blastoise",
+          "statStages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "field": {
+          "defenderSide": {
+            "isLightScreen": false,
+            "isReflect": false
+          },
+          "gameType": "Singles",
+          "hnsFieldStatuses": 4,
+          "hnsWeatherWord": 0
+        },
+        "gen": 3,
+        "move": {
+          "effectivePriority": 0,
+          "hnsFixedSingleHit": true,
+          "hnsIsOrdinary": false,
+          "hnsMakesContact": true,
+          "hnsMoveAbilityFlags": [],
+          "hnsMoveEffect": "EFFECT_BODY_PRESS",
+          "hnsMoveFamily": "FIXED_SINGLE_HIT_CROSS_STAT_ATTACK",
+          "hnsMoveFlags": [],
+          "hnsMoveId": 704,
+          "hnsSheerForceAffected": false,
+          "hnsUnknownContact": false,
+          "hnsUnknownPunching": false,
+          "hnsUnknownSheerForce": false,
+          "isCrit": false,
+          "name": "Body Press",
+          "overrides": {
+            "basePower": 80,
+            "category": "Physical",
+            "type": "Fighting"
           }
         },
         "typeSystem": "hns_2_0_5"

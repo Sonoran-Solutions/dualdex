@@ -1299,7 +1299,7 @@ static void test_hns_config_matches_release_runtime_evidence(void) {
     // compiled EWRAM bases, pinning the pointer at 0x030041D8 (a from-source `make hns` build
     // places it at 0x030041C0, which is NOT the address the release binary uses).
     TEST_ASSERT(cfg->save_block1_ptr_gba_address == 0x030041D8, "gSaveBlock1Ptr must be 0x030041D8");
-    TEST_ASSERT(cfg->save_block1_base_gba_address == 0x020124A8, "gSaveblock1 must be 0x020124A8");
+    TEST_ASSERT(cfg->save_block1_base_gba_address == 0x020124A4, "gSaveblock1 must be 0x020124A4 (release ROM literal at 0x0817be10)");
     TEST_ASSERT(cfg->save_block1_aslr_range == 128, "SaveBlock1 ASLR window must be 128 bytes");
     TEST_ASSERT(cfg->save_block1_size == 15760, "sizeof(struct SaveBlock1) must be 15760");
     TEST_ASSERT(cfg->save_block1_pos_offset == 0x04,
@@ -2909,8 +2909,8 @@ static void test_gba_memory_bounds_rejection(void) {
     printf(ANSI_GREEN "  [PASS] test_gba_memory_bounds_rejection" ANSI_RESET "\n");
 }
 
-// gSaveblock1 (compiled) and the ASLR window SetSaveBlocksPointers() randomizes inside.
-#define HNS_SB1_BASE_ABS 0x020124A8u
+// gSaveblock1 (official release ROM literal at 0x0817be10) and the ASLR window SetSaveBlocksPointers() randomizes inside.
+#define HNS_SB1_BASE_ABS 0x020124A4u
 
 static void test_hns_saveblock1_pointer_resolution(void) {
     printf("Running test_hns_saveblock1_pointer_resolution...\n");

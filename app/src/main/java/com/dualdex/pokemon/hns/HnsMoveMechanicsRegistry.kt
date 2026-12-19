@@ -70,6 +70,15 @@ enum class HnsMoveMechanicsCategory {
     /** Singles situational/conditional hit with explicit scope caveat (Pursuit, Assurance, Last Resort, Sucker Punch). */
     FIXED_SINGLE_HIT_SITUATIONAL,
 
+    /** Singles weight-scaled hit (Low Kick, Grass Knot, Heavy Slam, Heat Crash). */
+    FIXED_SINGLE_HIT_WEIGHT_SCALED,
+
+    /** Singles Special move targeting physical Defense (Psyshock, Psystrike, Secret Sword). */
+    FIXED_SINGLE_HIT_PSYSHOCK,
+
+    /** Singles cross-stat attack move (Foul Play using target Attack; Body Press using user Defense). */
+    FIXED_SINGLE_HIT_CROSS_STAT_ATTACK,
+
     /** Plain fixed-two EFFECT_HIT; sequence stability is authorized separately. */
     FIXED_TWO_HIT_PLAIN,
 
@@ -106,7 +115,7 @@ enum class HnsMoveMechanicsCategory {
 
     /** True when a request may pass the move-mechanics gate with no blocker from this registry. */
     val isSupportedFixedSingleHit: Boolean
-        get() = this == ORDINARY_PROVEN_EQUIVALENT || this == FIXED_SINGLE_HIT_RECOIL || this == FIXED_SINGLE_HIT_DRAIN || this == FIXED_SINGLE_HIT_EARTHQUAKE || this == FIXED_SINGLE_HIT_EXPLOSION || this == FIXED_SINGLE_HIT_UNDERWATER || this == FIXED_SINGLE_HIT_SEMI_INVULNERABLE_PREVIEW || this == FIXED_SINGLE_HIT_STATUS_DOUBLE || this == FIXED_SINGLE_HIT_BRINE || this == FIXED_SINGLE_HIT_GYRO_BALL || this == FIXED_SINGLE_HIT_ELECTRO_BALL || this == FIXED_SINGLE_HIT_ROLLOUT || this == FIXED_SINGLE_HIT_ESCAPE || this == FIXED_SINGLE_HIT_RAPID_SPIN || this == FIXED_SINGLE_HIT_BELCH || this == FIXED_SINGLE_HIT_MORTAL_SPIN || this == FIXED_SINGLE_HIT_FIXED_DAMAGE || this == FIXED_SINGLE_HIT_HP_SCALED || this == FIXED_SINGLE_HIT_SITUATIONAL
+        get() = this == ORDINARY_PROVEN_EQUIVALENT || this == FIXED_SINGLE_HIT_RECOIL || this == FIXED_SINGLE_HIT_DRAIN || this == FIXED_SINGLE_HIT_EARTHQUAKE || this == FIXED_SINGLE_HIT_EXPLOSION || this == FIXED_SINGLE_HIT_UNDERWATER || this == FIXED_SINGLE_HIT_SEMI_INVULNERABLE_PREVIEW || this == FIXED_SINGLE_HIT_STATUS_DOUBLE || this == FIXED_SINGLE_HIT_BRINE || this == FIXED_SINGLE_HIT_GYRO_BALL || this == FIXED_SINGLE_HIT_ELECTRO_BALL || this == FIXED_SINGLE_HIT_ROLLOUT || this == FIXED_SINGLE_HIT_ESCAPE || this == FIXED_SINGLE_HIT_RAPID_SPIN || this == FIXED_SINGLE_HIT_BELCH || this == FIXED_SINGLE_HIT_MORTAL_SPIN || this == FIXED_SINGLE_HIT_FIXED_DAMAGE || this == FIXED_SINGLE_HIT_HP_SCALED || this == FIXED_SINGLE_HIT_SITUATIONAL || this == FIXED_SINGLE_HIT_WEIGHT_SCALED || this == FIXED_SINGLE_HIT_PSYSHOCK || this == FIXED_SINGLE_HIT_CROSS_STAT_ATTACK
 
     /** Arithmetic eligibility for one strike, never a sequence-stability verdict. */
     val isSupportedSelectedStrike: Boolean
@@ -163,6 +172,15 @@ object HnsMoveMechanicsRegistry {
 
     /** Post-beta Singles Mortal Spin ID (same EFFECT_RAPID_SPIN family as Rapid Spin 229). */
     val fixedSingleHitMortalSpinMoveIds: Set<Int> = setOf(794)
+
+    /** Post-beta Wave 2 Singles weight-scaled move IDs (Low Kick, Grass Knot, Heavy Slam, Heat Crash). */
+    val fixedSingleHitWeightScaledMoveIds: Set<Int> = setOf(67, 447, 484, 535)
+
+    /** Post-beta Wave 2 Singles Psyshock defense-swap move IDs (Psyshock, Psystrike, Secret Sword). */
+    val fixedSingleHitPsyshockMoveIds: Set<Int> = setOf(473, 540, 548)
+
+    /** Post-beta Wave 2 Singles cross-stat attack move IDs (Foul Play 492, Body Press 704). */
+    val fixedSingleHitCrossStatAttackMoveIds: Set<Int> = setOf(492, 704)
 
     /**
      * Reflect-damage moves (Counter 68, Mirror Coat 243, Metal Burst 368) remain explicitly refused:
@@ -361,6 +379,23 @@ object HnsMoveMechanicsRegistry {
             return HnsMoveMechanicsEntry(moveId, Hns205MoveEffects.effectById[moveId],
                 HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_SITUATIONAL,
                 "Pinned Singles situational hit with explicit damageScope caveat for unforecasted turn conditions.")
+        }
+        if (moveId in fixedSingleHitWeightScaledMoveIds) {
+            val resolvedEffect = Hns205MoveEffects.effectById[moveId]
+                ?: if (moveId == 67) "EFFECT_LOW_KICK" else null
+            return HnsMoveMechanicsEntry(moveId, resolvedEffect,
+                HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_WEIGHT_SCALED,
+                "Pinned Singles weight-scaled hit; requires authoritative live species weights and models Heavy/Light Metal and Float Stone.")
+        }
+        if (moveId in fixedSingleHitPsyshockMoveIds) {
+            return HnsMoveMechanicsEntry(moveId, Hns205MoveEffects.effectById[moveId],
+                HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_PSYSHOCK,
+                "Pinned Singles Special hit targeting physical Defense (swapped by Wonder Room); usesDefStat abilities follow source CalcDefenseStat.")
+        }
+        if (moveId in fixedSingleHitCrossStatAttackMoveIds) {
+            return HnsMoveMechanicsEntry(moveId, Hns205MoveEffects.effectById[moveId],
+                HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_CROSS_STAT_ATTACK,
+                "Pinned Singles cross-stat attack hit (Foul Play reads defender Attack/stage; Body Press reads attacker Defense/stage).")
         }
         if (moveId in deferredIncomingDamageMoveIds) {
             return HnsMoveMechanicsEntry(moveId, Hns205MoveEffects.effectById[moveId] ?: "EFFECT_REFLECT_DAMAGE",

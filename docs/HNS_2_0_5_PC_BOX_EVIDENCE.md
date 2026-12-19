@@ -52,6 +52,8 @@ Verified with production `pokemon_read_pc_box_gba()` against the official `Relea
 | 0 | 0 | 3100 | `0x020124F0` | `0x02009F10` | `+76` (exact match) | `PC_BOX_AVAILABLE` (`14/14` boxes, `currentBox=0`, `30` slots/box, `0` failed, `0` phantom slots) | `PC_BOX_UNREADABLE` |
 | 1 | 60 | 3160 | `0x020124E8` | `0x02009F08` | `+68` (exact match) | `PC_BOX_AVAILABLE` (`14/14` boxes, `currentBox=0`, `30` slots/box, `0` failed, `0` phantom slots) | `PC_BOX_UNREADABLE` |
 
+Note: Both fresh-boot runtime captures probe an empty PC storage (`occupied_slots: 0` across all 14 boxes); non-empty Expansion 80-byte `BoxPokemon` decryption (including Gen 3 starter and Gen 4+ species `> 411`) is verified by ROM-free C fixtures in `native/tests/test_memory_fixture.c` and `native/tests/test_pokemon_reader.c`.
+
 ---
 
 ## 4. Native Reader & UI Fail-Closed Contract

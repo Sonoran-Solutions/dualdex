@@ -100,8 +100,8 @@ static void synthetic(unsigned layout) {
     mon(ewram + layouts[layout].party, hns ? 1001 : 25, hns);
     mon(ewram + layouts[layout].enemy, 19, hns);
     if (hns) {
-        put32(iwram + 0x41D8, 0x020124A8u + 88);
-        location(0x124A8 + 88, true);
+        put32(iwram + 0x41D8, 0x020124A4u + 92);
+        location(0x124A4 + 92, true);
         iwram[0x6011] = 2; /* gMain.inBattle, bit 1. */
         ewram[0xB0] = 2; /* Wild single; outcome/type flags are zero. */
         ewram[0x238] = 0; ewram[0x239] = 1;
@@ -199,14 +199,14 @@ static void test_pointers(void) {
     const uint32_t shifts[] = {0, 4, 88, 124};
     for (unsigned i = 0; i < sizeof(shifts) / sizeof(shifts[0]); i++) {
         synthetic(2);
-        memset(ewram + 0x124A8, 0, 256);
-        location(0x124A8 + shifts[i], true);
-        put32(iwram + 0x41D8, 0x020124A8u + shifts[i]);
+        memset(ewram + 0x124A4, 0, 256);
+        location(0x124A4 + shifts[i], true);
+        put32(iwram + 0x41D8, 0x020124A4u + shifts[i]);
         CHECK(replay(2).location.x == 100);
     }
     const uint32_t invalid[] = {
         0, 0x08000000, 0x030041D8, 0xFFFFFFFF, 0x02000000,
-        0x020124A4, 0x020124A9, 0x020124AA, 0x02012528, 0x0203FFFC, 0x02040000
+        0x020124A0, 0x020124A5, 0x020124A6, 0x02012524, 0x0203FFFC, 0x02040000
     };
     for (unsigned i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
         synthetic(2);

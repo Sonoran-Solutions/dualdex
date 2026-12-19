@@ -1517,6 +1517,125 @@ static void test_hns_pc_box_replay(void) {
     checks++;
 }
 
+static void rowe_write_slot_76(
+    uint8_t* dst, uint32_t pid, uint32_t otid, uint16_t species, uint8_t form,
+    uint8_t nature, uint32_t exp, uint16_t move1, uint8_t level, uint16_t hp, uint16_t max_hp
+) {
+    memset(dst, 0, 76);
+    put32(dst + 0x00, pid);
+    put32(dst + 0x04, otid);
+    dst[0x08] = 0xCC; dst[0x09] = 0xD9; dst[0x0A] = 0xFF; /* "Re" */
+    put32(dst + 0x14, ((uint32_t)move1 & 0x3FFu) | ((exp & 0x1FFFFFu) << 10));
+    put32(dst + 0x1C, ((uint32_t)species & 0xFFFu) | (((uint32_t)form & 0x1Fu) << 12));
+    dst[0x27] = (uint8_t)((nature & 0x1Fu) << 2);
+    dst[0x34] = 35;
+    dst[0x3C] = level;
+    put16(dst + 0x3E, hp);
+    put16(dst + 0x40, max_hp);
+    put16(dst + 0x42, 20);
+    put16(dst + 0x44, 20);
+    put16(dst + 0x46, 20);
+    put16(dst + 0x48, 20);
+    put16(dst + 0x4A, 20);
+}
+
+/* R.O.W.E. v2.1.9.1 ROM-free live battle, non-KO turn guard, UI, teardown, and 21x30x52 PC Box replay. */
+static void test_rowe_live_battle_ui_and_pc_box_fixtures(void) {
+    const GameMemoryConfig* cfg = pokemon_get_game_config(GAME_ROWE_2_1_9_1);
+    CHECK(cfg != NULL);
+    memset(ewram, 0, sizeof(ewram));
+    memset(iwram, 0, sizeof(iwram));
+
+    /* Player party (1 mon: Galarian Farfetch'd #1574) and Enemy party (wild Poochyena #261; gEnemyPartyCount stays 0) */
+    ewram[0x25125] = 1;
+    ewram[0x25126] = 0;
+    rowe_write_slot_76(ewram + 0x25128, 0x95B2B288u, 0xEC9FF0CAu, 1574, 0, 4, 1200, 33, 10, 29, 29);
+    rowe_write_slot_76(ewram + 0x252F0, 0xF66033A3u, 0xEC9FF0CAu, 261, 0, 2, 300, 33, 5, 18, 18);
+
+    /* Active 96-byte gBattleMons[0..1] (species:11 bitfield 0x0E26 -> 1574 with bit 11 set) */
+    uint8_t* bm0 = ewram + 0x24C10;
+    uint8_t* bm1 = ewram + 0x24C10 + 96;
+    put16(bm0 + 0x00, 0x0E26u);
+    put16(bm0 + 0x2A, 25u);
+    put32(bm0 + 0x4C, 0x95B2B288u);
+    put32(bm0 + 0x58, 0xEC9FF0CAu);
+    put16(bm1 + 0x00, 261u);
+    put16(bm1 + 0x2A, 12u);
+    put32(bm1 + 0x4C, 0xF66033A3u);
+    put32(bm1 + 0x58, 0xEC9FF0CAu);
+
+    /* Battle globals + non-KO turn guard (gCurrentTurnActionNumber=2 vs gAbsentBattlerFlags=0) */
+    put32(ewram + 0x24B6C, 0x00000004u);
+    ewram[0x24BF8] = 2;
+    put16(ewram + 0x24BFA, 0);
+    put16(ewram + 0x24BFC, 0);
+    ewram[0x24C02] = 0;
+    ewram[0x24C03] = 1;
+    ewram[0x24C0E] = 2; /* gCurrentTurnActionNumber stepped during Turn 1 */
+    ewram[0x24DBD] = 0; /* real gAbsentBattlerFlags stays 0 */
+    ewram[0x24F32] = 0; /* gBattleOutcome */
+    iwram[0x2B90 + 0x439] = 0x02; /* gMain.inBattle bit 1 */
+    put32(iwram + 0x4A64, 0x08040E49u); /* HandleTurnActionSelectionState */
+    put32(iwram + 0x4AD0, 0x08075791u); /* HandleInputChooseAction */
+    ewram[0x250B4] = 1; /* BAG */
+    ewram[0x250B8] = 0;
+
+    /* PC Box storage at ASLR-shifted 0x02029A9C + 120 = 0x02029B14, box 0 slot 3 = Alolan Rattata #1551 */
+    put32(iwram + 0x4B04, 0x02029B14u);
+    ewram[0x29B14 + 0] = 0;
+    uint8_t box_slot[76];
+    rowe_write_slot_76(box_slot, 0x10203040u, 0xEC9FF0CAu, 1551, 1, 12, 8888, 33, 0, 0, 0);
+    memcpy(ewram + 0x29B14 + 4 + 3 * 52, box_slot, 52);
+
+    pokemon_reader_reset();
+    unbound_load();
+    const uint8_t* mem = memory_fixture_ewram(&fixture);
+    CHECK(mem != NULL);
+
+    BattleStateRaw battle;
+    PartySnapshot player, enemy;
+    ActiveEnemyInfo info;
+    CHECK(pokemon_read_battle_lifecycle(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &battle) ==
+          BATTLE_LIFECYCLE_ACTIVE);
+    CHECK(battle.kind == BATTLE_KIND_WILD_SINGLE);
+    CHECK(pokemon_read_battle_presence_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg) == 1);
+    CHECK(pokemon_read_player_party_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &player) == 1);
+    CHECK(player.active_battler_known && player.active_battler_slot == 0 && player.members[0].current_hp == 25);
+    CHECK(pokemon_read_enemy_party_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &enemy) == 1);
+    CHECK(enemy.active_battler_known && enemy.active_battler_slot == 0 &&
+          enemy.members[0].species == 261 && enemy.members[0].current_hp == 12);
+    CHECK(pokemon_resolve_active_enemy(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, NULL, &info) ==
+          ACTIVE_ENEMY_SLOT && info.party_slot == 0 && info.battler_index == 1 && !info.fainted);
+
+    uint32_t ui = pokemon_read_battle_ui_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg);
+    CHECK((ui & 0xFu) == 1u && ((ui >> 8) & 0xFu) == 2u && ((ui >> 12) & 0xFu) == 1u);
+
+    put32(iwram + 0x4A64, 0x080433C1u); /* RunTurnActions */
+    unbound_load();
+    ui = pokemon_read_battle_ui_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg);
+    CHECK((ui & 0xFu) == 7u);
+
+    /* Post-exit teardown suppresses stale gBattleMons and gEnemyParty */
+    iwram[0x2B90 + 0x439] = 0x00;
+    ewram[0x24F32] = 4;
+    unbound_load();
+    CHECK(pokemon_read_battle_lifecycle(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &battle) ==
+          BATTLE_LIFECYCLE_INACTIVE);
+    CHECK(pokemon_read_battle_presence_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg) == 0);
+    CHECK(pokemon_read_enemy_party_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &enemy) == 0);
+    CHECK(pokemon_resolve_active_enemy(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, NULL, &info) ==
+          ACTIVE_ENEMY_NONE_ACTIVE);
+
+    /* PC Box replay across ASLR-shifted base + bounds refusal */
+    PcBoxRawSnapshot pc;
+    CHECK(pokemon_read_pc_box_gba(memory_fixture_read, &fixture, GAME_ROWE_2_1_9_1, -1, &pc) == PC_BOX_AVAILABLE);
+    CHECK(pc.box_count == 21 && pc.slot_count == 30 && pc.current_box == 0 && pc.box_index == 0);
+    CHECK(pc.slots[3].mon.is_valid && pc.slots[3].mon.species == 1551 && pc.slots[3].mon.raw_form == 1);
+    CHECK(!pc.slots[0].mon.is_valid);
+    CHECK(pokemon_read_pc_box_gba(memory_fixture_read, &fixture, GAME_ROWE_2_1_9_1, 21, &pc) == PC_BOX_UNREADABLE);
+    checks++;
+}
+
 int main(int argc, char** argv) {
     if (argc == 5 && strcmp(argv[1], "--replay") == 0) {
         GbaGameId game = strcmp(argv[2], "firered") == 0 ? GAME_FIRERED :
@@ -1545,7 +1664,7 @@ int main(int argc, char** argv) {
     CHECK(atexit(cleanup) == 0);
     regions[0] = (MemoryFixtureRegion){DUALDEX_GBA_EWRAM_BASE, ewram_path};
     regions[1] = (MemoryFixtureRegion){DUALDEX_GBA_IWRAM_BASE, iwram_path};
-    test_replay(); test_bad_content(); test_pointers(); test_loading(); test_unsupported(); test_pc_box_replay(); test_vanilla_battle_ui_and_lifecycle(); test_wave2_vanilla_inplace_replay(); test_wave2_expansion_replay(); test_unbound_battle_and_location_fixtures(); test_wave2_cfru_pack_fixtures(); test_cfru_25box_pc_box_replay(); test_hns_pc_box_replay();
+    test_replay(); test_bad_content(); test_pointers(); test_loading(); test_unsupported(); test_pc_box_replay(); test_vanilla_battle_ui_and_lifecycle(); test_wave2_vanilla_inplace_replay(); test_wave2_expansion_replay(); test_unbound_battle_and_location_fixtures(); test_wave2_cfru_pack_fixtures(); test_cfru_25box_pc_box_replay(); test_hns_pc_box_replay(); test_rowe_live_battle_ui_and_pc_box_fixtures();
     printf("Memory fixture replay: %u replay/rejection cases passed (all synthetic, ROM-free).\n", checks);
     return 0;
 }

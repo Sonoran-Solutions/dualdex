@@ -78,6 +78,7 @@ PARTY_BYTES = 6 * 100           # PARTY_SIZE x sizeof(struct Pokemon), legacy 10
 ROWE_76_PARTY_BYTES = 6 * 76    # PARTY_SIZE x ROWE_RAW_SLOT_BYTES, packed 76-byte player layout
 BOX_MON_BYTES = 80
 CFRU_COMPRESSED_BOX_MON_BYTES = 58
+ROWE_76_BOX_MON_BYTES = 52
 MAX_BOX_SLOTS = 30
 GEN3_SPECIES_COUNT = 412        # includes index 0 and excludes the egg sentinel
 GEN3_SPECIES_INFO_BYTES = 28
@@ -91,16 +92,14 @@ REQUIRED_TOP_LEVEL = ('schemaVersion', 'id', 'cSymbol', 'gameId', 'gameName', 'e
 # For non-ROWE76 configs, player/enemy party & count may be declared as either EWRAM offsets
 # (`*_offset`) or absolute GBA addresses (`*_gba_address`), checked in resolve().
 REQUIRED_FIELDS = ('player_party_policy', 'has_evs', 'has_ivs')
-# Packed 76-byte layout (PKMN_STORAGE_ROWE_76): player party + verified SaveBlock1 location
-# pointer path are permitted; enemy/battle/SaveBlock3/PC stay undeclared (fail-closed).
+# Packed 76-byte layout (PKMN_STORAGE_ROWE_76): player/enemy party (6 x 76B), verified SaveBlock1
+# location, verified 96-byte BattlePokemon/lifecycle/UI, and verified 52-byte PC Box are permitted;
+# gEnemyPartyCount (0 during wild battles) and H&S SaveBlock3 stay undeclared (fail-closed).
 ROWE_76_REQUIRED_FIELDS = ('player_party_offset', 'player_party_count_offset', 'storage_layout',
                            'player_party_policy', 'has_evs', 'has_ivs')
 ROWE_76_FORBIDDEN_FIELDS = (
-    'enemy_party_offset', 'enemy_party_count_offset',
-    'battle_mons_offset', 'battle_mons_size', 'battlers_count_offset',
-    'battle_type_flags_offset', 'battle_outcome_offset', 'main_struct_gba_address',
+    'enemy_party_count_offset',
     'save_block3_ptr_gba_address',
-    'pokemon_storage_ptr_gba_address',
 )
 VALUE_TAGS = {'ewram', 'iwram', 'gba', 'symbol', 'value'}
 
@@ -755,6 +754,14 @@ def check_consistency(where, config):
         if player <= count_off < player + ROWE_76_PARTY_BYTES:
             problem('party-count-inside-party',
                     f'player_party_count_offset 0x{count_off:X} lies inside the party array at 0x{player:X}')
+        enemy = get('enemy_party_offset')
+        if enemy is not None:
+            ewram_extent('enemy_party_offset', ROWE_76_PARTY_BYTES)
+            if abs(player - enemy) < ROWE_76_PARTY_BYTES:
+                problem('party-overlap', 'player_party_offset and enemy_party_offset overlap (6 x 76-byte parties)')
+            if enemy <= count_off < enemy + ROWE_76_PARTY_BYTES:
+                problem('party-count-inside-party',
+                        f'player_party_count_offset 0x{count_off:X} lies inside the enemy party array at 0x{enemy:X}')
     else:
         ewram_extent('player_party_offset', PARTY_BYTES)
         ewram_extent('enemy_party_offset', PARTY_BYTES)
@@ -880,8 +887,8 @@ def check_pc_storage(where, config, own_fields):
         fail(where, 'PC storage fields must be declared together')
     if pointer % 4 or base % 4 or window < 4 or window % 4:
         fail(where, 'PC storage pointer, base and ASLR window must be 4-byte aligned')
-    if stride not in (BOX_MON_BYTES, CFRU_COMPRESSED_BOX_MON_BYTES):
-        fail(where, f'pc_box_mon_stride must be {BOX_MON_BYTES} or {CFRU_COMPRESSED_BOX_MON_BYTES}')
+    if stride not in (BOX_MON_BYTES, CFRU_COMPRESSED_BOX_MON_BYTES, ROWE_76_BOX_MON_BYTES):
+        fail(where, f'pc_box_mon_stride must be {BOX_MON_BYTES}, {CFRU_COMPRESSED_BOX_MON_BYTES}, or {ROWE_76_BOX_MON_BYTES}')
     if not count or not 1 <= slots <= MAX_BOX_SLOTS:
         fail(where, f'PC box dimensions must be positive with at most {MAX_BOX_SLOTS} slots')
     if current >= mons or mons % 4:
@@ -909,6 +916,18 @@ def check_pc_storage(where, config, own_fields):
                 address + shift + GBA_ADDRESS_WIDTHS[name] - 1, 'rom'
             ):
                 fail(where, f'{name} and its revision shift must fit inside ROM')
+        return
+
+    if stride == ROWE_76_BOX_MON_BYTES:
+        layout = config.values.get('storage_layout')
+        if not layout or layout.text != 'PKMN_STORAGE_ROWE_76':
+            fail(where, '52-byte R.O.W.E. PC storage requires PKMN_STORAGE_ROWE_76')
+        if any(config.get(name) is not None for name in PC_BOX_SEGMENT_FIELDS):
+            fail(where, '52-byte R.O.W.E. PC storage must be contiguous and cannot declare extra segments')
+        if mons + count * slots * stride > size:
+            fail(where, 'PC box dimensions and offsets must fit inside pokemon_storage_size')
+        if shift or any(config.get(name) is not None for name in PC_SPECIES_FIELDS):
+            fail(where, '52-byte R.O.W.E. PC storage must omit vanilla Gen 3 ROM species tables and revision shift')
         return
 
     # CFRU 58-byte compressed PC storage (supports 1..4 non-contiguous EWRAM segments).

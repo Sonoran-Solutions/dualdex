@@ -50,7 +50,6 @@ BOOLEAN_FIELDS = (
 
 BATTLE_READ_GUARD_IDS = (
     "unbound",
-    "rowe",
 )
 
 
@@ -349,7 +348,7 @@ def verify_repository(root: Path) -> tuple[list[str], int]:
                     else:
                         seen_hashes[norm] = str(pid)
 
-    # Regression guard: unbound and rowe keep battleStateReadVerified=false; vanilla keeps interactive controls closed.
+    # Regression guard: unbound keeps battleStateReadVerified=false; vanilla & rowe keep interactive controls closed.
     for guarded_id in BATTLE_READ_GUARD_IDS:
         if guarded_id not in profiles_by_id:
             errors.append(f"Missing expected profile '{guarded_id}'")
@@ -357,9 +356,9 @@ def verify_repository(root: Path) -> tuple[list[str], int]:
             errors.append(f"Regression: '{guarded_id}' must keep battleStateReadVerified=false")
     if profiles_by_id.get("vanilla_firered", {}).get("battleUiVerified", False) is not False:
         errors.append("Regression: 'vanilla_firered' must keep battleUiVerified=false")
-    for vanilla_id in ("vanilla_firered", "vanilla_emerald"):
-        if profiles_by_id.get(vanilla_id, {}).get("interactiveControlsVerified", False) is not False:
-            errors.append(f"Regression: '{vanilla_id}' must keep interactiveControlsVerified=false")
+    for non_interactive_id in ("vanilla_firered", "vanilla_emerald", "rowe"):
+        if profiles_by_id.get(non_interactive_id, {}).get("interactiveControlsVerified", False) is not False:
+            errors.append(f"Regression: '{non_interactive_id}' must keep interactiveControlsVerified=false")
 
     # Cross-check against gamedata/gen3/*.json and native/include/pokemon_reader.h.
     header_path = root / "native/include/pokemon_reader.h"

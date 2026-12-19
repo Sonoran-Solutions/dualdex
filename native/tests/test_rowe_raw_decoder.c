@@ -346,14 +346,49 @@ static void test_rowe_saveblock1_location_replay(void) {
     }
 }
 
+static void test_box_slot_decoder(void) {
+    uint8_t slot76[SLOT];
+    invented(slot76, 0);
+
+    RoweRawSlot out;
+    CHECK(rowe_raw_decode_box_slot(slot76, ROWE_RAW_BOX_SLOT_BYTES, &out));
+    CHECK(out.pid == 0x82104365u && out.otid == 0xf0e1d2c3u);
+    CHECK(out.species == 0xdabu && out.form == 19u && out.nature == 27u);
+    CHECK(out.experience == 0x155555u);
+    CHECK(out.moves[0] == 1u && out.moves[1] == 0x155u && out.moves[2] == 0x2aau && out.moves[3] == 0x3ffu);
+    CHECK((out.bytes[0x27] & 0x80u) != 0);
+    /* Party-only tail bytes and stats stay zeroed for 52-byte BoxPokemon */
+    CHECK(out.level == 0 && out.hp == 0 && out.max_hp == 0 && out.attack == 0 && out.status == 0);
+    cleared(out.bytes + ROWE_RAW_BOX_SLOT_BYTES, SLOT - ROWE_RAW_BOX_SLOT_BYTES);
+
+    /* Input/output overlap and unaligned input */
+    CHECK(rowe_raw_decode_box_slot(out.bytes, ROWE_RAW_BOX_SLOT_BYTES, &out));
+    CHECK(out.species == 0xdabu && out.form == 19u);
+    uint8_t unaligned[ROWE_RAW_BOX_SLOT_BYTES + 1];
+    memcpy(unaligned + 1, slot76, ROWE_RAW_BOX_SLOT_BYTES);
+    CHECK(rowe_raw_decode_box_slot(unaligned + 1, ROWE_RAW_BOX_SLOT_BYTES, &out));
+    CHECK(out.species == 0xdabu);
+
+    /* Wrong lengths / NULL fail closed and zero output */
+    CHECK(!rowe_raw_decode_box_slot(slot76, ROWE_RAW_BOX_SLOT_BYTES - 1, &out));
+    cleared(&out, sizeof(out));
+    CHECK(rowe_raw_decode_box_slot(slot76, ROWE_RAW_BOX_SLOT_BYTES, &out));
+    CHECK(!rowe_raw_decode_box_slot(slot76, SLOT, &out));
+    cleared(&out, sizeof(out));
+    CHECK(!rowe_raw_decode_box_slot(NULL, ROWE_RAW_BOX_SLOT_BYTES, &out));
+    CHECK(!rowe_raw_decode_box_slot(slot76, ROWE_RAW_BOX_SLOT_BYTES, NULL));
+}
+
 int main(void) {
-    CHECK(ROWE_RAW_SLOT_BYTES == 76 && ROWE_RAW_PARTY_BYTES == 456 && ROWE_RAW_CAPACITY == 6);
+    CHECK(ROWE_RAW_BOX_SLOT_BYTES == 52 && ROWE_RAW_SLOT_BYTES == 76 &&
+          ROWE_RAW_PARTY_BYTES == 456 && ROWE_RAW_CAPACITY == 6);
     CHECK(ROWE_RAW_PLAYER_COUNT_ADDRESS == 0x02025125u && ROWE_RAW_PLAYER_PARTY_ADDRESS == 0x02025128u);
     CHECK(mkdtemp(directory)); CHECK(atexit(cleanup) == 0);
     CHECK(snprintf(ewram_path, sizeof(ewram_path), "%s/ewram.bin", directory) > 0);
     CHECK(snprintf(iwram_path, sizeof(iwram_path), "%s/iwram.bin", directory) > 0);
     test_fields_and_boundaries();
     test_lengths_nulls_and_clear();
+    test_box_slot_decoder();
     test_fixture_counts_reorder_and_scope();
     test_fixture_failures_and_coherence();
     test_rowe_saveblock1_location_replay();

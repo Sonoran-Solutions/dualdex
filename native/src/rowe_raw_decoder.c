@@ -14,6 +14,37 @@ static uint32_t le32(const uint8_t* p) {
            ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
+static void decode_rowe_box_fields(const uint8_t* bytes, RoweRawSlot* decoded) {
+    decoded->pid = le32(bytes);
+    decoded->otid = le32(bytes + 4);
+    memcpy(decoded->nickname, bytes + 8, sizeof(decoded->nickname));
+    uint32_t word20 = le32(bytes + 0x14);
+    uint32_t word24 = le32(bytes + 0x18);
+    uint32_t word28 = le32(bytes + 0x1c);
+    decoded->moves[0] = (uint16_t)(word20 & 0x3ffu);
+    decoded->experience = (word20 >> 10) & 0x1fffffu;
+    decoded->moves[1] = (uint16_t)(word24 & 0x3ffu);
+    decoded->moves[2] = (uint16_t)((word24 >> 10) & 0x3ffu);
+    decoded->species = (uint16_t)(word28 & 0xfffu);
+    decoded->form = (uint8_t)((word28 >> 12) & 0x1fu);
+    decoded->moves[3] = (uint16_t)((word28 >> 17) & 0x3ffu);
+    decoded->nature = (uint8_t)((bytes[0x27] >> 2) & 0x1fu);
+}
+
+bool rowe_raw_decode_box_slot(const uint8_t* bytes, size_t length, RoweRawSlot* out) {
+    if (!out) return false;
+    if (!bytes || length != ROWE_RAW_BOX_SLOT_BYTES) {
+        memset(out, 0, sizeof(*out));
+        return false;
+    }
+    RoweRawSlot decoded;
+    memset(&decoded, 0, sizeof(decoded));
+    memcpy(decoded.bytes, bytes, ROWE_RAW_BOX_SLOT_BYTES);
+    decode_rowe_box_fields(bytes, &decoded);
+    memcpy(out, &decoded, sizeof(decoded));
+    return true;
+}
+
 bool rowe_raw_decode_slot(const uint8_t* bytes, size_t length, RoweRawSlot* out) {
     if (!out) return false;
     if (!bytes || length != ROWE_RAW_SLOT_BYTES) {
@@ -23,20 +54,7 @@ bool rowe_raw_decode_slot(const uint8_t* bytes, size_t length, RoweRawSlot* out)
     RoweRawSlot decoded;
     memset(&decoded, 0, sizeof(decoded));
     memcpy(decoded.bytes, bytes, ROWE_RAW_SLOT_BYTES);
-    decoded.pid = le32(bytes);
-    decoded.otid = le32(bytes + 4);
-    memcpy(decoded.nickname, bytes + 8, sizeof(decoded.nickname));
-    uint32_t word20 = le32(bytes + 0x14);
-    uint32_t word24 = le32(bytes + 0x18);
-    uint32_t word28 = le32(bytes + 0x1c);
-    decoded.moves[0] = (uint16_t)(word20 & 0x3ffu);
-    decoded.experience = (word20 >> 10) & 0x1fffffu;
-    decoded.moves[1] = (uint16_t)(word24 & 0x3ffu);
-    decoded.moves[2] = (uint16_t)((word24 >> 10) & 0x3ffu);
-    decoded.species = (uint16_t)(word28 & 0xfffu);
-    decoded.form = (uint8_t)((word28 >> 12) & 0x1fu);
-    decoded.moves[3] = (uint16_t)((word28 >> 17) & 0x3ffu);
-    decoded.nature = (uint8_t)((bytes[0x27] >> 2) & 0x1fu);
+    decode_rowe_box_fields(bytes, &decoded);
     memcpy(decoded.pp, bytes + 0x34, sizeof(decoded.pp));
     decoded.status = le32(bytes + 0x38);
     decoded.level = bytes[0x3c];

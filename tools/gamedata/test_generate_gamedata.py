@@ -472,7 +472,15 @@ class PcStorageTest(GamedataFixture):
                          (0x030041DC, 0x02009EC4, 128, 0x8560, 0, 4, 14, 30, 80))
         for species_field in g.PC_SPECIES_FIELDS:
             self.assertIsNone(cfg.get(species_field))
-        for game in ('ghost_grey', 'leafgreen', 'rowe_2_1_9_1'):
+        with self.subTest(game='rowe_2_1_9_1'):
+            cfg = self.resolved('rowe_2_1_9_1')
+            self.assertEqual(tuple(cfg.get(name) for name in g.PC_STORAGE_FIELDS),
+                             (0x03004B04, 0x02029A9C, 128, 0x80D0, 0, 4, 21, 30, 52))
+            for seg_field in g.PC_BOX_SEGMENT_FIELDS:
+                self.assertIsNone(cfg.get(seg_field))
+            for species_field in g.PC_SPECIES_FIELDS:
+                self.assertIsNone(cfg.get(species_field))
+        for game in ('ghost_grey', 'leafgreen'):
             with self.subTest(game=game):
                 self.assertIsNone(self.resolved(game).get('pokemon_storage_ptr_gba_address'))
 
@@ -483,7 +491,7 @@ class PcStorageTest(GamedataFixture):
 
     def test_cfru_compressed_pc_storage_validation(self):
         for field, value, error in (
-            ('pc_box_mon_stride', 57, 'pc_box_mon_stride must be 80 or 58'),
+            ('pc_box_mon_stride', 57, 'pc_box_mon_stride must be 80, 58, or 52'),
             ('pokemon_storage_aslr_range', 8, 'requires a fixed EWRAM base'),
             ('storage_layout', 'PKMN_STORAGE_VANILLA_GEN3', 'requires PKMN_STORAGE_CFRU'),
             ('pc_box_species_info_gba_address', {'gba': '0x08254784'}, 'must omit vanilla Gen 3 ROM species tables'),
@@ -614,12 +622,36 @@ class CliTest(GamedataFixture):
 
 
 class Rowe76LayoutTest(GamedataFixture):
-    def test_rowe_2_1_9_1_config_resolves_76_byte_player_and_saveblock1_location(self):
+    def test_rowe_2_1_9_1_config_resolves_76_byte_player_battle_ui_and_pc_storage(self):
         cfg = self.resolved('rowe_2_1_9_1')
         self.assertEqual(cfg.game_id, 'GAME_ROWE_2_1_9_1')
         self.assertEqual(cfg.c_symbol, 'CONFIG_ROWE_2_1_9_1')
         self.assertEqual(cfg.get('player_party_count_offset'), 0x25125)
         self.assertEqual(cfg.get('player_party_offset'), 0x25128)
+        self.assertEqual(cfg.get('enemy_party_offset'), 0x252F0)
+        self.assertIsNone(cfg.get('enemy_party_count_offset'))
+        self.assertEqual(cfg.get('battle_mons_offset'), 0x24C10)
+        self.assertEqual(cfg.get('battle_mons_size'), 96)
+        self.assertEqual(cfg.get('battle_mons_hp_offset'), 0x2A)
+        self.assertEqual(cfg.get('battle_mons_stat_stages_offset'), 0x18)
+        self.assertEqual(cfg.get('battlers_count_offset'), 0x24BF8)
+        self.assertEqual(cfg.get('battler_party_indexes_offset'), 0x24BFA)
+        self.assertEqual(cfg.get('battler_positions_offset'), 0x24C02)
+        self.assertEqual(cfg.get('battle_type_flags_offset'), 0x24B6C)
+        self.assertEqual(cfg.get('battle_outcome_offset'), 0x24F32)
+        self.assertEqual(cfg.get('absent_battler_flags_offset'), 0x24DBD)
+        self.assertEqual(cfg.get('main_struct_gba_address'), 0x03002B90)
+        self.assertEqual(cfg.get('main_in_battle_byte_offset'), 0x439)
+        self.assertEqual(cfg.get('main_in_battle_bit'), 1)
+        self.assertEqual(cfg.get('battle_main_func_gba_address'), 0x03004A64)
+        self.assertEqual(cfg.get('action_selection_func_ptr'), 0x08040E49)
+        self.assertEqual(cfg.get('run_turn_actions_func_ptr'), 0x080433C1)
+        self.assertEqual(cfg.get('battler_controller_funcs_gba_address'), 0x03004AD0)
+        self.assertEqual(cfg.get('action_selection_cursor_gba_address'), 0x020250B4)
+        self.assertEqual(cfg.get('move_selection_cursor_gba_address'), 0x020250B8)
+        self.assertEqual(cfg.get('handle_input_choose_action_func_ptr'), 0x08075791)
+        self.assertEqual(cfg.get('handle_input_choose_move_func_ptr'), 0x080760B1)
+        self.assertEqual(cfg.get('controller_wait_for_string_func_ptr'), 0x08077EF5)
         self.assertEqual(cfg.get('save_block1_ptr_gba_address'), 0x03004AFC)
         self.assertEqual(cfg.get('save_block1_base_gba_address'), 0x0202642C)
         self.assertEqual(cfg.get('save_block1_aslr_range'), 128)
@@ -627,23 +659,41 @@ class Rowe76LayoutTest(GamedataFixture):
         self.assertEqual(cfg.get('save_block1_pos_offset'), 0)
         self.assertEqual(cfg.get('save_block1_location_offset'), 4)
         self.assertEqual(cfg.get('save_block1_escape_warp_offset'), 0x24)
+        self.assertEqual(cfg.get('pokemon_storage_ptr_gba_address'), 0x03004B04)
+        self.assertEqual(cfg.get('pokemon_storage_base_gba_address'), 0x02029A9C)
+        self.assertEqual(cfg.get('pokemon_storage_aslr_range'), 128)
+        self.assertEqual(cfg.get('pokemon_storage_size'), 0x80D0)
+        self.assertEqual(cfg.get('pc_box_current_offset'), 0)
+        self.assertEqual(cfg.get('pc_box_mons_offset'), 4)
+        self.assertEqual(cfg.get('pc_box_count'), 21)
+        self.assertEqual(cfg.get('pc_box_slots'), 30)
+        self.assertEqual(cfg.get('pc_box_mon_stride'), 52)
         self.assertEqual(cfg.values['storage_layout'].text, 'PKMN_STORAGE_ROWE_76')
         self.assertEqual(cfg.values['player_party_policy'].text, 'PARTY_DISCOVERY_AUTHORITATIVE_STATIC')
         for forbidden in g.ROWE_76_FORBIDDEN_FIELDS:
             self.assertIsNone(cfg.get(forbidden))
 
-    def test_rowe_76_rejects_enemy_battle_pc_and_heuristic_policy(self):
+    def test_rowe_76_rejects_forbidden_fields_overlap_and_heuristic_policy(self):
         self.set_field('rowe_2_1_9_1', 'player_party_policy', 'PARTY_DISCOVERY_HEURISTIC')
         self.assert_rejected(r'PKMN_STORAGE_ROWE_76 requires PARTY_DISCOVERY_AUTHORITATIVE_STATIC')
         shutil.copy(g.CONFIG_DIR / 'rowe_2_1_9_1.json', self.dir / 'rowe_2_1_9_1.json')
-        self.set_field('rowe_2_1_9_1', 'enemy_party_offset', {'ewram': '0x252F0'})
-        self.assert_rejected(r'PKMN_STORAGE_ROWE_76 must leave enemy_party_offset undeclared')
+        self.set_field('rowe_2_1_9_1', 'enemy_party_count_offset', {'ewram': '0x25126'})
+        self.assert_rejected(r'PKMN_STORAGE_ROWE_76 must leave enemy_party_count_offset undeclared')
+        shutil.copy(g.CONFIG_DIR / 'rowe_2_1_9_1.json', self.dir / 'rowe_2_1_9_1.json')
+        self.set_field('rowe_2_1_9_1', 'save_block3_ptr_gba_address', {'gba': '0x03004B08'})
+        self.assert_rejected(r'PKMN_STORAGE_ROWE_76 must leave save_block3_ptr_gba_address undeclared')
+        shutil.copy(g.CONFIG_DIR / 'rowe_2_1_9_1.json', self.dir / 'rowe_2_1_9_1.json')
+        self.set_field('rowe_2_1_9_1', 'enemy_party_offset', {'ewram': '0x25200'})
+        self.assert_rejected(r'overlap \(6 x 76-byte parties\)')
         shutil.copy(g.CONFIG_DIR / 'rowe_2_1_9_1.json', self.dir / 'rowe_2_1_9_1.json')
         self.set_field('rowe_2_1_9_1', 'player_party_offset', {'ewram': '0x3FE39'})
         self.assert_rejected(r'runs past the end of EWRAM')
         shutil.copy(g.CONFIG_DIR / 'rowe_2_1_9_1.json', self.dir / 'rowe_2_1_9_1.json')
         self.set_field('rowe_2_1_9_1', 'player_party_offset', {'ewram': '0x3FE38'})
         self.assertEqual(self.resolved('rowe_2_1_9_1').get('player_party_offset'), 0x3FE38)
+        shutil.copy(g.CONFIG_DIR / 'rowe_2_1_9_1.json', self.dir / 'rowe_2_1_9_1.json')
+        self.set_field('emerald', 'pc_box_mon_stride', 52)
+        self.assert_rejected(r'52-byte R\.O\.W\.E\. PC storage requires PKMN_STORAGE_ROWE_76')
 
 
 if __name__ == '__main__':

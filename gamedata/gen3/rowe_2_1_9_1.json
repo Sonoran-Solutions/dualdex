@@ -6,17 +6,17 @@
   "gameName": "Pokemon R.O.W.E. v2.1.9.1",
   "evidence": [
     "Exact-release ROM identity: Pokemon R.O.W.E. v2.1.9.1 Experimental, 33,554,432 bytes, CRC32 ad252fd3, SHA-256 fdf6a69e9556efd4b7ff96829c0fba85072e6d91c3ec96faed744765c4a772d3 (tools/rom-evidence/evidence/patch-identity.json).",
-    "docs/ROWE_2_1_9_1_RELEASE_EVIDENCE.md: embedded symbols gPlayerPartyCount 0x02025125, gPlayerParty 0x02025128, gSaveBlock1Ptr 0x03004AFC.",
-    "docs/ROWE_2_1_9_1_PARTY_LAYOUT_EVIDENCE.md and docs/ROWE_PLAYER_PARTY_ADAPTER_DESIGN.md: packed 76-byte unencrypted player party (6 slots, 456 bytes), five-read coherence protocol via rowe_raw_read_player_party.",
-    "docs/ROWE_LIVE_BATTLE_AND_LOCATION_EVIDENCE.md and tools/rom-evidence/evidence/rowe-phase0-runtime.json: SetSaveBlocksPointers (0x080b2c40) & MoveSaveBlocks_ResetHeap (0x080b2d6c) pin gSaveblock1 0x0202642C, ASLR mask 0x7C (range 128), sizeof(SaveBlock1) 0x35F0, verified across 2 jittered boots (Littleroot Town (0,9) -> Route 101 (0,16)) via pokemon_read_player_location_gba.",
-    "Enemy party, battle lifecycle, battle mons (96-byte struct with species:11 bitfield), SaveBlock3, and PC storage remain deliberately undeclared (zero) until a dedicated pokemon_reader.c decoder supports PKMN_STORAGE_ROWE_76 enemy/battle structs."
+    "docs/ROWE_2_1_9_1_RELEASE_EVIDENCE.md: embedded symbols gPlayerPartyCount 0x02025125, gPlayerParty 0x02025128, gEnemyParty 0x020252F0, gSaveBlock1Ptr 0x03004AFC, gMain 0x03002B90, gBattleTypeFlags 0x02024B6C, gBattlersCount 0x02024BF8, gBattlerPartyIndexes 0x02024BFA, gBattleMons 0x02024C10, gAbsentBattlerFlags 0x02024DBD, gBattleOutcome 0x02024F32, gActionSelectionCursor 0x020250B4, gMoveSelectionCursor 0x020250B8, gBattlerControllerFuncs 0x03004AD0.",
+    "docs/ROWE_2_1_9_1_PARTY_LAYOUT_EVIDENCE.md and docs/ROWE_PLAYER_PARTY_ADAPTER_DESIGN.md: packed 76-byte unencrypted party layout (6 slots, 456 bytes), five-read coherence protocol via rowe_raw_read_player_party.",
+    "docs/ROWE_LIVE_BATTLE_AND_LOCATION_EVIDENCE.md and tools/rom-evidence/evidence/rowe-phase0-runtime.json: SetSaveBlocksPointers (0x080b2c40) and MoveSaveBlocks_ResetHeap (0x080b2c90) pin gSaveblock1 0x0202642C (size 0x35F0) and gPokemonStoragePtr 0x03004B04 -> gPokemonStorage 0x02029A9C (size 0x80D0, ASLR mask 0x7C / range 128); GetBoxMonDataAt (0x08121b74) and GetBoxMonData (0x0809b120) pin 21 boxes x 30 slots x 52-byte BoxPokemon at +4; verified across 2 jittered boots.",
+    "docs/ROWE_LIVE_BATTLE_AND_LOCATION_EVIDENCE.md: 2-boot jittered wild battle, full non-KO turn (gCurrentTurnActionNumber 0x02024C0E [0,1,2] vs gAbsentBattlerFlags 0x02024DBD [0]), opponent KO (outcome 0->1), RUN teardown (outcome 0->4, gMain.inBattle 2->0), 96-byte BattlePokemon (species:11 at +0x00, hp +0x2A, personality +0x4C, otId +0x58), gBattlerPositions 0x02024C02, gBattleMainFunc 0x03004A64 (HandleTurnActionSelectionState 0x08040E49, RunTurnActions 0x080433C1), HandleInputChooseAction 0x08075791, HandleInputChooseMove 0x080760B1, and CompleteOnInactiveTextPrinter 0x08077EF5."
   ],
   "notes": [
     "Deliberately a root config (no base): R.O.W.E. v2.1.9.1 uses a packed 76-byte unencrypted",
-    "player party layout (PKMN_STORAGE_ROWE_76) that is binary-incompatible with the legacy",
-    "100-byte Gen III / pokeemerald-expansion encrypted parser.",
-    "Player party reads and SaveBlock1 pointer-resolved location reads are authorized;",
-    "enemy, battle, and PC pointers stay zeroed so non-player battle/PC reads fail closed."
+    "party layout (PKMN_STORAGE_ROWE_76) and a 52-byte BoxPokemon PC layout that are",
+    "binary-incompatible with the legacy 100-byte / 80-byte Gen III encrypted parsers.",
+    "gEnemyPartyCount (0x02025126) remains 0 during wild battles and stays deliberately undeclared;",
+    "enemy party reads publish mapped, PID+OTID-verified opponent battlers through read_rowe_enemy_party."
   ],
   "fields": {
     "player_party_offset": {
@@ -27,6 +27,83 @@
       "ewram": "0x25125",
       "note": "gPlayerPartyCount (u8, 0..6; 0x02025125)"
     },
+    "enemy_party_offset": {
+      "ewram": "0x252F0",
+      "note": "gEnemyParty (6 x 76-byte packed slots = 456 bytes; 0x020252F0)"
+    },
+    "battle_mons_offset": {
+      "ewram": "0x24C10",
+      "note": "gBattleMons[4] (4 x 96-byte struct BattlePokemon with species:11 at +0x00; 0x02024C10)"
+    },
+    "battle_mons_size": 96,
+    "battle_mons_hp_offset": "0x2A",
+    "battle_mons_stat_stages_offset": "0x18",
+    "battler_party_indexes_offset": {
+      "ewram": "0x24BFA",
+      "note": "gBattlerPartyIndexes[4] (4 x u16; 0x02024BFA)"
+    },
+    "battlers_count_offset": {
+      "ewram": "0x24BF8",
+      "note": "gBattlersCount (u8; 0x02024BF8)"
+    },
+    "battle_type_flags_offset": {
+      "ewram": "0x24B6C",
+      "note": "gBattleTypeFlags (u32; 0x02024B6C)"
+    },
+    "battle_outcome_offset": {
+      "ewram": "0x24F32",
+      "note": "gBattleOutcome (u8; 0x02024F32)"
+    },
+    "battler_positions_offset": {
+      "ewram": "0x24C02",
+      "note": "gBattlerPositions[4] (4 x u8; 0x02024C02, verified via BattleInit 0x08033684 and 2-boot live probe)"
+    },
+    "absent_battler_flags_offset": {
+      "ewram": "0x24DBD",
+      "note": "gAbsentBattlerFlags (u8; 0x02024DBD, embedded symbol, 0 throughout non-KO turn)"
+    },
+    "battle_main_func_gba_address": {
+      "gba": "0x03004A64",
+      "note": "gBattleMainFunc in IWRAM (verified via 0x0803ce00 and 2-boot live battle)"
+    },
+    "action_selection_func_ptr": {
+      "gba": "0x08040E49",
+      "note": "HandleTurnActionSelectionState (Thumb pointer; 2-boot live verified)"
+    },
+    "run_turn_actions_func_ptr": {
+      "gba": "0x080433C1",
+      "note": "RunTurnActions (Thumb pointer; 2-boot live verified during Turn 1 execution)"
+    },
+    "battler_controller_funcs_gba_address": {
+      "gba": "0x03004AD0",
+      "note": "gBattlerControllerFuncs[4] in IWRAM (embedded symbol 0x03004ad0)"
+    },
+    "action_selection_cursor_gba_address": {
+      "gba": "0x020250B4",
+      "note": "gActionSelectionCursor[4] in EWRAM (embedded symbol 0x020250b4; transitions [0,1,3,2,0])"
+    },
+    "move_selection_cursor_gba_address": {
+      "gba": "0x020250B8",
+      "note": "gMoveSelectionCursor[4] in EWRAM (embedded symbol 0x020250b8; transitions [0,1,0])"
+    },
+    "handle_input_choose_action_func_ptr": {
+      "gba": "0x08075791",
+      "note": "HandleInputChooseAction (Thumb pointer; 2-boot live verified)"
+    },
+    "handle_input_choose_move_func_ptr": {
+      "gba": "0x080760B1",
+      "note": "HandleInputChooseMove (Thumb pointer; 2-boot live verified)"
+    },
+    "controller_wait_for_string_func_ptr": {
+      "gba": "0x08077EF5",
+      "note": "CompleteOnInactiveTextPrinter / Controller_WaitForString (Thumb pointer; 2-boot live verified)"
+    },
+    "main_struct_gba_address": {
+      "gba": "0x03002B90",
+      "note": "gMain in IWRAM (embedded symbol 0x03002b90)"
+    },
+    "main_in_battle_byte_offset": "0x439",
+    "main_in_battle_bit": 1,
     "save_block1_ptr_gba_address": {
       "gba": "0x03004AFC",
       "note": "gSaveBlock1Ptr in IWRAM (embedded symbol 0x03004afc)"
@@ -40,6 +117,21 @@
     "save_block1_pos_offset": 0,
     "save_block1_location_offset": 4,
     "save_block1_escape_warp_offset": "0x24",
+    "pokemon_storage_ptr_gba_address": {
+      "gba": "0x03004B04",
+      "note": "gPokemonStoragePtr in IWRAM (SetSaveBlocksPointers @ 0x080b2c62)"
+    },
+    "pokemon_storage_base_gba_address": {
+      "gba": "0x02029A9C",
+      "note": "Compiled gPokemonStorage base in EWRAM (SetSaveBlocksPointers @ 0x080b2c64)"
+    },
+    "pokemon_storage_aslr_range": 128,
+    "pokemon_storage_size": "0x80D0",
+    "pc_box_current_offset": 0,
+    "pc_box_mons_offset": 4,
+    "pc_box_count": 21,
+    "pc_box_slots": 30,
+    "pc_box_mon_stride": 52,
     "storage_layout": "PKMN_STORAGE_ROWE_76",
     "player_party_policy": "PARTY_DISCOVERY_AUTHORITATIVE_STATIC",
     "has_evs": true,

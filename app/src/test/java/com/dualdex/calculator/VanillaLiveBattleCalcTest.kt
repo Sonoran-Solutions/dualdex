@@ -393,9 +393,24 @@ class VanillaLiveBattleCalcTest {
         assertTrue("Expansion-domain item ID 442 must refuse", expansionItem is CalcRequestOutcome.Refused)
         assertTrue(CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN in (expansionItem as CalcRequestOutcome.Refused).verdict.blockingLimitations)
 
+        val upperLegacy = CalcRequestBoundary.build(
+            profile = bundledProfile("emerald_legacy"),
+            trust = exactTrust(bundledProfile("emerald_legacy")),
+            attacker = CalcInputPreparation.fromLiveBattler(okP, "TORCHIC"),
+            defender = CalcInputPreparation.fromLiveBattler(okE.copy(species = 288), "ZIGZAGOON"),
+            move = CalcMoveInput("Flamethrower"),
+            field = CalcFieldInput(gameType = CalcGameTypes.SINGLES),
+            activeBattle = true, battlePresence = BattlePresence.OBSERVED,
+            livePlayerBattler = okP, liveEnemyBattler = okE.copy(species = 288)
+        )
+        assertTrue("Uppercase ROM species names should canonicalize cleanly", upperLegacy is CalcRequestOutcome.Ready)
+        val upperReady = upperLegacy as CalcRequestOutcome.Ready
+        assertEquals("Torchic", upperReady.request.attacker.species)
+        assertEquals("Zigzagoon", upperReady.request.defender.species)
+
         val spoofSpecies = CalcRequestBoundary.build(
             profile = em, trust = trust,
-            attacker = CalcInputPreparation.fromLiveBattler(okP, "Snorlax"),
+            attacker = CalcInputPreparation.fromLiveBattler(okP, "Mewtwo"),
             defender = CalcInputPreparation.fromLiveBattler(okE, "Snorlax"),
             move = CalcMoveInput("Flamethrower"), field = CalcFieldInput(gameType = CalcGameTypes.SINGLES),
             activeBattle = true, battlePresence = BattlePresence.OBSERVED,

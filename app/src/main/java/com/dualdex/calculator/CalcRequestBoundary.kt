@@ -1831,7 +1831,8 @@ object CalcRequestBoundary {
                         val lpTypes = lp.resolveTypes()?.map { it.displayName }
                         val leTypes = le.resolveTypes()?.map { it.displayName }
                         if (lpSpecies == null || leSpecies == null ||
-                            request.attacker.species != lpSpecies || request.defender.species != leSpecies ||
+                            !request.attacker.species.trim().equals(lpSpecies, ignoreCase = true) ||
+                            !request.defender.species.trim().equals(leSpecies, ignoreCase = true) ||
                             lpAbility == null || leAbility == null || !lpItemOk || !leItemOk ||
                             lpTypes.isNullOrEmpty() || leTypes.isNullOrEmpty()
                         ) {
@@ -1849,8 +1850,16 @@ object CalcRequestBoundary {
                         effectiveRequest = reconcileLiveBattleFieldState(
                             profile = profile,
                             request = request.copy(
-                                attacker = request.attacker.copy(ability = lpAbility, item = lpItem),
-                                defender = request.defender.copy(ability = leAbility, item = leItem)
+                                attacker = request.attacker.copy(
+                                    species = lpSpecies ?: request.attacker.species,
+                                    ability = lpAbility,
+                                    item = lpItem
+                                ),
+                                defender = request.defender.copy(
+                                    species = leSpecies ?: request.defender.species,
+                                    ability = leAbility,
+                                    item = leItem
+                                )
                             ),
                             livePlayerBattler = lp,
                             liveEnemyBattler = le,

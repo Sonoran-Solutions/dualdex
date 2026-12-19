@@ -2011,3 +2011,88 @@ Java_com_dualdex_emulator_LibretroHost_nativeRaNextUnlock(JNIEnv* env, jobject t
     }
     return result;
 }
+
+/* ---- Live Singles battler snapshot JNI bridge (CFRU, Expansion Trio, R.O.W.E.) ---- */
+#define LIVE_BATTLER_SNAPSHOT_TUPLE_LEN 42
+
+JNIEXPORT jintArray JNICALL
+Java_com_dualdex_pokemon_PokemonBridge_nativeReadLiveBattlerState(
+    JNIEnv* env,
+    jobject thiz,
+    jint game_id,
+    jint role
+) {
+    (void)thiz;
+    size_t ewram_sz = 0;
+    uint8_t* ewram = libretro_host_get_ewram(&ewram_sz);
+
+    LiveBattlerSnapshot snap;
+    memset(&snap, 0, sizeof(snap));
+    snap.status = LIVE_BATTLER_UNAVAILABLE;
+    snap.battler_index = -1;
+    snap.party_slot = -1;
+
+    bool ok = false;
+    if (ewram && ewram_sz > 0 &&
+        (role == (jint)LIVE_BATTLER_ROLE_PLAYER || role == (jint)LIVE_BATTLER_ROLE_OPPONENT)) {
+        const GameMemoryConfig* cfg = pokemon_get_game_config((GbaGameId)game_id);
+        if (cfg) {
+            ok = pokemon_read_live_battler_state_gba(
+                dualdex_jni_gba_read, NULL, ewram, ewram_sz, cfg,
+                (LiveBattlerRole)role, &snap);
+        }
+    }
+    if (!ok) {
+        if (snap.status != LIVE_BATTLER_AMBIGUOUS) {
+            snap.status = LIVE_BATTLER_UNAVAILABLE;
+            snap.battlers_count = 0;
+            snap.absent_battler_flags = 0;
+        }
+        snap.battler_index = -1;
+        snap.party_slot = -1;
+    }
+
+    jint values[LIVE_BATTLER_SNAPSHOT_TUPLE_LEN];
+    memset(values, 0, sizeof(values));
+    values[0]  = (jint)snap.status;
+    values[1]  = (jint)snap.battler_index;
+    values[2]  = (jint)snap.party_slot;
+    values[3]  = (jint)snap.battlers_count;
+    values[4]  = (jint)snap.absent_battler_flags;
+    values[5]  = (jint)snap.type_encoding;
+    values[6]  = (jint)snap.species;
+    values[7]  = (jint)snap.attack;
+    values[8]  = (jint)snap.defense;
+    values[9]  = (jint)snap.speed;
+    values[10] = (jint)snap.sp_attack;
+    values[11] = (jint)snap.sp_defense;
+    values[12] = (jint)snap.hp;
+    values[13] = (jint)snap.max_hp;
+    values[14] = (jint)snap.level;
+    values[15] = (jint)snap.item;
+    values[16] = (jint)snap.ability;
+    values[17] = (jint)snap.types[0];
+    values[18] = (jint)snap.types[1];
+    values[19] = (jint)snap.types[2];
+    values[20] = (jint)snap.status1;
+    for (int i = 0; i < 8; i++) {
+        values[21 + i] = (jint)snap.stat_stages[i];
+    }
+    values[29] = (jint)snap.personality;
+    values[30] = (jint)snap.ot_id;
+    for (int i = 0; i < 4; i++) {
+        values[31 + i] = (jint)snap.moves[i];
+    }
+    values[35] = snap.field_state_observed ? 1 : 0;
+    values[36] = (jint)snap.battle_weather;
+    values[37] = (jint)snap.field_statuses;
+    values[38] = (jint)snap.side_status;
+    values[39] = (jint)snap.statuses3;
+    values[40] = (jint)snap.statuses4;
+    values[41] = (jint)snap.extra_battle_flags;
+
+    jintArray result = (*env)->NewIntArray(env, LIVE_BATTLER_SNAPSHOT_TUPLE_LEN);
+    if (!result) return NULL;
+    (*env)->SetIntArrayRegion(env, result, 0, LIVE_BATTLER_SNAPSHOT_TUPLE_LEN, values);
+    return result;
+}

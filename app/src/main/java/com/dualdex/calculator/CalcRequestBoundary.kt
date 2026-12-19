@@ -67,7 +67,9 @@ object CalcRequestBoundary {
         playerBattlerState: com.dualdex.pokemon.hns.BattlerRuntimeObservation? = null,
         enemyBattlerState: com.dualdex.pokemon.hns.BattlerRuntimeObservation? = null,
         activeBattle: Boolean = false,
-        battlePresence: com.dualdex.battle.BattlePresence? = null
+        battlePresence: com.dualdex.battle.BattlePresence? = null,
+        livePlayerBattler: com.dualdex.pokemon.LiveBattlerSnapshot? = null,
+        liveEnemyBattler: com.dualdex.pokemon.LiveBattlerSnapshot? = null
     ): CalcRequestOutcome = authorize(
         profile = profile,
         trust = trust,
@@ -77,7 +79,9 @@ object CalcRequestBoundary {
         playerBattlerState = playerBattlerState,
         enemyBattlerState = enemyBattlerState,
         activeBattle = activeBattle,
-        battlePresence = battlePresence
+        battlePresence = battlePresence,
+        livePlayerBattler = livePlayerBattler,
+        liveEnemyBattler = liveEnemyBattler
     )
 
     /**
@@ -101,7 +105,9 @@ object CalcRequestBoundary {
         playerBattlerState: com.dualdex.pokemon.hns.BattlerRuntimeObservation? = null,
         enemyBattlerState: com.dualdex.pokemon.hns.BattlerRuntimeObservation? = null,
         activeBattle: Boolean = false,
-        battlePresence: com.dualdex.battle.BattlePresence? = null
+        battlePresence: com.dualdex.battle.BattlePresence? = null,
+        livePlayerBattler: com.dualdex.pokemon.LiveBattlerSnapshot? = null,
+        liveEnemyBattler: com.dualdex.pokemon.LiveBattlerSnapshot? = null
     ): CalcRequestOutcome {
         val prepared = CalcInputPreparation.prepare(
             attacker = attacker,
@@ -119,7 +125,9 @@ object CalcRequestBoundary {
             playerBattlerState = playerBattlerState,
             enemyBattlerState = enemyBattlerState,
             activeBattle = activeBattle,
-            battlePresence = battlePresence
+            battlePresence = battlePresence,
+            livePlayerBattler = livePlayerBattler,
+            liveEnemyBattler = liveEnemyBattler
         )
     }
 
@@ -139,7 +147,9 @@ object CalcRequestBoundary {
         playerBattlerState: com.dualdex.pokemon.hns.BattlerRuntimeObservation? = null,
         enemyBattlerState: com.dualdex.pokemon.hns.BattlerRuntimeObservation? = null,
         activeBattle: Boolean = false,
-        battlePresence: com.dualdex.battle.BattlePresence? = null
+        battlePresence: com.dualdex.battle.BattlePresence? = null,
+        livePlayerBattler: com.dualdex.pokemon.LiveBattlerSnapshot? = null,
+        liveEnemyBattler: com.dualdex.pokemon.LiveBattlerSnapshot? = null
     ): CalcRequestOutcome = authorize(
         profile = profile,
         trust = trust,
@@ -149,7 +159,9 @@ object CalcRequestBoundary {
         playerBattlerState = playerBattlerState,
         enemyBattlerState = enemyBattlerState,
         activeBattle = activeBattle,
-        battlePresence = battlePresence
+        battlePresence = battlePresence,
+        livePlayerBattler = livePlayerBattler,
+        liveEnemyBattler = liveEnemyBattler
     )
 
     /**
@@ -1474,6 +1486,193 @@ object CalcRequestBoundary {
         state.partySlot == participantPartySlot
 
     /**
+     * Authoritative observed battler count from verified non-H&S live `gBattleMons` snapshots
+     * (CFRU, pokeemerald-expansion Trio, R.O.W.E. 2.1.9.1).
+     *
+     * Gated strictly on exact ROM verification, [RomHackProfile.battleStateReadVerified], and
+     * [RuntimeRomTrust.mayReadBattleState]. Returns `2` only when both sides are OBSERVED with
+     * `battlersCount == 2`, `>= 4` when either side reports AMBIGUOUS or `battlersCount > 2`,
+     * and `null` otherwise (fail-closed).
+     */
+    private fun authoritativeObservedLiveBattlersCount(
+        profile: RomHackProfile,
+        trust: RuntimeRomTrust?,
+        livePlayerBattler: com.dualdex.pokemon.LiveBattlerSnapshot?,
+        liveEnemyBattler: com.dualdex.pokemon.LiveBattlerSnapshot?,
+        isExactVerified: Boolean
+    ): Int? {
+        if (livePlayerBattler == null && liveEnemyBattler == null) return null
+        if (!isExactVerified || !profile.battleStateReadVerified || trust?.mayReadBattleState != true) {
+            return null
+        }
+        val p = livePlayerBattler
+        val e = liveEnemyBattler
+        if (p?.status == com.dualdex.pokemon.LiveBattlerStatus.AMBIGUOUS ||
+            e?.status == com.dualdex.pokemon.LiveBattlerStatus.AMBIGUOUS ||
+            (p?.battlersCount ?: 0) > 2 ||
+            (e?.battlersCount ?: 0) > 2
+        ) {
+            return maxOf(p?.battlersCount ?: 0, e?.battlersCount ?: 0).coerceAtLeast(4)
+        }
+        if (p?.status == com.dualdex.pokemon.LiveBattlerStatus.OBSERVED &&
+            e?.status == com.dualdex.pokemon.LiveBattlerStatus.OBSERVED &&
+            p.battlersCount == 2 &&
+            e.battlersCount == 2
+        ) {
+            return 2
+        }
+        return null
+    }
+
+    /**
+     * Anti-spoofing and slot-binding verification for live Singles calculations driven by
+     * [com.dualdex.pokemon.LiveBattlerSnapshot]s. Rejects bench Pokémon, party-storage fallback
+     * inputs, missing/fainted HP, or spoofed species/ability/item IDs.
+     */
+    private fun liveParticipantsMatchSnapshots(
+        request: DamageCalculationRequest,
+        livePlayerBattler: com.dualdex.pokemon.LiveBattlerSnapshot?,
+        liveEnemyBattler: com.dualdex.pokemon.LiveBattlerSnapshot?
+    ): Boolean {
+        val lp = livePlayerBattler ?: return false
+        val le = liveEnemyBattler ?: return false
+        if (lp.status != com.dualdex.pokemon.LiveBattlerStatus.OBSERVED ||
+            le.status != com.dualdex.pokemon.LiveBattlerStatus.OBSERVED
+        ) {
+            return false
+        }
+        fun matches(p: CalcPokemonInput, snap: com.dualdex.pokemon.LiveBattlerSnapshot): Boolean {
+            val obs = p.unbound ?: return false
+            val expectedBoosts = snap.toBoostStatBlock() ?: return false
+            val expectedHp = snap.hp.takeIf { it in 1..snap.maxHp } ?: return false
+            val expectedStatus = CalcInputPreparation.statusNameOfWord(snap.status1.toLong() and 0xFFFFFFFFL)
+            val expectedTypes = snap.resolveTypes() ?: emptyList()
+            return p.origin == CalcInputOrigin.LIVE_READ &&
+                p.unknownFields.isEmpty() &&
+                p.partySlot != null && p.partySlot == snap.partySlot &&
+                p.level == snap.level &&
+                obs.partyMoveIds == null &&
+                obs.liveMoveIds == snap.moves &&
+                snap.moves.any { it > 0 } &&
+                obs.speciesId == snap.species &&
+                obs.stats == CalcRawStats(
+                    attack = snap.attack,
+                    defense = snap.defense,
+                    speed = snap.speed,
+                    spAttack = snap.spAttack,
+                    spDefense = snap.spDefense
+                ) &&
+                obs.maxHp == snap.maxHp &&
+                obs.types == expectedTypes &&
+                p.abilityId == snap.ability &&
+                p.itemId == snap.item &&
+                p.boosts == expectedBoosts &&
+                p.curHP == expectedHp &&
+                p.status == expectedStatus
+        }
+        return matches(request.attacker, lp) && matches(request.defender, le)
+    }
+
+    /**
+     * Authoritative live field, side-status, volatile, and CFRU gimmick/circus reconciliation for
+     * non-H&S Singles battles driven by [com.dualdex.pokemon.LiveBattlerSnapshot]s.
+     *
+     * Rebinds `field.weather` and `field.defenderSide` exclusively from the observed EWRAM globals
+     * (`gBattleWeather`, defender `gSideStatuses`) so manual UI toggles can never override live
+     * battle state. Weather decoding is keyed off [com.dualdex.pokemon.LiveBattlerTypeEncoding]:
+     * - `CFRU`: `SOURCE_APPROXIMATE` exact single-bit ordinary Rain (`0x0001`), Sand (`0x0008`),
+     *   and Sun (`0x0020`); all other non-zero masks (downpour/permanent/primal/Hail/mixed) fail closed.
+     * - `EXPANSION_1BASED` / `ROWE_0BASED`: fail closed on ANY `battleWeather != 0` until non-zero
+     *   live weather captures pin bitmasks per ROM.
+     * Also fails closed on unobserved/disagreeing globals, terrain/room/gravity (`fieldStatuses != 0`),
+     * non-screen defender side statuses (e.g. Aurora Veil), active volatiles (`statuses3`/`statuses4`,
+     * allowing only CFRU's neutral `STATUS3_SWITCH_IN_ABILITY_DONE = 0x00080000` on Unbound &
+     * Radical Red), or CFRU Battle Circus / Dynamax / Gem / Neutralizing Gas flags.
+     */
+    private fun reconcileLiveBattleFieldState(
+        profile: RomHackProfile,
+        request: DamageCalculationRequest,
+        livePlayerBattler: com.dualdex.pokemon.LiveBattlerSnapshot,
+        liveEnemyBattler: com.dualdex.pokemon.LiveBattlerSnapshot,
+        unavailableBlocker: CalcLimitation,
+        blockers: MutableCollection<CalcLimitation>
+    ): DamageCalculationRequest {
+        if (!livePlayerBattler.fieldStateObserved ||
+            !liveEnemyBattler.fieldStateObserved ||
+            livePlayerBattler.battleWeather != liveEnemyBattler.battleWeather ||
+            livePlayerBattler.fieldStatuses != liveEnemyBattler.fieldStatuses
+        ) {
+            blockers += unavailableBlocker
+            return request
+        }
+
+        val isCfruSwitchInMask =
+            livePlayerBattler.typeEncoding == com.dualdex.pokemon.LiveBattlerTypeEncoding.CFRU &&
+                !profile.id.equals("pokemon_odyssey", ignoreCase = true)
+        val allowedStatuses3Mask = if (isCfruSwitchInMask) 0x00080000 else 0
+        if ((livePlayerBattler.statuses3 and allowedStatuses3Mask.inv()) != 0 ||
+            (liveEnemyBattler.statuses3 and allowedStatuses3Mask.inv()) != 0 ||
+            livePlayerBattler.statuses4 != 0 ||
+            liveEnemyBattler.statuses4 != 0 ||
+            livePlayerBattler.fieldStatuses != 0 ||
+            liveEnemyBattler.fieldStatuses != 0 ||
+            livePlayerBattler.extraBattleFlags != 0 ||
+            liveEnemyBattler.extraBattleFlags != 0
+        ) {
+            blockers += CalcLimitation.FIELD_CONDITION_NOT_MODELLED
+        }
+
+        val weatherBits = livePlayerBattler.battleWeather
+        val authoritativeWeather = when (livePlayerBattler.typeEncoding) {
+            // CFRU (Unbound, Radical Red, Odyssey): SOURCE_APPROXIMATE single-bit ordinary weather
+            // mapping (unobserved non-zero in 2-boot clear-weather baseline). Only exact ordinary
+            // single-bit Rain (0x0001), Sand (0x0008), and Sun (0x0020) are accepted; downpour/
+            // permanent/primal/harsh/multi-bit masks (e.g. 0x0002, 0x0004, 0x0010, 0x0040) fail closed.
+            com.dualdex.pokemon.LiveBattlerTypeEncoding.CFRU -> when (weatherBits) {
+                0 -> null
+                0x0001 -> "Rain"
+                0x0008 -> "Sand"
+                0x0020 -> "Sun"
+                else -> {
+                    blockers += CalcLimitation.FIELD_CONDITION_NOT_MODELLED
+                    null
+                }
+            }
+            // pokeemerald-expansion & R.O.W.E. use distinct gBattleWeather bit positions
+            // (e.g. 0x08/0x18 Sun, 0x20 Sandstorm); fail closed on ANY non-zero weather until
+            // non-zero live weather captures pin exact bitmasks per ROM.
+            com.dualdex.pokemon.LiveBattlerTypeEncoding.EXPANSION_1BASED,
+            com.dualdex.pokemon.LiveBattlerTypeEncoding.ROWE_0BASED,
+            com.dualdex.pokemon.LiveBattlerTypeEncoding.UNKNOWN -> {
+                if (weatherBits != 0) {
+                    blockers += CalcLimitation.FIELD_CONDITION_NOT_MODELLED
+                }
+                null
+            }
+        }
+
+        val defSideBits = liveEnemyBattler.sideStatus
+        val authoritativeDefenderSide = if ((defSideBits and 0x3.inv()) != 0) {
+            blockers += CalcLimitation.FIELD_CONDITION_NOT_MODELLED
+            null
+        } else if ((defSideBits and 0x3) != 0) {
+            SideConditions(
+                isReflect = (defSideBits and 0x1) != 0,
+                isLightScreen = (defSideBits and 0x2) != 0
+            )
+        } else {
+            null
+        }
+
+        return request.copy(
+            field = request.field.copy(
+                weather = authoritativeWeather,
+                defenderSide = authoritativeDefenderSide
+            )
+        )
+    }
+
+    /**
      * The single authorization decision every entrypoint above funnels into.
      *
      * Trust and completeness are evaluated separately because they are separate defects with
@@ -1489,29 +1688,60 @@ object CalcRequestBoundary {
         playerBattlerState: com.dualdex.pokemon.hns.BattlerRuntimeObservation? = null,
         enemyBattlerState: com.dualdex.pokemon.hns.BattlerRuntimeObservation? = null,
         activeBattle: Boolean = false,
-        battlePresence: com.dualdex.battle.BattlePresence? = null
+        battlePresence: com.dualdex.battle.BattlePresence? = null,
+        livePlayerBattler: com.dualdex.pokemon.LiveBattlerSnapshot? = null,
+        liveEnemyBattler: com.dualdex.pokemon.LiveBattlerSnapshot? = null
     ): CalcRequestOutcome {
         val ruleset = CalcCapabilityPolicy.capabilityFor(profile)?.ruleset
         if (ruleset == CalcRuleset.UNBOUND_CFRU) {
             val isLiveRead = liveReadHint || request.isFromLiveRead()
-            val hasPositiveOverworldEvidence = !activeBattle &&
+            val hasLiveSnapshots = livePlayerBattler != null || liveEnemyBattler != null
+            val hasPositiveOverworldEvidence = !activeBattle && !hasLiveSnapshots &&
                 battlePresence == com.dualdex.battle.BattlePresence.NOT_OBSERVED
-            val inBattle = activeBattle || battlePresence == com.dualdex.battle.BattlePresence.OBSERVED
+            val inBattle = activeBattle ||
+                battlePresence == com.dualdex.battle.BattlePresence.OBSERVED ||
+                hasLiveSnapshots
             val blockers = linkedSetOf<CalcLimitation>()
+            var effectiveRequest = request
             if (inBattle) {
                 // A live battle is forecast only from verified battle-state reads of an observed
                 // Singles battle whose two active battlers both carry complete battle observations
                 // (docs/CFRU_LIVE_BATTLE_EVIDENCE.md). Anything else names why and fails closed.
-                val observedBattlersCount = if (trust?.mayReadBattleState == true) {
+                val isExactVerified = CalcCapabilityPolicy.isExactRuntimeVerified(profile, trust)
+                val observedBattlersCount = authoritativeObservedLiveBattlersCount(
+                    profile = profile,
+                    trust = trust,
+                    livePlayerBattler = livePlayerBattler,
+                    liveEnemyBattler = liveEnemyBattler,
+                    isExactVerified = isExactVerified
+                ) ?: if (trust?.mayReadBattleState == true) {
                     authoritativeObservedBattlersCount(
                         playerBattlerState = playerBattlerState,
                         enemyBattlerState = enemyBattlerState,
-                        isExactVerified = CalcCapabilityPolicy.isExactRuntimeVerified(profile, trust)
+                        isExactVerified = isExactVerified
                     )
                 } else null
                 when (observedBattlersCount) {
                     null -> blockers += CalcLimitation.UNBOUND_LIVE_BATTLE_STATE_UNAVAILABLE
-                    2 -> UnboundCalcInputs.prepareLiveBattleSingles(profile, request, blockers)
+                    2 -> {
+                        if (hasLiveSnapshots) {
+                            if (!liveParticipantsMatchSnapshots(request, livePlayerBattler, liveEnemyBattler)) {
+                                blockers += CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN
+                            } else {
+                                effectiveRequest = reconcileLiveBattleFieldState(
+                                    profile = profile,
+                                    request = request,
+                                    livePlayerBattler = livePlayerBattler!!,
+                                    liveEnemyBattler = liveEnemyBattler!!,
+                                    unavailableBlocker = CalcLimitation.UNBOUND_LIVE_BATTLE_STATE_UNAVAILABLE,
+                                    blockers = blockers
+                                )
+                                UnboundCalcInputs.prepareLiveBattleSingles(profile, effectiveRequest, blockers)
+                            }
+                        } else {
+                            UnboundCalcInputs.prepareLiveBattleSingles(profile, effectiveRequest, blockers)
+                        }
+                    }
                     else -> blockers += CalcLimitation.FIELD_CONDITION_NOT_MODELLED
                 }
             } else if (isLiveRead && !hasPositiveOverworldEvidence) {
@@ -1519,7 +1749,7 @@ object CalcRequestBoundary {
             }
             if (liveReadHint && !request.isFromLiveRead()) blockers += CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN
             val verdict = CalcCapabilityPolicy.evaluate(
-                profile, trust, request.copy(preparationLimitations = request.preparationLimitations + blockers)
+                profile, trust, effectiveRequest.copy(preparationLimitations = effectiveRequest.preparationLimitations + blockers)
             )
             val authorized = verdict.request ?: return CalcRequestOutcome.Refused(verdict)
             return CalcRequestOutcome.Ready(authorized, verdict)
@@ -1527,7 +1757,14 @@ object CalcRequestBoundary {
         if (ruleset == CalcRuleset.EXPANSION_TIER_B || ruleset == CalcRuleset.CFRU_TIER_B) {
             val isLiveRead = liveReadHint || request.isFromLiveRead()
             val readIsTrusted = CalcCapabilityPolicy.isExactRuntimeVerified(profile, trust)
-            val observedBattlersCount = authoritativeObservedBattlersCount(
+            val hasLiveSnapshots = livePlayerBattler != null || liveEnemyBattler != null
+            val observedBattlersCount = authoritativeObservedLiveBattlersCount(
+                profile = profile,
+                trust = trust,
+                livePlayerBattler = livePlayerBattler,
+                liveEnemyBattler = liveEnemyBattler,
+                isExactVerified = readIsTrusted
+            ) ?: authoritativeObservedBattlersCount(
                 playerBattlerState = playerBattlerState,
                 enemyBattlerState = enemyBattlerState,
                 isExactVerified = readIsTrusted
@@ -1535,7 +1772,8 @@ object CalcRequestBoundary {
             val hasBattleEvidence = activeBattle ||
                 battlePresence == com.dualdex.battle.BattlePresence.OBSERVED ||
                 playerBattlerState != null ||
-                enemyBattlerState != null
+                enemyBattlerState != null ||
+                hasLiveSnapshots
             val confirmedOutOfBattle = !hasBattleEvidence &&
                 battlePresence == com.dualdex.battle.BattlePresence.NOT_OBSERVED
             val topologyBlocked = if (hasBattleEvidence) {
@@ -1543,20 +1781,45 @@ object CalcRequestBoundary {
             } else {
                 isLiveRead && !confirmedOutOfBattle
             }
-            val blockers = buildList {
-                if (request.field.gameType != CalcGameTypes.SINGLES || topologyBlocked) {
-                    add(CalcLimitation.FIELD_CONDITION_NOT_MODELLED)
+            val boundaryBlockers = mutableListOf<CalcLimitation>()
+            var effectiveRequest = request
+            if (request.field.gameType != CalcGameTypes.SINGLES || topologyBlocked) {
+                boundaryBlockers += CalcLimitation.FIELD_CONDITION_NOT_MODELLED
+            }
+            if (liveReadHint && !request.isFromLiveRead()) {
+                boundaryBlockers += CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN
+            }
+            if (hasBattleEvidence && hasLiveSnapshots && observedBattlersCount == 2) {
+                if (!liveParticipantsMatchSnapshots(request, livePlayerBattler, liveEnemyBattler)) {
+                    boundaryBlockers += CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN
+                } else {
+                    effectiveRequest = reconcileLiveBattleFieldState(
+                        profile = profile,
+                        request = request,
+                        livePlayerBattler = livePlayerBattler!!,
+                        liveEnemyBattler = liveEnemyBattler!!,
+                        unavailableBlocker = CalcLimitation.FIELD_CONDITION_NOT_MODELLED,
+                        blockers = boundaryBlockers
+                    )
                 }
-                if (liveReadHint && !request.isFromLiveRead()) add(CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN)
             }
             val verdict = CalcCapabilityPolicy.evaluate(
                 profile,
                 trust,
-                request.copy(
-                    preparationLimitations = request.preparationLimitations +
-                        CalcLimitation.TIER_B_ESTIMATED_ENGINE + blockers
+                effectiveRequest.copy(
+                    preparationLimitations = effectiveRequest.preparationLimitations +
+                        CalcLimitation.TIER_B_ESTIMATED_ENGINE + boundaryBlockers
                 )
             )
+            if (boundaryBlockers.isNotEmpty()) {
+                return CalcRequestOutcome.Refused(
+                    verdict.copy(
+                        support = CalcSupport.UNSUPPORTED,
+                        request = null,
+                        limitations = (verdict.limitations + boundaryBlockers).distinct()
+                    )
+                )
+            }
             val authorized = verdict.request ?: return CalcRequestOutcome.Refused(verdict)
             return CalcRequestOutcome.Ready(authorized, verdict)
         }

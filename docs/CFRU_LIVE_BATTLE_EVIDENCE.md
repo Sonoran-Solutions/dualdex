@@ -56,8 +56,34 @@ FireRed Rev 0 ROM UI callback entry points (identical across all four ROMs; CFRU
 | `HandleInputChooseMove` (`handle_input_choose_move_func_ptr`) | `0x0802EA11` |
 | `CompleteOnInactiveTextPrinter` (`controller_wait_for_string_func_ptr`) | `0x08030611` |
 
-`BattlePokemon`: hp `+0x28`, level `+0x2A`, max hp `+0x2C`, stat stages 1..7 at `+0x19..+0x1F`
-(`+0x18` is not a stage), personality `+0x48`, OT id `+0x54`.
+`BattlePokemon` (`0x58` bytes): species `+0x00`, stats `+0x02..+0x0B`, `moves[4]` `+0x0C..+0x13`,
+`+0x18` (`type3`, `20 = TYPE_BLANK` on Unbound & Radical Red; vanilla FireRed `statStages[0]`
+`0..12` on Odyssey, validated `<= 12` and normalized to `20`), stat stages 1..7 `+0x19..+0x1F`,
+`u8 ability` `+0x20`, `type1`/`type2` `+0x21..+0x22`, hp `+0x28`, level `+0x2A`, max hp `+0x2C`,
+`u16 item` `+0x2E`, personality `+0x48`, `u32 status1` `+0x4C`, OT id `+0x54`.
+
+### Live Battle Calculator ABI & Field/Side/Volatile Globals (2-Boot + Disassembly Verified)
+
+Recorded under `live_battle_calc_abi_verification` in each manifest:
+
+| Symbol | Address | Scope & 2-Boot Observation |
+|---|---|---|
+| `gBattleWeather` (`u16`) | `0x02023F1C` | Shared (Unbound, Radical Red, Odyssey); observed `0` across all 6 boots (`0x0001` Rain / `0x0008` Sand / `0x0020` Sun single-bit mapping is `SOURCE_APPROXIMATE`; all other non-zero masks fail closed) |
+| `gSideStatuses[2]` (`u16`, stride 2) | `0x02023DDE` | Shared; observed `[0, 0]` across all 6 boots |
+| `gStatuses3[4]` (`u32`, stride 4) | `0x02023DFC` | Shared; observed `[0x00080000, 0x00080000]` (`STATUS3_SWITCH_IN_ABILITY_DONE`) on Unbound & Radical Red, `[0, 0]` on Odyssey |
+| `gTerrainType` (`u8`) | `0x0203E028` | CFRU only (Unbound & Radical Red; 0 ROM hits on Odyssey); observed `0` |
+| `gBattleCircusFlags` (`u32`) | `0x0203E044` | CFRU only (Unbound & Radical Red); observed `0` |
+| `gNewBS` (`u32` EWRAM ptr) | `0x0203E038` | CFRU only (live target `0x020179B4`, Capstone-verified per-ROM struct offsets): Unbound `ability +0x7C+b` (`0x089C2B4C`), `gem +0x105 & 0x80` (`0x089D23C0`), `dynamax +0x1EA+b` (`0x089D9EDC`); Radical Red `ability +0x71+b` (`0x090755B0`), `gem +0xE7 & 0x02` (`0x090855A8`), `dynamax +0x1A6+b` (`0x0908D7BC`) |
+
+- **Radical Red 4.10 ability width proof (Capstone disassembly):** `ABILITY(bank)` at `0x090757D0`
+  executes `ldrb` at `gBattleMons[bank] + 0x20` (strictly `u8`, `0..255`), consulting
+  `IsAbilitySuppressed @ 0x09075580` (`gStatuses3[b] & 0x08000000`, `gBattleCircusFlags`) and
+  `GetAbilityLocation @ 0x090755B0` (`(*gNewBS)[0x71 + b]`). `PopulateDamageCalcStruct @ 0x09083F18`
+  likewise stores `u8`. `gBaseStats @ 0x097B98EC` stores folded `u8` IDs (`37` Huge Power for Pure
+  Power, `100` Solid Rock for Filter); IDs `256..264` exist only in cosmetic display `sAbilityNames @ 0x090E32C0`.
+- **Pokémon Odyssey 4.1 non-CFRU layout proof:** `atk05_damagecalc` hook (`0x09215600`) uses `ldrb`
+  at `gBattleMons + 0x20`, `+0x18` holds vanilla `statStages[0] = 6` on both boots, and CFRU extended
+  globals (`gTerrainType`, `gBattleCircusFlags`, `gNewBS`) have 0 ROM hits.
 
 ## What both boots agreed on
 
@@ -95,15 +121,21 @@ FireRed Rev 0 ROM UI callback entry points (identical across all four ROMs; CFRU
 
 ## Calculator consequence
 
-- **Unbound** (`CalcRuleset.UNBOUND_CFRU`): `CalcRequestBoundary` sends an observed active battle
-  through `UnboundCalcInputs.prepareLiveBattleSingles`. A forecast is `ESTIMATED` only with
-  verified battle-state reads, a trusted observed battler count of exactly 2, and complete
-  battle observations for both active battlers. Unread battler count, Doubles, Terrain,
-  unmodelled weather/items/abilities/moves, manual or party-shaped operands, and missing live
-  state all refuse.
-- **Radical Red / GS Chronicles / Odyssey** (`CalcRuleset.CFRU_TIER_B`): unchanged calculator
-  policy; the profile flags open only the verified live battle-state and read-only Battle UI
-  readers above.
+- **Unbound** (`CalcRuleset.UNBOUND_CFRU`): `CalcRequestBoundary` wires live Singles snapshots from
+  `pokemon_read_live_battler_state_gba()` (`BATTLE_KIND_WILD_SINGLE` only) through
+  `UnboundCalcInputs.prepareLiveBattleSingles`. Live `moves[4]`, `gBattleWeather`, defender
+  `gSideStatuses`, `gStatuses3` (masking only neutral `0x00080000`), `gTerrainType`,
+  `gBattleCircusFlags`, and `*gNewBS` (Dynamax/Gem/Neutralizing Gas) are bound authoritatively; any
+  unmodelled field/volatile/gimmick, fainted battler (`hp == 0`), stale move, bench selection, or
+  Doubles battle fails closed.
+- **Radical Red / Odyssey** (`CalcRuleset.CFRU_TIER_B`): live Singles snapshots are positively gated
+  to 2-boot-verified kinds (`TRAINER_SINGLE` on Radical Red, `WILD_SINGLE` on Odyssey) with the same
+  live `moves[4]` and field/side/volatile fail-closed boundary (Odyssey allows zero `statuses3` bits
+  and refuses Aether/Fairy/Sand); read-only Battle UI readers are also verified.
+- **GS Chronicles** (`CalcRuleset.CFRU_TIER_B`): live battle-state and read-only Battle UI readers
+  are verified (`battleStateReadVerified: true`, `battleUiVerified: true`), while
+  `pokemon_read_live_battler_state_gba()` keeps GS Chronicles fail-closed (rejected without touching
+  memory) until its `BattlePokemon` + field/volatile offsets are audited.
 
 ## Not captured (fail closed)
 
@@ -118,9 +150,7 @@ FireRed Rev 0 ROM UI callback entry points (identical across all four ROMs; CFRU
 
 ## Known limitations
 
-- A battler that changes species mid-battle keeps its party-record species in the reader (seen
-  once on Unbound); level and HP still track the battle record. Transformed typing and stats are
-  not published.
-- The Calc tab still builds party-shaped Unbound operands, so its in-battle Unbound forecasts
-  refuse with `LIVE_PARTICIPANT_STATE_UNKNOWN` until a native live-battler reader supplies
-  battle-observed ability, types and item (`docs/UNBOUND_CALCULATOR_PLAN.md` §0).
+- A battler that changes species mid-battle keeps its party-record species in the party reader
+  (seen once on Unbound), whereas `pokemon_read_live_battler_state_gba()` reads live `gBattleMons`
+  species, stats, `moves[4]`, types, ability, item, HP, and `status1` directly and fails closed on
+  stale moves, unmodelled types (e.g. active 3rd type / Odyssey Aether), or active volatiles.

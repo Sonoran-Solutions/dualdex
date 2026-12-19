@@ -380,6 +380,16 @@ class CalcTabScreenView(
             }
         }
         scope.launch {
+            viewModel.livePlayerBattler.collectLatest {
+                refreshUI()
+            }
+        }
+        scope.launch {
+            viewModel.liveEnemyBattler.collectLatest {
+                refreshUI()
+            }
+        }
+        scope.launch {
             viewModel.playerStatStages.collectLatest {
                 refreshUI()
             }
@@ -678,6 +688,8 @@ class CalcTabScreenView(
         val challengeSettingsSnapshot = viewModel.challengeSettings.value
         val playerBattlerSnapshot = viewModel.selectedHnsPlayerObservation(selectedIdx) ?: viewModel.playerBattlerState.value
         val enemyBattlerSnapshot = chosenDoublesEnemy ?: viewModel.enemyBattlerState.value
+        val livePlayerBattlerSnapshot = viewModel.livePlayerBattler.value
+        val liveEnemyBattlerSnapshot = viewModel.liveEnemyBattler.value
         // Outside a battle no stat stages exist, so neutral is a fact only when battle presence is
         // positively observed as NOT_OBSERVED (overworld), never when presence is UNKNOWN.
         val playerStagesSnapshot = if (!inBattle && battlePresenceSnapshot == com.dualdex.battle.BattlePresence.NOT_OBSERVED) {
@@ -715,7 +727,9 @@ class CalcTabScreenView(
             isExpansionItems = isExpansionItems,
             playerBattlerState = playerBattlerSnapshot,
             isExactHns = isExactHns,
-            activeBattle = inBattle
+            activeBattle = inBattle,
+            livePlayerBattler = livePlayerBattlerSnapshot,
+            liveSpeciesNameOf = { dataPack.resolveSpeciesByRomSpeciesId(it).name }
         )
         val defenderState = CalcParticipantPresenter.defender(
             observedOpponent = enemyMon,
@@ -725,12 +739,19 @@ class CalcTabScreenView(
             enemyBattlerState = enemyBattlerSnapshot,
             isExactHns = isExactHns,
             activeEnemySlot = if (inBattle && (viewModel.activeEnemyResolution.value.hasResolvedSlot || chosenDoublesEnemy != null)) enemySlot else null,
-            activeBattle = inBattle
+            activeBattle = inBattle,
+            liveEnemyBattler = liveEnemyBattlerSnapshot,
+            liveSpeciesNameOf = { dataPack.resolveSpeciesByRomSpeciesId(it).name }
         )
 
         val field = CalcFieldInput(
             weather = currentWeather,
-            gameType = resolveFieldGameType(playerBattlerSnapshot, enemyBattlerSnapshot),
+            gameType = resolveFieldGameType(
+                playerBattlerSnapshot,
+                enemyBattlerSnapshot,
+                livePlayerBattlerSnapshot,
+                liveEnemyBattlerSnapshot
+            ),
             defenderSide = if (hasScreens) SideConditions(isReflect = true, isLightScreen = true) else null
         )
 
@@ -748,7 +769,9 @@ class CalcTabScreenView(
             playerBattlerState = playerBattlerSnapshot,
             enemyBattlerState = enemyBattlerSnapshot,
             activeBattle = inBattle,
-            battlePresence = battlePresenceSnapshot
+            battlePresence = battlePresenceSnapshot,
+            livePlayerBattler = livePlayerBattlerSnapshot,
+            liveEnemyBattler = liveEnemyBattlerSnapshot
         )
 
         val authorised = outcome as? CalcRequestOutcome.Ready ?: run {
@@ -812,10 +835,25 @@ class CalcTabScreenView(
          */
         internal fun resolveFieldGameType(
             playerBattlerSnapshot: com.dualdex.pokemon.hns.BattlerRuntimeObservation?,
-            enemyBattlerSnapshot: com.dualdex.pokemon.hns.BattlerRuntimeObservation?
+            enemyBattlerSnapshot: com.dualdex.pokemon.hns.BattlerRuntimeObservation?,
+            livePlayerBattler: com.dualdex.pokemon.LiveBattlerSnapshot? = null,
+            liveEnemyBattler: com.dualdex.pokemon.LiveBattlerSnapshot? = null
         ): String {
             if (playerBattlerSnapshot == null && enemyBattlerSnapshot == null) {
-                return CalcGameTypes.SINGLES
+                if (livePlayerBattler == null && liveEnemyBattler == null) {
+                    return CalcGameTypes.SINGLES
+                }
+                return when {
+                    livePlayerBattler?.status == com.dualdex.pokemon.LiveBattlerStatus.AMBIGUOUS ||
+                        liveEnemyBattler?.status == com.dualdex.pokemon.LiveBattlerStatus.AMBIGUOUS ||
+                        (livePlayerBattler?.battlersCount ?: 0) > 2 ||
+                        (liveEnemyBattler?.battlersCount ?: 0) > 2 -> CalcGameTypes.DOUBLES
+                    livePlayerBattler?.status == com.dualdex.pokemon.LiveBattlerStatus.OBSERVED &&
+                        liveEnemyBattler?.status == com.dualdex.pokemon.LiveBattlerStatus.OBSERVED &&
+                        livePlayerBattler.battlersCount == 2 &&
+                        liveEnemyBattler.battlersCount == 2 -> CalcGameTypes.SINGLES
+                    else -> ""
+                }
             }
             val playerState = playerBattlerSnapshot?.state
             val enemyState = enemyBattlerSnapshot?.state

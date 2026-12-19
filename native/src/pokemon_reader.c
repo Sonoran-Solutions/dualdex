@@ -4558,3 +4558,408 @@ uint8_t pokemon_compute_hns_target_count(
         return 0;
     }
 }
+
+/* ---- Live Singles battler snapshot reader (CFRU, Expansion Trio, R.O.W.E.) ---- */
+
+bool pokemon_read_live_battler_state_gba(
+    DualDexGbaReadFn read,
+    void* user,
+    const uint8_t* ewram,
+    size_t ewram_size,
+    const GameMemoryConfig* config,
+    LiveBattlerRole role,
+    LiveBattlerSnapshot* out
+) {
+    if (!out) return false;
+    memset(out, 0, sizeof(*out));
+    out->status = LIVE_BATTLER_UNAVAILABLE;
+    out->battler_index = -1;
+    out->party_slot = -1;
+
+    if (!read || !ewram || ewram_size == 0 || !config_is_usable(config)) {
+        return false;
+    }
+    if (role != LIVE_BATTLER_ROLE_PLAYER && role != LIVE_BATTLER_ROLE_OPPONENT) {
+        return false;
+    }
+
+    // Explicit allowlist of 2-boot-verified non-H&S families. H&S 2.0.5 uses its
+    // dedicated BattlerRuntimeState pipeline; GS Chronicles, Vanilla, and unknown
+    // layouts stay fail-closed without reading memory.
+    bool is_cfru = false;
+    bool is_odyssey = false;
+    bool is_rowe = false;
+    bool requires_cfru_ext = false;
+    bool requires_expansion_field = false;
+    LiveBattlerTypeEncoding type_encoding = LIVE_BATTLER_TYPES_UNKNOWN;
+    uint16_t max_species = 2000u;
+
+    switch (config->game_id) {
+        case GAME_UNBOUND:
+        case GAME_RADICAL_RED:
+            if (config->battle_mons_offset == 0 ||
+                config->battle_mons_size != 0x58u ||
+                config->battle_mons_stat_stages_offset != 0x18u) {
+                return false;
+            }
+            is_cfru = true;
+            requires_cfru_ext = true;
+            type_encoding = LIVE_BATTLER_TYPES_CFRU;
+            break;
+
+        case GAME_POKEMON_ODYSSEY:
+            if (config->battle_mons_offset == 0 ||
+                config->battle_mons_size != 0x58u ||
+                config->battle_mons_stat_stages_offset != 0x18u) {
+                return false;
+            }
+            is_cfru = true;
+            is_odyssey = true;
+            type_encoding = LIVE_BATTLER_TYPES_CFRU;
+            break;
+
+        case GAME_EMERALD_IMPERIUM:
+        case GAME_EMERALD_SEAGLASS:
+        case GAME_POKEMON_LAZARUS:
+            if (config->battle_mons_offset == 0 ||
+                config->battle_mons_size != 0x60u ||
+                config->battle_mons_stat_stages_offset != 0x18u) {
+                return false;
+            }
+            requires_expansion_field = true;
+            type_encoding = LIVE_BATTLER_TYPES_EXPANSION_1BASED;
+            break;
+
+        case GAME_ROWE_2_1_9_1:
+            if (config->storage_layout != PKMN_STORAGE_ROWE_76 ||
+                config->battle_mons_offset == 0 ||
+                config->battle_mons_size != 0x60u ||
+                config->battle_mons_stat_stages_offset != 0x18u) {
+                return false;
+            }
+            is_rowe = true;
+            requires_expansion_field = true;
+            type_encoding = LIVE_BATTLER_TYPES_ROWE_0BASED;
+            max_species = 1960u;
+            break;
+
+        default:
+            return false;
+    }
+
+    // Require every family-specific field/side/volatile global to be explicitly declared.
+    if (config->battle_weather_offset == 0u ||
+        config->battle_weather_offset + 2u > ewram_size ||
+        config->side_statuses_offset == 0u ||
+        (config->side_statuses_stride != 2u && config->side_statuses_stride != 4u) ||
+        config->side_statuses_offset + ((size_t)config->side_statuses_stride * 2u) > ewram_size ||
+        config->statuses3_offset == 0u ||
+        config->statuses3_offset + 16u > ewram_size) {
+        return false;
+    }
+    if (requires_cfru_ext) {
+        if (config->terrain_type_offset == 0u ||
+            config->terrain_type_offset >= ewram_size ||
+            config->battle_circus_flags_offset == 0u ||
+            config->battle_circus_flags_offset + 4u > ewram_size ||
+            config->new_bs_ptr_offset == 0u ||
+            config->new_bs_ptr_offset + 4u > ewram_size) {
+            return false;
+        }
+    }
+    if (requires_expansion_field) {
+        if (config->field_statuses_offset == 0u ||
+            config->field_statuses_offset + 4u > ewram_size ||
+            config->statuses4_offset == 0u ||
+            config->statuses4_offset + 16u > ewram_size) {
+            return false;
+        }
+    }
+
+    BattleStateRaw battle;
+    if (pokemon_read_battle_lifecycle(read, user, ewram, ewram_size, config, &battle) !=
+        BATTLE_LIFECYCLE_ACTIVE) {
+        return false;
+    }
+    if (!battle.absent_flags_readable ||
+        battle.battlers_count > DUALDEX_MAX_BATTLERS ||
+        (battle.absent_battler_flags >> battle.battlers_count) != 0u) {
+        return false;
+    }
+
+    // Doubles / Multi / Partner battles fail closed as AMBIGUOUS rather than
+    // collapsing to a single side slot.
+    if (battle.battlers_count > 2u ||
+        battle.kind == BATTLE_KIND_DOUBLES ||
+        battle.kind == BATTLE_KIND_MULTI_OR_PARTNER) {
+        out->status = LIVE_BATTLER_AMBIGUOUS;
+        out->battlers_count = battle.battlers_count;
+        out->absent_battler_flags = battle.absent_battler_flags;
+        return false;
+    }
+    if (battle.battlers_count != 2u) {
+        return false;
+    }
+
+    // Positive per-game Singles battle-kind allowlist matching 2-boot evidence:
+    //   - Unbound / Odyssey / Expansion Trio: WILD_SINGLE only
+    //   - Radical Red: TRAINER_SINGLE only
+    //   - R.O.W.E. 2.1.9.1: WILD_SINGLE or TRAINER_SINGLE
+    bool kind_allowed = false;
+    switch (config->game_id) {
+        case GAME_UNBOUND:
+        case GAME_POKEMON_ODYSSEY:
+        case GAME_EMERALD_IMPERIUM:
+        case GAME_EMERALD_SEAGLASS:
+        case GAME_POKEMON_LAZARUS:
+            kind_allowed = (battle.kind == BATTLE_KIND_WILD_SINGLE);
+            break;
+        case GAME_RADICAL_RED:
+            kind_allowed = (battle.kind == BATTLE_KIND_TRAINER_SINGLE);
+            break;
+        case GAME_ROWE_2_1_9_1:
+            kind_allowed = (battle.kind == BATTLE_KIND_WILD_SINGLE ||
+                            battle.kind == BATTLE_KIND_TRAINER_SINGLE);
+            break;
+        default:
+            kind_allowed = false;
+            break;
+    }
+    if (!kind_allowed) {
+        return false;
+    }
+
+    const uint8_t target_side = (role == LIVE_BATTLER_ROLE_PLAYER) ? 0u : 1u;
+    int matched_battler = -1;
+    uint8_t matched_count = 0u;
+    for (uint8_t b = 0; b < battle.battlers_count; b++) {
+        if ((battle.position[b] & 1u) != target_side) continue;
+        if (battle.absent_battler_flags & (1u << b)) continue;
+        matched_battler = (int)b;
+        matched_count++;
+    }
+    if (matched_count == 0u) {
+        return false;
+    }
+    if (matched_count > 1u) {
+        out->status = LIVE_BATTLER_AMBIGUOUS;
+        out->battlers_count = battle.battlers_count;
+        out->absent_battler_flags = battle.absent_battler_flags;
+        return false;
+    }
+
+    const int16_t party_slot_raw = battle.party_index[matched_battler];
+    if (party_slot_raw < 0 || party_slot_raw >= 6) {
+        return false;
+    }
+    const uint8_t party_slot = (uint8_t)party_slot_raw;
+
+    const size_t mon_off = (size_t)config->battle_mons_offset +
+                           ((size_t)matched_battler * config->battle_mons_size);
+    if (mon_off + config->battle_mons_size > ewram_size) {
+        return false;
+    }
+    const uint8_t* mon = ewram + mon_off;
+
+    // Validate Atk..Eva stat stages at +0x19..+0x1F before publishing anything.
+    // On CFRU (Unbound/Radical Red), +0x18 is type3 (blank=20); on Odyssey
+    // (non-CFRU FireRed base), +0x18 is statStages[0] (validated <= 12, no 3rd type);
+    // on Expansion/R.O.W.E., +0x18 is the unused HP stage.
+    if (is_odyssey && mon[0x18u] > 12u) {
+        return false;
+    }
+    int8_t stages[8];
+    stages[0] = 0;
+    for (size_t i = 1; i < 8; i++) {
+        const uint8_t raw_stage = mon[0x18u + i];
+        if (raw_stage > 12u) {
+            return false;
+        }
+        stages[i] = (int8_t)((int)raw_stage - 6);
+    }
+
+    const uint16_t species    = read_battle_mon_species(mon, config);
+    const uint16_t attack     = read16_le(mon + 0x02u);
+    const uint16_t defense    = read16_le(mon + 0x04u);
+    const uint16_t speed      = read16_le(mon + 0x06u);
+    const uint16_t sp_attack  = read16_le(mon + 0x08u);
+    const uint16_t sp_defense = read16_le(mon + 0x0Au);
+    const uint16_t moves[4]   = {
+        read16_le(mon + 0x0Cu),
+        read16_le(mon + 0x0Eu),
+        read16_le(mon + 0x10u),
+        read16_le(mon + 0x12u),
+    };
+
+    uint16_t hp = 0;
+    uint16_t max_hp = 0;
+    uint8_t level = 0;
+    uint16_t item = 0;
+    uint16_t ability = 0;
+    uint8_t types[3] = {0, 0, 0};
+    uint32_t personality = 0;
+    uint32_t status1 = 0;
+    uint32_t ot_id = 0;
+
+    if (is_cfru) {
+        // CFRU / FireRed struct BattlePokemon (0x58 bytes):
+        //   +0x0C..+0x12 moves[4], +0x18 type3 (CFRU) or statStages[0] (Odyssey),
+        //   +0x19..+0x1F statStages[1..7], +0x20 u8 ability (0..255; Radical Red folds
+        //   Pure Power -> 37 and Filter -> 100 in ABILITY(bank) @ 0x090757D0),
+        //   +0x21 type1, +0x22 type2, +0x28 hp, +0x2A level, +0x2C maxHP,
+        //   +0x2E item, +0x48 personality, +0x4C status1, +0x54 otId
+        ability     = mon[0x20u];
+        types[0]    = mon[0x21u];
+        types[1]    = mon[0x22u];
+        types[2]    = is_odyssey ? 20u : mon[0x18u];
+        hp          = read16_le(mon + 0x28u);
+        level       = mon[0x2Au];
+        max_hp      = read16_le(mon + 0x2Cu);
+        item        = read16_le(mon + 0x2Eu);
+        personality = read32_le(mon + 0x48u);
+        status1     = read32_le(mon + 0x4Cu);
+        ot_id       = read32_le(mon + 0x54u);
+    } else {
+        // pokeemerald-expansion & R.O.W.E. struct BattlePokemon (0x60 bytes):
+        //   +0x0C..+0x12 moves[4], +0x18..+0x1F statStages[0..7], +0x20 u16 ability,
+        //   +0x22..+0x24 types[0..2], +0x2A hp, +0x2C level, +0x2E maxHP,
+        //   +0x30 item, +0x4C personality, +0x50 status1, +0x58 otId
+        ability     = read16_le(mon + 0x20u);
+        types[0]    = mon[0x22u];
+        types[1]    = mon[0x23u];
+        types[2]    = mon[0x24u];
+        hp          = read16_le(mon + 0x2Au);
+        level       = mon[0x2Cu];
+        max_hp      = read16_le(mon + 0x2Eu);
+        item        = read16_le(mon + 0x30u);
+        personality = read32_le(mon + 0x4Cu);
+        status1     = read32_le(mon + 0x50u);
+        ot_id       = read32_le(mon + 0x58u);
+    }
+
+    // Bind live gBattleMons entry to its mapped party record via PID & OT ID so
+    // stale post-battle or mid-send-out EWRAM can never be published.
+    const uint32_t party_base = target_side ? config->enemy_party_offset : config->player_party_offset;
+    if (party_base == 0u) {
+        return false;
+    }
+    if (is_rowe) {
+        const size_t party_off = (size_t)party_base + ((size_t)party_slot * ROWE_RAW_SLOT_BYTES);
+        if (party_off + ROWE_RAW_SLOT_BYTES > ewram_size) {
+            return false;
+        }
+        RoweRawSlot raw_slot;
+        if (!rowe_raw_decode_slot(ewram + party_off, ROWE_RAW_SLOT_BYTES, &raw_slot) ||
+            personality != raw_slot.pid || ot_id != raw_slot.otid) {
+            return false;
+        }
+    } else {
+        const size_t party_off = (size_t)party_base + ((size_t)party_slot * sizeof(RawGbaPokemon));
+        if (party_off + sizeof(RawGbaPokemon) > ewram_size) {
+            return false;
+        }
+        if (personality != read32_le(ewram + party_off) ||
+            ot_id != read32_le(ewram + party_off + 4u)) {
+            return false;
+        }
+    }
+
+    // Strict field domain validation before publishing (fainted hp == 0 fails closed).
+    if (species == 0u || species >= max_species ||
+        level == 0u || level > 100u ||
+        max_hp == 0u || max_hp > 2000u ||
+        hp == 0u || hp > max_hp ||
+        attack == 0u || attack > 2000u ||
+        defense == 0u || defense > 2000u ||
+        speed == 0u || speed > 2000u ||
+        sp_attack == 0u || sp_attack > 2000u ||
+        sp_defense == 0u || sp_defense > 2000u) {
+        return false;
+    }
+
+    // Read authoritative battle-global field, side, and volatile state words.
+    const uint16_t battle_weather = read16_le(ewram + config->battle_weather_offset);
+    const size_t side_off = (size_t)config->side_statuses_offset +
+                            ((size_t)target_side * config->side_statuses_stride);
+    const uint32_t side_status = (config->side_statuses_stride == 2u)
+        ? (uint32_t)read16_le(ewram + side_off)
+        : read32_le(ewram + side_off);
+    const uint32_t statuses3 = read32_le(ewram + config->statuses3_offset + ((size_t)matched_battler * 4u));
+    uint32_t statuses4 = 0u;
+    uint32_t field_statuses = 0u;
+    uint32_t extra_battle_flags = 0u;
+
+    if (requires_expansion_field) {
+        field_statuses = read32_le(ewram + config->field_statuses_offset);
+        statuses4 = read32_le(ewram + config->statuses4_offset + ((size_t)matched_battler * 4u));
+    } else if (requires_cfru_ext) {
+        field_statuses = (uint32_t)ewram[config->terrain_type_offset];
+        if (read32_le(ewram + config->battle_circus_flags_offset) != 0u) {
+            extra_battle_flags |= 0x01u;
+        }
+        const uint32_t new_bs_ptr = read32_le(ewram + config->new_bs_ptr_offset);
+        if (new_bs_ptr < DUALDEX_GBA_EWRAM_BASE || (new_bs_ptr & 3u) != 0u) {
+            extra_battle_flags |= 0x10u;
+        } else {
+            const size_t new_bs_off = (size_t)(new_bs_ptr - DUALDEX_GBA_EWRAM_BASE);
+            // Capstone-verified per-ROM gNewBS struct offsets (distinct layouts in Unbound vs Radical Red):
+            //   Unbound 2.1.1.1:   ability override +0x7C+b (0x089C2B4C), gem +0x105 & 0x80 (0x089D23C0), dynamax +0x1EA+b (0x089D9EDC)
+            //   Radical Red 4.10:  ability override +0x71+b (0x090755B0), gem +0xE7  & 0x02 (0x090855A8), dynamax +0x1A6+b (0x0908D7BC)
+            const size_t dmax_off = (config->game_id == GAME_RADICAL_RED) ? 0x1A6u : 0x1EAu;
+            const size_t gem_off  = (config->game_id == GAME_RADICAL_RED) ? 0xE7u  : 0x105u;
+            const uint8_t gem_mask = (config->game_id == GAME_RADICAL_RED) ? 0x02u : 0x80u;
+            const size_t ab_off   = (config->game_id == GAME_RADICAL_RED) ? 0x71u  : 0x7Cu;
+            const size_t required_span = dmax_off + 4u;
+            if (new_bs_off + required_span > ewram_size) {
+                extra_battle_flags |= 0x10u;
+            } else {
+                // Active Dynamax timer (*gNewBS)[dmax_off + bank]
+                if (ewram[new_bs_off + dmax_off + (size_t)matched_battler] != 0u) {
+                    extra_battle_flags |= 0x02u;
+                }
+                // Consumed Gem flag (*gNewBS)[gem_off] & gem_mask
+                if ((ewram[new_bs_off + gem_off] & gem_mask) != 0u) {
+                    extra_battle_flags |= 0x04u;
+                }
+                // Neutralizing Gas / ability override (*gNewBS)[ab_off + bank]
+                if (ewram[new_bs_off + ab_off + (size_t)matched_battler] != 0u) {
+                    extra_battle_flags |= 0x08u;
+                }
+            }
+        }
+    }
+
+    out->status               = LIVE_BATTLER_OBSERVED;
+    out->battler_index        = (int8_t)matched_battler;
+    out->party_slot           = (int8_t)party_slot;
+    out->battlers_count       = battle.battlers_count;
+    out->absent_battler_flags = battle.absent_battler_flags;
+    out->type_encoding        = type_encoding;
+    out->species              = species;
+    out->attack               = attack;
+    out->defense              = defense;
+    out->speed                = speed;
+    out->sp_attack            = sp_attack;
+    out->sp_defense           = sp_defense;
+    memcpy(out->moves, moves, sizeof(moves));
+    out->hp                   = hp;
+    out->max_hp               = max_hp;
+    out->level                = level;
+    out->item                 = item;
+    out->ability              = ability;
+    out->types[0]             = types[0];
+    out->types[1]             = types[1];
+    out->types[2]             = types[2];
+    out->status1              = status1;
+    memcpy(out->stat_stages, stages, sizeof(stages));
+    out->personality          = personality;
+    out->ot_id                = ot_id;
+    out->field_state_observed = (extra_battle_flags & 0x10u) == 0u;
+    out->battle_weather       = battle_weather;
+    out->field_statuses       = field_statuses;
+    out->side_status          = side_status;
+    out->statuses3            = statuses3;
+    out->statuses4            = statuses4;
+    out->extra_battle_flags   = extra_battle_flags;
+    return true;
+}

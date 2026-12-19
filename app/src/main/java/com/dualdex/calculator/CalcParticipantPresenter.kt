@@ -121,9 +121,22 @@ object CalcParticipantPresenter {
         isExpansionItems: Boolean = false,
         playerBattlerState: com.dualdex.pokemon.hns.BattlerRuntimeObservation? = null,
         isExactHns: Boolean = false,
-        activeBattle: Boolean = false
+        activeBattle: Boolean = false,
+        livePlayerBattler: com.dualdex.pokemon.LiveBattlerSnapshot? = null,
+        liveSpeciesNameOf: ((Int) -> String)? = null
     ): CalcParticipantState {
         val member = party.getOrNull(selectedIndex) ?: return benchmarkAttacker()
+        if (!isExactHns && activeBattle && livePlayerBattler != null &&
+            livePlayerBattler.status == com.dualdex.pokemon.LiveBattlerStatus.OBSERVED &&
+            livePlayerBattler.partySlot == selectedIndex
+        ) {
+            val liveSpeciesName = liveSpeciesNameOf?.invoke(livePlayerBattler.species)
+                ?: speciesNameOf(member)
+            return CalcInputPreparation.fromLiveBattler(
+                live = livePlayerBattler,
+                speciesName = liveSpeciesName
+            )
+        }
         val effectiveAbility = resolveEffectiveAbility(
             observation = playerBattlerState,
             expectedPartySlot = selectedIndex,
@@ -164,9 +177,22 @@ object CalcParticipantPresenter {
         enemyBattlerState: com.dualdex.pokemon.hns.BattlerRuntimeObservation? = null,
         isExactHns: Boolean = false,
         activeEnemySlot: Int? = null,
-        activeBattle: Boolean = false
+        activeBattle: Boolean = false,
+        liveEnemyBattler: com.dualdex.pokemon.LiveBattlerSnapshot? = null,
+        liveSpeciesNameOf: ((Int) -> String)? = null
     ): CalcParticipantState {
         if (observedOpponent == null) return benchmarkDefender(chosenSpecies)
+        if (!isExactHns && activeBattle && liveEnemyBattler != null &&
+            liveEnemyBattler.status == com.dualdex.pokemon.LiveBattlerStatus.OBSERVED &&
+            activeEnemySlot != null && liveEnemyBattler.partySlot == activeEnemySlot
+        ) {
+            val liveSpeciesName = liveSpeciesNameOf?.invoke(liveEnemyBattler.species)
+                ?: chosenSpecies
+            return CalcInputPreparation.fromLiveBattler(
+                live = liveEnemyBattler,
+                speciesName = liveSpeciesName
+            )
+        }
         val effectiveAbility = resolveEffectiveAbility(
             observation = enemyBattlerState,
             expectedPartySlot = activeEnemySlot,

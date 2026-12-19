@@ -1157,5 +1157,203 @@
         "post_exit_ui_state": 5
       }
     ]
+  },
+  "live_battle_calc_abi_verification": {
+    "method": "2-boot jitter=0,60 headless mGBA + Capstone disassembly of atk05_damagecalc hook @ 0x09215600; sanitized numeric outputs only",
+    "allowed_battle_kinds": [
+      "WILD_SINGLE"
+    ],
+    "battle_pokemon_size": 88,
+    "battle_pokemon_notes": {
+      "ability_width_bytes": 1,
+      "byte_0x18_meaning": "vanilla_firered_statStages_0_validated_le_12_type3_normalized_to_20",
+      "non_cfru_extended_globals": "gTerrainType/gBattleCircusFlags/gNewBS absent (0 ROM hits)"
+    },
+    "field_side_volatile_globals": {
+      "gBattleWeather": "0x02023F1C",
+      "gSideStatuses": {
+        "address": "0x02023DDE",
+        "stride": 2
+      },
+      "gStatuses3": {
+        "address": "0x02023DFC",
+        "stride": 4,
+        "neutral_switch_in_mask": "0x00000000"
+      }
+    },
+    "boots": {
+      "j0": {
+        "battle_type_flags": "0x4",
+        "battlers_count": 2,
+        "absent_flags": 0,
+        "weather": 0,
+        "side_statuses": [
+          0,
+          0
+        ],
+        "statuses3": [
+          0,
+          0
+        ],
+        "b0": {
+          "species": 353,
+          "stats": [
+            10,
+            16,
+            12,
+            12,
+            14
+          ],
+          "moves": [
+            84,
+            33,
+            270,
+            86
+          ],
+          "byte_0x18": 6,
+          "stages_1_7": [
+            6,
+            6,
+            6,
+            6,
+            6,
+            6,
+            6
+          ],
+          "ability": 57,
+          "type1": 13,
+          "type2": 13,
+          "hp": 24,
+          "level": 5,
+          "max_hp": 24,
+          "item": 0,
+          "pid": "0x79c2ee92",
+          "status1": 0,
+          "otid": "0x9a4dfa6c"
+        },
+        "b1": {
+          "species": 69,
+          "stats": [
+            12,
+            9,
+            9,
+            11,
+            8
+          ],
+          "moves": [
+            22,
+            0,
+            0,
+            0
+          ],
+          "byte_0x18": 6,
+          "stages_1_7": [
+            6,
+            6,
+            6,
+            6,
+            6,
+            6,
+            6
+          ],
+          "ability": 83,
+          "type1": 12,
+          "type2": 3,
+          "hp": 19,
+          "level": 4,
+          "max_hp": 19,
+          "item": 0,
+          "pid": "0x3ec13643",
+          "status1": 0,
+          "otid": "0x9a4dfa6c"
+        }
+      },
+      "j60": {
+        "battle_type_flags": "0x4",
+        "battlers_count": 2,
+        "absent_flags": 0,
+        "weather": 0,
+        "side_statuses": [
+          0,
+          0
+        ],
+        "statuses3": [
+          0,
+          0
+        ],
+        "b0": {
+          "species": 353,
+          "stats": [
+            10,
+            16,
+            13,
+            9,
+            16
+          ],
+          "moves": [
+            84,
+            33,
+            270,
+            86
+          ],
+          "byte_0x18": 6,
+          "stages_1_7": [
+            6,
+            6,
+            6,
+            6,
+            6,
+            6,
+            6
+          ],
+          "ability": 57,
+          "type1": 13,
+          "type2": 13,
+          "hp": 24,
+          "level": 5,
+          "max_hp": 24,
+          "item": 0,
+          "pid": "0x1e88b6c3",
+          "status1": 0,
+          "otid": "0x99d6bac2"
+        },
+        "b1": {
+          "species": 29,
+          "stats": [
+            10,
+            11,
+            10,
+            11,
+            10
+          ],
+          "moves": [
+            45,
+            40,
+            10,
+            0
+          ],
+          "byte_0x18": 6,
+          "stages_1_7": [
+            6,
+            6,
+            6,
+            6,
+            6,
+            6,
+            6
+          ],
+          "ability": 38,
+          "type1": 3,
+          "type2": 3,
+          "hp": 22,
+          "level": 5,
+          "max_hp": 22,
+          "item": 0,
+          "pid": "0x8b85e872",
+          "status1": 0,
+          "otid": "0x99d6bac2"
+        }
+      }
+    }
   }
 }

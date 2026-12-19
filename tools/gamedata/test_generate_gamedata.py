@@ -486,6 +486,18 @@ class PcStorageTest(GamedataFixture):
         for game in ('ghost_grey', 'ruby', 'sapphire'):
             with self.subTest(game=game):
                 self.assertIsNone(self.resolved(game).get('pokemon_storage_ptr_gba_address'))
+        ghost_cfg = self.resolved('ghost_grey')
+        for sb1_field in (
+            'save_block1_ptr_gba_address',
+            'save_block1_base_gba_address',
+            'save_block1_aslr_range',
+            'save_block1_size',
+            'save_block1_pos_offset',
+            'save_block1_location_offset',
+            'save_block1_escape_warp_offset',
+        ):
+            with self.subTest(field=sb1_field):
+                self.assertIsNone(ghost_cfg.get(sb1_field))
 
     def test_expansion_80_byte_pc_storage_rejects_vanilla_rom_species_tables(self):
         shutil.copy(g.CONFIG_DIR / 'heart_and_soul_2_0_5.json', self.dir / 'heart_and_soul_2_0_5.json')

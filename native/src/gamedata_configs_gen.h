@@ -348,13 +348,6 @@ static const GameMemoryConfig CONFIG_GHOST_GREY = {
     .player_party_count_offset = 0x24029,
     .enemy_party_offset = 0x2402C,
     .enemy_party_count_offset = 0x24028,
-    .save_block1_ptr_gba_address = 0x03005008,
-    .save_block1_base_gba_address = 0x0202552C,
-    .save_block1_aslr_range = 128,
-    .save_block1_size = 15720,
-    .save_block1_pos_offset = 0x0,
-    .save_block1_location_offset = 0x4,
-    .save_block1_escape_warp_offset = 0x24,
     .player_party_policy = PARTY_DISCOVERY_HEURISTIC,
     // Ghost Grey removes EVs
     .has_evs = false,

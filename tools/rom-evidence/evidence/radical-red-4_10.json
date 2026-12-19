@@ -1157,5 +1157,228 @@
         "post_exit_ui_state": 5
       }
     ]
+  },
+  "live_battle_calc_abi_verification": {
+    "method": "2-boot jitter=0,60 headless mGBA + Capstone disassembly of ABILITY(bank) @ 0x090757D0; sanitized numeric outputs only",
+    "allowed_battle_kinds": [
+      "TRAINER_SINGLE"
+    ],
+    "battle_pokemon_size": 88,
+    "ability_width_proof": {
+      "ABILITY_func": "0x090757D0",
+      "IsAbilitySuppressed_func": "0x09075580",
+      "GetAbilityLocation_func": "0x090755B0",
+      "PopulateDamageCalcStruct_func": "0x09083F18",
+      "gBaseStats_address": "0x097B98EC",
+      "sAbilityNames_address": "0x090E32C0",
+      "battle_pokemon_ability_width_bytes": 1,
+      "folded_runtime_ids": {
+        "37": "Pure Power folded into Huge Power",
+        "100": "Filter folded into Solid Rock"
+      }
+    },
+    "field_side_volatile_globals": {
+      "gBattleWeather": "0x02023F1C",
+      "gSideStatuses": {
+        "address": "0x02023DDE",
+        "stride": 2
+      },
+      "gStatuses3": {
+        "address": "0x02023DFC",
+        "stride": 4,
+        "neutral_switch_in_mask": "0x00080000"
+      },
+      "gTerrainType": "0x0203E028",
+      "gBattleCircusFlags": "0x0203E044",
+      "gNewBS_ptr": {
+        "address": "0x0203E038",
+        "live_target": "0x020179B4",
+        "offsets": {
+          "ability_override_71": "0x71",
+          "gem_flag_106": "0x106",
+          "dynamax_timer_1ea": "0x1EA"
+        }
+      }
+    },
+    "boots": {
+      "j0": {
+        "battle_type_flags": "0xc",
+        "battlers_count": 2,
+        "absent_flags": 0,
+        "weather": 0,
+        "side_statuses": [
+          0,
+          0
+        ],
+        "statuses3": [
+          524288,
+          524288
+        ],
+        "b0": {
+          "species": 152,
+          "stats": [
+            9,
+            13,
+            11,
+            10,
+            12
+          ],
+          "moves": [
+            33,
+            45,
+            0,
+            0
+          ],
+          "byte_0x18": 20,
+          "stages_1_7": [
+            6,
+            6,
+            6,
+            6,
+            6,
+            6,
+            6
+          ],
+          "ability": 65,
+          "type1": 12,
+          "type2": 12,
+          "hp": 20,
+          "level": 5,
+          "max_hp": 20,
+          "item": 139,
+          "pid": "0xe0cf9efb",
+          "status1": 0,
+          "otid": "0x581fd75"
+        },
+        "b1": {
+          "species": 4,
+          "stats": [
+            11,
+            10,
+            12,
+            13,
+            9
+          ],
+          "moves": [
+            10,
+            45,
+            206,
+            0
+          ],
+          "byte_0x18": 20,
+          "stages_1_7": [
+            6,
+            6,
+            6,
+            6,
+            6,
+            6,
+            6
+          ],
+          "ability": 66,
+          "type1": 10,
+          "type2": 10,
+          "hp": 20,
+          "level": 5,
+          "max_hp": 20,
+          "item": 0,
+          "pid": "0xce37d",
+          "status1": 0,
+          "otid": "0x35813c1d"
+        },
+        "terrain_type": 0,
+        "circus_flags": 0,
+        "new_bs_ptr": "0x20179b4"
+      },
+      "j60": {
+        "battle_type_flags": "0xc",
+        "battlers_count": 2,
+        "absent_flags": 0,
+        "weather": 0,
+        "side_statuses": [
+          0,
+          0
+        ],
+        "statuses3": [
+          524288,
+          524288
+        ],
+        "b0": {
+          "species": 152,
+          "stats": [
+            10,
+            12,
+            11,
+            9,
+            13
+          ],
+          "moves": [
+            33,
+            45,
+            0,
+            0
+          ],
+          "byte_0x18": 20,
+          "stages_1_7": [
+            6,
+            6,
+            6,
+            6,
+            6,
+            6,
+            6
+          ],
+          "ability": 65,
+          "type1": 12,
+          "type2": 12,
+          "hp": 20,
+          "level": 5,
+          "max_hp": 20,
+          "item": 139,
+          "pid": "0xaa296eb6",
+          "status1": 0,
+          "otid": "0x15ccfd79"
+        },
+        "b1": {
+          "species": 4,
+          "stats": [
+            11,
+            10,
+            12,
+            13,
+            9
+          ],
+          "moves": [
+            10,
+            45,
+            206,
+            0
+          ],
+          "byte_0x18": 20,
+          "stages_1_7": [
+            6,
+            6,
+            6,
+            6,
+            6,
+            6,
+            6
+          ],
+          "ability": 66,
+          "type1": 10,
+          "type2": 10,
+          "hp": 20,
+          "level": 5,
+          "max_hp": 20,
+          "item": 0,
+          "pid": "0xce37d",
+          "status1": 0,
+          "otid": "0x8d101813"
+        },
+        "terrain_type": 0,
+        "circus_flags": 0,
+        "new_bs_ptr": "0x20179b4"
+      }
+    }
   }
 }

@@ -482,7 +482,8 @@ object CalcInputPreparation {
                 types = resolvedTypes ?: emptyList(),
                 partyMoveIds = null,
                 partyHeldItemId = null,
-                partyStatus = null
+                partyStatus = null,
+                liveMoveIds = live.moves
             )
         )
     }
@@ -578,4 +579,23 @@ object CalcInputPreparation {
      */
     private fun CalcParticipantState.unknownLiveFields(): List<CalcInputField> =
         if (origin == CalcInputOrigin.LIVE_READ) unknownFields else emptyList()
+}
+
+/**
+ * Converts observed stat stages (`[1]=Atk, [2]=Def, [3]=Spe, [4]=SpA, [5]=SpD` in `-6..+6`)
+ * on [LiveBattlerSnapshot] into a calculator [StatBlock], failing closed (`null`) if
+ * unobserved or out of range. Lives in `com.dualdex.calculator` to keep `pokemon` independent
+ * of `calculator`.
+ */
+fun LiveBattlerSnapshot.toBoostStatBlock(): StatBlock? {
+    if (status != LiveBattlerStatus.OBSERVED || statStages.size < 8) return null
+    val atk = statStages[1]
+    val def = statStages[2]
+    val spe = statStages[3]
+    val spa = statStages[4]
+    val spd = statStages[5]
+    if (listOf(atk, def, spe, spa, spd, statStages[6], statStages[7]).any { it !in -6..6 }) {
+        return null
+    }
+    return StatBlock(hp = 0, atk = atk, def = def, spa = spa, spd = spd, spe = spe)
 }

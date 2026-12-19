@@ -2212,11 +2212,13 @@ static void test_live_battler_snapshot_replay(void) {
     ewram[cfru->battler_positions_offset + 1] = 1u;
     put16(ewram + cfru->battler_party_indexes_offset + 0, 0u);
     put16(ewram + cfru->battler_party_indexes_offset + 2, 0u);
+    put32(ewram + cfru->new_bs_ptr_offset, 0x020179B4u);
     for (uint8_t b = 0; b < 2; b++) {
         uint8_t* m = ewram + cfru->battle_mons_offset + b * 0x58u;
         put16(m + 0x00, b == 0 ? 6u : 9u);
         put16(m + 0x02, 110u); put16(m + 0x04, 90u); put16(m + 0x06, 100u);
         put16(m + 0x08, 120u); put16(m + 0x0A, 95u);
+        put16(m + 0x0C, 53u); put16(m + 0x0E, 163u);
         m[0x18] = 20u;
         for (size_t s = 0x19; s < 0x20; s++) m[s] = 6u;
         m[0x20] = b == 0 ? 66u : 67u;
@@ -2234,7 +2236,8 @@ static void test_live_battler_snapshot_replay(void) {
     CHECK(pokemon_read_live_battler_state_gba(memory_fixture_read, &fixture, mem, sizeof(ewram),
                                               cfru, LIVE_BATTLER_ROLE_PLAYER, &p_snap) &&
           p_snap.status == LIVE_BATTLER_OBSERVED && p_snap.species == 6u &&
-          p_snap.ability == 66u && p_snap.item == 176u && p_snap.type_encoding == LIVE_BATTLER_TYPES_CFRU);
+          p_snap.ability == 66u && p_snap.item == 176u && p_snap.moves[0] == 53u &&
+          p_snap.field_state_observed && p_snap.type_encoding == LIVE_BATTLER_TYPES_CFRU);
     CHECK(pokemon_read_live_battler_state_gba(memory_fixture_read, &fixture, mem, sizeof(ewram),
                                               cfru, LIVE_BATTLER_ROLE_OPPONENT, &e_snap) &&
           e_snap.status == LIVE_BATTLER_OBSERVED && e_snap.species == 9u && e_snap.ability == 67u);
@@ -2251,7 +2254,7 @@ static void test_live_battler_snapshot_replay(void) {
     iwram[(exp->main_struct_gba_address - 0x03000000u) + exp->main_in_battle_byte_offset] =
         (uint8_t)(1u << exp->main_in_battle_bit);
     ewram[exp->battlers_count_offset] = 2u;
-    put32(ewram + exp->battle_type_flags_offset, 0x08u);
+    put32(ewram + exp->battle_type_flags_offset, 0x04u);
     ewram[exp->battler_positions_offset + 0] = 0u;
     ewram[exp->battler_positions_offset + 1] = 1u;
     put16(ewram + exp->battler_party_indexes_offset + 0, 0u);
@@ -2261,6 +2264,7 @@ static void test_live_battler_snapshot_replay(void) {
         put16(m + 0x00, b == 0 ? 4u : 7u);
         put16(m + 0x02, 60u); put16(m + 0x04, 55u); put16(m + 0x06, 65u);
         put16(m + 0x08, 70u); put16(m + 0x0A, 58u);
+        put16(m + 0x0C, 53u); put16(m + 0x0E, 163u);
         for (size_t s = 0x18; s < 0x20; s++) m[s] = 6u;
         put16(m + 0x20, b == 0 ? 66u : 67u);
         m[0x22] = b == 0 ? 11u : 12u; m[0x23] = m[0x22]; m[0x24] = 10u;
@@ -2274,6 +2278,7 @@ static void test_live_battler_snapshot_replay(void) {
     CHECK(pokemon_read_live_battler_state_gba(memory_fixture_read, &fixture, mem, sizeof(ewram),
                                               exp, LIVE_BATTLER_ROLE_PLAYER, &p_snap) &&
           p_snap.status == LIVE_BATTLER_OBSERVED && p_snap.species == 4u &&
+          p_snap.moves[0] == 53u && p_snap.field_state_observed &&
           p_snap.type_encoding == LIVE_BATTLER_TYPES_EXPANSION_1BASED);
     ewram[exp->battlers_count_offset] = 4u;
     put32(ewram + exp->battle_type_flags_offset, 0x09u);

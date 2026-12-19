@@ -36,8 +36,11 @@ Method: Thumb literal-pool census and disassembly of `SetSaveBlocksPointers` /
 
 Not verified and kept fail-closed for all three: trainer battles, Doubles/Multi,
 interactive battle controls (`moveSelectionVerified` / `partySwitchVerified` / `interactiveControlsVerified`),
-the H&S `BattlePokemon` runtime-state ABI (ability/types/item/volatiles),
-field/side statuses, `gBattleStruct`, `SaveBlock1` flags/badges, and `SaveBlock3`.
+`gBattleStruct`, `SaveBlock1` flags/badges, and `SaveBlock3`.
+Live-battle calculator reads (`pokemon_read_live_battler_state_gba`) are positively gated to
+2-boot-verified `BATTLE_KIND_WILD_SINGLE` only (Section 3a) and fail closed on any non-zero
+terrain/room (`gFieldStatuses`), non-screen defender side status (`gSideStatuses`), volatile
+(`gStatuses3`/`gStatuses4`), unmodelled weather, or fainted battler (`hp == 0`).
 
 ---
 
@@ -112,6 +115,31 @@ Wild Singles, 2 boots per build (Imperium 2 battles, Seaglass 4, Lazarus 2):
   re-encrypted a party slot; these fail closed and never produced a wrong mon.
 - Prior to Wave 5 UI callback wiring, `pokemon_read_battle_ui_gba()` failed closed to `5` while ACTIVE and `0` otherwise; Wave 5 wires the verified read-only callbacks and cursors below (Section 4).
 
+### 3a. Live Battle Calculator ABI & Field/Side/Volatile Globals (2-Boot Verified)
+
+A second 2-boot (`jitter = 0, 60`) wild-Singles pass verified every `BattlePokemon` (`0x60`) field
+read by `pokemon_read_live_battler_state_gba()` (`+0x00` species, `+0x02..+0x0B` stats, `+0x0C..+0x13`
+`moves[4]`, `+0x18..+0x1F` `statStages`, `+0x20` `u16 ability`, `+0x22..+0x24` 1-based `types[3]`
+with `10 = TYPE_MYSTERY`, `+0x2A` `hp`, `+0x2C` `level`, `+0x2E` `maxHP`, `+0x30` `u16 item`,
+`+0x4C` `personality`, `+0x50` `u32 status1`, `+0x58` `otId`) plus the ROM ability tables and
+battle-global field/side/volatile words (recorded in each manifest under
+`live_battle_calc_abi_verification`):
+
+| Symbol / Table | Imperium 1.3.1 | Seaglass 3.0 | Lazarus 2.0 |
+|---|---|---|---|
+| `gBattleWeather` (`u16`) | `0x02000580` (107 hits) | `0x02000578` (98 hits) | `0x02000580` (99 hits) |
+| `gFieldStatuses` (`u32`) | `0x02000584` (97 hits) | `0x0200057C` (91 hits) | `0x02000584` (85 hits) |
+| `gSideStatuses[2]` (`u32`, stride 4) | `0x0200058C` (75 hits) | `0x02000584` (73 hits) | `0x0200058C` (72 hits) |
+| `gStatuses3[4]` (`u32`, stride 4) | `0x020005D4` (154 hits) | `0x020005CC` (143 hits) | `0x020005D4` (142 hits) |
+| `gStatuses4[4]` (`u32`, stride 4) | `0x020005E4` (30 hits) | `0x020005DC` (26 hits) | `0x020005E4` (29 hits) |
+| ROM ability table (stride 28) | `0x087134A0` (`32/32`) | `0x086E15B0` (`32/32`) | `0x088DD968` (`31/32`; ID `47` custom -> fail-closed) |
+
+All five field/side/volatile globals read `0` across both boots on all three ROMs; `pokemon_read_live_battler_state_gba()`
+is restricted strictly to `BATTLE_KIND_WILD_SINGLE` on all three hacks (Trainer Single and Doubles
+fail closed), enforces `hp > 0`, and `CalcRequestBoundary` rebinds live weather/screens authoritatively
+while refusing unmodelled weather, any non-zero `gFieldStatuses` / `gStatuses3` / `gStatuses4`,
+non-screen defender side statuses, or moves absent from live `moves[4]`.
+
 ---
 
 ## 4. Read-Only Battle UI & Cursors (2-Boot Production C Proof)
@@ -173,8 +201,10 @@ PR #244.
 ## 6. What Changed in the Repo
 
 - `gamedata/gen3/{emerald_imperium,emerald_seaglass,pokemon_lazarus}.json` declare the verified
-  location, battle lifecycle, read-only Battle UI + cursors, and `14 × 30 × 80B` Expansion PC Box
-  fields (`native/src/gamedata_configs_gen.h` regenerated). `native/src/pokemon_reader.c` is unchanged.
+  location, battle lifecycle, read-only Battle UI + cursors, `14 × 30 × 80B` Expansion PC Box, and
+  live-battle field/side/volatile fields (`native/src/gamedata_configs_gen.h` regenerated), and
+  `native/src/pokemon_reader.c` implements `pokemon_read_live_battler_state_gba()` gated strictly to
+  `BATTLE_KIND_WILD_SINGLE` for these three hacks.
 - `app/src/main/assets/profiles/{emerald_imperium,emerald_seaglass,pokemon_lazarus}.json` set
   `battleStateReadVerified: true`, `battleUiVerified: true`, `commandCursorVerified: true`, and
   `moveCursorVerified: true`, keeping `moveSelectionVerified`, `partyCursorVerified`, and

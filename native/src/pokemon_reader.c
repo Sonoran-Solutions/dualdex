@@ -4583,25 +4583,38 @@ bool pokemon_read_live_battler_state_gba(
         return false;
     }
 
-    // Explicit allowlist of battle-verified non-H&S families. H&S 2.0.5 uses its
-    // dedicated BattlerRuntimeState pipeline; Vanilla and unknown layouts stay
-    // fail-closed without reading memory.
+    // Explicit allowlist of 2-boot-verified non-H&S families. H&S 2.0.5 uses its
+    // dedicated BattlerRuntimeState pipeline; GS Chronicles, Vanilla, and unknown
+    // layouts stay fail-closed without reading memory.
     bool is_cfru = false;
+    bool is_odyssey = false;
     bool is_rowe = false;
+    bool requires_cfru_ext = false;
+    bool requires_expansion_field = false;
     LiveBattlerTypeEncoding type_encoding = LIVE_BATTLER_TYPES_UNKNOWN;
     uint16_t max_species = 2000u;
 
     switch (config->game_id) {
         case GAME_UNBOUND:
         case GAME_RADICAL_RED:
-        case GAME_POKEMON_ODYSSEY:
-        case GAME_GS_CHRONICLES:
             if (config->battle_mons_offset == 0 ||
                 config->battle_mons_size != 0x58u ||
                 config->battle_mons_stat_stages_offset != 0x18u) {
                 return false;
             }
             is_cfru = true;
+            requires_cfru_ext = true;
+            type_encoding = LIVE_BATTLER_TYPES_CFRU;
+            break;
+
+        case GAME_POKEMON_ODYSSEY:
+            if (config->battle_mons_offset == 0 ||
+                config->battle_mons_size != 0x58u ||
+                config->battle_mons_stat_stages_offset != 0x18u) {
+                return false;
+            }
+            is_cfru = true;
+            is_odyssey = true;
             type_encoding = LIVE_BATTLER_TYPES_CFRU;
             break;
 
@@ -4613,6 +4626,7 @@ bool pokemon_read_live_battler_state_gba(
                 config->battle_mons_stat_stages_offset != 0x18u) {
                 return false;
             }
+            requires_expansion_field = true;
             type_encoding = LIVE_BATTLER_TYPES_EXPANSION_1BASED;
             break;
 
@@ -4624,12 +4638,42 @@ bool pokemon_read_live_battler_state_gba(
                 return false;
             }
             is_rowe = true;
+            requires_expansion_field = true;
             type_encoding = LIVE_BATTLER_TYPES_ROWE_0BASED;
             max_species = 1960u;
             break;
 
         default:
             return false;
+    }
+
+    // Require every family-specific field/side/volatile global to be explicitly declared.
+    if (config->battle_weather_offset == 0u ||
+        config->battle_weather_offset + 2u > ewram_size ||
+        config->side_statuses_offset == 0u ||
+        (config->side_statuses_stride != 2u && config->side_statuses_stride != 4u) ||
+        config->side_statuses_offset + ((size_t)config->side_statuses_stride * 2u) > ewram_size ||
+        config->statuses3_offset == 0u ||
+        config->statuses3_offset + 16u > ewram_size) {
+        return false;
+    }
+    if (requires_cfru_ext) {
+        if (config->terrain_type_offset == 0u ||
+            config->terrain_type_offset >= ewram_size ||
+            config->battle_circus_flags_offset == 0u ||
+            config->battle_circus_flags_offset + 4u > ewram_size ||
+            config->new_bs_ptr_offset == 0u ||
+            config->new_bs_ptr_offset + 4u > ewram_size) {
+            return false;
+        }
+    }
+    if (requires_expansion_field) {
+        if (config->field_statuses_offset == 0u ||
+            config->field_statuses_offset + 4u > ewram_size ||
+            config->statuses4_offset == 0u ||
+            config->statuses4_offset + 16u > ewram_size) {
+            return false;
+        }
     }
 
     BattleStateRaw battle;
@@ -4654,6 +4698,34 @@ bool pokemon_read_live_battler_state_gba(
         return false;
     }
     if (battle.battlers_count != 2u) {
+        return false;
+    }
+
+    // Positive per-game Singles battle-kind allowlist matching 2-boot evidence:
+    //   - Unbound / Odyssey / Expansion Trio: WILD_SINGLE only
+    //   - Radical Red: TRAINER_SINGLE only
+    //   - R.O.W.E. 2.1.9.1: WILD_SINGLE or TRAINER_SINGLE
+    bool kind_allowed = false;
+    switch (config->game_id) {
+        case GAME_UNBOUND:
+        case GAME_POKEMON_ODYSSEY:
+        case GAME_EMERALD_IMPERIUM:
+        case GAME_EMERALD_SEAGLASS:
+        case GAME_POKEMON_LAZARUS:
+            kind_allowed = (battle.kind == BATTLE_KIND_WILD_SINGLE);
+            break;
+        case GAME_RADICAL_RED:
+            kind_allowed = (battle.kind == BATTLE_KIND_TRAINER_SINGLE);
+            break;
+        case GAME_ROWE_2_1_9_1:
+            kind_allowed = (battle.kind == BATTLE_KIND_WILD_SINGLE ||
+                            battle.kind == BATTLE_KIND_TRAINER_SINGLE);
+            break;
+        default:
+            kind_allowed = false;
+            break;
+    }
+    if (!kind_allowed) {
         return false;
     }
 
@@ -4690,8 +4762,12 @@ bool pokemon_read_live_battler_state_gba(
     const uint8_t* mon = ewram + mon_off;
 
     // Validate Atk..Eva stat stages at +0x19..+0x1F before publishing anything.
-    // On CFRU, +0x18 is type3 (NOT a stat stage); on Expansion/R.O.W.E., +0x18
-    // is the unused HP stage.
+    // On CFRU (Unbound/Radical Red), +0x18 is type3 (blank=20); on Odyssey
+    // (non-CFRU FireRed base), +0x18 is statStages[0] (validated <= 12, no 3rd type);
+    // on Expansion/R.O.W.E., +0x18 is the unused HP stage.
+    if (is_odyssey && mon[0x18u] > 12u) {
+        return false;
+    }
     int8_t stages[8];
     stages[0] = 0;
     for (size_t i = 1; i < 8; i++) {
@@ -4708,6 +4784,12 @@ bool pokemon_read_live_battler_state_gba(
     const uint16_t speed      = read16_le(mon + 0x06u);
     const uint16_t sp_attack  = read16_le(mon + 0x08u);
     const uint16_t sp_defense = read16_le(mon + 0x0Au);
+    const uint16_t moves[4]   = {
+        read16_le(mon + 0x0Cu),
+        read16_le(mon + 0x0Eu),
+        read16_le(mon + 0x10u),
+        read16_le(mon + 0x12u),
+    };
 
     uint16_t hp = 0;
     uint16_t max_hp = 0;
@@ -4720,14 +4802,16 @@ bool pokemon_read_live_battler_state_gba(
     uint32_t ot_id = 0;
 
     if (is_cfru) {
-        // CFRU struct BattlePokemon (0x58 bytes):
-        //   +0x18 type3, +0x19..+0x1F statStages[1..7], +0x20 u8 ability,
+        // CFRU / FireRed struct BattlePokemon (0x58 bytes):
+        //   +0x0C..+0x12 moves[4], +0x18 type3 (CFRU) or statStages[0] (Odyssey),
+        //   +0x19..+0x1F statStages[1..7], +0x20 u8 ability (0..255; Radical Red folds
+        //   Pure Power -> 37 and Filter -> 100 in ABILITY(bank) @ 0x090757D0),
         //   +0x21 type1, +0x22 type2, +0x28 hp, +0x2A level, +0x2C maxHP,
         //   +0x2E item, +0x48 personality, +0x4C status1, +0x54 otId
         ability     = mon[0x20u];
         types[0]    = mon[0x21u];
         types[1]    = mon[0x22u];
-        types[2]    = mon[0x18u];
+        types[2]    = is_odyssey ? 20u : mon[0x18u];
         hp          = read16_le(mon + 0x28u);
         level       = mon[0x2Au];
         max_hp      = read16_le(mon + 0x2Cu);
@@ -4737,7 +4821,7 @@ bool pokemon_read_live_battler_state_gba(
         ot_id       = read32_le(mon + 0x54u);
     } else {
         // pokeemerald-expansion & R.O.W.E. struct BattlePokemon (0x60 bytes):
-        //   +0x18..+0x1F statStages[0..7], +0x20 u16 ability,
+        //   +0x0C..+0x12 moves[4], +0x18..+0x1F statStages[0..7], +0x20 u16 ability,
         //   +0x22..+0x24 types[0..2], +0x2A hp, +0x2C level, +0x2E maxHP,
         //   +0x30 item, +0x4C personality, +0x50 status1, +0x58 otId
         ability     = read16_le(mon + 0x20u);
@@ -4780,17 +4864,61 @@ bool pokemon_read_live_battler_state_gba(
         }
     }
 
-    // Strict field domain validation before publishing.
+    // Strict field domain validation before publishing (fainted hp == 0 fails closed).
     if (species == 0u || species >= max_species ||
         level == 0u || level > 100u ||
         max_hp == 0u || max_hp > 2000u ||
-        hp > max_hp ||
+        hp == 0u || hp > max_hp ||
         attack == 0u || attack > 2000u ||
         defense == 0u || defense > 2000u ||
         speed == 0u || speed > 2000u ||
         sp_attack == 0u || sp_attack > 2000u ||
         sp_defense == 0u || sp_defense > 2000u) {
         return false;
+    }
+
+    // Read authoritative battle-global field, side, and volatile state words.
+    const uint16_t battle_weather = read16_le(ewram + config->battle_weather_offset);
+    const size_t side_off = (size_t)config->side_statuses_offset +
+                            ((size_t)target_side * config->side_statuses_stride);
+    const uint32_t side_status = (config->side_statuses_stride == 2u)
+        ? (uint32_t)read16_le(ewram + side_off)
+        : read32_le(ewram + side_off);
+    const uint32_t statuses3 = read32_le(ewram + config->statuses3_offset + ((size_t)matched_battler * 4u));
+    uint32_t statuses4 = 0u;
+    uint32_t field_statuses = 0u;
+    uint32_t extra_battle_flags = 0u;
+
+    if (requires_expansion_field) {
+        field_statuses = read32_le(ewram + config->field_statuses_offset);
+        statuses4 = read32_le(ewram + config->statuses4_offset + ((size_t)matched_battler * 4u));
+    } else if (requires_cfru_ext) {
+        field_statuses = (uint32_t)ewram[config->terrain_type_offset];
+        if (read32_le(ewram + config->battle_circus_flags_offset) != 0u) {
+            extra_battle_flags |= 0x01u;
+        }
+        const uint32_t new_bs_ptr = read32_le(ewram + config->new_bs_ptr_offset);
+        if (new_bs_ptr < DUALDEX_GBA_EWRAM_BASE || (new_bs_ptr & 3u) != 0u) {
+            extra_battle_flags |= 0x10u;
+        } else {
+            const size_t new_bs_off = (size_t)(new_bs_ptr - DUALDEX_GBA_EWRAM_BASE);
+            if (new_bs_off + 0x1F0u > ewram_size) {
+                extra_battle_flags |= 0x10u;
+            } else {
+                // Active Dynamax counter (*gNewBS)[0x1EA + bank]
+                if (ewram[new_bs_off + 0x1EAu + (size_t)matched_battler] != 0u) {
+                    extra_battle_flags |= 0x02u;
+                }
+                // Consumed Gem flag (*gNewBS)[0x106] & 2
+                if ((ewram[new_bs_off + 0x106u] & 0x02u) != 0u) {
+                    extra_battle_flags |= 0x04u;
+                }
+                // Neutralizing Gas / ability override (*gNewBS)[0x71 + bank]
+                if (ewram[new_bs_off + 0x71u + (size_t)matched_battler] != 0u) {
+                    extra_battle_flags |= 0x08u;
+                }
+            }
+        }
     }
 
     out->status               = LIVE_BATTLER_OBSERVED;
@@ -4805,6 +4933,7 @@ bool pokemon_read_live_battler_state_gba(
     out->speed                = speed;
     out->sp_attack            = sp_attack;
     out->sp_defense           = sp_defense;
+    memcpy(out->moves, moves, sizeof(moves));
     out->hp                   = hp;
     out->max_hp               = max_hp;
     out->level                = level;
@@ -4817,5 +4946,12 @@ bool pokemon_read_live_battler_state_gba(
     memcpy(out->stat_stages, stages, sizeof(stages));
     out->personality          = personality;
     out->ot_id                = ot_id;
+    out->field_state_observed = (extra_battle_flags & 0x10u) == 0u;
+    out->battle_weather       = battle_weather;
+    out->field_statuses       = field_statuses;
+    out->side_status          = side_status;
+    out->statuses3            = statuses3;
+    out->statuses4            = statuses4;
+    out->extra_battle_flags   = extra_battle_flags;
     return true;
 }

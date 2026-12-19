@@ -62,6 +62,29 @@
       "ewram": "0x24DBD",
       "note": "gAbsentBattlerFlags (u8; 0x02024DBD, embedded symbol, 0 throughout non-KO turn)"
     },
+    "field_statuses_offset": {
+      "ewram": "0x24E28",
+      "note": "gFieldStatuses (u32; 0x02024E28, 144 ROM hits, 2-boot live verified)"
+    },
+    "battle_weather_offset": {
+      "ewram": "0x24E26",
+      "note": "gBattleWeather (u16; 0x02024E26, 139 ROM hits, 2-boot live verified)"
+    },
+    "side_statuses_offset": {
+      "ewram": "0x24E34",
+      "note": "gSideStatuses[2] (2 x u32 stride 4; 0x02024E34, 96 ROM hits, 2-boot live verified)"
+    },
+    "side_statuses_stride": 4,
+    "side_status_reflect_mask": 1,
+    "side_status_light_screen_mask": 2,
+    "statuses3_offset": {
+      "ewram": "0x24E64",
+      "note": "gStatuses3[4] (4 x u32; 0x02024E64, 155 ROM hits, 2-boot live verified)"
+    },
+    "statuses4_offset": {
+      "ewram": "0x24E74",
+      "note": "gStatuses4[4] (4 x u32; 0x02024E74, 9 ROM hits, 2-boot live verified)"
+    },
     "battle_main_func_gba_address": {
       "gba": "0x03004A64",
       "note": "gBattleMainFunc in IWRAM (verified via 0x0803ce00 and 2-boot live battle)"

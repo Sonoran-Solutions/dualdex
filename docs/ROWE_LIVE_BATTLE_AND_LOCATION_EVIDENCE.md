@@ -56,6 +56,12 @@ Verified across 2 independent jittered boots (`jitter = 0, 60`, mGBA core SHA-25
 - Production C decoded `BATTLE_LIFECYCLE_ACTIVE` / `BATTLE_KIND_TRAINER_SINGLE`, `presence = 1`, `active_player_slot = 0`, `enemy_count = 1`, `ACTIVE_ENEMY_SLOT` (`slot = 0`, `battler = 1`), `ui = 1 (ACTION_MENU) -> 2 (MOVE_MENU) -> [7, 5, 4, 1]` across Turn 1 (`gCurrentTurnActionNumber = [0, 1, 2]`, `gAbsentBattlerFlags = [0]`), live stat stage change (`6 -> 5` at `+0x18` on `jitter = 0`), and clean post-KO teardown (`BATTLE_LIFECYCLE_INACTIVE`, `presence = 0`, `enemy_count = 0`, `ACTIVE_ENEMY_NONE_ACTIVE`, `ui = 5` on `jitter = 60`).
 - **Doubles remain fail-closed at the calculator/UI layer** until multi-battler Doubles captures are separately recorded.
 
+### Live Battle Calculator ABI & Field/Side/Volatile Globals (2-Boot Verified)
+Recorded under `live_battle_calc_abi_verification` in `rowe-phase0-runtime.json`:
+- **2-boot `BattlePokemon` (`0x60`) verification (`jitter = 0, 60`, wild single `0x4` + Route 102 trainer single `0xC`):** confirmed `+0x00` `species:11` (`684`, `43`), `+0x02..+0x0B` stats, `+0x0C..+0x13` `moves[4]` (`[33, 230, 589, 584]` / `[71, 74, 0, 0]`), `+0x18..+0x1F` `statStages`, `+0x20` `u16 ability` (`175`, `34`), `+0x22..+0x24` **0-based** `types[3]` (`[18, 18, 9]` Fairy/Fairy/Mystery, `[12, 3, 9]` Grass/Poison/Mystery), `+0x2A` `hp`, `+0x2C` `level`, `+0x2E` `maxHP`, `+0x30` `u16 item`, `+0x4C` `personality`, `+0x50` `u32 status1`, `+0x58` `otId`.
+- **Field/side/volatile EWRAM globals (all `0` on both boots):** `gBattleWeather 0x02024E26` (`139` ROM hits), `gFieldStatuses 0x02024E28` (`144` hits), `gSideStatuses 0x02024E34` (stride 4, `96` hits), `gStatuses3 0x02024E64` (stride 4, `155` hits), `gStatuses4 0x02024E74` (stride 4, `9` hits).
+- **ROM ability table (`0x08422C58`, stride 21):** all `32/32` modelled Expansion abilities match (ID `31` uses Gen 3 spelling `"Lightningrod"`). `pokemon_read_live_battler_state_gba()` allows `BATTLE_KIND_WILD_SINGLE` and `BATTLE_KIND_TRAINER_SINGLE` on R.O.W.E., enforces `hp > 0`, and `CalcRequestBoundary` rebinds live weather/screens authoritatively while failing closed on terrain, unmodelled weather, non-screen defender side statuses, any non-zero `statuses3`/`statuses4`, or moves absent from live `moves[4]`.
+
 ### Battle UI Callbacks & Cursors (Read-Only)
 | Field | Value | Proof |
 |---|---|---|

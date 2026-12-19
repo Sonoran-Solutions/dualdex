@@ -212,7 +212,9 @@ data class CalcUnboundParticipant(
     val types: List<com.dualdex.pokemon.PokemonType>? = null,
     val partyMoveIds: List<Int>? = null,
     val partyHeldItemId: Int? = null,
-    val partyStatus: Long? = null
+    val partyStatus: Long? = null,
+    /** Live `gBattleMons[b].moves[0..3]` observed in battle (distinct from party storage). */
+    val liveMoveIds: List<Int>? = null
 )
 
 data class CalcBadgeBoosts(

@@ -108,7 +108,9 @@ EWRAM_OFFSET_FIELDS = {
     'enemy_party_count_offset', 'battle_mons_offset', 'battler_party_indexes_offset',
     'battlers_count_offset', 'battle_type_flags_offset', 'battle_outcome_offset',
     'battler_positions_offset', 'absent_battler_flags_offset', 'field_statuses_offset',
-    'battle_weather_offset', 'side_statuses_offset', 'battle_struct_ptr_offset',
+    'battle_weather_offset', 'side_statuses_offset', 'statuses3_offset', 'statuses4_offset',
+    'terrain_type_offset', 'battle_circus_flags_offset', 'new_bs_ptr_offset',
+    'battle_struct_ptr_offset',
 }
 # Minimum byte span read at each EWRAM-relative offset member. Multi-slot/stride members
 # (battle_mons_offset, side_statuses_offset) are additionally checked in check_consistency.
@@ -127,6 +129,11 @@ EWRAM_OFFSET_WIDTHS = {
     'field_statuses_offset': 4,
     'battle_weather_offset': 2,
     'side_statuses_offset': 4,
+    'statuses3_offset': 16,
+    'statuses4_offset': 16,
+    'terrain_type_offset': 1,
+    'battle_circus_flags_offset': 4,
+    'new_bs_ptr_offset': 4,
     'battle_struct_ptr_offset': 4,
 }
 # Absolute GBA address members and the regions each may point into.
@@ -265,6 +272,14 @@ BATTLE_UI_FIELDS = frozenset({
     *BATTLE_UI_ROM_PTR_FIELDS,
     'battle_ui_rev1_rom_shift',
 })
+LIVE_BATTLE_FIELD_EXTRA_OFFSETS = frozenset({
+    'statuses3_offset',
+    'statuses4_offset',
+    'terrain_type_offset',
+    'battle_circus_flags_offset',
+    'new_bs_ptr_offset',
+})
+NON_INHERITABLE_FIELDS = BATTLE_UI_FIELDS | LIVE_BATTLE_FIELD_EXTRA_OFFSETS
 MASK_FIELDS = {'field_status_ion_deluge_mask', 'side_status_reflect_mask',
                'side_status_light_screen_mask'}
 VALUE_FIELDS = {'battle_gimmick_dynamax_value', 'battle_action_use_move_value',
@@ -518,8 +533,8 @@ def merged_fields(configs, config_id):
     merged = {}
     for link in reversed(base_chain(configs, config_id)):
         for name, value in configs[link]['fields'].items():
-            # Battle UI callback/cursor pointers stay per-build (never inherited from a parent).
-            if link != config_id and name in BATTLE_UI_FIELDS:
+            # Battle UI callback/cursor pointers and per-build live-battle field/volatile offsets stay per-build.
+            if link != config_id and name in NON_INHERITABLE_FIELDS:
                 continue
             if value is None:
                 merged.pop(name, None)

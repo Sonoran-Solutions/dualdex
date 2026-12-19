@@ -265,6 +265,11 @@ typedef struct {
     uint32_t side_statuses_stride;           // bytes per side in gSideStatuses[]
     uint32_t side_status_reflect_mask;       // pinned SIDE_STATUS_REFLECT bit
     uint32_t side_status_light_screen_mask;  // pinned SIDE_STATUS_LIGHTSCREEN bit
+    uint32_t statuses3_offset;               // EWRAM-relative gStatuses3[4] (u32[4]), 0 = unavailable
+    uint32_t statuses4_offset;               // EWRAM-relative gStatuses4[4] (u32[4]), 0 = unavailable
+    uint32_t terrain_type_offset;            // EWRAM-relative CFRU gTerrainType (u8), 0 = unavailable
+    uint32_t battle_circus_flags_offset;     // EWRAM-relative CFRU gBattleCircusFlags (u32), 0 = unavailable
+    uint32_t new_bs_ptr_offset;              // EWRAM-relative CFRU gNewBS pointer (u32), 0 = unavailable
     uint32_t battle_struct_ptr_offset;       // EWRAM-relative gBattleStruct pointer, 0 = unavailable
     uint32_t battle_struct_gimmick_offset;   // struct BattleStruct-relative gimmick offset
     uint32_t battle_struct_event_state_offset; // struct BattleStruct-relative eventState offset
@@ -1358,6 +1363,7 @@ typedef struct {
     uint16_t                speed;
     uint16_t                sp_attack;
     uint16_t                sp_defense;
+    uint16_t                moves[4];             // live gBattleMons[b].moves[0..3] (+0x0C)
     uint16_t                hp;
     uint16_t                max_hp;
     uint8_t                 level;
@@ -1368,18 +1374,28 @@ typedef struct {
     int8_t                  stat_stages[8];       // offset from neutral (-6..+6): [0]=0(HP), [1]=Atk..[7]=Eva
     uint32_t                personality;
     uint32_t                ot_id;
+    bool                    field_state_observed; // true only when all required field/side/volatile words were read
+    uint16_t                battle_weather;       // raw gBattleWeather
+    uint32_t                field_statuses;       // raw gFieldStatuses (Expansion/R.O.W.E.) or gTerrainType (CFRU)
+    uint32_t                side_status;          // raw gSideStatuses[side]
+    uint32_t                statuses3;            // raw gStatuses3[battler]
+    uint32_t                statuses4;            // raw gStatuses4[battler] (Expansion/R.O.W.E.) or 0
+    uint32_t                extra_battle_flags;   // nonzero on CFRU Circus/Dynamax/Gem/NeutralizingGas/invalid gNewBS
 } LiveBattlerSnapshot;
 
 /**
- * Read a verified live Singles battler snapshot from `gBattleMons` for supported
- * non-H&S battle-verified layouts (Unbound, Radical Red, Odyssey, GS Chronicles,
- * Emerald Imperium, Emerald Seaglass, Pokemon Lazarus, and R.O.W.E. 2.1.9.1).
+ * Read a verified live Singles battler snapshot from `gBattleMons` plus authoritative
+ * field/side/volatile globals for the 7 2-boot-verified non-H&S layouts (Unbound,
+ * Radical Red, Odyssey, Emerald Imperium, Emerald Seaglass, Pokemon Lazarus, and
+ * R.O.W.E. 2.1.9.1).
  *
  * Fails closed (LIVE_BATTLER_UNAVAILABLE, returns false) for H&S, Vanilla Gen 3,
- * GAME_UNKNOWN, inactive/initializing/ending battles, stale/unbound PID/OTID,
- * missing/fainted battlers, or out-of-domain fields. Reports LIVE_BATTLER_AMBIGUOUS
- * (returns false) for Doubles/Multi battles (`gBattlersCount > 2` or multiple
- * present battlers on the requested side).
+ * GS Chronicles (unverified BattlePokemon/field ABI), GAME_UNKNOWN, inactive/initializing/
+ * ending battles, uncaptured battle kinds (Expansion Trio/Unbound/Odyssey allow WILD_SINGLE
+ * only; Radical Red allows TRAINER_SINGLE only; R.O.W.E. allows WILD_SINGLE/TRAINER_SINGLE),
+ * stale/unbound PID/OTID, fainted (hp == 0) or absent battlers, undeclared field/side/volatile
+ * globals, or out-of-domain fields. Reports LIVE_BATTLER_AMBIGUOUS (returns false) for
+ * Doubles/Multi battles (`gBattlersCount > 2` or multiple present battlers on the side).
  */
 bool pokemon_read_live_battler_state_gba(
     DualDexGbaReadFn read,

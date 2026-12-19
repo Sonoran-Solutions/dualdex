@@ -2502,5 +2502,202 @@
       "storage_set_current_box_addr": "0x081c6c98"
     },
     "status": "VERIFIED_2BOOT_AND_PRODUCTION_C_READER"
+  },
+  "live_battle_calc_abi_verification": {
+    "method": "2-boot jitter=0,60 headless mGBA + ROM ability-table audit; sanitized numeric outputs only",
+    "allowed_battle_kinds": [
+      "WILD_SINGLE"
+    ],
+    "battle_pokemon_size": 96,
+    "battle_pokemon_offsets": {
+      "species": "0x00",
+      "stats": "0x02..0x0B",
+      "moves": "0x0C..0x13",
+      "stat_stages": "0x18..0x1F",
+      "ability_u16": "0x20",
+      "types_1based": "0x22..0x24",
+      "hp": "0x2A",
+      "level": "0x2C",
+      "max_hp": "0x2E",
+      "item": "0x30",
+      "personality": "0x4C",
+      "status1": "0x50",
+      "ot_id": "0x58"
+    },
+    "field_side_volatile_globals": {
+      "gBattleWeather": {
+        "address": "0x02000578",
+        "rom_hits": 98
+      },
+      "gFieldStatuses": {
+        "address": "0x0200057C",
+        "rom_hits": 91
+      },
+      "gSideStatuses": {
+        "address": "0x02000584",
+        "stride": 4,
+        "rom_hits": 73
+      },
+      "gStatuses3": {
+        "address": "0x020005CC",
+        "stride": 4,
+        "rom_hits": 143
+      },
+      "gStatuses4": {
+        "address": "0x020005DC",
+        "stride": 4,
+        "rom_hits": 26
+      }
+    },
+    "ability_table_verification": {
+      "ability_table_address": "0x086E15B0",
+      "ability_record_stride": 28,
+      "verified_count": 32,
+      "expected_count": 32,
+      "verified_ids": [
+        10,
+        11,
+        18,
+        26,
+        31,
+        37,
+        47,
+        55,
+        62,
+        65,
+        66,
+        67,
+        68,
+        74,
+        87,
+        89,
+        91,
+        94,
+        97,
+        101,
+        110,
+        111,
+        114,
+        116,
+        120,
+        125,
+        136,
+        157,
+        159,
+        169,
+        173,
+        181
+      ],
+      "excluded_ids": [],
+      "verified_entries_sha256": "6dcacc1044e7d244b1610c8da2cd24a5737c1418f8ed0b8336c7a6479758268d"
+    },
+    "boots": {
+      "j0": {
+        "battle_type_flags": "0x14",
+        "battlers_count": 2,
+        "absent_flags": 0,
+        "weather": 0,
+        "field_statuses": 0,
+        "side_statuses": [
+          0,
+          0
+        ],
+        "statuses3": [
+          0,
+          0
+        ],
+        "statuses4": [
+          0,
+          0
+        ],
+        "b0": {
+          "species": 255,
+          "ability": 66,
+          "types": [
+            11,
+            11,
+            10
+          ],
+          "moves": [
+            10,
+            45,
+            0,
+            0
+          ],
+          "item": 0,
+          "status1": 0
+        },
+        "b1": {
+          "species": 263,
+          "ability": 82,
+          "types": [
+            1,
+            1,
+            10
+          ],
+          "moves": [
+            33,
+            45,
+            0,
+            0
+          ],
+          "item": 28,
+          "status1": 0
+        }
+      },
+      "j60": {
+        "battle_type_flags": "0x14",
+        "battlers_count": 2,
+        "absent_flags": 0,
+        "weather": 0,
+        "field_statuses": 0,
+        "side_statuses": [
+          0,
+          0
+        ],
+        "statuses3": [
+          0,
+          0
+        ],
+        "statuses4": [
+          0,
+          0
+        ],
+        "b0": {
+          "species": 255,
+          "ability": 128,
+          "types": [
+            11,
+            11,
+            10
+          ],
+          "moves": [
+            10,
+            45,
+            0,
+            0
+          ],
+          "item": 0,
+          "status1": 0
+        },
+        "b1": {
+          "species": 263,
+          "ability": 53,
+          "types": [
+            1,
+            1,
+            10
+          ],
+          "moves": [
+            33,
+            45,
+            0,
+            0
+          ],
+          "item": 0,
+          "status1": 0
+        }
+      }
+    }
   }
 }

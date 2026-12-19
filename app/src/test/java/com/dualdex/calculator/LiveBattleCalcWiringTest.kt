@@ -91,7 +91,15 @@ class LiveBattleCalcWiringTest {
         defStage: Int = 0,
         spdStage: Int = 0,
         status: LiveBattlerStatus = LiveBattlerStatus.OBSERVED,
-        battlersCount: Int = 2
+        battlersCount: Int = 2,
+        moves: List<Int> = listOf(53, 163, 0, 0),
+        fieldStateObserved: Boolean = true,
+        battleWeather: Int = 0,
+        fieldStatuses: Int = 0,
+        sideStatus: Int = 0,
+        statuses3: Int = 0,
+        statuses4: Int = 0,
+        extraBattleFlags: Int = 0
     ): LiveBattlerSnapshot {
         val raw = IntArray(LiveBattlerSnapshot.NATIVE_TUPLE_LEN)
         raw[0] = status.code
@@ -125,6 +133,17 @@ class LiveBattleCalcWiringTest {
         raw[28] = 0
         raw[29] = 0x11223344
         raw[30] = 0x55667788
+        raw[31] = moves.getOrElse(0) { 0 }
+        raw[32] = moves.getOrElse(1) { 0 }
+        raw[33] = moves.getOrElse(2) { 0 }
+        raw[34] = moves.getOrElse(3) { 0 }
+        raw[35] = if (fieldStateObserved) 1 else 0
+        raw[36] = battleWeather
+        raw[37] = fieldStatuses
+        raw[38] = sideStatus
+        raw[39] = statuses3
+        raw[40] = statuses4
+        raw[41] = extraBattleFlags
         return LiveBattlerSnapshot.fromNativeArray(raw)
     }
 
@@ -481,9 +500,255 @@ class LiveBattleCalcWiringTest {
                 CalcLimitation.TIER_B_MODIFIER_NOT_MODELLED in
                     (refusedLeftovers as CalcRequestOutcome.Refused).verdict.blockingLimitations
             )
+
+            // Out-of-battle party-storage read resolves hydrated item via partyHeldItemId (not itemId).
+            val partyBandAtk = CalcInputPreparation.fromParsed(
+                parsed = parsedMon(species = 6, heldItem = 179 /* Choice Band */),
+                speciesName = "Charizard",
+                boosts = StatBlock(),
+                itemName = "Choice Band",
+                effectiveAbility = EffectiveAbilityResolution.ObservedNone
+            )
+            val partyDef = CalcInputPreparation.fromParsed(
+                parsed = parsedMon(species = 9, heldItem = 0),
+                speciesName = "Blastoise",
+                boosts = StatBlock(),
+                effectiveAbility = EffectiveAbilityResolution.ObservedNone
+            )
+            val oobBand = CalcRequestBoundary.build(
+                profile = profile,
+                trust = exactTrust(profile),
+                attacker = partyBandAtk,
+                defender = partyDef,
+                move = CalcMoveInput("Slash"),
+                field = CalcFieldInput(gameType = CalcGameTypes.SINGLES),
+                activeBattle = false,
+                battlePresence = BattlePresence.NOT_OBSERVED
+            )
+            assertTrue("Out-of-battle hydrated partyHeldItemId Choice Band must succeed, got $oobBand", oobBand is CalcRequestOutcome.Ready)
+            assertEquals(
+                "Choice Band",
+                JSONObject(buildCalcRequestJson((oobBand as CalcRequestOutcome.Ready).request))
+                    .getJSONObject("expansion").getString("attackerItem")
+            )
+
+            val partyLeftoversDef = CalcInputPreparation.fromParsed(
+                parsed = parsedMon(species = 9, heldItem = 200 /* Leftovers */),
+                speciesName = "Blastoise",
+                boosts = StatBlock(),
+                itemName = "Leftovers",
+                effectiveAbility = EffectiveAbilityResolution.ObservedNone
+            )
+            val oobLeftovers = CalcRequestBoundary.build(
+                profile = profile,
+                trust = exactTrust(profile),
+                attacker = partyBandAtk,
+                defender = partyLeftoversDef,
+                move = CalcMoveInput("Slash"),
+                field = CalcFieldInput(gameType = CalcGameTypes.SINGLES),
+                activeBattle = false,
+                battlePresence = BattlePresence.NOT_OBSERVED
+            )
+            assertTrue("Out-of-battle unmodelled partyHeldItemId Leftovers must fail closed", oobLeftovers is CalcRequestOutcome.Refused)
+            assertTrue(
+                CalcLimitation.TIER_B_MODIFIER_NOT_MODELLED in
+                    (oobLeftovers as CalcRequestOutcome.Refused).verdict.blockingLimitations
+            )
         } finally {
             GameDataPackRegistry.clearRuntimePack(sha)
         }
+    }
+
+    @Test
+    fun `live moves4 and authoritative field side volatile globals rebind UI and fail closed when unmodelled`() {
+        val unbound = bundledProfile("unbound")
+        val unboundTrust = exactTrust(unbound)
+        val uPlayer = liveSnap(
+            LiveBattlerTypeEncoding.CFRU, species = 6, type1 = 10, type2 = 2, type3 = 20,
+            ability = 66, item = 0, partySlot = 0,
+            moves = listOf(53, 163, 0, 0),
+            battleWeather = 0x0001 /* Rain */,
+            statuses3 = 0x00080000 /* STATUS3_SWITCH_IN_ABILITY_DONE */
+        )
+        val uEnemy = liveSnap(
+            LiveBattlerTypeEncoding.CFRU, species = 9, type1 = 11, type2 = 11, type3 = 20,
+            ability = 47, item = 0, partySlot = 0, battlerIndex = 1,
+            moves = listOf(56, 0, 0, 0),
+            battleWeather = 0x0001 /* Rain */,
+            sideStatus = 0x0002 /* Light Screen */,
+            statuses3 = 0x00080000
+        )
+
+        // 1. Live Rain + Enemy Light Screen override manual UI clear/no-screens, and CFRU 0x80000 is allowed.
+        val rebound = CalcRequestBoundary.build(
+            profile = unbound,
+            trust = unboundTrust,
+            attacker = CalcInputPreparation.fromLiveBattler(uPlayer, "Charizard"),
+            defender = CalcInputPreparation.fromLiveBattler(uEnemy, "Blastoise"),
+            move = CalcMoveInput("Flamethrower"),
+            field = CalcFieldInput(weather = "Sun", gameType = CalcGameTypes.SINGLES, defenderSide = null),
+            activeBattle = true,
+            battlePresence = BattlePresence.OBSERVED,
+            livePlayerBattler = uPlayer,
+            liveEnemyBattler = uEnemy
+        )
+        assertTrue("Unbound live Rain + Light Screen + 0x80000 should be Ready, got $rebound", rebound is CalcRequestOutcome.Ready)
+        val reboundJson = JSONObject(buildCalcRequestJson((rebound as CalcRequestOutcome.Ready).request))
+            .getJSONObject("unbound")
+        assertEquals(1 /* Rain */, reboundJson.getInt("weather"))
+        assertEquals(2 /* Light Screen */, reboundJson.getInt("screens"))
+
+        // 2. Manual UI Sun + Reflect/LightScreen is overridden back to clear/no-screens when live globals are 0.
+        val uPlayerClear = liveSnap(
+            LiveBattlerTypeEncoding.CFRU, species = 6, type1 = 10, type2 = 2, type3 = 20,
+            ability = 66, item = 0, partySlot = 0, statuses3 = 0x00080000
+        )
+        val uEnemyClear = liveSnap(
+            LiveBattlerTypeEncoding.CFRU, species = 9, type1 = 11, type2 = 11, type3 = 20,
+            ability = 47, item = 0, partySlot = 0, battlerIndex = 1, statuses3 = 0x00080000
+        )
+        val cleared = CalcRequestBoundary.build(
+            profile = unbound,
+            trust = unboundTrust,
+            attacker = CalcInputPreparation.fromLiveBattler(uPlayerClear, "Charizard"),
+            defender = CalcInputPreparation.fromLiveBattler(uEnemyClear, "Blastoise"),
+            move = CalcMoveInput("Flamethrower"),
+            field = CalcFieldInput(
+                weather = "Sun",
+                gameType = CalcGameTypes.SINGLES,
+                defenderSide = SideConditions(isReflect = true, isLightScreen = true)
+            ),
+            activeBattle = true,
+            battlePresence = BattlePresence.OBSERVED,
+            livePlayerBattler = uPlayerClear,
+            liveEnemyBattler = uEnemyClear
+        )
+        assertTrue("Expected Ready with live clear/no-screens overriding UI", cleared is CalcRequestOutcome.Ready)
+        val clearedJson = JSONObject(buildCalcRequestJson((cleared as CalcRequestOutcome.Ready).request))
+            .getJSONObject("unbound")
+        assertEquals(0, clearedJson.getInt("weather"))
+        assertEquals(0, clearedJson.getInt("screens"))
+
+        // 3. Stale/Transform move NOT in live moves[4] fails closed with MOVE_NOT_IN_PINNED_DATA.
+        val missingMove = CalcRequestBoundary.build(
+            profile = unbound,
+            trust = unboundTrust,
+            attacker = CalcInputPreparation.fromLiveBattler(uPlayerClear, "Charizard"),
+            defender = CalcInputPreparation.fromLiveBattler(uEnemyClear, "Blastoise"),
+            move = CalcMoveInput("Thunderbolt"),
+            field = CalcFieldInput(gameType = CalcGameTypes.SINGLES),
+            activeBattle = true,
+            battlePresence = BattlePresence.OBSERVED,
+            livePlayerBattler = uPlayerClear,
+            liveEnemyBattler = uEnemyClear
+        )
+        assertTrue("Move absent from live moves[4] must fail closed", missingMove is CalcRequestOutcome.Refused)
+        assertTrue(
+            CalcLimitation.MOVE_NOT_IN_PINNED_DATA in
+                (missingMove as CalcRequestOutcome.Refused).verdict.blockingLimitations
+        )
+
+        // 4. Unmodelled weather (Hail 0x80), terrain (fieldStatuses=1), Aurora Veil (sideStatus=0x1000),
+        //    volatile statuses3 (0x08000000 Gastro Acid), CFRU Dynamax/Circus (extraBattleFlags=2),
+        //    and unobserved field state all fail closed.
+        val badCases = listOf(
+            "Hail weather" to (liveSnap(LiveBattlerTypeEncoding.CFRU, 6, 10, 2, 20, battleWeather = 0x80) to
+                liveSnap(LiveBattlerTypeEncoding.CFRU, 9, 11, 11, 20, battlerIndex = 1, battleWeather = 0x80)),
+            "Terrain active" to (liveSnap(LiveBattlerTypeEncoding.CFRU, 6, 10, 2, 20, fieldStatuses = 1) to
+                liveSnap(LiveBattlerTypeEncoding.CFRU, 9, 11, 11, 20, battlerIndex = 1, fieldStatuses = 1)),
+            "Aurora Veil" to (liveSnap(LiveBattlerTypeEncoding.CFRU, 6, 10, 2, 20) to
+                liveSnap(LiveBattlerTypeEncoding.CFRU, 9, 11, 11, 20, battlerIndex = 1, sideStatus = 0x1000)),
+            "Gastro Acid volatile" to (liveSnap(LiveBattlerTypeEncoding.CFRU, 6, 10, 2, 20, statuses3 = 0x08000000) to
+                liveSnap(LiveBattlerTypeEncoding.CFRU, 9, 11, 11, 20, battlerIndex = 1)),
+            "CFRU Dynamax/Circus" to (liveSnap(LiveBattlerTypeEncoding.CFRU, 6, 10, 2, 20, extraBattleFlags = 2) to
+                liveSnap(LiveBattlerTypeEncoding.CFRU, 9, 11, 11, 20, battlerIndex = 1)),
+            "Unobserved field globals" to (liveSnap(LiveBattlerTypeEncoding.CFRU, 6, 10, 2, 20, fieldStateObserved = false) to
+                liveSnap(LiveBattlerTypeEncoding.CFRU, 9, 11, 11, 20, battlerIndex = 1, fieldStateObserved = false))
+        )
+        for ((label, pair) in badCases) {
+            val (pSnap, eSnap) = pair
+            val res = CalcRequestBoundary.build(
+                profile = unbound,
+                trust = unboundTrust,
+                attacker = CalcInputPreparation.fromLiveBattler(pSnap, "Charizard"),
+                defender = CalcInputPreparation.fromLiveBattler(eSnap, "Blastoise"),
+                move = CalcMoveInput("Flamethrower"),
+                field = CalcFieldInput(gameType = CalcGameTypes.SINGLES),
+                activeBattle = true,
+                battlePresence = BattlePresence.OBSERVED,
+                livePlayerBattler = pSnap,
+                liveEnemyBattler = eSnap
+            )
+            assertTrue("$label must fail closed on Unbound, got $res", res is CalcRequestOutcome.Refused)
+        }
+
+        // 5. Expansion Trio: live Sun + Reflect rebinding works; stale move, non-zero statuses3/statuses4 fail closed.
+        val imperium = bundledProfile("emerald_imperium")
+        val impPlayer = liveSnap(
+            LiveBattlerTypeEncoding.EXPANSION_1BASED, 6, 11, 3, 10,
+            ability = 66, moves = listOf(53, 0, 0, 0), battleWeather = 0x0020 /* Sun */
+        )
+        val impEnemy = liveSnap(
+            LiveBattlerTypeEncoding.EXPANSION_1BASED, 9, 12, 12, 10,
+            ability = 67, battlerIndex = 1, battleWeather = 0x0020 /* Sun */, sideStatus = 0x0001 /* Reflect */
+        )
+        val impReady = CalcRequestBoundary.build(
+            profile = imperium,
+            trust = exactTrust(imperium),
+            attacker = CalcInputPreparation.fromLiveBattler(impPlayer, "Charizard"),
+            defender = CalcInputPreparation.fromLiveBattler(impEnemy, "Blastoise"),
+            move = CalcMoveInput("Flamethrower"),
+            field = CalcFieldInput(gameType = CalcGameTypes.SINGLES),
+            activeBattle = true,
+            battlePresence = BattlePresence.OBSERVED,
+            livePlayerBattler = impPlayer,
+            liveEnemyBattler = impEnemy
+        )
+        assertTrue("Imperium live Sun + Reflect must succeed, got $impReady", impReady is CalcRequestOutcome.Ready)
+        val impJson = JSONObject(buildCalcRequestJson((impReady as CalcRequestOutcome.Ready).request))
+            .getJSONObject("expansion")
+        assertEquals("Sun", impJson.getString("weather"))
+        assertTrue(impJson.getBoolean("isReflect"))
+        assertFalse(impJson.getBoolean("isLightScreen"))
+
+        val impMissingMove = CalcRequestBoundary.build(
+            profile = imperium,
+            trust = exactTrust(imperium),
+            attacker = CalcInputPreparation.fromLiveBattler(impPlayer, "Charizard"),
+            defender = CalcInputPreparation.fromLiveBattler(impEnemy, "Blastoise"),
+            move = CalcMoveInput("Slash"),
+            field = CalcFieldInput(gameType = CalcGameTypes.SINGLES),
+            activeBattle = true,
+            battlePresence = BattlePresence.OBSERVED,
+            livePlayerBattler = impPlayer,
+            liveEnemyBattler = impEnemy
+        )
+        assertTrue("Expansion move not in live moves[4] must fail closed", impMissingMove is CalcRequestOutcome.Refused)
+        assertTrue(
+            CalcLimitation.MOVE_NOT_IN_PINNED_DATA in
+                (impMissingMove as CalcRequestOutcome.Refused).verdict.blockingLimitations
+        )
+
+        val impStatuses4 = liveSnap(
+            LiveBattlerTypeEncoding.EXPANSION_1BASED, 6, 11, 3, 10,
+            ability = 66, moves = listOf(53, 0, 0, 0), statuses4 = 1
+        )
+        val impStatuses4Refused = CalcRequestBoundary.build(
+            profile = imperium,
+            trust = exactTrust(imperium),
+            attacker = CalcInputPreparation.fromLiveBattler(impStatuses4, "Charizard"),
+            defender = CalcInputPreparation.fromLiveBattler(
+                liveSnap(LiveBattlerTypeEncoding.EXPANSION_1BASED, 9, 12, 12, 10, ability = 67, battlerIndex = 1),
+                "Blastoise"
+            ),
+            move = CalcMoveInput("Flamethrower"),
+            field = CalcFieldInput(gameType = CalcGameTypes.SINGLES),
+            activeBattle = true,
+            battlePresence = BattlePresence.OBSERVED,
+            livePlayerBattler = impStatuses4,
+            liveEnemyBattler = liveSnap(LiveBattlerTypeEncoding.EXPANSION_1BASED, 9, 12, 12, 10, ability = 67, battlerIndex = 1)
+        )
+        assertTrue("Expansion non-zero statuses4 must fail closed", impStatuses4Refused is CalcRequestOutcome.Refused)
     }
 
     @Test

@@ -9388,6 +9388,10 @@ static void write_cfru_battle_mon(
     write16_le_t(mon + 0x06, spe);
     write16_le_t(mon + 0x08, spa);
     write16_le_t(mon + 0x0A, spd);
+    write16_le_t(mon + 0x0C, 53u);  /* Flamethrower */
+    write16_le_t(mon + 0x0E, 163u); /* Slash */
+    write16_le_t(mon + 0x10, 0u);
+    write16_le_t(mon + 0x12, 0u);
     mon[0x18] = t3;
     memcpy(mon + 0x19, stages_1_to_7, 7);
     mon[0x20] = ability;
@@ -9423,6 +9427,10 @@ static void write_expansion_battle_mon(
     write16_le_t(mon + 0x06, spe);
     write16_le_t(mon + 0x08, spa);
     write16_le_t(mon + 0x0A, spd);
+    write16_le_t(mon + 0x0C, 53u);  /* Flamethrower */
+    write16_le_t(mon + 0x0E, 163u); /* Slash */
+    write16_le_t(mon + 0x10, 0u);
+    write16_le_t(mon + 0x12, 0u);
     mon[0x18] = 6u;
     memcpy(mon + 0x19, stages_1_to_7, 7);
     write16_le_t(mon + 0x20, ability);
@@ -9471,12 +9479,23 @@ static void test_live_battler_snapshot_cfru(void) {
         write16_le_t(gba.ewram + cfg->battler_party_indexes_offset + 0, 1u);
         write16_le_t(gba.ewram + cfg->battler_party_indexes_offset + 2, 0u);
 
+        if (cfg->new_bs_ptr_offset != 0u) {
+            write32_le_t(gba.ewram + cfg->new_bs_ptr_offset, 0x020179B4u);
+        }
+        write16_le_t(gba.ewram + cfg->battle_weather_offset, 0x0001u); /* Rain */
+        write16_le_t(gba.ewram + cfg->side_statuses_offset + 2u, 0x0002u); /* Enemy Light Screen */
+        if (cases[i].id != GAME_POKEMON_ODYSSEY) {
+            write32_le_t(gba.ewram + cfg->statuses3_offset + 0u, 0x00080000u);
+            write32_le_t(gba.ewram + cfg->statuses3_offset + 4u, 0x00080000u);
+        }
+
+        const uint8_t b18 = (cases[i].id == GAME_POKEMON_ODYSSEY) ? 6u : 20u;
         write_cfru_battle_mon(gba.ewram, cfg, 0, 0, 1,
                               6, 120, 95, 118, 130, 100, 140, 160, 50, 176, 66,
-                              10, 2, 20, 0x10u, p_stages, 0x11223344u, 0x55667788u);
+                              10, 2, b18, 0x10u, p_stages, 0x11223344u, 0x55667788u);
         write_cfru_battle_mon(gba.ewram, cfg, 1, 1, 0,
                               9, 98, 115, 92, 105, 122, 155, 155, 50, 494, 47,
-                              11, 11, 20, 0u, e_stages, 0xAABBCCDDu, 0x12345678u);
+                              11, 11, b18, 0u, e_stages, 0xAABBCCDDu, 0x12345678u);
 
         LiveBattlerSnapshot p_snap, e_snap;
         TEST_ASSERT(pokemon_read_live_battler_state_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram),
@@ -9488,6 +9507,10 @@ static void test_live_battler_snapshot_cfru(void) {
                     p_snap.sp_attack == 130 && p_snap.sp_defense == 100 && p_snap.hp == 140 && p_snap.max_hp == 160 &&
                     p_snap.level == 50 && p_snap.item == 176 && p_snap.ability == 66 &&
                     p_snap.types[0] == 10 && p_snap.types[1] == 2 && p_snap.types[2] == 20 &&
+                    p_snap.moves[0] == 53u && p_snap.moves[1] == 163u && p_snap.moves[2] == 0u && p_snap.moves[3] == 0u &&
+                    p_snap.field_state_observed && p_snap.battle_weather == 0x0001u && p_snap.field_statuses == 0u &&
+                    p_snap.side_status == 0u && p_snap.extra_battle_flags == 0u &&
+                    p_snap.statuses3 == ((cases[i].id != GAME_POKEMON_ODYSSEY) ? 0x00080000u : 0u) &&
                     p_snap.status1 == 0x10u && p_snap.stat_stages[0] == 0 && p_snap.stat_stages[1] == 2 &&
                     p_snap.stat_stages[3] == 1 && p_snap.stat_stages[4] == -1 &&
                     p_snap.personality == 0x11223344u && p_snap.ot_id == 0x55667788u,
@@ -9499,8 +9522,73 @@ static void test_live_battler_snapshot_cfru(void) {
         TEST_ASSERT(e_snap.status == LIVE_BATTLER_OBSERVED && e_snap.battler_index == 1 && e_snap.party_slot == 0 &&
                     e_snap.species == 9 && e_snap.item == 494 && e_snap.ability == 47 &&
                     e_snap.types[0] == 11 && e_snap.types[1] == 11 && e_snap.types[2] == 20 &&
+                    e_snap.moves[0] == 53u && e_snap.moves[1] == 163u &&
+                    e_snap.field_state_observed && e_snap.battle_weather == 0x0001u && e_snap.side_status == 0x0002u &&
                     e_snap.stat_stages[2] == -1,
                     "CFRU opponent snapshot fields must match exact 0x58 BattlePokemon layout");
+
+        // Fainted battler (hp == 0) must fail closed as UNAVAILABLE.
+        write16_le_t(gba.ewram + cfg->battle_mons_offset + 0x28u, 0u);
+        TEST_ASSERT(!pokemon_read_live_battler_state_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram),
+                                                         cfg, LIVE_BATTLER_ROLE_PLAYER, &p_snap) &&
+                    p_snap.status == LIVE_BATTLER_UNAVAILABLE,
+                    "CFRU fainted battler (hp == 0) must fail closed as UNAVAILABLE");
+        write16_le_t(gba.ewram + cfg->battle_mons_offset + 0x28u, 140u);
+
+        // Unverified battle kind for this hack fails closed (Trainer on Unbound/Odyssey; Wild on Radical Red).
+        write32_le_t(gba.ewram + cfg->battle_type_flags_offset,
+                     cases[i].id == GAME_RADICAL_RED ? 0x4u : 0xCu);
+        TEST_ASSERT(!pokemon_read_live_battler_state_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram),
+                                                         cfg, LIVE_BATTLER_ROLE_PLAYER, &p_snap) &&
+                    p_snap.status == LIVE_BATTLER_UNAVAILABLE,
+                    "CFRU unverified battle.kind must fail closed");
+        write32_le_t(gba.ewram + cfg->battle_type_flags_offset, cases[i].single_flags);
+
+        // CFRU extra battle flags (Circus / Dynamax / Gem / Neutralizing Gas / invalid gNewBS).
+        if (cfg->new_bs_ptr_offset != 0u) {
+            write32_le_t(gba.ewram + cfg->battle_circus_flags_offset, 0x00000001u);
+            TEST_ASSERT(pokemon_read_live_battler_state_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram),
+                                                            cfg, LIVE_BATTLER_ROLE_PLAYER, &p_snap) &&
+                        (p_snap.extra_battle_flags & 1u) != 0u,
+                        "CFRU Battle Circus flag must be surfaced in extra_battle_flags");
+            write32_le_t(gba.ewram + cfg->battle_circus_flags_offset, 0u);
+
+            gba.ewram[0x179B4u + 0x1EAu] = 1u; /* Dynamax timer (*gNewBS)[0x1EA + bank] */
+            TEST_ASSERT(pokemon_read_live_battler_state_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram),
+                                                            cfg, LIVE_BATTLER_ROLE_PLAYER, &p_snap) &&
+                        (p_snap.extra_battle_flags & 2u) != 0u,
+                        "CFRU Dynamax timer must be surfaced in extra_battle_flags");
+            gba.ewram[0x179B4u + 0x1EAu] = 0u;
+
+            gba.ewram[0x179B4u + 0x106u] = 0x02u; /* Consumed Gem (*gNewBS)[0x106] & 2 */
+            TEST_ASSERT(pokemon_read_live_battler_state_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram),
+                                                            cfg, LIVE_BATTLER_ROLE_PLAYER, &p_snap) &&
+                        (p_snap.extra_battle_flags & 4u) != 0u,
+                        "CFRU consumed Gem flag must be surfaced in extra_battle_flags");
+            gba.ewram[0x179B4u + 0x106u] = 0u;
+
+            gba.ewram[0x179B4u + 0x71u] = 1u; /* Neutralizing Gas / ability override */
+            TEST_ASSERT(pokemon_read_live_battler_state_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram),
+                                                            cfg, LIVE_BATTLER_ROLE_PLAYER, &p_snap) &&
+                        (p_snap.extra_battle_flags & 8u) != 0u,
+                        "CFRU gNewBS+0x71 override must be surfaced in extra_battle_flags");
+            gba.ewram[0x179B4u + 0x71u] = 0u;
+
+            write32_le_t(gba.ewram + cfg->new_bs_ptr_offset, 0u);
+            TEST_ASSERT(pokemon_read_live_battler_state_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram),
+                                                            cfg, LIVE_BATTLER_ROLE_PLAYER, &p_snap) &&
+                        !p_snap.field_state_observed && (p_snap.extra_battle_flags & 0x10u) != 0u,
+                        "CFRU null gNewBS pointer must clear field_state_observed");
+            write32_le_t(gba.ewram + cfg->new_bs_ptr_offset, 0x020179B4u);
+        } else {
+            /* Odyssey +0x18 is statStages[0] (0..12); > 12 must fail closed. */
+            gba.ewram[cfg->battle_mons_offset + 0x18u] = 13u;
+            TEST_ASSERT(!pokemon_read_live_battler_state_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram),
+                                                             cfg, LIVE_BATTLER_ROLE_PLAYER, &p_snap) &&
+                        p_snap.status == LIVE_BATTLER_UNAVAILABLE,
+                        "Odyssey out-of-range +0x18 statStages[0] must fail closed");
+            gba.ewram[cfg->battle_mons_offset + 0x18u] = 6u;
+        }
 
         // Absent/fainted opponent fails closed as UNAVAILABLE.
         gba.ewram[cfg->absent_battler_flags_offset] = 0x02u;
@@ -9583,9 +9671,12 @@ static void test_live_battler_snapshot_expansion_trio(void) {
         const uint32_t inb_off = (cfg->main_struct_gba_address - 0x03000000u) + cfg->main_in_battle_byte_offset;
         gba.iwram[inb_off] = (uint8_t)(1u << cfg->main_in_battle_bit);
         gba.ewram[cfg->battlers_count_offset] = 2u;
-        write32_le_t(gba.ewram + cfg->battle_type_flags_offset, 0x08u); /* trainer single */
+        write32_le_t(gba.ewram + cfg->battle_type_flags_offset, 0x04u); /* wild single (2-boot verified) */
         gba.ewram[cfg->battle_outcome_offset] = 0u;
         gba.ewram[cfg->absent_battler_flags_offset] = 0u;
+        write16_le_t(gba.ewram + cfg->battle_weather_offset, 0x0020u); /* Sun */
+        write32_le_t(gba.ewram + cfg->field_statuses_offset, 0x00000000u);
+        write32_le_t(gba.ewram + cfg->side_statuses_offset + 4u, 0x00000001u); /* Enemy Reflect */
         gba.ewram[cfg->battler_positions_offset + 0] = 0u;
         gba.ewram[cfg->battler_positions_offset + 1] = 1u;
         write16_le_t(gba.ewram + cfg->battler_party_indexes_offset + 0, 2u);
@@ -9606,6 +9697,10 @@ static void test_live_battler_snapshot_expansion_trio(void) {
                     p_snap.type_encoding == LIVE_BATTLER_TYPES_EXPANSION_1BASED &&
                     p_snap.species == 4 && p_snap.ability == 66 && p_snap.item == 220 &&
                     p_snap.types[0] == 11 && p_snap.types[1] == 11 && p_snap.types[2] == 10 &&
+                    p_snap.moves[0] == 53u && p_snap.moves[1] == 163u &&
+                    p_snap.field_state_observed && p_snap.battle_weather == 0x0020u &&
+                    p_snap.field_statuses == 0u && p_snap.side_status == 0u &&
+                    p_snap.statuses3 == 0u && p_snap.statuses4 == 0u &&
                     p_snap.hp == 70 && p_snap.max_hp == 82 && p_snap.level == 25 &&
                     p_snap.stat_stages[1] == 1 && p_snap.stat_stages[4] == 2,
                     "Expansion Trio player snapshot fields must match exact 0x60 layout");
@@ -9615,8 +9710,16 @@ static void test_live_battler_snapshot_expansion_trio(void) {
                     "Expansion Trio opponent snapshot must succeed");
         TEST_ASSERT(e_snap.status == LIVE_BATTLER_OBSERVED && e_snap.party_slot == 1 &&
                     e_snap.species == 7 && e_snap.ability == 67 && e_snap.status1 == 0x10u &&
+                    e_snap.field_state_observed && e_snap.side_status == 0x0001u &&
                     e_snap.stat_stages[3] == -1 && e_snap.stat_stages[5] == 1,
                     "Expansion Trio opponent snapshot fields must match exact 0x60 layout");
+
+        // Trainer Single (0x08) is not yet 2-boot verified on Expansion Trio and must fail closed.
+        write32_le_t(gba.ewram + cfg->battle_type_flags_offset, 0x08u);
+        TEST_ASSERT(!pokemon_read_live_battler_state_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram),
+                                                         cfg, LIVE_BATTLER_ROLE_PLAYER, &p_snap) &&
+                    p_snap.status == LIVE_BATTLER_UNAVAILABLE,
+                    "Expansion Trio Trainer Single must fail closed until 2-boot verified");
 
         // Doubles (battlers_count = 4, BATTLE_TYPE_DOUBLE = 1) -> AMBIGUOUS.
         gba.ewram[cfg->battlers_count_offset] = 4u;
@@ -9632,7 +9735,7 @@ static void test_live_battler_snapshot_expansion_trio(void) {
 
         // Non-zero battle_outcome (ENDING) fails closed as UNAVAILABLE.
         gba.ewram[cfg->battlers_count_offset] = 2u;
-        write32_le_t(gba.ewram + cfg->battle_type_flags_offset, 0x08u);
+        write32_le_t(gba.ewram + cfg->battle_type_flags_offset, 0x04u);
         gba.ewram[cfg->battle_outcome_offset] = 1u;
         TEST_ASSERT(!pokemon_read_live_battler_state_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram),
                                                          cfg, LIVE_BATTLER_ROLE_PLAYER, &p_snap) &&
@@ -9677,6 +9780,7 @@ static void test_live_battler_snapshot_rowe_and_unsupported(void) {
     write16_le_t(bm0 + 0x00, (uint16_t)(1574u | 0x0800u));
     write16_le_t(bm0 + 0x02, 24); write16_le_t(bm0 + 0x04, 20); write16_le_t(bm0 + 0x06, 21);
     write16_le_t(bm0 + 0x08, 18); write16_le_t(bm0 + 0x0A, 19);
+    write16_le_t(bm0 + 0x0C, 33u); write16_le_t(bm0 + 0x0E, 45u);
     bm0[0x18] = 6u; memcpy(bm0 + 0x19, stages, 7);
     write16_le_t(bm0 + 0x20, 181u); /* Tough Claws */
     bm0[0x22] = 12u; bm0[0x23] = 12u; bm0[0x24] = 9u; /* Grass, Grass, Mystery */
@@ -9688,6 +9792,7 @@ static void test_live_battler_snapshot_rowe_and_unsupported(void) {
     write16_le_t(bm1 + 0x00, 263u);
     write16_le_t(bm1 + 0x02, 10); write16_le_t(bm1 + 0x04, 11); write16_le_t(bm1 + 0x06, 12);
     write16_le_t(bm1 + 0x08, 9); write16_le_t(bm1 + 0x0A, 10);
+    write16_le_t(bm1 + 0x0C, 71u); write16_le_t(bm1 + 0x0E, 74u);
     bm1[0x18] = 6u; memcpy(bm1 + 0x19, stages, 7);
     write16_le_t(bm1 + 0x20, 47u); /* Thick Fat */
     bm1[0x22] = 0u; bm1[0x23] = 0u; bm1[0x24] = 9u; /* Normal, Normal, Mystery */
@@ -9700,14 +9805,24 @@ static void test_live_battler_snapshot_rowe_and_unsupported(void) {
                 p_snap.status == LIVE_BATTLER_OBSERVED && p_snap.species == 1574u &&
                 p_snap.type_encoding == LIVE_BATTLER_TYPES_ROWE_0BASED &&
                 p_snap.types[0] == 12u && p_snap.types[1] == 12u && p_snap.types[2] == 9u &&
+                p_snap.moves[0] == 33u && p_snap.moves[1] == 45u &&
+                p_snap.field_state_observed && p_snap.battle_weather == 0u &&
                 p_snap.ability == 181u && p_snap.stat_stages[2] == 1,
                 "R.O.W.E. live player snapshot must mask species:11 and decode 0-based types");
     TEST_ASSERT(pokemon_read_live_battler_state_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram),
                                                     cfg, LIVE_BATTLER_ROLE_OPPONENT, &e_snap) &&
                 e_snap.status == LIVE_BATTLER_OBSERVED && e_snap.species == 263u &&
                 e_snap.types[0] == 0u && e_snap.types[1] == 0u && e_snap.types[2] == 9u &&
-                e_snap.ability == 47u,
+                e_snap.moves[0] == 71u && e_snap.moves[1] == 74u &&
+                e_snap.field_state_observed && e_snap.ability == 47u,
                 "R.O.W.E. live opponent snapshot must succeed");
+
+    // R.O.W.E. also allows 2-boot-verified Trainer Single (0x08).
+    write32_le_t(gba.ewram + cfg->battle_type_flags_offset, 0x08u);
+    TEST_ASSERT(pokemon_read_live_battler_state_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram),
+                                                    cfg, LIVE_BATTLER_ROLE_PLAYER, &p_snap) &&
+                p_snap.status == LIVE_BATTLER_OBSERVED,
+                "R.O.W.E. Trainer Single must also succeed");
 
     // Unsupported games (H&S, Vanilla, GS Chronicles without battle_mons_offset, UNKNOWN) must fail closed without touching memory.
     const GbaGameId unsupported[] = {

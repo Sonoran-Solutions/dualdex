@@ -579,6 +579,9 @@ internal object TierBCalcInputs {
     ).associateBy { it.key }
 
     // ROM-audited per-hack internal ability ID -> canonical Unbound wire ability ID tables.
+    // Radical Red v4.10 disassembly proves ABILITY(bank) @ 0x090757D0 reads strictly u8
+    // gBattleMons[bank]+0x20 (0..255) and gBaseStats @ 0x097B98EC folds Pure Power -> 37
+    // (Huge Power) and Filter -> 100 (Solid Rock); 256/263 exist only in display sAbilityNames.
     private val radicalRedAbilityIdToWire: Map<Int, Int> = (
         (cfruAllAttackerWireAbilities + cfruAllDefenderWireAbilities)
             - setOf(0, 72, 73, 93, 101, 166, 169, 174, 259, 261)
@@ -1252,6 +1255,9 @@ internal object TierBCalcInputs {
         val isHydratedRomPack = pack is RuntimeRomDataPack
         val move = pack.getMoveByName(request.move.name)
             ?: return refuse(CalcLimitation.MOVE_NOT_IN_PINNED_DATA)
+        if (request.attacker.unbound?.liveMoveIds?.let { move.id !in it } == true) {
+            return refuse(CalcLimitation.MOVE_NOT_IN_PINNED_DATA)
+        }
 
         // Strictly gate on the reviewed ordinary single-hit allowlist and verified move category;
         // status, unverified-category, zero-power, variable-power, multi-hit, defense-swap, recoil,

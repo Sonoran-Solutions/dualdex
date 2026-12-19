@@ -2013,7 +2013,7 @@ Java_com_dualdex_emulator_LibretroHost_nativeRaNextUnlock(JNIEnv* env, jobject t
 }
 
 /* ---- Live Singles battler snapshot JNI bridge (CFRU, Expansion Trio, R.O.W.E.) ---- */
-#define LIVE_BATTLER_SNAPSHOT_TUPLE_LEN 31
+#define LIVE_BATTLER_SNAPSHOT_TUPLE_LEN 42
 
 JNIEXPORT jintArray JNICALL
 Java_com_dualdex_pokemon_PokemonBridge_nativeReadLiveBattlerState(
@@ -2080,6 +2080,16 @@ Java_com_dualdex_pokemon_PokemonBridge_nativeReadLiveBattlerState(
     }
     values[29] = (jint)snap.personality;
     values[30] = (jint)snap.ot_id;
+    for (int i = 0; i < 4; i++) {
+        values[31 + i] = (jint)snap.moves[i];
+    }
+    values[35] = snap.field_state_observed ? 1 : 0;
+    values[36] = (jint)snap.battle_weather;
+    values[37] = (jint)snap.field_statuses;
+    values[38] = (jint)snap.side_status;
+    values[39] = (jint)snap.statuses3;
+    values[40] = (jint)snap.statuses4;
+    values[41] = (jint)snap.extra_battle_flags;
 
     jintArray result = (*env)->NewIntArray(env, LIVE_BATTLER_SNAPSHOT_TUPLE_LEN);
     if (!result) return NULL;

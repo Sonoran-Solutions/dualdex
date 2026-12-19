@@ -308,7 +308,9 @@ internal object UnboundCalcInputs {
         }
         val move = UnboundDataPack.getMoveByName(request.move.name)
             ?: return refuse(CalcLimitation.MOVE_NOT_IN_PINNED_DATA)
-        if (request.attacker.unbound?.partyMoveIds?.let { move.id !in it } == true) {
+        if (request.attacker.unbound?.partyMoveIds?.let { move.id !in it } == true ||
+            request.attacker.unbound?.liveMoveIds?.let { move.id !in it } == true
+        ) {
             return refuse(CalcLimitation.MOVE_NOT_IN_PINNED_DATA)
         }
         val moveType = typeIds[move.type]

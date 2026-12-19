@@ -27,15 +27,18 @@ class CalcTabScreenView(
     private val defenderHeaderView: TextView
     private val defenderStatView: TextView
     private val defenderAutoInput: AutoCompleteTextView
+    private val fieldStatusNoteView: TextView
     private val weatherSpinner: Spinner
     private val critCheckBox: CheckBox
     private val screensCheckBox: CheckBox
 
+    private val weatherOptions = listOf("None", "Sun", "Rain", "Sand", "Hail")
     private var selectedDefenderSpecies = "Skarmory"
     private var selectedMoveName = "Rock Slide"
-    private var currentWeather: String? = null
+    private var manualWeather: String? = null
     private var isCrit: Boolean = false
-    private var hasScreens: Boolean = false
+    private var manualHasScreens: Boolean = false
+    private var suppressFieldControlListeners: Boolean = false
 
     private var viewScope: CoroutineScope? = null
 
@@ -195,19 +198,18 @@ class CalcTabScreenView(
             }
             addView(fieldLabel)
 
-            // In an active H&S battle the live weather and defender-side screens are read from the
-            // running game and override these controls; the controls are the manual/hypothetical
-            // inputs for an out-of-battle calculation. This note exists so a manual "None" is
-            // never mistaken for an observed clear battle.
-            val fieldNote = TextView(context).apply {
-                text = "Weather and screens below are manual assumptions. In a live battle the " +
-                        "calculator uses the game's observed weather and screens instead."
+            // In an active observed battle the live weather and defender-side screens are read
+            // from the running game via CalcLiveFieldResolver and lock these controls to "Live
+            // (auto)". Out of battle or when inspecting a bench/PC Box mon, manual selections
+            // are restored cleanly.
+            fieldStatusNoteView = TextView(context).apply {
+                text = CalcLiveFieldResolver.MANUAL_FIELD_NOTE
                 setTextColor(0xFF94A3B8.toInt())
                 textSize = 11f
                 setLineSpacing(3f, 1f)
                 setPadding(0, 0, 0, 8)
             }
-            addView(fieldNote)
+            addView(fieldStatusNoteView)
 
             val row1 = LinearLayout(context).apply {
                 orientation = HORIZONTAL
@@ -221,14 +223,17 @@ class CalcTabScreenView(
             }
             row1.addView(weatherLabel)
 
-            val weatherOptions = listOf("None", "Sun", "Rain", "Sand", "Hail")
             val weatherAdapter = ArrayAdapter(context, android.R.layout.simple_spinner_dropdown_item, weatherOptions)
             weatherSpinner = Spinner(context).apply {
                 this.adapter = weatherAdapter
                 onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
                     override fun onItemSelected(p0: AdapterView<*>?, p1: android.view.View?, pos: Int, p3: Long) {
-                        currentWeather = if (pos == 0) null else weatherOptions[pos]
-                        recalculate()
+                        if (suppressFieldControlListeners || !this@apply.isEnabled) return
+                        val chosen = if (pos == 0) null else weatherOptions[pos]
+                        if (manualWeather != chosen) {
+                            manualWeather = chosen
+                            recalculate()
+                        }
                     }
                     override fun onNothingSelected(p0: AdapterView<*>?) {}
                 }
@@ -253,12 +258,15 @@ class CalcTabScreenView(
             row2.addView(critCheckBox)
 
             screensCheckBox = CheckBox(context).apply {
-                text = "Reflect / Light Screen"
+                text = CalcLiveFieldResolver.MANUAL_SCREENS_LABEL
                 setTextColor(Color.WHITE)
                 textSize = 13f
-                setOnCheckedChangeListener { _, checked ->
-                    hasScreens = checked
-                    recalculate()
+                setOnCheckedChangeListener { buttonView, checked ->
+                    if (suppressFieldControlListeners || !buttonView.isEnabled) return@setOnCheckedChangeListener
+                    if (manualHasScreens != checked) {
+                        manualHasScreens = checked
+                        recalculate()
+                    }
                 }
             }
             val lpScreen = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
@@ -594,17 +602,25 @@ class CalcTabScreenView(
             attackerStatView.text = "Standard benchmark attacker"
         }
 
-        // 3. Attacker Moves (scrollable with power/type indicators)
+        // 3. Attacker Moves (scrollable with power/type indicators; prefers live gBattleMons.moves[4]
+        // when inspecting the active non-H&S battler so Transform/Mimic moves stay in sync with
+        // CalcRequestBoundary's liveMoveIds check).
         movesContainer.removeAllViews()
+        val activeProfileForMoves = viewModel.activeProfile.value
+        val isExactHnsForMoves =
+            CalcCapabilityPolicy.capabilityFor(activeProfileForMoves)?.ruleset == CalcRuleset.HNS_2_0_5
+        val moveIds = resolveDisplayedMoveIds(
+            inBattle = inBattle,
+            isExactHns = isExactHnsForMoves,
+            isPcBoxHypothetical = boxedSlot != null,
+            selectedPartySlot = selectedIdx,
+            attackerMoves = attacker?.moves,
+            livePlayerBattler = viewModel.livePlayerBattler.value
+        )
         val availableMoves = mutableListOf<MoveInfo>()
-        var hasLiveMoves = false
-        if (attacker != null) {
-            attacker.moves.forEach { mId ->
-                if (mId > 0) {
-                    availableMoves.add(dataPack.resolveMove(mId))
-                    hasLiveMoves = true
-                }
-            }
+        val hasLiveMoves = moveIds.isNotEmpty()
+        moveIds.forEach { mId ->
+            availableMoves.add(dataPack.resolveMove(mId))
         }
         if (availableMoves.isEmpty()) {
             listOf("Rock Slide", "Earthquake", "Flamethrower", "Hydro Pump").forEach {
@@ -744,15 +760,37 @@ class CalcTabScreenView(
             liveSpeciesNameOf = { dataPack.resolveSpeciesByRomSpeciesId(it).name }
         )
 
+        val liveFieldUi = CalcLiveFieldResolver.resolveUiState(
+            profile = activeProfile,
+            inBattle = inBattle,
+            isExactHns = isExactHns,
+            isPcBoxHypothetical = boxedSlot != null,
+            selectedPartySlot = selectedIdx,
+            manualWeather = manualWeather,
+            manualHasScreens = manualHasScreens,
+            playerBattlerState = playerBattlerSnapshot,
+            enemyBattlerState = enemyBattlerSnapshot,
+            livePlayerBattler = livePlayerBattlerSnapshot,
+            liveEnemyBattler = liveEnemyBattlerSnapshot
+        )
+        syncFieldControls(liveFieldUi)
+
         val field = CalcFieldInput(
-            weather = currentWeather,
+            weather = liveFieldUi.displayWeather,
             gameType = resolveFieldGameType(
                 playerBattlerSnapshot,
                 enemyBattlerSnapshot,
                 livePlayerBattlerSnapshot,
                 liveEnemyBattlerSnapshot
             ),
-            defenderSide = if (hasScreens) SideConditions(isReflect = true, isLightScreen = true) else null
+            defenderSide = if (liveFieldUi.displayAnyScreen) {
+                SideConditions(
+                    isReflect = liveFieldUi.displayReflect,
+                    isLightScreen = liveFieldUi.displayLightScreen
+                )
+            } else {
+                null
+            }
         )
 
         // The production boundary decides whether this request may run at all, and what the number
@@ -793,10 +831,10 @@ class CalcTabScreenView(
             val rollsStr = (res.repeatedStrike?.firstStrikeRolls ?: res.range).joinToString(", ")
             val koText = if (res.koChanceText.isNotBlank()) "\nKO Chance: ${res.koChanceText}" else ""
             val critText = if (isCrit) " [Critical Hit!]" else ""
-            val weatherText = if (currentWeather != null) " [Weather: $currentWeather]" else ""
+            val fieldText = CalcLiveFieldResolver.formatAuthorizedFieldSuffix(authorised.request.field)
 
             resultTextView.text = "${presentation.headline}\n\n" +
-                    "${res.damageScope?.let { "$it\n" } ?: ""}${res.desc}$critText$weatherText\n\n" +
+                    "${res.damageScope?.let { "$it\n" } ?: ""}${res.desc}$critText$fieldText\n\n" +
                     (res.repeatedStrike?.let { "${it.presentation}\n${it.assumptions.joinToString("; ")}\n" } ?: "Damage Range: $rangeStr\n") +
                     "Move: ${res.moveName} (${res.moveType} ${res.moveCategory}, ${res.movePower} Power)\n" +
                     "Defender Max HP: ${res.defenderMaxHP} HP$koText\n\n" +
@@ -807,6 +845,37 @@ class CalcTabScreenView(
             } else {
                 "Calculation: ${res.error ?: "Select move to calculate"}"
             }
+        }
+    }
+
+    private fun syncFieldControls(uiState: CalcLiveFieldUiState) {
+        suppressFieldControlListeners = true
+        try {
+            fieldStatusNoteView.text = uiState.statusNote
+            fieldStatusNoteView.setTextColor(
+                when {
+                    uiState.isWarning -> 0xFFFFB74D.toInt()
+                    uiState.isLiveControlled -> 0xFF50C878.toInt()
+                    else -> 0xFF94A3B8.toInt()
+                }
+            )
+            val targetWeatherIndex = weatherOptions.indexOf(uiState.displayWeather ?: "None").coerceAtLeast(0)
+            if (weatherSpinner.selectedItemPosition != targetWeatherIndex) {
+                weatherSpinner.setSelection(targetWeatherIndex, false)
+            }
+            weatherSpinner.isEnabled = !uiState.isLiveControlled
+            weatherSpinner.alpha = if (uiState.isLiveControlled) 0.55f else 1.0f
+
+            if (screensCheckBox.text.toString() != uiState.screensCheckboxLabel) {
+                screensCheckBox.text = uiState.screensCheckboxLabel
+            }
+            if (screensCheckBox.isChecked != uiState.displayAnyScreen) {
+                screensCheckBox.isChecked = uiState.displayAnyScreen
+            }
+            screensCheckBox.isEnabled = !uiState.isLiveControlled
+            screensCheckBox.alpha = if (uiState.isLiveControlled) 0.55f else 1.0f
+        } finally {
+            suppressFieldControlListeners = false
         }
     }
 
@@ -825,6 +894,31 @@ class CalcTabScreenView(
     }
 
     companion object {
+        /**
+         * Selects the attacker move IDs to render in the Calc tab. When in a live non-H&S battle
+         * and the selected party slot matches the observed active player battler, prefers live
+         * `gBattleMons.moves[4]` so Transform/Mimic moves stay aligned with `CalcRequestBoundary`.
+         */
+        internal fun resolveDisplayedMoveIds(
+            inBattle: Boolean,
+            isExactHns: Boolean,
+            isPcBoxHypothetical: Boolean,
+            selectedPartySlot: Int,
+            attackerMoves: IntArray?,
+            livePlayerBattler: com.dualdex.pokemon.LiveBattlerSnapshot?
+        ): List<Int> {
+            if (inBattle && !isExactHns && !isPcBoxHypothetical &&
+                livePlayerBattler != null &&
+                livePlayerBattler.status == com.dualdex.pokemon.LiveBattlerStatus.OBSERVED &&
+                livePlayerBattler.battlersCount == 2 &&
+                livePlayerBattler.partySlot == selectedPartySlot
+            ) {
+                val liveMoves = livePlayerBattler.moves.filter { it > 0 }
+                if (liveMoves.isNotEmpty()) return liveMoves
+            }
+            return attackerMoves?.filter { it > 0 }.orEmpty()
+        }
+
         /**
          * Derives the UI field gameType without blindly defaulting to Singles from a single
          * player observation. When no battler observations exist (overworld / non-observation

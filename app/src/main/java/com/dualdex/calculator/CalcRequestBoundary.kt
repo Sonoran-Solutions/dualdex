@@ -1597,77 +1597,25 @@ object CalcRequestBoundary {
         unavailableBlocker: CalcLimitation,
         blockers: MutableCollection<CalcLimitation>
     ): DamageCalculationRequest {
-        if (!livePlayerBattler.fieldStateObserved ||
-            !liveEnemyBattler.fieldStateObserved ||
-            livePlayerBattler.battleWeather != liveEnemyBattler.battleWeather ||
-            livePlayerBattler.fieldStatuses != liveEnemyBattler.fieldStatuses
-        ) {
+        val resolved = CalcLiveFieldResolver.resolveNonHns(
+            profile = profile,
+            livePlayerBattler = livePlayerBattler,
+            liveEnemyBattler = liveEnemyBattler
+        )
+        if (!resolved.fieldStateObserved) {
             blockers += unavailableBlocker
             return request
         }
-
-        val isCfruSwitchInMask =
-            livePlayerBattler.typeEncoding == com.dualdex.pokemon.LiveBattlerTypeEncoding.CFRU &&
-                !profile.id.equals("pokemon_odyssey", ignoreCase = true)
-        val allowedStatuses3Mask = if (isCfruSwitchInMask) 0x00080000 else 0
-        if ((livePlayerBattler.statuses3 and allowedStatuses3Mask.inv()) != 0 ||
-            (liveEnemyBattler.statuses3 and allowedStatuses3Mask.inv()) != 0 ||
-            livePlayerBattler.statuses4 != 0 ||
-            liveEnemyBattler.statuses4 != 0 ||
-            livePlayerBattler.fieldStatuses != 0 ||
-            liveEnemyBattler.fieldStatuses != 0 ||
-            livePlayerBattler.extraBattleFlags != 0 ||
-            liveEnemyBattler.extraBattleFlags != 0
+        if (resolved.hasUnmodelledFieldOrVolatile ||
+            resolved.weatherStatus == LiveWeatherStatus.UNMODELLED ||
+            resolved.defenderSideStatus == LiveSideStatus.UNMODELLED
         ) {
             blockers += CalcLimitation.FIELD_CONDITION_NOT_MODELLED
         }
-
-        val weatherBits = livePlayerBattler.battleWeather
-        val authoritativeWeather = when (livePlayerBattler.typeEncoding) {
-            // CFRU (Unbound, Radical Red, Odyssey): SOURCE_APPROXIMATE single-bit ordinary weather
-            // mapping (unobserved non-zero in 2-boot clear-weather baseline). Only exact ordinary
-            // single-bit Rain (0x0001), Sand (0x0008), and Sun (0x0020) are accepted; downpour/
-            // permanent/primal/harsh/multi-bit masks (e.g. 0x0002, 0x0004, 0x0010, 0x0040) fail closed.
-            com.dualdex.pokemon.LiveBattlerTypeEncoding.CFRU -> when (weatherBits) {
-                0 -> null
-                0x0001 -> "Rain"
-                0x0008 -> "Sand"
-                0x0020 -> "Sun"
-                else -> {
-                    blockers += CalcLimitation.FIELD_CONDITION_NOT_MODELLED
-                    null
-                }
-            }
-            // pokeemerald-expansion & R.O.W.E. use distinct gBattleWeather bit positions
-            // (e.g. 0x08/0x18 Sun, 0x20 Sandstorm); fail closed on ANY non-zero weather until
-            // non-zero live weather captures pin exact bitmasks per ROM.
-            com.dualdex.pokemon.LiveBattlerTypeEncoding.EXPANSION_1BASED,
-            com.dualdex.pokemon.LiveBattlerTypeEncoding.ROWE_0BASED,
-            com.dualdex.pokemon.LiveBattlerTypeEncoding.UNKNOWN -> {
-                if (weatherBits != 0) {
-                    blockers += CalcLimitation.FIELD_CONDITION_NOT_MODELLED
-                }
-                null
-            }
-        }
-
-        val defSideBits = liveEnemyBattler.sideStatus
-        val authoritativeDefenderSide = if ((defSideBits and 0x3.inv()) != 0) {
-            blockers += CalcLimitation.FIELD_CONDITION_NOT_MODELLED
-            null
-        } else if ((defSideBits and 0x3) != 0) {
-            SideConditions(
-                isReflect = (defSideBits and 0x1) != 0,
-                isLightScreen = (defSideBits and 0x2) != 0
-            )
-        } else {
-            null
-        }
-
         return request.copy(
             field = request.field.copy(
-                weather = authoritativeWeather,
-                defenderSide = authoritativeDefenderSide
+                weather = resolved.weatherName,
+                defenderSide = resolved.defenderSide
             )
         )
     }

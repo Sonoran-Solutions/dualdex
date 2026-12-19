@@ -57,8 +57,10 @@ data class RomHackProfile(
     val battleStateReadVerified: Boolean = false,
     val battleUiVerified: Boolean = false,
     val commandCursorVerified: Boolean = false,
+    /** Read-only observation of `gMoveSelectionCursor` (`BattleInteractionCapabilities.readMoveCursor`). */
     val moveCursorVerified: Boolean = false,
     val partyCursorVerified: Boolean = false,
+    /** Interactive touch-to-select-move input injection (`BattleInteractionPolicy.isInteractiveVerified` / `selectMove`); never set for read-only profiles. */
     val moveSelectionVerified: Boolean = false,
     val partySwitchVerified: Boolean = false,
     val partyActionMenuVerified: Boolean = false,

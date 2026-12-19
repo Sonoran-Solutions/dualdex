@@ -839,10 +839,10 @@ static const GameMemoryConfig CONFIG_ROWE_2_1_9_1 = {
     .battler_positions_offset = 0x24C02,
     // gAbsentBattlerFlags (u8; 0x02024DBD, embedded symbol, 0 throughout non-KO turn)
     .absent_battler_flags_offset = 0x24DBD,
-    // gFieldStatuses (u32; 0x02024E28, 144 ROM hits, 2-boot live verified)
-    .field_statuses_offset = 0x24E28,
-    // gBattleWeather (u16; 0x02024E26, 139 ROM hits, 2-boot live verified)
-    .battle_weather_offset = 0x24E26,
+    // gFieldStatuses (u32; 0x02025108, 122 ROM hits, verified via InitBattle 0x0803F078 & Terrain 0x080378A2)
+    .field_statuses_offset = 0x25108,
+    // gBattleWeather (u16; 0x02024FD4, 74 ROM hits, verified via TryChangeWeather 0x0804B318 & sWeatherTable 0x0842C726)
+    .battle_weather_offset = 0x24FD4,
     // gSideStatuses[2] (2 x u32 stride 4; 0x02024E34, 96 ROM hits, 2-boot live verified)
     .side_statuses_offset = 0x24E34,
     .side_statuses_stride = 4,
@@ -1066,8 +1066,8 @@ static const GameMemoryConfig CONFIG_EMERALD_IMPERIUM = {
     .battle_outcome_offset = 0x6A0,
     .battler_positions_offset = 0x350,
     .absent_battler_flags_offset = 0x50D,
-    .field_statuses_offset = 0x584,
-    .battle_weather_offset = 0x580,
+    .field_statuses_offset = 0x874,
+    .battle_weather_offset = 0x754,
     .side_statuses_offset = 0x58C,
     .side_statuses_stride = 4,
     .side_status_reflect_mask = 0x1,
@@ -1146,8 +1146,8 @@ static const GameMemoryConfig CONFIG_EMERALD_SEAGLASS = {
     .battle_outcome_offset = 0x698,
     .battler_positions_offset = 0x350,
     .absent_battler_flags_offset = 0x50D,
-    .field_statuses_offset = 0x57C,
-    .battle_weather_offset = 0x578,
+    .field_statuses_offset = 0x868,
+    .battle_weather_offset = 0x74C,
     .side_statuses_offset = 0x584,
     .side_statuses_stride = 4,
     .side_status_reflect_mask = 0x1,
@@ -1226,8 +1226,8 @@ static const GameMemoryConfig CONFIG_POKEMON_LAZARUS = {
     .battle_outcome_offset = 0x6A0,
     .battler_positions_offset = 0x350,
     .absent_battler_flags_offset = 0x50D,
-    .field_statuses_offset = 0x584,
-    .battle_weather_offset = 0x580,
+    .field_statuses_offset = 0x870,
+    .battle_weather_offset = 0x754,
     .side_statuses_offset = 0x58C,
     .side_statuses_stride = 4,
     .side_status_reflect_mask = 0x1,

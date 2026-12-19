@@ -9676,13 +9676,26 @@ static void test_live_battler_snapshot_expansion_trio(void) {
         const GameMemoryConfig* cfg = pokemon_get_game_config(games[i]);
         TEST_ASSERT(cfg != NULL, "Expansion Trio config required");
 
+        // Verify ROM-disassembly-proven gBattleWeather & gFieldStatuses offsets (NOT gMoveResultFlags/gHitMarker).
+        const uint32_t exp_weather_off = (games[i] == GAME_EMERALD_SEAGLASS) ? 0x74Cu : 0x754u;
+        const uint32_t exp_field_off = (games[i] == GAME_EMERALD_IMPERIUM) ? 0x874u :
+                                       (games[i] == GAME_EMERALD_SEAGLASS) ? 0x868u : 0x870u;
+        const uint32_t old_move_result_off = (games[i] == GAME_EMERALD_SEAGLASS) ? 0x578u : 0x580u;
+        const uint32_t old_hit_marker_off = (games[i] == GAME_EMERALD_SEAGLASS) ? 0x57Cu : 0x584u;
+        TEST_ASSERT(cfg->battle_weather_offset == exp_weather_off &&
+                    cfg->field_statuses_offset == exp_field_off,
+                    "Expansion Trio must use proven gBattleWeather & gFieldStatuses offsets");
+
         const uint32_t inb_off = (cfg->main_struct_gba_address - 0x03000000u) + cfg->main_in_battle_byte_offset;
         gba.iwram[inb_off] = (uint8_t)(1u << cfg->main_in_battle_bit);
         gba.ewram[cfg->battlers_count_offset] = 2u;
         write32_le_t(gba.ewram + cfg->battle_type_flags_offset, 0x04u); /* wild single (2-boot verified) */
         gba.ewram[cfg->battle_outcome_offset] = 0u;
         gba.ewram[cfg->absent_battler_flags_offset] = 0u;
-        write16_le_t(gba.ewram + cfg->battle_weather_offset, 0x0008u); /* raw non-zero weather word surfaced verbatim */
+        // Write non-zero gMoveResultFlags / gHitMarker at legacy offsets to prove zero pollution.
+        write16_le_t(gba.ewram + old_move_result_off, 0x0029u);
+        write32_le_t(gba.ewram + old_hit_marker_off, 0x00000080u);
+        write16_le_t(gba.ewram + cfg->battle_weather_offset, 0x0040u); /* B_WEATHER_SUN_TEMPORARY surfaced verbatim */
         write32_le_t(gba.ewram + cfg->field_statuses_offset, 0x00000000u);
         write32_le_t(gba.ewram + cfg->side_statuses_offset + 4u, 0x00000001u); /* Enemy Reflect */
         gba.ewram[cfg->battler_positions_offset + 0] = 0u;
@@ -9706,7 +9719,7 @@ static void test_live_battler_snapshot_expansion_trio(void) {
                     p_snap.species == 4 && p_snap.ability == 66 && p_snap.item == 220 &&
                     p_snap.types[0] == 11 && p_snap.types[1] == 11 && p_snap.types[2] == 10 &&
                     p_snap.moves[0] == 53u && p_snap.moves[1] == 163u &&
-                    p_snap.field_state_observed && p_snap.battle_weather == 0x0008u &&
+                    p_snap.field_state_observed && p_snap.battle_weather == 0x0040u &&
                     p_snap.field_statuses == 0u && p_snap.side_status == 0u &&
                     p_snap.statuses3 == 0u && p_snap.statuses4 == 0u &&
                     p_snap.hp == 70 && p_snap.max_hp == 82 && p_snap.level == 25 &&
@@ -9722,12 +9735,23 @@ static void test_live_battler_snapshot_expansion_trio(void) {
                     e_snap.stat_stages[3] == -1 && e_snap.stat_stages[5] == 1,
                     "Expansion Trio opponent snapshot fields must match exact 0x60 layout");
 
-        // Trainer Single (0x08) is not yet 2-boot verified on Expansion Trio and must fail closed.
-        write32_le_t(gba.ewram + cfg->battle_type_flags_offset, 0x08u);
-        TEST_ASSERT(!pokemon_read_live_battler_state_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram),
-                                                         cfg, LIVE_BATTLER_ROLE_PLAYER, &p_snap) &&
-                    p_snap.status == LIVE_BATTLER_UNAVAILABLE,
-                    "Expansion Trio Trainer Single must fail closed until 2-boot verified");
+        // Trainer Single (0x0C / 0x08): allowed on 2-boot-verified Imperium & Seaglass;
+        // still fails closed on Lazarus (wild-single-only).
+        write32_le_t(gba.ewram + cfg->battle_type_flags_offset, 0x0Cu);
+        if (games[i] == GAME_EMERALD_IMPERIUM || games[i] == GAME_EMERALD_SEAGLASS) {
+            TEST_ASSERT(pokemon_read_live_battler_state_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram),
+                                                            cfg, LIVE_BATTLER_ROLE_PLAYER, &p_snap) &&
+                        p_snap.status == LIVE_BATTLER_OBSERVED &&
+                        pokemon_read_live_battler_state_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram),
+                                                            cfg, LIVE_BATTLER_ROLE_OPPONENT, &e_snap) &&
+                        e_snap.status == LIVE_BATTLER_OBSERVED,
+                        "2-boot-verified Imperium & Seaglass must accept TRAINER_SINGLE");
+        } else {
+            TEST_ASSERT(!pokemon_read_live_battler_state_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram),
+                                                             cfg, LIVE_BATTLER_ROLE_PLAYER, &p_snap) &&
+                        p_snap.status == LIVE_BATTLER_UNAVAILABLE,
+                        "Pokemon Lazarus Trainer Single must fail closed until 2-boot verified");
+        }
 
         // Doubles (battlers_count = 4, BATTLE_TYPE_DOUBLE = 1) -> AMBIGUOUS.
         gba.ewram[cfg->battlers_count_offset] = 4u;
@@ -9761,6 +9785,8 @@ static void test_live_battler_snapshot_rowe_and_unsupported(void) {
     fake_gba_init(&gba, true, true);
     const GameMemoryConfig* cfg = pokemon_get_game_config(GAME_ROWE_2_1_9_1);
     TEST_ASSERT(cfg != NULL, "R.O.W.E. config required");
+    TEST_ASSERT(cfg->battle_weather_offset == 0x24FD4u && cfg->field_statuses_offset == 0x25108u,
+                "R.O.W.E. must use proven gBattleWeather (0x24FD4) & gFieldStatuses (0x25108)");
 
     const uint32_t inb_off = (cfg->main_struct_gba_address - 0x03000000u) + cfg->main_in_battle_byte_offset;
     gba.iwram[inb_off] = (uint8_t)(1u << cfg->main_in_battle_bit);
@@ -9768,6 +9794,11 @@ static void test_live_battler_snapshot_rowe_and_unsupported(void) {
     write32_le_t(gba.ewram + cfg->battle_type_flags_offset, 0x00u);
     gba.ewram[cfg->battle_outcome_offset] = 0u;
     gba.ewram[cfg->absent_battler_flags_offset] = 0u;
+    // Non-zero gMoveResultFlags (0x24E26) / gHitMarker (0x24E28) must NOT pollute weather/field!
+    write16_le_t(gba.ewram + 0x24E26u, 0x0004u);
+    write32_le_t(gba.ewram + 0x24E28u, 0x00000080u);
+    write16_le_t(gba.ewram + cfg->battle_weather_offset, 0x0000u);
+    write32_le_t(gba.ewram + cfg->field_statuses_offset, 0x00000000u);
     gba.ewram[cfg->battler_positions_offset + 0] = 0u;
     gba.ewram[cfg->battler_positions_offset + 1] = 1u;
     write16_le_t(gba.ewram + cfg->battler_party_indexes_offset + 0, 0u);
@@ -9825,12 +9856,15 @@ static void test_live_battler_snapshot_rowe_and_unsupported(void) {
                 e_snap.field_state_observed && e_snap.ability == 47u,
                 "R.O.W.E. live opponent snapshot must succeed");
 
-    // R.O.W.E. also allows 2-boot-verified Trainer Single (0x08).
-    write32_le_t(gba.ewram + cfg->battle_type_flags_offset, 0x08u);
+    // R.O.W.E. also allows 2-boot-verified Trainer Single (0x0C) and surfaces true gBattleWeather/gFieldStatuses.
+    write32_le_t(gba.ewram + cfg->battle_type_flags_offset, 0x0Cu);
+    write16_le_t(gba.ewram + cfg->battle_weather_offset, 0x0020u); /* B_WEATHER_SUN_TEMPORARY */
+    write32_le_t(gba.ewram + cfg->field_statuses_offset, 0x00000040u); /* Electric Terrain */
     TEST_ASSERT(pokemon_read_live_battler_state_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram),
                                                     cfg, LIVE_BATTLER_ROLE_PLAYER, &p_snap) &&
-                p_snap.status == LIVE_BATTLER_OBSERVED,
-                "R.O.W.E. Trainer Single must also succeed");
+                p_snap.status == LIVE_BATTLER_OBSERVED &&
+                p_snap.battle_weather == 0x0020u && p_snap.field_statuses == 0x00000040u,
+                "R.O.W.E. Trainer Single must succeed and surface true gBattleWeather/gFieldStatuses");
 
     // Unsupported games (H&S, Vanilla, Ghost Grey, UNKNOWN) must fail closed without touching memory.
     const GbaGameId unsupported[] = {

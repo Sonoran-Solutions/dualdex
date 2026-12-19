@@ -2270,13 +2270,18 @@ static void test_live_battler_snapshot_replay(void) {
               p_snap.status == LIVE_BATTLER_UNAVAILABLE);
     }
 
-    /* 2. Expansion Trio (Emerald Imperium 0x60) active Singles + Doubles AMBIGUOUS */
+    /* 2. Expansion Trio (Emerald Imperium 0x60) active Wild + Trainer Singles + Doubles AMBIGUOUS */
     memset(ewram, 0, sizeof(ewram));
     memset(iwram, 0, sizeof(iwram));
     iwram[(exp->main_struct_gba_address - 0x03000000u) + exp->main_in_battle_byte_offset] =
         (uint8_t)(1u << exp->main_in_battle_bit);
     ewram[exp->battlers_count_offset] = 2u;
     put32(ewram + exp->battle_type_flags_offset, 0x04u);
+    /* Non-zero gMoveResultFlags/gHitMarker at legacy 0x580/0x584 must NOT pollute weather/field. */
+    put16(ewram + 0x580u, 0x0029u);
+    put32(ewram + 0x584u, 0x00000080u);
+    put16(ewram + exp->battle_weather_offset, 0x0010u); /* B_WEATHER_SANDSTORM_TEMPORARY */
+    put32(ewram + exp->field_statuses_offset, 0x00000000u);
     ewram[exp->battler_positions_offset + 0] = 0u;
     ewram[exp->battler_positions_offset + 1] = 1u;
     put16(ewram + exp->battler_party_indexes_offset + 0, 0u);
@@ -2301,7 +2306,14 @@ static void test_live_battler_snapshot_replay(void) {
                                               exp, LIVE_BATTLER_ROLE_PLAYER, &p_snap) &&
           p_snap.status == LIVE_BATTLER_OBSERVED && p_snap.species == 4u &&
           p_snap.moves[0] == 53u && p_snap.field_state_observed &&
+          p_snap.battle_weather == 0x0010u && p_snap.field_statuses == 0u &&
           p_snap.type_encoding == LIVE_BATTLER_TYPES_EXPANSION_1BASED);
+    put32(ewram + exp->battle_type_flags_offset, 0x0Cu); /* 2-boot-verified Trainer Single */
+    unbound_load();
+    mem = memory_fixture_ewram(&fixture);
+    CHECK(pokemon_read_live_battler_state_gba(memory_fixture_read, &fixture, mem, sizeof(ewram),
+                                              exp, LIVE_BATTLER_ROLE_PLAYER, &p_snap) &&
+          p_snap.status == LIVE_BATTLER_OBSERVED && p_snap.battle_weather == 0x0010u);
     ewram[exp->battlers_count_offset] = 4u;
     put32(ewram + exp->battle_type_flags_offset, 0x09u);
     ewram[exp->battler_positions_offset + 2] = 2u;

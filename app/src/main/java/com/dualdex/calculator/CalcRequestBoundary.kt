@@ -1582,8 +1582,16 @@ object CalcRequestBoundary {
      * battle state. Weather decoding is keyed off [com.dualdex.pokemon.LiveBattlerTypeEncoding]:
      * - `CFRU`: `SOURCE_APPROXIMATE` exact single-bit ordinary Rain (`0x0001`), Sand (`0x0008`),
      *   and Sun (`0x0020`); all other non-zero masks (downpour/permanent/primal/Hail/mixed) fail closed.
-     * - `EXPANSION_1BASED` / `ROWE_0BASED`: fail closed on ANY `battleWeather != 0` until non-zero
-     *   live weather captures pin bitmasks per ROM.
+     * - `EXPANSION_1BASED` (Imperium 1.3.1, Seaglass 3.0, Lazarus 2.0): ROM-disassembly-proven
+     *   (`TryChangeWeather` / `sWeatherTable` / `ClearWeather`) exact single-bit ordinary Rain
+     *   (`0x0001`), Sand (`0x0010`), and Sun (`0x0040`); Downpour (`0x0002`), Permanent (`0x0004`/
+     *   `0x0020`/`0x0080`), Primal (`0x0008`/`0x0100`), Hail (`0x0200`/`0x0400`), Strong Winds
+     *   (`0x0800`), Snow (`0x1000`/`0x2000`), Fog (`0x4000`/`0x8000`), and multi-bit masks fail closed.
+     * - `ROWE_0BASED` (R.O.W.E. v2.1.9.1): ROM-disassembly-proven (`TryChangeWeather` @ `0x0804B318`
+     *   / `sWeatherTable` @ `0x0842C726`) exact single-bit ordinary Rain (`0x0001`), Sand (`0x0008`),
+     *   and Sun (`0x0020`); Downpour (`0x0002`), Permanent (`0x0004`/`0x0010`/`0x0040`), Hail
+     *   (`0x0080`/`0x0100`), Primal (`0x0200`/`0x0400`), Strong Winds (`0x0800`), and multi-bit
+     *   masks fail closed.
      * Also fails closed on unobserved/disagreeing globals, terrain/room/gravity (`fieldStatuses != 0`),
      * non-screen defender side statuses (e.g. Aurora Veil), active volatiles (`statuses3`/`statuses4`,
      * allowing only CFRU's neutral `STATUS3_SWITCH_IN_ABILITY_DONE = 0x00080000` on Unbound &

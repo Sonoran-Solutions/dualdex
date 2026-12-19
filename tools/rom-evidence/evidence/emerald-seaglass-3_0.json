@@ -2506,7 +2506,8 @@
   "live_battle_calc_abi_verification": {
     "method": "2-boot jitter=0,60 headless mGBA + ROM ability-table audit; sanitized numeric outputs only",
     "allowed_battle_kinds": [
-      "WILD_SINGLE"
+      "WILD_SINGLE",
+      "TRAINER_SINGLE"
     ],
     "battle_pokemon_size": 96,
     "battle_pokemon_offsets": {
@@ -2526,12 +2527,12 @@
     },
     "field_side_volatile_globals": {
       "gBattleWeather": {
-        "address": "0x02000578",
-        "rom_hits": 98
+        "address": "0x0200074C",
+        "proof": "Capstone Thumb disassembly of TryChangeWeather (0x080C11C8), sWeatherTable (0x084F8F54), ClearWeather (0x0809B9F8); replaces PR #254 gMoveResultFlags (0x02000578)"
       },
       "gFieldStatuses": {
-        "address": "0x0200057C",
-        "rom_hits": 91
+        "address": "0x02000868",
+        "proof": "Capstone Thumb disassembly of TryChangeTerrain (~TERRAIN_ANY 0xFFFFEC3F clear at 0x080A8D60); replaces PR #254 gHitMarker (0x0200057C)"
       },
       "gSideStatuses": {
         "address": "0x02000584",
@@ -2697,6 +2698,187 @@
           "item": 0,
           "status1": 0
         }
+      }
+    }
+  },
+  "wave6_weather_bitmasks_and_trainer_verification": {
+    "method": "Capstone Thumb ROM disassembly (TryChangeWeather / sWeatherTable / ClearWeather / TryChangeTerrain) + 2-boot jitter=0,60 production pokemon_read_live_battler_state_gba() verification (pre + post Turn 1); sanitized numeric outputs only",
+    "weather_disassembly_proof": {
+      "TryChangeWeather": "0x080C11C8",
+      "sWeatherTable": "0x084F8F54",
+      "ClearWeather": "0x0809B9F8",
+      "TryChangeTerrain_clear_site": "0x080A8D60",
+      "gBattleWeather": "0x0200074C",
+      "gFieldStatuses": "0x02000868",
+      "replaced_pr254_gMoveResultFlags": "0x02000578",
+      "replaced_pr254_gHitMarker": "0x0200057C",
+      "proof_tier": "ROM_DISASM_VERIFIED_CLEAR_LIVE_BASELINE",
+      "ordinary_single_bit_allowlist": {
+        "clear": "0x0000",
+        "Rain": "0x0001",
+        "Sand": "0x0010",
+        "Sun": "0x0040"
+      },
+      "fail_closed_masks": {
+        "B_WEATHER_RAIN_DOWNPOUR": "0x0002",
+        "B_WEATHER_RAIN_PERMANENT": "0x0004",
+        "B_WEATHER_RAIN_PRIMAL": "0x0008",
+        "B_WEATHER_SANDSTORM_PERMANENT": "0x0020",
+        "B_WEATHER_SUN_PERMANENT": "0x0080",
+        "B_WEATHER_SUN_PRIMAL": "0x0100",
+        "B_WEATHER_HAIL_TEMPORARY_OR_PERMANENT": "0x0200 / 0x0400",
+        "B_WEATHER_STRONG_WINDS": "0x0800",
+        "B_WEATHER_SNOW_TEMPORARY_OR_PERMANENT": "0x1000 / 0x2000",
+        "B_WEATHER_FOG_TEMPORARY_OR_PERMANENT": "0x4000 / 0x8000"
+      }
+    },
+    "allowed_battle_kinds": [
+      "WILD_SINGLE",
+      "TRAINER_SINGLE"
+    ],
+    "capture_kind": "TRAINER_SINGLE_ROUTE103_RIVAL",
+    "boots": {
+      "jitter_0": {
+        "loc": [
+          0,
+          18,
+          9,
+          3
+        ],
+        "battle_type_flags": "0xc",
+        "battle_kind": 2,
+        "pre_turn1": {
+          "player": {
+            "species": 255,
+            "ability": 128,
+            "types": [
+              11,
+              11,
+              10
+            ],
+            "moves": [
+              10,
+              45,
+              0,
+              0
+            ],
+            "hp": 19,
+            "max_hp": 19,
+            "level": 5,
+            "weather": 0,
+            "field_statuses": 0,
+            "side_status": 0,
+            "statuses3": 0,
+            "statuses4": 0,
+            "pid_nonzero": true,
+            "otid_nonzero": true
+          },
+          "enemy": {
+            "species": 258,
+            "ability": 6,
+            "types": [
+              12,
+              12,
+              10
+            ],
+            "moves": [
+              33,
+              45,
+              0,
+              0
+            ],
+            "hp": 20,
+            "max_hp": 20,
+            "level": 5,
+            "weather": 0,
+            "field_statuses": 0,
+            "side_status": 0,
+            "statuses3": 0,
+            "statuses4": 0,
+            "pid_nonzero": true,
+            "otid_nonzero": true
+          }
+        },
+        "post_turn1_returned_to_action_menu": true,
+        "post_turn1_player_weather": 0,
+        "post_turn1_player_field_statuses": 0,
+        "post_turn1_enemy_hp": 16,
+        "legacy_pr254_gMoveResultFlags_nonzero_seen": [],
+        "legacy_pr254_gHitMarker_nonzero_seen": [
+          "0x2000400",
+          "0x2000000"
+        ]
+      },
+      "jitter_60": {
+        "loc": [
+          0,
+          18,
+          9,
+          3
+        ],
+        "battle_type_flags": "0xc",
+        "battle_kind": 2,
+        "pre_turn1": {
+          "player": {
+            "species": 255,
+            "ability": 128,
+            "types": [
+              11,
+              11,
+              10
+            ],
+            "moves": [
+              10,
+              45,
+              0,
+              0
+            ],
+            "hp": 20,
+            "max_hp": 20,
+            "level": 5,
+            "weather": 0,
+            "field_statuses": 0,
+            "side_status": 0,
+            "statuses3": 0,
+            "statuses4": 0,
+            "pid_nonzero": true,
+            "otid_nonzero": true
+          },
+          "enemy": {
+            "species": 258,
+            "ability": 6,
+            "types": [
+              12,
+              12,
+              10
+            ],
+            "moves": [
+              33,
+              45,
+              0,
+              0
+            ],
+            "hp": 20,
+            "max_hp": 20,
+            "level": 5,
+            "weather": 0,
+            "field_statuses": 0,
+            "side_status": 0,
+            "statuses3": 0,
+            "statuses4": 0,
+            "pid_nonzero": true,
+            "otid_nonzero": true
+          }
+        },
+        "post_turn1_returned_to_action_menu": true,
+        "post_turn1_player_weather": 0,
+        "post_turn1_player_field_statuses": 0,
+        "post_turn1_enemy_hp": 16,
+        "legacy_pr254_gMoveResultFlags_nonzero_seen": [],
+        "legacy_pr254_gHitMarker_nonzero_seen": [
+          "0x2000400",
+          "0x2000000"
+        ]
       }
     }
   }

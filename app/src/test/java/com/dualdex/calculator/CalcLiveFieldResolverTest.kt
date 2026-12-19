@@ -201,25 +201,48 @@ class CalcLiveFieldResolverTest {
         assertFalse(impClearReflect.isWarning)
         assertEquals("Live (auto): Clear · Reflect", impClearReflect.statusNote)
 
-        for (w in listOf(0x0001, 0x0008, 0x0020)) {
+        for ((w, expectedWeather) in listOf(0x0001 to "Rain", 0x0010 to "Sand", 0x0040 to "Sun")) {
             val impW = CalcLiveFieldResolver.resolveUiState(
                 profile = imperium, inBattle = true, isExactHns = false, isPcBoxHypothetical = false,
                 selectedPartySlot = 0, manualWeather = null, manualHasScreens = false,
                 livePlayerBattler = liveSnap(LiveBattlerTypeEncoding.EXPANSION_1BASED, battleWeather = w),
                 liveEnemyBattler = liveSnap(LiveBattlerTypeEncoding.EXPANSION_1BASED, battlerIndex = 1, battleWeather = w)
             )
-            assertTrue("Expansion non-zero weather 0x${w.toString(16)} must warn", impW.isWarning)
-            assertNull(impW.displayWeather)
-            assertTrue(impW.statusNote.contains("Unmodelled weather"))
+            assertFalse("Expansion ordinary weather 0x${w.toString(16)} must sync", impW.isWarning)
+            assertEquals(expectedWeather, impW.displayWeather)
+        }
+        for (w in listOf(0x0002, 0x0008, 0x0020, 0x1000, 0x0005)) {
+            val impUnmodelled = CalcLiveFieldResolver.resolveUiState(
+                profile = imperium, inBattle = true, isExactHns = false, isPcBoxHypothetical = false,
+                selectedPartySlot = 0, manualWeather = null, manualHasScreens = false,
+                livePlayerBattler = liveSnap(LiveBattlerTypeEncoding.EXPANSION_1BASED, battleWeather = w),
+                liveEnemyBattler = liveSnap(LiveBattlerTypeEncoding.EXPANSION_1BASED, battlerIndex = 1, battleWeather = w)
+            )
+            assertTrue("Expansion unmodelled weather 0x${w.toString(16)} must warn", impUnmodelled.isWarning)
+            assertNull(impUnmodelled.displayWeather)
+            assertTrue(impUnmodelled.statusNote.contains("Unmodelled weather"))
+        }
 
+        for ((w, expectedWeather) in listOf(0x0001 to "Rain", 0x0008 to "Sand", 0x0020 to "Sun")) {
             val roweW = CalcLiveFieldResolver.resolveUiState(
                 profile = rowe, inBattle = true, isExactHns = false, isPcBoxHypothetical = false,
                 selectedPartySlot = 0, manualWeather = null, manualHasScreens = false,
                 livePlayerBattler = liveSnap(LiveBattlerTypeEncoding.ROWE_0BASED, battleWeather = w),
                 liveEnemyBattler = liveSnap(LiveBattlerTypeEncoding.ROWE_0BASED, battlerIndex = 1, battleWeather = w)
             )
-            assertTrue("R.O.W.E. non-zero weather 0x${w.toString(16)} must warn", roweW.isWarning)
-            assertNull(roweW.displayWeather)
+            assertFalse("R.O.W.E. ordinary weather 0x${w.toString(16)} must sync", roweW.isWarning)
+            assertEquals(expectedWeather, roweW.displayWeather)
+        }
+        for (w in listOf(0x0002, 0x0004, 0x0040, 0x0200, 0x0005)) {
+            val roweUnmodelled = CalcLiveFieldResolver.resolveUiState(
+                profile = rowe, inBattle = true, isExactHns = false, isPcBoxHypothetical = false,
+                selectedPartySlot = 0, manualWeather = null, manualHasScreens = false,
+                livePlayerBattler = liveSnap(LiveBattlerTypeEncoding.ROWE_0BASED, battleWeather = w),
+                liveEnemyBattler = liveSnap(LiveBattlerTypeEncoding.ROWE_0BASED, battlerIndex = 1, battleWeather = w)
+            )
+            assertTrue("R.O.W.E. unmodelled weather 0x${w.toString(16)} must warn", roweUnmodelled.isWarning)
+            assertNull(roweUnmodelled.displayWeather)
+            assertTrue(roweUnmodelled.statusNote.contains("Unmodelled weather"))
         }
 
         // Unmodelled Aurora Veil, Terrain, Volatile, CFRU gimmick all warn

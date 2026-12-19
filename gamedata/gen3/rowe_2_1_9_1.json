@@ -63,12 +63,12 @@
       "note": "gAbsentBattlerFlags (u8; 0x02024DBD, embedded symbol, 0 throughout non-KO turn)"
     },
     "field_statuses_offset": {
-      "ewram": "0x24E28",
-      "note": "gFieldStatuses (u32; 0x02024E28, 144 ROM hits, 2-boot live verified)"
+      "ewram": "0x25108",
+      "note": "gFieldStatuses (u32; 0x02025108, 122 ROM hits, verified via InitBattle 0x0803F078 & Terrain 0x080378A2)"
     },
     "battle_weather_offset": {
-      "ewram": "0x24E26",
-      "note": "gBattleWeather (u16; 0x02024E26, 139 ROM hits, 2-boot live verified)"
+      "ewram": "0x24FD4",
+      "note": "gBattleWeather (u16; 0x02024FD4, 74 ROM hits, verified via TryChangeWeather 0x0804B318 & sWeatherTable 0x0842C726)"
     },
     "side_statuses_offset": {
       "ewram": "0x24E34",

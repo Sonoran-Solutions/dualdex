@@ -2308,12 +2308,28 @@ static void test_live_battler_snapshot_replay(void) {
           p_snap.moves[0] == 53u && p_snap.field_state_observed &&
           p_snap.battle_weather == 0x0010u && p_snap.field_statuses == 0u &&
           p_snap.type_encoding == LIVE_BATTLER_TYPES_EXPANSION_1BASED);
-    put32(ewram + exp->battle_type_flags_offset, 0x0Cu); /* 2-boot-verified Trainer Single */
+    put32(ewram + exp->battle_type_flags_offset, 0x08u); /* 2-boot-verified Trainer Single (0x08) */
     unbound_load();
     mem = memory_fixture_ewram(&fixture);
     CHECK(pokemon_read_live_battler_state_gba(memory_fixture_read, &fixture, mem, sizeof(ewram),
                                               exp, LIVE_BATTLER_ROLE_PLAYER, &p_snap) &&
           p_snap.status == LIVE_BATTLER_OBSERVED && p_snap.battle_weather == 0x0010u);
+    put32(ewram + exp->battle_type_flags_offset, 0x0Cu); /* 2-boot-verified Trainer Single (0x0C) */
+    unbound_load();
+    mem = memory_fixture_ewram(&fixture);
+    CHECK(pokemon_read_live_battler_state_gba(memory_fixture_read, &fixture, mem, sizeof(ewram),
+                                              exp, LIVE_BATTLER_ROLE_PLAYER, &p_snap) &&
+          p_snap.status == LIVE_BATTLER_OBSERVED && p_snap.battle_weather == 0x0010u);
+    /* Link (0x0E), Two-Opponents (0x800C), and In-Game Partner (0x0040000C = 1<<22) fail closed as AMBIGUOUS at 2 battlers. */
+    const uint32_t exp_disallowed[3] = { 0x0Eu, 0x800Cu, 0x0040000Cu };
+    for (size_t f = 0; f < 3; f++) {
+        put32(ewram + exp->battle_type_flags_offset, exp_disallowed[f]);
+        unbound_load();
+        mem = memory_fixture_ewram(&fixture);
+        CHECK(!pokemon_read_live_battler_state_gba(memory_fixture_read, &fixture, mem, sizeof(ewram),
+                                                   exp, LIVE_BATTLER_ROLE_PLAYER, &p_snap) &&
+              p_snap.status == LIVE_BATTLER_AMBIGUOUS);
+    }
     ewram[exp->battlers_count_offset] = 4u;
     put32(ewram + exp->battle_type_flags_offset, 0x09u);
     ewram[exp->battler_positions_offset + 2] = 2u;

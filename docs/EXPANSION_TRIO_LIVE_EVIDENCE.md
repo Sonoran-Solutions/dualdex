@@ -141,23 +141,37 @@ battle-global field/side/volatile words (recorded in each manifest under
 
 Recorded under `wave6_weather_bitmasks_and_trainer_verification` in each manifest:
 
-- **PR #254 offset fix (`gBattleWeather` & `gFieldStatuses`):** Capstone Thumb disassembly of
+- **PR #254 offset fix & 2-site `gFieldStatuses` corroboration:** Capstone Thumb disassembly of
   `TryChangeWeather`, `sWeatherTable`, `ClearWeather`, and `TryChangeTerrain` revealed that PR #254's
   initial addresses (`0x02000580`/`0x02000584` on Imperium & Lazarus, `0x02000578`/`0x0200057C` on
   Seaglass) were `gMoveResultFlags` (tested against `0x29 = MOVE_RESULT_NO_EFFECT`) and `gHitMarker`
   (observed non-zero `0x2000400`/`0x2000000` during Turn 1 on all three ROMs, plus `0x4` in
   `gMoveResultFlags` on Lazarus `jitter = 0`), while `gSideStatuses`, `gStatuses3`, and `gStatuses4`
-  were exact. Rewiring to the ROM-proven `gBattleWeather` and `gFieldStatuses` offsets eliminated
-  Turn-1 false refusals on all three builds (`battle_weather == 0`, `field_statuses == 0` before and
-  after Turn 1 across both boots).
+  were exact. Each ROM's true `gFieldStatuses` (`100`/`100`/`108` ROM literal-pool hits) is
+  independently corroborated at two separate functions: `TryChangeTerrain` (`0x080BC096` / `0x080C1242` /
+  `0x080C21D2`, clearing `~TERRAIN_ANY = 0xFFFFEC3F`) and the terrain-setting move command
+  (`0x080A2FEA` / `0x080A8D60` / `0x080A9B66`, testing `0x0080`/`0x0100`/`0x0200` and clearing
+  `0xFFFFEC3F`). Imperium's `+4` delta relative to Lazarus (`0x02000874` vs `0x02000870`) is caused
+  by 4 extra EWRAM bytes between `gBattleWeather` (`0x02000754`) and the `gBattleStruct` pointer
+  (`0x02000830` vs `0x0200082C`), which shifts `gBattleStruct`, `gActionSelectionCursor` (`0x840` vs
+  `0x83C`), `gMoveSelectionCursor` (`0x844` vs `0x840`), and `gFieldStatuses` uniformly by `+4`
+  while keeping `gFieldStatuses - gActionSelectionCursor == +0x34` identical across all three builds.
+  Rewiring to the ROM-proven offsets eliminated Turn-1 false refusals (`battle_weather == 0`,
+  `field_statuses == 0` before and after Turn 1 across both boots).
 - **ROM-disassembly-proven `gBattleWeather` bitmasks (`ROM_DISASM_VERIFIED_CLEAR_LIVE_BASELINE`):**
-  All three builds share identical 6-byte `sWeatherTable` entries (`0x085221BC` Imperium,
-  `0x084F8F54` Seaglass, `0x085A94DC` Lazarus; `ClearWeather` at `0x08096634` / `0x0809B9F8` /
-  `0x0809C9A0`). `CalcRequestBoundary` (`EXPANSION_1BASED`) accepts only exact single-bit ordinary
-  weather: `0x0000` (clear), `0x0001` (`Rain`), `0x0010` (`Sand`), and `0x0040` (`Sun`), failing
-  closed (`FIELD_CONDITION_NOT_MODELLED`) on Downpour (`0x0002`), Permanent (`0x0004`/`0x0020`/
-  `0x0080`), Primal Rain/Sun (`0x0008`/`0x0100`), Hail (`0x0200`/`0x0400`), Strong Winds (`0x0800`),
-  Snow (`0x1000`/`0x2000`), Fog (`0x4000`/`0x8000`), and any multi-bit mask.
+  All three builds share identical 6-byte `sWeatherTable` records `{u16 temp, u16 perm, u16 rock}`
+  (`0x085221BC` Imperium, `0x084F8F54` Seaglass, `0x085A94DC` Lazarus): `[1]` Rain `0x0001`/`0x0004`
+  (Damp Rock `69`), `[2]` Sun `0x0040`/`0x0080` (Heat Rock `71`), `[3]` Sandstorm `0x0010`/`0x0020`
+  (Smooth Rock `74`), `[4]` Hail `0x0200`/`0x0400` (`72`), `[5]` Primal Sun `0x0100`, `[6]` Primal
+  Rain `0x0008`, `[7]` Strong Winds `0x0800` (`TryChangeWeather` primal guard `0x00000908`), `[8]`
+  Snow `0x1000`/`0x2000` (`72`), `[9]` Fog `0x4000`/`0x8000` — corroborated by `ClearWeather`
+  (`0x08096634` / `0x0809B9F8` / `0x0809C9A0`) testing `0x000F` Rain, `0x0030` Sand, `0x01C0` Sun,
+  `0x0600` Hail, `0x0800` Strong Winds, `0x3000` Snow, and `0x4000`/`0x8000` Fog. `CalcRequestBoundary`
+  (`EXPANSION_1BASED`) accepts only exact single-bit ordinary weather: `0x0000` (clear), `0x0001`
+  (`Rain`), `0x0010` (`Sand`), and `0x0040` (`Sun`), failing closed (`FIELD_CONDITION_NOT_MODELLED`)
+  on Downpour (`0x0002`), Permanent (`0x0004`/`0x0020`/`0x0080`), Primal (`0x0008`/`0x0100`), Hail
+  (`0x0200`/`0x0400`), Strong Winds (`0x0800`), Snow (`0x1000`/`0x2000`), Fog (`0x4000`/`0x8000`),
+  overworld two-bit pairs (`0x0005`/`0x0030`/`0x00C0`), and any multi-bit mask.
 - **2-boot (`jitter = 0, 60`) `TRAINER_SINGLE` live-battler ABI proof (Imperium & Seaglass):**
   Both jittered boots walked Route 101 -> Oldale -> Route 103 `(0, 18, 9, 3)` and triggered Rival
   May (`gBattleTypeFlags = 0x0C`, `BATTLE_KIND_TRAINER_SINGLE`). Production
@@ -166,9 +180,12 @@ Recorded under `wave6_weather_bitmasks_and_trainer_verification` in each manifes
   Seaglass: Torchic `255` vs Mudkip `258`, enemy HP `20 -> 16`), with valid `moves[4]`, `ability`,
   1-based `types`, `hp/max_hp`, `pid`/`otid`, and `battle_weather == field_statuses == side_status ==
   statuses3 == statuses4 == 0`. `pokemon_read_live_battler_state_gba()` now allows
-  `BATTLE_KIND_WILD_SINGLE || BATTLE_KIND_TRAINER_SINGLE` on Imperium and Seaglass, while keeping
-  Pokemon Lazarus strictly `BATTLE_KIND_WILD_SINGLE`-only (re-verified across 2 boots pre- and
-  post-Turn-1 with the corrected `gBattleWeather`/`gFieldStatuses` offsets).
+  `BATTLE_KIND_WILD_SINGLE || BATTLE_KIND_TRAINER_SINGLE` on Imperium and Seaglass (accepted
+  residual: `classify_battle_kind` accepts non-multi/link/partner trainer single flag combinations
+  such as `0x08` and `0x0C` while rejecting Doubles `0x01`, Link `0x02`, Multi `0x40`, Two-Opponents
+  `0x8000`, and In-Game Partner `0x00400000`), while keeping Pokemon Lazarus strictly
+  `BATTLE_KIND_WILD_SINGLE`-only (re-verified across 2 boots pre- and post-Turn-1 with the corrected
+  `gBattleWeather`/`gFieldStatuses` offsets).
 
 ---
 

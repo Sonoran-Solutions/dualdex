@@ -1822,9 +1822,100 @@
         "B_WEATHER_SANDSTORM_PERMANENT": "0x0010",
         "B_WEATHER_SUN_PERMANENT": "0x0040",
         "B_WEATHER_HAIL_TEMPORARY_OR_PERMANENT": "0x0080 / 0x0100",
-        "B_WEATHER_SUN_PRIMAL": "0x0200",
-        "B_WEATHER_RAIN_PRIMAL": "0x0400",
-        "B_WEATHER_STRONG_WINDS": "0x0800"
+        "B_WEATHER_SUN_PRIMAL_source_assumed": "0x0200 (outside ClearWeather 0x01FF; fails closed)",
+        "B_WEATHER_RAIN_PRIMAL_source_assumed": "0x0400 (outside ClearWeather 0x01FF; fails closed)",
+        "B_WEATHER_STRONG_WINDS_source_assumed": "0x0800 (outside ClearWeather 0x01FF; fails closed)"
+      },
+      "sWeatherTable_record_stride_bytes": 6,
+      "sWeatherTable_decoded_entries": [
+        {
+          "index": 0,
+          "temp": "0x0000",
+          "perm": "0x0000",
+          "rock_hold_effect": 0,
+          "meaning": "NONE"
+        },
+        {
+          "index": 1,
+          "temp": "0x0001",
+          "perm": "0x0004",
+          "rock_hold_effect": 69,
+          "meaning": "RAIN (Damp Rock)"
+        },
+        {
+          "index": 2,
+          "temp": "0x0020",
+          "perm": "0x0040",
+          "rock_hold_effect": 71,
+          "meaning": "SUN (Heat Rock)"
+        },
+        {
+          "index": 3,
+          "temp": "0x0008",
+          "perm": "0x0010",
+          "rock_hold_effect": 74,
+          "meaning": "SANDSTORM (Smooth Rock)"
+        },
+        {
+          "index": 4,
+          "temp": "0x0080",
+          "perm": "0x0100",
+          "rock_hold_effect": 72,
+          "meaning": "HAIL (Icy Rock)"
+        }
+      ],
+      "TryChangeWeather_literal_pool": {
+        "gBattleWeather": {
+          "literal_addr": "0x0804B358",
+          "value": "0x02024FD4"
+        },
+        "sWeatherTable": {
+          "literal_addr": "0x0804B35C",
+          "value": "0x0842C726"
+        },
+        "gWishFutureKnock_or_timers": {
+          "literal_addr": "0x0804B360",
+          "value": "0x02024FD8"
+        }
+      },
+      "ClearWeather_literal_pool": {
+        "gBattleWeather": {
+          "literal_addr": "0x0805B048",
+          "value": "0x02024FD4"
+        },
+        "clear_and_mask": {
+          "literal_addr": "0x0805B04C",
+          "value": "0x000001FF"
+        },
+        "weather_timer_struct": {
+          "literal_addr": "0x0805B050",
+          "value": "0x02024FD8"
+        }
+      },
+      "gFieldStatuses_corroboration": {
+        "address": "0x02025108",
+        "rom_literal_hits": 122,
+        "site_a_InitBattle_clear": {
+          "load_insn": "0x0803F078",
+          "literal_addr": "0x0803F108",
+          "companion_gBattleWeather_lit": "0x0803F114 (0x02024FD4)",
+          "companion_gHitMarker_lit": "0x0803F118 (0x02024E28)"
+        },
+        "site_b_TERRAIN_ANY_check": {
+          "load_insn": "0x080378A2",
+          "literal_addr": "0x080378BC",
+          "mask": "0x03C0 (0xF0 << 2)"
+        },
+        "site_c_GetTerrainType": {
+          "load_insn": "0x0804B37E",
+          "literal_addr": "0x0804B390",
+          "tested_bits": [
+            "0x0100",
+            "0x0040",
+            "0x0080",
+            "0x0200"
+          ]
+        }
       }
     },
     "allowed_battle_kinds": [

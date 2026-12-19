@@ -2262,6 +2262,140 @@
         "B_WEATHER_STRONG_WINDS": "0x0800",
         "B_WEATHER_SNOW_TEMPORARY_OR_PERMANENT": "0x1000 / 0x2000",
         "B_WEATHER_FOG_TEMPORARY_OR_PERMANENT": "0x4000 / 0x8000"
+      },
+      "sWeatherTable_record_stride_bytes": 6,
+      "sWeatherTable_decoded_entries": [
+        {
+          "index": 0,
+          "temp": "0x0000",
+          "perm": "0x0000",
+          "rock_hold_effect": 0,
+          "meaning": "NONE"
+        },
+        {
+          "index": 1,
+          "temp": "0x0001",
+          "perm": "0x0004",
+          "rock_hold_effect": 69,
+          "meaning": "RAIN (Damp Rock)"
+        },
+        {
+          "index": 2,
+          "temp": "0x0040",
+          "perm": "0x0080",
+          "rock_hold_effect": 71,
+          "meaning": "SUN (Heat Rock)"
+        },
+        {
+          "index": 3,
+          "temp": "0x0010",
+          "perm": "0x0020",
+          "rock_hold_effect": 74,
+          "meaning": "SANDSTORM (Smooth Rock)"
+        },
+        {
+          "index": 4,
+          "temp": "0x0200",
+          "perm": "0x0400",
+          "rock_hold_effect": 72,
+          "meaning": "HAIL (Icy Rock)"
+        },
+        {
+          "index": 5,
+          "temp": "0x0100",
+          "perm": "0x0100",
+          "rock_hold_effect": 71,
+          "meaning": "SUN_PRIMAL (Desolate Land)"
+        },
+        {
+          "index": 6,
+          "temp": "0x0008",
+          "perm": "0x0008",
+          "rock_hold_effect": 69,
+          "meaning": "RAIN_PRIMAL (Primordial Sea)"
+        },
+        {
+          "index": 7,
+          "temp": "0x0800",
+          "perm": "0x0800",
+          "rock_hold_effect": 0,
+          "meaning": "STRONG_WINDS (Delta Stream)"
+        },
+        {
+          "index": 8,
+          "temp": "0x1000",
+          "perm": "0x2000",
+          "rock_hold_effect": 72,
+          "meaning": "SNOW (Icy Rock)"
+        },
+        {
+          "index": 9,
+          "temp": "0x4000",
+          "perm": "0x8000",
+          "rock_hold_effect": 0,
+          "meaning": "FOG"
+        }
+      ],
+      "TryChangeWeather_literal_pool": {
+        "gBattleWeather": {
+          "literal_addr": "0x080C21BC",
+          "value": "0x02000754"
+        },
+        "B_WEATHER_PRIMAL_ANY": {
+          "literal_addr": "0x080C21C0",
+          "value": "0x00000908"
+        },
+        "sWeatherTable": {
+          "literal_addr": "0x080C21C4",
+          "value": "0x085A94DC"
+        },
+        "gBattleScripting_or_timers": {
+          "literal_addr": "0x080C21C8",
+          "value": "0x02000758"
+        }
+      },
+      "ClearWeather_literal_pool": {
+        "gBattleWeather": {
+          "literal_addr": "0x0809C9F8",
+          "value": "0x02000754"
+        },
+        "gBattleCommunication": {
+          "literal_addr": "0x0809C9FC",
+          "value": "0x02000698"
+        }
+      },
+      "ClearWeather_category_masks": {
+        "rain_any": "0x000F (lsls #0x1c; bne -> bits 0..3)",
+        "sandstorm_any": "0x0030 (movs #0x30; tst -> bits 4..5)",
+        "sun_any": "0x01C0 (0x30 + 0x91 + 0xFF = 0x1C0; tst -> bits 6..8)",
+        "hail_any": "0x0600 (0xC0 << 3; tst -> bits 9..10)",
+        "strong_winds": "0x0800 (lsls #0x14; bmi -> bit 11)",
+        "snow_any": "0x3000 (0xC0 << 6; tst -> bits 12..13)",
+        "fog_any": "0x4000 / 0x8000 (cmp 0x80 << 7 -> bits 14..15)",
+        "primal_guard_in_TryChangeWeather": "0x00000908 (0x0008 | 0x0100 | 0x0800)"
+      },
+      "gFieldStatuses_corroboration": {
+        "address": "0x02000870",
+        "rom_literal_hits": 108,
+        "site_a_TryChangeTerrain": {
+          "func": "0x080C21CC",
+          "load_insn": "0x080C21D2",
+          "literal_addr": "0x080C2234",
+          "not_terrain_any_literal": "0x080C2240",
+          "not_terrain_any_mask": "0xFFFFEC3F"
+        },
+        "site_b_terrain_move_cmd": {
+          "load_insn": "0x080A9B66",
+          "literal_addr": "0x080A9BB0",
+          "not_terrain_any_literal": "0x080A9BBC",
+          "tested_terrain_bits": [
+            "0x0080",
+            "0x0100",
+            "0x0200"
+          ]
+        },
+        "action_cursor_delta": "+0x34 (0x02000870 - 0x0200083C)",
+        "gBattleStruct_ptr": "0x0200082C"
       }
     },
     "allowed_battle_kinds": [

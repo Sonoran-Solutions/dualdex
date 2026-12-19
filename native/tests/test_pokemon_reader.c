@@ -9735,22 +9735,35 @@ static void test_live_battler_snapshot_expansion_trio(void) {
                     e_snap.stat_stages[3] == -1 && e_snap.stat_stages[5] == 1,
                     "Expansion Trio opponent snapshot fields must match exact 0x60 layout");
 
-        // Trainer Single (0x0C / 0x08): allowed on 2-boot-verified Imperium & Seaglass;
-        // still fails closed on Lazarus (wild-single-only).
-        write32_le_t(gba.ewram + cfg->battle_type_flags_offset, 0x0Cu);
-        if (games[i] == GAME_EMERALD_IMPERIUM || games[i] == GAME_EMERALD_SEAGLASS) {
-            TEST_ASSERT(pokemon_read_live_battler_state_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram),
-                                                            cfg, LIVE_BATTLER_ROLE_PLAYER, &p_snap) &&
-                        p_snap.status == LIVE_BATTLER_OBSERVED &&
-                        pokemon_read_live_battler_state_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram),
-                                                            cfg, LIVE_BATTLER_ROLE_OPPONENT, &e_snap) &&
-                        e_snap.status == LIVE_BATTLER_OBSERVED,
-                        "2-boot-verified Imperium & Seaglass must accept TRAINER_SINGLE");
-        } else {
+        // Trainer Single (0x08 / 0x0C): allowed on 2-boot-verified Imperium & Seaglass;
+        // Pokemon Lazarus has no early trainer capture and remains WILD_SINGLE-only.
+        const uint32_t trainer_single_flags[2] = { 0x08u, 0x0Cu };
+        for (size_t f = 0; f < 2; f++) {
+            write32_le_t(gba.ewram + cfg->battle_type_flags_offset, trainer_single_flags[f]);
+            if (games[i] == GAME_EMERALD_IMPERIUM || games[i] == GAME_EMERALD_SEAGLASS) {
+                TEST_ASSERT(pokemon_read_live_battler_state_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram),
+                                                                cfg, LIVE_BATTLER_ROLE_PLAYER, &p_snap) &&
+                            p_snap.status == LIVE_BATTLER_OBSERVED &&
+                            pokemon_read_live_battler_state_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram),
+                                                                cfg, LIVE_BATTLER_ROLE_OPPONENT, &e_snap) &&
+                            e_snap.status == LIVE_BATTLER_OBSERVED,
+                            "2-boot-verified Imperium & Seaglass must accept TRAINER_SINGLE (0x08 / 0x0C)");
+            } else {
+                TEST_ASSERT(!pokemon_read_live_battler_state_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram),
+                                                                 cfg, LIVE_BATTLER_ROLE_PLAYER, &p_snap) &&
+                            p_snap.status == LIVE_BATTLER_UNAVAILABLE,
+                            "Pokemon Lazarus has no trainer capture and must fail closed on TRAINER_SINGLE");
+            }
+        }
+        // Link (0x0E), Two-Opponents (0x800C), and In-Game Partner (0x0040000C = 1<<22)
+        // classify as BATTLE_KIND_MULTI_OR_PARTNER and fail closed as AMBIGUOUS even at 2 battlers.
+        const uint32_t disallowed_2b_flags[3] = { 0x0Eu, 0x800Cu, 0x0040000Cu };
+        for (size_t f = 0; f < 3; f++) {
+            write32_le_t(gba.ewram + cfg->battle_type_flags_offset, disallowed_2b_flags[f]);
             TEST_ASSERT(!pokemon_read_live_battler_state_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram),
                                                              cfg, LIVE_BATTLER_ROLE_PLAYER, &p_snap) &&
-                        p_snap.status == LIVE_BATTLER_UNAVAILABLE,
-                        "Pokemon Lazarus Trainer Single must fail closed until 2-boot verified");
+                        p_snap.status == LIVE_BATTLER_AMBIGUOUS,
+                        "Expansion Trio Link / Two-Opponents / In-Game Partner flags must fail closed as AMBIGUOUS at 2 battlers");
         }
 
         // Doubles (battlers_count = 4, BATTLE_TYPE_DOUBLE = 1) -> AMBIGUOUS.
@@ -9856,15 +9869,44 @@ static void test_live_battler_snapshot_rowe_and_unsupported(void) {
                 e_snap.field_state_observed && e_snap.ability == 47u,
                 "R.O.W.E. live opponent snapshot must succeed");
 
-    // R.O.W.E. also allows 2-boot-verified Trainer Single (0x0C) and surfaces true gBattleWeather/gFieldStatuses.
-    write32_le_t(gba.ewram + cfg->battle_type_flags_offset, 0x0Cu);
+    // R.O.W.E. also allows 2-boot-verified Trainer Single (0x08 / 0x0C) and surfaces true gBattleWeather/gFieldStatuses.
     write16_le_t(gba.ewram + cfg->battle_weather_offset, 0x0020u); /* B_WEATHER_SUN_TEMPORARY */
     write32_le_t(gba.ewram + cfg->field_statuses_offset, 0x00000040u); /* Electric Terrain */
-    TEST_ASSERT(pokemon_read_live_battler_state_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram),
-                                                    cfg, LIVE_BATTLER_ROLE_PLAYER, &p_snap) &&
-                p_snap.status == LIVE_BATTLER_OBSERVED &&
-                p_snap.battle_weather == 0x0020u && p_snap.field_statuses == 0x00000040u,
-                "R.O.W.E. Trainer Single must succeed and surface true gBattleWeather/gFieldStatuses");
+    const uint32_t rowe_trainer_flags[2] = { 0x08u, 0x0Cu };
+    for (size_t f = 0; f < 2; f++) {
+        write32_le_t(gba.ewram + cfg->battle_type_flags_offset, rowe_trainer_flags[f]);
+        TEST_ASSERT(pokemon_read_live_battler_state_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram),
+                                                        cfg, LIVE_BATTLER_ROLE_PLAYER, &p_snap) &&
+                    p_snap.status == LIVE_BATTLER_OBSERVED &&
+                    p_snap.battle_weather == 0x0020u && p_snap.field_statuses == 0x00000040u,
+                    "R.O.W.E. Trainer Single (0x08 / 0x0C) must succeed and surface true gBattleWeather/gFieldStatuses");
+    }
+    // R.O.W.E. Multi (0x48), Link (0x0E), Two-Opponents (0x800C), and In-Game Partner (0x0040000C) fail closed as AMBIGUOUS;
+    // inconsistent 2-battler Double (0x09 -> BATTLE_KIND_UNKNOWN) fails closed as UNAVAILABLE.
+    const uint32_t rowe_disallowed[4] = { 0x48u, 0x0Eu, 0x800Cu, 0x0040000Cu };
+    for (size_t f = 0; f < 4; f++) {
+        write32_le_t(gba.ewram + cfg->battle_type_flags_offset, rowe_disallowed[f]);
+        TEST_ASSERT(!pokemon_read_live_battler_state_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram),
+                                                         cfg, LIVE_BATTLER_ROLE_PLAYER, &p_snap) &&
+                    p_snap.status == LIVE_BATTLER_AMBIGUOUS,
+                    "R.O.W.E. Multi / Link / Two-Opponents / Partner flags must fail closed as AMBIGUOUS");
+    }
+    write32_le_t(gba.ewram + cfg->battle_type_flags_offset, 0x09u); /* 2 battlers + DOUBLE -> BATTLE_KIND_UNKNOWN */
+    TEST_ASSERT(!pokemon_read_live_battler_state_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram),
+                                                     cfg, LIVE_BATTLER_ROLE_PLAYER, &p_snap) &&
+                p_snap.status == LIVE_BATTLER_UNAVAILABLE,
+                "R.O.W.E. inconsistent 2-battler BATTLE_KIND_UNKNOWN must fail closed as UNAVAILABLE");
+    // R.O.W.E. Doubles (battlers_count = 4, 0x09) -> LIVE_BATTLER_AMBIGUOUS.
+    gba.ewram[cfg->battlers_count_offset] = 4u;
+    write32_le_t(gba.ewram + cfg->battle_type_flags_offset, 0x09u);
+    gba.ewram[cfg->battler_positions_offset + 2] = 2u;
+    gba.ewram[cfg->battler_positions_offset + 3] = 3u;
+    write16_le_t(gba.ewram + cfg->battler_party_indexes_offset + 4, 0u);
+    write16_le_t(gba.ewram + cfg->battler_party_indexes_offset + 6, 0u);
+    TEST_ASSERT(!pokemon_read_live_battler_state_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram),
+                                                     cfg, LIVE_BATTLER_ROLE_PLAYER, &p_snap) &&
+                p_snap.status == LIVE_BATTLER_AMBIGUOUS && p_snap.battlers_count == 4u,
+                "R.O.W.E. Doubles must report LIVE_BATTLER_AMBIGUOUS");
 
     // Unsupported games (H&S, Vanilla, Ghost Grey, UNKNOWN) must fail closed without touching memory.
     const GbaGameId unsupported[] = {

@@ -698,11 +698,19 @@ static const GameMemoryConfig CONFIG_EMERALD_KAIZO = {
  *   - Phase 0B sanitized static + multiboot runtime evidence: tools/rom-evidence/evidence/emerald-imperium-1_3_1.json.
  *   - Exact release ROM SHA-256 79bfd6266f7980452c864a20ffe47783b8bb91ec9957174ed416b77d3facb3a0 (32 MiB, RHHEXP v1.10.0).
  *   - Static Thumb analysis confirms standard encrypted 100-byte Gen III Pokemon structs (PKMN_STORAGE_EXPANSION; EncryptBoxMon/DecryptBoxMon at 0x081bdc9c; gEnemyParty - gPlayerParty = 600 bytes).
- *   - 2-boot (jitter=0,60) party-loaded headless mGBA capture verifies production pokemon_read_player_party_gba at gPlayerPartyCount 0x020375F5 / gPlayerParty 0x020375F8 (count=1, species=4, lv=5, HP=20/20, moves=[10,45,206], checksum_valid=true); profile promotes isVerified=true and memoryLayoutVerified=true while battleStateReadVerified stays false.
+ *   - 2-boot (jitter=0,60) party-loaded headless mGBA capture verifies production pokemon_read_player_party_gba at gPlayerPartyCount 0x020375F5 / gPlayerParty 0x020375F8 (count=1, species=4, lv=5, HP=20/20, moves=[10,45,206], checksum_valid=true); profile promotes isVerified=true and memoryLayoutVerified=true (battleStateReadVerified was promoted later by the Wave 4 wild-Single evidence below).
+ *   - Wave 4 location/PC/live-battle evidence: docs/EXPANSION_TRIO_LIVE_EVIDENCE.md and tools/rom-evidence/evidence/emerald-imperium-1_3_1.json (static_layout_verification, live_runtime_verification).
+ *   - SetSaveBlocksPointers at 0x0816D2F0 (Thumb): offset mask 0x7C (128-byte ASLR window) over compiled gSaveblock1 0x0200DB34 and gPokemonStorage 0x020113F8; MoveSaveBlocks_ResetHeap copies sizeof(SaveBlock1) 0x3844 and sizeof(PokemonStorage) 0x8560.
+ *   - SaveBlock1 pos +0x00 / location +0x04 / escapeWarp +0x24 (49-55 ldrb +4/+5 map group/num sites, none at +8/+9).
+ *   - Battle globals (ROM literal hits): gBattleMons 0x02000360 (482; sizeof(BattlePokemon) 0x60, hp +0x2A, statStages +0x18), gBattleTypeFlags 0x020002C0 (472), gBattlersCount 0x02000344 (167), gBattlerPartyIndexes 0x02000348 (283; unaligned 0x02000346 has 0), gBattlerPositions 0x02000350 (656), gAbsentBattlerFlags 0x0200050D (81; bit-test/OR/BIC use only), gBattleOutcome 0x020006A0 (51), gMain 0x03004218 (672; inBattle +0x439 bit 1).
+ *   - 2-boot (jitter=0,60) headless mGBA wild-battle probes through production pokemon_read_battle_lifecycle / pokemon_read_player_party_gba / pokemon_read_enemy_party_gba / pokemon_resolve_active_enemy / pokemon_read_battle_stat_stages_gba / pokemon_read_player_location_gba: INACTIVE -> ACTIVE (WILD_SINGLE) -> non-KO turn (gCurrentTurnActionNumber 0x0200035C cycles 0,1,2 while gAbsentBattlerFlags stays 0) -> ENDING (gBattleOutcome 1) -> INACTIVE with stale gBattlersCount 2 / gBattleOutcome 1 / gCurrentTurnActionNumber 2 (gBattleMons species words cleared by teardown).
  *
  * Notes:
  *   Root config (no base): every address is pinned to Emerald Imperium v1.3.1 so vanilla Emerald edits cannot shift this build.
- *   Battle lifecycle globals, gBattleMons, SaveBlock1, SaveBlock3, and PC storage stay undeclared (fail-closed) until verified.
+ *   gMain correction: the Phase 0B candidate 0x030063C4 is gTasks (Task func/data records); gMain 0x03004218 comes from InitMainCallbacks / MoveSaveBlocks_ResetHeap literals and the live inBattle transition.
+ *   gCurrentTurnActionNumber (0x0200035C, 4 bytes before gBattleMons) is NOT gAbsentBattlerFlags (0x0200050D); see docs/EXPANSION_TRIO_LIVE_EVIDENCE.md section 3.
+ *   Battle-UI callbacks/cursors, the H&S BattlePokemon runtime-state ABI (ability/types/item/volatiles), field/side statuses, gBattleStruct, SaveBlock1 flags/badges, and SaveBlock3 stay undeclared (fail-closed).
+ *   PC storage stays undeclared (PC_BOX_UNSUPPORTED): the layout is statically and live-observed (gPokemonStoragePtr, 128-byte window, 14 x 30 x 80-byte BoxPokemon, sizeof 0x8560) but tools/gamedata/generate_gamedata.py requires vanilla 28-byte SpeciesInfo / species-to-national-dex ROM tables for 80-byte storage and pokemon_read_pc_box_gba filters species by the vanilla Gen III index space; neither applies to pokeemerald-expansion. See docs/EXPANSION_TRIO_LIVE_EVIDENCE.md section 5.
  */
 static const GameMemoryConfig CONFIG_EMERALD_IMPERIUM = {
     .game_id = GAME_EMERALD_IMPERIUM,
@@ -711,6 +719,26 @@ static const GameMemoryConfig CONFIG_EMERALD_IMPERIUM = {
     .player_party_count_offset = 0x375F5,
     .enemy_party_offset = 0x37850,
     .enemy_party_count_offset = 0x375F6,
+    .battle_mons_offset = 0x360,
+    .battle_mons_size = 96,
+    .battle_mons_hp_offset = 0x2A,
+    .battle_mons_stat_stages_offset = 0x18,
+    .battler_party_indexes_offset = 0x348,
+    .battlers_count_offset = 0x344,
+    .battle_type_flags_offset = 0x2C0,
+    .battle_outcome_offset = 0x6A0,
+    .battler_positions_offset = 0x350,
+    .absent_battler_flags_offset = 0x50D,
+    .main_struct_gba_address = 0x03004218,
+    .main_in_battle_byte_offset = 0x439,
+    .main_in_battle_bit = 1,
+    .save_block1_ptr_gba_address = 0x03006218,
+    .save_block1_base_gba_address = 0x0200DB34,
+    .save_block1_aslr_range = 128,
+    .save_block1_size = 14404,
+    .save_block1_pos_offset = 0x0,
+    .save_block1_location_offset = 0x4,
+    .save_block1_escape_warp_offset = 0x24,
     .storage_layout = PKMN_STORAGE_EXPANSION,
     .player_party_policy = PARTY_DISCOVERY_AUTHORITATIVE_STATIC,
     .has_evs = true,
@@ -725,10 +753,18 @@ static const GameMemoryConfig CONFIG_EMERALD_IMPERIUM = {
  *   - Exact release ROM SHA-256 6098296dca53655bb51493658d74ba206abe6bacbbe60db8d4f497367926809f (16 MiB, RHHEXP v1.9.2).
  *   - Static Thumb analysis confirms standard encrypted 100-byte Gen III Pokemon structs (PKMN_STORAGE_EXPANSION; EncryptBoxMon/DecryptBoxMon at 0x081a92e4; gEnemyParty - gPlayerParty = 600 bytes).
  *   - 3-boot title stability + 2-boot jittered (0/60 frames) party-loaded runtime observation in bundled mGBA core via production pokemon_read_player_party() verifies gPlayerPartyCount 0x02019C1D (count=1, c_reader_count=1) and checksum-valid starter decode at gPlayerParty 0x02019C20 (species 255, Lv 5, moves [10, 45]).
+ *   - Wave 4 location/PC/live-battle evidence: docs/EXPANSION_TRIO_LIVE_EVIDENCE.md and tools/rom-evidence/evidence/emerald-seaglass-3_0.json (static_layout_verification, live_runtime_verification).
+ *   - SetSaveBlocksPointers at 0x0815EDB0 (Thumb): offset mask 0x7C (128-byte ASLR window) over compiled gSaveblock1 0x0200C958 and gPokemonStorage 0x0200FF6C; MoveSaveBlocks_ResetHeap copies sizeof(SaveBlock1) 0x3594 and sizeof(PokemonStorage) 0x8560.
+ *   - SaveBlock1 pos +0x00 / location +0x04 / escapeWarp +0x24 (49-55 ldrb +4/+5 map group/num sites, none at +8/+9).
+ *   - Battle globals (ROM literal hits): gBattleMons 0x02000360 (460; sizeof(BattlePokemon) 0x60, hp +0x2A, statStages +0x18), gBattleTypeFlags 0x020002C0 (388), gBattlersCount 0x02000344 (168), gBattlerPartyIndexes 0x02000348 (257; unaligned 0x02000346 has 0), gBattlerPositions 0x02000350 (614), gAbsentBattlerFlags 0x0200050D (80; bit-test/OR/BIC use only), gBattleOutcome 0x02000698 (53), gMain 0x030014B4 (590; inBattle +0x439 bit 1).
+ *   - 2-boot (jitter=0,60) headless mGBA wild-battle probes through production pokemon_read_battle_lifecycle / pokemon_read_player_party_gba / pokemon_read_enemy_party_gba / pokemon_resolve_active_enemy / pokemon_read_battle_stat_stages_gba / pokemon_read_player_location_gba: INACTIVE -> ACTIVE (WILD_SINGLE) -> non-KO turn (gCurrentTurnActionNumber 0x0200035C cycles 0,1,2 while gAbsentBattlerFlags stays 0) -> ENDING (gBattleOutcome 1) -> INACTIVE with stale gBattlersCount 2 / gBattleOutcome 1 / gCurrentTurnActionNumber 2 (gBattleMons species words cleared by teardown).
  *
  * Notes:
  *   Root config (no base): every address is pinned to Emerald Seaglass v3.0 so vanilla Emerald edits cannot shift this build.
- *   Battle lifecycle globals, gBattleMons, SaveBlock1, SaveBlock3, and PC storage stay undeclared (fail-closed) until verified.
+ *   gMain correction: the Phase 0B candidate 0x030056CC is gTasks (Task func/data records); gMain 0x030014B4 comes from InitMainCallbacks / MoveSaveBlocks_ResetHeap literals and the live inBattle transition.
+ *   gCurrentTurnActionNumber (0x0200035C, 4 bytes before gBattleMons) is NOT gAbsentBattlerFlags (0x0200050D); see docs/EXPANSION_TRIO_LIVE_EVIDENCE.md section 3.
+ *   Battle-UI callbacks/cursors, the H&S BattlePokemon runtime-state ABI (ability/types/item/volatiles), field/side statuses, gBattleStruct, SaveBlock1 flags/badges, and SaveBlock3 stay undeclared (fail-closed).
+ *   PC storage stays undeclared (PC_BOX_UNSUPPORTED): the layout is statically and live-observed (gPokemonStoragePtr, 128-byte window, 14 x 30 x 80-byte BoxPokemon, sizeof 0x8560) but tools/gamedata/generate_gamedata.py requires vanilla 28-byte SpeciesInfo / species-to-national-dex ROM tables for 80-byte storage and pokemon_read_pc_box_gba filters species by the vanilla Gen III index space; neither applies to pokeemerald-expansion. See docs/EXPANSION_TRIO_LIVE_EVIDENCE.md section 5.
  */
 static const GameMemoryConfig CONFIG_EMERALD_SEAGLASS = {
     .game_id = GAME_EMERALD_SEAGLASS,
@@ -737,6 +773,26 @@ static const GameMemoryConfig CONFIG_EMERALD_SEAGLASS = {
     .player_party_count_offset = 0x19C1D,
     .enemy_party_offset = 0x19E78,
     .enemy_party_count_offset = 0x19C1E,
+    .battle_mons_offset = 0x360,
+    .battle_mons_size = 96,
+    .battle_mons_hp_offset = 0x2A,
+    .battle_mons_stat_stages_offset = 0x18,
+    .battler_party_indexes_offset = 0x348,
+    .battlers_count_offset = 0x344,
+    .battle_type_flags_offset = 0x2C0,
+    .battle_outcome_offset = 0x698,
+    .battler_positions_offset = 0x350,
+    .absent_battler_flags_offset = 0x50D,
+    .main_struct_gba_address = 0x030014B4,
+    .main_in_battle_byte_offset = 0x439,
+    .main_in_battle_bit = 1,
+    .save_block1_ptr_gba_address = 0x030051B8,
+    .save_block1_base_gba_address = 0x0200C958,
+    .save_block1_aslr_range = 128,
+    .save_block1_size = 13716,
+    .save_block1_pos_offset = 0x0,
+    .save_block1_location_offset = 0x4,
+    .save_block1_escape_warp_offset = 0x24,
     .storage_layout = PKMN_STORAGE_EXPANSION,
     .player_party_policy = PARTY_DISCOVERY_AUTHORITATIVE_STATIC,
     .has_evs = true,
@@ -751,10 +807,18 @@ static const GameMemoryConfig CONFIG_EMERALD_SEAGLASS = {
  *   - Exact release ROM SHA-256 d756b2783dede0bb2c534d1f07713bef733cf53500388e3912f14220a7e16e97 (32 MiB, RHHEXP v1.9.4).
  *   - Static Thumb analysis confirms standard encrypted 100-byte Gen III Pokemon structs (PKMN_STORAGE_EXPANSION; EncryptBoxMon/DecryptBoxMon at 0x081c2df0; gEnemyParty - gPlayerParty = 600 bytes).
  *   - 3-boot title stability + 2-boot jittered (0/60 frames) party-loaded runtime observation in bundled mGBA core via production pokemon_read_player_party() verifies gPlayerPartyCount 0x0201B95D (count=1, c_reader_count=1) and checksum-valid starter decode at gPlayerParty 0x0201B960 (species 728, Lv 5, moves [1, 55, 45]).
+ *   - Wave 4 location/PC/live-battle evidence: docs/EXPANSION_TRIO_LIVE_EVIDENCE.md and tools/rom-evidence/evidence/pokemon-lazarus-2_0.json (static_layout_verification, live_runtime_verification).
+ *   - SetSaveBlocksPointers at 0x0816E9C4 (Thumb): offset mask 0x7C (128-byte ASLR window) over compiled gSaveblock1 0x0200E50C and gPokemonStorage 0x020120C8; MoveSaveBlocks_ResetHeap copies sizeof(SaveBlock1) 0x3B3C and sizeof(PokemonStorage) 0x8560.
+ *   - SaveBlock1 pos +0x00 / location +0x04 / escapeWarp +0x24 (49-55 ldrb +4/+5 map group/num sites, none at +8/+9).
+ *   - Battle globals (ROM literal hits): gBattleMons 0x02000360 (465; sizeof(BattlePokemon) 0x60, hp +0x2A, statStages +0x18), gBattleTypeFlags 0x020002C0 (449), gBattlersCount 0x02000344 (164), gBattlerPartyIndexes 0x02000348 (261; unaligned 0x02000346 has 0), gBattlerPositions 0x02000350 (614), gAbsentBattlerFlags 0x0200050D (79; bit-test/OR/BIC use only), gBattleOutcome 0x020006A0 (53), gMain 0x030014B8 (654; inBattle +0x439 bit 1).
+ *   - 2-boot (jitter=0,60) headless mGBA wild-battle probes through production pokemon_read_battle_lifecycle / pokemon_read_player_party_gba / pokemon_read_enemy_party_gba / pokemon_resolve_active_enemy / pokemon_read_battle_stat_stages_gba / pokemon_read_player_location_gba: INACTIVE -> ACTIVE (WILD_SINGLE) -> non-KO turn (gCurrentTurnActionNumber 0x0200035C cycles 0,1,2 while gAbsentBattlerFlags stays 0) -> ENDING (gBattleOutcome 1) -> INACTIVE with stale gBattlersCount 2 / gBattleOutcome 1 / gCurrentTurnActionNumber 2 (gBattleMons species words cleared by teardown).
  *
  * Notes:
  *   Root config (no base): every address is pinned to Pokemon Lazarus v2.0 so vanilla Emerald edits cannot shift this build.
- *   Battle lifecycle globals, gBattleMons, SaveBlock1, SaveBlock3, and PC storage stay undeclared (fail-closed) until verified.
+ *   gMain correction: the Phase 0B candidate 0x03003BC0 is gTasks (Task func/data records); gMain 0x030014B8 comes from InitMainCallbacks / MoveSaveBlocks_ResetHeap literals and the live inBattle transition.
+ *   gCurrentTurnActionNumber (0x0200035C, 4 bytes before gBattleMons) is NOT gAbsentBattlerFlags (0x0200050D); see docs/EXPANSION_TRIO_LIVE_EVIDENCE.md section 3.
+ *   Battle-UI callbacks/cursors, the H&S BattlePokemon runtime-state ABI (ability/types/item/volatiles), field/side statuses, gBattleStruct, SaveBlock1 flags/badges, and SaveBlock3 stay undeclared (fail-closed).
+ *   PC storage stays undeclared (PC_BOX_UNSUPPORTED): the layout is statically and live-observed (gPokemonStoragePtr, 128-byte window, 14 x 30 x 80-byte BoxPokemon, sizeof 0x8560) but tools/gamedata/generate_gamedata.py requires vanilla 28-byte SpeciesInfo / species-to-national-dex ROM tables for 80-byte storage and pokemon_read_pc_box_gba filters species by the vanilla Gen III index space; neither applies to pokeemerald-expansion. See docs/EXPANSION_TRIO_LIVE_EVIDENCE.md section 5.
  */
 static const GameMemoryConfig CONFIG_POKEMON_LAZARUS = {
     .game_id = GAME_POKEMON_LAZARUS,
@@ -763,6 +827,26 @@ static const GameMemoryConfig CONFIG_POKEMON_LAZARUS = {
     .player_party_count_offset = 0x1B95D,
     .enemy_party_offset = 0x1BBB8,
     .enemy_party_count_offset = 0x1B95E,
+    .battle_mons_offset = 0x360,
+    .battle_mons_size = 96,
+    .battle_mons_hp_offset = 0x2A,
+    .battle_mons_stat_stages_offset = 0x18,
+    .battler_party_indexes_offset = 0x348,
+    .battlers_count_offset = 0x344,
+    .battle_type_flags_offset = 0x2C0,
+    .battle_outcome_offset = 0x6A0,
+    .battler_positions_offset = 0x350,
+    .absent_battler_flags_offset = 0x50D,
+    .main_struct_gba_address = 0x030014B8,
+    .main_in_battle_byte_offset = 0x439,
+    .main_in_battle_bit = 1,
+    .save_block1_ptr_gba_address = 0x03003664,
+    .save_block1_base_gba_address = 0x0200E50C,
+    .save_block1_aslr_range = 128,
+    .save_block1_size = 15164,
+    .save_block1_pos_offset = 0x0,
+    .save_block1_location_offset = 0x4,
+    .save_block1_escape_warp_offset = 0x24,
     .storage_layout = PKMN_STORAGE_EXPANSION,
     .player_party_policy = PARTY_DISCOVERY_AUTHORITATIVE_STATIC,
     .has_evs = true,

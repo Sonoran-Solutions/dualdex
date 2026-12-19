@@ -111,6 +111,1724 @@
     }
   },
   "family": "pokeemerald-expansion",
+  "live_runtime_verification": {
+    "boots": [
+      {
+        "battles": [
+          {
+            "active_menu": {
+              "absent_battler_flags": 0,
+              "absent_flags_readable": true,
+              "battle_outcome": 0,
+              "battle_type_flags": "0x14",
+              "battle_ui": 5,
+              "battler_party_indexes": [
+                0,
+                0
+              ],
+              "battler_positions": [
+                0,
+                1
+              ],
+              "battlers_count": 2,
+              "enemy": {
+                "active_battler_index": 1,
+                "active_enemy": "SLOT",
+                "active_slot": 0,
+                "hp": 14,
+                "level": 2,
+                "max_hp": 14,
+                "opponent_battlers": 1,
+                "party_count": 1,
+                "species": 263
+              },
+              "in_battle_flag": true,
+              "kind": "WILD_SINGLE",
+              "lifecycle": "ACTIVE",
+              "player": {
+                "active_battler_index": 0,
+                "active_battler_known": true,
+                "active_slot": 0,
+                "hp": 21,
+                "level": 5,
+                "max_hp": 21,
+                "party_count": 1,
+                "species": 255
+              },
+              "presence": 1,
+              "raw_gBattleMons_hp_matches": [
+                true,
+                true
+              ],
+              "raw_gBattleMons_species_matches": [
+                true,
+                true
+              ],
+              "stat_stages_enemy": {
+                "ok": true,
+                "stages": [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ]
+              },
+              "stat_stages_player": {
+                "ok": true,
+                "stages": [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ]
+              },
+              "turn_action_number_raw": 0
+            },
+            "after_exit": {
+              "active_enemy": "NONE_ACTIVE",
+              "battle_ui": 0,
+              "ending_frames": 49,
+              "enemy_party_count": 0,
+              "gBattleMons_species_nonzero_after_exit": [
+                false,
+                false
+              ],
+              "in_battle_flag": false,
+              "kind": "NONE",
+              "lifecycle": "INACTIVE",
+              "player_active_battler_known": false,
+              "player_hp": 21,
+              "player_level": 5,
+              "player_party_count": 1,
+              "presence": 0,
+              "stale_battle_outcome": 1,
+              "stale_gBattlersCount": 2,
+              "stale_turn_action_number": 2
+            },
+            "attack_turns": [
+              {
+                "absent_battler_flags_at_rest": 0,
+                "absent_nonzero_frames": 0,
+                "active_frames": 1255,
+                "fail_closed_in_flight_party_frames_player_enemy": [
+                  1,
+                  2
+                ],
+                "hp_sequence_player_enemy": [
+                  [
+                    21,
+                    14
+                  ],
+                  [
+                    21,
+                    6
+                  ]
+                ],
+                "stat_stage_sequence_player_enemy": [
+                  [
+                    [
+                      1,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0
+                    ],
+                    [
+                      -1,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0
+                    ]
+                  ],
+                  [
+                    [
+                      0,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0
+                    ],
+                    [
+                      -1,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0
+                    ]
+                  ],
+                  [
+                    [
+                      2,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0
+                    ],
+                    [
+                      -1,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0
+                    ]
+                  ]
+                ],
+                "turn_action_number_at_rest": 2,
+                "turn_action_sequence": [
+                  0,
+                  1,
+                  2
+                ],
+                "unresolved_active_frames": 0
+              },
+              {
+                "absent_nonzero_frames": 0,
+                "active_frames": 2628,
+                "fail_closed_in_flight_party_frames_player_enemy": [
+                  1,
+                  1
+                ],
+                "hp_sequence_player_enemy": [
+                  [
+                    21,
+                    6
+                  ],
+                  [
+                    21,
+                    0
+                  ]
+                ],
+                "stat_stage_sequence_player_enemy": [
+                  [
+                    [
+                      2,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0
+                    ],
+                    [
+                      -1,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0
+                    ]
+                  ],
+                  [
+                    [
+                      2,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0
+                    ],
+                    [
+                      0,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0
+                    ]
+                  ]
+                ],
+                "turn_action_sequence": [
+                  0
+                ],
+                "unresolved_active_frames": 0
+              }
+            ],
+            "battle": "wild_first_battle",
+            "ending": {
+              "active_enemy": "NONE_ACTIVE",
+              "battle_outcome": 1,
+              "battle_ui": 0,
+              "enemy_party_count": 0,
+              "in_battle_flag": true,
+              "lifecycle": "ENDING",
+              "player_active_battler_known": false,
+              "presence": 2
+            },
+            "frames_from_in_battle_flag_to_active_with_battle_mons": 0,
+            "lifecycle_sequence": [
+              "ACTIVE",
+              "ENDING",
+              "INACTIVE"
+            ],
+            "non_ko_turn": {
+              "absent_battler_flags_at_rest": 0,
+              "absent_nonzero_frames": 0,
+              "active_frames": 1356,
+              "both_alive_after": true,
+              "enemy_attack_stage_after": -1,
+              "fail_closed_in_flight_party_frames_player_enemy": [
+                0,
+                0
+              ],
+              "hp_sequence_player_enemy": [
+                [
+                  21,
+                  14
+                ]
+              ],
+              "lifecycle_after": "ACTIVE",
+              "stat_stage_sequence_player_enemy": [
+                [
+                  [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0
+                  ],
+                  [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0
+                  ]
+                ],
+                [
+                  [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0
+                  ],
+                  [
+                    -1,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0
+                  ]
+                ],
+                [
+                  [
+                    -1,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0
+                  ],
+                  [
+                    -1,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0
+                  ]
+                ],
+                [
+                  [
+                    1,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0
+                  ],
+                  [
+                    -1,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0
+                  ]
+                ]
+              ],
+              "turn_action_number_at_rest": 2,
+              "turn_action_sequence": [
+                0,
+                1,
+                2
+              ],
+              "unresolved_active_frames": 0
+            }
+          },
+          {
+            "active_menu": {
+              "absent_battler_flags": 0,
+              "absent_flags_readable": true,
+              "battle_outcome": 0,
+              "battle_type_flags": "0x4",
+              "battle_ui": 5,
+              "battler_party_indexes": [
+                0,
+                0
+              ],
+              "battler_positions": [
+                0,
+                1
+              ],
+              "battlers_count": 2,
+              "enemy": {
+                "active_battler_index": 1,
+                "active_enemy": "SLOT",
+                "active_slot": 0,
+                "hp": 14,
+                "level": 2,
+                "max_hp": 14,
+                "opponent_battlers": 1,
+                "party_count": 1,
+                "species": 261
+              },
+              "in_battle_flag": true,
+              "kind": "WILD_SINGLE",
+              "lifecycle": "ACTIVE",
+              "player": {
+                "active_battler_index": 0,
+                "active_battler_known": true,
+                "active_slot": 0,
+                "hp": 21,
+                "level": 5,
+                "max_hp": 21,
+                "party_count": 1,
+                "species": 255
+              },
+              "presence": 1,
+              "raw_gBattleMons_hp_matches": [
+                true,
+                true
+              ],
+              "raw_gBattleMons_species_matches": [
+                true,
+                true
+              ],
+              "stat_stages_enemy": {
+                "ok": true,
+                "stages": [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ]
+              },
+              "stat_stages_player": {
+                "ok": true,
+                "stages": [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ]
+              },
+              "turn_action_number_raw": 2
+            },
+            "after_exit": {
+              "active_enemy": "NONE_ACTIVE",
+              "battle_ui": 0,
+              "ending_frames": 50,
+              "enemy_party_count": 0,
+              "gBattleMons_species_nonzero_after_exit": [
+                false,
+                false
+              ],
+              "in_battle_flag": false,
+              "kind": "NONE",
+              "lifecycle": "INACTIVE",
+              "player_active_battler_known": false,
+              "player_hp": 18,
+              "player_level": 5,
+              "player_party_count": 1,
+              "presence": 0,
+              "stale_battle_outcome": 1,
+              "stale_gBattlersCount": 2,
+              "stale_turn_action_number": 2
+            },
+            "attack_turns": [
+              {
+                "absent_battler_flags_at_rest": 0,
+                "absent_nonzero_frames": 0,
+                "active_frames": 986,
+                "fail_closed_in_flight_party_frames_player_enemy": [
+                  1,
+                  1
+                ],
+                "hp_sequence_player_enemy": [
+                  [
+                    20,
+                    14
+                  ],
+                  [
+                    20,
+                    7
+                  ],
+                  [
+                    19,
+                    7
+                  ]
+                ],
+                "stat_stage_sequence_player_enemy": [
+                  [
+                    [
+                      0,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0
+                    ],
+                    [
+                      -1,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0
+                    ]
+                  ]
+                ],
+                "turn_action_number_at_rest": 2,
+                "turn_action_sequence": [
+                  0,
+                  1,
+                  2
+                ],
+                "unresolved_active_frames": 0
+              },
+              {
+                "absent_battler_flags_at_rest": 0,
+                "absent_nonzero_frames": 0,
+                "active_frames": 982,
+                "fail_closed_in_flight_party_frames_player_enemy": [
+                  1,
+                  1
+                ],
+                "hp_sequence_player_enemy": [
+                  [
+                    19,
+                    7
+                  ],
+                  [
+                    19,
+                    1
+                  ],
+                  [
+                    18,
+                    1
+                  ]
+                ],
+                "stat_stage_sequence_player_enemy": [
+                  [
+                    [
+                      0,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0
+                    ],
+                    [
+                      -1,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0
+                    ]
+                  ]
+                ],
+                "turn_action_number_at_rest": 2,
+                "turn_action_sequence": [
+                  0,
+                  1,
+                  2
+                ],
+                "unresolved_active_frames": 0
+              },
+              {
+                "absent_nonzero_frames": 0,
+                "active_frames": 2628,
+                "fail_closed_in_flight_party_frames_player_enemy": [
+                  1,
+                  1
+                ],
+                "hp_sequence_player_enemy": [
+                  [
+                    18,
+                    1
+                  ],
+                  [
+                    18,
+                    0
+                  ]
+                ],
+                "stat_stage_sequence_player_enemy": [
+                  [
+                    [
+                      0,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0
+                    ],
+                    [
+                      -1,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0
+                    ]
+                  ],
+                  [
+                    [
+                      0,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0
+                    ],
+                    [
+                      0,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0
+                    ]
+                  ]
+                ],
+                "turn_action_sequence": [
+                  0
+                ],
+                "unresolved_active_frames": 0
+              }
+            ],
+            "battle": "wild_route",
+            "ending": {
+              "active_enemy": "NONE_ACTIVE",
+              "battle_outcome": 1,
+              "battle_ui": 0,
+              "enemy_party_count": 0,
+              "in_battle_flag": true,
+              "lifecycle": "ENDING",
+              "player_active_battler_known": false,
+              "presence": 2
+            },
+            "frames_from_in_battle_flag_to_active_with_battle_mons": 27,
+            "lifecycle_sequence": [
+              "ENDING",
+              "ACTIVE",
+              "ENDING",
+              "INACTIVE"
+            ],
+            "non_ko_turn": {
+              "absent_battler_flags_at_rest": 0,
+              "absent_nonzero_frames": 0,
+              "active_frames": 1090,
+              "both_alive_after": true,
+              "enemy_attack_stage_after": -1,
+              "fail_closed_in_flight_party_frames_player_enemy": [
+                0,
+                0
+              ],
+              "hp_sequence_player_enemy": [
+                [
+                  21,
+                  14
+                ],
+                [
+                  20,
+                  14
+                ]
+              ],
+              "lifecycle_after": "ACTIVE",
+              "stat_stage_sequence_player_enemy": [
+                [
+                  [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0
+                  ],
+                  [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0
+                  ]
+                ],
+                [
+                  [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0
+                  ],
+                  [
+                    -1,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0
+                  ]
+                ]
+              ],
+              "turn_action_number_at_rest": 2,
+              "turn_action_sequence": [
+                0,
+                1,
+                2
+              ],
+              "unresolved_active_frames": 0
+            }
+          }
+        ],
+        "boot_jitter_frames": 0,
+        "final_frame": 37301,
+        "idle": [
+          {
+            "active_enemy": "NONE_ACTIVE",
+            "battle_ui": 0,
+            "checkpoint": "after_first_battle",
+            "enemy_party_count": 0,
+            "in_battle_flag": false,
+            "in_battle_flag_readable": true,
+            "kind": "NONE",
+            "lifecycle": "INACTIVE",
+            "pc_box_status": "PC_BOX_UNSUPPORTED",
+            "player_active_battler_known": false,
+            "player_party_count": 1,
+            "presence": 0
+          },
+          {
+            "active_enemy": "NONE_ACTIVE",
+            "battle_ui": 0,
+            "checkpoint": "route_grass",
+            "enemy_party_count": 0,
+            "in_battle_flag": false,
+            "in_battle_flag_readable": true,
+            "kind": "NONE",
+            "lifecycle": "INACTIVE",
+            "pc_box_status": "PC_BOX_UNSUPPORTED",
+            "player_active_battler_known": false,
+            "player_party_count": 1,
+            "presence": 0
+          },
+          {
+            "active_enemy": "NONE_ACTIVE",
+            "battle_ui": 0,
+            "checkpoint": "after_battle",
+            "enemy_party_count": 0,
+            "in_battle_flag": false,
+            "in_battle_flag_readable": true,
+            "kind": "NONE",
+            "lifecycle": "INACTIVE",
+            "pc_box_status": "PC_BOX_UNSUPPORTED",
+            "player_active_battler_known": false,
+            "player_party_count": 1,
+            "presence": 0
+          }
+        ],
+        "locations": [
+          {
+            "aslr_offset": 52,
+            "checkpoint": "route_first_battle",
+            "escape_map_group": 0,
+            "escape_map_num": 9,
+            "map_group": 0,
+            "map_num": 16,
+            "matches_raw_saveblock1": true,
+            "valid": true,
+            "x": 8,
+            "y": 14
+          },
+          {
+            "aslr_offset": 20,
+            "checkpoint": "route_grass",
+            "escape_map_group": 0,
+            "escape_map_num": 9,
+            "map_group": 0,
+            "map_num": 16,
+            "matches_raw_saveblock1": true,
+            "valid": true,
+            "x": 12,
+            "y": 11
+          },
+          {
+            "aslr_offset": 76,
+            "checkpoint": "after_battle",
+            "escape_map_group": 0,
+            "escape_map_num": 9,
+            "map_group": 0,
+            "map_num": 16,
+            "matches_raw_saveblock1": true,
+            "valid": true,
+            "x": 11,
+            "y": 11
+          }
+        ],
+        "pc_storage_raw_observation": {
+          "aslr_offset": 20,
+          "current_box": 0,
+          "has_species_slots": 0,
+          "nonzero_box_slots": 0,
+          "pointer_in_window": true,
+          "terminated_box_names_at_0x8344": 14,
+          "wallpaper_bytes_in_domain_at_0x83c2": 14
+        }
+      },
+      {
+        "battles": [
+          {
+            "active_menu": {
+              "absent_battler_flags": 0,
+              "absent_flags_readable": true,
+              "battle_outcome": 0,
+              "battle_type_flags": "0x14",
+              "battle_ui": 5,
+              "battler_party_indexes": [
+                0,
+                0
+              ],
+              "battler_positions": [
+                0,
+                1
+              ],
+              "battlers_count": 2,
+              "enemy": {
+                "active_battler_index": 1,
+                "active_enemy": "SLOT",
+                "active_slot": 0,
+                "hp": 14,
+                "level": 2,
+                "max_hp": 14,
+                "opponent_battlers": 1,
+                "party_count": 1,
+                "species": 263
+              },
+              "in_battle_flag": true,
+              "kind": "WILD_SINGLE",
+              "lifecycle": "ACTIVE",
+              "player": {
+                "active_battler_index": 0,
+                "active_battler_known": true,
+                "active_slot": 0,
+                "hp": 21,
+                "level": 5,
+                "max_hp": 21,
+                "party_count": 1,
+                "species": 255
+              },
+              "presence": 1,
+              "raw_gBattleMons_hp_matches": [
+                true,
+                true
+              ],
+              "raw_gBattleMons_species_matches": [
+                true,
+                true
+              ],
+              "stat_stages_enemy": {
+                "ok": true,
+                "stages": [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ]
+              },
+              "stat_stages_player": {
+                "ok": true,
+                "stages": [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ]
+              },
+              "turn_action_number_raw": 0
+            },
+            "after_exit": {
+              "active_enemy": "NONE_ACTIVE",
+              "battle_ui": 0,
+              "ending_frames": 49,
+              "enemy_party_count": 0,
+              "gBattleMons_species_nonzero_after_exit": [
+                false,
+                false
+              ],
+              "in_battle_flag": false,
+              "kind": "NONE",
+              "lifecycle": "INACTIVE",
+              "player_active_battler_known": false,
+              "player_hp": 18,
+              "player_level": 5,
+              "player_party_count": 1,
+              "presence": 0,
+              "stale_battle_outcome": 1,
+              "stale_gBattlersCount": 2,
+              "stale_turn_action_number": 2
+            },
+            "attack_turns": [
+              {
+                "absent_battler_flags_at_rest": 0,
+                "absent_nonzero_frames": 0,
+                "active_frames": 982,
+                "fail_closed_in_flight_party_frames_player_enemy": [
+                  3,
+                  0
+                ],
+                "hp_sequence_player_enemy": [
+                  [
+                    20,
+                    14
+                  ],
+                  [
+                    20,
+                    8
+                  ],
+                  [
+                    19,
+                    8
+                  ]
+                ],
+                "stat_stage_sequence_player_enemy": [
+                  [
+                    [
+                      0,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0
+                    ],
+                    [
+                      -1,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0
+                    ]
+                  ]
+                ],
+                "turn_action_number_at_rest": 2,
+                "turn_action_sequence": [
+                  0,
+                  1,
+                  2
+                ],
+                "unresolved_active_frames": 0
+              },
+              {
+                "absent_battler_flags_at_rest": 0,
+                "absent_nonzero_frames": 0,
+                "active_frames": 982,
+                "fail_closed_in_flight_party_frames_player_enemy": [
+                  1,
+                  0
+                ],
+                "hp_sequence_player_enemy": [
+                  [
+                    19,
+                    8
+                  ],
+                  [
+                    19,
+                    2
+                  ],
+                  [
+                    18,
+                    2
+                  ]
+                ],
+                "stat_stage_sequence_player_enemy": [
+                  [
+                    [
+                      0,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0
+                    ],
+                    [
+                      -1,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0
+                    ]
+                  ]
+                ],
+                "turn_action_number_at_rest": 2,
+                "turn_action_sequence": [
+                  0,
+                  1,
+                  2
+                ],
+                "unresolved_active_frames": 0
+              },
+              {
+                "absent_nonzero_frames": 0,
+                "active_frames": 2628,
+                "fail_closed_in_flight_party_frames_player_enemy": [
+                  1,
+                  0
+                ],
+                "hp_sequence_player_enemy": [
+                  [
+                    18,
+                    2
+                  ],
+                  [
+                    18,
+                    0
+                  ]
+                ],
+                "stat_stage_sequence_player_enemy": [
+                  [
+                    [
+                      0,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0
+                    ],
+                    [
+                      -1,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0
+                    ]
+                  ],
+                  [
+                    [
+                      0,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0
+                    ],
+                    [
+                      0,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0
+                    ]
+                  ]
+                ],
+                "turn_action_sequence": [
+                  0
+                ],
+                "unresolved_active_frames": 0
+              }
+            ],
+            "battle": "wild_first_battle",
+            "ending": {
+              "active_enemy": "NONE_ACTIVE",
+              "battle_outcome": 1,
+              "battle_ui": 0,
+              "enemy_party_count": 0,
+              "in_battle_flag": true,
+              "lifecycle": "ENDING",
+              "player_active_battler_known": false,
+              "presence": 2
+            },
+            "frames_from_in_battle_flag_to_active_with_battle_mons": 0,
+            "lifecycle_sequence": [
+              "ACTIVE",
+              "ENDING",
+              "INACTIVE"
+            ],
+            "non_ko_turn": {
+              "absent_battler_flags_at_rest": 0,
+              "absent_nonzero_frames": 0,
+              "active_frames": 1090,
+              "both_alive_after": true,
+              "enemy_attack_stage_after": -1,
+              "fail_closed_in_flight_party_frames_player_enemy": [
+                0,
+                0
+              ],
+              "hp_sequence_player_enemy": [
+                [
+                  21,
+                  14
+                ],
+                [
+                  20,
+                  14
+                ]
+              ],
+              "lifecycle_after": "ACTIVE",
+              "stat_stage_sequence_player_enemy": [
+                [
+                  [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0
+                  ],
+                  [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0
+                  ]
+                ],
+                [
+                  [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0
+                  ],
+                  [
+                    -1,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0
+                  ]
+                ]
+              ],
+              "turn_action_number_at_rest": 2,
+              "turn_action_sequence": [
+                0,
+                1,
+                2
+              ],
+              "unresolved_active_frames": 0
+            }
+          },
+          {
+            "active_menu": {
+              "absent_battler_flags": 0,
+              "absent_flags_readable": true,
+              "battle_outcome": 0,
+              "battle_type_flags": "0x4",
+              "battle_ui": 5,
+              "battler_party_indexes": [
+                0,
+                0
+              ],
+              "battler_positions": [
+                0,
+                1
+              ],
+              "battlers_count": 2,
+              "enemy": {
+                "active_battler_index": 1,
+                "active_enemy": "SLOT",
+                "active_slot": 0,
+                "hp": 14,
+                "level": 2,
+                "max_hp": 14,
+                "opponent_battlers": 1,
+                "party_count": 1,
+                "species": 265
+              },
+              "in_battle_flag": true,
+              "kind": "WILD_SINGLE",
+              "lifecycle": "ACTIVE",
+              "player": {
+                "active_battler_index": 0,
+                "active_battler_known": true,
+                "active_slot": 0,
+                "hp": 21,
+                "level": 5,
+                "max_hp": 21,
+                "party_count": 1,
+                "species": 255
+              },
+              "presence": 1,
+              "raw_gBattleMons_hp_matches": [
+                true,
+                true
+              ],
+              "raw_gBattleMons_species_matches": [
+                true,
+                true
+              ],
+              "stat_stages_enemy": {
+                "ok": true,
+                "stages": [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ]
+              },
+              "stat_stages_player": {
+                "ok": true,
+                "stages": [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ]
+              },
+              "turn_action_number_raw": 2
+            },
+            "after_exit": {
+              "active_enemy": "NONE_ACTIVE",
+              "battle_ui": 0,
+              "ending_frames": 49,
+              "enemy_party_count": 0,
+              "gBattleMons_species_nonzero_after_exit": [
+                false,
+                false
+              ],
+              "in_battle_flag": false,
+              "kind": "NONE",
+              "lifecycle": "INACTIVE",
+              "player_active_battler_known": false,
+              "player_hp": 20,
+              "player_level": 5,
+              "player_party_count": 1,
+              "presence": 0,
+              "stale_battle_outcome": 1,
+              "stale_gBattlersCount": 2,
+              "stale_turn_action_number": 2
+            },
+            "attack_turns": [
+              {
+                "absent_battler_flags_at_rest": 0,
+                "absent_nonzero_frames": 0,
+                "active_frames": 1372,
+                "fail_closed_in_flight_party_frames_player_enemy": [
+                  0,
+                  0
+                ],
+                "hp_sequence_player_enemy": [
+                  [
+                    20,
+                    14
+                  ],
+                  [
+                    20,
+                    3
+                  ]
+                ],
+                "stat_stage_sequence_player_enemy": [
+                  [
+                    [
+                      0,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0
+                    ],
+                    [
+                      -1,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0
+                    ]
+                  ],
+                  [
+                    [
+                      0,
+                      0,
+                      -2,
+                      0,
+                      0,
+                      0,
+                      0
+                    ],
+                    [
+                      -1,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0
+                    ]
+                  ]
+                ],
+                "turn_action_number_at_rest": 2,
+                "turn_action_sequence": [
+                  0,
+                  1,
+                  2
+                ],
+                "unresolved_active_frames": 0
+              },
+              {
+                "absent_nonzero_frames": 0,
+                "active_frames": 2628,
+                "fail_closed_in_flight_party_frames_player_enemy": [
+                  1,
+                  0
+                ],
+                "hp_sequence_player_enemy": [
+                  [
+                    20,
+                    3
+                  ],
+                  [
+                    20,
+                    0
+                  ]
+                ],
+                "stat_stage_sequence_player_enemy": [
+                  [
+                    [
+                      0,
+                      0,
+                      -2,
+                      0,
+                      0,
+                      0,
+                      0
+                    ],
+                    [
+                      -1,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0
+                    ]
+                  ],
+                  [
+                    [
+                      0,
+                      0,
+                      -4,
+                      0,
+                      0,
+                      0,
+                      0
+                    ],
+                    [
+                      -1,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0
+                    ]
+                  ],
+                  [
+                    [
+                      0,
+                      0,
+                      -4,
+                      0,
+                      0,
+                      0,
+                      0
+                    ],
+                    [
+                      0,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0,
+                      0
+                    ]
+                  ]
+                ],
+                "turn_action_sequence": [
+                  0,
+                  1
+                ],
+                "unresolved_active_frames": 0
+              }
+            ],
+            "battle": "wild_route",
+            "ending": {
+              "active_enemy": "NONE_ACTIVE",
+              "battle_outcome": 1,
+              "battle_ui": 0,
+              "enemy_party_count": 0,
+              "in_battle_flag": true,
+              "lifecycle": "ENDING",
+              "player_active_battler_known": false,
+              "presence": 2
+            },
+            "frames_from_in_battle_flag_to_active_with_battle_mons": 27,
+            "lifecycle_sequence": [
+              "ENDING",
+              "ACTIVE",
+              "ENDING",
+              "INACTIVE"
+            ],
+            "non_ko_turn": {
+              "absent_battler_flags_at_rest": 0,
+              "absent_nonzero_frames": 0,
+              "active_frames": 1086,
+              "both_alive_after": true,
+              "enemy_attack_stage_after": -1,
+              "fail_closed_in_flight_party_frames_player_enemy": [
+                0,
+                0
+              ],
+              "hp_sequence_player_enemy": [
+                [
+                  21,
+                  14
+                ],
+                [
+                  20,
+                  14
+                ]
+              ],
+              "lifecycle_after": "ACTIVE",
+              "stat_stage_sequence_player_enemy": [
+                [
+                  [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0
+                  ],
+                  [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0
+                  ]
+                ],
+                [
+                  [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0
+                  ],
+                  [
+                    -1,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0
+                  ]
+                ]
+              ],
+              "turn_action_number_at_rest": 2,
+              "turn_action_sequence": [
+                0,
+                1,
+                2
+              ],
+              "unresolved_active_frames": 0
+            }
+          }
+        ],
+        "boot_jitter_frames": 60,
+        "final_frame": 36722,
+        "idle": [
+          {
+            "active_enemy": "NONE_ACTIVE",
+            "battle_ui": 0,
+            "checkpoint": "after_first_battle",
+            "enemy_party_count": 0,
+            "in_battle_flag": false,
+            "in_battle_flag_readable": true,
+            "kind": "NONE",
+            "lifecycle": "INACTIVE",
+            "pc_box_status": "PC_BOX_UNSUPPORTED",
+            "player_active_battler_known": false,
+            "player_party_count": 1,
+            "presence": 0
+          },
+          {
+            "active_enemy": "NONE_ACTIVE",
+            "battle_ui": 0,
+            "checkpoint": "route_grass",
+            "enemy_party_count": 0,
+            "in_battle_flag": false,
+            "in_battle_flag_readable": true,
+            "kind": "NONE",
+            "lifecycle": "INACTIVE",
+            "pc_box_status": "PC_BOX_UNSUPPORTED",
+            "player_active_battler_known": false,
+            "player_party_count": 1,
+            "presence": 0
+          },
+          {
+            "active_enemy": "NONE_ACTIVE",
+            "battle_ui": 0,
+            "checkpoint": "after_battle",
+            "enemy_party_count": 0,
+            "in_battle_flag": false,
+            "in_battle_flag_readable": true,
+            "kind": "NONE",
+            "lifecycle": "INACTIVE",
+            "pc_box_status": "PC_BOX_UNSUPPORTED",
+            "player_active_battler_known": false,
+            "player_party_count": 1,
+            "presence": 0
+          }
+        ],
+        "locations": [
+          {
+            "aslr_offset": 60,
+            "checkpoint": "route_first_battle",
+            "escape_map_group": 0,
+            "escape_map_num": 9,
+            "map_group": 0,
+            "map_num": 16,
+            "matches_raw_saveblock1": true,
+            "valid": true,
+            "x": 8,
+            "y": 14
+          },
+          {
+            "aslr_offset": 28,
+            "checkpoint": "route_grass",
+            "escape_map_group": 0,
+            "escape_map_num": 9,
+            "map_group": 0,
+            "map_num": 16,
+            "matches_raw_saveblock1": true,
+            "valid": true,
+            "x": 12,
+            "y": 11
+          },
+          {
+            "aslr_offset": 12,
+            "checkpoint": "after_battle",
+            "escape_map_group": 0,
+            "escape_map_num": 9,
+            "map_group": 0,
+            "map_num": 16,
+            "matches_raw_saveblock1": true,
+            "valid": true,
+            "x": 11,
+            "y": 11
+          }
+        ],
+        "pc_storage_raw_observation": {
+          "aslr_offset": 28,
+          "current_box": 0,
+          "has_species_slots": 0,
+          "nonzero_box_slots": 0,
+          "pointer_in_window": true,
+          "terminated_box_names_at_0x8344": 14,
+          "wallpaper_bytes_in_domain_at_0x83c2": 14
+        }
+      }
+    ],
+    "core_sha256": "ca73e52df7d4c699c43c0f1d58dc757b9f40455f02bcc4db6f15f5566748eceb",
+    "gAbsentBattlerFlags_address": "0x0200050d",
+    "gCurrentTurnActionNumber_address": "0x0200035c",
+    "native_game_id": 14,
+    "not_verified_fail_closed": [
+      "trainer battles",
+      "doubles / multi",
+      "battle UI callbacks and cursors",
+      "interactive controls",
+      "PC box (PC_BOX_UNSUPPORTED)",
+      "BattlePokemon runtime-state ABI (ability/types/item/volatiles)",
+      "field and side statuses",
+      "SaveBlock1 flags/badges",
+      "SaveBlock3"
+    ],
+    "production_readers": [
+      "pokemon_read_battle_lifecycle",
+      "pokemon_read_player_party_gba",
+      "pokemon_read_enemy_party_gba",
+      "pokemon_resolve_active_enemy",
+      "pokemon_read_battle_stat_stages_gba",
+      "pokemon_read_player_location_gba",
+      "pokemon_read_battle_presence_gba",
+      "pokemon_read_battle_ui_gba",
+      "pokemon_read_pc_box_gba"
+    ],
+    "status": "VERIFIED_2_BOOT_WILD_SINGLE",
+    "summary": {
+      "absent_nonzero_frames_total": 0,
+      "active_frames_total": 21693,
+      "all_active_menus_wild_single": true,
+      "all_endings_outcome_1": true,
+      "all_exits_inactive": true,
+      "all_locations_valid_and_match_raw_saveblock1": true,
+      "all_raw_gBattleMons_hp_and_species_match": true,
+      "battle_ui_values_active": [
+        5
+      ],
+      "battles_observed": 4,
+      "boot_jitter_frames": [
+        0,
+        60
+      ],
+      "boots": 2,
+      "distinct_saveblock1_aslr_offsets": [
+        12,
+        20,
+        28,
+        52,
+        60,
+        76
+      ],
+      "enemy_attack_stage_after_non_ko_turn": [
+        -1,
+        -1,
+        -1,
+        -1
+      ],
+      "fail_closed_in_flight_party_frames_total": 17,
+      "location_checkpoints": 6,
+      "non_ko_turn_action_sequences": [
+        [
+          0,
+          1,
+          2
+        ],
+        [
+          0,
+          1,
+          2
+        ],
+        [
+          0,
+          1,
+          2
+        ],
+        [
+          0,
+          1,
+          2
+        ]
+      ],
+      "pc_box_status": [
+        "PC_BOX_UNSUPPORTED"
+      ],
+      "unresolved_active_frames_total": 0
+    },
+    "verified_capabilities": {
+      "active_battler_resolution_singles": true,
+      "battle_lifecycle_wild_single": true,
+      "save_block1_location": true,
+      "stat_stages": true
+    }
+  },
   "multiboot_stability": {
     "boot_jitter_frames": 60,
     "boots": 3,
@@ -483,5 +2201,152 @@
     "gSaveBlock2Ptr": "0x030051bc"
   },
   "schema_version": 1,
+  "static_layout_verification": {
+    "aslr_mask": "0x7c",
+    "aslr_range": 128,
+    "gMain_0x439_literal_pairs": 67,
+    "gPokemonStorage": "0x0200ff6c",
+    "gSaveblock1": "0x0200c958",
+    "gSaveblock2": "0x0200b9a8",
+    "gap_sb1_to_storage": "0x3614",
+    "literal_hits": {
+      "gAbsentBattlerFlags": {
+        "address": "0x0200050d",
+        "rom_literal_hits": 80
+      },
+      "gBattleMons": {
+        "address": "0x02000360",
+        "rom_literal_hits": 460
+      },
+      "gBattleOutcome": {
+        "address": "0x02000698",
+        "rom_literal_hits": 53
+      },
+      "gBattleTypeFlags": {
+        "address": "0x020002c0",
+        "rom_literal_hits": 388
+      },
+      "gBattlerPartyIndexes": {
+        "address": "0x02000348",
+        "rom_literal_hits": 257
+      },
+      "gBattlerPositions": {
+        "address": "0x02000350",
+        "rom_literal_hits": 614
+      },
+      "gBattlersCount": {
+        "address": "0x02000344",
+        "rom_literal_hits": 168
+      },
+      "gCurrentTurnActionNumber": {
+        "address": "0x0200035c",
+        "rom_literal_hits": 23
+      },
+      "gEnemyParty": {
+        "address": "0x02019e78",
+        "rom_literal_hits": 229
+      },
+      "gEnemyPartyCount": {
+        "address": "0x02019c1e",
+        "rom_literal_hits": 7
+      },
+      "gMain": {
+        "address": "0x030014b4",
+        "rom_literal_hits": 590
+      },
+      "gPlayerParty": {
+        "address": "0x02019c20",
+        "rom_literal_hits": 577
+      },
+      "gPlayerPartyCount": {
+        "address": "0x02019c1d",
+        "rom_literal_hits": 44
+      },
+      "gPokemonStoragePtr": {
+        "address": "0x030051c0",
+        "rom_literal_hits": 90
+      },
+      "gSaveBlock1Ptr": {
+        "address": "0x030051b8",
+        "rom_literal_hits": 902
+      },
+      "gSaveBlock2Ptr": {
+        "address": "0x030051bc",
+        "rom_literal_hits": 666
+      }
+    },
+    "method": "Thumb literal-pool census + SetSaveBlocksPointers / MoveSaveBlocks_ResetHeap disassembly (addresses and counts only)",
+    "move_save_blocks_size_literals": [
+      "0x3594",
+      "0x8560"
+    ],
+    "rejected_candidates": {
+      "gBattlerPartyIndexes_unaligned_0x02000346_hits": 0
+    },
+    "saveblock1_access": {
+      "ldr_plus0x24_escapeWarp": 1,
+      "ldrb_plus4_mapGroup": 52,
+      "ldrb_plus5_mapNum": 55,
+      "ldrb_plus8": 0,
+      "ldrb_plus9": 0,
+      "ldrh_plus0x28_escapeWarpX": 1,
+      "ldrh_plus2_posY": 16,
+      "strh_plus0x2c_savedMusic": 3
+    },
+    "semantic_use": {
+      "gAbsentBattlerFlags": {
+        "bic_store": 2,
+        "bit_tests": 79,
+        "cmp_imm": 1,
+        "cmp_reg": 2,
+        "inc_store": 0,
+        "or_store": 9,
+        "plain_store": 2
+      },
+      "gBattleOutcome": {
+        "bic_store": 0,
+        "bit_tests": 0,
+        "cmp_imm": 29,
+        "cmp_reg": 0,
+        "inc_store": 0,
+        "or_store": 1,
+        "plain_store": 22
+      },
+      "gBattlersCount": {
+        "bic_store": 0,
+        "bit_tests": 30,
+        "cmp_imm": 132,
+        "cmp_reg": 70,
+        "inc_store": 0,
+        "or_store": 0,
+        "plain_store": 9
+      },
+      "gCurrentTurnActionNumber": {
+        "bic_store": 0,
+        "bit_tests": 1,
+        "cmp_imm": 0,
+        "cmp_reg": 6,
+        "inc_store": 1,
+        "or_store": 0,
+        "plain_store": 3
+      }
+    },
+    "set_save_blocks_pointers": "0x0815edb0",
+    "status": "VERIFIED_STATIC_LITERALS",
+    "storage_literals": {
+      "box0_end_0x964": 10,
+      "box_names_0x8344": 7
+    },
+    "storage_patterns": {
+      "box_index_le_13_compares": 84,
+      "slot_count_30_compares": 5,
+      "stride_76_adds": 0,
+      "stride_80_adds": 24
+    },
+    "superseded_note": "ram_symbols_candidate.gMain is gTasks; the verified gMain is literal_hits.gMain.address",
+    "supersedes_ram_symbols_candidate": [
+      "gMain"
+    ]
+  },
   "verdict": "NOT_A_SUPPORT_VERDICT"
 }

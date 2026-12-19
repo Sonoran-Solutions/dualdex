@@ -1,0 +1,349 @@
+{
+  "schema_version": 1,
+  "task": "W4-CFRU-LIVE-BATTLE",
+  "release_label": "Pokemon Unbound v2.1.1.1 (candidate)",
+  "scope": "Two-boot live battle verification of the production native battle readers on the exact candidate ROM, complementing unbound-runtime-battle.json and unbound-runtime-battle-trainer.json. Headless mGBA libretro core driving the production native readers (pokemon_read_battle_lifecycle, pokemon_read_player_party_gba, pokemon_read_enemy_party_gba, pokemon_resolve_active_enemy, pokemon_read_battle_stat_stages_gba) through the production libretro host, with independent raw reads of the candidate globals on every frame. Two cold boots per ROM with 0 and 60 idle frames of start-up jitter. Sanitized numeric metrics only: no ROM, save, RAM or state bytes, no host paths, no game text.",
+  "status": "VERIFIED",
+  "addresses": {
+    "gBattleTypeFlags": "0x02022B4C",
+    "gBattlersCount": "0x02023BCC",
+    "gBattlerPartyIndexes": "0x02023BCE",
+    "gBattlerPositions": "0x02023BD6",
+    "gCurrentTurnActionNumber": "0x02023BE2",
+    "gBattleMons": "0x02023BE4",
+    "gAbsentBattlerFlags": "0x02023D70",
+    "gBattleOutcome": "0x02023E8A",
+    "gEnemyPartyCount": "0x0202402A",
+    "gEnemyParty": "0x0202402C",
+    "gMain": "0x030030F0",
+    "gMain_inBattle": "+0x439 bit 1",
+    "BattlePokemon": {
+      "size": "0x58",
+      "hp": "+0x28",
+      "level": "+0x2A",
+      "max_hp": "+0x2C",
+      "byte_0x18_not_a_stage": "+0x18",
+      "statStages_1_to_7": "+0x19..+0x1F",
+      "personality": "+0x48",
+      "otId": "+0x54"
+    }
+  },
+  "boot_source": "private battery save loaded into the core on both boots (never committed)",
+  "captured_modes": [
+    "wild_single (gBattleTypeFlags 0x4, 2 battlers) incl. a player switch",
+    "trainer_double_two_opponents (0x20000D, 4 battlers) incl. opponent faints"
+  ],
+  "not_captured_fail_closed": [
+    "single-opponent trainer (0xC)",
+    "wild double (0x5)",
+    "ordinary trainer double (0xD)",
+    "in-game partner (0x40000D)",
+    "player faint and forced replacement"
+  ],
+  "known_limitations": [
+    "A battler that changes species mid-battle (observed once: the wild foe's BattlePokemon species changed on boot 2) keeps its party-record species in the reader; level and HP still track the battle record. Transformed typing and stats are not published.",
+    "In a two-opponent double the reader reports the enemy as ambiguous and names no single active enemy or player battler."
+  ],
+  "wild_single": [
+    {
+      "jitter_frames": 0,
+      "mode": "wild_single",
+      "battle_type_flags": "0x4",
+      "battlers_count": 2,
+      "battler_positions": [
+        0,
+        1
+      ],
+      "reader_kind": 1,
+      "enemy_party_count_byte_values": [
+        0
+      ],
+      "turn_action_numbers_seen_in_battle": [
+        0,
+        1,
+        2
+      ],
+      "absent_flags_seen_in_battle": [
+        0
+      ],
+      "absent_flags_seen_while_turn_action_nonzero": [
+        0
+      ],
+      "reader_lifecycles_in_battle": [
+        2,
+        3
+      ],
+      "reader_lifecycle_at_in_battle_flag_set": [
+        2
+      ],
+      "battlers_bind_to_party_by_personality_and_otid": true,
+      "reader_enemy_slot_level_hp_match_battle_mon": true,
+      "reader_enemy_species_matches_battle_mon_at_first_action_menu": true,
+      "enemy_battle_mon_species_changed_mid_battle": false,
+      "reader_enemy_species_stays_party_record_species": true,
+      "reader_stat_stages_equal_raw_minus_6": true,
+      "nonzero_stat_stage_observed": true,
+      "type3_byte_0x18_values": [
+        20
+      ],
+      "reader_player_active_slot_sequence": [
+        0,
+        2
+      ],
+      "player_switch_follows_gBattlerPartyIndexes": true,
+      "battle_outcome_at_exit": 4,
+      "before_battle": {
+        "reader_lifecycle": [
+          1
+        ],
+        "reader_enemy_count": [
+          0
+        ]
+      },
+      "after_exit": {
+        "in_battle_flag": [
+          0
+        ],
+        "stale_battlers_count": 2,
+        "stale_turn_action_number": [
+          2
+        ],
+        "reader_lifecycle": [
+          1
+        ],
+        "reader_presence": [
+          0
+        ],
+        "reader_enemy_count": [
+          0
+        ],
+        "reader_stat_stages_available": false
+      },
+      "battle_main_func": "0x08014041",
+      "action_menu_controller_func": "0x0802E439",
+      "move_menu_controller_func": "0x0802EA11"
+    },
+    {
+      "jitter_frames": 60,
+      "mode": "wild_single",
+      "battle_type_flags": "0x4",
+      "battlers_count": 2,
+      "battler_positions": [
+        0,
+        1
+      ],
+      "reader_kind": 1,
+      "enemy_party_count_byte_values": [
+        0
+      ],
+      "turn_action_numbers_seen_in_battle": [
+        0,
+        1,
+        2
+      ],
+      "absent_flags_seen_in_battle": [
+        0
+      ],
+      "absent_flags_seen_while_turn_action_nonzero": [
+        0
+      ],
+      "reader_lifecycles_in_battle": [
+        2,
+        3
+      ],
+      "reader_lifecycle_at_in_battle_flag_set": [
+        2
+      ],
+      "battlers_bind_to_party_by_personality_and_otid": true,
+      "reader_enemy_slot_level_hp_match_battle_mon": true,
+      "reader_enemy_species_matches_battle_mon_at_first_action_menu": true,
+      "enemy_battle_mon_species_changed_mid_battle": true,
+      "reader_enemy_species_stays_party_record_species": true,
+      "reader_stat_stages_equal_raw_minus_6": true,
+      "nonzero_stat_stage_observed": true,
+      "type3_byte_0x18_values": [
+        20
+      ],
+      "reader_player_active_slot_sequence": [
+        0,
+        2
+      ],
+      "player_switch_follows_gBattlerPartyIndexes": true,
+      "battle_outcome_at_exit": 4,
+      "before_battle": {
+        "reader_lifecycle": [
+          1
+        ],
+        "reader_enemy_count": [
+          0
+        ]
+      },
+      "after_exit": {
+        "in_battle_flag": [
+          0
+        ],
+        "stale_battlers_count": 2,
+        "stale_turn_action_number": [
+          2
+        ],
+        "reader_lifecycle": [
+          1
+        ],
+        "reader_presence": [
+          0
+        ],
+        "reader_enemy_count": [
+          0
+        ],
+        "reader_stat_stages_available": false
+      },
+      "battle_main_func": "0x08014041",
+      "action_menu_controller_func": "0x0802E439",
+      "move_menu_controller_func": "0x0802EA11"
+    }
+  ],
+  "trainer_double": [
+    {
+      "jitter_frames": 0,
+      "mode": "trainer_double_two_opponents",
+      "battle_type_flags": "0x20000D",
+      "battlers_count": 4,
+      "battler_positions": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "reader_kind": 4,
+      "fight_turns": 2,
+      "enemy_party_count_byte_values": [
+        0
+      ],
+      "turn_action_numbers_seen_in_battle": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "absent_flags_seen_in_battle": [
+        0,
+        8,
+        10
+      ],
+      "absent_flags_seen_while_turn_action_nonzero": [
+        0,
+        8,
+        10
+      ],
+      "absent_flags_nonzero_only_after_a_battler_fainted_with_no_replacement": true,
+      "reader_lifecycles_in_battle": [
+        2,
+        3
+      ],
+      "reader_lifecycles_out_of_battle": [
+        1
+      ],
+      "reader_ambiguous_while_two_opponents_present": [
+        1
+      ],
+      "reader_active_enemy_states_in_battle": [
+        1,
+        2,
+        3
+      ],
+      "reader_player_slot_seen": [
+        -1
+      ],
+      "battlers_bind_to_party_by_personality_and_otid": true,
+      "invariants": {
+        "inv_reader_active_only_while_in_battle": true,
+        "inv_no_enemy_when_not_active": true,
+        "inv_no_stages_when_inbattle_clear": true,
+        "inv_presence_zero_when_inbattle_clear": true
+      },
+      "battle_outcome_at_exit": 1,
+      "trace_transitions": 50,
+      "battle_main_func": [
+        "0x08014041"
+      ],
+      "action_menu_controller_func": [
+        "0x0802E439"
+      ],
+      "move_menu_controller_func": [
+        "0x0802EA11"
+      ]
+    },
+    {
+      "jitter_frames": 60,
+      "mode": "trainer_double_two_opponents",
+      "battle_type_flags": "0x20000D",
+      "battlers_count": 4,
+      "battler_positions": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "reader_kind": 4,
+      "fight_turns": 2,
+      "enemy_party_count_byte_values": [
+        0
+      ],
+      "turn_action_numbers_seen_in_battle": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "absent_flags_seen_in_battle": [
+        0,
+        2,
+        10
+      ],
+      "absent_flags_seen_while_turn_action_nonzero": [
+        0,
+        2,
+        10
+      ],
+      "absent_flags_nonzero_only_after_a_battler_fainted_with_no_replacement": true,
+      "reader_lifecycles_in_battle": [
+        2,
+        3
+      ],
+      "reader_lifecycles_out_of_battle": [
+        1
+      ],
+      "reader_ambiguous_while_two_opponents_present": [
+        1
+      ],
+      "reader_active_enemy_states_in_battle": [
+        1,
+        2,
+        3
+      ],
+      "reader_player_slot_seen": [
+        -1
+      ],
+      "battlers_bind_to_party_by_personality_and_otid": true,
+      "invariants": {
+        "inv_reader_active_only_while_in_battle": true,
+        "inv_no_enemy_when_not_active": true,
+        "inv_no_stages_when_inbattle_clear": true,
+        "inv_presence_zero_when_inbattle_clear": true
+      },
+      "battle_outcome_at_exit": 1,
+      "trace_transitions": 51,
+      "battle_main_func": [
+        "0x08014041"
+      ],
+      "action_menu_controller_func": [
+        "0x0802E439"
+      ],
+      "move_menu_controller_func": [
+        "0x0802EA11"
+      ]
+    }
+  ]
+}

@@ -868,5 +868,246 @@
     }
   },
   "task_id": "phase0-cfru-evidence",
-  "verdict": "NOT_A_SUPPORT_VERDICT"
+  "verdict": "NOT_A_SUPPORT_VERDICT",
+  "live_battle_verification": {
+    "task_id": "W4-CFRU-LIVE-BATTLE",
+    "verdict": "VERIFIED_TRAINER_SINGLE_2_BOOT",
+    "method": "Headless mGBA libretro core driving the production native readers (pokemon_read_battle_lifecycle, pokemon_read_player_party_gba, pokemon_read_enemy_party_gba, pokemon_resolve_active_enemy, pokemon_read_battle_stat_stages_gba) through the production libretro host, with independent raw reads of the candidate globals on every frame. Two cold boots per ROM with 0 and 60 idle frames of start-up jitter. Sanitized numeric metrics only: no ROM, save, RAM or state bytes, no host paths, no game text.",
+    "addresses": {
+      "gBattleTypeFlags": "0x02022B4C",
+      "gBattlersCount": "0x02023BCC",
+      "gBattlerPartyIndexes": "0x02023BCE",
+      "gBattlerPositions": "0x02023BD6",
+      "gCurrentTurnActionNumber": "0x02023BE2",
+      "gBattleMons": "0x02023BE4",
+      "gAbsentBattlerFlags": "0x02023D70",
+      "gBattleOutcome": "0x02023E8A",
+      "gEnemyPartyCount": "0x0202402A",
+      "gEnemyParty": "0x0202402C",
+      "gMain": "0x030030F0",
+      "gMain_inBattle": "+0x439 bit 1",
+      "BattlePokemon": {
+        "size": "0x58",
+        "hp": "+0x28",
+        "level": "+0x2A",
+        "max_hp": "+0x2C",
+        "byte_0x18_not_a_stage": "+0x18",
+        "statStages_1_to_7": "+0x19..+0x1F",
+        "personality": "+0x48",
+        "otId": "+0x54"
+      }
+    },
+    "captured_modes": [
+      "trainer_single (gBattleTypeFlags 0xC, 2 battlers)"
+    ],
+    "not_captured_fail_closed": [
+      "wild_single (0x4)",
+      "every double / multi / partner mode",
+      "player switch",
+      "player faint and forced replacement"
+    ],
+    "reader_contract": "gEnemyPartyCount stays 0 for the whole battle, so the enemy is published from the mapped opponent battler only when the lifecycle is ACTIVE, gBattlersCount is 2 and gBattleTypeFlags is exactly 0xC; any other mode names no enemy (ACTIVE_ENEMY_UNKNOWN or AMBIGUOUS). Stat stages are published only behind the gMain.inBattle lifecycle gate.",
+    "boots": [
+      {
+        "jitter_frames": 0,
+        "mode": "trainer_single",
+        "battle_type_flags": "0xC",
+        "battlers_count": 2,
+        "battler_positions": [
+          0,
+          1
+        ],
+        "reader_kind": 2,
+        "turns": 11,
+        "battle_outcome_at_exit": 1,
+        "trace_transitions": 77,
+        "enemy_party_count_byte_values": [
+          0
+        ],
+        "turn_action_numbers_seen_in_battle": [
+          0,
+          1,
+          2
+        ],
+        "absent_flags_seen_in_battle": [
+          0
+        ],
+        "absent_flags_seen_while_turn_action_nonzero": [
+          0
+        ],
+        "reader_lifecycles_in_battle": [
+          2,
+          3,
+          4
+        ],
+        "reader_lifecycles_out_of_battle": [
+          1
+        ],
+        "reader_enemy_counts_while_active": [
+          0,
+          1
+        ],
+        "reader_active_enemy_states_in_battle": [
+          1,
+          2
+        ],
+        "reader_ambiguous_seen": [
+          0
+        ],
+        "observations_with_bound_battlers": 2,
+        "battlers_bind_to_party_by_personality_and_otid": true,
+        "reader_enemy_slot_species_level_hp_match_battle_mon": true,
+        "reader_player_active_slot_species_hp_match_battle_mon": true,
+        "reader_stat_stages_equal_raw_minus_6": true,
+        "nonzero_stat_stage_observed": true,
+        "reader_enemy_published_only_while_active": true,
+        "after_exit": {
+          "in_battle_flag": [
+            0
+          ],
+          "stale_battlers_count": 2,
+          "stale_turn_action_number": [
+            2
+          ],
+          "stale_absent_flags": [
+            0
+          ],
+          "reader_lifecycle": [
+            1
+          ],
+          "reader_presence": [
+            0
+          ],
+          "reader_enemy_count": [
+            0
+          ],
+          "reader_active_enemy_state": [
+            1
+          ],
+          "reader_stat_stages_available": false
+        },
+        "action_cursor_sequence": [
+          0,
+          1,
+          3,
+          2,
+          0
+        ],
+        "move_cursor_sequence": [
+          0,
+          1,
+          0
+        ],
+        "action_menu_controller_func": [
+          "0x0802E439"
+        ],
+        "move_menu_controller_func": [
+          "0x0802EA11"
+        ],
+        "battle_main_func": [
+          "0x08014041"
+        ]
+      },
+      {
+        "jitter_frames": 60,
+        "mode": "trainer_single",
+        "battle_type_flags": "0xC",
+        "battlers_count": 2,
+        "battler_positions": [
+          0,
+          1
+        ],
+        "reader_kind": 2,
+        "turns": 11,
+        "battle_outcome_at_exit": 1,
+        "trace_transitions": 77,
+        "enemy_party_count_byte_values": [
+          0
+        ],
+        "turn_action_numbers_seen_in_battle": [
+          0,
+          1,
+          2
+        ],
+        "absent_flags_seen_in_battle": [
+          0
+        ],
+        "absent_flags_seen_while_turn_action_nonzero": [
+          0
+        ],
+        "reader_lifecycles_in_battle": [
+          2,
+          3,
+          4
+        ],
+        "reader_lifecycles_out_of_battle": [
+          1
+        ],
+        "reader_enemy_counts_while_active": [
+          0,
+          1
+        ],
+        "reader_active_enemy_states_in_battle": [
+          1,
+          2
+        ],
+        "reader_ambiguous_seen": [
+          0
+        ],
+        "observations_with_bound_battlers": 2,
+        "battlers_bind_to_party_by_personality_and_otid": true,
+        "reader_enemy_slot_species_level_hp_match_battle_mon": true,
+        "reader_player_active_slot_species_hp_match_battle_mon": true,
+        "reader_stat_stages_equal_raw_minus_6": true,
+        "nonzero_stat_stage_observed": true,
+        "reader_enemy_published_only_while_active": true,
+        "after_exit": {
+          "in_battle_flag": [
+            0
+          ],
+          "stale_battlers_count": 2,
+          "stale_turn_action_number": [
+            2
+          ],
+          "stale_absent_flags": [
+            0
+          ],
+          "reader_lifecycle": [
+            1
+          ],
+          "reader_presence": [
+            0
+          ],
+          "reader_enemy_count": [
+            0
+          ],
+          "reader_active_enemy_state": [
+            1
+          ],
+          "reader_stat_stages_available": false
+        },
+        "action_cursor_sequence": [
+          0,
+          1,
+          3,
+          2,
+          0
+        ],
+        "move_cursor_sequence": [
+          0,
+          1,
+          0
+        ],
+        "action_menu_controller_func": [
+          "0x0802E439"
+        ],
+        "move_menu_controller_func": [
+          "0x0802EA11"
+        ],
+        "battle_main_func": [
+          "0x08014041"
+        ]
+      }
+    ]
+  }
 }

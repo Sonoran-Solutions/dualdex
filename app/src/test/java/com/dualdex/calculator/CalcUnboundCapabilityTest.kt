@@ -263,8 +263,8 @@ class CalcUnboundCapabilityTest {
         )
         val manualDefender = CalcParticipantPresenter.benchmarkDefender("Bulbasaur")
 
-        // Shipped Unbound profile has mayReadBattleState == false -> BattlePresence.UNKNOWN.
-        // Live-party forecast MUST be refused so active Doubles/Singles battle state is never bypassed.
+        // BattlePresence.UNKNOWN is not overworld evidence: a live-party forecast MUST be refused
+        // so active Doubles/Singles battle state is never bypassed.
         val unknownPresenceOutcome = CalcRequestBoundary.build(
             unbound,
             exact(),
@@ -509,30 +509,144 @@ class CalcUnboundCapabilityTest {
         }
     }
 
-    @Test
-    fun `live battle Singles preparation gates on battleStateReadVerified and fails closed on Doubles or gaps`() {
-        val atkRaw = CalcUnboundParticipant(4, CalcRawStats(123, 100, 90, 137, 110), 150,
-            types = listOf(PokemonType.FIRE))
-        val defRaw = CalcUnboundParticipant(1, CalcRawStats(100, 101, 90, 100, 119), 175,
-            types = listOf(PokemonType.GRASS, PokemonType.POISON))
-        val liveSinglesRequest = DamageCalculationRequest(
-            attacker = CalcPokemonInput(
-                species = "Charmander", level = 50, curHP = 40, status = "brn",
-                boosts = StatBlock(spa = 1), origin = CalcInputOrigin.LIVE_READ,
-                abilityId = 66, itemId = 177, unbound = atkRaw // Blaze + Choice Specs
-            ),
-            defender = CalcPokemonInput(
-                species = "Bulbasaur", level = 50, curHP = 175,
-                boosts = StatBlock(spd = -1), origin = CalcInputOrigin.LIVE_READ,
-                abilityId = 81, itemId = 494, unbound = defRaw // Multiscale + Assault Vest
-            ),
-            move = CalcMoveInput("Flamethrower"),
-            field = CalcFieldInput(weather = "Sun", defenderSide = SideConditions(isLightScreen = true))
+    private val liveAtkRaw = CalcUnboundParticipant(4, CalcRawStats(123, 100, 90, 137, 110), 150,
+        types = listOf(PokemonType.FIRE))
+    private val liveDefRaw = CalcUnboundParticipant(1, CalcRawStats(100, 101, 90, 100, 119), 175,
+        types = listOf(PokemonType.GRASS, PokemonType.POISON))
+    private val liveSinglesRequest = DamageCalculationRequest(
+        attacker = CalcPokemonInput(
+            species = "Charmander", level = 50, curHP = 40, status = "brn",
+            boosts = StatBlock(spa = 1), origin = CalcInputOrigin.LIVE_READ,
+            abilityId = 66, itemId = 177, unbound = liveAtkRaw // Blaze + Choice Specs
+        ),
+        defender = CalcPokemonInput(
+            species = "Bulbasaur", level = 50, curHP = 175,
+            boosts = StatBlock(spd = -1), origin = CalcInputOrigin.LIVE_READ,
+            abilityId = 81, itemId = 494, unbound = liveDefRaw // Multiscale + Assault Vest
+        ),
+        move = CalcMoveInput("Flamethrower"),
+        field = CalcFieldInput(weather = "Sun", defenderSide = SideConditions(isLightScreen = true))
+    )
+
+    private fun singlesObservation(battlersCount: Int = 2, readable: Boolean = true) =
+        com.dualdex.pokemon.hns.BattlerRuntimeObservation(
+            com.dualdex.pokemon.hns.HnsBattlerRuntimeState(
+                status = com.dualdex.pokemon.hns.HnsBattlerRuntimeStatus.OBSERVED,
+                battlersCount = battlersCount,
+                battlersCountReadable = readable
+            )
         )
 
-        // Shipped unbound.json has battleStateReadVerified == false -> must refuse!
+    private fun liveBattle(
+        input: DamageCalculationRequest = liveSinglesRequest,
+        profile: RomHackProfile = unbound,
+        battlersCount: Int? = 2,
+        readable: Boolean = true
+    ): CalcRequestOutcome {
+        val observation = battlersCount?.let { singlesObservation(it, readable) }
+        return CalcRequestBoundary.build(
+            profile, exact(profile), input,
+            playerBattlerState = observation,
+            enemyBattlerState = observation,
+            activeBattle = true,
+            battlePresence = BattlePresence.OBSERVED
+        )
+    }
+
+    private fun assertLiveBattleRefused(outcome: CalcRequestOutcome, reason: CalcLimitation) {
+        assertTrue("expected refusal for $reason, got $outcome", outcome is CalcRequestOutcome.Refused)
+        val verdict = (outcome as CalcRequestOutcome.Refused).verdict
+        assertEquals(CalcSupport.UNSUPPORTED, verdict.support)
+        assertTrue("$reason in ${verdict.blockingLimitations}", reason in verdict.blockingLimitations)
+        assertNull(verdict.request)
+    }
+
+    @Test
+    fun `verified live Singles battle is estimated through the production boundary`() {
+        assertTrue("bundled unbound.json opens battle-state reads", unbound.battleStateReadVerified)
+        val outcome = liveBattle()
+        assertTrue("expected Ready, got $outcome", outcome is CalcRequestOutcome.Ready)
+        val result = outcome as CalcRequestOutcome.Ready
+        assertEquals(CalcSupport.ESTIMATED, result.verdict.support)
+        assertEquals(listOf(CalcLimitation.UNBOUND_CFRU_SOURCE_APPROXIMATE), result.verdict.limitations)
+        val json = JSONObject(buildCalcRequestJson(result.request)).getJSONObject("unbound")
+        assertEquals(66, json.getInt("attacker_ability"))
+        assertEquals(1, json.getInt("attacker_pinch_active"))
+        assertEquals(7, json.getInt("sp_attack_stage"))
+        assertEquals(5, json.getInt("sp_defense_stage"))
+        assertEquals(32, json.getInt("weather"))
+    }
+
+    @Test
+    fun `live battle fails closed at the boundary on Doubles terrain gaps and unverified reads`() {
+        val unavailable = CalcLimitation.UNBOUND_LIVE_BATTLE_STATE_UNAVAILABLE
+        val field = CalcLimitation.FIELD_CONDITION_NOT_MODELLED
+        val unknown = CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN
+        val modifier = CalcLimitation.UNBOUND_MODIFIER_NOT_MODELLED
+
+        // Battle-state reads not verified, or the battler count unread / absent: no forecast.
+        assertLiveBattleRefused(liveBattle(profile = unbound.copy(battleStateReadVerified = false)), unavailable)
+        assertLiveBattleRefused(liveBattle(battlersCount = null), unavailable)
+        assertLiveBattleRefused(liveBattle(readable = false), unavailable)
+        val hash = unbound.sha256Hashes.first()
+        val closedTrust = RuntimeRomTrust.from(
+            RomCompatibility.verified(unbound.copy(battleStateReadVerified = false), hash), hash
+        )
+        assertLiveBattleRefused(
+            CalcRequestBoundary.build(
+                unbound, closedTrust, liveSinglesRequest,
+                playerBattlerState = singlesObservation(), enemyBattlerState = singlesObservation(),
+                activeBattle = true
+            ),
+            unavailable
+        )
+
+        // Observed Doubles topology, even when the request claims Singles; and a Doubles claim.
+        assertLiveBattleRefused(liveBattle(battlersCount = 4), field)
+        assertLiveBattleRefused(
+            liveBattle(liveSinglesRequest.copy(field = CalcFieldInput(gameType = CalcGameTypes.DOUBLES))), field
+        )
+        // Terrain and unmodelled weather.
+        assertLiveBattleRefused(liveBattle(liveSinglesRequest.copy(field = CalcFieldInput(terrain = "Grassy"))), field)
+        assertLiveBattleRefused(liveBattle(liveSinglesRequest.copy(field = CalcFieldInput(weather = "Hail"))), field)
+
+        // Unmodelled item / ability / move.
+        assertLiveBattleRefused(
+            liveBattle(liveSinglesRequest.copy(attacker = liveSinglesRequest.attacker.copy(itemId = 9999))), modifier
+        )
+        assertLiveBattleRefused(
+            liveBattle(liveSinglesRequest.copy(defender = liveSinglesRequest.defender.copy(abilityId = 9999))), modifier
+        )
+        assertLiveBattleRefused(
+            liveBattle(liveSinglesRequest.copy(move = CalcMoveInput("Eruption"))),
+            CalcLimitation.UNBOUND_MOVE_NOT_MODELLED
+        )
+
+        // Incomplete live state: manual hypotheticals, party-shaped fallbacks, missing types,
+        // stages, ability, item, or HP for an HP-conditional ability.
+        val attacker = liveSinglesRequest.attacker
+        val defender = liveSinglesRequest.defender
+        assertLiveBattleRefused(liveBattle(request), unknown)
+        for (gap in listOf(
+            liveSinglesRequest.copy(attacker = attacker.copy(unbound = liveAtkRaw.copy(
+                partyMoveIds = listOf(53, 0, 0, 0), partyHeldItemId = 177, partyStatus = 16L))),
+            liveSinglesRequest.copy(attacker = attacker.copy(unbound = liveAtkRaw.copy(types = null))),
+            liveSinglesRequest.copy(attacker = attacker.copy(boosts = null)),
+            liveSinglesRequest.copy(attacker = attacker.copy(abilityId = null)),
+            liveSinglesRequest.copy(defender = defender.copy(itemId = null)),
+            liveSinglesRequest.copy(defender = defender.copy(unbound = null)),
+            liveSinglesRequest.copy(defender = defender.copy(curHP = null))
+        )) {
+            assertLiveBattleRefused(liveBattle(gap), unknown)
+        }
+    }
+
+    @Test
+    fun `live battle Singles preparation gates on battleStateReadVerified and fails closed on Doubles or gaps`() {
+        // A profile without battleStateReadVerified must refuse.
         val unverifiedLimits = linkedSetOf<CalcLimitation>()
-        assertNull(UnboundCalcInputs.prepareLiveBattleSingles(unbound, liveSinglesRequest, unverifiedLimits))
+        assertNull(UnboundCalcInputs.prepareLiveBattleSingles(
+            unbound.copy(battleStateReadVerified = false), liveSinglesRequest, unverifiedLimits))
         assertTrue(CalcLimitation.UNBOUND_LIVE_BATTLE_STATE_UNAVAILABLE in unverifiedLimits)
 
         // When battleStateReadVerified == true, complete observed Singles succeeds with exact operands.

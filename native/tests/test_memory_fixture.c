@@ -1242,11 +1242,14 @@ static void test_wave2_cfru_pack_fixtures(void) {
         CHECK(loc.is_valid && loc.map_group == 3 && loc.map_num == 14 && loc.x == 12 && loc.y == 7);
         CHECK(!loc.is_indoors);
 
-        /* Battle globals are intentionally unverified -> fail closed. */
+        /* GS Chronicles battle globals are unverified -> fail closed. Radical Red and Odyssey declare
+         * the 2-boot-verified globals, so a clear gMain.inBattle reads as a known overworld. */
+        const bool battle_verified = (gid != GAME_GS_CHRONICLES);
         BattleStateRaw battle;
         CHECK(pokemon_read_battle_lifecycle(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &battle) ==
-              BATTLE_LIFECYCLE_UNKNOWN);
-        CHECK(pokemon_read_battle_presence_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg) == 2);
+              (battle_verified ? BATTLE_LIFECYCLE_INACTIVE : BATTLE_LIFECYCLE_UNKNOWN));
+        CHECK(pokemon_read_battle_presence_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg) ==
+              (battle_verified ? 0 : 2));
 
         /* PC Box: Odyssey reads 14x30x80; Radical Red & GS Chronicles read 25x30x58 4-segment CFRU. */
         PcBoxRawSnapshot pc;
@@ -1315,6 +1318,185 @@ static void pack_cfru_compressed_mon(
     out[0x33] = 0x42; /* metLocation */
     put16(out + 0x34, 0x0105u);
     put32(out + 0x36, iv_egg_ability);
+}
+
+
+/* === CFRU live Singles battle replay (Unbound 2.1.1.1, Radical Red 4.10, Pokemon Odyssey 4.1) ===
+ * Provenance: docs/CFRU_LIVE_BATTLE_EVIDENCE.md (2-boot headless captures, numbers only). All three
+ * share the CFRU battle globals; gEnemyPartyCount (0x0202402A) stays 0 for the whole battle, and
+ * gCurrentTurnActionNumber (0x02023BE2) walks 0 -> 1 -> 2 during a turn while gAbsentBattlerFlags
+ * (0x02023D70) stays 0. Reading the turn counter as the absent mask would hide a live battler. */
+static void test_cfru_live_battle_fixtures(void) {
+    static const struct {
+        GbaGameId gid;
+        uint32_t captured_flags;   /* the one Singles mode captured on two boots */
+        uint32_t uncaptured_flags; /* the other Singles mode: must name no enemy */
+        int kind;
+    } roms[] = {
+        {GAME_UNBOUND, 0x4u, 0xCu, BATTLE_KIND_WILD_SINGLE},
+        {GAME_RADICAL_RED, 0xCu, 0x4u, BATTLE_KIND_TRAINER_SINGLE},
+        {GAME_POKEMON_ODYSSEY, 0x4u, 0xCu, BATTLE_KIND_WILD_SINGLE},
+    };
+
+    for (size_t r = 0; r < sizeof(roms) / sizeof(roms[0]); r++) {
+        const GameMemoryConfig* cfg = pokemon_get_game_config(roms[r].gid);
+        CHECK(cfg != NULL);
+        CHECK(cfg->battle_mons_offset == 0x23BE4u && cfg->battle_mons_size == 0x58u &&
+              cfg->battle_mons_hp_offset == 0x28u && cfg->battle_mons_stat_stages_offset == 0x18u);
+        CHECK(cfg->absent_battler_flags_offset == 0x23D70u && cfg->absent_battler_flags_offset != 0x23BE2u);
+
+        BattleStateRaw battle;
+        PartySnapshot player, enemy;
+        ActiveEnemyInfo info;
+        int8_t stages[7];
+        const uint8_t* mem;
+
+        /* 1. Action menu and mid-turn: gCurrentTurnActionNumber 0, 1, 2 with gAbsentBattlerFlags 0. */
+        for (uint8_t turn_action = 0; turn_action <= 2; turn_action++) {
+            unbound_setup_base(false);
+            put32(ewram + 0x22B4C, roms[r].captured_flags);
+            ewram[0x23BE2] = turn_action;
+            pokemon_reader_reset();
+            unbound_load();
+            mem = memory_fixture_ewram(&fixture);
+
+            CHECK(pokemon_read_battle_lifecycle(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &battle) ==
+                  BATTLE_LIFECYCLE_ACTIVE);
+            CHECK((int)battle.kind == roms[r].kind && battle.battlers_count == 2);
+            CHECK(battle.absent_flags_readable && battle.absent_battler_flags == 0);
+            CHECK(pokemon_read_battle_presence_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg) == 1);
+
+            CHECK(pokemon_read_player_party_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &player) == 3);
+            CHECK(player.active_battler_known && player.active_battler_slot == 0 &&
+                  player.members[0].current_hp == 175);
+
+            /* The enemy count byte is 0, yet the mapped opponent battler publishes slot 0 with live HP. */
+            CHECK(ewram[0x2402A] == 0);
+            CHECK(pokemon_read_enemy_party_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &enemy) == 1);
+            CHECK(enemy.members[0].is_valid && enemy.members[0].species == 646 &&
+                  enemy.members[0].current_hp == 48 && enemy.opponent_battlers == 1 &&
+                  !enemy.active_enemy_ambiguous);
+            CHECK(pokemon_resolve_active_enemy(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &enemy, &info) ==
+                  ACTIVE_ENEMY_SLOT);
+            CHECK(info.battler_index == 1 && info.party_slot == 0);
+
+            /* Stages skip the +0x18 byte and decode +0x19..+0x1F behind the lifecycle gate. */
+            CHECK(pokemon_read_battle_stat_stages_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, 1, stages));
+            CHECK(stages[0] == -1 && stages[1] == 0 && stages[2] == 0 &&
+                  stages[3] == 1 && stages[4] == -2 && stages[5] == 0 && stages[6] == 2);
+            CHECK(pokemon_read_battle_stat_stages_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, 0, stages));
+            for (int i = 0; i < 7; i++) CHECK(stages[i] == 0);
+        }
+
+        /* 2. A real absent bit still hides the opponent: the mask is honoured, just from 0x23D70. */
+        unbound_setup_base(false);
+        put32(ewram + 0x22B4C, roms[r].captured_flags);
+        ewram[0x23D70] = 0x02;
+        pokemon_reader_reset();
+        unbound_load();
+        mem = memory_fixture_ewram(&fixture);
+        CHECK(pokemon_read_enemy_party_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &enemy) == 0);
+        CHECK(pokemon_resolve_active_enemy(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &enemy, &info) !=
+              ACTIVE_ENEMY_SLOT);
+
+        /* 3. Uncaptured modes name no enemy: the other Singles mode and a two-opponent double. */
+        unbound_setup_base(false);
+        put32(ewram + 0x22B4C, roms[r].uncaptured_flags);
+        pokemon_reader_reset();
+        unbound_load();
+        mem = memory_fixture_ewram(&fixture);
+        CHECK(pokemon_read_enemy_party_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &enemy) == 0);
+        CHECK(pokemon_resolve_active_enemy(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &enemy, &info) ==
+              ACTIVE_ENEMY_UNKNOWN);
+        /* ...and the lifecycle itself stays UNKNOWN: no player HP overlay, no stat stages. */
+        CHECK(pokemon_read_battle_lifecycle(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &battle) ==
+              BATTLE_LIFECYCLE_UNKNOWN);
+        CHECK(pokemon_read_battle_presence_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg) == 2);
+        CHECK(!pokemon_read_battle_stat_stages_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, 0, stages));
+        CHECK(!pokemon_read_battle_stat_stages_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, 1, stages));
+        CHECK(pokemon_read_player_party_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &player) == 3);
+        CHECK(!player.active_battler_known && player.members[0].current_hp == 200);
+
+        /* 3b. Battle-2 entry: gMain.inBattle is set and the globals already describe the new
+         * battle, but gBattleMons still holds Battle 1's records. A PID or OT ID that does not
+         * match the mapped party record keeps the battle INITIALIZING, so the stale HP (9, vs. party HP 200) and
+         * stale stages are never applied. */
+        for (int stale = 0; stale < 2; stale++) {
+            const uint8_t stale_stages[7] = {6, 6, 6, 6, 6, 6, 6};
+            unbound_setup_base(false);
+            put32(ewram + 0x22B4C, roms[r].captured_flags);
+            if (stale == 0) unbound_battle_mon(0, 0x77777771u, 0xAAAA0001u, 130, 9, 250, 0x14, stale_stages);
+            else unbound_battle_mon(1, 0x44444443u, 0xCCCC0009u, 646, 9, 201, 0x14, stale_stages);
+            pokemon_reader_reset();
+            unbound_load();
+            mem = memory_fixture_ewram(&fixture);
+            CHECK(pokemon_read_battle_lifecycle(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &battle) ==
+                  BATTLE_LIFECYCLE_INITIALIZING);
+            CHECK(pokemon_read_player_party_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &player) == 3);
+            CHECK(!player.active_battler_known && player.members[0].current_hp == 200);
+            CHECK(pokemon_read_enemy_party_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &enemy) == 0);
+            CHECK(!pokemon_read_battle_stat_stages_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, 0, stages));
+            CHECK(!pokemon_read_battle_stat_stages_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, 1, stages));
+        }
+
+        /* 3c. The EWRAM-only entry points cannot see gMain.inBattle, so they refuse even a
+         * fully valid captured battle rather than publish stale post-battle gBattleMons. */
+        unbound_setup_base(false);
+        put32(ewram + 0x22B4C, roms[r].captured_flags);
+        pokemon_reader_reset();
+        unbound_load();
+        mem = memory_fixture_ewram(&fixture);
+        CHECK(!pokemon_read_battle_stat_stages(mem, sizeof(ewram), cfg, 0, stages));
+        CHECK(!pokemon_read_battle_stat_stages(mem, sizeof(ewram), cfg, 1, stages));
+        CHECK(pokemon_read_battle_ui_state(mem, sizeof(ewram), cfg) == 0);
+        if (roms[r].gid != GAME_UNBOUND) { /* Unbound's own captured double is covered above. */
+            unbound_setup_base(true);
+            pokemon_reader_reset();
+            unbound_load();
+            mem = memory_fixture_ewram(&fixture);
+            CHECK(pokemon_read_enemy_party_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &enemy) == 0);
+            CHECK(pokemon_resolve_active_enemy(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &enemy, &info) !=
+                  ACTIVE_ENEMY_SLOT);
+        }
+
+        /* 4. After the battle every EWRAM global stays stale (count 2, turn action 2, outcome set,
+         * gBattleMons intact); only gMain.inBattle clears, and it suppresses all of it. */
+        unbound_setup_base(false);
+        put32(ewram + 0x22B4C, roms[r].captured_flags);
+        ewram[0x23BE2] = 2;
+        ewram[0x23E8A] = 1;
+        iwram[0x30F0 + 0x439] = 0x00;
+        pokemon_reader_reset();
+        unbound_load();
+        mem = memory_fixture_ewram(&fixture);
+        CHECK(pokemon_read_battle_lifecycle(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &battle) ==
+              BATTLE_LIFECYCLE_INACTIVE);
+        CHECK(pokemon_read_battle_presence_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg) == 0);
+        CHECK(pokemon_read_enemy_party_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &enemy) == 0);
+        CHECK(pokemon_resolve_active_enemy(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &enemy, &info) ==
+              ACTIVE_ENEMY_NONE_ACTIVE);
+        CHECK(!pokemon_read_battle_stat_stages_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, 1, stages));
+        CHECK(pokemon_read_player_party_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &player) == 3);
+        CHECK(!player.active_battler_known);
+        checks++;
+    }
+
+    /* GS Chronicles 2.7.6 had no live battle capture: identical memory stays fail-closed. */
+    const GameMemoryConfig* gsc = pokemon_get_game_config(GAME_GS_CHRONICLES);
+    CHECK(gsc != NULL && gsc->battle_mons_offset == 0 && gsc->main_struct_gba_address == 0);
+    unbound_setup_base(false);
+    pokemon_reader_reset();
+    unbound_load();
+    const uint8_t* gsc_mem = memory_fixture_ewram(&fixture);
+    BattleStateRaw gsc_battle;
+    PartySnapshot gsc_enemy;
+    int8_t gsc_stages[7];
+    CHECK(pokemon_read_battle_lifecycle(memory_fixture_read, &fixture, gsc_mem, sizeof(ewram), gsc, &gsc_battle) ==
+          BATTLE_LIFECYCLE_UNKNOWN);
+    CHECK(pokemon_read_battle_presence_gba(memory_fixture_read, &fixture, gsc_mem, sizeof(ewram), gsc) == 2);
+    CHECK(pokemon_read_enemy_party_gba(memory_fixture_read, &fixture, gsc_mem, sizeof(ewram), gsc, &gsc_enemy) == 0);
+    CHECK(!pokemon_read_battle_stat_stages_gba(memory_fixture_read, &fixture, gsc_mem, sizeof(ewram), gsc, 1, gsc_stages));
+    checks++;
 }
 
 /*
@@ -1680,7 +1862,7 @@ int main(int argc, char** argv) {
     CHECK(atexit(cleanup) == 0);
     regions[0] = (MemoryFixtureRegion){DUALDEX_GBA_EWRAM_BASE, ewram_path};
     regions[1] = (MemoryFixtureRegion){DUALDEX_GBA_IWRAM_BASE, iwram_path};
-    test_replay(); test_bad_content(); test_pointers(); test_loading(); test_unsupported(); test_pc_box_replay(); test_vanilla_battle_ui_and_lifecycle(); test_wave2_vanilla_inplace_replay(); test_wave2_expansion_replay(); test_unbound_battle_and_location_fixtures(); test_wave2_cfru_pack_fixtures(); test_cfru_25box_pc_box_replay(); test_hns_pc_box_replay(); test_rowe_live_battle_ui_and_pc_box_fixtures();
+    test_replay(); test_bad_content(); test_pointers(); test_loading(); test_unsupported(); test_pc_box_replay(); test_vanilla_battle_ui_and_lifecycle(); test_wave2_vanilla_inplace_replay(); test_wave2_expansion_replay(); test_unbound_battle_and_location_fixtures(); test_wave2_cfru_pack_fixtures(); test_cfru_live_battle_fixtures(); test_cfru_25box_pc_box_replay(); test_hns_pc_box_replay(); test_rowe_live_battle_ui_and_pc_box_fixtures();
     printf("Memory fixture replay: %u replay/rejection cases passed (all synthetic, ROM-free).\n", checks);
     return 0;
 }

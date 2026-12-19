@@ -1214,6 +1214,21 @@ static bool layout_declares_lifecycle_gate(const GameMemoryConfig* config) {
 }
 
 /**
+ * CFRU ROMs other than Unbound whose live Singles battle was captured on two boots
+ * (docs/CFRU_LIVE_BATTLE_EVIDENCE.md). Like Unbound, their enemy count byte stays zero for the
+ * whole battle, so occupancy comes from mapped opponent battlers. Returns the one captured
+ * gBattleTypeFlags value for the ROM, or 0. Every other mode keeps an empty enemy snapshot
+ * (ACTIVE_ENEMY_UNKNOWN while a battle is active) until it is captured.
+ */
+static uint32_t cfru_captured_single_flags(const GameMemoryConfig* config) {
+    switch (config->game_id) {
+        case GAME_RADICAL_RED: return 0xCu;     // trainer single
+        case GAME_POKEMON_ODYSSEY: return 0x4u; // wild single
+        default: return 0;
+    }
+}
+
+/**
  * Read the compiled battle globals needed for a lifecycle decision.
  *
  * Ordering matters: `gMain.inBattle` is read first because when the engine says it is not in a
@@ -1346,14 +1361,20 @@ static bool read_battle_globals(
         }
     }
 
-    if (config->game_id == GAME_UNBOUND) {
+    const uint32_t cfru_single = cfru_captured_single_flags(config);
+    if (config->game_id == GAME_UNBOUND || cfru_single != 0) {
+        // Radical Red / Odyssey (docs/CFRU_LIVE_BATTLE_EVIDENCE.md): only the one captured
+        // Singles mode is trusted; every other mode stays UNKNOWN. They share Unbound's stale
+        // post-battle gBattleMons, so the same PID/OTID binding applies.
         // docs/UNBOUND_BATTLE_TRAINER_EVIDENCE.md: only wild single (0x4) and
         // two-opponent trainer double (0x20000D) were captured. Single-opponent trainer,
         // wild double, ordinary trainer double and in-game partner fail closed until captured.
         // Other CFRU modes/bits are source-only too. Outcome is diagnostic; gMain.inBattle
         // stays authoritative through the win/run screen and teardown (both evidence docs).
-        const bool two_opponents = out->battle_type_flags == 0x20000Du && out->battlers_count == 4;
-        if ((!two_opponents && !(out->battle_type_flags == 0x4u && out->battlers_count == 2)) ||
+        const bool two_opponents = cfru_single == 0 &&
+            out->battle_type_flags == 0x20000Du && out->battlers_count == 4;
+        const uint32_t single_flags = cfru_single != 0 ? cfru_single : 0x4u;
+        if ((!two_opponents && !(out->battle_type_flags == single_flags && out->battlers_count == 2)) ||
             !out->absent_flags_readable ||
             (out->absent_battler_flags >> out->battlers_count) != 0) {
             return true; // UNKNOWN, never fall back to the H&S flag definitions.
@@ -1400,7 +1421,8 @@ static bool read_battle_globals(
             }
         }
         out->lifecycle = BATTLE_LIFECYCLE_ACTIVE;
-        out->kind = two_opponents ? BATTLE_KIND_MULTI_OR_PARTNER : BATTLE_KIND_WILD_SINGLE;
+        out->kind = two_opponents ? BATTLE_KIND_MULTI_OR_PARTNER
+                  : (cfru_single == 0xCu) ? BATTLE_KIND_TRAINER_SINGLE : BATTLE_KIND_WILD_SINGLE;
         return true;
     }
 
@@ -2311,6 +2333,7 @@ static uint8_t read_unbound_enemy_party(
         BattlerTacticalState tactical;
         read_battler_tactical_state(ewram, ewram_size, config, state, b, &tactical);
         if (!tactical.present || !position_is_opponent_side(tactical.position)) continue;
+        if (tactical.party_index < 0 || tactical.party_index >= 6) return 0;
         const uint8_t slot = (uint8_t)tactical.party_index;
         const uint8_t* raw = ewram + config->enemy_party_offset + slot * sizeof(RawGbaPokemon);
         if (!parse_party_mon(raw, config->storage_layout, &snapshot.members[slot]) ||
@@ -2640,7 +2663,19 @@ uint8_t pokemon_read_enemy_party_gba(
         return read_rowe_enemy_party(ewram, ewram_size, config, &battle_state, out_snapshot);
     }
 
-    if (config->game_id == GAME_UNBOUND) {
+    const uint32_t cfru_single = cfru_captured_single_flags(config);
+    if (cfru_single != 0 &&
+        (!have_battle_state || battle_state.battlers_count != 2 ||
+         battle_state.battle_type_flags != cfru_single)) {
+        // Uncaptured mode: name no enemy, but keep the opponent tally so the resolver reports
+        // UNKNOWN / AMBIGUOUS instead of claiming that nobody is there.
+        if (have_battle_state && battle_state.lifecycle == BATTLE_LIFECYCLE_ACTIVE) {
+            out_snapshot->opponent_battlers =
+                count_active_opponent_battlers(ewram, ewram_size, config, &battle_state);
+        }
+        return 0;
+    }
+    if (config->game_id == GAME_UNBOUND || cfru_single != 0) {
         if (!ewram) return 0;
         return read_unbound_enemy_party(ewram, ewram_size, config,
                                        have_battle_state ? &battle_state : NULL, out_snapshot);
@@ -4158,9 +4193,10 @@ bool pokemon_read_battle_stat_stages(
     uint8_t battler_index,
     int8_t out_stages[7]
 ) {
-    // This EWRAM-only API cannot reach Unbound's authoritative IWRAM gate. The H&S
-    // runtime ABI reader also deliberately remains unavailable for CFRU (including type3).
-    if (config && config->game_id == GAME_UNBOUND) return false;
+    // This EWRAM-only API cannot reach the authoritative IWRAM gate of Unbound or the captured
+    // CFRU ROMs. The H&S runtime ABI reader also deliberately remains unavailable for CFRU
+    // (including type3).
+    if (config && (config->game_id == GAME_UNBOUND || cfru_captured_single_flags(config) != 0)) return false;
     if (!ewram || !config_is_usable(config) || config->battle_mons_offset == 0 ||
         config->battle_mons_offset + ((size_t)(battler_index + 1) * config->battle_mons_size) > ewram_size) {
         return false;
@@ -4205,7 +4241,10 @@ bool pokemon_read_battle_stat_stages_gba(
     uint8_t battler_index,
     int8_t out_stages[7]
 ) {
-    if (!config || (config->game_id != GAME_UNBOUND && config->storage_layout != PKMN_STORAGE_ROWE_76)) {
+    // R.O.W.E., Unbound, and the captured CFRU ROMs keep stale gBattleMons after a battle, so their stages
+    // are only published behind the gMain.inBattle lifecycle gate.
+    if (!config || (config->game_id != GAME_UNBOUND && config->storage_layout != PKMN_STORAGE_ROWE_76 &&
+                    cfru_captured_single_flags(config) == 0)) {
         return pokemon_read_battle_stat_stages(ewram, ewram_size, config, battler_index, out_stages);
     }
 
@@ -4315,7 +4354,9 @@ uint8_t pokemon_read_battle_ui_state(
     size_t ewram_size,
     const GameMemoryConfig* config
 ) {
-    if (config && config->game_id == GAME_UNBOUND) return 0; // IWRAM gate unavailable
+    if (config && (config->game_id == GAME_UNBOUND || cfru_captured_single_flags(config) != 0)) {
+        return 0; // IWRAM gate unavailable
+    }
     if (!ewram || !config_is_usable(config) || config->battle_mons_offset == 0 ||
         config->battle_mons_offset + config->battle_mons_size > ewram_size) {
         return 0; // UNKNOWN

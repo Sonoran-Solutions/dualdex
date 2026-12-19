@@ -2673,9 +2673,8 @@ static void test_party_discovery_policy_assignments(void) {
                 radical_red->pokemon_storage_base_gba_address == 0x02029314 &&
                 radical_red->pokemon_storage_aslr_range == 4 &&
                 radical_red->pc_box_count == 25 && radical_red->pc_box_slots == 30 &&
-                radical_red->pc_box_mon_stride == 58 &&
-                radical_red->battle_mons_offset == 0,
-                "Radical Red 4.10 must use verified FireRed/CFRU party + SaveBlock1 + 25x30x58 PC Box and fail-closed battle");
+                radical_red->pc_box_mon_stride == 58,
+                "Radical Red 4.10 must use verified FireRed/CFRU party + SaveBlock1 + 25x30x58 PC Box");
 
     const GameMemoryConfig* gs_chronicles = pokemon_get_game_config(GAME_GS_CHRONICLES);
     TEST_ASSERT(gs_chronicles != NULL && gs_chronicles->player_party_policy == PARTY_DISCOVERY_AUTHORITATIVE_STATIC &&
@@ -2696,9 +2695,23 @@ static void test_party_discovery_policy_assignments(void) {
                 odyssey->pokemon_storage_ptr_gba_address == 0x03005010 &&
                 odyssey->pokemon_storage_base_gba_address == 0x02029314 &&
                 odyssey->pokemon_storage_aslr_range == 4 &&
-                odyssey->pc_box_count == 14 && odyssey->pc_box_slots == 30 && odyssey->pc_box_mon_stride == 80 &&
-                odyssey->battle_mons_offset == 0,
+                odyssey->pc_box_count == 14 && odyssey->pc_box_slots == 30 && odyssey->pc_box_mon_stride == 80,
                 "Pokemon Odyssey 4.1 must use verified CFRU party + SaveBlock1 + standard 14x30x80 PC Box");
+
+    // docs/CFRU_LIVE_BATTLE_EVIDENCE.md: 2-boot live Singles captures share Unbound's CFRU battle
+    // globals. gAbsentBattlerFlags is 0x02023D70, never gCurrentTurnActionNumber at 0x02023BE2.
+    const GameMemoryConfig* cfru_battle[] = {radical_red, odyssey};
+    for (size_t i = 0; i < sizeof(cfru_battle) / sizeof(cfru_battle[0]); i++) {
+        const GameMemoryConfig* c = cfru_battle[i];
+        TEST_ASSERT(c->battle_mons_offset == 0x23BE4 && c->battle_mons_size == 0x58 &&
+                    c->battle_mons_hp_offset == 0x28 && c->battle_mons_stat_stages_offset == 0x18 &&
+                    c->battlers_count_offset == 0x23BCC && c->battler_party_indexes_offset == 0x23BCE &&
+                    c->battler_positions_offset == 0x23BD6 && c->battle_type_flags_offset == 0x22B4C &&
+                    c->battle_outcome_offset == 0x23E8A && c->absent_battler_flags_offset == 0x23D70 &&
+                    c->main_struct_gba_address == 0x030030F0 && c->main_in_battle_byte_offset == 0x439 &&
+                    c->main_in_battle_bit == 1,
+                    "Radical Red 4.10 / Odyssey 4.1 battle globals must match the 2-boot live capture");
+    }
 
     // Exact-ROM getters and runtime observations now establish Unbound's static party authority.
     const GameMemoryConfig* unbound = pokemon_get_game_config(GAME_UNBOUND);

@@ -265,7 +265,7 @@ static const GameMemoryConfig CONFIG_GHOST_GREY = {
  * Notes:
  *   Profile promotes isVerified=true and memoryLayoutVerified=true after 2-boot party-loaded runtime capture (tools/rom-evidence/evidence/radical-red-4_10.json).
  *   PC storage uses CFRU 25-box x 30-slot x 58-byte CompressedPokemon across 4 fixed EWRAM segments (0..18 @ 0x02029318, 19..21 @ 0x0203CB44, 22..23 @ 0x02027434, 24 @ 0x02024638).
- *   Battle globals remain null until full battle-mode captures are verified (battleStateReadVerified=false).
+ *   Battle globals: CFRU addresses shared with Unbound, verified by a 2-boot (jitter=0,60) live trainer-single capture (gBattleTypeFlags 0xC), docs/CFRU_LIVE_BATTLE_EVIDENCE.md. gEnemyPartyCount stays 0 in battle; the reader names an enemy only in that captured mode.
  *   storage_layout stays PKMN_STORAGE_CFRU_UNVERIFIED so ability slot and shiny state remain fail-closed (UNKNOWN) without Unbound-specific assumptions.
  */
 static const GameMemoryConfig CONFIG_RADICAL_RED = {
@@ -276,6 +276,19 @@ static const GameMemoryConfig CONFIG_RADICAL_RED = {
     .enemy_party_offset = 0x2402C,
     // gEnemyPartyCount is the byte immediately after gPlayerPartyCount (src/pokemon.c:59-60); 0x24028 is the linker's .ALIGN(4) padding byte.
     .enemy_party_count_offset = 0x2402A,
+    .battle_mons_offset = 0x23BE4,
+    .battle_mons_size = 88,
+    .battle_mons_hp_offset = 0x28,
+    .battle_mons_stat_stages_offset = 0x18,
+    .battler_party_indexes_offset = 0x23BCE,
+    .battlers_count_offset = 0x23BCC,
+    .battle_type_flags_offset = 0x22B4C,
+    .battle_outcome_offset = 0x23E8A,
+    .battler_positions_offset = 0x23BD6,
+    .absent_battler_flags_offset = 0x23D70,
+    .main_struct_gba_address = 0x030030F0,
+    .main_in_battle_byte_offset = 0x439,
+    .main_in_battle_bit = 1,
     .save_block1_ptr_gba_address = 0x03005008,
     .save_block1_base_gba_address = 0x0202552C,
     .save_block1_aslr_range = 4,
@@ -920,7 +933,7 @@ static const GameMemoryConfig CONFIG_POKEMON_LAZARUS = {
  * Notes:
  *   Profile promotes isVerified=true and memoryLayoutVerified=true after 2-boot party-loaded runtime capture (tools/rom-evidence/evidence/gs-chronicles-2_7_6.json).
  *   PC storage uses CFRU 25-box x 30-slot x 58-byte CompressedPokemon across 4 fixed EWRAM segments (0..18 @ 0x02029318, 19..21 @ 0x0203CB44, 22..23 @ 0x02027434, 24 @ 0x02024638).
- *   Battle globals remain null until full battle-mode captures are verified (battleStateReadVerified=false).
+ *   Battle globals remain null: the wave-4 live battle capture reached no battle on this ROM (docs/CFRU_LIVE_BATTLE_EVIDENCE.md), so battleStateReadVerified stays false.
  *   storage_layout stays PKMN_STORAGE_CFRU_UNVERIFIED so ability slot and shiny state remain fail-closed (UNKNOWN) without Unbound-specific assumptions.
  */
 static const GameMemoryConfig CONFIG_GS_CHRONICLES = {
@@ -975,7 +988,7 @@ static const GameMemoryConfig CONFIG_GS_CHRONICLES = {
  *
  * Notes:
  *   Standard FireRed 14-box x 30-slot x 80-byte PC storage at fixed base 0x02029314 (ASLR patched to zero -> window 4) with unencrypted fixed-GAEM BoxPokemon.
- *   Battle globals remain null until full battle-mode captures are verified (battleStateReadVerified=false).
+ *   Battle globals: CFRU addresses shared with Unbound, verified by a 2-boot (jitter=0,60) live wild-single capture (gBattleTypeFlags 0x4), docs/CFRU_LIVE_BATTLE_EVIDENCE.md. gEnemyPartyCount stays 0 in battle; the reader names an enemy only in that captured mode.
  *   storage_layout stays PKMN_STORAGE_CFRU_UNVERIFIED so ability slot and shiny state remain fail-closed (UNKNOWN) without Unbound-specific assumptions.
  */
 static const GameMemoryConfig CONFIG_POKEMON_ODYSSEY = {
@@ -986,6 +999,19 @@ static const GameMemoryConfig CONFIG_POKEMON_ODYSSEY = {
     .enemy_party_offset = 0x2402C,
     // gEnemyPartyCount is the byte immediately after gPlayerPartyCount (src/pokemon.c:59-60); 0x24028 is the linker's .ALIGN(4) padding byte.
     .enemy_party_count_offset = 0x2402A,
+    .battle_mons_offset = 0x23BE4,
+    .battle_mons_size = 88,
+    .battle_mons_hp_offset = 0x28,
+    .battle_mons_stat_stages_offset = 0x18,
+    .battler_party_indexes_offset = 0x23BCE,
+    .battlers_count_offset = 0x23BCC,
+    .battle_type_flags_offset = 0x22B4C,
+    .battle_outcome_offset = 0x23E8A,
+    .battler_positions_offset = 0x23BD6,
+    .absent_battler_flags_offset = 0x23D70,
+    .main_struct_gba_address = 0x030030F0,
+    .main_in_battle_byte_offset = 0x439,
+    .main_in_battle_bit = 1,
     .save_block1_ptr_gba_address = 0x03005008,
     .save_block1_base_gba_address = 0x0202552C,
     .save_block1_aslr_range = 4,

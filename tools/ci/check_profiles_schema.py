@@ -49,7 +49,7 @@ BOOLEAN_FIELDS = (
 )
 
 BATTLE_READ_GUARD_IDS = (
-    "unbound",
+    "gs_chronicles",
 )
 
 
@@ -348,7 +348,7 @@ def verify_repository(root: Path) -> tuple[list[str], int]:
                     else:
                         seen_hashes[norm] = str(pid)
 
-    # Regression guard: unbound keeps battleStateReadVerified=false; vanilla & rowe keep interactive controls closed.
+    # Regression guard: gs_chronicles (no live battle capture) keeps battleStateReadVerified=false; vanilla & rowe keep interactive controls closed.
     for guarded_id in BATTLE_READ_GUARD_IDS:
         if guarded_id not in profiles_by_id:
             errors.append(f"Missing expected profile '{guarded_id}'")

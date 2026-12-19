@@ -18,6 +18,7 @@
   "sha256Hashes": ["7aa25bbf568f7cfcf6ee1cf2e9e6ff637350b3d0705c2375cabb6baa7d9739f7"],
   "isVerified": true,
   "memoryLayoutVerified": true,
+  "battleStateReadVerified": true,
   "battleUiVerified": false,
   "interactiveControlsVerified": false,
   "gameDataPackId": "unbound_exact"

@@ -16,7 +16,7 @@
   "notes": [
     "Profile promotes isVerified=true and memoryLayoutVerified=true after 2-boot party-loaded runtime capture (tools/rom-evidence/evidence/gs-chronicles-2_7_6.json).",
     "PC storage uses CFRU 25-box x 30-slot x 58-byte CompressedPokemon across 4 fixed EWRAM segments (0..18 @ 0x02029318, 19..21 @ 0x0203CB44, 22..23 @ 0x02027434, 24 @ 0x02024638).",
-    "Battle globals remain null until full battle-mode captures are verified (battleStateReadVerified=false).",
+    "Battle globals remain null: the wave-4 live battle capture reached no battle on this ROM (docs/CFRU_LIVE_BATTLE_EVIDENCE.md), so battleStateReadVerified stays false.",
     "storage_layout stays PKMN_STORAGE_CFRU_UNVERIFIED so ability slot and shiny state remain fail-closed (UNKNOWN) without Unbound-specific assumptions."
   ],
   "fields": {

@@ -485,7 +485,7 @@ class RomHackProfileTest {
                     assertTrue(result.mayReadLiveMemory)
                     val trust = RuntimeRomTrust.from(result, sha)
                     assertTrue(trust.mayReadLiveMemory)
-                    assertFalse(trust.mayReadBattleState)
+                    assertTrue("Unbound live battle reads verified across 2 jittered boots", trust.mayReadBattleState)
                     assertSame(UnboundDataPack, GameDataPackRegistry.getForProfile(result.profile, sha))
                     val capability = CalcCapabilityPolicy.capabilityFor(result.profile)
                     assertNotNull(capability)
@@ -666,7 +666,7 @@ class RomHackProfileTest {
         assertFalse("rowe must keep interactiveControlsVerified=false", byId.getValue("rowe").interactiveControlsVerified)
         for (guardedId in listOf(
             "vanilla_leafgreen", "vanilla_ruby",
-            "vanilla_sapphire", "emerald_legacy", "emerald_kaizo", "unbound"
+            "vanilla_sapphire", "emerald_legacy", "emerald_kaizo", "gs_chronicles"
         )) {
             val guarded = byId.getValue(guardedId)
             assertFalse("$guardedId must keep battleStateReadVerified=false", guarded.battleStateReadVerified)

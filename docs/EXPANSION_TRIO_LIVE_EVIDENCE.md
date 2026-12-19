@@ -34,13 +34,16 @@ Method: Thumb literal-pool census and disassembly of `SetSaveBlocksPointers` /
 | `moveSelectionVerified`, `partyCursorVerified`, `interactiveControlsVerified` | `false` | `false` | `false` | Interactive battle controls remain fail-closed |
 | PC Box (`14 × 30 × 80B` Expansion) | **`PC_BOX_AVAILABLE`** | **`PC_BOX_AVAILABLE`** | **`PC_BOX_AVAILABLE`** | Section 5 (14/14 boxes, 2 boots; `occupied_slots: 0` in new-game runs) |
 
-Not verified and kept fail-closed for all three: trainer battles, Doubles/Multi,
-interactive battle controls (`moveSelectionVerified` / `partySwitchVerified` / `interactiveControlsVerified`),
-`gBattleStruct`, `SaveBlock1` flags/badges, and `SaveBlock3`.
+Not verified and kept fail-closed: Pokemon Lazarus trainer battles (custom early overworld has no
+trainer battle before story progression), Doubles/Multi on all three, interactive battle controls
+(`moveSelectionVerified` / `partySwitchVerified` / `interactiveControlsVerified`), `gBattleStruct`,
+`SaveBlock1` flags/badges, and `SaveBlock3`.
 Live-battle calculator reads (`pokemon_read_live_battler_state_gba`) are positively gated to
-2-boot-verified `BATTLE_KIND_WILD_SINGLE` only (Section 3a) and fail closed on any non-zero
-terrain/room (`gFieldStatuses`), non-screen defender side status (`gSideStatuses`), volatile
-(`gStatuses3`/`gStatuses4`), unmodelled weather, or fainted battler (`hp == 0`).
+2-boot-verified `BATTLE_KIND_WILD_SINGLE` + `BATTLE_KIND_TRAINER_SINGLE` on Emerald Imperium and
+Emerald Seaglass, and `BATTLE_KIND_WILD_SINGLE` only on Pokemon Lazarus (Sections 3a–3b). They fail
+closed on any non-zero terrain/room (`gFieldStatuses`), non-screen defender side status
+(`gSideStatuses`), volatile (`gStatuses3`/`gStatuses4`), unmodelled weather bitmasks, or fainted
+battler (`hp == 0`).
 
 ---
 
@@ -127,21 +130,62 @@ battle-global field/side/volatile words (recorded in each manifest under
 
 | Symbol / Table | Imperium 1.3.1 | Seaglass 3.0 | Lazarus 2.0 |
 |---|---|---|---|
-| `gBattleWeather` (`u16`) | `0x02000580` (107 hits) | `0x02000578` (98 hits) | `0x02000580` (99 hits) |
-| `gFieldStatuses` (`u32`) | `0x02000584` (97 hits) | `0x0200057C` (91 hits) | `0x02000584` (85 hits) |
+| `gBattleWeather` (`u16`) | `0x02000754` (`TryChangeWeather` `0x080BC01C`) | `0x0200074C` (`TryChangeWeather` `0x080C11C8`) | `0x02000754` (`TryChangeWeather` `0x080C2150`) |
+| `gFieldStatuses` (`u32`) | `0x02000874` (`TryChangeTerrain` `0x080A2FEA`) | `0x02000868` (`TryChangeTerrain` `0x080A8D60`) | `0x02000870` (`TryChangeTerrain` `0x080A9B66`) |
 | `gSideStatuses[2]` (`u32`, stride 4) | `0x0200058C` (75 hits) | `0x02000584` (73 hits) | `0x0200058C` (72 hits) |
 | `gStatuses3[4]` (`u32`, stride 4) | `0x020005D4` (154 hits) | `0x020005CC` (143 hits) | `0x020005D4` (142 hits) |
 | `gStatuses4[4]` (`u32`, stride 4) | `0x020005E4` (30 hits) | `0x020005DC` (26 hits) | `0x020005E4` (29 hits) |
 | ROM ability table (stride 28) | `0x087134A0` (`32/32`) | `0x086E15B0` (`32/32`) | `0x088DD968` (`31/32`; ID `47` custom -> fail-closed) |
 
-All five field/side/volatile globals read `0` across both boots on all three ROMs (Imperium and
-Lazarus observed `gBattleTypeFlags = 0x04` wild single; Seaglass's first wild encounter observed
-`0x14` = `WILD_SINGLE | FIRST_BATTLE`). `pokemon_read_live_battler_state_gba()` is restricted
-strictly to `BATTLE_KIND_WILD_SINGLE` on all three hacks (Trainer Single and Doubles fail closed),
-enforces `hp > 0`, and `CalcRequestBoundary` rebinds defender Reflect/Light Screen authoritatively
-while failing closed on ANY non-zero `gBattleWeather` (until non-zero weather bitmasks are captured
-live per ROM), any non-zero `gFieldStatuses` / `gStatuses3` / `gStatuses4`, non-screen defender
-side statuses, or moves absent from live `moves[4]`.
+### 3b. Wave 6 `gBattleWeather` / `gFieldStatuses` Correction, Weather Bitmasks, and 2-Boot `TRAINER_SINGLE` Proof
+
+Recorded under `wave6_weather_bitmasks_and_trainer_verification` in each manifest:
+
+- **PR #254 offset fix & 2-site `gFieldStatuses` corroboration:** Capstone Thumb disassembly of
+  `TryChangeWeather`, `sWeatherTable`, `ClearWeather`, and `TryChangeTerrain` revealed that PR #254's
+  initial addresses (`0x02000580`/`0x02000584` on Imperium & Lazarus, `0x02000578`/`0x0200057C` on
+  Seaglass) were `gMoveResultFlags` (tested against `0x29 = MOVE_RESULT_NO_EFFECT`) and `gHitMarker`
+  (observed non-zero `0x2000400`/`0x2000000` during Turn 1 on all three ROMs, plus `0x4` in
+  `gMoveResultFlags` on Lazarus `jitter = 0`), while `gSideStatuses`, `gStatuses3`, and `gStatuses4`
+  were exact. Each ROM's true `gFieldStatuses` (`100`/`100`/`108` ROM literal-pool hits) is
+  independently corroborated at two separate functions: `TryChangeTerrain` (`0x080BC096` / `0x080C1242` /
+  `0x080C21D2`, clearing `~TERRAIN_ANY = 0xFFFFEC3F`) and the terrain-setting move command
+  (`0x080A2FEA` / `0x080A8D60` / `0x080A9B66`, testing `0x0080`/`0x0100`/`0x0200` and clearing
+  `0xFFFFEC3F`). Imperium's `+4` delta relative to Lazarus (`0x02000874` vs `0x02000870`) is caused
+  by 4 extra EWRAM bytes between `gBattleWeather` (`0x02000754`) and the `gBattleStruct` pointer
+  (`0x02000830` vs `0x0200082C`), which shifts `gBattleStruct`, `gActionSelectionCursor` (`0x840` vs
+  `0x83C`), `gMoveSelectionCursor` (`0x844` vs `0x840`), and `gFieldStatuses` uniformly by `+4`
+  while keeping `gFieldStatuses - gActionSelectionCursor == +0x34` identical across all three builds.
+  Rewiring to the ROM-proven offsets eliminated Turn-1 false refusals (`battle_weather == 0`,
+  `field_statuses == 0` before and after Turn 1 across both boots).
+- **ROM-disassembly-proven `gBattleWeather` bitmasks (`ROM_DISASM_VERIFIED_CLEAR_LIVE_BASELINE`):**
+  All three builds share identical 6-byte `sWeatherTable` records `{u16 temp, u16 perm, u16 rock}`
+  (`0x085221BC` Imperium, `0x084F8F54` Seaglass, `0x085A94DC` Lazarus): `[1]` Rain `0x0001`/`0x0004`
+  (Damp Rock `69`), `[2]` Sun `0x0040`/`0x0080` (Heat Rock `71`), `[3]` Sandstorm `0x0010`/`0x0020`
+  (Smooth Rock `74`), `[4]` Hail `0x0200`/`0x0400` (`72`), `[5]` Primal Sun `0x0100`, `[6]` Primal
+  Rain `0x0008`, `[7]` Strong Winds `0x0800` (`TryChangeWeather` primal guard `0x00000908`), `[8]`
+  Snow `0x1000`/`0x2000` (`72`), `[9]` Fog `0x4000`/`0x8000` — corroborated by `ClearWeather`
+  (`0x08096634` / `0x0809B9F8` / `0x0809C9A0`) testing `0x000F` Rain, `0x0030` Sand, `0x01C0` Sun,
+  `0x0600` Hail, `0x0800` Strong Winds, `0x3000` Snow, and `0x4000`/`0x8000` Fog. `CalcRequestBoundary`
+  (`EXPANSION_1BASED`) accepts only exact single-bit ordinary weather: `0x0000` (clear), `0x0001`
+  (`Rain`), `0x0010` (`Sand`), and `0x0040` (`Sun`), failing closed (`FIELD_CONDITION_NOT_MODELLED`)
+  on Downpour (`0x0002`), Permanent (`0x0004`/`0x0020`/`0x0080`), Primal (`0x0008`/`0x0100`), Hail
+  (`0x0200`/`0x0400`), Strong Winds (`0x0800`), Snow (`0x1000`/`0x2000`), Fog (`0x4000`/`0x8000`),
+  overworld two-bit pairs (`0x0005`/`0x0030`/`0x00C0`), and any multi-bit mask.
+- **2-boot (`jitter = 0, 60`) `TRAINER_SINGLE` live-battler ABI proof (Imperium & Seaglass):**
+  Both jittered boots walked Route 101 -> Oldale -> Route 103 `(0, 18, 9, 3)` and triggered Rival
+  May (`gBattleTypeFlags = 0x0C`, `BATTLE_KIND_TRAINER_SINGLE`). Production
+  `pokemon_read_live_battler_state_gba()` returned `LIVE_BATTLER_OBSERVED` for both player and
+  opponent pre- and post-Turn-1 (Imperium: Charmander `4` vs Mudkip `258`, enemy HP `20 -> 16`;
+  Seaglass: Torchic `255` vs Mudkip `258`, enemy HP `20 -> 16`), with valid `moves[4]`, `ability`,
+  1-based `types`, `hp/max_hp`, `pid`/`otid`, and `battle_weather == field_statuses == side_status ==
+  statuses3 == statuses4 == 0`. `pokemon_read_live_battler_state_gba()` now allows
+  `BATTLE_KIND_WILD_SINGLE || BATTLE_KIND_TRAINER_SINGLE` on Imperium and Seaglass (accepted
+  residual: `classify_battle_kind` accepts non-multi/link/partner trainer single flag combinations
+  such as `0x08` and `0x0C` while rejecting Doubles `0x01`, Link `0x02`, Multi `0x40`, Two-Opponents
+  `0x8000`, and In-Game Partner `0x00400000`), while keeping Pokemon Lazarus strictly
+  `BATTLE_KIND_WILD_SINGLE`-only (re-verified across 2 boots pre- and post-Turn-1 with the corrected
+  `gBattleWeather`/`gFieldStatuses` offsets).
 
 ---
 
@@ -205,9 +249,10 @@ PR #244.
 
 - `gamedata/gen3/{emerald_imperium,emerald_seaglass,pokemon_lazarus}.json` declare the verified
   location, battle lifecycle, read-only Battle UI + cursors, `14 × 30 × 80B` Expansion PC Box, and
-  live-battle field/side/volatile fields (`native/src/gamedata_configs_gen.h` regenerated), and
-  `native/src/pokemon_reader.c` implements `pokemon_read_live_battler_state_gba()` gated strictly to
-  `BATTLE_KIND_WILD_SINGLE` for these three hacks.
+  ROM-disassembly-proven live-battle field/side/volatile fields (`native/src/gamedata_configs_gen.h`
+  regenerated), and `native/src/pokemon_reader.c` implements `pokemon_read_live_battler_state_gba()`
+  gated to `BATTLE_KIND_WILD_SINGLE || BATTLE_KIND_TRAINER_SINGLE` on Imperium and Seaglass and
+  `BATTLE_KIND_WILD_SINGLE` on Lazarus.
 - `app/src/main/assets/profiles/{emerald_imperium,emerald_seaglass,pokemon_lazarus}.json` set
   `battleStateReadVerified: true`, `battleUiVerified: true`, `commandCursorVerified: true`, and
   `moveCursorVerified: true`, keeping `moveSelectionVerified`, `partyCursorVerified`, and
@@ -222,6 +267,6 @@ PR #244.
 
 ## 7. Remaining Gates
 
-- Trainer and Doubles/Multi captures before relying on kinds other than `WILD_SINGLE`.
+- Pokemon Lazarus Trainer Singles capture (once story progression reaches a trainer) and Doubles/Multi captures on all three builds.
 - Interactive battle controls (`moveSelectionVerified`, `partySwitchVerified`, `interactiveControlsVerified`).
 - Live occupied-PC-box capture (post-deposit) when available on real saves.

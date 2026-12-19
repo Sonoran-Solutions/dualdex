@@ -106,9 +106,17 @@ object CalcLiveFieldResolver {
      * - [LiveBattlerTypeEncoding.CFRU]: `SOURCE_APPROXIMATE` exact single-bit ordinary Rain
      *   (`0x0001`), Sand (`0x0008`, refused on Pokémon Odyssey where Sand is unmodelled), and
      *   Sun (`0x0020`); all other non-zero masks fail closed.
-     * - All other encodings ([LiveBattlerTypeEncoding.EXPANSION_1BASED],
-     *   [LiveBattlerTypeEncoding.ROWE_0BASED], [LiveBattlerTypeEncoding.UNKNOWN], etc.): fail
-     *   closed on ANY `battleWeather != 0` until non-zero live weather captures pin bitmasks per ROM.
+     * - [LiveBattlerTypeEncoding.EXPANSION_1BASED]: ROM-disassembly-proven `TryChangeWeather` /
+     *   `sWeatherTable` exact single-bit ordinary Rain (`0x0001`), Sand (`0x0010`), and Sun
+     *   (`0x0040`); Downpour (`0x0002`), Permanent (`0x0004`/`0x0020`/`0x0080`), Primal
+     *   (`0x0008`/`0x0100`), Hail (`0x0200`/`0x0400`), Strong Winds (`0x0800`), Snow
+     *   (`0x1000`/`0x2000`), Fog (`0x4000`/`0x8000`), and multi-bit masks fail closed.
+     * - [LiveBattlerTypeEncoding.ROWE_0BASED]: ROM-disassembly-proven `TryChangeWeather` /
+     *   `sWeatherTable` exact single-bit ordinary Rain (`0x0001`), Sand (`0x0008`), and Sun
+     *   (`0x0020`); Downpour (`0x0002`), Permanent (`0x0004`/`0x0010`/`0x0040`), Hail
+     *   (`0x0080`/`0x0100`), Primal (`0x0200`/`0x0400`), Strong Winds (`0x0800`), and multi-bit
+     *   masks fail closed.
+     * - [LiveBattlerTypeEncoding.UNKNOWN] / other: fails closed on any non-zero `battleWeather`.
      */
     fun resolveNonHns(
         profile: RomHackProfile,
@@ -164,9 +172,30 @@ object CalcLiveFieldResolver {
                 0x0020 -> LiveWeatherStatus.MODELLED to "Sun"
                 else -> LiveWeatherStatus.UNMODELLED to null
             }
-            // pokeemerald-expansion & R.O.W.E. use distinct gBattleWeather bit positions
-            // (e.g. 0x08/0x18 Sun, 0x20 Sandstorm); fail closed on ANY non-zero weather until
-            // non-zero live weather captures pin exact bitmasks per ROM.
+            // Expansion Trio (Imperium 1.3.1, Seaglass 3.0, Lazarus 2.0): ROM-disassembly-proven
+            // TryChangeWeather / sWeatherTable exact single-bit ordinary Rain (0x0001), Sand
+            // (0x0010), and Sun (0x0040). Downpour (0x0002), Permanent (0x0004/0x0020/0x0080),
+            // Primal Rain/Sun (0x0008/0x0100), Hail (0x0200/0x0400), Strong Winds (0x0800),
+            // Snow (0x1000/0x2000), Fog (0x4000/0x8000), and multi-bit masks fail closed.
+            LiveBattlerTypeEncoding.EXPANSION_1BASED -> when (weatherBits) {
+                0 -> LiveWeatherStatus.CLEAR to null
+                0x0001 -> LiveWeatherStatus.MODELLED to "Rain"
+                0x0010 -> LiveWeatherStatus.MODELLED to "Sand"
+                0x0040 -> LiveWeatherStatus.MODELLED to "Sun"
+                else -> LiveWeatherStatus.UNMODELLED to null
+            }
+            // R.O.W.E. v2.1.9.1: ROM-disassembly-proven TryChangeWeather (0x0804B318) /
+            // sWeatherTable (0x0842C726) exact single-bit ordinary Rain (0x0001), Sand (0x0008),
+            // and Sun (0x0020). Downpour (0x0002), Permanent (0x0004/0x0010/0x0040), Hail
+            // (0x0080/0x0100), Primal Sun/Rain (0x0200/0x0400), Strong Winds (0x0800), and
+            // multi-bit masks fail closed.
+            LiveBattlerTypeEncoding.ROWE_0BASED -> when (weatherBits) {
+                0 -> LiveWeatherStatus.CLEAR to null
+                0x0001 -> LiveWeatherStatus.MODELLED to "Rain"
+                0x0008 -> LiveWeatherStatus.MODELLED to "Sand"
+                0x0020 -> LiveWeatherStatus.MODELLED to "Sun"
+                else -> LiveWeatherStatus.UNMODELLED to null
+            }
             else -> if (weatherBits == 0) {
                 LiveWeatherStatus.CLEAR to null
             } else {

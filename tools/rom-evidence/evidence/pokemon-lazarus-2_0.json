@@ -2058,12 +2058,12 @@
     },
     "field_side_volatile_globals": {
       "gBattleWeather": {
-        "address": "0x02000580",
-        "rom_hits": 99
+        "address": "0x02000754",
+        "proof": "Capstone Thumb disassembly of TryChangeWeather (0x080C2150), sWeatherTable (0x085A94DC), ClearWeather (0x0809C9A0); replaces PR #254 gMoveResultFlags (0x02000580)"
       },
       "gFieldStatuses": {
-        "address": "0x02000584",
-        "rom_hits": 85
+        "address": "0x02000870",
+        "proof": "Capstone Thumb disassembly of TryChangeTerrain (~TERRAIN_ANY 0xFFFFEC3F clear at 0x080A9B66); replaces PR #254 gHitMarker (0x02000584)"
       },
       "gSideStatuses": {
         "address": "0x0200058C",
@@ -2230,6 +2230,322 @@
           "item": 0,
           "status1": 0
         }
+      }
+    }
+  },
+  "wave6_weather_bitmasks_and_trainer_verification": {
+    "method": "Capstone Thumb ROM disassembly (TryChangeWeather / sWeatherTable / ClearWeather / TryChangeTerrain) + 2-boot jitter=0,60 production pokemon_read_live_battler_state_gba() verification (pre + post Turn 1); sanitized numeric outputs only",
+    "weather_disassembly_proof": {
+      "TryChangeWeather": "0x080C2150",
+      "sWeatherTable": "0x085A94DC",
+      "ClearWeather": "0x0809C9A0",
+      "TryChangeTerrain_clear_site": "0x080A9B66",
+      "gBattleWeather": "0x02000754",
+      "gFieldStatuses": "0x02000870",
+      "replaced_pr254_gMoveResultFlags": "0x02000580",
+      "replaced_pr254_gHitMarker": "0x02000584",
+      "proof_tier": "ROM_DISASM_VERIFIED_CLEAR_LIVE_BASELINE",
+      "ordinary_single_bit_allowlist": {
+        "clear": "0x0000",
+        "Rain": "0x0001",
+        "Sand": "0x0010",
+        "Sun": "0x0040"
+      },
+      "fail_closed_masks": {
+        "B_WEATHER_RAIN_DOWNPOUR": "0x0002",
+        "B_WEATHER_RAIN_PERMANENT": "0x0004",
+        "B_WEATHER_RAIN_PRIMAL": "0x0008",
+        "B_WEATHER_SANDSTORM_PERMANENT": "0x0020",
+        "B_WEATHER_SUN_PERMANENT": "0x0080",
+        "B_WEATHER_SUN_PRIMAL": "0x0100",
+        "B_WEATHER_HAIL_TEMPORARY_OR_PERMANENT": "0x0200 / 0x0400",
+        "B_WEATHER_STRONG_WINDS": "0x0800",
+        "B_WEATHER_SNOW_TEMPORARY_OR_PERMANENT": "0x1000 / 0x2000",
+        "B_WEATHER_FOG_TEMPORARY_OR_PERMANENT": "0x4000 / 0x8000"
+      },
+      "sWeatherTable_record_stride_bytes": 6,
+      "sWeatherTable_decoded_entries": [
+        {
+          "index": 0,
+          "temp": "0x0000",
+          "perm": "0x0000",
+          "rock_hold_effect": 0,
+          "meaning": "NONE"
+        },
+        {
+          "index": 1,
+          "temp": "0x0001",
+          "perm": "0x0004",
+          "rock_hold_effect": 69,
+          "meaning": "RAIN (Damp Rock)"
+        },
+        {
+          "index": 2,
+          "temp": "0x0040",
+          "perm": "0x0080",
+          "rock_hold_effect": 71,
+          "meaning": "SUN (Heat Rock)"
+        },
+        {
+          "index": 3,
+          "temp": "0x0010",
+          "perm": "0x0020",
+          "rock_hold_effect": 74,
+          "meaning": "SANDSTORM (Smooth Rock)"
+        },
+        {
+          "index": 4,
+          "temp": "0x0200",
+          "perm": "0x0400",
+          "rock_hold_effect": 72,
+          "meaning": "HAIL (Icy Rock)"
+        },
+        {
+          "index": 5,
+          "temp": "0x0100",
+          "perm": "0x0100",
+          "rock_hold_effect": 71,
+          "meaning": "SUN_PRIMAL (Desolate Land)"
+        },
+        {
+          "index": 6,
+          "temp": "0x0008",
+          "perm": "0x0008",
+          "rock_hold_effect": 69,
+          "meaning": "RAIN_PRIMAL (Primordial Sea)"
+        },
+        {
+          "index": 7,
+          "temp": "0x0800",
+          "perm": "0x0800",
+          "rock_hold_effect": 0,
+          "meaning": "STRONG_WINDS (Delta Stream)"
+        },
+        {
+          "index": 8,
+          "temp": "0x1000",
+          "perm": "0x2000",
+          "rock_hold_effect": 72,
+          "meaning": "SNOW (Icy Rock)"
+        },
+        {
+          "index": 9,
+          "temp": "0x4000",
+          "perm": "0x8000",
+          "rock_hold_effect": 0,
+          "meaning": "FOG"
+        }
+      ],
+      "TryChangeWeather_literal_pool": {
+        "gBattleWeather": {
+          "literal_addr": "0x080C21BC",
+          "value": "0x02000754"
+        },
+        "B_WEATHER_PRIMAL_ANY": {
+          "literal_addr": "0x080C21C0",
+          "value": "0x00000908"
+        },
+        "sWeatherTable": {
+          "literal_addr": "0x080C21C4",
+          "value": "0x085A94DC"
+        },
+        "gBattleScripting_or_timers": {
+          "literal_addr": "0x080C21C8",
+          "value": "0x02000758"
+        }
+      },
+      "ClearWeather_literal_pool": {
+        "gBattleWeather": {
+          "literal_addr": "0x0809C9F8",
+          "value": "0x02000754"
+        },
+        "gBattleCommunication": {
+          "literal_addr": "0x0809C9FC",
+          "value": "0x02000698"
+        }
+      },
+      "ClearWeather_category_masks": {
+        "rain_any": "0x000F (lsls #0x1c; bne -> bits 0..3)",
+        "sandstorm_any": "0x0030 (movs #0x30; tst -> bits 4..5)",
+        "sun_any": "0x01C0 (0x30 + 0x91 + 0xFF = 0x1C0; tst -> bits 6..8)",
+        "hail_any": "0x0600 (0xC0 << 3; tst -> bits 9..10)",
+        "strong_winds": "0x0800 (lsls #0x14; bmi -> bit 11)",
+        "snow_any": "0x3000 (0xC0 << 6; tst -> bits 12..13)",
+        "fog_any": "0x4000 / 0x8000 (cmp 0x80 << 7 -> bits 14..15)",
+        "primal_guard_in_TryChangeWeather": "0x00000908 (0x0008 | 0x0100 | 0x0800)"
+      },
+      "gFieldStatuses_corroboration": {
+        "address": "0x02000870",
+        "rom_literal_hits": 108,
+        "site_a_TryChangeTerrain": {
+          "func": "0x080C21CC",
+          "load_insn": "0x080C21D2",
+          "literal_addr": "0x080C2234",
+          "not_terrain_any_literal": "0x080C2240",
+          "not_terrain_any_mask": "0xFFFFEC3F"
+        },
+        "site_b_terrain_move_cmd": {
+          "load_insn": "0x080A9B66",
+          "literal_addr": "0x080A9BB0",
+          "not_terrain_any_literal": "0x080A9BBC",
+          "tested_terrain_bits": [
+            "0x0080",
+            "0x0100",
+            "0x0200"
+          ]
+        },
+        "action_cursor_delta": "+0x34 (0x02000870 - 0x0200083C)",
+        "gBattleStruct_ptr": "0x0200082C"
+      }
+    },
+    "allowed_battle_kinds": [
+      "WILD_SINGLE"
+    ],
+    "capture_kind": "WILD_SINGLE_OFFSET_REVERIFY",
+    "boots": {
+      "jitter_0": {
+        "loc": [
+          0,
+          57,
+          32,
+          28
+        ],
+        "battle_type_flags": "0x4",
+        "battle_kind": 1,
+        "pre_turn1": {
+          "player": {
+            "species": 728,
+            "ability": 67,
+            "types": [
+              12,
+              12,
+              10
+            ],
+            "moves": [
+              1,
+              55,
+              45,
+              0
+            ],
+            "hp": 21,
+            "max_hp": 21,
+            "level": 5,
+            "weather": 0,
+            "field_statuses": 0,
+            "side_status": 0,
+            "statuses3": 0,
+            "statuses4": 0,
+            "pid_nonzero": true,
+            "otid_nonzero": true
+          },
+          "enemy": {
+            "species": 580,
+            "ability": 145,
+            "types": [
+              12,
+              3,
+              10
+            ],
+            "moves": [
+              55,
+              346,
+              0,
+              0
+            ],
+            "hp": 17,
+            "max_hp": 17,
+            "level": 3,
+            "weather": 0,
+            "field_statuses": 0,
+            "side_status": 0,
+            "statuses3": 0,
+            "statuses4": 0,
+            "pid_nonzero": true,
+            "otid_nonzero": true
+          }
+        },
+        "post_turn1_returned_to_action_menu": true,
+        "post_turn1_player_weather": 0,
+        "post_turn1_player_field_statuses": 0,
+        "post_turn1_enemy_hp": 9,
+        "legacy_pr254_gMoveResultFlags_nonzero_seen": [
+          "0x4"
+        ],
+        "legacy_pr254_gHitMarker_nonzero_seen": [
+          "0x2000400",
+          "0x2000000"
+        ]
+      },
+      "jitter_60": {
+        "loc": [
+          0,
+          57,
+          32,
+          27
+        ],
+        "battle_type_flags": "0x4",
+        "battle_kind": 1,
+        "pre_turn1": {
+          "player": {
+            "species": 728,
+            "ability": 67,
+            "types": [
+              12,
+              12,
+              10
+            ],
+            "moves": [
+              1,
+              55,
+              45,
+              0
+            ],
+            "hp": 20,
+            "max_hp": 20,
+            "level": 5,
+            "weather": 0,
+            "field_statuses": 0,
+            "side_status": 0,
+            "statuses3": 0,
+            "statuses4": 0,
+            "pid_nonzero": true,
+            "otid_nonzero": true
+          },
+          "enemy": {
+            "species": 731,
+            "ability": 51,
+            "types": [
+              1,
+              3,
+              10
+            ],
+            "moves": [
+              64,
+              45,
+              0,
+              0
+            ],
+            "hp": 15,
+            "max_hp": 15,
+            "level": 3,
+            "weather": 0,
+            "field_statuses": 0,
+            "side_status": 0,
+            "statuses3": 0,
+            "statuses4": 0,
+            "pid_nonzero": true,
+            "otid_nonzero": true
+          }
+        },
+        "post_turn1_returned_to_action_menu": true,
+        "post_turn1_player_weather": 0,
+        "post_turn1_player_field_statuses": 0,
+        "post_turn1_enemy_hp": 9,
+        "legacy_pr254_gMoveResultFlags_nonzero_seen": [],
+        "legacy_pr254_gHitMarker_nonzero_seen": [
+          "0x2000400",
+          "0x2000000"
+        ]
       }
     }
   }

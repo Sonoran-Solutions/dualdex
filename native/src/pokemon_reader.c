@@ -4717,19 +4717,19 @@ bool pokemon_read_live_battler_state_gba(
     }
 
     // Positive per-game Singles battle-kind allowlist matching 2-boot evidence:
-    //   - Unbound / GS Chronicles / Odyssey / Expansion Trio: WILD_SINGLE only
-    //   - Radical Red / R.O.W.E. 2.1.9.1: WILD_SINGLE or TRAINER_SINGLE
+    //   - Unbound / GS Chronicles / Odyssey / Pokemon Lazarus: WILD_SINGLE only
+    //   - Radical Red / Emerald Imperium / Emerald Seaglass / R.O.W.E. 2.1.9.1: WILD_SINGLE or TRAINER_SINGLE
     bool kind_allowed = false;
     switch (config->game_id) {
         case GAME_UNBOUND:
         case GAME_GS_CHRONICLES:
         case GAME_POKEMON_ODYSSEY:
-        case GAME_EMERALD_IMPERIUM:
-        case GAME_EMERALD_SEAGLASS:
         case GAME_POKEMON_LAZARUS:
             kind_allowed = (battle.kind == BATTLE_KIND_WILD_SINGLE);
             break;
         case GAME_RADICAL_RED:
+        case GAME_EMERALD_IMPERIUM:
+        case GAME_EMERALD_SEAGLASS:
         case GAME_ROWE_2_1_9_1:
             kind_allowed = (battle.kind == BATTLE_KIND_WILD_SINGLE ||
                             battle.kind == BATTLE_KIND_TRAINER_SINGLE);

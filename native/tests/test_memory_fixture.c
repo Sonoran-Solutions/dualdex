@@ -109,9 +109,10 @@ static void synthetic(unsigned layout) {
         put16(ewram + 0x420, 1001); put16(ewram + 0x420 + 0x2A, 31);
         put16(ewram + 0x420 + 0x88, 19); put16(ewram + 0x420 + 0x88 + 0x2A, 22);
     } else {
-        /* Pin the CURRENT vanilla location fallback, not a verified SaveBlock pointer. */
-        location(layouts[layout].party - (layout == 0 ? 0x38 : 0x238), false);
         const GameMemoryConfig* cfg = pokemon_get_game_config(layouts[layout].game);
+        put32(iwram + (cfg->save_block1_ptr_gba_address - DUALDEX_GBA_IWRAM_BASE),
+              cfg->save_block1_base_gba_address + 4u);
+        location((cfg->save_block1_base_gba_address - DUALDEX_GBA_EWRAM_BASE) + 4u, false);
         iwram[(cfg->main_struct_gba_address - DUALDEX_GBA_IWRAM_BASE) + cfg->main_in_battle_byte_offset] =
             (uint8_t)(1u << cfg->main_in_battle_bit);
         ewram[cfg->battlers_count_offset] = 2;
@@ -311,10 +312,13 @@ static void test_unsupported(void) {
 static void test_pc_box_replay(void) {
     const struct { GbaGameId game; uint32_t pointer, base; } pcs[] = {
         {GAME_FIRERED, 0x5010, 0x29314},
-        {GAME_EMERALD, 0x5D94, 0x29808}
+        {GAME_LEAFGREEN, 0x5010, 0x29314},
+        {GAME_EMERALD, 0x5D94, 0x29808},
+        {GAME_EMERALD_LEGACY, 0x5F74, 0x2982C},
+        {GAME_EMERALD_KAIZO, 0x5D94, 0x29808}
     };
     for (size_t i = 0; i < sizeof(pcs) / sizeof(pcs[0]); i++) {
-        synthetic((unsigned)i);
+        synthetic((pcs[i].game == GAME_FIRERED || pcs[i].game == GAME_LEAFGREEN) ? 0u : 1u);
         const uint32_t base = pcs[i].base + 124;
         put32(iwram + pcs[i].pointer, DUALDEX_GBA_EWRAM_BASE + base);
         ewram[base] = 13;
@@ -626,7 +630,7 @@ static void test_vanilla_battle_ui_and_lifecycle(void) {
 }
 
 static void test_wave2_vanilla_inplace_replay(void) {
-    /* 1. Ruby V1.1 & Sapphire Rev 2: authoritative IWRAM parties + static EWRAM SaveBlock1. */
+    /* 1. Ruby V1.1 & Sapphire Rev 2: authoritative IWRAM parties, static SaveBlock1, live battle + UI. */
     const GbaGameId rs_games[] = {GAME_RUBY, GAME_SAPPHIRE};
     for (size_t g = 0; g < sizeof(rs_games) / sizeof(rs_games[0]); g++) {
         const GameMemoryConfig* cfg = pokemon_get_game_config(rs_games[g]);
@@ -637,6 +641,11 @@ static void test_wave2_vanilla_inplace_replay(void) {
         CHECK(cfg->enemy_party_count_gba_address == 0x030045B8u);
         CHECK(cfg->save_block1_base_gba_address == 0x02025734u);
         CHECK(cfg->save_block1_ptr_gba_address == 0u);
+        CHECK(cfg->battle_mons_offset == 0x24A80u);
+        CHECK(cfg->main_struct_gba_address == 0x03001770u);
+        CHECK(cfg->main_in_battle_byte_offset == 0x43Du && cfg->main_in_battle_bit == 1u);
+        CHECK(cfg->action_selection_cursor_gba_address == 0x02024E60u);
+        CHECK(cfg->move_selection_cursor_gba_address == 0x02024E64u);
 
         memset(ewram, 0, sizeof(ewram));
         memset(iwram, 0, sizeof(iwram));
@@ -645,6 +654,8 @@ static void test_wave2_vanilla_inplace_replay(void) {
         iwram[0x45B8u] = 1;
         mon(iwram + 0x45C0u, 261 /* Poochyena */, false);
         location(0x25734u, false);
+        vanilla_write_battle_mon(ewram + cfg->battle_mons_offset, 258, 18, NULL);
+        vanilla_write_battle_mon(ewram + cfg->battle_mons_offset + 88, 261, 14, NULL);
         write_pair();
         CHECK(memory_fixture_load(&fixture, regions, 2) == FIXTURE_OK);
         pokemon_reader_reset();
@@ -657,10 +668,19 @@ static void test_wave2_vanilla_inplace_replay(void) {
         /* Without DualDexGbaReadFn, IWRAM cannot be read and must fail closed instead of scanning EWRAM. */
         CHECK(pokemon_read_player_party(memory_fixture_ewram(&fixture), sizeof(ewram), cfg, &player_snap) == 0);
 
-        /* Enemy party fails closed when no battle lifecycle gate is declared yet. */
+        /* Static gPokemonStorage (no gPokemonStoragePtr) keeps PC Box fail-closed to PC_BOX_UNSUPPORTED. */
+        PcBoxRawSnapshot rs_pc;
+        CHECK(pokemon_read_pc_box_gba(memory_fixture_read, &fixture, rs_games[g], 0, &rs_pc) == PC_BOX_UNSUPPORTED);
+
+        /* Out-of-battle stale gBattleMons fails closed (INACTIVE, enemy count 0, UI 5). */
         PartySnapshot enemy_snap;
+        BattleStateRaw battle_raw;
+        CHECK(pokemon_read_battle_lifecycle(memory_fixture_read, &fixture,
+              memory_fixture_ewram(&fixture), sizeof(ewram), cfg, &battle_raw) == BATTLE_LIFECYCLE_INACTIVE);
         CHECK(pokemon_read_enemy_party_gba(memory_fixture_read, &fixture,
               memory_fixture_ewram(&fixture), sizeof(ewram), cfg, &enemy_snap) == 0);
+        CHECK(pokemon_read_battle_ui_gba(memory_fixture_read, &fixture,
+              memory_fixture_ewram(&fixture), sizeof(ewram), cfg) == 5u);
 
         /* Static SaveBlock1 location reads cleanly without a pointer symbol. */
         PlayerLocationRaw loc;
@@ -669,58 +689,173 @@ static void test_wave2_vanilla_inplace_replay(void) {
         CHECK(loc.is_valid && loc.local_x == 12 && loc.local_y == 34 &&
               loc.x == 100 && loc.y == 200 && loc.map_group == 3 && loc.map_num == 7);
 
-        /* With lifecycle symbols enabled on a synthetic Ruby config, IWRAM enemy party reads when ACTIVE. */
-        GameMemoryConfig active_rs = *cfg;
-        active_rs.main_struct_gba_address = 0x03001000u;
-        active_rs.main_in_battle_byte_offset = 0x439u;
-        active_rs.main_in_battle_bit = 1u;
-        active_rs.battle_type_flags_offset = 0x22000u;
-        active_rs.battlers_count_offset = 0x22004u;
-        active_rs.battle_outcome_offset = 0x22008u;
-        active_rs.battler_positions_offset = 0x22010u;
-        active_rs.battler_party_indexes_offset = 0x22018u;
-        active_rs.absent_battler_flags_offset = 0x22020u;
-        iwram[0x1000u + 0x439u] = 1u << 1;
-        ewram[0x22004u] = 2u;
-        ewram[0x22010u] = 0u;
-        ewram[0x22011u] = 1u;
+        /* Active Singles wild battle + UI decoding + non-KO turn regression + teardown. */
+        iwram[(cfg->main_struct_gba_address - DUALDEX_GBA_IWRAM_BASE) + cfg->main_in_battle_byte_offset] =
+            (uint8_t)(1u << cfg->main_in_battle_bit);
+        put32(ewram + cfg->battle_type_flags_offset, 0x14u);
+        ewram[cfg->battlers_count_offset] = 2u;
+        ewram[cfg->battler_positions_offset] = 0u;
+        ewram[cfg->battler_positions_offset + 1] = 1u;
+        put32(iwram + (cfg->battle_main_func_gba_address - DUALDEX_GBA_IWRAM_BASE), cfg->action_selection_func_ptr);
+        put32(iwram + (cfg->battler_controller_funcs_gba_address - DUALDEX_GBA_IWRAM_BASE),
+              cfg->handle_input_choose_action_func_ptr);
+        ewram[cfg->action_selection_cursor_gba_address - DUALDEX_GBA_EWRAM_BASE] = 3u;
+        ewram[cfg->move_selection_cursor_gba_address - DUALDEX_GBA_EWRAM_BASE] = 1u;
         write_pair();
         CHECK(memory_fixture_load(&fixture, regions, 2) == FIXTURE_OK);
+        CHECK(pokemon_read_battle_lifecycle(memory_fixture_read, &fixture,
+              memory_fixture_ewram(&fixture), sizeof(ewram), cfg, &battle_raw) == BATTLE_LIFECYCLE_ACTIVE);
         CHECK(pokemon_read_enemy_party_gba(memory_fixture_read, &fixture,
-              memory_fixture_ewram(&fixture), sizeof(ewram), &active_rs, &enemy_snap) == 1);
+              memory_fixture_ewram(&fixture), sizeof(ewram), cfg, &enemy_snap) == 1);
         CHECK(enemy_snap.count == 1 && enemy_snap.members[0].species == 261);
-        iwram[0x1000u + 0x439u] = 0u;
+        uint32_t ui = pokemon_read_battle_ui_gba(memory_fixture_read, &fixture,
+              memory_fixture_ewram(&fixture), sizeof(ewram), cfg);
+        CHECK((ui & 15u) == 1u && ((ui >> 8) & 7u) == 4u && ((ui >> 12) & 7u) == 2u);
+
+        put32(iwram + (cfg->battler_controller_funcs_gba_address - DUALDEX_GBA_IWRAM_BASE),
+              cfg->handle_input_choose_move_func_ptr);
         write_pair();
         CHECK(memory_fixture_load(&fixture, regions, 2) == FIXTURE_OK);
+        CHECK((pokemon_read_battle_ui_gba(memory_fixture_read, &fixture,
+              memory_fixture_ewram(&fixture), sizeof(ewram), cfg) & 15u) == 2u);
+
+        put32(iwram + (cfg->battler_controller_funcs_gba_address - DUALDEX_GBA_IWRAM_BASE),
+              cfg->controller_wait_for_string_func_ptr);
+        write_pair();
+        CHECK(memory_fixture_load(&fixture, regions, 2) == FIXTURE_OK);
+        CHECK((pokemon_read_battle_ui_gba(memory_fixture_read, &fixture,
+              memory_fixture_ewram(&fixture), sizeof(ewram), cfg) & 15u) == 8u);
+
+        /* Non-KO turn: gCurrentTurnActionNumber (0x24A7E) = 1, 2 while gAbsentBattlerFlags (0x24C0C) = 0. */
+        put32(iwram + (cfg->battle_main_func_gba_address - DUALDEX_GBA_IWRAM_BASE), cfg->run_turn_actions_func_ptr);
+        for (uint8_t turn_idx = 1u; turn_idx <= 2u; turn_idx++) {
+            ewram[cfg->battle_mons_offset - 2u] = turn_idx;
+            ewram[cfg->absent_battler_flags_offset] = 0u;
+            write_pair();
+            CHECK(memory_fixture_load(&fixture, regions, 2) == FIXTURE_OK);
+            CHECK(pokemon_read_battle_lifecycle(memory_fixture_read, &fixture,
+                  memory_fixture_ewram(&fixture), sizeof(ewram), cfg, &battle_raw) == BATTLE_LIFECYCLE_ACTIVE);
+            CHECK((pokemon_read_battle_ui_gba(memory_fixture_read, &fixture,
+                  memory_fixture_ewram(&fixture), sizeof(ewram), cfg) & 15u) == 7u);
+        }
+
+        /* Outcome set -> ENDING; inBattle cleared with stale gBattleMons -> INACTIVE. */
+        ewram[cfg->battle_outcome_offset] = 4u;
+        write_pair();
+        CHECK(memory_fixture_load(&fixture, regions, 2) == FIXTURE_OK);
+        CHECK(pokemon_read_battle_lifecycle(memory_fixture_read, &fixture,
+              memory_fixture_ewram(&fixture), sizeof(ewram), cfg, &battle_raw) == BATTLE_LIFECYCLE_ENDING);
         CHECK(pokemon_read_enemy_party_gba(memory_fixture_read, &fixture,
-              memory_fixture_ewram(&fixture), sizeof(ewram), &active_rs, &enemy_snap) == 0);
+              memory_fixture_ewram(&fixture), sizeof(ewram), cfg, &enemy_snap) == 0);
+
+        iwram[(cfg->main_struct_gba_address - DUALDEX_GBA_IWRAM_BASE) + cfg->main_in_battle_byte_offset] = 0u;
+        write_pair();
+        CHECK(memory_fixture_load(&fixture, regions, 2) == FIXTURE_OK);
+        CHECK(pokemon_read_battle_lifecycle(memory_fixture_read, &fixture,
+              memory_fixture_ewram(&fixture), sizeof(ewram), cfg, &battle_raw) == BATTLE_LIFECYCLE_INACTIVE);
+        CHECK(pokemon_read_enemy_party_gba(memory_fixture_read, &fixture,
+              memory_fixture_ewram(&fixture), sizeof(ewram), cfg, &enemy_snap) == 0);
         checks++;
     }
 
-    /* 2. LeafGreen V1.1, Emerald Legacy 1.1.4, and Emerald Kaizo: authoritative static EWRAM party, PC off. */
+    /* 2. LeafGreen V1.1, Emerald Legacy 1.1.4, and Emerald Kaizo: authoritative static EWRAM party, SaveBlock1, PC Box, Battle & UI. */
     const struct { GbaGameId game; uint16_t species; } ewram_cases[] = {
         {GAME_LEAFGREEN, 1},
-        {GAME_EMERALD_LEGACY, 252},
-        {GAME_EMERALD_KAIZO, 255},
+        {GAME_EMERALD_LEGACY, 283},
+        {GAME_EMERALD_KAIZO, 280},
     };
     for (size_t i = 0; i < sizeof(ewram_cases) / sizeof(ewram_cases[0]); i++) {
         const GameMemoryConfig* cfg = pokemon_get_game_config(ewram_cases[i].game);
         CHECK(cfg != NULL);
         CHECK(cfg->player_party_policy == PARTY_DISCOVERY_AUTHORITATIVE_STATIC);
-        CHECK(cfg->pokemon_storage_ptr_gba_address == 0u);
+        CHECK(cfg->pokemon_storage_ptr_gba_address != 0u);
+        CHECK(cfg->save_block1_ptr_gba_address != 0u);
+        CHECK(cfg->battle_mons_offset != 0u);
+        CHECK(cfg->handle_input_choose_action_func_ptr != 0u);
+        CHECK(cfg->handle_input_choose_move_func_ptr != 0u);
 
         memset(ewram, 0, sizeof(ewram));
         memset(iwram, 0, sizeof(iwram));
         ewram[cfg->player_party_count_offset] = 1;
         mon(ewram + cfg->player_party_offset, ewram_cases[i].species, false);
+        ewram[cfg->enemy_party_count_offset] = 1;
+        mon(ewram + cfg->enemy_party_offset, 288, false);
+        const uint32_t sb1_addr = cfg->save_block1_base_gba_address + 124u;
+        put32(iwram + (cfg->save_block1_ptr_gba_address - DUALDEX_GBA_IWRAM_BASE), sb1_addr);
+        location(sb1_addr - DUALDEX_GBA_EWRAM_BASE, false);
+        const uint32_t pc_addr = cfg->pokemon_storage_base_gba_address + 88u;
+        put32(iwram + (cfg->pokemon_storage_ptr_gba_address - DUALDEX_GBA_IWRAM_BASE), pc_addr);
+        ewram[(pc_addr - DUALDEX_GBA_EWRAM_BASE) + 0] = 2u;
+        uint8_t box_mon[100];
+        mon(box_mon, 25, false);
+        memcpy(ewram + (pc_addr - DUALDEX_GBA_EWRAM_BASE) + 4u + 2u * 30u * 80u, box_mon, 80u);
         write_pair();
         CHECK(memory_fixture_load(&fixture, regions, 2) == FIXTURE_OK);
         pokemon_reader_reset();
 
-        PartySnapshot player_snap;
+        PartySnapshot player_snap, enemy_snap;
         CHECK(pokemon_read_player_party_gba(memory_fixture_read, &fixture,
               memory_fixture_ewram(&fixture), sizeof(ewram), cfg, &player_snap) == 1);
         CHECK(player_snap.count == 1 && player_snap.members[0].species == ewram_cases[i].species);
+
+        PlayerLocationRaw loc;
+        CHECK(pokemon_read_player_location_gba(memory_fixture_read, &fixture,
+              memory_fixture_ewram(&fixture), sizeof(ewram), cfg, &loc) && loc.is_valid && loc.map_group == 3);
+        PcBoxRawSnapshot pc;
+        CHECK(pokemon_read_pc_box_gba(memory_fixture_read, &fixture, ewram_cases[i].game, -1, &pc) == PC_BOX_AVAILABLE);
+        CHECK(pc.current_box == 2 && pc.slots[0].mon.species == 25);
+
+        /* Active battle, Battle UI states 1 / 2 / 8 / 7, non-KO turn action counter 1..2, and teardown. */
+        iwram[(cfg->main_struct_gba_address - DUALDEX_GBA_IWRAM_BASE) + cfg->main_in_battle_byte_offset] =
+            (uint8_t)(1u << cfg->main_in_battle_bit);
+        put32(ewram + cfg->battle_type_flags_offset, 0x14u);
+        ewram[cfg->battlers_count_offset] = 2u;
+        ewram[cfg->battler_positions_offset] = 0u;
+        ewram[cfg->battler_positions_offset + 1] = 1u;
+        vanilla_write_battle_mon(ewram + cfg->battle_mons_offset, ewram_cases[i].species, 19, NULL);
+        vanilla_write_battle_mon(ewram + cfg->battle_mons_offset + 88, 288, 16, NULL);
+        put32(iwram + (cfg->battle_main_func_gba_address - DUALDEX_GBA_IWRAM_BASE), cfg->action_selection_func_ptr);
+        put32(iwram + (cfg->battler_controller_funcs_gba_address - DUALDEX_GBA_IWRAM_BASE),
+              cfg->handle_input_choose_action_func_ptr);
+        ewram[cfg->action_selection_cursor_gba_address - DUALDEX_GBA_EWRAM_BASE] = 2u;
+        ewram[cfg->move_selection_cursor_gba_address - DUALDEX_GBA_EWRAM_BASE] = 1u;
+        write_pair();
+        CHECK(memory_fixture_load(&fixture, regions, 2) == FIXTURE_OK);
+        BattleStateRaw raw_battle;
+        CHECK(pokemon_read_battle_lifecycle(memory_fixture_read, &fixture,
+              memory_fixture_ewram(&fixture), sizeof(ewram), cfg, &raw_battle) == BATTLE_LIFECYCLE_ACTIVE);
+        CHECK(pokemon_read_enemy_party_gba(memory_fixture_read, &fixture,
+              memory_fixture_ewram(&fixture), sizeof(ewram), cfg, &enemy_snap) == 1);
+        uint32_t ui = pokemon_read_battle_ui_gba(memory_fixture_read, &fixture,
+              memory_fixture_ewram(&fixture), sizeof(ewram), cfg);
+        CHECK((ui & 15u) == 1u && ((ui >> 8) & 7u) == 3u && ((ui >> 12) & 7u) == 2u);
+
+        put32(iwram + (cfg->battler_controller_funcs_gba_address - DUALDEX_GBA_IWRAM_BASE),
+              cfg->controller_wait_for_string_func_ptr);
+        write_pair();
+        CHECK(memory_fixture_load(&fixture, regions, 2) == FIXTURE_OK);
+        CHECK((pokemon_read_battle_ui_gba(memory_fixture_read, &fixture,
+              memory_fixture_ewram(&fixture), sizeof(ewram), cfg) & 15u) == 8u);
+
+        put32(iwram + (cfg->battle_main_func_gba_address - DUALDEX_GBA_IWRAM_BASE), cfg->run_turn_actions_func_ptr);
+        for (uint8_t turn_idx = 1u; turn_idx <= 2u; turn_idx++) {
+            ewram[cfg->battle_mons_offset - 2u] = turn_idx;
+            ewram[cfg->absent_battler_flags_offset] = 0u;
+            write_pair();
+            CHECK(memory_fixture_load(&fixture, regions, 2) == FIXTURE_OK);
+            CHECK(pokemon_read_battle_lifecycle(memory_fixture_read, &fixture,
+                  memory_fixture_ewram(&fixture), sizeof(ewram), cfg, &raw_battle) == BATTLE_LIFECYCLE_ACTIVE);
+            CHECK((pokemon_read_battle_ui_gba(memory_fixture_read, &fixture,
+                  memory_fixture_ewram(&fixture), sizeof(ewram), cfg) & 15u) == 7u);
+        }
+
+        iwram[(cfg->main_struct_gba_address - DUALDEX_GBA_IWRAM_BASE) + cfg->main_in_battle_byte_offset] = 0u;
+        write_pair();
+        CHECK(memory_fixture_load(&fixture, regions, 2) == FIXTURE_OK);
+        CHECK(pokemon_read_battle_lifecycle(memory_fixture_read, &fixture,
+              memory_fixture_ewram(&fixture), sizeof(ewram), cfg, &raw_battle) == BATTLE_LIFECYCLE_INACTIVE);
+        CHECK(pokemon_read_enemy_party_gba(memory_fixture_read, &fixture,
+              memory_fixture_ewram(&fixture), sizeof(ewram), cfg, &enemy_snap) == 0);
 
         /* Corrupt authoritative slot fails closed all-or-nothing (no EWRAM scan). */
         ewram[cfg->player_party_offset + 28] ^= 0xFFu;

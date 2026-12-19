@@ -928,7 +928,7 @@ static void test_pc_box_pointer_and_metadata(void) {
     TEST_ASSERT(pokemon_read_pc_box_gba(count_pc_read, &reads, GAME_FIRERED, 14, &pc) == PC_BOX_UNREADABLE
                 && reads == 0, "reject invalid requested box before touching memory");
     const GbaGameId unsupported[] = {GAME_UNKNOWN, GAME_GHOST_GREY,
-                                     GAME_LEAFGREEN};
+                                     GAME_RUBY, GAME_SAPPHIRE};
     for (size_t i = 0; i < sizeof(unsupported) / sizeof(unsupported[0]); i++) {
         TEST_ASSERT(pokemon_read_pc_box_gba(count_pc_read, &reads, unsupported[i], 0, &pc) == PC_BOX_UNSUPPORTED
                     && reads == 0 && !pc.box_count, "unsupported configs never call the read callback");
@@ -1315,7 +1315,11 @@ static void test_hns_config_matches_release_runtime_evidence(void) {
     TEST_ASSERT(emerald->storage_layout == PKMN_STORAGE_VANILLA_GEN3, "Emerald keeps the vanilla layout");
     TEST_ASSERT(emerald->player_party_offset == 0x244EC, "Emerald party offset unchanged");
     TEST_ASSERT(emerald->battle_mons_hp_offset == 40, "Emerald BattlePokemon.hp unchanged");
-    TEST_ASSERT(emerald->save_block1_ptr_gba_address == 0, "Emerald must not declare an IWRAM SaveBlock1 pointer");
+    TEST_ASSERT(emerald->save_block1_ptr_gba_address == 0x03005D8Cu &&
+                emerald->save_block1_base_gba_address == 0x02025A00u &&
+                emerald->save_block1_aslr_range == 128u &&
+                emerald->save_block1_size == 0x3D88u,
+                "Emerald must declare verified SaveBlock1 pointer, ASLR window, and extent");
 
     g_tests_passed++;
     printf(ANSI_GREEN "  [PASS] test_hns_config_matches_release_runtime_evidence" ANSI_RESET "\n");
@@ -4115,16 +4119,33 @@ static void test_generated_game_configs_are_wired_to_lookup(void) {
                 pokemon_get_game_config(GAME_FIRERED)->player_party_offset,
                 "Unbound inherits the FireRed party base through gamedata base inheritance");
     TEST_ASSERT(pokemon_get_game_config(GAME_LEAFGREEN)->player_party_policy == PARTY_DISCOVERY_AUTHORITATIVE_STATIC &&
-                pokemon_get_game_config(GAME_LEAFGREEN)->pokemon_storage_ptr_gba_address == 0 &&
+                pokemon_get_game_config(GAME_LEAFGREEN)->pokemon_storage_ptr_gba_address == 0x03005010u &&
+                pokemon_get_game_config(GAME_LEAFGREEN)->pc_box_species_info_gba_address == 0x082547D0u &&
+                pokemon_get_game_config(GAME_LEAFGREEN)->pc_box_species_dex_gba_address == 0x0825203Au &&
+                pokemon_get_game_config(GAME_LEAFGREEN)->pc_box_rev1_rom_shift == 0u &&
+                pokemon_get_game_config(GAME_LEAFGREEN)->handle_input_choose_action_func_ptr == 0x080E7629u &&
+                pokemon_get_game_config(GAME_LEAFGREEN)->handle_input_choose_move_func_ptr == 0x080E7975u &&
+                pokemon_get_game_config(GAME_LEAFGREEN)->controller_wait_for_string_func_ptr == 0x080E891Du &&
                 pokemon_get_game_config(GAME_FIRERED)->pokemon_storage_ptr_gba_address != 0,
-                "LeafGreen shares FireRed authoritative party policy while disabling PC storage");
+                "LeafGreen shares FireRed RAM layout while pinning LeafGreen V1.1 PC tables and battle UI");
     TEST_ASSERT(pokemon_get_game_config(GAME_EMERALD_LEGACY)->player_party_offset ==
                 pokemon_get_game_config(GAME_EMERALD)->player_party_offset &&
+                pokemon_get_game_config(GAME_EMERALD_LEGACY)->main_struct_gba_address == 0x030024A0u &&
+                pokemon_get_game_config(GAME_EMERALD_LEGACY)->save_block1_ptr_gba_address == 0x03005F6Cu &&
+                pokemon_get_game_config(GAME_EMERALD_LEGACY)->pokemon_storage_ptr_gba_address == 0x03005F74u &&
+                pokemon_get_game_config(GAME_EMERALD_LEGACY)->handle_input_choose_move_func_ptr == 0x08058491u &&
                 pokemon_get_game_config(GAME_EMERALD_KAIZO)->player_party_offset ==
                 pokemon_get_game_config(GAME_EMERALD)->player_party_offset &&
-                pokemon_get_game_config(GAME_EMERALD_LEGACY)->pokemon_storage_ptr_gba_address == 0 &&
-                pokemon_get_game_config(GAME_EMERALD_KAIZO)->pokemon_storage_ptr_gba_address == 0,
-                "Emerald Legacy/Kaizo inherit Emerald party offsets while keeping PC storage disabled");
+                pokemon_get_game_config(GAME_EMERALD_KAIZO)->pokemon_storage_ptr_gba_address == 0x03005D94u &&
+                pokemon_get_game_config(GAME_EMERALD_KAIZO)->handle_input_choose_move_func_ptr == 0x08057BFDu,
+                "Emerald Legacy and Kaizo enable verified SaveBlock1, PC storage, and battle/UI layouts");
+    TEST_ASSERT(pokemon_get_game_config(GAME_RUBY)->battle_mons_offset == 0x24A80u &&
+                pokemon_get_game_config(GAME_SAPPHIRE)->battle_mons_offset == 0x24A80u &&
+                pokemon_get_game_config(GAME_RUBY)->main_struct_gba_address == 0x03001770u &&
+                pokemon_get_game_config(GAME_RUBY)->main_in_battle_byte_offset == 0x43Du &&
+                pokemon_get_game_config(GAME_SAPPHIRE)->handle_input_choose_action_func_ptr == 0x0802C099u &&
+                pokemon_get_game_config(GAME_SAPPHIRE)->handle_input_choose_move_func_ptr == 0x0802C68Du,
+                "Ruby V1.1 and Sapphire Rev 2 share verified battle and battle-UI layouts");
     // Expansion Trio (docs/EXPANSION_TRIO_LIVE_EVIDENCE.md): per-build literals for the 2-boot verified
     // lifecycle + SaveBlock1 location surfaces; battle UI, cursors and PC storage stay undeclared.
     static const struct {
@@ -4468,15 +4489,18 @@ static void test_unbound_location_verified_saveblock(void) {
     TEST_ASSERT(!pokemon_read_player_location_gba(fake_gba_read, &gba.table, NULL, 0, cfg, &loc) && !loc.is_valid,
                 "Unbound must reject group 57");
 
-    // The default bound remains 35 for layouts with no wider domain declaration.
-    const GameMemoryConfig* vanilla = pokemon_get_game_config(GAME_EMERALD);
-    uint8_t* legacy = gba.ewram + vanilla->player_party_offset - 0x238;
+    // The default bound remains 35 for legacy layouts without SaveBlock1 bounds/max_map_group.
+    GameMemoryConfig vanilla_legacy = *pokemon_get_game_config(GAME_EMERALD);
+    vanilla_legacy.save_block1_ptr_gba_address = 0;
+    vanilla_legacy.save_block1_base_gba_address = 0;
+    vanilla_legacy.save_block1_aslr_range = 0;
+    uint8_t* legacy = gba.ewram + vanilla_legacy.player_party_offset - 0x238;
     legacy[4] = 35;
-    TEST_ASSERT(pokemon_read_player_location(gba.ewram, sizeof(gba.ewram), vanilla, &loc) && loc.map_group == 35,
-                "vanilla must still accept group 35");
+    TEST_ASSERT(pokemon_read_player_location(gba.ewram, sizeof(gba.ewram), &vanilla_legacy, &loc) && loc.map_group == 35,
+                "vanilla fallback copy must still accept group 35");
     legacy[4] = 36;
-    TEST_ASSERT(!pokemon_read_player_location(gba.ewram, sizeof(gba.ewram), vanilla, &loc),
-                "vanilla must still reject group 36");
+    TEST_ASSERT(!pokemon_read_player_location(gba.ewram, sizeof(gba.ewram), &vanilla_legacy, &loc),
+                "vanilla fallback copy must still reject group 36");
     g_tests_passed++;
     printf(ANSI_GREEN "  [PASS] test_unbound_location_verified_saveblock" ANSI_RESET "\n");
 }
@@ -4525,14 +4549,20 @@ static void test_legacy_location_never_falls_back_to_ewram(void) {
     const GbaGameId games[] = {GAME_FIRERED, GAME_EMERALD};
     for (size_t i = 0; i < sizeof(games) / sizeof(games[0]); i++) {
         pokemon_reader_reset();
-        GameMemoryConfig cfg = *pokemon_get_game_config(games[i]);
+        const GameMemoryConfig* prod = pokemon_get_game_config(games[i]);
+        GameMemoryConfig cfg = *prod;
+        cfg.save_block1_ptr_gba_address = 0;
+        cfg.save_block1_base_gba_address = 0;
+        cfg.save_block1_aslr_range = 0;
         size_t sb1_offset = cfg.player_party_offset - (games[i] == GAME_FIRERED ? 0x38 : 0x238);
         ewram[sb1_offset + 4] = 3;
         ewram[sb1_offset + 5] = 7;
         PlayerLocationRaw loc;
+        TEST_ASSERT(!pokemon_read_player_location(ewram, ewram_size, prod, &loc) && !loc.is_valid,
+                    "production FireRed/Emerald with explicit SaveBlock1 pointer must never fall back to EWRAM-only heuristic");
         TEST_ASSERT(pokemon_read_player_location(ewram, ewram_size, &cfg, &loc) &&
                     loc.is_valid && loc.map_group == 3 && loc.map_num == 7,
-                    "valid FireRed/Emerald legacy location behavior must remain unchanged");
+                    "legacy EWRAM-only copy behavior must remain intact");
 
         // Plausible location at EWRAM base must never stand in for an invalid SaveBlock offset.
         ewram[4] = 1;
@@ -4541,7 +4571,10 @@ static void test_legacy_location_never_falls_back_to_ewram(void) {
         TEST_ASSERT(!pokemon_read_player_location(ewram, ewram_size, &cfg, &loc) && !loc.is_valid,
                     "party offset below SaveBlock party field must fail closed");
 
-        cfg = *pokemon_get_game_config(games[i]);
+        cfg = *prod;
+        cfg.save_block1_ptr_gba_address = 0;
+        cfg.save_block1_base_gba_address = 0;
+        cfg.save_block1_aslr_range = 0;
         RawGbaPokemon raw;
         build_vanilla_mon(&raw, 1, 2, 25, 30, 90, 31);
         memcpy(ewram + cfg.player_party_offset, &raw, sizeof(raw));
@@ -7799,9 +7832,9 @@ static void test_hns_battle_menu_reader(void) {
     for (int game = GAME_UNKNOWN; game <= GAME_ROWE_2_1_9_1; game++) {
         if (game == GAME_HEART_AND_SOUL) continue;
         const GameMemoryConfig* other = pokemon_get_game_config(game);
-        if (game == GAME_EMERALD || game == GAME_ROWE_2_1_9_1) {
+        if (other && other->handle_input_choose_action_func_ptr != 0) {
             TEST_ASSERT(pokemon_read_battle_ui_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram), other) == 5,
-                        "Emerald/ROWE battle UI returns UNKNOWN when inBattle is inactive");
+                        "verified battle-UI layout returns UNKNOWN when inBattle is inactive");
             continue;
         }
         if (game == GAME_FIRERED) {

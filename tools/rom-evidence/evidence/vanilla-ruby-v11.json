@@ -2871,5 +2871,208 @@
     }
   },
   "variant": "ruby-inplace",
-  "verdict": "NOT_A_SUPPORT_VERDICT"
+  "verdict": "NOT_A_SUPPORT_VERDICT",
+  "saveblock1_pc_probe": {
+    "boots": [
+      {
+        "jitter_frames": 0,
+        "gSaveBlock1_static": "0x02025734",
+        "littleroot": [
+          0,
+          9
+        ],
+        "route101": [
+          0,
+          16
+        ],
+        "gPokemonStorage_static": "0x020300A0",
+        "current_box": 0,
+        "pc_box_availability": "PC_BOX_UNSUPPORTED"
+      },
+      {
+        "jitter_frames": 60,
+        "gSaveBlock1_static": "0x02025734",
+        "littleroot": [
+          0,
+          9
+        ],
+        "route101": [
+          0,
+          16
+        ],
+        "gPokemonStorage_static": "0x020300A0",
+        "current_box": 0,
+        "pc_box_availability": "PC_BOX_UNSUPPORTED"
+      }
+    ],
+    "symbols": {
+      "gSaveBlock1": {
+        "gba_address": "0x02025734",
+        "static": true,
+        "rom_literal_hits": 339
+      },
+      "gPokemonStorage": {
+        "gba_address": "0x020300A0",
+        "static": true,
+        "rom_literal_hits": 23
+      },
+      "note": "Static EWRAM gPokemonStorage has no gPokemonStoragePtr and stays disabled pending static PC reader support."
+    }
+  },
+  "live_battle_probe": {
+    "boots": [
+      {
+        "jitter_frames": 0,
+        "in_battle_overworld": 0,
+        "in_battle_active": 1,
+        "in_battle_post_exit": 0,
+        "battle_type_flags": "0x00000014",
+        "battlers_count": 2,
+        "battler_positions": [
+          0,
+          1
+        ],
+        "battler_party_indexes": [
+          0,
+          0
+        ],
+        "nonko_returned_to_action": true,
+        "nonko_turn_action_number_values": [
+          0,
+          1,
+          2
+        ],
+        "absent_battler_flags_values": [
+          0
+        ],
+        "battle_outcome_active": 0,
+        "battle_outcome_post_exit": 1,
+        "action_cursor_sequence": [
+          0,
+          1,
+          3,
+          2,
+          0
+        ],
+        "move_cursor_sequence": [
+          0,
+          1,
+          0
+        ],
+        "stale_species0_after_exit": 283
+      },
+      {
+        "jitter_frames": 60,
+        "in_battle_overworld": 0,
+        "in_battle_active": 1,
+        "in_battle_post_exit": 0,
+        "battle_type_flags": "0x00000014",
+        "battlers_count": 2,
+        "battler_positions": [
+          0,
+          1
+        ],
+        "battler_party_indexes": [
+          0,
+          0
+        ],
+        "nonko_returned_to_action": true,
+        "nonko_turn_action_number_values": [
+          0,
+          1,
+          2
+        ],
+        "absent_battler_flags_values": [
+          0
+        ],
+        "battle_outcome_active": 0,
+        "battle_outcome_post_exit": 1,
+        "action_cursor_sequence": [
+          0,
+          1,
+          3,
+          2,
+          0
+        ],
+        "move_cursor_sequence": [
+          0,
+          1,
+          0
+        ],
+        "stale_species0_after_exit": 283
+      }
+    ],
+    "symbols": {
+      "gMain": {
+        "gba_address": "0x03001770",
+        "in_battle_byte_offset": "0x43D",
+        "in_battle_bit": 1,
+        "rom_literal_hits": 694
+      },
+      "gBattleMons": {
+        "gba_address": "0x02024A80",
+        "size": 88,
+        "hp_offset": 40,
+        "stat_stages_offset": "0x18",
+        "rom_literal_hits": 363
+      },
+      "gBattleTypeFlags": {
+        "gba_address": "0x020239F8",
+        "rom_literal_hits": 251
+      },
+      "gBattlersCount": {
+        "gba_address": "0x02024A68",
+        "rom_literal_hits": 147
+      },
+      "gBattlerPartyIndexes": {
+        "gba_address": "0x02024A6A",
+        "rom_literal_hits": 255
+      },
+      "gBattlerPositions": {
+        "gba_address": "0x02024A72",
+        "rom_literal_hits": 29
+      },
+      "gCurrentTurnActionNumber": {
+        "gba_address": "0x02024A7E",
+        "rom_literal_hits": 20,
+        "nonko_turn_values": [
+          0,
+          1,
+          2
+        ]
+      },
+      "gAbsentBattlerFlags": {
+        "gba_address": "0x02024C0C",
+        "rom_literal_hits": 67,
+        "nonko_turn_observed": 0
+      },
+      "gBattleOutcome": {
+        "gba_address": "0x02024D26",
+        "rom_literal_hits": 39
+      },
+      "gBattleMainFunc": {
+        "gba_address": "0x030042D4",
+        "rom_literal_hits": 46
+      },
+      "gBattlerControllerFuncs": {
+        "gba_address": "0x03004330",
+        "rom_literal_hits": 163
+      },
+      "gActionSelectionCursor": {
+        "gba_address": "0x02024E60",
+        "rom_literal_hits": 20
+      },
+      "gMoveSelectionCursor": {
+        "gba_address": "0x02024E64",
+        "rom_literal_hits": 29
+      }
+    },
+    "callbacks": {
+      "HandleTurnActionSelectionState": "0x08012325",
+      "RunTurnActions": "0x080138F1",
+      "HandleInputChooseAction": "0x0802C099",
+      "HandleInputChooseMove": "0x0802C68D",
+      "Controller_WaitForString": "0x0802D90D"
+    }
+  }
 }

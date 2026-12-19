@@ -164,7 +164,7 @@ never mixed implicitly.
 | `gAbsentBattlerFlags` | `0x0200030A` | 1 | `0x30A` |
 | `gBattleMons` | `0x02000420` | `0x220` | `0x420` |
 | `gSaveblock3` | `0x0200921C` | `0x34` | `0x921C` — see the challenge-settings section (§13): the **release ROM's** `gSaveblock3` is `0x02009218`, 4 bytes lower, the same −4 shift §11.6 found for the party group; `0x0200921C` is the from-source build's value |
-| `gSaveblock1` | `0x020124A8` | `0x3E10` | `0x124A8` |
+| `gSaveblock1` | `0x020124A8` (source) / `0x020124A4` (release ROM literal at `0x0817be10`) | `0x3E10` | `0x124A4` (release ROM) |
 | `gSaveblock2` | `0x020162B8` | `0xFB4` | `0x162B8` |
 | `gPlayerPartyCount` | `0x020342A8` | 1 | `0x342A8` |
 | `gEnemyPartyCount` | `0x020342A9` | 1 | `0x342A9` |
@@ -480,19 +480,18 @@ old `RETRO_MEMORY_SYSTEM_RAM`-only path could never reach the IWRAM SaveBlock po
 
 A full IWRAM dump after entering the game showed three adjacent pointer words:
 
-| IWRAM address | Run A | Run B | Minus compiled EWRAM base |
+| IWRAM address | Run A | Run B | Minus release ROM EWRAM base (verified at `SetSaveBlocksPointers` `0x0817bdd4`) |
 |---|---|---|---|
-| `0x030041D4` | `0x02016310` | `0x0201632C` | `gSaveblock2` `0x020162B8` + **88 / 116** |
-| `0x030041D8` | `0x02012500` | `0x0201251C` | `gSaveblock1` `0x020124A8` + **88 / 116** |
-| `0x030041DC` | `0x02009F20` | `0x02009F3C` | `gPokemonStorage` `0x02009EC8` + **88 / 116** |
+| `0x030041D4` | `0x02016310` | `0x0201632C` | `gSaveblock2` `0x020162B4` + **92 / 120** |
+| `0x030041D8` | `0x02012500` | `0x0201251C` | `gSaveblock1` `0x020124A4` + **92 / 120** |
+| `0x030041DC` | `0x02009F20` | `0x02009F3C` | `gPokemonStorage` `0x02009EC4` + **92 / 120** |
 
 Three independent conclusions follow:
 
 1. **`gSaveBlock1Ptr` is at IWRAM `0x030041D8` in the official release ROM**, not `0x030041C0`.
-2. **The EWRAM layout of the from-source build matches the release binary exactly**: all three
-   pointers independently land on `compiled_base + offset` with the *same* offset.
-3. **The ASLR is real and is followed correctly.** `SetSaveBlocksPointers` produced offset `88`
-   (`0x58`) in one run and `116` (`0x74`) in another — 4-byte-aligned values inside the 128-byte
+2. **The release ROM EWRAM bases match `make BUILD=hns release USE_LTO_ON_RELEASE=0` (`0x020162B4`, `0x020124A4`, `0x02009EC4`)**: disassembly of `SetSaveBlocksPointers` (`0x0817bdd4`, literal pool `0x0817be0c..0x0817be14`, recorded in `tools/rom-evidence/evidence/hns-2_0_5-pc-box.json`) proves all three bases sit 4 bytes below plain `make hns`, matching `gPlayerParty` (`0x02034764`) and `gSaveblock3` (`0x02009218`). Pinning `0x020124A4` ensures ASLR `offset == 0` stays inside the 128-byte window (`0..124`).
+3. **The ASLR is real and is followed correctly.** `SetSaveBlocksPointers` produced offset `92`
+   (`0x5C`) in Run A and `120` (`0x78`) in Run B — 4-byte-aligned values inside the 128-byte
    window, applied simultaneously to all three pointers, exactly as the tagged source describes.
 
 With the corrected pointer address, the **production** reader resolved the location end to end
@@ -515,14 +514,14 @@ exists yet.
 | `make hns` (no LTO) | `0x030041C0` | `0x020124A8` | `0x020162B8` | `0x02009EC8` | `0x02034768` |
 | `make BUILD=hns release USE_LTO_ON_RELEASE=0` | `0x030041C0` | `0x020124A4` | `0x020162B4` | `0x02009EC4` | `0x02034764` |
 | `make BUILD=hns release` (LTO) | `0x03002EF0` | `0x020351A4` | — | — | — |
-| **Official 2.0.5 release ROM (runtime)** | **`0x030041D8`** | `0x020124A8` | `0x020162B8` | `0x02009EC8` | not observed at boot |
+| **Official 2.0.5 release ROM (disassembly + runtime)** | **`0x030041D8`** | `0x020124A4` | `0x020162B4` | `0x02009EC4` | `0x02034764` |
 
-The plain `make hns` build reproduces the release's **EWRAM** ordering exactly — §5.2 confirms
-`gSaveblock1`, `gSaveblock2` and `gPokemonStorage` all sit at the plain build's addresses, each
-independently offset by the same live ASLR delta. Neither release build does: `-DRELEASE` shifts
-EWRAM down by 4 bytes, and LTO rearranges everything. The official binary's **IWRAM** ordering
-differs from every local build by 24 bytes, which points at a different compiler/toolchain revision
-rather than at different make flags.
+The `make BUILD=hns release USE_LTO_ON_RELEASE=0` build reproduces the release ROM's **EWRAM**
+bases (`0x020124A4`, `0x020162B4`, `0x02009EC4`, `0x02034764`) — confirmed by direct literal-pool
+disassembly of `SetSaveBlocksPointers` (`0x0817bdd4`, `hns-2_0_5-pc-box.json`) and live party/save
+probes, 4 bytes below plain `make hns`. LTO rearranges everything, and the official binary's
+**IWRAM** ordering differs from every local build by 24 bytes, which points at a different
+compiler/toolchain revision rather than at different make flags.
 
 The methodological conclusion is what matters: **a local build is good evidence for struct layout
 and for EWRAM ordering, but it is not sufficient evidence for a symbol address.** Every address that

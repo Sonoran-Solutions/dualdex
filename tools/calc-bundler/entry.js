@@ -5,6 +5,7 @@ import hnsRepeatedStrikeContract from '../hns-move-mechanics/hns_repeated_strike
 import hnsMoveMetadata from '../hns-move-mechanics/hns_move_damage_metadata.json';
 import hnsSpeedContract from '../hns-move-mechanics/hns_speed_contract.json';
 import hnsGroupDDomains from '../hns-layout/group_d_domains.json';
+import hnsSpeciesWeights from './hns_species_weights.json';
 
 // @smogon/calc compares field.gameType against the canonical capitalised
 // strings ('Singles'/'Doubles'); its own Field default is 'Singles'. DualDex
@@ -340,7 +341,7 @@ const HNS_BREAKABLE_DEFENDER_ABILITIES = new Set([
   'Queenly Majesty', 'Dazzling', 'Armor Tail',
   'Heatproof', 'Water Bubble',
   'Filter', 'Solid Rock', 'Multiscale', 'Ice Scales', 'Punk Rock', 'Fur Coat', 'Fluffy',
-  'Unaware'
+  'Unaware', 'Heavy Metal', 'Light Metal'
 ]);
 
 // Post-beta H&S 2.0.5 fixed/level/HP-scaled/situational/Mortal Spin descriptor specs.
@@ -365,6 +366,61 @@ const HNS_SITUATIONAL_SPECS = {
   389: { name: 'sucker punch', effect: 'EFFECT_SUCKER_PUNCH', makesContact: true, power: 70 }
 };
 const HNS_MORTAL_SPIN_SPEC = { id: 794, name: 'mortal spin', effect: 'EFFECT_RAPID_SPIN', makesContact: true, power: 30 };
+// Wave 2 post-beta move specs (pinned pokehns-expansion 1f42b74dff0e9fe942419845d040663dd829a973).
+const HNS_WEIGHT_SCALED_SPECS = {
+  67:  { name: 'low kick',   effect: 'EFFECT_LOW_KICK',   makesContact: true, kind: 'target_weight', allowNullEffect: true, scope: 'Weight-scaled base power (assumes no active Autotomize weight reduction).' },
+  447: { name: 'grass knot', effect: 'EFFECT_LOW_KICK',   makesContact: true, kind: 'target_weight', allowNullEffect: false, scope: 'Weight-scaled base power (assumes no active Autotomize weight reduction).' },
+  484: { name: 'heavy slam', effect: 'EFFECT_HEAT_CRASH', makesContact: true, kind: 'weight_ratio',  allowNullEffect: false, scope: 'Weight-ratio base power (assumes no active Autotomize weight reduction or Minimize).' },
+  535: { name: 'heat crash', effect: 'EFFECT_HEAT_CRASH', makesContact: true, kind: 'weight_ratio',  allowNullEffect: false, scope: 'Weight-ratio base power (assumes no active Autotomize weight reduction or Minimize).' }
+};
+const HNS_PSYSHOCK_SPECS = {
+  473: { name: 'psyshock',     effect: 'EFFECT_PSYSHOCK', makesContact: false, power: 80,  abilityFlags: [] },
+  540: { name: 'psystrike',    effect: 'EFFECT_PSYSHOCK', makesContact: false, power: 100, abilityFlags: [] },
+  548: { name: 'secret sword', effect: 'EFFECT_PSYSHOCK', makesContact: false, power: 85,  abilityFlags: ['slicingMove'] }
+};
+const HNS_CROSS_STAT_ATTACK_SPECS = {
+  492: { name: 'foul play',  effect: 'EFFECT_FOUL_PLAY',  makesContact: true, power: 95, kind: 'foul_play' },
+  704: { name: 'body press', effect: 'EFFECT_BODY_PRESS', makesContact: true, power: 80, kind: 'body_press' }
+};
+
+// Pinned src/battle_util.c:6053-6086 GetBattlerWeight + sWeightToDamageTable / sHeatCrashPowerTable.
+function hnsBattlerWeight(battler, inputBattler, abilitySuppressed) {
+  const autotomize = inputBattler?.hnsAutotomizeCount;
+  if (autotomize !== undefined && autotomize !== 0)
+    throw new Error('H&S weight-scaled move fails closed when Autotomize weight reduction is active or invalid');
+  const speciesId = inputBattler?.hnsSpeciesId;
+  if (!Number.isInteger(speciesId) || speciesId <= 0)
+    throw new Error('H&S weight-scaled move requires authoritative live species ID');
+  let weight = hnsSpeciesWeights.weights[String(speciesId)];
+  if (!Number.isInteger(weight) || weight <= 0)
+    throw new Error('H&S weight-scaled move species weight missing or zero for species ' + speciesId);
+  const ability = abilitySuppressed ? '' : (battler?.ability || '');
+  if (ability === 'Heavy Metal') weight *= 2;
+  else if (ability === 'Light Metal') weight = Math.floor(weight / 2);
+  if (inputBattler?.hnsHoldEffectState === 'UNKNOWN' &&
+      (String(inputBattler?.item || battler?.item || '').toLowerCase() === 'float stone' ||
+       inputBattler?.hnsEffectiveItemId === 495))
+    throw new Error('H&S weight-scaled move fails closed when Float Stone hold effect state is unknown');
+  if (hnsActiveHoldEffect(inputBattler, 'HOLD_EFFECT_FLOAT_STONE', 'float stone'))
+    weight = Math.floor(weight / 2);
+  if (weight <= 0) weight = 1;
+  return weight;
+}
+
+function hnsLowKickBasePower(targetWeight) {
+  if (targetWeight < 100) return 20;
+  if (targetWeight < 250) return 40;
+  if (targetWeight < 500) return 60;
+  if (targetWeight < 1000) return 80;
+  if (targetWeight < 2000) return 100;
+  return 120;
+}
+
+const HNS_HEAT_CRASH_POWER_TABLE = [40, 40, 60, 80, 100, 120];
+function hnsHeatCrashBasePower(attackerWeight, defenderWeight) {
+  const ratio = Math.floor(attackerWeight / defenderWeight);
+  return HNS_HEAT_CRASH_POWER_TABLE[Math.min(ratio, HNS_HEAT_CRASH_POWER_TABLE.length - 1)];
+}
 
 function hnsFlailBasePower(hp, maxHp) {
   const hpFraction = Math.floor((48 * hp) / maxHp);
@@ -391,6 +447,9 @@ function hnsContactAuthority(move, attacker, input) {
         Boolean(HNS_FIXED_DAMAGE_SPECS[id]) && input.move?.hnsMoveEffect === HNS_FIXED_DAMAGE_SPECS[id].effect && (input.move?.hnsMoveFamily === undefined || input.move?.hnsMoveFamily === 'FIXED_SINGLE_HIT_FIXED_DAMAGE') ||
         Boolean(HNS_HP_SCALED_SPECS[id]) && input.move?.hnsMoveEffect === HNS_HP_SCALED_SPECS[id].effect && (input.move?.hnsMoveFamily === undefined || input.move?.hnsMoveFamily === 'FIXED_SINGLE_HIT_HP_SCALED') ||
         Boolean(HNS_SITUATIONAL_SPECS[id]) && input.move?.hnsMoveEffect === HNS_SITUATIONAL_SPECS[id].effect && (input.move?.hnsMoveFamily === undefined || input.move?.hnsMoveFamily === 'FIXED_SINGLE_HIT_SITUATIONAL') ||
+        Boolean(HNS_WEIGHT_SCALED_SPECS[id]) && (input.move?.hnsMoveEffect === HNS_WEIGHT_SCALED_SPECS[id].effect || (HNS_WEIGHT_SCALED_SPECS[id].allowNullEffect && input.move?.hnsMoveEffect === undefined)) && (input.move?.hnsMoveFamily === undefined || input.move?.hnsMoveFamily === 'FIXED_SINGLE_HIT_WEIGHT_SCALED') ||
+        Boolean(HNS_PSYSHOCK_SPECS[id]) && input.move?.hnsMoveEffect === HNS_PSYSHOCK_SPECS[id].effect && (input.move?.hnsMoveFamily === undefined || input.move?.hnsMoveFamily === 'FIXED_SINGLE_HIT_PSYSHOCK') ||
+        Boolean(HNS_CROSS_STAT_ATTACK_SPECS[id]) && input.move?.hnsMoveEffect === HNS_CROSS_STAT_ATTACK_SPECS[id].effect && (input.move?.hnsMoveFamily === undefined || input.move?.hnsMoveFamily === 'FIXED_SINGLE_HIT_CROSS_STAT_ATTACK') ||
         input.move?.hnsMoveEffect === 'EFFECT_ROLLOUT' && input.move?.hnsMoveFamily === 'FIXED_SINGLE_HIT_ROLLOUT' && hnsMoveMetadata.moves[String(id)]?.fixedSingleHitRollout === true ||
         input.move?.hnsMoveEffect === 'EFFECT_ELECTRO_BALL' && input.move?.hnsMoveFamily === 'FIXED_SINGLE_HIT_ELECTRO_BALL' && hnsMoveMetadata.moves[String(id)]?.fixedSingleHitElectroBall === true ||
         input.move?.hnsMoveEffect === 'EFFECT_GYRO_BALL' && input.move?.hnsMoveFamily === 'FIXED_SINGLE_HIT_GYRO_BALL' && hnsMoveMetadata.moves[String(id)]?.fixedSingleHitGyroBall === true ||
@@ -874,6 +933,77 @@ function calculateHnsDamage(gen, attacker, defender, move, field, input) {
       postBetaDamageScope = 'Assumes target selects a damaging move this turn; fails if target uses a status move or acts first.';
     }
   }
+
+  // Wave 2 weight-scaled moves: Low Kick (67), Grass Knot (447), Heavy Slam (484), Heat Crash (535).
+  const weightScaledSpec = HNS_WEIGHT_SCALED_SPECS[input.move?.hnsMoveId];
+  const weightScaledEffectMatch = ['EFFECT_LOW_KICK', 'EFFECT_HEAT_CRASH'].includes(input.move?.hnsMoveEffect);
+  const weightScaledFamily = Boolean(weightScaledSpec) || weightScaledEffectMatch ||
+    input.move?.hnsMoveFamily === 'FIXED_SINGLE_HIT_WEIGHT_SCALED';
+  if (weightScaledFamily) {
+    const effectValid = weightScaledSpec && (
+      input.move?.hnsMoveEffect === weightScaledSpec.effect ||
+      (weightScaledSpec.allowNullEffect && input.move?.hnsMoveEffect === undefined)
+    );
+    // Low Kick (67) has unknownSheerForce=true in hash-locked Hns205MoveEffects due to the GEN_3 macro,
+    // while pinned B_UPDATED_MOVE_DATA=GEN_LATEST proves zero additional effects (sheerForceAffected=false).
+    const sheerValid = weightScaledSpec?.allowNullEffect
+      ? (input.move?.hnsSheerForceAffected !== true)
+      : (input.move?.hnsUnknownSheerForce === false && input.move?.hnsSheerForceAffected === false);
+    if (!weightScaledSpec || !effectValid || !sheerValid ||
+        input.move?.name?.toLowerCase() !== weightScaledSpec.name ||
+        (input.move.hnsMoveFamily !== undefined && input.move.hnsMoveFamily !== 'FIXED_SINGLE_HIT_WEIGHT_SCALED') ||
+        input.move.hnsFixedSingleHit !== true || input.move.hnsIsOrdinary !== false ||
+        input.move.hnsMakesContact !== weightScaledSpec.makesContact ||
+        input.move.hnsUnknownContact !== false || input.move.hnsUnknownPunching !== false ||
+        !Array.isArray(input.move.hnsMoveFlags) || input.move.hnsMoveFlags.length !== 0 ||
+        !Array.isArray(input.move.hnsMoveAbilityFlags) || input.move.hnsMoveAbilityFlags.length !== 0 ||
+        semiState !== 0 || input.defender?.hnsSubstitute !== false || gameType !== 'Singles')
+      throw new Error('H&S weight-scaled move authority missing or invalid');
+    postBetaDamageScope = weightScaledSpec.scope;
+  }
+
+  // Wave 2 defense-swap moves: Psyshock (473), Psystrike (540), Secret Sword (548).
+  const psyshockSpec = HNS_PSYSHOCK_SPECS[input.move?.hnsMoveId];
+  const psyshockFamily = Boolean(psyshockSpec) ||
+    input.move?.hnsMoveEffect === 'EFFECT_PSYSHOCK' ||
+    input.move?.hnsMoveFamily === 'FIXED_SINGLE_HIT_PSYSHOCK';
+  if (psyshockFamily) {
+    if (!psyshockSpec ||
+        input.move?.name?.toLowerCase() !== psyshockSpec.name ||
+        (input.move.hnsMoveFamily !== undefined && input.move.hnsMoveFamily !== 'FIXED_SINGLE_HIT_PSYSHOCK') ||
+        input.move.hnsMoveEffect !== psyshockSpec.effect ||
+        input.move.hnsFixedSingleHit !== true || input.move.hnsIsOrdinary !== false ||
+        move.bp !== psyshockSpec.power ||
+        input.move.hnsMakesContact !== psyshockSpec.makesContact ||
+        input.move.hnsUnknownContact !== false || input.move.hnsUnknownPunching !== false ||
+        input.move.hnsUnknownSheerForce !== false || input.move.hnsSheerForceAffected !== false ||
+        !Array.isArray(input.move.hnsMoveFlags) || input.move.hnsMoveFlags.length !== 0 ||
+        !Array.isArray(input.move.hnsMoveAbilityFlags) ||
+        JSON.stringify(input.move.hnsMoveAbilityFlags) !== JSON.stringify(psyshockSpec.abilityFlags) ||
+        semiState !== 0 || input.defender?.hnsSubstitute !== false || gameType !== 'Singles')
+      throw new Error('H&S Psyshock-family move authority missing or invalid');
+  }
+
+  // Wave 2 attack-swap moves: Foul Play (492), Body Press (704).
+  const crossStatAttackSpec = HNS_CROSS_STAT_ATTACK_SPECS[input.move?.hnsMoveId];
+  const crossStatAttackEffectMatch = ['EFFECT_FOUL_PLAY', 'EFFECT_BODY_PRESS'].includes(input.move?.hnsMoveEffect);
+  const crossStatAttackFamily = Boolean(crossStatAttackSpec) || crossStatAttackEffectMatch ||
+    input.move?.hnsMoveFamily === 'FIXED_SINGLE_HIT_CROSS_STAT_ATTACK';
+  if (crossStatAttackFamily) {
+    if (!crossStatAttackSpec ||
+        input.move?.name?.toLowerCase() !== crossStatAttackSpec.name ||
+        (input.move.hnsMoveFamily !== undefined && input.move.hnsMoveFamily !== 'FIXED_SINGLE_HIT_CROSS_STAT_ATTACK') ||
+        input.move.hnsMoveEffect !== crossStatAttackSpec.effect ||
+        input.move.hnsFixedSingleHit !== true || input.move.hnsIsOrdinary !== false ||
+        move.bp !== crossStatAttackSpec.power ||
+        input.move.hnsMakesContact !== crossStatAttackSpec.makesContact ||
+        input.move.hnsUnknownContact !== false || input.move.hnsUnknownPunching !== false ||
+        input.move.hnsUnknownSheerForce !== false || input.move.hnsSheerForceAffected !== false ||
+        !Array.isArray(input.move.hnsMoveFlags) || input.move.hnsMoveFlags.length !== 0 ||
+        !Array.isArray(input.move.hnsMoveAbilityFlags) || input.move.hnsMoveAbilityFlags.length !== 0 ||
+        semiState !== 0 || input.defender?.hnsSubstitute !== false || gameType !== 'Singles')
+      throw new Error('H&S cross-stat attack move authority missing or invalid');
+  }
   const rolloutMetadata = hnsMoveMetadata.moves[String(input.move?.hnsMoveId)];
   const rolloutFamily = rolloutMetadata?.fixedSingleHitRollout === true;
   if (rolloutFamily || input.move?.hnsMoveEffect === 'EFFECT_ROLLOUT' || input.move?.hnsMoveFamily === 'FIXED_SINGLE_HIT_ROLLOUT') {
@@ -993,6 +1123,15 @@ function calculateHnsDamage(gen, attacker, defender, move, field, input) {
     HNS_BREAKABLE_DEFENDER_ABILITIES.has(defenderAbility) &&
     (ignoresTargetAbility || HNS_MOLD_BREAKER_FAMILY.has(attacker.ability));
   const bypassTargetAbility = defenderAbilitySuppressed;
+  if (weightScaledFamily) {
+    const defenderWeight = hnsBattlerWeight(defender, input.defender, defenderAbilitySuppressed);
+    if (weightScaledSpec.kind === 'target_weight') {
+      moveBasePower = hnsLowKickBasePower(defenderWeight);
+    } else {
+      const attackerWeight = hnsBattlerWeight(attacker, input.attacker, false);
+      moveBasePower = hnsHeatCrashBasePower(attackerWeight, defenderWeight);
+    }
+  }
   const hnsDamagingMove = move.category !== 'Status' && move.bp > 0;
   if (hnsDamagingMove && typeEffectiveness === 0) {
     addImmunity('type', 'src/data/types_info.h', 'type-chart');
@@ -1134,8 +1273,33 @@ function calculateHnsDamage(gen, attacker, defender, move, field, input) {
   const isPhysical = (move.category === 'Physical');
   const isSpecial = (move.category === 'Special');
 
+  const hnsFieldStatuses = Number.isInteger(input.field?.hnsFieldStatuses)
+    ? input.field.hnsFieldStatuses
+    : 0;
+  const wonderRoomActive = (hnsFieldStatuses & 0x4) !== 0;
+
   let rawAtk;
-  if (isPhysical) {
+  if (crossStatAttackFamily && crossStatAttackSpec.kind === 'foul_play') {
+    if (isPhysical) {
+      rawAtk = (input.defender?.rawStats?.attack !== undefined)
+        ? input.defender.rawStats.attack
+        : (defender.rawStats ? defender.rawStats.atk : defender.stats.atk);
+    } else {
+      rawAtk = (input.defender?.rawStats?.spAttack !== undefined)
+        ? input.defender.rawStats.spAttack
+        : (defender.rawStats ? defender.rawStats.spa : defender.stats.spa);
+    }
+  } else if (crossStatAttackFamily && crossStatAttackSpec.kind === 'body_press') {
+    if (isPhysical) {
+      rawAtk = (input.attacker?.rawStats?.defense !== undefined)
+        ? input.attacker.rawStats.defense
+        : (attacker.rawStats ? attacker.rawStats.def : attacker.stats.def);
+    } else {
+      rawAtk = (input.attacker?.rawStats?.spDefense !== undefined)
+        ? input.attacker.rawStats.spDefense
+        : (attacker.rawStats ? attacker.rawStats.spd : attacker.stats.spd);
+    }
+  } else if (isPhysical) {
     rawAtk = (input.attacker?.rawStats?.attack !== undefined)
       ? input.attacker.rawStats.attack
       : (attacker.rawStats ? attacker.rawStats.atk : attacker.stats.atk);
@@ -1145,11 +1309,8 @@ function calculateHnsDamage(gen, attacker, defender, move, field, input) {
       : (attacker.rawStats ? attacker.rawStats.spa : attacker.stats.spa);
   }
 
-  const hnsFieldStatuses = Number.isInteger(input.field?.hnsFieldStatuses)
-    ? input.field.hnsFieldStatuses
-    : 0;
-  const wonderRoomActive = (hnsFieldStatuses & 0x4) !== 0;
-  const usesDefStat = wonderRoomActive ? isSpecial : isPhysical;
+  const targetsDefBeforeRoom = psyshockFamily || isPhysical;
+  const usesDefStat = wonderRoomActive ? !targetsDefBeforeRoom : targetsDefBeforeRoom;
   let rawDef;
   if (usesDefStat) {
     rawDef = (input.defender?.rawStats?.defense !== undefined)
@@ -1162,7 +1323,25 @@ function calculateHnsDamage(gen, attacker, defender, move, field, input) {
   }
 
   let atkStage = 0;
-  if (Array.isArray(input.attacker?.statStages) && input.attacker.statStages.length >= 6) {
+  if (crossStatAttackFamily && crossStatAttackSpec.kind === 'foul_play') {
+    if (Array.isArray(input.defender?.statStages) && input.defender.statStages.length >= 6) {
+      atkStage = isPhysical ? input.defender.statStages[1] : input.defender.statStages[4];
+    } else if (input.defender?.boosts) {
+      atkStage = isPhysical ? (input.defender.boosts.atk || 0) : (input.defender.boosts.spa || 0);
+    } else if (defender.boosts) {
+      atkStage = isPhysical ? (defender.boosts.atk || 0) : (defender.boosts.spa || 0);
+    }
+  } else if (crossStatAttackFamily && crossStatAttackSpec.kind === 'body_press') {
+    // Pinned src/battle_util.c:6944-6948: under Wonder Room, Body Press keeps raw Defense but reads Sp.Def stage.
+    const useSpDefStage = !isPhysical || wonderRoomActive;
+    if (Array.isArray(input.attacker?.statStages) && input.attacker.statStages.length >= 6) {
+      atkStage = useSpDefStage ? input.attacker.statStages[5] : input.attacker.statStages[2];
+    } else if (input.attacker?.boosts) {
+      atkStage = useSpDefStage ? (input.attacker.boosts.spd || 0) : (input.attacker.boosts.def || 0);
+    } else if (attacker.boosts) {
+      atkStage = useSpDefStage ? (attacker.boosts.spd || 0) : (attacker.boosts.def || 0);
+    }
+  } else if (Array.isArray(input.attacker?.statStages) && input.attacker.statStages.length >= 6) {
     atkStage = isPhysical ? input.attacker.statStages[1] : input.attacker.statStages[4];
   } else if (input.attacker?.boosts) {
     atkStage = isPhysical ? (input.attacker.boosts.atk || 0) : (input.attacker.boosts.spa || 0);
@@ -1172,11 +1351,11 @@ function calculateHnsDamage(gen, attacker, defender, move, field, input) {
 
   let defStage = 0;
   if (Array.isArray(input.defender?.statStages) && input.defender.statStages.length >= 6) {
-    defStage = isPhysical ? input.defender.statStages[2] : input.defender.statStages[5];
+    defStage = targetsDefBeforeRoom ? input.defender.statStages[2] : input.defender.statStages[5];
   } else if (input.defender?.boosts) {
-    defStage = isPhysical ? (input.defender.boosts.def || 0) : (input.defender.boosts.spd || 0);
+    defStage = targetsDefBeforeRoom ? (input.defender.boosts.def || 0) : (input.defender.boosts.spd || 0);
   } else if (defender.boosts) {
-    defStage = isPhysical ? (defender.boosts.def || 0) : (defender.boosts.spd || 0);
+    defStage = targetsDefBeforeRoom ? (defender.boosts.def || 0) : (defender.boosts.spd || 0);
   }
 
   if (attacker.ability === 'Unaware') {

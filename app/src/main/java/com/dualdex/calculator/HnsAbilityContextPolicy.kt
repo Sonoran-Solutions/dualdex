@@ -716,14 +716,42 @@ object HnsAbilityContextPolicy {
             140 -> singlesProof(c, "telepathy_singles_no_partner", "src/battle_util.c:8422",
                 "Telepathy zeroes damage only when its holder is the attacker's battle partner.")
             // Post-beta high-impact request-local ability clearances (census top blockers).
-            134, 135 -> if (c.selectedStrikeModelled == true && abilityObserved(c) &&
-                c.moveId != null &&
+            134, 135 -> when {
+                c.selectedStrikeModelled != true || !abilityObserved(c) || c.moveId == null -> null
+                HnsPostBetaMoveAuthority.isWeightScaledMove(c.moveId) -> when {
+                    c.observedBattlersCount != 2 -> null
+                    !HnsPostBetaMoveAuthority.isWeightRatioMove(c.moveId) && c.side == HnsAbilitySide.ATTACKER -> proof(
+                        "weight_ability_attacker_irrelevant_low_kick", "src/battle_util.c:6162-6170",
+                        "EFFECT_LOW_KICK reads only the defender's weight; attacker Heavy Metal / Light Metal does not modify this hit."
+                    )
+                    !c.attackerAbilityObserved || !c.defenderAbilityObserved -> unknownProof(
+                        "weight_scaled_metal_ability_unknown", "src/battle_util.c:6053-6086",
+                        "Weight-scaled Heavy Metal / Light Metal requires both authoritative live abilities."
+                    )
+                    c.side == HnsAbilitySide.DEFENDER &&
+                        c.attackerAbilityId in HnsGroupCPolicy.moldBreakerAbilityIds &&
+                        c.defenderAbilityShieldActiveIgnoringAbility == null -> unknownProof(
+                        "weight_scaled_metal_ability_unknown", "src/battle_util.c:6053-6086",
+                        "Mold Breaker suppression of defender Heavy/Light Metal requires authoritative Ability Shield status."
+                    )
+                    Hns205SpeciesWeights.weightHectograms(c.defenderSpeciesId) == null ||
+                        (HnsPostBetaMoveAuthority.isWeightRatioMove(c.moveId) &&
+                            Hns205SpeciesWeights.weightHectograms(c.attackerSpeciesId) == null) -> unknownProof(
+                        "weight_scaled_metal_ability_unknown", "src/battle_util.c:6053-6086",
+                        "Required live species weight is absent or zero, so weight-scaled Heavy/Light Metal fails closed."
+                    )
+                    else -> proof(
+                        "weight_scaled_metal_ability_exact", "src/battle_util.c:6053-6086",
+                        "The source-ordered weight authority and QuickJS engine model Heavy Metal (x2) and Light Metal (x0.5) including Mold Breaker / Ability Shield suppression for this weight-scaled move."
+                    )
+                }
                 com.dualdex.pokemon.hns.Hns205MoveEffects.effectById[c.moveId]
-                    ?.let { it !in setOf("EFFECT_LOW_KICK", "EFFECT_HEAT_CRASH") } == true
-            ) proof(
-                "weight_ability_non_weight_move", "src/battle_util.c:6053-6087",
-                "Heavy Metal and Light Metal only scale GetBattlerWeight for weight-based moves; this move's pinned effect does not read battler weight."
-            ) else null
+                    ?.let { it !in setOf("EFFECT_LOW_KICK", "EFFECT_HEAT_CRASH") } == true -> proof(
+                    "weight_ability_non_weight_move", "src/battle_util.c:6053-6087",
+                    "Heavy Metal and Light Metal only scale GetBattlerWeight for weight-based moves; this move's pinned effect does not read battler weight."
+                )
+                else -> null
+            }
             113, 300 -> when {
                 c.selectedStrikeModelled != true || !abilityObserved(c) -> null
                 c.side == HnsAbilitySide.DEFENDER -> proof(
@@ -765,22 +793,46 @@ object HnsAbilityContextPolicy {
                     val stages = c.defenderStatStages
                     if (stages != null && stages.size >= 6) {
                         // Wonder Room swaps raw Def/SpD only, keeping each stat's own stage slot.
-                        val stage = if (c.moveCategory == MoveCategory.PHYSICAL) stages[2] else stages[5]
+                        val stage = if (usesDefenseStatWithoutWonderRoom(c)) stages[2] else stages[5]
                         if (stage == 0) proof(
                             "unaware_attacker_neutral_defense_stage", "src/battle_util.c:6890",
                             "Defender defense stat stage is zero, so attacker Unaware does not change this hit."
                         ) else null
                     } else null
                 }
-                else -> {
-                    val stages = c.attackerStatStages
-                    if (stages != null && stages.size >= 6) {
-                        val stage = if (c.moveCategory == MoveCategory.PHYSICAL) stages[1] else stages[4]
-                        if (stage == 0) proof(
-                            "unaware_defender_neutral_offense_stage", "src/battle_util.c:6890",
-                            "Attacker offense stat stage is zero, so defender Unaware does not change this hit."
-                        ) else null
-                    } else null
+                else -> when (c.moveId) {
+                    HnsPostBetaMoveAuthority.MOVE_FOUL_PLAY -> {
+                        val stages = c.defenderStatStages
+                        if (stages != null && stages.size >= 6) {
+                            val stage = if (c.moveCategory == MoveCategory.PHYSICAL) stages[1] else stages[4]
+                            if (stage == 0) proof(
+                                "unaware_defender_neutral_offense_stage", "src/battle_util.c:6926-6938",
+                                "Foul Play reads defender's Attack stage, which is zero, so defender Unaware does not change this hit."
+                            ) else null
+                        } else null
+                    }
+                    HnsPostBetaMoveAuthority.MOVE_BODY_PRESS -> {
+                        val stages = c.attackerStatStages
+                        val field = c.fieldStatuses
+                        if (stages != null && stages.size >= 6 && field != null) {
+                            val wonderRoom = field and com.dualdex.pokemon.hns.HnsFieldStatusData.STATUS_FIELD_WONDER_ROOM != 0
+                            val stage = if (wonderRoom) stages[5] else stages[2]
+                            if (stage == 0) proof(
+                                "unaware_defender_neutral_offense_stage", "src/battle_util.c:6939-6950",
+                                "Body Press reads attacker's Defense (or Sp. Def under Wonder Room) stage, which is zero, so defender Unaware does not change this hit."
+                            ) else null
+                        } else null
+                    }
+                    else -> {
+                        val stages = c.attackerStatStages
+                        if (stages != null && stages.size >= 6) {
+                            val stage = if (c.moveCategory == MoveCategory.PHYSICAL) stages[1] else stages[4]
+                            if (stage == 0) proof(
+                                "unaware_defender_neutral_offense_stage", "src/battle_util.c:6890",
+                                "Attacker offense stat stage is zero, so defender Unaware does not change this hit."
+                            ) else null
+                        } else null
+                    }
                 }
             }
             89, 173, 178, 292 -> moveFlagAbilityProof(abilityId, c)
@@ -996,9 +1048,9 @@ object HnsAbilityContextPolicy {
                         "fur_coat_wonder_room_active", "src/battle_util.c:7226, src/battle_util.c:7287",
                         "Wonder Room changes usesDefStat selection and remains outside the supported shape."
                     )
-                c.moveCategory == MoveCategory.PHYSICAL -> relevant(
+                usesDefenseStatWithoutWonderRoom(c) -> relevant(
                     "fur_coat_physical_uses_defense", "src/battle_util.c:7287",
-                    "With Wonder Room inactive, this supported ordinary Physical hit uses Defense; Fur Coat doubles that Defense-stage operand."
+                    "With Wonder Room inactive, this supported Physical or Psyshock-family hit uses Defense; Fur Coat doubles that Defense-stage operand."
                 )
                 else -> proof(
                     "fur_coat_special_uses_spdef", "src/battle_util.c:7287",
@@ -1025,9 +1077,9 @@ object HnsAbilityContextPolicy {
                         "grass_pelt_without_grassy_terrain", "src/battle_util.c:7296",
                         "The authoritative field word has no Grassy Terrain bit, so Grass Pelt's predicate is false."
                     )
-                c.moveCategory == MoveCategory.PHYSICAL -> relevant(
+                usesDefenseStatWithoutWonderRoom(c) -> relevant(
                     "grass_pelt_grassy_terrain_physical", "src/battle_util.c:7296",
-                    "With Wonder Room inactive, this ordinary Physical hit uses Defense and Grass Pelt's Grassy Terrain modifier applies in the implemented Defense-stage accumulator."
+                    "With Wonder Room inactive, this Physical or Psyshock-family hit uses Defense and Grass Pelt's Grassy Terrain modifier applies in the implemented Defense-stage accumulator."
                 )
                 else -> proof(
                     "grass_pelt_special_uses_spdef", "src/battle_util.c:7296",
@@ -1416,8 +1468,8 @@ object HnsAbilityContextPolicy {
                 c.fieldStatuses and com.dualdex.pokemon.hns.HnsFieldStatusData.STATUS_FIELD_WONDER_ROOM != 0 ->
                     unknownProof("marvel_scale_wonder_room_active", "src/battle_util.c:7226, src/battle_util.c:7280-7284",
                         "Wonder Room changes usesDefStat and remains blocked by the field policy.")
-                c.moveCategory != MoveCategory.PHYSICAL -> proof("marvel_scale_special_uses_spdef", "src/battle_util.c:7280-7284",
-                    "With Wonder Room inactive, a Special hit selects Sp. Def and Marvel Scale's usesDefStat predicate is false.")
+                !usesDefenseStatWithoutWonderRoom(c) -> proof("marvel_scale_special_uses_spdef", "src/battle_util.c:7280-7284",
+                    "With Wonder Room inactive, a non-Psyshock Special hit selects Sp. Def and Marvel Scale's usesDefStat predicate is false.")
                 c.defenderStatus1 == null || (c.defenderStatus1 and HNS_STATUS1_DEFINED_MASK.inv()) != 0 ->
                     unknownProof("marvel_scale_status_unknown", "src/battle_util.c:7280-7284",
                         "The raw defender status1 word is unread or invalid; display text is not accepted.")
@@ -1445,8 +1497,8 @@ object HnsAbilityContextPolicy {
                         "The live current holder form is not SPECIES_CHERRIM_SUNSHINE.")
                 c.side == HnsAbilitySide.ATTACKER && c.moveCategory != MoveCategory.PHYSICAL -> proof("flower_gift_attacker_special", "src/battle_util.c:7044-7046",
                     "The attacker-side Flower Gift branch applies only to Physical moves.")
-                c.side == HnsAbilitySide.DEFENDER && c.moveCategory == MoveCategory.PHYSICAL -> proof("flower_gift_defender_physical", "src/battle_util.c:7303-7305",
-                    "With Wonder Room clear, Physical selects Defense, so the defender's !usesDefStat branch is false.")
+                c.side == HnsAbilitySide.DEFENDER && usesDefenseStatWithoutWonderRoom(c) -> proof("flower_gift_defender_physical", "src/battle_util.c:7303-7305",
+                    "With Wonder Room clear, Physical and Psyshock-family moves select Defense, so the defender's !usesDefStat branch is false.")
                 !c.weatherObserved || c.weatherWord == null -> unknownProof("flower_gift_weather_unknown", "src/battle_util.c:9530-9535",
                     "The live weather and HasWeatherEffect prerequisites must be authoritative.")
                 (c.weatherWord and com.dualdex.pokemon.hns.HnsBattlerRuntimeStateIds.B_WEATHER_SUN) == 0 -> proof("flower_gift_without_sun", "src/battle_util.c:9525-9535",
@@ -1470,7 +1522,9 @@ object HnsAbilityContextPolicy {
                 c.side == HnsAbilitySide.DEFENDER -> proof("sheer_force_defender_side", "src/battle_util.c:6675-6677",
                     "Sheer Force is read only in the attacker base-power ability slot.")
                 c.selectedStrikeModelled != true || !abilityObserved(c) || c.attackerAbilityId != 125 -> null
-                c.sheerForceAffected == null || c.moveId in com.dualdex.pokemon.hns.Hns205MoveEffects.unknownSheerForceMoveIds ->
+                c.sheerForceAffected == null ||
+                    (c.moveId != HnsPostBetaMoveAuthority.MOVE_LOW_KICK &&
+                        c.moveId in com.dualdex.pokemon.hns.Hns205MoveEffects.unknownSheerForceMoveIds) ->
                     unknownProof("sheer_force_predicate_unknown", "src/battle_util.c:6675-6677, 9757-9773",
                         "The exact source-generated MoveIsAffectedBySheerForce result is unresolved.")
                 c.sheerForceAffected == true -> relevant("sheer_force_source_predicate_true", "src/battle_util.c:6675-6677, 9757-9773",
@@ -1551,6 +1605,9 @@ object HnsAbilityContextPolicy {
         }
     }
 
+    private fun usesDefenseStatWithoutWonderRoom(c: Context): Boolean =
+        c.moveCategory == MoveCategory.PHYSICAL || HnsPostBetaMoveAuthority.isPsyshockMove(c.moveId)
+
     /** Prefer the one request-resolved final type; only authority-free unit fixtures use the fallback. */
     private fun effectiveMoveType(c: Context): PokemonType? = if (c.moveAuthority != null) {
         c.moveAuthority.effectiveType
@@ -1608,7 +1665,8 @@ object HnsAbilityContextPolicy {
             moveBasePower = when {
                 moveId in com.dualdex.pokemon.hns.Hns205MoveEffects.fixedSingleHitRolloutMoveIds ->
                     HnsRolloutAuthority.forRequest(request).basePower
-                moveId != null && HnsPostBetaMoveAuthority.isHpScaledMove(moveId) ->
+                moveId != null && (HnsPostBetaMoveAuthority.isHpScaledMove(moveId) ||
+                    HnsPostBetaMoveAuthority.isWeightScaledMove(moveId)) ->
                     HnsPostBetaMoveAuthority.dynamicBasePower(request, moveId)
                 else -> pinnedMove?.power
             },
@@ -1618,8 +1676,10 @@ object HnsAbilityContextPolicy {
             unknownMoveAbilityFlags = moveId?.let {
                 com.dualdex.pokemon.hns.Hns205MoveEffects.unknownAbilityMoveFlagsById[it].orEmpty()
             },
-            sheerForceAffected = moveId?.let {
-                com.dualdex.pokemon.hns.Hns205MoveEffects.sheerForceAffectedById[it]
+            sheerForceAffected = when (moveId) {
+                HnsPostBetaMoveAuthority.MOVE_LOW_KICK -> false
+                null -> null
+                else -> com.dualdex.pokemon.hns.Hns205MoveEffects.sheerForceAffectedById[moveId]
             },
             soundMove = authority.soundMove,
             observedBattlersCount = live?.observedBattlersCount,

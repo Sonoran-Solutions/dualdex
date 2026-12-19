@@ -41,11 +41,11 @@ class HnsMoveMechanicsRegistryTest {
 
     @Test
     fun `conditional effect is unresolved and blocked`() {
-        // Low Kick's effect is compiled conditionally; the generator refuses to guess it.
-        val lowKick = HnsMoveMechanicsRegistry.classify(67)
-        assertEquals(HnsMoveMechanicsCategory.UNCLASSIFIED, lowKick.category)
-        assertNull(lowKick.effect)
-        assertTrue(lowKick.requiresBlock)
+        // Struggle's effect is compiled conditionally; the generator refuses to guess it.
+        val struggle = HnsMoveMechanicsRegistry.classify(165)
+        assertEquals(HnsMoveMechanicsCategory.UNCLASSIFIED, struggle.category)
+        assertNull(struggle.effect)
+        assertTrue(struggle.requiresBlock)
     }
 
     @Test

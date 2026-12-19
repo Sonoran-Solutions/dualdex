@@ -1644,7 +1644,7 @@ class BattleConsoleTest {
             enemyObservation = hnsBattler(0, 1, listOf(1, 3), itemId = 481),
             randomAbilities = true
         )
-        val result = buildHnsPresentation(67, context, recordingCalculator(sent)) // Low Kick: weight-based
+        val result = buildHnsPresentation(216, context, recordingCalculator(sent)) // Return: friendship-based
         assertEquals(DamageConfidence.UNAVAILABLE, result.damageConfidence)
         assertEquals("Move effect not modelled", result.damageUnavailableReason)
         assertEquals(

@@ -2,18 +2,24 @@
 """Post-beta H&S 2.0.5 differential damage oracle & JS parity check.
 
 Independent Python reference implementation of the pinned `pokehns-expansion`
-(`1f42b74dff0e9fe942419845d040663dd829a973`) formulas for the 14 newly admitted
-post-beta moves and newly modelled ability paths:
+(`1f42b74dff0e9fe942419845d040663dd829a973`) formulas for all 23 newly admitted
+post-beta moves (Wave 1 +14, Wave 2 +9 -> 445 total) and newly modelled ability paths:
 
-  - Fixed / level / percent damage: Sonic Boom (49), Seismic Toss (69),
-    Dragon Rage (82), Night Shade (101), Super Fang (162)
-  - Attacker-HP-ratio scaled: Flail (175), Reversal (179),
-    Eruption (284), Water Spout (323)
-  - Situational / conditional: Pursuit (228), Assurance (372),
-    Last Resort (387), Sucker Punch (389)
-  - Rapid-Spin family expansion: Mortal Spin (794)
-  - Post-beta engine abilities: Scrappy (113), Mind's Eye (300),
-    Infiltrator (151), Unaware (109)
+  - Wave 1 (+14 moves):
+    - Fixed / level / percent damage: Sonic Boom (49), Seismic Toss (69),
+      Dragon Rage (82), Night Shade (101), Super Fang (162)
+    - Attacker-HP-ratio scaled: Flail (175), Reversal (179),
+      Eruption (284), Water Spout (323)
+    - Situational / conditional: Pursuit (228), Assurance (372),
+      Last Resort (387), Sucker Punch (389)
+    - Rapid-Spin family expansion: Mortal Spin (794)
+    - Post-beta engine abilities: Scrappy (113), Mind's Eye (300),
+      Infiltrator (151), Unaware (109)
+  - Wave 2 (+9 moves):
+    - Weight-scaled: Low Kick (67), Grass Knot (447), Heavy Slam (484), Heat Crash (535)
+      with pinned species weights + Heavy Metal (x2), Light Metal (/2), Float Stone (/2)
+    - Defense-swap Special: Psyshock (473), Psystrike (540), Secret Sword (548)
+    - Cross-stat Attack: Foul Play (492), Body Press (704)
 
 Leaves the immutable pre-beta `corpus.json` untouched and stores post-beta
 vectors in `post-beta-evidence.json`.
@@ -30,7 +36,12 @@ ROOT = Path(__file__).resolve().parents[2]
 EVIDENCE_PATH = Path(__file__).with_name("post-beta-evidence.json")
 BUNDLE_PATH = ROOT / "app/src/main/assets/calc_bundle.js"
 RUNNER_PATH = ROOT / "tools/calc-bundler/run_production_request.js"
+WEIGHTS_PATH = ROOT / "tools/calc-bundler/hns_species_weights.json"
 PINNED_COMMIT = "1f42b74dff0e9fe942419845d040663dd829a973"
+
+_WEIGHTS_DOC = json.loads(WEIGHTS_PATH.read_text())
+assert _WEIGHTS_DOC["pinnedCommit"] == PINNED_COMMIT, "Species weights commit mismatch"
+SPECIES_WEIGHTS: dict[int, int] = {int(k): int(v) for k, v in _WEIGHTS_DOC["weights"].items()}
 
 Q12_ONE = 4096
 
@@ -68,6 +79,48 @@ def user_hp_bp(source_power: int, hp: int, max_hp: int) -> int:
     return max(1, (hp * source_power) // max_hp)
 
 
+def battler_weight(
+    species_id: int,
+    *,
+    heavy_metal: bool = False,
+    light_metal: bool = False,
+    float_stone: bool = False,
+) -> int:
+    """Pinned src/battle_util.c:6053-6086 GetBattlerWeight (no Autotomize)."""
+    weight = SPECIES_WEIGHTS[species_id]
+    if heavy_metal:
+        weight *= 2
+    elif light_metal:
+        weight //= 2
+    if float_stone:
+        weight //= 2
+    return max(1, weight)
+
+
+def low_kick_bp(target_weight: int) -> int:
+    """Pinned src/battle_util.c:6162-6170 sWeightToDamageTable."""
+    if target_weight < 100:
+        return 20
+    if target_weight < 250:
+        return 40
+    if target_weight < 500:
+        return 60
+    if target_weight < 1000:
+        return 80
+    if target_weight < 2000:
+        return 100
+    return 120
+
+
+HEAT_CRASH_TABLE = (40, 40, 60, 80, 100, 120)
+
+
+def heat_crash_bp(attacker_weight: int, defender_weight: int) -> int:
+    """Pinned src/battle_util.c:6173 sHeatCrashPowerTable."""
+    ratio = attacker_weight // defender_weight
+    return HEAT_CRASH_TABLE[min(ratio, len(HEAT_CRASH_TABLE) - 1)]
+
+
 def ref_ordinary_rolls(
     *,
     level: int,
@@ -79,7 +132,9 @@ def ref_ordinary_rolls(
     stab: bool = False,
     effectiveness: float = 1.0,
     crit: bool = False,
+    burned: bool = False,
     bp_mods_half_up: tuple[int, ...] = (),
+    def_mods_half_up: tuple[int, ...] = (),
     other_mods_half_down: tuple[int, ...] = (),
 ) -> list[int]:
     """Independent UQ4.12 reference for H&S 2.0.5 single-hit damage."""
@@ -92,6 +147,11 @@ def ref_ordinary_rolls(
     dr_n, dr_d = STAGE_RATIOS[def_stage + 6]
     eff_atk = max(1, (atk * ar_n) // ar_d)
     eff_def = max(1, (dfn * dr_n) // dr_d)
+    if def_mods_half_up:
+        def_acc = Q12_ONE
+        for m in def_mods_half_up:
+            def_acc = half_up(m, def_acc)
+        eff_def = max(1, half_down(def_acc, eff_def))
 
     bp_acc = Q12_ONE
     for m in bp_mods_half_up:
@@ -113,6 +173,8 @@ def ref_ordinary_rolls(
             x = half_down(6144, x)
         if effectiveness != 1.0:
             x = half_down(int(round(effectiveness * Q12_ONE)), x)
+        if burned:
+            x = half_down(2048, x)
         x = half_down(other_acc, x)
         if x == 0:
             x = 1
@@ -124,17 +186,20 @@ def make_req(
     *,
     move_id: int,
     move_name: str,
-    move_effect: str,
+    move_effect: str | None,
     move_family: str | None,
     move_type: str,
     move_category: str,
     move_power: int,
     makes_contact: bool,
-    sheer_force: bool = False,
+    sheer_force: bool | None = False,
+    unknown_sheer_force: bool = False,
+    move_ability_flags: list[str] | None = None,
     is_ordinary: bool = False,
     fixed_single_hit: bool = True,
     effective_priority: int = 0,
     atk_species: str = "Machamp",
+    atk_species_id: int | None = None,
     atk_types: list[str] | None = None,
     atk_level: int = 50,
     atk_ability: str = "Insomnia",
@@ -142,26 +207,34 @@ def make_req(
     atk_hp: int = 200,
     atk_max_hp: int = 200,
     atk_raw: int = 120,
+    atk_def_raw: int = 100,
+    atk_status1: int = 0,
     atk_stages: list[int] | None = None,
     atk_item: str | None = None,
     atk_hold_effect: str | None = None,
     def_species: str = "Blastoise",
+    def_species_id: int | None = None,
     def_types: list[str] | None = None,
     def_ability: str = "Insomnia",
     def_ability_id: int = 15,
     def_hp: int = 200,
     def_max_hp: int = 200,
+    def_atk_raw: int = 100,
     def_raw: int = 100,
+    def_spdef_raw: int | None = None,
     def_stages: list[int] | None = None,
     def_item: str | None = None,
     def_hold_effect: str | None = None,
     def_ability_shield: bool = False,
     def_semi: int = 0,
     def_sub: bool = False,
+    field_statuses: int = 0,
     reflect: bool = False,
     light_screen: bool = False,
     is_crit: bool = False,
     game_type: str = "Singles",
+    extra_attacker: dict | None = None,
+    extra_defender: dict | None = None,
     extra_move: dict | None = None,
 ) -> dict:
     atk_types = atk_types or ["Fighting"]
@@ -177,11 +250,11 @@ def make_req(
         "maxHP": atk_max_hp,
         "overrides": {"types": atk_types},
         "rawStats": {
-            "attack": atk_raw, "defense": 100, "speed": 100,
+            "attack": atk_raw, "defense": atk_def_raw, "speed": 100,
             "spAttack": atk_raw, "spDefense": 100,
         },
         "statStages": atk_stages,
-        "status1": 0,
+        "status1": atk_status1,
         "hnsSubstitute": False,
         "hnsGastroAcid": False,
         "hnsNeutralizingGas": False,
@@ -190,8 +263,12 @@ def make_req(
         "hnsHoldEffectState": "ACTIVE_EXACT" if atk_hold_effect else "SUPPRESSED_NONE",
         "hnsEffectiveHoldEffect": atk_hold_effect or "HOLD_EFFECT_NONE",
     }
+    if atk_species_id is not None:
+        atk_obj["hnsSpeciesId"] = atk_species_id
     if atk_item:
         atk_obj["item"] = atk_item
+    if extra_attacker:
+        atk_obj.update(extra_attacker)
     def_obj = {
         "species": def_species,
         "level": 50,
@@ -201,8 +278,8 @@ def make_req(
         "maxHpAtHit": def_max_hp,
         "overrides": {"types": def_types},
         "rawStats": {
-            "attack": 100, "defense": def_raw, "speed": 90,
-            "spAttack": 100, "spDefense": def_raw,
+            "attack": def_atk_raw, "defense": def_raw, "speed": 90,
+            "spAttack": def_atk_raw, "spDefense": def_raw if def_spdef_raw is None else def_spdef_raw,
         },
         "statStages": def_stages,
         "status1": 0,
@@ -214,22 +291,24 @@ def make_req(
         "hnsHoldEffectState": "ACTIVE_EXACT" if def_hold_effect else "SUPPRESSED_NONE",
         "hnsEffectiveHoldEffect": def_hold_effect or "HOLD_EFFECT_NONE",
     }
+    if def_species_id is not None:
+        def_obj["hnsSpeciesId"] = def_species_id
     if def_item:
         def_obj["item"] = def_item
+    if extra_defender:
+        def_obj.update(extra_defender)
     move_obj = {
         "name": move_name,
         "isCrit": is_crit,
         "hnsMoveId": move_id,
-        "hnsMoveEffect": move_effect,
         "hnsIsOrdinary": is_ordinary,
         "hnsFixedSingleHit": fixed_single_hit,
         "hnsMakesContact": makes_contact,
         "hnsUnknownContact": False,
         "hnsUnknownPunching": False,
-        "hnsSheerForceAffected": sheer_force,
-        "hnsUnknownSheerForce": False,
+        "hnsUnknownSheerForce": unknown_sheer_force,
         "hnsMoveFlags": [],
-        "hnsMoveAbilityFlags": [],
+        "hnsMoveAbilityFlags": [] if move_ability_flags is None else list(move_ability_flags),
         "effectivePriority": effective_priority,
         "overrides": {
             "basePower": move_power,
@@ -237,6 +316,10 @@ def make_req(
             "category": move_category,
         },
     }
+    if move_effect is not None:
+        move_obj["hnsMoveEffect"] = move_effect
+    if sheer_force is not None:
+        move_obj["hnsSheerForceAffected"] = sheer_force
     if move_family is not None:
         move_obj["hnsMoveFamily"] = move_family
     if extra_move:
@@ -249,7 +332,7 @@ def make_req(
         "move": move_obj,
         "field": {
             "gameType": game_type,
-            "hnsFieldStatuses": 0,
+            "hnsFieldStatuses": field_statuses,
             "hnsWeatherWord": 0,
             "defenderSide": {
                 "isReflect": reflect,
@@ -753,6 +836,361 @@ def build_scenarios() -> dict:
             ),
             "expectedRolls": ref_ordinary_rolls(level=50, bp=40, atk=120, dfn=100, stab=True),
         },
+        # --- 6. Wave 2: Weight-scaled moves ---
+        {
+            "id": "weight-low-kick-vs-pikachu-20bp",
+            "family": "FIXED_SINGLE_HIT_WEIGHT_SCALED",
+            "request": make_req(
+                move_id=67, move_name="Low Kick", move_effect="EFFECT_LOW_KICK",
+                move_family="FIXED_SINGLE_HIT_WEIGHT_SCALED",
+                move_type="Fighting", move_category="Physical", move_power=1, makes_contact=True,
+                atk_types=["Fighting"], atk_raw=120, def_species="Pikachu", def_species_id=25,
+                def_types=["Electric"], def_raw=100,
+            ),
+            "expectedRolls": ref_ordinary_rolls(
+                level=50, bp=low_kick_bp(battler_weight(25)), atk=120, dfn=100, stab=True
+            ),
+            "expectedScope": "Weight-scaled base power (assumes no active Autotomize weight reduction).",
+        },
+        {
+            "id": "weight-low-kick-null-effect-production-shape-vs-snorlax-120bp",
+            "family": "FIXED_SINGLE_HIT_WEIGHT_SCALED",
+            "request": make_req(
+                move_id=67, move_name="Low Kick", move_effect=None,
+                move_family=None,
+                move_type="Fighting", move_category="Physical", move_power=1, makes_contact=True,
+                sheer_force=None, unknown_sheer_force=True,
+                atk_types=["Fighting"], atk_raw=120, def_species="Snorlax", def_species_id=143,
+                def_types=["Normal"], def_raw=100,
+            ),
+            "expectedRolls": ref_ordinary_rolls(
+                level=50, bp=low_kick_bp(battler_weight(143)), atk=120, dfn=100, stab=True, effectiveness=2.0
+            ),
+        },
+        {
+            "id": "weight-low-kick-vs-blastoise-heavy-metal-100bp",
+            "family": "FIXED_SINGLE_HIT_WEIGHT_SCALED",
+            "request": make_req(
+                move_id=67, move_name="Low Kick", move_effect="EFFECT_LOW_KICK",
+                move_family="FIXED_SINGLE_HIT_WEIGHT_SCALED",
+                move_type="Fighting", move_category="Physical", move_power=1, makes_contact=True,
+                atk_types=["Fighting"], atk_raw=120, def_species="Blastoise", def_species_id=9,
+                def_ability="Heavy Metal", def_ability_id=134, def_types=["Water"], def_raw=100,
+            ),
+            "expectedRolls": ref_ordinary_rolls(
+                level=50, bp=low_kick_bp(battler_weight(9, heavy_metal=True)), atk=120, dfn=100, stab=True
+            ),
+        },
+        {
+            "id": "weight-low-kick-vs-blastoise-light-metal-60bp",
+            "family": "FIXED_SINGLE_HIT_WEIGHT_SCALED",
+            "request": make_req(
+                move_id=67, move_name="Low Kick", move_effect="EFFECT_LOW_KICK",
+                move_family="FIXED_SINGLE_HIT_WEIGHT_SCALED",
+                move_type="Fighting", move_category="Physical", move_power=1, makes_contact=True,
+                atk_types=["Fighting"], atk_raw=120, def_species="Blastoise", def_species_id=9,
+                def_ability="Light Metal", def_ability_id=135, def_types=["Water"], def_raw=100,
+            ),
+            "expectedRolls": ref_ordinary_rolls(
+                level=50, bp=low_kick_bp(battler_weight(9, light_metal=True)), atk=120, dfn=100, stab=True
+            ),
+        },
+        {
+            "id": "weight-low-kick-mold-breaker-suppresses-heavy-metal-80bp",
+            "family": "FIXED_SINGLE_HIT_WEIGHT_SCALED",
+            "request": make_req(
+                move_id=67, move_name="Low Kick", move_effect="EFFECT_LOW_KICK",
+                move_family="FIXED_SINGLE_HIT_WEIGHT_SCALED",
+                move_type="Fighting", move_category="Physical", move_power=1, makes_contact=True,
+                atk_types=["Fighting"], atk_ability="Mold Breaker", atk_ability_id=104,
+                atk_raw=120, def_species="Blastoise", def_species_id=9,
+                def_ability="Heavy Metal", def_ability_id=134, def_types=["Water"], def_raw=100,
+            ),
+            "expectedRolls": ref_ordinary_rolls(
+                level=50, bp=low_kick_bp(battler_weight(9)), atk=120, dfn=100, stab=True
+            ),
+        },
+        {
+            "id": "weight-low-kick-ability-shield-preserves-heavy-metal-100bp",
+            "family": "FIXED_SINGLE_HIT_WEIGHT_SCALED",
+            "request": make_req(
+                move_id=67, move_name="Low Kick", move_effect="EFFECT_LOW_KICK",
+                move_family="FIXED_SINGLE_HIT_WEIGHT_SCALED",
+                move_type="Fighting", move_category="Physical", move_power=1, makes_contact=True,
+                atk_types=["Fighting"], atk_ability="Mold Breaker", atk_ability_id=104,
+                atk_raw=120, def_species="Blastoise", def_species_id=9,
+                def_ability="Heavy Metal", def_ability_id=134, def_ability_shield=True,
+                def_types=["Water"], def_raw=100,
+            ),
+            "expectedRolls": ref_ordinary_rolls(
+                level=50, bp=low_kick_bp(battler_weight(9, heavy_metal=True)), atk=120, dfn=100, stab=True
+            ),
+        },
+        {
+            "id": "weight-low-kick-light-metal-plus-float-stone-40bp",
+            "family": "FIXED_SINGLE_HIT_WEIGHT_SCALED",
+            "request": make_req(
+                move_id=67, move_name="Low Kick", move_effect="EFFECT_LOW_KICK",
+                move_family="FIXED_SINGLE_HIT_WEIGHT_SCALED",
+                move_type="Fighting", move_category="Physical", move_power=1, makes_contact=True,
+                atk_types=["Fighting"], atk_raw=120, def_species="Blastoise", def_species_id=9,
+                def_ability="Light Metal", def_ability_id=135,
+                def_item="Float Stone", def_hold_effect="HOLD_EFFECT_FLOAT_STONE",
+                def_types=["Water"], def_raw=100,
+            ),
+            "expectedRolls": ref_ordinary_rolls(
+                level=50,
+                bp=low_kick_bp(battler_weight(9, light_metal=True, float_stone=True)),
+                atk=120, dfn=100, stab=True,
+            ),
+        },
+        {
+            "id": "weight-low-kick-technician-active-at-20bp",
+            "family": "FIXED_SINGLE_HIT_WEIGHT_SCALED",
+            "request": make_req(
+                move_id=67, move_name="Low Kick", move_effect="EFFECT_LOW_KICK",
+                move_family="FIXED_SINGLE_HIT_WEIGHT_SCALED",
+                move_type="Fighting", move_category="Physical", move_power=1, makes_contact=True,
+                atk_types=["Fighting"], atk_ability="Technician", atk_ability_id=101,
+                atk_raw=120, def_species="Pikachu", def_species_id=25, def_types=["Electric"], def_raw=100,
+            ),
+            "expectedRolls": ref_ordinary_rolls(
+                level=50, bp=low_kick_bp(battler_weight(25)), atk=120, dfn=100, stab=True, bp_mods_half_up=(6144,)
+            ),
+        },
+        {
+            "id": "weight-grass-knot-vs-snorlax-120bp",
+            "family": "FIXED_SINGLE_HIT_WEIGHT_SCALED",
+            "request": make_req(
+                move_id=447, move_name="Grass Knot", move_effect="EFFECT_LOW_KICK",
+                move_family="FIXED_SINGLE_HIT_WEIGHT_SCALED",
+                move_type="Grass", move_category="Special", move_power=1, makes_contact=True,
+                atk_types=["Grass"], atk_raw=130, def_species="Snorlax", def_species_id=143,
+                def_types=["Normal"], def_raw=100,
+            ),
+            "expectedRolls": ref_ordinary_rolls(
+                level=50, bp=low_kick_bp(battler_weight(143)), atk=130, dfn=100, stab=True
+            ),
+        },
+        {
+            "id": "weight-heavy-slam-snorlax-vs-pikachu-120bp",
+            "family": "FIXED_SINGLE_HIT_WEIGHT_SCALED",
+            "request": make_req(
+                move_id=484, move_name="Heavy Slam", move_effect="EFFECT_HEAT_CRASH",
+                move_family="FIXED_SINGLE_HIT_WEIGHT_SCALED",
+                move_type="Steel", move_category="Physical", move_power=1, makes_contact=True,
+                atk_species="Snorlax", atk_species_id=143, atk_types=["Normal"], atk_raw=120,
+                def_species="Pikachu", def_species_id=25, def_types=["Electric"], def_raw=100,
+            ),
+            "expectedRolls": ref_ordinary_rolls(
+                level=50,
+                bp=heat_crash_bp(battler_weight(143), battler_weight(25)),
+                atk=120, dfn=100, effectiveness=0.5,
+            ),
+            "expectedScope": "Weight-ratio base power (assumes no active Autotomize weight reduction or Minimize).",
+        },
+        {
+            "id": "weight-heavy-slam-attacker-heavy-metal-ratio-3-80bp",
+            "family": "FIXED_SINGLE_HIT_WEIGHT_SCALED",
+            "request": make_req(
+                move_id=484, move_name="Heavy Slam", move_effect="EFFECT_HEAT_CRASH",
+                move_family="FIXED_SINGLE_HIT_WEIGHT_SCALED",
+                move_type="Steel", move_category="Physical", move_power=1, makes_contact=True,
+                atk_species="Machamp", atk_species_id=68, atk_types=["Steel"],
+                atk_ability="Heavy Metal", atk_ability_id=134, atk_raw=120,
+                def_species="Blastoise", def_species_id=9, def_types=["Normal"], def_raw=100,
+            ),
+            "expectedRolls": ref_ordinary_rolls(
+                level=50,
+                bp=heat_crash_bp(battler_weight(68, heavy_metal=True), battler_weight(9)),
+                atk=120, dfn=100, stab=True,
+            ),
+        },
+        {
+            "id": "weight-heat-crash-defender-light-metal-ratio-3-80bp",
+            "family": "FIXED_SINGLE_HIT_WEIGHT_SCALED",
+            "request": make_req(
+                move_id=535, move_name="Heat Crash", move_effect="EFFECT_HEAT_CRASH",
+                move_family="FIXED_SINGLE_HIT_WEIGHT_SCALED",
+                move_type="Fire", move_category="Physical", move_power=1, makes_contact=True,
+                atk_species="Machamp", atk_species_id=68, atk_types=["Fire"], atk_raw=120,
+                def_species="Blastoise", def_species_id=9, def_ability="Light Metal", def_ability_id=135,
+                def_types=["Normal"], def_raw=100,
+            ),
+            "expectedRolls": ref_ordinary_rolls(
+                level=50,
+                bp=heat_crash_bp(battler_weight(68), battler_weight(9, light_metal=True)),
+                atk=120, dfn=100, stab=True,
+            ),
+        },
+        # --- 7. Wave 2: Psyshock defense-swap family ---
+        {
+            "id": "psyshock-targets-physical-defense-not-spdef",
+            "family": "FIXED_SINGLE_HIT_PSYSHOCK",
+            "request": make_req(
+                move_id=473, move_name="Psyshock", move_effect="EFFECT_PSYSHOCK",
+                move_family="FIXED_SINGLE_HIT_PSYSHOCK",
+                move_type="Psychic", move_category="Special", move_power=80, makes_contact=False,
+                atk_types=["Psychic"], atk_raw=130, def_raw=70, def_spdef_raw=200, def_types=["Water"],
+            ),
+            "expectedRolls": ref_ordinary_rolls(level=50, bp=80, atk=130, dfn=70, stab=True),
+        },
+        {
+            "id": "psyshock-reduced-by-light-screen-not-reflect",
+            "family": "FIXED_SINGLE_HIT_PSYSHOCK",
+            "request": make_req(
+                move_id=473, move_name="Psyshock", move_effect="EFFECT_PSYSHOCK",
+                move_family="FIXED_SINGLE_HIT_PSYSHOCK",
+                move_type="Psychic", move_category="Special", move_power=80, makes_contact=False,
+                atk_types=["Psychic"], atk_raw=130, def_raw=70, def_spdef_raw=200, def_types=["Water"],
+                light_screen=True,
+            ),
+            "expectedRolls": ref_ordinary_rolls(
+                level=50, bp=80, atk=130, dfn=70, stab=True, other_mods_half_down=(2048,)
+            ),
+        },
+        {
+            "id": "psyshock-reflect-does-not-reduce-special-move",
+            "family": "FIXED_SINGLE_HIT_PSYSHOCK",
+            "request": make_req(
+                move_id=473, move_name="Psyshock", move_effect="EFFECT_PSYSHOCK",
+                move_family="FIXED_SINGLE_HIT_PSYSHOCK",
+                move_type="Psychic", move_category="Special", move_power=80, makes_contact=False,
+                atk_types=["Psychic"], atk_raw=130, def_raw=70, def_spdef_raw=200, def_types=["Water"],
+                reflect=True,
+            ),
+            "expectedRolls": ref_ordinary_rolls(level=50, bp=80, atk=130, dfn=70, stab=True),
+        },
+        {
+            "id": "psyshock-fur-coat-doubles-defense",
+            "family": "FIXED_SINGLE_HIT_PSYSHOCK",
+            "request": make_req(
+                move_id=473, move_name="Psyshock", move_effect="EFFECT_PSYSHOCK",
+                move_family="FIXED_SINGLE_HIT_PSYSHOCK",
+                move_type="Psychic", move_category="Special", move_power=80, makes_contact=False,
+                atk_types=["Psychic"], atk_raw=130, def_raw=70, def_spdef_raw=200,
+                def_ability="Fur Coat", def_ability_id=169, def_types=["Water"],
+            ),
+            "expectedRolls": ref_ordinary_rolls(
+                level=50, bp=80, atk=130, dfn=70, stab=True, def_mods_half_up=(8192,)
+            ),
+        },
+        {
+            "id": "psyshock-wonder-room-uses-spdef-with-def-stage",
+            "family": "FIXED_SINGLE_HIT_PSYSHOCK",
+            "request": make_req(
+                move_id=473, move_name="Psyshock", move_effect="EFFECT_PSYSHOCK",
+                move_family="FIXED_SINGLE_HIT_PSYSHOCK",
+                move_type="Psychic", move_category="Special", move_power=80, makes_contact=False,
+                atk_types=["Psychic"], atk_raw=130, def_raw=70, def_spdef_raw=200,
+                def_stages=[0, 0, 2, 0, 0, 0, 0, 0], field_statuses=4, def_types=["Water"],
+            ),
+            "expectedRolls": ref_ordinary_rolls(
+                level=50, bp=80, atk=130, dfn=200, def_stage=2, stab=True
+            ),
+        },
+        {
+            "id": "psystrike-100bp-attacker-unaware-ignores-def-boost",
+            "family": "FIXED_SINGLE_HIT_PSYSHOCK",
+            "request": make_req(
+                move_id=540, move_name="Psystrike", move_effect="EFFECT_PSYSHOCK",
+                move_family="FIXED_SINGLE_HIT_PSYSHOCK",
+                move_type="Psychic", move_category="Special", move_power=100, makes_contact=False,
+                atk_types=["Psychic"], atk_ability="Unaware", atk_ability_id=109,
+                atk_raw=130, def_raw=80, def_spdef_raw=200,
+                def_stages=[0, 0, 4, 0, 0, 0, 0, 0], def_types=["Water"],
+            ),
+            "expectedRolls": ref_ordinary_rolls(level=50, bp=100, atk=130, dfn=80, stab=True),
+        },
+        {
+            "id": "secret-sword-85bp-sharpness-slicing-boost",
+            "family": "FIXED_SINGLE_HIT_PSYSHOCK",
+            "request": make_req(
+                move_id=548, move_name="Secret Sword", move_effect="EFFECT_PSYSHOCK",
+                move_family="FIXED_SINGLE_HIT_PSYSHOCK",
+                move_type="Fighting", move_category="Special", move_power=85, makes_contact=False,
+                move_ability_flags=["slicingMove"],
+                atk_types=["Fighting"], atk_ability="Sharpness", atk_ability_id=292,
+                atk_raw=130, def_raw=80, def_spdef_raw=200, def_types=["Normal"],
+            ),
+            "expectedRolls": ref_ordinary_rolls(
+                level=50, bp=85, atk=130, dfn=80, stab=True, effectiveness=2.0, bp_mods_half_up=(6144,)
+            ),
+        },
+        # --- 8. Wave 2: Cross-stat attack family (Foul Play, Body Press) ---
+        {
+            "id": "foul-play-uses-defender-attack-and-stage",
+            "family": "FIXED_SINGLE_HIT_CROSS_STAT_ATTACK",
+            "request": make_req(
+                move_id=492, move_name="Foul Play", move_effect="EFFECT_FOUL_PLAY",
+                move_family="FIXED_SINGLE_HIT_CROSS_STAT_ATTACK",
+                move_type="Dark", move_category="Physical", move_power=95, makes_contact=True,
+                atk_types=["Dark"], atk_raw=60,
+                def_atk_raw=180, def_raw=100, def_stages=[0, 2, 0, 0, 0, 0, 0, 0], def_types=["Water"],
+            ),
+            "expectedRolls": ref_ordinary_rolls(
+                level=50, bp=95, atk=180, dfn=100, atk_stage=2, stab=True
+            ),
+        },
+        {
+            "id": "foul-play-defender-unaware-ignores-defender-atk-stage-and-burn-halves",
+            "family": "FIXED_SINGLE_HIT_CROSS_STAT_ATTACK",
+            "request": make_req(
+                move_id=492, move_name="Foul Play", move_effect="EFFECT_FOUL_PLAY",
+                move_family="FIXED_SINGLE_HIT_CROSS_STAT_ATTACK",
+                move_type="Dark", move_category="Physical", move_power=95, makes_contact=True,
+                atk_types=["Dark"], atk_raw=60, atk_status1=0x10,
+                def_atk_raw=180, def_raw=100, def_ability="Unaware", def_ability_id=109,
+                def_stages=[0, 2, 0, 0, 0, 0, 0, 0], def_types=["Water"],
+            ),
+            "expectedRolls": ref_ordinary_rolls(
+                level=50, bp=95, atk=180, dfn=100, atk_stage=0, stab=True, burned=True
+            ),
+        },
+        {
+            "id": "body-press-uses-attacker-defense-and-def-stage",
+            "family": "FIXED_SINGLE_HIT_CROSS_STAT_ATTACK",
+            "request": make_req(
+                move_id=704, move_name="Body Press", move_effect="EFFECT_BODY_PRESS",
+                move_family="FIXED_SINGLE_HIT_CROSS_STAT_ATTACK",
+                move_type="Fighting", move_category="Physical", move_power=80, makes_contact=True,
+                atk_types=["Fighting"], atk_raw=60, atk_def_raw=190,
+                atk_stages=[0, 0, 2, 0, 0, 0, 0, 0], def_raw=100, def_types=["Water"],
+            ),
+            "expectedRolls": ref_ordinary_rolls(
+                level=50, bp=80, atk=190, dfn=100, atk_stage=2, stab=True
+            ),
+        },
+        {
+            "id": "body-press-defender-unaware-ignores-attacker-def-stage",
+            "family": "FIXED_SINGLE_HIT_CROSS_STAT_ATTACK",
+            "request": make_req(
+                move_id=704, move_name="Body Press", move_effect="EFFECT_BODY_PRESS",
+                move_family="FIXED_SINGLE_HIT_CROSS_STAT_ATTACK",
+                move_type="Fighting", move_category="Physical", move_power=80, makes_contact=True,
+                atk_types=["Fighting"], atk_raw=60, atk_def_raw=190,
+                atk_stages=[0, 0, 4, 0, 0, 0, 0, 0], def_raw=100,
+                def_ability="Unaware", def_ability_id=109, def_types=["Water"],
+            ),
+            "expectedRolls": ref_ordinary_rolls(
+                level=50, bp=80, atk=190, dfn=100, atk_stage=0, stab=True
+            ),
+        },
+        {
+            "id": "body-press-wonder-room-uses-attacker-spdef-stage-with-raw-defense",
+            "family": "FIXED_SINGLE_HIT_CROSS_STAT_ATTACK",
+            "request": make_req(
+                move_id=704, move_name="Body Press", move_effect="EFFECT_BODY_PRESS",
+                move_family="FIXED_SINGLE_HIT_CROSS_STAT_ATTACK",
+                move_type="Fighting", move_category="Physical", move_power=80, makes_contact=True,
+                atk_types=["Fighting"], atk_raw=60, atk_def_raw=190,
+                atk_stages=[0, 0, 0, 0, 0, 2, 0, 0], def_raw=100, def_spdef_raw=140,
+                field_statuses=4, def_types=["Water"],
+            ),
+            "expectedRolls": ref_ordinary_rolls(
+                level=50, bp=80, atk=190, dfn=140, atk_stage=2, stab=True
+            ),
+        },
     ]
 
     # Fail-closed negative controls: missing live HP, Doubles, semi-invulnerable, forged metadata
@@ -791,18 +1229,84 @@ def build_scenarios() -> dict:
         makes_contact=True, sheer_force=True,
     )
 
+    low_kick_no_species = make_req(
+        move_id=67, move_name="Low Kick", move_effect="EFFECT_LOW_KICK",
+        move_family="FIXED_SINGLE_HIT_WEIGHT_SCALED",
+        move_type="Fighting", move_category="Physical", move_power=1, makes_contact=True,
+    )
+
+    low_kick_zero_weight = make_req(
+        move_id=67, move_name="Low Kick", move_effect="EFFECT_LOW_KICK",
+        move_family="FIXED_SINGLE_HIT_WEIGHT_SCALED",
+        move_type="Fighting", move_category="Physical", move_power=1, makes_contact=True,
+        def_species_id=1229,
+    )
+
+    low_kick_autotomize = make_req(
+        move_id=67, move_name="Low Kick", move_effect="EFFECT_LOW_KICK",
+        move_family="FIXED_SINGLE_HIT_WEIGHT_SCALED",
+        move_type="Fighting", move_category="Physical", move_power=1, makes_contact=True,
+        def_species_id=143, extra_defender={"hnsAutotomizeCount": 1},
+    )
+
+    low_kick_unknown_float_stone = make_req(
+        move_id=67, move_name="Low Kick", move_effect="EFFECT_LOW_KICK",
+        move_family="FIXED_SINGLE_HIT_WEIGHT_SCALED",
+        move_type="Fighting", move_category="Physical", move_power=1, makes_contact=True,
+        def_species_id=143, def_item="Float Stone",
+        extra_defender={"hnsHoldEffectState": "UNKNOWN", "hnsEffectiveItemId": 495},
+    )
+
+    heavy_slam_no_attacker_species = make_req(
+        move_id=484, move_name="Heavy Slam", move_effect="EFFECT_HEAT_CRASH",
+        move_family="FIXED_SINGLE_HIT_WEIGHT_SCALED",
+        move_type="Steel", move_category="Physical", move_power=1, makes_contact=True,
+        def_species_id=25,
+    )
+
+    doubles_psyshock = make_req(
+        move_id=473, move_name="Psyshock", move_effect="EFFECT_PSYSHOCK",
+        move_family="FIXED_SINGLE_HIT_PSYSHOCK",
+        move_type="Psychic", move_category="Special", move_power=80, makes_contact=False,
+        game_type="Doubles",
+    )
+
+    secret_sword_missing_slicing = make_req(
+        move_id=548, move_name="Secret Sword", move_effect="EFFECT_PSYSHOCK",
+        move_family="FIXED_SINGLE_HIT_PSYSHOCK",
+        move_type="Fighting", move_category="Special", move_power=85, makes_contact=False,
+        move_ability_flags=[],
+    )
+
+    body_press_wrong_id_776 = make_req(
+        move_id=776, move_name="Body Press", move_effect="EFFECT_BODY_PRESS",
+        move_family="FIXED_SINGLE_HIT_CROSS_STAT_ATTACK",
+        move_type="Fighting", move_category="Physical", move_power=80, makes_contact=True,
+    )
+
     negative = [
         {"id": "fail-flail-missing-attacker-hp", "request": missing_atk_hp},
         {"id": "fail-super-fang-missing-defender-hp", "request": missing_def_hp},
         {"id": "fail-seismic-toss-doubles", "request": doubles_seismic},
         {"id": "fail-pursuit-semi-invulnerable", "request": semi_pursuit},
         {"id": "fail-mortal-spin-wrong-family", "request": forged_mortal_spin},
+        {"id": "fail-low-kick-missing-defender-species-id", "request": low_kick_no_species},
+        {"id": "fail-low-kick-zero-weight-species", "request": low_kick_zero_weight},
+        {"id": "fail-low-kick-autotomize-active", "request": low_kick_autotomize},
+        {"id": "fail-low-kick-float-stone-unknown-hold-state", "request": low_kick_unknown_float_stone},
+        {"id": "fail-heavy-slam-missing-attacker-species-id", "request": heavy_slam_no_attacker_species},
+        {"id": "fail-psyshock-doubles", "request": doubles_psyshock},
+        {"id": "fail-secret-sword-missing-slicing-flag", "request": secret_sword_missing_slicing},
+        {"id": "fail-body-press-wrong-move-id-776", "request": body_press_wrong_id_776},
     ]
 
     return {
         "schemaVersion": 1,
         "pinnedCommit": PINNED_COMMIT,
-        "admittedMoveIds": [49, 69, 82, 101, 162, 175, 179, 228, 284, 323, 372, 387, 389, 794],
+        "admittedMoveIds": [
+            49, 67, 69, 82, 101, 162, 175, 179, 228, 284, 323, 372, 387, 389,
+            447, 473, 484, 492, 535, 540, 548, 704, 794,
+        ],
         "deferredIncomingDamageMoveIds": [68, 243, 368],
         "positiveVectors": positive,
         "negativeVectors": negative,

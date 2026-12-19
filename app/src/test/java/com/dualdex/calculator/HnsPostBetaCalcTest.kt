@@ -9,7 +9,7 @@ import java.io.File
 
 /**
  * Post-beta H&S 2.0.5 production-boundary, fail-closed, and QuickJS-bundle parity tests
- * covering the 14 newly admitted moves (422 -> 436) and 6 newly cleared abilities.
+ * covering the 23 newly admitted moves (Wave 1 +14 -> 436; Wave 2 +9 -> 445) and newly handled abilities.
  */
 class HnsPostBetaCalcTest {
     private val root: File
@@ -384,5 +384,196 @@ class HnsPostBetaCalcTest {
             "Attacker Unaware with +2 def stage stays refused by outer policy",
             build("Tackle", a = observation(true, ability = "Unaware"), d = observation(false, statStages = listOf(0, 0, 2, 0, 0, 0, 0, 0)))
         )
+    }
+
+    @Test
+    fun `wave 2 registry classifies all 9 newly admitted moves accurately`() {
+        for (id in setOf(67, 447, 484, 535)) {
+            val entry = HnsMoveMechanicsRegistry.classify(id)
+            assertEquals("Move $id", HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_WEIGHT_SCALED, entry.category)
+            assertTrue("Move $id", entry.category.isSupportedFixedSingleHit)
+        }
+        for (id in setOf(473, 540, 548)) {
+            val entry = HnsMoveMechanicsRegistry.classify(id)
+            assertEquals("Move $id", HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_PSYSHOCK, entry.category)
+            assertTrue("Move $id", entry.category.isSupportedFixedSingleHit)
+        }
+        for (id in setOf(492, 704)) {
+            val entry = HnsMoveMechanicsRegistry.classify(id)
+            assertEquals("Move $id", HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_CROSS_STAT_ATTACK, entry.category)
+            assertTrue("Move $id", entry.category.isSupportedFixedSingleHit)
+        }
+        assertEquals(1426, Hns205SpeciesWeights.POSITIVE_WEIGHT_COUNT)
+        assertEquals(4600, Hns205SpeciesWeights.weightHectograms(143)) // Snorlax = 460.0 kg
+        assertEquals(60, Hns205SpeciesWeights.weightHectograms(25)) // Pikachu = 6.0 kg
+        assertNull(Hns205SpeciesWeights.weightHectograms(0))
+        assertNull(Hns205SpeciesWeights.weightHectograms(999_999))
+    }
+
+    @Test
+    fun `wave 2 weight-scaled moves compute exact weight scaling with Heavy and Light Metal and fail closed`() {
+        // Low Kick & Grass Knot: Pikachu (60 hg -> 20 BP) vs Snorlax (4600 hg -> 120 BP).
+        val lowKickLight = rolls(
+            build(
+                "Low Kick",
+                d = observation(false, speciesId = 25, speciesName = "Pikachu", types = listOf("Electric")),
+                r = request("Low Kick", defenderSpecies = "Pikachu")
+            ) as CalcRequestOutcome.Ready
+        )
+        val lowKickHeavy = rolls(
+            build(
+                "Low Kick",
+                d = observation(false, speciesId = 143, speciesName = "Snorlax", types = listOf("Normal")),
+                r = request("Low Kick", defenderSpecies = "Snorlax")
+            ) as CalcRequestOutcome.Ready
+        )
+        assertTrue("120 BP Low Kick vs Snorlax must vastly exceed 20 BP vs Pikachu", lowKickHeavy.first() > lowKickLight.last() * 4)
+
+        val grassKnotLight = rolls(
+            build(
+                "Grass Knot",
+                d = observation(false, speciesId = 25, speciesName = "Pikachu", types = listOf("Electric")),
+                r = request("Grass Knot", defenderSpecies = "Pikachu")
+            ) as CalcRequestOutcome.Ready
+        )
+        val grassKnotHeavy = rolls(
+            build(
+                "Grass Knot",
+                d = observation(false, speciesId = 143, speciesName = "Snorlax", types = listOf("Normal")),
+                r = request("Grass Knot", defenderSpecies = "Snorlax")
+            ) as CalcRequestOutcome.Ready
+        )
+        assertTrue("120 BP Grass Knot vs Snorlax must vastly exceed 20 BP vs Pikachu", grassKnotHeavy.first() > grassKnotLight.last() * 4)
+
+        // Heavy Metal doubles defender weight (Blastoise 855 hg -> 1710 hg: Low Kick 80 BP -> 100 BP);
+        // Light Metal halves defender weight (855 hg -> 427 hg: 80 BP -> 60 BP).
+        val lowKickBase = rolls(build("Low Kick") as CalcRequestOutcome.Ready)
+        val lowKickHeavyMetalOutcome = build("Low Kick", d = observation(false, ability = "Heavy Metal")) as CalcRequestOutcome.Ready
+        assertFalse(CalcLimitation.HNS_ABILITY_EFFECT_NOT_MODELLED in lowKickHeavyMetalOutcome.verdict.limitations)
+        val lowKickHeavyMetal = rolls(lowKickHeavyMetalOutcome)
+        val lowKickLightMetalOutcome = build("Low Kick", d = observation(false, ability = "Light Metal")) as CalcRequestOutcome.Ready
+        assertFalse(CalcLimitation.HNS_ABILITY_EFFECT_NOT_MODELLED in lowKickLightMetalOutcome.verdict.limitations)
+        val lowKickLightMetal = rolls(lowKickLightMetalOutcome)
+        assertTrue("Heavy Metal defender must take more from Low Kick", lowKickHeavyMetal.first() > lowKickBase.last())
+        assertTrue("Light Metal defender must take less from Low Kick", lowKickLightMetal.last() < lowKickBase.first())
+
+        // Heavy Slam & Heat Crash: Snorlax (4600 hg) vs Pikachu (60 hg, ratio >= 5 -> 120 BP) vs Snorlax (ratio 1 -> 40 BP).
+        val heavySlamMax = rolls(
+            build(
+                "Heavy Slam",
+                a = observation(true, speciesId = 143, speciesName = "Snorlax", types = listOf("Normal")),
+                d = observation(false, speciesId = 25, speciesName = "Pikachu", types = listOf("Electric")),
+                r = request("Heavy Slam", attackerSpecies = "Snorlax", defenderSpecies = "Pikachu")
+            ) as CalcRequestOutcome.Ready
+        )
+        val heavySlamMin = rolls(
+            build(
+                "Heavy Slam",
+                a = observation(true, speciesId = 143, speciesName = "Snorlax", types = listOf("Normal")),
+                d = observation(false, speciesId = 143, speciesName = "Snorlax", types = listOf("Normal")),
+                r = request("Heavy Slam", attackerSpecies = "Snorlax", defenderSpecies = "Snorlax")
+            ) as CalcRequestOutcome.Ready
+        )
+        assertTrue("120 BP Heavy Slam (ratio >= 5) must exceed 40 BP (ratio 1)", heavySlamMax.first() > heavySlamMin.last())
+
+        val heatCrashMax = rolls(
+            build(
+                "Heat Crash",
+                a = observation(true, speciesId = 143, speciesName = "Snorlax", types = listOf("Normal")),
+                d = observation(false, speciesId = 25, speciesName = "Pikachu", types = listOf("Electric")),
+                r = request("Heat Crash", attackerSpecies = "Snorlax", defenderSpecies = "Pikachu")
+            ) as CalcRequestOutcome.Ready
+        )
+        val heatCrashMin = rolls(
+            build(
+                "Heat Crash",
+                a = observation(true, speciesId = 143, speciesName = "Snorlax", types = listOf("Normal")),
+                d = observation(false, speciesId = 143, speciesName = "Snorlax", types = listOf("Normal")),
+                r = request("Heat Crash", attackerSpecies = "Snorlax", defenderSpecies = "Snorlax")
+            ) as CalcRequestOutcome.Ready
+        )
+        assertTrue("120 BP Heat Crash (ratio >= 5) must exceed 40 BP (ratio 1)", heatCrashMax.first() > heatCrashMin.last())
+
+        // Attacker Technician applies to 20 BP Low Kick vs Pikachu (<= 60 BP), not 120 BP vs Snorlax.
+        val techLowKickLight = rolls(
+            build(
+                "Low Kick",
+                a = observation(true, ability = "Technician"),
+                d = observation(false, speciesId = 25, speciesName = "Pikachu", types = listOf("Electric")),
+                r = request("Low Kick", defenderSpecies = "Pikachu")
+            ) as CalcRequestOutcome.Ready
+        )
+        assertTrue("Technician must boost 20 BP Low Kick vs Pikachu", techLowKickLight.first() > lowKickLight.last())
+
+        // Low Kick with attacker Sheer Force clears (pinned source has no additional effects).
+        val lowKickSheerForce = build("Low Kick", a = observation(true, ability = "Sheer Force")) as CalcRequestOutcome.Ready
+        assertFalse(CalcLimitation.HNS_ABILITY_EFFECT_NOT_MODELLED in lowKickSheerForce.verdict.limitations)
+
+        // Direct authority fails closed when species weight is missing/zero.
+        val readyLowKick = build("Low Kick") as CalcRequestOutcome.Ready
+        val missingWeightReq = readyLowKick.request.copy(
+            hnsLiveBattleState = readyLowKick.request.hnsLiveBattleState!!.copy(defenderSpeciesId = 0)
+        )
+        assertTrue(
+            CalcLimitation.HNS_LIVE_BATTLE_STATE_NOT_MODELLED in
+                HnsPostBetaMoveAuthority.limitations(missingWeightReq, HnsPostBetaMoveAuthority.MOVE_LOW_KICK)
+        )
+    }
+
+    @Test
+    fun `wave 2 Psyshock family targets physical Defense and interacts with Fur Coat and Sharpness`() {
+        // Defender with high SpD (200) and low Def (70): Psyshock / Psystrike / Secret Sword hit Def (70).
+        val highSpdObs = observation(false).let { o ->
+            o.copy(state = o.state.copy(rawDefense = 70, rawSpDefense = 200))
+        }
+        val highDefObs = observation(false).let { o ->
+            o.copy(state = o.state.copy(rawDefense = 200, rawSpDefense = 70))
+        }
+        for (move in listOf("Psyshock", "Psystrike", "Secret Sword")) {
+            val vsLowDef = rolls(build(move, d = highSpdObs) as CalcRequestOutcome.Ready)
+            val vsHighDef = rolls(build(move, d = highDefObs) as CalcRequestOutcome.Ready)
+            assertTrue("$move must target Defense rather than Sp. Def", vsLowDef.first() > vsHighDef.last() * 2)
+        }
+
+        // Fur Coat doubles physical Defense against Psyshock (usesDefStat == true when Wonder Room is inactive).
+        val psyshockNormal = rolls(build("Psyshock") as CalcRequestOutcome.Ready)
+        val psyshockFurCoat = rolls(build("Psyshock", d = observation(false, ability = "Fur Coat")) as CalcRequestOutcome.Ready)
+        assertTrue("Fur Coat must halve Psyshock damage", psyshockFurCoat.last() < psyshockNormal.first())
+
+        // Secret Sword has pinned slicingMove flag -> Sharpness boosts it x1.5.
+        val secretSwordBase = rolls(build("Secret Sword") as CalcRequestOutcome.Ready)
+        val secretSwordSharpness = rolls(build("Secret Sword", a = observation(true, ability = "Sharpness")) as CalcRequestOutcome.Ready)
+        assertTrue("Sharpness must boost Secret Sword", secretSwordSharpness.first() > secretSwordBase.last())
+    }
+
+    @Test
+    fun `wave 2 Foul Play and Body Press swap attacking stats accurately and refuse Doubles`() {
+        // Foul Play uses defender's Attack (not attacker's Attack).
+        val weakAtkObs = observation(true).let { o -> o.copy(state = o.state.copy(rawAttack = 50)) }
+        val strongDefAtkObs = observation(false).let { o -> o.copy(state = o.state.copy(rawAttack = 220)) }
+        val weakDefAtkObs = observation(false).let { o -> o.copy(state = o.state.copy(rawAttack = 60)) }
+        val foulPlayVsStrong = rolls(build("Foul Play", a = weakAtkObs, d = strongDefAtkObs) as CalcRequestOutcome.Ready)
+        val foulPlayVsWeak = rolls(build("Foul Play", a = weakAtkObs, d = weakDefAtkObs) as CalcRequestOutcome.Ready)
+        assertTrue("Foul Play must scale with defender's Attack", foulPlayVsStrong.first() > foulPlayVsWeak.last() * 2)
+
+        // Body Press uses attacker's Defense (and Defense stage), not attacker's Attack.
+        val highDefAtkObs = observation(true).let { o -> o.copy(state = o.state.copy(rawAttack = 50, rawDefense = 220)) }
+        val lowDefAtkObs = observation(true).let { o -> o.copy(state = o.state.copy(rawAttack = 220, rawDefense = 60)) }
+        val bodyPressHighDef = rolls(build("Body Press", a = highDefAtkObs) as CalcRequestOutcome.Ready)
+        val bodyPressLowDef = rolls(build("Body Press", a = lowDefAtkObs) as CalcRequestOutcome.Ready)
+        assertTrue("Body Press must scale with attacker's Defense", bodyPressHighDef.first() > bodyPressLowDef.last() * 2)
+
+        // All 9 Wave 2 moves refuse Doubles and semi-invulnerable targets.
+        val aBase = observation(true, battlersCount = 4)
+        val dBase = observation(false, battlersCount = 4)
+        val packet = Baseline.doublesPacket(aBase.state, dBase.state)
+        val aDbl = aBase.copy(state = aBase.state.copy(doubles = packet))
+        val dDbl = dBase.copy(state = dBase.state.copy(doubles = packet))
+        for (move in listOf("Low Kick", "Grass Knot", "Heavy Slam", "Heat Crash", "Psyshock", "Psystrike", "Secret Sword", "Foul Play", "Body Press")) {
+            val dbl = build(move, a = aDbl, d = dDbl, r = request(move, gameType = "Doubles"))
+            assertTrue("$move must refuse Doubles", dbl is CalcRequestOutcome.Refused)
+            val semi = build(move, d = observation(false, semiInvulnerable = 1))
+            assertTrue("$move must refuse semi-invulnerable defender", semi is CalcRequestOutcome.Refused)
+        }
     }
 }

@@ -31,7 +31,7 @@ class VanillaLiveBattleCalcTest {
     }
 
     private fun exactTrust(profile: RomHackProfile): RuntimeRomTrust {
-        val hash = profile.sha256Hashes.first()
+        val hash = profile.sha256Hashes.firstOrNull() ?: "0".repeat(64)
         return RuntimeRomTrust.from(RomCompatibility.verified(profile, hash), hash)
     }
 
@@ -200,6 +200,7 @@ class VanillaLiveBattleCalcTest {
             ability = 47 /* Thick Fat */, item = 0,
             partySlot = 0, battlerIndex = 1,
             hp = 120, maxHp = 120, level = 30,
+            battleWeather = 0x0020 /* Sun */,
             sideStatus = 0x0002 /* Light Screen */,
             attack = 85, defense = 55, speed = 28, spAttack = 55, spDefense = 92
         )

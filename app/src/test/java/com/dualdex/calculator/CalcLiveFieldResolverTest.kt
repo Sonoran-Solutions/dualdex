@@ -245,7 +245,7 @@ class CalcLiveFieldResolverTest {
             assertTrue(roweUnmodelled.statusNote.contains("Unmodelled weather"))
         }
 
-        val emerald = bundledProfile("emerald")
+        val emerald = bundledProfile("vanilla_emerald")
         for ((w, expectedWeather) in listOf(0x0001 to "Rain", 0x0008 to "Sand", 0x0020 to "Sun")) {
             val vanillaW = CalcLiveFieldResolver.resolveUiState(
                 profile = emerald, inBattle = true, isExactHns = false, isPcBoxHypothetical = false,

@@ -954,13 +954,13 @@ static const GameMemoryConfig CONFIG_EMERALD_KAIZO = {
  *   - SaveBlock1 pos +0x00 / location +0x04 / escapeWarp +0x24 (49-55 ldrb +4/+5 map group/num sites, none at +8/+9).
  *   - Battle globals (ROM literal hits): gBattleMons 0x02000360 (482; sizeof(BattlePokemon) 0x60, hp +0x2A, statStages +0x18), gBattleTypeFlags 0x020002C0 (472), gBattlersCount 0x02000344 (167), gBattlerPartyIndexes 0x02000348 (283; unaligned 0x02000346 has 0), gBattlerPositions 0x02000350 (656), gAbsentBattlerFlags 0x0200050D (81; bit-test/OR/BIC use only), gBattleOutcome 0x020006A0 (51), gMain 0x03004218 (672; inBattle +0x439 bit 1).
  *   - 2-boot (jitter=0,60) headless mGBA wild-battle probes through production pokemon_read_battle_lifecycle / pokemon_read_player_party_gba / pokemon_read_enemy_party_gba / pokemon_resolve_active_enemy / pokemon_read_battle_stat_stages_gba / pokemon_read_player_location_gba: INACTIVE -> ACTIVE (WILD_SINGLE) -> non-KO turn (gCurrentTurnActionNumber 0x0200035C cycles 0,1,2 while gAbsentBattlerFlags stays 0) -> ENDING (gBattleOutcome 1) -> INACTIVE with stale gBattlersCount 2 / gBattleOutcome 1 / gCurrentTurnActionNumber 2 (gBattleMons species words cleared by teardown).
+ *   - Wave 5 PC Box & Battle UI evidence: StorageGetCurrentBox 0x081D784C (+0), StorageSetCurrentBox 0x081D7858 (cmp #0xD -> 14 boxes), GetBoxMonDataAt 0x081D786C (14 x 30 x 80B, boxes +4, size 0x8560), gPokemonStoragePtr 0x03006220 -> 0x020113F8 (ASLR 128); Battle UI gBattleMainFunc 0x03004F88 (HandleTurnActionSelectionState 0x0807DDD9, RunTurnActions 0x08080299), gBattlerControllerFuncs 0x03004F5C (HandleInputChooseAction 0x0805648D, HandleInputChooseMove 0x08056EA1, CompleteOnInactiveTextPrinter 0x0805F68D), cursors 0x02000840 / 0x02000844, verified 2-boot through production pokemon_read_pc_box_gba() and pokemon_read_battle_ui_gba().
  *
  * Notes:
  *   Root config (no base): every address is pinned to Emerald Imperium v1.3.1 so vanilla Emerald edits cannot shift this build.
  *   gMain correction: the Phase 0B candidate 0x030063C4 is gTasks (Task func/data records); gMain 0x03004218 comes from InitMainCallbacks / MoveSaveBlocks_ResetHeap literals and the live inBattle transition.
  *   gCurrentTurnActionNumber (0x0200035C, 4 bytes before gBattleMons) is NOT gAbsentBattlerFlags (0x0200050D); see docs/EXPANSION_TRIO_LIVE_EVIDENCE.md section 3.
- *   Battle-UI callbacks/cursors, the H&S BattlePokemon runtime-state ABI (ability/types/item/volatiles), field/side statuses, gBattleStruct, SaveBlock1 flags/badges, and SaveBlock3 stay undeclared (fail-closed).
- *   PC storage stays undeclared (PC_BOX_UNSUPPORTED): the layout is statically and live-observed (gPokemonStoragePtr, 128-byte window, 14 x 30 x 80-byte BoxPokemon, sizeof 0x8560) but tools/gamedata/generate_gamedata.py requires vanilla 28-byte SpeciesInfo / species-to-national-dex ROM tables for 80-byte storage and pokemon_read_pc_box_gba filters species by the vanilla Gen III index space; neither applies to pokeemerald-expansion. See docs/EXPANSION_TRIO_LIVE_EVIDENCE.md section 5.
+ *   Read-only Battle UI callbacks/cursors and 14x30x80B Expansion PC Box storage are verified (interactive battle controls, H&S BattlePokemon runtime-state ABI, field/side statuses, gBattleStruct, SaveBlock1 flags/badges, and SaveBlock3 stay undeclared).
  */
 static const GameMemoryConfig CONFIG_EMERALD_IMPERIUM = {
     .game_id = GAME_EMERALD_IMPERIUM,
@@ -979,6 +979,15 @@ static const GameMemoryConfig CONFIG_EMERALD_IMPERIUM = {
     .battle_outcome_offset = 0x6A0,
     .battler_positions_offset = 0x350,
     .absent_battler_flags_offset = 0x50D,
+    .run_turn_actions_func_ptr = 0x08080299,
+    .battle_main_func_gba_address = 0x03004F88,
+    .action_selection_func_ptr = 0x0807DDD9,
+    .battler_controller_funcs_gba_address = 0x03004F5C,
+    .action_selection_cursor_gba_address = 0x02000840,
+    .move_selection_cursor_gba_address = 0x02000844,
+    .handle_input_choose_action_func_ptr = 0x0805648D,
+    .handle_input_choose_move_func_ptr = 0x08056EA1,
+    .controller_wait_for_string_func_ptr = 0x0805F68D,
     .main_struct_gba_address = 0x03004218,
     .main_in_battle_byte_offset = 0x439,
     .main_in_battle_bit = 1,
@@ -989,6 +998,15 @@ static const GameMemoryConfig CONFIG_EMERALD_IMPERIUM = {
     .save_block1_pos_offset = 0x0,
     .save_block1_location_offset = 0x4,
     .save_block1_escape_warp_offset = 0x24,
+    .pokemon_storage_ptr_gba_address = 0x03006220,
+    .pokemon_storage_base_gba_address = 0x020113F8,
+    .pokemon_storage_aslr_range = 128,
+    .pokemon_storage_size = 34144,
+    .pc_box_current_offset = 0x0,
+    .pc_box_mons_offset = 0x4,
+    .pc_box_count = 14,
+    .pc_box_slots = 30,
+    .pc_box_mon_stride = 80,
     .storage_layout = PKMN_STORAGE_EXPANSION,
     .player_party_policy = PARTY_DISCOVERY_AUTHORITATIVE_STATIC,
     .has_evs = true,
@@ -1008,13 +1026,13 @@ static const GameMemoryConfig CONFIG_EMERALD_IMPERIUM = {
  *   - SaveBlock1 pos +0x00 / location +0x04 / escapeWarp +0x24 (49-55 ldrb +4/+5 map group/num sites, none at +8/+9).
  *   - Battle globals (ROM literal hits): gBattleMons 0x02000360 (460; sizeof(BattlePokemon) 0x60, hp +0x2A, statStages +0x18), gBattleTypeFlags 0x020002C0 (388), gBattlersCount 0x02000344 (168), gBattlerPartyIndexes 0x02000348 (257; unaligned 0x02000346 has 0), gBattlerPositions 0x02000350 (614), gAbsentBattlerFlags 0x0200050D (80; bit-test/OR/BIC use only), gBattleOutcome 0x02000698 (53), gMain 0x030014B4 (590; inBattle +0x439 bit 1).
  *   - 2-boot (jitter=0,60) headless mGBA wild-battle probes through production pokemon_read_battle_lifecycle / pokemon_read_player_party_gba / pokemon_read_enemy_party_gba / pokemon_resolve_active_enemy / pokemon_read_battle_stat_stages_gba / pokemon_read_player_location_gba: INACTIVE -> ACTIVE (WILD_SINGLE) -> non-KO turn (gCurrentTurnActionNumber 0x0200035C cycles 0,1,2 while gAbsentBattlerFlags stays 0) -> ENDING (gBattleOutcome 1) -> INACTIVE with stale gBattlersCount 2 / gBattleOutcome 1 / gCurrentTurnActionNumber 2 (gBattleMons species words cleared by teardown).
+ *   - Wave 5 PC Box & Battle UI evidence: StorageGetCurrentBox 0x081C6C8C (+0), StorageSetCurrentBox 0x081C6C98 (cmp #0xD -> 14 boxes), GetBoxMonDataAt 0x081C6CAC (14 x 30 x 80B, boxes +4, size 0x8560), gPokemonStoragePtr 0x030051C0 -> 0x0200FF6C (ASLR 128); Battle UI gBattleMainFunc 0x03002280 (HandleTurnActionSelectionState 0x08083B99, RunTurnActions 0x08085E25), gBattlerControllerFuncs 0x03002244 (HandleInputChooseAction 0x0805CD35, HandleInputChooseMove 0x0805D5CD, CompleteOnInactiveTextPrinter 0x080666D1), cursors 0x02000834 / 0x02000838, verified 2-boot through production pokemon_read_pc_box_gba() and pokemon_read_battle_ui_gba().
  *
  * Notes:
  *   Root config (no base): every address is pinned to Emerald Seaglass v3.0 so vanilla Emerald edits cannot shift this build.
  *   gMain correction: the Phase 0B candidate 0x030056CC is gTasks (Task func/data records); gMain 0x030014B4 comes from InitMainCallbacks / MoveSaveBlocks_ResetHeap literals and the live inBattle transition.
  *   gCurrentTurnActionNumber (0x0200035C, 4 bytes before gBattleMons) is NOT gAbsentBattlerFlags (0x0200050D); see docs/EXPANSION_TRIO_LIVE_EVIDENCE.md section 3.
- *   Battle-UI callbacks/cursors, the H&S BattlePokemon runtime-state ABI (ability/types/item/volatiles), field/side statuses, gBattleStruct, SaveBlock1 flags/badges, and SaveBlock3 stay undeclared (fail-closed).
- *   PC storage stays undeclared (PC_BOX_UNSUPPORTED): the layout is statically and live-observed (gPokemonStoragePtr, 128-byte window, 14 x 30 x 80-byte BoxPokemon, sizeof 0x8560) but tools/gamedata/generate_gamedata.py requires vanilla 28-byte SpeciesInfo / species-to-national-dex ROM tables for 80-byte storage and pokemon_read_pc_box_gba filters species by the vanilla Gen III index space; neither applies to pokeemerald-expansion. See docs/EXPANSION_TRIO_LIVE_EVIDENCE.md section 5.
+ *   Read-only Battle UI callbacks/cursors and 14x30x80B Expansion PC Box storage are verified (interactive battle controls, H&S BattlePokemon runtime-state ABI, field/side statuses, gBattleStruct, SaveBlock1 flags/badges, and SaveBlock3 stay undeclared).
  */
 static const GameMemoryConfig CONFIG_EMERALD_SEAGLASS = {
     .game_id = GAME_EMERALD_SEAGLASS,
@@ -1033,6 +1051,15 @@ static const GameMemoryConfig CONFIG_EMERALD_SEAGLASS = {
     .battle_outcome_offset = 0x698,
     .battler_positions_offset = 0x350,
     .absent_battler_flags_offset = 0x50D,
+    .run_turn_actions_func_ptr = 0x08085E25,
+    .battle_main_func_gba_address = 0x03002280,
+    .action_selection_func_ptr = 0x08083B99,
+    .battler_controller_funcs_gba_address = 0x03002244,
+    .action_selection_cursor_gba_address = 0x02000834,
+    .move_selection_cursor_gba_address = 0x02000838,
+    .handle_input_choose_action_func_ptr = 0x0805CD35,
+    .handle_input_choose_move_func_ptr = 0x0805D5CD,
+    .controller_wait_for_string_func_ptr = 0x080666D1,
     .main_struct_gba_address = 0x030014B4,
     .main_in_battle_byte_offset = 0x439,
     .main_in_battle_bit = 1,
@@ -1043,6 +1070,15 @@ static const GameMemoryConfig CONFIG_EMERALD_SEAGLASS = {
     .save_block1_pos_offset = 0x0,
     .save_block1_location_offset = 0x4,
     .save_block1_escape_warp_offset = 0x24,
+    .pokemon_storage_ptr_gba_address = 0x030051C0,
+    .pokemon_storage_base_gba_address = 0x0200FF6C,
+    .pokemon_storage_aslr_range = 128,
+    .pokemon_storage_size = 34144,
+    .pc_box_current_offset = 0x0,
+    .pc_box_mons_offset = 0x4,
+    .pc_box_count = 14,
+    .pc_box_slots = 30,
+    .pc_box_mon_stride = 80,
     .storage_layout = PKMN_STORAGE_EXPANSION,
     .player_party_policy = PARTY_DISCOVERY_AUTHORITATIVE_STATIC,
     .has_evs = true,
@@ -1062,13 +1098,13 @@ static const GameMemoryConfig CONFIG_EMERALD_SEAGLASS = {
  *   - SaveBlock1 pos +0x00 / location +0x04 / escapeWarp +0x24 (49-55 ldrb +4/+5 map group/num sites, none at +8/+9).
  *   - Battle globals (ROM literal hits): gBattleMons 0x02000360 (465; sizeof(BattlePokemon) 0x60, hp +0x2A, statStages +0x18), gBattleTypeFlags 0x020002C0 (449), gBattlersCount 0x02000344 (164), gBattlerPartyIndexes 0x02000348 (261; unaligned 0x02000346 has 0), gBattlerPositions 0x02000350 (614), gAbsentBattlerFlags 0x0200050D (79; bit-test/OR/BIC use only), gBattleOutcome 0x020006A0 (53), gMain 0x030014B8 (654; inBattle +0x439 bit 1).
  *   - 2-boot (jitter=0,60) headless mGBA wild-battle probes through production pokemon_read_battle_lifecycle / pokemon_read_player_party_gba / pokemon_read_enemy_party_gba / pokemon_resolve_active_enemy / pokemon_read_battle_stat_stages_gba / pokemon_read_player_location_gba: INACTIVE -> ACTIVE (WILD_SINGLE) -> non-KO turn (gCurrentTurnActionNumber 0x0200035C cycles 0,1,2 while gAbsentBattlerFlags stays 0) -> ENDING (gBattleOutcome 1) -> INACTIVE with stale gBattlersCount 2 / gBattleOutcome 1 / gCurrentTurnActionNumber 2 (gBattleMons species words cleared by teardown).
+ *   - Wave 5 PC Box & Battle UI evidence: StorageGetCurrentBox 0x081E0DCC (+0), StorageSetCurrentBox 0x081E0DD8 (cmp #0xD -> 14 boxes), GetBoxMonDataAt 0x081E0DEC (14 x 30 x 80B, boxes +4, size 0x8560), gPokemonStoragePtr 0x0300366C -> 0x020120C8 (ASLR 128); Battle UI gBattleMainFunc 0x03002284 (HandleTurnActionSelectionState 0x08084D21, RunTurnActions 0x080870A1), gBattlerControllerFuncs 0x03002248 (HandleInputChooseAction 0x0805D649, HandleInputChooseMove 0x0805DF0D, CompleteOnInactiveTextPrinter 0x08066DB5), cursors 0x0200083C / 0x02000840, verified 2-boot through production pokemon_read_pc_box_gba() and pokemon_read_battle_ui_gba().
  *
  * Notes:
  *   Root config (no base): every address is pinned to Pokemon Lazarus v2.0 so vanilla Emerald edits cannot shift this build.
  *   gMain correction: the Phase 0B candidate 0x03003BC0 is gTasks (Task func/data records); gMain 0x030014B8 comes from InitMainCallbacks / MoveSaveBlocks_ResetHeap literals and the live inBattle transition.
  *   gCurrentTurnActionNumber (0x0200035C, 4 bytes before gBattleMons) is NOT gAbsentBattlerFlags (0x0200050D); see docs/EXPANSION_TRIO_LIVE_EVIDENCE.md section 3.
- *   Battle-UI callbacks/cursors, the H&S BattlePokemon runtime-state ABI (ability/types/item/volatiles), field/side statuses, gBattleStruct, SaveBlock1 flags/badges, and SaveBlock3 stay undeclared (fail-closed).
- *   PC storage stays undeclared (PC_BOX_UNSUPPORTED): the layout is statically and live-observed (gPokemonStoragePtr, 128-byte window, 14 x 30 x 80-byte BoxPokemon, sizeof 0x8560) but tools/gamedata/generate_gamedata.py requires vanilla 28-byte SpeciesInfo / species-to-national-dex ROM tables for 80-byte storage and pokemon_read_pc_box_gba filters species by the vanilla Gen III index space; neither applies to pokeemerald-expansion. See docs/EXPANSION_TRIO_LIVE_EVIDENCE.md section 5.
+ *   Read-only Battle UI callbacks/cursors and 14x30x80B Expansion PC Box storage are verified (interactive battle controls, H&S BattlePokemon runtime-state ABI, field/side statuses, gBattleStruct, SaveBlock1 flags/badges, and SaveBlock3 stay undeclared).
  */
 static const GameMemoryConfig CONFIG_POKEMON_LAZARUS = {
     .game_id = GAME_POKEMON_LAZARUS,
@@ -1087,6 +1123,15 @@ static const GameMemoryConfig CONFIG_POKEMON_LAZARUS = {
     .battle_outcome_offset = 0x6A0,
     .battler_positions_offset = 0x350,
     .absent_battler_flags_offset = 0x50D,
+    .run_turn_actions_func_ptr = 0x080870A1,
+    .battle_main_func_gba_address = 0x03002284,
+    .action_selection_func_ptr = 0x08084D21,
+    .battler_controller_funcs_gba_address = 0x03002248,
+    .action_selection_cursor_gba_address = 0x0200083C,
+    .move_selection_cursor_gba_address = 0x02000840,
+    .handle_input_choose_action_func_ptr = 0x0805D649,
+    .handle_input_choose_move_func_ptr = 0x0805DF0D,
+    .controller_wait_for_string_func_ptr = 0x08066DB5,
     .main_struct_gba_address = 0x030014B8,
     .main_in_battle_byte_offset = 0x439,
     .main_in_battle_bit = 1,
@@ -1097,6 +1142,15 @@ static const GameMemoryConfig CONFIG_POKEMON_LAZARUS = {
     .save_block1_pos_offset = 0x0,
     .save_block1_location_offset = 0x4,
     .save_block1_escape_warp_offset = 0x24,
+    .pokemon_storage_ptr_gba_address = 0x0300366C,
+    .pokemon_storage_base_gba_address = 0x020120C8,
+    .pokemon_storage_aslr_range = 128,
+    .pokemon_storage_size = 34144,
+    .pc_box_current_offset = 0x0,
+    .pc_box_mons_offset = 0x4,
+    .pc_box_count = 14,
+    .pc_box_slots = 30,
+    .pc_box_mon_stride = 80,
     .storage_layout = PKMN_STORAGE_EXPANSION,
     .player_party_policy = PARTY_DISCOVERY_AUTHORITATIVE_STATIC,
     .has_evs = true,

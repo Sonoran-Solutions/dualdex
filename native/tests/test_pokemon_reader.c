@@ -4147,14 +4147,23 @@ static void test_generated_game_configs_are_wired_to_lookup(void) {
                 pokemon_get_game_config(GAME_SAPPHIRE)->handle_input_choose_move_func_ptr == 0x0802C68Du,
                 "Ruby V1.1 and Sapphire Rev 2 share verified battle and battle-UI layouts");
     // Expansion Trio (docs/EXPANSION_TRIO_LIVE_EVIDENCE.md): per-build literals for the 2-boot verified
-    // lifecycle + SaveBlock1 location surfaces; battle UI, cursors and PC storage stay undeclared.
+    // lifecycle, SaveBlock1 location, read-only battle UI + cursors, and 14x30x80B Expansion PC storage.
     static const struct {
         GbaGameId game;
         uint32_t main_addr, sb1_ptr, sb1_base, sb1_size, outcome;
+        uint32_t stor_ptr, stor_base;
+        uint32_t main_func, ctrl_funcs, act_cur, mov_cur;
+        uint32_t fn_act_sel, fn_run_turn, fn_choose_act, fn_choose_mov, fn_wait_str;
     } TRIO[] = {
-        {GAME_EMERALD_IMPERIUM, 0x03004218u, 0x03006218u, 0x0200DB34u, 0x3844u, 0x6A0u},
-        {GAME_EMERALD_SEAGLASS, 0x030014B4u, 0x030051B8u, 0x0200C958u, 0x3594u, 0x698u},
-        {GAME_POKEMON_LAZARUS,  0x030014B8u, 0x03003664u, 0x0200E50Cu, 0x3B3Cu, 0x6A0u}
+        {GAME_EMERALD_IMPERIUM, 0x03004218u, 0x03006218u, 0x0200DB34u, 0x3844u, 0x6A0u,
+         0x03006220u, 0x020113F8u, 0x03004F88u, 0x03004F5Cu, 0x02000840u, 0x02000844u,
+         0x0807DDD9u, 0x08080299u, 0x0805648Du, 0x08056EA1u, 0x0805F68Du},
+        {GAME_EMERALD_SEAGLASS, 0x030014B4u, 0x030051B8u, 0x0200C958u, 0x3594u, 0x698u,
+         0x030051C0u, 0x0200FF6Cu, 0x03002280u, 0x03002244u, 0x02000834u, 0x02000838u,
+         0x08083B99u, 0x08085E25u, 0x0805CD35u, 0x0805D5CDu, 0x080666D1u},
+        {GAME_POKEMON_LAZARUS,  0x030014B8u, 0x03003664u, 0x0200E50Cu, 0x3B3Cu, 0x6A0u,
+         0x0300366Cu, 0x020120C8u, 0x03002284u, 0x03002248u, 0x0200083Cu, 0x02000840u,
+         0x08084D21u, 0x080870A1u, 0x0805D649u, 0x0805DF0Du, 0x08066DB5u}
     };
     for (size_t i = 0; i < sizeof(TRIO) / sizeof(TRIO[0]); i++) {
         const GameMemoryConfig* cfg = pokemon_get_game_config(TRIO[i].game);
@@ -4172,9 +4181,22 @@ static void test_generated_game_configs_are_wired_to_lookup(void) {
         TEST_ASSERT(cfg->absent_battler_flags_offset == 0x50Du &&
                     cfg->absent_battler_flags_offset != cfg->battle_mons_offset - 4u,
                     "gAbsentBattlerFlags must never alias gCurrentTurnActionNumber (gBattleMons - 4)");
-        TEST_ASSERT(cfg->battle_main_func_gba_address == 0 && cfg->battler_controller_funcs_gba_address == 0 &&
-                    cfg->action_selection_cursor_gba_address == 0 && cfg->pokemon_storage_ptr_gba_address == 0,
-                    "Expansion Trio battle UI, cursors and PC storage must stay undeclared");
+        TEST_ASSERT(cfg->battle_main_func_gba_address == TRIO[i].main_func &&
+                    cfg->action_selection_func_ptr == TRIO[i].fn_act_sel &&
+                    cfg->run_turn_actions_func_ptr == TRIO[i].fn_run_turn &&
+                    cfg->battler_controller_funcs_gba_address == TRIO[i].ctrl_funcs &&
+                    cfg->handle_input_choose_action_func_ptr == TRIO[i].fn_choose_act &&
+                    cfg->handle_input_choose_move_func_ptr == TRIO[i].fn_choose_mov &&
+                    cfg->controller_wait_for_string_func_ptr == TRIO[i].fn_wait_str &&
+                    cfg->action_selection_cursor_gba_address == TRIO[i].act_cur &&
+                    cfg->move_selection_cursor_gba_address == TRIO[i].mov_cur,
+                    "Expansion Trio read-only battle UI callbacks and cursors must match verified literals");
+        TEST_ASSERT(cfg->pokemon_storage_ptr_gba_address == TRIO[i].stor_ptr &&
+                    cfg->pokemon_storage_base_gba_address == TRIO[i].stor_base &&
+                    cfg->pokemon_storage_aslr_range == 128u && cfg->pokemon_storage_size == 0x8560u &&
+                    cfg->pc_box_current_offset == 0u && cfg->pc_box_mons_offset == 4u &&
+                    cfg->pc_box_count == 14u && cfg->pc_box_slots == 30u && cfg->pc_box_mon_stride == 80u,
+                    "Expansion Trio 14x30x80B PC storage layout must match verified literals");
     }
     g_tests_passed++;
     printf(ANSI_GREEN "  [PASS] test_generated_game_configs_are_wired_to_lookup" ANSI_RESET "\n");

@@ -162,7 +162,8 @@ class ProfileSchemaValidatorTest {
         assertFalse("vanilla_firered must keep battleUiVerified=false", byId.getValue("vanilla_firered").battleUiVerified)
         for (uiId in listOf(
             "vanilla_emerald", "vanilla_leafgreen", "vanilla_ruby",
-            "vanilla_sapphire", "emerald_legacy", "emerald_kaizo", "rowe"
+            "vanilla_sapphire", "emerald_legacy", "emerald_kaizo",
+            "emerald_imperium", "emerald_seaglass", "pokemon_lazarus", "rowe"
         )) {
             val unlocked = byId.getValue(uiId)
             assertTrue("$uiId battleStateReadVerified unlocked", unlocked.battleStateReadVerified)

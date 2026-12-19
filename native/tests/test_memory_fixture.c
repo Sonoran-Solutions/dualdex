@@ -356,6 +356,47 @@ static void test_pc_box_replay(void) {
         CHECK(pc.slot_count == 0 && pc.box_count == 0);
         checks++;
     }
+
+    /* Static-base (no gPokemonStoragePtr, ASLR range 0) PC Box replay for Ruby V1.1 & Sapphire Rev 2. */
+    const GbaGameId static_pcs[] = {GAME_RUBY, GAME_SAPPHIRE};
+    for (size_t i = 0; i < sizeof(static_pcs) / sizeof(static_pcs[0]); i++) {
+        synthetic(1u);
+        const uint32_t base = 0x300A0u;
+        ewram[base] = 13u;
+        uint8_t* box = ewram + base + 4u + 13u * 30u * 80u;
+        uint8_t bytes[100];
+        mon(bytes, 25, false);
+        memcpy(box + 2 * 80, bytes, 80);
+        mon(bytes, 19, false);
+        memcpy(box + 29 * 80, bytes, 80);
+        write_pair();
+        CHECK(memory_fixture_load(&fixture, regions, 2) == FIXTURE_OK);
+
+        PcBoxRawSnapshot pc;
+        CHECK(pokemon_read_pc_box_gba(memory_fixture_read, &fixture, static_pcs[i], -1, &pc) == PC_BOX_AVAILABLE);
+        CHECK(pc.box_index == 13 && pc.current_box == 13 && pc.box_count == 14 && pc.slot_count == 30);
+        CHECK(pc.slots[2].mon.species == 25 && pc.slots[29].mon.species == 19);
+        CHECK(pokemon_read_pc_box_gba(memory_fixture_read, &fixture, static_pcs[i], 0, &pc) == PC_BOX_AVAILABLE);
+        for (unsigned slot = 0; slot < pc.slot_count; slot++) CHECK(pc.slots[slot].mon.species == 0);
+        CHECK(pokemon_read_pc_box_gba(memory_fixture_read, &fixture, static_pcs[i], 14, &pc) == PC_BOX_UNREADABLE);
+        checks++;
+    }
+}
+
+typedef struct {
+    MemoryFixture* fixture;
+    bool has_rev;
+    uint8_t rev;
+} FireRedRomReadCtx;
+
+static bool firered_rom_fixture_read(void* user, uint32_t address, uint8_t* out, size_t length) {
+    const FireRedRomReadCtx* ctx = (const FireRedRomReadCtx*)user;
+    if (address == 0x080000BCu && length == 1u) {
+        if (!ctx->has_rev) return false;
+        *out = ctx->rev;
+        return true;
+    }
+    return memory_fixture_read(ctx->fixture, address, out, length);
 }
 
 /* ---- Vanilla Emerald & FireRed battle-UI & lifecycle audit fixtures ---- */
@@ -426,8 +467,7 @@ static void test_vanilla_battle_ui_and_lifecycle(void) {
         CHECK(pokemon_read_battle_presence_gba(memory_fixture_read, &fixture,
               memory_fixture_ewram(&fixture), sizeof(ewram), prod_cfg) == 0);
         CHECK(pokemon_read_battle_ui_gba(memory_fixture_read, &fixture,
-              memory_fixture_ewram(&fixture), sizeof(ewram), prod_cfg) ==
-              ((game == GAME_EMERALD) ? 5u : 0u));
+              memory_fixture_ewram(&fixture), sizeof(ewram), prod_cfg) == 5u);
 
         int8_t stages[7] = {0};
         CHECK(pokemon_read_battle_stat_stages_gba(memory_fixture_read, &fixture,
@@ -479,8 +519,57 @@ static void test_vanilla_battle_ui_and_lifecycle(void) {
         CHECK(enemy_info.party_slot == 0 && enemy_info.battler_index == 1 && enemy_info.opponent_battlers == 1);
 
         if (game == GAME_FIRERED) {
-            /* FireRed battle-UI ROM pointers stay undeclared (Rev 0/1 shift), so UI remains UNKNOWN. */
+            /* Without ROM header revision (0x080000BC), FireRed battle UI fails closed to UNKNOWN (5). */
             CHECK(pokemon_read_battle_ui_gba(memory_fixture_read, &fixture,
+                  memory_fixture_ewram(&fixture), sizeof(ewram), prod_cfg) == 5u);
+            FireRedRomReadCtx rom_ctx = {&fixture, true, 0u};
+            for (uint8_t rev = 0u; rev <= 1u; rev++) {
+                const uint32_t shift = (uint32_t)rev * prod_cfg->battle_ui_rev1_rom_shift;
+                rom_ctx.rev = rev;
+                put32(iwram + (prod_cfg->battle_main_func_gba_address - DUALDEX_GBA_IWRAM_BASE),
+                      (prod_cfg->action_selection_func_ptr & ~1u) + shift + 1u);
+                put32(iwram + (prod_cfg->battler_controller_funcs_gba_address - DUALDEX_GBA_IWRAM_BASE),
+                      (prod_cfg->handle_input_choose_action_func_ptr & ~1u) + shift + 1u);
+                ewram[prod_cfg->action_selection_cursor_gba_address - DUALDEX_GBA_EWRAM_BASE] = 3;
+                ewram[prod_cfg->move_selection_cursor_gba_address - DUALDEX_GBA_EWRAM_BASE] = 2;
+                write_pair();
+                CHECK(memory_fixture_load(&fixture, regions, 2) == FIXTURE_OK);
+                uint32_t ui = pokemon_read_battle_ui_gba(firered_rom_fixture_read, &rom_ctx,
+                      memory_fixture_ewram(&fixture), sizeof(ewram), prod_cfg);
+                CHECK((ui & 15u) == 1u && ((ui >> 8) & 7u) == 4u && ((ui >> 12) & 7u) == 3u);
+
+                /* Cross-revision pointer (e.g. Rev 1 pointer when 0x080000BC==0, or vice versa) must refuse. */
+                const uint32_t wrong_shift = (uint32_t)(1u - rev) * prod_cfg->battle_ui_rev1_rom_shift;
+                put32(iwram + (prod_cfg->battler_controller_funcs_gba_address - DUALDEX_GBA_IWRAM_BASE),
+                      (prod_cfg->handle_input_choose_action_func_ptr & ~1u) + wrong_shift + 1u);
+                write_pair();
+                CHECK(memory_fixture_load(&fixture, regions, 2) == FIXTURE_OK);
+                CHECK((pokemon_read_battle_ui_gba(firered_rom_fixture_read, &rom_ctx,
+                      memory_fixture_ewram(&fixture), sizeof(ewram), prod_cfg) & 15u) == 4u);
+
+                put32(iwram + (prod_cfg->battler_controller_funcs_gba_address - DUALDEX_GBA_IWRAM_BASE),
+                      (prod_cfg->handle_input_choose_move_func_ptr & ~1u) + shift + 1u);
+                write_pair();
+                CHECK(memory_fixture_load(&fixture, regions, 2) == FIXTURE_OK);
+                CHECK((pokemon_read_battle_ui_gba(firered_rom_fixture_read, &rom_ctx,
+                      memory_fixture_ewram(&fixture), sizeof(ewram), prod_cfg) & 15u) == 2u);
+
+                put32(iwram + (prod_cfg->battler_controller_funcs_gba_address - DUALDEX_GBA_IWRAM_BASE),
+                      (prod_cfg->controller_wait_for_string_func_ptr & ~1u) + shift + 1u);
+                write_pair();
+                CHECK(memory_fixture_load(&fixture, regions, 2) == FIXTURE_OK);
+                CHECK((pokemon_read_battle_ui_gba(firered_rom_fixture_read, &rom_ctx,
+                      memory_fixture_ewram(&fixture), sizeof(ewram), prod_cfg) & 15u) == 8u);
+
+                put32(iwram + (prod_cfg->battle_main_func_gba_address - DUALDEX_GBA_IWRAM_BASE),
+                      (prod_cfg->run_turn_actions_func_ptr & ~1u) + shift + 1u);
+                write_pair();
+                CHECK(memory_fixture_load(&fixture, regions, 2) == FIXTURE_OK);
+                CHECK((pokemon_read_battle_ui_gba(firered_rom_fixture_read, &rom_ctx,
+                      memory_fixture_ewram(&fixture), sizeof(ewram), prod_cfg) & 15u) == 7u);
+            }
+            rom_ctx.rev = 2u;
+            CHECK(pokemon_read_battle_ui_gba(firered_rom_fixture_read, &rom_ctx,
                   memory_fixture_ewram(&fixture), sizeof(ewram), prod_cfg) == 5u);
         } else {
             uint32_t ui = pokemon_read_battle_ui_gba(memory_fixture_read, &fixture,
@@ -668,9 +757,18 @@ static void test_wave2_vanilla_inplace_replay(void) {
         /* Without DualDexGbaReadFn, IWRAM cannot be read and must fail closed instead of scanning EWRAM. */
         CHECK(pokemon_read_player_party(memory_fixture_ewram(&fixture), sizeof(ewram), cfg, &player_snap) == 0);
 
-        /* Static gPokemonStorage (no gPokemonStoragePtr) keeps PC Box fail-closed to PC_BOX_UNSUPPORTED. */
+        /* Static gPokemonStorage (0x020300A0, no pointer, ASLR 0) unlocks 14-box PC Box on Ruby & Sapphire. */
+        ewram[0x300A0u] = 5u;
+        uint8_t rs_box_mon[100];
+        mon(rs_box_mon, 283 /* Mudkip */, false);
+        memcpy(ewram + 0x300A4u + 5u * 30u * 80u + 80u, rs_box_mon, 80u);
+        write_pair();
+        CHECK(memory_fixture_load(&fixture, regions, 2) == FIXTURE_OK);
         PcBoxRawSnapshot rs_pc;
-        CHECK(pokemon_read_pc_box_gba(memory_fixture_read, &fixture, rs_games[g], 0, &rs_pc) == PC_BOX_UNSUPPORTED);
+        CHECK(pokemon_read_pc_box_gba(memory_fixture_read, &fixture, rs_games[g], -1, &rs_pc) == PC_BOX_AVAILABLE);
+        CHECK(rs_pc.box_index == 5u && rs_pc.current_box == 5u && rs_pc.box_count == 14u && rs_pc.slot_count == 30u);
+        CHECK(rs_pc.slots[1].mon.species == 283u);
+        CHECK(pokemon_read_pc_box_gba(memory_fixture_read, &fixture, rs_games[g], 14, &rs_pc) == PC_BOX_UNREADABLE);
 
         /* Out-of-battle stale gBattleMons fails closed (INACTIVE, enemy count 0, UI 5). */
         PartySnapshot enemy_snap;

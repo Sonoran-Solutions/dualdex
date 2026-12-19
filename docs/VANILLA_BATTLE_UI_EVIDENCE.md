@@ -29,12 +29,12 @@ live-battle lifecycle globals, and exact-hash battle-UI callbacks/cursors across
 | Profile | `battleStateReadVerified` | `battleUiVerified` / Cursors | PC Box (`pokemon_read_pc_box_gba`) | Interactive / Party Controls |
 | --- | --- | --- | --- | --- |
 | `vanilla_emerald` | **`true`** | **`true`** | `PC_BOX_AVAILABLE` (`0x03005D94`) | `false` |
-| `vanilla_firered` | **`true`** | `false` (Rev 0/1 shift) | `PC_BOX_AVAILABLE` (`0x03005010`) | `false` |
+| `vanilla_firered` | **`true`** | **`true`** (Rev 0 & Rev 1 `+0x14`) | `PC_BOX_AVAILABLE` (`0x03005010`) | `false` |
 | `vanilla_leafgreen` | **`true`** | **`true`** (single V1.1 hash) | `PC_BOX_AVAILABLE` (`0x03005010`, shift `0`) | `false` |
 | `emerald_legacy` | **`true`** | **`true`** (single 1.1.4 hash) | `PC_BOX_AVAILABLE` (`0x03005F74`) | `false` |
 | `emerald_kaizo` | **`true`** | **`true`** (single hash) | `PC_BOX_AVAILABLE` (`0x03005D94`) | `false` |
-| `vanilla_ruby` | **`true`** | **`true`** (single V1.1 hash) | `PC_BOX_UNSUPPORTED` (static `0x020300A0`) | `false` |
-| `vanilla_sapphire` | **`true`** | **`true`** (single Rev 2 hash) | `PC_BOX_UNSUPPORTED` (static `0x020300A0`) | `false` |
+| `vanilla_ruby` | **`true`** | **`true`** (single V1.1 hash) | `PC_BOX_AVAILABLE` (static `0x020300A0`) | `false` |
+| `vanilla_sapphire` | **`true`** | **`true`** (single Rev 2 hash) | `PC_BOX_AVAILABLE` (static `0x020300A0`) | `false` |
 
 ## 2. Verified `SaveBlock1`, PC Box, Battle Lifecycle & Battle-UI Addresses
 
@@ -47,13 +47,15 @@ live-battle lifecycle globals, and exact-hash battle-UI callbacks/cursors across
 | `leafgreen` | inherits `0x03005008` (`[0x0202552C, +128)`) | `0x03005010` -> `[0x02029314, +128)` (`0x83D0`) | `0x082547D0`, `0x0825203A`, shift `0` |
 | `emerald_legacy` | `0x03005F6C` -> `[0x02025A14, +128)` (`0x3D98`) | `0x03005F74` -> `[0x0202982C, +128)` (`0x83D0`) | `0x08348AF4`, `0x08346290` |
 | `emerald_kaizo` | inherits `0x03005D8C` (`[0x02025A00, +128)`) | `0x03005D94` -> `[0x02029808, +128)` (`0x83D0`) | `0x083203CC`, `0x0831DC82` |
-| `ruby` / `sapphire` | static `0x02025734` (size `44`) | static `0x020300A0` (2-boot `cur_box=0`; disabled) | `pokemon_read_pc_box_gba` requires non-zero pointer |
+| `ruby` | static `0x02025734` (size `44`) | static `0x020300A0` (no pointer, ASLR `0`, `0x83D0`) | `0x081FEC30`, `0x081FC52E`, shift `0` |
+| `sapphire` | inherits `0x02025734` (size `44`) | static `0x020300A0` (no pointer, ASLR `0`, `0x83D0`) | `0x081FEBC0`, `0x081FC4BE`, shift `0` |
 
 > [!NOTE]
-> Static EWRAM `gPokemonStorage` at `0x020300A0` (`.boxes` at `0x020300A4`, `23`/`25` ROM hits in
-> both Ruby V1.1 and Sapphire Rev 2, `cur_box=0` across 2 boots) stays disabled in `ruby.json` /
-> `sapphire.json` until static-storage support (`pokemon_storage_ptr_gba_address == 0`) is added to
-> `pokemon_reader.c` and `tools/gamedata/generate_gamedata.py`.
+> Retail Ruby (`AXVE` V1.1) and Sapphire (`AXPE` Rev 2) place `gPokemonStorage` statically at
+> `0x020300A0` (no `gPokemonStoragePtr` / ASLR window). `pokemon_read_pc_box_gba()` and
+> `tools/gamedata/generate_gamedata.py` support static-base PC storage (`ptr == 0 && base != 0 &&
+> aslr == 0`), verified 2-boot (`jitter=0, 60`) across all 14 boxes (`0..13 -> PC_BOX_AVAILABLE`,
+> `box 14 -> PC_BOX_UNREADABLE`; `occupied_slots = 0` in fresh new-game runs).
 
 ### 2.2 Proven Battle Lifecycle & Battle-UI Globals
 
@@ -77,24 +79,23 @@ ROM Thumb callback pointers shipped per exact-hash config (`HandleInputChooseTar
 
 - **Emerald & Emerald Kaizo** (all 5 Thumb functions byte-identical): `HandleTurnActionSelectionState` `0x0803BE75`, `RunTurnActions` `0x0803D819`, `HandleInputChooseAction` `0x08057589`, `HandleInputChooseMove` `0x08057BFD`, `Controller_WaitForString` `0x080597B5`.
 - **Emerald Legacy 1.1.4**: `HandleTurnActionSelectionState` `0x0803C385`, `RunTurnActions` `0x0803DD29`, `HandleInputChooseAction` `0x08057E1D`, `HandleInputChooseMove` `0x08058491`, `Controller_WaitForString` `0x0805A0E9`.
-- **LeafGreen V1.1**: `HandleTurnActionSelectionState` `0x08014055`, `RunTurnActions` `0x080155DD`, `HandleInputChooseAction` `0x080E7629`, `HandleInputChooseMove` `0x080E7975`, `Controller_WaitForString` `0x080E891D`.
-- **Ruby V1.1 & Sapphire Rev 2**: `HandleTurnActionSelectionState` `0x08012325`, `RunTurnActions` `0x080138F1`, `HandleInputChooseAction` `0x0802C099`, `HandleInputChooseMove` `0x0802C68D`, `Controller_WaitForString` (move-refusal handler) `0x0802D90D`.
-- **FireRed Rev 0/1**: RAM battle/UI globals pinned (`vanilla-firered-rev1.json`), but ROM callbacks stay undeclared (`battleUiVerified = false`) until a Rev 0 ROM is probed.
+- **FireRed Rev 0 & Rev 1**: Normal wild/trainer battles use `battle_controller_player.c` (Oak's Lab tutorial battle uses `SetControllerToOakOrOldMan` `0x080E7651`/`0x080E799D`, which intentionally fails closed to UI `4`). All 5 player/main UI pointers shift by an exact **`+0x14`** between `pokefirered.sym` (Rev 0: `HandleTurnActionSelectionState` `0x08014041`, `RunTurnActionsFunctions` `0x080155C9`, `HandleInputChooseAction` `0x0802E439`, `HandleInputChooseMove` `0x0802EA11`, `CompleteOnInactiveTextPrinter2` `0x08030611`) and `pokefirered_rev1.sym` / live FireRed Rev 1 Route 1 (`0x08014055`, `0x080155DD`, `0x0802E44D`, `0x0802EA25`, `0x08030625`). `pokemon_read_battle_ui_gba()` gates `battle_ui_rev1_rom_shift` (`0x14`) on GBA cartridge header revision byte `0x080000BC` (`0` or `1`, failing closed on unreadable or `> 1`).
+- **LeafGreen V1.1**: Live Route 1 wild-battle probe confirms normal battles use `battle_controller_player.c` (`HandleTurnActionSelectionState` `0x08014055`, `RunTurnActionsFunctions` `0x080155DD`, `HandleInputChooseAction` `0x0802E44D`, `HandleInputChooseMove` `0x0802EA25`, `CompleteOnInactiveTextPrinter2` `0x08030625`; Oak's Lab `OakOldMan` fails closed to `4`).
 
 ### 2.3 Remaining Targets Before Interactive Touch Controls / Party Switching
 
-- Probe FireRed Rev 0 ROM callbacks (`HandleTurnActionSelectionState`, `RunTurnActions`, `HandleInputChooseAction`, `HandleInputChooseMove`, `Controller_WaitForString`) and `HandleInputChooseTarget` across all 7 games.
+- Probe `HandleInputChooseTarget` across all 7 games.
 - Probe battle party-menu cursor and action submenu state + wire live providers and physical-device acceptance (`moveSelectionVerified`, `partyCursorVerified`, `partySwitchVerified`, `partyActionMenuVerified`, `interactiveControlsVerified` stay `false`).
 
 ## 3. Native Config-Driven UI Reader & Inheritance Isolation
 
-- `pokemon_read_battle_ui_gba()` and `pokemon_read_player_location_gba()` in `native/src/pokemon_reader.c` run off generated `GameMemoryConfig` fields (`native/src/gamedata_configs_gen.h`).
-- Unverified CFRU/binary hacks inheriting from `firered_rev0.json` (`ghost_grey.json`, `radical_red.json`, `gs_chronicles.json`, `pokemon_odyssey.json`) continue to explicitly clear battle/UI fields so they fail closed.
+- `pokemon_read_battle_ui_gba()` and `pokemon_read_player_location_gba()` in `native/src/pokemon_reader.c` run off generated `GameMemoryConfig` fields (`native/src/gamedata_configs_gen.h`), with `battle_ui_rev1_rom_shift` gated on header revision byte `0x080000BC` (`<= 1`).
+- `tools/gamedata/generate_gamedata.py` marks `BATTLE_UI_FIELDS` non-inheritable across `base` chains so `firered_rev0.json` children (`ghost_grey.json`, `radical_red.json`, `gs_chronicles.json`, `pokemon_odyssey.json`, `unbound.json`) can never inherit parent FireRed Battle UI callbacks.
 
 ## 4. ROM-Free Test & Phase 0 Tooling Coverage
 
-- **Native C fixtures (`native/tests/test_memory_fixture.c`, `native/tests/test_pokemon_reader.c`):** Exercises production `CONFIG_EMERALD`, `CONFIG_FIRERED`, `CONFIG_LEAFGREEN`, `CONFIG_EMERALD_LEGACY`, `CONFIG_EMERALD_KAIZO`, `CONFIG_RUBY`, and `CONFIG_SAPPHIRE` explicit `SaveBlock1` ASLR/static resolution, 14-box PC replay (on pointer-based games; `PC_BOX_UNSUPPORTED` on R/S), battle lifecycle gating, non-KO `gCurrentTurnActionNumber = 1, 2` vs `gAbsentBattlerFlags = 0`, teardown (`gBattleOutcome != 0` / `gMain.inBattle == 0` with stale `gBattleMons`), and Battle UI menu/cursor decoding (`1`, `2`, `8`, `7`).
-- **Kotlin unit tests (`app/src/test/java/com/dualdex/battle/VanillaBattleUiAuditTest.kt`, `Wave2VanillaInPlacePackTest.kt`, `RomHackProfileTest.kt`, `ProfileSchemaValidatorTest.kt`):** Verifies unlocked `battleStateReadVerified` / `battleUiVerified` / cursor flags across all 6 exact-UI profiles + `vanilla_firered` (`battleUiVerified = false`), while keeping `moveSelectionVerified`, `party*Verified`, and `interactiveControlsVerified` strictly `false`.
+- **Native C fixtures (`native/tests/test_memory_fixture.c`, `native/tests/test_pokemon_reader.c`):** Exercises production `CONFIG_EMERALD`, `CONFIG_FIRERED` (both Rev 0 and Rev 1 via `0x080000BC`, plus refusal of cross-revision callbacks and `rev > 1`), `CONFIG_LEAFGREEN`, `CONFIG_EMERALD_LEGACY`, `CONFIG_EMERALD_KAIZO`, `CONFIG_RUBY`, and `CONFIG_SAPPHIRE` explicit `SaveBlock1` ASLR/static resolution, 14-box PC replay (both pointer-based and static-base R/S `0x020300A0` + ROM species/dex lookup), battle lifecycle gating, non-KO `gCurrentTurnActionNumber = 1, 2` vs `gAbsentBattlerFlags = 0`, teardown (`gBattleOutcome != 0` / `gMain.inBattle == 0` with stale `gBattleMons`), and Battle UI menu/cursor decoding (`1`, `2`, `8`, `7`).
+- **Kotlin unit tests (`app/src/test/java/com/dualdex/battle/VanillaBattleUiAuditTest.kt`, `Wave2VanillaInPlacePackTest.kt`, `RomHackProfileTest.kt`, `ProfileSchemaValidatorTest.kt`, `RomCompatibilityTest.kt`, `Wave4TouchBattleIntegrationTest.kt`):** Verifies unlocked `battleStateReadVerified` / `battleUiVerified` / cursor flags across all 7 Vanilla/In-Place profiles (`vanilla_firered` included), while keeping `moveSelectionVerified`, `party*Verified`, and `interactiveControlsVerified` strictly `false`.
 - **Phase 0 batch extractor (`tools/rom-evidence/phase0_batch_extract.py`):** Scans a private local ROM directory, runs `rom_identify.py --json`, dispatches `vanilla_inplace_extract.py` / `cfru_extract.py` / `expansion_extract.py`, and emits sanitized JSON reports outside Git checkouts.
 
 ## 5. Phase 0B & Wave 4 Live-Battle Evidence Manifests
@@ -108,10 +109,10 @@ Sanitized, ROM-free evidence manifests are committed under `tools/rom-evidence/e
 - `vanilla-firered-rev1.json` (`BPRE` Rev 1, `729041b9…`), `vanilla-leafgreen-v11.json` (`BPGE` V1.1,
   `2f978f63…`): all `6/6` tables extracted; 2-boot probes plus live C reader checks verify explicit
   `SaveBlock1` (`0x03005008`), 14-box PC Box (`0x03005010`, LeafGreen `pc_box_rev1_rom_shift = 0`),
-  live battle lifecycle, and LeafGreen V1.1 Battle UI callbacks & cursors.
+  live battle lifecycle, and normal `battle_controller_player.c` Route 1 Battle UI (`0x08014055`,
+  `0x080155DD`, `0x0802E44D`, `0x0802EA25`, `0x08030625`, FireRed `+0x14` shift vs Rev 0).
 - `vanilla-ruby-v11.json` (`AXVE` V1.1, `0d809099…`), `vanilla-sapphire-rev2.json` (`AXPE` Rev 2,
   `02ca4151…`): all `6/6` tables extracted (`349` items); IWRAM parties (`0x03004350` / `0x03004360`
-  / `0x030045B8` / `0x030045C0`) and static `SaveBlock1` (`0x02025734`) shipped; 2-boot probes plus
-  live C reader checks confirm `gMain` (`0x03001770 + 0x43D` bit `1`), battle globals including
-  `gBattleOutcome` (`0x02024D26`), and Battle UI callbacks & cursors. Static EWRAM `gPokemonStorage`
-  (`0x020300A0`, `cur_box = 0` over 2 boots) remains disabled pending static PC reader support.
+  / `0x030045B8` / `0x030045C0`), static `SaveBlock1` (`0x02025734`), and static 14-box EWRAM
+  `gPokemonStorage` (`0x020300A0`, `occupied_slots = 0` in new-game probes, `PC_BOX_AVAILABLE`
+  on boxes `0..13`, `PC_BOX_UNREADABLE` on box `14`) shipped alongside live battle & Battle UI.

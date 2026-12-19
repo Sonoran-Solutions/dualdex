@@ -105,6 +105,7 @@ static const GameMemoryConfig CONFIG_EMERALD = {
  *   - audit_vanilla_layout.py check_revision_equivalence: Rev 0 and Rev 1 place every EWRAM/IWRAM symbol at identical addresses.
  *   - Live-battle 2-boot probe on FireRed Rev 1 + ROM Thumb literal verification (docs/VANILLA_BATTLE_UI_EVIDENCE.md, tools/rom-evidence/evidence/vanilla-firered-rev1.json): gMain 0x030030F0 (+0x439 bit 1), gBattleMons 0x02023BE4, gBattleTypeFlags 0x02022B4C, gBattlersCount 0x02023BCC, gBattlerPartyIndexes 0x02023BCE, gBattlerPositions 0x02023BD6, gAbsentBattlerFlags 0x02023D70, gBattleOutcome 0x02023E8A.
  *   - SaveBlock1 2-boot probe + SetSaveBlocksPointers (0x0804C0A0/0x0804C184) + pret/pokefirered rev0/rev1 symbol equivalence: gSaveBlock1Ptr 0x03005008 -> [0x0202552C, 0x020255AC) (ASLR 128, size 0x3D68, pos 0x00, location 0x04, escapeWarp 0x24).
+ *   - FireRed Rev 0 vs Rev 1 Battle UI callback proof (pret/pokefirered pokefirered.sym vs pokefirered_rev1.sym + Route 1 2-boot wild-battle live probe on FireRed Rev 1): normal battles use battle_controller_player.c (Oak's Lab tutorial uses OakOldMan at 0x080E7651/0x080E799D), and all 5 player/main Battle UI callbacks shift by an exact +0x14 between Rev 0 (0x08014041, 0x080155C9, 0x0802E439, 0x0802EA11, 0x08030611) and Rev 1 (0x08014055, 0x080155DD, 0x0802E44D, 0x0802EA25, 0x08030625).
  *
  * Notes:
  *   Root of the FireRed-engine family (LeafGreen, Ghost Grey, Radical Red, Unbound inherit from it).
@@ -112,9 +113,9 @@ static const GameMemoryConfig CONFIG_EMERALD = {
  *   shipped vanilla_firered profile accepts both exact hashes.
  *   Policy audit: PARTY_DISCOVERY_AUTHORITATIVE_STATIC. Offset 0x24029 is the true gPlayerPartyCount
  *   global (upstream orders gEnemyParty at 0x2402C before gPlayerParty at 0x24284), not padding.
- *   Battle lifecycle audit (docs/VANILLA_BATTLE_UI_EVIDENCE.md): EWRAM/IWRAM battle globals match
- *   between Rev 0 and Rev 1, unlocking battleStateReadVerified=true; battle-UI ROM callback pointers
- *   stay undeclared here because ROM pointers shift between Rev 0 and Rev 1 and only Rev 1 was probed.
+ *   Battle UI audit (docs/VANILLA_BATTLE_UI_EVIDENCE.md): Battle UI callbacks use Rev 0 pointers
+ *   with battle_ui_rev1_rom_shift = 0x14 gated on GBA header revision byte 0x080000BC (0 or 1);
+ *   Battle UI fields are non-inheritable so children (Ghost Grey, CFRU hacks) stay strictly isolated.
  */
 static const GameMemoryConfig CONFIG_FIRERED = {
     .game_id = GAME_FIRERED,
@@ -134,6 +135,16 @@ static const GameMemoryConfig CONFIG_FIRERED = {
     .battle_outcome_offset = 0x23E8A,
     .battler_positions_offset = 0x23BD6,
     .absent_battler_flags_offset = 0x23D70,
+    .run_turn_actions_func_ptr = 0x080155C9,
+    .battle_main_func_gba_address = 0x03004F84,
+    .action_selection_func_ptr = 0x08014041,
+    .battler_controller_funcs_gba_address = 0x03004FE0,
+    .action_selection_cursor_gba_address = 0x02023FF8,
+    .move_selection_cursor_gba_address = 0x02023FFC,
+    .handle_input_choose_action_func_ptr = 0x0802E439,
+    .handle_input_choose_move_func_ptr = 0x0802EA11,
+    .controller_wait_for_string_func_ptr = 0x08030611,
+    .battle_ui_rev1_rom_shift = 20,
     .main_struct_gba_address = 0x030030F0,
     .main_in_battle_byte_offset = 0x439,
     .main_in_battle_bit = 1,
@@ -168,7 +179,7 @@ static const GameMemoryConfig CONFIG_FIRERED = {
  * Evidence:
  *   - Same FireRed/LeafGreen engine layout as firered_rev0 (pokefirered builds both from one source, src/pokemon.c:59-60).
  *   - Phase 0B ROM & runtime audit (tools/rom-evidence/evidence/vanilla-leafgreen-v11.json) verified LeafGreen V1.1 matches firered_rev0 EWRAM party offsets (gPlayerPartyCount 0x02024029, gEnemyPartyCount 0x0202402A, gEnemyParty 0x0202402C, gPlayerParty 0x02024284).
- *   - 2-boot live-battle, SaveBlock1, PC-Box, and battle-UI probes (docs/VANILLA_BATTLE_UI_EVIDENCE.md, tools/rom-evidence/evidence/vanilla-leafgreen-v11.json): exact single SHA-256 (2f978f63...) pins gSaveBlock1Ptr 0x03005008 (-> [0x0202552C, 0x020255AC)), gPokemonStoragePtr 0x03005010 (-> [0x02029314, 0x02029394)), gBaseStats 0x082547D0, gSpeciesToNationalPokedexNum 0x0825203A, plus live battle & battle-UI callbacks (0x08014055, 0x080155DD, 0x080E7629, 0x080E7975, 0x080E891D) and cursors (0x02023FF8, 0x02023FFC).
+ *   - 2-boot live-battle, SaveBlock1, PC-Box, and Route 1 battle-UI probes (docs/VANILLA_BATTLE_UI_EVIDENCE.md, tools/rom-evidence/evidence/vanilla-leafgreen-v11.json): exact single SHA-256 (2f978f63...) pins gSaveBlock1Ptr 0x03005008 (-> [0x0202552C, 0x020255AC)), gPokemonStoragePtr 0x03005010 (-> [0x02029314, 0x02029394)), gBaseStats 0x082547D0, gSpeciesToNationalPokedexNum 0x0825203A, plus live normal-battle player UI callbacks (0x08014055, 0x080155DD, 0x0802E44D, 0x0802EA25, 0x08030625) and cursors (0x02023FF8, 0x02023FFC).
  *
  * Notes:
  *   Inherits FireRed RAM battle globals, gMain (0x030030F0 +0x439 bit 1), and SaveBlock1 (0x03005008) from firered_rev0.
@@ -198,9 +209,9 @@ static const GameMemoryConfig CONFIG_LEAFGREEN = {
     .battler_controller_funcs_gba_address = 0x03004FE0,
     .action_selection_cursor_gba_address = 0x02023FF8,
     .move_selection_cursor_gba_address = 0x02023FFC,
-    .handle_input_choose_action_func_ptr = 0x080E7629,
-    .handle_input_choose_move_func_ptr = 0x080E7975,
-    .controller_wait_for_string_func_ptr = 0x080E891D,
+    .handle_input_choose_action_func_ptr = 0x0802E44D,
+    .handle_input_choose_move_func_ptr = 0x0802EA25,
+    .controller_wait_for_string_func_ptr = 0x08030625,
     .main_struct_gba_address = 0x030030F0,
     .main_in_battle_byte_offset = 0x439,
     .main_in_battle_bit = 1,
@@ -234,12 +245,12 @@ static const GameMemoryConfig CONFIG_LEAFGREEN = {
  * Evidence:
  *   - Phase 0B ROM & runtime audit (tools/rom-evidence/evidence/vanilla-ruby-v11.json): retail Ruby places gPlayerPartyCount 0x03004350, gPlayerParty 0x03004360, gEnemyPartyCount 0x030045B8, and gEnemyParty 0x030045C0 in IWRAM, with static gSaveBlock1 at 0x02025734.
  *   - 2-boot live-battle & battle-UI probes + ROM hit scan (docs/VANILLA_BATTLE_UI_EVIDENCE.md, tools/rom-evidence/evidence/vanilla-ruby-v11.json): exact single SHA-256 (0d809099...) pins gMain 0x03001770 (+0x43D bit 1), gBattleMons 0x02024A80, gBattleTypeFlags 0x020239F8, gBattlersCount 0x02024A68, gBattlerPartyIndexes 0x02024A6A, gBattlerPositions 0x02024A72, gAbsentBattlerFlags 0x02024C0C, gBattleOutcome 0x02024D26, gBattleMainFunc 0x030042D4 (0x08012325, 0x080138F1), gBattlerControllerFuncs 0x03004330 (0x0802C099, 0x0802C68D, 0x0802D90D), gActionSelectionCursor 0x02024E60, gMoveSelectionCursor 0x02024E64.
+ *   - Static PC storage (pret/pokeruby pokeruby_rev1.sym + 2-boot live PC Box probe): gPokemonStorage sits statically in EWRAM at 0x020300A0 (size 0x83D0, cur_box +0, boxes +4, 14 x 30 x 80), with gBaseStats 0x081FEC30 and gSpeciesToNationalPokedexNum 0x081FC52E.
  *
  * Notes:
  *   Root of the Ruby/Sapphire family. Party discovery uses verified IWRAM addresses via
- *   PARTY_DISCOVERY_AUTHORITATIVE_STATIC; live battle & battle-UI callbacks/cursors are verified for
- *   the single pinned Ruby V1.1 hash. Static EWRAM gPokemonStorage (0x020300A0, cur_box=0 over 2 boots)
- *   stays disabled until static-storage support (no gPokemonStoragePtr) is added to pokemon_reader.c.
+ *   PARTY_DISCOVERY_AUTHORITATIVE_STATIC; live battle, battle-UI callbacks/cursors, and static EWRAM
+ *   PC storage (0x020300A0, no gPokemonStoragePtr/ASLR) are verified for the pinned Ruby V1.1 hash.
  */
 static const GameMemoryConfig CONFIG_RUBY = {
     .game_id = GAME_RUBY,
@@ -275,6 +286,15 @@ static const GameMemoryConfig CONFIG_RUBY = {
     .save_block1_pos_offset = 0x0,
     .save_block1_location_offset = 0x4,
     .save_block1_escape_warp_offset = 0x24,
+    .pokemon_storage_base_gba_address = 0x020300A0,
+    .pokemon_storage_size = 33744,
+    .pc_box_current_offset = 0x0,
+    .pc_box_mons_offset = 0x4,
+    .pc_box_count = 14,
+    .pc_box_slots = 30,
+    .pc_box_mon_stride = 80,
+    .pc_box_species_info_gba_address = 0x081FEC30,
+    .pc_box_species_dex_gba_address = 0x081FC52E,
     .player_party_policy = PARTY_DISCOVERY_AUTHORITATIVE_STATIC,
     .has_evs = true,
     .has_ivs = true,
@@ -287,6 +307,10 @@ static const GameMemoryConfig CONFIG_RUBY = {
  * Evidence:
  *   - Phase 0B ROM & runtime audit (tools/rom-evidence/evidence/vanilla-sapphire-rev2.json): Sapphire Rev 2 matches Ruby V1.1 IWRAM party symbols (gPlayerPartyCount 0x03004350, gPlayerParty 0x03004360, gEnemyPartyCount 0x030045B8, gEnemyParty 0x030045C0) and static EWRAM gSaveBlock1 0x02025734.
  *   - 2-boot live-battle & battle-UI probes + ROM hit scan (docs/VANILLA_BATTLE_UI_EVIDENCE.md, tools/rom-evidence/evidence/vanilla-sapphire-rev2.json): exact single SHA-256 (02ca4151...) matches Ruby V1.1 across all 15 RAM/IWRAM addresses and all 5 battle-UI callback entry points (0x08012325, 0x080138F1, 0x0802C099, 0x0802C68D, 0x0802D90D).
+ *   - Static PC storage (pret/pokeruby pokesapphire_rev2.sym + 2-boot live PC Box probe): gPokemonStorage sits statically in EWRAM at 0x020300A0 (size 0x83D0, cur_box +0, boxes +4, 14 x 30 x 80), with Sapphire Rev 2 gBaseStats 0x081FEBC0 and gSpeciesToNationalPokedexNum 0x081FC4BE (-0x70 vs Ruby V1.1).
+ *
+ * Notes:
+ *   Declares static EWRAM PC storage (with Sapphire Rev 2 ROM species tables) and explicit battle-UI fields per per-build rules.
  */
 static const GameMemoryConfig CONFIG_SAPPHIRE = {
     .game_id = GAME_SAPPHIRE,
@@ -322,6 +346,15 @@ static const GameMemoryConfig CONFIG_SAPPHIRE = {
     .save_block1_pos_offset = 0x0,
     .save_block1_location_offset = 0x4,
     .save_block1_escape_warp_offset = 0x24,
+    .pokemon_storage_base_gba_address = 0x020300A0,
+    .pokemon_storage_size = 33744,
+    .pc_box_current_offset = 0x0,
+    .pc_box_mons_offset = 0x4,
+    .pc_box_count = 14,
+    .pc_box_slots = 30,
+    .pc_box_mon_stride = 80,
+    .pc_box_species_info_gba_address = 0x081FEBC0,
+    .pc_box_species_dex_gba_address = 0x081FC4BE,
     .player_party_policy = PARTY_DISCOVERY_AUTHORITATIVE_STATIC,
     .has_evs = true,
     .has_ivs = true,
@@ -908,7 +941,7 @@ static const GameMemoryConfig CONFIG_EMERALD_LEGACY = {
  *   - 2-boot live-battle, SaveBlock1, PC-Box, and battle-UI probes + ROM byte-parity check (docs/VANILLA_BATTLE_UI_EVIDENCE.md, tools/rom-evidence/evidence/emerald-kaizo.json): exact single SHA-256 (ceb218cf...) matches vanilla Emerald RAM/IWRAM symbols (gSaveBlock1Ptr 0x03005D8C, gPokemonStoragePtr 0x03005D94, gMain 0x030022C0, gBattleMons 0x02024084), ROM PC species tables (0x083203CC, 0x0831DC82), and all 5 battle-UI Thumb functions byte-for-byte.
  *
  * Notes:
- *   Inherits Emerald battle globals, SaveBlock1, and battle-UI callbacks/cursors; declares PC storage explicitly per check_pc_storage rules.
+ *   Inherits Emerald battle globals and SaveBlock1; declares PC storage and battle-UI callbacks/cursors explicitly.
  *   HandleInputChooseTarget remains 0 and moveSelectionVerified stays false.
  */
 static const GameMemoryConfig CONFIG_EMERALD_KAIZO = {

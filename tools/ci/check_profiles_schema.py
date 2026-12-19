@@ -352,8 +352,6 @@ def verify_repository(root: Path) -> tuple[list[str], int]:
             errors.append(f"Missing expected profile '{guarded_id}'")
         elif profiles_by_id[guarded_id].get("battleStateReadVerified", False) is not False:
             errors.append(f"Regression: '{guarded_id}' must keep battleStateReadVerified=false")
-    if profiles_by_id.get("vanilla_firered", {}).get("battleUiVerified", False) is not False:
-        errors.append("Regression: 'vanilla_firered' must keep battleUiVerified=false")
     for non_interactive_id in (
         "vanilla_firered",
         "vanilla_emerald",

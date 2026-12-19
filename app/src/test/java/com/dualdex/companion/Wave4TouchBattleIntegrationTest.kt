@@ -433,7 +433,7 @@ class Wave4TouchBattleIntegrationTest {
             val shippedFireRed = ProfileLoader.parseProfile(File(profilesDir, "vanilla_firered.json").readText())
             val shippedEmerald = ProfileLoader.parseProfile(File(profilesDir, "vanilla_emerald.json").readText())
             assertTrue(shippedFireRed.battleStateReadVerified)
-            assertFalse(shippedFireRed.battleUiVerified)
+            assertTrue(shippedFireRed.battleUiVerified)
             assertTrue(shippedEmerald.battleStateReadVerified)
             assertTrue(shippedEmerald.battleUiVerified)
             assertFalse(shippedFireRed.interactiveControlsVerified)

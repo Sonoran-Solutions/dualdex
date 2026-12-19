@@ -7,7 +7,32 @@
   "gameName": "Pokemon Sapphire",
   "evidence": [
     "Phase 0B ROM & runtime audit (tools/rom-evidence/evidence/vanilla-sapphire-rev2.json): Sapphire Rev 2 matches Ruby V1.1 IWRAM party symbols (gPlayerPartyCount 0x03004350, gPlayerParty 0x03004360, gEnemyPartyCount 0x030045B8, gEnemyParty 0x030045C0) and static EWRAM gSaveBlock1 0x02025734.",
-    "2-boot live-battle & battle-UI probes + ROM hit scan (docs/VANILLA_BATTLE_UI_EVIDENCE.md, tools/rom-evidence/evidence/vanilla-sapphire-rev2.json): exact single SHA-256 (02ca4151...) matches Ruby V1.1 across all 15 RAM/IWRAM addresses and all 5 battle-UI callback entry points (0x08012325, 0x080138F1, 0x0802C099, 0x0802C68D, 0x0802D90D)."
+    "2-boot live-battle & battle-UI probes + ROM hit scan (docs/VANILLA_BATTLE_UI_EVIDENCE.md, tools/rom-evidence/evidence/vanilla-sapphire-rev2.json): exact single SHA-256 (02ca4151...) matches Ruby V1.1 across all 15 RAM/IWRAM addresses and all 5 battle-UI callback entry points (0x08012325, 0x080138F1, 0x0802C099, 0x0802C68D, 0x0802D90D).",
+    "Static PC storage (pret/pokeruby pokesapphire_rev2.sym + 2-boot live PC Box probe): gPokemonStorage sits statically in EWRAM at 0x020300A0 (size 0x83D0, cur_box +0, boxes +4, 14 x 30 x 80), with Sapphire Rev 2 gBaseStats 0x081FEBC0 and gSpeciesToNationalPokedexNum 0x081FC4BE (-0x70 vs Ruby V1.1)."
   ],
-  "fields": {}
+  "notes": [
+    "Declares static EWRAM PC storage (with Sapphire Rev 2 ROM species tables) and explicit battle-UI fields per per-build rules."
+  ],
+  "fields": {
+    "pokemon_storage_ptr_gba_address": null,
+    "pokemon_storage_base_gba_address": {"gba": "0x020300A0"},
+    "pokemon_storage_aslr_range": null,
+    "pokemon_storage_size": "0x83D0",
+    "pc_box_current_offset": 0,
+    "pc_box_mons_offset": 4,
+    "pc_box_count": 14,
+    "pc_box_slots": 30,
+    "pc_box_mon_stride": 80,
+    "pc_box_species_info_gba_address": {"gba": "0x081FEBC0"},
+    "pc_box_species_dex_gba_address": {"gba": "0x081FC4BE"},
+    "battle_main_func_gba_address": {"gba": "0x030042D4"},
+    "action_selection_func_ptr": {"gba": "0x08012325"},
+    "run_turn_actions_func_ptr": {"gba": "0x080138F1"},
+    "battler_controller_funcs_gba_address": {"gba": "0x03004330"},
+    "action_selection_cursor_gba_address": {"gba": "0x02024E60"},
+    "move_selection_cursor_gba_address": {"gba": "0x02024E64"},
+    "handle_input_choose_action_func_ptr": {"gba": "0x0802C099"},
+    "handle_input_choose_move_func_ptr": {"gba": "0x0802C68D"},
+    "controller_wait_for_string_func_ptr": {"gba": "0x0802D90D"}
+  }
 }

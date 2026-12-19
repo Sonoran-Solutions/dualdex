@@ -733,9 +733,8 @@ class RomCompatibilityTest {
 
     @Test
     fun bundledVanillaProfilesDoNotClaimProvenBattleStateAddresses() {
-        // Retail FireRed (Rev 0 & Rev 1 EWRAM/IWRAM identical) and Emerald live-battle globals were
-        // verified by 2-boot probes + ROM literal scans, unlocking battleStateReadVerified=true.
-        // FireRed keeps battleUiVerified=false because ROM UI callbacks shift between Rev 0 & Rev 1.
+        // Retail FireRed (Rev 0 & Rev 1 EWRAM/IWRAM identical; +0x14 Battle UI shift gated on 0x080000BC)
+        // and Emerald unlock battleStateReadVerified=true + read-only battleUiVerified=true.
         val dir = generateSequence(java.io.File(System.getProperty("user.dir") ?: ".")) { it.parentFile }
             .map { java.io.File(it, "app/src/main/assets/profiles") }
             .firstOrNull { it.isDirectory }
@@ -743,7 +742,8 @@ class RomCompatibilityTest {
         val firered = ProfileLoader.parseProfile(java.io.File(dir, "vanilla_firered.json").readText())
         assertTrue("vanilla_firered must still be an exactly supported build", firered.isSupportedVanillaGen3())
         assertTrue("vanilla_firered battleStateReadVerified unlocked", firered.battleStateReadVerified)
-        assertFalse("vanilla_firered keeps battleUiVerified=false across Rev 0/Rev 1", firered.battleUiVerified)
+        assertTrue("vanilla_firered battleUiVerified unlocked across Rev 0/Rev 1", firered.battleUiVerified)
+        assertFalse("vanilla_firered keeps interactiveControlsVerified=false", firered.interactiveControlsVerified)
 
         val emerald = ProfileLoader.parseProfile(java.io.File(dir, "vanilla_emerald.json").readText())
         assertTrue("vanilla_emerald must still be an exactly supported build", emerald.isSupportedVanillaGen3())

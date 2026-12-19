@@ -80,6 +80,7 @@ class RomHackProfileTest {
         assertEquals(listOf("edf76ecf2a1c23a65c62ab63b1c0e775965978c81baeed20e249e96b3417679b"), hns.sha256Hashes)
         val readOnlyBattleUiIds = setOf(
             "vanilla_emerald",
+            "vanilla_firered",
             "vanilla_leafgreen",
             "vanilla_ruby",
             "vanilla_sapphire",
@@ -668,10 +669,8 @@ class RomHackProfileTest {
         assertEquals(ProfileSchemaValidator.ValidationResult.Valid, ProfileSchemaValidator.validateCatalog(loaded.profiles))
 
         val byId = loaded.profiles.associateBy { it.id }
-        assertTrue("vanilla_firered battleStateReadVerified unlocked", byId.getValue("vanilla_firered").battleStateReadVerified)
-        assertFalse("vanilla_firered must keep battleUiVerified=false", byId.getValue("vanilla_firered").battleUiVerified)
         for (uiId in listOf(
-            "vanilla_emerald", "vanilla_leafgreen", "vanilla_ruby",
+            "vanilla_emerald", "vanilla_firered", "vanilla_leafgreen", "vanilla_ruby",
             "vanilla_sapphire", "emerald_legacy", "emerald_kaizo",
             "emerald_imperium", "emerald_seaglass", "pokemon_lazarus", "rowe",
             "unbound", "radical_red", "gs_chronicles", "pokemon_odyssey"

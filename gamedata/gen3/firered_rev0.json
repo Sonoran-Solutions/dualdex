@@ -12,7 +12,8 @@
     "PR #70 layout audit: docs/VANILLA_CALCULATOR_EVIDENCE.md section 7; tools/calc-goldens/audit_vanilla_layout.py.",
     "audit_vanilla_layout.py check_revision_equivalence: Rev 0 and Rev 1 place every EWRAM/IWRAM symbol at identical addresses.",
     "Live-battle 2-boot probe on FireRed Rev 1 + ROM Thumb literal verification (docs/VANILLA_BATTLE_UI_EVIDENCE.md, tools/rom-evidence/evidence/vanilla-firered-rev1.json): gMain 0x030030F0 (+0x439 bit 1), gBattleMons 0x02023BE4, gBattleTypeFlags 0x02022B4C, gBattlersCount 0x02023BCC, gBattlerPartyIndexes 0x02023BCE, gBattlerPositions 0x02023BD6, gAbsentBattlerFlags 0x02023D70, gBattleOutcome 0x02023E8A.",
-    "SaveBlock1 2-boot probe + SetSaveBlocksPointers (0x0804C0A0/0x0804C184) + pret/pokefirered rev0/rev1 symbol equivalence: gSaveBlock1Ptr 0x03005008 -> [0x0202552C, 0x020255AC) (ASLR 128, size 0x3D68, pos 0x00, location 0x04, escapeWarp 0x24)."
+    "SaveBlock1 2-boot probe + SetSaveBlocksPointers (0x0804C0A0/0x0804C184) + pret/pokefirered rev0/rev1 symbol equivalence: gSaveBlock1Ptr 0x03005008 -> [0x0202552C, 0x020255AC) (ASLR 128, size 0x3D68, pos 0x00, location 0x04, escapeWarp 0x24).",
+    "FireRed Rev 0 vs Rev 1 Battle UI callback proof (pret/pokefirered pokefirered.sym vs pokefirered_rev1.sym + Route 1 2-boot wild-battle live probe on FireRed Rev 1): normal battles use battle_controller_player.c (Oak's Lab tutorial uses OakOldMan at 0x080E7651/0x080E799D), and all 5 player/main Battle UI callbacks shift by an exact +0x14 between Rev 0 (0x08014041, 0x080155C9, 0x0802E439, 0x0802EA11, 0x08030611) and Rev 1 (0x08014055, 0x080155DD, 0x0802E44D, 0x0802EA25, 0x08030625)."
   ],
   "notes": [
     "Root of the FireRed-engine family (LeafGreen, Ghost Grey, Radical Red, Unbound inherit from it).",
@@ -20,9 +21,9 @@
     "shipped vanilla_firered profile accepts both exact hashes.",
     "Policy audit: PARTY_DISCOVERY_AUTHORITATIVE_STATIC. Offset 0x24029 is the true gPlayerPartyCount",
     "global (upstream orders gEnemyParty at 0x2402C before gPlayerParty at 0x24284), not padding.",
-    "Battle lifecycle audit (docs/VANILLA_BATTLE_UI_EVIDENCE.md): EWRAM/IWRAM battle globals match",
-    "between Rev 0 and Rev 1, unlocking battleStateReadVerified=true; battle-UI ROM callback pointers",
-    "stay undeclared here because ROM pointers shift between Rev 0 and Rev 1 and only Rev 1 was probed."
+    "Battle UI audit (docs/VANILLA_BATTLE_UI_EVIDENCE.md): Battle UI callbacks use Rev 0 pointers",
+    "with battle_ui_rev1_rom_shift = 0x14 gated on GBA header revision byte 0x080000BC (0 or 1);",
+    "Battle UI fields are non-inheritable so children (Ghost Grey, CFRU hacks) stay strictly isolated."
   ],
   "fields": {
     "pokemon_storage_ptr_gba_address": {"gba": "0x03005010"},
@@ -54,6 +55,16 @@
     "main_struct_gba_address": {"gba": "0x030030F0"},
     "main_in_battle_byte_offset": "0x439",
     "main_in_battle_bit": 1,
+    "battle_main_func_gba_address": {"gba": "0x03004F84"},
+    "action_selection_func_ptr": {"gba": "0x08014041"},
+    "run_turn_actions_func_ptr": {"gba": "0x080155C9"},
+    "battler_controller_funcs_gba_address": {"gba": "0x03004FE0"},
+    "action_selection_cursor_gba_address": {"gba": "0x02023FF8"},
+    "move_selection_cursor_gba_address": {"gba": "0x02023FFC"},
+    "handle_input_choose_action_func_ptr": {"gba": "0x0802E439"},
+    "handle_input_choose_move_func_ptr": {"gba": "0x0802EA11"},
+    "controller_wait_for_string_func_ptr": {"gba": "0x08030611"},
+    "battle_ui_rev1_rom_shift": "0x14",
     "save_block1_ptr_gba_address": {"gba": "0x03005008"},
     "save_block1_base_gba_address": {"gba": "0x0202552C"},
     "save_block1_aslr_range": 128,

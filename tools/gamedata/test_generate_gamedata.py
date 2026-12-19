@@ -483,9 +483,17 @@ class PcStorageTest(GamedataFixture):
                 self.assertIsNone(cfg.get(seg_field))
             for species_field in g.PC_SPECIES_FIELDS:
                 self.assertIsNone(cfg.get(species_field))
-        for game in ('ghost_grey', 'ruby', 'sapphire'):
+        for game, info_addr, dex_addr in (
+            ('ruby', 0x081FEC30, 0x081FC52E),
+            ('sapphire', 0x081FEBC0, 0x081FC4BE),
+        ):
             with self.subTest(game=game):
-                self.assertIsNone(self.resolved(game).get('pokemon_storage_ptr_gba_address'))
+                cfg = self.resolved(game)
+                self.assertEqual(tuple(cfg.get(name) for name in g.PC_STORAGE_FIELDS),
+                                 (None, 0x020300A0, None, 0x83D0, 0, 4, 14, 30, 80))
+                self.assertEqual(cfg.get('pc_box_species_info_gba_address'), info_addr)
+                self.assertEqual(cfg.get('pc_box_species_dex_gba_address'), dex_addr)
+        self.assertIsNone(self.resolved('ghost_grey').get('pokemon_storage_ptr_gba_address'))
         ghost_cfg = self.resolved('ghost_grey')
         for sb1_field in (
             'save_block1_ptr_gba_address',
@@ -532,6 +540,35 @@ class PcStorageTest(GamedataFixture):
         self.set_field('firered_rev0', 'pc_box_segment1_start_box', 10)
         self.set_field('firered_rev0', 'pc_box_segment1_gba_address', {'gba': '0x0203CB44'})
         self.assert_rejected('80-byte PC storage must be contiguous')
+        shutil.copy(g.CONFIG_DIR / 'firered_rev0.json', self.dir / 'firered_rev0.json')
+        # Static-base PC storage rejects ASLR range != 0 and EWRAM overflow.
+        shutil.copy(g.CONFIG_DIR / 'ruby.json', self.dir / 'ruby.json')
+        self.set_field('ruby', 'pokemon_storage_aslr_range', 4)
+        self.assert_rejected('static pokemon_storage_base_gba_address requires 4-byte alignment')
+        shutil.copy(g.CONFIG_DIR / 'ruby.json', self.dir / 'ruby.json')
+        self.set_field('ruby', 'pokemon_storage_base_gba_address', {'ewram': '0x3F000'})
+        self.assert_rejected('runs past the end of EWRAM')
+
+    def test_battle_ui_fields_are_not_inherited_and_shift_is_firered_only(self):
+        ghost = self.resolved('ghost_grey')
+        for field in g.BATTLE_UI_FIELDS:
+            self.assertIsNone(ghost.get(field))
+        for child in ('unbound', 'radical_red', 'gs_chronicles', 'pokemon_odyssey'):
+            with self.subTest(child=child):
+                cfg = self.resolved(child)
+                self.assertEqual(cfg.get('action_selection_cursor_gba_address'), 0x02023FF8)
+                self.assertIsNone(cfg.get('battle_ui_rev1_rom_shift'))
+        fr = self.resolved('firered_rev0')
+        self.assertEqual(fr.get('battle_ui_rev1_rom_shift'), 0x14)
+        self.assertEqual(fr.get('handle_input_choose_action_func_ptr'), 0x0802E439)
+        self.set_field('leafgreen', 'battle_ui_rev1_rom_shift', '0x14')
+        self.assert_rejected('battle_ui_rev1_rom_shift is only supported for FireRed')
+        shutil.copy(g.CONFIG_DIR / 'leafgreen.json', self.dir / 'leafgreen.json')
+        self.set_field('firered_rev0', 'battle_ui_rev1_rom_shift', '0x15')
+        self.assert_rejected('battle_ui_rev1_rom_shift must be even')
+        shutil.copy(g.CONFIG_DIR / 'firered_rev0.json', self.dir / 'firered_rev0.json')
+        self.set_field('firered_rev0', 'controller_wait_for_string_func_ptr', {'gba': '0x09FFFFFF'})
+        self.assert_rejected('controller_wait_for_string_func_ptr and its revision shift must fit inside ROM')
 
     def test_pc_layout_cannot_be_inherited_implicitly(self):
         self.edit('ghost_grey', lambda cfg: cfg['fields'].pop('pokemon_storage_ptr_gba_address'))

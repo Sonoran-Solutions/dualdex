@@ -158,10 +158,8 @@ class ProfileSchemaValidatorTest {
         val profiles = ProfileLoader.loadAllProfiles(File(root, "app/src/main/assets/profiles"))
         val byId = profiles.associateBy { it.id }
 
-        assertTrue("vanilla_firered battleStateReadVerified unlocked", byId.getValue("vanilla_firered").battleStateReadVerified)
-        assertFalse("vanilla_firered must keep battleUiVerified=false", byId.getValue("vanilla_firered").battleUiVerified)
         for (uiId in listOf(
-            "vanilla_emerald", "vanilla_leafgreen", "vanilla_ruby",
+            "vanilla_emerald", "vanilla_firered", "vanilla_leafgreen", "vanilla_ruby",
             "vanilla_sapphire", "emerald_legacy", "emerald_kaizo",
             "emerald_imperium", "emerald_seaglass", "pokemon_lazarus", "rowe",
             "unbound", "radical_red", "gs_chronicles", "pokemon_odyssey"

@@ -6,15 +6,26 @@
   "gameName": "Pokemon Ruby",
   "evidence": [
     "Phase 0B ROM & runtime audit (tools/rom-evidence/evidence/vanilla-ruby-v11.json): retail Ruby places gPlayerPartyCount 0x03004350, gPlayerParty 0x03004360, gEnemyPartyCount 0x030045B8, and gEnemyParty 0x030045C0 in IWRAM, with static gSaveBlock1 at 0x02025734.",
-    "2-boot live-battle & battle-UI probes + ROM hit scan (docs/VANILLA_BATTLE_UI_EVIDENCE.md, tools/rom-evidence/evidence/vanilla-ruby-v11.json): exact single SHA-256 (0d809099...) pins gMain 0x03001770 (+0x43D bit 1), gBattleMons 0x02024A80, gBattleTypeFlags 0x020239F8, gBattlersCount 0x02024A68, gBattlerPartyIndexes 0x02024A6A, gBattlerPositions 0x02024A72, gAbsentBattlerFlags 0x02024C0C, gBattleOutcome 0x02024D26, gBattleMainFunc 0x030042D4 (0x08012325, 0x080138F1), gBattlerControllerFuncs 0x03004330 (0x0802C099, 0x0802C68D, 0x0802D90D), gActionSelectionCursor 0x02024E60, gMoveSelectionCursor 0x02024E64."
+    "2-boot live-battle & battle-UI probes + ROM hit scan (docs/VANILLA_BATTLE_UI_EVIDENCE.md, tools/rom-evidence/evidence/vanilla-ruby-v11.json): exact single SHA-256 (0d809099...) pins gMain 0x03001770 (+0x43D bit 1), gBattleMons 0x02024A80, gBattleTypeFlags 0x020239F8, gBattlersCount 0x02024A68, gBattlerPartyIndexes 0x02024A6A, gBattlerPositions 0x02024A72, gAbsentBattlerFlags 0x02024C0C, gBattleOutcome 0x02024D26, gBattleMainFunc 0x030042D4 (0x08012325, 0x080138F1), gBattlerControllerFuncs 0x03004330 (0x0802C099, 0x0802C68D, 0x0802D90D), gActionSelectionCursor 0x02024E60, gMoveSelectionCursor 0x02024E64.",
+    "Static PC storage (pret/pokeruby pokeruby_rev1.sym + 2-boot live PC Box probe): gPokemonStorage sits statically in EWRAM at 0x020300A0 (size 0x83D0, cur_box +0, boxes +4, 14 x 30 x 80), with gBaseStats 0x081FEC30 and gSpeciesToNationalPokedexNum 0x081FC52E."
   ],
   "notes": [
     "Root of the Ruby/Sapphire family. Party discovery uses verified IWRAM addresses via",
-    "PARTY_DISCOVERY_AUTHORITATIVE_STATIC; live battle & battle-UI callbacks/cursors are verified for",
-    "the single pinned Ruby V1.1 hash. Static EWRAM gPokemonStorage (0x020300A0, cur_box=0 over 2 boots)",
-    "stays disabled until static-storage support (no gPokemonStoragePtr) is added to pokemon_reader.c."
+    "PARTY_DISCOVERY_AUTHORITATIVE_STATIC; live battle, battle-UI callbacks/cursors, and static EWRAM",
+    "PC storage (0x020300A0, no gPokemonStoragePtr/ASLR) are verified for the pinned Ruby V1.1 hash."
   ],
   "fields": {
+    "pokemon_storage_ptr_gba_address": null,
+    "pokemon_storage_base_gba_address": {"gba": "0x020300A0"},
+    "pokemon_storage_aslr_range": null,
+    "pokemon_storage_size": "0x83D0",
+    "pc_box_current_offset": 0,
+    "pc_box_mons_offset": 4,
+    "pc_box_count": 14,
+    "pc_box_slots": 30,
+    "pc_box_mon_stride": 80,
+    "pc_box_species_info_gba_address": {"gba": "0x081FEC30"},
+    "pc_box_species_dex_gba_address": {"gba": "0x081FC52E"},
     "player_party_gba_address": {"iwram": "0x4360"},
     "player_party_count_gba_address": {"iwram": "0x4350"},
     "enemy_party_gba_address": {"iwram": "0x45C0"},

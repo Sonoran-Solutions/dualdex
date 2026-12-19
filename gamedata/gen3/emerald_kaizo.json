@@ -10,7 +10,7 @@
     "2-boot live-battle, SaveBlock1, PC-Box, and battle-UI probes + ROM byte-parity check (docs/VANILLA_BATTLE_UI_EVIDENCE.md, tools/rom-evidence/evidence/emerald-kaizo.json): exact single SHA-256 (ceb218cf...) matches vanilla Emerald RAM/IWRAM symbols (gSaveBlock1Ptr 0x03005D8C, gPokemonStoragePtr 0x03005D94, gMain 0x030022C0, gBattleMons 0x02024084), ROM PC species tables (0x083203CC, 0x0831DC82), and all 5 battle-UI Thumb functions byte-for-byte."
   ],
   "notes": [
-    "Inherits Emerald battle globals, SaveBlock1, and battle-UI callbacks/cursors; declares PC storage explicitly per check_pc_storage rules.",
+    "Inherits Emerald battle globals and SaveBlock1; declares PC storage and battle-UI callbacks/cursors explicitly.",
     "HandleInputChooseTarget remains 0 and moveSelectionVerified stays false."
   ],
   "fields": {
@@ -24,6 +24,15 @@
     "pc_box_slots": 30,
     "pc_box_mon_stride": 80,
     "pc_box_species_info_gba_address": {"gba": "0x083203CC"},
-    "pc_box_species_dex_gba_address": {"gba": "0x0831DC82"}
+    "pc_box_species_dex_gba_address": {"gba": "0x0831DC82"},
+    "battle_main_func_gba_address": {"gba": "0x03005D04"},
+    "action_selection_func_ptr": {"gba": "0x0803BE75"},
+    "run_turn_actions_func_ptr": {"gba": "0x0803D819"},
+    "battler_controller_funcs_gba_address": {"gba": "0x03005D60"},
+    "action_selection_cursor_gba_address": {"gba": "0x020244AC"},
+    "move_selection_cursor_gba_address": {"gba": "0x020244B0"},
+    "handle_input_choose_action_func_ptr": {"gba": "0x08057589"},
+    "handle_input_choose_move_func_ptr": {"gba": "0x08057BFD"},
+    "controller_wait_for_string_func_ptr": {"gba": "0x080597B5"}
   }
 }

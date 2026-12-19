@@ -157,9 +157,12 @@ Only promote a fail-closed field after all evidence gates pass and ROM-free fixt
    - Only declare `enemy_party_offset` / `enemy_party_count_offset` after resolving the wild-battle
      `gEnemyPartyCount == 0` contradiction and proving teardown clearing + 76-byte enemy decoder.
 3. **`gamedata/gen3/rowe_2_1_9_1.json` & `rowe.json` live battle (`battleStateReadVerified`):**
-   - Only flip `battleStateReadVerified: true` after proving `gBattleMons` layout, `gBattleTypeFlags`,
-     `gBattlersCount`, `gBattleOutcome`, and `gMain.inBattle` across Singles, Doubles, and teardown,
-     backed by ROM-free C replay fixtures in `native/tests/test_memory_fixture.c`.
+   - Singles promotion (`battleStateReadVerified: true` and read-only `battleUiVerified: true`) requires
+     proving `gBattleMons` layout (including `species:11` bitfield and stat stages), `gBattleTypeFlags`,
+     `gBattlersCount`, `gBattleOutcome`, `gAbsentBattlerFlags` (non-KO turn), and `gMain.inBattle`
+     across 2-boot Singles wild + trainer battles and KO/RUN teardown, backed by ROM-free C replay
+     fixtures in `native/tests/test_memory_fixture.c`. **Doubles remain fail-closed at the
+     calculator/UI layer** until multi-battler Doubles captures are separately recorded.
 4. **Location & PC Box:**
    - Only declare `SaveBlock1` location/badge offsets and `gPokemonStoragePtr` boxed-slot layout
      after two-crossing runtime verification and ROM-free C fixtures.

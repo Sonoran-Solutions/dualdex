@@ -762,6 +762,10 @@ def check_consistency(where, config):
             if enemy <= count_off < enemy + ROWE_76_PARTY_BYTES:
                 problem('party-count-inside-party',
                         f'player_party_count_offset 0x{count_off:X} lies inside the enemy party array at 0x{enemy:X}')
+        if get('battle_mons_offset') is not None and get('battle_mons_size') != 96:
+            fail(where, 'PKMN_STORAGE_ROWE_76 requires battle_mons_size == 96 when gBattleMons is declared')
+        if get('pokemon_storage_ptr_gba_address') is not None and get('pc_box_mon_stride') != ROWE_76_BOX_MON_BYTES:
+            fail(where, f'PKMN_STORAGE_ROWE_76 requires pc_box_mon_stride == {ROWE_76_BOX_MON_BYTES} when PC storage is declared')
     else:
         ewram_extent('player_party_offset', PARTY_BYTES)
         ewram_extent('enemy_party_offset', PARTY_BYTES)

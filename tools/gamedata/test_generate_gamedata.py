@@ -692,6 +692,12 @@ class Rowe76LayoutTest(GamedataFixture):
         self.set_field('rowe_2_1_9_1', 'player_party_offset', {'ewram': '0x3FE38'})
         self.assertEqual(self.resolved('rowe_2_1_9_1').get('player_party_offset'), 0x3FE38)
         shutil.copy(g.CONFIG_DIR / 'rowe_2_1_9_1.json', self.dir / 'rowe_2_1_9_1.json')
+        self.set_field('rowe_2_1_9_1', 'battle_mons_size', 88)
+        self.assert_rejected(r'PKMN_STORAGE_ROWE_76 requires battle_mons_size == 96')
+        shutil.copy(g.CONFIG_DIR / 'rowe_2_1_9_1.json', self.dir / 'rowe_2_1_9_1.json')
+        self.set_field('rowe_2_1_9_1', 'pc_box_mon_stride', 80)
+        self.assert_rejected(r'PKMN_STORAGE_ROWE_76 requires pc_box_mon_stride == 52')
+        shutil.copy(g.CONFIG_DIR / 'rowe_2_1_9_1.json', self.dir / 'rowe_2_1_9_1.json')
         self.set_field('emerald', 'pc_box_mon_stride', 52)
         self.assert_rejected(r'52-byte R\.O\.W\.E\. PC storage requires PKMN_STORAGE_ROWE_76')
 

@@ -1280,6 +1280,56 @@
         "slots_per_box": 30,
         "status": "VERIFIED_2BOOT_AND_PRODUCTION_C_READER"
       },
+      "trainer_battle_2boot_runs": [
+        {
+          "active_enemy_battler": 1,
+          "active_enemy_count": 1,
+          "active_enemy_hp": 20,
+          "active_enemy_slot": 0,
+          "active_enemy_species": 16,
+          "active_enemy_state": "ACTIVE_ENEMY_SLOT",
+          "active_lifecycle": "BATTLE_LIFECYCLE_ACTIVE",
+          "active_player_slot": 0,
+          "active_presence": 1,
+          "battle_kind": "BATTLE_KIND_TRAINER_SINGLE",
+          "battle_type_flags": "0x0000000c",
+          "boot_jitter_frames": 0,
+          "enemy_count_ram": 0,
+          "location": [0, 17, 33, 16],
+          "move_menu_ui_state": 2,
+          "non_ko_turn_absent_flags": [0],
+          "non_ko_turn_action_number_steps": [0, 1, 2],
+          "non_ko_turn_ui_states": [7, 5, 4, 1],
+          "observed_enemy_stat_stages_post_turn1": [6, 6, 5, 6, 6, 6, 6, 6],
+          "ui_state_action_menu": 1
+        },
+        {
+          "active_enemy_battler": 1,
+          "active_enemy_count": 1,
+          "active_enemy_hp": 20,
+          "active_enemy_slot": 0,
+          "active_enemy_species": 261,
+          "active_enemy_state": "ACTIVE_ENEMY_SLOT",
+          "active_lifecycle": "BATTLE_LIFECYCLE_ACTIVE",
+          "active_player_slot": 0,
+          "active_presence": 1,
+          "battle_kind": "BATTLE_KIND_TRAINER_SINGLE",
+          "battle_type_flags": "0x0000000c",
+          "boot_jitter_frames": 60,
+          "enemy_count_ram": 0,
+          "location": [0, 17, 33, 16],
+          "move_menu_ui_state": 2,
+          "non_ko_turn_absent_flags": [0],
+          "non_ko_turn_action_number_steps": [0, 1, 2],
+          "non_ko_turn_ui_states": [7, 5, 4, 1],
+          "post_ko_enemy_count": 0,
+          "post_ko_enemy_state": "ACTIVE_ENEMY_NONE_ACTIVE",
+          "post_ko_lifecycle": "BATTLE_LIFECYCLE_INACTIVE",
+          "post_ko_presence": 0,
+          "post_ko_ui_state": 5,
+          "ui_state_action_menu": 1
+        }
+      ],
       "status": "VERIFIED_2BOOT_AND_PRODUCTION_C_READER"
     }
   },
@@ -1287,7 +1337,8 @@
   "release": "R.O.W.E. 2.1.9.1 Experimental",
   "remaining_fail_closed_gates": [
     "interactiveControlsVerified / moveSelectionVerified / partySwitchVerified remain false (read-only Battle UI + cursors verified; automated battle input macros unverified).",
-    "gEnemyPartyCount (0x02025126) stays undeclared because R.O.W.E. leaves it at 0 in wild battles; read_rowe_enemy_party() publishes mapped, PID+OTID-verified active opponent battlers."
+    "Doubles battles remain fail-closed at the calculator/UI layer (Singles wild + trainer battles, non-KO turns, stat stages, and KO/RUN teardown are 2-boot verified).",
+    "gEnemyPartyCount (0x02025126) stays undeclared because R.O.W.E. leaves it at 0 in both wild and trainer battles; read_rowe_enemy_party() publishes mapped, PID+OTID-verified active opponent battlers."
   ],
   "rom": {
     "bytes": 33554432,

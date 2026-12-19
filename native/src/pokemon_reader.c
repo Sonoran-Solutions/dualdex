@@ -521,7 +521,7 @@ static void populate_parsed_from_rowe_slot(
     m->shiny_state = PKMN_SHINY_UNKNOWN;
     m->ability_slot = 0;
     m->ability_slot_known = false;
-    m->is_egg = (slot->bytes[0x27] & 0x80u) != 0;
+    m->is_egg = false;
     m->friendship = 0;
     m->experience = slot->experience;
     for (int j = 0; j < 4; j++) {
@@ -4167,8 +4167,9 @@ bool pokemon_read_battle_stat_stages(
     }
 
     const uint8_t* b = ewram + config->battle_mons_offset + (battler_index * config->battle_mons_size);
-    uint16_t species = read16_le(b);
-    if (species == 0 || species >= 2000) return false;
+    uint16_t species = read_battle_mon_species(b, config);
+    const uint16_t max_species = (config->storage_layout == PKMN_STORAGE_ROWE_76) ? 1960u : 2000u;
+    if (species == 0 || species >= max_species) return false;
 
     // Stat stages in struct BattlePokemon live at a layout-declared offset (0x18 for both the
     // vanilla Gen 3 and the H&S 2.0.5 layouts, but declared per game rather than assumed).
@@ -4204,7 +4205,7 @@ bool pokemon_read_battle_stat_stages_gba(
     uint8_t battler_index,
     int8_t out_stages[7]
 ) {
-    if (!config || config->game_id != GAME_UNBOUND) {
+    if (!config || (config->game_id != GAME_UNBOUND && config->storage_layout != PKMN_STORAGE_ROWE_76)) {
         return pokemon_read_battle_stat_stages(ewram, ewram_size, config, battler_index, out_stages);
     }
 
@@ -4223,8 +4224,9 @@ bool pokemon_read_battle_stat_stages_gba(
         !stages_offset || stages_offset + 8 > config->battle_mons_size) {
         return false;
     }
-    const uint16_t species = read16_le(ewram + mon);
-    if (species == 0 || species >= 2000) return false;
+    const uint16_t species = read_battle_mon_species(ewram + mon, config);
+    const uint16_t max_species = (config->storage_layout == PKMN_STORAGE_ROWE_76) ? 1960u : 2000u;
+    if (species == 0 || species >= max_species) return false;
 
     // Skip CFRU type3 at the base, and validate everything before publishing any stages.
     const uint8_t* stages = ewram + mon + stages_offset + 1;

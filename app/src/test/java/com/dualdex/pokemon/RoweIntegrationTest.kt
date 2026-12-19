@@ -395,7 +395,7 @@ class RoweIntegrationTest {
     }
 
     @Test
-    fun `CalcCapabilityPolicy and CalcRequestBoundary authorize ROWE under EXPANSION_TIER_B and fail closed in battle`() {
+    fun `CalcCapabilityPolicy and CalcRequestBoundary authorize ROWE under EXPANSION_TIER_B across static and active battle states`() {
         val rowe = bundledRoweProfile()
         val trust = exactRoweTrust(rowe)
         val cap = CalcCapabilityPolicy.capabilityFor(rowe)

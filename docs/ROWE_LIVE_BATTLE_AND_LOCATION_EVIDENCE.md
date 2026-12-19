@@ -42,14 +42,19 @@ Verified across 2 independent jittered boots (`jitter = 0, 60`, mGBA core SHA-25
 | Field | Value | Proof |
 |---|---|---|
 | `main_struct_gba_address` / `inBattle` | `0x03002B90`, `+0x439` bit `1` | Embedded symbol `gMain`; `0 -> 2 -> 0` (overworld -> active -> post-exit) |
-| `battle_type_flags_offset` | `0x24B6C` (`0x02024B6C`) | Embedded symbol `gBattleTypeFlags` (`0x00000004` wild single) |
+| `battle_type_flags_offset` | `0x24B6C` (`0x02024B6C`) | Embedded symbol `gBattleTypeFlags` (`0x00000004` wild single; `0x0000000c` Route 102 trainer single -> `BATTLE_KIND_TRAINER_SINGLE`) |
 | `battlers_count_offset` | `0x24BF8` (`0x02024BF8`) | Embedded symbol `gBattlersCount` (`2`) |
 | `battler_party_indexes_offset` | `0x24BFA` (`0x02024BFA`) | Embedded symbol `gBattlerPartyIndexes[4]` (`[0, 0]`) |
 | `battler_positions_offset` | `0x24C02` (`0x02024C02`) | Disassembly `0x08033684` (`34` ROM hits) + 2-boot live `[0, 1, 255, 255]` |
-| `absent_battler_flags_offset` | `0x24DBD` (`0x02024DBD`) | Embedded symbol `gAbsentBattlerFlags` (`63` ROM hits); stays `0` throughout full non-KO Turn 1 while `gCurrentTurnActionNumber` (`0x02024C0E`) steps `[0, 1, 2]` |
-| `battle_outcome_offset` | `0x24F32` (`0x02024F32`) | Embedded symbol `gBattleOutcome` (`0 -> 4` on RUN; `0 -> 1` on wild KO) |
-| `battle_mons_offset` / `size` | `0x24C10`, `96` bytes (`0x60`) | Embedded symbol `gBattleMons` (`905` ROM hits); `+0x00` **`species:11` bitfield** (`& 0x07FF`, proven on `0x0E26 -> 1574`), `+0x18` `statStages[8]`, `+0x20` `u16 ability`, `+0x2A` `hp`, `+0x2E` `maxHP`, `+0x4C` `personality`, `+0x58` `otId` |
-| `enemy_party_offset` | `0x252F0` (`0x020252F0`) | Embedded symbol `gEnemyParty` (`6 × 76`-byte packed `PKMN_STORAGE_ROWE_76`). `gEnemyPartyCount` (`0x02025126`) stays `0` during wild battles and remains deliberately undeclared; `read_rowe_enemy_party()` publishes mapped, PID+OTID-verified (`+0x4C`/`+0x58`) active opponent battlers and syncs live HP from `gBattleMons` |
+| `absent_battler_flags_offset` | `0x24DBD` (`0x02024DBD`) | Embedded symbol `gAbsentBattlerFlags` (`63` ROM hits); stays `0` throughout full non-KO Turn 1 (wild + trainer) while `gCurrentTurnActionNumber` (`0x02024C0E`) steps `[0, 1, 2]` |
+| `battle_outcome_offset` | `0x24F32` (`0x02024F32`) | Embedded symbol `gBattleOutcome` (`0 -> 4` on RUN; `0 -> 1` on wild/trainer KO) |
+| `battle_mons_offset` / `size` | `0x24C10`, `96` bytes (`0x60`) | Embedded symbol `gBattleMons` (`905` ROM hits); `+0x00` **`species:11` bitfield** (`& 0x07FF`, proven on `0x0E26 -> 1574`), `+0x18` `statStages[8]` (live trainer Defense stage drop `6 -> 5` after Turn 1), `+0x20` `u16 ability`, `+0x2A` `hp`, `+0x2E` `maxHP`, `+0x4C` `personality`, `+0x58` `otId` |
+| `enemy_party_offset` | `0x252F0` (`0x020252F0`) | Embedded symbol `gEnemyParty` (`6 × 76`-byte packed `PKMN_STORAGE_ROWE_76`). `gEnemyPartyCount` (`0x02025126`) stays `0` during both wild and Route 102 trainer battles and remains deliberately undeclared; `read_rowe_enemy_party()` publishes mapped, PID+OTID-verified (`+0x4C`/`+0x58`) active opponent battlers and syncs live HP from `gBattleMons` |
+
+### Route 102 Trainer Battle 2-Boot Confirmation (`jitter = 0, 60`)
+- Both jittered boots reached Route 102 `(0, 17, 33, 16)` and triggered `BATTLE_TYPE_TRAINER` (`gBattleTypeFlags = 0x0000000c`, `gEnemyPartyCount = 0`).
+- Production C decoded `BATTLE_LIFECYCLE_ACTIVE` / `BATTLE_KIND_TRAINER_SINGLE`, `presence = 1`, `active_player_slot = 0`, `enemy_count = 1`, `ACTIVE_ENEMY_SLOT` (`slot = 0`, `battler = 1`), `ui = 1 (ACTION_MENU) -> 2 (MOVE_MENU) -> [7, 5, 4, 1]` across Turn 1 (`gCurrentTurnActionNumber = [0, 1, 2]`, `gAbsentBattlerFlags = [0]`), live stat stage change (`6 -> 5` at `+0x18` on `jitter = 0`), and clean post-KO teardown (`BATTLE_LIFECYCLE_INACTIVE`, `presence = 0`, `enemy_count = 0`, `ACTIVE_ENEMY_NONE_ACTIVE`, `ui = 5` on `jitter = 60`).
+- **Doubles remain fail-closed at the calculator/UI layer** until multi-battler Doubles captures are separately recorded.
 
 ### Battle UI Callbacks & Cursors (Read-Only)
 | Field | Value | Proof |

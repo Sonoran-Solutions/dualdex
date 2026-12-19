@@ -525,24 +525,24 @@ class Wave2CfruPackTest {
             // all 5 incenses (Sea param=10; Odd/Rock/Rose/Wave vanilla holdEffect 57/47/48/52 != 129),
             // and raw Unbound ability IDs that collide with other RR abilities (72=Purifying Salt, 261=White Smoke).
             val rrRefusedRequests = listOf(
-                DamageCalculationRequest(CalcPokemonInput("Charizard", ability = "Iron Fist"), CalcPokemonInput("Tyranitar"), CalcMoveInput("Bullet Punch")),
-                DamageCalculationRequest(CalcPokemonInput("Charizard", abilityId = 93), CalcPokemonInput("Tyranitar"), CalcMoveInput("Bullet Punch")),
-                DamageCalculationRequest(CalcPokemonInput("Charizard", ability = "Steelworker"), CalcPokemonInput("Tyranitar"), CalcMoveInput("Bullet Punch")),
-                DamageCalculationRequest(CalcPokemonInput("Charizard", abilityId = 72), CalcPokemonInput("Tyranitar"), CalcMoveInput("Thunderbolt")),
-                DamageCalculationRequest(CalcPokemonInput("Charizard", ability = "Sheer Force"), CalcPokemonInput("Tyranitar"), CalcMoveInput("Fairy Wind")),
-                DamageCalculationRequest(CalcPokemonInput("Charizard"), CalcPokemonInput("Dragonite", ability = "Prism Armor"), CalcMoveInput("Flamethrower")),
-                DamageCalculationRequest(CalcPokemonInput("Charizard"), CalcPokemonInput("Dragonite", ability = "Shadow Shield", curHP = 166), CalcMoveInput("Flamethrower")),
-                DamageCalculationRequest(CalcPokemonInput("Charizard"), CalcPokemonInput("Dragonite", abilityId = 261), CalcMoveInput("Flamethrower")),
-                DamageCalculationRequest(CalcPokemonInput("Charizard", item = "Sea Incense"), CalcPokemonInput("Tyranitar"), CalcMoveInput("Razor Shell")),
-                DamageCalculationRequest(CalcPokemonInput("Charizard", itemId = 220), CalcPokemonInput("Tyranitar"), CalcMoveInput("Razor Shell")),
-                DamageCalculationRequest(CalcPokemonInput("Charizard", item = "Odd Incense"), CalcPokemonInput("Tyranitar"), CalcMoveInput("Flamethrower")),
-                DamageCalculationRequest(CalcPokemonInput("Charizard", itemId = 650), CalcPokemonInput("Tyranitar"), CalcMoveInput("Flamethrower")),
-                DamageCalculationRequest(CalcPokemonInput("Charizard", item = "Rock Incense"), CalcPokemonInput("Tyranitar"), CalcMoveInput("Flamethrower")),
-                DamageCalculationRequest(CalcPokemonInput("Charizard", itemId = 652), CalcPokemonInput("Tyranitar"), CalcMoveInput("Flamethrower")),
-                DamageCalculationRequest(CalcPokemonInput("Charizard", item = "Rose Incense"), CalcPokemonInput("Tyranitar"), CalcMoveInput("Flamethrower")),
-                DamageCalculationRequest(CalcPokemonInput("Charizard", itemId = 653), CalcPokemonInput("Tyranitar"), CalcMoveInput("Flamethrower")),
-                DamageCalculationRequest(CalcPokemonInput("Charizard", item = "Wave Incense"), CalcPokemonInput("Tyranitar"), CalcMoveInput("Razor Shell")),
-                DamageCalculationRequest(CalcPokemonInput("Charizard", itemId = 654), CalcPokemonInput("Tyranitar"), CalcMoveInput("Razor Shell"))
+                DamageCalculationRequest(attacker = CalcPokemonInput("Charizard", ability = "Iron Fist"), defender = CalcPokemonInput("Tyranitar"), move = CalcMoveInput("Bullet Punch")),
+                DamageCalculationRequest(attacker = CalcPokemonInput("Charizard", abilityId = 93), defender = CalcPokemonInput("Tyranitar"), move = CalcMoveInput("Bullet Punch")),
+                DamageCalculationRequest(attacker = CalcPokemonInput("Charizard", ability = "Steelworker"), defender = CalcPokemonInput("Tyranitar"), move = CalcMoveInput("Bullet Punch")),
+                DamageCalculationRequest(attacker = CalcPokemonInput("Charizard", abilityId = 72), defender = CalcPokemonInput("Tyranitar"), move = CalcMoveInput("Thunderbolt")),
+                DamageCalculationRequest(attacker = CalcPokemonInput("Charizard", ability = "Sheer Force"), defender = CalcPokemonInput("Tyranitar"), move = CalcMoveInput("Fairy Wind")),
+                DamageCalculationRequest(attacker = CalcPokemonInput("Charizard"), defender = CalcPokemonInput("Dragonite", ability = "Prism Armor"), move = CalcMoveInput("Flamethrower")),
+                DamageCalculationRequest(attacker = CalcPokemonInput("Charizard"), defender = CalcPokemonInput("Dragonite", ability = "Shadow Shield", curHP = 166), move = CalcMoveInput("Flamethrower")),
+                DamageCalculationRequest(attacker = CalcPokemonInput("Charizard"), defender = CalcPokemonInput("Dragonite", abilityId = 261), move = CalcMoveInput("Flamethrower")),
+                DamageCalculationRequest(attacker = CalcPokemonInput("Charizard", item = "Sea Incense"), defender = CalcPokemonInput("Tyranitar"), move = CalcMoveInput("Razor Shell")),
+                DamageCalculationRequest(attacker = CalcPokemonInput("Charizard", itemId = 220), defender = CalcPokemonInput("Tyranitar"), move = CalcMoveInput("Razor Shell")),
+                DamageCalculationRequest(attacker = CalcPokemonInput("Charizard", item = "Odd Incense"), defender = CalcPokemonInput("Tyranitar"), move = CalcMoveInput("Flamethrower")),
+                DamageCalculationRequest(attacker = CalcPokemonInput("Charizard", itemId = 650), defender = CalcPokemonInput("Tyranitar"), move = CalcMoveInput("Flamethrower")),
+                DamageCalculationRequest(attacker = CalcPokemonInput("Charizard", item = "Rock Incense"), defender = CalcPokemonInput("Tyranitar"), move = CalcMoveInput("Flamethrower")),
+                DamageCalculationRequest(attacker = CalcPokemonInput("Charizard", itemId = 652), defender = CalcPokemonInput("Tyranitar"), move = CalcMoveInput("Flamethrower")),
+                DamageCalculationRequest(attacker = CalcPokemonInput("Charizard", item = "Rose Incense"), defender = CalcPokemonInput("Tyranitar"), move = CalcMoveInput("Flamethrower")),
+                DamageCalculationRequest(attacker = CalcPokemonInput("Charizard", itemId = 653), defender = CalcPokemonInput("Tyranitar"), move = CalcMoveInput("Flamethrower")),
+                DamageCalculationRequest(attacker = CalcPokemonInput("Charizard", item = "Wave Incense"), defender = CalcPokemonInput("Tyranitar"), move = CalcMoveInput("Razor Shell")),
+                DamageCalculationRequest(attacker = CalcPokemonInput("Charizard", itemId = 654), defender = CalcPokemonInput("Tyranitar"), move = CalcMoveInput("Razor Shell"))
             )
             for (badReq in rrRefusedRequests) {
                 val res = CalcRequestBoundary.build(rr, trust, badReq)
@@ -556,7 +556,7 @@ class Wave2CfruPackTest {
             val fairyWindPlain = CalcRequestBoundary.build(
                 rr,
                 trust,
-                DamageCalculationRequest(CalcPokemonInput("Charizard"), CalcPokemonInput("Tyranitar"), CalcMoveInput("Fairy Wind"))
+                DamageCalculationRequest(attacker = CalcPokemonInput("Charizard"), defender = CalcPokemonInput("Tyranitar"), move = CalcMoveInput("Fairy Wind"))
             )
             assertTrue("Plain Fairy Wind (461) without Sheer Force should authorize on RR", fairyWindPlain is CalcRequestOutcome.Ready)
         } finally {
@@ -817,15 +817,15 @@ class Wave2CfruPackTest {
             // 4. Odyssey stubbed/absent abilities (Sheer Force, Iron Fist, Tough Claws, Lightning Rod, Water Bubble)
             // and Gen 3 10%/5% items + Eviolite + missing items MUST fail closed.
             val odysseyRefused = listOf(
-                DamageCalculationRequest(CalcPokemonInput("Charizard", ability = "Sheer Force"), CalcPokemonInput("Venusaur"), CalcMoveInput("Flamethrower")),
-                DamageCalculationRequest(CalcPokemonInput("Charizard", ability = "Tough Claws"), CalcPokemonInput("Venusaur"), CalcMoveInput("Flamethrower")),
-                DamageCalculationRequest(CalcPokemonInput("Charizard", ability = "Water Bubble"), CalcPokemonInput("Venusaur"), CalcMoveInput("Flamethrower")),
-                DamageCalculationRequest(CalcPokemonInput("Charizard"), CalcPokemonInput("Venusaur", ability = "Lightning Rod"), CalcMoveInput("Thunderbolt")),
-                DamageCalculationRequest(CalcPokemonInput("Charizard", item = "Charcoal"), CalcPokemonInput("Venusaur"), CalcMoveInput("Flamethrower")),
-                DamageCalculationRequest(CalcPokemonInput("Charizard", item = "Sea Incense"), CalcPokemonInput("Venusaur"), CalcMoveInput("Flamethrower")),
-                DamageCalculationRequest(CalcPokemonInput("Charizard", item = "Flame Plate"), CalcPokemonInput("Venusaur"), CalcMoveInput("Flamethrower")),
-                DamageCalculationRequest(CalcPokemonInput("Charizard", item = "Muscle Band"), CalcPokemonInput("Venusaur"), CalcMoveInput("Flamethrower")),
-                DamageCalculationRequest(CalcPokemonInput("Charizard"), CalcPokemonInput("Chansey", item = "Eviolite"), CalcMoveInput("Flamethrower"))
+                DamageCalculationRequest(attacker = CalcPokemonInput("Charizard", ability = "Sheer Force"), defender = CalcPokemonInput("Venusaur"), move = CalcMoveInput("Flamethrower")),
+                DamageCalculationRequest(attacker = CalcPokemonInput("Charizard", ability = "Tough Claws"), defender = CalcPokemonInput("Venusaur"), move = CalcMoveInput("Flamethrower")),
+                DamageCalculationRequest(attacker = CalcPokemonInput("Charizard", ability = "Water Bubble"), defender = CalcPokemonInput("Venusaur"), move = CalcMoveInput("Flamethrower")),
+                DamageCalculationRequest(attacker = CalcPokemonInput("Charizard"), defender = CalcPokemonInput("Venusaur", ability = "Lightning Rod"), move = CalcMoveInput("Thunderbolt")),
+                DamageCalculationRequest(attacker = CalcPokemonInput("Charizard", item = "Charcoal"), defender = CalcPokemonInput("Venusaur"), move = CalcMoveInput("Flamethrower")),
+                DamageCalculationRequest(attacker = CalcPokemonInput("Charizard", item = "Sea Incense"), defender = CalcPokemonInput("Venusaur"), move = CalcMoveInput("Flamethrower")),
+                DamageCalculationRequest(attacker = CalcPokemonInput("Charizard", item = "Flame Plate"), defender = CalcPokemonInput("Venusaur"), move = CalcMoveInput("Flamethrower")),
+                DamageCalculationRequest(attacker = CalcPokemonInput("Charizard", item = "Muscle Band"), defender = CalcPokemonInput("Venusaur"), move = CalcMoveInput("Flamethrower")),
+                DamageCalculationRequest(attacker = CalcPokemonInput("Charizard"), defender = CalcPokemonInput("Chansey", item = "Eviolite"), move = CalcMoveInput("Flamethrower"))
             )
             for (badReq in odysseyRefused) {
                 val res = CalcRequestBoundary.build(odyssey, trust, badReq)

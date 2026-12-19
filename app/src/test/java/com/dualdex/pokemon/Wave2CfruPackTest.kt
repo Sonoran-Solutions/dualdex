@@ -432,6 +432,7 @@ class Wave2CfruPackTest {
                 363 to MoveInfo(363, "Bullet Punch", PokemonType.STEEL, MoveCategory.PHYSICAL, 40, 100, 30, categoryVerified = true),
                 434 to MoveInfo(434, "Flare Blitz", PokemonType.FIRE, MoveCategory.PHYSICAL, 120, 100, 15, categoryVerified = true),
                 455 to MoveInfo(455, "Razor Shell", PokemonType.WATER, MoveCategory.PHYSICAL, 75, 95, 10, categoryVerified = true),
+                461 to MoveInfo(461, "Fairy Wind", PokemonType.FAIRY, MoveCategory.SPECIAL, 40, 100, 30, categoryVerified = true),
                 753 to MoveInfo(753, "InfernoMarch", PokemonType.FIRE, MoveCategory.PHYSICAL, 80, 100, 15, categoryVerified = true)
             ),
             itemsById = emptyMap(),
@@ -519,19 +520,29 @@ class Wave2CfruPackTest {
                     (galarianCorsolaRefused as CalcRequestOutcome.Refused).verdict.blockingLimitations
             )
 
-            // 4. RR-divergent abilities & items MUST fail closed:
-            // Iron Fist (30% in RR), Steelworker/Prism Armor/Shadow Shield (replaced), Sea Incense (10%),
+            // 4. RR-divergent abilities, items & Sheer Force + Fairy Wind (461, effect=0 / stray secChance=30)
+            // MUST fail closed: Iron Fist (30% in RR), Steelworker/Prism Armor/Shadow Shield (replaced),
+            // all 5 incenses (Sea param=10; Odd/Rock/Rose/Wave vanilla holdEffect 57/47/48/52 != 129),
             // and raw Unbound ability IDs that collide with other RR abilities (72=Purifying Salt, 261=White Smoke).
             val rrRefusedRequests = listOf(
                 DamageCalculationRequest(CalcPokemonInput("Charizard", ability = "Iron Fist"), CalcPokemonInput("Tyranitar"), CalcMoveInput("Bullet Punch")),
                 DamageCalculationRequest(CalcPokemonInput("Charizard", abilityId = 93), CalcPokemonInput("Tyranitar"), CalcMoveInput("Bullet Punch")),
                 DamageCalculationRequest(CalcPokemonInput("Charizard", ability = "Steelworker"), CalcPokemonInput("Tyranitar"), CalcMoveInput("Bullet Punch")),
                 DamageCalculationRequest(CalcPokemonInput("Charizard", abilityId = 72), CalcPokemonInput("Tyranitar"), CalcMoveInput("Thunderbolt")),
+                DamageCalculationRequest(CalcPokemonInput("Charizard", ability = "Sheer Force"), CalcPokemonInput("Tyranitar"), CalcMoveInput("Fairy Wind")),
                 DamageCalculationRequest(CalcPokemonInput("Charizard"), CalcPokemonInput("Dragonite", ability = "Prism Armor"), CalcMoveInput("Flamethrower")),
                 DamageCalculationRequest(CalcPokemonInput("Charizard"), CalcPokemonInput("Dragonite", ability = "Shadow Shield", curHP = 166), CalcMoveInput("Flamethrower")),
                 DamageCalculationRequest(CalcPokemonInput("Charizard"), CalcPokemonInput("Dragonite", abilityId = 261), CalcMoveInput("Flamethrower")),
                 DamageCalculationRequest(CalcPokemonInput("Charizard", item = "Sea Incense"), CalcPokemonInput("Tyranitar"), CalcMoveInput("Razor Shell")),
-                DamageCalculationRequest(CalcPokemonInput("Charizard", itemId = 220), CalcPokemonInput("Tyranitar"), CalcMoveInput("Razor Shell"))
+                DamageCalculationRequest(CalcPokemonInput("Charizard", itemId = 220), CalcPokemonInput("Tyranitar"), CalcMoveInput("Razor Shell")),
+                DamageCalculationRequest(CalcPokemonInput("Charizard", item = "Odd Incense"), CalcPokemonInput("Tyranitar"), CalcMoveInput("Flamethrower")),
+                DamageCalculationRequest(CalcPokemonInput("Charizard", itemId = 650), CalcPokemonInput("Tyranitar"), CalcMoveInput("Flamethrower")),
+                DamageCalculationRequest(CalcPokemonInput("Charizard", item = "Rock Incense"), CalcPokemonInput("Tyranitar"), CalcMoveInput("Flamethrower")),
+                DamageCalculationRequest(CalcPokemonInput("Charizard", itemId = 652), CalcPokemonInput("Tyranitar"), CalcMoveInput("Flamethrower")),
+                DamageCalculationRequest(CalcPokemonInput("Charizard", item = "Rose Incense"), CalcPokemonInput("Tyranitar"), CalcMoveInput("Flamethrower")),
+                DamageCalculationRequest(CalcPokemonInput("Charizard", itemId = 653), CalcPokemonInput("Tyranitar"), CalcMoveInput("Flamethrower")),
+                DamageCalculationRequest(CalcPokemonInput("Charizard", item = "Wave Incense"), CalcPokemonInput("Tyranitar"), CalcMoveInput("Razor Shell")),
+                DamageCalculationRequest(CalcPokemonInput("Charizard", itemId = 654), CalcPokemonInput("Tyranitar"), CalcMoveInput("Razor Shell"))
             )
             for (badReq in rrRefusedRequests) {
                 val res = CalcRequestBoundary.build(rr, trust, badReq)
@@ -541,6 +552,13 @@ class Wave2CfruPackTest {
                         (res as CalcRequestOutcome.Refused).verdict.blockingLimitations
                 )
             }
+            // Non-Sheer-Force Fairy Wind (461) still authorizes cleanly on RR.
+            val fairyWindPlain = CalcRequestBoundary.build(
+                rr,
+                trust,
+                DamageCalculationRequest(CalcPokemonInput("Charizard"), CalcPokemonInput("Tyranitar"), CalcMoveInput("Fairy Wind"))
+            )
+            assertTrue("Plain Fairy Wind (461) without Sheer Force should authorize on RR", fairyWindPlain is CalcRequestOutcome.Ready)
         } finally {
             GameDataPackRegistry.clearRuntimePack(sha)
         }
@@ -566,7 +584,8 @@ class Wave2CfruPackTest {
             movesById = mapOf(
                 53 to MoveInfo(53, "Flamethrower", PokemonType.FIRE, MoveCategory.SPECIAL, 90, 100, 15, categoryVerified = true),
                 363 to MoveInfo(363, "Bullet Punch", PokemonType.STEEL, MoveCategory.PHYSICAL, 40, 100, 30, categoryVerified = true),
-                455 to MoveInfo(455, "Razor Shell", PokemonType.WATER, MoveCategory.PHYSICAL, 75, 95, 10, categoryVerified = true)
+                455 to MoveInfo(455, "Razor Shell", PokemonType.WATER, MoveCategory.PHYSICAL, 75, 95, 10, categoryVerified = true),
+                461 to MoveInfo(461, "Fairy Wind", PokemonType.FAIRY, MoveCategory.SPECIAL, 40, 100, 30, categoryVerified = true)
             ),
             itemsById = emptyMap(),
             typeChart = null
@@ -620,10 +639,14 @@ class Wave2CfruPackTest {
             ) as CalcRequestOutcome.Ready
             assertEquals(1, JSONObject(buildCalcRequestJson(gscChansey.request)).getJSONObject("unbound").getInt("defender_can_evolve"))
 
-            // 3. GSC-absent & divergent-param items fail closed with TIER_B_MODIFIER_NOT_MODELLED.
+            // 3. GSC-absent, divergent-param, and vanilla holdEffect (42..60) type-boost items fail closed
+            // with TIER_B_MODIFIER_NOT_MODELLED, as does Sheer Force + Fairy Wind (461, effect=0 / stray secChance=30).
             for (badItem in listOf(
                 "Wise Glasses", "Expert Belt", "Rock Incense", "Wave Incense", "Rose Incense",
-                "Odd Incense", "Silver Powder", "Sea Incense", "Draco Plate", "Dread Plate", "Pixie Plate"
+                "Odd Incense", "Silver Powder", "Sea Incense", "Draco Plate", "Dread Plate", "Pixie Plate",
+                "Charcoal", "Mystic Water", "Miracle Seed", "Magnet", "Silk Scarf", "Metal Coat",
+                "Black Belt", "Black Glasses", "Dragon Fang", "Hard Stone", "Never-Melt Ice",
+                "Poison Barb", "Sharp Beak", "Soft Sand", "Spell Tag", "Twisted Spoon"
             )) {
                 val res = CalcRequestBoundary.build(
                     gsc,
@@ -634,12 +657,52 @@ class Wave2CfruPackTest {
                         move = CalcMoveInput("Flamethrower")
                     )
                 )
-                assertTrue("GSC must fail closed on absent/divergent item $badItem", res is CalcRequestOutcome.Refused)
+                assertTrue("GSC must fail closed on absent/vanilla/divergent item $badItem", res is CalcRequestOutcome.Refused)
                 assertTrue(
                     CalcLimitation.TIER_B_MODIFIER_NOT_MODELLED in
                         (res as CalcRequestOutcome.Refused).verdict.blockingLimitations
                 )
             }
+            for (badId in listOf(199, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217)) {
+                val res = CalcRequestBoundary.build(
+                    gsc,
+                    trust,
+                    DamageCalculationRequest(
+                        attacker = CalcPokemonInput("Charizard", itemId = badId),
+                        defender = CalcPokemonInput("Tyranitar"),
+                        move = CalcMoveInput("Flamethrower")
+                    )
+                )
+                assertTrue("GSC must fail closed on vanilla holdEffect itemId $badId", res is CalcRequestOutcome.Refused)
+                assertTrue(
+                    CalcLimitation.TIER_B_MODIFIER_NOT_MODELLED in
+                        (res as CalcRequestOutcome.Refused).verdict.blockingLimitations
+                )
+            }
+            val gscSheerFairyWind = CalcRequestBoundary.build(
+                gsc,
+                trust,
+                DamageCalculationRequest(
+                    attacker = CalcPokemonInput("Charizard", ability = "Sheer Force"),
+                    defender = CalcPokemonInput("Tyranitar"),
+                    move = CalcMoveInput("Fairy Wind")
+                )
+            )
+            assertTrue("GSC Sheer Force + Fairy Wind (461) must fail closed", gscSheerFairyWind is CalcRequestOutcome.Refused)
+            assertTrue(
+                CalcLimitation.TIER_B_MODIFIER_NOT_MODELLED in
+                    (gscSheerFairyWind as CalcRequestOutcome.Refused).verdict.blockingLimitations
+            )
+            val gscPlainFairyWind = CalcRequestBoundary.build(
+                gsc,
+                trust,
+                DamageCalculationRequest(
+                    attacker = CalcPokemonInput("Charizard"),
+                    defender = CalcPokemonInput("Tyranitar"),
+                    move = CalcMoveInput("Fairy Wind")
+                )
+            )
+            assertTrue("GSC plain Fairy Wind (461) without Sheer Force should authorize", gscPlainFairyWind is CalcRequestOutcome.Ready)
 
             // 4. Live-read Shadow Shield lacking curHP fails closed.
             val liveNoHp = CalcRequestBoundary.build(

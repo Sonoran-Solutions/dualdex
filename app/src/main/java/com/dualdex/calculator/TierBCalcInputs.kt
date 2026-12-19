@@ -390,6 +390,8 @@ internal object TierBCalcInputs {
     private val radicalRedNoSheerForceMoveNames: Set<String> =
         setOf("mud-slap", "mud bomb", "razor shell", "night daze")
     private const val RADICAL_RED_INFERNO_MARCH_ID = 753
+    private const val CFRU_FAIRY_WIND_MOVE_ID = 461
+    private const val CFRU_ABILITY_SHEER_FORCE = 92
 
     // Name-keyed pulse/sound/recoil sets for unhydrated ModernDataPack CFRU Tier-B requests.
     private val pulseMoveNames: Set<String> =
@@ -561,6 +563,9 @@ internal object TierBCalcInputs {
     )
 
     // ROM-audited per-hack internal gItems ID -> normalized item key tables.
+    // Radical Red v4.10: 42 verified CFRU hold-effect items (129/72/29/70/71/74/92/112/119);
+    // all 5 incenses (220 Sea param=10; 650/652/653/654 Odd/Rock/Rose/Wave vanilla holdEffect
+    // 57/47/48/52 rather than 129) fail closed.
     private val radicalRedItemIdToKey: Map<Int, String> = mapOf(
         186 to "choiceband", 188 to "silverpowder", 199 to "metalcoat", 203 to "softsand",
         204 to "hardstone", 205 to "miracleseed", 206 to "blackglasses", 207 to "blackbelt",
@@ -572,16 +577,15 @@ internal object TierBCalcInputs {
         498 to "flameplate", 499 to "splashplate", 500 to "meadowplate", 501 to "zapplate",
         502 to "mindplate", 503 to "icicleplate", 504 to "dracoplate", 505 to "dreadplate",
         506 to "pixieplate",
-        650 to "oddincense", 652 to "rockincense", 653 to "roseincense", 654 to "waveincense",
         674 to "muscleband", 675 to "wiseglasses", 676 to "expertbelt", 678 to "lifeorb",
         696 to "choicespecs", 700 to "eviolite", 711 to "assaultvest"
     )
+    // GS Chronicles v2.7.6: 20 verified CFRU hold-effect items (29/70/71/74/112 + 14 plates with
+    // holdEffect=72 and exact CFRU type param). All 16 vanilla per-type hold-effect (42..60)
+    // items (199, 203..217), Silver Powder/Sea Incense (param=10), Draco/Dread/Pixie Plate
+    // (param=0), and absent items (Wise Glasses, Expert Belt, 4 incenses) fail closed.
     private val gsChroniclesItemIdToKey: Map<Int, String> = mapOf(
-        186 to "choiceband", 199 to "metalcoat", 203 to "softsand", 204 to "hardstone",
-        205 to "miracleseed", 206 to "blackglasses", 207 to "blackbelt", 208 to "magnet",
-        209 to "mysticwater", 210 to "sharpbeak", 211 to "poisonbarb", 212 to "nevermeltice",
-        213 to "spelltag", 214 to "twistedspoon", 215 to "charcoal", 216 to "dragonfang",
-        217 to "silkscarf", 226 to "choicespecs", 228 to "lifeorb", 231 to "assaultvest",
+        186 to "choiceband", 226 to "choicespecs", 228 to "lifeorb", 231 to "assaultvest",
         232 to "eviolite",
         496 to "fistplate", 497 to "skyplate", 498 to "toxicplate", 499 to "earthplate",
         500 to "stoneplate", 501 to "insectplate", 502 to "spookyplate", 503 to "ironplate",
@@ -603,20 +607,22 @@ internal object TierBCalcInputs {
         val nfeNationalDexIds: Set<Int>
     ) {
         // Radical Red v4.10: refuses Iron Fist (30% in RR vs 20% CFRU), Steelworker/Prism Armor/
-        // Shadow Shield (replaced by Zero To Hero / Tablets / Beads of Ruin), and Sea Incense (10%).
+        // Shadow Shield (replaced by Zero To Hero / Tablets / Beads of Ruin), and all 5 incenses
+        // (Sea Incense param=10; Odd/Rock/Rose/Wave Incense vanilla holdEffect 57/47/48/52 != 129).
         RADICAL_RED(
             allowSandWeather = true,
             attackerWireAbilities = cfruAllAttackerWireAbilities - setOf(93, 174),
             defenderWireAbilities = cfruAllDefenderWireAbilities - setOf(166, 169),
             abilityIdToWire = radicalRedAbilityIdToWire,
-            allowedItemKeys = cfruAllItemsByKey.keys - "seaincense",
+            allowedItemKeys = radicalRedItemIdToKey.values.toSet(),
             itemIdToKey = radicalRedItemIdToKey,
             nfeNationalDexIds = gen1To8NfeSpeciesIds
         ),
 
-        // GS Chronicles v2.7.6: all 49 abilities match Unbound ID-for-ID; refuses 6 absent items
-        // (Wise Glasses, Expert Belt, 4 Incenses) and 5 divergent-param items (Silver Powder/Sea
-        // Incense param=10; Draco/Dread/Pixie Plate param=0).
+        // GS Chronicles v2.7.6: all 49 abilities match Unbound ID-for-ID; admits 20 verified CFRU
+        // hold-effect items (Choice Band/Specs, Life Orb, Assault Vest, Eviolite, Muscle Band, and
+        // 14 Plates with exact type param) and fails closed on vanilla holdEffect (42..60) type
+        // items, absent items, and divergent-param items (Silver Powder/Sea Incense/3 Plates).
         GS_CHRONICLES(
             allowSandWeather = true,
             attackerWireAbilities = cfruAllAttackerWireAbilities,
@@ -908,6 +914,18 @@ internal object TierBCalcInputs {
             "defender_hold_effect" to defItem.defenderEffect
         )
 
+        // gBattleMoves[461] ("Fairy Wind") in Unbound, Radical Red 4.10, and GS Chronicles 2.7.6
+        // carries effect=0 (EFFECT_HIT) alongside a stray secondaryEffectChance=30; fail closed
+        // under Sheer Force rather than assuming whether a build gates on effect vs chance.
+        val normalizedMoveName = validated.moveName.trim().lowercase()
+        if (atkAbility == CFRU_ABILITY_SHEER_FORCE &&
+            ((validated.isHydratedRomPack && validated.moveId == CFRU_FAIRY_WIND_MOVE_ID) ||
+                normalizedMoveName == "fairy wind")
+        ) {
+            limitations += CalcLimitation.TIER_B_MODIFIER_NOT_MODELLED
+            return null
+        }
+
         if (atkAbility in cfruFlagSensitiveAttackerAbilities ||
             defAbility in cfruFlagSensitiveDefenderAbilities
         ) {
@@ -915,7 +933,7 @@ internal object TierBCalcInputs {
                 cfruPolicy = cfruPolicy,
                 isHydratedRomPack = validated.isHydratedRomPack,
                 moveId = validated.moveId,
-                normalizedMoveName = validated.moveName.trim().lowercase(),
+                normalizedMoveName = normalizedMoveName,
                 expansionMoveFlags = validated.expansionMoveFlags
             )
         }

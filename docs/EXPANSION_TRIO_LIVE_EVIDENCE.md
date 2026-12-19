@@ -134,11 +134,14 @@ battle-global field/side/volatile words (recorded in each manifest under
 | `gStatuses4[4]` (`u32`, stride 4) | `0x020005E4` (30 hits) | `0x020005DC` (26 hits) | `0x020005E4` (29 hits) |
 | ROM ability table (stride 28) | `0x087134A0` (`32/32`) | `0x086E15B0` (`32/32`) | `0x088DD968` (`31/32`; ID `47` custom -> fail-closed) |
 
-All five field/side/volatile globals read `0` across both boots on all three ROMs; `pokemon_read_live_battler_state_gba()`
-is restricted strictly to `BATTLE_KIND_WILD_SINGLE` on all three hacks (Trainer Single and Doubles
-fail closed), enforces `hp > 0`, and `CalcRequestBoundary` rebinds live weather/screens authoritatively
-while refusing unmodelled weather, any non-zero `gFieldStatuses` / `gStatuses3` / `gStatuses4`,
-non-screen defender side statuses, or moves absent from live `moves[4]`.
+All five field/side/volatile globals read `0` across both boots on all three ROMs (Imperium and
+Lazarus observed `gBattleTypeFlags = 0x04` wild single; Seaglass's first wild encounter observed
+`0x14` = `WILD_SINGLE | FIRST_BATTLE`). `pokemon_read_live_battler_state_gba()` is restricted
+strictly to `BATTLE_KIND_WILD_SINGLE` on all three hacks (Trainer Single and Doubles fail closed),
+enforces `hp > 0`, and `CalcRequestBoundary` rebinds defender Reflect/Light Screen authoritatively
+while failing closed on ANY non-zero `gBattleWeather` (until non-zero weather bitmasks are captured
+live per ROM), any non-zero `gFieldStatuses` / `gStatuses3` / `gStatuses4`, non-screen defender
+side statuses, or moves absent from live `moves[4]`.
 
 ---
 

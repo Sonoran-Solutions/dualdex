@@ -648,10 +648,14 @@ class LiveBattleCalcWiringTest {
                 (missingMove as CalcRequestOutcome.Refused).verdict.blockingLimitations
         )
 
-        // 4. Unmodelled weather (Hail 0x80), terrain (fieldStatuses=1), Aurora Veil (sideStatus=0x1000),
-        //    volatile statuses3 (0x08000000 Gastro Acid), CFRU Dynamax/Circus (extraBattleFlags=2),
-        //    and unobserved field state all fail closed.
+        // 4. Non-ordinary / multi-bit CFRU weather (0x02/0x04/0x40/0x80/0x21), terrain (fieldStatuses=1),
+        //    Aurora Veil (sideStatus=0x1000), volatile statuses3 (0x08000000 Gastro Acid),
+        //    CFRU Dynamax/Circus (extraBattleFlags=2), and unobserved field state all fail closed.
         val badCases = listOf(
+            "CFRU Downpour bit 0x02" to (liveSnap(LiveBattlerTypeEncoding.CFRU, 6, 10, 2, 20, battleWeather = 0x02) to
+                liveSnap(LiveBattlerTypeEncoding.CFRU, 9, 11, 11, 20, battlerIndex = 1, battleWeather = 0x02)),
+            "CFRU Permanent Sun bit 0x40" to (liveSnap(LiveBattlerTypeEncoding.CFRU, 6, 10, 2, 20, battleWeather = 0x40) to
+                liveSnap(LiveBattlerTypeEncoding.CFRU, 9, 11, 11, 20, battlerIndex = 1, battleWeather = 0x40)),
             "Hail weather" to (liveSnap(LiveBattlerTypeEncoding.CFRU, 6, 10, 2, 20, battleWeather = 0x80) to
                 liveSnap(LiveBattlerTypeEncoding.CFRU, 9, 11, 11, 20, battlerIndex = 1, battleWeather = 0x80)),
             "Terrain active" to (liveSnap(LiveBattlerTypeEncoding.CFRU, 6, 10, 2, 20, fieldStatuses = 1) to
@@ -682,15 +686,17 @@ class LiveBattleCalcWiringTest {
             assertTrue("$label must fail closed on Unbound, got $res", res is CalcRequestOutcome.Refused)
         }
 
-        // 5. Expansion Trio: live Sun + Reflect rebinding works; stale move, non-zero statuses3/statuses4 fail closed.
+        // 5. Expansion Trio & R.O.W.E.: clear weather + Reflect rebinding works; ANY non-zero
+        //    battleWeather (including 0x0008 and 0x0020) fails closed instead of using CFRU bitmasks;
+        //    stale move and non-zero statuses4 also fail closed.
         val imperium = bundledProfile("emerald_imperium")
         val impPlayer = liveSnap(
             LiveBattlerTypeEncoding.EXPANSION_1BASED, 6, 11, 3, 10,
-            ability = 66, moves = listOf(53, 0, 0, 0), battleWeather = 0x0020 /* Sun */
+            ability = 66, moves = listOf(53, 0, 0, 0), battleWeather = 0
         )
         val impEnemy = liveSnap(
             LiveBattlerTypeEncoding.EXPANSION_1BASED, 9, 12, 12, 10,
-            ability = 67, battlerIndex = 1, battleWeather = 0x0020 /* Sun */, sideStatus = 0x0001 /* Reflect */
+            ability = 67, battlerIndex = 1, battleWeather = 0, sideStatus = 0x0001 /* Reflect */
         )
         val impReady = CalcRequestBoundary.build(
             profile = imperium,
@@ -698,18 +704,75 @@ class LiveBattleCalcWiringTest {
             attacker = CalcInputPreparation.fromLiveBattler(impPlayer, "Charizard"),
             defender = CalcInputPreparation.fromLiveBattler(impEnemy, "Blastoise"),
             move = CalcMoveInput("Flamethrower"),
-            field = CalcFieldInput(gameType = CalcGameTypes.SINGLES),
+            field = CalcFieldInput(weather = "Sun", gameType = CalcGameTypes.SINGLES),
             activeBattle = true,
             battlePresence = BattlePresence.OBSERVED,
             livePlayerBattler = impPlayer,
             liveEnemyBattler = impEnemy
         )
-        assertTrue("Imperium live Sun + Reflect must succeed, got $impReady", impReady is CalcRequestOutcome.Ready)
+        assertTrue("Imperium clear weather + Reflect must succeed (overriding UI weather), got $impReady", impReady is CalcRequestOutcome.Ready)
         val impJson = JSONObject(buildCalcRequestJson((impReady as CalcRequestOutcome.Ready).request))
             .getJSONObject("expansion")
-        assertEquals("Sun", impJson.getString("weather"))
+        assertEquals("None", impJson.getString("weather"))
         assertTrue(impJson.getBoolean("isReflect"))
         assertFalse(impJson.getBoolean("isLightScreen"))
+
+        for (weatherWord in listOf(0x0001, 0x0008, 0x0020)) {
+            val impWPlayer = liveSnap(
+                LiveBattlerTypeEncoding.EXPANSION_1BASED, 6, 11, 3, 10,
+                ability = 66, moves = listOf(53, 0, 0, 0), battleWeather = weatherWord
+            )
+            val impWEnemy = liveSnap(
+                LiveBattlerTypeEncoding.EXPANSION_1BASED, 9, 12, 12, 10,
+                ability = 67, battlerIndex = 1, battleWeather = weatherWord
+            )
+            val impWRefused = CalcRequestBoundary.build(
+                profile = imperium,
+                trust = exactTrust(imperium),
+                attacker = CalcInputPreparation.fromLiveBattler(impWPlayer, "Charizard"),
+                defender = CalcInputPreparation.fromLiveBattler(impWEnemy, "Blastoise"),
+                move = CalcMoveInput("Flamethrower"),
+                field = CalcFieldInput(gameType = CalcGameTypes.SINGLES),
+                activeBattle = true,
+                battlePresence = BattlePresence.OBSERVED,
+                livePlayerBattler = impWPlayer,
+                liveEnemyBattler = impWEnemy
+            )
+            assertTrue("Expansion non-zero weather 0x${weatherWord.toString(16)} must fail closed", impWRefused is CalcRequestOutcome.Refused)
+            assertTrue(
+                CalcLimitation.FIELD_CONDITION_NOT_MODELLED in
+                    (impWRefused as CalcRequestOutcome.Refused).verdict.blockingLimitations
+            )
+        }
+
+        val rowe = bundledProfile("rowe")
+        for (weatherWord in listOf(0x0008, 0x0020)) {
+            val roweWPlayer = liveSnap(
+                LiveBattlerTypeEncoding.ROWE_0BASED, 6, 10, 2, 9,
+                ability = 181, moves = listOf(163, 0, 0, 0), battleWeather = weatherWord
+            )
+            val roweWEnemy = liveSnap(
+                LiveBattlerTypeEncoding.ROWE_0BASED, 9, 11, 11, 9,
+                ability = 47, battlerIndex = 1, battleWeather = weatherWord
+            )
+            val roweWRefused = CalcRequestBoundary.build(
+                profile = rowe,
+                trust = exactTrust(rowe),
+                attacker = CalcInputPreparation.fromLiveBattler(roweWPlayer, "Charizard"),
+                defender = CalcInputPreparation.fromLiveBattler(roweWEnemy, "Blastoise"),
+                move = CalcMoveInput("Slash"),
+                field = CalcFieldInput(gameType = CalcGameTypes.SINGLES),
+                activeBattle = true,
+                battlePresence = BattlePresence.OBSERVED,
+                livePlayerBattler = roweWPlayer,
+                liveEnemyBattler = roweWEnemy
+            )
+            assertTrue("R.O.W.E. non-zero weather 0x${weatherWord.toString(16)} must fail closed", roweWRefused is CalcRequestOutcome.Refused)
+            assertTrue(
+                CalcLimitation.FIELD_CONDITION_NOT_MODELLED in
+                    (roweWRefused as CalcRequestOutcome.Refused).verdict.blockingLimitations
+            )
+        }
 
         val impMissingMove = CalcRequestBoundary.build(
             profile = imperium,

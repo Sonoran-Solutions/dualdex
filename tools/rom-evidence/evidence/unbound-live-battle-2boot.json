@@ -431,10 +431,22 @@
       "gNewBS_ptr": {
         "address": "0x0203E038",
         "live_target": "0x020179B4",
-        "offsets": {
-          "ability_override_71": "0x71",
-          "gem_flag_106": "0x106",
-          "dynamax_timer_1ea": "0x1EA"
+        "capstone_verified_offsets": {
+          "ability_override": {
+            "offset": "0x7C",
+            "per_battler_stride": 1,
+            "rom_function": "0x089C2B4C"
+          },
+          "gem_boost": {
+            "offset": "0x105",
+            "bit_mask": "0x80",
+            "rom_function": "0x089D23C0"
+          },
+          "dynamax_timer": {
+            "offset": "0x1EA",
+            "per_battler_stride": 1,
+            "rom_function": "0x089D9EDC"
+          }
         }
       }
     },

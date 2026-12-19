@@ -68,12 +68,12 @@ Recorded under `live_battle_calc_abi_verification` in each manifest:
 
 | Symbol | Address | Scope & 2-Boot Observation |
 |---|---|---|
-| `gBattleWeather` (`u16`) | `0x02023F1C` | Shared (Unbound, Radical Red, Odyssey); observed `0` across all 6 boots |
+| `gBattleWeather` (`u16`) | `0x02023F1C` | Shared (Unbound, Radical Red, Odyssey); observed `0` across all 6 boots (`0x0001` Rain / `0x0008` Sand / `0x0020` Sun single-bit mapping is `SOURCE_APPROXIMATE`; all other non-zero masks fail closed) |
 | `gSideStatuses[2]` (`u16`, stride 2) | `0x02023DDE` | Shared; observed `[0, 0]` across all 6 boots |
 | `gStatuses3[4]` (`u32`, stride 4) | `0x02023DFC` | Shared; observed `[0x00080000, 0x00080000]` (`STATUS3_SWITCH_IN_ABILITY_DONE`) on Unbound & Radical Red, `[0, 0]` on Odyssey |
 | `gTerrainType` (`u8`) | `0x0203E028` | CFRU only (Unbound & Radical Red; 0 ROM hits on Odyssey); observed `0` |
 | `gBattleCircusFlags` (`u32`) | `0x0203E044` | CFRU only (Unbound & Radical Red); observed `0` |
-| `gNewBS` (`u32` EWRAM ptr) | `0x0203E038` | CFRU only (Unbound & Radical Red); live target `0x020179B4`; checks Dynamax (`+0x1EA+b`), Gem (`+0x106 & 2`), and Neutralizing Gas/override (`+0x71+b`) — all `0` |
+| `gNewBS` (`u32` EWRAM ptr) | `0x0203E038` | CFRU only (live target `0x020179B4`, Capstone-verified per-ROM struct offsets): Unbound `ability +0x7C+b` (`0x089C2B4C`), `gem +0x105 & 0x80` (`0x089D23C0`), `dynamax +0x1EA+b` (`0x089D9EDC`); Radical Red `ability +0x71+b` (`0x090755B0`), `gem +0xE7 & 0x02` (`0x090855A8`), `dynamax +0x1A6+b` (`0x0908D7BC`) |
 
 - **Radical Red 4.10 ability width proof (Capstone disassembly):** `ABILITY(bank)` at `0x090757D0`
   executes `ldrb` at `gBattleMons[bank] + 0x20` (strictly `u8`, `0..255`), consulting

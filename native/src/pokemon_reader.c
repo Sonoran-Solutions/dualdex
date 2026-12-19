@@ -4902,19 +4902,27 @@ bool pokemon_read_live_battler_state_gba(
             extra_battle_flags |= 0x10u;
         } else {
             const size_t new_bs_off = (size_t)(new_bs_ptr - DUALDEX_GBA_EWRAM_BASE);
-            if (new_bs_off + 0x1F0u > ewram_size) {
+            // Capstone-verified per-ROM gNewBS struct offsets (distinct layouts in Unbound vs Radical Red):
+            //   Unbound 2.1.1.1:   ability override +0x7C+b (0x089C2B4C), gem +0x105 & 0x80 (0x089D23C0), dynamax +0x1EA+b (0x089D9EDC)
+            //   Radical Red 4.10:  ability override +0x71+b (0x090755B0), gem +0xE7  & 0x02 (0x090855A8), dynamax +0x1A6+b (0x0908D7BC)
+            const size_t dmax_off = (config->game_id == GAME_RADICAL_RED) ? 0x1A6u : 0x1EAu;
+            const size_t gem_off  = (config->game_id == GAME_RADICAL_RED) ? 0xE7u  : 0x105u;
+            const uint8_t gem_mask = (config->game_id == GAME_RADICAL_RED) ? 0x02u : 0x80u;
+            const size_t ab_off   = (config->game_id == GAME_RADICAL_RED) ? 0x71u  : 0x7Cu;
+            const size_t required_span = dmax_off + 4u;
+            if (new_bs_off + required_span > ewram_size) {
                 extra_battle_flags |= 0x10u;
             } else {
-                // Active Dynamax counter (*gNewBS)[0x1EA + bank]
-                if (ewram[new_bs_off + 0x1EAu + (size_t)matched_battler] != 0u) {
+                // Active Dynamax timer (*gNewBS)[dmax_off + bank]
+                if (ewram[new_bs_off + dmax_off + (size_t)matched_battler] != 0u) {
                     extra_battle_flags |= 0x02u;
                 }
-                // Consumed Gem flag (*gNewBS)[0x106] & 2
-                if ((ewram[new_bs_off + 0x106u] & 0x02u) != 0u) {
+                // Consumed Gem flag (*gNewBS)[gem_off] & gem_mask
+                if ((ewram[new_bs_off + gem_off] & gem_mask) != 0u) {
                     extra_battle_flags |= 0x04u;
                 }
-                // Neutralizing Gas / ability override (*gNewBS)[0x71 + bank]
-                if (ewram[new_bs_off + 0x71u + (size_t)matched_battler] != 0u) {
+                // Neutralizing Gas / ability override (*gNewBS)[ab_off + bank]
+                if (ewram[new_bs_off + ab_off + (size_t)matched_battler] != 0u) {
                     extra_battle_flags |= 0x08u;
                 }
             }

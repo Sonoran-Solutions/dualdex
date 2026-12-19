@@ -9553,26 +9553,31 @@ static void test_live_battler_snapshot_cfru(void) {
                         "CFRU Battle Circus flag must be surfaced in extra_battle_flags");
             write32_le_t(gba.ewram + cfg->battle_circus_flags_offset, 0u);
 
-            gba.ewram[0x179B4u + 0x1EAu] = 1u; /* Dynamax timer (*gNewBS)[0x1EA + bank] */
+            const size_t dmax_off = (cases[i].id == GAME_RADICAL_RED) ? 0x1A6u : 0x1EAu;
+            const size_t gem_off  = (cases[i].id == GAME_RADICAL_RED) ? 0xE7u  : 0x105u;
+            const uint8_t gem_mask = (cases[i].id == GAME_RADICAL_RED) ? 0x02u : 0x80u;
+            const size_t ab_off   = (cases[i].id == GAME_RADICAL_RED) ? 0x71u  : 0x7Cu;
+
+            gba.ewram[0x179B4u + dmax_off] = 1u; /* Dynamax timer */
             TEST_ASSERT(pokemon_read_live_battler_state_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram),
                                                             cfg, LIVE_BATTLER_ROLE_PLAYER, &p_snap) &&
                         (p_snap.extra_battle_flags & 2u) != 0u,
                         "CFRU Dynamax timer must be surfaced in extra_battle_flags");
-            gba.ewram[0x179B4u + 0x1EAu] = 0u;
+            gba.ewram[0x179B4u + dmax_off] = 0u;
 
-            gba.ewram[0x179B4u + 0x106u] = 0x02u; /* Consumed Gem (*gNewBS)[0x106] & 2 */
+            gba.ewram[0x179B4u + gem_off] = gem_mask; /* Consumed Gem */
             TEST_ASSERT(pokemon_read_live_battler_state_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram),
                                                             cfg, LIVE_BATTLER_ROLE_PLAYER, &p_snap) &&
                         (p_snap.extra_battle_flags & 4u) != 0u,
                         "CFRU consumed Gem flag must be surfaced in extra_battle_flags");
-            gba.ewram[0x179B4u + 0x106u] = 0u;
+            gba.ewram[0x179B4u + gem_off] = 0u;
 
-            gba.ewram[0x179B4u + 0x71u] = 1u; /* Neutralizing Gas / ability override */
+            gba.ewram[0x179B4u + ab_off] = 1u; /* Neutralizing Gas / ability override */
             TEST_ASSERT(pokemon_read_live_battler_state_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram),
                                                             cfg, LIVE_BATTLER_ROLE_PLAYER, &p_snap) &&
                         (p_snap.extra_battle_flags & 8u) != 0u,
-                        "CFRU gNewBS+0x71 override must be surfaced in extra_battle_flags");
-            gba.ewram[0x179B4u + 0x71u] = 0u;
+                        "CFRU gNewBS ability override must be surfaced in extra_battle_flags");
+            gba.ewram[0x179B4u + ab_off] = 0u;
 
             write32_le_t(gba.ewram + cfg->new_bs_ptr_offset, 0u);
             TEST_ASSERT(pokemon_read_live_battler_state_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram),
@@ -9674,7 +9679,7 @@ static void test_live_battler_snapshot_expansion_trio(void) {
         write32_le_t(gba.ewram + cfg->battle_type_flags_offset, 0x04u); /* wild single (2-boot verified) */
         gba.ewram[cfg->battle_outcome_offset] = 0u;
         gba.ewram[cfg->absent_battler_flags_offset] = 0u;
-        write16_le_t(gba.ewram + cfg->battle_weather_offset, 0x0020u); /* Sun */
+        write16_le_t(gba.ewram + cfg->battle_weather_offset, 0x0008u); /* raw non-zero weather word surfaced verbatim */
         write32_le_t(gba.ewram + cfg->field_statuses_offset, 0x00000000u);
         write32_le_t(gba.ewram + cfg->side_statuses_offset + 4u, 0x00000001u); /* Enemy Reflect */
         gba.ewram[cfg->battler_positions_offset + 0] = 0u;
@@ -9698,7 +9703,7 @@ static void test_live_battler_snapshot_expansion_trio(void) {
                     p_snap.species == 4 && p_snap.ability == 66 && p_snap.item == 220 &&
                     p_snap.types[0] == 11 && p_snap.types[1] == 11 && p_snap.types[2] == 10 &&
                     p_snap.moves[0] == 53u && p_snap.moves[1] == 163u &&
-                    p_snap.field_state_observed && p_snap.battle_weather == 0x0020u &&
+                    p_snap.field_state_observed && p_snap.battle_weather == 0x0008u &&
                     p_snap.field_statuses == 0u && p_snap.side_status == 0u &&
                     p_snap.statuses3 == 0u && p_snap.statuses4 == 0u &&
                     p_snap.hp == 70 && p_snap.max_hp == 82 && p_snap.level == 25 &&

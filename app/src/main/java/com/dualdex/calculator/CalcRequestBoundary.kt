@@ -1579,8 +1579,12 @@ object CalcRequestBoundary {
      *
      * Rebinds `field.weather` and `field.defenderSide` exclusively from the observed EWRAM globals
      * (`gBattleWeather`, defender `gSideStatuses`) so manual UI toggles can never override live
-     * battle state. Fails closed on unobserved/disagreeing globals, unmodelled weathers
-     * (Hail/Snow/Fog/Primal/Strong Winds/mixed), terrain/room/gravity (`fieldStatuses != 0`),
+     * battle state. Weather decoding is keyed off [com.dualdex.pokemon.LiveBattlerTypeEncoding]:
+     * - `CFRU`: `SOURCE_APPROXIMATE` exact single-bit ordinary Rain (`0x0001`), Sand (`0x0008`),
+     *   and Sun (`0x0020`); all other non-zero masks (downpour/permanent/primal/Hail/mixed) fail closed.
+     * - `EXPANSION_1BASED` / `ROWE_0BASED`: fail closed on ANY `battleWeather != 0` until non-zero
+     *   live weather captures pin bitmasks per ROM.
+     * Also fails closed on unobserved/disagreeing globals, terrain/room/gravity (`fieldStatuses != 0`),
      * non-screen defender side statuses (e.g. Aurora Veil), active volatiles (`statuses3`/`statuses4`,
      * allowing only CFRU's neutral `STATUS3_SWITCH_IN_ABILITY_DONE = 0x00080000` on Unbound &
      * Radical Red), or CFRU Battle Circus / Dynamax / Gem / Neutralizing Gas flags.
@@ -1619,13 +1623,30 @@ object CalcRequestBoundary {
         }
 
         val weatherBits = livePlayerBattler.battleWeather
-        val authoritativeWeather = when {
-            weatherBits == 0 -> null
-            (weatherBits and 0x0007.inv()) == 0 -> "Rain"
-            (weatherBits and 0x0018.inv()) == 0 -> "Sand"
-            (weatherBits and 0x0060.inv()) == 0 -> "Sun"
-            else -> {
-                blockers += CalcLimitation.FIELD_CONDITION_NOT_MODELLED
+        val authoritativeWeather = when (livePlayerBattler.typeEncoding) {
+            // CFRU (Unbound, Radical Red, Odyssey): SOURCE_APPROXIMATE single-bit ordinary weather
+            // mapping (unobserved non-zero in 2-boot clear-weather baseline). Only exact ordinary
+            // single-bit Rain (0x0001), Sand (0x0008), and Sun (0x0020) are accepted; downpour/
+            // permanent/primal/harsh/multi-bit masks (e.g. 0x0002, 0x0004, 0x0010, 0x0040) fail closed.
+            com.dualdex.pokemon.LiveBattlerTypeEncoding.CFRU -> when (weatherBits) {
+                0 -> null
+                0x0001 -> "Rain"
+                0x0008 -> "Sand"
+                0x0020 -> "Sun"
+                else -> {
+                    blockers += CalcLimitation.FIELD_CONDITION_NOT_MODELLED
+                    null
+                }
+            }
+            // pokeemerald-expansion & R.O.W.E. use distinct gBattleWeather bit positions
+            // (e.g. 0x08/0x18 Sun, 0x20 Sandstorm); fail closed on ANY non-zero weather until
+            // non-zero live weather captures pin exact bitmasks per ROM.
+            com.dualdex.pokemon.LiveBattlerTypeEncoding.EXPANSION_1BASED,
+            com.dualdex.pokemon.LiveBattlerTypeEncoding.ROWE_0BASED,
+            com.dualdex.pokemon.LiveBattlerTypeEncoding.UNKNOWN -> {
+                if (weatherBits != 0) {
+                    blockers += CalcLimitation.FIELD_CONDITION_NOT_MODELLED
+                }
                 null
             }
         }

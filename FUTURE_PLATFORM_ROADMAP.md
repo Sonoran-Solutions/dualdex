@@ -4,6 +4,12 @@
 >
 > Before this broader platform roadmap begins, DualDex will finish the current GBA pre-beta sequence: complete Heart & Soul 2.0.5, finish the remaining general beta blockers using H&S as the primary complex validation ROM, integrate one exact R.O.W.E. release as the first pokeemerald-expansion reuse test, integrate one exact Pokémon Unbound release, then cut/validate the GBA beta. Those are GBA compatibility milestones, not platform-expansion phases. Nothing in this document should interrupt that sequence.
 
+> [!IMPORTANT]
+> **2026 Architecture Update & Authoritative Sequel:** See [docs/LONG_TERM_PLATFORM_ROADMAP.md](docs/LONG_TERM_PLATFORM_ROADMAP.md) for the authoritative post-Wave-6 multi-platform + Pokémon Champions architecture and approved owner decisions (`D-1`..`D-6`), and [docs/NEXT_ROM_HACKS_CANDIDATES.md](docs/NEXT_ROM_HACKS_CANDIDATES.md) for the ranked next-wave GBA/GBC/NDS ROM hack candidates. Historical sections below are preserved for reference, with three key 2026 errata superseding earlier assumptions:
+> - **Platform sequencing:** Shared Foundations (`S0` + `F0`), **Pokémon Champions** (Play-clean `:app-champions` target), and **GB/GBC** (reusing bundled mGBA after fixing native memory/RTC/`@smogon/calc` Gen 1–2 Stat Exp hazards) now precede **Nintendo DS**.
+> - **Nintendo 3DS / Azahar:** Azahar relicensed GPL-3.0-or-later, embedded `azahar_libretro` remains unviable (#2667), and upstream UDP RPC (`45987`, #2829) binds `0.0.0.0` unauthenticated with write access — 3DS proceeds as a clean-room Level 1 static companion first while live RPC stays gated on a localhost-only read-only API.
+> - **Nintendo Switch:** Embedded Switch emulation is a hard No-Go, emulator GDB stubs are stop-the-world, and `sys-botbase` is excluded from consumer builds as unscheduled research; Switch proceeds as a decoupled Level 1 static/import companion.
+
 ## Vision
 
 DualDex should eventually become more than a GBA emulator with a Pokémon companion. The long-term goal is a **multi-system Pokémon emulation companion platform** that can support the main-series games and ROM hacks/mods from Generation 1 through Generation 9 while preserving the thing that makes DualDex different:

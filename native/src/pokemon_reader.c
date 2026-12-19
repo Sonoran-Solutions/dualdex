@@ -4558,3 +4558,264 @@ uint8_t pokemon_compute_hns_target_count(
         return 0;
     }
 }
+
+/* ---- Live Singles battler snapshot reader (CFRU, Expansion Trio, R.O.W.E.) ---- */
+
+bool pokemon_read_live_battler_state_gba(
+    DualDexGbaReadFn read,
+    void* user,
+    const uint8_t* ewram,
+    size_t ewram_size,
+    const GameMemoryConfig* config,
+    LiveBattlerRole role,
+    LiveBattlerSnapshot* out
+) {
+    if (!out) return false;
+    memset(out, 0, sizeof(*out));
+    out->status = LIVE_BATTLER_UNAVAILABLE;
+    out->battler_index = -1;
+    out->party_slot = -1;
+
+    if (!read || !ewram || ewram_size == 0 || !config_is_usable(config)) {
+        return false;
+    }
+    if (role != LIVE_BATTLER_ROLE_PLAYER && role != LIVE_BATTLER_ROLE_OPPONENT) {
+        return false;
+    }
+
+    // Explicit allowlist of battle-verified non-H&S families. H&S 2.0.5 uses its
+    // dedicated BattlerRuntimeState pipeline; Vanilla and unknown layouts stay
+    // fail-closed without reading memory.
+    bool is_cfru = false;
+    bool is_rowe = false;
+    LiveBattlerTypeEncoding type_encoding = LIVE_BATTLER_TYPES_UNKNOWN;
+    uint16_t max_species = 2000u;
+
+    switch (config->game_id) {
+        case GAME_UNBOUND:
+        case GAME_RADICAL_RED:
+        case GAME_POKEMON_ODYSSEY:
+        case GAME_GS_CHRONICLES:
+            if (config->battle_mons_offset == 0 ||
+                config->battle_mons_size != 0x58u ||
+                config->battle_mons_stat_stages_offset != 0x18u) {
+                return false;
+            }
+            is_cfru = true;
+            type_encoding = LIVE_BATTLER_TYPES_CFRU;
+            break;
+
+        case GAME_EMERALD_IMPERIUM:
+        case GAME_EMERALD_SEAGLASS:
+        case GAME_POKEMON_LAZARUS:
+            if (config->battle_mons_offset == 0 ||
+                config->battle_mons_size != 0x60u ||
+                config->battle_mons_stat_stages_offset != 0x18u) {
+                return false;
+            }
+            type_encoding = LIVE_BATTLER_TYPES_EXPANSION_1BASED;
+            break;
+
+        case GAME_ROWE_2_1_9_1:
+            if (config->storage_layout != PKMN_STORAGE_ROWE_76 ||
+                config->battle_mons_offset == 0 ||
+                config->battle_mons_size != 0x60u ||
+                config->battle_mons_stat_stages_offset != 0x18u) {
+                return false;
+            }
+            is_rowe = true;
+            type_encoding = LIVE_BATTLER_TYPES_ROWE_0BASED;
+            max_species = 1960u;
+            break;
+
+        default:
+            return false;
+    }
+
+    BattleStateRaw battle;
+    if (pokemon_read_battle_lifecycle(read, user, ewram, ewram_size, config, &battle) !=
+        BATTLE_LIFECYCLE_ACTIVE) {
+        return false;
+    }
+    if (!battle.absent_flags_readable ||
+        battle.battlers_count > DUALDEX_MAX_BATTLERS ||
+        (battle.absent_battler_flags >> battle.battlers_count) != 0u) {
+        return false;
+    }
+
+    // Doubles / Multi / Partner battles fail closed as AMBIGUOUS rather than
+    // collapsing to a single side slot.
+    if (battle.battlers_count > 2u ||
+        battle.kind == BATTLE_KIND_DOUBLES ||
+        battle.kind == BATTLE_KIND_MULTI_OR_PARTNER) {
+        out->status = LIVE_BATTLER_AMBIGUOUS;
+        out->battlers_count = battle.battlers_count;
+        out->absent_battler_flags = battle.absent_battler_flags;
+        return false;
+    }
+    if (battle.battlers_count != 2u) {
+        return false;
+    }
+
+    const uint8_t target_side = (role == LIVE_BATTLER_ROLE_PLAYER) ? 0u : 1u;
+    int matched_battler = -1;
+    uint8_t matched_count = 0u;
+    for (uint8_t b = 0; b < battle.battlers_count; b++) {
+        if ((battle.position[b] & 1u) != target_side) continue;
+        if (battle.absent_battler_flags & (1u << b)) continue;
+        matched_battler = (int)b;
+        matched_count++;
+    }
+    if (matched_count == 0u) {
+        return false;
+    }
+    if (matched_count > 1u) {
+        out->status = LIVE_BATTLER_AMBIGUOUS;
+        out->battlers_count = battle.battlers_count;
+        out->absent_battler_flags = battle.absent_battler_flags;
+        return false;
+    }
+
+    const int16_t party_slot_raw = battle.party_index[matched_battler];
+    if (party_slot_raw < 0 || party_slot_raw >= 6) {
+        return false;
+    }
+    const uint8_t party_slot = (uint8_t)party_slot_raw;
+
+    const size_t mon_off = (size_t)config->battle_mons_offset +
+                           ((size_t)matched_battler * config->battle_mons_size);
+    if (mon_off + config->battle_mons_size > ewram_size) {
+        return false;
+    }
+    const uint8_t* mon = ewram + mon_off;
+
+    // Validate Atk..Eva stat stages at +0x19..+0x1F before publishing anything.
+    // On CFRU, +0x18 is type3 (NOT a stat stage); on Expansion/R.O.W.E., +0x18
+    // is the unused HP stage.
+    int8_t stages[8];
+    stages[0] = 0;
+    for (size_t i = 1; i < 8; i++) {
+        const uint8_t raw_stage = mon[0x18u + i];
+        if (raw_stage > 12u) {
+            return false;
+        }
+        stages[i] = (int8_t)((int)raw_stage - 6);
+    }
+
+    const uint16_t species    = read_battle_mon_species(mon, config);
+    const uint16_t attack     = read16_le(mon + 0x02u);
+    const uint16_t defense    = read16_le(mon + 0x04u);
+    const uint16_t speed      = read16_le(mon + 0x06u);
+    const uint16_t sp_attack  = read16_le(mon + 0x08u);
+    const uint16_t sp_defense = read16_le(mon + 0x0Au);
+
+    uint16_t hp = 0;
+    uint16_t max_hp = 0;
+    uint8_t level = 0;
+    uint16_t item = 0;
+    uint16_t ability = 0;
+    uint8_t types[3] = {0, 0, 0};
+    uint32_t personality = 0;
+    uint32_t status1 = 0;
+    uint32_t ot_id = 0;
+
+    if (is_cfru) {
+        // CFRU struct BattlePokemon (0x58 bytes):
+        //   +0x18 type3, +0x19..+0x1F statStages[1..7], +0x20 u8 ability,
+        //   +0x21 type1, +0x22 type2, +0x28 hp, +0x2A level, +0x2C maxHP,
+        //   +0x2E item, +0x48 personality, +0x4C status1, +0x54 otId
+        ability     = mon[0x20u];
+        types[0]    = mon[0x21u];
+        types[1]    = mon[0x22u];
+        types[2]    = mon[0x18u];
+        hp          = read16_le(mon + 0x28u);
+        level       = mon[0x2Au];
+        max_hp      = read16_le(mon + 0x2Cu);
+        item        = read16_le(mon + 0x2Eu);
+        personality = read32_le(mon + 0x48u);
+        status1     = read32_le(mon + 0x4Cu);
+        ot_id       = read32_le(mon + 0x54u);
+    } else {
+        // pokeemerald-expansion & R.O.W.E. struct BattlePokemon (0x60 bytes):
+        //   +0x18..+0x1F statStages[0..7], +0x20 u16 ability,
+        //   +0x22..+0x24 types[0..2], +0x2A hp, +0x2C level, +0x2E maxHP,
+        //   +0x30 item, +0x4C personality, +0x50 status1, +0x58 otId
+        ability     = read16_le(mon + 0x20u);
+        types[0]    = mon[0x22u];
+        types[1]    = mon[0x23u];
+        types[2]    = mon[0x24u];
+        hp          = read16_le(mon + 0x2Au);
+        level       = mon[0x2Cu];
+        max_hp      = read16_le(mon + 0x2Eu);
+        item        = read16_le(mon + 0x30u);
+        personality = read32_le(mon + 0x4Cu);
+        status1     = read32_le(mon + 0x50u);
+        ot_id       = read32_le(mon + 0x58u);
+    }
+
+    // Bind live gBattleMons entry to its mapped party record via PID & OT ID so
+    // stale post-battle or mid-send-out EWRAM can never be published.
+    const uint32_t party_base = target_side ? config->enemy_party_offset : config->player_party_offset;
+    if (party_base == 0u) {
+        return false;
+    }
+    if (is_rowe) {
+        const size_t party_off = (size_t)party_base + ((size_t)party_slot * ROWE_RAW_SLOT_BYTES);
+        if (party_off + ROWE_RAW_SLOT_BYTES > ewram_size) {
+            return false;
+        }
+        RoweRawSlot raw_slot;
+        if (!rowe_raw_decode_slot(ewram + party_off, ROWE_RAW_SLOT_BYTES, &raw_slot) ||
+            personality != raw_slot.pid || ot_id != raw_slot.otid) {
+            return false;
+        }
+    } else {
+        const size_t party_off = (size_t)party_base + ((size_t)party_slot * sizeof(RawGbaPokemon));
+        if (party_off + sizeof(RawGbaPokemon) > ewram_size) {
+            return false;
+        }
+        if (personality != read32_le(ewram + party_off) ||
+            ot_id != read32_le(ewram + party_off + 4u)) {
+            return false;
+        }
+    }
+
+    // Strict field domain validation before publishing.
+    if (species == 0u || species >= max_species ||
+        level == 0u || level > 100u ||
+        max_hp == 0u || max_hp > 2000u ||
+        hp > max_hp ||
+        attack == 0u || attack > 2000u ||
+        defense == 0u || defense > 2000u ||
+        speed == 0u || speed > 2000u ||
+        sp_attack == 0u || sp_attack > 2000u ||
+        sp_defense == 0u || sp_defense > 2000u) {
+        return false;
+    }
+
+    out->status               = LIVE_BATTLER_OBSERVED;
+    out->battler_index        = (int8_t)matched_battler;
+    out->party_slot           = (int8_t)party_slot;
+    out->battlers_count       = battle.battlers_count;
+    out->absent_battler_flags = battle.absent_battler_flags;
+    out->type_encoding        = type_encoding;
+    out->species              = species;
+    out->attack               = attack;
+    out->defense              = defense;
+    out->speed                = speed;
+    out->sp_attack            = sp_attack;
+    out->sp_defense           = sp_defense;
+    out->hp                   = hp;
+    out->max_hp               = max_hp;
+    out->level                = level;
+    out->item                 = item;
+    out->ability              = ability;
+    out->types[0]             = types[0];
+    out->types[1]             = types[1];
+    out->types[2]             = types[2];
+    out->status1              = status1;
+    memcpy(out->stat_stages, stages, sizeof(stages));
+    out->personality          = personality;
+    out->ot_id                = ot_id;
+    return true;
+}

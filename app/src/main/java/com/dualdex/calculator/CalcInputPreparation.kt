@@ -1,6 +1,8 @@
 package com.dualdex.calculator
 
 import com.dualdex.pokemon.ItemDatabase
+import com.dualdex.pokemon.LiveBattlerSnapshot
+import com.dualdex.pokemon.LiveBattlerStatus
 import com.dualdex.pokemon.ParsedPokemon
 
 /**
@@ -401,6 +403,90 @@ object CalcInputPreparation {
         )
     }
 
+    /**
+     * Build a participant state directly from an observed live Singles `gBattleMons` snapshot
+     * (CFRU, pokeemerald-expansion Trio, or R.O.W.E. 2.1.9.1).
+     *
+     * Every damage-relevant operand (species, raw battle stats, HP, max HP, effective types,
+     * stat stages, effective ability ID, current battle item ID, and status1) comes exclusively
+     * from the live battle struct — never from party storage. Any missing, fainted (`hp <= 0`),
+     * or out-of-domain field is explicitly recorded so downstream policy fails closed.
+     *
+     * An unmodelled live typing (e.g. active 3rd type from Trick-or-Treat, Stellar, or Odyssey
+     * Aether) is stored as an empty type list on [CalcUnboundParticipant.types] rather than null
+     * so downstream validators refuse with [CalcLimitation.UNREPRESENTABLE_TYPE_NOT_MODELLED]
+     * instead of falling back to static species types.
+     */
+    fun fromLiveBattler(
+        live: LiveBattlerSnapshot,
+        speciesName: String
+    ): CalcParticipantState {
+        if (live.status != LiveBattlerStatus.OBSERVED) {
+            return CalcParticipantState(
+                species = speciesName,
+                level = live.level.coerceIn(1, 100),
+                origin = CalcInputOrigin.LIVE_READ,
+                unknownFields = listOf(
+                    CalcInputField.ABILITY,
+                    CalcInputField.ITEM,
+                    CalcInputField.BOOSTS,
+                    CalcInputField.CURRENT_HP,
+                    CalcInputField.STATUS
+                ),
+                partySlot = live.partySlot.takeIf { it in 0..5 },
+                itemProvenance = CalcItemProvenance.UNKNOWN
+            )
+        }
+
+        val resolvedBoosts = live.toBoostStatBlock()
+        val resolvedTypes = live.resolveTypes()
+        val statusWord = live.status1.toLong() and 0xFFFFFFFFL
+        val resolvedStatus = statusNameOfWord(statusWord)
+        val validSlot = live.partySlot.takeIf { it in 0..5 }
+        val validHp = live.hp.takeIf { it in 1..live.maxHp }
+
+        val unknowns = buildList {
+            if (resolvedBoosts == null) add(CalcInputField.BOOSTS)
+            if (validHp == null) add(CalcInputField.CURRENT_HP)
+            if (resolvedStatus == UNKNOWN_STATUS) add(CalcInputField.STATUS)
+        }
+
+        return CalcParticipantState(
+            species = speciesName,
+            level = live.level,
+            nature = null,
+            item = null,
+            ability = null,
+            status = resolvedStatus,
+            boosts = resolvedBoosts,
+            curHP = validHp,
+            ivs = null,
+            evs = null,
+            origin = CalcInputOrigin.LIVE_READ,
+            unknownFields = unknowns,
+            partySlot = validSlot,
+            abilityId = live.ability,
+            itemId = live.item,
+            itemProvenance = CalcItemProvenance.BATTLE_EFFECTIVE,
+            itemOutOfDomain = false,
+            unbound = CalcUnboundParticipant(
+                speciesId = live.species,
+                stats = CalcRawStats(
+                    attack = live.attack,
+                    defense = live.defense,
+                    speed = live.speed,
+                    spAttack = live.spAttack,
+                    spDefense = live.spDefense
+                ),
+                maxHp = live.maxHp,
+                types = resolvedTypes ?: emptyList(),
+                partyMoveIds = null,
+                partyHeldItemId = null,
+                partyStatus = null
+            )
+        )
+    }
+
     /** One participant item resolution, from the exact H&S catalogue. */
     private data class ResolvedHnsItem(
         val name: String?,
@@ -435,14 +521,16 @@ object CalcInputPreparation {
      * that matches none of these bits is reported as unknown rather than as no status, so it is
      * refused instead of being computed as healthy.
      */
-    fun statusNameOf(parsed: ParsedPokemon): String? = when {
-        parsed.statusCondition == 0L -> null
-        (parsed.statusCondition and (1L shl 7)) != 0L -> "tox"
-        (parsed.statusCondition and (1L shl 3)) != 0L -> "psn"
-        (parsed.statusCondition and (1L shl 4)) != 0L -> "brn"
-        (parsed.statusCondition and (1L shl 5)) != 0L -> "frz"
-        (parsed.statusCondition and (1L shl 6)) != 0L -> "par"
-        (parsed.statusCondition and 0x7L) != 0L -> "slp"
+    fun statusNameOf(parsed: ParsedPokemon): String? = statusNameOfWord(parsed.statusCondition)
+
+    fun statusNameOfWord(statusCondition: Long): String? = when {
+        statusCondition == 0L -> null
+        (statusCondition and (1L shl 7)) != 0L -> "tox"
+        (statusCondition and (1L shl 3)) != 0L -> "psn"
+        (statusCondition and (1L shl 4)) != 0L -> "brn"
+        (statusCondition and (1L shl 5)) != 0L -> "frz"
+        (statusCondition and (1L shl 6)) != 0L -> "par"
+        (statusCondition and 0x7L) != 0L -> "slp"
         else -> UNKNOWN_STATUS
     }
 

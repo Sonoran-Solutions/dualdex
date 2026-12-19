@@ -1308,6 +1308,89 @@ uint8_t pokemon_compute_hns_target_count(
     uint8_t move_target_class
 );
 
+/**
+ * Outcome of reading a live in-battle `gBattleMons` snapshot for verified
+ * non-H&S battle-capable ROM hacks (CFRU, pokeemerald-expansion, and R.O.W.E.).
+ */
+typedef enum {
+    LIVE_BATTLER_UNAVAILABLE = 0,
+    LIVE_BATTLER_OBSERVED    = 1,
+    LIVE_BATTLER_AMBIGUOUS   = 2,
+} LiveBattlerStatus;
+
+/** Which side's active Singles battler to read from `gBattleMons`. */
+typedef enum {
+    LIVE_BATTLER_ROLE_PLAYER   = 0,
+    LIVE_BATTLER_ROLE_OPPONENT = 1,
+} LiveBattlerRole;
+
+/**
+ * Family-specific type ID encoding stored in `LiveBattlerSnapshot.types[0..2]`.
+ *
+ *   CFRU             : 0=Normal..8=Steel, 9=Mystery, 10=Fire..17=Dark, 20=Blank (no 3rd type), 23=Fairy
+ *   EXPANSION_1BASED : 1=Normal..9=Steel, 10=Mystery (no 3rd type), 11=Fire..18=Dark, 19=Fairy, 20=Stellar
+ *   ROWE_0BASED      : 0=Normal..8=Steel, 9=Mystery (no 3rd type), 10=Fire..17=Dark, 18=Fairy
+ */
+typedef enum {
+    LIVE_BATTLER_TYPES_UNKNOWN          = 0,
+    LIVE_BATTLER_TYPES_CFRU             = 1,
+    LIVE_BATTLER_TYPES_EXPANSION_1BASED = 2,
+    LIVE_BATTLER_TYPES_ROWE_0BASED      = 3,
+} LiveBattlerTypeEncoding;
+
+/**
+ * Live in-battle `struct BattlePokemon` snapshot for verified Singles battles
+ * on CFRU (0x58), pokeemerald-expansion (0x60), and R.O.W.E. (0x60) layouts.
+ *
+ * Always gated strictly behind `pokemon_read_battle_lifecycle(...) == BATTLE_LIFECYCLE_ACTIVE`
+ * and PID/OTID binding to the mapped party slot so stale EWRAM can never be published.
+ */
+typedef struct {
+    LiveBattlerStatus       status;
+    int8_t                  battler_index;        // gBattleMons index (0..3), -1 when unavailable
+    int8_t                  party_slot;           // gBattlerPartyIndexes slot (0..5), -1 when unavailable
+    uint8_t                 battlers_count;       // gBattlersCount (0 when unavailable)
+    uint8_t                 absent_battler_flags; // gAbsentBattlerFlags
+    LiveBattlerTypeEncoding type_encoding;        // family encoding of types[0..2]
+    uint16_t                species;
+    uint16_t                attack;
+    uint16_t                defense;
+    uint16_t                speed;
+    uint16_t                sp_attack;
+    uint16_t                sp_defense;
+    uint16_t                hp;
+    uint16_t                max_hp;
+    uint8_t                 level;
+    uint16_t                item;
+    uint16_t                ability;
+    uint8_t                 types[3];             // [0]=type1, [1]=type2, [2]=type3 (sentinel when absent)
+    uint32_t                status1;              // raw Gen 3 status1 word
+    int8_t                  stat_stages[8];       // offset from neutral (-6..+6): [0]=0(HP), [1]=Atk..[7]=Eva
+    uint32_t                personality;
+    uint32_t                ot_id;
+} LiveBattlerSnapshot;
+
+/**
+ * Read a verified live Singles battler snapshot from `gBattleMons` for supported
+ * non-H&S battle-verified layouts (Unbound, Radical Red, Odyssey, GS Chronicles,
+ * Emerald Imperium, Emerald Seaglass, Pokemon Lazarus, and R.O.W.E. 2.1.9.1).
+ *
+ * Fails closed (LIVE_BATTLER_UNAVAILABLE, returns false) for H&S, Vanilla Gen 3,
+ * GAME_UNKNOWN, inactive/initializing/ending battles, stale/unbound PID/OTID,
+ * missing/fainted battlers, or out-of-domain fields. Reports LIVE_BATTLER_AMBIGUOUS
+ * (returns false) for Doubles/Multi battles (`gBattlersCount > 2` or multiple
+ * present battlers on the requested side).
+ */
+bool pokemon_read_live_battler_state_gba(
+    DualDexGbaReadFn read,
+    void* user,
+    const uint8_t* ewram,
+    size_t ewram_size,
+    const GameMemoryConfig* config,
+    LiveBattlerRole role,
+    LiveBattlerSnapshot* out
+);
+
 #ifdef __cplusplus
 }
 #endif

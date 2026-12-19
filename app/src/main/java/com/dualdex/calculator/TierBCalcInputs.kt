@@ -273,6 +273,47 @@ internal object TierBCalcInputs {
         "Sand Force", "Solar Power"
     ).associateBy { it.lowercase() }
 
+    /**
+     * ROM-verified pokeemerald-expansion ability IDs for the 32 modelled Expansion Tier-B abilities.
+     * Verified against `gAbilitiesInfo` / `gAbilityNames` across Emerald Imperium 1.3.1, Emerald
+     * Seaglass 3.0, R.O.W.E. 2.1.9.1 (all 32/32 match), and Pokémon Lazarus 2.0 (31/32 match;
+     * ability 47 is custom "Thick Layers" and is explicitly excluded for `pokemon_lazarus`).
+     */
+    internal val expansionAbilityIdToName: Map<Int, String> = mapOf(
+        10 to "Volt Absorb",
+        11 to "Water Absorb",
+        18 to "Flash Fire",
+        26 to "Levitate",
+        31 to "Lightning Rod",
+        37 to "Huge Power",
+        47 to "Thick Fat",
+        55 to "Hustle",
+        62 to "Guts",
+        65 to "Overgrow",
+        66 to "Blaze",
+        67 to "Torrent",
+        68 to "Swarm",
+        74 to "Pure Power",
+        87 to "Dry Skin",
+        89 to "Iron Fist",
+        91 to "Adaptability",
+        94 to "Solar Power",
+        97 to "Sniper",
+        101 to "Technician",
+        110 to "Tinted Lens",
+        111 to "Filter",
+        114 to "Storm Drain",
+        116 to "Solid Rock",
+        120 to "Reckless",
+        125 to "Sheer Force",
+        136 to "Multiscale",
+        157 to "Sap Sipper",
+        159 to "Sand Force",
+        169 to "Fur Coat",
+        173 to "Strong Jaw",
+        181 to "Tough Claws"
+    )
+
     private val pinchAbilityTypes: Map<String, PokemonType> = mapOf(
         "Blaze" to PokemonType.FIRE,
         "Torrent" to PokemonType.WATER,
@@ -289,6 +330,9 @@ internal object TierBCalcInputs {
         "Magnet", "Twisted Spoon", "Never-Melt Ice", "Dragon Fang", "Black Glasses",
         "Fairy Feather", "Pixie Plate"
     ).associateBy { it.lowercase() }
+
+    private val expansionItemsByNormalizedKey: Map<String, String> =
+        expansionItemsByLowercase.values.associateBy(::normalizeItemKey)
 
     /**
      * Canonical Gen 1-8 National Dex (1..898) Not-Fully-Evolved species IDs (Gen 9 evolution rules)
@@ -1036,6 +1080,55 @@ internal object TierBCalcInputs {
         return canonical.id in cfruPolicy.nfeNationalDexIds
     }
 
+    private fun resolveExpansionAbility(
+        input: CalcPokemonInput,
+        profile: RomHackProfile
+    ): String? {
+        val numericId = input.abilityId ?: return canonicalExpansionAbility(input.ability)
+        if (numericId == 0) {
+            return if (isNeutralAbility(input.ability)) "None" else null
+        }
+        // Pokémon Lazarus v2.0 replaces ability ID 47 (Thick Fat) with custom "Thick Layers".
+        if (numericId == 47 && profile.id.equals("pokemon_lazarus", ignoreCase = true)) {
+            return null
+        }
+        val mapped = expansionAbilityIdToName[numericId] ?: return null
+        if (!isNeutralAbility(input.ability) && canonicalExpansionAbility(input.ability) != mapped) {
+            return null
+        }
+        return mapped
+    }
+
+    private fun resolveExpansionItem(
+        input: CalcPokemonInput,
+        observed: CalcUnboundParticipant?,
+        pack: com.dualdex.pokemon.GameDataPack
+    ): String? {
+        if (input.itemOutOfDomain) return null
+        val observedId = observed?.partyHeldItemId
+        val inputId = input.itemId
+        if (inputId != null && observedId != null && inputId != observedId) {
+            return null
+        }
+        val numericId = inputId ?: observedId ?: return canonicalExpansionItem(input.item)
+        if (numericId == 0) {
+            return if (isNoItem(input.item)) "None" else null
+        }
+        val hydratedName = when (pack) {
+            is RuntimeRomDataPack -> pack.getItemName(numericId)
+            is com.dualdex.pokemon.rowe.RoweDataPack -> pack.getItemName(numericId)
+            else -> null
+        } ?: return null
+        val mapped = expansionItemsByNormalizedKey[normalizeItemKey(hydratedName)]
+            ?.takeUnless { it == "None" }
+            ?: return null
+        if (!isNoItem(input.item)) {
+            val named = canonicalExpansionItem(input.item) ?: return null
+            if (named != mapped) return null
+        }
+        return mapped
+    }
+
     private fun resolveCfruAbility(
         input: CalcPokemonInput,
         cfruPolicy: CfruHackPolicy,
@@ -1186,6 +1279,7 @@ internal object TierBCalcInputs {
 
         val attacker = validateParticipant(
             input = request.attacker,
+            profile = profile,
             pack = pack,
             allowExpansionModifiers = allowExpansionModifiers,
             cfruPolicy = cfruPolicy,
@@ -1194,6 +1288,7 @@ internal object TierBCalcInputs {
         )
         val defender = validateParticipant(
             input = request.defender,
+            profile = profile,
             pack = pack,
             allowExpansionModifiers = allowExpansionModifiers,
             cfruPolicy = cfruPolicy,
@@ -1222,6 +1317,7 @@ internal object TierBCalcInputs {
 
     private fun validateParticipant(
         input: CalcPokemonInput,
+        profile: RomHackProfile,
         pack: com.dualdex.pokemon.GameDataPack,
         allowExpansionModifiers: Boolean,
         cfruPolicy: CfruHackPolicy?,
@@ -1297,18 +1393,9 @@ internal object TierBCalcInputs {
         var cfruAbilityWireId = 0
         var cfruItem = cfruNoItem
         if (allowExpansionModifiers) {
-            if (input.abilityId != null && input.abilityId != 0) {
-                return refuse(CalcLimitation.TIER_B_MODIFIER_NOT_MODELLED)
-            }
-            canonicalAbility = canonicalExpansionAbility(input.ability)
+            canonicalAbility = resolveExpansionAbility(input, profile)
                 ?: return refuse(CalcLimitation.TIER_B_MODIFIER_NOT_MODELLED)
-            if (input.itemOutOfDomain ||
-                (input.itemId != null && input.itemId != 0) ||
-                (observed?.partyHeldItemId != null && observed.partyHeldItemId != 0)
-            ) {
-                return refuse(CalcLimitation.TIER_B_MODIFIER_NOT_MODELLED)
-            }
-            canonicalItem = canonicalExpansionItem(input.item)
+            canonicalItem = resolveExpansionItem(input, observed, pack)
                 ?: return refuse(CalcLimitation.TIER_B_MODIFIER_NOT_MODELLED)
         } else if (cfruPolicy != null) {
             cfruAbilityWireId = resolveCfruAbility(input, cfruPolicy, isAttacker)

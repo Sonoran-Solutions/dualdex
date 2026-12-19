@@ -1197,4 +1197,24 @@ open class LibretroCoreCoordinator(
     } catch (_: UnsatisfiedLinkError) { emptyList() }
       catch (_: Exception) { emptyList() }
 
+    /**
+     * Live Singles `gBattleMons` snapshot for verified non-H&S battle-capable ROM hacks
+     * (CFRU, pokeemerald-expansion Trio, and R.O.W.E. 2.1.9.1). Fails closed to
+     * [com.dualdex.pokemon.LiveBattlerStatus.UNAVAILABLE] on any error or unsupported game.
+     */
+    open fun readLiveBattlerState(
+        gameId: Int,
+        role: Int
+    ): com.dualdex.pokemon.LiveBattlerSnapshot = try {
+        executeExclusive(50L) {
+            onCoreThread {
+                com.dualdex.pokemon.PokemonBridge.readLiveBattlerFromCore(gameId, role)
+            }
+        }
+    } catch (_: UnsatisfiedLinkError) {
+        com.dualdex.pokemon.LiveBattlerSnapshot()
+    } catch (_: Exception) {
+        com.dualdex.pokemon.LiveBattlerSnapshot()
+    }
+
 }

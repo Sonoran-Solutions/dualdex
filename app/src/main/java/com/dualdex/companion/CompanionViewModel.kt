@@ -1027,6 +1027,12 @@ class CompanionViewModel(
     private val _enemyBattlerState = MutableStateFlow<BattlerRuntimeObservation?>(null)
     val enemyBattlerState: StateFlow<BattlerRuntimeObservation?> = _enemyBattlerState.asStateFlow()
 
+    private val _livePlayerBattler = MutableStateFlow<com.dualdex.pokemon.LiveBattlerSnapshot?>(null)
+    val livePlayerBattler: StateFlow<com.dualdex.pokemon.LiveBattlerSnapshot?> = _livePlayerBattler.asStateFlow()
+
+    private val _liveEnemyBattler = MutableStateFlow<com.dualdex.pokemon.LiveBattlerSnapshot?>(null)
+    val liveEnemyBattler: StateFlow<com.dualdex.pokemon.LiveBattlerSnapshot?> = _liveEnemyBattler.asStateFlow()
+
     private val _nuzlockeState = MutableStateFlow<NuzlockeRunState?>(null)
     val nuzlockeState: StateFlow<NuzlockeRunState?> = _nuzlockeState.asStateFlow()
 
@@ -1771,6 +1777,8 @@ class CompanionViewModel(
             _battleUiSnapshot.value = com.dualdex.battle.BattleUiSnapshot()
             if (_playerBattlerState.value != null) _playerBattlerState.value = null
             if (_enemyBattlerState.value != null) _enemyBattlerState.value = null
+            if (_livePlayerBattler.value != null) _livePlayerBattler.value = null
+            if (_liveEnemyBattler.value != null) _liveEnemyBattler.value = null
             if (_hnsBattlers.value.isNotEmpty()) _hnsBattlers.value = emptyList()
             if (_selectedHnsEnemyBattler.value != null) _selectedHnsEnemyBattler.value = null
             if (_challengeSettings.value != null) _challengeSettings.value = null
@@ -1894,6 +1902,8 @@ class CompanionViewModel(
             // through teardown, and the reader cannot serve stale gBattleMons words.
             if (_playerBattlerState.value != null) _playerBattlerState.value = null
             if (_enemyBattlerState.value != null) _enemyBattlerState.value = null
+            if (_livePlayerBattler.value != null) _livePlayerBattler.value = null
+            if (_liveEnemyBattler.value != null) _liveEnemyBattler.value = null
         }
 
         val loc = coreCoordinator.readPlayerLocation(gameId)
@@ -1946,12 +1956,29 @@ class CompanionViewModel(
                 com.dualdex.pokemon.hns.HnsBattlerRole.OPPONENT,
                 _enemyBattlerState
             )
+            if (gameId != HNS_GAME_ID) {
+                publishLiveBattlerState(
+                    gameId,
+                    com.dualdex.pokemon.LiveBattlerSnapshot.ROLE_PLAYER,
+                    _livePlayerBattler
+                )
+                publishLiveBattlerState(
+                    gameId,
+                    com.dualdex.pokemon.LiveBattlerSnapshot.ROLE_OPPONENT,
+                    _liveEnemyBattler
+                )
+            } else {
+                if (_livePlayerBattler.value != null) _livePlayerBattler.value = null
+                if (_liveEnemyBattler.value != null) _liveEnemyBattler.value = null
+            }
         } else {
             _hnsBattlers.value = emptyList()
             _selectedHnsEnemyBattler.value = null
             // The same unproven battle base feeds this reader, so it is not invoked either.
             if (_playerBattlerState.value != null) _playerBattlerState.value = null
             if (_enemyBattlerState.value != null) _enemyBattlerState.value = null
+            if (_livePlayerBattler.value != null) _livePlayerBattler.value = null
+            if (_liveEnemyBattler.value != null) _liveEnemyBattler.value = null
         }
 
         // Nuzlocke tracker: strictly fed from exact-verified live observations while enabled.
@@ -2089,6 +2116,20 @@ class CompanionViewModel(
         }
     }
 
+    /** Reads one side's live Singles gBattleMons snapshot for verified non-H&S hacks. */
+    private fun publishLiveBattlerState(
+        gameId: Int,
+        role: Int,
+        target: MutableStateFlow<com.dualdex.pokemon.LiveBattlerSnapshot?>
+    ) {
+        val state = coreCoordinator.readLiveBattlerState(gameId, role)
+        val next =
+            if (state.status != com.dualdex.pokemon.LiveBattlerStatus.UNAVAILABLE) state else null
+        if (next != target.value) {
+            target.value = next
+        }
+    }
+
     /**
      * Resolve a valid raw read through the active location strategy.
      *
@@ -2155,6 +2196,8 @@ class CompanionViewModel(
         }
         if (_playerBattlerState.value != null) _playerBattlerState.value = null
         if (_enemyBattlerState.value != null) _enemyBattlerState.value = null
+        if (_livePlayerBattler.value != null) _livePlayerBattler.value = null
+        if (_liveEnemyBattler.value != null) _liveEnemyBattler.value = null
         _playerLocation.value = null
         _resolvedLocation.value = null
         _locationUnavailableReason.value = null

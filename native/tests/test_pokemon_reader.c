@@ -8071,6 +8071,9 @@ static void test_pokedex_invalid_pointers_and_unsupported_games(void);
 static void test_rowe_player_party_valid_1_and_6_mons(void);
 static void test_rowe_player_party_empty_vs_failure_and_coherence(void);
 static void test_rowe_enemy_battle_and_location_fail_closed(void);
+static void test_live_battler_snapshot_cfru(void);
+static void test_live_battler_snapshot_expansion_trio(void);
+static void test_live_battler_snapshot_rowe_and_unsupported(void);
 
 int main(void) {
     printf("===================================================\n");
@@ -8241,6 +8244,11 @@ int main(void) {
     test_rowe_player_party_valid_1_and_6_mons();
     test_rowe_player_party_empty_vs_failure_and_coherence();
     test_rowe_enemy_battle_and_location_fail_closed();
+
+    // Live Singles gBattleMons snapshot reader (CFRU, Expansion Trio, R.O.W.E.).
+    test_live_battler_snapshot_cfru();
+    test_live_battler_snapshot_expansion_trio();
+    test_live_battler_snapshot_rowe_and_unsupported();
 
     printf("===================================================\n");
     printf("Results: %d Passed, %d Failed\n", g_tests_passed, g_tests_failed);
@@ -9363,4 +9371,359 @@ static void test_rowe_enemy_battle_and_location_fail_closed(void) {
 
     g_tests_passed++;
     printf(ANSI_GREEN "  [PASS] test_rowe_enemy_battle_and_location_fail_closed" ANSI_RESET "\n");
+}
+
+static void write_cfru_battle_mon(
+    uint8_t* ewram, const GameMemoryConfig* cfg, uint8_t battler, uint8_t side, uint8_t slot,
+    uint16_t species, uint16_t atk, uint16_t def, uint16_t spe, uint16_t spa, uint16_t spd,
+    uint16_t hp, uint16_t max_hp, uint8_t level, uint16_t item, uint8_t ability,
+    uint8_t t1, uint8_t t2, uint8_t t3, uint32_t status1, const uint8_t stages_1_to_7[7],
+    uint32_t pid, uint32_t otid
+) {
+    uint8_t* mon = ewram + cfg->battle_mons_offset + ((size_t)battler * cfg->battle_mons_size);
+    memset(mon, 0, cfg->battle_mons_size);
+    write16_le_t(mon + 0x00, species);
+    write16_le_t(mon + 0x02, atk);
+    write16_le_t(mon + 0x04, def);
+    write16_le_t(mon + 0x06, spe);
+    write16_le_t(mon + 0x08, spa);
+    write16_le_t(mon + 0x0A, spd);
+    mon[0x18] = t3;
+    memcpy(mon + 0x19, stages_1_to_7, 7);
+    mon[0x20] = ability;
+    mon[0x21] = t1;
+    mon[0x22] = t2;
+    write16_le_t(mon + 0x28, hp);
+    mon[0x2A] = level;
+    write16_le_t(mon + 0x2C, max_hp);
+    write16_le_t(mon + 0x2E, item);
+    write32_le_t(mon + 0x48, pid);
+    write32_le_t(mon + 0x4C, status1);
+    write32_le_t(mon + 0x54, otid);
+
+    uint32_t party_base = side ? cfg->enemy_party_offset : cfg->player_party_offset;
+    uint8_t* party = ewram + party_base + ((size_t)slot * sizeof(RawGbaPokemon));
+    memset(party, 0, sizeof(RawGbaPokemon));
+    write32_le_t(party + 0x00, pid);
+    write32_le_t(party + 0x04, otid);
+}
+
+static void write_expansion_battle_mon(
+    uint8_t* ewram, const GameMemoryConfig* cfg, uint8_t battler, uint8_t side, uint8_t slot,
+    uint16_t raw_species, uint16_t atk, uint16_t def, uint16_t spe, uint16_t spa, uint16_t spd,
+    uint16_t hp, uint16_t max_hp, uint8_t level, uint16_t item, uint16_t ability,
+    uint8_t t1, uint8_t t2, uint8_t t3, uint32_t status1, const uint8_t stages_1_to_7[7],
+    uint32_t pid, uint32_t otid
+) {
+    uint8_t* mon = ewram + cfg->battle_mons_offset + ((size_t)battler * cfg->battle_mons_size);
+    memset(mon, 0, cfg->battle_mons_size);
+    write16_le_t(mon + 0x00, raw_species);
+    write16_le_t(mon + 0x02, atk);
+    write16_le_t(mon + 0x04, def);
+    write16_le_t(mon + 0x06, spe);
+    write16_le_t(mon + 0x08, spa);
+    write16_le_t(mon + 0x0A, spd);
+    mon[0x18] = 6u;
+    memcpy(mon + 0x19, stages_1_to_7, 7);
+    write16_le_t(mon + 0x20, ability);
+    mon[0x22] = t1;
+    mon[0x23] = t2;
+    mon[0x24] = t3;
+    write16_le_t(mon + 0x2A, hp);
+    mon[0x2C] = level;
+    write16_le_t(mon + 0x2E, max_hp);
+    write16_le_t(mon + 0x30, item);
+    write32_le_t(mon + 0x4C, pid);
+    write32_le_t(mon + 0x50, status1);
+    write32_le_t(mon + 0x58, otid);
+
+    uint32_t party_base = side ? cfg->enemy_party_offset : cfg->player_party_offset;
+    uint8_t* party = ewram + party_base + ((size_t)slot * sizeof(RawGbaPokemon));
+    memset(party, 0, sizeof(RawGbaPokemon));
+    write32_le_t(party + 0x00, pid);
+    write32_le_t(party + 0x04, otid);
+}
+
+static void test_live_battler_snapshot_cfru(void) {
+    printf("Running test_live_battler_snapshot_cfru...\n");
+    static const struct { GbaGameId id; uint32_t single_flags; } cases[] = {
+        { GAME_UNBOUND,         0x4u },
+        { GAME_RADICAL_RED,     0xCu },
+        { GAME_POKEMON_ODYSSEY, 0x4u },
+    };
+    const uint8_t p_stages[7] = { 8, 6, 7, 5, 6, 6, 6 }; /* +2 Atk, +1 Spe, -1 SpA */
+    const uint8_t e_stages[7] = { 6, 5, 6, 6, 6, 6, 6 }; /* -1 Def */
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        static FakeGba gba;
+        fake_gba_init(&gba, true, true);
+        const GameMemoryConfig* cfg = pokemon_get_game_config(cases[i].id);
+        TEST_ASSERT(cfg != NULL, "CFRU config required");
+
+        const uint32_t inb_off = (cfg->main_struct_gba_address - 0x03000000u) + cfg->main_in_battle_byte_offset;
+        gba.iwram[inb_off] = (uint8_t)(1u << cfg->main_in_battle_bit);
+        gba.ewram[cfg->battlers_count_offset] = 2u;
+        write32_le_t(gba.ewram + cfg->battle_type_flags_offset, cases[i].single_flags);
+        gba.ewram[cfg->battle_outcome_offset] = 0u;
+        gba.ewram[cfg->absent_battler_flags_offset] = 0u;
+        gba.ewram[cfg->battler_positions_offset + 0] = 0u;
+        gba.ewram[cfg->battler_positions_offset + 1] = 1u;
+        write16_le_t(gba.ewram + cfg->battler_party_indexes_offset + 0, 1u);
+        write16_le_t(gba.ewram + cfg->battler_party_indexes_offset + 2, 0u);
+
+        write_cfru_battle_mon(gba.ewram, cfg, 0, 0, 1,
+                              6, 120, 95, 118, 130, 100, 140, 160, 50, 176, 66,
+                              10, 2, 20, 0x10u, p_stages, 0x11223344u, 0x55667788u);
+        write_cfru_battle_mon(gba.ewram, cfg, 1, 1, 0,
+                              9, 98, 115, 92, 105, 122, 155, 155, 50, 494, 47,
+                              11, 11, 20, 0u, e_stages, 0xAABBCCDDu, 0x12345678u);
+
+        LiveBattlerSnapshot p_snap, e_snap;
+        TEST_ASSERT(pokemon_read_live_battler_state_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram),
+                                                        cfg, LIVE_BATTLER_ROLE_PLAYER, &p_snap),
+                    "CFRU active Singles player snapshot must succeed");
+        TEST_ASSERT(p_snap.status == LIVE_BATTLER_OBSERVED && p_snap.battler_index == 0 && p_snap.party_slot == 1 &&
+                    p_snap.battlers_count == 2 && p_snap.type_encoding == LIVE_BATTLER_TYPES_CFRU &&
+                    p_snap.species == 6 && p_snap.attack == 120 && p_snap.defense == 95 && p_snap.speed == 118 &&
+                    p_snap.sp_attack == 130 && p_snap.sp_defense == 100 && p_snap.hp == 140 && p_snap.max_hp == 160 &&
+                    p_snap.level == 50 && p_snap.item == 176 && p_snap.ability == 66 &&
+                    p_snap.types[0] == 10 && p_snap.types[1] == 2 && p_snap.types[2] == 20 &&
+                    p_snap.status1 == 0x10u && p_snap.stat_stages[0] == 0 && p_snap.stat_stages[1] == 2 &&
+                    p_snap.stat_stages[3] == 1 && p_snap.stat_stages[4] == -1 &&
+                    p_snap.personality == 0x11223344u && p_snap.ot_id == 0x55667788u,
+                    "CFRU player snapshot fields must match exact 0x58 BattlePokemon layout");
+
+        TEST_ASSERT(pokemon_read_live_battler_state_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram),
+                                                        cfg, LIVE_BATTLER_ROLE_OPPONENT, &e_snap),
+                    "CFRU active Singles opponent snapshot must succeed");
+        TEST_ASSERT(e_snap.status == LIVE_BATTLER_OBSERVED && e_snap.battler_index == 1 && e_snap.party_slot == 0 &&
+                    e_snap.species == 9 && e_snap.item == 494 && e_snap.ability == 47 &&
+                    e_snap.types[0] == 11 && e_snap.types[1] == 11 && e_snap.types[2] == 20 &&
+                    e_snap.stat_stages[2] == -1,
+                    "CFRU opponent snapshot fields must match exact 0x58 BattlePokemon layout");
+
+        // Absent/fainted opponent fails closed as UNAVAILABLE.
+        gba.ewram[cfg->absent_battler_flags_offset] = 0x02u;
+        TEST_ASSERT(!pokemon_read_live_battler_state_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram),
+                                                         cfg, LIVE_BATTLER_ROLE_OPPONENT, &e_snap) &&
+                    e_snap.status == LIVE_BATTLER_UNAVAILABLE,
+                    "CFRU absent opponent must fail closed as UNAVAILABLE");
+        gba.ewram[cfg->absent_battler_flags_offset] = 0u;
+
+        // Invalid stage byte (> 12) fails closed.
+        gba.ewram[cfg->battle_mons_offset + 0x19u] = 13u;
+        TEST_ASSERT(!pokemon_read_live_battler_state_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram),
+                                                         cfg, LIVE_BATTLER_ROLE_PLAYER, &p_snap) &&
+                    p_snap.status == LIVE_BATTLER_UNAVAILABLE,
+                    "CFRU out-of-range stat stage must fail closed");
+        gba.ewram[cfg->battle_mons_offset + 0x19u] = 8u;
+
+        // PID mismatch fails closed.
+        write32_le_t(gba.ewram + cfg->battle_mons_offset + 0x48u, 0xDEADBEEFu);
+        TEST_ASSERT(!pokemon_read_live_battler_state_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram),
+                                                         cfg, LIVE_BATTLER_ROLE_PLAYER, &p_snap) &&
+                    p_snap.status == LIVE_BATTLER_UNAVAILABLE,
+                    "CFRU PID mismatch must fail closed");
+        write32_le_t(gba.ewram + cfg->battle_mons_offset + 0x48u, 0x11223344u);
+
+        // Stale post-exit (gMain.inBattle = 0) fails closed even with intact gBattleMons.
+        gba.iwram[inb_off] = 0u;
+        TEST_ASSERT(!pokemon_read_live_battler_state_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram),
+                                                         cfg, LIVE_BATTLER_ROLE_PLAYER, &p_snap) &&
+                    p_snap.status == LIVE_BATTLER_UNAVAILABLE,
+                    "CFRU inactive gMain.inBattle must suppress stale gBattleMons");
+    }
+
+    // Unbound captured two-opponent Double battle (0x20000D, battlersCount=4) -> AMBIGUOUS.
+    {
+        static FakeGba gba;
+        fake_gba_init(&gba, true, true);
+        const GameMemoryConfig* cfg = pokemon_get_game_config(GAME_UNBOUND);
+        const uint32_t inb_off = (cfg->main_struct_gba_address - 0x03000000u) + cfg->main_in_battle_byte_offset;
+        gba.iwram[inb_off] = (uint8_t)(1u << cfg->main_in_battle_bit);
+        gba.ewram[cfg->battlers_count_offset] = 4u;
+        write32_le_t(gba.ewram + cfg->battle_type_flags_offset, 0x20000Du);
+        gba.ewram[cfg->absent_battler_flags_offset] = 0u;
+        for (uint8_t b = 0; b < 4; b++) {
+            const uint8_t side = b & 1u;
+            const uint8_t slot = (b == 3) ? 3u : (b / 2u);
+            gba.ewram[cfg->battler_positions_offset + b] = b;
+            write16_le_t(gba.ewram + cfg->battler_party_indexes_offset + b * 2, slot);
+            write_cfru_battle_mon(gba.ewram, cfg, b, side, slot,
+                                  (uint16_t)(25 + b), 80, 70, 90, 85, 75, 100, 100, 40, 0, 0,
+                                  13, 13, 20, 0u, e_stages, 0x2000u + b, 0x3000u + b);
+        }
+        LiveBattlerSnapshot snap;
+        TEST_ASSERT(!pokemon_read_live_battler_state_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram),
+                                                         cfg, LIVE_BATTLER_ROLE_PLAYER, &snap) &&
+                    snap.status == LIVE_BATTLER_AMBIGUOUS && snap.battlers_count == 4u,
+                    "Unbound 4-battler Double must report LIVE_BATTLER_AMBIGUOUS with battlers_count=4");
+    }
+
+    g_tests_passed++;
+    printf(ANSI_GREEN "  [PASS] test_live_battler_snapshot_cfru" ANSI_RESET "\n");
+}
+
+static void test_live_battler_snapshot_expansion_trio(void) {
+    printf("Running test_live_battler_snapshot_expansion_trio...\n");
+    static const GbaGameId games[] = {
+        GAME_EMERALD_IMPERIUM,
+        GAME_EMERALD_SEAGLASS,
+        GAME_POKEMON_LAZARUS,
+    };
+    const uint8_t p_stages[7] = { 7, 6, 6, 8, 6, 6, 6 }; /* +1 Atk, +2 SpA */
+    const uint8_t e_stages[7] = { 6, 6, 5, 6, 7, 6, 6 }; /* -1 Spe, +1 SpD */
+
+    for (size_t i = 0; i < sizeof(games) / sizeof(games[0]); i++) {
+        static FakeGba gba;
+        fake_gba_init(&gba, true, true);
+        const GameMemoryConfig* cfg = pokemon_get_game_config(games[i]);
+        TEST_ASSERT(cfg != NULL, "Expansion Trio config required");
+
+        const uint32_t inb_off = (cfg->main_struct_gba_address - 0x03000000u) + cfg->main_in_battle_byte_offset;
+        gba.iwram[inb_off] = (uint8_t)(1u << cfg->main_in_battle_bit);
+        gba.ewram[cfg->battlers_count_offset] = 2u;
+        write32_le_t(gba.ewram + cfg->battle_type_flags_offset, 0x08u); /* trainer single */
+        gba.ewram[cfg->battle_outcome_offset] = 0u;
+        gba.ewram[cfg->absent_battler_flags_offset] = 0u;
+        gba.ewram[cfg->battler_positions_offset + 0] = 0u;
+        gba.ewram[cfg->battler_positions_offset + 1] = 1u;
+        write16_le_t(gba.ewram + cfg->battler_party_indexes_offset + 0, 2u);
+        write16_le_t(gba.ewram + cfg->battler_party_indexes_offset + 2, 1u);
+
+        write_expansion_battle_mon(gba.ewram, cfg, 0, 0, 2,
+                                   4, 68, 52, 74, 71, 58, 70, 82, 25, 220, 66,
+                                   11, 11, 10, 0u, p_stages, 0x10203040u, 0x50607080u);
+        write_expansion_battle_mon(gba.ewram, cfg, 1, 1, 1,
+                                   7, 56, 70, 48, 60, 68, 84, 84, 25, 0, 67,
+                                   12, 12, 10, 0x10u, e_stages, 0x90A0B0C0u, 0x01020304u);
+
+        LiveBattlerSnapshot p_snap, e_snap;
+        TEST_ASSERT(pokemon_read_live_battler_state_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram),
+                                                        cfg, LIVE_BATTLER_ROLE_PLAYER, &p_snap),
+                    "Expansion Trio player snapshot must succeed");
+        TEST_ASSERT(p_snap.status == LIVE_BATTLER_OBSERVED && p_snap.party_slot == 2 &&
+                    p_snap.type_encoding == LIVE_BATTLER_TYPES_EXPANSION_1BASED &&
+                    p_snap.species == 4 && p_snap.ability == 66 && p_snap.item == 220 &&
+                    p_snap.types[0] == 11 && p_snap.types[1] == 11 && p_snap.types[2] == 10 &&
+                    p_snap.hp == 70 && p_snap.max_hp == 82 && p_snap.level == 25 &&
+                    p_snap.stat_stages[1] == 1 && p_snap.stat_stages[4] == 2,
+                    "Expansion Trio player snapshot fields must match exact 0x60 layout");
+
+        TEST_ASSERT(pokemon_read_live_battler_state_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram),
+                                                        cfg, LIVE_BATTLER_ROLE_OPPONENT, &e_snap),
+                    "Expansion Trio opponent snapshot must succeed");
+        TEST_ASSERT(e_snap.status == LIVE_BATTLER_OBSERVED && e_snap.party_slot == 1 &&
+                    e_snap.species == 7 && e_snap.ability == 67 && e_snap.status1 == 0x10u &&
+                    e_snap.stat_stages[3] == -1 && e_snap.stat_stages[5] == 1,
+                    "Expansion Trio opponent snapshot fields must match exact 0x60 layout");
+
+        // Doubles (battlers_count = 4, BATTLE_TYPE_DOUBLE = 1) -> AMBIGUOUS.
+        gba.ewram[cfg->battlers_count_offset] = 4u;
+        write32_le_t(gba.ewram + cfg->battle_type_flags_offset, 0x09u);
+        gba.ewram[cfg->battler_positions_offset + 2] = 2u;
+        gba.ewram[cfg->battler_positions_offset + 3] = 3u;
+        write16_le_t(gba.ewram + cfg->battler_party_indexes_offset + 4, 0u);
+        write16_le_t(gba.ewram + cfg->battler_party_indexes_offset + 6, 0u);
+        TEST_ASSERT(!pokemon_read_live_battler_state_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram),
+                                                         cfg, LIVE_BATTLER_ROLE_PLAYER, &p_snap) &&
+                    p_snap.status == LIVE_BATTLER_AMBIGUOUS && p_snap.battlers_count == 4u,
+                    "Expansion Trio Doubles must report LIVE_BATTLER_AMBIGUOUS");
+
+        // Non-zero battle_outcome (ENDING) fails closed as UNAVAILABLE.
+        gba.ewram[cfg->battlers_count_offset] = 2u;
+        write32_le_t(gba.ewram + cfg->battle_type_flags_offset, 0x08u);
+        gba.ewram[cfg->battle_outcome_offset] = 1u;
+        TEST_ASSERT(!pokemon_read_live_battler_state_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram),
+                                                         cfg, LIVE_BATTLER_ROLE_PLAYER, &p_snap) &&
+                    p_snap.status == LIVE_BATTLER_UNAVAILABLE,
+                    "Expansion Trio ENDING battle must fail closed as UNAVAILABLE");
+    }
+
+    g_tests_passed++;
+    printf(ANSI_GREEN "  [PASS] test_live_battler_snapshot_expansion_trio" ANSI_RESET "\n");
+}
+
+static void test_live_battler_snapshot_rowe_and_unsupported(void) {
+    printf("Running test_live_battler_snapshot_rowe_and_unsupported...\n");
+    static FakeGba gba;
+    fake_gba_init(&gba, true, true);
+    const GameMemoryConfig* cfg = pokemon_get_game_config(GAME_ROWE_2_1_9_1);
+    TEST_ASSERT(cfg != NULL, "R.O.W.E. config required");
+
+    const uint32_t inb_off = (cfg->main_struct_gba_address - 0x03000000u) + cfg->main_in_battle_byte_offset;
+    gba.iwram[inb_off] = (uint8_t)(1u << cfg->main_in_battle_bit);
+    gba.ewram[cfg->battlers_count_offset] = 2u;
+    write32_le_t(gba.ewram + cfg->battle_type_flags_offset, 0x00u);
+    gba.ewram[cfg->battle_outcome_offset] = 0u;
+    gba.ewram[cfg->absent_battler_flags_offset] = 0u;
+    gba.ewram[cfg->battler_positions_offset + 0] = 0u;
+    gba.ewram[cfg->battler_positions_offset + 1] = 1u;
+    write16_le_t(gba.ewram + cfg->battler_party_indexes_offset + 0, 0u);
+    write16_le_t(gba.ewram + cfg->battler_party_indexes_offset + 2, 0u);
+
+    const uint8_t name[12] = { 0xC0, 0xFF, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    const uint16_t mv[4] = { 33, 45, 0, 0 };
+    const uint8_t pp[4] = { 35, 40, 0, 0 };
+    rowe_build_slot_76(gba.ewram + cfg->player_party_offset, 0x11112222u, 0x00010002u, name,
+                       1574, 0, 3, 1000, mv, pp, 0, 12, 34, 34, 24, 20, 21, 18, 19);
+    rowe_build_slot_76(gba.ewram + cfg->enemy_party_offset, 0x33334444u, 0x00030004u, name,
+                       263, 0, 0, 125, mv, pp, 0, 5, 18, 18, 10, 11, 12, 9, 10);
+
+    // R.O.W.E. species word carries upper 5 flag bits (0x0E26 & 0x07FF == 1574) and 0-based types (12=Grass, 9=Mystery).
+    const uint8_t stages[7] = { 6, 7, 6, 6, 6, 6, 6 };
+    uint8_t* bm0 = gba.ewram + cfg->battle_mons_offset;
+    memset(bm0, 0, 0x60);
+    write16_le_t(bm0 + 0x00, (uint16_t)(1574u | 0x0800u));
+    write16_le_t(bm0 + 0x02, 24); write16_le_t(bm0 + 0x04, 20); write16_le_t(bm0 + 0x06, 21);
+    write16_le_t(bm0 + 0x08, 18); write16_le_t(bm0 + 0x0A, 19);
+    bm0[0x18] = 6u; memcpy(bm0 + 0x19, stages, 7);
+    write16_le_t(bm0 + 0x20, 181u); /* Tough Claws */
+    bm0[0x22] = 12u; bm0[0x23] = 12u; bm0[0x24] = 9u; /* Grass, Grass, Mystery */
+    write16_le_t(bm0 + 0x2A, 34); bm0[0x2C] = 12; write16_le_t(bm0 + 0x2E, 34); write16_le_t(bm0 + 0x30, 0);
+    write32_le_t(bm0 + 0x4C, 0x11112222u); write32_le_t(bm0 + 0x50, 0u); write32_le_t(bm0 + 0x58, 0x00010002u);
+
+    uint8_t* bm1 = gba.ewram + cfg->battle_mons_offset + 0x60u;
+    memset(bm1, 0, 0x60);
+    write16_le_t(bm1 + 0x00, 263u);
+    write16_le_t(bm1 + 0x02, 10); write16_le_t(bm1 + 0x04, 11); write16_le_t(bm1 + 0x06, 12);
+    write16_le_t(bm1 + 0x08, 9); write16_le_t(bm1 + 0x0A, 10);
+    bm1[0x18] = 6u; memcpy(bm1 + 0x19, stages, 7);
+    write16_le_t(bm1 + 0x20, 47u); /* Thick Fat */
+    bm1[0x22] = 0u; bm1[0x23] = 0u; bm1[0x24] = 9u; /* Normal, Normal, Mystery */
+    write16_le_t(bm1 + 0x2A, 18); bm1[0x2C] = 5; write16_le_t(bm1 + 0x2E, 18); write16_le_t(bm1 + 0x30, 0);
+    write32_le_t(bm1 + 0x4C, 0x33334444u); write32_le_t(bm1 + 0x50, 0u); write32_le_t(bm1 + 0x58, 0x00030004u);
+
+    LiveBattlerSnapshot p_snap, e_snap;
+    TEST_ASSERT(pokemon_read_live_battler_state_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram),
+                                                    cfg, LIVE_BATTLER_ROLE_PLAYER, &p_snap) &&
+                p_snap.status == LIVE_BATTLER_OBSERVED && p_snap.species == 1574u &&
+                p_snap.type_encoding == LIVE_BATTLER_TYPES_ROWE_0BASED &&
+                p_snap.types[0] == 12u && p_snap.types[1] == 12u && p_snap.types[2] == 9u &&
+                p_snap.ability == 181u && p_snap.stat_stages[2] == 1,
+                "R.O.W.E. live player snapshot must mask species:11 and decode 0-based types");
+    TEST_ASSERT(pokemon_read_live_battler_state_gba(fake_gba_read, &gba.table, gba.ewram, sizeof(gba.ewram),
+                                                    cfg, LIVE_BATTLER_ROLE_OPPONENT, &e_snap) &&
+                e_snap.status == LIVE_BATTLER_OBSERVED && e_snap.species == 263u &&
+                e_snap.types[0] == 0u && e_snap.types[1] == 0u && e_snap.types[2] == 9u &&
+                e_snap.ability == 47u,
+                "R.O.W.E. live opponent snapshot must succeed");
+
+    // Unsupported games (H&S, Vanilla, GS Chronicles without battle_mons_offset, UNKNOWN) must fail closed without touching memory.
+    const GbaGameId unsupported[] = {
+        GAME_HEART_AND_SOUL, GAME_FIRERED, GAME_EMERALD, GAME_LEAFGREEN,
+        GAME_RUBY, GAME_SAPPHIRE, GAME_GS_CHRONICLES, GAME_UNKNOWN,
+    };
+    for (size_t i = 0; i < sizeof(unsupported) / sizeof(unsupported[0]); i++) {
+        unsigned reads = 0;
+        LiveBattlerSnapshot s;
+        TEST_ASSERT(!pokemon_read_live_battler_state_gba(count_pc_read, &reads, gba.ewram, sizeof(gba.ewram),
+                                                         pokemon_get_game_config(unsupported[i]),
+                                                         LIVE_BATTLER_ROLE_PLAYER, &s) &&
+                    s.status == LIVE_BATTLER_UNAVAILABLE && reads == 0,
+                    "Unsupported/H&S/Vanilla layouts must fail closed without calling read callback");
+    }
+
+    g_tests_passed++;
+    printf(ANSI_GREEN "  [PASS] test_live_battler_snapshot_rowe_and_unsupported" ANSI_RESET "\n");
 }

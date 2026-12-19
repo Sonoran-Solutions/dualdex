@@ -2193,6 +2193,112 @@ static void test_rowe_live_battle_ui_and_pc_box_fixtures(void) {
     checks++;
 }
 
+static void test_live_battler_snapshot_replay(void) {
+    /* Verify live Singles gBattleMons snapshots across CFRU, Expansion Trio, and R.O.W.E. */
+    const GameMemoryConfig* cfru = pokemon_get_game_config(GAME_UNBOUND);
+    const GameMemoryConfig* exp  = pokemon_get_game_config(GAME_EMERALD_IMPERIUM);
+    const GameMemoryConfig* rowe = pokemon_get_game_config(GAME_ROWE_2_1_9_1);
+    CHECK(cfru && exp && rowe);
+
+    /* 1. CFRU (Unbound 0x58) active Singles + post-exit suppression */
+    memset(ewram, 0, sizeof(ewram));
+    memset(iwram, 0, sizeof(iwram));
+    iwram[(cfru->main_struct_gba_address - 0x03000000u) + cfru->main_in_battle_byte_offset] =
+        (uint8_t)(1u << cfru->main_in_battle_bit);
+    ewram[cfru->battlers_count_offset] = 2u;
+    put32(ewram + cfru->battle_type_flags_offset, 0x4u);
+    ewram[cfru->absent_battler_flags_offset] = 0u;
+    ewram[cfru->battler_positions_offset + 0] = 0u;
+    ewram[cfru->battler_positions_offset + 1] = 1u;
+    put16(ewram + cfru->battler_party_indexes_offset + 0, 0u);
+    put16(ewram + cfru->battler_party_indexes_offset + 2, 0u);
+    for (uint8_t b = 0; b < 2; b++) {
+        uint8_t* m = ewram + cfru->battle_mons_offset + b * 0x58u;
+        put16(m + 0x00, b == 0 ? 6u : 9u);
+        put16(m + 0x02, 110u); put16(m + 0x04, 90u); put16(m + 0x06, 100u);
+        put16(m + 0x08, 120u); put16(m + 0x0A, 95u);
+        m[0x18] = 20u;
+        for (size_t s = 0x19; s < 0x20; s++) m[s] = 6u;
+        m[0x20] = b == 0 ? 66u : 67u;
+        m[0x21] = b == 0 ? 10u : 11u;
+        m[0x22] = b == 0 ? 2u  : 11u;
+        put16(m + 0x28, 150u); m[0x2A] = 50u; put16(m + 0x2C, 150u); put16(m + 0x2E, 176u);
+        put32(m + 0x48, 0x11110000u + b); put32(m + 0x54, 0x22220000u + b);
+        uint8_t* party = ewram + (b == 0 ? cfru->player_party_offset : cfru->enemy_party_offset);
+        put32(party + 0x00, 0x11110000u + b); put32(party + 0x04, 0x22220000u + b);
+    }
+    unbound_load();
+    const uint8_t* mem = memory_fixture_ewram(&fixture);
+    CHECK(mem != NULL);
+    LiveBattlerSnapshot p_snap, e_snap;
+    CHECK(pokemon_read_live_battler_state_gba(memory_fixture_read, &fixture, mem, sizeof(ewram),
+                                              cfru, LIVE_BATTLER_ROLE_PLAYER, &p_snap) &&
+          p_snap.status == LIVE_BATTLER_OBSERVED && p_snap.species == 6u &&
+          p_snap.ability == 66u && p_snap.item == 176u && p_snap.type_encoding == LIVE_BATTLER_TYPES_CFRU);
+    CHECK(pokemon_read_live_battler_state_gba(memory_fixture_read, &fixture, mem, sizeof(ewram),
+                                              cfru, LIVE_BATTLER_ROLE_OPPONENT, &e_snap) &&
+          e_snap.status == LIVE_BATTLER_OBSERVED && e_snap.species == 9u && e_snap.ability == 67u);
+    iwram[(cfru->main_struct_gba_address - 0x03000000u) + cfru->main_in_battle_byte_offset] = 0u;
+    unbound_load();
+    mem = memory_fixture_ewram(&fixture);
+    CHECK(!pokemon_read_live_battler_state_gba(memory_fixture_read, &fixture, mem, sizeof(ewram),
+                                               cfru, LIVE_BATTLER_ROLE_PLAYER, &p_snap) &&
+          p_snap.status == LIVE_BATTLER_UNAVAILABLE);
+
+    /* 2. Expansion Trio (Emerald Imperium 0x60) active Singles + Doubles AMBIGUOUS */
+    memset(ewram, 0, sizeof(ewram));
+    memset(iwram, 0, sizeof(iwram));
+    iwram[(exp->main_struct_gba_address - 0x03000000u) + exp->main_in_battle_byte_offset] =
+        (uint8_t)(1u << exp->main_in_battle_bit);
+    ewram[exp->battlers_count_offset] = 2u;
+    put32(ewram + exp->battle_type_flags_offset, 0x08u);
+    ewram[exp->battler_positions_offset + 0] = 0u;
+    ewram[exp->battler_positions_offset + 1] = 1u;
+    put16(ewram + exp->battler_party_indexes_offset + 0, 0u);
+    put16(ewram + exp->battler_party_indexes_offset + 2, 0u);
+    for (uint8_t b = 0; b < 2; b++) {
+        uint8_t* m = ewram + exp->battle_mons_offset + b * 0x60u;
+        put16(m + 0x00, b == 0 ? 4u : 7u);
+        put16(m + 0x02, 60u); put16(m + 0x04, 55u); put16(m + 0x06, 65u);
+        put16(m + 0x08, 70u); put16(m + 0x0A, 58u);
+        for (size_t s = 0x18; s < 0x20; s++) m[s] = 6u;
+        put16(m + 0x20, b == 0 ? 66u : 67u);
+        m[0x22] = b == 0 ? 11u : 12u; m[0x23] = m[0x22]; m[0x24] = 10u;
+        put16(m + 0x2A, 80u); m[0x2C] = 25u; put16(m + 0x2E, 80u); put16(m + 0x30, 0u);
+        put32(m + 0x4C, 0x33330000u + b); put32(m + 0x58, 0x44440000u + b);
+        uint8_t* party = ewram + (b == 0 ? exp->player_party_offset : exp->enemy_party_offset);
+        put32(party + 0x00, 0x33330000u + b); put32(party + 0x04, 0x44440000u + b);
+    }
+    unbound_load();
+    mem = memory_fixture_ewram(&fixture);
+    CHECK(pokemon_read_live_battler_state_gba(memory_fixture_read, &fixture, mem, sizeof(ewram),
+                                              exp, LIVE_BATTLER_ROLE_PLAYER, &p_snap) &&
+          p_snap.status == LIVE_BATTLER_OBSERVED && p_snap.species == 4u &&
+          p_snap.type_encoding == LIVE_BATTLER_TYPES_EXPANSION_1BASED);
+    ewram[exp->battlers_count_offset] = 4u;
+    put32(ewram + exp->battle_type_flags_offset, 0x09u);
+    ewram[exp->battler_positions_offset + 2] = 2u;
+    ewram[exp->battler_positions_offset + 3] = 3u;
+    put16(ewram + exp->battler_party_indexes_offset + 4, 1u);
+    put16(ewram + exp->battler_party_indexes_offset + 6, 1u);
+    unbound_load();
+    mem = memory_fixture_ewram(&fixture);
+    CHECK(!pokemon_read_live_battler_state_gba(memory_fixture_read, &fixture, mem, sizeof(ewram),
+                                               exp, LIVE_BATTLER_ROLE_PLAYER, &p_snap) &&
+          p_snap.status == LIVE_BATTLER_AMBIGUOUS && p_snap.battlers_count == 4u);
+
+    /* 3. H&S and Vanilla fail closed as UNAVAILABLE */
+    CHECK(!pokemon_read_live_battler_state_gba(memory_fixture_read, &fixture, mem, sizeof(ewram),
+                                               pokemon_get_game_config(GAME_HEART_AND_SOUL),
+                                               LIVE_BATTLER_ROLE_PLAYER, &p_snap) &&
+          p_snap.status == LIVE_BATTLER_UNAVAILABLE);
+    CHECK(!pokemon_read_live_battler_state_gba(memory_fixture_read, &fixture, mem, sizeof(ewram),
+                                               pokemon_get_game_config(GAME_EMERALD),
+                                               LIVE_BATTLER_ROLE_PLAYER, &p_snap) &&
+          p_snap.status == LIVE_BATTLER_UNAVAILABLE);
+    checks++;
+}
+
 int main(int argc, char** argv) {
     if (argc == 5 && strcmp(argv[1], "--replay") == 0) {
         GbaGameId game = strcmp(argv[2], "firered") == 0 ? GAME_FIRERED :
@@ -2221,7 +2327,7 @@ int main(int argc, char** argv) {
     CHECK(atexit(cleanup) == 0);
     regions[0] = (MemoryFixtureRegion){DUALDEX_GBA_EWRAM_BASE, ewram_path};
     regions[1] = (MemoryFixtureRegion){DUALDEX_GBA_IWRAM_BASE, iwram_path};
-    test_replay(); test_bad_content(); test_pointers(); test_loading(); test_unsupported(); test_pc_box_replay(); test_vanilla_battle_ui_and_lifecycle(); test_wave2_vanilla_inplace_replay(); test_wave2_expansion_replay(); test_unbound_battle_and_location_fixtures(); test_wave2_cfru_pack_fixtures(); test_cfru_live_battle_fixtures(); test_cfru_25box_pc_box_replay(); test_hns_pc_box_replay(); test_rowe_live_battle_ui_and_pc_box_fixtures();
+    test_replay(); test_bad_content(); test_pointers(); test_loading(); test_unsupported(); test_pc_box_replay(); test_vanilla_battle_ui_and_lifecycle(); test_wave2_vanilla_inplace_replay(); test_wave2_expansion_replay(); test_unbound_battle_and_location_fixtures(); test_wave2_cfru_pack_fixtures(); test_cfru_live_battle_fixtures(); test_cfru_25box_pc_box_replay(); test_hns_pc_box_replay(); test_rowe_live_battle_ui_and_pc_box_fixtures(); test_live_battler_snapshot_replay();
     printf("Memory fixture replay: %u replay/rejection cases passed (all synthetic, ROM-free).\n", checks);
     return 0;
 }

@@ -11,13 +11,15 @@
     "Battle lifecycle and BattlePokemon layout: docs/UNBOUND_BATTLE_LIFECYCLE_EVIDENCE.md.",
     "SaveBlock1: fixed base, the pointer must match exactly, docs/UNBOUND_LOCATION_EVIDENCE.md.",
     "PC storage: CFRU 25-box x 30-slot x 58-byte 4-segment CompressedPokemon (DecompressPokemon 0x08a0478c, gBoxPtrTable 0x08a6cb2c), docs/UNBOUND_PC_BOX_EVIDENCE.md.",
+    "Battle UI & cursors: 2-boot (jitter=0,60) live capture via pokemon_read_battle_ui_gba (gBattleMainFunc 0x03004F84, gBattlerControllerFuncs 0x03004FE0, cursors 0x02023FF8/0x02023FFC, callbacks 0x08014041/0x080155C9/0x0802E439/0x0802EA11/0x08030611), docs/CFRU_LIVE_BATTLE_EVIDENCE.md.",
     "Exact ROM SHA-256 7aa25bbf568f7cfcf6ee1cf2e9e6ff637350b3d0705c2375cabb6baa7d9739f7 (app/src/main/assets/profiles/unbound.json)."
   ],
   "notes": [
     "PC storage uses CFRU 25-box x 30-slot x 58-byte CompressedPokemon across 4 fixed EWRAM segments (0..18 @ 0x02029318, 19..21 @ 0x0203CB44, 22..23 @ 0x02027434, 24 @ 0x02024638).",
     "CFRU on FireRed: player party, party counts, BattlePokemon size (0x58), hp (+0x28) and statStages",
     "(+0x18) are inherited unchanged from firered_rev0. Unbound's +0x18 is type3; stages 1..7 are at",
-    "+0x19..0x1F. The enemy count byte stays zero; only mapped opponent battlers establish occupancy."
+    "+0x19..0x1F. The enemy count byte stays zero; only mapped opponent battlers establish occupancy.",
+    "Read-only Battle UI callbacks and action/move cursors are 2-boot verified; interactive controls stay false."
   ],
   "fields": {
     "pokemon_storage_ptr_gba_address": {"gba": "0x03005010"},
@@ -48,6 +50,15 @@
     "main_struct_gba_address": {"gba": "0x030030F0"},
     "main_in_battle_byte_offset": "0x439",
     "main_in_battle_bit": 1,
+    "battle_main_func_gba_address": {"gba": "0x03004F84"},
+    "action_selection_func_ptr": {"gba": "0x08014041"},
+    "run_turn_actions_func_ptr": {"gba": "0x080155C9"},
+    "battler_controller_funcs_gba_address": {"gba": "0x03004FE0"},
+    "action_selection_cursor_gba_address": {"gba": "0x02023FF8"},
+    "move_selection_cursor_gba_address": {"gba": "0x02023FFC"},
+    "handle_input_choose_action_func_ptr": {"gba": "0x0802E439"},
+    "handle_input_choose_move_func_ptr": {"gba": "0x0802EA11"},
+    "controller_wait_for_string_func_ptr": {"gba": "0x08030611"},
     "save_block1_ptr_gba_address": {"gba": "0x03005008"},
     "save_block1_base_gba_address": {"gba": "0x0202552C"},
     "save_block1_aslr_range": 4,

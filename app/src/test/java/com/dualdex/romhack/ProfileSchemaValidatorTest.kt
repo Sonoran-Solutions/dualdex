@@ -163,18 +163,18 @@ class ProfileSchemaValidatorTest {
         for (uiId in listOf(
             "vanilla_emerald", "vanilla_leafgreen", "vanilla_ruby",
             "vanilla_sapphire", "emerald_legacy", "emerald_kaizo",
-            "emerald_imperium", "emerald_seaglass", "pokemon_lazarus", "rowe"
+            "emerald_imperium", "emerald_seaglass", "pokemon_lazarus", "rowe",
+            "unbound", "radical_red", "gs_chronicles", "pokemon_odyssey"
         )) {
             val unlocked = byId.getValue(uiId)
             assertTrue("$uiId battleStateReadVerified unlocked", unlocked.battleStateReadVerified)
             assertTrue("$uiId battleUiVerified unlocked", unlocked.battleUiVerified)
+            assertTrue("$uiId commandCursorVerified unlocked", unlocked.commandCursorVerified)
+            assertTrue("$uiId moveCursorVerified unlocked", unlocked.moveCursorVerified)
             assertFalse("$uiId must keep moveSelectionVerified=false", unlocked.moveSelectionVerified)
             assertFalse("$uiId must keep interactiveControlsVerified=false", unlocked.interactiveControlsVerified)
         }
-        for (guardedId in listOf("gs_chronicles")) {
-            val profile = byId.getValue(guardedId)
-            assertFalse("$guardedId must keep battleStateReadVerified=false", profile.battleStateReadVerified)
-        }
+        assertFalse("ghost_grey must keep battleStateReadVerified=false", byId.getValue("ghost_grey").battleStateReadVerified)
 
         val nativeIds = parseNativeGameIds(File(root, "native/include/pokemon_reader.h"))
         val gamedataDir = File(root, "gamedata/gen3")

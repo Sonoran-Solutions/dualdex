@@ -1323,7 +1323,7 @@ static void test_unbound_battle_and_location_fixtures(void) {
     CHECK(pokemon_read_battle_presence_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg) == 0);
     CHECK(pokemon_read_enemy_party_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &enemy) == 0);
     CHECK(!pokemon_read_battle_stat_stages_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, 1, stages));
-    CHECK(pokemon_read_battle_ui_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg) == 0);
+    CHECK(pokemon_read_battle_ui_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg) == 5);
     checks++;
 
     /* 5. Fail-closed transitions: unreadable IWRAM, pre-send-out species==0, stale PID mismatch,
@@ -1438,14 +1438,13 @@ static void test_wave2_cfru_pack_fixtures(void) {
         CHECK(loc.is_valid && loc.map_group == 3 && loc.map_num == 14 && loc.x == 12 && loc.y == 7);
         CHECK(!loc.is_indoors);
 
-        /* GS Chronicles battle globals are unverified -> fail closed. Radical Red and Odyssey declare
-         * the 2-boot-verified globals, so a clear gMain.inBattle reads as a known overworld. */
-        const bool battle_verified = (gid != GAME_GS_CHRONICLES);
+        /* All three Wave 2 CFRU games declare 2-boot-verified battle globals (and read-only Battle UI
+         * callbacks), so a clear gMain.inBattle reads as a known overworld with UI fail-closed (5). */
         BattleStateRaw battle;
         CHECK(pokemon_read_battle_lifecycle(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &battle) ==
-              (battle_verified ? BATTLE_LIFECYCLE_INACTIVE : BATTLE_LIFECYCLE_UNKNOWN));
-        CHECK(pokemon_read_battle_presence_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg) ==
-              (battle_verified ? 0 : 2));
+              BATTLE_LIFECYCLE_INACTIVE);
+        CHECK(pokemon_read_battle_presence_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg) == 0);
+        CHECK(pokemon_read_battle_ui_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg) == 5);
 
         /* PC Box: Odyssey reads 14x30x80; Radical Red & GS Chronicles read 25x30x58 4-segment CFRU. */
         PcBoxRawSnapshot pc;
@@ -1517,11 +1516,12 @@ static void pack_cfru_compressed_mon(
 }
 
 
-/* === CFRU live Singles battle replay (Unbound 2.1.1.1, Radical Red 4.10, Pokemon Odyssey 4.1) ===
- * Provenance: docs/CFRU_LIVE_BATTLE_EVIDENCE.md (2-boot headless captures, numbers only). All three
- * share the CFRU battle globals; gEnemyPartyCount (0x0202402A) stays 0 for the whole battle, and
- * gCurrentTurnActionNumber (0x02023BE2) walks 0 -> 1 -> 2 during a turn while gAbsentBattlerFlags
- * (0x02023D70) stays 0. Reading the turn counter as the absent mask would hide a live battler. */
+/* === CFRU live Singles battle & Battle UI replay (Unbound 2.1.1.1, Radical Red 4.10, GS Chronicles 2.7.6, Pokemon Odyssey 4.1) ===
+ * Provenance: docs/CFRU_LIVE_BATTLE_EVIDENCE.md (2-boot headless captures, numbers only). All four
+ * share the CFRU battle globals and FireRed Rev 0 Battle UI globals/callbacks; gEnemyPartyCount
+ * (0x0202402A) stays 0 for the whole battle, and gCurrentTurnActionNumber (0x02023BE2) walks
+ * 0 -> 1 -> 2 during a turn while gAbsentBattlerFlags (0x02023D70) stays 0. Reading the turn
+ * counter as the absent mask would hide a live battler. */
 static void test_cfru_live_battle_fixtures(void) {
     static const struct {
         GbaGameId gid;
@@ -1531,6 +1531,7 @@ static void test_cfru_live_battle_fixtures(void) {
     } roms[] = {
         {GAME_UNBOUND, 0x4u, 0xCu, BATTLE_KIND_WILD_SINGLE},
         {GAME_RADICAL_RED, 0xCu, 0x4u, BATTLE_KIND_TRAINER_SINGLE},
+        {GAME_GS_CHRONICLES, 0x4u, 0xCu, BATTLE_KIND_WILD_SINGLE},
         {GAME_POKEMON_ODYSSEY, 0x4u, 0xCu, BATTLE_KIND_WILD_SINGLE},
     };
 
@@ -1656,11 +1657,14 @@ static void test_cfru_live_battle_fixtures(void) {
         }
 
         /* 4. After the battle every EWRAM global stays stale (count 2, turn action 2, outcome set,
-         * gBattleMons intact); only gMain.inBattle clears, and it suppresses all of it. */
+         * gBattleMons intact) and stale UI pointers remain in IWRAM; only gMain.inBattle clears,
+         * and it suppresses all of it (UI fails closed to 5). */
         unbound_setup_base(false);
         put32(ewram + 0x22B4C, roms[r].captured_flags);
         ewram[0x23BE2] = 2;
         ewram[0x23E8A] = 1;
+        put32(iwram + 0x4F84, 0x08014041u);
+        put32(iwram + 0x4FE0, 0x0802E439u);
         iwram[0x30F0 + 0x439] = 0x00;
         pokemon_reader_reset();
         unbound_load();
@@ -1672,27 +1676,88 @@ static void test_cfru_live_battle_fixtures(void) {
         CHECK(pokemon_resolve_active_enemy(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &enemy, &info) ==
               ACTIVE_ENEMY_NONE_ACTIVE);
         CHECK(!pokemon_read_battle_stat_stages_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, 1, stages));
+        CHECK(pokemon_read_battle_ui_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg) == 5u);
         CHECK(pokemon_read_player_party_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &player) == 3);
         CHECK(!player.active_battler_known);
+
+        /* 5. Read-only Battle UI & action/move cursors across all four CFRU ROMs (2-boot verified):
+         * Action menu (state=1) cursor sweep 0->1->3->2->0 (1-based 1->2->4->3->1),
+         * Move menu (state=2) cursor sweep 0->1->2->3->0 (1-based 1->2->3->4->1),
+         * RunTurnActions (state=7), CompleteOnInactiveTextPrinter (state=8), and Doubles refusal (5). */
+        CHECK(cfg->battle_main_func_gba_address == 0x03004F84u &&
+              cfg->action_selection_func_ptr == 0x08014041u &&
+              cfg->run_turn_actions_func_ptr == 0x080155C9u &&
+              cfg->battler_controller_funcs_gba_address == 0x03004FE0u &&
+              cfg->action_selection_cursor_gba_address == 0x02023FF8u &&
+              cfg->move_selection_cursor_gba_address == 0x02023FFCu &&
+              cfg->handle_input_choose_action_func_ptr == 0x0802E439u &&
+              cfg->handle_input_choose_move_func_ptr == 0x0802EA11u &&
+              cfg->controller_wait_for_string_func_ptr == 0x08030611u);
+        static const uint8_t action_seq[] = {0, 1, 3, 2, 0};
+        for (size_t i = 0; i < sizeof(action_seq); i++) {
+            unbound_setup_base(false);
+            put32(ewram + 0x22B4C, roms[r].captured_flags);
+            put32(iwram + 0x4F84, 0x08014041u);
+            put32(iwram + 0x4FE0, 0x0802E439u);
+            ewram[0x23FF8] = action_seq[i];
+            ewram[0x23FFC] = 0;
+            pokemon_reader_reset();
+            unbound_load();
+            mem = memory_fixture_ewram(&fixture);
+            uint32_t ui = pokemon_read_battle_ui_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg);
+            CHECK((ui & 0xFu) == 1u);
+            CHECK(((ui >> 4) & 0xFu) == 1u);
+            CHECK(((ui >> 8) & 0xFu) == (uint32_t)(action_seq[i] + 1u));
+            CHECK(((ui >> 12) & 0xFu) == 1u);
+            CHECK(((ui >> 16) & 0xFu) == 1u);
+        }
+        static const uint8_t move_seq[] = {0, 1, 2, 3, 0};
+        for (size_t i = 0; i < sizeof(move_seq); i++) {
+            unbound_setup_base(false);
+            put32(ewram + 0x22B4C, roms[r].captured_flags);
+            put32(iwram + 0x4F84, 0x08014041u);
+            put32(iwram + 0x4FE0, 0x0802EA11u);
+            ewram[0x23FF8] = 0;
+            ewram[0x23FFC] = move_seq[i];
+            pokemon_reader_reset();
+            unbound_load();
+            mem = memory_fixture_ewram(&fixture);
+            uint32_t ui = pokemon_read_battle_ui_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg);
+            CHECK((ui & 0xFu) == 2u);
+            CHECK(((ui >> 4) & 0xFu) == 1u);
+            CHECK(((ui >> 8) & 0xFu) == 1u);
+            CHECK(((ui >> 12) & 0xFu) == (uint32_t)(move_seq[i] + 1u));
+            CHECK(((ui >> 16) & 0xFu) == 1u);
+        }
+        /* RunTurnActions -> state=7; CompleteOnInactiveTextPrinter -> state=8. */
+        unbound_setup_base(false);
+        put32(ewram + 0x22B4C, roms[r].captured_flags);
+        put32(iwram + 0x4F84, 0x080155C9u);
+        put32(iwram + 0x4FE0, 0x0802E439u);
+        pokemon_reader_reset();
+        unbound_load();
+        mem = memory_fixture_ewram(&fixture);
+        CHECK((pokemon_read_battle_ui_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg) & 0xFu) == 7u);
+
+        unbound_setup_base(false);
+        put32(ewram + 0x22B4C, roms[r].captured_flags);
+        put32(iwram + 0x4F84, 0x08014041u);
+        put32(iwram + 0x4FE0, 0x08030611u);
+        pokemon_reader_reset();
+        unbound_load();
+        mem = memory_fixture_ewram(&fixture);
+        CHECK((pokemon_read_battle_ui_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg) & 0xFu) == 8u);
+
+        /* Doubles battle (2 player battlers): UI must stay fail-closed (state=5). */
+        unbound_setup_base(true);
+        put32(iwram + 0x4F84, 0x08014041u);
+        put32(iwram + 0x4FE0, 0x0802E439u);
+        pokemon_reader_reset();
+        unbound_load();
+        mem = memory_fixture_ewram(&fixture);
+        CHECK((pokemon_read_battle_ui_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg) & 0xFu) == 5u);
         checks++;
     }
-
-    /* GS Chronicles 2.7.6 had no live battle capture: identical memory stays fail-closed. */
-    const GameMemoryConfig* gsc = pokemon_get_game_config(GAME_GS_CHRONICLES);
-    CHECK(gsc != NULL && gsc->battle_mons_offset == 0 && gsc->main_struct_gba_address == 0);
-    unbound_setup_base(false);
-    pokemon_reader_reset();
-    unbound_load();
-    const uint8_t* gsc_mem = memory_fixture_ewram(&fixture);
-    BattleStateRaw gsc_battle;
-    PartySnapshot gsc_enemy;
-    int8_t gsc_stages[7];
-    CHECK(pokemon_read_battle_lifecycle(memory_fixture_read, &fixture, gsc_mem, sizeof(ewram), gsc, &gsc_battle) ==
-          BATTLE_LIFECYCLE_UNKNOWN);
-    CHECK(pokemon_read_battle_presence_gba(memory_fixture_read, &fixture, gsc_mem, sizeof(ewram), gsc) == 2);
-    CHECK(pokemon_read_enemy_party_gba(memory_fixture_read, &fixture, gsc_mem, sizeof(ewram), gsc, &gsc_enemy) == 0);
-    CHECK(!pokemon_read_battle_stat_stages_gba(memory_fixture_read, &fixture, gsc_mem, sizeof(ewram), gsc, 1, gsc_stages));
-    checks++;
 }
 
 /*

@@ -88,7 +88,11 @@ class RomHackProfileTest {
             "emerald_imperium",
             "emerald_seaglass",
             "pokemon_lazarus",
-            "rowe"
+            "rowe",
+            "unbound",
+            "radical_red",
+            "gs_chronicles",
+            "pokemon_odyssey"
         )
         for (id in readOnlyBattleUiIds) {
             assertEquals(
@@ -502,7 +506,10 @@ class RomHackProfileTest {
                     assertEquals(CalcSupport.ESTIMATED, capability?.ceiling)
                     assertTrue(CalcLimitation.UNBOUND_CFRU_SOURCE_APPROXIMATE in capability!!.alwaysLimitations)
                     assertTrue(CalcCapabilityPolicy.isExactRuntimeVerified(result.profile, trust))
-                    assertFalse(result.profile.battleUiVerified)
+                    assertTrue(result.profile.battleUiVerified)
+                    assertTrue(result.profile.commandCursorVerified)
+                    assertTrue(result.profile.moveCursorVerified)
+                    assertFalse(result.profile.moveSelectionVerified)
                     assertFalse(result.profile.interactiveControlsVerified)
                 }
             }
@@ -665,7 +672,9 @@ class RomHackProfileTest {
         assertFalse("vanilla_firered must keep battleUiVerified=false", byId.getValue("vanilla_firered").battleUiVerified)
         for (uiId in listOf(
             "vanilla_emerald", "vanilla_leafgreen", "vanilla_ruby",
-            "vanilla_sapphire", "emerald_legacy", "emerald_kaizo", "rowe"
+            "vanilla_sapphire", "emerald_legacy", "emerald_kaizo",
+            "emerald_imperium", "emerald_seaglass", "pokemon_lazarus", "rowe",
+            "unbound", "radical_red", "gs_chronicles", "pokemon_odyssey"
         )) {
             val unlocked = byId.getValue(uiId)
             assertTrue("$uiId battleStateReadVerified unlocked", unlocked.battleStateReadVerified)
@@ -675,9 +684,6 @@ class RomHackProfileTest {
             assertFalse("$uiId must keep moveSelectionVerified=false", unlocked.moveSelectionVerified)
             assertFalse("$uiId must keep interactiveControlsVerified=false", unlocked.interactiveControlsVerified)
         }
-        for (guardedId in listOf("gs_chronicles")) {
-            val guarded = byId.getValue(guardedId)
-            assertFalse("$guardedId must keep battleStateReadVerified=false", guarded.battleStateReadVerified)
-        }
+        assertFalse("ghost_grey must keep battleStateReadVerified=false", byId.getValue("ghost_grey").battleStateReadVerified)
     }
 }

@@ -1223,6 +1223,7 @@ static bool layout_declares_lifecycle_gate(const GameMemoryConfig* config) {
 static uint32_t cfru_captured_single_flags(const GameMemoryConfig* config) {
     switch (config->game_id) {
         case GAME_RADICAL_RED: return 0xCu;     // trainer single
+        case GAME_GS_CHRONICLES: return 0x4u;   // wild single
         case GAME_POKEMON_ODYSSEY: return 0x4u; // wild single
         default: return 0;
     }

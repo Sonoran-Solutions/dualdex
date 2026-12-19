@@ -898,15 +898,15 @@
       }
     },
     "captured_modes": [
-      "trainer_single (gBattleTypeFlags 0xC, 2 battlers)"
+      "trainer_single (gBattleTypeFlags 0xC, 2 battlers)",
+      "wild_single (gBattleTypeFlags 0x4, 2 battlers, Route 1)"
     ],
     "not_captured_fail_closed": [
-      "wild_single (0x4)",
       "every double / multi / partner mode",
       "player switch",
       "player faint and forced replacement"
     ],
-    "reader_contract": "gEnemyPartyCount stays 0 for the whole battle, so the enemy is published from the mapped opponent battler only when the lifecycle is ACTIVE, gBattlersCount is 2 and gBattleTypeFlags is exactly 0xC; any other mode names no enemy (ACTIVE_ENEMY_UNKNOWN or AMBIGUOUS). Stat stages are published only behind the gMain.inBattle lifecycle gate.",
+    "reader_contract": "gEnemyPartyCount stays 0 for the whole battle, so the enemy is published from the mapped opponent battler only when the lifecycle is ACTIVE, gBattlersCount is 2 and gBattleTypeFlags is 0xC (trainer single) or 0x4 (wild single); any other mode names no enemy (ACTIVE_ENEMY_UNKNOWN or AMBIGUOUS). Stat stages and live-battler snapshots are published only behind the gMain.inBattle lifecycle gate.",
     "boots": [
       {
         "jitter_frames": 0,
@@ -1161,7 +1161,8 @@
   "live_battle_calc_abi_verification": {
     "method": "2-boot jitter=0,60 headless mGBA + Capstone disassembly of ABILITY(bank) @ 0x090757D0; sanitized numeric outputs only",
     "allowed_battle_kinds": [
-      "TRAINER_SINGLE"
+      "TRAINER_SINGLE",
+      "WILD_SINGLE"
     ],
     "battle_pokemon_size": 88,
     "ability_width_proof": {
@@ -1390,6 +1391,96 @@
         "terrain_type": 0,
         "circus_flags": 0,
         "new_bs_ptr": "0x20179b4"
+      },
+      "wild_j0": {
+        "battle_type_flags": "0x4",
+        "battlers_count": 2,
+        "absent_flags": 0,
+        "ui_action_hex": "0x11111",
+        "weather": 0,
+        "side_statuses": [0, 0],
+        "statuses3": [524288, 524288],
+        "terrain_type": 0,
+        "circus_flags": 0,
+        "post_exit_lifecycle": 1,
+        "post_exit_live_ok": [false, false],
+        "b0": {
+          "species": 152,
+          "stats": [10, 14, 12, 11, 14],
+          "moves": [33, 45, 75, 0],
+          "byte_0x18": 20,
+          "ability": 65,
+          "type1": 12,
+          "type2": 12,
+          "hp": 22,
+          "level": 6,
+          "max_hp": 22,
+          "item": 139,
+          "status1": 0,
+          "field_state_observed": true,
+          "extra_battle_flags": 0
+        },
+        "b1": {
+          "species": 52,
+          "stats": [7, 6, 9, 7, 5],
+          "moves": [10, 45, 0, 0],
+          "byte_0x18": 20,
+          "ability": 53,
+          "type1": 0,
+          "type2": 0,
+          "hp": 13,
+          "level": 2,
+          "max_hp": 13,
+          "item": 110,
+          "status1": 0,
+          "field_state_observed": true,
+          "extra_battle_flags": 0
+        }
+      },
+      "wild_j60": {
+        "battle_type_flags": "0x4",
+        "battlers_count": 2,
+        "absent_flags": 0,
+        "ui_action_hex": "0x11111",
+        "weather": 0,
+        "side_statuses": [0, 0],
+        "statuses3": [524288, 524288],
+        "terrain_type": 0,
+        "circus_flags": 0,
+        "post_exit_lifecycle": 1,
+        "post_exit_live_ok": [false, false],
+        "b0": {
+          "species": 152,
+          "stats": [11, 14, 12, 9, 14],
+          "moves": [33, 45, 75, 0],
+          "byte_0x18": 20,
+          "ability": 65,
+          "type1": 12,
+          "type2": 12,
+          "hp": 22,
+          "level": 6,
+          "max_hp": 22,
+          "item": 139,
+          "status1": 0,
+          "field_state_observed": true,
+          "extra_battle_flags": 0
+        },
+        "b1": {
+          "species": 1324,
+          "stats": [8, 9, 7, 9, 11],
+          "moves": [33, 230, 0, 0],
+          "byte_0x18": 20,
+          "ability": 48,
+          "type1": 12,
+          "type2": 0,
+          "hp": 17,
+          "level": 4,
+          "max_hp": 17,
+          "item": 0,
+          "status1": 0,
+          "field_state_observed": true,
+          "extra_battle_flags": 0
+        }
       }
     }
   }

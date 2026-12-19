@@ -1623,12 +1623,13 @@ static void pack_cfru_compressed_mon(
 static void test_cfru_live_battle_fixtures(void) {
     static const struct {
         GbaGameId gid;
-        uint32_t captured_flags;   /* the one Singles mode captured on two boots */
-        uint32_t uncaptured_flags; /* the other Singles mode: must name no enemy */
+        uint32_t captured_flags;   /* 2-boot-captured Singles mode */
+        uint32_t uncaptured_flags; /* uncaptured mode: must name no enemy */
         int kind;
     } roms[] = {
         {GAME_UNBOUND, 0x4u, 0xCu, BATTLE_KIND_WILD_SINGLE},
-        {GAME_RADICAL_RED, 0xCu, 0x4u, BATTLE_KIND_TRAINER_SINGLE},
+        {GAME_RADICAL_RED, 0xCu, 0x0040000Du, BATTLE_KIND_TRAINER_SINGLE},
+        {GAME_RADICAL_RED, 0x4u, 0x0040000Du, BATTLE_KIND_WILD_SINGLE},
         {GAME_GS_CHRONICLES, 0x4u, 0xCu, BATTLE_KIND_WILD_SINGLE},
         {GAME_POKEMON_ODYSSEY, 0x4u, 0xCu, BATTLE_KIND_WILD_SINGLE},
     };
@@ -2200,53 +2201,74 @@ static void test_live_battler_snapshot_replay(void) {
     const GameMemoryConfig* rowe = pokemon_get_game_config(GAME_ROWE_2_1_9_1);
     CHECK(cfru && exp && rowe);
 
-    /* 1. CFRU (Unbound 0x58) active Singles + post-exit suppression */
-    memset(ewram, 0, sizeof(ewram));
-    memset(iwram, 0, sizeof(iwram));
-    iwram[(cfru->main_struct_gba_address - 0x03000000u) + cfru->main_in_battle_byte_offset] =
-        (uint8_t)(1u << cfru->main_in_battle_bit);
-    ewram[cfru->battlers_count_offset] = 2u;
-    put32(ewram + cfru->battle_type_flags_offset, 0x4u);
-    ewram[cfru->absent_battler_flags_offset] = 0u;
-    ewram[cfru->battler_positions_offset + 0] = 0u;
-    ewram[cfru->battler_positions_offset + 1] = 1u;
-    put16(ewram + cfru->battler_party_indexes_offset + 0, 0u);
-    put16(ewram + cfru->battler_party_indexes_offset + 2, 0u);
-    put32(ewram + cfru->new_bs_ptr_offset, 0x020179B4u);
-    for (uint8_t b = 0; b < 2; b++) {
-        uint8_t* m = ewram + cfru->battle_mons_offset + b * 0x58u;
-        put16(m + 0x00, b == 0 ? 6u : 9u);
-        put16(m + 0x02, 110u); put16(m + 0x04, 90u); put16(m + 0x06, 100u);
-        put16(m + 0x08, 120u); put16(m + 0x0A, 95u);
-        put16(m + 0x0C, 53u); put16(m + 0x0E, 163u);
-        m[0x18] = 20u;
-        for (size_t s = 0x19; s < 0x20; s++) m[s] = 6u;
-        m[0x20] = b == 0 ? 66u : 67u;
-        m[0x21] = b == 0 ? 10u : 11u;
-        m[0x22] = b == 0 ? 2u  : 11u;
-        put16(m + 0x28, 150u); m[0x2A] = 50u; put16(m + 0x2C, 150u); put16(m + 0x2E, 176u);
-        put32(m + 0x48, 0x11110000u + b); put32(m + 0x54, 0x22220000u + b);
-        uint8_t* party = ewram + (b == 0 ? cfru->player_party_offset : cfru->enemy_party_offset);
-        put32(party + 0x00, 0x11110000u + b); put32(party + 0x04, 0x22220000u + b);
-    }
-    unbound_load();
-    const uint8_t* mem = memory_fixture_ewram(&fixture);
-    CHECK(mem != NULL);
+    /* 1. CFRU (Unbound, Radical Red wild/trainer, GS Chronicles wild 0x58) active Singles + post-exit suppression */
+    static const struct { GbaGameId gid; uint32_t flags; uint32_t refused_flags; } cfru_live_cases[] = {
+        {GAME_UNBOUND,       0x4u, 0xCu},
+        {GAME_RADICAL_RED,   0xCu, 0x0040000Du},
+        {GAME_RADICAL_RED,   0x4u, 0x0040000Du},
+        {GAME_GS_CHRONICLES, 0x4u, 0xCu},
+    };
+    const uint8_t* mem = NULL;
     LiveBattlerSnapshot p_snap, e_snap;
-    CHECK(pokemon_read_live_battler_state_gba(memory_fixture_read, &fixture, mem, sizeof(ewram),
-                                              cfru, LIVE_BATTLER_ROLE_PLAYER, &p_snap) &&
-          p_snap.status == LIVE_BATTLER_OBSERVED && p_snap.species == 6u &&
-          p_snap.ability == 66u && p_snap.item == 176u && p_snap.moves[0] == 53u &&
-          p_snap.field_state_observed && p_snap.type_encoding == LIVE_BATTLER_TYPES_CFRU);
-    CHECK(pokemon_read_live_battler_state_gba(memory_fixture_read, &fixture, mem, sizeof(ewram),
-                                              cfru, LIVE_BATTLER_ROLE_OPPONENT, &e_snap) &&
-          e_snap.status == LIVE_BATTLER_OBSERVED && e_snap.species == 9u && e_snap.ability == 67u);
-    iwram[(cfru->main_struct_gba_address - 0x03000000u) + cfru->main_in_battle_byte_offset] = 0u;
-    unbound_load();
-    mem = memory_fixture_ewram(&fixture);
-    CHECK(!pokemon_read_live_battler_state_gba(memory_fixture_read, &fixture, mem, sizeof(ewram),
-                                               cfru, LIVE_BATTLER_ROLE_PLAYER, &p_snap) &&
-          p_snap.status == LIVE_BATTLER_UNAVAILABLE);
+    for (size_t c = 0; c < sizeof(cfru_live_cases) / sizeof(cfru_live_cases[0]); c++) {
+        const GameMemoryConfig* ccfg = pokemon_get_game_config(cfru_live_cases[c].gid);
+        CHECK(ccfg != NULL);
+        memset(ewram, 0, sizeof(ewram));
+        memset(iwram, 0, sizeof(iwram));
+        iwram[(ccfg->main_struct_gba_address - 0x03000000u) + ccfg->main_in_battle_byte_offset] =
+            (uint8_t)(1u << ccfg->main_in_battle_bit);
+        ewram[ccfg->battlers_count_offset] = 2u;
+        put32(ewram + ccfg->battle_type_flags_offset, cfru_live_cases[c].flags);
+        ewram[ccfg->absent_battler_flags_offset] = 0u;
+        ewram[ccfg->battler_positions_offset + 0] = 0u;
+        ewram[ccfg->battler_positions_offset + 1] = 1u;
+        put16(ewram + ccfg->battler_party_indexes_offset + 0, 0u);
+        put16(ewram + ccfg->battler_party_indexes_offset + 2, 0u);
+        put32(ewram + ccfg->new_bs_ptr_offset, 0x020179B4u);
+        put32(ewram + ccfg->statuses3_offset + 0u, 0x00080000u);
+        put32(ewram + ccfg->statuses3_offset + 4u, 0x00080000u);
+        for (uint8_t b = 0; b < 2; b++) {
+            uint8_t* m = ewram + ccfg->battle_mons_offset + b * 0x58u;
+            put16(m + 0x00, b == 0 ? 6u : 9u);
+            put16(m + 0x02, 110u); put16(m + 0x04, 90u); put16(m + 0x06, 100u);
+            put16(m + 0x08, 120u); put16(m + 0x0A, 95u);
+            put16(m + 0x0C, 53u); put16(m + 0x0E, 163u);
+            m[0x18] = 20u;
+            for (size_t s = 0x19; s < 0x20; s++) m[s] = 6u;
+            m[0x20] = b == 0 ? 66u : 67u;
+            m[0x21] = b == 0 ? 10u : 11u;
+            m[0x22] = b == 0 ? 2u  : 11u;
+            put16(m + 0x28, 150u); m[0x2A] = 50u; put16(m + 0x2C, 150u); put16(m + 0x2E, 176u);
+            put32(m + 0x48, 0x11110000u + b); put32(m + 0x54, 0x22220000u + b);
+            uint8_t* party = ewram + (b == 0 ? ccfg->player_party_offset : ccfg->enemy_party_offset);
+            put32(party + 0x00, 0x11110000u + b); put32(party + 0x04, 0x22220000u + b);
+        }
+        unbound_load();
+        mem = memory_fixture_ewram(&fixture);
+        CHECK(mem != NULL);
+        CHECK(pokemon_read_live_battler_state_gba(memory_fixture_read, &fixture, mem, sizeof(ewram),
+                                                  ccfg, LIVE_BATTLER_ROLE_PLAYER, &p_snap) &&
+              p_snap.status == LIVE_BATTLER_OBSERVED && p_snap.species == 6u &&
+              p_snap.ability == 66u && p_snap.item == 176u && p_snap.moves[0] == 53u &&
+              p_snap.statuses3 == 0x00080000u &&
+              p_snap.field_state_observed && p_snap.type_encoding == LIVE_BATTLER_TYPES_CFRU);
+        CHECK(pokemon_read_live_battler_state_gba(memory_fixture_read, &fixture, mem, sizeof(ewram),
+                                                  ccfg, LIVE_BATTLER_ROLE_OPPONENT, &e_snap) &&
+              e_snap.status == LIVE_BATTLER_OBSERVED && e_snap.species == 9u && e_snap.ability == 67u);
+        put32(ewram + ccfg->battle_type_flags_offset, cfru_live_cases[c].refused_flags);
+        unbound_load();
+        mem = memory_fixture_ewram(&fixture);
+        CHECK(!pokemon_read_live_battler_state_gba(memory_fixture_read, &fixture, mem, sizeof(ewram),
+                                                   ccfg, LIVE_BATTLER_ROLE_PLAYER, &p_snap) &&
+              p_snap.status == LIVE_BATTLER_UNAVAILABLE);
+        put32(ewram + ccfg->battle_type_flags_offset, cfru_live_cases[c].flags);
+        iwram[(ccfg->main_struct_gba_address - 0x03000000u) + ccfg->main_in_battle_byte_offset] = 0u;
+        unbound_load();
+        mem = memory_fixture_ewram(&fixture);
+        CHECK(!pokemon_read_live_battler_state_gba(memory_fixture_read, &fixture, mem, sizeof(ewram),
+                                                   ccfg, LIVE_BATTLER_ROLE_PLAYER, &p_snap) &&
+              p_snap.status == LIVE_BATTLER_UNAVAILABLE);
+    }
 
     /* 2. Expansion Trio (Emerald Imperium 0x60) active Singles + Doubles AMBIGUOUS */
     memset(ewram, 0, sizeof(ewram));

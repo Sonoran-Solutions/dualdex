@@ -400,11 +400,12 @@ static const GameMemoryConfig CONFIG_GHOST_GREY = {
  *   - PC storage: CFRU 25-box x 30-slot x 58-byte 4-segment CompressedPokemon (DecompressPokemon 0x090b6924, gBoxPtrTable 0x09148930), docs/UNBOUND_PC_BOX_EVIDENCE.md.
  *   - 2-boot (jitter=0,60) party-loaded headless mGBA capture verifies production pokemon_read_player_party_gba (count=1, species=152, lv=5, HP=20/20, moves=[33,45], checksum_zero=true, ability_slot_known=false) and production pokemon_read_pc_box_gba (PC_BOX_AVAILABLE across all 25 boxes, current_box=0, gPokemonStoragePtr=0x02029314, 0 failed boxes, 0 phantom slots).
  *   - Battle UI & cursors: 2-boot (jitter=0,60) live capture via pokemon_read_battle_ui_gba (gBattleMainFunc 0x03004F84, gBattlerControllerFuncs 0x03004FE0, cursors 0x02023FF8/0x02023FFC, callbacks 0x08014041/0x080155C9/0x0802E439/0x0802EA11/0x08030611), docs/CFRU_LIVE_BATTLE_EVIDENCE.md.
+ *   - 2-boot (jitter=0,60) live Route 1 wild-single capture (gBattleTypeFlags 0x4) complements the trainer-single capture (0xC), verifying both WILD_SINGLE and TRAINER_SINGLE through production battle & live-battler readers.
  *
  * Notes:
  *   Profile promotes isVerified=true and memoryLayoutVerified=true after 2-boot party-loaded runtime capture (tools/rom-evidence/evidence/radical-red-4_10.json).
  *   PC storage uses CFRU 25-box x 30-slot x 58-byte CompressedPokemon across 4 fixed EWRAM segments (0..18 @ 0x02029318, 19..21 @ 0x0203CB44, 22..23 @ 0x02027434, 24 @ 0x02024638).
- *   Battle globals: CFRU addresses shared with Unbound, verified by a 2-boot (jitter=0,60) live trainer-single capture (gBattleTypeFlags 0xC), docs/CFRU_LIVE_BATTLE_EVIDENCE.md. gEnemyPartyCount stays 0 in battle; the reader names an enemy only in that captured mode.
+ *   Battle globals: CFRU addresses shared with Unbound, verified by 2-boot (jitter=0,60) live trainer-single (0xC) and Route 1 wild-single (0x4) captures, docs/CFRU_LIVE_BATTLE_EVIDENCE.md. gEnemyPartyCount stays 0 in battle; the reader names an enemy and publishes live-battler snapshots only in those two captured Singles modes.
  *   Read-only Battle UI callbacks and action/move cursors are 2-boot verified; interactive controls stay false.
  *   storage_layout stays PKMN_STORAGE_CFRU_UNVERIFIED so ability slot and shiny state remain fail-closed (UNKNOWN) without Unbound-specific assumptions.
  */
@@ -1278,12 +1279,12 @@ static const GameMemoryConfig CONFIG_POKEMON_LAZARUS = {
  *   - SetSaveBlocksPointers (0x0804c058) patches ASLR to 0 (00210021); 3-boot rom_observe pins gSaveBlock1Ptr=0x0202552C and stable EWRAM party globals.
  *   - PC storage: CFRU 25-box x 30-slot x 58-byte 4-segment CompressedPokemon (DecompressPokemon 0x09cbde10, gBoxPtrTable 0x09d0ee10), docs/UNBOUND_PC_BOX_EVIDENCE.md.
  *   - 2-boot (jitter=0,60) party-loaded headless mGBA capture verifies production pokemon_read_player_party_gba (count=1, species=152, lv=5, HP=21/21, moves=[33,45,74], checksum_zero=true, ability_slot_known=false) and production pokemon_read_pc_box_gba (PC_BOX_AVAILABLE across all 25 boxes, current_box=0, gPokemonStoragePtr=0x02029314, 0 failed boxes, 0 phantom slots).
- *   - 2-boot (jitter=0,60) live Route 29 wild-single battle capture (gBattleTypeFlags 0x4) + non-KO turn + teardown + Battle UI/cursors verified via production C readers, docs/CFRU_LIVE_BATTLE_EVIDENCE.md.
+ *   - 2-boot (jitter=0,60) live Route 29 wild-single battle capture (gBattleTypeFlags 0x4) + non-KO turn + teardown + Battle UI/cursors + live-battler ABI (BattlePokemon 0x58, u8 ability max 254, type3=20, moves[4], gBattleWeather/gSideStatuses/gStatuses3/gTerrainType/gBattleCircusFlags/gNewBS 0x020179B4 with Capstone offsets +0x7C/+0x105&0x80/+0x1EA) verified via production C readers, docs/CFRU_LIVE_BATTLE_EVIDENCE.md.
  *
  * Notes:
  *   Profile promotes isVerified=true and memoryLayoutVerified=true after 2-boot party-loaded runtime capture (tools/rom-evidence/evidence/gs-chronicles-2_7_6.json).
  *   PC storage uses CFRU 25-box x 30-slot x 58-byte CompressedPokemon across 4 fixed EWRAM segments (0..18 @ 0x02029318, 19..21 @ 0x0203CB44, 22..23 @ 0x02027434, 24 @ 0x02024638).
- *   Battle globals: CFRU addresses shared with Unbound, verified by a 2-boot (jitter=0,60) live Route 29 wild-single capture (gBattleTypeFlags 0x4), docs/CFRU_LIVE_BATTLE_EVIDENCE.md. gEnemyPartyCount stays 0 in battle; the reader names an enemy only in that captured mode.
+ *   Battle globals and live-battler field/side/volatile globals: CFRU addresses shared with Unbound, verified by 2-boot (jitter=0,60) live Route 29 wild-single captures (gBattleTypeFlags 0x4) + Capstone disassembly, docs/CFRU_LIVE_BATTLE_EVIDENCE.md. gEnemyPartyCount stays 0 in battle; the reader names an enemy and publishes live-battler snapshots only in that captured mode.
  *   Read-only Battle UI callbacks and action/move cursors are 2-boot verified; interactive controls stay false.
  *   storage_layout stays PKMN_STORAGE_CFRU_UNVERIFIED so ability slot and shiny state remain fail-closed (UNKNOWN) without Unbound-specific assumptions.
  */
@@ -1305,6 +1306,15 @@ static const GameMemoryConfig CONFIG_GS_CHRONICLES = {
     .battle_outcome_offset = 0x23E8A,
     .battler_positions_offset = 0x23BD6,
     .absent_battler_flags_offset = 0x23D70,
+    .battle_weather_offset = 0x23F1C,
+    .side_statuses_offset = 0x23DDE,
+    .side_statuses_stride = 2,
+    .side_status_reflect_mask = 0x1,
+    .side_status_light_screen_mask = 0x2,
+    .statuses3_offset = 0x23DFC,
+    .terrain_type_offset = 0x3E028,
+    .battle_circus_flags_offset = 0x3E044,
+    .new_bs_ptr_offset = 0x3E038,
     .run_turn_actions_func_ptr = 0x080155C9,
     .battle_main_func_gba_address = 0x03004F84,
     .action_selection_func_ptr = 0x08014041,

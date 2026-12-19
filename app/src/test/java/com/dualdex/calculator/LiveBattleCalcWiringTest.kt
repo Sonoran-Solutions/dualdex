@@ -314,6 +314,122 @@ class LiveBattleCalcWiringTest {
     }
 
     @Test
+    fun `GS Chronicles live Singles resolves Ready with CFRU field rebinding and fails closed on unmodelled state`() {
+        val gsc = bundledProfile("gs_chronicles")
+        val trust = exactTrust(gsc)
+        val gscPlayer = liveSnap(
+            LiveBattlerTypeEncoding.CFRU, species = 6, type1 = 10, type2 = 2, type3 = 20,
+            ability = 66 /* Blaze */, item = 577 /* Muscle Band */, partySlot = 0, hp = 140, maxHp = 160,
+            moves = listOf(53, 163, 0, 0),
+            battleWeather = 0x0020 /* Sun */,
+            statuses3 = 0x00080000 /* STATUS3_SWITCH_IN_ABILITY_DONE */
+        )
+        val gscEnemy = liveSnap(
+            LiveBattlerTypeEncoding.CFRU, species = 9, type1 = 11, type2 = 11, type3 = 20,
+            ability = 47 /* Thick Fat */, item = 231 /* Assault Vest */, partySlot = 0, battlerIndex = 1,
+            moves = listOf(56, 0, 0, 0),
+            battleWeather = 0x0020 /* Sun */,
+            sideStatus = 0x0002 /* Light Screen */,
+            statuses3 = 0x00080000
+        )
+        val gscReady = CalcRequestBoundary.build(
+            profile = gsc,
+            trust = trust,
+            attacker = CalcInputPreparation.fromLiveBattler(gscPlayer, "Charizard"),
+            defender = CalcInputPreparation.fromLiveBattler(gscEnemy, "Blastoise"),
+            move = CalcMoveInput("Flamethrower"),
+            field = CalcFieldInput(weather = "Rain", gameType = CalcGameTypes.SINGLES),
+            activeBattle = true,
+            battlePresence = BattlePresence.OBSERVED,
+            livePlayerBattler = gscPlayer,
+            liveEnemyBattler = gscEnemy
+        )
+        assertTrue("Expected Ready for GS Chronicles live Singles, got $gscReady", gscReady is CalcRequestOutcome.Ready)
+        val ready = gscReady as CalcRequestOutcome.Ready
+        assertEquals(CalcRuleset.CFRU_TIER_B, ready.verdict.ruleset)
+        assertEquals(CalcSupport.ESTIMATED, ready.verdict.support)
+        val gscJson = JSONObject(buildCalcRequestJson(ready.request)).getJSONObject("unbound")
+        assertEquals(32 /* Sun */, gscJson.getInt("weather"))
+        assertEquals(2 /* Light Screen */, gscJson.getInt("screens"))
+        assertEquals(66, gscJson.getInt("attacker_ability"))
+        assertEquals(47, gscJson.getInt("defender_ability"))
+        assertEquals(112 /* Muscle Band */, gscJson.getInt("attacker_hold_effect"))
+        assertEquals(70 /* Assault Vest */, gscJson.getInt("defender_hold_effect"))
+
+        // Absent move in moves[4] fails closed.
+        val missingMove = CalcRequestBoundary.build(
+            profile = gsc,
+            trust = trust,
+            attacker = CalcInputPreparation.fromLiveBattler(gscPlayer, "Charizard"),
+            defender = CalcInputPreparation.fromLiveBattler(gscEnemy, "Blastoise"),
+            move = CalcMoveInput("Thunderbolt"),
+            field = CalcFieldInput(gameType = CalcGameTypes.SINGLES),
+            activeBattle = true,
+            battlePresence = BattlePresence.OBSERVED,
+            livePlayerBattler = gscPlayer,
+            liveEnemyBattler = gscEnemy
+        )
+        assertTrue("GSC move absent from live moves[4] must fail closed", missingMove is CalcRequestOutcome.Refused)
+        assertTrue(
+            CalcLimitation.MOVE_NOT_IN_PINNED_DATA in
+                (missingMove as CalcRequestOutcome.Refused).verdict.blockingLimitations
+        )
+
+        // Active CFRU Dynamax/gNewBS flag fails closed with FIELD_CONDITION_NOT_MODELLED.
+        val gscDynamaxPlayer = liveSnap(
+            LiveBattlerTypeEncoding.CFRU, species = 6, type1 = 10, type2 = 2, type3 = 20,
+            ability = 66, item = 577, partySlot = 0, moves = listOf(53, 163, 0, 0),
+            statuses3 = 0x00080000, extraBattleFlags = 0x02
+        )
+        val gscClearEnemy = liveSnap(
+            LiveBattlerTypeEncoding.CFRU, species = 9, type1 = 11, type2 = 11, type3 = 20,
+            ability = 47, item = 0, partySlot = 0, battlerIndex = 1, moves = listOf(56, 0, 0, 0),
+            statuses3 = 0x00080000
+        )
+        val gscDmaxRefused = CalcRequestBoundary.build(
+            profile = gsc,
+            trust = trust,
+            attacker = CalcInputPreparation.fromLiveBattler(gscDynamaxPlayer, "Charizard"),
+            defender = CalcInputPreparation.fromLiveBattler(gscClearEnemy, "Blastoise"),
+            move = CalcMoveInput("Flamethrower"),
+            field = CalcFieldInput(gameType = CalcGameTypes.SINGLES),
+            activeBattle = true,
+            battlePresence = BattlePresence.OBSERVED,
+            livePlayerBattler = gscDynamaxPlayer,
+            liveEnemyBattler = gscClearEnemy
+        )
+        assertTrue("GSC Dynamax extraBattleFlags must fail closed", gscDmaxRefused is CalcRequestOutcome.Refused)
+        assertTrue(
+            CalcLimitation.FIELD_CONDITION_NOT_MODELLED in
+                (gscDmaxRefused as CalcRequestOutcome.Refused).verdict.blockingLimitations
+        )
+
+        // Vanilla-holdEffect item Charcoal (215) fails closed on GSC.
+        val gscCharcoalPlayer = liveSnap(
+            LiveBattlerTypeEncoding.CFRU, species = 6, type1 = 10, type2 = 2, type3 = 20,
+            ability = 66, item = 215 /* Charcoal */, partySlot = 0, moves = listOf(53, 163, 0, 0),
+            statuses3 = 0x00080000
+        )
+        val gscCharcoalRefused = CalcRequestBoundary.build(
+            profile = gsc,
+            trust = trust,
+            attacker = CalcInputPreparation.fromLiveBattler(gscCharcoalPlayer, "Charizard"),
+            defender = CalcInputPreparation.fromLiveBattler(gscClearEnemy, "Blastoise"),
+            move = CalcMoveInput("Flamethrower"),
+            field = CalcFieldInput(gameType = CalcGameTypes.SINGLES),
+            activeBattle = true,
+            battlePresence = BattlePresence.OBSERVED,
+            livePlayerBattler = gscCharcoalPlayer,
+            liveEnemyBattler = gscClearEnemy
+        )
+        assertTrue("GSC vanilla holdEffect Charcoal (215) must fail closed", gscCharcoalRefused is CalcRequestOutcome.Refused)
+        assertTrue(
+            CalcLimitation.TIER_B_MODIFIER_NOT_MODELLED in
+                (gscCharcoalRefused as CalcRequestOutcome.Refused).verdict.blockingLimitations
+        )
+    }
+
+    @Test
     fun `Expansion Trio and ROWE live Singles resolve Ready and Lazarus ability 47 fails closed`() {
         for (id in listOf("emerald_imperium", "emerald_seaglass", "pokemon_lazarus")) {
             val profile = bundledProfile(id)
@@ -648,28 +764,79 @@ class LiveBattleCalcWiringTest {
                 (missingMove as CalcRequestOutcome.Refused).verdict.blockingLimitations
         )
 
-        // 4. Non-ordinary / multi-bit CFRU weather (0x02/0x04/0x40/0x80/0x21), terrain (fieldStatuses=1),
+        // 4. Non-ordinary / multi-bit CFRU weather (0x02/0x04/0x10/0x40/0x80/0x21), terrain (fieldStatuses=1),
         //    Aurora Veil (sideStatus=0x1000), volatile statuses3 (0x08000000 Gastro Acid),
-        //    CFRU Dynamax/Circus (extraBattleFlags=2), and unobserved field state all fail closed.
+        //    CFRU Dynamax/Circus (extraBattleFlags=2), and unobserved field state all fail closed
+        //    with explicit blocking limitations.
         val badCases = listOf(
-            "CFRU Downpour bit 0x02" to (liveSnap(LiveBattlerTypeEncoding.CFRU, 6, 10, 2, 20, battleWeather = 0x02) to
-                liveSnap(LiveBattlerTypeEncoding.CFRU, 9, 11, 11, 20, battlerIndex = 1, battleWeather = 0x02)),
-            "CFRU Permanent Sun bit 0x40" to (liveSnap(LiveBattlerTypeEncoding.CFRU, 6, 10, 2, 20, battleWeather = 0x40) to
-                liveSnap(LiveBattlerTypeEncoding.CFRU, 9, 11, 11, 20, battlerIndex = 1, battleWeather = 0x40)),
-            "Hail weather" to (liveSnap(LiveBattlerTypeEncoding.CFRU, 6, 10, 2, 20, battleWeather = 0x80) to
-                liveSnap(LiveBattlerTypeEncoding.CFRU, 9, 11, 11, 20, battlerIndex = 1, battleWeather = 0x80)),
-            "Terrain active" to (liveSnap(LiveBattlerTypeEncoding.CFRU, 6, 10, 2, 20, fieldStatuses = 1) to
-                liveSnap(LiveBattlerTypeEncoding.CFRU, 9, 11, 11, 20, battlerIndex = 1, fieldStatuses = 1)),
-            "Aurora Veil" to (liveSnap(LiveBattlerTypeEncoding.CFRU, 6, 10, 2, 20) to
-                liveSnap(LiveBattlerTypeEncoding.CFRU, 9, 11, 11, 20, battlerIndex = 1, sideStatus = 0x1000)),
-            "Gastro Acid volatile" to (liveSnap(LiveBattlerTypeEncoding.CFRU, 6, 10, 2, 20, statuses3 = 0x08000000) to
-                liveSnap(LiveBattlerTypeEncoding.CFRU, 9, 11, 11, 20, battlerIndex = 1)),
-            "CFRU Dynamax/Circus" to (liveSnap(LiveBattlerTypeEncoding.CFRU, 6, 10, 2, 20, extraBattleFlags = 2) to
-                liveSnap(LiveBattlerTypeEncoding.CFRU, 9, 11, 11, 20, battlerIndex = 1)),
-            "Unobserved field globals" to (liveSnap(LiveBattlerTypeEncoding.CFRU, 6, 10, 2, 20, fieldStateObserved = false) to
-                liveSnap(LiveBattlerTypeEncoding.CFRU, 9, 11, 11, 20, battlerIndex = 1, fieldStateObserved = false))
+            Triple(
+                "CFRU Downpour bit 0x02",
+                CalcLimitation.FIELD_CONDITION_NOT_MODELLED,
+                liveSnap(LiveBattlerTypeEncoding.CFRU, 6, 10, 2, 20, battleWeather = 0x02) to
+                    liveSnap(LiveBattlerTypeEncoding.CFRU, 9, 11, 11, 20, battlerIndex = 1, battleWeather = 0x02)
+            ),
+            Triple(
+                "CFRU Permanent Rain bit 0x04",
+                CalcLimitation.FIELD_CONDITION_NOT_MODELLED,
+                liveSnap(LiveBattlerTypeEncoding.CFRU, 6, 10, 2, 20, battleWeather = 0x04) to
+                    liveSnap(LiveBattlerTypeEncoding.CFRU, 9, 11, 11, 20, battlerIndex = 1, battleWeather = 0x04)
+            ),
+            Triple(
+                "CFRU Permanent Sand bit 0x10",
+                CalcLimitation.FIELD_CONDITION_NOT_MODELLED,
+                liveSnap(LiveBattlerTypeEncoding.CFRU, 6, 10, 2, 20, battleWeather = 0x10) to
+                    liveSnap(LiveBattlerTypeEncoding.CFRU, 9, 11, 11, 20, battlerIndex = 1, battleWeather = 0x10)
+            ),
+            Triple(
+                "CFRU Permanent Sun bit 0x40",
+                CalcLimitation.FIELD_CONDITION_NOT_MODELLED,
+                liveSnap(LiveBattlerTypeEncoding.CFRU, 6, 10, 2, 20, battleWeather = 0x40) to
+                    liveSnap(LiveBattlerTypeEncoding.CFRU, 9, 11, 11, 20, battlerIndex = 1, battleWeather = 0x40)
+            ),
+            Triple(
+                "CFRU multi-bit weather 0x21",
+                CalcLimitation.FIELD_CONDITION_NOT_MODELLED,
+                liveSnap(LiveBattlerTypeEncoding.CFRU, 6, 10, 2, 20, battleWeather = 0x21) to
+                    liveSnap(LiveBattlerTypeEncoding.CFRU, 9, 11, 11, 20, battlerIndex = 1, battleWeather = 0x21)
+            ),
+            Triple(
+                "Hail weather",
+                CalcLimitation.FIELD_CONDITION_NOT_MODELLED,
+                liveSnap(LiveBattlerTypeEncoding.CFRU, 6, 10, 2, 20, battleWeather = 0x80) to
+                    liveSnap(LiveBattlerTypeEncoding.CFRU, 9, 11, 11, 20, battlerIndex = 1, battleWeather = 0x80)
+            ),
+            Triple(
+                "Terrain active",
+                CalcLimitation.FIELD_CONDITION_NOT_MODELLED,
+                liveSnap(LiveBattlerTypeEncoding.CFRU, 6, 10, 2, 20, fieldStatuses = 1) to
+                    liveSnap(LiveBattlerTypeEncoding.CFRU, 9, 11, 11, 20, battlerIndex = 1, fieldStatuses = 1)
+            ),
+            Triple(
+                "Aurora Veil",
+                CalcLimitation.FIELD_CONDITION_NOT_MODELLED,
+                liveSnap(LiveBattlerTypeEncoding.CFRU, 6, 10, 2, 20) to
+                    liveSnap(LiveBattlerTypeEncoding.CFRU, 9, 11, 11, 20, battlerIndex = 1, sideStatus = 0x1000)
+            ),
+            Triple(
+                "Gastro Acid volatile",
+                CalcLimitation.FIELD_CONDITION_NOT_MODELLED,
+                liveSnap(LiveBattlerTypeEncoding.CFRU, 6, 10, 2, 20, statuses3 = 0x08000000) to
+                    liveSnap(LiveBattlerTypeEncoding.CFRU, 9, 11, 11, 20, battlerIndex = 1)
+            ),
+            Triple(
+                "CFRU Dynamax/Circus",
+                CalcLimitation.FIELD_CONDITION_NOT_MODELLED,
+                liveSnap(LiveBattlerTypeEncoding.CFRU, 6, 10, 2, 20, extraBattleFlags = 2) to
+                    liveSnap(LiveBattlerTypeEncoding.CFRU, 9, 11, 11, 20, battlerIndex = 1)
+            ),
+            Triple(
+                "Unobserved field globals",
+                CalcLimitation.UNBOUND_LIVE_BATTLE_STATE_UNAVAILABLE,
+                liveSnap(LiveBattlerTypeEncoding.CFRU, 6, 10, 2, 20, fieldStateObserved = false) to
+                    liveSnap(LiveBattlerTypeEncoding.CFRU, 9, 11, 11, 20, battlerIndex = 1, fieldStateObserved = false)
+            )
         )
-        for ((label, pair) in badCases) {
+        for ((label, expectedBlocker, pair) in badCases) {
             val (pSnap, eSnap) = pair
             val res = CalcRequestBoundary.build(
                 profile = unbound,
@@ -684,6 +851,11 @@ class LiveBattleCalcWiringTest {
                 liveEnemyBattler = eSnap
             )
             assertTrue("$label must fail closed on Unbound, got $res", res is CalcRequestOutcome.Refused)
+            val refused = res as CalcRequestOutcome.Refused
+            assertTrue(
+                "$label must block with $expectedBlocker, got ${refused.verdict.blockingLimitations}",
+                expectedBlocker in refused.verdict.blockingLimitations
+            )
         }
 
         // 5. Expansion Trio & R.O.W.E.: clear weather + Reflect rebinding works; ANY non-zero

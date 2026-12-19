@@ -5735,6 +5735,7 @@ static void expect_battler_unavailable(const BattlerRuntimeState* st, const char
     TEST_ASSERT(!st->heal_block_observed, "unread state cannot authorize Heal Block false");
     TEST_ASSERT(!st->volatiles_observed && !st->volatile_electrified &&
                 !st->volatile_glaive_rush && !st->volatile_minimize &&
+                !st->autotomize_count_observed && st->volatile_autotomize_count == 0 &&
                 st->volatile_semi_invulnerable == 0 &&
                 st->volatile_charge_timer == 0 && !st->volatile_tar_shot &&
                 !st->volatile_foresight && !st->volatile_miracle_eye &&
@@ -6978,13 +6979,17 @@ static void test_hns_rollout_operands(void) {
             HNS_LIVE_BP_VOLATILE_ROLLOUT_TIMER_WIDTH, timer);
         hns_battle_set_volatile_field(&fx, 0, HNS_LIVE_BP_VOLATILE_RECHARGE_TIMER_BIT,
             HNS_LIVE_BP_VOLATILE_RECHARGE_TIMER_WIDTH, timer % 4);
+        hns_battle_set_volatile_field(&fx, 0, HNS_LIVE_BP_VOLATILE_AUTOTOMIZE_COUNT_BIT,
+            HNS_LIVE_BP_VOLATILE_AUTOTOMIZE_COUNT_WIDTH, timer);
         hns_battle_set_volatile_bit(&fx, 0, HNS_LIVE_BP_VOLATILE_DEFENSE_CURL_BIT, timer & 1);
         hns_battle_set_volatile_bit(&fx, 0, HNS_LIVE_BP_VOLATILE_MULTIPLE_TURNS_BIT, timer != 0);
         write16_le_t(gba.ewram + HNS_LIVE_GLOCKEDMOVES_GBA_ADDRESS - 0x02000000u, 205);
         TEST_ASSERT(read_battler_state(&fx, BATTLER_ROLE_PLAYER, &state), "raw chain read");
         TEST_ASSERT(state.rollout_state_observed && state.volatile_rollout_timer == timer &&
             state.volatile_defense_curl == (bool)(timer & 1) && state.volatile_multiple_turns == (timer != 0) &&
-            state.locked_move == 205 && state.volatile_recharge_timer == timer % 4, "raw packed domain preserved; reviewed reachability belongs to boundary");
+            state.locked_move == 205 && state.volatile_recharge_timer == timer % 4 &&
+            state.autotomize_count_observed && state.volatile_autotomize_count == timer,
+            "raw packed domain preserved; reviewed reachability belongs to boundary");
         TEST_ASSERT(read_battler_state(&fx, BATTLER_ROLE_OPPONENT, &state) && state.volatile_rollout_timer == 0 &&
             !state.volatile_defense_curl, "participant isolation");
     }

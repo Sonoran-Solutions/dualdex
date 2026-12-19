@@ -79,6 +79,27 @@ enum class HnsMoveMechanicsCategory {
     /** Singles cross-stat attack move (Foul Play using target Attack; Body Press using user Defense). */
     FIXED_SINGLE_HIT_CROSS_STAT_ATTACK,
 
+    /** Singles hit with post-damage/airborne-neutral/miss-crash effect outside hit damage. */
+    FIXED_SINGLE_HIT_POST_DAMAGE_EFFECT,
+
+    /** Singles EFFECT_HIT ignoring defender Defense stages (Chip Away, Darkest Lariat). */
+    FIXED_SINGLE_HIT_IGNORE_DEF_STAGES,
+
+    /** Singles defender-HP-ratio scaled base power (Wring Out, Crush Grip). */
+    FIXED_SINGLE_HIT_TARGET_HP_SCALED,
+
+    /** Singles Facade (x2.0 Q12 BP on Burn/Poison/Paralysis/Frostbite and ignores Burn halving). */
+    FIXED_SINGLE_HIT_FACADE,
+
+    /** Singles Solar Beam/Solar Blade damaging-turn preview with x0.5 BP in Rain/Sand/Hail/Snow/Fog. */
+    FIXED_SINGLE_HIT_SOLAR,
+
+    /** Singles two-turn charge-move damaging-turn preview at current stats (excludes charge turn). */
+    FIXED_SINGLE_HIT_CHARGE_PREVIEW,
+
+    /** Singles exact live-state formula moves (Endeavor, Synchronoise, Stored Power, Freeze-Dry, Power Trip). */
+    FIXED_SINGLE_HIT_EXACT_FORMULA,
+
     /** Plain fixed-two EFFECT_HIT; sequence stability is authorized separately. */
     FIXED_TWO_HIT_PLAIN,
 
@@ -115,7 +136,7 @@ enum class HnsMoveMechanicsCategory {
 
     /** True when a request may pass the move-mechanics gate with no blocker from this registry. */
     val isSupportedFixedSingleHit: Boolean
-        get() = this == ORDINARY_PROVEN_EQUIVALENT || this == FIXED_SINGLE_HIT_RECOIL || this == FIXED_SINGLE_HIT_DRAIN || this == FIXED_SINGLE_HIT_EARTHQUAKE || this == FIXED_SINGLE_HIT_EXPLOSION || this == FIXED_SINGLE_HIT_UNDERWATER || this == FIXED_SINGLE_HIT_SEMI_INVULNERABLE_PREVIEW || this == FIXED_SINGLE_HIT_STATUS_DOUBLE || this == FIXED_SINGLE_HIT_BRINE || this == FIXED_SINGLE_HIT_GYRO_BALL || this == FIXED_SINGLE_HIT_ELECTRO_BALL || this == FIXED_SINGLE_HIT_ROLLOUT || this == FIXED_SINGLE_HIT_ESCAPE || this == FIXED_SINGLE_HIT_RAPID_SPIN || this == FIXED_SINGLE_HIT_BELCH || this == FIXED_SINGLE_HIT_MORTAL_SPIN || this == FIXED_SINGLE_HIT_FIXED_DAMAGE || this == FIXED_SINGLE_HIT_HP_SCALED || this == FIXED_SINGLE_HIT_SITUATIONAL || this == FIXED_SINGLE_HIT_WEIGHT_SCALED || this == FIXED_SINGLE_HIT_PSYSHOCK || this == FIXED_SINGLE_HIT_CROSS_STAT_ATTACK
+        get() = this == ORDINARY_PROVEN_EQUIVALENT || this == FIXED_SINGLE_HIT_RECOIL || this == FIXED_SINGLE_HIT_DRAIN || this == FIXED_SINGLE_HIT_EARTHQUAKE || this == FIXED_SINGLE_HIT_EXPLOSION || this == FIXED_SINGLE_HIT_UNDERWATER || this == FIXED_SINGLE_HIT_SEMI_INVULNERABLE_PREVIEW || this == FIXED_SINGLE_HIT_STATUS_DOUBLE || this == FIXED_SINGLE_HIT_BRINE || this == FIXED_SINGLE_HIT_GYRO_BALL || this == FIXED_SINGLE_HIT_ELECTRO_BALL || this == FIXED_SINGLE_HIT_ROLLOUT || this == FIXED_SINGLE_HIT_ESCAPE || this == FIXED_SINGLE_HIT_RAPID_SPIN || this == FIXED_SINGLE_HIT_BELCH || this == FIXED_SINGLE_HIT_MORTAL_SPIN || this == FIXED_SINGLE_HIT_FIXED_DAMAGE || this == FIXED_SINGLE_HIT_HP_SCALED || this == FIXED_SINGLE_HIT_SITUATIONAL || this == FIXED_SINGLE_HIT_WEIGHT_SCALED || this == FIXED_SINGLE_HIT_PSYSHOCK || this == FIXED_SINGLE_HIT_CROSS_STAT_ATTACK || this == FIXED_SINGLE_HIT_POST_DAMAGE_EFFECT || this == FIXED_SINGLE_HIT_IGNORE_DEF_STAGES || this == FIXED_SINGLE_HIT_TARGET_HP_SCALED || this == FIXED_SINGLE_HIT_FACADE || this == FIXED_SINGLE_HIT_SOLAR || this == FIXED_SINGLE_HIT_CHARGE_PREVIEW || this == FIXED_SINGLE_HIT_EXACT_FORMULA
 
     /** Arithmetic eligibility for one strike, never a sequence-stability verdict. */
     val isSupportedSelectedStrike: Boolean
@@ -168,7 +189,7 @@ object HnsMoveMechanicsRegistry {
     val fixedSingleHitHpScaledMoveIds: Set<Int> = setOf(175, 179, 284, 323)
 
     /** Post-beta Singles situational/conditional move IDs with explicit damageScope caveats. */
-    val fixedSingleHitSituationalMoveIds: Set<Int> = setOf(228, 372, 387, 389)
+    val fixedSingleHitSituationalMoveIds: Set<Int> = setOf(206, 228, 252, 279, 371, 372, 387, 389, 419, 610, 623)
 
     /** Post-beta Singles Mortal Spin ID (same EFFECT_RAPID_SPIN family as Rapid Spin 229). */
     val fixedSingleHitMortalSpinMoveIds: Set<Int> = setOf(794)
@@ -181,6 +202,27 @@ object HnsMoveMechanicsRegistry {
 
     /** Post-beta Wave 2 Singles cross-stat attack move IDs (Foul Play 492, Body Press 704). */
     val fixedSingleHitCrossStatAttackMoveIds: Set<Int> = setOf(492, 704)
+
+    /** Post-beta Wave 3 Singles post-damage/airborne-neutral/crash-on-miss single-hit move IDs. */
+    val fixedSingleHitPostDamageEffectMoveIds: Set<Int> = setOf(26, 136, 239, 253, 327, 479, 509, 525, 542, 565, 758, 773, 844)
+
+    /** Post-beta Wave 3 Singles defense-stage-ignoring move IDs (Chip Away 498, Darkest Lariat 626). */
+    val fixedSingleHitIgnoreDefStagesMoveIds: Set<Int> = setOf(498, 626)
+
+    /** Post-beta Wave 3 Singles target-HP-scaled move IDs (Wring Out 378, Crush Grip 462). */
+    val fixedSingleHitTargetHpScaledMoveIds: Set<Int> = setOf(378, 462)
+
+    /** Post-beta Wave 3 Singles Facade ID (263). */
+    val fixedSingleHitFacadeMoveIds: Set<Int> = setOf(263)
+
+    /** Post-beta Wave 3 Singles Solar Beam/Solar Blade IDs (76, 632). */
+    val fixedSingleHitSolarMoveIds: Set<Int> = setOf(76, 632)
+
+    /** Post-beta Wave 3 Singles two-turn charge-preview move IDs (Razor Wind 13, Skull Bash 130, Sky Attack 143, Meteor Beam 728). */
+    val fixedSingleHitChargePreviewMoveIds: Set<Int> = setOf(13, 130, 143, 728)
+
+    /** Post-beta Wave 3 Singles exact live-state formula move IDs (Endeavor 283, Synchronoise 485, Stored Power 500, Freeze-Dry 573, Power Trip 644). */
+    val fixedSingleHitExactFormulaMoveIds: Set<Int> = setOf(283, 485, 500, 573, 644)
 
     /**
      * Reflect-damage moves (Counter 68, Mirror Coat 243, Metal Burst 368) remain explicitly refused:
@@ -396,6 +438,41 @@ object HnsMoveMechanicsRegistry {
             return HnsMoveMechanicsEntry(moveId, Hns205MoveEffects.effectById[moveId],
                 HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_CROSS_STAT_ATTACK,
                 "Pinned Singles cross-stat attack hit (Foul Play reads defender Attack/stage; Body Press reads attacker Defense/stage).")
+        }
+        if (moveId in fixedSingleHitPostDamageEffectMoveIds) {
+            return HnsMoveMechanicsEntry(moveId, Hns205MoveEffects.effectById[moveId],
+                HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_POST_DAMAGE_EFFECT,
+                "Pinned Singles selected hit; post-damage, airborne-neutral, or miss-crash side effects do not alter hit damage (Reckless modelled for recoil-if-miss).")
+        }
+        if (moveId in fixedSingleHitIgnoreDefStagesMoveIds) {
+            return HnsMoveMechanicsEntry(moveId, Hns205MoveEffects.effectById[moveId],
+                HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_IGNORE_DEF_STAGES,
+                "Pinned Singles EFFECT_HIT ignoring defender Defense stat stages.")
+        }
+        if (moveId in fixedSingleHitTargetHpScaledMoveIds) {
+            return HnsMoveMechanicsEntry(moveId, Hns205MoveEffects.effectById[moveId],
+                HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_TARGET_HP_SCALED,
+                "Pinned Singles defender-HP-ratio scaled hit; requires authoritative live defender HP and max HP.")
+        }
+        if (moveId in fixedSingleHitFacadeMoveIds) {
+            return HnsMoveMechanicsEntry(moveId, Hns205MoveEffects.effectById[moveId],
+                HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_FACADE,
+                "Pinned Singles Facade; doubles Q12 base power on Burn/Poison/Paralysis/Frostbite and ignores Burn halving.")
+        }
+        if (moveId in fixedSingleHitSolarMoveIds) {
+            return HnsMoveMechanicsEntry(moveId, Hns205MoveEffects.effectById[moveId],
+                HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_SOLAR,
+                "Pinned Singles Solar damaging-turn preview; halves Q12 base power in Rain, Sandstorm, Hail, Snow, or Fog.")
+        }
+        if (moveId in fixedSingleHitChargePreviewMoveIds) {
+            return HnsMoveMechanicsEntry(moveId, Hns205MoveEffects.effectById[moveId],
+                HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_CHARGE_PREVIEW,
+                "Pinned Singles two-turn charge-move damaging-turn preview at current stats; charge turn excluded.")
+        }
+        if (moveId in fixedSingleHitExactFormulaMoveIds) {
+            return HnsMoveMechanicsEntry(moveId, Hns205MoveEffects.effectById[moveId],
+                HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_EXACT_FORMULA,
+                "Pinned Singles exact live-state formula hit (Endeavor, Synchronoise, Stored Power, Power Trip, Freeze-Dry).")
         }
         if (moveId in deferredIncomingDamageMoveIds) {
             return HnsMoveMechanicsEntry(moveId, Hns205MoveEffects.effectById[moveId] ?: "EFFECT_REFLECT_DAMAGE",

@@ -3705,7 +3705,7 @@ class CalcHnsC4eProductionBoundaryTest {
         assertEquals(setOf("Field: Wonder Room", "Foe: Focus Sash"),
             three.verdict.ignoredMechanics.map { it.presentationLine }.toSet())
         assertFalse(three.verdict.limitations.contains(CalcLimitation.HNS_ABILITY_EFFECT_NOT_MODELLED))
-        val withMove = refusedOf(fieldBuild(HnsFieldStatus.WONDER_ROOM.mask, move = "Endeavor",
+        val withMove = refusedOf(fieldBuild(HnsFieldStatus.WONDER_ROOM.mask, move = "Return",
             defenderItem = 481, attackerAbility = 54 to "Truant"), "field + caveatable ability + item + move")
         assertEquals(
             "item decisions: ${withMove.verdict.hnsItemDecisions}",
@@ -4762,7 +4762,7 @@ class CalcHnsC4eProductionBoundaryTest {
         val below = readyOf(build(trustFor(exactSha), goldenARequest(), playerObservation(),
             enemyObservation(abilityId = 5, abilityName = "Sturdy", hp = 14, maxHp = 15)), "below full HP")
         assertFalse(below.verdict.isCaveatedEstimate)
-        for (move in listOf("Fissure", "Endeavor")) {
+        for (move in listOf("Fissure", "Return")) {
             refusedOf(build(trustFor(exactSha), goldenARequest(move), playerObservation(),
                 enemyObservation(abilityId = 5, abilityName = "Sturdy")), "move semantics stay independent")
         }

@@ -93,6 +93,11 @@ object HnsAbilityContextPolicy {
             decision.relevance == HnsAbilityRequestRelevance.RELEVANT &&
             decision.rule == "status_double_comatose_sleep"
 
+    fun isExactWeightScaledMetalAbility(decision: HnsAbilityRequestDecision): Boolean =
+        decision.abilityId in setOf(134, 135) &&
+            decision.relevance == HnsAbilityRequestRelevance.RELEVANT &&
+            decision.rule == "weight_scaled_metal_ability_exact"
+
     fun hasModelledConditionalDamageContext(abilityId: Int?): Boolean =
         abilityId != null && abilityId in MODELLED_CONDITIONAL_DAMAGE_ABILITY_IDS
 
@@ -740,7 +745,7 @@ object HnsAbilityContextPolicy {
                         "weight_scaled_metal_ability_unknown", "src/battle_util.c:6053-6086",
                         "Required live species weight is absent or zero, so weight-scaled Heavy/Light Metal fails closed."
                     )
-                    else -> proof(
+                    else -> relevant(
                         "weight_scaled_metal_ability_exact", "src/battle_util.c:6053-6086",
                         "The source-ordered weight authority and QuickJS engine model Heavy Metal (x2) and Light Metal (x0.5) including Mold Breaker / Ability Shield suppression for this weight-scaled move."
                     )
@@ -790,15 +795,22 @@ object HnsAbilityContextPolicy {
             109 -> when {
                 c.selectedStrikeModelled != true || !abilityObserved(c) || c.moveCategory == null -> null
                 c.side == HnsAbilitySide.ATTACKER -> {
-                    val stages = c.defenderStatStages
-                    if (stages != null && stages.size >= 6) {
-                        // Wonder Room swaps raw Def/SpD only, keeping each stat's own stage slot.
-                        val stage = if (usesDefenseStatWithoutWonderRoom(c)) stages[2] else stages[5]
-                        if (stage == 0) proof(
-                            "unaware_attacker_neutral_defense_stage", "src/battle_util.c:6890",
-                            "Defender defense stat stage is zero, so attacker Unaware does not change this hit."
-                        ) else null
-                    } else null
+                    if (HnsPostBetaMoveAuthority.isIgnoreDefStagesMove(c.moveId)) {
+                        proof(
+                            "unaware_attacker_move_ignores_defense_stage", "src/battle_util.c:6890",
+                            "This move already ignores defender defense stat stages, so attacker Unaware has no additional effect."
+                        )
+                    } else {
+                        val stages = c.defenderStatStages
+                        if (stages != null && stages.size >= 6) {
+                            // Wonder Room swaps raw Def/SpD only, keeping each stat's own stage slot.
+                            val stage = if (usesDefenseStatWithoutWonderRoom(c)) stages[2] else stages[5]
+                            if (stage == 0) proof(
+                                "unaware_attacker_neutral_defense_stage", "src/battle_util.c:6890",
+                                "Defender defense stat stage is zero, so attacker Unaware does not change this hit."
+                            ) else null
+                        } else null
+                    }
                 }
                 else -> when (c.moveId) {
                     HnsPostBetaMoveAuthority.MOVE_FOUL_PLAY -> {
@@ -849,7 +861,11 @@ object HnsAbilityContextPolicy {
                     "technician_fixed_damage_irrelevant", "src/battle_util.c:6655",
                     "Fixed/level/percent damage moves bypass CalcMoveBasePowerAfterModifiers, so Technician does not apply."
                 )
-                c.moveBasePower == null || c.moveBasePower !in 1..(if (c.moveId in com.dualdex.pokemon.hns.Hns205MoveEffects.fixedSingleHitRolloutMoveIds) 960 else 255) -> null
+                c.moveBasePower == null || c.moveBasePower !in 1..(when {
+                    c.moveId in com.dualdex.pokemon.hns.Hns205MoveEffects.fixedSingleHitRolloutMoveIds -> 960
+                    HnsPostBetaMoveAuthority.isStoredPowerMove(c.moveId) -> 860
+                    else -> 255
+                }) -> null
                 c.moveId in com.dualdex.pokemon.hns.Hns205MoveEffects.fixedSingleHitStatusDoubleMoveIds && statusDoubleBasePower(c) == null -> null
                 statusDoubleBasePower(c)?.let { it > 60 } == true -> proof(
                     "technician_status_double_over_60", "src/battle_util.c:6398; src/battle_util.c:6655",
@@ -1523,8 +1539,11 @@ object HnsAbilityContextPolicy {
                     "Sheer Force is read only in the attacker base-power ability slot.")
                 c.selectedStrikeModelled != true || !abilityObserved(c) || c.attackerAbilityId != 125 -> null
                 c.sheerForceAffected == null ||
-                    (c.moveId != HnsPostBetaMoveAuthority.MOVE_LOW_KICK &&
-                        c.moveId in com.dualdex.pokemon.hns.Hns205MoveEffects.unknownSheerForceMoveIds) ->
+                    (c.moveId !in setOf(
+                        HnsPostBetaMoveAuthority.MOVE_LOW_KICK,
+                        HnsPostBetaMoveAuthority.MOVE_SKULL_BASH,
+                        HnsPostBetaMoveAuthority.MOVE_SKY_ATTACK
+                    ) && c.moveId in com.dualdex.pokemon.hns.Hns205MoveEffects.unknownSheerForceMoveIds) ->
                     unknownProof("sheer_force_predicate_unknown", "src/battle_util.c:6675-6677, 9757-9773",
                         "The exact source-generated MoveIsAffectedBySheerForce result is unresolved.")
                 c.sheerForceAffected == true -> relevant("sheer_force_source_predicate_true", "src/battle_util.c:6675-6677, 9757-9773",
@@ -1575,8 +1594,9 @@ object HnsAbilityContextPolicy {
             120 -> when {
                 c.side == HnsAbilitySide.DEFENDER -> proof("reckless_defender_side", "src/battle_util.c:6667-6670", "Reckless is attacker-only.")
                 c.selectedStrikeModelled != true || !abilityObserved(c) || c.attackerAbilityId != 120 -> null
-                c.moveId in com.dualdex.pokemon.hns.Hns205MoveEffects.fixedSingleHitRecoilMoveIds -> relevant(
-                    "reckless_recoil_bp", "src/battle_util.c:6667-6670", "Pinned recoil effect applies the exact UQ4.12 1.2 BP modifier.")
+                c.moveId in com.dualdex.pokemon.hns.Hns205MoveEffects.fixedSingleHitRecoilMoveIds ||
+                    c.moveId in HnsPostBetaMoveAuthority.recoilIfMissMoveIds -> relevant(
+                    "reckless_recoil_bp", "src/battle_util.c:6667-6670", "Pinned recoil / recoil-if-miss effect applies the exact UQ4.12 1.2 BP modifier.")
                 else -> proof("reckless_ordinary_move_not_recoil", "src/battle_util.c:6667-6670", "Ordinary EFFECT_HIT has no Reckless modifier.")
             }
             159 -> when {
@@ -1666,7 +1686,9 @@ object HnsAbilityContextPolicy {
                 moveId in com.dualdex.pokemon.hns.Hns205MoveEffects.fixedSingleHitRolloutMoveIds ->
                     HnsRolloutAuthority.forRequest(request).basePower
                 moveId != null && (HnsPostBetaMoveAuthority.isHpScaledMove(moveId) ||
-                    HnsPostBetaMoveAuthority.isWeightScaledMove(moveId)) ->
+                    HnsPostBetaMoveAuthority.isWeightScaledMove(moveId) ||
+                    HnsPostBetaMoveAuthority.isTargetHpScaledMove(moveId) ||
+                    HnsPostBetaMoveAuthority.isStoredPowerMove(moveId)) ->
                     HnsPostBetaMoveAuthority.dynamicBasePower(request, moveId)
                 else -> pinnedMove?.power
             },
@@ -1677,7 +1699,9 @@ object HnsAbilityContextPolicy {
                 com.dualdex.pokemon.hns.Hns205MoveEffects.unknownAbilityMoveFlagsById[it].orEmpty()
             },
             sheerForceAffected = when (moveId) {
-                HnsPostBetaMoveAuthority.MOVE_LOW_KICK -> false
+                HnsPostBetaMoveAuthority.MOVE_LOW_KICK,
+                HnsPostBetaMoveAuthority.MOVE_SKULL_BASH -> false
+                HnsPostBetaMoveAuthority.MOVE_SKY_ATTACK -> true
                 null -> null
                 else -> com.dualdex.pokemon.hns.Hns205MoveEffects.sheerForceAffectedById[moveId]
             },
@@ -2113,7 +2137,8 @@ object HnsAbilityContextPolicy {
                 disposition?.tier == com.dualdex.pokemon.hns.HnsGroupETier.HARD_REFUSAL &&
                 !(id in setOf(57, 58) && rule == "doubles_plus_minus_exact") &&
                 !(id == 203 && rule in setOf("rollout_long_reach_contact", "hit_escape_long_reach_contact")) &&
-                !(id == 213 && rule == "status_double_comatose_sleep"))
+                !(id == 213 && rule == "status_double_comatose_sleep") &&
+                !(id in setOf(134, 135) && rule == "weight_scaled_metal_ability_exact"))
         return HnsAbilityRequestDecision(id, name, side, category,
             if (refused) HnsAbilityRequestRelevance.UNKNOWN else relevance,
             rule ?: disposition?.let { "group_e_" + it.family }, source ?: disposition?.source,

@@ -25,29 +25,74 @@ import com.dualdex.pokemon.hns.HnsMoveMechanicsRegistry
  * they require live incoming damage taken earlier in the turn, which is absent at the pre-action menu.
  */
 internal object HnsPostBetaMoveAuthority {
+    const val MOVE_RAZOR_WIND = 13
+    const val MOVE_JUMP_KICK = 26
     const val MOVE_SONIC_BOOM = 49
     const val MOVE_LOW_KICK = 67
     const val MOVE_SEISMIC_TOSS = 69
+    const val MOVE_SOLAR_BEAM = 76
     const val MOVE_DRAGON_RAGE = 82
     const val MOVE_NIGHT_SHADE = 101
+    const val MOVE_SKULL_BASH = 130
+    const val MOVE_HIGH_JUMP_KICK = 136
+    const val MOVE_SKY_ATTACK = 143
     const val MOVE_SUPER_FANG = 162
     const val MOVE_FLAIL = 175
     const val MOVE_REVERSAL = 179
+    const val MOVE_FALSE_SWIPE = 206
     const val MOVE_PURSUIT = 228
+    const val MOVE_TWISTER = 239
+    const val MOVE_FAKE_OUT = 252
+    const val MOVE_UPROAR = 253
+    const val MOVE_FACADE = 263
+    const val MOVE_REVENGE = 279
+    const val MOVE_ENDEAVOR = 283
     const val MOVE_ERUPTION = 284
     const val MOVE_WATER_SPOUT = 323
+    const val MOVE_SKY_UPPERCUT = 327
+    const val MOVE_PAYBACK = 371
     const val MOVE_ASSURANCE = 372
+    const val MOVE_WRING_OUT = 378
     const val MOVE_LAST_RESORT = 387
     const val MOVE_SUCKER_PUNCH = 389
+    const val MOVE_AVALANCHE = 419
     const val MOVE_GRASS_KNOT = 447
+    const val MOVE_CRUSH_GRIP = 462
     const val MOVE_PSYSHOCK = 473
+    const val MOVE_SMACK_DOWN = 479
     const val MOVE_HEAVY_SLAM = 484
+    const val MOVE_SYNCHRONOISE = 485
     const val MOVE_FOUL_PLAY = 492
+    const val MOVE_CHIP_AWAY = 498
+    const val MOVE_STORED_POWER = 500
+    const val MOVE_CIRCLE_THROW = 509
+    const val MOVE_DRAGON_TAIL = 525
     const val MOVE_HEAT_CRASH = 535
     const val MOVE_PSYSTRIKE = 540
+    const val MOVE_HURRICANE = 542
     const val MOVE_SECRET_SWORD = 548
+    const val MOVE_FELL_STINGER = 565
+    const val MOVE_FREEZE_DRY = 573
+    const val MOVE_HOLD_BACK = 610
+    const val MOVE_FIRST_IMPRESSION = 623
+    const val MOVE_DARKEST_LARIAT = 626
+    const val MOVE_SOLAR_BLADE = 632
+    const val MOVE_POWER_TRIP = 644
     const val MOVE_BODY_PRESS = 704
+    const val MOVE_METEOR_BEAM = 728
+    const val MOVE_STONE_AXE = 758
+    const val MOVE_CEASELESS_EDGE = 773
     const val MOVE_MORTAL_SPIN = 794
+    const val MOVE_SUPERCELL_SLAM = 844
+
+    /** Pinned B_UPDATED_MOVE_FLAGS = GEN_LATEST minimizeDoubleDamage=TRUE move IDs. */
+    val minimizeDoubleDamageMoveIds: Set<Int> = setOf(23, 34, 407, 484, 535, 537, 844)
+
+    /** Post-beta positive-priority moves subject to Psychic Terrain grounded-target blocking. */
+    val postBetaPriorityMoveIds: Set<Int> = setOf(MOVE_FAKE_OUT, MOVE_SUCKER_PUNCH, MOVE_FIRST_IMPRESSION)
+
+    /** Pinned EFFECT_RECOIL_IF_MISS move IDs boosted x1.2 by Reckless (src/battle_util.c:6668). */
+    val recoilIfMissMoveIds: Set<Int> = setOf(MOVE_JUMP_KICK, MOVE_HIGH_JUMP_KICK, MOVE_SUPERCELL_SLAM)
 
     private const val ABILITY_HEAVY_METAL = 134
     private const val ABILITY_LIGHT_METAL = 135
@@ -60,17 +105,33 @@ internal object HnsPostBetaMoveAuthority {
         HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_MORTAL_SPIN,
         HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_WEIGHT_SCALED,
         HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_PSYSHOCK,
-        HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_CROSS_STAT_ATTACK
+        HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_CROSS_STAT_ATTACK,
+        HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_POST_DAMAGE_EFFECT,
+        HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_IGNORE_DEF_STAGES,
+        HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_TARGET_HP_SCALED,
+        HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_FACADE,
+        HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_SOLAR,
+        HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_CHARGE_PREVIEW,
+        HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_EXACT_FORMULA
     )
 
     fun isPostBetaCategory(category: HnsMoveMechanicsCategory): Boolean =
         category in postBetaCategories
 
     fun isFixedDamageMove(moveId: Int?): Boolean =
-        moveId != null && moveId in HnsMoveMechanicsRegistry.fixedSingleHitFixedDamageMoveIds
+        moveId != null && (moveId in HnsMoveMechanicsRegistry.fixedSingleHitFixedDamageMoveIds || moveId == MOVE_ENDEAVOR)
 
     fun isHpScaledMove(moveId: Int?): Boolean =
         moveId != null && moveId in HnsMoveMechanicsRegistry.fixedSingleHitHpScaledMoveIds
+
+    fun isTargetHpScaledMove(moveId: Int?): Boolean =
+        moveId != null && moveId in HnsMoveMechanicsRegistry.fixedSingleHitTargetHpScaledMoveIds
+
+    fun isStoredPowerMove(moveId: Int?): Boolean =
+        moveId == MOVE_STORED_POWER || moveId == MOVE_POWER_TRIP
+
+    fun isIgnoreDefStagesMove(moveId: Int?): Boolean =
+        moveId != null && moveId in HnsMoveMechanicsRegistry.fixedSingleHitIgnoreDefStagesMoveIds
 
     fun isSituationalMove(moveId: Int?): Boolean =
         moveId != null && moveId in HnsMoveMechanicsRegistry.fixedSingleHitSituationalMoveIds
@@ -214,7 +275,21 @@ internal object HnsPostBetaMoveAuthority {
                 else -> null
             }
         }
+        if (isTargetHpScaledMove(moveId)) {
+            val hp = live.defenderHp ?: return null
+            val maxHp = live.defenderMaxHp ?: return null
+            if (maxHp !in 1..65535 || hp !in 1..maxHp) return null
+            return maxOf(1, (hp * 120) / maxHp)
+        }
+        if (isStoredPowerMove(moveId)) {
+            val stages = live.attackerStatStages ?: return null
+            if (stages.size < 8 || stages.any { it !in -6..6 }) return null
+            val boosts = (1 until 8).sumOf { maxOf(0, stages[it]) }
+            return 20 + 20 * boosts
+        }
         if (isWeightScaledMove(moveId)) {
+            if (live.defenderAutotomizeCount != 0) return null
+            if (isWeightRatioMove(moveId) && live.attackerAutotomizeCount != 0) return null
             val defFloatStone = resolveFloatStoneActive(request, HnsItemSide.DEFENDER) ?: return null
             val defSuppressed = defenderWeightAbilitySuppressed(request) ?: return null
             val defWeight = battlerWeightHectograms(
@@ -250,9 +325,23 @@ internal object HnsPostBetaMoveAuthority {
         MOVE_SUCKER_PUNCH ->
             "Assumes target selects a damaging move this turn; fails if target uses a status move or acts first."
         MOVE_LOW_KICK, MOVE_GRASS_KNOT ->
-            "Weight-scaled base power (assumes no active Autotomize weight reduction)."
+            "Weight-scaled base power (fails closed on active Autotomize)."
         MOVE_HEAVY_SLAM, MOVE_HEAT_CRASH ->
-            "Weight-ratio base power (assumes no active Autotomize weight reduction or Minimize)."
+            "Weight-ratio base power (Minimize x2 modelled; fails closed on active Autotomize)."
+        MOVE_REVENGE, MOVE_AVALANCHE ->
+            "Base hit (60 BP). Doubles to 120 BP if user took damage from target this turn."
+        MOVE_PAYBACK ->
+            "Base hit (50 BP). Doubles to 100 BP if target already acted this turn (not switching)."
+        MOVE_FAKE_OUT, MOVE_FIRST_IMPRESSION ->
+            "Assumes user's first turn on the field; fails on subsequent turns."
+        MOVE_FALSE_SWIPE, MOVE_HOLD_BACK ->
+            "Always leaves the target with at least 1 HP."
+        MOVE_SOLAR_BEAM, MOVE_SOLAR_BLADE ->
+            "Damaging-turn hit preview (excludes charge turn; halves BP in Rain, Sandstorm, Hail, or Snow)."
+        MOVE_RAZOR_WIND, MOVE_SKULL_BASH, MOVE_SKY_ATTACK, MOVE_METEOR_BEAM ->
+            "Damaging-turn hit preview at current stats (excludes charge turn)."
+        MOVE_ENDEAVOR ->
+            "Fixed HP-equalizing damage (max(0, target HP - user HP))."
         else -> null
     }
 
@@ -302,7 +391,7 @@ internal object HnsPostBetaMoveAuthority {
                 }
             }
             HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_SITUATIONAL -> {
-                if (moveId == MOVE_SUCKER_PUNCH &&
+                if (moveId in postBetaPriorityMoveIds &&
                     live?.fieldStatuses?.let { HnsFieldState.decode(it).has(HnsFieldStatus.PSYCHIC_TERRAIN) } == true &&
                     live.defenderTerrainApplicability != HnsTerrainApplicability.NOT_AFFECTED
                 ) {
@@ -310,6 +399,13 @@ internal object HnsPostBetaMoveAuthority {
                         CalcLimitation.HNS_PRIORITY_BLOCKED
                     } else {
                         CalcLimitation.HNS_IMMUNITY_CONTEXT_UNVERIFIED
+                    }
+                }
+                if (moveId == MOVE_FALSE_SWIPE || moveId == MOVE_HOLD_BACK) {
+                    val hp = live?.defenderHp
+                    val maxHp = live?.defenderMaxHp
+                    if (hp == null || maxHp == null || maxHp !in 1..65535 || hp !in 1..maxHp) {
+                        result += CalcLimitation.HNS_DEFENDER_HP_UNKNOWN
                     }
                 }
             }
@@ -320,6 +416,11 @@ internal object HnsPostBetaMoveAuthority {
                     result += CalcLimitation.HNS_LIVE_BATTLE_STATE_NOT_MODELLED
                 }
                 if (isWeightRatioMove(moveId) && Hns205SpeciesWeights.weightHectograms(live?.attackerSpeciesId) == null) {
+                    result += CalcLimitation.HNS_LIVE_BATTLE_STATE_NOT_MODELLED
+                }
+                if (live?.defenderAutotomizeCount != 0 ||
+                    (isWeightRatioMove(moveId) && live?.attackerAutotomizeCount != 0)
+                ) {
                     result += CalcLimitation.HNS_LIVE_BATTLE_STATE_NOT_MODELLED
                 }
                 if (resolveFloatStoneActive(request, HnsItemSide.DEFENDER) == null ||
@@ -333,6 +434,55 @@ internal object HnsPostBetaMoveAuthority {
             }
             HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_PSYSHOCK -> Unit
             HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_CROSS_STAT_ATTACK -> Unit
+            HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_POST_DAMAGE_EFFECT -> Unit
+            HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_IGNORE_DEF_STAGES -> Unit
+            HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_TARGET_HP_SCALED -> {
+                val hp = live?.defenderHp
+                val maxHp = live?.defenderMaxHp
+                if (hp == null || maxHp == null || maxHp !in 1..65535 || hp !in 1..maxHp) {
+                    result += CalcLimitation.HNS_DEFENDER_HP_UNKNOWN
+                }
+            }
+            HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_FACADE -> {
+                val status = live?.attackerStatus1
+                if (status == null || (status and 0x1fff.inv()) != 0) {
+                    result += CalcLimitation.HNS_LIVE_BATTLE_STATE_NOT_MODELLED
+                }
+            }
+            HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_SOLAR -> {
+                if (live?.weatherObserved != true || live.attackerHp == null || live.defenderHp == null) {
+                    result += CalcLimitation.HNS_LIVE_BATTLE_STATE_NOT_MODELLED
+                }
+            }
+            HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_CHARGE_PREVIEW -> Unit
+            HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_EXACT_FORMULA -> {
+                when (moveId) {
+                    MOVE_ENDEAVOR -> {
+                        val atkHp = live?.attackerHp
+                        val atkMaxHp = live?.attackerMaxHp
+                        if (atkHp == null || atkMaxHp == null || atkMaxHp !in 1..65535 || atkHp !in 1..atkMaxHp) {
+                            result += CalcLimitation.HNS_LIVE_BATTLE_STATE_NOT_MODELLED
+                        }
+                        val defHp = live?.defenderHp
+                        val defMaxHp = live?.defenderMaxHp
+                        if (defHp == null || defMaxHp == null || defMaxHp !in 1..65535 || defHp !in 1..defMaxHp) {
+                            result += CalcLimitation.HNS_DEFENDER_HP_UNKNOWN
+                        }
+                    }
+                    MOVE_STORED_POWER, MOVE_POWER_TRIP -> {
+                        val stages = live?.attackerStatStages
+                        if (stages == null || stages.size < 8 || stages.any { it !in -6..6 }) {
+                            result += CalcLimitation.HNS_LIVE_BATTLE_STATE_NOT_MODELLED
+                        }
+                    }
+                    MOVE_SYNCHRONOISE -> {
+                        if (live?.attackerTypes.isNullOrEmpty() || live?.defenderTypes.isNullOrEmpty()) {
+                            result += CalcLimitation.HNS_LIVE_BATTLE_STATE_NOT_MODELLED
+                        }
+                    }
+                    else -> Unit
+                }
+            }
             else -> Unit
         }
         return result

@@ -793,6 +793,9 @@ object CalcRequestBoundary {
             defenderGlaiveRush = defenderGlaiveRush,
             defenderSemiInvulnerableState = defenderRuntime?.takeIf { it.volatilesObserved &&
                 it.volatileSemiInvulnerable in 0 until com.dualdex.pokemon.hns.HnsGroupDLayout.SEMI_INVULNERABLE_COUNT }?.volatileSemiInvulnerable,
+            defenderMinimize = defenderRuntime?.takeIf { it.volatilesObserved }?.volatileMinimize,
+            attackerAutotomizeCount = attackerRuntime?.takeIf { it.autotomizeCountObserved }?.volatileAutotomizeCount,
+            defenderAutotomizeCount = defenderRuntime?.takeIf { it.autotomizeCountObserved }?.volatileAutotomizeCount,
             attackerSemiInvulnerableState = attackerRuntime?.takeIf { it.volatilesObserved &&
                 it.volatileSemiInvulnerable in 0 until com.dualdex.pokemon.hns.HnsGroupDLayout.SEMI_INVULNERABLE_COUNT }?.volatileSemiInvulnerable,
             attackerMultipleTurns = attackerRuntime?.multipleTurns,

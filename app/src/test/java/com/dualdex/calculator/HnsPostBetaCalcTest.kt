@@ -9,7 +9,8 @@ import java.io.File
 
 /**
  * Post-beta H&S 2.0.5 production-boundary, fail-closed, and QuickJS-bundle parity tests
- * covering the 23 newly admitted moves (Wave 1 +14 -> 436; Wave 2 +9 -> 445) and newly handled abilities.
+ * covering all 59 newly admitted moves (Wave 1 +14 -> 436; Wave 2 +9 -> 445; Wave 3 +36 -> 481),
+ * Minimize x2, live Autotomize fail-closed gating, Terrain Seeds, and newly handled abilities.
  */
 class HnsPostBetaCalcTest {
     private val root: File
@@ -575,5 +576,140 @@ class HnsPostBetaCalcTest {
             val semi = build(move, d = observation(false, semiInvulnerable = 1))
             assertTrue("$move must refuse semi-invulnerable defender", semi is CalcRequestOutcome.Refused)
         }
+    }
+
+    @Test
+    fun `fable 252 fixes - metal ability provenance, hnsMoveFamily JSON, Minimize x2, and live Autotomize fail-closed`() {
+        // 1. Heavy Metal on Low Kick records RELEVANT (not PROVEN_IRRELEVANT) while clearing the blocker.
+        val heavyMetalReady = build("Low Kick", d = observation(false, ability = "Heavy Metal")) as CalcRequestOutcome.Ready
+        val heavyDecision = heavyMetalReady.verdict.hnsAbilityDecisions.single { it.abilityId == 134 }
+        assertEquals(HnsAbilityRequestRelevance.RELEVANT, heavyDecision.relevance)
+        assertEquals("weight_scaled_metal_ability_exact", heavyDecision.rule)
+        assertFalse(CalcLimitation.HNS_ABILITY_EFFECT_NOT_MODELLED in heavyMetalReady.verdict.limitations)
+        assertTrue(heavyMetalReady.verdict.ignoredMechanics.isEmpty())
+
+        // 2. DamageCalculator serializes explicit hnsMoveFamily for Wave 2 & Wave 3 post-beta moves.
+        val lowKickJson = JSONObject(buildCalcRequestJson(heavyMetalReady.request))
+        assertEquals("FIXED_SINGLE_HIT_WEIGHT_SCALED", lowKickJson.getJSONObject("move").getString("hnsMoveFamily"))
+        val psyshockJson = JSONObject(buildCalcRequestJson((build("Psyshock") as CalcRequestOutcome.Ready).request))
+        assertEquals("FIXED_SINGLE_HIT_PSYSHOCK", psyshockJson.getJSONObject("move").getString("hnsMoveFamily"))
+        val bodyPressJson = JSONObject(buildCalcRequestJson((build("Body Press") as CalcRequestOutcome.Ready).request))
+        assertEquals("FIXED_SINGLE_HIT_CROSS_STAT_ATTACK", bodyPressJson.getJSONObject("move").getString("hnsMoveFamily"))
+
+        // 3. Minimize x2 scales pinned minimizeDoubleDamage moves (Body Slam 34, Heavy Slam 484) and not Tackle (33).
+        val minDef = observation(false).let { o -> o.copy(state = o.state.copy(volatileMinimize = true)) }
+        val bodySlamBase = rolls(build("Body Slam") as CalcRequestOutcome.Ready)
+        val bodySlamMin = rolls(build("Body Slam", d = minDef) as CalcRequestOutcome.Ready)
+        assertTrue("Minimized defender must take ~2x from Body Slam", bodySlamMin.first() > bodySlamBase.last())
+        val tackleBase = rolls(build("Tackle") as CalcRequestOutcome.Ready)
+        val tackleMin = rolls(build("Tackle", d = minDef) as CalcRequestOutcome.Ready)
+        assertEquals("Tackle is not minimizeDoubleDamage", tackleBase, tackleMin)
+
+        // 4. Live Autotomize (count > 0 or unread) fails closed on weight-scaled moves.
+        val autoDef = observation(false).let { o -> o.copy(state = o.state.copy(autotomizeCountObserved = true, volatileAutotomizeCount = 1)) }
+        val unreadAutoDef = observation(false).let { o -> o.copy(state = o.state.copy(autotomizeCountObserved = false)) }
+        assertTrue("Active defender Autotomize must refuse Low Kick", build("Low Kick", d = autoDef) is CalcRequestOutcome.Refused)
+        assertTrue("Unread defender Autotomize must refuse Low Kick", build("Low Kick", d = unreadAutoDef) is CalcRequestOutcome.Refused)
+        val autoAtk = observation(true).let { o -> o.copy(state = o.state.copy(autotomizeCountObserved = true, volatileAutotomizeCount = 1)) }
+        assertTrue("Active attacker Autotomize must refuse Heavy Slam", build("Heavy Slam", a = autoAtk) is CalcRequestOutcome.Refused)
+        // Non-weight move is unaffected by Autotomize.
+        assertTrue(build("Tackle", d = autoDef) is CalcRequestOutcome.Ready)
+
+        // 5. HnsBattlerRuntimeState decodes [180..181] autotomizeCount cleanly and leaves shorter tuples unobserved.
+        val shortTuple = IntArray(180) { 0 }.apply { this[0] = 2; this[47] = 1 }
+        val decodedShort = HnsBattlerRuntimeState.fromNativeArray(shortTuple)
+        assertFalse(decodedShort.autotomizeCountObserved)
+        val fullTuple = IntArray(182) { 0 }.apply { this[0] = 2; this[47] = 1; this[180] = 1; this[181] = 2 }
+        val decodedFull = HnsBattlerRuntimeState.fromNativeArray(fullTuple)
+        assertTrue(decodedFull.autotomizeCountObserved)
+        assertEquals(2, decodedFull.volatileAutotomizeCount)
+    }
+
+    @Test
+    fun `wave 3 moves compute exact damage across post-damage, ignore-def, target-HP, Facade, Solar, charge, situational, and exact-formula families`() {
+        // Post-damage-effect moves + Reckless on High Jump Kick.
+        val hjkBase = rolls(build("High Jump Kick") as CalcRequestOutcome.Ready)
+        val hjkReckless = rolls(build("High Jump Kick", a = observation(true, ability = "Reckless")) as CalcRequestOutcome.Ready)
+        assertTrue("Reckless must boost High Jump Kick x1.2", hjkReckless.first() > hjkBase.last())
+        for (move in listOf("Smack Down", "Dragon Tail", "Circle Throw", "Fell Stinger", "Uproar", "Hurricane", "Twister", "Sky Uppercut", "Stone Axe", "Ceaseless Edge", "Supercell Slam")) {
+            assertTrue("$move must admit cleanly in Singles", build(move) is CalcRequestOutcome.Ready)
+        }
+
+        // Chip Away / Darkest Lariat ignore defender Defense boosts.
+        val boostedDef = observation(false, statStages = listOf(0, 0, 4, 0, 0, 0, 0, 0))
+        assertEquals(
+            rolls(build("Chip Away") as CalcRequestOutcome.Ready),
+            rolls(build("Chip Away", d = boostedDef) as CalcRequestOutcome.Ready)
+        )
+        assertEquals(
+            rolls(build("Darkest Lariat") as CalcRequestOutcome.Ready),
+            rolls(build("Darkest Lariat", d = boostedDef) as CalcRequestOutcome.Ready)
+        )
+
+        // Wring Out / Crush Grip scale with defender HP ratio.
+        val wringFull = rolls(build("Wring Out", d = observation(false, hp = 200, maxHp = 200)) as CalcRequestOutcome.Ready)
+        val wringLow = rolls(build("Wring Out", d = observation(false, hp = 20, maxHp = 200)) as CalcRequestOutcome.Ready)
+        assertTrue(wringFull.first() > wringLow.last() * 5)
+
+        // Facade doubles BP when burned and ignores Burn halving.
+        val burnedAtk = observation(true).let { o -> o.copy(state = o.state.copy(status1 = 0x10)) }
+        val facadeNeutral = rolls(build("Facade") as CalcRequestOutcome.Ready)
+        val facadeBurned = rolls(build("Facade", a = burnedAtk) as CalcRequestOutcome.Ready)
+        assertTrue("Burned Facade must exceed neutral Facade", facadeBurned.first() > facadeNeutral.last())
+
+        // Freeze-Dry is 2x super-effective against Water (Blastoise).
+        val freezeDryReady = build("Freeze-Dry") as CalcRequestOutcome.Ready
+        val freezeDryRes = calculate(buildCalcRequestJson(freezeDryReady.request))
+        assertEquals(2.0, freezeDryRes.getDouble("effectiveness"), 1e-6)
+
+        // Stored Power / Power Trip scale with positive attacker stat stages.
+        val spBase = rolls(build("Stored Power") as CalcRequestOutcome.Ready)
+        val spBoosted = rolls(build("Stored Power", a = observation(true, statStages = listOf(0, 0, 2, 2, 0, 2, 0, 0))) as CalcRequestOutcome.Ready)
+        assertTrue("Stored Power with +6 total boosts (140 BP) must far exceed 20 BP base", spBoosted.first() > spBase.last() * 5)
+
+        // Synchronoise hits shared types and deals 0 to non-shared types.
+        val syncMiss = rolls(build("Synchronoise") as CalcRequestOutcome.Ready)
+        assertEquals(List(16) { 0 }, syncMiss)
+        val syncHit = rolls(build("Synchronoise", d = observation(false, types = listOf("Fighting"))) as CalcRequestOutcome.Ready)
+        assertTrue(syncHit.first() > 0)
+
+        // Endeavor deals max(0, defenderHp - attackerHp) and respects Ghost immunity.
+        assertEquals(
+            List(16) { 120 },
+            rolls(build("Endeavor", a = observation(true, hp = 50, maxHp = 200), d = observation(false, hp = 170, maxHp = 200)) as CalcRequestOutcome.Ready)
+        )
+        assertEquals(
+            List(16) { 0 },
+            rolls(build("Endeavor", a = observation(true, hp = 200, maxHp = 200), d = observation(false, hp = 170, maxHp = 200)) as CalcRequestOutcome.Ready)
+        )
+
+        // False Swipe caps rolls at defenderHp - 1.
+        val fsRolls = rolls(build("False Swipe", d = observation(false, hp = 10, maxHp = 200)) as CalcRequestOutcome.Ready)
+        assertTrue("False Swipe must leave target at >= 1 HP", fsRolls.all { it <= 9 })
+
+        // Fake Out (+3 priority) fails closed vs grounded Psychic Terrain and clears vs ungrounded.
+        val psychicMask = HnsFieldStatus.PSYCHIC_TERRAIN.mask
+        assertTrue(
+            build("Fake Out", a = observation(true, fieldStatuses = psychicMask), d = observation(false, fieldStatuses = psychicMask)) is CalcRequestOutcome.Refused
+        )
+        assertTrue(
+            build(
+                "Fake Out",
+                a = observation(true, fieldStatuses = psychicMask),
+                d = observation(false, speciesId = 18, speciesName = "Pidgeot", types = listOf("Normal", "Flying"), fieldStatuses = psychicMask),
+                r = request("Fake Out", defenderSpecies = "Pidgeot")
+            ) is CalcRequestOutcome.Ready
+        )
+
+        // Terrain Seed clears when settled in Singles with no matching terrain bit, and refuses when matching terrain is active.
+        val elecSeedClear = build("Tackle", d = observation(false, item = "Electric Seed")) as CalcRequestOutcome.Ready
+        assertFalse(CalcLimitation.HNS_ITEM_EFFECT_NOT_MODELLED in elecSeedClear.verdict.limitations)
+        val elecTerrainMask = HnsFieldStatus.ELECTRIC_TERRAIN.mask
+        val elecSeedActive = build(
+            "Tackle",
+            a = observation(true, fieldStatuses = elecTerrainMask),
+            d = observation(false, item = "Electric Seed", fieldStatuses = elecTerrainMask)
+        )
+        assertTrue("Held Electric Seed under active Electric Terrain must stay refused", elecSeedActive is CalcRequestOutcome.Refused)
     }
 }

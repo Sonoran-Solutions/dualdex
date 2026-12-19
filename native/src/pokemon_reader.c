@@ -3858,6 +3858,11 @@ bool pokemon_read_battler_runtime_state_gba(
             HNS_LIVE_VOLATILE_BIT(volatile_bytes, HNS_LIVE_BP_VOLATILE_GLAIVE_RUSH_BIT) != 0;
         out_state->volatile_minimize =
             HNS_LIVE_VOLATILE_BIT(volatile_bytes, HNS_LIVE_BP_VOLATILE_MINIMIZE_BIT) != 0;
+        out_state->autotomize_count_observed = true;
+        out_state->volatile_autotomize_count =
+            (uint8_t)HNS_LIVE_VOLATILE_FIELD(volatile_bytes,
+                                             HNS_LIVE_BP_VOLATILE_AUTOTOMIZE_COUNT_BIT,
+                                             HNS_LIVE_BP_VOLATILE_AUTOTOMIZE_COUNT_WIDTH);
         out_state->volatile_semi_invulnerable =
             HNS_LIVE_VOLATILE_FIELD(volatile_bytes,
                                     HNS_LIVE_BP_VOLATILE_SEMI_INVULNERABLE_BIT,

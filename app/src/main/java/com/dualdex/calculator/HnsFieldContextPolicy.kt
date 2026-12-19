@@ -308,12 +308,12 @@ object HnsFieldContextPolicy {
                     c.moveId in com.dualdex.pokemon.hns.Hns205MoveEffects.unknownPriorityMoveIds ->
                     when (c.defenderTerrainApplicability) {
                         HnsTerrainApplicability.NOT_AFFECTED -> if (
-                            c.moveId == HnsPostBetaMoveAuthority.MOVE_SUCKER_PUNCH &&
+                            c.moveId in HnsPostBetaMoveAuthority.postBetaPriorityMoveIds &&
                             type != null && type != PokemonType.PSYCHIC
                         ) proof(
                             rule = "psychic_terrain_non_psychic_nonpriority_move",
                             source = "src/battle_util.c:2394",
-                            rationale = "Sucker Punch (+1 priority) is not blocked by Psychic Terrain against a source-proven terrain-unaffected target, and the move is non-Psychic."
+                            rationale = "This post-beta priority move is not blocked by Psychic Terrain against a source-proven terrain-unaffected target, and the move is non-Psychic."
                         ) else null
                         HnsTerrainApplicability.AFFECTED -> relevant(
                             rule = "psychic_terrain_priority_move",

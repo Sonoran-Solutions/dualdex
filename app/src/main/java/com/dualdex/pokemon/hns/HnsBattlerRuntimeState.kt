@@ -276,8 +276,12 @@ data class HnsBattlerRuntimeState(
     val volatileElectrified: Boolean = false,
     /** VOLATILE_GLAIVE_RUSH: the defender takes double damage from any incoming move. */
     val volatileGlaiveRush: Boolean = false,
-    /** VOLATILE_MINIMIZE (recorded; only relevant to move-flagged effects, excluded by the allow-list). */
+    /** VOLATILE_MINIMIZE (doubles damage of pinned minimizeDoubleDamage moves). */
     val volatileMinimize: Boolean = false,
+    /** True when `Volatiles.autotomizeCount` was read from the authoritative volatile window. */
+    val autotomizeCountObserved: Boolean = false,
+    /** Raw `Volatiles.autotomizeCount` (`0..255`, each use reduces weight by 1000 hg before abilities/items). */
+    val volatileAutotomizeCount: Int = 0,
     /** `enum SemiInvulnerableState` (recorded; only relevant to move-flagged effects). */
     val volatileSemiInvulnerable: Int = 0,
     /**
@@ -552,6 +556,7 @@ data class HnsBattlerRuntimeState(
         private const val GROUP_D_TUPLE_LEN = 97
         private const val ITEM_VOLATILES_TUPLE_LEN = 103
         private const val ATE_BERRY_TUPLE_LEN = 180
+        private const val AUTOTOMIZE_TUPLE_LEN = 182
 
         fun fromNativeArray(raw: IntArray?): HnsBattlerRuntimeState {
             if (raw == null || raw.size < 16) return HnsBattlerRuntimeState()
@@ -697,6 +702,11 @@ data class HnsBattlerRuntimeState(
                 volatileElectrified = volatilesObserved && raw[48] != 0,
                 volatileGlaiveRush = volatilesObserved && raw[49] != 0,
                 volatileMinimize = volatilesObserved && raw[50] != 0,
+                autotomizeCountObserved = raw.size >= AUTOTOMIZE_TUPLE_LEN && volatilesObserved &&
+                    raw[180] == 1 && raw[181] in 0..HnsGroupDLayout.AUTOTOMIZE_COUNT_MAX,
+                volatileAutotomizeCount = if (raw.size >= AUTOTOMIZE_TUPLE_LEN && volatilesObserved &&
+                    raw[180] == 1 && raw[181] in 0..HnsGroupDLayout.AUTOTOMIZE_COUNT_MAX
+                ) raw[181] else 0,
                 volatileSemiInvulnerable = if (volatilesObserved) raw[51] else 0,
                 transientVolatilesObserved = transientVolatilesObserved,
                 volatileChargeTimer = if (transientVolatilesObserved) {

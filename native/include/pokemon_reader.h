@@ -1100,6 +1100,8 @@ typedef struct {
     // false is `ate_berry_observed == true && ate_berry == false`, never a default.
     bool     ate_berry_observed;
     bool     ate_berry;
+    bool     autotomize_count_observed;
+    uint8_t  volatile_autotomize_count;
     uint16_t analytic_current_move;
     bool     contact_reaction_state_observed;
     uint16_t chosen_move;

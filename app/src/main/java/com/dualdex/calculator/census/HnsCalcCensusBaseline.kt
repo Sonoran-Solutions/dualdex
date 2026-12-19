@@ -224,6 +224,8 @@ object HnsCalcCensusBaseline {
                 volatileElectrified = false,
                 volatileGlaiveRush = false,
                 volatileMinimize = false,
+                autotomizeCountObserved = true,
+                volatileAutotomizeCount = 0,
                 volatileSemiInvulnerable = 0,
                 transientVolatilesObserved = true,
                 volatileChargeTimer = 0,

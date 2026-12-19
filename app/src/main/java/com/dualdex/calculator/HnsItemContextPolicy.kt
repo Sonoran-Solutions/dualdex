@@ -168,7 +168,24 @@ object HnsItemContextPolicy {
                 // A held item can still be waiting to execute in an active but unsettled
                 // switch-in frame. Successful activation consumes it, so its live stage and
                 // matching terrain cannot prove a still-held item irrelevant.
-                holdEffect == "HOLD_EFFECT_TERRAIN_SEED" || holdEffect == "HOLD_EFFECT_BERSERK_GENE" -> null
+                holdEffect == "HOLD_EFFECT_TERRAIN_SEED" -> {
+                    val matchingTerrainBit = when (itemId) {
+                        451 -> com.dualdex.pokemon.hns.HnsFieldStatusData.STATUS_FIELD_ELECTRIC_TERRAIN
+                        452 -> com.dualdex.pokemon.hns.HnsFieldStatusData.STATUS_FIELD_PSYCHIC_TERRAIN
+                        453 -> com.dualdex.pokemon.hns.HnsFieldStatusData.STATUS_FIELD_MISTY_TERRAIN
+                        454 -> com.dualdex.pokemon.hns.HnsFieldStatusData.STATUS_FIELD_GRASSY_TERRAIN
+                        else -> null
+                    }
+                    if (matchingTerrainBit != null && c.selectedStrikeModelled == true &&
+                        c.observedBattlersCount == 2 && c.switchInEventsSettled == true &&
+                        c.fieldStatuses != null && (c.fieldStatuses and matchingTerrainBit) == 0
+                    ) proof(
+                        rule = "terrain_seed_no_matching_terrain",
+                        source = "src/battle_util.c:2181-2203",
+                        rationale = "Switch-in events are settled in Singles and the authoritative gFieldStatuses word has no matching terrain bit, so this held Terrain Seed cannot activate on the selected hit."
+                    ) else null
+                }
+                holdEffect == "HOLD_EFFECT_BERSERK_GENE" -> null
                 else -> proof(
                     rule = "single_hit_item_activation_outside_damage",
                     source = "src/battle_move_resolution.c:2429",

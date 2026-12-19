@@ -7,45 +7,23 @@
   "gameName": "Pokemon Emerald Kaizo",
   "evidence": [
     "Inherits Emerald EWRAM party layout (gPlayerPartyCount 0x020244E9, gEnemyPartyCount 0x020244EA, gPlayerParty 0x020244EC, gEnemyParty 0x02024744).",
-    "Phase 0B multiboot capture (tools/rom-evidence/evidence/emerald-kaizo.json) observed identical stable gPlayerPartyCount (0x020244E9) and gEnemyPartyCount (0x020244EA) plus matching 100-byte-stride boot-drift signatures and verified ROM literal pointers at gPlayerParty (0x020244EC) and gEnemyParty (0x02024744); no opening-battle probe was run."
+    "2-boot live-battle, SaveBlock1, PC-Box, and battle-UI probes + ROM byte-parity check (docs/VANILLA_BATTLE_UI_EVIDENCE.md, tools/rom-evidence/evidence/emerald-kaizo.json): exact single SHA-256 (ceb218cf...) matches vanilla Emerald RAM/IWRAM symbols (gSaveBlock1Ptr 0x03005D8C, gPokemonStoragePtr 0x03005D94, gMain 0x030022C0, gBattleMons 0x02024084), ROM PC species tables (0x083203CC, 0x0831DC82), and all 5 battle-UI Thumb functions byte-for-byte."
   ],
   "notes": [
-    "PC boxes stay disabled until Emerald Kaizo PC species tables are verified.",
-    "Battle state lifecycle/UI remain unverified pending dedicated battle-state probe."
+    "Inherits Emerald battle globals, SaveBlock1, and battle-UI callbacks/cursors; declares PC storage explicitly per check_pc_storage rules.",
+    "HandleInputChooseTarget remains 0 and moveSelectionVerified stays false."
   ],
   "fields": {
-    "pokemon_storage_ptr_gba_address": null,
-    "pokemon_storage_base_gba_address": null,
-    "pokemon_storage_aslr_range": null,
-    "pokemon_storage_size": null,
-    "pc_box_current_offset": null,
-    "pc_box_mons_offset": null,
-    "pc_box_count": null,
-    "pc_box_slots": null,
-    "pc_box_mon_stride": null,
-    "pc_box_species_info_gba_address": null,
-    "pc_box_species_dex_gba_address": null,
-    "battle_mons_offset": null,
-    "battle_mons_size": null,
-    "battle_mons_hp_offset": null,
-    "battle_mons_stat_stages_offset": null,
-    "battler_party_indexes_offset": null,
-    "battlers_count_offset": null,
-    "battle_type_flags_offset": null,
-    "battle_outcome_offset": null,
-    "battler_positions_offset": null,
-    "absent_battler_flags_offset": null,
-    "main_struct_gba_address": null,
-    "main_in_battle_byte_offset": null,
-    "main_in_battle_bit": null,
-    "battle_main_func_gba_address": null,
-    "action_selection_func_ptr": null,
-    "run_turn_actions_func_ptr": null,
-    "battler_controller_funcs_gba_address": null,
-    "action_selection_cursor_gba_address": null,
-    "move_selection_cursor_gba_address": null,
-    "handle_input_choose_action_func_ptr": null,
-    "handle_input_choose_move_func_ptr": null,
-    "controller_wait_for_string_func_ptr": null
+    "pokemon_storage_ptr_gba_address": {"gba": "0x03005D94"},
+    "pokemon_storage_base_gba_address": {"gba": "0x02029808"},
+    "pokemon_storage_aslr_range": 128,
+    "pokemon_storage_size": "0x83D0",
+    "pc_box_current_offset": 0,
+    "pc_box_mons_offset": 4,
+    "pc_box_count": 14,
+    "pc_box_slots": 30,
+    "pc_box_mon_stride": 80,
+    "pc_box_species_info_gba_address": {"gba": "0x083203CC"},
+    "pc_box_species_dex_gba_address": {"gba": "0x0831DC82"}
   }
 }

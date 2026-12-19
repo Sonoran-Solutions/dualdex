@@ -451,7 +451,10 @@ class PcStorageTest(GamedataFixture):
     def test_verified_pc_layouts_and_explicit_opt_outs(self):
         for game, pointer, base, aslr in (
             ('firered_rev0', 0x03005010, 0x02029314, 128),
+            ('leafgreen', 0x03005010, 0x02029314, 128),
             ('emerald', 0x03005D94, 0x02029808, 128),
+            ('emerald_legacy', 0x03005F74, 0x0202982C, 128),
+            ('emerald_kaizo', 0x03005D94, 0x02029808, 128),
             ('pokemon_odyssey', 0x03005010, 0x02029314, 4),
         ):
             with self.subTest(game=game):
@@ -480,9 +483,21 @@ class PcStorageTest(GamedataFixture):
                 self.assertIsNone(cfg.get(seg_field))
             for species_field in g.PC_SPECIES_FIELDS:
                 self.assertIsNone(cfg.get(species_field))
-        for game in ('ghost_grey', 'leafgreen'):
+        for game in ('ghost_grey', 'ruby', 'sapphire'):
             with self.subTest(game=game):
                 self.assertIsNone(self.resolved(game).get('pokemon_storage_ptr_gba_address'))
+        ghost_cfg = self.resolved('ghost_grey')
+        for sb1_field in (
+            'save_block1_ptr_gba_address',
+            'save_block1_base_gba_address',
+            'save_block1_aslr_range',
+            'save_block1_size',
+            'save_block1_pos_offset',
+            'save_block1_location_offset',
+            'save_block1_escape_warp_offset',
+        ):
+            with self.subTest(field=sb1_field):
+                self.assertIsNone(ghost_cfg.get(sb1_field))
 
     def test_expansion_80_byte_pc_storage_rejects_vanilla_rom_species_tables(self):
         shutil.copy(g.CONFIG_DIR / 'heart_and_soul_2_0_5.json', self.dir / 'heart_and_soul_2_0_5.json')

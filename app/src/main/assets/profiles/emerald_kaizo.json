@@ -20,8 +20,14 @@
   ],
   "isVerified": true,
   "memoryLayoutVerified": true,
-  "battleStateReadVerified": false,
-  "battleUiVerified": false,
+  "battleStateReadVerified": true,
+  "battleUiVerified": true,
+  "commandCursorVerified": true,
+  "moveCursorVerified": true,
+  "moveSelectionVerified": false,
   "interactiveControlsVerified": false,
+  "partyCursorVerified": false,
+  "partySwitchVerified": false,
+  "partyActionMenuVerified": false,
   "gameDataPackId": "modern"
 }

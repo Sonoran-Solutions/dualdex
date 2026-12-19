@@ -88,33 +88,54 @@ class VanillaBattleUiAuditTest {
             )
         }
 
-        for (sha in emerald.sha256Hashes) {
-            val trust = RuntimeRomTrust.from(RomCompatibility.verified(emerald, sha), sha)
-            assertTrue("vanilla_emerald ($sha) allows party/location live reads", trust.mayReadLiveMemory)
-            assertTrue("vanilla_emerald ($sha) allows battle-state reads", trust.mayReadBattleState)
-            assertFalse("vanilla_emerald ($sha) keeps interactive controls closed without moveSelectionVerified",
-                BattleInteractionPolicy.isInteractiveVerified(emerald, trust))
+        for (fileName in listOf(
+            "vanilla_emerald.json",
+            "vanilla_leafgreen.json",
+            "vanilla_ruby.json",
+            "vanilla_sapphire.json",
+            "emerald_legacy.json",
+            "emerald_kaizo.json"
+        )) {
+            val profile = loadBundledProfile(fileName)
+            assertTrue("$fileName verified", profile.isVerified && profile.memoryLayoutVerified)
+            assertTrue("$fileName battleStateReadVerified", profile.battleStateReadVerified)
+            assertTrue("$fileName battleUiVerified", profile.battleUiVerified)
+            assertTrue("$fileName commandCursorVerified", profile.commandCursorVerified)
+            assertTrue("$fileName moveCursorVerified", profile.moveCursorVerified)
+            assertFalse("$fileName keeps interactiveControlsVerified=false", profile.interactiveControlsVerified)
+            assertFalse("$fileName keeps moveSelectionVerified=false", profile.moveSelectionVerified)
+            assertFalse("$fileName keeps partyCursorVerified=false", profile.partyCursorVerified)
+            assertFalse("$fileName keeps partySwitchVerified=false", profile.partySwitchVerified)
+            assertFalse("$fileName keeps partyActionMenuVerified=false", profile.partyActionMenuVerified)
 
-            val evaluated = BattleInteractionPolicy.evaluate(
-                profile = emerald,
-                runtimeTrust = trust,
-                userEnabled = true,
-                inBattle = true,
-                uiState = BattleUiState.COMMAND_MENU,
-                selectedActionIndex = 2,
-                selectedMoveIndex = 1,
-                selectedPartySlot = 0,
-                battlerIndex = 0,
-                playerBattlerCount = 1
-            )
-            assertTrue(evaluated.capabilities.readBattleState)
-            assertTrue(evaluated.capabilities.readCommandCursor)
-            assertTrue(evaluated.capabilities.readMoveCursor)
-            assertFalse(evaluated.capabilities.readPartyCursor)
-            assertFalse(evaluated.capabilities.selectMove)
-            assertFalse(evaluated.capabilities.switchPokemon)
-            assertFalse(evaluated.isInputAccepted)
-            assertEquals(DataConfidence.VERIFIED, evaluated.stateConfidence)
+            for (sha in profile.sha256Hashes) {
+                val trust = RuntimeRomTrust.from(RomCompatibility.verified(profile, sha), sha)
+                assertTrue("$fileName ($sha) allows party/location live reads", trust.mayReadLiveMemory)
+                assertTrue("$fileName ($sha) allows battle-state reads", trust.mayReadBattleState)
+                assertFalse("$fileName ($sha) keeps interactive controls closed without moveSelectionVerified",
+                    BattleInteractionPolicy.isInteractiveVerified(profile, trust))
+
+                val evaluated = BattleInteractionPolicy.evaluate(
+                    profile = profile,
+                    runtimeTrust = trust,
+                    userEnabled = true,
+                    inBattle = true,
+                    uiState = BattleUiState.COMMAND_MENU,
+                    selectedActionIndex = 2,
+                    selectedMoveIndex = 1,
+                    selectedPartySlot = 0,
+                    battlerIndex = 0,
+                    playerBattlerCount = 1
+                )
+                assertTrue(evaluated.capabilities.readBattleState)
+                assertTrue(evaluated.capabilities.readCommandCursor)
+                assertTrue(evaluated.capabilities.readMoveCursor)
+                assertFalse(evaluated.capabilities.readPartyCursor)
+                assertFalse(evaluated.capabilities.selectMove)
+                assertFalse(evaluated.capabilities.switchPokemon)
+                assertFalse(evaluated.isInputAccepted)
+                assertEquals(DataConfidence.VERIFIED, evaluated.stateConfidence)
+            }
         }
 
         val cmdSnap = BattleUiSnapshot.fromNativePacked(

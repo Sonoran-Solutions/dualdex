@@ -196,7 +196,13 @@ class Wave2VanillaInPlacePackTest {
             assertEquals(listOf(c.sha), profile.sha256Hashes)
             assertEquals(c.expectedPlayerOffset, profile.playerPartyOffset)
             assertTrue("${c.id} must be verified", profile.isVerified && profile.memoryLayoutVerified)
-            assertFalse("${c.id} must keep battleStateReadVerified=false", profile.battleStateReadVerified)
+            assertTrue("${c.id} must unlock battleStateReadVerified", profile.battleStateReadVerified)
+            assertTrue("${c.id} must unlock battleUiVerified", profile.battleUiVerified)
+            assertTrue("${c.id} must unlock commandCursorVerified & moveCursorVerified",
+                profile.commandCursorVerified && profile.moveCursorVerified)
+            assertFalse("${c.id} must keep interactive controls closed",
+                profile.moveSelectionVerified || profile.interactiveControlsVerified ||
+                    profile.partyCursorVerified || profile.partySwitchVerified || profile.partyActionMenuVerified)
             assertEquals(c.expectedDataPack, profile.gameDataPackId)
             assertEquals(
                 ProfileSchemaValidator.ValidationResult.Valid,

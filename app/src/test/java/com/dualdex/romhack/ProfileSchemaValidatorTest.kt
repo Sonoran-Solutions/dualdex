@@ -160,16 +160,17 @@ class ProfileSchemaValidatorTest {
 
         assertTrue("vanilla_firered battleStateReadVerified unlocked", byId.getValue("vanilla_firered").battleStateReadVerified)
         assertFalse("vanilla_firered must keep battleUiVerified=false", byId.getValue("vanilla_firered").battleUiVerified)
-        assertTrue("vanilla_emerald battleStateReadVerified unlocked", byId.getValue("vanilla_emerald").battleStateReadVerified)
-        assertTrue("vanilla_emerald battleUiVerified unlocked", byId.getValue("vanilla_emerald").battleUiVerified)
-        assertFalse("vanilla_emerald must keep interactiveControlsVerified=false", byId.getValue("vanilla_emerald").interactiveControlsVerified)
-        assertTrue("rowe battleStateReadVerified unlocked", byId.getValue("rowe").battleStateReadVerified)
-        assertTrue("rowe battleUiVerified unlocked", byId.getValue("rowe").battleUiVerified)
-        assertFalse("rowe must keep interactiveControlsVerified=false", byId.getValue("rowe").interactiveControlsVerified)
-        for (guardedId in listOf(
-            "vanilla_leafgreen", "vanilla_ruby",
-            "vanilla_sapphire", "emerald_legacy", "emerald_kaizo", "gs_chronicles"
+        for (uiId in listOf(
+            "vanilla_emerald", "vanilla_leafgreen", "vanilla_ruby",
+            "vanilla_sapphire", "emerald_legacy", "emerald_kaizo", "rowe"
         )) {
+            val unlocked = byId.getValue(uiId)
+            assertTrue("$uiId battleStateReadVerified unlocked", unlocked.battleStateReadVerified)
+            assertTrue("$uiId battleUiVerified unlocked", unlocked.battleUiVerified)
+            assertFalse("$uiId must keep moveSelectionVerified=false", unlocked.moveSelectionVerified)
+            assertFalse("$uiId must keep interactiveControlsVerified=false", unlocked.interactiveControlsVerified)
+        }
+        for (guardedId in listOf("gs_chronicles")) {
             val profile = byId.getValue(guardedId)
             assertFalse("$guardedId must keep battleStateReadVerified=false", profile.battleStateReadVerified)
         }

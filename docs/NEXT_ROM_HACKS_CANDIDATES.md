@@ -4,7 +4,7 @@
 
 ## 1. Top Recommended Next Wave (Best ROI: High Popularity × Low/Medium Difficulty)
 
-1. **Pokémon Run & Bun** *(GBA — `pokeemerald-expansion`, Diff: 2–3, Pop: S, Calc: Very High)*
+1. **Pokémon Run & Bun** *(GBA — `pokeemerald-expansion`, Diff: 2–3, Pop: S, Calc: High (Essential))*
    The #1 calculation-intensive GBA Nuzlocke phenomenon in 2024–2026; practically every player relies on an external calc (`dekzeh/calc`) and mGBA Lua party exporter. Runs on `pokeemerald-expansion` with EVs removed (`hasEvs=false` already exists in DualDex) — single highest-impact GBA addition.
 2. **Pokémon Inflamed Red** *(GBA — `CFRU + DPE`, Diff: 2, Pop: A, Calc: High)*
    Widely played Radical-Red-adjacent Kanto difficulty hack (Gen 8/Hisui, level scaling, no-grinding mode). Built on FireRed Rev 0 `CFRU + DPE` — directly reuses DualDex's shared verified CFRU FireRed battle/UI globals, `cfru_extract.py`, and `CFRU_TIER_B`.

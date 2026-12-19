@@ -12,7 +12,7 @@ class PostBetaEvidenceTest(unittest.TestCase):
     def test_committed_artifact_matches_oracle_and_shipped_js_bundle(self):
         pos, neg = pbe.verify_artifact()
         self.assertGreaterEqual(pos, 103)
-        self.assertGreaterEqual(neg, 23)
+        self.assertGreaterEqual(neg, 25)
 
     def test_corrupted_roll_fails_verification(self):
         doc = json.loads(Path(pbe.EVIDENCE_PATH).read_text())

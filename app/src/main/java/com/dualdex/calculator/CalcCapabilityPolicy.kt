@@ -2708,8 +2708,12 @@ object CalcCapabilityPolicy {
             hnsCategory != null && status1 != null && hasOnlyPinnedPoisonStatus(status1)
         val flareBoostBurnIsModelled = request.attacker.abilityId == 138 &&
             hnsCategory != null && status1 == 0x10
+        val facadeStatusIsModelled = selectedMoveId == HnsPostBetaMoveAuthority.MOVE_FACADE &&
+            hnsCategory == com.dualdex.pokemon.MoveCategory.PHYSICAL &&
+            status1 != null && HnsPostBetaMoveAuthority.hasOnlyPinnedFacadeStatus(status1)
         if (status1 == null || status1 != 0 && !gutsPhysicalStatusIsModelled &&
-            !toxicBoostPoisonIsModelled && !flareBoostBurnIsModelled
+            !toxicBoostPoisonIsModelled && !flareBoostBurnIsModelled &&
+            !facadeStatusIsModelled
         ) {
             limitations.add(CalcLimitation.HNS_LIVE_STATUS_NOT_MODELLED)
         }

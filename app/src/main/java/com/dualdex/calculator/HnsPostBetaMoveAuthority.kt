@@ -155,6 +155,24 @@ internal object HnsPostBetaMoveAuthority {
         moveId != null && moveId in HnsMoveMechanicsRegistry.fixedSingleHitCrossStatAttackMoveIds
 
     /**
+     * True when [status1] contains only Facade's modelled primary statuses:
+     * Burn (0x10), Poison (0x08), Toxic (0x80, with toxic counter 0x0f00 only when 0x80 is set),
+     * Paralysis (0x40), or Frostbite (0x1000).
+     * Rejects Sleep (0x7), Freeze (0x20), stray toxic counter bits, and unknown high bits.
+     */
+    fun hasOnlyPinnedFacadeStatus(status1: Int): Boolean {
+        val definedMask = 0x1fff
+        val facadeAnyMask = 0x10d8
+        val toxicPoisonMask = 0x80
+        val toxicCounterMask = 0x0f00
+        if (status1 < 0 || (status1 and definedMask.inv()) != 0 ||
+            (status1 and facadeAnyMask) == 0
+        ) return false
+        val allowedToxicCounter = if (status1 and toxicPoisonMask != 0) toxicCounterMask else 0
+        return (status1 and facadeAnyMask.inv() and allowedToxicCounter.inv()) == 0
+    }
+
+    /**
      * Pinned `CalcMoveBasePower` `EFFECT_FLAIL` tier table (`src/battle_util.c`):
      * `hpFraction = (48 * hp) / maxHp`.
      */
@@ -453,8 +471,8 @@ internal object HnsPostBetaMoveAuthority {
             }
             HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_FACADE -> {
                 val status = live?.attackerStatus1
-                if (status == null || (status and 0x1fff.inv()) != 0) {
-                    result += CalcLimitation.HNS_LIVE_BATTLE_STATE_NOT_MODELLED
+                if (status == null || (status != 0 && !hasOnlyPinnedFacadeStatus(status))) {
+                    result += CalcLimitation.HNS_LIVE_STATUS_NOT_MODELLED
                 }
             }
             HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_SOLAR -> {

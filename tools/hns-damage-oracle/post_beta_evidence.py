@@ -1865,6 +1865,20 @@ def build_scenarios() -> dict:
         atk_status1=0x4000,
     )
 
+    facade_sleep_status = make_req(
+        move_id=263, move_name="Facade", move_effect="EFFECT_FACADE",
+        move_family="FIXED_SINGLE_HIT_FACADE",
+        move_type="Normal", move_category="Physical", move_power=70, makes_contact=True,
+        atk_status1=0x1,
+    )
+
+    facade_freeze_status = make_req(
+        move_id=263, move_name="Facade", move_effect="EFFECT_FACADE",
+        move_family="FIXED_SINGLE_HIT_FACADE",
+        move_type="Normal", move_category="Physical", move_power=70, makes_contact=True,
+        atk_status1=0x20,
+    )
+
     chip_away_doubles = make_req(
         move_id=498, move_name="Chip Away", move_effect="EFFECT_HIT",
         move_family="FIXED_SINGLE_HIT_IGNORE_DEF_STAGES",
@@ -1924,6 +1938,8 @@ def build_scenarios() -> dict:
         {"id": "fail-stored-power-missing-stages", "request": stored_power_missing_stages},
         {"id": "fail-false-swipe-missing-defender-hp", "request": false_swipe_missing_def_hp},
         {"id": "fail-facade-invalid-status-word", "request": facade_invalid_status},
+        {"id": "fail-facade-sleep-status", "request": facade_sleep_status},
+        {"id": "fail-facade-freeze-status", "request": facade_freeze_status},
         {"id": "fail-chip-away-doubles", "request": chip_away_doubles},
     ]
 

@@ -1226,6 +1226,14 @@ function calculateHnsDamage(gen, attacker, defender, move, field, input) {
     input.move?.hnsMoveFamily === 'FIXED_SINGLE_HIT_FACADE';
   if (facadeFamily) {
     const atkStatus = input.attacker?.status1;
+    const facadeAllowedToxic = Number.isInteger(atkStatus) && (atkStatus & 0x80) !== 0 ? 0x0f00 : 0;
+    const facadeStatusValid = Number.isInteger(atkStatus) && atkStatus >= 0 && (
+      atkStatus === 0 || (
+        (atkStatus & ~0x1fff) === 0 &&
+        (atkStatus & 0x10d8) !== 0 &&
+        (atkStatus & ~0x10d8 & ~facadeAllowedToxic) === 0
+      )
+    );
     if (input.move?.hnsMoveId !== HNS_FACADE_SPEC.id ||
         input.move?.name?.toLowerCase() !== HNS_FACADE_SPEC.name ||
         (input.move.hnsMoveFamily !== undefined && input.move.hnsMoveFamily !== 'FIXED_SINGLE_HIT_FACADE') ||
@@ -1237,7 +1245,7 @@ function calculateHnsDamage(gen, attacker, defender, move, field, input) {
         input.move.hnsSheerForceAffected !== false ||
         !Array.isArray(input.move.hnsMoveFlags) || input.move.hnsMoveFlags.length !== 0 ||
         !Array.isArray(input.move.hnsMoveAbilityFlags) || input.move.hnsMoveAbilityFlags.length !== 0 ||
-        !Number.isInteger(atkStatus) || (atkStatus & ~0x1fff) !== 0 ||
+        !facadeStatusValid ||
         semiState !== 0 || input.defender?.hnsSubstitute !== false || gameType !== 'Singles')
       throw new Error('H&S Facade move authority missing or invalid');
   }

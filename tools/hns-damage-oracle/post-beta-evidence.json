@@ -2631,6 +2631,240 @@
       }
     },
     {
+      "id": "fail-facade-sleep-status",
+      "request": {
+        "attacker": {
+          "ability": "Insomnia",
+          "hnsActiveGimmick": 0,
+          "hnsAutotomizeCount": 0,
+          "hnsEffectiveAbilityId": 15,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSelectedGimmick": 0,
+          "hnsSubstitute": false,
+          "hp": 200,
+          "level": 50,
+          "maxHP": 200,
+          "overrides": {
+            "types": [
+              "Fighting"
+            ]
+          },
+          "rawStats": {
+            "attack": 120,
+            "defense": 100,
+            "spAttack": 120,
+            "spDefense": 100,
+            "speed": 100
+          },
+          "species": "Machamp",
+          "statStages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 1
+        },
+        "defender": {
+          "ability": "Insomnia",
+          "hnsAbilityShield": false,
+          "hnsAutotomizeCount": 0,
+          "hnsEffectiveAbilityId": 15,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsMinimize": false,
+          "hnsNeutralizingGas": false,
+          "hnsSemiInvulnerableState": 0,
+          "hnsSubstitute": false,
+          "hpAtHit": 200,
+          "level": 50,
+          "maxHpAtHit": 200,
+          "overrides": {
+            "types": [
+              "Water"
+            ]
+          },
+          "rawStats": {
+            "attack": 100,
+            "defense": 100,
+            "spAttack": 100,
+            "spDefense": 100,
+            "speed": 90
+          },
+          "species": "Blastoise",
+          "statStages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "field": {
+          "defenderSide": {
+            "isLightScreen": false,
+            "isReflect": false
+          },
+          "gameType": "Singles",
+          "hnsFieldStatuses": 0,
+          "hnsWeatherWord": 0
+        },
+        "gen": 3,
+        "move": {
+          "effectivePriority": 0,
+          "hnsFixedSingleHit": true,
+          "hnsIsOrdinary": false,
+          "hnsMakesContact": true,
+          "hnsMoveAbilityFlags": [],
+          "hnsMoveEffect": "EFFECT_FACADE",
+          "hnsMoveFamily": "FIXED_SINGLE_HIT_FACADE",
+          "hnsMoveFlags": [],
+          "hnsMoveId": 263,
+          "hnsSheerForceAffected": false,
+          "hnsUnknownContact": false,
+          "hnsUnknownPunching": false,
+          "hnsUnknownSheerForce": false,
+          "isCrit": false,
+          "name": "Facade",
+          "overrides": {
+            "basePower": 70,
+            "category": "Physical",
+            "type": "Normal"
+          }
+        },
+        "typeSystem": "hns_2_0_5"
+      }
+    },
+    {
+      "id": "fail-facade-freeze-status",
+      "request": {
+        "attacker": {
+          "ability": "Insomnia",
+          "hnsActiveGimmick": 0,
+          "hnsAutotomizeCount": 0,
+          "hnsEffectiveAbilityId": 15,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsNeutralizingGas": false,
+          "hnsSelectedGimmick": 0,
+          "hnsSubstitute": false,
+          "hp": 200,
+          "level": 50,
+          "maxHP": 200,
+          "overrides": {
+            "types": [
+              "Fighting"
+            ]
+          },
+          "rawStats": {
+            "attack": 120,
+            "defense": 100,
+            "spAttack": 120,
+            "spDefense": 100,
+            "speed": 100
+          },
+          "species": "Machamp",
+          "statStages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 32
+        },
+        "defender": {
+          "ability": "Insomnia",
+          "hnsAbilityShield": false,
+          "hnsAutotomizeCount": 0,
+          "hnsEffectiveAbilityId": 15,
+          "hnsEffectiveHoldEffect": "HOLD_EFFECT_NONE",
+          "hnsGastroAcid": false,
+          "hnsHoldEffectState": "SUPPRESSED_NONE",
+          "hnsMinimize": false,
+          "hnsNeutralizingGas": false,
+          "hnsSemiInvulnerableState": 0,
+          "hnsSubstitute": false,
+          "hpAtHit": 200,
+          "level": 50,
+          "maxHpAtHit": 200,
+          "overrides": {
+            "types": [
+              "Water"
+            ]
+          },
+          "rawStats": {
+            "attack": 100,
+            "defense": 100,
+            "spAttack": 100,
+            "spDefense": 100,
+            "speed": 90
+          },
+          "species": "Blastoise",
+          "statStages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "status1": 0
+        },
+        "field": {
+          "defenderSide": {
+            "isLightScreen": false,
+            "isReflect": false
+          },
+          "gameType": "Singles",
+          "hnsFieldStatuses": 0,
+          "hnsWeatherWord": 0
+        },
+        "gen": 3,
+        "move": {
+          "effectivePriority": 0,
+          "hnsFixedSingleHit": true,
+          "hnsIsOrdinary": false,
+          "hnsMakesContact": true,
+          "hnsMoveAbilityFlags": [],
+          "hnsMoveEffect": "EFFECT_FACADE",
+          "hnsMoveFamily": "FIXED_SINGLE_HIT_FACADE",
+          "hnsMoveFlags": [],
+          "hnsMoveId": 263,
+          "hnsSheerForceAffected": false,
+          "hnsUnknownContact": false,
+          "hnsUnknownPunching": false,
+          "hnsUnknownSheerForce": false,
+          "isCrit": false,
+          "name": "Facade",
+          "overrides": {
+            "basePower": 70,
+            "category": "Physical",
+            "type": "Normal"
+          }
+        },
+        "typeSystem": "hns_2_0_5"
+      }
+    },
+    {
       "id": "fail-chip-away-doubles",
       "request": {
         "attacker": {

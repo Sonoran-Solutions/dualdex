@@ -684,11 +684,22 @@ class HnsPostBetaCalcTest {
         val wringLow = rolls(build("Wring Out", d = observation(false, hp = 20, maxHp = 200)) as CalcRequestOutcome.Ready)
         assertTrue(wringFull.first() > wringLow.last() * 5)
 
-        // Facade doubles BP when burned and ignores Burn halving.
-        val burnedAtk = observation(true).let { o -> o.copy(state = o.state.copy(status1 = 0x10)) }
+        // Facade doubles BP on Burn/Poison/Paralysis/Toxic/Frostbite (and ignores Burn halving),
+        // while keeping Sleep (0x1), Freeze (0x20), stray toxic counter, and high bits refused.
         val facadeNeutral = rolls(build("Facade") as CalcRequestOutcome.Ready)
-        val facadeBurned = rolls(build("Facade", a = burnedAtk) as CalcRequestOutcome.Ready)
-        assertTrue("Burned Facade must exceed neutral Facade", facadeBurned.first() > facadeNeutral.last())
+        for (status in listOf(0x10, 0x08, 0x40, 0x280, 0x1000)) {
+            val statusAtk = observation(true).let { o -> o.copy(state = o.state.copy(status1 = status)) }
+            val facadeStatus = rolls(build("Facade", a = statusAtk) as CalcRequestOutcome.Ready)
+            assertTrue("Facade with status 0x${status.toString(16)} must exceed neutral Facade", facadeStatus.first() > facadeNeutral.last())
+        }
+        for (blockedStatus in listOf(0x1, 0x20, 0x100, 0x4000)) {
+            val blockedAtk = observation(true).let { o -> o.copy(state = o.state.copy(status1 = blockedStatus)) }
+            val refused = build("Facade", a = blockedAtk) as CalcRequestOutcome.Refused
+            assertTrue(
+                "Facade with unmodelled status 0x${blockedStatus.toString(16)} must refuse with HNS_LIVE_STATUS_NOT_MODELLED",
+                CalcLimitation.HNS_LIVE_STATUS_NOT_MODELLED in refused.verdict.blockingLimitations
+            )
+        }
 
         // Freeze-Dry is 2x super-effective against Water (Blastoise).
         val freezeDryReady = build("Freeze-Dry") as CalcRequestOutcome.Ready

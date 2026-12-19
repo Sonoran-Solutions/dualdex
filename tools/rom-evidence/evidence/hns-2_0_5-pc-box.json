@@ -1,0 +1,87 @@
+{
+  "hack_id": "heart-and-soul-2_0_5",
+  "label": "Pokemon Heart & Soul v2.0.5",
+  "pc_box_runtime_verification": {
+    "boots": [
+      {
+        "aslr_deltas_match_save_block1": true,
+        "available_boxes": 14,
+        "boot_jitter_frames": 0,
+        "box_count": 14,
+        "current_box": 0,
+        "default_status": "PC_BOX_AVAILABLE",
+        "failed_boxes": 0,
+        "frame": 3100,
+        "g_pokemon_storage_target": "0x02009f10",
+        "g_save_block1_target": "0x020124f0",
+        "occupied_slots": 0,
+        "oob_box_status": "PC_BOX_UNREADABLE",
+        "pokemon_storage_aslr_delta": 76,
+        "save_block1_aslr_delta": 76,
+        "slot_count": 30
+      },
+      {
+        "aslr_deltas_match_save_block1": true,
+        "available_boxes": 14,
+        "boot_jitter_frames": 60,
+        "box_count": 14,
+        "current_box": 0,
+        "default_status": "PC_BOX_AVAILABLE",
+        "failed_boxes": 0,
+        "frame": 3160,
+        "g_pokemon_storage_target": "0x02009f08",
+        "g_save_block1_target": "0x020124e8",
+        "occupied_slots": 0,
+        "oob_box_status": "PC_BOX_UNREADABLE",
+        "pokemon_storage_aslr_delta": 68,
+        "save_block1_aslr_delta": 68,
+        "slot_count": 30
+      }
+    ],
+    "box_count": 14,
+    "core_sha256": "ca73e52df7d4c699c43c0f1d58dc757b9f40455f02bcc4db6f15f5566748eceb",
+    "g_pokemon_storage_base_ewram": "0x02009ec4",
+    "g_pokemon_storage_ptr_iwram": "0x030041dc",
+    "native_game_id": 8,
+    "pokemon_storage_aslr_range": 128,
+    "pokemon_storage_size": 34144,
+    "slot_count": 30,
+    "slot_stride_bytes": 80,
+    "status": "PC_BOX_AVAILABLE",
+    "storage_layout": "PKMN_STORAGE_EXPANSION"
+  },
+  "profile_id": "heart_and_soul",
+  "rom": {
+    "bytes": 33554432,
+    "sha256": "edf76ecf2a1c23a65c62ab63b1c0e775965978c81baeed20e249e96b3417679b"
+  },
+  "schema_version": 1,
+  "source_provenance": {
+    "commit": "1f42b74dff0e9fe942419845d040663dd829a973",
+    "repo": "PokemonHnS-Development/pokehns-expansion",
+    "tag": "Release-v2.0.5"
+  },
+  "static_binary_proof": {
+    "box_stride_bytes": 2400,
+    "current_box_offset": 0,
+    "get_boxed_mon_ptr_rom_address": "0x081db774",
+    "g_pokemon_storage_base_ewram": "0x02009ec4",
+    "g_pokemon_storage_literal_hits": 3,
+    "g_pokemon_storage_ptr_iwram": "0x030041dc",
+    "g_pokemon_storage_ptr_literal_hits": 78,
+    "move_save_blocks_storage_size_literal_address": "0x0817bf2c",
+    "pokemon_storage_aslr_mask": "0x7c",
+    "pokemon_storage_aslr_range": 128,
+    "pokemon_storage_aslr_struct_size": 34272,
+    "pokemon_storage_size_bytes": 34144,
+    "pokemon_storage_size_hex": "0x8560",
+    "set_save_blocks_pointers_rom_address": "0x0817bdd4",
+    "slot_stride_bytes": 80,
+    "slots_per_box": 30,
+    "storage_boxes_offset": 4,
+    "storage_get_current_box_rom_address": "0x081db52c",
+    "total_boxes_count": 14,
+    "vanilla_rom_species_tables_omitted": true
+  },
+  "verdict": "VERIFIED_PC_BOX_RUNTIME"
+}

@@ -890,6 +890,8 @@ def check_pc_storage(where, config, own_fields):
         fail(where, 'PC storage base + ASLR shift + size runs past the end of EWRAM')
 
     shift = config.get('pc_box_rev1_rom_shift') or 0
+    layout = config.values.get('storage_layout')
+    layout_name = layout.text if layout else 'PKMN_STORAGE_VANILLA_GEN3'
     if stride == BOX_MON_BYTES:
         if any(config.get(name) is not None for name in PC_BOX_SEGMENT_FIELDS):
             fail(where, '80-byte PC storage must be contiguous and cannot declare extra segments')
@@ -897,6 +899,10 @@ def check_pc_storage(where, config, own_fields):
             fail(where, 'PC box dimensions and offsets must fit inside pokemon_storage_size')
         if shift and config.game_id != 'GAME_FIRERED':
             fail(where, 'pc_box_rev1_rom_shift is only supported for FireRed')
+        if layout_name == 'PKMN_STORAGE_EXPANSION':
+            if shift or any(config.get(name) is not None for name in PC_SPECIES_FIELDS):
+                fail(where, 'Expansion 80-byte PC storage must omit vanilla Gen 3 ROM species tables and revision shift')
+            return
         for name in PC_SPECIES_FIELDS:
             address = config.get(name)
             if address is None or address % 2 or not in_region(
@@ -906,8 +912,7 @@ def check_pc_storage(where, config, own_fields):
         return
 
     # CFRU 58-byte compressed PC storage (supports 1..4 non-contiguous EWRAM segments).
-    layout = config.values.get('storage_layout')
-    if not layout or layout.text not in ('PKMN_STORAGE_CFRU', 'PKMN_STORAGE_CFRU_UNVERIFIED'):
+    if layout_name not in ('PKMN_STORAGE_CFRU', 'PKMN_STORAGE_CFRU_UNVERIFIED'):
         fail(where, '58-byte compressed PC storage requires PKMN_STORAGE_CFRU or PKMN_STORAGE_CFRU_UNVERIFIED')
     if window != 4:
         fail(where, '58-byte compressed PC storage requires a fixed EWRAM base (pokemon_storage_aslr_range == 4)')

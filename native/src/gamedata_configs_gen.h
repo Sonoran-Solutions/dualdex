@@ -316,9 +316,10 @@ static const GameMemoryConfig CONFIG_RADICAL_RED = {
  *   - Official release ROM SHA-256 edf76ecf2a1c23a65c62ab63b1c0e775965978c81baeed20e249e96b3417679b; party group, gMain and IWRAM pointers runtime-verified in the bundled mGBA core.
  *   - docs/HNS_2_0_5_COMPATIBILITY_EVIDENCE.md sections 11.5, 11.6 and 14.
  *   - BattlePokemon / live battle ABI: native/src/hns_battle_pokemon_layout_gen.h and hns_live_battle_layout_gen.h (generated from the pinned source).
+ *   - PC storage ABI & 2-boot runtime verification: docs/HNS_2_0_5_PC_BOX_EVIDENCE.md and tools/rom-evidence/evidence/hns-2_0_5-pc-box.json (SetSaveBlocksPointers 0x0817bdd4, MoveSaveBlocks_ResetHeap 0x0817bf2c, StorageGetCurrentBox 0x081db52c, GetBoxedMonPtr 0x081db774).
  *
  * Notes:
- *   PC boxes stay disabled: the release pointer at 0x030041DC is corroborated, but currentBox, boxes and their dimensions are not verified for the exact release.
+ *   PC boxes enabled: gPokemonStoragePtr (IWRAM 0x030041DC) -> gPokemonStorage (EWRAM 0x02009EC4, 128-byte ASLR window, sizeof(PokemonStorage)=0x8560, currentBox +0x00, boxes +0x04, 14x30x80B Expansion BoxPokemon).
  *   Deliberately a root config (no base): every value is pinned from this exact build, and inheriting
  *   vanilla Emerald values would let an Emerald edit silently change an exact-build layout.
  *
@@ -515,6 +516,18 @@ static const GameMemoryConfig CONFIG_HEART_AND_SOUL = {
     // SaveBlock3 (ChallengeSettings): gSaveBlock3Ptr runtime-verified at 0x03000178 holding 0x02009218 (4 below the from-source 0x0200921C). The reader requires the pointer VALUE to equal this base exactly.
     .save_block3_ptr_gba_address = 0x03000178,
     .save_block3_base_gba_address = 0x02009218,
+    // gPokemonStoragePtr (IWRAM); verified in release ROM SetSaveBlocksPointers (0x0817bdf8), StorageGetCurrentBox (0x081db52c), GetBoxedMonPtr (0x081db7a4), and 2-boot headless mGBA runtime probe.
+    .pokemon_storage_ptr_gba_address = 0x030041DC,
+    // Release ROM gPokemonStorage EWRAM base (0x02009EC4 at 0x0817be14, 4 bytes below plain make hns 0x02009EC8).
+    .pokemon_storage_base_gba_address = 0x02009EC4,
+    .pokemon_storage_aslr_range = 128,
+    // sizeof(struct PokemonStorage) = 34144 bytes (currentBox + 14x30x80B boxes + names + wallpapers + 4 fusions); verified in Release-v2.0.5 ELF and release ROM MoveSaveBlocks_ResetHeap (0x0817bf2c).
+    .pokemon_storage_size = 34144,
+    .pc_box_current_offset = 0x0,
+    .pc_box_mons_offset = 0x4,
+    .pc_box_count = 14,
+    .pc_box_slots = 30,
+    .pc_box_mon_stride = 80,
     .storage_layout = PKMN_STORAGE_EXPANSION,
     .player_party_policy = PARTY_DISCOVERY_AUTHORITATIVE_STATIC,
     .has_evs = true,

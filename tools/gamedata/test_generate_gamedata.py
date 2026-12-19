@@ -467,9 +467,19 @@ class PcStorageTest(GamedataFixture):
                                  (19, 0x0203CB44, 22, 0x02027434, 24, 0x02024638))
                 for species_field in g.PC_SPECIES_FIELDS:
                     self.assertIsNone(cfg.get(species_field))
-        for game in ('ghost_grey', 'leafgreen', 'heart_and_soul_2_0_5', 'rowe_2_1_9_1'):
+        cfg = self.resolved('heart_and_soul_2_0_5')
+        self.assertEqual(tuple(cfg.get(name) for name in g.PC_STORAGE_FIELDS),
+                         (0x030041DC, 0x02009EC4, 128, 0x8560, 0, 4, 14, 30, 80))
+        for species_field in g.PC_SPECIES_FIELDS:
+            self.assertIsNone(cfg.get(species_field))
+        for game in ('ghost_grey', 'leafgreen', 'rowe_2_1_9_1'):
             with self.subTest(game=game):
                 self.assertIsNone(self.resolved(game).get('pokemon_storage_ptr_gba_address'))
+
+    def test_expansion_80_byte_pc_storage_rejects_vanilla_rom_species_tables(self):
+        shutil.copy(g.CONFIG_DIR / 'heart_and_soul_2_0_5.json', self.dir / 'heart_and_soul_2_0_5.json')
+        self.set_field('heart_and_soul_2_0_5', 'pc_box_species_info_gba_address', {'gba': '0x083203CC'})
+        self.assert_rejected('Expansion 80-byte PC storage must omit vanilla Gen 3 ROM species tables')
 
     def test_cfru_compressed_pc_storage_validation(self):
         for field, value, error in (

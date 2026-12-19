@@ -507,6 +507,7 @@ PcBoxAvailability pokemon_read_pc_box_gba(
     const uint32_t size = config->pokemon_storage_size;
     const uint32_t window = config->pokemon_storage_aslr_range;
     const bool is_cfru_compressed = (config->pc_box_mon_stride == PC_BOX_CFRU_COMPRESSED_BYTES);
+    const bool is_expansion = (config->storage_layout == PKMN_STORAGE_EXPANSION);
     const size_t box_bytes = (size_t)config->pc_box_slots * config->pc_box_mon_stride;
     if (!size || size > DUALDEX_GBA_EWRAM_SIZE || window < 4 ||
         !config->pc_box_slots || config->pc_box_slots > DUALDEX_PC_BOX_MAX_SLOTS ||
@@ -522,6 +523,12 @@ PcBoxAvailability pokemon_read_pc_box_gba(
             config->pc_box_segment1_start_box || config->pc_box_segment1_gba_address ||
             config->pc_box_segment2_start_box || config->pc_box_segment2_gba_address ||
             config->pc_box_segment3_start_box || config->pc_box_segment3_gba_address) {
+            return PC_BOX_UNREADABLE;
+        }
+        if (is_expansion &&
+            (config->pc_box_species_info_gba_address ||
+             config->pc_box_species_dex_gba_address ||
+             config->pc_box_rev1_rom_shift)) {
             return PC_BOX_UNREADABLE;
         }
     }
@@ -575,10 +582,10 @@ PcBoxAvailability pokemon_read_pc_box_gba(
         const uint8_t* slot_bytes = raw + (size_t)i * PC_BOX_MON_BYTES;
         if (!pokemon_parse_single_layout(slot_bytes, false, config->storage_layout, &mon) ||
             (slot_bytes[0x13] & 1u) || // BoxPokemon.isBadEgg
-            (mon.species > 251 && mon.species < 277) || mon.species > GEN3_LAST_SPECIES) continue;
+            (!is_expansion && ((mon.species > 251 && mon.species < 277) || mon.species > GEN3_LAST_SPECIES))) continue;
         PcBoxRawSlot* slot = &out->slots[i];
         slot->mon = mon;
-        slot->national_dex = mon.species <= 251 ? mon.species : 0;
+        slot->national_dex = (!is_expansion && mon.species <= 251) ? mon.species : 0;
         slot->ability_id = -1;
         slot->growth_rate = -1;
         // Both FireRed revisions share RAM addresses. Only their ROM tables moved.

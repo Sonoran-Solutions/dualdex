@@ -6,6 +6,7 @@ import com.dualdex.emulator.LibretroCoreCoordinator
 import com.dualdex.emulator.RomIdentity
 import com.dualdex.emulator.bindSyntheticRom
 import com.dualdex.emulator.syntheticRomBridge
+import com.dualdex.pokemon.hns.HeartAndSoul205DataPack
 import com.dualdex.pokemon.unbound.UnboundDataPack
 import com.dualdex.romhack.RomCompatibility
 import com.dualdex.romhack.RomHackProfile
@@ -88,6 +89,46 @@ class PcBoxModelsTest {
         val badBox = metadata.copyOf().apply { this[1] = 25 }
         assertEquals(PcBoxAvailability.UNREADABLE, PcBoxSnapshot.fromNative(badBox, mons).availability)
         val badCurrent = metadata.copyOf().apply { this[3] = 25 }
+        assertEquals(PcBoxAvailability.UNREADABLE, PcBoxSnapshot.fromNative(badCurrent, mons).availability)
+    }
+
+    @Test fun supportsHns205Expansion14BoxSnapshotsAndResolvesSpeciesByRomId() {
+        val mons = arrayOf(null, mon(252, "Gecko"), mon(461, "Claw"), mon(700, "Ribbon"), mon(1999, "OutOfRange"))
+        val metadata = IntArray(PcBoxSnapshot.NATIVE_METADATA_WORDS).apply {
+            this[0] = 2 // PC_BOX_AVAILABLE
+            this[1] = 13 // 14th box (0..13)
+            this[2] = 14 // H&S 2.0.5 14-box Expansion layout
+            this[3] = 13 // currentBox
+            // Expansion native reader omits vanilla Gen 3 ROM tables: national_dex=0, ability_id=-1, growth_rate=-1
+            for (slot in 1..4) {
+                val off = 4 + slot * 3
+                this[off] = 0
+                this[off + 1] = -1
+                this[off + 2] = -1
+            }
+        }
+        val snapshot = PcBoxSnapshot.fromNative(metadata, mons)
+        assertEquals(PcBoxAvailability.AVAILABLE, snapshot.availability)
+        assertEquals(13, snapshot.boxIndex)
+        assertEquals(14, snapshot.boxCount)
+        assertEquals(13, snapshot.currentBoxIndex)
+        assertEquals("Treecko", snapshot.slots[1].speciesName(HeartAndSoul205DataPack))
+        assertEquals("Weavile", snapshot.slots[2].speciesName(HeartAndSoul205DataPack))
+        assertEquals("Sylveon", snapshot.slots[3].speciesName(HeartAndSoul205DataPack))
+        assertEquals("Species #1999", snapshot.slots[4].speciesName(HeartAndSoul205DataPack))
+        assertEquals(
+            listOf(2),
+            snapshot.findOccupiedSlots("weav") { it.speciesName(HeartAndSoul205DataPack) }.map(PcBoxSlot::index)
+        )
+        // Without native growthRate / abilityId, H&S 2.0.5 box mons fail closed for Send-to-Calc.
+        assertFalse(snapshot.slots[1].canSendToCalc)
+        assertNull(snapshot.slots[1].estimatedLevel)
+        assertNull(snapshot.slots[1].abilityName)
+
+        // Box index >= 14 or currentBox >= 14 must be rejected as UNREADABLE.
+        val badBox = metadata.copyOf().apply { this[1] = 14 }
+        assertEquals(PcBoxAvailability.UNREADABLE, PcBoxSnapshot.fromNative(badBox, mons).availability)
+        val badCurrent = metadata.copyOf().apply { this[3] = 14 }
         assertEquals(PcBoxAvailability.UNREADABLE, PcBoxSnapshot.fromNative(badCurrent, mons).availability)
     }
 

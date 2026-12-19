@@ -261,6 +261,7 @@ def make_req(
         "hnsSubstitute": False,
         "hnsGastroAcid": False,
         "hnsNeutralizingGas": False,
+        "hnsAutotomizeCount": 0,
         "hnsActiveGimmick": 0,
         "hnsSelectedGimmick": 0,
         "hnsHoldEffectState": "ACTIVE_EXACT" if atk_hold_effect else "SUPPRESSED_NONE",
@@ -287,6 +288,8 @@ def make_req(
         "statStages": def_stages,
         "status1": 0,
         "hnsSemiInvulnerableState": def_semi,
+        "hnsMinimize": False,
+        "hnsAutotomizeCount": 0,
         "hnsSubstitute": def_sub,
         "hnsGastroAcid": False,
         "hnsNeutralizingGas": False,
@@ -1493,8 +1496,51 @@ def build_scenarios() -> dict:
             "expectedRolls": ref_ordinary_rolls(
                 level=50, bp=125, atk=130, dfn=100, stab=True, bp_mods_half_up=(2048, 6144)
             ),
+            "expectedScope": "Damaging-turn hit preview (excludes charge turn; halves BP in Rain, Sandstorm, Hail, Snow, or Fog).",
+        },
+        {
+            "id": "w3-solar-beam-rain-utility-umbrella-not-halved",
+            "family": "FIXED_SINGLE_HIT_SOLAR",
+            "request": make_req(
+                move_id=76, move_name="Solar Beam", move_effect="EFFECT_SOLAR_BEAM",
+                move_family="FIXED_SINGLE_HIT_SOLAR",
+                move_type="Grass", move_category="Special", move_power=120, makes_contact=False,
+                atk_types=["Grass"], atk_raw=120, atk_item="Utility Umbrella",
+                atk_hold_effect="HOLD_EFFECT_UTILITY_UMBRELLA",
+                def_raw=100, def_types=["Normal"], weather="Rain", weather_word=0x1,
+            ),
+            "expectedRolls": ref_ordinary_rolls(level=50, bp=120, atk=120, dfn=100, stab=True),
+            "expectedScope": "Damaging-turn hit preview (excludes charge turn; halves BP in Rain, Sandstorm, Hail, Snow, or Fog).",
+        },
+        {
+            "id": "w3-solar-beam-sandstorm-utility-umbrella-still-halved",
+            "family": "FIXED_SINGLE_HIT_SOLAR",
+            "request": make_req(
+                move_id=76, move_name="Solar Beam", move_effect="EFFECT_SOLAR_BEAM",
+                move_family="FIXED_SINGLE_HIT_SOLAR",
+                move_type="Grass", move_category="Special", move_power=120, makes_contact=False,
+                atk_types=["Grass"], atk_raw=120, atk_item="Utility Umbrella",
+                atk_hold_effect="HOLD_EFFECT_UTILITY_UMBRELLA",
+                def_raw=100, def_types=["Normal"], weather="Sand", weather_word=0x20,
+            ),
+            "expectedRolls": ref_ordinary_rolls(
+                level=50, bp=120, atk=120, dfn=100, stab=True, bp_mods_half_up=(2048,)
+            ),
+            "expectedScope": "Damaging-turn hit preview (excludes charge turn; halves BP in Rain, Sandstorm, Hail, Snow, or Fog).",
         },
         # --- 15. Wave 3: Charge previews ---
+        {
+            "id": "w3-meteor-beam-charge-preview-explicit-spa-caveat",
+            "family": "FIXED_SINGLE_HIT_CHARGE_PREVIEW",
+            "request": make_req(
+                move_id=728, move_name="Meteor Beam", move_effect="EFFECT_TWO_TURNS_ATTACK",
+                move_family="FIXED_SINGLE_HIT_CHARGE_PREVIEW",
+                move_type="Rock", move_category="Special", move_power=120, makes_contact=False,
+                atk_types=["Rock"], atk_raw=120, def_raw=100, def_types=["Normal"],
+            ),
+            "expectedRolls": ref_ordinary_rolls(level=50, bp=120, atk=120, dfn=100, stab=True),
+            "expectedScope": "Damaging-turn preview at current stats; does not include the +1 Sp. Atk gained on the charge turn.",
+        },
         {
             "id": "w3-sky-attack-sheer-force-140bp",
             "family": "FIXED_SINGLE_HIT_CHARGE_PREVIEW",
@@ -1656,6 +1702,18 @@ def build_scenarios() -> dict:
             "expectedRolls": ref_ordinary_rolls(level=50, bp=120, atk=120, dfn=100, stab=True),
         },
         {
+            "id": "w3-synchronoise-typeless-mystery-does-not-match",
+            "family": "FIXED_SINGLE_HIT_EXACT_FORMULA",
+            "request": make_req(
+                move_id=485, move_name="Synchronoise", move_effect="EFFECT_SYNCHRONOISE",
+                move_family="FIXED_SINGLE_HIT_EXACT_FORMULA",
+                move_type="Psychic", move_category="Special", move_power=120, makes_contact=False,
+                atk_types=["???"], atk_raw=120, def_raw=100, def_types=["???"],
+            ),
+            "expectedRolls": [0] * 16,
+            "expectedImmunityKind": "move",
+        },
+        {
             "id": "w3-endeavor-exact-hp-delta-120",
             "family": "FIXED_SINGLE_HIT_EXACT_FORMULA",
             "request": make_req(
@@ -1814,6 +1872,35 @@ def build_scenarios() -> dict:
         game_type="Doubles",
     )
 
+    body_slam_missing_minimize = make_req(
+        move_id=34, move_name="Body Slam", move_effect="EFFECT_HIT", move_family=None,
+        move_type="Normal", move_category="Physical", move_power=85, makes_contact=True,
+        sheer_force=True, is_ordinary=True,
+    )
+    del body_slam_missing_minimize["defender"]["hnsMinimize"]
+
+    heavy_slam_missing_minimize = make_req(
+        move_id=484, move_name="Heavy Slam", move_effect="EFFECT_HEAT_CRASH",
+        move_family="FIXED_SINGLE_HIT_WEIGHT_SCALED",
+        move_type="Steel", move_category="Physical", move_power=1, makes_contact=True,
+        atk_species_id=143, def_species_id=25,
+    )
+    del heavy_slam_missing_minimize["defender"]["hnsMinimize"]
+
+    low_kick_missing_autotomize = make_req(
+        move_id=67, move_name="Low Kick", move_effect="EFFECT_LOW_KICK",
+        move_family="FIXED_SINGLE_HIT_WEIGHT_SCALED",
+        move_type="Fighting", move_category="Physical", move_power=1, makes_contact=True,
+        def_species_id=143,
+    )
+    del low_kick_missing_autotomize["defender"]["hnsAutotomizeCount"]
+
+    wring_out_forged_bp = make_req(
+        move_id=378, move_name="Wring Out", move_effect="EFFECT_POWER_BASED_ON_TARGET_HP",
+        move_family="FIXED_SINGLE_HIT_TARGET_HP_SCALED",
+        move_type="Normal", move_category="Special", move_power=80, makes_contact=True,
+    )
+
     negative = [
         {"id": "fail-flail-missing-attacker-hp", "request": missing_atk_hp},
         {"id": "fail-super-fang-missing-defender-hp", "request": missing_def_hp},
@@ -1823,12 +1910,16 @@ def build_scenarios() -> dict:
         {"id": "fail-low-kick-missing-defender-species-id", "request": low_kick_no_species},
         {"id": "fail-low-kick-zero-weight-species", "request": low_kick_zero_weight},
         {"id": "fail-low-kick-autotomize-active", "request": low_kick_autotomize},
+        {"id": "fail-low-kick-missing-autotomize-count", "request": low_kick_missing_autotomize},
         {"id": "fail-low-kick-float-stone-unknown-hold-state", "request": low_kick_unknown_float_stone},
         {"id": "fail-heavy-slam-missing-attacker-species-id", "request": heavy_slam_no_attacker_species},
+        {"id": "fail-heavy-slam-missing-hns-minimize", "request": heavy_slam_missing_minimize},
+        {"id": "fail-body-slam-missing-hns-minimize", "request": body_slam_missing_minimize},
         {"id": "fail-psyshock-doubles", "request": doubles_psyshock},
         {"id": "fail-secret-sword-missing-slicing-flag", "request": secret_sword_missing_slicing},
         {"id": "fail-body-press-wrong-move-id-776", "request": body_press_wrong_id_776},
         {"id": "fail-wring-out-missing-defender-hp", "request": wring_out_missing_def_hp},
+        {"id": "fail-wring-out-forged-bp", "request": wring_out_forged_bp},
         {"id": "fail-endeavor-missing-attacker-hp", "request": endeavor_missing_atk_hp},
         {"id": "fail-stored-power-missing-stages", "request": stored_power_missing_stages},
         {"id": "fail-false-swipe-missing-defender-hp", "request": false_swipe_missing_def_hp},

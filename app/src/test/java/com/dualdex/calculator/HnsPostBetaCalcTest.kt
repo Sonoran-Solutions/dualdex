@@ -604,6 +604,23 @@ class HnsPostBetaCalcTest {
         val tackleBase = rolls(build("Tackle") as CalcRequestOutcome.Ready)
         val tackleMin = rolls(build("Tackle", d = minDef) as CalcRequestOutcome.Ready)
         assertEquals("Tackle is not minimizeDoubleDamage", tackleBase, tackleMin)
+        // Unobserved defenderMinimize (volatilesObserved=false / null) must fail closed on minimizeDoubleDamage moves.
+        val bodySlamReady = build("Body Slam") as CalcRequestOutcome.Ready
+        val bodySlamNoMin = CalcCapabilityPolicy.assess(
+            CalcRuleset.HNS_2_0_5,
+            bodySlamReady.request.copy(
+                hnsLiveBattleState = bodySlamReady.request.hnsLiveBattleState!!.copy(defenderMinimize = null)
+            )
+        )
+        assertTrue(CalcLimitation.HNS_LIVE_BATTLE_STATE_NOT_MODELLED in bodySlamNoMin.blockingLimitations)
+        val heavySlamReady = build("Heavy Slam") as CalcRequestOutcome.Ready
+        val heavySlamNoMin = CalcCapabilityPolicy.assess(
+            CalcRuleset.HNS_2_0_5,
+            heavySlamReady.request.copy(
+                hnsLiveBattleState = heavySlamReady.request.hnsLiveBattleState!!.copy(defenderMinimize = null)
+            )
+        )
+        assertTrue(CalcLimitation.HNS_LIVE_BATTLE_STATE_NOT_MODELLED in heavySlamNoMin.blockingLimitations)
 
         // 4. Live Autotomize (count > 0 or unread) fails closed on weight-scaled moves.
         val autoDef = observation(false).let { o -> o.copy(state = o.state.copy(autotomizeCountObserved = true, volatileAutotomizeCount = 1)) }
@@ -630,10 +647,24 @@ class HnsPostBetaCalcTest {
         // Post-damage-effect moves + Reckless on High Jump Kick.
         val hjkBase = rolls(build("High Jump Kick") as CalcRequestOutcome.Ready)
         val hjkReckless = rolls(build("High Jump Kick", a = observation(true, ability = "Reckless")) as CalcRequestOutcome.Ready)
-        assertTrue("Reckless must boost High Jump Kick x1.2", hjkReckless.first() > hjkBase.last())
+        assertTrue("Reckless must boost High Jump Kick x1.2 on every roll", hjkReckless.zip(hjkBase).all { (r, b) -> r > b })
         for (move in listOf("Smack Down", "Dragon Tail", "Circle Throw", "Fell Stinger", "Uproar", "Hurricane", "Twister", "Sky Uppercut", "Stone Axe", "Ceaseless Edge", "Supercell Slam")) {
             assertTrue("$move must admit cleanly in Singles", build(move) is CalcRequestOutcome.Ready)
         }
+
+        // Meteor Beam carries an explicit caveat about the unapplied +1 Sp. Atk charge-turn boost.
+        val meteorBeamRes = calculate(buildCalcRequestJson((build("Meteor Beam") as CalcRequestOutcome.Ready).request))
+        assertEquals(
+            "Damaging-turn preview at current stats; does not include the +1 Sp. Atk gained on the charge turn.",
+            meteorBeamRes.getString("damageScope")
+        )
+        assertEquals(
+            "Damaging-turn preview at current stats; does not include the +1 Sp. Atk gained on the charge turn.",
+            HnsPostBetaMoveAuthority.damageScopeCaveat(HnsPostBetaMoveAuthority.MOVE_METEOR_BEAM)
+        )
+        assertTrue(
+            HnsPostBetaMoveAuthority.damageScopeCaveat(HnsPostBetaMoveAuthority.MOVE_SOLAR_BEAM)!!.contains("Fog")
+        )
 
         // Chip Away / Darkest Lariat ignore defender Defense boosts.
         val boostedDef = observation(false, statStages = listOf(0, 0, 4, 0, 0, 0, 0, 0))

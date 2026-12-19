@@ -85,7 +85,10 @@ internal object HnsPostBetaMoveAuthority {
     const val MOVE_MORTAL_SPIN = 794
     const val MOVE_SUPERCELL_SLAM = 844
 
-    /** Pinned B_UPDATED_MOVE_FLAGS = GEN_LATEST minimizeDoubleDamage=TRUE move IDs. */
+    /**
+     * The 7 admitted B_UPDATED_MOVE_FLAGS = GEN_LATEST minimizeDoubleDamage=TRUE move IDs
+     * (Flying Press 560 and Z-move Malicious Moonsault are also flagged in moves_info.h and remain unadmitted).
+     */
     val minimizeDoubleDamageMoveIds: Set<Int> = setOf(23, 34, 407, 484, 535, 537, 844)
 
     /** Post-beta positive-priority moves subject to Psychic Terrain grounded-target blocking. */
@@ -337,8 +340,10 @@ internal object HnsPostBetaMoveAuthority {
         MOVE_FALSE_SWIPE, MOVE_HOLD_BACK ->
             "Always leaves the target with at least 1 HP."
         MOVE_SOLAR_BEAM, MOVE_SOLAR_BLADE ->
-            "Damaging-turn hit preview (excludes charge turn; halves BP in Rain, Sandstorm, Hail, or Snow)."
-        MOVE_RAZOR_WIND, MOVE_SKULL_BASH, MOVE_SKY_ATTACK, MOVE_METEOR_BEAM ->
+            "Damaging-turn hit preview (excludes charge turn; halves BP in Rain, Sandstorm, Hail, Snow, or Fog)."
+        MOVE_METEOR_BEAM ->
+            "Damaging-turn preview at current stats; does not include the +1 Sp. Atk gained on the charge turn."
+        MOVE_RAZOR_WIND, MOVE_SKULL_BASH, MOVE_SKY_ATTACK ->
             "Damaging-turn hit preview at current stats (excludes charge turn)."
         MOVE_ENDEAVOR ->
             "Fixed HP-equalizing damage (max(0, target HP - user HP))."
@@ -350,11 +355,14 @@ internal object HnsPostBetaMoveAuthority {
      * gates for the post-beta move families. Always fails closed when any required operand is absent.
      */
     fun limitations(request: DamageCalculationRequest, moveId: Int): Set<CalcLimitation> {
-        val category = HnsMoveMechanicsRegistry.classify(moveId).category
-        if (!isPostBetaCategory(category)) return emptySet()
-
         val result = linkedSetOf<CalcLimitation>()
         val live = request.hnsLiveBattleState
+        if (moveId in minimizeDoubleDamageMoveIds && live?.defenderMinimize == null) {
+            result += CalcLimitation.HNS_LIVE_BATTLE_STATE_NOT_MODELLED
+        }
+
+        val category = HnsMoveMechanicsRegistry.classify(moveId).category
+        if (!isPostBetaCategory(category)) return result
 
         // All four post-beta families are Singles-only (selected hit against one active target).
         if (request.field.gameType != "Singles" || live?.observedBattlersCount != 2) {

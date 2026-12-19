@@ -444,7 +444,7 @@ static int emit_battler(sbuf* sb, const jl_value* scen_b, const jl_value* obs_b,
             last ? "LAST_TO_MOVE" : "NOT_LAST_TO_MOVE");
         sb_append(sb, ",\"hnsTransformed\":%s", transformed ? "true" : "false");
     }
-    if (strcmp(role, "defender") == 0) sb_append(sb, ",\"hnsSemiInvulnerableState\":%ld", semi_state);
+    if (strcmp(role, "defender") == 0) sb_append(sb, ",\"hnsSemiInvulnerableState\":%ld,\"hnsMinimize\":false", semi_state);
     sb_append(sb, ",\"rawStats\":{\"attack\":%ld,\"defense\":%ld,\"speed\":%ld,\"spAttack\":%ld,\"spDefense\":%ld}",
               atk, def, spe, spa, spd);
     /* gBattleMons statStages order: HP, Atk, Def, Speed, SpAtk, SpDef, Acc, Evasion (relative). */

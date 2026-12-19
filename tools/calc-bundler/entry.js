@@ -438,7 +438,8 @@ const HNS_CROSS_STAT_ATTACK_SPECS = {
   492: { name: 'foul play',  effect: 'EFFECT_FOUL_PLAY',  makesContact: true, power: 95, kind: 'foul_play' },
   704: { name: 'body press', effect: 'EFFECT_BODY_PRESS', makesContact: true, power: 80, kind: 'body_press' }
 };
-// Pinned B_UPDATED_MOVE_FLAGS = GEN_LATEST minimizeDoubleDamage=TRUE move IDs (src/data/moves_info.h).
+// The 7 admitted B_UPDATED_MOVE_FLAGS = GEN_LATEST minimizeDoubleDamage=TRUE move IDs (src/data/moves_info.h;
+// Flying Press 560 and Z-move Malicious Moonsault are also flagged and remain unadmitted).
 const HNS_MINIMIZE_DOUBLE_DAMAGE_MOVE_IDS = new Set([23, 34, 407, 484, 535, 537, 844]);
 // Wave 3 post-beta move specs (pinned pokehns-expansion 1f42b74dff0e9fe942419845d040663dd829a973).
 const HNS_POST_DAMAGE_EFFECT_SPECS = {
@@ -486,8 +487,8 @@ const HNS_EXACT_FORMULA_SPECS = {
 // Pinned src/battle_util.c:6053-6086 GetBattlerWeight + sWeightToDamageTable / sHeatCrashPowerTable.
 function hnsBattlerWeight(battler, inputBattler, abilitySuppressed) {
   const autotomize = inputBattler?.hnsAutotomizeCount;
-  if (autotomize !== undefined && autotomize !== 0)
-    throw new Error('H&S weight-scaled move fails closed when Autotomize weight reduction is active or invalid');
+  if (!Number.isInteger(autotomize) || autotomize !== 0)
+    throw new Error('H&S weight-scaled move requires explicit integer hnsAutotomizeCount === 0');
   const speciesId = inputBattler?.hnsSpeciesId;
   if (!Number.isInteger(speciesId) || speciesId <= 0)
     throw new Error('H&S weight-scaled move requires authoritative live species ID');
@@ -1207,6 +1208,7 @@ function calculateHnsDamage(gen, attacker, defender, move, field, input) {
         (input.move.hnsMoveFamily !== undefined && input.move.hnsMoveFamily !== 'FIXED_SINGLE_HIT_TARGET_HP_SCALED') ||
         input.move.hnsMoveEffect !== targetHpScaledSpec.effect ||
         input.move.hnsFixedSingleHit !== true || input.move.hnsIsOrdinary !== false ||
+        move.bp !== targetHpScaledSpec.power ||
         input.move.hnsMakesContact !== targetHpScaledSpec.makesContact ||
         input.move.hnsUnknownContact !== false || input.move.hnsUnknownPunching !== false ||
         input.move.hnsUnknownSheerForce !== false || input.move.hnsSheerForceAffected !== false ||
@@ -1260,7 +1262,7 @@ function calculateHnsDamage(gen, attacker, defender, move, field, input) {
         JSON.stringify(input.move.hnsMoveAbilityFlags) !== JSON.stringify(solarSpec.abilityFlags) ||
         semiState !== 0 || input.defender?.hnsSubstitute !== false || gameType !== 'Singles')
       throw new Error('H&S Solar move authority missing or invalid');
-    postBetaDamageScope = 'Damaging-turn hit preview (excludes charge turn; halves BP in Rain, Sandstorm, Hail, or Snow).';
+    postBetaDamageScope = 'Damaging-turn hit preview (excludes charge turn; halves BP in Rain, Sandstorm, Hail, Snow, or Fog).';
   }
 
   // Wave 3 two-turn charge-preview moves: Razor Wind (13), Skull Bash (130), Sky Attack (143), Meteor Beam (728).
@@ -1285,7 +1287,9 @@ function calculateHnsDamage(gen, attacker, defender, move, field, input) {
         JSON.stringify(input.move.hnsMoveAbilityFlags) !== JSON.stringify(chargePreviewSpec.abilityFlags) ||
         semiState !== 0 || input.defender?.hnsSubstitute !== false || gameType !== 'Singles')
       throw new Error('H&S charge-preview move authority missing or invalid');
-    postBetaDamageScope = 'Damaging-turn hit preview at current stats (excludes charge turn).';
+    postBetaDamageScope = input.move.hnsMoveId === 728
+      ? 'Damaging-turn preview at current stats; does not include the +1 Sp. Atk gained on the charge turn.'
+      : 'Damaging-turn hit preview at current stats (excludes charge turn).';
   }
 
   // Wave 3 exact-formula moves: Endeavor (283), Synchronoise (485), Stored Power (500), Freeze-Dry (573), Power Trip (644).
@@ -1471,8 +1475,12 @@ function calculateHnsDamage(gen, attacker, defender, move, field, input) {
   }
   const hnsDamagingMove = move.category !== 'Status' && move.bp > 0;
   if (hnsDamagingMove && synchronoiseFamily) {
-    const atkSet = new Set(attacker.types.map(t => String(t).toLowerCase()));
-    const sharesType = defender.types.some(t => atkSet.has(String(t).toLowerCase()));
+    const isRealType = (t) => {
+      const s = String(t || '').toLowerCase();
+      return Boolean(s) && s !== '???' && s !== 'mystery' && s !== 'none';
+    };
+    const atkSet = new Set(attacker.types.filter(isRealType).map(t => String(t).toLowerCase()));
+    const sharesType = defender.types.filter(isRealType).some(t => atkSet.has(String(t).toLowerCase()));
     if (!sharesType) addImmunity('move', 'src/battle_script_commands.c:Synchronoise', 'Synchronoise');
   }
   if (hnsDamagingMove && typeEffectiveness === 0 && !synchronoiseFamily) {
@@ -1982,15 +1990,18 @@ function calculateHnsDamage(gen, attacker, defender, move, field, input) {
   if (facadeFamily && Number.isInteger(input.attacker?.status1) &&
       (input.attacker.status1 & 0x10d8) !== 0)
     basePowerModifier.addHalfUp(8192);
-  // EFFECT_SOLAR_BEAM: halves BP in Rain, Sandstorm, Hail/Snow, or Fog unless suppressed/Umbrella.
+  // EFFECT_SOLAR_BEAM: halves BP in Rain, Sandstorm, Hail/Snow, or Fog unless suppressed.
+  // Utility Umbrella only suppresses Rain/Sun (B_WEATHER_RAIN = 0x07), not Sandstorm/Hail/Snow/Fog (0x1e0).
   if (solarFamily) {
     const rawWeather = input.field?.hnsWeatherWord;
     const weatherStr = String(field.weather || input.field?.weather || '').toLowerCase();
-    const lowLightWeather = Number.isInteger(rawWeather)
-      ? (rawWeather & 0x1e7) !== 0
-      : (weatherStr.includes('rain') || weatherStr.includes('sand') || weatherStr.includes('hail') || weatherStr.includes('snow'));
     const hasUmbrella = hnsActiveHoldEffect(input.attacker, 'HOLD_EFFECT_UTILITY_UMBRELLA', 'utility umbrella');
-    if (lowLightWeather && hnsGlobalWeatherEffect(attacker, defender, input) === true && !hasUmbrella)
+    const lowLightWeather = Number.isInteger(rawWeather)
+      ? (((rawWeather & 0x07) !== 0 && !hasUmbrella) || (rawWeather & 0x1e0) !== 0)
+      : ((weatherStr.includes('rain') && !hasUmbrella) ||
+         weatherStr.includes('sand') || weatherStr.includes('hail') ||
+         weatherStr.includes('snow') || weatherStr.includes('fog'));
+    if (lowLightWeather && hnsGlobalWeatherEffect(attacker, defender, input) === true)
       basePowerModifier.addHalfUp(2048);
   }
   const earthquakeFamily = input.move?.hnsIsEarthquake === true && input.move?.hnsMoveEffect === 'EFFECT_EARTHQUAKE';
@@ -2332,8 +2343,12 @@ function calculateHnsDamage(gen, attacker, defender, move, field, input) {
   }
   otherFinalModifier.add(targetStateFinalModifier);
   // GetMinimizeModifier: first in GetOtherModifiers (battle_util.c:7501,7722), before Underground/Dive/screens.
-  if (input.defender?.hnsMinimize === true && HNS_MINIMIZE_DOUBLE_DAMAGE_MOVE_IDS.has(input.move?.hnsMoveId))
-    otherFinalModifier.add(8192);
+  if (HNS_MINIMIZE_DOUBLE_DAMAGE_MOVE_IDS.has(input.move?.hnsMoveId)) {
+    if (typeof input.defender?.hnsMinimize !== 'boolean') {
+      throw new Error('H&S minimizeDoubleDamage move requires explicit boolean defender.hnsMinimize');
+    }
+    if (input.defender.hnsMinimize === true) otherFinalModifier.add(8192);
+  }
   // GetUndergroundModifier: after Minimize, before Dive/Airborne/screens and ability/item slots.
   if (earthquakeFamily && input.move.hnsDamagesUnderground && semiState === 1) otherFinalModifier.add(8192);
   // GetOtherModifiers: Dive follows Underground and precedes Airborne/screens.

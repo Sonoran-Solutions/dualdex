@@ -286,6 +286,7 @@ internal object HnsItemAuditData {
         "booster_energy_payload_modelled",
         "drain_big_root_post_hit_only",
         "whirlpool_binding_band_post_hit_only",
+        "terrain_seed_no_matching_terrain",
         "booster_energy_boost_payload_unobserved",
         "turn_order_item_ordinary_move",
         "gyro_ball_speed_item_exact",

@@ -178,10 +178,11 @@ object HnsItemContextPolicy {
                     }
                     if (matchingTerrainBit != null && c.selectedStrikeModelled == true &&
                         c.observedBattlersCount == 2 && c.switchInEventsSettled == true &&
-                        c.fieldStatuses != null && (c.fieldStatuses and matchingTerrainBit) == 0
+                        c.fieldState != null && c.fieldState.fullyDecoded &&
+                        (c.fieldState.raw and matchingTerrainBit) == 0
                     ) proof(
                         rule = "terrain_seed_no_matching_terrain",
-                        source = "src/battle_util.c:2181-2203",
+                        source = "src/battle_hold_effects.c:99-133",
                         rationale = "Switch-in events are settled in Singles and the authoritative gFieldStatuses word has no matching terrain bit, so this held Terrain Seed cannot activate on the selected hit."
                     ) else null
                 }

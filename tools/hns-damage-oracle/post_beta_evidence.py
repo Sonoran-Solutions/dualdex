@@ -194,10 +194,13 @@ def make_req(
     makes_contact: bool,
     sheer_force: bool | None = False,
     unknown_sheer_force: bool = False,
+    move_flags: list[str] | None = None,
     move_ability_flags: list[str] | None = None,
     is_ordinary: bool = False,
     fixed_single_hit: bool = True,
     effective_priority: int = 0,
+    weather: str | None = None,
+    weather_word: int = 0,
     atk_species: str = "Machamp",
     atk_species_id: int | None = None,
     atk_types: list[str] | None = None,
@@ -258,6 +261,7 @@ def make_req(
         "hnsSubstitute": False,
         "hnsGastroAcid": False,
         "hnsNeutralizingGas": False,
+        "hnsAutotomizeCount": 0,
         "hnsActiveGimmick": 0,
         "hnsSelectedGimmick": 0,
         "hnsHoldEffectState": "ACTIVE_EXACT" if atk_hold_effect else "SUPPRESSED_NONE",
@@ -284,6 +288,8 @@ def make_req(
         "statStages": def_stages,
         "status1": 0,
         "hnsSemiInvulnerableState": def_semi,
+        "hnsMinimize": False,
+        "hnsAutotomizeCount": 0,
         "hnsSubstitute": def_sub,
         "hnsGastroAcid": False,
         "hnsNeutralizingGas": False,
@@ -307,7 +313,7 @@ def make_req(
         "hnsUnknownContact": False,
         "hnsUnknownPunching": False,
         "hnsUnknownSheerForce": unknown_sheer_force,
-        "hnsMoveFlags": [],
+        "hnsMoveFlags": [] if move_flags is None else list(move_flags),
         "hnsMoveAbilityFlags": [] if move_ability_flags is None else list(move_ability_flags),
         "effectivePriority": effective_priority,
         "overrides": {
@@ -333,7 +339,8 @@ def make_req(
         "field": {
             "gameType": game_type,
             "hnsFieldStatuses": field_statuses,
-            "hnsWeatherWord": 0,
+            "hnsWeatherWord": weather_word,
+            **({"weather": weather} if weather else {}),
             "defenderSide": {
                 "isReflect": reflect,
                 "isLightScreen": light_screen,
@@ -850,7 +857,7 @@ def build_scenarios() -> dict:
             "expectedRolls": ref_ordinary_rolls(
                 level=50, bp=low_kick_bp(battler_weight(25)), atk=120, dfn=100, stab=True
             ),
-            "expectedScope": "Weight-scaled base power (assumes no active Autotomize weight reduction).",
+            "expectedScope": "Weight-scaled base power (fails closed on active Autotomize).",
         },
         {
             "id": "weight-low-kick-null-effect-production-shape-vs-snorlax-120bp",
@@ -987,7 +994,7 @@ def build_scenarios() -> dict:
                 bp=heat_crash_bp(battler_weight(143), battler_weight(25)),
                 atk=120, dfn=100, effectiveness=0.5,
             ),
-            "expectedScope": "Weight-ratio base power (assumes no active Autotomize weight reduction or Minimize).",
+            "expectedScope": "Weight-ratio base power (Minimize x2 modelled; fails closed on active Autotomize).",
         },
         {
             "id": "weight-heavy-slam-attacker-heavy-metal-ratio-3-80bp",
@@ -1191,6 +1198,545 @@ def build_scenarios() -> dict:
                 level=50, bp=80, atk=190, dfn=140, atk_stage=2, stab=True
             ),
         },
+        # --- 9. Minimize x2 (Fable #252 fix) ---
+        {
+            "id": "minimize-body-slam-doubles-damage",
+            "family": "MINIMIZE_DOUBLE_DAMAGE",
+            "request": make_req(
+                move_id=34, move_name="Body Slam", move_effect="EFFECT_HIT", move_family=None,
+                move_type="Normal", move_category="Physical", move_power=85, makes_contact=True,
+                sheer_force=True, is_ordinary=True,
+                atk_types=["Normal"], atk_raw=120, def_raw=100, def_types=["Water"],
+                extra_defender={"hnsMinimize": True},
+            ),
+            "expectedRolls": ref_ordinary_rolls(
+                level=50, bp=85, atk=120, dfn=100, stab=True, other_mods_half_down=(8192,)
+            ),
+        },
+        {
+            "id": "minimize-heavy-slam-doubles-damage",
+            "family": "MINIMIZE_DOUBLE_DAMAGE",
+            "request": make_req(
+                move_id=484, move_name="Heavy Slam", move_effect="EFFECT_HEAT_CRASH",
+                move_family="FIXED_SINGLE_HIT_WEIGHT_SCALED",
+                move_type="Steel", move_category="Physical", move_power=1, makes_contact=True,
+                atk_species="Snorlax", atk_species_id=143, atk_types=["Steel"], atk_raw=120,
+                def_species="Pikachu", def_species_id=25, def_types=["Normal"], def_raw=100,
+                extra_defender={"hnsMinimize": True},
+            ),
+            "expectedRolls": ref_ordinary_rolls(
+                level=50, bp=120, atk=120, dfn=100, stab=True, other_mods_half_down=(8192,)
+            ),
+        },
+        {
+            "id": "minimize-tackle-not-doubled",
+            "family": "MINIMIZE_DOUBLE_DAMAGE",
+            "request": make_req(
+                move_id=33, move_name="Tackle", move_effect="EFFECT_HIT", move_family=None,
+                move_type="Normal", move_category="Physical", move_power=40, makes_contact=True,
+                is_ordinary=True,
+                atk_types=["Normal"], atk_raw=120, def_raw=100, def_types=["Water"],
+                extra_defender={"hnsMinimize": True},
+            ),
+            "expectedRolls": ref_ordinary_rolls(level=50, bp=40, atk=120, dfn=100, stab=True),
+        },
+        # --- 10. Wave 3: Post-damage-effect & airborne-neutral moves ---
+        {
+            "id": "w3-high-jump-kick-reckless-130bp",
+            "family": "FIXED_SINGLE_HIT_POST_DAMAGE_EFFECT",
+            "request": make_req(
+                move_id=136, move_name="High Jump Kick", move_effect="EFFECT_RECOIL_IF_MISS",
+                move_family="FIXED_SINGLE_HIT_POST_DAMAGE_EFFECT",
+                move_type="Fighting", move_category="Physical", move_power=130, makes_contact=True,
+                atk_types=["Fighting"], atk_ability="Reckless", atk_ability_id=120,
+                atk_raw=120, def_raw=100, def_types=["Water"],
+            ),
+            "expectedRolls": ref_ordinary_rolls(
+                level=50, bp=130, atk=120, dfn=100, stab=True, bp_mods_half_up=(4915,)
+            ),
+        },
+        {
+            "id": "w3-supercell-slam-minimize-doubles",
+            "family": "FIXED_SINGLE_HIT_POST_DAMAGE_EFFECT",
+            "request": make_req(
+                move_id=844, move_name="Supercell Slam", move_effect="EFFECT_RECOIL_IF_MISS",
+                move_family="FIXED_SINGLE_HIT_POST_DAMAGE_EFFECT",
+                move_type="Electric", move_category="Physical", move_power=100, makes_contact=True,
+                atk_types=["Electric"], atk_raw=120, def_raw=100, def_types=["Normal"],
+                extra_defender={"hnsMinimize": True},
+            ),
+            "expectedRolls": ref_ordinary_rolls(
+                level=50, bp=100, atk=120, dfn=100, stab=True, other_mods_half_down=(8192,)
+            ),
+        },
+        {
+            "id": "w3-smack-down-50bp",
+            "family": "FIXED_SINGLE_HIT_POST_DAMAGE_EFFECT",
+            "request": make_req(
+                move_id=479, move_name="Smack Down", move_effect="EFFECT_SMACK_DOWN",
+                move_family="FIXED_SINGLE_HIT_POST_DAMAGE_EFFECT",
+                move_type="Rock", move_category="Physical", move_power=50, makes_contact=False,
+                atk_types=["Rock"], atk_raw=120, def_raw=100, def_types=["Flying"],
+            ),
+            "expectedRolls": ref_ordinary_rolls(
+                level=50, bp=50, atk=120, dfn=100, stab=True, effectiveness=2.0
+            ),
+        },
+        {
+            "id": "w3-dragon-tail-60bp-technician",
+            "family": "FIXED_SINGLE_HIT_POST_DAMAGE_EFFECT",
+            "request": make_req(
+                move_id=525, move_name="Dragon Tail", move_effect="EFFECT_HIT_SWITCH_TARGET",
+                move_family="FIXED_SINGLE_HIT_POST_DAMAGE_EFFECT",
+                move_type="Dragon", move_category="Physical", move_power=60, makes_contact=True,
+                effective_priority=-6, atk_types=["Dragon"], atk_ability="Technician", atk_ability_id=101,
+                atk_raw=120, def_raw=100, def_types=["Water"],
+            ),
+            "expectedRolls": ref_ordinary_rolls(
+                level=50, bp=60, atk=120, dfn=100, stab=True, bp_mods_half_up=(6144,)
+            ),
+        },
+        {
+            "id": "w3-uproar-soundproof-blocked",
+            "family": "FIXED_SINGLE_HIT_POST_DAMAGE_EFFECT",
+            "request": make_req(
+                move_id=253, move_name="Uproar", move_effect="EFFECT_UPROAR",
+                move_family="FIXED_SINGLE_HIT_POST_DAMAGE_EFFECT",
+                move_type="Normal", move_category="Special", move_power=90, makes_contact=False,
+                move_flags=["soundMove"], atk_types=["Normal"], atk_raw=120, def_raw=100,
+                def_ability="Soundproof", def_ability_id=43, def_types=["Water"],
+            ),
+            "expectedRolls": [0] * 16,
+            "expectedImmunityKind": "ability",
+        },
+        {
+            "id": "w3-hurricane-sheer-force-110bp",
+            "family": "FIXED_SINGLE_HIT_POST_DAMAGE_EFFECT",
+            "request": make_req(
+                move_id=542, move_name="Hurricane", move_effect="EFFECT_HIT",
+                move_family="FIXED_SINGLE_HIT_POST_DAMAGE_EFFECT",
+                move_type="Flying", move_category="Special", move_power=110, makes_contact=False,
+                sheer_force=True, move_flags=["windMove"],
+                atk_types=["Flying"], atk_ability="Sheer Force", atk_ability_id=125,
+                atk_raw=130, def_raw=100, def_types=["Water"],
+            ),
+            "expectedRolls": ref_ordinary_rolls(
+                level=50, bp=110, atk=130, dfn=100, stab=True, bp_mods_half_up=(5325,)
+            ),
+        },
+        {
+            "id": "w3-hurricane-wind-rider-blocked",
+            "family": "FIXED_SINGLE_HIT_POST_DAMAGE_EFFECT",
+            "request": make_req(
+                move_id=542, move_name="Hurricane", move_effect="EFFECT_HIT",
+                move_family="FIXED_SINGLE_HIT_POST_DAMAGE_EFFECT",
+                move_type="Flying", move_category="Special", move_power=110, makes_contact=False,
+                sheer_force=True, move_flags=["windMove"],
+                atk_types=["Flying"], atk_raw=130, def_raw=100,
+                def_ability="Wind Rider", def_ability_id=274, def_types=["Water"],
+            ),
+            "expectedRolls": [0] * 16,
+            "expectedImmunityKind": "ability",
+        },
+        {
+            "id": "w3-sky-uppercut-iron-fist-85bp",
+            "family": "FIXED_SINGLE_HIT_POST_DAMAGE_EFFECT",
+            "request": make_req(
+                move_id=327, move_name="Sky Uppercut", move_effect="EFFECT_HIT",
+                move_family="FIXED_SINGLE_HIT_POST_DAMAGE_EFFECT",
+                move_type="Fighting", move_category="Physical", move_power=85, makes_contact=True,
+                move_ability_flags=["punchingMove"],
+                atk_types=["Fighting"], atk_ability="Iron Fist", atk_ability_id=89,
+                atk_raw=120, def_raw=100, def_types=["Water"],
+            ),
+            "expectedRolls": ref_ordinary_rolls(
+                level=50, bp=85, atk=120, dfn=100, stab=True, bp_mods_half_up=(4915,)
+            ),
+        },
+        {
+            "id": "w3-stone-axe-sharpness-65bp",
+            "family": "FIXED_SINGLE_HIT_POST_DAMAGE_EFFECT",
+            "request": make_req(
+                move_id=758, move_name="Stone Axe", move_effect="EFFECT_STONE_AXE",
+                move_family="FIXED_SINGLE_HIT_POST_DAMAGE_EFFECT",
+                move_type="Rock", move_category="Physical", move_power=65, makes_contact=True,
+                sheer_force=True, move_ability_flags=["slicingMove"],
+                atk_types=["Rock"], atk_ability="Sharpness", atk_ability_id=292,
+                atk_raw=120, def_raw=100, def_types=["Water"],
+            ),
+            "expectedRolls": ref_ordinary_rolls(
+                level=50, bp=65, atk=120, dfn=100, stab=True, bp_mods_half_up=(6144,)
+            ),
+        },
+        # --- 11. Wave 3: Defense-stage-ignoring moves ---
+        {
+            "id": "w3-chip-away-ignores-def-plus-4",
+            "family": "FIXED_SINGLE_HIT_IGNORE_DEF_STAGES",
+            "request": make_req(
+                move_id=498, move_name="Chip Away", move_effect="EFFECT_HIT",
+                move_family="FIXED_SINGLE_HIT_IGNORE_DEF_STAGES",
+                move_type="Normal", move_category="Physical", move_power=70, makes_contact=True,
+                atk_types=["Normal"], atk_raw=120, def_raw=100,
+                def_stages=[0, 0, 4, 0, 0, 0, 0, 0], def_types=["Water"],
+            ),
+            "expectedRolls": ref_ordinary_rolls(level=50, bp=70, atk=120, dfn=100, stab=True),
+        },
+        {
+            "id": "w3-darkest-lariat-ignores-def-minus-2",
+            "family": "FIXED_SINGLE_HIT_IGNORE_DEF_STAGES",
+            "request": make_req(
+                move_id=626, move_name="Darkest Lariat", move_effect="EFFECT_HIT",
+                move_family="FIXED_SINGLE_HIT_IGNORE_DEF_STAGES",
+                move_type="Dark", move_category="Physical", move_power=85, makes_contact=True,
+                atk_types=["Dark"], atk_raw=120, def_raw=100,
+                def_stages=[0, 0, -2, 0, 0, 0, 0, 0], def_types=["Water"],
+            ),
+            "expectedRolls": ref_ordinary_rolls(level=50, bp=85, atk=120, dfn=100, stab=True),
+        },
+        # --- 12. Wave 3: Target-HP-scaled moves ---
+        {
+            "id": "w3-wring-out-full-hp-120bp",
+            "family": "FIXED_SINGLE_HIT_TARGET_HP_SCALED",
+            "request": make_req(
+                move_id=378, move_name="Wring Out", move_effect="EFFECT_POWER_BASED_ON_TARGET_HP",
+                move_family="FIXED_SINGLE_HIT_TARGET_HP_SCALED",
+                move_type="Normal", move_category="Special", move_power=120, makes_contact=True,
+                atk_types=["Normal"], atk_raw=120, def_hp=200, def_max_hp=200, def_raw=100, def_types=["Water"],
+            ),
+            "expectedRolls": ref_ordinary_rolls(level=50, bp=120, atk=120, dfn=100, stab=True),
+        },
+        {
+            "id": "w3-crush-grip-half-hp-60bp-technician",
+            "family": "FIXED_SINGLE_HIT_TARGET_HP_SCALED",
+            "request": make_req(
+                move_id=462, move_name="Crush Grip", move_effect="EFFECT_POWER_BASED_ON_TARGET_HP",
+                move_family="FIXED_SINGLE_HIT_TARGET_HP_SCALED",
+                move_type="Normal", move_category="Physical", move_power=120, makes_contact=True,
+                atk_types=["Normal"], atk_ability="Technician", atk_ability_id=101,
+                atk_raw=120, def_hp=100, def_max_hp=200, def_raw=100, def_types=["Water"],
+            ),
+            "expectedRolls": ref_ordinary_rolls(
+                level=50, bp=60, atk=120, dfn=100, stab=True, bp_mods_half_up=(6144,)
+            ),
+        },
+        {
+            "id": "w3-wring-out-1hp-floor-1bp",
+            "family": "FIXED_SINGLE_HIT_TARGET_HP_SCALED",
+            "request": make_req(
+                move_id=378, move_name="Wring Out", move_effect="EFFECT_POWER_BASED_ON_TARGET_HP",
+                move_family="FIXED_SINGLE_HIT_TARGET_HP_SCALED",
+                move_type="Normal", move_category="Special", move_power=120, makes_contact=True,
+                atk_types=["Normal"], atk_raw=120, def_hp=1, def_max_hp=300, def_raw=100, def_types=["Water"],
+            ),
+            "expectedRolls": ref_ordinary_rolls(level=50, bp=1, atk=120, dfn=100, stab=True),
+        },
+        # --- 13. Wave 3: Facade ---
+        {
+            "id": "w3-facade-neutral-70bp",
+            "family": "FIXED_SINGLE_HIT_FACADE",
+            "request": make_req(
+                move_id=263, move_name="Facade", move_effect="EFFECT_FACADE",
+                move_family="FIXED_SINGLE_HIT_FACADE",
+                move_type="Normal", move_category="Physical", move_power=70, makes_contact=True,
+                atk_types=["Normal"], atk_raw=120, atk_status1=0, def_raw=100, def_types=["Water"],
+            ),
+            "expectedRolls": ref_ordinary_rolls(level=50, bp=70, atk=120, dfn=100, stab=True),
+        },
+        {
+            "id": "w3-facade-burned-140bp-no-burn-halving",
+            "family": "FIXED_SINGLE_HIT_FACADE",
+            "request": make_req(
+                move_id=263, move_name="Facade", move_effect="EFFECT_FACADE",
+                move_family="FIXED_SINGLE_HIT_FACADE",
+                move_type="Normal", move_category="Physical", move_power=70, makes_contact=True,
+                atk_types=["Normal"], atk_raw=120, atk_status1=0x10, def_raw=100, def_types=["Water"],
+            ),
+            "expectedRolls": ref_ordinary_rolls(
+                level=50, bp=70, atk=120, dfn=100, stab=True, burned=False, bp_mods_half_up=(8192,)
+            ),
+        },
+        # --- 14. Wave 3: Solar Beam / Solar Blade ---
+        {
+            "id": "w3-solar-beam-clear-120bp",
+            "family": "FIXED_SINGLE_HIT_SOLAR",
+            "request": make_req(
+                move_id=76, move_name="Solar Beam", move_effect="EFFECT_SOLAR_BEAM",
+                move_family="FIXED_SINGLE_HIT_SOLAR",
+                move_type="Grass", move_category="Special", move_power=120, makes_contact=False,
+                atk_types=["Grass"], atk_raw=130, def_raw=100, def_types=["Normal"],
+            ),
+            "expectedRolls": ref_ordinary_rolls(level=50, bp=120, atk=130, dfn=100, stab=True),
+        },
+        {
+            "id": "w3-solar-beam-rain-halved-60bp",
+            "family": "FIXED_SINGLE_HIT_SOLAR",
+            "request": make_req(
+                move_id=76, move_name="Solar Beam", move_effect="EFFECT_SOLAR_BEAM",
+                move_family="FIXED_SINGLE_HIT_SOLAR",
+                move_type="Grass", move_category="Special", move_power=120, makes_contact=False,
+                atk_types=["Grass"], atk_raw=130, def_raw=100, def_types=["Normal"],
+                weather="Rain", weather_word=1,
+            ),
+            "expectedRolls": ref_ordinary_rolls(
+                level=50, bp=120, atk=130, dfn=100, stab=True, bp_mods_half_up=(2048,)
+            ),
+        },
+        {
+            "id": "w3-solar-blade-sandstorm-halved-with-sharpness",
+            "family": "FIXED_SINGLE_HIT_SOLAR",
+            "request": make_req(
+                move_id=632, move_name="Solar Blade", move_effect="EFFECT_SOLAR_BEAM",
+                move_family="FIXED_SINGLE_HIT_SOLAR",
+                move_type="Grass", move_category="Physical", move_power=125, makes_contact=True,
+                move_ability_flags=["slicingMove"],
+                atk_types=["Grass"], atk_ability="Sharpness", atk_ability_id=292,
+                atk_raw=130, def_raw=100, def_types=["Normal"],
+                weather="Sand", weather_word=0x20,
+            ),
+            "expectedRolls": ref_ordinary_rolls(
+                level=50, bp=125, atk=130, dfn=100, stab=True, bp_mods_half_up=(2048, 6144)
+            ),
+            "expectedScope": "Damaging-turn hit preview (excludes charge turn; halves BP in Rain, Sandstorm, Hail, Snow, or Fog).",
+        },
+        {
+            "id": "w3-solar-beam-rain-utility-umbrella-not-halved",
+            "family": "FIXED_SINGLE_HIT_SOLAR",
+            "request": make_req(
+                move_id=76, move_name="Solar Beam", move_effect="EFFECT_SOLAR_BEAM",
+                move_family="FIXED_SINGLE_HIT_SOLAR",
+                move_type="Grass", move_category="Special", move_power=120, makes_contact=False,
+                atk_types=["Grass"], atk_raw=120, atk_item="Utility Umbrella",
+                atk_hold_effect="HOLD_EFFECT_UTILITY_UMBRELLA",
+                def_raw=100, def_types=["Normal"], weather="Rain", weather_word=0x1,
+            ),
+            "expectedRolls": ref_ordinary_rolls(level=50, bp=120, atk=120, dfn=100, stab=True),
+            "expectedScope": "Damaging-turn hit preview (excludes charge turn; halves BP in Rain, Sandstorm, Hail, Snow, or Fog).",
+        },
+        {
+            "id": "w3-solar-beam-sandstorm-utility-umbrella-still-halved",
+            "family": "FIXED_SINGLE_HIT_SOLAR",
+            "request": make_req(
+                move_id=76, move_name="Solar Beam", move_effect="EFFECT_SOLAR_BEAM",
+                move_family="FIXED_SINGLE_HIT_SOLAR",
+                move_type="Grass", move_category="Special", move_power=120, makes_contact=False,
+                atk_types=["Grass"], atk_raw=120, atk_item="Utility Umbrella",
+                atk_hold_effect="HOLD_EFFECT_UTILITY_UMBRELLA",
+                def_raw=100, def_types=["Normal"], weather="Sand", weather_word=0x20,
+            ),
+            "expectedRolls": ref_ordinary_rolls(
+                level=50, bp=120, atk=120, dfn=100, stab=True, bp_mods_half_up=(2048,)
+            ),
+            "expectedScope": "Damaging-turn hit preview (excludes charge turn; halves BP in Rain, Sandstorm, Hail, Snow, or Fog).",
+        },
+        # --- 15. Wave 3: Charge previews ---
+        {
+            "id": "w3-meteor-beam-charge-preview-explicit-spa-caveat",
+            "family": "FIXED_SINGLE_HIT_CHARGE_PREVIEW",
+            "request": make_req(
+                move_id=728, move_name="Meteor Beam", move_effect="EFFECT_TWO_TURNS_ATTACK",
+                move_family="FIXED_SINGLE_HIT_CHARGE_PREVIEW",
+                move_type="Rock", move_category="Special", move_power=120, makes_contact=False,
+                atk_types=["Rock"], atk_raw=120, def_raw=100, def_types=["Normal"],
+            ),
+            "expectedRolls": ref_ordinary_rolls(level=50, bp=120, atk=120, dfn=100, stab=True),
+            "expectedScope": "Damaging-turn preview at current stats; does not include the +1 Sp. Atk gained on the charge turn.",
+        },
+        {
+            "id": "w3-sky-attack-sheer-force-140bp",
+            "family": "FIXED_SINGLE_HIT_CHARGE_PREVIEW",
+            "request": make_req(
+                move_id=143, move_name="Sky Attack", move_effect="EFFECT_TWO_TURNS_ATTACK",
+                move_family="FIXED_SINGLE_HIT_CHARGE_PREVIEW",
+                move_type="Flying", move_category="Physical", move_power=140, makes_contact=False,
+                sheer_force=None, unknown_sheer_force=True,
+                atk_types=["Flying"], atk_ability="Sheer Force", atk_ability_id=125,
+                atk_raw=120, def_raw=100, def_types=["Normal"],
+            ),
+            "expectedRolls": ref_ordinary_rolls(
+                level=50, bp=140, atk=120, dfn=100, stab=True, bp_mods_half_up=(5325,)
+            ),
+        },
+        {
+            "id": "w3-skull-bash-130bp-no-sheer-force",
+            "family": "FIXED_SINGLE_HIT_CHARGE_PREVIEW",
+            "request": make_req(
+                move_id=130, move_name="Skull Bash", move_effect="EFFECT_TWO_TURNS_ATTACK",
+                move_family="FIXED_SINGLE_HIT_CHARGE_PREVIEW",
+                move_type="Normal", move_category="Physical", move_power=130, makes_contact=True,
+                sheer_force=None, unknown_sheer_force=True,
+                atk_types=["Normal"], atk_ability="Sheer Force", atk_ability_id=125,
+                atk_raw=120, def_raw=100, def_types=["Water"],
+            ),
+            "expectedRolls": ref_ordinary_rolls(level=50, bp=130, atk=120, dfn=100, stab=True),
+        },
+        # --- 16. Wave 3: Situational expansion ---
+        {
+            "id": "w3-revenge-doubled-120bp",
+            "family": "FIXED_SINGLE_HIT_SITUATIONAL",
+            "request": make_req(
+                move_id=279, move_name="Revenge", move_effect="EFFECT_REVENGE",
+                move_family="FIXED_SINGLE_HIT_SITUATIONAL",
+                move_type="Fighting", move_category="Physical", move_power=60, makes_contact=True,
+                effective_priority=-4, atk_types=["Fighting"], atk_raw=120, def_raw=100, def_types=["Water"],
+                extra_move={"hnsRevengeDoubled": True},
+            ),
+            "expectedRolls": ref_ordinary_rolls(level=50, bp=120, atk=120, dfn=100, stab=True),
+        },
+        {
+            "id": "w3-payback-base-50bp-technician",
+            "family": "FIXED_SINGLE_HIT_SITUATIONAL",
+            "request": make_req(
+                move_id=371, move_name="Payback", move_effect="EFFECT_PAYBACK",
+                move_family="FIXED_SINGLE_HIT_SITUATIONAL",
+                move_type="Dark", move_category="Physical", move_power=50, makes_contact=True,
+                atk_types=["Dark"], atk_ability="Technician", atk_ability_id=101,
+                atk_raw=120, def_raw=100, def_types=["Water"],
+            ),
+            "expectedRolls": ref_ordinary_rolls(
+                level=50, bp=50, atk=120, dfn=100, stab=True, bp_mods_half_up=(6144,)
+            ),
+        },
+        {
+            "id": "w3-fake-out-sheer-force-40bp",
+            "family": "FIXED_SINGLE_HIT_SITUATIONAL",
+            "request": make_req(
+                move_id=252, move_name="Fake Out", move_effect="EFFECT_FIRST_TURN_ONLY",
+                move_family="FIXED_SINGLE_HIT_SITUATIONAL",
+                move_type="Normal", move_category="Physical", move_power=40, makes_contact=True,
+                sheer_force=True, effective_priority=3,
+                atk_types=["Normal"], atk_ability="Sheer Force", atk_ability_id=125,
+                atk_raw=120, def_raw=100, def_types=["Water"],
+                extra_move={"hnsUnknownContact": True},
+            ),
+            "expectedRolls": ref_ordinary_rolls(
+                level=50, bp=40, atk=120, dfn=100, stab=True, bp_mods_half_up=(5325,)
+            ),
+        },
+        {
+            "id": "w3-first-impression-blocked-by-dazzling",
+            "family": "FIXED_SINGLE_HIT_SITUATIONAL",
+            "request": make_req(
+                move_id=623, move_name="First Impression", move_effect="EFFECT_FIRST_TURN_ONLY",
+                move_family="FIXED_SINGLE_HIT_SITUATIONAL",
+                move_type="Bug", move_category="Physical", move_power=90, makes_contact=True,
+                effective_priority=2, atk_types=["Bug"], atk_raw=120, def_raw=100,
+                def_ability="Dazzling", def_ability_id=219, def_types=["Water"],
+            ),
+            "expectedRolls": [0] * 16,
+            "expectedImmunityKind": "ability",
+        },
+        {
+            "id": "w3-false-swipe-caps-at-defender-hp-minus-1",
+            "family": "FIXED_SINGLE_HIT_SITUATIONAL",
+            "request": make_req(
+                move_id=206, move_name="False Swipe", move_effect="EFFECT_FALSE_SWIPE",
+                move_family="FIXED_SINGLE_HIT_SITUATIONAL",
+                move_type="Normal", move_category="Physical", move_power=40, makes_contact=True,
+                atk_types=["Normal"], atk_raw=160, def_hp=10, def_max_hp=200, def_raw=80, def_types=["Water"],
+            ),
+            "expectedRolls": [9] * 16,
+            "expectedScope": "Always leaves the target with at least 1 HP.",
+        },
+        # --- 17. Wave 3: Exact live-state formula moves ---
+        {
+            "id": "w3-freeze-dry-4x-vs-water-flying",
+            "family": "FIXED_SINGLE_HIT_EXACT_FORMULA",
+            "request": make_req(
+                move_id=573, move_name="Freeze-Dry", move_effect="EFFECT_SUPER_EFFECTIVE_ON_ARG",
+                move_family="FIXED_SINGLE_HIT_EXACT_FORMULA",
+                move_type="Ice", move_category="Special", move_power=70, makes_contact=False,
+                sheer_force=True, atk_types=["Ice"], atk_raw=120, def_raw=100,
+                def_species="Gyarados", def_types=["Water", "Flying"],
+            ),
+            "expectedRolls": ref_ordinary_rolls(
+                level=50, bp=70, atk=120, dfn=100, stab=True, effectiveness=4.0
+            ),
+        },
+        {
+            "id": "w3-stored-power-plus-6-boosts-140bp",
+            "family": "FIXED_SINGLE_HIT_EXACT_FORMULA",
+            "request": make_req(
+                move_id=500, move_name="Stored Power", move_effect="EFFECT_STORED_POWER",
+                move_family="FIXED_SINGLE_HIT_EXACT_FORMULA",
+                move_type="Psychic", move_category="Special", move_power=20, makes_contact=False,
+                atk_types=["Psychic"], atk_raw=120, atk_stages=[0, 0, 2, 2, 0, 2, 0, 0],
+                def_raw=100, def_types=["Water"],
+            ),
+            "expectedRolls": ref_ordinary_rolls(level=50, bp=140, atk=120, dfn=100, stab=True),
+        },
+        {
+            "id": "w3-power-trip-plus-2-boosts-60bp-technician",
+            "family": "FIXED_SINGLE_HIT_EXACT_FORMULA",
+            "request": make_req(
+                move_id=644, move_name="Power Trip", move_effect="EFFECT_STORED_POWER",
+                move_family="FIXED_SINGLE_HIT_EXACT_FORMULA",
+                move_type="Dark", move_category="Physical", move_power=20, makes_contact=True,
+                atk_types=["Dark"], atk_ability="Technician", atk_ability_id=101,
+                atk_raw=120, atk_stages=[0, 0, 2, 0, 0, 0, 0, 0], def_raw=100, def_types=["Water"],
+            ),
+            "expectedRolls": ref_ordinary_rolls(
+                level=50, bp=60, atk=120, dfn=100, stab=True, bp_mods_half_up=(6144,)
+            ),
+        },
+        {
+            "id": "w3-synchronoise-no-shared-type-zero",
+            "family": "FIXED_SINGLE_HIT_EXACT_FORMULA",
+            "request": make_req(
+                move_id=485, move_name="Synchronoise", move_effect="EFFECT_SYNCHRONOISE",
+                move_family="FIXED_SINGLE_HIT_EXACT_FORMULA",
+                move_type="Psychic", move_category="Special", move_power=120, makes_contact=False,
+                atk_types=["Psychic"], atk_raw=120, def_raw=100, def_types=["Water"],
+            ),
+            "expectedRolls": [0] * 16,
+            "expectedImmunityKind": "move",
+        },
+        {
+            "id": "w3-synchronoise-shared-type-120bp",
+            "family": "FIXED_SINGLE_HIT_EXACT_FORMULA",
+            "request": make_req(
+                move_id=485, move_name="Synchronoise", move_effect="EFFECT_SYNCHRONOISE",
+                move_family="FIXED_SINGLE_HIT_EXACT_FORMULA",
+                move_type="Psychic", move_category="Special", move_power=120, makes_contact=False,
+                atk_types=["Water", "Psychic"], atk_raw=120, def_raw=100, def_types=["Water"],
+            ),
+            "expectedRolls": ref_ordinary_rolls(level=50, bp=120, atk=120, dfn=100, stab=True),
+        },
+        {
+            "id": "w3-synchronoise-typeless-mystery-does-not-match",
+            "family": "FIXED_SINGLE_HIT_EXACT_FORMULA",
+            "request": make_req(
+                move_id=485, move_name="Synchronoise", move_effect="EFFECT_SYNCHRONOISE",
+                move_family="FIXED_SINGLE_HIT_EXACT_FORMULA",
+                move_type="Psychic", move_category="Special", move_power=120, makes_contact=False,
+                atk_types=["???"], atk_raw=120, def_raw=100, def_types=["???"],
+            ),
+            "expectedRolls": [0] * 16,
+            "expectedImmunityKind": "move",
+        },
+        {
+            "id": "w3-endeavor-exact-hp-delta-120",
+            "family": "FIXED_SINGLE_HIT_EXACT_FORMULA",
+            "request": make_req(
+                move_id=283, move_name="Endeavor", move_effect="EFFECT_ENDEAVOR",
+                move_family="FIXED_SINGLE_HIT_EXACT_FORMULA",
+                move_type="Normal", move_category="Physical", move_power=1, makes_contact=True,
+                atk_hp=50, atk_max_hp=200, def_hp=170, def_max_hp=200, def_types=["Water"],
+            ),
+            "expectedRolls": [120] * 16,
+        },
+        {
+            "id": "w3-endeavor-ghost-immune",
+            "family": "FIXED_SINGLE_HIT_EXACT_FORMULA",
+            "request": make_req(
+                move_id=283, move_name="Endeavor", move_effect="EFFECT_ENDEAVOR",
+                move_family="FIXED_SINGLE_HIT_EXACT_FORMULA",
+                move_type="Normal", move_category="Physical", move_power=1, makes_contact=True,
+                atk_hp=50, atk_max_hp=200, def_hp=170, def_max_hp=200,
+                def_species="Gengar", def_types=["Ghost", "Poison"],
+            ),
+            "expectedRolls": [0] * 16,
+            "expectedImmunityKind": "type",
+        },
     ]
 
     # Fail-closed negative controls: missing live HP, Doubles, semi-invulnerable, forged metadata
@@ -1284,6 +1830,91 @@ def build_scenarios() -> dict:
         move_type="Fighting", move_category="Physical", move_power=80, makes_contact=True,
     )
 
+    wring_out_missing_def_hp = make_req(
+        move_id=378, move_name="Wring Out", move_effect="EFFECT_POWER_BASED_ON_TARGET_HP",
+        move_family="FIXED_SINGLE_HIT_TARGET_HP_SCALED",
+        move_type="Normal", move_category="Special", move_power=120, makes_contact=True,
+    )
+    del wring_out_missing_def_hp["defender"]["hpAtHit"]
+
+    endeavor_missing_atk_hp = make_req(
+        move_id=283, move_name="Endeavor", move_effect="EFFECT_ENDEAVOR",
+        move_family="FIXED_SINGLE_HIT_EXACT_FORMULA",
+        move_type="Normal", move_category="Physical", move_power=1, makes_contact=True,
+    )
+    del endeavor_missing_atk_hp["attacker"]["hp"]
+
+    stored_power_missing_stages = make_req(
+        move_id=500, move_name="Stored Power", move_effect="EFFECT_STORED_POWER",
+        move_family="FIXED_SINGLE_HIT_EXACT_FORMULA",
+        move_type="Psychic", move_category="Special", move_power=20, makes_contact=False,
+    )
+    del stored_power_missing_stages["attacker"]["statStages"]
+
+    false_swipe_missing_def_hp = make_req(
+        move_id=206, move_name="False Swipe", move_effect="EFFECT_FALSE_SWIPE",
+        move_family="FIXED_SINGLE_HIT_SITUATIONAL",
+        move_type="Normal", move_category="Physical", move_power=40, makes_contact=True,
+    )
+    del false_swipe_missing_def_hp["defender"]["hpAtHit"]
+
+    facade_invalid_status = make_req(
+        move_id=263, move_name="Facade", move_effect="EFFECT_FACADE",
+        move_family="FIXED_SINGLE_HIT_FACADE",
+        move_type="Normal", move_category="Physical", move_power=70, makes_contact=True,
+        atk_status1=0x4000,
+    )
+
+    facade_sleep_status = make_req(
+        move_id=263, move_name="Facade", move_effect="EFFECT_FACADE",
+        move_family="FIXED_SINGLE_HIT_FACADE",
+        move_type="Normal", move_category="Physical", move_power=70, makes_contact=True,
+        atk_status1=0x1,
+    )
+
+    facade_freeze_status = make_req(
+        move_id=263, move_name="Facade", move_effect="EFFECT_FACADE",
+        move_family="FIXED_SINGLE_HIT_FACADE",
+        move_type="Normal", move_category="Physical", move_power=70, makes_contact=True,
+        atk_status1=0x20,
+    )
+
+    chip_away_doubles = make_req(
+        move_id=498, move_name="Chip Away", move_effect="EFFECT_HIT",
+        move_family="FIXED_SINGLE_HIT_IGNORE_DEF_STAGES",
+        move_type="Normal", move_category="Physical", move_power=70, makes_contact=True,
+        game_type="Doubles",
+    )
+
+    body_slam_missing_minimize = make_req(
+        move_id=34, move_name="Body Slam", move_effect="EFFECT_HIT", move_family=None,
+        move_type="Normal", move_category="Physical", move_power=85, makes_contact=True,
+        sheer_force=True, is_ordinary=True,
+    )
+    del body_slam_missing_minimize["defender"]["hnsMinimize"]
+
+    heavy_slam_missing_minimize = make_req(
+        move_id=484, move_name="Heavy Slam", move_effect="EFFECT_HEAT_CRASH",
+        move_family="FIXED_SINGLE_HIT_WEIGHT_SCALED",
+        move_type="Steel", move_category="Physical", move_power=1, makes_contact=True,
+        atk_species_id=143, def_species_id=25,
+    )
+    del heavy_slam_missing_minimize["defender"]["hnsMinimize"]
+
+    low_kick_missing_autotomize = make_req(
+        move_id=67, move_name="Low Kick", move_effect="EFFECT_LOW_KICK",
+        move_family="FIXED_SINGLE_HIT_WEIGHT_SCALED",
+        move_type="Fighting", move_category="Physical", move_power=1, makes_contact=True,
+        def_species_id=143,
+    )
+    del low_kick_missing_autotomize["defender"]["hnsAutotomizeCount"]
+
+    wring_out_forged_bp = make_req(
+        move_id=378, move_name="Wring Out", move_effect="EFFECT_POWER_BASED_ON_TARGET_HP",
+        move_family="FIXED_SINGLE_HIT_TARGET_HP_SCALED",
+        move_type="Normal", move_category="Special", move_power=80, makes_contact=True,
+    )
+
     negative = [
         {"id": "fail-flail-missing-attacker-hp", "request": missing_atk_hp},
         {"id": "fail-super-fang-missing-defender-hp", "request": missing_def_hp},
@@ -1293,19 +1924,33 @@ def build_scenarios() -> dict:
         {"id": "fail-low-kick-missing-defender-species-id", "request": low_kick_no_species},
         {"id": "fail-low-kick-zero-weight-species", "request": low_kick_zero_weight},
         {"id": "fail-low-kick-autotomize-active", "request": low_kick_autotomize},
+        {"id": "fail-low-kick-missing-autotomize-count", "request": low_kick_missing_autotomize},
         {"id": "fail-low-kick-float-stone-unknown-hold-state", "request": low_kick_unknown_float_stone},
         {"id": "fail-heavy-slam-missing-attacker-species-id", "request": heavy_slam_no_attacker_species},
+        {"id": "fail-heavy-slam-missing-hns-minimize", "request": heavy_slam_missing_minimize},
+        {"id": "fail-body-slam-missing-hns-minimize", "request": body_slam_missing_minimize},
         {"id": "fail-psyshock-doubles", "request": doubles_psyshock},
         {"id": "fail-secret-sword-missing-slicing-flag", "request": secret_sword_missing_slicing},
         {"id": "fail-body-press-wrong-move-id-776", "request": body_press_wrong_id_776},
+        {"id": "fail-wring-out-missing-defender-hp", "request": wring_out_missing_def_hp},
+        {"id": "fail-wring-out-forged-bp", "request": wring_out_forged_bp},
+        {"id": "fail-endeavor-missing-attacker-hp", "request": endeavor_missing_atk_hp},
+        {"id": "fail-stored-power-missing-stages", "request": stored_power_missing_stages},
+        {"id": "fail-false-swipe-missing-defender-hp", "request": false_swipe_missing_def_hp},
+        {"id": "fail-facade-invalid-status-word", "request": facade_invalid_status},
+        {"id": "fail-facade-sleep-status", "request": facade_sleep_status},
+        {"id": "fail-facade-freeze-status", "request": facade_freeze_status},
+        {"id": "fail-chip-away-doubles", "request": chip_away_doubles},
     ]
 
     return {
         "schemaVersion": 1,
         "pinnedCommit": PINNED_COMMIT,
         "admittedMoveIds": [
-            49, 67, 69, 82, 101, 162, 175, 179, 228, 284, 323, 372, 387, 389,
-            447, 473, 484, 492, 535, 540, 548, 704, 794,
+            13, 26, 49, 67, 69, 76, 82, 101, 130, 136, 143, 162, 175, 179, 206, 228,
+            239, 252, 253, 263, 279, 283, 284, 323, 327, 371, 372, 378, 387, 389,
+            419, 447, 462, 473, 479, 484, 485, 492, 498, 500, 509, 525, 535, 540,
+            542, 548, 565, 573, 610, 623, 626, 632, 644, 704, 728, 758, 773, 794, 844,
         ],
         "deferredIncomingDamageMoveIds": [68, 243, 368],
         "positiveVectors": positive,

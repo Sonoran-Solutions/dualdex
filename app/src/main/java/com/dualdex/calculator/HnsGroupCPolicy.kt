@@ -35,13 +35,14 @@ internal object HnsGroupCPolicy {
 
     /** Resolve priority only when every pinned dynamic branch can be decided from request data. */
     fun effectivePriority(request: DamageCalculationRequest, moveId: Int): Int? {
-        if (moveId in Hns205MoveEffects.unknownPriorityMoveIds) return null
+        if (moveId != HnsPostBetaMoveAuthority.MOVE_FAKE_OUT && moveId in Hns205MoveEffects.unknownPriorityMoveIds) return null
         val live = request.hnsLiveBattleState ?: return null
         // The exact #88 phase callback is HandleTurnActionSelectionState. TurnValuesCleanUp has
         // already cleared the previous turn's transient Quash flag before that point; without
         // this phase proof the static move priority is not necessarily the effective priority.
         if (live.switchInEventsSettled != true) return null
-        var priority = Hns205MoveEffects.basePriorityById[moveId] ?: return null
+        var priority = if (moveId == HnsPostBetaMoveAuthority.MOVE_FAKE_OUT) 3
+            else (Hns205MoveEffects.basePriorityById[moveId] ?: return null)
         val type = HnsMoveAuthority.forRequest(request, selectedStrikeDamageMove(moveId)).effectiveType ?: return null
         val attackerAbility = abilityId(request.attacker) ?: return null
 
@@ -262,10 +263,12 @@ internal object HnsGroupCPolicy {
         }
         val ringTargetActive = activeHoldEffect(request, HnsItemSide.DEFENDER, "HOLD_EFFECT_RING_TARGET")
         if (item == ringTargetItem && ringTargetActive == null) return null
+        val moveId = pack.getMoveByName(request.move.name)?.id
+        val isFreezeDry = moveId == HnsPostBetaMoveAuthority.MOVE_FREEZE_DRY
         val scrappyBypass = abilityId(request.attacker) in setOf(113, 300) &&
             (moveType == PokemonType.NORMAL || moveType == PokemonType.FIGHTING)
         return parsed.fold(1.0) { acc, type ->
-            val cell = pack.getEffectiveness(moveType, type)
+            val cell = if (isFreezeDry && type == PokemonType.WATER) 2.0 else pack.getEffectiveness(moveType, type)
             val bypass = cell == 0.0 && (ringTargetActive == true || (scrappyBypass && type == PokemonType.GHOST))
             acc * if (bypass) 1.0 else cell
         }

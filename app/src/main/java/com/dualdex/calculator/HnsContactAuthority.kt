@@ -14,8 +14,14 @@ object HnsContactRules {
     ): HnsContactAuthority {
         if (selectedStrikeModelled != true || moveId == null) return HnsContactAuthority.UNKNOWN
         val data = Hns205MoveEffects
-        if (moveId in data.unknownContactMoveIds) return HnsContactAuthority.UNKNOWN
-        val makesContact = data.makesContactById[moveId] ?: return HnsContactAuthority.UNKNOWN
+        val makesContact = when (moveId) {
+            // Fake Out: pinned B_UPDATED_MOVE_DATA = GEN_LATEST >= GEN_4 -> makesContact = TRUE.
+            HnsPostBetaMoveAuthority.MOVE_FAKE_OUT -> true
+            else -> {
+                if (moveId in data.unknownContactMoveIds) return HnsContactAuthority.UNKNOWN
+                data.makesContactById[moveId] ?: return HnsContactAuthority.UNKNOWN
+            }
+        }
         if (!makesContact) return HnsContactAuthority.NON_CONTACT
         val unknownPunch = data.unknownAbilityMoveFlagsById[moveId]?.contains("punchingMove") == true
         val punch = data.abilityMoveFlagsById[moveId]?.contains("punchingMove") == true

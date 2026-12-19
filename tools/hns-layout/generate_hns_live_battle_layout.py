@@ -205,6 +205,7 @@ def build_probe_c() -> str:
             "const unsigned long ddx_move_beak_blast = MOVE_BEAK_BLAST;",
             "const struct ProtectStruct ddx_protected = { .protected = ~0u };",
             "const struct Volatiles ddx_v_recharge_timer = { .rechargeTimer = ~0u };",
+            "const struct Volatiles ddx_v_autotomize_count = { .autotomizeCount = UINT8_MAX };",
             "const struct Volatiles ddx_v_rollout_timer = { .rolloutTimer = UINT8_MAX };",
             "const struct Volatiles ddx_v_defense_curl = { .defenseCurl = 1 };",
             "const struct Volatiles ddx_v_multiple_turns = { .multipleTurns = 1 };",
@@ -642,6 +643,8 @@ def render_header(arm_gcc, compiled: dict, pins: dict, previous: str | None) -> 
         f"#define HNS_LIVE_BP_VOLATILE_BEADS_OF_RUIN_BIT {compiled['volatile_beads_of_ruin_bit']}",
         f"#define HNS_LIVE_BP_VOLATILE_RECHARGE_TIMER_BIT {compiled['volatile_recharge_timer_bit']}",
         f"#define HNS_LIVE_BP_VOLATILE_RECHARGE_TIMER_WIDTH {compiled['volatile_recharge_timer_width']}",
+        f"#define HNS_LIVE_BP_VOLATILE_AUTOTOMIZE_COUNT_BIT {compiled['volatile_autotomize_count_bit']}",
+        f"#define HNS_LIVE_BP_VOLATILE_AUTOTOMIZE_COUNT_WIDTH {compiled['volatile_autotomize_count_width']}",
         f"#define HNS_LIVE_LOCKED_MOVE_STRIDE {compiled['locked_move_stride']}",
         f"#define HNS_LIVE_CHOSEN_MOVE_STRIDE {compiled['chosen_move_stride']}",
         f"#define HNS_LIVE_MOVES_COUNT {compiled['moves_count']}",
@@ -755,6 +758,7 @@ def render_header(arm_gcc, compiled: dict, pins: dict, previous: str | None) -> 
         "HNS_LIVE_BP_VOLATILE_BEADS_OF_RUIN_BIT >= 8 * HNS_LIVE_BP_VOLATILE_WINDOW_BYTES || "
         "HNS_LIVE_BP_VOLATILE_ROLLOUT_TIMER_BIT + HNS_LIVE_BP_VOLATILE_ROLLOUT_TIMER_WIDTH > 8 * HNS_LIVE_BP_VOLATILE_WINDOW_BYTES || "
         "HNS_LIVE_BP_VOLATILE_RECHARGE_TIMER_BIT + HNS_LIVE_BP_VOLATILE_RECHARGE_TIMER_WIDTH > 8 * HNS_LIVE_BP_VOLATILE_WINDOW_BYTES || "
+        "HNS_LIVE_BP_VOLATILE_AUTOTOMIZE_COUNT_BIT + HNS_LIVE_BP_VOLATILE_AUTOTOMIZE_COUNT_WIDTH > 8 * HNS_LIVE_BP_VOLATILE_WINDOW_BYTES || "
         "HNS_LIVE_BP_VOLATILE_DEFENSE_CURL_BIT >= 8 * HNS_LIVE_BP_VOLATILE_WINDOW_BYTES || "
         "HNS_LIVE_BP_VOLATILE_MULTIPLE_TURNS_BIT >= 8 * HNS_LIVE_BP_VOLATILE_WINDOW_BYTES || "
         "HNS_LIVE_BP_VOLATILE_EMBARGO_BIT >= 8 * HNS_LIVE_BP_VOLATILE_WINDOW_BYTES || "
@@ -941,6 +945,7 @@ def main() -> None:
         ):
             compiled[field] = single_bit(blob, base_addr, syms, probe)
         compiled["volatile_recharge_timer_bit"], compiled["volatile_recharge_timer_width"] = multi_bit(blob, base_addr, syms, "ddx_v_recharge_timer")
+        compiled["volatile_autotomize_count_bit"], compiled["volatile_autotomize_count_width"] = multi_bit(blob, base_addr, syms, "ddx_v_autotomize_count")
         compiled["chosen_move_stride"] = scalar(blob, base_addr, syms, "ddx_chosen_move_stride")
         compiled["moves_count"] = scalar(blob, base_addr, syms, "ddx_moves_count")
         compiled["move_beak_blast"] = scalar(blob, base_addr, syms, "ddx_move_beak_blast")
@@ -973,6 +978,7 @@ def main() -> None:
         # bit positions the reader actually consumes rather than hand-maintained.
         volatile_last_bits = [
             compiled["volatile_recharge_timer_bit"] + compiled["volatile_recharge_timer_width"] - 1,
+            compiled["volatile_autotomize_count_bit"] + compiled["volatile_autotomize_count_width"] - 1,
             compiled["volatile_defense_curl_bit"], compiled["volatile_multiple_turns_bit"],
             compiled["volatile_rollout_timer_bit"] + compiled["volatile_rollout_timer_width"] - 1,
             compiled["volatile_electrified_bit"],
@@ -1018,7 +1024,7 @@ def main() -> None:
     generated = render_header(arm_gcc, compiled, pins, None)
     generated = generated.replace("#endif /* DUALDEX_HNS_LIVE_BATTLE_LAYOUT_GEN_H */", "".join(f"#define HNS_LIVE_{name} {value}\n" for name, value in semi_domain.items()) + "\n#endif /* DUALDEX_HNS_LIVE_BATTLE_LAYOUT_GEN_H */")
     out_path = Path(args.output) if args.output else (repo_root / OUTPUT_HEADER)
-    domains = {"RECHARGE_TIMER_MAX": (1 << compiled["volatile_recharge_timer_width"]) - 1, "RECHARGE_TIMER_WIDTH": compiled["volatile_recharge_timer_width"], "ROLLOUT_TIMER_MAX": (1 << compiled["volatile_rollout_timer_width"]) - 1, "ROLLOUT_TIMER_WIDTH": compiled["volatile_rollout_timer_width"], "NUM_STATS": compiled["num_stats"], "GIMMICKS_COUNT": compiled["gimmick_count"],
+    domains = {"RECHARGE_TIMER_MAX": (1 << compiled["volatile_recharge_timer_width"]) - 1, "RECHARGE_TIMER_WIDTH": compiled["volatile_recharge_timer_width"], "AUTOTOMIZE_COUNT_MAX": (1 << compiled["volatile_autotomize_count_width"]) - 1, "AUTOTOMIZE_COUNT_WIDTH": compiled["volatile_autotomize_count_width"], "ROLLOUT_TIMER_MAX": (1 << compiled["volatile_rollout_timer_width"]) - 1, "ROLLOUT_TIMER_WIDTH": compiled["volatile_rollout_timer_width"], "NUM_STATS": compiled["num_stats"], "GIMMICKS_COUNT": compiled["gimmick_count"],
                "GIMMICK_DYNAMAX": compiled["gimmick_dynamax"],
                "METRONOME_ITEM_COUNTER_MAX": (1 << compiled["volatile_metronome_item_counter_width"]) - 1,
                "METRONOME_ITEM_COUNTER_WIDTH": compiled["volatile_metronome_item_counter_width"],

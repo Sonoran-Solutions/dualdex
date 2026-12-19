@@ -5,6 +5,8 @@ package com.dualdex.pokemon.hns
 object HnsGroupDLayout {
     const val RECHARGE_TIMER_MAX = 3
     const val RECHARGE_TIMER_WIDTH = 2
+    const val AUTOTOMIZE_COUNT_MAX = 255
+    const val AUTOTOMIZE_COUNT_WIDTH = 8
     const val ROLLOUT_TIMER_MAX = 255
     const val ROLLOUT_TIMER_WIDTH = 8
     const val NUM_STATS = 6

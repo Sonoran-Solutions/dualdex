@@ -931,6 +931,29 @@
               "contains": "case MOVE_EFFECT_WRAP:"
             }
           ]
+        },
+        {
+          "rule": "terrain_seed_no_matching_terrain",
+          "side": "EITHER",
+          "families": [
+            "HOLD_EFFECT_TERRAIN_SEED"
+          ],
+          "predicate": "Settled Singles selected strike with an authoritative, fully decoded gFieldStatuses word whose matching terrain bit for the held seed (Electric/Psychic/Misty/Grassy) is clear.",
+          "rationale": "TryTerrainSeeds dispatches TryHandleSeed only when gFieldStatuses has the seed's matching terrain bit set. Once switch-in events have settled in Singles and that terrain bit is clear, a still-held Terrain Seed cannot activate on the selected hit.",
+          "evidence": [
+            {
+              "source": "src/battle_hold_effects.c:100",
+              "contains": "if (gFieldStatuses & terrainFlag && CompareStat(battler, statId, MAX_STAT_STAGE, CMP_LESS_THAN, GetBattlerAbility(battler)))"
+            },
+            {
+              "source": "src/battle_hold_effects.c:112",
+              "contains": "static enum ItemEffect TryTerrainSeeds(enum BattlerId battler, enum Item item)"
+            },
+            {
+              "source": "src/battle_hold_effects.c:1061",
+              "contains": "case HOLD_EFFECT_TERRAIN_SEED:"
+            }
+          ]
         }
       ],
       "always_blocking": [

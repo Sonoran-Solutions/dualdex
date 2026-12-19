@@ -99,7 +99,7 @@ class HnsUnderwaterProductionBoundaryTest {
                 a.copy(state=a.state.copy(battlersCount=4,doubles=packet)),
                 d.copy(state=d.state.copy(battlersCount=4,doubles=packet))) is CalcRequestOutcome.Refused)
         }
-        for(move in listOf("Fury Swipes","Crush Grip")) assertTrue(move,build(request(move)) is CalcRequestOutcome.Refused)
+        for(move in listOf("Fury Swipes","Hard Press")) assertTrue(move,build(request(move)) is CalcRequestOutcome.Refused)
         assertTrue(CalcRequestBoundary.build(Baseline.profile,null,request(),Baseline.challengeSettings,observation(true),observation(false),activeBattle=true) is CalcRequestOutcome.Refused)
     }
     @Test fun `underwater screens weather stages crit items and rounding compose at final stage`() {

@@ -1830,7 +1830,8 @@ object CalcCapabilityPolicy {
                         it.abilityId != null && it.abilityId >= 0 && it.abilityName.isNotBlank() &&
                         it.relevance == HnsAbilityRequestRelevance.RELEVANT &&
                         !HnsDoublesAuthority.isExactPlusMinus(it) &&
-                        !HnsAbilityContextPolicy.isExactHitEscapeLongReach(it)
+                        !HnsAbilityContextPolicy.isExactHitEscapeLongReach(it) &&
+                        !HnsAbilityContextPolicy.isExactWeightScaledMetalAbility(it)
                 }
                 .distinctBy { it.side to it.abilityId }
                 .mapTo(this) { IgnoredCalcMechanic.Ability(it) }
@@ -2590,6 +2591,7 @@ object CalcCapabilityPolicy {
                 decision.relevance != HnsAbilityRequestRelevance.PROVEN_IRRELEVANT &&
                 !HnsAbilityContextPolicy.isExactStatusDoubleComatose(decision) &&
                 !HnsAbilityContextPolicy.isExactHitEscapeLongReach(decision) &&
+                !HnsAbilityContextPolicy.isExactWeightScaledMetalAbility(decision) &&
                 !(request.hnsLiveBattleState?.doubles != null &&
                     HnsDoublesAuthority.isExactPlusMinus(decision))
             ) {
@@ -2706,8 +2708,12 @@ object CalcCapabilityPolicy {
             hnsCategory != null && status1 != null && hasOnlyPinnedPoisonStatus(status1)
         val flareBoostBurnIsModelled = request.attacker.abilityId == 138 &&
             hnsCategory != null && status1 == 0x10
+        val facadeStatusIsModelled = selectedMoveId == HnsPostBetaMoveAuthority.MOVE_FACADE &&
+            hnsCategory == com.dualdex.pokemon.MoveCategory.PHYSICAL &&
+            status1 != null && HnsPostBetaMoveAuthority.hasOnlyPinnedFacadeStatus(status1)
         if (status1 == null || status1 != 0 && !gutsPhysicalStatusIsModelled &&
-            !toxicBoostPoisonIsModelled && !flareBoostBurnIsModelled
+            !toxicBoostPoisonIsModelled && !flareBoostBurnIsModelled &&
+            !facadeStatusIsModelled
         ) {
             limitations.add(CalcLimitation.HNS_LIVE_STATUS_NOT_MODELLED)
         }

@@ -280,6 +280,12 @@ data class CalcHnsLiveBattleState(
     /** Observed pre-hit execution operand, never defaulted from a missing tuple. */
     val attackerHealBlock: Boolean? = null,
     val defenderSemiInvulnerableState: Int? = null,
+    /** Observed `gBattleMons[defender].volatiles.minimize` (doubles damage of pinned minimizeDoubleDamage moves). */
+    val defenderMinimize: Boolean? = null,
+    /** Observed `gBattleMons[attacker].volatiles.autotomizeCount` (`0..255`), or null when unread. */
+    val attackerAutotomizeCount: Int? = null,
+    /** Observed `gBattleMons[defender].volatiles.autotomizeCount` (`0..255`), or null when unread. */
+    val defenderAutotomizeCount: Int? = null,
     /** Raw observed attacker semi-state; charging/continuation must not be inferred as a strike. */
     val attackerSemiInvulnerableState: Int? = null,
     /** Exact multi-turn execution bit from the existing observed attacker volatile window. */

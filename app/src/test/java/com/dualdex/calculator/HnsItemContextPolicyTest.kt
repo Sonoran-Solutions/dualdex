@@ -352,6 +352,24 @@ class HnsItemContextPolicyTest {
         val gene = assessForTest(798, matchingTerrainAndStages)
         assertEquals(unknown, gene.relevance)
         assertEquals("group_e_item_activation", gene.rule)
+
+        val clearedSeed = assessForTest(
+            terrainSeed,
+            ctx(HnsItemSide.DEFENDER, fieldStatuses = 0, observedBattlersCount = 2)
+        )
+        assertEquals(irrelevant, clearedSeed.relevance)
+        assertEquals("terrain_seed_no_matching_terrain", clearedSeed.rule)
+
+        val unsettledSeed = assessForTest(
+            terrainSeed,
+            ctx(
+                HnsItemSide.DEFENDER,
+                fieldStatuses = 0,
+                observedBattlersCount = 2,
+                switchInEventsSettled = false
+            )
+        )
+        assertEquals(unknown, unsettledSeed.relevance)
     }
 
     @Test
@@ -627,6 +645,8 @@ class HnsItemContextPolicyTest {
             ctx(HnsItemSide.ATTACKER).copy(moveId=360,effectiveSpeedExact=true)).rule?.let(produced::add)
         assessForTest(HnsItemRegistry.resolveIdByName("Choice Scarf")!!,
             ctx(HnsItemSide.ATTACKER).copy(moveId=486,effectiveSpeedExact=true)).rule?.let(produced::add)
+        assessForTest(terrainSeed,
+            ctx(HnsItemSide.DEFENDER, fieldStatuses = 0, observedBattlersCount = 2)).rule?.let(produced::add)
         assertEquals(HnsItemAuditData.contextRuleNames, produced.filterNot { it.startsWith("group_e_") }.toSet())
         assertTrue(produced.size >= 30)
     }

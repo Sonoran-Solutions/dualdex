@@ -679,9 +679,9 @@ class CalcHnsLiveBattleStateTest {
     }
 
     @Test
-    fun `singles non-ordinary move (EFFECT_TWO_TURNS_ATTACK) is refused by move mechanics gate`() {
-        // Solar Beam (EFFECT_TWO_TURNS_ATTACK) is not in the ordinary set.
-        val verdict = refused(request = request(move = "Solar Beam"))
+    fun `singles non-ordinary move (EFFECT_RETURN) is refused by move mechanics gate`() {
+        // Return (EFFECT_RETURN) is not in the admitted set.
+        val verdict = refused(request = request(move = "Return"))
         assertTrue(
             "non-ordinary move effect must be refused: ${verdict.limitations}",
             verdict.limitations.contains(CalcLimitation.HNS_MOVE_MECHANICS_NOT_MODELLED)

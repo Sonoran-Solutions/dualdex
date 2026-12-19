@@ -329,6 +329,7 @@ internal fun buildCalcRequestJson(request: DamageCalculationRequest): String =
                 request.attacker.abilityId?.let { put("hnsEffectiveAbilityId", it) }
                 live.attackerStatus1?.let { put("status1", it) }
                 live.attackerSpeciesId?.let { put("hnsSpeciesId", it) }
+                live.attackerAutotomizeCount?.let { put("hnsAutotomizeCount", it) }
                 live.attackerNeutralizingGas?.let { put("hnsNeutralizingGas", it) }
                 live.attackerPersistentVolatiles?.let { put("hnsGastroAcid", it.gastroAcid); put("hnsEndured", it.endured); put("hnsSubstitute", it.substitute) }
                 live.attackerPersonality?.let { put("hnsPersonality", it) }
@@ -469,6 +470,8 @@ internal fun buildCalcRequestJson(request: DamageCalculationRequest): String =
             }
             request.hnsLiveBattleState?.let { live ->
                 live.defenderSemiInvulnerableState?.let { put("hnsSemiInvulnerableState", it) }
+                live.defenderMinimize?.let { put("hnsMinimize", it) }
+                live.defenderAutotomizeCount?.let { put("hnsAutotomizeCount", it) }
                 live.defenderHp?.let { put("hpAtHit", it) }
                 live.defenderMaxHp?.let { put("maxHpAtHit", it) }
                 if (HnsRepeatedStrikeAuthority.isFamily(request)) {
@@ -692,6 +695,10 @@ internal fun buildCalcRequestJson(request: DamageCalculationRequest): String =
                     }
                     if (moveId in com.dualdex.pokemon.hns.Hns205MoveEffects.fixedSingleHitBrineMoveIds) {
                         put("hnsMoveFamily", com.dualdex.pokemon.hns.HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_BRINE.name)
+                    }
+                    val postBetaCategory = com.dualdex.pokemon.hns.HnsMoveMechanicsRegistry.classify(moveId).category
+                    if (HnsPostBetaMoveAuthority.isPostBetaCategory(postBetaCategory)) {
+                        put("hnsMoveFamily", postBetaCategory.name)
                     }
                     put("hnsIsEarthquake", moveId in com.dualdex.pokemon.hns.Hns205MoveEffects.fixedSingleHitEarthquakeMoveIds)
                     com.dualdex.pokemon.hns.Hns205MoveEffects.earthquakeDamagesUndergroundById[moveId]?.let { put("hnsDamagesUnderground", it) }

@@ -409,18 +409,25 @@ const HNS_HP_SCALED_SPECS = {
   323: { name: 'water spout', effect: 'EFFECT_POWER_BASED_ON_USER_HP', makesContact: false, kind: 'user_hp', power: 150 }
 };
 const HNS_SITUATIONAL_SPECS = {
-  228: { name: 'pursuit',      effect: 'EFFECT_PURSUIT',      makesContact: true, power: 40 },
-  372: { name: 'assurance',    effect: 'EFFECT_ASSURANCE',    makesContact: true, power: 60 },
-  387: { name: 'last resort',  effect: 'EFFECT_LAST_RESORT',  makesContact: true, power: 140 },
-  389: { name: 'sucker punch', effect: 'EFFECT_SUCKER_PUNCH', makesContact: true, power: 70 }
+  206: { name: 'false swipe',      effect: 'EFFECT_FALSE_SWIPE',    makesContact: true, power: 40,  sheerForce: false },
+  228: { name: 'pursuit',          effect: 'EFFECT_PURSUIT',        makesContact: true, power: 40,  sheerForce: false },
+  252: { name: 'fake out',         effect: 'EFFECT_FIRST_TURN_ONLY', makesContact: true, power: 40, sheerForce: true, allowUnknownContact: true },
+  279: { name: 'revenge',          effect: 'EFFECT_REVENGE',        makesContact: true, power: 60,  sheerForce: false },
+  371: { name: 'payback',          effect: 'EFFECT_PAYBACK',        makesContact: true, power: 50,  sheerForce: false },
+  372: { name: 'assurance',        effect: 'EFFECT_ASSURANCE',      makesContact: true, power: 60,  sheerForce: false },
+  387: { name: 'last resort',      effect: 'EFFECT_LAST_RESORT',    makesContact: true, power: 140, sheerForce: false },
+  389: { name: 'sucker punch',     effect: 'EFFECT_SUCKER_PUNCH',   makesContact: true, power: 70,  sheerForce: false },
+  419: { name: 'avalanche',        effect: 'EFFECT_REVENGE',        makesContact: true, power: 60,  sheerForce: false },
+  610: { name: 'hold back',        effect: 'EFFECT_FALSE_SWIPE',    makesContact: true, power: 40,  sheerForce: false },
+  623: { name: 'first impression', effect: 'EFFECT_FIRST_TURN_ONLY', makesContact: true, power: 90, sheerForce: false }
 };
 const HNS_MORTAL_SPIN_SPEC = { id: 794, name: 'mortal spin', effect: 'EFFECT_RAPID_SPIN', makesContact: true, power: 30 };
 // Wave 2 post-beta move specs (pinned pokehns-expansion 1f42b74dff0e9fe942419845d040663dd829a973).
 const HNS_WEIGHT_SCALED_SPECS = {
-  67:  { name: 'low kick',   effect: 'EFFECT_LOW_KICK',   makesContact: true, kind: 'target_weight', allowNullEffect: true, scope: 'Weight-scaled base power (assumes no active Autotomize weight reduction).' },
-  447: { name: 'grass knot', effect: 'EFFECT_LOW_KICK',   makesContact: true, kind: 'target_weight', allowNullEffect: false, scope: 'Weight-scaled base power (assumes no active Autotomize weight reduction).' },
-  484: { name: 'heavy slam', effect: 'EFFECT_HEAT_CRASH', makesContact: true, kind: 'weight_ratio',  allowNullEffect: false, scope: 'Weight-ratio base power (assumes no active Autotomize weight reduction or Minimize).' },
-  535: { name: 'heat crash', effect: 'EFFECT_HEAT_CRASH', makesContact: true, kind: 'weight_ratio',  allowNullEffect: false, scope: 'Weight-ratio base power (assumes no active Autotomize weight reduction or Minimize).' }
+  67:  { name: 'low kick',   effect: 'EFFECT_LOW_KICK',   makesContact: true, kind: 'target_weight', allowNullEffect: true, scope: 'Weight-scaled base power (fails closed on active Autotomize).' },
+  447: { name: 'grass knot', effect: 'EFFECT_LOW_KICK',   makesContact: true, kind: 'target_weight', allowNullEffect: false, scope: 'Weight-scaled base power (fails closed on active Autotomize).' },
+  484: { name: 'heavy slam', effect: 'EFFECT_HEAT_CRASH', makesContact: true, kind: 'weight_ratio',  allowNullEffect: false, scope: 'Weight-ratio base power (Minimize x2 modelled; fails closed on active Autotomize).' },
+  535: { name: 'heat crash', effect: 'EFFECT_HEAT_CRASH', makesContact: true, kind: 'weight_ratio',  allowNullEffect: false, scope: 'Weight-ratio base power (Minimize x2 modelled; fails closed on active Autotomize).' }
 };
 const HNS_PSYSHOCK_SPECS = {
   473: { name: 'psyshock',     effect: 'EFFECT_PSYSHOCK', makesContact: false, power: 80,  abilityFlags: [] },
@@ -431,12 +438,57 @@ const HNS_CROSS_STAT_ATTACK_SPECS = {
   492: { name: 'foul play',  effect: 'EFFECT_FOUL_PLAY',  makesContact: true, power: 95, kind: 'foul_play' },
   704: { name: 'body press', effect: 'EFFECT_BODY_PRESS', makesContact: true, power: 80, kind: 'body_press' }
 };
+// The 7 admitted B_UPDATED_MOVE_FLAGS = GEN_LATEST minimizeDoubleDamage=TRUE move IDs (src/data/moves_info.h;
+// Flying Press 560 and Z-move Malicious Moonsault are also flagged and remain unadmitted).
+const HNS_MINIMIZE_DOUBLE_DAMAGE_MOVE_IDS = new Set([23, 34, 407, 484, 535, 537, 844]);
+// Wave 3 post-beta move specs (pinned pokehns-expansion 1f42b74dff0e9fe942419845d040663dd829a973).
+const HNS_POST_DAMAGE_EFFECT_SPECS = {
+  26:  { name: 'jump kick',       effect: 'EFFECT_RECOIL_IF_MISS',    makesContact: true,  power: 100, sheerForce: false, flags: [],            abilityFlags: [] },
+  136: { name: 'high jump kick',  effect: 'EFFECT_RECOIL_IF_MISS',    makesContact: true,  power: 130, sheerForce: false, flags: [],            abilityFlags: [] },
+  239: { name: 'twister',         effect: 'EFFECT_HIT',               makesContact: false, power: 40,  sheerForce: true,  flags: ['windMove'],  abilityFlags: [] },
+  253: { name: 'uproar',          effect: 'EFFECT_UPROAR',            makesContact: false, power: 90,  sheerForce: false, flags: ['soundMove'], abilityFlags: [] },
+  327: { name: 'sky uppercut',    effect: 'EFFECT_HIT',               makesContact: true,  power: 85,  sheerForce: false, flags: [],            abilityFlags: ['punchingMove'] },
+  479: { name: 'smack down',      effect: 'EFFECT_SMACK_DOWN',        makesContact: false, power: 50,  sheerForce: false, flags: [],            abilityFlags: [] },
+  509: { name: 'circle throw',    effect: 'EFFECT_HIT_SWITCH_TARGET', makesContact: true,  power: 60,  sheerForce: false, flags: [],            abilityFlags: [] },
+  525: { name: 'dragon tail',     effect: 'EFFECT_HIT_SWITCH_TARGET', makesContact: true,  power: 60,  sheerForce: false, flags: [],            abilityFlags: [] },
+  542: { name: 'hurricane',       effect: 'EFFECT_HIT',               makesContact: false, power: 110, sheerForce: true,  flags: ['windMove'],  abilityFlags: [] },
+  565: { name: 'fell stinger',    effect: 'EFFECT_FELL_STINGER',      makesContact: true,  power: 50,  sheerForce: false, flags: [],            abilityFlags: [] },
+  758: { name: 'stone axe',       effect: 'EFFECT_STONE_AXE',         makesContact: true,  power: 65,  sheerForce: true,  flags: [],            abilityFlags: ['slicingMove'] },
+  773: { name: 'ceaseless edge',  effect: 'EFFECT_CEASELESS_EDGE',    makesContact: true,  power: 65,  sheerForce: true,  flags: [],            abilityFlags: ['slicingMove'] },
+  844: { name: 'supercell slam',  effect: 'EFFECT_RECOIL_IF_MISS',    makesContact: true,  power: 100, sheerForce: false, flags: [],            abilityFlags: [] }
+};
+const HNS_IGNORE_DEF_STAGES_SPECS = {
+  498: { name: 'chip away',      effect: 'EFFECT_HIT', makesContact: true, power: 70 },
+  626: { name: 'darkest lariat', effect: 'EFFECT_HIT', makesContact: true, power: 85 }
+};
+const HNS_TARGET_HP_SCALED_SPECS = {
+  378: { name: 'wring out',  effect: 'EFFECT_POWER_BASED_ON_TARGET_HP', makesContact: true, power: 120 },
+  462: { name: 'crush grip', effect: 'EFFECT_POWER_BASED_ON_TARGET_HP', makesContact: true, power: 120 }
+};
+const HNS_FACADE_SPEC = { id: 263, name: 'facade', effect: 'EFFECT_FACADE', makesContact: true, power: 70 };
+const HNS_SOLAR_SPECS = {
+  76:  { name: 'solar beam',  effect: 'EFFECT_SOLAR_BEAM', makesContact: false, power: 120, abilityFlags: [] },
+  632: { name: 'solar blade', effect: 'EFFECT_SOLAR_BEAM', makesContact: true,  power: 125, abilityFlags: ['slicingMove'] }
+};
+const HNS_CHARGE_PREVIEW_SPECS = {
+  13:  { name: 'razor wind',  effect: 'EFFECT_TWO_TURNS_ATTACK', makesContact: false, power: 80,  sheerForce: false, allowUnknownSheerForce: false, flags: ['windMove'], abilityFlags: [] },
+  130: { name: 'skull bash',  effect: 'EFFECT_TWO_TURNS_ATTACK', makesContact: true,  power: 130, sheerForce: false, allowUnknownSheerForce: true,  flags: [],           abilityFlags: [] },
+  143: { name: 'sky attack',  effect: 'EFFECT_TWO_TURNS_ATTACK', makesContact: false, power: 140, sheerForce: true,  allowUnknownSheerForce: true,  flags: [],           abilityFlags: [] },
+  728: { name: 'meteor beam', effect: 'EFFECT_TWO_TURNS_ATTACK', makesContact: false, power: 120, sheerForce: false, allowUnknownSheerForce: false, flags: [],           abilityFlags: [] }
+};
+const HNS_EXACT_FORMULA_SPECS = {
+  283: { name: 'endeavor',     effect: 'EFFECT_ENDEAVOR',               makesContact: true,  power: 1,   sheerForce: false, kind: 'endeavor' },
+  485: { name: 'synchronoise', effect: 'EFFECT_SYNCHRONOISE',           makesContact: false, power: 120, sheerForce: false, kind: 'synchronoise' },
+  500: { name: 'stored power', effect: 'EFFECT_STORED_POWER',           makesContact: false, power: 20,  sheerForce: false, kind: 'stored_power' },
+  573: { name: 'freeze-dry',   effect: 'EFFECT_SUPER_EFFECTIVE_ON_ARG', makesContact: false, power: 70,  sheerForce: true,  kind: 'freeze_dry' },
+  644: { name: 'power trip',   effect: 'EFFECT_STORED_POWER',           makesContact: true,  power: 20,  sheerForce: false, kind: 'stored_power' }
+};
 
 // Pinned src/battle_util.c:6053-6086 GetBattlerWeight + sWeightToDamageTable / sHeatCrashPowerTable.
 function hnsBattlerWeight(battler, inputBattler, abilitySuppressed) {
   const autotomize = inputBattler?.hnsAutotomizeCount;
-  if (autotomize !== undefined && autotomize !== 0)
-    throw new Error('H&S weight-scaled move fails closed when Autotomize weight reduction is active or invalid');
+  if (!Number.isInteger(autotomize) || autotomize !== 0)
+    throw new Error('H&S weight-scaled move requires explicit integer hnsAutotomizeCount === 0');
   const speciesId = inputBattler?.hnsSpeciesId;
   if (!Number.isInteger(speciesId) || speciesId <= 0)
     throw new Error('H&S weight-scaled move requires authoritative live species ID');
@@ -499,6 +551,13 @@ function hnsContactAuthority(move, attacker, input) {
         Boolean(HNS_WEIGHT_SCALED_SPECS[id]) && (input.move?.hnsMoveEffect === HNS_WEIGHT_SCALED_SPECS[id].effect || (HNS_WEIGHT_SCALED_SPECS[id].allowNullEffect && input.move?.hnsMoveEffect === undefined)) && (input.move?.hnsMoveFamily === undefined || input.move?.hnsMoveFamily === 'FIXED_SINGLE_HIT_WEIGHT_SCALED') ||
         Boolean(HNS_PSYSHOCK_SPECS[id]) && input.move?.hnsMoveEffect === HNS_PSYSHOCK_SPECS[id].effect && (input.move?.hnsMoveFamily === undefined || input.move?.hnsMoveFamily === 'FIXED_SINGLE_HIT_PSYSHOCK') ||
         Boolean(HNS_CROSS_STAT_ATTACK_SPECS[id]) && input.move?.hnsMoveEffect === HNS_CROSS_STAT_ATTACK_SPECS[id].effect && (input.move?.hnsMoveFamily === undefined || input.move?.hnsMoveFamily === 'FIXED_SINGLE_HIT_CROSS_STAT_ATTACK') ||
+        Boolean(HNS_POST_DAMAGE_EFFECT_SPECS[id]) && input.move?.hnsMoveEffect === HNS_POST_DAMAGE_EFFECT_SPECS[id].effect && (input.move?.hnsMoveFamily === undefined || input.move?.hnsMoveFamily === 'FIXED_SINGLE_HIT_POST_DAMAGE_EFFECT') ||
+        Boolean(HNS_IGNORE_DEF_STAGES_SPECS[id]) && input.move?.hnsMoveEffect === HNS_IGNORE_DEF_STAGES_SPECS[id].effect && (input.move?.hnsMoveFamily === undefined || input.move?.hnsMoveFamily === 'FIXED_SINGLE_HIT_IGNORE_DEF_STAGES') ||
+        Boolean(HNS_TARGET_HP_SCALED_SPECS[id]) && input.move?.hnsMoveEffect === HNS_TARGET_HP_SCALED_SPECS[id].effect && (input.move?.hnsMoveFamily === undefined || input.move?.hnsMoveFamily === 'FIXED_SINGLE_HIT_TARGET_HP_SCALED') ||
+        id === HNS_FACADE_SPEC.id && input.move?.hnsMoveEffect === HNS_FACADE_SPEC.effect && (input.move?.hnsMoveFamily === undefined || input.move?.hnsMoveFamily === 'FIXED_SINGLE_HIT_FACADE') ||
+        Boolean(HNS_SOLAR_SPECS[id]) && input.move?.hnsMoveEffect === HNS_SOLAR_SPECS[id].effect && (input.move?.hnsMoveFamily === undefined || input.move?.hnsMoveFamily === 'FIXED_SINGLE_HIT_SOLAR') ||
+        Boolean(HNS_CHARGE_PREVIEW_SPECS[id]) && input.move?.hnsMoveEffect === HNS_CHARGE_PREVIEW_SPECS[id].effect && (input.move?.hnsMoveFamily === undefined || input.move?.hnsMoveFamily === 'FIXED_SINGLE_HIT_CHARGE_PREVIEW') ||
+        Boolean(HNS_EXACT_FORMULA_SPECS[id]) && input.move?.hnsMoveEffect === HNS_EXACT_FORMULA_SPECS[id].effect && (input.move?.hnsMoveFamily === undefined || input.move?.hnsMoveFamily === 'FIXED_SINGLE_HIT_EXACT_FORMULA') ||
         input.move?.hnsMoveEffect === 'EFFECT_ROLLOUT' && input.move?.hnsMoveFamily === 'FIXED_SINGLE_HIT_ROLLOUT' && hnsMoveMetadata.moves[String(id)]?.fixedSingleHitRollout === true ||
         input.move?.hnsMoveEffect === 'EFFECT_ELECTRO_BALL' && input.move?.hnsMoveFamily === 'FIXED_SINGLE_HIT_ELECTRO_BALL' && hnsMoveMetadata.moves[String(id)]?.fixedSingleHitElectroBall === true ||
         input.move?.hnsMoveEffect === 'EFFECT_GYRO_BALL' && input.move?.hnsMoveFamily === 'FIXED_SINGLE_HIT_GYRO_BALL' && hnsMoveMetadata.moves[String(id)]?.fixedSingleHitGyroBall === true ||
@@ -508,8 +567,9 @@ function hnsContactAuthority(move, attacker, input) {
         input.move?.hnsMoveEffect === 'EFFECT_EARTHQUAKE' && input.move?.hnsIsEarthquake === true ||
         input.move?.hnsMoveEffect === 'EFFECT_HIT' && input.move?.hnsIsUnderwater === true && [57,250].includes(id) ||
         input.move?.hnsMoveEffect === 'EFFECT_HIT' && input.move?.hnsIsExplosion === true && [120,153].includes(input.move?.hnsMoveId))) ||
-      input.move?.hnsUnknownContact === true || typeof input.move?.hnsMakesContact !== 'boolean') return null;
-  if (!input.move.hnsMakesContact) return false;
+      (id !== 252 && (input.move?.hnsUnknownContact === true || typeof input.move?.hnsMakesContact !== 'boolean'))) return null;
+  const makesContact = id === 252 ? true : input.move.hnsMakesContact;
+  if (!makesContact) return false;
   const flags = new Set(input.move?.hnsMoveAbilityFlags || []);
   if (input.move?.hnsUnknownPunching === true || typeof attacker.ability !== 'string' || !attacker.ability)
     return null;
@@ -938,20 +998,26 @@ function calculateHnsDamage(gen, attacker, defender, move, field, input) {
     }
   }
 
-  // Post-beta situational / conditional moves: Pursuit, Assurance, Last Resort, Sucker Punch.
+  // Post-beta situational / conditional moves: Pursuit, Assurance, Last Resort, Sucker Punch,
+  // Revenge, Avalanche, Payback, Fake Out, First Impression, False Swipe, Hold Back.
   const situationalSpec = HNS_SITUATIONAL_SPECS[input.move?.hnsMoveId];
-  const situationalEffectMatch = ['EFFECT_PURSUIT', 'EFFECT_ASSURANCE', 'EFFECT_LAST_RESORT', 'EFFECT_SUCKER_PUNCH']
-    .includes(input.move?.hnsMoveEffect);
+  const situationalEffectMatch = [
+    'EFFECT_PURSUIT', 'EFFECT_ASSURANCE', 'EFFECT_LAST_RESORT', 'EFFECT_SUCKER_PUNCH',
+    'EFFECT_REVENGE', 'EFFECT_PAYBACK', 'EFFECT_FIRST_TURN_ONLY', 'EFFECT_FALSE_SWIPE'
+  ].includes(input.move?.hnsMoveEffect);
+  let falseSwipeCap = null;
   if (situationalSpec || situationalEffectMatch || input.move?.hnsMoveFamily === 'FIXED_SINGLE_HIT_SITUATIONAL') {
-    if (!situationalSpec ||
+    const contactValid = situationalSpec?.allowUnknownContact
+      ? (input.move?.hnsMakesContact !== false)
+      : (input.move?.hnsMakesContact === situationalSpec?.makesContact && input.move?.hnsUnknownContact === false);
+    if (!situationalSpec || !contactValid ||
         input.move?.name?.toLowerCase() !== situationalSpec.name ||
         (input.move.hnsMoveFamily !== undefined && input.move.hnsMoveFamily !== 'FIXED_SINGLE_HIT_SITUATIONAL') ||
         input.move.hnsMoveEffect !== situationalSpec.effect ||
         input.move.hnsFixedSingleHit !== true || input.move.hnsIsOrdinary !== false ||
         move.bp !== situationalSpec.power ||
-        input.move.hnsMakesContact !== situationalSpec.makesContact ||
-        input.move.hnsUnknownContact !== false || input.move.hnsUnknownPunching !== false ||
-        input.move.hnsUnknownSheerForce !== false || input.move.hnsSheerForceAffected !== false ||
+        input.move.hnsUnknownPunching !== false ||
+        input.move.hnsUnknownSheerForce !== false || input.move.hnsSheerForceAffected !== situationalSpec.sheerForce ||
         !Array.isArray(input.move.hnsMoveFlags) || input.move.hnsMoveFlags.length !== 0 ||
         !Array.isArray(input.move.hnsMoveAbilityFlags) || input.move.hnsMoveAbilityFlags.length !== 0 ||
         semiState !== 0 || input.defender?.hnsSubstitute !== false || gameType !== 'Singles')
@@ -976,6 +1042,35 @@ function calculateHnsDamage(gen, attacker, defender, move, field, input) {
         moveBasePower = 60;
         postBetaDamageScope = 'Base hit (60 BP; assumes target has not taken damage this turn). Doubles to 120 BP if target already took damage this turn.';
       }
+    } else if (input.move.hnsMoveId === 279 || input.move.hnsMoveId === 419) {
+      if (input.move.hnsRevengeDoubled !== undefined && typeof input.move.hnsRevengeDoubled !== 'boolean')
+        throw new Error('H&S Revenge/Avalanche hnsRevengeDoubled must be boolean');
+      if (input.move.hnsRevengeDoubled === true) {
+        moveBasePower = 120;
+        postBetaDamageScope = 'Retaliation hit (120 BP; user took damage from target this turn).';
+      } else {
+        moveBasePower = 60;
+        postBetaDamageScope = 'Base hit (60 BP). Doubles to 120 BP if user took damage from target this turn.';
+      }
+    } else if (input.move.hnsMoveId === 371) {
+      if (input.move.hnsPaybackDoubled !== undefined && typeof input.move.hnsPaybackDoubled !== 'boolean')
+        throw new Error('H&S Payback hnsPaybackDoubled must be boolean');
+      if (input.move.hnsPaybackDoubled === true) {
+        moveBasePower = 100;
+        postBetaDamageScope = 'After-target hit (100 BP; target already acted this turn).';
+      } else {
+        moveBasePower = 50;
+        postBetaDamageScope = 'Base hit (50 BP). Doubles to 100 BP if target already acted this turn (not switching).';
+      }
+    } else if (input.move.hnsMoveId === 252 || input.move.hnsMoveId === 623) {
+      postBetaDamageScope = 'Assumes user\'s first turn on the field; fails on subsequent turns.';
+    } else if (input.move.hnsMoveId === 206 || input.move.hnsMoveId === 610) {
+      const defHp = input.defender?.hpAtHit;
+      const defMaxHp = input.defender?.maxHpAtHit;
+      if (!Number.isInteger(defHp) || !Number.isInteger(defMaxHp) || defMaxHp <= 0 || defMaxHp > 65535 || defHp < 1 || defHp > defMaxHp)
+        throw new Error('H&S False Swipe/Hold Back requires authoritative live defender HP');
+      falseSwipeCap = Math.max(0, defHp - 1);
+      postBetaDamageScope = 'Always leaves the target with at least 1 HP.';
     } else if (input.move.hnsMoveId === 387) {
       postBetaDamageScope = 'Assumes all other known moves have been used this battle; otherwise Last Resort fails.';
     } else if (input.move.hnsMoveId === 389) {
@@ -1052,6 +1147,210 @@ function calculateHnsDamage(gen, attacker, defender, move, field, input) {
         !Array.isArray(input.move.hnsMoveAbilityFlags) || input.move.hnsMoveAbilityFlags.length !== 0 ||
         semiState !== 0 || input.defender?.hnsSubstitute !== false || gameType !== 'Singles')
       throw new Error('H&S cross-stat attack move authority missing or invalid');
+  }
+
+  // Wave 3 post-damage-effect & airborne-neutral single-hit moves.
+  const postDamageEffectSpec = HNS_POST_DAMAGE_EFFECT_SPECS[input.move?.hnsMoveId];
+  const postDamageEffectMatch = [
+    'EFFECT_RECOIL_IF_MISS', 'EFFECT_UPROAR', 'EFFECT_SMACK_DOWN',
+    'EFFECT_HIT_SWITCH_TARGET', 'EFFECT_FELL_STINGER', 'EFFECT_STONE_AXE', 'EFFECT_CEASELESS_EDGE'
+  ].includes(input.move?.hnsMoveEffect);
+  const postDamageEffectFamily = Boolean(postDamageEffectSpec) || postDamageEffectMatch ||
+    input.move?.hnsMoveFamily === 'FIXED_SINGLE_HIT_POST_DAMAGE_EFFECT';
+  if (postDamageEffectFamily) {
+    if (!postDamageEffectSpec ||
+        input.move?.name?.toLowerCase() !== postDamageEffectSpec.name ||
+        (input.move.hnsMoveFamily !== undefined && input.move.hnsMoveFamily !== 'FIXED_SINGLE_HIT_POST_DAMAGE_EFFECT') ||
+        input.move.hnsMoveEffect !== postDamageEffectSpec.effect ||
+        input.move.hnsFixedSingleHit !== true || input.move.hnsIsOrdinary !== false ||
+        move.bp !== postDamageEffectSpec.power ||
+        input.move.hnsMakesContact !== postDamageEffectSpec.makesContact ||
+        input.move.hnsUnknownContact !== false || input.move.hnsUnknownPunching !== false ||
+        input.move.hnsUnknownSheerForce !== false || input.move.hnsSheerForceAffected !== postDamageEffectSpec.sheerForce ||
+        !Array.isArray(input.move.hnsMoveFlags) ||
+        JSON.stringify(input.move.hnsMoveFlags) !== JSON.stringify(postDamageEffectSpec.flags) ||
+        !Array.isArray(input.move.hnsMoveAbilityFlags) ||
+        JSON.stringify(input.move.hnsMoveAbilityFlags) !== JSON.stringify(postDamageEffectSpec.abilityFlags) ||
+        semiState !== 0 || input.defender?.hnsSubstitute !== false || gameType !== 'Singles')
+      throw new Error('H&S post-damage-effect move authority missing or invalid');
+  }
+
+  // Wave 3 defense-stage-ignoring moves: Chip Away (498), Darkest Lariat (626).
+  const ignoreDefStagesSpec = HNS_IGNORE_DEF_STAGES_SPECS[input.move?.hnsMoveId];
+  const ignoreDefStagesFamily = Boolean(ignoreDefStagesSpec) ||
+    input.move?.hnsMoveFamily === 'FIXED_SINGLE_HIT_IGNORE_DEF_STAGES';
+  if (ignoreDefStagesFamily) {
+    if (!ignoreDefStagesSpec ||
+        input.move?.name?.toLowerCase() !== ignoreDefStagesSpec.name ||
+        (input.move.hnsMoveFamily !== undefined && input.move.hnsMoveFamily !== 'FIXED_SINGLE_HIT_IGNORE_DEF_STAGES') ||
+        input.move.hnsMoveEffect !== ignoreDefStagesSpec.effect ||
+        input.move.hnsFixedSingleHit !== true || input.move.hnsIsOrdinary !== false ||
+        move.bp !== ignoreDefStagesSpec.power ||
+        input.move.hnsMakesContact !== ignoreDefStagesSpec.makesContact ||
+        input.move.hnsUnknownContact !== false || input.move.hnsUnknownPunching !== false ||
+        input.move.hnsUnknownSheerForce !== false || input.move.hnsSheerForceAffected !== false ||
+        !Array.isArray(input.move.hnsMoveFlags) || input.move.hnsMoveFlags.length !== 0 ||
+        !Array.isArray(input.move.hnsMoveAbilityFlags) || input.move.hnsMoveAbilityFlags.length !== 0 ||
+        semiState !== 0 || input.defender?.hnsSubstitute !== false || gameType !== 'Singles')
+      throw new Error('H&S defense-stage-ignoring move authority missing or invalid');
+  }
+
+  // Wave 3 target-HP-scaled moves: Wring Out (378), Crush Grip (462).
+  const targetHpScaledSpec = HNS_TARGET_HP_SCALED_SPECS[input.move?.hnsMoveId];
+  const targetHpScaledFamily = Boolean(targetHpScaledSpec) ||
+    input.move?.hnsMoveEffect === 'EFFECT_POWER_BASED_ON_TARGET_HP' ||
+    input.move?.hnsMoveFamily === 'FIXED_SINGLE_HIT_TARGET_HP_SCALED';
+  if (targetHpScaledFamily) {
+    const defHp = input.defender?.hpAtHit;
+    const defMaxHp = input.defender?.maxHpAtHit;
+    if (!targetHpScaledSpec ||
+        input.move?.name?.toLowerCase() !== targetHpScaledSpec.name ||
+        (input.move.hnsMoveFamily !== undefined && input.move.hnsMoveFamily !== 'FIXED_SINGLE_HIT_TARGET_HP_SCALED') ||
+        input.move.hnsMoveEffect !== targetHpScaledSpec.effect ||
+        input.move.hnsFixedSingleHit !== true || input.move.hnsIsOrdinary !== false ||
+        move.bp !== targetHpScaledSpec.power ||
+        input.move.hnsMakesContact !== targetHpScaledSpec.makesContact ||
+        input.move.hnsUnknownContact !== false || input.move.hnsUnknownPunching !== false ||
+        input.move.hnsUnknownSheerForce !== false || input.move.hnsSheerForceAffected !== false ||
+        !Array.isArray(input.move.hnsMoveFlags) || input.move.hnsMoveFlags.length !== 0 ||
+        !Array.isArray(input.move.hnsMoveAbilityFlags) || input.move.hnsMoveAbilityFlags.length !== 0 ||
+        !Number.isInteger(defHp) || !Number.isInteger(defMaxHp) || defMaxHp <= 0 || defMaxHp > 65535 || defHp < 1 || defHp > defMaxHp ||
+        semiState !== 0 || input.defender?.hnsSubstitute !== false || gameType !== 'Singles')
+      throw new Error('H&S target-HP-scaled move authority missing or invalid');
+    moveBasePower = Math.max(1, Math.floor((defHp * targetHpScaledSpec.power) / defMaxHp));
+  }
+
+  // Wave 3 Facade (263): x2.0 Q12 BP on Burn/Poison/Paralysis/Frostbite and ignores Burn halving.
+  const facadeFamily = input.move?.hnsMoveId === HNS_FACADE_SPEC.id ||
+    input.move?.hnsMoveEffect === HNS_FACADE_SPEC.effect ||
+    input.move?.hnsMoveFamily === 'FIXED_SINGLE_HIT_FACADE';
+  if (facadeFamily) {
+    const atkStatus = input.attacker?.status1;
+    const facadeAllowedToxic = Number.isInteger(atkStatus) && (atkStatus & 0x80) !== 0 ? 0x0f00 : 0;
+    const facadeStatusValid = Number.isInteger(atkStatus) && atkStatus >= 0 && (
+      atkStatus === 0 || (
+        (atkStatus & ~0x1fff) === 0 &&
+        (atkStatus & 0x10d8) !== 0 &&
+        (atkStatus & ~0x10d8 & ~facadeAllowedToxic) === 0
+      )
+    );
+    if (input.move?.hnsMoveId !== HNS_FACADE_SPEC.id ||
+        input.move?.name?.toLowerCase() !== HNS_FACADE_SPEC.name ||
+        (input.move.hnsMoveFamily !== undefined && input.move.hnsMoveFamily !== 'FIXED_SINGLE_HIT_FACADE') ||
+        input.move.hnsMoveEffect !== HNS_FACADE_SPEC.effect ||
+        input.move.hnsFixedSingleHit !== true || input.move.hnsIsOrdinary !== false ||
+        move.bp !== HNS_FACADE_SPEC.power ||
+        input.move.hnsMakesContact !== true || input.move.hnsUnknownContact !== false ||
+        input.move.hnsUnknownPunching !== false || input.move.hnsUnknownSheerForce !== false ||
+        input.move.hnsSheerForceAffected !== false ||
+        !Array.isArray(input.move.hnsMoveFlags) || input.move.hnsMoveFlags.length !== 0 ||
+        !Array.isArray(input.move.hnsMoveAbilityFlags) || input.move.hnsMoveAbilityFlags.length !== 0 ||
+        !facadeStatusValid ||
+        semiState !== 0 || input.defender?.hnsSubstitute !== false || gameType !== 'Singles')
+      throw new Error('H&S Facade move authority missing or invalid');
+  }
+
+  // Wave 3 Solar Beam (76) / Solar Blade (632): damaging-turn preview with x0.5 BP in Rain/Sand/Hail/Snow/Fog.
+  const solarSpec = HNS_SOLAR_SPECS[input.move?.hnsMoveId];
+  const solarFamily = Boolean(solarSpec) ||
+    input.move?.hnsMoveEffect === 'EFFECT_SOLAR_BEAM' ||
+    input.move?.hnsMoveFamily === 'FIXED_SINGLE_HIT_SOLAR';
+  if (solarFamily) {
+    if (!solarSpec ||
+        input.move?.name?.toLowerCase() !== solarSpec.name ||
+        (input.move.hnsMoveFamily !== undefined && input.move.hnsMoveFamily !== 'FIXED_SINGLE_HIT_SOLAR') ||
+        input.move.hnsMoveEffect !== solarSpec.effect ||
+        input.move.hnsFixedSingleHit !== true || input.move.hnsIsOrdinary !== false ||
+        move.bp !== solarSpec.power ||
+        input.move.hnsMakesContact !== solarSpec.makesContact ||
+        input.move.hnsUnknownContact !== false || input.move.hnsUnknownPunching !== false ||
+        input.move.hnsUnknownSheerForce !== false || input.move.hnsSheerForceAffected !== false ||
+        !Array.isArray(input.move.hnsMoveFlags) || input.move.hnsMoveFlags.length !== 0 ||
+        !Array.isArray(input.move.hnsMoveAbilityFlags) ||
+        JSON.stringify(input.move.hnsMoveAbilityFlags) !== JSON.stringify(solarSpec.abilityFlags) ||
+        semiState !== 0 || input.defender?.hnsSubstitute !== false || gameType !== 'Singles')
+      throw new Error('H&S Solar move authority missing or invalid');
+    postBetaDamageScope = 'Damaging-turn hit preview (excludes charge turn; halves BP in Rain, Sandstorm, Hail, Snow, or Fog).';
+  }
+
+  // Wave 3 two-turn charge-preview moves: Razor Wind (13), Skull Bash (130), Sky Attack (143), Meteor Beam (728).
+  const chargePreviewSpec = HNS_CHARGE_PREVIEW_SPECS[input.move?.hnsMoveId];
+  const chargePreviewFamily = Boolean(chargePreviewSpec) ||
+    input.move?.hnsMoveFamily === 'FIXED_SINGLE_HIT_CHARGE_PREVIEW';
+  if (chargePreviewFamily) {
+    const sheerValid = chargePreviewSpec?.allowUnknownSheerForce
+      ? (input.move?.hnsSheerForceAffected === undefined || input.move?.hnsSheerForceAffected === chargePreviewSpec.sheerForce)
+      : (input.move?.hnsUnknownSheerForce === false && input.move?.hnsSheerForceAffected === chargePreviewSpec?.sheerForce);
+    if (!chargePreviewSpec || !sheerValid ||
+        input.move?.name?.toLowerCase() !== chargePreviewSpec.name ||
+        (input.move.hnsMoveFamily !== undefined && input.move.hnsMoveFamily !== 'FIXED_SINGLE_HIT_CHARGE_PREVIEW') ||
+        input.move.hnsMoveEffect !== chargePreviewSpec.effect ||
+        input.move.hnsFixedSingleHit !== true || input.move.hnsIsOrdinary !== false ||
+        move.bp !== chargePreviewSpec.power ||
+        input.move.hnsMakesContact !== chargePreviewSpec.makesContact ||
+        input.move.hnsUnknownContact !== false || input.move.hnsUnknownPunching !== false ||
+        !Array.isArray(input.move.hnsMoveFlags) ||
+        JSON.stringify(input.move.hnsMoveFlags) !== JSON.stringify(chargePreviewSpec.flags) ||
+        !Array.isArray(input.move.hnsMoveAbilityFlags) ||
+        JSON.stringify(input.move.hnsMoveAbilityFlags) !== JSON.stringify(chargePreviewSpec.abilityFlags) ||
+        semiState !== 0 || input.defender?.hnsSubstitute !== false || gameType !== 'Singles')
+      throw new Error('H&S charge-preview move authority missing or invalid');
+    postBetaDamageScope = input.move.hnsMoveId === 728
+      ? 'Damaging-turn preview at current stats; does not include the +1 Sp. Atk gained on the charge turn.'
+      : 'Damaging-turn hit preview at current stats (excludes charge turn).';
+  }
+
+  // Wave 3 exact-formula moves: Endeavor (283), Synchronoise (485), Stored Power (500), Freeze-Dry (573), Power Trip (644).
+  const exactFormulaSpec = HNS_EXACT_FORMULA_SPECS[input.move?.hnsMoveId];
+  const exactFormulaEffectMatch = [
+    'EFFECT_ENDEAVOR', 'EFFECT_SYNCHRONOISE', 'EFFECT_STORED_POWER', 'EFFECT_SUPER_EFFECTIVE_ON_ARG'
+  ].includes(input.move?.hnsMoveEffect);
+  const exactFormulaFamily = Boolean(exactFormulaSpec) || exactFormulaEffectMatch ||
+    input.move?.hnsMoveFamily === 'FIXED_SINGLE_HIT_EXACT_FORMULA';
+  let endeavorFamily = false;
+  let freezeDryFamily = false;
+  let synchronoiseFamily = false;
+  if (exactFormulaFamily) {
+    if (!exactFormulaSpec ||
+        input.move?.name?.toLowerCase() !== exactFormulaSpec.name ||
+        (input.move.hnsMoveFamily !== undefined && input.move.hnsMoveFamily !== 'FIXED_SINGLE_HIT_EXACT_FORMULA') ||
+        input.move.hnsMoveEffect !== exactFormulaSpec.effect ||
+        input.move.hnsFixedSingleHit !== true || input.move.hnsIsOrdinary !== false ||
+        input.move.hnsMakesContact !== exactFormulaSpec.makesContact ||
+        input.move.hnsUnknownContact !== false || input.move.hnsUnknownPunching !== false ||
+        input.move.hnsUnknownSheerForce !== false || input.move.hnsSheerForceAffected !== exactFormulaSpec.sheerForce ||
+        !Array.isArray(input.move.hnsMoveFlags) || input.move.hnsMoveFlags.length !== 0 ||
+        !Array.isArray(input.move.hnsMoveAbilityFlags) || input.move.hnsMoveAbilityFlags.length !== 0 ||
+        semiState !== 0 || input.defender?.hnsSubstitute !== false || gameType !== 'Singles')
+      throw new Error('H&S exact-formula move authority missing or invalid');
+    if (exactFormulaSpec.kind === 'endeavor') {
+      const atkHp = input.attacker?.hp;
+      const atkMaxHp = input.attacker?.maxHP;
+      const defHp = input.defender?.hpAtHit;
+      const defMaxHp = input.defender?.maxHpAtHit;
+      if (!Number.isInteger(atkHp) || !Number.isInteger(atkMaxHp) || atkMaxHp <= 0 || atkMaxHp > 65535 || atkHp < 1 || atkHp > atkMaxHp ||
+          !Number.isInteger(defHp) || !Number.isInteger(defMaxHp) || defMaxHp <= 0 || defMaxHp > 65535 || defHp < 1 || defHp > defMaxHp)
+        throw new Error('H&S Endeavor requires authoritative live attacker and defender HP');
+      endeavorFamily = true;
+      fixedDamageValue = Math.max(0, defHp - atkHp);
+      postBetaDamageScope = 'Fixed HP-equalizing damage (max(0, target HP - user HP)).';
+    } else if (exactFormulaSpec.kind === 'stored_power') {
+      const stages = input.attacker?.statStages;
+      if (!Array.isArray(stages) || stages.length < 8 || stages.some(s => !Number.isInteger(s) || s < -6 || s > 6))
+        throw new Error('H&S Stored Power/Power Trip requires authoritative attacker stat stages');
+      let boostSum = 0;
+      for (let i = 1; i < 8; i++) if (stages[i] > 0) boostSum += stages[i];
+      moveBasePower = 20 + 20 * boostSum;
+    } else if (exactFormulaSpec.kind === 'freeze_dry') {
+      if (move.bp !== exactFormulaSpec.power)
+        throw new Error('H&S Freeze-Dry base power mismatch');
+      freezeDryFamily = true;
+    } else if (exactFormulaSpec.kind === 'synchronoise') {
+      if (move.bp !== exactFormulaSpec.power || !Array.isArray(attacker.types) || attacker.types.length === 0 ||
+          !Array.isArray(defender.types) || defender.types.length === 0)
+        throw new Error('H&S Synchronoise requires authoritative attacker and defender types');
+      synchronoiseFamily = true;
+    }
   }
   const rolloutMetadata = hnsMoveMetadata.moves[String(input.move?.hnsMoveId)];
   const rolloutFamily = rolloutMetadata?.fixedSingleHitRollout === true;
@@ -1146,7 +1445,8 @@ function calculateHnsDamage(gen, attacker, defender, move, field, input) {
   if (moveTypeRecord && defender.types) {
     for (const defType of defender.types) {
       if (defType && moveTypeRecord.effectiveness[defType] !== undefined) {
-        const cell = moveTypeRecord.effectiveness[defType];
+        let cell = moveTypeRecord.effectiveness[defType];
+        if (freezeDryFamily && String(defType).toLowerCase() === 'water') cell = 2.0;
         const bypass = cell === 0 && (ringTarget || (scrappyBypass && String(defType).toLowerCase() === 'ghost'));
         typeEffectiveness *= bypass ? 1.0 : cell;
       }
@@ -1182,7 +1482,18 @@ function calculateHnsDamage(gen, attacker, defender, move, field, input) {
     }
   }
   const hnsDamagingMove = move.category !== 'Status' && move.bp > 0;
-  if (hnsDamagingMove && typeEffectiveness === 0) {
+  if (hnsDamagingMove && synchronoiseFamily) {
+    const isRealType = (t) => {
+      const s = String(t || '').toLowerCase();
+      return Boolean(s) && s !== '???' && s !== 'mystery' && s !== 'none';
+    };
+    const atkSet = new Set(attacker.types.filter(isRealType).map(t => String(t).toLowerCase()));
+    const sharesType = defender.types.filter(isRealType).some(t => atkSet.has(String(t).toLowerCase()));
+    if (!sharesType) addImmunity('move', 'src/battle_script_commands.c:Synchronoise', 'Synchronoise');
+  }
+  if (hnsDamagingMove && typeEffectiveness === 0 && !synchronoiseFamily) {
+    addImmunity('type', 'src/data/types_info.h', 'type-chart');
+  } else if (hnsDamagingMove && typeEffectiveness === 0 && immunityCauses.length === 0) {
     addImmunity('type', 'src/data/types_info.h', 'type-chart');
   }
 
@@ -1280,7 +1591,7 @@ function calculateHnsDamage(gen, attacker, defender, move, field, input) {
     };
   }
 
-  if (fixedDamageFamily) {
+  if (fixedDamageFamily || endeavorFamily) {
     const fixedRolls = Array(16).fill(fixedDamageValue);
     const pct = ((fixedDamageValue / maxHP) * 100).toFixed(1);
     const descStr = attacker.name + ' ' + move.name + ' vs. ' + defender.name + ': ' +
@@ -1407,7 +1718,7 @@ function calculateHnsDamage(gen, attacker, defender, move, field, input) {
     defStage = targetsDefBeforeRoom ? (defender.boosts.def || 0) : (defender.boosts.spd || 0);
   }
 
-  if (attacker.ability === 'Unaware') {
+  if (ignoreDefStagesFamily || attacker.ability === 'Unaware') {
     defStage = 0;
   }
   if (defender.ability === 'Unaware' && !defenderAbilitySuppressed) {
@@ -1683,6 +1994,24 @@ function calculateHnsDamage(gen, attacker, defender, move, field, input) {
   // EFFECT_BRINE: source hp <= maxHP / 2, before Helping Hand/Gems/abilities/items.
   if (brineFamily && input.defender.hpAtHit <= Math.floor(input.defender.maxHpAtHit / 2))
     basePowerModifier.addHalfUp(8192);
+  // EFFECT_FACADE: source STATUS1_BURN | STATUS1_PSN_ANY | STATUS1_PARALYSIS | STATUS1_FROSTBITE.
+  if (facadeFamily && Number.isInteger(input.attacker?.status1) &&
+      (input.attacker.status1 & 0x10d8) !== 0)
+    basePowerModifier.addHalfUp(8192);
+  // EFFECT_SOLAR_BEAM: halves BP in Rain, Sandstorm, Hail/Snow, or Fog unless suppressed.
+  // Utility Umbrella only suppresses Rain/Sun (B_WEATHER_RAIN = 0x07), not Sandstorm/Hail/Snow/Fog (0x1e0).
+  if (solarFamily) {
+    const rawWeather = input.field?.hnsWeatherWord;
+    const weatherStr = String(field.weather || input.field?.weather || '').toLowerCase();
+    const hasUmbrella = hnsActiveHoldEffect(input.attacker, 'HOLD_EFFECT_UTILITY_UMBRELLA', 'utility umbrella');
+    const lowLightWeather = Number.isInteger(rawWeather)
+      ? (((rawWeather & 0x07) !== 0 && !hasUmbrella) || (rawWeather & 0x1e0) !== 0)
+      : ((weatherStr.includes('rain') && !hasUmbrella) ||
+         weatherStr.includes('sand') || weatherStr.includes('hail') ||
+         weatherStr.includes('snow') || weatherStr.includes('fog'));
+    if (lowLightWeather && hnsGlobalWeatherEffect(attacker, defender, input) === true)
+      basePowerModifier.addHalfUp(2048);
+  }
   const earthquakeFamily = input.move?.hnsIsEarthquake === true && input.move?.hnsMoveEffect === 'EFFECT_EARTHQUAKE';
   if (earthquakeFamily) {
     if (gameType !== 'Singles' || ![89, 523].includes(input.move?.hnsMoveId) ||
@@ -1765,13 +2094,15 @@ function calculateHnsDamage(gen, attacker, defender, move, field, input) {
       break;
     }
     case 'Reckless':
-      if (input.move?.hnsMoveEffect === 'EFFECT_RECOIL') basePowerModifier.add(4915);
+      if (input.move?.hnsMoveEffect === 'EFFECT_RECOIL' || input.move?.hnsMoveEffect === 'EFFECT_RECOIL_IF_MISS')
+        basePowerModifier.add(4915);
       break;
     case 'Technician':
       if (moveBasePower <= 60) basePowerModifier.add(6144);
       break;
     case 'Sheer Force':
-      if (input.move?.hnsSheerForceAffected === true && input.move?.hnsUnknownSheerForce !== true)
+      if (input.move?.hnsMoveId === 143 ||
+          (input.move?.hnsSheerForceAffected === true && input.move?.hnsUnknownSheerForce !== true))
         basePowerModifier.addHalfUp(5325);
       break;
     case 'Sand Force': {
@@ -1961,7 +2292,7 @@ function calculateHnsDamage(gen, attacker, defender, move, field, input) {
   const isBurnedStatus = Number.isInteger(rawStatus1)
     ? (rawStatus1 & HNS_STATUS1_BURN_MASK) !== 0
     : attackerStatus === 'brn';
-  const isBurned = isPhysical && isBurnedStatus &&
+  const isBurned = isPhysical && isBurnedStatus && !facadeFamily &&
     !(attacker.ability === 'Guts' && hasStatusForGuts);
 
   let screenModifier = HNS_UQ4_12_ONE;
@@ -2019,6 +2350,13 @@ function calculateHnsDamage(gen, attacker, defender, move, field, input) {
     }
   }
   otherFinalModifier.add(targetStateFinalModifier);
+  // GetMinimizeModifier: first in GetOtherModifiers (battle_util.c:7501,7722), before Underground/Dive/screens.
+  if (HNS_MINIMIZE_DOUBLE_DAMAGE_MOVE_IDS.has(input.move?.hnsMoveId)) {
+    if (typeof input.defender?.hnsMinimize !== 'boolean') {
+      throw new Error('H&S minimizeDoubleDamage move requires explicit boolean defender.hnsMinimize');
+    }
+    if (input.defender.hnsMinimize === true) otherFinalModifier.add(8192);
+  }
   // GetUndergroundModifier: after Minimize, before Dive/Airborne/screens and ability/item slots.
   if (earthquakeFamily && input.move.hnsDamagesUnderground && semiState === 1) otherFinalModifier.add(8192);
   // GetOtherModifiers: Dive follows Underground and precedes Airborne/screens.
@@ -2105,6 +2443,7 @@ function calculateHnsDamage(gen, attacker, defender, move, field, input) {
       x = applyHnsFinalDamageModifiers(x, [modifier]);
     }
     if (x === 0) x = 1;
+    if (falseSwipeCap !== null && x > falseSwipeCap) x = falseSwipeCap;
     damageArray.push(x);
   }
 

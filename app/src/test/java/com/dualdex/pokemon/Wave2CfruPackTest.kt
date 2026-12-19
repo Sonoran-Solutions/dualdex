@@ -100,7 +100,7 @@ class Wave2CfruPackTest {
         assertEquals(listOf(ReviewedCfruConfigs.POKEMON_ODYSSEY_4_1_SHA256), odyssey.sha256Hashes)
         assertTrue("pokemon_odyssey has live 2-mon party + PC Box runtime proof", odyssey.isVerified)
         assertTrue("pokemon_odyssey memoryLayoutVerified", odyssey.memoryLayoutVerified)
-        assertFalse("pokemon_odyssey battleStateReadVerified must stay false", odyssey.battleStateReadVerified)
+        assertTrue("pokemon_odyssey battleStateReadVerified must be enabled after 2-boot capture", odyssey.battleStateReadVerified)
         assertFalse(odyssey.battleUiVerified)
         assertFalse(odyssey.interactiveControlsVerified)
         assertEquals(0x02024284, odyssey.playerPartyOffset)
@@ -112,8 +112,8 @@ class Wave2CfruPackTest {
         assertEquals(CalcSupport.ESTIMATED, odCap.ceiling)
         assertEquals(listOf(CalcLimitation.TIER_B_ESTIMATED_ENGINE), odCap.alwaysLimitations)
 
-        // Radical Red 4.10 and GS Chronicles 2.7.6 are verified via 2-boot party-loaded headless mGBA captures
-        // (tools/rom-evidence/evidence/{radical-red-4_10,gs-chronicles-2_7_6}.json); battle reads stay fail-closed.
+        // Radical Red 4.10 has 2-boot live trainer-single battle verification (CFRU_LIVE_BATTLE_EVIDENCE.md);
+        // GS Chronicles 2.7.6 keeps battle reads fail-closed (battleStateReadVerified=false).
         val promotedCfruProfiles = listOf(
             Triple("radical_red", 7, ReviewedCfruConfigs.RADICAL_RED_4_10_SHA256),
             Triple("gs_chronicles", 16, ReviewedCfruConfigs.GS_CHRONICLES_2_7_6_SHA256)
@@ -124,7 +124,7 @@ class Wave2CfruPackTest {
             assertEquals("$id sha256Hashes", listOf(hash), profile.sha256Hashes)
             assertTrue("$id must be isVerified=true after 2-boot party-loaded capture", profile.isVerified)
             assertTrue("$id must be memoryLayoutVerified=true after 2-boot party-loaded capture", profile.memoryLayoutVerified)
-            assertFalse("$id battleStateReadVerified must stay false", profile.battleStateReadVerified)
+            assertEquals("$id battleStateReadVerified", id == "radical_red", profile.battleStateReadVerified)
             assertFalse("$id battleUiVerified must stay false", profile.battleUiVerified)
             assertFalse("$id interactiveControlsVerified must stay false", profile.interactiveControlsVerified)
             assertEquals("$id playerPartyOffset", 0x02024284, profile.playerPartyOffset)

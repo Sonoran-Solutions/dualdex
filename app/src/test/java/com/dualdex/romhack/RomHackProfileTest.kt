@@ -485,7 +485,7 @@ class RomHackProfileTest {
                     assertTrue(result.mayReadLiveMemory)
                     val trust = RuntimeRomTrust.from(result, sha)
                     assertTrue(trust.mayReadLiveMemory)
-                    assertFalse(trust.mayReadBattleState)
+                    assertTrue("Unbound live battle reads verified across 2 jittered boots", trust.mayReadBattleState)
                     assertSame(UnboundDataPack, GameDataPackRegistry.getForProfile(result.profile, sha))
                     val capability = CalcCapabilityPolicy.capabilityFor(result.profile)
                     assertNotNull(capability)

@@ -29,7 +29,7 @@ live-battle lifecycle globals, and exact-hash battle-UI callbacks/cursors across
 | Profile | `battleStateReadVerified` | `battleUiVerified` / Cursors | PC Box (`pokemon_read_pc_box_gba`) | Interactive / Party Controls |
 | --- | --- | --- | --- | --- |
 | `vanilla_emerald` | **`true`** | **`true`** | `PC_BOX_AVAILABLE` (`0x03005D94`) | `false` |
-| `vanilla_firered` | **`true`** | **`true`** (Rev 0 & Rev 1 `+0x14`) | `PC_BOX_AVAILABLE` (`0x03005010`) | `false` |
+| `vanilla_firered` | **`true`** | **`true`** (Rev 0: symbol-derived, not ROM-probed; Rev 1 `+0x14` live-probed) | `PC_BOX_AVAILABLE` (`0x03005010`) | `false` |
 | `vanilla_leafgreen` | **`true`** | **`true`** (single V1.1 hash) | `PC_BOX_AVAILABLE` (`0x03005010`, shift `0`) | `false` |
 | `emerald_legacy` | **`true`** | **`true`** (single 1.1.4 hash) | `PC_BOX_AVAILABLE` (`0x03005F74`) | `false` |
 | `emerald_kaizo` | **`true`** | **`true`** (single hash) | `PC_BOX_AVAILABLE` (`0x03005D94`) | `false` |
@@ -116,3 +116,18 @@ Sanitized, ROM-free evidence manifests are committed under `tools/rom-evidence/e
   / `0x030045B8` / `0x030045C0`), static `SaveBlock1` (`0x02025734`), and static 14-box EWRAM
   `gPokemonStorage` (`0x020300A0`, `occupied_slots = 0` in new-game probes, `PC_BOX_AVAILABLE`
   on boxes `0..13`, `PC_BOX_UNREADABLE` on box `14`) shipped alongside live battle & Battle UI.
+
+## 6. Wave 6 Live In-Battle Singles Calculator ABI (7 Games)
+
+`pokemon_read_live_battler_state_gba()` now supports all 7 Vanilla/In-Place titles (`GAME_EMERALD`, `GAME_FIRERED`, `GAME_LEAFGREEN`, `GAME_RUBY`, `GAME_SAPPHIRE`, `GAME_EMERALD_LEGACY`, `GAME_EMERALD_KAIZO`) using `LIVE_BATTLER_TYPES_VANILLA_GEN3 = 4`, keeping `GAME_GHOST_GREY` fail-closed.
+
+| Symbol | Emerald / Kaizo / Legacy | FireRed / LeafGreen | Ruby / Sapphire | Width / Stride |
+| --- | --- | --- | --- | --- |
+| `gSideStatuses` | `0x0202428E` | `0x02023DDE` | `0x02024C7A` | `u16[2]` (`stride = 2`) |
+| `gStatuses3` | `0x020242AC` | `0x02023DFC` | `0x02024C98` | `u32[4]` |
+| `gBattleWeather` | `0x020243CC` | `0x02023F1C` | `0x02024DB8` | `u16` |
+
+- **BattlePokemon `0x58` layout:** Standard Gen III (`+0x0C..+0x12 moves[4]`, `+0x18..+0x1F statStages[8]` with `+0x18` HP stage validated `<= 12` and no `type3` byte, `+0x20 u8 ability` domain `0..77`, `+0x21..+0x22` 0-based Gen III types with `types[2] = 0xFF`, `+0x28/+0x2A/+0x2C/+0x2E` hp/level/maxHP/item, `+0x48/+0x4C/+0x54` pid/status1/otId).
+- **Species / PID+OTID domain:** Rejects empty Gen III slots `252..276` and `> 411`; Ruby & Sapphire bind PID/OTID against IWRAM `gPlayerParty` (`0x03004360`) / `gEnemyParty` (`0x030045C0`) via `read_party_region()`.
+- **Positive `battle.kind` allowlist:** `BATTLE_KIND_WILD_SINGLE` (`0x14`) on Emerald, Emerald Kaizo, Emerald Legacy, Ruby, and Sapphire; `BATTLE_KIND_TRAINER_SINGLE` (`0x1C`) on FireRed and LeafGreen.
+- **Calculator boundary (`CalcRequestBoundary` / `VanillaGen3CalcInputs`):** Rebinds `field.weather` strictly for single-bit ordinary Gen III weather (`0x0001` Rain, `0x0008` Sand, `0x0020` Sun — failing closed on Hail `0x0080`, permanent/overworld weather `0x0004`/`0x0010`/`0x0040`, downpour `0x0002`, and multi-bit masks), defender `Reflect`/`Light Screen` (`0x0001`/`0x0002`, failing closed on other side bits), active `gStatuses3 != 0`, live `moves[4]` containment (refusing unread `status2`/counter moves `Rollout`/`Ice Ball`/`Fury Cutter`/`Spit Up`), species/item/ability domain checks (`1..376` excluding `175` Enigma Berry; `0..77` abilities), and live `rawStats`/`types` (`applyVanillaRawStats` in `calc_bundle.js`); emits `VANILLA_LIVE_BADGE_BOOST_UNREAD` so live Vanilla forecasts cap honestly at `ESTIMATED` while badge flags remain unread.

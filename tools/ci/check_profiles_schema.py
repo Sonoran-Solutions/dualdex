@@ -103,14 +103,28 @@ def parse_int_or_hex(value: object) -> int:
     raise ValueError(f"Expected int or hex string, got {value!r}")
 
 
+def _non_inheritable_gamedata_fields() -> frozenset[str]:
+    gen_dir = str(Path(__file__).resolve().parents[1] / "gamedata")
+    if gen_dir not in sys.path:
+        sys.path.insert(0, gen_dir)
+    from generate_gamedata import NON_INHERITABLE_FIELDS  # noqa: PLC0415
+    return NON_INHERITABLE_FIELDS
+
+
 def resolve_gamedata_fields(configs: dict[str, dict], cfg_id: str) -> dict[str, object]:
+    non_inheritable = _non_inheritable_gamedata_fields()
     cfg = configs[cfg_id]
     base_id = cfg.get("base")
     merged: dict[str, object] = {}
     if base_id:
-        merged.update(resolve_gamedata_fields(configs, base_id))
+        for key, val in resolve_gamedata_fields(configs, base_id).items():
+            if key not in non_inheritable:
+                merged[key] = val
     for key, val in cfg.get("fields", {}).items():
-        merged[key] = val
+        if val is None:
+            merged.pop(key, None)
+        else:
+            merged[key] = val
     return merged
 
 

@@ -203,8 +203,8 @@ object CalcDataOverrides {
         val pack = GameDataPackRegistry.getForProfile(profile)
         if (pack !is HeartAndSoul205DataPack) {
             // Overrides and typeSystem are boundary-owned: callers cannot inject overrides, rules, or typeSystem
-            // into non-H&S / vanilla profiles. Live battle state is likewise H&S-only.
-            return if (request.attackerOverride != null || request.defenderOverride != null || request.moveOverride != null || request.hnsRuntimeRules != null || request.typeSystem != null || request.hnsLiveBattleState != null || request.unboundOperands != null) {
+            // into non-H&S / vanilla profiles. Live battle state is likewise boundary-owned.
+            return if (request.attackerOverride != null || request.defenderOverride != null || request.moveOverride != null || request.hnsRuntimeRules != null || request.typeSystem != null || request.hnsLiveBattleState != null || request.vanillaLiveBattleState != null || request.unboundOperands != null) {
                 request.copy(
                     attackerOverride = null,
                     defenderOverride = null,
@@ -212,6 +212,7 @@ object CalcDataOverrides {
                     hnsRuntimeRules = null,
                     typeSystem = null,
                     hnsLiveBattleState = null,
+                    vanillaLiveBattleState = null,
                     unboundOperands = null
                 )
             } else {
@@ -235,6 +236,7 @@ object CalcDataOverrides {
             // Boundary-owned exactly like the rules above: stripped here and re-bound from the
             // exact-trusted runtime observation by CalcRequestBoundary.
             hnsLiveBattleState = null,
+            vanillaLiveBattleState = null,
             unboundOperands = null
         )
     }

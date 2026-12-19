@@ -366,6 +366,9 @@ typedef struct {
     // (`pokemon_storage_ptr_gba_address != 0 && pokemon_storage_aslr_range >= 4`) or a static
     // EWRAM base (`pokemon_storage_ptr_gba_address == 0 && pokemon_storage_base_gba_address != 0 &&
     // pokemon_storage_aslr_range == 0`) must be declared; otherwise PC box reads fail closed.
+    // Note on static-base games (Ruby/Sapphire): before a save is loaded (or on a fresh boot),
+    // EWRAM at gPokemonStorage is zero-initialized (currentBox == 0, empty slots) until the
+    // save loader populates it; callers rely on save-load gating/slot validation.
     uint32_t pokemon_storage_ptr_gba_address;  // gPokemonStoragePtr in IWRAM (0 = static EWRAM base)
     uint32_t pokemon_storage_base_gba_address; // compiled gPokemonStorage in EWRAM
     uint32_t pokemon_storage_aslr_range;       // 4-byte aligned window, including offset zero
@@ -1341,11 +1344,12 @@ typedef enum {
     LIVE_BATTLER_TYPES_CFRU             = 1,
     LIVE_BATTLER_TYPES_EXPANSION_1BASED = 2,
     LIVE_BATTLER_TYPES_ROWE_0BASED      = 3,
+    LIVE_BATTLER_TYPES_VANILLA_GEN3     = 4,
 } LiveBattlerTypeEncoding;
 
 /**
  * Live in-battle `struct BattlePokemon` snapshot for verified Singles battles
- * on CFRU (0x58), pokeemerald-expansion (0x60), and R.O.W.E. (0x60) layouts.
+ * on CFRU (0x58), pokeemerald-expansion (0x60), R.O.W.E. (0x60), and Vanilla Gen III (0x58) layouts.
  *
  * Always gated strictly behind `pokemon_read_battle_lifecycle(...) == BATTLE_LIFECYCLE_ACTIVE`
  * and PID/OTID binding to the mapped party slot so stale EWRAM can never be published.
@@ -1385,11 +1389,11 @@ typedef struct {
 
 /**
  * Read a verified live Singles battler snapshot from `gBattleMons` plus authoritative
- * field/side/volatile globals for the 7 2-boot-verified non-H&S layouts (Unbound,
- * Radical Red, Odyssey, Emerald Imperium, Emerald Seaglass, Pokemon Lazarus, and
- * R.O.W.E. 2.1.9.1).
+ * field/side/volatile globals for all 14 2-boot-verified non-H&S layouts (Unbound,
+ * Radical Red, Odyssey, Emerald Imperium, Emerald Seaglass, Pokemon Lazarus, R.O.W.E. 2.1.9.1,
+ * Emerald, FireRed, LeafGreen, Ruby, Sapphire, Emerald Legacy, and Emerald Kaizo).
  *
- * Fails closed (LIVE_BATTLER_UNAVAILABLE, returns false) for H&S, Vanilla Gen 3,
+ * Fails closed (LIVE_BATTLER_UNAVAILABLE, returns false) for H&S, Ghost Grey,
  * GS Chronicles (unverified BattlePokemon/field ABI), GAME_UNKNOWN, inactive/initializing/
  * ending battles, uncaptured battle kinds (Expansion Trio/Unbound/Odyssey allow WILD_SINGLE
  * only; Radical Red allows TRAINER_SINGLE only; R.O.W.E. allows WILD_SINGLE/TRAINER_SINGLE),

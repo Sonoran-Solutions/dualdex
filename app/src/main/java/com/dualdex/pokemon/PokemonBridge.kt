@@ -19,7 +19,8 @@ enum class LiveBattlerTypeEncoding(val code: Int) {
     UNKNOWN(0),
     CFRU(1),
     EXPANSION_1BASED(2),
-    ROWE_0BASED(3);
+    ROWE_0BASED(3),
+    VANILLA_GEN3(4);
 
     companion object {
         fun fromCode(code: Int): LiveBattlerTypeEncoding =
@@ -29,7 +30,7 @@ enum class LiveBattlerTypeEncoding(val code: Int) {
 
 /**
  * Live in-battle `struct BattlePokemon` snapshot for verified non-H&S Singles battles
- * (CFRU, pokeemerald-expansion Trio, and R.O.W.E. 2.1.9.1).
+ * (CFRU, pokeemerald-expansion Trio, R.O.W.E. 2.1.9.1, and Vanilla Gen III / Kaizo / Legacy).
  */
 data class LiveBattlerSnapshot(
     val status: LiveBattlerStatus = LiveBattlerStatus.UNAVAILABLE,
@@ -76,6 +77,7 @@ data class LiveBattlerSnapshot(
             LiveBattlerTypeEncoding.CFRU -> CFRU_TYPE_BLANK
             LiveBattlerTypeEncoding.EXPANSION_1BASED -> EXPANSION_TYPE_MYSTERY
             LiveBattlerTypeEncoding.ROWE_0BASED -> ROWE_TYPE_MYSTERY
+            LiveBattlerTypeEncoding.VANILLA_GEN3 -> VANILLA_GEN3_NO_THIRD_TYPE
             LiveBattlerTypeEncoding.UNKNOWN -> return null
         }
         if (type3 != noThirdSentinel) return null
@@ -92,6 +94,7 @@ data class LiveBattlerSnapshot(
         private const val CFRU_TYPE_BLANK = 20
         private const val EXPANSION_TYPE_MYSTERY = 10
         private const val ROWE_TYPE_MYSTERY = 9
+        private const val VANILLA_GEN3_NO_THIRD_TYPE = 0xFF
 
         fun fromNativeArray(raw: IntArray?): LiveBattlerSnapshot {
             if (raw == null || raw.size < NATIVE_TUPLE_LEN) {
@@ -204,6 +207,26 @@ data class LiveBattlerSnapshot(
                     16 -> PokemonType.DRAGON
                     17 -> PokemonType.DARK
                     18 -> PokemonType.FAIRY
+                    else -> null
+                }
+                LiveBattlerTypeEncoding.VANILLA_GEN3 -> when (id) {
+                    0 -> PokemonType.NORMAL
+                    1 -> PokemonType.FIGHTING
+                    2 -> PokemonType.FLYING
+                    3 -> PokemonType.POISON
+                    4 -> PokemonType.GROUND
+                    5 -> PokemonType.ROCK
+                    6 -> PokemonType.BUG
+                    7 -> PokemonType.GHOST
+                    8 -> PokemonType.STEEL
+                    10 -> PokemonType.FIRE
+                    11 -> PokemonType.WATER
+                    12 -> PokemonType.GRASS
+                    13 -> PokemonType.ELECTRIC
+                    14 -> PokemonType.PSYCHIC
+                    15 -> PokemonType.ICE
+                    16 -> PokemonType.DRAGON
+                    17 -> PokemonType.DARK
                     else -> null
                 }
                 LiveBattlerTypeEncoding.UNKNOWN -> null

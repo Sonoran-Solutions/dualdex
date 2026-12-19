@@ -3772,5 +3772,263 @@
         "size": "0x83D0"
       }
     }
+  },
+  "live_battle_calc_abi_verification": {
+    "method": "2-boot jitter=0,60 headless mGBA (Oak's Lab rival battle (`0x1C`) + `pret/pokefirered` `.sym` globals); sanitized numeric outputs only",
+    "allowed_battle_kinds": [
+      "TRAINER_SINGLE"
+    ],
+    "type_encoding": "VANILLA_GEN3 (4)",
+    "party_pid_binding_region": "EWRAM",
+    "battle_pokemon_size": 88,
+    "field_side_volatile_globals": {
+      "gBattleWeather": "0x02023F1C",
+      "gSideStatuses": {
+        "address": "0x02023DDE",
+        "stride": 2
+      },
+      "gStatuses3": {
+        "address": "0x02023DFC",
+        "stride": 4
+      }
+    },
+    "boots": {
+      "j0": {
+        "battle_type_flags": "0x0000001C",
+        "battlers_count": 2,
+        "absent_battler_flags": 0,
+        "enemy_party_count": 0,
+        "weather": 0,
+        "side_statuses": [
+          0,
+          0
+        ],
+        "statuses3": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "mon0_pid_otid_bound": true,
+        "mon1_pid_otid_bound": true,
+        "c_live_reader_kind": 2,
+        "b0": {
+          "status": 1,
+          "battler_index": 0,
+          "party_slot": 0,
+          "battlers_count": 2,
+          "type_encoding": 4,
+          "species": 1,
+          "stats": {
+            "atk": 9,
+            "df": 9,
+            "spe": 9,
+            "spa": 12,
+            "spd": 12
+          },
+          "moves": [
+            33,
+            45,
+            0,
+            0
+          ],
+          "hp": 20,
+          "max_hp": 20,
+          "level": 5,
+          "item": 0,
+          "ability": 65,
+          "types": [
+            12,
+            3,
+            255
+          ],
+          "status1": 0,
+          "stat_stages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "field_state_observed": true,
+          "battle_weather": 0,
+          "field_statuses": 0,
+          "side_status": 0,
+          "statuses3": 0,
+          "statuses4": 0,
+          "extra_battle_flags": 0
+        },
+        "b1": {
+          "status": 1,
+          "battler_index": 1,
+          "party_slot": 0,
+          "battlers_count": 2,
+          "type_encoding": 4,
+          "species": 4,
+          "stats": {
+            "atk": 11,
+            "df": 9,
+            "spe": 9,
+            "spa": 11,
+            "spd": 10
+          },
+          "moves": [
+            10,
+            45,
+            0,
+            0
+          ],
+          "hp": 18,
+          "max_hp": 18,
+          "level": 5,
+          "item": 0,
+          "ability": 66,
+          "types": [
+            10,
+            10,
+            255
+          ],
+          "status1": 0,
+          "stat_stages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "field_state_observed": true,
+          "battle_weather": 0,
+          "field_statuses": 0,
+          "side_status": 0,
+          "statuses3": 0,
+          "statuses4": 0,
+          "extra_battle_flags": 0
+        }
+      },
+      "j60": {
+        "battle_type_flags": "0x0000001C",
+        "battlers_count": 2,
+        "absent_battler_flags": 0,
+        "enemy_party_count": 0,
+        "weather": 0,
+        "side_statuses": [
+          0,
+          0
+        ],
+        "statuses3": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "mon0_pid_otid_bound": true,
+        "mon1_pid_otid_bound": true,
+        "c_live_reader_kind": 2,
+        "b0": {
+          "status": 1,
+          "battler_index": 0,
+          "party_slot": 0,
+          "battlers_count": 2,
+          "type_encoding": 4,
+          "species": 1,
+          "stats": {
+            "atk": 11,
+            "df": 10,
+            "spe": 10,
+            "spa": 11,
+            "spd": 10
+          },
+          "moves": [
+            33,
+            45,
+            0,
+            0
+          ],
+          "hp": 20,
+          "max_hp": 20,
+          "level": 5,
+          "item": 0,
+          "ability": 65,
+          "types": [
+            12,
+            3,
+            255
+          ],
+          "status1": 0,
+          "stat_stages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "field_state_observed": true,
+          "battle_weather": 0,
+          "field_statuses": 0,
+          "side_status": 0,
+          "statuses3": 0,
+          "statuses4": 0,
+          "extra_battle_flags": 0
+        },
+        "b1": {
+          "status": 1,
+          "battler_index": 1,
+          "party_slot": 0,
+          "battlers_count": 2,
+          "type_encoding": 4,
+          "species": 4,
+          "stats": {
+            "atk": 11,
+            "df": 9,
+            "spe": 9,
+            "spa": 11,
+            "spd": 10
+          },
+          "moves": [
+            10,
+            45,
+            0,
+            0
+          ],
+          "hp": 18,
+          "max_hp": 18,
+          "level": 5,
+          "item": 0,
+          "ability": 66,
+          "types": [
+            10,
+            10,
+            255
+          ],
+          "status1": 0,
+          "stat_stages": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "field_state_observed": true,
+          "battle_weather": 0,
+          "field_statuses": 0,
+          "side_status": 0,
+          "statuses3": 0,
+          "statuses4": 0,
+          "extra_battle_flags": 0
+        }
+      }
+    }
   }
 }

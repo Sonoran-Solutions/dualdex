@@ -273,6 +273,9 @@ BATTLE_UI_FIELDS = frozenset({
     'battle_ui_rev1_rom_shift',
 })
 LIVE_BATTLE_FIELD_EXTRA_OFFSETS = frozenset({
+    'battle_weather_offset',
+    'side_statuses_offset',
+    'side_statuses_stride',
     'statuses3_offset',
     'statuses4_offset',
     'terrain_type_offset',

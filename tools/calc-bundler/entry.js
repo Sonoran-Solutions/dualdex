@@ -239,7 +239,53 @@ globalThis.DualDexCalc = {
         attackerOptions.overrides = attackerOverrides;
       }
 
+      function applyVanillaRawStats(mon, rawStats, curHP) {
+        if (typeof rawStats !== 'object' || rawStats === null || Array.isArray(rawStats)) {
+          throw new Error('rawStats must be an object');
+        }
+        const pairs = [
+          ['hp', 'hp'],
+          ['atk', 'attack'],
+          ['def', 'defense'],
+          ['spa', 'spAttack'],
+          ['spd', 'spDefense'],
+          ['spe', 'speed']
+        ];
+        const validated = {};
+        for (const [shortKey, longKey] of pairs) {
+          const val = rawStats[longKey] !== undefined ? rawStats[longKey] : rawStats[shortKey];
+          if (typeof val !== 'number' || !Number.isInteger(val) || val <= 0) {
+            throw new Error('Invalid rawStats.' + longKey + ': expected positive integer, got ' + JSON.stringify(val));
+          }
+          validated[shortKey] = val;
+        }
+        const applyToTarget = (target) => {
+          for (const [shortKey] of pairs) {
+            target.rawStats[shortKey] = validated[shortKey];
+            target.stats[shortKey] = validated[shortKey];
+          }
+          if (curHP !== undefined && curHP !== null) {
+            if (typeof curHP !== 'number' || !Number.isInteger(curHP) || curHP < 0) {
+              throw new Error('Invalid curHP: expected non-negative integer, got ' + JSON.stringify(curHP));
+            }
+            target.originalCurHP = Math.min(curHP, target.rawStats.hp);
+          } else {
+            target.originalCurHP = target.rawStats.hp;
+          }
+        };
+        applyToTarget(mon);
+        const origClone = mon.clone.bind(mon);
+        mon.clone = function() {
+          const cloned = origClone();
+          applyToTarget(cloned);
+          return cloned;
+        };
+      }
+
       const attacker = new Pokemon(gen, input.attacker.species, attackerOptions);
+      if (!isHns && input.attacker.rawStats !== undefined && input.attacker.rawStats !== null) {
+        applyVanillaRawStats(attacker, input.attacker.rawStats, input.attacker.curHP);
+      }
 
       const defenderOptions = {
         level: input.defender.level || 50
@@ -261,6 +307,9 @@ globalThis.DualDexCalc = {
       }
 
       const defender = new Pokemon(gen, input.defender.species, defenderOptions);
+      if (!isHns && input.defender.rawStats !== undefined && input.defender.rawStats !== null) {
+        applyVanillaRawStats(defender, input.defender.rawStats, input.defender.curHP);
+      }
 
       const moveOptions = {};
       if (input.move.isCrit) moveOptions.isCrit = input.move.isCrit;

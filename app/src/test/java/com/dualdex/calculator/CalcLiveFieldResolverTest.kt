@@ -245,6 +245,29 @@ class CalcLiveFieldResolverTest {
             assertTrue(roweUnmodelled.statusNote.contains("Unmodelled weather"))
         }
 
+        val emerald = bundledProfile("vanilla_emerald")
+        for ((w, expectedWeather) in listOf(0x0001 to "Rain", 0x0008 to "Sand", 0x0020 to "Sun")) {
+            val vanillaW = CalcLiveFieldResolver.resolveUiState(
+                profile = emerald, inBattle = true, isExactHns = false, isPcBoxHypothetical = false,
+                selectedPartySlot = 0, manualWeather = null, manualHasScreens = false,
+                livePlayerBattler = liveSnap(LiveBattlerTypeEncoding.VANILLA_GEN3, battleWeather = w),
+                liveEnemyBattler = liveSnap(LiveBattlerTypeEncoding.VANILLA_GEN3, battlerIndex = 1, battleWeather = w)
+            )
+            assertFalse("Vanilla Gen III ordinary weather 0x${w.toString(16)} must sync", vanillaW.isWarning)
+            assertEquals(expectedWeather, vanillaW.displayWeather)
+        }
+        for (w in listOf(0x0002, 0x0004, 0x0010, 0x0040, 0x0080, 0x0005)) {
+            val vanillaUnmodelled = CalcLiveFieldResolver.resolveUiState(
+                profile = emerald, inBattle = true, isExactHns = false, isPcBoxHypothetical = false,
+                selectedPartySlot = 0, manualWeather = null, manualHasScreens = false,
+                livePlayerBattler = liveSnap(LiveBattlerTypeEncoding.VANILLA_GEN3, battleWeather = w),
+                liveEnemyBattler = liveSnap(LiveBattlerTypeEncoding.VANILLA_GEN3, battlerIndex = 1, battleWeather = w)
+            )
+            assertTrue("Vanilla Gen III unmodelled weather 0x${w.toString(16)} must warn", vanillaUnmodelled.isWarning)
+            assertNull(vanillaUnmodelled.displayWeather)
+            assertTrue(vanillaUnmodelled.statusNote.contains("Unmodelled weather"))
+        }
+
         // Unmodelled Aurora Veil, Terrain, Volatile, CFRU gimmick all warn
         val unbound = bundledProfile("unbound")
         val veilUi = CalcLiveFieldResolver.resolveUiState(

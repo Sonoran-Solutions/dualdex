@@ -33,6 +33,10 @@
     "move_selection_cursor_gba_address": {"gba": "0x020244B0"},
     "handle_input_choose_action_func_ptr": {"gba": "0x08057589"},
     "handle_input_choose_move_func_ptr": {"gba": "0x08057BFD"},
-    "controller_wait_for_string_func_ptr": {"gba": "0x080597B5"}
+    "controller_wait_for_string_func_ptr": {"gba": "0x080597B5"},
+    "battle_weather_offset": {"ewram": "0x243CC"},
+    "side_statuses_offset": {"ewram": "0x2428E"},
+    "side_statuses_stride": 2,
+    "statuses3_offset": {"ewram": "0x242AC"}
   }
 }

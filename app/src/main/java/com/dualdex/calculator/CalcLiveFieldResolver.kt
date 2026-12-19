@@ -106,6 +106,10 @@ object CalcLiveFieldResolver {
      * - [LiveBattlerTypeEncoding.CFRU]: `SOURCE_APPROXIMATE` exact single-bit ordinary Rain
      *   (`0x0001`), Sand (`0x0008`, refused on Pokémon Odyssey where Sand is unmodelled), and
      *   Sun (`0x0020`); all other non-zero masks fail closed.
+     * - [LiveBattlerTypeEncoding.VANILLA_GEN3]: pret `include/constants/battle.h` `B_WEATHER_*`
+     *   exact single-bit ordinary Rain (`0x0001`), Sand (`0x0008`), and Sun (`0x0020`); Hail
+     *   (`0x0080`), downpour/permanent (`0x0002`/`0x0004`/`0x0010`/`0x0040`), and multi-bit masks
+     *   fail closed.
      * - [LiveBattlerTypeEncoding.EXPANSION_1BASED]: ROM-disassembly-proven `TryChangeWeather` /
      *   `sWeatherTable` exact single-bit ordinary Rain (`0x0001`), Sand (`0x0010`), and Sun
      *   (`0x0040`); Downpour (`0x0002`), Permanent (`0x0004`/`0x0020`/`0x0080`), Primal
@@ -190,6 +194,16 @@ object CalcLiveFieldResolver {
             // (0x0080/0x0100), Primal Sun/Rain (0x0200/0x0400), Strong Winds (0x0800), and
             // multi-bit masks fail closed.
             LiveBattlerTypeEncoding.ROWE_0BASED -> when (weatherBits) {
+                0 -> LiveWeatherStatus.CLEAR to null
+                0x0001 -> LiveWeatherStatus.MODELLED to "Rain"
+                0x0008 -> LiveWeatherStatus.MODELLED to "Sand"
+                0x0020 -> LiveWeatherStatus.MODELLED to "Sun"
+                else -> LiveWeatherStatus.UNMODELLED to null
+            }
+            // Vanilla Gen III (+ Emerald Kaizo / Emerald Legacy): pret B_WEATHER_* single-bit
+            // ordinary Rain (0x0001), Sand (0x0008), and Sun (0x0020); Hail (0x0080), downpour/
+            // permanent (0x0002/0x0004/0x0010/0x0040), and multi-bit masks fail closed.
+            LiveBattlerTypeEncoding.VANILLA_GEN3 -> when (weatherBits) {
                 0 -> LiveWeatherStatus.CLEAR to null
                 0x0001 -> LiveWeatherStatus.MODELLED to "Rain"
                 0x0008 -> LiveWeatherStatus.MODELLED to "Sand"

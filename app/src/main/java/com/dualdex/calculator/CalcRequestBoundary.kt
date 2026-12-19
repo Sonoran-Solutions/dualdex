@@ -53,6 +53,13 @@ sealed class CalcRequestOutcome {
 object CalcRequestBoundary {
 
     /**
+     * Gen III moves whose cartridge power depends on unread `BattlePokemon.status2` (`+0x50`)
+     * or `gDisableStruct` multi-turn / Stockpile counters (`Rollout`, `Fury Cutter`, `Spit Up`,
+     * `Ice Ball`).
+     */
+    private val VANILLA_UNREAD_STATEFUL_MOVE_IDS = setOf(205, 210, 255, 301)
+
+    /**
      * Build the request for a manual or already-assembled calculation on [profile].
      *
      * Live provenance is read from the request itself. A request whose participants declare
@@ -1778,6 +1785,121 @@ object CalcRequestBoundary {
             }
             val authorized = verdict.request ?: return CalcRequestOutcome.Refused(verdict)
             return CalcRequestOutcome.Ready(authorized, verdict)
+        }
+        if (ruleset == CalcRuleset.VANILLA_GEN3) {
+            val hasLiveSnapshots = livePlayerBattler != null || liveEnemyBattler != null
+            val hasBattleEvidence = activeBattle ||
+                battlePresence == com.dualdex.battle.BattlePresence.OBSERVED ||
+                hasLiveSnapshots
+            if (hasBattleEvidence && hasLiveSnapshots) {
+                val readIsTrusted = CalcCapabilityPolicy.isExactRuntimeVerified(profile, trust)
+                val observedBattlersCount = authoritativeObservedLiveBattlersCount(
+                    profile = profile,
+                    trust = trust,
+                    livePlayerBattler = livePlayerBattler,
+                    liveEnemyBattler = liveEnemyBattler,
+                    isExactVerified = readIsTrusted
+                )
+                val boundaryBlockers = mutableListOf<CalcLimitation>()
+                var effectiveRequest = request
+                val validEncoding =
+                    livePlayerBattler?.typeEncoding == com.dualdex.pokemon.LiveBattlerTypeEncoding.VANILLA_GEN3 &&
+                        liveEnemyBattler?.typeEncoding == com.dualdex.pokemon.LiveBattlerTypeEncoding.VANILLA_GEN3
+                if (request.field.gameType != CalcGameTypes.SINGLES || observedBattlersCount != 2) {
+                    boundaryBlockers += CalcLimitation.FIELD_CONDITION_NOT_MODELLED
+                }
+                if ((observedBattlersCount == 2 && !validEncoding) ||
+                    (liveReadHint && !request.isFromLiveRead())
+                ) {
+                    boundaryBlockers += CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN
+                }
+                var resolvedLiveState: CalcVanillaLiveBattleState? = null
+                if (observedBattlersCount == 2 && validEncoding) {
+                    if (!liveParticipantsMatchSnapshots(request, livePlayerBattler, liveEnemyBattler)) {
+                        boundaryBlockers += CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN
+                    } else {
+                        val lp = livePlayerBattler!!
+                        val le = liveEnemyBattler!!
+                        val lpSpecies = com.dualdex.pokemon.Gen3VanillaDataPack.getSpeciesByRomSpeciesId(lp.species)?.name
+                        val leSpecies = com.dualdex.pokemon.Gen3VanillaDataPack.getSpeciesByRomSpeciesId(le.species)?.name
+                        val lpAbility = VanillaGen3CalcInputs.resolveAbilityName(lp.ability)
+                        val leAbility = VanillaGen3CalcInputs.resolveAbilityName(le.ability)
+                        val lpItemOk = VanillaGen3CalcInputs.isKnownItemId(lp.item)
+                        val leItemOk = VanillaGen3CalcInputs.isKnownItemId(le.item)
+                        val lpItem = VanillaGen3CalcInputs.resolveItemName(lp.item)
+                        val leItem = VanillaGen3CalcInputs.resolveItemName(le.item)
+                        val lpTypes = lp.resolveTypes()?.map { it.displayName }
+                        val leTypes = le.resolveTypes()?.map { it.displayName }
+                        if (lpSpecies == null || leSpecies == null ||
+                            !request.attacker.species.trim().equals(lpSpecies, ignoreCase = true) ||
+                            !request.defender.species.trim().equals(leSpecies, ignoreCase = true) ||
+                            lpAbility == null || leAbility == null || !lpItemOk || !leItemOk ||
+                            lpTypes.isNullOrEmpty() || leTypes.isNullOrEmpty()
+                        ) {
+                            boundaryBlockers += CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN
+                        }
+                        val moveInfo = com.dualdex.pokemon.Gen3VanillaDataPack.getMoveByName(request.move.name)
+                        if (moveInfo == null || moveInfo.id !in 1..CalcCapabilityPolicy.GEN3_MAX_MOVE_ID ||
+                            moveInfo.id !in lp.moves
+                        ) {
+                            boundaryBlockers += CalcLimitation.MOVE_NOT_IN_PINNED_DATA
+                        } else if (moveInfo.id in VANILLA_UNREAD_STATEFUL_MOVE_IDS) {
+                            // status2 (+0x50) and gDisableStruct chain/stockpile counters are unread.
+                            boundaryBlockers += CalcLimitation.FIELD_CONDITION_NOT_MODELLED
+                        }
+                        effectiveRequest = reconcileLiveBattleFieldState(
+                            profile = profile,
+                            request = request.copy(
+                                attacker = request.attacker.copy(
+                                    species = lpSpecies ?: request.attacker.species,
+                                    ability = lpAbility,
+                                    item = lpItem
+                                ),
+                                defender = request.defender.copy(
+                                    species = leSpecies ?: request.defender.species,
+                                    ability = leAbility,
+                                    item = leItem
+                                )
+                            ),
+                            livePlayerBattler = lp,
+                            liveEnemyBattler = le,
+                            unavailableBlocker = CalcLimitation.FIELD_CONDITION_NOT_MODELLED,
+                            blockers = boundaryBlockers
+                        )
+                        if (lpTypes != null && leTypes != null) {
+                            resolvedLiveState = CalcVanillaLiveBattleState(
+                                attackerRawStats = request.attacker.unbound!!.stats,
+                                attackerMaxHp = lp.maxHp,
+                                attackerTypes = lpTypes,
+                                defenderRawStats = request.defender.unbound!!.stats,
+                                defenderMaxHp = le.maxHp,
+                                defenderTypes = leTypes
+                            )
+                        }
+                    }
+                }
+                val verdict = CalcCapabilityPolicy.evaluate(
+                    profile,
+                    trust,
+                    effectiveRequest.copy(
+                        preparationLimitations = effectiveRequest.preparationLimitations +
+                            CalcLimitation.VANILLA_LIVE_BADGE_BOOST_UNREAD +
+                            boundaryBlockers
+                    )
+                )
+                if (boundaryBlockers.isNotEmpty()) {
+                    return CalcRequestOutcome.Refused(
+                        verdict.copy(
+                            support = CalcSupport.UNSUPPORTED,
+                            request = null,
+                            limitations = (verdict.limitations + boundaryBlockers).distinct()
+                        )
+                    )
+                }
+                val authorizedBase = verdict.request ?: return CalcRequestOutcome.Refused(verdict)
+                val authorized = authorizedBase.copy(vanillaLiveBattleState = resolvedLiveState)
+                return CalcRequestOutcome.Ready(authorized, verdict.copy(request = authorized))
+            }
         }
         val isExactHns = ruleset == CalcRuleset.HNS_2_0_5
         val readIsTrusted = CalcCapabilityPolicy.isExactRuntimeVerified(profile, trust)

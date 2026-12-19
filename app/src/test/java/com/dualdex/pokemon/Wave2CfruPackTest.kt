@@ -1,19 +1,27 @@
 package com.dualdex.pokemon
 
+import com.dualdex.battle.BattlePresence
 import com.dualdex.calculator.CalcCapabilityPolicy
+import com.dualdex.calculator.CalcFieldInput
+import com.dualdex.calculator.CalcInputOrigin
 import com.dualdex.calculator.CalcLimitation
 import com.dualdex.calculator.CalcMoveInput
 import com.dualdex.calculator.CalcPokemonInput
+import com.dualdex.calculator.CalcRawStats
 import com.dualdex.calculator.CalcRequestBoundary
 import com.dualdex.calculator.CalcRequestOutcome
 import com.dualdex.calculator.CalcRuleset
 import com.dualdex.calculator.CalcSupport
+import com.dualdex.calculator.CalcUnboundParticipant
 import com.dualdex.calculator.DamageCalculationRequest
+import com.dualdex.calculator.StatBlock
+import com.dualdex.calculator.buildCalcRequestJson
 import com.dualdex.romhack.ProfileLoader
 import com.dualdex.romhack.ProfileMatchMethod
 import com.dualdex.romhack.RomHackProfile
 import com.dualdex.romhack.RuntimeRomTrust
 import java.io.File
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -389,6 +397,441 @@ class Wave2CfruPackTest {
                 assertTrue("Hydrated Odyssey altered matchup $move ($atk -> $def) must fail closed", res is CalcRequestOutcome.Refused)
                 assertTrue(
                     CalcLimitation.UNREPRESENTABLE_TYPE_NOT_MODELLED in
+                        (res as CalcRequestOutcome.Refused).verdict.blockingLimitations
+                )
+            }
+        } finally {
+            GameDataPackRegistry.clearRuntimePack(sha)
+        }
+    }
+
+    @Test
+    fun hydratedRadicalRedPackAppliesVerifiedCfruModifiersAndRefusesHackDivergences() {
+        val rr = bundledProfile("radical_red")
+        val sha = ReviewedCfruConfigs.RADICAL_RED_4_10_SHA256
+        val trust = exactTrust(rr)
+        val pack = RuntimeRomDataPack(
+            romSha256 = sha,
+            id = "radical_red_4_10_modifiers_test",
+            generation = 8,
+            hasFairyType = true,
+            hasPhysicalSpecialSplit = true,
+            speciesById = mapOf(
+                6 to SpeciesInfo(6, "Charizard", PokemonType.FIRE, PokemonType.FLYING, 78, 84, 78, 109, 85, 100),
+                57 to SpeciesInfo(57, "Primeape", PokemonType.FIGHTING, null, 65, 105, 60, 60, 70, 95),
+                113 to SpeciesInfo(113, "Chansey", PokemonType.NORMAL, null, 250, 5, 5, 35, 105, 50),
+                149 to SpeciesInfo(149, "Dragonite", PokemonType.DRAGON, PokemonType.FLYING, 91, 134, 95, 100, 100, 80),
+                248 to SpeciesInfo(248, "Tyranitar", PokemonType.ROCK, PokemonType.DARK, 100, 134, 110, 95, 100, 61),
+                1041 to SpeciesInfo(1041, "Corsola", PokemonType.GHOST, null, 60, 55, 100, 65, 100, 30) // Galarian Corsola
+            ),
+            movesById = mapOf(
+                53 to MoveInfo(53, "Flamethrower", PokemonType.FIRE, MoveCategory.SPECIAL, 90, 100, 15, categoryVerified = true),
+                85 to MoveInfo(85, "Thunderbolt", PokemonType.ELECTRIC, MoveCategory.SPECIAL, 90, 100, 15, categoryVerified = true),
+                359 to MoveInfo(359, "Aura Sphere", PokemonType.FIGHTING, MoveCategory.SPECIAL, 80, 100, 20, categoryVerified = true),
+                362 to MoveInfo(362, "Bug Buzz", PokemonType.BUG, MoveCategory.SPECIAL, 90, 100, 10, categoryVerified = true),
+                363 to MoveInfo(363, "Bullet Punch", PokemonType.STEEL, MoveCategory.PHYSICAL, 40, 100, 30, categoryVerified = true),
+                434 to MoveInfo(434, "Flare Blitz", PokemonType.FIRE, MoveCategory.PHYSICAL, 120, 100, 15, categoryVerified = true),
+                455 to MoveInfo(455, "Razor Shell", PokemonType.WATER, MoveCategory.PHYSICAL, 75, 95, 10, categoryVerified = true),
+                461 to MoveInfo(461, "Fairy Wind", PokemonType.FAIRY, MoveCategory.SPECIAL, 40, 100, 30, categoryVerified = true),
+                753 to MoveInfo(753, "InfernoMarch", PokemonType.FIRE, MoveCategory.PHYSICAL, 80, 100, 15, categoryVerified = true)
+            ),
+            itemsById = emptyMap(),
+            typeChart = null
+        )
+
+        GameDataPackRegistry.registerRuntimePack(sha, pack)
+        try {
+            // 1. Remapped RR ability IDs (Transistor 208 -> wire 72, Solid Rock 100 -> wire 261),
+            // RR item IDs (Choice Specs 696, Assault Vest 711), and Sand weather (8).
+            val remappedReady = CalcRequestBoundary.build(
+                rr,
+                trust,
+                DamageCalculationRequest(
+                    attacker = CalcPokemonInput("Charizard", ability = "Transistor", abilityId = 208, item = "Choice Specs", itemId = 696),
+                    defender = CalcPokemonInput("Tyranitar", ability = "Solid Rock", abilityId = 100, item = "Assault Vest", itemId = 711),
+                    move = CalcMoveInput("Thunderbolt"),
+                    field = CalcFieldInput(weather = "Sand")
+                )
+            ) as CalcRequestOutcome.Ready
+            val remappedJson = JSONObject(buildCalcRequestJson(remappedReady.request)).getJSONObject("unbound")
+            assertEquals(8, remappedJson.getInt("weather"))
+            assertEquals(72, remappedJson.getInt("attacker_ability"))
+            assertEquals(261, remappedJson.getInt("defender_ability"))
+            assertEquals(29, remappedJson.getInt("attacker_hold_effect"))
+            assertEquals(1, remappedJson.getInt("attacker_item_param"))
+            assertEquals(70, remappedJson.getInt("defender_hold_effect"))
+
+            // 2. RR move-flag overrides: Razor Shell (455) clears Sheer Force bit; InfernoMarch (753)
+            // clears Contact bit and sets Sheer Force bit; Bug Buzz (362) sets Sound + Sheer Force.
+            val razorReady = CalcRequestBoundary.build(
+                rr,
+                trust,
+                DamageCalculationRequest(
+                    attacker = CalcPokemonInput("Charizard", ability = "Sheer Force"),
+                    defender = CalcPokemonInput("Tyranitar"),
+                    move = CalcMoveInput("Razor Shell")
+                )
+            ) as CalcRequestOutcome.Ready
+            val razorFlags = JSONObject(buildCalcRequestJson(razorReady.request)).getJSONObject("unbound").getInt("move_flags")
+            assertEquals("RR Razor Shell must clear Sheer Force bit (1<<0)", 0, razorFlags and 1)
+            assertEquals("RR Razor Shell keeps Contact bit (1<<1)", 1 shl 1, razorFlags and (1 shl 1))
+
+            val infernoReady = CalcRequestBoundary.build(
+                rr,
+                trust,
+                DamageCalculationRequest(
+                    attacker = CalcPokemonInput("Charizard", ability = "Sheer Force"),
+                    defender = CalcPokemonInput("Tyranitar", ability = "Fluffy"),
+                    move = CalcMoveInput("InfernoMarch")
+                )
+            ) as CalcRequestOutcome.Ready
+            val infernoFlags = JSONObject(buildCalcRequestJson(infernoReady.request)).getJSONObject("unbound").getInt("move_flags")
+            assertEquals("RR InfernoMarch sets Sheer Force bit (1<<0)", 1, infernoFlags and 1)
+            assertEquals("RR InfernoMarch clears Contact bit (1<<1)", 0, infernoFlags and (1 shl 1))
+
+            // 3. RR Eviolite uses Gen 9 evolution rules (Primeape NFE = 1) and rejects regional-type Corsola.
+            val primeapeEviolite = CalcRequestBoundary.build(
+                rr,
+                trust,
+                DamageCalculationRequest(
+                    attacker = CalcPokemonInput("Charizard", ability = "Reckless", itemId = 678), // Life Orb
+                    defender = CalcPokemonInput("Primeape", itemId = 700), // Eviolite
+                    move = CalcMoveInput("Flare Blitz")
+                )
+            ) as CalcRequestOutcome.Ready
+            val primeapeJson = JSONObject(buildCalcRequestJson(primeapeEviolite.request)).getJSONObject("unbound")
+            assertEquals(74, primeapeJson.getInt("attacker_hold_effect"))
+            assertEquals(71, primeapeJson.getInt("defender_hold_effect"))
+            assertEquals(1, primeapeJson.getInt("defender_can_evolve"))
+            assertEquals(1 shl 4, primeapeJson.getInt("move_flags") and (1 shl 4)) // Recoil
+
+            val galarianCorsolaRefused = CalcRequestBoundary.build(
+                rr,
+                trust,
+                DamageCalculationRequest(
+                    attacker = CalcPokemonInput("Charizard"),
+                    defender = CalcPokemonInput("Corsola", item = "Eviolite"),
+                    move = CalcMoveInput("Flamethrower")
+                )
+            )
+            assertTrue("Galarian Corsola (type mismatch) must fail closed for Eviolite", galarianCorsolaRefused is CalcRequestOutcome.Refused)
+            assertTrue(
+                CalcLimitation.TIER_B_MODIFIER_NOT_MODELLED in
+                    (galarianCorsolaRefused as CalcRequestOutcome.Refused).verdict.blockingLimitations
+            )
+
+            // 4. RR-divergent abilities, items & Sheer Force + Fairy Wind (461, effect=0 / stray secChance=30)
+            // MUST fail closed: Iron Fist (30% in RR), Steelworker/Prism Armor/Shadow Shield (replaced),
+            // all 5 incenses (Sea param=10; Odd/Rock/Rose/Wave vanilla holdEffect 57/47/48/52 != 129),
+            // and raw Unbound ability IDs that collide with other RR abilities (72=Purifying Salt, 261=White Smoke).
+            val rrRefusedRequests = listOf(
+                DamageCalculationRequest(attacker = CalcPokemonInput("Charizard", ability = "Iron Fist"), defender = CalcPokemonInput("Tyranitar"), move = CalcMoveInput("Bullet Punch")),
+                DamageCalculationRequest(attacker = CalcPokemonInput("Charizard", abilityId = 93), defender = CalcPokemonInput("Tyranitar"), move = CalcMoveInput("Bullet Punch")),
+                DamageCalculationRequest(attacker = CalcPokemonInput("Charizard", ability = "Steelworker"), defender = CalcPokemonInput("Tyranitar"), move = CalcMoveInput("Bullet Punch")),
+                DamageCalculationRequest(attacker = CalcPokemonInput("Charizard", abilityId = 72), defender = CalcPokemonInput("Tyranitar"), move = CalcMoveInput("Thunderbolt")),
+                DamageCalculationRequest(attacker = CalcPokemonInput("Charizard", ability = "Sheer Force"), defender = CalcPokemonInput("Tyranitar"), move = CalcMoveInput("Fairy Wind")),
+                DamageCalculationRequest(attacker = CalcPokemonInput("Charizard"), defender = CalcPokemonInput("Dragonite", ability = "Prism Armor"), move = CalcMoveInput("Flamethrower")),
+                DamageCalculationRequest(attacker = CalcPokemonInput("Charizard"), defender = CalcPokemonInput("Dragonite", ability = "Shadow Shield", curHP = 166), move = CalcMoveInput("Flamethrower")),
+                DamageCalculationRequest(attacker = CalcPokemonInput("Charizard"), defender = CalcPokemonInput("Dragonite", abilityId = 261), move = CalcMoveInput("Flamethrower")),
+                DamageCalculationRequest(attacker = CalcPokemonInput("Charizard", item = "Sea Incense"), defender = CalcPokemonInput("Tyranitar"), move = CalcMoveInput("Razor Shell")),
+                DamageCalculationRequest(attacker = CalcPokemonInput("Charizard", itemId = 220), defender = CalcPokemonInput("Tyranitar"), move = CalcMoveInput("Razor Shell")),
+                DamageCalculationRequest(attacker = CalcPokemonInput("Charizard", item = "Odd Incense"), defender = CalcPokemonInput("Tyranitar"), move = CalcMoveInput("Flamethrower")),
+                DamageCalculationRequest(attacker = CalcPokemonInput("Charizard", itemId = 650), defender = CalcPokemonInput("Tyranitar"), move = CalcMoveInput("Flamethrower")),
+                DamageCalculationRequest(attacker = CalcPokemonInput("Charizard", item = "Rock Incense"), defender = CalcPokemonInput("Tyranitar"), move = CalcMoveInput("Flamethrower")),
+                DamageCalculationRequest(attacker = CalcPokemonInput("Charizard", itemId = 652), defender = CalcPokemonInput("Tyranitar"), move = CalcMoveInput("Flamethrower")),
+                DamageCalculationRequest(attacker = CalcPokemonInput("Charizard", item = "Rose Incense"), defender = CalcPokemonInput("Tyranitar"), move = CalcMoveInput("Flamethrower")),
+                DamageCalculationRequest(attacker = CalcPokemonInput("Charizard", itemId = 653), defender = CalcPokemonInput("Tyranitar"), move = CalcMoveInput("Flamethrower")),
+                DamageCalculationRequest(attacker = CalcPokemonInput("Charizard", item = "Wave Incense"), defender = CalcPokemonInput("Tyranitar"), move = CalcMoveInput("Razor Shell")),
+                DamageCalculationRequest(attacker = CalcPokemonInput("Charizard", itemId = 654), defender = CalcPokemonInput("Tyranitar"), move = CalcMoveInput("Razor Shell"))
+            )
+            for (badReq in rrRefusedRequests) {
+                val res = CalcRequestBoundary.build(rr, trust, badReq)
+                assertTrue("Expected RR refusal for $badReq, got $res", res is CalcRequestOutcome.Refused)
+                assertTrue(
+                    CalcLimitation.TIER_B_MODIFIER_NOT_MODELLED in
+                        (res as CalcRequestOutcome.Refused).verdict.blockingLimitations
+                )
+            }
+            // Non-Sheer-Force Fairy Wind (461) still authorizes cleanly on RR.
+            val fairyWindPlain = CalcRequestBoundary.build(
+                rr,
+                trust,
+                DamageCalculationRequest(attacker = CalcPokemonInput("Charizard"), defender = CalcPokemonInput("Tyranitar"), move = CalcMoveInput("Fairy Wind"))
+            )
+            assertTrue("Plain Fairy Wind (461) without Sheer Force should authorize on RR", fairyWindPlain is CalcRequestOutcome.Ready)
+        } finally {
+            GameDataPackRegistry.clearRuntimePack(sha)
+        }
+    }
+
+    @Test
+    fun hydratedGsChroniclesPackSupportsAll49AbilitiesVerifiedItemsAndRefusesDivergentItems() {
+        val gsc = bundledProfile("gs_chronicles")
+        val sha = ReviewedCfruConfigs.GS_CHRONICLES_2_7_6_SHA256
+        val trust = exactTrust(gsc)
+        val pack = RuntimeRomDataPack(
+            romSha256 = sha,
+            id = "gs_chronicles_2_7_6_modifiers_test",
+            generation = 8,
+            hasFairyType = true,
+            hasPhysicalSpecialSplit = true,
+            speciesById = mapOf(
+                6 to SpeciesInfo(6, "Charizard", PokemonType.FIRE, PokemonType.FLYING, 78, 84, 78, 109, 85, 100),
+                57 to SpeciesInfo(57, "Primeape", PokemonType.FIGHTING, null, 65, 105, 60, 60, 70, 95),
+                113 to SpeciesInfo(113, "Chansey", PokemonType.NORMAL, null, 250, 5, 5, 35, 105, 50),
+                248 to SpeciesInfo(248, "Tyranitar", PokemonType.ROCK, PokemonType.DARK, 100, 134, 110, 95, 100, 61)
+            ),
+            movesById = mapOf(
+                53 to MoveInfo(53, "Flamethrower", PokemonType.FIRE, MoveCategory.SPECIAL, 90, 100, 15, categoryVerified = true),
+                363 to MoveInfo(363, "Bullet Punch", PokemonType.STEEL, MoveCategory.PHYSICAL, 40, 100, 30, categoryVerified = true),
+                455 to MoveInfo(455, "Razor Shell", PokemonType.WATER, MoveCategory.PHYSICAL, 75, 95, 10, categoryVerified = true),
+                461 to MoveInfo(461, "Fairy Wind", PokemonType.FAIRY, MoveCategory.SPECIAL, 40, 100, 30, categoryVerified = true)
+            ),
+            itemsById = emptyMap(),
+            typeChart = null
+        )
+
+        GameDataPackRegistry.registerRuntimePack(sha, pack)
+        try {
+            // 1. Iron Fist + Muscle Band (577) + Shadow Shield (169) + Sand weather all authorize on GSC.
+            val gscReady = CalcRequestBoundary.build(
+                gsc,
+                trust,
+                DamageCalculationRequest(
+                    attacker = CalcPokemonInput("Charizard", ability = "Iron Fist", abilityId = 93, item = "Muscle Band", itemId = 577),
+                    defender = CalcPokemonInput("Tyranitar", ability = "Shadow Shield", abilityId = 169, curHP = 175),
+                    move = CalcMoveInput("Bullet Punch"),
+                    field = CalcFieldInput(weather = "Sand")
+                )
+            ) as CalcRequestOutcome.Ready
+            val gscJson = JSONObject(buildCalcRequestJson(gscReady.request)).getJSONObject("unbound")
+            assertEquals(8, gscJson.getInt("weather"))
+            assertEquals(93, gscJson.getInt("attacker_ability"))
+            assertEquals(169, gscJson.getInt("defender_ability"))
+            assertEquals(1, gscJson.getInt("defender_full_hp"))
+            assertEquals(112, gscJson.getInt("attacker_hold_effect"))
+            assertEquals(1 shl 2, gscJson.getInt("move_flags") and (1 shl 2)) // Punch
+
+            // 2. GSC keeps Sheer Force bit set on Razor Shell (455) and Gen 8 Eviolite rules (Primeape = 0, Chansey = 1).
+            val gscSheer = CalcRequestBoundary.build(
+                gsc,
+                trust,
+                DamageCalculationRequest(
+                    attacker = CalcPokemonInput("Charizard", ability = "Sheer Force", itemId = 504), // Flame Plate
+                    defender = CalcPokemonInput("Primeape", itemId = 232), // Eviolite
+                    move = CalcMoveInput("Razor Shell")
+                )
+            ) as CalcRequestOutcome.Ready
+            val sheerJson = JSONObject(buildCalcRequestJson(gscSheer.request)).getJSONObject("unbound")
+            assertEquals(1, sheerJson.getInt("move_flags") and 1) // Sheer Force intact on GSC
+            assertEquals(72, sheerJson.getInt("attacker_hold_effect")) // Flame Plate
+            assertEquals(10, sheerJson.getInt("attacker_item_param")) // Fire
+            assertEquals(0, sheerJson.getInt("defender_can_evolve")) // Gen 8 Primeape is FE
+
+            val gscChansey = CalcRequestBoundary.build(
+                gsc,
+                trust,
+                DamageCalculationRequest(
+                    attacker = CalcPokemonInput("Charizard"),
+                    defender = CalcPokemonInput("Chansey", item = "Eviolite"),
+                    move = CalcMoveInput("Flamethrower")
+                )
+            ) as CalcRequestOutcome.Ready
+            assertEquals(1, JSONObject(buildCalcRequestJson(gscChansey.request)).getJSONObject("unbound").getInt("defender_can_evolve"))
+
+            // 3. GSC-absent, divergent-param, and vanilla holdEffect (42..60) type-boost items fail closed
+            // with TIER_B_MODIFIER_NOT_MODELLED, as does Sheer Force + Fairy Wind (461, effect=0 / stray secChance=30).
+            for (badItem in listOf(
+                "Wise Glasses", "Expert Belt", "Rock Incense", "Wave Incense", "Rose Incense",
+                "Odd Incense", "Silver Powder", "Sea Incense", "Draco Plate", "Dread Plate", "Pixie Plate",
+                "Charcoal", "Mystic Water", "Miracle Seed", "Magnet", "Silk Scarf", "Metal Coat",
+                "Black Belt", "Black Glasses", "Dragon Fang", "Hard Stone", "Never-Melt Ice",
+                "Poison Barb", "Sharp Beak", "Soft Sand", "Spell Tag", "Twisted Spoon"
+            )) {
+                val res = CalcRequestBoundary.build(
+                    gsc,
+                    trust,
+                    DamageCalculationRequest(
+                        attacker = CalcPokemonInput("Charizard", item = badItem),
+                        defender = CalcPokemonInput("Tyranitar"),
+                        move = CalcMoveInput("Flamethrower")
+                    )
+                )
+                assertTrue("GSC must fail closed on absent/vanilla/divergent item $badItem", res is CalcRequestOutcome.Refused)
+                assertTrue(
+                    CalcLimitation.TIER_B_MODIFIER_NOT_MODELLED in
+                        (res as CalcRequestOutcome.Refused).verdict.blockingLimitations
+                )
+            }
+            for (badId in listOf(199, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217)) {
+                val res = CalcRequestBoundary.build(
+                    gsc,
+                    trust,
+                    DamageCalculationRequest(
+                        attacker = CalcPokemonInput("Charizard", itemId = badId),
+                        defender = CalcPokemonInput("Tyranitar"),
+                        move = CalcMoveInput("Flamethrower")
+                    )
+                )
+                assertTrue("GSC must fail closed on vanilla holdEffect itemId $badId", res is CalcRequestOutcome.Refused)
+                assertTrue(
+                    CalcLimitation.TIER_B_MODIFIER_NOT_MODELLED in
+                        (res as CalcRequestOutcome.Refused).verdict.blockingLimitations
+                )
+            }
+            val gscSheerFairyWind = CalcRequestBoundary.build(
+                gsc,
+                trust,
+                DamageCalculationRequest(
+                    attacker = CalcPokemonInput("Charizard", ability = "Sheer Force"),
+                    defender = CalcPokemonInput("Tyranitar"),
+                    move = CalcMoveInput("Fairy Wind")
+                )
+            )
+            assertTrue("GSC Sheer Force + Fairy Wind (461) must fail closed", gscSheerFairyWind is CalcRequestOutcome.Refused)
+            assertTrue(
+                CalcLimitation.TIER_B_MODIFIER_NOT_MODELLED in
+                    (gscSheerFairyWind as CalcRequestOutcome.Refused).verdict.blockingLimitations
+            )
+            val gscPlainFairyWind = CalcRequestBoundary.build(
+                gsc,
+                trust,
+                DamageCalculationRequest(
+                    attacker = CalcPokemonInput("Charizard"),
+                    defender = CalcPokemonInput("Tyranitar"),
+                    move = CalcMoveInput("Fairy Wind")
+                )
+            )
+            assertTrue("GSC plain Fairy Wind (461) without Sheer Force should authorize", gscPlainFairyWind is CalcRequestOutcome.Ready)
+
+            // 4. Live-read Shadow Shield lacking curHP fails closed.
+            val liveNoHp = CalcRequestBoundary.build(
+                profile = gsc,
+                trust = trust,
+                request = DamageCalculationRequest(
+                    attacker = CalcPokemonInput("Charizard"),
+                    defender = CalcPokemonInput(
+                        species = "Tyranitar",
+                        level = 50,
+                        ability = "Shadow Shield",
+                        boosts = StatBlock(),
+                        origin = CalcInputOrigin.LIVE_READ,
+                        unbound = CalcUnboundParticipant(
+                            speciesId = 248,
+                            stats = CalcRawStats(154, 130, 81, 115, 120),
+                            maxHp = 175,
+                            types = listOf(PokemonType.ROCK, PokemonType.DARK)
+                        )
+                    ),
+                    move = CalcMoveInput("Flamethrower")
+                ),
+                activeBattle = false,
+                battlePresence = BattlePresence.NOT_OBSERVED
+            )
+            assertTrue("Live Shadow Shield without curHP must fail closed", liveNoHp is CalcRequestOutcome.Refused)
+            assertTrue(
+                CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN in
+                    (liveNoHp as CalcRequestOutcome.Refused).verdict.blockingLimitations
+            )
+        } finally {
+            GameDataPackRegistry.clearRuntimePack(sha)
+        }
+    }
+
+    @Test
+    fun hydratedOdysseyPackSupportsVerifiedSubsetAndFailsClosedOnSandGen3ItemsAndStubAbilities() {
+        val odyssey = bundledProfile("pokemon_odyssey")
+        val sha = ReviewedCfruConfigs.POKEMON_ODYSSEY_4_1_SHA256
+        val trust = exactTrust(odyssey)
+        val pack = RuntimeRomDataPack(
+            romSha256 = sha,
+            id = "pokemon_odyssey_4_1_modifiers_test",
+            generation = 3,
+            hasFairyType = false,
+            hasPhysicalSpecialSplit = true,
+            speciesById = mapOf(
+                3 to SpeciesInfo(3, "Venusaur", PokemonType.GRASS, PokemonType.POISON, 80, 82, 83, 100, 100, 80),
+                6 to SpeciesInfo(6, "Charizard", PokemonType.FIRE, PokemonType.FLYING, 78, 84, 78, 109, 85, 100),
+                113 to SpeciesInfo(113, "Chansey", PokemonType.NORMAL, null, 250, 5, 5, 35, 105, 50)
+            ),
+            movesById = mapOf(
+                53 to MoveInfo(53, "Flamethrower", PokemonType.FIRE, MoveCategory.SPECIAL, 90, 100, 15, categoryVerified = true),
+                85 to MoveInfo(85, "Thunderbolt", PokemonType.ELECTRIC, MoveCategory.SPECIAL, 90, 100, 15, categoryVerified = true)
+            ),
+            itemsById = emptyMap(),
+            typeChart = null
+        )
+
+        GameDataPackRegistry.registerRuntimePack(sha, pack)
+        try {
+            // 1. Odyssey verified abilities (Adaptability ID 92 -> wire 88, Solid Rock ID 117 -> wire 261)
+            // and verified items (Life Orb 229 -> 74, Assault Vest 232 -> 70) authorize cleanly.
+            val ok = CalcRequestBoundary.build(
+                odyssey,
+                trust,
+                DamageCalculationRequest(
+                    attacker = CalcPokemonInput("Charizard", ability = "Adaptability", abilityId = 92, item = "Life Orb", itemId = 229),
+                    defender = CalcPokemonInput("Venusaur", ability = "Solid Rock", abilityId = 117, item = "Assault Vest", itemId = 232),
+                    move = CalcMoveInput("Flamethrower")
+                )
+            ) as CalcRequestOutcome.Ready
+            val okJson = JSONObject(buildCalcRequestJson(ok.request)).getJSONObject("unbound")
+            assertEquals(88, okJson.getInt("attacker_ability"))
+            assertEquals(261, okJson.getInt("defender_ability"))
+            assertEquals(74, okJson.getInt("attacker_hold_effect"))
+            assertEquals(70, okJson.getInt("defender_hold_effect"))
+
+            // 2. Expert Belt (235 -> 92) & Choice Band (186 -> 29/0) & Multiscale (137 -> 81) authorize cleanly.
+            val ok2 = CalcRequestBoundary.build(
+                odyssey,
+                trust,
+                DamageCalculationRequest(
+                    attacker = CalcPokemonInput("Charizard", ability = "Pure Power", abilityId = 74, item = "Expert Belt", itemId = 235),
+                    defender = CalcPokemonInput("Venusaur", ability = "Multiscale", abilityId = 137, curHP = 155),
+                    move = CalcMoveInput("Flamethrower")
+                )
+            ) as CalcRequestOutcome.Ready
+            val ok2Json = JSONObject(buildCalcRequestJson(ok2.request)).getJSONObject("unbound")
+            assertEquals(259, ok2Json.getInt("attacker_ability"))
+            assertEquals(81, ok2Json.getInt("defender_ability"))
+            assertEquals(92, ok2Json.getInt("attacker_hold_effect"))
+            assertEquals(1, ok2Json.getInt("defender_full_hp"))
+
+            // 3. Sand weather MUST fail closed on Odyssey (Gen 3 engine lacks Rock SpDef boost).
+            val sandRefused = CalcRequestBoundary.build(
+                odyssey,
+                trust,
+                DamageCalculationRequest(
+                    attacker = CalcPokemonInput("Charizard"),
+                    defender = CalcPokemonInput("Venusaur"),
+                    move = CalcMoveInput("Flamethrower"),
+                    field = CalcFieldInput(weather = "Sand")
+                )
+            )
+            assertTrue("Odyssey must refuse Sand weather", sandRefused is CalcRequestOutcome.Refused)
+            assertTrue(
+                CalcLimitation.FIELD_CONDITION_NOT_MODELLED in
+                    (sandRefused as CalcRequestOutcome.Refused).verdict.blockingLimitations
+            )
+
+            // 4. Odyssey stubbed/absent abilities (Sheer Force, Iron Fist, Tough Claws, Lightning Rod, Water Bubble)
+            // and Gen 3 10%/5% items + Eviolite + missing items MUST fail closed.
+            val odysseyRefused = listOf(
+                DamageCalculationRequest(attacker = CalcPokemonInput("Charizard", ability = "Sheer Force"), defender = CalcPokemonInput("Venusaur"), move = CalcMoveInput("Flamethrower")),
+                DamageCalculationRequest(attacker = CalcPokemonInput("Charizard", ability = "Tough Claws"), defender = CalcPokemonInput("Venusaur"), move = CalcMoveInput("Flamethrower")),
+                DamageCalculationRequest(attacker = CalcPokemonInput("Charizard", ability = "Water Bubble"), defender = CalcPokemonInput("Venusaur"), move = CalcMoveInput("Flamethrower")),
+                DamageCalculationRequest(attacker = CalcPokemonInput("Charizard"), defender = CalcPokemonInput("Venusaur", ability = "Lightning Rod"), move = CalcMoveInput("Thunderbolt")),
+                DamageCalculationRequest(attacker = CalcPokemonInput("Charizard", item = "Charcoal"), defender = CalcPokemonInput("Venusaur"), move = CalcMoveInput("Flamethrower")),
+                DamageCalculationRequest(attacker = CalcPokemonInput("Charizard", item = "Sea Incense"), defender = CalcPokemonInput("Venusaur"), move = CalcMoveInput("Flamethrower")),
+                DamageCalculationRequest(attacker = CalcPokemonInput("Charizard", item = "Flame Plate"), defender = CalcPokemonInput("Venusaur"), move = CalcMoveInput("Flamethrower")),
+                DamageCalculationRequest(attacker = CalcPokemonInput("Charizard", item = "Muscle Band"), defender = CalcPokemonInput("Venusaur"), move = CalcMoveInput("Flamethrower")),
+                DamageCalculationRequest(attacker = CalcPokemonInput("Charizard"), defender = CalcPokemonInput("Chansey", item = "Eviolite"), move = CalcMoveInput("Flamethrower"))
+            )
+            for (badReq in odysseyRefused) {
+                val res = CalcRequestBoundary.build(odyssey, trust, badReq)
+                assertTrue("Expected Odyssey refusal for $badReq, got $res", res is CalcRequestOutcome.Refused)
+                assertTrue(
+                    CalcLimitation.TIER_B_MODIFIER_NOT_MODELLED in
                         (res as CalcRequestOutcome.Refused).verdict.blockingLimitations
                 )
             }

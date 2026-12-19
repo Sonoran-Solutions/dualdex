@@ -5,6 +5,7 @@ import com.dualdex.pokemon.MoveCategory
 import com.dualdex.pokemon.PokemonType
 import com.dualdex.pokemon.ReviewedCfruConfigs
 import com.dualdex.pokemon.RuntimeRomDataPack
+import com.dualdex.pokemon.SpeciesDatabase
 import com.dualdex.pokemon.SpeciesInfo
 import com.dualdex.romhack.RomHackProfile
 import org.json.JSONArray
@@ -119,6 +120,26 @@ internal object TierBCalcInputs {
     private const val FLAG_PUNCH = 2
     private const val FLAG_BITE = 4
     private const val FLAG_SHEER_FORCE = 8
+
+    // unbound-cfru.js wire constants for CFRU_TIER_B (matching tools/calc-bundler/unbound-cfru.js).
+    private const val CFRU_MOVE_FLAG_SHEER_FORCE = 1 shl 0
+    private const val CFRU_MOVE_FLAG_CONTACT = 1 shl 1
+    private const val CFRU_MOVE_FLAG_PUNCH = 1 shl 2
+    private const val CFRU_MOVE_FLAG_BITE = 1 shl 3
+    private const val CFRU_MOVE_FLAG_RECOIL = 1 shl 4
+    private const val CFRU_MOVE_FLAG_PULSE = 1 shl 5
+    private const val CFRU_MOVE_FLAG_SOUND = 1 shl 6
+
+    private const val CFRU_HOLD_EFFECT_NONE = 0
+    private const val CFRU_HOLD_EFFECT_CHOICE = 29
+    private const val CFRU_HOLD_EFFECT_ASSAULT_VEST = 70
+    private const val CFRU_HOLD_EFFECT_EVIOLITE = 71
+    private const val CFRU_HOLD_EFFECT_PLATE = 72
+    private const val CFRU_HOLD_EFFECT_LIFE_ORB = 74
+    private const val CFRU_HOLD_EFFECT_EXPERT_BELT = 92
+    private const val CFRU_HOLD_EFFECT_MUSCLE_BAND = 112
+    private const val CFRU_HOLD_EFFECT_WISE_GLASSES = 119
+    private const val CFRU_HOLD_EFFECT_TYPE_BOOST = 129
 
     /**
      * Strictly reviewed ordinary single-hit fixed-power move IDs across Gen 1-9 (National Dex IDs).
@@ -330,6 +351,322 @@ internal object TierBCalcInputs {
 
     private const val ODYSSEY_MAX_AUDITED_MOVE_ID = 354
 
+    // Gen 8 National Dex NFE set (excludes Gen 9 cross-gen evolutions Primeape, Girafarig,
+    // Dunsparce, Ursaring, Stantler, Bisharp, Duraludon — matching UnboundCalcInputs).
+    private val cfruGen8NfeNationalDexIds: Set<Int> =
+        gen1To8NfeSpeciesIds - setOf(57, 203, 206, 217, 234, 625, 884)
+
+    // Species with same-type form/evolution ambiguity (Basculin White-Stripe, Floette Eternal)
+    // that fail closed under Eviolite on CFRU Tier-B.
+    private val cfruEvioliteAmbiguousNationalDexIds: Set<Int> = setOf(550, 670)
+
+    // Audited CFRU-internal move-flag sets over cfruOrdinaryHitMoveIds (cross-checked against
+    // gBattleMoves flags/+0x08 and secondaryEffectChance/+0x05 across Unbound, RR 4.10, GSC 2.7.6).
+    private val cfruSheerForceMoveIds: Set<Int> = setOf(
+        7, 8, 9, 34, 40, 44, 51, 52, 53, 58, 59, 60, 61, 62, 84, 85,
+        93, 94, 122, 124, 126, 127, 157, 158, 161, 181, 188, 189, 196, 209, 211, 223,
+        225, 231, 232, 242, 246, 247, 249, 257, 295, 299, 305, 309, 317, 318, 324, 330,
+        341, 342, 352, 356, 362, 366, 367, 368, 372, 373, 374, 375, 378, 382, 383, 385,
+        388, 401, 404, 413, 417, 418, 419, 424, 431, 432, 433, 434, 449, 455, 459, 463,
+        464, 531, 537, 549, 550, 551, 575, 596, 607, 737
+    )
+    private val cfruContactMoveIds: Set<Int> = setOf(
+        1, 2, 5, 7, 8, 9, 10, 17, 21, 22, 25, 33, 34, 44, 64, 65,
+        98, 122, 127, 152, 158, 163, 183, 185, 209, 211, 223, 224, 231, 232, 238, 242,
+        245, 249, 276, 299, 305, 309, 325, 332, 337, 342, 348, 357, 358, 363, 365, 366,
+        375, 379, 382, 387, 390, 397, 398, 400, 401, 403, 417, 424, 431, 432, 433, 434,
+        455, 463, 550, 559, 593, 596, 610, 753
+    )
+    private val cfruPunchMoveIds: Set<Int> = setOf(5, 7, 8, 9, 183, 223, 309, 325, 363, 379, 593)
+    private val cfruBiteMoveIds: Set<Int> = setOf(44, 158, 242, 305, 431, 432, 433)
+    private val cfruRecoilMoveIds: Set<Int> = setOf(434)
+    private val cfruPulseMoveIds: Set<Int> = setOf(352, 359, 367, 370, 517)
+    private val cfruSoundMoveIds: Set<Int> = setOf(304, 362, 418, 473)
+
+    // Radical Red v4.10 ROM-audited gBattleMoves divergences inside cfruOrdinaryHitMoveIds:
+    // Mud-Slap (189), Mud Bomb (385), Razor Shell (455), Night Daze (537) have secondaryEffectChance=0;
+    // InfernoMarch (753) is non-contact with a 30% burn secondary effect.
+    private val radicalRedNoSheerForceMoveIds: Set<Int> = setOf(189, 385, 455, 537)
+    private val radicalRedNoSheerForceMoveNames: Set<String> =
+        setOf("mud-slap", "mud bomb", "razor shell", "night daze")
+    private const val RADICAL_RED_INFERNO_MARCH_ID = 753
+    private const val CFRU_FAIRY_WIND_MOVE_ID = 461
+    private const val CFRU_ABILITY_SHEER_FORCE = 92
+
+    // Name-keyed pulse/sound/recoil sets for unhydrated ModernDataPack CFRU Tier-B requests.
+    private val pulseMoveNames: Set<String> =
+        setOf("water pulse", "aura sphere", "dark pulse", "dragon pulse", "origin pulse")
+    private val soundMoveNames: Set<String> = setOf(
+        "hyper voice", "bug buzz", "chatter", "relic song", "snarl", "disarming voice",
+        "boomburst", "sparkling aria", "clanging scales", "overdrive", "eerie spell",
+        "torch song", "psychic noise"
+    )
+    private val recoilMoveNames: Set<String> = setOf("flare blitz")
+
+    private val cfruAllAttackerWireAbilities: Set<Int> = setOf(
+        0, 37, 55, 62, 65, 66, 67, 68, 72, 73, 82, 85, 88, 91, 92, 93, 95, 96, 99,
+        127, 128, 129, 147, 174, 177, 215, 236, 246, 259
+    )
+    private val cfruAllDefenderWireAbilities: Set<Int> = setOf(
+        0, 10, 11, 18, 25, 26, 31, 47, 80, 81, 97, 98, 101, 113, 131, 148, 161,
+        166, 169, 177, 246, 248, 261
+    )
+    private val cfruPinchAttackerAbilities: Set<Int> = setOf(65, 66, 67, 68)
+    private val cfruFullHpDefenderAbilities: Set<Int> = setOf(81, 169)
+    private val cfruFlagSensitiveAttackerAbilities: Set<Int> = setOf(91, 92, 93, 127, 128, 129, 246)
+    private val cfruFlagSensitiveDefenderAbilities: Set<Int> = setOf(161, 246)
+
+    private fun normalizeAbilityKey(name: String): String =
+        name.trim().lowercase().replace(" ", "").replace("-", "").replace("'", "")
+
+    private fun normalizeItemKey(name: String): String =
+        name.trim().lowercase().replace("-", "").replace(" ", "")
+
+    // Canonical Unbound/CFRU wire ability IDs keyed by normalized lowercase ability name.
+    private val cfruWireAbilityByKey: Map<String, Int> = mapOf(
+        "voltabsorb" to 10,
+        "waterabsorb" to 11,
+        "flashfire" to 18,
+        "wonderguard" to 25,
+        "levitate" to 26,
+        "lightningrod" to 31,
+        "hugepower" to 37,
+        "thickfat" to 47,
+        "hustle" to 55,
+        "guts" to 62,
+        "overgrow" to 65,
+        "blaze" to 66,
+        "torrent" to 67,
+        "swarm" to 68,
+        "transistor" to 72,
+        "dragonsmaw" to 73,
+        "motordrive" to 80,
+        "multiscale" to 81,
+        "technician" to 82,
+        "sniper" to 85,
+        "adaptability" to 88,
+        "reckless" to 91,
+        "sheerforce" to 92,
+        "ironfist" to 93,
+        "sandforce" to 95,
+        "solarpower" to 96,
+        "heatproof" to 97,
+        "dryskin" to 98,
+        "tintedlens" to 99,
+        "filter" to 101,
+        "sapsipper" to 113,
+        "megalauncher" to 127,
+        "toughclaws" to 128,
+        "strongjaw" to 129,
+        "stormdrain" to 131,
+        "flareboost" to 147,
+        "furcoat" to 148,
+        "fluffy" to 161,
+        "prismarmor" to 166,
+        "shadowshield" to 169,
+        "steelworker" to 174,
+        "waterbubble" to 177,
+        "gorillatactics" to 215,
+        "neuroforce" to 236,
+        "punkrock" to 246,
+        "icescales" to 248,
+        "purepower" to 259,
+        "solidrock" to 261
+    )
+
+    private data class CfruModelledItem(
+        val key: String,
+        val attackerEffect: Int = CFRU_HOLD_EFFECT_NONE,
+        val attackerParam: Int = 0,
+        val defenderEffect: Int = CFRU_HOLD_EFFECT_NONE
+    )
+
+    private val cfruNoItem = CfruModelledItem("none")
+
+    // Exact 47 CFRU modelled items matching tools/calc-bundler/unbound-cfru.js.
+    private val cfruAllItemsByKey: Map<String, CfruModelledItem> = listOf(
+        CfruModelledItem("choiceband", attackerEffect = CFRU_HOLD_EFFECT_CHOICE, attackerParam = 0),
+        CfruModelledItem("choicespecs", attackerEffect = CFRU_HOLD_EFFECT_CHOICE, attackerParam = 1),
+        CfruModelledItem("lifeorb", attackerEffect = CFRU_HOLD_EFFECT_LIFE_ORB),
+        CfruModelledItem("muscleband", attackerEffect = CFRU_HOLD_EFFECT_MUSCLE_BAND),
+        CfruModelledItem("wiseglasses", attackerEffect = CFRU_HOLD_EFFECT_WISE_GLASSES),
+        CfruModelledItem("expertbelt", attackerEffect = CFRU_HOLD_EFFECT_EXPERT_BELT),
+        CfruModelledItem("assaultvest", defenderEffect = CFRU_HOLD_EFFECT_ASSAULT_VEST),
+        CfruModelledItem("eviolite", defenderEffect = CFRU_HOLD_EFFECT_EVIOLITE),
+        CfruModelledItem("silkscarf", attackerEffect = CFRU_HOLD_EFFECT_TYPE_BOOST, attackerParam = 0),
+        CfruModelledItem("blackbelt", attackerEffect = CFRU_HOLD_EFFECT_TYPE_BOOST, attackerParam = 1),
+        CfruModelledItem("fistplate", attackerEffect = CFRU_HOLD_EFFECT_PLATE, attackerParam = 1),
+        CfruModelledItem("sharpbeak", attackerEffect = CFRU_HOLD_EFFECT_TYPE_BOOST, attackerParam = 2),
+        CfruModelledItem("skyplate", attackerEffect = CFRU_HOLD_EFFECT_PLATE, attackerParam = 2),
+        CfruModelledItem("poisonbarb", attackerEffect = CFRU_HOLD_EFFECT_TYPE_BOOST, attackerParam = 3),
+        CfruModelledItem("toxicplate", attackerEffect = CFRU_HOLD_EFFECT_PLATE, attackerParam = 3),
+        CfruModelledItem("softsand", attackerEffect = CFRU_HOLD_EFFECT_TYPE_BOOST, attackerParam = 4),
+        CfruModelledItem("earthplate", attackerEffect = CFRU_HOLD_EFFECT_PLATE, attackerParam = 4),
+        CfruModelledItem("hardstone", attackerEffect = CFRU_HOLD_EFFECT_TYPE_BOOST, attackerParam = 5),
+        CfruModelledItem("stoneplate", attackerEffect = CFRU_HOLD_EFFECT_PLATE, attackerParam = 5),
+        CfruModelledItem("rockincense", attackerEffect = CFRU_HOLD_EFFECT_TYPE_BOOST, attackerParam = 5),
+        CfruModelledItem("silverpowder", attackerEffect = CFRU_HOLD_EFFECT_TYPE_BOOST, attackerParam = 6),
+        CfruModelledItem("insectplate", attackerEffect = CFRU_HOLD_EFFECT_PLATE, attackerParam = 6),
+        CfruModelledItem("spelltag", attackerEffect = CFRU_HOLD_EFFECT_TYPE_BOOST, attackerParam = 7),
+        CfruModelledItem("spookyplate", attackerEffect = CFRU_HOLD_EFFECT_PLATE, attackerParam = 7),
+        CfruModelledItem("metalcoat", attackerEffect = CFRU_HOLD_EFFECT_TYPE_BOOST, attackerParam = 8),
+        CfruModelledItem("ironplate", attackerEffect = CFRU_HOLD_EFFECT_PLATE, attackerParam = 8),
+        CfruModelledItem("charcoal", attackerEffect = CFRU_HOLD_EFFECT_TYPE_BOOST, attackerParam = 10),
+        CfruModelledItem("flameplate", attackerEffect = CFRU_HOLD_EFFECT_PLATE, attackerParam = 10),
+        CfruModelledItem("mysticwater", attackerEffect = CFRU_HOLD_EFFECT_TYPE_BOOST, attackerParam = 11),
+        CfruModelledItem("splashplate", attackerEffect = CFRU_HOLD_EFFECT_PLATE, attackerParam = 11),
+        CfruModelledItem("seaincense", attackerEffect = CFRU_HOLD_EFFECT_TYPE_BOOST, attackerParam = 11),
+        CfruModelledItem("waveincense", attackerEffect = CFRU_HOLD_EFFECT_TYPE_BOOST, attackerParam = 11),
+        CfruModelledItem("miracleseed", attackerEffect = CFRU_HOLD_EFFECT_TYPE_BOOST, attackerParam = 12),
+        CfruModelledItem("meadowplate", attackerEffect = CFRU_HOLD_EFFECT_PLATE, attackerParam = 12),
+        CfruModelledItem("roseincense", attackerEffect = CFRU_HOLD_EFFECT_TYPE_BOOST, attackerParam = 12),
+        CfruModelledItem("magnet", attackerEffect = CFRU_HOLD_EFFECT_TYPE_BOOST, attackerParam = 13),
+        CfruModelledItem("zapplate", attackerEffect = CFRU_HOLD_EFFECT_PLATE, attackerParam = 13),
+        CfruModelledItem("twistedspoon", attackerEffect = CFRU_HOLD_EFFECT_TYPE_BOOST, attackerParam = 14),
+        CfruModelledItem("mindplate", attackerEffect = CFRU_HOLD_EFFECT_PLATE, attackerParam = 14),
+        CfruModelledItem("oddincense", attackerEffect = CFRU_HOLD_EFFECT_TYPE_BOOST, attackerParam = 14),
+        CfruModelledItem("nevermeltice", attackerEffect = CFRU_HOLD_EFFECT_TYPE_BOOST, attackerParam = 15),
+        CfruModelledItem("icicleplate", attackerEffect = CFRU_HOLD_EFFECT_PLATE, attackerParam = 15),
+        CfruModelledItem("dragonfang", attackerEffect = CFRU_HOLD_EFFECT_TYPE_BOOST, attackerParam = 16),
+        CfruModelledItem("dracoplate", attackerEffect = CFRU_HOLD_EFFECT_PLATE, attackerParam = 16),
+        CfruModelledItem("blackglasses", attackerEffect = CFRU_HOLD_EFFECT_TYPE_BOOST, attackerParam = 17),
+        CfruModelledItem("dreadplate", attackerEffect = CFRU_HOLD_EFFECT_PLATE, attackerParam = 17),
+        CfruModelledItem("pixieplate", attackerEffect = CFRU_HOLD_EFFECT_PLATE, attackerParam = 23)
+    ).associateBy { it.key }
+
+    // ROM-audited per-hack internal ability ID -> canonical Unbound wire ability ID tables.
+    private val radicalRedAbilityIdToWire: Map<Int, Int> = (
+        (cfruAllAttackerWireAbilities + cfruAllDefenderWireAbilities)
+            - setOf(0, 72, 73, 93, 101, 166, 169, 174, 259, 261)
+        ).associateWith { it } + mapOf(
+        38 to 73,   // Dragon's Maw
+        100 to 261, // Solid Rock
+        208 to 72,  // Transistor
+        256 to 259, // Pure Power
+        263 to 101  // Filter
+    )
+    private val gsChroniclesAbilityIdToWire: Map<Int, Int> =
+        ((cfruAllAttackerWireAbilities + cfruAllDefenderWireAbilities) - 0).associateWith { it }
+    private val odysseyAbilityIdToWire: Map<Int, Int> = mapOf(
+        10 to 10, 11 to 11, 18 to 18, 25 to 25, 26 to 26, 37 to 37, 47 to 47, 55 to 55,
+        62 to 62, 65 to 65, 66 to 66, 67 to 67, 68 to 68,
+        74 to 259,  // Pure Power
+        92 to 88,   // Adaptability
+        98 to 85,   // Sniper
+        102 to 82,  // Technician
+        111 to 99,  // Tinted Lens
+        112 to 101, // Filter
+        117 to 261, // Solid Rock
+        137 to 81,  // Multiscale
+        139 to 147, // Flare Boost
+        170 to 148  // Fur Coat
+    )
+
+    // ROM-audited per-hack internal gItems ID -> normalized item key tables.
+    // Radical Red v4.10: 42 verified CFRU hold-effect items (129/72/29/70/71/74/92/112/119);
+    // all 5 incenses (220 Sea param=10; 650/652/653/654 Odd/Rock/Rose/Wave vanilla holdEffect
+    // 57/47/48/52 rather than 129) fail closed.
+    private val radicalRedItemIdToKey: Map<Int, String> = mapOf(
+        186 to "choiceband", 188 to "silverpowder", 199 to "metalcoat", 203 to "softsand",
+        204 to "hardstone", 205 to "miracleseed", 206 to "blackglasses", 207 to "blackbelt",
+        208 to "magnet", 209 to "mysticwater", 210 to "sharpbeak", 211 to "poisonbarb",
+        212 to "nevermeltice", 213 to "spelltag", 214 to "twistedspoon", 215 to "charcoal",
+        216 to "dragonfang", 217 to "silkscarf",
+        490 to "fistplate", 491 to "skyplate", 492 to "toxicplate", 493 to "earthplate",
+        494 to "stoneplate", 495 to "insectplate", 496 to "spookyplate", 497 to "ironplate",
+        498 to "flameplate", 499 to "splashplate", 500 to "meadowplate", 501 to "zapplate",
+        502 to "mindplate", 503 to "icicleplate", 504 to "dracoplate", 505 to "dreadplate",
+        506 to "pixieplate",
+        674 to "muscleband", 675 to "wiseglasses", 676 to "expertbelt", 678 to "lifeorb",
+        696 to "choicespecs", 700 to "eviolite", 711 to "assaultvest"
+    )
+    // GS Chronicles v2.7.6: 20 verified CFRU hold-effect items (29/70/71/74/112 + 14 plates with
+    // holdEffect=72 and exact CFRU type param). All 16 vanilla per-type hold-effect (42..60)
+    // items (199, 203..217), Silver Powder/Sea Incense (param=10), Draco/Dread/Pixie Plate
+    // (param=0), and absent items (Wise Glasses, Expert Belt, 4 incenses) fail closed.
+    private val gsChroniclesItemIdToKey: Map<Int, String> = mapOf(
+        186 to "choiceband", 226 to "choicespecs", 228 to "lifeorb", 231 to "assaultvest",
+        232 to "eviolite",
+        496 to "fistplate", 497 to "skyplate", 498 to "toxicplate", 499 to "earthplate",
+        500 to "stoneplate", 501 to "insectplate", 502 to "spookyplate", 503 to "ironplate",
+        504 to "flameplate", 505 to "splashplate", 506 to "meadowplate", 507 to "zapplate",
+        508 to "mindplate", 509 to "icicleplate", 577 to "muscleband"
+    )
+    private val odysseyItemIdToKey: Map<Int, String> = mapOf(
+        186 to "choiceband", 226 to "choicespecs", 229 to "lifeorb",
+        232 to "assaultvest", 235 to "expertbelt"
+    )
+
+    private enum class CfruHackPolicy(
+        val allowSandWeather: Boolean,
+        val attackerWireAbilities: Set<Int>,
+        val defenderWireAbilities: Set<Int>,
+        val abilityIdToWire: Map<Int, Int>,
+        val allowedItemKeys: Set<String>,
+        val itemIdToKey: Map<Int, String>,
+        val nfeNationalDexIds: Set<Int>
+    ) {
+        // Radical Red v4.10: refuses Iron Fist (30% in RR vs 20% CFRU), Steelworker/Prism Armor/
+        // Shadow Shield (replaced by Zero To Hero / Tablets / Beads of Ruin), and all 5 incenses
+        // (Sea Incense param=10; Odd/Rock/Rose/Wave Incense vanilla holdEffect 57/47/48/52 != 129).
+        RADICAL_RED(
+            allowSandWeather = true,
+            attackerWireAbilities = cfruAllAttackerWireAbilities - setOf(93, 174),
+            defenderWireAbilities = cfruAllDefenderWireAbilities - setOf(166, 169),
+            abilityIdToWire = radicalRedAbilityIdToWire,
+            allowedItemKeys = radicalRedItemIdToKey.values.toSet(),
+            itemIdToKey = radicalRedItemIdToKey,
+            nfeNationalDexIds = gen1To8NfeSpeciesIds
+        ),
+
+        // GS Chronicles v2.7.6: all 49 abilities match Unbound ID-for-ID; admits 20 verified CFRU
+        // hold-effect items (Choice Band/Specs, Life Orb, Assault Vest, Eviolite, Muscle Band, and
+        // 14 Plates with exact type param) and fails closed on vanilla holdEffect (42..60) type
+        // items, absent items, and divergent-param items (Silver Powder/Sea Incense/3 Plates).
+        GS_CHRONICLES(
+            allowSandWeather = true,
+            attackerWireAbilities = cfruAllAttackerWireAbilities,
+            defenderWireAbilities = cfruAllDefenderWireAbilities,
+            abilityIdToWire = gsChroniclesAbilityIdToWire,
+            allowedItemKeys = gsChroniclesItemIdToKey.values.toSet(),
+            itemIdToKey = gsChroniclesItemIdToKey,
+            nfeNationalDexIds = cfruGen8NfeNationalDexIds
+        ),
+
+        // Pokemon Odyssey v4.1: Gen 3 FireRed engine hooks (no Sandstorm Rock SpD boost, no Gen 5+
+        // Lightning Rod immunity, 6 stubbed abilities unused, Gen 3 10%/5% type-boost items, custom
+        // Etrian evolutions -> Eviolite refused). Admits 23 ROM-verified abilities & 5 exact items.
+        POKEMON_ODYSSEY(
+            allowSandWeather = false,
+            attackerWireAbilities = setOf(0, 37, 55, 62, 65, 66, 67, 68, 82, 85, 88, 99, 147, 259),
+            defenderWireAbilities = setOf(0, 10, 11, 18, 25, 26, 47, 81, 101, 148, 261),
+            abilityIdToWire = odysseyAbilityIdToWire,
+            allowedItemKeys = odysseyItemIdToKey.values.toSet(),
+            itemIdToKey = odysseyItemIdToKey,
+            nfeNationalDexIds = emptySet()
+        ),
+
+        // Generic / synthetic CFRU profile (full unbound-cfru.js parity; numeric itemIds refused).
+        GENERIC(
+            allowSandWeather = true,
+            attackerWireAbilities = cfruAllAttackerWireAbilities,
+            defenderWireAbilities = cfruAllDefenderWireAbilities,
+            abilityIdToWire = gsChroniclesAbilityIdToWire,
+            allowedItemKeys = cfruAllItemsByKey.keys,
+            itemIdToKey = emptyMap(),
+            nfeNationalDexIds = cfruGen8NfeNationalDexIds
+        );
+
+        companion object {
+            fun forProfile(profile: RomHackProfile): CfruHackPolicy = when {
+                profile.id.equals("radical_red", ignoreCase = true) -> RADICAL_RED
+                profile.id.equals("gs_chronicles", ignoreCase = true) -> GS_CHRONICLES
+                profile.id.equals("pokemon_odyssey", ignoreCase = true) -> POKEMON_ODYSSEY
+                else -> GENERIC
+            }
+        }
+    }
+
     /** Exact 18 modern types (excludes Stellar and any unknown/custom type). */
     private val modernTypes: Set<PokemonType> = setOf(
         PokemonType.NORMAL, PokemonType.FIGHTING, PokemonType.FLYING, PokemonType.POISON,
@@ -479,17 +816,19 @@ internal object TierBCalcInputs {
         limitations: MutableSet<CalcLimitation>,
         activeRomSha256: String? = null
     ): CalcUnboundOperands? {
+        val cfruPolicy = CfruHackPolicy.forProfile(profile)
         val validated = validateCommon(
             profile = profile,
             request = request,
             maxPower = CFRU_MAX_POWER,
-            allowSandWeather = false,
+            allowSandWeather = cfruPolicy.allowSandWeather,
             allowExpansionModifiers = false,
             isCfru = true,
+            cfruPolicy = cfruPolicy,
             limitations = limitations,
             activeRomSha256 = activeRomSha256
         ) ?: return null
-        val isOdyssey = profile.id.equals("pokemon_odyssey", ignoreCase = true)
+        val isOdyssey = cfruPolicy == CfruHackPolicy.POKEMON_ODYSSEY
         if (!validated.hasFairyType || isOdyssey) {
             if (validated.moveType == PokemonType.FAIRY ||
                 PokemonType.FAIRY in validated.attacker.types ||
@@ -520,43 +859,114 @@ internal object TierBCalcInputs {
             limitations += CalcLimitation.UNREPRESENTABLE_TYPE_NOT_MODELLED
             return null
         }
+
+        // HP-dependent abilities require authoritative curHP on live reads; manual defaults to full HP.
+        val atkAbility = validated.attacker.cfruAbilityWireId
+        val defAbility = validated.defender.cfruAbilityWireId
+        if (request.attacker.origin == CalcInputOrigin.LIVE_READ &&
+            atkAbility in cfruPinchAttackerAbilities &&
+            request.attacker.curHP == null
+        ) {
+            limitations += CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN
+            return null
+        }
+        if (request.defender.origin == CalcInputOrigin.LIVE_READ &&
+            defAbility in cfruFullHpDefenderAbilities &&
+            request.defender.curHP == null
+        ) {
+            limitations += CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN
+            return null
+        }
+
         val weatherCode = when (validated.weather) {
             TierBWeather.NONE -> 0
             TierBWeather.RAIN -> 1
+            TierBWeather.SAND -> 8
             TierBWeather.SUN -> 32
-            TierBWeather.SAND -> {
-                limitations += CalcLimitation.FIELD_CONDITION_NOT_MODELLED
-                return null
-            }
         }
         val screens = (if (validated.isReflect) 1 else 0) + (if (validated.isLightScreen) 2 else 0)
+        val atkItem = validated.attacker.cfruItem
+        val defItem = validated.defender.cfruItem
+        val values = linkedMapOf(
+            "level" to request.attacker.level,
+            "power" to validated.movePower,
+            "category" to if (validated.isPhysical) 0 else 1,
+            "move_type" to moveTypeId,
+            "attack" to validated.attacker.stats.attack,
+            "sp_attack" to validated.attacker.stats.spAttack,
+            "defense" to validated.defender.stats.defense,
+            "sp_defense" to validated.defender.stats.spDefense,
+            "attack_stage" to (validated.attacker.boosts.atk + 6),
+            "sp_attack_stage" to (validated.attacker.boosts.spa + 6),
+            "defense_stage" to (validated.defender.boosts.def + 6),
+            "sp_defense_stage" to (validated.defender.boosts.spd + 6),
+            "attacker_type_1" to atkTypeIds.first(),
+            "attacker_type_2" to atkTypeIds.last(),
+            "defender_type_1" to defTypeIds.first(),
+            "defender_type_2" to defTypeIds.last(),
+            "attacker_status" to if (validated.attacker.burned) 16 else 0,
+            "weather" to weatherCode,
+            "screens" to screens,
+            "critical" to if (request.move.isCrit) 1 else 0,
+            "attacker_ability" to atkAbility,
+            "defender_ability" to defAbility,
+            "attacker_hold_effect" to atkItem.attackerEffect,
+            "defender_hold_effect" to defItem.defenderEffect
+        )
+
+        // gBattleMoves[461] ("Fairy Wind") in Unbound, Radical Red 4.10, and GS Chronicles 2.7.6
+        // carries effect=0 (EFFECT_HIT) alongside a stray secondaryEffectChance=30; fail closed
+        // under Sheer Force rather than assuming whether a build gates on effect vs chance.
+        val normalizedMoveName = validated.moveName.trim().lowercase()
+        if (atkAbility == CFRU_ABILITY_SHEER_FORCE &&
+            ((validated.isHydratedRomPack && validated.moveId == CFRU_FAIRY_WIND_MOVE_ID) ||
+                normalizedMoveName == "fairy wind")
+        ) {
+            limitations += CalcLimitation.TIER_B_MODIFIER_NOT_MODELLED
+            return null
+        }
+
+        if (atkAbility in cfruFlagSensitiveAttackerAbilities ||
+            defAbility in cfruFlagSensitiveDefenderAbilities
+        ) {
+            values["move_flags"] = computeCfruMoveFlags(
+                cfruPolicy = cfruPolicy,
+                isHydratedRomPack = validated.isHydratedRomPack,
+                moveId = validated.moveId,
+                normalizedMoveName = normalizedMoveName,
+                expansionMoveFlags = validated.expansionMoveFlags
+            )
+        }
+        if (atkItem.attackerEffect == CFRU_HOLD_EFFECT_CHOICE ||
+            atkItem.attackerEffect == CFRU_HOLD_EFFECT_PLATE ||
+            atkItem.attackerEffect == CFRU_HOLD_EFFECT_TYPE_BOOST
+        ) {
+            values["attacker_item_param"] = atkItem.attackerParam
+        }
+        if (atkAbility in cfruPinchAttackerAbilities) {
+            values["attacker_pinch_active"] =
+                if (validated.attacker.curHp * 3 <= validated.attacker.maxHp) 1 else 0
+        }
+        if (defAbility in cfruFullHpDefenderAbilities) {
+            values["defender_full_hp"] =
+                if (validated.defender.curHp == validated.defender.maxHp) 1 else 0
+        }
+        if (defItem.defenderEffect == CFRU_HOLD_EFFECT_EVIOLITE) {
+            val canEvolve = resolveCfruDefenderCanEvolve(
+                cfruPolicy = cfruPolicy,
+                isHydratedRomPack = validated.isHydratedRomPack,
+                defenderSpecies = validated.defender.species,
+                defenderTypes = validated.defender.types
+            )
+            if (canEvolve == null) {
+                limitations += CalcLimitation.TIER_B_MODIFIER_NOT_MODELLED
+                return null
+            }
+            values["defender_can_evolve"] = if (canEvolve) 1 else 0
+        }
+
         return CalcUnboundOperands(
-            values = mapOf(
-                "level" to request.attacker.level,
-                "power" to validated.movePower,
-                "category" to if (validated.isPhysical) 0 else 1,
-                "move_type" to moveTypeId,
-                "attack" to validated.attacker.stats.attack,
-                "sp_attack" to validated.attacker.stats.spAttack,
-                "defense" to validated.defender.stats.defense,
-                "sp_defense" to validated.defender.stats.spDefense,
-                "attack_stage" to (validated.attacker.boosts.atk + 6),
-                "sp_attack_stage" to (validated.attacker.boosts.spa + 6),
-                "defense_stage" to (validated.defender.boosts.def + 6),
-                "sp_defense_stage" to (validated.defender.boosts.spd + 6),
-                "attacker_type_1" to atkTypeIds.first(),
-                "attacker_type_2" to atkTypeIds.last(),
-                "defender_type_1" to defTypeIds.first(),
-                "defender_type_2" to defTypeIds.last(),
-                "attacker_status" to if (validated.attacker.burned) 16 else 0,
-                "weather" to weatherCode,
-                "screens" to screens,
-                "critical" to if (request.move.isCrit) 1 else 0,
-                "attacker_ability" to 0,
-                "defender_ability" to 0,
-                "attacker_hold_effect" to 0,
-                "defender_hold_effect" to 0
-            ),
+            values = values,
             attackerName = validated.attacker.name,
             defenderName = validated.defender.name,
             moveName = validated.moveName,
@@ -564,9 +974,125 @@ internal object TierBCalcInputs {
         )
     }
 
+    private fun computeCfruMoveFlags(
+        cfruPolicy: CfruHackPolicy,
+        isHydratedRomPack: Boolean,
+        moveId: Int,
+        normalizedMoveName: String,
+        expansionMoveFlags: Int
+    ): Int {
+        var flags = 0
+        if (isHydratedRomPack) {
+            if (moveId in cfruSheerForceMoveIds) flags = flags or CFRU_MOVE_FLAG_SHEER_FORCE
+            if (moveId in cfruContactMoveIds) flags = flags or CFRU_MOVE_FLAG_CONTACT
+            if (moveId in cfruPunchMoveIds) flags = flags or CFRU_MOVE_FLAG_PUNCH
+            if (moveId in cfruBiteMoveIds) flags = flags or CFRU_MOVE_FLAG_BITE
+            if (moveId in cfruRecoilMoveIds) flags = flags or CFRU_MOVE_FLAG_RECOIL
+            if (moveId in cfruPulseMoveIds) flags = flags or CFRU_MOVE_FLAG_PULSE
+            if (moveId in cfruSoundMoveIds) flags = flags or CFRU_MOVE_FLAG_SOUND
+            if (cfruPolicy == CfruHackPolicy.RADICAL_RED) {
+                if (moveId in radicalRedNoSheerForceMoveIds) {
+                    flags = flags and CFRU_MOVE_FLAG_SHEER_FORCE.inv()
+                }
+                if (moveId == RADICAL_RED_INFERNO_MARCH_ID) {
+                    flags = (flags and CFRU_MOVE_FLAG_CONTACT.inv()) or CFRU_MOVE_FLAG_SHEER_FORCE
+                }
+            }
+        } else {
+            if ((expansionMoveFlags and FLAG_SHEER_FORCE) != 0) flags = flags or CFRU_MOVE_FLAG_SHEER_FORCE
+            if ((expansionMoveFlags and FLAG_CONTACT) != 0) flags = flags or CFRU_MOVE_FLAG_CONTACT
+            if ((expansionMoveFlags and FLAG_PUNCH) != 0) flags = flags or CFRU_MOVE_FLAG_PUNCH
+            if ((expansionMoveFlags and FLAG_BITE) != 0) flags = flags or CFRU_MOVE_FLAG_BITE
+            if (normalizedMoveName in recoilMoveNames) flags = flags or CFRU_MOVE_FLAG_RECOIL
+            if (normalizedMoveName in pulseMoveNames) flags = flags or CFRU_MOVE_FLAG_PULSE
+            if (normalizedMoveName in soundMoveNames) flags = flags or CFRU_MOVE_FLAG_SOUND
+            if (cfruPolicy == CfruHackPolicy.RADICAL_RED &&
+                normalizedMoveName in radicalRedNoSheerForceMoveNames
+            ) {
+                flags = flags and CFRU_MOVE_FLAG_SHEER_FORCE.inv()
+            }
+        }
+        return flags
+    }
+
+    private fun resolveCfruDefenderCanEvolve(
+        cfruPolicy: CfruHackPolicy,
+        isHydratedRomPack: Boolean,
+        defenderSpecies: SpeciesInfo,
+        defenderTypes: List<PokemonType>
+    ): Boolean? {
+        if (cfruPolicy.nfeNationalDexIds.isEmpty()) return null
+        val canonical = SpeciesDatabase.getByName(defenderSpecies.name) ?: return null
+        if (canonical.id !in 1..898 || canonical.id in cfruEvioliteAmbiguousNationalDexIds) return null
+        // On hydrated CFRU ROM packs (or observed-type overrides), regional/alternate forms can
+        // share the base display name; require identical base typing so e.g. Galarian Corsola /
+        // Hisuian Sneasel fail closed instead of inheriting base-form NFE status.
+        val canonicalTypes = listOfNotNull(canonical.type1, canonical.type2)
+        if ((isHydratedRomPack && (defenderSpecies.type1 != canonical.type1 || defenderSpecies.type2 != canonical.type2)) ||
+            defenderTypes != canonicalTypes
+        ) {
+            return null
+        }
+        return canonical.id in cfruPolicy.nfeNationalDexIds
+    }
+
+    private fun resolveCfruAbility(
+        input: CalcPokemonInput,
+        cfruPolicy: CfruHackPolicy,
+        isAttacker: Boolean
+    ): Int? {
+        val allowedWireIds = if (isAttacker) {
+            cfruPolicy.attackerWireAbilities
+        } else {
+            cfruPolicy.defenderWireAbilities
+        }
+        val namedWireId = if (isNeutralAbility(input.ability)) {
+            0
+        } else {
+            cfruWireAbilityByKey[normalizeAbilityKey(input.ability!!)] ?: return null
+        }
+        val numericId = input.abilityId
+        val resolvedWireId = when {
+            numericId == null -> namedWireId
+            numericId == 0 -> if (!isNeutralAbility(input.ability)) return null else 0
+            else -> {
+                val mapped = cfruPolicy.abilityIdToWire[numericId] ?: return null
+                if (!isNeutralAbility(input.ability) && namedWireId != mapped) return null
+                mapped
+            }
+        }
+        return resolvedWireId.takeIf { it in allowedWireIds }
+    }
+
+    private fun resolveCfruItem(
+        input: CalcPokemonInput,
+        cfruPolicy: CfruHackPolicy
+    ): CfruModelledItem? {
+        if (input.itemOutOfDomain) return null
+        val observedId = input.unbound?.partyHeldItemId
+        val inputId = input.itemId
+        if (inputId != null && observedId != null && inputId != observedId) {
+            return null
+        }
+        val numericId: Int? = inputId ?: observedId
+        val namedKey = if (isNoItem(input.item)) null else normalizeItemKey(input.item!!)
+        val resolvedKey = when {
+            numericId == null -> namedKey ?: return cfruNoItem
+            numericId == 0 -> if (namedKey != null) return null else return cfruNoItem
+            else -> {
+                val mappedKey = cfruPolicy.itemIdToKey[numericId] ?: return null
+                if (namedKey != null && namedKey != mappedKey) return null
+                mappedKey
+            }
+        }
+        if (resolvedKey !in cfruPolicy.allowedItemKeys) return null
+        return cfruAllItemsByKey[resolvedKey]
+    }
+
     private enum class TierBWeather { NONE, RAIN, SUN, SAND }
 
     private data class ValidatedParticipant(
+        val species: SpeciesInfo,
         val speciesId: Int,
         val name: String,
         val stats: CalcRawStats,
@@ -576,7 +1102,9 @@ internal object TierBCalcInputs {
         val boosts: StatBlock,
         val burned: Boolean,
         val ability: String,
-        val item: String
+        val item: String,
+        val cfruAbilityWireId: Int = 0,
+        val cfruItem: CfruModelledItem = cfruNoItem
     )
 
     private data class ValidatedCommon(
@@ -588,6 +1116,7 @@ internal object TierBCalcInputs {
         val moveType: PokemonType,
         val isPhysical: Boolean,
         val expansionMoveFlags: Int,
+        val isHydratedRomPack: Boolean,
         val hasFairyType: Boolean,
         val weather: TierBWeather,
         val isReflect: Boolean,
@@ -601,6 +1130,7 @@ internal object TierBCalcInputs {
         allowSandWeather: Boolean,
         allowExpansionModifiers: Boolean,
         isCfru: Boolean,
+        cfruPolicy: CfruHackPolicy? = null,
         limitations: MutableSet<CalcLimitation>,
         activeRomSha256: String? = null
     ): ValidatedCommon? {
@@ -626,6 +1156,7 @@ internal object TierBCalcInputs {
         }
 
         val pack = GameDataPackRegistry.getForProfile(profile, activeRomSha256)
+        val isHydratedRomPack = pack is RuntimeRomDataPack
         val move = pack.getMoveByName(request.move.name)
             ?: return refuse(CalcLimitation.MOVE_NOT_IN_PINNED_DATA)
 
@@ -635,7 +1166,7 @@ internal object TierBCalcInputs {
         // (distinct from National/Expansion IDs), and Odyssey custom moves (>= 355) are refused.
         val normalizedMoveName = move.name.trim().lowercase()
         val expansionMoveFlags = expansionOrdinaryMoveFlagsByName[normalizedMoveName]
-        val allowedMoveIds = if (isCfru && pack is RuntimeRomDataPack) cfruOrdinaryHitMoveIds else ordinaryHitMoveIds
+        val allowedMoveIds = if (isCfru && isHydratedRomPack) cfruOrdinaryHitMoveIds else ordinaryHitMoveIds
         val isOdysseyCustomMove = isCfru &&
             profile.id.equals("pokemon_odyssey", ignoreCase = true) &&
             move.id > ODYSSEY_MAX_AUDITED_MOVE_ID
@@ -653,8 +1184,22 @@ internal object TierBCalcInputs {
             return refuse(CalcLimitation.UNREPRESENTABLE_TYPE_NOT_MODELLED)
         }
 
-        val attacker = validateParticipant(request.attacker, pack, allowExpansionModifiers, limitations)
-        val defender = validateParticipant(request.defender, pack, allowExpansionModifiers, limitations)
+        val attacker = validateParticipant(
+            input = request.attacker,
+            pack = pack,
+            allowExpansionModifiers = allowExpansionModifiers,
+            cfruPolicy = cfruPolicy,
+            isAttacker = true,
+            limitations = limitations
+        )
+        val defender = validateParticipant(
+            input = request.defender,
+            pack = pack,
+            allowExpansionModifiers = allowExpansionModifiers,
+            cfruPolicy = cfruPolicy,
+            isAttacker = false,
+            limitations = limitations
+        )
         if (attacker == null || defender == null) return null
 
         val side = request.field.defenderSide
@@ -667,6 +1212,7 @@ internal object TierBCalcInputs {
             moveType = move.type,
             isPhysical = move.category == MoveCategory.PHYSICAL,
             expansionMoveFlags = expansionMoveFlags ?: 0,
+            isHydratedRomPack = isHydratedRomPack,
             hasFairyType = pack.hasFairyType,
             weather = weather,
             isReflect = side?.isReflect == true,
@@ -678,6 +1224,8 @@ internal object TierBCalcInputs {
         input: CalcPokemonInput,
         pack: com.dualdex.pokemon.GameDataPack,
         allowExpansionModifiers: Boolean,
+        cfruPolicy: CfruHackPolicy?,
+        isAttacker: Boolean,
         limitations: MutableSet<CalcLimitation>
     ): ValidatedParticipant? {
         fun refuse(reason: CalcLimitation): Nothing? {
@@ -746,6 +1294,8 @@ internal object TierBCalcInputs {
 
         val canonicalAbility: String
         val canonicalItem: String
+        var cfruAbilityWireId = 0
+        var cfruItem = cfruNoItem
         if (allowExpansionModifiers) {
             if (input.abilityId != null && input.abilityId != 0) {
                 return refuse(CalcLimitation.TIER_B_MODIFIER_NOT_MODELLED)
@@ -760,6 +1310,13 @@ internal object TierBCalcInputs {
             }
             canonicalItem = canonicalExpansionItem(input.item)
                 ?: return refuse(CalcLimitation.TIER_B_MODIFIER_NOT_MODELLED)
+        } else if (cfruPolicy != null) {
+            cfruAbilityWireId = resolveCfruAbility(input, cfruPolicy, isAttacker)
+                ?: return refuse(CalcLimitation.TIER_B_MODIFIER_NOT_MODELLED)
+            cfruItem = resolveCfruItem(input, cfruPolicy)
+                ?: return refuse(CalcLimitation.TIER_B_MODIFIER_NOT_MODELLED)
+            canonicalAbility = input.ability?.trim().takeUnless { it.isNullOrEmpty() } ?: "None"
+            canonicalItem = input.item?.trim().takeUnless { it.isNullOrEmpty() } ?: "None"
         } else {
             if (!isNeutralAbility(input.ability) || (input.abilityId != null && input.abilityId != 0)) {
                 return refuse(CalcLimitation.TIER_B_MODIFIER_NOT_MODELLED)
@@ -775,6 +1332,7 @@ internal object TierBCalcInputs {
         }
 
         return ValidatedParticipant(
+            species = species,
             speciesId = species.id,
             name = species.name,
             stats = stats,
@@ -784,7 +1342,9 @@ internal object TierBCalcInputs {
             boosts = boosts,
             burned = burned,
             ability = canonicalAbility,
-            item = canonicalItem
+            item = canonicalItem,
+            cfruAbilityWireId = cfruAbilityWireId,
+            cfruItem = cfruItem
         )
     }
 

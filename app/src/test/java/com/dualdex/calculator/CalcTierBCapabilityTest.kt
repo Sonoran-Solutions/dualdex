@@ -308,13 +308,6 @@ class CalcTierBCapabilityTest {
                 baselineRequest.copy(field = CalcFieldInput(weather = "rain")),
                 expectedReason = CalcLimitation.FIELD_CONDITION_NOT_MODELLED
             )
-            if (profile == verifiedCfruProfile) {
-                assertRefused(
-                    profile,
-                    baselineRequest.copy(field = CalcFieldInput(weather = "Sand")),
-                    expectedReason = CalcLimitation.FIELD_CONDITION_NOT_MODELLED
-                )
-            }
             assertRefused(
                 profile,
                 baselineRequest.copy(field = CalcFieldInput(terrain = "Electric")),
@@ -355,18 +348,6 @@ class CalcTierBCapabilityTest {
                 baselineRequest.copy(defender = baselineRequest.defender.copy(item = "Focus Sash")),
                 expectedReason = CalcLimitation.TIER_B_MODIFIER_NOT_MODELLED
             )
-            if (profile == verifiedCfruProfile) {
-                assertRefused(
-                    profile,
-                    baselineRequest.copy(attacker = baselineRequest.attacker.copy(ability = "Huge Power")),
-                    expectedReason = CalcLimitation.TIER_B_MODIFIER_NOT_MODELLED
-                )
-                assertRefused(
-                    profile,
-                    baselineRequest.copy(defender = baselineRequest.defender.copy(item = "Choice Band")),
-                    expectedReason = CalcLimitation.TIER_B_MODIFIER_NOT_MODELLED
-                )
-            }
             assertRefused(
                 profile,
                 baselineRequest.copy(attacker = baselineRequest.attacker.copy(status = "par")),
@@ -1341,5 +1322,245 @@ class CalcTierBCapabilityTest {
                 expectedReason = CalcLimitation.TIER_B_MOVE_NOT_MODELLED
             )
         }
+    }
+
+    @Test
+    fun `CFRU tier-B authorizes modeled abilities items Sand weather move flags and Eviolite with canonical unbound_cfru JSON`() {
+        val sandReq = DamageCalculationRequest(
+            attacker = CalcPokemonInput(
+                species = "Garchomp",
+                level = 50,
+                ability = "Sand Force",
+                item = "Life Orb",
+                curHP = 183
+            ),
+            defender = CalcPokemonInput(
+                species = "Tyranitar",
+                level = 50,
+                ability = "Solid Rock",
+                item = "Assault Vest",
+                curHP = 175
+            ),
+            move = CalcMoveInput("Earth Power"),
+            field = CalcFieldInput(weather = "Sand")
+        )
+        val sandReady = CalcRequestBoundary.build(
+            verifiedCfruProfile,
+            exactTrust(verifiedCfruProfile),
+            sandReq
+        ) as CalcRequestOutcome.Ready
+        assertEquals(CalcRuleset.CFRU_TIER_B, sandReady.verdict.ruleset)
+        assertEquals(CalcSupport.ESTIMATED, sandReady.verdict.support)
+        val cfru = JSONObject(buildCalcRequestJson(sandReady.request)).getJSONObject("unbound")
+        assertEquals(8, cfru.getInt("weather")) // Sand
+        assertEquals(95, cfru.getInt("attacker_ability")) // Sand Force
+        assertEquals(261, cfru.getInt("defender_ability")) // Solid Rock
+        assertEquals(74, cfru.getInt("attacker_hold_effect")) // Life Orb
+        assertEquals(70, cfru.getInt("defender_hold_effect")) // Assault Vest
+        assertFalse(cfru.has("attacker_item_param"))
+        assertFalse(cfru.has("move_flags"))
+
+        // Parameterized Choice Band, Punch/Contact/Sheer Force move flags, and Fluffy defender.
+        val punchReady = CalcRequestBoundary.build(
+            verifiedCfruProfile,
+            exactTrust(verifiedCfruProfile),
+            DamageCalculationRequest(
+                attacker = CalcPokemonInput("Arcanine", ability = "Iron Fist", item = "Choice Band"),
+                defender = CalcPokemonInput("Snorlax", ability = "Fluffy"),
+                move = CalcMoveInput("Fire Punch")
+            )
+        ) as CalcRequestOutcome.Ready
+        val punchCfru = JSONObject(buildCalcRequestJson(punchReady.request)).getJSONObject("unbound")
+        assertEquals(93, punchCfru.getInt("attacker_ability"))
+        assertEquals(161, punchCfru.getInt("defender_ability"))
+        assertEquals(29, punchCfru.getInt("attacker_hold_effect"))
+        assertEquals(0, punchCfru.getInt("attacker_item_param"))
+        // Fire Punch: Sheer Force (1<<0) | Contact (1<<1) | Punch (1<<2) = 7
+        assertEquals(7, punchCfru.getInt("move_flags"))
+
+        // Sound (Punk Rock) & Pulse (Mega Launcher) flags plus Type-boost / Plate param.
+        val soundReady = CalcRequestBoundary.build(
+            verifiedCfruProfile,
+            exactTrust(verifiedCfruProfile),
+            DamageCalculationRequest(
+                attacker = CalcPokemonInput("Sylveon", ability = "Punk Rock", item = "Pixie Plate"),
+                defender = CalcPokemonInput("Dragonite", ability = "Multiscale", curHP = 166),
+                move = CalcMoveInput("Hyper Voice")
+            )
+        ) as CalcRequestOutcome.Ready
+        val soundCfru = JSONObject(buildCalcRequestJson(soundReady.request)).getJSONObject("unbound")
+        assertEquals(246, soundCfru.getInt("attacker_ability"))
+        assertEquals(81, soundCfru.getInt("defender_ability"))
+        assertEquals(72, soundCfru.getInt("attacker_hold_effect")) // Plate
+        assertEquals(23, soundCfru.getInt("attacker_item_param")) // Fairy
+        assertEquals(1 shl 6, soundCfru.getInt("move_flags")) // Sound
+        assertEquals(1, soundCfru.getInt("defender_full_hp"))
+
+        val pulseReady = CalcRequestBoundary.build(
+            verifiedCfruProfile,
+            exactTrust(verifiedCfruProfile),
+            DamageCalculationRequest(
+                attacker = CalcPokemonInput("Blastoise", ability = "Mega Launcher", item = "Choice Specs"),
+                defender = CalcPokemonInput("Chansey", item = "Eviolite"),
+                move = CalcMoveInput("Aura Sphere")
+            )
+        ) as CalcRequestOutcome.Ready
+        val pulseCfru = JSONObject(buildCalcRequestJson(pulseReady.request)).getJSONObject("unbound")
+        assertEquals(127, pulseCfru.getInt("attacker_ability"))
+        assertEquals(29, pulseCfru.getInt("attacker_hold_effect"))
+        assertEquals(1, pulseCfru.getInt("attacker_item_param")) // Specs
+        assertEquals(1 shl 5, pulseCfru.getInt("move_flags")) // Pulse
+        assertEquals(71, pulseCfru.getInt("defender_hold_effect")) // Eviolite
+        assertEquals(1, pulseCfru.getInt("defender_can_evolve")) // Chansey NFE
+
+        // Fully evolved defender with Eviolite emits defender_can_evolve = 0.
+        val feEviolite = CalcRequestBoundary.build(
+            verifiedCfruProfile,
+            exactTrust(verifiedCfruProfile),
+            DamageCalculationRequest(
+                attacker = CalcPokemonInput("Sylveon"),
+                defender = CalcPokemonInput("Dragonite", item = "Eviolite"),
+                move = CalcMoveInput("Moonblast")
+            )
+        ) as CalcRequestOutcome.Ready
+        assertEquals(0, JSONObject(buildCalcRequestJson(feEviolite.request)).getJSONObject("unbound").getInt("defender_can_evolve"))
+
+        // Manual Blaze pinch active when curHP <= maxHp / 3.
+        val pinchReady = CalcRequestBoundary.build(
+            verifiedCfruProfile,
+            exactTrust(verifiedCfruProfile),
+            DamageCalculationRequest(
+                attacker = CalcPokemonInput("Charizard", ability = "Blaze", curHP = 40),
+                defender = CalcPokemonInput("Snorlax", ability = "Shadow Shield", curHP = 100),
+                move = CalcMoveInput("Flamethrower")
+            )
+        ) as CalcRequestOutcome.Ready
+        val pinchCfru = JSONObject(buildCalcRequestJson(pinchReady.request)).getJSONObject("unbound")
+        assertEquals(66, pinchCfru.getInt("attacker_ability"))
+        assertEquals(1, pinchCfru.getInt("attacker_pinch_active"))
+        assertEquals(169, pinchCfru.getInt("defender_ability"))
+        assertEquals(0, pinchCfru.getInt("defender_full_hp"))
+    }
+
+    @Test
+    fun `CFRU tier-B refuses unmodeled modifiers role-mismatched abilities and live HP-conditional abilities lacking curHP`() {
+        // Role-mismatched and unknown abilities fail closed.
+        assertRefused(
+            verifiedCfruProfile,
+            baselineRequest.copy(attacker = baselineRequest.attacker.copy(ability = "Flash Fire")),
+            expectedReason = CalcLimitation.TIER_B_MODIFIER_NOT_MODELLED
+        )
+        assertRefused(
+            verifiedCfruProfile,
+            baselineRequest.copy(defender = baselineRequest.defender.copy(ability = "Huge Power")),
+            expectedReason = CalcLimitation.TIER_B_MODIFIER_NOT_MODELLED
+        )
+        assertRefused(
+            verifiedCfruProfile,
+            baselineRequest.copy(attacker = baselineRequest.attacker.copy(ability = "Intimidate")),
+            expectedReason = CalcLimitation.TIER_B_MODIFIER_NOT_MODELLED
+        )
+        // Conflicting abilityId / ability name or itemId / item name fail closed.
+        assertRefused(
+            verifiedCfruProfile,
+            baselineRequest.copy(attacker = baselineRequest.attacker.copy(ability = "Huge Power", abilityId = 0)),
+            expectedReason = CalcLimitation.TIER_B_MODIFIER_NOT_MODELLED
+        )
+        assertRefused(
+            verifiedCfruProfile,
+            baselineRequest.copy(attacker = baselineRequest.attacker.copy(item = "Life Orb", itemId = 0)),
+            expectedReason = CalcLimitation.TIER_B_MODIFIER_NOT_MODELLED
+        )
+        assertRefused(
+            verifiedCfruProfile,
+            baselineRequest.copy(attacker = baselineRequest.attacker.copy(itemOutOfDomain = true)),
+            expectedReason = CalcLimitation.TIER_B_MODIFIER_NOT_MODELLED
+        )
+
+        // Live read with pinch attacker (Blaze/Torrent/Overgrow/Swarm) or full-HP defender (Multiscale/Shadow Shield)
+        // lacking curHP MUST fail closed with LIVE_PARTICIPANT_STATE_UNKNOWN.
+        val liveCharizardNoHp = CalcPokemonInput(
+            species = "Charizard",
+            level = 50,
+            ability = "Blaze",
+            boosts = StatBlock(),
+            origin = CalcInputOrigin.LIVE_READ,
+            unbound = CalcUnboundParticipant(
+                speciesId = 6,
+                stats = CalcRawStats(104, 98, 120, 129, 105),
+                maxHp = 153,
+                types = listOf(PokemonType.FIRE, PokemonType.FLYING)
+            )
+        )
+        assertRefused(
+            profile = verifiedCfruProfile,
+            input = DamageCalculationRequest(
+                attacker = liveCharizardNoHp,
+                defender = CalcPokemonInput("Snorlax"),
+                move = CalcMoveInput("Flamethrower")
+            ),
+            activeBattle = false,
+            battlePresence = BattlePresence.NOT_OBSERVED,
+            expectedReason = CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN
+        )
+        val liveBlazeWithHp = CalcRequestBoundary.build(
+            profile = verifiedCfruProfile,
+            trust = exactTrust(verifiedCfruProfile),
+            request = DamageCalculationRequest(
+                attacker = liveCharizardNoHp.copy(curHP = 50),
+                defender = CalcPokemonInput("Snorlax"),
+                move = CalcMoveInput("Flamethrower")
+            ),
+            activeBattle = false,
+            battlePresence = BattlePresence.NOT_OBSERVED
+        )
+        assertTrue("Live Blaze with curHP should authorize, got $liveBlazeWithHp", liveBlazeWithHp is CalcRequestOutcome.Ready)
+        assertEquals(
+            1,
+            JSONObject(buildCalcRequestJson((liveBlazeWithHp as CalcRequestOutcome.Ready).request))
+                .getJSONObject("unbound").getInt("attacker_pinch_active")
+        )
+
+        val liveDefenderNoHp = CalcPokemonInput(
+            species = "Dragonite",
+            level = 50,
+            ability = "Shadow Shield",
+            boosts = StatBlock(),
+            origin = CalcInputOrigin.LIVE_READ,
+            unbound = CalcUnboundParticipant(
+                speciesId = 149,
+                stats = CalcRawStats(154, 115, 100, 120, 120),
+                maxHp = 166,
+                types = listOf(PokemonType.DRAGON, PokemonType.FLYING)
+            )
+        )
+        assertRefused(
+            profile = verifiedCfruProfile,
+            input = DamageCalculationRequest(
+                attacker = CalcPokemonInput("Sylveon"),
+                defender = liveDefenderNoHp,
+                move = CalcMoveInput("Moonblast")
+            ),
+            activeBattle = false,
+            battlePresence = BattlePresence.NOT_OBSERVED,
+            expectedReason = CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN
+        )
+        val liveShieldWithHp = CalcRequestBoundary.build(
+            profile = verifiedCfruProfile,
+            trust = exactTrust(verifiedCfruProfile),
+            request = DamageCalculationRequest(
+                attacker = CalcPokemonInput("Sylveon"),
+                defender = liveDefenderNoHp.copy(curHP = 166),
+                move = CalcMoveInput("Moonblast")
+            ),
+            activeBattle = false,
+            battlePresence = BattlePresence.NOT_OBSERVED
+        )
+        assertTrue("Live Shadow Shield with curHP should authorize, got $liveShieldWithHp", liveShieldWithHp is CalcRequestOutcome.Ready)
+        assertEquals(
+            1,
+            JSONObject(buildCalcRequestJson((liveShieldWithHp as CalcRequestOutcome.Ready).request))
+                .getJSONObject("unbound").getInt("defender_full_hp")
+        )
     }
 }

@@ -1408,6 +1408,47 @@ static void test_cfru_live_battle_fixtures(void) {
         CHECK(pokemon_read_enemy_party_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &enemy) == 0);
         CHECK(pokemon_resolve_active_enemy(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &enemy, &info) ==
               ACTIVE_ENEMY_UNKNOWN);
+        /* ...and the lifecycle itself stays UNKNOWN: no player HP overlay, no stat stages. */
+        CHECK(pokemon_read_battle_lifecycle(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &battle) ==
+              BATTLE_LIFECYCLE_UNKNOWN);
+        CHECK(pokemon_read_battle_presence_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg) == 2);
+        CHECK(!pokemon_read_battle_stat_stages_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, 0, stages));
+        CHECK(!pokemon_read_battle_stat_stages_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, 1, stages));
+        CHECK(pokemon_read_player_party_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &player) == 3);
+        CHECK(!player.active_battler_known && player.members[0].current_hp == 200);
+
+        /* 3b. Battle-2 entry: gMain.inBattle is set and the globals already describe the new
+         * battle, but gBattleMons still holds Battle 1's records. A PID or OT ID that does not
+         * match the mapped party record keeps the battle INITIALIZING, so the stale HP (9, vs. party HP 200) and
+         * stale stages are never applied. */
+        for (int stale = 0; stale < 2; stale++) {
+            const uint8_t stale_stages[7] = {6, 6, 6, 6, 6, 6, 6};
+            unbound_setup_base(false);
+            put32(ewram + 0x22B4C, roms[r].captured_flags);
+            if (stale == 0) unbound_battle_mon(0, 0x77777771u, 0xAAAA0001u, 130, 9, 250, 0x14, stale_stages);
+            else unbound_battle_mon(1, 0x44444443u, 0xCCCC0009u, 646, 9, 201, 0x14, stale_stages);
+            pokemon_reader_reset();
+            unbound_load();
+            mem = memory_fixture_ewram(&fixture);
+            CHECK(pokemon_read_battle_lifecycle(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &battle) ==
+                  BATTLE_LIFECYCLE_INITIALIZING);
+            CHECK(pokemon_read_player_party_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &player) == 3);
+            CHECK(!player.active_battler_known && player.members[0].current_hp == 200);
+            CHECK(pokemon_read_enemy_party_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, &enemy) == 0);
+            CHECK(!pokemon_read_battle_stat_stages_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, 0, stages));
+            CHECK(!pokemon_read_battle_stat_stages_gba(memory_fixture_read, &fixture, mem, sizeof(ewram), cfg, 1, stages));
+        }
+
+        /* 3c. The EWRAM-only entry points cannot see gMain.inBattle, so they refuse even a
+         * fully valid captured battle rather than publish stale post-battle gBattleMons. */
+        unbound_setup_base(false);
+        put32(ewram + 0x22B4C, roms[r].captured_flags);
+        pokemon_reader_reset();
+        unbound_load();
+        mem = memory_fixture_ewram(&fixture);
+        CHECK(!pokemon_read_battle_stat_stages(mem, sizeof(ewram), cfg, 0, stages));
+        CHECK(!pokemon_read_battle_stat_stages(mem, sizeof(ewram), cfg, 1, stages));
+        CHECK(pokemon_read_battle_ui_state(mem, sizeof(ewram), cfg) == 0);
         if (roms[r].gid != GAME_UNBOUND) { /* Unbound's own captured double is covered above. */
             unbound_setup_base(true);
             pokemon_reader_reset();

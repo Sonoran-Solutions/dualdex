@@ -873,12 +873,15 @@ class SaveSafetyFaultInjectionTest {
         val exported = ByteArrayOutputStream()
         assertTrue(ssm.exportBatterySave(identity, exported))
         assertArrayEquals(gen2, exported.toByteArray())
+        // Export syncs live SRAM to the canonical file, rotating the prior gen2 into `.bak`.
+        assertArrayEquals(gen2, File(dir, BATTERY_BAK).readBytes())
 
         // `.bak` recovery is SRAM persistence, not a save state, and must keep working.
+        bridge.sram = filled(0x5A)
         assertTrue(canonical.delete())
         assertTrue(ssm.loadBatterySave(identity))
-        assertArrayEquals(gen1, bridge.sram)
-        assertArrayEquals(gen1, canonical.readBytes())
+        assertArrayEquals(gen2, bridge.sram)
+        assertArrayEquals(gen2, canonical.readBytes())
         assertTrue(core.raHardcorePolicy.isHardcoreActive)
     }
 

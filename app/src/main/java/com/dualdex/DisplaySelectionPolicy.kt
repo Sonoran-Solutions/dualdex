@@ -70,8 +70,9 @@ object DisplaySelectionPolicy {
      * Priority:
      * 1. Valid `DISPLAY_CATEGORY_PRESENTATION` display with `displayId != hostDisplayId`
      *    (preferring non-default displays, then lowest `displayId`).
-     * 2. Valid secondary non-default display with `displayId != hostDisplayId`
-     *    (lowest `displayId`).
+     * 2. Valid non-default display, or built-in default display (Display 0) when no
+     *    non-default display exists, with `displayId != hostDisplayId`
+     *    (preferring non-default displays, then lowest `displayId`).
      * 3. `null` (single-screen split fallback).
      */
     fun selectCompanionDisplay(
@@ -93,9 +94,9 @@ object DisplaySelectionPolicy {
             return presentationCandidates.first()
         }
 
-        val secondaryNonDefault = candidates
-            .filter { !it.isDefaultDisplay }
-            .sortedBy { it.displayId }
-        return secondaryNonDefault.firstOrNull()
+        return candidates
+            .filter { !it.isDefaultDisplay || it.isBuiltInDisplay }
+            .sortedWith(compareBy<DisplayDescriptor> { it.isDefaultDisplay }.thenBy { it.displayId })
+            .firstOrNull()
     }
 }

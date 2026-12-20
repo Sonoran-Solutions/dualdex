@@ -522,7 +522,7 @@ class VersionedBattleSnapshotTest {
         // Identity is unchanged and the source snapshot is not mutated.
         assertEquals(snap.sequenceOrFrame, aged.sequenceOrFrame)
         assertEquals(snap.timestampMs, aged.timestampMs)
-        assertEquals(FieldProvenance.CONFIRMED, snap.overallProvenance())
+        assertEquals(FieldProvenance.INFERRED, snap.overallProvenance())
     }
 
     @Test

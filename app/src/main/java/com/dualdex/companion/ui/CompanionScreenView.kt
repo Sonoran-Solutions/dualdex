@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.Rect
 import android.graphics.Typeface
 import android.media.AudioManager
 import android.media.ToneGenerator
@@ -12,6 +13,8 @@ import android.text.TextUtils
 import android.util.Log
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
+import android.view.TouchDelegate
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -19,6 +22,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.content.ContextCompat
 import com.dualdex.R
+import com.dualdex.adaptive.ChromeDensity
 import com.dualdex.adaptive.DisplayLayoutPolicy
 import com.dualdex.companion.CompanionNavigation
 import com.dualdex.companion.CompanionTab
@@ -58,7 +62,9 @@ class CompanionScreenView(
     /** Single-window host only: 1-tap Clamshell ↔ Auto. Null on the external presentation. */
     private val onQuickClamshellToggle: (() -> Unit)? = null,
     /** Single-window host only: opens the full layout-preset picker. */
-    private val onLayoutPresetPickerRequested: (() -> Unit)? = null
+    private val onLayoutPresetPickerRequested: (() -> Unit)? = null,
+    /** STANDARD is the external-presentation shell; the single-window host passes its resolved density. */
+    chromeDensity: ChromeDensity = ChromeDensity.STANDARD
 ) : LinearLayout(context) {
 
     private data class PrimaryDestination(val tab: CompanionTab, val iconRes: Int, val microLabel: String)
@@ -76,6 +82,11 @@ class CompanionScreenView(
     private val contentContainer: FrameLayout
     private val tabButtons = mutableMapOf<CompanionTab, DualDexNavigationItem>()
     private val contextBar: LinearLayout
+    private val navBar: LinearLayout
+    private var closeButton: View? = null
+    private var chromeDensity: ChromeDensity = chromeDensity
+    /** COMPACT only: 48 dp hit rects (in this view's coordinates) of the 32 dp header controls. */
+    private var headerHitRects: List<Rect> = emptyList()
     internal val sheetHeader: View get() = contextBar
     private val profileLabel: TextView
     private val liveIndicator: TextView
@@ -122,9 +133,11 @@ class CompanionScreenView(
     private val guideView: GuideScreenView by lazy { GuideScreenView(context) }
     private var lastGuideRender: CompanionViewModel.GuideRenderSnapshot? = null
     private val calcView: CalcTabScreenView by lazy { CalcTabScreenView(context, viewModel) }
-    private val battleView: BattleConsoleScreenView by lazy {
+    private val battleViewHolder = lazy {
         BattleConsoleScreenView(context, viewModel) { navigateTo(CompanionTab.CALC) }
+            .also { it.setChromeDensity(this.chromeDensity) }
     }
+    private val battleView: BattleConsoleScreenView get() = battleViewHolder.value
     private val docsViewHolder = lazy { DocsScreenView(context, viewModel) }
     private val docsView: DocsScreenView get() = docsViewHolder.value
     private val cheatsView: CheatsScreenView by lazy { CheatsScreenView(context, viewModel) }
@@ -189,34 +202,16 @@ class CompanionScreenView(
         descendantFocusability = ViewGroup.FOCUS_BEFORE_DESCENDANTS
         orientation = VERTICAL
         val navigator = DualDexTheme.isNavigator
-        if (navigator) {
-            // One virtual device: thin shell rim, dark bezel, LCD viewport (#133).
-            val shell = context.dp(DualDexTheme.Control.shellInset)
-            val inset = shell + context.dp(DualDexTheme.Control.bezelInset)
-            background = NavigatorFrameDrawable(shell.toFloat(), context.dp(10).toFloat())
-            setPadding(inset, inset, inset, inset)
-        } else {
-            setBackgroundColor(DualDexTheme.Color.background)
-        }
+        // Shell rim, bezel and bar sizes depend on the chrome density: see applyChromeDensity().
+        if (!navigator) setBackgroundColor(DualDexTheme.Color.background)
 
         contextBar = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            if (navigator) {
-                minimumHeight = context.dp(36)
-                setPadding(context.dp(DualDexTheme.Spacing.compact), 0, context.dp(DualDexTheme.Spacing.compact), context.dp(DualDexTheme.Spacing.tight))
-            } else {
-                setPadding(
-                    context.dp(DualDexTheme.Spacing.section),
-                    context.dp(DualDexTheme.Spacing.compact),
-                    context.dp(DualDexTheme.Spacing.section),
-                    context.dp(DualDexTheme.Spacing.compact)
-                )
-                setBackgroundColor(DualDexTheme.Color.surface)
-            }
+            if (!navigator) setBackgroundColor(DualDexTheme.Color.surface)
         }
         onCloseOrCollapseRequested?.let { close ->
-            contextBar.addView(TextView(context).apply {
+            val button = TextView(context).apply {
                 text = "✕"
                 textSize = 20f
                 gravity = Gravity.CENTER
@@ -224,7 +219,9 @@ class CompanionScreenView(
                 setTextColor(DualDexTheme.Color.textPrimary)
                 isFocusable = true
                 setOnClickListener { close() }
-            }, LayoutParams(context.dp(48), context.dp(48)))
+            }
+            closeButton = button
+            contextBar.addView(button, LayoutParams(context.dp(48), context.dp(48)))
         }
         if (navigator) {
             val brand = DualDexComponents.microLabel(context, "DUALDEX NAV")
@@ -345,20 +342,10 @@ class CompanionScreenView(
         }
         addView(contentContainer)
 
-        val navBar = LinearLayout(context).apply {
+        navBar = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            if (navigator) {
-                setPadding(0, context.dp(DualDexTheme.Spacing.tight), 0, 0)
-            } else {
-                setPadding(
-                    context.dp(DualDexTheme.Spacing.tight),
-                    context.dp(DualDexTheme.Spacing.tight),
-                    context.dp(DualDexTheme.Spacing.tight),
-                    context.dp(DualDexTheme.Spacing.compact)
-                )
-                setBackgroundColor(DualDexTheme.Color.surface)
-            }
+            if (!navigator) setBackgroundColor(DualDexTheme.Color.surface)
         }
         primaryDestinations.forEach { destination ->
             lateinit var navItem: DualDexNavigationItem
@@ -376,6 +363,7 @@ class CompanionScreenView(
         }
         addView(navBar, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
+        applyChromeDensity()
         updateContextBar()
         switchTab(viewModel.selectedTab.value)
     }
@@ -477,9 +465,7 @@ class CompanionScreenView(
             val compact = available > 0 && available < context.dp(DisplayLayoutPolicy.CHROME_COMPACT_MAX_WIDTH_DP)
             if (compact != headerCompact) {
                 headerCompact = compact
-                val shown = if (compact) View.GONE else View.VISIBLE
-                navBrandView?.visibility = shown
-                statusArea.visibility = shown
+                applyBrandAndClockVisibility()
             }
             val condensed = available > 0 && available < context.dp(NARROW_PRESET_LABEL_MAX_WIDTH_DP)
             if (condensed != presetLabelCondensed) {
@@ -489,6 +475,154 @@ class CompanionScreenView(
         }
         // Before the children are measured, so this pass already uses the adapted header.
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+    }
+
+    /**
+     * Re-sizes the shell chrome in place. No child is detached, so the cached Docs WebView and the
+     * active screen survive a density change untouched.
+     */
+    fun setChromeDensity(density: ChromeDensity) {
+        if (density == chromeDensity) return
+        chromeDensity = density
+        applyChromeDensity()
+        if (battleViewHolder.isInitialized()) battleView.setChromeDensity(density)
+    }
+
+    private fun headerControls(): List<View> = listOfNotNull(closeButton, battleIndicator, layoutPresetBtn)
+
+    private fun applyChromeDensity() {
+        val navigator = DualDexTheme.isNavigator
+        val compact = chromeDensity == ChromeDensity.COMPACT
+        val metrics = CompanionChromeMetrics.resolve(chromeDensity, navigator)
+        val tight = context.dp(DualDexTheme.Spacing.tight)
+        val side = context.dp(DualDexTheme.Spacing.compact)
+
+        if (navigator) {
+            // One virtual device: thin shell rim, dark bezel, LCD viewport (#133).
+            val shell = context.dp(metrics.shellInsetDp)
+            val inset = shell + context.dp(metrics.bezelInsetDp)
+            background = NavigatorFrameDrawable(shell.toFloat(), context.dp(if (compact) 4 else 10).toFloat())
+            setPadding(inset, inset, inset, inset)
+        }
+
+        when {
+            compact -> {
+                contextBar.minimumHeight = context.dp(metrics.contextBarHeightDp)
+                contextBar.setPadding(side, 0, side, 0)
+            }
+            navigator -> {
+                contextBar.minimumHeight = context.dp(metrics.contextBarHeightDp)
+                contextBar.setPadding(side, 0, side, tight)
+            }
+            else -> {
+                val section = context.dp(DualDexTheme.Spacing.section)
+                contextBar.minimumHeight = 0
+                contextBar.setPadding(section, side, section, side)
+            }
+        }
+        // COMPACT draws the controls at bar height; updateHeaderTouchTargets() restores 48 dp hits.
+        val controlHeight = context.dp(if (compact) metrics.contextBarHeightDp else DualDexTheme.Spacing.touchTarget)
+        headerControls().forEach { control ->
+            val params = control.layoutParams
+            if (params.height != controlHeight) {
+                params.height = controlHeight
+                control.layoutParams = params
+            }
+        }
+        applyBrandAndClockVisibility()
+
+        val navSide = if (navigator) 0 else tight
+        navBar.setPadding(
+            navSide, context.dp(metrics.navBarTopPaddingDp), navSide, context.dp(metrics.navBarBottomPaddingDp)
+        )
+        val navHeight = context.dp(metrics.navBarHeightDp)
+        val itemVerticalPadding = if (compact) 0 else tight
+        tabButtons.values.forEach { item ->
+            val params = item.layoutParams
+            if (params.height != navHeight) {
+                params.height = navHeight
+                item.layoutParams = params
+            }
+            item.setPadding(tight, itemVerticalPadding, tight, itemVerticalPadding)
+            // A 48 dp item fits icon + label only; the Navigator micro-label (first of three
+            // children) is decorative and TalkBack reads the item's own content description.
+            if (item.childCount == 3) item.getChildAt(0).visibility = if (compact) View.GONE else View.VISIBLE
+        }
+    }
+
+    /** COMPACT never shows the brand or host clock/battery; STANDARD hides them on narrow rails. */
+    private fun applyBrandAndClockVisibility() {
+        val shown = if (headerCompact || chromeDensity == ChromeDensity.COMPACT) View.GONE else View.VISIBLE
+        navBrandView?.visibility = shown
+        statusArea.visibility = shown
+    }
+
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        super.onLayout(changed, l, t, r, b)
+        updateHeaderTouchTargets()
+    }
+
+    /** Extends each 32 dp COMPACT header control to a 48 × 48 dp hit rect, clamped inside this view. */
+    private fun updateHeaderTouchTargets() {
+        if (chromeDensity != ChromeDensity.COMPACT) {
+            if (headerHitRects.isNotEmpty()) {
+                headerHitRects = emptyList()
+                touchDelegate = null
+            }
+            return
+        }
+        val minSize = context.dp(DualDexTheme.Spacing.touchTarget)
+        val controls = headerControls().filter { it.visibility == View.VISIBLE && it.width > 0 && it.height > 0 }
+        val rects = controls.map { control ->
+            Rect().also { rect ->
+                control.getHitRect(rect)
+                rect.offset(contextBar.left, contextBar.top)
+                val growX = (minSize - rect.width()).coerceAtLeast(0)
+                val growY = (minSize - rect.height()).coerceAtLeast(0)
+                rect.inset(-(growX + 1) / 2, -(growY + 1) / 2)
+                if (rect.left < 0) rect.offset(-rect.left, 0)
+                if (rect.top < 0) rect.offset(0, -rect.top)
+                if (rect.right > width) rect.offset((width - rect.right).coerceAtLeast(-rect.left), 0)
+                if (rect.bottom > height) rect.offset(0, (height - rect.bottom).coerceAtLeast(-rect.top))
+            }
+        }
+        if (rects == headerHitRects) return
+        headerHitRects = rects
+        touchDelegate = if (rects.isEmpty()) null
+        else CompositeTouchDelegate(this, rects.mapIndexed { index, rect -> TouchDelegate(rect, controls[index]) })
+    }
+
+    override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+        // Claim only the slop outside the bar; touches on the bar reach the controls directly.
+        // Without this the hosted screen below would consume the press before the delegate sees it.
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN && headerHitRects.isNotEmpty()) {
+            val x = ev.x.toInt()
+            val y = ev.y.toInt()
+            val insideBar = y >= contextBar.top && y < contextBar.bottom
+            if (!insideBar && headerHitRects.any { it.contains(x, y) }) return true
+        }
+        return super.onInterceptTouchEvent(ev)
+    }
+
+    /** [TouchDelegate] holds one target; this routes a gesture to whichever control it started on. */
+    private class CompositeTouchDelegate(
+        host: View,
+        private val delegates: List<TouchDelegate>
+    ) : TouchDelegate(Rect(), host) {
+        private var active: TouchDelegate? = null
+
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                active = delegates.firstOrNull { it.onTouchEvent(event) }
+                return active != null
+            }
+            val target = active ?: return false
+            val handled = target.onTouchEvent(event)
+            if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                active = null
+            }
+            return handled
+        }
     }
 
     fun refreshHomeScreen() {

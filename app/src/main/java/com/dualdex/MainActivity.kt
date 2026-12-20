@@ -771,6 +771,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         val toggled = open != root.sheetOpen
         if (toggled && open) releaseAllEmulationInputs()
         root.applyLayout(layout, open, input)
+        currentCompanionScreenView?.setChromeDensity(layout.chromeDensity)
         root.setBattlePulse(session.battleAutoOpenCoordinator.currentPulseActive(layout.companionHostMode, open))
         lastGeometry = input.geometry
         syncLayoutPresetAction()
@@ -1636,7 +1637,8 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
             onQuickClamshellToggle = {
                 applyLayoutPreset(AdaptivePresetPolicy.quickToggleTarget(settingsManager.userLayoutOverride))
             },
-            onLayoutPresetPickerRequested = ::showLayoutPresetPicker
+            onLayoutPresetPickerRequested = ::showLayoutPresetPicker,
+            chromeDensity = adaptiveRoot?.resolved?.chromeDensity ?: ChromeDensity.COMPACT
         )
         currentCompanionScreenView = companionView
         root.setLocalCompanionView(companionView)

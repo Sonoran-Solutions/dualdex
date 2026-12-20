@@ -4,12 +4,15 @@ import kotlin.math.roundToInt
 
 /** Root-relative pixels. Right and bottom edges are exclusive. */
 data class RectPx(val left: Int, val top: Int, val right: Int, val bottom: Int) {
-    val width get() = (right - left).coerceAtLeast(0)
-    val height get() = (bottom - top).coerceAtLeast(0)
+    val width get() = (right.toLong() - left).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+    val height get() = (bottom.toLong() - top).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
     val area get() = width.toLong() * height
     val isEmpty get() = width == 0 || height == 0
 
-    fun contains(other: RectPx) = left <= other.left && top <= other.top &&
+    val isOrdered get() = left <= right && top <= bottom
+
+    fun contains(other: RectPx) = isOrdered && other.isOrdered &&
+        left <= other.left && top <= other.top &&
         right >= other.right && bottom >= other.bottom
 
     fun intersects(other: RectPx) = intersectionArea(other) > 0
@@ -19,11 +22,14 @@ data class RectPx(val left: Int, val top: Int, val right: Int, val bottom: Int) 
         minOf(right, other.right), minOf(bottom, other.bottom)
     ).area
 
-    /** Clamp both edges independently so exhausted space collapses inside [bounds]. */
-    fun clippedTo(bounds: RectPx) = RectPx(
-        left.coerceIn(bounds.left, bounds.right), top.coerceIn(bounds.top, bounds.bottom),
-        right.coerceIn(bounds.left, bounds.right), bottom.coerceIn(bounds.top, bounds.bottom)
-    )
+    /** Collapse inverted or exhausted spans at their leading edge. */
+    fun clippedTo(bounds: RectPx): RectPx {
+        val maxX = maxOf(bounds.left, bounds.right)
+        val maxY = maxOf(bounds.top, bounds.bottom)
+        val l = left.coerceIn(bounds.left, maxX)
+        val t = top.coerceIn(bounds.top, maxY)
+        return RectPx(l, t, right.coerceIn(l, maxX), bottom.coerceIn(t, maxY))
+    }
 }
 
 data class InsetsPx(val left: Int = 0, val top: Int = 0, val right: Int = 0, val bottom: Int = 0) {
@@ -70,36 +76,41 @@ data class WindowGeometrySnapshot(
     val imeInsets: InsetsPx = InsetsPx.ZERO,
     val fold: FoldSnapshot? = null
 ) {
-    init {
-        require(density.isFinite() && density > 0)
-    }
+    private val effectiveDensity = density.takeIf { it.isFinite() && it > 0f } ?: 1f
 
-    fun dpToPx(dp: Int) = (dp * density).roundToInt()
-    fun pxToDp(px: Int) = px / density
+    fun dpToPx(dp: Int) = (dp * effectiveDensity).roundToInt()
+    fun pxToDp(px: Int) = px / effectiveDensity
 
     val renderSafeRect get() = renderSafeInsets.inset(windowBoundsPx)
     val touchSafeRect get() = touchSafeInsets.inset(windowBoundsPx).clippedTo(renderSafeRect)
     val widthBucket get() = bucket(windowBoundsPx.width)
     val heightBucket get() = bucket(windowBoundsPx.height)
 
-    private fun bucket(px: Int) = when {
-        px < dpToPx(600) -> SizeBucketV2.COMPACT
-        px < dpToPx(840) -> SizeBucketV2.MEDIUM
-        px < dpToPx(1200) -> SizeBucketV2.EXPANDED
-        px < dpToPx(1600) -> SizeBucketV2.LARGE
-        else -> SizeBucketV2.XLARGE
+    private fun bucket(px: Int): SizeBucketV2 {
+        val dp = pxToDp(px)
+        return when {
+            dp < 600f -> SizeBucketV2.COMPACT
+            dp < 840f -> SizeBucketV2.MEDIUM
+            dp < 1200f -> SizeBucketV2.EXPANDED
+            dp < 1600f -> SizeBucketV2.LARGE
+            else -> SizeBucketV2.XLARGE
+        }
     }
 }
 
+enum class LastInputSource { NONE, TOUCH, GAMEPAD }
 enum class TouchControlsPreference { AUTO_LAST_INPUT, ALWAYS, CONTROLLER_ONLY, HYBRID_UTILITY_ONLY }
 
 data class TouchControlsState(
     val preference: TouchControlsPreference = TouchControlsPreference.AUTO_LAST_INPUT,
-    val lastInputWasGamepad: Boolean = false,
+    val lastInput: LastInputSource = LastInputSource.NONE,
     val hasPhysicalGamepad: Boolean = false
 ) {
     val isOverlayVisible get() = when (preference) {
-        TouchControlsPreference.AUTO_LAST_INPUT -> !lastInputWasGamepad && !hasPhysicalGamepad
+        TouchControlsPreference.AUTO_LAST_INPUT -> when (lastInput) {
+            LastInputSource.TOUCH -> true
+            LastInputSource.NONE, LastInputSource.GAMEPAD -> !hasPhysicalGamepad
+        }
         TouchControlsPreference.CONTROLLER_ONLY -> false
         else -> true // Hybrid renders just the utility targets in the same bounds.
     }

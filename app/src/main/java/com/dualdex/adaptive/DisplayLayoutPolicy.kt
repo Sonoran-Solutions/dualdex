@@ -17,6 +17,18 @@ object DisplayLayoutPolicy {
     const val CHROME_COMPACT_MAX_WIDTH_DP = 420
     const val CHROME_COMPACT_MAX_HEIGHT_DP = 440
 
+    /** SD-1: the monitor role applies only to removable displays. */
+    fun resolveTopology(
+        companionDisplayId: Int?,
+        isBuiltInSecondaryDisplay: Boolean,
+        externalMonitorRole: ExternalMonitorRole
+    ): DisplayTopology = when {
+        companionDisplayId == null -> DisplayTopology.SingleWindow
+        isBuiltInSecondaryDisplay || externalMonitorRole == ExternalMonitorRole.COMPANION ->
+            DisplayTopology.ExternalCompanionDisplay(companionDisplayId)
+        else -> DisplayTopology.SingleWindow
+    }
+
     fun resolve(input: AdaptiveLayoutInput): ResolvedAdaptiveLayout = Solver(input).resolve()
 
     private class Solver(val input: AdaptiveLayoutInput) {
@@ -39,21 +51,21 @@ object DisplayLayoutPolicy {
                 return fullscreen(external = true)
             }
 
-            // A real hinge takes priority over presets. Zero-width creases are valid.
             val fold = window.fold
-            if (fold != null && (fold.state == FoldState.HALF_OPENED || fold.isOccluding || fold.isSeparating)) {
+            // Only a physical gap can supersede an explicit preset.
+            if (fold != null && (fold.isOccluding ||
+                    (preset == AUTO && (fold.state == FoldState.HALF_OPENED || fold.isSeparating)))) {
                 val hinge = fold.boundsInRoot
-                if (fold.orientation == FoldOrientation.HORIZONTAL) {
-                    if (hinge.top > safe.top && hinge.bottom < safe.bottom && hinge.top <= hinge.bottom) {
-                        return tabletop(hinge.top, hinge.bottom)
-                    }
-                } else if (bookFits(hinge)) {
-                    return book(hinge)
+                when (fold.orientation) {
+                    FoldOrientation.HORIZONTAL -> if (tabletopFits(hinge)) return tabletop(hinge)
+                    FoldOrientation.VERTICAL -> if (bookFits(hinge)) return book(hinge)
                 }
             }
             if (preset == CLAMSHELL_TABLETOP && safe.height >= px(CLAMSHELL_MIN_SAFE_HEIGHT_DP)) {
                 val y = safe.top + (safe.height - divider) / 2
-                return tabletop(y, y + divider)
+                val hinge = fold?.takeIf { it.orientation == FoldOrientation.HORIZONTAL }?.boundsInRoot
+                    ?.takeIf(::tabletopFits) ?: RectPx(safe.left, y, safe.right, y + divider)
+                return tabletop(hinge)
             }
             if (preset == CREASE_EQUAL_SPLIT) {
                 val x = safe.left + (safe.width - divider) / 2
@@ -63,7 +75,8 @@ object DisplayLayoutPolicy {
             }
             if (preset == GAME_FULLSCREEN) return fullscreen()
 
-            val optInRail = preset == DOCKED_SPLIT && safe.width >= px(if (landscape) 780 else 740)
+            val railThreshold = if (landscape) px(780) else px(420) + divider + px(MIN_COMPANION_RAIL_WIDTH_DP)
+            val optInRail = preset == DOCKED_SPLIT && safe.width >= railThreshold
             if (optInRail || (landscape && safe.width >= px(840) && safe.height >= px(500))) {
                 val desired = when {
                     !landscape || safe.width < px(900) -> MIN_COMPANION_RAIL_WIDTH_DP
@@ -80,17 +93,23 @@ object DisplayLayoutPolicy {
             return if (landscape) fullscreen() else portrait()
         }
 
-        private fun bookFits(hinge: RectPx) = hinge.left <= hinge.right &&
-            hinge.left - safe.left >= px(MIN_COMPANION_RAIL_WIDTH_DP) &&
-            safe.right - hinge.right >= px(MIN_COMPANION_RAIL_WIDTH_DP)
+        private fun tabletopFits(hinge: RectPx) = hinge.isOrdered &&
+            hinge.right > safe.left && hinge.left < safe.right &&
+            hinge.top.toLong() - safe.top >= px(220) &&
+            safe.bottom.toLong() - hinge.bottom >= px(if (input.touch.reservesPortraitDeckSpace) 220 else 300)
+
+        private fun bookFits(hinge: RectPx) = hinge.isOrdered &&
+            hinge.bottom > safe.top && hinge.top < safe.bottom &&
+            hinge.left.toLong() - safe.left >= px(MIN_COMPANION_RAIL_WIDTH_DP) &&
+            safe.right.toLong() - hinge.right >= px(MIN_COMPANION_RAIL_WIDTH_DP)
 
         private fun book(hinge: RectPx) = layout(
             safe.copy(right = hinge.left), DOCKED_RIGHT, safe.copy(left = hinge.right)
         )
 
-        private fun tabletop(top: Int, bottom: Int): ResolvedAdaptiveLayout {
-            val game = safe.copy(bottom = top)
-            val lower = safe.copy(top = bottom)
+        private fun tabletop(hinge: RectPx): ResolvedAdaptiveLayout {
+            val game = safe.copy(bottom = hinge.top)
+            val lower = safe.copy(top = hinge.bottom)
             if (!input.touch.reservesPortraitDeckSpace) return layout(game, DOCKED_BOTTOM, lower)
 
             val deck = controls.clippedTo(lower)
@@ -114,7 +133,7 @@ object DisplayLayoutPolicy {
             val sheet = if (side) safe.copy(left = safe.right - width) else safe
             return layout(
                 safe, if (side) MODAL_SIDE_SHEET else MODAL_FULL_SHEET, sheet,
-                FLOATING_PEEK_PILL, pill(controls)
+                FLOATING_PEEK_PILL, controls
             )
         }
 
@@ -132,7 +151,7 @@ object DisplayLayoutPolicy {
             ) {
                 return layout(game, DOCKED_BOTTOM, lower)
             }
-            if (controller || lower.height < px(48)) return fullscreen()
+            if (controller || lower.height < px(200)) return fullscreen()
 
             val deckHeight = when {
                 wide -> 240
@@ -150,7 +169,7 @@ object DisplayLayoutPolicy {
             val hud = hudMode(middle, portrait = true)
             val floating = hud == FLOATING_PEEK_PILL
             val deck = if (floating) lower else lower.copy(top = lower.top + middle)
-            val band = if (floating) pill(controls.clippedTo(game)) else lower.copy(bottom = deck.top)
+            val band = if (floating) controls.clippedTo(game) else lower.copy(bottom = deck.top)
             return layout(
                 game, MODAL_FULL_SHEET, safe, hud, band,
                 if (wide) CORNER_ANCHORED_BOUNDED else PORTRAIT_DECK, controls.clippedTo(deck)
@@ -165,10 +184,11 @@ object DisplayLayoutPolicy {
             else -> TACTICAL_HUD_2ROW
         }
 
-        private fun pill(bounds: RectPx): RectPx {
+        private fun pill(bounds: RectPx, video: RectPx): RectPx {
             val width = minOf(bounds.width, px(120))
             val left = bounds.left + (bounds.width - width) / 2
-            return RectPx(left, bounds.top, left + width, bounds.top + minOf(bounds.height, px(48)))
+            val top = if (bar > 0) video.top.coerceIn(bounds.top, bounds.bottom) else bounds.top
+            return RectPx(left, top, left + width, top + minOf(bounds.bottom - top, px(48)))
         }
 
         /** Center the status bar and video as one unit, with the bar above the video. */
@@ -211,7 +231,9 @@ object DisplayLayoutPolicy {
                 companionHostMode = mode,
                 companionPaneRect = companion,
                 glanceHudMode = hud,
-                glanceHudRect = hudRect,
+                glanceHudRect = if (hud == FLOATING_PEEK_PILL && hudRect != null && video != null) {
+                    pill(hudRect, video)
+                } else hudRect,
                 touchControlsLayout = resolvedTouch,
                 touchControlsRect = if (resolvedTouch == HIDDEN) null else touchRect,
                 orientationLock = if (external) OrientationPolicy.LOCK_LANDSCAPE else OrientationPolicy.UNLOCKED_USER,

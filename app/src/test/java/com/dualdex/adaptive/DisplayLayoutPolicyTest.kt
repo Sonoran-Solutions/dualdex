@@ -64,7 +64,7 @@ class DisplayLayoutPolicyTest {
             assertEquals(NONE, glanceHudMode)
             assertEquals(HIDDEN, touchControlsLayout)
         }
-        val always = TouchControlsState(TouchControlsPreference.ALWAYS, true, true)
+        val always = TouchControlsState(TouchControlsPreference.ALWAYS, LastInputSource.GAMEPAD, true)
         assertEquals(CORNER_ANCHORED_BOUNDED, resolve(route.copy(touch = always)).touchControlsLayout)
         assertEquals(OrientationPolicy.UNLOCKED_USER, resolve(route.copy(topology = DisplayTopology.SingleWindow)).orientationLock)
     }
@@ -130,7 +130,11 @@ class DisplayLayoutPolicyTest {
             input(720, 1280), input(867, 396), input(933, 624, fold = vertical))) {
             val original = resolve(fixture)
             assertNotEquals(HIDDEN, original.touchControlsLayout)
-            for (pad in listOf(TouchControlsState(lastInputWasGamepad = true), TouchControlsState(hasPhysicalGamepad = true))) {
+            val connected = TouchControlsState(hasPhysicalGamepad = true)
+            val playing = connected.copy(lastInput = LastInputSource.GAMEPAD)
+            assertEquals(original, resolve(fixture.copy(touch = playing.copy(lastInput = LastInputSource.TOUCH))))
+            assertEquals(original, resolve(fixture.copy(touch = playing.copy(hasPhysicalGamepad = false))))
+            for (pad in listOf(connected, playing)) {
                 assertEquals(original.copy(touchControlsLayout = HIDDEN, touchControlsRect = null),
                     resolve(fixture.copy(touch = pad)))
             }
@@ -222,7 +226,8 @@ class DisplayLayoutPolicyTest {
             assertEquals(HIDDEN, touchControlsLayout)
         }
         val flat = horizontal.copy(state = FoldState.FLAT)
-        val manual = resolve(input(704, 852, fold = flat, preset = CLAMSHELL_TABLETOP))
+        assertEquals(resolve(flex), resolve(input(704, 852, fold = flat, preset = CLAMSHELL_TABLETOP)))
+        val manual = resolve(input(704, 852, preset = CLAMSHELL_TABLETOP))
         assertEquals(425, manual.gamePaneRect!!.bottom)
         assertEquals(427, manual.touchControlsRect!!.top)
         val narrow = resolve(input(400, 540, preset = CLAMSHELL_TABLETOP))
@@ -350,5 +355,93 @@ class DisplayLayoutPolicyTest {
                 }
             }
         }
+    }
+
+    @Test fun invalidGeometryCollapsesAndExtremeDimensionsSaturate() {
+        val inverted = RectPx(8, 7, 3, 2)
+        val bounds = rect(10, 10)
+        assertFalse(bounds.contains(inverted))
+        assertFalse(inverted.contains(inverted))
+        assertEquals(RectPx(8, 7, 8, 7), inverted.clippedTo(bounds))
+        assertEquals(RectPx(8, 7, 8, 7), bounds.clippedTo(inverted))
+        val extreme = RectPx(Int.MIN_VALUE, Int.MIN_VALUE, Int.MAX_VALUE, Int.MAX_VALUE)
+        assertEquals(Int.MAX_VALUE, extreme.width)
+        assertEquals(Int.MAX_VALUE, extreme.height)
+        assertEquals(0L, rect(Int.MIN_VALUE, Int.MIN_VALUE).copy(left = 1, top = 1).area)
+    }
+
+    @Test fun densityFallbackAndFractionalBucketBoundary() {
+        val base = input(412, 843)
+        for (density in listOf(0f, -1f, Float.NaN, Float.POSITIVE_INFINITY)) {
+            val geometry = base.geometry.copy(density = density)
+            assertEquals(412f, geometry.pxToDp(412), 0f)
+            assertEquals(resolve(base), resolve(base.copy(geometry = geometry)))
+        }
+        val zoom = WindowGeometrySnapshot(rect(1541, 1542), 2.56875f)
+        assertEquals(SizeBucketV2.COMPACT, zoom.widthBucket)
+        assertEquals(SizeBucketV2.MEDIUM, zoom.heightBucket)
+    }
+
+    @Test fun monitorRoleOnlyAffectsRemovableDisplays() {
+        for (role in ExternalMonitorRole.values()) {
+            assertEquals(DisplayTopology.SingleWindow, DisplayLayoutPolicy.resolveTopology(null, true, role))
+            assertEquals(external, DisplayLayoutPolicy.resolveTopology(1, true, role))
+        }
+        assertEquals(DisplayTopology.ExternalCompanionDisplay(7),
+            DisplayLayoutPolicy.resolveTopology(7, false, ExternalMonitorRole.COMPANION))
+        assertEquals(DisplayTopology.SingleWindow,
+            DisplayLayoutPolicy.resolveTopology(7, false, ExternalMonitorRole.GAME))
+    }
+
+    @Test fun explicitPresetsOverrideContinuousFoldPosture() {
+        for (preset in listOf(GAME_FULLSCREEN, DOCKED_SPLIT, CLAMSHELL_TABLETOP, CREASE_EQUAL_SPLIT)) {
+            val fold = if (preset == CREASE_EQUAL_SPLIT) horizontal else vertical
+            val plain = input(933, 740, preset = preset)
+            for (posture in listOf(fold, fold.copy(state = FoldState.FLAT, isSeparating = true))) {
+                assertEquals(resolve(plain), resolve(plain.copy(geometry = plain.geometry.copy(fold = posture))))
+            }
+        }
+    }
+
+    @Test fun unusableFoldsFallBackToNoFoldLayout() {
+        for (hinge in listOf(RectPx(0, 12, 704, 12), RectPx(0, 700, 704, 701),
+            RectPx(704, 438, 900, 438), RectPx(0, 439, 704, 438), RectPx(500, 438, 100, 438))) {
+            for (preset in listOf(AUTO, CLAMSHELL_TABLETOP)) {
+                assertEquals(resolve(input(704, 852, preset = preset)),
+                    resolve(input(704, 852, fold = horizontal.copy(boundsInRoot = hinge), preset = preset)))
+            }
+        }
+        for (hinge in listOf(RectPx(466, 624, 467, 800), RectPx(466, 600, 467, 20))) {
+            assertEquals(resolve(input(933, 624)), resolve(input(933, 624, fold = vertical.copy(boundsInRoot = hinge))))
+        }
+        val short = input(704, 737, fold = horizontal)
+        assertEquals(TABLETOP_SPLIT_DECK, resolve(short).touchControlsLayout)
+        assertEquals(resolve(input(704, 737).copy(touch = controller)), resolve(short.copy(touch = controller)))
+        assertEquals(438, resolve(input(704, 738, fold = horizontal).copy(touch = controller)).gamePaneRect!!.bottom)
+    }
+
+    @Test fun tabletopUsesRootHingeAndClipsPillToInsetDeck() {
+        val window = WindowGeometrySnapshot(rect(704, 852), 1f,
+            InsetsPx(10, 24, 10, 16), InsetsPx(32, 30, 32, 354), fold = horizontal)
+        with(resolve(AdaptiveLayoutInput(window, core = CorePresentationSpec.GBA(true)))) {
+            assertEquals(RectPx(10, 24, 694, 438), gamePaneRect)
+            assertEquals(RectPx(32, 438, 672, 498), touchControlsRect)
+            assertEquals(FLOATING_PEEK_PILL, glanceHudMode)
+            assertEquals(RectPx(292, 438, 412, 486), glanceHudRect)
+        }
+    }
+
+    @Test fun portraitDeckAndRailRequireUsableSpaceAndPillsClearStatusBar() {
+        assertEquals(rect(360, 459), resolve(input(360, 459, true)).gamePaneRect)
+        val deck = resolve(input(360, 460, true))
+        assertEquals(PORTRAIT_DECK, deck.touchControlsLayout)
+        assertEquals(200, deck.touchControlsRect!!.height)
+        for (layout in listOf(deck, resolve(input(867, 396, true)), resolve(input(400, 800, true, preset = GAME_FULLSCREEN)))) {
+            assertEquals(FLOATING_PEEK_PILL, layout.glanceHudMode)
+            assertEquals(layout.videoViewportRect!!.top, layout.glanceHudRect!!.top)
+            assertTrue(layout.glanceHudRect.top >= 20)
+        }
+        assertNotEquals(DOCKED_RIGHT, resolve(input(741, 832, preset = DOCKED_SPLIT)).companionHostMode)
+        assertEquals(420, resolve(input(742, 832, preset = DOCKED_SPLIT)).gamePaneRect!!.width)
     }
 }

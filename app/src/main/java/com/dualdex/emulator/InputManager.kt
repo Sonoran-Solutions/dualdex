@@ -100,6 +100,8 @@ class InputManager {
         ControllerInputRouter.setPhysicalMask(currentMask or touchMask)
     }
 
+    internal fun handlesKey(keyCode: Int) = triggerFor(keyCode) != null || mapKeyCodeToMask(keyCode) != 0
+
     fun onKeyDown(keyCode: Int, repeatCount: Int = 0): Boolean {
         triggerFor(keyCode)?.let {
             // OS auto-repeat is consumed without touching state, so a repeat that arrives after

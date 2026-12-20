@@ -2,11 +2,16 @@ package com.dualdex.companion
 
 import android.app.Presentation
 import android.content.Context
+import android.net.Uri
 import android.os.Bundle
 import android.view.Display
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.View
 import android.view.ViewGroup
-import android.net.Uri
 import com.dualdex.companion.ui.CompanionScreenView
+import com.dualdex.emulator.InputOwnershipRouter
+import com.dualdex.emulator.InputOwnershipState
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collectLatest
 
@@ -19,6 +24,10 @@ class CompanionPresentation(
     context: Context,
     display: Display,
     private val viewModel: CompanionViewModel,
+    private val router: InputOwnershipRouter,
+    private val ownership: (View?) -> InputOwnershipState,
+    private val onFocusChanged: (Boolean) -> Unit,
+    private val onBack: () -> Unit,
     private val onOpenRomRequested: (() -> Unit)? = null,
     private val onShaderChanged: ((com.dualdex.emulator.ShaderFilter) -> Unit)? = null,
     private val onSpeedChanged: ((Int) -> Unit)? = null,
@@ -32,8 +41,23 @@ class CompanionPresentation(
     private val onVisualStyleChanged: (() -> Unit)? = null
 ) : Presentation(context, display) {
 
-    private var companionScreenView: CompanionScreenView? = null
+    var companionScreenView: CompanionScreenView? = null
+        private set
     private val presentationScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean =
+        router.onKeyEvent(event, ownership(currentFocus)) || super.dispatchKeyEvent(event)
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean =
+        router.onGenericMotionEvent(event, ownership(currentFocus)) || super.dispatchGenericMotionEvent(event)
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        onFocusChanged(hasFocus)
+    }
+
+    @Deprecated("Forward legacy Presentation Back to the activity dispatcher")
+    override fun onBackPressed() = onBack()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -89,6 +113,7 @@ class CompanionPresentation(
     }
 
     override fun onStop() {
+        onFocusChanged(false)
         companionScreenView?.release()
         super.onStop()
         // MainActivity reconstructs this Presentation before any future show().

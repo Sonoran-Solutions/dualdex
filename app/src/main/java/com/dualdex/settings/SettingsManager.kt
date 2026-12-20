@@ -10,6 +10,8 @@ import com.dualdex.retroachievements.RaHardcorePolicy
 /** When the on-screen touch controls are shown (#153). */
 enum class TouchOverlayMode(val label: String) { AUTO("Auto"), ALWAYS("Always"), NEVER("Never") }
 
+enum class CompanionToggleShortcut { L3, R3, OFF }
+
 /** What the physical L2/R2 triggers do (#14). */
 enum class TriggerShortcutMode(val label: String) {
     QUICK_SAVE_LOAD("Quick Save / Load"),
@@ -179,6 +181,17 @@ open class SettingsManager(private val prefs: SharedPreferences) {
         if (!prefs.contains(KEY_SWAP_AB)) e.putBoolean(KEY_SWAP_AB, swapABByDefault(manufacturer, brand, model))
         e.apply()
     }
+
+    var isAutoPauseOnModalOverlayEnabled: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_PAUSE_MODAL, true)
+        set(value) = editIfWritable { putBoolean(KEY_AUTO_PAUSE_MODAL, value) }
+
+    var companionToggleShortcut: CompanionToggleShortcut
+        get() {
+            val stored = prefs.getString(KEY_COMPANION_SHORTCUT, null)
+            return CompanionToggleShortcut.values().firstOrNull { it.name == stored } ?: CompanionToggleShortcut.L3
+        }
+        set(value) = editIfWritable { putString(KEY_COMPANION_SHORTCUT, value.name) }
 
     var touchOverlayMode: TouchOverlayMode
         get() = TouchOverlayMode.values().firstOrNull { it.name == prefs.getString(KEY_TOUCH_OVERLAY, null) }
@@ -406,6 +419,8 @@ open class SettingsManager(private val prefs: SharedPreferences) {
 
         private const val KEY_SWAP_AB = "key_swap_ab"
         private const val KEY_SWAP_AB_MIGRATED = "key_swap_ab_device_default_applied"
+        private const val KEY_AUTO_PAUSE_MODAL = "auto_pause_modal_overlay"
+        private const val KEY_COMPANION_SHORTCUT = "companion_toggle_shortcut"
         private const val KEY_TOUCH_OVERLAY = "key_touch_overlay_mode"
         private const val KEY_ROM_SPEED_PREFIX = "key_rom_speed_"
         private const val KEY_TRIGGER_MODE = "key_trigger_shortcut_mode"

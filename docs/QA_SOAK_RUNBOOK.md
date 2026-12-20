@@ -32,16 +32,39 @@ Follow these steps strictly in order. They condense [THOR_HARDWARE_ACCEPTANCE.md
    If the certificate SHA-256 values differ, **stop**. Do not uninstall. Ask the owner how to proceed.
 3. **Flush live state.** Pause emulation normally, or exit DualDex normally, so battery saves and auto-resume files are written.
 4. **Export in-app.** Run **More → Saves → Export / Backup All Saves**. This only covers canonical `saves_v2/` `.sav`/`.state` files, so also complete step 5.
-5. **Pull private and external saves off-device and hash them.** On debuggable builds:
+5. **Pull private and external saves off-device and hash every file.** This step needs a debuggable installed build (see the note below). `run-as` starts in the app's data directory, so every path is relative to it. The scripts are fed to the device shell on stdin, and `shell -T` disables the pty, so quoting survives and the tar stream stays binary-safe. Device stderr is discarded so it cannot corrupt the stream, and only paths that exist are archived.
    ```bash
-   mkdir -p backup && cd backup
-   for d in saves_v2 saves saves_fallback save_staging; do
-     adb -s <serial> exec-out run-as com.dualdex tar -cf - -C files "$d" > "$d.tar" || echo "MISSING $d"
-   done
-   sha256sum *.tar > manifest.sha256
+   mkdir -p backup/private && cd backup
+   # Paths to protect: legacy and canonical save trees plus the legacy save catalog.
+   printf '%s\n' 'SAVE_PATHS=""' \
+     'for x in files/saves_v2 files/saves files/saves_fallback files/save_staging shared_prefs/dualdex_legacy_catalog.xml; do' \
+     '  [ -e "$x" ] && SAVE_PATHS="$SAVE_PATHS $x"' \
+     'done' > save-paths.sh
+   # Device-side per-file manifest, reused after install and on failure (section 4.2).
+   { cat save-paths.sh; echo '[ -n "$SAVE_PATHS" ] && find $SAVE_PATHS -type f -exec sha256sum {} + 2>/dev/null'; } > device-manifest.sh
+
+   # 5a. Stream only the existing paths and extract them locally into private/.
+   { cat save-paths.sh; echo '[ -n "$SAVE_PATHS" ] && tar -cf - $SAVE_PATHS 2>/dev/null'; } \
+     | adb -s <serial> shell -T run-as com.dualdex sh -s | tar -xf - -C private
+
+   # 5b. Host manifest of the extracted copy, with the leading ./ removed so paths match the device.
+   (cd private && find . -type f -exec sha256sum {} + | sed 's|  \./|  |') | LC_ALL=C sort > manifest.sha256
+
+   # 5c. Device manifest of the live files, sorted on the host with the same collation.
+   adb -s <serial> shell -T run-as com.dualdex sh -s < device-manifest.sh | LC_ALL=C sort > device-manifest.sha256
+
+   # 5d. Both manifests list "<sha256>  files/..." or "<sha256>  shared_prefs/..." and must be identical.
+   diff -u manifest.sha256 device-manifest.sha256 && wc -l manifest.sha256
    ```
-   Also pull any SAF save mirror, share folder, and ROM-adjacent `.sav` files with `adb -s <serial> pull`, then hash them. Compare member hashes against `adb -s <serial> shell sha256sum` on the device. If scoped storage prevents a complete backup, **stop** and ask the owner.
-6. **Install in place only:** `adb -s <serial> install -r <candidate.apk>`. Never uninstall and never clear data. Re-hash the private save directories and compare them against the pre-install manifest before you launch a game.
+   Any `diff` output means the copy is incomplete or the files changed while you copied them: flush state again (step 3) and repeat step 5. If the line count is 0 but you expect private saves, **stop**. When none of the paths exist, the host `tar` prints `This does not look like a tar archive`; that is expected only in this empty case. Also pull any SAF save mirror, share folder, and ROM-adjacent `.sav` files with `adb -s <serial> pull`, then hash them per file with `sha256sum`. If scoped storage prevents a complete backup, **stop** and ask the owner.
+
+   > **Release-signed and RC builds:** `run-as com.dualdex` only works when the *installed* build is debuggable. On a non-debuggable release or RC build, steps 5a–5d cannot read `files/saves/`, `files/saves_fallback/`, `files/save_staging/` or `shared_prefs/dualdex_legacy_catalog.xml`, and the in-app export from step 4 covers only `saves_v2/`. If private legacy saves may exist outside that `saves_v2/` ZIP export (for example from an older install that used the legacy save paths), **stop** and ask the owner before installing anything.
+6. **Install in place only:** `adb -s <serial> install -r <candidate.apk>`. Never uninstall and never clear data. Before you launch a game, re-run the per-file device check and compare it against the pre-install manifest:
+   ```bash
+   adb -s <serial> shell -T run-as com.dualdex sh -s < device-manifest.sh | LC_ALL=C sort > post-install-manifest.sha256
+   diff -u manifest.sha256 post-install-manifest.sha256 && echo "save manifest unchanged"
+   ```
+   Any difference is a **BLOCKER** (see §4.1): do not launch a game, and restore from `backup/private` with the owner.
 7. **Record the build** in the run log: APK SHA-256 (`sha256sum <candidate.apk>`), source commit, `versionName`/`versionCode`, and signer digest.
 
 ### 1.2 ADB preflight & bounded inspection commands
@@ -72,7 +95,16 @@ sample() {  # one bounded snapshot; each command times out after 20 s
 for i in $(seq 1 13); do sample; sleep 300; done   # finite: 13 samples over about 65 min
 ```
 
-`gfxinfo` measures companion/UI (HWUI) jank only. GBA frame pacing comes from DualDex's opt-in diagnostics, `debug.dualdex.ffdiag`, which is described in [ROM_SESSION_HARDWARE_ACCEPTANCE.md](ROM_SESSION_HARDWARE_ACCEPTANCE.md#owner-rc-repetition-and-remaining-soak-procedure). Turn it off again (`setprop debug.dualdex.ffdiag 0`, then restart the process) when you finish.
+`gfxinfo` measures companion/UI (HWUI) jank only. GBA frame pacing comes from DualDex's opt-in diagnostics, `debug.dualdex.ffdiag`, which is described in [ROM_SESSION_HARDWARE_ACCEPTANCE.md](ROM_SESSION_HARDWARE_ACCEPTANCE.md#owner-rc-repetition-and-remaining-soak-procedure). `FastForwardDiagnostics` reads the property **once per process start**, and only in a debuggable build, so turn it on before the process starts:
+
+1. Flush any active save (pause or exit normally, as in §1.1 step 3).
+2. `adb -s <serial> shell setprop debug.dualdex.ffdiag 1`
+3. Launch a fresh `com.dualdex` process. If DualDex is still running, exit it normally first; do not force-stop it with an unsaved session.
+4. Confirm that `DualDexFFDiag` summary lines (about one per second, with `speed=` and `effFPS=`) appear in the log capture below.
+
+When you finish, run `adb -s <serial> shell setprop debug.dualdex.ffdiag 0` and restart the process again.
+
+> **Release-signed RC builds** (`isDebuggable = false`): `FastForwardDiagnostics` is inert, so no `DualDexFFDiag` lines appear whatever the property says. Missing FFDiag output on such a build is expected and does **not** block RC sign-off. Record frame pacing, audio smoothness and black-screen checks as operator observations instead: watch for visible stutter or judder during overworld scrolling and battle animations, note any audio crackle, dropout or lingering silence, and note every black or frozen frame on either display, each with a UTC timestamp. Mark the frame-pacing exit criterion in §2 as `observed (no FFDiag, release build)`, and if a numeric pacing check is required, repeat it on a debuggable build with the same source commit.
 
 **Bounded log capture.** Use one of the following, never both at once.
 
@@ -80,11 +112,15 @@ for i in $(seq 1 13); do sample; sleep 300; done   # finite: 13 samples over abo
 # Device-side: 65-minute cap, 4 x 2 MiB rotating files (8 MiB maximum)
 timeout 3900 adb -s <serial> logcat -b crash,main,system -v threadtime \
   -f /sdcard/Download/dualdex-soak.log -r 2048 -n 4 \
-  AndroidRuntime:E ActivityManager:W DEBUG:F libc:F DualDex:I DualDexEmu:I DualDexFFDiag:I '*:S'
+  AndroidRuntime:E ActivityManager:W DEBUG:F libc:F DualDex:I DualDexEmu:I DualDexFFDiag:I \
+  DualDex_Companion:W DualDex_MoveSelect:I DualDex_JNI:W DualDexAudio:W \
+  RomSessionManager:I SaveStateManager:W AtomicSaveFile:W LibretroCoordinator:W '*:S'
 
 # Host-side: 65-minute cap and 16 MiB size cap
 timeout 3900 adb -s <serial> logcat -b crash,main,system -v threadtime \
-  AndroidRuntime:E ActivityManager:W DEBUG:F libc:F DualDex:I DualDexEmu:I '*:S' \
+  AndroidRuntime:E ActivityManager:W DEBUG:F libc:F DualDex:I DualDexEmu:I DualDexFFDiag:I \
+  DualDex_Companion:W DualDex_MoveSelect:I DualDex_JNI:W DualDexAudio:W \
+  RomSessionManager:I SaveStateManager:W AtomicSaveFile:W LibretroCoordinator:W '*:S' \
   | head -c 16777216 > soak.log
 ```
 
@@ -94,7 +130,7 @@ Watch for these signals: `FATAL EXCEPTION` (crash), `ANR in com.dualdex` (Activi
 
 ## 2. AYN Thor pre-beta soak (gate `F1`)
 
-**Setup:** complete §1 first. Use a verified ROM (H&S 2.0.5 is the primary ROM; vanilla FireRed and Emerald are the baselines) and a test save or safe checkpoint. Charge the device, set screen timeout as needed, and start the bounded log capture and the 5-minute sampler. Write down the exact wall-clock start time.
+**Setup:** complete §1 first. Use a verified ROM (H&S 2.0.5 is the primary ROM; vanilla FireRed and Emerald are the baselines) and a test save or safe checkpoint. On a debuggable build, flush any active save, run `adb -s <serial> shell setprop debug.dualdex.ffdiag 1`, and only then launch a fresh `com.dualdex` process (§1.2); the property is read once per process start. On a release-signed RC build, skip this and use the observation fallback in §1.2. Charge the device, set screen timeout as needed, and start the bounded log capture and the 5-minute sampler. Write down the exact wall-clock start time.
 
 **The run must be ≥ 60 minutes of continuous real play.** Mixed or interrupted sessions do not count; the earlier ~37-minute mixed session is why `F1` is still open. Spread these actions across the run:
 
@@ -104,7 +140,7 @@ Watch for these signals: `FATAL EXCEPTION` (crash), `ANR in com.dualdex` (Activi
 | T2 | Audio continuity | Listen during overworld, battle, fast-forward and tab switches | No dropouts, crackle or lingering silence after resume (a listener observation) |
 | T3 | Physical controls | D-Pad, stick, A/B, L1/R1, Start/Select; X/Y turbo | Every input registers once. Turbo works. No stuck or repeated keys |
 | T4 | L2/R2 shortcuts | Quick Save / Load (default); also cycle Speed Down/Up and Hold Slow/Fast | The action happens once per press. Quick Load refuses stale-ROM saves. No input leaks into the game |
-| T5 | Fast-forward and rewind chords | `Select + R1` toggle; `Select + L1` rewind if enabled | Real speed changes (check `speed=` in FFDiag). State feedback is shown |
+| T5 | Fast-forward and rewind chords | `Select + R1` toggle; `Select + L1` rewind if enabled | Real speed changes (check `speed=` in FFDiag on debuggable builds; observe visibly on release builds). State feedback is shown |
 | T6 | Companion tabs | Party, Battle, Map, Calc and PC Box during play; repeated battle entry and exit | Data stays fresh and correct. Battle data clears after battle. No stalls |
 | T7 | Sleep / wake / lock screen | At least 3× power-button sleep, lock-screen unlock and resume; lid/fold where the hardware allows | Both displays recover. Restore Companion works if needed. The game resumes paused or live as designed |
 | T8 | Save round-trip | Battery save in-game, save-state slot create and load, quick save and load | Loading restores the expected scene. The save SHA-256 changes only when it should |
@@ -115,7 +151,7 @@ Watch for these signals: `FATAL EXCEPTION` (crash), `ANR in com.dualdex` (Activi
 - 0 crashes, 0 ANRs, 0 native tombstones for `com.dualdex`
 - 0 `GL surface DESTROYED` lines outside an intentional app exit or process kill
 - No upward PSS trend across the 5-minute `meminfo` samples. Record the first, last and peak TOTAL PSS. No numeric threshold is documented, so report the trend, not a verdict
-- Frame pacing near the GBA's 59.73 fps at 1× (from FFDiag), with no sustained audio underruns
+- Frame pacing near the GBA's 59.73 fps at 1× (from FFDiag on debuggable builds, or recorded operator observations on release-signed RC builds per §1.2), with no sustained audio underruns
 - Thermal status recorded at every sample; any throttling noted with its timestamp
 - Every T1–T9 row PASS
 
@@ -152,11 +188,25 @@ Copy this template into the tracking issue ([#168](https://github.com/Sonoran-So
 
 The result vocabulary matches [THOR_HARDWARE_ACCEPTANCE.md §5](THOR_HARDWARE_ACCEPTANCE.md#5-test-matrix): `PASS`, `PARTIAL`, `FAIL`, `BLOCKED`, `NOT_RUN`, `N/A`.
 
+### 2.2 Remaining Thor §5 / §8 checks outside the soak
+
+`F1` alone does not lift **HOLD**. [THOR_HARDWARE_ACCEPTANCE.md §8](THOR_HARDWARE_ACCEPTANCE.md#8-remaining-owner--hardware-actions-under-hold) also requires every unverified §5 row and subcheck. Run these on the same candidate build, outside the continuous soak window (they interrupt play), and record them with the §2.1 vocabulary:
+
+| §5 row | Check | Pass criteria |
+|---|---|---|
+| `B2` | Bottom-screen touch isolation | Tapping, dragging and multi-touching anywhere on the bottom (companion) display never injects game input |
+| `A4` / `E3` | Full device **reboot** + Continue | Beyond the T9 `am kill`: save, reboot the Thor (`adb -s <serial> reboot` or the power menu), relaunch DualDex and choose Continue. The session resumes with no lost progress and both displays come back correctly. Also repeat background/resume and suspend/wake several times |
+| `D2` | Trainer and Doubles battles | Enter at least one trainer Singles battle and one Doubles battle. Switch-ins, HP and stat stages track correctly, battle data clears after battle, and no false Magic Room appears on a fresh battle |
+| `D3` | Live Calculator supported vs refused | Supported Singles shapes for the profile use the live participants and field. Unsupported or ambiguous shapes (for example Doubles outside the H&S admitted subset, unmodelled field effects) show a refusal rather than a number |
+| `E5` | Save/load during fast-forward; failed-ROM recovery | Quick Save and Quick Load while fast-forward is active restore the expected scene. Opening a ROM whose storage permission was revoked, or that was moved, shows a recoverable error and returns to the frontend without a crash |
+| `G1` | Cheat gating (#17) | No built-in cheat is offered as trusted for H&S 2.0.5. Do not apply unsafe cheats to real saves |
+| Baselines | Vanilla FireRed and Emerald sanity runs | A short session on each covering T1, T3, T6 and a save round-trip, compared with the H&S run, as planned in §8 item 3 |
+
 ---
 
 ## 3. Adaptive hardware acceptance matrix
 
-This matrix comes from [SINGLE_SCREEN_ADAPTIVE_PLAN.md §6.2](SINGLE_SCREEN_ADAPTIVE_PLAN.md#62-mandatory-device-interruption--performance-acceptance-matrix). Run each row with a verified ROM, live audio and an active battle where the row calls for one. Unless a row says otherwise, these pass criteria apply to every row:
+This matrix comes from [SINGLE_SCREEN_ADAPTIVE_PLAN.md §6.2](SINGLE_SCREEN_ADAPTIVE_PLAN.md#62-mandatory-device-interruption--performance-acceptance-matrix). The plan's device and API matrix runs from an **API 28 legacy baseline** (the app's `minSdk 28`) through API 35 (enforced edge-to-edge) and API 36/37 (§3.7). On at least one API 28 device or emulator image, repeat a P1/P2 and T-1 subset plus L-1. Run each row with a verified ROM, live audio and an active battle where the row calls for one. Unless a row says otherwise, these pass criteria apply to every row:
 
 - **G-a.** The game keeps running with no reset back to the title or a save. Audio continues, and SRAM and progress are intact.
 - **G-b.** No `GL surface DESTROYED` line appears for in-place transitions (rotation, fold, resize, density change). There is exactly one emulation loop; to check, the game speed must not double after the transition.
@@ -215,15 +265,15 @@ Record `adb -s <serial> shell dumpsys window displays | head -n 60` before and a
 |---|---|---|
 | A-1 | `1.3×` font scale | `adb -s <serial> shell settings put system font_scale 1.3`, then afterwards restore the value recorded in §1.2. Every companion tab stays usable in `320 dp` rails and `340 dp` short panes, with no clipped or truncated labels hiding meaning |
 | A-2 | Touch targets | Every interactive control is ≥ `48 dp` (check with the Accessibility Scanner or layout bounds) |
-| A-3 | TalkBack | Turn TalkBack on in Settings. Focus moves through companion tabs in a logical order. The Battle Glance HUD matchup row reads as a single node and announces both sides. No unlabeled buttons |
+| A-3 | TalkBack | Turn TalkBack on in Settings. Focus moves through companion tabs in a logical order. The Battle Glance HUD matchup row reads as a single node and announces both sides. The `TouchOverlayView` utility bar exposes virtual nodes announced as **Open Companion**, **Toggle Fast Forward**, **Rewind** and **Save and Load Menu**, and each activates its action. No unlabeled buttons |
 | A-4 | Navigation modes | Repeat a P1/T-1 subset in gesture navigation and 3-button navigation. Insets are respected and the gesture area does not collide with the rail or drawer |
 
 ### 3.6 RetroAchievements Hardcore
 
 | ID | Scenario | Pass criteria |
 |---|---|---|
-| R-1 | Save-state lockout | With Hardcore active, Quick Load (L2/R2 and the **Save / Load** menu), slot loads and auto-resume state loads are all refused with a clear message |
-| R-2 | Rewind and cheats | Rewind is disabled and its history cleared. Cheats are disabled. Interactive battle controls are read-only |
+| R-1 | Save-state lockout | With Hardcore active, Quick Load (L2/R2, the touch utility bar's **Save** pill and the **Save / Load** menu), slot loads and auto-resume state loads are all refused with a clear message |
+| R-2 | Rewind and cheats | Rewind is disabled and its history cleared: the touch utility bar's **Rwd** pill is hidden and TalkBack no longer exposes the **Rewind** node. Cheats are disabled. Interactive battle controls are read-only |
 | R-3 | Indicators | The Hardcore state is clearly shown in **More → Achievements**. Switching to Softcore unlocks the features again |
 
 See [RETROACHIEVEMENTS.md](RETROACHIEVEMENTS.md) for the enforced policy.
@@ -233,7 +283,7 @@ See [RETROACHIEVEMENTS.md](RETROACHIEVEMENTS.md) for the enforced policy.
 DualDex targets SDK 34 (owner decision `SD-4`), so Android 16/17 large-screen enforcement has to be exercised explicitly:
 
 1. On an API 36/37 device or image, check whether the compat change is available: `adb -s <serial> shell dumpsys platform_compat | grep -i resizable`.
-2. If `UNIVERSAL_RESIZABLE_BY_DEFAULT` is listed, enable it for the debuggable build with `adb -s <serial> shell am compat enable UNIVERSAL_RESIZABLE_BY_DEFAULT com.dualdex`, and reset it afterwards with `am compat reset UNIVERSAL_RESIZABLE_BY_DEFAULT com.dualdex`.
+2. If `UNIVERSAL_RESIZABLE_BY_DEFAULT` is listed, enable it for the debuggable build with `adb -s <serial> shell am compat enable UNIVERSAL_RESIZABLE_BY_DEFAULT com.dualdex`, and reset it afterwards with `adb -s <serial> shell am compat reset UNIVERSAL_RESIZABLE_BY_DEFAULT com.dualdex`.
 
 | ID | Scenario | Pass criteria |
 |---|---|---|
@@ -250,7 +300,7 @@ Run each of these once per device class. The performance budgets in the second t
 
 | ID | Gate | Pass criteria |
 |---|---|---|
-| L-1 | Background kill and process death | `am kill com.dualdex` while backgrounded, then relaunch and Continue. The session auto-resumes |
+| L-1 | Background kill and process death | `adb -s <serial> shell am kill com.dualdex` while backgrounded, then relaunch and Continue. The session auto-resumes |
 | L-2 | Frontend round-trip | Launch from ES-DE or Daijisho, then press Back. DualDex moves to the background (`moveTaskToBack`) and relaunching resumes the game |
 | L-3 | Companion churn | 25 companion open/close/rebuild cycles. Java and native heap in `meminfo` are stable before and after |
 
@@ -293,7 +343,9 @@ Capture these right after the failure, before you retry anything:
 4. **Memory:** `timeout 20 adb -s <serial> shell dumpsys meminfo com.dualdex > fail-meminfo.txt`
 5. **Crash and ANR records:** `timeout 20 adb -s <serial> shell dumpsys dropbox --print data_app_crash | head -c 1048576 > fail-dropbox-crash.txt` (and the same for `data_app_anr` and `data_app_native_crash`).
 6. **Diagnostics:** **More → Settings → About & Diagnostics → Copy Diagnostics**. The block is sanitized: version, core provenance, display, ROM SHA-256 and capability flags.
-7. **Save integrity**, if saves are involved: re-hash the save directories and compare them against the §1.1 manifest.
+7. **Save integrity**, if saves are involved: from the `backup/` directory, re-run the §1.1 per-file device check and compare it against the pre-install manifest (debuggable builds only; on release builds, use the in-app export instead):
+   `adb -s <serial> shell -T run-as com.dualdex sh -s < device-manifest.sh | LC_ALL=C sort > fail-manifest.sha256 && diff -u manifest.sha256 fail-manifest.sha256`
+   Differences that you did not cause by saving in-game are evidence of save corruption: treat them as a **BLOCKER**.
 
 Before attaching logs, check them for personal data such as account names or file paths, and redact it.
 

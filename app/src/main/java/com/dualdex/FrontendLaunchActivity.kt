@@ -6,12 +6,11 @@ import android.os.Bundle
 import android.util.Log
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import com.dualdex.emulator.storage.UserFacingErrorMapper
 import com.dualdex.library.FrontendLaunch
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileNotFoundException
 
@@ -27,9 +26,29 @@ import java.io.FileNotFoundException
  */
 class FrontendLaunchActivity : AppCompatActivity() {
 
+    private val copies by lazy { ViewModelProvider(this)[FrontendCopyViewModel::class.java] }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (savedInstanceState == null) launchFrom(intent)
+        // A copy outlives the activity instance that started it, so every instance observes it.
+        lifecycleScope.launch {
+            copies.state.collect { state ->
+                when (state) {
+                    is CopyState.Ready -> {
+                        copies.consume(state)
+                        playRom(state.file, state.title)
+                    }
+                    is CopyState.Failed -> {
+                        copies.consume(state)
+                        reportCopyFailure(state.error)
+                    }
+                    CopyState.Idle, is CopyState.InProgress -> Unit
+                }
+            }
+        }
+        // Recreated mid-copy: the surviving copy delivers above. Recreated with nothing in flight
+        // (the process died): resolve the intent again rather than strand a blank task.
+        if (savedInstanceState == null || copies.state.value is CopyState.Idle) launchFrom(intent)
     }
 
     /** Forwards a readable ROM file to the owning activity (a path, not a file:// Uri, which StrictMode rejects). */
@@ -40,6 +59,17 @@ class FrontendLaunchActivity : AppCompatActivity() {
                 .putExtra(EXTRA_TITLE, title)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         )
+        finishAndRemoveTask()
+    }
+
+    private fun reportCopyFailure(error: Throwable) {
+        Log.w("DualDex", "Frontend ROM copy failed: ${error.message}", error)
+        val userMessage = UserFacingErrorMapper.fromThrowable(
+            error,
+            UserFacingErrorMapper.ErrorOperation.FRONTEND_LAUNCH,
+            isLocalCachePath = error is FrontendLaunch.CacheWriteException
+        )
+        Toast.makeText(this, userMessage, Toast.LENGTH_LONG).show()
         finishAndRemoveTask()
     }
 
@@ -66,39 +96,27 @@ class FrontendLaunchActivity : AppCompatActivity() {
             return
         }
         // Not a readable path (content:// or a path we lack permission for): copy once, then play.
+        // The copy runs in the retained view model, so it captures only application-scoped objects.
         val source = FrontendLaunch.filesystemPath(reference)?.let { Uri.fromFile(File(it)) } ?: Uri.parse(reference)
-        lifecycleScope.launch {
-            val copy = withContext(Dispatchers.IO) {
-                runCatching {
-                    val target = File(File(filesDir, "frontend_roms"), name)
-                    val length = try {
-                        contentResolver.openAssetFileDescriptor(source, "r")?.use { it.length } ?: -1L
-                    } catch (e: SecurityException) {
-                        throw FrontendLaunch.SourceOpenException(e)
-                    } catch (e: FileNotFoundException) {
-                        throw FrontendLaunch.SourceOpenException(e)
-                    }
-                    FrontendLaunch.copyIfChanged(
-                        openSource = {
-                            contentResolver.openInputStream(source)
-                                ?: throw FileNotFoundException("Frontend ROM stream returned null")
-                        },
-                        sourceLength = length,
-                        target = target
-                    )
-                    target
-                }
+        val resolver = applicationContext.contentResolver
+        val target = File(File(applicationContext.filesDir, "frontend_roms"), name)
+        copies.startCopy(reference, title) {
+            val length = try {
+                resolver.openAssetFileDescriptor(source, "r")?.use { it.length } ?: -1L
+            } catch (e: SecurityException) {
+                throw FrontendLaunch.SourceOpenException(e)
+            } catch (e: FileNotFoundException) {
+                throw FrontendLaunch.SourceOpenException(e)
             }
-            copy.onSuccess { playRom(it, title) }.onFailure {
-                Log.w("DualDex", "Frontend ROM copy failed: ${it.message}", it)
-                val userMessage = UserFacingErrorMapper.fromThrowable(
-                    it,
-                    UserFacingErrorMapper.ErrorOperation.FRONTEND_LAUNCH,
-                    isLocalCachePath = it is FrontendLaunch.CacheWriteException
-                )
-                Toast.makeText(this@FrontendLaunchActivity, userMessage, Toast.LENGTH_LONG).show()
-                finishAndRemoveTask()
-            }
+            FrontendLaunch.copyIfChanged(
+                openSource = {
+                    resolver.openInputStream(source)
+                        ?: throw FileNotFoundException("Frontend ROM stream returned null")
+                },
+                sourceLength = length,
+                target = target
+            )
+            target
         }
     }
 

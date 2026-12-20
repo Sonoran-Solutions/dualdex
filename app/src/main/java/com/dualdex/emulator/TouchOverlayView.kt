@@ -77,6 +77,12 @@ class TouchOverlayView(context: Context, private val onMask: (Int) -> Unit) : Vi
 
     init { contentDescription = "On-screen GBA controls" }
 
+    /** Re-lays-out and redraws the controls after an in-place density or UI-mode change. */
+    fun invalidateGeometry() {
+        invalidate()
+        requestLayout()
+    }
+
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         val u = min(w, h) / 10f
         padR = u * 1.6f; padCx = u * 0.6f + padR; padCy = h - u * 0.8f - padR

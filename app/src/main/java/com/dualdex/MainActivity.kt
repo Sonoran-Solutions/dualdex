@@ -2,6 +2,7 @@ package com.dualdex
 
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.hardware.display.DisplayManager
 import android.graphics.Color
 import android.graphics.Typeface
@@ -13,19 +14,20 @@ import android.util.Log
 import android.view.Display
 import android.view.Gravity
 import android.view.View
-import android.view.ViewGroup
 import android.widget.FrameLayout
-import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import kotlinx.coroutines.CoroutineScope
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import android.os.Build
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.dualdex.adaptive.AdaptiveRootContainer
+import com.dualdex.adaptive.HostArrangement
 import com.dualdex.calculator.DamageCalculator
 import com.dualdex.companion.CompanionPresentation
 import com.dualdex.companion.CompanionTab
@@ -36,6 +38,7 @@ import com.dualdex.emulator.AudioDriver
 import com.dualdex.emulator.CoreLocator
 import com.dualdex.emulator.CoreOwner
 import com.dualdex.emulator.EmulatorSurfaceView
+import com.dualdex.emulator.GameFrameLayout
 import com.dualdex.emulator.InputManager
 import com.dualdex.emulator.LibretroCoreCoordinator
 import com.dualdex.emulator.LibretroHost
@@ -60,7 +63,9 @@ import java.io.FileOutputStream
 
 class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
 
-    private val viewModel = CompanionViewModel()
+    /** Survives activity recreation; owns the companion view model, input state, and core ownership. */
+    private val session by lazy { ViewModelProvider(this)[EmulationSessionHolder::class.java] }
+    private val viewModel: CompanionViewModel get() = session.companionViewModel
     private val saveStateManager by lazy { SaveStateManager.getInstance(this) }
     private val settingsManager by lazy { SettingsManager(this) }
     private val romSessionManager by lazy {
@@ -78,11 +83,17 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
     private var currentCompanionScreenView: CompanionScreenView? = null
     private var displayManager: DisplayManager? = null
     private var restoreBottomScreenBtn: TextView? = null
-    private var loadedProfiles: List<RomHackProfile> = emptyList()
+    private val loadedProfiles: List<RomHackProfile> get() = session.loadedProfiles
     private val audioDriver = AudioDriver(32768)
     private var romScanJob: kotlinx.coroutines.Job? = null
-    @Volatile private var coreLoadFailureMessage: String? = null
-    private val holdSpeedState = com.dualdex.settings.HoldSpeedState()
+    private val holdSpeedState get() = session.holdSpeedState
+
+    /** The one content view; its game pane is attached once and never reparented. */
+    private var adaptiveRoot: AdaptiveRootContainer? = null
+    private var gameFrameLayout: GameFrameLayout? = null
+    private var touchOverlay: TouchOverlayView? = null
+    private var lastAppliedDensityDpi: Int = 0
+    private var lastAppliedUiModeNight: Int = 0
 
     private fun dpToPx(dp: Int): Int = (dp * resources.displayMetrics.density).toInt()
 
@@ -485,6 +496,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
     /** Plays a ROM forwarded by [FrontendLaunchActivity]; any other intent ends frontend mode. */
     private fun handleLaunchIntent(intent: Intent) {
         val path = intent.getStringExtra(FrontendLaunchActivity.EXTRA_ROM_PATH)
+        session.launchedFromFrontend = path != null
         backToFrontend.isEnabled = path != null
         if (path != null) handleSelectedRom(Uri.fromFile(File(path)), intent.getStringExtra(FrontendLaunchActivity.EXTRA_TITLE))
     }
@@ -497,44 +509,57 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        CoreOwner.process.claim(this)
+        val start = EmulationSessionPolicy.classifyStart(
+            hasSavedState = savedInstanceState != null,
+            sessionInitialized = session.isInitialized
+        )
+        val plan = EmulationSessionPolicy.startPlan(start)
+        Log.i("DualDex", "MainActivity.onCreate: $start")
+        if (plan.initializeCore) CoreOwner.process.claim(session.coreOwnerToken)
         onBackPressedDispatcher.addCallback(this, backToFrontend)
+        backToFrontend.isEnabled = session.launchedFromFrontend
         viewModel.pauseEmulation = { emulatorView?.pauseEmulationLoop() }
         viewModel.resumeEmulation = { emulatorView?.resumeEmulationLoop() }
+        lastAppliedDensityDpi = resources.configuration.densityDpi
+        lastAppliedUiModeNight = ConfigChangeDelta.nightBits(resources.configuration.uiMode)
 
         try {
-            // 1. Initialize QuickJS damage calculator engine in background
-            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
-                try {
-                    DamageCalculator.initialize(applicationContext)
-                } catch (e: Throwable) {
-                    Log.e("DualDex", "Failed to init DamageCalculator: ${e.message}")
+            if (plan.initializeCore) {
+                // 1. Initialize QuickJS damage calculator engine in background
+                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                    try {
+                        DamageCalculator.initialize(applicationContext)
+                    } catch (e: Throwable) {
+                        Log.e("DualDex", "Failed to init DamageCalculator: ${e.message}")
+                    }
                 }
-            }
 
-            // 2. Load ROM Hack JSON profiles from assets
-            loadedProfiles = ProfileLoader.loadProfilesFromAssets(this)
-            Log.i("DualDex", "Loaded ${loadedProfiles.size} ROM hack profiles.")
+                // 2. Load ROM Hack JSON profiles from assets
+                session.loadedProfiles = ProfileLoader.loadProfilesFromAssets(this)
+                Log.i("DualDex", "Loaded ${loadedProfiles.size} ROM hack profiles.")
 
-            // 3. Initialize mGBA Libretro core
-            val libDir = applicationInfo.nativeLibraryDir
-            val coreFile = CoreLocator.locate(libDir)
-
-            if (coreFile != null) {
-                val loaded = LibretroCoreCoordinator.defaultInstance.loadCore(coreFile.absolutePath)
-                Log.i("DualDex", "Loaded mGBA Libretro core: $loaded (path=${coreFile.absolutePath})")
+                // 3. Initialize mGBA Libretro core
+                val libDir = applicationInfo.nativeLibraryDir
+                val coreFile = CoreLocator.locate(libDir)
+                val loaded = coreFile != null &&
+                    LibretroCoreCoordinator.defaultInstance.loadCore(coreFile.absolutePath)
+                Log.i("DualDex", "Loaded mGBA Libretro core: $loaded (path=${coreFile?.absolutePath}, dir=$libDir)")
+                session.isCoreLoaded = loaded
                 if (loaded) {
-                    coreLoadFailureMessage = null
-                    audioDriver.start()
+                    session.coreLoadFailureMessage = null
                 } else {
-                    coreLoadFailureMessage = UserFacingErrorMapper.missingCore()
-                    Toast.makeText(this, coreLoadFailureMessage, Toast.LENGTH_LONG).show()
+                    val message = UserFacingErrorMapper.missingCore()
+                    session.coreLoadFailureMessage = message
+                    Toast.makeText(this, message, Toast.LENGTH_LONG).show()
                 }
-            } else {
-                Log.w("DualDex", "Core file not found in $libDir")
-                coreLoadFailureMessage = UserFacingErrorMapper.missingCore()
-                Toast.makeText(this, coreLoadFailureMessage, Toast.LENGTH_LONG).show()
+
+                // The holder flushes at termination, after this activity is gone: hand it the
+                // process-wide save manager, never anything that captures the activity.
+                val saves = saveStateManager
+                session.flushBatterySave = { identity -> saves.flushBatterySave(identity, mirrorSafAsync = true) }
             }
+            // On a recreation the core is still loaded and running; only audio restarts.
+            if (session.isCoreLoaded) audioDriver.start()
 
             // 4. Register DisplayManager listener for AYN Thor secondary display
             displayManager = getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
@@ -566,9 +591,12 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
             com.dualdex.library.PatchFlow.pickPatchRequest = {
                 runOnUiThread { pickPatchLauncher.launch(arrayOf("*/*")) }
             }
-            viewModel.attachNuzlockeStore(
-                com.dualdex.nuzlocke.NuzlockeStore(File(filesDir, "nuzlocke"))
-            )
+            if (!session.isNuzlockeAttached) {
+                viewModel.attachNuzlockeStore(
+                    com.dualdex.nuzlocke.NuzlockeStore(File(filesDir, "nuzlocke"))
+                )
+                session.isNuzlockeAttached = true
+            }
             com.dualdex.emulator.storage.SaveShareStore.requestFolderPicker = { initial ->
                 runOnUiThread { chooseShareSavesFolderLauncher.launch(initial) }
             }
@@ -578,6 +606,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
 
             // 6. Setup display UI
             DualDexTheme.style = settingsManager.companionVisualStyle
+            setContentView(buildAdaptiveRoot())
             setupDisplays()
             syncEffectiveRewindBinding(syncCoordinatorRewindFlag = false)
 
@@ -637,10 +666,13 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                 }
             }
 
-            // 8. Start background memory poller (10Hz)
+            // 8. Start background memory poller (10Hz). startPolling() returns early while a
+            // poller is active, so a recreation keeps the surviving loop instead of adding one.
             viewModel.startPolling(100L)
 
-            if (savedInstanceState == null) handleLaunchIntent(intent)
+            if (plan.handleLaunchIntent) handleLaunchIntent(intent)
+            if (plan.restoreSavedRom) restoreRomFromSavedState(savedInstanceState)
+            session.hasHandledInitialLaunchIntent = true
         } catch (e: Throwable) {
             Log.e("DualDex", "Fatal error in onCreate: ${e.message}", e)
             Toast.makeText(
@@ -648,6 +680,31 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                 UserFacingErrorMapper.fromThrowable(e, UserFacingErrorMapper.ErrorContext.STARTUP),
                 Toast.LENGTH_LONG
             ).show()
+        }
+    }
+
+    /** After process death the session is empty: reload the ROM that was running, with auto-resume. */
+    private fun restoreRomFromSavedState(state: Bundle?) {
+        if (state == null) return
+        session.launchedFromFrontend = state.getBoolean(STATE_FROM_FRONTEND)
+        backToFrontend.isEnabled = session.launchedFromFrontend
+        val saved = state.getString(STATE_ROM_URI) ?: return
+        handleSelectedRom(
+            uri = Uri.parse(saved),
+            preferredTitle = state.getString(STATE_ROM_TITLE),
+            isDurable = state.getBoolean(STATE_ROM_DURABLE, true)
+        )
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(STATE_FROM_FRONTEND, session.launchedFromFrontend)
+        val romUri = session.lastRomPathOrUri
+        // Only a ROM that is actually running is worth reloading.
+        if (romUri != null && viewModel.activeRomIdentity.value?.isValid == true) {
+            outState.putString(STATE_ROM_URI, romUri)
+            outState.putString(STATE_ROM_TITLE, session.lastRomTitle)
+            outState.putBoolean(STATE_ROM_DURABLE, session.lastRomIsDurable)
         }
     }
 
@@ -713,6 +770,9 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                 val persistedLibraryUris = libraryPrefs.persistedRomUris().toSet()
                 when (result) {
                     is com.dualdex.emulator.SwitchResult.Success -> {
+                        session.lastRomPathOrUri = uri.toString()
+                        session.lastRomTitle = preferredTitle
+                        session.lastRomIsDurable = isDurable
                         libraryPrefs.recordLastPlayed(
                             uriString = uri.toString(),
                             sha256 = result.identity.sha256,
@@ -774,7 +834,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                                 this@MainActivity,
                                 UserFacingErrorMapper.forRomSwitchFailure(
                                     failure = result,
-                                    coreMissing = coreLoadFailureMessage != null
+                                    coreMissing = session.coreLoadFailureMessage != null
                                 ),
                                 Toast.LENGTH_LONG
                             ).show()
@@ -785,13 +845,13 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         }
     }
 
-    private var gameFrame: FrameLayout? = null
-    private var touchOverlay: TouchOverlayView? = null
-
-    /** The game surface plus the touch overlay above it, created once and re-parented on layout changes. */
-    private fun gameContainer(): FrameLayout {
-        gameFrame?.let { (it.parent as? ViewGroup)?.removeView(it); return it }
-        val emu = EmulatorSurfaceView(this).apply {
+    /**
+     * Builds the permanent root with the game pane already attached. Called once per activity
+     * instance from onCreate; no later display, style, or density change detaches the emulator
+     * surface again.
+     */
+    private fun buildAdaptiveRoot(): AdaptiveRootContainer {
+        val emu = EmulatorSurfaceView(this, inputManager = session.inputManager).apply {
             setStretchToFit(settingsManager.isStretchToFitEnabled)
             setSpeedMultiplier(settingsManager.romSpeed(viewModel.activeRomIdentity.value?.storageKey))
             setSwapAB(settingsManager.swapAB)
@@ -812,15 +872,18 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         }
         emulatorView = emu
         emu.onEffectiveSpeedChanged = { rate -> audioDriver.speedMultiplier = rate }
+        // A recreated activity gets a new surface for a ROM that is already running.
+        viewModel.activeRomIdentity.value?.takeIf { it.isValid }?.let { identity ->
+            emu.smartFastForward = createSmartFastForward(identity, viewModel.activeGameId.value)
+        }
         val overlay = TouchOverlayView(this) { mask -> emu.setTouchMask(mask) }.apply {
             mode = settingsManager.touchOverlayMode
         }
         touchOverlay = overlay
-        val match = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
-        return FrameLayout(this).apply {
-            addView(emu, match)
-            addView(overlay, FrameLayout.LayoutParams(match))
-        }.also { gameFrame = it }
+        val frame = GameFrameLayout(this, viewModel, settingsManager).apply { setGameView(emu) }
+        gameFrameLayout = frame
+        emu.onVideoGeometryChanged = { geometry -> frame.videoAspect = geometry.displayAspect }
+        return AdaptiveRootContainer(this, frame, overlay).also { adaptiveRoot = it }
     }
 
     private fun onTriggerHold(trigger: InputManager.Trigger, held: Boolean) {
@@ -858,7 +921,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
     private fun releaseLocalCompanionView() {
         val view = currentCompanionScreenView ?: return
         currentCompanionScreenView = null
-        (view.parent as? ViewGroup)?.removeView(view)
+        adaptiveRoot?.clearLocalCompanionView()
         view.release()
     }
 
@@ -926,103 +989,69 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         return displaysById[selected.displayId]
     }
 
+    /** Chooses the arrangement for the current displays. Never touches the game pane's attachment. */
     private fun setupDisplays() {
-        val dm = displayManager ?: run {
+        val root = adaptiveRoot ?: return
+        val companionDisplay = resolveCompanionDisplay(displayManager)
+        if (companionDisplay == null) {
             setupSplitScreen()
             return
         }
-
-        val companionDisplay = resolveCompanionDisplay(dm)
-
-        if (companionDisplay != null) {
-            // Dual-screen mode (AYN Thor, AYANEO Pocket DS, or other multi-display handheld)
-            Log.i(
-                "DualDex",
-                "Dual-screen detected (host display=${currentHostDisplayId()}). Attaching CompanionPresentation to display ${companionDisplay.displayId}."
-            )
-
-            val topRoot = FrameLayout(this).apply {
-                layoutParams = ViewGroup.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT
-                )
-            }
-
-            topRoot.addView(gameFrameFor(gameContainer()), FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
-            ))
-
-            val restoreBtn = TextView(this).apply {
-                text = "📱 Restore Companion"
-                setTextColor(Color.WHITE)
-                textSize = 12f
-                typeface = Typeface.DEFAULT_BOLD
-                setPadding(dpToPx(12), dpToPx(6), dpToPx(12), dpToPx(6))
-                background = GradientDrawable().apply {
-                    setColor(Color.parseColor("#D9121624"))
-                    cornerRadius = dpToPx(16).toFloat()
-                    setStroke(dpToPx(1), Color.parseColor("#806366F1"))
-                }
-                elevation = dpToPx(8).toFloat()
-                visibility = if (companionPresentation?.isShowing == true) View.GONE else View.VISIBLE
-                val lp = FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.WRAP_CONTENT,
-                    FrameLayout.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    gravity = Gravity.TOP or Gravity.END
-                    topMargin = dpToPx(14)
-                    marginEnd = dpToPx(14)
-                }
-                layoutParams = lp
-                setOnClickListener {
-                    val targetDisplay = resolveCompanionDisplay(displayManager)
-                    if (targetDisplay != null) {
-                        showPresentation(targetDisplay)
-                        Toast.makeText(this@MainActivity, "Restored companion screen", Toast.LENGTH_SHORT).show()
-                    } else {
-                        Toast.makeText(this@MainActivity, "Secondary display not found", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            }
-            restoreBottomScreenBtn = restoreBtn
-            topRoot.addView(restoreBtn)
-
-            releaseLocalCompanionView()
-            setContentView(topRoot)
-
-            showPresentation(companionDisplay)
-        } else {
-            setupSplitScreen()
-        }
+        // Dual-screen mode (AYN Thor, AYANEO Pocket DS, or other multi-display handheld)
+        Log.i(
+            "DualDex",
+            "Dual-screen detected (host display=${currentHostDisplayId()}). Attaching CompanionPresentation to display ${companionDisplay.displayId}."
+        )
+        releaseLocalCompanionView()
+        root.arrangement = HostArrangement.EXTERNAL_PRESENTATION
+        installRestoreButton(root)
+        showPresentation(companionDisplay)
     }
 
-    /** Emulator surface inside the frame that adds the optional status bar (#153). */
-    private fun gameFrameFor(emu: View): com.dualdex.emulator.GameFrameLayout {
-        val frame = (emu.parent as? com.dualdex.emulator.GameFrameLayout)
-            ?: com.dualdex.emulator.GameFrameLayout(this, viewModel, settingsManager)
-        (frame.parent as? ViewGroup)?.removeView(frame)
-        frame.setGameView(emu)
-        return frame
+    /** (Re)builds the "Restore Companion" pill; its padding and radii are baked from density. */
+    private fun installRestoreButton(root: AdaptiveRootContainer) {
+        val restoreBtn = TextView(this).apply {
+            text = "📱 Restore Companion"
+            setTextColor(Color.WHITE)
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dpToPx(12), dpToPx(6), dpToPx(12), dpToPx(6))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#D9121624"))
+                cornerRadius = dpToPx(16).toFloat()
+                setStroke(dpToPx(1), Color.parseColor("#806366F1"))
+            }
+            elevation = dpToPx(8).toFloat()
+            visibility = if (companionPresentation?.isShowing == true) View.GONE else View.VISIBLE
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                gravity = Gravity.TOP or Gravity.END
+                topMargin = dpToPx(14)
+                marginEnd = dpToPx(14)
+            }
+            setOnClickListener {
+                val targetDisplay = resolveCompanionDisplay(displayManager)
+                if (targetDisplay != null) {
+                    showPresentation(targetDisplay)
+                    Toast.makeText(this@MainActivity, "Restored companion screen", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(this@MainActivity, "Secondary display not found", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        restoreBottomScreenBtn = restoreBtn
+        root.floatingChromeLayer.removeAllViews()
+        root.floatingChromeLayer.addView(restoreBtn)
     }
 
     private fun setupSplitScreen() {
+        val root = adaptiveRoot ?: return
         Log.i("DualDex", "Running in split-screen fallback mode.")
         releaseLocalCompanionView()
         restoreBottomScreenBtn?.visibility = View.GONE
-        val splitLayout = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
-        }
-
-        splitLayout.addView(gameFrameFor(gameContainer()), LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            0,
-            1.0f
-        ))
+        root.arrangement = HostArrangement.SINGLE_SCREEN_SPLIT
 
         val companionView = CompanionScreenView(
             context = this,
@@ -1051,17 +1080,9 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
             },
             onChooseSavesFolderRequested = { chooseSavesFolderLauncher.launch(null) },
             onVisualStyleChanged = ::rebuildCompanionForStyleChange
-        ).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                0,
-                1.0f
-            )
-        }
+        )
         currentCompanionScreenView = companionView
-        splitLayout.addView(companionView)
-
-        setContentView(splitLayout)
+        root.setLocalCompanionView(companionView)
     }
 
     private fun showPresentation(display: Display) {
@@ -1098,7 +1119,10 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
             ).apply {
                 setOnDismissListener {
                     runOnUiThread {
-                        restoreBottomScreenBtn?.visibility = View.VISIBLE
+                        // A replaced presentation reports its dismissal after the new one is up.
+                        if (companionPresentation?.isShowing != true) {
+                            restoreBottomScreenBtn?.visibility = View.VISIBLE
+                        }
                     }
                 }
                 show()
@@ -1133,6 +1157,33 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         }
     }
 
+    /**
+     * Density and night-mode changes are handled in place (see `configChanges` in the manifest):
+     * only chrome that baked pixel sizes at construction is rebuilt. The emulator surface, core,
+     * and audio are untouched.
+     */
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val delta = ConfigChangeDelta.detect(
+            oldDensityDpi = lastAppliedDensityDpi,
+            newDensityDpi = newConfig.densityDpi,
+            oldUiMode = lastAppliedUiModeNight,
+            newUiMode = newConfig.uiMode
+        )
+        if (!delta.requiresChromeRebuild) return
+        lastAppliedDensityDpi = newConfig.densityDpi
+        lastAppliedUiModeNight = ConfigChangeDelta.nightBits(newConfig.uiMode)
+        val root = adaptiveRoot ?: return
+        gameFrameLayout?.refreshDensityMetrics()
+        touchOverlay?.invalidateGeometry()
+        if (root.arrangement == HostArrangement.EXTERNAL_PRESENTATION) {
+            // The presentation lives on another display with its own metrics; leave it alone.
+            installRestoreButton(root)
+        } else if (currentCompanionScreenView != null) {
+            setupSplitScreen()
+        }
+    }
+
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (!hasFocus) {
@@ -1149,7 +1200,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         // Offload SAF mirroring asynchronously to prevent blocking on slow cloud DocumentProviders
         val identity = viewModel.activeRomIdentity.value
         // Only the core owner writes per-ROM files; the save manager also refuses a stale identity.
-        if (identity != null && identity.isValid && CoreOwner.process.isOwner(this)) {
+        if (identity != null && identity.isValid && CoreOwner.process.isOwner(session.coreOwnerToken)) {
             saveStateManager.flushBatterySave(identity, mirrorSafAsync = true)
             saveStateManager.saveAutoResume(identity)
         }
@@ -1185,25 +1236,47 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
     }
 
     override fun onDestroy() {
+        // Read before super.onDestroy(); on a recreation the session, core, and poller live on.
+        val recreating = isChangingConfigurations
         settingsManager.unregisterChangeListener(inputPrefsListener)
         releaseLocalCompanionView()
+        // Everything below captures this activity; the retained session must not keep it alive.
+        viewModel.pauseEmulation = {}
+        viewModel.resumeEmulation = {}
+        com.dualdex.library.CoverArt.pickRequest = null
         com.dualdex.library.PatchFlow.pickPatchRequest = null
         com.dualdex.emulator.storage.SaveShareStore.requestFolderPicker = null
         SaveBackupExporter.requestBackupExport = null
+        session.inputManager.onShortcut = null
+        session.inputManager.onTriggerHold = null
+        session.inputManager.onChord = null
+        // Stop stepping before anything can tear the core down, whichever teardown runs first.
+        emulatorView?.onPause()
+        emulatorView?.onEffectiveSpeedChanged = null
+        emulatorView?.onVideoGeometryChanged = null
         clearPendingStagedBackup()
         super.onDestroy()
-        val owner = CoreOwner.process.release(this)
+        // A permanent destroy is handled by EmulationSessionHolder.onCleared(), which has already
+        // flushed, stopped polling, released CoreOwner, and cleaned up the core.
         val identity = viewModel.activeRomIdentity.value
-        if (owner && identity != null && identity.isValid) {
+        if (EmulationSessionPolicy.shouldFlushOnActivityDestroy(
+                isChangingConfigurations = recreating,
+                isCoreOwner = CoreOwner.process.isOwner(session.coreOwnerToken),
+                hasValidRom = identity != null && identity.isValid
+            ) && identity != null
+        ) {
             saveStateManager.flushBatterySave(identity, mirrorSafAsync = true)
         }
         audioDriver.stop()
-        viewModel.stopPolling()
         displayManager?.unregisterDisplayListener(this)
         companionPresentation?.dismiss()
         companionPresentation = null
-        emulatorView?.onPause()
-        // A newer activity already re-initialised the core; tearing it down would kill its game.
-        if (owner) LibretroCoreCoordinator.defaultInstance.cleanup()
+    }
+
+    private companion object {
+        const val STATE_ROM_URI = "com.dualdex.state.ROM_URI"
+        const val STATE_ROM_TITLE = "com.dualdex.state.ROM_TITLE"
+        const val STATE_ROM_DURABLE = "com.dualdex.state.ROM_DURABLE"
+        const val STATE_FROM_FRONTEND = "com.dualdex.state.FROM_FRONTEND"
     }
 }

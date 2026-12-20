@@ -1,0 +1,175 @@
+package com.dualdex
+
+import android.content.res.Configuration
+import androidx.lifecycle.ViewModel
+import com.dualdex.companion.CompanionViewModel
+import com.dualdex.emulator.CoreOwner
+import com.dualdex.emulator.InputManager
+import com.dualdex.emulator.LibretroCoreCoordinator
+import com.dualdex.emulator.RomIdentity
+import com.dualdex.romhack.RomHackProfile
+import com.dualdex.settings.HoldSpeedState
+
+/** How a [MainActivity] instance came to be created, which decides what it must (re)build. */
+enum class SessionStart {
+    /** First launch: no saved state and no surviving session. */
+    FRESH_LAUNCH,
+
+    /** The activity was recreated but its [EmulationSessionHolder] survived with a live core. */
+    ACTIVITY_RECREATION,
+
+    /** Saved state exists but the session is new: the process (or the whole session) died. */
+    PROCESS_DEATH_RESTORE
+}
+
+/**
+ * Pure lifecycle decisions for the emulation session, kept free of Android so they are unit-tested
+ * on the JVM. The session moves through six transitions:
+ *
+ * 1. Fresh launch: claim the core, load core and profiles, handle the launch intent, start polling.
+ * 2. Activity recreation: the holder, core, and poller stay alive; the new activity only rebinds.
+ * 3. Process death: everything is rebuilt and the ROM recorded in saved state is reloaded.
+ * 4. Explicit ROM switch: `RomSessionManager` owns it; the session only records the new ROM.
+ * 5. In-place resize / display switch / density change: no session transition at all.
+ * 6. Termination: [EmulationSessionHolder.onCleared] flushes, stops polling, and frees the core.
+ */
+object EmulationSessionPolicy {
+
+    /** A surviving session wins over saved state: saved state alone cannot tell 2 and 3 apart. */
+    fun classifyStart(hasSavedState: Boolean, sessionInitialized: Boolean): SessionStart = when {
+        sessionInitialized -> SessionStart.ACTIVITY_RECREATION
+        hasSavedState -> SessionStart.PROCESS_DEATH_RESTORE
+        else -> SessionStart.FRESH_LAUNCH
+    }
+
+    /**
+     * What `MainActivity.onCreate` must do for [start]. Activity-bound work (closures, views,
+     * listeners, audio) is rebuilt on every start and is deliberately not listed here.
+     */
+    data class StartPlan(
+        /** Claim the process-wide core, load the core library and profiles. */
+        val initializeCore: Boolean,
+        /** Act on the launch intent (a frontend ROM hand-off). */
+        val handleLaunchIntent: Boolean,
+        /** Reload the ROM recorded in saved instance state. */
+        val restoreSavedRom: Boolean
+    )
+
+    fun startPlan(start: SessionStart): StartPlan = when (start) {
+        SessionStart.FRESH_LAUNCH ->
+            StartPlan(initializeCore = true, handleLaunchIntent = true, restoreSavedRom = false)
+        SessionStart.ACTIVITY_RECREATION ->
+            StartPlan(initializeCore = false, handleLaunchIntent = false, restoreSavedRom = false)
+        SessionStart.PROCESS_DEATH_RESTORE ->
+            StartPlan(initializeCore = true, handleLaunchIntent = false, restoreSavedRom = true)
+    }
+
+    /**
+     * Whether `MainActivity.onDestroy` should flush the battery save itself. Only a recreation
+     * needs it (a precaution, the session lives on); on a permanent destroy the holder's
+     * [terminate] has already flushed and torn the core down.
+     */
+    fun shouldFlushOnActivityDestroy(
+        isChangingConfigurations: Boolean,
+        isCoreOwner: Boolean,
+        hasValidRom: Boolean
+    ): Boolean = isChangingConfigurations && isCoreOwner && hasValidRom
+
+    /**
+     * Ends the session. Every core-touching step is skipped unless [token] still owns the core,
+     * so a stale session can never flush from or clean up a core a newer one is using. Returns
+     * whether this session was the owner.
+     */
+    fun terminate(
+        coreOwner: CoreOwner,
+        token: Any,
+        hasValidRom: Boolean,
+        flushBatterySave: () -> Unit,
+        stopPolling: () -> Unit,
+        cleanupCore: () -> Unit
+    ): Boolean {
+        val owner = coreOwner.isOwner(token)
+        if (owner && hasValidRom) flushBatterySave()
+        stopPolling()
+        coreOwner.release(token)
+        if (owner) cleanupCore()
+        return owner
+    }
+}
+
+/** Which density-baked or theme-baked chrome an in-place configuration change invalidated. */
+data class ConfigChangeDelta(val densityChanged: Boolean, val nightModeChanged: Boolean) {
+    val requiresChromeRebuild: Boolean get() = densityChanged || nightModeChanged
+
+    companion object {
+        /** Night-mode bits only; other `uiMode` bits (dock, car, ...) never trigger a rebuild. */
+        fun nightBits(uiMode: Int): Int = uiMode and Configuration.UI_MODE_NIGHT_MASK
+
+        fun detect(oldDensityDpi: Int, newDensityDpi: Int, oldUiMode: Int, newUiMode: Int): ConfigChangeDelta =
+            ConfigChangeDelta(
+                densityChanged = oldDensityDpi != newDensityDpi,
+                nightModeChanged = nightBits(oldUiMode) != nightBits(newUiMode)
+            )
+    }
+}
+
+/**
+ * Everything about the running game that must outlive a [MainActivity] instance. AndroidX keeps
+ * this alive across activity recreation and calls [onCleared] only when the activity is destroyed
+ * for good, which is the one place the core is torn down.
+ *
+ * Nothing stored here may capture an Activity: the activity clears its closures in `onDestroy`
+ * and rebinds them in `onCreate`.
+ */
+class EmulationSessionHolder : ViewModel() {
+
+    val companionViewModel: CompanionViewModel = CompanionViewModel()
+    val inputManager: InputManager = InputManager()
+    val holdSpeedState: HoldSpeedState = HoldSpeedState()
+
+    /** Identity used with [CoreOwner]; stable across recreation, unlike the activity. */
+    val coreOwnerToken: Any = Any()
+
+    var isCoreLoaded: Boolean = false
+    @Volatile var coreLoadFailureMessage: String? = null
+    var loadedProfiles: List<RomHackProfile> = emptyList()
+    var launchedFromFrontend: Boolean = false
+    var lastRomPathOrUri: String? = null
+    var lastRomTitle: String? = null
+    /** Whether the last ROM's URI grant is durable, i.e. may be recorded as the Continue target. */
+    var lastRomIsDurable: Boolean = true
+    var hasHandledInitialLaunchIntent: Boolean = false
+    var isNuzlockeAttached: Boolean = false
+
+    /** True once a first `onCreate` got far enough that a later one is a recreation. */
+    val isInitialized: Boolean get() = isCoreLoaded || hasHandledInitialLaunchIntent
+
+    /**
+     * Flushes a ROM's battery save at termination. Must be application-scoped (it runs after the
+     * activity is gone), so it is given the process-wide save manager and never an Activity.
+     */
+    @Volatile var flushBatterySave: ((RomIdentity) -> Unit)? = null
+
+    override fun onCleared() {
+        // AndroidX clears the holder before the activity's own onDestroy body runs, so this is
+        // still bound to the live surface: stop the stepping loop before the core goes away.
+        companionViewModel.pauseEmulation()
+        val identity = companionViewModel.activeRomIdentity.value?.takeIf { it.isValid }
+        val flush = flushBatterySave
+        EmulationSessionPolicy.terminate(
+            coreOwner = CoreOwner.process,
+            token = coreOwnerToken,
+            hasValidRom = identity != null && flush != null,
+            flushBatterySave = { if (identity != null) flush?.invoke(identity) },
+            stopPolling = { companionViewModel.stopPolling() },
+            cleanupCore = { LibretroCoreCoordinator.defaultInstance.cleanup() }
+        )
+        flushBatterySave = null
+        companionViewModel.pauseEmulation = {}
+        companionViewModel.resumeEmulation = {}
+        inputManager.onShortcut = null
+        inputManager.onTriggerHold = null
+        inputManager.onChord = null
+        isCoreLoaded = false
+    }
+}

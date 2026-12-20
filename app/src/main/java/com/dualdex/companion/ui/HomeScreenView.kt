@@ -10,7 +10,6 @@ import android.text.TextWatcher
 import android.util.Log
 import android.view.Gravity
 import android.view.View
-import android.view.ViewParent
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -1094,17 +1093,21 @@ internal class ResponsiveActionStrips(private val root: View) {
 
     /** Call from the owning screen's `onMeasure`, before `super`, with the screen's own width. */
     fun update(rootWidthPx: Int) {
+        // UNSPECIFIED probes report 0; keep the current layout rather than flipping adapted strips.
+        if (rootWidthPx <= 0) return
         val density = root.resources.displayMetrics.density.takeIf { it > 0f } ?: 1f
         val fontScale = root.resources.configuration.fontScale
         for (strip in strips.keys.toList()) {
             var insetPx = root.paddingLeft + root.paddingRight
-            var ancestor: ViewParent? = strip.parent
-            while (ancestor is View && ancestor !== root) {
+            var ancestor: View? = strip.parent as? View
+            while (ancestor != null && ancestor !== root) {
                 insetPx += ancestor.paddingLeft + ancestor.paddingRight
-                ancestor = ancestor.parent
+                ancestor = ancestor.parent as? View
             }
+            // Strips not (yet) attached under this root have no meaningful width budget.
+            if (ancestor !== root) continue
             val visibleButtons = (0 until strip.childCount).count { strip.getChildAt(it).visibility != View.GONE }
-            val availableDp = if (rootWidthPx > 0) (rootWidthPx - insetPx) / density else 0f
+            val availableDp = (rootWidthPx - insetPx) / density
             strip.equalWidthSingleRow = !SecondaryScreensPassAResponsivePolicy.shouldWrapActionStrip(
                 availableDp,
                 fontScale,

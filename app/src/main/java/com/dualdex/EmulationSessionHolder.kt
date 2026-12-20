@@ -11,6 +11,10 @@ import com.dualdex.emulator.RomIdentity
 import com.dualdex.emulator.RomSessionManager
 import com.dualdex.romhack.RomHackProfile
 import com.dualdex.settings.HoldSpeedState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 
 /** How a [MainActivity] instance came to be created, which decides what it must (re)build. */
 enum class SessionStart {
@@ -216,12 +220,31 @@ class EmulationSessionHolder : ViewModel() {
      */
     @Volatile var flushBatterySave: ((RomIdentity) -> Unit)? = null
 
+    /** Owns session work that may outlive an activity (ROM switches); cancelled in [onCleared]. */
+    val sessionScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /** True once [onCleared] ran; in-flight session work must then stop touching core and UI. */
+    @Volatile var isCleared: Boolean = false
+        private set
+
+    /**
+     * Activity-bound UI hooks for session work that finishes after a recreation. Bound in
+     * `MainActivity.onCreate`, cleared in `onDestroy` and [onCleared]. Main thread only.
+     */
+    var onRefreshHomeScreen: (() -> Unit)? = null
+    var onScanLibrary: (() -> Unit)? = null
+
     override fun onCleared() {
+        isCleared = true
+        sessionScope.cancel()
+        onRefreshHomeScreen = null
+        onScanLibrary = null
         // AndroidX clears the holder before the activity's own onDestroy body runs, so this is
         // still bound to the live surface: stop the stepping loop before the core goes away.
         companionViewModel.pauseEmulation()
-        // Stop draining audio before the core that feeds it can be freed below.
-        audioDriver.stop()
+        // Stop draining audio before the core that feeds it can be freed below, and for good:
+        // a switch still in flight must never reopen a track on the dead session.
+        audioDriver.shutdown()
         val identity = companionViewModel.activeRomIdentity.value?.takeIf { it.isValid }
         val flush = flushBatterySave
         EmulationSessionPolicy.terminate(

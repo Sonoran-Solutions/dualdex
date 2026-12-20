@@ -531,6 +531,11 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
             session.pendingCoverSha = savedInstanceState?.getString(STATE_PENDING_COVER_SHA)
         }
         // Bound per instance, so a ROM switch that outlives an activity drives the live one.
+        session.onRefreshHomeScreen = {
+            companionPresentation?.refreshHomeScreen()
+            currentCompanionScreenView?.refreshHomeScreen()
+        }
+        session.onScanLibrary = { scanCurrentLibrary() }
         // Pause stays synchronous on any thread (callers stop the loop before touching the core);
         // only the view-bound input release is posted.
         viewModel.pauseEmulation = {
@@ -780,8 +785,9 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         val manager = romSessionManager
         val profiles = loadedProfiles
         val app = applicationContext
+        val prefs = settingsManager
         val loadTicket = holder.beginRomLoad(uri.toString(), preferredTitle, isDurable)
-        CoroutineScope(Dispatchers.IO).launch {
+        holder.sessionScope.launch {
             val result = manager.switchRom(
                 uri = uri,
                 loadedProfiles = profiles,
@@ -797,10 +803,14 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                     vm.resumeEmulation()
                     // Companion refresh follows from activeRomIdentity in the live activity.
                     android.os.Handler(android.os.Looper.getMainLooper()).post { vm.selectTab(CompanionTab.PARTY) }
-                }
+                },
+                // A cleared session, or one a newer session took the core from, must not switch.
+                isSessionAlive = { !holder.isCleared && CoreOwner.process.isOwner(holder.coreOwnerToken) }
             )
 
             withContext(Dispatchers.Main) {
+                // No post-exit toasts or UI work once the session is gone.
+                if (holder.isCleared) return@withContext
                 holder.finishRomLoad(
                     ticket = loadTicket,
                     success = result is com.dualdex.emulator.SwitchResult.Success,
@@ -819,7 +829,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                         )
                         if (trackAsPersistedLibraryRom && isDurable) {
                             libraryPrefs.addPersistedRomUri(uri.toString())
-                            scanCurrentLibrary()
+                            holder.onScanLibrary?.invoke()
                         }
                         if (previousDurableUriToRelease != null) {
                             RomUriPermissionManager.releasePersistableReadPermissionIfRedundant(
@@ -827,14 +837,13 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                                 oldUriStr = previousDurableUriToRelease,
                                 newUriStr = uri.toString(),
                                 protectedUris = setOfNotNull(
-                                    settingsManager.romsFolderUri,
-                                    settingsManager.savesFolderUri
+                                    prefs.romsFolderUri,
+                                    prefs.savesFolderUri
                                 ) + persistedLibraryUris
                             )
                         }
                         // The resume card reads the last-played record written just above.
-                        companionPresentation?.refreshHomeScreen()
-                        currentCompanionScreenView?.refreshHomeScreen()
+                        holder.onRefreshHomeScreen?.invoke()
                         Toast.makeText(
                             app,
                             "Loaded: ${RomCompatibilityMessages.profileLabel(result.profile, vm.runtimeRomTrust.value.status)}" +
@@ -847,19 +856,18 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                             RomUriPermissionManager.releasePersistableReadPermissionOnFailure(
                                 contentResolver = app.contentResolver,
                                 candidateUriStr = uri.toString(),
-                                currentContinueUriStr = settingsManager.lastPlayedRomUri,
+                                currentContinueUriStr = prefs.lastPlayedRomUri,
                                 protectedUris = setOfNotNull(
-                                    settingsManager.romsFolderUri,
-                                    settingsManager.savesFolderUri
+                                    prefs.romsFolderUri,
+                                    prefs.savesFolderUri
                                 ) + persistedLibraryUris,
                                 isNewlyAcquired = true
                             )
                         }
-                        val wasContinueTarget = settingsManager.lastPlayedRomUri == uri.toString()
+                        val wasContinueTarget = prefs.lastPlayedRomUri == uri.toString()
                         if (wasContinueTarget && result.isAccessError) {
-                            settingsManager.clearLastPlayedRom()
-                            companionPresentation?.refreshHomeScreen()
-                            currentCompanionScreenView?.refreshHomeScreen()
+                            prefs.clearLastPlayedRom()
+                            holder.onRefreshHomeScreen?.invoke()
                             Toast.makeText(
                                 app,
                                 UserFacingErrorMapper.revokedOrMissingSafUri(UserFacingErrorMapper.SafTarget.ROM),
@@ -867,7 +875,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                             ).show()
                         } else {
                             if (result.isAccessError) {
-                                scanCurrentLibrary()
+                                holder.onScanLibrary?.invoke()
                             }
                             Toast.makeText(
                                 app,
@@ -1295,6 +1303,8 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         session.inputManager.onShortcut = null
         session.inputManager.onTriggerHold = null
         session.inputManager.onChord = null
+        session.onRefreshHomeScreen = null
+        session.onScanLibrary = null
         // Stop stepping before anything can tear the core down, whichever teardown runs first.
         emulatorView?.onPause()
         emulatorView?.onEffectiveSpeedChanged = null

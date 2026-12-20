@@ -1,7 +1,20 @@
 package com.dualdex
 
 import android.content.res.Configuration
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
+import com.dualdex.emulator.AudioDriver
 import com.dualdex.emulator.CoreOwner
+import com.dualdex.emulator.RomIdentity
+import com.dualdex.emulator.RomSaveIntegrityTest
+import com.dualdex.emulator.RomSessionManager
+import com.dualdex.emulator.SaveStateManager
+import com.dualdex.emulator.SwitchResult
+import java.io.File
+import java.nio.file.Files
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotSame
@@ -288,5 +301,86 @@ class EmulationSessionLifecycleTest {
         val stored = ConfigChangeDelta.nightBits(raw)
         assertEquals(Configuration.UI_MODE_NIGHT_YES, stored)
         assertFalse(ConfigChangeDelta.detect(420, 420, oldUiMode = stored, newUiMode = raw).requiresChromeRebuild)
+    }
+
+    // --- termination: nothing in flight may outlive onCleared ---
+
+    /** Clears [holder] the way AndroidX does, through its owning store. */
+    private fun clearThroughStore(holder: EmulationSessionHolder) {
+        val store = ViewModelStore()
+        val factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T = holder as T
+        }
+        ViewModelProvider(store, factory)[EmulationSessionHolder::class.java]
+        store.clear()
+    }
+
+    @Test
+    fun shutdownDisposesTheAudioDriverSoLaterStartsAreNoOps() {
+        val driver = AudioDriver()
+        assertFalse(driver.isDisposed)
+        driver.shutdown()
+        assertTrue(driver.isDisposed)
+        driver.start()
+        assertFalse("a disposed driver must never start playback", driver.isRunning)
+        driver.shutdown() // idempotent
+        assertTrue(driver.isDisposed)
+    }
+
+    @Test
+    fun onClearedMarksTheSessionDeadCancelsItsScopeAndDropsUiHooks() {
+        val holder = EmulationSessionHolder()
+        holder.onRefreshHomeScreen = {}
+        holder.onScanLibrary = {}
+        assertFalse(holder.isCleared)
+        assertTrue(holder.sessionScope.isActive)
+
+        clearThroughStore(holder)
+
+        assertTrue(holder.isCleared)
+        assertFalse(holder.sessionScope.isActive)
+        assertTrue(holder.audioDriver.isDisposed)
+        assertNull(holder.onRefreshHomeScreen)
+        assertNull(holder.onScanLibrary)
+    }
+
+    @Test
+    fun staleSessionGuardKeepsASwitchFromClobberingANewerSessionsCore() = runBlocking {
+        val base = Files.createTempDirectory("dualdex_stale_session_").toFile()
+        try {
+            val bridge = RomSaveIntegrityTest.TestCoreBridge()
+            val saves = SaveStateManager(customBaseDir = base, coreBridge = bridge)
+            val cacheDir = File(base, "rom_cache").apply { mkdirs() }
+            val manager = RomSessionManager(saveStateManager = saves, customRomCacheDir = cacheDir, coreBridge = bridge)
+
+            val oldHash = RomIdentity.calculateSha256(ByteArray(1024) { 0x11.toByte() })
+            File(cacheDir, "$oldHash.gba").writeBytes(ByteArray(1024) { 0x11.toByte() })
+            val running = RomIdentity.create(oldHash, "Running")
+            saves.activeIdentity = running
+
+            val stale = EmulationSessionHolder()
+            val newer = EmulationSessionHolder()
+            val owner = CoreOwner()
+            owner.claim(stale.coreOwnerToken)
+            owner.claim(newer.coreOwnerToken) // a newer session took the core mid-switch
+
+            val incoming = File(base, "incoming.gba").apply { writeBytes(ByteArray(1024) { 0x22.toByte() }) }
+            var resumed = false
+            val result = manager.switchRomFile(
+                incoming,
+                emptyList(),
+                "Incoming",
+                onEmulationResume = { resumed = true },
+                isSessionAlive = { !stale.isCleared && owner.isOwner(stale.coreOwnerToken) }
+            )
+
+            assertEquals(SwitchResult.Failure(RomSessionManager.SESSION_ENDED_REASON), result)
+            assertFalse(resumed)
+            assertSame(running, saves.activeIdentity)
+            assertFalse(bridge.events.any { it.startsWith("flushSaveRam") || it == "unloadRom" || it.startsWith("loadRom") })
+        } finally {
+            base.deleteRecursively()
+        }
     }
 }

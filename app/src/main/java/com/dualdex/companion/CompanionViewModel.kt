@@ -197,8 +197,9 @@ internal class RewindPreferenceSynchronizer(
             if (!exitedNormally) {
                 synchronized(stateLock) {
                     workerRunning = false
-                    // Cancelled: nothing will run the reader again unless a new request arrives.
-                    if (!dirty) latestReader = null
+                    // Cancelled (even mid-backoff with a pending request): nothing runs the reader
+                    // again until a new request supplies a fresh one, so never pin this one.
+                    latestReader = null
                 }
             }
         }

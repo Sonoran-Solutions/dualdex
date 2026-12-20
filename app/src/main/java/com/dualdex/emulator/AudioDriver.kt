@@ -17,9 +17,17 @@ class AudioDriver(private val defaultSampleRate: Int = 48000) {
     private var sessionRunning: AtomicBoolean? = null
     @Volatile private var activeSessionFlag: AtomicBoolean? = null
     private var audioThread: Thread? = null
+    /** Set by [shutdown]; a disposed driver never opens another AudioTrack or audio thread. */
+    private var disposed = false
+
+    val isDisposed: Boolean get() = synchronized(lifecycleLock) { disposed }
+
+    /** Whether a playback session is currently active. */
+    val isRunning: Boolean get() = synchronized(lifecycleLock) { sessionRunning?.get() == true }
 
     fun start() {
         synchronized(lifecycleLock) {
+            if (disposed) return@synchronized
             if (sessionRunning?.get() == true) return@synchronized
 
         try {
@@ -171,6 +179,17 @@ class AudioDriver(private val defaultSampleRate: Int = 48000) {
             } catch (_: InterruptedException) {
             }
             Log.i("DualDexAudio", "AudioDriver stopped")
+        }
+    }
+
+    /**
+     * Permanently ends this driver: stops and releases any playback and turns every later
+     * [start] (for example from a ROM switch still in flight) into a no-op. Idempotent.
+     */
+    fun shutdown() {
+        synchronized(lifecycleLock) {
+            disposed = true
+            stop()
         }
     }
 }

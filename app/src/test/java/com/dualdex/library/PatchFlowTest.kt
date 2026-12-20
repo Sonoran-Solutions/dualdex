@@ -134,6 +134,87 @@ class PatchFlowTest {
     }
 
     @Test
+    fun outputNamesFollowTheRequestedSystemExtension() {
+        assertEquals(listOf("Hack.gba", "Hack (1).gba", "Hack (2).gba"), PatchFlow.outputNames("Hack").take(3).toList())
+        assertEquals(listOf("Hack.gb", "Hack (1).gb"), PatchFlow.outputNames("Hack", "gb").take(2).toList())
+        assertEquals(listOf("Hack.gbc", "Hack (1).gbc"), PatchFlow.outputNames("Hack", "gbc").take(2).toList())
+        assertEquals(listOf("Hack.nds", "Hack (1).nds"), PatchFlow.outputNames("Hack", "nds").take(2).toList())
+        // Aliases, case, and a leading dot normalize to the canonical extension.
+        assertEquals("Hack.gbc", PatchFlow.outputNames("Hack", ".GBC").first())
+        assertEquals("Hack.gb", PatchFlow.outputNames("Hack", "sgb").first())
+        assertEquals("Hack.gba", PatchFlow.outputNames("Hack", "bin").first())
+        // An unknown extension never reaches a published file name.
+        assertEquals("Hack.gba", PatchFlow.outputNames("Hack", "sav").first())
+        assertEquals("Hack.gba", PatchFlow.outputNames("Hack", "").first())
+    }
+
+    @Test
+    fun safPublicationPreservesNonGbaSystemExtensions() {
+        for (extension in listOf("gb", "gbc", "nds")) {
+            val payload = byteArrayOf(1, 2, 3)
+            val target = FakeSafTarget(
+                initialEntries = linkedMapOf("content://saf/existing" to ("Hack.$extension" to byteArrayOf(9)))
+            )
+            val published = requireNotNull(
+                PatchFlow.publishStagedDocument(target, "Hack", payload, uniqueToken = "tok", extension = extension)
+            )
+            assertEquals("Hack (1).$extension", published.name)
+            assertEquals("create:.dualdex_patch_tok.tmp", target.calls.first())
+            assertArrayEquals(payload, target.entries[published.uriString]?.second)
+            assertEquals(setOf("Hack.$extension", "Hack (1).$extension"), target.entries.values.map { it.first }.toSet())
+        }
+
+        // The default still publishes .gba, and a same-stem ROM of another system is not a collision.
+        val gbaTarget = FakeSafTarget(
+            initialEntries = linkedMapOf("content://saf/existing" to ("Hack.gbc" to byteArrayOf(9)))
+        )
+        val gba = requireNotNull(PatchFlow.publishStagedDocument(gbaTarget, "Hack", byteArrayOf(4), uniqueToken = "tok"))
+        assertEquals("Hack.gba", gba.name)
+    }
+
+    @Test
+    fun safPublicationRejectsAnySystemRomExtensionOnStagingAndMismatchedFinalNames() {
+        for (forced in listOf(
+            ".dualdex_patch_bad.tmp.gb", ".dualdex_patch_bad.tmp.sgb", ".dualdex_patch_bad.tmp.gbc",
+            ".dualdex_patch_bad.tmp.NDS", ".dualdex_patch_bad.tmp.gba", ".dualdex_patch_bad.tmp.agb"
+        )) {
+            for (extension in listOf("gba", "gb", "gbc", "nds")) {
+                val target = FakeSafTarget(forcedCreateName = forced)
+                assertNull(
+                    "$forced as $extension",
+                    PatchFlow.publishStagedDocument(target, "Hack", byteArrayOf(1, 2), uniqueToken = "badext", extension = extension)
+                )
+                assertFalse(target.calls.any { it.startsWith("write:") })
+                assertFalse(target.calls.any { it.startsWith("rename:") })
+                assertTrue(target.entries.isEmpty())
+            }
+        }
+
+        // A provider that renames to a non-matching name is rejected and cleaned up for every system.
+        for (extension in listOf("gb", "gbc", "nds")) {
+            val target = FakeSafTarget(renameMode = FakeSafTarget.RenameMode.RETURN_NON_GBA)
+            assertNull(PatchFlow.publishStagedDocument(target, "Hack", byteArrayOf(1, 2), uniqueToken = "rfail", extension = extension))
+            assertTrue(target.entries.isEmpty())
+        }
+    }
+
+    @Test
+    fun privateFallbackKeepsNonGbaSystemExtension() {
+        val patchedDir = File(tmp.root, LibraryScanner.PATCHED_ROMS_DIR)
+        val rom = ByteArray(0x200) { 7 }
+
+        val first = PatchFlow.savePrivatelyToDir(patchedDir, "Crystal Hack", rom, extension = "gbc")
+        val second = PatchFlow.savePrivatelyToDir(patchedDir, "Crystal Hack", rom, extension = "gbc")
+        val gba = PatchFlow.savePrivatelyToDir(patchedDir, "Crystal Hack", rom)
+        assertEquals("Crystal Hack.gbc", first.name)
+        assertEquals("Crystal Hack (1).gbc", second.name)
+        assertEquals("Crystal Hack.gba", gba.name)
+        assertArrayEquals(rom, first.readBytes())
+        assertFalse(patchedDir.listFiles().orEmpty().any { it.name.endsWith(".tmp") })
+        assertTrue(RomScanCache.isRomName(first.name))
+    }
+
+    @Test
     fun privateFallbackPersistsAcrossRestartsAndScannerIgnoresTmpStagingFiles() {
         val patchedDir = File(tmp.root, LibraryScanner.PATCHED_ROMS_DIR)
         val romA = ByteArray(0x200).also { "FIRE RED".toByteArray().copyInto(it, 0xA0) }

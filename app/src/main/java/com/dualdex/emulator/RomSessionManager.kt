@@ -19,6 +19,8 @@ import com.dualdex.romhack.RomCompatibility
 import com.dualdex.romhack.RomHackDetector
 import com.dualdex.romhack.RomHackProfile
 import com.dualdex.settings.SettingsManager
+import com.dualdex.system.SystemDescriptor
+import com.dualdex.system.SystemId
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.file.Files
@@ -280,7 +282,7 @@ open class RomSessionManager(
                     return@withLock SwitchResult.Failure(UserFacingErrorMapper.invalidRom())
                 }
 
-                val cachedRomFile = File(romCacheDir, "$hash.gba")
+                val cachedRomFile = File(romCacheDir, cachedRomFileName(hash, identifierStr))
                 if (!cachedRomFile.exists() || cachedRomFile.length() != incomingLength) {
                     val installed = try {
                         Files.move(
@@ -464,9 +466,17 @@ open class RomSessionManager(
                 // publishing the new session identity so observers never cache fallback bitmaps
                 // under the new SHA prior to binding, a growing file can never allocate past
                 // MAX_GBA_ROM_BYTES, and a mutated file can never be paired with another digest's layout.
-                val iconSpec = iconTableSpecs[finalHash.lowercase()]
-                    ?: runtimeTableConfigs[finalHash.lowercase()]?.iconTableSpec
-                val regionMapSpecsForRom = regionMapSpecs[finalHash.lowercase()].orEmpty()
+                // The icon tables, region maps, and 0xA0 header title are GBA cartridge layouts;
+                // other systems skip them instead of decoding unrelated bytes.
+                val activeSystem = SystemDescriptor.fromFilename(cachedRomFile.name)?.id ?: SystemId.GBA
+                val isGba = activeSystem == SystemId.GBA
+                val iconSpec = if (isGba) {
+                    iconTableSpecs[finalHash.lowercase()]
+                        ?: runtimeTableConfigs[finalHash.lowercase()]?.iconTableSpec
+                } else {
+                    null
+                }
+                val regionMapSpecsForRom = regionMapSpecs[finalHash.lowercase()]?.takeIf { isGba }.orEmpty()
                 // One bounded read feeds both the icon and region-map decoders.
                 val verifiedIconBytes = if (iconSpec != null || regionMapSpecsForRom.isNotEmpty()) {
                     readBoundedRomBytes(cachedRomFile, RomIconDecoder.MAX_GBA_ROM_BYTES.toInt())?.takeIf { bytes ->
@@ -478,7 +488,7 @@ open class RomSessionManager(
                 } else {
                     null
                 }
-                val headerTitle = readGbaHeaderTitle(cachedRomFile)
+                val headerTitle = if (isGba) readGbaHeaderTitle(cachedRomFile) else null
                 viewModel?.setRomSession(
                     compatibility = detection,
                     identity = newIdentity,
@@ -554,6 +564,14 @@ open class RomSessionManager(
                 }
             }.getOrNull()
         }
+
+        /**
+         * ROM cache file name for a verified SHA-256 [hash]. The extension follows the source
+         * name's system so the core sees the right ROM type; unknown or missing names stay
+         * `<hash>.gba`, which keeps every existing GBA cache entry a hit.
+         */
+        internal fun cachedRomFileName(hash: String, sourceDisplayName: String?): String =
+            "$hash.${SystemDescriptor.canonicalExtensionFor(sourceDisplayName, SystemId.GBA)}"
 
         internal fun readGbaHeaderTitle(romFile: File): String? = runCatching {
             val headerBytes = ByteArray(com.dualdex.library.RomInfo.HEADER_SIZE)

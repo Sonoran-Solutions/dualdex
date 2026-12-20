@@ -28,6 +28,11 @@ class LibraryOnboardingAndIndexTest {
 
         val combinedText = visible.summaryPoints.joinToString("\n")
         assertTrue(combinedText.contains("No ROMs or BIOS", ignoreCase = true))
+        for (extension in listOf(".gba", ".gb", ".gbc", ".nds")) {
+            assertTrue(extension, OnboardingPolicy.NO_ROMS_OR_BIOS_POINT.contains("$extension,") ||
+                OnboardingPolicy.NO_ROMS_OR_BIOS_POINT.contains("$extension)"))
+        }
+        assertTrue(combinedText.contains(OnboardingPolicy.NO_ROMS_OR_BIOS_POINT))
         assertTrue(combinedText.contains("AYN Thor", ignoreCase = true))
         assertTrue(combinedText.contains("split-screen", ignoreCase = true))
         assertTrue(combinedText.contains("Unsupported or unverified", ignoreCase = true))

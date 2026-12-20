@@ -24,7 +24,7 @@ object OnboardingPolicy {
     const val DISMISS_LABEL = "Dismiss"
 
     const val NO_ROMS_OR_BIOS_POINT =
-        "No ROMs or BIOS files included: bring your own legally obtained .gba ROMs."
+        "No ROMs or BIOS files included: bring your own legally obtained ROMs (.gba, .gb, .gbc, .nds)."
     const val DUAL_SCREEN_POINT =
         "Dual-screen companion: on AYN Thor, the game runs on the top screen and the live companion runs on the bottom screen (with automatic split-screen fallback on single-display devices)."
     const val COMPATIBILITY_TRUST_POINT =

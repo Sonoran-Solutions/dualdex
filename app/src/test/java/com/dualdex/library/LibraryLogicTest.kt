@@ -2,6 +2,7 @@ package com.dualdex.library
 
 import com.dualdex.romhack.RomCompatibilityStatus
 import com.dualdex.romhack.RomHackProfile
+import com.dualdex.system.SystemId
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -70,6 +71,27 @@ class LibraryLogicTest {
         assertEquals("Emerald.gba", FrontendLaunch.displayName("content://prov/tree/primary%3AROMs%2FEmerald.gba"))
     }
 
+    @Test fun frontendDisplayNameAndSystemDetectionCoverEverySystem() {
+        assertEquals("Crystal.gbc", FrontendLaunch.displayName("content://prov/tree/primary%3AROMs%2FCrystal.gbc"))
+        assertEquals("Red.gb", FrontendLaunch.displayName("/sd/roms/Red.gb"))
+        assertEquals("Platinum.nds", FrontendLaunch.displayName("file:///sd/roms/Platinum.nds"))
+        assertEquals("frontend_rom.gba", FrontendLaunch.displayName("content://prov/"))
+        assertEquals("frontend_rom.gba", FrontendLaunch.displayName("content://prov/", SystemId.GBA))
+        assertEquals("frontend_rom.gb", FrontendLaunch.displayName("content://prov/", SystemId.GB))
+        assertEquals("frontend_rom.gbc", FrontendLaunch.displayName("content://prov/", SystemId.GBC))
+        assertEquals("frontend_rom.nds", FrontendLaunch.displayName("content://prov/", SystemId.NDS))
+
+        assertEquals(SystemId.GBA, FrontendLaunch.detectSystem("content://prov/tree/primary%3AROMs%2FEmerald.gba")?.id)
+        assertEquals(SystemId.GBA, FrontendLaunch.detectSystem("/sd/roms/Emerald.BIN")?.id)
+        assertEquals(SystemId.GB, FrontendLaunch.detectSystem("file:///sd/My%20Roms/Red.gb")?.id)
+        assertEquals(SystemId.GBC, FrontendLaunch.detectSystem("content://prov/tree/primary%3AROMs%2FCrystal.GBC")?.id)
+        assertEquals(SystemId.NDS, FrontendLaunch.detectSystem("/sd/roms/Platinum.nds")?.id)
+        assertNull(FrontendLaunch.detectSystem("content://prov/document/msf%3A1234"))
+        assertNull(FrontendLaunch.detectSystem("/sd/roms/Emerald.sav"))
+        assertNull(FrontendLaunch.detectSystem("/sd/roms/Emerald.gba.bak"))
+        assertNull(FrontendLaunch.detectSystem("content://prov/"))
+    }
+
     @Test fun copyIfChangedSkipsMatchingBytes() {
         val target = File(tmp.root, "out/rom.gba")
         val a = byteArrayOf(1, 2, 3)
@@ -94,6 +116,21 @@ class LibraryLogicTest {
         assertNull(reloaded.lookup("p1", 10, 101))
         assertNull(reloaded.lookup("p2", 10, 100))
         assertTrue(RomScanCache.isRomName("x.GBA") && !RomScanCache.isRomName("x.sav"))
+    }
+
+    @Test fun romNamesCoverEverySystemAndStillRejectNonRoms() {
+        for (name in listOf(
+            "x.gba", "x.agb", "x.bin", "x.gb", "x.sgb", "x.gbc", "x.nds",
+            "X.GB", "X.Gbc", "X.NDS", "Pokemon.Crystal.gbc", ".hidden.gba"
+        )) {
+            assertTrue(name, RomScanCache.isRomName(name))
+        }
+        for (name in listOf(
+            "", " ", "x", "gba", "x.", ".gba", ".gb", ".nds", "x.sav", "x.srm", "x.tmp", "x.bak",
+            "x.txt", "x.gba.bak", "x.gbc.tmp", "x.nds.sav", "x.zip", ".dualdex_patch_tok.tmp"
+        )) {
+            assertFalse(name, RomScanCache.isRomName(name))
+        }
     }
 
     @Test fun scanCacheTracksProfileIdentityHashesAndVerificationWithoutVersionBump() {

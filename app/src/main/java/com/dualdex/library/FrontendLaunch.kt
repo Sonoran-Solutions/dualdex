@@ -1,5 +1,7 @@
 package com.dualdex.library
 
+import com.dualdex.system.SystemDescriptor
+import com.dualdex.system.SystemId
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
@@ -42,11 +44,21 @@ object FrontendLaunch {
         else -> null
     }
 
-    /** Last path segment of a reference, sanitized for use as a local file name. */
-    fun displayName(reference: String): String {
+    /**
+     * Last path segment of a reference, sanitized for use as a local file name. A reference with
+     * no usable name becomes `frontend_rom.<ext>` using [fallbackSystem]'s canonical extension.
+     */
+    fun displayName(reference: String, fallbackSystem: SystemId = SystemId.GBA): String {
+        return sanitizedFileName(reference).ifEmpty { "frontend_rom.${SystemDescriptor.forSystem(fallbackSystem).canonicalExtension}" }
+    }
+
+    /** The system named by the reference's decoded file name, or null when it is not a known ROM extension. */
+    fun detectSystem(reference: String): SystemDescriptor? =
+        SystemDescriptor.fromFilename(sanitizedFileName(reference))
+
+    private fun sanitizedFileName(reference: String): String {
         val raw = java.net.URLDecoder.decode(reference, "UTF-8").substringAfterLast('/').substringAfterLast(':')
-        val clean = raw.replace(Regex("[^A-Za-z0-9._ ()\\[\\]-]"), "_").trim()
-        return clean.ifEmpty { "frontend_rom.gba" }
+        return raw.replace(Regex("[^A-Za-z0-9._ ()\\[\\]-]"), "_").trim()
     }
 
     /**

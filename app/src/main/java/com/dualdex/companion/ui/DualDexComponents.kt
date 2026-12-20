@@ -97,12 +97,27 @@ object DualDexComponents {
 
     internal var onDialogVisibilityChanged: ((android.app.AlertDialog, Boolean) -> Unit)? = null
 
+    /** A dialog bound to an owner that has already left its window must never be shown. */
+    internal fun mayShowForOwner(ownerAttached: Boolean?): Boolean = ownerAttached != false
+
+    /**
+     * Returns the dialog it showed. When [owner] is already detached (its screen or Presentation is
+     * gone) nothing is shown and [onDismiss] runs on the next main-loop turn, matching Dialog's own
+     * asynchronous dismiss callback; callers must treat `getButton()` on the result as nullable.
+     */
     fun showDialog(
         builder: android.app.AlertDialog.Builder,
         owner: View? = null,
         onDismiss: () -> Unit = {}
     ): android.app.AlertDialog {
         val dialog = builder.create()
+        // The detach listener below can never fire for an owner that is already detached, so such a
+        // dialog would hold the DIALOG input state with no owner to close it, and on Display 1 it
+        // would target a Presentation window that may already be gone (BadTokenException).
+        if (!mayShowForOwner(owner?.isAttachedToWindow)) {
+            android.os.Handler(android.os.Looper.getMainLooper()).post { onDismiss() }
+            return dialog
+        }
         // Context.display was added in API 30. Earlier releases do not have display-scoped
         // window contexts, so keep their normal Dialog behavior without invoking a missing API.
         val displayId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -163,7 +178,7 @@ object DualDexComponents {
             owner = owner,
             onDismiss = confirmedAction::cancel
         )
-        dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setTextColor(DualDexTheme.Color.danger)
+        dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE)?.setTextColor(DualDexTheme.Color.danger)
     }
 
     fun primaryButton(context: Context, text: CharSequence, onClick: (() -> Unit)? = null): TextView =

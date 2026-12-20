@@ -5,6 +5,7 @@
 #include "libretro.h"
 #include "gba_memory_map.h"
 #include "pokemon_reader.h"
+#include <ctype.h>
 #include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -40,6 +41,10 @@ static void (*p_retro_cheat_set)(unsigned, bool, const char*);
 
 static void* g_core_handle = NULL;
 static bool g_is_game_loaded = false;
+// System of the loaded ROM and identity of the loaded core. Every GBA-only memory path is gated
+// on these; both read as UNKNOWN whenever nothing is loaded.
+static _Atomic int g_active_system = DUALDEX_SYSTEM_UNKNOWN;
+static _Atomic int g_active_core = DUALDEX_CORE_UNKNOWN;
 static _Atomic bool g_ra_hardcore_protected = false;
 #ifdef DUALDEX_WITH_RCHEEVOS
 static RaBridge* g_ra;
@@ -50,12 +55,119 @@ static double g_target_fps = 59.7275;
 static double g_audio_sample_rate = 32768.0;
 static pthread_mutex_t g_timing_mutex = PTHREAD_MUTEX_INITIALIZER;
 
-// Framebuffer storage (GBA max native resolution 240x160)
-#define MAX_FB_WIDTH 512
-#define MAX_FB_HEIGHT 512
-static uint8_t g_fb_storage[MAX_FB_WIDTH * MAX_FB_HEIGHT * 4];
+// Framebuffer storage: frames are stored packed (pitch == width * bpp). Anything that does not fit
+// whole is rejected rather than truncated (see libretro_host_ingest_video_frame).
+static uint8_t g_fb_storage[DUALDEX_VIDEO_FRAME_CAPACITY_BYTES];
 static EmulatorVideoFrame g_current_frame = {0};
 static pthread_mutex_t g_video_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+// ---------------------------------------------------------------------------
+// System / core identity and memory capabilities
+// ---------------------------------------------------------------------------
+
+static bool ascii_equal_ci(const char* a, const char* b) {
+    for (; *a && *b; a++, b++) {
+        if (tolower((unsigned char)*a) != tolower((unsigned char)*b)) return false;
+    }
+    return *a == *b;
+}
+
+static bool ascii_contains_ci(const char* haystack, const char* needle) {
+    size_t n = strlen(needle);
+    for (const char* h = haystack; *h; h++) {
+        size_t i = 0;
+        while (i < n && h[i] && tolower((unsigned char)h[i]) == tolower((unsigned char)needle[i])) i++;
+        if (i == n) return true;
+    }
+    return false;
+}
+
+DualDexSystemId libretro_host_detect_system_from_path(const char* rom_file_path) {
+    if (!rom_file_path) return DUALDEX_SYSTEM_UNKNOWN;
+    const char* name = rom_file_path;
+    for (const char* c = rom_file_path; *c; c++) {
+        if (*c == '/' || *c == '\\') name = c + 1;
+    }
+    const char* dot = strrchr(name, '.');
+    if (!dot || dot == name) return DUALDEX_SYSTEM_UNKNOWN;
+    const char* ext = dot + 1;
+    if (ascii_equal_ci(ext, "gba")) return DUALDEX_SYSTEM_GBA;
+    if (ascii_equal_ci(ext, "gb")) return DUALDEX_SYSTEM_GB;
+    if (ascii_equal_ci(ext, "gbc")) return DUALDEX_SYSTEM_GBC;
+    if (ascii_equal_ci(ext, "nds")) return DUALDEX_SYSTEM_NDS;
+    return DUALDEX_SYSTEM_UNKNOWN;
+}
+
+DualDexCoreId libretro_host_detect_core_from_name(const char* core_name_or_path) {
+    if (!core_name_or_path || !*core_name_or_path) return DUALDEX_CORE_UNKNOWN;
+    return ascii_contains_ci(core_name_or_path, "mgba") ? DUALDEX_CORE_MGBA : DUALDEX_CORE_OTHER;
+}
+
+DualDexSystemId libretro_host_get_active_system(void) {
+    return (DualDexSystemId)atomic_load_explicit(&g_active_system, memory_order_acquire);
+}
+
+void libretro_host_set_active_system(DualDexSystemId system_id) {
+    atomic_store_explicit(&g_active_system, (int)system_id, memory_order_release);
+}
+
+DualDexCoreId libretro_host_get_active_core(void) {
+    return (DualDexCoreId)atomic_load_explicit(&g_active_core, memory_order_acquire);
+}
+
+void libretro_host_set_active_core(DualDexCoreId core_id) {
+    atomic_store_explicit(&g_active_core, (int)core_id, memory_order_release);
+}
+
+DualDexMemoryCapabilities libretro_host_get_memory_capabilities_for(DualDexSystemId system_id, DualDexCoreId core_id) {
+    DualDexMemoryCapabilities caps;
+    memset(&caps, 0, sizeof(caps));
+    caps.system_id = system_id;
+    caps.core_id = core_id;
+    switch (system_id) {
+        case DUALDEX_SYSTEM_GBA:
+            caps.supports_gba_ewram_direct = true;
+            caps.supports_gba_address_map = true;
+            caps.expected_system_ram_bytes = DUALDEX_MGBA_GBA_EWRAM_BYTES;
+            caps.apply_mgba_gba_ewram_size_workaround = (core_id == DUALDEX_CORE_MGBA);
+            break;
+        case DUALDEX_SYSTEM_GB:
+            caps.supports_gb_wram_banks = true;
+            caps.expected_system_ram_bytes = 0x2000;
+            break;
+        case DUALDEX_SYSTEM_GBC:
+            caps.supports_gb_wram_banks = true;
+            caps.expected_system_ram_bytes = 0x8000;
+            break;
+        case DUALDEX_SYSTEM_NDS:
+            caps.expected_system_ram_bytes = 0x400000;
+            break;
+        case DUALDEX_SYSTEM_UNKNOWN:
+        default:
+            caps.system_id = DUALDEX_SYSTEM_UNKNOWN;
+            break;
+    }
+    return caps;
+}
+
+DualDexMemoryCapabilities libretro_host_get_memory_capabilities(void) {
+    return libretro_host_get_memory_capabilities_for(libretro_host_get_active_system(),
+                                                     libretro_host_get_active_core());
+}
+
+size_t libretro_host_effective_ewram_size(DualDexSystemId system_id, DualDexCoreId core_id,
+                                          const void* raw_ptr, size_t reported_size) {
+    if (system_id != DUALDEX_SYSTEM_GBA || !raw_ptr) return 0;
+    // mGBA's retro_get_memory_size(RETRO_MEMORY_SYSTEM_RAM) reports the GB working-RAM size
+    // (32 KiB) even in GBA mode, while its pointer backs the full 256 KiB GBA EWRAM. The floor is
+    // only true for that exact pairing: applied to a GB/GBC/NDS block or another core it would
+    // license reads up to 8x past the real allocation.
+    DualDexMemoryCapabilities caps = libretro_host_get_memory_capabilities_for(system_id, core_id);
+    if (caps.apply_mgba_gba_ewram_size_workaround && reported_size < DUALDEX_MGBA_GBA_EWRAM_BYTES) {
+        return DUALDEX_MGBA_GBA_EWRAM_BYTES;
+    }
+    return reported_size;
+}
 
 // ---------------------------------------------------------------------------
 // Emulated GBA memory-region map (RETRO_ENVIRONMENT_SET_MEMORY_MAPS)
@@ -77,39 +189,99 @@ void libretro_host_clear_memory_regions(void) {
     pthread_mutex_unlock(&g_memory_map_mutex);
 }
 
-static void capture_memory_map(const struct retro_memory_map* mmap) {
-    DualDexGbaRegionTable staged;
-    gba_memory_map_clear(&staged);
-    if (!mmap) {
-        // A core that publishes nothing clears any previously captured regions: stale base
-        // pointers from an earlier core state must never survive.
-        pthread_mutex_lock(&g_memory_map_mutex);
-        gba_memory_map_clear(&g_gba_memory_map);
-        pthread_mutex_unlock(&g_memory_map_mutex);
-        return;
+DualDexAddressSpaceKind libretro_host_infer_address_space(DualDexSystemId system_id, uint64_t start,
+                                                          uint64_t offset) {
+    switch (system_id) {
+        case DUALDEX_SYSTEM_GBA:
+            // The GBA bus has no bank switching: EWRAM, IWRAM, I/O, VRAM, ROM and SRAM windows
+            // always show the same backing bytes.
+            return DUALDEX_ADDR_SPACE_FIXED;
+        case DUALDEX_SYSTEM_GB:
+        case DUALDEX_SYSTEM_GBC: {
+            // Addresses beyond the 16-bit bus can only name a specific physical bank.
+            if (start > 0xFFFFu) return DUALDEX_ADDR_SPACE_PHYSICAL_BANK;
+            if (start >= 0xD000u && start < 0xE000u) {
+                // WRAM bank window. A non-zero backing offset pins one physical bank of the
+                // WRAM buffer (mGBA: start=0xD000, offset=0x1000 is bank 1); otherwise it is
+                // the CGB-switchable window (DMG has only bank 1, so it is fixed there).
+                if (offset != 0) return DUALDEX_ADDR_SPACE_PHYSICAL_BANK;
+                return system_id == DUALDEX_SYSTEM_GBC ? DUALDEX_ADDR_SPACE_SWITCHED_WINDOW
+                                                       : DUALDEX_ADDR_SPACE_FIXED;
+            }
+            // MBC-switched ROM bank and cartridge-RAM windows.
+            if ((start >= 0x4000u && start < 0x8000u) || (start >= 0xA000u && start < 0xC000u)) {
+                return DUALDEX_ADDR_SPACE_SWITCHED_WINDOW;
+            }
+            // VRAM is banked on CGB only.
+            if (start >= 0x8000u && start < 0xA000u) {
+                return system_id == DUALDEX_SYSTEM_GBC ? DUALDEX_ADDR_SPACE_SWITCHED_WINDOW
+                                                       : DUALDEX_ADDR_SPACE_FIXED;
+            }
+            return DUALDEX_ADDR_SPACE_FIXED;
+        }
+        case DUALDEX_SYSTEM_NDS:
+        case DUALDEX_SYSTEM_UNKNOWN:
+        default:
+            return DUALDEX_ADDR_SPACE_UNKNOWN;
     }
+}
 
-    if (mmap->descriptors) {
-        for (unsigned i = 0; i < mmap->num_descriptors; i++) {
-            const struct retro_memory_descriptor* d = &mmap->descriptors[i];
-            // Only the descriptor scalars and the region base pointer are retained; the
-            // descriptor array itself is owned by the caller and is not kept.
-            gba_memory_map_add(
-                &staged,
+bool libretro_host_capture_memory_map_table(const struct retro_memory_map* mmap,
+                                            DualDexSystemId system_id,
+                                            DualDexGbaRegionTable* out) {
+    if (!out) return false;
+    gba_memory_map_clear(out);
+    if (!mmap) return false;
+    if (!mmap->descriptors) return true;  // an explicitly empty map
+
+    for (unsigned i = 0; i < mmap->num_descriptors; i++) {
+        const struct retro_memory_descriptor* d = &mmap->descriptors[i];
+        // The libretro spec allows descriptors with no backing storage (unmapped/open bus);
+        // they can never be read, so they are skipped without affecting the rest of the map.
+        if (!d->ptr || d->len == 0) continue;
+
+        // A mappable descriptor that cannot be represented exactly (or does not fit in the
+        // table) fails the whole capture: a truncated map could silently drop or alias a
+        // region a reader depends on.
+        bool ok = d->start <= 0xFFFFFFFFu && d->len <= 0xFFFFFFFFu && d->offset <= 0xFFFFFFFFu &&
+            gba_memory_map_add_tagged(
+                out,
                 (const uint8_t*)d->ptr,
                 (uint32_t)d->start,
-                (d->len > 0xFFFFFFFFu) ? 0xFFFFFFFFu : (uint32_t)d->len,
+                (uint32_t)d->len,
                 (uint32_t)d->select,
                 (uint32_t)d->disconnect,
-                (d->offset > 0xFFFFFFFFu) ? 0xFFFFFFFFu : (uint32_t)d->offset,
-                d->flags
+                (uint32_t)d->offset,
+                d->flags,
+                libretro_host_infer_address_space(system_id, (uint64_t)d->start, (uint64_t)d->offset)
             );
+        if (!ok) {
+            gba_memory_map_clear(out);
+            return false;
+        }
+    }
+    return true;
+}
+
+bool libretro_host_capture_memory_map(const struct retro_memory_map* mmap) {
+    // Only the descriptor scalars and the region base pointers are retained; the caller-owned
+    // descriptor array is not kept. A failed capture (or a NULL map) publishes an empty table:
+    // stale base pointers from an earlier core state must never survive, and a partial map is
+    // never published.
+    DualDexGbaRegionTable staged;
+    bool ok = libretro_host_capture_memory_map_table(mmap, libretro_host_get_active_system(), &staged);
+    if (!ok) {
+        gba_memory_map_clear(&staged);
+        if (mmap) {
+            fprintf(stderr, "Rejected core memory map: unrepresentable descriptor or more than %d mappable regions\n",
+                    DUALDEX_GBA_REGION_CAPACITY);
         }
     }
 
     pthread_mutex_lock(&g_memory_map_mutex);
     g_gba_memory_map = staged;
     pthread_mutex_unlock(&g_memory_map_mutex);
+    return ok;
 }
 
 size_t libretro_host_get_gba_region_count(void) {
@@ -133,6 +305,7 @@ bool libretro_host_get_gba_region(size_t index, DualDexGbaMemoryRegion* out_regi
         out_region->offset = region.offset;
         out_region->flags = region.flags;
         out_region->present = region.present;
+        out_region->address_space = region.address_space;
     }
     pthread_mutex_unlock(&g_memory_map_mutex);
     return ok;
@@ -140,6 +313,9 @@ bool libretro_host_get_gba_region(size_t index, DualDexGbaMemoryRegion* out_regi
 
 bool libretro_host_read_gba_address(uint32_t address, void* out, size_t length) {
     if (!out || length == 0) return false;
+    // A loaded non-GBA game publishes its own (e.g. 16-bit GB) map; GBA addresses mean nothing
+    // there, so fail closed rather than resolve them against a foreign table.
+    if (g_is_game_loaded && libretro_host_get_active_system() != DUALDEX_SYSTEM_GBA) return false;
 
     pthread_mutex_lock(&g_memory_map_mutex);
     bool ok = gba_memory_map_read(&g_gba_memory_map, address, out, length);
@@ -205,7 +381,9 @@ static bool core_environment_cb(unsigned cmd, void *data) {
         case RETRO_ENVIRONMENT_SET_MEMORY_MAPS: {
             // Must return true so the core knows the frontend consumed the map. The
             // descriptors are only valid for the duration of this call.
-            capture_memory_map((const struct retro_memory_map*)data);
+            // A rejected map is published as empty (fail closed); the core still learns that
+            // the frontend consumed the command.
+            (void)libretro_host_capture_memory_map((const struct retro_memory_map*)data);
             return true;
         }
         case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT: {
@@ -233,27 +411,52 @@ static bool core_environment_cb(unsigned cmd, void *data) {
     }
 }
 
-// Video refresh callback implementation
-static void core_video_refresh_cb(const void *data, unsigned width, unsigned height, size_t pitch) {
-    if (!data || width == 0 || height == 0) return;
+bool libretro_host_validate_video_frame(unsigned int width, unsigned int height, size_t pitch,
+                                        int pixel_format, size_t buffer_capacity,
+                                        size_t* out_row_bytes, size_t* out_total_bytes) {
+    if (out_row_bytes) *out_row_bytes = 0;
+    if (out_total_bytes) *out_total_bytes = 0;
+    if (width == 0 || height == 0) return false;
 
-    pthread_mutex_lock(&g_video_mutex);
-
-    size_t bpp = (g_pixel_format == RETRO_PIXEL_FORMAT_XRGB8888) ? 4 : 2;
-    size_t copy_size = width * height * bpp;
-    if (copy_size > sizeof(g_fb_storage)) {
-        copy_size = sizeof(g_fb_storage);
+    size_t bpp;
+    switch (pixel_format) {
+        case RETRO_PIXEL_FORMAT_0RGB1555: bpp = 2; break;
+        case RETRO_PIXEL_FORMAT_RGB565:   bpp = 2; break;
+        case RETRO_PIXEL_FORMAT_XRGB8888: bpp = 4; break;
+        default: return false;
     }
 
-    if (pitch == width * bpp) {
-        memcpy(g_fb_storage, data, copy_size);
+    if ((size_t)width > SIZE_MAX / bpp) return false;
+    size_t row_bytes = (size_t)width * bpp;
+    if (pitch < row_bytes) return false;  // corrupted/undersized stride
+    if ((size_t)height > buffer_capacity / row_bytes) return false;
+    size_t total_bytes = row_bytes * (size_t)height;
+    if (total_bytes > buffer_capacity) return false;
+
+    if (out_row_bytes) *out_row_bytes = row_bytes;
+    if (out_total_bytes) *out_total_bytes = total_bytes;
+    return true;
+}
+
+bool libretro_host_ingest_video_frame(const void* data, unsigned int width, unsigned int height,
+                                      size_t pitch, int pixel_format) {
+    if (!data) return false;  // libretro frame dupe: keep the previous frame
+
+    size_t row_bytes = 0, total_bytes = 0;
+    if (!libretro_host_validate_video_frame(width, height, pitch, pixel_format, sizeof(g_fb_storage),
+                                            &row_bytes, &total_bytes)) {
+        // Reject the whole frame: never copy part of it and never publish geometry that does
+        // not describe what is actually in g_fb_storage. The previous valid frame stays intact.
+        return false;
+    }
+
+    pthread_mutex_lock(&g_video_mutex);
+    if (pitch == row_bytes) {
+        memcpy(g_fb_storage, data, total_bytes);
     } else {
-        // Handle stride / pitch difference
-        const uint8_t *src_row = (const uint8_t *)data;
-        uint8_t *dst_row = g_fb_storage;
-        size_t row_bytes = width * bpp;
-        for (unsigned y = 0; y < height; y++) {
-            if ((size_t)(dst_row - g_fb_storage) + row_bytes > sizeof(g_fb_storage)) break;
+        const uint8_t* src_row = (const uint8_t*)data;
+        uint8_t* dst_row = g_fb_storage;
+        for (unsigned int y = 0; y < height; y++) {
             memcpy(dst_row, src_row, row_bytes);
             src_row += pitch;
             dst_row += row_bytes;
@@ -262,11 +465,16 @@ static void core_video_refresh_cb(const void *data, unsigned width, unsigned hei
 
     g_current_frame.width = width;
     g_current_frame.height = height;
-    g_current_frame.pixel_format = (int)g_pixel_format;
-    g_current_frame.pitch = width * bpp;
+    g_current_frame.pixel_format = pixel_format;
+    g_current_frame.pitch = row_bytes;
     g_current_frame.pixels = g_fb_storage;
-
     pthread_mutex_unlock(&g_video_mutex);
+    return true;
+}
+
+// Video refresh callback implementation
+static void core_video_refresh_cb(const void *data, unsigned width, unsigned height, size_t pitch) {
+    (void)libretro_host_ingest_video_frame(data, width, height, pitch, (int)g_pixel_format);
 }
 
 // Target audio rate requested by frontend/AudioTrack (default 48000 Hz)
@@ -485,6 +693,25 @@ bool libretro_host_init(const char* core_lib_path) {
     RESOLVE_SYM(retro_get_memory_data);
     RESOLVE_SYM(retro_get_memory_size);
 
+    // Core identity gates the mGBA-only EWRAM size workaround. retro_get_system_info may be
+    // called before retro_init; fall back to the library basename when the name is not mGBA.
+    {
+        struct retro_system_info info;
+        memset(&info, 0, sizeof(info));
+        p_retro_get_system_info(&info);
+        DualDexCoreId core = libretro_host_detect_core_from_name(info.library_name);
+        if (core != DUALDEX_CORE_MGBA) {
+            const char* base = strrchr(core_lib_path, '/');
+            base = base ? base + 1 : core_lib_path;
+            if (libretro_host_detect_core_from_name(base) == DUALDEX_CORE_MGBA) {
+                core = DUALDEX_CORE_MGBA;
+            } else if (core == DUALDEX_CORE_UNKNOWN) {
+                core = DUALDEX_CORE_OTHER;  // a core is loaded, just not an identifiable one
+            }
+        }
+        libretro_host_set_active_core(core);
+    }
+
     p_retro_cheat_reset = (void (*)(void))dlsym(g_core_handle, "retro_cheat_reset");
     p_retro_cheat_set = (void (*)(unsigned, bool, const char*))dlsym(g_core_handle, "retro_cheat_set");
 
@@ -511,6 +738,7 @@ bool libretro_host_unload_rom(void) {
         p_retro_unload_game();
         g_is_game_loaded = false;
     }
+    libretro_host_set_active_system(DUALDEX_SYSTEM_UNKNOWN);
     // The core frees its RAM when the game is unloaded, so every captured region base pointer
     // is dangling from here on and must never be dereferenced.
     libretro_host_clear_memory_regions();
@@ -528,6 +756,7 @@ bool libretro_host_load_rom(const char* rom_file_path) {
     // A fresh load republishes the memory map; start from an empty one so a core that does not
     // publish a map cannot inherit the previous ROM's regions.
     libretro_host_clear_memory_regions();
+    libretro_host_set_active_system(DUALDEX_SYSTEM_UNKNOWN);
 
     FILE* f = fopen(rom_file_path, "rb");
     if (!f) {
@@ -558,9 +787,16 @@ bool libretro_host_load_rom(const char* rom_file_path) {
     game_info.data = data;
     game_info.size = size;
 
+    // Set before retro_load_game: the core publishes its memory map from inside that call, and
+    // the captured regions are tagged for this system.
+    libretro_host_set_active_system(libretro_host_detect_system_from_path(rom_file_path));
     bool ok = p_retro_load_game(&game_info);
     free(data);
 
+    if (!ok) {
+        libretro_host_set_active_system(DUALDEX_SYSTEM_UNKNOWN);
+        libretro_host_clear_memory_regions();
+    }
     if (ok) {
         g_is_game_loaded = true;
         p_retro_set_controller_port_device(0, RETRO_DEVICE_JOYPAD);
@@ -611,8 +847,16 @@ bool libretro_host_copy_video_frame(void* dst, size_t dst_capacity, unsigned int
         return false;
     }
 
-    size_t copy_size = g_current_frame.pitch * g_current_frame.height;
-    if (copy_size > dst_capacity) copy_size = dst_capacity;
+    // Fail closed rather than truncate: a partial copy reported with full width/height/pitch
+    // would make the caller read past what was written.
+    size_t row_bytes = 0, copy_size = 0;
+    if (!libretro_host_validate_video_frame(g_current_frame.width, g_current_frame.height,
+                                            g_current_frame.pitch, g_current_frame.pixel_format,
+                                            dst_capacity, &row_bytes, &copy_size) ||
+        row_bytes != g_current_frame.pitch) {
+        pthread_mutex_unlock(&g_video_mutex);
+        return false;
+    }
     memcpy(dst, g_current_frame.pixels, copy_size);
 
     if (out_w) *out_w = g_current_frame.width;
@@ -629,22 +873,22 @@ void libretro_host_set_input_buttons(uint32_t button_mask) {
 }
 
 uint8_t* libretro_host_get_ewram(size_t* out_size) {
-    if (!g_core_handle || !g_is_game_loaded || !p_retro_get_memory_data) {
-        if (out_size) *out_size = 0;
+    if (out_size) *out_size = 0;
+    DualDexSystemId system = libretro_host_get_active_system();
+    if (!g_core_handle || !g_is_game_loaded || !p_retro_get_memory_data || !p_retro_get_memory_size ||
+        system != DUALDEX_SYSTEM_GBA) {
         return NULL;
     }
 
     void* ptr = p_retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
     size_t sz = p_retro_get_memory_size(RETRO_MEMORY_SYSTEM_RAM);
 
-    // CRITICAL FIX: mGBA's libretro.c has a bug in retro_get_memory_size(RETRO_MEMORY_SYSTEM_RAM)
-    // where it returns GB_SIZE_WORKING_RAM (32768) instead of GBA_SIZE_EWRAM (262144).
-    // In GBA mode, mGBA's wram pointer always points to the full 256 KB (0x40000 = 262144 bytes) EWRAM block.
-    if (ptr && sz < 0x40000) {
-        sz = 0x40000;
-    }
+    // mGBA reports the GB working-RAM size for RETRO_MEMORY_SYSTEM_RAM even in GBA mode; the
+    // helper applies the 256 KiB floor only for GBA + mGBA and refuses every other system.
+    size_t effective_sz = libretro_host_effective_ewram_size(system, libretro_host_get_active_core(), ptr, sz);
+    if (effective_sz == 0) return NULL;
 
-    if (out_size) *out_size = sz;
+    if (out_size) *out_size = effective_sz;
     return (uint8_t*)ptr;
 }
 
@@ -863,6 +1107,8 @@ void libretro_host_cleanup(void) {
         dlclose(g_core_handle);
         g_core_handle = NULL;
     }
+    libretro_host_set_active_system(DUALDEX_SYSTEM_UNKNOWN);
+    libretro_host_set_active_core(DUALDEX_CORE_UNKNOWN);
     // Reset all function pointers to prevent dangling pointer access
     p_retro_init = NULL;
     p_retro_deinit = NULL;

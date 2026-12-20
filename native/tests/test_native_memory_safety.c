@@ -1,0 +1,361 @@
+/*
+ * ROM-free, core-free host tests for native memory safety:
+ *   - gba_memory_map descriptor offset semantics (libretro `offset` indexes the backing buffer,
+ *     `len` bounds the guest window) and address-space tags;
+ *   - fail-closed memory-map capture (capacity overflow never publishes a partial map);
+ *   - system/core identity, memory capabilities, and the GBA-only mGBA EWRAM size workaround;
+ *   - video frame geometry validation, ingestion and copy bounds.
+ *
+ * Nothing here dlopens a core or loads a ROM; every buffer is synthetic.
+ */
+#include "gba_memory_map.h"
+#include "libretro.h"
+#include "libretro_host.h"
+
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int g_failures = 0;
+static int g_checks = 0;
+
+#define CHECK(cond, msg) do { \
+    g_checks++; \
+    if (!(cond)) { \
+        g_failures++; \
+        fprintf(stderr, "FAIL %s:%d: %s (%s)\n", __FILE__, __LINE__, msg, #cond); \
+    } \
+} while (0)
+
+// ---------------------------------------------------------------------------
+// 1. Non-zero descriptor offset (mGBA GB WRAM bank 1)
+// ---------------------------------------------------------------------------
+static void test_gb_wram_bank1_offset(void) {
+    static uint8_t wram[0x2000];  // 8 KiB DMG WRAM: bank 0 at [0,0x1000), bank 1 at [0x1000,0x2000)
+    for (size_t i = 0; i < sizeof(wram); i++) wram[i] = (uint8_t)((i * 7u) ^ (i >> 8));
+
+    DualDexGbaRegionTable t;
+    gba_memory_map_clear(&t);
+    CHECK(gba_memory_map_add(&t, wram, 0xC000u, 0x1000u, 0, 0, 0, 0), "bank 0 accepted");
+    CHECK(gba_memory_map_add(&t, wram, 0xD000u, 0x1000u, 0, 0, 0x1000u, 0), "bank 1 (offset 0x1000) accepted");
+
+    uint8_t b = 0;
+    CHECK(gba_memory_map_read(&t, 0xD000u, &b, 1) && b == wram[0x1000], "0xD000 -> wram[0x1000]");
+    CHECK(gba_memory_map_read(&t, 0xD555u, &b, 1) && b == wram[0x1555], "0xD555 -> wram[0x1555]");
+    CHECK(gba_memory_map_read(&t, 0xDFFFu, &b, 1) && b == wram[0x1FFF], "0xDFFF -> wram[0x1FFF]");
+    CHECK(gba_memory_map_read(&t, 0xC123u, &b, 1) && b == wram[0x0123], "bank 0 unchanged");
+
+    const uint8_t* p = NULL;
+    CHECK(gba_memory_map_resolve(&t, 0xD000u, 0x1000u, &p) == wram + 0x1000 && p == wram + 0x1000,
+          "whole bank 1 resolves to wram + 0x1000");
+
+    uint8_t two[2] = {0xAA, 0xBB};
+    CHECK(!gba_memory_map_read(&t, 0xE000u, &b, 1), "0xE000 (past bank 1 window) rejected");
+    CHECK(!gba_memory_map_read(&t, 0xDFFFu, two, 2), "0xDFFF len 2 crosses window end: rejected");
+    CHECK(two[0] == 0xAA && two[1] == 0xBB, "rejected read leaves output untouched");
+    CHECK(!gba_memory_map_read(&t, 0xCFFFu, two, 2), "no cross-region stitching across banks");
+}
+
+// ---------------------------------------------------------------------------
+// 2. Boundaries, overflow, tags, select/disconnect
+// ---------------------------------------------------------------------------
+static void test_resolve_boundaries_and_tags(void) {
+    static uint8_t buf[0x100];
+    for (size_t i = 0; i < sizeof(buf); i++) buf[i] = (uint8_t)i;
+    uint8_t b = 0;
+
+    DualDexGbaRegionTable t;
+    gba_memory_map_clear(&t);
+    CHECK(gba_memory_map_add_tagged(&t, buf, 0x02000000u, 0x10u, 0, 0, 0, 0, DUALDEX_ADDR_SPACE_FIXED),
+          "fixed region accepted");
+    CHECK(gba_memory_map_read(&t, 0x0200000Fu, &b, 1) && b == 0x0F, "last byte (delta == len-1) readable");
+    CHECK(!gba_memory_map_read(&t, 0x02000010u, &b, 1), "delta == len rejected");
+    uint8_t four[4];
+    CHECK(gba_memory_map_read(&t, 0x0200000Cu, four, 4), "exact-fit tail read accepted");
+    CHECK(!gba_memory_map_read(&t, 0x0200000Du, four, 4), "length > len - delta rejected");
+    CHECK(!gba_memory_map_read(&t, 0x01FFFFFFu, &b, 1), "below start rejected");
+
+    // offset + delta overflowing 32 bits must be rejected, never wrapped into the buffer.
+    DualDexGbaRegionTable ov;
+    gba_memory_map_clear(&ov);
+    CHECK(gba_memory_map_add(&ov, buf, 0x1000u, 0x100u, 0, 0, 0xFFFFFFF0u, 0), "huge-offset region stored");
+    CHECK(gba_memory_map_resolve(&ov, 0x1000u + 0x20u, 1, NULL) == NULL, "offset 0xFFFFFFF0 + delta 0x20 rejected");
+
+    // 32-bit guest wrap rejection and NULL/zero rejection are unchanged.
+    CHECK(gba_memory_map_resolve(&t, 0xFFFFFFFFu, 2, NULL) == NULL, "32-bit wrap rejected");
+    CHECK(gba_memory_map_resolve(&t, 0x02000000u, 0, NULL) == NULL, "zero length rejected");
+    CHECK(gba_memory_map_resolve(NULL, 0x02000000u, 1, NULL) == NULL, "NULL table rejected");
+    CHECK(!gba_memory_map_add(&t, NULL, 0, 1, 0, 0, 0, 0), "NULL base rejected");
+    CHECK(!gba_memory_map_add(&t, buf, 0, 0, 0, 0, 0, 0), "zero length region rejected");
+
+    // select/disconnect behaviour preserved.
+    DualDexGbaRegionTable sel;
+    gba_memory_map_clear(&sel);
+    CHECK(gba_memory_map_add(&sel, buf, 0x03000000u, 0x100u, 0xFF000000u, 0x00FFFF00u, 0, 0), "select/disconnect region");
+    CHECK(gba_memory_map_read(&sel, 0x03001234u, &b, 1) && b == 0x34, "disconnect bits masked before translation");
+    CHECK(!gba_memory_map_read(&sel, 0x02000034u, &b, 1), "select mismatch rejected");
+
+    // Tags round-trip; the legacy add() defaults to UNKNOWN.
+    DualDexGbaRegionTable tags;
+    gba_memory_map_clear(&tags);
+    CHECK(gba_memory_map_add(&tags, buf, 0x0000u, 0x10u, 0, 0, 0, 0), "legacy add");
+    CHECK(gba_memory_map_add_tagged(&tags, buf, 0x1000u, 0x10u, 0, 0, 0, 0, DUALDEX_ADDR_SPACE_FIXED), "fixed");
+    CHECK(gba_memory_map_add_tagged(&tags, buf, 0x2000u, 0x10u, 0, 0, 0x10u, 0, DUALDEX_ADDR_SPACE_PHYSICAL_BANK), "bank");
+    CHECK(gba_memory_map_add_tagged(&tags, buf, 0x3000u, 0x10u, 0, 0, 0, 0, DUALDEX_ADDR_SPACE_SWITCHED_WINDOW), "window");
+    DualDexSystemRegion r;
+    CHECK(gba_memory_map_get(&tags, 0, &r) && r.address_space == DUALDEX_ADDR_SPACE_UNKNOWN, "legacy add is UNKNOWN");
+    CHECK(gba_memory_map_get(&tags, 1, &r) && r.address_space == DUALDEX_ADDR_SPACE_FIXED, "FIXED tag stored");
+    CHECK(gba_memory_map_get(&tags, 2, &r) && r.address_space == DUALDEX_ADDR_SPACE_PHYSICAL_BANK, "PHYSICAL_BANK tag stored");
+    CHECK(gba_memory_map_get(&tags, 3, &r) && r.address_space == DUALDEX_ADDR_SPACE_SWITCHED_WINDOW, "SWITCHED_WINDOW tag stored");
+
+    // Inference from descriptor geometry.
+    CHECK(libretro_host_infer_address_space(DUALDEX_SYSTEM_GBA, 0x02000000u, 0) == DUALDEX_ADDR_SPACE_FIXED, "GBA EWRAM fixed");
+    CHECK(libretro_host_infer_address_space(DUALDEX_SYSTEM_GBA, 0x03000000u, 0) == DUALDEX_ADDR_SPACE_FIXED, "GBA IWRAM fixed");
+    CHECK(libretro_host_infer_address_space(DUALDEX_SYSTEM_GB, 0xD000u, 0x1000u) == DUALDEX_ADDR_SPACE_PHYSICAL_BANK, "GB bank 1 physical");
+    CHECK(libretro_host_infer_address_space(DUALDEX_SYSTEM_GBC, 0xD000u, 0) == DUALDEX_ADDR_SPACE_SWITCHED_WINDOW, "GBC D000 window switched");
+    CHECK(libretro_host_infer_address_space(DUALDEX_SYSTEM_GBC, 0x4000u, 0) == DUALDEX_ADDR_SPACE_SWITCHED_WINDOW, "MBC ROM window switched");
+    CHECK(libretro_host_infer_address_space(DUALDEX_SYSTEM_GB, 0xC000u, 0) == DUALDEX_ADDR_SPACE_FIXED, "GB WRAM0 fixed");
+    CHECK(libretro_host_infer_address_space(DUALDEX_SYSTEM_GBC, 0x10000u, 0x2000u) == DUALDEX_ADDR_SPACE_PHYSICAL_BANK, "beyond 16-bit bus physical");
+    CHECK(libretro_host_infer_address_space(DUALDEX_SYSTEM_NDS, 0x02000000u, 0) == DUALDEX_ADDR_SPACE_UNKNOWN, "NDS unclassified");
+}
+
+// ---------------------------------------------------------------------------
+// 3. Fail-closed memory-map capture
+// ---------------------------------------------------------------------------
+static void test_capture_fail_closed(void) {
+    static uint8_t ram[DUALDEX_GBA_REGION_CAPACITY + 2][0x100];
+    struct retro_memory_descriptor descs[DUALDEX_GBA_REGION_CAPACITY + 4];
+    memset(descs, 0, sizeof(descs));
+    for (unsigned i = 0; i < DUALDEX_GBA_REGION_CAPACITY + 1; i++) {
+        ram[i][0] = (uint8_t)(0x40 + i);
+        descs[i].ptr = ram[i];
+        descs[i].start = 0x02000000u + i * 0x1000u;
+        descs[i].len = 0x100;
+    }
+    struct retro_memory_map mmap = { descs, DUALDEX_GBA_REGION_CAPACITY + 1 };
+
+    DualDexGbaRegionTable t;
+    CHECK(!libretro_host_capture_memory_map_table(&mmap, DUALDEX_SYSTEM_GBA, &t), "capacity overflow fails");
+    CHECK(gba_memory_map_count(&t) == 0, "overflow leaves the table empty (no partial map)");
+    uint8_t b = 0;
+    CHECK(!gba_memory_map_read(&t, 0x02000000u, &b, 1), "no read succeeds after overflow");
+
+    // Exactly capacity mappable descriptors plus unmappable ones (NULL ptr / zero len) succeed.
+    struct retro_memory_descriptor mixed[DUALDEX_GBA_REGION_CAPACITY + 2];
+    memcpy(mixed, descs, sizeof(struct retro_memory_descriptor) * DUALDEX_GBA_REGION_CAPACITY);
+    memset(&mixed[DUALDEX_GBA_REGION_CAPACITY], 0, sizeof(mixed[0]) * 2);
+    mixed[DUALDEX_GBA_REGION_CAPACITY].start = 0x0E000000u;      // NULL ptr: open bus
+    mixed[DUALDEX_GBA_REGION_CAPACITY].len = 0x10000;
+    mixed[DUALDEX_GBA_REGION_CAPACITY + 1].ptr = ram[DUALDEX_GBA_REGION_CAPACITY + 1];
+    mixed[DUALDEX_GBA_REGION_CAPACITY + 1].start = 0x05000000u;  // zero len
+    struct retro_memory_map ok_map = { mixed, DUALDEX_GBA_REGION_CAPACITY + 2 };
+    CHECK(libretro_host_capture_memory_map_table(&ok_map, DUALDEX_SYSTEM_GBA, &t), "unmappable descriptors skipped");
+    CHECK(gba_memory_map_count(&t) == DUALDEX_GBA_REGION_CAPACITY, "all mappable descriptors kept");
+    CHECK(gba_memory_map_read(&t, 0x02003000u, &b, 1) && b == 0x43, "captured region readable");
+    DualDexGbaRegion r;
+    CHECK(gba_memory_map_get(&t, 0, &r) && r.address_space == DUALDEX_ADDR_SPACE_FIXED, "GBA capture tagged FIXED");
+
+    // Unrepresentable (> 32-bit) geometry fails closed instead of being clamped.
+    if (sizeof(size_t) > 4) {
+        struct retro_memory_descriptor big = {0};
+        big.ptr = ram[0];
+        big.start = 0x02000000u;
+        big.len = (size_t)0xFFFFFFFFu + 1u;
+        struct retro_memory_map big_map = { &big, 1 };
+        CHECK(!libretro_host_capture_memory_map_table(&big_map, DUALDEX_SYSTEM_GBA, &t), "len > 32 bits fails");
+        CHECK(gba_memory_map_count(&t) == 0, "len > 32 bits leaves table empty");
+        big.len = 0x100;
+        big.offset = (size_t)0xFFFFFFFFu + 1u;
+        CHECK(!libretro_host_capture_memory_map_table(&big_map, DUALDEX_SYSTEM_GBA, &t), "offset > 32 bits fails");
+    }
+
+    // GB bank-1 descriptor captured with a PHYSICAL_BANK tag and correct bytes.
+    static uint8_t wram[0x2000];
+    wram[0x1555] = 0x99;
+    struct retro_memory_descriptor gb[2];
+    memset(gb, 0, sizeof(gb));
+    gb[0].ptr = wram; gb[0].start = 0xC000; gb[0].len = 0x1000;
+    gb[1].ptr = wram; gb[1].start = 0xD000; gb[1].len = 0x1000; gb[1].offset = 0x1000;
+    struct retro_memory_map gb_map = { gb, 2 };
+    CHECK(libretro_host_capture_memory_map_table(&gb_map, DUALDEX_SYSTEM_GB, &t), "GB map captured");
+    CHECK(gba_memory_map_get(&t, 1, &r) && r.address_space == DUALDEX_ADDR_SPACE_PHYSICAL_BANK, "GB bank 1 tagged PHYSICAL_BANK");
+    CHECK(gba_memory_map_get(&t, 0, &r) && r.address_space == DUALDEX_ADDR_SPACE_FIXED, "GB bank 0 tagged FIXED");
+    CHECK(gba_memory_map_read(&t, 0xD555u, &b, 1) && b == 0x99, "captured GB bank 1 reads wram[0x1555]");
+
+    // Published host table: a good map is visible, then an overflowing map clears it entirely.
+    libretro_host_set_active_system(DUALDEX_SYSTEM_GBA);
+    CHECK(libretro_host_capture_memory_map(&ok_map), "publish good map");
+    CHECK(libretro_host_get_gba_region_count() == DUALDEX_GBA_REGION_CAPACITY, "published count");
+    CHECK(libretro_host_read_gba_address(0x02003000u, &b, 1) && b == 0x43, "published map readable");
+    DualDexGbaMemoryRegion hr;
+    CHECK(libretro_host_get_gba_region(0, &hr) && hr.address_space == DUALDEX_ADDR_SPACE_FIXED, "host region tag mirrored");
+    CHECK(!libretro_host_capture_memory_map(&mmap), "publish overflowing map fails");
+    CHECK(libretro_host_get_gba_region_count() == 0, "overflow clears the published table");
+    CHECK(!libretro_host_read_gba_address(0x02003000u, &b, 1), "no stale read after overflow");
+    CHECK(!libretro_host_capture_memory_map(NULL), "NULL map clears");
+    CHECK(libretro_host_get_gba_region_count() == 0, "NULL map leaves table empty");
+    libretro_host_set_active_system(DUALDEX_SYSTEM_UNKNOWN);
+}
+
+// ---------------------------------------------------------------------------
+// 4. System / core identity, capabilities, EWRAM size
+// ---------------------------------------------------------------------------
+static void test_identity_and_capabilities(void) {
+    CHECK(libretro_host_detect_system_from_path("/roms/fire.gba") == DUALDEX_SYSTEM_GBA, ".gba");
+    CHECK(libretro_host_detect_system_from_path("/roms/red.gb") == DUALDEX_SYSTEM_GB, ".gb");
+    CHECK(libretro_host_detect_system_from_path("/roms/crystal.gbc") == DUALDEX_SYSTEM_GBC, ".gbc");
+    CHECK(libretro_host_detect_system_from_path("/roms/plat.nds") == DUALDEX_SYSTEM_NDS, ".nds");
+    CHECK(libretro_host_detect_system_from_path("EMERALD.GBA") == DUALDEX_SYSTEM_GBA, ".GBA");
+    CHECK(libretro_host_detect_system_from_path("GOLD.GBC") == DUALDEX_SYSTEM_GBC, ".GBC");
+    CHECK(libretro_host_detect_system_from_path("BLUE.Gb") == DUALDEX_SYSTEM_GB, ".Gb");
+    CHECK(libretro_host_detect_system_from_path("/roms/game.zip") == DUALDEX_SYSTEM_UNKNOWN, "unknown ext");
+    CHECK(libretro_host_detect_system_from_path("/roms.gba/noext") == DUALDEX_SYSTEM_UNKNOWN, "dir ext ignored");
+    CHECK(libretro_host_detect_system_from_path("/roms/.gba") == DUALDEX_SYSTEM_UNKNOWN, "dotfile has no ext");
+    CHECK(libretro_host_detect_system_from_path("/roms/x.gbax") == DUALDEX_SYSTEM_UNKNOWN, "suffix must match exactly");
+    CHECK(libretro_host_detect_system_from_path(NULL) == DUALDEX_SYSTEM_UNKNOWN, "NULL path");
+
+    CHECK(libretro_host_detect_core_from_name("mgba") == DUALDEX_CORE_MGBA, "mgba");
+    CHECK(libretro_host_detect_core_from_name("mGBA") == DUALDEX_CORE_MGBA, "mGBA");
+    CHECK(libretro_host_detect_core_from_name("libmgba_libretro.so") == DUALDEX_CORE_MGBA, "libmgba_libretro.so");
+    CHECK(libretro_host_detect_core_from_name("melonds") == DUALDEX_CORE_OTHER, "melonds");
+    CHECK(libretro_host_detect_core_from_name(NULL) == DUALDEX_CORE_UNKNOWN, "NULL core");
+    CHECK(libretro_host_detect_core_from_name("") == DUALDEX_CORE_UNKNOWN, "empty core");
+
+    DualDexMemoryCapabilities c = libretro_host_get_memory_capabilities_for(DUALDEX_SYSTEM_GBA, DUALDEX_CORE_MGBA);
+    CHECK(c.system_id == DUALDEX_SYSTEM_GBA && c.core_id == DUALDEX_CORE_MGBA, "GBA ids");
+    CHECK(c.supports_gba_ewram_direct && c.supports_gba_address_map && !c.supports_gb_wram_banks, "GBA flags");
+    CHECK(c.expected_system_ram_bytes == 0x40000 && c.apply_mgba_gba_ewram_size_workaround, "GBA+mGBA workaround");
+    c = libretro_host_get_memory_capabilities_for(DUALDEX_SYSTEM_GBA, DUALDEX_CORE_OTHER);
+    CHECK(!c.apply_mgba_gba_ewram_size_workaround && c.supports_gba_address_map, "GBA+other: no workaround");
+    c = libretro_host_get_memory_capabilities_for(DUALDEX_SYSTEM_GB, DUALDEX_CORE_MGBA);
+    CHECK(!c.supports_gba_ewram_direct && !c.supports_gba_address_map && c.supports_gb_wram_banks, "GB flags");
+    CHECK(c.expected_system_ram_bytes == 0x2000 && !c.apply_mgba_gba_ewram_size_workaround, "GB size");
+    c = libretro_host_get_memory_capabilities_for(DUALDEX_SYSTEM_GBC, DUALDEX_CORE_MGBA);
+    CHECK(c.expected_system_ram_bytes == 0x8000 && c.supports_gb_wram_banks && !c.supports_gba_address_map, "GBC");
+    c = libretro_host_get_memory_capabilities_for(DUALDEX_SYSTEM_NDS, DUALDEX_CORE_OTHER);
+    CHECK(c.expected_system_ram_bytes == 0x400000 && !c.supports_gba_ewram_direct && !c.supports_gb_wram_banks, "NDS");
+    c = libretro_host_get_memory_capabilities_for(DUALDEX_SYSTEM_UNKNOWN, DUALDEX_CORE_MGBA);
+    CHECK(c.expected_system_ram_bytes == 0 && !c.supports_gba_ewram_direct && !c.supports_gba_address_map &&
+          !c.apply_mgba_gba_ewram_size_workaround, "UNKNOWN");
+    c = libretro_host_get_memory_capabilities_for((DualDexSystemId)99, DUALDEX_CORE_MGBA);
+    CHECK(c.system_id == DUALDEX_SYSTEM_UNKNOWN && !c.supports_gba_address_map, "out-of-range system is UNKNOWN");
+
+    static uint8_t ram[16];
+    CHECK(libretro_host_effective_ewram_size(DUALDEX_SYSTEM_GBA, DUALDEX_CORE_MGBA, ram, 0x8000) == 0x40000, "GBA+mGBA 32K -> 256K");
+    CHECK(libretro_host_effective_ewram_size(DUALDEX_SYSTEM_GBA, DUALDEX_CORE_MGBA, ram, 0x40000) == 0x40000, "GBA+mGBA 256K kept");
+    CHECK(libretro_host_effective_ewram_size(DUALDEX_SYSTEM_GBA, DUALDEX_CORE_OTHER, ram, 0x8000) == 0x8000, "GBA+other not clamped");
+    CHECK(libretro_host_effective_ewram_size(DUALDEX_SYSTEM_GB, DUALDEX_CORE_MGBA, ram, 0x8000) == 0, "GB refused (no 8x OOB)");
+    CHECK(libretro_host_effective_ewram_size(DUALDEX_SYSTEM_GBC, DUALDEX_CORE_MGBA, ram, 0x8000) == 0, "GBC refused");
+    CHECK(libretro_host_effective_ewram_size(DUALDEX_SYSTEM_NDS, DUALDEX_CORE_OTHER, ram, 0x400000) == 0, "NDS refused");
+    CHECK(libretro_host_effective_ewram_size(DUALDEX_SYSTEM_UNKNOWN, DUALDEX_CORE_MGBA, ram, 0x8000) == 0, "UNKNOWN refused");
+    CHECK(libretro_host_effective_ewram_size(DUALDEX_SYSTEM_GBA, DUALDEX_CORE_MGBA, NULL, 0x8000) == 0, "NULL ptr refused");
+
+    // Active-system tracking and the no-core EWRAM path.
+    CHECK(libretro_host_get_active_system() == DUALDEX_SYSTEM_UNKNOWN, "initially UNKNOWN");
+    libretro_host_set_active_system(DUALDEX_SYSTEM_GBC);
+    CHECK(libretro_host_get_active_system() == DUALDEX_SYSTEM_GBC, "set active system");
+    CHECK(libretro_host_get_memory_capabilities().system_id == DUALDEX_SYSTEM_GBC, "active caps follow system");
+    size_t sz = 123;
+    CHECK(libretro_host_get_ewram(&sz) == NULL && sz == 0, "no core loaded: EWRAM refused, size 0");
+    libretro_host_set_active_system(DUALDEX_SYSTEM_UNKNOWN);
+}
+
+// ---------------------------------------------------------------------------
+// 5. Video frame validation, ingestion and copy bounds
+// ---------------------------------------------------------------------------
+static void expect_frame(unsigned w, unsigned h, size_t pitch, int fmt, const char* msg) {
+    EmulatorVideoFrame f;
+    CHECK(libretro_host_get_video_frame(&f), msg);
+    CHECK(f.width == w && f.height == h && f.pitch == pitch && f.pixel_format == fmt, msg);
+}
+
+static void test_video_frames(void) {
+    const size_t cap = DUALDEX_VIDEO_FRAME_CAPACITY_BYTES;
+    size_t row = 99, total = 99;
+
+    CHECK(libretro_host_validate_video_frame(240, 160, 480, RETRO_PIXEL_FORMAT_RGB565, cap, &row, &total) &&
+          row == 480 && total == 480u * 160u, "GBA 240x160 RGB565");
+    CHECK(libretro_host_validate_video_frame(160, 144, 640, RETRO_PIXEL_FORMAT_XRGB8888, cap, &row, &total) &&
+          row == 640 && total == 640u * 144u, "GB 160x144 XRGB8888");
+    CHECK(libretro_host_validate_video_frame(256, 384, 1024, RETRO_PIXEL_FORMAT_XRGB8888, cap, &row, &total) &&
+          total == 1024u * 384u, "DS 256x384 XRGB8888");
+    CHECK(libretro_host_validate_video_frame(512, 512, 2048, RETRO_PIXEL_FORMAT_XRGB8888, cap, &row, &total) &&
+          total == cap, "exact-capacity 512x512 XRGB8888");
+    CHECK(libretro_host_validate_video_frame(240, 160, 512, RETRO_PIXEL_FORMAT_0RGB1555, cap, &row, &total) &&
+          row == 480, "0RGB1555 with padded pitch");
+    CHECK(!libretro_host_validate_video_frame(513, 512, 2052, RETRO_PIXEL_FORMAT_XRGB8888, cap, &row, &total) &&
+          row == 0 && total == 0, "513x512 XRGB8888 rejected");
+    CHECK(!libretro_host_validate_video_frame(1024, 1024, 2048, RETRO_PIXEL_FORMAT_RGB565, cap, NULL, NULL), "1024x1024 RGB565 rejected");
+    CHECK(!libretro_host_validate_video_frame(0x80000000u, 4, SIZE_MAX, RETRO_PIXEL_FORMAT_XRGB8888, cap, NULL, NULL), "0x80000000x4 overflow rejected");
+    // Even with an unbounded capacity, width * bpp * height overflowing size_t is rejected.
+    CHECK(!libretro_host_validate_video_frame(UINT32_MAX, UINT32_MAX, SIZE_MAX, RETRO_PIXEL_FORMAT_XRGB8888, SIZE_MAX, NULL, NULL),
+          "UINT32_MAX x UINT32_MAX x 4 overflow rejected");
+    CHECK(!libretro_host_validate_video_frame(240, 160, 479, RETRO_PIXEL_FORMAT_RGB565, cap, NULL, NULL), "undersized pitch rejected");
+    CHECK(!libretro_host_validate_video_frame(0, 160, 480, RETRO_PIXEL_FORMAT_RGB565, cap, NULL, NULL), "zero width rejected");
+    CHECK(!libretro_host_validate_video_frame(240, 0, 480, RETRO_PIXEL_FORMAT_RGB565, cap, NULL, NULL), "zero height rejected");
+    CHECK(!libretro_host_validate_video_frame(240, 160, 960, 3, cap, NULL, NULL), "invalid pixel format rejected");
+    CHECK(!libretro_host_validate_video_frame(240, 160, 960, RETRO_PIXEL_FORMAT_UNKNOWN, cap, NULL, NULL), "UNKNOWN format rejected");
+
+    // Ingest a padded-pitch GBA frame and verify exact packed pixels.
+    const size_t src_pitch = 512;  // 240*2 = 480 bytes of pixels + 32 bytes padding
+    uint8_t* src = malloc(src_pitch * 160);
+    uint8_t* dst = malloc(cap);
+    uint8_t* big = calloc(1, 2u * 1024u * 1024u * 2u);
+    CHECK(src && dst && big, "allocations");
+    if (!src || !dst || !big) { free(src); free(dst); free(big); return; }
+    for (size_t y = 0; y < 160; y++)
+        for (size_t x = 0; x < src_pitch; x++) src[y * src_pitch + x] = (uint8_t)(x < 480 ? (x + y * 3) : 0xEE);
+
+    CHECK(libretro_host_ingest_video_frame(src, 240, 160, src_pitch, RETRO_PIXEL_FORMAT_RGB565), "ingest GBA frame");
+    expect_frame(240, 160, 480, RETRO_PIXEL_FORMAT_RGB565, "GBA frame metadata packed");
+    unsigned w = 0, h = 0; size_t pitch = 0; int fmt = -1;
+    CHECK(libretro_host_copy_video_frame(dst, cap, &w, &h, &pitch, &fmt) &&
+          w == 240 && h == 160 && pitch == 480 && fmt == RETRO_PIXEL_FORMAT_RGB565, "copy GBA frame");
+    bool exact = true;
+    for (size_t y = 0; y < 160 && exact; y++)
+        for (size_t x = 0; x < 480; x++)
+            if (dst[y * 480 + x] != (uint8_t)(x + y * 3)) { exact = false; break; }
+    CHECK(exact, "copied pixels are exact and padding stripped");
+
+    // Fail-closed copy: undersized destination returns false and leaves outputs untouched.
+    memset(dst, 0x5A, 16);
+    w = 7; h = 7; pitch = 7; fmt = 7;
+    CHECK(!libretro_host_copy_video_frame(dst, 480u * 160u - 1u, &w, &h, &pitch, &fmt), "undersized dst rejected");
+    CHECK(w == 7 && h == 7 && pitch == 7 && fmt == 7 && dst[0] == 0x5A, "no partial copy or metadata on reject");
+    CHECK(libretro_host_copy_video_frame(dst, 480u * 160u, &w, &h, &pitch, &fmt), "exact-size dst accepted");
+
+    // GB and DS frames are accepted with exact geometry.
+    CHECK(libretro_host_ingest_video_frame(big, 160, 144, 640, RETRO_PIXEL_FORMAT_XRGB8888), "ingest GB frame");
+    expect_frame(160, 144, 640, RETRO_PIXEL_FORMAT_XRGB8888, "GB frame metadata");
+    big[1024 * 383 + 1023] = 0x7C;
+    CHECK(libretro_host_ingest_video_frame(big, 256, 384, 1024, RETRO_PIXEL_FORMAT_XRGB8888), "ingest DS frame");
+    expect_frame(256, 384, 1024, RETRO_PIXEL_FORMAT_XRGB8888, "DS frame metadata");
+    CHECK(libretro_host_copy_video_frame(dst, cap, &w, &h, &pitch, &fmt) && dst[1024 * 383 + 1023] == 0x7C, "DS last pixel byte");
+
+    // Every invalid frame is rejected whole and leaves the DS frame's metadata intact.
+    CHECK(!libretro_host_ingest_video_frame(big, 513, 512, 2052, RETRO_PIXEL_FORMAT_XRGB8888), "513x512 rejected");
+    CHECK(!libretro_host_ingest_video_frame(big, 1024, 1024, 2048, RETRO_PIXEL_FORMAT_RGB565), "1024x1024 RGB565 rejected");
+    CHECK(!libretro_host_ingest_video_frame(big, 0x80000000u, 4, SIZE_MAX, RETRO_PIXEL_FORMAT_XRGB8888), "overflow dims rejected");
+    CHECK(!libretro_host_ingest_video_frame(big, 240, 160, 100, RETRO_PIXEL_FORMAT_RGB565), "undersized pitch rejected");
+    CHECK(!libretro_host_ingest_video_frame(big, 0, 0, 0, RETRO_PIXEL_FORMAT_RGB565), "zero dims rejected");
+    CHECK(!libretro_host_ingest_video_frame(big, 240, 160, 480, 3), "invalid format rejected");
+    CHECK(!libretro_host_ingest_video_frame(NULL, 240, 160, 480, RETRO_PIXEL_FORMAT_RGB565), "NULL (dupe) not published");
+    expect_frame(256, 384, 1024, RETRO_PIXEL_FORMAT_XRGB8888, "rejected frames never mutate stored metadata");
+    CHECK(libretro_host_copy_video_frame(dst, cap, &w, &h, &pitch, &fmt) &&
+          w == 256 && h == 384 && dst[1024 * 383 + 1023] == 0x7C, "previous valid frame still intact");
+
+    free(src);
+    free(dst);
+    free(big);
+}
+
+int main(void) {
+    test_gb_wram_bank1_offset();
+    test_resolve_boundaries_and_tags();
+    test_capture_fail_closed();
+    test_identity_and_capabilities();
+    test_video_frames();
+    printf("native memory safety: %d checks, %d failures\n", g_checks, g_failures);
+    return g_failures == 0 ? 0 : 1;
+}

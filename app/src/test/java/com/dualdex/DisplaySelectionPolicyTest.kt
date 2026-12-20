@@ -30,11 +30,15 @@ class DisplaySelectionPolicyTest {
 
     @Test
     fun panelClassificationRejectsExternalTransportsAndVirtualDisplays() {
-        fun panel(name: String?, id: Int = 1, default: Boolean = false, presentation: Boolean = true, flags: Int = 8) =
-            DisplaySelectionPolicy.isLikelyBuiltInSecondaryDisplay(id, default, presentation, flags, name)
+        fun panel(
+            name: String?, id: Int = 1, default: Boolean = false, presentation: Boolean = true, flags: Int = 8,
+            handheld: Boolean = false
+        ) = DisplaySelectionPolicy.isLikelyBuiltInSecondaryDisplay(
+            id, default, presentation, flags, name, isKnownDualScreenHandheld = handheld
+        )
         assertTrue(panel("Built-in Screen"))
+        assertTrue(panel("Internal Panel"))
         assertTrue(panel("Pocket DS lower panel"))
-        assertTrue(panel(null))
         assertFalse(panel("Panel", id = 2))
         assertFalse(panel("Panel", default = true))
         assertFalse(panel("Panel", presentation = false))
@@ -42,6 +46,38 @@ class DisplaySelectionPolicyTest {
         for (name in listOf("hdmi 1", "DisplayPort", "DP-1", "USB-C", "Samsung DeX", "Wireless",
             "Wi-Fi", "Cast", "Virtual", "Overlay", "ScreenRecorder", "Miracast")) {
             assertFalse(name, panel(name))
+            assertFalse(name, panel(name, handheld = true))
+        }
+        // A known handheld may omit the presentation category and report no useful name.
+        assertTrue(panel(null, handheld = true))
+        assertTrue(panel("AYN lower", presentation = false, handheld = true))
+        assertFalse(panel(null, id = 2, handheld = true))
+    }
+
+    @Test
+    fun edidNamedMonitorsOnPhonesAreNotBuiltIn() {
+        for (name in listOf("LG TV", "DELL U2723QE", "SAMSUNG", null)) {
+            assertFalse("$name", DisplaySelectionPolicy.isLikelyBuiltInSecondaryDisplay(1, false, true, 8, name))
+            assertTrue("$name", DisplaySelectionPolicy.isLikelyBuiltInSecondaryDisplay(
+                1, false, true, 8, name, isKnownDualScreenHandheld = true
+            ))
+            // So the GAME monitor role keeps the single-screen game on the TV.
+            val monitor = DisplayDescriptor(1, isPresentationCategory = true, isDefaultDisplay = false,
+                widthPx = 3840, heightPx = 2160,
+                isBuiltInDisplay = DisplaySelectionPolicy.isLikelyBuiltInSecondaryDisplay(1, false, true, 8, name))
+            val phone = DisplayDescriptor(0, false, true, 1080, 2400, isBuiltInDisplay = true)
+            assertNull(DisplaySelectionPolicy.selectCompanionDisplay(0, listOf(phone, monitor), ExternalMonitorRole.GAME))
+            assertEquals(monitor,
+                DisplaySelectionPolicy.selectCompanionDisplay(0, listOf(phone, monitor), ExternalMonitorRole.COMPANION))
+        }
+    }
+
+    @Test
+    fun builtInDisplayZeroHostsCompanionWhenGameRunsOnDisplayOne() {
+        val display0 = DisplayDescriptor(0, false, true, 1920, 1080, isBuiltInDisplay = true)
+        val display1 = DisplayDescriptor(1, true, false, 1240, 1080, isBuiltInDisplay = true)
+        for (role in ExternalMonitorRole.values()) {
+            assertEquals(display0, DisplaySelectionPolicy.selectCompanionDisplay(1, listOf(display0, display1), role))
         }
     }
 

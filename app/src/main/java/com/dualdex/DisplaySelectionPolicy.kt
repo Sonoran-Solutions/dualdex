@@ -31,13 +31,23 @@ object DisplaySelectionPolicy {
         RegexOption.IGNORE_CASE
     )
 
-    // A presentation flag alone also describes HDMI. Reject private virtual displays and
-    // named external transports before applying the handheld panel convention.
+    private val builtInName = Regex("Built[- ]?in|Internal|\\bPanel\\b|\\bDSI\\b|\\beDP\\b", RegexOption.IGNORE_CASE)
+
+    // A presentation flag alone also describes HDMI, and EDID names ("LG TV", "DELL U2723QE")
+    // carry no transport. Reject private virtual displays and named external transports, then
+    // require either a known dual-screen handheld or an explicitly built-in panel name.
     fun isLikelyBuiltInSecondaryDisplay(
-        displayId: Int, isDefaultDisplay: Boolean, isPresentationCategory: Boolean,
-        flags: Int, name: String?
-    ): Boolean = displayId == 1 && !isDefaultDisplay && isPresentationCategory &&
-        (flags and 0x4) == 0 && !externalName.containsMatchIn(name.orEmpty()) // Display.FLAG_PRIVATE
+        displayId: Int,
+        isDefaultDisplay: Boolean,
+        isPresentationCategory: Boolean,
+        flags: Int,
+        name: String?,
+        isKnownDualScreenHandheld: Boolean = false
+    ): Boolean = displayId == 1 && !isDefaultDisplay &&
+        (isPresentationCategory || isKnownDualScreenHandheld) &&
+        (flags and 0x4) == 0 && // Display.FLAG_PRIVATE
+        !externalName.containsMatchIn(name.orEmpty()) &&
+        (isKnownDualScreenHandheld || builtInName.containsMatchIn(name.orEmpty()))
 
     fun selectCompanionDisplay(
         hostDisplayId: Int,

@@ -25,7 +25,7 @@ object DisplayLayoutPolicy {
     ): DisplayTopology = when {
         companionDisplayId == null -> DisplayTopology.SingleWindow
         isBuiltInSecondaryDisplay || externalMonitorRole == ExternalMonitorRole.COMPANION ->
-            DisplayTopology.ExternalCompanionDisplay(companionDisplayId)
+            DisplayTopology.ExternalCompanionDisplay(companionDisplayId, isBuiltInDisplay = isBuiltInSecondaryDisplay)
         else -> DisplayTopology.SingleWindow
     }
 
@@ -217,8 +217,12 @@ object DisplayLayoutPolicy {
             val covered = modal && video != null && companion != null &&
                 companion.intersectionArea(video) * 2 > video.area
             val pause = covered && input.autoPauseOnModalFullSheet
+            // A built-in handheld's own controls make AUTO touch redundant; only an explicit
+            // preference shows the overlay there.
+            val builtInHandheld = (input.topology as? DisplayTopology.ExternalCompanionDisplay)?.isBuiltInDisplay == true &&
+                input.touch.preference == TouchControlsPreference.AUTO_LAST_INPUT
             val resolvedTouch = when {
-                game == null || !input.touch.isOverlayVisible || touchRect.isEmpty -> HIDDEN
+                game == null || !input.touch.isOverlayVisible || builtInHandheld || touchRect.isEmpty -> HIDDEN
                 game == safe && landscape && video != null &&
                     minOf(video.left - controls.left, controls.right - video.right) >= px(100) -> LANDSCAPE_PILLARBOX
                 else -> touch

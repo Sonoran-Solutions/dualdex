@@ -86,6 +86,22 @@ class AdaptiveRuntimeWiringTest {
     }
 
     @Test
+    fun thorTopologyFromSelectionKeepsAutoTouchHiddenUnlessAlways() {
+        val topology = DisplayLayoutPolicy.resolveTopology(1, true, ExternalMonitorRole.GAME)
+        assertEquals(DisplayTopology.ExternalCompanionDisplay(1, isBuiltInDisplay = true), topology)
+        fun layout(mode: TouchOverlayMode) = DisplayLayoutPolicy.resolve(
+            AdaptiveLayoutInput(
+                geometry = WindowGeometrySnapshot(RectPx(0, 0, 1210, 820), 1f),
+                topology = topology,
+                touch = TouchControlsState(mode.toTouchControlsPreference(), LastInputSource.TOUCH, true)
+            )
+        ).touchControlsLayout
+        assertEquals(TouchControlsLayout.HIDDEN, layout(TouchOverlayMode.AUTO))
+        assertEquals(TouchControlsLayout.CORNER_ANCHORED_BOUNDED, layout(TouchOverlayMode.ALWAYS))
+        assertEquals(TouchControlsLayout.CORNER_ANCHORED_BOUNDED, layout(TouchOverlayMode.HYBRID))
+    }
+
+    @Test
     fun viewportIsRelativeToControlsEvenWhenDisjoint() {
         val landscape = resolve(867, 396, InsetsPx(12, 8, 16, 20))
         assertEquals(RectPx(124, -8, 718, 388), landscape.videoInControls())

@@ -27,6 +27,7 @@ import com.dualdex.emulator.InputManager.Companion.BTN_LEFT
 import com.dualdex.emulator.InputManager.Companion.BTN_RIGHT
 import com.dualdex.emulator.InputManager.Companion.BTN_UP
 import com.dualdex.settings.TouchOverlayMode
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.hypot
 import kotlin.math.roundToInt
@@ -53,10 +54,21 @@ object TouchControlsMath {
         }
     }
 
+    /**
+     * A motion event that actually moved a control past [InputManager]'s D-pad deadzone (or a
+     * trigger past half travel). Resting-axis noise and centring events must not count as
+     * gamepad use, or AUTO would hide the touch overlay under a player's thumbs.
+     */
+    fun isActiveGamepadMotion(
+        hatX: Float, hatY: Float, stickX: Float, stickY: Float, lTrigger: Float, rTrigger: Float
+    ): Boolean = abs(hatX) > 0.4f || abs(hatY) > 0.4f || abs(stickX) > 0.4f || abs(stickY) > 0.4f ||
+        lTrigger > 0.5f || rTrigger > 0.5f
+
     fun shouldShow(mode: TouchOverlayMode, hasPhysicalGamepad: Boolean): Boolean = when (mode) {
         TouchOverlayMode.ALWAYS -> true
         TouchOverlayMode.NEVER -> false
         TouchOverlayMode.AUTO -> !hasPhysicalGamepad
+        TouchOverlayMode.HYBRID -> true // Utility pills only, alongside the gamepad.
     }
 }
 
@@ -64,7 +76,8 @@ object TouchControlsMath {
  * Translucent GBA controls and utility pills. Geometry comes from [TouchControlsLayoutEngine] and
  * touch ownership from [TouchPointerTracker]: a touch that starts on empty space is not consumed,
  * so it reaches the views underneath. Held buttons are written through [onMask]; utility pills
- * report through [onUtilityAction] when released.
+ * report through [onUtilityAction] when released, except Rewind, which fires on press and then
+ * repeats every [REWIND_REPEAT_MS] while held.
  *
  * Unless [managedVisibility] is set, the view shows itself per [mode] and re-evaluates when
  * gamepads are attached or removed.
@@ -142,6 +155,13 @@ class TouchOverlayView(context: Context, private val onMask: (Int) -> Unit) : Vi
     private var geometry = TouchControlsGeometry.EMPTY
     private var lastMask = 0
     private var pressedUtilities = emptySet<TouchUtilityAction>()
+    private val rewindRepeat = object : Runnable {
+        override fun run() {
+            if (TouchUtilityAction.REWIND !in pressedUtilities || !isShown) return
+            onUtilityAction?.invoke(TouchUtilityAction.REWIND)
+            postDelayed(this, REWIND_REPEAT_MS)
+        }
+    }
 
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val pressedFill = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -180,15 +200,12 @@ class TouchOverlayView(context: Context, private val onMask: (Int) -> Unit) : Vi
         onMask(0)
     }
 
-    fun hasCapableGamepad(): Boolean = InputDevice.getDeviceIds().any { id ->
-        val d = InputDevice.getDevice(id) ?: return@any false
-        val keys = d.hasKeys(KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_BUTTON_B, KeyEvent.KEYCODE_BUTTON_START)
-        TouchControlsLayoutEngine.isCapablePhysicalGamepad(d.isVirtual, d.sources, keys[0], keys[1], keys[2])
-    }
+    fun hasCapableGamepad(): Boolean = InputDevice.getDeviceIds().any { id -> isCapableDevice(InputDevice.getDevice(id)) }
 
     private fun resetPointers() {
         tracker.reset()
         pressedUtilities = emptySet()
+        removeCallbacks(rewindRepeat)
         invalidate()
     }
 
@@ -340,10 +357,19 @@ class TouchOverlayView(context: Context, private val onMask: (Int) -> Unit) : Vi
         }
         val held = tracker.pressedUtilities
         if (held != pressedUtilities) {
+            val wasRewinding = TouchUtilityAction.REWIND in pressedUtilities
             pressedUtilities = held
+            val rewinding = TouchUtilityAction.REWIND in held
+            if (rewinding && !wasRewinding) {
+                fireUtility(TouchUtilityAction.REWIND)
+                postDelayed(rewindRepeat, REWIND_REPEAT_MS)
+            } else if (!rewinding && wasRewinding) {
+                removeCallbacks(rewindRepeat)
+            }
             invalidate()
         }
-        result.utilityAction?.let { fireUtility(it) }
+        // Rewind already fired on press; its release must not add a step.
+        result.utilityAction?.takeIf { it != TouchUtilityAction.REWIND }?.let { fireUtility(it) }
         return result.claimSequence
     }
 
@@ -440,20 +466,30 @@ class TouchOverlayView(context: Context, private val onMask: (Int) -> Unit) : Vi
         }
     }
 
-    private companion object {
-        // DualDexTheme's dark accent (0xFF5B9CFF).
-        const val ACCENT_R = 0x5B
-        const val ACCENT_G = 0x9C
-        const val ACCENT_B = 0xFF
+    companion object {
+        /** Matches the rewind shortcut's 200 ms debounce. */
+        const val REWIND_REPEAT_MS = 200L
 
-        fun utilityLabel(action: TouchUtilityAction) = when (action) {
+        // DualDexTheme's dark accent (0xFF5B9CFF).
+        private const val ACCENT_R = 0x5B
+        private const val ACCENT_G = 0x9C
+        private const val ACCENT_B = 0xFF
+
+        /** True for a physical gamepad per [TouchControlsLayoutEngine.isCapablePhysicalGamepad]. */
+        fun isCapableDevice(d: InputDevice?): Boolean {
+            if (d == null) return false
+            val keys = d.hasKeys(KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_BUTTON_B, KeyEvent.KEYCODE_BUTTON_START)
+            return TouchControlsLayoutEngine.isCapablePhysicalGamepad(d.isVirtual, d.sources, keys[0], keys[1], keys[2])
+        }
+
+        private fun utilityLabel(action: TouchUtilityAction) = when (action) {
             TouchUtilityAction.COMPANION -> "Comp"
             TouchUtilityAction.FAST_FORWARD -> "FF"
             TouchUtilityAction.REWIND -> "Rwd"
             TouchUtilityAction.PAUSE_SAVE -> "Save"
         }
 
-        fun utilityDescription(action: TouchUtilityAction) = when (action) {
+        private fun utilityDescription(action: TouchUtilityAction) = when (action) {
             TouchUtilityAction.COMPANION -> "Open Companion"
             TouchUtilityAction.FAST_FORWARD -> "Toggle Fast Forward"
             TouchUtilityAction.REWIND -> "Rewind"

@@ -144,6 +144,9 @@ class AdaptiveRootContainer(
         text = label
         gravity = Gravity.CENTER
         textSize = 13f
+        // Stay one 48 dp row at large font scales.
+        maxLines = 1
+        ellipsize = android.text.TextUtils.TruncateAt.END
         isFocusable = true
         setOnClickListener { click() }
     }
@@ -177,20 +180,19 @@ class AdaptiveRootContainer(
         floatingChromeLayer.addView(recovery)
         overlayScrimView.visibility = GONE
         localCompanionHost.visibility = GONE
+        overlayScrimView.translationZ = 0f
+        localCompanionHost.translationZ = 0f
+        floatingChromeLayer.translationZ = 2f
         refreshChrome()
-        gamePaneHost.setOnClickListener {
-            if (canRecover) {
-                dismissRecovery()
-                recovery.visibility = VISIBLE
-                timer.postDelayed(hideRecovery, 3000L)
-            }
-        }
+        gamePaneHost.setOnClickListener { showRecovery() }
         gamePaneHost.isFocusable = false
         gamePaneHost.isClickable = false
     }
 
     fun refreshChrome() {
         dismissRecovery()
+        // Density can change in place without new pixel bounds; dp-bounded controls must rebuild.
+        touchControlsLayer.invalidateGeometry()
         for (button in listOf(peek, recovery)) {
             button.setTextColor(DualDexTheme.Color.textPrimary)
             button.setPadding(dp(8), 0, dp(8), 0)
@@ -202,6 +204,13 @@ class AdaptiveRootContainer(
             }
         }
         resolved?.let { stylePanel(it.companionHostMode) }
+    }
+
+    private fun showRecovery() {
+        if (!canRecover) return
+        dismissRecovery()
+        recovery.visibility = VISIBLE
+        timer.postDelayed(hideRecovery, 3000L)
     }
 
     private fun dismissRecovery() {
@@ -244,8 +253,12 @@ class AdaptiveRootContainer(
         val toggled = sheetOpen != open
         resolved = layout
         sheetOpen = open
+        // A built-in handheld panel is the controller; tapping it to hand back focus is not a request for touch.
+        val isBuiltInExternalDisplay =
+            (input.topology as? DisplayTopology.ExternalCompanionDisplay)?.isBuiltInDisplay == true
         canRecover = input.touch.preference == TouchControlsPreference.AUTO_LAST_INPUT &&
-            input.touch.hasPhysicalGamepad && !open && layout.touchControlsLayout == TouchControlsLayout.HIDDEN
+            input.touch.hasPhysicalGamepad && !open && !isBuiltInExternalDisplay &&
+            layout.touchControlsLayout == TouchControlsLayout.HIDDEN
         gamePaneHost.isClickable = canRecover
         if (!canRecover || changed) dismissRecovery()
         if (changed) stylePanel(mode)
@@ -258,9 +271,16 @@ class AdaptiveRootContainer(
             if (open) gamePaneHost.clearFocus()
             gamePaneHost.importantForAccessibility = if (open) IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
                 else IMPORTANT_FOR_ACCESSIBILITY_AUTO
-            touchControlsLayer.importantForAccessibility = gamePaneHost.importantForAccessibility
+            touchControlsLayer.importantForAccessibility = if (open) IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                else IMPORTANT_FOR_ACCESSIBILITY_YES
             touchControlsLayer.isEnabled = !open
         }
+        // Outer-corner controls float over a docked pane; their empty space still passes touches
+        // through to it. Closed or open modal sheets keep child order, so the scrim and sheet
+        // stay above the controls.
+        val floatTouchOverDock = !open &&
+            (mode == CompanionHostMode.DOCKED_RIGHT || mode == CompanionHostMode.DOCKED_BOTTOM)
+        touchControlsLayer.translationZ = if (floatTouchOverDock) 1f else 0f
         glanceHudHost.visibility = if (!open && layout.glanceHudMode != GlanceHudMode.NONE) VISIBLE else GONE
         updatePulse()
         with(touchControlsLayer) {
@@ -364,6 +384,13 @@ class AdaptiveRootContainer(
             event.y >= gamePaneHost.top && event.y < gamePaneHost.bottom
         ) onGameTouch?.invoke()
         return super.dispatchTouchEvent(event)
+    }
+
+    /** Reached only by taps no child consumed, e.g. the empty portrait deck below the game. */
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (!canRecover) return super.onTouchEvent(event)
+        if (event.actionMasked == MotionEvent.ACTION_UP) showRecovery()
+        return true
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {

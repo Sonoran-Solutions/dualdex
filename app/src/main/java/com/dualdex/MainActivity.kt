@@ -58,6 +58,7 @@ import com.dualdex.emulator.RomUriPermissionManager
 import com.dualdex.emulator.SaveStateManager
 import com.dualdex.emulator.ShaderFilter
 import com.dualdex.emulator.SmartFastForward
+import com.dualdex.emulator.TouchControlsMath
 import com.dualdex.emulator.TouchOverlayView
 import com.dualdex.emulator.TouchUtilityAction
 import com.dualdex.emulator.storage.SaveBackupExporter
@@ -146,7 +147,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         L2TriggerPressTracker(
             effectiveRewindHotkey = ::currentEffectiveRewindHotkey,
             triggerShortcutMode = { settingsManager.triggerShortcutMode },
-            onTriggerRewind = ::triggerRewindShortcut,
+            onTriggerRewind = { triggerRewindShortcut() },
             onSetHoldSpeed = { speed ->
                 val held = speed > 0f
                 emulatorView?.holdSpeed = holdSpeedState.onTriggerHold(InputManager.Trigger.L2, held)
@@ -205,10 +206,11 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         }
     }
 
-    private fun triggerRewindShortcut() {
-        if (!settingsManager.isRewindEnabled || settingsManager.rewindHotkey == RewindHotkey.OFF) {
-            return
-        }
+    /** The touch pill is its own control, so only hardware hotkeys honour [RewindHotkey.OFF]. */
+    private fun triggerRewindShortcut(requireHotkeyEnabled: Boolean = true) {
+        if (!settingsManager.isRewindEnabled ||
+            (requireHotkeyEnabled && settingsManager.rewindHotkey == RewindHotkey.OFF)
+        ) return
         val coordinator = LibretroCoreCoordinator.defaultInstance
         val now = android.os.SystemClock.uptimeMillis()
         if (!coordinator.raHardcorePolicy.mayUseRewind) {
@@ -577,14 +579,22 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
 
     private fun observeGamepad(event: KeyEvent) {
         if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 &&
-            InputOwnershipRouter.isTrueGamepadEvent(event.keyCode, event.source) && event.device?.isVirtual == false
+            InputOwnershipRouter.isTrueGamepadEvent(event.keyCode, event.source) &&
+            TouchOverlayView.isCapableDevice(event.device)
         ) recordInput(LastInputSource.GAMEPAD)
     }
 
     private fun observeGamepad(event: MotionEvent) {
-        if (InputManager.isGamepadMotion(event.actionMasked, event.source) && event.device?.isVirtual == false) {
-            recordInput(LastInputSource.GAMEPAD)
-        }
+        if (!InputManager.isGamepadMotion(event.actionMasked, event.source) ||
+            !TouchOverlayView.isCapableDevice(event.device)
+        ) return
+        val active = TouchControlsMath.isActiveGamepadMotion(
+            event.getAxisValue(MotionEvent.AXIS_HAT_X), event.getAxisValue(MotionEvent.AXIS_HAT_Y),
+            event.getAxisValue(MotionEvent.AXIS_X), event.getAxisValue(MotionEvent.AXIS_Y),
+            maxOf(event.getAxisValue(MotionEvent.AXIS_LTRIGGER), event.getAxisValue(MotionEvent.AXIS_BRAKE)),
+            maxOf(event.getAxisValue(MotionEvent.AXIS_RTRIGGER), event.getAxisValue(MotionEvent.AXIS_GAS))
+        )
+        if (active) recordInput(LastInputSource.GAMEPAD)
     }
 
     // A second focused display can still deliver events here while the companion has a dialog.
@@ -1275,7 +1285,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         when (action) {
             TouchUtilityAction.COMPANION -> toggleCompanion()
             TouchUtilityAction.FAST_FORWARD -> emulatorView?.toggleFastForward()?.let(::applySpeedStep)
-            TouchUtilityAction.REWIND -> triggerRewindShortcut()
+            TouchUtilityAction.REWIND -> triggerRewindShortcut(requireHotkeyEnabled = false)
             TouchUtilityAction.PAUSE_SAVE -> showStateMenu()
         }
     }
@@ -1353,6 +1363,9 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         return metrics.widthPixels to metrics.heightPixels
     }
 
+    /** Whether the display last returned by [resolveCompanionDisplay] is a built-in panel. */
+    private var companionDisplayIsBuiltIn = false
+
     private fun resolveCompanionDisplay(dm: DisplayManager?): Display? {
         if (dm == null) return null
 
@@ -1389,10 +1402,13 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                 isDefaultDisplay = d.displayId == Display.DEFAULT_DISPLAY,
                 widthPx = widthPx,
                 heightPx = heightPx,
-                isBuiltInDisplay = DisplaySelectionPolicy.isLikelyBuiltInSecondaryDisplay(
-                    d.displayId, d.displayId == Display.DEFAULT_DISPLAY,
-                    d.displayId in presentationIds || handheld, d.flags, d.name
-                )
+                // Display 0 is the device's own panel, which matters when DualDex runs on Display 1.
+                isBuiltInDisplay = d.displayId == Display.DEFAULT_DISPLAY ||
+                    DisplaySelectionPolicy.isLikelyBuiltInSecondaryDisplay(
+                        d.displayId, d.displayId == Display.DEFAULT_DISPLAY,
+                        d.displayId in presentationIds, d.flags, d.name,
+                        isKnownDualScreenHandheld = handheld
+                    )
             )
         }
 
@@ -1402,6 +1418,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
             externalMonitorRole = settingsManager.externalMonitorRole
         ) ?: return null
 
+        companionDisplayIsBuiltIn = selected.isBuiltInDisplay
         return displaysById[selected.displayId]
     }
 
@@ -1567,7 +1584,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
             return
         }
         // Only commit the topology after show succeeds. A rejected display must not evict Docs.
-        topology = DisplayTopology.ExternalCompanionDisplay(display.displayId)
+        topology = DisplayTopology.ExternalCompanionDisplay(display.displayId, companionDisplayIsBuiltIn)
         railCollapsed = false
         resolveAdaptiveLayout()
         releaseLocalCompanionView()

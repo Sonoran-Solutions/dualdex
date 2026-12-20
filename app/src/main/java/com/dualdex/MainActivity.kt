@@ -124,7 +124,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
      * first so held L2/R2 report `held = false` to their owners; the resets then clear anything left.
      */
     private fun releaseAllEmulationInputs() {
-        emulatorView?.resetTriggerHolds() // InputManager.releaseAllInputs(): buttons, touch, triggers
+        emulatorView?.releaseAllInputs() // buttons, chords, touch, triggers
         l2PressTracker.reset()
         holdSpeedState.reset()
         emulatorView?.holdSpeed = 0f

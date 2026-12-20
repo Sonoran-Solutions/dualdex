@@ -146,10 +146,9 @@ class PartySlotModelTest {
 
     @Test
     fun resolveHeightBudgetUsesHostViewportWhenOfferIsUnbounded() {
-        // Narrow rail / short bottom sheet: an UNSPECIFIED or zero offer follows the host budget.
+        // Narrow rail / short bottom sheet: an UNSPECIFIED offer follows the host budget.
         assertEquals(165, PartySlotModel.resolveHeightBudget(0, true, 0.55f, 300, 2400))
         assertEquals(165, PartySlotModel.resolveHeightBudget(900, true, 0.55f, 300, 2400))
-        assertEquals(110, PartySlotModel.resolveHeightBudget(0, false, 0.55f, 200, 2400))
         // A tiny budget never collapses to zero.
         assertEquals(1, PartySlotModel.resolveHeightBudget(0, true, 0.55f, 1, 2400))
     }
@@ -162,9 +161,16 @@ class PartySlotModelTest {
     }
 
     @Test
+    fun resolveHeightBudgetHonorsConstrainedZeroOffer() {
+        // AT_MOST(0) / EXACTLY(0) is a real constraint: never jump to the viewport or display.
+        assertEquals(0, PartySlotModel.resolveHeightBudget(0, false, 0.55f, 200, 2400))
+        assertEquals(0, PartySlotModel.resolveHeightBudget(0, false, 0.55f, 0, 1080))
+        assertEquals(0, PartySlotModel.resolveHeightBudget(-5, false, 0.55f, -1, 1080))
+    }
+
+    @Test
     fun resolveHeightBudgetFallsBackToHalfDisplayWithoutViewport() {
         assertEquals(1200, PartySlotModel.resolveHeightBudget(0, true, 0.55f, 0, 2400))
-        assertEquals(540, PartySlotModel.resolveHeightBudget(0, false, 0.55f, 0, 1080))
-        assertEquals(540, PartySlotModel.resolveHeightBudget(-5, false, 0.55f, -1, 1080))
+        assertEquals(540, PartySlotModel.resolveHeightBudget(0, true, 0.55f, -1, 1080))
     }
 }

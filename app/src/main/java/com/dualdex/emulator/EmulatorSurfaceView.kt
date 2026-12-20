@@ -250,6 +250,9 @@ class EmulatorSurfaceView @JvmOverloads constructor(
     fun setChordHandler(handler: ((ChordMatcher.Chord) -> Unit)?) { inputManager.onChord = handler }
     fun setRewindChordEnabled(enabled: Boolean) { inputManager.rewindChordEnabled = enabled }
     fun resetTriggerHolds() { inputManager.resetTriggers() }
+
+    /** Releases buttons, chords, touch overlay, and trigger holds (pause, focus loss, unload). */
+    fun releaseAllInputs() { inputManager.releaseAllInputs() }
     fun setSwapAB(swap: Boolean) { inputManager.swapAB = swap }
     fun setTouchMask(mask: Int) { inputManager.touchMask = mask }
 

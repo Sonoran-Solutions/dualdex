@@ -211,10 +211,10 @@ object PartySlotModel {
     }
 
     /**
-     * Height the grid may fill. A constrained offer uses [maxHeightFraction] of it. An unbounded
-     * (UNSPECIFIED or zero) offer uses that fraction of the host's [viewportHeightBudgetPx], so a
-     * short rail or sheet is respected; only without a host budget does it fall back to half of
-     * [fallbackDisplayHeightPx].
+     * Height the grid may fill. A constrained (AT_MOST / EXACTLY) offer uses [maxHeightFraction]
+     * of it, including a zero offer, which yields 0. An UNSPECIFIED offer uses that fraction of
+     * the host's [viewportHeightBudgetPx] (at least 1), so a short rail or sheet is respected;
+     * only without a host budget does it fall back to half of [fallbackDisplayHeightPx].
      */
     fun resolveHeightBudget(
         offeredHeightPx: Int,
@@ -223,7 +223,7 @@ object PartySlotModel {
         viewportHeightBudgetPx: Int,
         fallbackDisplayHeightPx: Int
     ): Int = when {
-        !isUnspecified && offeredHeightPx > 0 -> (offeredHeightPx * maxHeightFraction).toInt()
+        !isUnspecified -> (offeredHeightPx.coerceAtLeast(0) * maxHeightFraction).toInt()
         viewportHeightBudgetPx > 0 -> (viewportHeightBudgetPx * maxHeightFraction).toInt().coerceAtLeast(1)
         else -> fallbackDisplayHeightPx / 2
     }

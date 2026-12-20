@@ -79,7 +79,7 @@ class InputManager {
         const val BTN_R2: Int     = 1 shl 13
 
         /** Mirrors `InputEvent.isFromSource`: every bit of [target] (class and device) must be set. */
-        internal fun isExactSource(source: Int, target: Int): Boolean = (source and target) == target
+        internal fun isExactSource(source: Int, target: Int): Boolean = target != 0 && (source and target) == target
 
         /**
          * Joystick/gamepad axis motion only. A loose `source and SOURCE_GAMEPAD != 0` test also
@@ -102,14 +102,18 @@ class InputManager {
 
     fun onKeyDown(keyCode: Int, repeatCount: Int = 0): Boolean {
         triggerFor(keyCode)?.let {
-            // Consumed; key-repeat or a second source on an already-held trigger must not re-fire.
+            // OS auto-repeat is consumed without touching state, so a repeat that arrives after
+            // releaseAllInputs() cannot resurrect a hold.
+            if (repeatCount > 0) return true
+            // A second source on an already-held trigger must not re-fire.
             val wasHeld = keyHeld[it.ordinal] || axisHeld[it.ordinal]
-            if (repeatCount == 0 && !wasHeld) fire(it)
+            if (!wasHeld) fire(it)
             setHold(it, keyHeld, true)
             return true
         }
         val mask = mapKeyCodeToMask(keyCode)
         if (mask != 0) {
+            if (repeatCount > 0) return true // consumed; repeats never re-press after a release
             chords.down(mask)?.let { onChord?.invoke(it) }
             publish()
             return true
@@ -139,23 +143,27 @@ class InputManager {
      * Releases every input this manager holds (pause, focus loss, ROM unload): buttons, stick/hat
      * directions, withheld chord keys, the touch overlay mask, and L2/R2 holds. Each held trigger
      * reports `onTriggerHold(t, false)` so hold-to-speed and rewind owners unwind; no shortcut
-     * presses are synthesized. Ends by publishing an empty mask to [ControllerInputRouter].
+     * presses are synthesized. State is cleared and an empty mask published to
+     * [ControllerInputRouter] before any callback runs, so callbacks observe a fully released state.
      */
     fun releaseAllInputs() {
+        val wasHeld = Trigger.values().filter { keyHeld[it.ordinal] || axisHeld[it.ordinal] }
         chords.reset()
         l2Held = false
         r2Held = false
-        for (t in Trigger.values()) {
-            val wasHeld = keyHeld[t.ordinal] || axisHeld[t.ordinal]
-            keyHeld[t.ordinal] = false
-            axisHeld[t.ordinal] = false
-            if (wasHeld) onTriggerHold?.invoke(t, false)
-        }
+        keyHeld.fill(false)
+        axisHeld.fill(false)
         touchMask = 0 // setter publishes the now-empty mask
+        for (t in wasHeld) onTriggerHold?.invoke(t, false)
     }
 
-    /** Kept for existing callers (`EmulatorSurfaceView.resetTriggerHolds`); releases all input. */
-    fun resetTriggers() = releaseAllInputs()
+    /** Clears only L2/R2 hold tracking (key and axis) silently; see [releaseAllInputs] for a full release. */
+    fun resetTriggers() {
+        l2Held = false
+        r2Held = false
+        keyHeld.fill(false)
+        axisHeld.fill(false)
+    }
 
     fun onGenericMotionEvent(event: MotionEvent): Boolean {
         if (isGamepadMotion(event.actionMasked, event.source)) {

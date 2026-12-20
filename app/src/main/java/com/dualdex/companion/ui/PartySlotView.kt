@@ -463,13 +463,27 @@ class PartySlotGrid(context: Context, onSlotClicked: (Int) -> Unit) : ScrollView
     var maxHeightFraction = 0.55f
 
     /** Host content height used when this grid is measured without a height bound; 0 = unknown. */
-    var viewportHeightBudgetPx: Int = 0
+    private var viewportHeightBudgetField: Int = 0
+    var viewportHeightBudgetPx: Int
+        get() = viewportHeightBudgetField
         set(value) {
-            if (field != value) {
-                field = value
+            if (viewportHeightBudgetField != value) {
+                viewportHeightBudgetField = value
                 requestLayout()
             }
         }
+
+    /**
+     * Measure-pass variant used by the host's `onMeasure`: marks this grid and its parent for
+     * re-measure via [forceLayout] instead of posting a mid-measure [requestLayout].
+     */
+    internal fun setViewportHeightBudgetFromMeasure(value: Int) {
+        if (viewportHeightBudgetField != value) {
+            viewportHeightBudgetField = value
+            forceLayout()
+            (parent as? View)?.forceLayout()
+        }
+    }
 
     val slots: List<PartySlotView> = List(PartySlotModel.SLOT_COUNT) { i ->
         PartySlotView(context).apply {

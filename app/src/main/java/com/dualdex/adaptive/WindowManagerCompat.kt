@@ -17,9 +17,16 @@ import kotlinx.coroutines.flow.map
  */
 object WindowManagerCompat {
 
-    /** Plain-data snapshot of a [FoldingFeature], free of WindowManager types. */
+    /**
+     * Immutable plain-data snapshot of a [FoldingFeature], free of WindowManager types. Bounds
+     * are window-relative pixels (as reported by WindowManager); Phase 3 translates them to
+     * root-view coordinates.
+     */
     data class FoldSummary(
-        val bounds: Rect,
+        val boundsLeft: Int,
+        val boundsTop: Int,
+        val boundsRight: Int,
+        val boundsBottom: Int,
         val isHalfOpened: Boolean,
         val isVertical: Boolean,
         val isSeparating: Boolean,
@@ -39,7 +46,10 @@ object WindowManagerCompat {
         info.displayFeatures.filterIsInstance<FoldingFeature>().map { summarize(it) }
 
     fun summarize(fold: FoldingFeature): FoldSummary = FoldSummary(
-        bounds = Rect(fold.bounds),
+        boundsLeft = fold.bounds.left,
+        boundsTop = fold.bounds.top,
+        boundsRight = fold.bounds.right,
+        boundsBottom = fold.bounds.bottom,
         isHalfOpened = fold.state == FoldingFeature.State.HALF_OPENED,
         isVertical = fold.orientation == FoldingFeature.Orientation.VERTICAL,
         isSeparating = fold.isSeparating,

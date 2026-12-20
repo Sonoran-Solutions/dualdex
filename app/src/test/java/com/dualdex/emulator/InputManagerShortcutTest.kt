@@ -70,10 +70,18 @@ class InputManagerShortcutTest {
         val shortcuts = mutableListOf<InputManager.Trigger>()
         val holds = mutableListOf<Pair<InputManager.Trigger, Boolean>>()
         val chords = mutableListOf<String>()
-        val m = manager(shortcuts).apply {
-            onTriggerHold = { tr, held -> holds += tr to held }
-            onChord = { chords += it.id }
+        var inReleaseCallback = false
+        val m = manager(shortcuts)
+        m.onTriggerHold = { tr, held ->
+            holds += tr to held
+            if (inReleaseCallback) {
+                // State-first: everything is already released when external callbacks run.
+                assertEquals(0, m.getCurrentMask())
+                assertEquals(0, m.touchMask)
+                assertEquals(0, ControllerInputRouter.getPhysicalMask())
+            }
         }
+        m.onChord = { chords += it.id }
         try {
             m.onKeyDown(KeyEvent.KEYCODE_BUTTON_A)
             m.onKeyDown(KeyEvent.KEYCODE_DPAD_LEFT)
@@ -87,7 +95,9 @@ class InputManagerShortcutTest {
             assertTrue(ControllerInputRouter.getPhysicalMask() != 0)
             holds.clear()
 
+            inReleaseCallback = true
             m.releaseAllInputs()
+            inReleaseCallback = false
 
             assertEquals(0, m.getCurrentMask())
             assertEquals(0, m.touchMask)
@@ -114,6 +124,43 @@ class InputManagerShortcutTest {
             // Fresh input works normally afterwards.
             m.onKeyDown(KeyEvent.KEYCODE_BUTTON_START)
             assertEquals(InputManager.BTN_START, m.getCurrentMask())
+        } finally {
+            ControllerInputRouter.reset()
+        }
+    }
+
+    @Test
+    fun keyRepeatsAfterReleaseAreConsumedWithoutRepressing() {
+        val shortcuts = mutableListOf<InputManager.Trigger>()
+        val holds = mutableListOf<Pair<InputManager.Trigger, Boolean>>()
+        val chords = mutableListOf<String>()
+        val m = manager(shortcuts).apply {
+            onTriggerHold = { tr, held -> holds += tr to held }
+            onChord = { chords += it.id }
+        }
+        try {
+            m.onKeyDown(KeyEvent.KEYCODE_BUTTON_A)
+            m.onKeyDown(KeyEvent.KEYCODE_BUTTON_SELECT)
+            m.onKeyDown(KeyEvent.KEYCODE_BUTTON_L2)
+            m.releaseAllInputs()
+            shortcuts.clear(); holds.clear(); chords.clear()
+
+            for (key in intArrayOf(
+                KeyEvent.KEYCODE_BUTTON_A,
+                KeyEvent.KEYCODE_BUTTON_B,
+                KeyEvent.KEYCODE_DPAD_LEFT,
+                KeyEvent.KEYCODE_BUTTON_SELECT,
+                KeyEvent.KEYCODE_BUTTON_R1,
+                KeyEvent.KEYCODE_BUTTON_L2,
+                KeyEvent.KEYCODE_BUTTON_R2
+            )) {
+                assertTrue("repeat of $key consumed", m.onKeyDown(key, repeatCount = 1))
+            }
+            assertEquals(0, m.getCurrentMask())
+            assertEquals(0, ControllerInputRouter.getPhysicalMask())
+            assertTrue(chords.isEmpty())
+            assertTrue(shortcuts.isEmpty())
+            assertFalse(holds.any { it.second })
         } finally {
             ControllerInputRouter.reset()
         }
@@ -151,6 +198,7 @@ class InputManagerShortcutTest {
 
         assertTrue(InputManager.isExactSource(InputDevice.SOURCE_GAMEPAD, InputDevice.SOURCE_GAMEPAD))
         assertFalse(InputManager.isExactSource(InputDevice.SOURCE_KEYBOARD, InputDevice.SOURCE_GAMEPAD))
+        assertFalse(InputManager.isExactSource(InputDevice.SOURCE_GAMEPAD, 0))
     }
 
     @Test

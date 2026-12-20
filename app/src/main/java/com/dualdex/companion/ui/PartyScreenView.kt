@@ -345,11 +345,13 @@ class PartyScreenView(
         // Give the slot grid this screen's real content height before children measure, so an
         // unbounded offer to the grid follows the host window instead of the physical display.
         val bounded = MeasureSpec.getMode(heightMeasureSpec) != MeasureSpec.UNSPECIFIED
-        slotGrid.viewportHeightBudgetPx = if (bounded) {
-            (MeasureSpec.getSize(heightMeasureSpec) - paddingTop - paddingBottom).coerceAtLeast(0)
-        } else {
-            0
-        }
+        slotGrid.setViewportHeightBudgetFromMeasure(
+            if (bounded) {
+                (MeasureSpec.getSize(heightMeasureSpec) - paddingTop - paddingBottom).coerceAtLeast(0)
+            } else {
+                0
+            }
+        )
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
     }
 

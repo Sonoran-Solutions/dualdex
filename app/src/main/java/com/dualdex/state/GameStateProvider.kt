@@ -23,8 +23,16 @@ interface GameStateProvider {
     /** Unregisters a [listener] previously passed to [addListener] (same instance). */
     fun removeListener(listener: (VersionedBattleSnapshot) -> Unit)
 
-    /** Immediately invalidates the current battle state and notifies listeners. */
-    fun invalidate(reason: SnapshotInvalidationReason, timestampMs: Long = 0L)
+    /**
+     * Immediately invalidates the current battle state and notifies listeners.
+     * [atSequenceOrFrame], when given, fences in-flight frames at or below it (see
+     * [SnapshotSessionGuard.invalidate]).
+     */
+    fun invalidate(
+        reason: SnapshotInvalidationReason,
+        timestampMs: Long = 0L,
+        atSequenceOrFrame: Long? = null
+    )
 
     /** Disconnects the provider; no snapshots are delivered afterwards. */
     fun close()

@@ -157,6 +157,36 @@ class FieldProvenanceTest {
     }
 
     @Test
+    fun invariant_conflictedRequiresActionableConflictOrigin() {
+        assertThrows(IllegalArgumentException::class.java) {
+            ProvenancedValue("a", FieldProvenance.CONFLICTED, conflictingValue = "b")
+        }
+        for (bad in listOf(FieldProvenance.STALE, FieldProvenance.CONFLICTED, FieldProvenance.UNKNOWN)) {
+            assertThrows(bad.name, IllegalArgumentException::class.java) {
+                ProvenancedValue("a", FieldProvenance.CONFLICTED, conflictingValue = "b", conflictOrigin = bad)
+            }
+            assertThrows(bad.name, IllegalArgumentException::class.java) {
+                ProvenancedValue.conflicted("a", "b", conflictOrigin = bad)
+            }
+        }
+        for (origin in listOf(FieldProvenance.CONFIRMED, FieldProvenance.IMPORTED, FieldProvenance.INFERRED)) {
+            val ok = ProvenancedValue("a", FieldProvenance.CONFLICTED, conflictingValue = "b", conflictOrigin = origin)
+            assertEquals(origin, ok.conflictOrigin)
+        }
+    }
+
+    @Test
+    fun invariant_nonConflictedRejectsConflictOrigin() {
+        for (state in FieldProvenance.values()) {
+            if (state == FieldProvenance.CONFLICTED) continue
+            val value = if (state == FieldProvenance.UNKNOWN) null else "a"
+            assertThrows(state.name, IllegalArgumentException::class.java) {
+                ProvenancedValue(value, state, conflictOrigin = FieldProvenance.CONFIRMED)
+            }
+        }
+    }
+
+    @Test
     fun invariant_rejectsNegativeTimestamp() {
         assertThrows(IllegalArgumentException::class.java) {
             ProvenancedValue.confirmed("Pikachu", observedAtMs = -1L)
@@ -189,6 +219,12 @@ class FieldProvenanceTest {
         assertEquals("Sitrus Berry", conflicted.conflictingValue)
         assertEquals(7L, conflicted.observedAtMs)
         assertEquals("two readers", conflicted.sourceDetail)
+        assertEquals(FieldProvenance.INFERRED, conflicted.conflictOrigin)
+        assertEquals(
+            FieldProvenance.CONFIRMED,
+            ProvenancedValue.conflicted("a", "b", conflictOrigin = FieldProvenance.CONFIRMED).conflictOrigin
+        )
+        assertNull(confirmed.conflictOrigin)
 
         val unknown = ProvenancedValue.unknown<String>("hidden")
         assertEquals(FieldProvenance.UNKNOWN, unknown.provenance)
@@ -227,6 +263,32 @@ class FieldProvenanceTest {
     @Test
     fun isStaleAt_nowBeforeObservation_isFresh() {
         assertFalse(ProvenancedValue.confirmed(1, observedAtMs = 1_000L).isStaleAt(900L, 0L))
+    }
+
+    @Test
+    fun isStaleAt_rejectsNegativeNow() {
+        for (value in listOf(
+            ProvenancedValue.confirmed(1, observedAtMs = 1_000L),
+            ProvenancedValue.confirmed(1),
+            ProvenancedValue.stale(1),
+            ProvenancedValue.unknown<Int>()
+        )) {
+            assertThrows(IllegalArgumentException::class.java) { value.isStaleAt(-1L, 0L) }
+            assertThrows(IllegalArgumentException::class.java) { value.isStaleAt(Long.MIN_VALUE, 0L) }
+            assertThrows(IllegalArgumentException::class.java) { value.evaluateStaleness(-1L, 0L) }
+        }
+    }
+
+    @Test
+    fun isStaleAt_nowBeforeObservation_neverUnderflows() {
+        val late = ProvenancedValue.confirmed(1, observedAtMs = Long.MAX_VALUE)
+        assertFalse(late.isStaleAt(0L, 0L))
+        assertFalse(late.isStaleAt(Long.MAX_VALUE - 1L, 0L))
+        assertFalse(late.isStaleAt(Long.MAX_VALUE, 0L))
+        val early = ProvenancedValue.confirmed(1, observedAtMs = 0L)
+        assertTrue(early.isStaleAt(Long.MAX_VALUE, 0L))
+        assertFalse(early.isStaleAt(Long.MAX_VALUE, Long.MAX_VALUE))
+        assertTrue(early.isStaleAt(Long.MAX_VALUE, Long.MAX_VALUE - 1L))
     }
 
     @Test
@@ -336,22 +398,24 @@ class FieldProvenanceTest {
 
     @Test
     fun merge_higherTrustIncomingClearsStaleAndConflictedState() {
-        val incoming = ProvenancedValue.inferred("Pikachu", 10L)
-        val overStale = ProvenancedValue.stale("Raichu", 99L).mergeWith(incoming)
-        val overConflicted = ProvenancedValue.conflicted("Raichu", "Pichu", 99L).mergeWith(incoming)
-        assertSame(incoming, overStale)
-        assertSame(incoming, overConflicted)
+        val inferred = ProvenancedValue.inferred("Pikachu", 10L)
+        assertSame(inferred, ProvenancedValue.stale("Raichu", 99L).mergeWith(inferred))
+
+        // A conflict is cleared only by an observation ranked above its origin.
+        val imported = ProvenancedValue.imported("Pikachu", 10L)
+        val overConflicted = ProvenancedValue.conflicted("Raichu", "Pichu", 99L).mergeWith(imported)
+        assertSame(imported, overConflicted)
         assertNull(overConflicted.conflictingValue)
+        assertNull(overConflicted.conflictOrigin)
     }
 
     @Test
-    fun merge_fullRankMatrix_higherRankAlwaysWins() {
+    fun merge_fullRankMatrix_nonConflictStates_higherRankAlwaysWins() {
         val samples = mapOf(
             FieldProvenance.CONFIRMED to ProvenancedValue.confirmed("a"),
             FieldProvenance.IMPORTED to ProvenancedValue.imported("b"),
             FieldProvenance.INFERRED to ProvenancedValue.inferred("c"),
-            FieldProvenance.STALE to ProvenancedValue.stale("d"),
-            FieldProvenance.CONFLICTED to ProvenancedValue.conflicted("e", "f")
+            FieldProvenance.STALE to ProvenancedValue.stale("d")
         )
         for ((currentState, current) in samples) {
             for ((incomingState, incoming) in samples) {
@@ -361,6 +425,108 @@ class FieldProvenanceTest {
                 assertSame("$currentState <- $incomingState", expected, current.mergeWith(incoming))
             }
         }
+    }
+
+    @Test
+    fun merge_conflictMatrix_onlyStrictlyHigherTrustThanOriginDisplacesConflict() {
+        val actionable = listOf(FieldProvenance.CONFIRMED, FieldProvenance.IMPORTED, FieldProvenance.INFERRED)
+        for (origin in actionable) {
+            val conflict = ProvenancedValue.conflicted("e", "f", conflictOrigin = origin)
+            for (state in actionable) {
+                val single = ProvenancedValue("z", state)
+                val label = "CONFLICTED($origin) vs $state"
+                // conflict <- single: cleared only when single outranks the origin.
+                val forward = conflict.mergeWith(single)
+                if (state.trustRank > origin.trustRank) {
+                    assertSame(label, single, forward)
+                } else {
+                    assertSame(label, conflict, forward)
+                }
+                // single <- conflict: single survives only when it outranks the origin.
+                val backward = single.mergeWith(conflict)
+                if (state.trustRank > origin.trustRank) {
+                    assertSame(label, single, backward)
+                } else {
+                    assertSame(label, conflict, backward)
+                }
+            }
+            val stale = ProvenancedValue.stale("z", 1_000L)
+            assertSame("CONFLICTED($origin) <- STALE", conflict, conflict.mergeWith(stale))
+            assertSame("STALE <- CONFLICTED($origin)", conflict, stale.mergeWith(conflict))
+        }
+    }
+
+    @Test
+    fun merge_staleNeverOverwritesConflictInEitherDirection() {
+        val conflict = ProvenancedValue.conflicted("Leftovers", "Sitrus Berry", 500L)
+        val stale = ProvenancedValue.stale("Oran Berry", 10_000L)
+        assertSame(conflict, conflict.mergeWith(stale))
+        assertSame(conflict, stale.mergeWith(conflict))
+        assertEquals(FieldProvenance.CONFLICTED, conflict.mergeWith(stale).provenance)
+        assertEquals(FieldProvenance.CONFLICTED, stale.mergeWith(conflict).provenance)
+    }
+
+    @Test
+    fun merge_lowerTrustInferredDoesNotClearHigherTrustConflict() {
+        for (origin in listOf(FieldProvenance.CONFIRMED, FieldProvenance.IMPORTED)) {
+            val conflict = ProvenancedValue("A", origin, 1L).mergeWith(ProvenancedValue("B", origin, 2L))
+            assertEquals(FieldProvenance.CONFLICTED, conflict.provenance)
+            assertEquals(origin, conflict.conflictOrigin)
+            val merged = conflict.mergeWith(ProvenancedValue.inferred("C", 3L))
+            assertSame(origin.name, conflict, merged)
+            assertEquals(FieldProvenance.CONFLICTED, merged.provenance)
+            assertEquals("A", merged.value)
+            assertEquals("B", merged.conflictingValue)
+        }
+        // Order independence for the reviewer's example.
+        val viaInferredFirst = ProvenancedValue.confirmed("A")
+            .mergeWith(ProvenancedValue.inferred("C"))
+            .mergeWith(ProvenancedValue.confirmed("B"))
+        val viaInferredLast = ProvenancedValue.confirmed("A")
+            .mergeWith(ProvenancedValue.confirmed("B"))
+            .mergeWith(ProvenancedValue.inferred("C"))
+        assertEquals(viaInferredFirst, viaInferredLast)
+        assertEquals(FieldProvenance.CONFLICTED, viaInferredLast.provenance)
+    }
+
+    @Test
+    fun merge_threeWayEqualTrustDisagreement_staysConflicted_advancingTimestamp() {
+        val conflict = ProvenancedValue.confirmed("A", 100L).mergeWith(ProvenancedValue.confirmed("B", 200L))
+        val third = conflict.mergeWith(ProvenancedValue.confirmed("C", 300L))
+        assertEquals(
+            ProvenancedValue.conflicted("A", "B", 300L, conflictOrigin = FieldProvenance.CONFIRMED),
+            third
+        )
+        assertFalse(third.provenance.isAuthoritative)
+        assertTrue(third.provenance.requiresCaution)
+        // An older or untimed third reading leaves the conflict untouched.
+        assertSame(third, third.mergeWith(ProvenancedValue.confirmed("D", 50L)))
+        assertSame(third, third.mergeWith(ProvenancedValue.confirmed("D")))
+        // Re-reading one of the candidates does not resolve it either.
+        assertEquals(FieldProvenance.CONFLICTED, third.mergeWith(ProvenancedValue.confirmed("A", 400L)).provenance)
+    }
+
+    @Test
+    fun merge_higherTrustConfirmedClearsImportedOrInferredConflict() {
+        for (origin in listOf(FieldProvenance.IMPORTED, FieldProvenance.INFERRED)) {
+            val conflict = ProvenancedValue.conflicted("Leftovers", "Sitrus Berry", 5L, conflictOrigin = origin)
+            val confirmed = ProvenancedValue.confirmed("X", 1L)
+            assertSame(origin.name, confirmed, conflict.mergeWith(confirmed))
+            assertSame(origin.name, confirmed, confirmed.mergeWith(conflict))
+        }
+        // An IMPORTED reading clears an INFERRED conflict, but not an IMPORTED one.
+        val imported = ProvenancedValue.imported("X")
+        assertSame(imported, ProvenancedValue.conflicted("a", "b").mergeWith(imported))
+        val importedConflict = ProvenancedValue.conflicted("a", "b", conflictOrigin = FieldProvenance.IMPORTED)
+        assertSame(importedConflict, importedConflict.mergeWith(imported))
+    }
+
+    @Test
+    fun merge_bothConflicted_higherOriginWins() {
+        val inferredConflict = ProvenancedValue.conflicted("a", "b", 900L)
+        val confirmedConflict = ProvenancedValue.conflicted("c", "d", 1L, conflictOrigin = FieldProvenance.CONFIRMED)
+        assertSame(confirmedConflict, inferredConflict.mergeWith(confirmedConflict))
+        assertSame(confirmedConflict, confirmedConflict.mergeWith(inferredConflict))
     }
 
     @Test
@@ -412,6 +578,7 @@ class FieldProvenanceTest {
             assertEquals("Sitrus Berry", merged.conflictingValue)
             assertEquals(300L, merged.observedAtMs)
             assertEquals("reader A", merged.sourceDetail)
+            assertEquals(state, merged.conflictOrigin)
         }
     }
 
@@ -419,11 +586,17 @@ class FieldProvenanceTest {
     fun merge_equalTrustDifferentValue_usesLatestTimestampEvenWhenIncomingIsOlder() {
         val merged = ProvenancedValue.confirmed("Leftovers", 300L)
             .mergeWith(ProvenancedValue.confirmed("Sitrus Berry", 100L))
-        assertEquals(ProvenancedValue.conflicted("Leftovers", "Sitrus Berry", 300L), merged)
+        assertEquals(
+            ProvenancedValue.conflicted("Leftovers", "Sitrus Berry", 300L, conflictOrigin = FieldProvenance.CONFIRMED),
+            merged
+        )
 
         val untimed = ProvenancedValue.confirmed("Leftovers")
             .mergeWith(ProvenancedValue.confirmed("Sitrus Berry"))
-        assertEquals(ProvenancedValue.conflicted("Leftovers", "Sitrus Berry"), untimed)
+        assertEquals(
+            ProvenancedValue.conflicted("Leftovers", "Sitrus Berry", conflictOrigin = FieldProvenance.CONFIRMED),
+            untimed
+        )
     }
 
     @Test
@@ -431,6 +604,7 @@ class FieldProvenanceTest {
         val conflicted = ProvenancedValue.imported("Leftovers", 1L)
             .mergeWith(ProvenancedValue.imported("Sitrus Berry", 2L))
         assertEquals(FieldProvenance.CONFLICTED, conflicted.provenance)
+        assertEquals(FieldProvenance.IMPORTED, conflicted.conflictOrigin)
         val confirmed = ProvenancedValue.confirmed("Sitrus Berry", 3L)
         assertSame(confirmed, conflicted.mergeWith(confirmed))
     }
@@ -520,8 +694,15 @@ class FieldProvenanceTest {
 
     @Test
     fun map_transformsConflictingValueToo() {
-        val mapped = ProvenancedValue.conflicted("Pikachu", "Mew", 12L, "two readers").map { it.length }
+        val mapped = ProvenancedValue.conflicted(
+            "Pikachu",
+            "Mew",
+            12L,
+            "two readers",
+            conflictOrigin = FieldProvenance.IMPORTED
+        ).map { it.length }
         assertEquals(FieldProvenance.CONFLICTED, mapped.provenance)
+        assertEquals(FieldProvenance.IMPORTED, mapped.conflictOrigin)
         assertEquals(7, mapped.value)
         assertEquals(3, mapped.conflictingValue)
         assertEquals(12L, mapped.observedAtMs)

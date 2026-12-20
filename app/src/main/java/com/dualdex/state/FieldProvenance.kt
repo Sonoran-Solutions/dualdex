@@ -8,8 +8,10 @@ package com.dualdex.state
  *
  * ## Trust precedence
  *
- * [trustRank] orders the states from most to least trustworthy. A higher rank always
- * supersedes a lower one in [ProvenancedValue.mergeWith]:
+ * [trustRank] orders the states from most to least trustworthy. Among the non-conflict
+ * states a higher rank supersedes a lower one in [ProvenancedValue.mergeWith];
+ * [CONFLICTED] is merged by the rank of its [ProvenancedValue.conflictOrigin] instead
+ * (see [ProvenancedValue.mergeWith]):
  *
  * | State        | Rank | Meaning                                                                    |
  * |--------------|------|----------------------------------------------------------------------------|
@@ -20,9 +22,10 @@ package com.dualdex.state
  * | [CONFLICTED] | 1    | Two equally trusted sources disagree; neither candidate can be preferred   |
  * | [UNKNOWN]    | 0    | No value at all (hidden, unread, or not modelled by the source)            |
  *
- * [STALE] ranks above [CONFLICTED] on purpose: a stale value is a single coherent
- * (if old) reading, whereas a conflicted value is known to be wrong for at least one
- * source.
+ * [STALE] ranks above [CONFLICTED] on purpose for [weakest] (uncertainty propagation):
+ * a stale value is a single coherent (if old) reading, whereas a conflicted value is
+ * known to be wrong for at least one source. This ordering is **not** override
+ * authority: a `STALE` value never displaces a `CONFLICTED` one.
  */
 enum class FieldProvenance(val trustRank: Int) {
     CONFIRMED(5),
@@ -74,6 +77,8 @@ enum class FieldProvenance(val trustRank: Int) {
  * - [FieldProvenance.CONFLICTED] carries the disagreeing candidate in [conflictingValue];
  *   no other state may carry one. The two candidates are not required to differ, so
  *   that [map] with a lossy transform stays total.
+ * - [FieldProvenance.CONFLICTED] carries a non-null, actionable [conflictOrigin]
+ *   (`CONFIRMED`, `IMPORTED` or `INFERRED`); no other state may carry one.
  * - [observedAtMs], when present, is `>= 0`.
  *
  * Prefer the companion factories over the raw constructor.
@@ -83,13 +88,17 @@ enum class FieldProvenance(val trustRank: Int) {
  *   passes to [isStaleAt]; `null` means "no age information", which never ages out.
  * @property sourceDetail free-form, non-sensitive description of where the value came from.
  * @property conflictingValue the disagreeing candidate when [provenance] is `CONFLICTED`.
+ * @property conflictOrigin when [provenance] is `CONFLICTED`, the (actionable) provenance
+ *   of the readings that disagreed; it decides which later observations may clear the
+ *   conflict in [mergeWith].
  */
 data class ProvenancedValue<T : Any>(
     val value: T?,
     val provenance: FieldProvenance,
     val observedAtMs: Long? = null,
     val sourceDetail: String? = null,
-    val conflictingValue: T? = null
+    val conflictingValue: T? = null,
+    val conflictOrigin: FieldProvenance? = null
 ) {
     init {
         if (provenance == FieldProvenance.UNKNOWN) {
@@ -99,8 +108,12 @@ data class ProvenancedValue<T : Any>(
         }
         if (provenance == FieldProvenance.CONFLICTED) {
             require(conflictingValue != null) { "CONFLICTED requires a conflictingValue" }
+            require(conflictOrigin != null && conflictOrigin.isActionable) {
+                "CONFLICTED requires an actionable conflictOrigin, was $conflictOrigin"
+            }
         } else {
             require(conflictingValue == null) { "$provenance must not carry a conflictingValue" }
+            require(conflictOrigin == null) { "$provenance must not carry a conflictOrigin" }
         }
         require(observedAtMs == null || observedAtMs >= 0L) { "observedAtMs must be >= 0" }
     }
@@ -111,13 +124,16 @@ data class ProvenancedValue<T : Any>(
      * `true` if already [FieldProvenance.STALE], or if the value is actionable, has a
      * timestamp, and its age is **strictly greater** than [maxAgeMs] (an age exactly
      * equal to [maxAgeMs] is still fresh). Values without a timestamp, and
-     * `UNKNOWN`/`CONFLICTED` values, are never reported stale.
+     * `UNKNOWN`/`CONFLICTED` values, are never reported stale. A [nowMs] earlier than
+     * [observedAtMs] is treated as fresh. Both arguments must be `>= 0`.
      */
     fun isStaleAt(nowMs: Long, maxAgeMs: Long): Boolean {
+        require(nowMs >= 0L) { "nowMs must be >= 0" }
         require(maxAgeMs >= 0L) { "maxAgeMs must be >= 0" }
         if (provenance == FieldProvenance.STALE) return true
         val observed = observedAtMs ?: return false
-        return provenance.isActionable && (nowMs - observed) > maxAgeMs
+        // nowMs > observed >= 0, so the subtraction cannot overflow.
+        return provenance.isActionable && nowMs > observed && (nowMs - observed) > maxAgeMs
     }
 
     /**
@@ -126,7 +142,7 @@ data class ProvenancedValue<T : Any>(
      * (`UNKNOWN`, `CONFLICTED`, already-`STALE` and fresh values are untouched).
      */
     fun evaluateStaleness(nowMs: Long, maxAgeMs: Long): ProvenancedValue<T> =
-        if (provenance.isActionable && isStaleAt(nowMs, maxAgeMs)) {
+        if (isStaleAt(nowMs, maxAgeMs) && provenance.isActionable) {
             copy(provenance = FieldProvenance.STALE)
         } else {
             this
@@ -143,54 +159,90 @@ data class ProvenancedValue<T : Any>(
     /**
      * Combines this (current) value with a newly [incoming] observation of the same field.
      *
+     * "Newer" below means [incoming]'s [observedAtMs] is strictly greater (a missing
+     * timestamp counts as oldest); ties keep `this`. Where `this` is kept but [incoming]
+     * is newer, [observedAtMs] is advanced to the later timestamp. [sourceDetail] always
+     * stays that of whichever value is returned.
+     *
      * Deterministic rules, applied in order:
      * 1. `this` is `UNKNOWN` → [incoming].
      * 2. [incoming] is `UNKNOWN` → `this`.
-     * 3. Higher [FieldProvenance.trustRank] wins outright. An incoming higher-trust value
-     *    therefore replaces (and clears) a prior `STALE` or `CONFLICTED` state, and a
-     *    `CONFIRMED` value is never displaced by an incoming `CONFLICTED` one.
-     * 4. Equal rank (i.e. same provenance):
-     *    - **Same value** (for `CONFLICTED`: same value *and* same conflicting value):
-     *      `this` is kept, with [observedAtMs] advanced to the later of the two
-     *      timestamps. [sourceDetail] stays that of `this`.
-     *    - **Different values, actionable** (`CONFIRMED`/`IMPORTED`/`INFERRED`): the
-     *      result is `CONFLICTED` with `value = this.value`,
-     *      `conflictingValue = incoming.value`, the later timestamp, and `this`'s
-     *      [sourceDetail].
-     *    - **Different values, both `STALE` or both `CONFLICTED`**: newer wins — the
-     *      [incoming] value is returned only if its [observedAtMs] is strictly greater
-     *      (a missing timestamp counts as oldest); on a tie, or when neither has a
-     *      timestamp, `this` is kept. Two stale readings are never escalated to
-     *      `CONFLICTED`, since neither is actionable anyway.
+     * 3. `this` is `CONFLICTED` (origin `O` = [conflictOrigin]):
+     *    - [incoming] `CONFLICTED` with origin `O'`: higher-ranked origin wins; on equal
+     *      origin, same candidates keep `this` (timestamp advanced), different candidates
+     *      → newer wins.
+     *    - [incoming] `STALE` → `this` (a conflict is never aged away).
+     *    - [incoming] actionable and ranked **above** `O` → [incoming] (clears the conflict,
+     *      e.g. `CONFIRMED` resolving an `IMPORTED` disagreement).
+     *    - [incoming] actionable and ranked **equal to or below** `O` → stays `CONFLICTED`
+     *      (`this`, timestamp advanced when equal-rank and newer). A third equally trusted
+     *      reading therefore never collapses a conflict back to a single value.
+     * 4. [incoming] is `CONFLICTED` (origin `O'`) and `this` is not:
+     *    - `this` actionable and ranked above `O'` → `this`.
+     *    - otherwise (`this` is `STALE`, or ranked equal to or below `O'`) → [incoming].
+     * 5. Neither side is `UNKNOWN` or `CONFLICTED`: higher [FieldProvenance.trustRank]
+     *    wins outright (`CONFIRMED > IMPORTED > INFERRED > STALE`). On equal rank:
+     *    - **Same value**: `this`, timestamp advanced.
+     *    - **Different values, actionable**: `CONFLICTED` with `value = this.value`,
+     *      `conflictingValue = incoming.value`, `conflictOrigin = provenance`, the later
+     *      timestamp, and `this`'s [sourceDetail].
+     *    - **Different values, both `STALE`**: newer wins. Two stale readings are never
+     *      escalated to `CONFLICTED`, since neither is actionable anyway.
      */
     fun mergeWith(incoming: ProvenancedValue<T>): ProvenancedValue<T> {
         if (provenance == FieldProvenance.UNKNOWN) return incoming
         if (incoming.provenance == FieldProvenance.UNKNOWN) return this
-        if (incoming.provenance == FieldProvenance.CONFLICTED &&
-            provenance == FieldProvenance.CONFIRMED
-        ) {
-            return this
+
+        val thisAt = observedAtMs
+        val incomingAt = incoming.observedAtMs
+        val incomingIsNewer = incomingAt != null && (thisAt == null || incomingAt > thisAt)
+        fun keepThisAdvanced(): ProvenancedValue<T> =
+            if (incomingIsNewer) copy(observedAtMs = incomingAt) else this
+
+        if (provenance == FieldProvenance.CONFLICTED) {
+            val origin = checkNotNull(conflictOrigin)
+            if (incoming.provenance == FieldProvenance.CONFLICTED) {
+                val incomingOrigin = checkNotNull(incoming.conflictOrigin)
+                return when {
+                    incomingOrigin.trustRank > origin.trustRank -> incoming
+                    incomingOrigin.trustRank < origin.trustRank -> this
+                    value == incoming.value && conflictingValue == incoming.conflictingValue ->
+                        keepThisAdvanced()
+                    incomingIsNewer -> incoming
+                    else -> this
+                }
+            }
+            if (!incoming.provenance.isActionable) return this
+            val incomingRank = incoming.provenance.trustRank
+            return when {
+                incomingRank > origin.trustRank -> incoming
+                incomingRank == origin.trustRank -> keepThisAdvanced()
+                else -> this
+            }
         }
+
+        if (incoming.provenance == FieldProvenance.CONFLICTED) {
+            val incomingOrigin = checkNotNull(incoming.conflictOrigin)
+            return if (provenance.isActionable && provenance.trustRank > incomingOrigin.trustRank) {
+                this
+            } else {
+                incoming
+            }
+        }
+
         val thisRank = provenance.trustRank
         val incomingRank = incoming.provenance.trustRank
         if (incomingRank > thisRank) return incoming
         if (thisRank > incomingRank) return this
 
-        val thisAt = observedAtMs
-        val incomingAt = incoming.observedAtMs
-        val incomingIsNewer = incomingAt != null && (thisAt == null || incomingAt > thisAt)
-        val latestAt = if (incomingIsNewer) incomingAt else thisAt
-
-        val sameData = value == incoming.value && conflictingValue == incoming.conflictingValue
-        if (sameData) {
-            return if (incomingIsNewer) copy(observedAtMs = latestAt) else this
-        }
+        if (value == incoming.value) return keepThisAdvanced()
         if (provenance.isActionable) {
             return conflicted(
                 primaryValue = checkNotNull(value),
                 conflictingValue = checkNotNull(incoming.value),
-                observedAtMs = latestAt,
-                sourceDetail = sourceDetail
+                observedAtMs = if (incomingIsNewer) incomingAt else thisAt,
+                sourceDetail = sourceDetail,
+                conflictOrigin = provenance
             )
         }
         return if (incomingIsNewer) incoming else this
@@ -214,7 +266,8 @@ data class ProvenancedValue<T : Any>(
     }
 
     /**
-     * Transforms the carried value(s), preserving provenance, timestamp and detail.
+     * Transforms the carried value(s), preserving provenance, timestamp, detail and
+     * [conflictOrigin].
      * `UNKNOWN` maps to `UNKNOWN` without invoking [transform]; a `CONFLICTED` value's
      * [conflictingValue] is transformed too.
      */
@@ -226,7 +279,8 @@ data class ProvenancedValue<T : Any>(
             provenance = provenance,
             observedAtMs = observedAtMs,
             sourceDetail = sourceDetail,
-            conflictingValue = if (conflicting == null) null else transform(conflicting)
+            conflictingValue = if (conflicting == null) null else transform(conflicting),
+            conflictOrigin = conflictOrigin
         )
     }
 
@@ -259,19 +313,26 @@ data class ProvenancedValue<T : Any>(
         ): ProvenancedValue<T> =
             ProvenancedValue(value, FieldProvenance.STALE, observedAtMs, sourceDetail)
 
-        /** A disagreement: [primaryValue] is the value held first, [conflictingValue] the challenger. */
+        /**
+         * A disagreement: [primaryValue] is the value held first, [conflictingValue] the
+         * challenger, and [conflictOrigin] the (actionable) provenance of the readings that
+         * disagreed. The default `INFERRED` is the weakest origin, so any `IMPORTED` or
+         * `CONFIRMED` observation can clear it.
+         */
         fun <T : Any> conflicted(
             primaryValue: T,
             conflictingValue: T,
             observedAtMs: Long? = null,
-            sourceDetail: String? = null
+            sourceDetail: String? = null,
+            conflictOrigin: FieldProvenance = FieldProvenance.INFERRED
         ): ProvenancedValue<T> =
             ProvenancedValue(
                 primaryValue,
                 FieldProvenance.CONFLICTED,
                 observedAtMs,
                 sourceDetail,
-                conflictingValue
+                conflictingValue,
+                conflictOrigin
             )
 
         fun <T : Any> unknown(sourceDetail: String? = null): ProvenancedValue<T> =

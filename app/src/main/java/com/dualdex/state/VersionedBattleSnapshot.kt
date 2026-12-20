@@ -1,5 +1,7 @@
 package com.dualdex.state
 
+import java.util.Collections
+
 /** Where a [VersionedBattleSnapshot] was observed. */
 enum class ObservationSourceKind {
     /** The in-process libretro core (verified RAM reads). */
@@ -57,8 +59,12 @@ data class BattleStatStages(
 /**
  * One battler as observed by any source. Identifiers are ruleset-scoped display/ID
  * strings (interpreted via the snapshot's `rulesetId`), not GBA-specific indices.
+ *
+ * Immutable: [moves] is defensively copied into an unmodifiable list at construction,
+ * so mutating the caller's list afterwards has no effect. Value semantics (`equals`,
+ * `hashCode`, `toString`, `copy`) match a data class with the same properties.
  */
-data class BattleCombatantSnapshot(
+class BattleCombatantSnapshot(
     val slotIndex: Int,
     val species: ProvenancedValue<String>,
     val level: ProvenancedValue<Int>,
@@ -67,27 +73,41 @@ data class BattleCombatantSnapshot(
     val status: ProvenancedValue<String> = ProvenancedValue.unknown(),
     val heldItem: ProvenancedValue<String> = ProvenancedValue.unknown(),
     val ability: ProvenancedValue<String> = ProvenancedValue.unknown(),
-    val moves: List<ProvenancedValue<String>> = emptyList(),
+    moves: List<ProvenancedValue<String>> = emptyList(),
     val statStages: ProvenancedValue<BattleStatStages> = ProvenancedValue.unknown()
 ) {
+    val moves: List<ProvenancedValue<String>> = immutableListCopy(moves)
+
     init {
         require(slotIndex >= 0) { "slotIndex must be >= 0, was $slotIndex" }
     }
 
     /**
      * Weakest provenance across the core fields ([species], [level], [currentHp],
-     * [maxHp]) and every entry of [moves].
+     * [maxHp]), every entry of [moves], and each optional field ([status], [heldItem],
+     * [ability], [statStages]) that is **populated** (not `UNKNOWN`).
      *
-     * The optional fields ([status], [heldItem], [ability], [statStages]) are
-     * intentionally excluded: `UNKNOWN` is their normal state for hidden opponent
-     * information, and including them would collapse almost every combatant to
-     * `UNKNOWN`. Consumers that need them must inspect those fields directly.
+     * `UNKNOWN` optional fields are skipped: that is their normal state for hidden
+     * opponent information, and including them would collapse almost every combatant
+     * to `UNKNOWN`. A populated optional field that is `INFERRED`, `STALE` or
+     * `CONFLICTED` does lower the result, so it is never masked as `CONFIRMED`.
      */
-    fun weakestProvenance(): FieldProvenance =
-        FieldProvenance.weakest(
-            listOf(species.provenance, level.provenance, currentHp.provenance, maxHp.provenance) +
-                moves.map { it.provenance }
+    fun weakestProvenance(): FieldProvenance {
+        val states = ArrayList<FieldProvenance>(8 + moves.size)
+        states.add(species.provenance)
+        states.add(level.provenance)
+        states.add(currentHp.provenance)
+        states.add(maxHp.provenance)
+        moves.mapTo(states) { it.provenance }
+        val optional = listOf(
+            status.provenance,
+            heldItem.provenance,
+            ability.provenance,
+            statStages.provenance
         )
+        optional.filterTo(states) { it != FieldProvenance.UNKNOWN }
+        return FieldProvenance.weakest(states)
+    }
 
     /** Applies [ProvenancedValue.evaluateStaleness] to every field, including the optional ones. */
     fun evaluateStaleness(nowMs: Long, maxAgeMs: Long): BattleCombatantSnapshot =
@@ -102,18 +122,87 @@ data class BattleCombatantSnapshot(
             moves = moves.map { it.evaluateStaleness(nowMs, maxAgeMs) },
             statStages = statStages.evaluateStaleness(nowMs, maxAgeMs)
         )
+
+    fun copy(
+        slotIndex: Int = this.slotIndex,
+        species: ProvenancedValue<String> = this.species,
+        level: ProvenancedValue<Int> = this.level,
+        currentHp: ProvenancedValue<Int> = this.currentHp,
+        maxHp: ProvenancedValue<Int> = this.maxHp,
+        status: ProvenancedValue<String> = this.status,
+        heldItem: ProvenancedValue<String> = this.heldItem,
+        ability: ProvenancedValue<String> = this.ability,
+        moves: List<ProvenancedValue<String>> = this.moves,
+        statStages: ProvenancedValue<BattleStatStages> = this.statStages
+    ): BattleCombatantSnapshot =
+        BattleCombatantSnapshot(
+            slotIndex = slotIndex,
+            species = species,
+            level = level,
+            currentHp = currentHp,
+            maxHp = maxHp,
+            status = status,
+            heldItem = heldItem,
+            ability = ability,
+            moves = moves,
+            statStages = statStages
+        )
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is BattleCombatantSnapshot) return false
+        return slotIndex == other.slotIndex &&
+            species == other.species &&
+            level == other.level &&
+            currentHp == other.currentHp &&
+            maxHp == other.maxHp &&
+            status == other.status &&
+            heldItem == other.heldItem &&
+            ability == other.ability &&
+            moves == other.moves &&
+            statStages == other.statStages
+    }
+
+    override fun hashCode(): Int {
+        var result = slotIndex
+        result = 31 * result + species.hashCode()
+        result = 31 * result + level.hashCode()
+        result = 31 * result + currentHp.hashCode()
+        result = 31 * result + maxHp.hashCode()
+        result = 31 * result + status.hashCode()
+        result = 31 * result + heldItem.hashCode()
+        result = 31 * result + ability.hashCode()
+        result = 31 * result + moves.hashCode()
+        result = 31 * result + statStages.hashCode()
+        return result
+    }
+
+    override fun toString(): String =
+        "BattleCombatantSnapshot(slotIndex=$slotIndex, species=$species, level=$level, " +
+            "currentHp=$currentHp, maxHp=$maxHp, status=$status, heldItem=$heldItem, " +
+            "ability=$ability, moves=$moves, statStages=$statStages)"
 }
 
-/** Battle-wide state. Every field defaults to `UNKNOWN`. */
-data class BattleFieldSnapshot(
-    /** e.g. `"Singles"`, `"Doubles"`. */
+/**
+ * Battle-wide state. Every field defaults to `UNKNOWN`.
+ *
+ * Immutable: the side-condition sets are defensively copied into unmodifiable sets at
+ * construction. Value semantics (`equals`, `hashCode`, `toString`, `copy`) match a
+ * data class with the same properties.
+ *
+ * @param battleFormat e.g. `"Singles"`, `"Doubles"`.
+ */
+class BattleFieldSnapshot(
     val battleFormat: ProvenancedValue<String> = ProvenancedValue.unknown(),
     val weather: ProvenancedValue<String> = ProvenancedValue.unknown(),
     val terrain: ProvenancedValue<String> = ProvenancedValue.unknown(),
     val trickRoomActive: ProvenancedValue<Boolean> = ProvenancedValue.unknown(),
-    val playerSideConditions: ProvenancedValue<Set<String>> = ProvenancedValue.unknown(),
-    val opponentSideConditions: ProvenancedValue<Set<String>> = ProvenancedValue.unknown()
+    playerSideConditions: ProvenancedValue<Set<String>> = ProvenancedValue.unknown(),
+    opponentSideConditions: ProvenancedValue<Set<String>> = ProvenancedValue.unknown()
 ) {
+    val playerSideConditions: ProvenancedValue<Set<String>> = immutableSetCopy(playerSideConditions)
+    val opponentSideConditions: ProvenancedValue<Set<String>> = immutableSetCopy(opponentSideConditions)
+
     /**
      * Weakest provenance across **all six** fields. A source that knows a field does
      * not apply (e.g. no terrain in a Gen III ruleset) should emit an explicit
@@ -138,6 +227,49 @@ data class BattleFieldSnapshot(
             playerSideConditions = playerSideConditions.evaluateStaleness(nowMs, maxAgeMs),
             opponentSideConditions = opponentSideConditions.evaluateStaleness(nowMs, maxAgeMs)
         )
+
+    fun copy(
+        battleFormat: ProvenancedValue<String> = this.battleFormat,
+        weather: ProvenancedValue<String> = this.weather,
+        terrain: ProvenancedValue<String> = this.terrain,
+        trickRoomActive: ProvenancedValue<Boolean> = this.trickRoomActive,
+        playerSideConditions: ProvenancedValue<Set<String>> = this.playerSideConditions,
+        opponentSideConditions: ProvenancedValue<Set<String>> = this.opponentSideConditions
+    ): BattleFieldSnapshot =
+        BattleFieldSnapshot(
+            battleFormat = battleFormat,
+            weather = weather,
+            terrain = terrain,
+            trickRoomActive = trickRoomActive,
+            playerSideConditions = playerSideConditions,
+            opponentSideConditions = opponentSideConditions
+        )
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is BattleFieldSnapshot) return false
+        return battleFormat == other.battleFormat &&
+            weather == other.weather &&
+            terrain == other.terrain &&
+            trickRoomActive == other.trickRoomActive &&
+            playerSideConditions == other.playerSideConditions &&
+            opponentSideConditions == other.opponentSideConditions
+    }
+
+    override fun hashCode(): Int {
+        var result = battleFormat.hashCode()
+        result = 31 * result + weather.hashCode()
+        result = 31 * result + terrain.hashCode()
+        result = 31 * result + trickRoomActive.hashCode()
+        result = 31 * result + playerSideConditions.hashCode()
+        result = 31 * result + opponentSideConditions.hashCode()
+        return result
+    }
+
+    override fun toString(): String =
+        "BattleFieldSnapshot(battleFormat=$battleFormat, weather=$weather, terrain=$terrain, " +
+            "trickRoomActive=$trickRoomActive, playerSideConditions=$playerSideConditions, " +
+            "opponentSideConditions=$opponentSideConditions)"
 }
 
 /**
@@ -152,20 +284,28 @@ data class BattleFieldSnapshot(
  * [fieldState] throws, so stale battle data cannot leak past an invalidation. Use
  * [invalidated] rather than `copy(invalidationReason = ...)`.
  *
+ * The combatant lists are defensively copied into unmodifiable lists **before**
+ * validation, so mutating the caller's list afterwards can neither change a published
+ * snapshot nor smuggle data into an invalidated one. Value semantics (`equals`,
+ * `hashCode`, `toString`, `copy`) match a data class with the same properties.
+ *
  * @property rulesetId e.g. `"gen3_vanilla"`, `"gen1_rby"`, `"champions_reg_m_d"`.
  */
-data class VersionedBattleSnapshot(
+class VersionedBattleSnapshot(
     val sessionId: String,
     val sourceKind: ObservationSourceKind,
     val sequenceOrFrame: Long,
     val timestampMs: Long,
     val rulesetId: String,
     val packVersion: String,
-    val playerCombatants: List<BattleCombatantSnapshot> = emptyList(),
-    val opponentCombatants: List<BattleCombatantSnapshot> = emptyList(),
+    playerCombatants: List<BattleCombatantSnapshot> = emptyList(),
+    opponentCombatants: List<BattleCombatantSnapshot> = emptyList(),
     val fieldState: BattleFieldSnapshot = BattleFieldSnapshot(),
     val invalidationReason: SnapshotInvalidationReason? = null
 ) {
+    val playerCombatants: List<BattleCombatantSnapshot> = immutableListCopy(playerCombatants)
+    val opponentCombatants: List<BattleCombatantSnapshot> = immutableListCopy(opponentCombatants)
+
     init {
         require(sessionId.isNotBlank()) { "sessionId must not be blank" }
         require(sequenceOrFrame >= 0L) { "sequenceOrFrame must be >= 0, was $sequenceOrFrame" }
@@ -174,8 +314,8 @@ data class VersionedBattleSnapshot(
         require(packVersion.isNotBlank()) { "packVersion must not be blank" }
         if (invalidationReason != null) {
             require(
-                playerCombatants.isEmpty() &&
-                    opponentCombatants.isEmpty() &&
+                this.playerCombatants.isEmpty() &&
+                    this.opponentCombatants.isEmpty() &&
                     fieldState == BattleFieldSnapshot()
             ) { "an invalidated snapshot must not carry battle data" }
         }
@@ -224,6 +364,7 @@ data class VersionedBattleSnapshot(
 
     /** Ages every combatant and field value; identity and sequence are unchanged. */
     fun evaluateStaleness(nowMs: Long, maxAgeMs: Long): VersionedBattleSnapshot {
+        require(nowMs >= 0L) { "nowMs must be >= 0" }
         require(maxAgeMs >= 0L) { "maxAgeMs must be >= 0" }
         if (!isValid) return this
         return copy(
@@ -232,4 +373,73 @@ data class VersionedBattleSnapshot(
             fieldState = fieldState.evaluateStaleness(nowMs, maxAgeMs)
         )
     }
+
+    fun copy(
+        sessionId: String = this.sessionId,
+        sourceKind: ObservationSourceKind = this.sourceKind,
+        sequenceOrFrame: Long = this.sequenceOrFrame,
+        timestampMs: Long = this.timestampMs,
+        rulesetId: String = this.rulesetId,
+        packVersion: String = this.packVersion,
+        playerCombatants: List<BattleCombatantSnapshot> = this.playerCombatants,
+        opponentCombatants: List<BattleCombatantSnapshot> = this.opponentCombatants,
+        fieldState: BattleFieldSnapshot = this.fieldState,
+        invalidationReason: SnapshotInvalidationReason? = this.invalidationReason
+    ): VersionedBattleSnapshot =
+        VersionedBattleSnapshot(
+            sessionId = sessionId,
+            sourceKind = sourceKind,
+            sequenceOrFrame = sequenceOrFrame,
+            timestampMs = timestampMs,
+            rulesetId = rulesetId,
+            packVersion = packVersion,
+            playerCombatants = playerCombatants,
+            opponentCombatants = opponentCombatants,
+            fieldState = fieldState,
+            invalidationReason = invalidationReason
+        )
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is VersionedBattleSnapshot) return false
+        return sessionId == other.sessionId &&
+            sourceKind == other.sourceKind &&
+            sequenceOrFrame == other.sequenceOrFrame &&
+            timestampMs == other.timestampMs &&
+            rulesetId == other.rulesetId &&
+            packVersion == other.packVersion &&
+            playerCombatants == other.playerCombatants &&
+            opponentCombatants == other.opponentCombatants &&
+            fieldState == other.fieldState &&
+            invalidationReason == other.invalidationReason
+    }
+
+    override fun hashCode(): Int {
+        var result = sessionId.hashCode()
+        result = 31 * result + sourceKind.hashCode()
+        result = 31 * result + sequenceOrFrame.hashCode()
+        result = 31 * result + timestampMs.hashCode()
+        result = 31 * result + rulesetId.hashCode()
+        result = 31 * result + packVersion.hashCode()
+        result = 31 * result + playerCombatants.hashCode()
+        result = 31 * result + opponentCombatants.hashCode()
+        result = 31 * result + fieldState.hashCode()
+        result = 31 * result + (invalidationReason?.hashCode() ?: 0)
+        return result
+    }
+
+    override fun toString(): String =
+        "VersionedBattleSnapshot(sessionId=$sessionId, sourceKind=$sourceKind, " +
+            "sequenceOrFrame=$sequenceOrFrame, timestampMs=$timestampMs, rulesetId=$rulesetId, " +
+            "packVersion=$packVersion, playerCombatants=$playerCombatants, " +
+            "opponentCombatants=$opponentCombatants, fieldState=$fieldState, " +
+            "invalidationReason=$invalidationReason)"
 }
+
+/** API-28-safe unmodifiable snapshot of [source] (no `List.copyOf`, which needs Java 10). */
+private fun <E> immutableListCopy(source: List<E>): List<E> =
+    if (source.isEmpty()) emptyList() else Collections.unmodifiableList(ArrayList(source))
+
+/** Normalizes a provenanced set into an unmodifiable, insertion-ordered copy (API-28 safe). */
+private fun immutableSetCopy(source: ProvenancedValue<Set<String>>): ProvenancedValue<Set<String>> =
+    source.map<Set<String>> { Collections.unmodifiableSet(LinkedHashSet(it)) }

@@ -1,7 +1,11 @@
 package com.dualdex.state
 
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CyclicBarrier
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
@@ -182,7 +186,7 @@ class VersionedBattleSnapshotTest {
     // ---- Provenance roll-up ----
 
     @Test
-    fun combatantWeakestProvenance_coversCoreFieldsAndMoves_notOptionalFields() {
+    fun combatantWeakestProvenance_coversCoreFieldsMovesAndPopulatedOptionalFields() {
         assertEquals(FieldProvenance.CONFIRMED, combatant().weakestProvenance())
         assertEquals(
             FieldProvenance.IMPORTED,
@@ -201,11 +205,164 @@ class VersionedBattleSnapshotTest {
             FieldProvenance.UNKNOWN,
             combatant(currentHp = ProvenancedValue.unknown()).weakestProvenance()
         )
-        // Optional fields (status, heldItem, ability, statStages) do not participate.
-        val withConflictedItem = combatant().copy(
-            heldItem = ProvenancedValue.conflicted("Leftovers", "Sitrus Berry")
+        // UNKNOWN optional fields (status, heldItem, ability, statStages) are skipped...
+        assertEquals(FieldProvenance.UNKNOWN, combatant().heldItem.provenance)
+        assertEquals(FieldProvenance.CONFIRMED, combatant().weakestProvenance())
+        // ...but populated ones participate, so they are never masked as CONFIRMED.
+        assertEquals(
+            FieldProvenance.CONFLICTED,
+            combatant().copy(heldItem = ProvenancedValue.conflicted("Leftovers", "Sitrus Berry"))
+                .weakestProvenance()
         )
-        assertEquals(FieldProvenance.CONFIRMED, withConflictedItem.weakestProvenance())
+        assertEquals(
+            FieldProvenance.STALE,
+            combatant().copy(ability = ProvenancedValue.stale("Static")).weakestProvenance()
+        )
+        assertEquals(
+            FieldProvenance.INFERRED,
+            combatant().copy(status = ProvenancedValue.inferred("PAR")).weakestProvenance()
+        )
+        assertEquals(
+            FieldProvenance.IMPORTED,
+            combatant().copy(statStages = ProvenancedValue.imported(BattleStatStages(atk = 2)))
+                .weakestProvenance()
+        )
+        assertEquals(
+            FieldProvenance.CONFIRMED,
+            combatant().copy(
+                status = ProvenancedValue.confirmed("None"),
+                heldItem = ProvenancedValue.confirmed("Leftovers"),
+                ability = ProvenancedValue.confirmed("Static"),
+                statStages = ProvenancedValue.confirmed(BattleStatStages())
+            ).weakestProvenance()
+        )
+    }
+
+    @Test
+    fun overallProvenance_inheritsConflictFromPopulatedOptionalField() {
+        val snap = snapshot(
+            opponentCombatants = listOf(
+                combatant().copy(heldItem = ProvenancedValue.conflicted("Leftovers", "Sitrus Berry"))
+            )
+        )
+        assertEquals(FieldProvenance.CONFLICTED, snap.overallProvenance())
+    }
+
+    // ---- Immutability & value semantics ----
+
+    @Test
+    fun combatant_defensivelyCopiesMoves() {
+        val moves = mutableListOf(ProvenancedValue.confirmed("Thunderbolt"))
+        val mon = combatant(moves = moves)
+        val before = mon.hashCode()
+        moves.add(ProvenancedValue.confirmed("Surf"))
+        moves[0] = ProvenancedValue.inferred("Tackle")
+        assertEquals(listOf(ProvenancedValue.confirmed("Thunderbolt")), mon.moves)
+        assertEquals(before, mon.hashCode())
+        assertThrows(UnsupportedOperationException::class.java) {
+            (mon.moves as MutableList<ProvenancedValue<String>>).add(ProvenancedValue.confirmed("Surf"))
+        }
+        // copy(...) copies too.
+        val copied = mon.copy(moves = moves)
+        moves.clear()
+        assertEquals(2, copied.moves.size)
+    }
+
+    @Test
+    fun field_defensivelyCopiesSideConditionSets() {
+        val player = mutableSetOf("Reflect")
+        val opponentA = mutableSetOf("Spikes")
+        val opponentB = mutableSetOf("Light Screen")
+        val field = BattleFieldSnapshot(
+            playerSideConditions = ProvenancedValue.confirmed<Set<String>>(player, 1L, "ram"),
+            opponentSideConditions = ProvenancedValue.conflicted<Set<String>>(
+                opponentA,
+                opponentB,
+                2L,
+                conflictOrigin = FieldProvenance.CONFIRMED
+            )
+        )
+        val before = field.hashCode()
+        player.add("Safeguard")
+        opponentA.clear()
+        opponentB.add("Spikes")
+        assertEquals(setOf("Reflect"), field.playerSideConditions.value)
+        assertEquals(setOf("Spikes"), field.opponentSideConditions.value)
+        assertEquals(setOf("Light Screen"), field.opponentSideConditions.conflictingValue)
+        // Provenance metadata survives normalization.
+        assertEquals(FieldProvenance.CONFIRMED, field.playerSideConditions.provenance)
+        assertEquals(1L, field.playerSideConditions.observedAtMs)
+        assertEquals("ram", field.playerSideConditions.sourceDetail)
+        assertEquals(FieldProvenance.CONFIRMED, field.opponentSideConditions.conflictOrigin)
+        assertEquals(before, field.hashCode())
+        val stored = requireNotNull(field.playerSideConditions.value)
+        assertThrows(UnsupportedOperationException::class.java) {
+            (stored as MutableSet<String>).add("Tailwind")
+        }
+    }
+
+    @Test
+    fun snapshot_defensivelyCopiesCombatantLists() {
+        val players = mutableListOf(combatant())
+        val opponents = mutableListOf(combatant(slotIndex = 1))
+        val snap = snapshot(playerCombatants = players, opponentCombatants = opponents)
+        val before = snap.hashCode()
+        players.clear()
+        opponents.add(combatant(slotIndex = 2))
+        assertEquals(1, snap.playerCombatants.size)
+        assertEquals(1, snap.opponentCombatants.size)
+        assertEquals(before, snap.hashCode())
+        assertEquals(FieldProvenance.CONFIRMED, snap.overallProvenance())
+    }
+
+    @Test
+    fun invalidatedSnapshot_cannotBeRefilledThroughCallerList() {
+        val buffer = mutableListOf<BattleCombatantSnapshot>()
+        val tombstone = VersionedBattleSnapshot(
+            sessionId = "session-a",
+            sourceKind = ObservationSourceKind.EMBEDDED_LIBRETRO,
+            sequenceOrFrame = 1L,
+            timestampMs = 0L,
+            rulesetId = "gen3_vanilla",
+            packVersion = "1.0.0",
+            playerCombatants = buffer,
+            opponentCombatants = buffer,
+            invalidationReason = SnapshotInvalidationReason.BATTLE_EXIT
+        )
+        buffer.add(combatant())
+        assertFalse(tombstone.isValid)
+        assertTrue(tombstone.playerCombatants.isEmpty())
+        assertTrue(tombstone.opponentCombatants.isEmpty())
+        assertEquals(FieldProvenance.UNKNOWN, tombstone.overallProvenance())
+
+        // Same for a tombstone derived via invalidated(...) from a buffer-backed snapshot.
+        val live = snapshot(playerCombatants = buffer)
+        val derived = live.invalidated(SnapshotInvalidationReason.MANUAL_CLEAR)
+        buffer.add(combatant(slotIndex = 1))
+        assertTrue(derived.playerCombatants.isEmpty())
+        assertEquals(1, live.playerCombatants.size)
+    }
+
+    @Test
+    fun valueSemantics_equalsHashCodeCopyAndToStringMatchDataClassBehaviour() {
+        val a = snapshot(playerCombatants = mutableListOf(combatant()))
+        val b = snapshot(playerCombatants = listOf(combatant()))
+        assertEquals(a, b)
+        assertEquals(a.hashCode(), b.hashCode())
+        assertEquals(a, a.copy())
+        assertNotEquals(a, a.copy(sequenceOrFrame = 2L))
+        assertNotEquals(a, a.copy(opponentCombatants = emptyList()))
+        assertEquals(2L, a.copy(sequenceOrFrame = 2L).sequenceOrFrame)
+        assertEquals(combatant(), combatant())
+        assertEquals(combatant().hashCode(), combatant().hashCode())
+        assertNotEquals(combatant(), combatant(slotIndex = 1))
+        assertEquals(confirmedField(), confirmedField())
+        assertEquals(confirmedField().hashCode(), confirmedField().hashCode())
+        assertNotEquals(confirmedField(), confirmedField(observedAtMs = 2L))
+        assertNotEquals(a, Any())
+        assertTrue(a.toString().startsWith("VersionedBattleSnapshot(sessionId=session-a, "))
+        assertTrue(combatant().toString().startsWith("BattleCombatantSnapshot(slotIndex=0, "))
+        assertTrue(BattleFieldSnapshot().toString().startsWith("BattleFieldSnapshot(battleFormat="))
     }
 
     @Test
@@ -689,14 +846,14 @@ class VersionedBattleSnapshotTest {
     // ---- SnapshotSessionGuard: staleness on read ----
 
     @Test
-    fun guard_currentValidSnapshot_evaluatesStalenessOnlyWhenBothArgumentsGiven() {
+    fun guard_currentValidSnapshot_evaluatesStalenessOnlyInTwoArgumentOverload() {
         val guard = SnapshotSessionGuard()
         val live = snapshot(sequence = 1L)
         accepted(guard.offer(live))
 
         assertSame(live, guard.currentValidSnapshot())
-        assertSame(live, guard.currentValidSnapshot(nowMs = 99_999L))
-        assertSame(live, guard.currentValidSnapshot(maxAgeMs = 0L))
+        assertThrows(IllegalArgumentException::class.java) { guard.currentValidSnapshot(-1L, 0L) }
+        assertThrows(IllegalArgumentException::class.java) { guard.currentValidSnapshot(0L, -1L) }
 
         val fresh = requireNotNull(guard.currentValidSnapshot(nowMs = 1_500L, maxAgeMs = 500L))
         assertEquals(FieldProvenance.CONFIRMED, fresh.overallProvenance())
@@ -709,6 +866,289 @@ class VersionedBattleSnapshotTest {
         assertSame(live, guard.currentSnapshot())
         val stored = requireNotNull(guard.currentValidSnapshot())
         assertEquals(FieldProvenance.CONFIRMED, stored.overallProvenance())
+    }
+
+    // ---- SnapshotSessionGuard: explicit session lifecycle ----
+
+    @Test
+    fun guard_constructorValidatesArguments() {
+        assertThrows(IllegalArgumentException::class.java) { SnapshotSessionGuard(maxTombstones = 0) }
+        assertThrows(IllegalArgumentException::class.java) { SnapshotSessionGuard(initialSessionId = " ") }
+        assertEquals(512, SnapshotSessionGuard.DEFAULT_MAX_TOMBSTONES)
+        val guard = SnapshotSessionGuard(initialSessionId = "session-a")
+        assertNull(guard.currentSnapshot())
+        assertFalse(guard.isTombstoned("session-a"))
+        assertNull(accepted(guard.offer(snapshot(sequence = 0L))).replacedSessionId)
+    }
+
+    @Test
+    fun guard_startSession_switchesTombstonesAndResetsFloor_idempotentForActive() {
+        val guard = SnapshotSessionGuard()
+        assertThrows(IllegalArgumentException::class.java) { guard.startSession("") }
+        accepted(guard.offer(snapshot(sessionId = "session-a", sequence = 900L)))
+
+        guard.startSession("session-b")
+        assertTrue(guard.isTombstoned("session-a"))
+        assertNull(guard.currentSnapshot())
+        assertNull(guard.currentValidSnapshot())
+
+        val first = snapshot(sessionId = "session-b", sequence = 0L)
+        assertNull(accepted(guard.offer(first)).replacedSessionId)
+        guard.startSession("session-b")
+        assertSame(first, guard.currentValidSnapshot())
+        assertEquals(
+            RejectionReason.TOMBSTONED_SESSION,
+            rejected(guard.offer(snapshot(sessionId = "session-a", sequence = 901L))).reason
+        )
+        assertThrows(IllegalStateException::class.java) { guard.startSession("session-a") }
+        assertSame(first, guard.currentValidSnapshot())
+    }
+
+    @Test
+    fun guard_tombstoneSession_closesActiveSessionAndRejectsItsFrames() {
+        val guard = SnapshotSessionGuard()
+        assertThrows(IllegalArgumentException::class.java) { guard.tombstoneSession("  ") }
+        val live = snapshot(sequence = 1L)
+        accepted(guard.offer(live))
+
+        guard.tombstoneSession("session-a")
+        assertTrue(guard.isTombstoned("session-a"))
+        assertNull(guard.currentValidSnapshot())
+        assertNull(guard.currentValidSnapshot(nowMs = 0L, maxAgeMs = 0L))
+        assertSame(live, guard.currentSnapshot())
+        assertNull(guard.invalidate(SnapshotInvalidationReason.BATTLE_EXIT, 0L))
+        assertEquals(
+            RejectionReason.SESSION_INVALIDATED,
+            rejected(guard.offer(snapshot(sequence = 2L))).reason
+        )
+        // An unrelated session can still start afterwards.
+        val fresh = snapshot(sessionId = "session-b", sequence = 0L)
+        assertEquals("session-a", accepted(guard.offer(fresh)).replacedSessionId)
+        assertSame(fresh, guard.currentValidSnapshot())
+    }
+
+    // ---- SnapshotSessionGuard: invalidation before any snapshot & fencing ----
+
+    @Test
+    fun guard_terminalInvalidationBeforeFirstSnapshot_tombstonesDeclaredSession() {
+        for (reason in listOf(
+            SnapshotInvalidationReason.ROM_RESET,
+            SnapshotInvalidationReason.PROVIDER_DISCONNECT,
+            SnapshotInvalidationReason.SESSION_SWITCH
+        )) {
+            val guard = SnapshotSessionGuard(initialSessionId = "session-a")
+            assertNull(guard.invalidate(reason, 0L))
+            assertTrue(reason.name, guard.isTombstoned("session-a"))
+            assertNull(guard.currentSnapshot())
+
+            // A late async frame for the closed session is rejected...
+            assertEquals(
+                RejectionReason.SESSION_INVALIDATED,
+                rejected(guard.offer(snapshot(sequence = 5L))).reason
+            )
+            // ...and cannot hijack the next session once it starts.
+            val fresh = snapshot(sessionId = "session-b", sequence = 0L)
+            assertEquals("session-a", accepted(guard.offer(fresh)).replacedSessionId)
+            assertEquals(
+                RejectionReason.TOMBSTONED_SESSION,
+                rejected(guard.offer(snapshot(sequence = 6L))).reason
+            )
+            assertSame(fresh, guard.currentValidSnapshot())
+        }
+    }
+
+    @Test
+    fun guard_nonTerminalInvalidationBeforeFirstSnapshot_fencesEarlierFrames() {
+        val guard = SnapshotSessionGuard(initialSessionId = "session-a")
+        assertNull(guard.onBattleExit(0L, atSequenceOrFrame = 50L))
+        // A lower fence never lowers the floor.
+        assertNull(guard.onTitleTransition(0L, atSequenceOrFrame = 10L))
+        assertFalse(guard.isTombstoned("session-a"))
+        assertEquals(
+            RejectionReason.NON_MONOTONIC_SEQUENCE,
+            rejected(guard.offer(snapshot(sequence = 50L))).reason
+        )
+        accepted(guard.offer(snapshot(sequence = 51L)))
+    }
+
+    @Test
+    fun guard_invalidationWithoutAnySession_isNoOp() {
+        val guard = SnapshotSessionGuard()
+        assertNull(guard.onRomReset(0L))
+        assertNull(guard.onBattleExit(0L, atSequenceOrFrame = 99L))
+        assertFalse(guard.isTombstoned("session-a"))
+        accepted(guard.offer(snapshot(sequence = 0L)))
+    }
+
+    @Test
+    fun guard_invalidate_atSequenceOrFrameFencesInFlightFrames() {
+        val guard = SnapshotSessionGuard()
+        accepted(guard.offer(snapshot(sequence = 10L)))
+        assertThrows(IllegalArgumentException::class.java) {
+            guard.invalidate(SnapshotInvalidationReason.BATTLE_EXIT, 0L, atSequenceOrFrame = -1L)
+        }
+        val exit = requireNotNull(guard.onBattleExit(2_000L, atSequenceOrFrame = 100L))
+        assertEquals(100L, exit.sequenceOrFrame)
+        assertEquals(
+            RejectionReason.NON_MONOTONIC_SEQUENCE,
+            rejected(guard.offer(snapshot(sequence = 100L))).reason
+        )
+        accepted(guard.offer(snapshot(sequence = 101L)))
+
+        // A fence below the current sequence still bumps by exactly one.
+        val clear = requireNotNull(
+            guard.invalidate(SnapshotInvalidationReason.MANUAL_CLEAR, 0L, atSequenceOrFrame = 5L)
+        )
+        assertEquals(102L, clear.sequenceOrFrame)
+    }
+
+    @Test
+    fun guard_terminalInvalidationIsImmutable() {
+        val guard = SnapshotSessionGuard()
+        accepted(guard.offer(snapshot(sequence = 10L)))
+        val reset = requireNotNull(guard.onRomReset(2_000L))
+        assertEquals(11L, reset.sequenceOrFrame)
+
+        assertNull(guard.onBattleExit(3_000L))
+        assertNull(guard.onProviderDisconnect(3_000L))
+        assertNull(guard.invalidate(SnapshotInvalidationReason.MANUAL_CLEAR, 3_000L, atSequenceOrFrame = 1_000L))
+        assertSame(reset, guard.currentSnapshot())
+        val stored = requireNotNull(guard.currentSnapshot())
+        assertEquals(SnapshotInvalidationReason.ROM_RESET, stored.invalidationReason)
+        assertEquals(
+            RejectionReason.SESSION_INVALIDATED,
+            rejected(guard.offer(snapshot(sequence = 2_000L))).reason
+        )
+    }
+
+    // ---- SnapshotSessionGuard: bounded tombstones ----
+
+    @Test
+    fun guard_boundedTombstones_evictEldestFirst() {
+        val guard = SnapshotSessionGuard(maxTombstones = 3)
+        for (id in listOf("s1", "s2", "s3")) guard.tombstoneSession(id)
+        assertTrue(guard.isTombstoned("s1"))
+        guard.tombstoneSession("s4")
+        assertFalse(guard.isTombstoned("s1"))
+        assertTrue(guard.isTombstoned("s2"))
+        assertTrue(guard.isTombstoned("s3"))
+        assertTrue(guard.isTombstoned("s4"))
+        // Re-tombstoning refreshes recency: s2 survives the next eviction, s3 does not.
+        guard.tombstoneSession("s2")
+        guard.tombstoneSession("s5")
+        assertFalse(guard.isTombstoned("s3"))
+        assertTrue(guard.isTombstoned("s2"))
+        assertTrue(guard.isTombstoned("s4"))
+        assertTrue(guard.isTombstoned("s5"))
+    }
+
+    @Test
+    fun guard_boundedTombstones_neverEvictActiveSessionTombstone() {
+        val guard = SnapshotSessionGuard(initialSessionId = "active", maxTombstones = 2)
+        assertNull(guard.onRomReset(0L))
+        guard.tombstoneSession("x")
+        guard.tombstoneSession("y")
+        assertTrue(guard.isTombstoned("active"))
+        assertFalse(guard.isTombstoned("x"))
+        assertTrue(guard.isTombstoned("y"))
+        assertEquals(
+            RejectionReason.SESSION_INVALIDATED,
+            rejected(guard.offer(snapshot(sessionId = "active", sequence = 1L))).reason
+        )
+    }
+
+    // ---- SnapshotSessionGuard: concurrency ----
+
+    @Test
+    fun guard_concurrentOfferAndInvalidate_staysMonotonicAndTerminalTombstoneHolds() {
+        val guard = SnapshotSessionGuard()
+        val offerThreads = 4
+        val perThread = 200
+        val parties = offerThreads + 2 // offerers + invalidator + test thread
+        val barrier = CyclicBarrier(parties)
+        val errors = ConcurrentLinkedQueue<Throwable>()
+        val acceptedSequences = ConcurrentLinkedQueue<Long>()
+        val lateAccepted = ConcurrentLinkedQueue<Long>()
+        val lateRejectionReasons = ConcurrentLinkedQueue<RejectionReason>()
+        val lateInvalidations = ConcurrentLinkedQueue<VersionedBattleSnapshot>()
+        fun await() {
+            barrier.await(30L, TimeUnit.SECONDS)
+        }
+
+        val workers = ArrayList<Thread>()
+        for (t in 0 until offerThreads) {
+            workers.add(Thread {
+                try {
+                    await() // phase 1 start
+                    for (k in 0 until perThread) {
+                        val sequence = 1L + t + k.toLong() * offerThreads
+                        val decision = guard.offer(snapshot(sequence = sequence))
+                        if (decision is GuardDecision.Accepted) acceptedSequences.add(sequence)
+                    }
+                    await() // phase 1 end
+                    await() // phase 2 start (after terminal reset)
+                    for (k in 0 until perThread) {
+                        val sequence = 1_000_000L + t + k.toLong() * offerThreads
+                        when (val decision = guard.offer(snapshot(sequence = sequence))) {
+                            is GuardDecision.Accepted -> lateAccepted.add(sequence)
+                            is GuardDecision.Rejected -> lateRejectionReasons.add(decision.reason)
+                        }
+                    }
+                } catch (e: Throwable) {
+                    errors.add(e)
+                }
+            })
+        }
+        workers.add(Thread {
+            try {
+                await()
+                for (k in 0 until perThread) {
+                    val invalidated = guard.invalidate(SnapshotInvalidationReason.BATTLE_EXIT, k.toLong())
+                    if (invalidated != null) acceptedSequences.add(invalidated.sequenceOrFrame)
+                }
+                await()
+                await()
+                for (k in 0 until perThread) {
+                    val late = guard.invalidate(
+                        SnapshotInvalidationReason.MANUAL_CLEAR,
+                        k.toLong(),
+                        atSequenceOrFrame = 2_000_000L + k
+                    )
+                    if (late != null) lateInvalidations.add(late)
+                }
+            } catch (e: Throwable) {
+                errors.add(e)
+            }
+        })
+        workers.forEach { it.start() }
+
+        await() // release phase 1
+        await() // wait for phase 1 to finish
+        val beforeReset = requireNotNull(guard.currentSnapshot())
+        val reset = requireNotNull(guard.onRomReset(0L))
+        await() // release phase 2
+        for (worker in workers) {
+            worker.join(TimeUnit.SECONDS.toMillis(30L))
+            assertFalse("worker did not finish", worker.isAlive)
+        }
+
+        assertTrue("unexpected errors: $errors", errors.isEmpty())
+        // Every accepted sequence is distinct, and the guard ended phase 1 at the maximum,
+        // which is only possible if acceptance was strictly monotonic.
+        val accepted = acceptedSequences.toList()
+        assertTrue(accepted.isNotEmpty())
+        assertEquals(accepted.size, accepted.toSet().size)
+        assertEquals(accepted.maxOrNull(), beforeReset.sequenceOrFrame)
+        assertEquals(beforeReset.sequenceOrFrame + 1L, reset.sequenceOrFrame)
+
+        // After the terminal reset nothing is accepted and the tombstone is immutable.
+        assertTrue("late frames accepted: $lateAccepted", lateAccepted.isEmpty())
+        assertEquals(offerThreads * perThread, lateRejectionReasons.size)
+        assertTrue(lateRejectionReasons.all { it == RejectionReason.SESSION_INVALIDATED })
+        assertTrue("late invalidations: $lateInvalidations", lateInvalidations.isEmpty())
+        assertSame(reset, guard.currentSnapshot())
+        assertTrue(guard.isTombstoned("session-a"))
+        assertNull(guard.currentValidSnapshot())
     }
 
     // ---- GameStateProvider driven through the guard ----
@@ -741,9 +1181,13 @@ class VersionedBattleSnapshotTest {
             listeners.remove(listener)
         }
 
-        override fun invalidate(reason: SnapshotInvalidationReason, timestampMs: Long) {
+        override fun invalidate(
+            reason: SnapshotInvalidationReason,
+            timestampMs: Long,
+            atSequenceOrFrame: Long?
+        ) {
             if (closed) return
-            val invalidated = guard.invalidate(reason, timestampMs)
+            val invalidated = guard.invalidate(reason, timestampMs, atSequenceOrFrame)
             if (invalidated != null) {
                 deliver(invalidated)
             }
@@ -819,6 +1263,15 @@ class VersionedBattleSnapshotTest {
         assertEquals(4, received.size)
         assertEquals(3_000L, received[3].timestampMs)
         assertEquals(SnapshotInvalidationReason.TITLE_TRANSITION, received[3].invalidationReason)
+
+        // An explicit fence is forwarded through the provider.
+        provider.invalidate(SnapshotInvalidationReason.MANUAL_CLEAR, 3_000L, atSequenceOrFrame = 10L)
+        assertEquals(5, received.size)
+        assertEquals(10L, received[4].sequenceOrFrame)
+        assertEquals(
+            RejectionReason.NON_MONOTONIC_SEQUENCE,
+            rejected(provider.publish(snapshot(sequence = 10L, timestampMs = 4_000L))).reason
+        )
     }
 
     @Test

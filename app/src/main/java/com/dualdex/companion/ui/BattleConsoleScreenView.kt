@@ -84,6 +84,8 @@ class BattleConsoleScreenView(
     /** Responsive state applied in [onMeasure]; rebuilt only when one of the two flags flips. */
     private var compactMoveTiles = false
     private var narrowChips = false
+    /** Narrow-rail party and Best Switch rows; applied in [onMeasure] and to rows created later. */
+    private var stackedRowBadges = false
 
     // View Holders for incremental in-place updates
     private class CombatantHolder(
@@ -121,7 +123,9 @@ class BattleConsoleScreenView(
         val hpTextView: TextView,
         val statusBadge: TextView,
         val actionWidget: TextView,
-        val divider: View
+        val divider: View,
+        val titleRow: LinearLayout,
+        val infoCol: LinearLayout
     )
 
     private class SwitchAdvisorRowHolder(
@@ -132,7 +136,8 @@ class BattleConsoleScreenView(
         val confidenceBadge: TextView,
         val offenseView: TextView,
         val defenseBadge: TextView,
-        val divider: View
+        val divider: View,
+        val topRow: LinearLayout
     ) {
         var confidenceTier: SwitchConfidenceTier? = null
         var defenseTone: SwitchDefenseTone? = null
@@ -469,6 +474,7 @@ class BattleConsoleScreenView(
             textSize = DualDexTheme.Type.compact
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
+            isSingleLine = true
             setPadding(context.dp(6), context.dp(2), context.dp(6), context.dp(2))
             visibility = View.GONE
         }
@@ -483,6 +489,7 @@ class BattleConsoleScreenView(
             setTextColor(DualDexTheme.Color.textSecondary)
             textSize = DualDexTheme.Type.compact
             typeface = Typeface.DEFAULT_BOLD
+            isSingleLine = true
         }
         switchAdvisorHeaderRow.addView(switchAdvisorToggleView)
         switchAdvisorHeaderRow.contentDescription = "Best Switch, expanded. Tap to collapse"
@@ -605,6 +612,14 @@ class BattleConsoleScreenView(
         if (narrow != narrowChips) {
             narrowChips = narrow
             foeTeamRow.equalWidthSingleRow = !narrow
+        }
+        val stackBadges = SecondaryScreensPassBResponsivePolicy.shouldStackBattleRowBadges(
+            widthDp, resources.configuration.fontScale
+        )
+        if (stackBadges != stackedRowBadges) {
+            stackedRowBadges = stackBadges
+            partyRowHolders.forEach { applyPartyRowStacking(it, stackBadges) }
+            switchAdvisorRowHolders.forEach { applySwitchAdvisorRowStacking(it, stackBadges) }
         }
         // Before the children are measured, so this pass already uses the adapted tiles and chips.
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
@@ -917,21 +932,22 @@ class BattleConsoleScreenView(
         val levelView = TextView(context).apply {
             setTextColor(DualDexTheme.Color.textSecondary)
             textSize = DualDexTheme.Type.compact
+            isSingleLine = true
             setPadding(context.dp(DualDexTheme.Spacing.compact), 0, 0, 0)
         }
         val statusBadge = TextView(context).apply {
             textSize = DualDexTheme.Type.compact
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
+            isSingleLine = true
             setPadding(context.dp(4), context.dp(1), context.dp(4), context.dp(1))
             visibility = View.GONE
         }
-        titleRow.addView(nameView)
+        // The row wraps its content and only the name carries weight, so a long name gives up
+        // exactly the overflow (and ellipsizes) while the level and status keep their full width.
+        titleRow.addView(nameView, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, 1f))
         titleRow.addView(levelView)
-        titleRow.addView(statusBadge, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-            marginStart = context.dp(DualDexTheme.Spacing.compact)
-        })
-        infoCol.addView(titleRow)
+        infoCol.addView(titleRow, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
 
         val hpRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
@@ -946,7 +962,7 @@ class BattleConsoleScreenView(
             textSize = DualDexTheme.Type.compact
             setPadding(context.dp(DualDexTheme.Spacing.compact), 0, 0, 0)
         }
-        hpRow.addView(hpTextView)
+        hpRow.addView(hpTextView.apply { isSingleLine = true })
         infoCol.addView(hpRow)
 
         root.addView(infoCol, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
@@ -964,7 +980,47 @@ class BattleConsoleScreenView(
 
         val divider = DualDexComponents.divider(context)
 
-        return PartyMemberRowHolder(root, nameView, levelView, hpBar, hpTextView, statusBadge, actionWidget, divider)
+        return PartyMemberRowHolder(
+            root, nameView, levelView, hpBar, hpTextView, statusBadge, actionWidget, divider,
+            titleRow = titleRow,
+            infoCol = infoCol
+        ).also { applyPartyRowStacking(it, stackedRowBadges) }
+    }
+
+    /** Status badge beside the level, or on its own line under the HP row on narrow rails. */
+    private fun applyPartyRowStacking(holder: PartyMemberRowHolder, stacked: Boolean) {
+        val badge = holder.statusBadge
+        val target = if (stacked) holder.infoCol else holder.titleRow
+        if (badge.parent === target) return
+        (badge.parent as? ViewGroup)?.removeView(badge)
+        target.addView(badge, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+            if (stacked) {
+                topMargin = context.dp(2)
+            } else {
+                marginStart = context.dp(DualDexTheme.Spacing.compact)
+            }
+        })
+    }
+
+    /** Reason tag beside the name, or on its own line under it on narrow rails. */
+    private fun applySwitchAdvisorRowStacking(holder: SwitchAdvisorRowHolder, stacked: Boolean) {
+        val reason = holder.reasonView
+        val target = if (stacked) holder.root else holder.topRow
+        if (reason.parent !== target) {
+            val gap = context.dp(DualDexTheme.Spacing.compact)
+            (reason.parent as? ViewGroup)?.removeView(reason)
+            if (stacked) {
+                reason.setPadding(0, context.dp(DualDexTheme.Spacing.tight), 0, 0)
+                target.addView(reason, 1, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+            } else {
+                reason.setPadding(gap, 0, gap, 0)
+                target.addView(reason, 2, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+            }
+            // Stacked, the name sits directly beside the confidence badge and needs its own gap.
+            holder.nameView.setPadding(0, 0, if (stacked) gap else 0, 0)
+        }
+        holder.offenseView.setSingleLine(!stacked)
+        holder.offenseView.maxLines = SecondaryScreensPassBResponsivePolicy.switchOffenseMaxLines(stacked)
     }
 
     private fun createSwitchAdvisorRowHolder(): SwitchAdvisorRowHolder {
@@ -996,7 +1052,8 @@ class BattleConsoleScreenView(
             typeface = Typeface.DEFAULT_BOLD
             isSingleLine = true
             ellipsize = TextUtils.TruncateAt.END
-            setPadding(context.dp(DualDexTheme.Spacing.compact), 0, context.dp(DualDexTheme.Spacing.compact), 0)
+            // The row's own description already reads the reason out.
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
         val confidenceBadge = TextView(context).apply {
             textSize = DualDexTheme.Type.micro
@@ -1007,7 +1064,6 @@ class BattleConsoleScreenView(
         }
         topRow.addView(rankView)
         topRow.addView(nameView, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-        topRow.addView(reasonView)
         topRow.addView(confidenceBadge)
         root.addView(topRow)
 
@@ -1045,8 +1101,9 @@ class BattleConsoleScreenView(
             confidenceBadge = confidenceBadge,
             offenseView = offenseView,
             defenseBadge = defenseBadge,
-            divider = divider
-        )
+            divider = divider,
+            topRow = topRow
+        ).also { applySwitchAdvisorRowStacking(it, stackedRowBadges) }
     }
 
     private fun buildDetailsSection(container: LinearLayout) {

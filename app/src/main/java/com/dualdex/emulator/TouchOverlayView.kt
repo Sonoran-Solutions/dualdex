@@ -4,25 +4,32 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.Rect
 import android.graphics.RectF
 import android.hardware.input.InputManager as AndroidInputManager
+import android.os.Bundle
+import android.view.HapticFeedbackConstants
 import android.view.InputDevice
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
-import com.dualdex.emulator.InputManager.Companion.BTN_A
-import com.dualdex.emulator.InputManager.Companion.BTN_B
+import android.view.accessibility.AccessibilityEvent
+import android.widget.Button
+import androidx.core.view.ViewCompat
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
+import androidx.customview.widget.ExploreByTouchHelper
+import com.dualdex.adaptive.InsetsPx
+import com.dualdex.adaptive.RectPx
+import com.dualdex.adaptive.TouchControlsLayout
 import com.dualdex.emulator.InputManager.Companion.BTN_DOWN
-import com.dualdex.emulator.InputManager.Companion.BTN_L
 import com.dualdex.emulator.InputManager.Companion.BTN_LEFT
-import com.dualdex.emulator.InputManager.Companion.BTN_R
 import com.dualdex.emulator.InputManager.Companion.BTN_RIGHT
-import com.dualdex.emulator.InputManager.Companion.BTN_SELECT
-import com.dualdex.emulator.InputManager.Companion.BTN_START
 import com.dualdex.emulator.InputManager.Companion.BTN_UP
 import com.dualdex.settings.TouchOverlayMode
 import kotlin.math.atan2
 import kotlin.math.hypot
-import kotlin.math.min
+import kotlin.math.roundToInt
 
 /** Pure touch-control math (#153), unit-tested without Android. */
 object TouchControlsMath {
@@ -54,8 +61,13 @@ object TouchControlsMath {
 }
 
 /**
- * Translucent GBA controls drawn over the game. Shows itself per [mode] and re-evaluates when
- * gamepads are attached/removed. Writes held buttons through [onMask].
+ * Translucent GBA controls and utility pills. Geometry comes from [TouchControlsLayoutEngine] and
+ * touch ownership from [TouchPointerTracker]: a touch that starts on empty space is not consumed,
+ * so it reaches the views underneath. Held buttons are written through [onMask]; utility pills
+ * report through [onUtilityAction] when released.
+ *
+ * Unless [managedVisibility] is set, the view shows itself per [mode] and re-evaluates when
+ * gamepads are attached or removed.
  */
 class TouchOverlayView(context: Context, private val onMask: (Int) -> Unit) : View(context),
     AndroidInputManager.InputDeviceListener {
@@ -63,84 +75,293 @@ class TouchOverlayView(context: Context, private val onMask: (Int) -> Unit) : Vi
     var mode: TouchOverlayMode = TouchOverlayMode.AUTO
         set(value) { field = value; refreshVisibility() }
 
-    private val im = context.getSystemService(AndroidInputManager::class.java)
-    private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(70, 255, 255, 255) }
-    private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(170, 255, 255, 255); textAlign = Paint.Align.CENTER; isFakeBoldText = true
-    }
-    private data class Btn(val rect: RectF, val bit: Int, val label: String, val round: Boolean)
-    private var buttons = emptyList<Btn>()
-    private var padCx = 0f
-    private var padCy = 0f
-    private var padR = 0f
-    private var lastMask = 0
+    var controlsLayout: TouchControlsLayout = TouchControlsLayout.LANDSCAPE_PILLARBOX
+        set(value) {
+            if (field == value) return
+            field = value
+            releaseHeld()
+            rebuildGeometry()
+        }
 
-    init { contentDescription = "On-screen GBA controls" }
+    /** The game video's rect in this view's coordinates; the pillarbox layout keeps clear of it. */
+    var videoViewportInView: RectPx? = null
+        set(value) { if (field != value) { field = value; rebuildGeometry() } }
+
+    var touchSafeInsetsInView: InsetsPx = InsetsPx.ZERO
+        set(value) { if (field != value) { field = value; rebuildGeometry() } }
+
+    /** Shows only the utility pills (the hybrid controller + touch-utilities preference). */
+    var utilityOnlyMode: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            releaseHeld()
+            rebuildGeometry()
+        }
+
+    var controlsScale: Float = TouchControlsLayoutEngine.DEFAULT_SCALE
+        set(value) {
+            val clamped = TouchControlsLayoutEngine.clampScale(value)
+            if (field != clamped) { field = clamped; rebuildGeometry() }
+        }
+
+    var controlsOpacity: Float = TouchControlsLayoutEngine.DEFAULT_OPACITY
+        set(value) {
+            val clamped = TouchControlsLayoutEngine.clampOpacity(value)
+            if (field != clamped) { field = clamped; applyOpacity(); invalidate() }
+        }
+
+    /** The Rewind pill exists only while this is true (off under RetroAchievements Hardcore). */
+    var rewindAvailable: Boolean = false
+        set(value) { if (field != value) { field = value; rebuildGeometry() } }
+
+    var battlePulseActive: Boolean = false
+        set(value) { if (field != value) { field = value; invalidate() } }
+
+    var fastForwardActive: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            accessHelper.invalidateVirtualView(TouchUtilityAction.FAST_FORWARD.ordinal)
+            invalidate()
+        }
+
+    /** When true the host owns VISIBLE/GONE and [mode] no longer hides or shows the view. */
+    var managedVisibility: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            if (!value) refreshVisibility()
+        }
+
+    var onUtilityAction: ((TouchUtilityAction) -> Unit)? = null
+    var onGamepadCapabilityChanged: ((Boolean) -> Unit)? = null
+
+    private val im = context.getSystemService(AndroidInputManager::class.java)
+    private val tracker = TouchPointerTracker()
+    private var geometry = TouchControlsGeometry.EMPTY
+    private var lastMask = 0
+    private var pressedUtilities = emptySet<TouchUtilityAction>()
+
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val pressedFill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val accentFill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val pressedRim = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val accentRing = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER; isFakeBoldText = true }
+    private val pressedText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.CENTER; isFakeBoldText = true
+    }
+    private val tmpRect = RectF()
+    private val crossPath = Path()
+
+    private val accessHelper = UtilityAccessHelper()
+
+    init {
+        contentDescription = "On-screen GBA controls"
+        // ExploreByTouchHelper makes its host focusable. Input focus on this overlay would change
+        // which pane owns key events, so only accessibility focus is offered.
+        isFocusable = false
+        ViewCompat.setAccessibilityDelegate(this, accessHelper)
+        applyOpacity()
+    }
 
     /** Re-lays-out and redraws the controls after an in-place density or UI-mode change. */
     fun invalidateGeometry() {
-        invalidate()
+        rebuildGeometry()
         requestLayout()
     }
 
-    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-        val u = min(w, h) / 10f
-        padR = u * 1.6f; padCx = u * 0.6f + padR; padCy = h - u * 0.8f - padR
-        val ay = h - u * 2.6f
-        buttons = listOf(
-            Btn(RectF(w - u * 1.9f, ay - u * 0.9f, w - u * 0.3f, ay + u * 0.7f), BTN_A, "A", true),
-            Btn(RectF(w - u * 3.7f, ay - u * 0.1f, w - u * 2.1f, ay + u * 1.5f), BTN_B, "B", true),
-            Btn(RectF(w / 2f - u * 2.3f, h - u * 0.9f, w / 2f - u * 0.3f, h - u * 0.3f), BTN_SELECT, "SELECT", false),
-            Btn(RectF(w / 2f + u * 0.3f, h - u * 0.9f, w / 2f + u * 2.3f, h - u * 0.3f), BTN_START, "START", false),
-            Btn(RectF(u * 0.3f, u * 0.3f, u * 2.8f, u * 1.1f), BTN_L, "L", false),
-            Btn(RectF(w - u * 2.8f, u * 0.3f, w - u * 0.3f, u * 1.1f), BTN_R, "R", false),
+    /** Drops every tracked pointer and reports an empty mask. */
+    fun clearHeldState() {
+        resetPointers()
+        lastMask = 0
+        onMask(0)
+    }
+
+    fun hasCapableGamepad(): Boolean = InputDevice.getDeviceIds().any { id ->
+        val d = InputDevice.getDevice(id) ?: return@any false
+        val keys = d.hasKeys(KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_BUTTON_B, KeyEvent.KEYCODE_BUTTON_START)
+        TouchControlsLayoutEngine.isCapablePhysicalGamepad(d.isVirtual, d.sources, keys[0], keys[1], keys[2])
+    }
+
+    private fun resetPointers() {
+        tracker.reset()
+        pressedUtilities = emptySet()
+        invalidate()
+    }
+
+    // Lifecycle and layout changes only report a release the host has not already seen.
+    private fun releaseHeld() {
+        resetPointers()
+        if (lastMask != 0) { lastMask = 0; onMask(0) }
+    }
+
+    private fun rebuildGeometry() {
+        geometry = TouchControlsLayoutEngine.compute(
+            TouchControlsLayoutRequest(
+                widthPx = width,
+                heightPx = height,
+                density = resources.displayMetrics.density,
+                layout = controlsLayout,
+                videoViewport = videoViewportInView,
+                touchSafeInsets = touchSafeInsetsInView,
+                scale = controlsScale,
+                utilityOnly = utilityOnlyMode,
+                rewindAvailable = rewindAvailable
+            )
         )
-        text.textSize = u * 0.45f
+        tracker.geometry = geometry
+        accessHelper.invalidateRoot()
+        invalidate()
+    }
+
+    private fun applyOpacity() {
+        val o = controlsOpacity
+        fun white(alpha: Float) = Color.argb((alpha.coerceIn(0f, 1f) * 255).roundToInt(), 255, 255, 255)
+        fun accent(alpha: Float) =
+            Color.argb((alpha.coerceIn(0f, 1f) * 255).roundToInt(), ACCENT_R, ACCENT_G, ACCENT_B)
+        fill.color = white(o * 0.5f)
+        pressedFill.color = white(o * 1.2f)
+        accentFill.color = accent(o * 1.1f)
+        rim.color = white(o)
+        pressedRim.color = accent(o + 0.35f)
+        accentRing.color = accent(o + 0.2f)
+        text.color = white(o * 1.2f)
+        pressedText.color = Color.argb((((o + 0.35f).coerceIn(0f, 1f)) * 255).roundToInt(), 16, 20, 28)
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        releaseHeld()
+        rebuildGeometry()
     }
 
     override fun onDraw(canvas: Canvas) {
-        canvas.drawCircle(padCx, padCy, padR, fill)
-        val arm = padR * 0.32f
-        canvas.drawRect(padCx - arm, padCy - padR * 0.85f, padCx + arm, padCy + padR * 0.85f, fill)
-        canvas.drawRect(padCx - padR * 0.85f, padCy - arm, padCx + padR * 0.85f, padCy + arm, fill)
-        for (b in buttons) {
-            if (b.round) canvas.drawOval(b.rect, fill) else canvas.drawRoundRect(b.rect, 999f, 999f, fill)
-            canvas.drawText(b.label, b.rect.centerX(), b.rect.centerY() + text.textSize / 3, text)
+        val g = geometry
+        val d = resources.displayMetrics.density
+        rim.strokeWidth = 1.5f * d
+        pressedRim.strokeWidth = 2f * d
+        accentRing.strokeWidth = 2f * d
+        g.dpad?.let { drawDpad(canvas, it) }
+        for (b in g.buttons) drawButton(canvas, b)
+        for (u in g.utilities) drawUtility(canvas, u, d)
+    }
+
+    private fun drawDpad(canvas: Canvas, pad: TouchDpadSpec) {
+        val cx = pad.centerX
+        val cy = pad.centerY
+        val arm = pad.radius * 0.32f
+        val reach = pad.radius * 0.85f
+        canvas.drawCircle(cx, cy, pad.radius, fill)
+        canvas.drawCircle(cx, cy, pad.radius, rim)
+        crossPath.rewind()
+        crossPath.moveTo(cx - arm, cy - reach)
+        crossPath.lineTo(cx + arm, cy - reach)
+        crossPath.lineTo(cx + arm, cy - arm)
+        crossPath.lineTo(cx + reach, cy - arm)
+        crossPath.lineTo(cx + reach, cy + arm)
+        crossPath.lineTo(cx + arm, cy + arm)
+        crossPath.lineTo(cx + arm, cy + reach)
+        crossPath.lineTo(cx - arm, cy + reach)
+        crossPath.lineTo(cx - arm, cy + arm)
+        crossPath.lineTo(cx - reach, cy + arm)
+        crossPath.lineTo(cx - reach, cy - arm)
+        crossPath.lineTo(cx - arm, cy - arm)
+        crossPath.close()
+        canvas.drawPath(crossPath, fill)
+        canvas.drawPath(crossPath, rim)
+        if (lastMask and BTN_UP != 0) drawPressedArm(canvas, cx - arm, cy - reach, cx + arm, cy - arm)
+        if (lastMask and BTN_DOWN != 0) drawPressedArm(canvas, cx - arm, cy + arm, cx + arm, cy + reach)
+        if (lastMask and BTN_LEFT != 0) drawPressedArm(canvas, cx - reach, cy - arm, cx - arm, cy + arm)
+        if (lastMask and BTN_RIGHT != 0) drawPressedArm(canvas, cx + arm, cy - arm, cx + reach, cy + arm)
+    }
+
+    private fun drawPressedArm(canvas: Canvas, left: Float, top: Float, right: Float, bottom: Float) {
+        canvas.drawRect(left, top, right, bottom, pressedFill)
+        canvas.drawRect(left, top, right, bottom, pressedRim)
+    }
+
+    private fun drawButton(canvas: Canvas, b: TouchButtonSpec) {
+        val pressed = lastMask and b.bit != 0
+        val r = b.rect
+        tmpRect.set(r.left, r.top, r.right, r.bottom)
+        val corner = if (b.round) r.width / 2f else r.height / 2f
+        canvas.drawRoundRect(tmpRect, corner, corner, if (pressed) pressedFill else fill)
+        canvas.drawRoundRect(tmpRect, corner, corner, if (pressed) pressedRim else rim)
+        drawLabel(canvas, b.label, r, r.height * 0.4f, pressed)
+    }
+
+    private fun drawUtility(canvas: Canvas, u: TouchUtilitySpec, density: Float) {
+        val pressed = u.action in pressedUtilities
+        val active = u.action == TouchUtilityAction.FAST_FORWARD && fastForwardActive
+        val r = u.rect
+        val corner = r.height / 2f
+        tmpRect.set(r.left, r.top, r.right, r.bottom)
+        canvas.drawRoundRect(tmpRect, corner, corner, if (pressed) pressedFill else if (active) accentFill else fill)
+        canvas.drawRoundRect(tmpRect, corner, corner, if (pressed || active) pressedRim else rim)
+        if (u.action == TouchUtilityAction.COMPANION && battlePulseActive) {
+            val out = 3f * density
+            tmpRect.inset(-out, -out)
+            canvas.drawRoundRect(tmpRect, corner + out, corner + out, accentRing)
         }
+        drawLabel(canvas, utilityLabel(u.action), r, 12f * density, pressed)
+    }
+
+    private fun drawLabel(canvas: Canvas, label: String, r: FloatRect, size: Float, pressed: Boolean) {
+        val paint = if (pressed) pressedText else text
+        paint.textSize = size
+        canvas.drawText(label, r.centerX, r.centerY - (paint.descent() + paint.ascent()) / 2f, paint)
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        var mask = 0
-        val ending = event.actionMasked
-        for (i in 0 until event.pointerCount) {
-            val up = (ending == MotionEvent.ACTION_UP || ending == MotionEvent.ACTION_CANCEL ||
-                (ending == MotionEvent.ACTION_POINTER_UP && i == event.actionIndex))
-            if (up) continue
-            val x = event.getX(i); val y = event.getY(i)
-            if (hypot(x - padCx, y - padCy) <= padR * 1.3f) {
-                mask = mask or TouchControlsMath.dpadMask(x - padCx, y - padCy, padR)
-            } else {
-                buttons.firstOrNull { it.rect.contains(x, y) }?.let { mask = mask or it.bit }
+        val i = event.actionIndex
+        val result = when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> tracker.onDown(event.getPointerId(i), event.getX(i), event.getY(i))
+            MotionEvent.ACTION_POINTER_DOWN ->
+                tracker.onPointerDown(event.getPointerId(i), event.getX(i), event.getY(i))
+            MotionEvent.ACTION_MOVE -> {
+                for (p in 0 until event.pointerCount) tracker.onMove(event.getPointerId(p), event.getX(p), event.getY(p))
+                TouchPointerResult(tracker.isSequenceClaimed, tracker.mask)
             }
+            MotionEvent.ACTION_POINTER_UP -> tracker.onPointerUp(event.getPointerId(i), event.getX(i), event.getY(i))
+            MotionEvent.ACTION_UP -> tracker.onUp(event.getPointerId(i), event.getX(i), event.getY(i))
+            MotionEvent.ACTION_CANCEL -> tracker.onCancel()
+            else -> return tracker.isSequenceClaimed
         }
+        val mask = result.mask
         if (mask != lastMask) {
+            val newlyPressed = mask and lastMask.inv()
             lastMask = mask
             onMask(mask)
-            if (mask != 0) performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+            if (newlyPressed != 0) performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+            invalidate()
         }
-        return true
+        val held = tracker.pressedUtilities
+        if (held != pressedUtilities) {
+            pressedUtilities = held
+            invalidate()
+        }
+        result.utilityAction?.let { fireUtility(it) }
+        return result.claimSequence
     }
 
-    private fun hasPhysicalGamepad(): Boolean = InputDevice.getDeviceIds().any { id ->
-        val d = InputDevice.getDevice(id) ?: return@any false
-        !d.isVirtual && (d.sources and InputDevice.SOURCE_GAMEPAD == InputDevice.SOURCE_GAMEPAD ||
-            d.sources and InputDevice.SOURCE_JOYSTICK == InputDevice.SOURCE_JOYSTICK)
+    private fun fireUtility(action: TouchUtilityAction) {
+        performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+        onUtilityAction?.invoke(action)
     }
 
     private fun refreshVisibility() {
-        val show = TouchControlsMath.shouldShow(mode, hasPhysicalGamepad())
+        if (managedVisibility) return
+        val show = TouchControlsMath.shouldShow(mode, hasCapableGamepad())
         visibility = if (show) VISIBLE else GONE
-        if (!show && lastMask != 0) { lastMask = 0; onMask(0) }
+        if (!show) releaseHeld()
+    }
+
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        if (visibility != VISIBLE) releaseHeld()
     }
 
     override fun onAttachedToWindow() {
@@ -151,11 +372,92 @@ class TouchOverlayView(context: Context, private val onMask: (Int) -> Unit) : Vi
 
     override fun onDetachedFromWindow() {
         im?.unregisterInputDeviceListener(this)
-        if (lastMask != 0) { lastMask = 0; onMask(0) }
+        releaseHeld()
         super.onDetachedFromWindow()
     }
 
-    override fun onInputDeviceAdded(deviceId: Int) = refreshVisibility()
-    override fun onInputDeviceRemoved(deviceId: Int) = refreshVisibility()
-    override fun onInputDeviceChanged(deviceId: Int) = refreshVisibility()
+    private fun onInputDevicesChanged() {
+        refreshVisibility()
+        onGamepadCapabilityChanged?.invoke(hasCapableGamepad())
+    }
+
+    override fun onInputDeviceAdded(deviceId: Int) = onInputDevicesChanged()
+    override fun onInputDeviceRemoved(deviceId: Int) = onInputDevicesChanged()
+    override fun onInputDeviceChanged(deviceId: Int) = onInputDevicesChanged()
+
+    override fun dispatchHoverEvent(event: MotionEvent): Boolean =
+        accessHelper.dispatchHoverEvent(event) || super.dispatchHoverEvent(event)
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean =
+        accessHelper.dispatchKeyEvent(event) || super.dispatchKeyEvent(event)
+
+    override fun onFocusChanged(gainFocus: Boolean, direction: Int, previouslyFocusedRect: Rect?) {
+        super.onFocusChanged(gainFocus, direction, previouslyFocusedRect)
+        accessHelper.onFocusChanged(gainFocus, direction, previouslyFocusedRect)
+    }
+
+    /** Exposes each visible utility pill to TalkBack and Switch Access; ids are action ordinals. */
+    private inner class UtilityAccessHelper : ExploreByTouchHelper(this@TouchOverlayView) {
+        private fun specFor(virtualViewId: Int) =
+            TouchUtilityAction.values().getOrNull(virtualViewId)?.let { geometry.utility(it) }
+
+        override fun getVirtualViewAt(x: Float, y: Float): Int =
+            geometry.utilities.firstOrNull { it.hitRect.contains(x, y) }?.action?.ordinal ?: INVALID_ID
+
+        override fun getVisibleVirtualViews(virtualViewIds: MutableList<Int>) {
+            for (u in geometry.utilities) virtualViewIds.add(u.action.ordinal)
+        }
+
+        @Suppress("DEPRECATION") // ExploreByTouchHelper requires parent-relative bounds.
+        override fun onPopulateNodeForVirtualView(virtualViewId: Int, node: AccessibilityNodeInfoCompat) {
+            val spec = specFor(virtualViewId)
+            if (spec == null) {
+                // A stale id still needs a description and non-empty bounds.
+                node.contentDescription = ""
+                node.setBoundsInParent(Rect(0, 0, 1, 1))
+                return
+            }
+            val hit = spec.hitRect
+            node.contentDescription = utilityDescription(spec.action)
+            node.className = Button::class.java.name
+            node.setBoundsInParent(
+                Rect(hit.left.roundToInt(), hit.top.roundToInt(), hit.right.roundToInt(), hit.bottom.roundToInt())
+            )
+            node.isClickable = true
+            node.addAction(AccessibilityNodeInfoCompat.ACTION_CLICK)
+            if (spec.action == TouchUtilityAction.FAST_FORWARD) {
+                node.isCheckable = true
+                node.isChecked = fastForwardActive
+            }
+        }
+
+        override fun onPerformActionForVirtualView(virtualViewId: Int, action: Int, arguments: Bundle?): Boolean {
+            val spec = specFor(virtualViewId)
+            if (action != AccessibilityNodeInfoCompat.ACTION_CLICK || spec == null) return false
+            fireUtility(spec.action)
+            sendEventForVirtualView(virtualViewId, AccessibilityEvent.TYPE_VIEW_CLICKED)
+            return true
+        }
+    }
+
+    private companion object {
+        // DualDexTheme's dark accent (0xFF5B9CFF).
+        const val ACCENT_R = 0x5B
+        const val ACCENT_G = 0x9C
+        const val ACCENT_B = 0xFF
+
+        fun utilityLabel(action: TouchUtilityAction) = when (action) {
+            TouchUtilityAction.COMPANION -> "Comp"
+            TouchUtilityAction.FAST_FORWARD -> "FF"
+            TouchUtilityAction.REWIND -> "Rwd"
+            TouchUtilityAction.PAUSE_SAVE -> "Save"
+        }
+
+        fun utilityDescription(action: TouchUtilityAction) = when (action) {
+            TouchUtilityAction.COMPANION -> "Open Companion"
+            TouchUtilityAction.FAST_FORWARD -> "Toggle Fast Forward"
+            TouchUtilityAction.REWIND -> "Rewind"
+            TouchUtilityAction.PAUSE_SAVE -> "Save and Load Menu"
+        }
+    }
 }

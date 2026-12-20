@@ -188,6 +188,9 @@ class BattleGlanceHudModelTest {
         assertEquals("Egg", egg.label)
         assertFalse(egg.isEmpty)
         assertFalse(egg.isFainted)
+        assertTrue(egg.isEgg)
+        assertFalse(egg.isLead)
+        assertEquals(0f, egg.hpFraction, 0.0001f)
         assertNull(egg.statusTag)
 
         assertTrue(snap.partySlots[4].isEmpty)
@@ -196,14 +199,51 @@ class BattleGlanceHudModelTest {
 
         assertEquals("Route 3", snap.routeLabel)
         assertEquals("Nuzlocke: Caught", snap.nuzlockeStatusLabel)
-        assertEquals("Party 3/4 · Route 3", snap.peekLabel)
-        assertEquals("Party 3 of 4 able to battle, Route 3, Nuzlocke: Caught", snap.spokenSummary)
+        // The Egg is neither healthy nor a battler.
+        assertEquals(4, snap.partyCount)
+        assertEquals(3, snap.battlerCount)
+        assertEquals(1, snap.eggCount)
+        assertEquals(2, snap.healthyCount)
+        assertEquals("Party 2/3 · Route 3", snap.peekLabel)
+        assertEquals("Party 2 of 3 able to battle, Route 3, Nuzlocke: Caught", snap.spokenSummary)
 
         // No opponent, turn order or moves are presented outside a battle.
         assertNull(snap.enemyName)
         assertEquals(GlanceSpeedComparison.UNKNOWN, snap.speedComparison)
         assertTrue(snap.moves.isEmpty())
         assertNull(snap.topMoveSummary)
+    }
+
+    @Test
+    fun `an egg-only party reports eggs and nothing able to battle`() {
+        val egg = mon(isEgg = true, currentHp = 0, maxHp = 0)
+        val snap = snapshot(party = listOf(egg, egg), routeName = "Route 3")
+        assertEquals(0, snap.battlerCount)
+        assertEquals(2, snap.eggCount)
+        assertEquals(0, snap.healthyCount)
+        assertTrue(snap.partySlots.none { it.isLead })
+        assertEquals("Eggs 2 · Route 3", snap.peekLabel)
+        assertEquals("No Pokémon able to battle, Route 3", snap.spokenSummary)
+    }
+
+    @Test
+    fun `an egg in slot 0 passes the overworld lead to the first pokemon`() {
+        val snap = snapshot(party = listOf(mon(isEgg = true, currentHp = 0, maxHp = 0), mon(species = 9)))
+        assertFalse(snap.partySlots[0].isLead)
+        assertTrue(snap.partySlots[0].isEgg)
+        assertTrue(snap.partySlots[1].isLead)
+        assertEquals("Party 1/1", snap.peekLabel)
+
+        // A stale battler index pointing at an Egg never presents it as the active battler.
+        val battle = snapshot(
+            isInBattle = true,
+            party = listOf(mon(isEgg = true, currentHp = 0, maxHp = 0), mon(species = 9)),
+            activePlayerIndex = 0,
+            enemy = pidgey
+        )
+        assertTrue(battle.partySlots.none { it.isLead })
+        assertNull(battle.playerName)
+        assertTrue(battle.moves.isEmpty())
     }
 
     @Test
@@ -355,6 +395,18 @@ class BattleGlanceHudModelTest {
     }
 
     @Test
+    fun `a times four hit is preferred over a times two hit when damage is hidden`() {
+        val moves = listOf(
+            pres(7, "Fire Punch", "Fire", 20, 30, EffectivenessLabel.SUPER_EFFECTIVE.displayName),
+            pres(247, "Shadow Ball", "Ghost", 58, 69, EffectivenessLabel.EXTREMELY_EFFECTIVE.displayName),
+            pres(14, "Swords Dance", "Normal", 0, 0, MoveEffectiveness.UNAVAILABLE, MoveCategory.STATUS),
+            null
+        )
+        val snap = snapshot(isInBattle = true, enemy = pidgey, movePresentations = moves, showDamage = false)
+        assertEquals(listOf(false, true, false), snap.moves.map { it.isBest })
+    }
+
+    @Test
     fun `pending calculations show move names only`() {
         val snap = snapshot(isInBattle = true, enemy = pidgey)
         assertEquals(listOf("Fire Punch", "Shadow Ball", "Swords Dance"), snap.moves.map { it.moveName })
@@ -388,6 +440,15 @@ class BattleGlanceHudModelTest {
             enemies[0],
             BattleGlanceHudModel.resolveActiveEnemy(true, enemies, 0, ActiveEnemyResolution(), doublesTargetChosen = true)
         )
+    }
+
+    @Test
+    fun `invalid empty and egg enemy slots are never named`() {
+        val enemies = listOf<ParsedPokemon?>(mon(isValid = false), mon(isEmpty = true), mon(isEgg = true), null)
+        enemies.indices.forEach { slot ->
+            val resolution = ActiveEnemyResolution(state = ActiveEnemyState.SLOT, partySlot = slot)
+            assertNull(BattleGlanceHudModel.resolveActiveEnemy(true, enemies, slot, resolution))
+        }
     }
 
     // ----------------------------------------------------------------------------------------

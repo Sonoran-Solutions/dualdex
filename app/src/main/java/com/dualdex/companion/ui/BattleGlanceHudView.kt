@@ -12,7 +12,6 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
-import com.dualdex.battle.BattleDamageCalculator
 import com.dualdex.battle.BattleHnsCalculationContext
 import com.dualdex.battle.BattleMovePresentationCacheKey
 import com.dualdex.battle.BattlePresentationBuilder
@@ -56,7 +55,7 @@ class BattleGlanceHudView(
             rebuildChrome()
         }
 
-    private class CombatantViews(val root: LinearLayout, val title: TextView, val hpBar: ProgressBar, val types: LinearLayout) {
+    private class CombatantViews(val root: LinearLayout, val title: TextView, val hpText: TextView, val hpBar: ProgressBar, val types: LinearLayout) {
         var typeKey: List<String>? = null
     }
 
@@ -72,6 +71,7 @@ class BattleGlanceHudView(
     private var pillText: TextView? = null
     private var overworldPane: LinearLayout? = null
     private var battlePane: LinearLayout? = null
+    private var matchupRow: LinearLayout? = null
     private var contextLabel: TextView? = null
     private var partyRow: LinearLayout? = null
     private var partyCells: List<PartyCell> = emptyList()
@@ -94,11 +94,12 @@ class BattleGlanceHudView(
         render()
     }
 
-    private val damageCalculator: BattleDamageCalculator = CachingBattleDamageCalculator()
+    private val damageCalculator = CachingBattleDamageCalculator()
     private var calculationJob: Job? = null
     private var cachedMoves: List<MovePresentation?> = emptyList()
     private var cachedMovesKey: BattleMovePresentationCacheKey? = null
     private var pendingMovesKey: BattleMovePresentationCacheKey? = null
+    private var wasInBattle = false
 
     init {
         clipChildren = false
@@ -118,6 +119,12 @@ class BattleGlanceHudView(
      * pulse, the last snapshot and the ViewModel subscription.
      */
     fun rebuildChrome() {
+        if (released) return
+        removeCallbacks(renderRunnable)
+        renderQueued = false
+        if (displayMode == BattleGlanceDisplayMode.HIDDEN || displayMode == BattleGlanceDisplayMode.FLOATING_PEEK_PILL) {
+            clearMoveCalculations()
+        }
         removeAllViews()
         clearViewReferences()
         visibility = if (displayMode == BattleGlanceDisplayMode.HIDDEN) View.GONE else View.VISIBLE
@@ -136,6 +143,8 @@ class BattleGlanceHudView(
     fun release() {
         released = true
         stopCollecting()
+        clearMoveCalculations()
+        damageCalculator.clear()
     }
 
     override fun onAttachedToWindow() {
@@ -190,14 +199,18 @@ class BattleGlanceHudView(
 
     /** Coalesces a burst of flow emissions from one poll into a single re-bind. */
     private fun scheduleRender() {
-        if (renderQueued) return
+        // Hidden draws nothing, so it must not churn the main-thread queue at the 10 Hz poll rate.
+        if (renderQueued || released || displayMode == BattleGlanceDisplayMode.HIDDEN) return
         renderQueued = true
         post(renderRunnable)
     }
 
     private fun render() {
         // Hidden: nothing to draw, and no damage calculations to run behind the user's back.
-        if (displayMode == BattleGlanceDisplayMode.HIDDEN) return
+        if (displayMode == BattleGlanceDisplayMode.HIDDEN) {
+            clearMoveCalculations()
+            return
+        }
 
         // Same participant resolution as the Battle tab, so both always name the same matchup.
         val party = viewModel.playerParty.value
@@ -215,7 +228,7 @@ class BattleGlanceHudView(
         val playerStages = viewModel.playerStatStages.value
         val enemyStages = viewModel.enemyStatStages.value
 
-        val attacker = if (inBattle) party.getOrNull(activePlayerIdx)?.takeIf { !it.isEmpty && it.isValid } else null
+        val attacker = if (inBattle) party.getOrNull(activePlayerIdx)?.takeIf { !it.isEmpty && it.isValid && !it.isEgg } else null
         val defender = BattleGlanceHudModel.resolveActiveEnemy(
             isInBattle = inBattle,
             enemyParty = viewModel.enemyParty.value,
@@ -244,7 +257,11 @@ class BattleGlanceHudView(
                     // and a second view must not count the same matchup twice.
                 )
             )
+        } else {
+            clearMoveCalculations()
         }
+        if (!inBattle && wasInBattle) damageCalculator.clear()
+        wasInBattle = inBattle
 
         val location = viewModel.playerLocation.value?.takeIf { it.isValid }
         snapshot = BattleGlanceHudModel.buildSnapshot(
@@ -277,10 +294,7 @@ class BattleGlanceHudView(
         context: BattleHnsCalculationContext
     ) {
         if (attacker == null) {
-            calculationJob?.cancel()
-            cachedMoves = emptyList()
-            cachedMovesKey = null
-            pendingMovesKey = null
+            clearMoveCalculations()
             return
         }
         val profile = viewModel.activeProfile.value
@@ -331,6 +345,15 @@ class BattleGlanceHudView(
         }
     }
 
+    /** Cancels any in-flight calculation and drops results so no stale matchup is ever shown. */
+    private fun clearMoveCalculations() {
+        calculationJob?.cancel()
+        calculationJob = null
+        pendingMovesKey = null
+        cachedMoves = emptyList()
+        cachedMovesKey = null
+    }
+
     // ---------------------------------------------------------------------------------------
     // Chrome
     // ---------------------------------------------------------------------------------------
@@ -341,6 +364,7 @@ class BattleGlanceHudView(
         pillText = null
         overworldPane = null
         battlePane = null
+        matchupRow = null
         contextLabel = null
         partyRow = null
         partyCells = emptyList()
@@ -383,6 +407,8 @@ class BattleGlanceHudView(
     /** The 1-row strip and the 2-row HUD share one frame: content on the left, expand button on the right. */
     private fun buildBand(twoRows: Boolean) {
         val pad = context.dp(DualDexTheme.Spacing.compact)
+        // 1 row: tighter vertical padding so a 72 dp band keeps 64 dp of content at 1.3× font scale.
+        val vPad = context.dp(if (twoRows) DualDexTheme.Spacing.compact else DualDexTheme.Spacing.tight)
         val gap = context.dp(DualDexTheme.Spacing.tight)
 
         // Overworld: route / Nuzlocke line over six party mini-bars.
@@ -429,6 +455,8 @@ class BattleGlanceHudView(
         val matchup = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            // Spoken once as the snapshot summary instead of as three fragments.
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             addView(player.root, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
             addView(badge, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
                 marginStart = gap
@@ -455,12 +483,17 @@ class BattleGlanceHudView(
             }
             moveChips = chips
         } else {
-            val top = label(DualDexTheme.Type.compact, DualDexTheme.Color.textPrimary, bold = true)
+            val top = label(DualDexTheme.Type.compact, DualDexTheme.Color.textPrimary, bold = true).apply {
+                // Already part of the matchup summary.
+                importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
             battle.addView(top, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = context.dp(2) })
             topMoveView = top
         }
 
-        val button = DualDexComponents.secondaryButton(context, "") { onExpandRequested(snapshot.isInBattle) }
+        val button = DualDexComponents.secondaryButton(context, "") { onExpandRequested(snapshot.isInBattle) }.apply {
+            maxLines = 1
+        }
         val content = FrameLayout(context).apply {
             addView(overworld, LayoutParams(MATCH_PARENT, MATCH_PARENT))
             addView(battle, LayoutParams(MATCH_PARENT, MATCH_PARENT))
@@ -469,7 +502,7 @@ class BattleGlanceHudView(
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = DualDexComponents.surface(context)
-            setPadding(pad, pad, pad, pad)
+            setPadding(pad, vPad, pad, vPad)
             addView(content, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
             addView(button, LinearLayout.LayoutParams(WRAP_CONTENT, context.dp(DualDexTheme.Spacing.touchTarget)).apply {
                 marginStart = pad
@@ -478,6 +511,7 @@ class BattleGlanceHudView(
 
         overworldPane = overworld
         battlePane = battle
+        matchupRow = matchup
         contextLabel = contextText
         partyRow = row
         partyCells = cells
@@ -489,22 +523,40 @@ class BattleGlanceHudView(
 
     private fun createCombatantViews(): CombatantViews {
         val title = label(DualDexTheme.Type.compact, DualDexTheme.Color.textPrimary, bold = true)
+        // HP% sits outside the ellipsized name so narrow bands never truncate it away.
+        val hp = label(DualDexTheme.Type.compact, DualDexTheme.Color.textPrimary, bold = true).apply {
+            ellipsize = null
+        }
+        val header = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(title, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            addView(hp, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
+                marginStart = context.dp(DualDexTheme.Spacing.tight)
+            })
+        }
         val bar = DualDexComponents.createHpBar(context)
         val types = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
         val root = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-            addView(title, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            addView(header, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             addView(bar, LinearLayout.LayoutParams(MATCH_PARENT, context.dp(HP_BAR_HEIGHT_DP)).apply { topMargin = context.dp(2) })
             addView(types, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = context.dp(2) })
         }
-        return CombatantViews(root, title, bar, types)
+        return CombatantViews(root, title, hp, bar, types)
     }
 
     private fun createMoveChip(): MoveChipViews {
-        val name = label(DualDexTheme.Type.compact, DualDexTheme.Color.textPrimary, bold = true)
-        val detail = label(DualDexTheme.Type.micro, DualDexTheme.Color.textSecondary)
+        // The chip speaks its own contentDescription; its labels would only repeat it.
+        val name = label(DualDexTheme.Type.compact, DualDexTheme.Color.textPrimary, bold = true).apply {
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        val detail = label(DualDexTheme.Type.micro, DualDexTheme.Color.textSecondary).apply {
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
         val root = LinearLayout(context).apply {
+            isScreenReaderFocusable = true
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(context.dp(DualDexTheme.Spacing.compact), 0, context.dp(DualDexTheme.Spacing.compact), 0)
@@ -573,14 +625,15 @@ class BattleGlanceHudView(
                 }
             )
             DualDexComponents.updateHpBar(cell.hpBar, (slot.hpFraction * HP_BAR_SCALE).toInt(), HP_BAR_SCALE)
-            cell.hpBar.alpha = if (slot.isEmpty) 0.35f else 1f
+            // Eggs have no HP: dim the bar rather than drawing an empty (fainted-looking) one.
+            cell.hpBar.alpha = if (slot.isEmpty || slot.isEgg) 0.35f else 1f
         }
     }
 
     private fun bindBattle(snap: BattleGlanceSnapshot) {
         playerViews?.let { bindCombatant(it, snap.playerName, snap.playerLevel, snap.playerHpPct, snap.playerTypes, "You") }
         enemyViews?.let { bindCombatant(it, snap.enemyName, snap.enemyLevel, snap.enemyHpPct, snap.enemyTypes, "Foe") }
-        battlePane?.contentDescription = snap.spokenSummary
+        matchupRow?.contentDescription = snap.spokenSummary
 
         speedBadge?.let { badge ->
             val text = BattleGlanceHudModel.speedBadge(snap.speedComparison)
@@ -608,9 +661,12 @@ class BattleGlanceHudView(
             val move = snap.moves.getOrNull(index)
             if (move == null) {
                 chip.root.visibility = View.INVISIBLE
+                chip.root.contentDescription = null
+                chip.root.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
                 return@forEachIndexed
             }
             chip.root.visibility = View.VISIBLE
+            chip.root.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
             chip.name.text = move.moveName
             val detail = listOfNotNull(move.effectivenessLabel, move.damageSummary).joinToString(" · ")
             chip.detail.text = detail
@@ -646,11 +702,13 @@ class BattleGlanceHudView(
     }
 
     private fun bindCombatant(views: CombatantViews, name: String?, level: Int, hpPct: Int, types: List<String>, role: String) {
-        views.title.text = if (name == null) "$role: ?" else listOfNotNull(
-            name,
-            "Lv$level".takeIf { level > 0 },
-            "$hpPct%"
-        ).joinToString(" ")
+        views.title.text = name ?: "$role: ?"
+        views.hpText.text = when {
+            name == null -> ""
+            level > 0 -> "Lv$level $hpPct%"
+            else -> "$hpPct%"
+        }
+        views.hpText.visibility = if (name == null) View.GONE else View.VISIBLE
         DualDexComponents.updateHpBar(views.hpBar, if (name == null) 0 else hpPct, 100)
         if (views.typeKey != types) {
             views.typeKey = types

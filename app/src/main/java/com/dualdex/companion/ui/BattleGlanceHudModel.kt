@@ -1,6 +1,7 @@
 package com.dualdex.companion.ui
 
 import com.dualdex.battle.ActiveEnemyResolution
+import com.dualdex.battle.EffectivenessLabel
 import com.dualdex.battle.EffectivenessTone
 import com.dualdex.battle.MovePresentation
 import com.dualdex.battle.MoveTileModels
@@ -8,6 +9,7 @@ import com.dualdex.battle.ParticipantSummaryBuilder
 import com.dualdex.battle.StatStages
 import com.dualdex.nuzlocke.NuzlockeRunState
 import com.dualdex.pokemon.GameDataPack
+import com.dualdex.pokemon.MoveDatabase
 import com.dualdex.pokemon.ParsedPokemon
 import com.dualdex.romhack.RomHackProfile
 import com.dualdex.battle.SpeedComparison as BattleSpeedComparison
@@ -23,7 +25,9 @@ data class PartyGlanceSlot(
     val isFainted: Boolean,
     val statusTag: String?,
     val isLead: Boolean,
-    val isEmpty: Boolean
+    val isEmpty: Boolean,
+    /** An unhatched Egg: occupies a slot but can never battle or lead. */
+    val isEgg: Boolean = false
 )
 
 /** One chip of the compact 2×2 move grid. Empty move slots are omitted. */
@@ -68,7 +72,10 @@ data class BattleGlanceSnapshot(
 ) {
     val hasRom: Boolean get() = romTitle.isNotBlank()
     val partyCount: Int get() = partySlots.count { !it.isEmpty }
-    val healthyCount: Int get() = partySlots.count { !it.isEmpty && !it.isFainted }
+    /** Occupied slots that can be sent out at all (Eggs excluded). */
+    val battlerCount: Int get() = partySlots.count { !it.isEmpty && !it.isEgg }
+    val eggCount: Int get() = partySlots.count { !it.isEmpty && it.isEgg }
+    val healthyCount: Int get() = partySlots.count { !it.isEmpty && !it.isEgg && !it.isFainted }
 
     /** Text of the floating peek pill. */
     val peekLabel: String
@@ -76,7 +83,8 @@ data class BattleGlanceSnapshot(
             isInBattle && enemyName != null -> "Battle · Foe $enemyHpPct%"
             isInBattle -> "Battle"
             partyCount == 0 -> if (hasRom) "Companion" else "No game"
-            else -> listOfNotNull("Party $healthyCount/$partyCount", routeLabel).joinToString(" · ")
+            battlerCount == 0 -> listOfNotNull("Eggs $eggCount", routeLabel).joinToString(" · ")
+            else -> listOfNotNull("Party $healthyCount/$battlerCount", routeLabel).joinToString(" · ")
         }
 
     /** Spoken summary for the pill and the expand button. */
@@ -91,10 +99,10 @@ data class BattleGlanceSnapshot(
             ).joinToString(", ")
         } else {
             listOfNotNull(
-                if (partyCount == 0) {
-                    if (hasRom) "No party" else "No game loaded"
-                } else {
-                    "Party $healthyCount of $partyCount able to battle"
+                when {
+                    partyCount == 0 -> if (hasRom) "No party" else "No game loaded"
+                    battlerCount == 0 -> "No Pokémon able to battle"
+                    else -> "Party $healthyCount of $battlerCount able to battle"
                 },
                 routeLabel,
                 nuzlockeStatusLabel
@@ -110,6 +118,7 @@ data class BattleGlanceSnapshot(
 object BattleGlanceHudModel {
     const val PARTY_SLOTS = PartySlotModel.SLOT_COUNT
     private const val PARALYSIS_MASK = 1L shl 6
+    private const val HP_FRACTION_SCALE = 1000
 
     /** The no-ROM / nothing-read state: six empty slots and no labels. */
     val EMPTY: BattleGlanceSnapshot = BattleGlanceSnapshot(
@@ -143,7 +152,7 @@ object BattleGlanceHudModel {
         doublesTargetChosen: Boolean = false
     ): ParsedPokemon? =
         if (isInBattle && (resolution.hasResolvedSlot || doublesTargetChosen)) {
-            enemyParty.getOrNull(activeEnemyIndex)
+            enemyParty.getOrNull(activeEnemyIndex)?.takeIf { isUsable(it) && !it.isEgg }
         } else {
             null
         }
@@ -171,17 +180,23 @@ object BattleGlanceHudModel {
         showDamage: Boolean = true,
         showEffectiveness: Boolean = true
     ): BattleGlanceSnapshot {
-        val leadIndex = PartySlotModel.resolveActiveLeadIndex(isInBattle, activePlayerIndex, party.size)
+        // Out of battle the lead is the first Pokémon Gen III would send out: Eggs are skipped.
+        val leadIndex = if (isInBattle) {
+            PartySlotModel.resolveActiveLeadIndex(true, activePlayerIndex, party.size)
+        } else {
+            party.indexOfFirst { isUsable(it) && !it.isEgg }
+        }
         val slots = List(PARTY_SLOTS) { index ->
             val mon = party.getOrNull(index)?.takeIf { isUsable(it) } ?: return@List emptySlot(index)
             PartyGlanceSlot(
                 index = index,
                 label = if (mon.isEgg) "Egg" else ParticipantSummaryBuilder.build(mon, index, profile, null, null, dataPack).displayName,
-                hpFraction = if (mon.isEgg || mon.maxHp <= 0) 0f else (mon.currentHp.toFloat() / mon.maxHp).coerceIn(0f, 1f),
+                hpFraction = if (mon.isEgg) 0f else PartySlotModel.scaledHp(mon.currentHp, mon.maxHp, HP_FRACTION_SCALE) / HP_FRACTION_SCALE.toFloat(),
                 isFainted = !mon.isEgg && mon.maxHp > 0 && mon.currentHp <= 0,
                 statusTag = PartySlotModel.statusLabel(mon),
-                isLead = index == leadIndex,
-                isEmpty = false
+                isLead = index == leadIndex && !mon.isEgg,
+                isEmpty = false,
+                isEgg = mon.isEgg
             )
         }
 
@@ -206,7 +221,7 @@ object BattleGlanceHudModel {
         }
 
         val moves = if (isInBattle && active != null && activeSummary != null) {
-            moveChips(active, activeSummary.moveNames, foe, movePresentations, showDamage, showEffectiveness)
+            moveChips(active, foe, dataPack, movePresentations, showDamage, showEffectiveness)
         } else {
             emptyList()
         }
@@ -274,8 +289,8 @@ object BattleGlanceHudModel {
 
     private fun moveChips(
         attacker: ParsedPokemon,
-        moveNames: List<String>,
         defender: ParsedPokemon?,
+        dataPack: GameDataPack,
         presentations: List<MovePresentation?>,
         showDamage: Boolean,
         showEffectiveness: Boolean
@@ -297,7 +312,8 @@ object BattleGlanceHudModel {
             null
         }
         val bestSlot = byDamage ?: if (showEffectiveness) {
-            usable.firstOrNull { tiles[it]?.effectivenessTone == EffectivenessTone.STRONG }
+            usable.firstOrNull { known[it]?.effectiveness == EffectivenessLabel.EXTREMELY_EFFECTIVE.displayName }
+                ?: usable.firstOrNull { tiles[it]?.effectivenessTone == EffectivenessTone.STRONG }
         } else {
             null
         }
@@ -306,7 +322,8 @@ object BattleGlanceHudModel {
             val tile = tiles[slot]
             if (tile == null) {
                 MoveGlanceChip(
-                    moveName = moveNames.getOrNull(slot) ?: "—",
+                    // Same pack-aware lookup as the calculation, so ROM hacks never flash a vanilla name.
+                    moveName = MoveDatabase.get(attacker.moves[slot], dataPack).name,
                     typeName = "",
                     effectivenessLabel = null,
                     damageSummary = null,

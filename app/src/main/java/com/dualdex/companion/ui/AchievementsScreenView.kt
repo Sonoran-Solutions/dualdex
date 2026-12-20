@@ -2,6 +2,7 @@ package com.dualdex.companion.ui
 
 import android.content.Context
 import android.content.res.ColorStateList
+import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.text.InputType
@@ -145,6 +146,10 @@ class AchievementsScreenView(
 
     private fun field(prompt: String, type: Int) = EditText(context).apply {
         hint = prompt
+        minHeight = context.dp(DualDexTheme.Spacing.touchTarget)
+        setOnFocusChangeListener { _, focused ->
+            if (focused) post { requestRectangleOnScreen(Rect(0, 0, width, height), false) }
+        }
         inputType = type
         setSingleLine(true)
         isSaveEnabled = false

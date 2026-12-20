@@ -109,6 +109,52 @@ class FrontendCopyRetentionTest {
         assertEquals(CopyState.InProgress(otherUri), copies.state.value)
     }
 
+    /** Mirrors FrontendLaunchActivity.onCreate: snapshot, then a collector that consumes at once. */
+    private fun recreateObserving(copies: FrontendCopyCoordinator): Pair<Boolean, Int> {
+        val shouldLaunch = FrontendLaunchPolicy.shouldResolveLaunchIntent(
+            hasSavedState = true,
+            stateBeforeObserving = copies.state.value
+        )
+        var delivered = 0
+        when (val state = copies.state.value) {
+            is CopyState.Ready, is CopyState.Failed -> { copies.consume(state); delivered++ }
+            else -> Unit
+        }
+        return shouldLaunch to delivered
+    }
+
+    @Test
+    fun readyResultConsumedOnAttachDoesNotTriggerASecondLaunch() {
+        val copies = FrontendCopyCoordinator()
+        copies.complete(copies.begin(uri)!!, file, "emerald")
+
+        val (shouldLaunch, delivered) = recreateObserving(copies)
+        assertEquals(1, delivered)
+        // Consumption left the state Idle; deciding after it would have relaunched the intent.
+        assertSame(CopyState.Idle, copies.state.value)
+        assertFalse(shouldLaunch)
+    }
+
+    @Test
+    fun failedResultConsumedOnAttachDoesNotTriggerASecondLaunch() {
+        val copies = FrontendCopyCoordinator()
+        copies.fail(copies.begin(uri)!!, IOException("denied"))
+
+        val (shouldLaunch, delivered) = recreateObserving(copies)
+        assertEquals(1, delivered)
+        assertSame(CopyState.Idle, copies.state.value)
+        assertFalse(shouldLaunch)
+    }
+
+    @Test
+    fun launchIntentIsResolvedOnFirstCreateAndOnAnIdleRecreation() {
+        assertTrue(FrontendLaunchPolicy.shouldResolveLaunchIntent(false, CopyState.Idle))
+        // Process death: nothing in flight, so the intent is resolved again.
+        assertTrue(FrontendLaunchPolicy.shouldResolveLaunchIntent(true, CopyState.Idle))
+        // Mid-copy recreation: the surviving copy delivers instead.
+        assertFalse(FrontendLaunchPolicy.shouldResolveLaunchIntent(true, CopyState.InProgress(uri)))
+    }
+
     @Test
     fun aResultCannotBePublishedTwice() {
         val copies = FrontendCopyCoordinator()

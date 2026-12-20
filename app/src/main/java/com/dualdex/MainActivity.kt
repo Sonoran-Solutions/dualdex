@@ -66,25 +66,32 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
     /** Survives activity recreation; owns the companion view model, input state, and core ownership. */
     private val session by lazy { ViewModelProvider(this)[EmulationSessionHolder::class.java] }
     private val viewModel: CompanionViewModel get() = session.companionViewModel
-    private val saveStateManager by lazy { SaveStateManager.getInstance(this) }
+    private val saveStateManager by lazy { SaveStateManager.getInstance(applicationContext) }
     private val settingsManager by lazy { SettingsManager(this) }
-    private val romSessionManager by lazy {
-        com.dualdex.emulator.RomSessionManager(
-            context = this,
-            viewModel = viewModel,
-            saveStateManager = saveStateManager,
-            settingsManager = settingsManager,
-            audioDriver = audioDriver,
-            runtimeTableConfigs = com.dualdex.pokemon.RuntimeRomPackHydrator.defaultReviewedConfigs()
-        )
-    }
-    private var emulatorView: EmulatorSurfaceView? = null
+    /** The session's retained ROM switcher; built from application-scoped dependencies only. */
+    private val romSessionManager: com.dualdex.emulator.RomSessionManager
+        get() {
+            val holder = session
+            return holder.romSessionManager {
+                val app = applicationContext
+                com.dualdex.emulator.RomSessionManager(
+                    context = app,
+                    viewModel = holder.companionViewModel,
+                    saveStateManager = SaveStateManager.getInstance(app),
+                    settingsManager = SettingsManager(app),
+                    audioDriver = holder.audioDriver,
+                    runtimeTableConfigs = com.dualdex.pokemon.RuntimeRomPackHydrator.defaultReviewedConfigs()
+                )
+            }
+        }
+    /** Read by the session's pause callback, which may run off the main thread. */
+    @Volatile private var emulatorView: EmulatorSurfaceView? = null
     private var companionPresentation: CompanionPresentation? = null
     private var currentCompanionScreenView: CompanionScreenView? = null
     private var displayManager: DisplayManager? = null
     private var restoreBottomScreenBtn: TextView? = null
     private val loadedProfiles: List<RomHackProfile> get() = session.loadedProfiles
-    private val audioDriver = AudioDriver(32768)
+    private val audioDriver: AudioDriver get() = session.audioDriver
     private var romScanJob: kotlinx.coroutines.Job? = null
     private val holdSpeedState get() = session.holdSpeedState
 
@@ -152,7 +159,10 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         val effective = currentEffectiveRewindHotkey()
         emulatorView?.setRewindChordEnabled(effective == RewindHotkey.SELECT_L1)
         if (syncCoordinatorRewindFlag) {
-            viewModel.syncRewindEnabled { settingsManager.isRewindEnabled }
+            // The retained synchronizer may hold this reader: capture the settings (which hold
+            // only SharedPreferences), never this activity.
+            val prefs = settingsManager
+            viewModel.syncRewindEnabled { prefs.isRewindEnabled }
         }
     }
 
@@ -476,13 +486,12 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
     }
 
     private val pickCoverLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
-        val sha = pendingCoverSha ?: return@registerForActivityResult
-        pendingCoverSha = null
+        val sha = session.pendingCoverSha ?: return@registerForActivityResult
+        session.pendingCoverSha = null
         if (uri != null && com.dualdex.library.CoverArt.setFromUri(this, sha, uri)) {
             scanCurrentLibrary()
         }
     }
-    private var pendingCoverSha: String? = null
 
     private val pickPatchLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         com.dualdex.library.PatchFlow.onPatchPicked(this, uri)
@@ -518,8 +527,27 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         if (plan.initializeCore) CoreOwner.process.claim(session.coreOwnerToken)
         onBackPressedDispatcher.addCallback(this, backToFrontend)
         backToFrontend.isEnabled = session.launchedFromFrontend
-        viewModel.pauseEmulation = { emulatorView?.pauseEmulationLoop() }
-        viewModel.resumeEmulation = { emulatorView?.resumeEmulationLoop() }
+        if (session.pendingCoverSha == null) {
+            session.pendingCoverSha = savedInstanceState?.getString(STATE_PENDING_COVER_SHA)
+        }
+        // Bound per instance, so a ROM switch that outlives an activity drives the live one.
+        // Pause stays synchronous on any thread (callers stop the loop before touching the core);
+        // only the view-bound input release is posted.
+        viewModel.pauseEmulation = {
+            emulatorView?.pauseEmulationLoop()
+            runOnUiThread { releaseAllEmulationInputs() }
+        }
+        viewModel.resumeEmulation = {
+            runOnUiThread {
+                if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
+                    emulatorView?.resumeEmulationLoop()
+                } else {
+                    // A switch that finished while paused restarted audio; onResume restarts
+                    // both the loop and audio.
+                    audioDriver.stop()
+                }
+            }
+        }
         lastAppliedDensityDpi = resources.configuration.densityDpi
         lastAppliedUiModeNight = ConfigChangeDelta.nightBits(resources.configuration.uiMode)
 
@@ -585,7 +613,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
             // Arm RetroAchievements hardcore policy and saved-token sign-in before launch intents run.
             com.dualdex.retroachievements.RetroAchievementsService.get(applicationContext)
             com.dualdex.library.CoverArt.pickRequest = { sha ->
-                pendingCoverSha = sha
+                session.pendingCoverSha = sha
                 pickCoverLauncher.launch(arrayOf("image/*"))
             }
             com.dualdex.library.PatchFlow.pickPatchRequest = {
@@ -622,7 +650,15 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                     if (id == null) {
                         releaseAllEmulationInputs()
                     }
-                    emulatorView?.setSpeedMultiplier(settingsManager.romSpeed(id?.takeIf { it.isValid }?.storageKey))
+                    val valid = id?.takeIf { it.isValid }
+                    emulatorView?.setSpeedMultiplier(settingsManager.romSpeed(valid?.storageKey))
+                    // Rebinds here, not in handleSelectedRom, so a switch that finished during or
+                    // across a recreation still reaches this activity's surface and companion.
+                    emulatorView?.smartFastForward = valid?.let { createSmartFastForward(it, viewModel.activeGameId.value) }
+                    companionPresentation?.refreshHomeScreen()
+                    currentCompanionScreenView?.refreshHomeScreen()
+                    companionPresentation?.refreshSavesTab()
+                    currentCompanionScreenView?.refreshSavesTab()
                 }
             }
             val patchRefreshTracker = com.dualdex.library.PatchRefreshTracker(
@@ -699,12 +735,12 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putBoolean(STATE_FROM_FRONTEND, session.launchedFromFrontend)
-        val romUri = session.lastRomPathOrUri
-        // Only a ROM that is actually running is worth reloading.
-        if (romUri != null && viewModel.activeRomIdentity.value?.isValid == true) {
-            outState.putString(STATE_ROM_URI, romUri)
-            outState.putString(STATE_ROM_TITLE, session.lastRomTitle)
-            outState.putBoolean(STATE_ROM_DURABLE, session.lastRomIsDurable)
+        session.pendingCoverSha?.let { outState.putString(STATE_PENDING_COVER_SHA, it) }
+        // The running ROM, or one still loading, is worth reloading after process death.
+        session.romToPersist(hasRunningRom = viewModel.activeRomIdentity.value?.isValid == true)?.let { rom ->
+            outState.putString(STATE_ROM_URI, rom.pathOrUri)
+            outState.putString(STATE_ROM_TITLE, rom.title)
+            outState.putBoolean(STATE_ROM_DURABLE, rom.isDurable)
         }
     }
 
@@ -737,42 +773,45 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         newlyAcquiredPersistableGrant: Boolean = false,
         trackAsPersistedLibraryRom: Boolean = false
     ) {
+        // Resolved now, on the main thread: the switch may outlive this activity instance, so the
+        // callbacks below go through the retained session, never this instance's views.
+        val holder = session
+        val vm = holder.companionViewModel
+        val manager = romSessionManager
+        val profiles = loadedProfiles
+        val app = applicationContext
+        val loadTicket = holder.beginRomLoad(uri.toString(), preferredTitle, isDurable)
         CoroutineScope(Dispatchers.IO).launch {
-            val result = romSessionManager.switchRom(
+            val result = manager.switchRom(
                 uri = uri,
-                loadedProfiles = loadedProfiles,
+                loadedProfiles = profiles,
                 preferredTitle = preferredTitle,
                 isDurable = isDurable,
-                onEmulationPause = {
-                    // Only the stepping loop is suspended here. Calling the GLSurfaceView
-                    // onPause()/onResume() pair instead would tear down the render thread for the
-                    // whole switch; because opening a ROM does not pause the Activity, the
-                    // matching onResume() never arrives and the top screen stays black.
-                    runOnUiThread {
-                        releaseAllEmulationInputs()
-                        emulatorView?.pauseEmulationLoop()
-                    }
-                },
+                // Only the stepping loop is suspended here. Calling the GLSurfaceView
+                // onPause()/onResume() pair instead would tear down the render thread for the
+                // whole switch; because opening a ROM does not pause the Activity, the matching
+                // onResume() never arrives and the top screen stays black. Both callbacks resolve
+                // the activity bound at call time, so a recreation mid-switch drives the new one.
+                onEmulationPause = { vm.pauseEmulation() },
                 onEmulationResume = {
-                    runOnUiThread {
-                        emulatorView?.resumeEmulationLoop()
-                        viewModel.selectTab(CompanionTab.PARTY)
-                        companionPresentation?.refreshSavesTab()
-                        currentCompanionScreenView?.refreshSavesTab()
-                        companionPresentation?.refreshHomeScreen()
-                        currentCompanionScreenView?.refreshHomeScreen()
-                    }
+                    vm.resumeEmulation()
+                    // Companion refresh follows from activeRomIdentity in the live activity.
+                    android.os.Handler(android.os.Looper.getMainLooper()).post { vm.selectTab(CompanionTab.PARTY) }
                 }
             )
 
             withContext(Dispatchers.Main) {
-                val libraryPrefs = com.dualdex.library.LibraryPrefs(this@MainActivity)
+                holder.finishRomLoad(
+                    ticket = loadTicket,
+                    success = result is com.dualdex.emulator.SwitchResult.Success,
+                    pathOrUri = uri.toString(),
+                    title = preferredTitle,
+                    isDurable = isDurable
+                )
+                val libraryPrefs = com.dualdex.library.LibraryPrefs(app)
                 val persistedLibraryUris = libraryPrefs.persistedRomUris().toSet()
                 when (result) {
                     is com.dualdex.emulator.SwitchResult.Success -> {
-                        session.lastRomPathOrUri = uri.toString()
-                        session.lastRomTitle = preferredTitle
-                        session.lastRomIsDurable = isDurable
                         libraryPrefs.recordLastPlayed(
                             uriString = uri.toString(),
                             sha256 = result.identity.sha256,
@@ -784,7 +823,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                         }
                         if (previousDurableUriToRelease != null) {
                             RomUriPermissionManager.releasePersistableReadPermissionIfRedundant(
-                                contentResolver = contentResolver,
+                                contentResolver = app.contentResolver,
                                 oldUriStr = previousDurableUriToRelease,
                                 newUriStr = uri.toString(),
                                 protectedUris = setOfNotNull(
@@ -793,12 +832,12 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                                 ) + persistedLibraryUris
                             )
                         }
+                        // The resume card reads the last-played record written just above.
                         companionPresentation?.refreshHomeScreen()
                         currentCompanionScreenView?.refreshHomeScreen()
-                        emulatorView?.smartFastForward = createSmartFastForward(result.identity, result.profile.gameId)
                         Toast.makeText(
-                            this@MainActivity,
-                            "Loaded: ${RomCompatibilityMessages.profileLabel(result.profile, viewModel.runtimeRomTrust.value.status)}" +
+                            app,
+                            "Loaded: ${RomCompatibilityMessages.profileLabel(result.profile, vm.runtimeRomTrust.value.status)}" +
                                 if (result.profile.id == RomHackProfile.UNSUPPORTED.id) "" else " (${result.profile.engine})",
                             Toast.LENGTH_LONG
                         ).show()
@@ -806,7 +845,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                     is com.dualdex.emulator.SwitchResult.Failure -> {
                         if (newlyAcquiredPersistableGrant) {
                             RomUriPermissionManager.releasePersistableReadPermissionOnFailure(
-                                contentResolver = contentResolver,
+                                contentResolver = app.contentResolver,
                                 candidateUriStr = uri.toString(),
                                 currentContinueUriStr = settingsManager.lastPlayedRomUri,
                                 protectedUris = setOfNotNull(
@@ -822,7 +861,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                             companionPresentation?.refreshHomeScreen()
                             currentCompanionScreenView?.refreshHomeScreen()
                             Toast.makeText(
-                                this@MainActivity,
+                                app,
                                 UserFacingErrorMapper.revokedOrMissingSafUri(UserFacingErrorMapper.SafTarget.ROM),
                                 Toast.LENGTH_LONG
                             ).show()
@@ -831,10 +870,10 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                                 scanCurrentLibrary()
                             }
                             Toast.makeText(
-                                this@MainActivity,
+                                app,
                                 UserFacingErrorMapper.forRomSwitchFailure(
                                     failure = result,
-                                    coreMissing = session.coreLoadFailureMessage != null
+                                    coreMissing = holder.coreLoadFailureMessage != null
                                 ),
                                 Toast.LENGTH_LONG
                             ).show()
@@ -853,6 +892,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
     private fun buildAdaptiveRoot(): AdaptiveRootContainer {
         val emu = EmulatorSurfaceView(this, inputManager = session.inputManager).apply {
             setStretchToFit(settingsManager.isStretchToFitEnabled)
+            setShaderFilter(settingsManager.shaderFilter)
             setSpeedMultiplier(settingsManager.romSpeed(viewModel.activeRomIdentity.value?.storageKey))
             setSwapAB(settingsManager.swapAB)
             setShortcutHandler(::onControllerShortcut)
@@ -872,10 +912,8 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         }
         emulatorView = emu
         emu.onEffectiveSpeedChanged = { rate -> audioDriver.speedMultiplier = rate }
-        // A recreated activity gets a new surface for a ROM that is already running.
-        viewModel.activeRomIdentity.value?.takeIf { it.isValid }?.let { identity ->
-            emu.smartFastForward = createSmartFastForward(identity, viewModel.activeGameId.value)
-        }
+        // Smart fast-forward for an already-running ROM is bound by the activeRomIdentity
+        // collector in onCreate, which also covers a switch that finishes later.
         val overlay = TouchOverlayView(this) { mask -> emu.setTouchMask(mask) }.apply {
             mode = settingsManager.touchOverlayMode
         }
@@ -1004,6 +1042,13 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         )
         releaseLocalCompanionView()
         root.arrangement = HostArrangement.EXTERNAL_PRESENTATION
+        val current = companionPresentation
+        if (current?.isShowing == true && current.display?.displayId == companionDisplay.displayId) {
+            // An unrelated display came or went: keep the companion that is already showing.
+            if (restoreBottomScreenBtn == null) installRestoreButton(root)
+            restoreBottomScreenBtn?.visibility = View.GONE
+            return
+        }
         installRestoreButton(root)
         showPresentation(companionDisplay)
     }
@@ -1271,6 +1316,12 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         displayManager?.unregisterDisplayListener(this)
         companionPresentation?.dismiss()
         companionPresentation = null
+        // A ROM switch or posted callback outliving this instance must find no views to touch.
+        emulatorView = null
+        adaptiveRoot = null
+        gameFrameLayout = null
+        touchOverlay = null
+        restoreBottomScreenBtn = null
     }
 
     private companion object {
@@ -1278,5 +1329,6 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         const val STATE_ROM_TITLE = "com.dualdex.state.ROM_TITLE"
         const val STATE_ROM_DURABLE = "com.dualdex.state.ROM_DURABLE"
         const val STATE_FROM_FRONTEND = "com.dualdex.state.FROM_FRONTEND"
+        const val STATE_PENDING_COVER_SHA = "com.dualdex.state.PENDING_COVER_SHA"
     }
 }

@@ -509,7 +509,10 @@ class SettingsScreenView(
                         ).show()
                     } else {
                         settingsManager.isRewindEnabled = wantOn
-                        viewModel.syncRewindEnabled { settingsManager.isRewindEnabled }
+                        // The retained synchronizer may hold this reader: capture the settings
+                        // (SharedPreferences only, no Context), never this view.
+                        val prefs = settingsManager
+                        viewModel.syncRewindEnabled { prefs.isRewindEnabled }
                         syncHardcoreAndPolicyStatus()
                     }
                 }

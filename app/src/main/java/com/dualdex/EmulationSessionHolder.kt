@@ -3,10 +3,12 @@ package com.dualdex
 import android.content.res.Configuration
 import androidx.lifecycle.ViewModel
 import com.dualdex.companion.CompanionViewModel
+import com.dualdex.emulator.AudioDriver
 import com.dualdex.emulator.CoreOwner
 import com.dualdex.emulator.InputManager
 import com.dualdex.emulator.LibretroCoreCoordinator
 import com.dualdex.emulator.RomIdentity
+import com.dualdex.emulator.RomSessionManager
 import com.dualdex.romhack.RomHackProfile
 import com.dualdex.settings.HoldSpeedState
 
@@ -113,6 +115,9 @@ data class ConfigChangeDelta(val densityChanged: Boolean, val nightModeChanged: 
     }
 }
 
+/** A ROM worth reloading after process death: the running one, or the one still loading. */
+data class PersistedRomTarget(val pathOrUri: String, val title: String?, val isDurable: Boolean)
+
 /**
  * Everything about the running game that must outlive a [MainActivity] instance. AndroidX keeps
  * this alive across activity recreation and calls [onCleared] only when the activity is destroyed
@@ -127,6 +132,22 @@ class EmulationSessionHolder : ViewModel() {
     val inputManager: InputManager = InputManager()
     val holdSpeedState: HoldSpeedState = HoldSpeedState()
 
+    /**
+     * The session's only audio output. Retained so a recreated activity restarts this driver
+     * instead of opening a second, competing AudioTrack and audio thread.
+     */
+    val audioDriver: AudioDriver = AudioDriver(32768)
+
+    /**
+     * Retained so ROM switches stay serialized by one [RomSessionManager] mutex across activity
+     * recreation. Built once from application-scoped dependencies only (see [romSessionManager]).
+     */
+    private var romSessions: RomSessionManager? = null
+
+    /** Returns the session's manager, building it with [create] the first time. Main thread only. */
+    fun romSessionManager(create: () -> RomSessionManager): RomSessionManager =
+        romSessions ?: create().also { romSessions = it }
+
     /** Identity used with [CoreOwner]; stable across recreation, unlike the activity. */
     val coreOwnerToken: Any = Any()
 
@@ -140,6 +161,51 @@ class EmulationSessionHolder : ViewModel() {
     var lastRomIsDurable: Boolean = true
     var hasHandledInitialLaunchIntent: Boolean = false
     var isNuzlockeAttached: Boolean = false
+    /** The library game whose cover the user is picking; survives recreation and process death. */
+    var pendingCoverSha: String? = null
+
+    /** The ROM a still-running `handleSelectedRom` is loading, so saved state can name it. */
+    var pendingRomPathOrUri: String? = null
+        private set
+    var pendingRomTitle: String? = null
+        private set
+    private var pendingRomIsDurable: Boolean = true
+    private var pendingRomTicket = 0L
+
+    /** Records an in-flight ROM load. Returns the ticket that [finishRomLoad] must present. */
+    fun beginRomLoad(pathOrUri: String, title: String?, isDurable: Boolean): Long {
+        pendingRomPathOrUri = pathOrUri
+        pendingRomTitle = title
+        pendingRomIsDurable = isDurable
+        return ++pendingRomTicket
+    }
+
+    /**
+     * Ends the load for [ticket]; on success it becomes the last ROM. A load superseded by a newer
+     * [beginRomLoad] still records its success but never clears the newer pending target.
+     */
+    fun finishRomLoad(ticket: Long, success: Boolean, pathOrUri: String, title: String?, isDurable: Boolean) {
+        if (success) {
+            lastRomPathOrUri = pathOrUri
+            lastRomTitle = title
+            lastRomIsDurable = isDurable
+        }
+        if (ticket == pendingRomTicket) {
+            pendingRomPathOrUri = null
+            pendingRomTitle = null
+            pendingRomIsDurable = true
+        }
+    }
+
+    /**
+     * What `onSaveInstanceState` should record: an in-flight load wins (it is what the user asked
+     * for last), else the last ROM only while it is actually running.
+     */
+    fun romToPersist(hasRunningRom: Boolean): PersistedRomTarget? {
+        pendingRomPathOrUri?.let { return PersistedRomTarget(it, pendingRomTitle, pendingRomIsDurable) }
+        val last = lastRomPathOrUri ?: return null
+        return if (hasRunningRom) PersistedRomTarget(last, lastRomTitle, lastRomIsDurable) else null
+    }
 
     /** True once a first `onCreate` got far enough that a later one is a recreation. */
     val isInitialized: Boolean get() = isCoreLoaded || hasHandledInitialLaunchIntent
@@ -154,6 +220,8 @@ class EmulationSessionHolder : ViewModel() {
         // AndroidX clears the holder before the activity's own onDestroy body runs, so this is
         // still bound to the live surface: stop the stepping loop before the core goes away.
         companionViewModel.pauseEmulation()
+        // Stop draining audio before the core that feeds it can be freed below.
+        audioDriver.stop()
         val identity = companionViewModel.activeRomIdentity.value?.takeIf { it.isValid }
         val flush = flushBatterySave
         EmulationSessionPolicy.terminate(
@@ -165,8 +233,9 @@ class EmulationSessionHolder : ViewModel() {
             cleanupCore = { LibretroCoreCoordinator.defaultInstance.cleanup() }
         )
         flushBatterySave = null
-        companionViewModel.pauseEmulation = {}
-        companionViewModel.resumeEmulation = {}
+        // Stops polling, cancels the view model's coroutines, and drops its emulation callbacks.
+        companionViewModel.close()
+        romSessions = null
         inputManager.onShortcut = null
         inputManager.onTriggerHold = null
         inputManager.onChord = null

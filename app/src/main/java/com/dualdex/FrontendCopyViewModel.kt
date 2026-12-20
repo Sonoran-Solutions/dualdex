@@ -71,6 +71,19 @@ class FrontendCopyCoordinator {
     }
 }
 
+/** Launch-time decisions for [FrontendLaunchActivity], kept pure so they are JVM-tested. */
+object FrontendLaunchPolicy {
+    /**
+     * Whether `onCreate` must resolve the launch intent itself: always on a first create, and on
+     * a recreation only when no copy is in flight or waiting. [stateBeforeObserving] must be read
+     * before the activity starts collecting: on `Dispatchers.Main.immediate` the collector consumes
+     * a cached `Ready` / `Failed` synchronously, which turns the state `Idle` and would otherwise
+     * launch a second time.
+     */
+    fun shouldResolveLaunchIntent(hasSavedState: Boolean, stateBeforeObserving: CopyState): Boolean =
+        !hasSavedState || stateBeforeObserving is CopyState.Idle
+}
+
 /**
  * Owns the frontend `content://` ROM copy so it survives [FrontendLaunchActivity] being recreated
  * (rotation, fold) mid-copy: the new activity instance observes [state] and plays the ROM as soon

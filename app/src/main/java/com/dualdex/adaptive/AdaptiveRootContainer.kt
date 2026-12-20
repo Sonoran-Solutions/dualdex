@@ -60,6 +60,9 @@ class AdaptiveRootContainer(
     /** Holds chrome floating over the game in [HostArrangement.EXTERNAL_PRESENTATION]. */
     val floatingChromeLayer = FrameLayout(context)
 
+    /** Layers that always cover the whole window; cached so measure/layout allocate nothing. */
+    private val fullWindowOverlays: Array<View> = arrayOf(glanceHudHost, overlayScrimView, floatingChromeLayer)
+
     var arrangement: HostArrangement = HostArrangement.EXTERNAL_PRESENTATION
         set(value) {
             if (field == value) return
@@ -118,7 +121,7 @@ class AdaptiveRootContainer(
         if (companion != null && localCompanionHost.visibility != View.GONE) {
             localCompanionHost.measure(exactly(companion.width), exactly(companion.height))
         }
-        for (overlay in fullWindowOverlays()) {
+        for (overlay in fullWindowOverlays) {
             if (overlay.visibility != View.GONE) overlay.measure(exactly(w), exactly(h))
         }
     }
@@ -147,12 +150,10 @@ class AdaptiveRootContainer(
         if (companion != null && localCompanionHost.visibility != View.GONE) {
             localCompanionHost.layout(companion.left, companion.top, companion.right, companion.bottom)
         }
-        for (overlay in fullWindowOverlays()) {
+        for (overlay in fullWindowOverlays) {
             if (overlay.visibility != View.GONE) overlay.layout(0, 0, w, h)
         }
     }
-
-    private fun fullWindowOverlays(): Array<View> = arrayOf(glanceHudHost, overlayScrimView, floatingChromeLayer)
 
     private fun exactly(size: Int) = MeasureSpec.makeMeasureSpec(size.coerceAtLeast(0), MeasureSpec.EXACTLY)
 }

@@ -30,6 +30,11 @@ class FrontendLaunchActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Decided before observing: the collector below may consume a cached result synchronously.
+        val shouldLaunchFromIntent = FrontendLaunchPolicy.shouldResolveLaunchIntent(
+            hasSavedState = savedInstanceState != null,
+            stateBeforeObserving = copies.state.value
+        )
         // A copy outlives the activity instance that started it, so every instance observes it.
         lifecycleScope.launch {
             copies.state.collect { state ->
@@ -48,7 +53,7 @@ class FrontendLaunchActivity : AppCompatActivity() {
         }
         // Recreated mid-copy: the surviving copy delivers above. Recreated with nothing in flight
         // (the process died): resolve the intent again rather than strand a blank task.
-        if (savedInstanceState == null || copies.state.value is CopyState.Idle) launchFrom(intent)
+        if (shouldLaunchFromIntent && !isFinishing) launchFrom(intent)
     }
 
     /** Forwards a readable ROM file to the owning activity (a path, not a file:// Uri, which StrictMode rejects). */

@@ -5,6 +5,7 @@ import com.dualdex.emulator.CoreOwner
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -80,6 +81,85 @@ class EmulationSessionLifecycleTest {
         val holder = EmulationSessionHolder()
         assertSame(holder.coreOwnerToken, holder.coreOwnerToken)
         assertNotSame(holder.coreOwnerToken, EmulationSessionHolder().coreOwnerToken)
+    }
+
+    // --- saved state: the ROM to reload after process death ---
+
+    @Test
+    fun inFlightRomLoadIsPersistedEvenBeforeAnyRomRuns() {
+        val holder = EmulationSessionHolder()
+        assertNull(holder.romToPersist(hasRunningRom = false))
+
+        holder.beginRomLoad("content://roms/emerald.gba", "Emerald", isDurable = false)
+        assertEquals(
+            PersistedRomTarget("content://roms/emerald.gba", "Emerald", isDurable = false),
+            holder.romToPersist(hasRunningRom = false)
+        )
+    }
+
+    @Test
+    fun successfulLoadClearsThePendingTargetAndBecomesTheRunningRom() {
+        val holder = EmulationSessionHolder()
+        val ticket = holder.beginRomLoad("content://roms/emerald.gba", "Emerald", isDurable = true)
+        holder.finishRomLoad(ticket, success = true, pathOrUri = "content://roms/emerald.gba", title = "Emerald", isDurable = true)
+
+        assertNull(holder.pendingRomPathOrUri)
+        assertNull(holder.pendingRomTitle)
+        assertEquals("content://roms/emerald.gba", holder.lastRomPathOrUri)
+        assertEquals(
+            PersistedRomTarget("content://roms/emerald.gba", "Emerald", isDurable = true),
+            holder.romToPersist(hasRunningRom = true)
+        )
+        // A ROM that is no longer running (closed) is not reloaded.
+        assertNull(holder.romToPersist(hasRunningRom = false))
+    }
+
+    @Test
+    fun failedLoadClearsThePendingTargetAndKeepsThePreviousRom() {
+        val holder = EmulationSessionHolder()
+        val first = holder.beginRomLoad("a.gba", "A", isDurable = true)
+        holder.finishRomLoad(first, success = true, pathOrUri = "a.gba", title = "A", isDurable = true)
+
+        val second = holder.beginRomLoad("b.gba", "B", isDurable = true)
+        assertEquals("b.gba", holder.romToPersist(hasRunningRom = true)?.pathOrUri)
+        holder.finishRomLoad(second, success = false, pathOrUri = "b.gba", title = "B", isDurable = true)
+
+        assertNull(holder.pendingRomPathOrUri)
+        assertEquals(PersistedRomTarget("a.gba", "A", isDurable = true), holder.romToPersist(hasRunningRom = true))
+    }
+
+    @Test
+    fun supersededLoadFinishingLateDoesNotClearTheNewerPendingTarget() {
+        val holder = EmulationSessionHolder()
+        val older = holder.beginRomLoad("a.gba", "A", isDurable = true)
+        holder.beginRomLoad("b.gba", "B", isDurable = true)
+
+        holder.finishRomLoad(older, success = true, pathOrUri = "a.gba", title = "A", isDurable = true)
+        assertEquals("a.gba", holder.lastRomPathOrUri)
+        assertEquals("b.gba", holder.pendingRomPathOrUri)
+        assertEquals(PersistedRomTarget("b.gba", "B", isDurable = true), holder.romToPersist(hasRunningRom = true))
+    }
+
+    // --- retained objects must not pin an activity ---
+
+    @Test
+    fun rewindSynchronizerDropsTheCallersReaderOnceConverged() = kotlinx.coroutines.runBlocking {
+        val sync = com.dualdex.companion.RewindPreferenceSynchronizer(
+            scope = this,
+            dispatcher = kotlinx.coroutines.Dispatchers.Unconfined,
+            retryDelayMs = 0L,
+            onError = { _, _ -> }
+        ) { }
+        sync.requestSync { true }
+        sync.awaitIdleForTest()
+        assertFalse(sync.retainsReaderForTest())
+    }
+
+    @Test
+    fun eachSessionOwnsExactlyOneAudioDriver() {
+        val holder = EmulationSessionHolder()
+        assertSame(holder.audioDriver, holder.audioDriver)
+        assertNotSame(holder.audioDriver, EmulationSessionHolder().audioDriver)
     }
 
     // --- transition 2 vs 6: what a destroy is allowed to do ---

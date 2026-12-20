@@ -5,6 +5,8 @@
 #include "libretro.h"
 #include "gba_memory_map.h"
 #include "pokemon_reader.h"
+#include "libretro_core_options.h"
+#include "libretro_rtc.h"
 #include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -49,6 +51,22 @@ static enum retro_pixel_format g_pixel_format = RETRO_PIXEL_FORMAT_RGB565;
 static double g_target_fps = 59.7275;
 static double g_audio_sample_rate = 32768.0;
 static pthread_mutex_t g_timing_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+// Frontend core options + system/save directories (RETRO_ENVIRONMENT_*VARIABLE*, *CORE_OPTIONS*,
+// GET_*_DIRECTORY). Lazily initialized under the mutex so setters work before libretro_host_init.
+static LibretroCoreOptionsStore g_core_options;
+static bool g_core_options_ready = false;
+static pthread_mutex_t g_core_options_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+static LibretroCoreOptionsStore* core_options_locked(void) {
+    if (!g_core_options_ready) {
+        libretro_core_options_init(&g_core_options);
+        // Suppress mGBA's auto-SGB 256x224 border so GB frames stay 160x144.
+        libretro_core_options_set_override(&g_core_options, LIBRETRO_MGBA_KEY_SGB_BORDERS, LIBRETRO_MGBA_SGB_BORDERS_OFF);
+        g_core_options_ready = true;
+    }
+    return &g_core_options;
+}
 
 // Framebuffer storage (GBA max native resolution 240x160)
 #define MAX_FB_WIDTH 512
@@ -224,12 +242,13 @@ static bool core_environment_cb(unsigned cmd, void *data) {
             if (b) *b = true;
             return true;
         }
-        case RETRO_ENVIRONMENT_GET_VARIABLE:
-        case RETRO_ENVIRONMENT_SET_VARIABLES:
-        case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE:
-            return false;
-        default:
-            return false;
+        default: {
+            bool handled = false;
+            pthread_mutex_lock(&g_core_options_mutex);
+            bool ok = libretro_core_options_handle_env(core_options_locked(), cmd, data, &handled);
+            pthread_mutex_unlock(&g_core_options_mutex);
+            return handled && ok;
+        }
     }
 }
 
@@ -777,52 +796,58 @@ bool libretro_host_unserialize_state_bytes(const uint8_t* data, size_t size) {
     return ok;
 }
 
+// Query SRAM plus the optional RTC block (MBC3 RTC carts). A core without RTC reports NULL/0.
+static bool query_save_buffers(void** sram, size_t* sram_size, void** rtc, size_t* rtc_size) {
+    if (!g_core_handle || !g_is_game_loaded || !p_retro_get_memory_data || !p_retro_get_memory_size) {
+        return false;
+    }
+    *sram = p_retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
+    *sram_size = p_retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);
+    *rtc = p_retro_get_memory_data(RETRO_MEMORY_RTC);
+    *rtc_size = *rtc ? p_retro_get_memory_size(RETRO_MEMORY_RTC) : 0;
+    return *sram && *sram_size > 0;
+}
+
 bool libretro_host_load_save_ram(const char* save_path) {
-    if (!g_core_handle || !g_is_game_loaded || !p_retro_get_memory_data || !p_retro_get_memory_size || !save_path) {
-        return false;
-    }
-    void* ram = p_retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
-    size_t ram_size = p_retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);
-    if (!ram || ram_size == 0) return false;
-
-    FILE* f = fopen(save_path, "rb");
-    if (!f) return false;
-
-    fseek(f, 0, SEEK_END);
-    long file_size = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    if (file_size <= 0 || (size_t)file_size != ram_size) {
-        fprintf(stderr, "Save RAM size mismatch: file has %ld bytes, core expects %zu bytes\n", file_size, ram_size);
-        fclose(f);
-        return false;
-    }
-
-    memset(ram, 0xFF, ram_size);
-    size_t bytes_read = fread(ram, 1, ram_size, f);
-    fclose(f);
-
-    return (bytes_read == ram_size);
+    void *ram, *rtc;
+    size_t ram_size, rtc_size;
+    if (!save_path || !query_save_buffers(&ram, &ram_size, &rtc, &rtc_size)) return false;
+    LibretroSaveClassification cls = LIBRETRO_SAVE_CLASS_UNKNOWN;
+    return libretro_rtc_load_save_file(save_path, ram, ram_size, rtc, rtc_size, &cls);
 }
 
 bool libretro_host_flush_save_ram(const char* save_path) {
-    if (!g_core_handle || !g_is_game_loaded || !p_retro_get_memory_data || !p_retro_get_memory_size || !save_path) {
-        return false;
-    }
-    void* ram = p_retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
-    size_t ram_size = p_retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);
-    if (!ram || ram_size == 0) return false;
+    void *ram, *rtc;
+    size_t ram_size, rtc_size;
+    if (!save_path || !query_save_buffers(&ram, &ram_size, &rtc, &rtc_size)) return false;
+    return libretro_rtc_flush_save_file(save_path, ram, ram_size, rtc, rtc_size);
+}
 
-    FILE* f = fopen(save_path, "wb");
-    if (!f) return false;
+bool libretro_host_set_core_option(const char* key, const char* value) {
+    pthread_mutex_lock(&g_core_options_mutex);
+    bool ok = libretro_core_options_set_override(core_options_locked(), key, value);
+    pthread_mutex_unlock(&g_core_options_mutex);
+    return ok;
+}
 
-    size_t written = fwrite(ram, 1, ram_size, f);
-    int flush_rc = fflush(f);
-    int fsync_rc = fsync(fileno(f));
-    int close_rc = fclose(f);
-    if (written != ram_size || flush_rc != 0 || fsync_rc != 0 || close_rc != 0) {
-        return false;
-    }
-    return true;
+bool libretro_host_set_system_directory(const char* dir_path) {
+    pthread_mutex_lock(&g_core_options_mutex);
+    bool ok = libretro_core_options_set_system_dir(core_options_locked(), dir_path);
+    pthread_mutex_unlock(&g_core_options_mutex);
+    return ok;
+}
+
+bool libretro_host_set_save_directory(const char* dir_path) {
+    pthread_mutex_lock(&g_core_options_mutex);
+    bool ok = libretro_core_options_set_save_dir(core_options_locked(), dir_path);
+    pthread_mutex_unlock(&g_core_options_mutex);
+    return ok;
+}
+
+void libretro_host_apply_gb_default_options(const char* gb_model_value) {
+    pthread_mutex_lock(&g_core_options_mutex);
+    (void)libretro_core_options_apply_gb_defaults(core_options_locked(), gb_model_value);
+    pthread_mutex_unlock(&g_core_options_mutex);
 }
 
 void libretro_host_reset(void) {
@@ -887,6 +912,11 @@ void libretro_host_cleanup(void) {
     p_retro_get_memory_size = NULL;
     p_retro_cheat_reset = NULL;
     p_retro_cheat_set = NULL;
+
+    pthread_mutex_lock(&g_core_options_mutex);
+    libretro_core_options_reset(&g_core_options);
+    g_core_options_ready = false;
+    pthread_mutex_unlock(&g_core_options_mutex);
 }
 
 void libretro_host_cheat_reset(void) {

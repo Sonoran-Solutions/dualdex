@@ -171,12 +171,16 @@ bool libretro_host_serialize_state_bytes(uint8_t* out_buf, size_t capacity, size
 bool libretro_host_unserialize_state_bytes(const uint8_t* data, size_t size);
 
 /**
- * Load cartridge battery save RAM (SRAM / Flash 128KB) from a .sav file.
+ * Load cartridge battery save RAM (SRAM / Flash 128KB) plus any RETRO_MEMORY_RTC footer from a
+ * .sav file (pure SRAM, SRAM+44B or SRAM+48B RTC). Must run before the first frame: mGBA parses
+ * SRAM and RTC on its first retro_run. Unrecognized sizes fail closed and are backed up to
+ * "<save_path>.bak[.N]"; live buffers and the original file are left untouched.
  */
 bool libretro_host_load_save_ram(const char* save_path);
 
 /**
- * Flush cartridge battery save RAM to a .sav file on disk.
+ * Atomically flush cartridge battery save RAM (+ RTC block when the core exposes one) to a .sav
+ * file via temp file + fsync + rename. An existing unrecognized file is backed up first.
  */
 bool libretro_host_flush_save_ram(const char* save_path);
 
@@ -237,7 +241,26 @@ void libretro_host_cheat_reset(void);
 void libretro_host_cheat_set(unsigned index, bool enabled, const char* code);
 
 /**
- * Unload ROM and core.
+ * Set a frontend core-option override (e.g. "mgba_gb_model" = "Game Boy Color"). Overrides take
+ * precedence over core defaults, survive core re-registration, and raise GET_VARIABLE_UPDATE.
+ * Set before libretro_host_load_rom for options the core only reads at load time.
+ */
+bool libretro_host_set_core_option(const char* key, const char* value);
+
+/** Directory reported for RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY (NULL/"" = unset, query fails). */
+bool libretro_host_set_system_directory(const char* dir_path);
+
+/** Directory reported for RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY (NULL/"" = unset, query fails). */
+bool libretro_host_set_save_directory(const char* dir_path);
+
+/**
+ * Apply mGBA GB/GBC defaults: mgba_sgb_borders = "OFF" and mgba_gb_model = gb_model_value
+ * (NULL/"" = "Autodetect"). See LIBRETRO_MGBA_GB_MODEL_* in libretro_core_options.h.
+ */
+void libretro_host_apply_gb_default_options(const char* gb_model_value);
+
+/**
+ * Unload ROM and core. Also resets core options and directories to their defaults.
  */
 void libretro_host_cleanup(void);
 

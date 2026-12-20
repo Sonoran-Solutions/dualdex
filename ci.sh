@@ -136,6 +136,14 @@ native_test() {
     native/tests/test_pokemon_reader.c \
     -o native/build/test_runner
   ./native/build/test_runner
+  echo "== libretro core options + MBC3 RTC save tests (ROM-free) =="
+  "$cc" -O2 -std=c11 -Wall -Wextra -Werror \
+    -I native/include \
+    native/src/libretro_core_options.c \
+    native/src/libretro_rtc.c \
+    native/tests/test_core_options_rtc.c \
+    -o native/build/test_core_options_rtc
+  ./native/build/test_core_options_rtc
   echo "== RetroAchievements native bridge tests (rcheevos, ROM-free) =="
   mkdir -p native/build/ra_objs
   (
@@ -185,6 +193,8 @@ tracker_selftest() {
     native/src/pokemon_text.c \
     native/src/gba_memory_map.c \
     native/src/libretro_host.c \
+    native/src/libretro_core_options.c \
+    native/src/libretro_rtc.c \
     -ldl -lpthread \
     -o native/build/runtime_battle_probe_selftest
   ./native/build/runtime_battle_probe_selftest --selftest

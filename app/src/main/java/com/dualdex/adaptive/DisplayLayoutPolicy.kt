@@ -185,7 +185,8 @@ object DisplayLayoutPolicy {
         }
 
         private fun pill(bounds: RectPx, video: RectPx): RectPx {
-            val width = minOf(bounds.width, px(120))
+            // Wide enough for "Party 6/6 · Route 101"; the HUD view centres its own wrap-content pill.
+            val width = minOf(bounds.width, px(220))
             val left = bounds.left + (bounds.width - width) / 2
             val top = if (bar > 0) video.top.coerceIn(bounds.top, bounds.bottom) else bounds.top
             return RectPx(left, top, left + width, top + minOf(bounds.bottom - top, px(48)))

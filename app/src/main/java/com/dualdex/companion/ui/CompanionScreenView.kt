@@ -53,7 +53,11 @@ class CompanionScreenView(
     private val onStretchChanged: ((Boolean) -> Unit)? = null,
     private val onChooseSavesFolderRequested: (() -> Unit)? = null,
     private val onVisualStyleChanged: (() -> Unit)? = null,
-    private val onCloseOrCollapseRequested: (() -> Unit)? = null
+    private val onCloseOrCollapseRequested: (() -> Unit)? = null,
+    /** Single-window host only: 1-tap Clamshell ↔ Auto. Null on the external presentation. */
+    private val onQuickClamshellToggle: (() -> Unit)? = null,
+    /** Single-window host only: opens the full layout-preset picker. */
+    private val onLayoutPresetPickerRequested: (() -> Unit)? = null
 ) : LinearLayout(context) {
 
     private data class PrimaryDestination(val tab: CompanionTab, val iconRes: Int, val microLabel: String)
@@ -75,6 +79,7 @@ class CompanionScreenView(
     private val profileLabel: TextView
     private val liveIndicator: TextView
     private val battleIndicator: TextView
+    private var layoutPresetBtn: TextView? = null
     private val timeView: TextView
     private val batteryView: TextView
     private var isReceiverRegistered = false
@@ -280,6 +285,30 @@ class CompanionScreenView(
                 marginEnd = context.dp(DualDexTheme.Spacing.standard)
             }
         )
+        if (onQuickClamshellToggle != null || onLayoutPresetPickerRequested != null) {
+            val presetBtn = DualDexComponents.ghostControl(context, "") {
+                (onQuickClamshellToggle ?: onLayoutPresetPickerRequested)?.invoke()
+            }.apply {
+                textSize = DualDexTheme.Type.compact
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                maxWidth = context.dp(132)
+                visibility = View.GONE
+                onLayoutPresetPickerRequested?.let { picker ->
+                    setOnLongClickListener {
+                        picker()
+                        true
+                    }
+                }
+            }
+            layoutPresetBtn = presetBtn
+            contextBar.addView(
+                presetBtn,
+                LayoutParams(LayoutParams.WRAP_CONTENT, context.dp(DualDexTheme.Spacing.touchTarget)).apply {
+                    marginEnd = context.dp(DualDexTheme.Spacing.standard)
+                }
+            )
+        }
         contextBar.addView(statusArea, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
         addView(contextBar)
         addView(unlockBanner)
@@ -413,6 +442,14 @@ class CompanionScreenView(
         if (!force && snap == lastGuideRender) return
         lastGuideRender = snap
         guideView.render(snap.context, snap.romSha256, snap.profileName)
+    }
+
+    /** Shows or hides the header's layout-preset action. No-op where the host passed no callbacks. */
+    fun updateLayoutPresetAction(visible: Boolean, label: String, contentDesc: String) {
+        val button = layoutPresetBtn ?: return
+        button.text = label
+        button.contentDescription = contentDesc
+        button.visibility = if (visible) View.VISIBLE else View.GONE
     }
 
     fun refreshHomeScreen() {
@@ -633,20 +670,8 @@ class CompanionScreenView(
                 }
             }
         }
-        var wasInBattle = false
-        val autoOpenReturn = com.dualdex.companion.BattleAutoOpenReturn()
-        scope.launch {
-            viewModel.isInBattle.collectLatest { inBattle ->
-                notifyPartyUpdated()
-                if (inBattle && !wasInBattle && !achievementsOpen && viewModel.isBattleAutoOpenEnabled.value && currentTab != CompanionTab.BATTLE) {
-                    autoOpenReturn.onAutoOpened(currentTab)
-                    navigateTo(CompanionTab.BATTLE)
-                } else if (!inBattle && wasInBattle) {
-                    autoOpenReturn.onBattleEnded(currentTab)?.let { navigateTo(it) }
-                }
-                wasInBattle = inBattle
-            }
-        }
+        // Battle auto-open is owned by the session's BattleAutoOpenCoordinator, not by this view.
+        scope.launch { viewModel.isInBattle.collectLatest { notifyPartyUpdated() } }
         scope.launch {
             viewModel.selectedTab.collectLatest { tab ->
                 if (currentTab != tab) switchTab(tab)

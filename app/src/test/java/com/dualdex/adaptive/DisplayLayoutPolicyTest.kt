@@ -446,7 +446,7 @@ class DisplayLayoutPolicyTest {
             assertEquals(RectPx(10, 24, 694, 438), gamePaneRect)
             assertEquals(RectPx(32, 438, 672, 498), touchControlsRect)
             assertEquals(FLOATING_PEEK_PILL, glanceHudMode)
-            assertEquals(RectPx(292, 438, 412, 486), glanceHudRect)
+            assertEquals(RectPx(242, 438, 462, 486), glanceHudRect)
         }
     }
 

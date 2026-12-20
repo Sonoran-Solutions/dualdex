@@ -85,6 +85,7 @@ class BattleGlanceHudView(
     private var snapshot: BattleGlanceSnapshot = BattleGlanceHudModel.EMPTY
     private var boundSnapshot: BattleGlanceSnapshot? = null
     private var battlePulse = false
+    private var narrowBand = false
     private var released = false
 
     private var viewScope: CoroutineScope? = null
@@ -495,6 +496,10 @@ class BattleGlanceHudView(
 
         val button = DualDexComponents.secondaryButton(context, "") { onExpandRequested(snapshot.isInBattle) }.apply {
             maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            minWidth = context.dp(DualDexTheme.Spacing.touchTarget)
+            // Never let a long label starve the matchup / move grid beside it.
+            maxWidth = context.dp(EXPAND_BUTTON_MAX_WIDTH_DP)
         }
         val content = FrameLayout(context).apply {
             addView(overworld, LayoutParams(MATCH_PARENT, MATCH_PARENT))
@@ -591,10 +596,8 @@ class BattleGlanceHudView(
 
         overworldPane?.visibility = if (snap.isInBattle) View.GONE else View.VISIBLE
         battlePane?.visibility = if (snap.isInBattle) View.VISIBLE else View.GONE
-        expandButton?.let { button ->
-            button.text = if (snap.isInBattle) "Battle ↗" else "Companion ↗"
-            button.contentDescription = if (snap.isInBattle) "Open Battle tab" else "Open companion"
-        }
+        expandButton?.contentDescription = if (snap.isInBattle) "Open Battle tab" else "Open companion"
+        applyExpandLabel()
 
         if (snap.isInBattle) bindBattle(snap) else bindOverworld(snap)
         applyPulse()
@@ -729,6 +732,28 @@ class BattleGlanceHudView(
         }
     }
 
+    /** A narrow band (the tabletop deck's centre) keeps only the arrow; TalkBack still gets the full action. */
+    private fun applyExpandLabel() {
+        val button = expandButton ?: return
+        val label = when {
+            narrowBand -> "↗"
+            snapshot.isInBattle -> "Battle ↗"
+            else -> "Companion ↗"
+        }
+        if (button.text?.toString() != label) button.text = label
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val narrow = MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.UNSPECIFIED &&
+            MeasureSpec.getSize(widthMeasureSpec) < context.dp(NARROW_BAND_MAX_WIDTH_DP)
+        if (narrow != narrowBand) {
+            narrowBand = narrow
+            // Before the children are measured, so this pass already uses the new label.
+            applyExpandLabel()
+        }
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+    }
+
     private fun applyPulse() {
         val pulsing = battlePulse && snapshot.isInBattle
         pillDot?.visibility = if (pulsing) View.VISIBLE else View.GONE
@@ -745,6 +770,8 @@ class BattleGlanceHudView(
 
     private companion object {
         const val PILL_HEIGHT_DP = 48
+        const val NARROW_BAND_MAX_WIDTH_DP = 280
+        const val EXPAND_BUTTON_MAX_WIDTH_DP = 160
         const val MOVE_CHIP_HEIGHT_DP = 40
         const val HP_BAR_HEIGHT_DP = 6
         const val HP_BAR_SCALE = 1000

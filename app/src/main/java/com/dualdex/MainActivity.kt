@@ -39,6 +39,7 @@ import com.dualdex.calculator.DamageCalculator
 import com.dualdex.companion.CompanionPresentation
 import com.dualdex.companion.CompanionTab
 import com.dualdex.companion.CompanionViewModel
+import com.dualdex.companion.ui.BattleGlanceHudView
 import com.dualdex.companion.ui.CompanionScreenView
 import com.dualdex.companion.ui.DualDexComponents
 import com.dualdex.companion.ui.DualDexTheme
@@ -642,9 +643,11 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                 if (restoreBottomScreenBtn?.isShown == true) restoreBottomScreenBtn?.performClick()
             }
             railCollapsed -> {
+                val typing = hasFocusedTextEditor()
                 railCollapsed = false
                 resolveAdaptiveLayout()
                 if (root.resolved?.companionHostMode?.isModal == true) setSheetOpen(true)
+                else notifyCompanionOpened(typing)
             }
             root.resolved?.companionHostMode?.isModal == true -> setSheetOpen(!root.sheetOpen)
             else -> {
@@ -655,9 +658,84 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         }
     }
 
+    /** Every caller acts for the user (scrim, ✕, header swipe, shortcut, Back, pill, HUD). */
     private fun setSheetOpen(open: Boolean) {
-        if (adaptiveRoot?.sheetOpen == open) return
+        val root = adaptiveRoot ?: return
+        if (root.sheetOpen == open) return
+        // Read before the sheet takes focus, and silence the pulse before the layout syncs it.
+        val typing = hasFocusedTextEditor()
+        if (!open) session.battleAutoOpenCoordinator.onSheetDismissedByUser()
         resolveAdaptiveLayout(open)
+        if (open && root.sheetOpen) notifyCompanionOpened(typing)
+    }
+
+    private fun hasFocusedTextEditor(): Boolean =
+        currentFocus?.onCheckIsTextEditor() == true ||
+            companionPresentation?.currentFocus?.onCheckIsTextEditor() == true
+
+    private fun currentCompanionHostMode(): CompanionHostMode = adaptiveRoot?.resolved?.companionHostMode
+        ?: if (topology is DisplayTopology.ExternalCompanionDisplay) CompanionHostMode.EXTERNAL_PRESENTATION
+        else CompanionHostMode.MODAL_FULL_SHEET
+
+    private fun applyBattleDecision(decision: com.dualdex.companion.BattleAutoOpenDecision) {
+        decision.switchToTab?.let(viewModel::selectTab)
+        adaptiveRoot?.setBattlePulse(decision.shouldPulseGlanceHud)
+    }
+
+    /** The companion sheet opened, or its docked rail was uncollapsed. */
+    private fun notifyCompanionOpened(wasTyping: Boolean) = applyBattleDecision(
+        session.battleAutoOpenCoordinator.onSheetOpened(
+            isAutoOpenEnabled = viewModel.isBattleAutoOpenEnabled.value,
+            isAchievementsOpen = viewModel.achievementsOpen.value,
+            currentTab = viewModel.selectedTab.value,
+            isTextEditorFocused = wasTyping
+        )
+    )
+
+    private fun onGlanceHudExpand(openBattleTab: Boolean) {
+        val root = adaptiveRoot ?: return
+        if (dialogActive) return
+        if (!root.localCompanionVisible) toggleCompanion()
+        if (openBattleTab && root.localCompanionVisible) viewModel.selectTab(CompanionTab.BATTLE)
+    }
+
+    private var lastGeometry: WindowGeometrySnapshot? = null
+
+    private fun applyLayoutPreset(preset: UserLayoutOverride) {
+        settingsManager.userLayoutOverride = preset
+        railCollapsed = false
+        resolveAdaptiveLayout()
+    }
+
+    private fun syncLayoutPresetAction() {
+        val view = currentCompanionScreenView ?: return
+        val geometry = lastGeometry ?: return
+        val current = settingsManager.userLayoutOverride
+        val target = AdaptivePresetPolicy.quickToggleTarget(current)
+        view.updateLayoutPresetAction(
+            visible = AdaptivePresetPolicy.shouldShowQuickClamshellToggle(geometry, topology, current),
+            label = if (target == UserLayoutOverride.AUTO) "⇄ Auto" else "⇄ Clamshell",
+            contentDesc = "Switch layout to ${AdaptivePresetPolicy.labelFor(target)}. Long press for all layouts."
+        )
+    }
+
+    private fun showLayoutPresetPicker() {
+        val root = adaptiveRoot ?: return
+        val geometry = lastGeometry ?: return
+        val presets = AdaptivePresetPolicy.availablePresets(geometry, topology)
+        if (presets.isEmpty()) return
+        DualDexComponents.showDialog(
+            AlertDialog.Builder(this).setTitle("Layout")
+                .setSingleChoiceItems(
+                    presets.map(AdaptivePresetPolicy::labelFor).toTypedArray(),
+                    presets.indexOf(settingsManager.userLayoutOverride)
+                ) { dialog, index ->
+                    applyLayoutPreset(presets[index])
+                    dialog.dismiss()
+                }
+                .setNegativeButton("Cancel", null),
+            owner = root
+        )
     }
 
     private fun resolveAdaptiveLayout(requestOpen: Boolean = adaptiveRoot?.sheetOpen == true) {
@@ -683,6 +761,9 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         val toggled = open != root.sheetOpen
         if (toggled && open) releaseAllEmulationInputs()
         root.applyLayout(layout, open, input)
+        root.setBattlePulse(session.battleAutoOpenCoordinator.currentPulseActive(layout.companionHostMode, open))
+        lastGeometry = input.geometry
+        syncLayoutPresetAction()
         val orientation = when (layout.orientationLock) {
             OrientationPolicy.LOCK_LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
             OrientationPolicy.UNLOCKED_USER -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
@@ -921,7 +1002,19 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
             }
 
             lifecycleScope.launch {
-                viewModel.isInBattle.collect { adaptiveRoot?.setBattle(it) }
+                viewModel.isInBattle.collect { inBattle ->
+                    applyBattleDecision(
+                        session.battleAutoOpenCoordinator.onBattleStateChanged(
+                            inBattle = inBattle,
+                            isAutoOpenEnabled = viewModel.isBattleAutoOpenEnabled.value,
+                            isAchievementsOpen = viewModel.achievementsOpen.value,
+                            currentTab = viewModel.selectedTab.value,
+                            companionHostMode = currentCompanionHostMode(),
+                            isSheetOpen = adaptiveRoot?.sheetOpen == true,
+                            isTextEditorFocused = hasFocusedTextEditor()
+                        )
+                    )
+                }
             }
 
             // Re-apply the remembered speed step whenever the active ROM changes.
@@ -1216,7 +1309,8 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
             frame.videoAspect = geometry.displayAspect
             resolveAdaptiveLayout()
         }
-        return AdaptiveRootContainer(this, frame, overlay).also { root ->
+        val glanceHud = BattleGlanceHudView(this, viewModel) { openBattleTab -> onGlanceHudExpand(openBattleTab) }
+        return AdaptiveRootContainer(this, frame, overlay, glanceHud).also { root ->
             adaptiveRoot = root
             root.onGameTouch = ::focusGame
             root.onToggle = ::toggleCompanion
@@ -1296,11 +1390,16 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         fun current() = identity != null && identity == viewModel.activeRomIdentity.value &&
             CoreOwner.process.isOwner(session.coreOwnerToken)
         val companion = "Open Full Companion"
-        val items = if (identity == null) arrayOf(companion) else arrayOf("Quick Save", "Quick Load", companion)
+        val layoutPreset = "Layout: ${AdaptivePresetPolicy.labelFor(settingsManager.userLayoutOverride)}"
+            .takeIf { topology is DisplayTopology.SingleWindow }
+        val items = listOfNotNull(
+            "Quick Save".takeIf { identity != null }, "Quick Load".takeIf { identity != null }, companion, layoutPreset
+        ).toTypedArray()
         DualDexComponents.showDialog(
             AlertDialog.Builder(this).setTitle("Save / Load")
                 .setItems(items) { _, index ->
                     when (items[index]) {
+                        layoutPreset -> showLayoutPresetPicker()
                         companion -> when {
                             railCollapsed || root.resolved?.companionHostMode?.isModal == true -> toggleCompanion()
                             topology is DisplayTopology.ExternalCompanionDisplay -> setupDisplays()
@@ -1523,10 +1622,15 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
             onVisualStyleChanged = ::rebuildCompanionForStyleChange,
             onCloseOrCollapseRequested = {
                 if (root.localCompanionVisible) toggleCompanion()
-            }
+            },
+            onQuickClamshellToggle = {
+                applyLayoutPreset(AdaptivePresetPolicy.quickToggleTarget(settingsManager.userLayoutOverride))
+            },
+            onLayoutPresetPickerRequested = ::showLayoutPresetPicker
         )
         currentCompanionScreenView = companionView
         root.setLocalCompanionView(companionView)
+        syncLayoutPresetAction()
     }
 
     private fun showPresentation(display: Display) {
@@ -1707,6 +1811,28 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         }
     }
 
+    /**
+     * Fold features are collected only while STARTED. `repeatOnLifecycle` would need
+     * lifecycle-runtime-ktx, which is not a dependency, so the job is scoped by hand.
+     */
+    private var foldCollection: kotlinx.coroutines.Job? = null
+
+    override fun onStart() {
+        super.onStart()
+        foldCollection?.cancel()
+        foldCollection = lifecycleScope.launch {
+            WindowManagerCompat.foldSummaryUpdates(this@MainActivity).collect { summaries ->
+                adaptiveRoot?.updateFoldSummaries(summaries)
+            }
+        }
+    }
+
+    override fun onStop() {
+        foldCollection?.cancel()
+        foldCollection = null
+        super.onStop()
+    }
+
     override fun onDestroy() {
         // Read before super.onDestroy(); on a recreation the session, core, and poller live on.
         val recreating = isChangingConfigurations
@@ -1720,6 +1846,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         exitDialog?.dismiss()
         settingsManager.unregisterChangeListener(inputPrefsListener)
         releaseLocalCompanionView()
+        adaptiveRoot?.release()
         // Everything below captures this activity; the retained session must not keep it alive.
         viewModel.pauseEmulation = {}
         viewModel.resumeEmulation = {}

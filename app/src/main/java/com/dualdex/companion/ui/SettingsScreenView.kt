@@ -24,6 +24,7 @@ import com.dualdex.CompanionCapabilitiesSummary
 import com.dualdex.DiagnosticsFormatter
 import com.dualdex.DiagnosticsSnapshot
 import com.dualdex.DisplayDescriptor
+import com.dualdex.adaptive.ExternalMonitorRole
 import com.dualdex.battle.BattleInteractionPolicy
 import com.dualdex.companion.CompanionViewModel
 import com.dualdex.emulator.CoreLocator
@@ -39,6 +40,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.dualdex.settings.AboutSectionSummary
+import com.dualdex.settings.CompanionToggleShortcut
 import com.dualdex.settings.ControllerMappingSummary
 import com.dualdex.settings.RewindHotkey
 import com.dualdex.settings.SettingsManager
@@ -63,6 +65,7 @@ class SettingsScreenView(
 ) : LinearLayout(context) {
 
     private val settingsManager = SettingsManager(context)
+    private lateinit var syncAdaptiveSettings: () -> Unit
     private lateinit var speedSegment: DualDexSegmentedControl
     private lateinit var triggerSegment: DualDexSegmentedControl
     private lateinit var abLayoutSegment: DualDexSegmentedControl
@@ -95,6 +98,7 @@ class SettingsScreenView(
     }
 
     private fun syncControllerSettings() {
+        syncAdaptiveSettings()
         speedSegment.setSelectedIndex(speedValues.indexOf(settingsManager.fastForwardMultiplier).coerceAtLeast(0))
         val mode = settingsManager.triggerShortcutMode
         triggerSegment.setSelectedIndex(triggerModes.indexOf(mode))
@@ -316,6 +320,108 @@ class SettingsScreenView(
         super.onDetachedFromWindow()
     }
 
+    private fun buildAdaptiveCard(): LinearLayout {
+        val model = AdaptiveSettingsDisplayModel
+        val writable = !settingsManager.isSchemaReadOnly
+        val pad = context.dp(DualDexTheme.Spacing.compact)
+        val gap = context.dp(DualDexTheme.Spacing.tight)
+        val card = DualDexComponents.surfaceCard(context).apply {
+            setPadding(pad, paddingTop, pad, paddingBottom)
+            addView(DualDexComponents.sectionTitle(context, "Adaptive Display & Touch"))
+        }
+
+        fun caption(label: String) {
+            card.addView(TextView(context).apply {
+                text = label
+                textSize = DualDexTheme.Type.meta
+                setTextColor(DualDexTheme.Color.textSecondary)
+                setPadding(0, pad, 0, gap)
+            })
+        }
+
+        fun segment(title: String, labels: List<String>, select: (Int) -> Unit): DualDexSegmentedControl {
+            caption(title)
+            val control = DualDexComponents.segmentedControl(context, labels) { index ->
+                if (writable) select(index)
+            }
+            control.isEnabled = writable
+            for (i in labels.indices) {
+                control.getChildAt(i).apply {
+                    isEnabled = writable
+                    contentDescription = "$title, ${labels[i]}"
+                    setPadding(0, 0, 0, 0)
+                }
+            }
+            card.addView(control)
+            return control
+        }
+
+        val layoutPicker = DualDexComponents.secondaryButton(context, "") {
+            if (writable) {
+                DualDexComponents.showChoicePicker(
+                    this, "Layout Override", model.layouts, settingsManager.userLayoutOverride, model::layoutLabel
+                ) { layout ->
+                    settingsManager.userLayoutOverride = layout
+                    syncAdaptiveSettings()
+                }
+            }
+        }
+        layoutPicker.isEnabled = writable
+        card.addView(layoutPicker, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            topMargin = pad
+        })
+
+        val roles = ExternalMonitorRole.entries
+        val monitor = segment("External Monitor Role", roles.map(model::monitorLabel)) {
+            settingsManager.externalMonitorRole = roles[it]
+        }
+        caption("Applies to external HDMI/USB-C/DeX monitors; built-in handheld displays stay Companion.")
+
+        val modes = listOf(TouchOverlayMode.AUTO, TouchOverlayMode.ALWAYS, TouchOverlayMode.NEVER, TouchOverlayMode.HYBRID)
+        val touch = segment("Touch Controls Mode", listOf("Auto", "Always", "Off", "Hybrid")) {
+            settingsManager.touchOverlayMode = modes[it]
+        }
+        val scale = segment("Touch Controls Scale", model.scaleSteps.map(model::percentLabel)) {
+            settingsManager.touchControlsScale = model.scaleSteps[it]
+        }
+        val opacity = segment("Touch Controls Opacity", model.opacitySteps.map(model::percentLabel)) {
+            settingsManager.touchControlsOpacity = model.opacitySteps[it]
+        }
+        val shortcuts = CompanionToggleShortcut.entries
+        val shortcut = segment("Companion Toggle Shortcut", shortcuts.map(model::shortcutLabel)) {
+            settingsManager.companionToggleShortcut = shortcuts[it]
+        }
+        val pause = segment("Auto-Pause on Modal Overlay", listOf("On (Default)", "Off")) {
+            settingsManager.isAutoPauseOnModalOverlayEnabled = it == 0
+        }
+        caption("Pauses gameplay when a full-screen modal sheet covers >50% of video; docked rails stay live.")
+
+        syncAdaptiveSettings = {
+            layoutPicker.text = "Layout Override: ${model.layoutLabel(settingsManager.userLayoutOverride)} ▾"
+            monitor.setSelectedIndex(roles.indexOf(settingsManager.externalMonitorRole))
+            touch.setSelectedIndex(modes.indexOf(settingsManager.touchOverlayMode))
+            scale.setSelectedIndex(model.scaleIndex(settingsManager.touchControlsScale))
+            opacity.setSelectedIndex(model.opacityIndex(settingsManager.touchControlsOpacity))
+            shortcut.setSelectedIndex(shortcuts.indexOf(settingsManager.companionToggleShortcut))
+            pause.setSelectedIndex(if (settingsManager.isAutoPauseOnModalOverlayEnabled) 0 else 1)
+        }
+        syncAdaptiveSettings()
+
+        val reset = DualDexComponents.secondaryButton(context, "Reset Adaptive Defaults") {
+            if (writable) {
+                settingsManager.resetAdaptiveDefaults()
+                syncAdaptiveSettings()
+                Toast.makeText(context, "Adaptive display & touch defaults restored", Toast.LENGTH_SHORT).show()
+            }
+        }
+        reset.isEnabled = writable
+        card.addView(reset, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            topMargin = pad
+        })
+        if (!writable) card.alpha = 0.6f
+        return card
+    }
+
     init {
         orientation = VERTICAL
         setBackgroundColor(DualDexTheme.Color.background)
@@ -442,6 +548,10 @@ class SettingsScreenView(
             addView(aspectSegment)
         }
         content.addView(displayCard, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = context.dp(DualDexTheme.Spacing.section)
+        })
+
+        content.addView(buildAdaptiveCard(), LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = context.dp(DualDexTheme.Spacing.section)
         })
 
@@ -763,12 +873,12 @@ class SettingsScreenView(
             bottomMargin = context.dp(DualDexTheme.Spacing.section)
         })
 
-        // 6. Controls Reference Section (AYN Thor Hardware Mapping)
+        // 6. Controls Reference Section
         val controlsCard = DualDexComponents.surfaceCard(context, elevated = false).apply {
             addView(DualDexComponents.sectionTitle(context, "Controls"))
 
             val subtitle = TextView(context).apply {
-                text = "AYN Thor physical hardware controller mapping."
+                text = AdaptiveSettingsDisplayModel.CONTROLLER_SUBTITLE
                 setTextColor(DualDexTheme.Color.textSecondary)
                 textSize = DualDexTheme.Type.meta
                 setPadding(0, context.dp(DualDexTheme.Spacing.tight), 0, context.dp(DualDexTheme.Spacing.compact))
@@ -808,19 +918,6 @@ class SettingsScreenView(
                 }
             )
             addView(abLayoutSegment)
-            addView(TextView(context).apply {
-                text = "Touch Controls"
-                setTextColor(DualDexTheme.Color.textSecondary)
-                textSize = DualDexTheme.Type.meta
-                setPadding(0, context.dp(DualDexTheme.Spacing.compact), 0, context.dp(DualDexTheme.Spacing.tight))
-            })
-            val overlayModes = TouchOverlayMode.values().toList()
-            addView(DualDexComponents.segmentedControl(
-                context = context,
-                items = overlayModes.map { it.label },
-                initialIndex = overlayModes.indexOf(settingsManager.touchOverlayMode),
-                onItemSelected = { idx -> settingsManager.touchOverlayMode = overlayModes[idx] }
-            ))
             addView(View(context), LayoutParams(LayoutParams.MATCH_PARENT, context.dp(DualDexTheme.Spacing.compact)))
 
             val mappingRows = ControllerMappingSummary.rows(

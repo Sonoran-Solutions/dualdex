@@ -673,9 +673,9 @@ class DocsScreenView(
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(
-                context.dp(DualDexTheme.Spacing.section),
                 context.dp(DualDexTheme.Spacing.compact),
-                context.dp(DualDexTheme.Spacing.section),
+                context.dp(DualDexTheme.Spacing.compact),
+                context.dp(DualDexTheme.Spacing.compact),
                 context.dp(DualDexTheme.Spacing.compact)
             )
             setBackgroundColor(DualDexTheme.Color.surface)
@@ -685,6 +685,9 @@ class DocsScreenView(
             orientation = VERTICAL
             titleView = DualDexComponents.screenTitle(context, "Docs").apply {
                 textSize = DualDexTheme.Type.sectionTitle
+                isSingleLine = true
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
             }
             subtitleView = TextView(context).apply {
                 setTextColor(DualDexTheme.Color.textSecondary)
@@ -703,48 +706,43 @@ class DocsScreenView(
             gravity = Gravity.CENTER_VERTICAL
         }
 
-        backBtn = DualDexComponents.smallButton(context, "Back", DualDexButtonStyle.SECONDARY) {
+        fun iconButton(
+            glyph: String,
+            label: String,
+            style: DualDexButtonStyle = DualDexButtonStyle.SECONDARY,
+            onClick: () -> Unit
+        ): TextView {
+            val size = context.dp(DualDexTheme.Spacing.touchTarget)
+            val button = DualDexComponents.smallButton(context, glyph, style, onClick).apply {
+                contentDescription = label
+                gravity = Gravity.CENTER
+                setPadding(0, 0, 0, 0)
+                textSize = 18f
+            }
+            toolbar.addView(button, LayoutParams(size, size).apply {
+                if (toolbar.childCount > 0) marginStart = context.dp(DualDexTheme.Spacing.tight)
+            })
+            return button
+        }
+
+        backBtn = iconButton("←", "Back") {
             if (webView.canGoBack()) webView.goBack()
-        }.apply {
-            val lp = LayoutParams(LayoutParams.WRAP_CONTENT, context.dp(DualDexTheme.Spacing.touchTarget)).apply {
-                marginEnd = context.dp(DualDexTheme.Spacing.tight)
-            }
-            layoutParams = lp
         }
-        toolbar.addView(backBtn)
-
-        forwardBtn = DualDexComponents.smallButton(context, "Forward", DualDexButtonStyle.SECONDARY) {
+        forwardBtn = iconButton("→", "Forward") {
             if (webView.canGoForward()) webView.goForward()
-        }.apply {
-            val lp = LayoutParams(LayoutParams.WRAP_CONTENT, context.dp(DualDexTheme.Spacing.touchTarget)).apply {
-                marginEnd = context.dp(DualDexTheme.Spacing.tight)
-            }
-            layoutParams = lp
         }
-        toolbar.addView(forwardBtn)
-
-        reloadBtn = DualDexComponents.smallButton(context, "Reload", DualDexButtonStyle.SECONDARY) {
+        reloadBtn = iconButton("↻", "Reload documentation") {
             hideStatusBanner()
             if (!webView.url.isNullOrBlank()) webView.reload() else refreshUI()
-        }.apply {
-            val lp = LayoutParams(LayoutParams.WRAP_CONTENT, context.dp(DualDexTheme.Spacing.touchTarget)).apply {
-                marginEnd = context.dp(DualDexTheme.Spacing.tight)
-            }
-            layoutParams = lp
         }
-        toolbar.addView(reloadBtn)
-
-        browserBtn = DualDexComponents.smallButton(context, "Browser", DualDexButtonStyle.GHOST) {
+        browserBtn = iconButton("↗", "Open in external browser", DualDexButtonStyle.GHOST) {
             val docsUrl = DocsWebViewPolicy.normalizeDocsUrl(viewModel.activeProfile.value.docsUrl)
             if (docsUrl != null) {
                 openInExternalBrowser(docsUrl)
             } else {
                 showStatusBanner("Documentation link is unavailable or uses an unsupported scheme.", isError = true)
             }
-        }.apply {
-            layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, context.dp(DualDexTheme.Spacing.touchTarget))
         }
-        toolbar.addView(browserBtn)
 
         topBar.addView(toolbar)
         addView(topBar)

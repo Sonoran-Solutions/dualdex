@@ -3,6 +3,7 @@ package com.dualdex
 import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
@@ -19,6 +20,7 @@ import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.Window
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.TextView
@@ -32,12 +34,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
-import com.dualdex.adaptive.AdaptiveRootContainer
-import com.dualdex.adaptive.BackAction
-import com.dualdex.adaptive.BackNavigationPolicy
-import com.dualdex.adaptive.EdgeInsetsPx
-import com.dualdex.adaptive.HostArrangement
-import com.dualdex.adaptive.OverlayAutoPauseController
+import com.dualdex.adaptive.*
 import com.dualdex.calculator.DamageCalculator
 import com.dualdex.companion.CompanionPresentation
 import com.dualdex.companion.CompanionTab
@@ -62,6 +59,7 @@ import com.dualdex.emulator.SaveStateManager
 import com.dualdex.emulator.ShaderFilter
 import com.dualdex.emulator.SmartFastForward
 import com.dualdex.emulator.TouchOverlayView
+import com.dualdex.emulator.TouchUtilityAction
 import com.dualdex.emulator.storage.SaveBackupExporter
 import com.dualdex.emulator.storage.UserFacingErrorMapper
 import com.dualdex.romhack.ProfileLoader
@@ -71,6 +69,7 @@ import com.dualdex.romhack.RomHackProfile
 import com.dualdex.settings.RewindHotkey
 import com.dualdex.settings.SettingsManager
 import com.dualdex.settings.TriggerShortcutMode
+import com.dualdex.settings.toTouchControlsPreference
 import com.dualdex.settings.effectiveRewindHotkey
 import java.io.File
 import java.io.FileOutputStream
@@ -160,6 +159,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
      * first so held L2/R2 report `held = false` to their owners; the resets then clear anything left.
      */
     private fun releaseAllEmulationInputs() {
+        touchOverlay?.clearHeldState()
         inputRouter.clearTrackedKeys()
         emulatorView?.releaseAllInputs() // buttons, chords, touch, triggers
         l2PressTracker.reset()
@@ -175,6 +175,8 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         )
 
     private fun syncEffectiveRewindBinding(syncCoordinatorRewindFlag: Boolean = true) {
+        touchOverlay?.rewindAvailable = settingsManager.isRewindEnabled &&
+            LibretroCoreCoordinator.defaultInstance.raHardcorePolicy.mayUseRewind
         val effective = currentEffectiveRewindHotkey()
         emulatorView?.setRewindChordEnabled(effective == RewindHotkey.SELECT_L1)
         if (syncCoordinatorRewindFlag) {
@@ -519,6 +521,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
     private val windowFocus = DualWindowFocusTracker()
     private val overlayPause = OverlayAutoPauseController()
     private var exitDialog: AlertDialog? = null
+    private var stateMenuPaused = false
     private val companionDialogs = mutableSetOf<AlertDialog>()
     private val dialogActive get() = exitDialog != null || companionDialogs.isNotEmpty()
     private val dialogObserver: (AlertDialog, Boolean) -> Unit = { dialog, shown ->
@@ -528,12 +531,18 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
             dialog.setOnKeyListener { _, _, event -> inputRouter.onKeyEvent(event, InputOwnershipState.DIALOG) }
         } else {
             companionDialogs.remove(dialog)
+            // Quick Load opens a second, ROM-bound confirmation before dismissing the menu.
+            if (stateMenuPaused && companionDialogs.isEmpty()) {
+                stateMenuPaused = false
+                updateOverlayPause(resumeOnClose = false)
+                resumeIfAllowed()
+            }
         }
     }
     private var activityResumed = false
     @Volatile private var sessionPaused = false
 
-    private fun canRunLoop() = !sessionPaused && exitDialog == null && !isFinishing && !isDestroyed &&
+    private fun canRunLoop() = !sessionPaused && !stateMenuPaused && exitDialog == null && !isFinishing && !isDestroyed &&
         activityResumed
 
     private fun isGameInteractive() = canRunLoop() && !overlayPause.isPausedByOverlay &&
@@ -546,14 +555,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
             hasActiveRom = { viewModel.activeRomIdentity.value?.isValid == true },
             isModalSheetOpen = { adaptiveRoot?.sheetOpen == true },
             shortcut = { settingsManager.companionToggleShortcut },
-            onToggleCompanionOverlay = {
-                val root = adaptiveRoot
-                if (root != null && root.arrangement == HostArrangement.SINGLE_SCREEN_SPLIT) {
-                    setSheetOpen(!root.sheetOpen)
-                } else if (restoreBottomScreenBtn?.isShown == true) {
-                    restoreBottomScreenBtn?.performClick()
-                }
-            },
+            onToggleCompanionOverlay = ::toggleCompanion,
             onDismissModalOverlay = { setSheetOpen(false) },
             onDeviceDisconnected = ::releaseAllEmulationInputs
         )
@@ -563,30 +565,121 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
     private val deviceListener = object : DeviceManager.InputDeviceListener {
         override fun onInputDeviceAdded(deviceId: Int) = Unit
         override fun onInputDeviceChanged(deviceId: Int) = Unit
-        override fun onInputDeviceRemoved(deviceId: Int) = inputRouter.onInputDeviceRemoved(deviceId)
+        override fun onInputDeviceRemoved(deviceId: Int) {
+            inputRouter.onInputDeviceRemoved(deviceId)
+            resolveAdaptiveLayout()
+        }
     }
 
     private fun ownership(focus: View?) = InputOwnershipRouter.stateFor(
         focus, dialog = dialogActive, modal = overlayPause.isPausedByOverlay || adaptiveRoot?.sheetOpen == true
     )
 
-    // A second focused display can still deliver events here while the companion has a dialog.
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean =
-        inputRouter.onKeyEvent(event, ownership(currentFocus)) || (!dialogActive && super.dispatchKeyEvent(event))
+    private fun observeGamepad(event: KeyEvent) {
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 &&
+            InputOwnershipRouter.isTrueGamepadEvent(event.keyCode, event.source) && event.device?.isVirtual == false
+        ) recordInput(LastInputSource.GAMEPAD)
+    }
 
-    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean =
-        inputRouter.onGenericMotionEvent(event, ownership(currentFocus)) ||
+    private fun observeGamepad(event: MotionEvent) {
+        if (InputManager.isGamepadMotion(event.actionMasked, event.source) && event.device?.isVirtual == false) {
+            recordInput(LastInputSource.GAMEPAD)
+        }
+    }
+
+    // A second focused display can still deliver events here while the companion has a dialog.
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        observeGamepad(event)
+        return inputRouter.onKeyEvent(event, ownership(currentFocus)) || (!dialogActive && super.dispatchKeyEvent(event))
+    }
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        observeGamepad(event)
+        return inputRouter.onGenericMotionEvent(event, ownership(currentFocus)) ||
             (!dialogActive && super.dispatchGenericMotionEvent(event))
+    }
+
+    // Presentation dispatches directly to the router. Observe its window without consuming
+    // or forwarding a second copy of the event, including when focus is in a text field.
+    private fun observePresentationInput(window: Window) {
+        val original = window.callback ?: return
+        window.callback = object : Window.Callback by original {
+            override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+                observeGamepad(event)
+                return original.dispatchKeyEvent(event)
+            }
+
+            override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+                observeGamepad(event)
+                return original.dispatchGenericMotionEvent(event)
+            }
+        }
+    }
+
+    private fun recordInput(source: LastInputSource) {
+        if (session.lastInputSource == source) return
+        session.lastInputSource = source
+        resolveAdaptiveLayout()
+    }
+
+    private var topology: DisplayTopology = DisplayTopology.SingleWindow
+    private var railCollapsed = false
+
+    private fun toggleCompanion() {
+        val root = adaptiveRoot ?: return
+        when {
+            topology is DisplayTopology.ExternalCompanionDisplay -> {
+                if (restoreBottomScreenBtn?.isShown == true) restoreBottomScreenBtn?.performClick()
+            }
+            railCollapsed -> {
+                railCollapsed = false
+                resolveAdaptiveLayout()
+                if (root.resolved?.companionHostMode?.isModal == true) setSheetOpen(true)
+            }
+            root.resolved?.companionHostMode?.isModal == true -> setSheetOpen(!root.sheetOpen)
+            else -> {
+                railCollapsed = true
+                focusGame()
+                resolveAdaptiveLayout()
+            }
+        }
+    }
 
     private fun setSheetOpen(open: Boolean) {
+        if (adaptiveRoot?.sheetOpen == open) return
+        resolveAdaptiveLayout(open)
+    }
+
+    private fun resolveAdaptiveLayout(requestOpen: Boolean = adaptiveRoot?.sheetOpen == true) {
         val root = adaptiveRoot ?: return
-        if (root.sheetOpen == open) return
-        if (open) releaseAllEmulationInputs()
-        root.sheetOpen = open
-        if (open) {
-            root.localCompanionHost.requestFocus()
-        } else {
-            focusGame()
+        val bounds = if (root.measuredWidth > 0 && root.measuredHeight > 0) {
+            RectPx(0, 0, root.measuredWidth, root.measuredHeight)
+        } else WindowManagerCompat.currentWindowBounds(this).let { RectPx(0, 0, it.width(), it.height()) }
+        val overlay = root.touchControlsLayer
+        val preference = settingsManager.touchOverlayMode.toTouchControlsPreference()
+        val input = AdaptiveLayoutInput(
+            geometry = root.geometry(bounds),
+            topology = topology,
+            touch = TouchControlsState(preference, session.lastInputSource, overlay.hasCapableGamepad()),
+            core = CorePresentationSpec.GBA(settingsManager.isGameStatusBarEnabled).copy(
+                displayAspect = root.gamePaneHost.videoAspect
+            ),
+            layoutOverride = if (railCollapsed) UserLayoutOverride.GAME_FULLSCREEN else settingsManager.userLayoutOverride,
+            autoPauseOnModalFullSheet = settingsManager.isAutoPauseOnModalOverlayEnabled,
+            isModalSheetOpen = requestOpen
+        )
+        val layout = DisplayLayoutPolicy.resolve(input)
+        val open = requestOpen && layout.companionHostMode.isModal
+        val toggled = open != root.sheetOpen
+        if (toggled && open) releaseAllEmulationInputs()
+        root.applyLayout(layout, open, input)
+        val orientation = when (layout.orientationLock) {
+            OrientationPolicy.LOCK_LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+            OrientationPolicy.UNLOCKED_USER -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+        if (requestedOrientation != orientation) requestedOrientation = orientation
+        if (toggled) {
+            if (open) root.localCompanionHost.requestFocus() else focusGame()
         }
         updateOverlayPause()
     }
@@ -599,9 +692,9 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
 
     private fun updateOverlayPause(resumeOnClose: Boolean = true) {
         val open = adaptiveRoot?.sheetOpen == true
-        // The split companion currently expands across the entire game. Docked panes never cover it.
         val action = overlayPause.onOverlayStateChanged(
-            sheetOpen = open, obscuresOverHalfGame = open,
+            sheetOpen = open,
+            obscuresOverHalfGame = adaptiveRoot?.resolved?.modalSheetObscuresOverHalfGame == true,
             autoPauseEnabled = settingsManager.isAutoPauseOnModalOverlayEnabled,
             isGameRunning = canRunLoop() && viewModel.activeRomIdentity.value?.isValid == true
         )
@@ -617,7 +710,8 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
 
     private val layeredBack = object : OnBackPressedCallback(true) {
         override fun handleOnBackPressed() {
-            val screen = currentCompanionScreenView ?: companionPresentation?.companionScreenView
+            val screen = currentCompanionScreenView?.takeIf { adaptiveRoot?.localCompanionVisible == true }
+                ?: companionPresentation?.companionScreenView
             val action = BackNavigationPolicy.resolve(
                 // A Back forwarded by the presentation may arrive while the main dialog owns focus.
                 hasTransientPopup = exitDialog?.isShowing == true,
@@ -816,6 +910,10 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                 }
             }
 
+            lifecycleScope.launch {
+                viewModel.isInBattle.collect { adaptiveRoot?.setBattle(it) }
+            }
+
             // Re-apply the remembered speed step whenever the active ROM changes.
             lifecycleScope.launch {
                 viewModel.activeRomIdentity.collect { id ->
@@ -824,7 +922,9 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                     }
                     updateOverlayPause()
                     val valid = id?.takeIf { it.isValid }
-                    emulatorView?.setSpeedMultiplier(settingsManager.romSpeed(valid?.storageKey))
+                    val speed = settingsManager.romSpeed(valid?.storageKey)
+                    emulatorView?.setSpeedMultiplier(speed)
+                    touchOverlay?.fastForwardActive = speed > 1
                     // Rebinds here, not in handleSelectedRom, so a switch that finished during or
                     // across a recreation still reaches this activity's surface and companion.
                     emulatorView?.smartFastForward = valid?.let { createSmartFastForward(it, viewModel.activeGameId.value) }
@@ -1077,6 +1177,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                 when (chord.id) {
                     InputManager.CHORD_TOGGLE_FAST_FORWARD -> post {
                         val speed = toggleFastForward()
+                        touchOverlay?.fastForwardActive = speed > 1
                         Toast.makeText(this@MainActivity, "Speed ${speed}x", Toast.LENGTH_SHORT).show()
                     }
                     InputManager.CHORD_REWIND -> post {
@@ -1092,15 +1193,25 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         val overlay = TouchOverlayView(this) { mask ->
             if (!dialogActive && !overlayPause.isPausedByOverlay && adaptiveRoot?.sheetOpen != true) emu.setTouchMask(mask)
         }.apply {
-            mode = settingsManager.touchOverlayMode
+            managedVisibility = true
+            onUtilityAction = ::onTouchUtility
+            onGamepadCapabilityChanged = { resolveAdaptiveLayout() }
+            fastForwardActive = emu.getSpeedMultiplier() > 1
         }
         touchOverlay = overlay
+        syncTouchSettings()
         val frame = GameFrameLayout(this, viewModel, settingsManager).apply { setGameView(emu) }
         gameFrameLayout = frame
-        emu.onVideoGeometryChanged = { geometry -> frame.videoAspect = geometry.displayAspect }
+        emu.onVideoGeometryChanged = { geometry ->
+            frame.videoAspect = geometry.displayAspect
+            resolveAdaptiveLayout()
+        }
         return AdaptiveRootContainer(this, frame, overlay).also { root ->
             adaptiveRoot = root
             root.onGameTouch = ::focusGame
+            root.onToggle = ::toggleCompanion
+            root.onRecoverTouch = { recordInput(LastInputSource.TOUCH) }
+            root.onGeometryChanged = { resolveAdaptiveLayout() }
             ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
                 fun edges(types: Int) = insets.getInsets(types).let { EdgeInsetsPx(it.left, it.top, it.right, it.bottom) }
                 val render = WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
@@ -1146,11 +1257,64 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
     /** Explicit speed step: applied now and remembered for this ROM (and as the global default). */
     private fun applySpeedStep(speed: Int) {
         emulatorView?.setSpeedMultiplier(speed)
+        touchOverlay?.fastForwardActive = speed > 1
         settingsManager.setRomSpeed(viewModel.activeRomIdentity.value?.takeIf { it.isValid }?.storageKey, speed)
+    }
+
+    private fun syncTouchSettings() {
+        touchOverlay?.apply {
+            mode = settingsManager.touchOverlayMode
+            utilityOnlyMode = mode.toTouchControlsPreference() == TouchControlsPreference.HYBRID_UTILITY_ONLY
+            controlsScale = settingsManager.touchControlsScale
+            controlsOpacity = settingsManager.touchControlsOpacity
+        }
+    }
+
+    private fun onTouchUtility(action: TouchUtilityAction) {
+        if (dialogActive || adaptiveRoot?.sheetOpen == true) return
+        when (action) {
+            TouchUtilityAction.COMPANION -> toggleCompanion()
+            TouchUtilityAction.FAST_FORWARD -> emulatorView?.toggleFastForward()?.let(::applySpeedStep)
+            TouchUtilityAction.REWIND -> triggerRewindShortcut()
+            TouchUtilityAction.PAUSE_SAVE -> showStateMenu()
+        }
+    }
+
+    private fun showStateMenu() {
+        val root = adaptiveRoot ?: return
+        val identity = viewModel.activeRomIdentity.value?.takeIf { it.isValid }
+        fun current() = identity != null && identity == viewModel.activeRomIdentity.value &&
+            CoreOwner.process.isOwner(session.coreOwnerToken)
+        val companion = "Open Full Companion"
+        val items = if (identity == null) arrayOf(companion) else arrayOf("Quick Save", "Quick Load", companion)
+        DualDexComponents.showDialog(
+            AlertDialog.Builder(this).setTitle("Save / Load")
+                .setItems(items) { _, index ->
+                    when (items[index]) {
+                        companion -> when {
+                            railCollapsed || root.resolved?.companionHostMode?.isModal == true -> toggleCompanion()
+                            topology is DisplayTopology.ExternalCompanionDisplay -> setupDisplays()
+                            else -> root.localCompanionHost.requestFocus()
+                        }
+                        "Quick Save" -> if (current()) quickStateShortcut(save = true)
+                        "Quick Load" -> DualDexComponents.confirm(
+                            this, "Quick Load?", "Replace current progress with the quick save?",
+                            "Load", owner = root, isCurrent = ::current
+                        ) { quickStateShortcut(save = false) }
+                    }
+                }
+                .setNegativeButton("Cancel", null),
+            owner = root
+        )
+        if (current() && canRunLoop()) {
+            stateMenuPaused = true
+            emulatorView?.pauseEmulationLoop()
+        }
     }
 
     /** Tokens are read at view construction, so a style change rebuilds the companion shell. */
     private fun rebuildCompanionForStyleChange() {
+        adaptiveRoot?.refreshChrome()
         val presentation = companionPresentation
         if (presentation?.isShowing == true) {
             presentation.rebuildContent()
@@ -1160,7 +1324,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         }
     }
 
-    /** Releases the split-screen companion (and its cached docs WebView) before it is replaced or dropped. */
+    /** Releases the local companion (and its cached docs WebView) before it is replaced or dropped. */
     private fun releaseLocalCompanionView() {
         val view = currentCompanionScreenView ?: return
         currentCompanionScreenView = null
@@ -1213,6 +1377,10 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         }
         if (displaysById.isEmpty()) return null
 
+        // Some dual-panel firmware omits the presentation category on the internal screen.
+        val device = "${Build.MANUFACTURER} ${Build.BRAND} ${Build.MODEL}".lowercase()
+        val handheld = ("ayn" in device && "thor" in device) ||
+            ("ayaneo" in device && "pocketds" in device.replace(" ", ""))
         val descriptors = displaysById.values.map { d ->
             val (widthPx, heightPx) = readDisplaySizePx(d)
             DisplayDescriptor(
@@ -1220,13 +1388,18 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                 isPresentationCategory = d.displayId in presentationIds,
                 isDefaultDisplay = d.displayId == Display.DEFAULT_DISPLAY,
                 widthPx = widthPx,
-                heightPx = heightPx
+                heightPx = heightPx,
+                isBuiltInDisplay = DisplaySelectionPolicy.isLikelyBuiltInSecondaryDisplay(
+                    d.displayId, d.displayId == Display.DEFAULT_DISPLAY,
+                    d.displayId in presentationIds || handheld, d.flags, d.name
+                )
             )
         }
 
         val selected = DisplaySelectionPolicy.selectCompanionDisplay(
             hostDisplayId = currentHostDisplayId(),
-            allDisplays = descriptors
+            allDisplays = descriptors,
+            externalMonitorRole = settingsManager.externalMonitorRole
         ) ?: return null
 
         return displaysById[selected.displayId]
@@ -1237,22 +1410,15 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         val root = adaptiveRoot ?: return
         val companionDisplay = resolveCompanionDisplay(displayManager)
         if (companionDisplay == null) {
-            setupSplitScreen()
+            setupLocalCompanion()
             return
         }
-        // Dual-screen mode (AYN Thor, AYANEO Pocket DS, or other multi-display handheld)
-        Log.i(
-            "DualDex",
-            "Dual-screen detected (host display=${currentHostDisplayId()}). Attaching CompanionPresentation to display ${companionDisplay.displayId}."
-        )
-        releaseLocalCompanionView()
-        setSheetOpen(false)
-        root.arrangement = HostArrangement.EXTERNAL_PRESENTATION
         val current = companionPresentation
         if (current?.isShowing == true && current.display?.displayId == companionDisplay.displayId) {
             // An unrelated display came or went: keep the companion that is already showing.
             if (restoreBottomScreenBtn == null) installRestoreButton(root)
             restoreBottomScreenBtn?.visibility = View.GONE
+            resolveAdaptiveLayout()
             return
         }
         installRestoreButton(root)
@@ -1263,6 +1429,9 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
     private fun installRestoreButton(root: AdaptiveRootContainer) {
         val restoreBtn = TextView(this).apply {
             text = "📱 Restore Companion"
+            minimumHeight = dpToPx(48)
+            gravity = Gravity.CENTER
+            isFocusable = true
             setTextColor(Color.WHITE)
             textSize = 12f
             typeface = Typeface.DEFAULT_BOLD
@@ -1286,23 +1455,27 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                 val targetDisplay = resolveCompanionDisplay(displayManager)
                 if (targetDisplay != null) {
                     showPresentation(targetDisplay)
-                    Toast.makeText(this@MainActivity, "Restored companion screen", Toast.LENGTH_SHORT).show()
+                    if (companionPresentation?.isShowing == true) {
+                        Toast.makeText(this@MainActivity, "Restored companion screen", Toast.LENGTH_SHORT).show()
+                    }
                 } else {
                     Toast.makeText(this@MainActivity, "Secondary display not found", Toast.LENGTH_SHORT).show()
                 }
             }
         }
+        restoreBottomScreenBtn?.let { root.floatingChromeLayer.removeView(it) }
         restoreBottomScreenBtn = restoreBtn
-        root.floatingChromeLayer.removeAllViews()
         root.floatingChromeLayer.addView(restoreBtn)
     }
 
-    private fun setupSplitScreen() {
+    private fun setupLocalCompanion() {
         val root = adaptiveRoot ?: return
-        Log.i("DualDex", "Running in split-screen fallback mode.")
-        releaseLocalCompanionView()
+        topology = DisplayTopology.SingleWindow
+        companionPresentation?.dismiss()
+        companionPresentation = null
         restoreBottomScreenBtn?.visibility = View.GONE
-        root.arrangement = HostArrangement.SINGLE_SCREEN_SPLIT
+        resolveAdaptiveLayout()
+        if (currentCompanionScreenView != null) return
 
         val companionView = CompanionScreenView(
             context = this,
@@ -1330,7 +1503,10 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                 emulatorView?.setStretchToFit(stretch)
             },
             onChooseSavesFolderRequested = { chooseSavesFolderLauncher.launch(null) },
-            onVisualStyleChanged = ::rebuildCompanionForStyleChange
+            onVisualStyleChanged = ::rebuildCompanionForStyleChange,
+            onCloseOrCollapseRequested = {
+                if (root.localCompanionVisible) toggleCompanion()
+            }
         )
         currentCompanionScreenView = companionView
         root.setLocalCompanionView(companionView)
@@ -1375,41 +1551,38 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                 setOnDismissListener {
                     runOnUiThread {
                         // A replaced presentation reports its dismissal after the new one is up.
-                        if (companionPresentation?.isShowing != true) {
+                        if (topology is DisplayTopology.ExternalCompanionDisplay && companionPresentation?.isShowing != true) {
                             restoreBottomScreenBtn?.visibility = View.VISIBLE
                         }
                     }
                 }
                 show()
+                window?.let(::observePresentationInput)
             }
             restoreBottomScreenBtn?.visibility = View.GONE
         } catch (e: Throwable) {
-            Log.e("DualDex", "Error showing CompanionPresentation: ${e.message}, falling back to split screen", e)
+            Log.e("DualDex", "Error showing CompanionPresentation: ${e.message}, falling back to local companion", e)
             restoreBottomScreenBtn?.visibility = View.VISIBLE
-            setupSplitScreen()
+            setupLocalCompanion()
+            return
         }
+        // Only commit the topology after show succeeds. A rejected display must not evict Docs.
+        topology = DisplayTopology.ExternalCompanionDisplay(display.displayId)
+        railCollapsed = false
+        resolveAdaptiveLayout()
+        releaseLocalCompanionView()
     }
 
     override fun onDisplayAdded(displayId: Int) {
         setupDisplays()
     }
 
-    override fun onDisplayRemoved(displayId: Int) {
-        if (companionPresentation?.display?.displayId == displayId) {
-            companionPresentation?.dismiss()
-            companionPresentation = null
-            setupDisplays()
-        }
-    }
+    override fun onDisplayRemoved(displayId: Int) = setupDisplays()
 
     override fun onDisplayChanged(displayId: Int) {
-        if (resolveCompanionDisplay(displayManager) != null) {
-            if (companionPresentation?.isShowing != true) {
-                runOnUiThread {
-                    restoreBottomScreenBtn?.visibility = View.VISIBLE
-                }
-            }
-        }
+        val target = resolveCompanionDisplay(displayManager)?.displayId
+        if (target != (topology as? DisplayTopology.ExternalCompanionDisplay)?.displayId) setupDisplays()
+        else resolveAdaptiveLayout()
     }
 
     /**
@@ -1425,17 +1598,22 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
             oldUiMode = lastAppliedUiModeNight,
             newUiMode = newConfig.uiMode
         )
-        if (!delta.requiresChromeRebuild) return
+        if (!delta.requiresChromeRebuild) {
+            resolveAdaptiveLayout()
+            return
+        }
         lastAppliedDensityDpi = newConfig.densityDpi
         lastAppliedUiModeNight = ConfigChangeDelta.nightBits(newConfig.uiMode)
         val root = adaptiveRoot ?: return
         gameFrameLayout?.refreshDensityMetrics()
-        touchOverlay?.invalidateGeometry()
-        if (root.arrangement == HostArrangement.EXTERNAL_PRESENTATION) {
+        root.refreshChrome()
+        resolveAdaptiveLayout()
+        if (topology is DisplayTopology.ExternalCompanionDisplay) {
             // The presentation lives on another display with its own metrics; leave it alone.
             installRestoreButton(root)
         } else if (currentCompanionScreenView != null) {
-            setupSplitScreen()
+            releaseLocalCompanionView()
+            setupLocalCompanion()
         }
     }
 
@@ -1488,7 +1666,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         resumeIfAllowed()
         com.dualdex.library.AppUpdater.onHostResume(this)
 
-        if (resolveCompanionDisplay(displayManager) != null) {
+        if (topology is DisplayTopology.ExternalCompanionDisplay) {
             if (companionPresentation?.isShowing != true) {
                 restoreBottomScreenBtn?.visibility = View.VISIBLE
             } else {
@@ -1497,11 +1675,12 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         }
     }
 
-    private val inputPrefsListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
-        updateOverlayPause()
+    private val inputPrefsListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == SettingsManager.KEY_LAYOUT_OVERRIDE || key == null) railCollapsed = false
+        syncTouchSettings()
+        if (key == SettingsManager.KEY_MONITOR_ROLE || key == null) setupDisplays() else resolveAdaptiveLayout()
         emulatorView?.setSwapAB(settingsManager.swapAB)
         syncEffectiveRewindBinding(syncCoordinatorRewindFlag = true)
-        touchOverlay?.mode = settingsManager.touchOverlayMode
         if (settingsManager.triggerShortcutMode != TriggerShortcutMode.HOLD_SPEED) {
             if (l2PressTracker.activeAction == L2PressAction.HOLD_SPEED) {
                 l2PressTracker.reset()

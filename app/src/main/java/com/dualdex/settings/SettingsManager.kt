@@ -2,13 +2,23 @@ package com.dualdex.settings
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.dualdex.adaptive.ExternalMonitorRole
+import com.dualdex.adaptive.TouchControlsPreference
+import com.dualdex.adaptive.UserLayoutOverride
 import com.dualdex.companion.ui.CompanionVisualStyle
 import com.dualdex.emulator.InputManager
 import com.dualdex.emulator.ShaderFilter
 import com.dualdex.retroachievements.RaHardcorePolicy
 
 /** When the on-screen touch controls are shown (#153). */
-enum class TouchOverlayMode(val label: String) { AUTO("Auto"), ALWAYS("Always"), NEVER("Never") }
+enum class TouchOverlayMode(val label: String) { AUTO("Auto"), ALWAYS("Always"), NEVER("Never"), HYBRID("Utility Only") }
+
+fun TouchOverlayMode.toTouchControlsPreference() = when (this) {
+    TouchOverlayMode.AUTO -> TouchControlsPreference.AUTO_LAST_INPUT
+    TouchOverlayMode.ALWAYS -> TouchControlsPreference.ALWAYS
+    TouchOverlayMode.NEVER -> TouchControlsPreference.CONTROLLER_ONLY
+    TouchOverlayMode.HYBRID -> TouchControlsPreference.HYBRID_UTILITY_ONLY
+}
 
 enum class CompanionToggleShortcut { L3, R3, OFF }
 
@@ -192,6 +202,37 @@ open class SettingsManager(private val prefs: SharedPreferences) {
             return CompanionToggleShortcut.values().firstOrNull { it.name == stored } ?: CompanionToggleShortcut.L3
         }
         set(value) = editIfWritable { putString(KEY_COMPANION_SHORTCUT, value.name) }
+
+    var externalMonitorRole: ExternalMonitorRole
+        get() = ExternalMonitorRole.entries.firstOrNull { it.name == prefs.getString(KEY_MONITOR_ROLE, null) }
+            ?: ExternalMonitorRole.COMPANION
+        set(value) = editIfWritable { putString(KEY_MONITOR_ROLE, value.name) }
+
+    var userLayoutOverride: UserLayoutOverride
+        get() = UserLayoutOverride.entries.firstOrNull { it.name == prefs.getString(KEY_LAYOUT_OVERRIDE, null) }
+            ?: UserLayoutOverride.AUTO
+        set(value) = editIfWritable { putString(KEY_LAYOUT_OVERRIDE, value.name) }
+
+    private fun Float.asScale() = if (isNaN()) 1f else coerceIn(0.80f, 1.25f)
+    private fun Float.asOpacity() = if (isNaN()) 0.55f else coerceIn(0.25f, 0.90f)
+
+    var touchControlsScale: Float
+        get() = prefs.getFloat(KEY_TOUCH_SCALE, 1f).asScale()
+        set(value) = editIfWritable { putFloat(KEY_TOUCH_SCALE, value.asScale()) }
+
+    var touchControlsOpacity: Float
+        get() = prefs.getFloat(KEY_TOUCH_OPACITY, 0.55f).asOpacity()
+        set(value) = editIfWritable { putFloat(KEY_TOUCH_OPACITY, value.asOpacity()) }
+
+    fun resetAdaptiveDefaults() = editIfWritable {
+        remove(KEY_LAYOUT_OVERRIDE)
+        remove(KEY_MONITOR_ROLE)
+        remove(KEY_TOUCH_OVERLAY)
+        remove(KEY_TOUCH_SCALE)
+        remove(KEY_TOUCH_OPACITY)
+        remove(KEY_COMPANION_SHORTCUT)
+        remove(KEY_AUTO_PAUSE_MODAL)
+    }
 
     var touchOverlayMode: TouchOverlayMode
         get() = TouchOverlayMode.values().firstOrNull { it.name == prefs.getString(KEY_TOUCH_OVERLAY, null) }
@@ -421,6 +462,10 @@ open class SettingsManager(private val prefs: SharedPreferences) {
         private const val KEY_SWAP_AB_MIGRATED = "key_swap_ab_device_default_applied"
         private const val KEY_AUTO_PAUSE_MODAL = "auto_pause_modal_overlay"
         private const val KEY_COMPANION_SHORTCUT = "companion_toggle_shortcut"
+        const val KEY_MONITOR_ROLE = "external_monitor_role"
+        const val KEY_LAYOUT_OVERRIDE = "adaptive_layout_override"
+        private const val KEY_TOUCH_SCALE = "touch_controls_scale"
+        private const val KEY_TOUCH_OPACITY = "touch_controls_opacity"
         private const val KEY_TOUCH_OVERLAY = "key_touch_overlay_mode"
         private const val KEY_ROM_SPEED_PREFIX = "key_rom_speed_"
         private const val KEY_TRIGGER_MODE = "key_trigger_shortcut_mode"

@@ -1,11 +1,49 @@
 package com.dualdex
 
+import com.dualdex.adaptive.ExternalMonitorRole
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
 class DisplaySelectionPolicyTest {
+
+    @Test
+    fun builtInPanelWinsEvenWithMonitorAndGameRole() {
+        val panel = DisplayDescriptor(1, true, false, 1240, 1080, isBuiltInDisplay = true)
+        val monitor = DisplayDescriptor(2, true, false, 1920, 1080)
+        for (role in ExternalMonitorRole.entries) {
+            assertEquals(panel, DisplaySelectionPolicy.selectCompanionDisplay(0, listOf(monitor, panel), role))
+        }
+    }
+
+    @Test
+    fun monitorOnlyHostsCompanionWhenRequested() {
+        val monitor = DisplayDescriptor(1, true, false, 1920, 1080)
+        val displays = listOf(monitor)
+        assertEquals(monitor, DisplaySelectionPolicy.selectCompanionDisplay(0, displays, ExternalMonitorRole.COMPANION))
+        assertNull(DisplaySelectionPolicy.selectCompanionDisplay(0, displays, ExternalMonitorRole.GAME))
+        assertNull(DisplaySelectionPolicy.selectCompanionDisplay(1, displays, ExternalMonitorRole.COMPANION))
+    }
+
+    @Test
+    fun panelClassificationRejectsExternalTransportsAndVirtualDisplays() {
+        fun panel(name: String?, id: Int = 1, default: Boolean = false, presentation: Boolean = true, flags: Int = 8) =
+            DisplaySelectionPolicy.isLikelyBuiltInSecondaryDisplay(id, default, presentation, flags, name)
+        assertTrue(panel("Built-in Screen"))
+        assertTrue(panel("Pocket DS lower panel"))
+        assertTrue(panel(null))
+        assertFalse(panel("Panel", id = 2))
+        assertFalse(panel("Panel", default = true))
+        assertFalse(panel("Panel", presentation = false))
+        assertFalse(panel("Panel", flags = 4))
+        for (name in listOf("hdmi 1", "DisplayPort", "DP-1", "USB-C", "Samsung DeX", "Wireless",
+            "Wi-Fi", "Cast", "Virtual", "Overlay", "ScreenRecorder", "Miracast")) {
+            assertFalse(name, panel(name))
+        }
+    }
 
     @Test
     fun aynThor_hostOnDisplay0_selectsPresentationDisplay1() {

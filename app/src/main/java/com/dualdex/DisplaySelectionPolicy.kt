@@ -1,5 +1,9 @@
 package com.dualdex
 
+import com.dualdex.adaptive.DisplayLayoutPolicy
+import com.dualdex.adaptive.DisplayTopology
+import com.dualdex.adaptive.ExternalMonitorRole
+
 /**
  * Pure JVM snapshot of an Android logical display used for companion display routing
  * and privacy-safe diagnostics reporting.
@@ -9,7 +13,8 @@ data class DisplayDescriptor(
     val isPresentationCategory: Boolean,
     val isDefaultDisplay: Boolean,
     val widthPx: Int,
-    val heightPx: Int
+    val heightPx: Int,
+    val isBuiltInDisplay: Boolean = false
 )
 
 /**
@@ -21,6 +26,32 @@ data class DisplayDescriptor(
  * `DISPLAY_CATEGORY_PRESENTATION`.
  */
 object DisplaySelectionPolicy {
+    private val externalName = Regex(
+        "HDMI|Display[ -]?Port|DP-|USB|Wireless|Wi-Fi|WiFi|Cast|DeX|Virtual|Overlay|Screen ?Recorder|Miracast|External",
+        RegexOption.IGNORE_CASE
+    )
+
+    // A presentation flag alone also describes HDMI. Reject private virtual displays and
+    // named external transports before applying the handheld panel convention.
+    fun isLikelyBuiltInSecondaryDisplay(
+        displayId: Int, isDefaultDisplay: Boolean, isPresentationCategory: Boolean,
+        flags: Int, name: String?
+    ): Boolean = displayId == 1 && !isDefaultDisplay && isPresentationCategory &&
+        (flags and 0x4) == 0 && !externalName.containsMatchIn(name.orEmpty()) // Display.FLAG_PRIVATE
+
+    fun selectCompanionDisplay(
+        hostDisplayId: Int,
+        allDisplays: List<DisplayDescriptor>,
+        externalMonitorRole: ExternalMonitorRole
+    ): DisplayDescriptor? {
+        val candidate = selectCompanionDisplay(hostDisplayId, allDisplays.filter { it.isBuiltInDisplay })
+            ?: selectCompanionDisplay(hostDisplayId, allDisplays)
+        val topology = DisplayLayoutPolicy.resolveTopology(
+            candidate?.displayId, candidate?.isBuiltInDisplay == true, externalMonitorRole
+        )
+        return if (topology is DisplayTopology.ExternalCompanionDisplay) candidate else null
+    }
+
 
     /**
      * Selects the best companion display for a given [hostDisplayId] from [allDisplays],

@@ -7,6 +7,7 @@ import androidx.documentfile.provider.DocumentFile
 import com.dualdex.romhack.ProfileLoader
 import com.dualdex.romhack.RomCompatibility
 import com.dualdex.romhack.RomHackDetector
+import com.dualdex.romhack.RomHackProfile
 import com.dualdex.settings.SettingsManager
 import com.dualdex.system.SystemDescriptor
 import com.dualdex.system.SystemId
@@ -107,22 +108,22 @@ object PatchFlow {
                 ?: return Status.Failed("No base ROM matched ${header.sourceSize} bytes and CRC32 %08x.".format(header.sourceCrc32))
             // The patched ROM keeps the matched base ROM's system, so a .gbc base never becomes a .gba.
             val extension = SystemDescriptor.canonicalExtensionFor(match.entry.name, SystemId.GBA)
+            val outputStem = normalizeOutputStem(stem, extension)
             val result = when (val outcome = RomPatcher.apply(match.bytes, spoolFile)) {
                 is PatchOutcome.Failure -> return Status.Failed(outcome.reason)
                 is PatchOutcome.Success -> outcome
             }
-            val compatibility = RomHackDetector.detectCompatibilityFromBytes(
-                headerBytes = result.outputBytes,
+            val compatibility = detectPatchedCompatibility(
+                outputBytes = result.outputBytes,
                 sha256 = result.sha256,
-                profiles = ProfileLoader.loadProfilesFromAssets(context),
-                fileName = "$stem.$extension",
-                romLength = result.outputBytes.size.toLong()
-            )
-            val linkedOutput = saveToFolder(context, root, stem, result.outputBytes, extension)
+                stem = outputStem,
+                extension = extension
+            ) { ProfileLoader.loadProfilesFromAssets(context) }
+            val linkedOutput = saveToFolder(context, root, outputStem, result.outputBytes, extension)
             if (linkedOutput != null) {
                 return Status.Saved(linkedOutput.first, linkedOutput.second, folder, compatibility, nextSaveId.incrementAndGet())
             }
-            val output = savePrivately(context, stem, result.outputBytes, extension)
+            val output = savePrivately(context, outputStem, result.outputBytes, extension)
             return Status.Saved(Uri.fromFile(output), output.name, null, compatibility, nextSaveId.incrementAndGet())
         } finally {
             spoolFile.delete()
@@ -171,6 +172,44 @@ object PatchFlow {
         } finally {
             if (!spooled) temporary.delete()
         }
+    }
+
+    /**
+     * Compatibility of a patched ROM. Profiles and the 0xA0 header heuristics describe GBA
+     * cartridges only, so any other system is [RomCompatibility.unsupported] without loading or
+     * consulting a profile.
+     */
+    internal fun detectPatchedCompatibility(
+        outputBytes: ByteArray,
+        sha256: String,
+        stem: String,
+        extension: String,
+        loadProfiles: () -> List<RomHackProfile>
+    ): RomCompatibility {
+        val ext = normalizedExtension(extension)
+        if (ext != SystemDescriptor.forSystem(SystemId.GBA).canonicalExtension) {
+            return RomCompatibility.unsupported(sha256 = sha256)
+        }
+        return RomHackDetector.detectCompatibilityFromBytes(
+            headerBytes = outputBytes,
+            sha256 = sha256,
+            profiles = loadProfiles(),
+            fileName = "$stem.$ext",
+            romLength = outputBytes.size.toLong()
+        )
+    }
+
+    /**
+     * Drops a trailing ROM extension of the output's own system from a patch-derived stem
+     * (`PolishedCrystal.gbc.bps` -> `PolishedCrystal`, not `PolishedCrystal.gbc.gbc`). The stem is
+     * kept as is when nothing would remain.
+     */
+    internal fun normalizeOutputStem(rawStem: String, extension: String): String {
+        val dot = rawStem.lastIndexOf('.')
+        if (dot <= 0) return rawStem
+        val trailing = SystemDescriptor.fromExtension(rawStem.substring(dot + 1)) ?: return rawStem
+        if (trailing.canonicalExtension != normalizedExtension(extension)) return rawStem
+        return rawStem.substring(0, dot).trim(' ', '.').ifEmpty { rawStem }
     }
 
     /** Canonical extension for a known ROM [extension]; anything unrecognized falls back to GBA. */
@@ -240,7 +279,9 @@ object PatchFlow {
             target.writeAll(staged.uriString, bytes)
             val renamed = target.renameDocument(staged.uriString, finalTargetName) ?: return null
             val actualFinalName = renamed.name?.takeIf {
-                it.endsWith(".$normalizedExt", ignoreCase = true) && !isStagingFileName(it)
+                !it.startsWith(".") &&
+                    SystemDescriptor.fromFilename(it)?.canonicalExtension == normalizedExt &&
+                    !isStagingFileName(it)
             } ?: run {
                 if (renamed.uriString !in existingUris) {
                     runCatching { target.deleteDocument(renamed.uriString) }

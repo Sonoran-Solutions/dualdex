@@ -1,6 +1,8 @@
 package com.dualdex.library
 
+import com.dualdex.romhack.ProfileLoader
 import com.dualdex.romhack.RomCompatibilityStatus
+import com.dualdex.romhack.RomHackProfile
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -28,7 +30,9 @@ class PatchFlowTest {
         val initialEntries: MutableMap<String, Pair<String, ByteArray>> = linkedMapOf(),
         var forcedCreateName: String? = null,
         var failWrite: Boolean = false,
-        var renameMode: RenameMode = RenameMode.SUCCEED
+        var renameMode: RenameMode = RenameMode.SUCCEED,
+        /** When set, a successful rename reports this provider-chosen name instead of the requested one. */
+        var forcedRenameName: String? = null
     ) : SafDocumentTarget {
         enum class RenameMode { SUCCEED, RETURN_NULL, THROW_UNSUPPORTED, RETURN_NON_GBA }
 
@@ -70,8 +74,9 @@ class PatchFlowTest {
                 RenameMode.SUCCEED -> {
                     val newUri = "content://saf/published_${nextId++}"
                     val data = entries.remove(uriString)?.second ?: ByteArray(0)
-                    entries[newUri] = targetName to data
-                    StagedDocument(newUri, targetName)
+                    val actualName = forcedRenameName ?: targetName
+                    entries[newUri] = actualName to data
+                    StagedDocument(newUri, actualName)
                 }
             }
         }
@@ -197,6 +202,78 @@ class PatchFlowTest {
             assertTrue(target.entries.isEmpty())
         }
     }
+
+    @Test
+    fun safPublicationRejectsHiddenDotfileRenames() {
+        for ((extension, forcedName) in listOf(
+            "gbc" to ".gbc", "gbc" to ".Hack.gbc", "gba" to ".Hack.gba", "gb" to ".gb"
+        )) {
+            val target = FakeSafTarget(forcedRenameName = forcedName)
+            assertNull(
+                "$forcedName as $extension",
+                PatchFlow.publishStagedDocument(target, "Hack", byteArrayOf(1, 2), uniqueToken = "dot", extension = extension)
+            )
+            assertTrue("$forcedName must be deleted", target.entries.isEmpty())
+            assertTrue(target.calls.any { it.startsWith("delete:content://saf/published_") })
+        }
+
+        // A provider-chosen visible name of the same system is still accepted.
+        val accepted = FakeSafTarget(forcedRenameName = "Hack (renamed).gbc")
+        val published = requireNotNull(
+            PatchFlow.publishStagedDocument(accepted, "Hack", byteArrayOf(1), uniqueToken = "ok", extension = "gbc")
+        )
+        assertEquals("Hack (renamed).gbc", published.name)
+        // ...but a visible name of another system is not.
+        val otherSystem = FakeSafTarget(forcedRenameName = "Hack.gba")
+        assertNull(PatchFlow.publishStagedDocument(otherSystem, "Hack", byteArrayOf(1), uniqueToken = "x", extension = "gbc"))
+        assertTrue(otherSystem.entries.isEmpty())
+    }
+
+    @Test
+    fun normalizeOutputStemDropsARedundantSameSystemExtension() {
+        assertEquals("PolishedCrystal", PatchFlow.normalizeOutputStem("PolishedCrystal.gbc", "gbc"))
+        assertEquals("PolishedCrystal", PatchFlow.normalizeOutputStem("PolishedCrystal.GBC", "gbc"))
+        assertEquals("Red Hack", PatchFlow.normalizeOutputStem("Red Hack.sgb", "gb"))
+        assertEquals("Emerald Hack", PatchFlow.normalizeOutputStem("Emerald Hack.gba", "gba"))
+        assertEquals("Pokemon.Crystal", PatchFlow.normalizeOutputStem("Pokemon.Crystal.gbc", "gbc"))
+        // Another system's extension, a non-ROM suffix, or nothing left keeps the stem as is.
+        assertEquals("Crystal.gba", PatchFlow.normalizeOutputStem("Crystal.gba", "gbc"))
+        assertEquals("Hack v1.2", PatchFlow.normalizeOutputStem("Hack v1.2", "gba"))
+        assertEquals("gbc", PatchFlow.normalizeOutputStem("gbc", "gbc"))
+        assertEquals("Patched ROM", PatchFlow.normalizeOutputStem("Patched ROM", "gbc"))
+        assertEquals("PolishedCrystal.gbc", PatchFlow.outputNames(PatchFlow.normalizeOutputStem("PolishedCrystal.gbc", "gbc"), "gbc").first())
+    }
+
+    @Test
+    fun patchedCompatibilityUsesTheGbaDetectorOnlyForGbaOutput() {
+        val profiles = ProfileLoader.loadAllProfiles(File(repositoryRoot(), "app/src/main/assets/profiles"))
+        val bytes = ByteArray(0x200).also { rom ->
+            "POKEMON FIRE".toByteArray(Charsets.US_ASCII).copyInto(rom, 0xA0)
+            "BPRE".toByteArray(Charsets.US_ASCII).copyInto(rom, 0xAC)
+        }
+        val sha = "cd".repeat(32)
+
+        // Control: the same bytes and name as a GBA ROM are recognized by the GBA detector.
+        val asGba = PatchFlow.detectPatchedCompatibility(bytes, sha, "Pokemon Unbound", "gba") { profiles }
+        assertTrue(asGba.status != RomCompatibilityStatus.UNSUPPORTED)
+
+        for (extension in listOf("gb", "gbc", "nds")) {
+            var loaded = false
+            val result = PatchFlow.detectPatchedCompatibility(bytes, sha, "Pokemon Unbound FireRed", extension) {
+                loaded = true
+                profiles
+            }
+            assertEquals(extension, RomCompatibilityStatus.UNSUPPORTED, result.status)
+            assertEquals(RomHackProfile.UNSUPPORTED.id, result.profile.id)
+            assertEquals(sha, result.sha256)
+            assertFalse("profiles must not be loaded for $extension", loaded)
+        }
+    }
+
+    private fun repositoryRoot(): File =
+        generateSequence(File(System.getProperty("user.dir") ?: ".")) { it.parentFile }
+            .firstOrNull { File(it, "app/src/main/assets/profiles").isDirectory }
+            ?: throw AssertionError("Unable to locate DualDex repository root")
 
     @Test
     fun privateFallbackKeepsNonGbaSystemExtension() {

@@ -117,6 +117,14 @@ class SystemDescriptorTest {
     }
 
     @Test
+    fun onlyMgbaSystemsAreRunnableByTheBundledCore() {
+        for (descriptor in listOf(gba, gb, gbc)) {
+            assertTrue(descriptor.shortName, descriptor.emulationSupportedByBundledCore)
+        }
+        assertFalse(nds.emulationSupportedByBundledCore)
+    }
+
+    @Test
     fun fromExtensionIsCaseInsensitiveAndAcceptsLeadingDot() {
         val expected = mapOf(
             "gba" to SystemId.GBA, "agb" to SystemId.GBA, "bin" to SystemId.GBA,
@@ -194,5 +202,53 @@ class SystemDescriptorTest {
         }
         // A recognized name wins over the fallback.
         assertEquals("gbc", SystemDescriptor.canonicalExtensionFor("Crystal.gbc", SystemId.NDS))
+    }
+
+    @Test
+    fun fromFilenameRejectsEncodedAndBackslashDotfiles() {
+        for (name in listOf(
+            "content://prov/tree/primary%3AROMs/document/primary%3AROMs%2F.gbc",
+            "content://prov/document/primary%3A.nds",
+            "primary%3AROMs%2F.gba",
+            "C:\\roms\\.gba",
+            "C:\\roms\\.gbc",
+            "content://prov/document/primary%3AROMs%2F.gba?inline=1"
+        )) {
+            assertNull(name, SystemDescriptor.fromFilename(name))
+        }
+        assertEquals(SystemId.GBC, SystemDescriptor.fromFilename("C:\\roms\\Crystal.gbc")?.id)
+    }
+
+    @Test
+    fun fromFilenameIgnoresUriQueryFragmentAndEncodedWhitespace() {
+        assertEquals(SystemId.GBC, SystemDescriptor.fromFilename("content://prov/roms/Crystal.gbc?inline=1")?.id)
+        assertEquals(SystemId.NDS, SystemDescriptor.fromFilename("file:///sd/Platinum.nds#v1")?.id)
+        assertEquals(SystemId.GB, SystemDescriptor.fromFilename("file:///sd/Red.gb%20")?.id)
+        // An encoded '#' or '?' is part of the name, not a fragment or query.
+        assertEquals(SystemId.GBA, SystemDescriptor.fromFilename("content://prov/document/Pokemon%20%231.gba")?.id)
+        assertNull(SystemDescriptor.fromFilename("content://prov/roms/Crystal.gbc%3Fx.sav"))
+    }
+
+    @Test
+    fun plainFilenamesKeepHashPlusAndLiteralPercent() {
+        assertEquals(SystemId.GBA, SystemDescriptor.fromFilename("Pokemon #1.gba")?.id)
+        assertEquals(SystemId.GBC, SystemDescriptor.fromFilename("Crystal+.gbc")?.id)
+        assertEquals(SystemId.GBC, SystemDescriptor.fromFilename("Pokemon 100%.gbc")?.id)
+        assertEquals(SystemId.GBA, SystemDescriptor.fromFilename("Pokemon ?.gba")?.id)
+        assertEquals("Pokemon #1.gba", SystemDescriptor.lastNameSegment("Pokemon #1.gba"))
+    }
+
+    @Test
+    fun decodePercentEscapesIsSafeForLiteralPercentPlusAndUtf8() {
+        assertEquals("Pokemon 100%.gba", SystemDescriptor.decodePercentEscapes("Pokemon 100%.gba"))
+        assertEquals("Crystal+.gbc", SystemDescriptor.decodePercentEscapes("Crystal+.gbc"))
+        assertEquals("primary:ROMs/.gbc", SystemDescriptor.decodePercentEscapes("primary%3AROMs%2F.gbc"))
+        assertEquals("My Game.gba", SystemDescriptor.decodePercentEscapes("My%20Game.gba"))
+        assertEquals("Pok\u00e9mon.gba", SystemDescriptor.decodePercentEscapes("Pok%C3%A9mon.gba"))
+        assertEquals("100%", SystemDescriptor.decodePercentEscapes("100%"))
+        assertEquals("%4", SystemDescriptor.decodePercentEscapes("%4"))
+        assertEquals("%zz.gba", SystemDescriptor.decodePercentEscapes("%zz.gba"))
+        // A run that is not valid UTF-8 stays literal instead of becoming U+FFFD.
+        assertEquals("%C3.gba", SystemDescriptor.decodePercentEscapes("%C3.gba"))
     }
 }

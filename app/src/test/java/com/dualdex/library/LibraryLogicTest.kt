@@ -92,6 +92,32 @@ class LibraryLogicTest {
         assertNull(FrontendLaunch.detectSystem("content://prov/"))
     }
 
+    @Test fun frontendNamesSurviveLiteralPercentPlusDotSegmentsAndQueries() {
+        // Plain paths are never percent-decoded, so a literal '%' cannot throw.
+        assertEquals("/sd/roms/Pokemon 100%.gbc", FrontendLaunch.filesystemPath("/sd/roms/Pokemon 100%.gbc"))
+        assertEquals("Pokemon 100_.gbc", FrontendLaunch.displayName("/sd/roms/Pokemon 100%.gbc"))
+        assertEquals(SystemId.GBC, FrontendLaunch.detectSystem("/sd/roms/Pokemon 100%.gbc")?.id)
+        assertEquals("/sd/roms/Crystal+.gbc", FrontendLaunch.filesystemPath("/sd/roms/Crystal+.gbc"))
+        assertEquals("Crystal_.gbc", FrontendLaunch.displayName("/sd/roms/Crystal+.gbc"))
+        assertEquals(SystemId.GBC, FrontendLaunch.detectSystem("/sd/roms/Crystal+.gbc")?.id)
+
+        // file:// URIs decode only valid escapes and keep '+'.
+        assertEquals("/sd/roms/Pokemon 100%.gbc", FrontendLaunch.filesystemPath("file:///sd/roms/Pokemon%20100%.gbc"))
+        assertEquals("/sd/roms/Crystal+.gbc", FrontendLaunch.filesystemPath("file:///sd/roms/Crystal+.gbc"))
+        assertEquals("/sd/roms/Crystal.gbc", FrontendLaunch.filesystemPath("file:///sd/roms/Crystal.gbc?x=1#top"))
+
+        // Dot segments are no name at all.
+        assertEquals("frontend_rom.gba", FrontendLaunch.displayName("file:///sd/roms/.."))
+        assertEquals("frontend_rom.gba", FrontendLaunch.displayName("file:///sd/roms/."))
+        assertEquals("frontend_rom.gbc", FrontendLaunch.displayName("/sd/roms/..", SystemId.GBC))
+        assertNull(FrontendLaunch.detectSystem("file:///sd/roms/.."))
+
+        // Query and fragment are not part of the name.
+        assertEquals("Crystal.gbc", FrontendLaunch.displayName("content://prov/roms/Crystal.gbc?inline=1"))
+        assertEquals(SystemId.GBC, FrontendLaunch.detectSystem("content://prov/roms/Crystal.gbc?inline=1")?.id)
+        assertEquals(SystemId.NDS, FrontendLaunch.detectSystem("file:///sd/Platinum.nds#v1")?.id)
+    }
+
     @Test fun copyIfChangedSkipsMatchingBytes() {
         val target = File(tmp.root, "out/rom.gba")
         val a = byteArrayOf(1, 2, 3)

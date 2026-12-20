@@ -201,7 +201,7 @@ object BattleGlanceHudModel {
         }
 
         val active = party.getOrNull(leadIndex)?.takeIf { isUsable(it) && !it.isEgg }
-        val foe = enemy?.takeIf { isInBattle && isUsable(it) }
+        val foe = enemy?.takeIf { isInBattle && isUsable(it) && !it.isEgg }
         val activeSummary = active?.let { ParticipantSummaryBuilder.build(it, leadIndex, profile, playerStages, null, dataPack) }
         val foeSummary = foe?.let { ParticipantSummaryBuilder.build(it, 0, profile, enemyStages, null, dataPack) }
 

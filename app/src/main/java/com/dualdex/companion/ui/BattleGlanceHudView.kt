@@ -451,12 +451,14 @@ class BattleGlanceHudView(
         val badge = label(DualDexTheme.Type.micro, DualDexTheme.Color.textPrimary, bold = true).apply {
             gravity = Gravity.CENTER
             setPadding(gap, context.dp(1), gap, context.dp(1))
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
         }
         val matchup = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             // Spoken once as the snapshot summary instead of as three fragments.
-            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            isScreenReaderFocusable = true
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
             addView(player.root, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
             addView(badge, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
                 marginStart = gap

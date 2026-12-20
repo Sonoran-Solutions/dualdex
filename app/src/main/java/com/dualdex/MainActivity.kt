@@ -653,6 +653,8 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
             else -> {
                 railCollapsed = true
                 focusGame()
+                // Collapsing the rail is a dismissal: keep this battle from pulsing or retabbing later.
+                session.battleAutoOpenCoordinator.onSheetDismissedByUser()
                 resolveAdaptiveLayout()
             }
         }
@@ -704,7 +706,8 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
     private fun applyLayoutPreset(preset: UserLayoutOverride) {
         settingsManager.userLayoutOverride = preset
         railCollapsed = false
-        resolveAdaptiveLayout()
+        // Reveal the chosen layout rather than leaving a modal sheet over it.
+        resolveAdaptiveLayout(requestOpen = false)
     }
 
     private fun syncLayoutPresetAction() {
@@ -722,7 +725,9 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
     private fun showLayoutPresetPicker() {
         val root = adaptiveRoot ?: return
         val geometry = lastGeometry ?: return
-        val presets = AdaptivePresetPolicy.availablePresets(geometry, topology)
+        val presets = AdaptivePresetPolicy.availablePresets(
+            geometry, topology, currentCoreSpec(root), currentTouchState(root)
+        )
         if (presets.isEmpty()) return
         DualDexComponents.showDialog(
             AlertDialog.Builder(this).setTitle("Layout")
@@ -738,20 +743,25 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         )
     }
 
+    private fun currentTouchState(root: AdaptiveRootContainer) = TouchControlsState(
+        settingsManager.touchOverlayMode.toTouchControlsPreference(),
+        session.lastInputSource,
+        root.touchControlsLayer.hasCapableGamepad()
+    )
+
+    private fun currentCoreSpec(root: AdaptiveRootContainer) =
+        CorePresentationSpec.GBA(settingsManager.isGameStatusBarEnabled).copy(displayAspect = root.gamePaneHost.videoAspect)
+
     private fun resolveAdaptiveLayout(requestOpen: Boolean = adaptiveRoot?.sheetOpen == true) {
         val root = adaptiveRoot ?: return
         val bounds = if (root.measuredWidth > 0 && root.measuredHeight > 0) {
             RectPx(0, 0, root.measuredWidth, root.measuredHeight)
         } else WindowManagerCompat.currentWindowBounds(this).let { RectPx(0, 0, it.width(), it.height()) }
-        val overlay = root.touchControlsLayer
-        val preference = settingsManager.touchOverlayMode.toTouchControlsPreference()
         val input = AdaptiveLayoutInput(
             geometry = root.geometry(bounds),
             topology = topology,
-            touch = TouchControlsState(preference, session.lastInputSource, overlay.hasCapableGamepad()),
-            core = CorePresentationSpec.GBA(settingsManager.isGameStatusBarEnabled).copy(
-                displayAspect = root.gamePaneHost.videoAspect
-            ),
+            touch = currentTouchState(root),
+            core = currentCoreSpec(root),
             layoutOverride = if (railCollapsed) UserLayoutOverride.GAME_FULLSCREEN else settingsManager.userLayoutOverride,
             autoPauseOnModalFullSheet = settingsManager.isAutoPauseOnModalOverlayEnabled,
             isModalSheetOpen = requestOpen

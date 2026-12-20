@@ -12,26 +12,26 @@ object AdaptivePresetPolicy {
         UserLayoutOverride.GAME_FULLSCREEN -> "Fullscreen"
     }
 
-    /** Presets that would change the layout here; empty when the companion is on another display. */
-    fun availablePresets(geometry: WindowGeometrySnapshot, topology: DisplayTopology): List<UserLayoutOverride> {
+    /**
+     * Presets [DisplayLayoutPolicy.resolve] honours here for the live [core] and [touch] state;
+     * empty when the companion is on another display.
+     */
+    fun availablePresets(
+        geometry: WindowGeometrySnapshot,
+        topology: DisplayTopology,
+        core: CorePresentationSpec = CorePresentationSpec.GBA(),
+        touch: TouchControlsState = TouchControlsState()
+    ): List<UserLayoutOverride> {
         if (topology is DisplayTopology.ExternalCompanionDisplay) return emptyList()
-        val safe = geometry.renderSafeRect
-        fun dp(value: Int) = geometry.dpToPx(value)
-        val rail = dp(DisplayLayoutPolicy.MIN_COMPANION_RAIL_WIDTH_DP)
-        val divider = dp(DisplayLayoutPolicy.DIVIDER_DP)
-        val fold = geometry.fold
-        val docked = safe.width >= dp(780) || safe.height >= dp(580) || safe.width >= dp(420) + divider + rail
-        val creaseFits = fold != null && fold.orientation == FoldOrientation.VERTICAL &&
-            fold.boundsInRoot.left.toLong() - safe.left >= rail && safe.right.toLong() - fold.boundsInRoot.right >= rail
-        val crease = safe.width >= dp(642) || creaseFits
-        val tabletopFits = fold != null && fold.orientation == FoldOrientation.HORIZONTAL &&
-            fold.boundsInRoot.top.toLong() - safe.top >= dp(220) && safe.bottom.toLong() - fold.boundsInRoot.bottom >= dp(220)
-        val clamshell = safe.height >= dp(DisplayLayoutPolicy.CLAMSHELL_MIN_SAFE_HEIGHT_DP) || tabletopFits
         return listOfNotNull(
             UserLayoutOverride.AUTO,
-            UserLayoutOverride.DOCKED_SPLIT.takeIf { docked },
-            UserLayoutOverride.CREASE_EQUAL_SPLIT.takeIf { crease },
-            UserLayoutOverride.CLAMSHELL_TABLETOP.takeIf { clamshell },
+            UserLayoutOverride.DOCKED_SPLIT.takeIf { DisplayLayoutPolicy.isDockedSplitFeasible(geometry, core, touch) },
+            UserLayoutOverride.CREASE_EQUAL_SPLIT.takeIf {
+                DisplayLayoutPolicy.isCreaseEqualSplitFeasible(geometry, core, touch)
+            },
+            UserLayoutOverride.CLAMSHELL_TABLETOP.takeIf {
+                DisplayLayoutPolicy.isClamshellTabletopFeasible(geometry, core, touch)
+            },
             UserLayoutOverride.GAME_FULLSCREEN
         )
     }

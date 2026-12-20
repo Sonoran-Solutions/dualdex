@@ -139,6 +139,25 @@ class BattleAutoOpenCoordinatorTest {
         assertFalse(docked.currentPulseActive(MODAL_FULL_SHEET, isSheetOpen = false))
     }
 
+    @Test fun collapsingTheDockedRailSilencesACoverStartedBattle() {
+        val c = BattleAutoOpenCoordinator()
+        // The battle starts on the cover screen with the sheet collapsed.
+        assertTrue(c.battle(true, MODAL_FULL_SHEET, CompanionTab.MAP).shouldPulseGlanceHud)
+        // Unfolding docks the companion; the deferred pulse is hidden but still pending.
+        assertFalse(c.currentPulseActive(DOCKED_RIGHT, isSheetOpen = false))
+        // The user collapses the docked rail (railCollapsed resolves as GAME_FULLSCREEN).
+        assertEquals(BattleAutoOpenDecision(null, false), c.onSheetDismissedByUser())
+        assertFalse(c.currentPulseActive(MODAL_SIDE_SHEET, isSheetOpen = false))
+        assertFalse(c.currentPulseActive(MODAL_FULL_SHEET, isSheetOpen = false))
+        repeat(3) {
+            assertEquals(BattleAutoOpenDecision(null, false), c.battle(true, MODAL_SIDE_SHEET, CompanionTab.MAP))
+        }
+        // Re-expanding the rail later in the same battle does not hijack the tab.
+        assertEquals(BattleAutoOpenDecision(null, false), c.opened(CompanionTab.MAP))
+        assertEquals(BattleAutoOpenDecision(null, false), c.battle(true, DOCKED_RIGHT, CompanionTab.MAP))
+        assertNull(c.battle(false, DOCKED_RIGHT, CompanionTab.MAP).switchToTab)
+    }
+
     @Test fun answeringThePulseDeliversTheDeferredAutoOpenAndReturn() {
         val c = BattleAutoOpenCoordinator()
         c.battle(true, MODAL_FULL_SHEET, CompanionTab.MAP)

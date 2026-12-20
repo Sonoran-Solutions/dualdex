@@ -31,6 +31,35 @@ object DisplayLayoutPolicy {
 
     fun resolve(input: AdaptiveLayoutInput): ResolvedAdaptiveLayout = Solver(input).resolve()
 
+    /**
+     * Preset feasibility shares [Solver]'s hinge/rail math, so the picker can only offer a preset
+     * that [resolve] actually honours in the same window, core and touch state.
+     */
+    internal fun isDockedSplitFeasible(
+        geometry: WindowGeometrySnapshot,
+        core: CorePresentationSpec = CorePresentationSpec.GBA(),
+        touch: TouchControlsState = TouchControlsState()
+    ) = honours(geometry, core, touch, DOCKED_SPLIT)
+
+    internal fun isCreaseEqualSplitFeasible(
+        geometry: WindowGeometrySnapshot,
+        core: CorePresentationSpec = CorePresentationSpec.GBA(),
+        touch: TouchControlsState = TouchControlsState()
+    ) = honours(geometry, core, touch, CREASE_EQUAL_SPLIT)
+
+    internal fun isClamshellTabletopFeasible(
+        geometry: WindowGeometrySnapshot,
+        core: CorePresentationSpec = CorePresentationSpec.GBA(),
+        touch: TouchControlsState = TouchControlsState()
+    ) = honours(geometry, core, touch, CLAMSHELL_TABLETOP)
+
+    private fun honours(
+        geometry: WindowGeometrySnapshot,
+        core: CorePresentationSpec,
+        touch: TouchControlsState,
+        preset: UserLayoutOverride
+    ) = Solver(AdaptiveLayoutInput(geometry, touch = touch, core = core, layoutOverride = preset)).honoursPreset()
+
     private class Solver(val input: AdaptiveLayoutInput) {
         private val window = input.geometry
         private val safe = window.renderSafeRect
@@ -40,6 +69,8 @@ object DisplayLayoutPolicy {
         private val preset = input.layoutOverride
         private val landscape = safe.width >= safe.height
         private val divider = px(DIVIDER_DP)
+        private val wide = safe.width >= px(600)
+        private val controller = !input.touch.reservesPortraitDeckSpace
 
         private fun px(dp: Int) = window.dpToPx(dp)
 
@@ -51,47 +82,93 @@ object DisplayLayoutPolicy {
                 return fullscreen(external = true)
             }
 
-            val fold = window.fold
-            // Only a physical gap can supersede an explicit preset.
-            if (fold != null && (fold.isOccluding ||
-                    (preset == AUTO && (fold.state == FoldState.HALF_OPENED || fold.isSeparating)))) {
-                val hinge = fold.boundsInRoot
-                when (fold.orientation) {
-                    FoldOrientation.HORIZONTAL -> if (tabletopFits(hinge)) return tabletop(hinge)
-                    FoldOrientation.VERTICAL -> if (bookFits(hinge)) return book(hinge)
+            physicalFold()?.let { fold ->
+                return when (fold.orientation) {
+                    FoldOrientation.HORIZONTAL -> tabletop(fold.boundsInRoot)
+                    FoldOrientation.VERTICAL -> book(fold.boundsInRoot)
                 }
             }
-            if (preset == CLAMSHELL_TABLETOP && safe.height >= px(CLAMSHELL_MIN_SAFE_HEIGHT_DP)) {
-                val y = safe.top + (safe.height - divider) / 2
-                val hinge = fold?.takeIf { it.orientation == FoldOrientation.HORIZONTAL }?.boundsInRoot
-                    ?.takeIf(::tabletopFits) ?: RectPx(safe.left, y, safe.right, y + divider)
-                return tabletop(hinge)
-            }
-            if (preset == CREASE_EQUAL_SPLIT) {
-                val x = safe.left + (safe.width - divider) / 2
-                val crease = fold?.takeIf { it.orientation == FoldOrientation.VERTICAL }?.boundsInRoot
-                    ?.takeIf { bookFits(it) } ?: RectPx(x, safe.top, x + divider, safe.bottom)
-                if (bookFits(crease)) return book(crease)
-            }
+            if (preset == CLAMSHELL_TABLETOP) clamshellHinge()?.let { return tabletop(it) }
+            if (preset == CREASE_EQUAL_SPLIT) creaseHinge()?.let { return book(it) }
             if (preset == GAME_FULLSCREEN) return fullscreen()
-
-            val railThreshold = if (landscape) px(780) else px(420) + divider + px(MIN_COMPANION_RAIL_WIDTH_DP)
-            val optInRail = preset == DOCKED_SPLIT && safe.width >= railThreshold
-            if (optInRail || (landscape && safe.width >= px(840) && safe.height >= px(500))) {
-                val desired = when {
-                    !landscape || safe.width < px(900) -> MIN_COMPANION_RAIL_WIDTH_DP
-                    safe.width < px(1220) -> 340
-                    safe.width < px(1440) -> 380
-                    else -> 440
-                }
-                val rail = minOf(px(desired), safe.width - divider - px(420))
-                if (rail >= px(MIN_COMPANION_RAIL_WIDTH_DP)) {
-                    val x = safe.right - rail
-                    return book(RectPx(x - divider, safe.top, x, safe.bottom))
-                }
-            }
+            railHinge()?.let { return book(it) }
             return if (landscape) fullscreen() else portrait()
         }
+
+        /** Whether [resolve] produces the layout [preset] asks for rather than falling back. */
+        fun honoursPreset(): Boolean {
+            if (input.core.kind == CoreKind.STANDALONE_COMPANION ||
+                input.topology is DisplayTopology.ExternalCompanionDisplay) return false
+            physicalFold()?.let { fold ->
+                return (preset == CLAMSHELL_TABLETOP && fold.orientation == FoldOrientation.HORIZONTAL) ||
+                    (preset == CREASE_EQUAL_SPLIT && fold.orientation == FoldOrientation.VERTICAL)
+            }
+            return when (preset) {
+                CLAMSHELL_TABLETOP -> clamshellHinge() != null
+                CREASE_EQUAL_SPLIT -> creaseHinge() != null
+                DOCKED_SPLIT -> railHinge() != null || (!landscape && portraitDocksBottom(portraitLower(portraitGame())))
+                AUTO, GAME_FULLSCREEN -> true
+            }
+        }
+
+        /** Only a physical gap can supersede an explicit preset. */
+        private fun physicalFold(): FoldSnapshot? {
+            val fold = window.fold ?: return null
+            if (!fold.isOccluding && !(preset == AUTO && (fold.state == FoldState.HALF_OPENED || fold.isSeparating))) {
+                return null
+            }
+            val fits = when (fold.orientation) {
+                FoldOrientation.HORIZONTAL -> tabletopFits(fold.boundsInRoot)
+                FoldOrientation.VERTICAL -> bookFits(fold.boundsInRoot)
+            }
+            return fold.takeIf { fits }
+        }
+
+        /** A fitting horizontal fold wins; otherwise a synthetic midpoint hinge needs the full clamshell height. */
+        private fun clamshellHinge(): RectPx? {
+            window.fold?.takeIf { it.orientation == FoldOrientation.HORIZONTAL }?.boundsInRoot
+                ?.takeIf(::tabletopFits)?.let { return it }
+            if (safe.height < px(CLAMSHELL_MIN_SAFE_HEIGHT_DP)) return null
+            val y = safe.top + (safe.height - divider) / 2
+            return RectPx(safe.left, y, safe.right, y + divider)
+        }
+
+        private fun creaseHinge(): RectPx? {
+            val x = safe.left + (safe.width - divider) / 2
+            val crease = window.fold?.takeIf { it.orientation == FoldOrientation.VERTICAL }?.boundsInRoot
+                ?.takeIf(::bookFits) ?: RectPx(x, safe.top, x + divider, safe.bottom)
+            return crease.takeIf(::bookFits)
+        }
+
+        /** The divider left of a docked right rail, opted into or automatic on roomy landscape windows. */
+        private fun railHinge(): RectPx? {
+            val railThreshold = if (landscape) px(780) else px(420) + divider + px(MIN_COMPANION_RAIL_WIDTH_DP)
+            val optInRail = preset == DOCKED_SPLIT && safe.width >= railThreshold
+            if (!optInRail && !(landscape && safe.width >= px(840) && safe.height >= px(500))) return null
+            val desired = when {
+                !landscape || safe.width < px(900) -> MIN_COMPANION_RAIL_WIDTH_DP
+                safe.width < px(1220) -> 340
+                safe.width < px(1440) -> 380
+                else -> 440
+            }
+            val rail = minOf(px(desired), safe.width - divider - px(420))
+            if (rail < px(MIN_COMPANION_RAIL_WIDTH_DP)) return null
+            val x = safe.right - rail
+            return RectPx(x - divider, safe.top, x, safe.bottom)
+        }
+
+        private fun portraitGame(): RectPx {
+            val videoHeight = (safe.width / aspect).roundToInt()
+            val height = minOf(videoHeight, (safe.height - bar).coerceAtLeast(0)) + minOf(bar, safe.height)
+            return safe.copy(bottom = safe.top + height)
+        }
+
+        private fun portraitLower(game: RectPx) = safe.copy(top = game.bottom)
+
+        // SD-2 permits the shorter 312–332 dp near-square controller pane.
+        private fun portraitDocksBottom(lower: RectPx) = (controller && lower.height >= px(300)) ||
+            (preset == DOCKED_SPLIT && lower.height >= px(MIN_DOCKED_BOTTOM_HEIGHT_DP)) ||
+            (wide && lower.height >= px(480))
 
         private fun tabletopFits(hinge: RectPx) = hinge.isOrdered &&
             hinge.right > safe.left && hinge.left < safe.right &&
@@ -138,19 +215,9 @@ object DisplayLayoutPolicy {
         }
 
         private fun portrait(): ResolvedAdaptiveLayout {
-            val videoHeight = (safe.width / aspect).roundToInt()
-            val height = minOf(videoHeight, (safe.height - bar).coerceAtLeast(0)) + minOf(bar, safe.height)
-            val game = safe.copy(bottom = safe.top + height)
-            val lower = safe.copy(top = game.bottom)
-            val wide = safe.width >= px(600)
-            val controller = !input.touch.reservesPortraitDeckSpace
-            // SD-2 permits the shorter 312–332 dp near-square controller pane.
-            if ((controller && lower.height >= px(300)) ||
-                (preset == DOCKED_SPLIT && lower.height >= px(MIN_DOCKED_BOTTOM_HEIGHT_DP)) ||
-                (wide && lower.height >= px(480))
-            ) {
-                return layout(game, DOCKED_BOTTOM, lower)
-            }
+            val game = portraitGame()
+            val lower = portraitLower(game)
+            if (portraitDocksBottom(lower)) return layout(game, DOCKED_BOTTOM, lower)
             if (controller || lower.height < px(200)) return fullscreen()
 
             val deckHeight = when {

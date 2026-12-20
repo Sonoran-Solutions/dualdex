@@ -19,6 +19,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.content.ContextCompat
 import com.dualdex.R
+import com.dualdex.adaptive.DisplayLayoutPolicy
 import com.dualdex.companion.CompanionNavigation
 import com.dualdex.companion.CompanionTab
 import com.dualdex.companion.CompanionViewModel
@@ -80,6 +81,12 @@ class CompanionScreenView(
     private val liveIndicator: TextView
     private val battleIndicator: TextView
     private var layoutPresetBtn: TextView? = null
+    private var layoutPresetFullLabel = ""
+    private var navBrandView: View? = null
+    private val statusArea: LinearLayout
+    /** Narrow-rail header adaptation, recomputed in [onMeasure] only when the width bucket changes. */
+    private var headerCompact = false
+    private var presetLabelCondensed = false
     private val timeView: TextView
     private val batteryView: TextView
     private var isReceiverRegistered = false
@@ -220,7 +227,9 @@ class CompanionScreenView(
             }, LayoutParams(context.dp(48), context.dp(48)))
         }
         if (navigator) {
-            contextBar.addView(DualDexComponents.microLabel(context, "DUALDEX NAV"), LayoutParams(
+            val brand = DualDexComponents.microLabel(context, "DUALDEX NAV")
+            navBrandView = brand
+            contextBar.addView(brand, LayoutParams(
                 LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT
             ).apply { marginEnd = context.dp(DualDexTheme.Spacing.standard) })
         }
@@ -247,7 +256,7 @@ class CompanionScreenView(
             visibility = View.GONE
             contentDescription = "Open Battle Console"
         }
-        val statusArea = LinearLayout(context).apply {
+        statusArea = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
@@ -293,6 +302,7 @@ class CompanionScreenView(
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
                 maxWidth = context.dp(132)
+                minWidth = context.dp(DualDexTheme.Spacing.touchTarget)
                 visibility = View.GONE
                 onLayoutPresetPickerRequested?.let { picker ->
                     setOnLongClickListener {
@@ -447,9 +457,38 @@ class CompanionScreenView(
     /** Shows or hides the header's layout-preset action. No-op where the host passed no callbacks. */
     fun updateLayoutPresetAction(visible: Boolean, label: String, contentDesc: String) {
         val button = layoutPresetBtn ?: return
-        button.text = label
+        layoutPresetFullLabel = label
+        applyLayoutPresetLabel()
         button.contentDescription = contentDesc
         button.visibility = if (visible) View.VISIBLE else View.GONE
+    }
+
+    /** A sub-360 dp rail shows only the glyph; TalkBack keeps the full content description. */
+    private fun applyLayoutPresetLabel() {
+        layoutPresetBtn?.text = if (presetLabelCondensed) "⇄" else layoutPresetFullLabel
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        // Only the single-window host (which owns the preset action) docks into 320–420 dp rails;
+        // the external presentation keeps its full header.
+        if (layoutPresetBtn != null) {
+            val available = if (MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.UNSPECIFIED) 0
+            else MeasureSpec.getSize(widthMeasureSpec)
+            val compact = available > 0 && available < context.dp(DisplayLayoutPolicy.CHROME_COMPACT_MAX_WIDTH_DP)
+            if (compact != headerCompact) {
+                headerCompact = compact
+                val shown = if (compact) View.GONE else View.VISIBLE
+                navBrandView?.visibility = shown
+                statusArea.visibility = shown
+            }
+            val condensed = available > 0 && available < context.dp(NARROW_PRESET_LABEL_MAX_WIDTH_DP)
+            if (condensed != presetLabelCondensed) {
+                presetLabelCondensed = condensed
+                applyLayoutPresetLabel()
+            }
+        }
+        // Before the children are measured, so this pass already uses the adapted header.
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
     }
 
     fun refreshHomeScreen() {
@@ -699,5 +738,9 @@ class CompanionScreenView(
         viewScope = null
         unlockTone?.release()
         unlockTone = null
+    }
+
+    private companion object {
+        const val NARROW_PRESET_LABEL_MAX_WIDTH_DP = 360
     }
 }

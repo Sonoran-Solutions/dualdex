@@ -25,7 +25,20 @@ class AdaptivePresetPolicyTest {
     private fun horizontal(y: Int, w: Int, thickness: Int = 0) =
         FoldSnapshot(RectPx(0, y, w, y + thickness), FoldOrientation.HORIZONTAL, FoldState.FLAT)
 
-    private fun presets(geometry: WindowGeometrySnapshot) = AdaptivePresetPolicy.availablePresets(geometry, single)
+    private val controller = TouchControlsState(TouchControlsPreference.CONTROLLER_ONLY)
+
+    private fun presets(
+        geometry: WindowGeometrySnapshot,
+        core: CorePresentationSpec = CorePresentationSpec.GBA(),
+        touch: TouchControlsState = TouchControlsState()
+    ) = AdaptivePresetPolicy.availablePresets(geometry, single, core, touch)
+
+    private fun resolve(
+        geometry: WindowGeometrySnapshot,
+        preset: UserLayoutOverride,
+        core: CorePresentationSpec = CorePresentationSpec.GBA(),
+        touch: TouchControlsState = TouchControlsState()
+    ) = DisplayLayoutPolicy.resolve(AdaptiveLayoutInput(geometry, touch = touch, core = core, layoutOverride = preset))
 
     @Test fun labelsAreStable() {
         assertEquals(
@@ -59,12 +72,63 @@ class AdaptivePresetPolicyTest {
     @Test fun dockedSplitThresholds() {
         // Landscape rail at 780 dp.
         assertFalse(DOCKED_SPLIT in presets(window(741, 400)))
+        assertFalse(DOCKED_SPLIT in presets(window(779, 400)))
         assertTrue(DOCKED_SPLIT in presets(window(780, 400)))
-        // Near-square rail: 420 + 2 + 320 dp.
-        assertTrue(DOCKED_SPLIT in presets(window(742, 400)))
-        // Portrait bottom dock at 580 dp.
-        assertFalse(DOCKED_SPLIT in presets(window(400, 579)))
-        assertTrue(DOCKED_SPLIT in presets(window(400, 580)))
+        // Portrait rail: 420 + 2 + 320 dp.
+        assertFalse(DOCKED_SPLIT in presets(window(741, 800)))
+        assertTrue(DOCKED_SPLIT in presets(window(742, 800)))
+        // Portrait bottom dock needs 340 dp below the 267 dp GBA game pane.
+        assertFalse(DOCKED_SPLIT in presets(window(400, 606)))
+        assertTrue(DOCKED_SPLIT in presets(window(400, 607)))
+    }
+
+    @Test fun dockedSplitIsNotOfferedOnNarrowLandscapeOrShortPortrait() {
+        for (geometry in listOf(window(752, 396), window(700, 600))) {
+            assertFalse(DOCKED_SPLIT in presets(geometry))
+            assertTrue(resolve(geometry, DOCKED_SPLIT).companionHostMode.isModal)
+        }
+        // 412 dp portrait with the 20 dp status bar leaves 305 dp below the game (< 340 dp).
+        val phone = window(412, 600)
+        val bar = CorePresentationSpec.GBA(statusBarEnabled = true)
+        assertFalse(DOCKED_SPLIT in presets(phone, bar))
+        assertTrue(resolve(phone, DOCKED_SPLIT, bar).companionHostMode.isModal)
+        // A controller-only player docks the shorter (≥ 300 dp) bottom pane.
+        assertTrue(DOCKED_SPLIT in presets(phone, bar, controller))
+        assertEquals(CompanionHostMode.DOCKED_BOTTOM, resolve(phone, DOCKED_SPLIT, bar, controller).companionHostMode)
+    }
+
+    @Test fun fittingHorizontalFoldHonoursClamshellBelowTheGenericHeight() {
+        for (w in listOf(400, 704)) {
+            val geometry = window(w, 500, fold = horizontal(250, w))
+            assertTrue(CLAMSHELL_TABLETOP in presets(geometry))
+            val layout = resolve(geometry, CLAMSHELL_TABLETOP)
+            assertEquals(TouchControlsLayout.TABLETOP_SPLIT_DECK, layout.touchControlsLayout)
+            assertEquals(250, requireNotNull(layout.gamePaneRect).bottom)
+        }
+    }
+
+    @Test fun controllerOnlyTabletopNeedsThreeHundredDpBelowTheHinge() {
+        // 250 dp below the hinge is enough for the touch deck but not the controller pane.
+        val geometry = window(400, 500, fold = horizontal(250, 400))
+        assertFalse(CLAMSHELL_TABLETOP in presets(geometry, touch = controller))
+        assertEquals(resolve(geometry, AUTO, touch = controller), resolve(geometry, CLAMSHELL_TABLETOP, touch = controller))
+        val roomy = window(400, 520, fold = horizontal(220, 400))
+        assertTrue(CLAMSHELL_TABLETOP in presets(roomy, touch = controller))
+        val layout = resolve(roomy, CLAMSHELL_TABLETOP, touch = controller)
+        assertEquals(CompanionHostMode.DOCKED_BOTTOM, layout.companionHostMode)
+        assertEquals(220, requireNotNull(layout.gamePaneRect).bottom)
+    }
+
+    @Test fun fractionalDensityCreaseBoundaryAgreesWithTheResolver() {
+        // px(320) = 426 and px(2) = 3 at 1.33: the split needs 2 × 426 + 3 = 855 px.
+        assertFalse(CREASE_EQUAL_SPLIT in presets(window(854, 532, density = 1.33f)))
+        assertTrue(CREASE_EQUAL_SPLIT in presets(window(855, 532, density = 1.33f)))
+        for (w in 840..870) {
+            val geometry = window(w, 532, density = 1.33f)
+            val offered = CREASE_EQUAL_SPLIT in presets(geometry)
+            val honoured = resolve(geometry, CREASE_EQUAL_SPLIT).companionHostMode == CompanionHostMode.DOCKED_RIGHT
+            assertEquals("width $w px", offered, honoured)
+        }
     }
 
     @Test fun thresholdsUseSafeAreaAndDensity() {

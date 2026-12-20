@@ -275,6 +275,9 @@ static jobjectArray create_party_array(JNIEnv* env, const PartySnapshot* snapsho
 // Pokemon Memory Reader JNI
 // -------------------------------------------------------------
 
+// Defined next to the cached battler-slot state below; forward-declared for the lifecycle entries.
+static void jni_reset_active_battler_cache(void);
+
 /**
  * System-dispatched reader guard. Every live-core JNI reader in this file is a GBA
  * pokemon_reader path (GBA EWRAM pointer, GBA absolute addresses, GBA struct offsets), so each
@@ -700,6 +703,7 @@ Java_com_dualdex_emulator_LibretroHost_nativeLoadRom(JNIEnv* env, jobject thiz, 
     if (!rom_path) return JNI_FALSE;
 
     const char* path_str = (*env)->GetStringUTFChars(env, rom_path, NULL);
+    jni_reset_active_battler_cache();
     bool ok = libretro_host_load_rom(path_str);
     (*env)->ReleaseStringUTFChars(env, rom_path, path_str);
 
@@ -816,6 +820,20 @@ static int8_t  s_last_active_enemy_battler_index = -1;
 static uint8_t s_last_opponent_battler_count = 0;
 static bool    s_last_active_enemy_fainted = false;
 
+// Return every cached battler answer to its initial unknown/empty value. Called whenever no
+// GBA session backs the cache (load/unload/reset/cleanup, or EWRAM unavailable) so a stale slot
+// from a previous game or session can never be reported.
+static void jni_reset_active_battler_cache(void) {
+    s_last_active_battler_slot = -1;
+    s_last_active_battler_known = false;
+    s_last_active_enemy_battler_slot = -1;
+    s_last_active_enemy_battler_known = false;
+    s_last_active_enemy_state = ACTIVE_ENEMY_UNKNOWN;
+    s_last_active_enemy_battler_index = -1;
+    s_last_opponent_battler_count = 0;
+    s_last_active_enemy_fainted = false;
+}
+
 /**
  * Bounds-checked absolute-address reader handed to the production native readers.
  *
@@ -887,6 +905,7 @@ Java_com_dualdex_emulator_LibretroHost_nativeReadPartyFromCore(JNIEnv* env, jobj
     size_t ewram_sz = 0;
     uint8_t* ewram = jni_gba_ewram(&ewram_sz);
     if (!ewram || ewram_sz == 0) {
+        jni_reset_active_battler_cache();
         return NULL;
     }
 
@@ -944,6 +963,7 @@ Java_com_dualdex_emulator_LibretroHost_nativeReadEnemyPartyFromCore(JNIEnv* env,
     size_t ewram_sz = 0;
     uint8_t* ewram = jni_gba_ewram(&ewram_sz);
     if (!ewram || ewram_sz == 0) {
+        jni_reset_active_battler_cache();
         return NULL;
     }
 
@@ -981,6 +1001,7 @@ Java_com_dualdex_emulator_LibretroHost_nativeGetActiveBattlerSlot(JNIEnv* env, j
     (void)env;
     (void)thiz;
     (void)game_id;
+    if (!jni_gba_session_active()) return -1;
     // -1 is the only "unknown" answer. Slot 0 is never used as a stand-in for it.
     return s_last_active_battler_known ? (jint)s_last_active_battler_slot : -1;
 }
@@ -990,6 +1011,7 @@ Java_com_dualdex_emulator_LibretroHost_nativeGetActiveEnemyBattlerSlot(JNIEnv* e
     (void)env;
     (void)thiz;
     (void)game_id;
+    if (!jni_gba_session_active()) return -1;
     return s_last_active_enemy_battler_known ? (jint)s_last_active_enemy_battler_slot : -1;
 }
 
@@ -1008,6 +1030,7 @@ Java_com_dualdex_emulator_LibretroHost_nativeResolveActiveEnemy(JNIEnv* env, job
     (void)thiz;
     size_t ewram_sz = 0;
     uint8_t* ewram = jni_gba_ewram(&ewram_sz);
+    if (!ewram || ewram_sz == 0) jni_reset_active_battler_cache();
 
     jint values[5] = {
         (jint)ACTIVE_ENEMY_UNKNOWN, -1, -1, 0, 0
@@ -1560,6 +1583,7 @@ JNIEXPORT jboolean JNICALL
 Java_com_dualdex_emulator_LibretroHost_nativeUnloadRom(JNIEnv* env, jobject thiz) {
     (void)env;
     (void)thiz;
+    jni_reset_active_battler_cache();
     return libretro_host_unload_rom() ? JNI_TRUE : JNI_FALSE;
 }
 
@@ -1581,6 +1605,7 @@ JNIEXPORT void JNICALL
 Java_com_dualdex_emulator_LibretroHost_nativeResetCore(JNIEnv* env, jobject thiz) {
     (void)env;
     (void)thiz;
+    jni_reset_active_battler_cache();
     libretro_host_reset();
 }
 
@@ -1588,6 +1613,7 @@ JNIEXPORT void JNICALL
 Java_com_dualdex_emulator_LibretroHost_nativeCleanup(JNIEnv* env, jobject thiz) {
     (void)env;
     (void)thiz;
+    jni_reset_active_battler_cache();
     libretro_host_cleanup();
 }
 

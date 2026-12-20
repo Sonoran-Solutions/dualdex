@@ -71,7 +71,8 @@ const uint8_t* gba_memory_map_resolve(
     if (!table || length == 0) return NULL;
 
     // Reject requests that wrap the 32-bit address space before any arithmetic.
-    if (length > (size_t)(0xFFFFFFFFu - address) + 1u) return NULL;
+    // `length - 1` (length >= 1) avoids `(size_t)0xFFFFFFFF + 1` wrapping to 0 on 32-bit size_t.
+    if (length - 1u > (size_t)(0xFFFFFFFFu - address)) return NULL;
 
     for (size_t i = 0; i < table->count; i++) {
         const DualDexGbaRegion* region = &table->regions[i];
@@ -93,7 +94,12 @@ const uint8_t* gba_memory_map_resolve(
         uint32_t delta = masked - region->start;
         if (delta >= region->length) continue;
         if (length > (size_t)(region->length - delta)) continue;
-        if (region->offset > 0xFFFFFFFFu - delta) continue;
+        // Here 1 <= length <= region->length - delta, so `delta + length` fits in 32 bits. The
+        // whole backing range [offset + delta, offset + delta + length) must not overflow 32
+        // bits nor size_t.
+        uint32_t span = delta + (uint32_t)length;
+        if (region->offset > 0xFFFFFFFFu - span) continue;
+        if ((size_t)region->offset + (size_t)delta > SIZE_MAX - length) continue;
 
         const uint8_t* host = region->base + ((size_t)region->offset + (size_t)delta);
         if (out_base) *out_base = host;

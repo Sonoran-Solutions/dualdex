@@ -81,9 +81,21 @@ static void test_resolve_boundaries_and_tags(void) {
     gba_memory_map_clear(&ov);
     CHECK(gba_memory_map_add(&ov, buf, 0x1000u, 0x100u, 0, 0, 0xFFFFFFF0u, 0), "huge-offset region stored");
     CHECK(gba_memory_map_resolve(&ov, 0x1000u + 0x20u, 1, NULL) == NULL, "offset 0xFFFFFFF0 + delta 0x20 rejected");
+    // delta 0 alone fits, but the multi-byte slice end offset + delta + length passes 32 bits.
+    CHECK(gba_memory_map_resolve(&ov, 0x1000u, 0x20u, NULL) == NULL, "offset + delta + length past 32 bits rejected");
+    CHECK(gba_memory_map_resolve(&ov, 0x1008u, 0x10u, NULL) == NULL, "offset + delta 8 + length 0x10 past 32 bits rejected");
+
+    // A slice whose full backing range fits cleanly resolves exactly.
+    DualDexGbaRegionTable fit;
+    gba_memory_map_clear(&fit);
+    CHECK(gba_memory_map_add(&fit, buf, 0x1000u, 0x80u, 0, 0, 0x80u, 0), "offset 0x80 region stored");
+    CHECK(gba_memory_map_resolve(&fit, 0x1000u, 0x80u, NULL) == buf + 0x80, "offset + delta + length == buffer end resolves");
+    CHECK(gba_memory_map_resolve(&fit, 0x1010u, 0x70u, NULL) == buf + 0x90, "tail slice resolves");
+    CHECK(gba_memory_map_resolve(&fit, 0x1010u, 0x71u, NULL) == NULL, "tail slice one byte over rejected");
 
     // 32-bit guest wrap rejection and NULL/zero rejection are unchanged.
     CHECK(gba_memory_map_resolve(&t, 0xFFFFFFFFu, 2, NULL) == NULL, "32-bit wrap rejected");
+    CHECK(gba_memory_map_resolve(&t, 1u, 0xFFFFFFFFu, NULL) == NULL, "address 1 + full 32-bit length rejected");
     CHECK(gba_memory_map_resolve(&t, 0x02000000u, 0, NULL) == NULL, "zero length rejected");
     CHECK(gba_memory_map_resolve(NULL, 0x02000000u, 1, NULL) == NULL, "NULL table rejected");
     CHECK(!gba_memory_map_add(&t, NULL, 0, 1, 0, 0, 0, 0), "NULL base rejected");
@@ -157,7 +169,8 @@ static void test_capture_fail_closed(void) {
     CHECK(gba_memory_map_get(&t, 0, &r) && r.address_space == DUALDEX_ADDR_SPACE_FIXED, "GBA capture tagged FIXED");
 
     // Unrepresentable (> 32-bit) geometry fails closed instead of being clamped.
-    if (sizeof(size_t) > 4) {
+#if SIZE_MAX > 0xFFFFFFFFu
+    {
         struct retro_memory_descriptor big = {0};
         big.ptr = ram[0];
         big.start = 0x02000000u;
@@ -169,6 +182,7 @@ static void test_capture_fail_closed(void) {
         big.offset = (size_t)0xFFFFFFFFu + 1u;
         CHECK(!libretro_host_capture_memory_map_table(&big_map, DUALDEX_SYSTEM_GBA, &t), "offset > 32 bits fails");
     }
+#endif
 
     // GB bank-1 descriptor captured with a PHYSICAL_BANK tag and correct bytes.
     static uint8_t wram[0x2000];
@@ -190,6 +204,15 @@ static void test_capture_fail_closed(void) {
     CHECK(libretro_host_read_gba_address(0x02003000u, &b, 1) && b == 0x43, "published map readable");
     DualDexGbaMemoryRegion hr;
     CHECK(libretro_host_get_gba_region(0, &hr) && hr.address_space == DUALDEX_ADDR_SPACE_FIXED, "host region tag mirrored");
+
+    // GBA address reads are gated on the active system alone, with or without a loaded game.
+    libretro_host_set_active_system(DUALDEX_SYSTEM_GB);
+    b = 0;
+    CHECK(!libretro_host_read_gba_address(0x02003000u, &b, 1) && b == 0, "GB active: GBA read fails closed");
+    libretro_host_set_active_system(DUALDEX_SYSTEM_UNKNOWN);
+    CHECK(!libretro_host_read_gba_address(0x02003000u, &b, 1) && b == 0, "UNKNOWN active: GBA read fails closed");
+    libretro_host_set_active_system(DUALDEX_SYSTEM_GBA);
+    CHECK(libretro_host_read_gba_address(0x02003000u, &b, 1) && b == 0x43, "GBA active: GBA read succeeds");
     CHECK(!libretro_host_capture_memory_map(&mmap), "publish overflowing map fails");
     CHECK(libretro_host_get_gba_region_count() == 0, "overflow clears the published table");
     CHECK(!libretro_host_read_gba_address(0x02003000u, &b, 1), "no stale read after overflow");
@@ -341,6 +364,17 @@ static void test_video_frames(void) {
     CHECK(!libretro_host_ingest_video_frame(big, 0, 0, 0, RETRO_PIXEL_FORMAT_RGB565), "zero dims rejected");
     CHECK(!libretro_host_ingest_video_frame(big, 240, 160, 480, 3), "invalid format rejected");
     CHECK(!libretro_host_ingest_video_frame(NULL, 240, 160, 480, RETRO_PIXEL_FORMAT_RGB565), "NULL (dupe) not published");
+    // height * pitch overflowing size_t is rejected even though the packed pixels would fit.
+    const size_t huge_pitches[2] = { SIZE_MAX, (SIZE_MAX / 160u) + 1u };
+    for (size_t i = 0; i < 2; i++) {
+        CHECK(!libretro_host_validate_video_frame(240, 160, huge_pitches[i], RETRO_PIXEL_FORMAT_RGB565, cap, &row, &total) &&
+              row == 0 && total == 0, "validate: height * pitch overflow rejected");
+        CHECK(!libretro_host_ingest_video_frame(big, 240, 160, huge_pitches[i], RETRO_PIXEL_FORMAT_RGB565),
+              "ingest: height * pitch overflow rejected");
+    }
+    // The largest non-overflowing span is still a valid wide-stride surface.
+    CHECK(libretro_host_validate_video_frame(240, 160, SIZE_MAX / 160u, RETRO_PIXEL_FORMAT_RGB565, cap, &row, &total) &&
+          row == 480 && total == 480u * 160u, "validate: height * pitch == SIZE_MAX / 160 * 160 accepted");
     expect_frame(256, 384, 1024, RETRO_PIXEL_FORMAT_XRGB8888, "rejected frames never mutate stored metadata");
     CHECK(libretro_host_copy_video_frame(dst, cap, &w, &h, &pitch, &fmt) &&
           w == 256 && h == 384 && dst[1024 * 383 + 1023] == 0x7C, "previous valid frame still intact");

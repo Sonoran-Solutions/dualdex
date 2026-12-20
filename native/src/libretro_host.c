@@ -243,7 +243,9 @@ bool libretro_host_capture_memory_map_table(const struct retro_memory_map* mmap,
         // A mappable descriptor that cannot be represented exactly (or does not fit in the
         // table) fails the whole capture: a truncated map could silently drop or alias a
         // region a reader depends on.
-        bool ok = d->start <= 0xFFFFFFFFu && d->len <= 0xFFFFFFFFu && d->offset <= 0xFFFFFFFFu &&
+        // Widen before comparing so 32-bit size_t builds don't trip -Werror=type-limits.
+        bool ok = (uint64_t)d->start <= 0xFFFFFFFFu && (uint64_t)d->len <= 0xFFFFFFFFu &&
+            (uint64_t)d->offset <= 0xFFFFFFFFu &&
             gba_memory_map_add_tagged(
                 out,
                 (const uint8_t*)d->ptr,
@@ -314,8 +316,10 @@ bool libretro_host_get_gba_region(size_t index, DualDexGbaMemoryRegion* out_regi
 bool libretro_host_read_gba_address(uint32_t address, void* out, size_t length) {
     if (!out || length == 0) return false;
     // A loaded non-GBA game publishes its own (e.g. 16-bit GB) map; GBA addresses mean nothing
-    // there, so fail closed rather than resolve them against a foreign table.
-    if (g_is_game_loaded && libretro_host_get_active_system() != DUALDEX_SYSTEM_GBA) return false;
+    // there, so fail closed rather than resolve them against a foreign table. The atomic active
+    // system is the only gate: it is GBA only once a GBA load has been identified, so the
+    // check is race-free and also fails closed while a load is in flight or no game is loaded.
+    if (libretro_host_get_active_system() != DUALDEX_SYSTEM_GBA) return false;
 
     pthread_mutex_lock(&g_memory_map_mutex);
     bool ok = gba_memory_map_read(&g_gba_memory_map, address, out, length);
@@ -429,6 +433,10 @@ bool libretro_host_validate_video_frame(unsigned int width, unsigned int height,
     if ((size_t)width > SIZE_MAX / bpp) return false;
     size_t row_bytes = (size_t)width * bpp;
     if (pitch < row_bytes) return false;  // corrupted/undersized stride
+    // The source span (height rows of `pitch` bytes) must be addressable. This bounds against
+    // SIZE_MAX, not buffer_capacity: a wide-stride surface whose span exceeds the destination
+    // is still valid as long as the packed pixels fit.
+    if ((size_t)height > SIZE_MAX / pitch) return false;
     if ((size_t)height > buffer_capacity / row_bytes) return false;
     size_t total_bytes = row_bytes * (size_t)height;
     if (total_bytes > buffer_capacity) return false;
@@ -454,11 +462,12 @@ bool libretro_host_ingest_video_frame(const void* data, unsigned int width, unsi
     if (pitch == row_bytes) {
         memcpy(g_fb_storage, data, total_bytes);
     } else {
-        const uint8_t* src_row = (const uint8_t*)data;
+        // Index each row from the base instead of stepping a pointer, so no pointer is ever
+        // formed past the final scanline (the source may carry no trailing stride padding).
+        const uint8_t* src = (const uint8_t*)data;
         uint8_t* dst_row = g_fb_storage;
         for (unsigned int y = 0; y < height; y++) {
-            memcpy(dst_row, src_row, row_bytes);
-            src_row += pitch;
+            memcpy(dst_row, src + (size_t)y * pitch, row_bytes);
             dst_row += row_bytes;
         }
     }
@@ -701,8 +710,10 @@ bool libretro_host_init(const char* core_lib_path) {
         p_retro_get_system_info(&info);
         DualDexCoreId core = libretro_host_detect_core_from_name(info.library_name);
         if (core != DUALDEX_CORE_MGBA) {
-            const char* base = strrchr(core_lib_path, '/');
-            base = base ? base + 1 : core_lib_path;
+            const char* base = core_lib_path;
+            for (const char* c = core_lib_path; *c; c++) {
+                if (*c == '/' || *c == '\\') base = c + 1;
+            }
             if (libretro_host_detect_core_from_name(base) == DUALDEX_CORE_MGBA) {
                 core = DUALDEX_CORE_MGBA;
             } else if (core == DUALDEX_CORE_UNKNOWN) {

@@ -128,7 +128,7 @@ bool gba_memory_map_get(const DualDexGbaRegionTable* table, size_t index, DualDe
  *   - the address must satisfy `(address & select) == (start & select)` (when select != 0);
  *   - with `delta = (address & ~disconnect) - start`, the guest range `[delta, delta + length)`
  *     must fit inside the window `[0, length_of_region)`;
- *   - the backing offset `offset + delta` must not overflow 32 bits.
+ *   - the backing range end `offset + delta + length` must not overflow 32 bits (nor size_t).
  * The returned pointer is `base + offset + delta`.
  *
  * A request that starts in one region and ends in another is rejected rather than stitched,

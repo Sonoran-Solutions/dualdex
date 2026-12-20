@@ -26,9 +26,10 @@ class DisplayLayoutPolicyTest {
     private fun resolve(input: AdaptiveLayoutInput) = DisplayLayoutPolicy.resolve(input)
 
     private fun ResolvedAdaptiveLayout.video(w: Int, h: Int) {
-        assertEquals(w, videoViewportRect!!.width)
-        assertEquals(h, videoViewportRect.height)
-        assertTrue(gamePaneRect!!.contains(videoViewportRect))
+        val video = requireNotNull(videoViewportRect)
+        assertEquals(w, video.width)
+        assertEquals(h, video.height)
+        assertTrue(gamePaneRect!!.contains(video))
     }
 
     @Test fun geometryUsesExclusiveEdgesAndClampsOversizedInsets() {
@@ -114,8 +115,9 @@ class DisplayLayoutPolicyTest {
             val phone = input(412, 843, bar)
             with(resolve(phone.copy(touch = controller))) {
                 assertEquals(DOCKED_BOTTOM, companionHostMode)
-                assertEquals(if (bar) 548 else 568, companionPaneRect!!.height)
-                assertEquals(gamePaneRect!!.bottom, companionPaneRect.top)
+                val companion = requireNotNull(companionPaneRect)
+                assertEquals(if (bar) 548 else 568, companion.height)
+                assertEquals(gamePaneRect!!.bottom, companion.top)
                 assertEquals(ChromeDensity.COMPACT, chromeDensity)
                 assertEquals(HIDDEN, touchControlsLayout)
                 assertNull(touchControlsRect)
@@ -307,14 +309,16 @@ class DisplayLayoutPolicyTest {
             val window = phone.geometry
             with(resolve(phone)) {
                 assertEquals(TACTICAL_HUD_2ROW, glanceHudMode)
-                assertEquals(window.dpToPx(272), touchControlsRect!!.height)
-                assertEquals(window.renderSafeRect.height, gamePaneRect!!.height + glanceHudRect!!.height + touchControlsRect.height)
+                val controls = requireNotNull(touchControlsRect)
+                assertEquals(window.dpToPx(272), controls.height)
+                assertEquals(window.renderSafeRect.height, gamePaneRect!!.height + glanceHudRect!!.height + controls.height)
             }
             assertEquals(COMPACT_STRIP_1ROW, resolve(phone.copy(core = CorePresentationSpec.GB_GBC(true))).glanceHudMode)
             assertEquals(COMPACT_STRIP_1ROW, resolve(input(750, 832, true, density = d)).glanceHudMode)
             val tablet = resolve(input(1280, 720, density = d))
-            assertEquals(window.dpToPx(380), tablet.companionPaneRect!!.width)
-            assertEquals(window.dpToPx(2), tablet.companionPaneRect.left - tablet.gamePaneRect!!.right)
+            val companion = requireNotNull(tablet.companionPaneRect)
+            assertEquals(window.dpToPx(380), companion.width)
+            assertEquals(window.dpToPx(2), companion.left - tablet.gamePaneRect!!.right)
         }
     }
 
@@ -438,8 +442,9 @@ class DisplayLayoutPolicyTest {
         assertEquals(200, deck.touchControlsRect!!.height)
         for (layout in listOf(deck, resolve(input(867, 396, true)), resolve(input(400, 800, true, preset = GAME_FULLSCREEN)))) {
             assertEquals(FLOATING_PEEK_PILL, layout.glanceHudMode)
-            assertEquals(layout.videoViewportRect!!.top, layout.glanceHudRect!!.top)
-            assertTrue(layout.glanceHudRect.top >= 20)
+            val hud = requireNotNull(layout.glanceHudRect)
+            assertEquals(layout.videoViewportRect!!.top, hud.top)
+            assertTrue(hud.top >= 20)
         }
         assertNotEquals(DOCKED_RIGHT, resolve(input(741, 832, preset = DOCKED_SPLIT)).companionHostMode)
         assertEquals(420, resolve(input(742, 832, preset = DOCKED_SPLIT)).gamePaneRect!!.width)

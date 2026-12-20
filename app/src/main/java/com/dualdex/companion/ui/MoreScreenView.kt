@@ -2,7 +2,9 @@ package com.dualdex.companion.ui
 
 import android.content.Context
 import android.graphics.Typeface
+import android.text.TextUtils
 import android.view.View
+import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -79,6 +81,13 @@ class MoreScreenView(
 
     private fun row(title: String, subtitle: String, action: () -> Unit): View =
         DualDexComponents.menuRow(context, title, subtitle, action).apply {
+            // Let the subtitle wrap to a second line on narrow rails instead of losing its tail.
+            ((getChildAt(0) as? ViewGroup)?.getChildAt(1) as? TextView)?.apply {
+                setSingleLine(false)
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            minimumHeight = context.dp(DualDexTheme.Spacing.touchTarget)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT

@@ -10,6 +10,7 @@ import android.text.TextWatcher
 import android.util.Log
 import android.view.Gravity
 import android.view.View
+import android.view.ViewParent
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -43,6 +44,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.FileNotFoundException
+import java.util.WeakHashMap
 
 /**
  * The ROM library. Scan-time ROM metadata intentionally stays conservative and never infers trust.
@@ -96,6 +98,9 @@ class HomeScreenView(
     private val staleDismissBtn: TextView
 
     private val resumeCard: LinearLayout
+    private val resumeBody: LinearLayout
+    private val resumeTextColumn: LinearLayout
+    private val resumeButton: TextView
     private val resumeGameLabel: TextView
     private val folderStatusText: TextView
     private val searchInput: EditText
@@ -112,6 +117,11 @@ class HomeScreenView(
     private var transientContinueUri: String? = null
     private var activeRowPanel: InlineRowPanel? = null
     private var showHidden = false
+
+    private val actionStrips = ResponsiveActionStrips(this)
+    private var sideBySideResume = false
+    private var shortPanePadding = false
+    private var coverThumbDp = SecondaryScreensPassAResponsivePolicy.COVER_THUMB_DP
 
     init {
         orientation = VERTICAL
@@ -130,6 +140,7 @@ class HomeScreenView(
         val content = LinearLayout(context).apply { orientation = VERTICAL }
         scroll.addView(content)
         addView(scroll)
+        DualDexComponents.keepFocusedFieldVisibleOnShrink(scroll)
 
         content.addView(DualDexComponents.screenTitle(context, "Library"), LayoutParams(
             LayoutParams.MATCH_PARENT,
@@ -171,22 +182,16 @@ class HomeScreenView(
             }
             addView(onboardingChooseFolderBtn, LayoutParams(
                 LayoutParams.MATCH_PARENT,
-                context.dp(DualDexTheme.Spacing.touchTarget)
+                LayoutParams.WRAP_CONTENT
             ))
 
-            val quickLinksRow = LinearLayout(context).apply {
-                orientation = HORIZONTAL
-                onboardingSettingsBtn = DualDexComponents.secondaryButton(context, OnboardingPolicy.SETTINGS_LINK_LABEL) {
-                    viewModel.selectTab(CompanionTab.SETTINGS)
-                }
-                addView(onboardingSettingsBtn, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply {
-                    marginEnd = context.dp(DualDexTheme.Spacing.compact)
-                })
-                onboardingSavesBtn = DualDexComponents.secondaryButton(context, OnboardingPolicy.SAVES_LINK_LABEL) {
-                    viewModel.selectTab(CompanionTab.SAVES)
-                }
-                addView(onboardingSavesBtn, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
+            onboardingSettingsBtn = DualDexComponents.secondaryButton(context, OnboardingPolicy.SETTINGS_LINK_LABEL) {
+                viewModel.selectTab(CompanionTab.SETTINGS)
             }
+            onboardingSavesBtn = DualDexComponents.secondaryButton(context, OnboardingPolicy.SAVES_LINK_LABEL) {
+                viewModel.selectTab(CompanionTab.SAVES)
+            }
+            val quickLinksRow = actionStrips.strip(onboardingSettingsBtn, onboardingSavesBtn)
             addView(quickLinksRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
                 topMargin = context.dp(DualDexTheme.Spacing.compact)
             })
@@ -208,41 +213,28 @@ class HomeScreenView(
             }
             addView(staleBannerMessage)
 
-            val row1 = LinearLayout(context).apply {
-                orientation = HORIZONTAL
-                staleRefreshBtn = DualDexComponents.secondaryButton(context, "Refresh Library") {
-                    transientAccessNotice = null
-                    transientContinueUri = null
-                    unreadableUris.clear()
-                    onRefreshRomsRequested?.invoke()
-                    renderStaleBanner()
-                    refilter()
-                }
-                addView(staleRefreshBtn, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f).apply {
-                    marginEnd = context.dp(DualDexTheme.Spacing.compact)
-                })
-                stalePruneBtn = DualDexComponents.secondaryButton(context, "Prune Stale") {
-                    pruneStaleEntries()
-                }
-                addView(stalePruneBtn, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f))
+            staleRefreshBtn = DualDexComponents.secondaryButton(context, "Refresh Library") {
+                transientAccessNotice = null
+                transientContinueUri = null
+                unreadableUris.clear()
+                onRefreshRomsRequested?.invoke()
+                renderStaleBanner()
+                refilter()
             }
-            addView(row1)
+            stalePruneBtn = DualDexComponents.secondaryButton(context, "Prune Stale") {
+                pruneStaleEntries()
+            }
+            addView(actionStrips.strip(staleRefreshBtn, stalePruneBtn))
 
-            val row2 = LinearLayout(context).apply {
-                orientation = HORIZONTAL
-                staleChooseFolderBtn = DualDexComponents.secondaryButton(context, "Choose ROM Folder") {
-                    onChooseRomsFolderRequested?.invoke()
-                }
-                addView(staleChooseFolderBtn, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f).apply {
-                    marginEnd = context.dp(DualDexTheme.Spacing.compact)
-                })
-                staleDismissBtn = DualDexComponents.ghostControl(context, "Dismiss") {
-                    transientAccessNotice = null
-                    transientContinueUri = null
-                    renderStaleBanner()
-                }
-                addView(staleDismissBtn, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f))
+            staleChooseFolderBtn = DualDexComponents.secondaryButton(context, "Choose ROM Folder") {
+                onChooseRomsFolderRequested?.invoke()
             }
+            staleDismissBtn = DualDexComponents.ghostControl(context, "Dismiss") {
+                transientAccessNotice = null
+                transientContinueUri = null
+                renderStaleBanner()
+            }
+            val row2 = actionStrips.strip(staleChooseFolderBtn, staleDismissBtn)
             addView(row2, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
                 topMargin = context.dp(DualDexTheme.Spacing.compact)
             })
@@ -261,17 +253,20 @@ class HomeScreenView(
                 context.dp(DualDexTheme.Spacing.section),
                 context.dp(DualDexTheme.Spacing.standard)
             )
-            addView(DualDexComponents.sectionTitle(context, "Continue"))
             resumeGameLabel = TextView(context).apply {
                 setTextColor(DualDexTheme.Color.textPrimary)
                 textSize = DualDexTheme.Type.body
-                isSingleLine = true
+                maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
                 typeface = Typeface.DEFAULT_BOLD
                 setPadding(0, context.dp(DualDexTheme.Spacing.tight), 0, context.dp(DualDexTheme.Spacing.standard))
             }
-            addView(resumeGameLabel)
-            addView(DualDexComponents.primaryButton(context, "Resume") {
+            resumeTextColumn = LinearLayout(context).apply {
+                orientation = VERTICAL
+                addView(DualDexComponents.sectionTitle(context, "Continue"))
+                addView(resumeGameLabel)
+            }
+            resumeButton = DualDexComponents.primaryButton(context, "Resume") {
                 val uriStr = settingsManager.lastPlayedRomUri
                 val title = settingsManager.lastPlayedRomTitle ?: "Game"
                 if (uriStr.isNullOrBlank()) {
@@ -279,40 +274,35 @@ class HomeScreenView(
                     return@primaryButton
                 }
                 launchWithReadabilityCheck(Uri.parse(uriStr), title, isContinueTarget = true)
-            }, LayoutParams(LayoutParams.MATCH_PARENT, context.dp(DualDexTheme.Spacing.touchTarget)))
+            }
+            resumeBody = LinearLayout(context).apply {
+                orientation = VERTICAL
+                addView(resumeTextColumn, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+                addView(resumeButton, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+            }
+            addView(resumeBody, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         }
         content.addView(resumeCard, LayoutParams(
             LayoutParams.MATCH_PARENT,
             LayoutParams.WRAP_CONTENT
         ).apply { bottomMargin = context.dp(DualDexTheme.Spacing.section) })
 
-        val controls = LinearLayout(context).apply {
-            orientation = HORIZONTAL
-            addView(DualDexComponents.secondaryButton(context, "Open ROM File") { onOpenRomRequested?.invoke() },
-                LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f).apply {
-                    marginEnd = context.dp(DualDexTheme.Spacing.compact)
-                })
-            addView(DualDexComponents.ghostControl(context, "ROM Folder") { onChooseRomsFolderRequested?.invoke() },
-                LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f).apply {
-                    marginEnd = context.dp(DualDexTheme.Spacing.compact)
-                })
-            addView(DualDexComponents.ghostControl(context, "Refresh") { onRefreshRomsRequested?.invoke() },
-                LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f))
-        }
-        content.addView(controls)
+        val controls = actionStrips.strip(
+            DualDexComponents.secondaryButton(context, "Open ROM File") { onOpenRomRequested?.invoke() },
+            DualDexComponents.ghostControl(context, "ROM Folder") { onChooseRomsFolderRequested?.invoke() },
+            DualDexComponents.ghostControl(context, "Refresh") { onRefreshRomsRequested?.invoke() }
+        )
+        content.addView(controls, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
-        val libraryControls = LinearLayout(context).apply {
-            orientation = HORIZONTAL
-            addView(DualDexComponents.ghostControl(context, "Show Hidden") {
+        val libraryControls = actionStrips.strip(
+            DualDexComponents.ghostControl(context, "Show Hidden") {
                 showHidden = !showHidden
                 refilter()
-            }, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f).apply {
-                marginEnd = context.dp(DualDexTheme.Spacing.compact)
-            })
-            addView(DualDexComponents.ghostControl(context, "Check for Updates") {
+            },
+            DualDexComponents.ghostControl(context, "Check for Updates") {
                 AppUpdater.check(context, userInitiated = true, owner = this@HomeScreenView)
-            }, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f))
-        }
+            }
+        )
         content.addView(libraryControls, LayoutParams(
             LayoutParams.MATCH_PARENT,
             LayoutParams.WRAP_CONTENT
@@ -323,7 +313,7 @@ class HomeScreenView(
         }.apply { visibility = View.GONE }
         content.addView(patchButton, LayoutParams(
             LayoutParams.MATCH_PARENT,
-            context.dp(DualDexTheme.Spacing.touchTarget)
+            LayoutParams.WRAP_CONTENT
         ).apply { topMargin = context.dp(DualDexTheme.Spacing.compact) })
 
         patchMessage = TextView(context).apply {
@@ -336,7 +326,7 @@ class HomeScreenView(
         patchBanner = DualDexComponents.surfaceCard(context).apply {
             visibility = View.GONE
             addView(patchMessage)
-            addView(playPatchedButton, LayoutParams(LayoutParams.MATCH_PARENT, context.dp(DualDexTheme.Spacing.touchTarget)))
+            addView(playPatchedButton, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         }
         content.addView(patchBanner, LayoutParams(
             LayoutParams.MATCH_PARENT,
@@ -351,6 +341,9 @@ class HomeScreenView(
         content.addView(folderStatusText)
 
         searchInput = DualDexComponents.styledInput(context, "Search games").apply {
+            setSingleLine(true)
+            minHeight = context.dp(DualDexTheme.Spacing.touchTarget)
+            minimumHeight = context.dp(DualDexTheme.Spacing.touchTarget)
             addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) =
@@ -360,7 +353,7 @@ class HomeScreenView(
         }
         content.addView(searchInput, LayoutParams(
             LayoutParams.MATCH_PARENT,
-            context.dp(DualDexTheme.Spacing.touchTarget)
+            LayoutParams.WRAP_CONTENT
         ).apply { bottomMargin = context.dp(DualDexTheme.Spacing.section) })
 
         content.addView(DualDexComponents.sectionTitle(context, "Games"), LayoutParams(
@@ -575,7 +568,7 @@ class HomeScreenView(
             if (index < filtered.lastIndex) {
                 romsContainer.addView(DualDexComponents.divider(context), LayoutParams(
                     LayoutParams.MATCH_PARENT,
-                    context.dp(1)
+                    context.dp(DualDexTheme.Control.defaultStroke)
                 ).apply {
                     marginStart = context.dp(DualDexTheme.Spacing.standard)
                     marginEnd = context.dp(DualDexTheme.Spacing.standard)
@@ -626,7 +619,7 @@ class HomeScreenView(
                         setImageBitmap(bmp)
                         scaleType = ImageView.ScaleType.FIT_CENTER
                         contentDescription = null
-                    }, LayoutParams(context.dp(40), context.dp(40)).apply {
+                    }, LayoutParams(context.dp(coverThumbDp), context.dp(coverThumbDp)).apply {
                         marginEnd = context.dp(DualDexTheme.Spacing.compact)
                     })
                 }
@@ -641,7 +634,7 @@ class HomeScreenView(
             setTextColor(if (isUnavailable) DualDexTheme.Color.textDisabled else DualDexTheme.Color.textPrimary)
             textSize = DualDexTheme.Type.body
             typeface = Typeface.DEFAULT_BOLD
-            isSingleLine = true
+            maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
         })
 
@@ -665,7 +658,7 @@ class HomeScreenView(
             setTextColor(badgeColor)
             textSize = DualDexTheme.Type.compact
             typeface = Typeface.DEFAULT_BOLD
-            setPadding(0, context.dp(2), 0, 0)
+            setPadding(0, context.dp(SecondaryScreensPassAResponsivePolicy.MICRO_GAP_DP), 0, 0)
         })
 
         val metaParts = mutableListOf(rom.fileName, rom.sizeFormatted)
@@ -674,9 +667,9 @@ class HomeScreenView(
             text = metaParts.joinToString(" · ")
             setTextColor(DualDexTheme.Color.textSecondary)
             textSize = DualDexTheme.Type.meta
-            isSingleLine = true
+            maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
-            setPadding(0, context.dp(2), 0, 0)
+            setPadding(0, context.dp(SecondaryScreensPassAResponsivePolicy.MICRO_GAP_DP), 0, 0)
         })
 
         row.addView(textCol, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
@@ -704,81 +697,65 @@ class HomeScreenView(
                     textSize = DualDexTheme.Type.meta
                     setPadding(0, context.dp(DualDexTheme.Spacing.tight), 0, context.dp(DualDexTheme.Spacing.standard))
                 })
-                val btnRow = LinearLayout(context).apply {
-                    orientation = HORIZONTAL
-                    addView(DualDexComponents.primaryButton(context, "Play anyway") {
+                card.addView(actionStrips.strip(
+                    DualDexComponents.primaryButton(context, "Play anyway") {
                         activeRowPanel = null
                         if (rom.sha256.isNotEmpty()) libraryPrefs.acceptUnsupported(rom.sha256)
                         launchWithReadabilityCheck(rom.uri, title, isContinueTarget = false)
-                    }, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f).apply {
-                        marginEnd = context.dp(DualDexTheme.Spacing.compact)
-                    })
-                    addView(DualDexComponents.secondaryButton(context, "Cancel") {
+                    },
+                    DualDexComponents.secondaryButton(context, "Cancel") {
                         activeRowPanel = null
                         refilter()
-                    }, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f))
-                }
-                card.addView(btnRow)
+                    }
+                ))
             }
 
             is InlineRowPanel.Actions -> {
                 val hidden = libraryPrefs.isHidden(uriStr)
                 card.addView(DualDexComponents.sectionTitle(context, title))
 
-                val row1 = LinearLayout(context).apply {
-                    orientation = HORIZONTAL
-                    addView(DualDexComponents.secondaryButton(context, "Info") {
+                val row1 = actionStrips.strip(
+                    DualDexComponents.secondaryButton(context, "Info") {
                         loadRomInfoInline(rom)
-                    }, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f).apply {
-                        marginEnd = context.dp(DualDexTheme.Spacing.compact)
-                    })
-                    addView(DualDexComponents.secondaryButton(context, "Rename") {
+                    },
+                    DualDexComponents.secondaryButton(context, "Rename") {
                         activeRowPanel = InlineRowPanel.Rename(uriStr)
                         refilter()
-                    }, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f).apply {
-                        marginEnd = context.dp(DualDexTheme.Spacing.compact)
-                    })
-                    addView(DualDexComponents.secondaryButton(context, if (hidden) "Unhide" else "Hide") {
+                    },
+                    DualDexComponents.secondaryButton(context, if (hidden) "Unhide" else "Hide") {
                         libraryPrefs.setHidden(uriStr, !hidden)
                         activeRowPanel = null
                         refilter()
-                    }, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f))
-                }
+                    }
+                )
                 card.addView(row1, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
                     topMargin = context.dp(DualDexTheme.Spacing.compact)
                 })
 
-                val row2 = LinearLayout(context).apply {
-                    orientation = HORIZONTAL
-                    if (rom.sha256.isNotEmpty() && CoverArt.pickRequest != null) {
-                        addView(DualDexComponents.secondaryButton(context, "Set cover") {
-                            CoverArt.pickRequest?.invoke(rom.sha256)
-                        }, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f).apply {
-                            marginEnd = context.dp(DualDexTheme.Spacing.compact)
-                        })
+                val row2Buttons = mutableListOf<View>()
+                if (rom.sha256.isNotEmpty() && CoverArt.pickRequest != null) {
+                    row2Buttons += DualDexComponents.secondaryButton(context, "Set cover") {
+                        CoverArt.pickRequest?.invoke(rom.sha256)
                     }
-                    if (rom.sha256.isNotEmpty()) {
-                        addView(DualDexComponents.secondaryButton(context, "Fetch icon") {
-                            startFetchIcon(rom)
-                        }, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f).apply {
-                            marginEnd = context.dp(DualDexTheme.Spacing.compact)
-                        })
-                    }
-                    if (uriStr in libraryPrefs.persistedRomUris()) {
-                        addView(DualDexComponents.secondaryButton(context, "Forget") {
-                            libraryPrefs.removePersistedRomUri(uriStr)
-                            activeRowPanel = null
-                            onRefreshRomsRequested?.invoke()
-                            refilter()
-                        }, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f).apply {
-                            marginEnd = context.dp(DualDexTheme.Spacing.compact)
-                        })
-                    }
-                    addView(DualDexComponents.ghostControl(context, "Close") {
-                        activeRowPanel = null
-                        refilter()
-                    }, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f))
                 }
+                if (rom.sha256.isNotEmpty()) {
+                    row2Buttons += DualDexComponents.secondaryButton(context, "Fetch icon") {
+                        startFetchIcon(rom)
+                    }
+                }
+                if (uriStr in libraryPrefs.persistedRomUris()) {
+                    row2Buttons += DualDexComponents.secondaryButton(context, "Forget") {
+                        libraryPrefs.removePersistedRomUri(uriStr)
+                        activeRowPanel = null
+                        onRefreshRomsRequested?.invoke()
+                        refilter()
+                    }
+                }
+                row2Buttons += DualDexComponents.ghostControl(context, "Close") {
+                    activeRowPanel = null
+                    refilter()
+                }
+                val row2 = actionStrips.strip(*row2Buttons.toTypedArray())
                 card.addView(row2, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
                     topMargin = context.dp(DualDexTheme.Spacing.compact)
                 })
@@ -786,33 +763,28 @@ class HomeScreenView(
 
             is InlineRowPanel.Rename -> {
                 card.addView(DualDexComponents.sectionTitle(context, "Rename ROM"))
-                val input = DualDexComponents.styledInput(context, rom.title).apply { setText(title) }
+                val input = singleLineInput(rom.title).apply { setText(title) }
                 card.addView(input, LayoutParams(
                     LayoutParams.MATCH_PARENT,
-                    context.dp(DualDexTheme.Spacing.touchTarget)
+                    LayoutParams.WRAP_CONTENT
                 ).apply { topMargin = context.dp(DualDexTheme.Spacing.compact) })
-                val btnRow = LinearLayout(context).apply {
-                    orientation = HORIZONTAL
-                    addView(DualDexComponents.primaryButton(context, "Save") {
+                val btnRow = actionStrips.strip(
+                    DualDexComponents.primaryButton(context, "Save") {
                         val name = input.text.toString().trim()
                         libraryPrefs.setCustomName(uriStr, name.takeIf { it != rom.title })
                         activeRowPanel = null
                         refilter()
-                    }, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f).apply {
-                        marginEnd = context.dp(DualDexTheme.Spacing.compact)
-                    })
-                    addView(DualDexComponents.secondaryButton(context, "Reset") {
+                    },
+                    DualDexComponents.secondaryButton(context, "Reset") {
                         libraryPrefs.setCustomName(uriStr, null)
                         activeRowPanel = null
                         refilter()
-                    }, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f).apply {
-                        marginEnd = context.dp(DualDexTheme.Spacing.compact)
-                    })
-                    addView(DualDexComponents.ghostControl(context, "Cancel") {
+                    },
+                    DualDexComponents.ghostControl(context, "Cancel") {
                         activeRowPanel = InlineRowPanel.Actions(uriStr)
                         refilter()
-                    }, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f))
-                }
+                    }
+                )
                 card.addView(btnRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
                     topMargin = context.dp(DualDexTheme.Spacing.compact)
                 })
@@ -826,14 +798,13 @@ class HomeScreenView(
                     textSize = DualDexTheme.Type.meta
                     setPadding(0, context.dp(DualDexTheme.Spacing.tight), 0, context.dp(DualDexTheme.Spacing.compact))
                 })
-                val input = DualDexComponents.styledInput(context, "SteamGridDB API key")
+                val input = singleLineInput("SteamGridDB API key")
                 card.addView(input, LayoutParams(
                     LayoutParams.MATCH_PARENT,
-                    context.dp(DualDexTheme.Spacing.touchTarget)
+                    LayoutParams.WRAP_CONTENT
                 ))
-                val btnRow = LinearLayout(context).apply {
-                    orientation = HORIZONTAL
-                    addView(DualDexComponents.primaryButton(context, "Save") {
+                val btnRow = actionStrips.strip(
+                    DualDexComponents.primaryButton(context, "Save") {
                         libraryPrefs.steamGridDbKey = input.text.toString()
                         if (!libraryPrefs.steamGridDbKey.isNullOrBlank()) {
                             startFetchIcon(rom)
@@ -841,14 +812,12 @@ class HomeScreenView(
                             activeRowPanel = InlineRowPanel.Actions(uriStr)
                             refilter()
                         }
-                    }, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f).apply {
-                        marginEnd = context.dp(DualDexTheme.Spacing.compact)
-                    })
-                    addView(DualDexComponents.ghostControl(context, "Cancel") {
+                    },
+                    DualDexComponents.ghostControl(context, "Cancel") {
                         activeRowPanel = InlineRowPanel.Actions(uriStr)
                         refilter()
-                    }, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f))
-                }
+                    }
+                )
                 card.addView(btnRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
                     topMargin = context.dp(DualDexTheme.Spacing.compact)
                 })
@@ -866,10 +835,72 @@ class HomeScreenView(
                 card.addView(DualDexComponents.ghostControl(context, "Close") {
                     activeRowPanel = null
                     refilter()
-                }, LayoutParams(LayoutParams.MATCH_PARENT, context.dp(DualDexTheme.Spacing.touchTarget)))
+                }, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
             }
         }
         return card
+    }
+
+    /** Single-line field that keeps a 48 dp target (set after `setSingleLine`, which resets lines). */
+    private fun singleLineInput(hint: CharSequence): EditText =
+        DualDexComponents.styledInput(context, hint).apply {
+            setSingleLine(true)
+            minHeight = context.dp(DualDexTheme.Spacing.touchTarget)
+            minimumHeight = context.dp(DualDexTheme.Spacing.touchTarget)
+        }
+
+    /** Adapts strips, padding, the Continue card and cover size before the children are measured. */
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val density = resources.displayMetrics.density.takeIf { it > 0f } ?: 1f
+        val fontScale = resources.configuration.fontScale
+        val widthPx = if (MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.UNSPECIFIED) 0
+        else MeasureSpec.getSize(widthMeasureSpec)
+        val widthDp = widthPx / density
+        val heightDp = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED) 0f
+        else MeasureSpec.getSize(heightMeasureSpec) / density
+
+        val shortPane = SecondaryScreensPassAResponsivePolicy.isShortPane(heightDp)
+        if (shortPane != shortPanePadding) {
+            shortPanePadding = shortPane
+            setPadding(
+                paddingLeft,
+                context.dp(SecondaryScreensPassAResponsivePolicy.screenVerticalPaddingDp(heightDp)),
+                paddingRight,
+                paddingBottom
+            )
+        }
+
+        val sideBySide = SecondaryScreensPassAResponsivePolicy.useSideBySideResumeCard(widthDp, heightDp, fontScale)
+        if (sideBySide != sideBySideResume) {
+            sideBySideResume = sideBySide
+            applyResumeCardLayout(sideBySide)
+        }
+
+        val thumbDp = SecondaryScreensPassAResponsivePolicy.coverThumbSizeDp(widthDp, fontScale)
+        if (thumbDp != coverThumbDp) {
+            coverThumbDp = thumbDp
+            // Rows are rebuilt outside the measure pass; the list is not laid out mid-rebuild.
+            post { if (isAttachedToWindow) refilter() }
+        }
+
+        actionStrips.update(widthPx)
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+    }
+
+    private fun applyResumeCardLayout(sideBySide: Boolean) {
+        if (sideBySide) {
+            resumeBody.orientation = HORIZONTAL
+            resumeBody.gravity = Gravity.CENTER_VERTICAL
+            resumeTextColumn.layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = context.dp(DualDexTheme.Spacing.standard)
+            }
+            resumeButton.layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT)
+        } else {
+            resumeBody.orientation = VERTICAL
+            resumeBody.gravity = Gravity.NO_GRAVITY
+            resumeTextColumn.layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+            resumeButton.layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+        }
     }
 
     /** Unsupported (or uninspectable) ROMs need an inline one-time "add anyway?" confirmation. */
@@ -1034,5 +1065,51 @@ class HomeScreenView(
         super.onDetachedFromWindow()
         viewScope?.cancel()
         viewScope = null
+    }
+}
+
+/**
+ * Button strips for one screen. Each strip shares a single equal-width row while every visible
+ * button keeps a comfortable width, and otherwise wraps the buttons at their natural width so
+ * nothing clips on narrow rails or at large font scales. Buttons keep their 48 dp minimum height
+ * and grow with wrapped labels.
+ */
+internal class ResponsiveActionStrips(private val root: View) {
+    // Strips inside rebuilt inline panels are dropped with their panel; weak keys let them go.
+    private val strips = WeakHashMap<ChipFlowLayout, Unit>()
+
+    fun strip(vararg buttons: View): ChipFlowLayout {
+        val context = root.context
+        val gap = context.dp(SecondaryScreensPassAResponsivePolicy.ACTION_GAP_DP)
+        val vertical = context.dp(DualDexTheme.Spacing.tight)
+        val strip = ChipFlowLayout(context, gap, gap)
+        strip.equalWidthSingleRow = true
+        buttons.forEach { button ->
+            button.setPadding(button.paddingLeft, vertical, button.paddingRight, vertical)
+            strip.addView(button)
+        }
+        strips[strip] = Unit
+        return strip
+    }
+
+    /** Call from the owning screen's `onMeasure`, before `super`, with the screen's own width. */
+    fun update(rootWidthPx: Int) {
+        val density = root.resources.displayMetrics.density.takeIf { it > 0f } ?: 1f
+        val fontScale = root.resources.configuration.fontScale
+        for (strip in strips.keys.toList()) {
+            var insetPx = root.paddingLeft + root.paddingRight
+            var ancestor: ViewParent? = strip.parent
+            while (ancestor is View && ancestor !== root) {
+                insetPx += ancestor.paddingLeft + ancestor.paddingRight
+                ancestor = ancestor.parent
+            }
+            val visibleButtons = (0 until strip.childCount).count { strip.getChildAt(it).visibility != View.GONE }
+            val availableDp = if (rootWidthPx > 0) (rootWidthPx - insetPx) / density else 0f
+            strip.equalWidthSingleRow = !SecondaryScreensPassAResponsivePolicy.shouldWrapActionStrip(
+                availableDp,
+                fontScale,
+                visibleButtons
+            )
+        }
     }
 }

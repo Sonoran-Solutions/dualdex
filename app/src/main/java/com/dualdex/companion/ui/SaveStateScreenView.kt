@@ -197,6 +197,13 @@ class SaveStateScreenView(
     private var hasCanonicalBatterySave = false
     private var cachedSlots: List<SaveSlotInfo> = emptyList()
     private var cachedThumbs: Map<Int, Bitmap?> = emptyMap()
+    private var cachedSlotsIdentity: RomIdentity? = null
+    private var cachedSlotsProfile: RomHackProfile? = null
+    private var cachedLegacyCandidates: List<LegacyCandidate> = emptyList()
+
+    private val actionStrips = ResponsiveActionStrips(this)
+    private var slotColumns = SecondaryScreensPassAResponsivePolicy.DEFAULT_SAVE_SLOT_COLUMNS
+    private var shortPanePadding = false
 
     // Inline feedback banner (#178-safe: strictly inline)
     private val inlineStatusBannerView: TextView
@@ -211,7 +218,7 @@ class SaveStateScreenView(
     // Preserved Auto-Resume Views (strictly inline)
     private val preservedResumeCard: LinearLayout
     private val preservedResumeStatusView: TextView
-    private val preservedResumeBtnRow: LinearLayout
+    private val preservedResumeBtnRow: ChipFlowLayout
     private val resumePreservedBtn: TextView
     private val keepCurrentSessionBtn: TextView
     private var displayedPreservedResume: Pair<RomIdentity, PreservedAutoResume>? = null
@@ -381,34 +388,27 @@ class SaveStateScreenView(
             }
             addView(preservedResumeStatusView)
 
-            preservedResumeBtnRow = LinearLayout(context).apply {
-                orientation = HORIZONTAL
-                resumePreservedBtn = DualDexComponents.primaryButton(context, "Resume Previous") {
-                    val (identity, expected) = displayedPreservedResume ?: return@primaryButton
-                    performAsyncOperation(
-                        "Previous session restored!",
-                        "Could not restore previous session!",
-                        UserFacingErrorMapper.ErrorOperation.LOAD_SAVE_STATE
-                    ) {
-                        saveStateManager.restorePreservedAutoResume(identity, expected)
-                    }
+            resumePreservedBtn = DualDexComponents.primaryButton(context, "Resume Previous") {
+                val (identity, expected) = displayedPreservedResume ?: return@primaryButton
+                performAsyncOperation(
+                    "Previous session restored!",
+                    "Could not restore previous session!",
+                    UserFacingErrorMapper.ErrorOperation.LOAD_SAVE_STATE
+                ) {
+                    saveStateManager.restorePreservedAutoResume(identity, expected)
                 }
-                addView(resumePreservedBtn, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f).apply {
-                    marginEnd = context.dp(DualDexTheme.Spacing.compact)
-                })
-
-                keepCurrentSessionBtn = DualDexComponents.secondaryButton(context, "Keep Current") {
-                    val (identity, expected) = displayedPreservedResume ?: return@secondaryButton
-                    performAsyncOperation(
-                        "Keeping current session",
-                        "No preserved auto-resume to clear",
-                        UserFacingErrorMapper.ErrorOperation.SAVE_STATE
-                    ) {
-                        saveStateManager.keepCurrentSessionOverPreservedAutoResume(identity, expected)
-                    }
-                }
-                addView(keepCurrentSessionBtn, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f))
             }
+            keepCurrentSessionBtn = DualDexComponents.secondaryButton(context, "Keep Current") {
+                val (identity, expected) = displayedPreservedResume ?: return@secondaryButton
+                performAsyncOperation(
+                    "Keeping current session",
+                    "No preserved auto-resume to clear",
+                    UserFacingErrorMapper.ErrorOperation.SAVE_STATE
+                ) {
+                    saveStateManager.keepCurrentSessionOverPreservedAutoResume(identity, expected)
+                }
+            }
+            preservedResumeBtnRow = actionStrips.strip(resumePreservedBtn, keepCurrentSessionBtn)
             addView(preservedResumeBtnRow)
         }
         content.addView(preservedResumeCard, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
@@ -436,32 +436,29 @@ class SaveStateScreenView(
             autoResumeStatusView = TextView(context).apply {
                 setTextColor(DualDexTheme.Color.textSecondary)
                 textSize = DualDexTheme.Type.compact
-                setPadding(0, context.dp(2), 0, context.dp(DualDexTheme.Spacing.standard))
+                setPadding(
+                    0,
+                    context.dp(SecondaryScreensPassAResponsivePolicy.MICRO_GAP_DP),
+                    0,
+                    context.dp(DualDexTheme.Spacing.standard)
+                )
             }
             addView(autoResumeStatusView)
 
-            val btnRow = LinearLayout(context).apply {
-                orientation = HORIZONTAL
-                qSaveBtn = DualDexComponents.primaryButton(context, "Quick Save") {
-                    val identity = getRomIdentity() ?: return@primaryButton
-                    performDetailedOperation("Quick state saved!", UserFacingErrorMapper.ErrorOperation.SAVE_STATE) {
-                        val ok = saveStateManager.quickSave(identity)
-                        SaveOpOutcome(ok, if (ok) null else UserFacingErrorMapper.saveStateWriteFailed("Quick Save"))
-                    }
+            qSaveBtn = DualDexComponents.primaryButton(context, "Quick Save") {
+                val identity = getRomIdentity() ?: return@primaryButton
+                performDetailedOperation("Quick state saved!", UserFacingErrorMapper.ErrorOperation.SAVE_STATE) {
+                    val ok = saveStateManager.quickSave(identity)
+                    SaveOpOutcome(ok, if (ok) null else UserFacingErrorMapper.saveStateWriteFailed("Quick Save"))
                 }
-                addView(qSaveBtn, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f).apply {
-                    marginEnd = context.dp(DualDexTheme.Spacing.compact)
-                })
-
-                qLoadBtn = DualDexComponents.secondaryButton(context, "Quick Load") {
-                    val identity = getRomIdentity() ?: return@secondaryButton
-                    performDetailedOperation("Quick state loaded!", UserFacingErrorMapper.ErrorOperation.LOAD_SAVE_STATE) {
-                        saveStateManager.quickLoadDetailed(identity)
-                    }
-                }
-                addView(qLoadBtn, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f))
             }
-            addView(btnRow)
+            qLoadBtn = DualDexComponents.secondaryButton(context, "Quick Load") {
+                val identity = getRomIdentity() ?: return@secondaryButton
+                performDetailedOperation("Quick state loaded!", UserFacingErrorMapper.ErrorOperation.LOAD_SAVE_STATE) {
+                    saveStateManager.quickLoadDetailed(identity)
+                }
+            }
+            addView(actionStrips.strip(qSaveBtn, qLoadBtn))
 
             undoLoadBtn = DualDexComponents.ghostControl(context, "Undo Last Load") {
                 val identity = getRomIdentity() ?: return@ghostControl
@@ -473,7 +470,7 @@ class SaveStateScreenView(
                     SaveOpOutcome(ok, if (ok) null else UserFacingErrorMapper.invalidOrIncompatibleSaveState("previous state"))
                 }
             }
-            addView(undoLoadBtn, LayoutParams(LayoutParams.MATCH_PARENT, context.dp(DualDexTheme.Spacing.touchTarget)).apply {
+            addView(undoLoadBtn, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
                 topMargin = context.dp(DualDexTheme.Spacing.compact)
             })
         }
@@ -524,32 +521,24 @@ class SaveStateScreenView(
             }
             addView(batterySaveStatusView)
 
-            val btnRow = LinearLayout(context).apply {
-                orientation = HORIZONTAL
-                importBtn = DualDexComponents.secondaryButton(context, "Import Battery Save (.sav)") {
-                    val identity = getRomIdentity() ?: return@secondaryButton
-                    val existsOnDisk = hasCanonicalBatterySave ||
-                        saveStateManager.canonicalFilePath(identity, SaveStateFiles.BATTERY).let { it.isFile && it.length() > 0L }
-                    when (batteryImportConfirmState.onImportTapped(identity.sha256, existsOnDisk)) {
-                        BatterySaveImportConfirmationState.TapAction.LAUNCH_PICKER_IMMEDIATELY -> {
-                            renderBatteryImportConfirmation()
-                            onImportSaveRequested?.invoke()
-                        }
-                        BatterySaveImportConfirmationState.TapAction.PROMPT_CONFIRMATION -> {
-                            renderBatteryImportConfirmation()
-                        }
+            importBtn = DualDexComponents.secondaryButton(context, "Import Battery Save (.sav)") {
+                val identity = getRomIdentity() ?: return@secondaryButton
+                val existsOnDisk = hasCanonicalBatterySave ||
+                    saveStateManager.canonicalFilePath(identity, SaveStateFiles.BATTERY).let { it.isFile && it.length() > 0L }
+                when (batteryImportConfirmState.onImportTapped(identity.sha256, existsOnDisk)) {
+                    BatterySaveImportConfirmationState.TapAction.LAUNCH_PICKER_IMMEDIATELY -> {
+                        renderBatteryImportConfirmation()
+                        onImportSaveRequested?.invoke()
+                    }
+                    BatterySaveImportConfirmationState.TapAction.PROMPT_CONFIRMATION -> {
+                        renderBatteryImportConfirmation()
                     }
                 }
-                addView(importBtn, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply {
-                    marginEnd = context.dp(DualDexTheme.Spacing.compact)
-                })
-
-                exportBtn = DualDexComponents.secondaryButton(context, "Export .sav") {
-                    onExportSaveRequested?.invoke()
-                }
-                addView(exportBtn, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
             }
-            addView(btnRow)
+            exportBtn = DualDexComponents.secondaryButton(context, "Export .sav") {
+                onExportSaveRequested?.invoke()
+            }
+            addView(actionStrips.strip(importBtn, exportBtn))
 
             // Inline #178-safe warning & confirmation before replacing existing battery.sav
             batteryImportConfirmCard = DualDexComponents.surfaceCard(context, elevated = true).apply {
@@ -562,26 +551,19 @@ class SaveStateScreenView(
                     accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
                     setPadding(0, 0, 0, context.dp(DualDexTheme.Spacing.compact))
                 })
-                val confirmRow = LinearLayout(context).apply {
-                    orientation = HORIZONTAL
-                    batteryImportConfirmProceedBtn = DualDexComponents.primaryButton(context, "Choose .sav File") {
-                        val sha = getRomIdentity()?.sha256
-                        val confirmed = batteryImportConfirmState.confirm(sha)
-                        renderBatteryImportConfirmation()
-                        if (confirmed) {
-                            onImportSaveRequested?.invoke()
-                        }
+                batteryImportConfirmProceedBtn = DualDexComponents.primaryButton(context, "Choose .sav File") {
+                    val sha = getRomIdentity()?.sha256
+                    val confirmed = batteryImportConfirmState.confirm(sha)
+                    renderBatteryImportConfirmation()
+                    if (confirmed) {
+                        onImportSaveRequested?.invoke()
                     }
-                    addView(batteryImportConfirmProceedBtn, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f).apply {
-                        marginEnd = context.dp(DualDexTheme.Spacing.compact)
-                    })
-                    batteryImportConfirmCancelBtn = DualDexComponents.secondaryButton(context, "Cancel") {
-                        batteryImportConfirmState.cancel()
-                        renderBatteryImportConfirmation()
-                    }
-                    addView(batteryImportConfirmCancelBtn, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f))
                 }
-                addView(confirmRow)
+                batteryImportConfirmCancelBtn = DualDexComponents.secondaryButton(context, "Cancel") {
+                    batteryImportConfirmState.cancel()
+                    renderBatteryImportConfirmation()
+                }
+                addView(actionStrips.strip(batteryImportConfirmProceedBtn, batteryImportConfirmCancelBtn))
             }
             addView(batteryImportConfirmCard, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
                 topMargin = context.dp(DualDexTheme.Spacing.compact)
@@ -616,27 +598,19 @@ class SaveStateScreenView(
             }
             addView(storageMirrorStatusView)
 
-            val btnRow = LinearLayout(context).apply {
-                orientation = HORIZONTAL
-                chooseFolderBtn = DualDexComponents.secondaryButton(context, "Choose Folder") {
-                    onChooseSavesFolderRequested?.invoke()
-                }
-                addView(chooseFolderBtn, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f).apply {
-                    marginEnd = context.dp(DualDexTheme.Spacing.compact)
-                })
-
-                syncSafBtn = DualDexComponents.secondaryButton(context, "Sync to Folder") {
-                    val identity = getRomIdentity() ?: return@secondaryButton
-                    performDetailedOperation(
-                        "Saves synced to mirror folder",
-                        UserFacingErrorMapper.ErrorOperation.MIRROR_SYNC
-                    ) {
-                        saveStateManager.syncCanonicalToSafOutcome(identity)
-                    }
-                }
-                addView(syncSafBtn, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f))
+            chooseFolderBtn = DualDexComponents.secondaryButton(context, "Choose Folder") {
+                onChooseSavesFolderRequested?.invoke()
             }
-            addView(btnRow)
+            syncSafBtn = DualDexComponents.secondaryButton(context, "Sync to Folder") {
+                val identity = getRomIdentity() ?: return@secondaryButton
+                performDetailedOperation(
+                    "Saves synced to mirror folder",
+                    UserFacingErrorMapper.ErrorOperation.MIRROR_SYNC
+                ) {
+                    saveStateManager.syncCanonicalToSafOutcome(identity)
+                }
+            }
+            addView(actionStrips.strip(chooseFolderBtn, syncSafBtn))
 
             addView(DualDexComponents.sectionTitle(context, "Backup All Saves"), LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT
@@ -655,7 +629,7 @@ class SaveStateScreenView(
                     showInlineStatus(UserFacingErrorMapper.backupExportFailed(), isSuccess = false)
                 }
             }
-            addView(backupAllBtn, LayoutParams(LayoutParams.MATCH_PARENT, context.dp(DualDexTheme.Spacing.touchTarget)))
+            addView(backupAllBtn, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
             backupStatusView = TextView(context).apply {
                 textSize = DualDexTheme.Type.compact
                 setPadding(0, context.dp(DualDexTheme.Spacing.tight), 0, 0)
@@ -673,28 +647,20 @@ class SaveStateScreenView(
             }
             addView(shareStatusView)
 
-            val shareRow = LinearLayout(context).apply {
-                orientation = HORIZONTAL
-                shareFolderBtn = DualDexComponents.secondaryButton(context, "Share Folder") {
-                    if (settingsManager.shareSavesFolderUri != null) {
-                        sharePendingConfirmation = SharePendingConfirmation.StopSharing
-                        renderShareConfirmation()
-                    } else {
-                        SaveShareStore.requestFolderPicker?.invoke(SaveShareStore.initialPickerUri(context))
-                    }
-                }
-                addView(shareFolderBtn, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f).apply {
-                    marginEnd = context.dp(DualDexTheme.Spacing.compact)
-                })
-
-                loadSharedBtn = DualDexComponents.secondaryButton(context, "LOAD SAVE") {
-                    val identity = getRomIdentity() ?: return@secondaryButton
-                    sharePendingConfirmation = SharePendingConfirmation.LoadShared(identity.sha256)
+            shareFolderBtn = DualDexComponents.secondaryButton(context, "Share Folder") {
+                if (settingsManager.shareSavesFolderUri != null) {
+                    sharePendingConfirmation = SharePendingConfirmation.StopSharing
                     renderShareConfirmation()
+                } else {
+                    SaveShareStore.requestFolderPicker?.invoke(SaveShareStore.initialPickerUri(context))
                 }
-                addView(loadSharedBtn, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f))
             }
-            addView(shareRow)
+            loadSharedBtn = DualDexComponents.secondaryButton(context, "LOAD SAVE") {
+                val identity = getRomIdentity() ?: return@secondaryButton
+                sharePendingConfirmation = SharePendingConfirmation.LoadShared(identity.sha256)
+                renderShareConfirmation()
+            }
+            addView(actionStrips.strip(shareFolderBtn, loadSharedBtn))
 
             // Inline #178-safe confirmation for share folder actions
             shareConfirmCard = DualDexComponents.surfaceCard(context, elevated = true).apply {
@@ -705,44 +671,37 @@ class SaveStateScreenView(
                     setPadding(0, 0, 0, context.dp(DualDexTheme.Spacing.compact))
                 }
                 addView(shareConfirmMessageView)
-                val confirmRow = LinearLayout(context).apply {
-                    orientation = HORIZONTAL
-                    shareConfirmProceedBtn = DualDexComponents.destructiveButton(context, "Confirm") {
-                        val pending = sharePendingConfirmation
-                        sharePendingConfirmation = null
-                        renderShareConfirmation()
-                        when (pending) {
-                            SharePendingConfirmation.StopSharing -> {
-                                settingsManager.shareSavesFolderUri = null
-                                refreshUI()
-                            }
-                            is SharePendingConfirmation.LoadShared -> {
-                                val identity = getRomIdentity()
-                                if (identity == null || !identity.sha256.equals(pending.romSha256, ignoreCase = true)) {
-                                    showInlineStatus("Active game changed; review and try again.", isSuccess = false)
-                                    return@destructiveButton
-                                }
-                                performAsyncOperation(
-                                    "Shared save loaded",
-                                    "Could not load shared save (missing, wrong size, or backup failed)",
-                                    UserFacingErrorMapper.ErrorOperation.IMPORT_BATTERY_SAVE
-                                ) {
-                                    saveStateManager.loadSharedSave(identity)
-                                }
-                            }
-                            null -> Unit
+                shareConfirmProceedBtn = DualDexComponents.destructiveButton(context, "Confirm") {
+                    val pending = sharePendingConfirmation
+                    sharePendingConfirmation = null
+                    renderShareConfirmation()
+                    when (pending) {
+                        SharePendingConfirmation.StopSharing -> {
+                            settingsManager.shareSavesFolderUri = null
+                            refreshUI()
                         }
+                        is SharePendingConfirmation.LoadShared -> {
+                            val identity = getRomIdentity()
+                            if (identity == null || !identity.sha256.equals(pending.romSha256, ignoreCase = true)) {
+                                showInlineStatus("Active game changed; review and try again.", isSuccess = false)
+                                return@destructiveButton
+                            }
+                            performAsyncOperation(
+                                "Shared save loaded",
+                                "Could not load shared save (missing, wrong size, or backup failed)",
+                                UserFacingErrorMapper.ErrorOperation.IMPORT_BATTERY_SAVE
+                            ) {
+                                saveStateManager.loadSharedSave(identity)
+                            }
+                        }
+                        null -> Unit
                     }
-                    addView(shareConfirmProceedBtn, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f).apply {
-                        marginEnd = context.dp(DualDexTheme.Spacing.compact)
-                    })
-                    shareConfirmCancelBtn = DualDexComponents.secondaryButton(context, "Cancel") {
-                        sharePendingConfirmation = null
-                        renderShareConfirmation()
-                    }
-                    addView(shareConfirmCancelBtn, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f))
                 }
-                addView(confirmRow)
+                shareConfirmCancelBtn = DualDexComponents.secondaryButton(context, "Cancel") {
+                    sharePendingConfirmation = null
+                    renderShareConfirmation()
+                }
+                addView(actionStrips.strip(shareConfirmProceedBtn, shareConfirmCancelBtn))
             }
             addView(shareConfirmCard, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
                 topMargin = context.dp(DualDexTheme.Spacing.compact)
@@ -964,6 +923,9 @@ class SaveStateScreenView(
             hasCanonicalBatterySave = false
             cachedSlots = emptyList()
             cachedThumbs = emptyMap()
+            cachedSlotsIdentity = null
+            cachedSlotsProfile = null
+            cachedLegacyCandidates = emptyList()
             gameContextCard.visibility = View.GONE
             emptyGameView.visibility = View.VISIBLE
             busyDependentButtons.clear()
@@ -1061,6 +1023,9 @@ class SaveStateScreenView(
                 hasUndo = undoAvailable
                 cachedSlots = slots
                 cachedThumbs = thumbs
+                cachedSlotsIdentity = identity
+                cachedSlotsProfile = profile
+                cachedLegacyCandidates = candidates
                 renderSlots(slots, thumbs, identity, profile)
 
                 // Legacy Candidates
@@ -1070,8 +1035,9 @@ class SaveStateScreenView(
     }
 
     /**
-     * Thumbnail grid, two per row. Tap a filled tile to load it; SAVE writes the slot (showing
-     * an inline `#178`-safe overwrite prompt directly below the row when it would overwrite).
+     * Thumbnail grid, [slotColumns] per row (two by default). Tap a filled tile to load it; SAVE
+     * writes the slot (showing an inline `#178`-safe overwrite prompt directly below the row when
+     * it would overwrite).
      */
     private fun renderSlots(
         slots: List<SaveSlotInfo>,
@@ -1085,15 +1051,23 @@ class SaveStateScreenView(
         val pendingOverwrite = slotOverwriteState.pending?.takeIf {
             it.romSha256.equals(identity.sha256, ignoreCase = true)
         }
-        slots.chunked(2).forEachIndexed { rowIndex, pair ->
+        val columns = slotColumns.coerceAtLeast(1)
+        slots.chunked(columns).forEachIndexed { rowIndex, pair ->
             val row = LinearLayout(context).apply { orientation = HORIZONTAL }
-            pair.forEachIndexed { i, slot ->
-                row.addView(slotTile(slot, thumbs[slot.slotIndex], slot.slotIndex == current, identity, profile),
-                    LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
-                        if (i == 0) marginEnd = context.dp(DualDexTheme.Spacing.compact)
-                    })
+            for (i in 0 until columns) {
+                val slot = pair.getOrNull(i)
+                // Empty cells keep the last row's tiles the same width as the rows above.
+                val cell = if (slot != null) {
+                    slotTile(slot, thumbs[slot.slotIndex], slot.slotIndex == current, identity, profile)
+                } else {
+                    View(context)
+                }
+                row.addView(cell, LayoutParams(0, if (slot != null) LayoutParams.WRAP_CONTENT else 0, 1f).apply {
+                    if (i < columns - 1) {
+                        marginEnd = context.dp(SecondaryScreensPassAResponsivePolicy.SAVE_SLOT_GAP_DP)
+                    }
+                })
             }
-            if (pair.size == 1) row.addView(View(context), LayoutParams(0, 0, 1f))
             slotsContainer.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
                 if (rowIndex > 0) topMargin = context.dp(DualDexTheme.Spacing.compact)
             })
@@ -1127,37 +1101,30 @@ class SaveStateScreenView(
             textSize = DualDexTheme.Type.meta
             setPadding(0, context.dp(DualDexTheme.Spacing.tight), 0, context.dp(DualDexTheme.Spacing.compact))
         })
-        val btnRow = LinearLayout(context).apply {
-            orientation = HORIZONTAL
-            val confirmBtn = DualDexComponents.destructiveButton(context, "Confirm Overwrite") {
-                val active = getRomIdentity()
-                val slotToWrite = slotOverwriteState.confirm(active?.sha256)
-                renderSlots(cachedSlots, cachedThumbs, identity, viewModel.activeProfile.value)
-                if (slotToWrite == null || active == null || !active.sha256.equals(identity.sha256, ignoreCase = true)) {
-                    showInlineStatus("Active game changed; slot overwrite canceled.", isSuccess = false)
-                    return@destructiveButton
-                }
-                performDetailedOperation(
-                    "Slot $slotToWrite saved!",
-                    UserFacingErrorMapper.ErrorOperation.SAVE_STATE
-                ) {
-                    val ok = saveStateManager.saveSlot(active, slotToWrite)
-                    SaveOpOutcome(ok, if (ok) null else UserFacingErrorMapper.saveStateWriteFailed("Slot $slotToWrite"))
-                }
+        val confirmBtn = DualDexComponents.destructiveButton(context, "Confirm Overwrite") {
+            val active = getRomIdentity()
+            val slotToWrite = slotOverwriteState.confirm(active?.sha256)
+            renderSlots(cachedSlots, cachedThumbs, identity, viewModel.activeProfile.value)
+            if (slotToWrite == null || active == null || !active.sha256.equals(identity.sha256, ignoreCase = true)) {
+                showInlineStatus("Active game changed; slot overwrite canceled.", isSuccess = false)
+                return@destructiveButton
             }
-            busyDependentButtons += confirmBtn to true
-            addView(confirmBtn, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f).apply {
-                marginEnd = context.dp(DualDexTheme.Spacing.compact)
-            })
-
-            val cancelBtn = DualDexComponents.secondaryButton(context, "Cancel") {
-                slotOverwriteState.cancel()
-                renderSlots(cachedSlots, cachedThumbs, identity, viewModel.activeProfile.value)
+            performDetailedOperation(
+                "Slot $slotToWrite saved!",
+                UserFacingErrorMapper.ErrorOperation.SAVE_STATE
+            ) {
+                val ok = saveStateManager.saveSlot(active, slotToWrite)
+                SaveOpOutcome(ok, if (ok) null else UserFacingErrorMapper.saveStateWriteFailed("Slot $slotToWrite"))
             }
-            busyDependentButtons += cancelBtn to true
-            addView(cancelBtn, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f))
         }
-        addView(btnRow)
+        busyDependentButtons += confirmBtn to true
+
+        val cancelBtn = DualDexComponents.secondaryButton(context, "Cancel") {
+            slotOverwriteState.cancel()
+            renderSlots(cachedSlots, cachedThumbs, identity, viewModel.activeProfile.value)
+        }
+        busyDependentButtons += cancelBtn to true
+        addView(actionStrips.strip(confirmBtn, cancelBtn))
     }
 
     private fun slotTile(
@@ -1205,7 +1172,7 @@ class SaveStateScreenView(
             text = if (slot.exists) slot.formattedDate else "Empty"
             setTextColor(if (slot.exists) DualDexTheme.Color.textSecondary else DualDexTheme.Color.textDisabled)
             textSize = DualDexTheme.Type.meta
-            isSingleLine = true
+            maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
         })
 
@@ -1256,7 +1223,7 @@ class SaveStateScreenView(
             }
         }
         busyDependentButtons += saveBtn to true
-        addView(saveBtn, LayoutParams(LayoutParams.MATCH_PARENT, context.dp(DualDexTheme.Spacing.touchTarget)).apply {
+        addView(saveBtn, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             topMargin = context.dp(DualDexTheme.Spacing.tight)
         })
     }
@@ -1298,7 +1265,7 @@ class SaveStateScreenView(
                     text = "${cand.suggestedTitle} · ${sizeKb} KB"
                     setTextColor(DualDexTheme.Color.textSecondary)
                     textSize = DualDexTheme.Type.meta
-                    setPadding(0, context.dp(DualDexTheme.Spacing.tight / 2), 0, 0)
+                    setPadding(0, context.dp(SecondaryScreensPassAResponsivePolicy.MICRO_GAP_DP), 0, 0)
                 }
                 addView(title)
                 addView(meta)
@@ -1316,7 +1283,9 @@ class SaveStateScreenView(
                 }
             }
             busyDependentButtons += migrateBtn to true
-            candRow.addView(migrateBtn, LayoutParams(LayoutParams.WRAP_CONTENT, context.dp(DualDexTheme.Spacing.touchTarget)))
+            candRow.addView(migrateBtn, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                marginStart = context.dp(DualDexTheme.Spacing.compact)
+            })
 
             legacyContainer.addView(candRow, LayoutParams(
                 LayoutParams.MATCH_PARENT,
@@ -1326,6 +1295,51 @@ class SaveStateScreenView(
             })
         }
         renderBusyState()
+    }
+
+    /** Adapts strips, padding and the slot grid before the children are measured. */
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val density = resources.displayMetrics.density.takeIf { it > 0f } ?: 1f
+        val widthPx = if (MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.UNSPECIFIED) 0
+        else MeasureSpec.getSize(widthMeasureSpec)
+        val heightDp = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED) 0f
+        else MeasureSpec.getSize(heightMeasureSpec) / density
+
+        val shortPane = SecondaryScreensPassAResponsivePolicy.isShortPane(heightDp)
+        if (shortPane != shortPanePadding) {
+            shortPanePadding = shortPane
+            setPadding(
+                paddingLeft,
+                context.dp(SecondaryScreensPassAResponsivePolicy.screenVerticalPaddingDp(heightDp)),
+                paddingRight,
+                paddingBottom
+            )
+        }
+
+        val gridWidthDp = if (widthPx > 0) (widthPx - paddingLeft - paddingRight) / density else 0f
+        val columns = SecondaryScreensPassAResponsivePolicy.saveSlotColumns(gridWidthDp, heightDp)
+        if (columns != slotColumns) {
+            slotColumns = columns
+            // Tiles are rebuilt outside the measure pass; the grid is not laid out mid-rebuild.
+            post { rebuildSlotGridForLayoutChange() }
+        }
+
+        actionStrips.update(widthPx)
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+    }
+
+    /**
+     * Re-renders the cached slots with the current column count. Mirrors the tail of [refreshUI]
+     * (slots, then legacy candidates) so the busy-dependent button list stays complete, and skips
+     * when the cache belongs to another game: the pending refresh renders that one.
+     */
+    private fun rebuildSlotGridForLayoutChange() {
+        if (!isAttachedToWindow || cachedSlots.isEmpty()) return
+        val identity = cachedSlotsIdentity ?: return
+        val profile = cachedSlotsProfile ?: return
+        if (getRomIdentity() != identity || viewModel.activeProfile.value != profile) return
+        renderSlots(cachedSlots, cachedThumbs, identity, profile)
+        renderLegacyCandidates(cachedLegacyCandidates, identity)
     }
 
     override fun onAttachedToWindow() {

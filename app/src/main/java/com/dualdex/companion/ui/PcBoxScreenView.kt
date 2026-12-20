@@ -119,7 +119,11 @@ internal class PcBoxScreenView(
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         if (MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.UNSPECIFIED) {
             val available = (MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight).coerceAtLeast(0)
-            val metrics = PcBoxResponsivePolicy.resolveGridMetrics(available, resources.displayMetrics.density)
+            val metrics = PcBoxResponsivePolicy.resolveGridMetrics(
+                available,
+                resources.displayMetrics.density,
+                gapPx = context.dp(PcBoxResponsivePolicy.GAP_DP)
+            )
             if (metrics != gridMetrics) {
                 gridMetrics = metrics
                 cells.forEach { cell ->

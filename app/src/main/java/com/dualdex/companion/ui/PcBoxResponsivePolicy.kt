@@ -30,11 +30,16 @@ internal object PcBoxResponsivePolicy {
      * [availableContentWidthPx] is the width inside the screen padding. While six minimum-width
      * cells fit, the cells share the whole width; below that they hold [MIN_CELL_WIDTH_DP] and the
      * grid scrolls. The threshold rounds up so fractional densities never squeeze cells under it.
+     * [gapPx] must be the exact pixel margin the screen puts between cells (`context.dp(GAP_DP)`);
+     * the default reproduces that truncating conversion for callers without a [android.content.Context].
      */
-    fun resolveGridMetrics(availableContentWidthPx: Int, density: Float): PcBoxGridMetrics {
+    fun resolveGridMetrics(
+        availableContentWidthPx: Int,
+        density: Float,
+        gapPx: Int = defaultGapPx(density)
+    ): PcBoxGridMetrics {
         val scale = if (density > 0f) density else 1f
-        val gapPx = (GAP_DP * scale).toInt()
-        val gapsPx = (COLUMNS - 1) * gapPx
+        val gapsPx = (COLUMNS - 1) * gapPx.coerceAtLeast(0)
         val minGridPx = Math.ceil((MIN_GRID_WIDTH_DP * scale).toDouble()).toInt()
         if (availableContentWidthPx >= minGridPx) {
             return PcBoxGridMetrics(
@@ -50,4 +55,7 @@ internal object PcBoxResponsivePolicy {
             needsHorizontalScroll = true
         )
     }
+
+    /** Same truncating dp→px conversion as `Context.dp(GAP_DP)`. */
+    fun defaultGapPx(density: Float): Int = (GAP_DP * (if (density > 0f) density else 1f)).toInt()
 }

@@ -78,7 +78,7 @@ class BattleConsoleScreenView(
 
     private var doublesTargetsKey = emptyList<Int>()
     private val doublesTargetSelector = ChipFlowLayout(
-        context, hGap = 0, vGap = context.dp(DualDexTheme.Spacing.tight)
+        context, hGap = context.dp(DualDexTheme.Spacing.compact), vGap = context.dp(DualDexTheme.Spacing.tight)
     )
     private var chromeDensity = ChromeDensity.STANDARD
     /** Responsive state applied in [onMeasure]; rebuilt only when one of the two flags flips. */

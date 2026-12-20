@@ -17,8 +17,14 @@ import android.view.MotionEvent
 import android.view.TouchDelegate
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.WebView
+import android.widget.AdapterView
+import android.widget.Checkable
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
 import androidx.core.content.ContextCompat
 import com.dualdex.R
@@ -85,8 +91,8 @@ class CompanionScreenView(
     private val navBar: LinearLayout
     private var closeButton: View? = null
     private var chromeDensity: ChromeDensity = chromeDensity
-    /** COMPACT only: 48 dp hit rects (in this view's coordinates) of the 32 dp header controls. */
-    private var headerHitRects: List<Rect> = emptyList()
+    /** COMPACT only: each 32 dp header control with its 48 dp hit rect (in this view's coordinates). */
+    private var headerTargets: List<Pair<View, Rect>> = emptyList()
     internal val sheetHeader: View get() = contextBar
     private val profileLabel: TextView
     private val liveIndicator: TextView
@@ -493,6 +499,7 @@ class CompanionScreenView(
     private fun applyChromeDensity() {
         val navigator = DualDexTheme.isNavigator
         val compact = chromeDensity == ChromeDensity.COMPACT
+        if (!compact) clearHeaderTouchTargets()
         val metrics = CompanionChromeMetrics.resolve(chromeDensity, navigator)
         val tight = context.dp(DualDexTheme.Spacing.tight)
         val side = context.dp(DualDexTheme.Spacing.compact)
@@ -565,16 +572,13 @@ class CompanionScreenView(
     /** Extends each 32 dp COMPACT header control to a 48 × 48 dp hit rect, clamped inside this view. */
     private fun updateHeaderTouchTargets() {
         if (chromeDensity != ChromeDensity.COMPACT) {
-            if (headerHitRects.isNotEmpty()) {
-                headerHitRects = emptyList()
-                touchDelegate = null
-            }
+            clearHeaderTouchTargets()
             return
         }
         val minSize = context.dp(DualDexTheme.Spacing.touchTarget)
         val controls = headerControls().filter { it.visibility == View.VISIBLE && it.width > 0 && it.height > 0 }
-        val rects = controls.map { control ->
-            Rect().also { rect ->
+        val targets = controls.map { control ->
+            control to Rect().also { rect ->
                 control.getHitRect(rect)
                 rect.offset(contextBar.left, contextBar.top)
                 val growX = (minSize - rect.width()).coerceAtLeast(0)
@@ -586,22 +590,68 @@ class CompanionScreenView(
                 if (rect.bottom > height) rect.offset(0, (height - rect.bottom).coerceAtLeast(-rect.top))
             }
         }
-        if (rects == headerHitRects) return
-        headerHitRects = rects
-        touchDelegate = if (rects.isEmpty()) null
-        else CompositeTouchDelegate(this, rects.mapIndexed { index, rect -> TouchDelegate(rect, controls[index]) })
+        // A control swapped for a new View at the same bounds (e.g. layout preset button) must rebuild.
+        if (targets.size == headerTargets.size &&
+            targets.indices.all { targets[it].first === headerTargets[it].first && targets[it].second == headerTargets[it].second }
+        ) return
+        headerTargets = targets
+        touchDelegate = if (targets.isEmpty()) null
+        else CompositeTouchDelegate(this, targets.map { (control, rect) -> TouchDelegate(rect, control) })
+    }
+
+    private fun clearHeaderTouchTargets() {
+        if (headerTargets.isEmpty() && touchDelegate == null) return
+        headerTargets = emptyList()
+        touchDelegate = null
     }
 
     override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
         // Claim only the slop outside the bar; touches on the bar reach the controls directly.
-        // Without this the hosted screen below would consume the press before the delegate sees it.
-        if (ev.actionMasked == MotionEvent.ACTION_DOWN && headerHitRects.isNotEmpty()) {
+        // Without this a passive hosted screen (e.g. a ScrollView) would consume the press before
+        // the delegate sees it. Interactive sub-screen controls under the slop keep their touch;
+        // if nothing below handles it, it still falls through to onTouchEvent and the delegate.
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN && headerTargets.isNotEmpty()) {
             val x = ev.x.toInt()
             val y = ev.y.toInt()
             val insideBar = y >= contextBar.top && y < contextBar.bottom
-            if (!insideBar && headerHitRects.any { it.contains(x, y) }) return true
+            if (!insideBar && headerTargets.any { it.second.contains(x, y) } &&
+                !contentHasInteractiveViewAt(ev.x, ev.y)
+            ) return true
         }
         return super.onInterceptTouchEvent(ev)
+    }
+
+    /** [x], [y] are in this view's coordinates. */
+    private fun contentHasInteractiveViewAt(x: Float, y: Float): Boolean {
+        val container = contentContainer
+        if (container.visibility != View.VISIBLE) return false
+        val localX = x + scrollX - container.left - container.translationX
+        val localY = y + scrollY - container.top - container.translationY
+        if (localX < 0f || localY < 0f || localX >= container.width || localY >= container.height) return false
+        return hasInteractiveDescendantAt(container, localX, localY)
+    }
+
+    /** Walks [parent]'s children top-most first; [xInParent], [yInParent] are in [parent]'s coordinates. */
+    private fun hasInteractiveDescendantAt(parent: ViewGroup, xInParent: Float, yInParent: Float): Boolean {
+        for (index in parent.childCount - 1 downTo 0) {
+            val child = parent.getChildAt(index)
+            if (child.visibility != View.VISIBLE) continue
+            val childX = xInParent + parent.scrollX - child.left - child.translationX
+            val childY = yInParent + parent.scrollY - child.top - child.translationY
+            if (childX < 0f || childY < 0f || childX >= child.width || childY >= child.height) continue
+            if (isInteractiveTouchTarget(child)) return true
+            if (child is ViewGroup && hasInteractiveDescendantAt(child, childX, childY)) return true
+        }
+        return false
+    }
+
+    private fun isInteractiveTouchTarget(view: View): Boolean = when (view) {
+        is WebView, is SeekBar, is RegionMapView, is Checkable -> true
+        // Item clicks are handled by the list itself, not by its (non-clickable) rows.
+        is AdapterView<*> -> view.onItemClickListener != null || view.onItemLongClickListener != null
+        // Scroll containers are passive wrappers: recurse into their content instead.
+        is ScrollView, is HorizontalScrollView -> false
+        else -> view.isClickable || view.isLongClickable || view.onCheckIsTextEditor()
     }
 
     /** [TouchDelegate] holds one target; this routes a gesture to whichever control it started on. */

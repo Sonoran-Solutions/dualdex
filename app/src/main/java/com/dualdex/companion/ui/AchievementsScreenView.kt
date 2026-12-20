@@ -87,6 +87,7 @@ class AchievementsScreenView(
             itemsCanFocus = true
             addHeaderView(header, null, false)
             adapter = achievements
+            DualDexComponents.keepFocusedFieldVisibleOnShrink(this)
         }, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         render(service.state.value)
     }
@@ -146,12 +147,15 @@ class AchievementsScreenView(
 
     private fun field(prompt: String, type: Int) = EditText(context).apply {
         hint = prompt
-        minHeight = context.dp(DualDexTheme.Spacing.touchTarget)
         setOnFocusChangeListener { _, focused ->
             if (focused) post { requestRectangleOnScreen(Rect(0, 0, width, height), false) }
         }
         inputType = type
+        // setSingleLine() calls setLines(1), which replaces any pixel minimum; set the 48 dp after it.
         setSingleLine(true)
+        val touch = context.dp(DualDexTheme.Spacing.touchTarget)
+        minHeight = touch
+        minimumHeight = touch
         isSaveEnabled = false
         importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
         setTextColor(DualDexTheme.Color.textPrimary)

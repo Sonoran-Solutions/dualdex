@@ -422,7 +422,10 @@ class CheatsScreenView(
                 }
             }
         }
-        builder.setView(ScrollView(context).apply { addView(dialogContent) })
+        builder.setView(ScrollView(context).apply {
+            addView(dialogContent)
+            DualDexComponents.keepFocusedFieldVisibleOnShrink(this)
+        })
 
         val action = romBoundAction(identity) {
             val name = nameInput.text.toString().trim()
@@ -461,24 +464,4 @@ class CheatsScreenView(
         action = action
     )
 
-}
-
-/** Single-choice companion picker bound to the host display and view lifetime. */
-internal fun <T> DualDexComponents.showChoicePicker(
-    owner: View,
-    title: String,
-    choices: List<T>,
-    current: T,
-    label: (T) -> String,
-    onSelected: (T) -> Unit
-) {
-    showDialog(
-        AlertDialog.Builder(owner.context)
-            .setTitle(title)
-            .setSingleChoiceItems(choices.map(label).toTypedArray(), choices.indexOf(current)) { dialog, index ->
-                dialog.dismiss()
-                onSelected(choices[index])
-            },
-        owner = owner
-    )
 }

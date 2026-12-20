@@ -1188,11 +1188,11 @@ class PartyScreenView(
             setTextColor(DualDexTheme.Color.textSecondary)
             textSize = DualDexTheme.Type.meta
         }, LinearLayout.LayoutParams(context.dp(56), LinearLayout.LayoutParams.WRAP_CONTENT))
-        types.forEach { type ->
-            row.addView(DualDexComponents.typeBadge(context, type), LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { marginEnd = context.dp(DualDexTheme.Spacing.tight) })
-        }
+        // Up to 11 weaknesses/resistances: wrap onto extra rows instead of clipping narrow rails.
+        val tight = context.dp(DualDexTheme.Spacing.tight)
+        val badges = WrappingChipLayout(context, tight, tight)
+        types.forEach { type -> badges.addView(DualDexComponents.typeBadge(context, type)) }
+        row.addView(badges, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         container.addView(row)
     }
 

@@ -838,7 +838,7 @@ class DocsScreenView(
                 super.onReceivedError(view, request, error)
                 if (request?.isForMainFrame == true) {
                     showStatusBanner(
-                        "Could not load online documentation. Check your connection or tap Browser.",
+                        "Could not load online documentation. Check your connection or tap Open in external browser (↗).",
                         isError = true
                     )
                 }

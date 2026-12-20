@@ -624,6 +624,41 @@ object DualDexComponents {
         )
     }
 
+    /**
+     * Re-scrolls the focused field into view whenever [container] shrinks, e.g. when the API 30+
+     * IME insets resize the window after focus was already granted.
+     */
+    fun keepFocusedFieldVisibleOnShrink(container: View) {
+        container.addOnLayoutChangeListener { view, _, top, _, bottom, _, oldTop, _, oldBottom ->
+            if (bottom - top >= oldBottom - oldTop) return@addOnLayoutChangeListener
+            val focused = view.findFocus() as? EditText ?: return@addOnLayoutChangeListener
+            focused.post {
+                focused.requestRectangleOnScreen(android.graphics.Rect(0, 0, focused.width, focused.height), false)
+            }
+        }
+    }
+
+    /** Single-choice companion picker bound to the host display and view lifetime. */
+    internal fun <T> showChoicePicker(
+        owner: View,
+        title: String,
+        choices: List<T>,
+        current: T,
+        label: (T) -> String,
+        onSelected: (T) -> Unit
+    ) {
+        showDialog(
+            android.app.AlertDialog.Builder(owner.context)
+                .setTitle(title)
+                .setSingleChoiceItems(choices.map(label).toTypedArray(), choices.indexOf(current)) { dialog, index ->
+                    dialog.dismiss()
+                    onSelected(choices[index])
+                }
+                .setNegativeButton("Cancel", null),
+            owner = owner
+        )
+    }
+
     /** Two-row stepped GBA bevel divider. */
     fun pixelDivider(context: Context): View = View(context).apply {
         background = PixelBevelDividerDrawable(pixelSize = pixelSize(context, 16))

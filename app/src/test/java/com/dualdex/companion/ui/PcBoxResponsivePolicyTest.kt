@@ -85,6 +85,22 @@ class PcBoxResponsivePolicyTest {
     }
 
     @Test
+    fun defaultGapMatchesTheScreenCellMarginAtFractionalDensity() {
+        val density = 2.75f
+        // PcBoxScreenView spaces cells with Context.dp(GAP_DP) = (GAP_DP * density).toInt().
+        val screenGapPx = (PcBoxResponsivePolicy.GAP_DP * density).toInt()
+        assertEquals(5, screenGapPx)
+        assertEquals(screenGapPx, PcBoxResponsivePolicy.defaultGapPx(density))
+        for (pane in intArrayOf(296, 360)) {
+            val available = contentPx(pane, density)
+            val implicit = PcBoxResponsivePolicy.resolveGridMetrics(available, density)
+            val explicit = PcBoxResponsivePolicy.resolveGridMetrics(available, density, gapPx = screenGapPx)
+            assertEquals("pane $pane", explicit, implicit)
+            assertTrue("pane $pane", 6 * implicit.cellWidthPx + 5 * screenGapPx <= implicit.gridWidthPx)
+        }
+    }
+
+    @Test
     fun degenerateInputsStillReturnAUsableScrollingGrid() {
         val zero = PcBoxResponsivePolicy.resolveGridMetrics(0, 2f)
         assertTrue(zero.needsHorizontalScroll)

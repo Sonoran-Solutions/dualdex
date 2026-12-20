@@ -91,9 +91,17 @@ class PokedexScreenView(
     private var controlsInScroll = false
     private var stackedHeaderActions = false
     private var wrappedFilters = false
+    /**
+     * The search field took focus while the controls were pinned and the IME then made the pane
+     * short: the block cannot move into the scroll body without dropping the IME, so the chrome
+     * above the search row is hidden until focus leaves or the pane grows back.
+     */
+    private var compactSearchChromeForIme = false
     private val fontScale: Float get() = resources.configuration.fontScale
 
     private val controlsBlock: LinearLayout
+    /** Everything in [controlsBlock] above the search row; hidden while [compactSearchChromeForIme]. */
+    private val imeCollapsibleChrome: List<View>
     private val scrollBody: LinearLayout
     private val titleRow: LinearLayout
     private val titleView: TextView
@@ -218,7 +226,7 @@ class PokedexScreenView(
             // After setSingleLine: it switches TextView's own minimum back to line units.
             minHeight = touchTarget
             minimumHeight = touchTarget
-            // A pane-layout flip is deferred while the field is focused; apply it once focus leaves.
+            // A pane-layout flip (and the IME-compacted chrome) waits for blur; apply it once focus leaves.
             setOnFocusChangeListener { _, focused -> if (!focused) this@PokedexScreenView.requestLayout() }
         }
         clearSearchBtn = DualDexComponents.smallButton(context, "×") {
@@ -248,6 +256,8 @@ class PokedexScreenView(
             bottomMargin = tight
         })
         addView(controlsBlock, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        // refreshUI only toggles noticeBanner inside headerCard, never these, so typing keeps them hidden.
+        imeCollapsibleChrome = listOf(headerCard, regionToggle, filterRow)
 
         // Scrollable content hosting the inline detail card + species rows.
         scrollBody = LinearLayout(context).apply {
@@ -285,40 +295,60 @@ class PokedexScreenView(
         val heightDp = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED) 0f
         else SecondaryScreensPassBResponsivePolicy.paneDp(MeasureSpec.getSize(heightMeasureSpec), density)
 
-        val stack = SecondaryScreensPassBResponsivePolicy.shouldStackHeaderActions(widthDp, fontScale)
-        if (stack != stackedHeaderActions) {
-            stackedHeaderActions = stack
-            titleRow.orientation = if (stack) VERTICAL else HORIZONTAL
-            titleView.layoutParams = if (stack) {
-                LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = tight }
-            } else {
-                LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
+        // An UNSPECIFIED (0 dp) probe keeps the adapted state instead of flipping it back and forth.
+        if (widthDp > 0f) {
+            val stack = SecondaryScreensPassBResponsivePolicy.shouldStackHeaderActions(widthDp, fontScale)
+            if (stack != stackedHeaderActions) {
+                stackedHeaderActions = stack
+                titleRow.orientation = if (stack) VERTICAL else HORIZONTAL
+                titleView.layoutParams = if (stack) {
+                    LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = tight }
+                } else {
+                    LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
+                }
+                headerActions.layoutParams = LayoutParams(
+                    if (stack) LayoutParams.MATCH_PARENT else LayoutParams.WRAP_CONTENT,
+                    LayoutParams.WRAP_CONTENT
+                )
             }
-            headerActions.layoutParams = LayoutParams(
-                if (stack) LayoutParams.MATCH_PARENT else LayoutParams.WRAP_CONTENT,
-                LayoutParams.WRAP_CONTENT
+            val wrap = SecondaryScreensPassBResponsivePolicy.shouldWrapTabs(
+                widthDp,
+                fontScale,
+                filterButtons.size,
+                SecondaryScreensPassBResponsivePolicy.POKEDEX_FILTER_MIN_TAB_WIDTH_DP
             )
+            if (wrap != wrappedFilters) {
+                wrappedFilters = wrap
+                filterRow.equalWidthSingleRow = !wrap
+            }
         }
-        val wrap = SecondaryScreensPassBResponsivePolicy.shouldWrapTabs(
-            widthDp,
-            fontScale,
-            filterButtons.size,
-            SecondaryScreensPassBResponsivePolicy.POKEDEX_FILTER_MIN_TAB_WIDTH_DP
-        )
-        if (wrap != wrappedFilters) {
-            wrappedFilters = wrap
-            filterRow.equalWidthSingleRow = !wrap
-        }
-        // Moving the block would drop focus (and the IME) from the search field, so wait for blur.
-        val scrollControls = SecondaryScreensPassBResponsivePolicy.shouldScrollHeaderControls(heightDp)
-        if (scrollControls != controlsInScroll && !searchInput.hasFocus()) {
-            controlsInScroll = scrollControls
-            (controlsBlock.parent as? ViewGroup)?.removeView(controlsBlock)
-            val params = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
-            if (scrollControls) scrollBody.addView(controlsBlock, 0, params) else addView(controlsBlock, 0, params)
+        if (heightDp > 0f) {
+            val scrollControls = SecondaryScreensPassBResponsivePolicy.shouldScrollHeaderControls(heightDp, fontScale)
+            // Moving the block would drop focus (and the IME) from the search field, so wait for blur.
+            val searchFocused = searchInput.hasFocus()
+            if (scrollControls != controlsInScroll && !searchFocused) setControlsInScroll(scrollControls)
+            setCompactSearchChromeForIme(scrollControls && !controlsInScroll && searchFocused)
         }
         // Before the children are measured, so this pass already uses the adapted layout.
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+    }
+
+    private fun setControlsInScroll(inScroll: Boolean) {
+        controlsInScroll = inScroll
+        // Removing the block clears focus inside it; restore a controller-focused header control.
+        val focusedControl = controlsBlock.findFocus()?.takeIf { it !== searchInput }
+        (controlsBlock.parent as? ViewGroup)?.removeView(controlsBlock)
+        val params = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+        if (inScroll) scrollBody.addView(controlsBlock, 0, params) else addView(controlsBlock, 0, params)
+        focusedControl?.requestFocus()
+    }
+
+    /** Hides or restores [imeCollapsibleChrome]; a no-op unless the state changes. */
+    private fun setCompactSearchChromeForIme(compactChrome: Boolean) {
+        if (compactChrome == compactSearchChromeForIme) return
+        compactSearchChromeForIme = compactChrome
+        val chromeVisibility = if (compactChrome) View.GONE else View.VISIBLE
+        imeCollapsibleChrome.forEach { it.visibility = chromeVisibility }
     }
 
     override fun onAttachedToWindow() {
@@ -748,6 +778,7 @@ class PokedexScreenView(
                 setTextColor(DualDexTheme.Color.textSecondary)
                 textSize = DualDexTheme.Type.compact
                 typeface = DualDexTheme.Type.device
+                isSingleLine = true
             })
         } else {
             row.addView(TextView(context).apply {
@@ -755,6 +786,7 @@ class PokedexScreenView(
                 setTextColor(DualDexTheme.Color.textDisabled)
                 textSize = DualDexTheme.Type.compact
                 typeface = DualDexTheme.Type.device
+                isSingleLine = true
             })
         }
         return row

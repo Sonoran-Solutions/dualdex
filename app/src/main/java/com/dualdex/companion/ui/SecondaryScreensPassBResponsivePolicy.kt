@@ -56,9 +56,11 @@ internal object SecondaryScreensPassBResponsivePolicy {
 
     /**
      * Short panes scroll the header, tabs and search with the list so the list is not left with
-     * a sliver; taller panes keep them pinned above it.
+     * a sliver; taller panes keep them pinned above it. Height is compared in 1.0× text units:
+     * the header grows with the font scale, so a 520 dp pane at 1.3× is as tight as 400 dp at 1.0×.
      */
-    fun shouldScrollHeaderControls(heightDp: Float): Boolean = isShortPane(heightDp)
+    fun shouldScrollHeaderControls(heightDp: Float, fontScale: Float = MIN_FONT_SCALE): Boolean =
+        heightDp > 0f && heightDp / normalizedFontScale(fontScale) < SHORT_PANE_MAX_HEIGHT_DP
 
     /**
      * Equal-width tabs share one row while every tab gets [minTabWidthDp]; below that the strip

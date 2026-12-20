@@ -613,13 +613,16 @@ class BattleConsoleScreenView(
             narrowChips = narrow
             foeTeamRow.equalWidthSingleRow = !narrow
         }
-        val stackBadges = SecondaryScreensPassBResponsivePolicy.shouldStackBattleRowBadges(
-            widthDp, resources.configuration.fontScale
-        )
-        if (stackBadges != stackedRowBadges) {
-            stackedRowBadges = stackBadges
-            partyRowHolders.forEach { applyPartyRowStacking(it, stackBadges) }
-            switchAdvisorRowHolders.forEach { applySwitchAdvisorRowStacking(it, stackBadges) }
+        // An UNSPECIFIED (0 dp) probe keeps the stacked rows instead of rebuilding them twice.
+        if (widthDp > 0f) {
+            val stackBadges = SecondaryScreensPassBResponsivePolicy.shouldStackBattleRowBadges(
+                widthDp, resources.configuration.fontScale
+            )
+            if (stackBadges != stackedRowBadges) {
+                stackedRowBadges = stackBadges
+                partyRowHolders.forEach { applyPartyRowStacking(it, stackBadges) }
+                switchAdvisorRowHolders.forEach { applySwitchAdvisorRowStacking(it, stackBadges) }
+            }
         }
         // Before the children are measured, so this pass already uses the adapted tiles and chips.
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)

@@ -110,10 +110,38 @@ class SecondaryScreensPassBResponsiveTest {
     }
 
     @Test
+    fun largeFontScalesScrollTheHeaderControlsOnTallerPanes() {
+        // 420–520 dp at 1.3× is under 420 dp in 1.0× text units (520 / 1.3 == 400).
+        assertTrue(policy.shouldScrollHeaderControls(420f, 1.3f))
+        assertTrue(policy.shouldScrollHeaderControls(480f, 1.3f))
+        assertTrue(policy.shouldScrollHeaderControls(520f, 1.3f))
+        assertTrue(policy.shouldScrollHeaderControls(545f, 1.3f))
+        // 546 / 1.3 == 420: the bound stays exclusive.
+        assertFalse(policy.shouldScrollHeaderControls(546f, 1.3f))
+        assertFalse(policy.shouldScrollHeaderControls(800f, 1.3f))
+    }
+
+    @Test
+    fun defaultAndSubunitFontScalesKeepTheUnscaledShortPaneBound() {
+        assertFalse(policy.shouldScrollHeaderControls(420f, 1.0f))
+        assertTrue(policy.shouldScrollHeaderControls(419.9f, 1.0f))
+        // Below 1.0× (and NaN) clamps to 1.0×, so small fonts never pin controls on a short pane.
+        assertTrue(policy.shouldScrollHeaderControls(419.9f, 0.85f))
+        assertFalse(policy.shouldScrollHeaderControls(420f, 0.85f))
+        assertFalse(policy.shouldScrollHeaderControls(420f, Float.NaN))
+        // Above 2.0× clamps to 2.0×.
+        assertTrue(policy.shouldScrollHeaderControls(839f, 3f))
+        assertFalse(policy.shouldScrollHeaderControls(840f, 3f))
+    }
+
+    @Test
     fun unmeasuredHeightIsNeverShort() {
         for (height in floatArrayOf(0f, -1f, Float.NaN)) {
             assertFalse(policy.isShortPane(height))
             assertFalse(policy.shouldScrollHeaderControls(height))
+            for (scale in floatArrayOf(1.3f, 2f, 0.85f, Float.NaN)) {
+                assertFalse(policy.shouldScrollHeaderControls(height, scale))
+            }
         }
     }
 

@@ -153,17 +153,20 @@ class BagTrainerScreenView(context: Context) : LinearLayout(context) {
         else SecondaryScreensPassBResponsivePolicy.paneDp(
             MeasureSpec.getSize(widthMeasureSpec), resources.displayMetrics.density
         )
-        val wrap = SecondaryScreensPassBResponsivePolicy.shouldWrapTabs(
-            widthDp,
-            fontScale,
-            pocketButtons.size,
-            SecondaryScreensPassBResponsivePolicy.BAG_POCKET_MIN_TAB_WIDTH_DP
-        )
-        if (wrap != wrappedPocketTabs) {
-            wrappedPocketTabs = wrap
-            pocketTabs.equalWidthSingleRow = !wrap
-            val horizontal = context.dp(SecondaryScreensPassBResponsivePolicy.tabHorizontalPaddingDp(wrap))
-            pocketButtons.values.forEach { it.setPadding(horizontal, tight, horizontal, tight) }
+        // An UNSPECIFIED (0 dp) probe keeps the adapted strip instead of flipping it back and forth.
+        if (widthDp > 0f) {
+            val wrap = SecondaryScreensPassBResponsivePolicy.shouldWrapTabs(
+                widthDp,
+                fontScale,
+                pocketButtons.size,
+                SecondaryScreensPassBResponsivePolicy.BAG_POCKET_MIN_TAB_WIDTH_DP
+            )
+            if (wrap != wrappedPocketTabs) {
+                wrappedPocketTabs = wrap
+                pocketTabs.equalWidthSingleRow = !wrap
+                val horizontal = context.dp(SecondaryScreensPassBResponsivePolicy.tabHorizontalPaddingDp(wrap))
+                pocketButtons.values.forEach { it.setPadding(horizontal, tight, horizontal, tight) }
+            }
         }
         // Before the children are measured, so this pass already uses the adapted strip.
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)

@@ -40,6 +40,14 @@ class GuideScreenView(context: Context) : LinearLayout(context) {
     private var controlsInScroll = false
     private var wrappedPages = false
     private var stackedCardPills = false
+    /**
+     * The search field took focus while the controls were pinned and the IME then made the pane
+     * short: the block cannot move into the scroll body without dropping the IME, so the chrome
+     * above the search row is hidden until focus leaves or the pane grows back.
+     */
+    private var compactSearchChromeForIme = false
+    /** Whether [refresh] wants the first-open notice shown; applied unless the IME compacted the chrome. */
+    private var noticeWanted = false
 
     private val revealState = GuideRevealState()
     private val dismissedNoticeRoms = HashSet<String>()
@@ -59,6 +67,8 @@ class GuideScreenView(context: Context) : LinearLayout(context) {
     private val listContainer: LinearLayout
     private val listScroll: ScrollView
     private val controlsBlock: LinearLayout
+    /** Header and page tabs above the search row; hidden while [compactSearchChromeForIme]. */
+    private val imeCollapsibleChrome: List<View>
     private val scrollBody: LinearLayout
     private val pageRow: ChipFlowLayout
 
@@ -151,7 +161,7 @@ class GuideScreenView(context: Context) : LinearLayout(context) {
             isSingleLine = true
             minHeight = touchTarget
             minimumHeight = touchTarget
-            // A pane-layout flip is deferred while the field is focused; apply it once focus leaves.
+            // A pane-layout flip (and the IME-compacted chrome) waits for blur; apply it once focus leaves.
             setOnFocusChangeListener { _, focused -> if (!focused) this@GuideScreenView.requestLayout() }
         }
         clearSearchBtn = DualDexComponents.smallButton(context, "×") {
@@ -187,6 +197,8 @@ class GuideScreenView(context: Context) : LinearLayout(context) {
         }
         controlsBlock.addView(areaNote, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         addView(controlsBlock, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        // noticeBanner is also above the search row, but refresh() owns it; see [applyNoticeVisibility].
+        imeCollapsibleChrome = listOf(headerCard, pageRow)
 
         listContainer = LinearLayout(context).apply { orientation = VERTICAL }
         scrollBody = LinearLayout(context).apply {
@@ -211,31 +223,56 @@ class GuideScreenView(context: Context) : LinearLayout(context) {
         val heightDp = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED) 0f
         else SecondaryScreensPassBResponsivePolicy.paneDp(MeasureSpec.getSize(heightMeasureSpec), density)
 
-        val wrap = SecondaryScreensPassBResponsivePolicy.shouldWrapTabs(
-            widthDp,
-            fontScale,
-            pageButtons.size,
-            SecondaryScreensPassBResponsivePolicy.GUIDE_PAGE_MIN_TAB_WIDTH_DP
-        )
-        if (wrap != wrappedPages) {
-            wrappedPages = wrap
-            pageRow.equalWidthSingleRow = !wrap
+        // An UNSPECIFIED (0 dp) probe keeps the adapted state instead of flipping it back and forth.
+        if (widthDp > 0f) {
+            val wrap = SecondaryScreensPassBResponsivePolicy.shouldWrapTabs(
+                widthDp,
+                fontScale,
+                pageButtons.size,
+                SecondaryScreensPassBResponsivePolicy.GUIDE_PAGE_MIN_TAB_WIDTH_DP
+            )
+            if (wrap != wrappedPages) {
+                wrappedPages = wrap
+                pageRow.equalWidthSingleRow = !wrap
+            }
+            val stackPills = SecondaryScreensPassBResponsivePolicy.shouldStackGuideCardPills(widthDp, fontScale)
+            if (stackPills != stackedCardPills) {
+                stackedCardPills = stackPills
+                refresh()
+            }
         }
-        val stackPills = SecondaryScreensPassBResponsivePolicy.shouldStackGuideCardPills(widthDp, fontScale)
-        if (stackPills != stackedCardPills) {
-            stackedCardPills = stackPills
-            refresh()
-        }
-        // Moving the block would drop focus (and the IME) from the search field, so wait for blur.
-        val scrollControls = SecondaryScreensPassBResponsivePolicy.shouldScrollHeaderControls(heightDp)
-        if (scrollControls != controlsInScroll && !searchInput.hasFocus()) {
-            controlsInScroll = scrollControls
-            (controlsBlock.parent as? ViewGroup)?.removeView(controlsBlock)
-            val params = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
-            if (scrollControls) scrollBody.addView(controlsBlock, 0, params) else addView(controlsBlock, 0, params)
+        if (heightDp > 0f) {
+            val scrollControls = SecondaryScreensPassBResponsivePolicy.shouldScrollHeaderControls(heightDp, fontScale)
+            // Moving the block would drop focus (and the IME) from the search field, so wait for blur.
+            val searchFocused = searchInput.hasFocus()
+            if (scrollControls != controlsInScroll && !searchFocused) setControlsInScroll(scrollControls)
+            setCompactSearchChromeForIme(scrollControls && !controlsInScroll && searchFocused)
         }
         // Before the children are measured, so this pass already uses the adapted layout.
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+    }
+
+    private fun setControlsInScroll(inScroll: Boolean) {
+        controlsInScroll = inScroll
+        // Removing the block clears focus inside it; restore a controller-focused header control.
+        val focusedControl = controlsBlock.findFocus()?.takeIf { it !== searchInput }
+        (controlsBlock.parent as? ViewGroup)?.removeView(controlsBlock)
+        val params = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+        if (inScroll) scrollBody.addView(controlsBlock, 0, params) else addView(controlsBlock, 0, params)
+        focusedControl?.requestFocus()
+    }
+
+    /** Hides or restores the chrome above the search row; a no-op unless the state changes. */
+    private fun setCompactSearchChromeForIme(compactChrome: Boolean) {
+        if (compactChrome == compactSearchChromeForIme) return
+        compactSearchChromeForIme = compactChrome
+        val chromeVisibility = if (compactChrome) View.GONE else View.VISIBLE
+        imeCollapsibleChrome.forEach { it.visibility = chromeVisibility }
+        applyNoticeVisibility()
+    }
+
+    private fun applyNoticeVisibility() {
+        noticeBanner.visibility = if (noticeWanted && !compactSearchChromeForIme) View.VISIBLE else View.GONE
     }
 
     /**
@@ -286,7 +323,8 @@ class GuideScreenView(context: Context) : LinearLayout(context) {
         } else {
             "Spoiler-safe mode off."
         }
-        noticeBanner.visibility = if (supported && romKey != null && romKey !in dismissedNoticeRoms) View.VISIBLE else View.GONE
+        noticeWanted = supported && romKey != null && romKey !in dismissedNoticeRoms
+        applyNoticeVisibility()
         pageButtons.forEach { (page, button) ->
             val selected = page == activePage
             button.isSelected = selected

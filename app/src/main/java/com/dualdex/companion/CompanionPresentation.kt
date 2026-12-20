@@ -45,11 +45,17 @@ class CompanionPresentation(
         private set
     private val presentationScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
 
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean =
-        router.onKeyEvent(event, ownership(currentFocus)) || super.dispatchKeyEvent(event)
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val state = ownership(currentFocus)
+        return router.onKeyEvent(event, state) ||
+            (state != InputOwnershipState.DIALOG && super.dispatchKeyEvent(event))
+    }
 
-    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean =
-        router.onGenericMotionEvent(event, ownership(currentFocus)) || super.dispatchGenericMotionEvent(event)
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        val state = ownership(currentFocus)
+        return router.onGenericMotionEvent(event, state) ||
+            (state != InputOwnershipState.DIALOG && super.dispatchGenericMotionEvent(event))
+    }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)

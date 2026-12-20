@@ -27,6 +27,8 @@ class DualWindowFocusTracker {
 class InputOwnershipRouter(
     private val input: InputManager,
     private val isGameInteractive: () -> Boolean,
+    private val hasActiveRom: () -> Boolean,
+    private val isModalSheetOpen: () -> Boolean,
     private val shortcut: () -> CompanionToggleShortcut,
     private val onToggleCompanionOverlay: () -> Unit,
     private val onDismissModalOverlay: () -> Unit,
@@ -68,31 +70,31 @@ class InputOwnershipRouter(
         } else return false
 
         if (state == InputOwnershipState.DIALOG) return false
-        val gamepad = isTrueGamepadEvent(keyCode, source)
+        val toggle = when (keyCode) {
+            KeyEvent.KEYCODE_BUTTON_THUMBL -> shortcut() == CompanionToggleShortcut.L3
+            KeyEvent.KEYCODE_BUTTON_THUMBR -> shortcut() == CompanionToggleShortcut.R3
+            else -> false
+        }
         val backButton = keyCode == KeyEvent.KEYCODE_BUTTON_B
-        val modal = state == InputOwnershipState.MODAL_OVERLAY
-        if (modal || state == InputOwnershipState.GAME) {
-            val toggle = when (keyCode) {
-                KeyEvent.KEYCODE_BUTTON_THUMBL -> shortcut() == CompanionToggleShortcut.L3
-                KeyEvent.KEYCODE_BUTTON_THUMBR -> shortcut() == CompanionToggleShortcut.R3
-                else -> false
-            }
-            if (toggle || (modal && (backButton || keyCode == KeyEvent.KEYCODE_ESCAPE))) {
-                if (action == KeyEvent.ACTION_DOWN) {
-                    swallowNextUpKeys.add(key)
-                    if (repeatCount == 0) {
-                        if (modal) onDismissModalOverlay() else onToggleCompanionOverlay()
-                    }
+        // An editor or WebView can own focus inside the expanded sheet.
+        val modal = state == InputOwnershipState.MODAL_OVERLAY || isModalSheetOpen()
+        if (toggle || (modal && (backButton || keyCode == KeyEvent.KEYCODE_ESCAPE))) {
+            if (action == KeyEvent.ACTION_DOWN) {
+                swallowNextUpKeys.add(key)
+                if (repeatCount == 0) {
+                    if (modal) onDismissModalOverlay() else onToggleCompanionOverlay()
                 }
-                return true
             }
-            if (modal) return false
-        } else {
-            if (!gamepad) return false
-            if (!isGameInteractive()) {
-                if (action == KeyEvent.ACTION_DOWN) swallowNextUpKeys.add(key)
-                return true
-            }
+            return true
+        }
+        if (state == InputOwnershipState.MODAL_OVERLAY) return false
+        val game = state == InputOwnershipState.GAME
+        if (!game && !isTrueGamepadEvent(keyCode, source)) return false
+        if (!isGameInteractive()) {
+            // Home owns traversal and activation. B must never synthesize Android Back.
+            if (!backButton && ((game && !hasActiveRom()) || !input.handlesKey(keyCode))) return false
+            if (action == KeyEvent.ACTION_DOWN) swallowNextUpKeys.add(key)
+            return true
         }
 
         // Never release a binding for a different device or for a down owned by an editor.
@@ -113,7 +115,7 @@ class InputOwnershipRouter(
         when (state) {
             InputOwnershipState.DIALOG, InputOwnershipState.MODAL_OVERLAY -> return false
             InputOwnershipState.TEXT_ENTRY, InputOwnershipState.WEBVIEW -> if (!isGameInteractive()) return true
-            InputOwnershipState.GAME -> Unit
+            InputOwnershipState.GAME -> if (!isGameInteractive()) return hasActiveRom()
         }
         activeDevices.add(deviceId)
         return forward()

@@ -14,12 +14,15 @@ import org.junit.Test
 class InputOwnershipRouterTest {
     private val input = InputManager()
     private var interactive = true
+    private var activeRom = true
+    private var sheetOpen = false
     private var shortcut = CompanionToggleShortcut.L3
     private var toggles = 0
     private var dismissals = 0
     private var releases = 0
     private val router = InputOwnershipRouter(
-        input, { interactive }, { shortcut }, { toggles++ }, { dismissals++ }, ::release
+        input, { interactive }, { activeRom }, { sheetOpen }, { shortcut },
+        { toggles++ }, { dismissals++ }, ::release
     )
 
     private fun release() {
@@ -103,6 +106,67 @@ class InputOwnershipRouterTest {
         assertEquals(0, input.getCurrentMask())
     }
 
+    @Test fun editorFocusNeverHidesTheSheetShortcuts() {
+        for (state in listOf(TEXT_ENTRY, WEBVIEW)) {
+            for ((binding, code) in listOf(
+                CompanionToggleShortcut.L3 to KEYCODE_BUTTON_THUMBL,
+                CompanionToggleShortcut.R3 to KEYCODE_BUTTON_THUMBR
+            )) {
+                shortcut = binding
+                interactive = true
+                sheetOpen = false
+                assertFalse(key(DIALOG, code))
+                assertTrue(key(state, code))
+                assertTrue(key(state, code, repeat = 1))
+                assertTrue(key(DIALOG, code, ACTION_UP))
+                interactive = false
+                sheetOpen = true
+                for (dismiss in listOf(code, KEYCODE_BUTTON_B, KEYCODE_ESCAPE)) {
+                    assertTrue(key(state, dismiss))
+                    assertTrue(key(GAME, dismiss, repeat = 1))
+                    assertTrue(key(GAME, dismiss, ACTION_UP))
+                }
+                assertEquals(0, input.getCurrentMask())
+            }
+        }
+        router.onInputDeviceRemoved(1)
+        assertEquals(0, releases)
+        assertEquals(4, toggles)
+        assertEquals(12, dismissals)
+    }
+
+    @Test fun inactiveEditorsLeaveHandheldSystemKeysToAndroid() {
+        interactive = false
+        for (state in listOf(TEXT_ENTRY, WEBVIEW)) {
+            for (code in listOf(KEYCODE_BACK, KEYCODE_VOLUME_UP, KEYCODE_MEDIA_PLAY_PAUSE)) {
+                assertFalse(key(state, code, source = InputDevice.SOURCE_GAMEPAD))
+                assertFalse(key(state, code, ACTION_UP, source = InputDevice.SOURCE_GAMEPAD))
+            }
+        }
+    }
+
+    @Test fun homeOwnsNavigationWithoutFiringGameShortcuts() {
+        interactive = false
+        activeRom = false
+        input.onShortcut = { error("Unexpected shortcut: $it") }
+        input.onTriggerHold = { _, _ -> error("Unexpected trigger hold") }
+        for (code in listOf(KEYCODE_DPAD_DOWN, KEYCODE_BUTTON_A, KEYCODE_ENTER, KEYCODE_SPACE, KEYCODE_BUTTON_R2)) {
+            assertFalse(key(GAME, code))
+            assertEquals(0, input.getCurrentMask())
+            assertFalse(key(GAME, code, ACTION_UP))
+        }
+        assertFalse(router.onMotion(GAME, 1, MotionEvent.ACTION_MOVE, InputDevice.SOURCE_JOYSTICK) {
+            error("Home motion reached the game")
+        })
+        assertTrue(key(GAME, KEYCODE_BUTTON_B))
+        activeRom = true
+        assertTrue(key(GAME, KEYCODE_BUTTON_R2))
+        assertTrue(key(GAME, KEYCODE_BUTTON_R2, ACTION_UP))
+        interactive = true
+        assertTrue(key(DIALOG, KEYCODE_BUTTON_B, ACTION_UP))
+        assertEquals(0, input.getCurrentMask())
+    }
+
     @Test fun lateUpIsScopedToOriginalDeviceEvenAfterRelease() {
         assertTrue(key(GAME, KEYCODE_Z))
         assertFalse(key(TEXT_ENTRY, KEYCODE_Z, ACTION_UP, device = 2))
@@ -147,6 +211,7 @@ class InputOwnershipRouterTest {
         assertTrue(move(WEBVIEW))
         interactive = false
         assertTrue(move(WEBVIEW))
+        assertTrue(move(GAME))
         assertEquals(3, forwarded)
         router.onInputDeviceRemoved(9)
         assertEquals(1, releases)

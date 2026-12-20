@@ -5,7 +5,6 @@ import android.opengl.GLES20
 import android.opengl.GLSurfaceView
 import android.util.AttributeSet
 import android.util.Log
-import android.view.KeyEvent
 import android.view.SurfaceHolder
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -405,11 +404,6 @@ class EmulatorSurfaceView @JvmOverloads constructor(
         super.onPause()
     }
 
-    override fun onResume() {
-        super.onResume()
-        startEmulation()
-    }
-
     init {
         setEGLContextClientVersion(2)
         setRenderer(this)
@@ -621,21 +615,6 @@ class EmulatorSurfaceView @JvmOverloads constructor(
 
         GLES20.glDisableVertexAttribArray(posHandle)
         GLES20.glDisableVertexAttribArray(texCoordHandle)
-    }
-
-    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
-        if (inputManager.onKeyDown(keyCode, event?.repeatCount ?: 0)) return true
-        return super.onKeyDown(keyCode, event)
-    }
-
-    override fun onKeyUp(keyCode: Int, event: KeyEvent?): Boolean {
-        if (inputManager.onKeyUp(keyCode)) return true
-        return super.onKeyUp(keyCode, event)
-    }
-
-    override fun onGenericMotionEvent(event: android.view.MotionEvent): Boolean {
-        if (inputManager.onGenericMotionEvent(event)) return true
-        return super.onGenericMotionEvent(event)
     }
 
     private fun loadShader(type: Int, shaderCode: String): Int {

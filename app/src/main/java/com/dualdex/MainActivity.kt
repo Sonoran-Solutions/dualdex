@@ -30,7 +30,6 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import com.dualdex.adaptive.AdaptiveRootContainer
@@ -44,6 +43,7 @@ import com.dualdex.companion.CompanionPresentation
 import com.dualdex.companion.CompanionTab
 import com.dualdex.companion.CompanionViewModel
 import com.dualdex.companion.ui.CompanionScreenView
+import com.dualdex.companion.ui.DualDexComponents
 import com.dualdex.companion.ui.DualDexTheme
 import com.dualdex.emulator.AudioDriver
 import com.dualdex.emulator.CoreLocator
@@ -519,12 +519,22 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
     private val windowFocus = DualWindowFocusTracker()
     private val overlayPause = OverlayAutoPauseController()
     private var exitDialog: AlertDialog? = null
-    private var companionDialog: View? = null
-    private val dialogActive get() = exitDialog != null || companionDialog != null
+    private val companionDialogs = mutableSetOf<AlertDialog>()
+    private val dialogActive get() = exitDialog != null || companionDialogs.isNotEmpty()
+    private val dialogObserver: (AlertDialog, Boolean) -> Unit = { dialog, shown ->
+        if (shown) {
+            companionDialogs.add(dialog)
+            releaseAllEmulationInputs()
+            dialog.setOnKeyListener { _, _, event -> inputRouter.onKeyEvent(event, InputOwnershipState.DIALOG) }
+        } else {
+            companionDialogs.remove(dialog)
+        }
+    }
+    private var activityResumed = false
     @Volatile private var sessionPaused = false
 
     private fun canRunLoop() = !sessionPaused && exitDialog == null && !isFinishing && !isDestroyed &&
-        lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        activityResumed
 
     private fun isGameInteractive() = canRunLoop() && !overlayPause.isPausedByOverlay &&
         adaptiveRoot?.sheetOpen == false && viewModel.activeRomIdentity.value?.isValid == true
@@ -533,6 +543,8 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         InputOwnershipRouter(
             input = session.inputManager,
             isGameInteractive = ::isGameInteractive,
+            hasActiveRom = { viewModel.activeRomIdentity.value?.isValid == true },
+            isModalSheetOpen = { adaptiveRoot?.sheetOpen == true },
             shortcut = { settingsManager.companionToggleShortcut },
             onToggleCompanionOverlay = {
                 val root = adaptiveRoot
@@ -555,11 +567,10 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
     }
 
     private fun ownership(focus: View?) = InputOwnershipRouter.stateFor(
-        focus, dialog = dialogActive, modal = overlayPause.isPausedByOverlay
+        focus, dialog = dialogActive, modal = overlayPause.isPausedByOverlay || adaptiveRoot?.sheetOpen == true
     )
 
     // A second focused display can still deliver events here while the companion has a dialog.
-    // Do not fall through to EmulatorSurfaceView's legacy input callbacks in that case.
     override fun dispatchKeyEvent(event: KeyEvent): Boolean =
         inputRouter.onKeyEvent(event, ownership(currentFocus)) || (!dialogActive && super.dispatchKeyEvent(event))
 
@@ -570,6 +581,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
     private fun setSheetOpen(open: Boolean) {
         val root = adaptiveRoot ?: return
         if (root.sheetOpen == open) return
+        if (open) releaseAllEmulationInputs()
         root.sheetOpen = open
         if (open) {
             root.localCompanionHost.requestFocus()
@@ -579,7 +591,13 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         updateOverlayPause()
     }
 
-    private fun updateOverlayPause() {
+    private fun resumeIfAllowed() {
+        if (!canRunLoop() || overlayPause.isPausedByOverlay) return
+        emulatorView?.resumeEmulationLoop()
+        audioDriver.start()
+    }
+
+    private fun updateOverlayPause(resumeOnClose: Boolean = true) {
         val open = adaptiveRoot?.sheetOpen == true
         // The split companion currently expands across the entire game. Docked panes never cover it.
         val action = overlayPause.onOverlayStateChanged(
@@ -592,7 +610,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                 releaseAllEmulationInputs()
                 emulatorView?.pauseEmulationLoop()
             }
-            OverlayAutoPauseController.Action.RESUME_EMULATION -> if (canRunLoop()) emulatorView?.resumeEmulationLoop()
+            OverlayAutoPauseController.Action.RESUME_EMULATION -> if (resumeOnClose) resumeIfAllowed()
             OverlayAutoPauseController.Action.NONE -> Unit
         }
     }
@@ -622,7 +640,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
     }
 
     private fun showExitDialog() {
-        if (exitDialog != null) return
+        if (exitDialog != null || isFinishing || isDestroyed) return
         releaseAllEmulationInputs()
         emulatorView?.pauseEmulationLoop()
         val dialog = AlertDialog.Builder(this)
@@ -637,7 +655,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         exitDialog = dialog
         dialog.setOnDismissListener {
             exitDialog = null
-            if (canRunLoop() && !overlayPause.isPausedByOverlay) emulatorView?.resumeEmulationLoop()
+            resumeIfAllowed()
         }
         dialog.show()
         dialog.getButton(AlertDialog.BUTTON_NEGATIVE).requestFocus()
@@ -658,6 +676,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        DualDexComponents.onDialogVisibilityChanged = dialogObserver
         WindowCompat.setDecorFitsSystemWindows(window, false)
         @Suppress("DEPRECATION")
         window.setSoftInputMode(
@@ -693,9 +712,9 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         viewModel.resumeEmulation = {
             runOnUiThread {
                 sessionPaused = false
-                if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-                    updateOverlayPause()
-                    if (canRunLoop() && !overlayPause.isPausedByOverlay) emulatorView?.resumeEmulationLoop()
+                if (activityResumed) {
+                    updateOverlayPause(resumeOnClose = false)
+                    resumeIfAllowed()
                 } else {
                     // A switch that finished while paused restarted audio; onResume restarts
                     // both the loop and audio.
@@ -741,8 +760,6 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                 val saves = saveStateManager
                 session.flushBatterySave = { identity -> saves.flushBatterySave(identity, mirrorSafAsync = true) }
             }
-            // On a recreation the core is still loaded and running; only audio restarts.
-            if (session.isCoreLoaded) audioDriver.start()
 
             // 4. Register DisplayManager listener for AYN Thor secondary display
             displayManager = getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
@@ -1073,7 +1090,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         // Smart fast-forward for an already-running ROM is bound by the activeRomIdentity
         // collector in onCreate, which also covers a switch that finishes later.
         val overlay = TouchOverlayView(this) { mask ->
-            if (!dialogActive && !overlayPause.isPausedByOverlay) emu.setTouchMask(mask)
+            if (!dialogActive && !overlayPause.isPausedByOverlay && adaptiveRoot?.sheetOpen != true) emu.setTouchMask(mask)
         }.apply {
             mode = settingsManager.touchOverlayMode
         }
@@ -1105,7 +1122,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
 
     private fun focusGame() {
         companionPresentation?.let { presentation ->
-            presentation.currentFocus?.clearFocus()
+            presentation.companionScreenView?.requestFocus()
             presentation.window?.let { WindowInsetsControllerCompat(it, it.decorView).hide(WindowInsetsCompat.Type.ime()) }
         }
         emulatorView?.requestFocus()
@@ -1432,35 +1449,11 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         if (windowFocus.bothUnfocused && !isDestroyed) releaseAllEmulationInputs()
     }
 
-    private fun observeCompanionDialog(dialog: View) {
-        if (dialog === companionDialog) return
-        companionDialog = dialog
-        releaseAllEmulationInputs()
-        val lateKey = View.OnUnhandledKeyEventListener { _, event ->
-            inputRouter.onKeyEvent(event, InputOwnershipState.DIALOG)
-        }
-        dialog.addOnUnhandledKeyEventListener(lateKey)
-        dialog.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
-            override fun onViewAttachedToWindow(view: View) = Unit
-            override fun onViewDetachedFromWindow(view: View) {
-                view.removeOnAttachStateChangeListener(this)
-                view.removeOnUnhandledKeyEventListener(lateKey)
-                if (view === companionDialog) companionDialog = null
-            }
-        })
-    }
-
     private fun updateWindowFocus(presentation: Boolean, focused: Boolean) {
         windowFocus.update(presentation, focused)
         val root = adaptiveRoot ?: return
         root.removeCallbacks(checkExternalFocus)
-        if (isDestroyed || focused || exitDialog != null) return
-        val screen = if (presentation) companionPresentation?.companionScreenView else currentCompanionScreenView
-        val dialog = screen?.findDialogWindow()
-        if (dialog != null) {
-            observeCompanionDialog(dialog)
-            return
-        }
+        if (isDestroyed || focused || dialogActive) return
         if (!windowFocus.bothUnfocused) return
         if (companionPresentation?.isShowing == true) {
             root.postOnAnimationDelayed(checkExternalFocus, 16L)
@@ -1470,6 +1463,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
     }
 
     override fun onPause() {
+        activityResumed = false
         super.onPause()
         releaseAllEmulationInputs()
         emulatorView?.onPause()
@@ -1486,10 +1480,12 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
 
     override fun onResume() {
         super.onResume()
+        activityResumed = true
+        updateOverlayPause(resumeOnClose = false)
         LibretroCoreCoordinator.defaultInstance.clearAudio()
+        // Restore the GL surface even when the sheet still owns the emulation pause.
         emulatorView?.onResume()
-        if (sessionPaused || exitDialog != null || overlayPause.isPausedByOverlay) emulatorView?.pauseEmulationLoop()
-        audioDriver.start()
+        resumeIfAllowed()
         com.dualdex.library.AppUpdater.onHostResume(this)
 
         if (resolveCompanionDisplay(displayManager) != null) {
@@ -1499,11 +1495,6 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                 restoreBottomScreenBtn?.visibility = View.GONE
             }
         }
-    }
-
-    override fun onPostResume() {
-        super.onPostResume()
-        updateOverlayPause()
     }
 
     private val inputPrefsListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
@@ -1525,6 +1516,11 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         val recreating = isChangingConfigurations
         devices?.unregisterInputDeviceListener(deviceListener)
         adaptiveRoot?.removeCallbacks(checkExternalFocus)
+        if (DualDexComponents.onDialogVisibilityChanged === dialogObserver) {
+            DualDexComponents.onDialogVisibilityChanged = null
+        }
+        companionDialogs.toList().forEach { it.dismiss() }
+        companionDialogs.clear()
         exitDialog?.dismiss()
         settingsManager.unregisterChangeListener(inputPrefsListener)
         releaseLocalCompanionView()

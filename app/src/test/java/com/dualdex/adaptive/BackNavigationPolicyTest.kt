@@ -4,6 +4,22 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class BackNavigationPolicyTest {
+    @Test fun imeRevealingNavigationBarKeepsSplitGameBoundsStable() {
+        val safe = EdgeInsetsPx(top = 20, bottom = 8)
+        val split = HostArrangement.SINGLE_SCREEN_SPLIT
+        val before = AdaptivePaneBounds.resolve(split, 800, 1000, safe)
+        for (expanded in listOf(false, true)) {
+            val keyboard = AdaptivePaneBounds.resolve(
+                split, 800, 1000, safe.copy(bottom = 64), expanded,
+                imeBottom = 350, lastNonImeRenderSafeBottom = safe.bottom
+            )
+            assertEquals(before.game, keyboard.game)
+            val companion = requireNotNull(keyboard.companion)
+            assertEquals(936, companion.bottom)
+            assertEquals(650, companion.bottom - keyboard.imePadding)
+        }
+    }
+
     @Test fun firstActiveLayerWinsForAllCombinations() {
         val priority = listOf(
             BackAction.DISMISS_TRANSIENT_POPUP, BackAction.DOCS_WEBVIEW_GO_BACK,

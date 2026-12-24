@@ -1,10 +1,15 @@
 package com.dualdex
 
+import com.dualdex.companion.CompanionViewModel
+import com.dualdex.companion.RomSessionVerdict
 import com.dualdex.companion.ui.DiagnosticsInspectorModel
+import com.dualdex.emulator.RomIdentity
+import com.dualdex.emulator.RomSessionManager
 import com.dualdex.retroachievements.RaAccountStatus
 import com.dualdex.retroachievements.RaGameStatus
 import com.dualdex.retroachievements.RaHardcorePolicy
 import com.dualdex.retroachievements.RaSessionState
+import com.dualdex.romhack.ProfileLoader
 import com.dualdex.romhack.ProfileMatchMethod
 import com.dualdex.romhack.RomCompatibilityStatus
 import com.dualdex.romhack.RomHackProfile
@@ -19,6 +24,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.io.RandomAccessFile
 
 class DiagnosticsInspectorModelTest {
     @get:Rule val temp = TemporaryFolder()
@@ -165,5 +171,80 @@ class DiagnosticsInspectorModelTest {
     fun shortHashRejectsAnythingThatIsNotASha256() {
         assertEquals("Unavailable", DiagnosticsInspectorModel.shortHash(null))
         assertEquals("Unavailable", DiagnosticsInspectorModel.shortHash("/storage/emulated/0/a.gba"))
+    }
+
+    @Test
+    fun everyHostileInputIsRemovedFromTheFinalReport() {
+        for (input in HOSTILE_DIAGNOSTICS_INPUTS) {
+            val report = DiagnosticsInspectorModel(
+                snapshot(model = input, core = input, title = input), gba, fireRed.copy(name = input), trust(),
+                RaSessionState()
+            ).formatSanitizedBugReport()
+            assertFalse("leaked from <$input>:\n$report", report.contains("canary"))
+            assertTrue(report.contains("**Device:** [redacted]"))
+            assertTrue("other rows must survive", report.contains("- **ROM SHA-256 (short):** 3d0c79f16270"))
+        }
+    }
+
+    @Test
+    fun pendingHardcoreProtectionIsNotReportedAsTracking() {
+        val model = DiagnosticsInspectorModel(
+            snapshot(), gba, fireRed, trust(),
+            RaSessionState(hardcoreRequested = true, hardcorePolicy = RaHardcorePolicy(true), canRetrySignIn = true)
+        )
+        assertTrue(model.value("RetroAchievements", "Hardcore active").startsWith("Pending"))
+        assertTrue(model.value("RetroAchievements", "Locked assists").startsWith("Cheats"))
+    }
+
+    @Test
+    fun reportUsesTheVerdictTheSessionPublished() {
+        // An unknown retail-sized build, opened without a title, that only its header identifies.
+        val rom = temp.newFile("unknown.gba")
+        RandomAccessFile(rom, "rw").use {
+            it.setLength(16L * 1024 * 1024)
+            it.seek(0xA0)
+            it.write("POKEMON FIREBPRE".toByteArray())
+        }
+        val profiles = ProfileLoader.loadAllProfiles(
+            listOf("src/main/assets/profiles", "app/src/main/assets/profiles").map(::File).first { it.isDirectory }
+        )
+        fun detect(title: String?) =
+            RomSessionManager.detectSessionCompatibility(rom, gba, "ab".repeat(32), profiles, title, null)
+        val (compatibility, title) = detect(null)
+        assertEquals(ProfileMatchMethod.HEADER_TITLE, compatibility.matchMethod)
+        // Why diagnostics must not detect again: the derived display name changes the answer.
+        assertEquals(ProfileMatchMethod.FILENAME_KEYWORD, detect(title).first.matchMethod)
+
+        val viewModel = CompanionViewModel()
+        val identity = RomIdentity("ab".repeat(32), title)
+        viewModel.setRomSession(compatibility, identity)
+        val verdict = viewModel.romSessionVerdict()
+        assertEquals(identity, verdict.identity)
+        val model = DiagnosticsInspectorModel(snapshot(), gba, verdict.profile, verdict.trust, RaSessionState())
+        assertEquals("HEADER_TITLE", model.value("Game", "Detected by"))
+        assertEquals("RECOGNIZED_UNVERIFIED", model.value("Game", "Compatibility"))
+
+        // The published verdict stands even when the console cannot be read back from the cache.
+        val noConsole = DiagnosticsInspectorModel(snapshot(), null, verdict.profile, verdict.trust, RaSessionState())
+        assertEquals("Unknown", noConsole.value("Game", "Console"))
+        assertEquals("HEADER_TITLE", noConsole.value("Game", "Detected by"))
+    }
+
+    @Test
+    fun collectionThatSpansARomSwitchIsDiscarded() {
+        fun verdict(hex: String) =
+            RomSessionVerdict(RomIdentity(hex.repeat(64), hex), RomHackProfile.UNSUPPORTED, RuntimeRomTrust())
+        var current = verdict("a")
+        val collected = mutableListOf<String>()
+        val result = DiagnosticsInspectorModel.collectForStableSession({ current }) { session ->
+            collected += session.identity!!.displayName
+            current = verdict("b")
+            session.identity!!.displayName
+        }
+        assertEquals("b", result)
+        assertEquals(listOf("a", "b"), collected)
+
+        var flips = 0
+        assertNull(DiagnosticsInspectorModel.collectForStableSession({ verdict("${flips++ % 10}") }) { "mixed" })
     }
 }

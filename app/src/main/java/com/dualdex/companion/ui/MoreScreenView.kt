@@ -9,26 +9,36 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import com.dualdex.companion.CompanionTab
+import com.dualdex.companion.RomSessionVerdict
 
 /** Secondary companion destinations, kept out of the five-item primary navigation. */
 class MoreScreenView(
     context: Context,
+    private val romSession: () -> RomSessionVerdict,
     private val onTabSelected: (CompanionTab) -> Unit,
     onAchievementsSelected: () -> Unit
 ) : ScrollView(context) {
+    private val content = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(
+            context.dp(DualDexTheme.Spacing.section),
+            context.dp(DualDexTheme.Spacing.section),
+            context.dp(DualDexTheme.Spacing.section),
+            context.dp(DualDexTheme.Spacing.major)
+        )
+    }
+    // Expands in place: More has no back stack of its own for a sub-screen.
+    private var inspector: DiagnosticsInspectorView? = null
+    private val diagnosticsRow = row(
+        "Diagnostics", "Build, game, and capability details, plus a safe bug report", ::toggleDiagnostics
+    )
+
+    val isDiagnosticsExpanded: Boolean get() = inspector != null
+
     init {
         isVerticalScrollBarEnabled = true
         setBackgroundColor(DualDexTheme.Color.background)
 
-        val content = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(
-                context.dp(DualDexTheme.Spacing.section),
-                context.dp(DualDexTheme.Spacing.section),
-                context.dp(DualDexTheme.Spacing.section),
-                context.dp(DualDexTheme.Spacing.major)
-            )
-        }
         addView(content)
 
         content.addView(title("More"))
@@ -52,25 +62,29 @@ class MoreScreenView(
         content.addView(row("Cheats", "Manage game-specific cheats", CompanionTab.CHEATS))
         content.addView(row("Achievements", "RetroAchievements progress, account, and Hardcore settings", onAchievementsSelected))
         content.addView(row("Settings", "Display, controls, and storage", CompanionTab.SETTINGS))
-        // Expands in place: More has no back stack of its own for a sub-screen.
-        var inspector: DiagnosticsInspectorView? = null
-        lateinit var diagnosticsRow: View
-        diagnosticsRow = row("Diagnostics", "Build, game, and capability details, plus a safe bug report") {
-            val open = inspector
-            if (open != null) {
-                content.removeView(open)
-                inspector = null
-            } else {
-                inspector = DiagnosticsInspectorView(context).also { content.addView(it) }
-                post { smoothScrollTo(0, diagnosticsRow.top) }
-            }
-            diagnosticsRow.contentDescription = diagnosticsLabel(expanded = inspector != null)
-        }
-        diagnosticsRow.contentDescription = diagnosticsLabel(expanded = false)
         content.addView(diagnosticsRow)
+        describeDiagnosticsRow()
     }
 
-    private fun diagnosticsLabel(expanded: Boolean) = "Diagnostics, ${if (expanded) "expanded" else "collapsed"}"
+    private fun toggleDiagnostics() {
+        if (isDiagnosticsExpanded) {
+            collapseDiagnostics()
+            return
+        }
+        inspector = DiagnosticsInspectorView(context, romSession).also { content.addView(it) }
+        describeDiagnosticsRow()
+        post { smoothScrollTo(0, diagnosticsRow.top) }
+    }
+
+    fun collapseDiagnostics() {
+        content.removeView(inspector ?: return)
+        inspector = null
+        describeDiagnosticsRow()
+    }
+
+    private fun describeDiagnosticsRow() {
+        diagnosticsRow.contentDescription = "Diagnostics, ${if (isDiagnosticsExpanded) "expanded" else "collapsed"}"
+    }
 
     private fun title(value: String) = TextView(context).apply {
         text = value

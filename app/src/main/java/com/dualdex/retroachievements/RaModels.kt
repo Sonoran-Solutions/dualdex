@@ -34,7 +34,14 @@ data class RaSessionState(
     val canRetrySignIn: Boolean = false,
     val showBanners: Boolean = true,
     val playUnlockSound: Boolean = false
-)
+) {
+    /**
+     * Hardcore locks are on and unlocks are being tracked. [hardcorePolicy] alone only says the locks
+     * are on: they also protect a game while saved sign-in is being retried or its set is loading.
+     */
+    val isTrackingHardcore: Boolean
+        get() = hardcorePolicy.isHardcoreActive && account == RaAccountStatus.SIGNED_IN && game == RaGameStatus.ACTIVE
+}
 
 data class RaUnlockBanner(val id: Long, val title: String, val points: Int, internal val sequence: Long = 0)
 

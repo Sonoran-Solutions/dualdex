@@ -2,6 +2,7 @@ package com.dualdex
 
 import com.dualdex.emulator.CoreLocator
 import com.dualdex.emulator.CoreProvenance
+import com.dualdex.romhack.ProfileLoader
 import com.dualdex.romhack.RomCompatibilityStatus
 import com.dualdex.romhack.RomHackProfile
 import org.junit.Assert.assertEquals
@@ -550,5 +551,74 @@ class DiagnosticsFormatterTest {
         """.trimIndent()
         assertEquals(report, DiagnosticsFormatter.redact(report))
         assertEquals("a\n[redacted]\nb", DiagnosticsFormatter.redact("a\n/storage/x\nb"))
+    }
+
+    @Test
+    fun redactHandlesLabelledQuotedMultilineAndWindowsInputs() {
+        for (input in HOSTILE_DIAGNOSTICS_INPUTS) {
+            val output = DiagnosticsFormatter.redact(input)
+            assertFalse("leaked from <$input>: <$output>", output.contains("canary"))
+            assertTrue("no marker for <$input>: <$output>", output.contains("[redacted]"))
+            assertEquals("redaction must be stable", output, DiagnosticsFormatter.redact(output))
+        }
+        assertEquals("a\nt=[redacted]\nb", DiagnosticsFormatter.redact("a\nt=\ncanary\nb"))
+    }
+
+    @Test
+    fun redactFieldSeesThroughInvisibleSeparators() {
+        for (input in listOf("t\u00A0=\u00A0canary", "t\u200B=\u2028canary", "token\u0000: canary")) {
+            assertEquals("[redacted]", DiagnosticsFormatter.redactField(input, "unknown"))
+        }
+        assertEquals("AYN Thor", DiagnosticsFormatter.redactField(" AYN\nThor ", "unknown"))
+        assertEquals("unknown", DiagnosticsFormatter.redactField(" \n", "unknown"))
+    }
+
+    private fun settingsReport(title: String = "POKEMON EMER", hostile: String = "Thor") =
+        DiagnosticsFormatter.format(
+            commitSnapshot("0123456789ab").copy(
+                deviceModel = hostile,
+                deviceManufacturer = hostile,
+                cpuAbi = hostile,
+                androidRelease = hostile,
+                buildType = hostile,
+                versionName = hostile,
+                coreVersion = hostile,
+                activeRomSha256 = sampleSha256,
+                activeProfileId = hostile,
+                activeProfileName = hostile,
+                engine = hostile,
+                baseGame = hostile,
+                activeRomTitle = title
+            )
+        )
+
+    @Test
+    fun format_redactsHostileTitlesAndMetadataButKeepsTheValidatedHash() {
+        val email = settingsReport(title = "a@b.example")
+        assertFalse(email.contains("a@b.example"))
+        assertTrue(email.contains("- **ROM Title:** [redacted]\n"))
+        val token = DiagnosticsFormatter.format(commitSnapshot("0123456789ab").copy(deviceModel = "token=canary"))
+        assertFalse(token.contains("canary"))
+        assertTrue(token.contains("- **Device:** Acme / [redacted] (ABI: arm64-v8a)\n"))
+
+        for (input in HOSTILE_DIAGNOSTICS_INPUTS) {
+            val report = settingsReport(title = input, hostile = input)
+            assertFalse("leaked from <$input>:\n$report", report.contains("canary"))
+            assertTrue(report.contains("- **ROM SHA-256:** $sampleSha256\n"))
+            assertTrue(report.contains("- **Build Commit:** 0123456789ab\n"))
+        }
+    }
+
+    @Test
+    fun bundledProfileFieldsAreNeverRedacted() {
+        val profiles = ProfileLoader.loadAllProfiles(
+            listOf("src/main/assets/profiles", "app/src/main/assets/profiles").map(::File).first { it.isDirectory }
+        )
+        assertTrue(profiles.isNotEmpty())
+        for (profile in profiles) {
+            for (value in listOf(profile.id, profile.name, profile.engine, profile.baseGame)) {
+                assertEquals(value, DiagnosticsFormatter.redactField(value, ""))
+            }
+        }
     }
 }

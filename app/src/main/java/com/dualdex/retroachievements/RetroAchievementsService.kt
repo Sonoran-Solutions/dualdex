@@ -54,7 +54,8 @@ class RetroAchievementsService internal constructor(
     private val settings: SettingsManager,
     private val native: RaNativeBackend = DefaultRaNativeBackend,
     private val httpExecute: (RaHttpRequest) -> RaHttpResponse = { RaHttp.execute(it) },
-    autoStart: Boolean = true
+    autoStart: Boolean = true,
+    private val now: () -> Long = { TimeUnit.NANOSECONDS.toMillis(System.nanoTime()) }
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val commands = Channel<Command>(Channel.UNLIMITED)
@@ -90,6 +91,8 @@ class RetroAchievementsService internal constructor(
         if (saved != null) retrySignIn()
         if (autoStart) {
             scope.launch { core.raRom.collect { commands.send(Command.Wake) } }
+            // The core can lock a newly loaded ROM while no client session is polling.
+            scope.launch { core.raHardcoreChanges.collect { commands.send(Command.Wake) } }
             scope.launch { drive() }
         }
     }
@@ -130,7 +133,8 @@ class RetroAchievementsService internal constructor(
             tokens.clear()
             core.armRaHardcore(false)
             unlocks.clear()
-            current.value = current.value.signedOut()
+            // The core stays locked until the driver handles Logout, which republishes the policy.
+            current.value = current.value.signedOut(core.raHardcorePolicy)
             commands.trySend(Command.Logout(epoch))
         }
     }
@@ -170,6 +174,7 @@ class RetroAchievementsService internal constructor(
             val command = if (wait == null) commands.receive() else withTimeoutOrNull(wait) { commands.receive() }
             try {
                 handleCommand(command)
+                publishHardcorePolicy()
                 if (nativeSession && activeEpoch == epoch) poll()
             } catch (_: LinkageError) {
                 unavailable = true
@@ -177,7 +182,7 @@ class RetroAchievementsService internal constructor(
                 retryLoginAt = Long.MAX_VALUE
                 retryGameAt = Long.MAX_VALUE
                 core.armRaHardcore(false)
-                update { it.signedOut("RetroAchievements is unavailable in this build.") }
+                update { it.signedOut(core.raHardcorePolicy, "RetroAchievements is unavailable in this build.") }
             }
         }
     }
@@ -196,10 +201,12 @@ class RetroAchievementsService internal constructor(
     }
 
     internal suspend fun drainForTest() {
+        resumeScheduledWork()
         while (true) {
             val command = commands.tryReceive().getOrNull() ?: break
             handleCommand(command)
         }
+        publishHardcorePolicy()
         if (nativeSession && activeEpoch == epoch) poll()
     }
 
@@ -304,6 +311,7 @@ class RetroAchievementsService internal constructor(
                 retryLoginDelay = (retryLoginDelay * 2).coerceAtMost(MAX_RETRY_DELAY)
             }
             current.value = current.value.signedOut(
+                core.raHardcorePolicy,
                 if (rejected) "Sign-in was rejected. Check your username and password."
                 else "Could not reach RetroAchievements. Try signing in again.",
                 retry
@@ -362,7 +370,7 @@ class RetroAchievementsService internal constructor(
             val banners = buildList {
                 while (true) {
                     val unlock = native.nextUnlock() ?: break
-                    add(RaUnlockBanner(unlock[0]!!.toLong(), unlock[2].orEmpty(), unlock[1]!!.toInt()))
+                    add(RaUnlockBanner(unlock[0]!!.toLong(), unlock[2].orEmpty(), raPoints(unlock[1])))
                 }
             }
             val snapshot = status[1] == NATIVE_ACTIVE && (snapshotAt <= now() || banners.isNotEmpty())
@@ -459,6 +467,12 @@ class RetroAchievementsService internal constructor(
         }
     }
 
+    /** The core enforces the policy with or without a signed-in client, so the UI state follows the core. */
+    private fun publishHardcorePolicy() = update {
+        val policy = core.raHardcorePolicy
+        if (it.hardcorePolicy == policy) it else it.copy(hardcorePolicy = policy)
+    }
+
     private fun update(transform: (RaSessionState) -> RaSessionState) {
         synchronized(authentication) { current.value = transform(current.value) }
     }
@@ -500,14 +514,13 @@ class RetroAchievementsService internal constructor(
             RetroAchievementsService(LibretroCoreCoordinator.defaultInstance, RaTokenStore(app), SettingsManager(app))
                 .also { instance = it }
         }
-
-        private fun now() = TimeUnit.NANOSECONDS.toMillis(System.nanoTime())
     }
 }
 
-internal fun RaSessionState.signedOut(message: String? = null, canRetry: Boolean = false) =
+/** [policy] is what the core still enforces: a retriable sign-in failure keeps Hardcore protection on. */
+internal fun RaSessionState.signedOut(policy: RaHardcorePolicy, message: String? = null, canRetry: Boolean = false) =
     RaSessionState(
-        hardcoreRequested = hardcoreRequested, message = message, canRetrySignIn = canRetry,
+        hardcoreRequested = hardcoreRequested, hardcorePolicy = policy, message = message, canRetrySignIn = canRetry,
         showBanners = showBanners, playUnlockSound = playUnlockSound
     )
 
@@ -520,11 +533,14 @@ internal fun RaSessionState.forRom(loaded: Boolean, policy: RaHardcorePolicy) = 
     hardcorePolicy = policy, message = null
 )
 
+/** Native points are unsigned; an invalid, negative, or oversized score must not corrupt the totals. */
+internal fun raPoints(field: String?): Int = (field?.toLongOrNull() ?: 0L).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+
 private fun Array<String?>.toAchievements(): List<RaAchievement> = asList().chunked(8).mapNotNull { fields ->
     if (fields.size != 8) return@mapNotNull null
     RaAchievement(
         id = fields[0]?.toLongOrNull() ?: return@mapNotNull null,
-        title = fields[1].orEmpty(), description = fields[2].orEmpty(), points = fields[3]?.toIntOrNull() ?: 0,
+        title = fields[1].orEmpty(), description = fields[2].orEmpty(), points = raPoints(fields[3]),
         unlocked = fields[4] == "1", isMissable = fields[5] == "1",
         measuredProgress = fields[6]?.toFloatOrNull()?.takeIf { it.isFinite() }?.coerceIn(0f, 100f),
         category = fields[7]?.toIntOrNull() ?: 0

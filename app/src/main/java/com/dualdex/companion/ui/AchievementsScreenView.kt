@@ -63,7 +63,7 @@ class AchievementsScreenView(
         context, RaAchievementFilter.values().map { it.label }
     ) { index ->
         filter = RaAchievementFilter.values()[index]
-        showAchievements(service.state.value.achievements)
+        showAchievements(service.state.value)
     }
     private val filterEmpty = label("")
     private val notice = label("").apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
@@ -152,7 +152,7 @@ class AchievementsScreenView(
         consoleBadge.visibility = if (system == null) View.GONE else View.VISIBLE
         gameText.text = RaScreenModel.gameStatus(state, system)
         gameText.visibility = if (gameText.text.isEmpty()) View.GONE else View.VISIBLE
-        modeTitle.text = RaScreenModel.modeTitle(state.hardcorePolicy)
+        modeTitle.text = RaScreenModel.modeTitle(state)
         modeTitle.setTextColor(
             if (state.hardcorePolicy.isHardcoreActive) DualDexTheme.Color.warning else DualDexTheme.Color.textPrimary
         )
@@ -163,11 +163,12 @@ class AchievementsScreenView(
         notice.visibility = if (notice.text.isEmpty()) View.GONE else View.VISIBLE
         leaderboard.text = state.attempts.joinToString("\n") { "${it.title} · ${it.value}" }
         leaderboard.visibility = if (state.attempts.isEmpty()) View.GONE else View.VISIBLE
-        showAchievements(state.achievements)
+        showAchievements(state)
         rendering = false
     }
 
-    private fun showAchievements(all: List<RaAchievement>) {
+    private fun showAchievements(state: RaSessionState) {
+        val all = state.achievements
         val shown = all.filter(filter::accepts)
         val progress = RaScreenModel.progress(all)
         val visibility = if (all.isEmpty()) View.GONE else View.VISIBLE
@@ -177,8 +178,8 @@ class AchievementsScreenView(
         progressBar.progress = progress.unlocked
         progressBar.visibility = visibility
         filterTabs.visibility = visibility
-        filterEmpty.text = RaScreenModel.emptyFilterText(filter)
-        filterEmpty.visibility = if (all.isNotEmpty() && shown.isEmpty()) View.VISIBLE else View.GONE
+        filterEmpty.text = RaScreenModel.emptyListText(state, filter)
+        filterEmpty.visibility = if (filterEmpty.text.isEmpty()) View.GONE else View.VISIBLE
         achievements.update(shown)
     }
 

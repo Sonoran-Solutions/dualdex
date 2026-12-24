@@ -20,9 +20,10 @@ This list does not replace a release gate. For Thor acceptance, the soak, `adb` 
 | ALL-1 | Open a verified GBA ROM | Game runs with sound; Party shows your real party |
 | ALL-2 | Save in-game, close DualDex, reopen and Continue | The save is there |
 | ALL-3 | Open an unverified ROM | Game runs; the companion claims no live data |
-| ALL-4 | Pokédex: try All, Caught, Seen, Unseen, then a type | Counts match the list; unseen species stay masked and never appear under a type |
-| ALL-5 | Bag: search for an item in another pocket | Pocket counts update and the result points to the right pocket |
-| ALL-6 | More → Diagnostics → Copy Sanitized Bug Report, paste into a note | No file paths, `content://` links, usernames, tokens or email addresses |
+| ALL-4 | After ALL-3, reopen an exact supported FireRed or Emerald build and load an in-game save. In the Pokédex, try All, Caught, Seen, Unseen, then a type | Counts match the list. With Spoilers set to Hide, unseen species stay masked, never appear under a type, and a type that only unseen species have is not offered |
+| ALL-5 | With the same game and save as ALL-4, open the Bag and search for an item in another pocket | Pocket counts update and the result points to the right pocket |
+| ALL-6 | More → Diagnostics → Copy Sanitized Bug Report, paste into a note. Repeat with Settings → Copy Diagnostics | No file paths, `content://` links, usernames, tokens or email addresses in either |
+| ALL-7 | On a second display or a docked companion, expand More → Diagnostics, then press Back twice | The first Back closes Diagnostics; only the second asks about leaving the game |
 
 ## 2. Phone
 
@@ -66,13 +67,15 @@ Thor results count toward acceptance only when recorded through [THOR_HARDWARE_A
 
 Use a game with a real-time clock, such as Gold, Silver or Crystal. Live companion data is not available for these games yet.
 
+**Clock saves are not safe on this build.** The app adds the clock data to the end of the save file, but save import, backup and recovery still expect a file of exactly the cartridge RAM size. A clock save can be refused on import or replaced by an older backup when the game loads. Use a save you can lose, keep a copy outside DualDex, and run GB-5 with a game that has no clock.
+
 | ID | Do this | Expect |
 |---|---|---|
 | GB-1 | Open a `.gb` and a `.gbc` ROM | Both run at the right shape; the companion claims no live data |
 | GB-2 | Set the clock, save in-game, close DualDex, wait 10 minutes, reopen | Save loads and the clock has moved forward about 10 minutes |
-| GB-3 | Export the save, then import it again | Import succeeds; progress and clock are kept |
+| GB-3 | **BLOCKED, do not run:** pending RTC-aware battery save validation. Export the clock save, then import it again | Record BLOCKED. Once the fix lands: import succeeds; progress and clock are kept. On this build the import is refused because SRAM + RTC is larger than the expected SRAM size |
 | GB-4 | Import a save of the wrong size | Refused with a message; the current save is unchanged |
-| GB-5 | Switch from the GB game to a GBA game and back | Each game keeps its own save |
+| GB-5 | Switch from a GB game without a clock to a GBA game and back | Each game keeps its own save |
 
 ## 7. Nintendo DS
 
@@ -94,12 +97,13 @@ Use a GBA game that has an achievement set. Turning Hardcore on resets the game,
 | RA-2 | Try All, Locked, Unlocked and Missable | Each shows the right achievements, or a short note when there are none |
 | RA-3 | Turn Hardcore on | Game resets; banner names the locked assists |
 | RA-4 | Try a save-state load from the hotkey, the touch bar and the Saves screen | All refused with a message |
-| RA-5 | Try rewind, cheats and touch battle moves | All unavailable |
+| RA-5 | Before RA-3, note which of rewind, cheats and touch battle moves work for this game. With Hardcore on, try those | All unavailable. Touch battle moves need a profile verified for them, so on a retail GBA game they are unavailable in both modes |
 | RA-6 | Try fast-forward and Turbo A / Turbo B | Both still work; Hardcore does not lock them |
 | RA-7 | Close and reopen the game with Hardcore on | It starts from the battery save, not an auto-resume state |
-| RA-8 | Turn Hardcore off | The locked assists work again |
-| RA-9 | Turn on airplane mode during play | Game continues and the screen explains it is offline |
-| RA-10 | Open a ROM with no set, and a GB or GBC game | The screen says there is no set, and assists are not locked |
+| RA-8 | Turn Hardcore off | The assists that worked before RA-3 work again. Touch battle moves stay unavailable where the profile does not allow them |
+| RA-9 | Turn on airplane mode during play, then unlock an achievement or submit a leaderboard score. Keep DualDex open and turn airplane mode off | Game continues. After the failed submission the screen says it is offline; after reconnecting, the submission is retried and the offline notice clears |
+| RA-10 | Reconnect to the network and check that you are signed in. Open a ROM with no set, then a GB or GBC game, and wait for each lookup to finish | The screen says there is no set, and assists are not locked |
+| RA-11 | Sign in, turn Hardcore on and close DualDex. Turn on airplane mode, reopen DualDex and open the game | Sign-in fails, but the banner says **HARDCORE LOCKS ON** and Diagnostics lists the same locked assists. State loads are refused. After reconnecting, sign-in is retried by itself |
 
 ## Reporting
 

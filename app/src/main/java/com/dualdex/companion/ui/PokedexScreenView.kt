@@ -19,6 +19,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import com.dualdex.companion.CompanionViewModel
 import com.dualdex.pokemon.DecodedIcon
+import com.dualdex.pokemon.GameDataPack
 import com.dualdex.pokemon.PokedexEntry
 import com.dualdex.pokemon.PokedexLogic
 import com.dualdex.pokemon.PokedexRegionMode
@@ -63,9 +64,20 @@ internal object PokedexScreenFilter {
         statusMatches && typeMatches
     }
 
-    /** Types that occur in this game's list, in type-chart order, so no pill is a dead end. */
-    fun typesIn(entries: List<PokedexEntry>): List<PokemonType> =
-        entries.flatMap { listOfNotNull(it.species.type1, it.species.type2) }.toSortedSet().toList()
+    /**
+     * Type pills for this list, in type-chart order, so no pill is a dead end. Spoiler-masked species
+     * contribute nothing: a pill for a type only they have would reveal it.
+     */
+    fun typeChoices(
+        dexNumbers: List<Int>,
+        pack: GameDataPack,
+        snapshot: PokedexSnapshot?,
+        spoilerSafe: Boolean
+    ): List<PokemonType> =
+        PokedexLogic.buildEntries(dexNumbers, pack, snapshot, spoilerSafe = spoilerSafe)
+            .filterNot { it.spoilerMasked }
+            .flatMap { listOfNotNull(it.species.type1, it.species.type2) }
+            .toSortedSet().toList()
 
     fun emptyDetail(
         status: PokedexStatusFilter,
@@ -129,7 +141,7 @@ class PokedexScreenView(
     private var activeFilter = PokedexStatusFilter.ALL
     private var activeType: PokemonType? = null
     /** What the type pills were built from; they are rebuilt only when the game or list changes. */
-    private var typePillSource: Pair<com.dualdex.pokemon.GameDataPack, List<Int>>? = null
+    private var typePillSource: List<Any?>? = null
     private var searchQuery: String = ""
     private var spoilerSafe: Boolean = true
     private var selectedDexNum: Int? = null
@@ -479,7 +491,7 @@ class PokedexScreenView(
         val maxEntries = PokedexLogic.defaultMaxEntries(gameId, snapshot, pack)
         val dexNumbers = PokedexLogic.dexNumbers(regionMode, gameId, maxEntries)
         val dexTotal = dexNumbers.size.coerceAtLeast(1)
-        syncTypePills(pack, dexNumbers)
+        syncTypePills(pack, dexNumbers, snapshot)
 
         if (snapshot != null) {
             val seenInView = snapshot.seenInList(dexNumbers)
@@ -535,13 +547,11 @@ class PokedexScreenView(
         renderEntriesList(entries, snapshot != null, pack, currentSha, currentIconGen)
     }
 
-    private fun syncTypePills(pack: com.dualdex.pokemon.GameDataPack, dexNumbers: List<Int>) {
-        val source = pack to dexNumbers
+    private fun syncTypePills(pack: GameDataPack, dexNumbers: List<Int>, snapshot: PokedexSnapshot?) {
+        val source = listOf(pack, dexNumbers, snapshot, spoilerSafe)
         if (typePillSource != source) {
             typePillSource = source
-            val types = PokedexScreenFilter.typesIn(
-                PokedexLogic.buildEntries(dexNumbers, pack, snapshot = null, spoilerSafe = false)
-            )
+            val types = PokedexScreenFilter.typeChoices(dexNumbers, pack, snapshot, spoilerSafe)
             if (activeType !in types) activeType = null
             if (typeButtons.keys.toList() != listOf(null) + types) {
                 typeButtons.clear()

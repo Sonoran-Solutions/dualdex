@@ -31,7 +31,7 @@ See [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) for the current release plan an
 | System | Emulation | Live companion | RetroAchievements |
 |---|---|---|---|
 | Game Boy Advance | Yes, bundled mGBA core | Yes, on exact-hash verified profiles | Yes, when the ROM has a set |
-| Game Boy / Game Boy Color | Yes, the same bundled mGBA core, including battery saves with a real-time-clock footer | **Not yet.** Native Gen 1 and Gen 2 readers are in the tree and host-tested, but no profile or screen uses them | **Not yet.** GB/GBC games are reported as having no set |
+| Game Boy / Game Boy Color | Yes, the same bundled mGBA core. Battery saves work for cartridges without a clock. **Real-time-clock saves are not reliable yet:** the clock data makes the file larger than the cartridge RAM size that save import and recovery check for, so export/import fails and recovery can fall back to an older backup | **Not yet.** Native Gen 1 and Gen 2 readers are in the tree and host-tested, but no profile or screen uses them | **Not yet.** GB/GBC games are reported as having no set |
 | Nintendo DS | **No.** `.nds` files are recognized and refused before the running game is touched | No | No |
 
 DS support needs a second core. The plan is an embedded melonDS DS core with a dual-surface layout; see [docs/LONG_TERM_PLATFORM_ROADMAP.md](docs/LONG_TERM_PLATFORM_ROADMAP.md). The digests, build toolchain and licence of the core that ships today are in [docs/MGBA_CORE_PROVENANCE.md](docs/MGBA_CORE_PROVENANCE.md).
@@ -75,7 +75,7 @@ The calculator can use live party and opponent data when the active game profile
 | Ruleset | Used by | Result label |
 |---|---|---|
 | `VANILLA_GEN3` | 5 retail Gen 3 builds, plus Emerald Legacy and Emerald Kaizo | Verified ceiling for retail; Approximate for the two hacks and for live in-battle forecasts |
-| `HNS_2_0_5` (Wave 4) | Heart & Soul 2.0.5 | Approximate |
+| `HNS_2_0_5` (Wave 3, 481 moves) | Heart & Soul 2.0.5 | Approximate |
 | `UNBOUND_CFRU`, `CFRU_TIER_B` | Unbound; Radical Red, GS Chronicles, Odyssey | Approximate, Singles ordinary hits |
 | `EXPANSION_TIER_B` | R.O.W.E., Emerald Imperium, Emerald Seaglass, Lazarus | Approximate, Singles ordinary hits |
 | Gen 1 and Gen 2 | Nothing yet | Bundle and native rulesets are tested by `./ci.sh test`, but the app does not call them |
@@ -231,7 +231,7 @@ On the Thor, the companion is controlled from the bottom touchscreen. On single-
 - **The game paused when I opened the companion on my phone.**
   - That is `Auto-Pause on Modal Overlay`: a full-screen companion sheet covering more than half of the video pauses play. Turn it off in `Settings → Adaptive Display & Touch`, or use a docked layout preset, which keeps the game running.
 - **How do I report a bug without leaking ROMs or saves?**
-  - Open **More → Diagnostics** and tap **Copy Sanitized Bug Report**. It copies the build, game (short hash only), profile flags, core, calculator, display and RetroAchievements mode as Markdown. File paths, content URIs, credentials and email-like text are redacted. **More → Settings → About & Diagnostics → Copy Diagnostics** gives the longer block with the full ROM SHA-256. Read either one before you post it. Then tap **Report a Bug** (or open a [GitHub issue](https://github.com/Sonoran-Solutions/dualdex/issues/new)) and paste the diagnostics block.
+  - Open **More → Diagnostics** and tap **Copy Sanitized Bug Report**. It copies the build, game (short hash only), profile flags, core, calculator, display and RetroAchievements mode as Markdown. A field that looks like a file path, content URI, account name, credential or email address is replaced with `[redacted]` in both reports. **More → Settings → About & Diagnostics → Copy Diagnostics** gives the longer block with the full ROM SHA-256. Read either one before you post it. Then tap **Report a Bug** (or open a [GitHub issue](https://github.com/Sonoran-Solutions/dualdex/issues/new)) and paste the diagnostics block.
 
 ## Building DualDex
 

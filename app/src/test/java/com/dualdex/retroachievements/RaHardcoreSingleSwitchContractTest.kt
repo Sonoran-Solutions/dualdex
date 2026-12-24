@@ -9,7 +9,8 @@ import java.lang.reflect.Modifier
 
 /**
  * Hardcore must be one switch. These checks are structural, so a new assist that forgets the policy,
- * gains its own flag, or is missing from the companion's locked list fails here.
+ * gains its own flag, or is missing from the companion's locked list fails here. They do not prove that
+ * every call site is guarded; the coordinator, rewind, and save tests cover the actual refusals.
  */
 class RaHardcoreSingleSwitchContractTest {
 
@@ -47,7 +48,10 @@ class RaHardcoreSingleSwitchContractTest {
 
     @Test
     fun companionListsExactlyTheCapabilitiesThePolicyLocks() {
-        assertEquals(capabilities.size, RaHardcoreAssist.values().size)
+        // By property name, not value: all capabilities flip together, so equal results prove nothing.
+        val listed = RaHardcoreAssist.values().map { it.capability.name }
+        assertEquals("two assists share a capability: $listed", listed.size, listed.toSet().size)
+        assertEquals(capabilities.keys, listed.toSet())
         assertEquals(RaHardcoreAssist.values().toList(), RaHardcorePolicy(true).lockedAssists)
         assertEquals(emptyList<RaHardcoreAssist>(), RaHardcorePolicy(false).lockedAssists)
     }
@@ -56,7 +60,7 @@ class RaHardcoreSingleSwitchContractTest {
     fun productionCodeUsesThePolicyInsteadOfItsOwnHardcoreFlag() {
         val root = mainSourceRoot()
         val files = root.walkTopDown().filter { it.isFile && it.extension == "kt" }
-            .map { it.relativeTo(root).invariantSeparatorsPath to it.readText() }
+            .map { it.relativeTo(root).invariantSeparatorsPath to it.readText().replace(COMMENTS, "") }
             .filterNot { (path, _) -> path.startsWith("retroachievements/") }
             .toList()
         assertTrue("source scan found too few files", files.size > 50)
@@ -77,10 +81,15 @@ class RaHardcoreSingleSwitchContractTest {
         )
         for (name in capabilities.keys) {
             assertTrue(
-                "$name is never enforced outside the companion UI",
+                "$name is never read outside the companion UI",
                 files.any { (path, code) -> !path.startsWith("companion/ui/") && ".$name" in code }
             )
         }
+    }
+
+    private companion object {
+        /** A mention in a comment is not a use. */
+        val COMMENTS = Regex("""/\*[\s\S]*?\*/|(?<!:)//.*""")
     }
 
     private fun mainSourceRoot(): File =

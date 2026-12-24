@@ -47,6 +47,13 @@ data class RomItem(
     val profileName: String = ""
 )
 
+/** What the session decided when it loaded the ROM. Diagnostics report this instead of detecting again. */
+data class RomSessionVerdict(
+    val identity: RomIdentity?,
+    val profile: RomHackProfile,
+    val trust: RuntimeRomTrust
+)
+
 internal data class SessionObservationToken(
     val romSha256: String,
     val coreGeneration: Long,
@@ -867,6 +874,11 @@ class CompanionViewModel(
                 iconBindingGeneration = romIconCache.bindingGeneration()
             )
         )
+    }
+
+    /** The running ROM with the verdict its session published, from one critical section. */
+    fun romSessionVerdict(): RomSessionVerdict = synchronized(observationSessionLock) {
+        RomSessionVerdict(_activeRomIdentity.value?.takeIf { it.isValid }, _activeProfile.value, _runtimeRomTrust.value)
     }
 
     data class BagTrainerRenderSnapshot(

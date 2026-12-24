@@ -1,5 +1,8 @@
 package com.dualdex.retroachievements
 
+import com.dualdex.CompanionCapabilitiesSummary
+import com.dualdex.DiagnosticsSnapshot
+import com.dualdex.companion.ui.DiagnosticsInspectorModel
 import com.dualdex.emulator.LibretroCoreBridge
 import com.dualdex.emulator.LibretroCoreCoordinator
 import com.dualdex.emulator.LoadedRomStatus
@@ -15,8 +18,11 @@ import com.dualdex.emulator.storage.LegacyCandidate
 import com.dualdex.emulator.storage.LegacySaveCatalog
 import com.dualdex.emulator.storage.MigrationResult
 import com.dualdex.emulator.storage.SaveStateFiles
+import com.dualdex.romhack.RomHackProfile
+import com.dualdex.romhack.RuntimeRomTrust
 import com.dualdex.settings.SettingsManager
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
@@ -152,6 +158,89 @@ class RetroAchievementsTest {
         service.drainForTest()
         assertEquals(1, bridge.resets)
         assertEquals(1, bridge.cheatResets)
+    }
+
+    private fun assertHardcoreLocksShown(core: LibretroCoreCoordinator, state: RaSessionState, tracking: Boolean) {
+        assertTrue(core.raHardcorePolicy.isHardcoreActive)
+        assertFalse("the core must refuse state loads", core.loadState("synthetic.state"))
+        assertEquals(if (tracking) "HARDCORE ACTIVE" else "HARDCORE LOCKS ON", RaScreenModel.modeTitle(state))
+        assertTrue(RaScreenModel.modeDetail(state).startsWith("Locked: Cheats, Load State"))
+
+        val snapshot = DiagnosticsSnapshot(
+            versionName = "test", versionCode = 1, buildType = "debug", androidRelease = "14", androidSdkInt = 34,
+            deviceManufacturer = "Acme", deviceModel = "Phone", cpuAbi = "arm64-v8a", displays = emptyList(),
+            activeRomSha256 = null, activeProfileId = null, activeProfileName = null, compatibilityStatus = null,
+            exactRuntimeVerified = false, engine = null, baseGame = null, capabilities = CompanionCapabilitiesSummary()
+        )
+        val report = DiagnosticsInspectorModel(
+            snapshot, null, RomHackProfile.UNSUPPORTED, RuntimeRomTrust(), state
+        ).formatSanitizedBugReport()
+        assertTrue(report, "- **Hardcore active:** ${if (tracking) "Yes" else "Pending"}" in report)
+        assertTrue(report, "- **Locked assists:** Cheats, Load State, Auto-Resume, Rewind" in report)
+    }
+
+    @Test
+    fun offlineSavedSignInKeepsShowingHardcoreLocksUntilTheRetryRecovers() = runBlocking {
+        val core = LibretroCoreCoordinator(bridge = RecordingCore())
+        val tokens = RaTokenStore(RomDurableResumeTest.FakeSharedPreferences()).apply {
+            save(RaCredentials("player", "saved-token"))
+        }
+        val settings = SettingsManager(RomDurableResumeTest.FakeSharedPreferences()).apply {
+            retroAchievementsHardcore = true
+        }
+        val native = FakeRaNativeBackend()
+        var clock = 0L
+        val service = RetroAchievementsService(core, tokens, settings, native, autoStart = false, now = { clock })
+
+        // A game starts while saved sign-in is pending, then sign-in fails because the device is offline.
+        assertTrue(core.loadVerifiedRom("a.gba", RomIdentity("a".repeat(64), "A", md5 = "b".repeat(32))))
+        native.loginStatus = 4 // NATIVE_LOGIN_FAILED (retriable)
+        service.drainForTest()
+        assertEquals(RaAccountStatus.SIGNED_OUT, service.state.value.account)
+        assertTrue(service.state.value.canRetrySignIn)
+        assertHardcoreLocksShown(core, service.state.value, tracking = false)
+
+        // No client session is polling now, but a different game is locked as well.
+        assertTrue(core.unloadRom())
+        service.drainForTest()
+        assertEquals("SOFTCORE", RaScreenModel.modeTitle(service.state.value))
+        assertTrue(core.loadVerifiedRom("c.gba", RomIdentity("c".repeat(64), "C", md5 = "d".repeat(32))))
+        service.drainForTest()
+        assertEquals(RaAccountStatus.SIGNED_OUT, service.state.value.account)
+        assertHardcoreLocksShown(core, service.state.value, tracking = false)
+
+        // The scheduled retry runs by itself once the connection is back.
+        clock += 5_000L
+        native.loginStatus = 2 // NATIVE_READY
+        service.drainForTest()
+        assertEquals(RaAccountStatus.SIGNED_IN, service.state.value.account)
+        assertHardcoreLocksShown(core, service.state.value, tracking = false)
+        native.gameStatus = 2 // NATIVE_ACTIVE
+        service.drainForTest()
+        assertEquals(RaGameStatus.ACTIVE, service.state.value.game)
+        assertHardcoreLocksShown(core, service.state.value, tracking = true)
+    }
+
+    @Test
+    fun runningServicePublishesLocksOfARomLoadedAfterSignInFailed() = runBlocking {
+        val core = LibretroCoreCoordinator(bridge = RecordingCore())
+        val tokens = RaTokenStore(RomDurableResumeTest.FakeSharedPreferences()).apply {
+            save(RaCredentials("player", "saved-token"))
+        }
+        val settings = SettingsManager(RomDurableResumeTest.FakeSharedPreferences()).apply {
+            retroAchievementsHardcore = true
+        }
+        val native = FakeRaNativeBackend().apply { loginStatus = 4 } // NATIVE_LOGIN_FAILED (retriable)
+        val service = RetroAchievementsService(core, tokens, settings, native, now = { 0L })
+        try {
+            withTimeout(5_000L) { service.state.first { it.canRetrySignIn } }
+            assertTrue(core.loadVerifiedRom("a.gba", RomIdentity("a".repeat(64), "A", md5 = "b".repeat(32))))
+            withTimeout(5_000L) { service.state.first { it.hardcorePolicy.isHardcoreActive } }
+        } finally {
+            service.signOut() // Clears the saved login, so nothing is retried after the test.
+        }
+        withTimeout(5_000L) { service.state.first { !it.hardcorePolicy.isHardcoreActive } }
+        assertFalse(core.raHardcorePolicy.isHardcoreActive)
     }
 
     @Test
@@ -1593,7 +1682,10 @@ class RetroAchievementsTest {
         assertEquals("player", next.username)
         assertNull(next.gameTitle)
         assertEquals("", next.richPresence)
-        val logout = playing.signedOut()
+        val protectedRetry = playing.signedOut(RaHardcorePolicy(true), "offline", canRetry = true)
+        assertTrue(protectedRetry.hardcorePolicy.isHardcoreActive)
+        assertFalse(protectedRetry.isTrackingHardcore)
+        val logout = playing.signedOut(RaHardcorePolicy())
         assertEquals(signedOut, logout)
         assertNull(logout.username)
         assertFalse(logout.hardcorePolicy.isHardcoreActive)

@@ -66,7 +66,7 @@ The Assistant was removed from the build. Its source and tests are under `disabl
 | System | Core | State on this branch |
 |---|---|---|
 | GBA | Bundled mGBA | Emulation, live companion on verified profiles, RetroAchievements |
-| GB / GBC | Bundled mGBA | Emulation and clock-aware battery saves. `gb_gen1_reader.c` and `gbc_gen2_reader.c` are compiled and host-tested but not called from the app. No bundled profiles |
+| GB / GBC | Bundled mGBA | Emulation and battery saves. Clock saves are incomplete; see [Battery saves](#battery-saves). `gb_gen1_reader.c` and `gbc_gen2_reader.c` are compiled and host-tested but not called from the app. No bundled profiles |
 | NDS | None | Recognized only. `RomSessionManager` refuses the ROM before copying it or unloading the current game |
 
 DS support is planned as a separate embedded melonDS DS core; see [docs/LONG_TERM_PLATFORM_ROADMAP.md](docs/LONG_TERM_PLATFORM_ROADMAP.md).
@@ -76,6 +76,14 @@ DS support is planned as a separate embedded melonDS DS core; see [docs/LONG_TER
 ### Battery saves
 
 Saves are keyed by ROM SHA-256 and written atomically. Game Boy cartridges with a real-time clock append a footer after the cartridge RAM. `libretro_rtc.c` classifies the file by size (44-byte, 48-byte or the core's exact size) and treats an unexpected size as unknown rather than silently dropping the clock data.
+
+That handling is native only. On this branch `SaveStateManager` and `AtomicSaveFile` still expect a battery save to be exactly the cartridge RAM size, so a save with a clock footer counts as the wrong size:
+
+- **Import** rejects a save that DualDex itself exported, and cannot capture the rollback copy it needs first.
+- **Recovery** treats the file as interrupted and can replace it with an older backup that has no footer.
+- **Backup rotation** skips it, so the `.bak` file stays old.
+
+Until those checks accept RAM plus footer, clock saves are not a supported feature. Saves without a clock are unaffected.
 
 ## 3. Live memory and trust
 
@@ -94,7 +102,7 @@ Observations are bound to the ROM session that produced them, so data read just 
 | Ruleset | Scope |
 |---|---|
 | `VANILLA_GEN3` | Verified ceiling for the five retail builds; Approximate for Emerald Legacy and Emerald Kaizo |
-| `HNS_2_0_5` | Heart & Soul 2.0.5, Wave 4. Approximate live ceiling |
+| `HNS_2_0_5` | Heart & Soul 2.0.5, Wave 3 (481 admitted moves). Approximate live ceiling |
 | `UNBOUND_CFRU`, `CFRU_TIER_B` | Unbound; Radical Red, GS Chronicles, Odyssey. Approximate, Singles ordinary hits |
 | `EXPANSION_TIER_B` | R.O.W.E., Emerald Imperium, Emerald Seaglass, Lazarus. Approximate, Singles ordinary hits |
 
@@ -122,7 +130,14 @@ The full design is in [docs/SINGLE_SCREEN_ADAPTIVE_PLAN.md](docs/SINGLE_SCREEN_A
 |---|---|
 | Cheats, save-state loads, auto-resume, rewind, touch battle controls | Battery saves, normal controller input, fast-forward, Turbo A / Turbo B |
 
-The coordinator checks the policy at the core boundary, and the companion reads the same object to show what is locked. `RaHardcoreSingleSwitchContractTest` fails if a new capability does not follow the switch or is missing from the list shown to the player.
+The coordinator checks the policy at the core boundary, and the companion reads the same object to show what is locked.
+
+The locks can be on before achievements are tracked: they also protect a game while its set is loading and while a saved sign-in is being retried offline. `RaSessionState` always carries the coordinator's policy, and the companion shows that state as **HARDCORE LOCKS ON** instead of **HARDCORE ACTIVE**.
+
+Two kinds of test cover this:
+
+- `RaHardcoreSingleSwitchContractTest` is structural. It checks that every `may*` capability flips with the switch, that each one maps to exactly one assist in the list shown to the player, that only the coordinator builds a policy outside the `retroachievements` package, and that each capability is read somewhere outside the companion UI. It does not prove that every call site is guarded.
+- `RetroAchievementsTest`, `Wave4RewindIntegrationTest` and `SaveSafetyFaultInjectionTest` drive the coordinator and check that state loads, cheats, auto-resume and rewind are actually refused.
 
 The bridge maps GBA memory only, so GB and GBC games report no achievement set. See [docs/RETROACHIEVEMENTS.md](docs/RETROACHIEVEMENTS.md).
 

@@ -15,14 +15,11 @@ import com.dualdex.BuildInfo
 import com.dualdex.CompanionCapabilitiesSummary
 import com.dualdex.DiagnosticsSnapshot
 import com.dualdex.DisplayDescriptor
+import com.dualdex.companion.RomSessionVerdict
 import com.dualdex.emulator.CoreLocator
 import com.dualdex.emulator.CoreProvenance
-import com.dualdex.emulator.RomSessionManager
 import com.dualdex.emulator.SaveStateManager
 import com.dualdex.retroachievements.RetroAchievementsService
-import com.dualdex.romhack.ProfileLoader
-import com.dualdex.romhack.RomHackProfile
-import com.dualdex.romhack.RuntimeRomTrust
 import com.dualdex.system.SystemDescriptor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -35,7 +32,10 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 /** Inline (never a dialog, #178) diagnostics panel; hosted and expanded by [MoreScreenView]. */
-class DiagnosticsInspectorView(context: Context) : LinearLayout(context) {
+class DiagnosticsInspectorView(
+    context: Context,
+    private val session: () -> RomSessionVerdict
+) : LinearLayout(context) {
     private val copy = DualDexComponents.primaryButton(context, "Copy Sanitized Bug Report") { load(copyWhenReady = true) }
     private val status = text("", DualDexTheme.Type.meta, DualDexTheme.Color.textSecondary).apply {
         accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
@@ -80,11 +80,17 @@ class DiagnosticsInspectorView(context: Context) : LinearLayout(context) {
         status.text = "Collecting diagnostics…"
         loading = current.launch {
             val model = try {
-                withContext(Dispatchers.IO) { collect(context) }
+                withContext(Dispatchers.IO) {
+                    DiagnosticsInspectorModel.collectForStableSession(session) { collect(context, it) }
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
                 status.text = "Could not collect diagnostics. Try again."
+                return@launch
+            }
+            if (model == null) {
+                status.text = "The game changed while collecting. Try again."
                 return@launch
             }
             render(model)
@@ -134,29 +140,14 @@ class DiagnosticsInspectorView(context: Context) : LinearLayout(context) {
             SaveStateManager.getInstance(context).activeIdentity?.takeIf { it.isValid }
                 ?.let { DiagnosticsInspectorModel.systemOfCachedRom(romCacheDir(context), it.sha256) }
 
-        /**
-         * Reads process-wide state only. The verdict comes from the detector the session itself uses,
-         * run on the session's cached ROM, so it matches the companion's trust decision.
-         */
-        private fun collect(context: Context): DiagnosticsInspectorModel {
+        /** Describes the running game with the verdict its session published; nothing is detected again. */
+        private fun collect(context: Context, session: RomSessionVerdict): DiagnosticsInspectorModel {
             val app = context.applicationContext
-            val identity = SaveStateManager.getInstance(app).activeIdentity?.takeIf { it.isValid }
+            val (identity, profile) = session
+            // A session bound without compatibility evidence has an identity but an empty verdict.
+            val trust = session.trust.takeIf { it.hasActiveRom || identity == null }
+                ?: session.trust.copy(activeRomSha256 = identity?.sha256)
             val system = identity?.let { DiagnosticsInspectorModel.systemOfCachedRom(romCacheDir(app), it.sha256) }
-            val compatibility = if (identity != null && system != null) {
-                RomSessionManager.detectSessionCompatibility(
-                    cachedRomFile = DiagnosticsInspectorModel.cachedRom(romCacheDir(app), identity.sha256, system),
-                    system = system,
-                    sha256 = identity.sha256,
-                    loadedProfiles = ProfileLoader.loadProfilesFromAssets(app),
-                    preferredTitle = identity.displayName,
-                    sourceDisplayName = null
-                ).first
-            } else {
-                null
-            }
-            val profile = compatibility?.profile ?: RomHackProfile.UNSUPPORTED
-            val trust = compatibility?.let { RuntimeRomTrust.from(it, identity?.sha256) }
-                ?: RuntimeRomTrust(activeRomSha256 = identity?.sha256)
             val abi = Build.SUPPORTED_ABIS?.firstOrNull().orEmpty().ifBlank { "unknown" }
             val snapshot = DiagnosticsSnapshot(
                 versionName = BuildInfo.versionName,

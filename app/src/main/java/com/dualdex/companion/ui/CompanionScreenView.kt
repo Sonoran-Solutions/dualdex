@@ -31,6 +31,7 @@ import com.dualdex.R
 import com.dualdex.adaptive.ChromeDensity
 import com.dualdex.adaptive.DisplayLayoutPolicy
 import com.dualdex.companion.CompanionNavigation
+import com.dualdex.companion.SecondaryBack
 import com.dualdex.companion.CompanionTab
 import com.dualdex.companion.CompanionViewModel
 import com.dualdex.emulator.ShaderFilter
@@ -166,7 +167,10 @@ class CompanionScreenView(
     private val achievementsViewHolder = lazy {
         AchievementsScreenView(context, retroAchievements) { navigateTo(CompanionTab.MORE) }
     }
-    private val moreView by lazy { MoreScreenView(context, ::navigateTo, viewModel::openAchievements) }
+    private val moreViewHolder = lazy {
+        MoreScreenView(context, viewModel::romSessionVerdict, ::navigateTo, viewModel::openAchievements)
+    }
+    private val moreView by moreViewHolder
     private val hardcoreCheatsNotice by lazy {
         TextView(context).apply {
             text = "Cheats are unavailable during Hardcore. Change the mode in More → Achievements."
@@ -728,13 +732,20 @@ class CompanionScreenView(
     fun handleDocsBackPress() =
         currentTab == CompanionTab.DOCS && docsViewHolder.isInitialized() && docsView.handleBackPress()
 
-    fun canNavigateBackFromSecondaryScreen() =
-        currentTab !in CompanionNavigation.primaryTabs ||
-            (currentTab == CompanionTab.MORE && viewModel.achievementsOpen.value)
+    private fun secondaryBack() = CompanionNavigation.secondaryBack(
+        tab = currentTab,
+        achievementsOpen = viewModel.achievementsOpen.value,
+        diagnosticsExpanded = moreViewHolder.isInitialized() && moreView.isDiagnosticsExpanded
+    )
+
+    fun canNavigateBackFromSecondaryScreen() = secondaryBack() != SecondaryBack.NONE
 
     fun handleBackFromSecondary(): Boolean {
-        if (!canNavigateBackFromSecondaryScreen()) return false
-        navigateTo(CompanionTab.MORE) // selectTab also clears achievementsOpen.
+        when (secondaryBack()) {
+            SecondaryBack.NONE -> return false
+            SecondaryBack.COLLAPSE_DIAGNOSTICS -> moreView.collapseDiagnostics()
+            SecondaryBack.RETURN_TO_MORE -> navigateTo(CompanionTab.MORE) // selectTab also clears achievementsOpen.
+        }
         return true
     }
 

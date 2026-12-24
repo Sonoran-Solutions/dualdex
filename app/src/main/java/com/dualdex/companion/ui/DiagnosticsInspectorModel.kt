@@ -6,6 +6,7 @@ import com.dualdex.DiagnosticsSnapshot
 import com.dualdex.calculator.CalcCapability
 import com.dualdex.calculator.CalcCapabilityPolicy
 import com.dualdex.calculator.CalcSupport
+import com.dualdex.companion.RomSessionVerdict
 import com.dualdex.retroachievements.RaAccountStatus
 import com.dualdex.retroachievements.RaGameStatus
 import com.dualdex.retroachievements.RaScreenModel
@@ -25,7 +26,7 @@ data class DiagnosticsSection(val title: String, val rows: List<DiagnosticsRow>)
  * The screen and the report are built from the same [sections], so what the user reads is what gets
  * copied. Only whitelisted facts are read: the ROM's file name, title, and location and the
  * RetroAchievements user name and messages are never used. Every value also passes
- * [DiagnosticsFormatter.redact] in case an input unexpectedly carries one.
+ * [DiagnosticsFormatter.redactField] in case an input unexpectedly carries one.
  */
 class DiagnosticsInspectorModel(
     private val snapshot: DiagnosticsSnapshot,
@@ -69,17 +70,18 @@ class DiagnosticsInspectorModel(
 
     private fun gameSection(): DiagnosticsSection {
         if (!trust.hasActiveRom) return section("Game", "ROM" to "No game loaded")
-        // Without the session's cached ROM no detector ran, so there is no verdict to report.
-        if (system == null) return section(
+        val console = system?.let { "${it.displayName} (${it.shortName})" } ?: "Unknown"
+        // A session without compatibility evidence published no verdict to report.
+        if (trust.detectedSha256.isBlank()) return section(
             "Game",
-            "Console" to "Unknown",
+            "Console" to console,
             "ROM SHA-256 (short)" to shortHash(trust.activeRomSha256),
             "Compatibility" to "Not determined"
         )
         val recognized = !RomHackProfile.isUnsupportedPlaceholder(profile)
         return section(
             "Game",
-            "Console" to "${system.displayName} (${system.shortName})",
+            "Console" to console,
             "ROM SHA-256 (short)" to shortHash(trust.activeRomSha256),
             "Compatibility" to trust.status.name,
             "Detected by" to trust.matchMethod.name,
@@ -145,7 +147,11 @@ class DiagnosticsInspectorModel(
                 RaGameStatus.UNAVAILABLE -> "Unavailable, retrying"
             },
             "Hardcore requested" to yesNo(achievements.hardcoreRequested),
-            "Hardcore active" to yesNo(policy.isHardcoreActive),
+            "Hardcore active" to when {
+                achievements.isTrackingHardcore -> "Yes"
+                policy.isHardcoreActive -> "Pending (assists are locked; nothing is tracked yet)"
+                else -> "No"
+            },
             "Locked assists" to policy.lockedAssists.joinToString(", ") { it.label }.ifEmpty { "None" },
             "Offline" to yesNo(achievements.offline)
         )
@@ -156,8 +162,8 @@ class DiagnosticsInspectorModel(
 
     companion object {
         private const val SHORT_HASH_LENGTH = 12
+        private const val MAX_COLLECT_ATTEMPTS = 3
         private val SHA256 = Regex("^[0-9a-f]{64}$")
-        private val LINE_BREAKS = Regex("\\s+")
 
         fun shortHash(sha256: String?): String =
             sha256?.trim()?.lowercase()?.takeIf(SHA256::matches)?.take(SHORT_HASH_LENGTH) ?: "Unavailable"
@@ -183,8 +189,20 @@ class DiagnosticsInspectorModel(
         fun cachedRom(romCacheDir: File, sha256: String, system: SystemDescriptor): File =
             File(romCacheDir, "${sha256.lowercase()}.${system.canonicalExtension}")
 
-        private fun clean(value: String): String =
-            DiagnosticsFormatter.redact(value.replace(LINE_BREAKS, " ").trim()).ifEmpty { "unknown" }
+        /**
+         * Collects from the session's current verdict. A ROM switch during [collect] would mix two
+         * games, so that result is dropped and collected again. Null when the session keeps changing.
+         */
+        fun <T> collectForStableSession(session: () -> RomSessionVerdict, collect: (RomSessionVerdict) -> T): T? {
+            repeat(MAX_COLLECT_ATTEMPTS) {
+                val verdict = session()
+                val result = collect(verdict)
+                if (session() == verdict) return result
+            }
+            return null
+        }
+
+        private fun clean(value: String): String = DiagnosticsFormatter.redactField(value, "unknown")
 
         private fun flags(vararg flags: Pair<String, Boolean>): String =
             flags.joinToString(", ") { (name, on) -> "$name ${yesNo(on).lowercase()}" }

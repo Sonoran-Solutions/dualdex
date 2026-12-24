@@ -17,7 +17,7 @@ enum class RaAchievementFilter(val label: String) {
     }
 }
 
-data class RaProgress(val unlocked: Int, val total: Int, val points: Int, val totalPoints: Int) {
+data class RaProgress(val unlocked: Int, val total: Int, val points: Long, val totalPoints: Long) {
     val label: String get() = "$unlocked / $total unlocked · $points / $totalPoints pts"
 }
 
@@ -34,19 +34,31 @@ object RaScreenModel {
         return RaProgress(
             unlocked = unlocked.size,
             total = achievements.size,
-            points = unlocked.sumOf { it.points },
-            totalPoints = achievements.sumOf { it.points }
+            points = unlocked.sumOf(::pointsOf),
+            totalPoints = achievements.sumOf(::pointsOf)
         )
     }
 
-    fun modeTitle(policy: RaHardcorePolicy): String =
-        if (policy.isHardcoreActive) "HARDCORE ACTIVE" else "SOFTCORE"
+    private fun pointsOf(achievement: RaAchievement): Long = achievement.points.coerceAtLeast(0).toLong()
+
+    fun modeTitle(state: RaSessionState): String = when {
+        state.isTrackingHardcore -> "HARDCORE ACTIVE"
+        state.hardcorePolicy.isHardcoreActive -> "HARDCORE LOCKS ON"
+        else -> "SOFTCORE"
+    }
 
     fun modeDetail(state: RaSessionState): String {
         val locked = state.hardcorePolicy.lockedAssists
         return when {
-            locked.isNotEmpty() ->
-                "Locked: ${locked.joinToString(", ") { it.label }}. Fast-forward and the turbo buttons stay available."
+            locked.isNotEmpty() -> {
+                val pending = when {
+                    state.isTrackingHardcore -> ""
+                    state.account != RaAccountStatus.SIGNED_IN ->
+                        " Nothing is tracked until RetroAchievements sign-in succeeds."
+                    else -> " Nothing is tracked until the achievement set loads."
+                }
+                "Locked: ${locked.joinToString(", ") { it.label }}. Fast-forward and the turbo buttons stay available.$pending"
+            }
             state.hardcoreRequested && state.account == RaAccountStatus.SIGNED_OUT ->
                 "Hardcore is on in settings but not active. Sign in to use it; no assists are locked."
             state.hardcoreRequested ->
@@ -73,6 +85,15 @@ object RaScreenModel {
             RaGameStatus.UNAVAILABLE ->
                 "The achievement set could not be loaded, so nothing is tracked yet. Retrying automatically."
         }
+    }
+
+    /** Text in place of the achievement list, or empty when rows are shown or no set is loaded. */
+    fun emptyListText(state: RaSessionState, filter: RaAchievementFilter): String = when {
+        state.achievements.any(filter::accepts) -> ""
+        state.achievements.isNotEmpty() -> emptyFilterText(filter)
+        // A leaderboard-only set is ACTIVE with a title and no achievements.
+        state.game == RaGameStatus.ACTIVE && state.gameTitle != null -> emptyFilterText(RaAchievementFilter.ALL)
+        else -> ""
     }
 
     fun emptyFilterText(filter: RaAchievementFilter): String = when (filter) {

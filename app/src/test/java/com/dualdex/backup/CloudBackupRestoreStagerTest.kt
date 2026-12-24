@@ -723,13 +723,9 @@ class CloudBackupRestoreStagerTest {
         val romC = source.rom(3)
         val next = target.archiveOf("saves_v2/$romC/battery.sav" to byteArrayOf(9))
         val path = "saves_v2/$romA/battery.sav"
-        val inSave = target.withEndRecordsInSave { target.archiveOf(path to it) }
-        val plain = target.archiveOf(path to target.bytes(4096, 7))
-        val inDirectory = target.withEndRecordsInDirectory(plain)
+        val good = target.withEndRecordsInSave { target.archiveOf(path to it) }
         target.battery(romB, seed = 50)
-        val cutOff = listOf(inSave, inDirectory).flatMap { good -> listOf(1, 22, 40).map { it to good } } +
-            target.withClosingEndRecordInDirectory(plain)
-        for ((cut, good) in cutOff) {
+        for (cut in listOf(1, 22, 40)) {
             val bytes = good.copyOf(good.size - cut)
             assertNull(receive(good).rejection)
             val pending = File(stagingDir, "pending.zip").apply { writeBytes(bytes) }
@@ -750,6 +746,26 @@ class CloudBackupRestoreStagerTest {
             assertEquals(DiscardResult.DISCARDED, stager.discard(stager.plan().discardToken))
             assertFalse(stagingDir.exists())
         }
+    }
+
+    @Test fun nonCanonicalSnapshotIsSetAsideAndEarlierPendingOneSurvives() {
+        receive()
+        val pending = File(stagingDir, "pending.zip")
+        val good = pending.readBytes()
+        for ((label, complete) in target.nonCanonicalArchives("saves_v2/${source.rom(3)}/battery.sav")) {
+            for (cut in listOf(0, 1, 22, 40)) {
+                val bytes = complete.copyOf(complete.size - cut)
+                val plan = receive(bytes)
+                assertNotNull("$label, $cut", plan.rejection)
+                assertTrue("$label, $cut", plan.isComplete)
+                assertArrayEquals("$label, $cut", good, pending.readBytes())
+                assertArrayEquals("$label, $cut", bytes, File(stagingDir, "rejected.zip").readBytes())
+            }
+            target.cloudRestore(complete)
+            assertEquals(label, CloudBackupStatus.Event.RESTORE_REJECTED, target.status.last(restore = true)?.event)
+            assertArrayEquals(label, good, pending.readBytes())
+        }
+        assertEquals(3, stager.plan().items.size)
     }
 
     @Test fun cloudBackupIsRefusedWhileStagedSavesCannotBeRead() {
@@ -789,30 +805,26 @@ class CloudBackupRestoreStagerTest {
         val good = target.archiveOf(staged to target.bytes(4096, 7))
         assertNull(receive(good).rejection)
         val pending = File(stagingDir, "pending.zip")
-        val damaged = target.withDamagedDirectoryLengths(good)
-        assertTrue("record 2, comment +1" in damaged && "record 0, comment +1" in damaged)
-        for ((label, bytes) in damaged) {
-            pending.writeBytes(bytes)
-            target.withZipFault(pending, lasting = true) {
-                assertFalse(label, stager.plan().isComplete)
-                assertThrows(label, IOException::class.java) { target.cloudBackup() }
+        for ((directory, zip) in mapOf("built" to good, "reversed" to target.withReversedDirectory(good))) {
+            val damaged = target.withDamagedDirectoryLengths(zip)
+            assertEquals(3 * 3 * 8, damaged.size)
+            fun assertRefused(label: String, bytes: ByteArray) {
+                val failure = assertThrows(label, IOException::class.java) { target.cloudBackup() }
+                assertFalse(label, failure is CloudBackupSnapshotCodec.InvalidSnapshotException)
+                assertEquals(label, CloudBackupStatus.Event.CLOUD_FAILED, target.status.last(restore = false)?.event)
+                assertArrayEquals(label, bytes, pending.readBytes())
             }
-            assertEquals(label, CloudBackupStatus.Event.CLOUD_FAILED, target.status.last(restore = false)?.event)
-            assertArrayEquals(label, bytes, pending.readBytes())
-        }
-        // The cases from reviews need no fault.
-        val commented = target.withDamagedDirectoryLengths(target.withEndRecordsInDirectory(good, asComment = true))
-        val reproduced = mapOf(
-            "built +1" to damaged.getValue("record 2, comment +1"),
-            "zip64 +98" to target.withZip64End(damaged.getValue("record 2, comment +98")),
-            "commented +22" to commented.getValue("record 2, comment +22")
-        ) + target.withLengthLeadingToAnEndRecord(staged)
-        for ((label, bytes) in reproduced) {
-            pending.writeBytes(bytes)
-            val failure = assertThrows(label, IOException::class.java) { target.cloudBackup() }
-            assertFalse(label, failure is CloudBackupSnapshotCodec.InvalidSnapshotException)
-            assertEquals(label, CloudBackupStatus.Event.CLOUD_FAILED, target.status.last(restore = false)?.event)
-            assertArrayEquals(label, bytes, pending.readBytes())
+            for ((label, bytes) in damaged.mapKeys { "$directory, ${it.key}" }) {
+                pending.writeBytes(bytes)
+                target.withZipFault(pending, lasting = true) {
+                    assertFalse(label, stager.plan().isComplete)
+                    assertRefused(label, bytes)
+                }
+            }
+            // The case from a review needs no fault.
+            val reproduced = damaged.getValue("record 2, comment +1")
+            pending.writeBytes(reproduced)
+            assertRefused("$directory, no fault", reproduced)
         }
 
         pending.writeBytes(good)

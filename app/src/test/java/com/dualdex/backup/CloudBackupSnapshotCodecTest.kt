@@ -19,6 +19,7 @@ import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.file.Files
+import java.util.TimeZone
 import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipError
@@ -350,28 +351,7 @@ class CloudBackupSnapshotCodecTest {
         assertEquals(built, CloudBackupSnapshotCodec.verify(archive))
     }
 
-    /** [zip], which has no comment, with one that contains the signature and fields of another end record. */
-    private fun withMisleadingComment(zip: ByteArray): ByteArray {
-        val comment = tree.littleEndian(30) { putInt(0x06054b50).putInt(0).putShort(3).putShort(3).putInt(46).putInt(Int.MAX_VALUE) }
-        return zip.copyOf(zip.size - 2) + tree.littleEndian(2) { putShort(comment.size.toShort()) } + comment
-    }
-
-    @Test fun zipErrorOnAnUnusualButGoodArchiveIsNotCalledDamage() {
-        val built = build()
-        val plain = archive.readBytes()
-        for ((label, bytes) in listOf("zip64" to tree.withZip64End(plain), "comment" to withMisleadingComment(plain))) {
-            archive.writeBytes(bytes)
-            // Whether `ZipFile` accepts these is up to the Java version. That they are sound is not.
-            try {
-                assertEquals(label, built, CloudBackupSnapshotCodec.verify(archive))
-            } catch (e: IOException) {
-                assertFalse(label, e is InvalidSnapshotException)
-            }
-            for (lasting in listOf(false, true)) assertZipErrorsAreInconclusive(label, built, lasting)
-        }
-    }
-
-    /** The reverse: `ZipFile` ignores the checksum in front of an entry, reading front to back does not. */
+    /** `ZipFile` ignores the checksum in front of an entry, reading front to back does not. */
     @Test fun passingZipErrorOnAnArchiveOnlyZipFileAcceptsIsNotCalledDamage() {
         val built = build()
         archive.writeBytes(archive.readBytes().also { it[14] = (it[14].toInt() xor 1).toByte() })
@@ -453,31 +433,91 @@ class CloudBackupSnapshotCodecTest {
 
     @Test fun endRecordInsideAnEntryNeverHidesACutOffArchive() {
         val path = "saves_v2/$rom/battery.sav"
-        val archives = mapOf(
-            "built" to tree.withEndRecordsInSave { save ->
-                CloudBackupSnapshotCodec.build(listOf(tree.source(path, save)) + sources().drop(1), archive)
-                archive.readBytes()
-            },
-            "extra fields" to tree.withEndRecordsInSave { save -> tree.withEndRecordsInDirectory(tree.archiveOf(path to save)) },
-            "comments" to tree.withEndRecordsInDirectory(tree.archiveOf(path to tree.bytes(4096, 7)), asComment = true)
-        )
-        for ((label, good) in archives) {
-            archive.writeBytes(good)
-            val built = CloudBackupSnapshotCodec.verify(archive)
-            for (lasting in listOf(false, true)) assertZipErrorsAreInconclusive(label, built, lasting)
-            for (cut in listOf(1, 22, 40)) {
-                archive.writeBytes(good.copyOf(good.size - cut))
-                val reads = listOf(
-                    { CloudBackupSnapshotCodec.verify(archive) },
-                    { CloudBackupSnapshotCodec.readEntry(archive, built.entries.first()) }
-                )
-                for (read in reads) {
-                    assertThrows("$label, $cut", InvalidSnapshotException::class.java) { read() }
-                    assertThrows("$label, $cut, fault", InvalidSnapshotException::class.java) {
-                        tree.withZipFault(archive, lasting = true) { read() }
-                    }
+        val good = tree.withEndRecordsInSave { save ->
+            CloudBackupSnapshotCodec.build(listOf(tree.source(path, save)) + sources().drop(1), archive)
+            archive.readBytes()
+        }
+        archive.writeBytes(good)
+        val built = CloudBackupSnapshotCodec.verify(archive)
+        for (lasting in listOf(false, true)) assertZipErrorsAreInconclusive("built", built, lasting)
+        for (cut in listOf(1, 22, 40)) {
+            archive.writeBytes(good.copyOf(good.size - cut))
+            assertDamagedWithAndWithoutFault("$cut") { CloudBackupSnapshotCodec.verify(archive) }
+            assertDamagedWithAndWithoutFault("$cut, readEntry") { CloudBackupSnapshotCodec.readEntry(archive, built.entries.first()) }
+        }
+    }
+
+    private fun assertDamagedWithAndWithoutFault(label: String, message: String? = null, read: () -> Unit) {
+        val errors = listOf(assertThrows(label, InvalidSnapshotException::class.java) { read() }) +
+            listOf(false, true).map { lasting ->
+                assertThrows("$label, lasting=$lasting", InvalidSnapshotException::class.java) {
+                    tree.withZipFault(archive, lasting = lasting) { read() }
                 }
             }
+        if (message != null) errors.forEach { assertEquals(label, message, it.message) }
+    }
+
+    @Test fun builtArchivesHaveExactlyTheCanonicalSize() {
+        val zone = TimeZone.getDefault()
+        try {
+            val archives = listOf("UTC", "Asia/Tokyo", "America/Los_Angeles", "Pacific/Kiritimati").map {
+                TimeZone.setDefault(TimeZone.getTimeZone(it))
+                val built = build()
+                assertEquals(built, CloudBackupSnapshotCodec.verify(archive))
+                archive.readBytes()
+            }
+            archives.forEach { assertArrayEquals(archives.first(), it) }
+        } finally {
+            TimeZone.setDefault(zone)
+        }
+        ZipFile(archive).use { zip ->
+            val entries = zip.entries().toList()
+            assertEquals(sources().size + 2, entries.size)
+            assertTrue(entries.all { it.extra == null && it.comment == null })
+            assertNull(zip.comment)
+            assertEquals(entries.sumOf { 30 + it.name.length + it.size + 46 + it.name.length } + 22, archive.length())
+        }
+    }
+
+    /** Complete ones hold a valid manifest and save, but [CloudBackupSnapshotCodec.build] wrote none of them. */
+    @Test fun nonCanonicalContainersAreRejectedCompleteAndCutOff() {
+        val archives = tree.nonCanonicalArchives("saves_v2/$rom/battery.sav")
+        archive.parentFile!!.mkdirs()
+        for ((label, bytes) in archives) {
+            // Extra fields in front of an entry are found first, everything else by the size of the archive.
+            val inLocalHeader = label == "timestamps" || "extra fields" in label && "directory" !in label && !label.endsWith("true")
+            archive.writeBytes(bytes)
+            assertDamagedWithAndWithoutFault(
+                label, "Snapshot ${if (inLocalHeader) "entry metadata" else "container"} is not canonical"
+            ) { CloudBackupSnapshotCodec.verify(archive) }
+            for (cut in listOf(1, 22, 40)) {
+                archive.writeBytes(bytes.copyOf(bytes.size - cut))
+                assertDamagedWithAndWithoutFault("$label, $cut") { CloudBackupSnapshotCodec.verify(archive) }
+            }
+        }
+    }
+
+    @Test fun cutOffAnywhereInTheZipDirectoryIsCalledDamage() {
+        build()
+        val good = archive.readBytes()
+        val directory = ByteBuffer.wrap(good).order(ByteOrder.LITTLE_ENDIAN).getInt(good.size - 6)
+        for (size in directory until good.size) {
+            archive.writeBytes(good.copyOf(size))
+            assertDamagedWithAndWithoutFault("$size") { CloudBackupSnapshotCodec.verify(archive) }
+        }
+    }
+
+    /** Without the end record that belongs there, nothing shows that the archive is complete. */
+    @Test fun damagedEndRecordIsCalledDamage() {
+        build()
+        val good = archive.readBytes()
+        for (at in good.size - 22 until good.size) {
+            archive.writeBytes(good.copyOf().also { it[at] = (it[at].toInt() xor 1).toByte() })
+            // `ZipFile` may ignore the damage, depending on the Java version.
+            val error = assertThrows("byte $at", InvalidSnapshotException::class.java) {
+                tree.withZipFault(archive, lasting = true) { CloudBackupSnapshotCodec.verify(archive) }
+            }
+            assertEquals("Snapshot end record is damaged", error.message)
         }
     }
 
@@ -497,128 +537,33 @@ class CloudBackupSnapshotCodecTest {
     }
 
     @Test fun damagedLengthInTheZipDirectoryIsNotCalledDamage() {
-        val entry = build().entries.first()
+        val built = build()
+        val entry = built.entries.first()
         val good = archive.readBytes()
-        val damaged = tree.withDamagedDirectoryLengths(good)
-        assertEquals((sources().size + 2) * 27, damaged.size)
-        assertTrue("record 4, comment +1" in damaged)
-        val payload = "saves_v2/$rom/battery.sav" to tree.bytes(4096, 7)
-        val directories = mapOf(
-            "comments" to tree.withEndRecordsInDirectory(tree.archiveOf(payload), asComment = true),
-            "extra fields" to tree.withEndRecordsInDirectory(tree.archiveOf(payload))
-        ).mapValues { tree.withDamagedDirectoryLengths(it.value) }
-        assertTrue(directories.values.all { it.size == 3 * 27 })
-        val all = (directories + ("built" to damaged)).flatMap { (directory, archives) ->
-            archives.flatMap { (label, bytes) ->
-                listOf("$directory, $label" to bytes, "$directory, zip64, $label" to tree.withZip64End(bytes))
-            }
-        }.toMap()
-        for ((label, bytes) in all) {
-            archive.writeBytes(bytes)
-            // `ZipFile` may ignore the damage, depending on the Java version. Without it, only the copy in memory is left.
-            for (read in listOf({ CloudBackupSnapshotCodec.verify(archive) }, { CloudBackupSnapshotCodec.readEntry(archive, entry) })) {
-                try {
-                    read()
-                } catch (e: IOException) {
-                    assertFalse(label, e is InvalidSnapshotException)
+        val reversed = tree.withReversedDirectory(good)
+        assertFalse(good.contentEquals(reversed))
+        archive.writeBytes(reversed)
+        assertEquals(built, CloudBackupSnapshotCodec.verify(archive))
+        for (lasting in listOf(false, true)) assertZipErrorsAreInconclusive("reversed", built, lasting)
+
+        for ((directory, zip) in mapOf("built" to good, "reversed" to reversed)) {
+            val damaged = tree.withDamagedDirectoryLengths(zip)
+            assertEquals((sources().size + 2) * 3 * 8, damaged.size)
+            for ((label, bytes) in damaged.mapKeys { "$directory, ${it.key}" }) {
+                archive.writeBytes(bytes)
+                // `ZipFile` may ignore the damage, depending on the Java version. Without it, only the copy in memory is left.
+                for (read in listOf({ CloudBackupSnapshotCodec.verify(archive) }, { CloudBackupSnapshotCodec.readEntry(archive, entry) })) {
+                    try {
+                        read()
+                    } catch (e: IOException) {
+                        assertFalse(label, e is InvalidSnapshotException)
+                    }
+                    assertInconclusive(label) { tree.withZipFault(archive, lasting = true) { read() } }
                 }
-                assertInconclusive(label) { tree.withZipFault(archive, lasting = true) { read() } }
             }
-        }
-        // What reviews of the last record's comment length reproduced, without any fault.
-        val reproduced = listOf("built, record 4, comment +1", "built, zip64, record 4, comment +98") +
-            listOf(1, 22, 23).map { "comments, record 2, comment +$it" }
-        for (label in reproduced) {
-            archive.writeBytes(all.getValue(label))
+            // What a review of the last record's comment length reproduced, without any fault.
+            archive.writeBytes(damaged.getValue("record 4, comment +1"))
             assertUnreadable(archive, entry)
-        }
-    }
-
-    /** A shorter extra field or comment can also end at what looks like an end record in the rest of it. */
-    @Test fun damagedLengthThatLeadsToAnEndRecordInTheDirectoryIsNotCalledDamage() {
-        val entry = build().entries.first()
-        val good = tree.withEndRecordsInDirectory(archive.readBytes(), asComment = true)
-        val shortened = listOf(4880, 4920, 4960).associate { at ->
-            assertEquals(0x06054b50, ByteBuffer.wrap(good).order(ByteOrder.LITTLE_ENDIAN).getInt(good.size - 22 - 5000 + at))
-            "comment to $at" to good.copyOf().also { tree.setLastDirectoryLength(it, 32, at) }
-        }
-        val matching = tree.withLengthLeadingToAnEndRecord("saves_v2/$rom/battery.sav")
-
-        // The same with ZIP64 end records in the extra field, in front of an end record that defers to them.
-        val zip = tree.archiveOf("saves_v2/$rom/battery.sav" to tree.bytes(4096, 7))
-        val zip64 = tree.withEndRecordsInDirectory(zip, endRecords = listOf(4844 to 156))
-        val at = zip64.size - 22 - 5000 + 4844
-        tree.withZip64End(zip64.copyOf(at + 22)).copyInto(zip64, at, at)
-        ByteBuffer.wrap(zip64).order(ByteOrder.LITTLE_ENDIAN).putShort(at + 96, (zip64.size - 1 - (at + 98)).toShort())
-        archive.writeBytes(zip64)
-        CloudBackupSnapshotCodec.verify(archive)
-        tree.setLastDirectoryLength(zip64, 30, 4844)
-
-        for ((label, bytes) in shortened + matching + ("zip64 in extra" to zip64)) {
-            for ((end, damaged) in mapOf("plain" to bytes, "zip64" to tree.withZip64End(bytes))) {
-                archive.writeBytes(damaged)
-                assertInconclusive("$label, $end") { CloudBackupSnapshotCodec.verify(archive) }
-                assertInconclusive("$label, $end, readEntry") { CloudBackupSnapshotCodec.readEntry(archive, entry) }
-            }
-        }
-    }
-
-    /** The ZIP64 end record is not part of any save either. */
-    @Test fun damagedZip64EndRecordIsNotCalledDamage() {
-        build()
-        val good = tree.withZip64End(archive.readBytes())
-        for (at in good.size - 98 + 4 until good.size - 22) {
-            archive.writeBytes(good.copyOf().also { it[at] = (it[at].toInt() xor 1).toByte() })
-            assertInconclusive("byte $at") { tree.withZipFault(archive, lasting = true) { CloudBackupSnapshotCodec.verify(archive) } }
-        }
-    }
-
-    @Test fun cutOffArchiveCommentIsCalledDamage() {
-        build()
-        val plain = archive.readBytes()
-        for ((label, zip) in mapOf("plain" to plain, "zip64" to tree.withZip64End(plain))) {
-            val good = withMisleadingComment(zip)
-            // Down to and including the end records.
-            for (cut in 1..good.size - (plain.size - 22)) {
-                archive.writeBytes(good.copyOf(good.size - cut))
-                // `ZipFile` may accept a cut off comment, depending on the Java version.
-                assertThrows("$label, $cut", InvalidSnapshotException::class.java) {
-                    tree.withZipFault(archive, lasting = true) { CloudBackupSnapshotCodec.verify(archive) }
-                }
-            }
-        }
-    }
-
-    /** The end record in the last extra field has no comment and fits the archive, wherever that is confirmed from. */
-    @Test fun closingEndRecordInAnExtraFieldNeverHidesACutOffArchive() {
-        build()
-        val zip = tree.archiveOf("saves_v2/$rom/battery.sav" to tree.bytes(4096, 7))
-        for ((index, archives) in tree.withClosingEndRecordInDirectory(zip).withIndex()) {
-            val (cut, good) = archives
-            archive.writeBytes(good)
-            val built = CloudBackupSnapshotCodec.verify(archive)
-            assertZipErrorsAreInconclusive("$index, $cut", built, lasting = true)
-
-            // The same extra field in the local header too, but not made of valid blocks.
-            val copied = good.copyOf()
-            val fields = ByteBuffer.wrap(copied).order(ByteOrder.LITTLE_ENDIAN)
-            val extra = good.size - 22 - 5000
-            val nameBytes = CloudBackupSnapshotCodec.MANIFEST_DIGEST_ENTRY.length
-            val localHeader = fields.getInt(extra - nameBytes - 46 + 42)
-            if (fields.getShort(localHeader + 28).toInt() == 5000) {
-                fields.putShort(extra + 2, -1)
-                copied.copyInto(copied, localHeader + 30 + nameBytes, extra, extra + 5000)
-            }
-
-            for ((label, bytes) in mapOf("blocks" to good, "copied" to copied)) {
-                val short = bytes.copyOf(bytes.size - cut)
-                assertEquals(0x06054b50, ByteBuffer.wrap(short).order(ByteOrder.LITTLE_ENDIAN).getInt(short.size - 22))
-                archive.writeBytes(short)
-                assertThrows("$index, $label, $cut", InvalidSnapshotException::class.java) { CloudBackupSnapshotCodec.verify(archive) }
-                assertThrows("$index, $label, $cut, fault", InvalidSnapshotException::class.java) {
-                    tree.withZipFault(archive, lasting = true) { CloudBackupSnapshotCodec.verify(archive) }
-                }
-            }
         }
     }
 

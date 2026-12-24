@@ -5,6 +5,8 @@ import com.dualdex.pokemon.GameDataPackRegistry
 import com.dualdex.pokemon.Gen3VanillaDataPack
 import com.dualdex.pokemon.hasMoveByName
 import com.dualdex.pokemon.hasSpeciesByName
+import com.dualdex.pokemon.nextwave.CalcEngineFamily
+import com.dualdex.pokemon.nextwave.NextWaveHackCatalog
 import com.dualdex.pokemon.unbound.UnboundDataPack
 import com.dualdex.pokemon.unbound.UnboundSpeciesTable
 import com.dualdex.romhack.RomHackProfile
@@ -71,6 +73,15 @@ enum class CalcLimitation {
 
     /** Tier-B calculator authorization requires an exact SHA-256 verified ROM. */
     TIER_B_ROM_NOT_EXACT_VERIFIED,
+
+    /**
+     * The hack's ROM and memory layout are unverified, so only user-entered matchups are calculated
+     * and every live read is refused with [LIVE_INPUTS_NOT_VERIFIED].
+     */
+    UNVERIFIED_PROFILE_MANUAL_ONLY,
+
+    /** The hack limits EVs (Run & Bun removes them), so the supplied EVs were lowered to its cap. */
+    EV_CAP_ENFORCED,
 
     /** The move is outside the supported Tier-B ordinary-hit Singles schema. */
     TIER_B_MOVE_NOT_MODELLED,
@@ -635,6 +646,8 @@ enum class CalcLimitation {
             TIER_B_ESTIMATED_ENGINE,
             VANILLA_GEN3_HACK_ESTIMATED,
             VANILLA_LIVE_BADGE_BOOST_UNREAD,
+            UNVERIFIED_PROFILE_MANUAL_ONLY,
+            EV_CAP_ENFORCED,
             ROM_NOT_EXACT_VERIFIED,
             BUILDS_NOT_HASH_VERIFIED,
             ABILITY_NOT_MODELLED,
@@ -979,6 +992,10 @@ data class CalcCapabilityVerdict(
                 "the running ROM must match a verified SHA-256 hash for this Gen III hack"
             CalcLimitation.TIER_B_ROM_NOT_EXACT_VERIFIED ->
                 "the running ROM must match a verified SHA-256 hash for Tier-B calculation"
+            CalcLimitation.UNVERIFIED_PROFILE_MANUAL_ONLY ->
+                "this hack is not verified, so only manually entered matchups are calculated"
+            CalcLimitation.EV_CAP_ENFORCED ->
+                "this hack limits EVs, so the entered EVs were lowered to its cap"
             CalcLimitation.TIER_B_MOVE_NOT_MODELLED ->
                 "the move is outside the supported Tier-B ordinary-hit Singles schema"
             CalcLimitation.TIER_B_MODIFIER_NOT_MODELLED ->
@@ -1462,11 +1479,56 @@ object CalcCapabilityPolicy {
             }
         }
 
-        return null
+        return manualOnlyCapability(profile)
     }
 
     /**
-     * The production decision for [request] on [profile].
+     * True for a catalogued hack whose ROM and memory layout are both still unverified. Such a hack
+     * may calculate what the user typed in, and nothing that was read from the running game.
+     */
+    fun isManualOnly(profile: RomHackProfile): Boolean =
+        !profile.isVerified && !profile.memoryLayoutVerified &&
+            NextWaveHackCatalog.forProfile(profile) != null
+
+    /** The manual-only row for [profile], or null unless its engine matches the catalogued family. */
+    private fun manualOnlyCapability(profile: RomHackProfile): CalcCapability? {
+        if (!isManualOnly(profile) || profile.customSpecies.isNotEmpty()) return null
+        val hack = NextWaveHackCatalog.forProfile(profile) ?: return null
+        val engine = when (hack.calcEngineFamily) {
+            CalcEngineFamily.EXPANSION_TIER_B -> HNS_ENGINE
+            CalcEngineFamily.CFRU_TIER_B -> "CFRU"
+            CalcEngineFamily.VANILLA_GEN3 -> "Vanilla"
+        }
+        val isVanilla = hack.calcEngineFamily == CalcEngineFamily.VANILLA_GEN3
+        if (!profile.engine.trim().equals(engine, ignoreCase = true) ||
+            profile.hasPhysSpecSplit == isVanilla ||
+            (GameDataPackRegistry.getForProfile(profile) === Gen3VanillaDataPack) != isVanilla
+        ) return null
+        val (ruleset, familyLimitation, family) = when (hack.calcEngineFamily) {
+            CalcEngineFamily.EXPANSION_TIER_B ->
+                Triple(CalcRuleset.EXPANSION_TIER_B, CalcLimitation.TIER_B_ESTIMATED_ENGINE, "Expansion Tier-B")
+            CalcEngineFamily.CFRU_TIER_B ->
+                Triple(CalcRuleset.CFRU_TIER_B, CalcLimitation.TIER_B_ESTIMATED_ENGINE, "CFRU Tier-B")
+            CalcEngineFamily.VANILLA_GEN3 ->
+                Triple(CalcRuleset.VANILLA_GEN3, CalcLimitation.VANILLA_GEN3_HACK_ESTIMATED, "Generation III")
+        }
+        return CalcCapability(
+            ruleset = ruleset,
+            mechanicsGeneration = hack.defaultGeneration,
+            contentSource = if (isVanilla) "gen3_vanilla" else "modern_tier_b",
+            ceiling = CalcSupport.ESTIMATED,
+            alwaysLimitations = listOf(familyLimitation, CalcLimitation.UNVERIFIED_PROFILE_MANUAL_ONLY),
+            label = "${profile.name} ($family, manual only)"
+        )
+    }
+
+    /** True when any operand of [request] was read from the running game rather than entered. */
+    private fun hasLiveOperands(request: DamageCalculationRequest): Boolean =
+        request.isFromLiveRead() || request.attacker.unbound != null || request.defender.unbound != null ||
+            request.hnsLiveBattleState != null || request.vanillaLiveBattleState != null
+
+    /**
+     * The production decision for [request] on [profile], after the hack's own EV rule is applied.
      *
      * [trust] is the same runtime trust value the rest of the companion uses. When it is null, or
      * does not hold [RuntimeRomTrust.exactRuntimeVerified] for this profile's hashes, the verdict
@@ -1477,8 +1539,15 @@ object CalcCapabilityPolicy {
         profile: RomHackProfile,
         trust: RuntimeRomTrust?,
         request: DamageCalculationRequest
+    ): CalcCapabilityVerdict = evaluateWithinEvCap(profile, trust, EvCapPolicy.enforce(profile, request))
+
+    private fun evaluateWithinEvCap(
+        profile: RomHackProfile,
+        trust: RuntimeRomTrust?,
+        request: DamageCalculationRequest
     ): CalcCapabilityVerdict {
         val capability = capabilityFor(profile) ?: return unsupported(profile)
+        val manualOnly = isManualOnly(profile)
 
         if (capability.ruleset == CalcRuleset.UNBOUND_CFRU) {
             val limitations = LinkedHashSet(capability.alwaysLimitations)
@@ -1518,7 +1587,11 @@ object CalcCapabilityPolicy {
             val exact = profile.isVerified && profile.memoryLayoutVerified &&
                 profile.customSpecies.isEmpty() &&
                 isExactRuntimeVerified(profile, trust)
-            if (!exact) limitations += CalcLimitation.TIER_B_ROM_NOT_EXACT_VERIFIED
+            if (manualOnly) {
+                if (hasLiveOperands(request)) limitations += CalcLimitation.LIVE_INPUTS_NOT_VERIFIED
+            } else if (!exact) {
+                limitations += CalcLimitation.TIER_B_ROM_NOT_EXACT_VERIFIED
+            }
             val authorizedRequest = if (limitations.any { it.blocksCalculation }) {
                 null
             } else if (capability.ruleset == CalcRuleset.EXPANSION_TIER_B) {
@@ -1740,7 +1813,9 @@ object CalcCapabilityPolicy {
             collectHnsLiveOperandLimitations(pack, request, limitations, fieldDecisions)
         }
 
-        if (!isExactRuntimeVerified(profile, trust)) {
+        if (manualOnly) {
+            if (hasLiveOperands(request)) limitations.add(CalcLimitation.LIVE_INPUTS_NOT_VERIFIED)
+        } else if (!isExactRuntimeVerified(profile, trust)) {
             if (capability.ruleset == CalcRuleset.VANILLA_GEN3 && capability.ceiling != CalcSupport.VERIFIED) {
                 limitations.add(CalcLimitation.VANILLA_GEN3_HACK_ROM_NOT_EXACT_VERIFIED)
             } else {

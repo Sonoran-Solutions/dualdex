@@ -107,7 +107,7 @@ The app currently targets `compileSdk`/`targetSdk 34` (`minSdk 28`), and both ac
 
 ## ROM profiles
 
-DualDex bundles **17 ROM profiles** in [`app/src/main/assets/profiles/`](app/src/main/assets/profiles/): 16 exact-SHA-256 verified profiles and 1 unverified profile. Trust is always by SHA-256, never by filename or header title.
+DualDex bundles **22 ROM profiles** in [`app/src/main/assets/profiles/`](app/src/main/assets/profiles/): 16 exact-SHA-256 verified profiles and 6 unverified profiles. Trust is always by SHA-256, never by filename or header title.
 
 | Family | Profile (exact build) | Live battle / read-only Battle UI | Calculator | Evidence |
 |---|---|---|---|---|
@@ -117,6 +117,9 @@ DualDex bundles **17 ROM profiles** in [`app/src/main/assets/profiles/`](app/src
 | CFRU | Unbound (2.1.1.1 candidate), Radical Red 4.10, GS Chronicles 2.7.6, Pokémon Odyssey 4.1 | **true** (2-boot verified) | `UNBOUND_CFRU` (Unbound) / `CFRU_TIER_B`, **Approximate**, Singles ordinary hits | [CFRU_LIVE_BATTLE_EVIDENCE](docs/CFRU_LIVE_BATTLE_EVIDENCE.md), [UNBOUND_RELEASE_EVIDENCE](docs/UNBOUND_RELEASE_EVIDENCE.md) |
 | pokeemerald-expansion | R.O.W.E. 2.1.9.1 Experimental, Emerald Imperium 1.3.1, Emerald Seaglass 3.0, Pokémon Lazarus 2.0 | **true** (2-boot verified) | `EXPANSION_TIER_B`, **Approximate**, Singles ordinary hits | [ROWE_LIVE_BATTLE_AND_LOCATION_EVIDENCE](docs/ROWE_LIVE_BATTLE_AND_LOCATION_EVIDENCE.md), [EXPANSION_TRIO_LIVE_EVIDENCE](docs/EXPANSION_TRIO_LIVE_EVIDENCE.md) |
 | Unverified | Ghost Grey | `isVerified = false`, no hashes | none | Emulation only; no companion support claimed |
+| Unverified, manual calculator only | Run & Bun, Inclement Emerald | `isVerified = false`, no hashes; live reads refused | `EXPANSION_TIER_B`, **Approximate**, typed-in Singles matchups; Run & Bun always uses 0 EVs | Hack documentation only |
+| Unverified, manual calculator only | Inflamed Red | `isVerified = false`, no hashes; live reads refused | `CFRU_TIER_B`, **Approximate**, typed-in Singles matchups | Hack documentation only |
+| Unverified, manual calculator only | FireRed: Rocket Edition, FireRed Omega | `isVerified = false`, no hashes; live reads refused | `VANILLA_GEN3`, **Approximate**, typed-in matchups | Hack documentation only |
 
 Notes and limits:
 

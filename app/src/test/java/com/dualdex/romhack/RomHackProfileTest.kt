@@ -6,6 +6,7 @@ import com.dualdex.calculator.CalcRuleset
 import com.dualdex.calculator.CalcSupport
 import com.dualdex.pokemon.GameDataPackRegistry
 import com.dualdex.pokemon.GbaGame
+import com.dualdex.pokemon.nextwave.NextWaveHackCatalog
 import com.dualdex.pokemon.rowe.RoweDataPack
 import com.dualdex.pokemon.unbound.UnboundDataPack
 import org.junit.Assert.*
@@ -139,6 +140,8 @@ class RomHackProfileTest {
             "gs_chronicles" to "GAME_GS_CHRONICLES",
             "pokemon_odyssey" to "GAME_POKEMON_ODYSSEY"
         )
+        // Hacks with no verified memory layout select no native layout at all (GAME_UNKNOWN).
+        val unverifiedScaffolds = NextWaveHackCatalog.hacks.map { it.profileId }.toSet()
         val profiles = loadBundledProfiles()
         val nativeIds = nativeGameIds()
 
@@ -156,10 +159,12 @@ class RomHackProfileTest {
         GbaGame.values().forEach { game ->
             assertEquals("${game.name} Kotlin/native mapping", nativeIds.getValue("GAME_${game.name}"), game.id)
         }
-        assertEquals(expectedGames.keys + activeCustomNativeIds.keys, profiles.map { it.id }.toSet())
+        assertEquals(expectedGames.keys + activeCustomNativeIds.keys + unverifiedScaffolds, profiles.map { it.id }.toSet())
         profiles.forEach { profile ->
             val customNative = activeCustomNativeIds[profile.id]
-            if (customNative != null) {
+            if (profile.id in unverifiedScaffolds) {
+                assertEquals("${profile.id} must claim no native layout", 0, profile.gameId)
+            } else if (customNative != null) {
                 assertEquals("${profile.id} profile gameId", nativeIds.getValue(customNative), profile.gameId)
             } else {
                 assertNativeGameId(profile, expectedGames.getValue(profile.id), nativeIds)
@@ -169,7 +174,9 @@ class RomHackProfileTest {
 
     @Test
     fun unverifiedProfileScaffoldsStayFailClosedAndNeverStealBaseGameRoms() {
-        val scaffoldIds = emptySet<String>()
+        val scaffoldIds = setOf(
+            "run_and_bun", "inflamed_red", "inclement_emerald", "firered_rocket_edition", "firered_omega"
+        )
         val wave2HackIds = setOf(
             "emerald_legacy",
             "emerald_kaizo",
@@ -189,7 +196,8 @@ class RomHackProfileTest {
             assertFalse("${profile.id} must have battleStateReadVerified=false", profile.battleStateReadVerified)
             assertTrue("${profile.id} must have empty sha256Hashes", profile.sha256Hashes.isEmpty())
             assertEquals("${profile.id} must have gameId=0", 0, profile.gameId)
-            assertEquals("${profile.id} must use modern pack", "modern", profile.gameDataPackId)
+            val expectedPack = if (profile.hasPhysSpecSplit) "modern" else "gen3_vanilla"
+            assertEquals("${profile.id} data pack", expectedPack, profile.gameDataPackId)
         }
 
         // Both unverified scaffolds and verified Wave 2 hacks must stay fail-closed on unknown SHA
@@ -662,7 +670,7 @@ class RomHackProfileTest {
         val profilesDir = File(repositoryRoot(), "app/src/main/assets/profiles")
         val loaded = ProfileLoader.loadAllProfilesValidated(profilesDir)
         assertTrue("Unexpected profile load failures: ${loaded.failures}", loaded.failures.isEmpty())
-        assertEquals(17, loaded.profiles.size)
+        assertEquals(22, loaded.profiles.size)
         loaded.profiles.forEach { profile ->
             assertEquals("${profile.id} schemaVersion", RomHackProfile.CURRENT_SCHEMA_VERSION, profile.schemaVersion)
         }
@@ -684,5 +692,9 @@ class RomHackProfileTest {
             assertFalse("$uiId must keep interactiveControlsVerified=false", unlocked.interactiveControlsVerified)
         }
         assertFalse("ghost_grey must keep battleStateReadVerified=false", byId.getValue("ghost_grey").battleStateReadVerified)
+        assertEquals(
+            setOf("ghost_grey", "run_and_bun", "inflamed_red", "inclement_emerald", "firered_rocket_edition", "firered_omega"),
+            loaded.profiles.filterNot { it.isVerified }.map { it.id }.toSet()
+        )
     }
 }

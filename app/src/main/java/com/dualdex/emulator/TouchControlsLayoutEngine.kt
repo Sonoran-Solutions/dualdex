@@ -375,7 +375,9 @@ object TouchControlsLayoutEngine {
         for (target in listOf(full, full - 2 * ROUNDING_PX, 0f)) {
             var scale = 1f
             while (target == 0f || scale >= MIN_CLEAR_SCALE) {
-                val scaled = if (scale == 1f) g else scaleControl(g, id, bounds.centerX, bounds.centerY, scale, target)
+                val scaled =
+                    if (scale == 1f) g
+                    else scaleControl(g, id, bounds.centerX, bounds.centerY, scale, target, separate = true)
                 val size = scaled.boundsOf(id) ?: return null
                 if (max(size.width, size.height) < minSize) break
                 // Touching edges do not overlap, so an exact fit counts; roomier spots are preferred.
@@ -434,22 +436,32 @@ object TouchControlsLayoutEngine {
         )
     }
 
-    /** Touch targets follow the drawn size but never drop below [target] px (or their default, if smaller). */
+    /**
+     * Touch targets follow the drawn size but never drop below [target] px (or their default, if smaller).
+     * With [separate], round buttons of one cluster give up that minimum where they would reach each other.
+     */
     private fun scaleControl(
-        g: TouchControlsGeometry, id: TouchControlId, ox: Float, oy: Float, s: Float, target: Float
+        g: TouchControlsGeometry, id: TouchControlId, ox: Float, oy: Float, s: Float, target: Float,
+        separate: Boolean = false
     ): TouchControlsGeometry {
         fun scaled(rect: FloatRect) = FloatRect.centered(
             ox + (rect.centerX - ox) * s, oy + (rect.centerY - oy) * s, rect.width * s, rect.height * s
         )
-        fun hit(rect: FloatRect, base: FloatRect) = FloatRect.centered(
+        fun hit(rect: FloatRect, base: FloatRect, least: Float = target) = FloatRect.centered(
             rect.centerX, rect.centerY,
-            max(rect.width, min(base.width, target)), max(rect.height, min(base.height, target))
+            max(rect.width, min(base.width, least)), max(rect.height, min(base.height, least))
         )
+        val round = g.buttons.filter { separate && id.bits and it.bit != 0 && it.round }.map { it.rect }
+        val apart = round.flatMapIndexed { i, a ->
+            round.drop(i + 1).map { b -> hypot(a.centerX - b.centerX, a.centerY - b.centerY) * s - ROUNDING_PX }
+        }.minOrNull() ?: target
         return g.copy(
             dpad = g.dpad?.let { if (id == TouchControlId.DPAD) it.copy(radius = it.radius * s) else it },
             buttons = g.buttons.map { b ->
                 if (id.bits and b.bit == 0) b
-                else scaled(b.rect).let { rect -> b.copy(rect = rect, hitRect = hit(rect, b.hitRect)) }
+                else scaled(b.rect).let { rect ->
+                    b.copy(rect = rect, hitRect = hit(rect, b.hitRect, if (b.round) min(target, apart) else target))
+                }
             },
             utilities = g.utilities.map { u ->
                 if (u.action != id.utility) u

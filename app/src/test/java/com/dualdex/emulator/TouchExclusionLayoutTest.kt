@@ -275,17 +275,19 @@ class TouchExclusionLayoutTest {
 
     @Test
     fun controlsMovedOffTheHudNeverLandOnAnotherControl() {
-        for (scale in listOf(0.8f, 1f, 1.25f)) {
+        // The narrow window shrinks the face cluster, whose own buttons must then stay apart too.
+        for (width in listOf(512, 400)) for (scale in listOf(0.8f, 1f, 1.25f)) {
+            val name = "$width wide @ $scale"
             val request = request(
-                512, 360, override = UserLayoutOverride.GAME_FULLSCREEN, console = TouchConsoleProfile.NDS,
+                width, 360, override = UserLayoutOverride.GAME_FULLSCREEN, console = TouchConsoleProfile.NDS,
                 scale = scale, core = sideBySideDs, expectHud = true
             )
             assertEquals(312f, request.safeRect.height, 0f)
             val g = TouchControlsLayoutEngine.compute(request)
             assertEquals(TouchConsoleProfile.NDS.buttonBits, g.buttons.fold(0) { bits, b -> bits or b.bit })
             assertEquals(4, g.utilities.size)
-            assertClear("insets @ $scale", request, g)
-            assertSeparateTargets("insets @ $scale", request, g)
+            assertClear(name, request, g)
+            assertSeparateTargets(name, request, g)
         }
     }
 

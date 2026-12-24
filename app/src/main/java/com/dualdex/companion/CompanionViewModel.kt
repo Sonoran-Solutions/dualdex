@@ -1695,8 +1695,8 @@ class CompanionViewModel(
 
     /**
      * Closes [session]'s game through [saveStates] and ends the session as soon as the core has
-     * unloaded it. Runs on the calling worker thread and needs no view, so leaving Settings while
-     * the save is still being written cannot postpone the cleanup.
+     * unloaded it, even if the unload then threw. Runs on the calling worker thread and needs no
+     * view, so leaving Settings while the save is still being written cannot postpone the cleanup.
      *
      * [session] is the [activeRomSession] captured when the user asked to close. If the core has
      * loaded a game since, even the same ROM and even before that load is published here, or has
@@ -1707,14 +1707,19 @@ class CompanionViewModel(
         session: ActiveRomSession
     ): Boolean {
         var pause: PauseTicket? = null
-        val closed = saveStates.closeGame(
-            session.identity,
-            pauseEmulation = { stopPolling(); pause = pauseEmulation() },
-            resumeEmulation = { resumeEmulation(pause); startPolling(100L) },
-            expectedSession = session.generation
-        )
-        if (closed) clearRomSession(session.generation)
-        return closed
+        var unloaded = false
+        try {
+            return saveStates.closeGame(
+                session.identity,
+                pauseEmulation = { stopPolling(); pause = pauseEmulation() },
+                resumeEmulation = { resumeEmulation(pause); startPolling(100L) },
+                expectedSession = session.generation,
+                onUnloading = { unloaded = true }
+            )
+        } finally {
+            // Here rather than in the callback, which runs under the save and core locks.
+            if (unloaded) clearRomSession(session.generation)
+        }
     }
 
     fun setProfile(profile: RomHackProfile) {
@@ -2332,8 +2337,8 @@ class CompanionViewModel(
     }
 
     /**
-     * Set by the owning activity: synchronously stop / restart the emulator frame loop. A resume
-     * takes the ticket of the pause it ends; it is null if no activity was bound at that pause.
+     * Set by the owning session: synchronously stop / restart the emulator frame loop. A resume
+     * takes the ticket of the pause it ends; it is null if the session had already ended.
      */
     @Volatile internal var pauseEmulation: () -> PauseTicket? = { null }
     @Volatile internal var resumeEmulation: (PauseTicket?) -> Unit = {}
@@ -2348,7 +2353,7 @@ class CompanionViewModel(
     /**
      * Ends this view model for good: stops polling, cancels every coroutine it launched on its
      * scope (rewind sync, snapshot refreshes, watchers), closes the ROM file held for party icons,
-     * and drops the activity-bound emulation callbacks.
+     * and drops the session's emulation callbacks.
      */
     fun close() {
         stopPolling()

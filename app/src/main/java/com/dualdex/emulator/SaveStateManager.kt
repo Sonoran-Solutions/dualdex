@@ -923,8 +923,9 @@ open class SaveStateManager(
      * Close Game, in this order: [pauseEmulation] (caller stops the frame loop and polling), write
      * the battery save and the resume state (unless a skipped boot-resume state is preserved), and
      * only if both succeeded unload the ROM. If a save fails or throws nothing is unloaded and
-     * [resumeEmulation] restarts the game. On success emulation stays paused; the caller clears
-     * its session.
+     * [resumeEmulation] restarts the game. Once the core has let go of the ROM the game is over,
+     * even if the unload then throws: emulation stays paused and [onUnloading] tells the caller to
+     * clear its session. It runs under the save and core locks, so it must not take other locks.
      *
      * [expectedSession] is the [romSessionGeneration] the user asked to close. A request for a game
      * that is no longer loaded, because it was closed already or another game or the same ROM again
@@ -936,7 +937,8 @@ open class SaveStateManager(
         identity: RomIdentity,
         pauseEmulation: () -> Unit = {},
         resumeEmulation: () -> Unit = {},
-        expectedSession: Long = romSessionGeneration
+        expectedSession: Long = romSessionGeneration,
+        onUnloading: () -> Unit = {}
     ): Boolean = synchronized(globalSaveLock) {
         if (expectedSession != romSessionGeneration) {
             Log.w(TAG, "Refusing closeGame: session $expectedSession is no longer the loaded one")
@@ -944,22 +946,29 @@ open class SaveStateManager(
         }
         if (refuse("closeGame", identity)) return false
         pauseEmulation()
-        var closed = false
+        var unloaded = false
         try {
-            closed = !hasFailedAutoResumePreservationLocked(identity) &&
+            return !hasFailedAutoResumePreservationLocked(identity) &&
                 flushBatterySave(identity) is SaveWriteResult.Success &&
                 (hasPreservedAutoResume(identity) || saveAutoResume(identity)) &&
                 coreCoordinator.executeExclusive {
-                    coreCoordinator.unloadRom()
-                    activeIdentity = null
-                    romSessionGeneration++
+                    try {
+                        coreCoordinator.unloadRom()
+                    } finally {
+                        // Ask the core: a throwing unload has usually dropped the ROM already.
+                        if (coreCoordinator.loadedRomSnapshotLocked().status == LoadedRomStatus.UNLOADED) {
+                            unloaded = true
+                            activeIdentity = null
+                            romSessionGeneration++
+                            onUnloading()
+                        }
+                    }
                     true
                 }
         } finally {
             // Also when the core lock timed out: an unreturned pause would hold the game for good.
-            if (!closed) resumeEmulation()
+            if (!unloaded) resumeEmulation()
         }
-        return closed
     }
 
     // ---------------------------------------------------------

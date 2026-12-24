@@ -6,6 +6,7 @@ import com.dualdex.companion.CompanionViewModel
 import com.dualdex.emulator.EmulationPauseGate
 import com.dualdex.emulator.LibretroCoreBridge
 import com.dualdex.emulator.LibretroCoreCoordinator
+import com.dualdex.emulator.LoadedRomStatus
 import com.dualdex.emulator.PauseTicket
 import com.dualdex.emulator.RomIdentity
 import com.dualdex.emulator.RomSessionManager
@@ -696,12 +697,14 @@ class GbaRomIconExtractorTest {
             onUnload = { coreEvents += "unload" }
         }
         val saves: SaveStateManager
+        val core: LibretroCoreCoordinator
         val vm: CompanionViewModel
         private val manager: RomSessionManager
 
         init {
             val (saves, core) = saveStates(bridge)
             this.saves = saves
+            this.core = core
             vm = CompanionViewModel(scope = CoroutineScope(Dispatchers.Default), coreCoordinator = core)
             manager = RomSessionManager(
                 viewModel = vm, saveStateManager = saves, customCoordinator = core, coreBridge = bridge,
@@ -779,7 +782,7 @@ class GbaRomIconExtractorTest {
         rig.vm.close()
     }
 
-    /** The pause callbacks as MainActivity binds them, with a UI thread that runs only on [drain]. */
+    /** The pause callbacks as EmulationSessionHolder binds them, with a UI thread that runs only on [drain]. */
     private inner class DeferredUi(private val rig: SwitchRig) {
         val gate = EmulationPauseGate { rig.saves.loadedGameGeneration }
         val queue = ConcurrentLinkedDeque<() -> Unit>()
@@ -792,7 +795,7 @@ class GbaRomIconExtractorTest {
             }
         }
 
-        /** A ROM switch bound to the callbacks as MainActivity does it. */
+        /** A ROM switch that uses the callbacks as MainActivity does. */
         fun switch(onPaused: () -> Unit = {}): SwitchResult {
             var pause: PauseTicket? = null
             return rig.switch(
@@ -960,24 +963,55 @@ class GbaRomIconExtractorTest {
     }
 
     @Test
-    fun saveThatThrowsReturnsThePause() {
+    fun failureBeforeTheUnloadKeepsTheGameAndReturnsThePause() {
         val rig = SwitchRig()
         assertTrue(rig.switch() is SwitchResult.Success)
         val session = rig.vm.activeRomSession.value!!
         val ui = DeferredUi(rig)
-        val lockTimeout = LibretroCoreCoordinator.LockTimeoutException("core busy")
+        rig.bridge.onFlush = { throw LibretroCoreCoordinator.LockTimeoutException("core busy") }
 
-        rig.bridge.onUnload = { throw lockTimeout }
         assertTrue(runCatching { rig.vm.closeGame(rig.saves, session) }.isFailure)
+        ui.assertPaused("resumed before the UI thread ran it")
         ui.drain()
+        assertEquals(LoadedRomStatus.BOUND, rig.core.loadedRomSnapshot().status)
         ui.assertRunning("the close kept its pause")
+        rig.assertSessionIsLive(session.generation)
 
-        rig.bridge.onUnload = {}
-        rig.bridge.onFlush = { throw lockTimeout }
         assertTrue(ui.switch() is SwitchResult.Failure)
-        assertEquals("still the old game", session.generation, rig.saves.loadedGameGeneration)
         ui.drain()
+        assertEquals(LoadedRomStatus.BOUND, rig.core.loadedRomSnapshot().status)
         ui.assertRunning("the switch kept its pause")
+        rig.assertSessionIsLive(session.generation)
+        rig.vm.close()
+    }
+
+    @Test
+    fun failureDuringTheUnloadEndsTheSessionWithoutResumingIt() {
+        val rig = SwitchRig()
+        assertTrue(rig.switch() is SwitchResult.Success)
+        val session = rig.vm.activeRomSession.value!!
+        assertPixels(awaitIcon(rig.vm, rig.sha), 0, pattern)
+        val ui = DeferredUi(rig)
+        rig.bridge.onUnload = { throw IllegalStateException("native unload failed") }
+
+        assertTrue(runCatching { rig.vm.closeGame(rig.saves, session) }.isFailure)
+        assertEquals(LoadedRomStatus.UNLOADED, rig.core.loadedRomSnapshot().status)
+        assertNull("still advertises the unloaded game", rig.saves.activeIdentity)
+        assertNull(rig.saves.loadedGameGeneration)
+        assertEquals(session.generation + 1, rig.saves.romSessionGeneration)
+        assertNull(rig.vm.activeRomSession.value)
+        assertNull(rig.vm.activeRomIdentity.value)
+        assertFalse(rig.vm.runtimeRomTrust.value.hasActiveRom)
+        assertNull("icons outlived the unload", rig.vm.runtimeIconCache.get(rig.sha, 1))
+        assertEquals("the unloaded game was resumed", 0, ui.queue.size)
+        ui.assertPaused("nothing is loaded")
+
+        // The next game opens normally.
+        rig.bridge.onUnload = {}
+        assertTrue(ui.switch() is SwitchResult.Success)
+        ui.drain()
+        ui.assertRunning("the failed close holds the new game back")
+        assertEquals(LoadedRomStatus.BOUND, rig.core.loadedRomSnapshot().status)
         rig.vm.close()
     }
 

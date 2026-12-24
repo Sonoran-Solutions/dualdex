@@ -47,7 +47,6 @@ import com.dualdex.emulator.AudioDriver
 import com.dualdex.emulator.CoreLocator
 import com.dualdex.emulator.CoreOwner
 import com.dualdex.emulator.DualWindowFocusTracker
-import com.dualdex.emulator.EmulationPauseGate
 import com.dualdex.emulator.EmulatorSurfaceView
 import com.dualdex.emulator.GameFrameLayout
 import com.dualdex.emulator.InputManager
@@ -545,7 +544,8 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         }
     }
     private var activityResumed = false
-    private val pauseGate = EmulationPauseGate { saveStateManager.loadedGameGeneration }
+    /** The session's, so a pause held by a running ROM switch also binds a recreated activity. */
+    private val pauseGate get() = session.pauseGate
 
     private fun canRunLoop() = !pauseGate.isPaused && !stateMenuPaused && exitDialog == null && !isFinishing && !isDestroyed &&
         activityResumed
@@ -905,21 +905,18 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         session.onScanLibrary = { scanCurrentLibrary() }
         // Pause stays synchronous on any thread (callers stop the loop before touching the core);
         // only the view-bound input release is posted.
-        viewModel.pauseEmulation = {
-            val ticket = pauseGate.pause { emulatorView?.pauseEmulationLoop() }
-            runOnUiThread { releaseAllEmulationInputs() }
-            ticket
-        }
-        viewModel.resumeEmulation = { ticket ->
-            pauseGate.resume(ticket, post = { runOnUiThread(it) }) {
-                if (activityResumed) {
-                    updateOverlayPause(resumeOnClose = false)
-                    resumeIfAllowed()
-                } else {
-                    // A switch that finished while paused restarted audio; onResume restarts
-                    // both the loop and audio.
-                    audioDriver.stop()
-                }
+        val saves = saveStateManager
+        session.loadedGameGeneration = { saves.loadedGameGeneration }
+        session.onStopLoop = { emulatorView?.pauseEmulationLoop() }
+        session.onReleaseInputs = { releaseAllEmulationInputs() }
+        session.onRestartLoop = {
+            if (activityResumed) {
+                updateOverlayPause(resumeOnClose = false)
+                resumeIfAllowed()
+            } else {
+                // A switch that finished while paused restarted audio; onResume restarts
+                // both the loop and audio.
+                audioDriver.stop()
             }
         }
         lastAppliedDensityDpi = resources.configuration.densityDpi
@@ -957,7 +954,6 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
 
                 // The holder flushes at termination, after this activity is gone: hand it the
                 // process-wide save manager, never anything that captures the activity.
-                val saves = saveStateManager
                 session.flushBatterySave = { identity -> saves.flushBatterySave(identity, mirrorSafAsync = true) }
             }
 
@@ -1865,8 +1861,9 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         releaseLocalCompanionView()
         adaptiveRoot?.release()
         // Everything below captures this activity; the retained session must not keep it alive.
-        viewModel.pauseEmulation = { null }
-        viewModel.resumeEmulation = {}
+        session.onStopLoop = null
+        session.onReleaseInputs = null
+        session.onRestartLoop = null
         com.dualdex.library.CoverArt.pickRequest = null
         com.dualdex.library.PatchFlow.pickPatchRequest = null
         com.dualdex.emulator.storage.SaveShareStore.requestFolderPicker = null

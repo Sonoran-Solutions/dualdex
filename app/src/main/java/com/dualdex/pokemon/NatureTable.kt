@@ -73,6 +73,9 @@ object NatureTable {
         return natures[safeId]
     }
 
+    /** Strict lookup: null for anything outside 0..24, where [get] wraps. */
+    fun getOrNull(natureId: Int): NatureInfo? = natures.getOrNull(natureId)
+
     fun getByName(name: String): NatureInfo {
         return natures.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: natures[0]
     }

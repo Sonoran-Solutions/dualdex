@@ -1,6 +1,7 @@
 package com.dualdex.pokemon.hns
 
 import com.dualdex.pokemon.DeclaredAbility
+import com.dualdex.pokemon.EvolutionRule
 import com.dualdex.pokemon.GameDataPack
 import com.dualdex.pokemon.MoveCategory
 import com.dualdex.pokemon.MoveInfo
@@ -125,6 +126,10 @@ object HeartAndSoul205DataPack : GameDataPack {
                 ?: DeclaredAbility.Absent
         }
     }
+
+    /** See generate_hns_evolutions.py; null for IDs this build does not define. */
+    override fun getEvolutions(romSpeciesId: Int): List<EvolutionRule>? =
+        if (romSpeciesId in speciesMap) Hns205Evolutions.get(romSpeciesId) else null
 
     /**
      * Authoritative name -> entry lookups for this exact build.

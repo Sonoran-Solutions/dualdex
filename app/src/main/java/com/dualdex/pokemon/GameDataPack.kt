@@ -106,6 +106,14 @@ interface GameDataPack {
      * intentionally conservative: no pack pretends to know an ability it has not pinned.
      */
     fun getDeclaredAbilityForSlot(id: Int, slot: Int): DeclaredAbility = DeclaredAbility.Absent
+
+    /**
+     * Evolutions this build's source tables declare for a raw ROM species ID.
+     *
+     * `null` means the pack has no evolution data for the species, an empty list means the table
+     * says it does not evolve. Callers must not substitute another game's evolutions for `null`.
+     */
+    fun getEvolutions(romSpeciesId: Int): List<EvolutionRule>? = null
 }
 
 /**
@@ -217,6 +225,9 @@ object Gen3VanillaDataPack : GameDataPack {
     override fun hasVerifiedBaseStats(romSpeciesId: Int): Boolean = false
 
     override fun isMoveAuthoritative(id: Int): Boolean = id in authoritativeMoveIds
+
+    override fun getEvolutions(romSpeciesId: Int): List<EvolutionRule>? =
+        if (getSpeciesByRomSpeciesId(romSpeciesId) != null) Gen3Evolutions.get(romSpeciesId) else null
 }
 
 /**
@@ -330,6 +341,10 @@ class ProfileOverlayDataPack(
         if (id in convertedSpecies) return DeclaredAbility.Absent
         return basePack.getDeclaredAbilityForSlot(id, slot)
     }
+
+    /** As with abilities, a replaced species does not inherit the base pack's evolutions. */
+    override fun getEvolutions(romSpeciesId: Int): List<EvolutionRule>? =
+        if (romSpeciesId in convertedSpecies) null else basePack.getEvolutions(romSpeciesId)
 }
 
 /** No ROM-specific identities may escape when an exact data pack's hash is unproven. */

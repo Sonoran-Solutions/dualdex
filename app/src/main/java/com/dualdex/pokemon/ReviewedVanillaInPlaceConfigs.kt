@@ -19,6 +19,9 @@ object ReviewedVanillaInPlaceConfigs {
     const val RUBY_V11_SHA256 = "0d80909998a901c7edef5942068585bc855a85aec7e083aa6aeff84a5b2f8ec0"
     const val SAPPHIRE_REV2_SHA256 = "02ca41513580a8b780989dee428df747b52a0b1a55bec617886b4059eb1152fb"
 
+    /** The unmodified retail images above; Emerald Legacy and Emerald Kaizo change game data. */
+    val RETAIL_SHA256S: Set<String> = setOf(LEAFGREEN_V11_SHA256, RUBY_V11_SHA256, SAPPHIRE_REV2_SHA256)
+
     private fun buildGen3VanillaInPlaceConfig(
         id: String,
         baseStatsAddress: Long,

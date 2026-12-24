@@ -446,9 +446,11 @@ held item, including a Flying Gem, which Klutz keeps from being used up.
 typeless (Struggle; Future Sight and Doom Desire in Gen 4), and names that only
 exist on `Object.prototype`.
 
-**Drayano hacks.** `NdsDrayanoOverrides` holds no hack's own tables. It only
-knows which hacks have the Fairy type (Renegade Platinum and Blaze Black 2 /
-Volt White 2 Redux) and supplies the main-series Fairy typings and six Fairy
+**Drayano hacks.** The calculator applies no hack's own tables. The partial
+reference in `NdsHackOverridePack` is for display only (see
+[NDS_COMPANION_DATA_PACKS.md](NDS_COMPANION_DATA_PACKS.md)).
+`NdsDrayanoOverrides` only knows which hacks have the Fairy type (Renegade
+Platinum and Blaze Black 2 / Volt White 2 Redux) and supplies the main-series Fairy typings and six Fairy
 moves for them. All other stats, types, abilities and moves are the original
 game's unless they are typed in or read from a running battle. Every result for a
 hack says so, manual or live, with the Fairy option on or off.

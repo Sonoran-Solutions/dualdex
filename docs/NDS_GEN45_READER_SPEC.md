@@ -9,6 +9,9 @@ Clean-room C11 readers for the Nintendo DS Pokémon games.
 | `native/include/nds_gen5_reader.h`, `native/src/nds_gen5_reader.c` | Black / White / Black 2 / White 2 |
 | `native/tests/test_nds_readers.c` | Synthetic, ROM-free suite, run by `./ci.sh test` |
 
+Evolution, TM, hack-change and guide tables are separate; see
+[NDS_COMPANION_DATA_PACKS.md](NDS_COMPANION_DATA_PACKS.md).
+
 ## Support status
 
 Nothing here has been run against a real game yet. "Sourced" means the layout comes from the

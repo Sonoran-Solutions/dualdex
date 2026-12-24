@@ -113,6 +113,28 @@ class NdsProfileAndDataPackTest {
     }
 
     @Test
+    fun everySpeciesMoveAndHeldItemInRangeIsUsable() {
+        for ((pack, species, moves) in listOf(Triple(Gen4DataPack, 493, 467), Triple(Gen5DataPack, 649, 559))) {
+            for (id in 1..species) {
+                val entry = pack.getSpecies(id)!!
+                assertEquals(id, entry.id)
+                assertTrue(entry.name, entry.name.isNotBlank() && entry.type1 != entry.type2)
+                val stats = listOf(entry.baseHP, entry.baseAtk, entry.baseDef, entry.baseSpA, entry.baseSpD, entry.baseSpe)
+                assertTrue("${entry.name} $stats", stats.all { it in 1..255 })
+            }
+            for (id in 1..moves) {
+                val move = pack.getMove(id)!!
+                assertEquals(id, move.id)
+                assertTrue(move.name, move.name.isNotBlank() && move.power in 0..250)
+                if (move.category == MoveCategory.STATUS) assertEquals(move.name, 0, move.power)
+            }
+            assertTrue(pack.heldItems.all { (id, name) -> id > 0 && name.isNotBlank() })
+            assertEquals("Leftovers", pack.heldItems[234])
+            assertEquals("Life Orb", pack.heldItems[270])
+        }
+    }
+
+    @Test
     fun laterGenerationChangesArePutBack() {
         for (pack in listOf(Gen4DataPack, Gen5DataPack)) {
             for (id in generateSequence(1) { it + 1 }.takeWhile { pack.getSpecies(it) != null }) {

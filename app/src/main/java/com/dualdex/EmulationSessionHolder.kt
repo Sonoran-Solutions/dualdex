@@ -3,6 +3,7 @@ package com.dualdex
 import android.content.res.Configuration
 import androidx.lifecycle.ViewModel
 import com.dualdex.adaptive.LastInputSource
+import com.dualdex.companion.BattleAutoOpenCoordinator
 import com.dualdex.companion.CompanionViewModel
 import com.dualdex.emulator.AudioDriver
 import com.dualdex.emulator.CoreOwner
@@ -136,6 +137,9 @@ class EmulationSessionHolder : ViewModel() {
     val companionViewModel: CompanionViewModel = CompanionViewModel()
     val inputManager: InputManager = InputManager()
     var lastInputSource = LastInputSource.NONE
+
+    /** Battle auto-open and peek-pulse state; must not replay across recreation or resize. */
+    val battleAutoOpenCoordinator = BattleAutoOpenCoordinator()
     val holdSpeedState: HoldSpeedState = HoldSpeedState()
 
     /**

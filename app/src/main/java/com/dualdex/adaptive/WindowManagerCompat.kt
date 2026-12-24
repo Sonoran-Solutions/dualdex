@@ -12,15 +12,15 @@ import kotlinx.coroutines.flow.map
 /**
  * Thin bridge over Jetpack WindowManager (`androidx.window:window`).
  *
- * Phase 0 (`SD-4`) only proves these symbols compile against Kotlin 1.9.24 on compileSdk 34;
- * nothing is wired into an activity yet. Live fold collection is added in Phase 3.
+ * `MainActivity` collects [foldSummaryUpdates] while started and hands the summaries to
+ * `AdaptiveRootContainer`, which maps them to root coordinates with [FoldGeometryMapper].
  */
 object WindowManagerCompat {
 
     /**
      * Immutable plain-data snapshot of a [FoldingFeature], free of WindowManager types. Bounds
-     * are window-relative pixels (as reported by WindowManager); Phase 3 translates them to
-     * root-view coordinates.
+     * are window-relative pixels (as reported by WindowManager); [FoldGeometryMapper] translates
+     * them to root-view coordinates.
      */
     data class FoldSummary(
         val boundsLeft: Int,

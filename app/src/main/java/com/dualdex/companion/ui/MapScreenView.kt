@@ -2,10 +2,13 @@ package com.dualdex.companion.ui
 
 import android.content.Context
 import android.graphics.Typeface
+import android.graphics.drawable.InsetDrawable
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import com.dualdex.companion.CompanionViewModel
 import com.dualdex.pokemon.LocationStrategy
@@ -59,7 +62,13 @@ class MapScreenView(
     private val connectionsView: TextView
     private val technicalCoordsView: TextView
     private val expandToggleView: TextView
-    private val expandableContent: LinearLayout
+    private val topPill: LinearLayout
+    private val bottomCard: LinearLayout
+    private val areaLabel = if (DualDexTheme.isNavigator) DualDexComponents.microLabel(context, "AREA INFO") else null
+    private val headerRow: LinearLayout
+    private val detailScroll: ScrollView
+    private val regionPickerBtn: TextView
+    private var compactArea = false
     private var isSheetExpanded: Boolean = false
 
     private val regionButtons = mutableMapOf<RegionId, TextView>()
@@ -88,7 +97,7 @@ class MapScreenView(
         addView(regionMapView)
 
         // 2. Top Floating Control Pill
-        val topPill = LinearLayout(context).apply {
+        topPill = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             background = consoleBackground()
             setPadding(
@@ -117,6 +126,8 @@ class MapScreenView(
         }
 
         locationTitleView = TextView(context).apply {
+            isSingleLine = true
+            ellipsize = TextUtils.TruncateAt.END
             text = "Loading Town Map..."
             setTextColor(DualDexTheme.Color.textPrimary)
             textSize = DualDexTheme.Type.body
@@ -126,6 +137,8 @@ class MapScreenView(
         topRow.addView(locationTitleView)
 
         envBadgeView = TextView(context).apply {
+            isSingleLine = true
+            ellipsize = TextUtils.TruncateAt.END
             text = "Overworld"
             setTextColor(DualDexTheme.Color.textSecondary)
             textSize = DualDexTheme.Type.compact
@@ -161,6 +174,9 @@ class MapScreenView(
         }
         val resetLp = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, context.dp(DualDexTheme.Spacing.touchTarget))
         topRow.addView(resetZoomBtn, resetLp)
+        val inset = context.dp(DualDexTheme.Spacing.tight)
+        centerBtn.setPadding(inset, 0, inset, 0)
+        resetZoomBtn.setPadding(inset, 0, inset, 0)
 
         topPill.addView(topRow)
 
@@ -172,6 +188,8 @@ class MapScreenView(
         }
 
         locationSubtitleView = TextView(context).apply {
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
             text = "Reading live EWRAM player position..."
             setTextColor(DualDexTheme.Color.textSecondary)
             textSize = DualDexTheme.Type.compact
@@ -179,26 +197,25 @@ class MapScreenView(
         }
         subRow.addView(locationSubtitleView)
 
-        val johtoBtn = createRegionTabButton("Johto", RegionId.JOHTO)
-        val kantoBtn = createRegionTabButton("Kanto", RegionId.KANTO)
-        val hoennBtn = createRegionTabButton("Hoenn", RegionId.HOENN)
-        subRow.addView(johtoBtn)
-        subRow.addView(kantoBtn)
-        subRow.addView(hoennBtn)
+        for (region in listOf(RegionId.JOHTO, RegionId.KANTO, RegionId.HOENN)) {
+            val button = createRegionTabButton(region)
+            regionButtons[region] = button
+            subRow.addView(button)
+        }
 
+        regionPickerBtn = DualDexComponents.smallButton(context, "", DualDexButtonStyle.PRIMARY) {
+            DualDexComponents.showChoicePicker(
+                this, "Select region", regionButtons.keys.toList(), state.canvas.region, RegionId::displayName, ::selectRegion
+            )
+        }
+        subRow.addView(regionPickerBtn, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, context.dp(DualDexTheme.Spacing.touchTarget)))
+        updateRegionTabStyles(state.canvas.region)
         topPill.addView(subRow)
 
         // 3. Bottom Floating Collapsible Detail Sheet
-        val bottomCard = LinearLayout(context).apply {
+        bottomCard = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            background = consoleBackground()
-            setPadding(
-                context.dp(DualDexTheme.Spacing.standard),
-                context.dp(DualDexTheme.Spacing.compact),
-                context.dp(DualDexTheme.Spacing.standard),
-                context.dp(DualDexTheme.Spacing.compact)
-            )
-            if (DualDexTheme.isNavigator) addView(DualDexComponents.microLabel(context, "AREA INFO"))
+            areaLabel?.let { addView(it) }
         }
         val bottomLp = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             gravity = Gravity.BOTTOM
@@ -212,16 +229,18 @@ class MapScreenView(
         addView(bottomCard, bottomLp)
 
         // Header Row (tap to expand/collapse)
-        val headerRow = LinearLayout(context).apply {
+        headerRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = context.dp(DualDexTheme.Spacing.touchTarget)
             isClickable = true
             isFocusable = true
-            setPadding(0, context.dp(DualDexTheme.Spacing.tight / 2), 0, context.dp(DualDexTheme.Spacing.tight / 2))
             setOnClickListener { toggleSheetExpansion() }
         }
 
         detailNameView = TextView(context).apply {
+            isSingleLine = true
+            ellipsize = TextUtils.TruncateAt.END
             text = "New Bark Town"
             setTextColor(DualDexTheme.Color.textPrimary)
             textSize = DualDexTheme.Type.body
@@ -264,9 +283,8 @@ class MapScreenView(
         bottomCard.addView(headerRow)
 
         // Expandable Content Body
-        expandableContent = LinearLayout(context).apply {
+        val expandableContent = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            visibility = View.GONE
             setPadding(0, context.dp(DualDexTheme.Spacing.compact), 0, context.dp(DualDexTheme.Spacing.tight))
         }
 
@@ -307,7 +325,12 @@ class MapScreenView(
         }
         expandableContent.addView(technicalCoordsView)
 
-        bottomCard.addView(expandableContent)
+        detailScroll = ScrollView(context).apply {
+            visibility = View.GONE
+            addView(expandableContent)
+        }
+        bottomCard.addView(detailScroll)
+        updateSheet()
 
         // No live location is known yet, so show nothing that could be mistaken
         // for one.
@@ -321,39 +344,94 @@ class MapScreenView(
         innerBorderColor = if (DualDexTheme.isNavigator) DualDexTheme.Color.accent else DualDexTheme.Pixel.borderInner
     )
 
-    private fun toggleSheetExpansion() {
-        isSheetExpanded = !isSheetExpanded
-        expandableContent.visibility = if (isSheetExpanded) View.VISIBLE else View.GONE
-        expandToggleView.text = if (isSheetExpanded) "Hide ▼" else "Details ▲"
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val margins = topPill.layoutParams as LayoutParams
+        val available = MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight -
+            margins.leftMargin - margins.rightMargin - topPill.paddingLeft - topPill.paddingRight
+        val badgeLimit = (available / 3).coerceAtLeast(0)
+        if (envBadgeView.maxWidth != badgeLimit) envBadgeView.maxWidth = badgeLimit
+        val tabsWidth = regionButtons.values.sumOf { button ->
+            val lp = button.layoutParams as LinearLayout.LayoutParams
+            val textWidth = kotlin.math.ceil(button.paint.measureText(button.text.toString())).toInt()
+            maxOf(button.minWidth, textWidth + button.paddingLeft + button.paddingRight) + lp.marginStart + lp.marginEnd
+        }
+        val collapse = MapResponsivePolicy.shouldCollapseRegionButtons(available, tabsWidth, context.dp(96))
+        regionButtons.values.forEach { it.visibility = if (collapse) View.GONE else View.VISIBLE }
+        regionPickerBtn.visibility = if (collapse) View.VISIBLE else View.GONE
+
+        val compact = MapResponsivePolicy.shouldUseCompactAreaPeek(
+            MeasureSpec.getSize(heightMeasureSpec), resources.displayMetrics.density
+        )
+        if (compactArea != compact) {
+            compactArea = compact
+            if (compact) isSheetExpanded = false
+            updateSheet()
+        }
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
     }
 
-    private fun createRegionTabButton(title: String, region: RegionId): TextView {
-        val btn = DualDexComponents.smallButton(
+    // FrameLayout measures the top pill first. Reserve its actual footprint for both
+    // themes and let the details scroll in the remaining height.
+    override fun measureChildWithMargins(
+        child: View,
+        parentWidthMeasureSpec: Int,
+        widthUsed: Int,
+        parentHeightMeasureSpec: Int,
+        heightUsed: Int
+    ) {
+        val reserved = if (child === bottomCard) {
+            topPill.measuredHeight + (topPill.layoutParams as LayoutParams).topMargin + context.dp(DualDexTheme.Spacing.tight)
+        } else 0
+        super.measureChildWithMargins(child, parentWidthMeasureSpec, widthUsed, parentHeightMeasureSpec, heightUsed + reserved)
+    }
+
+    private fun toggleSheetExpansion() {
+        isSheetExpanded = !isSheetExpanded
+        updateSheet()
+    }
+
+    private fun updateSheet() {
+        detailScroll.visibility = if (isSheetExpanded) View.VISIBLE else View.GONE
+        expandToggleView.contentDescription = if (isSheetExpanded) "Collapse area info" else "Expand area info"
+        expandToggleView.text = if (isSheetExpanded) "Hide ▼" else "Details ▲"
+        areaLabel?.visibility = if (compactArea) View.GONE else View.VISIBLE
+        // Inset only the paint, keeping the entire 48 dp header clickable.
+        val inset = if (compactArea && !isSheetExpanded) {
+            context.dp(DualDexTheme.Spacing.touchTarget) - context.dp(MapResponsivePolicy.COMPACT_AREA_PEEK_HEIGHT_DP)
+        } else 0
+        bottomCard.background = InsetDrawable(consoleBackground(), 0, inset, 0, 0)
+        val vertical = if (compactArea) 0 else context.dp(DualDexTheme.Spacing.compact)
+        val horizontal = context.dp(DualDexTheme.Spacing.standard)
+        bottomCard.setPadding(horizontal, vertical, horizontal, vertical)
+        headerRow.setPadding(0, inset, 0, 0)
+    }
+
+    private fun selectRegion(region: RegionId) {
+        // Both controls set the same browsing override without changing the live location.
+        state.onRegionSelected(region, viewModel.resolvedLocation.value, hasLiveLocation())
+    }
+
+    private fun createRegionTabButton(region: RegionId): TextView {
+        return DualDexComponents.smallButton(
             context = context,
-            text = title,
+            text = region.displayName,
             style = if (region == RegionId.JOHTO) DualDexButtonStyle.PRIMARY else DualDexButtonStyle.GHOST
         ) {
-            // Browsing only. This mutates which static canvas is drawn; it must
-            // never touch the active ROM, its trust, or the location strategy.
-            // An explicit tap becomes the user's override until they switch games.
-            state.onRegionSelected(
-                region = region,
-                liveSection = viewModel.resolvedLocation.value,
-                hasLiveLocation = hasLiveLocation(),
-            )
+            selectRegion(region)
         }.apply {
             val lp = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, context.dp(DualDexTheme.Spacing.touchTarget)).apply {
                 marginStart = context.dp(DualDexTheme.Spacing.tight / 2)
             }
             layoutParams = lp
         }
-        regionButtons[region] = btn
-        return btn
     }
 
     private fun updateRegionTabStyles(activeRegion: RegionId) {
+        regionPickerBtn.text = "${activeRegion.displayName} ▾"
+        regionPickerBtn.contentDescription = "Select region, currently ${activeRegion.displayName}"
         regionButtons.forEach { (reg, btn) ->
             val isAct = (reg == activeRegion)
+            btn.isSelected = isAct
             val style = if (isAct) DualDexButtonStyle.PRIMARY else DualDexButtonStyle.GHOST
             btn.background = DualDexComponents.controlBackground(context, style, selected = isAct)
             btn.setTextColor(if (isAct) DualDexTheme.Color.onAccent else DualDexTheme.Color.textSecondary)

@@ -1,6 +1,5 @@
 package com.dualdex.adaptive
 
-import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -15,6 +14,8 @@ import android.view.ViewGroup
 import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
 import android.widget.TextView
+import com.dualdex.companion.ui.BattleGlanceDisplayMode
+import com.dualdex.companion.ui.BattleGlanceHudView
 import com.dualdex.companion.ui.CompanionScreenView
 import com.dualdex.companion.ui.DualDexTheme
 import com.dualdex.emulator.GameFrameLayout
@@ -88,7 +89,8 @@ internal val CompanionHostMode.isModal get() =
 class AdaptiveRootContainer(
     context: Context,
     val gamePaneHost: GameFrameLayout,
-    val touchControlsLayer: TouchOverlayView
+    val touchControlsLayer: TouchOverlayView,
+    private val glanceHudView: BattleGlanceHudView
 ) : ViewGroup(context) {
     private fun dp(value: Int) = (resources.displayMetrics.density * value).roundToInt()
     private var lastNonImeRenderSafeBottom = 0
@@ -111,9 +113,29 @@ class AdaptiveRootContainer(
     }
     private var canRecover = false
 
+    private var foldSummaries: List<WindowManagerCompat.FoldSummary> = emptyList()
+    private val windowLoc = IntArray(2)
+    private var rootWindowX = 0
+    private var rootWindowY = 0
+
+    /** Fold bounds arrive window-relative; the policy needs them relative to this root. */
+    private fun resolveFold(rootWidth: Int, rootHeight: Int): FoldSnapshot? {
+        if (foldSummaries.isEmpty()) return null
+        if (isAttachedToWindow) getLocationInWindow(windowLoc) else windowLoc.fill(0)
+        return FoldGeometryMapper.resolve(foldSummaries, windowLoc[0], windowLoc[1], rootWidth, rootHeight)
+    }
+
     fun geometry(bounds: RectPx) = WindowGeometrySnapshot(
-        bounds, resources.displayMetrics.density, render, touch, ime, fold = null
+        bounds, resources.displayMetrics.density, render, touch, ime,
+        fold = resolveFold(bounds.width, bounds.height)
     )
+
+    fun updateFoldSummaries(summaries: List<WindowManagerCompat.FoldSummary>) {
+        if (summaries == foldSummaries) return
+        val before = resolveFold(measuredWidth, measuredHeight)
+        foldSummaries = summaries
+        if (resolveFold(measuredWidth, measuredHeight) != before) onGeometryChanged?.invoke()
+    }
 
     fun updateInsets(renderSafe: InsetsPx, touchSafe: InsetsPx, keyboard: InsetsPx) {
         if (keyboard.bottom == 0) {
@@ -150,24 +172,12 @@ class AdaptiveRootContainer(
         isFocusable = true
         setOnClickListener { click() }
     }
-    private val peek = pill("Companion ↗") { onToggle?.invoke() }
     private val timer = Handler(Looper.getMainLooper())
     private val recovery = pill("🎮 Show Touch Controls") {
         dismissRecovery()
         onRecoverTouch?.invoke()
     }
     private val hideRecovery = Runnable { recovery.visibility = GONE }
-    private var battle = false
-    private val pulse = ValueAnimator.ofFloat(0.35f, 1f).apply {
-        duration = 850
-        repeatMode = ValueAnimator.REVERSE
-        repeatCount = ValueAnimator.INFINITE
-        addUpdateListener {
-            val alpha = ((it.animatedValue as Float) * 255).roundToInt()
-            (peek.background as GradientDrawable).setStroke(dp(2),
-                (DualDexTheme.Color.accent and 0xffffff) or (alpha shl 24))
-        }
-    }
 
     init {
         addView(gamePaneHost)
@@ -176,7 +186,7 @@ class AdaptiveRootContainer(
         addView(overlayScrimView)
         addView(localCompanionHost)
         addView(floatingChromeLayer)
-        glanceHudHost.addView(peek)
+        glanceHudHost.addView(glanceHudView, LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
         floatingChromeLayer.addView(recovery)
         overlayScrimView.visibility = GONE
         localCompanionHost.visibility = GONE
@@ -193,11 +203,12 @@ class AdaptiveRootContainer(
         dismissRecovery()
         // Density can change in place without new pixel bounds; dp-bounded controls must rebuild.
         touchControlsLayer.invalidateGeometry()
-        for (button in listOf(peek, recovery)) {
-            button.setTextColor(DualDexTheme.Color.textPrimary)
-            button.setPadding(dp(8), 0, dp(8), 0)
-            button.layoutParams = FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(48), Gravity.CENTER)
-            button.background = GradientDrawable().apply {
+        glanceHudView.rebuildChrome()
+        with(recovery) {
+            setTextColor(DualDexTheme.Color.textPrimary)
+            setPadding(dp(8), 0, dp(8), 0)
+            layoutParams = FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(48), Gravity.CENTER)
+            background = GradientDrawable().apply {
                 cornerRadius = dp(24).toFloat()
                 setColor(DualDexTheme.Color.surface)
                 setStroke(dp(1), DualDexTheme.Color.accent)
@@ -218,25 +229,17 @@ class AdaptiveRootContainer(
         recovery.visibility = GONE
     }
 
-    fun setBattle(active: Boolean) {
-        battle = active
-        peek.text = if (battle) "Battle ↗" else "Companion ↗"
-        touchControlsLayer.battlePulseActive = active
-        updatePulse()
+    /** Highlights both ways into the companion while an unanswered battle is in progress. */
+    fun setBattlePulse(pulsing: Boolean) {
+        glanceHudView.setBattlePulse(pulsing)
+        touchControlsLayer.battlePulseActive = pulsing
     }
 
-    private fun updatePulse() {
-        if (battle && peek.isShown && windowVisibility == VISIBLE) {
-            if (!pulse.isStarted) pulse.start()
-        } else {
-            pulse.cancel()
-            (peek.background as GradientDrawable).setStroke(dp(1), DualDexTheme.Color.accent)
-        }
-    }
-
-    override fun onWindowVisibilityChanged(visibility: Int) {
-        super.onWindowVisibilityChanged(visibility)
-        updatePulse()
+    /** Ends the HUD's collection and background work; call once when the activity is destroyed. */
+    fun release() {
+        dismissRecovery()
+        cancelMotion()
+        glanceHudView.release()
     }
 
     fun setLocalCompanionView(view: CompanionScreenView) {
@@ -281,8 +284,9 @@ class AdaptiveRootContainer(
         val floatTouchOverDock = !open &&
             (mode == CompanionHostMode.DOCKED_RIGHT || mode == CompanionHostMode.DOCKED_BOTTOM)
         touchControlsLayer.translationZ = if (floatTouchOverDock) 1f else 0f
-        glanceHudHost.visibility = if (!open && layout.glanceHudMode != GlanceHudMode.NONE) VISIBLE else GONE
-        updatePulse()
+        // Hidden also stops the HUD's 10 Hz re-binding and cancels its damage calculations.
+        glanceHudView.displayMode = layout.glanceHudMode.toBattleGlanceDisplayMode(open)
+        glanceHudHost.visibility = if (glanceHudView.displayMode == BattleGlanceDisplayMode.HIDDEN) GONE else VISIBLE
         with(touchControlsLayer) {
             if (previous?.touchControlsRect != layout.touchControlsRect ||
                 previous?.touchControlsLayout != layout.touchControlsLayout) clearHeldState()
@@ -435,6 +439,13 @@ class AdaptiveRootContainer(
     }
 
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        getLocationInWindow(windowLoc)
+        if (windowLoc[0] != rootWindowX || windowLoc[1] != rootWindowY) {
+            rootWindowX = windowLoc[0]
+            rootWindowY = windowLoc[1]
+            // The fold moved relative to this root. Re-resolve after this pass, not inside it.
+            if (foldSummaries.isNotEmpty()) post { onGeometryChanged?.invoke() }
+        }
         val layout = resolved ?: return
         fun place(view: View, rect: RectPx?) {
             if (rect != null && view.visibility != GONE) view.layout(rect.left, rect.top, rect.right, rect.bottom)
@@ -462,7 +473,6 @@ class AdaptiveRootContainer(
     override fun onDetachedFromWindow() {
         dismissRecovery()
         cancelMotion()
-        pulse.cancel()
         super.onDetachedFromWindow()
     }
 }

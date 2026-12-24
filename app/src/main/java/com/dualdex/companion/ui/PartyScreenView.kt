@@ -206,12 +206,11 @@ class PartyScreenView(
             updateNuzlockeStrip()
         }
         stripRow.addView(nuzlockeToggleBtn, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
-        stripRow.addView(nuzlockeAreaPill, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
-            marginStart = tight
-        })
-        stripRow.addView(nuzlockeFallenPill, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-            marginStart = tight
-        })
+        stripRow.addView(LinearLayout(context).apply {
+            orientation = VERTICAL
+            addView(nuzlockeAreaPill)
+            addView(nuzlockeFallenPill, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+        }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = tight })
         stripRow.addView(nuzlockeExpandBtn, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
             marginStart = tight
         })
@@ -234,10 +233,7 @@ class PartyScreenView(
             bottomMargin = pad
         })
 
-        val controlsRow = LinearLayout(context).apply {
-            orientation = HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
+        val controlsRow = WrappingChipLayout(context, tight, tight)
         nuzlockeDupesBtn = buildNuzlockePill(context, "Dupes: ON") {
             val current = viewModel.nuzlockeState.value ?: return@buildNuzlockePill
             viewModel.setNuzlockeDupesClause(!current.dupesClause)
@@ -271,14 +267,16 @@ class PartyScreenView(
             nuzlockeResetConfirmPending = true
             updateNuzlockeStrip()
         }
-        controlsRow.addView(nuzlockeDupesBtn, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
-        controlsRow.addView(nuzlockeCapDecBtn, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-            marginStart = pad
+        controlsRow.addView(nuzlockeDupesBtn)
+        // Wrap the level stepper as one control so its label stays between the buttons.
+        controlsRow.addView(LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(nuzlockeCapDecBtn)
+            addView(nuzlockeLevelCapLabel)
+            addView(nuzlockeCapIncBtn)
         })
-        controlsRow.addView(nuzlockeLevelCapLabel, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
-        controlsRow.addView(nuzlockeCapIncBtn, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
-        controlsRow.addView(View(context), LayoutParams(0, 1, 1f))
-        controlsRow.addView(nuzlockeResetBtn, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+        controlsRow.addView(nuzlockeResetBtn)
         nuzlockePanel.addView(controlsRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
         nuzlockeResetConfirmRow = DualDexComponents.pixelCard(context, elevated = true).apply {
@@ -1190,11 +1188,11 @@ class PartyScreenView(
             setTextColor(DualDexTheme.Color.textSecondary)
             textSize = DualDexTheme.Type.meta
         }, LinearLayout.LayoutParams(context.dp(56), LinearLayout.LayoutParams.WRAP_CONTENT))
-        types.forEach { type ->
-            row.addView(DualDexComponents.typeBadge(context, type), LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { marginEnd = context.dp(DualDexTheme.Spacing.tight) })
-        }
+        // Up to 11 weaknesses/resistances: wrap onto extra rows instead of clipping narrow rails.
+        val tight = context.dp(DualDexTheme.Spacing.tight)
+        val badges = WrappingChipLayout(context, tight, tight)
+        types.forEach { type -> badges.addView(DualDexComponents.typeBadge(context, type)) }
+        row.addView(badges, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         container.addView(row)
     }
 

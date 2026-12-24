@@ -1,9 +1,10 @@
 package com.dualdex.companion.ui
 
 import android.content.Context
-import android.graphics.Color
+import android.content.res.ColorStateList
+import android.graphics.Rect
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.Drawable
 import android.view.View
 import android.view.Gravity
 import android.widget.*
@@ -28,7 +29,8 @@ class CalcTabScreenView(
     private val defenderStatView: TextView
     private val defenderAutoInput: AutoCompleteTextView
     private val fieldStatusNoteView: TextView
-    private val weatherSpinner: Spinner
+    private val weatherButton: TextView
+    private var weatherDialog: android.app.AlertDialog? = null
     private val critCheckBox: CheckBox
     private val screensCheckBox: CheckBox
 
@@ -42,23 +44,19 @@ class CalcTabScreenView(
 
     private var viewScope: CoroutineScope? = null
 
-    private fun getHpColor(currentHp: Int, maxHp: Int): Int {
-        if (maxHp <= 0) return 0xFF888888.toInt()
-        val pct = currentHp.toFloat() / maxHp.toFloat()
-        return when {
-            pct > 0.5f -> 0xFF50C878.toInt()
-            pct > 0.2f -> 0xFFFFD700.toInt()
-            else -> 0xFFFF6B6B.toInt()
-        }
-    }
+    private val tight = context.dp(DualDexTheme.Spacing.tight)
+    private val compact = context.dp(DualDexTheme.Spacing.compact)
+    private val standard = context.dp(DualDexTheme.Spacing.standard)
+    private val touchTarget = context.dp(DualDexTheme.Spacing.touchTarget)
+    private val lineSpacing = context.dp(2).toFloat()
 
     private var doublesTargetsKey = emptyList<Int>()
-    private val doublesTargetSelector = LinearLayout(context).apply { orientation = HORIZONTAL }
+    private val doublesTargetSelector = ChipFlowLayout(context, hGap = compact, vGap = tight)
 
     init {
         orientation = VERTICAL
-        setBackgroundColor(0xFF121216.toInt())
-        setPadding(20, 20, 20, 20)
+        setBackgroundColor(DualDexTheme.Color.background)
+        setPadding(compact, compact, compact, compact)
 
         val scroll = ScrollView(context).apply { isVerticalScrollBarEnabled = true }
         val content = LinearLayout(context).apply { orientation = VERTICAL }
@@ -70,11 +68,11 @@ class CalcTabScreenView(
         val titleRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, 14)
+            setPadding(0, 0, 0, compact)
         }
         val titleView = TextView(context).apply {
             text = "⚔️ Damage Calculator"
-            setTextColor(0xFFFFFFFF.toInt())
+            setTextColor(DualDexTheme.Color.textPrimary)
             textSize = 20f
             typeface = Typeface.DEFAULT_BOLD
             layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1.0f)
@@ -83,15 +81,11 @@ class CalcTabScreenView(
 
         liveBadgeView = TextView(context).apply {
             text = "Ready"
-            setTextColor(0xFF50C878.toInt())
+            setTextColor(DualDexTheme.Color.success)
             textSize = 11f
             typeface = Typeface.DEFAULT_BOLD
-            setPadding(16, 6, 16, 6)
-            background = GradientDrawable().apply {
-                cornerRadius = 12f
-                setColor(0xFF1E2B22.toInt())
-                setStroke(1, 0xFF50C878.toInt())
-            }
+            setPadding(compact, tight, compact, tight)
+            background = badgeBackground(DualDexTheme.Color.success)
         }
         titleRow.addView(liveBadgeView)
         content.addView(titleRow)
@@ -100,16 +94,16 @@ class CalcTabScreenView(
         val matchupCard = createCardLayout().apply {
             val partySwitchLabel = TextView(context).apply {
                 text = "Switch Attacker from Party:"
-                setTextColor(0xFFAAAAAA.toInt())
+                setTextColor(DualDexTheme.Color.textSecondary)
                 textSize = 12f
-                setPadding(0, 0, 0, 4)
+                setPadding(0, 0, 0, tight)
             }
             addView(partySwitchLabel)
 
             val partyScroll = HorizontalScrollView(context).apply {
                 isHorizontalScrollBarEnabled = false
                 clipToPadding = false
-                setPadding(0, 0, 0, 10)
+                setPadding(0, 0, 0, compact)
             }
             partySelectorContainer = LinearLayout(context).apply {
                 orientation = HORIZONTAL
@@ -118,27 +112,27 @@ class CalcTabScreenView(
             addView(partyScroll)
 
             attackerHeaderView = TextView(context).apply {
-                setTextColor(0xFF4A9EFF.toInt())
+                setTextColor(DualDexTheme.Color.accent)
                 textSize = 15.5f
                 typeface = Typeface.DEFAULT_BOLD
             }
             attackerStatView = TextView(context).apply {
-                setTextColor(0xFF94A3B8.toInt())
+                setTextColor(DualDexTheme.Color.textSecondary)
                 textSize = 11.5f
-                setLineSpacing(3f, 1f)
-                setPadding(0, 2, 0, 8)
+                setLineSpacing(lineSpacing, 1f)
+                setPadding(0, tight / 2, 0, compact)
             }
             defenderHeaderView = TextView(context).apply {
-                setTextColor(0xFFFF6B6B.toInt())
+                setTextColor(DualDexTheme.Color.danger)
                 textSize = 15.5f
                 typeface = Typeface.DEFAULT_BOLD
-                setPadding(0, 4, 0, 2)
+                setPadding(0, tight, 0, tight / 2)
             }
             defenderStatView = TextView(context).apply {
-                setTextColor(0xFF94A3B8.toInt())
+                setTextColor(DualDexTheme.Color.textSecondary)
                 textSize = 11.5f
-                setLineSpacing(3f, 1f)
-                setPadding(0, 2, 0, 8)
+                setLineSpacing(lineSpacing, 1f)
+                setPadding(0, tight / 2, 0, compact)
             }
             addView(attackerHeaderView)
             addView(attackerStatView)
@@ -148,9 +142,9 @@ class CalcTabScreenView(
             // Defender Autocomplete Search Input
             val searchLabel = TextView(context).apply {
                 text = "Target Pokemon Search / Autocomplete:"
-                setTextColor(0xFFAAAAAA.toInt())
+                setTextColor(DualDexTheme.Color.textSecondary)
                 textSize = 12f
-                setPadding(0, 4, 0, 4)
+                setPadding(0, tight, 0, tight)
             }
             addView(searchLabel)
 
@@ -166,35 +160,39 @@ class CalcTabScreenView(
             val adapter = ArrayAdapter(context, android.R.layout.simple_dropdown_item_1line, speciesSuggestions)
             defenderAutoInput = AutoCompleteTextView(context).apply {
                 hint = "Type defender species (e.g. Blaziken)"
-                setHintTextColor(0xFF777788.toInt())
-                setTextColor(Color.WHITE)
+                setHintTextColor(DualDexTheme.Color.textSecondary)
+                setTextColor(DualDexTheme.Color.textPrimary)
                 textSize = 14f
                 setAdapter(adapter)
                 threshold = 1
-                background = GradientDrawable().apply {
-                    cornerRadius = 12f
-                    setColor(0xFF16161E.toInt())
-                    setStroke(2, 0xFF333348.toInt())
-                }
-                setPadding(16, 10, 16, 10)
+                minHeight = touchTarget
+                minimumHeight = touchTarget
+                gravity = Gravity.CENTER_VERTICAL
+                background = DualDexComponents.controlBackground(context, DualDexButtonStyle.SECONDARY, selected = false)
+                setPadding(standard, 0, standard, 0)
                 setOnItemClickListener { _, _, position, _ ->
                     val chosen = adapter.getItem(position) ?: return@setOnItemClickListener
                     selectedDefenderSpecies = chosen
                     recalculate()
                 }
+                // The IME shrinks the companion pane after focus lands; keep the field on screen.
+                setOnFocusChangeListener { _, hasFocus -> if (hasFocus) revealDefenderInput() }
             }
-            addView(defenderAutoInput)
+            addView(defenderAutoInput, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         }
         content.addView(matchupCard)
+        scroll.addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
+            if (bottom - top < oldBottom - oldTop && defenderAutoInput.hasFocus()) revealDefenderInput()
+        }
 
         // Field Conditions Card (Weather, Screens, Crits)
         val fieldCard = createCardLayout().apply {
             val fieldLabel = TextView(context).apply {
                 text = "Field Conditions & Modifiers"
-                setTextColor(0xFF50C878.toInt())
+                setTextColor(DualDexTheme.Color.success)
                 textSize = 15f
                 typeface = Typeface.DEFAULT_BOLD
-                setPadding(0, 0, 0, 8)
+                setPadding(0, 0, 0, tight)
             }
             addView(fieldLabel)
 
@@ -204,10 +202,10 @@ class CalcTabScreenView(
             // are restored cleanly.
             fieldStatusNoteView = TextView(context).apply {
                 text = CalcLiveFieldResolver.MANUAL_FIELD_NOTE
-                setTextColor(0xFF94A3B8.toInt())
+                setTextColor(DualDexTheme.Color.textSecondary)
                 textSize = 11f
-                setLineSpacing(3f, 1f)
-                setPadding(0, 0, 0, 8)
+                setLineSpacing(lineSpacing, 1f)
+                setPadding(0, 0, 0, tight)
             }
             addView(fieldStatusNoteView)
 
@@ -218,38 +216,25 @@ class CalcTabScreenView(
 
             val weatherLabel = TextView(context).apply {
                 text = "Weather: "
-                setTextColor(Color.WHITE)
+                setTextColor(DualDexTheme.Color.textPrimary)
                 textSize = 13f
             }
             row1.addView(weatherLabel)
 
-            val weatherAdapter = ArrayAdapter(context, android.R.layout.simple_spinner_dropdown_item, weatherOptions)
-            weatherSpinner = Spinner(context).apply {
-                this.adapter = weatherAdapter
-                onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-                    override fun onItemSelected(p0: AdapterView<*>?, p1: android.view.View?, pos: Int, p3: Long) {
-                        if (suppressFieldControlListeners || !this@apply.isEnabled) return
-                        val chosen = if (pos == 0) null else weatherOptions[pos]
-                        if (manualWeather != chosen) {
-                            manualWeather = chosen
-                            recalculate()
-                        }
-                    }
-                    override fun onNothingSelected(p0: AdapterView<*>?) {}
-                }
-            }
-            row1.addView(weatherSpinner)
+            // A dialog, not a Spinner: a Spinner popup can lose its anchor or focus inside the
+            // modal side sheet and the Display 1 presentation, and never enters the DIALOG
+            // input-ownership state.
+            weatherButton = DualDexComponents.secondaryButton(context, "") { showWeatherPicker() }
+            row1.addView(weatherButton, LayoutParams(LayoutParams.WRAP_CONTENT, touchTarget))
             addView(row1)
+            updateWeatherButton(null, liveControlled = false)
 
-            val row2 = LinearLayout(context).apply {
-                orientation = HORIZONTAL
-                setPadding(0, 6, 0, 0)
-            }
+            // Wraps the second checkbox under the first when a 320 dp rail cannot hold both.
+            val row2 = ChipFlowLayout(context, hGap = standard, vGap = 0)
 
             critCheckBox = CheckBox(context).apply {
                 text = "Critical Hit"
-                setTextColor(Color.WHITE)
-                textSize = 13f
+                styleCheckBox(this)
                 setOnCheckedChangeListener { _, checked ->
                     isCrit = checked
                     recalculate()
@@ -259,8 +244,7 @@ class CalcTabScreenView(
 
             screensCheckBox = CheckBox(context).apply {
                 text = CalcLiveFieldResolver.MANUAL_SCREENS_LABEL
-                setTextColor(Color.WHITE)
-                textSize = 13f
+                styleCheckBox(this)
                 setOnCheckedChangeListener { buttonView, checked ->
                     if (suppressFieldControlListeners || !buttonView.isEnabled) return@setOnCheckedChangeListener
                     if (manualHasScreens != checked) {
@@ -269,10 +253,7 @@ class CalcTabScreenView(
                     }
                 }
             }
-            val lpScreen = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-                setMargins(20, 0, 0, 0)
-            }
-            row2.addView(screensCheckBox, lpScreen)
+            row2.addView(screensCheckBox)
             addView(row2)
         }
         content.addView(fieldCard)
@@ -281,10 +262,10 @@ class CalcTabScreenView(
         val movesCard = createCardLayout().apply {
             val movesTitle = TextView(context).apply {
                 text = "Attacker Moves"
-                setTextColor(0xFFFFFFFF.toInt())
+                setTextColor(DualDexTheme.Color.textPrimary)
                 textSize = 15f
                 typeface = Typeface.DEFAULT_BOLD
-                setPadding(0, 0, 0, 8)
+                setPadding(0, 0, 0, compact)
             }
             addView(movesTitle)
 
@@ -299,24 +280,85 @@ class CalcTabScreenView(
         val resultCard = createCardLayout().apply {
             val resTitle = TextView(context).apply {
                 text = "Damage Calculation Result"
-                setTextColor(0xFFFFD700.toInt())
+                setTextColor(DualDexTheme.Color.warning)
                 textSize = 16f
                 typeface = Typeface.DEFAULT_BOLD
-                setPadding(0, 0, 0, 10)
+                setPadding(0, 0, 0, compact)
             }
             addView(resTitle)
 
             resultTextView = TextView(context).apply {
                 text = "Select a move above to run calculation."
-                setTextColor(0xFFE0E0E0.toInt())
+                setTextColor(DualDexTheme.Color.textPrimary)
                 textSize = 14f
-                setLineSpacing(6f, 1f)
+                setLineSpacing(lineSpacing, 1f)
             }
             addView(resultTextView)
         }
         content.addView(resultCard)
 
         refreshUI()
+    }
+
+    private fun badgeBackground(color: Int): Drawable = DualDexComponents.roundedDrawable(
+        context, DualDexTheme.Color.elevatedSurface, DualDexTheme.Radius.pill, color
+    )
+
+    /** Party/PC attacker chip: selected plate with an accent outline, otherwise a quiet control. */
+    private fun chipBackground(selected: Boolean): Drawable = DualDexComponents.roundedDrawable(
+        context,
+        if (selected) DualDexTheme.Color.surfaceSelected else DualDexTheme.Color.elevatedSurface,
+        DualDexTheme.Radius.control,
+        if (selected) DualDexTheme.Color.accent else DualDexTheme.Color.border
+    )
+
+    private fun styleCheckBox(box: CheckBox) {
+        box.setTextColor(DualDexTheme.Color.textPrimary)
+        box.textSize = 13f
+        box.minHeight = touchTarget
+        box.minimumHeight = touchTarget
+        box.buttonTintList = ColorStateList.valueOf(DualDexTheme.Color.accent)
+    }
+
+    private fun revealDefenderInput() {
+        val input = defenderAutoInput
+        input.post {
+            if (input.isAttachedToWindow && input.hasFocus()) {
+                input.requestRectangleOnScreen(Rect(0, 0, input.width, input.height), false)
+            }
+        }
+    }
+
+    private fun updateWeatherButton(displayedWeather: String?, liveControlled: Boolean) {
+        val label = displayedWeather ?: "Clear"
+        val text = "$label ▾"
+        if (weatherButton.text.toString() != text) weatherButton.text = text
+        weatherButton.isEnabled = !liveControlled
+        weatherButton.contentDescription =
+            if (liveControlled) "Weather: $label, set by the live battle" else "Weather: $label. Tap to change"
+    }
+
+    private fun showWeatherPicker() {
+        if (!weatherButton.isEnabled || weatherDialog != null) return
+        val labels = weatherOptions.map { if (it == "None") "Clear" else it }.toTypedArray()
+        val checked = weatherOptions.indexOf(manualWeather ?: "None").coerceAtLeast(0)
+        weatherDialog = DualDexComponents.showDialog(
+            android.app.AlertDialog.Builder(context)
+                .setTitle("Weather")
+                .setSingleChoiceItems(labels, checked) { dialog, position ->
+                    dialog.dismiss()
+                    // A live battle may have locked the control while the picker was open.
+                    if (!weatherButton.isEnabled) return@setSingleChoiceItems
+                    val chosen = if (position == 0) null else weatherOptions[position]
+                    if (manualWeather != chosen) {
+                        manualWeather = chosen
+                        recalculate()
+                    }
+                }
+                .setNegativeButton("Cancel", null),
+            owner = this,
+            onDismiss = { weatherDialog = null }
+        )
     }
 
     override fun onAttachedToWindow() {
@@ -436,10 +478,10 @@ class CalcTabScreenView(
             doublesTargetSelector.removeAllViews()
             opponents.forEach { o ->
                 val index = o.state.battlerIndex!!
-                doublesTargetSelector.addView(android.widget.Button(context).apply {
-                    text = "Target: ${dataPack.resolveSpeciesByRomSpeciesId(o.state.speciesId!!).name}"
+                doublesTargetSelector.addView(DualDexComponents.secondaryButton(
+                    context, "Target: ${dataPack.resolveSpeciesByRomSpeciesId(o.state.speciesId!!).name}"
+                ) { viewModel.selectHnsEnemyBattler(index) }.apply {
                     isSelected = viewModel.selectedHnsEnemyBattler.value == index
-                    setOnClickListener { viewModel.selectHnsEnemyBattler(index) }
                 })
             }
         }
@@ -452,20 +494,12 @@ class CalcTabScreenView(
 
         if (inBattle) {
             liveBadgeView.text = "⚔️ LIVE BATTLE"
-            liveBadgeView.setTextColor(0xFFFF6B6B.toInt())
-            liveBadgeView.background = GradientDrawable().apply {
-                cornerRadius = 12f
-                setColor(0xFF331A1A.toInt())
-                setStroke(1, 0xFFFF6B6B.toInt())
-            }
+            liveBadgeView.setTextColor(DualDexTheme.Color.danger)
+            liveBadgeView.background = badgeBackground(DualDexTheme.Color.danger)
         } else {
             liveBadgeView.text = "Ready"
-            liveBadgeView.setTextColor(0xFF50C878.toInt())
-            liveBadgeView.background = GradientDrawable().apply {
-                cornerRadius = 12f
-                setColor(0xFF1E2B22.toInt())
-                setStroke(1, 0xFF50C878.toInt())
-            }
+            liveBadgeView.setTextColor(DualDexTheme.Color.success)
+            liveBadgeView.background = badgeBackground(DualDexTheme.Color.success)
         }
 
         // 1. Populate party member chips for instant attacker switching directly in Calc
@@ -474,12 +508,9 @@ class CalcTabScreenView(
             val boxChip = LinearLayout(context).apply {
                 orientation = VERTICAL
                 gravity = Gravity.CENTER
-                setPadding(18, 8, 18, 8)
-                background = GradientDrawable().apply {
-                    cornerRadius = 12f
-                    setColor(0xFF2E3A59.toInt())
-                    setStroke(2, 0xFF4A9EFF.toInt())
-                }
+                minimumHeight = touchTarget
+                setPadding(compact, tight, compact, tight)
+                background = chipBackground(selected = true)
                 isClickable = true
                 isFocusable = true
                 setOnClickListener {
@@ -491,17 +522,17 @@ class CalcTabScreenView(
             val boxLabel = if (boxedSlot.pokemon.nickname.isNotBlank()) boxedSlot.pokemon.nickname else boxSpecies
             boxChip.addView(TextView(context).apply {
                 text = "PC: $boxLabel (Est. Lv.${boxedSlot.estimatedLevel ?: "?"})"
-                setTextColor(Color.WHITE)
+                setTextColor(DualDexTheme.Color.textPrimary)
                 textSize = 12f
                 typeface = Typeface.DEFAULT_BOLD
             })
             boxChip.addView(TextView(context).apply {
                 text = "Tap to clear"
-                setTextColor(0xFF9AC8FF.toInt())
+                setTextColor(DualDexTheme.Color.accent)
                 textSize = 10.5f
             })
             partySelectorContainer.addView(boxChip, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-                setMargins(0, 0, 10, 0)
+                marginEnd = compact
             })
         }
         if (party.isNotEmpty()) {
@@ -510,12 +541,9 @@ class CalcTabScreenView(
                 val chip = LinearLayout(context).apply {
                     orientation = VERTICAL
                     gravity = Gravity.CENTER
-                    setPadding(18, 8, 18, 8)
-                    background = GradientDrawable().apply {
-                        cornerRadius = 12f
-                        setColor(if (isSelected) 0xFF2E3A59.toInt() else 0xFF181820.toInt())
-                        setStroke(if (isSelected) 2 else 1, if (isSelected) 0xFF4A9EFF.toInt() else 0xFF333344.toInt())
-                    }
+                    minimumHeight = touchTarget
+                    setPadding(compact, tight, compact, tight)
+                    background = chipBackground(isSelected)
                     isClickable = true
                     isFocusable = true
                     setOnClickListener {
@@ -527,19 +555,22 @@ class CalcTabScreenView(
                 val monName = if (mon.nickname.isNotBlank()) mon.nickname else dataPack.resolveSpeciesByRomSpeciesId(mon.species).name
                 val nameLabel = TextView(context).apply {
                     text = "$monName (Lv.${mon.level})"
-                    setTextColor(if (isSelected) Color.WHITE else 0xFFAAAAAA.toInt())
+                    setTextColor(if (isSelected) DualDexTheme.Color.textPrimary else DualDexTheme.Color.textSecondary)
                     textSize = 12f
                     typeface = if (isSelected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
                 }
                 val hpLabel = TextView(context).apply {
                     text = "${mon.currentHp}/${mon.maxHp} HP"
-                    setTextColor(getHpColor(mon.currentHp, mon.maxHp))
+                    setTextColor(
+                        if (mon.maxHp <= 0) DualDexTheme.Color.textDisabled
+                        else DualDexComponents.hpColor(mon.currentHp, mon.maxHp)
+                    )
                     textSize = 10.5f
                 }
                 chip.addView(nameLabel)
                 chip.addView(hpLabel)
                 val lp = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-                    setMargins(0, 0, 10, 0)
+                    marginEnd = compact
                 }
                 partySelectorContainer.addView(chip, lp)
             }
@@ -639,12 +670,14 @@ class CalcTabScreenView(
             val moveBtn = LinearLayout(context).apply {
                 orientation = VERTICAL
                 gravity = Gravity.CENTER
-                setPadding(18, 10, 18, 10)
-                background = GradientDrawable().apply {
-                    cornerRadius = 14f
-                    setColor(if (isSelected) 0xFF4A9EFF.toInt() else 0xFF2B3A55.toInt())
-                    if (isSelected) setStroke(2, Color.WHITE)
-                }
+                minimumHeight = touchTarget
+                setPadding(standard, tight, standard, tight)
+                background = DualDexComponents.roundedDrawable(
+                    context,
+                    if (isSelected) DualDexTheme.Color.accent else DualDexTheme.Color.elevatedSurface,
+                    DualDexTheme.Radius.control,
+                    if (isSelected) DualDexTheme.Color.textPrimary else DualDexTheme.Color.border
+                )
                 isClickable = true
                 isFocusable = true
                 setOnClickListener {
@@ -655,7 +688,7 @@ class CalcTabScreenView(
             val titleView = TextView(context).apply {
                 text = moveInfo.name
                 textSize = 13f
-                setTextColor(Color.WHITE)
+                setTextColor(if (isSelected) DualDexTheme.Color.onAccent else DualDexTheme.Color.textPrimary)
                 typeface = Typeface.DEFAULT_BOLD
             }
             val subtitleView = TextView(context).apply {
@@ -665,13 +698,14 @@ class CalcTabScreenView(
                     "${moveInfo.type.displayName} • ${if (moveInfo.power > 0) "${moveInfo.powerDisplay} Pwr" else "Status"}"
                 }
                 textSize = 10.5f
-                setTextColor(if (isSelected) 0xFFEEEEEE.toInt() else 0xFFB0C4DE.toInt())
+                setTextColor(if (isSelected) DualDexTheme.Color.onAccent else DualDexTheme.Color.textSecondary)
             }
             moveBtn.addView(titleView)
             moveBtn.addView(subtitleView)
 
             val lp = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-                setMargins(0, 0, 10, 6)
+                marginEnd = compact
+                bottomMargin = tight
             }
             btnRow.addView(moveBtn, lp)
         }
@@ -854,17 +888,15 @@ class CalcTabScreenView(
             fieldStatusNoteView.text = uiState.statusNote
             fieldStatusNoteView.setTextColor(
                 when {
-                    uiState.isWarning -> 0xFFFFB74D.toInt()
-                    uiState.isLiveControlled -> 0xFF50C878.toInt()
-                    else -> 0xFF94A3B8.toInt()
+                    uiState.isWarning -> DualDexTheme.Color.warning
+                    uiState.isLiveControlled -> DualDexTheme.Color.success
+                    else -> DualDexTheme.Color.textSecondary
                 }
             )
-            val targetWeatherIndex = weatherOptions.indexOf(uiState.displayWeather ?: "None").coerceAtLeast(0)
-            if (weatherSpinner.selectedItemPosition != targetWeatherIndex) {
-                weatherSpinner.setSelection(targetWeatherIndex, false)
-            }
-            weatherSpinner.isEnabled = !uiState.isLiveControlled
-            weatherSpinner.alpha = if (uiState.isLiveControlled) 0.55f else 1.0f
+            // Anything outside the known options reads as clear, as the former Spinner did.
+            val shownWeather = uiState.displayWeather?.takeIf { it != "None" && it in weatherOptions }
+            updateWeatherButton(shownWeather, uiState.isLiveControlled)
+            if (uiState.isLiveControlled) weatherDialog?.dismiss()
 
             if (screensCheckBox.text.toString() != uiState.screensCheckboxLabel) {
                 screensCheckBox.text = uiState.screensCheckboxLabel
@@ -882,13 +914,12 @@ class CalcTabScreenView(
     private fun createCardLayout(): LinearLayout {
         return LinearLayout(context).apply {
             orientation = VERTICAL
-            setPadding(18, 16, 18, 16)
-            background = GradientDrawable().apply {
-                cornerRadius = 18f
-                setColor(0xFF1E1E26.toInt())
-            }
+            setPadding(standard, standard, standard, standard)
+            background = DualDexComponents.roundedDrawable(
+                context, DualDexTheme.Color.surface, DualDexTheme.Radius.surface, DualDexTheme.Color.border
+            )
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                setMargins(0, 0, 0, 14)
+                bottomMargin = compact
             }
         }
     }

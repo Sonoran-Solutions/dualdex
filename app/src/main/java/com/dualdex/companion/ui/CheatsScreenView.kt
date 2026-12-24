@@ -3,6 +3,7 @@ package com.dualdex.companion.ui
 import android.app.AlertDialog
 import android.content.Context
 import android.graphics.Color
+import android.graphics.Rect
 import android.graphics.Typeface
 import android.view.Gravity
 import android.view.View
@@ -85,7 +86,7 @@ class CheatsScreenView(
             addBtn = DualDexComponents.secondaryButton(context, "Add Cheat") {
                 showAddCheatDialog()
             }
-            val lpAdd = LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1.0f).apply {
+            val lpAdd = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1.0f).apply {
                 marginEnd = context.dp(DualDexTheme.Spacing.compact)
             }
             btnRow.addView(addBtn, lpAdd)
@@ -111,7 +112,7 @@ class CheatsScreenView(
                     dialog.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(DualDexTheme.Color.danger)
                 }
             }
-            val lpPreset = LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1.0f).apply {
+            val lpPreset = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1.0f).apply {
                 marginEnd = context.dp(DualDexTheme.Spacing.compact)
             }
             btnRow.addView(presetBtn, lpPreset)
@@ -124,9 +125,13 @@ class CheatsScreenView(
                     Toast.makeText(context, result.message, Toast.LENGTH_SHORT).show()
                 }
             }
-            val lpDisable = LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1.0f)
+            val lpDisable = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1.0f)
             btnRow.addView(disableAllBtn, lpDisable)
 
+            for (button in listOf(addBtn, presetBtn, disableAllBtn)) {
+                val inset = context.dp(DualDexTheme.Spacing.tight)
+                button.setPadding(inset, 0, inset, 0)
+            }
             addView(btnRow)
         }
         mainContent.addView(headerCard, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
@@ -410,7 +415,17 @@ class CheatsScreenView(
         }
         dialogContent.addView(helperText)
 
-        builder.setView(dialogContent)
+        for (input in listOf(nameInput, codeInput)) {
+            input.setOnFocusChangeListener { view, focused ->
+                if (focused) view.post {
+                    view.requestRectangleOnScreen(Rect(0, 0, view.width, view.height), false)
+                }
+            }
+        }
+        builder.setView(ScrollView(context).apply {
+            addView(dialogContent)
+            DualDexComponents.keepFocusedFieldVisibleOnShrink(this)
+        })
 
         val action = romBoundAction(identity) {
             val name = nameInput.text.toString().trim()

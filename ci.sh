@@ -137,6 +137,14 @@ native_test() {
     native/tests/test_pokemon_reader.c \
     -o native/build/test_runner
   ./native/build/test_runner
+  echo "== GB Gen 1 / GBC Gen 2 reader tests (synthetic WRAM, ROM-free) =="
+  "$cc" -O2 -std=c11 -Wall -Wextra -Werror \
+    -I native/include \
+    native/src/gb_gen1_reader.c \
+    native/src/gbc_gen2_reader.c \
+    native/tests/test_gb_gbc_readers.c \
+    -o native/build/test_gb_gbc_readers
+  ./native/build/test_gb_gbc_readers
   echo "== libretro core options + MBC3 RTC save tests (ROM-free) =="
   "$cc" -O2 -std=c11 -Wall -Wextra -Werror \
     -I native/include \

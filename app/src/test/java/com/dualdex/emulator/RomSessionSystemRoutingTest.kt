@@ -4,6 +4,7 @@ import android.net.FakeUri
 import android.net.Uri
 import com.dualdex.romhack.ProfileLoader
 import com.dualdex.romhack.RomCompatibilityStatus
+import com.dualdex.romhack.RomHackDetector
 import com.dualdex.romhack.RomHackProfile
 import com.dualdex.settings.SettingsManager
 import com.dualdex.system.SystemDescriptor
@@ -60,7 +61,7 @@ class RomSessionSystemRoutingTest {
         coreBridge = bridge,
         customStreamOpener = opener
     ) {
-        override fun resolveSourceDisplayName(uri: Uri): String? = displayName
+        override fun queryProviderDisplayName(uri: Uri): String? = displayName
     }
 
     private fun resolvingManager(displayName: String?, opener: (Uri) -> InputStream?): RomSessionManager =
@@ -280,12 +281,102 @@ class RomSessionSystemRoutingTest {
     }
 
     @Test
+    fun gameBoySessionsRecognizeTheirOwnProfilesLikeTheLibraryWithoutGrantingTrust() {
+        val profiles = profilesFromAssets()
+        val file = romFile("cached.tmp", 0x00)
+        val unknownSha = RomIdentity.calculateSha256(file)
+        fun hashOf(id: String) = profiles.single { it.id == id }.sha256Hashes.single()
+
+        for ((system, source, sha, id) in listOf(
+            SessionCase(SystemId.GB, "renamed.gb", hashOf("gb_red"), "gb_red"),
+            SessionCase(SystemId.GBC, "renamed.gbc", hashOf("gbc_crystal"), "gbc_crystal"),
+            SessionCase(SystemId.GB, "Gold.gb", hashOf("gbc_gold"), "gbc_gold"),
+            SessionCase(SystemId.GBC, "Pokemon Prism.gbc", unknownSha, "gbc_prism"),
+            SessionCase(SystemId.GBC, "content://prov/document/primary%3AROMs%2FPokemon%20Crystal%20Clear.gbc", unknownSha, "gbc_crystal_clear")
+        )) {
+            val (session, title) = RomSessionManager.detectSessionCompatibility(
+                file, SystemDescriptor.forSystem(system), sha, profiles, null, source
+            )
+            assertEquals(source, id, session.detectedProfile?.id)
+            assertEquals(RomCompatibilityStatus.RECOGNIZED_UNVERIFIED, session.status)
+            assertEquals(sha, session.sha256)
+            assertFalse(source, session.isVerified)
+            assertFalse(source, session.mayReadLiveMemory)
+            // The source name, not the profile name, still titles the session (legacy save key).
+            assertEquals(RomSessionManager.sourceTitleStem(source), title)
+
+            val library = RomHackDetector.detectCompatibilityFromBytes(
+                ByteArray(192), sha, profiles, SystemDescriptor.lastNameSegment(source)!!, file.length()
+            )
+            assertEquals("library and session must agree on $source", library, session)
+        }
+
+        // The same names and hashes in a GBA session select no Game Boy profile.
+        for ((name, sha) in listOf("Pokemon Polished Crystal.gba" to unknownSha, "red.gba" to hashOf("gb_red"))) {
+            val (gba, _) = RomSessionManager.detectSessionCompatibility(
+                file, SystemDescriptor.forSystem(SystemId.GBA), sha, profiles, name.substringBeforeLast('.'), name
+            )
+            assertEquals(name, RomCompatibilityStatus.UNSUPPORTED, gba.status)
+        }
+    }
+
+    private data class SessionCase(val system: SystemId, val source: String, val sha256: String, val profileId: String)
+
+    @Test
     fun sourceTitleStemDropsOnlyARomExtension() {
         assertEquals("Crystal", RomSessionManager.sourceTitleStem("Crystal.gbc"))
+        assertEquals("Pokemon: Prism", RomSessionManager.sourceTitleStem("Pokemon: Prism.gbc"))
         assertEquals("Red", RomSessionManager.sourceTitleStem("content://prov/document/primary%3AROMs%2FRed.gb"))
         assertEquals("Notes.txt", RomSessionManager.sourceTitleStem("/sd/Notes.txt"))
         assertEquals(null, RomSessionManager.sourceTitleStem(null))
         assertEquals(null, RomSessionManager.sourceTitleStem("content://prov/"))
+    }
+
+    @Test
+    fun providerDisplayNameOverridesUriExtensionAndPreservesColonsForLibraryParity() = runBlocking {
+        val profiles = profilesFromAssets()
+        val gbBytes = ByteArray(32 * 1024) { 0x11 }
+        val gbaBytes = ByteArray(1024 * 1024) { 0x22 }
+
+        fun switchFresh(displayName: String?, uri: String, bytes: ByteArray): SwitchResult.Success {
+            saveStateManager.activeIdentity = null
+            cacheDir.listFiles()?.forEach { it.delete() }
+            val result = runBlocking {
+                resolvingManager(displayName) { ByteArrayInputStream(bytes) }
+                    .switchRom(FakeUri(uri), profiles)
+            }
+            assertTrue("expected Success for $displayName / $uri but got $result", result is SwitchResult.Success)
+            return result as SwitchResult.Success
+        }
+
+        // 1. Opaque content URI carrying an extension: provider display name wins.
+        val opaqueExt = switchFresh("Pokemon Prism.gbc", "content://prov/document/42.gbc", gbBytes)
+        assertEquals("gbc_prism", opaqueExt.profile.id)
+        assertFalse(opaqueExt.profile.isVerified)
+        assertTrue(cacheNames().contains("${opaqueExt.identity.sha256.lowercase()}.gbc"))
+
+        // 2. Display name with colon punctuation matches LibraryStore identically.
+        val withColon = switchFresh("Pokemon: Prism.gbc", "content://prov/document/msf%3A99", gbBytes)
+        assertEquals("gbc_prism", withColon.profile.id)
+        assertEquals("Pokemon: Prism", withColon.identity.displayName)
+        val libraryColon = RomHackDetector.detectCompatibilityFromBytes(
+            ByteArray(192), withColon.identity.sha256, profiles, "Pokemon: Prism.gbc", gbBytes.size.toLong()
+        )
+        assertEquals(libraryColon.detectedProfile?.id, withColon.profile.id)
+
+        // 3. Conflicting extensions: provider says .gba while URI ends in .gbc -> stays GBA and never matches GBC Prism.
+        val conflicting = switchFresh("Pokemon Prism.gba", "content://prov/document/Pokemon%20Prism.gbc", gbaBytes)
+        assertEquals(RomHackProfile.UNSUPPORTED.id, conflicting.profile.id)
+        assertTrue(cacheNames().contains("${conflicting.identity.sha256.lowercase()}.gba"))
+        val libraryConflict = RomHackDetector.detectCompatibilityFromBytes(
+            ByteArray(192), conflicting.identity.sha256, profiles, "Pokemon Prism.gba", gbaBytes.size.toLong()
+        )
+        assertEquals(RomCompatibilityStatus.UNSUPPORTED, libraryConflict.status)
+
+        // 4. Null provider display name falls back cleanly to the URI string.
+        val fallbackUri = switchFresh(null, "content://prov/document/primary%3AROMs%2FPokemon%20Prism.gbc", gbBytes)
+        assertEquals("gbc_prism", fallbackUri.profile.id)
+        assertEquals("Pokemon Prism", fallbackUri.identity.displayName)
     }
 
     @Test

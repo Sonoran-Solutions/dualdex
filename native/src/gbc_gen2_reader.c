@@ -3,6 +3,8 @@
 
 #include <string.h>
 
+enum { GBC_GEN2_NAME_END = 0x50 }; /* text terminator */
+
 /* Addresses match the pret pokegold / pokesilver / pokecrystal symbol files. */
 static const GbcGen2MemoryConfig k_configs[] = {
     [GBC_GEN2_GOLD_SILVER] = {
@@ -17,6 +19,17 @@ static const GbcGen2MemoryConfig k_configs[] = {
         .enemy_mon = 0xD0EF,
         .player_stat_levels = 0xCBAA,
         .enemy_stat_levels = 0xCBB2,
+        .johto_badges = 0xD57C,
+        .map_group = 0xDA00,
+        .time_of_day = 0xD157,
+        .cur_box = 0xD8BC,
+        .player_screens = 0xCBDD,
+        .player_screen_counts = 0xCBDF,
+        .enemy_screen_counts = 0xCBE3,
+        .battle_weather = 0xCBE8,
+        .sram_active_box = 0xAD6C,
+        .map_counts = {14, 7, 82, 9, 10, 8, 17, 7, 6, 17, 22, 13, 6,
+                       8, 12, 8, 13, 14, 4, 4, 26, 9, 13, 13, 15, 11},
     },
     [GBC_GEN2_CRYSTAL] = {
         .party_count = 0xDCD7,
@@ -30,6 +43,17 @@ static const GbcGen2MemoryConfig k_configs[] = {
         .enemy_mon = 0xD206,
         .player_stat_levels = 0xC6CC,
         .enemy_stat_levels = 0xC6D4,
+        .johto_badges = 0xD857,
+        .map_group = 0xDCB5,
+        .time_of_day = 0xD269,
+        .cur_box = 0xDB72,
+        .player_screens = 0xC6FF,
+        .player_screen_counts = 0xC701,
+        .enemy_screen_counts = 0xC705,
+        .battle_weather = 0xC70A,
+        .sram_active_box = 0xAD10,
+        .map_counts = {14, 7, 91, 9, 10, 8, 17, 7, 6, 17, 24, 13, 6,
+                       8, 12, 8, 13, 14, 4, 6, 26, 16, 13, 13, 15, 11},
     },
 };
 
@@ -179,7 +203,7 @@ size_t gbc_gen2_decode_text(const uint8_t* raw, size_t raw_length, char* out, si
     if (!raw) {
         return 0;
     }
-    for (size_t i = 0; i < raw_length && raw[i] != 0x50; i++) {
+    for (size_t i = 0; i < raw_length && raw[i] != GBC_GEN2_NAME_END; i++) {
         uint8_t c = raw[i];
         char single[2] = {0, 0};
         const char* glyph = single;
@@ -203,6 +227,27 @@ size_t gbc_gen2_decode_text(const uint8_t* raw, size_t raw_length, char* out, si
     return n;
 }
 
+/* The first 32 bytes of party_struct are exactly box_struct. */
+static void decode_box_common(const uint8_t* bytes, bool is_egg, GbcGen2Pokemon* m)
+{
+    m->species = bytes[0x00];
+    m->is_egg = is_egg;
+    m->held_item = bytes[0x01];
+    memcpy(m->moves, bytes + 0x02, GBC_GEN2_MOVE_SLOTS);
+    m->ot_id = be16(bytes + 0x06);
+    m->experience = ((uint32_t)bytes[0x08] << 16) | ((uint32_t)bytes[0x09] << 8) | bytes[0x0A];
+    for (int i = 0; i < 5; i++) {
+        m->stat_exp[i] = be16(bytes + 0x0B + 2 * i);
+    }
+    m->dvs = decode_dvs(bytes + 0x15);
+    m->is_shiny = gbc_gen2_dvs_are_shiny(&m->dvs);
+    decode_pp(bytes + 0x17, m->pp, m->pp_ups);
+    m->happiness = bytes[0x1B];
+    m->pokerus = bytes[0x1C];
+    m->caught_data = be16(bytes + 0x1D);
+    m->level = bytes[0x1F];
+}
+
 bool gbc_gen2_parse_party_struct(const uint8_t* bytes, size_t length, bool is_egg,
                                  GbcGen2Pokemon* out)
 {
@@ -215,22 +260,7 @@ bool gbc_gen2_parse_party_struct(const uint8_t* bytes, size_t length, bool is_eg
     }
     GbcGen2Pokemon m;
     memset(&m, 0, sizeof(m));
-    m.species = bytes[0x00];
-    m.is_egg = is_egg;
-    m.held_item = bytes[0x01];
-    memcpy(m.moves, bytes + 0x02, GBC_GEN2_MOVE_SLOTS);
-    m.ot_id = be16(bytes + 0x06);
-    m.experience = ((uint32_t)bytes[0x08] << 16) | ((uint32_t)bytes[0x09] << 8) | bytes[0x0A];
-    for (int i = 0; i < 5; i++) {
-        m.stat_exp[i] = be16(bytes + 0x0B + 2 * i);
-    }
-    m.dvs = decode_dvs(bytes + 0x15);
-    m.is_shiny = gbc_gen2_dvs_are_shiny(&m.dvs);
-    decode_pp(bytes + 0x17, m.pp, m.pp_ups);
-    m.happiness = bytes[0x1B];
-    m.pokerus = bytes[0x1C];
-    m.caught_data = be16(bytes + 0x1D);
-    m.level = bytes[0x1F];
+    decode_box_common(bytes, is_egg, &m);
     m.status = bytes[0x20];
     /* 0x21: unused */
     m.current_hp = be16(bytes + 0x22);
@@ -244,6 +274,26 @@ bool gbc_gen2_parse_party_struct(const uint8_t* bytes, size_t length, bool is_eg
         return false;
     }
     if (!is_egg && (m.max_hp == 0 || m.current_hp > m.max_hp)) {
+        return false;
+    }
+    *out = m;
+    return true;
+}
+
+bool gbc_gen2_parse_box_struct(const uint8_t* bytes, size_t length, bool is_egg,
+                               GbcGen2Pokemon* out)
+{
+    if (!out) {
+        return false;
+    }
+    memset(out, 0, sizeof(*out));
+    if (!bytes || length != GBC_GEN2_BOX_STRUCT_BYTES) {
+        return false;
+    }
+    GbcGen2Pokemon m;
+    memset(&m, 0, sizeof(m));
+    decode_box_common(bytes, is_egg, &m);
+    if (!species_level_valid(m.species, m.level)) {
         return false;
     }
     *out = m;
@@ -393,6 +443,156 @@ bool gbc_gen2_read_battle(GbcGen2MemoryReadFn read, void* user, GbcGen2Variant v
         !read_stages(read, user, cfg->player_stat_levels, &snap.player_stages) ||
         !read_stages(read, user, cfg->enemy_stat_levels, &snap.enemy_stages)) {
         return false;
+    }
+    *out = snap;
+    return true;
+}
+
+bool gbc_gen2_read_badges_and_location(GbcGen2MemoryReadFn read, void* user,
+                                       GbcGen2Variant variant, GbcGen2LocationSnapshot* out)
+{
+    if (!out) {
+        return false;
+    }
+    memset(out, 0, sizeof(*out));
+    const GbcGen2MemoryConfig* cfg = gbc_gen2_memory_config(variant);
+    if (!read || !cfg) {
+        return false;
+    }
+
+    uint8_t badges[2];
+    uint8_t map[4]; /* group, number, y, x */
+    uint8_t time_of_day;
+    uint8_t box;
+    if (!read_wram(read, user, cfg->johto_badges, badges, sizeof(badges)) ||
+        !read_wram(read, user, cfg->map_group, map, sizeof(map)) ||
+        map[0] < 1 || map[0] > GBC_GEN2_MAP_GROUP_COUNT ||
+        map[1] < 1 || map[1] > cfg->map_counts[map[0] - 1] ||
+        !read_wram(read, user, cfg->time_of_day, &time_of_day, 1) ||
+        time_of_day > GBC_GEN2_TIME_DARKNESS ||
+        !read_wram(read, user, cfg->cur_box, &box, 1) || box >= GBC_GEN2_BOX_COUNT) {
+        return false;
+    }
+    out->johto_badges = badges[0];
+    out->kanto_badges = badges[1];
+    out->map_group = map[0];
+    out->map_number = map[1];
+    out->y = map[2];
+    out->x = map[3];
+    out->time_of_day = (GbcGen2TimeOfDay)time_of_day;
+    out->current_box = (uint8_t)(box + 1);
+    return true;
+}
+
+static bool read_side(GbcGen2MemoryReadFn read, void* user, uint32_t counts_address, uint8_t raw,
+                      GbcGen2SideConditions* out)
+{
+    uint8_t turns[3]; /* safeguard, light screen, reflect */
+    if (!read_wram(read, user, counts_address, turns, sizeof(turns))) {
+        return false;
+    }
+    out->raw = raw;
+    out->spikes = (raw & (1u << 0)) != 0;
+    out->safeguard = (raw & (1u << 2)) != 0;
+    out->light_screen = (raw & (1u << 3)) != 0;
+    out->reflect = (raw & (1u << 4)) != 0;
+    out->safeguard_turns = out->safeguard ? turns[0] : 0;
+    out->light_screen_turns = out->light_screen ? turns[1] : 0;
+    out->reflect_turns = out->reflect ? turns[2] : 0;
+    return true;
+}
+
+bool gbc_gen2_read_battle_field(GbcGen2MemoryReadFn read, void* user, GbcGen2Variant variant,
+                                GbcGen2BattleFieldSnapshot* out)
+{
+    if (!out) {
+        return false;
+    }
+    memset(out, 0, sizeof(*out));
+
+    GbcGen2BattleFieldSnapshot snap;
+    memset(&snap, 0, sizeof(snap));
+    if (!gbc_gen2_read_battle(read, user, variant, &snap.battle)) {
+        return false;
+    }
+    if (snap.battle.in_battle) {
+        const GbcGen2MemoryConfig* cfg = gbc_gen2_memory_config(variant);
+        uint8_t weather[2]; /* kind, turns */
+        uint8_t screens[2]; /* player, enemy */
+        if (!read_wram(read, user, cfg->battle_weather, weather, sizeof(weather)) ||
+            weather[0] > GBC_GEN2_WEATHER_SANDSTORM ||
+            !read_wram(read, user, cfg->player_screens, screens, sizeof(screens)) ||
+            !read_side(read, user, cfg->player_screen_counts, screens[0], &snap.player_side) ||
+            !read_side(read, user, cfg->enemy_screen_counts, screens[1], &snap.enemy_side)) {
+            return false;
+        }
+        snap.weather = (GbcGen2Weather)weather[0];
+        snap.weather_turns = weather[0] == GBC_GEN2_WEATHER_NONE ? 0 : weather[1];
+    }
+    *out = snap;
+    return true;
+}
+
+/* Layout of the `box` struct: count, 21-byte species list, structs, OTs, names. */
+enum {
+    BOX_SPECIES = 1,
+    BOX_MONS = BOX_SPECIES + GBC_GEN2_BOX_CAPACITY + 1,
+    BOX_OTS = BOX_MONS + GBC_GEN2_BOX_CAPACITY * GBC_GEN2_BOX_STRUCT_BYTES,
+    BOX_NICKS = BOX_OTS + GBC_GEN2_BOX_CAPACITY * GBC_GEN2_NAME_BYTES,
+    BOX_BYTES = BOX_NICKS + GBC_GEN2_BOX_CAPACITY * GBC_GEN2_NAME_BYTES,
+    BOX_STRIDE = BOX_BYTES + 2, /* padded */
+    BOXES_PER_BANK = 7
+};
+
+bool gbc_gen2_read_pc_box_sram(GbcGen2SramReadFn read, void* user, size_t sram_size,
+                               GbcGen2Variant variant, uint8_t box_number,
+                               GbcGen2PcBoxSnapshot* out)
+{
+    if (!out) {
+        return false;
+    }
+    memset(out, 0, sizeof(*out));
+    const GbcGen2MemoryConfig* cfg = gbc_gen2_memory_config(variant);
+    if (!read || !cfg || box_number > GBC_GEN2_BOX_COUNT || sram_size < GBC_GEN2_SRAM_BYTES) {
+        return false;
+    }
+
+    /* Boxes 1..7 start at bank 2, 8..14 at bank 3, both from 0xA000. */
+    uint32_t base;
+    if (box_number == GBC_GEN2_ACTIVE_BOX) {
+        base = GBC_GEN2_SRAM_BANK_BYTES + (uint32_t)(cfg->sram_active_box - 0xA000u);
+    } else {
+        uint32_t index = box_number - 1u;
+        base = (2u + index / BOXES_PER_BANK) * GBC_GEN2_SRAM_BANK_BYTES +
+               (index % BOXES_PER_BANK) * BOX_STRIDE;
+    }
+
+    GbcGen2PcBoxSnapshot snap;
+    uint8_t species[GBC_GEN2_BOX_CAPACITY + 1];
+    memset(&snap, 0, sizeof(snap));
+    snap.box_number = box_number;
+    if (!read(user, base, &snap.count, 1) || snap.count > GBC_GEN2_BOX_CAPACITY ||
+        !read(user, base + BOX_SPECIES, species, sizeof(species)) ||
+        species[snap.count] != GBC_GEN2_SPECIES_LIST_END) {
+        return false;
+    }
+    for (uint8_t i = 0; i < snap.count; i++) {
+        uint8_t raw[GBC_GEN2_BOX_STRUCT_BYTES];
+        uint8_t ot[GBC_GEN2_NAME_BYTES];
+        uint8_t nick[GBC_GEN2_NAME_BYTES];
+        GbcGen2Pokemon* m = &snap.members[i];
+        bool is_egg = species[i] == GBC_GEN2_SPECIES_EGG;
+        if (!read(user, base + BOX_MONS + i * GBC_GEN2_BOX_STRUCT_BYTES, raw, sizeof(raw)) ||
+            !gbc_gen2_parse_box_struct(raw, sizeof(raw), is_egg, m) ||
+            (!is_egg && m->species != species[i]) ||
+            !read(user, base + BOX_OTS + i * GBC_GEN2_NAME_BYTES, ot, sizeof(ot)) ||
+            !memchr(ot, GBC_GEN2_NAME_END, sizeof(ot)) ||
+            !read(user, base + BOX_NICKS + i * GBC_GEN2_NAME_BYTES, nick, sizeof(nick)) ||
+            !memchr(nick, GBC_GEN2_NAME_END, sizeof(nick))) {
+            return false;
+        }
+        gbc_gen2_decode_text(ot, sizeof(ot), m->ot_name, sizeof(m->ot_name));
+        gbc_gen2_decode_text(nick, sizeof(nick), m->nickname, sizeof(m->nickname));
     }
     *out = snap;
     return true;

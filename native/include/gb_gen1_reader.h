@@ -26,7 +26,10 @@ enum {
     GB_GEN1_NAME_UTF8_BYTES = 34,  /* 11 glyphs x 3 UTF-8 bytes + NUL */
     GB_GEN1_MOVE_SLOTS = 4,
     GB_GEN1_SPECIES_LIST_END = 0xFF,
-    GB_GEN1_NATIONAL_SPECIES_MAX = 151
+    GB_GEN1_NATIONAL_SPECIES_MAX = 151,
+    GB_GEN1_BOX_STRUCT_BYTES = 33,
+    GB_GEN1_BOX_CAPACITY = 20,
+    GB_GEN1_BOX_COUNT = 12
 };
 
 /* Memory callback. `address` is the exact GB CPU/WRAM address: bank 0 is
@@ -56,6 +59,18 @@ typedef struct {
     uint16_t player_stat_levels; /* wPlayerMonStatMods */
     uint16_t enemy_stat_levels;  /* wEnemyMonStatMods */
     uint16_t obtained_badges;    /* wObtainedBadges */
+    uint16_t cur_map;            /* wCurMap */
+    uint16_t y_coord;            /* wYCoord */
+    uint16_t x_coord;            /* wXCoord */
+    uint16_t current_box_num;    /* wCurrentBoxNum */
+    uint16_t box_count;          /* wBoxCount */
+    uint16_t box_species;        /* wBoxSpecies (count + 1 bytes, 0xFF end) */
+    uint16_t box_mons;           /* wBoxMons (20 x 33) */
+    uint16_t box_mon_ot;         /* wBoxMonOT (20 x 11) */
+    uint16_t box_mon_nicks;      /* wBoxMonNicks (20 x 11) */
+    uint16_t player_battle_status; /* wPlayerBattleStatus1..3 */
+    uint16_t enemy_battle_status;  /* wEnemyBattleStatus1..3 */
+    uint8_t map_count;           /* number of map ids (NUM_MAPS) */
 } GbGen1MemoryConfig;
 
 /* Returns NULL for an unknown variant. */
@@ -132,6 +147,53 @@ typedef struct {
     GbGen1StatStages enemy_stages;
 } GbGen1BattleSnapshot;
 
+/* Only the even badge bits raise a stat, by floor(stat / 8) (1.125x):
+ * Boulder -> Attack, Thunder -> Defense, Soul -> Speed, Volcano -> Special.
+ * The game applies them to wBattleMon itself, so GbGen1BattleMon stats already
+ * include the boost and callers must not apply it a second time. */
+enum {
+    GB_GEN1_BADGE_BOULDER = 1 << 0,
+    GB_GEN1_BADGE_CASCADE = 1 << 1,
+    GB_GEN1_BADGE_THUNDER = 1 << 2,
+    GB_GEN1_BADGE_RAINBOW = 1 << 3,
+    GB_GEN1_BADGE_SOUL = 1 << 4,
+    GB_GEN1_BADGE_MARSH = 1 << 5,
+    GB_GEN1_BADGE_VOLCANO = 1 << 6,
+    GB_GEN1_BADGE_EARTH = 1 << 7
+};
+
+typedef struct {
+    uint8_t badges_mask; /* wObtainedBadges, bit 0 = Boulder .. bit 7 = Earth */
+    uint8_t map_id;      /* wCurMap */
+    uint8_t x, y;        /* wXCoord, wYCoord (16x16 px steps) */
+    uint8_t current_box; /* 1..12 */
+    bool has_changed_boxes; /* wCurrentBoxNum bit 7; SRAM boxes are uninitialised until set */
+} GbGen1LocationSnapshot;
+
+/* The active PC box. Boxed mons have no stored level-dependent stats, so
+ * max_hp, attack, defense, speed and special are 0; level is the box level. */
+typedef struct {
+    uint8_t box_number; /* 1..12 */
+    uint8_t count;      /* 0..20 */
+    GbGen1Pokemon members[GB_GEN1_BOX_CAPACITY]; /* slots >= count are cleared */
+} GbGen1PcBoxSnapshot;
+
+/* One side's volatile battle state. */
+typedef struct {
+    uint8_t status1, status2, status3; /* raw w{Player,Enemy}BattleStatus1..3 */
+    bool charging, invulnerable, confused;             /* status1 */
+    bool x_accuracy, mist, focus_energy;               /* status2 */
+    bool substitute, must_recharge, raging, seeded;    /* status2 */
+    bool badly_poisoned, light_screen, reflect, transformed; /* status3 */
+} GbGen1BattleVolatiles;
+
+typedef struct {
+    GbGen1BattleSnapshot battle; /* battle mons, stat stages and badges */
+    /* Valid only when battle.in_battle is true. */
+    GbGen1BattleVolatiles player;
+    GbGen1BattleVolatiles enemy;
+} GbGen1BattleFieldSnapshot;
+
 /* Decodes a Gen 1 (English) text field into NUL-terminated UTF-8, stopping at
  * the 0x50 terminator or after `raw_length` bytes. Unmapped bytes become '?'.
  * Returns the number of bytes written excluding the NUL; output that does not
@@ -141,6 +203,10 @@ size_t gb_gen1_decode_text(const uint8_t* raw, size_t raw_length, char* out, siz
 /* Decodes and validates one 44-byte party_struct (names are left empty).
  * Rejects unknown species, level 0 or > 100, max HP 0, current HP > max HP. */
 bool gb_gen1_parse_party_struct(const uint8_t* bytes, size_t length, GbGen1Pokemon* out);
+
+/* Decodes and validates one 33-byte box_struct (names are left empty, party-only
+ * stats are 0). Rejects unknown species and box level 0 or > 100. */
+bool gb_gen1_parse_box_struct(const uint8_t* bytes, size_t length, GbGen1Pokemon* out);
 
 /* Decodes and validates one 29-byte battle_struct (same rejections). */
 bool gb_gen1_parse_battle_struct(const uint8_t* bytes, size_t length, GbGen1BattleMon* out);
@@ -153,6 +219,21 @@ bool gb_gen1_read_party(GbGen1MemoryReadFn read, void* user, GbGen1Variant varia
  * (e.g. the battle mons are not loaded yet); callers should retry later. */
 bool gb_gen1_read_battle(GbGen1MemoryReadFn read, void* user, GbGen1Variant variant,
                          GbGen1BattleSnapshot* out);
+
+/* Rejects a map id past the variant's map table and a box number past 12.
+ * WRAM is all zero before a save is loaded, which reads as Pallet Town (0, 0);
+ * callers must establish that a game is running (e.g. a non-empty party). */
+bool gb_gen1_read_badges_and_location(GbGen1MemoryReadFn read, void* user, GbGen1Variant variant,
+                                      GbGen1LocationSnapshot* out);
+
+/* Reads the active box from WRAM (wBoxData). The other 11 boxes live in SRAM. */
+bool gb_gen1_read_current_pc_box(GbGen1MemoryReadFn read, void* user, GbGen1Variant variant,
+                                 GbGen1PcBoxSnapshot* out);
+
+/* gb_gen1_read_battle plus Reflect / Light Screen and the other volatile
+ * flags. Same in_battle and failure semantics as gb_gen1_read_battle. */
+bool gb_gen1_read_battle_field(GbGen1MemoryReadFn read, void* user, GbGen1Variant variant,
+                               GbGen1BattleFieldSnapshot* out);
 
 #ifdef __cplusplus
 }

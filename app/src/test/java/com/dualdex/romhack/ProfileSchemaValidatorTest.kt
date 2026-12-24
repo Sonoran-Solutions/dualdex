@@ -123,7 +123,7 @@ class ProfileSchemaValidatorTest {
             ?.sortedBy { it.name }
             ?: throw AssertionError("Profiles directory not found")
 
-        assertEquals(17, jsonFiles.size)
+        assertEquals(26, jsonFiles.size)
 
         for (file in jsonFiles) {
             val rawJson = file.readText()
@@ -140,8 +140,8 @@ class ProfileSchemaValidatorTest {
 
         val catalogLoad = ProfileLoader.loadAllProfilesValidated(profilesDir)
         assertTrue("Catalog load failures: ${catalogLoad.failures}", catalogLoad.failures.isEmpty())
-        assertEquals(17, catalogLoad.profiles.size)
-        assertEquals(17, catalogLoad.profiles.map { it.id }.toSet().size)
+        assertEquals(26, catalogLoad.profiles.size)
+        assertEquals(26, catalogLoad.profiles.map { it.id }.toSet().size)
 
         val allHashes = catalogLoad.profiles.flatMap { it.sha256Hashes }
         assertEquals(allHashes.size, allHashes.toSet().size)

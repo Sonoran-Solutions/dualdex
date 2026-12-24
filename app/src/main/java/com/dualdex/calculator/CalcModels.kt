@@ -394,8 +394,12 @@ data class CalcHnsLiveBattleState(
     val attackerStompingTantrumTimer: Int? = null,
     /** `gSideTimers[attacker side].retaliateTimer`: 1 means an ally fainted last turn. */
     val attackerRetaliateTimer: Int? = null,
-    /** Battle-global `gBattleStruct->echoedVoiceCounter` (0..4); null when unread. */
+    /** Battle-global `gBattleStruct->echoedVoiceCounter` (0..4); null unless both battlers' reads agree. */
     val echoedVoiceCounter: Int? = null,
+    /** The attacker's `volatiles.battlerWithSureHit` names this defender (Lock-On, Mind Reader); null when unread. */
+    val attackerSureHitOnDefender: Boolean? = null,
+    /** `battlerState[attacker].usedMicleBerry`: its next move is more accurate; null when unread. */
+    val attackerUsedMicleBerry: Boolean? = null,
     val attackerAnalyticTurnOrder: HnsAnalyticTurnOrder = HnsAnalyticTurnOrder.UNKNOWN,
     // --- Gap C4e correction: live field conditions -------------------------------------------
     /**

@@ -689,6 +689,11 @@ class HnsPostBetaWave4Test {
         for (move in listOf("Twister", "Uproar", "Flail", "Psyshock", "Low Kick", "Storm Throw", "Weather Ball",
             "Return", "Hidden Power", "Knock Off", "Acrobatics", "Future Sight"))
             refused("$move in Doubles", doubles(move))
+        // Both share Dragon Tail's family and target class but are Singles-only, and calculate there.
+        for (move in listOf("Thief", "Chloroblast")) {
+            assertEquals(move, 16, rolls(build(move)).size)
+            refused("$move in Doubles", doubles(move), CalcLimitation.HNS_MOVE_MECHANICS_NOT_MODELLED)
+        }
     }
 
     @Test

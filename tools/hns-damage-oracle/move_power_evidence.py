@@ -7,7 +7,10 @@ minimal stubs, and records what they return. Nothing in the expected values is t
   * the EFFECT_* cases of `CalcMoveBasePower` and `CalcMoveBasePowerAfterModifiers`, plus
     `CalcFuryCutterBasePower` (src/battle_util.c);
   * `CalculateMagnitudeDamage` and the EFFECT_PRESENT, EFFECT_SPIT_UP, EFFECT_NATURAL_GIFT and
-    EFFECT_POLTERGEIST pre-attack cases, and `IsFlingFail`'s condition (src/battle_move_resolution.c).
+    EFFECT_POLTERGEIST pre-attack cases, and `CancelerMoveFailure`'s EFFECT_FLING case
+    (src/battle_move_resolution.c);
+  * `CanFling`, `CanBattlerGetOrLoseItem` and `GetFlingPowerFromItemId` (src/battle_util.c), run for every
+    catalogue item over a `gItemsInfo` table read from the preprocessed source.
 
 Every random roll of the two random-power tables is executed. The damage formula after base power is
 the one the frozen corpus already covers, so `check` compares each case with an ordinary-damage
@@ -21,6 +24,7 @@ reference (post_beta_evidence.ref_ordinary_rolls) at the power the C returned.
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import json
 import re
@@ -33,11 +37,15 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools/hns-move-mechanics"))
+sys.path.insert(0, str(ROOT / "tools/hns-calc-census"))
 from fixed_damage_evidence import run_bundle  # noqa: E402
+import generate_hns_item_move_operands as item_operands  # noqa: E402
 from generate_hns_move_effects import PINNED_COMMIT, _entry_body, _extract_c_function, _source_macro, verify_git_commit  # noqa: E402
 from post_beta_evidence import half_down, make_req  # noqa: E402
 
 EVIDENCE = Path(__file__).with_name("move-power-evidence.json")
+ENTRY = ROOT / "tools/calc-bundler/entry.js"
+SPEED_CONTRACT = ROOT / "tools/hns-move-mechanics/hns_speed_contract.json"
 LIVE, RANDOM_POWER, POST, SITUATIONAL, GROWING = (
     "FIXED_SINGLE_HIT_LIVE_CONDITION", "FIXED_SINGLE_HIT_RANDOM_POWER", "FIXED_SINGLE_HIT_POST_DAMAGE_EFFECT",
     "FIXED_SINGLE_HIT_SITUATIONAL", "ESCALATING_THREE_HIT")
@@ -63,7 +71,9 @@ MOVES = {  # id: (symbol, name, effect, family, type, category, power, contact, 
 # Each counter's whole native domain (tools/hns-layout/group_d_domains.json).
 COUNTERS = {210: range(6), 255: range(4), 497: range(5), 815: range(32), 514: range(3), 661: range(3), 843: range(3)}
 TIMERS = {514: "hnsRetaliateTimer", 661: "hnsStompingTantrumTimer", 843: "hnsStompingTantrumTimer"}
-CHERI = 514
+CHERI, IRON_BALL, FLAME_PLATE, ADAMANT_CRYSTAL, BOOSTER_ENERGY = 514, 484, 250, 792, 764
+DIALGA, IRON_TREADS = 483, 1376
+MAGIC_ROOM, EMBARGO, PARADOX, FORM_ITEM = 1, 1 << 16, 1 << 17, 1 << 18  # the harness's packed `field` word
 
 HARNESS = r"""
 #include <stdint.h>
@@ -76,17 +86,34 @@ typedef uint8_t u8; typedef uint16_t u16; typedef uint32_t u32; typedef int32_t 
 #define UQ_4_12(n) ((uq4_12_t)((n) * 4096 + 0.5))
 #define uq4_12_multiply(a, b) (((a) * (b) + 2048) / 4096)
 enum BattlerId { ATTACKER, DEFENDER };
-enum { ABILITY_NONE, ABILITY_KLUTZ = 103 }; enum { ITEM_NONE }; enum { POCKET_OTHER, POCKET_BERRIES };
+enum Ability { ABILITY_NONE, ABILITY_KLUTZ = 103 }; enum Item { ITEM_NONE, ITEM_ENIGMA_BERRY_E_READER = @E_READER@ };
+enum { POCKET_OTHER, POCKET_BERRIES, POCKET_TM_HM }; enum { GEN_5 = 5, GEN_LATEST = 9 };
+enum HoldEffect { HOLD_EFFECT_OTHER, HOLD_EFFECT_Z_CRYSTAL, HOLD_EFFECT_BOOSTER_ENERGY, HOLD_EFFECT_OGERPON_MASK };
+enum { SPECIES_OGERPON = 1416 };
+static const struct { u32 pocket, flingPower, importance, holdEffect, machine, movePower, mail; } gItemsInfo[] = { @ITEMS@ };
+struct { bool32 isParadox; } gSpeciesInfo[1];
 enum { STATUS_FIELD_MAGIC_ROOM = 1, STATUS_FIELD_GRASSY_TERRAIN = 64 };
 enum { RNG_PRESENT, RNG_MAGNITUDE }; enum { CHECK_ALL };
 enum { @EFFECTS@ };
-struct { u32 item; struct { u32 furyCutterCounter, stockpileCounter; bool32 embargo; } volatiles; } gBattleMons[2];
-struct { u32 magnitudeBasePower, presentBasePower, echoedVoiceCounter; bool32 snatchedMoveIsUsed; struct { u32 stompingTantrumTimer; } battlerState[2]; }
+struct { u32 item, species; struct { u32 furyCutterCounter, stockpileCounter; bool32 embargo; } volatiles; } gBattleMons[2];
+struct { u32 magnitudeBasePower, presentBasePower, echoedVoiceCounter, flingItem; bool32 snatchedMoveIsUsed; struct { u32 stompingTantrumTimer; } battlerState[2]; }
     sBattleStruct, *gBattleStruct = &sBattleStruct;
 struct { bool32 lashOutAffected; } gProtectStructs[2]; struct { u32 retaliateTimer; } gSideTimers[2];
 struct { bool32 switchInCalc; } sAi, *gAiLogicData = &sAi; struct { u32 timesGotHit; } sParty;
 struct Ctx { u32 battlerAtk, abilityAtk, fieldStatuses; };
-static u32 gFieldStatuses, gMultiHitCounter, sRandom, sPocket;
+static u32 gFieldStatuses, gMultiHitCounter, sRandom, sPocket, sAbility, gLastUsedItem; static bool32 sFormItem;
+#define B_KLUTZ_FLING_INTERACTION GEN_LATEST
+#define GetConfig(config) (config)
+#define GetBattlerAbility(b) (sAbility)
+#define GetItemTMHMIndex(item) (gItemsInfo[item].machine)
+#define GetItemImportance(item) (gItemsInfo[item].importance)
+#define GetItemFlingPower(item) (gItemsInfo[item].flingPower)
+#define GetItemHoldEffect(item) (gItemsInfo[item].holdEffect)
+#define ItemIdToBattleMoveId(item) (item)
+#define GetMovePower(item) (gItemsInfo[item].movePower)
+#define ItemIsMail(item) (gItemsInfo[item].mail)
+#define DoesSpeciesUseHoldItemToChangeForm(species, item) (sFormItem)
+#define GET_BASE_SPECIES_ID(species) (species)
 #define RandomUniform(tag, lo, hi) (sRandom)
 #define PREPARE_BYTE_NUMBER_BUFFER(buffer, digits, value) { (void)(value); }
 #define GetBattlerPartyState(b) (&sParty)
@@ -125,6 +152,16 @@ static u32 Fails(u32 effect, struct Ctx *ctx)
     }
     return battleScript;
 }
+static u32 FlingFails(struct Ctx *ctx)
+{
+    u32 battleScript = 0;
+    switch (EFFECT_FLING)
+    {
+@FLING_CASE@
+    default: break;
+    }
+    return battleScript;
+}
 static u32 PoltergeistFails(void)
 {
     u32 battleScript = 0, battlerDef = DEFENDER;
@@ -140,6 +177,7 @@ int main(void)
         gFieldStatuses = field & STATUS_FIELD_MAGIC_ROOM; sPocket = POCKET_BERRIES; sRandom = value;
         gBattleMons[ATTACKER].item = gBattleMons[DEFENDER].item = item;
         gBattleMons[ATTACKER].volatiles.embargo = (field >> 16) & 1;
+        gSpeciesInfo[0].isParadox = (field >> 17) & 1; sFormItem = (field >> 18) & 1; sAbility = ability;
         gBattleMons[ATTACKER].volatiles.furyCutterCounter = gBattleMons[ATTACKER].volatiles.stockpileCounter = value;
         sBattleStruct.echoedVoiceCounter = sParty.timesGotHit = gSideTimers[0].retaliateTimer = value;
         sBattleStruct.battlerState[ATTACKER].stompingTantrumTimer = value;
@@ -150,6 +188,7 @@ int main(void)
         else if (kind == 2) result = Fails(effect, &ctx);
         else if (kind == 3) result = PoltergeistFails();
         else if (kind == 4) { CalculateMagnitudeDamage(); result = sBattleStruct.magnitudeBasePower; }
+        else if (kind == 6) result = FlingFails(&ctx) ? 0 : BasePower(EFFECT_FLING, power);
         else if (kind == 5) { Fails(EFFECT_PRESENT, &ctx); result = sBattleStruct.presentBasePower; }
         printf("%u\n", result);
     }
@@ -177,11 +216,17 @@ def lift(upstream: Path) -> dict[str, str]:
         r"^static enum \w+ (Canceler\w+)\(struct BattleContext \*ctx\)$", resolution, re.M)) if "case EFFECT_PRESENT:" in body)
     poltergeist = re.search(r"if \(gBattleMons\[battlerDef\]\.item == ITEM_NONE\)\s*\{\s*battleScript = BattleScript_ButItFailed;\s*\}",
                             resolution[resolution.index("case EFFECT_POLTERGEIST:"):]).group(0)
+    move_failure = _extract_c_function(resolution, "CancelerMoveFailure")
     return {
+        "CanBattlerGetOrLoseItem": "static bool32 " + _extract_c_function(util, "CanBattlerGetOrLoseItem"),
+        "GetFlingPowerFromItemId": "static u32 " + _extract_c_function(util, "GetFlingPowerFromItemId"),
+        "CanFling": "static bool32 " + _extract_c_function(util, "CanFling"),
+        "flingCase": case_block(move_failure, "EFFECT_FLING"),
         "CalcFuryCutterBasePower": "static u32 " + _extract_c_function(util, "CalcFuryCutterBasePower"),
         "CalculateMagnitudeDamage": "static void " + _extract_c_function(resolution, "CalculateMagnitudeDamage"),
         "powerCases": "".join(case_block(power, e) for e in (
-            "EFFECT_FURY_CUTTER", "EFFECT_TRIPLE_KICK", "EFFECT_SPIT_UP", "EFFECT_ECHOED_VOICE", "EFFECT_LASH_OUT", "EFFECT_RAGE_FIST")),
+            "EFFECT_FURY_CUTTER", "EFFECT_TRIPLE_KICK", "EFFECT_SPIT_UP", "EFFECT_ECHOED_VOICE", "EFFECT_LASH_OUT", "EFFECT_RAGE_FIST",
+            "EFFECT_FLING")),
         "modifierCases": case_block(after, "EFFECT_RETALIATE") + case_block(after, "EFFECT_STOMPING_TANTRUM") +
             case_block(after, "EFFECT_MAGNITUDE", "EFFECT_EARTHQUAKE"),
         "failureCases": case_block(failures, "EFFECT_SPIT_UP") + case_block(failures, "EFFECT_NATURAL_GIFT") + case_block(failures, "EFFECT_PRESENT"),
@@ -193,12 +238,35 @@ def effect_order() -> list[str]:
     return sorted({move[2] for move in MOVES.values()} | {"EFFECT_EARTHQUAKE"})
 
 
-def run_pinned_c(parts: dict[str, str], rows: list[tuple]) -> list[int]:
+def item_table(upstream: Path) -> tuple[list[str], int]:
+    """Every gItemsInfo row as a harness initializer, and the e-Reader Enigma Berry's id."""
+    items = item_operands.items
+    ids, symbols, table, machine_power, mail = item_operands.read_items(upstream, items.find_cpp_bin(None))
+    effects = {"HOLD_EFFECT_Z_CRYSTAL", "HOLD_EFFECT_BOOSTER_ENERGY", "HOLD_EFFECT_OGERPON_MASK"}
+    rows = {}
+    for key, entry in table:
+        item = item_operands.resolve(key, symbols)
+        value = lambda field: items._field_value(entry, field)  # noqa: E731
+        number = lambda field: item_operands.resolve(value(field) or "0", symbols)  # noqa: E731
+        pocket = (value("pocket") or "0").strip()
+        effect = (value("holdEffect") or "").strip()
+        rows[item] = "{%s, %d, %d, %s, %d, %d, %d}" % (
+            pocket if pocket in ("POCKET_BERRIES", "POCKET_TM_HM") else "POCKET_OTHER", number("flingPower"), number("importance"),
+            effect if effect in effects else "HOLD_EFFECT_OTHER", item in machine_power, machine_power.get(item, 0), item in mail)
+    if sorted(rows) != list(range(len(rows))):
+        raise SystemExit("gItemsInfo is not contiguous")
+    return [rows[item] for item in range(len(rows))], ids["ITEM_ENIGMA_BERRY_E_READER"]
+
+
+def run_pinned_c(parts: dict[str, str], rows: list[tuple], items: tuple[list[str], int]) -> list[int]:
     compiler = next((c for c in ("cc", "gcc", "clang") if shutil.which(c)), None)
     if compiler is None:
         raise SystemExit("a host C compiler is required to execute the pinned functions")
     source = (HARNESS.replace("@EFFECTS@", ", ".join(effect_order()))
-              .replace("@FUNCTIONS@", parts["CalcFuryCutterBasePower"] + "\n" + parts["CalculateMagnitudeDamage"])
+              .replace("@ITEMS@", ", ".join(items[0])).replace("@E_READER@", str(items[1]))
+              .replace("@FUNCTIONS@", "\n".join(parts[name] for name in (
+                  "CalcFuryCutterBasePower", "CalculateMagnitudeDamage", "GetFlingPowerFromItemId", "CanBattlerGetOrLoseItem", "CanFling")))
+              .replace("@FLING_CASE@", parts["flingCase"])
               .replace("@POWER_CASES@", parts["powerCases"]).replace("@MODIFIER_CASES@", parts["modifierCases"])
               .replace("@FAILURE_CASES@", parts["failureCases"]).replace("@POLTERGEIST@", parts["poltergeist"]))
     with tempfile.TemporaryDirectory(prefix="hns-move-power-") as work:
@@ -229,7 +297,7 @@ def generate(upstream: Path) -> dict:
             actual = re.sub(r"^B_UPDATED_MOVE_DATA >= GEN_\d \? (\w+) : \w+$", r"\1", found.group(1).strip()) if found else None
             if actual != value:
                 raise SystemExit(f"changed or unreviewed {symbol}.{field}: {actual}, expected {value}")
-    parts, effect = lift(upstream), {name: i for i, name in enumerate(effect_order())}
+    parts, items, effect = lift(upstream), item_table(upstream), {name: i for i, name in enumerate(effect_order())}
     rows: list[tuple] = []
 
     def ask(kind, name, power=0, value=0, item=0, ability=0, field=0) -> int:
@@ -247,9 +315,15 @@ def generate(upstream: Path) -> dict:
         "naturalGiftFails": {label: ask(2, "EFFECT_NATURAL_GIFT", **kw) for label, kw in {
             "berry": {"item": CHERI}, "noItem": {}, "klutz": {"item": CHERI, "ability": 103},
             "embargo": {"item": CHERI, "field": 1 << 16}, "magicRoom": {"item": CHERI, "field": 1}}.items()},
+        # 0 where CanFling refuses, else the power. Every item in an ordinary holder's hands, then each other reason to fail.
+        "flingPower": [ask(6, "EFFECT_FLING", 1, item=item) for item in range(len(items[0]))],
+        "flingBlockedPower": {label: ask(6, "EFFECT_FLING", 1, **kw) for label, kw in {
+            "klutz": {"item": CHERI, "ability": 103}, "embargo": {"item": CHERI, "field": EMBARGO},
+            "magicRoom": {"item": CHERI, "field": MAGIC_ROOM}, "paradoxBoosterEnergy": {"item": BOOSTER_ENERGY, "field": PARADOX},
+            "formItem": {"item": ADAMANT_CRYSTAL, "field": FORM_ITEM}}.items()},
         "poltergeistFails": {"item": ask(3, "EFFECT_POLTERGEIST", item=481), "noItem": ask(3, "EFFECT_POLTERGEIST")},
     }
-    values = run_pinned_c(parts, rows)
+    values = run_pinned_c(parts, rows, items)
 
     def fill(node):
         if isinstance(node, dict):
@@ -261,6 +335,9 @@ def generate(upstream: Path) -> dict:
     doc = fill(at)
     for name in ("magnitude", "present"):  # keep the executed distribution, not 356 separate rolls
         doc[name] = [[power, count] for power, count in sorted(Counter(doc[name]).items())]
+    doc["flingItems"] = len(doc["flingPower"])
+    doc["flingPower"] = {str(power): item_operands.ranges([i for i, p in enumerate(doc["flingPower"]) if p == power])
+                         for power in sorted(set(doc["flingPower"]) - {0})}
     return {"pinnedCommit": PINNED_COMMIT, "sourceSha256": {k: hashlib.sha256(v.encode()).hexdigest() for k, v in parts.items()}, **doc}
 
 
@@ -344,13 +421,18 @@ def replays(doc: dict) -> tuple[list[dict], list[tuple[str, list | None]]]:
     for label, (attacker, field) in states.items():
         if not doc["naturalGiftFails"][label]:
             raise SystemExit(f"pinned Natural Gift works with {label}")
-        add(f"Natural Gift {label}", request(363, attacker=attacker, defender=suppressed(0) if field else {}, field_statuses=field), zero)
+        failed = request(363, attacker=attacker, defender=suppressed(0) if field else {}, field_statuses=field)
+        if attacker:  # an unusable berry still sets the type
+            add(f"Natural Gift {label} without its berry's type", copy.deepcopy(failed), None)
+            failed["move"]["overrides"]["type"] = "Fire"
+        add(f"Natural Gift {label}", failed, zero)
     if doc["naturalGiftFails"]["berry"]:
         raise SystemExit("pinned Natural Gift fails with a berry")
     berry = request(363, attacker=held(CHERI, "HOLD_EFFECT_CURE_PAR"))
     berry["move"]["overrides"]["type"] = "Fire"
     add("Natural Gift with a Cheri Berry", berry, rolls(80, 0.5))
     add("Natural Gift unread item", request(363, attacker={"hnsRawItemId": None}), None)
+    add_fling(doc, add, states)
     for key, powers in doc["strikes"].items():
         move_id = int(key)
         for hp in (200, 30):
@@ -361,10 +443,40 @@ def replays(doc: dict) -> tuple[list[dict], list[tuple[str, list | None]]]:
     return requests, expected
 
 
+def add_fling(doc: dict, add, states: dict) -> None:
+    """Every catalogue item, compared by power (a held item may also boost the hit), then the damage and the failures."""
+    zero, dialga, treads = [0] * 16, {"hnsSpeciesId": DIALGA, "hnsBaseSpeciesId": DIALGA}, {"hnsSpeciesId": IRON_TREADS, "hnsBaseSpeciesId": IRON_TREADS}
+    machamp, hold = {"hnsSpeciesId": 68, "hnsBaseSpeciesId": 68}, json.loads(SPEED_CONTRACT.read_text())["holdEffects"]
+    plates = json.loads(re.search(r"^  plates: (.*),$", ENTRY.read_text(), re.M).group(1))
+    power_of = {}
+    for power, spec in doc["flingPower"].items():
+        for low, _, high in (part.partition("-") for part in spec.split(",")):
+            power_of.update({item: int(power) for item in range(int(low), int(high or low) + 1)})
+
+    def fling(item, species, **extra):
+        operands = dict(zip(("hnsItemType", "hnsHoldEffectParam"), plates.get(str(item), ())))
+        operands["hnsAbilityShield"] = hold[str(item)] == "HOLD_EFFECT_ABILITY_SHIELD"
+        return request(374, attacker={**species, **held(item, hold[str(item)]), **operands, **extra}, defender={"hnsSpeciesId": 9})
+
+    for item in range(1, doc["flingItems"]):
+        add(f"Fling item {item}", fling(item, machamp), power_of.get(item))
+    for item in (CHERI, IRON_BALL, FLAME_PLATE):
+        add(f"Fling damage with item {item}", fling(item, machamp), rolls(power_of[item]))
+    for label, (attacker, field) in states.items():
+        if doc["flingBlockedPower"].get(label, 0) or label == "noItem" and 0 in power_of:
+            raise SystemExit(f"pinned Fling works with {label}")
+        add(f"Fling {label}", request(374, attacker=attacker, defender=suppressed(0) if field else {}, field_statuses=field), zero)
+    for label, item, holder in (("paradoxBoosterEnergy", BOOSTER_ENERGY, treads), ("formItem", ADAMANT_CRYSTAL, dialga)):
+        if doc["flingBlockedPower"][label]:
+            raise SystemExit(f"pinned Fling works with {label}")
+        add(f"Fling {label}", fling(item, holder), None)
+    add("Fling unread item", request(374, attacker={"hnsRawItemId": None}), None)
+
+
 def growing(move_id: int, hp: int) -> dict:
     side = {"hnsSubstitute": False, "hnsEndured": False, "hnsAbilityShield": False}
-    req = request(move_id, def_hp=hp, attacker=side,
-                  defender={**side, "hp": hp, "maxHP": 200, "hnsActiveGimmick": 0, "hnsProtectedMethod": 0, "hnsChosenMove": 33})
+    req = request(move_id, def_hp=hp, attacker={**side, "hnsSureHitOnDefender": False, "hnsUsedMicleBerry": False},
+                  defender={**side, "hnsGlaiveRush": False, "hnsTelekinesis": False, "hnsForesight": False, "hnsMiracleEye": False, "hp": hp, "maxHP": 200, "hnsActiveGimmick": 0, "hnsProtectedMethod": 0, "hnsChosenMove": 33})
     req["move"]["overrides"]["ateBoost"] = False
     req.update(hnsObservedBattlersCount=2, hnsRepeatedStrikePhaseSettled=True, hnsRepeatedStrikeElectrified=False,
                hnsRepeatedStrikeOptionStyle="PER_MOVE_SPLIT", hnsRepeatedStrikeCountMode="ACCURACY_PER_STRIKE",
@@ -386,6 +498,10 @@ def check(doc: dict) -> str:
             continue
         if not response.get("success"):
             raise SystemExit(f"{label}: refused: {response.get('error')}")
+        if isinstance(damage, int):
+            if response["movePower"] != damage:
+                raise SystemExit(f"{label}: pinned power {damage}, shipped {response['movePower']}")
+            continue
         if "repeatedStrike" not in response:
             if response["damage"] != damage or response["range"] != [damage[0], damage[-1]]:
                 raise SystemExit(f"{label}: pinned {damage}, shipped {response}")

@@ -191,6 +191,8 @@ internal object HnsPostBetaMoveAuthority {
         HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_RANDOM_POWER
     )
 
+    private val singlesOnlyPostDamageMoveIds = setOf(168, 763) // Thief, Chloroblast
+
     private val doublesSelectedTargetCategories = setOf(
         HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_FIXED_DAMAGE,
         HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_POST_DAMAGE_EFFECT
@@ -237,9 +239,11 @@ internal object HnsPostBetaMoveAuthority {
     /**
      * Selected-target hits whose Doubles strike is the Singles one plus the partner slots every
      * ordinary hit already takes from the live packet. Fixed damage reads no partner modifier at
-     * all. Twister (spread) and Uproar (random target) are excluded by their pinned target class.
+     * all. Twister (spread) and Uproar (random target) are excluded by their pinned target class;
+     * Thief and Chloroblast, like every other Wave 6 move, are Singles-only.
      */
     fun isDoublesSelectedTargetMove(moveId: Int?): Boolean = moveId != null &&
+        moveId !in singlesOnlyPostDamageMoveIds &&
         HnsMoveMechanicsRegistry.classify(moveId).category in doublesSelectedTargetCategories &&
         com.dualdex.pokemon.hns.Hns205MoveEffects.targetClassByMoveId[moveId] ==
         com.dualdex.pokemon.hns.Hns205MoveEffects.SpreadTargetClass.TARGET_SELECTED
@@ -619,8 +623,11 @@ internal object HnsPostBetaMoveAuthority {
         return null
     }
 
-    /** Explicit damageScope caveat for situational post-beta moves. */
-    fun damageScopeCaveat(moveId: Int): String? = when (moveId) {
+    /**
+     * Explicit damageScope caveat for situational post-beta moves. Rage Fist's depends on [timesGotHit]:
+     * from six hits its power is already at the 350 BP cap.
+     */
+    fun damageScopeCaveat(moveId: Int, timesGotHit: Int? = null): String? = when (moveId) {
         MOVE_PURSUIT ->
             "Base non-switching hit (40 BP). Doubles to 80 BP if the target switches out."
         MOVE_ASSURANCE ->
@@ -662,7 +669,8 @@ internal object HnsPostBetaMoveAuthority {
         MOVE_LASH_OUT ->
             "Base hit (75 BP). Doubles to 150 BP if the user's stats were lowered this turn."
         MOVE_RAGE_FIST ->
-            "Counts the hits the user has taken so far; gains 50 BP if it is hit again before it moves."
+            if (timesGotHit != null && timesGotHit >= 6) "Counts the hits the user has taken so far; already at its 350 BP cap."
+            else "Counts the hits the user has taken so far; gains 50 BP, up to its 350 BP cap, if it is hit again before it moves."
         MOVE_MAGNITUDE ->
             "Random power: 10 (5%), 30 (10%), 50 (20%), 70 (30%), 90 (20%), 110 (10%) or 150 (5%)."
         MOVE_PRESENT ->

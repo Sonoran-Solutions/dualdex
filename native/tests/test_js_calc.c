@@ -4858,6 +4858,7 @@ static const hns_wave4_case HNS_WAVE4[] = {
     {"w6_echoed_voice_soundproof", W6_ECHOED_VOICE("40"), 0, "", W4_ABILITY("43", "Soundproof"), "", 0, 0, 1.0, 0, 0},
     {"w6_echoed_voice_240", W6_ECHOED_VOICE("240"), 0, "", "", "", -1, 0, 1.0, 0, 0},
     {"w6_rage_fist_50", W6_RAGE_FIST("50"), 0, "", "", "", 50, 0, 1.0, 0, 0},
+    {"w6_rage_fist_200", W6_RAGE_FIST("200"), 0, "", "", "", 200, 0, 1.0, 0, 0},
     {"w6_rage_fist_350", W6_RAGE_FIST("350"), 0, "", "", "", 350, 0, 1.0, 0, 0},
     {"w6_rage_fist_normal_immune", W6_RAGE_FIST("50"), 0, "", W5_TYPES("Normal"), "", 0, 0, 0.0, 0, 0},
     {"w6_rage_fist_400", W6_RAGE_FIST("400"), 0, "", "", "", -1, 0, 1.0, 0, 0},
@@ -4880,6 +4881,9 @@ static const hns_wave4_case HNS_WAVE4[] = {
     {"w6_chloroblast", W4_MOVE("763", "Chloroblast", "EFFECT_CHLOROBLAST", W4_FAM("FIXED_SINGLE_HIT_POST_DAMAGE_EFFECT"), "false", "false", "", "", "150", "Grass", "Special"), 0, "", "", "", 150, 0, 2.0, 0, 0},
     /* Reckless covers EFFECT_RECOIL and EFFECT_RECOIL_IF_MISS only. */
     {"w6_chloroblast_reckless", W4_MOVE("763", "Chloroblast", "EFFECT_CHLOROBLAST", W4_FAM("FIXED_SINGLE_HIT_POST_DAMAGE_EFFECT"), "false", "false", "", "", "150", "Grass", "Special"), 0, W4_ABILITY("120", "Reckless"), "", "", 150, 0, 2.0, 0, 0},
+    /* Both are Singles-only, even with the complete partner packet that admits Dragon Tail (w4_dragon_tail_doubles_helped). */
+    {"w6_thief_doubles", W4_MOVE("168", "Thief", "EFFECT_STEAL_ITEM", W4_FAM("FIXED_SINGLE_HIT_POST_DAMAGE_EFFECT"), "true", "false", "", "", "60", "Dark", "Physical"), 0, "", "", W4_DOUBLES("1", W4_GOOD_PACKET), -1, 0, 1.0, 0, 0},
+    {"w6_chloroblast_doubles", W4_MOVE("763", "Chloroblast", "EFFECT_CHLOROBLAST", W4_FAM("FIXED_SINGLE_HIT_POST_DAMAGE_EFFECT"), "false", "false", "", "", "150", "Grass", "Special"), 0, "", "", W4_DOUBLES("1", W4_GOOD_PACKET), -1, 0, 2.0, 0, 0},
     /* Poltergeist hits only a target whose raw item slot is filled. */
 #define W6_POLTERGEIST W4_MOVE("737", "Poltergeist", "EFFECT_POLTERGEIST", W4_ITEM_FAM, "false", "false", "", "", "110", "Ghost", "Physical")
     {"w6_poltergeist_item", W6_POLTERGEIST, 0, "", W4_HELD("481", "HOLD_EFFECT_FOCUS_SASH"), "", 110, 0, 1.0, 0, 0},
@@ -4891,6 +4895,11 @@ static const hns_wave4_case HNS_WAVE4[] = {
 #define W6_FLAME_PLATE W4_HELD("250", "HOLD_EFFECT_PLATE") "\"hnsItemType\":\"Fire\",\"hnsHoldEffectParam\":20,"
     {"w6_judgment_empty", W6_JUDGMENT("Normal"), 0, "", "", "", 100, 0, 1.0, 0, 0},
     {"w6_judgment_flame_plate", W6_JUDGMENT("Fire"), 0, W6_FLAME_PLATE, "", "", 120, 0, 0.5, 0, 0},
+    /* The boost operands must be the pinned Plate's own. */
+    {"w6_judgment_plate_no_item_type", W6_JUDGMENT("Fire"), 0, W4_HELD("250", "HOLD_EFFECT_PLATE") "\"hnsHoldEffectParam\":20,", "", "", -1, 0, 0.5, 0, 0},
+    {"w6_judgment_plate_no_boost", W6_JUDGMENT("Fire"), 0, W4_HELD("250", "HOLD_EFFECT_PLATE") "\"hnsItemType\":\"Fire\",", "", "", -1, 0, 0.5, 0, 0},
+    {"w6_judgment_plate_boost_100", W6_JUDGMENT("Fire"), 0, W4_HELD("250", "HOLD_EFFECT_PLATE") "\"hnsItemType\":\"Fire\",\"hnsHoldEffectParam\":100,", "", "", -1, 0, 0.5, 0, 0},
+    {"w6_judgment_plate_other_item_type", W6_JUDGMENT("Fire"), 0, W4_HELD("250", "HOLD_EFFECT_PLATE") "\"hnsItemType\":\"Water\",\"hnsHoldEffectParam\":20,", "", "", -1, 0, 0.5, 0, 0},
     {"w6_judgment_plate_forged_type", W6_JUDGMENT("Normal"), 0, W6_FLAME_PLATE, "", "", -1, 0, 1.0, 0, 0},
     {"w6_judgment_plate_embargo", W6_JUDGMENT("Normal"), 0, W4_SUPPRESSED("250") "\"hnsEmbargo\":true,", "", "", 100, 0, 1.0, 0, 0},
     {"w6_judgment_ordinary_item", W6_JUDGMENT("Normal"), 0, W4_HELD("481", "HOLD_EFFECT_FOCUS_SASH"), "", "", 100, 0, 1.0, 0, 0},
@@ -4900,6 +4909,9 @@ static const hns_wave4_case HNS_WAVE4[] = {
     /* No usable item: BattleScript_ButItFailed, so exactly no damage. An unread item still refuses. */
     {"w6_natural_gift_empty", W4_GIFT("Normal"), 0, "", "", "", 0, 0, 1.0, 0, 0},
     {"w6_natural_gift_magic_room", W4_GIFT("Fire"), 0, W4_SUPPRESSED("514"), W4_SUPPRESSED("0"), W4_MAGIC_ROOM, 0, 0, 0.5, 0, 0},
+    /* The raw berry sets the type (src/battle_main.c:6327), usable or not. */
+    {"w6_natural_gift_embargo", W4_GIFT("Fire"), 0, W4_SUPPRESSED("514") "\"hnsEmbargo\":true,", "", "", 0, 0, 0.5, 0, 0},
+    {"w6_natural_gift_embargo_normal", W4_GIFT("Normal"), 0, W4_SUPPRESSED("514") "\"hnsEmbargo\":true,", "", "", -1, 0, 1.0, 0, 0},
     {"w6_natural_gift_unread", W4_GIFT("Normal"), 0, "\"hnsRawItemId\":null,", "", "", -1, 0, 1.0, 0, 0},
     {"w6_fling_klutz", W4_FLING, 0, W4_KLUTZ W4_SUPPRESSED("484"), "", "", 0, 0, 1.0, 0, 0},
     {"w6_fling_forged_suppression", W4_FLING, 0, W4_SUPPRESSED("484"), "", "", -1, 0, 1.0, 0, 0},
@@ -4923,7 +4935,10 @@ static const struct { const char* id; const char* text; } HNS_WAVE6_SCOPE[] = {
     {"w6_fling_klutz", "Fails: the user cannot use its held item."},
     {"w4_fling_empty", "Fails: the user holds no item."},
     {"w6_lash_out", "Base hit (75 BP)."},
-    {"w6_rage_fist_50", "Counts the hits the user has taken so far"},
+    {"w6_rage_fist_50", "Counts the hits the user has taken so far; gains 50 BP, up to its 350 BP cap, if it is hit again before it moves."},
+    {"w6_rage_fist_200", "Counts the hits the user has taken so far; gains 50 BP, up to its 350 BP cap, if it is hit again before it moves."},
+    {"w6_rage_fist_350", "Counts the hits the user has taken so far; already at its 350 BP cap."},
+    {"w6_natural_gift_embargo", "Fails: the user cannot use its held item."},
 };
 
 /* What a one-hit KO result says about itself: the observed 200 HP maximum and a conditional scope. */
@@ -5027,6 +5042,11 @@ static jl_value* hns_wave6_response(const hns_wave4_case* c, const char* top) {
     g_fixture = c->id;
     int written = hns_wave4_request(c, top, request, sizeof(request));
     check_condition("request fits its buffer", written > 0 && (size_t)written < sizeof(request));
+    if (c->omit) {
+        char* at = strstr(request, c->omit);
+        check_condition("the member was omitted", at != NULL);
+        if (at) memset(at, ' ', strlen(c->omit));
+    }
     char* raw = js_calc_calculate(request);
     jl_value* doc = raw ? jl_parse(raw) : NULL;
     free(raw);
@@ -5086,6 +5106,9 @@ static void check_hns_wave6_random_power(void) {
     check_number("immune target takes nothing", 0, jl_get(doc, "maxDamage"));
     jl_free(doc);
     static const hns_wave4_case refused[] = {
+        {"w6_magnitude_unread_field", W6_MAGNITUDE, 0, "", "", ",\"hnsFieldStatuses\":null", -1, 0, 1.0, 0, 0, NULL},
+        {"w6_magnitude_fractional_field", W6_MAGNITUDE, 0, "", "", ",\"hnsFieldStatuses\":64.5", -1, 0, 1.0, 0, 0, NULL},
+        {"w6_magnitude_absent_field", W6_MAGNITUDE, 0, "", "", "", -1, 0, 1.0, 0, 0, "\"hnsFieldStatuses\":0,"},
         {"w6_magnitude_claimed_power", W4_MOVE("222", "Magnitude", "EFFECT_MAGNITUDE", W4_FAM("FIXED_SINGLE_HIT_RANDOM_POWER"), "false", "false", "", "", "70", "Ground", "Physical"), 0, "", "", "", -1, 0, 1.0, 0, 0, NULL},
         {"w6_magnitude_forged_family", W4_MOVE("222", "Magnitude", "EFFECT_MAGNITUDE", W4_FAM("FIXED_SINGLE_HIT_LIVE_CONDITION"), "false", "false", "", "", "1", "Ground", "Physical"), 0, "", "", "", -1, 0, 1.0, 0, 0, NULL},
         {"w6_random_family_other_move", W6_RANDOM("33", "Tackle", "EFFECT_HIT", "Normal"), 0, "", "", "", -1, 0, 1.0, 0, 0, NULL},
@@ -5107,12 +5130,22 @@ static void check_hns_wave6_growing_strikes(void) {
     ",\"hnsMoveEffect\":\"EFFECT_TRIPLE_KICK\",\"overrides\":{\"basePower\":" BP ",\"type\":\"" TYPE "\",\"category\":\"Physical\",\"ateBoost\":false}"
 #define W6_TRIPLE_KICK W6_GROWING("167", "Triple Kick", "10", "Fighting")
 #define W6_TRIPLE_AXEL W6_GROWING("741", "Triple Axel", "20", "Ice")
-#define W6_ATK "\"hnsSubstitute\":false,\"hnsEndured\":false,\"hnsAbilityShield\":false,"
-#define W6_DEF W6_ATK "\"hp\":200,\"maxHP\":200,\"hnsActiveGimmick\":0,\"hnsProtectedMethod\":0,\"hnsChosenMove\":33,"
+#define W6_SIDE "\"hnsSubstitute\":false,\"hnsEndured\":false,\"hnsAbilityShield\":false,"
+#define W6_STAGES(ACC, EVA) "\"statStages\":[0,0,0,0,0,0," ACC "," EVA "],"
+#define W6_ATK W6_SIDE W6_STAGES("0", "0") "\"hnsSureHitOnDefender\":false,\"hnsUsedMicleBerry\":false,"
+#define W6_DEF W6_SIDE "\"hnsGlaiveRush\":false,\"hnsTelekinesis\":false,\"hnsForesight\":false,\"hnsMiracleEye\":false,\"hp\":200,\"maxHP\":200,\"hnsActiveGimmick\":0,\"hnsProtectedMethod\":0,\"hnsChosenMove\":33,"
 #define W6_TOP(MODE, COUNTS) ",\"hnsObservedBattlersCount\":2,\"hnsRepeatedStrikePhaseSettled\":true,\"hnsRepeatedStrikeElectrified\":false," \
     "\"hnsRepeatedStrikeOptionStyle\":\"PER_MOVE_SPLIT\",\"hnsRepeatedStrikeCountMode\":\"" MODE "\",\"hnsRepeatedStrikeNominalCounts\":" COUNTS
 #define W6_PER_STRIKE W6_TOP("ACCURACY_PER_STRIKE", "[1,2,3]")
 #define W6_SKILL_LINK W4_ABILITY("92", "Skill Link")
+#define W6_SURE W6_TOP("SURE_HIT", "[3]")
+#define W6_NO_GUARD W4_ABILITY("99", "No Guard")
+#define W6_GRAVITY ",\"hnsFieldStatuses\":32"
+#define W6_LENS(ID, EFFECT) W4_HELD(ID, EFFECT)
+    /* One accuracy context each: attacker, defender and field extras, then the only counts it allows.
+     * Both moves have 90% accuracy; from 100 up no strike can miss. */
+#define W6_COUNT_KICK(ID, A, D, F, TOP, N) {{ID, W6_TRIPLE_KICK, 0, W6_ATK A, W6_DEF D, F, 1, 1, 1.0, 0, 0, NULL}, TOP, {10, 20, 30}, N, 200}
+#define W6_COUNT_AXEL(ID, A, D, F, TOP, N) {{ID, W6_TRIPLE_AXEL, 0, W6_ATK A, W6_DEF D, F, 1, 0, 0.5, 0, 0, NULL}, TOP, {20, 40, 60}, N, 200}
     static const struct { hns_wave4_case c; const char* top; int powers[3]; int counts; int hp; } cases[] = {
         {{"w6_triple_kick", W6_TRIPLE_KICK, 0, W6_ATK, W6_DEF, "", 1, 1, 1.0, 0, 0, NULL}, W6_PER_STRIKE, {10, 20, 30}, 3, 200},
         {{"w6_triple_kick_crit", W6_TRIPLE_KICK, 1, W6_ATK, W6_DEF, "", 1, 1, 1.0, 0, 0, NULL}, W6_PER_STRIKE, {10, 20, 30}, 3, 200},
@@ -5120,6 +5153,27 @@ static void check_hns_wave6_growing_strikes(void) {
         {{"w6_triple_axel", W6_TRIPLE_AXEL, 0, W6_ATK, W6_DEF, "", 1, 0, 0.5, 0, 0, NULL}, W6_PER_STRIKE, {20, 40, 60}, 3, 200},
         {{"w6_triple_axel_technician", W6_TRIPLE_AXEL, 0, W6_ATK W6_TECHNICIAN, W6_DEF, "", 1, 0, 0.5, 0, 0, NULL}, W6_PER_STRIKE, {30, 60, 90}, 3, 200},
         {{"w6_triple_kick_skill_link", W6_TRIPLE_KICK, 0, W6_ATK W6_SKILL_LINK, W6_DEF, "", 1, 1, 1.0, 0, 0, NULL}, W6_TOP("SKILL_LINK", "[3]"), {10, 20, 30}, 1, 200},
+        W6_COUNT_KICK("w6_triple_kick_no_guard", W6_NO_GUARD, "", "", W6_SURE, 1),
+        W6_COUNT_AXEL("w6_triple_axel_no_guard", W6_NO_GUARD, "", "", W6_SURE, 1),
+        W6_COUNT_KICK("w6_triple_kick_gravity", "", "", W6_GRAVITY, W6_SURE, 1),
+        W6_COUNT_AXEL("w6_triple_axel_gravity", "", "", W6_GRAVITY, W6_SURE, 1),
+        /* Gravity: stage -1 is 67 x 5/3 = 111, stage -2 is 54 x 5/3 = 90. */
+        W6_COUNT_KICK("w6_triple_kick_gravity_accuracy_down_1", W6_STAGES("-1", "0"), "", W6_GRAVITY, W6_SURE, 1),
+        W6_COUNT_KICK("w6_triple_kick_gravity_accuracy_down_2", W6_STAGES("-2", "0"), "", W6_GRAVITY, W6_PER_STRIKE, 3),
+        W6_COUNT_AXEL("w6_triple_axel_gravity_evasion_up_2", "", W6_STAGES("0", "2"), W6_GRAVITY, W6_PER_STRIKE, 3),
+        /* Without Gravity: stage +1 is 119; Wide Lens 99; Micle Berry 108; Sweet Scent lowers evasion by two. */
+        W6_COUNT_KICK("w6_triple_kick_accuracy_up_1", W6_STAGES("1", "0"), "", "", W6_SURE, 1),
+        W6_COUNT_KICK("w6_triple_kick_sweet_scent", "", W6_STAGES("0", "-2"), "", W6_SURE, 1),
+        W6_COUNT_KICK("w6_triple_kick_wide_lens", W6_LENS("474", "HOLD_EFFECT_WIDE_LENS"), "", "", W6_PER_STRIKE, 3),
+        W6_COUNT_KICK("w6_triple_kick_micle_berry", "\"hnsUsedMicleBerry\":true,", "", "", W6_SURE, 1),
+        W6_COUNT_KICK("w6_triple_kick_zoom_lens_gravity", W6_LENS("482", "HOLD_EFFECT_ZOOM_LENS"), "", W6_GRAVITY, W6_SURE, 1),
+        /* Keen Eye and Foresight ignore the target's evasion stage. */
+        W6_COUNT_KICK("w6_triple_kick_keen_eye", W4_ABILITY("51", "Keen Eye") W6_STAGES("1", "0"), W6_STAGES("0", "3"), "", W6_SURE, 1),
+        W6_COUNT_KICK("w6_triple_kick_foresight", W6_STAGES("1", "0"), "\"hnsForesight\":true," W6_STAGES("0", "3"), "", W6_SURE, 1),
+        /* CanMoveSkipAccuracyCalc: Lock-On or Mind Reader, Glaive Rush, Telekinesis, whatever the stages. */
+        W6_COUNT_KICK("w6_triple_kick_lock_on", "\"hnsSureHitOnDefender\":true," W6_STAGES("-6", "0"), "", "", W6_SURE, 1),
+        W6_COUNT_AXEL("w6_triple_axel_glaive_rush", "", "\"hnsGlaiveRush\":true,", "", W6_SURE, 1),
+        W6_COUNT_AXEL("w6_triple_axel_telekinesis", "", "\"hnsTelekinesis\":true,", "", W6_SURE, 1),
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         long strikes[3][ROLL_COUNT];
@@ -5157,6 +5211,28 @@ static void check_hns_wave6_growing_strikes(void) {
     static const struct { hns_wave4_case c; const char* top; } refused[] = {
         {{"w6_triple_kick_fixed_count_claim", W6_TRIPLE_KICK, 0, W6_ATK, W6_DEF, "", -1, 1, 1.0, 0, 0, NULL}, W6_TOP("SKILL_LINK", "[3]")},
         {{"w6_triple_kick_wrong_counts", W6_TRIPLE_KICK, 0, W6_ATK, W6_DEF, "", -1, 1, 1.0, 0, 0, NULL}, W6_TOP("ACCURACY_PER_STRIKE", "[3]")},
+        {{"w6_triple_kick_no_guard_per_strike", W6_TRIPLE_KICK, 0, W6_ATK W6_NO_GUARD, W6_DEF, "", -1, 1, 1.0, 0, 0, NULL}, W6_PER_STRIKE},
+        {{"w6_triple_axel_no_guard_per_strike", W6_TRIPLE_AXEL, 0, W6_ATK W6_NO_GUARD, W6_DEF, "", -1, 0, 0.5, 0, 0, NULL}, W6_PER_STRIKE},
+        {{"w6_triple_kick_gravity_per_strike", W6_TRIPLE_KICK, 0, W6_ATK, W6_DEF, W6_GRAVITY, -1, 1, 1.0, 0, 0, NULL}, W6_PER_STRIKE},
+        {{"w6_triple_axel_gravity_per_strike", W6_TRIPLE_AXEL, 0, W6_ATK, W6_DEF, W6_GRAVITY, -1, 0, 0.5, 0, 0, NULL}, W6_PER_STRIKE},
+        {{"w6_triple_kick_neutral_sure_claim", W6_TRIPLE_KICK, 0, W6_ATK, W6_DEF, "", -1, 1, 1.0, 0, 0, NULL}, W6_SURE},
+        /* Zoom Lens is 90 or 108 depending on turn order, so neither claim is proven. */
+        {{"w6_triple_kick_zoom_lens", W6_TRIPLE_KICK, 0, W6_ATK W6_LENS("482", "HOLD_EFFECT_ZOOM_LENS"), W6_DEF, "", -1, 1, 1.0, 0, 0, NULL}, W6_PER_STRIKE},
+        {{"w6_triple_kick_zoom_lens_sure", W6_TRIPLE_KICK, 0, W6_ATK W6_LENS("482", "HOLD_EFFECT_ZOOM_LENS"), W6_DEF, "", -1, 1, 1.0, 0, 0, NULL}, W6_SURE},
+        {{"w6_triple_kick_compound_eyes", W6_TRIPLE_KICK, 0, W6_ATK W4_ABILITY("14", "Compound Eyes"), W6_DEF, "", -1, 1, 1.0, 0, 0, NULL}, W6_PER_STRIKE},
+        {{"w6_triple_kick_victory_star", W6_TRIPLE_KICK, 0, W6_ATK W4_ABILITY("162", "Victory Star"), W6_DEF, "", -1, 1, 1.0, 0, 0, NULL}, W6_PER_STRIKE},
+        /* The reviewed stable list does not admit the ability on the target's side. */
+        {{"w6_triple_kick_into_no_guard", W6_TRIPLE_KICK, 0, W6_ATK, W6_DEF W6_NO_GUARD, "", -1, 1, 1.0, 0, 0, NULL}, W6_PER_STRIKE},
+        /* Hustle at stage +1 is 119 x 80% = 95, so it can still miss. */
+        {{"w6_triple_kick_hustle_sure_claim", W6_TRIPLE_KICK, 0, W6_ATK W4_ABILITY("55", "Hustle") W6_STAGES("1", "0"), W6_DEF, "", -1, 1, 1.0, 0, 0, NULL}, W6_SURE},
+        {{"w6_triple_kick_fog", W6_TRIPLE_KICK, 0, W6_ATK, W6_DEF, ",\"hnsWeatherWord\":256", -1, 1, 1.0, 0, 0, NULL}, W6_PER_STRIKE},
+        /* An unread accuracy operand never becomes a one-hit minimum. */
+        {{"w6_triple_kick_unread_lock_on", W6_TRIPLE_KICK, 0, W6_ATK "\"hnsSureHitOnDefender\":null,", W6_DEF, "", -1, 1, 1.0, 0, 0, NULL}, W6_PER_STRIKE},
+        {{"w6_triple_kick_unread_micle", W6_TRIPLE_KICK, 0, W6_ATK "\"hnsUsedMicleBerry\":null,", W6_DEF, "", -1, 1, 1.0, 0, 0, NULL}, W6_PER_STRIKE},
+        {{"w6_triple_kick_unread_glaive_rush", W6_TRIPLE_KICK, 0, W6_ATK, W6_DEF "\"hnsGlaiveRush\":null,", "", -1, 1, 1.0, 0, 0, NULL}, W6_PER_STRIKE},
+        {{"w6_triple_kick_unread_telekinesis", W6_TRIPLE_KICK, 0, W6_ATK, W6_DEF "\"hnsTelekinesis\":null,", "", -1, 1, 1.0, 0, 0, NULL}, W6_PER_STRIKE},
+        {{"w6_triple_kick_unread_stages", W6_TRIPLE_KICK, 0, W6_ATK "\"statStages\":null,", W6_DEF, "", -1, 1, 1.0, 0, 0, NULL}, W6_PER_STRIKE},
+        {{"w6_triple_kick_unread_weather", W6_TRIPLE_KICK, 0, W6_ATK, W6_DEF, ",\"hnsWeatherWord\":null", -1, 1, 1.0, 0, 0, NULL}, W6_PER_STRIKE},
         {{"w6_triple_kick_no_authority", W6_TRIPLE_KICK, 0, "", "", "", -1, 1, 1.0, 0, 0, NULL}, ""},
         {{"w6_triple_kick_wrong_power", W6_GROWING("167", "Triple Kick", "20", "Fighting"), 0, W6_ATK, W6_DEF, "", -1, 1, 1.0, 0, 0, NULL}, W6_PER_STRIKE},
         {{"w6_triple_kick_beak_blast", W6_TRIPLE_KICK, 0, W6_ATK, W6_DEF "\"hnsChosenMove\":653,", "", -1, 1, 1.0, 0, 0, NULL}, W6_PER_STRIKE},

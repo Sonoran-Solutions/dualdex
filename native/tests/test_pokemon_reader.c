@@ -7225,11 +7225,13 @@ static void test_hns_move_power_operands(void) {
     TEST_ASSERT(read_battler_state(&fx, BATTLER_ROLE_PLAYER, &st), "neutral read succeeds");
     TEST_ASSERT(st.friendship_observed && st.moves_observed && st.move_counters_observed &&
                 st.times_got_hit_observed && st.stomping_tantrum_timer_observed &&
-                st.retaliate_timer_observed && st.echoed_voice_counter_observed,
+                st.retaliate_timer_observed && st.echoed_voice_counter_observed &&
+                st.sure_hit_target_observed && st.used_micle_berry_observed,
                 "a complete battle observes every operand group");
     TEST_ASSERT(st.volatile_stockpile_counter == 0 && st.volatile_fury_cutter_counter == 0 &&
                 st.times_got_hit == 0 && st.stomping_tantrum_timer == 0 && st.retaliate_timer == 0 &&
-                st.echoed_voice_counter == 0, "a fresh battle observes zero counters");
+                st.echoed_voice_counter == 0 && st.volatile_battler_with_sure_hit == 0 && !st.used_micle_berry,
+                "a fresh battle observes zero counters");
 
     /* Plain members: the player's words never leak into the opponent's observation. */
     const uint16_t moves[4] = { 376, 216, 218, 934 };
@@ -7267,6 +7269,27 @@ static void test_hns_move_power_operands(void) {
                                   HNS_LIVE_BP_VOLATILE_STOCKPILE_COUNTER_WIDTH, 4);
     TEST_ASSERT(read_battler_state(&fx, BATTLER_ROLE_PLAYER, &st) && !st.move_counters_observed,
                 "a fourth stockpile is not a state the engine produces");
+
+    /* Lock-On stores the target's battler index + 1; five battlers do not exist. */
+    for (uint32_t v = 0; v <= 5; v++) {
+        hns_battle_set_volatile_field(&fx, 0, HNS_LIVE_BP_VOLATILE_BATTLER_WITH_SURE_HIT_BIT,
+                                      HNS_LIVE_BP_VOLATILE_BATTLER_WITH_SURE_HIT_WIDTH, v);
+        TEST_ASSERT(read_battler_state(&fx, BATTLER_ROLE_PLAYER, &st) && st.sure_hit_target_observed == (v <= 4) &&
+                    st.volatile_battler_with_sure_hit == (v <= 4 ? v : 0), "the sure-hit target is exact and bounded");
+        TEST_ASSERT(read_battler_state(&fx, BATTLER_ROLE_OPPONENT, &st) && st.sure_hit_target_observed &&
+                    st.volatile_battler_with_sure_hit == 0, "the target does not inherit the user's Lock-On");
+    }
+    hns_battle_set_volatile_field(&fx, 0, HNS_LIVE_BP_VOLATILE_BATTLER_WITH_SURE_HIT_BIT,
+                                  HNS_LIVE_BP_VOLATILE_BATTLER_WITH_SURE_HIT_WIDTH, 0);
+
+    /* usedMicleBerry shares its byte with stompingTantrumTimer. */
+    uint8_t* micle = bs + cfg->battle_struct_battler_state_offset + HNS_LIVE_BATTLER_STATE_USED_MICLE_BERRY_BIT / 8;
+    *micle = (uint8_t)(1u << (HNS_LIVE_BATTLER_STATE_USED_MICLE_BERRY_BIT % 8));
+    TEST_ASSERT(read_battler_state(&fx, BATTLER_ROLE_PLAYER, &st) && st.used_micle_berry_observed && st.used_micle_berry &&
+                st.stomping_tantrum_timer == 0, "usedMicleBerry is its own bit");
+    TEST_ASSERT(read_battler_state(&fx, BATTLER_ROLE_OPPONENT, &st) && st.used_micle_berry_observed && !st.used_micle_berry,
+                "usedMicleBerry belongs to one battler");
+    *micle = 0;
 
     /* timesGotHit crosses a byte boundary and belongs to the party member, not the battler. */
     uint8_t* entry = bs + cfg->battle_struct_party_state_offset;
@@ -7310,7 +7333,8 @@ static void test_hns_move_power_operands(void) {
         write32_le_t(gba.ewram + cfg->battle_struct_ptr_offset, bad_pointers[i]);
         TEST_ASSERT(read_battler_state(&fx, BATTLER_ROLE_PLAYER, &st), "bad struct pointer degrades");
         TEST_ASSERT(!st.times_got_hit_observed && !st.stomping_tantrum_timer_observed &&
-                    !st.echoed_voice_counter_observed && st.friendship_observed,
+                    !st.echoed_voice_counter_observed && !st.used_micle_berry_observed && !st.used_micle_berry &&
+                    st.friendship_observed && st.sure_hit_target_observed,
                     "an unread struct is never a zero counter");
     }
     write32_le_t(gba.ewram + cfg->battle_struct_ptr_offset, bs_base);
@@ -7325,7 +7349,8 @@ static void test_hns_move_power_operands(void) {
     hns_battle_set_in_battle(&fx, false);
     memset(&st, 0, sizeof(st));
     TEST_ASSERT(!read_battler_state(&fx, BATTLER_ROLE_PLAYER, &st) && !st.friendship_observed &&
-                !st.moves_observed && !st.move_counters_observed && !st.retaliate_timer_observed,
+                !st.moves_observed && !st.move_counters_observed && !st.retaliate_timer_observed &&
+                !st.sure_hit_target_observed && !st.used_micle_berry_observed,
                 "battle teardown publishes no move-power operand");
     g_tests_passed++;
 }

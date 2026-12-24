@@ -73,7 +73,7 @@ Verified against pinned `pokehns-expansion` `Release-v2.0.5` (`1f42b74dff0e9fe94
 - **`FIXED_SINGLE_HIT_LIVE_CONDITION` (+12):** `Dream Eater` (138), `Snore` (173), `Return` (216), `Frustration` (218), `Hidden Power` (237), `Weather Ball` (311), `Trump Card` (376), `Punishment` (386), `Sky Drop` (507), `Burn Up` (645), `Raging Bull` (801), `Double Shock` (818). Return, Frustration and Trump Card read friendship and PP only from the slot-matched `gBattleMons` attacker (`friendship`, `moves`, `pp`; Trump Card PP `1..8`), never from a party record or a caller, and refuse without them or while the user is transformed. When Wave 4 shipped the native tuple did not carry those fields, so the three moves refused in the app; Wave 6 (section 8) added them. Hidden Power reads IVs only from the parsed party record whose slot and personality match the observed battler, never from a caller-assembled request, and refuses without that match. `Weather Ball` follows observed rain and sun; sandstorm and hail refuse at the existing live-weather gate, as for every move. `Burn Up` does not make contact.
 - **`FIXED_SINGLE_HIT_SITUATIONAL` (+3):** `Future Sight` (248), `Focus Punch` (264), `Doom Desire` (353), each with a `damageScope` caveat. `@smogon/calc` forces the two delayed moves to the typeless `???` type in Gen <= 4 regardless of overrides; `entry.js` restores the pinned type for H&S so STAB, effectiveness and immunities apply.
 - **Caveated survival mechanics:** when a move reads the opponent's item or ability (`Knock Off`, the always-crit moves), a caveated identity such as a full-HP `Focus Sash` or `Sturdy` stays in the request with its caveat instead of being neutralized. A caveated identity that would also change the engine's hit refuses.
-- **Doubles:** the fixed-damage family and the selected-target members of `FIXED_SINGLE_HIT_POST_DAMAGE_EFFECT` now also run in Doubles, only with the complete bound four-battler packet and `targetCount == 1`. QuickJS validates the whole `hnsDoubles` packet before any early return, and rejects one attached to a Singles request. Partner species must be below 1573, and `fieldAbilities` must be exactly the effective abilities of the living battlers. An ordinary move may instead carry the abridged list the frozen oracle corpus uses, which holds only Cloud Nine, Air Lock and the aura abilities. `Twister` (spread) and `Uproar` (random target) stay Singles-only, as does every other post-beta family.
+- **Doubles:** the fixed-damage family and the selected-target members of `FIXED_SINGLE_HIT_POST_DAMAGE_EFFECT` admitted before Wave 6 now also run in Doubles, only with the complete bound four-battler packet and `targetCount == 1`. QuickJS validates the whole `hnsDoubles` packet before any early return, and rejects one attached to a Singles request. Partner species must be below 1573, and `fieldAbilities` must be exactly the effective abilities of the living battlers. An ordinary move may instead carry the abridged list the frozen oracle corpus uses, which holds only Cloud Nine, Air Lock and the aura abilities. `Twister` (spread) and `Uproar` (random target) stay Singles-only, as does every other post-beta family.
 - **Abilities:** `Surge Surfer` (207) follows the other speed abilities: irrelevant to a hit unless the attacker has Analytic. Analytic never boosts `EFFECT_FUTURE_SIGHT`, so `Future Sight` and `Doom Desire` do not depend on turn order. The remaining Life Orb, Gem, Scrappy, Sturdy, Swarm, Technician and Sheer Force census blockers were side effects of an unmodelled move and clear with it.
 - **Still refused after Wave 4 (admitted in Wave 6, section 8):** `Retaliate` (514), `Stomping Tantrum` (661), `Lash Out` (736) and `Temper Flare` (843), because the runtime reader does not observe `retaliateTimer`, `stompingTantrumTimer` or `lashOutAffected`. Truant's loafing state and Analytic's action order are also unobserved.
 
@@ -126,22 +126,26 @@ Verified against pinned `pokehns-expansion` `Release-v2.0.5` (`1f42b74dff0e9fe94
 |---|---|---|
 | `FIXED_SINGLE_HIT_LIVE_CONDITION` (+7) | `Fury Cutter` (210) | `min(160, 40 << furyCutterCounter)`; `src/battle_util.c:6257` |
 | | `Spit Up` (255) | `100 * stockpileCounter`; fails at 0, shown as an exact zero; `src/battle_util.c:6380`, `src/battle_move_resolution.c:1225` |
-| | `Echoed Voice` (497) | `min(200, 40 + 40 * echoedVoiceCounter)`; `src/battle_util.c:6475` |
-| | `Rage Fist` (815) | `min(350, 50 + 50 * timesGotHit)`, with a caveat that another hit before it moves adds 50; `src/battle_util.c:6546` |
+| | `Echoed Voice` (497) | `min(200, 40 + 40 * echoedVoiceCounter)`; the counter is battle-wide, so it refuses unless both battlers' reads are present and equal; `src/battle_util.c:6475` |
+| | `Rage Fist` (815) | `min(350, 50 + 50 * timesGotHit)`, with a caveat that another hit before it moves adds 50, or, from 6 hits on, that it is already at the 350 BP cap; `src/battle_util.c:6546` |
 | | `Retaliate` (514) | x2.0 base-power modifier while the user's own `retaliateTimer == 1`; `src/battle_util.c:6598` |
 | | `Stomping Tantrum` (661), `Temper Flare` (843) | x2.0 base-power modifier while `stompingTantrumTimer == 1`; `src/battle_util.c:6610` |
 | `FIXED_SINGLE_HIT_RANDOM_POWER` (+2, new) | `Magnitude` (222) | 10/30/50/70/90/110/150 at 5/10/20/30/20/10/5%; Grassy Terrain halves it; `src/battle_move_resolution.c:4281`, `src/battle_util.c:6614` |
 | | `Present` (217) | 40/80/120 at 102/76/26 of 256; the other 52 heal the target and are left out of the rolls, as the caveat says; `src/battle_move_resolution.c:1239` |
 | `ESCALATING_THREE_HIT` (+2, new) | `Triple Kick` (167), `Triple Axel` (741) | strikes at 1x, 2x and 3x the source power (10 and 20); `src/battle_util.c:6377` |
-| `FIXED_SINGLE_HIT_POST_DAMAGE_EFFECT` (+2) | `Thief` (168), `Chloroblast` (763) | ordinary 60 and 150 BP hits; the item theft and the self-damage come after the damage; `src/battle_move_resolution.c:3077`, `:2975` |
+| `FIXED_SINGLE_HIT_POST_DAMAGE_EFFECT` (+2) | `Thief` (168), `Chloroblast` (763) | ordinary 60 and 150 BP hits; the item theft and the self-damage come after the damage. Singles-only: Kotlin and QuickJS both leave these two out of this family's Doubles extension (section 6); `src/battle_move_resolution.c:3077`, `:2975` |
 | `FIXED_SINGLE_HIT_SITUATIONAL` (+1) | `Lash Out` (736) | undoubled 75 BP with a caveat: `lashOutAffected` is cleared before every menu; `src/battle_util.c:6505`, `src/battle_main.c:5336` |
 | Item-dependent (+4, `HnsItemDependentMoveAuthority`) | `Poltergeist` (737) | 110 BP; exact zero into an empty item slot. It reads the raw item, so Embargo and Klutz do not matter; `src/battle_move_resolution.c:1301` |
 | | `Judgment` (449), `Techno Blast` (546), `Multi-Attack` (672) | Normal, or the type of an effective Plate, Drive or Memory; `src/battle_main.c:6284` |
 
+- **Operand checks:** QuickJS requires the raw item and its Plate type and boost to match the pinned table, and requires the raw field word for `Magnitude`; a missing or altered value refuses.
 - **Random power** shows every tier's 16 rolls repeated by its weight, so the list is the exact distribution of the damaging results, not a sample. `movePower` reports only the likeliest tier.
-- **Growing strikes** list each strike's own rolls. Every strike rolls accuracy again (`src/battle_script_commands.c:1094`), so the totals cover 1, 2 or 3 strikes; Skill Link or Loaded Dice makes it 3. `CalcAuthorizedExecution` recomputes the totals from the strikes and hides an answer that does not add up.
+- **Growing strikes** list each strike's own rolls. Every strike rolls accuracy again (`src/battle_script_commands.c:1094`), so the totals cover 1, 2 or 3 strikes only when a strike can miss. `CalcAuthorizedExecution` recomputes the totals from the strikes and hides an answer that does not add up.
+  - *Always 3 strikes:* Skill Link, Loaded Dice, No Guard, Lock-On or Mind Reader on this target, the target's Glaive Rush or Telekinesis (`src/battle_util.c:10384`), or a total accuracy of at least 100. The total is computed from both moves' 90% in the pinned integer order (`src/battle_util.c:10475`): accuracy and evasion stages, Foresight, Miracle Eye, Keen Eye, Hustle, Wide Lens, Zoom Lens, a used Micle Berry and Gravity. Gravity at neutral stages gives 150, so it shows 3 strikes.
+  - *Refused:* any of those operands unread; fog; an ability or evasion item whose accuracy effect is not modelled; and Zoom Lens when turn order decides whether a strike can miss. No Guard on the target, Compound Eyes and Victory Star also refuse, because the multi-strike ability check does not accept them.
+  - Kotlin and QuickJS each work this out, and QuickJS rejects a request that claims other counts.
 - **Timers:** both timers are lowered at the end of the turn (`src/battle_main.c:4214`), so 1 is the only doubling value at a menu. An observed 2 refuses.
-- **Moves that fail:** `Natural Gift` and `Fling` with no item, or under Klutz, Embargo or Magic Room, now show an exact zero and the reason (`src/battle_move_resolution.c:1232`, `src/battle_util.c:9268`). They used to refuse. An unread item, or an item outside the pinned tables such as a non-berry for Natural Gift, still refuses. The move tile reads `No damage` instead of `Damage n/a` for a calculated zero.
+- **Moves that fail:** `Natural Gift` and `Fling` with no item, or under Klutz, Embargo or Magic Room, now show an exact zero and the reason (`src/battle_move_resolution.c:1232`, `src/battle_util.c:9268`). They used to refuse. A suppressed `Natural Gift` still reports its berry's type, because the type comes from the raw item (`src/battle_main.c:6327`). An unread item, or an item outside the pinned tables such as a non-berry for Natural Gift, still refuses. The move tile reads `No damage` instead of `Damage n/a` for a calculated zero.
 
 ### Hold effects between strikes
 
@@ -151,7 +155,7 @@ Verified against pinned `pokehns-expansion` `Release-v2.0.5` (`1f42b74dff0e9fe94
 
 ### Native reader
 
-`nativeReadBattlerRuntimeState` grows from 182 to 204 words; indexes 0..181 are unchanged. Offsets are compiled from the pinned headers by `generate_hns_live_battle_layout.py`. Each group has its own observed flag, and a failed read or an impossible value stays unread, never zero.
+`nativeReadBattlerRuntimeState` grows from 182 to 208 words; indexes 0..181 are unchanged. Offsets are compiled from the pinned headers by `generate_hns_live_battle_layout.py`. Each group has its own observed flag, and a failed read or an impossible value stays unread, never zero.
 
 | Tuple index | Field | Location | Accepted values |
 |---|---|---|---|
@@ -162,6 +166,8 @@ Verified against pinned `pokehns-expansion` `Release-v2.0.5` (`1f42b74dff0e9fe94
 | 198, 199 | `BattlerState.stompingTantrumTimer` | bit 44, width 2 (`include/battle.h:498`) | 0..2 |
 | 200, 201 | `gSideTimers[own side].retaliateTimer` | bit 152 (`include/battle.h:148`) | 0..2 |
 | 202, 203 | `BattleStruct.echoedVoiceCounter` | bit 7889, width 3 (`include/battle.h:704`) | 0..4 |
+| 204, 205 | `volatiles.battlerWithSureHit` (Lock-On target, index + 1) | bit 244, width 3 (`include/constants/battle.h:257`) | 0..4 |
+| 206, 207 | `BattlerState.usedMicleBerry` | bit 42, width 1 (`include/battle.h:496`) | 0..1 |
 
 The first two rows are what `Return`, `Frustration` and `Trump Card` were missing, so those three Wave 4 moves now calculate in the app. The reader is tested against synthetic memory only; none of these fields has been checked against a running game.
 
@@ -203,11 +209,11 @@ Exactly 202 requests changed tier, all from refused to `FULLY_MODELLED`, all Sin
 
 ### Evidence
 
-- `tools/hns-damage-oracle/move_power_evidence.py` lifts the power, modifier, random-roll and failure code verbatim from the pinned source, compiles and runs it, and compares the shipped bundle with the result: 70 cases match exactly, including every counter value, all 100 Magnitude rolls and all 256 Present rolls, and 21 unproven or malformed requests refuse. The rolls after base power use the reference arithmetic of the frozen corpus. The item-typed moves are outside this file and rest on `HnsPostBetaWave6Test` and the `w6_*` cases.
+- `tools/hns-damage-oracle/move_power_evidence.py` lifts the power, modifier, random-roll and failure code verbatim from the pinned source, compiles and runs it, and compares the shipped bundle with the result: 730 cases match exactly, including every counter value, all 100 Magnitude rolls, all 256 Present rolls and `Fling` with every catalogue item, and 274 unproven or malformed requests refuse. `Fling` runs the pinned `CanFling`, `CanBattlerGetOrLoseItem` and `GetFlingPowerFromItemId` over all 901 item IDs. The rolls after base power use the reference arithmetic of the frozen corpus. The item-typed moves are outside this file and rest on `HnsPostBetaWave6Test` and the `w6_*` cases.
 - `HnsPostBetaWave6Test` runs boundary -> serializer -> shipped bundle, including the native tuple and every catalogue item on both sides of a multi-strike move. `BattleHnsWave4PresentationTest` covers the Battle tab.
 - `test_hns_move_power_operands` in `native/tests/test_pokemon_reader.c` covers the reader, and the `w6_*` cases in `native/tests/test_js_calc.c` cover the engine.
 - `./ci.sh source-check` re-derives the layout, item operands, hold-effect lists, trainer inventory and executed-C evidence from the pinned checkout.
-- The older slice reports compare the trainer inventory with earlier commits. `report_move_coverage.load_inventory()` drops only the two added fields, `ivs` and `friendship`, before that comparison; every other field must still match.
+- The older slice reports compare the trainer inventory with earlier commits. `report_move_coverage.load_inventory()` drops only the two added fields, `ivs` and `friendship`, and only from the entries of a trainer's `party`; the same names anywhere else, and every other field, must still match.
 
 ## 9. Verification & Integration Note
 

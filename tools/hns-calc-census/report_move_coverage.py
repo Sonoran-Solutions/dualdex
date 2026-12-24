@@ -22,14 +22,17 @@ def load_inventory():
     """The current inventory as the slice-era reports recorded it.
 
     Wave 6 added each party member's `ivs` and `friendship`. The historical reports compare the
-    inventory with older commits, so only those two additive fields are removed here; every other
-    byte of the record must still match exactly.
+    inventory with older commits, so only those two additive fields are removed, and only from
+    `trainers[].party[]`; every other byte of the record must still match exactly.
     """
-    def slice_era(entry):
-        entry.pop('ivs', None)
-        entry.pop('friendship', None)
-        return entry
-    return json.loads((ROOT / INVENTORY).read_text(), object_hook=slice_era)
+    return slice_era(json.loads((ROOT / INVENTORY).read_text()))
+
+
+def slice_era(inventory):
+    for trainer in inventory['trainers']:
+        for member in trainer['party']:
+            del member['ivs'], member['friendship']
+    return inventory
 
 
 def report(before, after, inventory, metadata, selected_effect="EFFECT_RECOIL", starting_sha=START, selected_moves=None):

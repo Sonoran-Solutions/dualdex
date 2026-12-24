@@ -1121,6 +1121,11 @@ typedef struct {
     uint8_t  retaliate_timer;          // 0..2 for this battler's own side; tests == 1
     bool     echoed_voice_counter_observed;
     uint8_t  echoed_voice_counter;     // 0..4, battle-global
+    // Accuracy operands of the moves that roll accuracy on every strike.
+    bool     sure_hit_target_observed;
+    uint8_t  volatile_battler_with_sure_hit; // 0 = none, else target battler index + 1 (Lock-On, Mind Reader)
+    bool     used_micle_berry_observed;
+    bool     used_micle_berry;
     uint16_t analytic_current_move;
     bool     contact_reaction_state_observed;
     uint16_t chosen_move;

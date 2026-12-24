@@ -197,7 +197,7 @@ internal fun parseCalcResponseJson(
         // A conditional move keeps its assumptions even if the engine omitted them.
         damageScope = hnsMoveId?.let { id ->
             resObj.optNullableString("damageScope")?.takeIf { it.isNotBlank() }
-                ?: HnsPostBetaMoveAuthority.damageScopeCaveat(id)
+                ?: HnsPostBetaMoveAuthority.damageScopeCaveat(id, request.hnsLiveBattleState?.attackerTimesGotHit)
         },
         repeatedStrike = sequence,
         minDamage = resObj.optInt("minDamage", 0),
@@ -375,6 +375,10 @@ internal fun buildCalcRequestJson(request: DamageCalculationRequest): String =
                 live.attackerGimmick?.let { put("hnsActiveGimmick", it) }
                 live.attackerSelectedGimmick?.let { put("hnsSelectedGimmick", it) }
                 live.attackerAteBerry?.let { put("hnsAttackerAteBerry", it) }
+                if (HnsRepeatedStrikeCountAuthority.isEscalatingMove(pinnedHnsMove?.id)) {
+                    live.attackerSureHitOnDefender?.let { put("hnsSureHitOnDefender", it) }
+                    live.attackerUsedMicleBerry?.let { put("hnsUsedMicleBerry", it) }
+                }
                 when (pinnedHnsMove?.id) {
                     HnsPostBetaMoveAuthority.MOVE_RETALIATE ->
                         live.attackerRetaliateTimer?.let { put("hnsRetaliateTimer", it) }
@@ -499,6 +503,12 @@ internal fun buildCalcRequestJson(request: DamageCalculationRequest): String =
                 }
                 live.defenderStatus1?.let { put("status1", it) }
                 live.defenderPersistentVolatiles?.let { put("hnsSubstitute", it.substitute); put("hnsEndured", it.endured) }
+                if (HnsRepeatedStrikeCountAuthority.isEscalatingMove(pinnedHnsMove?.id)) {
+                    live.defenderGlaiveRush?.let { put("hnsGlaiveRush", it) }
+                    live.defenderPersistentVolatiles?.let {
+                        put("hnsForesight", it.foresight); put("hnsMiracleEye", it.miracleEye); put("hnsTelekinesis", it.telekinesis)
+                    }
+                }
                 request.defender.abilityId?.let { put("hnsEffectiveAbilityId", it) }
                 live.defenderSpeciesId?.let { put("hnsSpeciesId", it) }
                 live.defenderNeutralizingGas?.let { put("hnsNeutralizingGas", it) }

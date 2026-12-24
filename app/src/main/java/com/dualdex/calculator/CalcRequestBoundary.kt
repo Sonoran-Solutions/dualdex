@@ -867,7 +867,12 @@ object CalcRequestBoundary {
             attackerTimesGotHit = attackerRuntime?.timesGotHit,
             attackerStompingTantrumTimer = attackerRuntime?.stompingTantrumTimer,
             attackerRetaliateTimer = attackerRuntime?.retaliateTimer,
-            echoedVoiceCounter = attackerRuntime?.echoedVoiceCounter,
+            echoedVoiceCounter = attackerRuntime?.echoedVoiceCounter
+                ?.takeIf { it == defenderRuntime?.echoedVoiceCounter }, // battle-global: a disagreement is a torn read
+            attackerSureHitOnDefender = attackerRuntime?.battlerWithSureHit?.let { target ->
+                defenderRuntime?.battlerIndex?.let { target == it + 1 }
+            },
+            attackerUsedMicleBerry = attackerRuntime?.usedMicleBerry,
             attackerSupremeOverlordCounter = attackerRuntime?.takeIf { it.supremeOverlordCounterObserved }?.supremeOverlordCounter,
             attackerNeutralizingGas = attackerRuntime?.takeIf { it.groupDVolatilesObserved }?.volatileNeutralizingGas,
             defenderNeutralizingGas = defenderRuntime?.takeIf { it.groupDVolatilesObserved }?.volatileNeutralizingGas,

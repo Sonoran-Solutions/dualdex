@@ -3556,11 +3556,11 @@ Full record: [HNS_POST_BETA_CALC_SLICE.md](HNS_POST_BETA_CALC_SLICE.md) section 
 
 | Mechanic | Now | Required observed operands |
 |---|---|---|
-| Fury Cutter, Spit Up, Echoed Voice, Rage Fist | exact power from the counter | that counter, untransformed user |
+| Fury Cutter, Spit Up, Echoed Voice, Rage Fist | exact power from the counter | that counter, untransformed user; for Echoed Voice, equal reads from both battlers |
 | Retaliate, Stomping Tantrum, Temper Flare | doubled while the timer is 1 | that timer, 0 or 1 |
 | Return, Frustration, Trump Card | now calculate in the app | friendship, or moves and PP |
 | Magnitude, Present | every power tier at its exact weight; Present's healing result excluded and stated | none beyond the ordinary hit |
-| Triple Kick, Triple Axel | rolls per strike, totals for 1 to 3 strikes | as for multi-strike moves |
+| Triple Kick, Triple Axel | rolls per strike; totals for 1 to 3 strikes, or for 3 only when no strike can miss | as for multi-strike moves, plus every accuracy operand |
 | Poltergeist, Judgment, Techno Blast, Multi-Attack | power or type from the held item | the item read in battle |
 | Natural Gift, Fling without a usable item | exact zero with the reason | the item read in battle |
 | Thief, Chloroblast, Lash Out | ordinary hit; Lash Out undoubled and caveated | none beyond the ordinary hit |

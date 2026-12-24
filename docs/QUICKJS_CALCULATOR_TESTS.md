@@ -302,7 +302,7 @@ functions do not cover type effectiveness; those four cases assert the expected 
 | Check | Expected values come from |
 |---|---|
 | `w6_*` in `native/tests/test_js_calc.c` | hand-derived powers, types, weights and failure reasons; forged, unread and out-of-domain operands must refuse |
-| `move_power_evidence.py check` | the pinned power, modifier, random-roll and failure code, lifted verbatim, compiled on the host and executed. The rolls after base power use the reference arithmetic of the frozen corpus |
+| `move_power_evidence.py check` | the pinned power, modifier, random-roll, `Fling` item and failure code, lifted verbatim, compiled on the host and executed. The rolls after base power use the reference arithmetic of the frozen corpus |
 
 Regenerate with `python3 tools/hns-damage-oracle/move_power_evidence.py generate --upstream-dir <pinned checkout>`.
 

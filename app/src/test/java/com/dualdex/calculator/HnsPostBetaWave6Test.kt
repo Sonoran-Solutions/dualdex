@@ -111,23 +111,44 @@ class HnsPostBetaWave6Test {
     @Test
     fun `counter moves use the observed counter and refuse an unread one`() {
         data class Case(val move: String, val powers: List<Int>, val stab: Boolean = false,
-            val set: (HnsBattlerRuntimeState, Int?) -> HnsBattlerRuntimeState)
+            val bothSides: Boolean = false, val set: (HnsBattlerRuntimeState, Int?) -> HnsBattlerRuntimeState)
         val cases = listOf(
             Case("Fury Cutter", listOf(40, 80, 160, 160, 160, 160)) { s, n -> s.copy(furyCutterCounter = n) },
             Case("Spit Up", listOf(0, 100, 200, 300)) { s, n -> s.copy(stockpileCounter = n) },
-            Case("Echoed Voice", listOf(40, 80, 120, 160, 200)) { s, n -> s.copy(echoedVoiceCounter = n) },
+            Case("Echoed Voice", listOf(40, 80, 120, 160, 200), bothSides = true) { s, n -> s.copy(echoedVoiceCounter = n) },
             Case("Rage Fist", List(32) { minOf(350, 50 + 50 * it) }) { s, n -> s.copy(timesGotHit = n) })
         for (case in cases) {
+            // A battle-global counter is read once per battler, and both reads must agree.
+            fun foe(counter: Int?) = observation(false) { if (case.bothSides) case.set(it, counter) else it }
             case.powers.forEachIndexed { counter, power ->
-                val answer = result(build(case.move, a = user { case.set(it, counter) }))
+                val answer = result(build(case.move, a = user { case.set(it, counter) }, d = foe(counter)))
                 val rolls = answer.getJSONArray("damage").let { a -> List(a.length(), a::getInt) }
                 assertEquals("${case.move} at $counter", if (power == 0) List(16) { 0 } else oracle(power), rolls)
                 assertEquals("${case.move} at $counter", power, answer.getInt("movePower"))
             }
-            refused("${case.move} unread", build(case.move, a = user { case.set(it, null) }), CalcLimitation.HNS_MOVE_MECHANICS_NOT_MODELLED)
+            refused("${case.move} unread", build(case.move, a = user { case.set(it, null) }, d = foe(null)), CalcLimitation.HNS_MOVE_MECHANICS_NOT_MODELLED)
             refused("${case.move} transformed", build(case.move, a = user { case.set(it, 0).copy(volatileTransformed = true) }))
         }
         assertEquals("Fails: the user has no Stockpile.", shown(build("Spit Up")).damageScope)
+    }
+
+    @Test
+    fun `Echoed Voice needs both battlers to agree on the battle-global counter`() {
+        fun voice(user: Int?, foe: Int?) = build("Echoed Voice", a = user { it.copy(echoedVoiceCounter = user) },
+            d = observation(false) { it.copy(echoedVoiceCounter = foe) })
+        for ((user, foe) in listOf(null to 4, 4 to null, 4 to 0, 0 to 4, null to null))
+            refused("user $user, foe $foe", voice(user, foe), CalcLimitation.HNS_MOVE_MECHANICS_NOT_MODELLED)
+        assertEquals(oracle(200), damage(voice(4, 4)))
+    }
+
+    @Test
+    fun `Rage Fist states its cap from the observed hit count`() {
+        val growing = "Counts the hits the user has taken so far; gains 50 BP, up to its 350 BP cap, if it is hit again before it moves."
+        val capped = "Counts the hits the user has taken so far; already at its 350 BP cap."
+        for ((hits, scope) in listOf(0 to growing, 3 to growing, 5 to growing, 6 to capped, 7 to capped, 31 to capped)) {
+            assertEquals("$hits hits", scope, shown(build("Rage Fist", a = user { it.copy(timesGotHit = hits) })).damageScope)
+            assertEquals("$hits hits", scope, HnsPostBetaMoveAuthority.damageScopeCaveat(815, hits))
+        }
     }
 
     @Test
@@ -149,13 +170,14 @@ class HnsPostBetaWave6Test {
 
     @Test
     fun `the counters travel from the native tuple to the request`() {
-        val raw = IntArray(204).apply {
+        val raw = IntArray(208).apply {
             this[0] = 2; this[47] = 1
             this[182] = 1; this[183] = 70
             this[184] = 1; for (i in 0..3) { this[185 + i] = listOf(33, 376, 0, 0)[i]; this[189 + i] = listOf(35, 2, 0, 0)[i] }
             this[193] = 1; this[194] = 2; this[195] = 5
             this[196] = 1; this[197] = 31
             this[198] = 1; this[199] = 1; this[200] = 1; this[201] = 2; this[202] = 1; this[203] = 4
+            this[204] = 1; this[205] = 2; this[206] = 1; this[207] = 1
         }
         val live = HnsBattlerRuntimeState.fromNativeArray(raw)
         assertEquals(70, live.friendship)
@@ -164,21 +186,29 @@ class HnsPostBetaWave6Test {
             live.stompingTantrumTimer, live.retaliateTimer, live.echoedVoiceCounter))
         fun fields(tuple: IntArray) = HnsBattlerRuntimeState.fromNativeArray(tuple).let { s ->
             listOf(s.friendship, s.moves, s.pp, s.stockpileCounter, s.furyCutterCounter, s.timesGotHit,
-                s.stompingTantrumTimer, s.retaliateTimer, s.echoedVoiceCounter) }
-        assertEquals("a shorter tuple proves nothing", List(9) { null }, fields(raw.copyOf(182)))
-        for (flag in listOf(182, 184, 193, 196, 198, 200, 202)) {
+                s.stompingTantrumTimer, s.retaliateTimer, s.echoedVoiceCounter, s.battlerWithSureHit, s.usedMicleBerry) }
+        assertEquals(listOf<Any?>(2, true), fields(raw).takeLast(2))
+        assertEquals("a shorter tuple proves nothing", List(11) { null }, fields(raw.copyOf(182)))
+        assertEquals("the 204-word tuple carries no accuracy operand", fields(raw).take(9) + listOf(null, null), fields(raw.copyOf(204)))
+        for (flag in listOf(182, 184, 193, 196, 198, 200, 202, 204, 206)) {
             val before = fields(raw); val after = fields(raw.copyOf().also { it[flag] = 0 })
             val lost = before.indices.filter { after[it] == null }
             assertEquals("flag $flag", mapOf(182 to listOf(0), 184 to listOf(1, 2), 193 to listOf(3, 4), 196 to listOf(5),
-                198 to listOf(6), 200 to listOf(7), 202 to listOf(8)).getValue(flag), lost)
+                198 to listOf(6), 200 to listOf(7), 202 to listOf(8), 204 to listOf(9), 206 to listOf(10)).getValue(flag), lost)
         }
         for ((slot, bad, field) in listOf(Triple(183, 256, 0), Triple(185, HnsGroupDLayout.MOVES_COUNT, 1), Triple(189, 256, 2),
-            Triple(194, 4, 3), Triple(195, 6, 4), Triple(197, 32, 5), Triple(199, 3, 6), Triple(201, 3, 7), Triple(203, 5, 8)))
+            Triple(194, 4, 3), Triple(195, 6, 4), Triple(197, 32, 5), Triple(199, 3, 6), Triple(201, 3, 7), Triple(203, 5, 8),
+            Triple(205, 5, 9), Triple(207, 2, 10)))
             assertNull("slot $slot out of domain", fields(raw.copyOf().also { it[slot] = bad })[field])
         val request = ready(build("Fury Cutter", a = user { it.copy(furyCutterCounter = 1, stockpileCounter = 2, timesGotHit = 3,
-            stompingTantrumTimer = 0, retaliateTimer = 1, echoedVoiceCounter = 4) })).request.hnsLiveBattleState!!
+            stompingTantrumTimer = 0, retaliateTimer = 1, echoedVoiceCounter = 4, battlerWithSureHit = 2, usedMicleBerry = true) },
+            d = observation(false) { it.copy(echoedVoiceCounter = 4) })).request.hnsLiveBattleState!!
         assertEquals(listOf(2, 1, 3, 0, 1, 4), listOf(request.attackerStockpileCounter, request.attackerFuryCutterCounter,
             request.attackerTimesGotHit, request.attackerStompingTantrumTimer, request.attackerRetaliateTimer, request.echoedVoiceCounter))
+        assertEquals("the foe is battler 1", true to true, request.attackerSureHitOnDefender to request.attackerUsedMicleBerry)
+        for ((target, expected) in listOf(0 to false, 1 to false, 3 to false, null to null))
+            assertEquals("$target", expected, ready(build("Tackle", a = user { it.copy(battlerWithSureHit = target) }))
+                .request.hnsLiveBattleState!!.attackerSureHitOnDefender)
     }
 
     // ------------------------------------------------------------------ random power
@@ -201,6 +231,11 @@ class HnsPostBetaWave6Test {
         // Digging doubles Magnitude and shields it from everything else, so a hidden target refuses.
         for (state in 1..6) refused("semi $state", build("Magnitude", d = observation(false) { it.copy(volatileSemiInvulnerable = state) }))
         val grassy: (HnsBattlerRuntimeState) -> HnsBattlerRuntimeState = { it.copy(fieldStatuses = 0x40) }
+        for (value in listOf(null, JSONObject.NULL, "0", 64.5)) {
+            val request = json(build("Magnitude", a = observation(true, edit = grassy), d = observation(false, edit = grassy)))
+            request.getJSONObject("field").put("hnsFieldStatuses", value) // null removes the member
+            assertFalse("field word $value", engine(listOf(request)).single().getBoolean("success"))
+        }
         assertEquals("Grassy Terrain halves it", oracle(5).first() to oracle(75).last(),
             result(build("Magnitude", a = observation(true, edit = grassy), d = observation(false, edit = grassy)))
                 .let { it.getInt("minDamage") to it.getInt("maxDamage") })
@@ -226,6 +261,93 @@ class HnsPostBetaWave6Test {
             refused("$move into Rocky Helmet", build(move, d = observation(false, item = "Rocky Helmet")))
             refused("$move while Beak Blast charges", build(move, d = observation(false) { it.copy(chosenMove = 653) }))
         }
+    }
+
+    /** Lowest and highest HP loss of all three strikes, from the reference arithmetic. */
+    private val growingTotals = listOf(Triple("Triple Kick", true, 1.0), Triple("Triple Axel", false, 0.5))
+        .mapIndexed { index, (move, stab, effectiveness) ->
+            val strikes = (1..3).map { oracle(it * 10 * (index + 1), stab, effectiveness) }
+            move to (strikes.sumOf { it.first() } to strikes.sumOf { it.last() })
+        }.toMap()
+
+    private fun assertCounts(label: String, move: String, counts: List<Int>, a: BattlerRuntimeObservation, d: BattlerRuntimeObservation) {
+        val answer = shown(build(move, a = a, d = d))
+        val sequence = checkNotNull(answer.repeatedStrike) { label }
+        assertEquals("$move $label", counts, sequence.nominalCounts)
+        assertEquals("$move $label", counts, sequence.totals.map { it.nominalCount })
+        if (counts == listOf(3))
+            assertEquals("$move $label", growingTotals.getValue(move), answer.minDamage to answer.maxDamage)
+    }
+
+    @Test
+    fun `strikes that cannot miss never show a one-hit or two-hit outcome`() {
+        val three = listOf(3)
+        val any = listOf(1, 2, 3)
+        val gravity: (HnsBattlerRuntimeState) -> HnsBattlerRuntimeState = { it.copy(fieldStatuses = 0x20) }
+        fun stages(accuracy: Int = 0, evasion: Int = 0) = listOf(0, 0, 0, 0, 0, 0, accuracy, evasion)
+        for (move in growingTotals.keys) {
+            assertCounts("No Guard", move, three, observation(true, "No Guard"), observation(false))
+            assertCounts("Gravity", move, three, observation(true, edit = gravity), observation(false, edit = gravity))
+            // Gravity multiplies by 5/3: 67 becomes 111, 54 becomes 90, and evasion +2 is 90 as well.
+            for ((accuracy, evasion, counts) in listOf(Triple(-1, 0, three), Triple(-2, 0, any), Triple(0, 2, any), Triple(6, 6, three)))
+                assertCounts("Gravity at $accuracy/$evasion", move, counts,
+                    observation(true) { gravity(it).copy(statStages = stages(accuracy = accuracy)) },
+                    observation(false) { gravity(it).copy(statStages = stages(evasion = evasion)) })
+            assertCounts("accuracy +1", move, three, user { it.copy(statStages = stages(accuracy = 1)) }, observation(false))
+            assertCounts("evasion -2 (Sweet Scent)", move, three, observation(true), observation(false) { it.copy(statStages = stages(evasion = -2)) })
+            assertCounts("evasion +1", move, any, observation(true), observation(false) { it.copy(statStages = stages(evasion = 1)) })
+            assertCounts("Wide Lens (99%)", move, any, observation(true, item = "Wide Lens"), observation(false))
+            assertCounts("a used Micle Berry (108%)", move, three, user { it.copy(usedMicleBerry = true) }, observation(false))
+            assertCounts("Lock-On", move, three, user { it.copy(battlerWithSureHit = 2, statStages = stages(accuracy = -6)) }, observation(false))
+            assertCounts("Lock-On on another battler", move, any, user { it.copy(battlerWithSureHit = 1) }, observation(false))
+
+            for ((label, outcome) in listOf(
+                "unread Lock-On" to build(move, a = user { it.copy(battlerWithSureHit = null) }),
+                "unread Micle Berry" to build(move, a = user { it.copy(usedMicleBerry = null) }),
+                // 90% or 108%, depending on whether the target has already moved.
+                "Zoom Lens" to build(move, a = observation(true, item = "Zoom Lens"))))
+                refused("$move $label", outcome, CalcLimitation.HNS_REPEATED_STRIKE_STATE_UNKNOWN)
+            // No reviewed proof that nothing changes between strikes, so these refuse rather than show 1-3 hits.
+            for (ability in listOf("Compound Eyes", "Victory Star"))
+                refused("$move with $ability", build(move, a = observation(true, ability)))
+            refused("$move into No Guard", build(move, d = observation(false, "No Guard")))
+            refused("$move into Bright Powder", build(move, d = observation(false, item = "Bright Powder")))
+        }
+        // The reviewed reproduction: 120 Attack, no STAB. It used to read 5-36 and 5-33.
+        for ((move, range) in listOf("Triple Kick" to (29 to 36), "Triple Axel" to (28 to 33)))
+            for ((ability, word) in listOf("No Guard" to 0, "Insomnia" to 0x20)) {
+                val answer = shown(build(move,
+                    a = observation(true, ability, types = listOf("Normal")) { it.copy(rawAttack = 120, fieldStatuses = word) },
+                    d = observation(false) { it.copy(fieldStatuses = word) }))
+                assertEquals("$move $ability", range, answer.minDamage to answer.maxDamage)
+            }
+        assertCounts("Zoom Lens in Gravity", "Triple Kick", three, observation(true, item = "Zoom Lens", edit = gravity), observation(false, edit = gravity))
+    }
+
+    @Test
+    fun `the count authority treats No Guard on either side as three sure strikes`() {
+        val request = ready(build("Triple Kick")).request
+        val live = request.hnsLiveBattleState!!
+        val noGuard = 99
+        fun mode(edited: DamageCalculationRequest) = HnsRepeatedStrikeCountAuthority.forRequest(edited).let { it.mode to it.nominalCounts }
+        val sure = HnsRepeatedStrikeCountAuthority.Mode.SURE_HIT to listOf(3)
+        assertEquals(HnsRepeatedStrikeCountAuthority.Mode.ACCURACY_PER_STRIKE to listOf(1, 2, 3), mode(request))
+        assertEquals(sure, mode(request.copy(attacker = request.attacker.copy(abilityId = noGuard))))
+        val target = request.copy(defender = request.defender.copy(abilityId = noGuard))
+        assertEquals(sure, mode(target))
+        assertEquals("No Guard is not breakable", sure, mode(target.copy(attacker = request.attacker.copy(abilityId = 104))))
+        // Neutralizing Gas removes an unshielded No Guard, so the strikes can miss again.
+        val gas = target.copy(attacker = request.attacker.copy(abilityId = 256), hnsLiveBattleState = live.copy(attackerNeutralizingGas = true))
+        assertEquals(HnsRepeatedStrikeCountAuthority.Mode.ACCURACY_PER_STRIKE to listOf(1, 2, 3), mode(gas))
+        for ((label, state) in listOf(
+            "weather" to live.copy(weatherObserved = false), "fog" to live.copy(weatherWord = 1 shl 8),
+            "field" to live.copy(fieldStatuses = null), "Glaive Rush" to live.copy(defenderGlaiveRush = null),
+            "user stages" to live.copy(attackerStatStages = null), "target stages" to live.copy(defenderStatStages = null)))
+            assertEquals(label, null to null, mode(request.copy(hnsLiveBattleState = state)))
+        for (ability in listOf(14, 35, 109, 162, 247, 300))
+            assertEquals("user $ability", null to null, mode(request.copy(attacker = request.attacker.copy(abilityId = ability))))
+        for (ability in listOf(8, 77, 81, 109))
+            assertEquals("target $ability", null to null, mode(request.copy(defender = request.defender.copy(abilityId = ability))))
     }
 
     @Test
@@ -271,6 +393,13 @@ class HnsPostBetaWave6Test {
         assertEquals(oracle(120, effectiveness = 0.5), fire.getJSONArray("damage").let { a -> List(a.length(), a::getInt) })
         assertEquals("Embargo removes the type and the boost", oracle(100),
             damage(build("Judgment", a = observation(true, item = "Flame Plate") { it.copy(volatileEmbargo = true) })))
+        for ((label, edit) in listOf<Pair<String, (JSONObject) -> Unit>>(
+            "missing item type" to { it.remove("hnsItemType") }, "other item type" to { it.put("hnsItemType", "Water") },
+            "missing boost" to { it.remove("hnsHoldEffectParam") }, "100% boost" to { it.put("hnsHoldEffectParam", 100) })) {
+            val request = json(build("Judgment", a = observation(true, item = "Flame Plate")))
+            edit(request.getJSONObject("attacker"))
+            assertFalse(label, engine(listOf(request)).single().getBoolean("success"))
+        }
         assertEquals("a plate means nothing to Techno Blast", oracle(120), damage(build("Techno Blast", a = observation(true, item = "Flame Plate"))))
     }
 
@@ -285,6 +414,8 @@ class HnsPostBetaWave6Test {
                 val answer = shown(outcome)
                 assertEquals(move, 0 to 0, answer.minDamage to answer.maxDamage)
                 assertEquals(scope, answer.damageScope)
+                // GetDynamicMoveType reads the raw Cheri Berry whether or not it can be used.
+                if (move == "Natural Gift") assertEquals(scope, if ("holds no" in scope) "Normal" else "Fire", answer.moveType)
             }
             refused("$move unread item", build(move, a = user { it.copy(itemId = null) }), CalcLimitation.HNS_ITEM_DEPENDENT_MOVE_NOT_MODELLED)
         }

@@ -300,7 +300,8 @@ object BattleHnsDamagePresenter {
                             confidence = DamageConfidence.ESTIMATE,
                             repeatedStrike = response.repeatedStrike,
                             damageScope = response.damageScope
-                                ?: com.dualdex.calculator.HnsPostBetaMoveAuthority.damageScopeCaveat(moveInfo.id),
+                                ?: com.dualdex.calculator.HnsPostBetaMoveAuthority.damageScopeCaveat(
+                                    moveInfo.id, outcome.verdict.request?.hnsLiveBattleState?.attackerTimesGotHit),
                             minDamage = response.minDamage,
                             maxDamage = response.maxDamage,
                             range = response.range,

@@ -66,7 +66,8 @@ def braced(text, start):
     fail("unterminated initializer")
 
 
-def extract(upstream, cpp):
+def read_items(upstream, cpp):
+    """(ids, symbols, gItemsInfo rows, TM/HM move power by item, ItemIsMail ids) of the preprocessed source."""
     # The enum is read from the full translation unit: its TM/HM aliases depend on IS_HNS, which the
     # constants header alone does not define.
     item_c = strip_markers(items.run_cpp(cpp, str(upstream), "src/item.c"))
@@ -95,7 +96,17 @@ def extract(upstream, cpp):
         power = items._field_value(entry, "power")
         move_power[key] = resolve(power, move_symbols) if power else 0
 
-    fling, berries, effects, gems, type_items = {}, set(), {}, {}, {}
+    mail_c = strip_markers(items.run_cpp(cpp, str(upstream), "src/mail_data.c"))
+    mail_body = braced(mail_c, re.search(r"ItemIsMail\(enum Item \w+\)\s*\{", mail_c).start())
+    mail = {ids[s] for s in re.findall(r"case\s+(ITEM_[A-Z0-9_]+)\s*:", mail_body)}
+    if not mail:
+        fail("ItemIsMail names no item")
+    return ids, symbols, table, {item: move_power.get(move, 0) for item, move in machines.items()}, mail
+
+
+def extract(upstream, cpp):
+    ids, symbols, table, machine_power, mail = read_items(upstream, cpp)
+    fling, berries, effects, gems, type_items, plates = {}, set(), {}, {}, {}, {}
     for key, entry in table:
         item = resolve(key, symbols)
         pocket = (items._field_value(entry, "pocket") or "0").strip()
@@ -114,15 +125,17 @@ def extract(upstream, cpp):
             if not item_type:
                 fail(f"{key} has no pinned secondary type")
             type_items[item] = item_type.group(1).capitalize()
+        if effects[item] == "HOLD_EFFECT_PLATE":
+            plates[item] = resolve(items._field_value(entry, "holdEffectParam") or "0", symbols)
         if item == 0:
             continue
         importance = items._field_value(entry, "importance")
         importance = resolve(importance, symbols) if importance else 0
         if pocket == "POCKET_TM_HM":
             # GetFlingPowerFromItemId + CanFling's reusable-machine refusal.
-            power = move_power.get(machines[item], 0) if item in machines else 0
+            power = machine_power.get(item, 0)
             power = power if power > 1 else 10
-            if item in machines and importance == 1:
+            if item in machine_power and importance == 1:
                 power = 0
         else:
             raw = items._field_value(entry, "flingPower")
@@ -143,11 +156,6 @@ def extract(upstream, cpp):
     if first_berry not in gifts:
         fail("the first berry has no Natural Gift row")
 
-    mail_c = strip_markers(items.run_cpp(cpp, str(upstream), "src/mail_data.c"))
-    mail_body = braced(mail_c, re.search(r"ItemIsMail\(enum Item \w+\)\s*\{", mail_c).start())
-    mail = {ids[s] for s in re.findall(r"case\s+(ITEM_[A-Z0-9_]+)\s*:", mail_body)}
-    if not mail:
-        fail("ItemIsMail names no item")
     fixed = mail | {ids["ITEM_ENIGMA_BERRY_E_READER"]}
     fixed |= {i for i, e in effects.items() if e == "HOLD_EFFECT_Z_CRYSTAL"}
     booster = sorted(i for i, e in effects.items() if e == "HOLD_EFFECT_BOOSTER_ENERGY")
@@ -184,6 +192,8 @@ def extract(upstream, cpp):
     counts = {effect: sum(effects[i] == effect for i in type_items) for effect in TYPE_ITEM_COUNTS}
     if counts != TYPE_ITEM_COUNTS:
         fail(f"changed type-changing items: {counts}")
+    if set(plates.values()) != {20}:
+        fail(f"a Plate no longer boosts its type by 20%: {plates}")
     if len(gems) != 18:
         fail(f"{len(gems)} type Gems, expected 18")
     if not paradox:
@@ -197,6 +207,7 @@ def extract(upstream, cpp):
         "gifts": dict(sorted(gifts.items())),
         "gems": dict(sorted(gems.items())),
         "types": dict(sorted(type_items.items())),
+        "plates": {i: (type_items[i], p) for i, p in sorted(plates.items())},
         "fixed": sorted(fixed),
         "forms": sorted((sorted(s), sorted(i)) for i, s in species_by_items.items()),
         "booster": booster, "masks": masks, "paradox": sorted(paradox),
@@ -274,6 +285,7 @@ def render_kotlin(d):
 def render_js(d):
     gifts = {str(i): [t, p] for i, (t, p) in d["gifts"].items()}
     gems = {str(i): [t, p] for i, (t, p) in d["gems"].items()}
+    plates = {str(i): [t, p] for i, (t, p) in d["plates"].items()}
     fling = [[p, ranges(v)] for p, v in d["fling"].items()]
     forms = [[ranges(s), ranges(i)] for s, i in d["forms"]]
     dump = lambda v: json.dumps(v, separators=(",", ":"))  # noqa: E731
@@ -283,6 +295,7 @@ def render_js(d):
         f"  fling: {dump(fling)},",
         f"  naturalGift: {dump(gifts)},",
         f"  gems: {dump(gems)},",
+        f"  plates: {dump(plates)},",
         f"  types: {dump({str(i): t for i, t in d['types'].items()})},",
         f"  neverRemovable: {dump(ranges(d['fixed']))},",
         f"  boosterEnergy: {dump(ranges(d['booster']))},",

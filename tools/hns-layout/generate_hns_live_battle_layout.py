@@ -105,6 +105,8 @@ WAVE6_COUNTERS = (
     ("volatile_fury_cutter_counter", "ddx_v_fury_cutter_counter", "BP_"),
     ("party_state_times_got_hit", "ddx_p_times_got_hit", ""),
     ("battler_state_stomping_tantrum_timer", "ddx_battler_stomping_tantrum", ""),
+    ("volatile_battler_with_sure_hit", "ddx_v_battler_with_sure_hit", "BP_"),
+    ("battler_state_used_micle_berry", "ddx_battler_used_micle_berry", ""),
     ("side_timer_retaliate_timer", "ddx_retaliate_timer", ""),
     ("battle_struct_echoed_voice_counter", "ddx_echoed_voice_counter", ""),
 )
@@ -229,6 +231,9 @@ def build_probe_c() -> str:
             "const struct Volatiles ddx_v_fury_cutter_counter = { .furyCutterCounter = ~0u };",
             "const struct PartyState ddx_p_times_got_hit = { .timesGotHit = ~0u };",
             "const struct BattlerState ddx_battler_stomping_tantrum = { .stompingTantrumTimer = ~0u };",
+            # The accuracy operands of the strikes that roll again (Triple Kick, Triple Axel).
+            "const struct Volatiles ddx_v_battler_with_sure_hit = { .battlerWithSureHit = ~0u };",
+            "const struct BattlerState ddx_battler_used_micle_berry = { .usedMicleBerry = 1 };",
             "const struct SideTimer ddx_retaliate_timer = { .retaliateTimer = UINT8_MAX };",
             "const struct BattleStruct ddx_echoed_voice_counter = { .echoedVoiceCounter = 7 };",
             "const unsigned long ddx_num_stats = NUM_STATS;",
@@ -622,6 +627,8 @@ def render_header(arm_gcc, compiled: dict, pins: dict, previous: str | None) -> 
         f" *   volatile furyCutterCounter    = bit {compiled['volatile_fury_cutter_counter_bit']} width {compiled['volatile_fury_cutter_counter_width']}",
         f" *   PartyState.timesGotHit        = bit {compiled['party_state_times_got_hit_bit']} width {compiled['party_state_times_got_hit_width']}",
         f" *   BattlerState.stompingTantrumTimer = bit {compiled['battler_state_stomping_tantrum_timer_bit']} width {compiled['battler_state_stomping_tantrum_timer_width']}",
+        f" *   volatile battlerWithSureHit   = bit {compiled['volatile_battler_with_sure_hit_bit']} width {compiled['volatile_battler_with_sure_hit_width']}",
+        f" *   BattlerState.usedMicleBerry   = bit {compiled['battler_state_used_micle_berry_bit']} width {compiled['battler_state_used_micle_berry_width']}",
         f" *   SideTimer.retaliateTimer      = bit {compiled['side_timer_retaliate_timer_bit']} width {compiled['side_timer_retaliate_timer_width']}",
         f" *   BattleStruct.echoedVoiceCounter = bit {compiled['battle_struct_echoed_voice_counter_bit']} width {compiled['battle_struct_echoed_voice_counter_width']}",
         f" *   gBattleMainFunc (IWRAM)      = 0x{pins['battle_main_func_gba_address']:08X}",
@@ -826,6 +833,8 @@ def render_header(arm_gcc, compiled: dict, pins: dict, previous: str | None) -> 
         "#endif",
         "#if HNS_LIVE_PARTY_STATE_TIMES_GOT_HIT_BIT + HNS_LIVE_PARTY_STATE_TIMES_GOT_HIT_WIDTH > 8 * HNS_LIVE_PARTY_STATE_SIZE || "
         "HNS_LIVE_BATTLER_STATE_STOMPING_TANTRUM_TIMER_BIT + HNS_LIVE_BATTLER_STATE_STOMPING_TANTRUM_TIMER_WIDTH > 8 * HNS_LIVE_BATTLER_STATE_SIZE || "
+        "HNS_LIVE_BATTLER_STATE_USED_MICLE_BERRY_BIT >= 8 * HNS_LIVE_BATTLER_STATE_SIZE || HNS_LIVE_BATTLER_STATE_USED_MICLE_BERRY_WIDTH != 1 || "
+        "HNS_LIVE_BP_VOLATILE_BATTLER_WITH_SURE_HIT_BIT + HNS_LIVE_BP_VOLATILE_BATTLER_WITH_SURE_HIT_WIDTH > 8 * HNS_LIVE_BP_VOLATILE_WINDOW_BYTES || "
         "HNS_LIVE_SIDE_TIMER_RETALIATE_TIMER_BIT % 8 != 0 || HNS_LIVE_SIDE_TIMER_RETALIATE_TIMER_WIDTH != 8 || "
         "HNS_LIVE_SIDE_TIMER_RETALIATE_TIMER_BIT / 8 >= HNS_LIVE_DOUBLES_SIDE_TIMER_SIZE || "
         "HNS_LIVE_BP_VOLATILE_STOCKPILE_COUNTER_BIT + HNS_LIVE_BP_VOLATILE_STOCKPILE_COUNTER_WIDTH > 8 * HNS_LIVE_BP_VOLATILE_WINDOW_BYTES || "
@@ -1075,6 +1084,7 @@ def main() -> None:
             compiled["volatile_metronome_item_counter_bit"] + compiled["volatile_metronome_item_counter_width"] - 1,
             compiled["volatile_transformed_mon_species_bit"] + compiled["volatile_transformed_mon_species_width"] - 1,
             compiled["volatile_stockpile_counter_bit"] + compiled["volatile_stockpile_counter_width"] - 1,
+            compiled["volatile_battler_with_sure_hit_bit"] + compiled["volatile_battler_with_sure_hit_width"] - 1,
             compiled["volatile_fury_cutter_counter_bit"] + compiled["volatile_fury_cutter_counter_width"] - 1,
         ]
         compiled["volatile_window_bytes"] = max(volatile_last_bits) // 8 + 1

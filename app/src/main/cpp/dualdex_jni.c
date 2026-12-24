@@ -1190,8 +1190,10 @@ Java_com_dualdex_emulator_LibretroHost_nativeReadChallengeSettings(JNIEnv* env, 
  * [182] friendship observed, [183] friendship; [184] moves/pp observed, [185..188] moves,
  * [189..192] pp; [193] volatile counters observed, [194] stockpileCounter, [195] furyCutterCounter;
  * [196] timesGotHit observed, [197] value; [198] stompingTantrumTimer observed, [199] value;
- * [200] own-side retaliateTimer observed, [201] value; [202] echoedVoiceCounter observed, [203] value. */
-#define BATTLER_RUNTIME_STATE_TUPLE_LEN 204
+ * [200] own-side retaliateTimer observed, [201] value; [202] echoedVoiceCounter observed, [203] value.
+ * [204..207] accuracy operands: [204] battlerWithSureHit observed, [205] target battler index + 1 or 0;
+ * [206] usedMicleBerry observed, [207] value. */
+#define BATTLER_RUNTIME_STATE_TUPLE_LEN 208
 
 /**
  * Live battler ability + effective types + current held item for one authoritative
@@ -1448,6 +1450,10 @@ Java_com_dualdex_emulator_LibretroHost_nativeReadBattlerRuntimeState(JNIEnv* env
     values[201] = (jint)state.retaliate_timer;
     values[202] = state.echoed_voice_counter_observed ? 1 : 0;
     values[203] = (jint)state.echoed_voice_counter;
+    values[204] = state.sure_hit_target_observed ? 1 : 0;
+    values[205] = (jint)state.volatile_battler_with_sure_hit;
+    values[206] = state.used_micle_berry_observed ? 1 : 0;
+    values[207] = state.used_micle_berry ? 1 : 0;
     jintArray result = (*env)->NewIntArray(env, BATTLER_RUNTIME_STATE_TUPLE_LEN);
     if (!result) return NULL;
     (*env)->SetIntArrayRegion(env, result, 0, BATTLER_RUNTIME_STATE_TUPLE_LEN, values);

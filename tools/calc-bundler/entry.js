@@ -560,9 +560,9 @@ const HNS_RANDOM_POWER_SPECS = {
 };
 // EFFECT_TRIPLE_KICK strike n has n times the source power (src/battle_util.c:6377).
 const HNS_ESCALATING_SPECS = {
-  167: { name: 'Triple Kick', effect: 'EFFECT_TRIPLE_KICK', makesContact: true, power: 10, type: 'TYPE_FIGHTING', category: 'DAMAGE_CATEGORY_PHYSICAL',
+  167: { name: 'Triple Kick', effect: 'EFFECT_TRIPLE_KICK', makesContact: true, power: 10, accuracy: 90, type: 'TYPE_FIGHTING', category: 'DAMAGE_CATEGORY_PHYSICAL',
     sheerForceAffected: false, abilityFlags: [], immunityFlags: [] },
-  741: { name: 'Triple Axel', effect: 'EFFECT_TRIPLE_KICK', makesContact: true, power: 20, type: 'TYPE_ICE', category: 'DAMAGE_CATEGORY_PHYSICAL',
+  741: { name: 'Triple Axel', effect: 'EFFECT_TRIPLE_KICK', makesContact: true, power: 20, accuracy: 90, type: 'TYPE_ICE', category: 'DAMAGE_CATEGORY_PHYSICAL',
     sheerForceAffected: false, abilityFlags: [], immunityFlags: [] }
 };
 // Item-dependent moves arrive without a move family: only the battle-effective raw item proves them.
@@ -631,11 +631,11 @@ function requireHnsMoveIdentity(input) {
 }
 
 // Selected-target post-beta hits run in Singles, or in Doubles with the bound partner operands.
-// Twister (spread) and Uproar (random target) stay Singles-only.
+// Twister (spread), Uproar (random target), Thief and Chloroblast stay Singles-only.
 // The packet itself is already validated by requireHnsDoublesPacket.
 function hnsSelectedTargetFormat(gameType, input) {
   return gameType === 'Singles' || gameType === 'Doubles' && input.field?.hnsDoubles !== undefined &&
-    input.field.targetCount === 1 && ![239, 253].includes(input.move?.hnsMoveId);
+    input.field.targetCount === 1 && ![168, 239, 253, 763].includes(input.move?.hnsMoveId);
 }
 
 // Pinned enum Species size: HnsGroupDLayout.SPECIES_COUNT bounds the same packet in Kotlin.
@@ -742,6 +742,13 @@ function hnsHeldItemAuthority(source, input) {
   return state === expected && declared === (state === 'ACTIVE_EXACT' ? effect : 'HOLD_EFFECT_NONE') ? state : null;
 }
 
+// An active Plate's serialized type and boost percentage must be the pinned item's (src/data/items.h).
+function requireHnsPlateOperands(source) {
+  const pinned = HNS_ITEM_MOVE_OPERANDS.plates[String(source.hnsRawItemId)];
+  if (!pinned || String(source.hnsItemType).toLowerCase() !== pinned[0].toLowerCase() || source.hnsHoldEffectParam !== pinned[1])
+    throw new Error('H&S Plate operands do not match the pinned item');
+}
+
 // The pinned type and boost percentage of an active Gem, or null when none is held. An active Gem
 // whose serialized operands disagree with the pinned item table is refused, never ignored.
 function hnsActiveGem(source) {
@@ -844,6 +851,7 @@ const HNS_ITEM_MOVE_OPERANDS = {
   fling: [[10,"81-101,233,238-244,246-249,396-397,404-417,425,433,436,442-444,449,451-454,459-460,463-464,469,472,474-477,480-482,485-486,490-491,497-499,514-581,585-589,592-593,597-599,601-602,608,613-614,618,622,625-626,629-630,632,637,639,642,644,648,650,654-659,663-664,667-668,671,673-681,798-799"],[20,"73-78,156"],[25,"590"],[30,"28-72,102-135,137-153,157-164,180-187,196-198,211-218,221-222,225-228,234,245,392,398,400,426-431,435,438,440-441,445-446,455-458,461,465-468,470-471,473,478-479,483,487,493,495,500-501,505,507-508,758-765,768-769,773,795-797,800,806-812,816-819"],[40,"395,450,494,635"],[50,"195,232,271-287,434,509,638,647"],[60,"393,401-403,418,447-448,496,506,513,584,591,615,620-621,627,643,653,669,792-794"],[65,"636"],[70,"267-270,419-424,432,439,623-624,628,646,670"],[75,"600,612,641,661"],[80,"155,219-220,223-224,229-231,235-237,292-338,462,489,492,502-504,510-511,583,609,611,660,662,665,672,801-802,829-873"],[85,"640"],[90,"250-266,394,399,488,594,605,610,616-617,634,651"],[100,"154,165-179,437,512,604,607,652,666"],[110,"595,606,619"],[120,"603,633"],[130,"136,484,631"],[150,"582,596,649"],[250,"645"]],
   naturalGift: {"514":["Fire",80],"515":["Water",80],"516":["Electric",80],"517":["Grass",80],"518":["Ice",80],"519":["Fighting",80],"520":["Poison",80],"521":["Ground",80],"522":["Flying",80],"523":["Psychic",80],"524":["Bug",80],"525":["Rock",80],"526":["Ghost",80],"527":["Dragon",80],"528":["Dark",80],"529":["Steel",80],"530":["Fire",90],"531":["Water",90],"532":["Electric",90],"533":["Grass",90],"534":["Ice",90],"535":["Fighting",90],"536":["Poison",90],"537":["Ground",90],"538":["Flying",90],"539":["Psychic",90],"540":["Bug",90],"541":["Rock",90],"542":["Ghost",90],"543":["Dragon",90],"544":["Dark",90],"545":["Steel",90],"546":["Fire",100],"547":["Water",100],"548":["Electric",100],"549":["Normal",80],"550":["Fire",80],"551":["Water",80],"552":["Electric",80],"553":["Grass",80],"554":["Ice",80],"555":["Fighting",80],"556":["Poison",80],"557":["Ground",80],"558":["Flying",80],"559":["Psychic",80],"560":["Bug",80],"561":["Rock",80],"562":["Ghost",80],"563":["Dragon",80],"564":["Dark",80],"565":["Steel",80],"566":["Fairy",80],"567":["Grass",100],"568":["Ice",100],"569":["Fighting",100],"570":["Poison",100],"571":["Ground",100],"572":["Flying",100],"573":["Psychic",100],"574":["Bug",100],"575":["Rock",100],"576":["Ghost",100],"577":["Dragon",100],"578":["Dark",100],"579":["Fairy",100],"580":["Dark",100]},
   gems: {"339":["Normal",30],"340":["Fire",30],"341":["Water",30],"342":["Electric",30],"343":["Grass",30],"344":["Ice",30],"345":["Fighting",30],"346":["Poison",30],"347":["Ground",30],"348":["Flying",30],"349":["Psychic",30],"350":["Bug",30],"351":["Rock",30],"352":["Ghost",30],"353":["Dragon",30],"354":["Dark",30],"355":["Steel",30],"356":["Fairy",30]},
+  plates: {"250":["Fire",20],"251":["Water",20],"252":["Electric",20],"253":["Grass",20],"254":["Ice",20],"255":["Fighting",20],"256":["Poison",20],"257":["Ground",20],"258":["Flying",20],"259":["Psychic",20],"260":["Bug",20],"261":["Rock",20],"262":["Ghost",20],"263":["Dragon",20],"264":["Dark",20],"265":["Steel",20],"266":["Fairy",20]},
   types: {"250":"Fire","251":"Water","252":"Electric","253":"Grass","254":"Ice","255":"Fighting","256":"Poison","257":"Ground","258":"Flying","259":"Psychic","260":"Bug","261":"Rock","262":"Ghost","263":"Dragon","264":"Dark","265":"Steel","266":"Fairy","267":"Water","268":"Electric","269":"Fire","270":"Ice","271":"Fire","272":"Water","273":"Electric","274":"Grass","275":"Ice","276":"Fighting","277":"Poison","278":"Ground","279":"Flying","280":"Psychic","281":"Bug","282":"Rock","283":"Ghost","284":"Dragon","285":"Dark","286":"Steel","287":"Fairy"},
   neverRemovable: "199-210,357-391,581",
   boosterEnergy: "764",
@@ -922,6 +930,48 @@ function hnsSelectableMovesExcludeBeakBlast(defender) {
     moves.some(id => id !== 0);
 }
 
+// gAccuracyStageRatios (src/battle_script_commands.c:848), stages -6..+6.
+const HNS_ACCURACY_STAGE_RATIOS = [[33, 100], [36, 100], [43, 100], [50, 100], [60, 100], [75, 100], [1, 1],
+  [133, 100], [166, 100], [2, 1], [233, 100], [133, 50], [3, 1]];
+// Abilities whose accuracy effect is not modelled. Attacker: Compound Eyes, Illuminate, Unaware, Victory Star,
+// Ripen, Mind's Eye. Defender: Sand Veil, Tangled Feet, Snow Cloak, Unaware. Both: Cloud Nine, Air Lock.
+const HNS_UNMODELLED_ACCURACY_ABILITIES = [[14, 35, 109, 162, 247, 300, 13, 76], [8, 77, 81, 109, 13, 76]];
+
+// Pinned CanMoveSkipAccuracyCalc and GetTotalAccuracy (src/battle_util.c:10372,10441) for a move that rolls
+// accuracy on every strike: true when no strike can miss, false when every strike can, null when an operand
+// is unread or not modelled. RandomPercentage always succeeds from 100 up.
+function hnsEveryStrikeConnects(input, move, baseAccuracy) {
+  const a = input.attacker, d = input.defender, sources = [a, d];
+  const word = input.field?.hnsFieldStatuses, weather = input.field?.hnsWeatherWord;
+  if (sources.some(s => !Number.isInteger(s?.hnsEffectiveAbilityId) || typeof s.hnsGastroAcid !== 'boolean' ||
+        typeof s.hnsNeutralizingGas !== 'boolean' || typeof s.hnsAbilityShield !== 'boolean') ||
+      [a.hnsSureHitOnDefender, d.hnsGlaiveRush, d.hnsTelekinesis, d.hnsForesight, d.hnsMiracleEye]
+        .some(flag => typeof flag !== 'boolean')) return null;
+  const gasActive = sources.some(s => s.hnsNeutralizingGas && !s.hnsGastroAcid);
+  const [attackerAbility, defenderAbility] = sources.map(s => gasActive && !s.hnsAbilityShield ? 0 : s.hnsEffectiveAbilityId);
+  // No Guard is not breakable, so a Mold Breaker attacker does not remove the target's.
+  if (a.hnsSureHitOnDefender || d.hnsGlaiveRush || d.hnsTelekinesis || attackerAbility === 99 || defenderAbility === 99) return true;
+
+  const stagesValid = s => Array.isArray(s?.statStages) && s.statStages.length >= 8 &&
+    s.statStages.every(v => Number.isInteger(v) && v >= -6 && v <= 6);
+  if (typeof d.hnsEffectiveHoldEffect !== 'string' || d.hnsEffectiveHoldEffect === 'HOLD_EFFECT_EVASION_UP' ||
+      HNS_UNMODELLED_ACCURACY_ABILITIES[0].includes(attackerAbility) ||
+      HNS_UNMODELLED_ACCURACY_ABILITIES[1].includes(defenderAbility) ||
+      !Number.isInteger(weather) || (weather & 0x100) !== 0 || !Number.isInteger(word) ||
+      typeof a.hnsUsedMicleBerry !== 'boolean' || !sources.every(stagesValid)) return null;
+  const evasion = attackerAbility === 51 || d.hnsForesight || d.hnsMiracleEye ? 0 : d.statStages[7];
+  const [dividend, divisor] = HNS_ACCURACY_STAGE_RATIOS[Math.max(-6, Math.min(6, a.statStages[6] - evasion)) + 6];
+  let accuracies = [Math.floor(dividend * baseAccuracy / divisor)];
+  const scale = (numerator, denominator) => accuracies.map(v => Math.floor(v * numerator / denominator));
+  if (attackerAbility === 55 && move.category === 'Physical') accuracies = scale(80, 100); // Hustle
+  if (a.hnsEffectiveHoldEffect === 'HOLD_EFFECT_WIDE_LENS') accuracies = scale(110, 100);
+  // Zoom Lens works only if the target has already acted, which is not known here: keep both.
+  if (a.hnsEffectiveHoldEffect === 'HOLD_EFFECT_ZOOM_LENS') accuracies = [...accuracies, ...scale(120, 100)];
+  if (a.hnsUsedMicleBerry) accuracies = scale(120, 100);
+  if ((word & 0x20) !== 0) accuracies = scale(5, 3); // Gravity
+  return accuracies.every(v => v >= 100) ? true : accuracies.every(v => v < 100) ? false : null;
+}
+
 // Recompute from boundary-owned operands; a caller's sequenceStable flag is never authority.
 function hnsRepeatedStrikeAuthority(gen, input, attacker, defender, move, field) {
   if (input.typeSystem !== 'hns_2_0_5') return null;
@@ -992,8 +1042,11 @@ function hnsRepeatedStrikeAuthority(gen, input, attacker, defender, move, field)
     const hold = input.attacker?.hnsEffectiveHoldEffect;
     if (typeof hold !== 'string') return null;
     if (hold === 'HOLD_EFFECT_LOADED_DICE') return {mode: 'LOADED_DICE', values: escalating ? [3] : rules.loadedDice.nominalCounts};
-    // Every strike rolls accuracy again, so a miss can end the move after one or two strikes.
-    if (escalating) return {mode: 'ACCURACY_PER_STRIKE', values: [1, 2, 3]};
+    // Every strike rolls accuracy again, so a miss can end the move after one or two strikes unless none can miss.
+    if (escalating) {
+      const connects = hnsEveryStrikeConnects(input, move, escalating.accuracy);
+      return connects === null ? null : connects ? {mode: 'SURE_HIT', values: [3]} : {mode: 'ACCURACY_PER_STRIKE', values: [1, 2, 3]};
+    }
     return {mode: 'ORDINARY_RANDOM', values: rules.ordinary.nominalCounts};
   })();
   const countClaimValid = fixed
@@ -1769,6 +1822,9 @@ function calculateHnsDamage(gen, attacker, defender, move, field, input, strikeP
       (!randomPowerSpec || gameType !== 'Singles' || !randomPowerSpec.tiers.some(([power]) => power === strikePower) ||
        !hnsWave4DescriptorValid(input, move, randomPowerSpec, 'FIXED_SINGLE_HIT_RANDOM_POWER')))
     throw new Error('H&S random-power move authority missing or invalid');
+  // Magnitude alone reads the field word for its power, so an unread word must not pass for a clear field.
+  if (input.move?.hnsMoveId === 222 && !Number.isInteger(input.field?.hnsFieldStatuses))
+    throw new Error('H&S Magnitude requires the observed field statuses');
   if (randomPowerSpec) postBetaDamageScope = randomPowerSpec.scope;
   const escalatingSpec = HNS_ESCALATING_SPECS[input.move?.hnsMoveId];
   if (escalatingSpec && ![1, 2, 3].some(strike => strike * escalatingSpec.power === strikePower))
@@ -1809,6 +1865,11 @@ function calculateHnsDamage(gen, attacker, defender, move, field, input, strikeP
       // Klutz, Embargo and Magic Room make Fling and Natural Gift fail, as does an empty item slot.
       failureScope = item === 0 ? 'Fails: the user holds no item.' : 'Fails: the user cannot use its held item.';
       moveBasePower = 0;
+      // The type comes from the raw berry (src/battle_main.c:6327), whether or not it can be used.
+      const giftType = HNS_ITEM_MOVE_OPERANDS.naturalGift[String(item)]?.[0] ?? 'Normal';
+      if (input.move.hnsMoveId === 363 && move.type !== giftType &&
+          !(giftType === 'Normal' && move.type === 'Electric' && (input.field?.hnsFieldStatuses & 0x400) !== 0))
+        throw new Error('H&S Natural Gift type does not match the held item');
     } else {
       if (holdState !== 'ACTIVE_EXACT')
         throw new Error('H&S Fling/Natural Gift requires an active held item');
@@ -1860,7 +1921,9 @@ function calculateHnsDamage(gen, attacker, defender, move, field, input, strikeP
           throw new Error('H&S friendship/PP/counter power must be resolved by the boundary');
         if (input.move.hnsMoveId === 255 && move.bp === 0) failureScope = 'Fails: the user has no Stockpile.';
         if (input.move.hnsMoveId === 815)
-          postBetaDamageScope = 'Counts the hits the user has taken so far; gains 50 BP if it is hit again before it moves.';
+          postBetaDamageScope = move.bp >= 350
+            ? 'Counts the hits the user has taken so far; already at its 350 BP cap.'
+            : 'Counts the hits the user has taken so far; gains 50 BP, up to its 350 BP cap, if it is hit again before it moves.';
         break;
       case 514: case 661: case 843:
         if (![0, 1].includes(input.attacker?.[liveConditionSpec.doublingTimer]))
@@ -2777,6 +2840,9 @@ function calculateHnsDamage(gen, attacker, defender, move, field, input, strikeP
   const item = (input.attacker?.item || attacker.item || '').toLowerCase();
   const attackerHoldEffect = hnsItemHoldEffect(input.attacker);
   const itemParam = input.attacker?.hnsHoldEffectParam;
+  // Older request forms omit the raw item; an item-typed move never can.
+  if (attackerItemActive && attackerHoldEffect === 'HOLD_EFFECT_PLATE' && input.attacker.hnsRawItemId !== undefined)
+    requireHnsPlateOperands(input.attacker);
   const itemType = input.attacker?.hnsItemType;
   const baseSpecies = input.attacker?.hnsBaseSpeciesId;
   const typeBoostType = HNS_TYPE_POWER_ITEMS[item];

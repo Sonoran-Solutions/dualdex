@@ -91,12 +91,16 @@ internal object HnsItemDependentMoveAuthority {
                 Resolution(moveId, power, type = type)
             }
             MOVE_NATURAL_GIFT -> {
-                if (noUsableItem(request)) return Resolution(moveId, 0, type = PokemonType.NORMAL, fails = true)
-                val gift = Hns205ItemMoveOperands.naturalGiftById[usableAttackerItem(request) ?: return null] ?: return null
+                // GetDynamicMoveType reads the raw berry (src/battle_main.c:6327), so a berry Klutz, Embargo or
+                // Magic Room blocks still sets the type of the failed move; any other item leaves it Normal.
+                val fails = noUsableItem(request)
+                val gift = Hns205ItemMoveOperands.naturalGiftById[
+                    (if (fails) battleItem(request.attacker) else usableAttackerItem(request)) ?: return null]
+                    ?: return if (fails) Resolution(moveId, 0, type = PokemonType.NORMAL, fails = true) else null
                 val type = PokemonType.fromString(gift.type) ?: return null
                 // The table type bypasses sFairyMoveAltTypes; with Fairy disabled it is unproven.
                 if (type == PokemonType.FAIRY && request.hnsRuntimeRules?.fairyTypesEnabled != true) return null
-                Resolution(moveId, gift.power, type = type)
+                Resolution(moveId, if (fails) 0 else gift.power, type = type, fails = fails)
             }
             else -> {
                 if (noUsableItem(request)) return Resolution(moveId, 0, fails = true)

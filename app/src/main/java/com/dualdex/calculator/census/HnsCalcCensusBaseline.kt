@@ -280,6 +280,8 @@ object HnsCalcCensusBaseline {
                 stompingTantrumTimer = 0,
                 retaliateTimer = 0,
                 echoedVoiceCounter = 0,
+                battlerWithSureHit = 0,
+                usedMicleBerry = false,
                 fieldStatusesReadable = true,
                 fieldStatuses = 0,
                 weatherReadable = true,

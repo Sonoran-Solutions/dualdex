@@ -3913,6 +3913,12 @@ bool pokemon_read_battler_runtime_state_gba(
             out_state->volatile_stockpile_counter = (uint8_t)stockpile;
             out_state->volatile_fury_cutter_counter = (uint8_t)fury_cutter;
         }
+        const uint32_t sure_hit = HNS_LIVE_VOLATILE_FIELD(volatile_bytes,
+            HNS_LIVE_BP_VOLATILE_BATTLER_WITH_SURE_HIT_BIT, HNS_LIVE_BP_VOLATILE_BATTLER_WITH_SURE_HIT_WIDTH);
+        if (sure_hit <= HNS_LIVE_MAX_BATTLERS_COUNT) {
+            out_state->sure_hit_target_observed = true;
+            out_state->volatile_battler_with_sure_hit = (uint8_t)sure_hit;
+        }
         out_state->volatile_semi_invulnerable =
             HNS_LIVE_VOLATILE_FIELD(volatile_bytes,
                                     HNS_LIVE_BP_VOLATILE_SEMI_INVULNERABLE_BIT,
@@ -4223,6 +4229,15 @@ bool pokemon_read_battler_runtime_state_gba(
                     counter_value <= 2) {
                     out_state->stomping_tantrum_timer_observed = true;
                     out_state->stomping_tantrum_timer = (uint8_t)counter_value;
+                }
+                /* Triple Kick / Triple Axel: a used Micle Berry raises the accuracy of this move. */
+                if (read_battle_struct_field(read, user, ewram_size, bs_ptr,
+                        config->battle_struct_battler_state_offset +
+                            (uint32_t)battler * config->battler_state_size,
+                        HNS_LIVE_BATTLER_STATE_USED_MICLE_BERRY_BIT,
+                        HNS_LIVE_BATTLER_STATE_USED_MICLE_BERRY_WIDTH, &counter_value)) {
+                    out_state->used_micle_berry_observed = true;
+                    out_state->used_micle_berry = counter_value != 0;
                 }
                 if (read_battle_struct_field(read, user, ewram_size, bs_ptr, 0,
                         HNS_LIVE_BATTLE_STRUCT_ECHOED_VOICE_COUNTER_BIT,

@@ -38,6 +38,12 @@ data class FullscreenQuickPillState(
     val alpha: Float get() = if (faded) FullscreenQuickPillModel.IDLE_ALPHA else FullscreenQuickPillModel.ACTIVE_ALPHA
 }
 
+/**
+ * The pill's visible size in cells, the handle being the first. One column with fewer [rows] than cells
+ * keeps the handle on top and scrolls the buttons below it.
+ */
+data class QuickPillShape(val columns: Int, val rows: Int)
+
 /** Pure rules for [FullscreenQuickPillView]: visibility, idle fade, buttons, Hardcore gating and placement. */
 object FullscreenQuickPillModel {
     const val IDLE_TIMEOUT_MS = 3_000L
@@ -159,20 +165,22 @@ object FullscreenQuickPillModel {
     }
 
     /**
-     * How many columns to lay [cells] equal cells out in: one row where it has a free spot, otherwise
-     * the fewest wrapped rows that do. In a window with no free spot for any shape, the shape that
-     * covers the least of [avoid].
+     * The shape for [cells] equal cells: one row where it has a free spot, otherwise the fewest wrapped
+     * rows that do. Where all of them at once would cover a zone, the longest scrolling column that has
+     * a free spot. In a window with no free spot for any of these, the shape that covers the least.
      */
-    fun columns(
+    fun shape(
         anchor: QuickPillAnchor, cells: Int, cellWidth: Int, cellHeight: Int, safe: RectPx, avoid: List<RectPx>
-    ): Int {
-        if (cells <= 1) return 1
-        // Widest first, and minByOrNull keeps the first of equals: the fewest rows win.
-        val shapes = (1..cells).map { rowCount -> (cells + rowCount - 1) / rowCount }.distinct()
-        val fitting = shapes.filter { it * cellWidth <= safe.width && rows(cells, it) * cellHeight <= safe.height }
-        return fitting.minByOrNull { columns ->
-            overlap(place(anchor, columns * cellWidth, rows(cells, columns) * cellHeight, safe, avoid), avoid)
-        } ?: shapes.first()
+    ): QuickPillShape {
+        // Best first, and minByOrNull keeps the first of equals, so any free spot goes to the best shape.
+        val whole = (1..cells).map { rowCount -> (cells + rowCount - 1) / rowCount }.distinct()
+            .map { QuickPillShape(it, rows(cells, it)) }
+        // A handle without a button below it would be no use.
+        val scrolling = (cells - 1 downTo 2).map { QuickPillShape(1, it) }
+        return (whole + scrolling)
+            .filter { it.columns * cellWidth <= safe.width && it.rows * cellHeight <= safe.height }
+            .minByOrNull { overlap(place(anchor, it.columns * cellWidth, it.rows * cellHeight, safe, avoid), avoid) }
+            ?: whole.first()
     }
 
     fun rows(cells: Int, columns: Int): Int = (cells + columns - 1) / columns

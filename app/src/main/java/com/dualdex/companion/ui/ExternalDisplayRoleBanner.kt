@@ -3,6 +3,7 @@ package com.dualdex.companion.ui
 import android.content.Context
 import android.graphics.Typeface
 import android.text.TextUtils
+import android.util.Log
 import android.view.Gravity
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -28,6 +29,14 @@ data class ExternalDisplayBannerState(
         get() = if (companionDisplayLabel != null) "Swap Displays: return the companion to the game window"
         else "Swap Displays: show the companion on $displayLabel"
 }
+
+/**
+ * What [read] returns, or null (unknown) when any part of it throws. One unreadable display makes the
+ * whole list unknown: left out or without a size, it would look unplugged and end a dismissal.
+ */
+internal fun readDisplaysOrNull(read: () -> List<DisplayDescriptor>?): List<DisplayDescriptor>? = runCatching(read)
+    .onFailure { Log.w("DualDex", "Could not read displays; hiding the monitor banner", it) }
+    .getOrNull()
 
 /**
  * Decides when the banner shows: from connecting a removable display until it is dismissed or

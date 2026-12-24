@@ -9,7 +9,6 @@ import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.util.Log
 import android.view.Display
 import android.view.Gravity
 import android.view.MotionEvent
@@ -35,6 +34,7 @@ import com.dualdex.companion.ui.ExternalDisplayRoleBanner
 import com.dualdex.companion.ui.FullscreenQuickPillModel
 import com.dualdex.companion.ui.FullscreenQuickPillView
 import com.dualdex.companion.ui.QuickPillAction
+import com.dualdex.companion.ui.readDisplaysOrNull
 import com.dualdex.emulator.CoreOwner
 import com.dualdex.emulator.EmulatorSurfaceView
 import com.dualdex.emulator.GameFrameLayout
@@ -120,10 +120,15 @@ internal fun ResolvedAdaptiveLayout.videoInControls(): RectPx? {
 /**
  * Runs [action] on the ROM the user [confirmed], or returns null without running it when another ROM
  * is active by now or this session has lost the core. [action] never sees a ROM read afterwards.
+ *
+ * Both are checked under the lock every save, load and ROM switch holds, and [action] runs without
+ * releasing it: a session that took the core over while this waited for the lock is never acted on.
  */
 internal fun <T : Any> runOnConfirmedRom(
     confirmed: RomIdentity, activeRom: () -> RomIdentity?, ownsCore: () -> Boolean, action: (RomIdentity) -> T
-): T? = if (ownsCore() && activeRom() == confirmed) action(confirmed) else null
+): T? = synchronized(SaveStateManager.globalSaveLock) {
+    if (ownsCore() && activeRom() == confirmed) action(confirmed) else null
+}
 
 /** Every on-screen control's touch target, in the coordinates [origin] is expressed in. */
 internal fun TouchControlsGeometry.touchZones(origin: RectPx): List<RectPx> =
@@ -402,8 +407,8 @@ class AdaptiveRootContainer(
     }
 
     /**
-     * Acts only on [confirmed], the ROM the user chose this for. The save manager then re-checks it and
-     * Hardcore under the lock a ROM switch holds, so a switch after the check here is refused as well.
+     * Acts only on [confirmed], the ROM the user chose this for. The save manager then checks it against
+     * the ROM the core holds, and Hardcore, under the same lock.
      */
     private fun runQuickState(confirmed: RomIdentity, save: Boolean) {
         val app = context.applicationContext
@@ -436,30 +441,29 @@ class AdaptiveRootContainer(
 
     /** Any display can vanish between two reads, and some firmware throws from the calls themselves. */
     private fun readDisplays() {
-        displays = null
-        runCatching {
-            val manager = displayManager ?: return@runCatching
+        displays = readDisplaysOrNull {
+            val manager = displayManager ?: return@readDisplaysOrNull null
             val presentationIds =
                 manager.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION).map { it.displayId }.toSet()
             val connected = manager.displays
             displayLabels = connected.associate { it.displayId to it.name.orEmpty() }
-            displays = connected.map { d ->
+            connected.map { d ->
                 val isDefault = d.displayId == Display.DEFAULT_DISPLAY
                 val isPresentation = d.displayId in presentationIds
-                // Without a size a display is no candidate, but it need not hide the others.
-                val mode = runCatching { d.mode }.getOrNull()
+                // May throw: a made-up size would pass a connected monitor off as unplugged.
+                val mode = d.mode
                 DisplayDescriptor(
                     displayId = d.displayId,
                     isPresentationCategory = isPresentation,
                     isDefaultDisplay = isDefault,
-                    widthPx = mode?.physicalWidth ?: 0,
-                    heightPx = mode?.physicalHeight ?: 0,
+                    widthPx = mode.physicalWidth,
+                    heightPx = mode.physicalHeight,
                     isBuiltInDisplay = isDefault || DisplaySelectionPolicy.isLikelyBuiltInSecondaryDisplay(
                         d.displayId, isDefault, isPresentation, d.flags, d.name, isDualScreenHandheld
                     )
                 )
             }
-        }.onFailure { Log.w("DualDex", "Could not read displays; hiding the monitor banner", it) }
+        }
         refreshDisplayBanner()
     }
 

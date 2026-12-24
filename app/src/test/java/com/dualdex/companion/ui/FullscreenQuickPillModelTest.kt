@@ -120,8 +120,7 @@ class FullscreenQuickPillModelTest {
                 val safe = input.geometry.touchSafeRect
                 for (edge in PillEdge.entries) for (fraction in listOf(0f, 0.4f, 1f)) {
                     val anchor = QuickPillAnchor(edge, fraction)
-                    val columns = model.columns(anchor, cells, 48, 48, safe, zones)
-                    val rows = model.rows(cells, columns)
+                    val (columns, rows) = model.shape(anchor, cells, 48, 48, safe, zones)
                     val spot = model.place(anchor, columns * 48, rows * 48, safe, zones)
                     val case = "$w x $h, scale $scale, $cells cells, $anchor: $columns x $rows at $spot"
                     assertTrue(case, columns * rows >= cells)
@@ -134,12 +133,50 @@ class FullscreenQuickPillModelTest {
     }
 
     @Test
+    fun `under gesture insets the expanded pill scrolls instead of covering a control`() {
+        val insets = InsetsPx(24, 0, 24, 12)
+        for (renderSafe in listOf(InsetsPx.ZERO, insets)) for (rewind in listOf(false, true)) {
+            val geometry = WindowGeometrySnapshot(
+                RectPx(0, 0, 480, 320), 1f, renderSafeInsets = renderSafe, touchSafeInsets = insets
+            )
+            val layout = DisplayLayoutPolicy.resolve(
+                AdaptiveLayoutInput(geometry, layoutOverride = UserLayoutOverride.GAME_FULLSCREEN)
+            )
+            val controls = requireNotNull(layout.touchControlsRect)
+            val safe = geometry.touchSafeRect
+            val zones = TouchControlsLayoutEngine.compute(
+                TouchControlsLayoutRequest(
+                    controls.width, controls.height, 1f, layout.touchControlsLayout, layout.videoInControls(),
+                    touchSafeInsets = InsetsPx(
+                        safe.left - controls.left, safe.top - controls.top,
+                        controls.right - safe.right, controls.bottom - safe.bottom
+                    ),
+                    scale = 1.25f, rewindAvailable = rewind
+                )
+            ).touchZones(controls) + listOfNotNull(layout.glanceHudRect)
+            // D-pad, A, B, L, R, SELECT, START and the utility pills, plus the HUD.
+            assertEquals(if (rewind) 12 else 11, zones.size)
+            val cells = model.buttons(FullscreenQuickPillState(hasRom = true, rewindEnabled = rewind)).size + 1
+            for (edge in PillEdge.entries) for (fraction in listOf(0f, 0.4f, 1f)) {
+                val anchor = QuickPillAnchor(edge, fraction)
+                val shape = model.shape(anchor, cells, 48, 48, safe, zones)
+                val spot = model.place(anchor, shape.columns * 48, shape.rows * 48, safe, zones)
+                val case = "render $renderSafe, $cells cells, $anchor: $shape at $spot"
+                assertEquals(case, emptyList<RectPx>(), zones.filter(spot::intersects))
+                assertTrue(case, safe.contains(spot))
+                // The handle and four buttons at a time; the rest scroll.
+                assertEquals(case, QuickPillShape(1, 5), shape)
+            }
+        }
+    }
+
+    @Test
     fun `the expanded pill stays one row where that fits and covers the least where nothing does`() {
         val anchor = QuickPillAnchor(PillEdge.RIGHT, 0.4f)
-        assertEquals(7, model.columns(anchor, 7, 48, 48, safe, emptyList()))
-        assertEquals(1, model.columns(anchor, 1, 48, 48, safe, listOf(safe)))
+        assertEquals(QuickPillShape(7, 1), model.shape(anchor, 7, 48, 48, safe, emptyList()))
+        assertEquals(QuickPillShape(1, 1), model.shape(anchor, 1, 48, 48, safe, listOf(safe)))
         // Too narrow for one row even without controls in the way.
-        assertEquals(4, model.columns(anchor, 7, 48, 48, RectPx(0, 0, 200, 400), emptyList()))
+        assertEquals(QuickPillShape(4, 2), model.shape(anchor, 7, 48, 48, RectPx(0, 0, 200, 400), emptyList()))
         // Everything is taken except a strip too thin for the pill: overlap that strip, not the rest.
         val left = RectPx(40, 10, 400, 410)
         val right = RectPx(430, 10, 840, 410)

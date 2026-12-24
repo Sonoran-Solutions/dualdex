@@ -12,6 +12,7 @@ import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.accessibility.AccessibilityManager
 import android.widget.FrameLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import com.dualdex.adaptive.RectPx
 import kotlin.math.abs
@@ -19,9 +20,9 @@ import kotlin.math.roundToInt
 
 /**
  * Floating quick actions over a fullscreen game. Collapsed it is one draggable 48 dp handle; a tap
- * opens the buttons, wrapped into rows where a single one would cover the touch controls. All rules
- * live in [FullscreenQuickPillModel]; the host supplies the area in parent coordinates and performs
- * the actions.
+ * opens the buttons, wrapped into rows where a single one would cover the touch controls and scrolling
+ * below the handle where even those would. All rules live in [FullscreenQuickPillModel]; the host
+ * supplies the area in parent coordinates and performs the actions.
  */
 class FullscreenQuickPillView(
     context: Context,
@@ -43,10 +44,21 @@ class FullscreenQuickPillView(
     private var handle: View? = null
     private val buttonViews = mutableListOf<TextView>()
 
-    // Every visible child gets one cell of the same size, at least 48 dp square.
-    private var columns = 1
+    // The handle and every button get one cell of the same size, at least 48 dp square.
+    private var shape = QuickPillShape(1, 1)
     private var cellWidth = 0
     private var cellHeight = 0
+
+    private val grid = ButtonGrid()
+    private val scroller = ScrollView(context).apply {
+        isFocusable = false
+        // The only sign that more buttons follow; not drawn while all of them fit.
+        isScrollbarFadingEnabled = false
+        addView(grid)
+        setOnScrollChangeListener { _, _, _, _, _ ->
+            if (state.expanded) update { FullscreenQuickPillModel.touched(it, SystemClock.uptimeMillis()) }
+        }
+    }
 
     private val idle = Runnable { update { FullscreenQuickPillModel.idleTick(it, SystemClock.uptimeMillis()) } }
 
@@ -57,12 +69,17 @@ class FullscreenQuickPillView(
     /** Rebuilds children with fresh `dp` values and theme tokens, keeping [state]. */
     fun rebuildChrome() {
         removeAllViews()
+        grid.removeAllViews()
         buttonViews.clear()
         boundButtons = null
         background = DualDexComponents.roundedDrawable(
             context, DualDexTheme.Color.elevatedSurface, HANDLE_DP / 2, DualDexTheme.Color.border
         )
+        addView(scroller)
+        // Above the scroller, which reaches under it when they share a row, but read out before it.
         handle = createHandle().also(::addView)
+        handle?.id = generateViewId()
+        scroller.accessibilityTraversalAfter = handle?.id ?: NO_ID
         render()
     }
 
@@ -71,7 +88,7 @@ class FullscreenQuickPillView(
         if (safeArea == safe && avoidZones == avoid) return
         safe = safeArea
         avoid = avoidZones
-        if (resolveColumns() != columns) requestLayout()
+        if (resolveShape() != shape) requestLayout()
         reposition(animate = false)
     }
 
@@ -118,18 +135,18 @@ class FullscreenQuickPillView(
         ).joinToString(", ")
         val buttons = FullscreenQuickPillModel.buttons(state)
         if (buttons != boundButtons) bindButtons(buttons)
-        buttonViews.forEach { it.visibility = if (state.expanded) VISIBLE else GONE }
+        scroller.visibility = if (state.expanded) VISIBLE else GONE
     }
 
     /** Rebinds in place so changing the speed does not drop accessibility focus. */
     private fun bindButtons(buttons: List<QuickPillButton>) {
         boundButtons = buttons
-        while (buttonViews.size > buttons.size) removeView(buttonViews.removeAt(buttonViews.lastIndex))
+        while (buttonViews.size > buttons.size) grid.removeView(buttonViews.removeAt(buttonViews.lastIndex))
         while (buttonViews.size < buttons.size) {
             val index = buttonViews.size
             buttonViews += DualDexComponents.smallButton(context, "", DualDexButtonStyle.GHOST) {
                 boundButtons?.getOrNull(index)?.let { press(it.action) }
-            }.also(::addView)
+            }.also(grid::addView)
         }
         buttons.forEachIndexed { index, button ->
             buttonViews[index].apply {
@@ -147,29 +164,57 @@ class FullscreenQuickPillView(
 
     private fun cells(): List<View> = listOfNotNull(handle) + if (state.expanded) buttonViews else emptyList()
 
-    private fun resolveColumns(): Int =
-        if (cellWidth == 0 || safe.isEmpty) columns
-        else FullscreenQuickPillModel.columns(state.anchor, cells().size, cellWidth, cellHeight, safe, avoid)
+    private fun resolveShape(): QuickPillShape =
+        if (cellWidth == 0 || safe.isEmpty) shape
+        else FullscreenQuickPillModel.shape(state.anchor, cells().size, cellWidth, cellHeight, safe, avoid)
+
+    private fun exactly(size: Int) = MeasureSpec.makeMeasureSpec(size, MeasureSpec.EXACTLY)
+
+    /** In one column the buttons scroll below the handle; otherwise they share its first row. */
+    private val scrollerTop get() = if (shape.columns == 1) cellHeight else 0
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val cells = cells()
         cellHeight = context.dp(HANDLE_DP)
-        val height = MeasureSpec.makeMeasureSpec(cellHeight, MeasureSpec.EXACTLY)
-        cells.forEach { it.measure(MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED), height) }
+        cells.forEach { it.measure(MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED), exactly(cellHeight)) }
         cellWidth = maxOf(cellHeight, cells.maxOfOrNull { it.measuredWidth } ?: 0)
-        cells.forEach { it.measure(MeasureSpec.makeMeasureSpec(cellWidth, MeasureSpec.EXACTLY), height) }
         // Never reshaped under the finger that is dragging it.
-        if (!state.dragging) columns = resolveColumns()
-        setMeasuredDimension(columns * cellWidth, FullscreenQuickPillModel.rows(cells.size, columns) * cellHeight)
+        if (!state.dragging) shape = resolveShape()
+        val width = shape.columns * cellWidth
+        val height = shape.rows * cellHeight
+        handle?.measure(exactly(cellWidth), exactly(cellHeight))
+        if (state.expanded) {
+            // The cells were just measured at their natural width, and the shape is not in the specs.
+            scroller.forceLayout()
+            grid.forceLayout()
+            scroller.measure(exactly(width), exactly(height - scrollerTop))
+        }
+        setMeasuredDimension(width, height)
     }
 
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
-        cells().forEachIndexed { index, cell ->
-            val x = index % columns * cellWidth
-            val y = index / columns * cellHeight
-            cell.layout(x, y, x + cellWidth, y + cellHeight)
-        }
+        handle?.layout(0, 0, cellWidth, cellHeight)
+        if (state.expanded) scroller.layout(0, scrollerTop, r - l, b - t)
         if (!state.dragging) reposition(animate = false)
+    }
+
+    /** The buttons, one cell each, leaving the handle's cell free where they share its row. */
+    private inner class ButtonGrid : ViewGroup(context) {
+        private val firstCell get() = if (scrollerTop == 0) 1 else 0
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            buttonViews.forEach { it.measure(exactly(cellWidth), exactly(cellHeight)) }
+            val rows = FullscreenQuickPillModel.rows(firstCell + buttonViews.size, shape.columns)
+            setMeasuredDimension(shape.columns * cellWidth, rows * cellHeight)
+        }
+
+        override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+            buttonViews.forEachIndexed { index, button ->
+                val x = (firstCell + index) % shape.columns * cellWidth
+                val y = (firstCell + index) / shape.columns * cellHeight
+                button.layout(x, y, x + cellWidth, y + cellHeight)
+            }
+        }
     }
 
     private fun reposition(animate: Boolean) {
@@ -191,7 +236,10 @@ class FullscreenQuickPillView(
         isClickable = true
         isFocusable = true
         setOnClickListener {
-            if (!state.expanded) onOpening()
+            if (!state.expanded) {
+                onOpening()
+                scroller.scrollTo(0, 0)
+            }
             update { FullscreenQuickPillModel.toggled(it, SystemClock.uptimeMillis()) }
         }
         addView(TextView(context).apply {
@@ -257,7 +305,7 @@ class FullscreenQuickPillView(
         val anchor = FullscreenQuickPillModel.snap(RectPx(left, top, left + width, top + height), safe)
         update { FullscreenQuickPillModel.dragEnded(it, anchor, SystemClock.uptimeMillis()) }
         // A different shape fits the new spot: the layout pass places it.
-        if (resolveColumns() != columns) requestLayout() else reposition(animate = true)
+        if (resolveShape() != shape) requestLayout() else reposition(animate = true)
     }
 
     private companion object {

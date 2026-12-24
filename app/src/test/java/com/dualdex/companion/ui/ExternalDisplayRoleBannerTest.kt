@@ -74,6 +74,24 @@ class ExternalDisplayRoleBannerTest {
     }
 
     @Test
+    fun `a dismissed banner stays dismissed when one display's metadata fails to read once`() {
+        val controller = ExternalDisplayBannerController()
+        var modeFails = false
+        fun read() = controller.resolve(0, readDisplaysOrNull {
+            listOf(phone, monitor()).onEach { check(it != monitor() || !modeFails) { "no mode" } }
+        }, labels, null, ExternalMonitorRole.COMPANION)
+
+        controller.dismiss(requireNotNull(read()))
+        modeFails = true
+        assertNull(read())
+        modeFails = false
+        assertNull(read())
+        // Really unplugging it still ends the dismissal.
+        assertNull(controller.show(phone))
+        assertNotNull(read())
+    }
+
+    @Test
     fun `one swap flips the role and a second restores it`() {
         val controller = ExternalDisplayBannerController()
         val before = requireNotNull(controller.show(phone, monitor(), companionOn = 2))

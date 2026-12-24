@@ -1,5 +1,6 @@
 package com.dualdex.retroachievements
 
+import com.dualdex.system.SystemId
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
@@ -62,4 +63,4 @@ internal class RaUnlockQueue {
     }
 }
 
-internal data class RaRom(val md5: String, val generation: Long)
+internal data class RaRom(val md5: String, val generation: Long, val system: SystemId)

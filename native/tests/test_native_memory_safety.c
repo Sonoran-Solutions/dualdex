@@ -4,6 +4,7 @@
  *     `len` bounds the guest window) and address-space tags;
  *   - fail-closed memory-map capture (capacity overflow never publishes a partial map);
  *   - system/core identity, memory capabilities, and the GBA-only mGBA EWRAM size workaround;
+ *   - physical GB/GBC WRAM bank reads and their system/bank/window gating;
  *   - video frame geometry validation, ingestion and copy bounds.
  *
  * Nothing here dlopens a core or loads a ROM; every buffer is synthetic.
@@ -384,12 +385,98 @@ static void test_video_frames(void) {
     free(big);
 }
 
+// ---------------------------------------------------------------------------
+// 6. Physical GB/GBC WRAM reads
+// ---------------------------------------------------------------------------
+static bool wram_byte_is(uint32_t address, uint8_t expected) {
+    uint8_t b = (uint8_t)~expected;
+    return libretro_host_read_gb_wram(address, &b, 1) && b == expected;
+}
+
+static void test_gb_wram_reads(void) {
+    static uint8_t wram[0x8000];
+    static uint8_t hram[0x7F];
+    for (unsigned bank = 0; bank < 8; bank++) memset(wram + bank * 0x1000, 0x10 + (int)bank, 0x1000);
+    hram[0] = 0x55;
+
+    struct retro_memory_descriptor d[4];
+    memset(d, 0, sizeof(d));
+    d[0].ptr = wram; d[0].start = 0xC000; d[0].len = 0x1000;
+    d[1].ptr = wram; d[1].start = 0xD000; d[1].len = 0x1000; d[1].offset = 0x1000;
+    d[2].ptr = hram; d[2].start = 0xFF80; d[2].len = sizeof(hram);
+    d[3].ptr = wram + 0x2000; d[3].start = 0x10000; d[3].len = 0x6000;
+    struct retro_memory_map cgb = { d, 4 };
+    struct retro_memory_map dmg = { d, 3 };
+    uint8_t two[2] = {0xAA, 0xBB};
+    uint8_t b = 0;
+
+    libretro_host_set_active_system(DUALDEX_SYSTEM_GBC);
+    CHECK(libretro_host_capture_memory_map(&cgb), "CGB map published");
+    CHECK(wram_byte_is(0xC000, 0x10) && wram_byte_is(0xCFFF, 0x10), "CGB bank 0");
+    CHECK(wram_byte_is(0xD000, 0x11) && wram_byte_is(0xDFFF, 0x11), "CGB physical bank 1");
+    for (unsigned bank = 2; bank < 8; bank++) {
+        uint32_t base = 0x10000u + (bank - 2u) * 0x1000u;
+        CHECK(wram_byte_is(base, (uint8_t)(0x10 + bank)) && wram_byte_is(base + 0xFFFu, (uint8_t)(0x10 + bank)),
+              "CGB linear bank 2..7");
+    }
+    static uint8_t bank_copy[0x1001];
+    CHECK(libretro_host_read_gb_wram(0x15000u, bank_copy, 0x1000) && bank_copy[0xFFF] == 0x17, "whole last bank");
+    CHECK(!libretro_host_read_gb_wram(0x15000u, bank_copy, 0x1001), "past the last bank rejected");
+    CHECK(!libretro_host_read_gb_wram(0xCFFFu, two, 2), "bank 0/1 crossing rejected");
+    CHECK(!libretro_host_read_gb_wram(0x10FFFu, two, 2), "bank 2/3 crossing rejected inside one region");
+    CHECK(!libretro_host_read_gb_wram(0xC000u, two, SIZE_MAX), "huge length rejected");
+    CHECK(!libretro_host_read_gb_wram(0xC000u, two, 0), "zero length rejected");
+    CHECK(!libretro_host_read_gb_wram(0xC000u, NULL, 1), "NULL output rejected");
+    const uint32_t outside[] = { 0x0000u, 0xBFFFu, 0xE000u, 0xFF80u, 0xFFFFu, 0x16000u, 0x02000000u, 0xFFFFFFFFu };
+    for (size_t i = 0; i < sizeof(outside) / sizeof(outside[0]); i++) {
+        CHECK(!libretro_host_read_gb_wram(outside[i], two, 1), "non-WRAM address rejected");
+    }
+    CHECK(two[0] == 0xAA && two[1] == 0xBB, "rejected WRAM reads leave output untouched");
+    CHECK(libretro_host_read_gb_address(0xFF80u, &b, 1) && b == 0x55, "HRAM readable as a GB address");
+    CHECK(libretro_host_read_gb_address(0xD000u, &b, 1) && b == 0x11, "WRAM readable as a GB address");
+    CHECK(!libretro_host_read_gb_address(0x8000u, &b, 1), "unmapped VRAM rejected");
+    CHECK(!libretro_host_read_gb_address(0xE000u, &b, 1), "unmapped echo RAM rejected");
+
+    // The GB map stays published while the system changes: only the gate may stop these reads.
+    const DualDexSystemId foreign[] = { DUALDEX_SYSTEM_GBA, DUALDEX_SYSTEM_NDS, DUALDEX_SYSTEM_UNKNOWN };
+    for (size_t i = 0; i < sizeof(foreign) / sizeof(foreign[0]); i++) {
+        libretro_host_set_active_system(foreign[i]);
+        CHECK(!libretro_host_read_gb_wram(0xC000u, &b, 1), "WRAM refused outside GB/GBC");
+        CHECK(!libretro_host_read_gb_address(0xFF80u, &b, 1), "GB address refused outside GB/GBC");
+    }
+    libretro_host_set_active_system(DUALDEX_SYSTEM_GB);
+    CHECK(!libretro_host_read_gb_wram(0x10000u, &b, 1), "CGB banks refused on a GB session even if mapped");
+    CHECK(!libretro_host_read_gb_address(0x10000u, &b, 1), "CGB banks refused as GB addresses too");
+
+    CHECK(libretro_host_capture_memory_map(&dmg), "DMG map published");
+    CHECK(wram_byte_is(0xC000, 0x10) && wram_byte_is(0xDFFF, 0x11), "DMG banks 0 and 1");
+
+    // A CGB core that publishes 0xD000 as the live SVBK window must not pass for bank 1.
+    struct retro_memory_descriptor window[2];
+    memset(window, 0, sizeof(window));
+    window[0].ptr = wram; window[0].start = 0xC000; window[0].len = 0x1000;
+    window[1].ptr = wram + 0x3000; window[1].start = 0xD000; window[1].len = 0x1000;
+    struct retro_memory_map switched = { window, 2 };
+    libretro_host_set_active_system(DUALDEX_SYSTEM_GBC);
+    CHECK(libretro_host_capture_memory_map(&switched), "switched-window map published");
+    CHECK(wram_byte_is(0xC000, 0x10), "bank 0 unaffected");
+    CHECK(!libretro_host_read_gb_wram(0xD000u, &b, 1), "switched window rejected as bank 1");
+
+    libretro_host_clear_memory_regions();
+    CHECK(!libretro_host_read_gb_wram(0xC000u, &b, 1), "no map: rejected");
+    libretro_host_set_active_system(DUALDEX_SYSTEM_UNKNOWN);
+
+    CHECK(!libretro_host_load_rom_for_system("/nonexistent.gbc", DUALDEX_SYSTEM_GBC), "no core: load refused");
+    CHECK(libretro_host_get_battery_save_size() == 0, "no core: battery save size 0");
+}
+
 int main(void) {
     test_gb_wram_bank1_offset();
     test_resolve_boundaries_and_tags();
     test_capture_fail_closed();
     test_identity_and_capabilities();
     test_video_frames();
+    test_gb_wram_reads();
     printf("native memory safety: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

@@ -84,6 +84,41 @@ open class RomSessionManager(
             if (!exists()) mkdirs()
         }
 
+    /** Private directories the core may query. Without a [context] (host tests) none are published. */
+    private fun publishCoreDirectories() {
+        val root = File(context?.filesDir ?: return, "libretro")
+        val system = File(root, "system").apply { mkdirs() }
+        val save = File(root, "save").apply { mkdirs() }
+        coreCoordinator.setDirectories(system.absolutePath, save.absolutePath)
+    }
+
+    /**
+     * Keeps a byte-identical copy of a battery save the core refused (e.g. an unrecognized size)
+     * beside the original: the next flush replaces battery.sav with this session's blank SRAM.
+     * True when there was nothing to keep or the copy is in place.
+     */
+    private fun preserveRejectedBatterySave(identity: RomIdentity): Boolean {
+        val rejected = saveStateManager.canonicalFilePath(identity, "battery.sav")
+        if (!rejected.isFile || rejected.length() == 0L) return true
+        if (settingsManager?.isSchemaReadOnly == true) return true // battery.sav is never written either
+        return try {
+            val digest = RomIdentity.calculateSha256(rejected)
+            val copy = File(rejected.parentFile, "battery.rejected-${digest.take(16)}.sav")
+            if (!copy.isFile || RomIdentity.calculateSha256(copy) != digest) {
+                val tmp = File(rejected.parentFile, "${copy.name}.tmp")
+                FileOutputStream(tmp).use { out ->
+                    rejected.inputStream().use { it.copyTo(out) }
+                    out.fd.sync()
+                }
+                Files.move(tmp.toPath(), copy.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+            RomIdentity.calculateSha256(copy) == digest
+        } catch (e: java.io.IOException) {
+            Log.e(TAG, "Could not preserve rejected battery save: ${e.message}", e)
+            false
+        }
+    }
+
     protected open fun openRomStream(uri: Uri): java.io.InputStream? {
         if (customStreamOpener != null) {
             return customStreamOpener.invoke(uri)
@@ -434,7 +469,10 @@ open class RomSessionManager(
                         coreCoordinator.unloadRom()
                         coreCoordinator.clearAudio()
 
-                        val ok = coreCoordinator.loadVerifiedRom(cachedRomFile.absolutePath, newIdentity)
+                        publishCoreDirectories()
+                        val ok = coreCoordinator.loadVerifiedRom(
+                            cachedRomFile.absolutePath, newIdentity, targetSystem.id
+                        )
                         if (!ok) {
                             Log.e(TAG, "Core failed to load ROM: ${cachedRomFile.absolutePath}")
                             coreCoordinator.unloadRom()
@@ -445,6 +483,12 @@ open class RomSessionManager(
                         val restoredSave = saveStateManager.loadBatterySave(newIdentity, profile.name, profile.id)
                         if (restoredSave) {
                             Log.i(TAG, "Restored existing battery save for ${newIdentity.storageKey}")
+                        } else if (!preserveRejectedBatterySave(newIdentity)) {
+                            Log.e(TAG, "Aborting ROM load for ${newIdentity.storageKey}: unreadable battery save could not be backed up")
+                            switchFailureReason = REJECTED_SAVE_BACKUP_FAILED_REASON
+                            coreCoordinator.unloadRom()
+                            saveStateManager.activeIdentity = null
+                            return@executeExclusive false
                         }
                         // #153: resume where the player left off (newest of auto-resume and manual states).
                         if (settingsManager?.isBootResumeEnabled != false) {
@@ -597,6 +641,9 @@ open class RomSessionManager(
         private const val TAG = "RomSessionManager"
         /** Failure reason when the owning session ended before or during the switch. */
         const val SESSION_ENDED_REASON = "The game session ended before the ROM could load."
+
+        internal const val REJECTED_SAVE_BACKUP_FAILED_REASON =
+            "The existing save could not be read or backed up, so the game was not started."
 
         /**
          * Reads a ROM file using a strictly capped chunked read so neither read volume nor

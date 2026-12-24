@@ -1,7 +1,12 @@
 package com.dualdex.emulator
 
+import com.dualdex.system.SystemId
+
 interface LibretroCoreBridge {
     fun loadRom(romPath: String): Boolean = true
+    fun loadRom(romPath: String, system: SystemId?): Boolean = loadRom(romPath)
+    fun setCoreOption(key: String, value: String): Boolean = true
+    fun setDirectories(systemDir: String?, saveDir: String?): Boolean = true
     fun unloadRom(): Boolean = true
     fun getSaveRamSize(): Long = 131072L
     fun getSaveStateSize(): Long = 262144L

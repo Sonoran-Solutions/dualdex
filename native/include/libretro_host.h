@@ -117,9 +117,18 @@ size_t libretro_host_effective_ewram_size(DualDexSystemId system_id, DualDexCore
 bool libretro_host_init(const char* core_lib_path);
 
 /**
- * Load a ROM file into the emulator core.
+ * Load a ROM file into the emulator core. The system comes from the file extension
+ * (see libretro_host_detect_system_from_path()).
  */
 bool libretro_host_load_rom(const char* rom_file_path);
+
+/**
+ * Load a ROM whose system the frontend already decided. The system is made active before
+ * retro_load_game, and GB/GBC loads first apply the mGBA defaults for that hardware
+ * (mgba_sgb_borders = OFF, mgba_gb_model = Game Boy / Game Boy Color). UNKNOWN falls back to
+ * extension detection; an out-of-range value is refused before the current game is unloaded.
+ */
+bool libretro_host_load_rom_for_system(const char* rom_file_path, DualDexSystemId system_id);
 
 /**
  * Unload currently loaded ROM from core.
@@ -222,6 +231,29 @@ typedef struct {
  */
 bool libretro_host_read_gba_address(uint32_t address, void* out, size_t length);
 
+/** Linear addresses of CGB WRAM banks 2..7 (0x1000 bytes each) in mGBA's published map. */
+#define DUALDEX_CGB_WRAM_BANK2_BASE 0x10000u
+#define DUALDEX_CGB_WRAM_BANKS_END  0x16000u
+
+/**
+ * Read @p length bytes of physical GB/GBC work RAM through the core-published map:
+ *   0x0C000..0x0CFFF  WRAM bank 0
+ *   0x0D000..0x0DFFF  physical WRAM bank 1, never whichever bank SVBK currently selects
+ *   0x10000..0x15FFF  CGB WRAM banks 2..7 (GBC sessions only)
+ *
+ * Fails closed (false, @p out untouched) unless a GB/GBC session is active, for any other
+ * address, for a read that crosses a 0x1000 bank boundary, for an unmapped bank, and when the
+ * only region covering the address is a CPU-switched window.
+ */
+bool libretro_host_read_gb_wram(uint32_t address, void* out, size_t length);
+
+/**
+ * Read any address the GB/GBC core mapped (WRAM as above, plus HRAM, cartridge RAM, I/O, ...).
+ * Echo RAM (0xE000..0xFDFF) is only readable if the core maps it. Fails closed for unmapped
+ * addresses and for every non-GB/GBC session.
+ */
+bool libretro_host_read_gb_address(uint32_t address, void* out, size_t length);
+
 /**
  * Classify one published descriptor for @p system_id from its geometry. GBA regions are FIXED;
  * GB/GBC banked windows are SWITCHED_WINDOW unless a non-zero backing offset (or an address
@@ -311,6 +343,12 @@ bool libretro_host_flush_save_ram(const char* save_path);
  * Get active core cartridge battery save RAM size in bytes.
  */
 size_t libretro_host_get_save_ram_size(void);
+
+/**
+ * Size in bytes of the .sav file libretro_host_flush_save_ram() writes: battery RAM plus the
+ * RTC block when the cartridge has one. 0 when no battery RAM is available.
+ */
+size_t libretro_host_get_battery_save_size(void);
 
 /**
  * Get active core serialize state size in bytes.

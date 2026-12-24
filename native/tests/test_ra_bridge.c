@@ -1,5 +1,6 @@
 #include "ra_bridge.h"
 #include "gba_memory_map.h"
+#include "rc_consoles.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -75,7 +76,7 @@ static void check_client(RaBridge* bridge) {
     assert(ra_bridge_login_status(bridge) == RA_LOGIN_READY);
     assert(strcmp(ra_bridge_user(bridge)->token, "test-token") == 0);
 
-    ra_bridge_load_game(bridge, "0123456789abcdef0123456789abcdef");
+    ra_bridge_load_game(bridge, "0123456789abcdef0123456789abcdef", RC_CONSOLE_GAMEBOY_ADVANCE);
     assert(ra_bridge_game_status(bridge) == RA_GAME_LOADING);
     reply(bridge, request(bridge, "r=achievementsets&"),
         "{\"Success\":true,\"GameId\":7,\"Title\":\"Synthetic GBA\",\"ConsoleId\":5,"
@@ -123,7 +124,7 @@ static void check_client(RaBridge* bridge) {
     ra_bridge_set_hardcore(bridge, false);
     assert(!ra_bridge_is_hardcore(bridge));
     /* Loading a game in Softcore and then reconciling to Hardcore once active must request a reset. */
-    ra_bridge_load_game(bridge, "0123456789abcdef0123456789abcdef");
+    ra_bridge_load_game(bridge, "0123456789abcdef0123456789abcdef", RC_CONSOLE_GAMEBOY_ADVANCE);
     assert(ra_bridge_game_status(bridge) == RA_GAME_LOADING);
     reply(bridge, request(bridge, "r=achievementsets&"),
         "{\"Success\":true,\"GameId\":7,\"Title\":\"Synthetic GBA\",\"ConsoleId\":5,"
@@ -159,12 +160,163 @@ static void check_client(RaBridge* bridge) {
 
     ra_bridge_set_hardcore(bridge, false);
     assert(!ra_bridge_is_hardcore(bridge));
-    ra_bridge_load_game(bridge, "abcdef0123456789abcdef0123456789");
+    ra_bridge_load_game(bridge, "abcdef0123456789abcdef0123456789", RC_CONSOLE_GAMEBOY_ADVANCE);
     reply(bridge, request(bridge, "r=achievementsets&"),
         "{\"Success\":true,\"GameId\":0,\"Title\":\"Unknown\",\"ConsoleId\":5,\"ImageIconUrl\":\"https://media.retroachievements.org/Images/001.png\"}");
     assert(ra_bridge_game_status(bridge) == RA_GAME_NO_SET);
     assert(ra_bridge_achievements(bridge) == NULL);
     assert(!ra_bridge_is_active(bridge));
+}
+
+/* mGBA's GB/GBC descriptors: every WRAM bank lives in one buffer, reached through offsets. */
+static uint8_t gb_wram[0x8000];
+static uint8_t gb_hram[0x7f];
+static uint8_t gb_cart_ram[0x8000];
+
+static void map_gb(DualDexGbaRegionTable* memory, bool cgb) {
+    gba_memory_map_clear(memory);
+    assert(gba_memory_map_add(memory, gb_wram, 0xC000, 0x1000, 0, 0, 0, 0));
+    assert(gba_memory_map_add(memory, gb_wram, 0xD000, 0x1000, 0, 0, 0x1000, 0));
+    assert(gba_memory_map_add(memory, gb_hram, 0xFF80, sizeof(gb_hram), 0xFFFFFF80, 0, 0, 0));
+    assert(gba_memory_map_add(memory, gb_cart_ram, 0xA000, 0x2000, 0, 0, 0, 0));
+    assert(gba_memory_map_add(memory, gb_cart_ram, 0x16000, 0x6000, 0, 0, 0x2000, 0));
+    if (cgb) assert(gba_memory_map_add(memory, gb_wram + 0x2000, 0x10000, 0x6000, 0, 0, 0, 0));
+}
+
+static void expect_byte(RaBridge* bridge, uint32_t address, uint8_t expected) {
+    uint8_t value = (uint8_t)~expected;
+    assert(ra_bridge_read_memory(bridge, address, &value, 1) == 1 && value == expected);
+}
+
+static void expect_unmapped(RaBridge* bridge, uint32_t address, uint32_t length) {
+    uint8_t out[4] = {0xA5, 0xA5, 0xA5, 0xA5};
+    assert(length <= sizeof(out));
+    assert(ra_bridge_read_memory(bridge, address, out, length) == 0);
+    for (size_t i = 0; i < sizeof(out); i++) assert(out[i] == 0xA5);
+}
+
+static void check_gb_memory(uint32_t console_id) {
+    const bool cgb = console_id == RC_CONSOLE_GAMEBOY_COLOR;
+    /* Distinct from its neighbours in every bank, so a wrong bank cannot pass. */
+    for (size_t i = 0; i < sizeof(gb_wram); i++) gb_wram[i] = (uint8_t)((i >> 12) * 16 + (i & 0xF) + (i >> 8 & 0xF));
+    gb_wram[0x0000] = 0x10; gb_wram[0x0FFF] = 0x11;
+    gb_wram[0x1000] = 0x20; gb_wram[0x1DFF] = 0x22; gb_wram[0x1FFF] = 0x21;
+    for (unsigned bank = 2; bank < 8; bank++) {
+        gb_wram[bank * 0x1000] = (uint8_t)(0x80 + bank);
+        gb_wram[bank * 0x1000 + 0xFFF] = (uint8_t)(0x90 + bank);
+    }
+    gb_hram[0] = 0x31; gb_hram[0x7e] = 0x32;
+    gb_cart_ram[0] = 0x41; gb_cart_ram[0x1fff] = 0x42; gb_cart_ram[0x2000] = 0x43; gb_cart_ram[0x7fff] = 0x44;
+
+    DualDexGbaRegionTable memory;
+    map_gb(&memory, cgb);
+    RaBridge* bridge = ra_bridge_create(read_gba, &memory);
+    assert(bridge);
+    expect_unmapped(bridge, 0xC000, 1); /* no console chosen yet */
+    assert(ra_bridge_set_console(bridge, console_id));
+
+    expect_byte(bridge, 0xC000, 0x10);
+    expect_byte(bridge, 0xCFFF, 0x11);
+    expect_byte(bridge, 0xD000, 0x20);
+    expect_byte(bridge, 0xDFFF, 0x21);
+    expect_byte(bridge, 0xE000, 0x10); /* echo RAM */
+    expect_byte(bridge, 0xF000, 0x20);
+    expect_byte(bridge, 0xFDFF, 0x22);
+    expect_byte(bridge, 0xFF80, 0x31);
+    expect_byte(bridge, 0xFFFE, 0x32);
+    expect_byte(bridge, 0xA000, 0x41);
+    expect_byte(bridge, 0xBFFF, 0x42);
+    expect_byte(bridge, 0x16000, 0x43);
+    expect_byte(bridge, 0x1BFFF, 0x44);
+    for (unsigned bank = 2; bank < 8; bank++) {
+        const uint32_t base = 0x10000 + (bank - 2) * 0x1000;
+        if (cgb) {
+            expect_byte(bridge, base, (uint8_t)(0x80 + bank));
+            expect_byte(bridge, base + 0xFFF, (uint8_t)(0x90 + bank));
+        } else {
+            expect_unmapped(bridge, base, 1);
+        }
+    }
+
+    expect_unmapped(bridge, 0xCFFF, 2);  /* leaves the region */
+    expect_unmapped(bridge, 0xDFFF, 2);
+    expect_unmapped(bridge, 0xFFFE, 2);
+    expect_unmapped(bridge, 0x0000, 4);  /* regions the core did not map */
+    expect_unmapped(bridge, 0x8000, 1);
+    expect_unmapped(bridge, 0xFEA0, 1);
+    expect_unmapped(bridge, 0xFFFF, 1);
+    expect_unmapped(bridge, 0x1C000, 1); /* past this cartridge's RAM */
+    expect_unmapped(bridge, 0x34000, 1); /* past the console's map */
+    expect_unmapped(bridge, 0x02000000, 1);
+    expect_unmapped(bridge, UINT32_MAX, 1);
+
+    /* The DMG layout marks 0x10000 as nonexistent even if a core maps it. */
+    if (!cgb) {
+        map_gb(&memory, true);
+        expect_unmapped(bridge, 0x10000, 1);
+    }
+
+    /* An unsupported console leaves no layout behind. */
+    assert(!ra_bridge_set_console(bridge, RC_CONSOLE_UNKNOWN));
+    expect_unmapped(bridge, 0xC000, 1);
+    assert(!ra_bridge_set_console(bridge, RC_CONSOLE_NINTENDO_64));
+    assert(ra_bridge_set_console(bridge, RC_CONSOLE_NINTENDO_DS));
+    expect_unmapped(bridge, 0x000000, 1); /* 0x02000000 on DS: not in a GB map */
+    assert(!ra_bridge_set_console(NULL, console_id));
+    ra_bridge_destroy(bridge);
+}
+
+static void load_synthetic_gb_game(RaBridge* bridge, uint32_t requested, unsigned reported) {
+    char body[1024];
+    ra_bridge_load_game(bridge, "0123456789abcdef0123456789abcdef", requested);
+    assert(ra_bridge_game_status(bridge) == RA_GAME_LOADING);
+    int written = snprintf(body, sizeof(body),
+        "{\"Success\":true,\"GameId\":9,\"Title\":\"Synthetic GB\",\"ConsoleId\":%u,"
+        "\"ImageIconUrl\":\"https://media.retroachievements.org/Images/001.png\","
+        "\"Sets\":[{\"AchievementSetId\":9,\"GameId\":9,\"Title\":\"Core\",\"Type\":\"core\","
+        "\"ImageIconUrl\":\"https://media.retroachievements.org/Images/001.png\","
+        "\"Achievements\":[{\"ID\":77,\"Title\":\"Bank One\",\"Description\":\"Reads bank 1\","
+        "\"Flags\":3,\"Points\":5,\"MemAddr\":\"0xHd000=7\",\"Author\":\"Test\","
+        "\"BadgeName\":\"1\",\"Created\":1,\"Modified\":1}],\"Leaderboards\":[]}]}", reported);
+    assert(written > 0 && (size_t)written < sizeof(body));
+    reply(bridge, request(bridge, "r=achievementsets&"), body);
+}
+
+static void check_gb_game(uint32_t console_id) {
+    DualDexGbaRegionTable memory;
+    map_gb(&memory, console_id == RC_CONSOLE_GAMEBOY_COLOR);
+    RaBridge* bridge = ra_bridge_create(read_gba, &memory);
+    assert(bridge);
+    ra_bridge_begin_login(bridge, "SyntheticUser", "test-token", true);
+    reply(bridge, request(bridge, "r=login2&"), "{\"Success\":true,\"User\":\"SyntheticUser\",\"Token\":\"test-token\"}");
+
+    /* No request may leave for a console the bridge cannot read. */
+    RaServerRequest none;
+    ra_bridge_load_game(bridge, "0123456789abcdef0123456789abcdef", RC_CONSOLE_NINTENDO_64);
+    assert(ra_bridge_game_status(bridge) == RA_GAME_NO_SET && !ra_bridge_next_request(bridge, &none));
+
+    gb_wram[0x1000] = 0;
+    load_synthetic_gb_game(bridge, console_id, console_id);
+    reply(bridge, request(bridge, "r=startsession&"), "{\"Success\":true}");
+    assert(ra_bridge_is_active(bridge));
+    RaUnlockEvent event;
+    ra_bridge_do_frame(bridge);
+    assert(!ra_bridge_pop_unlock(bridge, &event));
+    gb_wram[0x1000] = 7;
+    ra_bridge_do_frame(bridge);
+    assert(ra_bridge_pop_unlock(bridge, &event) && event.id == 77);
+    ra_bridge_destroy(bridge);
+
+    /* A set for another console would be evaluated against the wrong memory layout. */
+    bridge = ra_bridge_create(read_gba, &memory);
+    assert(bridge);
+    ra_bridge_begin_login(bridge, "SyntheticUser", "test-token", true);
+    reply(bridge, request(bridge, "r=login2&"), "{\"Success\":true,\"User\":\"SyntheticUser\",\"Token\":\"test-token\"}");
+    load_synthetic_gb_game(bridge, console_id, RC_CONSOLE_GAMEBOY_ADVANCE);
+    if (ra_bridge_game_status(bridge) == RA_GAME_LOADING)
+        reply(bridge, request(bridge, "r=startsession&"), "{\"Success\":true}");
+    assert(ra_bridge_game_status(bridge) == RA_GAME_NO_SET && !ra_bridge_is_active(bridge));
+    ra_bridge_destroy(bridge);
 }
 
 static void check_multisubset_bucket_label_oom(RaBridge* bridge) {
@@ -204,7 +356,7 @@ static void check_multisubset_bucket_label_oom(RaBridge* bridge) {
         core_title, bonus_title);
     assert(written > 0 && (size_t)written < sizeof(payload));
 
-    ra_bridge_load_game(bridge, "11111111111111111111111111111111");
+    ra_bridge_load_game(bridge, "11111111111111111111111111111111", RC_CONSOLE_GAMEBOY_ADVANCE);
     assert(ra_bridge_game_status(bridge) == RA_GAME_LOADING);
     reply(bridge, request(bridge, "r=achievementsets&"), payload);
     reply(bridge, request(bridge, "r=startsession&"), "{\"Success\":true}");
@@ -278,6 +430,7 @@ int main(void) {
 
     RaBridge* bridge = ra_bridge_create(read_gba, &memory);
     assert(bridge);
+    assert(ra_bridge_set_console(bridge, RC_CONSOLE_GAMEBOY_ADVANCE));
     check_memory(bridge);
     check_client(bridge);
     check_multisubset_bucket_label_oom(bridge);
@@ -289,6 +442,11 @@ int main(void) {
     (void)request(bridge, "r=login2&");
     ra_bridge_destroy(bridge); /* signed out while the request is outstanding */
     ra_bridge_destroy(NULL);
+
+    check_gb_memory(RC_CONSOLE_GAMEBOY);
+    check_gb_memory(RC_CONSOLE_GAMEBOY_COLOR);
+    check_gb_game(RC_CONSOLE_GAMEBOY);
+    check_gb_game(RC_CONSOLE_GAMEBOY_COLOR);
     puts("RetroAchievements bridge checks passed");
     return 0;
 }

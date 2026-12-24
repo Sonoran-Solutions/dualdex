@@ -48,6 +48,10 @@ static bool g_is_game_loaded = false;
 static _Atomic int g_active_system = DUALDEX_SYSTEM_UNKNOWN;
 static _Atomic int g_active_core = DUALDEX_CORE_UNKNOWN;
 static _Atomic bool g_ra_hardcore_protected = false;
+// mGBA parses SRAM + RTC once, on the first retro_run or on the first serialize call, whichever
+// comes first. Only touched by the core owner thread.
+static bool g_core_has_stepped = false;
+static bool g_core_setup_forced = false;
 #ifdef DUALDEX_WITH_RCHEEVOS
 static RaBridge* g_ra;
 #endif
@@ -346,6 +350,51 @@ bool libretro_host_read_gba_address(uint32_t address, void* out, size_t length) 
     return ok;
 }
 
+static bool gb_session_active(void) {
+    return libretro_host_get_memory_capabilities().supports_gb_wram_banks;
+}
+
+// Resolves only against regions that name stable backing bytes, so the CGB window at 0xD000 can
+// never stand in for physical bank 1. Caller holds g_memory_map_mutex.
+static bool read_unswitched_region_locked(uint32_t address, void* out, size_t length) {
+    DualDexGbaRegionTable one;
+    one.count = 1;
+    for (size_t i = 0; gba_memory_map_get(&g_gba_memory_map, i, &one.regions[0]); i++) {
+        DualDexAddressSpaceKind kind = one.regions[0].address_space;
+        if (kind != DUALDEX_ADDR_SPACE_FIXED && kind != DUALDEX_ADDR_SPACE_PHYSICAL_BANK) continue;
+        if (gba_memory_map_read(&one, address, out, length)) return true;
+    }
+    return false;
+}
+
+static bool is_gb_wram_address(uint32_t address) {
+    return (address >= 0xC000u && address < 0xE000u) ||
+           (address >= DUALDEX_CGB_WRAM_BANK2_BASE && address < DUALDEX_CGB_WRAM_BANKS_END);
+}
+
+bool libretro_host_read_gb_wram(uint32_t address, void* out, size_t length) {
+    if (!out || length == 0 || !gb_session_active() || !is_gb_wram_address(address)) return false;
+    if (address >= DUALDEX_CGB_WRAM_BANK2_BASE &&
+        libretro_host_get_active_system() != DUALDEX_SYSTEM_GBC) return false;
+    // Every bank is 0x1000 bytes and 0x1000-aligned in this address space.
+    if (length > 0x1000u - (address & 0xFFFu)) return false;
+
+    pthread_mutex_lock(&g_memory_map_mutex);
+    bool ok = read_unswitched_region_locked(address, out, length);
+    pthread_mutex_unlock(&g_memory_map_mutex);
+    return ok;
+}
+
+bool libretro_host_read_gb_address(uint32_t address, void* out, size_t length) {
+    if (!out || length == 0 || !gb_session_active()) return false;
+    if (is_gb_wram_address(address)) return libretro_host_read_gb_wram(address, out, length);
+
+    pthread_mutex_lock(&g_memory_map_mutex);
+    bool ok = gba_memory_map_read(&g_gba_memory_map, address, out, length);
+    pthread_mutex_unlock(&g_memory_map_mutex);
+    return ok;
+}
+
 void libretro_host_set_ra_hardcore_protected(bool protected_session) {
     atomic_store_explicit(&g_ra_hardcore_protected, protected_session, memory_order_release);
 }
@@ -362,7 +411,9 @@ bool libretro_host_is_ra_hardcore_protected(void) {
 #ifdef DUALDEX_WITH_RCHEEVOS
 static bool read_ra_memory(void* user, uint32_t address, uint8_t* out, size_t length) {
     (void)user;
-    return libretro_host_read_gba_address(address, out, length);
+    // Each reader refuses every session but its own system's.
+    return libretro_host_read_gba_address(address, out, length) ||
+           libretro_host_read_gb_address(address, out, length);
 }
 
 struct RaBridge* libretro_host_ra_client(bool create) {
@@ -768,6 +819,8 @@ bool libretro_host_unload_rom(void) {
         p_retro_unload_game();
         g_is_game_loaded = false;
     }
+    g_core_has_stepped = false;
+    g_core_setup_forced = false;
     libretro_host_set_active_system(DUALDEX_SYSTEM_UNKNOWN);
     // The core frees its RAM when the game is unloaded, so every captured region base pointer
     // is dangling from here on and must never be dereferenced.
@@ -777,7 +830,15 @@ bool libretro_host_unload_rom(void) {
 }
 
 bool libretro_host_load_rom(const char* rom_file_path) {
+    return libretro_host_load_rom_for_system(rom_file_path, DUALDEX_SYSTEM_UNKNOWN);
+}
+
+bool libretro_host_load_rom_for_system(const char* rom_file_path, DualDexSystemId system_id) {
     if (!g_core_handle || !rom_file_path) return false;
+    if ((int)system_id < DUALDEX_SYSTEM_UNKNOWN || (int)system_id > DUALDEX_SYSTEM_NDS) return false;
+    if (system_id == DUALDEX_SYSTEM_UNKNOWN) {
+        system_id = libretro_host_detect_system_from_path(rom_file_path);
+    }
 
     // Unload any previously loaded ROM before loading a new one
     if (g_is_game_loaded) {
@@ -817,9 +878,16 @@ bool libretro_host_load_rom(const char* rom_file_path) {
     game_info.data = data;
     game_info.size = size;
 
-    // Set before retro_load_game: the core publishes its memory map from inside that call, and
-    // the captured regions are tagged for this system.
-    libretro_host_set_active_system(libretro_host_detect_system_from_path(rom_file_path));
+    // Set before retro_load_game: the core reads its hardware model there and publishes its memory
+    // map from that call or a later one, and the captured regions are tagged for this system.
+    if (system_id == DUALDEX_SYSTEM_GB) {
+        libretro_host_apply_gb_default_options(LIBRETRO_MGBA_GB_MODEL_DMG);
+    } else if (system_id == DUALDEX_SYSTEM_GBC) {
+        libretro_host_apply_gb_default_options(LIBRETRO_MGBA_GB_MODEL_CGB);
+    }
+    libretro_host_set_active_system(system_id);
+    g_core_has_stepped = false;
+    g_core_setup_forced = false;
     bool ok = p_retro_load_game(&game_info);
     free(data);
 
@@ -851,6 +919,7 @@ bool libretro_host_load_rom(const char* rom_file_path) {
 
 void libretro_host_step_frame(void) {
     if (g_core_handle && g_is_game_loaded && p_retro_run) {
+        g_core_has_stepped = true;
         p_retro_run();
 #ifdef DUALDEX_WITH_RCHEEVOS
         if (g_ra) ra_bridge_do_frame(g_ra);
@@ -933,6 +1002,7 @@ size_t libretro_host_get_save_state_size(void) {
     if (!g_core_handle || !g_is_game_loaded || !p_retro_serialize_size) {
         return 0;
     }
+    g_core_setup_forced = true;
     return p_retro_serialize_size();
 }
 
@@ -1068,7 +1138,18 @@ bool libretro_host_load_save_ram(const char* save_path) {
     size_t ram_size, rtc_size;
     if (!save_path || !query_save_buffers(&ram, &ram_size, &rtc, &rtc_size)) return false;
     LibretroSaveClassification cls = LIBRETRO_SAVE_CLASS_UNKNOWN;
-    return libretro_rtc_load_save_file(save_path, ram, ram_size, rtc, rtc_size, &cls);
+    if (!libretro_rtc_load_save_file(save_path, ram, ram_size, rtc, rtc_size, &cls)) return false;
+    // A save-state size query before the first frame already made the core parse its (then blank)
+    // RTC block. No frame has run, so a reset only makes it parse the one just loaded.
+    if (rtc_size > 0 && g_core_setup_forced && !g_core_has_stepped) libretro_host_reset();
+    return true;
+}
+
+size_t libretro_host_get_battery_save_size(void) {
+    void *ram, *rtc;
+    size_t ram_size, rtc_size;
+    if (!query_save_buffers(&ram, &ram_size, &rtc, &rtc_size)) return 0;
+    return ram_size + rtc_size;
 }
 
 bool libretro_host_flush_save_ram(const char* save_path) {

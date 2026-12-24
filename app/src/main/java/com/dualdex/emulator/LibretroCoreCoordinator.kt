@@ -3,6 +3,12 @@ package com.dualdex.emulator
 import android.os.SystemClock
 import android.util.Log
 import com.dualdex.battle.ActiveEnemyResolution
+import com.dualdex.pokemon.Gen1BattleSnapshot
+import com.dualdex.pokemon.Gen1GameVariant
+import com.dualdex.pokemon.Gen1PartySnapshot
+import com.dualdex.pokemon.Gen2BattleSnapshot
+import com.dualdex.pokemon.Gen2GameVariant
+import com.dualdex.pokemon.Gen2PartySnapshot
 import com.dualdex.pokemon.ParsedPokemon
 import com.dualdex.pokemon.PcBoxAvailability
 import com.dualdex.pokemon.PcBoxSnapshot
@@ -12,6 +18,8 @@ import com.dualdex.pokemon.PokemonBridge
 import com.dualdex.romhack.RuntimeRomTrust
 import com.dualdex.retroachievements.RaHardcorePolicy
 import com.dualdex.retroachievements.RaRom
+import com.dualdex.system.SystemDescriptor
+import com.dualdex.system.SystemId
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -136,6 +144,10 @@ open class LibretroCoreCoordinator(
     companion object {
         private const val TAG = "LibretroCoordinator"
 
+        /** mGBA's palette option for original Game Boy games, and the value it defaults to. */
+        private const val OPTION_GB_PALETTE = "mgba_gb_colors"
+        private const val DEFAULT_GB_PALETTE = "Grayscale"
+
         private val POKEDEX_LAYOUT_SHA256_BY_GAME_ID: Map<Int, Set<String>> = mapOf(
             // vanilla_emerald (GAME_EMERALD = 1)
             1 to setOf("a9dec84dfe7f62ab2220bafaef7479da0929d066ece16a6885f6226db19085af"),
@@ -166,6 +178,36 @@ open class LibretroCoreCoordinator(
     /** A direct load is playable but remains unbound until RomSessionManager authorizes it. */
     private var romUnloaded = true
     private var loadedRomSha256: String? = null
+
+    /** System of the loaded ROM; null when nothing is loaded or a direct load could not tell. */
+    @Volatile var activeSystem: SystemId? = null
+        private set
+
+    /**
+     * mGBA palette preset name (e.g. "Grayscale") for original Game Boy games, applied by the next
+     * GB load. Null restores the core default. GBC games always use their own colors.
+     */
+    @Volatile var dmgPalettePreset: String? = null
+
+    /** What the loaded system presents, known before its first frame; null when no ROM is loaded. */
+    val systemVideoGeometry: CoreVideoGeometry?
+        get() = activeSystem?.let(SystemDescriptor::forSystem)?.let {
+            CoreVideoGeometry.fromFrame(it.nativeWidth, it.nativeHeight, it.defaultAspectRatio)
+        }
+
+    /**
+     * Display aspect for a [fbWidth] x [fbHeight] frame: the system's own when the frame is its
+     * native size, else square pixels. The size check keeps the previous game's last frame, still
+     * published just after a switch, from being stretched to the new system's aspect.
+     */
+    fun displayAspectFor(fbWidth: Int, fbHeight: Int): Float {
+        val descriptor = activeSystem?.let(SystemDescriptor::forSystem) ?: return CoreVideoGeometry.SQUARE_PIXELS
+        return if (descriptor.nativeWidth == fbWidth && descriptor.nativeHeight == fbHeight) {
+            descriptor.defaultAspectRatio
+        } else {
+            CoreVideoGeometry.SQUARE_PIXELS
+        }
+    }
 
     @Volatile private var raHardcoreArmed = false
     private val _raRom = MutableStateFlow<RaRom?>(null)
@@ -226,7 +268,7 @@ open class LibretroCoreCoordinator(
 
     private fun updateRaRom(md5: String? = null) {
         val rom = md5?.takeIf { it.length == 32 && it.all { c -> c in '0'..'9' || c in 'a'..'f' } }
-            ?.let { RaRom(it, stateGeneration) }
+            ?.let { RaRom(it, stateGeneration, activeSystem ?: SystemId.GBA) }
         val policy = RaHardcorePolicy(raHardcoreArmed && rom != null)
         _raHardcore.value = policy
         rewindBuffer.enforceHardcorePolicy(policy)
@@ -564,6 +606,7 @@ open class LibretroCoreCoordinator(
         cheatRomSha256 = null
         loadedRomSha256 = null
         romUnloaded = true
+        activeSystem = null
         rewindFrameCounter = 0L
         updateRaRom()
         advanceGeneration()
@@ -588,32 +631,46 @@ open class LibretroCoreCoordinator(
     }
 
     fun loadRom(romPath: String): Boolean = executeExclusive {
-        loadRomLocked(romPath, null, null)
+        loadRomLocked(romPath, SystemDescriptor.fromFilename(romPath)?.id, null, null)
     }
 
     /** The session manager calls this only after hashing the exact cached file passed below. */
-    internal fun loadVerifiedRom(romPath: String, identity: RomIdentity): Boolean = executeExclusive {
+    internal fun loadVerifiedRom(
+        romPath: String,
+        identity: RomIdentity,
+        system: SystemId = SystemId.GBA
+    ): Boolean = executeExclusive {
         require(identity.isValid && identity.sha256.matches(Regex("[0-9a-fA-F]{64}")))
-        loadRomLocked(romPath, identity.sha256.lowercase(), identity.md5.lowercase())
+        loadRomLocked(romPath, system, identity.sha256.lowercase(), identity.md5.lowercase())
     }
 
-    private fun loadRomLocked(romPath: String, authorizedSha256: String?, md5: String?): Boolean {
+    private fun loadRomLocked(
+        romPath: String,
+        system: SystemId?,
+        authorizedSha256: String?,
+        md5: String?
+    ): Boolean {
         check(ownsCore())
         romBindingGeneration++
         cheatRomSha256 = null
         loadedRomSha256 = null
         romUnloaded = true
+        activeSystem = null
         rewindFrameCounter = 0L
         advanceGeneration()
         rewindBuffer.bindSession(null, stateGeneration)
         val ok = onCoreThread {
-            bridge?.loadRom(romPath) ?: try {
-                LibretroHost.nativeLoadRom(romPath)
+            if (system == SystemId.GB) {
+                setCoreOptionNative(OPTION_GB_PALETTE, dmgPalettePreset ?: DEFAULT_GB_PALETTE)
+            }
+            bridge?.loadRom(romPath, system) ?: try {
+                LibretroHost.nativeLoadRom(romPath, system.nativeId)
             } catch (_: UnsatisfiedLinkError) {
                 false
             }
         }
         romUnloaded = !ok
+        activeSystem = system.takeIf { ok }
         if (ok) loadedRomSha256 = authorizedSha256
         updateRaRom(md5.takeIf { ok })
         rewindFrameCounter = 0L
@@ -622,10 +679,34 @@ open class LibretroCoreCoordinator(
         return ok
     }
 
+    private fun setCoreOptionNative(key: String, value: String): Boolean =
+        bridge?.setCoreOption(key, value) ?: try {
+            LibretroHost.nativeSetCoreOption(key, value)
+        } catch (_: UnsatisfiedLinkError) {
+            false
+        }
+
+    /** Overrides a libretro core option; load-time options take effect on the next ROM load. */
+    fun setCoreOption(key: String, value: String): Boolean = executeExclusive {
+        onCoreThread { setCoreOptionNative(key, value) }
+    }
+
+    /** Directories reported to the core. Set before loading the ROM that needs them. */
+    fun setDirectories(systemDir: String?, saveDir: String?): Boolean = executeExclusive {
+        onCoreThread {
+            bridge?.setDirectories(systemDir, saveDir) ?: try {
+                LibretroHost.nativeSetDirectories(systemDir, saveDir)
+            } catch (_: UnsatisfiedLinkError) {
+                false
+            }
+        }
+    }
+
     fun unloadRom(): Boolean = executeExclusive {
         romBindingGeneration++
         cheatRomSha256 = null
         romUnloaded = true
+        activeSystem = null
         loadedRomSha256 = null
         rewindFrameCounter = 0L
         updateRaRom()
@@ -743,6 +824,7 @@ open class LibretroCoreCoordinator(
         cheatRomSha256 = null
         loadedRomSha256 = null
         romUnloaded = true
+        activeSystem = null
         rewindFrameCounter = 0L
         updateRaRom()
         advanceGeneration()
@@ -961,6 +1043,32 @@ open class LibretroCoreCoordinator(
     open fun readPartyFromCore(gameId: Int): Array<ParsedPokemon>? = try {
         executeExclusive(50L) { onCoreThread { LibretroHost.nativeReadPartyFromCore(gameId) } }
     } catch (_: UnsatisfiedLinkError) {
+        null
+    } catch (_: Exception) {
+        null
+    }
+
+    /**
+     * Live Game Boy reads. Null unless a GB/GBC ROM is loaded and its WRAM currently validates as
+     * [variant]'s layout. The caller picks [variant] from the verified ROM identity.
+     */
+    open fun readGen1Party(variant: Gen1GameVariant): Gen1PartySnapshot? =
+        readGameBoy { PokemonBridge.readGen1Party(variant) }
+
+    open fun readGen1Battle(variant: Gen1GameVariant): Gen1BattleSnapshot? =
+        readGameBoy { PokemonBridge.readGen1Battle(variant) }
+
+    open fun readGen2Party(variant: Gen2GameVariant): Gen2PartySnapshot? =
+        readGameBoy { PokemonBridge.readGen2Party(variant) }
+
+    open fun readGen2Battle(variant: Gen2GameVariant): Gen2BattleSnapshot? =
+        readGameBoy { PokemonBridge.readGen2Battle(variant) }
+
+    private fun <T> readGameBoy(read: () -> T?): T? = try {
+        executeExclusive(50L) {
+            if (activeSystem == SystemId.GB || activeSystem == SystemId.GBC) onCoreThread(read) else null
+        }
+    } catch (_: LinkageError) {
         null
     } catch (_: Exception) {
         null

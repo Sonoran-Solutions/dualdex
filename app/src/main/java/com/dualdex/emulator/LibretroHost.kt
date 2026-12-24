@@ -2,7 +2,18 @@ package com.dualdex.emulator
 
 import com.dualdex.pokemon.ParsedPokemon
 import com.dualdex.pokemon.PlayerLocation
+import com.dualdex.system.SystemId
 import java.nio.ByteBuffer
+
+/** `DualDexSystemId` value in `libretro_host.h`; null (not decided) lets the host use the file extension. */
+internal val SystemId?.nativeId: Int
+    get() = when (this) {
+        null -> 0
+        SystemId.GBA -> 1
+        SystemId.GB -> 2
+        SystemId.GBC -> 3
+        SystemId.NDS -> 4
+    }
 
 object LibretroHost {
     init {
@@ -14,8 +25,14 @@ object LibretroHost {
     }
 
     external fun nativeLoadCore(coreLibPath: String): Boolean
-    external fun nativeLoadRom(romPath: String): Boolean
+    /** [systemId] is a [nativeId]; it becomes the active system before the core sees the ROM. */
+    external fun nativeLoadRom(romPath: String, systemId: Int): Boolean
+    /** Overrides a core option. Options the core reads at load time must be set before [nativeLoadRom]. */
+    external fun nativeSetCoreOption(key: String, value: String): Boolean
+    /** Directories the core may query; null reports none. */
+    external fun nativeSetDirectories(systemDir: String?, saveDir: String?): Boolean
     external fun nativeUnloadRom(): Boolean
+    /** Size of the `.sav` this cartridge writes: battery RAM plus its RTC block, if it has one. */
     external fun nativeGetSaveRamSize(): Long
     external fun nativeGetSaveStateSize(): Long
     external fun nativeStepFrame()
@@ -80,7 +97,7 @@ object LibretroHost {
     internal external fun nativeRaLogin(username: ByteArray, secret: ByteArray, useToken: Boolean): Boolean
     internal external fun nativeRaLogout()
     internal external fun nativeRaHardcore(enabled: Boolean)
-    internal external fun nativeRaLoadGame(md5: String)
+    internal external fun nativeRaLoadGame(md5: String, consoleId: Int)
     internal external fun nativeRaIdle()
     internal external fun nativeRaStatus(): IntArray
     internal external fun nativeRaUser(): Array<ByteArray>?

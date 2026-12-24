@@ -67,6 +67,27 @@ class ProguardJniRulesTest(unittest.TestCase):
         rules = GOOD_RULES.replace("-keep class com.dualdex.a.Foo", "# -keep class com.dualdex.a.Foo")
         self.assertTrue(any("a.Foo" in e for e in chk.check(self.make(rules))))
 
+    def test_commented_native_rule_does_not_count(self):
+        rules = GOOD_RULES.replace("-keepclasseswithmembernames", "# -keepclasseswithmembernames")
+        self.assertTrue(any("missing -keepclasseswithmembernames" in e for e in chk.check(self.make(rules))))
+        rules = GOOD_RULES.replace("{ native <methods>; }", "{\n    # native <methods>;\n}")
+        self.assertTrue(any("missing -keepclasseswithmembernames" in e for e in chk.check(self.make(rules))))
+
+    def test_allowobfuscation_fails(self):
+        for old, new, expected in (
+            ("-keep class com.dualdex.a.Foo", "-keep,allowobfuscation class com.dualdex.a.Foo", "allowobfuscation on JNI class"),
+            ("-keep class com.dualdex.a.Foo", "-keep, allowshrinking ,allowobfuscation class com.dualdex.a.Foo", "no -keep for"),
+            ("-keepclasseswithmembernames class", "-keepclasseswithmembernames,allowobfuscation class", "on native <methods>"),
+        ):
+            with self.subTest(new=new):
+                self.assertTrue(any(expected in e for e in chk.check(self.make(GOOD_RULES.replace(old, new)))))
+
+    def test_rule_that_does_not_keep_the_class_name_fails(self):
+        for new in ("-keepclassmembers class com.dualdex.a.Foo", "-keep class com.dualdex.a.Foo$Inner"):
+            with self.subTest(new=new):
+                rules = GOOD_RULES.replace("-keep class com.dualdex.a.Foo", new)
+                self.assertTrue(any("no -keep for JNI class com.dualdex.a.Foo" in e for e in chk.check(self.make(rules))))
+
     def test_underscore_escape_decoding(self):
         self.assertEqual(chk.native_class_from_symbol("com_dualdex_a_Bar_1baz_nativeX"), "com.dualdex.a.Bar_baz")
         self.assertEqual(chk.decode_symbol("com_dualdex_a_B_1c_m"), ["com", "dualdex", "a", "B_c", "m"])

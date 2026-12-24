@@ -28,6 +28,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
+@OptIn(NuzlockeStoreTestApi::class)
 class NuzlockeStoreViewModelTest {
 
     @get:Rule
@@ -291,14 +292,13 @@ class NuzlockeStoreViewModelTest {
 
         // awaitIdle() must not return until after completion callbacks finish publishing.
         val callbackPublished = AtomicBoolean(false)
-        val directQueue = NuzlockeWriteQueue()
         assertTrue(
-            directQueue.enqueue(storeB, shaB, 1L, NuzlockeRunState(shaB, enabled = true)) { _, _, _ ->
+            isolated.enqueue(storeB, shaB, 1L, NuzlockeRunState(shaB, enabled = true)) { _, _, _ ->
                 Thread.sleep(50L)
                 callbackPublished.set(true)
             }
         )
-        assertTrue(directQueue.awaitIdle(5_000L))
+        assertTrue(isolated.awaitIdle(5_000L))
         assertTrue("awaitIdle must wait for completion callback to finish", callbackPublished.get())
     }
 

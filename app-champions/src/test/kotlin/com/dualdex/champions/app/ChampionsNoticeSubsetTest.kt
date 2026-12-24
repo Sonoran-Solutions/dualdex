@@ -30,6 +30,10 @@ class ChampionsNoticeSubsetTest {
     private fun match(pattern: String, text: String): String =
         requireNotNull(Regex(pattern).find(text)) { "No match for $pattern" }.groupValues[1]
 
+    private fun copyrights(text: String): List<String> =
+        text.lines().filter { it.startsWith("Copyright") }
+            .also { assertTrue("No copyright line", it.isNotEmpty()) }
+
     private fun quotedLicense(text: String) =
         text.lines().dropWhile { !it.startsWith("> Permission is hereby granted") }.takeWhile { it.startsWith(">") }
 
@@ -41,9 +45,7 @@ class ChampionsNoticeSubsetTest {
         assertEquals(match(pin, theirs), match(pin, ours))
         assertTrue(theirs.contains("**MIT**") && ours.contains("**MIT**"))
 
-        val copyrights = read("native/quickjs/LICENSE").lines().filter { it.startsWith("Copyright") }
-        assertTrue("No copyright lines in the QuickJS-NG LICENSE", copyrights.isNotEmpty())
-        assertEquals(copyrights, ours.lines().filter { it.startsWith("Copyright") })
+        assertEquals(copyrights(read("native/quickjs/LICENSE")), copyrights(ours))
     }
 
     @Test
@@ -53,8 +55,19 @@ class ChampionsNoticeSubsetTest {
         val version = """`@smogon/calc@([^`]+)`"""
         assertEquals(match(version, theirs), match(version, ours))
         assertTrue(theirs.contains("**MIT**") && ours.contains("**MIT**"))
-        val copyright = """(?s)(Copyright .*?contributors\.)"""
-        assertEquals(match(copyright, theirs), match(copyright, ours))
+        assertEquals(copyrights(theirs), copyrights(ours))
+    }
+
+    /** `@smogon/calc` adapts jQuery code, so the notice is due for as long as the bundle carries it. */
+    @Test
+    fun bundledJQueryNoticeMatchesRoot() {
+        assertTrue(read("app/src/main/assets/calc_bundle.js").contains("\"[object RegExp]\":\"regexp\""))
+        val ours = section(subset, "### 1.3 jQuery")
+        val theirs = section(rootNotices, "### 2.2 jQuery")
+        assertTrue(theirs.contains("v2.0.3") && ours.contains("v2.0.3"))
+        assertTrue(theirs.contains("**MIT**") && ours.contains("**MIT**"))
+        assertEquals(2, copyrights(theirs).size)
+        assertEquals(copyrights(theirs), copyrights(ours))
     }
 
     @Test

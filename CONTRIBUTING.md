@@ -34,14 +34,14 @@ production memory map and readers with synthetic FireRed, Emerald and H&S region
 and is also required by `test`/`all`. See [the fixture guide](docs/NATIVE_MEMORY_FIXTURES.md)
 for local capture replay, sanitization and adding evidence for R.O.W.E./Unbound.
 
-Ad-hoc equivalents, when you only want one suite:
+`ci.sh` is the only supported way to build and test. While iterating, use its focused
+targets instead of ad-hoc Gradle or compiler commands:
 
 ```bash
-# Native reader suite
-gcc -O2 -I native/include native/src/pokemon_reader.c native/src/pokemon_text.c native/tests/test_pokemon_reader.c -o native/test_runner && ./native/test_runner
-
-# Kotlin unit tests (:core-domain is a plain JVM module, so its task is `test`)
-./gradlew :core-domain:test testDebugUnitTest
+./ci.sh fixture-test     # ROM-free native memory replay and the ROWE decoder
+./ci.sh rowe-test        # only the ROWE raw decoder and identity adapter
+./ci.sh coverage-test    # H&S coverage tests and release proof
+./ci.sh champions-build  # build and verify the DualDex Champions APK
 ```
 
 The QuickJS calculator suite is driven by `./ci.sh test` (it needs the pinned
@@ -137,15 +137,15 @@ fun testParseMyCustomHackProfile() {
 
 Run tests to ensure everything builds and passes:
 ```bash
-./gradlew :core-domain:test testDebugUnitTest
+./ci.sh test
 ```
 
 ---
 
 ## 4. Pull Request Checklist
 
-1. [ ] Code compiles without warnings (`./gradlew assembleDebug`).
-2. [ ] All unit tests pass (`./gradlew :core-domain:test testDebugUnitTest`).
+1. [ ] Code compiles without warnings (`./ci.sh build`).
+2. [ ] All unit tests pass (`./ci.sh test`).
 3. [ ] Code follows Kotlin and C11 styling standards.
 4. [ ] Any new ROM hack profiles include valid `headerTitles` and verified memory offsets.
 

@@ -4,6 +4,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -14,6 +15,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
+@OptIn(NuzlockeStoreTestApi::class)
 class NuzlockeStoreTest {
 
     @get:Rule
@@ -47,7 +49,7 @@ class NuzlockeStoreTest {
             }
         })
 
-        val queue = NuzlockeWriteQueue()
+        val queue = NuzlockeWriteQueue.sharedFor(store)
         val rev1 = NuzlockeRunState(shaA, enabled = true, levelCap = 12)
         val rev2 = NuzlockeRunState(shaA, enabled = true, levelCap = 25)
         val staleRev1 = NuzlockeRunState(shaA, enabled = true, levelCap = 10)
@@ -63,6 +65,15 @@ class NuzlockeStoreTest {
         releaseFirstWrite.countDown()
         assertTrue(queue.awaitIdle(5_000L))
         assertEquals(25, store.load(shaA).levelCap)
+    }
+
+    /** A second queue for one directory would restart its revisions and overwrite newer snapshots. */
+    @Test
+    fun queuesCannotBeConstructedDirectly() {
+        // Kotlin adds a synthetic public constructor so that the companion can reach the private one.
+        assertTrue(NuzlockeWriteQueue::class.java.constructors.all { it.isSynthetic })
+        val dir = tempFolder.newFolder("one_queue")
+        assertSame(NuzlockeWriteQueue.sharedFor(NuzlockeStore(dir)), NuzlockeWriteQueue.sharedFor(NuzlockeStore(dir)))
     }
 
     @Test

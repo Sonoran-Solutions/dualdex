@@ -49,7 +49,10 @@ class ChampionsMainActivity : Activity() {
     private fun runSampleCalculation(): CalcBridgeResult {
         val bundle = readAsset(QuickJsCalcBridge.BUNDLE_ASSET)
             ?: return CalcBridgeResult.Failure("Calculator bundle is missing")
-        if (!QuickJsCalcBridge.initialize(bundle)) return CalcBridgeResult.Failure("Calculator did not start")
+        if (!QuickJsCalcBridge.initialize(bundle) && QuickJsCalcBridge.isAvailable) {
+            return CalcBridgeResult.Failure("Calculator did not start")
+        }
+        // Also reports an unavailable native library.
         return QuickJsCalcBridge.calculate(SAMPLE_REQUEST)
     }
 

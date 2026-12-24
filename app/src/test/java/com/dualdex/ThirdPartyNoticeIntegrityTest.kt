@@ -15,7 +15,7 @@ import java.util.concurrent.TimeUnit
  *
  * Fails when the notices drift from their sources of truth: the in-app asset
  * mirror, docs/MGBA_CORE_PROVENANCE.md, the QuickJS-NG submodule pin and URL,
- * the @smogon/calc npm pin, or the direct Gradle dependency coordinates.
+ * the @smogon/calc npm pin and the jQuery code inside it, or the direct Gradle dependency coordinates.
  */
 class ThirdPartyNoticeIntegrityTest {
 
@@ -52,6 +52,7 @@ class ThirdPartyNoticeIntegrityTest {
             GITMODULES,
             CALC_PACKAGE_JSON,
             CALC_PACKAGE_LOCK,
+            CALC_BUNDLE,
         ).forEach { required(it) }
     }
 
@@ -170,6 +171,19 @@ class ThirdPartyNoticeIntegrityTest {
         assertTrue("esbuild must be documented as build-time only", row.contains("Not shipped"))
     }
 
+    /** `@smogon/calc` adapts jQuery 2.0.3 code, so the notice is due for as long as the bundle carries it. */
+    @Test
+    fun bundledJQueryCodeIsAttributed() {
+        assertTrue("$CALC_BUNDLE no longer carries the jQuery type map", read(CALC_BUNDLE).contains("\"[object RegExp]\":\"regexp\""))
+        val section = notices.substringAfter("### 2.2 jQuery", "").substringBefore("\n## ")
+        listOf(
+            "jQuery JavaScript Library v2.0.3",
+            "**MIT**",
+            "Copyright 2013 jQuery Foundation and other contributors",
+            "Copyright 2005, 2013 jQuery Foundation, Inc. and other contributors",
+        ).forEach { assertTrue("$NOTICES: jQuery section must contain '$it'", section.contains(it)) }
+    }
+
     @Test
     fun everyDirectGradleDependencyIsDocumented() {
         val coordinates = MODULE_BUILDS.flatMap { parseDirectDependencies(read(it)) }
@@ -231,6 +245,7 @@ class ThirdPartyNoticeIntegrityTest {
         private const val GITMODULES = ".gitmodules"
         private const val CALC_PACKAGE_JSON = "tools/calc-bundler/package.json"
         private const val CALC_PACKAGE_LOCK = "tools/calc-bundler/package-lock.json"
+        private const val CALC_BUNDLE = "app/src/main/assets/calc_bundle.js"
         private const val QUICKJS_PINNED_COMMIT = "25e19942427cf8a7ea995720a0617c3a4f1f958b"
         private val HOST_PATH_MARKERS = listOf("/home/", "/Users/", "/media/", "C:\\Users")
 

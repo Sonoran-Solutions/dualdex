@@ -49,7 +49,9 @@ source stays MIT). See [LONG_TERM_PLATFORM_ROADMAP.md](LONG_TERM_PLATFORM_ROADMA
 **Gates:** `./ci.sh test` runs the unit tests of all four modules,
 `check_core_domain_pure.py` and the source half of `check_champions_play_clean.py`.
 `./ci.sh champions-build` (also part of `build`) builds the Champions APK and checks its
-libraries, merged manifest, dex and notices.
+contents, not only its file names: ELF identity, exports, dependencies and 16 KB segment
+alignment, the merged manifest tree, native-load and class-loader references in the dex, hidden
+executables, and a byte-for-byte match of the packaged bundle and notices.
 
 ---
 

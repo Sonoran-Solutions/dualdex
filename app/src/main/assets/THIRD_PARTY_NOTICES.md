@@ -9,8 +9,9 @@ DualDex.
 This file is mirrored byte-for-byte at `app/src/main/assets/THIRD_PARTY_NOTICES.md`
 so the app can show it. `ThirdPartyNoticeIntegrityTest` (part of `./ci.sh test`)
 fails if the two copies differ, or if any of these drift from their sources: the
-mGBA provenance record, the QuickJS-NG submodule pin, the `@smogon/calc` version,
-or the direct Gradle dependency coordinates in the module build files.
+mGBA provenance record, the QuickJS-NG submodule pin, the `@smogon/calc` version
+and the jQuery code inside it, or the direct Gradle dependency coordinates in the
+module build files.
 `app-champions/src/main/assets/THIRD_PARTY_NOTICES.md` is the Play-clean subset
 for DualDex Champions; `ChampionsNoticeSubsetTest` checks it against this file.
 
@@ -120,11 +121,28 @@ requirement. It is listed here so the inventory is complete.
 | License | **MIT**, <https://github.com/smogon/damage-calc/blob/master/LICENSE> |
 | Upstream | <https://github.com/smogon/damage-calc> (npm `@smogon/calc`) |
 | Version | `@smogon/calc@0.11.0` (`tools/calc-bundler/package.json` range `^0.11.0`, locked to `0.11.0` in `tools/calc-bundler/package-lock.json`) |
-| How it ships | Bundled and minified by `tools/calc-bundler/` into `app/src/main/assets/calc_bundle.js`. `unbound_calc_bundle.js` and `expansion_tierb_calc_bundle.js` contain only first-party DualDex code. |
+| How it ships | Bundled and minified by `tools/calc-bundler/` into `calc_bundle.js` and `gen12_calc_bundle.js` under `app/src/main/assets/`. `unbound_calc_bundle.js` and `expansion_tierb_calc_bundle.js` contain only first-party DualDex code. |
 
-Copyright Honko, Austin Couturier, Kris Johnson, and other `@smogon/calc`
-contributors. Licensed under the MIT License (full text in §5.1). The exact
-copyright lines in the package's `LICENSE` file are authoritative.
+Copyright (c) 2013-2025 Honko and other contributors
+
+Licensed under the MIT License (full text in §5.1). The npm package declares
+`"license": "MIT"` but contains no license file, so the copyright line above comes
+from the upstream repository's `LICENSE`.
+
+### 2.2 jQuery
+
+| Field | Value |
+|---|---|
+| License | **MIT**, <https://github.com/jquery/jquery/blob/2.0.3/MIT-LICENSE.txt> |
+| Upstream | <https://github.com/jquery/jquery> |
+| Version | jQuery JavaScript Library v2.0.3 |
+| How it ships | `@smogon/calc@0.11.0` adapts jQuery's `extend` and type-check helpers in its `src/util.ts`. They are minified into the same bundles as the rest of that package. |
+
+Copyright 2013 jQuery Foundation and other contributors, <http://jquery.com/>
+Copyright 2005, 2013 jQuery Foundation, Inc. and other contributors
+
+The first line is from jQuery's license file, the second from the notice in
+`src/util.ts`. Licensed under the MIT License (full text in §5.1).
 
 ## 3. Direct runtime Android / Kotlin dependencies
 
@@ -175,7 +193,7 @@ dependencies. Any that get added must be listed here.
 
 ## 5. License texts
 
-### 5.1 MIT License (QuickJS-NG, rcheevos, libretro.h, @smogon/calc)
+### 5.1 MIT License (QuickJS-NG, rcheevos, libretro.h, @smogon/calc, jQuery)
 
 > Permission is hereby granted, free of charge, to any person obtaining a copy
 > of this software and associated documentation files (the "Software"), to deal

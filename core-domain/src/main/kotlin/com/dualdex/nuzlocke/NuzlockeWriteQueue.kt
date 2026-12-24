@@ -18,8 +18,11 @@ import kotlin.concurrent.withLock
  * - Switching ROMs never cancels or drops pending writes for previous ROMs.
  * - Failed snapshots and failure errors are retained per canonical SHA-256 until a newer
  *   revision for that ROM succeeds.
+ *
+ * Only [sharedFor] creates queues: a second queue for one directory would have its own revisions
+ * and could overwrite a newer snapshot.
  */
-class NuzlockeWriteQueue {
+class NuzlockeWriteQueue private constructor() {
 
     private data class WriteRequest(
         val store: NuzlockeStore,

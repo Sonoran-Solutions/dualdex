@@ -5,12 +5,17 @@ plugins {
 
 // The engine bundle has one committed copy, owned by :app until DamageCalculator
 // moves into this module (docs/PACKAGING_SPLIT_PREP.md step 4).
-val copyCalcBundle = tasks.register<Copy>("copyCalcBundle") {
-    val bundle = rootProject.layout.projectDirectory.file("app/src/main/assets/calc_bundle.js")
-    from(bundle)
-    into(layout.buildDirectory.dir("generated/calcAssets"))
-    doFirst {
-        if (!bundle.asFile.isFile) throw GradleException("Missing calculator bundle: ${bundle.asFile}")
+val calcBundle = rootProject.file("app/src/main/assets/calc_bundle.js")
+
+// Not a Copy task: Copy reports NO-SOURCE and succeeds when its input is missing,
+// while a missing inputs.file fails the build.
+val copyCalcBundle = tasks.register("copyCalcBundle") {
+    val source = calcBundle
+    val target = layout.buildDirectory.file("generated/calcAssets/calc_bundle.js")
+    inputs.file(source).withPropertyName("calcBundle").withPathSensitivity(PathSensitivity.NONE)
+    outputs.file(target)
+    doLast {
+        source.copyTo(target.get().asFile, overwrite = true)
     }
 }
 
@@ -32,6 +37,8 @@ android {
                 cFlags("-std=c11", "-Wall", "-Wextra")
                 // C only: no C++ runtime is linked or packaged.
                 arguments("-DANDROID_STL=none")
+                // NDK r27 aligns segments to 4 KB unless asked for 16 KB page support.
+                arguments("-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON")
             }
         }
     }
@@ -57,6 +64,13 @@ android {
 
 tasks.named("preBuild") {
     dependsOn(copyCalcBundle)
+}
+
+// ShippedBundleContractTest evaluates the shipped bundle through this script.
+tasks.withType<Test>().configureEach {
+    inputs.files(calcBundle, rootProject.file("tools/calc-bundler/run_production_request.js"))
+        .withPropertyName("calcBundleRuntime")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
 }
 
 dependencies {

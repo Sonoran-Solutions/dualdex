@@ -12,23 +12,32 @@ import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 
+/** Marks the filesystem seam that tests use to inject faults. Production code must not opt in. */
+@RequiresOptIn("Test-only: production code must use NuzlockeStore(baseDir).", RequiresOptIn.Level.ERROR)
+@Target(AnnotationTarget.CLASS, AnnotationTarget.CONSTRUCTOR)
+@Retention(AnnotationRetention.BINARY)
+annotation class NuzlockeStoreTestApi
+
 /**
  * Persists per-ROM [NuzlockeRunState] JSON files under [baseDir]`/<romSha256>.json`
  * using strict canonical SHA-256 validation, fsync'd write-to-temp + atomic rename +
  * parent-directory fsync, and fail-closed rejection on mismatched or corrupt files.
  */
-class NuzlockeStore(
+@OptIn(NuzlockeStoreTestApi::class)
+class NuzlockeStore @NuzlockeStoreTestApi constructor(
     private val baseDir: File,
-    private val fileOps: FileOps = DefaultFileOps
+    private val fileOps: FileOps
 ) {
     constructor(baseDir: File) : this(baseDir, DefaultFileOps)
 
+    @NuzlockeStoreTestApi
     interface FileOps {
         fun forceFile(channel: FileChannel)
         fun atomicMove(source: Path, target: Path)
         fun forceDir(dir: Path)
     }
 
+    @NuzlockeStoreTestApi
     object DefaultFileOps : FileOps {
         override fun forceFile(channel: FileChannel) {
             channel.force(true)

@@ -74,26 +74,36 @@ def discover(root: Path, c_dirs: tuple[str, ...]) -> dict[str, set[str]]:
     return found
 
 
-def rules_cover(rules_text: str, cls: str) -> bool:
-    lines = [ln.split("#", 1)[0] for ln in rules_text.splitlines()]
-    text = "\n".join(lines)
-    return re.search(r"-keep[a-z,]*\s+(?:[a-z,]+\s+)*class\s+" + re.escape(cls) + r"\b", text) is not None
+def strip_comments(rules_text: str) -> str:
+    return re.sub(r"#[^\n]*", "", rules_text)
+
+
+def class_rule_errors(rules: str, cls: str) -> list[str]:
+    """Problems with the rules that name [cls]. JNI needs its original name, so -keep may not weaken that."""
+    found = re.findall(r"(-keep\w*)((?:\s*,\s*\w+)*)\s+(?:\w+\s+)*class\s+" + re.escape(cls) + r"(?![\w.$*?])", rules)
+    weak = sorted({m for _, modifiers in found for m in re.findall(r"\w+", modifiers) if m.startswith("allow")})
+    errors = [f"{m} on JNI class {cls}" for m in weak]
+    if not any(option == "-keep" and "allow" not in modifiers for option, modifiers in found):
+        errors.append(f"no -keep for JNI class {cls}")
+    return errors
 
 
 def check_module(root: Path, rules_file: str, c_dirs: tuple[str, ...]) -> list[str]:
     rules_path = root / rules_file
     if not rules_path.is_file():
         return [f"{rules_file}: file missing"]
-    rules = rules_path.read_text(encoding="utf-8")
+    rules = strip_comments(rules_path.read_text(encoding="utf-8"))
     errors = []
-    if not re.search(r"-keepclasseswithmembernames[^\n{]*\{[^}]*native\s+<methods>", rules):
+    native_rules = re.findall(r"-keepclasseswithmembernames([^-{]*)\{[^}]*native\s+<methods>", rules)
+    if any("allowobfuscation" in modifiers for modifiers in native_rules):
+        errors.append(f"{rules_file}: allowobfuscation on native <methods>")
+    if not native_rules:
         errors.append(f"{rules_file}: missing -keepclasseswithmembernames for native <methods>")
     classes = discover(root, c_dirs)
     if not classes:
         errors.append(f"{rules_file}: no JNI classes discovered (scanner misconfigured?)")
     for cls, cites in sorted(classes.items()):
-        if not rules_cover(rules, cls):
-            errors.append(f"{rules_file}: no -keep for JNI class {cls} (referenced in {', '.join(sorted(cites))})")
+        errors += [f"{rules_file}: {e} (referenced in {', '.join(sorted(cites))})" for e in class_rule_errors(rules, cls)]
     return errors
 
 

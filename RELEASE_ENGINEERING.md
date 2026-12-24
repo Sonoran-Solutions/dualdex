@@ -259,5 +259,5 @@ still required.
   `BuildInfo` is sourced from `BuildConfig` (no duplicated hard-coded string).
 - `BuildInfoFormatterTest` unit-tests the About/diagnostics formatting.
 - Fail-closed signing is exercised by running `./ci.sh release` (or
-  `./gradlew assembleRelease`) without credentials and confirming it fails with
+  `./gradlew :app:assembleRelease`) without credentials and confirming it fails with
   the explicit signing error, while `./ci.sh build` succeeds without credentials.

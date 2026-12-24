@@ -173,4 +173,59 @@ class PartySlotModelTest {
         assertEquals(1200, PartySlotModel.resolveHeightBudget(0, true, 0.55f, 0, 2400))
         assertEquals(540, PartySlotModel.resolveHeightBudget(0, true, 0.55f, -1, 1080))
     }
+
+    // ---- ROM mini-icons (#151 phase 2) ----
+
+    @Test
+    fun eggsFallenAndEmptySlotsKeepProceduralArt() {
+        assertTrue(PartySlotModel.mayShowIcon(slotState()))
+        assertTrue(PartySlotModel.mayShowIcon(slotState(currentHp = 0)))
+        assertFalse(PartySlotModel.mayShowIcon(slotState(isEgg = true)))
+        assertFalse(PartySlotModel.mayShowIcon(slotState(isFallenNuzlocke = true)))
+        assertFalse(PartySlotModel.mayShowIcon(null))
+    }
+
+    @Test
+    fun onlyTheHealthySelectedSlotAnimatesAndOnlyWithAnimationsOn() {
+        assertTrue(PartySlotModel.shouldAnimate(slotState(selected = true), animatorsEnabled = true))
+        assertFalse(PartySlotModel.shouldAnimate(slotState(selected = true), animatorsEnabled = false))
+        assertFalse(PartySlotModel.shouldAnimate(slotState(selected = false), animatorsEnabled = true))
+        assertFalse(PartySlotModel.shouldAnimate(slotState(selected = true, currentHp = 0), animatorsEnabled = true))
+        assertFalse(PartySlotModel.shouldAnimate(slotState(selected = true, isFallenNuzlocke = true), animatorsEnabled = true))
+        assertFalse(PartySlotModel.shouldAnimate(null, animatorsEnabled = true))
+    }
+
+    @Test
+    fun iconStaysOnFrameZeroUnlessAnimating() {
+        assertEquals(1, PartySlotModel.iconFrame(animating = true, secondBeat = true, frameCount = 2))
+        assertEquals(0, PartySlotModel.iconFrame(animating = true, secondBeat = false, frameCount = 2))
+        assertEquals(0, PartySlotModel.iconFrame(animating = false, secondBeat = true, frameCount = 2))
+        assertEquals(0, PartySlotModel.iconFrame(animating = true, secondBeat = true, frameCount = 1))
+    }
+
+    @Test
+    fun iconLayoutFitsTheSmallestSlotWithoutOverlap() {
+        val layout = PartySlotModel.ICON_LAYOUT
+        val iconRight = PartySlotModel.ICON_X + PartySlotModel.ICON_SIZE
+        val iconBottom = PartySlotModel.ICON_Y + PartySlotModel.ICON_SIZE
+        val right = PartySlotModel.MIN_WINDOW_WIDTH - 4
+        assertTrue(layout.textX >= iconRight && layout.statusX >= iconRight)
+        assertTrue(layout.nameY >= iconBottom)
+        // Rows beside the icon are ordered and do not touch: level, badges (9 px), HP bar, HP number.
+        assertTrue(layout.levelY + PixelFont.CAP_HEIGHT <= layout.statusY)
+        assertEquals(layout.statusY, layout.badgeY - 1)
+        assertTrue(layout.statusY + 9 <= layout.hpBarY)
+        assertTrue(layout.hpBarY + PixelFont.CAP_HEIGHT <= layout.hpTextY)
+        assertTrue(layout.hpTextY + PixelFont.CAP_HEIGHT < layout.nameY)
+        assertTrue(layout.nameY + PixelFont.HEIGHT < PartySlotModel.WINDOW_HEIGHT)
+        // The widest values fit in full at the minimum width.
+        assertTrue(layout.textX + PixelFont.measure("888/888") <= right)
+        assertTrue(layout.textX + PixelFont.measure("Lv100") + 2 + PixelFont.measure("♂") <= right)
+        assertTrue(PixelFont.measure("TYPHLOSION") <= PartySlotModel.MIN_WINDOW_WIDTH - 16)
+    }
+
+    @Test
+    fun ballLayoutKeepsItsOriginalGeometry() {
+        assertEquals(PartySlotLayout(4, 5, 5, 16, 28, 37, 4, 36, compactBall = false), PartySlotModel.BALL_LAYOUT)
+    }
 }

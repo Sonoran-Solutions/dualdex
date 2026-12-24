@@ -17,7 +17,8 @@ import com.dualdex.pokemon.DecodedIcon
  * The slot is rendered at one GBA pixel per bitmap pixel into a tiny bitmap, then blitted at an
  * integer scale with filtering off, so every element lands on the same pixel grid. All artwork
  * (frame, Poké Ball, font, palette) is original and drawn in code: no game graphics are bundled.
- * When per-ROM art extraction lands (issue #151 phase 2) this remains the fallback renderer.
+ * A mini-icon extracted at runtime from the player's own ROM (issue #151 phase 2) replaces the
+ * large Poké Ball when one is supplied; without one this is the complete fallback renderer.
  */
 class PartySlotView(context: Context) : View(context) {
 
@@ -94,7 +95,7 @@ class PartySlotView(context: Context) : View(context) {
     }
 
     /**
-     * Binds an optional decoded species mini-icon (ROM 4bpp or procedural fallback).
+     * Binds the species mini-icon extracted from the running ROM.
      * When null, the slot gracefully falls back to its built-in procedural Poké Ball artwork.
      */
     fun setSpeciesIcon(icon: DecodedIcon?) {
@@ -138,8 +139,9 @@ class PartySlotView(context: Context) : View(context) {
             recycleSpeciesIconFrames()
             speciesIconFrames = icon.frames.indices.map { idx -> icon.toBitmap(idx) }
         }
-        val frameIndex = if (bobFrame && speciesIconFrames.size > 1) 1 else 0
-        return speciesIconFrames.getOrNull(frameIndex)
+        return speciesIconFrames.getOrNull(
+            PartySlotModel.iconFrame(animating = shouldBob(), secondBeat = bobFrame, frameCount = speciesIconFrames.size)
+        )
     }
 
     override fun drawableStateChanged() {
@@ -147,7 +149,7 @@ class PartySlotView(context: Context) : View(context) {
         render()
     }
 
-    /** The selected Poké Ball bobs like the game's selected icon, unless animations are off. */
+    /** The selected slot's icon (or Poké Ball) idles like the game's, unless animations are off. */
     private fun updateBob() {
         removeCallbacks(bobTick)
         bobUp = false
@@ -155,9 +157,7 @@ class PartySlotView(context: Context) : View(context) {
     }
 
     private fun shouldBob(): Boolean {
-        val s = state ?: return false
-        return s.selected && s.visualState != PartySlotVisualState.SELECTED_FAINTED && !s.isFallenNuzlocke &&
-            isAttachedToWindow && ValueAnimator.areAnimatorsEnabled()
+        return isAttachedToWindow && PartySlotModel.shouldAnimate(state, ValueAnimator.areAnimatorsEnabled())
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -208,19 +208,19 @@ class PartySlotView(context: Context) : View(context) {
             if (s.isFallenNuzlocke && !s.isEgg) {
                 shape(c, ox + 1, oy + 1, w - 2, h - 2, INNER_CORNER, FALLEN_SCRIM, 0 until h - 2)
                 drawGravestone(c, ox + 3, oy + 4)
-            } else if (!s.isEgg) {
-                val iconBmp = resolveIconBitmap(bobUp)
+            } else {
+                val iconBmp = if (PartySlotModel.mayShowIcon(s)) resolveIconBitmap(bobUp) else null
                 if (iconBmp != null) {
-                    val iconLeft = ox + 2
-                    val iconTop = oy + 1 + bob
-                    iconDest.set(iconLeft, iconTop, iconLeft + ICON_DRAW_SIZE, iconTop + ICON_DRAW_SIZE)
+                    val iconLeft = ox + PartySlotModel.ICON_X
+                    val iconTop = oy + PartySlotModel.ICON_Y
+                    iconDest.set(
+                        iconLeft, iconTop, iconLeft + PartySlotModel.ICON_SIZE, iconTop + PartySlotModel.ICON_SIZE
+                    )
                     c.drawBitmap(iconBmp, null, iconDest, blit)
                     hasSpeciesIcon = true
                 } else {
                     drawBall(c, ox + 3, oy + 3 + bob, ballState, compact = false)
                 }
-            } else {
-                drawBall(c, ox + 3, oy + 3 + bob, ballState, compact = false)
             }
             if (s.isEgg) {
                 text(c, "Egg", ox + 4, oy + 16, TEXT, TEXT_SHADOW, w - 8)
@@ -228,7 +228,8 @@ class PartySlotView(context: Context) : View(context) {
                     drawLeadBadge(c, ox + 18, oy + 4, (ox + w - 4) - (ox + 18))
                 }
             } else {
-                drawDetails(c, s, ox, oy, w, hasSpeciesIcon, ballState)
+                val layout = if (hasSpeciesIcon) PartySlotModel.ICON_LAYOUT else PartySlotModel.BALL_LAYOUT
+                drawDetails(c, s, ox, oy, w, layout, ballState)
             }
         } else {
             drawBall(c, ox + 3, oy + 3, PixelBallState.MUTED, compact = false)
@@ -249,43 +250,55 @@ class PartySlotView(context: Context) : View(context) {
         ox: Int,
         oy: Int,
         w: Int,
-        hasSpeciesIcon: Boolean,
+        layout: PartySlotLayout,
         ballState: PixelBallState
     ) {
+        val iconLayout = layout.compactBall
+        val levelX = ox + if (iconLayout) layout.textX else 18
+        val levelY = oy + layout.levelY
+        val edge = ox + w - 4
         val levelText = "Lv${s.level}"
-        text(c, levelText, ox + 18, oy + 5, TEXT, TEXT_SHADOW, w - 22)
-        var right = ox + w - 4
+        text(c, levelText, levelX, levelY, TEXT, TEXT_SHADOW, edge - levelX)
+        var right = edge
         s.gender?.let { g ->
             val gw = PixelFont.measure(g.toString())
-            text(c, g.toString(), right - gw, oy + 5, if (g == '♀') FEMALE else MALE, TEXT_SHADOW, gw)
+            text(c, g.toString(), right - gw, levelY, if (g == '♀') FEMALE else MALE, TEXT_SHADOW, gw)
             right -= gw + 2
         }
-        var leftCursor = ox + 18 + PixelFont.measure(levelText) + 2
-        if (s.shiny) {
-            if (leftCursor + 5 <= right) {
-                text(c, "★", leftCursor, oy + 5, STAR, TEXT_SHADOW, 5)
-                leftCursor += 7
-            }
+        // Beside an icon the badges get their own row; otherwise they share the level's row.
+        val status = s.status?.let { PixelStatusPalette.forLabel(it) }
+        val statusWidth = status?.let { PixelFont.measure(it.code) + 4 } ?: 0
+        val badgeY = oy + layout.badgeY
+        var badgeX = levelX + PixelFont.measure(levelText) + 2
+        if (iconLayout) {
+            right = edge
+            badgeX = ox + layout.statusX + if (status != null) statusWidth + 2 else 0
         }
-        if (s.isActiveLead && right > leftCursor) {
-            drawLeadBadge(c, leftCursor, oy + 4, right - leftCursor)
+        if (s.shiny && badgeX + 5 <= right) {
+            text(c, "★", badgeX, badgeY, STAR, TEXT_SHADOW, 5)
+            badgeX += 7
+        }
+        if (s.isActiveLead && right > badgeX) {
+            drawLeadBadge(c, badgeX, badgeY - 1, right - badgeX)
         }
 
-        val nameMaxWidth = if (hasSpeciesIcon) {
-            drawBall(c, ox + w - 4 - PixelPokeBallArt.COMPACT_SIZE, oy + 16, ballState, compact = true)
+        val nameY = oy + layout.nameY
+        val nameMaxWidth = if (layout.compactBall) {
+            drawBall(c, edge - PixelPokeBallArt.COMPACT_SIZE, nameY, ballState, compact = true)
             w - 16
         } else {
             w - 8
         }
-        text(c, s.name, ox + 4, oy + 16, TEXT, TEXT_SHADOW, nameMaxWidth)
+        text(c, s.name, ox + 4, nameY, TEXT, TEXT_SHADOW, nameMaxWidth)
 
         // HP label + bar (shared PixelHpBarMath thresholds and colors).
         val level = PixelHpBarMath.levelFor(s.currentHp, s.maxHp)
         val hpColors = PixelHpBarMath.colorsFor(level)
-        text(c, "HP", ox + 4, oy + 28, hpColors.labelColor, TEXT_SHADOW, 11)
-        val barX = ox + 17
-        val barW = (ox + w - 4) - barX
-        val barY = oy + 29
+        val hpX = ox + layout.textX
+        text(c, "HP", hpX, oy + layout.hpBarY, hpColors.labelColor, TEXT_SHADOW, 11)
+        val barX = hpX + 13
+        val barW = edge - barX
+        val barY = oy + layout.hpBarY + 1
         rect(c, barX, barY, barW, 5, hpColors.outline)
         val inner = barW - 2
         rect(c, barX + 1, barY + 1, inner, 3, hpColors.emptyTrack)
@@ -297,18 +310,16 @@ class PartySlotView(context: Context) : View(context) {
 
         val hpText = "${s.currentHp}/${s.maxHp}"
         val hpW = PixelFont.measure(hpText)
-        text(c, hpText, ox + w - 4 - hpW, oy + 37, TEXT, TEXT_SHADOW, hpW)
+        text(c, hpText, edge - hpW, oy + layout.hpTextY, TEXT, TEXT_SHADOW, hpW)
 
-        s.status?.let { label ->
-            val style = PixelStatusPalette.forLabel(label)
-            val bw = PixelFont.measure(style.code) + 4
-            val bx = ox + 4
-            val by = oy + 36
-            if (bx + bw < ox + w - 4 - hpW) {
-                rect(c, bx, by, bw, 9, style.borderColor)
-                rect(c, bx + 1, by + 1, bw - 2, 7, style.fillColor)
+        if (status != null) {
+            val bx = ox + layout.statusX
+            val by = oy + layout.statusY
+            if (iconLayout || bx + statusWidth < edge - hpW) {
+                rect(c, bx, by, statusWidth, 9, status.borderColor)
+                rect(c, bx + 1, by + 1, statusWidth - 2, 7, status.fillColor)
                 // Badge text uses the cap rows only, so it fits the 7px plate.
-                text(c, style.code, bx + 2, by + 1, style.textColor, TEXT_SHADOW, bw - 4, shadow = false)
+                text(c, status.code, bx + 2, by + 1, status.textColor, TEXT_SHADOW, statusWidth - 4, shadow = false)
             }
         }
     }
@@ -402,7 +413,6 @@ class PartySlotView(context: Context) : View(context) {
     private companion object {
         const val BOB_INTERVAL_MS = 300L
         const val BAND_SPLIT = 26
-        const val ICON_DRAW_SIZE = 14
         val OUTER_CORNER = PixelStaircaseFrame.DEFAULT_OUTER_CORNER
         val INNER_CORNER = PixelStaircaseFrame.DEFAULT_INNER_CORNER
 

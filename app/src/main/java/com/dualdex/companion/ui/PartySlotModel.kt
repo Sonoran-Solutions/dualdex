@@ -30,6 +30,22 @@ data class PartySlotState(
 }
 
 /**
+ * Where a slot's text and HP bar go, in GBA pixels from the window's top-left corner.
+ * [textX] is the left edge of the level, HP bar, HP number and status column.
+ */
+data class PartySlotLayout(
+    val textX: Int,
+    val levelY: Int,
+    val badgeY: Int,
+    val nameY: Int,
+    val hpBarY: Int,
+    val hpTextY: Int,
+    val statusX: Int,
+    val statusY: Int,
+    val compactBall: Boolean
+)
+
+/**
  * How the six slots are arranged at an integer GBA pixel scale. [cellWidth] is the pixel width
  * each slot view gets; the rendered slot `(windowWidth + 2 * PAD) * scale` never exceeds it.
  */
@@ -153,6 +169,40 @@ object PartySlotModel {
             0
         }
     }
+
+    /** Edge of a ROM mini-icon, drawn 1:1 on the slot's pixel grid so it scales by whole pixels. */
+    const val ICON_SIZE = 32
+    /** Top-left of the mini-icon, just inside the window outline. */
+    const val ICON_X = 1
+    const val ICON_Y = 1
+
+    /** Layout with the procedural Poké Ball: the ball sits in the corner and text spans the slot. */
+    val BALL_LAYOUT = PartySlotLayout(
+        textX = 4, levelY = 5, badgeY = 5, nameY = 16, hpBarY = 28, hpTextY = 37,
+        statusX = 4, statusY = 36, compactBall = false
+    )
+
+    /** Layout with a 32×32 mini-icon: stats sit beside it and the name runs along the bottom. */
+    val ICON_LAYOUT = PartySlotLayout(
+        textX = ICON_X + ICON_SIZE + 1, levelY = 3, badgeY = 12, nameY = 35, hpBarY = 20, hpTextY = 27,
+        statusX = ICON_X + ICON_SIZE + 1, statusY = 11, compactBall = true
+    )
+
+    /**
+     * Whether the slot runs its two-frame idle animation: only the selected slot, only while the
+     * Pokémon is healthy, and only when Android's animator setting is on.
+     */
+    fun shouldAnimate(state: PartySlotState?, animatorsEnabled: Boolean): Boolean =
+        animatorsEnabled && state != null && state.selected && !state.isFallenNuzlocke &&
+            state.visualState != PartySlotVisualState.SELECTED_FAINTED
+
+    /** True when the slot may show a ROM mini-icon; eggs and fallen Pokémon keep procedural art. */
+    fun mayShowIcon(state: PartySlotState?): Boolean =
+        state != null && !state.isEgg && !state.isFallenNuzlocke
+
+    /** Mini-icon frame to draw; frame 0 unless the idle animation is on its second beat. */
+    fun iconFrame(animating: Boolean, secondBeat: Boolean, frameCount: Int): Int =
+        if (animating && secondBeat && frameCount > 1) 1 else 0
 
     /** Returns pixel-grid cell metrics (stretch-to-fill extra columns) for [spec]. */
     fun cellMetrics(spec: PartyGridSpec): PixelCellMetrics =

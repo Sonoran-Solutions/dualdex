@@ -28,6 +28,8 @@ import com.dualdex.pokemon.unbound.UnboundMapNames
 import com.dualdex.romhack.RomCompatibility
 import com.dualdex.romhack.RomHackProfile
 import com.dualdex.romhack.RuntimeRomTrust
+import com.dualdex.sprites.RuntimeIconTables
+import com.dualdex.sprites.RuntimePokemonIconCache
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -264,6 +266,9 @@ class CompanionViewModel(
 
     /** Session-isolated species mini-icon cache (cleared on every ROM switch/unload). */
     val romIconCache = RomIconCache()
+
+    /** Party icons extracted from the running ROM (#151 phase 2); empty unless its tables are verified. */
+    val runtimeIconCache = RuntimePokemonIconCache(scope)
 
     /** Session-bound decoded region-map backdrops; empty unless a verified spec was supplied. */
     val romRegionMapCache = com.dualdex.pokemon.RomRegionMapCache()
@@ -963,6 +968,7 @@ class CompanionViewModel(
      * same-ROM resets and save-state loads preserve the active hydrated pack.
      */
     private fun invalidateRetainedRuntimePackLocked(clearForUnloadOrMismatch: Boolean) {
+        if (clearForUnloadOrMismatch) runtimeIconCache.purge()
         val current = _activeGameDataPack
         val refreshed = com.dualdex.pokemon.GameDataPackRegistry.getForProfile(
             _activeProfile.value,
@@ -1449,6 +1455,7 @@ class CompanionViewModel(
         synchronized(observationSessionLock) {
             unboundMapNames.reset()
             romIconCache.clear()
+            runtimeIconCache.clear()
             clearRegionMapSessionLocked()
             observationSessionRevision++
             _activeGameId.value = gameId
@@ -1470,6 +1477,7 @@ class CompanionViewModel(
         synchronized(observationSessionLock) {
             unboundMapNames.reset()
             romIconCache.clear()
+            runtimeIconCache.clear()
             clearRegionMapSessionLocked()
             observationSessionRevision++
             _activeRomIdentity.value = identity
@@ -1498,10 +1506,12 @@ class CompanionViewModel(
         identity: RomIdentity,
         iconRomBytes: ByteArray? = null,
         iconTableSpec: com.dualdex.pokemon.RomIconTableSpec? = null,
+        romFile: java.io.File? = null,
         headerTitle: String? = null,
         regionMapRomBytes: ByteArray? = null,
         regionMapSpecs: Map<RegionId, com.dualdex.pokemon.RegionMapGraphicsSpec> = emptyMap()
     ) {
+        val trust = RuntimeRomTrust.from(compatibility, identity.sha256)
         synchronized(observationSessionLock) {
             unboundMapNames.reset()
             observationSessionRevision++
@@ -1515,6 +1525,7 @@ class CompanionViewModel(
             } else {
                 romIconCache.bindRom(identity.sha256, null, null)
             }
+            runtimeIconCache.bind(identity.sha256, romFile, RuntimeIconTables.resolve(compatibility.profile, trust))
             // Fail closed: bytes are retained only when a verified spec exists; otherwise the
             // procedural vector map is used and no ROM reference is held for the map.
             if (regionMapRomBytes != null && regionMapSpecs.isNotEmpty()) {
@@ -1526,7 +1537,7 @@ class CompanionViewModel(
             }
             _activeRomTitle.value = identity.displayName
             _activeRomHeaderTitle.value = headerTitle?.trim()?.takeIf { it.isNotEmpty() }
-            _runtimeRomTrust.value = RuntimeRomTrust.from(compatibility, identity.sha256)
+            _runtimeRomTrust.value = trust
             _activeRomIdentity.value = identity
 
             // The strategy follows the newly published profile, and publishing it
@@ -1596,6 +1607,7 @@ class CompanionViewModel(
             _activeGameId.value = 0
             publishGameDataPackLocked(RomHackProfile.UNSUPPORTED, null)
             romIconCache.clear()
+            runtimeIconCache.clear()
             clearRegionMapSessionLocked()
             _runtimeRomTrust.value = RuntimeRomTrust()
             _activeRomTitle.value = ""
@@ -1610,6 +1622,7 @@ class CompanionViewModel(
         synchronized(observationSessionLock) {
             unboundMapNames.reset()
             romIconCache.clear()
+            runtimeIconCache.clear()
             clearRegionMapSessionLocked()
             observationSessionRevision++
             _activeProfile.value = profile

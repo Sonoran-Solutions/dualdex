@@ -560,6 +560,7 @@ open class RomSessionManager(
                     identity = newIdentity,
                     iconRomBytes = verifiedIconBytes,
                     iconTableSpec = if (verifiedIconBytes != null) iconSpec else null,
+                    romFile = cachedRomFile.takeIf { isGba },
                     headerTitle = headerTitle,
                     regionMapRomBytes = verifiedIconBytes,
                     regionMapSpecs = if (verifiedIconBytes != null) regionMapSpecsForRom else emptyMap()

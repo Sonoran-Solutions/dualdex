@@ -29,6 +29,7 @@ import com.dualdex.pokemon.TypeChart
 import com.dualdex.pokemon.NatureTable
 import com.dualdex.pokemon.resolveMove
 import com.dualdex.pokemon.resolveSpeciesByRomSpeciesId
+import com.dualdex.sprites.GbaRomIconExtractor
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -370,6 +371,7 @@ class PartyScreenView(
             scope.launch { viewModel.nuzlockePersistenceError.collectLatest { updateNuzlockeStrip() } }
             scope.launch { viewModel.playerLocation.collectLatest { updateNuzlockeStrip() } }
             scope.launch { viewModel.resolvedLocation.collectLatest { updateNuzlockeStrip() } }
+            scope.launch { viewModel.runtimeIconCache.revision.collectLatest { refreshUI() } }
             scope.launch { viewModel.isInBattle.collectLatest { refreshUI() } }
             scope.launch {
                 viewModel.activePlayerBattlerIndex.collectLatest { activeIndex ->
@@ -438,13 +440,12 @@ class PartyScreenView(
                         isActiveLead = index == activeLeadIdx,
                     )
                 )
+                // Null (egg, unverified ROM, no table, corrupt data, still loading) draws the Poké Ball.
                 val icon = if (knownSpecies != null && !mon.isEgg) {
-                    viewModel.romIconCache.getIcon(
+                    viewModel.runtimeIconCache.get(
                         romSha256 = romSha,
                         speciesId = mon.species,
-                        primaryType = knownSpecies.type1,
-                        secondaryType = knownSpecies.type2,
-                        expectedBindingGeneration = visual.iconBindingGeneration
+                        formId = GbaRomIconExtractor.formFor(mon.species, mon.pid)
                     )
                 } else {
                     null

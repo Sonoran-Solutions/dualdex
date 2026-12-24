@@ -118,7 +118,7 @@ requirement. It is listed here so the inventory is complete.
 | License | **MIT**, <https://github.com/smogon/damage-calc/blob/master/LICENSE> |
 | Upstream | <https://github.com/smogon/damage-calc> (npm `@smogon/calc`) |
 | Version | `@smogon/calc@0.11.0` (`tools/calc-bundler/package.json` range `^0.11.0`, locked to `0.11.0` in `tools/calc-bundler/package-lock.json`) |
-| How it ships | Bundled and minified by `tools/calc-bundler/` into `app/src/main/assets/calc_bundle.js`. `unbound_calc_bundle.js` and `expansion_tierb_calc_bundle.js` contain only first-party DualDex code. |
+| How it ships | Bundled and minified by `tools/calc-bundler/` into `calc_bundle.js`, `gen12_calc_bundle.js`, `gen69_calc_bundle.js` and `champions_calc_bundle.js` under `app/src/main/assets/`. `unbound_calc_bundle.js` and `expansion_tierb_calc_bundle.js` contain only first-party DualDex code. |
 
 Copyright Honko, Austin Couturier, Kris Johnson, and other `@smogon/calc`
 contributors. Licensed under the MIT License (full text in §5.1). The exact

@@ -410,6 +410,27 @@ calc_test() {
     -o native/build/test_js_calc_gen12
   ./native/build/test_js_calc_gen12
   node tools/calc-bundler/test_gen12_calc.js
+
+  # Pokemon Champions (champions_calc_bundle.js) and Gen 6-9 (gen69_calc_bundle.js),
+  # against the same engine, QuickJS sources and defines.
+  echo "== QuickJS Champions + Gen 6-9 calculator suite (host) =="
+  "$cc" -O2 -std=c11 -Wall -Wextra \
+    -D_GNU_SOURCE \
+    -DCONFIG_VERSION='"2024-01-13"' \
+    -DCONFIG_BIGNUM \
+    -fno-strict-aliasing \
+    -I native/include \
+    -I native/quickjs \
+    native/quickjs/quickjs.c \
+    native/quickjs/libregexp.c \
+    native/quickjs/libunicode.c \
+    native/quickjs/dtoa.c \
+    native/src/js_calc_engine.c \
+    native/tests/test_js_calc_modern.c \
+    -lm -ldl -lpthread \
+    -o native/build/test_js_calc_modern
+  ./native/build/test_js_calc_modern
+  node tools/calc-bundler/test_champions_and_gen69.js
 }
 
 # H&S 2.0.5 differential damage oracle (issue #90). ROM-free and upstream-free: the committed golden

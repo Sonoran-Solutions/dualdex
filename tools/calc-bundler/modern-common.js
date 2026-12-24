@@ -4,7 +4,7 @@
 // anything the engine would silently assume is reported in `assumptions`.
 
 import { calculate, Pokemon, Move, Field } from '@smogon/calc';
-import { getFinalSpeed, checkAirLock, checkItem, checkEmbody, checkTeraformZero, isGrounded } from '@smogon/calc/dist/mechanics/util';
+import { getFinalSpeed, checkAirLock, checkItem, checkEmbody, checkTeraformZero, getQPBoostedStat, isGrounded, isQPActive } from '@smogon/calc/dist/mechanics/util';
 import { getBerryResistType } from '@smogon/calc/dist/items';
 import { Pokemon as EnginePokemon } from '@smogon/calc/dist/pokemon';
 
@@ -291,17 +291,66 @@ const SPEED_DROPS = {
 };
 
 function speedDropStages(move, attacker, defender) {
-  const stages = SPEED_DROPS[move.originalName];
-  if (!stages || move.isZ || move.isMax || attacker.hasAbility('Sheer Force')) return 0;
+  // Max Strike's drop is not a secondary effect, so Sheer Force and Shield Dust do not stop it.
+  const isMaxStrike = move.named('Max Strike');
+  const stages = isMaxStrike ? 1 : SPEED_DROPS[move.originalName];
+  if (!stages || (!isMaxStrike && (move.isZ || move.isMax || attacker.hasAbility('Sheer Force')))) return 0;
   if (defender.hasItem('Covert Cloak', 'Clear Amulet')) return 0;
   const ignored = attacker.hasAbility('Mold Breaker', 'Teravolt', 'Turboblaze') && !defender.hasItem('Ability Shield');
   if (defender.hasAbility('Full Metal Body')) return 0;
   if (!ignored) {
-    if (defender.hasAbility('Clear Body', 'White Smoke', 'Shield Dust', 'Mirror Armor')) return 0;
+    if (defender.hasAbility('Clear Body', 'White Smoke', 'Mirror Armor')) return 0;
+    if (defender.hasAbility('Shield Dust') && !isMaxStrike) return 0;
+    if (defender.hasAbility('Flower Veil') && defender.hasType('Grass')) return 0;
     if (defender.hasAbility('Contrary')) return stages;
     if (defender.hasAbility('Simple')) return -2 * stages;
   }
   return -stages;
+}
+
+/** Max Airstream raises the user's Speed. */
+function speedRaiseStages(move, attacker) {
+  if (!move.named('Max Airstream')) return 0;
+  if (attacker.hasAbility('Contrary')) return -1;
+  return attacker.hasAbility('Simple') ? 2 : 1;
+}
+
+// Side effects on Speed that are not modelled. Only physical moves are listed: special ones neither
+// break an Ice Face nor, apart from SPEED_DROPS, get a post-move Speed.
+const CHANGES_USER_SPEED = [
+  'Aqua Step', 'Aura Wheel', 'Flame Charge', 'Hammer Arm', 'Ice Hammer', 'Order Up', 'Rapid Spin', 'Scale Shot', 'Spin Out', 'Trailblaze', 'V-create',
+];
+// Weather and terrain matter to the user's ability only: the target here is an Eiscue with Ice Face.
+const CHANGES_FIELD = [
+  'G-Max Wind Rage', 'Ice Spinner', 'Max Flare', 'Max Geyser', 'Max Lightning', 'Max Mindstorm', 'Max Overgrowth', 'Max Rockfall', 'Max Starfall',
+  'Steel Roller',
+];
+// Speed stages; Max Hailstorm can restore the Ice Face it has just broken.
+const CHANGES_TARGET_SPEED = ['Constrict', 'G-Max Foam Burst', 'Max Hailstorm', 'Secret Power', 'Spectral Thief'];
+const MAY_PARALYZE = [
+  'Body Slam', 'Bolt Strike', 'Bounce', 'Combat Torque', 'Dire Claw', 'Force Palm', 'Freeze Shock', 'G-Max Befuddle', 'G-Max Stun Shock',
+  'G-Max Volt Crash', 'Lick', 'Nuzzle', 'Spark', 'Thunder Fang', 'Thunder Punch', 'Volt Tackle',
+];
+const TAKES_TARGET_ITEM = ['Bug Bite', 'Covet', 'Knock Off', 'Pluck', 'Thief'];
+
+/** What makes the user's Speed after this hit unpredictable, or undefined. */
+function unknownUserSpeed(move, attacker, defender, raise) {
+  if (move.named(...CHANGES_USER_SPEED) || move.named(...CHANGES_FIELD)) return move.name;
+  if (attacker.hasItem('Salac Berry', 'Starf Berry') || (raise < 0 && attacker.hasItem('White Herb', 'Eject Pack'))) return attacker.item;
+  const reacts = defender.hasAbility('Cotton Down', 'Gulp Missile', 'Sand Spit', 'Seed Sower') || (move.flags.contact
+    && defender.hasAbility('Effect Spore', 'Gooey', 'Lingering Aroma', 'Mummy', 'Pickpocket', 'Static', 'Tangling Hair', 'Wandering Spirit'));
+  return reacts ? defender.ability : undefined;
+}
+
+/** What makes the target's Speed after this hit unpredictable, or undefined. */
+function unknownTargetSpeed(move, attacker, defender, drop) {
+  if (move.named(...CHANGES_TARGET_SPEED, 'Fling', 'G-Max Replenish') || (move.named(...MAY_PARALYZE) && !defender.status)
+    || (move.named('Smelling Salts') && defender.hasStatus('par')) || (move.named(...TAKES_TARGET_ITEM) && defender.item)) return move.name;
+  if (attacker.hasAbility('Magician') && !attacker.item && defender.item) return attacker.ability;
+  if (defender.hasItem('Salac Berry', 'Starf Berry') || (drop < 0 && defender.hasItem('White Herb', 'Eject Pack'))) return defender.item;
+  const reacts = defender.hasAbility('Anger Shell') || (defender.hasAbility('Weak Armor') && move.category === 'Physical')
+    || (defender.hasAbility('Rattled') && move.hasType('Bug', 'Dark', 'Ghost'));
+  return reacts ? defender.ability : undefined;
 }
 
 /**
@@ -384,14 +433,25 @@ function resolveOrder(gens, attacker, defender, move, battle, assumptions) {
     first,
     movePriority: effectivePriority(gens, a, move, field),
   };
-  /** Speeds after a hit that lowers the target's Speed or breaks its Ice Face. */
+  /** Speeds after a hit that changes a Speed stage or breaks an Ice Face; left out where they are not predictable. */
   const afterHit = (breaksIceFace) => {
-    const stages = speedDropStages(move, a, d);
-    if (stages === 0 && !breaksIceFace) return;
-    const after = breaksIceFace ? toNoiceFace(d) : d;
-    after.boosts.spe = Math.max(-6, Math.min(6, after.boosts.spe + stages));
-    report.defenderAfterMove = battleSpeed(gens, after, field, field.defenderSide);
-    report.firstAfterMove = late[0] || late[1] ? first : firstBySpeed(speeds[0], report.defenderAfterMove, battle);
+    const drop = speedDropStages(move, a, d);
+    const raise = speedRaiseStages(move, a);
+    if (drop === 0 && raise === 0 && !breaksIceFace) return;
+    const shift = (pokemon, stages, side) => {
+      // Protosynthesis / Quark Drive keep the stat they boosted first.
+      if (isQPActive(pokemon, field)) pokemon.boostedStat = getQPBoostedStat(pokemon, gens);
+      pokemon.boosts.spe = Math.max(-6, Math.min(6, pokemon.boosts.spe + stages));
+      return battleSpeed(gens, pokemon, field, side);
+    };
+    const unknownTarget = unknownTargetSpeed(move, a, d, drop);
+    const unknown = unknownTarget || unknownUserSpeed(move, a, d, raise);
+    if (unknown) assumptions.push('The turn order after the move is not predicted: ' + unknown + ' can change a Speed');
+    if (!unknownTarget) report.defenderAfterMove = shift(breaksIceFace ? toNoiceFace(d) : d, drop, field.defenderSide);
+    if (unknown) return;
+    const attackerAfterMove = shift(a, raise, field.attackerSide);
+    if (raise !== 0) report.attackerAfterMove = attackerAfterMove;
+    report.firstAfterMove = late[0] || late[1] ? first : firstBySpeed(attackerAfterMove, report.defenderAfterMove, battle);
   };
   return { report, afterHit };
 }
@@ -565,15 +625,16 @@ const sumOf = (damageByHit, pick) => damageByHit.reduce((sum, rolls) => sum + pi
 export function runCalculation(spec) {
   const { gens, attacker, defender, move, battle, assumptions } = spec;
   const engine = Object.assign({ attacker, defender, move, field: battle.field }, spec.engine);
-  if ([attacker, defender].some((p) => p.ability === 'Rivalry') && !spec.gendersGiven) {
-    fail('Rivalry needs attacker.gender and defender.gender');
-  }
   for (const [where, pokemon, other] of [['attacker', attacker, defender], ['defender', defender, attacker]]) {
     if (isSuppressed(pokemon, other, battle.field)) {
       assumptions.push(where + ': ' + pokemon.ability + ' is suppressed by Neutralizing Gas; give anything it did earlier as boosts');
     }
   }
   const effective = (pokemon, other) => withEffectiveAbility(pokemon, other, battle.field);
+  // Rivalry only changes its user's own damage, and not while it is suppressed.
+  if (effective(attacker, defender).hasAbility('Rivalry') && !spec.gendersGiven) {
+    fail('Rivalry needs attacker.gender and defender.gender');
+  }
 
   const order = resolveOrder(gens, effective(attacker, defender), effective(defender, attacker), move, battle, assumptions);
   const engineAttacker = effective(engine.attacker, engine.defender);

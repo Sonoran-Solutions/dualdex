@@ -532,6 +532,84 @@ for (const raw of ['{not json', 'null', '[]', '']) rejects(gen69, 'malformed ' +
     r = gen69(g(8, cinccino, mon('Eiscue', 'Ice Face', { isDynamaxed: true, dynamaxLevel: 0 }), { name: 'Rock Blast', hits: 2 }));
     check('Gen 8 the broken form keeps Dynamax', same(r.damageByHit, [ZERO, rolls(noice)]) && r.defender.maxHP === 225, JSON.stringify(r));
   }
+  {
+    // Speed after the hit (attempt-3 P2-01). Noice Face 150; Cinccino 115+20 = 135; Charizard 100+20 = 120.
+    const after = (r) => [r.speed && r.speed.attackerAfterMove, r.speed && r.speed.defenderAfterMove, r.speed && r.speed.firstAfterMove];
+    const speeds = (name, r, expected, moveName) => check(name, r.success && same(after(r), expected) && (!moveName || r.moveName === moveName),
+      JSON.stringify([r.error, r.moveName, r.speed, r.assumptions]));
+    const notPredicted = /turn order after the move is not predicted/;
+    const max = (species, ability, extra) => mon(species, ability, Object.assign({ isDynamaxed: true }, extra));
+    const vsEiscue = (attacker, move, extra, field) => gen69(g(8, attacker, Object.assign({}, eiscue, extra), move, field));
+    let r = vsEiscue(max('Cinccino', 'Skill Link'), 'Tail Slap');
+    speeds('Max Strike slows the broken Ice Face', r, [undefined, 100, 'attacker'], 'Max Strike'); // floor(150 * 2 / 3)
+    check('Max Strike into Ice Face deals 0 and keeps the order before it', r.maxDamage === 0 && r.speed.defender === 70 && r.speed.first === 'attacker' && !note(r, notPredicted));
+    speeds('Max Strike in Trick Room', vsEiscue(max('Cinccino', 'Skill Link'), 'Tail Slap', {}, { isTrickRoom: true }), [undefined, 100, 'defender']);
+    speeds('Max Airstream raises the user', vsEiscue(max('Charizard', 'Blaze'), 'Fly'), [180, 150, 'attacker'], 'Max Airstream');
+    speeds('Max Airstream with Contrary', vsEiscue(max('Charizard', 'Contrary'), 'Fly'), [80, 150, 'defender']);
+    speeds('Max Airstream with Simple', vsEiscue(max('Charizard', 'Simple'), 'Fly'), [240, 150, 'attacker']);
+    speeds('Max Airstream with suppressed Contrary', gen69(g(8, max('Charizard', 'Contrary'), mon('Weezing', 'Neutralizing Gas'), 'Fly')), [180, 80, 'attacker']);
+    // Without an Ice Face: Snorlax 50.
+    const strike = (attacker, defender) => gen69(g(8, attacker, defender, 'Tail Slap'));
+    speeds('Max Strike into an ordinary target', strike(max('Cinccino', 'Skill Link'), mon('Snorlax', 'Thick Fat')), [undefined, 33, 'attacker']);
+    for (const ability of ['Clear Body', 'White Smoke', 'Full Metal Body']) {
+      speeds(ability + ' blocks Max Strike', strike(max('Cinccino', 'Skill Link'), mon('Snorlax', ability)), [undefined, undefined, undefined]);
+    }
+    speeds('Mold Breaker Max Strike ignores Clear Body', strike(max('Cinccino', 'Mold Breaker'), mon('Snorlax', 'Clear Body')), [undefined, 33, 'attacker']);
+    speeds('Contrary flips Max Strike', strike(max('Cinccino', 'Skill Link'), mon('Snorlax', 'Contrary')), [undefined, 75, 'attacker']);
+    speeds('Shield Dust and Sheer Force do not stop Max Strike', strike(max('Cinccino', 'Sheer Force'), mon('Snorlax', 'Shield Dust')), [undefined, 33, 'attacker']);
+    speeds('Max Guard stops Max Strike', gen69(g(8, max('Cinccino', 'Skill Link'), max('Snorlax', 'Thick Fat'), 'Tail Slap', { defenderSide: { isProtected: true } })), [undefined, undefined, undefined]);
+
+    // Moves without a Speed effect: only the form changes.
+    for (const [label, calc, request] of systems) {
+      speeds(label + ' Tackle breaks Ice Face', calc(request(cinccino, eiscue, 'Tackle')), [undefined, 150, 'defender']);
+      speeds(label + ' Rock Tomb into Ice Face order', calc(request(mon('Garchomp', 'Rough Skin'), eiscue, 'Rock Tomb')), [undefined, 100, 'attacker']);
+      // The user's Speed changes, so only the target's is known.
+      for (const move of ['Flame Charge', 'Hammer Arm', 'Rapid Spin', 'Scale Shot']) {
+        r = calc(request(cinccino, eiscue, move));
+        speeds(label + ' ' + move + ' claims no order', r, [undefined, 150, undefined]);
+        check(label + ' ' + move + ' says why', r.assumptions.some((a) => notPredicted.test(a) && a.includes(move)), JSON.stringify(r.assumptions));
+      }
+      speeds(label + ' Nuzzle claims nothing', calc(request(cinccino, eiscue, 'Nuzzle')), [undefined, undefined, undefined]);
+      speeds(label + ' Nuzzle into a burned target', calc(request(cinccino, Object.assign({}, eiscue, { status: 'brn' }), 'Nuzzle')), [undefined, 150, 'defender']);
+      speeds(label + ' Knock Off without an item', calc(request(cinccino, eiscue, 'Knock Off')), [undefined, 150, 'defender']);
+      speeds(label + ' Knock Off into a Choice Scarf', calc(request(cinccino, Object.assign({}, eiscue, { item: 'Choice Scarf' }), 'Knock Off')), [undefined, undefined, undefined]);
+      speeds(label + ' White Herb undoes Rock Tomb', calc(request(cinccino, Object.assign({}, eiscue, { item: 'White Herb' }), 'Rock Tomb')), [undefined, undefined, undefined]);
+      // Low Sweep makes contact, Bulldoze does not. Goodra 80+20 = 100 -> 66
+      const goodra = mon('Goodra', 'Gooey');
+      speeds(label + ' Low Sweep into Gooey', calc(request(cinccino, goodra, 'Low Sweep')), [undefined, 66, undefined]);
+      speeds(label + ' Bulldoze into Gooey', calc(request(cinccino, goodra, 'Bulldoze')), [undefined, 66, 'attacker']);
+    }
+    for (const [move, name, defenderSpeed] of [['Waterfall', 'Max Geyser', 150], ['Fire Punch', 'Max Flare', 150], ['Wild Charge', 'Max Lightning', 150], ['Ice Punch', 'Max Hailstorm', undefined]]) {
+      r = vsEiscue(max('Cinccino', 'Skill Link'), move);
+      speeds(name + ' claims no order', r, [undefined, defenderSpeed, undefined], name);
+      check(name + ' says why', r.assumptions.some((a) => notPredicted.test(a) && a.includes(name)), JSON.stringify(r.assumptions));
+    }
+    speeds('G-Max Foam Burst claims nothing', vsEiscue(max('Kingler-Gmax', 'Shell Armor'), 'Crabhammer'), [undefined, undefined, undefined], 'G-Max Foam Burst');
+    // Iron Bundle 136+20 = 156, x1.5 = 234. The boost stays on Speed: floor(156 * 2 / 3) = 104 -> 156, against Rotom-Wash 106.
+    const bundle = mon('Iron Bundle', 'Quark Drive', { item: 'Booster Energy' });
+    r = gen69(g(9, mon('Rotom-Wash', 'Levitate'), bundle, 'Electroweb'));
+    speeds('Quark Drive keeps its stat after a Speed drop', r, [undefined, 156, 'defender']);
+  }
+  {
+    // Rivalry genders (attempt-3 P2-02). Luxray Atk 140, Crunch 80 BP, no STAB, vs Weezing Def 140.
+    const crunch = { bp: 80, a: 140, d: 140 };
+    const luxray = (extra) => mon('Luxray', 'Rivalry', extra);
+    const weezing = (extra) => mon('Weezing', 'Neutralizing Gas', extra);
+    for (const [label, calc, request] of systems) {
+      for (const [a, d] of [[{}, {}], [{ gender: 'M' }, { gender: 'M' }], [{ gender: 'M' }, { gender: 'F' }]]) {
+        const r = damageCase(calc, label + ' suppressed Rivalry ' + JSON.stringify([a, d]), request(luxray(a), weezing(d), 'Crunch'), crunch);
+        check(label + ' suppressed Rivalry range', same(r.range, [31, 37]), JSON.stringify(r.range));
+      }
+      rejects(calc, label + ' active Rivalry without genders', request(luxray(), mon('Weezing', 'Levitate'), 'Crunch'), /Rivalry needs/);
+      damageCase(calc, label + ' active Rivalry, same gender', request(luxray({ gender: 'M' }), mon('Weezing', 'Levitate', { gender: 'M' }), 'Crunch'), Object.assign({ bpMods: [5120] }, crunch));
+      check(label + ' the target having Rivalry needs no genders', calc(request(mon('Weezing', 'Levitate'), luxray(), 'Tackle')).success);
+      if (label === 'Gen 8') continue;
+      const shield = { item: 'Ability Shield' };
+      rejects(calc, label + ' Ability Shield keeps Rivalry active', request(luxray(shield), weezing(), 'Crunch'), /Rivalry needs/);
+      damageCase(calc, label + ' shielded Rivalry, opposite gender', request(luxray(Object.assign({ gender: 'M' }, shield)), weezing({ gender: 'F' }), 'Crunch'), Object.assign({ bpMods: [3072] }, crunch));
+      damageCase(calc, label + ' Magic Room switches the shield off', request(luxray(shield), weezing(), 'Crunch', { isMagicRoom: true }), crunch);
+    }
+  }
   // Download reads Def 143 / SpD 142 on entry but would read 99 / 102 from the broken form.
   rejects(gen69, 'Download that the form change would flip', g(9, mon('Cinccino', 'Download'), mon('Eiscue', 'Ice Face', { nature: 'Bold', evs: { spd: 252 } }), 'Rock Blast'), /Download/);
 

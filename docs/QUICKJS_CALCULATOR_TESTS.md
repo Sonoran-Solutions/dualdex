@@ -443,9 +443,24 @@ Rules `modern-common.js` adds around the engine, for both bundles:
   an intact Ice Face, strike 1 deals 0 and the remaining strikes hit Noice Face, with
   everything but the form carried over. `speed.first` and order-dependent power still
   use the intact form's Speed, since the order is settled before the hit;
-  `speed.defenderAfterMove` and `firstAfterMove` give the Noice Face Speed. `defender`
+  `speed.defenderAfterMove` and `firstAfterMove` use the Noice Face Speed. `defender`
   describes the Pokemon before the hit. A Download boost that the form change would
   flip is refused.
+- **Speed after the move.** `speed.defenderAfterMove` and `firstAfterMove` appear when a
+  connecting move changes a Speed stage or breaks an Ice Face. Modelled stage changes are the
+  moves that always lower the target's Speed (Icy Wind, Bulldoze, Rock Tomb, Low Sweep, ...),
+  Max Strike (target -1) and Max Airstream (user +1, reported as `speed.attackerAfterMove`),
+  including Clear Body and its equivalents, Contrary, Simple and Mold Breaker. Shield Dust and
+  Sheer Force do not stop the Max Moves' effects.
+  `firstAfterMove` is left out, and `assumptions` names the cause, when something else can
+  change a Speed: moves that change the user's own Speed (Flame Charge, Trailblaze, Rapid Spin,
+  Scale Shot, Aqua Step, Hammer Arm, Ice Hammer, V-create, ...), weather and terrain moves (Max
+  Geyser, Max Flare, Max Lightning, Ice Spinner, ...), possible paralysis (Nuzzle, Body Slam,
+  ...), item removal (Knock Off, Thief, ...), G-Max Foam Burst, reactive abilities (Gooey,
+  Cotton Down, Weak Armor, ...) and items (White Herb, Salac Berry, ...). `defenderAfterMove` is
+  left out too when the target's Speed is the uncertain one; that includes Max Hailstorm, whose
+  hail can restore the Ice Face. The turn order before the move is not affected.
+- **Rivalry** needs both genders, but only when the attacker has it and it is not suppressed.
 - **Spicy Spray** burns on every strike, so multi-strike physical moves into it are
   refused unless the attacker cannot be burned: it already has a status, is Fire-type
   (after Terastallization), has Thermal Exchange, Water Veil, Water Bubble, Purifying

@@ -247,6 +247,10 @@ static const Fixture FIXTURES[] = {
      {{24, 24, 24, 24, 24, 25, 25, 25, 25, 25, 27, 27, 27, 27, 27, 28},
       {24, 24, 24, 24, 24, 25, 25, 25, 25, 25, 27, 27, 27, 27, 27, 28},
       {24, 24, 24, 24, 24, 25, 25, 25, 25, 25, 27, 27, 27, 27, 27, 28}}},
+    /* Neutralizing Gas suppresses Rivalry, so no genders are needed. 80 BP, Atk 140 vs Def 140: 1760 -> 35 + 2 = 37 */
+    {"gen9_gas_rivalry_without_genders", JS_CALC_RULESET_GEN69,
+     GEN(9, NEUTRAL("Luxray", "Rivalry"), NEUTRAL("Weezing", "Neutralizing Gas"), "\"name\":\"Crunch\"", ""), "gen9_sv", "Dark", 1,
+     {{31, 31, 32, 32, 32, 33, 33, 34, 34, 34, 35, 35, 35, 36, 36, 37}}},
     /* The last fixture runs again after CHAMPIONS cleanup, so it must be a GEN69 one.
      * Neutralizing Gas: no Pixilate, so Max Strike without STAB. 130 BP, SpA 130 vs SpD 90: 4131 -> 82 + 2 = 84 */
     {"gen8_gas_max_strike", JS_CALC_RULESET_GEN69,
@@ -312,6 +316,24 @@ static void check_champions_stats_and_speed(void) {
               GEN(8, NEUTRAL("Garchomp", "Rough Skin") ",\"isDynamaxed\":true", NEUTRAL("Sylveon", "Pixilate"), EARTHQUAKE, ""));
     check_json_int("Dynamax Level 10 doubles 183 HP", 366, jl_get(jl_get(doc, "attacker"), "maxHP"));
     jl_free(doc);
+
+    /* Both break Ice Face; Noice Face has 130 + 20 = 150 Speed. */
+    g_fixture = "gen8_max_strike_ice_face_speed";
+    doc = run(JS_CALC_RULESET_GEN69,
+              GEN(8, NEUTRAL("Cinccino", "Skill Link") ",\"isDynamaxed\":true", NEUTRAL("Eiscue", "Ice Face"), "\"name\":\"Tail Slap\"", ""));
+    speed = jl_get(doc, "speed");
+    check_json_int("Max Strike: floor(150 * 2 / 3)", 100, jl_get(speed, "defenderAfterMove"));
+    check_json_str("135 > 100", "attacker", jl_get(speed, "firstAfterMove"));
+    jl_free(doc);
+
+    g_fixture = "gen8_max_airstream_ice_face_speed";
+    doc = run(JS_CALC_RULESET_GEN69,
+              GEN(8, NEUTRAL("Charizard", "Blaze") ",\"isDynamaxed\":true", NEUTRAL("Eiscue", "Ice Face"), "\"name\":\"Fly\"", ""));
+    speed = jl_get(doc, "speed");
+    check_json_int("Max Airstream: 120 * 3 / 2", 180, jl_get(speed, "attackerAfterMove"));
+    check_json_int("Noice Face", 150, jl_get(speed, "defenderAfterMove"));
+    check_json_str("180 > 150", "attacker", jl_get(speed, "firstAfterMove"));
+    jl_free(doc);
 }
 
 /* ------------------------------------------------------------------ */
@@ -335,6 +357,8 @@ static const Rejected REJECTED[] = {
     {"champions_order_on_speed_tie", JS_CALC_RULESET_CHAMPIONS, SP(GARCHOMP_SP, GARCHOMP_SP, "\"name\":\"Payback\"", "")},
     {"champions_multi_strike_into_spicy_spray", JS_CALC_RULESET_CHAMPIONS,
      SP(NEUTRAL("Cinccino", "Skill Link"), "\"species\":\"Scovillain\",\"megaForm\":\"Scovillain-Mega\"", "\"name\":\"Tail Slap\"", "")},
+    {"gen9_shielded_rivalry_without_genders", JS_CALC_RULESET_GEN69,
+     GEN(9, NEUTRAL("Luxray", "Rivalry") ",\"item\":\"Ability Shield\"", NEUTRAL("Weezing", "Neutralizing Gas"), "\"name\":\"Crunch\"", "")},
     {"champions_gmax", JS_CALC_RULESET_CHAMPIONS, SP(NEUTRAL("Charizard-Gmax", "Blaze"), INCINEROAR_SP, EARTHQUAKE, "")},
     {"champions_malformed", JS_CALC_RULESET_CHAMPIONS, "{not json"},
     {"gen69_gen5", JS_CALC_RULESET_GEN69, GEN(5, NEUTRAL("Garchomp", "Rough Skin"), NEUTRAL("Sylveon", "Pixilate"), EARTHQUAKE, "")},

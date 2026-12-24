@@ -82,6 +82,10 @@ object AtomicSaveFile {
         return true
     }
 
+    /** True when [file], its folder or the one holding that is a symbolic link, so reading it could lead anywhere. */
+    fun isReachedThroughLink(file: File): Boolean =
+        Files.isSymbolicLink(file.toPath()) || foldersOf(file).any(Files::isSymbolicLink)
+
     /**
      * A new, empty staging file beside [targetFile]. The name cannot be predicted and creation fails
      * on anything already there, a link included, so opening it afterwards cannot reach another file.
@@ -356,6 +360,8 @@ object AtomicSaveFile {
      * When [expectedPriorSizes] is set and the existing [targetFile] has none of those sizes (e.g.
      * a truncated canonical file left beside a valid `.bak`), rotation is skipped so the existing
      * valid `.bak` is never overwritten by corrupt bytes. An empty set never rotates.
+     * A [stagingFile] that is a link, or lies in a linked folder, is refused: its content would
+     * otherwise become a regular file that no later link check can tell apart.
      */
     fun copyFromStaging(
         stagingFile: File,
@@ -365,6 +371,10 @@ object AtomicSaveFile {
         preserveSourceTimestampForAutoLoad: Boolean = false,
         preserveSourceTimestamp: Boolean = false
     ): Boolean {
+        if (isReachedThroughLink(stagingFile)) {
+            Log.e(TAG, "Refusing to copy ${stagingFile.name}: it is reached through a symbolic link")
+            return false
+        }
         if (!stagingFile.exists() || stagingFile.length() == 0L) {
             Log.e(TAG, "Staging file missing or empty: ${stagingFile.absolutePath}")
             return false

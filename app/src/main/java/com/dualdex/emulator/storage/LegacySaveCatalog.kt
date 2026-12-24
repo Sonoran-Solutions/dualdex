@@ -215,6 +215,13 @@ open class LegacySaveCatalog(
             Log.e(TAG, "Refusing to assign internal sidecar file: ${source.name} -> ${candidate.targetFileName}")
             return MigrationResult.FAILURE
         }
+        // Checked before the backups beside the source are written, which must not lead elsewhere either.
+        val linked = listOf(source, File(source.parentFile, "${source.name}.orig.bak"), File(source.parentFile, "${source.name}.migrated.bak"))
+            .firstOrNull(AtomicSaveFile::isReachedThroughLink)
+        if (linked != null) {
+            Log.e(TAG, "Refusing to migrate ${source.name}: ${linked.name} is reached through a symbolic link")
+            return MigrationResult.FAILURE
+        }
         if (!source.exists() || source.length() == 0L) {
             Log.e(TAG, "Source legacy file does not exist: ${source.absolutePath}")
             return MigrationResult.FAILURE

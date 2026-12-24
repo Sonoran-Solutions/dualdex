@@ -235,10 +235,9 @@ open class SaveStateManager(
             if (!exists()) mkdirs()
         }
 
+    /** Only read from, so never created: creating it could follow a dangling link. */
     private val fallbackBaseDir: File
-        get() = File(customBaseDir ?: context?.filesDir ?: File("build/test_saves"), "saves_fallback").apply {
-            if (!exists()) mkdirs()
-        }
+        get() = File(customBaseDir ?: context?.filesDir ?: File("build/test_saves"), "saves_fallback")
 
     fun getCanonicalRomDir(identity: RomIdentity): File {
         return File(canonicalBaseDir, identity.storageKey).apply {
@@ -316,6 +315,21 @@ open class SaveStateManager(
     // Old Branch Title+12Hash Migration
     // ---------------------------------------------------------
 
+    /** Why the existing old-branch folder [oldDir] may not be migrated, or null. Checks each folder from the legacy root down. */
+    private fun validateOldBranchDir(oldDir: File): String? {
+        val rootPath = fallbackBaseDir.toPath()
+        val dirPath = oldDir.toPath()
+        if (Files.isSymbolicLink(rootPath)) return "the legacy saves root is a symbolic link"
+        if (Files.isSymbolicLink(dirPath)) return "the legacy ROM folder is a symbolic link"
+        val rootRealPath = rootPath.toRealPath()
+        val dirRealPath = dirPath.toRealPath()
+        if (!dirRealPath.startsWith(rootRealPath) || dirRealPath == rootRealPath) {
+            return "the legacy ROM folder escapes the legacy saves root"
+        }
+        if (Files.isSymbolicLink(dirPath.resolve(".migration_in_progress"))) return "its progress marker is a symbolic link"
+        return null
+    }
+
     fun migrateOldBranchDirIfPresent(identity: RomIdentity): Boolean {
         if (!identity.isValid || isStorageSchemaReadOnly() || refusesSaveFolder("migrateOldBranch", identity)) return false
         val canonicalDir = getCanonicalRomDir(identity)
@@ -325,11 +339,12 @@ open class SaveStateManager(
         val oldDir = File(fallbackBaseDir, oldKey)
         if (!oldDir.exists() || !oldDir.isDirectory) return false
 
-        val inProgressMarker = File(oldDir, ".migration_in_progress")
-        if (Files.isSymbolicLink(inProgressMarker.toPath())) {
-            Log.e(TAG, "Refusing old-branch migration for $oldKey: its progress marker is a symbolic link")
+        // Before the marker is checked, created or deleted, or any file is listed.
+        validateOldBranchDir(oldDir)?.let { reason ->
+            Log.e(TAG, "Refusing old-branch migration for $oldKey: $reason")
             return false
         }
+        val inProgressMarker = File(oldDir, ".migration_in_progress")
         val resumingIncomplete = inProgressMarker.exists()
 
         val canonicalHasSaves = canonicalDir.listFiles { f ->
@@ -338,9 +353,13 @@ open class SaveStateManager(
 
         if (canonicalHasSaves && !resumingIncomplete) return false
 
-        val oldFiles = oldDir.listFiles { f ->
-            f.isFile && !AtomicSaveFile.isInternalSidecarName(f.name)
-        } ?: return false
+        // Linked files are left where they are: a copy would turn outside content into a regular save file.
+        val (linkedFiles, oldFiles) = (oldDir.listFiles { f ->
+            !AtomicSaveFile.isInternalSidecarName(f.name) && (f.isFile || Files.isSymbolicLink(f.toPath()))
+        } ?: return false).partition { Files.isSymbolicLink(it.toPath()) }
+        for (file in linkedFiles) Log.e(TAG, "Not migrating ${file.name} from $oldKey: it is a symbolic link")
+        // Without the file that says how old a state may be, no migrated state is safe to resume by itself.
+        val freshnessUnknown = linkedFiles.any { it.name == SaveStateFiles.BATTERY || it.name == SaveStateFiles.RESUME_BARRIER }
 
         if (oldFiles.isEmpty()) return false
 
@@ -372,7 +391,7 @@ open class SaveStateManager(
             if (AtomicSaveFile.copyFromStaging(
                     stagingFile = file,
                     targetFile = target,
-                    markAutoLoadExcluded = sourceExcluded,
+                    markAutoLoadExcluded = sourceExcluded || (isStateFile && freshnessUnknown),
                     preserveSourceTimestampForAutoLoad = isStateFile,
                     preserveSourceTimestamp = isFreshnessAnchor
                 )
@@ -675,7 +694,8 @@ open class SaveStateManager(
     private fun recoverResumeCandidatesLocked(dir: File, expectedSize: Long?): Set<String> {
         if (isStorageSchemaReadOnly()) {
             return SaveStateFiles.allResumeStateNames.filter { name ->
-                AtomicSaveFile.isAutoLoadExcluded(File(dir, name))
+                val candidate = File(dir, name)
+                AtomicSaveFile.isAutoLoadExcluded(candidate) || (expectedSize != null && candidate.length() != expectedSize)
             }.toSet()
         }
         val excluded = mutableSetOf<String>()
@@ -717,6 +737,7 @@ open class SaveStateManager(
         val expectedSize = if (isLoadedRom(identity)) nativeGetSaveStateSize().takeIf { it > 0 } else null
         val isAutoLoadExcluded = if (!readOnly) {
             val outcome = AtomicSaveFile.recoverInterruptedDetailed(target, expectedSize)
+            if (outcome == AtomicSaveFile.RecoveryOutcome.UNAVAILABLE) return false
             outcome == AtomicSaveFile.RecoveryOutcome.RESTORED_WITHOUT_ORIGINAL_TIMESTAMP ||
                 AtomicSaveFile.isAutoLoadExcluded(target)
         } else {
@@ -726,7 +747,9 @@ open class SaveStateManager(
         val invalidatedByBarrier = barrier > 0L && (
             isAutoLoadExcluded || target.lastModified() <= barrier
             )
-        return target.isFile && target.length() > 0L && !invalidatedByBarrier
+        // Read-only storage is not recovered above, so the size is checked here for both.
+        val hasValidSize = if (expectedSize != null) target.length() == expectedSize else target.length() > 0L
+        return target.isFile && hasValidSize && !invalidatedByBarrier
     }
 
     private fun readDurablePreservedFileNameLocked(identity: RomIdentity): String? {

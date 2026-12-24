@@ -433,6 +433,8 @@ class SaveStatePolishAndArchiveTest {
         override fun resetCore() { resets++ }
     }
 
+    /** A state of the size [CartBridge] reports. */
+    private val validState = ByteArray(RomDurableResumeTest.STATE_SIZE_256K) { 9 }
     private val gbSram = ByteArray(32 * 1024) { (it * 7).toByte() }
     private val otherSram = ByteArray(32 * 1024) { (it * 13 + 1).toByte() }
     private val otherClock = ByteArray(48) { (100 + it).toByte() }
@@ -622,6 +624,15 @@ class SaveStatePolishAndArchiveTest {
             assertFalse(linked, AtomicSaveFile.restoreBackup(File(dir, "battery.rtc")))
             assertEquals(linked, "outside", sentinel.readText())
             assertEquals(linked, listOf(linked), dir.list()!!.toList())
+        }
+
+        // A linked source, or one in a linked folder, would be laundered into a regular file.
+        val sourceLink = File(tmp.newFolder(), "link").also { Files.createSymbolicLink(it.toPath(), source.toPath()) }
+        val folderLink = File(tmp.newFolder(), "link").also { Files.createSymbolicLink(it.toPath(), source.parentFile!!.toPath()) }
+        for (linked in listOf(sourceLink, File(folderLink, source.name))) {
+            val target = File(tmp.newFolder(), "battery.rtc")
+            assertFalse(AtomicSaveFile.copyFromStaging(linked, target))
+            assertFalse(target.exists())
         }
 
         val dir = tmp.newFolder()
@@ -859,6 +870,7 @@ class SaveStatePolishAndArchiveTest {
     fun aLinkedPreservationMarkerIsNotReadAndDoesNotBlockResumeSaves() {
         // Control: the same content in a regular marker does preserve the state.
         val (control, _) = clockGame()
+        control.canonicalFilePath(rom, SaveStateFiles.AUTO_RESUME).writeBytes(validState)
         control.canonicalFilePath(rom, SaveStateFiles.PRESERVED_AUTO_RESUME).writeText(SaveStateFiles.AUTO_RESUME)
         control.setActiveGame(rom)
         assertTrue(control.hasPreservedAutoResume(rom))
@@ -873,6 +885,56 @@ class SaveStatePolishAndArchiveTest {
             assertTrue(name, saves.saveAutoResume(rom))
             assertNotEquals(name, "resume", saves.canonicalFilePath(rom, SaveStateFiles.AUTO_RESUME).readText())
             assertEquals(name, SaveStateFiles.AUTO_RESUME, sentinel.readText())
+        }
+    }
+
+    @Test
+    fun aMarkerCannotPreserveATruncatedState() {
+        // Without a backup of the right size there is nothing to recover the state from.
+        for (backup in listOf(null, "resume")) {
+            val (saves, _) = clockGame()
+            val state = saves.canonicalFilePath(rom, SaveStateFiles.AUTO_RESUME)
+            assertEquals("resume", state.readText())
+            if (backup != null) File("${state.path}.bak").writeText(backup)
+            val marker = saves.canonicalFilePath(rom, SaveStateFiles.PRESERVED_AUTO_RESUME).apply { writeText(state.name) }
+            saves.setActiveGame(rom)
+            assertFalse(saves.hasPreservedAutoResume(rom))
+            assertFalse("the unusable marker is dropped", marker.exists())
+            assertEquals(PreserveAutoResumeResult.None, saves.preserveSkippedAutoResume(rom))
+            assertTrue(saves.saveAutoResume(rom))
+            assertEquals(validState.size.toLong(), state.length())
+        }
+    }
+
+    @Test
+    fun aMarkerStillPreservesATruncatedStateThatItsBackupRestores() {
+        val (saves, _) = clockGame()
+        val state = saves.canonicalFilePath(rom, SaveStateFiles.AUTO_RESUME)
+        File("${state.path}.bak").writeBytes(validState)
+        saves.canonicalFilePath(rom, SaveStateFiles.PRESERVED_AUTO_RESUME).writeText(state.name)
+        saves.setActiveGame(rom)
+        assertTrue(saves.hasPreservedAutoResume(rom))
+        assertArrayEquals(validState, state.readBytes())
+        assertFalse(saves.saveAutoResume(rom))
+    }
+
+    @Test
+    fun readOnlyStorageDoesNotPreserveATruncatedState() {
+        for ((content, preserved) in listOf("resume".toByteArray() to false, validState to true)) {
+            val base = tmp.newFolder()
+            File(base, "saves_v2/$key").mkdirs()
+            File(base, "saves_v2/$key/${SaveStateFiles.AUTO_RESUME}").writeBytes(content)
+            val prefs = FakeSharedPreferences()
+            prefs.edit().putInt(StorageSchemaMigration.KEY_STORAGE_SCHEMA_VERSION, Int.MAX_VALUE).commit()
+            val saves = SaveStateManager(
+                customBaseDir = base, coreBridge = CartBridge(32 * 1024, 48), customSettingsManager = SettingsManager(prefs)
+            )
+            for (marker in listOf(false, true)) {
+                if (marker) File(base, "saves_v2/$key/${SaveStateFiles.PRESERVED_AUTO_RESUME}").writeText(SaveStateFiles.AUTO_RESUME)
+                saves.setActiveGame(rom)
+                assertEquals(preserved, saves.preserveSkippedAutoResume(rom) is PreserveAutoResumeResult.Preserved)
+                assertEquals(preserved, saves.hasPreservedAutoResume(rom))
+            }
         }
     }
 
@@ -928,6 +990,110 @@ class SaveStatePolishAndArchiveTest {
             assertEquals(exists, outside.exists())
             if (exists) assertEquals("outside", outside.readText())
             assertEquals("old save", File(oldDir, SaveStateFiles.BATTERY).readText())
+        }
+    }
+
+    @Test
+    fun oldBranchMigrationRefusesLinkedFolders() {
+        for (linkRoot in listOf(true, false)) for (resuming in listOf(true, false)) {
+            val base = tmp.newFolder()
+            val outside = tmp.newFolder()
+            val outsideRom = if (linkRoot) File(outside, rom.legacyStorageKey).apply { mkdirs() } else outside
+            File(outsideRom, SaveStateFiles.BATTERY).writeText("outside")
+            if (resuming) File(outsideRom, ".migration_in_progress").writeText("1")
+            val before = contentsOf(outside)
+            val legacyRoot = File(base, "saves_fallback")
+            val link = if (linkRoot) legacyRoot else File(legacyRoot.apply { mkdirs() }, rom.legacyStorageKey)
+            Files.createSymbolicLink(link.toPath(), outside.toPath())
+
+            // Even a marker that is created and deleted again would leave a new modification time.
+            assertTrue(outsideRom.setLastModified(1_000_000L))
+            val saves = SaveStateManager(customBaseDir = base, coreBridge = CartBridge(32 * 1024, 48))
+            assertFalse(saves.migrateOldBranchDirIfPresent(rom))
+            saves.setActiveGame(rom)
+            assertEquals(before, contentsOf(outside))
+            assertEquals(1_000_000L, outsideRom.lastModified())
+            assertTrue(Files.isSymbolicLink(link.toPath()))
+            assertFalse(saves.battery().exists())
+        }
+    }
+
+    @Test
+    fun aDanglingLegacyRootLinkIsNotFollowed() {
+        val base = tmp.newFolder()
+        val outside = File(tmp.newFolder(), "missing")
+        Files.createSymbolicLink(File(base, "saves_fallback").toPath(), outside.toPath())
+        SaveStateManager(customBaseDir = base, coreBridge = CartBridge(32 * 1024, 48)).setActiveGame(rom)
+        assertFalse(outside.exists())
+    }
+
+    /** An old-branch folder holding [files], and a manager that has not opened the ROM yet. */
+    private fun oldBranch(files: Map<String, ByteArray>): Pair<SaveStateManager, File> {
+        val base = tmp.newFolder()
+        val oldDir = File(base, "saves_fallback/${rom.legacyStorageKey}").apply { mkdirs() }
+        for ((name, bytes) in files) File(oldDir, name).writeBytes(bytes)
+        return SaveStateManager(customBaseDir = base, coreBridge = CartBridge(32 * 1024, 48)) to oldDir
+    }
+
+    @Test
+    fun oldBranchMigrationDoesNotCopyALinkedPreservationMarker() {
+        val marker = SaveStateFiles.PRESERVED_AUTO_RESUME
+        val target = SaveStateFiles.AUTO_RESUME
+        // Control: a regular marker is migrated and does preserve the state.
+        val (control, _) = oldBranch(mapOf(target to validState, marker to target.toByteArray()))
+        control.setActiveGame(rom)
+        assertTrue(control.hasPreservedAutoResume(rom))
+
+        val (saves, oldDir) = oldBranch(mapOf(target to validState))
+        val sentinel = tmp.newFile().apply { writeText(target) }
+        Files.createSymbolicLink(File(oldDir, marker).toPath(), sentinel.toPath())
+        saves.setActiveGame(rom)
+        assertArrayEquals("the other files still migrate", validState, saves.canonicalFilePath(rom, target).readBytes())
+        assertFalse(saves.canonicalFilePath(rom, marker).exists())
+        assertNull(saves.preservedAutoResume.value)
+        assertTrue(saves.saveAutoResume(rom))
+        assertEquals(target, sentinel.readText())
+        assertFalse("the migration is complete", oldDir.exists())
+    }
+
+    @Test
+    fun oldBranchMigrationDoesNotCopyLinkedSaves() {
+        for (name in listOf(SaveStateFiles.BATTERY, SaveStateFiles.RESUME_BARRIER, SaveStateFiles.slotState(1))) {
+            val (saves, oldDir) = oldBranch(mapOf(SaveStateFiles.QUICK_SAVE to validState))
+            val sentinel = tmp.newFile().apply { writeBytes(validState) }
+            Files.createSymbolicLink(File(oldDir, name).toPath(), sentinel.toPath())
+            saves.setActiveGame(rom)
+            assertFalse(name, saves.canonicalFilePath(rom, name).exists())
+            assertArrayEquals(name, validState, sentinel.readBytes())
+            // With the battery save or barrier missing, the state might be older than it: explicit loads only.
+            val expected = if (name == SaveStateFiles.slotState(1)) SaveStateFiles.QUICK_SAVE else null
+            assertEquals(name, expected, saves.loadNewestResumeState(rom))
+            assertTrue(name, saves.quickLoad(rom))
+        }
+    }
+
+    @Test
+    fun assigningALegacySaveRefusesLinks() {
+        for (linked in listOf("Game.sav", "Game.sav.orig.bak", "Game.sav.migrated.bak", "saves")) {
+            val base = tmp.newFolder()
+            val outside = tmp.newFolder()
+            val legacyDir = File(base, "saves")
+            if (linked == "saves") {
+                File(outside, "Game.sav").writeBytes(gbSram)
+                Files.createSymbolicLink(legacyDir.toPath(), outside.toPath())
+            } else {
+                legacyDir.mkdirs()
+                if (linked != "Game.sav") File(legacyDir, "Game.sav").writeBytes(gbSram)
+                val sentinel = File(outside, "sentinel").apply { writeBytes(gbSram) }
+                Files.createSymbolicLink(File(legacyDir, linked).toPath(), sentinel.toPath())
+            }
+            val before = contentsOf(outside)
+            val catalog = com.dualdex.emulator.storage.LegacySaveCatalog(customLegacyDir = legacyDir, customFallbackDir = tmp.newFolder())
+            val candidate = catalog.discoverCandidates().single { it.sourceFile.name == "Game.sav" }
+            val target = tmp.newFolder()
+            assertFalse(linked, catalog.assignCandidateToRom(candidate, rom, target).isSuccess)
+            assertEquals(linked, before, contentsOf(outside))
+            assertEquals(linked, emptyList<String>(), target.list()!!.toList())
         }
     }
 

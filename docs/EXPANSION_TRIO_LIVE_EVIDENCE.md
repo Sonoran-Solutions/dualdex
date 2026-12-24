@@ -187,6 +187,35 @@ Recorded under `wave6_weather_bitmasks_and_trainer_verification` in each manifes
   `BATTLE_KIND_WILD_SINGLE`-only (re-verified across 2 boots pre- and post-Turn-1 with the corrected
   `gBattleWeather`/`gFieldStatuses` offsets).
 
+### 3c. Tier-B Calculator Coverage
+
+Results for the Expansion ruleset (this trio and R.O.W.E.) remain `ESTIMATED`. The formulas follow
+upstream `pokeemerald-expansion`; except for R.O.W.E.'s move table they are **not** ROM-verified
+per hack. Live reads are gated exactly as in Sections 3a and 3b: the coverage below widens what a
+request may state, not what is read from memory.
+
+| Area | Request -> `TierBCalcInputs.kt` -> `expansion_tierb_calc_bundle.js` |
+|---|---|
+| Field | Four terrains with derived grounding; Snow, Hail, Harsh Sunlight, Heavy Rain, Strong Winds; Singles Reflect / Light Screen |
+| Status | Burn, Frostbite (manual only), Poison, Toxic, Paralysis, Sleep, Freeze |
+| Moves | Defense-targeting (Psyshock), Body Press, Foul Play, stage-ignoring, Knock Off, Acrobatics, HP- and status-scaled power, Stored Power, Weather Ball, Freeze-Dry, Flying Press, level / fixed damage, recoil, two-hit and two-to-five-hit |
+| Abilities and items | Extended attacker, defender, aura, Ruin, and type-changing abilities; plates, Gems, Resist Berries, species-locked items |
+
+- Multi-hit results are 16 values from the distribution of the total: exact minimum and maximum, with
+  quantiles between them. They are not 16 individual rolls.
+- Both abilities must be stated for terrain, any weather beyond Rain / Sun / Sand, any status beyond
+  Burn, and every move in the Moves row. Terrain also needs both items, Knock Off the target's item,
+  and Acrobatics the user's item. Missing state is refused.
+- **Engine only, refused by the app:** Doubles (spread, screens, partner effects) and weight- or
+  speed-scaled moves (Low Kick, Heavy Slam, Gyro Ball, Electro Ball). The engine models them when every
+  operand is explicit, but `DamageCalculationRequest` carries no target count, partner state, weight,
+  or effective speed.
+- Also refused: abilities that read battle history (Supreme Overlord, Stakeout, Analytic, Slow Start,
+  Protosynthesis, Quark Drive, Flash Fire on a Fire move) and Tera Blast.
+- Tests: `tools/calc-bundler/test_expansion_tierb.js` pins the arithmetic;
+  `TierBExpansionMechanicsTest.kt` executes every admitted move, ability, and item in the shipped
+  bundle and covers the refusals.
+
 ---
 
 ## 4. Read-Only Battle UI & Cursors (2-Boot Production C Proof)

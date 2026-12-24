@@ -558,6 +558,43 @@ class VanillaTouchBattleControllerTest {
     }
 
     @Test
+    fun switchToPokemonAbortsWhenCursorIsNotOnAnOccupiedSlot() = runBlocking {
+        val sparse = listOf(101L, 0L, 103L)
+        // Cursor on the hole, past the last member, past the list, and on a non-slot value.
+        for ((pids, cursor) in listOf(sparse to 1, sparse + 0L to 3, sparse to 5, sparse to 6, sparse to -1)) {
+            val machine = FakeGbaBattleMachine(
+                uiState = BattleUiState.PARTY_MENU,
+                partyPids = pids,
+                partyAliveMask = pids.map { it != 0L },
+                partyMenuCursorSlot = cursor
+            )
+            val outcome = machine.controller().switchToPokemon(103L) { machine.context() }
+            assertTrue("$pids cursor=$cursor: $outcome", outcome is TouchBattleOutcome.Aborted)
+            assertTrue("$pids cursor=$cursor", machine.recordedButtons.isEmpty())
+        }
+
+        // Walking onto the hole stops there, before any A press.
+        val walking = FakeGbaBattleMachine(
+            uiState = BattleUiState.PARTY_MENU,
+            partyPids = sparse,
+            partyAliveMask = listOf(true, false, true),
+            partyMenuCursorSlot = 0
+        )
+        val walkOutcome = walking.controller().switchToPokemon(103L) { walking.context() }
+        assertTrue(walkOutcome is TouchBattleOutcome.Aborted)
+        assertEquals(listOf(InputManager.BTN_DOWN), walking.recordedButtons)
+
+        // CANCEL is still a valid cursor position.
+        val cancel = FakeGbaBattleMachine(
+            uiState = BattleUiState.PARTY_MENU,
+            partyPids = listOf(101L, 102L, 103L),
+            partyAliveMask = listOf(true, true, true),
+            partyMenuCursorSlot = 7
+        )
+        assertEquals(TouchBattleOutcome.Accepted, cancel.controller().switchToPokemon(103L) { cancel.context() })
+    }
+
+    @Test
     fun switchToPokemonAbortsWhenPartyMenuTransitionTimesOut() = runBlocking {
         val timeoutMachine = FakeGbaBattleMachine(
             uiState = BattleUiState.COMMAND_MENU,

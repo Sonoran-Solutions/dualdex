@@ -180,6 +180,28 @@ class GuideCatalogVariantsTest {
     }
 
     @Test
+    fun legacyEarlyRouteHintCreditsTheLotadSeedotSplitToRubyAndSapphire() {
+        // Vanilla Emerald already has both lines on Route 102.
+        val hint = entry("emerald_legacy", "legacy.here.routes_101_103").hint
+        assertTrue(hint, "Ruby and Sapphire" in hint)
+        assertFalse(hint, "Emerald" in hint)
+    }
+
+    @Test
+    fun partySpeciesResolveToNationalDexInEveryGameWithACatalog() {
+        for (id in newGames.map { it.profileId } + sharedGames) {
+            val gameId = profileGameId(id)
+            fun dex(species: Int) = GuideCatalog.nationalDexForRomSpecies(gameId, species)
+            assertEquals(id, listOf(25, 252, 255, 280, 358), listOf(25, 277, 280, 392, 411).map(::dex))
+            assertNull("$id empty row", dex(252))
+        }
+        // Heart & Soul already stores National Dex IDs.
+        val hns = profileGameId("heart_and_soul")
+        assertEquals(280, GuideCatalog.nationalDexForRomSpecies(hns, 280))
+        assertNull("no catalog, no established ID domain", GuideCatalog.nationalDexForRomSpecies(9, 25))
+    }
+
+    @Test
     fun kaizoClaimsNoRosterAndAlwaysSaysItIsGeneral() {
         catalog("emerald_kaizo").filter { it.page != GuidePage.TIPS }.forEach { entry ->
             assertTrue(entry.id, "publishes no source" in entry.answer)

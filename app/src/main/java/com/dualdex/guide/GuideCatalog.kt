@@ -1,5 +1,7 @@
 package com.dualdex.guide
 
+import com.dualdex.pokemon.RuntimeRomTableReader
+
 /**
  * Clean-room, hint-first progression catalogs for the verified primary profiles.
  *
@@ -40,6 +42,21 @@ object GuideCatalog {
         profileId == SAPPHIRE_PROFILE_ID && gameId == SAPPHIRE_GAME_ID -> sapphire
         profileId == EMERALD_LEGACY_PROFILE_ID && gameId == EMERALD_LEGACY_GAME_ID -> emeraldLegacy
         profileId == EMERALD_KAIZO_PROFILE_ID && gameId == EMERALD_KAIZO_GAME_ID -> emeraldKaizo
+        else -> null
+    }
+
+    /**
+     * National Dex number for a raw party species ID, the only ID domain the catalogs use.
+     *
+     * Retail Gen III games and the in-place Emerald hacks store internal species rows (Torchic is
+     * row 280, which is Ralts' National Dex number). Heart & Soul already stores National Dex IDs.
+     * `null` for empty rows and for games without a catalog, whose ID domain is not established here.
+     */
+    fun nationalDexForRomSpecies(gameId: Int, romSpeciesId: Int): Int? = when (gameId) {
+        FIRERED_GAME_ID, LEAFGREEN_GAME_ID, EMERALD_GAME_ID, RUBY_GAME_ID, SAPPHIRE_GAME_ID,
+        EMERALD_LEGACY_GAME_ID, EMERALD_KAIZO_GAME_ID ->
+            RuntimeRomTableReader.GEN3_INTERNAL_TO_NATIONAL_DEX[romSpeciesId]
+        HNS_GAME_ID -> romSpeciesId.takeIf { it > 0 }
         else -> null
     }
 

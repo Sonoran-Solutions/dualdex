@@ -924,10 +924,8 @@ class CompanionViewModel(
         val partyDexIds = party.mapNotNull { mon ->
             if (!mon.isValid || mon.isEmpty || mon.isEgg || mon.species <= 0) {
                 null
-            } else if (gameId == 1 || gameId == 2) {
-                com.dualdex.pokemon.RuntimeRomTableReader.GEN3_INTERNAL_TO_NATIONAL_DEX[mon.species]
             } else {
-                mon.species
+                com.dualdex.guide.GuideCatalog.nationalDexForRomSpecies(gameId, mon.species)
             }
         }.toSet()
         val seenIds = dex?.let { snap ->

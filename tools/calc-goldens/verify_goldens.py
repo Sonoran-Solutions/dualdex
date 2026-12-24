@@ -635,22 +635,54 @@ def _bundled_hashes(profile_id):
         return json.load(handle).get("sha256Hashes", [])
 
 
-def _verify_authority_references(expected_doc, cartridge_references):
-    """Exact comparison of the authority document, plus the facts that make it worth having."""
-    with open(AUTHORITY_PATH, encoding="utf-8") as handle:
-        document = json.load(handle)
-    errors = [f"authority {key} != the generator's" for key in ("schema", "provenance")
-              if document.get(key) != expected_doc[key]]
-    for section in ("badgeBoostReferences", "doublesAuthorityReferences"):
+AUTHORITY_SECTIONS = ("badgeBoostReferences", "doublesAuthorityReferences")
+
+
+def _compare_authority_document(document, expected_doc):
+    """Every top-level field and every reference of the committed document must be the generator's."""
+    errors = [f"authority {key} != the generator's"
+              for key in sorted((set(document) | set(expected_doc)) - set(AUTHORITY_SECTIONS))
+              if key not in document or key not in expected_doc or document[key] != expected_doc[key]]
+    for section in AUTHORITY_SECTIONS:
+        # Checked on the lists: building the dictionaries below would silently drop a duplicate.
+        for origin, source in (("committed", document), ("generated", expected_doc)):
+            ids = [ref["id"] for ref in source.get(section, [])]
+            duplicates = sorted({ref_id for ref_id in ids if ids.count(ref_id) > 1})
+            if duplicates:
+                errors.append(f"{section}: duplicate {origin} reference ids {duplicates}")
         committed = {ref["id"]: ref for ref in document.get(section, [])}
         expected = {ref["id"]: ref for ref in expected_doc[section]}
-        if len(expected) != len(expected_doc[section]):
-            errors.append(f"{section}: duplicate reference ids")
         if set(committed) != set(expected):
             errors.append(f"{section} ids differ: {sorted(set(expected) ^ set(committed))}")
         errors += [f"{section}/{ref_id}: committed reference != source-exact oracle"
                    for ref_id in set(committed) & set(expected)
                    if committed[ref_id] != expected[ref_id]]
+    return errors
+
+
+def _check_authority_comparison_detects_drift(expected_doc):
+    """Mutation check: a changed, missing or extra field and a duplicated id must each be reported."""
+    mutations = {"an undeclared field": {**expected_doc, "undeclared": None}}
+    for key in expected_doc:
+        mutations[f"missing {key}"] = {k: v for k, v in expected_doc.items() if k != key}
+        if key not in AUTHORITY_SECTIONS:
+            mutations[f"changed {key}"] = {**expected_doc, key: "drifted"}
+    for section in AUTHORITY_SECTIONS:
+        references = expected_doc[section]
+        # The stale copy comes first, so a dictionary would keep only the correct one.
+        stale = {**references[0], "expected": None}
+        mutations[f"duplicate id in {section}"] = {**expected_doc, section: [stale, *references]}
+    return [f"the authority comparison does not detect {name}"
+            for name, document in mutations.items()
+            if not _compare_authority_document(document, expected_doc)]
+
+
+def _verify_authority_references(expected_doc, cartridge_references):
+    """Exact comparison of the authority document, plus the facts that make it worth having."""
+    with open(AUTHORITY_PATH, encoding="utf-8") as handle:
+        document = json.load(handle)
+    errors = _compare_authority_document(document, expected_doc)
+    errors += _check_authority_comparison_detects_drift(expected_doc)
 
     badges = {ref["id"]: ref["expected"]["damage"] for ref in expected_doc["badgeBoostReferences"]}
     unboosted = badges["badge_emerald_observed_badgeless"]

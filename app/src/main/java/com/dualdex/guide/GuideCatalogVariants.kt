@@ -273,7 +273,7 @@ internal object GuideCatalogVariants {
 
     private fun legacyAreas() = listOf(
         area("legacy.here.routes_101_103", "Route 101–103", GuideEntryKind.AREA_ENCOUNTERS,
-            "Common early species, plus a rare Psychic type and two Grass lines that Emerald split up.",
+            "Common early species, plus a rare Psychic type and two Grass lines that Ruby and Sapphire split between them.",
             "Wild: Poochyena, Zigzagoon, and Wurmple on Route 101; Lotad, Seedot, and Ralts on Route 102; Wingull, Lotad, Seedot, and Surskit on Route 103.",
             areas = setOf("Route 101", "Route 102", "Route 103"),
             spoilers = setOf(261, 263, 265, 270, 273, 280, 278, 283)),

@@ -550,8 +550,12 @@ class VanillaTouchBattleController(
     /** The cursor must be on an occupied slot or CANCEL; every other `slotId` is not this menu. */
     private fun requirePartyCursor(ctx: VanillaBattleControlContext, lostReason: String): Int {
         val slot = ctx.partyMenuCursorSlot ?: abort(lostReason)
-        if (slot != PARTY_CANCEL_SLOT && slot !in 0..lastPartySlot(ctx)) {
+        if (slot == PARTY_CANCEL_SLOT) return slot
+        if (slot !in 0..lastPartySlot(ctx)) {
             abort("Party menu cursor slot out of range: $slot")
+        }
+        if (ctx.partyPids[slot] == 0L) {
+            abort("Party menu cursor is on an empty slot: $slot")
         }
         return slot
     }

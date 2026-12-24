@@ -22,7 +22,7 @@
 import { Generations } from '@smogon/calc';
 import {
   MOVE_KEYS, RUIN_FLAGS, buildField, buildMove, buildPokemon, checkKeys, fail, hasOwn, jsonBoundary, lookup, optionalBool, optionalInt,
-  parseBoostedStat, parseEvIvSpread, parseMoveOptions, parseTera, runCalculation,
+  parseBoostedStat, parseEvIvSpread, parseMoveOptions, parseTera, runCalculation, withEffectiveAbility,
 } from './modern-common.js';
 
 const RULESETS = { 6: 'gen6_xy_oras', 7: 'gen7_sm_usum', 8: 'gen8_swsh_bdsp', 9: 'gen9_sv' };
@@ -182,7 +182,7 @@ function handle(input) {
     gens,
     attacker,
     defender,
-    move: parseMove(gen, gens, input.move, attacker, battle.field.gameType, assumptions),
+    move: parseMove(gen, gens, input.move, withEffectiveAbility(attacker, defender, battle.field), battle.field.gameType, assumptions),
     battle,
     assumptions,
     gendersGiven: input.attacker.gender !== undefined && input.defender.gender !== undefined,

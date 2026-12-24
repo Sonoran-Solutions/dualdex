@@ -191,6 +191,8 @@ object PokepasteParser {
             val reader = ATTRIBUTES.entries.firstOrNull { it.key.equals(key, ignoreCase = true) }?.value
             when {
                 !text.contains(':') -> error("Unrecognised line: \"$text\"")
+                // ignoreCase folds "ı" and "ſ" to ASCII letters but lowercase() does not, so firstTime() would lose track of them.
+                key.any { it.code > 0x7F } -> error("Unknown attribute: $key")
                 key.lowercase() in IGNORED_ATTRIBUTES -> warn("$key is not imported")
                 reader == null -> error("Unknown attribute: $key")
                 value.isEmpty() -> error("$key has no value")

@@ -32,10 +32,12 @@
 // others, on the first use of each type (`move.isStellarFirstUse`).
 
 import { Generations } from '@smogon/calc';
+import { isGrounded } from '@smogon/calc/dist/mechanics/util';
 import { CHAMPIONS_MEGAS, CHAMPIONS_MOVES, CHAMPIONS_ONLY_ABILITIES } from './champions-data.js';
 import {
   MOVE_KEYS, RUIN_FLAGS, buildField, buildMove, buildPokemon, checkKeys, fail, hasOwn, isSuppressed, jsonBoundary, lookup, oneOf,
   optionalBool, optionalInt, parseBoostedStat, parseEvIvSpread, parseMoveOptions, parseStatTable, parseTera, runCalculation, sumStats,
+  withEffectiveAbility,
 } from './modern-common.js';
 
 const MAX_PER_STAT = 32;
@@ -106,7 +108,13 @@ function parseMove(mode, raw, attacker, gameType, assumptions) {
 const FIXED_TYPE_MOVES = [
   'Revelation Dance', 'Judgment', 'Nature Power', 'Techno Blast', 'Multi-Attack', 'Natural Gift', 'Weather Ball', 'Terrain Pulse', 'Struggle',
 ];
+// Abilities that keep their owner from being burned.
+const BURN_IMMUNE_ABILITIES = ['Comatose', 'Purifying Salt', 'Thermal Exchange', 'Water Bubble', 'Water Veil'];
 const SUN_SENSITIVE_MOVES = ['Weather Ball', 'Solar Beam', 'Solar Blade', 'Hydro Steam'];
+
+/** Both arguments as the engine left them: suppressed abilities, disabled items and removed terrain are gone. */
+const canBeBurned = (pokemon, field) => !pokemon.status && !pokemon.hasType('Fire') && !pokemon.hasAbility(...BURN_IMMUNE_ABILITIES)
+  && !(field.hasTerrain('Misty') && isGrounded(pokemon, field));
 
 /**
  * @smogon/calc 0.11.0 does not know the Champions-only abilities. Each one that
@@ -128,13 +136,14 @@ function adaptChampionsAbilities(attacker, defender, parsedMove, move, battle) {
 
   const active = (pokemon, other) => (CHAMPIONS_ONLY_ABILITIES.includes(pokemon.ability) && !isSuppressed(pokemon, other, field) ? pokemon.ability : '');
   const attacking = active(attacker, defender);
+  const user = withEffectiveAbility(attacker, defender, field);
   const defending = active(defender, attacker);
 
-  if (field.defenderSide.isProtected && move.flags.contact && (attacking === 'Piercing Drill' || attacker.hasAbility('Unseen Fist'))) {
+  if (field.defenderSide.isProtected && move.flags.contact && (attacking === 'Piercing Drill' || user.hasAbility('Unseen Fist'))) {
     unsupported(attacker.ability, 'quarter damage through Protect');
   }
   // Champions doubles instead of x1.5; 0.11.0 has no x2 base-power ability to stand in for it.
-  if (attacker.hasAbility('Toxic Boost') && attacker.hasStatus('psn', 'tox') && move.category === 'Physical') {
+  if (user.hasAbility('Toxic Boost') && attacker.hasStatus('psn', 'tox') && move.category === 'Physical') {
     unsupported('Toxic Boost', 'at its Champions strength');
   }
   if (attacking === 'Fire Mane') {
@@ -172,10 +181,11 @@ function adaptChampionsAbilities(attacker, defender, parsedMove, move, battle) {
       if (result.move.type === 'Fire') unsupported('Aura Guard', 'against a Fire contact move');
     };
   }
-  if (defending === 'Spicy Spray' && !attacker.status && !attacker.hasType('Fire')) {
+  if (defending === 'Spicy Spray') {
     // Every strike burns its user, so later physical strikes would be halved.
     verify = (result) => {
-      if (result.move.category === 'Physical' && Array.isArray(result.damage) && Array.isArray(result.damage[0])) {
+      if (result.move.category === 'Physical' && Array.isArray(result.damage) && Array.isArray(result.damage[0])
+          && canBeBurned(result.attacker, result.field)) {
         unsupported('Spicy Spray', 'against a multi-strike physical move');
       }
     };
@@ -213,8 +223,9 @@ function handle(input) {
       assumptions.push(where + ': Special Order +1 SpA applied on top of the given boosts');
     }
   }
-  const parsedMove = parseMove(mode, input.move, attacker, battle.field.gameType, assumptions);
-  const move = buildMove(gens, attacker, parsedMove.data, parsedMove.options);
+  const moveUser = withEffectiveAbility(attacker, defender, battle.field);
+  const parsedMove = parseMove(mode, input.move, moveUser, battle.field.gameType, assumptions);
+  const move = buildMove(gens, moveUser, parsedMove.data, parsedMove.options);
   const { engine, labels, verify } = mode === 'champions_sp'
     ? adaptChampionsAbilities(attacker, defender, parsedMove, move, battle)
     : { engine: {}, labels: [], verify: undefined };

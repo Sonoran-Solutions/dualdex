@@ -174,6 +174,19 @@ class PokepasteParserTest {
     }
 
     @Test
+    fun `attribute names that only match by Unicode case folding are unknown`() {
+        // U+0131 dotless i, U+0130 dotted I, U+017F long s, U+212A Kelvin sign
+        for (line in listOf("\u0131Vs: 0 Spe", "\u0130Vs: 0 Spe", "IV\u017F: 0 Spe", "\u017FPs: 1 Spe", "Po\u212Aeball: Dusk Ball")) {
+            assertRejected("Garchomp\n$line", 2, "Unknown attribute: ${line.substringBefore(':')}")
+            // Next to stat points, whose checks look the other attributes up again.
+            assertRejected("Garchomp\nSPs: 32 Atk\n$line", 3, "Unknown attribute: ${line.substringBefore(':')}")
+        }
+        // ASCII case still does not matter.
+        assertEquals(StatBlock(31, 31, 31, 31, 31, 0), one("Garchomp\nivs: 0 Spe").ivs)
+        assertRejected("Garchomp\nSPs: 32 Atk\nsps: 1 Spe", 3, "given twice")
+    }
+
+    @Test
     fun `size limits`() {
         assertRejected("", 1, "no Pokémon")
         assertRejected(" \n\n", 1, "no Pokémon")

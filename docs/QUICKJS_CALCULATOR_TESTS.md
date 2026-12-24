@@ -438,14 +438,29 @@ Rules `modern-common.js` adds around the engine, for both bundles:
   Beam, Photon Geyser) bypass it unless protected by Ability Shield.
   Neutralizing Gas does not suppress Disguise or Ice Face, matching official
   Gen 8/9 rules, Pokemon Showdown, and `@smogon/calc`.
+- **Noice Face.** Eiscue with `abilityOn: false` is calculated and reported as
+  `Eiscue-Noice` (base Def 70, SpD 50, Spe 130). When a multi-strike physical move breaks
+  an intact Ice Face, strike 1 deals 0 and the remaining strikes hit Noice Face, with
+  everything but the form carried over. `speed.first` and order-dependent power still
+  use the intact form's Speed, since the order is settled before the hit;
+  `speed.defenderAfterMove` and `firstAfterMove` give the Noice Face Speed. `defender`
+  describes the Pokemon before the hit. A Download boost that the form change would
+  flip is refused.
 - **Spicy Spray** burns on every strike, so multi-strike physical moves into it are
-  refused unless the attacker cannot be burned.
-- **Neutralizing Gas** is applied before entry effects and Speed abilities.
+  refused unless the attacker cannot be burned: it already has a status, is Fire-type
+  (after Terastallization), has Thermal Exchange, Water Veil, Water Bubble, Purifying
+  Salt or Comatose in effect, or is grounded on Misty Terrain. Other protection (Leaf
+  Guard, Safeguard, ...) is not recognised and stays refused.
+- **Neutralizing Gas** is applied before entry effects, Speed abilities and the
+  construction of the move, so a suppressed ability changes neither the Max Move (Pixilate)
+  nor the default number of strikes (Skill Link). An explicit `move.hits` is kept.
+  Ability Shield prevents the suppression, except in Magic Room.
 - **Dynamax** floors current and maximum HP alike, ignores Choice Scarf and turns
   status moves into Max Guard. A protected Dynamaxed target is behind Max Guard,
   which also stops Max Moves.
 - **Dragon Darts** strikes each target once in Doubles, twice in Singles or with
-  `hitsSingleTarget`; `hits` overrides both.
+  `hitsSingleTarget`; `hits` overrides both. It remains a two-strike move in every case, so
+  a single dart gets neither the 60 BP Terastallization floor nor a Parental Bond strike.
 - **Fixed damage** (Super Fang, Nature's Madness, Ruination, Endeavor, Seismic Toss,
   Night Shade, Sonic Boom, Dragon Rage, Final Gambit) respects immunities. Other
   moves without a power model (Counter, OHKO moves, Beat Up, ...) are refused, so a

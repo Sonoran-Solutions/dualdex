@@ -127,7 +127,7 @@ typedef struct {
     const char* ruleset_name;
     const char* move_type;
     int strikes;
-    int rolls[2][ROLLS];
+    int rolls[5][ROLLS];
 } Fixture;
 
 static const Fixture FIXTURES[] = {
@@ -206,6 +206,53 @@ static const Fixture FIXTURES[] = {
      GEN(8, NEUTRAL("Garchomp", "Rough Skin"), NEUTRAL("Lugia", "Multiscale") ",\"isDynamaxed\":true,\"dynamaxLevel\":0", "\"name\":\"Dragon Claw\"", ""),
      "gen8_swsh_bdsp", "Dragon", 1,
      {{23, 23, 24, 24, 24, 24, 24, 25, 25, 25, 26, 26, 26, 27, 27, 27}}},
+    /* Rock Blast breaks Ice Face, then meets Noice Face: 25 BP, Atk 115 vs Def 70+20 = 90: 702 -> 14 + 2 = 16;
+     * r=85: 13 -> x2 26; r=100: 32 */
+    {"champions_ice_face_breaks", JS_CALC_RULESET_CHAMPIONS,
+     SP(NEUTRAL("Cinccino", "Skill Link"), NEUTRAL("Eiscue", "Ice Face"), "\"name\":\"Rock Blast\"", ""), "champions_sp", "Rock", 5,
+     {{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+      {26, 26, 26, 28, 28, 28, 28, 28, 28, 30, 30, 30, 30, 30, 30, 32},
+      {26, 26, 26, 28, 28, 28, 28, 28, 28, 30, 30, 30, 30, 30, 30, 32},
+      {26, 26, 26, 28, 28, 28, 28, 28, 28, 30, 30, 30, 30, 30, 30, 32},
+      {26, 26, 26, 28, 28, 28, 28, 28, 28, 30, 30, 30, 30, 30, 30, 32}}},
+    {"gen8_ice_face_breaks", JS_CALC_RULESET_GEN69,
+     GEN(8, NEUTRAL("Cinccino", "Skill Link"), NEUTRAL("Eiscue", "Ice Face"), "\"name\":\"Rock Blast\"", ""), "gen8_swsh_bdsp", "Rock", 5,
+     {{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+      {26, 26, 26, 28, 28, 28, 28, 28, 28, 30, 30, 30, 30, 30, 30, 32},
+      {26, 26, 26, 28, 28, 28, 28, 28, 28, 30, 30, 30, 30, 30, 30, 32},
+      {26, 26, 26, 28, 28, 28, 28, 28, 28, 30, 30, 30, 30, 30, 30, 32},
+      {26, 26, 26, 28, 28, 28, 28, 28, 28, 30, 30, 30, 30, 30, 30, 32}}},
+    {"gen9_ice_face_already_broken", JS_CALC_RULESET_GEN69,
+     GEN(9, NEUTRAL("Cinccino", "Skill Link"), NEUTRAL("Eiscue", "Ice Face") ",\"abilityOn\":false", "\"name\":\"Rock Blast\"", ""), "gen9_sv", "Rock", 5,
+     {{26, 26, 26, 28, 28, 28, 28, 28, 28, 30, 30, 30, 30, 30, 30, 32},
+      {26, 26, 26, 28, 28, 28, 28, 28, 28, 30, 30, 30, 30, 30, 30, 32},
+      {26, 26, 26, 28, 28, 28, 28, 28, 28, 30, 30, 30, 30, 30, 30, 32},
+      {26, 26, 26, 28, 28, 28, 28, 28, 28, 30, 30, 30, 30, 30, 30, 32},
+      {26, 26, 26, 28, 28, 28, 28, 28, 28, 30, 30, 30, 30, 30, 30, 32}}},
+    /* Tera Dragon STAB x2 on 38, still at 50 BP: r=85: 32 -> 64; r=100: 76 */
+    {"gen9_tera_dragon_darts_split", JS_CALC_RULESET_GEN69,
+     GEN(9, NEUTRAL("Dragapult", "Clear Body") ",\"teraType\":\"Dragon\"", NEUTRAL("Snorlax", "Thick Fat"), "\"name\":\"Dragon Darts\"", "\"gameType\":\"Doubles\""),
+     "gen9_sv", "Dragon", 1,
+     {{64, 64, 66, 66, 66, 68, 68, 68, 70, 70, 72, 72, 72, 74, 74, 76}}},
+    /* Neutralizing Gas: no Skill Link, so three strikes. 25 BP, Atk 115 vs Def 140: 451 -> 9 + 2 = 11, STAB */
+    {"champions_gas_skill_link", JS_CALC_RULESET_CHAMPIONS,
+     SP(NEUTRAL("Cinccino", "Skill Link"), NEUTRAL("Weezing", "Neutralizing Gas"), "\"name\":\"Tail Slap\"", ""), "champions_sp", "Normal", 3,
+     {{13, 13, 13, 13, 13, 13, 15, 15, 15, 15, 15, 15, 15, 15, 15, 16},
+      {13, 13, 13, 13, 13, 13, 15, 15, 15, 15, 15, 15, 15, 15, 15, 16},
+      {13, 13, 13, 13, 13, 13, 15, 15, 15, 15, 15, 15, 15, 15, 15, 16}}},
+    /* Thermal Exchange cannot be burned by Spicy Spray. 25 BP, Atk 165 vs Def 105: 864 -> 17 + 2 = 19, STAB, x1 */
+    {"champions_thermal_exchange_spicy_spray", JS_CALC_RULESET_CHAMPIONS,
+     SP(NEUTRAL("Baxcalibur", "Thermal Exchange"), "\"species\":\"Scovillain\",\"megaForm\":\"Scovillain-Mega\"", "\"name\":\"Icicle Spear\",\"hits\":3", ""),
+     "champions_sp", "Ice", 3,
+     {{24, 24, 24, 24, 24, 25, 25, 25, 25, 25, 27, 27, 27, 27, 27, 28},
+      {24, 24, 24, 24, 24, 25, 25, 25, 25, 25, 27, 27, 27, 27, 27, 28},
+      {24, 24, 24, 24, 24, 25, 25, 25, 25, 25, 27, 27, 27, 27, 27, 28}}},
+    /* The last fixture runs again after CHAMPIONS cleanup, so it must be a GEN69 one.
+     * Neutralizing Gas: no Pixilate, so Max Strike without STAB. 130 BP, SpA 130 vs SpD 90: 4131 -> 82 + 2 = 84 */
+    {"gen8_gas_max_strike", JS_CALC_RULESET_GEN69,
+     GEN(8, NEUTRAL("Sylveon", "Pixilate") ",\"isDynamaxed\":true", NEUTRAL("Weezing", "Neutralizing Gas"), "\"name\":\"Hyper Voice\"", ""),
+     "gen8_swsh_bdsp", "Normal", 1,
+     {{71, 72, 73, 73, 74, 75, 76, 77, 78, 78, 79, 80, 81, 82, 83, 84}}},
 };
 #define FIXTURE_COUNT ((int)(sizeof(FIXTURES) / sizeof(FIXTURES[0])))
 

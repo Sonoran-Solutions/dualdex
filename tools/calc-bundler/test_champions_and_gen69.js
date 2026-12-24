@@ -491,12 +491,70 @@ for (const raw of ['{not json', 'null', '[]', '']) rejects(gen69, 'malformed ' +
     damageCase(gen69, 'Gen ' + gen + ' Mold Breaker bypasses Ice Face', g(gen, mon('Garchomp', 'Mold Breaker'), eiscue, 'Earthquake'), iced);
     check('Gen ' + gen + ' Neutralizing Gas does not suppress Ice Face', gen69(g(gen, mon('Garchomp', 'Neutralizing Gas'), eiscue, 'Earthquake')).maxDamage === 0);
   }
+  // Noice Face 75/80/70/65/50/130: Def 90, SpD 70, Spe 150. Cinccino Atk 115; Rock Blast 25 BP, Rock vs Ice x2
+  const ZERO = new Array(16).fill(0);
+  const systems = [
+    ['Gen 8', gen69, (a, d, m, f) => g(8, a, d, m, f)], ['Gen 9', gen69, (a, d, m, f) => g(9, a, d, m, f)], ['Champions', champions, sp], ['gen9_ev', champions, ev],
+  ];
+  const cinccino = mon('Cinccino', 'Skill Link');
+  const noice = { bp: 25, a: 115, d: 90, eff: 2 };
+  for (const [label, calc, request] of systems) {
+    const strike = rolls(noice);
+    let r = calc(request(cinccino, eiscue, 'Rock Blast'));
+    check(label + ' Rock Blast breaks Ice Face', r.success && same(r.damageByHit, [ZERO, strike, strike, strike, strike]) && same(r.range, [104, 128]), JSON.stringify(r));
+    check(label + ' Ice Face breaking is disclosed', note(r, /intact Ice Face/) && note(r, /remaining strikes hit Eiscue-Noice/) && r.koChance === '', JSON.stringify(r.assumptions));
+    // The order is settled before the hit (135 vs 70); afterwards Noice Face has 150.
+    check(label + ' Speed around the break', r.defender.stats.spe === 70 && r.speed.defender === 70 && r.speed.first === 'attacker'
+      && r.speed.defenderAfterMove === 150 && r.speed.firstAfterMove === 'defender', JSON.stringify(r.speed));
+    for (const [form, broken] of [['abilityOn false', mon('Eiscue', 'Ice Face', { abilityOn: false })], ['Eiscue-Noice', mon('Eiscue-Noice', 'Ice Face')]]) {
+      r = damageCase(calc, label + ' Rock Blast into ' + form, request(cinccino, broken, 'Rock Blast'), [noice, noice, noice, noice, noice]);
+      check(label + ' stats of ' + form, r.defender.stats.def === 90 && r.defender.stats.spd === 70 && r.defender.stats.spe === 150 && r.speed.defender === 150
+        && r.speed.defenderAfterMove === undefined, JSON.stringify(r.defender));
+      check(label + ' ' + form + ' as the attacker', calc(request(broken, cinccino, 'Protect')).speed.attacker === 150);
+    }
+    // Rock Tomb: 0 damage, but the form change and the Speed drop both happen. floor(150 * 2 / 3)
+    check(label + ' Rock Tomb into Ice Face', calc(request(mon('Garchomp', 'Rough Skin'), eiscue, 'Rock Tomb')).speed.defenderAfterMove === 100);
+    // Mold Breaker: no break, so every strike meets Def 130.
+    const intact = { bp: 25, a: 115, d: 130, eff: 2 };
+    damageCase(calc, label + ' Mold Breaker Rock Blast leaves Ice Face intact', request(mon('Cinccino', 'Mold Breaker'), eiscue, { name: 'Rock Blast', hits: 5 }), [intact, intact, intact, intact, intact]);
+    // Everything but the form carries over: +1 Def (135), burn on the attacker, current HP.
+    r = calc(request(mon('Cinccino', 'Skill Link', { status: 'brn' }), mon('Eiscue', 'Ice Face', { boosts: { def: 1 }, curHP: 50 }), { name: 'Rock Blast', hits: 2 }));
+    check(label + ' the broken form keeps boosts and HP', r.success && same(r.damageByHit, [ZERO, rolls(Object.assign({}, noice, { d: 135, burn: true }))]) && r.defender.curHP === 50, JSON.stringify(r));
+  }
+  {
+    // Spreads, nature and Tera carry over too. Bold 252 Def / 4 SpD: Noice Def floor((70+20+32)*1.1) = 134; Tera Rock vs Rock x1
+    const bold = { nature: 'Bold', teraType: 'Rock' };
+    const expected = [ZERO, rolls({ bp: 25, a: 115, d: 134 })];
+    let r = gen69(g(9, cinccino, mon('Eiscue', 'Ice Face', Object.assign({ evs: { def: 252 } }, bold)), { name: 'Rock Blast', hits: 2 }));
+    check('Gen 9 the broken form keeps EVs, nature and Tera', same(r.damageByHit, expected), JSON.stringify(r));
+    r = champions(sp(cinccino, mon('Eiscue', 'Ice Face', Object.assign({ sps: { def: 32 } }, bold)), { name: 'Rock Blast', hits: 2 }));
+    check('Champions the broken form keeps SPs, nature and Tera', same(r.damageByHit, expected), JSON.stringify(r));
+    r = gen69(g(8, cinccino, mon('Eiscue', 'Ice Face', { isDynamaxed: true, dynamaxLevel: 0 }), { name: 'Rock Blast', hits: 2 }));
+    check('Gen 8 the broken form keeps Dynamax', same(r.damageByHit, [ZERO, rolls(noice)]) && r.defender.maxHP === 225, JSON.stringify(r));
+  }
+  // Download reads Def 143 / SpD 142 on entry but would read 99 / 102 from the broken form.
+  rejects(gen69, 'Download that the form change would flip', g(9, mon('Cinccino', 'Download'), mon('Eiscue', 'Ice Face', { nature: 'Bold', evs: { spd: 252 } }), 'Rock Blast'), /Download/);
+
   check('Damp prevents Explosion', gen69(g(9, mon('Snorlax', 'Thick Fat'), mon('Quagsire', 'Damp'), 'Explosion')).maxDamage === 0);
 
   const scovillain = mega('Scovillain', 'Scovillain-Mega');
   rejects(champions, 'multi-strike physical move into Spicy Spray', sp(mon('Cinccino', 'Skill Link'), scovillain, 'Tail Slap'), /Spicy Spray/);
   check('single strike into Spicy Spray', champions(sp(GARCHOMP, scovillain, 'Dragon Claw')).maxDamage > 0);
   check('an already burned user is not burned again', champions(sp(mon('Cinccino', 'Skill Link', { status: 'brn' }), scovillain, 'Tail Slap')).damageByHit.length === 5);
+  // Burn-immune users: Baxcalibur 115/145/92/75/86/87 Atk 165, Icicle Spear 25 BP STAB; Mega Scovillain Def 105, Ice vs Grass/Fire x1
+  const spear = { bp: 25, a: 165, d: 105, stab: STAB };
+  const spears = (ability, extra, field) => sp(mon('Baxcalibur', ability, extra), scovillain, { name: 'Icicle Spear', hits: 3 }, field);
+  for (const ability of ['Thermal Exchange', 'Water Veil', 'Water Bubble', 'Purifying Salt', 'Comatose']) {
+    damageCase(champions, ability + ' multi-strike into Spicy Spray', spears(ability), [spear, spear, spear]);
+  }
+  rejects(champions, 'a burnable Baxcalibur into Spicy Spray', spears('Ice Body'), /Spicy Spray/);
+  rejects(champions, 'Guts does not prevent the burn', spears('Guts'), /Spicy Spray/);
+  damageCase(champions, 'Misty Terrain protects a grounded user from Spicy Spray', spears('Ice Body', {}, { terrain: 'Misty' }), [spear, spear, spear]);
+  rejects(champions, 'Misty Terrain does not protect an airborne user', spears('Ice Body', { item: 'Air Balloon' }, { terrain: 'Misty' }), /Spicy Spray/);
+  damageCase(champions, 'Magic Room grounds the Air Balloon holder', spears('Ice Body', { item: 'Air Balloon' }, { terrain: 'Misty', isMagicRoom: true }), [spear, spear, spear]);
+  rejects(champions, 'other terrain does not prevent the burn', spears('Ice Body', {}, { terrain: 'Grassy' }), /Spicy Spray/);
+  check('one dart into Spicy Spray', champions(sp(mon('Dragapult', 'Clear Body'), scovillain, 'Dragon Darts')).damageByHit.length === 1);
+  rejects(champions, 'two darts into Spicy Spray', sp(mon('Dragapult', 'Clear Body'), scovillain, { name: 'Dragon Darts', hitsSingleTarget: true }), /Spicy Spray/);
   check('special multi-strike into Spicy Spray', champions(sp(mon('Greninja', 'Torrent'), scovillain, 'Water Shuriken')).success);
   check('Neutralizing Gas switches Spicy Spray off', champions(sp(mon('Cinccino', 'Neutralizing Gas'), scovillain, 'Tail Slap')).success);
 }
@@ -571,7 +629,28 @@ for (const raw of ['{not json', 'null', '[]', '']) rejects(gen69, 'malformed ' +
       const r = damageCase(calc, label + ' Dragon Darts ' + JSON.stringify(m) + ' ' + gameType, request(m, gameType), expected);
       check(label + ' Dragon Darts range', same(r.range, expected.length === 1 ? [48, 57] : [96, 114]), JSON.stringify(r.range));
     }
+    // Never a one-strike move for the engine: Parental Bond adds nothing, and the text agrees with the numbers.
+    const bond = calc(label === 'Champions' ? sp(mon('Dragapult', 'Parental Bond'), lax, 'Dragon Darts') : g(label === 'Gen 8' ? 8 : 9, mon('Dragapult', 'Parental Bond'), lax, 'Dragon Darts', { gameType: 'Doubles' }));
+    check(label + ' no Parental Bond on one dart', same(bond.range, [48, 57]) && /: 48-57 /.test(bond.desc) && !/hits\)/.test(bond.desc) && /guaranteed 5HKO/.test(bond.koChance), JSON.stringify(bond));
     rejects(calc, label + ' three darts', request({ hits: 3 }, 'Doubles'), /move\.hits/);
+  }
+}
+
+{
+  // Terastallized, the darts stay at 50 BP: the 60 BP floor is for moves that strike once. Tera Dragon STAB x2
+  const pult = mon('Dragapult', 'Clear Body', { teraType: 'Dragon' });
+  const lax = mon('Snorlax', 'Thick Fat');
+  const dart = { bp: 50, a: 140, d: 85, stab: DOUBLE };
+  for (const [label, calc, request] of [['Gen 9', gen69, (m, f) => g(9, pult, lax, m, f)], ['Champions', champions, (m, f) => sp(pult, lax, m, f)], ['gen9_ev', champions, (m, f) => ev(pult, lax, m, f)]]) {
+    for (const [m, gameType, expected, range] of [
+      [{}, 'Doubles', [dart], [64, 76]], [{ hitsSingleTarget: false }, 'Doubles', [dart], [64, 76]], [{ hits: 1 }, 'Singles', [dart], [64, 76]],
+      [{ hitsSingleTarget: true }, 'Doubles', [dart, dart], [128, 152]], [{}, 'Singles', [dart, dart], [128, 152]],
+    ]) {
+      const r = damageCase(calc, label + ' Tera Dragon Darts ' + JSON.stringify(m) + ' ' + gameType, request(Object.assign({ name: 'Dragon Darts' }, m), { gameType }), expected, { range, movePower: 50 });
+      check(label + ' Tera Dragon Darts text', !/60 BP/.test(r.desc) && r.desc.includes(': ' + range.join('-') + ' ') && /\(2 hits\)/.test(r.desc) === (expected.length === 2), r.desc);
+    }
+    // The floor itself still works: Twister (40 BP) becomes 60. SpA 120 vs SpD 130
+    damageCase(calc, label + ' Tera floor for a one-strike move', request({ name: 'Twister' }, { gameType: 'Singles' }), { bp: 60, a: 120, d: 130, stab: DOUBLE });
   }
 }
 
@@ -650,6 +729,30 @@ for (const raw of ['{not json', 'null', '[]', '']) rejects(gen69, 'malformed ' +
   damageCase(champions, 'Special Order without Neutralizing Gas', sp(tatsugiri, mon('Weezing', 'Levitate'), 'Dragon Pulse'), { bp: 85, a: 232, d: 90, stab: STAB });
   // Entry effects of the engine itself: Intimidate under Neutralizing Gas does not lower Attack. Weezing Atk 110, Gunk Shot 120 vs Incineroar Def 110
   damageCase(gen69, 'Neutralizing Gas stops Intimidate', g(9, gas(), mon('Incineroar', 'Intimidate', { abilityOn: true }), 'Gunk Shot'), { bp: 120, a: 110, d: 110, stab: STAB });
+
+  // The suppressed ability is gone before the move is built. Weezing Def 140, SpD 90.
+  // Sylveon SpA 130, Hyper Voice -> 130 BP Max Move: Normal without STAB, or Fairy with STAB, resisted by Poison.
+  {
+    const sylveon = mon('Sylveon', 'Pixilate', { isDynamaxed: true });
+    r = damageCase(gen69, 'Neutralizing Gas keeps Hyper Voice a Max Strike', g(8, sylveon, gas(), 'Hyper Voice'), { bp: 130, a: 130, d: 90 }, { moveName: 'Max Strike', moveType: 'Normal', range: [71, 84] });
+    check('the suppressed Pixilate is disclosed', r.assumptions.some((a) => /Pixilate is suppressed/.test(a)), JSON.stringify(r.assumptions));
+    damageCase(gen69, 'active Pixilate makes a Max Starfall', g(8, sylveon, mon('Weezing', 'Levitate'), 'Hyper Voice'), { bp: 130, a: 130, d: 90, stab: STAB, eff: 0.5 }, { moveName: 'Max Starfall', moveType: 'Fairy', range: [53, 63] });
+  }
+  // Cinccino Atk 115, Tail Slap 25 BP STAB: 3 strikes by default, 5 with Skill Link.
+  const slap = { bp: 25, a: 115, d: 140, stab: STAB };
+  const cinccino = (extra) => mon('Cinccino', 'Skill Link', extra);
+  for (const [label, calc, request] of [['Gen 8', gen69, (a, d, m, f) => g(8, a, d, m, f)], ['Gen 9', gen69, (a, d, m, f) => g(9, a, d, m, f)], ['Champions', champions, sp], ['gen9_ev', champions, ev]]) {
+    const times = (n) => new Array(n).fill(slap);
+    damageCase(calc, label + ' Neutralizing Gas stops Skill Link', request(cinccino(), gas(), 'Tail Slap'), times(3), { range: [39, 48] });
+    damageCase(calc, label + ' an explicit hit count stays', request(cinccino(), gas(), { name: 'Tail Slap', hits: 5 }), times(5), { range: [65, 80] });
+    damageCase(calc, label + ' Skill Link without gas', request(cinccino(), mon('Weezing', 'Levitate'), 'Tail Slap'), times(5), { range: [65, 80] });
+    if (label === 'Gen 8') continue; // Ability Shield is a Gen 9 item
+    damageCase(calc, label + ' Ability Shield keeps Skill Link', request(cinccino({ item: 'Ability Shield' }), gas(), 'Tail Slap'), times(5), { range: [65, 80] });
+    damageCase(calc, label + ' Magic Room switches Ability Shield off', request(cinccino({ item: 'Ability Shield' }), gas(), 'Tail Slap', { isMagicRoom: true }), times(3), { range: [39, 48] });
+  }
+  // A suppressed ability that would be refused when active is no reason to refuse.
+  check('Neutralizing Gas stops Toxic Boost', champions(sp(mon('Zangoose', 'Toxic Boost', { status: 'psn' }), gas(), 'Slash')).success);
+  check('Neutralizing Gas stops Unseen Fist', champions(sp(mon('Urshifu', 'Unseen Fist'), gas(), 'Wicked Blow', { defenderSide: { isProtected: true } })).maxDamage === 0);
 
   const priority = (gen, attacker, move, field) => gen69(g(gen, attacker, PIXIE, move, field)).speed.movePriority;
   const plain = mon('Garchomp', 'Rough Skin');

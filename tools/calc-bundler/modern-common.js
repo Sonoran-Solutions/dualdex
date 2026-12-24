@@ -90,6 +90,17 @@ export function parseEvIvSpread(where, raw) {
 // The engine applies these only when `abilityOn` is true.
 const OFF_UNLESS_STATED = ['Flash Fire', 'Intimidate', 'Minus', 'Plus', 'Slow Start', 'Stakeout', 'Teraform Zero', 'Unburden'];
 
+const NOICE_FACE = 'Eiscue-Noice';
+
+/** The same Pokemon after its Ice Face broke: only the form, and so the stats and Speed, changes. */
+function toNoiceFace(pokemon) {
+  const copy = pokemon.clone();
+  copy.name = NOICE_FACE;
+  copy.species = copy.gen.species.get(toID(NOICE_FACE));
+  // A clone derives its stats from the species again and keeps everything else.
+  return copy.clone();
+}
+
 const POKEMON_KEYS = ['species', 'megaForm', 'nature', 'ability', 'abilityOn', 'item', 'boosts', 'status', 'curHP', 'gender'];
 
 /**
@@ -129,6 +140,9 @@ export function buildPokemon(rules, where, raw, assumptions) {
     ability = base.abilities && base.abilities[0];
     assumptions.push(where + '.ability not given; using ' + (ability || 'none'));
   }
+
+  // An Ice Face declared broken is Eiscue's Noice Face, which has other stats. (Mimikyu's forms differ in name only.)
+  if (name === 'Eiscue' && ability === 'Ice Face' && raw.abilityOn === false) name = NOICE_FACE;
 
   if (raw.abilityOn === undefined && OFF_UNLESS_STATED.includes(ability)) {
     assumptions.push(where + '.abilityOn not given; ' + ability + ' is treated as not active');
@@ -206,12 +220,13 @@ export function parseMoveOptions(raw, data, attacker, gameType, isTransformed, d
   const overrides = Object.assign({}, dataOverrides);
   const hitsSingleTarget = optionalBool('move', raw, 'hitsSingleTarget');
   let hits;
+  let strikesOnTarget;
   if (data.name === 'Dragon Darts' && !isTransformed) {
     // Two darts: one for each opponent in Doubles, both for a lone or redirecting target.
     const split = gameType !== 'Singles' && !hitsSingleTarget;
-    hits = optionalInt('move', raw, 'hits', 1, 2, split ? 1 : 2);
+    // It stays a two-strike move for the engine either way (no Tera power floor, no Parental Bond).
+    strikesOnTarget = optionalInt('move', raw, 'hits', 1, 2, split ? 1 : 2);
     if (split && raw.hits === undefined) assumptions.push('Dragon Darts strikes each of the two opponents once; set move.hitsSingleTarget when it strikes this target twice');
-    overrides.multihit = hits;
   } else {
     hits = parseHits(raw, data);
   }
@@ -229,7 +244,7 @@ export function parseMoveOptions(raw, data, attacker, gameType, isTransformed, d
   } else if (event && raw.isPowerDoubled === undefined) {
     assumptions.push(data.name + ' at normal power; set move.isPowerDoubled if ' + event);
   }
-  const options = { isCrit: optionalBool('move', raw, 'isCrit'), hits };
+  const options = { isCrit: optionalBool('move', raw, 'isCrit'), hits, strikesOnTarget };
   if (Object.keys(overrides).length) options.overrides = overrides;
   return options;
 }
@@ -369,12 +384,13 @@ function resolveOrder(gens, attacker, defender, move, battle, assumptions) {
     first,
     movePriority: effectivePriority(gens, a, move, field),
   };
-  /** Speeds after a hit that lowers the target's Speed. */
-  const afterHit = () => {
+  /** Speeds after a hit that lowers the target's Speed or breaks its Ice Face. */
+  const afterHit = (breaksIceFace) => {
     const stages = speedDropStages(move, a, d);
-    if (stages === 0) return;
-    d.boosts.spe = Math.max(-6, Math.min(6, d.boosts.spe + stages));
-    report.defenderAfterMove = battleSpeed(gens, d, field, field.defenderSide);
+    if (stages === 0 && !breaksIceFace) return;
+    const after = breaksIceFace ? toNoiceFace(d) : d;
+    after.boosts.spe = Math.max(-6, Math.min(6, after.boosts.spe + stages));
+    report.defenderAfterMove = battleSpeed(gens, after, field, field.defenderSide);
     report.firstAfterMove = late[0] || late[1] ? first : firstBySpeed(speeds[0], report.defenderAfterMove, battle);
   };
   return { report, afterHit };
@@ -477,8 +493,11 @@ export function isSuppressed(pokemon, other, field) {
     && !(pokemon.hasItem('Ability Shield') && !field.isMagicRoom);
 }
 
-/** A copy whose ability is already gone when Neutralizing Gas suppresses it, so that entry and Speed effects never happen. */
-function withEffectiveAbility(pokemon, other, field) {
+/**
+ * A copy whose ability is already gone when Neutralizing Gas suppresses it, so that entry and Speed
+ * effects never happen. Moves are built from it too: the ability decides Max Move types and default hit counts.
+ */
+export function withEffectiveAbility(pokemon, other, field) {
   const copy = pokemon.clone();
   return isSuppressed(pokemon, other, field) ? pin(copy, (p) => { p.ability = ''; p.boostedStat = undefined; }) : copy;
 }
@@ -532,6 +551,7 @@ function intactForm(spec, result, damageByHit) {
     fail(berry + ' behind an intact ' + ability + ' is not modelled for a multi-strike move');
   }
   assumptions.push('defender: the intact ' + ability + ' takes the first strike; use the broken form or abilityOn false afterwards');
+  if (ability === 'Ice Face' && damageByHit.length > 1) assumptions.push('defender: the remaining strikes hit ' + NOICE_FACE);
   return ability;
 }
 
@@ -569,11 +589,17 @@ export function runCalculation(spec) {
   const isMaxGuarded = field.defenderSide.isProtected && defender.isDynamaxed && !ignoresProtection;
   if (ignoresProtection) field.defenderSide.isProtected = false;
 
-  const run = (patch) => calculate(gens, engineAttacker, engineDefender,
+  const run = (patch, target = engineDefender) => calculate(gens, engineAttacker, target,
     pin(engine.move.clone(), (m) => Object.assign(m, { priority: order.report.movePriority }, patch)), field);
   const isFixed = hasOwn(FIXED_DAMAGE, move.name);
   // A fixed-damage move runs as an ordinary one under a neutral name, only to learn whether and how often it connects.
   const result = run(isFixed ? { name: 'Fixed Damage', bp: 60 } : {});
+  if (move.strikesOnTarget === 1 && Array.isArray(result.damage) && Array.isArray(result.damage[0])) {
+    // The other dart is not aimed at this target.
+    result.damage = result.damage[0];
+    result.move.hits = 1;
+    delete result.rawDesc.hits;
+  }
   if (spec.verify) spec.verify(result);
   let damageByHit = strikes(result.damage);
   if (isMaxGuarded) {
@@ -593,6 +619,15 @@ export function runCalculation(spec) {
     if (sumOf(damageByHit, Math.max) === 0) assumptions.push(move.name + ' fails: the user does not have less HP than the target');
   }
   const blockedBy = connects ? intactForm(spec, result, damageByHit) : undefined;
+  const breaksIceFace = blockedBy === 'Ice Face';
+  if (breaksIceFace && damageByHit.length > 1 && !isFixed) {
+    // The turn order was settled before the form changed, so the pinned Speeds stay.
+    const noice = run({}, toNoiceFace(engineDefender));
+    if (BOOST_KEYS.some((stat) => noice.attacker.boosts[stat] !== result.attacker.boosts[stat])) {
+      fail(attacker.ability + ' with a multi-strike move into an intact Ice Face is not modelled');
+    }
+    damageByHit = strikes(noice.damage);
+  }
   if (blockedBy) damageByHit[0] = strikes(0)[0];
   if (isFixed) {
     const { attackerName, defenderName, HPEVs, defenderTera, isDefenderDynamaxed } = result.rawDesc;
@@ -614,7 +649,7 @@ export function runCalculation(spec) {
       koChance = '';
     }
   }
-  if (connects) order.afterHit();
+  if (connects) order.afterHit(breaksIceFace);
   const maxHP = defender.maxHP();
   return {
     damage: damageByHit.length === 1 ? damageByHit[0] : null,
@@ -649,6 +684,10 @@ export function jsonBoundary(handler) {
   };
 }
 
+/** `attacker` must have its effective ability; see withEffectiveAbility(). */
 export function buildMove(gens, attacker, data, options) {
-  return new Move(gens, data.name, Object.assign({ ability: attacker.ability, item: attacker.item, species: attacker.name }, options));
+  const move = new Move(gens, data.name, Object.assign({ ability: attacker.ability, item: attacker.item, species: attacker.name }, options));
+  // How many strikes of a move that always strikes twice are aimed at this target; undefined means all.
+  move.strikesOnTarget = options.strikesOnTarget;
+  return move;
 }

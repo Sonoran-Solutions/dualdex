@@ -46,14 +46,11 @@ class CloudBackupSnapshotCodecTest {
     private fun build() = CloudBackupSnapshotCodec.build(sources(), archive)
 
     /** Writes an arbitrary archive, bypassing the encoder. */
-    private fun forge(
-        entries: List<Pair<String, ByteArray>>, deflate: Set<String> = emptySet(), extraField: ByteArray? = null
-    ): File {
+    private fun forge(entries: List<Pair<String, ByteArray>>, deflate: Set<String> = emptySet()): File {
         val file = temp.newFile()
         ZipOutputStream(file.outputStream()).use { zip ->
             for ((name, bytes) in entries) {
                 zip.putNextEntry(ZipEntry(name).apply {
-                    extra = extraField
                     if (name !in deflate) {
                         method = ZipEntry.STORED
                         size = bytes.size.toLong()
@@ -69,13 +66,13 @@ class CloudBackupSnapshotCodecTest {
 
     /** A structurally perfect archive around [manifest], including a matching digest. */
     private fun forgeWithManifest(
-        manifest: String, payload: List<Pair<String, ByteArray>>, deflate: Set<String> = emptySet(), extraField: ByteArray? = null
+        manifest: String, payload: List<Pair<String, ByteArray>>, deflate: Set<String> = emptySet()
     ) = forge(
         payload + listOf(
             CloudBackupSnapshotCodec.MANIFEST_ENTRY to manifest.toByteArray(),
             CloudBackupSnapshotCodec.MANIFEST_DIGEST_ENTRY to
                 CloudBackupSnapshotCodec.sha256(manifest.toByteArray()).toByteArray()
-        ), deflate, extraField
+        ), deflate
     )
 
     private fun manifestFor(vararg payload: Pair<String, ByteArray>) = String(
@@ -472,24 +469,21 @@ class CloudBackupSnapshotCodecTest {
         assertEquals(built, CloudBackupSnapshotCodec.verify(archive, good.size.toLong()))
     }
 
-    @Test fun endRecordInsideASaveNeverHidesACutOffArchive() {
+    @Test fun endRecordInsideAnEntryNeverHidesACutOffArchive() {
         val path = "saves_v2/$rom/battery.sav"
-        // Far more than the directory needs at least, so the size of the entries alone does not cover the save.
-        val extraField = littleEndian(5000) { putShort(0x7777).putShort(4996) }
         val archives = mapOf(
             "built" to tree.withEndRecordsInSave { save ->
                 CloudBackupSnapshotCodec.build(listOf(tree.source(path, save)) + sources().drop(1), archive)
                 archive.readBytes()
             },
-            "extra fields" to tree.withEndRecordsInSave { save ->
-                forgeWithManifest(manifestFor(path to save), listOf(path to save), extraField = extraField).readBytes()
-            }
+            "extra fields" to tree.withEndRecordsInSave { save -> tree.withEndRecordsInDirectory(tree.archiveOf(path to save)) },
+            "comments" to tree.withEndRecordsInDirectory(tree.archiveOf(path to tree.bytes(4096, 7)), asComment = true)
         )
         for ((label, good) in archives) {
             archive.writeBytes(good)
             val built = CloudBackupSnapshotCodec.verify(archive)
-            assertZipErrorsAreInconclusive(label, built, lasting = true)
-            for (cut in listOf(1, 22)) {
+            for (lasting in listOf(false, true)) assertZipErrorsAreInconclusive(label, built, lasting)
+            for (cut in listOf(1, 22, 40)) {
                 archive.writeBytes(good.copyOf(good.size - cut))
                 val reads = listOf(
                     { CloudBackupSnapshotCodec.verify(archive) },
@@ -508,11 +502,16 @@ class CloudBackupSnapshotCodecTest {
     /** Every save in it is intact, so it must never be given up as damaged. */
     @Test fun damageToTheZipDirectoryAloneIsNotCalledDamage() {
         val built = build()
-        val bytes = archive.readBytes()
-        val directory = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).getInt(bytes.size - 6)
-        archive.writeBytes(bytes.also { it[directory] = 0 })
-        assertThrows(ZipException::class.java) { ZipFile(archive) }
-        assertUnreadable(archive, built.entries.first())
+        val good = archive.readBytes()
+        val fields = ByteBuffer.wrap(good).order(ByteOrder.LITTLE_ENDIAN)
+        val first = fields.getInt(good.size - 6)
+        val second = first + 46 + fields.getShort(first + 28) + fields.getShort(first + 30) + fields.getShort(first + 32)
+        for (record in listOf(first, second)) {
+            assertEquals(0x02014b50, fields.getInt(record))
+            archive.writeBytes(good.copyOf().also { it[record] = 0 })
+            assertThrows(ZipException::class.java) { ZipFile(archive) }
+            assertUnreadable(archive, built.entries.first())
+        }
     }
 
     @Test fun contentChecksBindIdentityAndKeepOtherPreferenceValuesOut() {

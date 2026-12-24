@@ -4,12 +4,16 @@ import com.dualdex.emulator.storage.RomSaveMetadata
 import com.dualdex.emulator.storage.SaveStateFiles
 import com.dualdex.nuzlocke.NuzlockeRunState
 import com.dualdex.nuzlocke.NuzlockeStore
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.file.Files
+import java.util.zip.ZipEntry
 import java.util.zip.ZipException
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 import org.junit.Assume.assumeFalse
 
 /** Synthetic app-private storage under a temp folder. Contains no ROM or real save bytes. */
@@ -101,6 +105,38 @@ internal class BackupTestTree(root: File) {
             fields.putInt(at, 0x06054b50).putShort(at + 20, comment.toShort())
         }
         return build(save).also { check(it.size == plain.size) }
+    }
+
+    /**
+     * [zip] with 5,000 more bytes in the directory record of every entry, as its extra field or its
+     * [asComment]. They contain ZIP end records whose comments end exactly where the archive does
+     * without its last byte, without its own end record, and cut off inside the last directory record.
+     */
+    fun withEndRecordsInDirectory(zip: ByteArray, asComment: Boolean = false): ByteArray {
+        val filler = ByteArray(5000)
+        val fields = ByteBuffer.wrap(filler).order(ByteOrder.LITTLE_ENDIAN)
+        if (!asComment) fields.putShort(0, 0x7777).putShort(2, 4996)
+        for ((at, cut) in listOf(4920 to 1, 4960 to 22, 4880 to 40)) {
+            fields.putInt(at, 0x06054b50).putShort(at + 20, (filler.size - at - cut).toShort())
+        }
+        val out = ByteArrayOutputStream()
+        ZipInputStream(zip.inputStream()).use { input ->
+            ZipOutputStream(out).use { output ->
+                for (entry in generateSequence { input.nextEntry }) {
+                    output.putNextEntry(ZipEntry(entry.name).apply {
+                        method = ZipEntry.STORED
+                        size = entry.size
+                        crc = entry.crc
+                        if (asComment) comment = String(filler, Charsets.US_ASCII) else extra = filler
+                    })
+                    input.copyTo(output)
+                    output.closeEntry()
+                }
+            }
+        }
+        val bytes = out.toByteArray()
+        check(bytes.copyOfRange(bytes.size - 22 - filler.size, bytes.size - 22).contentEquals(filler))
+        return bytes
     }
 
     fun source(path: String, bytes: ByteArray, modified: Long = 1_700_000_000_000) =

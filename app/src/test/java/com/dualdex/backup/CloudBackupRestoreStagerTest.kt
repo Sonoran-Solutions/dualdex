@@ -719,12 +719,14 @@ class CloudBackupRestoreStagerTest {
         }
     }
 
-    @Test fun cutOffPendingSnapshotWithAnEndRecordInASaveBlocksNothing() {
+    @Test fun cutOffPendingSnapshotWithAnEndRecordInAnEntryBlocksNothing() {
         val romC = source.rom(3)
         val next = target.archiveOf("saves_v2/$romC/battery.sav" to byteArrayOf(9))
-        val good = target.withEndRecordsInSave { target.archiveOf("saves_v2/$romA/battery.sav" to it) }
+        val path = "saves_v2/$romA/battery.sav"
+        val inSave = target.withEndRecordsInSave { target.archiveOf(path to it) }
+        val inDirectory = target.withEndRecordsInDirectory(target.archiveOf(path to target.bytes(4096, 7)))
         target.battery(romB, seed = 50)
-        for (cut in listOf(1, 22)) {
+        for (good in listOf(inSave, inDirectory)) for (cut in listOf(1, 22, 40)) {
             val bytes = good.copyOf(good.size - cut)
             assertNull(receive(good).rejection)
             val pending = File(stagingDir, "pending.zip").apply { writeBytes(bytes) }

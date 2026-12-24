@@ -77,7 +77,6 @@ import java.io.File
 import java.io.FileOutputStream
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -386,19 +385,8 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
 
     /** Champions companion: shows one PK file. The read is bounded, needs no ROM and changes nothing. */
     private val inspectPkLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
-        if (uri != null) {
-            val champions = viewModel.championsSession
-            CoroutineScope(Dispatchers.IO).launch {
-                val name = androidx.documentfile.provider.DocumentFile.fromSingleUri(this@MainActivity, uri)?.name.orEmpty()
-                val inspection = try {
-                    contentResolver.openInputStream(uri)?.use { com.dualdex.champions.ui.PkInspection.read(name, it) }
-                } catch (e: Exception) {
-                    Log.w("DualDex", "Could not read the PK file: ${e.message}")
-                    null
-                } ?: com.dualdex.champions.ui.PkInspection.unreadable(name)
-                champions.state.update { it.copy(pkInspection = inspection) }
-            }
-        }
+        // Owned by the retained session: this activity may be gone before the read ends.
+        if (uri != null) viewModel.championsSession.inspectPk(applicationContext, uri)
     }
 
     private val exportSaveLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri: Uri? ->

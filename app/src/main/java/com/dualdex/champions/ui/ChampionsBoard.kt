@@ -101,26 +101,42 @@ object ChampionsSpeedBoard {
     private val WEATHER_ABILITIES = mapOf("Chlorophyll" to "Sun", "Swift Swim" to "Rain", "Sand Rush" to "Sand", "Slush Rush" to "Snow")
     private val PARADOX = setOf("Protosynthesis", "Quark Drive")
     private val PARALYSIS_IMMUNE = setOf("Limber", "Comatose", "Purifying Salt")
-    private val NOT_INCLUDED = setOf(
-        "Quick Feet", "Unburden", "Slow Start", "Iron Ball", "Macho Brace", "Power Weight", "Power Bracer", "Power Belt", "Power Lens", "Power Band",
-        "Power Anklet", "Quick Powder"
-    )
+    /** These slow their holder even through Klutz. */
+    private val TRAINING_ITEMS = setOf("Macho Brace", "Power Weight", "Power Bracer", "Power Belt", "Power Lens", "Power Band", "Power Anklet")
+    private val NOT_INCLUDED = setOf("Quick Feet", "Unburden", "Slow Start", "Iron Ball", "Quick Powder") + TRAINING_ITEMS
+
+    private fun hasKlutz(species: DexSpecies) = species.ability.equals("Klutz", ignoreCase = true)
+
+    /** The held item as far as Speed is concerned: none when Klutz switches it off. */
+    private fun activeItem(species: DexSpecies): String? = species.item?.takeUnless { hasKlutz(species) && it !in TRAINING_ITEMS }
+
+    private fun isEnergised(species: DexSpecies, side: SideSpeedConditions) =
+        species.ability in PARADOX && (side.boosterEnergy || species.item == "Booster Energy")
 
     fun modifiers(species: DexSpecies, stats: StatBlock, isMega: Boolean, side: SideSpeedConditions, field: SpeedConditions): SpeedModifiers {
-        val isParadox = species.ability in PARADOX
-        val energised = isParadox && (side.boosterEnergy || species.item == "Booster Energy")
+        val energised = isEnergised(species, side)
         val fieldActive = (species.ability == "Protosynthesis" && field.weather == "Sun") || (species.ability == "Quark Drive" && field.terrain == "Electric")
         // The boost goes to the highest stat; on a tie Speed comes last.
         val speedIsHighest = listOf(stats.atk, stats.def, stats.spa, stats.spd).all { it < stats.spe }
         return SpeedModifiers(
             tailwind = side.tailwind,
             // One held item: a Mega Stone or Booster Energy leaves no room for a Scarf.
-            choiceScarf = !isMega && !energised && (side.choiceScarf || species.item == "Choice Scarf"),
+            choiceScarf = !isMega && !energised && !hasKlutz(species) && (side.choiceScarf || activeItem(species) == "Choice Scarf"),
             paradoxSpeedBoost = speedIsHighest && (energised || fieldActive),
             fieldAbilityBoost = (field.weather != null && WEATHER_ABILITIES[species.ability] == field.weather) ||
                 (species.ability == "Surge Surfer" && field.terrain == "Electric"),
             paralyzed = side.paralyzed && canBeParalyzed(species)
         )
+    }
+
+    /** What [modifiers] took for granted: the ladder does not know which opponent is on the field. */
+    fun assumption(species: DexSpecies, side: SideSpeedConditions, modifiers: SpeedModifiers): String? = when {
+        modifiers.fieldAbilityBoost || modifiers.paradoxSpeedBoost -> {
+            val needsWeather = species.ability in WEATHER_ABILITIES || (species.ability == "Protosynthesis" && !isEnergised(species, side))
+            "${species.ability} boost assumes no Neutralizing Gas" + if (needsWeather) ", Cloud Nine or Air Lock" else ""
+        }
+        hasKlutz(species) && species.item == "Choice Scarf" -> "Klutz disables Choice Scarf unless Neutralizing Gas is active"
+        else -> null
     }
 
     fun canBeParalyzed(species: DexSpecies): Boolean = PokemonType.ELECTRIC !in species.types && species.ability !in PARALYSIS_IMMUNE
@@ -137,15 +153,17 @@ object ChampionsSpeedBoard {
         val prefix = if (side == ChampionsSideId.MINE) "You" else "Foe"
         fun entry(note: String, spread: ChampionsSpSpread, nature: String): SpeedEntry {
             val stats = checkNotNull(member.stats(spread, nature))
-            return SpeedEntry("$prefix: ${member.name}$note", stats.spe, modifiers(species, stats, member.slot.megaForm != null, conditions.side(side), conditions))
+            val modifiers = modifiers(species, stats, member.slot.megaForm != null, conditions.side(side), conditions)
+            val gaps = listOfNotNull(species.ability, activeItem(species)).filter { it in NOT_INCLUDED }
+            val remarks = listOfNotNull(if (gaps.isEmpty()) null else "${gaps.joinToString()} not included", assumption(species, conditions.side(side), modifiers))
+            val suffix = if (remarks.isEmpty()) "" else remarks.joinToString("; ", " (", ")")
+            return SpeedEntry("$prefix: ${member.name}$note$suffix", stats.spe, modifiers)
         }
-        val gaps = listOfNotNull(species.ability, species.item).filter { it in NOT_INCLUDED }
-        val suffix = if (gaps.isEmpty()) "" else " (${gaps.joinToString()} not included)"
         val slot = member.slot
-        if (side == ChampionsSideId.MINE || slot.set.sps != null) return listOf(entry(suffix, slot.spread, slot.natureName))
+        if (side == ChampionsSideId.MINE || slot.set.sps != null) return listOf(entry("", slot.spread, slot.natureName))
         return listOf(
-            entry(", slowest: 0 SP, -Speed$suffix", ChampionsSpSpread(), "Brave"),
-            entry(", fastest: 32 SP, +Speed$suffix", ChampionsSpSpread(spe = ChampionsSpSpread.MAX_PER_STAT), "Timid")
+            entry(", slowest: 0 SP, -Speed", ChampionsSpSpread(), "Brave"),
+            entry(", fastest: 32 SP, +Speed", ChampionsSpSpread(spe = ChampionsSpSpread.MAX_PER_STAT), "Timid")
         )
     }
 }
@@ -190,12 +208,14 @@ object ChampionsPreviewBoard {
             val category = if (stats.atk > stats.spa) PreviewMoveCategory.PHYSICAL else PreviewMoveCategory.SPECIAL
             species.types.map { PreviewMove("Assumed ${it.displayName} move", it, category, ASSUMED_POWER) }
         }
+        val speedModifiers = ChampionsSpeedBoard.modifiers(species, stats, member.slot.megaForm != null, conditions.side(side), conditions)
+        ChampionsSpeedBoard.assumption(species, conditions.side(side), speedModifiers)?.let { notes += "$who: $it" }
         return PreviewPokemon(
             name = species.name,
             types = species.types,
             stats = stats,
             moves = moves,
-            speedModifiers = ChampionsSpeedBoard.modifiers(species, stats, member.slot.megaForm != null, conditions.side(side), conditions),
+            speedModifiers = speedModifiers,
             immunities = ChampionsTypeCoverageAnalyzer.abilityImmunities(species.ability)
         )
     }

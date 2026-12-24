@@ -5,6 +5,15 @@ import com.dualdex.champions.ui.*
 import com.dualdex.companion.modern.CleanRoomPkBinaryParser
 import com.dualdex.companion.modern.PkFormat
 import com.dualdex.pokemon.PokemonType
+import java.io.IOException
+import java.io.InputStream
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -27,12 +36,24 @@ class ChampionsCompanionStateTest {
         "Incineroar" to Mon(listOf("Fire", "Dark"), "Intimidate", listOf(95, 115, 90, 80, 90, 60)),
         "Flutter Mane" to Mon(listOf("Ghost", "Fairy"), "Protosynthesis", listOf(55, 55, 55, 135, 135, 135)),
         "Venusaur" to Mon(listOf("Grass", "Poison"), "Chlorophyll", listOf(80, 82, 83, 100, 100, 80)),
+        "Lopunny" to Mon(listOf("Normal"), "Cute Charm", listOf(65, 76, 84, 54, 96, 105)),
+        "Vaporeon" to Mon(listOf("Water"), "Hydration", listOf(130, 65, 60, 110, 95, 65)),
+        "Weavile" to Mon(listOf("Dark", "Ice"), "Pressure", listOf(70, 120, 65, 45, 85, 125)),
+        "Kangaskhan" to Mon(listOf("Normal"), "Scrappy", listOf(105, 95, 80, 40, 80, 90)),
+        "Kangaskhan-Mega" to Mon(listOf("Normal"), "Parental Bond", listOf(105, 125, 100, 60, 100, 100), "Kangaskhanite"),
         "Raichu" to Mon(listOf("Electric"), "Lightning Rod", listOf(60, 90, 55, 90, 80, 110)),
         "Snorlax" to Mon(listOf("Normal"), "Immunity", listOf(160, 110, 65, 65, 110, 30))
     )
     private val moves = mapOf(
         "Earthquake" to listOf("Ground", "Physical", 100, true), "Moonblast" to listOf("Fairy", "Special", 95, false),
-        "Low Kick" to listOf("Fighting", "Physical", 0, false), "Tailwind" to listOf("Flying", "Status", 0, false), "Splash" to listOf("Normal", "Status", 0, false)
+        "Low Kick" to listOf("Fighting", "Physical", 0, false), "Tailwind" to listOf("Flying", "Status", 0, false), "Splash" to listOf("Normal", "Status", 0, false),
+        "Triple Axel" to listOf("Ice", "Physical", 20, false), "Triple Kick" to listOf("Fighting", "Physical", 10, false),
+        "Population Bomb" to listOf("Normal", "Physical", 20, false), "Double Hit" to listOf("Normal", "Physical", 35, false),
+        "Body Slam" to listOf("Normal", "Physical", 85, false), "Freeze-Dry" to listOf("Ice", "Special", 70, false)
+    )
+    /** Highest roll per strike, taken from the shipped bundle. */
+    private val strikes = mapOf(
+        "Triple Axel" to listOf(12, 24, 36), "Triple Kick" to listOf(16, 30, 45), "Population Bomb" to List(10) { 25 }, "Double Hit" to listOf(43, 43)
     )
     private var calls = 0
 
@@ -48,7 +69,8 @@ class ChampionsCompanionStateTest {
             attacker.optString("item") == "Lief Orb" -> error("Unknown attacker.item: \"Lief Orb\"")
             move == null -> error("Unknown move.name")
             else -> JSONObject().put("success", true).put("moveName", json.getJSONObject("move").getString("name")).put("moveType", move[0])
-                .put("moveCategory", move[1]).put("movePower", move[2]).put("isSpread", move[3]).put("damageByHit", JSONArray().put(JSONArray()))
+                .put("moveCategory", move[1]).put("movePower", move[2]).put("isSpread", move[3])
+                .put("damageByHit", JSONArray((strikes[json.getJSONObject("move").getString("name")] ?: if (mon.ability == "Parental Bond") listOf(103, 25) else listOf(103)).map { JSONArray(listOf(it)) }))
                 .put("attacker", JSONObject().put("species", name).put("types", JSONArray(mon.types)).put("ability", attacker.optString("ability").ifEmpty { mon.ability })
                     .put("item", mon.item ?: attacker.opt("item") ?: JSONObject.NULL)
                     .put("baseStats", BattleStat.values().foldIndexed(JSONObject()) { i, stats, stat -> stats.put(stat.key, mon.stats[i]) }))
@@ -124,6 +146,29 @@ class ChampionsCompanionStateTest {
     }
 
     @Test
+    fun `a paste keeps the selected Mega form`() {
+        for ((form, species, item) in listOf(
+            Triple("Garchomp-Mega", "Garchomp", "Garchompite"), Triple("Garchomp-Mega-Z", "Garchomp", "Garchompite Z"),
+            Triple("Charizard-Mega-X", "Charizard", "Charizardite X"), Triple("Charizard-Mega-Y", "Charizard", "Charizardite Y"),
+            Triple("Floette-Mega", "Floette-Eternal", "Floettite"), Triple("Meowstic-M-Mega", "Meowstic", "Meowsticite"),
+            Triple("Meowstic-F-Mega", "Meowstic-F", "Meowsticite"), Triple("Tatsugiri-Curly-Mega", "Tatsugiri", "Tatsugirinite"),
+            Triple("Garchomp", "Garchomp", "Garchompite")
+        )) {
+            val team = imported("Chompy ($form) (F) @ $item\nSPs: 32 Atk\nSerious Nature\n- Earthquake")
+            val slot = team.members.single()
+            assertEquals(form, species, slot.set.species)
+            assertEquals(form.takeIf { it != species }, slot.megaForm)
+            val exported = ChampionsTeamTransfer.export(team)!!
+            assertTrue(exported, exported.startsWith("Chompy ($form) (F) @ $item\n"))
+            assertEquals(team, imported(exported))
+        }
+        // Also when the form was chosen here and not imported.
+        val member = board(garchompPaste).mine.single()
+        val chosen = ChampionsTeam().with(0, member.slot.withMega(member.megaForms[1]))
+        assertEquals(chosen, imported(ChampionsTeamTransfer.export(chosen)!!))
+    }
+
+    @Test
     fun `mega form names`() {
         assertEquals("Charizard" to "Charizard-Mega-Y", ChampionsMegaNames.split("Charizard-Mega-Y"))
         assertEquals("Floette-Eternal" to "Floette-Mega", ChampionsMegaNames.split("Floette-Mega"))
@@ -178,6 +223,20 @@ class ChampionsCompanionStateTest {
         assertTrue(ChampionsDex { """{"success":true}""" }.species("Garchomp") is DexResult.Missing)
     }
 
+    @Test
+    fun `power of multi-strike moves is the total of all strikes`() {
+        fun power(name: String, user: JSONObject? = null) = (dex.move(name, user) as DexResult.Found).value.power
+        assertEquals(20 + 40 + 60, power("Triple Axel"))
+        assertEquals(10 + 20 + 30, power("Triple Kick"))
+        assertEquals(200, power("Population Bomb"))
+        assertEquals(70, power("Double Hit"))
+        assertEquals(85, power("Body Slam"))
+        // Parental Bond: a second strike at a quarter, but nothing extra for a move that already strikes twice.
+        val kangaskhan = ChampionsDex.combatant("Kangaskhan", "Kangaskhan-Mega", null, "Kangaskhanite")
+        assertEquals(106, power("Body Slam", kangaskhan))
+        assertEquals(70, power("Double Hit", kangaskhan))
+    }
+
     // ---- Speed ----------------------------------------------------------------------------------
 
     @Test
@@ -219,6 +278,32 @@ class ChampionsCompanionStateTest {
         assertEquals(listOf(45, 90, 338), room.map { it.entries.single().effectiveSpeed })
     }
 
+    @Test
+    fun `Klutz switches off the Choice Scarf`() {
+        fun entry(ability: String, item: String, conditions: SpeedConditions = SpeedConditions()) =
+            ChampionsSpeedBoard.ladder(board("Lopunny @ $item\nAbility: $ability\nSerious Nature"), conditions).single().entries.single()
+        // Speeds of the shipped bundle.
+        assertEquals(187, entry("Limber", "Choice Scarf").effectiveSpeed)
+        for (ability in listOf("Klutz", "klutz")) assertEquals(125, entry(ability, "Choice Scarf").effectiveSpeed)
+        assertTrue(entry("Klutz", "Choice Scarf").name, "Klutz disables Choice Scarf unless Neutralizing Gas" in entry("Klutz", "Choice Scarf").name)
+        assertEquals("the what-if Scarf, too", 125, entry("Klutz", "Leftovers", SpeedConditions(mine = SideSpeedConditions(choiceScarf = true))).effectiveSpeed)
+        // Iron Ball does nothing for Klutz, but Macho Brace still slows; the ladder counts neither and says so where it matters.
+        assertTrue("Iron Ball not included" in entry("Limber", "Iron Ball").name)
+        assertFalse("not included" in entry("Klutz", "Iron Ball").name)
+        assertTrue("Macho Brace not included" in entry("Klutz", "Macho Brace").name)
+    }
+
+    @Test
+    fun `Speed abilities an opponent can switch off are marked`() {
+        fun name(paste: String, conditions: SpeedConditions) = ChampionsSpeedBoard.ladder(board("$paste\nSPs: 32 Spe"), conditions).single().entries.single().name
+        val sun = SpeedConditions(weather = "Sun")
+        assertEquals("You: Venusaur (Chlorophyll boost assumes no Neutralizing Gas, Cloud Nine or Air Lock)", name("Venusaur", sun))
+        assertEquals("You: Venusaur", name("Venusaur", SpeedConditions()))
+        assertEquals("You: Raichu (Surge Surfer boost assumes no Neutralizing Gas)", name("Raichu\nAbility: Surge Surfer", SpeedConditions(terrain = "Electric")))
+        assertTrue(name("Flutter Mane\nTimid Nature", sun).endsWith("(Protosynthesis boost assumes no Neutralizing Gas, Cloud Nine or Air Lock)"))
+        assertTrue(name("Flutter Mane @ Booster Energy\nTimid Nature", sun).endsWith("(Protosynthesis boost assumes no Neutralizing Gas)"))
+    }
+
     // ---- Preview --------------------------------------------------------------------------------
 
     @Test
@@ -238,6 +323,23 @@ class ChampionsCompanionStateTest {
         assertTrue(preview.notes.any { it.startsWith("Opponent: Snorlax has no moves") })
         assertFalse(preview.notes.any { "Your team: Garchomp has no" in it })
         assertNotNull(ChampionsPreviewBoard.build(board(four, "Snorlax\n\nSnorlax\n\nRaichu\n\nGarchomp"), SpeedConditions()).problem)
+    }
+
+    @Test
+    fun `preview uses total power and the exceptions to the type chart`() {
+        val mine = "Weavile\nSPs: 32 Atk\n- Triple Axel\n- Freeze-Dry\n\nIncineroar\n\nSnorlax\n\nGarchomp"
+        val board = board(mine, "Vaporeon\n\nRaichu\n\nVenusaur\n\nFlutter Mane")
+        val matrix = ChampionsPreviewBoard.build(board, SpeedConditions(weather = "Sun")).also { preview ->
+            assertTrue(preview.notes.any { it.startsWith("Opponent: Venusaur: Chlorophyll boost assumes") })
+        }.matrix!!
+        val (axel, freezeDry) = matrix.mine[0].moves
+        assertEquals(120, axel.power)
+        assertEquals(2.0, ChampionsTeamPreviewMatrix.effectiveness(freezeDry, matrix.theirs[0]), 0.0)
+        assertEquals(0.5, ChampionsTeamPreviewMatrix.effectiveness(axel, matrix.theirs[0]), 0.0)
+        assertFalse("Vaporeon is covered", matrix.bringFours.first { 0 in it.members }.uncoveredOpponents.contains(0))
+        val water = ChampionsTypeCoverageAnalyzer.offense(board.mine.mapNotNull { it.synergy() }).first { it.defendingType == PokemonType.WATER }
+        assertEquals(2f, water.bestMultiplier, 0f)
+        assertEquals(2f, matrix.offensiveCoverage.getValue(PokemonType.WATER), 0f)
     }
 
     // ---- Calculator -----------------------------------------------------------------------------
@@ -328,5 +430,37 @@ class ChampionsCompanionStateTest {
         assertTrue(others.all { it.isError })
         for (inspection in others + good) assertTrue(inspection.fileName, "await confirmation" in inspection.disclaimer)
         assertTrue(".pk6 import" in oversized.disclaimer)
+    }
+
+    @Test
+    fun `the latest inspected file wins over a slower earlier one`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob())
+        val session = ChampionsCompanionSession(scope)
+        try {
+            val isReading = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            val slow = session.inspectPk({ "slow.pk9" }, {
+                isReading.countDown()
+                release.await()
+                ByteArray(1).inputStream()
+            })
+            assertTrue(isReading.await(10, TimeUnit.SECONDS))
+            withTimeout(10_000) { session.inspectPk({ "fast.pk8" }, { ByteArray(1).inputStream() }).join() }
+            assertEquals("fast.pk8", session.state.value.pkInspection!!.fileName)
+            release.countDown()
+            withTimeout(10_000) { slow.join() }
+            assertEquals("fast.pk8", session.state.value.pkInspection!!.fileName)
+
+            // Neither a failing name nor a failing stream escapes, and the next file is still read.
+            for ((name, open) in listOf<Pair<() -> String?, () -> InputStream?>>(
+                { throw SecurityException("no grant") } to { null }, { "gone.pk7" } to { throw IOException("gone") }, { "none.pk7" } to { null }
+            )) {
+                session.state.value = ChampionsCompanionState()
+                withTimeout(10_000) { session.inspectPk(name, open).join() }
+                assertEquals(listOf("The file could not be read"), session.state.value.pkInspection!!.lines)
+            }
+        } finally {
+            scope.cancel()
+        }
     }
 }

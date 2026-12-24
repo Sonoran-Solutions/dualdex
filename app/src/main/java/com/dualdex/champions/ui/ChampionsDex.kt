@@ -90,8 +90,23 @@ class ChampionsDex(private val evaluate: (String) -> String?) {
 
     private fun readMove(root: JSONObject): DexMove {
         val category = PreviewMoveCategory.valueOf(root.getString("moveCategory").uppercase())
-        val power = if (category == PreviewMoveCategory.STATUS) 0 else root.getInt("movePower") * root.getJSONArray("damageByHit").length()
+        val power = if (category == PreviewMoveCategory.STATUS) 0 else totalPower(root)
         return DexMove(root.getString("moveName"), type(root.getString("moveType")), category, power.coerceIn(0, 250), root.getBoolean("isSpread"))
+    }
+
+    /** `movePower` is the power of the first strike only. */
+    private fun totalPower(root: JSONObject): Int {
+        val first = root.getInt("movePower")
+        val strikes = root.getJSONArray("damageByHit")
+        val count = strikes.length()
+        fun strongest(strike: Int) = strikes.getJSONArray(strike).let { rolls -> (0 until rolls.length()).maxOfOrNull(rolls::getInt) ?: 0 }
+        return when {
+            // The second strike has twice the power of the first, the third three times.
+            root.getString("moveName") in ESCALATING -> first * count * (count + 1) / 2
+            // Parental Bond adds a strike at a quarter of the damage, but not to moves that strike twice on their own.
+            count == 2 && root.getJSONObject("attacker").stringOrNull("ability") == "Parental Bond" && strongest(1) * 2 < strongest(0) -> first * 5 / 4
+            else -> first * count
+        }
     }
 
     private fun probe(attacker: JSONObject, move: String): DexResult<JSONObject> {
@@ -125,6 +140,7 @@ class ChampionsDex(private val evaluate: (String) -> String?) {
     companion object {
         val UNAVAILABLE = DexResult.Missing("The Champions calculator is not available")
         private const val MAX_CACHED = 512
+        private val ESCALATING = setOf("Triple Axel", "Triple Kick")
 
         /** No immunities, and a Speed no other probe shares, so nothing about the target hides a move's facts. */
         private fun target() = combatant("Vaporeon", null, "Hydration", null)

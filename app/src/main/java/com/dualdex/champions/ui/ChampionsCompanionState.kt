@@ -1,5 +1,9 @@
 package com.dualdex.champions.ui
 
+import android.content.Context
+import android.net.Uri
+import android.util.Log
+import androidx.documentfile.provider.DocumentFile
 import com.dualdex.calculator.StatBlock
 import com.dualdex.champions.BattleStat
 import com.dualdex.champions.ChampionsSpSpread
@@ -11,7 +15,14 @@ import com.dualdex.companion.modern.PkPokemon
 import com.dualdex.companion.modern.PokepasteParser
 import com.dualdex.companion.modern.PokepasteSet
 import java.io.InputStream
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 
 /**
  * One team member. [set] is what a Pokepaste says about it, so an import can be exported again
@@ -36,6 +47,9 @@ data class ChampionsTeamSlot(val set: PokepasteSet, val megaForm: String? = null
     /** Mega Evolution needs its stone, so turning it on also sets the item. */
     fun withMega(form: DexSpecies?): ChampionsTeamSlot =
         if (form == null) copy(megaForm = null) else copy(set = set.copy(item = form.item ?: set.item), megaForm = form.name)
+
+    /** The opposite of [fromSet]: a paste has no other place for the Mega form than the species name. */
+    fun toSet(): PokepasteSet = if (megaForm == null) set else set.copy(species = megaForm)
 
     companion object {
         const val NEUTRAL_NATURE = "Serious"
@@ -85,7 +99,7 @@ object ChampionsTeamTransfer {
 
     /** The paste, or null with nothing to export or with a name the format cannot carry. */
     fun export(team: ChampionsTeam): String? {
-        val sets = team.members.map { it.set }
+        val sets = team.members.map { it.toSet() }
         if (sets.isEmpty()) return null
         return try {
             PokepasteParser.export(sets)
@@ -223,8 +237,11 @@ data class ChampionsCompanionState(
 
 enum class ChampionsSideId(val label: String) { MINE("Your team"), THEIRS("Opponent") }
 
-/** Survives view rebuilds and display changes, like the rest of the companion session. Independent of any loaded ROM. */
-class ChampionsCompanionSession {
+/**
+ * Survives view rebuilds and display changes, like the rest of the companion session. Independent of any
+ * loaded ROM. [scope] must live as long as the session.
+ */
+class ChampionsCompanionSession(private val scope: CoroutineScope) {
     val state = MutableStateFlow(ChampionsCompanionState())
 
     /** Shared by every view of the session so that its cache is, too. */
@@ -232,4 +249,37 @@ class ChampionsCompanionSession {
 
     /** Opens the system file picker; set by the activity, which reports back through [state]. */
     @Volatile var requestPkFile: (() -> Unit)? = null
+
+    private val pkLock = Any()
+    private var pkRequest = 0L
+    private var pkJob: Job? = null
+
+    /** Shows the PK file at [uri]. Keeps nothing of [context] but its application. */
+    fun inspectPk(context: Context, uri: Uri) {
+        val app = context.applicationContext
+        inspectPk({ DocumentFile.fromSingleUri(app, uri)?.name }, { app.contentResolver.openInputStream(uri) })
+    }
+
+    /** Both functions run in the background and may be slow or throw. The latest call wins, whichever finishes last. */
+    internal fun inspectPk(fileName: () -> String?, open: () -> InputStream?): Job = synchronized(pkLock) {
+        val request = ++pkRequest
+        pkJob?.cancel()
+        scope.launch(Dispatchers.IO) {
+            var name = ""
+            val inspection = try {
+                name = fileName().orEmpty()
+                ensureActive()
+                open()?.use { PkInspection.read(name, it) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("DualDex", "Could not read the PK file: ${e.message}")
+                null
+            } ?: PkInspection.unreadable(name)
+            // Cancelling does not interrupt a blocked read, so an overtaken one still gets here.
+            synchronized(pkLock) {
+                if (request == pkRequest) state.update { it.copy(pkInspection = inspection) }
+            }
+        }.also { pkJob = it }
+    }
 }

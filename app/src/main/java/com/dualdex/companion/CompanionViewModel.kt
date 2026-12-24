@@ -251,7 +251,7 @@ class CompanionViewModel(
     }
 
     /** Standalone Champions companion; deliberately untouched by ROM switches and unloads. */
-    val championsSession = com.dualdex.champions.ui.ChampionsCompanionSession()
+    val championsSession = com.dualdex.champions.ui.ChampionsCompanionSession(scope)
 
     private val _scannedRoms = MutableStateFlow<List<RomItem>>(emptyList())
     val scannedRoms: StateFlow<List<RomItem>> = _scannedRoms.asStateFlow()

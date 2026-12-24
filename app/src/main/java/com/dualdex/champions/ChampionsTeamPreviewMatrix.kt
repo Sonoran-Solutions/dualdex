@@ -2,7 +2,6 @@ package com.dualdex.champions
 
 import com.dualdex.calculator.StatBlock
 import com.dualdex.pokemon.PokemonType
-import com.dualdex.pokemon.TypeChart
 
 enum class PreviewMoveCategory { PHYSICAL, SPECIAL, STATUS }
 
@@ -130,7 +129,7 @@ class ChampionsTeamPreviewMatrix(
     val offensiveCoverage: Map<PokemonType, Float> = PokemonType.values()
         .filter { it != PokemonType.STELLAR }
         .associateWith { defending ->
-            mine.flatMap { it.moves }.filter { it.isDamaging }.maxOfOrNull { TypeChart.getEffectiveness(it.type, defending) } ?: 0f
+            mine.flatMap { it.moves }.filter { it.isDamaging }.maxOfOrNull { ChampionsMoveEffectiveness.against(it.name, it.type, defending) } ?: 0f
         }
 
     private fun matchup(me: PreviewPokemon, them: PreviewPokemon): PreviewMatchup {
@@ -178,7 +177,7 @@ class ChampionsTeamPreviewMatrix(
 
         fun effectiveness(move: PreviewMove, target: PreviewPokemon): Double =
             if (move.type in target.immunities) 0.0
-            else target.types.fold(1.0) { acc, type -> acc * TypeChart.getEffectiveness(move.type, type) }
+            else ChampionsMoveEffectiveness.against(move.name, move.type, target.types).toDouble()
 
         /** Average-roll Level 50 Doubles damage as a fraction of the target's maximum HP, capped at 1. */
         fun estimateDamage(attacker: PreviewPokemon, target: PreviewPokemon, move: PreviewMove): Double {

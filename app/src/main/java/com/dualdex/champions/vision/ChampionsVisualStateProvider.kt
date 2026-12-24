@@ -48,7 +48,12 @@ data class ChampionsVisualState(
  * over any visual reading until it is cleared or the battle ends. Moves, items, abilities and Stat
  * Points are never inferred and stay `UNKNOWN`.
  *
- * Thread-safe. Listeners run on the calling thread, outside the lock.
+ * Thread-safe. Listeners run outside the lock and one at a time, on a thread that published. They see
+ * snapshots strictly in sequence order: one published while another is being delivered, by a listener or
+ * another thread, waits for its turn, so the publishing call can return first. A disconnect replaces
+ * whatever is still waiting and is the last thing any listener sees.
+ *
+ * All timestamps must come from one clock.
  */
 class ChampionsVisualStateProvider(
     override val sessionId: String,
@@ -71,6 +76,11 @@ class ChampionsVisualStateProvider(
     private var state: ChampionsVisualState? = null
     private var sequence = 0L
     private var lastFrameMs = 0L
+    /** Frames captured up to here belong to an invalidated battle. */
+    private var invalidatedUntilMs = -1L
+    /** Calls still to be made, in order. */
+    private val deliveries = ArrayDeque<Pair<(VersionedBattleSnapshot) -> Unit, VersionedBattleSnapshot>>()
+    private var isDelivering = false
     private var closed = false
 
     /** Reads the six slots of both sides. Every reading replaces the previous one; doubt becomes UNKNOWN. */
@@ -120,62 +130,92 @@ class ChampionsVisualStateProvider(
     @Synchronized
     override fun removeListener(listener: (VersionedBattleSnapshot) -> Unit) {
         listeners.removeAll { it === listener }
+        deliveries.removeAll { it.first === listener }
     }
 
-    /** Also forgets every reading and manual correction: they belonged to the battle that ended. */
+    /**
+     * Also forgets every reading and manual correction: they belonged to the battle that ended. So does
+     * any frame captured up to [timestampMs], however late it arrives.
+     */
     override fun invalidate(reason: SnapshotInvalidationReason, timestampMs: Long, atSequenceOrFrame: Long?) {
-        val targets: List<(VersionedBattleSnapshot) -> Unit>
-        val invalidated: VersionedBattleSnapshot?
-        synchronized(this) {
-            slots = emptyMap()
-            hp = emptyMap()
-            overrides.clear()
-            state = null
-            invalidated = guard.invalidate(reason, timestampMs, atSequenceOrFrame)
-            sequence = maxOf(sequence, atSequenceOrFrame ?: 0L, invalidated?.sequenceOrFrame ?: 0L)
-            targets = listeners.toList()
-        }
-        if (invalidated != null) targets.forEach { it(invalidated) }
+        synchronized(this) { invalidateLocked(reason, timestampMs, atSequenceOrFrame) }
+        deliver()
     }
 
     override fun close() {
-        invalidate(SnapshotInvalidationReason.PROVIDER_DISCONNECT)
         synchronized(this) {
             closed = true
+            invalidateLocked(SnapshotInvalidationReason.PROVIDER_DISCONNECT, 0L, null)
             listeners.clear()
         }
+        deliver()
+    }
+
+    /** Callers hold the monitor. */
+    private fun invalidateLocked(reason: SnapshotInvalidationReason, timestampMs: Long, atSequenceOrFrame: Long?) {
+        val invalidated = guard.invalidate(reason, timestampMs, atSequenceOrFrame)
+        slots = emptyMap()
+        hp = emptyMap()
+        overrides.clear()
+        state = null
+        sequence = maxOf(sequence, atSequenceOrFrame ?: 0L, invalidated?.sequenceOrFrame ?: 0L)
+        // The snapshot's time is never earlier than what it invalidates, also when the caller gave no time.
+        invalidatedUntilMs = maxOf(invalidatedUntilMs, invalidated?.timestampMs ?: timestampMs)
+        if (invalidated == null) return
+        if (reason == SnapshotInvalidationReason.PROVIDER_DISCONNECT) deliveries.clear()
+        enqueue(invalidated)
+    }
+
+    /** Callers hold the monitor, which makes the queue follow the sequence. */
+    private fun enqueue(snapshot: VersionedBattleSnapshot) = listeners.forEach { deliveries += it to snapshot }
+
+    /** Makes the waiting calls, unless a caller further up the stack or on another thread already does. */
+    private fun deliver() {
+        synchronized(this) {
+            if (isDelivering) return
+            isDelivering = true
+        }
+        var failure: Throwable? = null
+        while (true) {
+            val (listener, snapshot) = synchronized(this) {
+                deliveries.removeFirstOrNull().also { if (it == null) isDelivering = false }
+            } ?: break
+            try {
+                listener(snapshot)
+            } catch (e: Throwable) {
+                // One broken listener must not keep the others from hearing about a disconnect.
+                if (failure == null) failure = e else if (failure !== e) failure.addSuppressed(e)
+            }
+        }
+        failure?.let { throw it }
     }
 
     private fun onFrame(frame: ArgbFrame, timestampMs: Long, read: (PixelRect) -> FrameRejection?): FrameResult {
         require(timestampMs >= 0L) { "timestampMs must be >= 0, was $timestampMs" }
         val image = layout.gameImage(frame.width, frame.height) ?: return FrameResult.Rejected(FrameRejection.UNSUPPORTED_SIZE)
         if (ChampionsHpBarEstimator.isBlackOrSecureFrame(frame)) return FrameResult.Rejected(FrameRejection.BLACK_OR_SECURE)
-        val targets: List<(VersionedBattleSnapshot) -> Unit>
         val published: ChampionsVisualState
         synchronized(this) {
             if (closed) return FrameResult.Rejected(FrameRejection.CLOSED)
-            // A frame that was analysed late must not replace a newer one.
-            if (timestampMs < lastFrameMs) return FrameResult.Rejected(FrameRejection.OUT_OF_ORDER)
+            // A frame that was analysed late must not replace a newer one, nor bring back a battle that has ended.
+            if (timestampMs < lastFrameMs || timestampMs <= invalidatedUntilMs) return FrameResult.Rejected(FrameRejection.OUT_OF_ORDER)
             read(image)?.let { return FrameResult.Rejected(it) }
             lastFrameMs = timestampMs
             published = publish(timestampMs) ?: return FrameResult.Rejected(FrameRejection.CLOSED)
-            targets = listeners.toList()
         }
-        targets.forEach { it(published.snapshot) }
+        deliver()
         return FrameResult.Accepted(published)
     }
 
     private fun correct(timestampMs: Long, edit: () -> Unit): ChampionsVisualState? {
         require(timestampMs >= 0L) { "timestampMs must be >= 0, was $timestampMs" }
-        val targets: List<(VersionedBattleSnapshot) -> Unit>
         val published: ChampionsVisualState
         synchronized(this) {
             if (closed) return null
             edit()
             published = publish(timestampMs) ?: return null
-            targets = listeners.toList()
         }
-        targets.forEach { it(published.snapshot) }
+        deliver()
         return published
     }
 
@@ -195,7 +235,10 @@ class ChampionsVisualStateProvider(
         )
         if (guard.offer(snapshot) !is GuardDecision.Accepted) return null
         sequence++
-        return ChampionsVisualState(snapshot, playerSlots, opponentSlots, hpValues(VisualSide.PLAYER), hpValues(VisualSide.OPPONENT)).also { state = it }
+        return ChampionsVisualState(snapshot, playerSlots, opponentSlots, hpValues(VisualSide.PLAYER), hpValues(VisualSide.OPPONENT)).also {
+            state = it
+            enqueue(snapshot)
+        }
     }
 
     private fun visualSlots(side: VisualSide): List<VisualSlot> = List(ChampionsFrameLayoutSpec.TEAM_SIZE) { index ->

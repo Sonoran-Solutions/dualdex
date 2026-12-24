@@ -6,6 +6,7 @@ import com.dualdex.state.ObservationSourceKind
 import com.dualdex.state.SnapshotInvalidationReason
 import com.dualdex.state.VersionedBattleSnapshot
 import java.util.Random
+import kotlin.math.floor
 import kotlin.math.roundToInt
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -25,12 +26,35 @@ class ChampionsVisionPipelineTest {
 
     private fun image(width: Int, height: Int, color: (Int, Int) -> Int) = ArgbFrame(width, height, IntArray(width * height) { color(it % width, it / width) })
     private fun bar(ratio: Float, fill: Int, width: Int = 200, height: Int = 10) = image(width, height) { x, _ -> if (x < (width * ratio).roundToInt()) fill else track }
+    /** A [bar] inside a one pixel white outline. */
+    private fun outlined(ratio: Float, fill: Int, width: Int = 200, height: Int = 14) = image(width, height) { x, y ->
+        if (x == 0 || y == 0 || x == width - 1 || y == height - 1) -1 else if (x - 1 < ((width - 2) * ratio).roundToInt()) fill else track
+    }
     private fun noise(width: Int, height: Int, seed: Long = 7) = Random(seed).let { random -> image(width, height) { _, _ -> random.nextInt() or black } }
+
+    /** [h], [s] and [v] in 0..1. */
+    private fun hsvToArgb(h: Float, s: Float, v: Float): Int {
+        val sector = (h - floor(h)) * 6f
+        val part = sector - floor(sector)
+        val low = v * (1f - s)
+        val falling = v * (1f - s * part)
+        val rising = v * (1f - s * (1f - part))
+        val (r, g, b) = when (sector.toInt()) {
+            0 -> Triple(v, rising, low)
+            1 -> Triple(falling, v, low)
+            2 -> Triple(low, v, rising)
+            3 -> Triple(low, falling, v)
+            4 -> Triple(rising, low, v)
+            else -> Triple(v, low, falling)
+        }
+        fun channel(value: Float) = (value * 255f + 0.5f).toInt()
+        return black or (channel(r) shl 16) or (channel(g) shl 8) or channel(b)
+    }
 
     /** A made-up "sprite": coloured blobs whose layout and hue depend on [seed]. */
     private fun sprite(seed: Int, size: Int = 64): ArgbFrame {
         val random = Random(seed * 7919L)
-        val cells = IntArray(64) { java.awt.Color.HSBtoRGB(((seed * 0.17f) + random.nextFloat() * 0.12f) % 1f, 0.8f, 0.25f + 0.75f * random.nextFloat()) }
+        val cells = IntArray(64) { hsvToArgb(((seed * 0.17f) + random.nextFloat() * 0.12f) % 1f, 0.8f, 0.25f + 0.75f * random.nextFloat()) }
         return image(size, size) { x, y -> cells[y * 8 / size * 8 + x * 8 / size] or black }
     }
 
@@ -94,7 +118,13 @@ class ChampionsVisionPipelineTest {
         for ((ratio, fill, color) in listOf(Triple(1f, green, HpBarColor.GREEN), Triple(0.5f, yellow, HpBarColor.YELLOW), Triple(0.15f, red, HpBarColor.RED))) {
             assertEquals(HpBarReading(ratio, 1f, color), estimator.estimate(bar(ratio, fill)))
         }
-        assertEquals(HpBarReading(0f, 1f, null), estimator.estimate(bar(0f, green)))
+        for (width in listOf(40, 100, 200)) {
+            val empty = estimator.estimate(outlined(0f, green, width))!!
+            assertEquals(0f, empty.ratio, 0f)
+            assertNull(empty.color)
+            assertEquals(1f, estimator.estimate(outlined(1f, green, width))!!.ratio, 1.01f / width)
+            assertEquals(0.5f, estimator.estimate(outlined(0.5f, yellow, width))!!.ratio, 0.01f)
+        }
         // A bright outline and slight noise cost confidence, not accuracy.
         val framed = jitter(image(200, 12) { x, y -> if (y == 0 || y == 11) -1 else if (x < 100) yellow else track }, 6)
         val reading = estimator.estimate(framed)!!
@@ -113,6 +143,30 @@ class ChampionsVisionPipelineTest {
         assertNull("too small", estimator.estimate(bar(1f, green, width = 4)))
         assertNull("fill on the wrong side", estimator.estimate(image(200, 10) { x, _ -> if (x < 100) track else green }))
         assertNull("stripes", estimator.estimate(image(200, 10) { x, _ -> if (x / 10 % 2 == 0) green else track }))
+    }
+
+    @Test
+    fun `an HP bar whose end is hidden is refused`() {
+        val estimator = ChampionsHpBarEstimator()
+        fun hidden(from: Int, until: Int, fill: Int = 40, cover: (Int, Int) -> Int = { _, _ -> -1 }) =
+            image(100, 10) { x, y -> if (x in from until until) cover(x, y) else if (x < fill) green else track }
+        assertNull("every end from 40 to 55 fits", estimator.estimate(hidden(40, 55)))
+        assertNull("over both sides of the end", estimator.estimate(hidden(33, 48)))
+        assertNull("a few pixels show through", estimator.estimate(hidden(40, 55) { x, y -> if (y == 0) (if (x < 50) green else track) else -1 }))
+        assertNull("end of a full bar", estimator.estimate(hidden(88, 100, fill = 100)))
+        assertNull("start of an empty bar", estimator.estimate(hidden(0, 12, fill = 0)))
+        assertNull("two ends fit equally well", estimator.estimate(image(100, 10) { x, _ -> if (x < 40 || x in 50 until 60) green else track }))
+        // Something over the middle of the fill hides nothing that matters, nor does a blurred edge.
+        assertEquals(0.4f, estimator.estimate(hidden(10, 25))!!.ratio, 0f)
+        assertEquals(0.4f, estimator.estimate(hidden(40, 42))!!.ratio, 0.021f)
+    }
+
+    @Test
+    fun `plain grey is not an empty HP bar`() {
+        val estimator = ChampionsHpBarEstimator()
+        assertNull(estimator.estimate(bar(0f, green)))
+        assertNull("a label on grey", estimator.estimate(image(200, 14) { x, y -> if (x in 90 until 110 && y in 4 until 10) -1 else track }))
+        assertNull("one edge only", estimator.estimate(image(200, 14) { _, y -> if (y == 0) -1 else track }))
     }
 
     // ---- Slot matching --------------------------------------------------------------------------
@@ -147,6 +201,13 @@ class ChampionsVisionPipelineTest {
         val ambiguous = ChampionsSlotMatcher(bank + lookalike).match(sprite(1))
         assertNull(ambiguous.species)
         assertEquals(SlotAbstention.AMBIGUOUS, ambiguous.abstention)
+        // An exact tie is not settled by the alphabet, even without a required margin.
+        val twins = listOf(SlotTemplate("Twin A", sprite(1)), SlotTemplate("Twin B", sprite(1)))
+        val tie = ChampionsSlotMatcher(twins, minMargin = 0f).match(sprite(1))
+        assertNull(tie.species)
+        assertEquals(SlotAbstention.AMBIGUOUS, tie.abstention)
+        assertEquals("Species 1", ChampionsSlotMatcher(bank, minMargin = 0f).match(sprite(1)).species)
+        assertEquals("Twin A", ChampionsSlotMatcher(twins.take(1), minMargin = 0f).match(sprite(1)).species)
         // Several pictures of one species do not compete with each other.
         assertEquals("Species 1", ChampionsSlotMatcher(bank + SlotTemplate("Species 1", jitter(sprite(1), 2))).match(sprite(1)).species)
         assertThrows(IllegalArgumentException::class.java) { SlotTemplate("Blank", image(64, 64) { _, _ -> green }) }
@@ -179,7 +240,7 @@ class ChampionsVisionPipelineTest {
 
     private fun battle(player: List<Float>, opponent: List<Float>) = screen(
         (layout.playerHpBars zip player).plus(layout.opponentHpBars zip opponent).associate { (region, ratio) ->
-            region to { x: Int, _: Int, rect: PixelRect -> if (x < rect.width * ratio) green else track }
+            region to { x: Int, y: Int, rect: PixelRect -> if (y == 0 || y == rect.height - 1) -1 else if (x < rect.width * ratio) green else track }
         }
     )
 
@@ -304,5 +365,87 @@ class ChampionsVisionPipelineTest {
         provider.close()
         assertEquals(count, seen.size)
         assertNotNull(provider.latestSnapshot())
+    }
+
+    private val good by lazy { preview(listOf(1, 2, 3, 4, 5, 6), listOf(7, 8, 1, 2, 3, 4)) }
+
+    @Test
+    fun `a correction made inside a listener reaches everyone in order`() {
+        val provider = provider()
+        val first = mutableListOf<VersionedBattleSnapshot>()
+        val second = mutableListOf<VersionedBattleSnapshot>()
+        provider.addListener {
+            first += it
+            if (first.size == 1) provider.overrideSlot(VisualSide.OPPONENT, 0, "Garchomp", 1100)
+        }
+        provider.addListener { second += it }
+        accepted(provider.onTeamPreviewFrame(good, 1000))
+        for (seen in listOf(first, second)) {
+            assertEquals(listOf(1L, 2L), seen.map { it.sequenceOrFrame })
+            assertEquals(listOf("Species 7", "Garchomp"), seen.map { it.opponentCombatants[0].species.value })
+        }
+        assertEquals(second.last(), provider.latestSnapshot())
+    }
+
+    @Test
+    fun `closing inside a listener makes the disconnect the last notification`() {
+        val provider = provider()
+        val first = mutableListOf<VersionedBattleSnapshot>()
+        val second = mutableListOf<VersionedBattleSnapshot>()
+        provider.addListener {
+            first += it
+            if (it.isValid) provider.close()
+        }
+        provider.addListener { second += it }
+        provider.onTeamPreviewFrame(good, 1000)
+        assertEquals(listOf(null, SnapshotInvalidationReason.PROVIDER_DISCONNECT), first.map { it.invalidationReason })
+        // Nothing valid is delivered once close() has returned.
+        assertEquals(listOf(SnapshotInvalidationReason.PROVIDER_DISCONNECT), second.map { it.invalidationReason })
+        assertEquals(FrameRejection.CLOSED, rejected(provider.onTeamPreviewFrame(good, 2000)))
+    }
+
+    @Test
+    fun `listeners can be removed and can fail during a notification`() {
+        val provider = provider()
+        val seen = mutableListOf<Long>()
+        val removed: (VersionedBattleSnapshot) -> Unit = { seen += -1L }
+        provider.addListener { provider.removeListener(removed) }
+        provider.addListener { if (it.sequenceOrFrame == 1L) error("broken listener") }
+        provider.addListener(removed)
+        provider.addListener { seen += it.sequenceOrFrame }
+        assertThrows(IllegalStateException::class.java) { provider.onTeamPreviewFrame(good, 1000) }
+        provider.onTeamPreviewFrame(good, 2000)
+        assertEquals(listOf(1L, 2L), seen)
+    }
+
+    @Test
+    fun `concurrent publications are delivered in order`() {
+        val provider = provider()
+        val seen = java.util.Collections.synchronizedList(mutableListOf<Long>())
+        provider.addListener { Thread.yield() }
+        provider.addListener { seen += it.sequenceOrFrame }
+        val threads = (0 until 4).map { slot -> Thread { repeat(50) { provider.overrideSlot(VisualSide.PLAYER, slot, "Species $it", 1000) } } }
+        threads.forEach(Thread::start)
+        threads.forEach { it.join(10_000) }
+        assertEquals((1L..200L).toList(), seen.toList())
+    }
+
+    @Test
+    fun `a delayed frame does not bring back a battle that ended`() {
+        val provider = provider()
+        accepted(provider.onTeamPreviewFrame(good, 1000))
+        provider.invalidate(SnapshotInvalidationReason.BATTLE_EXIT, 2000, null)
+        for (time in listOf(1500L, 2000L)) assertEquals(FrameRejection.OUT_OF_ORDER, rejected(provider.onTeamPreviewFrame(good, time)))
+        assertNull(provider.latestState())
+        assertFalse(provider.latestSnapshot()!!.isValid)
+        assertTrue(accepted(provider.onTeamPreviewFrame(good, 2500)).snapshot.isValid)
+        // Without a time, everything up to the last snapshot is meant.
+        provider.invalidate(SnapshotInvalidationReason.MANUAL_CLEAR, 0, null)
+        assertEquals(FrameRejection.OUT_OF_ORDER, rejected(provider.onTeamPreviewFrame(good, 2500)))
+        accepted(provider.onTeamPreviewFrame(good, 2501))
+        // Also when the battle ended before anything was read from it.
+        val fresh = provider()
+        fresh.invalidate(SnapshotInvalidationReason.BATTLE_EXIT, 2000, null)
+        assertEquals(FrameRejection.OUT_OF_ORDER, rejected(fresh.onTeamPreviewFrame(good, 1500)))
     }
 }

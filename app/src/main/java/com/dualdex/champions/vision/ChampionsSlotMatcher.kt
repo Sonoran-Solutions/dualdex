@@ -88,7 +88,7 @@ data class SlotMatch(val candidates: List<SlotCandidate>, val species: String?, 
 class ChampionsSlotMatcher(
     private val templates: List<SlotTemplate>,
     private val minConfidence: Float = 0.8f,
-    /** The best species must beat the second best one by this much. */
+    /** The best species must beat the second best one by this much. An exact tie is ambiguous even at 0. */
     private val minMargin: Float = 0.08f
 ) {
     init {
@@ -102,9 +102,10 @@ class ChampionsSlotMatcher(
             .map { (species, own) -> SlotCandidate(species, own.maxOf { it.signature.similarity(signature) }) }
             .sortedWith(compareByDescending<SlotCandidate> { it.confidence }.thenBy { it.species })
         val best = candidates.first()
+        val margin = if (candidates.size > 1) best.confidence - candidates[1].confidence else Float.MAX_VALUE
         val abstention = when {
             best.confidence < minConfidence -> SlotAbstention.LOW_CONFIDENCE
-            candidates.size > 1 && best.confidence - candidates[1].confidence < minMargin -> SlotAbstention.AMBIGUOUS
+            margin <= 0f || margin < minMargin -> SlotAbstention.AMBIGUOUS
             else -> null
         }
         return SlotMatch(candidates, best.species.takeIf { abstention == null }, abstention)

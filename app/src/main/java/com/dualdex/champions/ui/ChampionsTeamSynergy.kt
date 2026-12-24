@@ -1,5 +1,6 @@
 package com.dualdex.champions.ui
 
+import com.dualdex.champions.ChampionsMoveEffectiveness
 import com.dualdex.pokemon.PokemonType
 import com.dualdex.pokemon.TypeChart
 
@@ -107,11 +108,6 @@ object ChampionsTypeCoverageAnalyzer {
         )
     }
 
-    /** The chart, plus the two moves that break it. */
-    private fun effectiveness(move: CoverageMove, defending: PokemonType): Float = when {
-        move.name.equals("Freeze-Dry", ignoreCase = true) && defending == PokemonType.WATER -> 2f
-        move.name.equals("Flying Press", ignoreCase = true) ->
-            TypeChart.getEffectiveness(move.type, defending) * TypeChart.getEffectiveness(PokemonType.FLYING, defending)
-        else -> TypeChart.getEffectiveness(move.type, defending)
-    }
+    private fun effectiveness(move: CoverageMove, defending: PokemonType): Float =
+        ChampionsMoveEffectiveness.against(move.name, move.type, defending)
 }

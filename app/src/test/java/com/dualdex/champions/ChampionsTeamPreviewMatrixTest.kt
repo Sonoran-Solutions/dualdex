@@ -1,6 +1,9 @@
 package com.dualdex.champions
 
 import com.dualdex.calculator.StatBlock
+import com.dualdex.champions.ui.ChampionsTypeCoverageAnalyzer
+import com.dualdex.champions.ui.CoverageMove
+import com.dualdex.champions.ui.SynergyMember
 import com.dualdex.pokemon.PokemonType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -195,5 +198,28 @@ class ChampionsTeamPreviewMatrixTest {
         val hardest = PreviewMove("Hardest", PokemonType.NORMAL, PreviewMoveCategory.PHYSICAL, 250)
         val frail = PreviewPokemon("frail", listOf(PokemonType.NORMAL), StatBlock(PreviewPokemon.MAX_STAT, 1, 1, 1, 1, 1), listOf(tackle))
         assertEquals(1.0, ChampionsTeamPreviewMatrix.estimateDamage(mon("x", hardest, atk = PreviewPokemon.MAX_STAT), frail, hardest), 0.0)
+    }
+
+    @Test
+    fun `preview and synergy agree on the moves that break the type chart`() {
+        val expected = mapOf(
+            "Freeze-Dry" to mapOf(PokemonType.WATER to 2f, PokemonType.GRASS to 2f, PokemonType.FIRE to 0.5f, PokemonType.STEEL to 0.5f),
+            "Flying Press" to mapOf(PokemonType.GRASS to 2f, PokemonType.GHOST to 0f, PokemonType.FLYING to 0.5f, PokemonType.STEEL to 1f, PokemonType.ROCK to 1f)
+        )
+        for (move in listOf(
+            PreviewMove("Freeze-Dry", PokemonType.ICE, PreviewMoveCategory.SPECIAL, 70), PreviewMove("Flying Press", PokemonType.FIGHTING, PreviewMoveCategory.PHYSICAL, 100)
+        )) {
+            val matrix = ChampionsTeamPreviewMatrix(List(4) { mon("P$it", move) }, team(4))
+            val synergy = ChampionsTypeCoverageAnalyzer.offense(listOf(SynergyMember("Any", listOf(PokemonType.NORMAL), null, listOf(CoverageMove(move.name, move.type)))))
+            for (tally in synergy) {
+                val type = tally.defendingType
+                val preview = ChampionsTeamPreviewMatrix.effectiveness(move, mon("t", types = listOf(type)))
+                assertEquals("${move.name} vs $type", tally.bestMultiplier.toDouble(), preview, 0.0)
+                assertEquals("${move.name} vs $type", tally.bestMultiplier, matrix.offensiveCoverage.getValue(type), 0f)
+                expected.getValue(move.name)[type]?.let { assertEquals("${move.name} vs $type", it, tally.bestMultiplier, 0f) }
+            }
+        }
+        val freezeDry = PreviewMove("Freeze-Dry", PokemonType.ICE, PreviewMoveCategory.SPECIAL, 70)
+        assertEquals(4.0, ChampionsTeamPreviewMatrix.effectiveness(freezeDry, mon("Swampert", types = listOf(PokemonType.WATER, PokemonType.GROUND))), 0.0)
     }
 }

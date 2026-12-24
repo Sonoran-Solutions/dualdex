@@ -38,7 +38,9 @@ data class HpBarReading(val ratio: Float, val confidence: Float, val color: HpBa
 /**
  * Reads how full an HP bar is from its colours: a green, yellow or red fill growing from the left over
  * a dark grey track. It reports a share of the bar, never an HP number, and abstains (null) when the
- * region does not look like such a bar.
+ * region does not look like such a bar, or when something hides the place where the fill ends.
+ *
+ * An empty bar is only recognised by its outline: a plain grey region says nothing about HP.
  */
 class ChampionsHpBarEstimator(private val minConfidence: Float = 0.8f) {
     init {
@@ -57,18 +59,30 @@ class ChampionsHpBarEstimator(private val minConfidence: Float = 0.8f) {
         val fillPerColumn = IntArray(bar.width) { x -> (0 until bar.height).count { isFill(at(x, it)) } }
         // The boundary that explains most pixels: fill to its left, track to its right.
         val trackPerColumn = IntArray(bar.width) { x -> (0 until bar.height).count { at(x, it) == Pixel.TRACK } }
-        var explained = trackPerColumn.sum()
-        var best = explained
-        var boundary = 0
-        for (x in 0 until bar.width) {
-            explained += fillPerColumn[x] - trackPerColumn[x]
-            if (explained > best) {
-                best = explained
-                boundary = x + 1
-            }
-        }
+        val explained = IntArray(bar.width + 1)
+        explained[0] = trackPerColumn.sum()
+        for (x in 0 until bar.width) explained[x + 1] = explained[x] + fillPerColumn[x] - trackPerColumn[x]
+        val best = explained.max()
+        val boundary = explained.indexOfFirst { it == best }
         val confidence = best.toFloat() / pixels.size
         if (confidence < minConfidence) return null
+
+        // Every boundary that explains the pixels about as well, widened by the columns next to it that show neither fill nor track.
+        fun isClear(perColumn: IntArray, x: Int) = perColumn[x] * 2 > bar.height
+        fun isNearBest(score: Int) = (best - score) * 2 < bar.height
+        var first = explained.indexOfFirst(::isNearBest)
+        var last = explained.indexOfLast(::isNearBest)
+        while (first > 0 && !isClear(fillPerColumn, first - 1)) first--
+        while (last < bar.width && !isClear(trackPerColumn, last)) last++
+        if (last - first > maxOf(MAX_UNCERTAIN_COLUMNS, (bar.width * MAX_UNCERTAIN_SHARE).toInt())) return null
+
+        if (boundary == 0) {
+            fun isEdge(points: List<Pixel>) = points.count { it == Pixel.OTHER } >= points.size * MIN_EDGE_SHARE
+            fun row(y: Int) = List(bar.width) { at(it, y) }
+            fun column(x: Int) = List(bar.height) { at(x, it) }
+            val isOutlined = (isEdge(row(0)) && isEdge(row(bar.height - 1))) || (isEdge(column(0)) && isEdge(column(bar.width - 1)))
+            if (!isOutlined) return null
+        }
         val color = pixels.filter(::isFill).groupingBy { it }.eachCount().maxByOrNull { it.value }?.key
         return HpBarReading(boundary.toFloat() / bar.width, confidence, if (boundary == 0) null else color?.let { HpBarColor.valueOf(it.name) })
     }
@@ -88,6 +102,10 @@ class ChampionsHpBarEstimator(private val minConfidence: Float = 0.8f) {
 
     companion object {
         private const val MIN_BAR_WIDTH = 8
+        /** How far the end of the fill may be in doubt: a share of the width, but at least a blurred edge. */
+        private const val MAX_UNCERTAIN_SHARE = 0.03f
+        private const val MAX_UNCERTAIN_COLUMNS = 2
+        private const val MIN_EDGE_SHARE = 0.8f
         private const val OPAQUE = 128
         private const val DARK_CHANNEL = 16
         private const val DARK_SHARE = 0.99f

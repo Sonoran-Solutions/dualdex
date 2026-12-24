@@ -265,6 +265,14 @@ class TouchExclusionLayoutTest {
         for (b in g.buttons) {
             assertEquals("$name: ${b.label}", b.bit, tracker.onDown(0, b.hitRect.centerX, b.hitRect.centerY).mask)
         }
+        for (i in round.indices) for (j in i + 1 until round.size) {
+            val midX = (round[i].centerX + round[j].centerX) / 2f
+            val midY = (round[i].centerY + round[j].centerY) / 2f
+            val outsideAllRound = round.all { r -> hypot(midX - r.centerX, midY - r.centerY) > r.width / 2f }
+            if (outsideAllRound) {
+                assertEquals("$name: midpoint between face buttons must not trigger", 0, tracker.onDown(0, midX, midY).mask)
+            }
+        }
         for (u in g.utilities) {
             tracker.onDown(0, u.hitRect.centerX, u.hitRect.centerY)
             assertEquals("$name: ${u.action}", setOf(u.action), tracker.pressedUtilities)

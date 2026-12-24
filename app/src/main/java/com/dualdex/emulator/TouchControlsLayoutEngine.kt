@@ -915,7 +915,14 @@ class TouchPointerTracker(var geometry: TouchControlsGeometry = TouchControlsGeo
         var best: TouchButtonSpec? = null
         var bestDistance = Float.MAX_VALUE
         for (b in geometry.buttons) {
-            if (!area(b).contains(x, y)) continue
+            val box = area(b)
+            val inside = if (b.round) {
+                val radius = min(box.width, box.height) / 2f
+                radius > 0f && hypot(x - box.centerX, y - box.centerY) <= radius
+            } else {
+                box.contains(x, y)
+            }
+            if (!inside) continue
             val distance = hypot(x - b.rect.centerX, y - b.rect.centerY)
             if (distance < bestDistance) { best = b; bestDistance = distance }
         }

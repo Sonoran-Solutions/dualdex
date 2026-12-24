@@ -213,11 +213,11 @@ class NavigatorPartyUiTest {
     fun accessibilityLabelsUseFullWordsNotColour() {
         assertEquals("Party slot 3, empty", PartySlotModel.accessibilityLabel(2, null))
         assertEquals(
-            "Party slot 1, LEET, level 74, HP 0 of 210, fainted, selected",
+            "Party slot 1, LEET, level 74, HP 0 of 210, 0 percent, fainted, selected",
             PartySlotModel.accessibilityLabel(0, state(name = "LEET", level = 74, hp = 0, max = 210, status = "FNT", selected = true))
         )
         assertEquals(
-            "Party slot 2, Mon, level 50, HP 10 of 100, status PSN",
+            "Party slot 2, Mon, level 50, HP 10 of 100, 10 percent, Status: Poisoned",
             PartySlotModel.accessibilityLabel(1, state(hp = 10, status = "PSN"))
         )
     }

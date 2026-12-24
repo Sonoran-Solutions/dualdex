@@ -1,0 +1,943 @@
+/*
+ * Deterministic corpus + mutation fuzz harness for DualDex's own C modules (ROM-free, core-free).
+ *
+ *   reader section: pokemon_reader.c, pokemon_text.c, gba_memory_map.c (and rowe_raw_decoder.c
+ *                   through the reader);
+ *   js section:     js_calc_engine.c over the shipped calculator bundle. Compiled only with
+ *                   -DDUALDEX_FUZZ_JS, because it links the QuickJS submodule.
+ *
+ * Usage: test_native_fuzz_corpus [reader|js]   (default: every compiled-in section)
+ *
+ * Every input derives from fixed seeds, so a failure always reproduces from the printed case. The
+ * binary is useful unsanitized (contracts, crashes), but its purpose is `./ci.sh sanitize-all`:
+ * buffers handed to production code are exact-size heap allocations, so ASan reports the first
+ * out-of-bounds byte rather than the first one past some padding.
+ */
+#include "gba_memory_map.h"
+#include "pokemon_reader.h"
+#include "pokemon_text.h"
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static unsigned long g_checks = 0;
+static unsigned long g_failures = 0;
+static char g_case[160] = "(startup)";
+
+#define CHECK(cond) do { \
+    g_checks++; \
+    if (!(cond)) { \
+        if (g_failures++ < 20) fprintf(stderr, "FAIL %s:%d [%s]: %s\n", __FILE__, __LINE__, g_case, #cond); \
+    } \
+} while (0)
+
+static void* xmalloc(size_t size) {
+    void* p = malloc(size ? size : 1);
+    if (!p) {
+        fprintf(stderr, "out of memory allocating %zu bytes\n", size);
+        exit(2);
+    }
+    return p;
+}
+
+/* splitmix64: tiny, well distributed, and identical on every host. */
+typedef struct { uint64_t state; } Rng;
+
+static uint64_t rng_next(Rng* r) {
+    uint64_t z = (r->state += 0x9E3779B97F4A7C15ull);
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+    return z ^ (z >> 31);
+}
+
+static uint32_t rng_below(Rng* r, uint32_t bound) {
+    return bound ? (uint32_t)(rng_next(r) % bound) : 0;
+}
+
+static void rng_fill(Rng* r, uint8_t* out, size_t length) {
+    size_t i = 0;
+    while (i < length) {
+        uint64_t word = rng_next(r);
+        size_t take = length - i < sizeof(word) ? length - i : sizeof(word);
+        memcpy(out + i, &word, take);
+        i += take;
+    }
+}
+
+static void put16(uint8_t* p, uint16_t v) {
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)(v >> 8);
+}
+
+static void put32(uint8_t* p, uint32_t v) {
+    put16(p, (uint16_t)v);
+    put16(p + 2, (uint16_t)(v >> 16));
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* pokemon_text.c                                                                               */
+/* ------------------------------------------------------------------------------------------ */
+
+static void check_decode(const uint8_t* bytes, size_t length, size_t dst_size) {
+    uint8_t* src = xmalloc(length);
+    if (length) memcpy(src, bytes, length);
+    char* dst = xmalloc(dst_size);
+    memset(dst, 0x5A, dst_size ? dst_size : 1);
+    size_t written = pokemon_decode_string(src, length, dst, dst_size);
+    if (dst_size == 0) {
+        CHECK(written == 0);
+    } else {
+        CHECK(written < dst_size);
+        /* No embedded NUL: the reported length is the C string length. */
+        CHECK(memchr(dst, '\0', dst_size) == dst + written);
+    }
+    free(dst);
+    free(src);
+}
+
+static void fuzz_text(void) {
+    static const size_t dst_sizes[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 16, 31, 32, 33, 64};
+    const size_t dst_count = sizeof(dst_sizes) / sizeof(dst_sizes[0]);
+
+    /* Every byte value: alone, repeated without a terminator, and terminated. */
+    for (unsigned value = 0; value <= 0xFF; value++) {
+        snprintf(g_case, sizeof(g_case), "text byte 0x%02X", value);
+        uint8_t run[40];
+        memset(run, (int)value, sizeof(run));
+        for (size_t d = 0; d < dst_count; d++) {
+            check_decode(run, 1, dst_sizes[d]);
+            check_decode(run, sizeof(run), dst_sizes[d]);
+        }
+        run[10] = 0xFF;
+        check_decode(run, sizeof(run), 32);
+    }
+
+    Rng rng = {0x7E87ull};
+    for (int i = 0; i < 4000; i++) {
+        snprintf(g_case, sizeof(g_case), "text random %d", i);
+        uint8_t bytes[64];
+        rng_fill(&rng, bytes, sizeof(bytes));
+        check_decode(bytes, rng_below(&rng, sizeof(bytes) + 1), dst_sizes[rng_below(&rng, (uint32_t)dst_count)]);
+    }
+
+    snprintf(g_case, sizeof(g_case), "text NULL arguments");
+    char dst[8] = "keep";
+    uint8_t src[1] = {0xBB};
+    CHECK(pokemon_decode_string(NULL, 4, dst, sizeof(dst)) == 0);
+    CHECK(pokemon_decode_string(src, 1, NULL, 8) == 0);
+    CHECK(strcmp(dst, "keep") == 0);
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* gba_memory_map.c                                                                             */
+/* ------------------------------------------------------------------------------------------ */
+
+static uint32_t edge_u32(Rng* r) {
+    static const uint32_t edges[] = {
+        0u, 1u, 2u, 0xFFu, 0x100u, 0x7FFFu, 0x8000u, 0xFFFFu, 0x10000u, 0x3FFFFu, 0x40000u, 0x7FFFFFFFu,
+        0x80000000u, 0xFFFFFFF0u, 0xFFFFFFFEu, 0xFFFFFFFFu, 0x02000000u, 0x0203FFFFu, 0x02040000u,
+        0x03000000u, 0x03007FFFu, 0x08000000u
+    };
+    if (rng_below(r, 3) == 0) return (uint32_t)rng_next(r);
+    return edges[rng_below(r, sizeof(edges) / sizeof(edges[0]))] + rng_below(r, 5) - 2u;
+}
+
+static void fuzz_memory_map(void) {
+    Rng rng = {0x3A9Full};
+    enum { BACKING = 0x200 };
+    uint8_t* backing = xmalloc(BACKING);
+    rng_fill(&rng, backing, BACKING);
+
+    for (int i = 0; i < 3000; i++) {
+        snprintf(g_case, sizeof(g_case), "memory map %d", i);
+        DualDexGbaRegionTable table;
+        gba_memory_map_clear(&table);
+        const uint32_t attempts = rng_below(&rng, DUALDEX_GBA_REGION_CAPACITY + 4);
+        for (uint32_t k = 0; k < attempts; k++) {
+            /* The window never outgrows the backing buffer; everything else is hostile. */
+            const uint32_t length = rng_below(&rng, BACKING + 1);
+            const uint32_t offset = rng_below(&rng, BACKING - length + 1);
+            const size_t before = gba_memory_map_count(&table);
+            const bool added = gba_memory_map_add(&table, rng_below(&rng, 16) ? backing : NULL, edge_u32(&rng), length,
+                                                  rng_below(&rng, 4) ? 0 : edge_u32(&rng),
+                                                  rng_below(&rng, 4) ? 0 : edge_u32(&rng), offset, rng_next(&rng));
+            CHECK(gba_memory_map_count(&table) == before + (added ? 1u : 0u));
+            CHECK(gba_memory_map_count(&table) <= DUALDEX_GBA_REGION_CAPACITY);
+        }
+        for (int k = 0; k < 24; k++) {
+            uint32_t address = edge_u32(&rng);
+            DualDexGbaRegion region;
+            if (gba_memory_map_get(&table, rng_below(&rng, DUALDEX_GBA_REGION_CAPACITY + 2), &region)) {
+                address = region.start + rng_below(&rng, region.length + 3) - 1u;
+            }
+            const size_t length = rng_below(&rng, 8) ? rng_below(&rng, 24) : (size_t)edge_u32(&rng);
+            const uint8_t* resolved = NULL;
+            const uint8_t* direct = gba_memory_map_resolve(&table, address, length, &resolved);
+            CHECK(direct == resolved);
+            if (direct) {
+                CHECK(length > 0 && direct >= backing && length <= (size_t)(backing + BACKING - direct));
+            }
+            if (length <= BACKING) {
+                uint8_t* out = xmalloc(length);
+                memset(out, 0xA5, length ? length : 1);
+                const bool ok = gba_memory_map_read(&table, address, out, length);
+                CHECK(ok == (direct != NULL));
+                if (ok) {
+                    CHECK(memcmp(out, direct, length) == 0);
+                } else {
+                    for (size_t b = 0; b < length; b++) CHECK(out[b] == 0xA5);
+                }
+                free(out);
+            }
+        }
+    }
+    free(backing);
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* pokemon_reader.c: single records                                                             */
+/* ------------------------------------------------------------------------------------------ */
+
+enum { BOX_BYTES = 80, PARTY_BYTES = 100, EWRAM_BYTES = 0x40000, IWRAM_BYTES = 0x8000 };
+
+static const PokemonStorageLayout LAYOUTS[] = {
+    PKMN_STORAGE_VANILLA_GEN3, PKMN_STORAGE_EXPANSION, PKMN_STORAGE_CFRU,
+    PKMN_STORAGE_CFRU_UNVERIFIED, PKMN_STORAGE_ROWE_76, (PokemonStorageLayout)99
+};
+enum { LAYOUT_COUNT = sizeof(LAYOUTS) / sizeof(LAYOUTS[0]) };
+
+static void check_mon(const ParsedPokemon* mon) {
+    CHECK(memchr(mon->nickname, '\0', sizeof(mon->nickname)) != NULL);
+    CHECK(memchr(mon->ot_name, '\0', sizeof(mon->ot_name)) != NULL);
+    /* R.O.W.E. stores a raw 5-bit nature; the reader publishes 25..31 with an empty name. */
+    CHECK(mon->nature < 25 || (mon->storage_layout == PKMN_STORAGE_ROWE_76 && mon->nature_name && !mon->nature_name[0]));
+    CHECK(mon->hp_iv <= 31 && mon->attack_iv <= 31 && mon->defense_iv <= 31);
+    CHECK(mon->speed_iv <= 31 && mon->sp_attack_iv <= 31 && mon->sp_defense_iv <= 31);
+    CHECK(mon->ability_slot <= 3 && mon->ability_num <= 3);
+    for (int i = 0; i < 4; i++) CHECK(mon->pp_bonuses[i] <= 3);
+    CHECK(!(mon->is_valid && mon->is_empty));
+}
+
+/*
+ * Encodes a record whose checksum matches, so mutations explore the field decoding and not only the
+ * checksum rejection. Encryption is symmetric; the checksum covers the plaintext words.
+ */
+static void build_mon(Rng* rng, uint8_t* out, uint32_t pid, bool plaintext, bool sane_stats) {
+    rng_fill(rng, out, PARTY_BYTES);
+    const uint32_t otid = (uint32_t)rng_next(rng);
+    put32(out, pid);
+    put32(out + 4, otid);
+    uint8_t plain[48];
+    rng_fill(rng, plain, sizeof(plain));
+    if (rng_below(rng, 4)) {
+        /* Wherever the personality order puts Growth, its species halfword is in range. */
+        for (int block = 0; block < 4; block++) put16(plain + block * 12, (uint16_t)(1 + rng_below(rng, 411)));
+    }
+    uint16_t checksum = 0;
+    for (int i = 0; i < 24; i++) checksum = (uint16_t)(checksum + (plain[i * 2] | (plain[i * 2 + 1] << 8)));
+    const uint32_t key = plaintext ? 0 : pid ^ otid;
+    for (int i = 0; i < 48; i++) out[32 + i] = (uint8_t)(plain[i] ^ (uint8_t)(key >> ((i & 3) * 8)));
+    put16(out + 28, plaintext ? 0 : checksum);
+    if (sane_stats) {
+        const uint16_t max_hp = (uint16_t)(1 + rng_below(rng, 714));
+        out[84] = (uint8_t)(1 + rng_below(rng, 100));
+        put16(out + 86, (uint16_t)rng_below(rng, max_hp + 1u));
+        put16(out + 88, max_hp);
+    }
+}
+
+static void parse_exact(const uint8_t* record, bool party, PokemonStorageLayout layout, size_t misalign) {
+    const size_t size = party ? PARTY_BYTES : BOX_BYTES;
+    uint8_t* raw = xmalloc(size + misalign);
+    memset(raw, 0, size + misalign);
+    memcpy(raw + misalign, record, size);
+    ParsedPokemon* mon = xmalloc(sizeof(*mon));
+    memset(mon, 0xEE, sizeof(*mon));
+    const bool ok = pokemon_parse_single_layout(raw + misalign, party, layout, mon);
+    check_mon(mon);
+    if (ok) {
+        CHECK(mon->is_valid && mon->species > 0 && mon->species < 2000);
+        if (party) CHECK(mon->level >= 1 && mon->level <= 100 && mon->max_hp > 0 && mon->current_hp <= mon->max_hp);
+    }
+    if (layout == PKMN_STORAGE_ROWE_76) CHECK(!ok);
+    free(mon);
+    free(raw);
+}
+
+static void fuzz_single_records(void) {
+    Rng rng = {0x51461Eull};
+    uint8_t record[PARTY_BYTES];
+    unsigned long accepted = 0;
+
+    /* Every substructure order (pid % 24), every layout, with the PID at both ends of its range. */
+    for (uint32_t order = 0; order < 24; order++) {
+        const uint32_t pids[] = {order + 24u, 0xFFFFFFF0u - 0xFFFFFFF0u % 24u - 24u + order};
+        for (size_t p = 0; p < 2; p++) {
+            for (int l = 0; l < LAYOUT_COUNT; l++) {
+                for (int variant = 0; variant < 4; variant++) {
+                    snprintf(g_case, sizeof(g_case), "record order %u pid %zu layout %d variant %d", order, p, l, variant);
+                    build_mon(&rng, record, pids[p], (variant & 1) != 0, (variant & 2) != 0);
+                    parse_exact(record, true, LAYOUTS[l], (size_t)variant);
+                    parse_exact(record, false, LAYOUTS[l], (size_t)variant);
+                    ParsedPokemon mon;
+                    if (pokemon_parse_single_layout(record, true, LAYOUTS[l], &mon)) accepted++;
+                }
+            }
+        }
+    }
+    /* Guards the corpus itself: if the encoder drifted, every case would stop at the checksum. */
+    CHECK(accepted > 100);
+
+    /* Uniform fills and extreme halfwords over the party stats. */
+    for (int fill = 0; fill < 256; fill += 17) {
+        snprintf(g_case, sizeof(g_case), "record fill 0x%02X", (unsigned)fill);
+        memset(record, fill, sizeof(record));
+        for (int l = 0; l < LAYOUT_COUNT; l++) {
+            parse_exact(record, true, LAYOUTS[l], 1);
+            parse_exact(record, false, LAYOUTS[l], 1);
+        }
+    }
+
+    for (int i = 0; i < 6000; i++) {
+        snprintf(g_case, sizeof(g_case), "record mutation %d", i);
+        build_mon(&rng, record, (uint32_t)rng_next(&rng), rng_below(&rng, 3) == 0, rng_below(&rng, 2) == 0);
+        const uint32_t flips = rng_below(&rng, 6);
+        for (uint32_t f = 0; f < flips; f++) record[rng_below(&rng, PARTY_BYTES)] ^= (uint8_t)(1u << rng_below(&rng, 8));
+        parse_exact(record, rng_below(&rng, 2) == 0, LAYOUTS[rng_below(&rng, LAYOUT_COUNT)], rng_below(&rng, 4));
+    }
+
+    snprintf(g_case, sizeof(g_case), "record NULL arguments and names");
+    ParsedPokemon mon;
+    CHECK(!pokemon_parse_single(NULL, true, &mon));
+    CHECK(!pokemon_parse_single(record, true, NULL));
+    for (unsigned n = 0; n <= 0xFF; n++) CHECK(pokemon_get_nature_name((uint8_t)n) != NULL);
+    CHECK(pokemon_detect_game(NULL) == GAME_UNKNOWN);
+    for (int i = 0; i < 500; i++) {
+        /* The header title is documented as 16 bytes and need not be terminated. */
+        char* title = xmalloc(16);
+        rng_fill(&rng, (uint8_t*)title, 16);
+        if (rng_below(&rng, 2)) memcpy(title, "POKEMON EMER", 12);
+        (void)pokemon_detect_game(title);
+        free(title);
+    }
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* pokemon_reader.c: whole RAM snapshots                                                        */
+/* ------------------------------------------------------------------------------------------ */
+
+typedef struct {
+    DualDexGbaRegionTable table;
+    Rng faults;            /* Independent stream, so injected failures do not shift the corpus. */
+    uint32_t fail_one_in;  /* 0 = never fail a mapped read */
+    uint64_t rom_salt;
+} FuzzBus;
+
+/* EWRAM/IWRAM come through the production memory map; ROM is a synthetic, repeatable function. */
+static bool bus_read(void* user, uint32_t address, uint8_t* out, size_t length) {
+    FuzzBus* bus = user;
+    if (bus->fail_one_in && rng_below(&bus->faults, bus->fail_one_in) == 0) return false;
+    if (address >= 0x08000000u && address < 0x0A000000u) {
+        for (size_t i = 0; i < length; i++) {
+            Rng rom = {bus->rom_salt ^ (address + (uint32_t)i)};
+            out[i] = (uint8_t)rng_next(&rom);
+        }
+        return true;
+    }
+    return gba_memory_map_read(&bus->table, address, out, length);
+}
+
+static void poke(uint8_t* ram, size_t size, uint32_t offset, const void* bytes, size_t length) {
+    if (offset < size && length <= size - offset) memcpy(ram + offset, bytes, length);
+}
+
+static void poke_gba(uint8_t* ewram, size_t ewram_size, uint8_t* iwram, uint32_t address, uint32_t value, size_t width) {
+    uint8_t bytes[4];
+    put32(bytes, value);
+    if (address >= DUALDEX_GBA_IWRAM_BASE) poke(iwram, IWRAM_BYTES, address - DUALDEX_GBA_IWRAM_BASE, bytes, width);
+    else if (address >= DUALDEX_GBA_EWRAM_BASE) poke(ewram, ewram_size, address - DUALDEX_GBA_EWRAM_BASE, bytes, width);
+}
+
+/* Lays out a plausible "party loaded, battle running" snapshot, then the caller corrupts it. */
+static void seed_snapshot(Rng* rng, const GameMemoryConfig* cfg, uint8_t* ewram, size_t size, uint8_t* iwram) {
+    const uint8_t count = (uint8_t)(rng_below(rng, 8) ? 1 + rng_below(rng, 6) : rng_next(rng));
+    const bool plaintext = cfg->storage_layout == PKMN_STORAGE_CFRU || cfg->storage_layout == PKMN_STORAGE_CFRU_UNVERIFIED;
+    poke(ewram, size, cfg->player_party_count_offset, &count, 1);
+    poke(ewram, size, cfg->enemy_party_count_offset, &count, 1);
+    poke_gba(ewram, size, iwram, cfg->player_party_count_gba_address, count, 1);
+    poke_gba(ewram, size, iwram, cfg->enemy_party_count_gba_address, count, 1);
+    for (uint32_t slot = 0; slot < 6; slot++) {
+        uint8_t mon[PARTY_BYTES];
+        build_mon(rng, mon, (uint32_t)rng_next(rng), plaintext, true);
+        poke(ewram, size, cfg->player_party_offset + slot * PARTY_BYTES, mon, sizeof(mon));
+        build_mon(rng, mon, (uint32_t)rng_next(rng), plaintext, true);
+        poke(ewram, size, cfg->enemy_party_offset + slot * PARTY_BYTES, mon, sizeof(mon));
+    }
+
+    const uint8_t battlers = rng_below(rng, 6) ? (uint8_t)(rng_below(rng, 3) ? 2 : 4) : (uint8_t)rng_next(rng);
+    const uint8_t positions[4] = {0, 1, 2, 3};
+    uint8_t indexes[8];
+    for (int i = 0; i < 4; i++) put16(indexes + i * 2, (uint16_t)rng_below(rng, 7));
+    poke(ewram, size, cfg->battlers_count_offset, &battlers, 1);
+    poke(ewram, size, cfg->battler_positions_offset, positions, sizeof(positions));
+    poke(ewram, size, cfg->battler_party_indexes_offset, indexes, sizeof(indexes));
+    poke_gba(ewram, size, iwram, cfg->battle_battlers_count_gba_address, battlers, 1);
+    poke_gba(ewram, size, iwram, cfg->main_struct_gba_address + cfg->main_in_battle_byte_offset,
+             1u << (cfg->main_in_battle_bit & 7u), 1);
+
+    /* Save-block and battle pointers: usually in range, sometimes at the very end or wild. */
+    const uint32_t pointers[] = {
+        cfg->save_block1_ptr_gba_address, cfg->save_block3_ptr_gba_address,
+        cfg->pokemon_storage_ptr_gba_address, cfg->battle_struct_ptr_offset ? DUALDEX_GBA_EWRAM_BASE + cfg->battle_struct_ptr_offset : 0,
+        cfg->new_bs_ptr_offset ? DUALDEX_GBA_EWRAM_BASE + cfg->new_bs_ptr_offset : 0
+    };
+    const uint32_t bases[] = {
+        cfg->save_block1_base_gba_address, cfg->save_block3_base_gba_address, cfg->pokemon_storage_base_gba_address, 0, 0
+    };
+    for (size_t i = 0; i < sizeof(pointers) / sizeof(pointers[0]); i++) {
+        if (!pointers[i]) continue;
+        uint32_t target;
+        switch (rng_below(rng, 5)) {
+            case 0:  target = edge_u32(rng); break;
+            case 1:  target = 0x02040000u - rng_below(rng, 0x200); break;
+            case 2:  target = DUALDEX_GBA_EWRAM_BASE + (rng_below(rng, EWRAM_BYTES) & ~3u); break;
+            default: target = bases[i] ? bases[i] + (rng_below(rng, 32) * 4u) : DUALDEX_GBA_EWRAM_BASE + (rng_below(rng, 0x20000) & ~3u); break;
+        }
+        poke_gba(ewram, size, iwram, pointers[i], target, 4);
+    }
+}
+
+static void mutate(Rng* rng, uint8_t* ram, size_t size, uint32_t focus) {
+    if (!size) return;
+    const uint32_t rounds = rng_below(rng, 24);
+    for (uint32_t i = 0; i < rounds; i++) {
+        /* Half of the damage lands near a structure the reader actually looks at. */
+        size_t at = rng_below(rng, 2) ? rng_below(rng, (uint32_t)size) : (size_t)focus + rng_below(rng, 0x400);
+        at %= size;
+        const size_t run = 1 + rng_below(rng, 16) < size - at ? 1 + rng_below(rng, 16) : 1;
+        const size_t length = run < size - at ? run : size - at;
+        switch (rng_below(rng, 5)) {
+            case 0:  memset(ram + at, 0x00, length); break;
+            case 1:  memset(ram + at, 0xFF, length); break;
+            case 2:  memset(ram + at, 0x7F, length); break;
+            case 3:  ram[at] ^= (uint8_t)(1u << rng_below(rng, 8)); break;
+            default: rng_fill(rng, ram + at, length); break;
+        }
+    }
+}
+
+static void check_snapshot(const PartySnapshot* s) {
+    CHECK(s->count <= 6);
+    CHECK(s->active_battler_slot >= -1 && s->active_battler_slot < 6);
+    CHECK(s->active_battler_index >= -1 && s->active_battler_index < DUALDEX_MAX_BATTLERS);
+    CHECK(!(s->active_battler_known && s->active_battler_slot < 0));
+    for (int i = 0; i < 6; i++) check_mon(&s->members[i]);
+}
+
+/* Drives every public snapshot entry point once and folds the results into a digest. */
+static uint64_t drive_reader(FuzzBus* bus, const uint8_t* ewram, size_t size, const uint8_t* iwram,
+                             const GameMemoryConfig* cfg, int game, bool scan) {
+    uint64_t digest = 1469598103934665603ull;
+#define FOLD(value) (digest = (digest ^ (uint64_t)(value)) * 1099511628211ull)
+    PartySnapshot* party = xmalloc(sizeof(*party));
+    memset(party, 0, sizeof(*party));
+    FOLD(pokemon_read_player_party(ewram, size, cfg, party)); check_snapshot(party);
+    FOLD(pokemon_read_player_party_gba(bus_read, bus, ewram, size, cfg, party)); check_snapshot(party);
+    FOLD(party->count); FOLD(party->members[0].species);
+    memset(party, 0, sizeof(*party));
+    FOLD(pokemon_read_enemy_party(ewram, size, cfg, party)); check_snapshot(party);
+    FOLD(pokemon_read_enemy_party_gba(bus_read, bus, ewram, size, cfg, party)); check_snapshot(party);
+    if (game == GAME_ROWE_2_1_9_1) {
+        memset(party, 0, sizeof(*party));
+        FOLD(pokemon_read_rowe_player_party_gba(bus_read, bus, ewram, size, cfg, party)); check_snapshot(party);
+    }
+    if (scan) {
+        memset(party, 0, sizeof(*party));
+        FOLD(pokemon_scan_ewram_for_party(ewram, size, party)); check_snapshot(party);
+    }
+
+    BattleStateRaw battle;
+    memset(&battle, 0, sizeof(battle));
+    FOLD(pokemon_read_battle_lifecycle(bus_read, bus, ewram, size, cfg, &battle));
+    ActiveEnemyInfo enemy;
+    memset(&enemy, 0, sizeof(enemy));
+    memset(party, 0, sizeof(*party));
+    const ActiveEnemyState active = pokemon_resolve_active_enemy(bus_read, bus, ewram, size, cfg, party, &enemy);
+    FOLD(active);
+    if (active == ACTIVE_ENEMY_SLOT) CHECK(enemy.party_slot >= 0 && enemy.party_slot < 6);
+    FOLD(pokemon_battle_is_single_opponent(bus_read, bus, ewram, size, cfg));
+
+    PlayerLocationRaw location;
+    memset(&location, 0, sizeof(location));
+    const bool located = pokemon_read_player_location_gba(bus_read, bus, ewram, size, cfg, &location);
+    CHECK(!located || location.is_valid);
+    FOLD(located);
+    FOLD(pokemon_read_player_location(ewram, size, cfg, &location));
+    ChallengeSettingsSnapshot challenge;
+    memset(&challenge, 0, sizeof(challenge));
+    FOLD(pokemon_read_challenge_settings_gba(bus_read, bus, ewram, size, cfg, &challenge));
+    HnsBadgeState badges;
+    memset(&badges, 0, sizeof(badges));
+    FOLD(pokemon_read_hns_badge_state_gba(bus_read, bus, cfg, &badges));
+
+    /* 0..3 are real battlers; the rest must be refused, never indexed. */
+    static const uint8_t battler_indexes[] = {0, 1, 2, 3, 4, 5, 127, 255};
+    for (size_t i = 0; i < sizeof(battler_indexes); i++) {
+        int8_t* stages = xmalloc(7);
+        memset(stages, 0, 7);
+        const bool ok = pokemon_read_battle_stat_stages_gba(bus_read, bus, ewram, size, cfg, battler_indexes[i], stages);
+        if (ok) for (int s = 0; s < 7; s++) CHECK(stages[s] >= -6 && stages[s] <= 6);
+        if (battler_indexes[i] >= DUALDEX_MAX_BATTLERS) CHECK(!ok);
+        FOLD(ok);
+        FOLD(pokemon_read_battle_stat_stages(ewram, size, cfg, battler_indexes[i], stages));
+        free(stages);
+    }
+    BattlerRuntimeState* runtime = xmalloc(sizeof(*runtime));
+    for (int role = 0; role <= 6; role++) {
+        memset(runtime, 0, sizeof(*runtime));
+        const bool ok = pokemon_read_battler_runtime_state_gba(bus_read, bus, ewram, size, cfg, (BattlerRole)role, runtime);
+        CHECK(runtime->battler_index >= -1 && runtime->battler_index < DUALDEX_MAX_BATTLERS);
+        CHECK(runtime->type_count <= 3);
+        FOLD(ok); FOLD(runtime->status);
+    }
+    free(runtime);
+    LiveBattlerSnapshot live;
+    for (int role = 0; role <= 2; role++) {
+        memset(&live, 0, sizeof(live));
+        FOLD(pokemon_read_live_battler_state_gba(bus_read, bus, ewram, size, cfg, (LiveBattlerRole)role, &live));
+        CHECK(live.battler_index >= -1 && live.battler_index < DUALDEX_MAX_BATTLERS);
+    }
+    FOLD(pokemon_read_battle_ui_state(ewram, size, cfg));
+    FOLD(pokemon_read_battle_ui_gba(bus_read, bus, ewram, size, cfg));
+    FOLD(pokemon_read_battle_presence(ewram, size, cfg));
+    FOLD(pokemon_read_battle_presence_gba(bus_read, bus, ewram, size, cfg));
+
+    PokedexSnapshot dex;
+    memset(&dex, 0, sizeof(dex));
+    FOLD(pokemon_read_pokedex_gba(bus_read, bus, cfg, &dex));
+    CHECK(dex.max_dex_entries >= 0 && dex.max_dex_entries <= DUALDEX_POKEDEX_MAX_BYTES * 8);
+    CHECK(dex.seen_count >= 0 && dex.seen_count <= DUALDEX_POKEDEX_MAX_BYTES * 8);
+    TrainerCardData card;
+    memset(&card, 0, sizeof(card));
+    FOLD(pokemon_read_trainer_card(ewram, size, iwram, IWRAM_BYTES, game, &card));
+    CHECK(memchr(card.player_name, '\0', sizeof(card.player_name)) != NULL);
+    CHECK(card.badge_count <= 16);
+    BagData* bag = xmalloc(sizeof(*bag));
+    memset(bag, 0, sizeof(*bag));
+    FOLD(pokemon_read_bag(ewram, size, iwram, IWRAM_BYTES, game, bag));
+    for (int p = 0; p < BAG_POCKET_COUNT; p++) CHECK(bag->pocket_counts[p] <= BAG_MAX_SLOTS_PER_POCKET);
+    free(bag);
+
+    PcBoxRawSnapshot* box = xmalloc(sizeof(*box));
+    static const int boxes[] = {-1, 0, 13, 24, 25, 255, 0x7FFFFFFF, -0x7FFFFFFF - 1};
+    for (size_t i = 0; i < sizeof(boxes) / sizeof(boxes[0]); i++) {
+        memset(box, 0, sizeof(*box));
+        const PcBoxAvailability got = pokemon_read_pc_box_gba(bus_read, bus, (GbaGameId)game, boxes[i], box);
+        if (got == PC_BOX_AVAILABLE) {
+            CHECK(box->slot_count <= DUALDEX_PC_BOX_MAX_SLOTS && box->box_index < box->box_count);
+            for (int s = 0; s < box->slot_count; s++) check_mon(&box->slots[s].mon);
+        }
+        FOLD(got);
+    }
+    free(box);
+    free(party);
+#undef FOLD
+    return digest;
+}
+
+static const int GAME_IDS[] = {
+    GAME_EMERALD, GAME_FIRERED, GAME_LEAFGREEN, GAME_RUBY, GAME_SAPPHIRE, GAME_GHOST_GREY, GAME_RADICAL_RED,
+    GAME_HEART_AND_SOUL, GAME_UNBOUND, GAME_ROWE_2_1_9_1, GAME_EMERALD_LEGACY, GAME_EMERALD_KAIZO,
+    GAME_EMERALD_IMPERIUM, GAME_EMERALD_SEAGLASS, GAME_POKEMON_LAZARUS, GAME_GS_CHRONICLES, GAME_POKEMON_ODYSSEY
+};
+enum { GAME_COUNT = sizeof(GAME_IDS) / sizeof(GAME_IDS[0]) };
+
+static size_t pick_ewram_size(Rng* rng, const GameMemoryConfig* cfg) {
+    static const size_t sizes[] = {0, 1, 3, 99, 100, 599, 600, 0x1000, 0x20000, EWRAM_BYTES - 1};
+    switch (rng_below(rng, 6)) {
+        case 0:  return sizes[rng_below(rng, sizeof(sizes) / sizeof(sizes[0]))];
+        case 1: { /* Truncated inside a structure this profile reads. */
+            const uint32_t anchors[] = {
+                cfg->player_party_offset, cfg->enemy_party_offset, cfg->battle_mons_offset,
+                cfg->battler_party_indexes_offset, cfg->battlers_count_offset, cfg->battle_struct_ptr_offset
+            };
+            const size_t size = (size_t)anchors[rng_below(rng, 6)] % EWRAM_BYTES + rng_below(rng, 0x180);
+            return size < EWRAM_BYTES ? size : EWRAM_BYTES;
+        }
+        default: return EWRAM_BYTES;
+    }
+}
+
+static uint64_t run_snapshot(uint64_t seed, int index) {
+    Rng rng = {seed ^ ((uint64_t)index * 0x100000001B3ull)};
+    const int game = GAME_IDS[index % GAME_COUNT];
+    const GameMemoryConfig* cfg = pokemon_get_game_config((GbaGameId)game);
+    CHECK(cfg != NULL);
+    if (!cfg) return 0;
+    const size_t size = pick_ewram_size(&rng, cfg);
+    snprintf(g_case, sizeof(g_case), "snapshot %d game %d ewram %zu", index, game, size);
+
+    uint8_t* ewram = xmalloc(size);
+    uint8_t* iwram = xmalloc(IWRAM_BYTES);
+    if (rng_below(&rng, 4) == 0) {
+        rng_fill(&rng, ewram, size);
+        rng_fill(&rng, iwram, IWRAM_BYTES);
+    } else {
+        const int fill = rng_below(&rng, 8) ? 0x00 : 0xFF;
+        memset(ewram, fill, size ? size : 1);
+        memset(iwram, fill, IWRAM_BYTES);
+    }
+    if (rng_below(&rng, 8)) seed_snapshot(&rng, cfg, ewram, size, iwram);
+    mutate(&rng, ewram, size, rng_below(&rng, 2) ? cfg->player_party_offset : cfg->battle_mons_offset);
+    mutate(&rng, iwram, IWRAM_BYTES, cfg->save_block1_ptr_gba_address % IWRAM_BYTES);
+
+    FuzzBus bus;
+    memset(&bus, 0, sizeof(bus));
+    bus.faults.state = rng_next(&rng);
+    bus.fail_one_in = rng_below(&rng, 4) ? 0 : 2 + rng_below(&rng, 30);
+    bus.rom_salt = rng_next(&rng);
+    gba_memory_map_clear(&bus.table);
+    if (size) CHECK(gba_memory_map_add(&bus.table, ewram, DUALDEX_GBA_EWRAM_BASE, (uint32_t)size, 0, 0, 0, 0));
+    CHECK(gba_memory_map_add(&bus.table, iwram, DUALDEX_GBA_IWRAM_BASE, IWRAM_BYTES, 0, 0, 0, 0));
+
+    /* The reader caches discovered bases; keep them alive across some frames, as polling does. */
+    if (rng_below(&rng, 3)) pokemon_reader_reset();
+    const uint64_t digest = drive_reader(&bus, ewram, size, iwram, cfg, game, index % 16 == 0);
+    free(iwram);
+    free(ewram);
+    return digest;
+}
+
+static void fuzz_reader_arguments(void) {
+    snprintf(g_case, sizeof(g_case), "reader NULL arguments");
+    PartySnapshot party;
+    BattleStateRaw battle;
+    PlayerLocationRaw location;
+    TrainerCardData card;
+    static BagData bag;
+    static PcBoxRawSnapshot box;
+    int8_t stages[7] = {0};
+    uint8_t byte = 0;
+    CHECK(pokemon_get_game_config((GbaGameId)9999) == NULL || pokemon_get_game_config((GbaGameId)9999)->game_id == GAME_UNKNOWN);
+    for (int g = 0; g < GAME_COUNT; g++) {
+        const GameMemoryConfig* cfg = pokemon_get_game_config((GbaGameId)GAME_IDS[g]);
+        pokemon_reader_reset();
+        CHECK(pokemon_read_player_party(NULL, 0, cfg, &party) == 0);
+        CHECK(pokemon_read_player_party(&byte, 1, cfg, &party) == 0);
+        CHECK(pokemon_read_player_party(&byte, 1, cfg, NULL) == 0);
+        CHECK(pokemon_read_enemy_party(NULL, 0, cfg, &party) == 0);
+        CHECK(pokemon_read_player_party_gba(NULL, NULL, NULL, 0, cfg, &party) == 0);
+        CHECK(pokemon_read_battle_lifecycle(NULL, NULL, NULL, 0, cfg, &battle) == BATTLE_LIFECYCLE_UNKNOWN);
+        CHECK(!pokemon_read_player_location_gba(NULL, NULL, NULL, 0, cfg, &location));
+        CHECK(!pokemon_read_battle_stat_stages(NULL, 0, cfg, 0, stages));
+        CHECK(!pokemon_read_trainer_card(NULL, 0, NULL, 0, GAME_IDS[g], &card));
+        CHECK(!pokemon_read_bag(NULL, 0, NULL, 0, GAME_IDS[g], &bag));
+        CHECK(pokemon_read_pc_box_gba(NULL, NULL, (GbaGameId)GAME_IDS[g], 0, &box) != PC_BOX_AVAILABLE);
+    }
+    CHECK(pokemon_read_player_party(&byte, 1, NULL, &party) == 0);
+    CHECK(pokemon_scan_ewram_for_party(NULL, 0, &party) == 0);
+    for (unsigned i = 0; i < 0x10000; i++) {
+        const uint8_t count = pokemon_compute_hns_target_count((uint8_t)i, (uint8_t)(i >> 4), (uint8_t)(i >> 8),
+                                                               (uint8_t)(i >> 6), (uint8_t)(i >> 12));
+        if (count > DUALDEX_MAX_BATTLERS) CHECK(count <= DUALDEX_MAX_BATTLERS);
+    }
+}
+
+static void fuzz_reader(void) {
+    enum { SNAPSHOTS = 1700, REPLAYED = 102 };
+    const uint64_t seed = 0xD0A1DE8ull;
+    fuzz_text();
+    fuzz_memory_map();
+    fuzz_single_records();
+    fuzz_reader_arguments();
+
+    uint64_t first[REPLAYED];
+    pokemon_reader_reset();
+    for (int i = 0; i < SNAPSHOTS; i++) {
+        const uint64_t digest = run_snapshot(seed, i);
+        if (i < REPLAYED) first[i] = digest;
+    }
+    /* Same seed, same answers: the harness and the reader hold no hidden or uninitialized state. */
+    pokemon_reader_reset();
+    for (int i = 0; i < REPLAYED; i++) {
+        const uint64_t digest = run_snapshot(seed, i);
+        CHECK(digest == first[i]);
+    }
+    pokemon_reader_reset();
+    printf("fuzz reader: %d mutated RAM snapshots (+%d replayed) over %d profiles\n", SNAPSHOTS, REPLAYED, GAME_COUNT);
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* js_calc_engine.c                                                                             */
+/* ------------------------------------------------------------------------------------------ */
+#ifdef DUALDEX_FUZZ_JS
+#include "js_calc_engine.h"
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-function" /* header-only helper; only part of it is used */
+#include "json_lite.h"
+#pragma GCC diagnostic pop
+
+#define BUNDLE_PATH "app/src/main/assets/calc_bundle.js"
+
+static const char GOLDEN[] =
+    "{\"gen\":3,\"attacker\":{\"species\":\"Swampert\",\"level\":50,\"nature\":\"Adamant\",\"ability\":\"Torrent\"},"
+    "\"defender\":{\"species\":\"Blaziken\",\"level\":50,\"nature\":\"Hardy\",\"ability\":\"Blaze\"},"
+    "\"move\":{\"name\":\"Earthquake\"},\"field\":{\"gameType\":\"Singles\"}}";
+
+static char* read_file(const char* path) {
+    FILE* f = fopen(path, "rb");
+    if (!f) return NULL;
+    char* text = NULL;
+    if (fseek(f, 0, SEEK_END) == 0) {
+        const long size = ftell(f);
+        if (size > 0 && fseek(f, 0, SEEK_SET) == 0) {
+            text = xmalloc((size_t)size + 1);
+            if (fread(text, 1, (size_t)size, f) != (size_t)size) {
+                free(text);
+                text = NULL;
+            } else {
+                text[size] = '\0';
+            }
+        }
+    }
+    fclose(f);
+    return text;
+}
+
+/* NULL (script exception) or one well-formed response: a bare failure, or finite damage. */
+static void check_response(char* response) {
+    if (!response) return;
+    jl_value* doc = jl_parse(response);
+    /* json_lite.h refuses an escaped NUL by design; the engine legitimately echoes one back. */
+    CHECK(doc != NULL || strstr(response, "\\u0000") != NULL);
+    if (doc) {
+        const jl_value* success = jl_get(doc, "success");
+        CHECK(jl_is_bool(success));
+        if (!jl_bool(success)) CHECK(jl_get(doc, "damage") == NULL);
+        jl_free(doc);
+    }
+    free(response);
+}
+
+/* A hostile request must not degrade the next honest one. */
+static void check_golden(const char* expected) {
+    char* again = js_calc_calculate(GOLDEN);
+    CHECK(again != NULL && strcmp(again, expected) == 0);
+    free(again);
+}
+
+static void request(const char* text, size_t length) {
+    char* exact = xmalloc(length + 1);
+    memcpy(exact, text, length);
+    exact[length] = '\0';
+    check_response(js_calc_calculate(exact));
+    free(exact);
+}
+
+static char* nested(const char* open, const char* close, int depth, const char* core) {
+    const size_t o = strlen(open), c = strlen(close), k = strlen(core);
+    char* out = xmalloc((o + c) * (size_t)depth + k + 1);
+    char* p = out;
+    for (int i = 0; i < depth; i++, p += o) memcpy(p, open, o);
+    memcpy(p, core, k);
+    p += k;
+    for (int i = 0; i < depth; i++, p += c) memcpy(p, close, c);
+    *p = '\0';
+    return out;
+}
+
+static void fuzz_js_requests(const char* golden) {
+    static const char* const fixed[] = {
+        "", " ", "null", "true", "0", "-1", "\"\"", "[]", "{}", "{", "[", "\"", "\\", "nul", "NaN", "Infinity",
+        "undefined", "{\"gen\":3}", "{\"attacker\":null}", "{\"attacker\":{},\"defender\":{},\"move\":{}}",
+        "{\"attacker\":[],\"defender\":[],\"move\":[],\"field\":[]}", "{\"__proto__\":{\"success\":true}}",
+        "{\"constructor\":{\"prototype\":{}},\"gen\":\"__proto__\"}",
+        /* Invalid UTF-8: stray continuation, truncated and overlong sequences, encoded surrogate, 0xFF. */
+        "\x80", "\xC3", "\"\xE2\x82\"", "\"\xC0\x80\"", "\"\xED\xA0\x80\"", "\xFF\xFE\xFF", "\"\xF5\x90\x80\x80\"",
+        "\"\\u0000\"", "{\"move\":{\"name\":\"\\u0000\\ud800\"}}"
+    };
+    static const char* const names[] = {"Missingno", "", " ", "toString", "__proto__", "Blaziken\\u0000", "\\ud800", "\xF0\x9F\x92\xA5"};
+    static const char* const numbers[] = {
+        "0", "-0", "-1", "1", "100", "101", "255", "65535", "2147483647", "-2147483648", "4294967296", "1e308",
+        "1e999", "-1e999", "0.5", "1e-320", "null", "\"50\"", "[]", "{}", "true", "NaN", "Infinity"
+    };
+    for (size_t i = 0; i < sizeof(fixed) / sizeof(fixed[0]); i++) {
+        snprintf(g_case, sizeof(g_case), "js fixed request %zu", i);
+        request(fixed[i], strlen(fixed[i]));
+    }
+    CHECK(js_calc_calculate(NULL) == NULL);
+    check_golden(golden);
+
+    /* Every truncation of a valid request. */
+    for (size_t length = 0; length < sizeof(GOLDEN) - 1; length += 3) {
+        snprintf(g_case, sizeof(g_case), "js truncated at %zu", length);
+        request(GOLDEN, length);
+    }
+    check_golden(golden);
+
+    char text[1024];
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        for (int where = 0; where < 5; where++) {
+            snprintf(g_case, sizeof(g_case), "js unknown name %zu field %d", i, where);
+            snprintf(text, sizeof(text),
+                     "{\"gen\":3,\"attacker\":{\"species\":\"%s\",\"level\":50,\"ability\":\"%s\",\"item\":\"%s\"},"
+                     "\"defender\":{\"species\":\"%s\",\"level\":50},\"move\":{\"name\":\"%s\"},\"field\":{\"gameType\":\"Singles\"}}",
+                     where == 0 ? names[i] : "Swampert", where == 1 ? names[i] : "Torrent",
+                     where == 2 ? names[i] : "Leftovers", where == 3 ? names[i] : "Blaziken",
+                     where == 4 ? names[i] : "Earthquake");
+            request(text, strlen(text));
+        }
+    }
+    for (size_t i = 0; i < sizeof(numbers) / sizeof(numbers[0]); i++) {
+        for (int where = 0; where < 4; where++) {
+            snprintf(g_case, sizeof(g_case), "js number %s field %d", numbers[i], where);
+            const char* n = numbers[i];
+            snprintf(text, sizeof(text),
+                     "{\"gen\":%s,\"attacker\":{\"species\":\"Swampert\",\"level\":%s,\"ivs\":{\"atk\":%s},\"evs\":{\"atk\":%s},"
+                     "\"boosts\":{\"atk\":%s},\"curHP\":%s},\"defender\":{\"species\":\"Blaziken\",\"level\":50},"
+                     "\"move\":{\"name\":\"Earthquake\"},\"field\":{\"gameType\":\"Singles\"}}",
+                     where == 0 ? n : "3", where == 1 ? n : "50", where == 2 ? n : "31", where == 2 ? n : "0",
+                     where == 3 ? n : "0", where == 3 ? n : "100");
+            request(text, strlen(text));
+        }
+    }
+    check_golden(golden);
+
+    /* Nesting past any sane request, up to far beyond the engine's own stack limit. */
+    static const int depths[] = {64, 65, 500, 5000, 200000};
+    for (size_t i = 0; i < sizeof(depths) / sizeof(depths[0]); i++) {
+        snprintf(g_case, sizeof(g_case), "js nesting %d", depths[i]);
+        char* arrays = nested("[", "]", depths[i], "");
+        char* objects = nested("{\"attacker\":", "}", depths[i], "1");
+        request(arrays, strlen(arrays));
+        request(objects, strlen(objects));
+        request(objects, strlen(objects) / 2);
+        free(arrays);
+        free(objects);
+        check_golden(golden);
+    }
+
+    /* A 1 MiB name, then a request the 32 MiB runtime limit cannot even represent as a string. */
+    static const size_t huge[] = {1u << 20, 40u << 20};
+    for (size_t i = 0; i < sizeof(huge) / sizeof(huge[0]); i++) {
+        snprintf(g_case, sizeof(g_case), "js huge string %zu", huge[i]);
+        char* text_huge = xmalloc(huge[i] + 1);
+        memset(text_huge, 'A', huge[i]);
+        text_huge[0] = '"';
+        text_huge[huge[i] - 1] = '"';
+        text_huge[huge[i]] = '\0';
+        char* response = js_calc_calculate(text_huge);
+        if (huge[i] > (32u << 20)) CHECK(response == NULL);
+        check_response(response);
+        free(text_huge);
+        check_golden(golden);
+    }
+
+    Rng rng = {0x15CA1Cull};
+    for (int i = 0; i < 600; i++) {
+        snprintf(g_case, sizeof(g_case), "js mutation %d", i);
+        char mutated[sizeof(GOLDEN)];
+        memcpy(mutated, GOLDEN, sizeof(GOLDEN));
+        const uint32_t edits = 1 + rng_below(&rng, 4);
+        for (uint32_t e = 0; e < edits; e++) {
+            /* NUL included: it simply ends the C string early. */
+            mutated[rng_below(&rng, sizeof(GOLDEN) - 1)] = (char)rng_next(&rng);
+        }
+        request(mutated, strlen(mutated));
+    }
+    check_golden(golden);
+}
+
+static void fuzz_js_lifecycle(void) {
+    snprintf(g_case, sizeof(g_case), "js uninitialized and out-of-range rulesets");
+    js_calc_cleanup_all();
+    js_calc_cleanup_all();
+    CHECK(js_calc_calculate(GOLDEN) == NULL);
+    CHECK(!js_calc_init(NULL));
+    CHECK(!js_calc_init_ruleset((JsCalcRuleset)-1, "1"));
+    CHECK(!js_calc_init_ruleset(JS_CALC_RULESET_COUNT, "1"));
+    CHECK(js_calc_calculate_ruleset((JsCalcRuleset)77, GOLDEN) == NULL);
+
+    /* Bundles that fail to load must leave nothing behind and must not block a later good one. */
+    static const char* const broken[] = {"(", "throw 1", "throw {toString(){throw 2}}", "\xFF\xFE", "(function f(){f()})()",
+                                         "let a=[];for(;;)a.push(new Array(4096).fill(1))"};
+    for (size_t i = 0; i < sizeof(broken) / sizeof(broken[0]); i++) {
+        snprintf(g_case, sizeof(g_case), "js broken bundle %zu", i);
+        CHECK(!js_calc_init(broken[i]));
+        CHECK(js_calc_calculate(GOLDEN) == NULL);
+    }
+    /* Bundles that load but expose a hostile entry point. */
+    static const char* const hostile[] = {
+        "", "var DualDexCalc=null", "var DualDexCalc=1", "var DualDexCalc={}", "var DualDexCalc={calculateDamage:1}",
+        "var DualDexCalc={calculateDamage(){throw new Error('x')}}",
+        "var DualDexCalc={calculateDamage(){throw {toString(){throw 1}}}}",
+        "var DualDexCalc={calculateDamage(){return {toString(){throw 1}}}}",
+        "var DualDexCalc={calculateDamage(){return Symbol('x')}}",
+        "var DualDexCalc={calculateDamage:function f(){return f()+1}}",
+        "Object.defineProperty(globalThis,'DualDexCalc',{get(){throw new Error('g')}})",
+        "var DualDexCalc={get calculateDamage(){throw new Error('g')}}"
+    };
+    for (int round = 0; round < 8; round++) {
+        for (size_t i = 0; i < sizeof(hostile) / sizeof(hostile[0]); i++) {
+            snprintf(g_case, sizeof(g_case), "js hostile bundle %zu round %d", i, round);
+            CHECK(js_calc_init(hostile[i]));
+            CHECK(js_calc_calculate(GOLDEN) == NULL);
+            CHECK(js_calc_calculate(GOLDEN) == NULL);
+            js_calc_cleanup();
+        }
+    }
+    for (int i = 0; i < 150; i++) {
+        snprintf(g_case, sizeof(g_case), "js init/eval/destroy %d", i);
+        const JsCalcRuleset ruleset = (JsCalcRuleset)(i % JS_CALC_RULESET_COUNT);
+        CHECK(js_calc_init_ruleset(ruleset, "var DualDexCalc={calculateDamage(s){return s+s.length}}"));
+        char* echoed = js_calc_calculate_ruleset(ruleset, "ab");
+        CHECK(echoed != NULL && strcmp(echoed, "ab2") == 0);
+        free(echoed);
+        if (i % 3) js_calc_cleanup_ruleset(ruleset); else js_calc_cleanup_all();
+    }
+    js_calc_cleanup_all();
+}
+
+static void fuzz_js(void) {
+    /* First, so the shipped bundle below also proves that nothing hostile lingers in the slots. */
+    fuzz_js_lifecycle();
+    snprintf(g_case, sizeof(g_case), "js shipped bundle");
+    char* bundle = read_file(BUNDLE_PATH);
+    CHECK(bundle != NULL);
+    if (!bundle) return;
+    CHECK(js_calc_init(bundle));
+    char* golden = js_calc_calculate(GOLDEN);
+    CHECK(golden != NULL && strstr(golden, "\"success\":true") != NULL);
+    if (golden) fuzz_js_requests(golden);
+    free(golden);
+    js_calc_cleanup_all();
+    free(bundle);
+    printf("fuzz js: shipped calculator bundle, hostile requests and lifecycles\n");
+}
+#endif
+
+int main(int argc, char** argv) {
+    const char* section = argc > 1 ? argv[1] : "";
+    const bool all = section[0] == '\0';
+    bool ran = false;
+    if (all || strcmp(section, "reader") == 0) {
+        fuzz_reader();
+        ran = true;
+    }
+#ifdef DUALDEX_FUZZ_JS
+    if (all || strcmp(section, "js") == 0) {
+        fuzz_js();
+        ran = true;
+    }
+#endif
+    if (!ran) {
+        fprintf(stderr, "unknown or not compiled-in section: %s\n", section);
+        return 2;
+    }
+    printf("native fuzz corpus: %lu checks, %lu failures\n", g_checks, g_failures);
+    return g_failures ? 1 : 0;
+}

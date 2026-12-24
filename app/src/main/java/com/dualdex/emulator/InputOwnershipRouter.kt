@@ -32,7 +32,9 @@ class InputOwnershipRouter(
     private val shortcut: () -> CompanionToggleShortcut,
     private val onToggleCompanionOverlay: () -> Unit,
     private val onDismissModalOverlay: () -> Unit,
-    private val onDeviceDisconnected: () -> Unit
+    private val onDeviceDisconnected: () -> Unit,
+    /** B while no game exists to receive it: one level up inside the companion, never Android Back. */
+    private val onCompanionBack: () -> Unit = {}
 ) {
     private val consumedGameKeys = mutableSetOf<Long>()
     // Shortcuts, paused presses and keys already released by a lifecycle boundary.
@@ -93,7 +95,12 @@ class InputOwnershipRouter(
         if (!isGameInteractive()) {
             // Home owns traversal and activation. B must never synthesize Android Back.
             if (!backButton && ((game && !hasActiveRom()) || !input.handlesKey(keyCode))) return false
-            if (action == KeyEvent.ACTION_DOWN) swallowNextUpKeys.add(key)
+            // A focused text field or web page must not trap the controller inside the companion.
+            if (keyCode in NAVIGATION_KEYS && (modal || !hasActiveRom())) return false
+            if (action == KeyEvent.ACTION_DOWN) {
+                swallowNextUpKeys.add(key)
+                if (backButton && repeatCount == 0 && !hasActiveRom()) onCompanionBack()
+            }
             return true
         }
 
@@ -114,7 +121,9 @@ class InputOwnershipRouter(
         if (!InputManager.isGamepadMotion(action, source)) return false
         when (state) {
             InputOwnershipState.DIALOG, InputOwnershipState.MODAL_OVERLAY -> return false
-            InputOwnershipState.TEXT_ENTRY, InputOwnershipState.WEBVIEW -> if (!isGameInteractive()) return true
+            // Unhandled motion becomes the D-pad keys that onKey() lets through.
+            InputOwnershipState.TEXT_ENTRY, InputOwnershipState.WEBVIEW ->
+                if (!isGameInteractive()) return hasActiveRom() && !isModalSheetOpen()
             InputOwnershipState.GAME -> if (!isGameInteractive()) return hasActiveRom()
         }
         activeDevices.add(deviceId)
@@ -122,6 +131,12 @@ class InputOwnershipRouter(
     }
 
     companion object {
+        private val NAVIGATION_KEYS = setOf(
+            KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
+            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT,
+            KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_BUTTON_L1, KeyEvent.KEYCODE_BUTTON_R1
+        )
+
         fun isTrueGamepadEvent(keyCode: Int, source: Int): Boolean =
             InputManager.isExactSource(source, InputDevice.SOURCE_GAMEPAD) ||
                 InputManager.isExactSource(source, InputDevice.SOURCE_JOYSTICK) ||

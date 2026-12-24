@@ -256,6 +256,18 @@ object MapScreenPresenter {
     fun sectionReportedByTap(hit: RegionMapSection?): RegionMapSection? = hit
 
     /**
+     * The section [step] places from [current] in reading order, wrapping: how a controller or
+     * TalkBack user browses the canvas that touch users tap. Starts at either end with no selection.
+     */
+    fun adjacentSection(sections: List<RegionMapSection>, current: RegionMapSection?, step: Int): RegionMapSection? {
+        if (sections.isEmpty()) return null
+        val ordered = sections.sortedWith(compareBy({ it.gridY }, { it.gridX }, { it.id }))
+        val index = ordered.indexOfFirst { it.id == current?.id }
+        return if (index < 0) (if (step > 0) ordered.first() else ordered.last())
+        else ordered[Math.floorMod(index + step, ordered.size)]
+    }
+
+    /**
      * Centering the viewport on the player is a viewport gesture, **not** a browsing
      * gesture, so it reports no section at all.
      *

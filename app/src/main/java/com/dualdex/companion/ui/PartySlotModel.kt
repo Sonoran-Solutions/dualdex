@@ -82,6 +82,17 @@ object PartySlotModel {
         HpBarLevel.RED, HpBarLevel.EMPTY -> DualDexTheme.Color.danger
     }
 
+    /** Symbol counterpart of [hpColor], from the same bands. */
+    fun hpSeverity(hp: Int, maxHp: Int): SemanticBadges.HpSeverity = when {
+        maxHp <= 0 -> SemanticBadges.HpSeverity.UNKNOWN
+        else -> when (hpBarLevel(hp, maxHp)) {
+            HpBarLevel.GREEN -> SemanticBadges.HpSeverity.HEALTHY
+            HpBarLevel.YELLOW -> SemanticBadges.HpSeverity.CAUTION
+            HpBarLevel.RED -> SemanticBadges.HpSeverity.CRITICAL
+            HpBarLevel.EMPTY -> SemanticBadges.HpSeverity.FAINTED
+        }
+    }
+
     /**
      * Status badge text. Uses the same bit layout as the calculator's live read; fainted wins.
      * A non-zero condition matching no known bit shows "???" rather than looking healthy.
@@ -239,11 +250,12 @@ object PartySlotModel {
             }
         }
         return buildString {
-            append("$slot, ${state.name}, level ${state.level}, HP ${state.currentHp} of ${state.maxHp}")
+            append("$slot, ${state.name}, level ${state.level}, ")
+            append(AccessibilityHelpers.hpDescription(state.currentHp, state.maxHp))
             when (state.status) {
                 null -> Unit
                 "FNT" -> append(", fainted")
-                else -> append(", status ${state.status}")
+                else -> append(", ${AccessibilityHelpers.statusDescription(state.status)}")
             }
             if (state.isFallenNuzlocke) append(", fallen (Nuzlocke)")
             if (state.isActiveLead) append(", active lead")

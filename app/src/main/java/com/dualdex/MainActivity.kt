@@ -560,7 +560,8 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
             shortcut = { settingsManager.companionToggleShortcut },
             onToggleCompanionOverlay = ::toggleCompanion,
             onDismissModalOverlay = { setSheetOpen(false) },
-            onDeviceDisconnected = ::releaseAllEmulationInputs
+            onDeviceDisconnected = ::releaseAllEmulationInputs,
+            onCompanionBack = { activeCompanionScreen()?.handleControllerBack() }
         )
     }
 
@@ -810,10 +811,13 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         }
     }
 
+    private fun activeCompanionScreen(): CompanionScreenView? =
+        currentCompanionScreenView?.takeIf { adaptiveRoot?.localCompanionVisible == true }
+            ?: companionPresentation?.companionScreenView
+
     private val layeredBack = object : OnBackPressedCallback(true) {
         override fun handleOnBackPressed() {
-            val screen = currentCompanionScreenView?.takeIf { adaptiveRoot?.localCompanionVisible == true }
-                ?: companionPresentation?.companionScreenView
+            val screen = activeCompanionScreen()
             val action = BackNavigationPolicy.resolve(
                 // A Back forwarded by the presentation may arrive while the main dialog owns focus.
                 hasTransientPopup = exitDialog?.isShowing == true,

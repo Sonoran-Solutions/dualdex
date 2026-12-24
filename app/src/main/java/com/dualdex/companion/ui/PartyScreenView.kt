@@ -47,7 +47,7 @@ import kotlinx.coroutines.launch
 class PartyScreenView(
     context: Context,
     private val viewModel: CompanionViewModel
-) : LinearLayout(context) {
+) : LinearLayout(context), CompanionBackHandler {
 
     private data class StatHolder(val value: TextView, val detail: TextView)
 
@@ -97,6 +97,7 @@ class PartyScreenView(
     private val partyContent = LinearLayout(context).apply { orientation = VERTICAL }
     private val pcBoxes = PcBoxScreenView(context, viewModel).apply { visibility = View.GONE }
     private var showPcBoxes = false
+    private val modeControl: DualDexSegmentedControl
     private val nuzlockeContainer: LinearLayout
     private val nuzlockeToggleBtn: TextView
     private val nuzlockeAreaPill: TextView
@@ -126,6 +127,27 @@ class PartyScreenView(
     private var detailPage = 0
     private var viewScope: CoroutineScope? = null
 
+    override val hasBackStep: Boolean get() = showPcBoxes
+
+    /** PC box detail → box grid → party. */
+    override fun stepBack() {
+        if (pcBoxes.hasBackStep) {
+            pcBoxes.stepBack()
+        } else {
+            modeControl.setSelectedIndex(0)
+            showPcBoxes(false)
+            modeControl.getChildAt(0).requestFocus()
+        }
+    }
+
+    private fun showPcBoxes(show: Boolean) {
+        if (show == showPcBoxes) return
+        showPcBoxes = show
+        partyContent.visibility = if (show) View.GONE else View.VISIBLE
+        pcBoxes.visibility = if (show) View.VISIBLE else View.GONE
+        if (show) pcBoxes.open()
+    }
+
     init {
         orientation = VERTICAL
         setBackgroundColor(DualDexTheme.Color.background)
@@ -136,16 +158,11 @@ class PartyScreenView(
             .getOrNull()
             ?.let { dir -> viewModel.attachNuzlockeStore(NuzlockeStore(File(dir, "nuzlocke"))) }
 
+        modeControl = DualDexComponents.segmentedControl(context, listOf("Party", "PC Boxes")) { index ->
+            showPcBoxes(index == 1)
+        }
         addView(
-            DualDexComponents.segmentedControl(context, listOf("Party", "PC Boxes")) { index ->
-                val show = index == 1
-                if (show != showPcBoxes) {
-                    showPcBoxes = show
-                    partyContent.visibility = if (show) View.GONE else View.VISIBLE
-                    pcBoxes.visibility = if (show) View.VISIBLE else View.GONE
-                    if (show) pcBoxes.open()
-                }
-            },
+            modeControl,
             LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
                 setMargins(pad, pad, pad, tight)
             }
@@ -1046,12 +1063,11 @@ class PartyScreenView(
 
         // Same band authority as the pixel slot (Gen 3 quantised), not the raw-ratio colour.
         val hpColor = PartySlotModel.hpColor(mon.currentHp, mon.maxHp)
-        holder.hpLabel.text = "${mon.currentHp}/${mon.maxHp}"
-        holder.hpLabel.contentDescription = when {
-            mon.isEgg -> "No HP, Egg"
-            mon.maxHp <= 0 -> "HP unavailable"
-            else -> "HP ${mon.currentHp} of ${mon.maxHp}"
-        }
+        holder.hpLabel.text = SemanticBadges.hpText(
+            mon.currentHp, mon.maxHp, PartySlotModel.hpSeverity(mon.currentHp, mon.maxHp)
+        )
+        holder.hpLabel.contentDescription =
+            if (mon.isEgg) "No HP, Egg" else AccessibilityHelpers.hpDescription(mon.currentHp, mon.maxHp)
         holder.hpLabel.setTextColor(hpColor)
         holder.hpMeter.setHp(mon.currentHp, mon.maxHp)
         holder.expLabel.text = if (mon.isEgg) "" else "EXP ${formatExp(mon.experience)}"

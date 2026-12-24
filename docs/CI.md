@@ -47,6 +47,10 @@ python3 -m unittest discover -s tools/ci -p 'test_classify_changes.py' -v
 # Install actionlint separately if needed; it validates YAML and Actions expressions.
 actionlint .github/workflows/ci.yml
 git diff --check
+# Static accessibility invariants of the companion UI, plus the checker's own tests:
+./ci.sh a11y-check
+# Host-native suites and the fuzz corpus under ASan, UBSan and LeakSanitizer (see below):
+./ci.sh sanitize-all
 ./ci.sh test
 ./ci.sh build
 # Equivalent complete test/build contract:
@@ -54,6 +58,17 @@ git diff --check
 # Independent pinned-source gate (needs the upstream checkout and ARM/newlib tools):
 HNS_UPSTREAM_DIR=/path/to/pokehns-expansion ./ci.sh source-check
 ```
+
+`a11y-check` needs only Python and also runs first in `test` and `all`. It is a lexical check
+of `companion/ui`: click handlers on views without their own text need a `contentDescription`,
+the shared control factories keep 48 dp, titles are headings, and no clickable view is hidden
+from TalkBack. It does not replace a TalkBack pass on a device.
+
+`sanitize-all` rebuilds the host-native test binaries and QuickJS with
+`-fsanitize=address,undefined -fno-sanitize-recover=all` and leak detection, then runs them all.
+It is not part of `test`, which runs the same deterministic, ROM-free fuzz corpus
+(`native/tests/test_native_fuzz_corpus.c`) without sanitizers. Run it after changing
+`native/src` or `native/include`.
 
 Use the JDK 17 / Android SDK, NDK and CMake prerequisites in `AGENTS.md`.
 The source checkout must be the workflow's pinned revision; the canonical script

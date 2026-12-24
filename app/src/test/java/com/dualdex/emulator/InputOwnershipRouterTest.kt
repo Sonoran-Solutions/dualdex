@@ -20,9 +20,10 @@ class InputOwnershipRouterTest {
     private var toggles = 0
     private var dismissals = 0
     private var releases = 0
+    private var companionBacks = 0
     private val router = InputOwnershipRouter(
         input, { interactive }, { activeRom }, { sheetOpen }, { shortcut },
-        { toggles++ }, { dismissals++ }, ::release
+        { toggles++ }, { dismissals++ }, ::release, { companionBacks++ }
     )
 
     private fun release() {
@@ -164,6 +165,54 @@ class InputOwnershipRouterTest {
         assertTrue(key(GAME, KEYCODE_BUTTON_R2, ACTION_UP))
         interactive = true
         assertTrue(key(DIALOG, KEYCODE_BUTTON_B, ACTION_UP))
+        assertEquals(0, input.getCurrentMask())
+    }
+
+    @Test fun companionBackFiresOncePerPressAndOnlyWithoutAGame() {
+        interactive = false
+        activeRom = false
+        for ((count, state) in listOf(GAME, TEXT_ENTRY, WEBVIEW).withIndex()) {
+            assertTrue(key(state, KEYCODE_BUTTON_B))
+            assertTrue(key(state, KEYCODE_BUTTON_B, repeat = 1))
+            assertTrue(key(state, KEYCODE_BUTTON_B, ACTION_UP))
+            assertEquals(count + 1, companionBacks)
+        }
+        // A paused game and a running game both keep B away from the companion.
+        activeRom = true
+        assertTrue(key(GAME, KEYCODE_BUTTON_B))
+        assertTrue(key(GAME, KEYCODE_BUTTON_B, ACTION_UP))
+        interactive = true
+        assertTrue(key(GAME, KEYCODE_BUTTON_B))
+        assertEquals(InputManager.BTN_B, input.getCurrentMask())
+        assertTrue(key(GAME, KEYCODE_BUTTON_B, ACTION_UP))
+        assertEquals(3, companionBacks)
+        assertEquals(0, dismissals)
+    }
+
+    @Test fun editorsNeverTrapTheControllerInsideTheCompanion() {
+        val keys = listOf(
+            KEYCODE_DPAD_UP, KEYCODE_DPAD_DOWN, KEYCODE_DPAD_LEFT, KEYCODE_DPAD_RIGHT,
+            KEYCODE_BUTTON_A, KEYCODE_BUTTON_L1, KEYCODE_BUTTON_R1
+        )
+        fun motionConsumed(state: InputOwnershipState) =
+            router.onMotion(state, 1, MotionEvent.ACTION_MOVE, InputDevice.SOURCE_JOYSTICK) {
+                error("Companion motion reached the game")
+            }
+        interactive = false
+        for ((rom, sheet, traverses) in listOf(
+            Triple(false, false, true), Triple(true, true, true), Triple(true, false, false)
+        )) {
+            activeRom = rom
+            sheetOpen = sheet
+            for (state in listOf(TEXT_ENTRY, WEBVIEW)) {
+                for (code in keys) {
+                    assertEquals("$state $code rom=$rom sheet=$sheet", !traverses,
+                        key(state, code, source = InputDevice.SOURCE_GAMEPAD))
+                    key(state, code, ACTION_UP, source = InputDevice.SOURCE_GAMEPAD)
+                }
+                assertEquals(!traverses, motionConsumed(state))
+            }
+        }
         assertEquals(0, input.getCurrentMask())
     }
 

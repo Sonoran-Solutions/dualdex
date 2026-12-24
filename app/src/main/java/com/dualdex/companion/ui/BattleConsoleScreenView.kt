@@ -74,7 +74,7 @@ class BattleConsoleScreenView(
     context: Context,
     private val viewModel: CompanionViewModel,
     private val onOpenCalculatorRequested: (() -> Unit)? = null
-) : LinearLayout(context) {
+) : LinearLayout(context), CompanionBackHandler {
 
     private var doublesTargetsKey = emptyList<Int>()
     private val doublesTargetSelector = ChipFlowLayout(
@@ -174,7 +174,9 @@ class BattleConsoleScreenView(
     private lateinit var speedBannerDetail: TextView
     private val readOnlyNoticeView: LinearLayout
     private val readOnlyNoticeText: TextView
+    private val readOnlyNotice: LiveText
     private val actionFeedbackText: TextView
+    private val actionFeedback: LiveText
     private val moveHolders = ArrayList<MoveTileHolder>(4)
     // Inline long-press details. The companion screen is a presentation window, which cannot
     // host a Dialog (Window type mismatch crash), so details render in the view hierarchy.
@@ -339,6 +341,7 @@ class BattleConsoleScreenView(
             textSize = DualDexTheme.Type.meta
             typeface = Typeface.DEFAULT_BOLD
         }
+        readOnlyNotice = LiveText(readOnlyNoticeText)
         readOnlyNoticeView.addView(readOnlyNoticeText)
         liveBattleContainer.addView(readOnlyNoticeView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = context.dp(DualDexTheme.Spacing.standard)
@@ -353,6 +356,7 @@ class BattleConsoleScreenView(
             visibility = View.GONE
             setPadding(0, 0, 0, context.dp(DualDexTheme.Spacing.compact))
         }
+        actionFeedback = LiveText(actionFeedbackText)
         liveBattleContainer.addView(actionFeedbackText)
 
         // Moves Section
@@ -387,10 +391,12 @@ class BattleConsoleScreenView(
             )
             visibility = View.GONE
             isClickable = true
-            setOnClickListener {
-                moveDetailsSlot = null
-                visibility = View.GONE
-            }
+            // Named by its own text, which is the content the user opened it for.
+            isFocusable = true
+            isFocusableInTouchMode = false
+            AccessibilityHelpers.ensureMinTouchTarget(this)
+            DualDexComponents.applyFocusRing(this)
+            setOnClickListener { stepBack() }
         }
         liveBattleContainer.addView(moveDetailsPanel, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = context.dp(DualDexTheme.Spacing.compact)
@@ -774,6 +780,8 @@ class BattleConsoleScreenView(
             setPadding(0, context.dp(2), 0, 0)
         }
         val hpTextView = TextView(context).apply {
+            // The bar beside it speaks the same value in full words.
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             setTextColor(DualDexTheme.Color.textSecondary)
             textSize = DualDexTheme.Type.compact
         }
@@ -874,6 +882,7 @@ class BattleConsoleScreenView(
         infoRow.addView(effectivenessView, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         content.addView(infoRow)
 
+        DualDexComponents.applyFocusRing(root)
         return MoveTileHolder(root, content, placeholderView, nameView, typeBadgeContainer, ppView, damageView, effectivenessView)
     }
 
@@ -961,6 +970,8 @@ class BattleConsoleScreenView(
         hpRow.addView(hpBar, LayoutParams(context.dp(80), context.dp(4)))
 
         val hpTextView = TextView(context).apply {
+            // The bar beside it speaks the same value in full words.
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             setTextColor(DualDexTheme.Color.textSecondary)
             textSize = DualDexTheme.Type.compact
             setPadding(context.dp(DualDexTheme.Spacing.compact), 0, 0, 0)
@@ -1247,15 +1258,26 @@ class BattleConsoleScreenView(
         }
     }
 
+    override val hasBackStep: Boolean get() = moveDetailsPanel.visibility == View.VISIBLE
+
+    /** Closes the move details and returns to the tile they belong to. */
+    override fun stepBack() {
+        val origin = moveDetailsSlot?.let(moveHolders::getOrNull)
+        moveDetailsSlot = null
+        moveDetailsPanel.visibility = View.GONE
+        origin?.root?.requestFocus()
+    }
+
     private fun showFeedback(msg: String, durationMs: Long = 2500L) {
         actionFeedbackMessage = msg
-        actionFeedbackText.text = msg
+        actionFeedback.set(msg)
         actionFeedbackText.visibility = View.VISIBLE
 
         actionFeedbackResetJob?.cancel()
         actionFeedbackResetJob = viewScope?.launch {
             delay(durationMs)
             actionFeedbackMessage = null
+            actionFeedback.clear()
             actionFeedbackText.visibility = View.GONE
         }
     }
@@ -1390,40 +1412,37 @@ class BattleConsoleScreenView(
             when {
                 vanillaSupported -> when {
                     hardcoreBlocked -> {
-                        readOnlyNoticeText.text =
-                            "Read-only: touch battle controls are disabled in RetroAchievements Hardcore mode."
+                        readOnlyNotice.set("Read-only: touch battle controls are disabled in RetroAchievements Hardcore mode.")
                         readOnlyNoticeView.visibility = View.VISIBLE
                     }
                     !viewModel.isInteractiveBattleControlsEnabled.value -> {
-                        readOnlyNoticeText.text = "Read-only: touch battle controls are disabled in Settings."
+                        readOnlyNotice.set("Read-only: touch battle controls are disabled in Settings.")
                         readOnlyNoticeView.visibility = View.VISIBLE
                     }
                     uiSnap.playerBattlerCount != 1 -> {
-                        readOnlyNoticeText.text = "Read-only: touch battle controls require a verified singles battle."
+                        readOnlyNotice.set("Read-only: touch battle controls require a verified singles battle.")
                         readOnlyNoticeView.visibility = View.VISIBLE
                     }
                     uiSnap.state != BattleUiState.COMMAND_MENU && uiSnap.state != BattleUiState.MOVE_MENU -> {
-                        readOnlyNoticeText.text = "Read-only: waiting for battle command or move menu."
+                        readOnlyNotice.set("Read-only: waiting for battle command or move menu.")
                         readOnlyNoticeView.visibility = View.VISIBLE
                     }
                     opponentNotice != null -> {
-                        readOnlyNoticeText.text = opponentNotice
+                        readOnlyNotice.set(opponentNotice)
                         readOnlyNoticeView.visibility = View.VISIBLE
                     }
                     else -> readOnlyNoticeView.visibility = View.GONE
                 }
                 hardcoreBlocked && BattleInteractionPolicy.isInteractiveVerified(profile, runtimeTrust) -> {
-                    readOnlyNoticeText.text =
-                        "Read-only: interactive battle controls are disabled in RetroAchievements Hardcore mode."
+                    readOnlyNotice.set("Read-only: interactive battle controls are disabled in RetroAchievements Hardcore mode.")
                     readOnlyNoticeView.visibility = View.VISIBLE
                 }
                 !uiSnap.inputSafe -> {
-                    readOnlyNoticeText.text = uiSnap.readOnlyReason
-                        ?: "Read-only: interactive battle controls are unavailable."
+                    readOnlyNotice.set(uiSnap.readOnlyReason ?: "Read-only: interactive battle controls are unavailable.")
                     readOnlyNoticeView.visibility = View.VISIBLE
                 }
                 opponentNotice != null -> {
-                    readOnlyNoticeText.text = opponentNotice
+                    readOnlyNotice.set(opponentNotice)
                     readOnlyNoticeView.visibility = View.VISIBLE
                 }
                 else -> readOnlyNoticeView.visibility = View.GONE
@@ -1561,12 +1580,13 @@ class BattleConsoleScreenView(
         }
 
         DualDexComponents.updateHpBar(holder.hpBar, summary.currentHp, summary.maxHp)
-        holder.hpTextView.text = "${summary.currentHp}/${summary.maxHp}"
+        holder.hpTextView.text = SemanticBadges.hpText(summary.currentHp, summary.maxHp)
 
         // Status condition
         val statusCondition = StatusConditionDecoder.decode(mon?.statusCondition ?: 0L)
         if (statusCondition != StatusCondition.HEALTHY && statusCondition != StatusCondition.UNKNOWN) {
             holder.statusBadge.text = statusCondition.displayName
+            holder.statusBadge.contentDescription = "Status: ${statusCondition.displayName}"
             val isSevere = statusCondition == StatusCondition.BAD_POISON || statusCondition == StatusCondition.FREEZE
             val color = if (isSevere) DualDexTheme.Color.danger else DualDexTheme.Color.warning
             holder.statusBadge.setTextColor(color)
@@ -1712,7 +1732,8 @@ class BattleConsoleScreenView(
                 // setOnClickListener() re-enables clickable, so clear it afterwards.
                 holder.root.setOnClickListener(null)
                 holder.root.isClickable = false
-                holder.root.isFocusable = false
+                // Long-press details stay available, so the controller must still reach the tile.
+                holder.root.isFocusable = true
             }
         }
 
@@ -1752,11 +1773,12 @@ class BattleConsoleScreenView(
             holder.nameView.text = mon.nickname.trim().ifEmpty { "Mon #${slot + 1}" }
             holder.levelView.text = "Lv. ${mon.level}"
             DualDexComponents.updateHpBar(holder.hpBar, mon.currentHp, mon.maxHp)
-            holder.hpTextView.text = "${mon.currentHp}/${mon.maxHp}"
+            holder.hpTextView.text = SemanticBadges.hpText(mon.currentHp, mon.maxHp)
 
             val statusCondition = StatusConditionDecoder.decode(mon.statusCondition)
             if (statusCondition != StatusCondition.HEALTHY && statusCondition != StatusCondition.UNKNOWN) {
                 holder.statusBadge.text = statusCondition.displayName
+            holder.statusBadge.contentDescription = "Status: ${statusCondition.displayName}"
                 holder.statusBadge.setTextColor(DualDexTheme.Color.warning)
                 holder.statusBadge.visibility = View.VISIBLE
             } else {
@@ -1769,6 +1791,7 @@ class BattleConsoleScreenView(
             when {
                 isActive -> {
                     holder.actionWidget.text = "Active"
+                    holder.actionWidget.contentDescription = null
                     holder.actionWidget.setTextColor(DualDexTheme.Color.accent)
                     holder.actionWidget.background = DualDexComponents.roundedDrawable(context, DualDexTheme.Color.surfaceSelected, DualDexTheme.Radius.control)
                     holder.actionWidget.isClickable = false
@@ -1776,6 +1799,7 @@ class BattleConsoleScreenView(
                 }
                 isFainted -> {
                     holder.actionWidget.text = "Fainted"
+                    holder.actionWidget.contentDescription = null
                     holder.actionWidget.setTextColor(DualDexTheme.Color.danger)
                     holder.actionWidget.background = DualDexComponents.roundedDrawable(context, DualDexTheme.Color.surfaceDisabled, DualDexTheme.Radius.control)
                     holder.actionWidget.isClickable = false
@@ -1783,6 +1807,7 @@ class BattleConsoleScreenView(
                 }
                 inBattle && uiSnap.inputSafe && uiSnap.capabilities.switchPokemon -> {
                     holder.actionWidget.text = "Switch In"
+                    holder.actionWidget.contentDescription = "Switch in ${holder.nameView.text}"
                     holder.actionWidget.setTextColor(DualDexTheme.Color.textPrimary)
                     holder.actionWidget.background = DualDexComponents.controlBackground(context, DualDexButtonStyle.SECONDARY, selected = false)
                     holder.actionWidget.isClickable = true
@@ -1810,6 +1835,7 @@ class BattleConsoleScreenView(
                 }
                 inBattle && viewModel.isVanillaSwitchEligible(uiSnap) -> {
                     holder.actionWidget.text = "Switch In"
+                    holder.actionWidget.contentDescription = "Switch in ${holder.nameView.text}"
                     holder.actionWidget.setTextColor(DualDexTheme.Color.textPrimary)
                     holder.actionWidget.background = DualDexComponents.controlBackground(context, DualDexButtonStyle.SECONDARY, selected = false)
                     holder.actionWidget.isClickable = true
@@ -1827,6 +1853,7 @@ class BattleConsoleScreenView(
                 }
                 else -> {
                     holder.actionWidget.text = "In Party"
+                    holder.actionWidget.contentDescription = null
                     holder.actionWidget.setTextColor(DualDexTheme.Color.textSecondary)
                     holder.actionWidget.background = DualDexComponents.roundedDrawable(context, DualDexTheme.Color.surfaceDisabled, DualDexTheme.Radius.control)
                     holder.actionWidget.isClickable = false

@@ -177,7 +177,7 @@ class SaveStateScreenView(
     private val onExportSaveRequested: (() -> Unit)? = null,
     private val onChooseSavesFolderRequested: (() -> Unit)? = null,
     private val onBackupAllSavesRequested: (() -> Unit)? = null
-) : LinearLayout(context) {
+) : LinearLayout(context), CompanionBackHandler {
 
     private sealed class SharePendingConfirmation {
         data object StopSharing : SharePendingConfirmation()
@@ -1084,6 +1084,15 @@ class SaveStateScreenView(
         renderBusyState()
     }
 
+    override val hasBackStep: Boolean get() = slotOverwriteState.pending != null
+
+    override fun stepBack() = cancelSlotOverwrite()
+
+    private fun cancelSlotOverwrite() {
+        slotOverwriteState.cancel()
+        getRomIdentity()?.let { renderSlots(cachedSlots, cachedThumbs, it, viewModel.activeProfile.value) }
+    }
+
     private fun slotOverwriteConfirmCard(
         pending: PendingSlotOverwrite,
         identity: RomIdentity
@@ -1120,8 +1129,7 @@ class SaveStateScreenView(
         busyDependentButtons += confirmBtn to true
 
         val cancelBtn = DualDexComponents.secondaryButton(context, "Cancel") {
-            slotOverwriteState.cancel()
-            renderSlots(cachedSlots, cachedThumbs, identity, viewModel.activeProfile.value)
+            cancelSlotOverwrite()
         }
         busyDependentButtons += cancelBtn to true
         addView(actionStrips.strip(confirmBtn, cancelBtn))
@@ -1178,8 +1186,6 @@ class SaveStateScreenView(
 
         if (slot.exists) {
             val mayLoad = viewModel.coreCoordinator.raHardcorePolicy.mayLoadSaveState
-            isClickable = mayLoad
-            isFocusable = mayLoad
             setOnClickListener {
                 if (isBusy) return@setOnClickListener
                 if (!viewModel.coreCoordinator.raHardcorePolicy.mayLoadSaveState) {
@@ -1198,6 +1204,12 @@ class SaveStateScreenView(
                     saveStateManager.loadSlotDetailed(identity, slot.slotIndex, profile.name, profile.id)
                 }
             }
+            AccessibilityHelpers.makeControl(
+                this, "${if (mayLoad) "Load slot" else "Slot"} ${slot.slotIndex}, saved ${slot.formattedDate}"
+            )
+            // setOnClickListener() and makeControl() both enable the tile, so gate it afterwards.
+            isClickable = mayLoad
+            isFocusable = mayLoad
         }
 
         val saveBtn = DualDexComponents.secondaryButton(context, "SAVE") {
@@ -1222,6 +1234,7 @@ class SaveStateScreenView(
                 }
             }
         }
+        saveBtn.contentDescription = "Save to slot ${slot.slotIndex}"
         busyDependentButtons += saveBtn to true
         addView(saveBtn, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             topMargin = context.dp(DualDexTheme.Spacing.tight)

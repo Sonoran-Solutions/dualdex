@@ -210,7 +210,10 @@ class CheatsScreenView(
                 gravity = Gravity.CENTER_VERTICAL
                 minimumHeight = context.dp(DualDexTheme.Spacing.touchTarget)
                 isClickable = true
-                isFocusable = true
+                AccessibilityHelpers.makeControl(
+                    this,
+                    "${cheat.name}, ${if (cheat.enabled) "enabled" else "off"}, details ${if (isExpanded) "expanded" else "collapsed"}"
+                )
                 setOnClickListener {
                     if (isExpanded) expandedCheatIds.remove(cheat.id) else expandedCheatIds.add(cheat.id)
                     refreshUI()

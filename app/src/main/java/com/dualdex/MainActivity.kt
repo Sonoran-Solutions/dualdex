@@ -495,8 +495,12 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
     }
 
     private fun onChronicleDocumentPicked(format: com.dualdex.chronicle.ChronicleExportFormat, uri: Uri?) {
-        val pending = viewModel.chronicleExport.take(format)
-        if (uri == null) return
+        val transfer = viewModel.chronicleExport
+        val pending = transfer.take(format)
+        if (uri == null) {
+            pending?.let(transfer::cancel)
+            return
+        }
         // Application-scoped on purpose: the write may outlive this activity.
         val app = applicationContext
         if (pending == null) {
@@ -505,7 +509,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         }
         val resolver = app.contentResolver
         session.sessionScope.launch {
-            val written = com.dualdex.chronicle.ChronicleExportTransfer.write(pending) { resolver.openOutputStream(uri, "wt") }
+            val written = transfer.write(pending) { resolver.openOutputStream(uri, "wt") }
             withContext(Dispatchers.Main) {
                 val message = if (written) {
                     "Run summary exported as ${format.label}."

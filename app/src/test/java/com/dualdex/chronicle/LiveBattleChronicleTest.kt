@@ -2,6 +2,7 @@ package com.dualdex.chronicle
 
 import com.dualdex.battle.ActiveEnemyResolution
 import com.dualdex.battle.ActiveEnemyState
+import com.dualdex.battle.BattlePresence
 import com.dualdex.battle.BattleUiState
 import com.dualdex.battle.StatStages
 import com.dualdex.chronicle.BattleChronicleEvent.DamageDelta
@@ -24,6 +25,8 @@ import com.dualdex.romhack.RomCompatibility
 import com.dualdex.romhack.RomHackProfile
 import com.dualdex.state.SnapshotInvalidationReason
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -57,15 +60,18 @@ class LiveBattleChronicleTest {
         foeStages: StatStages? = null
     ) = feed.onTick(
         LiveBattleObservation(
-            inBattle = true, outOfBattleConfirmed = false, party = party, enemyParty = foes,
+            inBattle = true, presence = BattlePresence.OBSERVED, party = party, enemyParty = foes,
             playerSlots = playerSlots, foeSlots = foeSlots, playerStages = playerStages, foeStages = foeStages,
             battleKind = kind, uiState = ui
         )
     )
 
-    private fun overworld(party: List<ParsedPokemon>?) = feed.onTick(
+    private fun overworld(
+        party: List<ParsedPokemon>?,
+        presence: BattlePresence = BattlePresence.NOT_OBSERVED
+    ) = feed.onTick(
         LiveBattleObservation(
-            inBattle = false, outOfBattleConfirmed = true, party = party, enemyParty = null,
+            inBattle = false, presence = presence, party = party, enemyParty = null,
             playerSlots = listOf(null), foeSlots = listOf(null)
         )
     )
@@ -96,6 +102,28 @@ class LiveBattleChronicleTest {
         fight(listOf(caught.copy(pid = 8L)), party = listOf(lead, caught), foeSlots = listOf(0))
         overworld(listOf(lead, caught))
         assertEquals(ChronicleBattleOutcome.INTERRUPTED, battles().last().outcome)
+    }
+
+    @Test
+    fun onlyAConfirmedOverworldPollResolvesAnExit() {
+        val withCatch = listOf(lead, zubat.copy(pid = 9L))
+        fun wildBattleLeftUnread() {
+            feed.clear()
+            overworld(listOf(lead))
+            fight(kind = NuzlockeBattleKind.WILD_SINGLE)
+            overworld(party = null)
+        }
+        for (party in listOf(listOf(lead), withCatch)) {
+            wildBattleLeftUnread()
+            overworld(party, BattlePresence.OBSERVED)
+            assertEquals(ChronicleBattleOutcome.INTERRUPTED, battles().single().outcome)
+        }
+
+        wildBattleLeftUnread()
+        overworld(withCatch, BattlePresence.UNKNOWN)
+        assertNull("an unreadable probe confirms nothing", battles().single().outcome)
+        overworld(withCatch)
+        assertEquals(ChronicleBattleOutcome.CAUGHT, battles().single().outcome)
     }
 
     @Test
@@ -155,7 +183,12 @@ class LiveBattleChronicleTest {
     private val hnsSha = "edf76ecf2a1c23a65c62ab63b1c0e775965978c81baeed20e249e96b3417679b"
     private val sparky = partyMon(25, nickname = "Sparky")
     private val trainerFlags = 0x0C
+    private val wildFlags = 0x04
     private var runs = 0
+
+    private data class ReserveCase(
+        val gameId: Int, val romSha: String, val flags: Int, val kind: ChronicleBattleKind, val encounters: Int
+    )
 
     private inner class LiveGame(gameId: Int, romSha: String) {
         var party: Array<ParsedPokemon>? = arrayOf(sparky)
@@ -165,6 +198,8 @@ class LiveBattleChronicleTest {
         var location: PlayerLocation? = PlayerLocation(0, 16, 0, 5, 5, 5, 5, 0, 0, isIndoors = false, isValid = true)
         var stages = IntArray(7)
         var battlers: List<HnsBattlerRuntimeState> = emptyList()
+        var flags = trainerFlags
+        var battlersCount = 2
 
         private val core = object : LibretroCoreCoordinator(object : LibretroCoreBridge {
             override fun loadRom(romPath: String) = true
@@ -184,8 +219,8 @@ class LiveBattleChronicleTest {
             override fun readHnsBattlers(gameId: Int) = battlers
             override fun readPlayerLocation(gameId: Int) = location
             override fun readGbaMemory(address: Int, length: Int): ByteArray? = when (address) {
-                0x020000AC -> byteArrayOf(trainerFlags.toByte(), 0, 0, 0)
-                0x020000B0 -> byteArrayOf(2)
+                0x020000AC -> byteArrayOf(flags.toByte(), 0, 0, 0)
+                0x020000B0 -> byteArrayOf(battlersCount.toByte())
                 else -> null
             }
         }
@@ -220,6 +255,7 @@ class LiveBattleChronicleTest {
             tick(2)
         }
 
+        fun exports() = report().let { report -> ChronicleExportFormat.values().map { ChronicleExporter.export(report, it) } }
         fun report() = vm.chronicleSource()!!.report(isChampion = false)
         fun battles() = report().battles
     }
@@ -227,22 +263,29 @@ class LiveBattleChronicleTest {
     @Test
     fun exportsAreIdenticalWhateverTheFoeHasInReserve() {
         val reserves = (1..5).map { partyMon(74, pid = 100L + it) }
-        fun exports(gameId: Int, romSha: String, bench: List<ParsedPokemon>): Pair<ChronicleBattleKind, List<String>> {
+        fun play(gameId: Int, romSha: String, flags: Int, bench: List<ParsedPokemon>): Pair<RunChronicleReport, List<String>> {
             val game = LiveGame(gameId, romSha)
+            game.flags = flags
             game.enterBattle(zubat, *bench.toTypedArray())
             game.enterBattle(zubat.copy(currentHp = 5), *bench.toTypedArray())
             game.leaveBattle()
-            val report = game.report()
-            return report.battles.single().start.kind to ChronicleExportFormat.values().map { ChronicleExporter.export(report, it) }
+            return game.report() to game.exports()
         }
+        val other = "b".repeat(64)
         val games = listOf(
-            Triple(8, hnsSha, ChronicleBattleKind.TRAINER), // verified battle-type flags
-            Triple(3, "b".repeat(64), ChronicleBattleKind.UNKNOWN) // no verified way to tell
+            // Verified battle-type flags: only a wild battle is an encounter.
+            ReserveCase(8, hnsSha, wildFlags, ChronicleBattleKind.WILD, encounters = 1),
+            ReserveCase(8, hnsSha, trainerFlags, ChronicleBattleKind.TRAINER, encounters = 0),
+            // No verified way to tell.
+            ReserveCase(3, other, wildFlags, ChronicleBattleKind.UNKNOWN, encounters = 0)
         )
-        for ((gameId, romSha, kind) in games) {
-            val alone = exports(gameId, romSha, emptyList())
-            assertEquals(kind, alone.first)
-            for (size in 1..5) assertEquals("game $gameId, $size reserves", alone, exports(gameId, romSha, reserves.take(size)))
+        for (case in games) {
+            val (report, alone) = play(case.gameId, case.romSha, case.flags, emptyList())
+            assertEquals(case.kind, report.battles.single().start.kind)
+            assertEquals("$case", case.encounters, report.encounters.size)
+            for (size in 1..5) {
+                assertEquals("$case, $size reserves", alone, play(case.gameId, case.romSha, case.flags, reserves.take(size)).second)
+            }
         }
     }
 
@@ -275,6 +318,28 @@ class LiveBattleChronicleTest {
         val battles = game.battles()
         assertEquals(listOf(ChronicleBattleOutcome.INTERRUPTED, null), battles.map { it.outcome })
         assertEquals(1, battles.last().events.size)
+    }
+
+    @Test
+    fun theFirstPollOfTheNextBattleDoesNotResolveThePreviousOne() {
+        val game = LiveGame(8, hnsSha)
+        game.flags = wildFlags
+        game.enterBattle(zubat)
+        game.party = null
+        game.leaveBattle()
+
+        // One poll sees the next battle and the party again, before the battle state is debounced.
+        game.party = arrayOf(sparky)
+        game.enemies = arrayOf(zubat.copy(pid = 7L))
+        game.presence = 1
+        game.tick()
+        assertFalse(game.vm.isInBattle.value)
+        assertEquals(ChronicleBattleOutcome.INTERRUPTED, game.battles().single().outcome)
+
+        game.tick()
+        val battles = game.battles()
+        assertEquals(listOf(ChronicleBattleOutcome.INTERRUPTED, null), battles.map { it.outcome })
+        assertEquals(listOf(battles.last().start), battles.last().events)
     }
 
     @Test
@@ -322,5 +387,76 @@ class LiveBattleChronicleTest {
         assertEquals(ChronicleBattleKind.DOUBLES, battle.start.kind)
         assertEquals(2, battle.start.foeLeads.size)
         assertEquals(0, battle.events.count { it is StatStageChanged })
+    }
+
+    @Test
+    fun doublesAreRecognizedWithoutTheDetailedPacketOrBothBattlers() {
+        fun play(flags: Int, battlersCount: Int): BattleChronicleSession {
+            val game = LiveGame(8, hnsSha)
+            game.flags = flags
+            game.battlersCount = battlersCount
+            // First seen mid-battle with one battler per side left and stages already changed.
+            game.stages = intArrayOf(1, 0, 0, 0, 0, 0, 0)
+            game.enterBattle(zubat, partyMon(74, hp = 0))
+            game.stages = intArrayOf(2, 0, -1, 0, 0, 0, 0)
+            game.tick(2)
+            assertEquals(2, game.vm.playerStatStages.value?.atk)
+            return game.battles().single()
+        }
+        val trainerDoubles = trainerFlags or 0x01
+        for ((flags, count) in listOf(trainerDoubles to 4, trainerFlags to 4, trainerDoubles to 2)) {
+            val battle = play(flags, count)
+            assertEquals("$flags/$count", ChronicleBattleKind.DOUBLES, battle.start.kind)
+            assertEquals("$flags/$count", 0, battle.events.count { it is StatStageChanged })
+        }
+        assertTrue("singles still record them", play(trainerFlags, 2).events.any { it is StatStageChanged })
+    }
+
+    @Test
+    fun theWholeReportIgnoresRetainedValues() {
+        val game = LiveGame(8, hnsSha)
+        game.flags = wildFlags
+        val buddy = partyMon(258, nickname = "Buddy")
+        game.party = arrayOf(sparky, buddy)
+        game.tick()
+        val oldArea = game.vm.resolvedLocation.value!!.name
+
+        // Location reads fail while a wild battle starts and a party member faints.
+        game.location = null
+        game.enterBattle(zubat)
+        game.party = arrayOf(sparky, buddy.copy(currentHp = 0))
+        game.tick()
+        assertEquals("the screen still shows it", oldArea, game.vm.resolvedLocation.value?.name)
+        var report = game.report()
+        assertEquals(emptyList<ChronicleEncounter>(), report.encounters)
+        assertEquals("Unknown Area", report.fallen.single().areaName)
+        assertNull(report.battles.single().start.areaName)
+        for (text in game.exports()) assertFalse(text, text.contains(oldArea))
+
+        // The encounter is recorded as soon as the area is known, and under the right one.
+        game.location = PlayerLocation(0, 17, 0, 5, 5, 5, 5, 0, 0, isIndoors = false, isValid = true)
+        game.tick()
+        val newArea = game.vm.resolvedLocation.value!!.name
+        assertNotEquals(oldArea, newArea)
+        assertEquals(newArea, game.report().encounters.single().areaName)
+        assertEquals("right after a valid poll", listOf("Sparky"), game.report().squad.map { it.nickname })
+
+        // A failed party read withholds the squad instead of exporting the retained one.
+        game.party = null
+        game.tick()
+        assertTrue(game.vm.playerParty.value.isNotEmpty())
+        report = game.report()
+        assertEquals(emptyList<ChronicleSquadMember>(), report.squad)
+        assertNull("not 0 %", report.survivalPercent)
+        val (markdown, json) = game.exports()
+        assertTrue(markdown, markdown.contains("_The current party could not be read._"))
+        for (text in listOf(markdown, json)) assertFalse(text, text.contains("Sparky"))
+        assertEquals(report, parseChronicleJson(json))
+
+        game.party = arrayOf(sparky)
+        game.tick()
+        assertEquals(listOf("Sparky"), game.report().squad.map { it.nickname })
+        game.vm.stopPolling()
+        assertEquals("nothing is being read any more", emptyList<ChronicleSquadMember>(), game.report().squad)
     }
 }

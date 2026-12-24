@@ -88,7 +88,7 @@ internal object ChronicleExportDialog {
                     when (viewModel.chronicleExport.request(format, fileName, text)) {
                         ChronicleExportTransfer.RequestResult.LAUNCHED -> Unit
                         ChronicleExportTransfer.RequestResult.BUSY ->
-                            toast(context, "Another export is still open. Finish or cancel it first.")
+                            toast(context, "Another export is still in progress. Finish or cancel it first.")
                         ChronicleExportTransfer.RequestResult.UNAVAILABLE ->
                             toast(context, "No file picker is available on this device.")
                     }
@@ -119,7 +119,7 @@ internal object ChronicleExportDialog {
             report.metadata.title,
             "Status: ${report.metadata.status.label}",
             "Badges: ${report.metadata.badgeCount ?: "Unknown"}",
-            "$squad: ${report.squad.size}",
+            "$squad: ${if (report.squadKnown) report.squad.size else "Unknown"}",
             "Graveyard: ${report.totalLosses}",
             "Encounters: ${report.encounters.size} (${report.encounterCount(EncounterOutcome.CAUGHT)} caught)",
             "Recorded battles: ${report.battles.size}$dropped"

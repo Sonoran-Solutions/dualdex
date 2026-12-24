@@ -1,5 +1,6 @@
 package com.dualdex.chronicle
 
+import com.dualdex.battle.BattlePresence
 import com.dualdex.chronicle.BattleChronicleEvent.BattleEnded
 import com.dualdex.chronicle.BattleChronicleEvent.BattleStarted
 import com.dualdex.chronicle.BattleChronicleEvent.DamageDelta
@@ -351,7 +352,8 @@ class BattleChronicleRecorderTest {
             kind: NuzlockeBattleKind = NuzlockeBattleKind.TRAINER_SINGLE
         ) = feed.onTick(
             LiveBattleObservation(
-                inBattle = inBattle, outOfBattleConfirmed = !inBattle, party = party, enemyParty = foes.toList(),
+                inBattle = inBattle, presence = if (inBattle) BattlePresence.OBSERVED else BattlePresence.NOT_OBSERVED,
+                party = party, enemyParty = foes.toList(),
                 playerSlots = listOf(0), foeSlots = listOf(foeSlot), battleKind = kind, areaName = "Route 101",
                 uiState = ui, speciesName = { names.getValue(it) }
             )

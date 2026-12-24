@@ -1,5 +1,6 @@
 package com.dualdex.chronicle
 
+import com.dualdex.battle.BattlePresence
 import com.dualdex.battle.BattleUiState
 import com.dualdex.battle.StatStages
 import com.dualdex.battle.StatusConditionDecoder
@@ -71,14 +72,15 @@ data class LiveChronicleField(
  * One poll tick of verified live memory. Every value must have been read on this very tick: a failed
  * read is `null` (or `UNKNOWN`), never the last known value, which would be logged as confirmed.
  *
- * @property outOfBattleConfirmed the game positively reported "no battle" on this tick.
+ * @property inBattle debounced over several polls, so it trails [presence] on both ends of a battle.
+ * @property presence what this very poll saw. Only `NOT_OBSERVED` positively means "no battle".
  * @property playerSlots party slot per field position; `null` while it cannot be resolved.
  * @property battleKind from the game's battle-type flags or the battlers on the field only. It is
  *   exported, so it must never depend on how many Pokémon the foe has in reserve.
  */
 data class LiveBattleObservation(
     val inBattle: Boolean,
-    val outOfBattleConfirmed: Boolean,
+    val presence: BattlePresence,
     val party: List<ParsedPokemon>?,
     val enemyParty: List<ParsedPokemon?>?,
     val playerSlots: List<Int?>,
@@ -155,10 +157,16 @@ class LiveBattleChronicleFeed(private val clockMs: () -> Long = System::currentT
         if (!tick.inBattle) {
             battle?.let { ended ->
                 ended.exitedAtMs = ended.exitedAtMs ?: clockMs()
-                // A catch or a wipe can only be told from a fresh party read, so wait for one.
-                if (tick.party != null) endBattle(ended, outcomeOf(ended, tick.party))
+                when (tick.presence) {
+                    // Already the next battle, just not debounced yet: its party says nothing about this one.
+                    BattlePresence.OBSERVED -> endBattle(ended, ChronicleBattleOutcome.INTERRUPTED)
+                    // A catch or a wipe can only be told from a fresh party read, so wait for one.
+                    BattlePresence.NOT_OBSERVED ->
+                        if (tick.party != null) endBattle(ended, outcomeOf(ended, tick.party))
+                    BattlePresence.UNKNOWN -> Unit
+                }
             }
-            if (tick.outOfBattleConfirmed) sawOutOfBattle = true
+            if (tick.presence == BattlePresence.NOT_OBSERVED) sawOutOfBattle = true
             return
         }
         // The next battle began before that read arrived: the two must not be merged.

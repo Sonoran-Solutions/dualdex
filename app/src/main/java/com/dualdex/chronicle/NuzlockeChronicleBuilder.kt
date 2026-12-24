@@ -101,9 +101,12 @@ data class RunChronicleReport(
 
     val totalLosses: Int get() = fallen.size
 
+    /** `false` if the party could not be read: an empty [squad] then does not mean "nobody is left". */
+    val squadKnown: Boolean get() = squad.isNotEmpty() || metadata.status == ChronicleRunStatus.WIPED
+
     /** Share of the current squad plus the graveyard that is still alive; `null` with no data. */
     val survivalPercent: Int?
-        get() = (squad.size + fallen.size).takeIf { it > 0 }?.let { squad.size * 100 / it }
+        get() = if (squadKnown) squad.size * 100 / (squad.size + fallen.size).coerceAtLeast(1) else null
 
     fun encounterCount(outcome: EncounterOutcome): Int = encounters.count { it.outcome == outcome }
 }

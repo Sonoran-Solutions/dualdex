@@ -5,9 +5,14 @@ import com.dualdex.nuzlocke.EncounterOutcome
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
+import java.io.OutputStream
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
+import java.util.concurrent.Callable
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -304,11 +309,8 @@ class ChronicleExporterTest {
         assertNull(transfer.take(ChronicleExportFormat.JSON))
 
         val out = ByteArrayOutputStream()
-        assertTrue(ChronicleExportTransfer.write(pending) { out })
+        assertTrue(transfer.write(pending) { out })
         assertEquals("payload", out.toString("UTF-8"))
-        assertFalse(ChronicleExportTransfer.write(pending) { null })
-        assertFalse(ChronicleExportTransfer.write(pending) { throw SecurityException("revoked") })
-        assertFalse(ChronicleExportTransfer.write(pending) { throw IOException("full") })
 
         transfer.launchPicker = { _, _ -> throw IllegalStateException("no picker") }
         assertEquals(RequestResult.UNAVAILABLE, transfer.request(ChronicleExportFormat.JSON, "run.json", "x"))
@@ -325,11 +327,66 @@ class ChronicleExporterTest {
         assertEquals(RequestResult.BUSY, transfer.request(ChronicleExportFormat.JSON, "second.json", "second"))
         assertEquals(RequestResult.BUSY, transfer.request(ChronicleExportFormat.MARKDOWN, "second.md", "second"))
         assertEquals(listOf("first.json"), launched)
-        assertEquals("first", transfer.take(ChronicleExportFormat.JSON)?.content)
+        val first = transfer.take(ChronicleExportFormat.JSON)!!
+        assertEquals("first", first.content)
 
-        // Once the picker has answered, even with a cancellation, the next export may start.
+        // The picker has answered, but the export is not finished yet.
+        assertEquals(RequestResult.BUSY, transfer.request(ChronicleExportFormat.MARKDOWN, "second.md", "second"))
+        transfer.cancel(first)
         assertEquals(RequestResult.LAUNCHED, transfer.request(ChronicleExportFormat.MARKDOWN, "third.md", "third"))
+        transfer.cancel(first) // late duplicate: must not free the third export
+        assertEquals(RequestResult.BUSY, transfer.request(ChronicleExportFormat.JSON, "fourth.json", "fourth"))
         assertEquals("third", transfer.take(ChronicleExportFormat.MARKDOWN)?.content)
+    }
+
+    @Test
+    fun nextExportIsRefusedUntilTheRunningWriteIsFinished() {
+        val transfer = ChronicleExportTransfer()
+        transfer.launchPicker = { _, _ -> }
+        fun request() = transfer.request(ChronicleExportFormat.JSON, "run.json", "payload")
+        assertEquals(RequestResult.LAUNCHED, request())
+        val first = transfer.take(ChronicleExportFormat.JSON)!!
+
+        val reached = CountDownLatch(1)
+        val unblock = CountDownLatch(1)
+        val out = object : ByteArrayOutputStream() {
+            // The provider hangs at the very end, after all bytes were handed over.
+            override fun close() {
+                reached.countDown()
+                assertTrue(unblock.await(10, TimeUnit.SECONDS))
+            }
+        }
+        val executor = Executors.newSingleThreadExecutor()
+        try {
+            val written = executor.submit(Callable { transfer.write(first) { out } })
+            assertTrue(reached.await(10, TimeUnit.SECONDS))
+            assertEquals(RequestResult.BUSY, request())
+            assertNull("the running export is not handed out again", transfer.take(ChronicleExportFormat.JSON))
+            unblock.countDown()
+            assertTrue(written.get(10, TimeUnit.SECONDS))
+        } finally {
+            unblock.countDown()
+            executor.shutdownNow()
+        }
+        assertEquals("payload", out.toString("UTF-8"))
+        assertEquals(RequestResult.LAUNCHED, request())
+    }
+
+    @Test
+    fun failedWritesFreeTheTransfer() {
+        val transfer = ChronicleExportTransfer()
+        transfer.launchPicker = { _, _ -> }
+        val full = object : OutputStream() {
+            override fun write(b: Int) = throw IOException("full")
+        }
+        val failures = listOf<() -> OutputStream?>(
+            { null }, { full }, { throw IOException("gone") }, { throw SecurityException("revoked") }
+        )
+        for (open in failures) {
+            assertEquals(RequestResult.LAUNCHED, transfer.request(ChronicleExportFormat.JSON, "run.json", "x"))
+            assertFalse(transfer.write(transfer.take(ChronicleExportFormat.JSON)!!, open))
+        }
+        assertEquals(RequestResult.LAUNCHED, transfer.request(ChronicleExportFormat.JSON, "run.json", "x"))
     }
 
     @Test

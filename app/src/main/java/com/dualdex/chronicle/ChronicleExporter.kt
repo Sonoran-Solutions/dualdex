@@ -82,7 +82,7 @@ object ChronicleExporter {
         yield(if (meta.status == ChronicleRunStatus.CHAMPION) "## Hall of Fame" else "## Active Squad")
         yield("")
         if (report.squad.isEmpty()) {
-            yield("_No surviving party members recorded._")
+            yield(if (report.squadKnown) "_No surviving party members recorded._" else "_The current party could not be read._")
         } else {
             yield("| Nickname | Species | Level | HP | Status |")
             yield("| --- | --- | ---: | ---: | --- |")

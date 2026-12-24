@@ -10,6 +10,7 @@ import com.dualdex.pokemon.GameDataPack
 internal object KoClaims {
     const val LEAVES_ONE_HP = "Leaves at least 1 HP"
     const val SINGLE_TURN = "Single-turn preview only"
+    const val HITS_VARY = "KO depends on the number of hits"
 
     /** The engine writes `2HKO`, or `KO in 2 turns` when Toxic is involved. */
     private val MULTI_TURN_CLAIM = Regex("""(\d+)HKO|KO in (\d+) turns""")
@@ -23,22 +24,27 @@ internal object KoClaims {
 
     /** [engineText] when [name] can back it, otherwise the honest replacement. A null [pp] is unknown and sets no limit. */
     fun text(
-        engineText: String, name: String, moveId: Int?, pack: GameDataPack, singleTurnScope: Boolean, pp: Int? = null
+        engineText: String, name: String, moveId: Int?, pack: GameDataPack, singleTurnScope: Boolean, pp: Int?
     ): String = when {
         TacticsMoveTraits.isNonLethal(name) -> LEAVES_ONE_HP
         pp != null && claimedTurns(engineText) > pp -> ppLeft(pp)
+        engineText.isBlank() -> engineText
+        TacticsMoveTraits.totalAssumesHitCount(name, pack) -> HITS_VARY
         // One hit is all these moves promise, so a one-hit claim stands.
-        engineText.isBlank() || "OHKO" in engineText -> engineText
+        "OHKO" in engineText -> engineText
         singleTurnScope || !TacticsMoveTraits.isRepeatable(name, moveId, pack) -> SINGLE_TURN
         else -> engineText
     }
 
-    /** Corrects both places the engine puts its claim: `koChanceText` and the tail of `desc`. */
-    fun correct(response: DamageCalculationResponse, moveName: String, pack: GameDataPack): DamageCalculationResponse {
+    /** Corrects both places the engine puts its claim: `koChanceText` and the tail of `desc`. A null [pp] is unknown. */
+    fun correct(
+        response: DamageCalculationResponse, moveName: String, pack: GameDataPack, pp: Int?
+    ): DamageCalculationResponse {
         if (!response.success) return response
         val claim = text(
             response.koChanceText, moveName, pack.getMoveByName(moveName)?.id, pack,
-            singleTurnScope = response.damageScope != null || response.repeatedStrike != null
+            singleTurnScope = response.damageScope != null || response.repeatedStrike != null,
+            pp = pp
         )
         if (claim == response.koChanceText) return response
         return response.copy(desc = response.desc.substringBefore(" -- "), koChanceText = claim)

@@ -652,19 +652,18 @@ class CalcTabScreenView(
         val activeProfileForMoves = viewModel.activeProfile.value
         val isExactHnsForMoves =
             CalcCapabilityPolicy.capabilityFor(activeProfileForMoves)?.ruleset == CalcRuleset.HNS_2_0_5
-        val moveIds = resolveDisplayedMoveIds(
+        val moveSlots = resolveDisplayedMoves(
             inBattle = inBattle,
             isExactHns = isExactHnsForMoves,
             isPcBoxHypothetical = boxedSlot != null,
             selectedPartySlot = selectedIdx,
             attackerMoves = attacker?.moves,
+            attackerPp = attacker?.pp,
             livePlayerBattler = viewModel.livePlayerBattler.value
         )
         val availableMoves = mutableListOf<MoveInfo>()
-        val hasLiveMoves = moveIds.isNotEmpty()
-        moveIds.forEach { mId ->
-            availableMoves.add(dataPack.resolveMove(mId))
-        }
+        val hasLiveMoves = moveSlots.isNotEmpty()
+        moveSlots.forEach { availableMoves.add(dataPack.resolveMove(it.id)) }
         if (availableMoves.isEmpty()) {
             listOf("Rock Slide", "Earthquake", "Flamethrower", "Hydro Pump").forEach {
                 (dataPack.getMoveByName(it) ?: MoveDatabase.getByName(it))?.let { m -> availableMoves.add(m) }
@@ -868,9 +867,19 @@ class CalcTabScreenView(
             return
         }
 
+        val partyAttacker = if (boxedSlot == null) party.getOrNull(selectedIdx) else null
+        val remainingPp = resolveDisplayedMoves(
+            inBattle = inBattle,
+            isExactHns = isExactHns,
+            isPcBoxHypothetical = boxedSlot != null,
+            selectedPartySlot = selectedIdx,
+            attackerMoves = partyAttacker?.moves,
+            attackerPp = partyAttacker?.pp,
+            livePlayerBattler = livePlayerBattlerSnapshot
+        ).firstOrNull { dataPack.resolveMove(it.id).name == moveName }?.pp
         val res = KoClaims.correct(CalcAuthorizedExecution.calculate(authorised.verdict) { request ->
             DamageCalculator.calculate(request)
-        }, moveName, dataPack)
+        }, moveName, dataPack, remainingPp)
         val presentation = CalcResultPresentation.forVerdict(
             verdict = authorised.verdict,
             request = authorised.request
@@ -901,7 +910,7 @@ class CalcTabScreenView(
                 else dataPack.getSpeciesByName(defenderState.species)?.let { listOfNotNull(it.type1, it.type2) }.orEmpty()
             types.takeIf { it.isNotEmpty() }?.let { it to rules.chart }
         }
-        val attack = KoPlannerAttack.of(res, moveName, dataPack)
+        val attack = KoPlannerAttack.of(res, moveName, dataPack, remainingPp)
         if (attack != null && defenderTypes != null) {
             val (types, chart) = defenderTypes
             koPlannerInput = KoPlannerInput(
@@ -972,30 +981,43 @@ class CalcTabScreenView(
         }
     }
 
+    /** One attacker move offered in the Calc tab. A null [pp] is unknown and sets no limit. */
+    internal data class DisplayedMove(val id: Int, val pp: Int?)
+
     companion object {
         /**
-         * Selects the attacker move IDs to render in the Calc tab. When in a live non-H&S battle
+         * Selects the attacker moves to render in the Calc tab. When in a live non-H&S battle
          * and the selected party slot matches the observed active player battler, prefers live
          * `gBattleMons.moves[4]` so Transform/Mimic moves stay aligned with `CalcRequestBoundary`.
+         *
+         * PP comes from the same party move slot, as on the Battle screen. It stays unknown for a
+         * PC Box hypothetical and for a live move the party slot does not hold (Transform/Mimic),
+         * whose own PP the live snapshot does not carry.
          */
-        internal fun resolveDisplayedMoveIds(
+        internal fun resolveDisplayedMoves(
             inBattle: Boolean,
             isExactHns: Boolean,
             isPcBoxHypothetical: Boolean,
             selectedPartySlot: Int,
             attackerMoves: IntArray?,
+            attackerPp: IntArray?,
             livePlayerBattler: com.dualdex.pokemon.LiveBattlerSnapshot?
-        ): List<Int> {
+        ): List<DisplayedMove> {
+            fun slots(moves: List<Int>) = moves.mapIndexedNotNull { slot, id ->
+                if (id <= 0) return@mapIndexedNotNull null
+                val known = !isPcBoxHypothetical && attackerMoves?.getOrNull(slot) == id
+                DisplayedMove(id, if (known) attackerPp?.getOrNull(slot)?.takeIf { it >= 0 } else null)
+            }
             if (inBattle && !isExactHns && !isPcBoxHypothetical &&
                 livePlayerBattler != null &&
                 livePlayerBattler.status == com.dualdex.pokemon.LiveBattlerStatus.OBSERVED &&
                 livePlayerBattler.battlersCount == 2 &&
                 livePlayerBattler.partySlot == selectedPartySlot
             ) {
-                val liveMoves = livePlayerBattler.moves.filter { it > 0 }
+                val liveMoves = slots(livePlayerBattler.moves)
                 if (liveMoves.isNotEmpty()) return liveMoves
             }
-            return attackerMoves?.filter { it > 0 }.orEmpty()
+            return slots(attackerMoves?.asList().orEmpty())
         }
 
         /**

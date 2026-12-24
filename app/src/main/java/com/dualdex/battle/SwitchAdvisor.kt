@@ -108,7 +108,7 @@ object SwitchAdvisor {
         val unresolvedMoveCount: Int
     )
 
-    /** What the best move can do to the opponent's current HP: one verdict for the score and the tag. */
+    /** What the best move can do to the opponent's current HP, best first: one verdict for the choice, score, and tag. */
     private enum class KoClaim(val bonus: Double, val tag: String) {
         OHKO(35.0, "OHKO"),
         POSSIBLE_OHKO(20.0, "Poss. OHKO"),
@@ -275,9 +275,10 @@ object SwitchAdvisor {
 
     private fun koClaim(move: MoveInfo, pp: Int, estimate: SwitchDamageEstimate, opponentHp: Int, dataPack: GameDataPack): KoClaim? {
         val koTurns = TacticsMoveTraits.maxKoTurns(move, pp, dataPack)
+        val hitsVary = TacticsMoveTraits.totalAssumesHitCount(move.name, dataPack)
         return when {
             koTurns < 1 -> null
-            estimate.minDamage >= opponentHp -> KoClaim.OHKO
+            estimate.minDamage >= opponentHp && !hitsVary -> KoClaim.OHKO
             estimate.maxDamage >= opponentHp -> KoClaim.POSSIBLE_OHKO
             koTurns < 2 -> null
             estimate.minDamage * 2L >= opponentHp -> KoClaim.TWO_HIT_KO
@@ -289,8 +290,9 @@ object SwitchAdvisor {
     /** Average damage against current HP plus the KO bonus. A move that cannot KO never counts the last HP. */
     private fun offenseScore(move: MoveInfo, estimate: SwitchDamageEstimate, claim: KoClaim?, opponentHp: Int): Double {
         val cap = if (TacticsMoveTraits.isNonLethal(move.name)) opponentHp - 1 else Int.MAX_VALUE
-        fun percent(damage: Int) = damage.coerceIn(0, cap) * 100.0 / opponentHp
-        val average = ((percent(estimate.minDamage) + percent(estimate.maxDamage)) / 2.0).coerceIn(0.0, 150.0)
+        // Summed as integers first, so equal averages give identical scores and reach the tie-break.
+        val total = estimate.minDamage.coerceIn(0, cap).toLong() + estimate.maxDamage.coerceIn(0, cap)
+        val average = (total * 50.0 / opponentHp).coerceAtMost(150.0)
         return average * 0.60 + (claim?.bonus ?: 0.0)
     }
 
@@ -309,6 +311,7 @@ object SwitchAdvisor {
         var bestCalcTier = SwitchConfidenceTier.TYPE_FALLBACK
         var bestCalcClaim: KoClaim? = null
         var bestCalcScore = Double.NEGATIVE_INFINITY
+        var topCalcScore = Double.NEGATIVE_INFINITY
         val opponentHp = opponent.currentHp.coerceAtLeast(1)
 
         var bestFallbackMove: MoveInfo? = null
@@ -335,11 +338,14 @@ object SwitchAdvisor {
                 val tier = tierFromSupport(estimate.support, runtimeTrust)
                 val claim = koClaim(moveInfo, pp, estimate, opponentHp, dataPack)
                 val score = offenseScore(moveInfo, estimate, claim, opponentHp)
+                topCalcScore = maxOf(topCalcScore, score)
                 val prev = bestCalcEstimate
-                // The move that earns this candidate its score is the one shown; overkill only breaks ties.
-                val better = prev == null || score > bestCalcScore ||
+                // A better KO outcome comes first, then the score; overkill only breaks ties.
+                val rank = claim?.ordinal ?: KoClaim.entries.size
+                val bestRank = bestCalcClaim?.ordinal ?: KoClaim.entries.size
+                val better = prev == null || rank < bestRank || (rank == bestRank && (score > bestCalcScore ||
                     (score == bestCalcScore && (estimate.maxPercent > prev.maxPercent ||
-                        (estimate.maxPercent == prev.maxPercent && estimate.minPercent > prev.minPercent)))
+                        (estimate.maxPercent == prev.maxPercent && estimate.minPercent > prev.minPercent)))))
                 if (better) {
                     bestCalcScore = score
                     bestCalcClaim = claim
@@ -372,7 +378,8 @@ object SwitchAdvisor {
                 isStab = bestCalcMove.type in benchTypes,
                 power = bestCalcMove.power,
                 tier = bestCalcTier,
-                score = bestCalcScore
+                // A KO move must not rank its owner below a team-mate that only has the stronger non-KO hit.
+                score = topCalcScore
             )
         }
 

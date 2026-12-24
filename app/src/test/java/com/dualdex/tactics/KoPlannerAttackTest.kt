@@ -10,16 +10,17 @@ import com.dualdex.calculator.CalcResultPresentation
 import com.dualdex.calculator.DamageCalculationRequest
 import com.dualdex.calculator.DamageCalculationResponse
 import com.dualdex.calculator.StatBlock
-import com.dualdex.calculator.buildCalcRequestJson
 import com.dualdex.calculator.parseCalcResponseJson
+import com.dualdex.companion.ui.CalcTabScreenView
 import com.dualdex.companion.ui.KoPlannerInput
 import com.dualdex.companion.ui.KoPlannerRenderState
 import com.dualdex.pokemon.GameDataPack
 import com.dualdex.pokemon.Gen3VanillaDataPack
+import com.dualdex.pokemon.LiveBattlerSnapshot
+import com.dualdex.pokemon.LiveBattlerStatus
 import com.dualdex.pokemon.PokemonType
 import com.dualdex.pokemon.hns.HeartAndSoul205DataPack
 import com.dualdex.romhack.RomHackProfile
-import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -51,18 +52,18 @@ class KoPlannerAttackTest {
 
     private fun assertRockSlideOdds(attack: KoPlannerAttack) {
         assertEquals(rockSlide, attack.rolls)
-        assertEquals(0.0625, plan(attack, 60).ohko.toDouble(), 0.0)
-        assertEquals(0.00390625, plan(attack, 120).twoHitKo.toDouble(), 0.0)
-        assertEquals(0.004272, plan(attack, 235).fourHitKo.toDouble(), 0.000001)
+        assertEquals(0.0625, plan(attack, 60).ohko!!.toDouble(), 0.0)
+        assertEquals(0.00390625, plan(attack, 120).twoHitKo!!.toDouble(), 0.0)
+        assertEquals(0.004272, plan(attack, 235).fourHitKo!!.toDouble(), 0.000001)
     }
 
     @Test
     fun `calc screen plans with all sixteen engine rolls`() {
         val response = response()
         assertEquals(listOf(51, 60), response.range)
-        assertRockSlideOdds(KoPlannerAttack.of(response, "Rock Slide", pack)!!)
+        assertRockSlideOdds(KoPlannerAttack.of(response, "Rock Slide", pack, null)!!)
         assertEquals("Rock Slide: 6.3% chance to OHKO (guaranteed 2HKO)\nKO by end of turn: T1 6.3% · T2 100.0% · T3 100.0% · T4 100.0%",
-            KoPlannerAttack.of(response, "Rock Slide", pack)!!.describe(60, 60, TurnResidualConfig()))
+            KoPlannerAttack.of(response, "Rock Slide", pack, null)!!.describe(60, 60, TurnResidualConfig()))
     }
 
     /** Runs the shipped `calc_bundle.js` against a Snorlax. */
@@ -75,18 +76,12 @@ class KoPlannerAttackTest {
             attacker = mon(attacker, StatBlock(atk = attackStage)), defender = mon("Snorlax", StatBlock(def = defenseStage), snorlaxHp),
             move = CalcMoveInput(move, isCrit = critical)
         )
-        val root = generateSequence(File("").absoluteFile, File::getParentFile).first { File(it, "tools/calc-bundler").isDirectory }
-        val process = ProcessBuilder("node", File(root, "tools/calc-bundler/run_production_request.js").path,
-            File(root, "app/src/main/assets/calc_bundle.js").path).redirectErrorStream(true).start()
-        process.outputStream.use { it.write(buildCalcRequestJson(request).toByteArray()) }
-        val output = process.inputStream.bufferedReader().readText()
-        assertEquals(output, 0, process.waitFor())
-        return parseCalcResponseJson(request, output)
+        return runShippedBundle(request)
     }
 
     @Test
     fun `the shipped calculator bundle feeds the planner its full distribution`() {
-        assertRockSlideOdds(KoPlannerAttack.of(engine("Machamp", "Rock Slide"), "Rock Slide", pack)!!)
+        assertRockSlideOdds(KoPlannerAttack.of(engine("Machamp", "Rock Slide"), "Rock Slide", pack, null)!!)
         val crits = engine("Machamp", "Rock Slide", critical = true).exactRolls
         assertEquals(16, crits.size)
         assertTrue("$crits", crits.first() > rockSlide.last() && crits.distinct().size > 2)
@@ -98,13 +93,13 @@ class KoPlannerAttackTest {
             val normal = engine("Machamp", "Rock Slide", attackStage = stage, defenseStage = stage)
             val crits = engine("Machamp", "Rock Slide", critical = true, attackStage = stage, defenseStage = stage)
             val input = KoPlannerInput(
-                attacks = listOf(KoPlannerAttack.of(normal, "Rock Slide", pack)!!), currentHp = 120, maxHp = 235,
+                attacks = listOf(KoPlannerAttack.of(normal, "Rock Slide", pack, null)!!), currentHp = 120, maxHp = 235,
                 defenderTypes = listOf(PokemonType.NORMAL), generation = 3, rockEffectiveness = 1.0
             )
             return KoPlannerRenderState(input, KoPlannerAssumptions(), critDenominator = 16, critRolls = crits.exactRolls)
         }
         fun ohko(state: KoPlannerRenderState) =
-            plan(state.input.attacks.single(), 120, CritModel(state.critRolls!!, 1, 16)).ohko.toDouble()
+            plan(state.input.attacks.single(), 120, CritModel(state.critRolls!!, 1, 16)).ohko!!.toDouble()
 
         val neutral = state(0)
         val boosted = state(2)
@@ -124,7 +119,7 @@ class KoPlannerAttackTest {
     fun `the calc screen drops engine KO claims the move cannot keep`() {
         fun shown(attacker: String, move: String, hp: Int): Pair<DamageCalculationResponse, DamageCalculationResponse> {
             val raw = engine(attacker, move, snorlaxHp = hp)
-            return raw to KoClaims.correct(raw, move, pack)
+            return raw to KoClaims.correct(raw, move, pack, null)
         }
         for ((attacker, move, claim) in listOf(
             Triple("Scyther", "False Swipe", "Leaves at least 1 HP"), Triple("Kangaskhan", "Fake Out", "Single-turn preview only")
@@ -144,6 +139,101 @@ class KoPlannerAttackTest {
         val (surf, unchanged) = shown("Kangaskhan", "Surf", 45)
         assertEquals("guaranteed 3HKO", surf.koChanceText)
         assertEquals(surf, unchanged)
+    }
+
+    /** The PP the Calc screen finds for Rock Slide, held in slot 2 behind an empty slot. */
+    private fun calcPp(
+        pp: Int, inBattle: Boolean = false, hns: Boolean = false, boxed: Boolean = false, live: LiveBattlerSnapshot? = null
+    ): Int? = CalcTabScreenView.resolveDisplayedMoves(
+        inBattle = inBattle, isExactHns = hns, isPcBoxHypothetical = boxed, selectedPartySlot = 0,
+        attackerMoves = intArrayOf(33, 0, 157, 89), attackerPp = intArrayOf(35, 0, pp, 10), livePlayerBattler = live
+    ).single { it.id == 157 }.pp
+
+    private fun live(vararg moves: Int) =
+        LiveBattlerSnapshot(status = LiveBattlerStatus.OBSERVED, partySlot = 0, battlersCount = 2, moves = moves.toList())
+
+    @Test
+    fun `the calc screen reads PP from the slot that holds the move`() {
+        assertEquals(1, calcPp(1))
+        assertEquals(0, calcPp(0))
+        assertEquals(1, calcPp(1, inBattle = true))
+        assertEquals(1, calcPp(1, inBattle = true, hns = true, live = live(33, 0, 157, 89)))
+        assertEquals(1, calcPp(1, inBattle = true, live = live(33, 0, 157, 89)))
+        // A boxed Pokémon is a hypothetical, and a transformed battler's PP is not the party's.
+        assertNull(calcPp(1, boxed = true))
+        assertNull(calcPp(1, inBattle = true, live = live(157, 0, 0, 0)))
+        // No attacker at all: the benchmark moves have no slot, so no PP.
+        assertTrue(CalcTabScreenView.resolveDisplayedMoves(false, false, false, 0, null, null, null).isEmpty())
+    }
+
+    @Test
+    fun `the calc screen caps claims and plans at the remaining PP`() {
+        val raw = engine("Machamp", "Rock Slide", snorlaxHp = 80)
+        assertEquals(51 to 60, raw.minDamage to raw.maxDamage)
+        assertEquals("guaranteed 2HKO", raw.koChanceText)
+        fun shown(pp: Int?) = KoClaims.correct(raw, "Rock Slide", pack, pp)
+        fun attack(pp: Int?) = KoPlannerAttack.of(shown(pp), "Rock Slide", pack, pp)!!
+
+        val lastUse = calcPp(1)
+        assertEquals("Only 1 PP left", shown(lastUse).koChanceText)
+        assertFalse(shown(lastUse).desc, "HKO" in shown(lastUse).desc)
+        assertEquals(1, attack(lastUse).turns)
+        assertEquals("Rock Slide: no KO within 1 hit · Only 1 PP left", attack(lastUse).describe(80, 235, TurnResidualConfig()))
+        assertEquals("Rock Slide: No PP left", attack(calcPp(0)).describe(80, 235, TurnResidualConfig()))
+        assertEquals(raw, shown(calcPp(2)))
+        assertEquals(2, attack(calcPp(2)).turns)
+
+        for (unlimited in listOf(calcPp(1, boxed = true), null, calcPp(10))) {
+            assertEquals(raw, shown(unlimited))
+            assertEquals(4, attack(unlimited).turns)
+            assertEquals("Rock Slide: guaranteed 2HKO\nKO by end of turn: T1 0.0% · T2 100.0% · T3 100.0% · T4 100.0%",
+                attack(unlimited).describe(80, 235, TurnResidualConfig()))
+        }
+    }
+
+    @Test
+    fun `the shipped bundle's multi-hit totals reach the battle tile`() {
+        val raw = engine("Hitmonlee", "Double Kick", snorlaxHp = 60)
+        assertTrue(raw.success)
+        assertEquals(114 to 136, raw.minDamage to raw.maxDamage)
+        assertEquals(listOf(114, 136), raw.range)
+        assertEquals("guaranteed OHKO", raw.koChanceText)
+        assertTrue("one hit's rolls are not the total's", raw.exactRolls.isEmpty())
+        assertEquals(raw, KoClaims.correct(raw, "Double Kick", pack, 1))
+
+        fun tile(attacker: Int, move: String) = BattlePresentationBuilder.build(
+            moveInfo = pack.getMoveByName(move)!!, currentPp = 1, attacker = mon(attacker),
+            defender = mon(143, currentHp = 60, maxHp = 235), profile = RomHackProfile.DEFAULT_FIRERED,
+            attackerStages = StatStages(), defenderStages = StatStages(), calculator = BattleDamageCalculator(::runShippedBundle)
+        )
+        val doubleKick = tile(106, "Double Kick")
+        assertEquals(114 to 136, doubleKick.minDamage to doubleKick.maxDamage)
+        assertEquals("114–136 HP · 48–57% · guaranteed OHKO", MoveTileModels.fullDamageText(doubleKick, 235))
+
+        // The engine assumes three hits of a move that may land only two, so its total proves no KO.
+        val tripleKick = tile(106, "Triple Kick")
+        assertEquals(66 to 78, tripleKick.minDamage to tripleKick.maxDamage)
+        assertEquals("KO depends on the number of hits", tripleKick.koChanceText)
+    }
+
+    @Test
+    fun `a malformed multi-hit response is refused`() {
+        fun parse(damage: String = "[[57,68],[57,68]]", range: String = "[114,136]", min: String = "[57,68]") = parseCalcResponseJson(
+            request("Double Kick"),
+            """{"success":true,"damage":$damage,"minDamage":$min,"maxDamage":[57,68],"range":$range,"moveName":"Double Kick"}"""
+        )
+        assertEquals(114 to 136, parse().let { it.minDamage to it.maxDamage })
+        assertEquals(114 to 136, parse(min = "57").let { it.minDamage to it.maxDamage })
+        val broken = listOf(
+            parse(range = "[114]"), parse(range = "[114,137]"), parse(range = "[136,114]"), parse(range = "[114,136.5]"),
+            parse(range = "[\"x\",136]"), parse(range = "null"), parse(damage = "[[57,68],[57,\"68\"]]"),
+            parse(damage = "[[57,68],[]]"), parse(damage = "[[57,68],68]"), parse(damage = "[]", range = "[0,0]"),
+            parse(damage = "null"), parse(damage = "[[-1,68],[58,68]]", range = "[57,136]")
+        )
+        for (response in broken) {
+            assertFalse(response.success)
+            assertEquals("Invalid multi-hit damage", response.error)
+        }
     }
 
     @Test
@@ -218,8 +308,8 @@ class KoPlannerAttackTest {
         // Doubled rolls are 102..120, and only the 120 KOs from 120 HP: 1/16 * 1/16 on turn one.
         val crits = response(damage = rockSlide.map { it * 2 }.toString(), min = 102, max = 120).exactRolls
         assertEquals(16, crits.size)
-        val attack = KoPlannerAttack.of(response(), "Rock Slide", pack)!!
-        assertEquals(1.0 / 256, plan(attack, 120, CritModel(crits, 1, 16)).ohko.toDouble(), 0.0)
+        val attack = KoPlannerAttack.of(response(), "Rock Slide", pack, null)!!
+        assertEquals(1.0 / 256, plan(attack, 120, CritModel(crits, 1, 16)).ohko!!.toDouble(), 0.0)
     }
 
     @Test
@@ -240,13 +330,13 @@ class KoPlannerAttackTest {
         val endpoints = response(damage = null)
         assertEquals(listOf(51, 60), endpoints.damageRolls)
         assertTrue(endpoints.exactRolls.isEmpty())
-        assertNull(KoPlannerAttack.of(endpoints, "Rock Slide", pack))
+        assertNull(KoPlannerAttack.of(endpoints, "Rock Slide", pack, null))
         // Equal endpoints leave no doubt about the roll.
         assertEquals(listOf(50, 50), response(damage = null, min = 50, max = 50).exactRolls)
     }
 
     private fun attack(move: String, pack: GameDataPack = this.pack) =
-        KoPlannerAttack.of(response(move, "[50]", 50, 50), move, pack)!!
+        KoPlannerAttack.of(response(move, "[50]", 50, 50), move, pack, null)!!
 
     @Test
     fun `moves whose next hit differs get no multi-turn plan`() {
@@ -274,10 +364,10 @@ class KoPlannerAttackTest {
     @Test
     fun `a calculator scope or a repeated strike rules out a plan`() {
         val plain = response("Surf", "[50]", 50, 50)
-        assertTrue(KoPlannerAttack.of(plain, "Surf", pack)!!.repeatable)
-        assertFalse(KoPlannerAttack.of(plain.copy(damageScope = "Damaging-turn preview."), "Surf", pack)!!.repeatable)
-        assertNull(KoPlannerAttack.of(DamageCalculationResponse(success = false), "Surf", pack))
-        assertNull(KoPlannerAttack.of(response("Surf", "[0]", 0, 0), "Surf", pack))
-        assertNotNull(KoPlannerAttack.of(plain, "Surf", pack))
+        assertTrue(KoPlannerAttack.of(plain, "Surf", pack, null)!!.repeatable)
+        assertFalse(KoPlannerAttack.of(plain.copy(damageScope = "Damaging-turn preview."), "Surf", pack, null)!!.repeatable)
+        assertNull(KoPlannerAttack.of(DamageCalculationResponse(success = false), "Surf", pack, null))
+        assertNull(KoPlannerAttack.of(response("Surf", "[0]", 0, 0), "Surf", pack, null))
+        assertNotNull(KoPlannerAttack.of(plain, "Surf", pack, null))
     }
 }

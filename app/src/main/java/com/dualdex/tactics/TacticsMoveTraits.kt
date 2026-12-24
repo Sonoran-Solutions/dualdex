@@ -141,6 +141,12 @@ internal object TacticsMoveTraits {
     fun repeatsTotalDamage(move: MoveInfo, pack: GameDataPack): Boolean =
         key(move.name) in FIXED_HITS || isRepeatable(move.name, move.id, pack)
 
+    /**
+     * True when the calculator's total stands for one assumed hit count, so its low end proves nothing.
+     * The H&S engine reports totals over every possible count instead.
+     */
+    fun totalAssumesHitCount(name: String, pack: GameDataPack): Boolean = key(name) in VARIABLE_HITS && !isHns(pack)
+
     fun isNonLethal(name: String): Boolean = key(name) in NON_LETHAL
 
     /**

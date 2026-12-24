@@ -30,15 +30,16 @@ data class KoPlannerAttack(
         const val SINGLE_TURN_ONLY =
             "${KoClaims.SINGLE_TURN} · move damage varies or is non-repeatable across turns"
 
-        /** Null when the calculator gave no damage or no exact rolls to plan with. */
-        fun of(response: DamageCalculationResponse, moveName: String, pack: GameDataPack): KoPlannerAttack? {
+        /** Null when the calculator gave no damage or no exact rolls to plan with. A null [pp] is unknown. */
+        fun of(response: DamageCalculationResponse, moveName: String, pack: GameDataPack, pp: Int?): KoPlannerAttack? {
             if (!response.success || response.maxDamage <= 0) return null
             return create(
                 name = response.moveName.ifBlank { moveName },
                 moveId = pack.getMoveByName(moveName)?.id,
                 rolls = response.exactRolls,
                 singleTurnScope = response.damageScope != null || response.repeatedStrike != null,
-                pack = pack
+                pack = pack,
+                pp = pp
             )
         }
 
@@ -51,17 +52,17 @@ data class KoPlannerAttack(
                 rolls = move.damageRolls,
                 singleTurnScope = move.damageScope != null || move.repeatedStrike != null,
                 pack = pack,
-                // Unknown PP sets no limit.
-                turns = move.currentPp?.coerceIn(0, MultiTurnKoPlanner.MAX_TURNS) ?: MultiTurnKoPlanner.MAX_TURNS
+                pp = move.currentPp
             )
         }
 
         private fun create(
-            name: String, moveId: Int?, rolls: List<Int>, singleTurnScope: Boolean, pack: GameDataPack,
-            turns: Int = MultiTurnKoPlanner.MAX_TURNS
+            name: String, moveId: Int?, rolls: List<Int>, singleTurnScope: Boolean, pack: GameDataPack, pp: Int?
         ): KoPlannerAttack? {
             val repeatable = !singleTurnScope && TacticsMoveTraits.isRepeatable(name, moveId, pack)
             if (repeatable && rolls.isEmpty()) return null
+            // Unknown PP sets no limit.
+            val turns = pp?.coerceIn(0, MultiTurnKoPlanner.MAX_TURNS) ?: MultiTurnKoPlanner.MAX_TURNS
             return KoPlannerAttack(name, rolls, repeatable, turns)
         }
     }

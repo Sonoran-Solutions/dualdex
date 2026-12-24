@@ -22,15 +22,15 @@ class MultiTurnKoPlannerTest {
     fun `sixteen rolls give the exact two hit fraction`() {
         // Rolls 45..60 against 100 HP: 55 of the 256 ordered pairs sum below 100.
         val plan = plan((45..60).toList(), 100)
-        assertTrue(plan.ohko.isImpossible)
-        assertFraction(201, 256, plan.twoHitKo)
-        assertTrue(plan.threeHitKo.isCertain)
+        assertTrue(plan.ohko!!.isImpossible)
+        assertFraction(201, 256, plan.twoHitKo!!)
+        assertTrue(plan.threeHitKo!!.isCertain)
         assertEquals("78.5% chance to 2HKO (guaranteed 3HKO)", plan.summary)
     }
 
     @Test
     fun `one hit KO counts rolls and four hit KO is reported`() {
-        assertFraction(6, 16, plan((85..100).toList(), 95).ohko)
+        assertFraction(6, 16, plan((85..100).toList(), 95).ohko!!)
         assertEquals("guaranteed OHKO", plan((95..110).toList(), 95).summary)
         assertEquals("guaranteed 4HKO", plan(List(16) { 25 }, 100).summary)
         assertEquals("no KO within 4 hits", plan(List(16) { 24 }, 100).summary)
@@ -41,14 +41,14 @@ class MultiTurnKoPlannerTest {
     fun `255 of 256 is never called guaranteed`() {
         // Only 49 + 49 misses 99 HP.
         val plan = plan(List(15) { 50 } + 49, 99)
-        assertFraction(255, 256, plan.twoHitKo)
-        assertFalse(plan.twoHitKo.isCertain)
+        assertFraction(255, 256, plan.twoHitKo!!)
+        assertFalse(plan.twoHitKo!!.isCertain)
         assertEquals("99.6% chance to 2HKO (guaranteed 3HKO)", plan.summary)
     }
 
     @Test
     fun `percent text reserves 100 and 0 for certain and impossible events`() {
-        val nearlyCertain = plan(List(255) { 50 } + 49, 99).twoHitKo
+        val nearlyCertain = plan(List(255) { 50 } + 49, 99).twoHitKo!!
         assertFraction(65535, 65536, nearlyCertain)
         assertEquals(">99.9%", nearlyCertain.toPercentText())
         assertEquals("<0.1%", ExactProbability.of(BigInteger.ONE, BigInteger.valueOf(65536)).toPercentText())
@@ -61,7 +61,7 @@ class MultiTurnKoPlannerTest {
     fun `Leftovers turns a two hit KO into a three hit KO`() {
         assertEquals("guaranteed 2HKO", plan(listOf(80), 160).summary)
         val healed = plan(listOf(80), 160, config = TurnResidualConfig(item = ResidualItem.LEFTOVERS))
-        assertTrue(healed.twoHitKo.isImpossible) // 160-80+10-80 = 10
+        assertTrue(healed.twoHitKo!!.isImpossible) // 160-80+10-80 = 10
         assertEquals("guaranteed 3HKO after Leftovers", healed.summary)
     }
 
@@ -69,7 +69,7 @@ class MultiTurnKoPlannerTest {
     fun `Leftovers never heals above max HP and is not credited for an OHKO`() {
         // Uncapped healing would reach 170 after a harmless roll and survive the 160 that follows.
         val config = TurnResidualConfig(item = ResidualItem.LEFTOVERS)
-        assertFraction(3, 4, plan(listOf(0, 160), 160, config = config).twoHitKo)
+        assertFraction(3, 4, plan(listOf(0, 160), 160, config = config).twoHitKo!!)
         assertEquals("guaranteed OHKO", plan(listOf(160), 160, config = config).summary)
     }
 
@@ -81,7 +81,7 @@ class MultiTurnKoPlannerTest {
         ))
         // 160-20 -60-10 -60-10 = 0: the second Sandstorm tick finishes it.
         assertTrue(plan.koOnHitByTurn[1].isImpossible)
-        assertTrue(plan.twoHitKo.isCertain)
+        assertTrue(plan.twoHitKo!!.isCertain)
         assertEquals("guaranteed 2HKO after Stealth Rock & Sandstorm", plan.summary)
     }
 
@@ -140,7 +140,7 @@ class MultiTurnKoPlannerTest {
     fun `Toxic floors the sixteenth before multiplying it`() {
         // 105 HP: 43 + 6 leaves 56, then 43 + 6 * 2 leaves 1. Flooring 105 * 2 / 16 = 13 would KO.
         val plan = plan(listOf(43), 105, config = TurnResidualConfig(status = ResidualStatus.TOXIC))
-        assertTrue(plan.twoHitKo.isImpossible)
+        assertTrue(plan.twoHitKo!!.isImpossible)
         assertEquals(3, plan.guaranteedTurn())
     }
 
@@ -182,7 +182,7 @@ class MultiTurnKoPlannerTest {
     @Test
     fun `burn and poison fractions follow the generation`() {
         fun loss(config: TurnResidualConfig): Int =
-            (1..160).last { plan(listOf(0), it, 160, config).ohko.isCertain }
+            (1..160).last { plan(listOf(0), it, 160, config).ohko!!.isCertain }
         assertEquals(20, loss(TurnResidualConfig(generation = 3, status = ResidualStatus.BURN)))
         assertEquals(20, loss(TurnResidualConfig(generation = 6, status = ResidualStatus.BURN)))
         assertEquals(10, loss(TurnResidualConfig(generation = 7, status = ResidualStatus.BURN)))
@@ -206,7 +206,7 @@ class MultiTurnKoPlannerTest {
         assertEquals("guaranteed 3HKO after Sitrus Berry", plan(listOf(80), 160, config = sitrus).summary)
         // 160-79 = 81 is above half, so the berry waits for the second hit: 2 + 40 = 42, KO on turn 3.
         val late = plan(listOf(79), 160, config = sitrus)
-        assertTrue(late.twoHitKo.isImpossible && late.threeHitKo.isCertain)
+        assertTrue(late.twoHitKo!!.isImpossible && late.threeHitKo!!.isCertain)
     }
 
     @Test
@@ -240,9 +240,9 @@ class MultiTurnKoPlannerTest {
 
         val sand = plan(listOf(500), 100, config = sash.copy(weather = ResidualWeather.SANDSTORM))
         assertTrue(sand.koOnHitByTurn[0].isImpossible)
-        assertTrue(sand.ohko.isCertain)
+        assertTrue(sand.ohko!!.isCertain)
         assertEquals("guaranteed OHKO after Focus Sash & Sandstorm", sand.summary)
-        assertTrue(plan(listOf(500), 100, config = sash.copy(status = ResidualStatus.BURN)).ohko.isCertain)
+        assertTrue(plan(listOf(500), 100, config = sash.copy(status = ResidualStatus.BURN)).ohko!!.isCertain)
 
         // Any missing HP, including entry damage, breaks the sash.
         assertEquals("guaranteed OHKO", plan(listOf(500), 99, 100, sash).summary)
@@ -260,13 +260,13 @@ class MultiTurnKoPlannerTest {
     @Test
     fun `critical hits shift the probability by their exact chance`() {
         val sixteenth = plan(listOf(50), 100, crit = CritModel(listOf(100), 1, 16))
-        assertFraction(1, 16, sixteenth.ohko)
+        assertFraction(1, 16, sixteenth.ohko!!)
         assertEquals("6.3% chance to OHKO (guaranteed 2HKO)", sixteenth.summary)
-        assertFraction(1, 24, plan(listOf(50), 100, crit = CritModel(listOf(100), 1, 24)).ohko)
+        assertFraction(1, 24, plan(listOf(50), 100, crit = CritModel(listOf(100), 1, 24)).ohko!!)
         // 7/8 * 1/2 + 1/8 * 3/4, with roll vectors of different lengths.
-        assertFraction(17, 32, plan(listOf(90, 100), 100, crit = CritModel(listOf(90, 100, 110, 120), 1, 8)).ohko)
-        assertTrue(plan(listOf(50), 100, crit = CritModel(listOf(100), 0, 1)).ohko.isImpossible)
-        assertTrue(plan(listOf(50), 100, crit = CritModel(listOf(100), 1, 1)).ohko.isCertain)
+        assertFraction(17, 32, plan(listOf(90, 100), 100, crit = CritModel(listOf(90, 100, 110, 120), 1, 8)).ohko!!)
+        assertTrue(plan(listOf(50), 100, crit = CritModel(listOf(100), 0, 1)).ohko!!.isImpossible)
+        assertTrue(plan(listOf(50), 100, crit = CritModel(listOf(100), 1, 1)).ohko!!.isCertain)
     }
 
     @Test
@@ -291,6 +291,20 @@ class MultiTurnKoPlannerTest {
     }
 
     private fun pow(base: Int, exponent: Int): Long = (0 until exponent).fold(1L) { product, _ -> product * base }
+
+    @Test
+    fun `turns past the last PP have no probability`() {
+        // 50 damage into 100 HP: impossible on turn one, certain from turn two.
+        for (turns in 1..MultiTurnKoPlanner.MAX_TURNS) {
+            val plan = (MultiTurnKoPlanner.plan(listOf(50), 100, 100, turns = turns) as KoPlanOutcome.Planned).plan
+            val getters = listOf(plan.ohko, plan.twoHitKo, plan.threeHitKo, plan.fourHitKo)
+            assertEquals("$turns turns", plan.koByTurn + List(4 - turns) { null }, getters)
+            assertTrue(plan.ohko!!.isImpossible)
+            if (turns >= 2) assertTrue(getters.subList(1, turns).all { it!!.isCertain })
+        }
+        val empty = KoPlan(emptyList(), emptyList(), faintsOnEntry = false, summary = "")
+        assertEquals(List(5) { null }, listOf(empty.ohko, empty.twoHitKo, empty.threeHitKo, empty.fourHitKo, empty.cumulativeText))
+    }
 
     @Test
     fun `invalid inputs are refused without a probability`() {

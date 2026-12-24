@@ -145,14 +145,15 @@ data class KoPlan(
     val faintsOnEntry: Boolean,
     val summary: String
 ) {
-    val ohko: ExactProbability get() = koByTurn[0]
-    val twoHitKo: ExactProbability get() = koByTurn[1]
-    val threeHitKo: ExactProbability get() = koByTurn[2]
-    val fourHitKo: ExactProbability get() = koByTurn[3]
+    /** Null for a turn the plan does not reach: the PP ran out, which is not a 0% chance. */
+    val ohko: ExactProbability? get() = koByTurn.getOrNull(0)
+    val twoHitKo: ExactProbability? get() = koByTurn.getOrNull(1)
+    val threeHitKo: ExactProbability? get() = koByTurn.getOrNull(2)
+    val fourHitKo: ExactProbability? get() = koByTurn.getOrNull(3)
 
     /** Every turn's cumulative chance, or null when the turns do not differ. */
     val cumulativeText: String?
-        get() = if (koByTurn.distinct().size == 1) null
+        get() = if (koByTurn.distinct().size <= 1) null
             else koByTurn.withIndex().joinToString(" · ", prefix = "KO by end of turn: ") { (i, chance) ->
                 "T${i + 1} ${chance.toPercentText()}"
             }

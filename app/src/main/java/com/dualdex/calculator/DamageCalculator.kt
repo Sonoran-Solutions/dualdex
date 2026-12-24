@@ -112,6 +112,12 @@ internal fun parseCalcResponseJson(
         )
     }
 
+    // A multi-hit response has one row of rolls where the endpoints belong; the totals are in `range`.
+    val isMatrix = !isAddon && (resObj.opt("minDamage") is JSONArray || resObj.opt("maxDamage") is JSONArray)
+    val (minDamage, maxDamage) = if (isMatrix) {
+        multiHitTotals(resObj) ?: return DamageCalculationResponse(success = false, error = "Invalid multi-hit damage")
+    } else resObj.optInt("minDamage", 0) to resObj.optInt("maxDamage", 0)
+
     val rangeArray = resObj.optJSONArray(if (isAddon) "damage" else "range") ?: JSONArray()
     val rangeList = mutableListOf<Int>()
     for (i in 0 until rangeArray.length()) {
@@ -195,8 +201,8 @@ internal fun parseCalcResponseJson(
         damageScope = if (semiPreview)
             CalcResultPresentation.DAMAGING_TURN_PREVIEW_SCOPE else null,
         repeatedStrike = sequence,
-        minDamage = resObj.optInt("minDamage", 0),
-        maxDamage = resObj.optInt("maxDamage", 0),
+        minDamage = minDamage,
+        maxDamage = maxDamage,
         range = rangeList,
         damageRolls = if (sequence != null) emptyList() else reportedRolls ?: rangeList,
         rollsAreEndpointsOnly = reportedRolls == null && rangeList.distinct().size > 1,
@@ -226,6 +232,19 @@ internal fun parseCalcResponseJson(
             )
         } else null
     )
+}
+
+/** The `range` of a per-hit roll matrix, or null unless it is exactly the sum of every hit's lowest and highest roll. */
+private fun multiHitTotals(response: JSONObject): Pair<Int, Int>? {
+    fun ints(array: JSONArray?): List<Int>? =
+        array?.let { a -> (0 until a.length()).map { a.opt(it) as? Int ?: return null } }
+    val range = ints(response.optJSONArray("range"))?.takeIf { it.size == 2 } ?: return null
+    val matrix = response.optJSONArray("damage") ?: return null
+    val hits = (0 until matrix.length()).map { hit ->
+        ints(matrix.optJSONArray(hit))?.takeIf { rolls -> rolls.isNotEmpty() && rolls.all { it >= 0 } } ?: return null
+    }
+    val totals = hits.sumOf { it.min().toLong() } to hits.sumOf { it.max().toLong() }
+    return (range[0] to range[1]).takeIf { hits.isNotEmpty() && totals == range[0].toLong() to range[1].toLong() }
 }
 
 /**

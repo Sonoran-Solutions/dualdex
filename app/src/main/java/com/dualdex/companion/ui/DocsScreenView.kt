@@ -1015,6 +1015,14 @@ class DocsScreenView(
         }
     }
 
+    fun canHandleBackPress() = !isReleased && webView.isShown && webView.canGoBack()
+
+    fun handleBackPress(): Boolean {
+        if (!canHandleBackPress()) return false
+        webView.goBack()
+        return true
+    }
+
     /** Permanently release the native WebView when its containing shell is discarded. */
     fun release() {
         if (isReleased) return

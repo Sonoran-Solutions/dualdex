@@ -28,6 +28,13 @@ class LibraryOnboardingAndIndexTest {
 
         val combinedText = visible.summaryPoints.joinToString("\n")
         assertTrue(combinedText.contains("No ROMs or BIOS", ignoreCase = true))
+        for (extension in listOf(".gba", ".gb", ".gbc")) {
+            assertTrue(extension, OnboardingPolicy.NO_ROMS_OR_BIOS_POINT.contains("$extension,") ||
+                OnboardingPolicy.NO_ROMS_OR_BIOS_POINT.contains("$extension)"))
+        }
+        // The bundled core cannot run DS ROMs yet, so onboarding must not promise them.
+        assertFalse(OnboardingPolicy.NO_ROMS_OR_BIOS_POINT.contains(".nds", ignoreCase = true))
+        assertTrue(combinedText.contains(OnboardingPolicy.NO_ROMS_OR_BIOS_POINT))
         assertTrue(combinedText.contains("AYN Thor", ignoreCase = true))
         assertTrue(combinedText.contains("split-screen", ignoreCase = true))
         assertTrue(combinedText.contains("Unsupported or unverified", ignoreCase = true))

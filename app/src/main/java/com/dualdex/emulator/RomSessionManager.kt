@@ -19,6 +19,8 @@ import com.dualdex.romhack.RomCompatibility
 import com.dualdex.romhack.RomHackDetector
 import com.dualdex.romhack.RomHackProfile
 import com.dualdex.settings.SettingsManager
+import com.dualdex.system.SystemDescriptor
+import com.dualdex.system.SystemId
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.file.Files
@@ -96,6 +98,23 @@ open class RomSessionManager(
     }
 
     /**
+     * Display name used to decide the ROM's system. A URI string that already names a ROM file is
+     * used as is; an opaque SAF `content://` URI (`.../document/msf%3A1234`) is resolved through
+     * its provider's display name. Falls back to the URI string, which routes to GBA.
+     */
+    protected open fun resolveSourceDisplayName(uri: Uri): String? {
+        val uriString = uri.toString()
+        if (SystemDescriptor.fromFilename(uriString) != null) return uriString
+        if (uri.scheme.equals("content", ignoreCase = true)) {
+            val resolved = context?.let { ctx ->
+                runCatching { androidx.documentfile.provider.DocumentFile.fromSingleUri(ctx, uri)?.name }.getOrNull()
+            }
+            if (!resolved.isNullOrBlank()) return resolved
+        }
+        return uriString
+    }
+
+    /**
      * Executes a safe, serialized ROM switch transaction.
      * Guarantees:
      * 1. Incoming ROM is fully copied, verified by size and SHA-256 before touching active session.
@@ -110,7 +129,8 @@ open class RomSessionManager(
         preferredTitle: String? = null,
         isDurable: Boolean = true,
         onEmulationPause: (() -> Unit)? = null,
-        onEmulationResume: (() -> Unit)? = null
+        onEmulationResume: (() -> Unit)? = null,
+        isSessionAlive: () -> Boolean = { true }
     ): SwitchResult {
         if (uri == null) return SwitchResult.Failure(
             reason = UserFacingErrorMapper.revokedOrMissingSafUri(UserFacingErrorMapper.SafTarget.ROM),
@@ -119,11 +139,13 @@ open class RomSessionManager(
         return executeSwitch(
             streamProvider = { openRomStream(uri) },
             identifierStr = uri.toString(),
+            sourceDisplayNameProvider = { resolveSourceDisplayName(uri) },
             loadedProfiles = loadedProfiles,
             preferredTitle = preferredTitle,
             isDurable = isDurable,
             onEmulationPause = onEmulationPause,
-            onEmulationResume = onEmulationResume
+            onEmulationResume = onEmulationResume,
+            isSessionAlive = isSessionAlive
         )
     }
 
@@ -133,32 +155,50 @@ open class RomSessionManager(
         preferredTitle: String? = null,
         isDurable: Boolean = true,
         onEmulationPause: (() -> Unit)? = null,
-        onEmulationResume: (() -> Unit)? = null
+        onEmulationResume: (() -> Unit)? = null,
+        isSessionAlive: () -> Boolean = { true }
     ): SwitchResult {
         return executeSwitch(
             streamProvider = { if (file.exists()) file.inputStream() else null },
             identifierStr = file.absolutePath,
+            sourceDisplayNameProvider = { file.name },
             loadedProfiles = loadedProfiles,
             preferredTitle = preferredTitle,
             isDurable = isDurable,
             onEmulationPause = onEmulationPause,
-            onEmulationResume = onEmulationResume
+            onEmulationResume = onEmulationResume,
+            isSessionAlive = isSessionAlive
         )
     }
 
     private suspend fun executeSwitch(
         streamProvider: () -> java.io.InputStream?,
         identifierStr: String,
+        sourceDisplayNameProvider: () -> String?,
         loadedProfiles: List<RomHackProfile>,
         preferredTitle: String? = null,
         isDurable: Boolean = true,
         onEmulationPause: (() -> Unit)? = null,
-        onEmulationResume: (() -> Unit)? = null
+        onEmulationResume: (() -> Unit)? = null,
+        isSessionAlive: () -> Boolean = { true }
     ): SwitchResult = withContext(Dispatchers.IO) {
         sessionMutex.withLock {
             var coreMutationStarted = false
             var installedRuntimePack: RuntimeRomDataPack? = null
             try {
+                // 0. Decide the system from the source name before opening, copying, or
+                // unloading anything, so a ROM the bundled core cannot run leaves the active
+                // session untouched.
+                val sourceDisplayName = sourceDisplayNameProvider()
+                val targetSystem = targetSystemFor(sourceDisplayName, identifierStr)
+                if (!targetSystem.emulationSupportedByBundledCore) {
+                    return@withLock SwitchResult.Failure(
+                        reason = "${targetSystem.displayName} (.${targetSystem.canonicalExtension}) emulation is not supported by the bundled emulator core yet.",
+                        isAccessError = false
+                    )
+                }
+                val isGba = targetSystem.id == SystemId.GBA
+
                 // 1. Prepare new ROM in cache before touching running session
                 val tmpIncoming = File(romCacheDir, "incoming_${System.currentTimeMillis()}.tmp")
 
@@ -218,6 +258,7 @@ open class RomSessionManager(
                                     throw RomSourceReadException(e)
                                 }
                                 if (read < 0) break
+                                if (total + read > targetSystem.maxRomBytes) throw RomTooLargeException()
                                 try {
                                     output.write(buffer, 0, read)
                                 } catch (e: Exception) {
@@ -229,6 +270,13 @@ open class RomSessionManager(
                             total
                         }
                     }
+                } catch (_: RomTooLargeException) {
+                    if (tmpIncoming.exists()) tmpIncoming.delete()
+                    Log.w(TAG, "ROM exceeds the ${targetSystem.shortName} size limit; switch aborted before core mutation")
+                    return@withLock SwitchResult.Failure(
+                        reason = "ROM exceeds the ${targetSystem.maxRomBytes / (1024 * 1024)} MiB size limit for ${targetSystem.shortName}.",
+                        isAccessError = false
+                    )
                 } catch (e: RomSourceReadException) {
                     if (tmpIncoming.exists()) tmpIncoming.delete()
                     val cause = e.cause ?: e
@@ -280,7 +328,7 @@ open class RomSessionManager(
                     return@withLock SwitchResult.Failure(UserFacingErrorMapper.invalidRom())
                 }
 
-                val cachedRomFile = File(romCacheDir, "$hash.gba")
+                val cachedRomFile = File(romCacheDir, cachedRomFileName(hash, sourceDisplayName, identifierStr))
                 if (!cachedRomFile.exists() || cachedRomFile.length() != incomingLength) {
                     val installed = try {
                         Files.move(
@@ -319,9 +367,10 @@ open class RomSessionManager(
                     return@withLock SwitchResult.Failure(UserFacingErrorMapper.romCacheWriteFailed())
                 }
 
-                val detection = RomHackDetector.detectCompatibility(cachedRomFile, loadedProfiles, preferredTitle)
+                val (detection, gameTitle) = detectSessionCompatibility(
+                    cachedRomFile, targetSystem, finalHash, loadedProfiles, preferredTitle, sourceDisplayName
+                )
                 val profile = detection.profile
-                val gameTitle = sessionTitle(preferredTitle, detection)
                 val newIdentity = RomIdentity.fromFile(cachedRomFile, gameTitle)
 
                 if (!newIdentity.isValid || !newIdentity.sha256.equals(finalHash, ignoreCase = true) ||
@@ -331,7 +380,7 @@ open class RomSessionManager(
                 }
 
                 val runtimePack = runtimeTableConfigs[finalHash.lowercase()]
-                    ?.takeIf { GameDataPackRegistry.permitsRuntimeTables(profile) }
+                    ?.takeIf { isGba && GameDataPackRegistry.permitsRuntimeTables(profile) }
                     ?.let { config ->
                         when (val result = runtimeHydrator.hydrate(cachedRomFile, config, finalHash)) {
                             is HydrationResult.Success -> result.pack
@@ -343,6 +392,12 @@ open class RomSessionManager(
                     }
                 runtimeHydrator.clearActive()
 
+                // A session torn down (or superseded as core owner) while the ROM was being
+                // prepared must not touch the process-wide core, saves, or audio at all.
+                if (!isSessionAlive()) {
+                    return@withLock SwitchResult.Failure(SESSION_ENDED_REASON)
+                }
+
                 // 2. Pause emulation and memory polling
                 onEmulationPause?.invoke()
                 audioDriver?.stop()
@@ -353,9 +408,16 @@ open class RomSessionManager(
                 // view model can be stale when another entry point switched ROMs meanwhile.
                 var switchAbortedDueToFlush = false
                 var switchFailureReason: String? = null
+                var switchAbortedDueToDeadSession = false
 
                 val switchSuccess = synchronized(SaveStateManager.globalSaveLock) {
                     coreCoordinator.executeExclusive {
+                        // Re-checked under the exclusive lock: the session may have ended while
+                        // this switch waited for it.
+                        if (!isSessionAlive()) {
+                            switchAbortedDueToDeadSession = true
+                            return@executeExclusive false
+                        }
                         val oldIdentity = saveStateManager.activeIdentity
                         if (oldIdentity != null && oldIdentity.isValid) {
                             val flushResult = saveStateManager.flushBatterySave(oldIdentity)
@@ -429,7 +491,13 @@ open class RomSessionManager(
                     }
                 }
 
+                if (switchAbortedDueToDeadSession) {
+                    // Nothing was mutated; the dead session's audio and core stay stopped.
+                    return@withLock SwitchResult.Failure(SESSION_ENDED_REASON)
+                }
+
                 if (switchAbortedDueToFlush) {
+                    if (!isSessionAlive()) return@withLock SwitchResult.Failure(SESSION_ENDED_REASON)
                     audioDriver?.start()
                     viewModel?.startPolling(100L)
                     onEmulationResume?.invoke()
@@ -448,7 +516,9 @@ open class RomSessionManager(
                     )
                 }
 
-                // 4. Post-switch initialization: audio and settings
+                // 4. Post-switch initialization: audio and settings. A session that ended
+                // after the load must never restart audio or resume emulation.
+                if (!isSessionAlive()) return@withLock SwitchResult.Failure(SESSION_ENDED_REASON)
                 audioDriver?.updateSampleRate()
                 audioDriver?.start()
 
@@ -464,9 +534,15 @@ open class RomSessionManager(
                 // publishing the new session identity so observers never cache fallback bitmaps
                 // under the new SHA prior to binding, a growing file can never allocate past
                 // MAX_GBA_ROM_BYTES, and a mutated file can never be paired with another digest's layout.
-                val iconSpec = iconTableSpecs[finalHash.lowercase()]
-                    ?: runtimeTableConfigs[finalHash.lowercase()]?.iconTableSpec
-                val regionMapSpecsForRom = regionMapSpecs[finalHash.lowercase()].orEmpty()
+                // The icon tables, region maps, and 0xA0 header title are GBA cartridge layouts;
+                // other systems skip them instead of decoding unrelated bytes.
+                val iconSpec = if (isGba) {
+                    iconTableSpecs[finalHash.lowercase()]
+                        ?: runtimeTableConfigs[finalHash.lowercase()]?.iconTableSpec
+                } else {
+                    null
+                }
+                val regionMapSpecsForRom = regionMapSpecs[finalHash.lowercase()]?.takeIf { isGba }.orEmpty()
                 // One bounded read feeds both the icon and region-map decoders.
                 val verifiedIconBytes = if (iconSpec != null || regionMapSpecsForRom.isNotEmpty()) {
                     readBoundedRomBytes(cachedRomFile, RomIconDecoder.MAX_GBA_ROM_BYTES.toInt())?.takeIf { bytes ->
@@ -478,7 +554,7 @@ open class RomSessionManager(
                 } else {
                     null
                 }
-                val headerTitle = readGbaHeaderTitle(cachedRomFile)
+                val headerTitle = if (isGba) readGbaHeaderTitle(cachedRomFile) else null
                 viewModel?.setRomSession(
                     compatibility = detection,
                     identity = newIdentity,
@@ -514,10 +590,13 @@ open class RomSessionManager(
     }
 
     private class RomSourceReadException(cause: Throwable) : Exception(cause)
+    private class RomTooLargeException : Exception()
     private class LocalCacheWriteException(cause: Throwable) : Exception(cause)
 
     companion object {
         private const val TAG = "RomSessionManager"
+        /** Failure reason when the owning session ended before or during the switch. */
+        const val SESSION_ENDED_REASON = "The game session ended before the ROM could load."
 
         /**
          * Reads a ROM file using a strictly capped chunked read so neither read volume nor
@@ -553,6 +632,57 @@ open class RomSessionManager(
                     result
                 }
             }.getOrNull()
+        }
+
+        /**
+         * The system of a ROM being switched to: [sourceDisplayName]'s, else [identifierStr]'s,
+         * else GBA, so every existing GBA source and opaque reference keeps its behavior.
+         */
+        internal fun targetSystemFor(sourceDisplayName: String?, identifierStr: String? = null): SystemDescriptor =
+            SystemDescriptor.fromFilename(sourceDisplayName)
+                ?: SystemDescriptor.fromFilename(identifierStr)
+                ?: SystemDescriptor.forSystem(SystemId.GBA)
+
+        /**
+         * ROM cache file name for a verified SHA-256 [hash]. The extension follows the source
+         * name's system so the core sees the right ROM type; unknown or missing names stay
+         * `<hash>.gba`, which keeps every existing GBA cache entry a hit.
+         */
+        internal fun cachedRomFileName(hash: String, sourceDisplayName: String?, identifierStr: String? = null): String =
+            "$hash.${targetSystemFor(sourceDisplayName, identifierStr).canonicalExtension}"
+
+        /**
+         * Compatibility and session title for a verified cached ROM. GBA ROMs go through
+         * [RomHackDetector] exactly as before. Profiles and the 0xA0 header heuristics describe
+         * GBA cartridges only, so any other system is [RomCompatibility.unsupported] and titled by
+         * [preferredTitle] or its source file name, never matched to a GBA profile.
+         */
+        internal fun detectSessionCompatibility(
+            cachedRomFile: File,
+            system: SystemDescriptor,
+            sha256: String,
+            loadedProfiles: List<RomHackProfile>,
+            preferredTitle: String?,
+            sourceDisplayName: String?
+        ): Pair<RomCompatibility, String> {
+            if (system.id == SystemId.GBA) {
+                val detection = RomHackDetector.detectCompatibility(cachedRomFile, loadedProfiles, preferredTitle)
+                return detection to sessionTitle(preferredTitle, detection)
+            }
+            val title = preferredTitle?.takeIf { it.isNotBlank() }
+                ?: sourceTitleStem(sourceDisplayName)
+                ?: cachedRomFile.nameWithoutExtension
+            return RomCompatibility.unsupported(
+                sha256 = sha256,
+                reason = "${system.displayName} ROMs have no DualDex game profiles; emulation only"
+            ) to title
+        }
+
+        /** The source file name without a recognized ROM extension, or null when it names nothing. */
+        internal fun sourceTitleStem(sourceDisplayName: String?): String? {
+            val segment = SystemDescriptor.lastNameSegment(sourceDisplayName) ?: return null
+            val stem = if (SystemDescriptor.fromFilename(segment) != null) segment.substringBeforeLast('.') else segment
+            return stem.trim().takeIf { it.isNotEmpty() }
         }
 
         internal fun readGbaHeaderTitle(romFile: File): String? = runCatching {

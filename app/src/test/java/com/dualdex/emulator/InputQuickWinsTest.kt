@@ -101,6 +101,20 @@ class InputQuickWinsTest {
         assertFalse(TouchControlsMath.shouldShow(TouchOverlayMode.AUTO, hasPhysicalGamepad = true))
         assertTrue(TouchControlsMath.shouldShow(TouchOverlayMode.ALWAYS, hasPhysicalGamepad = true))
         assertFalse(TouchControlsMath.shouldShow(TouchOverlayMode.NEVER, hasPhysicalGamepad = false))
+        assertTrue(TouchControlsMath.shouldShow(TouchOverlayMode.HYBRID, hasPhysicalGamepad = true))
+        assertTrue(TouchControlsMath.shouldShow(TouchOverlayMode.HYBRID, hasPhysicalGamepad = false))
+    }
+
+    @Test
+    fun gamepadMotionCountsOnlyPastDeadzone() {
+        assertFalse(TouchControlsMath.isActiveGamepadMotion(0f, 0f, 0f, 0f, 0f, 0f))
+        assertFalse(TouchControlsMath.isActiveGamepadMotion(0.4f, -0.4f, 0.39f, -0.39f, 0.5f, 0.5f))
+        assertTrue(TouchControlsMath.isActiveGamepadMotion(-1f, 0f, 0f, 0f, 0f, 0f))
+        assertTrue(TouchControlsMath.isActiveGamepadMotion(0f, 1f, 0f, 0f, 0f, 0f))
+        assertTrue(TouchControlsMath.isActiveGamepadMotion(0f, 0f, 0.41f, 0f, 0f, 0f))
+        assertTrue(TouchControlsMath.isActiveGamepadMotion(0f, 0f, 0f, -0.41f, 0f, 0f))
+        assertTrue(TouchControlsMath.isActiveGamepadMotion(0f, 0f, 0f, 0f, 0.51f, 0f))
+        assertTrue(TouchControlsMath.isActiveGamepadMotion(0f, 0f, 0f, 0f, 0f, 1f))
     }
 
     @Test
@@ -125,5 +139,20 @@ class InputQuickWinsTest {
         s.setRomSpeed("bbb", 2)
         assertEquals(3, s.romSpeed("aaa"))
         assertEquals(2, s.romSpeed("ccc")) // unknown ROM falls back to last global step
+    }
+
+    @Test
+    fun chordMatcherResetClearsHeldWithheldAndAnalogBits() {
+        val m = ChordMatcher(listOf(chord))
+        m.down(BTN_SELECT)
+        assertEquals(chord, m.down(BTN_R)) // R withheld
+        m.setHeldBits(BTN_UP or BTN_DOWN or BTN_LEFT or BTN_RIGHT, BTN_LEFT or BTN_UP) // stick/hat
+        m.reset()
+        assertEquals(0, m.held)
+        assertEquals(0, m.gameMask)
+        // Stale releases are harmless and the chord fires again on a fresh press.
+        m.up(BTN_R); m.up(BTN_SELECT)
+        assertNull(m.down(BTN_SELECT))
+        assertEquals(chord, m.down(BTN_R))
     }
 }

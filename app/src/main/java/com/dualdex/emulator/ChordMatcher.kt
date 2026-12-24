@@ -39,6 +39,12 @@ class ChordMatcher(chords: List<Chord>) {
         withheld = withheld and bit.inv()
     }
 
+    /** Forget every held and withheld bit (focus loss, pause) without firing chords. */
+    fun reset() {
+        held = 0
+        withheld = 0
+    }
+
     /** Replace the held set wholesale (e.g. analog D-pad) without firing chords. */
     fun setHeldBits(mask: Int, bits: Int) {
         held = (held and mask.inv()) or (bits and mask)

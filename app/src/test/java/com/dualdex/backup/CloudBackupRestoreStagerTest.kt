@@ -674,8 +674,8 @@ class CloudBackupRestoreStagerTest {
         }
         val reads = CloudBackupSnapshotCodec.verify(pending).entries.size + 3
         // While it is verified for the merge, then while its undecided entries are copied.
-        for (skip in listOf(0, 1, reads - 1, reads, reads + 1)) {
-            val plan = target.withZipFault(pending, skip) { receive(snapshotB) }
+        for (skip in listOf(0, 1, reads - 1, reads, reads + 1)) for (lasting in listOf(false, true)) {
+            val plan = target.withZipFault(pending, skip, lasting = lasting) { receive(snapshotB) }
             assertNotNull(plan.rejection)
             assertFalse(plan.isComplete)
             assertOnlySetAside(snapshotB)
@@ -703,14 +703,14 @@ class CloudBackupRestoreStagerTest {
         val next = target.archiveOf("saves_v2/$romC/battery.sav" to byteArrayOf(9))
         val good = snapshotBytes()
         val corrupt = listOf(
-            byteArrayOf(), "not a zip".toByteArray(), good.copyOf(good.size / 2),
+            byteArrayOf(), "not a zip".toByteArray(), good.copyOf(good.size / 2), good.copyOf(good.size - 1),
             good.copyOf().also { it[200] = (it[200].toInt() xor 1).toByte() }
         )
-        for (bytes in corrupt) {
+        for (bytes in corrupt) for (fault in listOf(false, true)) {
             receive()
             val pending = File(stagingDir, "pending.zip").apply { writeBytes(bytes) }
             assertThrows(CloudBackupSnapshotCodec.InvalidSnapshotException::class.java) { CloudBackupSnapshotCodec.verify(pending) }
-            val plan = receive(next)
+            val plan = if (fault) target.withZipFault(pending) { receive(next) } else receive(next)
             assertNull(plan.rejection)
             assertEquals(listOf(romC), plan.items.map { it.romSha256 })
             assertArrayEquals(bytes, File(stagingDir, "rejected.zip").readBytes())
@@ -738,9 +738,13 @@ class CloudBackupRestoreStagerTest {
         val reads = CloudBackupSnapshotCodec.verify(pending).entries.size + 3
         // While it is verified, then while its entries are planned.
         for (skip in listOf(0, reads - 1, reads, reads + 1)) {
-            target.withZipFault(pending, skip) { assertThrows(IOException::class.java) { target.cloudBackup() } }
-            assertEquals(CloudBackupStatus.Event.CLOUD_FAILED, target.status.last(restore = false)?.event)
-            assertArrayEquals(before, pending.readBytes())
+            for (lasting in listOf(false, true)) {
+                target.withZipFault(pending, skip, lasting = lasting) {
+                    assertThrows(IOException::class.java) { target.cloudBackup() }
+                }
+                assertEquals(CloudBackupStatus.Event.CLOUD_FAILED, target.status.last(restore = false)?.event)
+                assertArrayEquals(before, pending.readBytes())
+            }
         }
         val next = File(temp.root, "next.zip").apply { writeBytes(target.cloudBackup()) }
         assertTrue(CloudBackupSnapshotCodec.verify(next).entries.any { it.relativePath == "saves_v2/$romB/battery.sav" })

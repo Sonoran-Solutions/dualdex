@@ -99,11 +99,23 @@ internal class BackupTestTree(root: File) {
 
     /**
      * Runs [block] while the access to [file] through `ZipFile` after [skip] successful ones fails
-     * with [error], once. Reading the file any other way works all along, like after a brief I/O error.
+     * with [error]: once, like after a brief I/O error, or from then on if [lasting]. Reading the
+     * file any other way works all along.
      */
-    fun <T> withZipFault(file: File, skip: Int = 0, error: () -> Throwable = { ZipException("error reading zip file") }, block: () -> T): T {
+    fun <T> withZipFault(
+        file: File,
+        skip: Int = 0,
+        error: () -> Throwable = { ZipException("error reading zip file") },
+        lasting: Boolean = false,
+        block: () -> T
+    ): T {
         var accesses = 0
-        CloudBackupSnapshotCodec.zipAccessHook = { if (it == file && accesses++ == skip) throw error() }
+        CloudBackupSnapshotCodec.zipAccessHook = {
+            if (it == file) {
+                val access = accesses++
+                if (access == skip || lasting && access > skip) throw error()
+            }
+        }
         try {
             return block().also { check(accesses > skip) { "the fault never happened" } }
         } finally {

@@ -855,28 +855,42 @@ class LiveBattleChronicleTest {
         }
     }
 
+    /** Keeps the writer of [store] busy with another ROM until the result is released. */
+    private fun blockWriter(store: NuzlockeStore, ops: HookedFileOps): Pause {
+        val busy = Pause().also(ops.beforeRename::set)
+        assertNotNull(NuzlockeWriteQueue.sharedFor(store).enqueueLatest(store, sha, NuzlockeRunState(sha)))
+        busy.awaitReached()
+        return busy
+    }
+
+    /** Opens [existing] and fails to save its first encounter, after [changeFile] was done to its file. */
+    private fun failedFirstWrite(ops: HookedFileOps, existing: NuzlockeRunState, changeFile: (File) -> Unit): LiveGame {
+        val store = NuzlockeStore(temp.newFolder("failed${runs++}"), ops)
+        assertTrue(store.save(hnsSha, existing))
+        val game = LiveGame(8, hnsSha, store)
+        game.flags = wildFlags
+
+        // The encounter is the first write of this run, and waits behind another ROM.
+        val busy = blockWriter(store, ops)
+        game.enterBattle(zubat)
+        changeFile(store.fileForRom(hnsSha)!!)
+        ops.beforeRename.set(Pause(IOException("disk full")).also { it.release() })
+        busy.release()
+        assertTrue(game.vm.awaitNuzlockePersistence())
+        assertEquals("disk full", game.vm.nuzlockePersistenceError.value)
+        return game
+    }
+
     @Test(timeout = 60_000L)
     fun aFailedFirstWriteNeverMakesAForeignRunTheOneToTearDown() {
         val existing = NuzlockeRunState(hnsSha, enabled = true, levelCap = 20)
         val replacement = existing.copy(levelCap = 42)
         for (replaceOnDisk in listOf(true, false)) {
             val name = "replaced on disk: $replaceOnDisk"
-            val ops = HookedFileOps()
-            val store = NuzlockeStore(temp.newFolder("failed${runs++}"), ops)
-            assertTrue(store.save(hnsSha, existing))
-            val game = LiveGame(8, hnsSha, store)
-            game.flags = wildFlags
-
-            // The encounter is the first write of this run, and waits behind another ROM.
-            val busy = Pause().also(ops.beforeRename::set)
-            assertNotNull(NuzlockeWriteQueue.sharedFor(store).enqueueLatest(store, sha, NuzlockeRunState(sha)))
-            busy.awaitReached()
-            game.enterBattle(zubat)
-            if (replaceOnDisk) store.fileForRom(hnsSha)!!.writeText(store.encode(replacement))
-            ops.beforeRename.set(Pause(IOException("disk full")).also { it.release() })
-            busy.release()
-            assertTrue(game.vm.awaitNuzlockePersistence())
-            assertEquals(name, "disk full", game.vm.nuzlockePersistenceError.value)
+            val game = failedFirstWrite(HookedFileOps(), existing) {
+                if (replaceOnDisk) it.writeText(NuzlockeStore(it.parentFile!!).encode(replacement))
+            }
+            val store = game.store
             assertEquals(name, if (replaceOnDisk) replacement else existing, store.load(hnsSha))
 
             game.vm.close()
@@ -894,6 +908,49 @@ class LiveBattleChronicleTest {
                 assertNull(name, reopened.vm.nuzlockePersistenceError.value)
             }
         }
+    }
+
+    @Test(timeout = 60_000L)
+    fun reopeningARunAfterAFailedWriteStartsFromAnotherRunFoundOnDisk() {
+        val existing = NuzlockeRunState(hnsSha, enabled = true, levelCap = 20)
+        val replacement = existing.copy(levelCap = 42)
+        val replace = { file: File -> file.writeText(NuzlockeStore(file.parentFile!!).encode(replacement)) }
+
+        fun reopen(name: String, changeFile: (File) -> Unit, queuedCap: Int? = null, expectedCap: Int, keepsEncounter: Boolean) {
+            val ops = HookedFileOps()
+            val game = failedFirstWrite(ops, existing, changeFile)
+            val store = game.store
+            val expected = if (keepsEncounter) mapOf("Zubat" to EncounterOutcome.PENDING) else emptyMap()
+
+            // The teardown is still queued when the run is opened again, so it never gets to check the file.
+            val busy = blockWriter(store, ops)
+            queuedCap?.let(game.vm::setNuzlockeLevelCap)
+            game.vm.close()
+            val reopened = LiveGame(8, hnsSha, store)
+            assertEquals(name, expected, reopened.ledger())
+            assertEquals(name, expectedCap, reopened.vm.nuzlockeState.value!!.levelCap)
+            assertEquals(name, "disk full", reopened.vm.nuzlockePersistenceError.value)
+            reopened.vm.setNuzlockeDupesClause(false)
+            assertEquals(name, "disk full", reopened.vm.nuzlockePersistenceError.value)
+
+            // Only an unreadable file is in the way of the next save.
+            store.fileForRom(hnsSha)!!.let { if (it.isDirectory) assertTrue(it.delete()) }
+            busy.release()
+            assertEquals(name, expected, reopened.stored(hnsSha))
+            val saved = store.load(hnsSha)
+            assertEquals(name, expectedCap, saved.levelCap)
+            assertFalse(name, saved.dupesClause)
+            assertNull(name, reopened.vm.nuzlockePersistenceError.value)
+        }
+
+        reopen("replaced", replace, expectedCap = 42, keepsEncounter = false)
+        // Nothing shows that another run took its place, so the unsaved progress stays.
+        reopen("unchanged", {}, expectedCap = 20, keepsEncounter = true)
+        reopen("missing", { assertTrue(it.delete()) }, expectedCap = 20, keepsEncounter = true)
+        reopen("corrupt", { it.writeText("{") }, expectedCap = 20, keepsEncounter = true)
+        reopen("unreadable", { assertTrue(it.delete() && it.mkdir()) }, expectedCap = 20, keepsEncounter = true)
+        // Changed again since the failure: that write has not failed and is still to be made.
+        reopen("queued again", replace, queuedCap = 25, expectedCap = 25, keepsEncounter = true)
     }
 
     @Test(timeout = 60_000L)

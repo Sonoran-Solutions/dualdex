@@ -23,6 +23,8 @@ import kotlin.concurrent.withLock
  *   written it is not an unsaved state either, so no session ever starts from it.
  * - A snapshot stops being unsaved the moment it is renamed into place. From then on a session starts
  *   from the file, which may have been replaced since.
+ * - A snapshot that failed to be written is handed to a new session only while no other run is known to
+ *   have taken the place of the file it was based on. One that is still to be written always is.
  *
  * Lock order: the caller's session lock, then [queueLock]. The writer thread takes
  * [NuzlockeStore.writeLock] while holding neither, and takes neither while holding it: what it learns
@@ -154,10 +156,11 @@ internal class NuzlockeWriteQueue {
      */
     fun latestStateForRom(romSha256: String): NuzlockeRunState? {
         val canonical = NuzlockeStore.canonicalSha256(romSha256) ?: return null
-        return queueLock.withLock {
-            latestStateByRom[canonical]?.takeIf { it.revision > (renamedRevisionByRom[canonical] ?: 0L) }?.state
-        }
+        return queueLock.withLock { unsavedLocked(canonical)?.state }
     }
+
+    private fun unsavedLocked(canonical: String): StateSnapshot? =
+        latestStateByRom[canonical]?.takeIf { it.revision > (renamedRevisionByRom[canonical] ?: 0L) }
 
     /**
      * Returns the latest persistence error message for [romSha256] until a newer save succeeds.
@@ -176,45 +179,63 @@ internal class NuzlockeWriteQueue {
     /**
      * Makes [session] the one that owns the run of [romSha256] and cancels what was still queued to
      * close that run for an earlier session, or for this one before it came back. Returns the run
-     * [session] has to start from: the unsaved state if there is one, otherwise what is on disk.
+     * [session] has to start from: the unsaved state if there is one, otherwise what is on disk. An
+     * unsaved state whose write failed gives way to another run found on disk; its error stays.
      * [session] is retained: pass a plain token.
      */
     fun claimRun(store: NuzlockeStore, romSha256: String, session: Any): RomSnapshot {
         val canonical = NuzlockeStore.canonicalSha256(romSha256)
             ?: return RomSnapshot(store.load(romSha256), null, 0L)
-        val unsaved: NuzlockeRunState?
-        val lastError: String?
-        val lastCompleted: Long
         queueLock.withLock {
             sessionByRom[canonical] = session
             pendingQueue.removeAll { it.romSha256 == canonical && it.session != null }
             if (pendingQueue.isEmpty() && !writing) idleCondition.signalAll()
-            unsaved = latestStateForRom(canonical)
-            lastError = lastErrorByRom[canonical]?.message
-            lastCompleted = lastCompletedRevisionByRom[canonical] ?: 0L
         }
-        return RomSnapshot(unsaved ?: loadForSession(store, canonical, session), lastError, lastCompleted)
+        while (true) {
+            startOrNull(store, canonical, session)?.let { return it }
+        }
     }
 
     /**
-     * Loads the run and remembers the very bytes it was decoded from as its file. Does not wait for a
-     * running write, but reads again if that one renamed its file into place in the meantime.
+     * Picks what [session] starts from and, if that is the file, remembers the very bytes it was decoded
+     * from. The file is read without holding [queueLock] and without waiting for a running write.
+     *
+     * @return `null` if the known file or the unsaved state changed in the meantime: try again.
      */
-    private fun loadForSession(store: NuzlockeStore, canonical: String, session: Any): NuzlockeRunState {
-        while (true) {
-            val before = knownFileByRom[canonical]
-            val read = runCatching { FileContent(store.readBytes(canonical)) }.getOrNull()
-            val state = read?.bytes?.let { store.parseOrNull(canonical, it) }
-            // A file that could not be read or decoded is not where the run comes from.
-            val loaded = read?.takeIf { it.bytes == null || state != null }
-            val isCurrent = queueLock.withLock {
-                sessionByRom[canonical] !== session || loaded === knownFileByRom.compute(canonical) { _, known ->
-                    if (known === before) loaded else known
-                }
+    private fun startOrNull(store: NuzlockeStore, canonical: String, session: Any): RomSnapshot? {
+        val unsaved: StateSnapshot?
+        val known: FileContent?
+        queueLock.withLock {
+            unsaved = unsavedLocked(canonical)
+            // Not attempted or not finished yet, so it has not failed: it will be written regardless.
+            if (unsaved != null && unsaved.revision > (lastCompletedRevisionByRom[canonical] ?: 0L)) {
+                return snapshotLocked(canonical, unsaved.state)
             }
-            if (isCurrent) return state ?: NuzlockeRunState(romSha256 = canonical)
+            known = knownFileByRom[canonical]
+        }
+
+        val read = runCatching { FileContent(store.readBytes(canonical)) }.getOrNull()
+        val onDisk = read?.bytes?.let { store.parseOrNull(canonical, it) }
+        // Progress that could not be saved is given up only for another run that is really there, not
+        // for a file that is missing, unreadable or corrupt, or that cannot be told from the known one.
+        val isReplaced = known != null && onDisk != null && !read.bytes.contentEquals(known.bytes)
+        val kept = unsaved?.takeUnless { isReplaced }
+        // A file that could not be read or decoded is not where the run comes from.
+        val file = if (kept != null) known else read?.takeIf { it.bytes == null || onDisk != null }
+
+        return queueLock.withLock {
+            if (sessionByRom[canonical] === session) {
+                if (unsavedLocked(canonical) !== unsaved) return null
+                val current = knownFileByRom.compute(canonical) { _, now -> if (now === known) file else now }
+                if (current !== file) return null
+                if (unsaved != null && kept == null) latestStateByRom.remove(canonical)
+            }
+            snapshotLocked(canonical, kept?.state ?: onDisk ?: NuzlockeRunState(romSha256 = canonical))
         }
     }
+
+    private fun snapshotLocked(canonical: String, state: NuzlockeRunState) =
+        RomSnapshot(state, lastErrorByRom[canonical]?.message, lastCompletedRevisionByRom[canonical] ?: 0L)
 
     fun lastCompletedRevisionForRom(romSha256: String): Long {
         val canonical = NuzlockeStore.canonicalSha256(romSha256) ?: return 0L

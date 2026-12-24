@@ -195,6 +195,24 @@ class Bypasses(RuleAssertions):
         self.assertRule("R4", f"""fun f() {{ val label = TextView(context)
             label.setOnClickListener {{ label.apply {{ importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }} }} }}""")
 
+    def test_labeled_listener_lambda_is_still_a_listener(self):
+        for later in ('icon.apply { contentDescription = "Later" }', 'with(icon) { contentDescription = "Later" }',
+                      'icon.contentDescription = "Later"'):
+            for listener in ("icon.setOnClickListener tap@{ %s }", "icon.setOnClickListener(tap@{ %s })",
+                             "icon.setOnClickListener tap@ { %s; return@tap }", "icon.setOnClickListener `on tap`@{ %s }",
+                             "icon.setOnClickListener /* why */ tap@ // now\n{ %s }",
+                             "icon.setOnLongClickListener _hold1@{ %s; true }", "icon.apply { setOnClickListener tap@{ %s } }"):
+                body = listener % later
+                with self.subTest(body):
+                    self.assertRule("R1", f"fun f() {{ val icon = ImageView(context)\n{body} }}")
+                    self.assertClean(f'fun f() {{ val icon = ImageView(context)\n{body}\nicon.contentDescription = "Now" }}')
+
+    def test_labeled_scope_function_still_configures_the_view(self):
+        for scope in ("ImageView(context).apply cfg@{ %s }", "ImageView(context).also cfg@{ it.%s }"):
+            with self.subTest(scope):
+                self.assertRule("R1", "val v = " + scope % self.CLICK)
+        self.assertClean(f'val v = ImageView(context).apply cfg@{{ this@cfg.contentDescription = "Go"; {self.CLICK} }}')
+
     def test_parenthesized_blank_description_is_rejected(self):
         for value in ("(null)", "((null))", '("")', '((""))', '( ( " " ) )', '("""  """)'):
             for body in (f"contentDescription = {value}", f"makeControl(this, {value})", f"makeControl(this, description = {value})"):

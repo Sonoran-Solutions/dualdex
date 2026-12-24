@@ -14,6 +14,8 @@ class CalcResponseContractTest {
         move = CalcMoveInput(name = "Earthquake")
     )
 
+    private val presentation = CalcResultPresentation("HEADLINE", isVerified = false, support = CalcSupport.ESTIMATED)
+
     private fun parse(json: String) = parseCalcResponseJson(request, json)
 
     private fun success(damage: String = "[10,12]", min: String = "10", max: String = "12", range: String = "[10,12]") =
@@ -78,6 +80,64 @@ class CalcResponseContractTest {
 
         assertFalse(parse(success()).isPerHitOnly)
         assertFalse(parse(success("[0]", "0", "0", "[0,0]")).isPerHitOnly)
+    }
+
+    /** Whole Calc result for the shipped bundle's own responses, level 50 against Swampert. */
+    @Test
+    fun calcResultForPerHitResponsesShowsNoTotalOrKoEstimate() {
+        val furyHit = "[10,10,10,10,10,10,10,11,11,11,11,11,11,11,11,12]"
+        val furyAttack = """{"success":true,"damage":[$furyHit,$furyHit,$furyHit],"minDamage":$furyHit,"maxDamage":$furyHit,
+            "range":[30,36],"desc":"0 Atk Fearow Fury Attack (3 hits) vs. 0 HP / 0 Def Swampert: 30-36 (17.1 - 20.5%) -- possible 5HKO",
+            "moveName":"Fury Attack","moveCategory":"Physical","moveType":"Normal","movePower":15,"attackerName":"Fearow",
+            "defenderName":"Swampert","defenderMaxHP":175,"koChanceText":"possible 5HKO","effectiveness":1}"""
+        val kickHit = "[7,7,7,7,8,8,8,8,8,8,8,8,8,8,8,9]"
+        val tripleKick = """{"success":true,"damage":[$kickHit,$kickHit,$kickHit],"minDamage":$kickHit,"maxDamage":$kickHit,
+            "range":[21,27],"desc":"0 Atk Hitmontop Triple Kick (60 BP) (3 hits) vs. 0 HP / 0 Def Swampert: 21-27 (12 - 15.4%) -- possible 7HKO",
+            "moveName":"Triple Kick","moveCategory":"Physical","moveType":"Fighting","movePower":10,"attackerName":"Hitmontop",
+            "defenderName":"Swampert","defenderMaxHP":175,"koChanceText":"possible 7HKO","effectiveness":1}"""
+
+        assertEquals(
+            "HEADLINE\n\nMulti-hit total damage is not modelled for Fury Attack\n\nDamage Range: N/A\n" +
+                "Move: Fury Attack (Normal Physical, 15 Power)\nDefender Max HP: 175 HP",
+            presentation.resultText(parse(furyAttack))
+        )
+        assertEquals(
+            "HEADLINE\n\nMulti-hit total damage is not modelled for Triple Kick [Critical Hit!] [Reflect]\n\nDamage Range: N/A\n" +
+                "Move: Triple Kick (Fighting Physical, 10 Power)\nDefender Max HP: 175 HP",
+            presentation.resultText(parse(tripleKick), isCrit = true, fieldSuffix = " [Reflect]")
+        )
+        for (json in listOf(furyAttack, tripleKick)) {
+            val response = parse(json)
+            assertTrue(response.toString(), response.isPerHitOnly && response.koChanceText.isNotBlank())
+            val text = presentation.resultText(response)
+            for (fabricated in response.range.map { it.toString() } + listOf("HKO", "KO Chance", "Rolls", "%", "3 hits")) {
+                assertFalse("$fabricated in $text", text.contains(fabricated))
+            }
+        }
+    }
+
+    @Test
+    fun calcResultForSingleHitKeepsDescriptionRangeRollsAndKoEstimate() {
+        val response = DamageCalculationResponse(
+            success = true, damageScope = "Scope", minDamage = 10, maxDamage = 12, range = listOf(10, 12), desc = "A vs. B: 10-12",
+            moveName = "Tackle", moveCategory = "Physical", moveType = "Normal", movePower = 35, defenderMaxHP = 40,
+            koChanceText = "guaranteed 4HKO"
+        )
+        assertEquals(
+            "HEADLINE\n\nScope\nA vs. B: 10-12 [Critical Hit!] [Weather: Rain]\n\nDamage Range: 10 - 12 HP\n" +
+                "Move: Tackle (Normal Physical, 35 Power)\nDefender Max HP: 40 HP\nKO Chance: guaranteed 4HKO\n\n" +
+                "Damage Rolls (16): [10, 12]",
+            presentation.resultText(response, isCrit = true, fieldSuffix = " [Weather: Rain]")
+        )
+        val repeated = response.copy(
+            damageScope = null, range = emptyList(), koChanceText = "",
+            repeatedStrike = RepeatedStrikeResult(listOf(2), listOf(5, 6), listOf(RepeatedStrikeTotal(2, 10, 12, 2, 2)), listOf("one", "two"))
+        )
+        assertEquals(
+            "HEADLINE\n\nA vs. B: 10-12\n\nFirst strike: 5–6 HP\nTotal HP loss: 10–12\nNominal hits: 2 · 2 executed hits\none; two\n" +
+                "Move: Tackle (Normal Physical, 35 Power)\nDefender Max HP: 40 HP\n\nFirst-strike rolls (16): [5, 6]",
+            presentation.resultText(repeated)
+        )
     }
 
     @Test

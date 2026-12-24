@@ -48,6 +48,9 @@ LISTENER = re.compile(r"\b(?:set|add)On\w*Listener\b|\baddTextChangedListener\b"
 HEADING = re.compile(r"\bisAccessibilityHeading\s*=\s*true\b")
 MIN_HEIGHT = re.compile(r"\bminimumHeight\s*=\s*(?:\w+\.)?dp\(\s*([\w.]+)\s*\)")
 
+# The label of a labeled lambda, `tap@{ ... }`. `return@tap` and `this@tap` are not followed by a brace.
+LAMBDA_LABEL = re.compile(r"(?:\b[^\W\d]\w*|`[^`\n]+`)@(?=\s*\{)")
+
 # (file, declaration) of every shared factory whose result the user taps.
 TOUCH_FACTORIES = [
     ("DualDexComponents.kt", "fun smallButton("),
@@ -67,7 +70,9 @@ LOCAL_HEADING = re.compile(r"\bfun\s+(title|screenTitle|sectionTitle|sectionHead
 
 
 def mask(source):
-    """Blanks comments and string contents, keeping offsets, so braces and words in them don't count.
+    """Blanks comments, string contents and lambda labels, keeping offsets, so braces and words in them don't count.
+
+    A labeled lambda `tap@{ }` thus reads as `{ }` to every rule, wherever a lambda may stand.
 
     String quotes stay, and a literal with something to say keeps one filler character, so an empty or
     whitespace-only contentDescription is still distinguishable from a real one.
@@ -131,7 +136,7 @@ def mask(source):
                 i += 1
         else:
             i += 1
-    return "".join(out)
+    return LAMBDA_LABEL.sub(lambda label: " " * len(label.group()), "".join(out))
 
 
 def closing(text, start):

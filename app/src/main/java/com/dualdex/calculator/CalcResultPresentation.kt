@@ -7,6 +7,8 @@ package com.dualdex.calculator
  * the trust policy and the screen: the screen renders [CalcResultPresentation.headline], and the
  * policy decides whether [CalcResultPresentation.isVerified] is true.
  *
+ * [CalcResultPresentation.resultText] is the whole text of a successful result.
+ *
  * [CalcResultPresentation.headline] is never empty, so a result can not be presented on the screen
  * without stating what it is worth.
  */
@@ -15,6 +17,37 @@ data class CalcResultPresentation(
     val isVerified: Boolean,
     val support: CalcSupport
 ) {
+    /**
+     * Everything the Calc screen shows for a successful [response].
+     *
+     * The engine's description and KO estimate both rest on its assumed multi-hit total, so a per-hit-only
+     * response shows neither, nor a range or rolls: only that the total is not modelled.
+     */
+    fun resultText(response: DamageCalculationResponse, isCrit: Boolean = false, fieldSuffix: String = ""): String {
+        val perHitOnly = response.isPerHitOnly
+        val repeated = response.repeatedStrike
+        return buildString {
+            append("$headline\n\n")
+            response.damageScope?.let { append("$it\n") }
+            append(if (perHitOnly) "Multi-hit total damage is not modelled for ${response.moveName}" else response.desc)
+            if (isCrit) append(" [Critical Hit!]")
+            append("$fieldSuffix\n\n")
+            if (repeated != null) {
+                append("${repeated.presentation}\n${repeated.assumptions.joinToString("; ")}\n")
+            } else {
+                val hasRange = response.range.isNotEmpty() && !perHitOnly
+                append("Damage Range: ${if (hasRange) "${response.minDamage} - ${response.maxDamage} HP" else "N/A"}\n")
+            }
+            append("Move: ${response.moveName} (${response.moveType} ${response.moveCategory}, ${response.movePower} Power)\n")
+            append("Defender Max HP: ${response.defenderMaxHP} HP")
+            if (!perHitOnly) {
+                if (response.koChanceText.isNotBlank()) append("\nKO Chance: ${response.koChanceText}")
+                val label = if (repeated != null) "First-strike rolls" else "Damage Rolls"
+                append("\n\n$label (16): [${(repeated?.firstStrikeRolls ?: response.range).joinToString(", ")}]")
+            }
+        }
+    }
+
     companion object {
         const val DAMAGING_TURN_PREVIEW_SCOPE: String =
             "Damaging-turn preview. Assumes current conditions when the strike occurs."

@@ -866,19 +866,11 @@ class CalcTabScreenView(
         )
 
         if (res.success) {
-            val rangeStr = if (res.range.isNotEmpty() && !res.isPerHitOnly) "${res.minDamage} - ${res.maxDamage} HP" else "N/A"
-            val rollsStr = (res.repeatedStrike?.firstStrikeRolls ?: res.range).joinToString(", ")
-            val koText = if (res.koChanceText.isNotBlank()) "\nKO Chance: ${res.koChanceText}" else ""
-            val critText = if (isCrit) " [Critical Hit!]" else ""
-            val fieldText = CalcLiveFieldResolver.formatAuthorizedFieldSuffix(authorised.request.field)
-
-            resultTextView.text = "${presentation.headline}\n\n" +
-                    "${res.damageScope?.let { "$it\n" } ?: ""}${res.desc}$critText$fieldText\n\n" +
-                    (res.repeatedStrike?.let { "${it.presentation}\n${it.assumptions.joinToString("; ")}\n" } ?: "Damage Range: $rangeStr\n") +
-                    "Move: ${res.moveName} (${res.moveType} ${res.moveCategory}, ${res.movePower} Power)\n" +
-                    "Defender Max HP: ${res.defenderMaxHP} HP$koText\n\n" +
-                    if (res.isPerHitOnly) "Multi-hit total is not modelled"
-                    else "${if (res.repeatedStrike != null) "First-strike rolls" else "Damage Rolls"} (16): [$rollsStr]"
+            resultTextView.text = presentation.resultText(
+                response = res,
+                isCrit = isCrit,
+                fieldSuffix = CalcLiveFieldResolver.formatAuthorizedFieldSuffix(authorised.request.field)
+            )
         } else {
             resultTextView.text = if (res.error == CalcAuthorizedExecution.ECHO_FAILURE) {
                 "Damage unavailable · ${res.error}"

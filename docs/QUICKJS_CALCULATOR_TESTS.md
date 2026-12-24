@@ -346,7 +346,8 @@ number in it is a finite non-negative integer.
 The two multi-hit shapes are `@smogon/calc`'s own output, passed through unchanged. Their totals are not
 cartridge-accurate for Gen III: the library assumes three hits for 2-5 hit moves such as Fury Attack and
 repeats Triple Kick's first 10 BP strike instead of escalating it. The app therefore treats them as
-per-hit only (`DamageCalculationResponse.isPerHitOnly`) and shows no damage range for them.
+per-hit only (`DamageCalculationResponse.isPerHitOnly`) and shows no damage range, rolls, engine description or KO
+estimate for them.
 
 The same rules live in `tools/calc-bundler/damage-contract.js`, `parseCalcResponseJson` and the fuzz
 corpus's `check_response`; `test_damage_contract.js`, `CalcResponseContractTest` and the corpus

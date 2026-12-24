@@ -1273,5 +1273,21 @@ class VanillaTouchBattleControllerTest {
             nudged.controller().switchToPokemon(103L) { nudged.context() }
         )
         assertTrue(nudged.recordedButtons.isEmpty())
+
+        val emptiedBeforeDispatch = FakeGbaBattleMachine(
+            uiState = BattleUiState.PARTY_MENU,
+            partyPids = listOf(101L, 102L, 103L, 0L, 0L, 0L),
+            partyAliveMask = listOf(true, true, true, false, false, false),
+            partyMenuCursorSlot = 1
+        ).apply {
+            onBeforeButton = { _, sent ->
+                if (sent == 0) partyPids = listOf(101L, 0L, 103L, 0L, 0L, 0L)
+            }
+        }
+        assertEquals(
+            TouchBattleOutcome.Aborted("Party menu cursor is on an empty slot: 1"),
+            emptiedBeforeDispatch.controller().switchToPokemon(103L) { emptiedBeforeDispatch.context() }
+        )
+        assertTrue(emptiedBeforeDispatch.recordedButtons.isEmpty())
     }
 }

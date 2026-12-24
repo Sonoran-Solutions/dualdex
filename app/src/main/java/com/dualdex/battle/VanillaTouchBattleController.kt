@@ -599,7 +599,8 @@ class VanillaTouchBattleController(
                 else -> InputManager.BTN_UP to cursorSlot - 1
             }
             press(button, expectedGen, contextProvider, PARTY_ONLY) { live ->
-                if (live.partyMenuCursorSlot != cursorSlot) {
+                val liveCursor = requirePartyCursor(live, "Party menu cursor slot became unavailable")
+                if (liveCursor != cursorSlot) {
                     abort("Party menu cursor moved before the next step")
                 }
             }

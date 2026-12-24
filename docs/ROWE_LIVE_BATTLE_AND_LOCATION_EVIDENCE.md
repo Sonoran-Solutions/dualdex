@@ -15,7 +15,7 @@ Generated via [generate_rowe_tables.py](../tools/rom-evidence/generate_rowe_tabl
 - **`gBattleMoves`** (`0x08435298`, `943 × 56` bytes, SHA-256 `52978c7e16a4ec4191425c59686b35c4039460af41e80d6ca7415e132a49c9bc` -> `RoweMoveMetaTable.kt`):
   - `power` (`+2`), `type` (`+3`), `accuracy` (`+4`), `pp` (`+5`), and `split` (`+0x10`):
     - `0` = Physical (343 moves), `1` = Special (225 moves), `2` = Status (371 moves) -> `categoryVerified = true`.
-    - `3` = Adaptive (3 moves: `344` Volt Tackle, `729` Shell Side Arm, `825` Seasonal Beam) -> **`categoryVerified = false` (strictly refused by `TierBCalcInputs` with `TIER_B_MOVE_NOT_MODELLED`)**.
+    - `3` = Adaptive (3 moves: `344` Volt Tackle, `729` Shell Side Arm, `825` Seasonal Beam) -> **`categoryVerified = false`**: no single category is theirs. `TierBCalcInputs` calculates them as `Adaptive` (staged raw Attack strictly above staged raw Sp. Atk is Physical, otherwise Special) only when both abilities are stated, and otherwise still refuses with `TIER_B_MOVE_NOT_MODELLED`. Volt Tackle uses R.O.W.E.'s power of 90; Shell Side Arm and Seasonal Beam need the hydrated ROM pack; Shell Side Arm is also refused against contact-reading abilities (Tough Claws, Fluffy).
   - Move IDs `1..621` align 1-to-1 with `MoveDatabase` names (with R.O.W.E. power/type edits such as `Cut = 70 Steel Physical`, `Strength = 80 Fighting Physical`, `Fire Blast = 120 Fire Special`); IDs `622..942` omit Z-Moves and are served only when the exact ROM is hydrated.
 
 ---
@@ -54,7 +54,7 @@ Verified across 2 independent jittered boots (`jitter = 0, 60`, mGBA core SHA-25
 ### Route 102 Trainer Battle 2-Boot Confirmation (`jitter = 0, 60`)
 - Both jittered boots reached Route 102 `(0, 17, 33, 16)` and triggered `BATTLE_TYPE_TRAINER` (`gBattleTypeFlags = 0x0000000c`, `gEnemyPartyCount = 0`).
 - Production C decoded `BATTLE_LIFECYCLE_ACTIVE` / `BATTLE_KIND_TRAINER_SINGLE`, `presence = 1`, `active_player_slot = 0`, `enemy_count = 1`, `ACTIVE_ENEMY_SLOT` (`slot = 0`, `battler = 1`), `ui = 1 (ACTION_MENU) -> 2 (MOVE_MENU) -> [7, 5, 4, 1]` across Turn 1 (`gCurrentTurnActionNumber = [0, 1, 2]`, `gAbsentBattlerFlags = [0]`), live stat stage change (`6 -> 5` at `+0x18` on `jitter = 0`), and clean post-KO teardown (`BATTLE_LIFECYCLE_INACTIVE`, `presence = 0`, `enemy_count = 0`, `ACTIVE_ENEMY_NONE_ACTIVE`, `ui = 5` on `jitter = 60`).
-- **Doubles remain fail-closed at the calculator/UI layer** until multi-battler Doubles captures are separately recorded.
+- **Doubles remain fail-closed at the calculator/UI layer** until multi-battler Doubles captures are separately recorded. The extended Tier-B coverage and its limits are in [EXPANSION_TRIO_LIVE_EVIDENCE.md](EXPANSION_TRIO_LIVE_EVIDENCE.md) (Section 3c); it changes no live-read gate here.
 
 ### Live Battle Calculator ABI & Field/Side/Volatile Globals (2-Boot Wild + Route 102 Trainer Verified)
 Recorded under `live_battle_calc_abi_verification` and `wave6_weather_bitmasks_and_trainer_verification` in `rowe-phase0-runtime.json`:

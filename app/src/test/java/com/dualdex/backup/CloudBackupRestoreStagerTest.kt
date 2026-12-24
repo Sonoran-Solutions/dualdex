@@ -728,7 +728,7 @@ class CloudBackupRestoreStagerTest {
         val inDirectory = target.withEndRecordsInDirectory(plain)
         target.battery(romB, seed = 50)
         val cutOff = listOf(inSave, inDirectory).flatMap { good -> listOf(1, 22, 40).map { it to good } } +
-            target.withClosingEndRecordInDirectory(plain).toList()
+            target.withClosingEndRecordInDirectory(plain)
         for ((cut, good) in cutOff) {
             val bytes = good.copyOf(good.size - cut)
             assertNull(receive(good).rejection)
@@ -806,7 +806,7 @@ class CloudBackupRestoreStagerTest {
             "built +1" to damaged.getValue("record 2, comment +1"),
             "zip64 +98" to target.withZip64End(damaged.getValue("record 2, comment +98")),
             "commented +22" to commented.getValue("record 2, comment +22")
-        )
+        ) + target.withLengthLeadingToAnEndRecord(staged)
         for ((label, bytes) in reproduced) {
             pending.writeBytes(bytes)
             val failure = assertThrows(label, IOException::class.java) { target.cloudBackup() }

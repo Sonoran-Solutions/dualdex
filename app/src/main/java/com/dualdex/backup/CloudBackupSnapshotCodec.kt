@@ -419,12 +419,13 @@ object CloudBackupSnapshotCodec {
     /**
      * Whether [bytes] end inside the ZIP directory at [directoryOffset] or the end records behind it,
      * rather than being complete with a damaged directory. Entry data, extra fields and comments may
-     * contain anything, also what looks like an end record, so where the directory records of all
-     * [headers] lead decides, if there is an end record.
+     * contain anything, also what looks like an end record. Nothing is missing if the directory
+     * records of all [headers] lead to one that ends with [bytes].
      *
-     * If not, a record is damaged or cut off. Nothing is missing if [bytes] then close with an end
-     * record without a comment, as [build] writes it, that fits everything else known about the
-     * archive and does not lie inside the directory itself.
+     * If they do not, a length in them is damaged, which may also lead to a false end record, or
+     * something is cut off. Nothing is missing if [bytes] then close with an end record without a
+     * comment, as [build] writes it, that fits everything else known about the archive and does not
+     * lie inside the directory itself.
      */
     private fun isCutOff(bytes: ByteArray, headers: List<LocalHeader>, directoryOffset: Long): Boolean {
         val end = directoryEnd(bytes, headers.size, directoryOffset)
@@ -434,15 +435,11 @@ object CloudBackupSnapshotCodec {
             hasSignature(bytes, end, ZIP64_END_SIGNATURE) -> end + ZIP64_END_BYTES + ZIP64_LOCATOR_BYTES
             else -> null
         }
-        if (next != null) {
-            if (isEnd(bytes, next)) return false
-            // The genuine end record, so its comment is cut off. A damaged length may lead to others.
-            if (describedDirectoryEnd(bytes, next, headers.size, directoryOffset) == end) return true
-        }
+        if (next != null && isEnd(bytes, next)) return false
         val latest = bytes.size - ZIP_END_BYTES
         if (!isEnd(bytes, latest)) return true
-        val described = describedDirectoryEnd(bytes, latest, headers.size, directoryOffset)
-        return described == null || described < minDirectoryEnd(bytes, headers, directoryOffset)
+        val described = describedDirectoryEnd(bytes, latest, headers.size, directoryOffset) ?: return true
+        return described < minDirectoryEnd(bytes, headers, directoryOffset, described)
     }
 
     /** Where the [entryCount] directory records from [directoryOffset] on end, or null if they are not all in [bytes]. */
@@ -461,39 +458,62 @@ object CloudBackupSnapshotCodec {
     /**
      * The first offset at which the directory from [directoryOffset] on can end, given the [headers]
      * and those of its records that can be recognized. Lengths in them may be damaged, so only what
-     * something else confirms counts.
+     * something else confirms counts. [describedEnd] is where the directory ends if nothing is cut off.
      */
-    private fun minDirectoryEnd(bytes: ByteArray, headers: List<LocalHeader>, directoryOffset: Long): Long {
+    private fun minDirectoryEnd(
+        bytes: ByteArray, headers: List<LocalHeader>, directoryOffset: Long, describedEnd: Int
+    ): Long {
         var at = directoryOffset
         var remaining = headers.sumOf { it.minDirectoryBytes.toLong() }
         var min = at + remaining
-        for (header in headers) {
-            if (at + header.minDirectoryBytes > bytes.size) break
+        for ((index, header) in headers.withIndex()) {
+            if (!isDirectoryRecord(bytes, at, header)) break
             val record = at.toInt()
-            if (!hasSignature(bytes, record, ZIP_DIRECTORY_SIGNATURE) || uint32(bytes, record + 42) != header.offset ||
-                uint16(bytes, record + 28) != header.name.size ||
-                !hasSignature(bytes, record + ZIP_DIRECTORY_HEADER_BYTES, header.name)
-            ) break
             at += header.minDirectoryBytes
             remaining -= header.minDirectoryBytes
             val extraBytes = uint16(bytes, record + 30)
-            val isExtraConfirmed = extraBytes == header.extra.size && isWholeExtra(bytes, at.toInt(), header.extra)
-            min = maxOf(min, at + remaining + if (isExtraConfirmed) extraBytes else 0)
-            at += extraBytes + uint16(bytes, record + 32)
+            val commentBytes = uint16(bytes, record + 32)
+            val next = headers.getOrNull(index + 1)
+            val confirmedBytes = confirmedExtraBytes(bytes, at.toInt(), extraBytes, header.extra) { extraEnd ->
+                val recordEnd = extraEnd.toLong() + commentBytes
+                if (next == null) recordEnd == describedEnd.toLong() else isDirectoryRecord(bytes, recordEnd, next)
+            }
+            min = maxOf(min, at + remaining + confirmedBytes)
+            at += extraBytes + commentBytes
         }
         return min
     }
 
+    /** Whether the directory record of the entry with this [header] is [at] this offset, up to its name. */
+    private fun isDirectoryRecord(bytes: ByteArray, at: Long, header: LocalHeader): Boolean {
+        if (at + header.minDirectoryBytes > bytes.size) return false
+        val record = at.toInt()
+        return hasSignature(bytes, record, ZIP_DIRECTORY_SIGNATURE) && uint32(bytes, record + 42) == header.offset &&
+            uint16(bytes, record + 28) == header.name.size &&
+            hasSignature(bytes, record + ZIP_DIRECTORY_HEADER_BYTES, header.name)
+    }
+
     /**
-     * Whether an extra field as long as [local], the one in the local header, starts [at] this
-     * offset, even if [bytes] end inside it: it has the same contents, or blocks of that total size.
+     * How much of an extra field [at] this offset, of [extraBytes] according to its directory record,
+     * is really part of it, even if [bytes] end inside it: all if it has the same size and contents as
+     * [local], the one in the local header, else the blocks it consists of. If [extraBytes] is too
+     * large, what follows the field would pass for more blocks, so they end where [isFieldEnd] says that
+     * the rest of the directory fits.
      */
-    private fun isWholeExtra(bytes: ByteArray, at: Int, local: ByteArray): Boolean {
-        if ((0 until minOf(local.size, bytes.size - at)).all { bytes[at + it] == local[it] }) return true
-        val end = at + local.size
+    private fun confirmedExtraBytes(
+        bytes: ByteArray, at: Int, extraBytes: Int, local: ByteArray, isFieldEnd: (Int) -> Boolean
+    ): Int {
+        if (extraBytes == local.size && (0 until minOf(extraBytes, bytes.size - at)).all { bytes[at + it] == local[it] }) {
+            return extraBytes
+        }
+        val end = at + extraBytes
         var block = at
-        while (block < end && block + 4 <= bytes.size) block += 4 + uint16(bytes, block + 2)
-        return block == end
+        while (block + 4 <= minOf(end, bytes.size) && !isFieldEnd(block)) {
+            val next = block + 4 + uint16(bytes, block + 2)
+            if (next > end) break
+            block = next
+        }
+        return block - at
     }
 
     /** Whether an end record is [at] this offset whose comment ends exactly with [bytes]. */
@@ -502,12 +522,11 @@ object CloudBackupSnapshotCodec {
             at + ZIP_END_BYTES + uint16(bytes, at + 20) == bytes.size
 
     /**
-     * Where the directory ends according to the end record [at] this offset: there, or at the ZIP64
-     * one it belongs to. Null unless these are for an archive on one disk with [entryCount] entries
-     * whose directory starts at [directoryOffset]. Says nothing about the comment.
+     * Where the directory ends according to the end record [at] this offset, which [isEnd] accepts:
+     * there, or at the ZIP64 one it belongs to. Null unless these are for an archive on one disk with
+     * [entryCount] entries whose directory starts at [directoryOffset].
      */
     private fun describedDirectoryEnd(bytes: ByteArray, at: Int, entryCount: Int, directoryOffset: Long): Int? {
-        if (at + ZIP_END_BYTES > bytes.size || !hasSignature(bytes, at, ZIP_END_SIGNATURE)) return null
         if (uint16(bytes, at + 4) != 0 || uint16(bytes, at + 6) != 0) return null
         if (listOf(at + 8, at + 10).any { uint16(bytes, it) != entryCount && uint16(bytes, it) != 0xFFFF }) return null
         if (uint32(bytes, at + 16) == directoryOffset && uint32(bytes, at + 12) == at - directoryOffset) return at

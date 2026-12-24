@@ -57,24 +57,26 @@ internal object CommunityTextPolicy {
 
     /** Words of official titles, regions, languages, revisions, dump tags, formats and retail game codes. */
     internal const val GENERIC_WORDS = """
-        pokemon version edition game boy advance color colour nintendo ds dsi switch online wii and red
-        blue green yellow gold silver crystal ruby sapphire emerald fire leaf diamond pearl platinum heart
-        soul black white usa us eur eu europe european jpn jp japan japanese nihongo world america american
-        latin canada canadian mexico brazil brasil brazilian portugal portuguese portugues france french
-        francais germany german deutsch deutschland austria switzerland spain spanish espana espanol
-        castellano italy italian italia italiano uk england english british ireland netherlands dutch
-        nederlands belgium sweden swedish svenska norway norwegian norsk denmark danish dansk finland
-        finnish suomi scandinavia poland polish polski russia russian czech hungary hungarian greece greek
-        turkey turkish israel hebrew arabic india indonesia thailand vietnam asia china chinese simplified
-        traditional taiwan taiwanese hong kong hongkong korea korean australia australian new zealand en fr
-        de es it ja ko zh pt nl sv no da fi u j multi language languages translation translated retail
-        official original rev reva revb revc revd revision ver v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 0 1 2 3 4 5 6
-        7 8 9 alpha beta final demo proto prototype sample promo debug kiosk unl unlicensed bootleg pirate
-        aftermarket homebrew virtual console rom roms romhack hack mod modded patch patched fix fixed clean
-        trimmed untrimmed verified unverified dump good bad overdump intro nointro redump tosec goodtools
-        goodgba goodgbx goodgbc goodgb goodnds gba agb gb sgb gbc cgb dmg gbx nds ndsi ntr bin zip rar 7z
-        bpee bpej bped bpef bpei bpes bpre bprj bprd bprf bpri bprs bpge bpgj bpgd bpgf bpgi bpgs axve axvj
-        axvd axvf axvi axvs axpe axpj axpd axpf axpi axps
+        pokemon version edition game boy advance color colour nintendo ds dsi switch online wii and red blue
+        green yellow gold silver crystal ruby sapphire emerald fire leaf diamond pearl platinum heart soul
+        black white usa us eur eu europe european jpn jp japan japanese nihongo world america american latin
+        canada canadian mexico brazil brasil brazilian portugal portuguese portugues france french francais
+        germany german deutsch deutschland austria switzerland spain spanish espana espanol castellano italy
+        italian italia italiano uk england english british ireland netherlands dutch nederlands belgium
+        sweden swedish svenska norway norwegian norsk denmark danish dansk finland finnish suomi scandinavia
+        poland polish polski russia russian czech hungary hungarian greece greek turkey turkish israel
+        hebrew arabic india indonesia thailand vietnam asia china chinese simplified traditional taiwan
+        taiwanese hong kong hongkong korea korean australia australian new zealand north south east west
+        central united states kingdom great britain mexican asian international global worldwide multilang
+        region standard classic deluxe complete update updated remake remaster en fr de es it ja ko zh pt nl
+        sv no da fi u j multi language languages translation translated retail official original rev reva
+        revb revc revd revision ver v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 0 1 2 3 4 5 6 7 8 9 alpha beta final demo
+        proto prototype sample promo debug kiosk unl unlicensed bootleg pirate aftermarket homebrew virtual
+        console rom roms romhack hack mod modded patch patched fix fixed clean trimmed untrimmed verified
+        unverified dump good bad overdump intro nointro redump tosec goodtools goodgba goodgbx goodgbc
+        goodgb goodnds gba agb gb sgb gbc cgb dmg gbx nds ndsi ntr bin zip rar 7z bpee bpej bped bpef bpei
+        bpes bpre bprj bprd bprf bpri bprs bpge bpgj bpgd bpgf bpgi bpgs axve axvj axvd axvf axvi axvs axpe
+        axpj axpd axpf axpi axps
     """
 
     private val allowed = ranges(ALLOWED_TEXT)
@@ -103,22 +105,38 @@ internal object CommunityTextPolicy {
     /** Accent-folded lowercase ASCII alphanumerics, so "Pokémon Emerald" cannot pass as a new name. */
     fun squash(text: String): String = asciiAlphanumerics(fold(text))
 
-    /** [squash] after dropping decorative marks and replacing look-alikes, for names a player only sees. */
+    /**
+     * [squash] after dropping decorative marks and replacing look-alikes, for names a player only sees.
+     * Every character is replaced on its own, so the skeleton of a name is that of its parts joined.
+     */
     fun skeleton(text: String): String {
         val replaced = fold(text.filterNot { it in decorativeMarks }).map { confusables[it] ?: it }.joinToString("")
         return asciiAlphanumerics(replaced)
             .replace('0', 'o').replace('1', 'l').replace('i', 'l')
-            .replace("rn", "m").replace("vv", "w")
+            .replace("m", "rn").replace("w", "vv")
     }
 
     /**
      * True when a player could take [name] for [builtIn]. "Heart & Soul" imitates "Pokemon Heart & Soul"
-     * as much as the full name does. Circled marks are tried both as letters and as decoration.
+     * as much as the full name does. Each circled mark may be a letter or decoration.
      */
     fun looksLike(builtIn: String, name: String): Boolean {
-        val target = skeleton(builtIn).removePrefix("pokemon")
-        return listOf(name, name.filterNot { it in circledMarks })
-            .any { skeleton(it).removePrefix("pokemon") == target }
+        val pokemon = skeleton("pokemon")
+        val target = skeleton(builtIn).removePrefix(pokemon)
+        return canSpell(name, target) || canSpell(name, pokemon + target)
+    }
+
+    /** True when some reading of the circled marks in [name] gives the skeleton [target]. */
+    private fun canSpell(name: String, target: String): Boolean {
+        var ends = setOf(0) // Lengths of target that the characters so far can spell.
+        for (codePoint in name.codePoints().toArray()) {
+            val character = String(Character.toChars(codePoint))
+            val letters = skeleton(character)
+            val next = ends.filter { target.startsWith(letters, it) }.map { it + letters.length }.toSet()
+            ends = if (character[0] in circledMarks) ends + next else next
+            if (ends.isEmpty()) return false
+        }
+        return target.length in ends
     }
 
     private fun fold(text: String): String =

@@ -82,10 +82,10 @@ class RomSessionSystemRoutingTest {
             override fun queryDisplayName(uri: Uri): String? { queried += uri.toString(); return provider() }
         }
         val profiles = profilesFromAssets() + community
-        suspend fun open(uri: String, displayName: () -> String?): RomHackProfile {
+        suspend fun open(uri: String, loaded: List<RomHackProfile> = profiles, displayName: () -> String?): RomHackProfile {
             provider = displayName
             saveStateManager.activeIdentity = null // The fake core has no save to flush before the next switch.
-            return when (val result = manager.switchRom(FakeUri(uri), profiles, preferredTitle = "Any title")) {
+            return when (val result = manager.switchRom(FakeUri(uri), loaded, preferredTitle = "Any title")) {
                 is SwitchResult.Success -> result.profile
                 is SwitchResult.Failure -> throw AssertionError("$uri: ${result.reason}")
             }
@@ -95,9 +95,22 @@ class RomSessionSystemRoutingTest {
         assertTrue(open(opaque) { "Starlight Saga.gba" }.isCommunityManifest)
         assertFalse(open(named) { "Other.gba" }.isCommunityManifest)
         assertEquals(listOf(opaque, named), queried)
-        // The path is only the fallback, for a provider that reports no name or fails.
-        assertTrue(open(named) { null }.isCommunityManifest)
-        assertTrue(open(named) { throw SecurityException("revoked") }.isCommunityManifest)
+        // Without a reported name the path still chooses the console, but it is no file name evidence.
+        val gbcCommunity = CommunityManifestFixtures.manifest(
+            listOf("console", "gbc"), listOf("detection", mapOf("headerKeywords" to listOf("Starlight Saga")))
+        ).toProfile()
+        val sha = RomIdentity.calculateSha256(ByteArray(2048) { 0x33 }).lowercase()
+        for (unreported in listOf<() -> String?>({ null }, { " " }, { throw SecurityException("revoked") })) {
+            assertFalse(open(named, displayName = unreported).isCommunityManifest)
+            for (extension in listOf("gba", "gbc", "gb")) {
+                cacheDir.listFiles().orEmpty().forEach { it.delete() }
+                val uri = named.replace(".gba", ".$extension")
+                assertFalse(uri, open(uri, profiles + gbcCommunity, unreported).isCommunityManifest)
+                assertEquals(setOf("$sha.$extension"), cacheNames())
+            }
+        }
+        // Control: the same GBC manifest matches once the provider reports the name.
+        assertTrue(open(opaque, profiles + gbcCommunity) { "Starlight Saga.gbc" }.isCommunityManifest)
         // Other schemes have no provider to ask.
         queried.clear()
         assertTrue(open("file:///sdcard/Starlight%20Saga.gba") { "Other.gba" }.isCommunityManifest)

@@ -141,14 +141,16 @@ GENERIC_WORDS = """
     swedish svenska norway norwegian norsk denmark danish dansk finland finnish suomi scandinavia poland
     polish polski russia russian czech hungary hungarian greece greek turkey turkish israel hebrew arabic
     india indonesia thailand vietnam asia china chinese simplified traditional taiwan taiwanese hong kong
-    hongkong korea korean australia australian new zealand en fr de es it ja ko zh pt nl sv no da fi u j
-    multi language languages translation translated retail official original rev reva revb revc revd
-    revision ver v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 0 1 2 3 4 5 6 7 8 9 alpha beta final demo proto prototype
-    sample promo debug kiosk unl unlicensed bootleg pirate aftermarket homebrew virtual console rom roms
-    romhack hack mod modded patch patched fix fixed clean trimmed untrimmed verified unverified dump good
-    bad overdump intro nointro redump tosec goodtools goodgba goodgbx goodgbc goodgb goodnds gba agb gb sgb
-    gbc cgb dmg gbx nds ndsi ntr bin zip rar 7z bpee bpej bped bpef bpei bpes bpre bprj bprd bprf bpri bprs
-    bpge bpgj bpgd bpgf bpgi bpgs axve axvj axvd axvf axvi axvs axpe axpj axpd axpf axpi axps
+    hongkong korea korean australia australian new zealand north south east west central united states
+    kingdom great britain mexican asian international global worldwide multilang region standard classic
+    deluxe complete update updated remake remaster en fr de es it ja ko zh pt nl sv no da fi u j multi
+    language languages translation translated retail official original rev reva revb revc revd revision ver
+    v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 0 1 2 3 4 5 6 7 8 9 alpha beta final demo proto prototype sample promo
+    debug kiosk unl unlicensed bootleg pirate aftermarket homebrew virtual console rom roms romhack hack
+    mod modded patch patched fix fixed clean trimmed untrimmed verified unverified dump good bad overdump
+    intro nointro redump tosec goodtools goodgba goodgbx goodgbc goodgb goodnds gba agb gb sgb gbc cgb dmg
+    gbx nds ndsi ntr bin zip rar 7z bpee bpej bped bpef bpei bpes bpre bprj bprd bprf bpri bprs bpge bpgj
+    bpgd bpgf bpgi bpgs axve axvj axvd axvf axvi axvs axpe axpj axpd axpf axpi axps
 """
 
 
@@ -160,7 +162,7 @@ def _ranges(table: str) -> list[range]:
 _ALLOWED = _ranges(ALLOWED_TEXT)
 _MARKS = _ranges(COMBINING_MARKS)
 _DECORATIVE_MARKS = {int(cp, 16): None for cp in DECORATIVE_MARKS.split()}
-_CIRCLED_MARKS = {int(cp, 16): None for cp in CIRCLED_MARKS.split()}
+_CIRCLED_MARKS = {chr(int(cp, 16)) for cp in CIRCLED_MARKS.split()}
 _GENERIC_WORDS = tuple(GENERIC_WORDS.split())
 _CONFUSABLES = {int(cp, 16): group[0] for group in CONFUSABLES.split() for cp in group[2:].split(",")}
 
@@ -186,19 +188,35 @@ def squash(text: str) -> str:
 
 
 def skeleton(text: str) -> str:
-    """squash() after dropping decorative marks and replacing look-alikes, for names a player only sees."""
+    """squash() after dropping decorative marks and replacing look-alikes, for names a player only sees.
+
+    Every character is replaced on its own, so the skeleton of a name is that of its parts joined.
+    """
     plain = _ascii_alphanumerics(_fold(text.translate(_DECORATIVE_MARKS)).translate(_CONFUSABLES))
-    return plain.translate(str.maketrans("01i", "oll")).replace("rn", "m").replace("vv", "w")
+    return plain.translate(str.maketrans("01i", "oll")).replace("m", "rn").replace("w", "vv")
 
 
 def looks_like(builtin: str, name: str) -> bool:
     """True when a player could take name for builtin.
 
-    "Heart & Soul" imitates "Pokemon Heart & Soul" as much as the full name does. Circled marks are tried
-    both as letters and as decoration.
+    "Heart & Soul" imitates "Pokemon Heart & Soul" as much as the full name does. Each circled mark may be
+    a letter or decoration.
     """
-    target = skeleton(builtin).removeprefix("pokemon")
-    return any(skeleton(n).removeprefix("pokemon") == target for n in (name, name.translate(_CIRCLED_MARKS)))
+    pokemon = skeleton("pokemon")
+    target = skeleton(builtin).removeprefix(pokemon)
+    return _can_spell(name, target) or _can_spell(name, pokemon + target)
+
+
+def _can_spell(name: str, target: str) -> bool:
+    """True when some reading of the circled marks in name gives the skeleton target."""
+    ends = {0}  # Lengths of target that the characters so far can spell.
+    for character in name:
+        letters = skeleton(character)
+        after = {end + len(letters) for end in ends if target.startswith(letters, end)}
+        ends = ends | after if character in _CIRCLED_MARKS else after
+        if not ends:
+            return False
+    return len(target) in ends
 
 
 def rom_name_stem(name: str) -> str:

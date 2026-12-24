@@ -101,7 +101,7 @@ open class RomSessionManager(
      * Source name used to decide the ROM's system and to match community manifests. A `content://`
      * URI is always resolved through its provider's display name first: a document id is the
      * provider's own and may end in `.gba` without being the file name. Falls back to the URI string,
-     * which routes to GBA when it names no ROM file.
+     * which still chooses the system and title but is never file name evidence; see [sourceFileName].
      */
     protected open fun resolveSourceDisplayName(uri: Uri): String? {
         if (uri.scheme.equals("content", ignoreCase = true)) {
@@ -691,12 +691,14 @@ open class RomSessionManager(
         }
 
         /**
-         * The file name in [sourceDisplayName], which may also be a path or URI string; null for an
-         * opaque document reference that names no ROM file.
+         * The file name in [sourceDisplayName], which may also be a path or URI string. Null for a
+         * `content://` URI, which stands in for a name the provider did not report, and for any other
+         * URI that names no ROM file.
          */
         private fun sourceFileName(sourceDisplayName: String?): String? = when {
             sourceDisplayName.isNullOrBlank() -> null
             "://" !in sourceDisplayName -> sourceDisplayName.substringAfterLast('/')
+            sourceDisplayName.trimStart().startsWith("content://", ignoreCase = true) -> null
             SystemDescriptor.fromFilename(sourceDisplayName) == null -> null
             else -> SystemDescriptor.lastNameSegment(sourceDisplayName)
         }

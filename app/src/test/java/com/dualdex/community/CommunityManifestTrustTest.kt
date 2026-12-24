@@ -272,14 +272,17 @@ class CommunityManifestTrustTest {
         fun session(source: String?, title: String? = null, profiles: List<RomHackProfile> = builtIns + keywordOnly) =
             RomSessionManager.detectSessionCompatibility(rom, SystemDescriptor.forSystem(SystemId.GBA), "", profiles, title, source)
         for (source in listOf(
-            "Starlight Saga.gba", "content://prov/document/primary%3AROMs%2FStarlight%20Saga.gba",
+            "Starlight Saga.gba",
             "file:///sdcard/ROMs/Starlight%20Saga.gba", "/sdcard/ROMs/Starlight Saga.gba"
         )) {
             assertTrue(source, session(source).first.profile.isCommunityManifest)
             // Without a title, the session title (and legacy save key) is what it was without the manifest.
             assertEquals(source, session(source, profiles = builtIns).second, session(source).second)
         }
-        // Folder names are not the file name.
+        // Neither a document id, however much it looks like one, nor a folder name is the file name.
+        for (scheme in listOf("content", "CONTENT")) {
+            assertFalse(session("$scheme://prov/document/primary%3AROMs%2FStarlight%20Saga.gba").first.profile.isCommunityManifest)
+        }
         assertFalse(session("/sdcard/Starlight Saga/Other.gba").first.profile.isCommunityManifest)
     }
 

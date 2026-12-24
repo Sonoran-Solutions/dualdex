@@ -1,5 +1,6 @@
 package com.dualdex.emulator
 
+import android.view.KeyEvent
 import com.dualdex.adaptive.InsetsPx
 import com.dualdex.adaptive.RectPx
 import com.dualdex.adaptive.TouchControlsLayout
@@ -279,6 +280,134 @@ class TouchLayoutEditorStateTest {
         state.request = request.copy(widthPx = 500, heightPx = 900, touchSafeInsets = InsetsPx.ZERO)
         assertEquals(edited, state.layout)
         assertTrue(FloatRect(0f, 0f, 500f, 900f).contains(state.bounds(TouchControlId.DPAD)))
+    }
+
+    // ---- Keyboard and gamepad ----
+
+    @Test
+    fun tabAndShoulderButtonsCycleThroughEveryControl() {
+        val state = state()
+        val ids = state.geometry.controlIds
+        val seen = ids.map { assertTrue(state.onKeyDown(KeyEvent.KEYCODE_TAB)); state.selected }
+        assertEquals(ids, seen)
+        state.onKeyDown(KeyEvent.KEYCODE_BUTTON_R1)
+        assertEquals("wraps", ids.first(), state.selected)
+        state.onKeyDown(KeyEvent.KEYCODE_BUTTON_L1)
+        assertEquals("wraps back", ids.last(), state.selected)
+        state.onKeyDown(KeyEvent.KEYCODE_TAB, shift = true)
+        assertEquals(ids[ids.size - 2], state.selected)
+        assertFalse("selecting is not an edit", state.isDirty || state.canUndo)
+
+        val gameBoy = TouchLayoutEditorState(TouchCustomLayout.DEFAULT, request.copy(console = TouchConsoleProfile.GB_GBC))
+        repeat(20) { gameBoy.onKeyDown(KeyEvent.KEYCODE_TAB); assertTrue(gameBoy.selected != TouchControlId.L) }
+    }
+
+    @Test
+    fun arrowsNudgeTheSelectionAndOneHeldKeyIsOneUndoStep() {
+        val state = state()
+        state.onKeyDown(KeyEvent.KEYCODE_DPAD_RIGHT)
+        assertEquals("the first arrow only selects", state.geometry.controlIds.first(), state.selected)
+        assertFalse(state.isDirty)
+
+        val before = state.bounds(TouchControlId.DPAD)
+        repeat(5) { state.onKeyDown(KeyEvent.KEYCODE_DPAD_RIGHT) }
+        state.endGesture()
+        assertEquals(before.centerX + 20f, state.bounds(TouchControlId.DPAD).centerX, 0.01f)
+        assertEquals(before.centerY, state.bounds(TouchControlId.DPAD).centerY, 0.01f)
+        state.onKeyDown(KeyEvent.KEYCODE_DPAD_UP)
+        state.endGesture()
+        assertEquals(before.centerY - 4f, state.bounds(TouchControlId.DPAD).centerY, 0.01f)
+        state.onKeyDown(KeyEvent.KEYCODE_PLUS)
+        state.endGesture()
+        assertEquals(1.1f, state.layout[TouchControlId.DPAD].scale, 0.0001f)
+
+        repeat(3) { assertTrue(state.undo()) }
+        assertFalse(state.canUndo)
+        assertTrue(state.layout.isDefault)
+        assertFalse("other keys pass through", state.onKeyDown(KeyEvent.KEYCODE_ENTER))
+    }
+
+    @Test
+    fun nudgingFollowsTheGridAndStopsAtTheSafeEdge() {
+        val state = state()
+        state.select(TouchControlId.DPAD)
+        state.snapToGrid = true
+        state.dragTo(TouchControlId.DPAD, 490f, 245f)
+        assertTrue(state.nudge(1, 0))
+        assertEquals(0.55f, state.layout[TouchControlId.DPAD].x ?: 0f, 0.0001f)
+        assertTrue(state.nudge(0, -1))
+        assertEquals(0.45f, state.layout[TouchControlId.DPAD].y ?: 0f, 0.0001f)
+        state.snapToGrid = false
+        var steps = 0
+        while (state.nudge(1, 0)) assertTrue(++steps < 500)
+        val edge = state.bounds(TouchControlId.DPAD)
+        assertTrue(safe.contains(edge))
+        assertEquals(940f - TouchControlsLayoutEngine.CUSTOM_EDGE_MARGIN_DP, edge.right, 0.6f)
+        assertFalse(state.nudge(0, 0))
+        state.select(null)
+        assertFalse(state.nudge(1, 0))
+    }
+
+    @Test
+    fun nudgingStepsOverAHingeInBothDirections() {
+        val hinge = RectPx(480, 0, 510, 500)
+        for (snap in listOf(false, true)) {
+            val state = TouchLayoutEditorState(TouchCustomLayout.DEFAULT, request.copy(exclusions = listOf(hinge)))
+            state.snapToGrid = snap
+            state.select(TouchControlId.DPAD)
+            for (direction in listOf(1, -1)) {
+                var steps = 0
+                while (state.nudge(direction, 0)) {
+                    val b = state.bounds(TouchControlId.DPAD)
+                    assertTrue("on the hinge: $b", b.right <= 480f || b.left >= 510f)
+                    assertTrue(++steps < 500)
+                }
+                val b = state.bounds(TouchControlId.DPAD)
+                assertTrue("reached the far side: $b", if (direction > 0) b.right > 900f else b.left < 80f)
+            }
+        }
+    }
+
+    @Test
+    fun descriptionsSayWhereAControlIs() {
+        val state = state()
+        state.dragTo(TouchControlId.DPAD, 490f, 245f)
+        state.setScale(TouchControlId.DPAD, 1.2f)
+        assertEquals("D-Pad, 50% across, 50% down, size 120%", state.describe(TouchControlId.DPAD))
+        val l = state.bounds(TouchControlId.L)
+        state.dragTo(TouchControlId.START, l.centerX, l.centerY)
+        assertTrue(state.describe(TouchControlId.L).endsWith(", overlapping"))
+    }
+
+    // ---- Back from the Companion presentation ----
+
+    @Test
+    fun backFromAnotherWindowClosesTheEditorOnceAndOnlyWhileEditing() {
+        var editing = false
+        var dismissed = 0
+        val relay = EditorBackKeyRelay({ editing }) { dismissed++; editing = false }
+        val back = KeyEvent.KEYCODE_BACK
+        assertFalse("normal Back is untouched", relay.onKey(back, KeyEvent.ACTION_DOWN))
+        editing = true
+        assertFalse("a press from before the editor opened", relay.onKey(back, KeyEvent.ACTION_UP))
+        assertEquals(0, dismissed)
+
+        assertTrue(relay.onKey(back, KeyEvent.ACTION_DOWN))
+        assertTrue(relay.onKey(back, KeyEvent.ACTION_DOWN)) // auto-repeat
+        assertEquals("closes on release", 0, dismissed)
+        assertTrue(relay.onKey(back, KeyEvent.ACTION_UP))
+        assertEquals(1, dismissed)
+        assertFalse(relay.onKey(back, KeyEvent.ACTION_DOWN))
+        assertFalse(relay.onKey(back, KeyEvent.ACTION_UP))
+
+        editing = true
+        assertFalse(relay.onKey(KeyEvent.KEYCODE_BUTTON_X, KeyEvent.ACTION_DOWN))
+        assertTrue(relay.onKey(back, KeyEvent.ACTION_DOWN))
+        assertTrue(relay.onKey(back, KeyEvent.ACTION_UP, canceled = true))
+        assertTrue(relay.onKey(back, KeyEvent.ACTION_DOWN))
+        editing = false // Saved meanwhile: the release is still ours, but closes nothing.
+        assertTrue(relay.onKey(back, KeyEvent.ACTION_UP))
+        assertEquals(1, dismissed)
     }
 
     // ---- JSON ----

@@ -1,7 +1,11 @@
 package com.dualdex.emulator
 
+import com.dualdex.adaptive.FoldSnapshot
+import com.dualdex.adaptive.FoldState
+import com.dualdex.adaptive.GlanceHudMode
 import com.dualdex.adaptive.InsetsPx
 import com.dualdex.adaptive.RectPx
+import com.dualdex.adaptive.ResolvedAdaptiveLayout
 import com.dualdex.adaptive.TouchControlsLayout
 import com.dualdex.emulator.InputManager.Companion.BTN_A
 import com.dualdex.emulator.InputManager.Companion.BTN_B
@@ -63,9 +67,10 @@ data class TouchButtonSpec(
 /** [rect] is the 48 x 36 dp visual pill; [hitRect] is its 48 x 48 dp touch target. */
 data class TouchUtilitySpec(val action: TouchUtilityAction, val rect: FloatRect, val hitRect: FloatRect)
 
-/** Where a floating stick may spawn: [rect] minus [blocked] (docked companion, DS touch screen). */
+/** Where a floating stick may spawn: [rect] minus [blocked] (docked companion, DS touch screen, HUD, hinge). */
 data class TouchStickZone(val rect: FloatRect, val blocked: List<FloatRect> = emptyList()) {
-    fun contains(x: Float, y: Float) = rect.contains(x, y) && blocked.none { it.contains(x, y) }
+    fun isBlocked(x: Float, y: Float) = blocked.any { it.contains(x, y) }
+    fun contains(x: Float, y: Float) = rect.contains(x, y) && !isBlocked(x, y)
 }
 
 /** [layout] is the layout actually used, which differs from the request after a fallback. */
@@ -113,7 +118,9 @@ data class TouchControlsLayoutRequest(
     val customLayout: TouchCustomLayout = TouchCustomLayout.DEFAULT,
     val floatingStick: Boolean = false,
     /** Areas a floating stick must leave alone, such as a docked companion pane. */
-    val passThroughRects: List<RectPx> = emptyList()
+    val passThroughRects: List<RectPx> = emptyList(),
+    /** Areas no control may cover; see [touchExclusions]. A fold crease can be zero pixels thick. */
+    val exclusions: List<RectPx> = emptyList()
 ) {
     val safeRect: FloatRect
         get() = touchSafeInsets.inset(RectPx(0, 0, widthPx.coerceAtLeast(0), heightPx.coerceAtLeast(0))).toFloatRect()
@@ -122,6 +129,21 @@ data class TouchControlsLayoutRequest(
 }
 
 private fun RectPx.toFloatRect() = FloatRect(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat())
+
+/**
+ * What the touch controls must keep clear of, in the control area's own coordinates: a hinge that hides
+ * pixels or an actively folded crease, and the Companion HUD, which sits above the controls and would
+ * take their touches. A flat, seamless crease is usable screen and is not excluded.
+ */
+fun ResolvedAdaptiveLayout.touchExclusions(fold: FoldSnapshot?): List<RectPx> {
+    val controls = touchControlsRect ?: return emptyList()
+    val hinge = fold?.takeIf { it.isOccluding || it.isSeparating || it.state == FoldState.HALF_OPENED }?.boundsInRoot
+    val hud = glanceHudRect?.takeIf { glanceHudMode != GlanceHudMode.NONE }
+    val area = controls.toFloatRect()
+    return listOfNotNull(hinge, hud).filter { it.toFloatRect().intersects(area) }.map {
+        RectPx(it.left - controls.left, it.top - controls.top, it.right - controls.left, it.bottom - controls.top)
+    }
+}
 
 /**
  * Dp-bounded touch-control geometry (adaptive plan section 4.2 #1). Control sizes come from fixed
@@ -185,6 +207,9 @@ object TouchControlsLayoutEngine {
     // Only reached in containers far smaller than any supported pane.
     private const val MIN_FIT_SCALE = 0.4f
 
+    private const val CLEAR_SHRINK_STEP = 0.95f
+    private const val ROUNDING_PX = 0.05f
+
     fun clampScale(scale: Float) = if (scale.isFinite()) scale.coerceIn(MIN_SCALE, MAX_SCALE) else DEFAULT_SCALE
 
     fun clampOpacity(opacity: Float) =
@@ -220,7 +245,8 @@ object TouchControlsLayoutEngine {
             actions = utilityActions(request.rewindAvailable),
             utilityOnly = request.utilityOnly,
             console = request.console,
-            touchScreen = request.console.touchScreenRect(request.videoViewport)
+            touchScreen = request.console.touchScreenRect(request.videoViewport),
+            exclusions = request.exclusions.map { it.toFloatRect() }
         )
         val base = when (request.layout) {
             TouchControlsLayout.PORTRAIT_DECK -> pass.portraitDeck()
@@ -228,7 +254,10 @@ object TouchControlsLayoutEngine {
             TouchControlsLayout.TABLETOP_SPLIT_DECK -> pass.tabletop()
             else -> pass.cornerAnchored()
         }
-        val placed = applyCustomLayout(base, request.customLayout, safe, request.effectiveDensity)
+        val placed = clearExclusions(
+            applyCustomLayout(base, request.customLayout, safe, request.effectiveDensity),
+            request.exclusions.map { it.toFloatRect() }, safe, request.effectiveDensity
+        )
         return if (request.floatingStick) placed.copy(stickZone = stickZone(placed, request, safe)) else placed
     }
 
@@ -237,7 +266,7 @@ object TouchControlsLayoutEngine {
         val right = max(safe.left + safe.width * STICK_ZONE_FRACTION, min(dpad.bounds.right, safe.centerX))
         return TouchStickZone(
             FloatRect(safe.left, safe.top, right, safe.bottom),
-            request.passThroughRects.map { it.toFloatRect() } +
+            (request.passThroughRects + request.exclusions).map { it.toFloatRect() } +
                 listOfNotNull(request.console.touchScreenRect(request.videoViewport))
         )
     }
@@ -276,17 +305,66 @@ object TouchControlsLayoutEngine {
         }
         val cx = clamp(p.x?.let { safe.left + it * safe.width } ?: origin.centerX, bounds.width, safe.left, safe.right)
         val cy = clamp(p.y?.let { safe.top + it * safe.height } ?: origin.centerY, bounds.height, safe.top, safe.bottom)
-        val dx = cx - bounds.centerX
-        val dy = cy - bounds.centerY
+        return moveControl(scaled, id, cx - bounds.centerX, cy - bounds.centerY)
+    }
+
+    /** Moves each control that covers an exclusion to the nearest clear spot in [safe]. */
+    private fun clearExclusions(
+        base: TouchControlsGeometry, exclusions: List<FloatRect>, safe: FloatRect, d: Float
+    ): TouchControlsGeometry {
+        var g = base
+        if (exclusions.isNotEmpty()) for (id in base.controlIds) g = clearControl(g, id, exclusions, safe, d)
+        return g
+    }
+
+    /** Shrinks [id] only when no clear spot is big enough for it. */
+    private fun clearControl(
+        g: TouchControlsGeometry, id: TouchControlId, exclusions: List<FloatRect>, safe: FloatRect, d: Float
+    ): TouchControlsGeometry {
+        val bounds = g.boundsOf(id) ?: return g
+        if (exclusions.none { it.intersects(bounds) }) return g
+        var scale = 1f
+        while (scale >= MIN_FIT_SCALE) {
+            val scaled = if (scale == 1f) g else scaleControl(g, id, bounds.centerX, bounds.centerY, scale, d)
+            val size = scaled.boundsOf(id) ?: return g
+            for (gap in listOf(CUSTOM_EDGE_MARGIN_DP * d, ROUNDING_PX)) {
+                val (x, y) = nearestClearCentre(size, exclusions, safe, gap) ?: continue
+                return moveControl(scaled, id, x - size.centerX, y - size.centerY)
+            }
+            scale *= CLEAR_SHRINK_STEP
+        }
+        return g
+    }
+
+    /** Exclusions grown by half the control's size are the forbidden centres; the nearest free one is on an edge. */
+    private fun nearestClearCentre(
+        control: FloatRect, exclusions: List<FloatRect>, safe: FloatRect, gap: Float
+    ): Pair<Float, Float>? {
+        val halfW = control.width / 2f
+        val halfH = control.height / 2f
+        val xRange = safe.left + halfW..safe.right - halfW
+        val yRange = safe.top + halfH..safe.bottom - halfH
+        if (xRange.isEmpty() || yRange.isEmpty()) return null
+        val grown = exclusions.map {
+            FloatRect(it.left - halfW - gap, it.top - halfH - gap, it.right + halfW + gap, it.bottom + halfH + gap)
+        }
+        val xs = listOf(control.centerX.coerceIn(xRange)) + grown.flatMap { listOf(it.left, it.right) }.filter { it in xRange }
+        val ys = listOf(control.centerY.coerceIn(yRange)) + grown.flatMap { listOf(it.top, it.bottom) }.filter { it in yRange }
+        return xs.flatMap { x -> ys.map { y -> x to y } }
+            .filter { (x, y) -> grown.none { x > it.left && x < it.right && y > it.top && y < it.bottom } }
+            .minByOrNull { (x, y) -> hypot(x - control.centerX, y - control.centerY) }
+    }
+
+    private fun moveControl(g: TouchControlsGeometry, id: TouchControlId, dx: Float, dy: Float): TouchControlsGeometry {
         fun FloatRect.moved() = FloatRect(left + dx, top + dy, right + dx, bottom + dy)
-        return scaled.copy(
-            dpad = scaled.dpad?.let {
+        return g.copy(
+            dpad = g.dpad?.let {
                 if (id == TouchControlId.DPAD) it.copy(centerX = it.centerX + dx, centerY = it.centerY + dy) else it
             },
-            buttons = scaled.buttons.map {
+            buttons = g.buttons.map {
                 if (id.bits and it.bit != 0) it.copy(rect = it.rect.moved(), hitRect = it.hitRect.moved()) else it
             },
-            utilities = scaled.utilities.map {
+            utilities = g.utilities.map {
                 if (it.action == id.utility) it.copy(rect = it.rect.moved(), hitRect = it.hitRect.moved()) else it
             }
         )
@@ -324,7 +402,8 @@ object TouchControlsLayoutEngine {
         val actions: List<TouchUtilityAction>,
         val utilityOnly: Boolean,
         val console: TouchConsoleProfile,
-        val touchScreen: FloatRect?
+        val touchScreen: FloatRect?,
+        val exclusions: List<FloatRect>
     ) {
         val diamond = console.has(BTN_X)
         val shoulders = console.has(BTN_L)
@@ -479,21 +558,31 @@ object TouchControlsLayoutEngine {
 
         /**
          * Outer bottom corners, with a height set by the dp specs rather than the window. When a DS
-         * touch screen fills those corners the columns sit directly above it instead.
+         * touch screen fills those corners the columns sit directly above it instead or, when the
+         * screens are side by side and there is no room above, both move left of it.
          */
         fun cornerAnchored(): TouchControlsGeometry {
-            val w = columnWidth(max(1f, scale))
-            val natural = columnFixedHeight() + columnBaseDpad(w) * scale * d
-            val bottom = touchScreen?.takeIf { screen ->
-                val covered = screen.bottom > safe.bottom - natural && screen.top < safe.bottom &&
-                    (screen.left < safe.left + w || screen.right > safe.right - w)
-                covered && screen.top - safe.top >= columnFixedHeight() + DPAD_MIN_DP * MIN_SCALE * d
-            }?.top ?: safe.bottom
-            val top = max(safe.top, bottom - natural)
+            val full = columnWidth(max(1f, scale))
+            fun naturalHeight(w: Float) = columnFixedHeight() + columnBaseDpad(w) * scale * d
+            val covering = touchScreen?.takeIf { screen ->
+                screen.bottom > safe.bottom - naturalHeight(full) && screen.top < safe.bottom &&
+                    (screen.left < safe.left + full || screen.right > safe.right - full)
+            }
+            val minHeight = columnFixedHeight() + DPAD_MIN_DP * MIN_SCALE * d
+            val above = covering?.takeIf { it.top - safe.top >= minHeight }
+            val beside = covering?.takeIf { above == null && it.left - safe.left >= 2 * COLUMN_TIGHT_DP * d }
+            val bottom = above?.top ?: safe.bottom
+            val right = beside?.let { min(it.left, safe.right) } ?: safe.right
+            val w = min(full, (right - safe.left) / 2f)
+            var top = max(safe.top, bottom - naturalHeight(w))
+            // Moved inward, the right column can reach the centred HUD; start the whole stack below it.
+            if (beside != null) for (e in exclusions) {
+                if (e.intersects(FloatRect(safe.left, top, right, bottom)) && bottom - e.bottom >= minHeight) top = e.bottom
+            }
             return columns(
                 TouchControlsLayout.CORNER_ANCHORED_BOUNDED,
                 FloatRect(safe.left, top, safe.left + w, bottom),
-                FloatRect(safe.right - w, top, safe.right, bottom),
+                FloatRect(right - w, top, right, bottom),
                 utilityPillsAtBottom = utilityOnly
             )
         }
@@ -771,6 +860,9 @@ class TouchPointerTracker(var geometry: TouchControlsGeometry = TouchControlsGeo
                 buttonAt(x, y) != null -> Role.BUTTON
                 utility != null -> Role.UTILITY
                 pointers.values.any { it.role == Role.DPAD } -> Role.NONE // one stick at a time
+                // The drawn stick is always usable; its slop ring yields to whatever the zone excludes.
+                dpad != null && dpadDistance != null && dpadDistance <= dpad.radius * FloatingStickMath.TRAVEL -> Role.DPAD
+                geometry.stickZone?.isBlocked(x, y) == true -> Role.NONE
                 dpad != null && dpadDistance != null &&
                     dpadDistance <= dpad.radius * TouchControlsLayoutEngine.DPAD_SLOP -> Role.DPAD
                 geometry.stickZone?.contains(x, y) == true -> Role.DPAD

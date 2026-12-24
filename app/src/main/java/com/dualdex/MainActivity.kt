@@ -44,9 +44,11 @@ import com.dualdex.companion.ui.CompanionScreenView
 import com.dualdex.companion.ui.DualDexComponents
 import com.dualdex.companion.ui.DualDexTheme
 import com.dualdex.emulator.AudioDriver
+import com.dualdex.emulator.ControllerInputRouter
 import com.dualdex.emulator.CoreLocator
 import com.dualdex.emulator.CoreOwner
 import com.dualdex.emulator.DualWindowFocusTracker
+import com.dualdex.emulator.EditorBackKeyRelay
 import com.dualdex.emulator.EmulatorSurfaceView
 import com.dualdex.emulator.GameFrameLayout
 import com.dualdex.emulator.InputManager
@@ -68,7 +70,9 @@ import com.dualdex.emulator.TouchLayoutEditorTarget
 import com.dualdex.emulator.TouchLayoutProfileKey
 import com.dualdex.emulator.TouchOverlayView
 import com.dualdex.emulator.TouchPosture
+import com.dualdex.emulator.TouchRestoreGestureGate
 import com.dualdex.emulator.TouchUtilityAction
+import com.dualdex.emulator.touchExclusions
 import com.dualdex.emulator.storage.SaveBackupExporter
 import com.dualdex.emulator.storage.UserFacingErrorMapper
 import com.dualdex.romhack.ProfileLoader
@@ -622,6 +626,10 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
             (!dialogActive && super.dispatchGenericMotionEvent(event))
     }
 
+    private val presentationEditorBack = EditorBackKeyRelay(
+        isEditing = { editingTouchLayout }, dismiss = { onBackPressedDispatcher.onBackPressed() }
+    )
+
     // Presentation dispatches directly to the router. Observe its window without consuming
     // or forwarding a second copy of the event, including when focus is in a text field.
     private fun observePresentationInput(window: Window) {
@@ -629,7 +637,8 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         window.callback = object : Window.Callback by original {
             override fun dispatchKeyEvent(event: KeyEvent): Boolean {
                 observeGamepad(event)
-                return original.dispatchKeyEvent(event)
+                return presentationEditorBack.onKey(event.keyCode, event.action, event.isCanceled) ||
+                    original.dispatchKeyEvent(event)
             }
 
             override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
@@ -659,11 +668,17 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         }
     }
 
+    private val touchRestoreGate = TouchRestoreGestureGate()
+
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-        if (event.actionMasked == MotionEvent.ACTION_DOWN && touchRestoresControls(event)) {
+        if (!touchRestoreGate.consumes(event.actionMasked) { touchRestoresControls(event) }) {
+            return super.dispatchTouchEvent(event)
+        }
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            focusGame() // As any other touch on the game does.
             recordInput(LastInputSource.TOUCH)
         }
-        return super.dispatchTouchEvent(event)
+        return true
     }
 
     /** A finger on the game or its empty control deck, while auto-hide has the controls away. */
@@ -1072,9 +1087,9 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
             lifecycleScope.launch {
                 LibretroCoreCoordinator.defaultInstance.raHardcoreChanges.collect {
                     syncEffectiveRewindBinding(syncCoordinatorRewindFlag = false)
-                    syncTouchSettings()
                 }
             }
+            ControllerInputRouter.driveTurbo(lifecycleScope)
 
             lifecycleScope.launch {
                 viewModel.isInBattle.collect { inBattle ->
@@ -1446,6 +1461,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
     }
 
     private fun syncTouchSettings() {
+        session.inputManager.touchTurbo = settingsManager.touchTurbo // The input router enforces Hardcore.
         touchOverlay?.apply {
             mode = settingsManager.touchOverlayMode
             utilityOnlyMode = mode.toTouchControlsPreference() == TouchControlsPreference.HYBRID_UTILITY_ONLY
@@ -1454,7 +1470,6 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
             skin = settingsManager.touchVisualSkin
             floatingStick = FloatingStickConfig(settingsManager.floatingStickDiagonalBias)
                 .takeIf { settingsManager.isFloatingStickEnabled }
-            turbo = settingsManager.touchTurbo.effective(LibretroCoreCoordinator.defaultInstance.raHardcorePolicy.isHardcoreActive)
             hapticMode = settingsManager.touchHapticMode
             autoHideOnGamepad = mode == TouchOverlayMode.AUTO && settingsManager.isTouchAutoHideOnGamepad
         }
@@ -1480,6 +1495,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         overlay.stickPassThroughInView = listOfNotNull(dock?.let {
             RectPx(it.left - controls.left, it.top - controls.top, it.right - controls.left, it.bottom - controls.top)
         })
+        overlay.exclusionsInView = layout.touchExclusions(geometry.fold)
         touchLayoutEditor?.let { editor ->
             editor.windowInsetsPx = geometry.touchSafeInsets
             editor.retarget(editorTarget(key, controls, overlay))
@@ -1533,7 +1549,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         editor.windowInsetsPx = geometry.touchSafeInsets
         touchLayoutEditor = editor
         host.addView(editor, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
-        editor.requestFocus() // Gives a gamepad or keyboard the toolbar; does nothing in touch mode.
+        editor.requestFocus() // So a gamepad or keyboard can edit at once.
         root.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
     }
 

@@ -1,5 +1,6 @@
 package com.dualdex.emulator
 
+import android.view.MotionEvent
 import com.dualdex.adaptive.RectPx
 import com.dualdex.adaptive.TouchControlsLayout
 import com.dualdex.emulator.InputManager.Companion.BTN_A
@@ -118,6 +119,52 @@ class TouchInputFeaturesTest {
     }
 
     @Test
+    fun theDpadSlopRingYieldsToExcludedAreas() {
+        val dpad = geometry.dpad ?: throw AssertionError()
+        val slopX = dpad.centerX + dpad.radius * 1.1f
+        // A docked pane that starts just outside the pad and covers the pad's own right edge too.
+        val paneLeft = (dpad.centerX + dpad.radius * 0.5f).toInt()
+        fun trackerWith(pass: List<RectPx>, exclusions: List<RectPx>) = TouchPointerTracker(
+            TouchControlsLayoutEngine.compute(
+                TouchControlsLayoutRequest(
+                    1000, 500, 1f, TouchControlsLayout.CORNER_ANCHORED_BOUNDED, floatingStick = true,
+                    passThroughRects = pass, exclusions = exclusions
+                )
+            )
+        ).apply { floatingStick = FloatingStickConfig() }
+
+        assertTrue("open space claims slop", trackerWith(emptyList(), emptyList()).onDown(0, slopX, dpad.centerY).claimSequence)
+        val tracker = trackerWith(listOf(RectPx(paneLeft, 0, 1000, 500)), emptyList())
+        assertFalse("slop over the pane", tracker.onDown(0, slopX, dpad.centerY).claimSequence)
+        val drawnEdge = dpad.centerX + dpad.radius * FloatingStickMath.TRAVEL
+        assertFalse("just outside the drawn stick", tracker.onDown(0, drawnEdge + 1f, dpad.centerY).claimSequence)
+        assertTrue("the drawn stick itself", tracker.onDown(0, drawnEdge - 1f, dpad.centerY).claimSequence)
+    }
+
+    @Test
+    fun theSlopRingNeverTakesDsStylusInput() {
+        val video = RectPx(120, 0, 632, 192)
+        val request = TouchControlsLayoutRequest(
+            1000, 500, 1f, TouchControlsLayout.CORNER_ANCHORED_BOUNDED, console = TouchConsoleProfile.NDS,
+            videoViewport = video, floatingStick = true,
+            customLayout = TouchCustomLayout.DEFAULT.with(TouchControlId.DPAD, TouchControlPlacement(0.3f, 0.35f))
+        )
+        val g = TouchControlsLayoutEngine.compute(request)
+        val dpad = g.dpad ?: throw AssertionError()
+        val screen = TouchConsoleProfile.NDS.touchScreenRect(video) ?: throw AssertionError()
+        val tracker = TouchPointerTracker(g).apply { floatingStick = FloatingStickConfig() }
+        var checked = 0
+        for (degrees in 0 until 360 step 5) for (reach in listOf(0.8f, 1f, 1.2f)) {
+            val x = dpad.centerX + dpad.radius * reach * cos(Math.toRadians(degrees.toDouble())).toFloat()
+            val y = dpad.centerY + dpad.radius * reach * sin(Math.toRadians(degrees.toDouble())).toFloat()
+            if (!screen.contains(x, y)) continue
+            checked++
+            assertFalse("$degrees x$reach", tracker.onDown(0, x, y).claimSequence)
+        }
+        assertTrue("the ring reaches the screen", checked > 0)
+    }
+
+    @Test
     fun onlyOneStickAndButtonsStillChord() {
         val tracker = tracker()
         val a = geometry.buttons.single { it.bit == BTN_A }.rect
@@ -180,8 +227,6 @@ class TouchInputFeaturesTest {
         for (frame in 0L..20L) {
             assertEquals("B is held solid", BTN_B or BTN_RIGHT, turbo.output(BTN_A or BTN_B or BTN_RIGHT, frame) and BTN_A.inv())
         }
-        assertTrue(turbo.isPulsing(BTN_A or BTN_B))
-        assertFalse(turbo.isPulsing(BTN_B))
         assertEquals(0, turbo.output(0, 21L))
         // Every new press starts pressed, whatever phase the last one ended in.
         for (frame in 22L..60L step 2) {
@@ -206,14 +251,7 @@ class TouchInputFeaturesTest {
         val config = TurboConfig(BTN_A or BTN_B, TurboCadence.HZ_30)
         assertEquals(config, config.effective(hardcoreActive = false))
         val locked = TurboInputScheduler().apply { this.config = config.effective(hardcoreActive = true) }
-        assertFalse(locked.isPulsing(BTN_A))
         for (frame in 0L..20L) assertEquals(BTN_A, locked.output(BTN_A, frame))
-    }
-
-    @Test
-    fun turboFramesFollowTheConsoleFrameRate() {
-        assertEquals(59L, TurboInputScheduler.frameAt(1_000_000_000L))
-        assertEquals(0L, TurboInputScheduler.frameAt(TurboInputScheduler.FRAME_NANOS - 1))
     }
 
     // ---- Auto-hide ----
@@ -247,6 +285,53 @@ class TouchInputFeaturesTest {
         assertTrue(hide.restore())
         assertEquals(1f, hide.alphaAt(2000L), 0f)
         assertTrue("and the gamepad can hide it again", hide.onGamepadInput(3000L))
+    }
+
+    /** Mirrors the activity: every event passes the gate before the overlay's pointer tracker sees it. */
+    @Test
+    fun theTouchThatRestoresHiddenControlsActivatesNothing() {
+        val controls = TouchControlsLayoutEngine.compute(
+            TouchControlsLayoutRequest(1000, 500, 1f, TouchControlsLayout.CORNER_ANCHORED_BOUNDED, rewindAvailable = true)
+        )
+        val rewind = controls.utility(TouchUtilityAction.REWIND)?.hitRect ?: throw AssertionError()
+        val a = controls.buttons.single { it.bit == BTN_A }.rect
+        for (end in listOf(MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL)) {
+            val tracker = TouchPointerTracker(controls)
+            val gate = TouchRestoreGestureGate()
+            var hidden = true
+            var restores = 0
+            val activated = mutableListOf<Any>()
+            fun send(action: Int, pointer: Int, x: Float, y: Float) {
+                if (gate.consumes(action) { hidden }) {
+                    if (action == MotionEvent.ACTION_DOWN) { hidden = false; restores++ }
+                    return
+                }
+                val result = when (action) {
+                    MotionEvent.ACTION_DOWN -> tracker.onDown(pointer, x, y)
+                    MotionEvent.ACTION_POINTER_DOWN -> tracker.onPointerDown(pointer, x, y)
+                    MotionEvent.ACTION_MOVE -> tracker.onMove(pointer, x, y)
+                    MotionEvent.ACTION_POINTER_UP -> tracker.onPointerUp(pointer, x, y)
+                    MotionEvent.ACTION_CANCEL -> tracker.onCancel()
+                    else -> tracker.onUp(pointer, x, y)
+                }
+                if (result.mask != 0) activated += result.mask
+                activated.addAll(tracker.pressedUtilities)
+                result.utilityAction?.let { activated += it }
+            }
+
+            send(MotionEvent.ACTION_DOWN, 0, rewind.centerX, rewind.centerY)
+            assertFalse("controls are back at once", hidden)
+            send(MotionEvent.ACTION_MOVE, 0, a.centerX, a.centerY)
+            send(MotionEvent.ACTION_POINTER_DOWN, 1, a.centerX, a.centerY)
+            send(MotionEvent.ACTION_POINTER_UP, 1, a.centerX, a.centerY)
+            send(MotionEvent.ACTION_MOVE, 0, rewind.centerX, rewind.centerY)
+            send(end, 0, rewind.centerX, rewind.centerY)
+            assertEquals("the whole gesture is swallowed", emptyList<Any>(), activated)
+
+            send(MotionEvent.ACTION_DOWN, 0, rewind.centerX, rewind.centerY)
+            assertEquals("a fresh touch plays", listOf<Any>(TouchUtilityAction.REWIND), activated)
+            assertEquals(1, restores)
+        }
     }
 
     @Test

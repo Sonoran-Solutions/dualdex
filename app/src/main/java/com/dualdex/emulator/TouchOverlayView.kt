@@ -9,7 +9,6 @@ import android.graphics.RectF
 import android.hardware.input.InputManager as AndroidInputManager
 import android.os.Bundle
 import android.os.SystemClock
-import android.view.Choreographer
 import android.view.HapticFeedbackConstants
 import android.view.InputDevice
 import android.view.KeyEvent
@@ -103,9 +102,9 @@ data class TurboConfig(val buttons: Int = 0, val cadence: TurboCadence = TurboCa
 
 /**
  * Turns held turbo buttons into a pulse train. The output depends only on the held mask and the
- * frame number. Each button starts pressed the moment it goes down and stays so through the next whole
- * frame, so the core always sees the first press; buttons without turbo pass through, and a release
- * takes effect at once.
+ * number of completed emulation frames, never on wall-clock time or display refresh. Each button
+ * starts pressed the moment it goes down and stays so through the next whole frame, so the core
+ * always sees the first press; buttons without turbo pass through, and a release takes effect at once.
  */
 class TurboInputScheduler {
     var config: TurboConfig = TurboConfig()
@@ -117,9 +116,6 @@ class TurboInputScheduler {
 
     private val startFrame = LongArray(Int.SIZE_BITS)
     private var held = 0
-
-    /** True while [heldMask] needs a fresh [output] every frame. */
-    fun isPulsing(heldMask: Int): Boolean = heldMask and config.buttons != 0
 
     fun output(heldMask: Int, frame: Long): Int {
         val turbo = heldMask and config.buttons
@@ -139,12 +135,6 @@ class TurboInputScheduler {
     }
 
     fun reset() { held = 0 }
-
-    companion object {
-        /** One GBA/GB frame: 280896 cycles at 16.78 MHz. */
-        const val FRAME_NANOS = 16_742_706L
-        fun frameAt(nanos: Long): Long = nanos / FRAME_NANOS
-    }
 }
 
 /**
@@ -190,6 +180,22 @@ class TouchAutoHideController(private val fadeMs: Long = FADE_MS) {
     }
 
     companion object { const val FADE_MS = 220L }
+}
+
+/**
+ * Swallows the whole gesture that brings hidden controls back. The player cannot see what is under
+ * that finger, so nothing may activate until every finger has lifted and a new touch begins.
+ */
+class TouchRestoreGestureGate {
+    private var consuming = false
+
+    /** [restores] is asked only at the start of a gesture. Returns true when the event is consumed. */
+    fun consumes(actionMasked: Int, restores: () -> Boolean): Boolean {
+        if (actionMasked == MotionEvent.ACTION_DOWN) consuming = restores()
+        val consumed = consuming
+        if (actionMasked == MotionEvent.ACTION_UP || actionMasked == MotionEvent.ACTION_CANCEL) consuming = false
+        return consumed
+    }
 }
 
 /** Draws a [TouchControlsGeometry]; shared by the live overlay and the layout editor. */
@@ -340,8 +346,7 @@ internal class TouchControlsRenderer {
  * report through [onUtilityAction] when released, except Rewind, which fires on press and then
  * repeats every [REWIND_REPEAT_MS] while held.
  *
- * Turbo buttons are pulsed by [TurboInputScheduler] on display frames, so what [onMask] reports can
- * differ from what is held; drawing and haptics follow the held state.
+ * [onMask] always reports buttons as held; turbo pulses are added by [ControllerInputRouter].
  *
  * Unless [managedVisibility] is set, the view shows itself per [mode] and re-evaluates when
  * gamepads are attached or removed.
@@ -350,7 +355,6 @@ class TouchOverlayView(context: Context, private val onMask: (Int) -> Unit) : Vi
     AndroidInputManager.InputDeviceListener {
 
     private val renderer = TouchControlsRenderer()
-    private val turboScheduler = TurboInputScheduler()
     private val autoHide = TouchAutoHideController()
 
     var mode: TouchOverlayMode = TouchOverlayMode.AUTO
@@ -426,13 +430,9 @@ class TouchOverlayView(context: Context, private val onMask: (Int) -> Unit) : Vi
     var stickPassThroughInView: List<RectPx> = emptyList()
         set(value) { if (field != value) { field = value; rebuildGeometry() } }
 
-    var turbo: TurboConfig = TurboConfig()
-        set(value) {
-            if (field == value) return
-            field = value
-            releaseHeld()
-            turboScheduler.config = value
-        }
+    /** Fold hinge and Companion HUD areas, in this view's coordinates, that controls must not cover. */
+    var exclusionsInView: List<RectPx> = emptyList()
+        set(value) { if (field != value) { field = value; rebuildGeometry() } }
 
     var hapticMode: TouchHapticMode = TouchHapticMode.CRISP
 
@@ -490,12 +490,6 @@ class TouchOverlayView(context: Context, private val onMask: (Int) -> Unit) : Vi
         }
     }
 
-    private var emittedMask = 0
-    private var turboFramePosted = false
-    private val turboFrame = Choreographer.FrameCallback { nanos ->
-        turboFramePosted = false
-        emit(nanos)
-    }
     private var onFadedOut: (() -> Unit)? = null
     private val fadeFrame = object : Runnable {
         override fun run() {
@@ -528,8 +522,6 @@ class TouchOverlayView(context: Context, private val onMask: (Int) -> Unit) : Vi
     fun clearHeldState() {
         resetPointers()
         lastMask = 0
-        emittedMask = 0
-        turboScheduler.reset()
         onMask(0)
     }
 
@@ -568,19 +560,7 @@ class TouchOverlayView(context: Context, private val onMask: (Int) -> Unit) : Vi
     // Lifecycle and layout changes only report a release the host has not already seen.
     private fun releaseHeld() {
         resetPointers()
-        lastMask = 0
-        turboScheduler.reset()
-        if (emittedMask != 0) { emittedMask = 0; onMask(0) }
-    }
-
-    /** Reports the held buttons with turbo applied, and keeps pulsing while a turbo button is down. */
-    private fun emit(nanos: Long) {
-        val out = turboScheduler.output(lastMask, TurboInputScheduler.frameAt(nanos))
-        if (out != emittedMask) { emittedMask = out; onMask(out) }
-        if (turboScheduler.isPulsing(lastMask) && !turboFramePosted) {
-            turboFramePosted = true
-            Choreographer.getInstance().postFrameCallback(turboFrame)
-        }
+        if (lastMask != 0) { lastMask = 0; onMask(0) }
     }
 
     /** The layout this view would draw at [widthPx] x [heightPx]; also the layout editor's starting point. */
@@ -597,7 +577,8 @@ class TouchOverlayView(context: Context, private val onMask: (Int) -> Unit) : Vi
         console = consoleProfile,
         customLayout = customLayout,
         floatingStick = floatingStick != null,
-        passThroughRects = stickPassThroughInView
+        passThroughRects = stickPassThroughInView,
+        exclusions = exclusionsInView
     )
 
     private fun rebuildGeometry() {
@@ -642,7 +623,7 @@ class TouchOverlayView(context: Context, private val onMask: (Int) -> Unit) : Vi
         if (mask != lastMask) {
             val newlyPressed = mask and lastMask.inv()
             lastMask = mask
-            emit(System.nanoTime())
+            onMask(mask)
             if (newlyPressed != 0) performTouchHaptic()
             invalidate()
         }
@@ -700,8 +681,6 @@ class TouchOverlayView(context: Context, private val onMask: (Int) -> Unit) : Vi
         im?.unregisterInputDeviceListener(this)
         releaseHeld()
         restoreFromAutoHide()
-        Choreographer.getInstance().removeFrameCallback(turboFrame)
-        turboFramePosted = false
         super.onDetachedFromWindow()
     }
 

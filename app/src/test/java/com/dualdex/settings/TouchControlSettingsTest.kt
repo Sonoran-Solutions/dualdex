@@ -1,5 +1,6 @@
 package com.dualdex.settings
 
+import android.content.SharedPreferences
 import com.dualdex.emulator.FloatingStickConfig
 import com.dualdex.emulator.InputManager
 import com.dualdex.emulator.RomDurableResumeTest.FakeSharedPreferences
@@ -98,6 +99,58 @@ class TouchControlSettingsTest {
             assertEquals(0, touchTurbo.buttons and (InputManager.BTN_START or InputManager.BTN_UP))
             assertEquals(0.5f, floatingStickDiagonalBias, 0f)
             assertTrue(touchLayout(key).isDefault)
+        }
+    }
+
+    /** Casts like Android's SharedPreferencesImpl, so a wrongly typed value throws ClassCastException. */
+    private class StrictPreferences(private val values: FakeSharedPreferences) : SharedPreferences by values {
+        override fun getString(key: String?, defValue: String?): String? = (values.all[key] ?: defValue) as String?
+        override fun getInt(key: String?, defValue: Int): Int = (values.all[key] ?: defValue) as Int
+        override fun getFloat(key: String?, defValue: Float): Float = (values.all[key] ?: defValue) as Float
+        override fun getBoolean(key: String?, defValue: Boolean): Boolean = (values.all[key] ?: defValue) as Boolean
+    }
+
+    @Test
+    fun valuesOfTheWrongTypeReadAsDefaultsAndCanBeRewritten() {
+        val key = TouchLayoutProfileKey(TouchPosture.PORTRAIT_PHONE, TouchConsoleProfile.GBA)
+        val prefs = StrictPreferences(FakeSharedPreferences())
+        prefs.edit().apply {
+            for (name in listOf(
+                "touch_controls_skin", "touch_haptic_mode", "touch_turbo_cadence", "key_touch_overlay_mode",
+                "touch_layout_${key.storageId}", "touch_turbo_buttons"
+            )) putBoolean(name, true)
+            for (name in listOf(
+                "touch_floating_stick", "touch_auto_hide_on_gamepad", "touch_floating_stick_diagonals",
+                "touch_controls_scale", "touch_controls_opacity", "key_fast_forward", "key_settings_schema_version"
+            )) putString(name, "corrupt")
+        }.apply()
+        try {
+            prefs.getString("touch_controls_skin", null)
+            throw AssertionError("the stub must throw like Android does")
+        } catch (_: ClassCastException) {}
+
+        SettingsManager(prefs).apply {
+            assertEquals(TouchVisualSkin.MODERN_TRANSLUCENT, touchVisualSkin)
+            assertEquals(TouchHapticMode.CRISP, touchHapticMode)
+            assertEquals(TurboConfig(0, TurboCadence.HZ_15), touchTurbo)
+            assertEquals(TouchOverlayMode.AUTO, touchOverlayMode)
+            assertTrue(touchLayout(key).isDefault)
+            assertFalse(isFloatingStickEnabled)
+            assertTrue(isTouchAutoHideOnGamepad)
+            assertEquals(FloatingStickConfig.DEFAULT_DIAGONAL_BIAS, floatingStickDiagonalBias, 0f)
+            assertEquals(1f, touchControlsScale, 0f)
+            assertEquals(0.55f, touchControlsOpacity, 0f)
+            assertEquals(1, fastForwardMultiplier)
+            assertEquals(1, settingsSchemaVersion)
+
+            touchVisualSkin = TouchVisualSkin.CLASSIC_RETRO
+            isFloatingStickEnabled = true
+            setTouchLayouts(mapOf(key to layout(0.3f)))
+        }
+        SettingsManager(prefs).apply {
+            assertEquals(TouchVisualSkin.CLASSIC_RETRO, touchVisualSkin)
+            assertTrue(isFloatingStickEnabled)
+            assertEquals(layout(0.3f), touchLayout(key))
         }
     }
 

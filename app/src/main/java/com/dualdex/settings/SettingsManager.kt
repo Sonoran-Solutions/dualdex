@@ -106,7 +106,21 @@ fun effectiveRewindHotkey(
     configuredHotkey: RewindHotkey,
     policy: RaHardcorePolicy
 ): RewindHotkey = if (!rewindEnabled || !policy.mayUseRewind) RewindHotkey.OFF else configuredHotkey
-open class SettingsManager(private val prefs: SharedPreferences) {
+
+/** A value stored under another type reads as absent; Android's getters throw [ClassCastException]. */
+private class TypeTolerantPreferences(private val raw: SharedPreferences) : SharedPreferences by raw {
+    private inline fun <T> readOr(default: T, read: () -> T): T =
+        try { read() } catch (_: ClassCastException) { default }
+
+    override fun getString(key: String?, defValue: String?): String? = readOr(defValue) { raw.getString(key, defValue) }
+    override fun getBoolean(key: String?, defValue: Boolean): Boolean = readOr(defValue) { raw.getBoolean(key, defValue) }
+    override fun getInt(key: String?, defValue: Int): Int = readOr(defValue) { raw.getInt(key, defValue) }
+    override fun getFloat(key: String?, defValue: Float): Float = readOr(defValue) { raw.getFloat(key, defValue) }
+}
+
+open class SettingsManager(storedPrefs: SharedPreferences) {
+
+    private val prefs: SharedPreferences = TypeTolerantPreferences(storedPrefs)
 
     val lastSchemaMigrationOutcome: StorageSchemaMigration.Outcome
 

@@ -30,6 +30,15 @@ class InputManager {
     var touchMask = 0
         set(value) { field = value; publish() }
 
+    /** Auto-fire for [touchMask] only. [ControllerInputRouter] times the pulses and enforces Hardcore. */
+    @Volatile
+    var touchTurbo = TurboConfig()
+        set(value) {
+            if (field == value) return
+            field = value
+            if (touchMask != 0) publish()
+        }
+
     private val chords = ChordMatcher(DEFAULT_CHORDS)
 
     /** Enable or disable the `Select + L1` rewind chord without withholding L1 when disabled. */
@@ -97,7 +106,11 @@ class InputManager {
 
     private fun publish() {
         currentMask = chords.gameMask
-        ControllerInputRouter.setPhysicalMask(currentMask or touchMask)
+        val turbo = touchTurbo
+        // A button the gamepad also holds is a real hold and never pulses.
+        ControllerInputRouter.setPhysicalMask(
+            currentMask or touchMask, touchMask and turbo.buttons and currentMask.inv(), turbo.cadence
+        )
     }
 
     internal fun handlesKey(keyCode: Int) = triggerFor(keyCode) != null || mapKeyCodeToMask(keyCode) != 0

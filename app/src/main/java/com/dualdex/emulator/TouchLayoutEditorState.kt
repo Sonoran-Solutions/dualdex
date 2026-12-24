@@ -1,5 +1,6 @@
 package com.dualdex.emulator
 
+import android.view.KeyEvent
 import com.dualdex.adaptive.TouchControlsLayout
 import org.json.JSONException
 import org.json.JSONObject
@@ -232,11 +233,18 @@ class TouchLayoutEditorState(
         replace(start)
     }
 
-    /** Moves [id]'s centre to a pixel position, snapped to the grid if enabled, then clamped to safety. */
+    /**
+     * Moves [id]'s centre to a pixel position, snapped to the grid if enabled, then clamped to safety:
+     * inside the safe area and off any hinge or HUD.
+     */
     fun dragTo(id: TouchControlId, centerX: Float, centerY: Float) {
+        movedTo(id, centerX, centerY)?.let(::edit)
+    }
+
+    private fun movedTo(id: TouchControlId, centerX: Float, centerY: Float): TouchCustomLayout? {
         val safe = request.safeRect
-        if (!centerX.isFinite() || !centerY.isFinite() || safe.width <= 0f || safe.height <= 0f) return
-        if (geometry.boundsOf(id) == null) return
+        if (!centerX.isFinite() || !centerY.isFinite() || safe.width <= 0f || safe.height <= 0f) return null
+        if (geometry.boundsOf(id) == null) return null
         fun normalize(value: Float, from: Float, size: Float): Float {
             val fraction = ((value - from) / size).coerceIn(0f, 1f)
             return if (snapToGrid) ((fraction / GRID_STEP).roundToInt() * GRID_STEP).coerceIn(0f, 1f) else fraction
@@ -244,20 +252,103 @@ class TouchLayoutEditorState(
         val x = normalize(centerX, safe.left, safe.width)
         val y = normalize(centerY, safe.top, safe.height)
         val moved = layout.with(id, layout[id].copy(x = x, y = y))
-        val landed = compute(moved).boundsOf(id) ?: return
+        val landed = compute(moved).boundsOf(id) ?: return null
         // Keep the exact fraction unless the engine had to clamp, so grid positions stay on the grid.
         fun settle(wanted: Float, landedPx: Float, from: Float, size: Float) =
             if (abs(from + wanted * size - landedPx) < 0.5f) wanted
             else ((landedPx - from) / size).coerceIn(0f, 1f)
-        edit(
-            moved.with(
-                id,
-                moved[id].copy(
-                    x = settle(x, landed.centerX, safe.left, safe.width),
-                    y = settle(y, landed.centerY, safe.top, safe.height)
-                )
+        return moved.with(
+            id,
+            moved[id].copy(
+                x = settle(x, landed.centerX, safe.left, safe.width),
+                y = settle(y, landed.centerY, safe.top, safe.height)
             )
         )
+    }
+
+    // ---- Keyboard, gamepad and accessibility-service editing ----
+
+    /** Steps the selection through every shown control, wrapping round. */
+    fun selectNext(step: Int): TouchControlId? {
+        endGesture()
+        val ids = geometry.controlIds
+        if (ids.isEmpty()) return null
+        val current = ids.indexOf(selected)
+        selected = ids[if (current >= 0) (current + step).mod(ids.size) else if (step > 0) 0 else ids.lastIndex]
+        return selected
+    }
+
+    /**
+     * Moves the selected control one step (one grid line when snapping) in a direction of -1, 0 or 1 per
+     * axis. A hinge or HUD in the way is stepped over rather than trapping the control on one side.
+     * Returns false when nothing is selected or there is no room that way.
+     */
+    fun nudge(dx: Int, dy: Int): Boolean {
+        if (dx == 0 && dy == 0) return false
+        val id = selected ?: return false
+        val from = geometry.boundsOf(id) ?: return false
+        val safe = request.safeRect
+        val stepX = dx * (if (snapToGrid) GRID_STEP * safe.width else NUDGE_DP * request.effectiveDensity)
+        val stepY = dy * (if (snapToGrid) GRID_STEP * safe.height else NUDGE_DP * request.effectiveDensity)
+        var x = from.centerX + stepX
+        var y = from.centerY + stepY
+        while (x in safe.left..safe.right && y in safe.top..safe.bottom) {
+            val next = movedTo(id, x, y) ?: return false
+            val to = compute(next).boundsOf(id) ?: return false
+            if ((to.centerX - from.centerX) * dx + (to.centerY - from.centerY) * dy > 0.5f) {
+                edit(next)
+                return true
+            }
+            x += stepX
+            y += stepY
+        }
+        return false
+    }
+
+    /** Handles a key press for the focused layout; one held key is one undo step. False when it is not an editing key. */
+    fun onKeyDown(keyCode: Int, shift: Boolean = false): Boolean {
+        when (keyCode) {
+            KeyEvent.KEYCODE_TAB -> selectNext(if (shift) -1 else 1)
+            KeyEvent.KEYCODE_BUTTON_R1 -> selectNext(1)
+            KeyEvent.KEYCODE_BUTTON_L1 -> selectNext(-1)
+            KeyEvent.KEYCODE_DPAD_LEFT -> nudgeKey(-1, 0)
+            KeyEvent.KEYCODE_DPAD_RIGHT -> nudgeKey(1, 0)
+            KeyEvent.KEYCODE_DPAD_UP -> nudgeKey(0, -1)
+            KeyEvent.KEYCODE_DPAD_DOWN -> nudgeKey(0, 1)
+            KeyEvent.KEYCODE_PLUS, KeyEvent.KEYCODE_EQUALS, KeyEvent.KEYCODE_NUMPAD_ADD -> scaleKey(1)
+            KeyEvent.KEYCODE_MINUS, KeyEvent.KEYCODE_NUMPAD_SUBTRACT -> scaleKey(-1)
+            else -> return false
+        }
+        return true
+    }
+
+    private fun nudgeKey(dx: Int, dy: Int) {
+        if (selected == null) {
+            selectNext(1)
+            return
+        }
+        beginGesture()
+        nudge(dx, dy)
+    }
+
+    private fun scaleKey(steps: Int) {
+        val id = selected ?: return
+        beginGesture()
+        stepScale(id, steps)
+    }
+
+    /** What a screen reader says for [id]. */
+    fun describe(id: TouchControlId): String {
+        val bounds = geometry.boundsOf(id) ?: return id.label
+        val safe = request.safeRect
+        fun percent(value: Float) = "${(value * 100).roundToInt()}%"
+        return buildString {
+            append(id.label)
+            append(", ").append(percent((bounds.centerX - safe.left) / safe.width)).append(" across")
+            append(", ").append(percent((bounds.centerY - safe.top) / safe.height)).append(" down")
+            append(", size ").append(percent(layout[id].scale))
+            if (id in overlapping()) append(", overlapping")
+        }
     }
 
     /** Clamped to the per-control range; a non-finite value is ignored. */
@@ -331,6 +422,34 @@ class TouchLayoutEditorState(
 
     companion object {
         const val GRID_STEP = 0.05f
+        const val NUDGE_DP = 4f
         const val MAX_HISTORY = 50
+
+        /** Keys that change the selected control wherever focus is inside the editor. */
+        fun isSelectionKey(keyCode: Int) = keyCode == KeyEvent.KEYCODE_TAB ||
+            keyCode == KeyEvent.KEYCODE_BUTTON_L1 || keyCode == KeyEvent.KEYCODE_BUTTON_R1
+    }
+}
+
+/**
+ * Lets Back close the editor from a window that does not host it. The Companion presentation drops
+ * every key while the editor owns input, so its Back presses are taken here first.
+ */
+class EditorBackKeyRelay(private val isEditing: () -> Boolean, private val dismiss: () -> Unit) {
+    private var tracking = false
+
+    /** True when the event was consumed. A press that began before the editor opened is left alone. */
+    fun onKey(keyCode: Int, action: Int, canceled: Boolean = false): Boolean {
+        if (keyCode != KeyEvent.KEYCODE_BACK) return false
+        if (action == KeyEvent.ACTION_DOWN) {
+            tracking = isEditing()
+            return tracking
+        }
+        if (!tracking) return false
+        if (action == KeyEvent.ACTION_UP) {
+            tracking = false
+            if (!canceled && isEditing()) dismiss()
+        }
+        return true
     }
 }

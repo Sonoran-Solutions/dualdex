@@ -38,4 +38,26 @@ numeric inputs; `corpus.json` is generated, never hand-edited. The compiler/host
 identity records the generating environment; verification permits another compiler
 only if every roll and all pinned source/harness/configuration identities match.
 
+## Extended oracle
+
+`corpus.json` stays frozen at the 24 required operands. `extended_corpus.json` pins the optional
+ones (terrain, Doubles, move rules, multi-strike hits, abilities, items) against the same CFRU
+commit. `extended_host.c` compiles `damage_calc.c` together with the helper functions and tables that
+those mechanics call, once with the public `OLD_ATE_BOOST`/`OLD_GEM_BOOST` defaults and once with both
+enabled as in the Unbound ROM.
+
+```bash
+python3 tools/unbound-damage-oracle/extended_oracle.py                                       # ROM-free
+python3 tools/unbound-damage-oracle/extended_oracle.py --verify --source /private/path/cfru
+python3 tools/unbound-damage-oracle/extended_oracle.py --regenerate --source /private/path/cfru
+```
+
+It uses `oracle.py`'s runner limits and source checks. Changing any harness file, including
+`matrix.py`, `oracle.py`, or `unsupported.h`, makes the corpus stale until it is regenerated.
+`tools/calc-bundler/test_unbound_cfru.js` compares the calculator and shipped bundle with both
+corpora; `test_extended_oracle.py` runs it during unittest discovery.
+
+Three rules are outside this oracle: Snow (not in CFRU), Dry Skin's Water immunity (decided outside
+`damage_calc.c`), and the two-to-five-strike envelope (a presentation rule).
+
 See [authority, stub inventory and future consumption](../../docs/UNBOUND_DAMAGE_ORACLE.md).

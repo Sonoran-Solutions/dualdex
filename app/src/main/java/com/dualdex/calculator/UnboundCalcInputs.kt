@@ -6,6 +6,7 @@ import com.dualdex.pokemon.PokemonType
 import com.dualdex.pokemon.SpeciesDatabase
 import com.dualdex.pokemon.SpeciesInfo
 import com.dualdex.pokemon.unbound.UnboundDataPack
+import com.dualdex.pokemon.unbound.UnboundNameTables
 import com.dualdex.pokemon.unbound.UnboundSpeciesTable
 import com.dualdex.romhack.RomHackProfile
 import org.json.JSONObject
@@ -16,11 +17,12 @@ class CalcUnboundOperands internal constructor(
     private val attackerName: String,
     private val defenderName: String,
     private val moveName: String,
-    private val defenderMaxHp: Int
+    private val defenderMaxHp: Int,
+    private val gameType: String = CalcGameTypes.SINGLES
 ) {
     internal fun toJson(): JSONObject = JSONObject()
         .put("typeSystem", UnboundCalcInputs.TYPE_SYSTEM)
-        .put("field", JSONObject().put("gameType", CalcGameTypes.SINGLES))
+        .put("field", JSONObject().put("gameType", gameType))
         .put("unbound", JSONObject(values))
         .put("display", JSONObject()
             .put("attackerName", attackerName)
@@ -29,7 +31,50 @@ class CalcUnboundOperands internal constructor(
             .put("defenderMaxHP", defenderMaxHp))
 }
 
-/** Adapts reviewed ordinary-hit operands to the bounded schema in unbound-cfru.js. */
+/**
+ * Battle state that [DamageCalculationRequest] has no field for. Null always means "not observed":
+ * a mechanic that needs an unobserved value is refused, never assumed inactive.
+ *
+ * Supplying a context is also what opts a request in to terrain, Hail, Doubles, and the
+ * state-dependent or multi-hit moves; without one the adapter admits plain Singles hits only.
+ */
+internal data class UnboundBattleContext(
+    /** Grounded state during this hit, i.e. after any Mold Breaker effect on the target's Levitate. */
+    val attackerGrounded: Boolean? = null,
+    val defenderGrounded: Boolean? = null,
+    /** Required for a Doubles request and rejected on a Singles one. */
+    val doubles: UnboundDoublesState? = null,
+    val attackerTailwind: Boolean? = null,
+    val defenderTailwind: Boolean? = null,
+    /** Effective weight in hectograms, after Heavy Metal, Light Metal, and Autotomize. */
+    val attackerWeight: Int? = null,
+    val defenderWeight: Int? = null,
+    /** Stat stages (-6..6) that [StatBlock] lacks; Stored Power and Power Trip count them. */
+    val attackerAccuracyStage: Int? = null,
+    val attackerEvasionStage: Int? = null,
+    /** Whether Knock Off could take the target's item (false for a wild attacker on the player). */
+    val defenderItemRemovable: Boolean? = null,
+    /** The target has already acted this turn (Analytic). */
+    val defenderAlreadyMoved: Boolean? = null,
+    /** The target switched in this turn (Stakeout). */
+    val stakeoutActive: Boolean? = null,
+    val flashFireActive: Boolean? = null,
+    val slowStartActive: Boolean? = null,
+    /** Current Metronome item bonus: 0, 20, 40, 60, 80, or 100. */
+    val metronomePercent: Int? = null
+)
+
+/**
+ * Doubles state. Every value must be observed, so none has a default. A null partner ability means
+ * that no living partner is on that side; it does not mean the ability is unknown.
+ */
+internal data class UnboundDoublesState(
+    val helpingHand: Boolean,
+    val attackerPartnerAbilityId: Int?,
+    val defenderPartnerAbilityId: Int?
+)
+
+/** Adapts reviewed operands to the bounded schema in unbound-cfru.js. */
 internal object UnboundCalcInputs {
     const val TYPE_SYSTEM = "unbound_cfru"
 
@@ -41,22 +86,112 @@ internal object UnboundCalcInputs {
     private const val MOVE_FLAG_PULSE = 1 shl 5
     private const val MOVE_FLAG_SOUND = 1 shl 6
 
+    private const val TERRAIN_GRASSY = 2
+    private const val GROUND_TYPE = 4
+    private val WEIGHT_RANGE = 1..99_999
+
     private const val HOLD_EFFECT_NONE = 0
     private const val HOLD_EFFECT_CHOICE = 29      // param: 0 = Choice Band, 1 = Choice Specs (Unbound gItems[176/177])
+    private const val HOLD_EFFECT_SOUL_DEW = 34
+    private const val HOLD_EFFECT_DEEP_SEA_TOOTH = 35
+    private const val HOLD_EFFECT_DEEP_SEA_SCALE = 36
+    private const val HOLD_EFFECT_LIGHT_BALL = 45
+    private const val HOLD_EFFECT_THICK_CLUB = 65
     private const val HOLD_EFFECT_ASSAULT_VEST = 70
     private const val HOLD_EFFECT_EVIOLITE = 71    // Unbound gItems[495]
     private const val HOLD_EFFECT_PLATE = 72       // param: CFRU type ID (Unbound Plates gItems[496..512])
     private const val HOLD_EFFECT_LIFE_ORB = 74
     private const val HOLD_EFFECT_EXPERT_BELT = 92
+    private const val HOLD_EFFECT_GEM = 94         // param: CFRU type ID (Unbound gItems[590..607])
+    private const val HOLD_EFFECT_RESIST_BERRY = 95 // param: CFRU type ID (Unbound gItems[539..555, 560])
+    private const val HOLD_EFFECT_METRONOME = 111
     private const val HOLD_EFFECT_MUSCLE_BAND = 112
     private const val HOLD_EFFECT_WISE_GLASSES = 119
     private const val HOLD_EFFECT_TYPE_BOOST = 129 // param: CFRU type ID (Unbound type-boost/Incense)
 
-    // Audited exact-pack Unbound internal move IDs (194 ordinary single-hit fixed-power moves
-    // across all 18 modern types). Strictly excludes status moves, multi-hit moves, fixed/level/
-    // OHKO damage, cross-stat routing (Psyshock, Foul Play, Body Press), dynamic split/type,
-    // variable-power moves (Eruption, Gyro Ball, Knock Off, Acrobatics, Facade, Hex, etc.),
-    // screen-breaking moves (Brick Break), and always-crit moves.
+    // MOVE_KIND in unbound-cfru.js: the damage rule that makes a move more than a plain hit.
+    private const val KIND_ORDINARY = 0
+    private const val KIND_FIXED_DAMAGE = 1
+    private const val KIND_LEVEL_DAMAGE = 2
+    private const val KIND_HALF_TARGET_HP = 3
+    private const val KIND_HITS_DEFENSE = 4
+    private const val KIND_BODY_PRESS = 5
+    private const val KIND_FOUL_PLAY = 6
+    private const val KIND_PHOTON_GEYSER = 7
+    private const val KIND_IGNORES_DEFENSE_STAGES = 8
+    private const val KIND_KNOCK_OFF = 9
+    private const val KIND_ACROBATICS = 10
+    private const val KIND_HP_SCALED = 11
+    private const val KIND_LOW_HP = 12
+    private const val KIND_FACADE = 13
+    private const val KIND_BRINE = 14
+    private const val KIND_VENOSHOCK = 15
+    private const val KIND_HEX = 16
+    private const val KIND_TARGET_WEIGHT = 17
+    private const val KIND_WEIGHT_RATIO = 18
+    private const val KIND_GYRO_BALL = 19
+    private const val KIND_ELECTRO_BALL = 20
+    private const val KIND_BOOST_COUNT = 21
+    private const val KIND_WEATHER_BALL = 22
+    private const val KIND_FREEZE_DRY = 23
+    private const val KIND_FLYING_PRESS = 24
+    private const val KIND_BREAKS_SCREENS = 25
+    private const val KIND_SOLAR_BEAM = 26
+    private const val KIND_EARTHQUAKE = 27
+
+    // Unbound internal move ID -> damage rule. Admitted only with an UnboundBattleContext.
+    internal val specialMoveKinds: Map<Int, Int> = mapOf(
+        49 to KIND_FIXED_DAMAGE, 82 to KIND_FIXED_DAMAGE,       // Sonic Boom, Dragon Rage
+        69 to KIND_LEVEL_DAMAGE, 101 to KIND_LEVEL_DAMAGE,      // Seismic Toss, Night Shade
+        162 to KIND_HALF_TARGET_HP,                             // Super Fang
+        502 to KIND_HITS_DEFENSE, 528 to KIND_HITS_DEFENSE,     // Psyshock, Psystrike
+        548 to KIND_HITS_DEFENSE,                               // Secret Sword
+        692 to KIND_BODY_PRESS, 535 to KIND_FOUL_PLAY, 662 to KIND_PHOTON_GEYSER,
+        507 to KIND_IGNORES_DEFENSE_STAGES, 543 to KIND_IGNORES_DEFENSE_STAGES, // Chip Away, Sacred Sword
+        282 to KIND_KNOCK_OFF, 440 to KIND_ACROBATICS,
+        284 to KIND_HP_SCALED, 323 to KIND_HP_SCALED, 740 to KIND_HP_SCALED, // Eruption, Water Spout, Dragon Energy
+        175 to KIND_LOW_HP, 179 to KIND_LOW_HP,                 // Flail, Reversal
+        263 to KIND_FACADE, 460 to KIND_BRINE, 422 to KIND_VENOSHOCK, 436 to KIND_HEX,
+        67 to KIND_TARGET_WEIGHT, 377 to KIND_TARGET_WEIGHT,    // Low Kick, Grass Knot
+        532 to KIND_WEIGHT_RATIO, 544 to KIND_WEIGHT_RATIO,     // Heavy Slam, Heat Crash
+        510 to KIND_GYRO_BALL, 534 to KIND_ELECTRO_BALL,
+        482 to KIND_BOOST_COUNT, 602 to KIND_BOOST_COUNT,       // Stored Power, Power Trip
+        311 to KIND_WEATHER_BALL, 501 to KIND_FREEZE_DRY, 644 to KIND_FLYING_PRESS,
+        280 to KIND_BREAKS_SCREENS,                             // Brick Break
+        76 to KIND_SOLAR_BEAM, 611 to KIND_SOLAR_BEAM           // Solar Beam, Solar Blade
+    )
+    private val fixedDamage: Map<Int, Int> = mapOf(49 to 20, 82 to 40)
+    private val grassyHalvedMoveIds: Set<Int> = setOf(89, 404)  // Earthquake, Bulldoze
+
+    // Plain fixed-power moves that strike repeatedly. Admitted only with an UnboundBattleContext.
+    // Triple Kick / Triple Axel (escalating power) and Dragon Darts (retargeting) stay refused.
+    private const val MOVE_TWINEEDLE = 41
+    internal val twoStrikeMoves: Set<Int> = setOf(24, MOVE_TWINEEDLE, 155, 437, 438, 505, 730)
+    internal val twoToFiveStrikeMoves: Set<Int> = setOf(
+        3, 4, 31, 42, 131, 140, 154, 198, 292, 331, 333, 350, 504, 715
+    )
+
+    // Move targets for the Doubles spread reduction.
+    private val bothFoesMoveIds: Set<Int> = setOf(
+        51, 59, 75, 129, 157, 181, 196, 257, 284, 304, 314, 323, 330, 418, 419, 517, 539, 549, 702,
+        737, 740, 742
+    )
+    private val foesAndAllyMoveIds: Set<Int> = setOf(57, 89, 120, 153, 368, 383, 404, 473, 531, 575, 582)
+
+    // Self-Destruct, Explosion, V-create, Eternabeam.
+    private val highPowers: Set<Int> = setOf(160, 180, 200, 250)
+    private val explosionMoveIds: Set<Int> = setOf(120, 153)
+
+    // CFRU's Parental Bond never doubles these: its ban list and the two-turn moves.
+    private val parentalBondBannedMoveIds: Set<Int> = explosionMoveIds + setOf(76, 611)
+    // The engine has no source-backed second strike for these.
+    private val parentalBondUnmodelledKinds: Set<Int> = setOf(
+        KIND_FIXED_DAMAGE, KIND_LEVEL_DAMAGE, KIND_HALF_TARGET_HP, KIND_KNOCK_OFF, KIND_BRINE
+    )
+
+    // Audited exact-pack Unbound internal move IDs (ordinary single-hit fixed-power moves across
+    // all 18 modern types). Moves with their own damage rule or several strikes are listed above;
+    // status, OHKO, always-crit, and remaining variable-power moves are not modelled.
     internal val ordinaryMoves: Set<Int> = setOf(
         1, 2, 5, 7, 8, 9, 10, 15, 17, 21, 22, 25, 29, 33, 34, 36,
         38, 40, 44, 51, 52, 53, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64,
@@ -70,7 +205,8 @@ internal object UnboundCalcInputs {
         400, 401, 403, 404, 406, 410, 413, 417, 418, 419, 423, 424, 428, 429, 431, 432,
         433, 434, 441, 442, 443, 447, 449, 455, 459, 461, 463, 464, 473, 493, 512, 517,
         531, 537, 545, 549, 550, 551, 559, 575, 593, 595, 596, 607, 610, 663, 728, 737,
-        742, 753
+        742, 753,
+        11, 30, 120, 121, 153, 307, 308, 327, 338, 492, 539, 554, 582, 701, 702, 711
     )
 
     // Audited move-flag sets keyed directly by Unbound internal move ID (never aliased to
@@ -82,7 +218,8 @@ internal object UnboundCalcInputs {
         309, 310, 317, 318, 324, 326, 330, 341, 342, 344, 352, 356, 362, 366, 367, 368,
         372, 373, 374, 375, 378, 382, 383, 385, 388, 401, 404, 406, 413, 417, 418, 419,
         424, 431, 432, 433, 434, 449, 455, 459, 463, 464, 531, 537, 549, 550, 551, 575,
-        596, 607, 737
+        596, 607, 737,
+        41, 501
     )
     private val contactMoveIds: Set<Int> = setOf(
         1, 2, 5, 7, 8, 9, 10, 15, 17, 21, 22, 25, 29, 33, 34, 36,
@@ -90,31 +227,54 @@ internal object UnboundCalcInputs {
         209, 211, 223, 224, 231, 232, 238, 242, 245, 249, 276, 299, 305, 309, 310, 325,
         332, 337, 342, 344, 348, 357, 358, 361, 363, 365, 366, 371, 375, 376, 379, 380,
         382, 387, 390, 397, 398, 400, 401, 403, 406, 410, 417, 423, 424, 431, 432, 433,
-        434, 442, 447, 455, 463, 545, 550, 559, 593, 596, 610, 663, 728, 753
+        434, 442, 447, 455, 463, 545, 550, 559, 593, 596, 610, 663, 728, 753,
+        3, 4, 11, 24, 30, 31, 67, 69, 154, 162, 175, 179, 263, 280, 282, 292, 327, 377, 437, 438,
+        440, 504, 505, 507, 510, 532, 535, 543, 544, 554, 582, 602, 611, 644, 692, 701, 730
     )
     private val punchMoveIds: Set<Int> = setOf(
-        5, 7, 8, 9, 183, 223, 309, 325, 363, 371, 379, 593, 663
+        4, 5, 7, 8, 9, 183, 223, 309, 325, 327, 363, 371, 379, 593, 663
     )
     private val biteMoveIds: Set<Int> = setOf(44, 158, 242, 305, 431, 432, 433)
     private val recoilMoveIds: Set<Int> = setOf(36, 38, 66, 344, 361, 380, 423, 434, 447, 545)
     private val pulseMoveIds: Set<Int> = setOf(352, 359, 367, 370, 517)
-    private val soundMoveIds: Set<Int> = setOf(304, 362, 418, 473)
+    private val soundMoveIds: Set<Int> = setOf(304, 362, 418, 473, 702)
 
     private val typeIds = ((0..8) + (10..17) + 23).associateBy(PokemonType::fromGbaId)
 
     // Exact Unbound/CFRU internal ability IDs (verified in UnboundNameTables.ABILITY).
     private val attackerAbilities = setOf(
-        0, 37, 55, 62, 65, 66, 67, 68, 72, 73, 82, 85, 88, 91, 92, 93, 95, 96, 99,
-        127, 128, 129, 147, 174, 177, 215, 236, 246, 259
+        0, 18, 33, 34, 37, 55, 62, 65, 66, 67, 68, 72, 73, 79, 82, 83, 85, 88, 91, 92, 93, 95, 96, 99,
+        102, 124, 125, 127, 128, 129, 135, 136, 137, 138, 141, 144, 145, 146, 147, 151, 152, 162, 171,
+        174, 177, 192, 215, 230, 236, 237, 246, 259, 262, 263
     )
     private val defenderAbilities = setOf(
-        0, 10, 11, 18, 25, 26, 31, 47, 80, 81, 97, 98, 101, 113, 131, 148, 161,
-        166, 169, 177, 246, 248, 261
+        0, 10, 11, 18, 25, 26, 31, 33, 34, 47, 63, 80, 81, 97, 98, 101, 113, 124, 131, 141, 148, 161,
+        166, 169, 171, 177, 186, 208, 246, 248, 249, 261
     )
     private val pinchAttackerAbilities = setOf(65, 66, 67, 68) // Overgrow, Blaze, Torrent, Swarm
     private val fullHpDefenderAbilities = setOf(81, 169)       // Multiscale, Shadow Shield
+    private val typeChangeAbilities = setOf(135, 136, 137, 138, 237) // the -ate abilities, Normalize
+    private const val ABILITY_FLASH_FIRE = 18
+    private const val ABILITY_MARVEL_SCALE = 63
+    private const val ABILITY_SKILL_LINK = 79
+    private const val ABILITY_ANALYTIC = 125
+    private const val ABILITY_NORMALIZE = 138
+    private const val ABILITY_DEFEATIST = 144
+    private const val ABILITY_SLOW_START = 145
+    private const val ABILITY_PARENTAL_BOND = 151
+    private const val ABILITY_STEELY_SPIRIT = 162
+    private const val ABILITY_FRIEND_GUARD = 224
+    private const val ABILITY_STAKEOUT = 230
+    private const val ABILITY_BATTERY = 233
+    private const val ABILITY_POWER_SPOT = 251
+    private const val ABILITY_DAMP = 6
+    // Partner abilities that reach across the field and are not modelled: Cloud Nine,
+    // Neutralizing Gas, Dark Aura, Fairy Aura, Aura Break, Flower Gift.
+    private val unmodelledPartnerAbilities = setOf(13, 74, 132, 133, 134, 205)
+    // Unnerve and both As One abilities stop the opposing side from eating Berries.
+    private val unnervePartnerAbilities = setOf(153, 154, 192)
     private val flagSensitiveAttackerAbilities = setOf(91, 92, 93, 127, 128, 129, 246)
-    private val flagSensitiveDefenderAbilities = setOf(161, 246)
+    private val flagSensitiveDefenderAbilities = setOf(161, 208, 246)
 
     private val abilityNames = (attackerAbilities + defenderAbilities).mapNotNull { id ->
         val ability = UnboundDataPack.getAbility(id) as? DeclaredAbility.Declared
@@ -125,11 +285,14 @@ internal object UnboundCalcInputs {
         val unboundItemId: Int,
         val attackerEffect: Int = HOLD_EFFECT_NONE,
         val attackerParam: Int = 0,
-        val defenderEffect: Int = HOLD_EFFECT_NONE
+        val defenderEffect: Int = HOLD_EFFECT_NONE,
+        val defenderParam: Int = 0,
+        /** National Dex IDs that activate a species-locked item; empty when any holder works. */
+        val holders: Set<Int> = emptySet()
     )
 
     // Exact Unbound internal item IDs verified from UnboundNameTables.ITEM.
-    private val modelledItemsById: Map<Int, ModelledItem> = listOf(
+    private val modelledItemsById: Map<Int, ModelledItem> = (listOf(
         ModelledItem(0),
         ModelledItem(176, attackerEffect = HOLD_EFFECT_CHOICE, attackerParam = 0),      // Choice Band
         ModelledItem(177, attackerEffect = HOLD_EFFECT_CHOICE, attackerParam = 1),      // Choice Specs
@@ -178,8 +341,22 @@ internal object UnboundCalcInputs {
         ModelledItem(510, attackerEffect = HOLD_EFFECT_PLATE, attackerParam = 16),      // Draco Plate
         ModelledItem(206, attackerEffect = HOLD_EFFECT_TYPE_BOOST, attackerParam = 17), // Black Glasses
         ModelledItem(511, attackerEffect = HOLD_EFFECT_PLATE, attackerParam = 17),      // Dread Plate
-        ModelledItem(512, attackerEffect = HOLD_EFFECT_PLATE, attackerParam = 23)       // Pixie Plate
-    ).associateBy { it.unboundItemId }
+        ModelledItem(512, attackerEffect = HOLD_EFFECT_PLATE, attackerParam = 23),      // Pixie Plate
+        ModelledItem(576, attackerEffect = HOLD_EFFECT_METRONOME),
+        ModelledItem(191, attackerEffect = HOLD_EFFECT_SOUL_DEW, holders = setOf(380, 381)),
+        ModelledItem(192, attackerEffect = HOLD_EFFECT_DEEP_SEA_TOOTH, holders = setOf(366)),
+        ModelledItem(193, defenderEffect = HOLD_EFFECT_DEEP_SEA_SCALE, holders = setOf(366)),
+        ModelledItem(202, attackerEffect = HOLD_EFFECT_LIGHT_BALL, holders = setOf(25)),
+        ModelledItem(224, attackerEffect = HOLD_EFFECT_THICK_CLUB, holders = setOf(104, 105)),
+        ModelledItem(555, defenderEffect = HOLD_EFFECT_RESIST_BERRY, defenderParam = 0),  // Chilan
+        ModelledItem(560, defenderEffect = HOLD_EFFECT_RESIST_BERRY, defenderParam = 23)  // Roseli
+    ) + listOf(10, 11, 13, 12, 15, 1, 3, 4, 2, 14, 6, 5, 7, 16, 17, 8).mapIndexed { index, type ->
+        // Occa .. Babiri
+        ModelledItem(539 + index, defenderEffect = HOLD_EFFECT_RESIST_BERRY, defenderParam = type)
+    } + listOf(0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15, 16, 17, 23).mapIndexed { index, type ->
+        // Normal Gem .. Fairy Gem
+        ModelledItem(590 + index, attackerEffect = HOLD_EFFECT_GEM, attackerParam = type)
+    }).associateBy { it.unboundItemId }
 
     private fun normalizeItemKey(name: String): String =
         name.trim().lowercase().replace("-", "").replace(" ", "")
@@ -253,14 +430,15 @@ internal object UnboundCalcInputs {
      * Live-battle Singles entrypoint gated strictly on [RomHackProfile.battleStateReadVerified].
      *
      * Refuses with [CalcLimitation.UNBOUND_LIVE_BATTLE_STATE_UNAVAILABLE] when the profile has not
-     * verified live battle state reads, refuses Doubles / terrain / unmodelled weather, and requires
-     * both active Singles battlers to provide complete LIVE_READ battle observations (never party
-     * fallback).
+     * verified live battle state reads, refuses Doubles, and requires both active Singles battlers to
+     * provide complete LIVE_READ battle observations (never party fallback). Terrain, Hail, and
+     * state-dependent moves additionally need an observed [context].
      */
     fun prepareLiveBattleSingles(
         profile: RomHackProfile,
         request: DamageCalculationRequest,
-        limitations: MutableSet<CalcLimitation>
+        limitations: MutableSet<CalcLimitation>,
+        context: UnboundBattleContext? = null
     ): CalcUnboundOperands? {
         if (!profile.battleStateReadVerified) {
             limitations += CalcLimitation.UNBOUND_LIVE_BATTLE_STATE_UNAVAILABLE
@@ -284,27 +462,45 @@ internal object UnboundCalcInputs {
             limitations += CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN
             return null
         }
-        return prepare(request, limitations)
+        return prepare(request, limitations, context)
     }
 
     fun prepare(
         request: DamageCalculationRequest,
-        limitations: MutableSet<CalcLimitation>
+        limitations: MutableSet<CalcLimitation>,
+        context: UnboundBattleContext? = null
     ): CalcUnboundOperands? {
         fun refuse(reason: CalcLimitation): Nothing? {
             limitations += reason
             return null
         }
 
-        if (request.field.gameType != CalcGameTypes.SINGLES || request.field.terrain != null) {
-            return refuse(CalcLimitation.FIELD_CONDITION_NOT_MODELLED)
+        val doubles = context?.doubles
+        val formatObserved = when (request.field.gameType) {
+            CalcGameTypes.SINGLES -> doubles == null
+            CalcGameTypes.DOUBLES -> doubles != null
+            else -> false
         }
+        if (!formatObserved) return refuse(CalcLimitation.FIELD_CONDITION_NOT_MODELLED)
         val weather = when (request.field.weather) {
             null -> 0
             "Rain" -> 1
             "Sand" -> 8
             "Sun" -> 32
+            "Hail" -> if (context != null) 128 else return refuse(CalcLimitation.FIELD_CONDITION_NOT_MODELLED)
+            // CFRU has no Snow; the engine's Gen 9 Snow rule must never stand in for this ROM.
             else -> return refuse(CalcLimitation.FIELD_CONDITION_NOT_MODELLED)
+        }
+        val terrain = when (request.field.terrain) {
+            null -> 0
+            "Electric" -> 1
+            "Grassy" -> 2
+            "Misty" -> 3
+            "Psychic" -> 4
+            else -> return refuse(CalcLimitation.FIELD_CONDITION_NOT_MODELLED)
+        }
+        if (terrain != 0 && (context?.attackerGrounded == null || context.defenderGrounded == null)) {
+            return refuse(CalcLimitation.FIELD_CONDITION_NOT_MODELLED)
         }
         val move = UnboundDataPack.getMoveByName(request.move.name)
             ?: return refuse(CalcLimitation.MOVE_NOT_IN_PINNED_DATA)
@@ -314,8 +510,13 @@ internal object UnboundCalcInputs {
             return refuse(CalcLimitation.MOVE_NOT_IN_PINNED_DATA)
         }
         val moveType = typeIds[move.type]
-        if (move.id !in ordinaryMoves || move.category == MoveCategory.STATUS ||
-            move.power !in 1..150 || moveType == null
+        val kind = specialMoveKinds[move.id]
+            ?: if (terrain == TERRAIN_GRASSY && move.id in grassyHalvedMoveIds) KIND_EARTHQUAKE else KIND_ORDINARY
+        val multiHit = move.id in twoStrikeMoves || move.id in twoToFiveStrikeMoves
+        val needsContext = move.id in specialMoveKinds || multiHit
+        if ((move.id !in ordinaryMoves && !(needsContext && context != null)) ||
+            move.category == MoveCategory.STATUS ||
+            (move.power !in 1..150 && move.power !in highPowers) || moveType == null
         ) return refuse(CalcLimitation.UNBOUND_MOVE_NOT_MODELLED)
 
         val attacker = participant(request.attacker, attackerAbilities, isAttacker = true, limitations)
@@ -358,7 +559,8 @@ internal object UnboundCalcInputs {
         }
         if (attacker.item.attackerEffect == HOLD_EFFECT_CHOICE ||
             attacker.item.attackerEffect == HOLD_EFFECT_PLATE ||
-            attacker.item.attackerEffect == HOLD_EFFECT_TYPE_BOOST
+            attacker.item.attackerEffect == HOLD_EFFECT_TYPE_BOOST ||
+            attacker.item.attackerEffect == HOLD_EFFECT_GEM
         ) {
             values["attacker_item_param"] = attacker.item.attackerParam
         }
@@ -373,13 +575,178 @@ internal object UnboundCalcInputs {
             values["defender_can_evolve"] = if (defender.nationalDex in nfeNationalDexIds) 1 else 0
         }
 
+        if (defender.item.defenderEffect == HOLD_EFFECT_RESIST_BERRY) {
+            if (doubles?.attackerPartnerAbilityId in unnervePartnerAbilities) {
+                return refuse(CalcLimitation.UNBOUND_MODIFIER_NOT_MODELLED)
+            }
+            values["defender_item_param"] = defender.item.defenderParam
+        }
+        // The exact ROM enables both of these CFRU build switches (UNBOUND_BATTLE_GLOBALS_EVIDENCE).
+        if (attacker.item.attackerEffect == HOLD_EFFECT_GEM) values["old_gem_boost"] = 1
+        if (attacker.ability in typeChangeAbilities) values["old_ate_boost"] = 1
+        if (attacker.item.attackerEffect != HOLD_EFFECT_NONE && attacker.item.holders.isNotEmpty()) {
+            values["attacker_species_item_active"] = if (attacker.nationalDex in attacker.item.holders) 1 else 0
+        }
+        if (defender.item.defenderEffect != HOLD_EFFECT_NONE && defender.item.holders.isNotEmpty()) {
+            values["defender_species_item_active"] = if (defender.nationalDex in defender.item.holders) 1 else 0
+        }
+        if (attacker.item.attackerEffect == HOLD_EFFECT_METRONOME) {
+            values["attacker_metronome_percent"] = context?.metronomePercent
+                ?.takeIf { it in 0..100 && it % 20 == 0 }
+                ?: return refuse(CalcLimitation.UNBOUND_MODIFIER_NOT_MODELLED)
+        }
+        if (attacker.ability == ABILITY_DEFEATIST) {
+            values["attacker_hp"] = attacker.curHp
+            values["attacker_max_hp"] = attacker.maxHp
+        }
+        if (defender.ability == ABILITY_MARVEL_SCALE) values["defender_status"] = defender.status
+
+        fun Boolean.flag(): Int = if (this) 1 else 0
+        val stateFlag: Pair<String, Boolean?>? = when (attacker.ability) {
+            ABILITY_FLASH_FIRE -> "flash_fire_active" to context?.flashFireActive
+            ABILITY_ANALYTIC -> "defender_already_moved" to context?.defenderAlreadyMoved
+            ABILITY_SLOW_START -> "slow_start_active" to context?.slowStartActive
+            ABILITY_STAKEOUT -> "stakeout_active" to context?.stakeoutActive
+            else -> null
+        }
+        if (stateFlag != null) {
+            values[stateFlag.first] = stateFlag.second?.flag()
+                ?: return refuse(CalcLimitation.UNBOUND_MODIFIER_NOT_MODELLED)
+        }
+
+        if (terrain != 0) values["terrain"] = terrain
+        context?.attackerGrounded?.let { values["attacker_grounded"] = it.flag() }
+        context?.defenderGrounded?.let { values["defender_grounded"] = it.flag() }
+
+        var targetCount = 1
+        if (doubles != null) {
+            val partners = listOfNotNull(doubles.attackerPartnerAbilityId, doubles.defenderPartnerAbilityId)
+            if (partners.any { it !in UnboundNameTables.ABILITY.indices || it in unmodelledPartnerAbilities } ||
+                (move.id in explosionMoveIds && ABILITY_DAMP in partners)
+            ) return refuse(CalcLimitation.UNBOUND_MODIFIER_NOT_MODELLED)
+
+            val defenderSideCount = if (doubles.defenderPartnerAbilityId != null) 2 else 1
+            val hitsAlly = move.id in foesAndAllyMoveIds
+            val spread = hitsAlly || move.id in bothFoesMoveIds
+            if (spread) targetCount = defenderSideCount
+            if (hitsAlly && doubles.attackerPartnerAbilityId != null) targetCount++
+            values["is_spread"] = spread.flag()
+            values["target_count"] = targetCount
+            values["defender_side_count"] = defenderSideCount
+            values["helping_hand"] = doubles.helpingHand.flag()
+            values["battery"] = (doubles.attackerPartnerAbilityId == ABILITY_BATTERY).flag()
+            values["power_spot"] = (doubles.attackerPartnerAbilityId == ABILITY_POWER_SPOT).flag()
+            values["steely_spirit"] = (doubles.attackerPartnerAbilityId == ABILITY_STEELY_SPIRIT).flag()
+            values["friend_guard"] = (doubles.defenderPartnerAbilityId == ABILITY_FRIEND_GUARD).flag()
+        }
+
+        if (multiHit) {
+            values["hits_min"] = if (move.id in twoStrikeMoves) 2
+                else if (attacker.ability == ABILITY_SKILL_LINK) 5 else 2
+            values["hits_max"] = if (move.id in twoStrikeMoves) 2 else 5
+        }
+        if (attacker.ability == ABILITY_PARENTAL_BOND) {
+            // Twineedle is not an EFFECT_DOUBLE_HIT move, so CFRU would stack both mechanics.
+            if (kind in parentalBondUnmodelledKinds || move.id == MOVE_TWINEEDLE) {
+                return refuse(CalcLimitation.UNBOUND_MOVE_NOT_MODELLED)
+            }
+            values["parental_bond_active"] =
+                (!multiHit && move.id !in parentalBondBannedMoveIds && targetCount < 2).flag()
+        }
+        // Under Grassy Terrain the engine wants every Ground move to say whether it is halved.
+        if (kind != KIND_ORDINARY || (terrain == TERRAIN_GRASSY && moveType == GROUND_TYPE)) {
+            values["move_kind"] = kind
+        }
+        moveKindOperands(kind, move.id, moveType, attacker, defender, context, values)?.let { return refuse(it) }
+
         return CalcUnboundOperands(
             values = values,
             attackerName = attacker.name,
             defenderName = defender.name,
             moveName = move.name,
-            defenderMaxHp = defender.maxHp
+            defenderMaxHp = defender.maxHp,
+            gameType = request.field.gameType
         )
+    }
+
+    /**
+     * Adds the operands that [kind] requires to [values]; returns why it cannot when a value is
+     * unobserved or out of range.
+     */
+    private fun moveKindOperands(
+        kind: Int,
+        moveId: Int,
+        moveType: Int,
+        attacker: Participant,
+        defender: Participant,
+        context: UnboundBattleContext?,
+        values: MutableMap<String, Int>
+    ): CalcLimitation? {
+        when (kind) {
+            KIND_FIXED_DAMAGE -> values["fixed_damage"] = fixedDamage.getValue(moveId)
+            KIND_HALF_TARGET_HP, KIND_BRINE -> {
+                if (!defender.hpObserved) return CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN
+                values["defender_hp"] = defender.curHp
+                if (kind == KIND_BRINE) values["defender_max_hp"] = defender.maxHp
+            }
+            KIND_HP_SCALED, KIND_LOW_HP -> {
+                if (!attacker.hpObserved) return CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN
+                values["attacker_hp"] = attacker.curHp
+                values["attacker_max_hp"] = attacker.maxHp
+            }
+            KIND_BODY_PRESS -> {
+                values["attacker_defense"] = attacker.stats.defense
+                values["attacker_defense_stage"] = attacker.boosts.def + 6
+            }
+            KIND_FOUL_PLAY -> {
+                values["defender_attack"] = defender.stats.attack
+                values["defender_attack_stage"] = defender.boosts.atk + 6
+            }
+            KIND_KNOCK_OFF -> {
+                val removable = if (defender.item.unboundItemId == 0) false else context?.defenderItemRemovable
+                    ?: return CalcLimitation.UNBOUND_MOVE_NOT_MODELLED
+                values["defender_item_removable"] = if (removable) 1 else 0
+            }
+            KIND_ACROBATICS -> {
+                // A Gem that matches the move's final type is consumed before damage.
+                val finalType = if (attacker.ability == ABILITY_NORMALIZE) 0 else moveType
+                val gemConsumed = attacker.item.attackerEffect == HOLD_EFFECT_GEM &&
+                    attacker.item.attackerParam == finalType
+                values["attacker_itemless"] = if (attacker.item.unboundItemId == 0 || gemConsumed) 1 else 0
+            }
+            KIND_VENOSHOCK, KIND_HEX -> values["defender_status"] = defender.status
+            KIND_TARGET_WEIGHT, KIND_WEIGHT_RATIO -> {
+                values["defender_weight"] = context?.defenderWeight?.takeIf { it in WEIGHT_RANGE }
+                    ?: return CalcLimitation.UNBOUND_MOVE_NOT_MODELLED
+                if (kind == KIND_WEIGHT_RATIO) {
+                    values["attacker_weight"] = context.attackerWeight?.takeIf { it in WEIGHT_RANGE }
+                        ?: return CalcLimitation.UNBOUND_MOVE_NOT_MODELLED
+                }
+            }
+            KIND_GYRO_BALL, KIND_ELECTRO_BALL -> {
+                val attackerTailwind = context?.attackerTailwind ?: return CalcLimitation.UNBOUND_MOVE_NOT_MODELLED
+                val defenderTailwind = context.defenderTailwind ?: return CalcLimitation.UNBOUND_MOVE_NOT_MODELLED
+                if (attacker.stats.speed !in 1..999 || defender.stats.speed !in 1..999) {
+                    return CalcLimitation.STAT_VALUES_OUT_OF_RANGE
+                }
+                values["attacker_speed"] = attacker.stats.speed
+                values["attacker_speed_stage"] = attacker.boosts.spe + 6
+                values["attacker_tailwind"] = if (attackerTailwind) 1 else 0
+                values["defender_speed"] = defender.stats.speed
+                values["defender_speed_stage"] = defender.boosts.spe + 6
+                values["defender_tailwind"] = if (defenderTailwind) 1 else 0
+                values["defender_status"] = defender.status
+            }
+            KIND_BOOST_COUNT -> {
+                val accuracy = context?.attackerAccuracyStage ?: return CalcLimitation.UNBOUND_MOVE_NOT_MODELLED
+                val evasion = context.attackerEvasionStage ?: return CalcLimitation.UNBOUND_MOVE_NOT_MODELLED
+                val boosts = attacker.boosts
+                val stages = listOf(boosts.atk, boosts.def, boosts.spa, boosts.spd, boosts.spe, accuracy, evasion)
+                if (stages.any { it !in CalcCapabilityPolicy.BOOST_RANGE }) return CalcLimitation.BOOSTS_OUT_OF_RANGE
+                values["attacker_positive_stages"] = stages.sumOf { it.coerceAtLeast(0) }
+            }
+        }
+        return null
     }
 
     private data class Participant(
@@ -387,6 +754,8 @@ internal object UnboundCalcInputs {
         val nationalDex: Int,
         val stats: CalcRawStats,
         val curHp: Int,
+        /** False when [curHp] is the full-HP default of a manual participant. */
+        val hpObserved: Boolean,
         val maxHp: Int,
         val types: List<Int>,
         val boosts: StatBlock,
@@ -440,15 +809,10 @@ internal object UnboundCalcInputs {
             (input.curHP != null && input.curHP !in 1..maxHp)
         ) return refuse(CalcLimitation.STAT_VALUES_OUT_OF_RANGE)
 
-        val status = if (party) observed?.partyStatus else when (input.status) {
-            null -> 0L
-            "brn" -> 16L
-            else -> null
-        }
-        val statusWord = when (status) {
-            0L -> 0
-            16L -> 16
-            else -> return refuse(CalcLimitation.STATUS_NOT_MODELLED)
+        val status = if (party) statusWord(observed?.partyStatus) else statusByName[input.status]
+        // A sleeping attacker does not make an ordinary hit.
+        if (status == null || (isAttacker && status in SLEEP_TURNS)) {
+            return refuse(CalcLimitation.STATUS_NOT_MODELLED)
         }
 
         if (input.itemOutOfDomain) return refuse(CalcLimitation.UNBOUND_MODIFIER_NOT_MODELLED)
@@ -482,7 +846,7 @@ internal object UnboundCalcInputs {
         }
 
         // HP-conditional abilities require observed curHP on live reads (never default to full HP).
-        val needsObservedHp = (isAttacker && ability in pinchAttackerAbilities) ||
+        val needsObservedHp = (isAttacker && (ability in pinchAttackerAbilities || ability == ABILITY_DEFEATIST)) ||
             (!isAttacker && ability in fullHpDefenderAbilities)
         if (live && needsObservedHp && input.curHP == null) {
             return refuse(CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN)
@@ -491,7 +855,34 @@ internal object UnboundCalcInputs {
 
         if (party) limitations += CalcLimitation.UNBOUND_PARTY_OPERANDS_ASSUMED
 
-        return Participant(species.name, nationalDex, stats, curHp, maxHp, ids, boosts, statusWord, ability, modelledItem)
+        return Participant(
+            name = species.name,
+            nationalDex = nationalDex,
+            stats = stats,
+            curHp = curHp,
+            hpObserved = input.curHP != null,
+            maxHp = maxHp,
+            types = ids,
+            boosts = boosts,
+            status = status,
+            ability = ability,
+            item = modelledItem
+        )
+    }
+
+    private val SLEEP_TURNS = 1..7
+
+    // status1 bits. Unbound enables FROSTBITE, so its freeze bit is Frostbite and does not stop moves.
+    private val statusByName: Map<String?, Int> = mapOf(
+        null to 0, "slp" to 1, "psn" to 8, "brn" to 16, "frz" to 32, "par" to 64, "tox" to 128
+    )
+
+    /** Reduces a raw party status word to one modelled condition; null when it is not exactly one. */
+    private fun statusWord(raw: Long?): Int? {
+        if (raw == null) return null
+        // Bits 8..11 count Toxic turns and only mean something while badly poisoned.
+        val word = if (raw and 0x80L != 0L) raw and 0xF00L.inv() else raw
+        return word.takeIf { it in 1L..7L || it.toInt() in statusByName.values && it in 0L..128L }?.toInt()
     }
 
     private val natureNames = listOf(

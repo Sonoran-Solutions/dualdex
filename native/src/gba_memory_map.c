@@ -17,6 +17,21 @@ bool gba_memory_map_add(
     uint32_t offset,
     uint64_t flags
 ) {
+    return gba_memory_map_add_tagged(table, base, start, length, select, disconnect, offset, flags,
+                                     DUALDEX_ADDR_SPACE_UNKNOWN);
+}
+
+bool gba_memory_map_add_tagged(
+    DualDexGbaRegionTable* table,
+    const uint8_t* base,
+    uint32_t start,
+    uint32_t length,
+    uint32_t select,
+    uint32_t disconnect,
+    uint32_t offset,
+    uint64_t flags,
+    DualDexAddressSpaceKind address_space
+) {
     if (!table) return false;
     if (!base || length == 0) return false;
     if (table->count >= DUALDEX_GBA_REGION_CAPACITY) return false;
@@ -30,6 +45,7 @@ bool gba_memory_map_add(
     region->offset = offset;
     region->flags = flags;
     region->present = true;
+    region->address_space = address_space;
     table->count++;
     return true;
 }
@@ -55,7 +71,8 @@ const uint8_t* gba_memory_map_resolve(
     if (!table || length == 0) return NULL;
 
     // Reject requests that wrap the 32-bit address space before any arithmetic.
-    if (length > (size_t)(0xFFFFFFFFu - address) + 1u) return NULL;
+    // `length - 1` (length >= 1) avoids `(size_t)0xFFFFFFFF + 1` wrapping to 0 on 32-bit size_t.
+    if (length - 1u > (size_t)(0xFFFFFFFFu - address)) return NULL;
 
     for (size_t i = 0; i < table->count; i++) {
         const DualDexGbaRegion* region = &table->regions[i];
@@ -71,16 +88,22 @@ const uint8_t* gba_memory_map_resolve(
         uint32_t masked = address & ~region->disconnect;
         if (masked < region->start) continue;
 
+        // `length` bounds the guest window; `offset` indexes the backing host buffer. The two
+        // are independent (libretro retro_memory_descriptor), so the guest range is validated
+        // against the window first and only then translated into the backing buffer.
         uint32_t delta = masked - region->start;
-        if (delta > region->length) continue;
-        if (region->offset > 0xFFFFFFFFu - delta) continue;
+        if (delta >= region->length) continue;
+        if (length > (size_t)(region->length - delta)) continue;
+        // Here 1 <= length <= region->length - delta, so `delta + length` fits in 32 bits. The
+        // whole backing range [offset + delta, offset + delta + length) must not overflow 32
+        // bits nor size_t.
+        uint32_t span = delta + (uint32_t)length;
+        if (region->offset > 0xFFFFFFFFu - span) continue;
+        if ((size_t)region->offset + (size_t)delta > SIZE_MAX - length) continue;
 
-        uint32_t region_offset = delta + region->offset;
-        if (region_offset > region->length) continue;
-        if (length > (size_t)(region->length - region_offset)) continue;
-
-        if (out_base) *out_base = region->base + region_offset;
-        return region->base + region_offset;
+        const uint8_t* host = region->base + ((size_t)region->offset + (size_t)delta);
+        if (out_base) *out_base = host;
+        return host;
     }
 
     return NULL;

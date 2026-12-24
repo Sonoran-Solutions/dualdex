@@ -10,6 +10,7 @@ import com.dualdex.pokemon.PlayerLocation
 import com.dualdex.pokemon.PokedexSnapshot
 import com.dualdex.pokemon.PokemonBridge
 import com.dualdex.romhack.RuntimeRomTrust
+import com.dualdex.retroachievements.RaCoreSession
 import com.dualdex.retroachievements.RaHardcorePolicy
 import com.dualdex.retroachievements.RaRom
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -168,11 +169,14 @@ open class LibretroCoreCoordinator(
     private var loadedRomSha256: String? = null
 
     @Volatile private var raHardcoreArmed = false
+    /** Written under the core lock before [raHardcoreChanges] and [raRom] announce the change. */
+    @Volatile internal var raSession = RaCoreSession()
+        private set
     private val _raRom = MutableStateFlow<RaRom?>(null)
     internal val raRom = _raRom.asStateFlow()
     private val _raHardcore = MutableStateFlow(RaHardcorePolicy())
     val raHardcoreChanges = _raHardcore.asStateFlow()
-    val raHardcorePolicy: RaHardcorePolicy get() = _raHardcore.value
+    val raHardcorePolicy: RaHardcorePolicy get() = raSession.policy
 
     /** Arm the next ROM before its atomic load, battery restore, and optional state restore. */
     internal fun armRaHardcore(armed: Boolean) {
@@ -205,6 +209,7 @@ open class LibretroCoreCoordinator(
         val changed = raHardcorePolicy.isHardcoreActive != active
         val policy = RaHardcorePolicy(active)
         if (changed) {
+            raSession = raSession.copy(policy = policy)
             _raHardcore.value = policy
             if (active) {
                 // Cancel any outstanding injected press and reconcile the native button mask
@@ -228,6 +233,7 @@ open class LibretroCoreCoordinator(
         val rom = md5?.takeIf { it.length == 32 && it.all { c -> c in '0'..'9' || c in 'a'..'f' } }
             ?.let { RaRom(it, stateGeneration) }
         val policy = RaHardcorePolicy(raHardcoreArmed && rom != null)
+        raSession = RaCoreSession(rom, policy)
         _raHardcore.value = policy
         rewindBuffer.enforceHardcorePolicy(policy)
         if (!policy.mayUseRewind) {

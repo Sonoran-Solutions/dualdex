@@ -73,3 +73,6 @@ internal class RaUnlockQueue {
 
 /** One ROM load in the core. [generation] differs for every load, so reloading the same ROM is not equal. */
 data class RaRom(val md5: String, val generation: Long)
+
+/** The loaded ROM and the policy the core enforces for it, published as one value so they always match. */
+internal data class RaCoreSession(val rom: RaRom? = null, val policy: RaHardcorePolicy = RaHardcorePolicy())

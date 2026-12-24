@@ -263,7 +263,7 @@ class RetroAchievementsService internal constructor(
         core.armRaHardcore(enabled && (username != null || tokens.read() != null))
         if (unavailable) return
         withCore {
-            if (!enabled || username != null && observedRom == core.raRom.value && gameStatus == RaGameStatus.ACTIVE) {
+            if (!enabled || username != null && observedRom == core.raSession.rom && gameStatus == RaGameStatus.ACTIVE) {
                 if (enabled) core.cheatReset()
                 core.setRaHardcoreLocked(enabled)
                 if (core.bridge != null) {
@@ -273,7 +273,6 @@ class RetroAchievementsService internal constructor(
                 snapshotAt = 0L
             }
         }
-        update { it.copy(hardcorePolicy = core.raHardcorePolicy) }
     }
 
     private suspend fun complete(command: Command.Response) {
@@ -320,7 +319,7 @@ class RetroAchievementsService internal constructor(
     }
 
     private suspend fun poll() {
-        val rom = core.raRom.value
+        val (rom, policyOfRom) = core.raSession
         if (rom != observedRom) {
             observedRom = rom
             gameStatus = RaGameStatus.NONE
@@ -329,12 +328,12 @@ class RetroAchievementsService internal constructor(
             retryGameAt = Long.MAX_VALUE
             synchronized(authentication) {
                 unlocks.clear()
-                if (epoch == activeEpoch) current.value = current.value.forRom(rom, core.raHardcorePolicy)
+                if (epoch == activeEpoch) current.value = current.value.forRom(rom, policyOfRom)
             }
         }
 
         val sample = withCore {
-            if (rom != core.raRom.value) return@withCore null
+            if (rom != core.raSession.rom) return@withCore null
             if (username != null && rom != null &&
                 (gameStatus == RaGameStatus.NONE || retryGameAt <= now())) {
                 retryGameAt = Long.MAX_VALUE
@@ -421,7 +420,7 @@ class RetroAchievementsService internal constructor(
             RaLeaderboardAttempt(it[0].orEmpty(), it[1].orEmpty())
         }
         synchronized(authentication) {
-            if (epoch != activeEpoch || rom != core.raRom.value || username == null) return
+            if (epoch != activeEpoch || rom != core.raSession.rom || username == null) return
             val previous = current.value
             var policy = sample.policy
             val forcedDrop = next == RaGameStatus.ACTIVE && policy.isHardcoreActive && sample.status[2] == 0
@@ -444,7 +443,7 @@ class RetroAchievementsService internal constructor(
         }
         if (next == RaGameStatus.ACTIVE && sample.policy.isHardcoreActive && sample.status[2] == 0) {
             withCore {
-                if (rom == core.raRom.value) core.setRaHardcoreLocked(false)
+                if (rom == core.raSession.rom) core.setRaHardcoreLocked(false)
             }
         }
     }
@@ -469,16 +468,13 @@ class RetroAchievementsService internal constructor(
 
     /**
      * The core enforces the policy with or without a signed-in client, so the UI state follows the core.
-     * Only a signed-in state carries game data, and only [poll] can clear it for the next ROM. Any other
-     * state already describes whatever the core holds, and nothing polls to say so.
+     * Only a signed-in state carries game data. It is dropped in the same update that shows the next
+     * ROM's policy, so one game never appears under another's; [poll] then looks up the new ROM.
      */
     private fun publishCoreState() = update {
-        // The core publishes a load's policy before its ROM; reading in reverse never pairs a ROM with an older policy.
-        val rom = core.raRom.value
-        it.copy(
-            hardcorePolicy = core.raHardcorePolicy,
-            observedRom = if (it.account == RaAccountStatus.SIGNED_IN) it.observedRom else rom
-        )
+        val (rom, policy) = core.raSession
+        if (it.account == RaAccountStatus.SIGNED_IN && it.observedRom != rom) it.forRom(rom, policy)
+        else it.copy(hardcorePolicy = policy, observedRom = rom)
     }
 
     private fun update(transform: (RaSessionState) -> RaSessionState) {

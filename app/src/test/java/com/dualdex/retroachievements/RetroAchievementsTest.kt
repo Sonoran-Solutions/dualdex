@@ -21,8 +21,11 @@ import com.dualdex.emulator.storage.SaveStateFiles
 import com.dualdex.romhack.RomHackProfile
 import com.dualdex.romhack.RuntimeRomTrust
 import com.dualdex.settings.SettingsManager
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
@@ -301,6 +304,77 @@ class RetroAchievementsTest {
         assertFalse(service.state.value.hardcorePolicy.isHardcoreActive)
         assertEquals("RetroAchievements switched this game to Softcore.", service.state.value.message)
         assertEquals(0, bridge.resets)
+    }
+
+    @Test
+    fun switchFromForcedSoftcoreNeverShowsTheOldGameUnderTheNewHardcorePolicy() = runBlocking {
+        // A Hardcore toggle that is still queued when the ROM changes must not leak the new policy either.
+        for (modeQueued in listOf(false, true)) {
+            val core = LibretroCoreCoordinator(bridge = RecordingCore())
+            val tokens = RaTokenStore(RomDurableResumeTest.FakeSharedPreferences()).apply {
+                save(RaCredentials("player", "saved-token"))
+            }
+            val settings = SettingsManager(RomDurableResumeTest.FakeSharedPreferences()).apply {
+                retroAchievementsHardcore = true
+            }
+            val native = FakeRaNativeBackend(rejectHardcore = true).apply {
+                loginStatus = 2 // NATIVE_READY
+                achievementFields = arrayOf("1", "First", "", "5", "1", "0", null, "0")
+            }
+            val service = RetroAchievementsService(core, tokens, settings, native, autoStart = false)
+            service.drainForTest()
+            assertTrue(core.loadVerifiedRom("a.gba", RomIdentity("a".repeat(64), "A", md5 = "a".repeat(32))))
+            native.gameStatus = 2 // NATIVE_ACTIVE with hardcore=0
+            service.drainForTest()
+            val stateOfA = service.state.value
+            assertEquals(RaGameStatus.ACTIVE, stateOfA.game)
+            assertEquals(1, stateOfA.achievements.size)
+            assertFalse(stateOfA.hardcorePolicy.isHardcoreActive)
+
+            // Unconfined collectors run inside each assignment, so no intermediate value is conflated away.
+            val emissions = mutableListOf<RaSessionState>()
+            val coreSessions = mutableListOf<RaCoreSession>()
+            val collectors = listOf(
+                launch(Dispatchers.Unconfined, CoroutineStart.UNDISPATCHED) {
+                    service.state.collect { emissions += it }
+                },
+                launch(Dispatchers.Unconfined, CoroutineStart.UNDISPATCHED) {
+                    core.raHardcoreChanges.collect { coreSessions += core.raSession }
+                }
+            )
+            native.gameStatus = 0 // The host drops the native set together with the ROM.
+            native.rejectHardcore = false
+            assertTrue(core.loadVerifiedRom("b.gba", RomIdentity("b".repeat(64), "B", md5 = "b".repeat(32))))
+            val romB = core.raRom.value
+            assertEquals(
+                "the core announces B's policy together with B",
+                RaCoreSession(romB, RaHardcorePolicy(true)), coreSessions.last()
+            )
+            if (modeQueued) service.setHardcore(true)
+            service.drainForTest()
+
+            assertEquals("b".repeat(32), native.loadedMd5)
+            assertEquals(RaGameStatus.LOADING, service.state.value.game)
+            assertTrue(service.state.value.hardcorePolicy.isHardcoreActive)
+            assertEquals(stateOfA, emissions.first())
+            assertTrue(emissions.size > 1)
+            for (state in emissions) {
+                assertFalse("neither game tracks Hardcore yet: $state", state.isTrackingHardcore)
+                if (state.observedRom == romB) {
+                    assertNull(state.gameTitle)
+                    assertTrue(state.achievements.isEmpty())
+                    assertEquals(RaGameStatus.LOADING, state.game)
+                } else {
+                    assertFalse("A was never Hardcore: $state", state.hardcorePolicy.isHardcoreActive)
+                }
+            }
+
+            native.gameStatus = 2 // NATIVE_ACTIVE
+            service.drainForTest()
+            assertTrue(emissions.filter { it.isTrackingHardcore }.all { it.observedRom == romB })
+            assertTrue(service.state.value.isTrackingHardcore)
+            collectors.forEach { it.cancel() }
+        }
     }
 
     @Test
@@ -1951,7 +2025,7 @@ class RetroAchievementsTest {
         }
     }
 
-    internal class FakeRaNativeBackend(private val rejectHardcore: Boolean = false) : RaNativeBackend {
+    internal class FakeRaNativeBackend(var rejectHardcore: Boolean = false) : RaNativeBackend {
         var loginStatus = 0
         var gameStatus = 0
         var hardcoreEnabled = false

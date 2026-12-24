@@ -104,12 +104,25 @@ DualDexMemoryCapabilities libretro_host_get_memory_capabilities(void);
 /**
  * Size of the EWRAM block that may be dereferenced through @p raw_ptr.
  *
- * Returns 0 (refuse) unless @p system_id is GBA and @p raw_ptr is non-NULL. The 0x40000 floor
- * that works around mGBA reporting the GB WRAM size for RETRO_MEMORY_SYSTEM_RAM is applied only
- * for GBA + mGBA; any other GBA core's @p reported_size is returned unchanged.
+ * Returns 0 (refuse) unless @p system_id is GBA and @p raw_ptr is non-NULL. mGBA reports the GB
+ * WRAM size for RETRO_MEMORY_SYSTEM_RAM whatever it emulates, and @p system_id is only the
+ * frontend's (file name) opinion, so for GBA + mGBA the 0x40000 floor applies only when
+ * @p mapped_ewram, the backing of the full 256 KiB at 0x02000000 in the core's own memory map
+ * (NULL when it published none), is that same block; otherwise the read is refused. Any other GBA
+ * core's @p reported_size is returned unchanged.
  */
 size_t libretro_host_effective_ewram_size(DualDexSystemId system_id, DualDexCoreId core_id,
-                                          const void* raw_ptr, size_t reported_size);
+                                          const void* raw_ptr, size_t reported_size,
+                                          const void* mapped_ewram);
+
+/**
+ * The active system when the running core's own evidence agrees with it, else UNKNOWN. The core
+ * picks its hardware from the ROM contents, so a Game Boy ROM named `.bin` is active as GBA but
+ * never confirmed. Evidence is the published memory map, or, before the core publishes one (mGBA
+ * does on its first frame or serialize call), the native geometry reported at load. NDS is never
+ * confirmed: no supported core provides evidence for it.
+ */
+DualDexSystemId libretro_host_get_confirmed_system(void);
 
 /**
  * Initialize the Libretro host and load the core from shared library path (e.g. mgba_libretro.so).
@@ -117,12 +130,21 @@ size_t libretro_host_effective_ewram_size(DualDexSystemId system_id, DualDexCore
 bool libretro_host_init(const char* core_lib_path);
 
 /**
- * Load a ROM file into the emulator core.
+ * Load a ROM file into the emulator core. The system comes from the file extension
+ * (see libretro_host_detect_system_from_path()).
  */
 bool libretro_host_load_rom(const char* rom_file_path);
 
 /**
- * Unload currently loaded ROM from core.
+ * Load a ROM whose system the frontend already decided. The system is made active before
+ * retro_load_game, and GB/GBC loads first apply the mGBA defaults for that hardware
+ * (mgba_sgb_borders = OFF, mgba_gb_model = Game Boy / Game Boy Color). UNKNOWN falls back to
+ * extension detection; an out-of-range value is refused before the current game is unloaded.
+ */
+bool libretro_host_load_rom_for_system(const char* rom_file_path, DualDexSystemId system_id);
+
+/**
+ * Unload currently loaded ROM from core. Its last video frame is withdrawn with it.
  */
 bool libretro_host_unload_rom(void);
 
@@ -135,6 +157,13 @@ void libretro_host_step_frame(void);
 struct RaBridge* libretro_host_ra_client(bool create);
 void libretro_host_ra_logout(void);
 void libretro_host_ra_set_hardcore(bool enabled);
+
+/**
+ * Starts loading the achievement set of the running game. rcheevos permanently disables every
+ * achievement whose memory it cannot read when the set arrives, which can be before the first frame,
+ * so the core is first made to publish its memory map.
+ */
+void libretro_host_ra_load_game(const char* md5, uint32_t console_id);
 void libretro_host_set_ra_hardcore_protected(bool protected_session);
 bool libretro_host_is_ra_hardcore_protected(void);
 
@@ -183,6 +212,7 @@ void libretro_host_set_input_buttons(uint32_t button_mask);
 
 /**
  * Get a direct pointer to the 256 KB EWRAM memory block for zero-copy Pokemon parsing.
+ * NULL until the core itself confirms a GBA session (see libretro_host_get_confirmed_system()).
  */
 uint8_t* libretro_host_get_ewram(size_t* out_size);
 
@@ -221,6 +251,29 @@ typedef struct {
  * @return true only when the whole request was satisfied from a single mapped region.
  */
 bool libretro_host_read_gba_address(uint32_t address, void* out, size_t length);
+
+/** Linear addresses of CGB WRAM banks 2..7 (0x1000 bytes each) in mGBA's published map. */
+#define DUALDEX_CGB_WRAM_BANK2_BASE 0x10000u
+#define DUALDEX_CGB_WRAM_BANKS_END  0x16000u
+
+/**
+ * Read @p length bytes of physical GB/GBC work RAM through the core-published map:
+ *   0x0C000..0x0CFFF  WRAM bank 0
+ *   0x0D000..0x0DFFF  physical WRAM bank 1, never whichever bank SVBK currently selects
+ *   0x10000..0x15FFF  CGB WRAM banks 2..7 (GBC sessions only)
+ *
+ * Fails closed (false, @p out untouched) unless a GB/GBC session is active, for any other
+ * address, for a read that crosses a 0x1000 bank boundary, for an unmapped bank, and when the
+ * only region covering the address is a CPU-switched window.
+ */
+bool libretro_host_read_gb_wram(uint32_t address, void* out, size_t length);
+
+/**
+ * Read any address the GB/GBC core mapped (WRAM as above, plus HRAM, cartridge RAM, I/O, ...).
+ * Echo RAM (0xE000..0xFDFF) is only readable if the core maps it. Fails closed for unmapped
+ * addresses and for every non-GB/GBC session.
+ */
+bool libretro_host_read_gb_address(uint32_t address, void* out, size_t length);
 
 /**
  * Classify one published descriptor for @p system_id from its geometry. GBA regions are FIXED;
@@ -308,9 +361,15 @@ bool libretro_host_load_save_ram(const char* save_path);
 bool libretro_host_flush_save_ram(const char* save_path);
 
 /**
- * Get active core cartridge battery save RAM size in bytes.
+ * Get active core cartridge battery save RAM size in bytes, without any RTC block.
  */
 size_t libretro_host_get_save_ram_size(void);
+
+/**
+ * Size in bytes of the cartridge's RTC block (48 for MBC3 RTC carts on mGBA), 0 without one.
+ * libretro_host_flush_save_ram() writes save RAM followed by this block.
+ */
+size_t libretro_host_get_rtc_size(void);
 
 /**
  * Get active core serialize state size in bytes.

@@ -25,6 +25,7 @@ import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.BackEventCompat
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -36,6 +37,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import com.dualdex.adaptive.*
 import com.dualdex.calculator.DamageCalculator
+import com.dualdex.companion.CompanionNavigation
 import com.dualdex.companion.CompanionPresentation
 import com.dualdex.companion.CompanionTab
 import com.dualdex.companion.CompanionViewModel
@@ -46,6 +48,8 @@ import com.dualdex.companion.ui.DualDexTheme
 import com.dualdex.emulator.AudioDriver
 import com.dualdex.emulator.CoreLocator
 import com.dualdex.emulator.CoreOwner
+import com.dualdex.emulator.DesktopShortcut
+import com.dualdex.emulator.DesktopShortcutPolicy
 import com.dualdex.emulator.DualWindowFocusTracker
 import com.dualdex.emulator.EmulatorSurfaceView
 import com.dualdex.emulator.GameFrameLayout
@@ -54,6 +58,7 @@ import com.dualdex.emulator.InputOwnershipRouter
 import com.dualdex.emulator.InputOwnershipState
 import com.dualdex.emulator.LibretroCoreCoordinator
 import com.dualdex.emulator.LibretroHost
+import com.dualdex.emulator.QuickStateShortcut
 import com.dualdex.emulator.RomIdentity
 import com.dualdex.emulator.RomUriPermissionManager
 import com.dualdex.emulator.SaveStateManager
@@ -203,7 +208,9 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                 applySpeedStep(speed) // Settings screen follows via its prefs listener
                 Toast.makeText(this, "Speed ${speed}x", Toast.LENGTH_SHORT).show()
             }
-            TriggerShortcutMode.QUICK_SAVE_LOAD -> quickStateShortcut(trigger == InputManager.Trigger.L2)
+            TriggerShortcutMode.QUICK_SAVE_LOAD -> quickStateShortcut(
+                if (trigger == InputManager.Trigger.L2) DesktopShortcut.QUICK_SAVE else DesktopShortcut.QUICK_LOAD
+            )
         }
     }
 
@@ -249,35 +256,29 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         }
     }
 
-    private fun quickStateShortcut(save: Boolean) {
-        val identity = viewModel.activeRomIdentity.value?.takeIf { it.isValid } ?: return
-        if (!save && !LibretroCoreCoordinator.defaultInstance.raHardcorePolicy.mayLoadSaveState) {
-            Toast.makeText(
-                this,
-                UserFacingErrorMapper.invalidOrIncompatibleSaveState("Quick Save", hardcoreBlocked = true),
-                Toast.LENGTH_SHORT
-            ).show()
+    private fun quickStateShortcut(request: DesktopShortcut) {
+        if (request == DesktopShortcut.QUICK_LOAD_REFUSED) {
+            QuickStateShortcut.refusal(request, mayLoadState = false)?.let {
+                Toast.makeText(this, it, Toast.LENGTH_SHORT).show()
+            }
             return
         }
-        CoroutineScope(Dispatchers.IO).launch {
-            val msg = try {
-                if (save) {
-                    if (saveStateManager.quickSave(identity)) "Quick saved"
-                    else UserFacingErrorMapper.saveStateWriteFailed("Quick Save")
-                } else {
-                    val outcome = saveStateManager.quickLoadDetailed(identity)
-                    if (outcome.success) "Quick loaded"
-                    else outcome.userMessage ?: UserFacingErrorMapper.invalidOrIncompatibleSaveState("Quick Save")
-                }
-            } catch (e: Exception) {
-                UserFacingErrorMapper.fromThrowable(
-                    e,
-                    if (save) UserFacingErrorMapper.ErrorContext.SAVE_STATE_SAVE
-                    else UserFacingErrorMapper.ErrorContext.SAVE_STATE_LOAD
-                )
-            }
+        val identity = viewModel.activeRomIdentity.value?.takeIf { it.isValid } ?: return
+        QuickStateShortcut.refusal(request) {
+            LibretroCoreCoordinator.defaultInstance.raHardcorePolicy.mayLoadSaveState
+        }?.let {
+            Toast.makeText(this, it, Toast.LENGTH_SHORT).show()
+            return
+        }
+        val holder = session
+        val manager = saveStateManager
+        val app = applicationContext
+        holder.sessionScope.launch {
+            val msg = QuickStateShortcut.run(manager, identity, request) {
+                !holder.isCleared && CoreOwner.process.isOwner(holder.coreOwnerToken)
+            } ?: return@launch
             withContext(Dispatchers.Main) {
-                Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
+                Toast.makeText(app, msg, Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -601,8 +602,59 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
     // A second focused display can still deliver events here while the companion has a dialog.
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         observeGamepad(event)
-        return inputRouter.onKeyEvent(event, ownership(currentFocus)) || (!dialogActive && super.dispatchKeyEvent(event))
+        return handleDesktopShortcut(event, currentFocus) ||
+            inputRouter.dispatchKeyEvent(
+                event, ownership(currentFocus),
+                toViews = { window.superDispatchKeyEvent(event) },
+                toWindow = { super.dispatchKeyEvent(event) }
+            )
     }
+
+    /** Hardware-keyboard shortcuts for either window; runs before the key can reach the game. */
+    private fun handleDesktopShortcut(event: KeyEvent, focus: View?): Boolean {
+        val owner = ownership(focus)
+        val shortcut = DesktopShortcutPolicy.resolve(
+            keyCode = event.keyCode,
+            action = event.action,
+            repeatCount = event.repeatCount,
+            metaState = event.metaState,
+            source = event.source,
+            flags = event.flags,
+            context = DesktopShortcutPolicy.Context(
+                // A web page's own text field is an editor too.
+                ownership = if (owner == InputOwnershipState.WEBVIEW && focus?.onCheckIsTextEditor() == true) {
+                    InputOwnershipState.TEXT_ENTRY
+                } else owner,
+                hasActiveRom = viewModel.activeRomIdentity.value?.isValid == true,
+                mayLoadState = LibretroCoreCoordinator.defaultInstance.raHardcorePolicy.mayLoadSaveState,
+                isCompanionVisible = adaptiveRoot?.localCompanionVisible == true ||
+                    companionPresentation?.isShowing == true,
+                backAction = resolveBackAction()
+            )
+        ) ?: return false
+        inputRouter.swallowUntilUp(event.deviceId, event.keyCode)
+        when (shortcut) {
+            DesktopShortcut.TOGGLE_COMPANION -> toggleOrFocusCompanion()
+            DesktopShortcut.QUICK_LOAD_REFUSED -> {
+                QuickStateShortcut.refusal(shortcut, mayLoadState = false)?.let {
+                    Toast.makeText(this, it, Toast.LENGTH_SHORT).show()
+                }
+            }
+            DesktopShortcut.QUICK_SAVE, DesktopShortcut.QUICK_LOAD ->
+                quickStateShortcut(shortcut)
+            DesktopShortcut.NEXT_TAB -> cycleCompanionTab(1)
+            DesktopShortcut.PREVIOUS_TAB -> cycleCompanionTab(-1)
+            DesktopShortcut.BACK -> navigateBack(resolveBackAction())
+            DesktopShortcut.TOGGLE_FULLSCREEN -> {
+                immersive = !immersive
+                applySystemBars()
+            }
+        }
+        return true
+    }
+
+    private fun cycleCompanionTab(step: Int) =
+        viewModel.selectTab(CompanionNavigation.adjacentPrimaryTab(viewModel.selectedTab.value, step))
 
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
         observeGamepad(event)
@@ -610,14 +662,14 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
             (!dialogActive && super.dispatchGenericMotionEvent(event))
     }
 
-    // Presentation dispatches directly to the router. Observe its window without consuming
-    // or forwarding a second copy of the event, including when focus is in a text field.
+    // Presentation dispatches directly to the router. Observe its window without forwarding a
+    // second copy of the event; only desktop shortcuts, which apply to both windows, are consumed.
     private fun observePresentationInput(window: Window) {
         val original = window.callback ?: return
         window.callback = object : Window.Callback by original {
             override fun dispatchKeyEvent(event: KeyEvent): Boolean {
                 observeGamepad(event)
-                return original.dispatchKeyEvent(event)
+                return handleDesktopShortcut(event, window.currentFocus) || original.dispatchKeyEvent(event)
             }
 
             override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
@@ -770,6 +822,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         val open = requestOpen && layout.companionHostMode.isModal
         val toggled = open != root.sheetOpen
         if (toggled && open) releaseAllEmulationInputs()
+        if (toggled && !open && sheetBackPreview.onSheetClosed()) showSheetBackPreview(null)
         root.applyLayout(layout, open, input)
         currentCompanionScreenView?.setChromeDensity(layout.chromeDensity)
         root.setBattlePulse(session.battleAutoOpenCoordinator.currentPulseActive(layout.companionHostMode, open))
@@ -810,28 +863,65 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         }
     }
 
+    private fun backTargetScreen(): CompanionScreenView? =
+        currentCompanionScreenView?.takeIf { adaptiveRoot?.localCompanionVisible == true }
+            ?: companionPresentation?.companionScreenView
+
+    private fun resolveBackAction(): BackAction {
+        val screen = backTargetScreen()
+        return BackNavigationPolicy.resolve(
+            // A Back forwarded by the presentation may arrive while the main dialog owns focus.
+            hasTransientPopup = exitDialog?.isShowing == true,
+            canDocsWebViewGoBack = screen?.canHandleDocsBackPress() == true,
+            isModalCompanionSheetOpen = adaptiveRoot?.sheetOpen == true,
+            canNavigateBackFromSecondaryScreen = screen?.canNavigateBackFromSecondaryScreen() == true,
+            isLaunchedFromFrontend = session.launchedFromFrontend,
+            hasActiveRomSession = viewModel.activeRomIdentity.value?.isValid == true
+        )
+    }
+
+    private val sheetBackPreview = PredictiveBackSheetController()
+
     private val layeredBack = object : OnBackPressedCallback(true) {
+        override fun handleOnBackStarted(backEvent: BackEventCompat) =
+            showSheetBackPreview(sheetBackPreview.start(resolveBackAction(), backEvent.progress))
+
+        override fun handleOnBackProgressed(backEvent: BackEventCompat) =
+            showSheetBackPreview(sheetBackPreview.update(resolveBackAction(), backEvent.progress))
+
+        override fun handleOnBackCancelled() {
+            sheetBackPreview.end()
+            showSheetBackPreview(null)
+        }
+
         override fun handleOnBackPressed() {
-            val screen = currentCompanionScreenView?.takeIf { adaptiveRoot?.localCompanionVisible == true }
-                ?: companionPresentation?.companionScreenView
-            val action = BackNavigationPolicy.resolve(
-                // A Back forwarded by the presentation may arrive while the main dialog owns focus.
-                hasTransientPopup = exitDialog?.isShowing == true,
-                canDocsWebViewGoBack = screen?.canHandleDocsBackPress() == true,
-                isModalCompanionSheetOpen = adaptiveRoot?.sheetOpen == true,
-                canNavigateBackFromSecondaryScreen = screen?.canNavigateBackFromSecondaryScreen() == true,
-                isLaunchedFromFrontend = session.launchedFromFrontend,
-                hasActiveRomSession = viewModel.activeRomIdentity.value?.isValid == true
-            )
-            when (action) {
-                BackAction.DISMISS_TRANSIENT_POPUP -> exitDialog?.cancel()
-                BackAction.DOCS_WEBVIEW_GO_BACK -> screen?.handleDocsBackPress()
-                BackAction.CLOSE_MODAL_SHEET -> setSheetOpen(false)
-                BackAction.COMPANION_SECONDARY_BACK -> screen?.handleBackFromSecondary()
-                BackAction.MOVE_TASK_TO_BACK -> moveTaskToBack(true)
-                BackAction.SHOW_EXIT_CONFIRM_DIALOG -> showExitDialog()
-                BackAction.SYSTEM_BACK_FINISH -> finish()
-            }
+            val action = resolveBackAction()
+            if (sheetBackPreview.commit(action)) navigateBack(action) else showSheetBackPreview(null)
+        }
+    }
+
+    /** Only moves views. The sheet closes, and emulation resumes, when Back commits. */
+    private fun showSheetBackPreview(progress: Float?) {
+        val root = adaptiveRoot ?: return
+        if (progress != null) root.previewSheetBackProgress(progress) else root.cancelSheetBackPreview()
+    }
+
+    /**
+     * Escape and the companion window's Back call this directly, not through the dispatcher, so
+     * they cannot be mistaken for the end of a Back gesture still in progress on this window.
+     */
+    private fun navigateBack(action: BackAction) {
+        val screen = backTargetScreen()
+        // A committed close animates on from the previewed position instead.
+        if (action != BackAction.CLOSE_MODAL_SHEET) showSheetBackPreview(null)
+        when (action) {
+            BackAction.DISMISS_TRANSIENT_POPUP -> exitDialog?.cancel()
+            BackAction.DOCS_WEBVIEW_GO_BACK -> screen?.handleDocsBackPress()
+            BackAction.CLOSE_MODAL_SHEET -> setSheetOpen(false)
+            BackAction.COMPANION_SECONDARY_BACK -> screen?.handleBackFromSecondary()
+            BackAction.MOVE_TASK_TO_BACK -> moveTaskToBack(true)
+            BackAction.SHOW_EXIT_CONFIRM_DIALOG -> showExitDialog()
+            BackAction.SYSTEM_BACK_FINISH -> finish()
         }
     }
 
@@ -873,13 +963,23 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         DualDexComponents.onDialogVisibilityChanged = dialogObserver
+        // SDK 35+ enforces all of this; set it explicitly so older releases lay out the same way.
+        // AdaptiveRootContainer keeps content out of the bar and cutout insets.
         WindowCompat.setDecorFitsSystemWindows(window, false)
+        window.attributes = window.attributes.apply {
+            layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            } else {
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) window.isNavigationBarContrastEnforced = false
         @Suppress("DEPRECATION")
         window.setSoftInputMode(
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
             else WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
         )
-        hideSystemBars()
+        applySystemBars()
         devices?.registerInputDeviceListener(deviceListener, null)
         val start = EmulationSessionPolicy.classifyStart(
             hasSavedState = savedInstanceState != null,
@@ -1341,9 +1441,16 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
 
     private val bars by lazy { WindowInsetsControllerCompat(window, window.decorView) }
 
-    private fun hideSystemBars() {
+    /** Off only while a desktop user has asked (F11 / Alt+Enter) to keep the system bars on screen. */
+    private var immersive = true
+
+    private fun applySystemBars() {
         bars.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        bars.hide(WindowInsetsCompat.Type.systemBars())
+        // The window background behind the bars is always black.
+        bars.isAppearanceLightStatusBars = false
+        bars.isAppearanceLightNavigationBars = false
+        if (immersive) bars.hide(WindowInsetsCompat.Type.systemBars())
+        else bars.show(WindowInsetsCompat.Type.systemBars())
     }
 
     private fun focusGame() {
@@ -1395,6 +1502,16 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         }
     }
 
+    /** Toggles a sheet or collapsed rail; a companion that is already docked gets focus instead. */
+    private fun toggleOrFocusCompanion() {
+        val root = adaptiveRoot ?: return
+        when {
+            railCollapsed || root.resolved?.companionHostMode?.isModal == true -> toggleCompanion()
+            topology is DisplayTopology.ExternalCompanionDisplay -> setupDisplays()
+            else -> root.localCompanionHost.requestFocus()
+        }
+    }
+
     private fun showStateMenu() {
         val root = adaptiveRoot ?: return
         val identity = viewModel.activeRomIdentity.value?.takeIf { it.isValid }
@@ -1411,16 +1528,12 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                 .setItems(items) { _, index ->
                     when (items[index]) {
                         layoutPreset -> showLayoutPresetPicker()
-                        companion -> when {
-                            railCollapsed || root.resolved?.companionHostMode?.isModal == true -> toggleCompanion()
-                            topology is DisplayTopology.ExternalCompanionDisplay -> setupDisplays()
-                            else -> root.localCompanionHost.requestFocus()
-                        }
-                        "Quick Save" -> if (current()) quickStateShortcut(save = true)
+                        companion -> toggleOrFocusCompanion()
+                        "Quick Save" -> if (current()) quickStateShortcut(DesktopShortcut.QUICK_SAVE)
                         "Quick Load" -> DualDexComponents.confirm(
                             this, "Quick Load?", "Replace current progress with the quick save?",
                             "Load", owner = root, isCurrent = ::current
-                        ) { quickStateShortcut(save = false) }
+                        ) { quickStateShortcut(DesktopShortcut.QUICK_LOAD) }
                     }
                 }
                 .setNegativeButton("Cancel", null),
@@ -1655,7 +1768,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                 router = inputRouter,
                 ownership = ::ownership,
                 onFocusChanged = { focused -> updateWindowFocus(presentation = true, focused = focused) },
-                onBack = { onBackPressedDispatcher.onBackPressed() },
+                onBack = { navigateBack(resolveBackAction()) },
                 onOpenRomRequested = { openRomLauncher.launch(arrayOf("*/*")) },
                 onShaderChanged = { filter: ShaderFilter -> emulatorView?.setShaderFilter(filter) },
                 onSpeedChanged = { speed: Int -> applySpeedStep(speed) },
@@ -1752,7 +1865,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) hideSystemBars()
+        if (hasFocus) applySystemBars()
         updateWindowFocus(presentation = false, focused = hasFocus)
     }
 

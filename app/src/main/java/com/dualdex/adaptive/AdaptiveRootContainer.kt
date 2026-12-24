@@ -316,8 +316,37 @@ class AdaptiveRootContainer(
         overlayScrimView.animate().cancel()
     }
 
+    private var backPreviewing = false
+
+    /** Moves the open sheet with a Back gesture. Visual only: [sheetOpen] and auto-pause are untouched. */
+    fun previewSheetBackProgress(progress: Float) {
+        val layout = resolved ?: return
+        val rect = layout.companionPaneRect ?: return
+        if (!sheetOpen) return
+        val preview = PredictiveBackSheetController.preview(
+            layout.companionHostMode, progress, width - rect.left, height - rect.top
+        ) ?: return
+        cancelMotion()
+        backPreviewing = true
+        localCompanionHost.translationX = preview.translationX
+        localCompanionHost.translationY = preview.translationY
+        overlayScrimView.alpha = preview.scrimAlpha
+    }
+
+    /** Settles the sheet back to fully open. No-op unless a preview is showing. */
+    fun cancelSheetBackPreview() {
+        if (!backPreviewing) return
+        backPreviewing = false
+        if (!sheetOpen) return
+        cancelMotion()
+        val easing = DecelerateInterpolator()
+        overlayScrimView.animate().alpha(1f).setDuration(180).setInterpolator(easing)
+        localCompanionHost.animate().translationX(0f).translationY(0f).setDuration(180).setInterpolator(easing)
+    }
+
     private fun showPanel(layout: ResolvedAdaptiveLayout, animate: Boolean) {
         cancelMotion()
+        backPreviewing = false
         val panel = localCompanionHost
         val mode = layout.companionHostMode
         if (!animate) {

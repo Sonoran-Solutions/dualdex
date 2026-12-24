@@ -269,6 +269,7 @@ Because [BattleConsoleScreenView.kt](../app/src/main/java/com/dualdex/companion/
 - **Decoupled `compileSdk/targetSdk 34 → 35/36` Path (`SD-4`):**
   1. **Deliver Adaptive Architecture on `compileSdk 34 / targetSdk 34` First:** Replace `android:windowFullscreen` (`res/values/themes.xml:3`) with `WindowCompat.setDecorFitsSystemWindows(window, false)`, `WindowInsetsControllerCompat` (`BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE`), and explicit `systemBars() ∪ displayCutout()` inset consumption. Test large-screen/foldable compliance immediately on Android 16/17 images by enabling **`UNIVERSAL_RESIZABLE_BY_DEFAULT`** in App Compatibility Flags. Do **not** declare `android:appCategory="game"` as a shortcut around large-screen resizability (`:app-champions` is a utility companion, and DualDex natively supports every size class).
   2. **Standalone Post-Beta Toolchain Upgrade PR (`compileSdk/targetSdk 35 → 36`):** Because `compileSdk 35` requires AGP `≥ 8.6.0` and `compileSdk 36` requires AGP `≥ 8.9.1` (+ Kotlin `2.0+`), perform the AGP/Kotlin/SDK bump as an isolated build-infrastructure PR (`SD-4`) with zero mixed UI refactoring.
+  - **Implementation status (`2026-12-24`):** the upgrade is implemented in PR #295 (W4C): `compileSdk`/`targetSdk 36`, AGP `8.9.1`, Kotlin `2.1.20` and Gradle `8.11.1`. It precedes the beta and shares its PR with predictive Back and desktop shortcuts, so it departs from the sequencing above. The two steps, and the `compileSdk 34` / AGP `8.5.2` / Kotlin `1.9.24` figures in this section, record the original plan.
 
 ### 5.4 Reuse Bridge for GB/GBC, NDS & Standalone `:app-champions` ([LONG_TERM_PLATFORM_ROADMAP.md](LONG_TERM_PLATFORM_ROADMAP.md))
 
@@ -310,7 +311,7 @@ Incorporating Astra and Fable's ~2× scope realism check, effort is budgeted hon
 | **SD-1** | Phase 2 | **Approved** | **Built-in handheld auto-Companion on Display 1 (AYN Thor unchanged) + configurable `External Monitor Role: Companion \| Game`** for HDMI/DeX monitors (fixing [DisplaySelectionPolicy.kt](../app/src/main/java/com/dualdex/DisplaySelectionPolicy.kt#L35-L58) phone-on-TV inversion). |
 | **SD-2** | Phase 3 | **Approved** | **Geometry-fitted `320–360 dp` Right Rail (landscape) / Top-Bottom Stack (portrait) when unfolded `FLAT`**, snapping to **50/50 Crease Split** automatically when `HALF_OPENED`. |
 | **SD-3** | Phase 1B / 2 | **Approved** | **Configurable auto-pause (`ON` by default)** when `MODAL_FULL_SHEET` obscures `>50%` of gameplay (`videoViewportRect`); docked rails and non-covering side sheets keep gameplay live. |
-| **SD-4** | Phase 0 / Post-Phase 4 | **Approved** | **Ship adaptive architecture on `compileSdk/targetSdk 34` first** (verified with `UNIVERSAL_RESIZABLE_BY_DEFAULT` on Fold 7/8 hardware + API 36/37 images), and run `targetSdk 36` + AGP `8.9.1+` / Kotlin `2.0+` as a separate standalone post-beta infra PR. |
+| **SD-4** | Phase 0 / Post-Phase 4 | **Approved** | **Ship adaptive architecture on `compileSdk/targetSdk 34` first** (verified with `UNIVERSAL_RESIZABLE_BY_DEFAULT` on Fold 7/8 hardware + API 36/37 images), and run `targetSdk 36` + AGP `8.9.1+` / Kotlin `2.0+` as a separate standalone post-beta infra PR. *(Original sequencing; the upgrade was implemented early, in PR #295. See §5.3.)* |
 
 ---
 

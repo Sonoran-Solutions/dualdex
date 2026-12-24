@@ -8,7 +8,7 @@ Thank you for your interest in contributing to **DualDex**! This document provid
 
 ### Prerequisites
 - **Android SDK & NDK**:
-  - `Android SDK Platform 34` (`android-34`)
+  - `Android SDK Platform 36` (`android-36`)
   - `Android NDK r27` (`27.2.12479018`)
   - `CMake 3.22.1`
 - **JDK**: OpenJDK 17

@@ -103,7 +103,7 @@ The adaptive architecture is specified in [docs/SINGLE_SCREEN_ADAPTIVE_PLAN.md](
 - **`ChromeDensity.COMPACT`:** compact companion chrome with responsive Battle, Calc, PC Box, Map, Docs, Party and Settings panes for short (`340 dp`) and narrow (`320 dp`) windows.
 - **Auto-pause:** `Auto-Pause on Modal Overlay` (on by default) pauses play when a full-screen modal sheet covers more than half of the video. Docked rails keep gameplay live.
 
-The app currently targets `compileSdk`/`targetSdk 34` (`minSdk 28`), and both activities are resizeable for Android 16/17 large-screen behavior (owner decision `SD-4`). **Hardware status:** the adaptive work is covered by ROM-free unit and geometry fixture tests, but the plan's phone, tablet, foldable and Android 16/17 hardware acceptance matrix has **not** been signed off yet. Treat single-screen support as pre-beta until [docs/QA_SOAK_RUNBOOK.md](docs/QA_SOAK_RUNBOOK.md) records passing results.
+The app targets `compileSdk`/`targetSdk 36` (`minSdk 28`), and both activities are resizeable for Android 16/17 large-screen behavior (owner decision `SD-4`). **Hardware status:** the adaptive work is covered by ROM-free unit and geometry fixture tests, but the plan's phone, tablet, foldable and Android 16/17 hardware acceptance matrix has **not** been signed off yet. Treat single-screen support as pre-beta until [docs/QA_SOAK_RUNBOOK.md](docs/QA_SOAK_RUNBOOK.md) records passing results.
 
 ## ROM profiles
 
@@ -153,6 +153,17 @@ At runtime, every ROM falls into one of three trust states:
 On the AYN Thor and other handhelds, the standard GBA controls map to physical controls: **D-Pad / Left Stick**, **A / B** (Settings can swap the physical A/B layout on AYN/Retroid handhelds), **L1 / R1**, **Start** and **Select**. **Button X / Y** are forwarded to libretro (`RETRO_DEVICE_ID_JOYPAD_X` / `Y`), which the shipped mGBA core maps to **Turbo A / Turbo B**. They are not app menu shortcuts.
 
 **Hardware keyboards** (USB or Bluetooth) can play while the game owns input: arrow keys for the D-Pad, `Z` = A, `X` = B, `C` / `V` = Turbo A / Turbo B, `A` / `S` = L / R, `Enter` = Start, `Space` = Select. When a companion text field, WebView or dialog has focus, `InputOwnershipRouter` keeps those keys out of the game.
+
+**Desktop shortcuts** (Chromebook, Samsung DeX, Android desktop windowing) work from a physical keyboard and are ignored while a text field has focus:
+
+| Keys | Action |
+|---|---|
+| `F1` / `Ctrl+M` | Open or close the companion sheet, or focus a docked companion |
+| `F5` / `Ctrl+S` | Quick Save |
+| `F8` / `Ctrl+L` | Quick Load (refused in RetroAchievements Hardcore mode) |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous companion tab |
+| `Esc` | Back out of the open Docs page, sheet or companion sub-screen |
+| `F11` / `Alt+Enter` | Show or hide the system bars |
 
 App-level shortcuts:
 
@@ -216,7 +227,7 @@ On the Thor, the companion is controlled from the bottom touchscreen. On single-
 ### Requirements
 
 - OpenJDK 17
-- Android SDK Platform 34 (`android-34`)
+- Android SDK Platform 36 (`android-36`)
 - Android NDK `27.2.12479018`
 - CMake `3.22.1`
 - A host C compiler (GCC or Clang) for the native host suites
@@ -290,7 +301,7 @@ The immediate goal is **`0.9.0-beta.1` Early Access on the AYN Thor**, with the 
 ### Pending hardware qualification (not a Thor beta blocker)
 
 - **Adaptive single-screen acceptance:** the phone, tablet, foldable, input hot-plug, accessibility, RetroAchievements Hardcore and Android 16/17 matrix from §6.2 of [docs/SINGLE_SCREEN_ADAPTIVE_PLAN.md](docs/SINGLE_SCREEN_ADAPTIVE_PLAN.md), recorded with [docs/QA_SOAK_RUNBOOK.md](docs/QA_SOAK_RUNBOOK.md).
-- **`targetSdk 36`, AGP and Kotlin upgrades:** a separate post-beta infrastructure PR (owner decision `SD-4`).
+- **Android 16/17 behavior on SDK 36:** the `compileSdk`/`targetSdk 36`, AGP `8.9.1` and Kotlin `2.1.20` upgrade is implemented, ahead of the post-beta slot that owner decision `SD-4` originally planned. What remains is running the Android 16/17 rows (§3.7) of [docs/QA_SOAK_RUNBOOK.md](docs/QA_SOAK_RUNBOOK.md) on hardware.
 
 ### Deferred to post-beta
 

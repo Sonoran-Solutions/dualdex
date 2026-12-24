@@ -1658,6 +1658,27 @@ object CalcRequestBoundary {
         livePlayerBattler: com.dualdex.pokemon.LiveBattlerSnapshot? = null,
         liveEnemyBattler: com.dualdex.pokemon.LiveBattlerSnapshot? = null
     ): CalcRequestOutcome {
+        // An unverified hack has no trusted memory layout, so any sign that the inputs or the battle
+        // came from the running game refuses the calculation. Only typed-in matchups continue. This
+        // runs on the request as supplied, before any path below strips or rebinds live state.
+        if (CalcCapabilityPolicy.isManualOnly(profile) && (
+                liveReadHint || request.carriesLiveEvidence(challengeSettings) || activeBattle ||
+                    battlePresence == com.dualdex.battle.BattlePresence.OBSERVED ||
+                    playerBattlerState != null || enemyBattlerState != null ||
+                    livePlayerBattler != null || liveEnemyBattler != null
+                )
+        ) {
+            return CalcRequestOutcome.Refused(
+                CalcCapabilityPolicy.evaluate(
+                    profile,
+                    trust,
+                    request.copy(
+                        preparationLimitations = request.preparationLimitations +
+                            CalcLimitation.LIVE_INPUTS_NOT_VERIFIED
+                    )
+                )
+            )
+        }
         val ruleset = CalcCapabilityPolicy.capabilityFor(profile)?.ruleset
         if (ruleset == CalcRuleset.UNBOUND_CFRU) {
             val isLiveRead = liveReadHint || request.isFromLiveRead()

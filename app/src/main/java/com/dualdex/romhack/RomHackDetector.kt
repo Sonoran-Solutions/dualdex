@@ -187,7 +187,7 @@ object RomHackDetector {
         )
     }
 
-    private fun isVanillaProfile(p: RomHackProfile): Boolean = p.id.startsWith("vanilla_")
+    internal fun isVanillaProfile(p: RomHackProfile): Boolean = p.id.startsWith("vanilla_")
 
     private val GAME_CODE = Regex("^[AB][A-Z0-9]{2}[A-Z]$")
     private const val MIN_SUBSTRING_KEYWORD = 6

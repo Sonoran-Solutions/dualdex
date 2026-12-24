@@ -15,6 +15,7 @@ import com.dualdex.pokemon.RomIconTableSpec
 import com.dualdex.pokemon.RuntimeRomDataPack
 import com.dualdex.pokemon.RuntimeRomPackHydrator
 import com.dualdex.pokemon.RuntimeRomTableConfig
+import com.dualdex.romhack.ProfileMatchMethod
 import com.dualdex.romhack.RomCompatibility
 import com.dualdex.romhack.RomHackDetector
 import com.dualdex.romhack.RomHackProfile
@@ -653,9 +654,14 @@ open class RomSessionManager(
 
         /**
          * Compatibility and session title for a verified cached ROM. GBA ROMs go through
-         * [RomHackDetector] exactly as before. Profiles and the 0xA0 header heuristics describe
-         * GBA cartridges only, so any other system is [RomCompatibility.unsupported] and titled by
-         * [preferredTitle] or its source file name, never matched to a GBA profile.
+         * [RomHackDetector]; when neither the bytes nor [preferredTitle] name a hack, the source file
+         * name may, because the cached file is named by hash. That covers a ROM opened from the
+         * document picker, and reopening it from Continue under its stored title. The session title
+         * never comes from a GBA source name, so save identity stays the same.
+         *
+         * Profiles and the 0xA0 header heuristics describe GBA cartridges only, so any other system
+         * is [RomCompatibility.unsupported] and titled by [preferredTitle] or its source file name,
+         * never matched to a GBA profile.
          */
         internal fun detectSessionCompatibility(
             cachedRomFile: File,
@@ -667,7 +673,16 @@ open class RomSessionManager(
         ): Pair<RomCompatibility, String> {
             if (system.id == SystemId.GBA) {
                 val detection = RomHackDetector.detectCompatibility(cachedRomFile, loadedProfiles, preferredTitle)
-                return detection to sessionTitle(preferredTitle, detection)
+                val hackBySourceName = if (detection.namesHackOrExactRom()) {
+                    null
+                } else {
+                    // A bare display name is used whole: "FireRed:Rocket Edition" has no volume prefix.
+                    sourceDisplayName?.takeIf { it.isNotBlank() }
+                        ?.let { if ('/' in it) SystemDescriptor.lastNameSegment(it) else it }
+                        ?.let { RomHackDetector.detectCompatibility(cachedRomFile, loadedProfiles, it) }
+                        ?.takeIf { it.namesHackOrExactRom() }
+                }
+                return (hackBySourceName ?: detection) to sessionTitle(preferredTitle, detection)
             }
             val title = preferredTitle?.takeIf { it.isNotBlank() }
                 ?: sourceTitleStem(sourceDisplayName)
@@ -677,6 +692,11 @@ open class RomSessionManager(
                 reason = "${system.displayName} ROMs have no DualDex game profiles; emulation only"
             ) to title
         }
+
+        /** True when detection is more specific than a base-game guess, so a file name cannot improve it. */
+        private fun RomCompatibility.namesHackOrExactRom(): Boolean =
+            matchMethod == ProfileMatchMethod.EXACT_SHA256 ||
+                detectedProfile?.let { !RomHackDetector.isVanillaProfile(it) } == true
 
         /** The source file name without a recognized ROM extension, or null when it names nothing. */
         internal fun sourceTitleStem(sourceDisplayName: String?): String? {

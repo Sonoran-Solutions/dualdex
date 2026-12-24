@@ -1,6 +1,8 @@
 package com.dualdex.calculator
 
 import com.dualdex.pokemon.hns.HnsBattlerGender
+import com.dualdex.pokemon.hns.HnsChallengeSettingsSnapshot
+import com.dualdex.pokemon.hns.HnsChallengeSettingsStatus
 
 data class CalcPokemonInput(
     val species: String,
@@ -509,6 +511,30 @@ data class DamageCalculationRequest(
     val unboundOperands: CalcUnboundOperands? = null,
     val expansionTierBOperands: CalcExpansionTierBOperands? = null
 )
+
+/**
+ * True when any part of this request was, or claims to have been, read from the running game.
+ *
+ * [CalcPokemonInput.origin] alone is not proof of manual entry: it defaults to
+ * [CalcInputOrigin.MANUAL], so a participant can keep a reader's party slot, numeric IDs, item
+ * provenance or unknown-field record while calling itself manual. A typed-in participant has none
+ * of these. A preparation limitation that only a live read can produce
+ * ([CalcLimitation.describesLiveRead]) counts too, as does a [challengeSettings] snapshot supplied
+ * beside the request that was read from the game, even if its contents were invalid. Check this
+ * before anything strips or normalizes the request.
+ */
+fun DamageCalculationRequest.carriesLiveEvidence(
+    challengeSettings: HnsChallengeSettingsSnapshot? = null
+): Boolean =
+    attacker.carriesLiveEvidence() || defender.carriesLiveEvidence() ||
+        hnsRuntimeRules != null || hnsLiveBattleState != null || vanillaLiveBattleState != null ||
+        preparationLimitations.any { it.describesLiveRead } ||
+        (challengeSettings != null && challengeSettings.status != HnsChallengeSettingsStatus.UNAVAILABLE)
+
+private fun CalcPokemonInput.carriesLiveEvidence(): Boolean =
+    origin != CalcInputOrigin.MANUAL || partySlot != null || abilityId != null || itemId != null ||
+        itemProvenance != CalcItemProvenance.MANUAL || itemOutOfDomain ||
+        unknownFields.isNotEmpty() || unbound != null
 
 data class DamageCalculationResponse(
     val success: Boolean,

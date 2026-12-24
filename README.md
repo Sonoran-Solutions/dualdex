@@ -10,7 +10,7 @@ For supported ROM profiles, DualDex reads game state directly from the emulator,
 >
 > **Already on `main`:**
 > - **Heart & Soul 2.0.5** is complete. Exact `Release-v2.0.5` (upstream commit `1f42b74dff…`) at ROM SHA-256 `edf76ecf2a1c23a65c62ab63b1c0e775965978c81baeed20e249e96b3417679b` is the only H&S build trusted for live memory reads. Its live companion, battle, map and bounded calculator integration has verified arithmetic/oracle evidence across the admitted set and an `ESTIMATED` live-session calculator ceiling ([docs/HNS_CALCULATOR_FINAL_PREBETA_ACCEPTANCE.md](docs/HNS_CALCULATOR_FINAL_PREBETA_ACCEPTANCE.md)).
-> - **16 exact-hash verified ROM profiles** (plus 1 unverified profile). All 16 have verified live battle-state reads and Battle UI/cursor observation. 15 of the 16 are strictly read-only; only **Heart & Soul 2.0.5** enables Singles tap-to-select move injection (`moveSelectionVerified = true`, through `BattleInputAdapter.executeSelectMove` when enabled in Settings outside RetroAchievements Hardcore). Full interactive touch and party controls (`interactiveControlsVerified` / `partySwitchVerified`) stay fail-closed everywhere (see [ROM profiles](#rom-profiles)).
+> - **16 exact-hash verified ROM profiles** (plus 6 unverified profiles: Ghost Grey is emulation only, and five next-wave hacks add a manual calculator but no live reads). All 16 verified profiles have verified live battle-state reads and Battle UI/cursor observation. 15 of the 16 are strictly read-only; only **Heart & Soul 2.0.5** enables Singles tap-to-select move injection (`moveSelectionVerified = true`, through `BattleInputAdapter.executeSelectMove` when enabled in Settings outside RetroAchievements Hardcore). Full interactive touch and party controls (`interactiveControlsVerified` / `partySwitchVerified`) stay fail-closed everywhere (see [ROM profiles](#rom-profiles)).
 > - **Adaptive dual-screen and single-screen UI** (adaptive Phases 0–4): session continuity across rotation and fold changes, `DisplayLayoutPolicy` layouts for phones, tablets, foldables and external monitors, an explicit input-ownership router, touch controls v2, a battle glance HUD and compact companion chrome. Hardware acceptance on phones, tablets and foldables is still pending (see [Adaptive layouts](#adaptive-layouts-dual-screen-and-single-screen)).
 > - **Navigator** companion shell with in-game-style Party slots and a DS-style 2×2 battle move grid with tap-to-select moves.
 > - **Save safety:** SHA-256 ROM identity, atomic battery saves, SAF mirror, session identity binding with stale-observation rejection, save-only Android backup/device-transfer allowlists, and an `Export / Backup All Saves` ZIP with a checksummed manifest.
@@ -107,7 +107,7 @@ The app currently targets `compileSdk`/`targetSdk 34` (`minSdk 28`), and both ac
 
 ## ROM profiles
 
-DualDex bundles **17 ROM profiles** in [`app/src/main/assets/profiles/`](app/src/main/assets/profiles/): 16 exact-SHA-256 verified profiles and 1 unverified profile. Trust is always by SHA-256, never by filename or header title.
+DualDex bundles **22 ROM profiles** in [`app/src/main/assets/profiles/`](app/src/main/assets/profiles/): 16 exact-SHA-256 verified profiles and 6 unverified profiles. Of the unverified six, Ghost Grey is emulation only, and Run & Bun, Inclement Emerald, Inflamed Red, FireRed: Rocket Edition and FireRed Omega can also calculate matchups you type in. Trust is always by SHA-256, never by filename or header title.
 
 | Family | Profile (exact build) | Live battle / read-only Battle UI | Calculator | Evidence |
 |---|---|---|---|---|
@@ -117,6 +117,9 @@ DualDex bundles **17 ROM profiles** in [`app/src/main/assets/profiles/`](app/src
 | CFRU | Unbound (2.1.1.1 candidate), Radical Red 4.10, GS Chronicles 2.7.6, Pokémon Odyssey 4.1 | **true** (2-boot verified) | `UNBOUND_CFRU` (Unbound) / `CFRU_TIER_B`, **Approximate**, Singles ordinary hits | [CFRU_LIVE_BATTLE_EVIDENCE](docs/CFRU_LIVE_BATTLE_EVIDENCE.md), [UNBOUND_RELEASE_EVIDENCE](docs/UNBOUND_RELEASE_EVIDENCE.md) |
 | pokeemerald-expansion | R.O.W.E. 2.1.9.1 Experimental, Emerald Imperium 1.3.1, Emerald Seaglass 3.0, Pokémon Lazarus 2.0 | **true** (2-boot verified) | `EXPANSION_TIER_B`, **Approximate**, Singles ordinary hits | [ROWE_LIVE_BATTLE_AND_LOCATION_EVIDENCE](docs/ROWE_LIVE_BATTLE_AND_LOCATION_EVIDENCE.md), [EXPANSION_TRIO_LIVE_EVIDENCE](docs/EXPANSION_TRIO_LIVE_EVIDENCE.md) |
 | Unverified | Ghost Grey | `isVerified = false`, no hashes | none | Emulation only; no companion support claimed |
+| Unverified, manual calculator only | Run & Bun, Inclement Emerald | `isVerified = false`, no hashes; live reads refused | `EXPANSION_TIER_B`, **Approximate**, typed-in Singles matchups; Run & Bun always uses 0 EVs | Hack documentation only |
+| Unverified, manual calculator only | Inflamed Red | `isVerified = false`, no hashes; live reads refused | `CFRU_TIER_B`, **Approximate**, typed-in Singles matchups | Hack documentation only |
+| Unverified, manual calculator only | FireRed: Rocket Edition, FireRed Omega | `isVerified = false`, no hashes; live reads refused | `VANILLA_GEN3`, **Approximate**, typed-in matchups; Rocket Edition refuses Fairy-type matchups and moves whose physical/special category differs from Gen 3's type-based rule | Hack documentation only |
 
 Notes and limits:
 
@@ -145,8 +148,8 @@ Compatibility is organized in tiers so new hacks can onboard without first runni
 At runtime, every ROM falls into one of three trust states:
 
 - **Verified:** the exact game/version SHA-256 is tested and supported.
-- **Recognized / Unverified:** DualDex recognizes the game, but the exact build is not confirmed (emulation only).
-- **Unsupported:** emulation works, but live companion features are disabled.
+- **Recognized / Unverified:** DualDex recognizes the game, but the exact build is not confirmed. Live companion features are disabled. This is emulation only, except that the five manual-calculator hacks listed above can still calculate typed-in matchups, always as **Approximate**.
+- **Unsupported:** DualDex does not recognize the game. Emulation works, but live companion features are disabled.
 
 ## Controls
 

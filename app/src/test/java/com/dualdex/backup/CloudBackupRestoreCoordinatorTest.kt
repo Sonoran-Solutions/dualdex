@@ -313,6 +313,100 @@ class CloudBackupRestoreCoordinatorTest {
         assertEquals(1, coordinator.replaceConflicts(coordinator.uiModel().conflicts).imported)
     }
 
+    /** Neither action is offered, and confirmations of [shown] or of what is shown now do nothing. */
+    private fun assertNothingCanBeConfirmed(what: String, shown: CloudRestoreUiModel) {
+        val model = coordinator.uiModel()
+        assertNull(what, model.discardToken)
+        assertFalse(what, model.canReplace || model.canDiscard)
+        assertTrue(what, "nothing can be replaced or discarded" in model.stagedLine!!)
+        for (reviewed in listOf(shown.conflicts, model.conflicts)) if (reviewed.isNotEmpty()) {
+            assertTrue(what, coordinator.replaceConflicts(reviewed).staleReview)
+        }
+        for (token in listOf(shown.discardToken, model.discardToken)) {
+            assertEquals(what, DiscardResult.STALE_REVIEW, coordinator.discard(token))
+        }
+    }
+
+    @Test fun localRunHiddenBehindAnInaccessibleFolderBlocksReplaceDiscardAndImport() {
+        source.nuzlocke(romB)
+        target.battery(romB, seed = 50)
+        restoreFromCloud()
+        val shown = coordinator.uiModel()
+        assertTrue(shown.canReplace && shown.canDiscard)
+        target.nuzlocke(romB)
+        val before = live()
+        target.withoutAccess(File(target.files, "nuzlocke")) {
+            assertNothingCanBeConfirmed("inaccessible folder", shown)
+            // The run that cannot be seen is not mistaken for a missing one either.
+            assertEquals(1, coordinator.importNew().imported)
+        }
+        assertEquals(before, live().filterKeys { romA !in it })
+        assertTrue(File(staging, "pending.zip").exists())
+        assertEquals(2, coordinator.replaceConflicts(coordinator.uiModel().conflicts).imported)
+    }
+
+    @Test fun unreadableLocalIdentityRecordBlocksReplaceAndDiscard() {
+        target.battery(romB, seed = 50)
+        target.metadata(romB, "Local")
+        for (name in listOf("metadata.json", "metadata.json.bak")) {
+            val record = target.file("saves_v2/$romB/$name", target.bytes(200, 1))
+            restoreFromCloud()
+            val shown = coordinator.uiModel()
+            assertTrue(name, shown.canReplace && shown.canDiscard)
+            val before = live()
+            target.withoutAccess(record) { assertNothingCanBeConfirmed(name, shown) }
+            assertEquals(name, before, live())
+            // Its content is part of what was reviewed, too.
+            target.file("saves_v2/$romB/$name", target.bytes(200, 2))
+            assertTrue(name, coordinator.replaceConflicts(shown.conflicts).staleReview)
+            assertEquals(name, DiscardResult.STALE_REVIEW, coordinator.discard(shown.discardToken))
+        }
+        assertEquals(1, coordinator.replaceConflicts(coordinator.uiModel().conflicts).imported)
+    }
+
+    @Test fun replaceIsStaleOnceAStagedTemporaryFileItWouldDeleteChanged() {
+        target.battery(romB, seed = 50)
+        restoreFromCloud()
+        val before = live()
+        for (purpose in listOf("snapshot", "import", "resolved")) {
+            val path = "cloud_restore_staging/$purpose-${java.util.UUID.randomUUID()}.tmp"
+            val none = coordinator.uiModel()
+            target.file(path, target.bytes(300, 1))
+            val shown = coordinator.uiModel()
+            val changed = target.file(path, target.bytes(300, 2)) // Same size and time.
+            for (old in listOf(none, shown)) {
+                assertTrue(purpose, coordinator.replaceConflicts(old.conflicts).staleReview)
+                assertEquals(purpose, DiscardResult.STALE_REVIEW, coordinator.discard(old.discardToken))
+            }
+            assertArrayEquals(purpose, target.bytes(300, 2), changed.readBytes())
+            assertEquals(purpose, before, live())
+        }
+        assertEquals(1, coordinator.replaceConflicts(coordinator.uiModel().conflicts).imported)
+    }
+
+    @Test fun titlesInMalformedIdentityRecordsNeverReachADialog() {
+        target.battery(romB, seed = 50)
+        val record = File(source.files, "saves_v2/$romB/metadata.json").readText()
+        val battery = "saves_v2/$romB/battery.sav" to target.bytes(4096, 2)
+        val run = "nuzlocke/$romB.json"
+        source.nuzlocke(romB)
+        target.nuzlocke(romB)
+        val unquoted = record.replace("\"displayName\"", "displayName").toByteArray()
+        val badUtf8 = record.replace("Beta", "Beta\u00ff").toByteArray(Charsets.ISO_8859_1)
+        for (metadata in listOf(unquoted, badUtf8)) {
+            // As if staged before contents were checked on receipt. The run is a valid conflict of the same game.
+            target.file("cloud_restore_staging/pending.zip", target.archiveOf(
+                battery, "saves_v2/$romB/metadata.json" to metadata, run to File(source.files, run).readBytes()
+            ))
+            val model = coordinator.uiModel()
+            assertEquals(listOf(UnitKey(Kind.NUZLOCKE, romB)), model.conflicts.map { it.unit })
+            for (message in listOf(model.replaceMessage, model.discardMessage)) {
+                assertFalse(message, "Beta" in message)
+                assertTrue(message, "Game ${romB.take(8)}" in message)
+            }
+        }
+    }
+
     @Test fun replaceIsStaleOnceALeftoverTemporaryFileItWouldOverwriteChanged() {
         source.nuzlocke(romB)
         target.nuzlocke(romB)

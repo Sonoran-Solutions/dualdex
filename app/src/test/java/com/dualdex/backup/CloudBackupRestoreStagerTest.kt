@@ -8,6 +8,8 @@ import com.dualdex.backup.CloudRestorePlan.UnitKey
 import com.dualdex.emulator.storage.AtomicSaveFile
 import com.dualdex.emulator.storage.BatteryReplaceJournal
 import com.dualdex.emulator.storage.SaveStateFiles
+import com.dualdex.nuzlocke.AreaEncounter
+import com.dualdex.nuzlocke.EncounterOutcome
 import com.dualdex.nuzlocke.NuzlockeRunState
 import com.dualdex.nuzlocke.NuzlockeStore
 import org.junit.Assert.assertArrayEquals
@@ -318,6 +320,14 @@ class CloudBackupRestoreStagerTest {
             assertTrue(json != run)
             assertEquals("Snapshot entry content is invalid", receive(target.archiveOf("nuzlocke/$romA.json" to json.toByteArray())).rejection)
         }
+        // A byte that is not UTF-8, inside a string of a complete run.
+        assertTrue(good.save(romA, NuzlockeRunState(romA, encounters = mapOf(
+            "1" to AreaEncounter("1", "Route", 1, "Name", 5, EncounterOutcome.CAUGHT, 1)
+        ))))
+        val text = File(source.files, "nuzlocke/$romA.json").readText()
+        assertTrue(CloudBackupSnapshotCodec.isContentValid("nuzlocke/$romA.json", text.toByteArray()))
+        val badUtf8 = text.replace("Route", "Rout\u00ff").toByteArray(Charsets.ISO_8859_1)
+        assertEquals("Snapshot entry content is invalid", receive(target.archiveOf("nuzlocke/$romA.json" to badUtf8)).rejection)
         assertEquals(setOf(ApplyResult.APPLIED), stager.applyNonConflicting(null).values.toSet())
         assertEquals(55, NuzlockeStore(live("nuzlocke")).load(romA).levelCap)
     }
@@ -386,6 +396,32 @@ class CloudBackupRestoreStagerTest {
         assertArrayEquals(pending, File(moved, "pending.zip").readBytes())
         // With the real directory back, the same merge succeeds.
         Files.delete(stagingDir.toPath())
+        assertTrue(moved.renameTo(stagingDir))
+        assertEquals(setOf(romA, romB, source.rom(3)), stager.finishRestore().items.map { it.romSha256 }.toSet())
+    }
+
+    @Test fun stagingReplacedByAnotherDirectoryDuringAMergeKeepsThatDirectoryUntouched() {
+        target.battery(romA, seed = 50)
+        receive()
+        val moved = File(target.files, "moved-staging")
+        val next = target.archiveOf("saves_v2/${source.rom(3)}/battery.sav" to byteArrayOf(9))
+        assertTrue(stager.receiveSnapshot(next.inputStream(), next.size.toLong()))
+        val original = target.digests(stagingDir)
+        var names = emptyList<String>()
+        CloudBackupSnapshotCodec.temporaryCreatedHook = { temporary ->
+            names = listOf(temporary, "incoming.zip", "rejected.zip", "pending.zip", "resolved.txt")
+            assertTrue(stagingDir.renameTo(moved))
+            assertTrue(stagingDir.mkdir())
+            for (name in names) File(stagingDir, name).writeText("sentinel $name")
+        }
+        assertThrows(IOException::class.java) { stager.finishRestore() }
+        CloudBackupSnapshotCodec.temporaryCreatedHook = null
+        assertEquals(5, names.size)
+        for (name in names) assertEquals("sentinel $name", File(stagingDir, name).readText())
+        assertEquals(names.sorted(), stagingDir.list()!!.sorted())
+        assertEquals("only the merge's own temporary file is gone", original, target.digests(moved))
+        // With the real directory back, the same merge succeeds.
+        assertTrue(stagingDir.deleteRecursively())
         assertTrue(moved.renameTo(stagingDir))
         assertEquals(setOf(romA, romB, source.rom(3)), stager.finishRestore().items.map { it.romSha256 }.toSet())
     }

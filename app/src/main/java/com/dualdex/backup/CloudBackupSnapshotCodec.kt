@@ -10,11 +10,16 @@ import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.nio.ByteBuffer
 import java.nio.channels.Channels
 import java.nio.channels.FileChannel
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.CodingErrorAction
 import java.nio.file.Files
 import java.nio.file.LinkOption
+import java.nio.file.NoSuchFileException
 import java.nio.file.StandardOpenOption
+import java.nio.file.attribute.BasicFileAttributes
 import java.security.DigestOutputStream
 import java.security.MessageDigest
 import java.util.UUID
@@ -82,31 +87,42 @@ object CloudBackupSnapshotCodec {
         val path = destination.absoluteFile.parentFile ?: throw IOException("Snapshot has no parent directory")
         val root = path.parentFile ?: path
         requireNoSymlinks(root, destination)
-        return AnchoredDirectory.open(root, path, create = true).use { directory ->
-            val temp = "snapshot-${UUID.randomUUID()}.tmp"
-            val channel = directory.create(temp)
-            try {
-                val written = MessageDigest.getInstance("SHA-256")
-                val entries = channel.use {
-                    temporaryCreatedHook?.invoke(temp)
-                    val output = DigestOutputStream(BufferedOutputStream(Channels.newOutputStream(it)), written)
-                    writeArchive(sources, output).also { _ ->
-                        output.flush()
-                        channel.force(true)
-                    }
+        return AnchoredDirectory.open(root, path, create = true).use { buildIn(it, sources, destination, maxArchiveBytes) }
+    }
+
+    /** [build] through [directory], which the caller already opened as the parent of [destination]. */
+    @Throws(IOException::class)
+    internal fun buildIn(
+        directory: AnchoredDirectory,
+        sources: List<Source>,
+        destination: File,
+        maxArchiveBytes: Long
+    ): Manifest {
+        if (sources.size !in 1..MAX_ENTRIES) throw IOException("Snapshot entry count is out of range")
+        val path = destination.absoluteFile.parentFile ?: throw IOException("Snapshot has no parent directory")
+        val temp = "snapshot-${UUID.randomUUID()}.tmp"
+        val channel = directory.create(temp)
+        try {
+            val written = MessageDigest.getInstance("SHA-256")
+            val entries = channel.use {
+                temporaryCreatedHook?.invoke(temp)
+                val output = DigestOutputStream(BufferedOutputStream(Channels.newOutputStream(it)), written)
+                writeArchive(sources, output).also { _ ->
+                    output.flush()
+                    channel.force(true)
                 }
-                // `ZipFile` can only open a path, which might name another file by now. So the bytes
-                // behind the open directory must also be the ones written above.
-                val manifest = verify(File(path, temp), maxArchiveBytes)
-                if (manifest.entries != entries || !directory.isAt(path) ||
-                    !directory.read(temp).use(::digestOf).contentEquals(written.digest())
-                ) throw IOException("Snapshot self-check failed")
-                directory.rename(temp, directory, destination.name)
-                runCatching { FileChannel.open(path.toPath(), StandardOpenOption.READ).use { it.force(true) } }
-                manifest
-            } finally {
-                directory.deleteIfExists(temp) // Already gone after a successful rename.
             }
+            // `ZipFile` can only open a path, which might name another file by now. So the bytes
+            // behind the open directory must also be the ones written above.
+            val manifest = verify(File(path, temp), maxArchiveBytes)
+            if (manifest.entries != entries || !directory.isAt(path) ||
+                !directory.read(temp).use(::digestOf).contentEquals(written.digest())
+            ) throw IOException("Snapshot self-check failed")
+            directory.rename(temp, directory, destination.name)
+            runCatching { FileChannel.open(path.toPath(), StandardOpenOption.READ).use { it.force(true) } }
+            return manifest
+        } finally {
+            directory.deleteIfExists(temp) // Already gone after a successful rename.
         }
     }
 
@@ -184,17 +200,28 @@ object CloudBackupSnapshotCodec {
         val rom = pathClass.romSha256
         return when (pathClass.category) {
             QuotaBackupSelection.Category.CANONICAL_BATTERY, QuotaBackupSelection.Category.STATE -> bytes.isNotEmpty()
-            QuotaBackupSelection.Category.SAVE_METADATA -> String(bytes, Charsets.UTF_8).let {
-                JsonDepthGuard.isStrict(it) && RomSaveMetadata.fromJson(it)?.sha256.equals(rom, ignoreCase = true)
-            }
+            QuotaBackupSelection.Category.SAVE_METADATA -> rom != null && readMetadata(bytes, rom) != null
             QuotaBackupSelection.Category.NUZLOCKE ->
-                rom != null && NuzlockeStore.validateStrictJson(String(bytes, Charsets.UTF_8), rom)
-            QuotaBackupSelection.Category.LEGACY_ASSIGNMENTS -> {
-                // Only hash-to-hash assignments: a stray value of any other shape keeps the file out.
-                val rest = String(bytes, Charsets.UTF_8).replace(ASSIGNMENT, "")
-                EMPTY_PREFERENCES.matches(rest)
-            }
+                rom != null && decodeStrictUtf8(bytes)?.let { NuzlockeStore.validateStrictJson(it, rom) } == true
+            // Only hash-to-hash assignments: a stray value of any other shape keeps the file out.
+            QuotaBackupSelection.Category.LEGACY_ASSIGNMENTS ->
+                decodeStrictUtf8(bytes)?.let { EMPTY_PREFERENCES.matches(it.replace(ASSIGNMENT, "")) } == true
         }
+    }
+
+    /** The identity record of [romSha256], or null. Nothing in it is parsed before the bytes pass as strict JSON. */
+    internal fun readMetadata(bytes: ByteArray, romSha256: String): RomSaveMetadata? =
+        decodeStrictUtf8(bytes)?.takeIf { JsonDepthGuard.isStrict(it) }?.let(RomSaveMetadata::fromJson)
+            ?.takeIf { it.sha256.equals(romSha256, ignoreCase = true) }
+
+    /** Null for malformed UTF-8, which `String(bytes)` would silently replace with U+FFFD. */
+    internal fun decodeStrictUtf8(bytes: ByteArray): String? = try {
+        Charsets.UTF_8.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+            .decode(ByteBuffer.wrap(bytes)).toString()
+    } catch (_: CharacterCodingException) {
+        null
     }
 
     internal fun encodeManifest(entries: List<Entry>): ByteArray = buildString {
@@ -211,8 +238,8 @@ object CloudBackupSnapshotCodec {
     }.toByteArray(Charsets.UTF_8)
 
     private fun decodeManifest(bytes: ByteArray): List<Entry> {
-        val text = String(bytes, Charsets.UTF_8)
-        if (!JsonDepthGuard.isStrict(text)) throw InvalidSnapshotException("Snapshot is malformed")
+        val text = decodeStrictUtf8(bytes)
+        if (text == null || !JsonDepthGuard.isStrict(text)) throw InvalidSnapshotException("Snapshot is malformed")
         val root = JSONObject(text)
         if (root.optString("format") != FORMAT || root.optString("magic") != MAGIC) {
             throw InvalidSnapshotException("Not a DualDex cloud snapshot")
@@ -301,6 +328,19 @@ object CloudBackupSnapshotCodec {
             current = current.resolve(part)
             if (Files.isSymbolicLink(current)) throw IOException("Refusing symlink in backup storage")
         }
+    }
+
+    /**
+     * Whether something is at [file], links included. False only if it is confirmed missing: throws
+     * when that cannot be told, for example behind a directory this process may not enter, which
+     * `Files.exists` reports as missing.
+     */
+    @Throws(IOException::class)
+    internal fun isPresent(file: File): Boolean = try {
+        Files.readAttributes(file.toPath(), BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+        true
+    } catch (_: NoSuchFileException) {
+        false
     }
 
     private const val SHA256_HEX_CHARS = 64

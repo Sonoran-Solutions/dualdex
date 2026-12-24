@@ -4,6 +4,7 @@ import com.dualdex.backup.CloudBackupSnapshotCodec.InvalidSnapshotException
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -141,6 +142,25 @@ class CloudBackupSnapshotCodecTest {
         }
         val payload = "saves_v2/$rom/battery.sav" to byteArrayOf(1)
         assertRejected(forgeWithManifest(manifestFor(payload).replace("\"format\"", "format"), listOf(payload)), "Snapshot is malformed")
+    }
+
+    @Test fun malformedUtf8IsNeverReplacedAndAccepted() {
+        fun damaged(text: String) = text.toByteArray(Charsets.ISO_8859_1).also { assertTrue(0xFF.toByte() in it) }
+        assertEquals("Pok\u00e9", CloudBackupSnapshotCodec.decodeStrictUtf8("Pok\u00e9".toByteArray()))
+        for (bad in listOf(byteArrayOf(-1), byteArrayOf(0xC3.toByte()), byteArrayOf(0xC0.toByte(), 0x80.toByte()), byteArrayOf(0xED.toByte(), 0xA0.toByte(), 0x80.toByte()))) {
+            assertNull(CloudBackupSnapshotCodec.decodeStrictUtf8(bad))
+        }
+        val metadata = com.dualdex.emulator.storage.RomSaveMetadata(rom, "Game").toJson().replace("Game", "Gam\u00ff")
+        val path = "saves_v2/$rom/metadata.json"
+        assertTrue(CloudBackupSnapshotCodec.isContentValid(path, metadata.toByteArray()))
+        assertFalse(CloudBackupSnapshotCodec.isContentValid(path, damaged(metadata)))
+        assertNull(CloudBackupSnapshotCodec.readMetadata(damaged(metadata), rom))
+        val payload = "saves_v2/$rom/battery.sav" to byteArrayOf(1)
+        val manifest = damaged(manifestFor(payload).replace("DDCS", "DDC\u00ff"))
+        assertRejected(forge(listOf(
+            payload, CloudBackupSnapshotCodec.MANIFEST_ENTRY to manifest,
+            CloudBackupSnapshotCodec.MANIFEST_DIGEST_ENTRY to CloudBackupSnapshotCodec.sha256(manifest).toByteArray()
+        )), "Snapshot is malformed")
     }
 
     @Test fun buildRefusesSymlinkedDirectoryAndUnlistedPaths() {

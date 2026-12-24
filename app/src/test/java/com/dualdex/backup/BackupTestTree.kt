@@ -6,6 +6,8 @@ import com.dualdex.nuzlocke.NuzlockeRunState
 import com.dualdex.nuzlocke.NuzlockeStore
 import java.io.File
 import java.io.RandomAccessFile
+import java.nio.file.Files
+import org.junit.Assume.assumeFalse
 
 /** Synthetic app-private storage under a temp folder. Contains no ROM or real save bytes. */
 internal class BackupTestTree(root: File) {
@@ -81,6 +83,18 @@ internal class BackupTestTree(root: File) {
 
     fun source(path: String, bytes: ByteArray, modified: Long = 1_700_000_000_000) =
         CloudBackupSnapshotCodec.Source(path, bytes.size.toLong(), modified) { bytes }
+
+    /** Runs [block] while this process may neither read nor enter [file]. */
+    fun withoutAccess(file: File, block: () -> Unit) {
+        val permissions = Files.getPosixFilePermissions(file.toPath())
+        Files.setPosixFilePermissions(file.toPath(), emptySet())
+        try {
+            assumeFalse("root ignores file permissions", Files.isReadable(file.toPath()))
+            block()
+        } finally {
+            Files.setPosixFilePermissions(file.toPath(), permissions)
+        }
+    }
 
     /** Every regular file below the app storage with its content digest. */
     fun digests(root: File = files): Map<String, String> = root.walkTopDown().filter { it.isFile }

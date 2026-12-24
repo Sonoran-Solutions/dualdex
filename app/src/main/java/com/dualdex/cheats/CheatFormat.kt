@@ -82,11 +82,20 @@ object CheatCodePayload {
         return CheatValidation.Invalid("This is a $formats code, but this is a ${system.label} game.", other)
     }
 
+    /** What import drops around a line. [validate] stays stricter: these never separate or pad words. */
+    private fun isPadding(c: Char): Boolean = c.isWhitespace() || c == '\uFEFF'
+
+    /** The only trimming import may apply to a line, so that [comparisonKey] can always undo it. */
+    internal fun trimLine(line: String): String = line.trim(::isPadding)
+
     /**
-     * Identity of [code]'s content regardless of case, separators, line breaks, comments and Game
-     * Genie dashes. Also defined for malformed text, so that a quarantined entry can be recognized.
+     * Identity of [code]'s content regardless of case, separators, line breaks, comments, Game Genie
+     * dashes and anything [trimLine] removes. Also defined for malformed text, so that a quarantined
+     * entry can be recognized. Never evidence that a code is valid.
      */
-    internal fun comparisonKey(code: String): String = wordLines(code).flatten()
+    internal fun comparisonKey(code: String): String = wordLines(
+        code.map { if (isPadding(it) && it != '\n' && it != '\r') ' ' else it }.joinToString("")
+    ).flatten()
         .map { it.replace("-", "").uppercase(Locale.ROOT) }.filter { it.isNotEmpty() }.joinToString(" ")
 
     /** The words of each line that has any. */

@@ -213,9 +213,12 @@ class CheatManager(
      * unknown origin are refused: an import must not turn either into an editable custom cheat. */
     fun importCheats(identity: RomIdentity, entries: List<CheatItem>): CheatResult = softcoreOperation { session ->
         val core = session.core
-        if (!core.isCheatRom(identity)) return@softcoreOperation CheatResult.stale
+        val system = systemLocked(core, identity) ?: return@softcoreOperation CheatResult.stale
         val current = readCheatsLocked(core, identity)
-        val builtIn = current.filter { it.isPreset }.mapTo(HashSet()) { CheatCodePayload.comparisonKey(it.code) }
+        // Also whatever importing the saved text itself would yield, such as codes under a [name] line.
+        val builtIn = current.filter { it.isPreset }
+            .flatMap { saved -> CheatExchange.parse(saved.code, system).entries.map { it.code } + saved.code }
+            .mapTo(HashSet(), CheatCodePayload::comparisonKey)
         val (refused, allowed) = entries.partition {
             it.isPreset || it.disabledReason == UNKNOWN_SOURCE || it.disabledReason == UNVERIFIED ||
                 CheatCodePayload.comparisonKey(it.code) in builtIn

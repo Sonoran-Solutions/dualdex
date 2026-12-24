@@ -63,11 +63,12 @@ object CheatExchange {
 
     fun parse(text: String, system: CheatSystem): CheatImport = try {
         if (exceedsMaxBytes(text)) throw Malformed("The text is too large (maximum ${MAX_FILE_BYTES / 1024} KiB).")
-        val lines = text.removePrefix("\uFEFF").split('\n').map { it.removeSuffix("\r") }
-        lines.forEachIndexed { i, line ->
+        val rawLines = text.split('\n').map { it.removeSuffix("\r") }
+        rawLines.forEachIndexed { i, line ->
             if (line.length > MAX_LINE_CHARS) malformed(i, "is too long")
             if (line.any { it.isISOControl() && it != '\t' }) malformed(i, "contains control characters")
         }
+        val lines = rawLines.map(CheatCodePayload::trimLine)
         val raw = if (lines.any(chtAssignment::matches)) parseCht(lines) else parseText(lines)
         if (raw.isEmpty()) throw Malformed("No cheats found.")
         validated(raw, system)
@@ -85,8 +86,9 @@ object CheatExchange {
         throw Malformed("Line ${index + 1} $problem. Nothing was imported.")
 
     private fun isIgnorable(line: String): Boolean =
-        line.isBlank() || line.trim().let { it.startsWith("#") || it.startsWith("//") }
+        line.isEmpty() || line.startsWith("#") || line.startsWith("//")
 
+    /** [lines] are already trimmed, here and in [parseText]. */
     private fun parseCht(lines: List<String>): List<RawEntry> {
         var count: Int? = null
         val fields = HashMap<Int, MutableMap<String, String>>()
@@ -94,8 +96,9 @@ object CheatExchange {
             if (isIgnorable(line)) return@forEachIndexed
             val split = line.indexOf('=')
             if (split < 0) malformed(i, "is not a key = value setting")
-            val key = line.substring(0, split).trim()
-            val value = unquote(line.substring(split + 1).trim()) ?: malformed(i, "has unbalanced quotes")
+            val key = CheatCodePayload.trimLine(line.substring(0, split))
+            val value = unquote(CheatCodePayload.trimLine(line.substring(split + 1)))
+                ?: malformed(i, "has unbalanced quotes")
             if (key == "cheats") {
                 if (count != null) malformed(i, "repeats the cheat count")
                 count = value.toIntOrNull()?.takeIf { it in 0..MAX_ENTRIES }
@@ -134,9 +137,8 @@ object CheatExchange {
     private fun parseText(lines: List<String>): List<RawEntry> {
         val entries = mutableListOf<Pair<String, StringBuilder>>()
         var sawHeader = false
-        lines.forEachIndexed { i, raw ->
-            if (isIgnorable(raw)) return@forEachIndexed
-            val line = raw.trim()
+        lines.forEachIndexed { i, line ->
+            if (isIgnorable(line)) return@forEachIndexed
             // No code contains a bracket, so any other bracketed line is a damaged header. Reading it
             // as code would silently attach the following codes to the wrong entry.
             if (line.any { it == '[' || it == ']' }) {

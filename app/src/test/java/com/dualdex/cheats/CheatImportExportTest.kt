@@ -286,6 +286,71 @@ class CheatImportExportTest {
         assertEquals(1, manager.exportCheats(rom, CheatExchangeFormat.CHT)!!.exported)
     }
 
+    /** Everything import strips from a line: space, tab, NBSP, em, ideographic and line separator, BOM. */
+    private val padding = listOf(" ", "\t", "\u00A0", "\u2003", "\u3000", "\u2028", "\uFEFF", "\uFEFF\u00A0 \u2003")
+
+    /** Saves [code] as a quarantined built-in, then asserts that no import of [texts] gets past it. */
+    private fun assertQuarantineRefuses(code: String, texts: List<String>) {
+        val storage = mutableMapOf<String, String>()
+        val manager = CheatManager(memoryStorage = storage, coreCoordinator = core)
+        assertTrue(manager.saveCheats(rom, listOf(custom("old", code).copy(isPreset = true))).accepted)
+        with(manager.getCheats(rom).single()) {
+            assertEquals(code, this.code)
+            assertEquals(CheatManager.UNVERIFIED, disabledReason)
+        }
+        val before = storage.toMap()
+        for (text in texts) {
+            val label = (code + " <- " + text).map { if (it in ' '..'~') "$it" else "\\u%04X".format(it.code) }
+                .joinToString("")
+            val parsed = CheatExchange.parse(text, CheatSystem.GBA)
+            assertEquals(label, 1, parsed.entries.size)
+            val result = manager.importCheats(rom, parsed.entries)
+            assertFalse(label, result.accepted)
+            assertTrue(label, result.message.contains("built-in"))
+            assertFalse(label, manager.importCheats(rom, listOf(custom("n", text))).accepted)
+            assertEquals(label, before, storage)
+        }
+    }
+
+    @Test fun paddingNeverHidesAQuarantinedBuiltInFromImport() {
+        val lines = listOf("82025840 0044", "D8BAE4D9 4864DCE5")
+        val plain = lines.joinToString("\n")
+        for (pad in padding) {
+            for (saved in listOf(
+                pad + plain, plain + pad, lines.joinToString("\n") { pad + it }, lines.joinToString("\r\n") { it + pad },
+                "$pad# note\n$plain", "$pad// note\n$pad\n$plain"
+            )) {
+                assertQuarantineRefuses(saved, listOf(saved, plain))
+                assertQuarantineRefuses(plain, listOf(saved))
+            }
+        }
+    }
+
+    @Test fun quarantinedImportFileTextIsRefusedToo() {
+        val code = "82025840 0044"
+        assertQuarantineRefuses("[Old]\n$code", listOf(code))
+        assertQuarantineRefuses("cheats = 1\ncheat0_code = \"82025840+0044\"", listOf(code))
+    }
+
+    @Test fun paddingIsStrippedAroundLinesButNeverInsideCodes() {
+        for (pad in padding) {
+            val text = CheatExchange.parse("$pad[Name]$pad\n${pad}82025840 0044$pad\n$pad", CheatSystem.GBA)
+            assertEquals(listOf("Name" to "82025840 0044"), text.entries.map { it.name to it.code })
+            val cht = CheatExchange.parse("${pad}cheats = 1\n${pad}cheat0_code$pad=${pad}82025840+0044$pad", CheatSystem.GBA)
+            assertEquals(listOf("82025840 0044"), cht.entries.map { it.code })
+            if (pad == " " || pad == "\t") continue // Ordinary word separators.
+            assertTrue(CheatExchange.parse("82025840${pad}0044", CheatSystem.GBA).entries.isEmpty())
+            assertNull(CheatCodePayload.normalize("${pad}82025840 0044"))
+        }
+        // Stripping padding must not admit characters that only become hex digits when uppercased.
+        for (text in listOf("82025840 00\uFB00", "\uFEFF82025840 00\uFB00", "\u00A082025840 00\uFB00\u2003")) {
+            val parsed = CheatExchange.parse(text, CheatSystem.GBA)
+            assertTrue(parsed.entries.isEmpty())
+            assertEquals(1, parsed.rejected.size)
+            assertNull(CheatCodePayload.normalize(text))
+        }
+    }
+
     @Test fun importOfSavedListKeepsProvenance() {
         val storage = mutableMapOf(key to """[
           {"id":"p","name":"Built-in","code":"82025840 0001","enabled":true,"isPreset":true},
@@ -513,6 +578,42 @@ class CheatImportExportTest {
         }
         assertEquals("planted", planted.readText())
         assertEquals("[\"old\"]", storeFile.readText())
+    }
+
+    /** Deletes [temp] and creates another file with its name. Unlike moving it aside, this frees its
+     * inode, which ext4 then gives to the new file unless the writer still has the old one open. */
+    private fun unlinkAndRecreate(temp: File, content: String) {
+        Files.delete(temp.toPath())
+        Files.write(temp.toPath(), content.toByteArray(), java.nio.file.StandardOpenOption.CREATE_NEW)
+    }
+
+    @Test fun recreatedTempFileIsNeverCommitted() = repeat(12) {
+        lateinit var planted: File
+        assertInterferenceRefused { _, temp ->
+            planted = temp
+            unlinkAndRecreate(temp, "[\"attacker\"]")
+        }
+        assertEquals("[\"old\"]", storeFile.readText())
+        assertEquals("[\"attacker\"]", planted.readText())
+        assertTrue(planted.delete())
+    }
+
+    @Test fun recreatedTempFileIsNeverDeletedOnAbort() = repeat(12) {
+        lateinit var planted: File
+        assertInterferenceRefused { _, temp ->
+            planted = temp
+            unlinkAndRecreate(temp, "sentinel")
+            throw IOException("forced abort")
+        }
+        assertEquals("sentinel", planted.readText())
+        assertEquals("[\"old\"]", storeFile.readText())
+        assertTrue(planted.delete())
+    }
+
+    @Test fun abortedWriteRemovesItsOwnTempFile() {
+        assertInterferenceRefused { _, _ -> throw IOException("forced abort") }
+        assertEquals("[\"old\"]", storeFile.readText())
+        assertEquals(listOf(storeFile.name), storeFile.parentFile!!.list()!!.toList())
     }
 
     @Test fun linksPlantedDuringAWriteAreRefusedAndTheTempIsRemoved() {

@@ -114,28 +114,31 @@ class CheatStore(private val trustedBase: File, private val directoryName: Strin
             val target = path.fileSystem.getPath(fileName)
             inspect(target)
             val temp = path.fileSystem.getPath(".$fileName.${UUID.randomUUID()}.tmp")
-            var tempKey: Any? = null
-            try {
-                entries.newByteChannel(
-                    temp,
-                    setOf<OpenOption>(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, NOFOLLOW_LINKS),
-                    PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------"))
-                ).use { channel ->
+            entries.newByteChannel(
+                temp,
+                setOf<OpenOption>(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, NOFOLLOW_LINKS),
+                PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------"))
+            ).use { channel ->
+                // Open until the rename and cleanup are done: the kernel can give the inode of a closed,
+                // unlinked file to its replacement, which would then have the same fileKey.
+                var tempKey: Any? = null
+                try {
                     tempKey = attributes(temp)?.fileKey() ?: throw IOException("Cheat temp file has no identity")
                     val buffer = ByteBuffer.wrap(bytes)
                     while (buffer.hasRemaining()) channel.write(buffer)
                     (channel as? FileChannel ?: throw IOException("Cheat file cannot be synced")).force(true)
-                }
-                beforeCommit()
-                requireAttached()
-                inspect(target)
-                if (inspect(temp) != tempKey) throw IOException("Cheat temp file was replaced")
-                entries.move(temp, entries, target) // Always atomic, and replaces the target.
-                if (inspect(target) != tempKey) throw IOException("Cheat file was replaced during the write")
-            } finally {
-                // Only this writer's own file: never something else that now has its name.
-                runCatching {
-                    if (tempKey != null && attributes(temp)?.fileKey() == tempKey) entries.deleteFile(temp)
+                    beforeCommit()
+                    requireAttached()
+                    inspect(target)
+                    if (inspect(temp) != tempKey) throw IOException("Cheat temp file was replaced")
+                    entries.move(temp, entries, target) // Always atomic, and replaces the target.
+                    if (inspect(target) != tempKey) throw IOException("Cheat file was replaced during the write")
+                } finally {
+                    // Only this writer's own file: never something else that now has its name. An extra
+                    // hard link to it does not matter here, since only this name is removed.
+                    runCatching {
+                        if (tempKey != null && attributes(temp)?.fileKey() == tempKey) entries.deleteFile(temp)
+                    }
                 }
             }
             // The rename is already visible; syncing the directory only improves crash durability.

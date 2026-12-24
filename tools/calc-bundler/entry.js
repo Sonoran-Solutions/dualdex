@@ -535,6 +535,30 @@ function hnsHiddenPowerType(ivs) {
   return HNS_HIDDEN_POWER_TYPES[Math.floor((15 * bits) / 63)];
 }
 
+// Every pinned post-beta spec that names its move, keyed by that name.
+const HNS_PINNED_MOVE_IDS = new Map([
+  HNS_FIXED_DAMAGE_SPECS, HNS_HP_SCALED_SPECS, HNS_SITUATIONAL_SPECS, HNS_WEIGHT_SCALED_SPECS,
+  HNS_PSYSHOCK_SPECS, HNS_CROSS_STAT_ATTACK_SPECS, HNS_POST_DAMAGE_EFFECT_SPECS, HNS_IGNORE_DEF_STAGES_SPECS,
+  HNS_TARGET_HP_SCALED_SPECS, HNS_SOLAR_SPECS, HNS_CHARGE_PREVIEW_SPECS, HNS_EXACT_FORMULA_SPECS,
+  HNS_ALWAYS_CRIT_SPECS, HNS_LIVE_CONDITION_SPECS, HNS_ITEM_MOVE_SPECS
+].flatMap(specs => Object.entries(specs).map(([id, spec]) => [spec.name, Number(id)])));
+// Effects that belong to Wave 4 moves alone, so they identify the family even under another name.
+const HNS_WAVE4_EFFECTS = new Set([...Object.values(HNS_LIVE_CONDITION_SPECS), ...Object.values(HNS_ITEM_MOVE_SPECS)]
+  .map(spec => spec.effect));
+
+function hnsWave4Spec(id) {
+  return HNS_ALWAYS_CRIT_SPECS[id] || HNS_LIVE_CONDITION_SPECS[id] || HNS_ITEM_MOVE_SPECS[id];
+}
+
+// Object lookup accepts "138" where the strict comparisons below do not, and an omitted ID skips every
+// family check, so the ID must be an integer that agrees with the move name before any dispatch.
+function requireHnsMoveIdentity(input) {
+  const id = input.move?.hnsMoveId, pinned = HNS_PINNED_MOVE_IDS.get(input.move?.name?.toLowerCase());
+  if (id !== undefined && !Number.isInteger(id) || pinned !== undefined && id !== pinned ||
+      HNS_WAVE4_EFFECTS.has(input.move?.hnsMoveEffect) && hnsWave4Spec(id)?.effect !== input.move.hnsMoveEffect)
+    throw new Error('H&S move ID is missing or does not match the pinned move');
+}
+
 // Selected-target post-beta hits run in Singles, or in Doubles with the bound partner operands.
 // Twister (spread) and Uproar (random target) stay Singles-only.
 // The packet itself is already validated by requireHnsDoublesPacket.
@@ -543,21 +567,36 @@ function hnsSelectedTargetFormat(gameType, input) {
     input.field.targetCount === 1 && ![239, 253].includes(input.move?.hnsMoveId);
 }
 
+// Pinned enum Species size: HnsGroupDLayout.SPECIES_COUNT bounds the same packet in Kotlin.
+const HNS_SPECIES_COUNT = 1573;
+
 // Every consumer of field.hnsDoubles (weather, Ruin, partner abilities, Helping Hand) trusts this
 // packet, so it is checked whole before any immunity or fixed-damage result can be returned.
 function requireHnsDoublesPacket(gameType, input) {
   const packet = input.field?.hnsDoubles;
   if (packet === undefined) return;
   const inRange = (value, max) => Number.isInteger(value) && value >= 0 && value <= max;
-  // Cloud Nine, Air Lock and the aura abilities are read from fieldAbilities, so a living partner's
-  // copy must be listed there. An absent partner is species 0 with ability 0.
-  const partnerValid = (ability, species) => inRange(ability, 310) && inRange(species, 65535) &&
-    (species !== 0 || ability === 0) &&
-    (![13, 76, 186, 187, 188].includes(ability) || packet.fieldAbilities.includes(ability));
+  // The boundary lists the effective ability of every living battler. The frozen differential oracle
+  // instead lists only the abilities the engine reads from this set, so an ordinary hit may carry that
+  // abridged form. Any other ability in the list, or any other move, claims the complete set.
+  const fieldRead = [13, 76, 186, 187, 188]; // Cloud Nine, Air Lock, Dark Aura, Fairy Aura, Aura Break
+  const listed = Array.isArray(packet?.fieldAbilities) ? packet.fieldAbilities : [];
+  const complete = input.move?.hnsIsOrdinary !== true || listed.some(id => !fieldRead.includes(id));
+  // An absent partner is species 0 with ability 0.
+  const partnerValid = (ability, species) => inRange(ability, 310) && inRange(species, HNS_SPECIES_COUNT - 1) &&
+    (species === 0 ? ability === 0 : listed.includes(ability) || !complete && !fieldRead.includes(ability));
+  // The selected battlers are living too. A neutralized or Gastro Acid ability has no comparable ID.
+  const selected = [input.attacker, input.defender]
+    .filter(b => Number.isInteger(b?.hnsEffectiveAbilityId) && b.hnsGastroAcid !== true)
+    .map(b => b.hnsEffectiveAbilityId);
+  const holders = [...selected, packet?.attackerPartnerAbility, packet?.defenderPartnerAbility];
+  const listValid = !complete || listed.length > 0 && new Set(listed).size === listed.length &&
+    selected.every(id => listed.includes(id)) &&
+    (selected.length < 2 || listed.every(id => holders.includes(id)));
   if (gameType !== 'Doubles' || packet === null || typeof packet !== 'object' || Array.isArray(packet) ||
       !inRange(packet.helpingHand, 7) || !inRange(packet.ruinFlags, 15) ||
       !Array.isArray(packet.fieldAbilities) || packet.fieldAbilities.length > 4 ||
-      packet.fieldAbilities.some(id => !inRange(id, 310)) ||
+      packet.fieldAbilities.some(id => !inRange(id, 310)) || !listValid ||
       !partnerValid(packet.attackerPartnerAbility, packet.attackerPartnerSpecies) ||
       !partnerValid(packet.defenderPartnerAbility, packet.defenderPartnerSpecies))
     throw new Error('Invalid authoritative H&S Doubles operands');
@@ -577,6 +616,27 @@ function hnsAbilityIdentityValid(source, battler) {
   const id = source?.hnsEffectiveAbilityId;
   return Number.isInteger(id) && id >= 0 && id <= 310 &&
     resolveAbility(hnsSpeedContract.abilities[String(id)], true) === battler.ability;
+}
+
+// As above, or an ability the boundary neutralized, which arrives with neither an ID nor a name.
+function hnsAbilityIdentityConsistent(source, battler) {
+  return hnsAbilityIdentityValid(source, battler) ||
+    source?.hnsEffectiveAbilityId === undefined && battler.ability === '(other)';
+}
+
+// Pinned GetBattlerHoldEffectIgnoreAbility: Ability Shield works through Klutz, but not under Magic
+// Room or Embargo. The declared flag must be what the raw item and those operands produce. Older
+// request forms omit the raw item or Embargo and prove nothing either way; Wave 4 moves need both.
+function requireHnsAbilityShield(source, input) {
+  const declared = source?.hnsAbilityShield, word = input.field?.hnsFieldStatuses, embargo = source?.hnsEmbargo;
+  if (declared === undefined) return;
+  const held = hnsSpeedContract.holdEffects[String(source.hnsRawItemId)] === 'HOLD_EFFECT_ABILITY_SHIELD';
+  const suppressed = Number.isInteger(word) && (word & 1) !== 0 || embargo === true;
+  const operandsRead = Number.isInteger(word) && typeof embargo === 'boolean';
+  if (!hnsWave4Spec(input.move?.hnsMoveId) &&
+      (source.hnsRawItemId === undefined || held && !suppressed && !operandsRead)) return;
+  if (declared !== (held && !suppressed && operandsRead))
+    throw new Error('H&S Ability Shield state does not match the held item and its suppressors');
 }
 
 // Pinned GetBattlerHoldEffectInternal over the raw item and its live suppressors, mirroring the
@@ -1008,6 +1068,8 @@ function validateSemiInvulnerablePreview(input, move, gameType, semiState) {
 
 function calculateHnsDamage(gen, attacker, defender, move, field, input) {
   requireHnsDoublesPacket(normalizeGameType(field.gameType || input.field?.gameType), input);
+  requireHnsAbilityShield(input.attacker, input);
+  requireHnsAbilityShield(input.defender, input);
   // Rapid Spin (ID 229) and Mortal Spin (ID 794): both are EFFECT_RAPID_SPIN selected hits where
   // Sheer Force applies (x1.3) and post-damage hazard/status cleanup happens after damage.
   const rapidSpinMetadata = hnsMoveMetadata.moves[String(input.move?.hnsMoveId)];
@@ -1546,12 +1608,13 @@ function calculateHnsDamage(gen, attacker, defender, move, field, input) {
   }
 
   // Wave 4 always-critical moves, live-condition moves, and item-dependent moves.
+  // Ability names drive the modifiers and numeric IDs drive suppression, so the two must agree.
+  if (hnsWave4Spec(input.move?.hnsMoveId) &&
+      !(hnsAbilityIdentityConsistent(input.attacker, attacker) && hnsAbilityIdentityConsistent(input.defender, defender)))
+    throw new Error('H&S move requires matching ability names and IDs');
   const alwaysCritSpec = HNS_ALWAYS_CRIT_SPECS[input.move?.hnsMoveId];
   if ((alwaysCritSpec || input.move?.hnsMoveFamily === 'FIXED_SINGLE_HIT_ALWAYS_CRIT') &&
       (!alwaysCritSpec || gameType !== 'Singles' || !hnsAbilityIdentityValid(input.defender, defender) ||
-       // An attacker ability the boundary neutralized arrives with neither an ID nor a name.
-       !(hnsAbilityIdentityValid(input.attacker, attacker) ||
-         input.attacker?.hnsEffectiveAbilityId === undefined && attacker.ability === '(other)') ||
        !hnsWave4DescriptorValid(input, move, alwaysCritSpec, 'FIXED_SINGLE_HIT_ALWAYS_CRIT')))
     throw new Error('H&S always-critical move authority missing or invalid');
   const liveConditionSpec = HNS_LIVE_CONDITION_SPECS[input.move?.hnsMoveId];
@@ -1879,7 +1942,7 @@ function calculateHnsDamage(gen, attacker, defender, move, field, input) {
       moveName: move.name,
       moveCategory: move.category,
       moveType: effectiveMoveType,
-      movePower: move.bp,
+      movePower: moveBasePower,
       attackerName: attacker.name,
       attackerTypes: attacker.types,
       defenderName: defender.name,
@@ -1918,7 +1981,7 @@ function calculateHnsDamage(gen, attacker, defender, move, field, input) {
       moveName: move.name,
       moveCategory: move.category,
       moveType: effectiveMoveType,
-      movePower: move.bp,
+      movePower: moveBasePower,
       attackerName: attacker.name,
       attackerTypes: attacker.types,
       defenderName: defender.name,
@@ -2773,7 +2836,8 @@ function calculateHnsDamage(gen, attacker, defender, move, field, input) {
     moveName: move.name,
     moveCategory: move.category,
     moveType: effectiveMoveType,
-    movePower: move.bp,
+    // CalcMoveBasePower before its modifiers, so a dynamic move never reports its placeholder power.
+    movePower: moveBasePower,
     attackerName: attacker.name,
     attackerTypes: attacker.types,
     defenderName: defender.name,
@@ -2933,6 +2997,7 @@ function hnsParadoxHighestStat(battler, wonderRoom) {
       const field = new Field(fieldOptions);
 
       if (input.typeSystem === 'hns_2_0_5') {
+        requireHnsMoveIdentity(input);
         const repeatedAuthority = hnsRepeatedStrikeAuthority(gen, input, attacker, defender, move, field);
         const response = calculateHnsDamage(gen, attacker, defender, move, field, input);
         return JSON.stringify(repeatedAuthority === null ? response : hnsRepeatedStrikeResponse(response, repeatedAuthority, input.move.isCrit === true, input.defender.maxHpAtHit));

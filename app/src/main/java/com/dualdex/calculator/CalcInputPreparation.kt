@@ -71,7 +71,9 @@ data class CalcParticipantState(
     val itemProvenance: CalcItemProvenance = CalcItemProvenance.MANUAL,
     /** True when an observed item ID was outside the exact H&S item domain. */
     val itemOutOfDomain: Boolean = false,
-    val unbound: CalcUnboundParticipant? = null
+    val unbound: CalcUnboundParticipant? = null,
+    /** Personality value of the party record [ivs] was parsed from, or null when there is no record. */
+    val recordPersonality: Long? = null
 ) {
     companion object {
         /**
@@ -399,7 +401,8 @@ object CalcInputPreparation {
                     partyHeldItemId = if (it.heldItemKnown) it.heldItem else null,
                     partyStatus = it.statusCondition
                 )
-            }
+            },
+            recordPersonality = parsed.takeIf { it.isValid && !it.isEmpty && !it.isEgg }?.pid
         )
     }
 

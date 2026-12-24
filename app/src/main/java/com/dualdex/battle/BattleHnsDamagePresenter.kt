@@ -355,6 +355,11 @@ object BattleHnsDamagePresenter {
     ): HnsMoveTypePresentation {
         val pack = GameDataPackRegistry.getForProfile(profile)
         val pinnedMove = pack.getMoveByName(moveInfo.name) ?: return HnsMoveTypePresentation(null)
+        // Without an authorized request the data-pack type of these moves is only a placeholder, so it
+        // must not decide a type, a type-based category or an effectiveness label.
+        if (request == null && com.dualdex.calculator.HnsPostBetaMoveAuthority.hasDynamicType(pinnedMove.id)) {
+            return HnsMoveTypePresentation(null)
+        }
         val moveOverride = request?.moveOverride
             ?: CalcDataOverrides.buildHnsMoveOverride(moveInfo.name, profile, rules)
             ?: return HnsMoveTypePresentation(null)

@@ -180,17 +180,21 @@ internal fun parseCalcResponseJson(
     }
 
     val sequence = parseRepeatedStrikeResult(resObj)
+    val hnsMoveId = if (request.typeSystem == "hns_2_0_5")
+        com.dualdex.pokemon.hns.HeartAndSoul205DataPack.getMoveByName(request.move.name)?.id else null
     if (HnsRepeatedStrikeAuthority.isFamily(request) && sequence == null)
         return DamageCalculationResponse(success = false, error = "Repeated-strike result missing or malformed")
     val semiPreview = request.typeSystem == "hns_2_0_5" &&
-        com.dualdex.pokemon.hns.HeartAndSoul205DataPack.getMoveByName(request.move.name)?.id in
-        com.dualdex.pokemon.hns.Hns205MoveEffects.semiInvulnerablePreviewMoveIds
+        hnsMoveId in com.dualdex.pokemon.hns.Hns205MoveEffects.semiInvulnerablePreviewMoveIds
     if (semiPreview && resObj.optString("damageScope") != CalcResultPresentation.DAMAGING_TURN_PREVIEW_SCOPE)
         return DamageCalculationResponse(success = false, error = "Damaging-turn preview scope missing or malformed")
     return DamageCalculationResponse(
         success = true,
-        damageScope = if (semiPreview)
-            CalcResultPresentation.DAMAGING_TURN_PREVIEW_SCOPE else null,
+        // A conditional move keeps its assumptions even if the engine omitted them.
+        damageScope = hnsMoveId?.let { id ->
+            resObj.optNullableString("damageScope")?.takeIf { it.isNotBlank() }
+                ?: HnsPostBetaMoveAuthority.damageScopeCaveat(id)
+        },
         repeatedStrike = sequence,
         minDamage = resObj.optInt("minDamage", 0),
         maxDamage = resObj.optInt("maxDamage", 0),

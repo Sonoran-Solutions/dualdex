@@ -8,6 +8,7 @@ import com.dualdex.calculator.buildCalcRequestJson
 import com.dualdex.calculator.parseCalcResponseJson
 import com.dualdex.calculator.census.HnsCalcCensusBaseline as Baseline
 import com.dualdex.pokemon.ParsedPokemon
+import com.dualdex.pokemon.PokemonType
 import com.dualdex.pokemon.hns.HeartAndSoul205DataPack
 import com.dualdex.pokemon.hns.Hns205ItemCatalogue
 import com.dualdex.pokemon.hns.HnsBattlerRuntimeState
@@ -59,6 +60,12 @@ class BattleHnsWave4PresentationTest {
         assertNull(result.second)
         assertEquals(DamageConfidence.UNAVAILABLE, result.first.confidence)
         assertTrue(CalcLimitation.HNS_MOVE_MECHANICS_NOT_MODELLED in result.first.limitations)
+    }
+
+    private fun assertNoType(shown: BattleHnsDamagePresentation) {
+        assertNull(shown.moveType)
+        assertNull(shown.effectiveness)
+        assertEquals(DataConfidence.UNAVAILABLE, shown.effectivenessConfidence)
     }
 
     private fun present(
@@ -115,11 +122,38 @@ class BattleHnsWave4PresentationTest {
         val (shown, sent) = present(237, complete)
         assertEquals("Dark", sent?.moveOverride?.type)
         assertShown(range(60), shown)
-        assertRefused(present(237, incomplete))
+        assertEquals(PokemonType.DARK, shown.moveType)
+        assertEquals(DataConfidence.VERIFIED, shown.effectivenessConfidence)
+        val refused = present(237, incomplete)
+        assertRefused(refused)
+        assertNoType(refused.first)
+        // Another Pokemon's IV record proves nothing about this battler.
+        present(237, mon(152, listOf(237, 0, 0, 0)).copy(pid = 256L)).let { assertRefused(it); assertNoType(it.first) }
         // Every other field is identical, so only ivsEvsKnown can invalidate the cached result.
         assertNotEquals(BattlePokemonPresentationKey.from(complete), BattlePokemonPresentationKey.from(incomplete))
         assertEquals(BattlePokemonPresentationKey.from(complete),
             BattlePokemonPresentationKey.from(mon(152, listOf(237, 0, 0, 0))))
+    }
+
+    @Test
+    fun `a refused dynamic-type move claims no type or effectiveness`() {
+        // Clear weather: the Normal type is proven, so it is shown with its effectiveness.
+        val clear = present(311, mon(152, listOf(311, 0, 0, 0))).first
+        assertEquals(DamageConfidence.ESTIMATE, clear.confidence)
+        assertEquals(PokemonType.NORMAL, clear.moveType)
+        assertEquals(DataConfidence.VERIFIED, clear.effectivenessConfidence)
+        val unread = present(311, mon(152, listOf(311, 0, 0, 0))) { it.copy(weatherReadable = false) }
+        assertNull(unread.second)
+        assertNoType(unread.first)
+        // Natural Gift with no berry.
+        val empty = present(363, mon(152, listOf(363, 0, 0, 0)))
+        assertNull(empty.second)
+        assertNoType(empty.first)
+        // A fixed type stays known when the same kind of refusal hides only the damage.
+        val fixed = present(216, mon(152, listOf(216, 0, 0, 0))).first
+        assertEquals(DamageConfidence.UNAVAILABLE, fixed.confidence)
+        assertEquals(PokemonType.NORMAL, fixed.moveType)
+        assertEquals(DataConfidence.VERIFIED, fixed.effectivenessConfidence)
     }
 
     @Test

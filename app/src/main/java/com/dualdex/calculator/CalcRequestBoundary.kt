@@ -128,6 +128,7 @@ object CalcRequestBoundary {
             trust = trust,
             request = prepared.request,
             liveReadHint = false,
+            attackerRecord = attacker,
             challengeSettings = challengeSettings,
             playerBattlerState = playerBattlerState,
             enemyBattlerState = enemyBattlerState,
@@ -574,7 +575,8 @@ object CalcRequestBoundary {
         playerBattlerState: com.dualdex.pokemon.hns.BattlerRuntimeObservation?,
         enemyBattlerState: com.dualdex.pokemon.hns.BattlerRuntimeObservation?,
         activeBattle: Boolean,
-        isExactVerified: Boolean
+        isExactVerified: Boolean,
+        attackerRecord: CalcParticipantState?
     ): CalcHnsLiveBattleState? {
         val battleContext = activeBattle || playerBattlerState != null || enemyBattlerState != null
         if (!battleContext) return null
@@ -855,6 +857,7 @@ object CalcRequestBoundary {
             defenderBeadsOfRuin = defenderRuntime?.takeIf { it.groupDVolatilesObserved }?.volatileBeadsOfRuin,
             defenderIsFirstTurn = defenderRuntime?.takeIf { it.firstTurnObserved }?.isFirstTurn,
             attackerFriendship = attackerRuntime?.friendship,
+            attackerIvs = recordIvs(attackerRecord, attackerRuntime),
             attackerSelectedMovePp = attackerRuntime?.let { HnsPostBetaMoveAuthority.selectedMovePp(it, request.move.name) },
             attackerSupremeOverlordCounter = attackerRuntime?.takeIf { it.supremeOverlordCounterObserved }?.supremeOverlordCounter,
             attackerNeutralizingGas = attackerRuntime?.takeIf { it.groupDVolatilesObserved }?.volatileNeutralizingGas,
@@ -1429,6 +1432,20 @@ object CalcRequestBoundary {
         return state
     }
 
+    /**
+     * The IVs of the party record that is this observed battler: same slot and same 32-bit
+     * personality, which `gBattleMons` copies from the party. Null when either cannot be shown.
+     */
+    private fun recordIvs(
+        record: CalcParticipantState?,
+        runtime: com.dualdex.pokemon.hns.HnsBattlerRuntimeState?
+    ): StatBlock? {
+        if (record == null || runtime == null || record.origin != CalcInputOrigin.LIVE_READ) return null
+        if (!slotMatches(record.partySlot, runtime) || !runtime.personalityObserved) return null
+        val personality = record.recordPersonality ?: return null
+        return record.ivs.takeIf { personality.toInt() == runtime.personality }
+    }
+
     /** `gBattleStruct->gimmick.activeGimmick[side][slot]`, or null when the slot-matched value was not read. */
     private fun authoritativeObservedGimmick(
         participantPartySlot: Int?,
@@ -1652,6 +1669,8 @@ object CalcRequestBoundary {
         trust: RuntimeRomTrust?,
         request: DamageCalculationRequest,
         liveReadHint: Boolean,
+        /** The attacker's parsed state; null for an already-assembled request, which proves no record. */
+        attackerRecord: CalcParticipantState? = null,
         challengeSettings: HnsChallengeSettingsSnapshot? = null,
         playerBattlerState: com.dualdex.pokemon.hns.BattlerRuntimeObservation? = null,
         enemyBattlerState: com.dualdex.pokemon.hns.BattlerRuntimeObservation? = null,
@@ -1948,7 +1967,8 @@ object CalcRequestBoundary {
                     playerBattlerState = playerBattlerState,
                     enemyBattlerState = enemyBattlerState,
                     activeBattle = activeBattle,
-                    isExactVerified = readIsTrusted
+                    isExactVerified = readIsTrusted,
+                    attackerRecord = attackerRecord
                 )
             } else {
                 null

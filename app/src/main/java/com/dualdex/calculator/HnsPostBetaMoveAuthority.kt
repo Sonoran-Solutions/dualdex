@@ -145,9 +145,10 @@ internal object HnsPostBetaMoveAuthority {
         PokemonType.PSYCHIC, PokemonType.ICE, PokemonType.DRAGON, PokemonType.DARK
     )
 
-    /** `sTrumpCardPowerTable`, indexed by the PP left after this use's deduction. */
     /** Trump Card has 5 base PP, and PP Max raises it to 8. */
     private const val TRUMP_CARD_MAX_PP = 8
+
+    /** `sTrumpCardPowerTable`, indexed by the PP left after this use's deduction. */
     private val TRUMP_CARD_POWER_TABLE = intArrayOf(200, 80, 60, 50, 40)
 
     private val postBetaCategories = setOf(
@@ -234,6 +235,10 @@ internal object HnsPostBetaMoveAuthority {
     fun isBoundaryPowerMove(moveId: Int?): Boolean =
         moveId == MOVE_RETURN || moveId == MOVE_FRUSTRATION || moveId == MOVE_TRUMP_CARD
 
+    /** Moves whose data-pack type is only a placeholder until [dynamicMoveType] resolves it. */
+    fun hasDynamicType(moveId: Int?): Boolean = moveId == HnsItemDependentMoveAuthority.MOVE_NATURAL_GIFT ||
+        moveId == MOVE_HIDDEN_POWER || moveId == MOVE_WEATHER_BALL || moveId == MOVE_RAGING_BULL
+
     /** [type] is null when a required live operand was not observed. */
     data class DynamicType(val type: PokemonType?)
 
@@ -246,8 +251,9 @@ internal object HnsPostBetaMoveAuthority {
             DynamicType(HnsItemDependentMoveAuthority.resolve(request, moveId)?.type)
         MOVE_HIDDEN_POWER -> DynamicType(
             // Transform copies the target's IVs into gBattleMons, which no reader observes.
-            request.attacker.ivs?.takeIf { request.hnsLiveBattleState?.attackerTransformed == false }
-                ?.let(::hiddenPowerType)
+            // QuickJS re-derives the type from the request's own IVs, so those must be the bound ones.
+            request.hnsLiveBattleState?.takeIf { it.attackerTransformed == false }?.attackerIvs
+                ?.takeIf { it == request.attacker.ivs }?.let(::hiddenPowerType)
         )
         MOVE_WEATHER_BALL -> DynamicType(weatherBallType(request))
         MOVE_RAGING_BULL -> request.hnsLiveBattleState?.attackerSpeciesId.let { species ->

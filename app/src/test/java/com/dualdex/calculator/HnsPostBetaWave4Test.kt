@@ -1,6 +1,7 @@
 package com.dualdex.calculator
 
 import com.dualdex.calculator.census.HnsCalcCensusBaseline as Baseline
+import com.dualdex.pokemon.ParsedPokemon
 import com.dualdex.pokemon.hns.*
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -75,6 +76,40 @@ class HnsPostBetaWave4Test {
 
     private fun json(outcome: CalcRequestOutcome): JSONObject =
         engine(ready(outcome).request).also { assertTrue(it.toString(), it.getBoolean("success")) }
+
+    /** A matching pair of observations and the parsed party record of the attacker, as the screens send them. */
+    private fun buildFromRecord(
+        move: String, ivs: Int?, pid: Long = 255L, partySlot: Int = 0, speed: Int? = ivs,
+        a: BattlerRuntimeObservation = observation(true)
+    ): CalcRequestOutcome {
+        val iv = ivs ?: 0
+        val record = ParsedPokemon(
+            isValid = true, isEmpty = false, pid = pid, tid = 1, sid = 2, nickname = "", otName = "", species = 68,
+            heldItem = 0, level = 50, nature = 0, natureName = "Hardy", isShiny = false, abilitySlot = 0, isEgg = false,
+            friendship = 0, experience = 1L, hpIv = speed ?: 0, attackIv = iv, defenseIv = iv, speedIv = speed ?: 0,
+            spAttackIv = iv, spDefenseIv = iv, hpEv = 0, attackEv = 0, defenseEv = 0, speedEv = 0, spAttackEv = 0,
+            spDefenseEv = 0, moves = intArrayOf(237, 0, 0, 0), pp = intArrayOf(15, 0, 0, 0), currentHp = 200,
+            maxHp = 200, attack = 140, defense = 100, speed = 100, spAttack = 140, spDefense = 100,
+            statusCondition = 0L, ivsEvsKnown = ivs != null)
+        return CalcRequestBoundary.build(
+            Baseline.profile, Baseline.trust,
+            attacker = CalcInputPreparation.fromParsed(record, "Machamp", boosts = CalcParticipantState.NONE,
+                effectiveAbility = EffectiveAbilityResolution.ObservedAbility("Insomnia", 15), partySlot = partySlot,
+                effectiveItem = EffectiveItemResolution.BattleEffective(0)),
+            defender = CalcParticipantState(species = "Blastoise", level = 50,
+                origin = CalcInputOrigin.LIVE_READ, partySlot = 1),
+            move = CalcMoveInput(move), field = CalcFieldInput(gameType = "Singles"),
+            challengeSettings = Baseline.challengeSettings, playerBattlerState = a,
+            enemyBattlerState = observation(false), activeBattle = true)
+    }
+
+    /** The production execution guard and response parser around the shipped bundle. */
+    private fun execute(
+        outcome: CalcRequestOutcome, verdict: CalcCapabilityVerdict = ready(outcome).verdict,
+        tamper: (JSONObject) -> Unit = {}
+    ): DamageCalculationResponse = CalcAuthorizedExecution.calculate(verdict) { request ->
+        parseCalcResponseJson(request, engine(request).also(tamper).toString())
+    }
 
     private fun engine(request: DamageCalculationRequest): JSONObject {
         val p = ProcessBuilder(
@@ -341,6 +376,78 @@ class HnsPostBetaWave4Test {
     }
 
     @Test
+    fun `preserved survival identities pass the production execution guard`() {
+        val sturdy = observation(false, ability = "Sturdy")
+        val storm = build("Storm Throw", d = sturdy)
+        val shown = execute(storm)
+        assertTrue(shown.error, shown.success)
+        assertEquals(96 to 114, shown.minDamage to shown.maxDamage)
+        assertEquals("Sturdy", shown.engineEcho?.defenderAbility)
+        val asleep = sturdy.copy(state = sturdy.state.copy(status1 = 2))
+        assertTrue(execute(build("Dream Eater", d = asleep)).success)
+        val sash = build("Knock Off", d = observation(false, itemId = item("Focus Sash")))
+        val sashed = execute(sash)
+        assertTrue(sashed.error, sashed.success)
+        assertTrue(execute(build("Knock Off",
+            d = observation(false, ability = "Sturdy", itemId = item("Focus Sash")))).success)
+        val tackle = build("Tackle", d = sturdy)
+        assertTrue(execute(tackle).success)
+
+        // An echo that contradicts the request sent is still refused, in every direction.
+        fun rejected(label: String, response: DamageCalculationResponse) {
+            assertFalse(label, response.success)
+            assertEquals(label, CalcAuthorizedExecution.ECHO_FAILURE, response.error)
+        }
+        for (echo in listOf("(other)", "Insomnia", "Shell Armor", JSONObject.NULL))
+            rejected("Storm Throw echoing $echo", execute(storm) { it.put("defenderAbility", echo) })
+        // The engine does not model the sash, so it is sent, and must come back, without a name.
+        assertNull(sashed.engineEcho?.defenderItem)
+        for (echo in listOf("Leftovers", "Focus Sash"))
+            rejected("Knock Off echoing $echo", execute(sash) { it.put("defenderItem", echo) })
+        rejected("incomplete echo", execute(storm) { it.remove("defenderAbility") })
+        rejected("neutralized Sturdy echoed", execute(tackle) { it.put("defenderAbility", "Sturdy") })
+        // Tackle does not read the foe's ability, so an unneutralized Sturdy is refused even when echoed.
+        val verdict = ready(tackle).verdict
+        val sent = checkNotNull(verdict.request)
+        rejected("identity the move does not read", execute(tackle, verdict.copy(
+            request = sent.copy(defender = sent.defender.copy(ability = "Sturdy", abilityId = 5)))))
+    }
+
+    @Test
+    fun `conditional moves keep their scope and report the calculated power and crit`() {
+        for (move in listOf("Future Sight", "Doom Desire", "Focus Punch", "Snore", "Dream Eater", "Sky Drop",
+            "Pursuit", "Sucker Punch", "First Impression", "Solar Beam", "Meteor Beam")) {
+            val outcome = build(move)
+            val id = checkNotNull(HeartAndSoul205DataPack.getMoveByName(move)).id
+            val scope = checkNotNull(HnsPostBetaMoveAuthority.damageScopeCaveat(id)) { move }
+            val shown = execute(outcome)
+            assertTrue("$move: ${shown.error}", shown.success)
+            assertEquals(move, scope, shown.damageScope)
+            assertEquals("$move without an engine scope", scope, execute(outcome) { it.remove("damageScope") }.damageScope)
+        }
+        assertNull(execute(build("Tackle")).damageScope)
+
+        val rain = { s: HnsBattlerRuntimeState -> s.copy(battleWeather = 1, weatherReadable = true) }
+        for ((label, power, outcome) in listOf(
+            Triple("Iron Ball Fling", 130, build("Fling", a = observation(true, itemId = item("Iron Ball")))),
+            Triple("Cheri Berry Natural Gift", 80, build("Natural Gift", a = observation(true, itemId = item("Cheri Berry")))),
+            Triple("Flying Gem Acrobatics", 110, build("Acrobatics", a = observation(true, itemId = item("Flying Gem")))),
+            Triple("Rain Weather Ball", 100, build("Weather Ball", a = observation(true, edit = rain), d = observation(false, edit = rain))),
+            Triple("Tackle", 40, build("Tackle"))
+        )) assertEquals(label, power, execute(outcome).movePower)
+
+        val armor = observation(false, ability = "Shell Armor")
+        for (checkbox in listOf(false, true)) {
+            assertEquals("guaranteed", " [Critical Hit!]",
+                CalcResultPresentation.criticalHitSuffix(ready(build("Storm Throw", isCrit = checkbox)).request))
+            assertEquals("blocked by armor", "",
+                CalcResultPresentation.criticalHitSuffix(ready(build("Storm Throw", d = armor, isCrit = checkbox)).request))
+        }
+        assertEquals(" [Critical Hit!]",
+            CalcResultPresentation.criticalHitSuffix(ready(build("Tackle", isCrit = true)).request))
+    }
+
+    @Test
     fun `Analytic never boosts Future Sight or waits for its turn order`() {
         val special = mapOf("Future Sight" to (oracle(120) to (83 to 98)),
             "Doom Desire" to (oracle(140, effectiveness = 0.5) to (48 to 57)))
@@ -358,17 +465,45 @@ class HnsPostBetaWave4Test {
     }
 
     @Test
-    fun `Hidden Power derives its type from observed IVs`() {
-        fun ivs(value: Int) = StatBlock(hp = value, atk = value, def = value, spa = value, spd = value, spe = value)
-        val dark = json(build("Hidden Power", ivs = ivs(31)))
+    fun `Hidden Power derives its type from the IVs of the matching party record`() {
+        val dark = json(buildFromRecord("Hidden Power", 31))
         assertEquals("Dark", dark.getString("moveType"))
         assertEquals(oracle(60), (0..15).map(dark.getJSONArray("damage")::getInt))
-        assertEquals("Fighting", json(build("Hidden Power", ivs = ivs(30))).getString("moveType"))
+        assertEquals("Fighting", json(buildFromRecord("Hidden Power", 30)).getString("moveType"))
         // 31/30/30/30 Spe 31/30: bits 1 + 8 = 9 -> 15 * 9 / 63 = 2 -> Poison.
-        assertEquals("Poison", json(build("Hidden Power",
-            ivs = StatBlock(hp = 31, atk = 30, def = 30, spa = 30, spd = 30, spe = 31))).getString("moveType"))
-        refused("unread IVs", build("Hidden Power"), CalcLimitation.HNS_MOVE_MECHANICS_NOT_MODELLED)
-        refused("transformed IVs", build("Hidden Power", ivs = ivs(31), a = observation(true) { it.copy(volatileTransformed = true) }))
+        assertEquals("Poison", json(buildFromRecord("Hidden Power", 30, speed = 31)).getString("moveType"))
+
+        val unmodelled = CalcLimitation.HNS_MOVE_MECHANICS_NOT_MODELLED
+        refused("unread IVs", buildFromRecord("Hidden Power", null), unmodelled)
+        refused("another Pokemon's record", buildFromRecord("Hidden Power", 31, pid = 256L), unmodelled)
+        // Only the high half of the personality differs.
+        refused("another Pokemon's high word", buildFromRecord("Hidden Power", 31, pid = 0x100FFL), unmodelled)
+        refused("another slot's record", buildFromRecord("Hidden Power", 31, partySlot = 2))
+        refused("unread personality", buildFromRecord("Hidden Power", 31,
+            a = observation(true) { it.copy(personalityObserved = false) }), unmodelled)
+        refused("transformed IVs", buildFromRecord("Hidden Power", 31,
+            a = observation(true) { it.copy(volatileTransformed = true) }), unmodelled)
+        // A personality above Int.MAX_VALUE is a negative word in the runtime tuple.
+        assertEquals("Dark", json(buildFromRecord("Hidden Power", 31, pid = 0xFFFFFFFFL,
+            a = observation(true) { it.copy(personality = -1) })).getString("moveType"))
+    }
+
+    @Test
+    fun `a caller's IVs never choose the Hidden Power type`() {
+        fun ivs(value: Int) = StatBlock(hp = value, atk = value, def = value, spa = value, spd = value, spe = value)
+        for (value in listOf(30, 31)) {
+            refused("assembled request with $value IVs", build("Hidden Power", ivs = ivs(value)),
+                CalcLimitation.HNS_MOVE_MECHANICS_NOT_MODELLED)
+            refused("fabricated live IVs", build("Hidden Power", ivs = ivs(value), craft = {
+                it.copy(hnsLiveBattleState = CalcHnsLiveBattleState(attackerIvs = ivs(value), attackerTransformed = false)) }),
+                CalcLimitation.HNS_MOVE_MECHANICS_NOT_MODELLED)
+        }
+        // Changing the IVs of an authorized request leaves the type unproven.
+        val request = ready(buildFromRecord("Hidden Power", 31)).request
+        val forged = request.copy(attacker = request.attacker.copy(ivs = ivs(30)))
+        assertNull(checkNotNull(HnsPostBetaMoveAuthority.dynamicMoveType(forged, 237)).type)
+        // No other move reads IVs, so an assembled request still works for those.
+        assertEquals(rolls(build("Tackle")), rolls(build("Tackle", ivs = ivs(30))))
     }
 
     @Test

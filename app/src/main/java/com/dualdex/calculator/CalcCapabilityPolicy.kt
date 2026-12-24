@@ -1872,7 +1872,7 @@ object CalcCapabilityPolicy {
         "focus_sash_defender_at_max_hp", "focus_band_random_survival", "turn_order_item_attacker_analytic"
     )
 
-    private fun isEngineInertCaveat(mechanic: IgnoredCalcMechanic): Boolean = when (mechanic) {
+    internal fun isEngineInertCaveat(mechanic: IgnoredCalcMechanic): Boolean = when (mechanic) {
         is IgnoredCalcMechanic.Ability -> mechanic.decision.rule
         is IgnoredCalcMechanic.Item -> mechanic.decision.rule
         is IgnoredCalcMechanic.Field -> null

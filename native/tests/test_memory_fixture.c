@@ -2432,6 +2432,72 @@ static void test_live_battler_snapshot_replay(void) {
     checks++;
 }
 
+/* Every gBattlerControllerFuncs / gBattleMainFunc state the touch controller acts on, for all seven
+ * vanilla and in-place Gen III layouts plus Heart & Soul, driven from each layout's own pointers. */
+static void test_battle_ui_transitions_all_touch_layouts(void) {
+    static const GbaGameId games[] = {
+        GAME_FIRERED, GAME_LEAFGREEN, GAME_EMERALD, GAME_RUBY, GAME_SAPPHIRE,
+        GAME_EMERALD_LEGACY, GAME_EMERALD_KAIZO, GAME_HEART_AND_SOUL,
+    };
+    for (unsigned g = 0; g < sizeof(games) / sizeof(games[0]); g++) {
+        const GameMemoryConfig* cfg = pokemon_get_game_config(games[g]);
+        CHECK(cfg != NULL && cfg->battler_controller_funcs_gba_address != 0);
+        FireRedRomReadCtx rom = {&fixture, true, 0u};
+        const uint32_t main_func = cfg->battle_main_func_gba_address - DUALDEX_GBA_IWRAM_BASE;
+        const uint32_t controller = cfg->battler_controller_funcs_gba_address - DUALDEX_GBA_IWRAM_BASE;
+
+        /* Trainer single, player at battler 0. */
+        memset(ewram, 0, sizeof(ewram));
+        memset(iwram, 0, sizeof(iwram));
+        iwram[(cfg->main_struct_gba_address - DUALDEX_GBA_IWRAM_BASE) + cfg->main_in_battle_byte_offset] =
+            (uint8_t)(1u << cfg->main_in_battle_bit);
+        put32(ewram + cfg->battle_type_flags_offset, 1u << 3);
+        ewram[cfg->battlers_count_offset] = 2;
+        for (uint8_t b = 0; b < 4; b++) {
+            ewram[cfg->battler_positions_offset + b] = b;
+            put16(ewram + cfg->battle_mons_offset + b * cfg->battle_mons_size, 25);
+        }
+        ewram[cfg->action_selection_cursor_gba_address - DUALDEX_GBA_EWRAM_BASE] = 2;
+        ewram[cfg->move_selection_cursor_gba_address - DUALDEX_GBA_EWRAM_BASE] = 1;
+
+        const struct { uint32_t main, handler, state; } steps[] = {
+            {cfg->action_selection_func_ptr, cfg->handle_input_choose_action_func_ptr, 1}, /* command menu */
+            {cfg->action_selection_func_ptr, 0x08000101u, 4},                              /* menu opening */
+            {cfg->action_selection_func_ptr, cfg->handle_input_choose_move_func_ptr, 2},   /* move menu */
+            {cfg->action_selection_func_ptr, cfg->controller_wait_for_string_func_ptr, 8}, /* refusal text */
+            {cfg->run_turn_actions_func_ptr, cfg->handle_input_choose_move_func_ptr, 7},   /* turn running */
+            {0x08000101u, cfg->handle_input_choose_action_func_ptr, 5},                    /* unproven phase */
+            {cfg->action_selection_func_ptr, cfg->handle_input_choose_action_func_ptr, 1}, /* next turn */
+        };
+        for (unsigned i = 0; i < sizeof(steps) / sizeof(steps[0]); i++) {
+            CHECK(steps[i].main != 0 && steps[i].handler != 0);
+            put32(iwram + main_func, steps[i].main);
+            put32(iwram + controller, steps[i].handler);
+            write_pair();
+            CHECK(memory_fixture_load(&fixture, regions, 2) == FIXTURE_OK);
+            const uint32_t ui = pokemon_read_battle_ui_gba(firered_rom_fixture_read, &rom,
+                memory_fixture_ewram(&fixture), sizeof(ewram), cfg);
+            CHECK((ui & 15u) == steps[i].state);
+            if (steps[i].state != 5) CHECK(((ui >> 16) & 7u) == 1u);
+            if (steps[i].state == 1 || steps[i].state == 2) {
+                CHECK(((ui >> 8) & 7u) == 3u && ((ui >> 12) & 7u) == 2u);
+            }
+        }
+
+        /* Doubles never reports a menu, even at the command menu and with the partner absent. */
+        put32(ewram + cfg->battle_type_flags_offset, (1u << 3) | 1u);
+        ewram[cfg->battlers_count_offset] = 4;
+        for (unsigned absent = 0; absent < 2; absent++) {
+            ewram[cfg->absent_battler_flags_offset] = (uint8_t)(absent << 2);
+            write_pair();
+            CHECK(memory_fixture_load(&fixture, regions, 2) == FIXTURE_OK);
+            CHECK(pokemon_read_battle_ui_gba(firered_rom_fixture_read, &rom,
+                memory_fixture_ewram(&fixture), sizeof(ewram), cfg) == (5u | (2u << 16)));
+        }
+        checks++;
+    }
+}
+
 int main(int argc, char** argv) {
     if (argc == 5 && strcmp(argv[1], "--replay") == 0) {
         GbaGameId game = strcmp(argv[2], "firered") == 0 ? GAME_FIRERED :
@@ -2460,7 +2526,7 @@ int main(int argc, char** argv) {
     CHECK(atexit(cleanup) == 0);
     regions[0] = (MemoryFixtureRegion){DUALDEX_GBA_EWRAM_BASE, ewram_path};
     regions[1] = (MemoryFixtureRegion){DUALDEX_GBA_IWRAM_BASE, iwram_path};
-    test_replay(); test_bad_content(); test_pointers(); test_loading(); test_unsupported(); test_pc_box_replay(); test_vanilla_battle_ui_and_lifecycle(); test_wave2_vanilla_inplace_replay(); test_wave2_expansion_replay(); test_unbound_battle_and_location_fixtures(); test_wave2_cfru_pack_fixtures(); test_cfru_live_battle_fixtures(); test_cfru_25box_pc_box_replay(); test_hns_pc_box_replay(); test_rowe_live_battle_ui_and_pc_box_fixtures(); test_live_battler_snapshot_replay();
+    test_replay(); test_bad_content(); test_pointers(); test_loading(); test_unsupported(); test_pc_box_replay(); test_vanilla_battle_ui_and_lifecycle(); test_battle_ui_transitions_all_touch_layouts(); test_wave2_vanilla_inplace_replay(); test_wave2_expansion_replay(); test_unbound_battle_and_location_fixtures(); test_wave2_cfru_pack_fixtures(); test_cfru_live_battle_fixtures(); test_cfru_25box_pc_box_replay(); test_hns_pc_box_replay(); test_rowe_live_battle_ui_and_pc_box_fixtures(); test_live_battler_snapshot_replay();
     printf("Memory fixture replay: %u replay/rejection cases passed (all synthetic, ROM-free).\n", checks);
     return 0;
 }

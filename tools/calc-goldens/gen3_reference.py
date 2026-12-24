@@ -105,6 +105,10 @@ MOVES = {
     "Hydro Pump": ("Water", 120, False),
     "Flamethrower": ("Fire", 95, False),
     "Thunderbolt": ("Electric", 95, False),
+    "Surf": ("Water", 95, True),
+    # MOVE_TARGET_FOES_AND_ALLY: hits everyone but is never halved.
+    "Earthquake": ("Ground", 100, False),
+    "Explosion": ("Normal", 250, False),
 }
 
 # Attack-type -> defender-type multipliers for the matchups the matrix uses.
@@ -120,6 +124,7 @@ TYPE_EFFECTIVENESS = {
     ("Water", "Normal"): 1.0,
     ("Fire", "Normal"): 1.0,
     ("Electric", "Normal"): 1.0,
+    ("Ground", "Normal"): 1.0,
 }
 
 
@@ -195,10 +200,45 @@ def _require_neutral_nature(participant: dict, role: str) -> None:
         )
 
 
+# ---------------------------------------------------------------------------
+# Badge stat boosts: `(110 * stat) / 100`, player's side only, after Huge/Pure Power and before held
+# items, abilities and stages. Badges 1 / 5 / 7 raise Attack / Defense / both special stats.
+#
+#   Emerald          pret/pokeemerald src/pokemon.c:3161-3168, :3407 (ShouldGetStatBadgeBoost)
+#   FireRed/LG       pret/pokefirered src/pokemon.c:2381, :2440-2447
+#   Ruby/Sapphire    pret/pokeruby src/calculate_base_damage.c:82-92, :146-149
+#
+# Ruby/Sapphire's macro additionally requires BATTLE_TYPE_TRAINER, so nothing is boosted against wild
+# Pokemon there. Badge 3 (Speed) is applied in the turn-order code instead, without that requirement
+# (pokeemerald src/battle_main.c:4641, pokefirered :3444, pokeruby :4631).
+# ---------------------------------------------------------------------------
+BADGE_TRAINER_ONLY = {
+    "vanilla_firered": False,
+    "vanilla_leafgreen": False,
+    "vanilla_emerald": False,
+    "vanilla_ruby": True,
+    "vanilla_sapphire": True,
+}
+BADGE_BITS = {"atk": 0, "spe": 2, "def": 4, "spa": 6, "spd": 6}
+
+
+def badge_boosted(stat: int) -> int:
+    return (110 * stat) // 100
+
+
+def badge_boosts_stat(game: str, badge_mask: int, stat: str, trainer_battle: bool) -> bool:
+    """Whether ``game`` boosts the player's ``stat`` in an ordinary wild or trainer battle."""
+    if not 0 <= badge_mask <= 0xFF:
+        raise ValueError(f"badge mask out of range: {badge_mask!r}")
+    if BADGE_TRAINER_ONLY[game] and not trainer_battle and stat != "spe":
+        return False
+    return bool((badge_mask >> BADGE_BITS[stat]) & 1)
+
+
 # Ability handling for the modelled vanilla Gen III subset. The names and the
 # constants come from the same decompilation (src/battle_util.c
 # CalcAttackStat / CalcDefenseStat and src/pokemon.c).
-def _attacker_stat(attacker, defender, move_type, is_physical, is_crit):
+def _attacker_stat(attacker, defender, move_type, is_physical, is_crit, badge_boost=False):
     stats = raw_stats(attacker["species"], attacker["level"],
                       attacker.get("ivs", {}), attacker.get("evs", {}))
     stat = stats["atk" if is_physical else "spa"]
@@ -208,6 +248,8 @@ def _attacker_stat(attacker, defender, move_type, is_physical, is_crit):
 
     if is_physical and ability in ("Huge Power", "Pure Power"):
         stat *= 2
+    if badge_boost:
+        stat = badge_boosted(stat)
     if item == "Choice Band" and is_physical:
         stat = floor(stat * 1.5)
     if defender.get("ability") == "Thick Fat" and move_type in ("Fire", "Ice"):
@@ -221,10 +263,12 @@ def _attacker_stat(attacker, defender, move_type, is_physical, is_crit):
     return stat, stats
 
 
-def _defender_stat(defender, is_physical, is_crit, move_name):
+def _defender_stat(defender, is_physical, is_crit, move_name, badge_boost=False):
     stats = raw_stats(defender["species"], defender["level"],
                       defender.get("ivs", {}), defender.get("evs", {}))
     stat = stats["def" if is_physical else "spd"]
+    if badge_boost:
+        stat = badge_boosted(stat)
     if is_physical and defender.get("ability") == "Marvel Scale" and defender.get("status"):
         stat = floor(stat * 1.5)
     if move_name in ("Explosion", "Self-Destruct"):
@@ -236,8 +280,12 @@ def _defender_stat(defender, is_physical, is_crit, move_name):
     return stat, stats
 
 
-def calculate(request: dict) -> dict:
+def calculate(request: dict, attacker_badge_boost: bool = False,
+              defender_badge_boost: bool = False) -> dict:
     """Compute the 16-roll Generation III damage vector for one request.
+
+    ``attacker_badge_boost`` / ``defender_badge_boost`` apply the badge step to the offensive /
+    defensive stat this move uses; see :func:`badge_boosts_stat` for when a game does that.
 
     ``request`` is the same shape ``buildCalcRequestJson`` sends the engine:
     attacker/defender carry species, level, optional ivs/evs/boosts/status/
@@ -264,8 +312,9 @@ def calculate(request: dict) -> dict:
     # types are floored separately (gen3.js applies type1 then type2).
     eff = type_multiplier(move_type, defender_types)
 
-    attack, _ = _attacker_stat(attacker, defender, move_type, is_physical, is_crit)
-    defense, _ = _defender_stat(defender, is_physical, is_crit, move_name)
+    attack, _ = _attacker_stat(attacker, defender, move_type, is_physical, is_crit,
+                               attacker_badge_boost)
+    defense, _ = _defender_stat(defender, is_physical, is_crit, move_name, defender_badge_boost)
 
     level = attacker["level"]
     base = floor(floor(floor((2 * level) / 5 + 2) * attack * base_power) / defense / 50)
@@ -411,24 +460,48 @@ def doubles_cartridge_rolls(request: dict, both_defenders_present: bool) -> dict
     if bool(move_input.get("isCrit")):
         raise ValueError("a critical hit skips the screen branch entirely (gCritMultiplier == 1)")
 
+    result = doubles_rolls(request, 2 if both_defenders_present else 1)
+    if not result["hasScreen"] and not result["isSpread"]:
+        raise ValueError(
+            "this Doubles request exercises neither a screen nor a spread move, so it has no "
+            "branch this function models; use calculate() for a plain Doubles request"
+        )
+    return result
+
+
+def doubles_rolls(request: dict, alive_defender_side_count: int) -> dict:
+    """The cartridge's roll vector for any modelled move in a Doubles battle.
+
+    ``alive_defender_side_count`` is ``CountAliveMonsInBattle(BATTLE_ALIVE_DEF_SIDE)``: 1 or 2.
+    Critical hits skip the screen but keep the spread reduction, and weather applies after both.
+    """
+    if alive_defender_side_count not in (1, 2):
+        raise ValueError(f"alive defender count must be 1 or 2, got {alive_defender_side_count!r}")
+    both_defenders_present = alive_defender_side_count == 2
+
+    attacker = request["attacker"]
+    defender = request["defender"]
+    move_input = request["move"]
+    field = request.get("field", {})
+    _require_neutral_nature(attacker, "attacker")
+    _require_neutral_nature(defender, "defender")
+    if field.get("gameType", "Singles") == "Singles":
+        raise ValueError("doubles_rolls models Doubles only")
+
     move_name = move_input["name"]
     move_type, base_power, spread = MOVES[move_name]
     category = category_for_type(move_type)
     is_physical = category == "Physical"
+    is_crit = bool(move_input.get("isCrit"))
 
     defender_side = field.get("defenderSide") or {}
     has_screen = bool(
         (is_physical and defender_side.get("isReflect"))
         or (not is_physical and defender_side.get("isLightScreen"))
     )
-    if not has_screen and not spread:
-        raise ValueError(
-            "this Doubles request exercises neither a screen nor a spread move, so it has no "
-            "branch this function models; use calculate() for a plain Doubles request"
-        )
 
-    attack, _ = _attacker_stat(attacker, defender, move_type, is_physical, False)
-    defense, _ = _defender_stat(defender, is_physical, False, move_name)
+    attack, _ = _attacker_stat(attacker, defender, move_type, is_physical, is_crit)
+    defense, _ = _defender_stat(defender, is_physical, is_crit, move_name)
     level = attacker["level"]
     pre_roll = floor(floor(floor((2 * level) / 5 + 2) * attack * base_power) / defense / 50)
 
@@ -438,7 +511,7 @@ def doubles_cartridge_rolls(request: dict, both_defenders_present: bool) -> dict
 
     # The screen, with the cartridge's operation order and branch condition.
     value = pre_roll
-    if has_screen:
+    if has_screen and not is_crit:
         if both_defenders_present:
             value = 2 * (value // 3)
         else:
@@ -448,10 +521,18 @@ def doubles_cartridge_rolls(request: dict, both_defenders_present: bool) -> dict
     # also only while both defending battlers are present.
     if spread and both_defenders_present:
         value = value // 2
+    reduced = value
 
     if is_physical:
         value = max(1, value)
+    weather = field.get("weather")
+    if (weather == "Sun" and move_type == "Fire") or (weather == "Rain" and move_type == "Water"):
+        value = 15 * value // 10
+    elif (weather == "Sun" and move_type == "Water") or (weather == "Rain" and move_type == "Fire"):
+        value = value // 2
     value += 2
+    if is_crit:
+        value *= 2
 
     if move_type in SPECIES_TYPES[attacker["species"]]:
         value = floor(value * 1.5)
@@ -460,7 +541,9 @@ def doubles_cartridge_rolls(request: dict, both_defenders_present: bool) -> dict
 
     damage = [max(1, floor(value * roll / 100)) for roll in range(85, 101)]
     operations = []
-    if has_screen:
+    if has_screen and is_crit:
+        operations.append("no screen (critical hit)")
+    elif has_screen:
         operations.append("2 * (damage / 3)" if both_defenders_present else "damage / 2")
     if spread:
         operations.append("damage / 2 (spread)" if both_defenders_present else "no reduction (single target)")
@@ -468,6 +551,7 @@ def doubles_cartridge_rolls(request: dict, both_defenders_present: bool) -> dict
         "damage": damage,
         "screenedPreRollDamage": value,
         "preRollDamage": pre_roll,
+        "reducedPreRollDamage": reduced,
         "screenOperation": "; ".join(operations),
         "hasScreen": has_screen,
         "isSpread": spread,

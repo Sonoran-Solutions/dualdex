@@ -266,7 +266,7 @@ class RomHackProfileTest {
           "playerPartyOffset": 33702532,
           "enemyPartyOffset": 33701932,
           "docsUrl": null,
-          "headerTitles": ["BPRE", "GHOSTGREY"],
+          "headerTitles": ["GHOSTGREY", "POKEMONGHOST"],
           "sha256Hashes": ["abcdef1234567890"],
           "customSpecies": {
             "500": { "name": "Lichtoise", "type1": "Water", "type2": "Ghost", "hp": 79, "atk": 63, "def": 100, "spa": 85, "spd": 105, "spe": 78 }
@@ -480,6 +480,47 @@ class RomHackProfileTest {
             )
         } else {
             assertNull("no calculator row, in particular not VANILLA_GEN3", capability)
+        }
+    }
+
+    @Test
+    fun bundledGhostGreyClaimsNoGameCodeAndIsNeverSelectedByOne() {
+        val profiles = loadBundledProfiles()
+        val ghostGrey = profiles.single { it.id == "ghost_grey" }
+        assertEquals(listOf("GHOSTGREY", "POKEMONGHOST"), ghostGrey.headerTitles)
+        assertTrue(ghostGrey.sha256Hashes.isEmpty())
+
+        for (order in listOf(profiles, listOf(ghostGrey) + (profiles - ghostGrey))) {
+            // Every FireRed-based hack ships as BPRE, so an unknown one must not become Ghost Grey.
+            for (title in listOf("POKEMON FIRE", "SOME HACK", "BPRE", "")) {
+                for (name in listOf("BPRE.gba", "rom.gba", "")) {
+                    val expanded = RomHackDetector.detectCompatibilityFromBytes(
+                        gbaHeader(title, "BPRE"), unknownSha, order, name, 2 * RomHackDetector.RETAIL_ROM_SIZE
+                    )
+                    assertNoVanillaTrust(expanded)
+                    assertNull("$title / $name", expanded.detectedProfile)
+
+                    val retailSize = RomHackDetector.detectCompatibilityFromBytes(
+                        gbaHeader(title, "BPRE"), unknownSha, order, name, RomHackDetector.RETAIL_ROM_SIZE
+                    )
+                    assertEquals("$title / $name", "vanilla_firered", retailSize.profile.id)
+                    assertEquals(RomCompatibilityStatus.RECOGNIZED_UNVERIFIED, retailSize.status)
+                    assertFalse(retailSize.mayReadLiveMemory)
+                }
+            }
+            // Its own names still identify it, without granting trust.
+            for ((title, name, method) in listOf(
+                Triple("GHOSTGREY", "", ProfileMatchMethod.HEADER_TITLE),
+                Triple("POKEMONGHOST", "", ProfileMatchMethod.HEADER_TITLE),
+                Triple("POKEMON FIRE", "Pokemon Ghost Grey v1.gba", ProfileMatchMethod.FILENAME_KEYWORD)
+            )) {
+                val named = RomHackDetector.detectCompatibilityFromBytes(
+                    gbaHeader(title, "BPRE"), unknownSha, order, name, RomHackDetector.RETAIL_ROM_SIZE
+                )
+                assertEquals("ghost_grey", named.profile.id)
+                assertEquals(method, named.matchMethod)
+                assertNoVanillaTrust(named)
+            }
         }
     }
 

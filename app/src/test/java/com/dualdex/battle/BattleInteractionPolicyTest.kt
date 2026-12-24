@@ -1,10 +1,13 @@
 package com.dualdex.battle
 
+import com.dualdex.romhack.ProfileLoader
 import com.dualdex.romhack.ProfileMatchMethod
+import com.dualdex.romhack.RomCompatibility
 import com.dualdex.romhack.RomHackProfile
 import com.dualdex.romhack.RuntimeRomTrust
 import org.junit.Assert.*
 import org.junit.Test
+import java.io.File
 
 class BattleInteractionPolicyTest {
 
@@ -54,7 +57,8 @@ class BattleInteractionPolicyTest {
         commandCursor: Int? = 1,
         moveCursor: Int? = null,
         partyCursor: Int? = null,
-        players: Int? = 1
+        players: Int? = 1,
+        hardcore: Boolean = false
     ) = BattleInteractionPolicy.evaluate(
         profile = profile,
         runtimeTrust = runtimeTrust,
@@ -64,7 +68,8 @@ class BattleInteractionPolicyTest {
         selectedActionIndex = commandCursor,
         selectedMoveIndex = moveCursor,
         selectedPartySlot = partyCursor,
-        playerBattlerCount = players
+        playerBattlerCount = players,
+        raHardcoreActive = hardcore
     )
 
     @Test
@@ -238,5 +243,72 @@ class BattleInteractionPolicyTest {
         assertTrue(stabilizer.update(BattlePresence.UNKNOWN))
         assertTrue(stabilizer.update(BattlePresence.NOT_OBSERVED))
         assertFalse(stabilizer.update(BattlePresence.NOT_OBSERVED))
+    }
+
+    // ---- the seven vanilla/in-place Gen III profiles and Heart & Soul, as shipped ----------------
+
+    private val bundledGames = listOf(
+        "vanilla_firered", "vanilla_leafgreen", "vanilla_emerald", "vanilla_ruby", "vanilla_sapphire",
+        "emerald_legacy", "emerald_kaizo", "heart_and_soul"
+    )
+
+    private fun bundled(id: String): RomHackProfile {
+        val file = generateSequence(File(System.getProperty("user.dir") ?: ".")) { it.parentFile }
+            .map { File(it, "app/src/main/assets/profiles/$id.json") }
+            .first { it.isFile }
+        return ProfileLoader.parseProfile(file.readText())
+    }
+
+    /** [base] as shipped, and with every reader and control flag promoted, so no flag hides a gap. */
+    private fun postures(base: RomHackProfile) = listOf(
+        base,
+        base.copy(
+            battleUiVerified = true, interactiveControlsVerified = true, commandCursorVerified = true,
+            moveCursorVerified = true, partyCursorVerified = true, moveSelectionVerified = true,
+            partySwitchVerified = true, partyActionMenuVerified = true
+        )
+    )
+
+    private fun evaluateBundled(profile: RomHackProfile, state: BattleUiState, players: Int?, hardcore: Boolean) =
+        profile.sha256Hashes.first().let { sha ->
+            evaluate(
+                profile, RuntimeRomTrust.from(RomCompatibility.verified(profile, sha), sha), state = state,
+                commandCursor = 0, moveCursor = 0, partyCursor = 0, players = players, hardcore = hardcore
+            )
+        }
+
+    @Test
+    fun hardcoreBlocksAllInputForEveryBundledGameAndState() {
+        for (id in bundledGames) for (profile in postures(bundled(id))) for (state in BattleUiState.values()) {
+            for (players in listOf(null, 0, 1, 2, 4)) {
+                val label = "$id $state players=$players"
+                val snapshot = evaluateBundled(profile, state, players, hardcore = true)
+                assertFalse(label, snapshot.capabilities.selectMove)
+                assertFalse(label, snapshot.capabilities.switchPokemon)
+                assertFalse(label, snapshot.capabilities.isInteractiveSupported)
+                assertFalse(label, snapshot.isInputAccepted)
+                assertFalse(label, snapshot.inputSafe)
+                assertTrue("$label keeps read-only state", snapshot.capabilities.readBattleState)
+                assertEquals(label, "Read-only: Blocked by RetroAchievements Hardcore mode.", snapshot.readOnlyReason)
+            }
+        }
+    }
+
+    @Test
+    fun everyBundledGameAcceptsInputOnlyInASingleBattleInteractiveMenu() {
+        val interactive = setOf(BattleUiState.COMMAND_MENU, BattleUiState.MOVE_MENU, BattleUiState.PARTY_MENU)
+        for (id in bundledGames) {
+            val (shipped, promoted) = postures(bundled(id))
+            for (state in BattleUiState.values()) for (players in listOf(null, 0, 1, 2, 4)) {
+                val label = "$id $state players=$players"
+                val full = evaluateBundled(promoted, state, players, hardcore = false)
+                assertEquals(label, state in interactive && players == 1, full.isInputAccepted)
+                assertEquals(label, players == 1, full.capabilities.isInteractiveSupported)
+                if (players != 1) assertNotNull(label, full.readOnlyReason)
+                // As shipped, a game only gains what its own evidence flags already claim.
+                val actual = evaluateBundled(shipped, state, players, hardcore = false)
+                if (actual.isInputAccepted) assertTrue(label, shipped.moveSelectionVerified && full.isInputAccepted)
+            }
+        }
     }
 }

@@ -1067,7 +1067,10 @@ class CompanionViewModel(
     private val nuzlockeQueueListener: (String, Long, Result<Unit>) -> Unit = ::onNuzlockeWriteFinished
 
     /** In-memory battle log of the active Nuzlocke run; guarded by [observationSessionLock]. */
-    private val battleChronicle = LiveBattleChronicleFeed()
+    private val battleChronicle = LiveBattleChronicleFeed { chronicleClock() }
+
+    /** Wall clock of the battle log; tests replace it to compare whole exports. */
+    internal var chronicleClock: () -> Long = System::currentTimeMillis
 
     /** Pending run-summary export; retained here so it survives activity recreation. */
     val chronicleExport = ChronicleExportTransfer()
@@ -1195,8 +1198,11 @@ class CompanionViewModel(
     fun reviveNuzlockeFallen(monKey: String) = mutateNuzlocke { it.reviveFallen(monKey) }
 
     fun resetNuzlockeRun() {
-        synchronized(observationSessionLock) { battleChronicle.clear() }
-        mutateNuzlocke { it.resetRun() }
+        // One critical section: a poll in between would log the old run's battle into the new run.
+        synchronized(observationSessionLock) {
+            battleChronicle.clear()
+            mutateNuzlocke { it.resetRun() }
+        }
     }
 
     /** One consistent view of the active run for the run-summary export; `null` without a run. */
@@ -1849,12 +1855,14 @@ class CompanionViewModel(
             ?.filterNotNull()
             ?.filter { !it.isEmpty && it.isValid }
             ?.takeIf { it.isNotEmpty() }
+        var partyGone = false
         if (!freshParty.isNullOrEmpty()) {
             playerPartyStabilizer.onValidRead()
             if (freshParty != _playerParty.value) {
                 _playerParty.value = freshParty
             }
         } else if (playerPartyStabilizer.onInvalidRead() == LiveObservationDecision.CLEAR) {
+            partyGone = playerPartyRaw?.all { it == null || it.isEmpty } == true
             // Player party previously kept stale members here; sustained invalid reads must clear it.
             if (_playerParty.value.isNotEmpty()) {
                 _playerParty.value = emptyList()
@@ -1899,6 +1907,7 @@ class CompanionViewModel(
         }
         _battlePresence.value = presence
         val inBattle = battlePresenceStabilizer.update(presence)
+        var freshUiState = com.dualdex.battle.BattleUiState.UNKNOWN
         if (inBattle != _isInBattle.value) {
             updateCoverageBattlePresence(inBattle)
         }
@@ -1938,7 +1947,10 @@ class CompanionViewModel(
             val eStages = coreCoordinator.readBattleStatStages(gameId, 1)
             _enemyStatStages.value = com.dualdex.battle.StatStages.fromRawArray(eStages)
 
-            readBattleUiSnapshot()?.let { _battleUiSnapshot.value = it }
+            readBattleUiSnapshot()?.let {
+                _battleUiSnapshot.value = it
+                freshUiState = it.state
+            }
             val loadedSha = _activeRomIdentity.value?.sha256
             _vanillaIsWildBattle.value = if (loadedSha != null && isVanillaGen3Verified(_activeProfile.value, _runtimeRomTrust.value)) {
                 vanillaWildBattleProvider?.invoke(gameId, loadedSha) ?: false
@@ -2068,9 +2080,25 @@ class CompanionViewModel(
             if (changed) {
                 publishAndEnqueueNuzlockeLocked(tracker.state)
             }
-            battleChronicle.onTick(
-                chronicleObservation(gameId, inBattle, presence, freshParty, battleKind, pack)
-            )
+            if (partyGone && !inBattle && presence == com.dualdex.battle.BattlePresence.NOT_OBSERVED) {
+                // No battle and, for several reads in a row, no party at all: the game is back at the
+                // title screen (soft reset, credits), where no save is loaded.
+                battleChronicle.interrupt(SnapshotInvalidationReason.TITLE_TRANSITION)
+            } else {
+                battleChronicle.onTick(
+                    chronicleObservation(
+                        gameId = gameId,
+                        inBattle = inBattle,
+                        presence = presence,
+                        freshParty = freshParty,
+                        // The published flows keep their last value through a failed read; the log must not.
+                        freshEnemyParty = _enemyParty.value.takeIf { enemyPartyRaw != null },
+                        freshAreaName = _resolvedLocation.value?.name?.takeIf { loc?.isValid == true },
+                        freshUiState = freshUiState,
+                        pack = pack
+                    )
+                )
+            }
         } else {
             battleChronicle.interrupt(SnapshotInvalidationReason.PROVIDER_DISCONNECT)
         }
@@ -2103,7 +2131,9 @@ class CompanionViewModel(
         inBattle: Boolean,
         presence: com.dualdex.battle.BattlePresence,
         freshParty: List<ParsedPokemon>?,
-        battleKind: NuzlockeBattleKind,
+        freshEnemyParty: List<ParsedPokemon?>?,
+        freshAreaName: String?,
+        freshUiState: com.dualdex.battle.BattleUiState,
         pack: com.dualdex.pokemon.GameDataPack
     ): LiveBattleObservation {
         val doubles = _hnsBattlers.value.firstNotNullOfOrNull { it.state.doubles }
@@ -2115,18 +2145,14 @@ class CompanionViewModel(
             inBattle = inBattle,
             outOfBattleConfirmed = presence == com.dualdex.battle.BattlePresence.NOT_OBSERVED,
             party = freshParty,
-            enemyParty = _enemyParty.value,
+            enemyParty = freshEnemyParty,
             playerSlots = if (doubles != null) doublesSlots(0) else listOf(_activePlayerBattlerIndex.value.takeIf { it >= 0 }),
             foeSlots = if (doubles != null) doublesSlots(1) else listOf(_activeEnemyMemberIndex.value.takeIf { it >= 0 }),
             playerStages = _playerStatStages.value,
             foeStages = _enemyStatStages.value,
-            battleKind = if (battleKind == NuzlockeBattleKind.UNKNOWN && _vanillaIsWildBattle.value) {
-                NuzlockeBattleKind.WILD_SINGLE
-            } else {
-                battleKind
-            },
-            areaName = _resolvedLocation.value?.name,
-            uiState = _battleUiSnapshot.value.state,
+            battleKind = publicBattleKind(gameId, inBattle),
+            areaName = freshAreaName,
+            uiState = freshUiState,
             field = if (gameId == HNS_GAME_ID) {
                 LiveChronicleField.hns(_playerBattlerState.value, _enemyBattlerState.value)
             } else {
@@ -2135,6 +2161,24 @@ class CompanionViewModel(
             rulesetId = _activeProfile.value.id,
             speciesName = { pack.resolveSpeciesByRomSpeciesId(it).name }
         )
+    }
+
+    /**
+     * The battle type as the player can see it, for the exported chronicle. Unlike
+     * [inferNuzlockeBattleKind] it never looks at the enemy party, whose size gives away unseen
+     * reserves: without a verified battle-type flag the answer is `UNKNOWN`.
+     */
+    private fun publicBattleKind(gameId: Int, inBattle: Boolean): NuzlockeBattleKind {
+        val enemy = _activeEnemyResolution.value
+        return when {
+            !inBattle || !_runtimeRomTrust.value.mayReadBattleState -> NuzlockeBattleKind.UNKNOWN
+            enemy.state == com.dualdex.battle.ActiveEnemyState.AMBIGUOUS || enemy.opponentBattlers > 1 ->
+                NuzlockeBattleKind.DOUBLES
+            // Flags only count while an opponent is on the field; they are reset around a battle.
+            enemy.state != com.dualdex.battle.ActiveEnemyState.SLOT -> NuzlockeBattleKind.UNKNOWN
+            _vanillaIsWildBattle.value -> NuzlockeBattleKind.WILD_SINGLE
+            else -> readVerifiedSingleBattleKind(gameId, _runtimeRomTrust.value.activeRomSha256)
+        }
     }
 
     private fun inferNuzlockeBattleKind(

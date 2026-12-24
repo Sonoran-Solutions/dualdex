@@ -211,24 +211,23 @@ object ChronicleExporter {
      * @throws ChronicleSizeException if the run itself does not fit even without battles.
      */
     fun toJson(report: RunChronicleReport): String {
-        val battleSizes = report.battles.map { utf8Size(ChronicleJsonWriter.write(battleJson(it))) + 1 }
-        // An upper bound on the shell: with every battle dropped the counter is at its widest.
+        fun droppedCount(kept: Int) = report.truncatedBattlesCount + report.battles.size - kept
+        // Everything except the battles and the digits of the counter, which depend on the cut.
         val shell = utf8Size(
-            ChronicleJsonWriter.write(
-                reportJson(report.copy(battles = emptyList(), truncatedBattlesCount = Int.MAX_VALUE))
-            )
-        )
+            ChronicleJsonWriter.write(reportJson(report.copy(battles = emptyList(), truncatedBattlesCount = 0)))
+        ) - 1
         var kept = 0
-        var used = shell
-        for (size in battleSizes.asReversed()) {
-            if (used + size > MAX_EXPORT_BYTES) break
-            used += size
+        var battleBytes = 0
+        for (battle in report.battles.asReversed()) {
+            val comma = if (kept > 0) 1 else 0
+            val grown = battleBytes + comma + utf8Size(ChronicleJsonWriter.write(battleJson(battle)))
+            if (shell + droppedCount(kept + 1).toString().length + grown > MAX_EXPORT_BYTES) break
+            battleBytes = grown
             kept++
         }
-        val dropped = report.battles.size - kept
         val fitted = report.copy(
             battles = report.battles.takeLast(kept),
-            truncatedBattlesCount = report.truncatedBattlesCount + dropped
+            truncatedBattlesCount = droppedCount(kept)
         )
         return ChronicleJsonWriter.write(reportJson(fitted)).also(::encodeBounded)
     }

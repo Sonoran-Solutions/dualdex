@@ -1,5 +1,6 @@
 package com.dualdex.chronicle
 
+import com.dualdex.chronicle.ChronicleExportTransfer.RequestResult
 import com.dualdex.nuzlocke.EncounterOutcome
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -141,6 +142,36 @@ class ChronicleExporterTest {
     }
 
     @Test
+    fun jsonThatFitsTheCapExactlyKeepsEveryBattle() {
+        val battles = 20
+        val perBattle = MAX_EVENTS_PER_BATTLE - 1
+        /** Lengthens one-letter species names by [extra] ASCII bytes in total. */
+        fun padded(extra: Int): RunChronicleReport {
+            var left = extra
+            val sessions = (1..battles).map { number ->
+                BattleChronicleSession(number, 1L, null, listOf(fullBattle.start) + List(perBattle) {
+                    val more = minOf(left, ChronicleTextSanitizer.MAX_FIELD_CODE_POINTS - 1)
+                    left -= more
+                    BattleChronicleEvent.StatusChanged(it, ChronicleSide.FOE, "Z".repeat(1 + more), "None", "Burn")
+                })
+            }
+            assertEquals("fixture cannot hold the padding", 0, left)
+            return report.copy(battles = sessions, truncatedBattlesCount = 0)
+        }
+        val room = MAX_EXPORT_BYTES - bytes(ChronicleExporter.toJson(padded(0)))
+
+        val exact = ChronicleExporter.toJson(padded(room))
+        assertEquals(MAX_EXPORT_BYTES, bytes(exact))
+        assertEquals(padded(room), parseChronicleJson(exact))
+
+        val over = ChronicleExporter.toJson(padded(room + 1))
+        assertTrue(bytes(over) <= MAX_EXPORT_BYTES)
+        val parsed = parseChronicleJson(over)
+        assertEquals((2..battles).toList(), parsed.battles.map { it.battleNumber })
+        assertEquals(1, parsed.truncatedBattlesCount)
+    }
+
+    @Test
     fun jsonRefusesARunThatCannotFitAtAll() {
         val huge = report.copy(encounters = List(6_000) { report.encounters[0].copy(areaName = "A".repeat(60)) })
         assertThrows(ChronicleSizeException::class.java) { ChronicleExporter.toJson(huge) }
@@ -257,12 +288,14 @@ class ChronicleExporterTest {
     @Test
     fun pendingExportSurvivesActivityRecreationAndIsUsedOnce() {
         val transfer = ChronicleExportTransfer()
-        assertFalse("no activity attached", transfer.request(ChronicleExportFormat.JSON, "run.json", "x"))
+        assertEquals(
+            "no activity attached", RequestResult.UNAVAILABLE, transfer.request(ChronicleExportFormat.JSON, "run.json", "x")
+        )
         assertNull(transfer.take(ChronicleExportFormat.JSON))
 
         var launched: String? = null
         transfer.launchPicker = { format, name -> launched = "$format $name" }
-        assertTrue(transfer.request(ChronicleExportFormat.JSON, "run.json", "payload"))
+        assertEquals(RequestResult.LAUNCHED, transfer.request(ChronicleExportFormat.JSON, "run.json", "payload"))
         assertEquals("JSON run.json", launched)
 
         transfer.launchPicker = null // the old activity is destroyed while the picker is open
@@ -278,8 +311,37 @@ class ChronicleExporterTest {
         assertFalse(ChronicleExportTransfer.write(pending) { throw IOException("full") })
 
         transfer.launchPicker = { _, _ -> throw IllegalStateException("no picker") }
-        assertFalse(transfer.request(ChronicleExportFormat.JSON, "run.json", "x"))
+        assertEquals(RequestResult.UNAVAILABLE, transfer.request(ChronicleExportFormat.JSON, "run.json", "x"))
         assertNull(transfer.take(ChronicleExportFormat.JSON))
+    }
+
+    @Test
+    fun overlappingExportIsRefusedAndTheFirstOneSurvives() {
+        val transfer = ChronicleExportTransfer()
+        val launched = mutableListOf<String>()
+        transfer.launchPicker = { _, name -> launched += name }
+        assertEquals(RequestResult.LAUNCHED, transfer.request(ChronicleExportFormat.JSON, "first.json", "first"))
+        // Neither the same format nor another one may replace the content the open picker is for.
+        assertEquals(RequestResult.BUSY, transfer.request(ChronicleExportFormat.JSON, "second.json", "second"))
+        assertEquals(RequestResult.BUSY, transfer.request(ChronicleExportFormat.MARKDOWN, "second.md", "second"))
+        assertEquals(listOf("first.json"), launched)
+        assertEquals("first", transfer.take(ChronicleExportFormat.JSON)?.content)
+
+        // Once the picker has answered, even with a cancellation, the next export may start.
+        assertEquals(RequestResult.LAUNCHED, transfer.request(ChronicleExportFormat.MARKDOWN, "third.md", "third"))
+        assertEquals("third", transfer.take(ChronicleExportFormat.MARKDOWN)?.content)
+    }
+
+    @Test
+    fun aSecondRequestThatCouldNotLaunchKeepsTheFirstExport() {
+        val transfer = ChronicleExportTransfer()
+        transfer.launchPicker = { _, _ -> }
+        assertEquals(RequestResult.LAUNCHED, transfer.request(ChronicleExportFormat.JSON, "first.json", "first"))
+        transfer.launchPicker = { _, _ -> throw IllegalStateException("no picker") }
+        assertEquals(RequestResult.BUSY, transfer.request(ChronicleExportFormat.JSON, "second.json", "second"))
+        transfer.launchPicker = null
+        assertEquals(RequestResult.BUSY, transfer.request(ChronicleExportFormat.JSON, "second.json", "second"))
+        assertEquals("first", transfer.take(ChronicleExportFormat.JSON)?.content)
     }
 
     // ---- Atomic file writer ---------------------------------------------------------------------
@@ -296,6 +358,16 @@ class ChronicleExporterTest {
         ChronicleFileWriter.writeAtomically(dir, "run.json", "two é")
         assertEquals("two é", dir.resolve("run.json").toFile().readText())
         assertEquals(listOf("run.json"), names())
+    }
+
+    @Test
+    fun directorySyncUsesTheOpenHandleInsteadOfTheOriginalPath() {
+        val moved = temp.root.toPath().resolve("moved")
+        ChronicleFileWriter.writeAtomically(
+            dir, "run.json", "new", ChronicleFileWriter.Hooks(afterCommit = { Files.move(dir, moved) })
+        )
+        assertEquals("new", moved.resolve("run.json").toFile().readText())
+        assertFalse(Files.exists(dir, LinkOption.NOFOLLOW_LINKS))
     }
 
     @Test

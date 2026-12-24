@@ -10,6 +10,14 @@ import java.io.OutputStream
  * in `onDestroy`. Main thread only, except [write].
  */
 class ChronicleExportTransfer {
+    enum class RequestResult {
+        LAUNCHED,
+
+        /** An earlier export is still waiting for its picker; that one is left untouched. */
+        BUSY,
+        UNAVAILABLE
+    }
+
     data class Pending(val format: ChronicleExportFormat, val content: String)
 
     /** Opens the picker for a format and suggested file name. */
@@ -17,17 +25,18 @@ class ChronicleExportTransfer {
 
     private var pending: Pending? = null
 
-    /** Opens the picker for [content]; returns `false` and keeps nothing if that is impossible. */
-    fun request(format: ChronicleExportFormat, fileName: String, content: String): Boolean {
-        val launch = launchPicker ?: return false
+    /** Opens the picker for [content]. Keeps [content] only if the result is [RequestResult.LAUNCHED]. */
+    fun request(format: ChronicleExportFormat, fileName: String, content: String): RequestResult {
+        if (pending != null) return RequestResult.BUSY
+        val launch = launchPicker ?: return RequestResult.UNAVAILABLE
         pending = Pending(format, content)
         return try {
             launch(format, fileName)
-            true
+            RequestResult.LAUNCHED
         } catch (_: RuntimeException) {
             // E.g. ActivityNotFoundException: no document provider on this device.
             pending = null
-            false
+            RequestResult.UNAVAILABLE
         }
     }
 

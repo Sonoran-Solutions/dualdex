@@ -170,6 +170,57 @@ class NuzlockeChronicleBuilderTest {
     }
 
     @Test
+    fun namesCannotBecomeLinksInMarkdownViewers() {
+        val hostile = listOf(
+            "https://evil.example", "HTTP://evil.example", "ftp://evil.example", "www.evil.example",
+            "WWW.evil.example", "user@evil.example", "mailto:user@evil.example",
+            // Invisible characters are removed first, so they cannot hide the pattern.
+            "https:\u200B//evil.example", "www\u2060.evil.example"
+        )
+        val report = NuzlockeChronicleBuilder.build(
+            run = NuzlockeRunState(
+                sha,
+                encounters = hostile.mapIndexed { i, text -> encounter("0:$i", text, EncounterOutcome.CAUGHT, 1L) }.toMap(),
+                fallen = hostile.mapIndexed { i, text -> fallen("k$i", text, 1L, text) }.toMap()
+            ),
+            party = hostile.take(6).mapIndexed { i, text -> partyMon(25, pid = i + 1L, nickname = text) },
+            profileTitle = "www.evil.example",
+            speciesName = ::name
+        )
+        val markdown = ChronicleExporter.toMarkdown(report)
+        // Everything a GFM autolink can start from. Escaped or encoded forms would still be linked.
+        val autolink = Regex("""\\?:\\?/\\?/|www\\?\.|@|&#|&[a-z]+;""", RegexOption.IGNORE_CASE)
+        assertNull(autolink.find(markdown)?.value)
+        for (visible in listOf("https：//evil.example", "www．evil.example", "WWW．evil.example", "user＠evil.example")) {
+            assertTrue("missing $visible", visible in markdown)
+        }
+        // Ordinary names keep their punctuation, and JSON keeps the text as it is.
+        for (plain in listOf("Type: Null", "Mr. Mime", "Route 1.5", "Farfetch'd")) {
+            assertEquals(plain, ChronicleTextSanitizer.escapeMarkdown(plain))
+        }
+        assertTrue("\"https://evil.example\"" in ChronicleExporter.toJson(report))
+    }
+
+    @Test
+    fun everyInvisibleCharacterIsRemoved() {
+        val invisible = listOf(
+            0x00AD, 0x034F, 0x061C, 0x115F, 0x180E, 0x200B, 0x200C, 0x200D, 0x200E, 0x202E, 0x2060, 0x2063,
+            0x2066, 0x206F, 0x2800, 0x3164, 0xFE0F, 0xFEFF, 0xFFA0, 0xFFF9, 0x1D173, 0xE0001, 0xE0041
+        )
+        for (codePoint in invisible) {
+            val char = String(Character.toChars(codePoint))
+            assertEquals("U+%04X".format(codePoint), "ab", ChronicleTextSanitizer.singleLine("a${char}b"))
+            assertEquals("U+%04X".format(codePoint), "x", ChronicleTextSanitizer.singleLine(char, "x"))
+        }
+        // The whole Format category, not only the listed ones.
+        for (codePoint in 0..Character.MAX_CODE_POINT) {
+            if (Character.getType(codePoint).toByte() != Character.FORMAT) continue
+            assertEquals("ab", ChronicleTextSanitizer.singleLine("a" + String(Character.toChars(codePoint)) + "b"))
+        }
+        assertEquals("Flabébé ♀ ピカ 🐉", ChronicleTextSanitizer.singleLine("Flabébé ♀ ピカ 🐉"))
+    }
+
+    @Test
     fun sanitizerIsIdempotentAndBounded() {
         for (raw in listOf("  a \t\n b  ", "é".repeat(200), "🐉".repeat(100), "a\uD800b", "\uFEFF\u200B", "x".repeat(63) + " yz")) {
             val once = ChronicleTextSanitizer.singleLine(raw, "fallback")

@@ -10,6 +10,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import com.dualdex.chronicle.ChronicleExportFormat
+import com.dualdex.chronicle.ChronicleExportTransfer
 import com.dualdex.chronicle.ChronicleExporter
 import com.dualdex.chronicle.ChronicleRunStatus
 import com.dualdex.chronicle.ChronicleSizeException
@@ -84,8 +85,12 @@ internal object ChronicleExportDialog {
             addAction(DualDexComponents.secondaryButton(context, label) {
                 render(context, report, format) { text ->
                     val fileName = ChronicleExporter.suggestedFileName(report, format)
-                    if (!viewModel.chronicleExport.request(format, fileName, text)) {
-                        toast(context, "No file picker is available on this device.")
+                    when (viewModel.chronicleExport.request(format, fileName, text)) {
+                        ChronicleExportTransfer.RequestResult.LAUNCHED -> Unit
+                        ChronicleExportTransfer.RequestResult.BUSY ->
+                            toast(context, "Another export is still open. Finish or cancel it first.")
+                        ChronicleExportTransfer.RequestResult.UNAVAILABLE ->
+                            toast(context, "No file picker is available on this device.")
                     }
                 }
             })

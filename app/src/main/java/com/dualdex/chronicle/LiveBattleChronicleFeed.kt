@@ -68,17 +68,19 @@ data class LiveChronicleField(
 }
 
 /**
- * One poll tick of verified live memory.
+ * One poll tick of verified live memory. Every value must have been read on this very tick: a failed
+ * read is `null` (or `UNKNOWN`), never the last known value, which would be logged as confirmed.
  *
  * @property outOfBattleConfirmed the game positively reported "no battle" on this tick.
- * @property party this tick's party, or `null` when the read failed.
  * @property playerSlots party slot per field position; `null` while it cannot be resolved.
+ * @property battleKind from the game's battle-type flags or the battlers on the field only. It is
+ *   exported, so it must never depend on how many Pokémon the foe has in reserve.
  */
 data class LiveBattleObservation(
     val inBattle: Boolean,
     val outOfBattleConfirmed: Boolean,
     val party: List<ParsedPokemon>?,
-    val enemyParty: List<ParsedPokemon?>,
+    val enemyParty: List<ParsedPokemon?>?,
     val playerSlots: List<Int?>,
     val foeSlots: List<Int?>,
     val playerStages: StatStages? = null,
@@ -105,6 +107,9 @@ class LiveBattleChronicleFeed(private val clockMs: () -> Long = System::currentT
         val keysAtStart: Set<String>? = partyAtStart?.map(::monIdentityKey)?.toSet()
         val partyWasFull = partyAtStart == null || partyAtStart.size >= PARTY_SIZE
         var kind = NuzlockeBattleKind.UNKNOWN
+        var doubles = false
+        /** Set once the game has left this battle, even while its outcome cannot be read yet. */
+        var exitedAtMs: Long? = null
         val lastPlayerSlots = HashMap<Int, Int>()
         val lastFoeSlots = HashMap<Int, Int>()
         var foes: Map<Int, ParsedPokemon> = emptyMap()
@@ -137,8 +142,8 @@ class LiveBattleChronicleFeed(private val clockMs: () -> Long = System::currentT
     /** Closes a running battle whose observation broke off. Idempotent and cheap when idle. */
     fun interrupt(reason: SnapshotInvalidationReason) {
         sawOutOfBattle = false
-        if (battle == null) return
-        recorder.invalidate(reason, clockMs())
+        val interrupted = battle ?: return
+        recorder.invalidate(reason, interrupted.exitedAtMs ?: clockMs())
         startSession()
     }
 
@@ -148,25 +153,36 @@ class LiveBattleChronicleFeed(private val clockMs: () -> Long = System::currentT
 
     fun onTick(tick: LiveBattleObservation) {
         if (!tick.inBattle) {
-            // A catch or a wipe can only be told from a fresh party read, so wait for one.
-            if (battle != null && tick.party != null) endBattle(tick.party)
+            battle?.let { ended ->
+                ended.exitedAtMs = ended.exitedAtMs ?: clockMs()
+                // A catch or a wipe can only be told from a fresh party read, so wait for one.
+                if (tick.party != null) endBattle(ended, outcomeOf(ended, tick.party))
+            }
             if (tick.outOfBattleConfirmed) sawOutOfBattle = true
             return
         }
+        // The next battle began before that read arrived: the two must not be merged.
+        battle?.takeIf { it.exitedAtMs != null }?.let { endBattle(it, ChronicleBattleOutcome.INTERRUPTED) }
         val current = battle ?: LiveBattle(tick.party, turnsObservable = sawOutOfBattle).also { battle = it }
         sawOutOfBattle = false
         if (tick.battleKind != NuzlockeBattleKind.UNKNOWN) current.kind = tick.battleKind
+        // Sticky: a double battle stays one when only a single battler per side is left.
+        current.doubles = current.doubles || maxOf(tick.playerSlots.size, tick.foeSlots.size) > 1 ||
+            tick.battleKind == NuzlockeBattleKind.DOUBLES || tick.battleKind == NuzlockeBattleKind.MULTI_OR_PARTNER
         advanceTurn(current, tick.uiState)
 
         val party = tick.party ?: return
         current.partyWiped = isWiped(party)
         val playerSlots = resolveSlots(tick.playerSlots, current.lastPlayerSlots, party)
-        val foeSlots = resolveSlots(tick.foeSlots, current.lastFoeSlots, tick.enemyParty)
+        val enemyParty = tick.enemyParty.orEmpty()
+        val foeSlots = resolveSlots(tick.foeSlots, current.lastFoeSlots, enemyParty)
         val players = battlers(playerSlots, party)
-        val foes = battlers(foeSlots, tick.enemyParty)
+        val foes = battlers(foeSlots, enemyParty)
         if (foes.isNotEmpty()) current.foes = foes
 
-        val doubles = maxOf(tick.playerSlots.size, tick.foeSlots.size) > 1
+        // The stage reader describes the single battler of a side, so it says nothing in doubles.
+        val playerStages = tick.playerStages.takeUnless { current.doubles }
+        val foeStages = tick.foeStages.takeUnless { current.doubles }
         recorder.observe(
             VersionedBattleSnapshot(
                 sessionId = "live-$sessionNumber",
@@ -175,10 +191,10 @@ class LiveBattleChronicleFeed(private val clockMs: () -> Long = System::currentT
                 timestampMs = clockMs().coerceAtLeast(0L),
                 rulesetId = tick.rulesetId.ifBlank { "unknown" },
                 packVersion = "live",
-                playerCombatants = combatants(players, tick.playerStages, tick.speciesName),
-                opponentCombatants = combatants(foes, tick.foeStages, tick.speciesName),
+                playerCombatants = combatants(players, playerStages, tick.speciesName),
+                opponentCombatants = combatants(foes, foeStages, tick.speciesName),
                 fieldState = BattleFieldSnapshot(
-                    battleFormat = ProvenancedValue.confirmed(if (doubles) "Doubles" else "Singles"),
+                    battleFormat = ProvenancedValue.confirmed(if (current.doubles) "Doubles" else "Singles"),
                     weather = known(tick.field.weather),
                     terrain = known(tick.field.terrain),
                     trickRoomActive = known(tick.field.trickRoom)
@@ -194,10 +210,9 @@ class LiveBattleChronicleFeed(private val clockMs: () -> Long = System::currentT
         )
     }
 
-    private fun endBattle(party: List<ParsedPokemon>) {
-        val ended = battle ?: return
+    private fun endBattle(ended: LiveBattle, outcome: ChronicleBattleOutcome) {
         battle = null
-        recorder.invalidate(SnapshotInvalidationReason.BATTLE_EXIT, clockMs(), outcomeOf(ended, party))
+        recorder.invalidate(SnapshotInvalidationReason.BATTLE_EXIT, ended.exitedAtMs ?: clockMs(), outcome)
         sequence++ // the invalidation took the next number of this still-open session
     }
 
@@ -262,12 +277,7 @@ class LiveBattleChronicleFeed(private val clockMs: () -> Long = System::currentT
             currentHp = known(mon.currentHp.takeIf { mon.maxHp > 0 }),
             maxHp = known(mon.maxHp.takeIf { it > 0 }),
             status = ProvenancedValue.confirmed(StatusConditionDecoder.decode(mon.statusCondition).displayName),
-            // The stage reader describes the single battler of a side, so it says nothing in doubles.
-            statStages = known(
-                stages?.takeIf { position == 0 }?.let {
-                    BattleStatStages(it.atk, it.def, it.spa, it.spd, it.spe, it.acc, it.eva)
-                }
-            )
+            statStages = known(stages?.let { BattleStatStages(it.atk, it.def, it.spa, it.spd, it.spe, it.acc, it.eva) })
         )
     }
 

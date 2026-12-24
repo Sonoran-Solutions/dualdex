@@ -18,14 +18,19 @@ import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.PosixFilePermissions
 import java.security.SecureRandom
 
-/** Writes finished exports. Both entry points enforce [MAX_EXPORT_BYTES] before the first byte. */
+/**
+ * Writes finished exports. Both entry points enforce [MAX_EXPORT_BYTES] before the first byte.
+ *
+ * The app itself only uses [writeToStream], through Android's document picker. [writeAtomically] is
+ * for directories that this app alone controls, such as its private storage.
+ */
 object ChronicleFileWriter {
     private val SAFE_NAME = Regex("[A-Za-z0-9_][A-Za-z0-9._-]{0,127}")
     private const val TEMP_ATTEMPTS = 4
     private val random = SecureRandom()
 
     /** Test seams for interference between the individual steps. */
-    internal class Hooks(val afterWrite: (temp: Path) -> Unit = {})
+    internal class Hooks(val afterWrite: (temp: Path) -> Unit = {}, val afterCommit: () -> Unit = {})
 
     /**
      * Writes [content] for a SAF document (`ContentResolver.openOutputStream`). Nothing is written
@@ -44,10 +49,16 @@ object ChronicleFileWriter {
     /**
      * Atomically creates or replaces [fileName] in the existing [directory].
      *
-     * All file operations are relative to one open directory handle and never follow symlinks. The
-     * temp file's descriptor stays open until after commit or cleanup: while it is open its inode
-     * cannot be recycled, so an equal `fileKey()` proves the name still refers to our own file. A
-     * file someone else put under the temp name is neither committed nor deleted.
+     * [directory] must be exclusively controlled by this app. All changes, including the final
+     * directory sync, go through one open directory handle and never follow symlinks. The temp file's
+     * descriptor stays open until after commit or cleanup, so its inode cannot be recycled and a
+     * changed `fileKey()` reveals that the name was given to another file before the check.
+     *
+     * These checks catch accidents and stale files, not an attacker with write access to the
+     * directory. Java has no `fstat`, so the key is read from the directory entry right after its
+     * exclusive creation under a random name, not from the descriptor. And POSIX has no atomic
+     * "verify and rename" or "verify and unlink", so a file swapped in between a check and the
+     * following rename or delete would go unnoticed.
      *
      * Fails closed with an [IOException] when the directory or target is a symlink, the target is
      * not a regular file or has other hard links, or the filesystem lacks [SecureDirectoryStream].
@@ -67,9 +78,16 @@ object ChronicleFileWriter {
                 ?: throw IOException("This filesystem does not support secure exports")
             val openedDir = dir.getFileAttributeView(BasicFileAttributeView::class.java).readAttributes()
             if (!sameFile(openedDir, expectedDir.fileKey())) throw IOException("Export directory changed")
-            commit(directory, dir, directory.fileSystem.getPath(fileName), bytes, hooks)
+            // "." is resolved against the open handle, so this syncs the directory that was written to
+            // even if its path has been renamed. Opened first: if it cannot be, nothing is written.
+            val self = dir.newByteChannel(directory.fileSystem.getPath("."), setOf(StandardOpenOption.READ))
+            self.use {
+                val directoryChannel = it as? FileChannel ?: throw IOException("Cannot sync the export directory")
+                commit(directory, dir, directory.fileSystem.getPath(fileName), bytes, hooks)
+                hooks.afterCommit()
+                directoryChannel.force(true)
+            }
         }
-        FileChannel.open(directory, StandardOpenOption.READ).use { it.force(true) }
     }
 
     private fun commit(

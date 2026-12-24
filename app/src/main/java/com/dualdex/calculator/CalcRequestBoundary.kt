@@ -1556,6 +1556,7 @@ object CalcRequestBoundary {
             val expectedBoosts = snap.toBoostStatBlock() ?: return false
             val expectedHp = snap.hp.takeIf { it in 1..snap.maxHp } ?: return false
             val expectedStatus = CalcInputPreparation.statusNameOfWord(snap.status1.toLong() and 0xFFFFFFFFL)
+            if (expectedStatus == CalcInputPreparation.UNKNOWN_STATUS) return false
             val expectedTypes = snap.resolveTypes() ?: emptyList()
             return p.origin == CalcInputOrigin.LIVE_READ &&
                 p.unknownFields.isEmpty() &&

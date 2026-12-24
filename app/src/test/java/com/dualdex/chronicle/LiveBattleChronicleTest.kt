@@ -47,6 +47,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.io.IOException
 import java.nio.file.Path
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -716,13 +717,15 @@ class LiveBattleChronicleTest {
         }
     }
 
-    private class Pause {
+    /** With [failure], the write fails there once it is released. */
+    private class Pause(private val failure: IOException? = null) {
         private val reached = CountDownLatch(1)
         private val released = CountDownLatch(1)
 
         fun hit() {
             reached.countDown()
             check(released.await(20, TimeUnit.SECONDS)) { "never released" }
+            failure?.let { throw it }
         }
 
         fun awaitReached() = assertTrue(reached.await(20, TimeUnit.SECONDS))
@@ -823,6 +826,96 @@ class LiveBattleChronicleTest {
         checked.awaitReached()
         replaceDuring(checked, game)
         assertReplaced("between check and rename", game)
+    }
+
+    @Test(timeout = 60_000L)
+    fun reopeningARunStartsFromTheFileOnceTheEncounterWasRenamedIntoPlace() {
+        for (replaceOnDisk in listOf(true, false)) {
+            val name = "replaced on disk: $replaceOnDisk"
+            val ops = HookedFileOps()
+            val store = NuzlockeStore(temp.newFolder("renamed${runs++}"), ops)
+            val older = LiveGame(8, hnsSha, store)
+            older.flags = wildFlags
+            assertTrue(older.stored(hnsSha).isEmpty())
+            val renamed = Pause().also(ops.afterRename::set)
+            older.enterBattle(zubat)
+            renamed.awaitReached()
+            if (replaceOnDisk) {
+                store.fileForRom(hnsSha)!!.writeText(store.encode(NuzlockeRunState(hnsSha, enabled = true)))
+            }
+
+            older.vm.close()
+            val newer = LiveGame(8, hnsSha, store)
+            newer.vm.setNuzlockeLevelCap(30)
+            renamed.release()
+            val expected = if (replaceOnDisk) emptyMap() else mapOf("Zubat" to EncounterOutcome.PENDING)
+            assertEquals(name, expected, newer.stored(hnsSha))
+            assertEquals(name, expected, newer.ledger())
+            assertEquals(name, 30, store.load(hnsSha).levelCap)
+        }
+    }
+
+    @Test(timeout = 60_000L)
+    fun aFailedFirstWriteNeverMakesAForeignRunTheOneToTearDown() {
+        val existing = NuzlockeRunState(hnsSha, enabled = true, levelCap = 20)
+        val replacement = existing.copy(levelCap = 42)
+        for (replaceOnDisk in listOf(true, false)) {
+            val name = "replaced on disk: $replaceOnDisk"
+            val ops = HookedFileOps()
+            val store = NuzlockeStore(temp.newFolder("failed${runs++}"), ops)
+            assertTrue(store.save(hnsSha, existing))
+            val game = LiveGame(8, hnsSha, store)
+            game.flags = wildFlags
+
+            // The encounter is the first write of this run, and waits behind another ROM.
+            val busy = Pause().also(ops.beforeRename::set)
+            assertNotNull(NuzlockeWriteQueue.sharedFor(store).enqueueLatest(store, sha, NuzlockeRunState(sha)))
+            busy.awaitReached()
+            game.enterBattle(zubat)
+            if (replaceOnDisk) store.fileForRom(hnsSha)!!.writeText(store.encode(replacement))
+            ops.beforeRename.set(Pause(IOException("disk full")).also { it.release() })
+            busy.release()
+            assertTrue(game.vm.awaitNuzlockePersistence())
+            assertEquals(name, "disk full", game.vm.nuzlockePersistenceError.value)
+            assertEquals(name, if (replaceOnDisk) replacement else existing, store.load(hnsSha))
+
+            game.vm.close()
+            assertTrue(game.vm.awaitNuzlockePersistence())
+            val reopened = LiveGame(8, hnsSha, store)
+            if (replaceOnDisk) {
+                assertEquals(name, replacement, store.load(hnsSha))
+                assertEquals(name, replacement, reopened.vm.nuzlockeState.value)
+                // The encounter was never saved, and nothing was saved since.
+                assertEquals(name, "disk full", game.vm.nuzlockePersistenceError.value)
+                assertEquals(name, "disk full", reopened.vm.nuzlockePersistenceError.value)
+            } else {
+                // Still the run this session opened, so closing it makes up for the failed write.
+                assertEquals(name, mapOf("Zubat" to EncounterOutcome.PENDING), reopened.stored(hnsSha))
+                assertNull(name, reopened.vm.nuzlockePersistenceError.value)
+            }
+        }
+    }
+
+    @Test(timeout = 60_000L)
+    fun switchingBackToAReplacedRunCancelsItsQueuedTeardown() {
+        val ops = HookedFileOps()
+        val store = NuzlockeStore(temp.newFolder("back${runs++}"), ops)
+        val game = LiveGame(8, hnsSha, store)
+        game.flags = wildFlags
+        game.enterBattle(zubat)
+        assertEquals(mapOf("Zubat" to EncounterOutcome.MET), game.stored(hnsSha))
+        val replacement = NuzlockeRunState(hnsSha, enabled = true, levelCap = 42)
+        store.fileForRom(hnsSha)!!.writeText(store.encode(replacement))
+
+        val busy = Pause().also(ops.beforeRename::set)
+        assertNotNull(NuzlockeWriteQueue.sharedFor(store).enqueueLatest(store, sha, NuzlockeRunState(sha)))
+        busy.awaitReached()
+        game.vm.setRomIdentity(RomIdentity("b".repeat(64), "Other"))
+        game.vm.setRomIdentity(RomIdentity(hnsSha, "Back"))
+        assertEquals(replacement, game.vm.nuzlockeState.value)
+        busy.release()
+        assertTrue(game.stored(hnsSha).isEmpty())
+        assertEquals(replacement, store.load(hnsSha))
     }
 
     @Test

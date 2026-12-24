@@ -1134,15 +1134,14 @@ class CompanionViewModel(
 
     private fun reloadNuzlockeForRomLocked(romSha256: String) {
         val canonical = NuzlockeStore.canonicalSha256(romSha256) ?: romSha256.trim().lowercase()
-        val store = nuzlockeStore
-        val queue = nuzlockeWriteQueue ?: store?.let {
-            NuzlockeWriteQueue.sharedFor(it).also { shared ->
-                shared.addWeakListener(nuzlockeQueueListener)
-                nuzlockeWriteQueue = shared
+        val queueSnapshot = nuzlockeStore?.let { store ->
+            val queue = nuzlockeWriteQueue ?: NuzlockeWriteQueue.sharedFor(store).also {
+                it.addWeakListener(nuzlockeQueueListener)
+                nuzlockeWriteQueue = it
             }
+            queue.claimRun(store, canonical, nuzlockeSession)
         }
-        val queueSnapshot = queue?.claimRun(canonical, nuzlockeSession)
-        val loaded = (queueSnapshot?.state ?: store?.load(canonical))?.withLostBattlesPending()
+        val loaded = queueSnapshot?.state?.withLostBattlesPending()
             ?: NuzlockeRunState(romSha256 = canonical)
         val tracker = nuzlockeTracker
         if (tracker == null) {

@@ -75,16 +75,15 @@ class NuzlockeStore internal constructor(
      * invalid, the file is missing/corrupt, or the embedded `romSha256` does not match [romSha256].
      */
     fun loadOrNull(romSha256: String): NuzlockeRunState? {
-        val canonical = canonicalSha256(romSha256) ?: return null
-        val file = File(baseDir, "$canonical.json")
-        if (!file.isFile) return null
-        return try {
-            val raw = file.readText(StandardCharsets.UTF_8)
-            if (raw.isBlank()) return null
-            decode(raw, expectedRomSha256 = canonical)
-        } catch (_: Exception) {
-            null
-        }
+        val bytes = runCatching { readBytes(romSha256) }.getOrNull() ?: return null
+        return parseOrNull(romSha256, bytes)
+    }
+
+    /** Validates [bytes], the content of the file of [romSha256], as [loadOrNull] does. */
+    internal fun parseOrNull(romSha256: String, bytes: ByteArray): NuzlockeRunState? = try {
+        decode(bytes.toString(StandardCharsets.UTF_8), expectedRomSha256 = romSha256)
+    } catch (_: Exception) {
+        null
     }
 
     fun load(romSha256: String): NuzlockeRunState {

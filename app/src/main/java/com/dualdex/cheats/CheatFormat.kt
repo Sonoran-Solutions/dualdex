@@ -1,6 +1,7 @@
 package com.dualdex.cheats
 
 import com.dualdex.system.SystemId
+import java.util.Locale
 
 /** Consoles as cheat devices see them: GB and GBC share one set of code formats. */
 enum class CheatSystem(val label: String) {
@@ -41,14 +42,15 @@ sealed interface CheatValidation {
  * Clean-room syntax checks for user-supplied codes, written from public format descriptions. They
  * establish that a code is well formed for a console, never that it is compatible or what it does.
  *
- * Whole-line `#` and `//` comments are ignored. Whitespace, `+` and `:` separate words. Canonical
- * output is uppercase, one code per line, which the mGBA libretro splitter accepts on GBA and GB.
+ * Whole-line `#` and `//` comments are ignored. Spaces, tabs, `+` and `:` separate words within a
+ * line. A GBA or NDS word pair must be complete on its line: two single-word lines are two Game Boy
+ * codes, never one pair. Canonical output is uppercase, one code per line, which the mGBA libretro
+ * splitter accepts on GBA and GB.
  */
 object CheatCodePayload {
     const val MAX_CODE_CHARS = 16 * 1024
     const val MAX_CODES = 512
 
-    private val separators = Regex("[\\s+:]+")
     private val word8 = Regex("[0-9A-F]{8}")
     private val word4 = Regex("[0-9A-F]{4}")
     private val gameGenie = Regex("([0-9A-F]{3})-?([0-9A-F]{3})(?:-?([0-9A-F]{3}))?")
@@ -65,41 +67,62 @@ object CheatCodePayload {
         if (code.any { it.isISOControl() && it != '\n' && it != '\r' && it != '\t' }) {
             return CheatValidation.Invalid("Code contains control characters.")
         }
-        val words = code.lineSequence().map { it.trim() }
-            .filterNot { it.startsWith("#") || it.startsWith("//") }
-            .flatMap { it.split(separators) }
-            .filter { it.isNotEmpty() }
-            .map { it.uppercase(java.util.Locale.ROOT) }
-            .toList()
-        if (words.isEmpty()) return CheatValidation.Invalid("Enter at least one code.")
-        val result = parse(words, system)
+        val raw = wordLines(code)
+        if (raw.isEmpty()) return CheatValidation.Invalid("Enter at least one code.")
+        // Before changing case: uppercasing can turn a single non-ASCII character into hex digits.
+        raw.flatten().firstOrNull { word -> !word.all { it.isAsciiHexDigit() || it == '-' } }?.let {
+            return CheatValidation.Invalid("\"${excerpt(it)}\" is not ${expected(system)}.")
+        }
+        val lines = raw.map { line -> line.map { it.uppercase(Locale.ROOT) } }
+        val result = parse(lines, system)
         if (result is CheatValidation.Valid) return result
-        val other = CheatSystem.entries.firstOrNull { it != system && parse(words, it) is CheatValidation.Valid }
+        val other = CheatSystem.entries.firstOrNull { it != system && parse(lines, it) is CheatValidation.Valid }
             ?: return result
-        val formats = (parse(words, other) as CheatValidation.Valid).formats.joinToString { it.label }
+        val formats = (parse(lines, other) as CheatValidation.Valid).formats.joinToString { it.label }
         return CheatValidation.Invalid("This is a $formats code, but this is a ${system.label} game.", other)
     }
 
-    private fun parse(words: List<String>, system: CheatSystem): CheatValidation = when (system) {
-        CheatSystem.GBA -> parsePairs(words, system) { second ->
+    /**
+     * Identity of [code]'s content regardless of case, separators, line breaks, comments and Game
+     * Genie dashes. Also defined for malformed text, so that a quarantined entry can be recognized.
+     */
+    internal fun comparisonKey(code: String): String = wordLines(code).flatten()
+        .map { it.replace("-", "").uppercase(Locale.ROOT) }.filter { it.isNotEmpty() }.joinToString(" ")
+
+    /** The words of each line that has any. */
+    private fun wordLines(code: String): List<List<String>> = code.lineSequence()
+        .filterNot { line -> line.trimStart().let { it.startsWith("#") || it.startsWith("//") } }
+        .map { line -> line.split(' ', '\t', '+', ':').filter { it.isNotEmpty() } }
+        .filter { it.isNotEmpty() }
+        .toList()
+
+    private fun expected(system: CheatSystem) =
+        CheatFormat.forSystem(system).joinToString(" or ") { it.syntax }
+
+    private fun parse(lines: List<List<String>>, system: CheatSystem): CheatValidation = when (system) {
+        CheatSystem.GBA -> parsePairs(lines, system) { second ->
             when {
                 word8.matches(second) -> CheatFormat.GBA_GAMESHARK_AR
                 word4.matches(second) -> CheatFormat.GBA_CODEBREAKER
                 else -> null
             }
         }
-        CheatSystem.NDS -> parsePairs(words, system) { second ->
+        CheatSystem.NDS -> parsePairs(lines, system) { second ->
             CheatFormat.NDS_ACTION_REPLAY.takeIf { word8.matches(second) }
         }
-        CheatSystem.GB_GBC -> parseGameBoy(words)
+        CheatSystem.GB_GBC -> parseGameBoy(lines.flatten())
     }
 
     private fun parsePairs(
-        words: List<String>, system: CheatSystem, formatOf: (String) -> CheatFormat?
+        lines: List<List<String>>, system: CheatSystem, formatOf: (String) -> CheatFormat?
     ): CheatValidation {
-        val expected = CheatFormat.forSystem(system).joinToString(" or ") { it.syntax }
-        if (words.size % 2 != 0) return CheatValidation.Invalid("Incomplete code. Expected $expected.")
-        val pairs = words.chunked(2)
+        val expected = expected(system)
+        lines.firstOrNull { it.size % 2 != 0 }?.let {
+            return CheatValidation.Invalid(
+                "Incomplete code \"${excerpt(it.joinToString(" "))}\". Expected $expected on one line."
+            )
+        }
+        val pairs = lines.flatMap { it.chunked(2) }
         if (pairs.size > MAX_CODES) return tooMany()
         val formats = linkedSetOf<CheatFormat>()
         for ((first, second) in pairs) {
@@ -108,7 +131,7 @@ object CheatCodePayload {
             formats += format
         }
         // Zero words are meaningful inside some device scripts, but alone they are a placeholder.
-        if (words.all { word -> word.all { it == '0' } }) {
+        if (pairs.all { pair -> pair.all { word -> word.all { it == '0' } } }) {
             return CheatValidation.Invalid("All-zero codes are placeholders.")
         }
         return CheatValidation.Valid(pairs.joinToString("\n") { it.joinToString(" ") }, formats)
@@ -130,8 +153,7 @@ object CheatCodePayload {
                     gameGenie.matchEntire(word)!!.groupValues.drop(1).filter { it.isNotEmpty() }.joinToString("-")
                 }
                 else -> return CheatValidation.Invalid(
-                    "\"${excerpt(word)}\" is not " +
-                        CheatFormat.forSystem(CheatSystem.GB_GBC).joinToString(" or ") { it.syntax } + "."
+                    "\"${excerpt(word)}\" is not ${expected(CheatSystem.GB_GBC)}."
                 )
             }
         }

@@ -115,7 +115,8 @@ class CheatManager(
         emptyList()
     }
 
-    /** Called only inside transaction: a read can also persist legacy quarantine. Never returns an
+    /** The only path to stored text, so [CheatJsonGuard] runs before every read, edit and write.
+     * Called only inside transaction: a read can also persist legacy quarantine. Never returns an
      * empty list for data it could not read, so callers cannot mistake it for "no cheats". */
     private fun readCheatsLocked(core: LibretroCoreCoordinator, identity: RomIdentity): List<CheatItem> {
         if (!identity.isValid) return emptyList()
@@ -148,6 +149,9 @@ class CheatManager(
         throw e
     } catch (e: Exception) {
         throw UnreadableCheats(e)
+    } catch (e: StackOverflowError) {
+        // The guard bounds nesting, so this is not expected; the text must be retained even so.
+        throw UnreadableCheats(e)
     }
 
     private fun persist(identity: RomIdentity, cheats: List<CheatItem>) {
@@ -171,7 +175,12 @@ class CheatManager(
     ): CheatResult {
         if (!identity.isValid) return CheatResult.stale
         // Throws rather than overwriting an unreadable store.
-        val previous = readCheatsLocked(core, identity).associateBy { it.id }
+        val current = readCheatsLocked(core, identity)
+        // A list saved before the limit existed may still be edited or shrink, but never grow.
+        if (cheats.size > CheatExchange.MAX_ENTRIES && cheats.size > current.size) {
+            return CheatResult(false, TOO_MANY)
+        }
+        val previous = current.associateBy { it.id }
         val system = systemLocked(core, identity)
         persist(identity, cheats.map { candidate ->
             val old = previous[candidate.id]
@@ -192,29 +201,39 @@ class CheatManager(
         }
         if (current.size >= CheatExchange.MAX_ENTRIES) return@softcoreOperation CheatResult(false, TOO_MANY)
         val safe = sanitize(identity, cheat, systemLocked(core, identity))
-        saveCheatsLocked(core, identity, current + safe)
+        val saved = saveCheatsLocked(core, identity, current + safe)
+        if (!saved.accepted) return@softcoreOperation saved
         val result = applyCheatsLocked(session, identity)
         if (safe.disabledReason != null) CheatResult(false, safe.disabledReason) else result
     }
 
     /** Adds [entries] as new custom cheats that are always disabled, so an import never changes
-     * what the core is running. Exact copies (name and code) of saved custom cheats are skipped. */
+     * what the core is running. Codes already saved for this ROM are skipped whatever their name or
+     * formatting. That includes quarantined built-ins, and entries that are themselves built-in or of
+     * unknown origin are refused: an import must not turn either into an editable custom cheat. */
     fun importCheats(identity: RomIdentity, entries: List<CheatItem>): CheatResult = softcoreOperation { session ->
         val core = session.core
         if (!core.isCheatRom(identity)) return@softcoreOperation CheatResult.stale
         val current = readCheatsLocked(core, identity)
-        val seen = current.filterNot { it.isPreset }.mapTo(HashSet()) { it.name to it.code }
-        val fresh = entries.filter { seen.add(it.name to it.code) }.map {
+        val builtIn = current.filter { it.isPreset }.mapTo(HashSet()) { CheatCodePayload.comparisonKey(it.code) }
+        val (refused, allowed) = entries.partition {
+            it.isPreset || it.disabledReason == UNKNOWN_SOURCE || it.disabledReason == UNVERIFIED ||
+                CheatCodePayload.comparisonKey(it.code) in builtIn
+        }
+        val seen = current.mapTo(HashSet()) { CheatCodePayload.comparisonKey(it.code) }
+        val fresh = allowed.filter { seen.add(CheatCodePayload.comparisonKey(it.code)) }.map {
             CheatItem(name = it.name, code = it.code, enabled = false, isPreset = false)
         }
-        if (fresh.isEmpty()) return@softcoreOperation CheatResult(false, "No new cheats to import.")
+        val duplicates = allowed.size - fresh.size
+        val skipped = (if (duplicates > 0) " Skipped $duplicates already saved." else "") +
+            if (refused.isNotEmpty()) " Skipped ${refused.size} built-in or of unknown origin." else ""
+        if (fresh.isEmpty()) return@softcoreOperation CheatResult(false, "No new cheats to import.$skipped")
         if (current.size + fresh.size > CheatExchange.MAX_ENTRIES) {
             return@softcoreOperation CheatResult(false, TOO_MANY)
         }
-        saveCheatsLocked(core, identity, current + fresh)
-        val duplicates = entries.size - fresh.size
-        CheatResult(true, "Imported ${fresh.size} cheats, all off and unverified." +
-            if (duplicates > 0) " Skipped $duplicates already saved." else "")
+        val saved = saveCheatsLocked(core, identity, current + fresh)
+        if (!saved.accepted) saved
+        else CheatResult(true, "Imported ${fresh.size} cheats, all off and unverified.$skipped")
     }
 
     /** Read-only, so also available in Hardcore. Null when the ROM is not loaded or unreadable. */
@@ -236,7 +255,10 @@ class CheatManager(
     private fun updateCheatLocked(session: Session, identity: RomIdentity, updated: CheatItem): CheatResult {
         val current = readCheatsLocked(session.core, identity)
         if (current.none { it.id == updated.id }) return CheatResult(false, "Cheat no longer exists.")
-        saveCheatsLocked(session.core, identity, current.map { if (it.id == updated.id) updated else it })
+        val saved = saveCheatsLocked(
+            session.core, identity, current.map { if (it.id == updated.id) updated else it }
+        )
+        if (!saved.accepted) return saved
         val safe = readCheatsLocked(session.core, identity).first { it.id == updated.id }
         val result = applyCheatsLocked(session, identity)
         return if (safe.disabledReason != null) CheatResult(false, safe.disabledReason) else result
@@ -271,8 +293,8 @@ class CheatManager(
         if (!session.core.isCheatRom(identity)) return CheatResult.stale
         val presets = getPresets(identity)
         if (presets.isEmpty()) return CheatResult.unavailable
-        saveCheatsLocked(session.core, identity, presets)
-        return applyCheatsLocked(session, identity)
+        val saved = saveCheatsLocked(session.core, identity, presets)
+        return if (saved.accepted) applyCheatsLocked(session, identity) else saved
     }
 
     fun resetToDefaultPresets(identity: RomIdentity, fallbackGameKey: String? = null): List<CheatItem> = try {

@@ -108,8 +108,12 @@ the loaded ROM's binding on `LibretroCoreCoordinator`, not from the code or titl
 | GB/GBC | GameShark `01VVLLHH` | Little-endian address is RAM (`A000-DFFF`); any type/bank byte |
 | NDS | Action Replay `XXXXXXXX YYYYYYYY` | Not all zeros |
 
-Words are separated by whitespace, `+` or `:`; whole-line `#`/`//` comments are
-ignored. An entry holds at most 512 codes and 16 KiB of text, without control
+Words on a line are separated by spaces, tabs, `+` or `:`; whole-line `#`/`//`
+comments are ignored. Only ASCII hex digits are accepted, checked before case is
+changed. Every GBA or NDS line must hold whole word pairs: a pair is never completed
+from the next line, so two single-word GB GameShark lines stay two GB codes. A saved
+GBA entry whose pair was split across lines is quarantined with its text kept; put
+both words on one line to use it. An entry holds at most 512 codes and 16 KiB of text, without control
 characters. Output is uppercase, one code per line. GBA entries may mix their two
 formats, as before; GB/GBC entries may not. `normalize(code)` remains GBA-only.
 
@@ -120,7 +124,7 @@ checked by reading; it has not been run against a real GB core.
 
 A code for another console is quarantined with its text kept. Two limits follow
 from the formats themselves: GBA and NDS 8+8 codes look identical, and two GB
-GameShark codes on one line look like one GBA 8+8 code. NDS codes are validated
+GameShark codes on **one line** look like one GBA 8+8 code. NDS codes are validated
 only; the bundled core cannot run NDS games. A list read while its ROM is not
 loaded is checked against every console, so it is not disabled by mistake.
 
@@ -128,20 +132,33 @@ loaded is checked against every console, so it is not disabled by mistake.
 
 The Cheats screen imports libretro `.cht` or plain text (`[Name]` headers followed
 by code lines) from a file or pasted text, and exports either format. Limits are
-512 KiB, 500 entries per file and per game, and bounded lines. A malformed file
-imports nothing and names the line. An entry with an unusable code is left out and
+512 KiB of UTF-8 (files, pasted text and exports alike), 500 entries per file and per
+game, and bounded lines. An export over a limit is refused, so DualDex never writes a
+file it cannot import. A longer list saved before the limit can be edited or reduced
+but not extended. A malformed file imports nothing and names the line; in plain text
+that includes unclosed, misplaced, unbalanced or empty `[Name]` headers. An entry with an unusable code is left out and
 listed in the preview. Imports are always custom, unverified and **off**, even when
-the file says `enable = true`; importing dispatches nothing. Exports leave out
+the file says `enable = true`; importing dispatches nothing. A code already saved for
+the ROM is skipped whatever its name, case or formatting. That includes quarantined
+built-ins, so an import cannot recreate one as an editable custom entry. Exports leave out
 built-in and quarantined entries, because re-importing them would turn them into
 custom entries.
+
+`CheatFileTransfer` lives in the retained session, not the activity. A pending import
+or export survives activity recreation, a slow document provider does not keep a
+destroyed activity alive, and an older import cannot replace a newer one. Process
+death still interrupts a transfer, and the user is told to try again.
 
 ### Storage
 
 `CheatStore` is an optional per-ROM file backing for `CheatManager`. It refuses
-links and special files below its app-private base, writes a new synced temp file
-and renames it atomically. The app still uses the `dualdex_cheats` preferences by
-default; no data is migrated. For every backing, JSON nesting is bounded before
-parsing, and unreadable data is kept unchanged while edits are refused.
+symbolic links, hard links and special files below its app-private base, writes a new
+synced temp file with a random name and renames it atomically. Operations are relative
+to the opened directory (`SecureDirectoryStream`); without that support it refuses to
+work. A crash during a write can leave one unused `.tmp` file. The app still uses the `dualdex_cheats` preferences by
+default; no data is migrated. For every backing, stored text must be exactly one strict
+RFC 8259 array, nested at most 8 deep, before it is parsed. Anything else, including
+content after the array, is kept unchanged while edits are refused.
 
 ### RetroAchievements Hardcore
 

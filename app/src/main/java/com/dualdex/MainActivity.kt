@@ -34,9 +34,6 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
-import com.dualdex.cheats.CheatExchange
-import com.dualdex.cheats.CheatFileTransfer
-import com.dualdex.cheats.PendingCheatImport
 import com.dualdex.adaptive.*
 import com.dualdex.calculator.DamageCalculator
 import com.dualdex.companion.CompanionPresentation
@@ -410,47 +407,17 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         }
     }
 
-    private var cheatImportRomSha: String? = null
-    private var cheatExportText: String? = null
-
+    // Pending state and stream work belong to the session's CheatFileTransfer. These openers run after
+    // this activity may be gone, so they capture only the application's resolver and the picked URI.
     private val importCheatsLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
-        val sha = cheatImportRomSha
-        cheatImportRomSha = null
-        if (uri == null) return@registerForActivityResult
-        if (sha == null) {
-            Toast.makeText(this, "The import was interrupted. Try again.", Toast.LENGTH_SHORT).show()
-            return@registerForActivityResult
-        }
-        CoroutineScope(Dispatchers.IO).launch {
-            val text = runCatching {
-                contentResolver.openInputStream(uri)?.use(CheatExchange::readBounded)
-            }.getOrNull()
-            withContext(Dispatchers.Main) {
-                if (text != null) viewModel.pendingCheatImport.value = PendingCheatImport(sha, text)
-                else Toast.makeText(
-                    this@MainActivity, "Could not read that file as cheat text.", Toast.LENGTH_LONG
-                ).show()
-            }
-        }
+        val resolver = applicationContext.contentResolver
+        viewModel.cheatFileTransfer.onImportPicked(uri?.let { picked -> { resolver.openInputStream(picked) } })
     }
 
     // A generic type keeps the suggested .cht/.txt name unchanged.
     private val exportCheatsLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri: Uri? ->
-        val text = cheatExportText
-        cheatExportText = null
-        if (uri == null) return@registerForActivityResult
-        CoroutineScope(Dispatchers.IO).launch {
-            val written = text != null && runCatching {
-                contentResolver.openOutputStream(uri, "wt")!!.use { it.write(text.encodeToByteArray()) }
-            }.isSuccess
-            withContext(Dispatchers.Main) {
-                Toast.makeText(
-                    this@MainActivity,
-                    if (written) "Cheats exported." else "Cheat export failed. Try again.",
-                    Toast.LENGTH_LONG
-                ).show()
-            }
-        }
+        val resolver = applicationContext.contentResolver
+        viewModel.cheatFileTransfer.onExportPicked(uri?.let { picked -> { resolver.openOutputStream(picked, "wt") } })
     }
 
     private var pendingStagedBackup: SaveBackupExporter.StagedBackup.Ready? = null
@@ -1045,17 +1012,11 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
             SaveBackupExporter.requestBackupExport = {
                 runOnUiThread { startBackupExportFlow() }
             }
-            CheatFileTransfer.requestImport = { sha ->
-                runOnUiThread {
-                    cheatImportRomSha = sha
-                    importCheatsLauncher.launch(arrayOf("*/*"))
-                }
+            viewModel.cheatFileTransfer.showImportPicker = {
+                runOnUiThread { importCheatsLauncher.launch(arrayOf("*/*")) }
             }
-            CheatFileTransfer.requestExport = { name, text ->
-                runOnUiThread {
-                    cheatExportText = text
-                    exportCheatsLauncher.launch(name)
-                }
+            viewModel.cheatFileTransfer.showExportPicker = { name ->
+                runOnUiThread { exportCheatsLauncher.launch(name) }
             }
 
             // 6. Setup display UI
@@ -1887,6 +1848,9 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
      */
     private var foldCollection: kotlinx.coroutines.Job? = null
 
+    /** Also only while STARTED: outcomes wait in the session until an activity can show them. */
+    private var cheatMessageCollection: kotlinx.coroutines.Job? = null
+
     override fun onStart() {
         super.onStart()
         foldCollection?.cancel()
@@ -1895,11 +1859,20 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                 adaptiveRoot?.updateFoldSummaries(summaries)
             }
         }
+        cheatMessageCollection?.cancel()
+        cheatMessageCollection = lifecycleScope.launch {
+            val transfer = viewModel.cheatFileTransfer
+            transfer.messages.collect {
+                transfer.takeMessages().forEach { Toast.makeText(this@MainActivity, it, Toast.LENGTH_LONG).show() }
+            }
+        }
     }
 
     override fun onStop() {
         foldCollection?.cancel()
         foldCollection = null
+        cheatMessageCollection?.cancel()
+        cheatMessageCollection = null
         super.onStop()
     }
 
@@ -1924,8 +1897,8 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         com.dualdex.library.PatchFlow.pickPatchRequest = null
         com.dualdex.emulator.storage.SaveShareStore.requestFolderPicker = null
         SaveBackupExporter.requestBackupExport = null
-        CheatFileTransfer.requestImport = null
-        CheatFileTransfer.requestExport = null
+        viewModel.cheatFileTransfer.showImportPicker = null
+        viewModel.cheatFileTransfer.showExportPicker = null
         session.inputManager.onShortcut = null
         session.inputManager.onTriggerHold = null
         session.inputManager.onChord = null

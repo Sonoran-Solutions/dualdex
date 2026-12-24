@@ -96,6 +96,49 @@ class CheatFormatParserTest {
         assertTrue(assertInvalid("00A-17B", GBA).reason.contains("Game Genie"))
     }
 
+    @Test fun separateGameBoyLinesAreNeverPairedIntoOneGbaOrNdsCode() {
+        for (block in listOf(
+            "010116D0\n010217D0", "010116D0\r\n010217D0", "010116D0\r010217D0", "010116D0\n\n \t\n010217D0",
+            "# lives\n010116D0\n// coins\n010217D0", "010116D0 +\n: 010217D0"
+        )) {
+            assertValid(block, GB_GBC, "010116D0\n010217D0", GB_GAMESHARK)
+            for (system in listOf(GBA, NDS)) {
+                assertEquals(block, GB_GBC, assertInvalid(block, system).otherSystem)
+                assertNull(CheatCodePayload.normalize(block, system))
+            }
+        }
+        // Even in total, but no line is a whole code; and one bad line spoils a good entry.
+        assertInvalid("82025840\n0044", GBA)
+        assertInvalid("82025840 0044 82025840\n0045", GBA)
+        assertInvalid("94000130\nFFFB0000", NDS)
+        assertInvalid("82025840 0044\n010116D0\n010217D0", GBA)
+        // Several whole pairs may still share a line, as .cht files write them.
+        assertValid("82025840+0044+82025840:0045", GBA, "82025840 0044\n82025840 0045", GBA_CODEBREAKER)
+    }
+
+    @Test fun onlyAsciiHexIsAcceptedBeforeCaseIsChanged() {
+        val lookalikes = listOf(
+            "\uFB00", // ff ligature: uppercases to "FF"
+            "\u00DF", // sharp s: uppercases to "SS"
+            "\uFF14\uFF14", "\uFF21\uFF26", // full-width digits and letters
+            "\u0410\u0412", "\u0391\u0392", // Cyrillic and Greek capitals
+            "\u0664\u0664", // Arabic-Indic digits
+            "\u0131\u0131"
+        )
+        for (text in lookalikes) {
+            assertNull(assertInvalid("82025840 00$text", GBA).otherSystem)
+            assertInvalid("94000130 FFFB00$text", NDS)
+            assertInvalid("0101$text" + "D0", GB_GBC)
+            assertInvalid("00A-17B-C$text", GB_GBC)
+        }
+        // Unicode spaces and line separators are not separators on any platform's regex engine.
+        for (space in listOf("\u00A0", "\u2003", "\u2028", "\u2029")) {
+            assertInvalid("82025840${space}0044", GBA)
+            assertInvalid("010116D0${space}010217D0", GBA)
+        }
+        assertValid("82025840 00ff", GBA, "82025840 00FF", GBA_CODEBREAKER)
+    }
+
     @Test fun legacyNormalizeStaysGbaOnly() {
         assertEquals("82025840 0044", CheatCodePayload.normalize("82025840+0044"))
         assertNull(CheatCodePayload.normalize("00A-17B"))

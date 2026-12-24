@@ -18,7 +18,6 @@ import androidx.core.widget.doAfterTextChanged
 import com.dualdex.companion.CompanionTab
 import com.dualdex.cheats.CheatExchange
 import com.dualdex.cheats.CheatExchangeFormat
-import com.dualdex.cheats.CheatFileTransfer
 import com.dualdex.cheats.CheatItem
 import com.dualdex.cheats.CheatManager
 import com.dualdex.cheats.CheatResult
@@ -159,9 +158,9 @@ class CheatsScreenView(
         viewScope = CoroutineScope(Dispatchers.Main + SupervisorJob()).also { scope ->
             scope.launch { viewModel.coreCoordinator.raHardcoreChanges.collectLatest { refreshUI() } }
             scope.launch {
-                viewModel.pendingCheatImport.collectLatest { pending ->
-                    if (pending == null) return@collectLatest
-                    viewModel.pendingCheatImport.value = null
+                val transfer = viewModel.cheatFileTransfer
+                transfer.pendingImport.collectLatest { pending ->
+                    if (pending == null || !transfer.takeImport(pending)) return@collectLatest
                     val identity = getActiveRomIdentity()
                     if (identity != null && identity.sha256.equals(pending.romSha256, ignoreCase = true)) {
                         showImportPreview(identity, pending.text)
@@ -429,9 +428,10 @@ class CheatsScreenView(
         val identity = getActiveRomIdentity() ?: return
         val file = "Choose a .cht or text file"
         val paste = "Paste text"
-        val choices = if (CheatFileTransfer.requestImport == null) listOf(paste) else listOf(file, paste)
+        val transfer = viewModel.cheatFileTransfer
+        val choices = if (transfer.showImportPicker == null) listOf(paste) else listOf(file, paste)
         DualDexComponents.showChoicePicker(this, "Import cheats", choices, "", { it }) { choice ->
-            if (choice == file) CheatFileTransfer.requestImport?.invoke(identity.sha256)
+            if (choice == file) transfer.requestImport(identity.sha256)
             else showPasteImport(identity)
         }
     }
@@ -469,20 +469,21 @@ class CheatsScreenView(
             "Save .cht file" to CheatExchangeFormat.CHT,
             "Save text file" to CheatExchangeFormat.TEXT
         )
-        val choices = if (CheatFileTransfer.requestExport == null) listOf(copy) else files.keys + copy
+        val transfer = viewModel.cheatFileTransfer
+        val choices = if (transfer.showExportPicker == null) listOf(copy) else files.keys + copy
         DualDexComponents.showChoicePicker(this, "Export cheats", choices.toList(), "", { it }) { choice ->
             val format = files[choice] ?: CheatExchangeFormat.CHT
             val export = cheatManager.exportCheats(identity, format)
             when {
                 export == null -> toast("Cheats could not be read for export.")
+                export.error != null -> toast(export.error, Toast.LENGTH_LONG)
                 export.exported == 0 -> toast("No valid custom cheats to export.")
                 else -> {
                     if (export.skipped > 0) {
                         toast("Skipping ${export.skipped} built-in, quarantined or malformed cheats.")
                     }
                     if (choice == copy) copyToClipboard(export.text)
-                    else CheatFileTransfer.requestExport
-                        ?.invoke(CheatsUiPolicy.exportFileName(identity, format), export.text)
+                    else transfer.requestExport(CheatsUiPolicy.exportFileName(identity, format), export.text)
                 }
             }
         }
@@ -501,7 +502,8 @@ class CheatsScreenView(
         toast(result.message)
     }
 
-    private fun toast(message: String) = Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+    private fun toast(message: String, duration: Int = Toast.LENGTH_SHORT) =
+        Toast.makeText(context, message, duration).show()
 
     // ---- View helpers ----------------------------------------------------------------------
 

@@ -17,12 +17,15 @@ data class CheatImport(
     val error: String? = null
 )
 
-data class CheatExport(val text: String, val exported: Int, val skipped: Int)
+/** With a non-null [error] there is no [text]: DualDex could not import the result again. */
+data class CheatExport(val text: String, val exported: Int, val skipped: Int, val error: String? = null)
 
 /**
  * Bounded import/export of user cheats as libretro `.cht` or plain text.
  *
  * Plain text is `[Name]` headers each followed by code lines; a file without headers is one entry.
+ * Brackets anywhere else, an empty name or unbalanced brackets inside one make the file malformed.
+ * [MAX_FILE_BYTES] counts UTF-8 bytes for files, pasted text and exports alike.
  * Imported entries are always custom and disabled, whatever the file's `enable` flags say.
  * Exports contain custom entries with valid codes only: quarantined and built-in entries would lose
  * their provenance on re-import and so are counted as skipped.
@@ -59,7 +62,7 @@ object CheatExchange {
     }
 
     fun parse(text: String, system: CheatSystem): CheatImport = try {
-        if (text.length > MAX_FILE_BYTES) throw Malformed("The file is too large.")
+        if (exceedsMaxBytes(text)) throw Malformed("The text is too large (maximum ${MAX_FILE_BYTES / 1024} KiB).")
         val lines = text.removePrefix("\uFEFF").split('\n').map { it.removeSuffix("\r") }
         lines.forEachIndexed { i, line ->
             if (line.length > MAX_LINE_CHARS) malformed(i, "is too long")
@@ -71,6 +74,10 @@ object CheatExchange {
     } catch (e: Malformed) {
         CheatImport(error = e.message)
     }
+
+    /** Every UTF-16 unit needs at least one UTF-8 byte, so huge text is refused without encoding it. */
+    private fun exceedsMaxBytes(text: String): Boolean =
+        text.length > MAX_FILE_BYTES || text.toByteArray(Charsets.UTF_8).size > MAX_FILE_BYTES
 
     private class RawEntry(val name: String, val code: String, val problem: String? = null)
 
@@ -130,17 +137,32 @@ object CheatExchange {
         lines.forEachIndexed { i, raw ->
             if (isIgnorable(raw)) return@forEachIndexed
             val line = raw.trim()
-            if (line.startsWith("[") && line.endsWith("]") && line.length >= 2) {
+            // No code contains a bracket, so any other bracketed line is a damaged header. Reading it
+            // as code would silently attach the following codes to the wrong entry.
+            if (line.any { it == '[' || it == ']' }) {
+                if (!line.startsWith("[") || !line.endsWith("]")) malformed(i, "has an unclosed or misplaced [name]")
+                val name = line.substring(1, line.length - 1)
+                if (name.isBlank()) malformed(i, "has an empty [name]")
+                if (!hasBalancedBrackets(name)) malformed(i, "has unbalanced brackets in its [name]")
                 if (!sawHeader && entries.isNotEmpty()) malformed(i, "starts a named entry after unnamed codes")
                 sawHeader = true
                 if (entries.size == MAX_ENTRIES) malformed(i, "exceeds the $MAX_ENTRIES entry limit")
-                entries += line.substring(1, line.length - 1) to StringBuilder()
+                entries += name to StringBuilder()
             } else {
                 if (entries.isEmpty()) entries += "" to StringBuilder()
                 entries.last().second.append(line).append('\n')
             }
         }
         return entries.map { (name, code) -> RawEntry(name, code.toString().trimEnd()) }
+    }
+
+    private fun hasBalancedBrackets(name: String): Boolean {
+        var depth = 0
+        for (c in name) {
+            if (c == '[') depth++
+            if (c == ']' && --depth < 0) return false
+        }
+        return depth == 0
     }
 
     private fun validated(raw: List<RawEntry>, system: CheatSystem): CheatImport {
@@ -165,23 +187,36 @@ object CheatExchange {
         val valid = cheats.filter { !it.isPreset && it.disabledReason == null }.mapNotNull { cheat ->
             CheatCodePayload.normalize(cheat.code, system)?.let { cheat to it }
         }
+        val skipped = cheats.size - valid.size
+        if (valid.size > MAX_ENTRIES) {
+            return CheatExport("", 0, skipped, "Too many cheats to export: ${valid.size}, but a file can hold " +
+                "$MAX_ENTRIES. Delete some cheats, then export again.")
+        }
+        val names = valid.mapIndexed { i, (cheat, _) -> cleanName(cheat.name).ifEmpty { "Cheat ${i + 1}" } }
         val text = buildString {
             when (format) {
                 CheatExchangeFormat.CHT -> {
                     append("cheats = ").append(valid.size).append('\n')
                     valid.forEachIndexed { i, (cheat, payload) ->
-                        append("\ncheat${i}_desc = \"${cleanName(cheat.name)}\"\n")
+                        append("\ncheat${i}_desc = \"${names[i]}\"\n")
                         append("cheat${i}_code = \"${payload.replace(' ', '+').replace('\n', '+')}\"\n")
                         append("cheat${i}_enable = ${cheat.enabled}\n")
                     }
                 }
-                CheatExchangeFormat.TEXT -> valid.forEachIndexed { i, (cheat, payload) ->
+                CheatExchangeFormat.TEXT -> valid.forEachIndexed { i, (_, payload) ->
+                    val name = names[i].let {
+                        if (hasBalancedBrackets(it)) it else it.replace('[', '(').replace(']', ')')
+                    }
                     if (i > 0) append('\n')
-                    append("[${cleanName(cheat.name)}]\n").append(payload).append('\n')
+                    append("[$name]\n").append(payload).append('\n')
                 }
             }
         }
-        return CheatExport(text, valid.size, cheats.size - valid.size)
+        if (exceedsMaxBytes(text)) {
+            return CheatExport("", 0, skipped, "These cheats are too large to export: a file can hold " +
+                "${MAX_FILE_BYTES / 1024} KiB. Delete or shorten some cheats, then export again.")
+        }
+        return CheatExport(text, valid.size, skipped)
     }
 
     /** One bounded line without quotes, which `.cht` cannot escape. */

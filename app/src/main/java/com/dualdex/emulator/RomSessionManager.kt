@@ -475,8 +475,10 @@ open class RomSessionManager(
                             }
                         }
 
-                        coreCoordinator.bindCheatRom(newIdentity)
-                        cheatManager.applyCheats(newIdentity)
+                        coreCoordinator.bindCheatRom(newIdentity, targetSystem.id)
+                        // In Hardcore this only resets the core's cheats and dispatches none.
+                        val cheatResult = cheatManager.applyCheats(newIdentity)
+                        if (!cheatResult.accepted) Log.i(TAG, "Cheats not applied: ${cheatResult.message}")
                         val loadedRom = coreCoordinator.raRom
                         val loadToken = loadedRom.value
                         if (runtimePack != null && loadToken != null) {

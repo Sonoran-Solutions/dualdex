@@ -34,6 +34,9 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
+import com.dualdex.cheats.CheatExchange
+import com.dualdex.cheats.CheatFileTransfer
+import com.dualdex.cheats.PendingCheatImport
 import com.dualdex.adaptive.*
 import com.dualdex.calculator.DamageCalculator
 import com.dualdex.companion.CompanionPresentation
@@ -403,6 +406,49 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                         ).show()
                     }
                 }
+            }
+        }
+    }
+
+    private var cheatImportRomSha: String? = null
+    private var cheatExportText: String? = null
+
+    private val importCheatsLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        val sha = cheatImportRomSha
+        cheatImportRomSha = null
+        if (uri == null) return@registerForActivityResult
+        if (sha == null) {
+            Toast.makeText(this, "The import was interrupted. Try again.", Toast.LENGTH_SHORT).show()
+            return@registerForActivityResult
+        }
+        CoroutineScope(Dispatchers.IO).launch {
+            val text = runCatching {
+                contentResolver.openInputStream(uri)?.use(CheatExchange::readBounded)
+            }.getOrNull()
+            withContext(Dispatchers.Main) {
+                if (text != null) viewModel.pendingCheatImport.value = PendingCheatImport(sha, text)
+                else Toast.makeText(
+                    this@MainActivity, "Could not read that file as cheat text.", Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
+    // A generic type keeps the suggested .cht/.txt name unchanged.
+    private val exportCheatsLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri: Uri? ->
+        val text = cheatExportText
+        cheatExportText = null
+        if (uri == null) return@registerForActivityResult
+        CoroutineScope(Dispatchers.IO).launch {
+            val written = text != null && runCatching {
+                contentResolver.openOutputStream(uri, "wt")!!.use { it.write(text.encodeToByteArray()) }
+            }.isSuccess
+            withContext(Dispatchers.Main) {
+                Toast.makeText(
+                    this@MainActivity,
+                    if (written) "Cheats exported." else "Cheat export failed. Try again.",
+                    Toast.LENGTH_LONG
+                ).show()
             }
         }
     }
@@ -998,6 +1044,18 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
             }
             SaveBackupExporter.requestBackupExport = {
                 runOnUiThread { startBackupExportFlow() }
+            }
+            CheatFileTransfer.requestImport = { sha ->
+                runOnUiThread {
+                    cheatImportRomSha = sha
+                    importCheatsLauncher.launch(arrayOf("*/*"))
+                }
+            }
+            CheatFileTransfer.requestExport = { name, text ->
+                runOnUiThread {
+                    cheatExportText = text
+                    exportCheatsLauncher.launch(name)
+                }
             }
 
             // 6. Setup display UI
@@ -1866,6 +1924,8 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         com.dualdex.library.PatchFlow.pickPatchRequest = null
         com.dualdex.emulator.storage.SaveShareStore.requestFolderPicker = null
         SaveBackupExporter.requestBackupExport = null
+        CheatFileTransfer.requestImport = null
+        CheatFileTransfer.requestExport = null
         session.inputManager.onShortcut = null
         session.inputManager.onTriggerHold = null
         session.inputManager.onChord = null

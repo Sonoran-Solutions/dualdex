@@ -1743,7 +1743,7 @@ class RetroAchievementsTest {
         delegate.gameStatus = 2 // NATIVE_ACTIVE
         service.drainForTest()
 
-        // Activate Hardcore while ACTIVE -> triggers cheatReset, setRaHardcoreLocked, resetCore.
+        // Activate Hardcore while ACTIVE -> setRaHardcoreLocked (which resets cheats), then resetCore.
         service.setHardcore(true)
         service.drainForTest()
         assertTrue(core.raHardcorePolicy.isHardcoreActive)

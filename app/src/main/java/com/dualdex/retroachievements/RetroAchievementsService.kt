@@ -257,7 +257,6 @@ class RetroAchievementsService internal constructor(
         if (unavailable) return
         withCore {
             if (!enabled || username != null && observedRom == core.raRom.value && gameStatus == RaGameStatus.ACTIVE) {
-                if (enabled) core.cheatReset()
                 core.setRaHardcoreLocked(enabled)
                 if (core.bridge != null) {
                     native.setHardcore(enabled)
@@ -340,7 +339,6 @@ class RetroAchievementsService internal constructor(
             // (e.g. Hardcore toggled during set lookup, or sign-in completed after ROM launch).
             val enteredActive = gameStatus != RaGameStatus.ACTIVE && status[1] == NATIVE_ACTIVE
             if (enteredActive && current.value.hardcoreRequested && !core.raHardcorePolicy.isHardcoreActive) {
-                core.cheatReset()
                 core.setRaHardcoreLocked(true)
                 if (core.bridge != null) {
                     native.setHardcore(true)

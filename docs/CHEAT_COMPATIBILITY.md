@@ -76,7 +76,7 @@ from name-keyed storage; existing SHA isolation remains intact.
 
 User-supplied custom codes remain controllable per ROM SHA and are labelled
 **unverified**. Empty/placeholder/malformed entries are disabled without deleting
-text. Syntax validation checks 8+8 or 8+4 hex words, preserving multiline order,
+text. GBA syntax validation checks 8+8 or 8+4 hex words, preserving multiline order,
 whitespace and `+` separators and existing whole-line `#`/`//` comments, then sends
 canonical lines. This follows the GBA splitter in
 [mGBA libretro at e31759b](https://github.com/mgba-emu/mgba/blob/e31759b/src/platform/libretro/libretro.c)
@@ -89,6 +89,73 @@ The UI disables Load Presets, explains “No verified built-in cheats for this
 exact ROM,” shows quarantine reasons and custom provenance, and displays manager
 result messages instead of optimistic activation/preset-loading success. Enabled
 means saved user intent; it is not a claim of verified game effects.
+
+## Cheat engine v2
+
+`CheatPresetPolicy.production` is still **empty**, and nothing below approves,
+suggests or decodes a code. Hardware remains **NOT_RUN**.
+
+### Syntax per console
+
+`CheatCodePayload.validate(code, system)` checks form only. The console comes from
+the loaded ROM's binding on `LibretroCoreCoordinator`, not from the code or title.
+
+| Console | Format | Checks beyond hex shape |
+| --- | --- | --- |
+| GBA | GameShark/Action Replay `XXXXXXXX YYYYYYYY` | Not all zeros |
+| GBA | CodeBreaker `XXXXXXXX YYYY` | Not all zeros |
+| GB/GBC | Game Genie `XXX-XXX`, `XXX-XXX-XXX` (dashes optional) | Address is cartridge ROM (`0000-7FFF`), so the sixth digit is `8-F` |
+| GB/GBC | GameShark `01VVLLHH` | Little-endian address is RAM (`A000-DFFF`); any type/bank byte |
+| NDS | Action Replay `XXXXXXXX YYYYYYYY` | Not all zeros |
+
+Words are separated by whitespace, `+` or `:`; whole-line `#`/`//` comments are
+ignored. An entry holds at most 512 codes and 16 KiB of text, without control
+characters. Output is uppercase, one code per line. GBA entries may mix their two
+formats, as before; GB/GBC entries may not. `normalize(code)` remains GBA-only.
+
+The GB rules follow [Pan Docs](https://gbdev.io/pandocs/Shark_Cheats.html). It
+lists the eighth Game Genie digit as unknown, so **no check digit is enforced**.
+The output form matches the GB splitter in the mGBA libretro source linked above,
+checked by reading; it has not been run against a real GB core.
+
+A code for another console is quarantined with its text kept. Two limits follow
+from the formats themselves: GBA and NDS 8+8 codes look identical, and two GB
+GameShark codes on one line look like one GBA 8+8 code. NDS codes are validated
+only; the bundled core cannot run NDS games. A list read while its ROM is not
+loaded is checked against every console, so it is not disabled by mistake.
+
+### Import and export
+
+The Cheats screen imports libretro `.cht` or plain text (`[Name]` headers followed
+by code lines) from a file or pasted text, and exports either format. Limits are
+512 KiB, 500 entries per file and per game, and bounded lines. A malformed file
+imports nothing and names the line. An entry with an unusable code is left out and
+listed in the preview. Imports are always custom, unverified and **off**, even when
+the file says `enable = true`; importing dispatches nothing. Exports leave out
+built-in and quarantined entries, because re-importing them would turn them into
+custom entries.
+
+### Storage
+
+`CheatStore` is an optional per-ROM file backing for `CheatManager`. It refuses
+links and special files below its app-private base, writes a new synced temp file
+and renames it atomically. The app still uses the `dualdex_cheats` preferences by
+default; no data is migrated. For every backing, JSON nesting is bounded before
+parsing, and unreadable data is kept unchanged while edits are refused.
+
+### RetroAchievements Hardcore
+
+- The coordinator's live policy is checked inside every manager transaction, under
+  the core lock and before the storage lock. An injected provider can only make it
+  stricter, and must return a snapshot without taking locks.
+- While Hardcore is active, apply, ROM-load apply, add, edit, toggle, delete,
+  Disable All, presets and import reset the core's cheats, dispatch nothing and
+  leave saved cheats unchanged. Export still works.
+- `setRaHardcoreLocked` itself resets cheats when Hardcore turns on, so every
+  caller gets it in the same lock hold. `cheatSet` and the native host also refuse
+  codes in Hardcore.
+- Returning to Softcore does not reapply saved cheats. They apply on the next ROM
+  load or cheat change; "Enabled" still means saved intent.
 
 ## Validation and remaining acceptance
 

@@ -167,15 +167,6 @@ class CompanionScreenView(
         AchievementsScreenView(context, retroAchievements) { navigateTo(CompanionTab.MORE) }
     }
     private val moreView by lazy { MoreScreenView(context, ::navigateTo, viewModel::openAchievements) }
-    private val hardcoreCheatsNotice by lazy {
-        TextView(context).apply {
-            text = "Cheats are unavailable during Hardcore. Change the mode in More → Achievements."
-            setTextColor(DualDexTheme.Color.textPrimary)
-            textSize = DualDexTheme.Type.body
-            val inset = context.dp(DualDexTheme.Spacing.section)
-            setPadding(inset, inset, inset, inset)
-        }
-    }
     private val richPresenceView = TextView(context).apply {
         textSize = DualDexTheme.Type.meta
         setTextColor(DualDexTheme.Color.textSecondary)
@@ -376,11 +367,7 @@ class CompanionScreenView(
 
     fun switchTab(tab: CompanionTab) {
         val showAchievements = tab == CompanionTab.MORE && viewModel.achievementsOpen.value
-        val showCheatNotice = tab == CompanionTab.CHEATS && !viewModel.coreCoordinator.raHardcorePolicy.mayUseCheats
-        val unchangedCheats = tab != CompanionTab.CHEATS ||
-            (contentContainer.getChildAt(0) === hardcoreCheatsNotice) == showCheatNotice
-        if (currentTab == tab && contentContainer.childCount > 0 &&
-            achievementsOpen == showAchievements && unchangedCheats) {
+        if (currentTab == tab && contentContainer.childCount > 0 && achievementsOpen == showAchievements) {
             updateNavigationSelection(tab)
             return
         }
@@ -407,7 +394,7 @@ class CompanionScreenView(
                 refreshUI()
             }
             CompanionTab.DOCS -> docsView.apply { refreshUI() }
-            CompanionTab.CHEATS -> if (showCheatNotice) hardcoreCheatsNotice else cheatsView.apply { refreshUI() }
+            CompanionTab.CHEATS -> cheatsView.apply { refreshUI() }
             CompanionTab.SAVES -> savesView.apply { refreshUI() }
             CompanionTab.SETTINGS -> settingsView
             CompanionTab.MORE -> if (showAchievements) {
@@ -696,7 +683,7 @@ class CompanionScreenView(
                 CompanionTab.BATTLE,
                 CompanionTab.TYPES -> battleView.refreshUI()
                 CompanionTab.DOCS -> docsView.refreshUI()
-                CompanionTab.CHEATS -> if (viewModel.coreCoordinator.raHardcorePolicy.mayUseCheats) cheatsView.refreshUI()
+                CompanionTab.CHEATS -> cheatsView.refreshUI()
                 CompanionTab.SAVES -> savesView.refreshUI()
                 else -> Unit
             }
@@ -868,11 +855,6 @@ class CompanionScreenView(
                     CompanionTab.GUIDE -> refreshGuide()
                     else -> Unit
                 }
-            }
-        }
-        scope.launch {
-            viewModel.coreCoordinator.raHardcoreChanges.collectLatest {
-                if (currentTab == CompanionTab.CHEATS) switchTab(currentTab)
             }
         }
         scope.launch { retroAchievements.state.collectLatest(::renderRetroAchievements) }

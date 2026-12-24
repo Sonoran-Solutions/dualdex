@@ -20,15 +20,22 @@ TIMES = {
     ("IF_TIME", "TIME_NIGHT"): "at night",
     ("IF_NOT_TIME", "TIME_NIGHT"): "at any time except night",
 }
-# EVO_SPIN's parameter is an enum EvoSpinDirections (include/constants/pokemon.h). The durations are the ones
-# CanTriggerSpinEvolution (src/field_player_avatar.c) compares against; it matches the parameter exactly.
+# EVO_SPIN's parameter is an enum EvoSpinDirections (include/constants/pokemon.h), matched exactly.
+# src/field_player_avatar.c: every turn sets spinTimeout = 60, and UpdateSpinData keeps counting VBlanksSpinning
+# until it runs out, so the count is the time from first to last turn plus 60 frames. CanTriggerSpinEvolution
+# then compares VBlanksSpinning / 60 with 5 and 10, i.e. 4 and 9 seconds of actual turning.
+SPIN_TIMEOUT = "including the 1 second after the last turn"
+SPIN_UNDER_5 = f"for less than 4 seconds (under 5 counted, {SPIN_TIMEOUT})"
+SPIN_5_TO_10 = f"for at least 4 but under 9 seconds (5 to under 10 counted, {SPIN_TIMEOUT})"
 SPINS = {
-    "SPIN_CW_SHORT": "by spinning clockwise for less than 5 seconds",
-    "SPIN_CW_LONG": "by spinning clockwise for at least 5 but under 10 seconds",
-    "SPIN_CCW_SHORT": "by spinning counterclockwise for less than 5 seconds",
-    "SPIN_CCW_LONG": "by spinning counterclockwise for at least 5 but under 10 seconds",
-    "SPIN_EITHER": "by spinning in either direction for 10 seconds or more",
+    "SPIN_CW_SHORT": "by a short clockwise spin",
+    "SPIN_CW_LONG": f"by spinning clockwise {SPIN_5_TO_10}",
+    "SPIN_CCW_SHORT": f"by spinning counterclockwise {SPIN_UNDER_5}",
+    "SPIN_CCW_LONG": f"by spinning counterclockwise {SPIN_5_TO_10}",
+    "SPIN_EITHER": f"by spinning in either direction for at least 9 seconds (10 or more counted, {SPIN_TIMEOUT})",
 }
+# SPIN_CW_SHORT and EVO_NONE are both 0, and CanTriggerSpinEvolution skips the party check on EVO_NONE.
+CW_SHORT_BUG = "H&S 2.0.5 bug: the game gives this spin the same value as no evolution, so it never triggers"
 WEATHERS = {"WEATHER_RAIN": "in rain", "WEATHER_FOG": "in fog"}
 
 
@@ -201,6 +208,8 @@ class Renderer:
             }.get(method) or (self.lookup(SPINS, param) if method == "EVO_SPIN"
                               else fail(f"unhandled evolution method {method}"))
             conditions.insert(0, f"at({kstr(text)})")
+            if method == "EVO_SPIN" and param == "SPIN_CW_SHORT":
+                fields.append("unavailableReason = CW_SHORT_BUG")
         if conditions:
             fields.append(f"conditions = listOf({', '.join(conditions)})")
         # GetEvolutionTargetSpecies: P_KADABRA_EVERSTONE is GEN_LATEST in the pinned config.
@@ -288,6 +297,8 @@ def render(names, table):
         "    init {",
         *[f"        registerChunk{i + 1}()" for i in range(len(chunks))],
         "    }",
+        "",
+        f"    private const val CW_SHORT_BUG = {kstr(CW_SHORT_BUG)}",
         "",
         "    fun get(speciesId: Int): List<EvolutionRule> = rules[speciesId].orEmpty()",
         "",

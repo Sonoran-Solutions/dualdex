@@ -49,7 +49,20 @@ class SpinTest(unittest.TestCase):
 
     def test_each_spin_parameter_renders_differently(self):
         self.assertEqual(5, len({self.rule(param) for param in gen.SPINS}))
-        self.assertIn("counterclockwise for at least 5 but under 10 seconds", self.rule("SPIN_CCW_LONG"))
+
+    def test_durations_include_the_counted_second_after_the_last_turn(self):
+        for param, text in {
+            "SPIN_CCW_SHORT": "counterclockwise for less than 4 seconds (under 5 counted, ",
+            "SPIN_CCW_LONG": "counterclockwise for at least 4 but under 9 seconds (5 to under 10 counted, ",
+            "SPIN_CW_LONG": "spinning clockwise for at least 4 but under 9 seconds (5 to under 10 counted, ",
+            "SPIN_EITHER": "in either direction for at least 9 seconds (10 or more counted, ",
+        }.items():
+            self.assertIn(text + "including the 1 second after the last turn)", self.rule(param))
+
+    def test_only_the_short_clockwise_spin_is_unavailable(self):
+        self.assertEqual(["SPIN_CW_SHORT"], [p for p in gen.SPINS if "unavailableReason" in self.rule(p)])
+        self.assertNotIn("second", self.rule("SPIN_CW_SHORT"))
+        self.assertIn("private const val CW_SHORT_BUG = ", gen.render(*FAKE_BUILD))
 
     def test_unknown_spin_parameter_fails(self):
         with self.assertRaisesRegex(ValueError, "SPIN_NEW"):

@@ -49,6 +49,8 @@ data class EvolutionRule(
     val ignoresEverstone: Boolean = false,
     /** True when the rule reads the time of day, so it never fires in a game without a clock. */
     val requiresClock: Boolean = false,
+    /** Why no game using the pack can ever trigger the rule, e.g. a bug in the build. Null when it can fire. */
+    val unavailableReason: String? = null,
     /** Extra caveat, e.g. a restriction that applies to only some games sharing the pack. */
     val note: String? = null
 )

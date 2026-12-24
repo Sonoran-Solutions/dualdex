@@ -77,9 +77,14 @@ R.O.W.E., Unbound and all other hacks show "No evolution data"; retail evolution
 | `READY_NOW` | Every condition DualDex can check is met, including item evolutions (the item is named; the Bag is not checked) |
 | `APPROACHING` | At most 3 levels and at most 30 friendship short |
 | `FUTURE` | Further away, a trade, or a condition that is unmet or cannot be read (location, weather, Beauty) |
-| `UNAVAILABLE_IN_GAME` | The running game can never trigger it: Espeon and Umbreon in FireRed/LeafGreen, which have no clock |
+| `UNAVAILABLE_IN_GAME` | The running game can never trigger it: Espeon and Umbreon in FireRed/LeafGreen, which have no clock, and Milcery's short clockwise spins in H&S 2.0.5 |
 | `FINAL_OR_UNKNOWN` | Does not evolve, cannot evolve as this individual, or no data |
 
 Time of day is shown as a reminder and does not hold back `READY_NOW`. The friendship threshold is 220 in both tables.
 An Everstone triggers a warning whenever a ready evolution would be blocked; H&S lets Kadabra evolve regardless. H&S
 challenge settings (evolution limit, no EVs) and randomizers are not read, so they can still change what happens.
+
+Milcery's 63 H&S spin evolutions follow `src/field_player_avatar.c`. The game keeps counting for 60 frames (1 second)
+after the last turn, so its 5- and 10-second limits are 4 and 9 seconds of actual turning, and the text gives both. The
+count restarts only after taking a step or evolving. 14 of the 63 need a short clockwise spin, which H&S 2.0.5 can never
+trigger: `SPIN_CW_SHORT` and `EVO_NONE` are both 0, so the game takes that spin for no evolution at all.

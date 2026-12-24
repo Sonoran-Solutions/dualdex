@@ -132,15 +132,39 @@ class EvolutionReadinessAdvisorTest {
     fun milcerysSpinEvolutionsKeepTheirRequirement() {
         val options = hnsAdvice(playerMon(868, 20)).options
         assertEquals("no path is merged away", hns.getEvolutions(868)!!.size, options.size)
-        val spins = options.map { it.summary }.filter { it.contains("spinning") }
-        assertEquals(63, spins.size) // 7 sweets, 9 forms each.
+        assertEquals(63, options.count { it.method == EvolutionMethod.OTHER }) // 7 sweets, 9 forms each.
+        // The game keeps counting for 60 frames after the last turn, so 5 and 10 counted seconds are 4 and 9 of turning.
+        val timeout = "including the 1 second after the last turn)"
+        val possible = options.filter { it.readiness == FUTURE }.map { it.summary }
         for ((spin, count) in listOf(
-            "by spinning clockwise for less than 5 seconds" to 14,
-            "by spinning clockwise for at least 5 but under 10 seconds" to 14,
-            "by spinning counterclockwise for less than 5 seconds" to 14,
-            "by spinning counterclockwise for at least 5 but under 10 seconds" to 14,
-            "by spinning in either direction for 10 seconds or more" to 7
-        )) assertEquals(spin, count, spins.count { it.contains(spin) })
+            "by spinning clockwise for at least 4 but under 9 seconds (5 to under 10 counted, $timeout" to 14,
+            "by spinning counterclockwise for less than 4 seconds (under 5 counted, $timeout" to 14,
+            "by spinning counterclockwise for at least 4 but under 9 seconds (5 to under 10 counted, $timeout" to 14,
+            "by spinning in either direction for at least 9 seconds (10 or more counted, $timeout" to 7
+        )) assertEquals(spin, count, possible.count { it.contains(spin) })
+        assertEquals(49, possible.size)
+    }
+
+    @Test
+    fun milcerysShortClockwiseSpinIsUnavailable() {
+        val rules = hns.getEvolutions(868)!!.filter { it.method == EvolutionMethod.OTHER }
+        assertEquals(63, rules.distinct().size)
+        assertEquals(14, rules.count { it.unavailableReason != null })
+        val all = hnsAdvice(playerMon(868, 20)).options.filter { it.readiness == UNAVAILABLE_IN_GAME }
+        assertEquals(14, all.size)
+        for (option in all) {
+            assertTrue(option.summary, option.summary.contains("is not possible by a short clockwise spin"))
+            assertTrue(option.summary, option.summary.contains("H&S 2.0.5 bug"))
+        }
+
+        val sweet = item("ITEM_STRAWBERRY_SWEET")
+        val strawberry = hnsAdvice(playerMon(868, 20, heldItem = sweet)).options.filter { it.summary.contains("holding ${expansionItem(sweet)}") }
+        assertEquals(9, strawberry.size)
+        val day = strawberry.filter { it.summary.contains("during the day") }
+        assertEquals(4, day.size)
+        assertTrue(day.single { it.readiness == UNAVAILABLE_IN_GAME }.summary.contains("short clockwise spin"))
+        assertEquals(3, day.count { it.readiness == FUTURE && it.summary.contains("by spinning") })
+        assertEquals(FUTURE, strawberry.single { it.summary.contains("in the evening") }.readiness)
     }
 
     @Test

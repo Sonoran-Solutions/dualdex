@@ -162,6 +162,7 @@ object EvolutionReadinessAdvisor {
         val levelGap = if (needsLevelUp) (rule.level - mon.level).coerceAtLeast(0) else 0
         val friendshipGap = ((friendshipThreshold ?: 0) - mon.friendship).coerceAtLeast(0)
         val readiness = when {
+            rule.unavailableReason != null -> EvolutionReadiness.UNAVAILABLE_IN_GAME
             unmet || noLevelsLeft -> EvolutionReadiness.FUTURE
             levelGap == 0 && friendshipGap == 0 -> EvolutionReadiness.READY_NOW
             levelGap <= APPROACHING_LEVELS && friendshipGap <= APPROACHING_FRIENDSHIP -> EvolutionReadiness.APPROACHING
@@ -169,6 +170,7 @@ object EvolutionReadinessAdvisor {
         }
 
         val action = when {
+            rule.unavailableReason != null -> "$target is not possible"
             noLevelsLeft -> "$target needs a level-up, but this Pokémon is already Lv. 100"
             levelGap > 0 -> "$levelGap ${if (levelGap == 1) "level" else "levels"} to $target (Lv. ${rule.level})"
             friendshipGap > 0 -> friendshipText(mon.friendship, friendshipThreshold!!, target)
@@ -179,9 +181,12 @@ object EvolutionReadinessAdvisor {
         }
         if (levelGap > 0 && friendshipGap > 0) details.add(0, "with friendship ${mon.friendship}/$friendshipThreshold")
         val summary = (listOf(action) + details.joinToString(", ")).filter { it.isNotEmpty() }.joinToString(" ") +
-            (rule.note?.let { " ($it)" } ?: "")
+            ((rule.unavailableReason ?: rule.note)?.let { " ($it)" } ?: "")
         return Candidate(
-            EvolutionOption(target, rule.method, readiness, summary, holdsEverstone && !rule.ignoresEverstone),
+            EvolutionOption(
+                target, rule.method, readiness, summary,
+                blockedByEverstone = holdsEverstone && !rule.ignoresEverstone && rule.unavailableReason == null
+            ),
             friendshipThreshold.takeIf { levelGap == 0 && friendshipGap > 0 }
         )
     }

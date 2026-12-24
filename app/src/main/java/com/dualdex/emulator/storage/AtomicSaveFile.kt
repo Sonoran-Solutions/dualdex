@@ -185,14 +185,14 @@ object AtomicSaveFile {
 
     /**
      * Atomically write a byte array to targetFile with durability and previous-good backup (.bak).
-     * When [expectedPriorSize] is set and the existing [targetFile] does not match that size (e.g.
+     * When [expectedPriorSizes] is set and the existing [targetFile] has none of those sizes (e.g.
      * a truncated canonical file left beside a valid `.bak`), rotation is skipped so the existing
-     * valid `.bak` is never overwritten by corrupt bytes.
+     * valid `.bak` is never overwritten by corrupt bytes. An empty set never rotates.
      */
     fun writeBytes(
         targetFile: File,
         bytes: ByteArray,
-        expectedPriorSize: Long? = null
+        expectedPriorSizes: Set<Long>? = null
     ): Boolean {
         if (bytes.isEmpty()) {
             Log.e(TAG, "Refusing to write 0-byte file to ${targetFile.absolutePath}")
@@ -231,7 +231,7 @@ object AtomicSaveFile {
 
             // 3. Retain/rotate previous canonical file as .bak (FAIL CLOSED if backup cannot be created).
             // Never rotate a truncated/wrong-size canonical file over an existing valid .bak.
-            val priorValidForBackup = expectedPriorSize == null || targetFile.length() == expectedPriorSize
+            val priorValidForBackup = expectedPriorSizes == null || targetFile.length() in expectedPriorSizes
             if (targetFile.exists() && targetFile.length() > 0L && priorValidForBackup) {
                 if (!rotateBackup(targetFile, bakFile)) {
                     Log.e(TAG, "Aborting atomic write: failed to create verified previous-good backup")
@@ -266,15 +266,15 @@ object AtomicSaveFile {
      * Atomically copy a staging file to targetFile with durability and previous-good backup (.bak).
      * When [markAutoLoadExcluded] is true (e.g. migrating an already excluded state), writes
      * `<target>.no_autoload` durably before committing [targetFile] and preserves it after commit.
-     * When [expectedPriorSize] is set and the existing [targetFile] does not match that size (e.g.
+     * When [expectedPriorSizes] is set and the existing [targetFile] has none of those sizes (e.g.
      * a truncated canonical file left beside a valid `.bak`), rotation is skipped so the existing
-     * valid `.bak` is never overwritten by corrupt bytes.
+     * valid `.bak` is never overwritten by corrupt bytes. An empty set never rotates.
      */
     fun copyFromStaging(
         stagingFile: File,
         targetFile: File,
         markAutoLoadExcluded: Boolean = false,
-        expectedPriorSize: Long? = null,
+        expectedPriorSizes: Set<Long>? = null,
         preserveSourceTimestampForAutoLoad: Boolean = false,
         preserveSourceTimestamp: Boolean = false
     ): Boolean {
@@ -332,7 +332,7 @@ object AtomicSaveFile {
 
             // 3. Retain/rotate previous canonical file as .bak (FAIL CLOSED if backup cannot be created).
             // Never rotate a truncated/wrong-size canonical file over an existing valid .bak.
-            val priorValidForBackup = expectedPriorSize == null || targetFile.length() == expectedPriorSize
+            val priorValidForBackup = expectedPriorSizes == null || targetFile.length() in expectedPriorSizes
             if (targetFile.exists() && targetFile.length() > 0L && priorValidForBackup) {
                 if (!rotateBackup(targetFile, bakFile)) {
                     Log.e(TAG, "Aborting atomic staging copy: failed to create verified previous-good backup")
@@ -450,16 +450,23 @@ object AtomicSaveFile {
      * reporting whether the target was already valid or restored from `.bak` with/without
      * establishing the backup's original modification timestamp.
      */
-    fun recoverInterruptedDetailed(targetFile: File, expectedSize: Long? = null): RecoveryOutcome {
+    fun recoverInterruptedDetailed(targetFile: File, expectedSize: Long? = null): RecoveryOutcome =
+        recoverInterruptedDetailed(targetFile, setOfNotNull(expectedSize?.takeIf { it > 0L }))
+
+    /**
+     * [recoverInterruptedDetailed] for a file with several valid sizes: a target of any of
+     * [validSizes] is kept, and only a `.bak` of one of them is restored. Empty means unknown.
+     */
+    fun recoverInterruptedDetailed(targetFile: File, validSizes: Set<Long>): RecoveryOutcome {
         val parent = targetFile.parentFile ?: return RecoveryOutcome.UNAVAILABLE
         val tmpFile = File(parent, "${targetFile.name}.tmp")
         val bakFile = File(parent, "${targetFile.name}.bak")
 
-        if (expectedSize != null && expectedSize > 0L) {
-            val isTargetInvalid = !targetFile.exists() || targetFile.length() == 0L || targetFile.length() != expectedSize
+        if (validSizes.isNotEmpty()) {
+            val isTargetInvalid = !targetFile.exists() || targetFile.length() !in validSizes
             if (isTargetInvalid) {
-                if (bakFile.exists() && bakFile.isFile && bakFile.length() == expectedSize) {
-                    Log.w(TAG, "Interrupted write detected for ${targetFile.name} (expected $expectedSize bytes, target has ${if (targetFile.exists()) targetFile.length() else -1}). Restoring from .bak")
+                if (bakFile.exists() && bakFile.isFile && bakFile.length() in validSizes) {
+                    Log.w(TAG, "Interrupted write detected for ${targetFile.name} (expected $validSizes bytes, target has ${if (targetFile.exists()) targetFile.length() else -1}). Restoring from .bak")
                     val outcome = restoreBackupDetailed(targetFile)
                     if (tmpFile.exists()) tmpFile.delete()
                     return outcome
@@ -467,7 +474,7 @@ object AtomicSaveFile {
                 return RecoveryOutcome.UNAVAILABLE
             }
 
-            // Target exists and matches expectedSize
+            // Target exists and has a valid size
             if (tmpFile.exists()) {
                 Log.w(TAG, "Cleaning up leftover .tmp file for ${targetFile.name}")
                 tmpFile.delete()
@@ -508,4 +515,7 @@ object AtomicSaveFile {
      */
     fun recoverInterrupted(targetFile: File, expectedSize: Long? = null): Boolean =
         recoverInterruptedDetailed(targetFile, expectedSize) != RecoveryOutcome.UNAVAILABLE
+
+    fun recoverInterrupted(targetFile: File, validSizes: Set<Long>): Boolean =
+        recoverInterruptedDetailed(targetFile, validSizes) != RecoveryOutcome.UNAVAILABLE
 }

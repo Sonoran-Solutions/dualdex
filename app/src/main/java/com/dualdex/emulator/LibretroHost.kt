@@ -2,8 +2,23 @@ package com.dualdex.emulator
 
 import com.dualdex.pokemon.ParsedPokemon
 import com.dualdex.pokemon.PlayerLocation
+import com.dualdex.system.SystemId
 import java.nio.ByteBuffer
 
+/** `DualDexSystemId` value in `libretro_host.h`; null (not decided) lets the host use the file extension. */
+internal val SystemId?.nativeId: Int
+    get() = when (this) {
+        null -> 0
+        SystemId.GBA -> 1
+        SystemId.GB -> 2
+        SystemId.GBC -> 3
+        SystemId.NDS -> 4
+    }
+
+/**
+ * Never declare an `external fun` here `internal`: Kotlin mangles internal names on the JVM, so the
+ * `Java_com_dualdex_emulator_LibretroHost_*` symbols in `dualdex_jni.c` would no longer resolve.
+ */
 object LibretroHost {
     init {
         try {
@@ -13,13 +28,34 @@ object LibretroHost {
         }
     }
 
+    /** Replaces the loaded core when [coreLibPath] names another one; the same path keeps it. */
     external fun nativeLoadCore(coreLibPath: String): Boolean
-    external fun nativeLoadRom(romPath: String): Boolean
+    /** Drops the game and the core library, so a different core can be loaded. */
+    external fun nativeUnloadCore()
+    /**
+     * Loads a game straight from its file, without a JVM copy. The host refuses relative or `..`
+     * paths, symlinks, non-regular files, and images that are empty or over 512 MiB.
+     */
+    external fun nativeLoadGamePath(gamePath: String, systemId: Int): Boolean
+    /** [systemId] is a [nativeId]; it becomes the active system before the core sees the ROM. */
+    external fun nativeLoadRom(romPath: String, systemId: Int): Boolean
+    /** Overrides a core option. Options the core reads at load time must be set before [nativeLoadRom]. */
+    external fun nativeSetCoreOption(key: String, value: String): Boolean
+    /** Directories the core may query; null reports none. */
+    external fun nativeSetDirectories(systemDir: String?, saveDir: String?): Boolean
     external fun nativeUnloadRom(): Boolean
+    /** Battery RAM alone; the `.sav` this cartridge writes is this followed by [nativeGetRtcSize]. */
     external fun nativeGetSaveRamSize(): Long
+    /** RTC block of an MBC3 clock cartridge, else 0. */
+    external fun nativeGetRtcSize(): Long
     external fun nativeGetSaveStateSize(): Long
     external fun nativeStepFrame()
     external fun nativeSetInputButtons(buttonMask: Int)
+    /** `RETRO_DEVICE_POINTER` position in -0x7fff..0x7fff over the whole core frame. */
+    external fun nativeSetPointer(x: Int, y: Int, pressed: Boolean)
+    /** Blows into the NDS microphone while [active]. */
+    external fun nativeSetMicActive(active: Boolean)
+    external fun nativeSetLidClosed(closed: Boolean)
     external fun nativeGetVideoFrame(directBuffer: ByteBuffer, outMetadata: IntArray): Boolean
     external fun nativeGetAudioSamples(outBuffer: ShortArray): Int
     external fun nativeClearAudio()
@@ -73,20 +109,22 @@ object LibretroHost {
     external fun nativeCheatReset()
     external fun nativeCheatSet(index: Int, enabled: Boolean, code: String)
     external fun nativeReadGbaMemory(address: Int, out: ByteArray): Boolean
+    /** Reads confirmed NDS main RAM; [address] is absolute, in `0x02000000 until 0x02400000`. */
+    external fun nativeReadNdsMainRam(address: Int, out: ByteArray): Boolean
     external fun nativeGetMainStructAddress(gameId: Int): Int
     external fun nativeCleanup()
 
-    internal external fun nativeSetRaHardcoreProtected(protectedSession: Boolean)
-    internal external fun nativeRaLogin(username: ByteArray, secret: ByteArray, useToken: Boolean): Boolean
-    internal external fun nativeRaLogout()
-    internal external fun nativeRaHardcore(enabled: Boolean)
-    internal external fun nativeRaLoadGame(md5: String)
-    internal external fun nativeRaIdle()
-    internal external fun nativeRaStatus(): IntArray
-    internal external fun nativeRaUser(): Array<ByteArray>?
-    internal external fun nativeRaNextRequest(): Array<ByteArray?>?
-    internal external fun nativeRaComplete(id: Long, status: Int, body: ByteArray)
-    internal external fun nativeRaGame(): Array<String?>?
-    internal external fun nativeRaAchievements(): Array<String?>?
-    internal external fun nativeRaNextUnlock(): Array<String?>?
+    external fun nativeSetRaHardcoreProtected(protectedSession: Boolean)
+    external fun nativeRaLogin(username: ByteArray, secret: ByteArray, useToken: Boolean): Boolean
+    external fun nativeRaLogout()
+    external fun nativeRaHardcore(enabled: Boolean)
+    external fun nativeRaLoadGame(md5: String, consoleId: Int)
+    external fun nativeRaIdle()
+    external fun nativeRaStatus(): IntArray
+    external fun nativeRaUser(): Array<ByteArray>?
+    external fun nativeRaNextRequest(): Array<ByteArray?>?
+    external fun nativeRaComplete(id: Long, status: Int, body: ByteArray)
+    external fun nativeRaGame(): Array<String?>?
+    external fun nativeRaAchievements(): Array<String?>?
+    external fun nativeRaNextUnlock(): Array<String?>?
 }

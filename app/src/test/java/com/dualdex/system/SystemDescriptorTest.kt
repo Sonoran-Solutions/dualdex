@@ -117,11 +117,10 @@ class SystemDescriptorTest {
     }
 
     @Test
-    fun onlyMgbaSystemsAreRunnableByTheBundledCore() {
-        for (descriptor in listOf(gba, gb, gbc)) {
+    fun everySystemHasABundledCore() {
+        for (descriptor in listOf(gba, gb, gbc, nds)) {
             assertTrue(descriptor.shortName, descriptor.emulationSupportedByBundledCore)
         }
-        assertFalse(nds.emulationSupportedByBundledCore)
     }
 
     @Test

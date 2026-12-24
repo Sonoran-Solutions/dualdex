@@ -473,8 +473,8 @@ for (const raw of ['{not json', 'null', '[]', '']) rejects(gen69, 'malformed ' +
   damageCase(gen69, 'Sunsteel Strike bypasses Disguise', g(8, mon('Solgaleo', 'Full Metal Body'), mimikyu, 'Sunsteel Strike'), { bp: 100, a: 157, d: 100, stab: STAB, eff: 2 });
   damageCase(gen69, 'Moongeist Beam bypasses Disguise', g(8, mon('Lunala', 'Shadow Shield'), mimikyu, 'Moongeist Beam'), { bp: 100, a: 157, d: 125, stab: STAB, eff: 2 });
   {
-    const r = damageCase(gen69, 'Neutralizing Gas bypasses Disguise', g(9, mon('Garchomp', 'Neutralizing Gas'), mimikyu, 'Earthquake'), hit);
-    check('Neutralizing Gas bypass is disclosed', note(r, /Disguise is suppressed by Neutralizing Gas/), JSON.stringify(r.assumptions));
+    const r = gen69(g(9, mon('Garchomp', 'Neutralizing Gas'), mimikyu, 'Earthquake'));
+    check('Neutralizing Gas does not suppress Disguise', r.success && r.maxDamage === 0 && note(r, /intact Disguise/), JSON.stringify(r));
   }
   {
     // Bullet Seed-style multi-strike: only the first strike is lost. Cinccino Atk 115; Rock Blast 25 BP x1
@@ -489,7 +489,7 @@ for (const raw of ['{not json', 'null', '[]', '']) rejects(gen69, 'malformed ' +
     check('Gen ' + gen + ' Ice Face blocks a physical hit', gen69(g(gen, CHOMP, eiscue, 'Earthquake')).maxDamage === 0);
     damageCase(gen69, 'Gen ' + gen + ' Ice Face lets special hits through', g(gen, PIXIE, eiscue, 'Moonblast'), { bp: 95, a: 130, d: 110, stab: STAB });
     damageCase(gen69, 'Gen ' + gen + ' Mold Breaker bypasses Ice Face', g(gen, mon('Garchomp', 'Mold Breaker'), eiscue, 'Earthquake'), iced);
-    damageCase(gen69, 'Gen ' + gen + ' Neutralizing Gas bypasses Ice Face', g(gen, mon('Garchomp', 'Neutralizing Gas'), eiscue, 'Earthquake'), iced);
+    check('Gen ' + gen + ' Neutralizing Gas does not suppress Ice Face', gen69(g(gen, mon('Garchomp', 'Neutralizing Gas'), eiscue, 'Earthquake')).maxDamage === 0);
   }
   check('Damp prevents Explosion', gen69(g(9, mon('Snorlax', 'Thick Fat'), mon('Quagsire', 'Damp'), 'Explosion')).maxDamage === 0);
 

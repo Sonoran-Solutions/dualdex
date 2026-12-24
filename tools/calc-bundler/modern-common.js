@@ -464,11 +464,10 @@ const pinSpeed = (pokemon, speed) => pin(pokemon, (p) => {
   Object.defineProperty(p.stats, 'spe', { configurable: true, enumerable: true, get: () => speed, set: () => {} });
 });
 
-// Disguise and Ice Face are deliberately not listed: an intact form is treated as bypassed by
-// Neutralizing Gas, and the response says so. (Pokemon Showdown and @smogon/calc both class the
-// two as unsuppressable; add them here to follow that reading instead.)
+// Abilities immune to Neutralizing Gas in official Gen 8/9 cartridge rules, Pokemon Showdown,
+// and @smogon/calc (including Disguise and Ice Face, which only Mold Breaker et al. bypass).
 const NOT_SUPPRESSED_BY_GAS = [
-  'As One (Glastrier)', 'As One (Spectrier)', 'Battle Bond', 'Comatose', 'Gulp Missile', 'Multitype', 'Neutralizing Gas', 'Power Construct',
+  'As One (Glastrier)', 'As One (Spectrier)', 'Battle Bond', 'Comatose', 'Disguise', 'Gulp Missile', 'Ice Face', 'Multitype', 'Neutralizing Gas', 'Power Construct',
   'RKS System', 'Schooling', 'Shields Down', 'Stance Change', 'Tera Shift', 'Zen Mode', 'Zero to Hero',
 ];
 

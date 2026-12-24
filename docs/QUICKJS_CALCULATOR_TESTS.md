@@ -434,10 +434,10 @@ Rules `modern-common.js` adds around the engine, for both bundles:
   `unknown` when both sides always move last (Lagging Tail, Stall).
 - **Disguise / Ice Face.** The intact form takes the first strike (Ice Face:
   physical only). `abilityOn: false` or the broken form turns that off. Mold
-  Breaker and its equivalents bypass it, and so does Neutralizing Gas here.
-  Pokemon Showdown and @smogon/calc instead class both abilities as not
-  suppressible by Neutralizing Gas, so this is an open point (see
-  `NOT_SUPPRESSED_BY_GAS`); the response always reports it.
+  Breaker and its equivalents (Teravolt, Turboblaze, Sunsteel Strike, Moongeist
+  Beam, Photon Geyser) bypass it unless protected by Ability Shield.
+  Neutralizing Gas does not suppress Disguise or Ice Face, matching official
+  Gen 8/9 rules, Pokemon Showdown, and `@smogon/calc`.
 - **Spicy Spray** burns on every strike, so multi-strike physical moves into it are
   refused unless the attacker cannot be burned.
 - **Neutralizing Gas** is applied before entry effects and Speed abilities.

@@ -1,17 +1,24 @@
 package com.dualdex.companion.ui
 
 import com.dualdex.battle.ActiveEnemyResolution
+import com.dualdex.battle.DamageBlockerPresentation
+import com.dualdex.battle.DamageConfidence
 import com.dualdex.battle.EffectivenessLabel
 import com.dualdex.battle.EffectivenessTone
+import com.dualdex.battle.FoeSlot
 import com.dualdex.battle.MovePresentation
 import com.dualdex.battle.MoveTileModels
 import com.dualdex.battle.ParticipantSummaryBuilder
 import com.dualdex.battle.StatStages
+import com.dualdex.battle.SwitchDefenseTone
+import com.dualdex.battle.SwitchRecommendation
+import com.dualdex.calculator.CalcSupport
 import com.dualdex.nuzlocke.NuzlockeRunState
 import com.dualdex.pokemon.GameDataPack
 import com.dualdex.pokemon.MoveDatabase
 import com.dualdex.pokemon.ParsedPokemon
 import com.dualdex.romhack.RomHackProfile
+import kotlin.math.abs
 import com.dualdex.battle.SpeedComparison as BattleSpeedComparison
 
 /** Layouts of the single-screen glance HUD (plan §3.3 / §5.1 #1), chosen by the host from its band height. */
@@ -39,8 +46,102 @@ data class MoveGlanceChip(
     /** Null when hidden by the user's setting or while the calculation is still pending. */
     val damageSummary: String?,
     val isBest: Boolean,
-    val effectivenessTone: EffectivenessTone = EffectivenessTone.UNKNOWN
+    val effectivenessTone: EffectivenessTone = EffectivenessTone.UNKNOWN,
+    /** Source move slot (0..3); chips are compacted, so this is not always the chip's position. */
+    val slot: Int = -1
 )
+
+/** The battle pages of the glance HUD, in swipe order. */
+enum class GlanceHudPane(val label: String) {
+    MOVES("Moves"),
+    SWITCH_ADVISOR("Switch"),
+    FOE_TEAM("Foe team")
+}
+
+/**
+ * Which battle page is showing and which move is expanded on it. Transitions that change nothing
+ * return the same instance, so polling never allocates here.
+ */
+data class GlanceHudPagerState(
+    val pane: GlanceHudPane = GlanceHudPane.MOVES,
+    /** Source slot of the move whose breakdown is open; only ever set on [GlanceHudPane.MOVES]. */
+    val expandedMoveSlot: Int? = null,
+    private val battlerIndex: Int? = null
+) {
+    fun show(target: GlanceHudPane): GlanceHudPagerState =
+        if (target == pane) this else copy(pane = target, expandedMoveSlot = null)
+
+    /** The pager button: wraps around so one target reaches every page. */
+    fun cycled(): GlanceHudPagerState = show(GlanceHudPane.entries[(pane.ordinal + 1) % GlanceHudPane.entries.size])
+
+    /** A finger moving left shows the next page. Stops at the ends; short or vertical drags do nothing. */
+    fun swiped(dx: Float, dy: Float, thresholdPx: Float): GlanceHudPagerState {
+        if (abs(dx) < thresholdPx || abs(dx) <= abs(dy)) return this
+        val target = pane.ordinal + if (dx < 0) 1 else -1
+        return show(GlanceHudPane.entries[target.coerceIn(0, GlanceHudPane.entries.lastIndex)])
+    }
+
+    fun toggleMove(slot: Int): GlanceHudPagerState =
+        if (pane != GlanceHudPane.MOVES) this else copy(expandedMoveSlot = slot.takeIf { it != expandedMoveSlot })
+
+    /** The 1-row strip has no chips: each tap opens the next move, strongest first, then closes. */
+    fun cycleMove(moves: List<MoveGlanceChip>): GlanceHudPagerState {
+        if (pane != GlanceHudPane.MOVES) return this
+        val order = moves.sortedByDescending { it.isBest }.map { it.slot }
+        return copy(expandedMoveSlot = order.getOrNull(order.indexOf(expandedMoveSlot) + 1))
+    }
+
+    /** Leaving battle starts over; switching the active Pokémon closes a breakdown of the old one's move. */
+    fun forBattle(inBattle: Boolean, activePlayerIndex: Int): GlanceHudPagerState = when {
+        !inBattle -> if (this == INITIAL) this else INITIAL
+        battlerIndex == activePlayerIndex -> this
+        else -> copy(expandedMoveSlot = null, battlerIndex = activePlayerIndex)
+    }
+
+    companion object {
+        val INITIAL = GlanceHudPagerState()
+    }
+}
+
+/**
+ * The opened move. Number fields are null unless the calculator returned that number for this
+ * exact matchup; [note] then says why, in the Battle tab's own words.
+ */
+data class MoveGlanceBreakdown(
+    val slot: Int,
+    val moveName: String,
+    val typeName: String,
+    val hpRange: String?,
+    val percentRange: String?,
+    val koChance: String?,
+    val effectivenessLabel: String?,
+    val effectivenessTone: EffectivenessTone,
+    val note: String?
+) {
+    val damageLine: String? get() = listOfNotNull(hpRange, percentRange, koChance).joinToString(" · ").ifEmpty { null }
+
+    val spoken: String
+        get() = listOfNotNull(
+            moveName, typeName.ifBlank { null }, effectivenessLabel,
+            damageLine?.replace("–", " to ")?.replace("%", " percent")?.replace("~", "about "), note
+        ).joinToString(", ")
+}
+
+enum class SwitchAdviceStatus { UNAVAILABLE, PENDING, READY }
+
+/** One switch-in, worded by [com.dualdex.battle.SwitchAdvisor]. */
+data class SwitchGlanceRow(
+    val slot: Int,
+    val name: String,
+    val reason: String,
+    val offense: String,
+    val defense: String,
+    val confidence: String,
+    val defenseTone: SwitchDefenseTone
+)
+
+/** [name] is null until that foe has been revealed this battle. */
+data class FoeGlanceSlot(val slot: Int, val name: String?, val isActive: Boolean, val isFainted: Boolean)
 
 /**
  * Who moves first on known stats and stages. Named with the `Glance` prefix because
@@ -68,8 +169,20 @@ data class BattleGlanceSnapshot(
     val speedComparison: GlanceSpeedComparison,
     val moves: List<MoveGlanceChip>,
     /** One line for the 1-row strip; null when no move can be singled out. */
-    val topMoveSummary: String?
+    val topMoveSummary: String?,
+    val pane: GlanceHudPane = GlanceHudPane.MOVES,
+    val expandedMove: MoveGlanceBreakdown? = null,
+    val switchRows: List<SwitchGlanceRow> = emptyList(),
+    /** Why [switchRows] is empty; null when it is not, or on another page. */
+    val switchNote: String? = null,
+    val foeTeam: List<FoeGlanceSlot> = emptyList()
 ) {
+    val foeRevealedCount: Int get() = foeTeam.count { it.name != null }
+    val foeFaintedCount: Int get() = foeTeam.count { it.isFainted }
+    val foeTeamSummary: String
+        get() = if (foeTeam.isEmpty()) "No trainer team to show"
+        else "Seen $foeRevealedCount/${foeTeam.size} · Fainted $foeFaintedCount"
+
     val hasRom: Boolean get() = romTitle.isNotBlank()
     val partyCount: Int get() = partySlots.count { !it.isEmpty }
     /** Occupied slots that can be sent out at all (Eggs excluded). */
@@ -119,6 +232,7 @@ object BattleGlanceHudModel {
     const val PARTY_SLOTS = PartySlotModel.SLOT_COUNT
     private const val PARALYSIS_MASK = 1L shl 6
     private const val HP_FRACTION_SCALE = 1000
+    const val MAX_SWITCH_ROWS = 3
 
     /** The no-ROM / nothing-read state: six empty slots and no labels. */
     val EMPTY: BattleGlanceSnapshot = BattleGlanceSnapshot(
@@ -161,6 +275,10 @@ object BattleGlanceHudModel {
      * @param enemy the resolved opponent (see [resolveActiveEnemy]); ignored out of battle.
      * @param movePresentations the active Pokémon's moves by source slot, as the Battle tab
      *   computes them; empty while pending, in which case chips show names only.
+     * @param pager the page to present, and the move to break down on it.
+     * @param switchRecommendations ranked by [com.dualdex.battle.SwitchAdvisor]; shown only when
+     *   [switchStatus] is READY.
+     * @param foeSlots trainer team from [com.dualdex.battle.FoeTeamTracker], which hides unseen foes.
      * @param areaKey Nuzlocke area key (`mapGroup:mapNum`) of a valid player location.
      */
     fun buildSnapshot(
@@ -178,7 +296,11 @@ object BattleGlanceHudModel {
         areaKey: String? = null,
         nuzlocke: NuzlockeRunState? = null,
         showDamage: Boolean = true,
-        showEffectiveness: Boolean = true
+        showEffectiveness: Boolean = true,
+        pager: GlanceHudPagerState = GlanceHudPagerState.INITIAL,
+        switchStatus: SwitchAdviceStatus = SwitchAdviceStatus.UNAVAILABLE,
+        switchRecommendations: List<SwitchRecommendation> = emptyList(),
+        foeSlots: List<FoeSlot> = emptyList()
     ): BattleGlanceSnapshot {
         // Out of battle the lead is the first Pokémon Gen III would send out: Eggs are skipped.
         val leadIndex = if (isInBattle) {
@@ -226,6 +348,13 @@ object BattleGlanceHudModel {
             emptyList()
         }
         val best = moves.firstOrNull { it.isBest }
+        val pane = if (isInBattle) pager.pane else GlanceHudPane.MOVES
+        val expanded = pager.expandedMoveSlot?.let { slot -> moves.firstOrNull { it.slot == slot } }
+        val switchRows = if (pane == GlanceHudPane.SWITCH_ADVISOR && switchStatus == SwitchAdviceStatus.READY) {
+            switchRows(switchRecommendations)
+        } else {
+            emptyList()
+        }
 
         return BattleGlanceSnapshot(
             isInBattle = isInBattle,
@@ -245,7 +374,90 @@ object BattleGlanceHudModel {
             moves = moves,
             topMoveSummary = best?.let {
                 listOfNotNull(it.moveName, it.damageSummary, it.effectivenessLabel).joinToString(" · ")
+            },
+            pane = pane,
+            expandedMove = expanded?.let {
+                moveBreakdown(it, movePresentations.getOrNull(it.slot), foe?.maxHp, showDamage)
+            },
+            switchRows = switchRows,
+            switchNote = if (pane == GlanceHudPane.SWITCH_ADVISOR && switchRows.isEmpty()) {
+                switchNote(switchStatus, switchRecommendations.isNotEmpty())
+            } else {
+                null
+            },
+            foeTeam = if (isInBattle) {
+                foeSlots.map { FoeGlanceSlot(it.slot, it.name(dataPack), it.active, it.fainted) }
+            } else {
+                emptyList()
             }
+        )
+    }
+
+    /**
+     * The advisor's best [MAX_SWITCH_ROWS], leaving out Pokémon a known hit could knock out on the
+     * way in. A foe move the calculator refused stays visible as the row's "Threat unknown".
+     */
+    fun switchRows(recommendations: List<SwitchRecommendation>): List<SwitchGlanceRow> =
+        recommendations.asSequence()
+            .filter { it.defenseTone != SwitchDefenseTone.DANGER }
+            .take(MAX_SWITCH_ROWS)
+            .map {
+                SwitchGlanceRow(
+                    slot = it.slot,
+                    name = it.displayName,
+                    reason = it.reasonTag,
+                    offense = it.offenseSummary,
+                    defense = it.defenseBadge,
+                    confidence = it.confidenceTier.badgeLabel,
+                    defenseTone = it.defenseTone
+                )
+            }
+            .toList()
+
+    private fun switchNote(status: SwitchAdviceStatus, hadCandidates: Boolean): String = when (status) {
+        SwitchAdviceStatus.PENDING -> "Calculating switch-ins…"
+        SwitchAdviceStatus.UNAVAILABLE -> "Needs a single known foe and a healthy bench"
+        SwitchAdviceStatus.READY -> if (hadCandidates) "No safe switch-in found" else "No switch estimate for this matchup"
+    }
+
+    /** Same wording and rounding as the chip and the Battle tab's details; never fills in a missing number. */
+    fun moveBreakdown(
+        chip: MoveGlanceChip,
+        pres: MovePresentation?,
+        defenderMaxHp: Int?,
+        showDamage: Boolean
+    ): MoveGlanceBreakdown {
+        val known = pres?.takeIf { it.moveId > 0 }
+        val hasRange = known != null && showDamage && !known.isStatMove && known.repeatedStrike == null &&
+            known.maxDamage > 0 && known.damageConfidence != DamageConfidence.UNAVAILABLE
+        val estimate = known != null && (known.calculatorSupport == CalcSupport.ESTIMATED ||
+            known.damageConfidence == DamageConfidence.ESTIMATE)
+        val prefix = if (estimate) "~" else ""
+        val note = when {
+            known == null -> "Calculating…"
+            !showDamage -> "Damage is hidden in Settings"
+            known.isStatMove -> "Status move · no direct damage"
+            hasRange -> listOfNotNull(
+                "Estimate".takeIf { estimate },
+                known.damageScope,
+                DamageBlockerPresentation.ignoredText(known.damageIgnoredMechanics).trim().ifEmpty { null }
+            ).joinToString(" · ").ifEmpty { null }
+            known.repeatedStrike != null -> known.repeatedStrike.presentation + if (estimate) " · Estimate" else ""
+            known.damageConfidence == DamageConfidence.UNAVAILABLE -> known.damageUnavailableText
+            else -> known.damageDisplayText
+        }
+        return MoveGlanceBreakdown(
+            slot = chip.slot,
+            moveName = chip.moveName,
+            typeName = chip.typeName,
+            hpRange = if (hasRange) "$prefix${known!!.minDamage}–${known.maxDamage} HP" else null,
+            percentRange = defenderMaxHp?.takeIf { hasRange && it > 0 }?.let {
+                "$prefix${known!!.minDamage * 100 / it}–${known.maxDamage * 100 / it}%"
+            },
+            koChance = known?.koChanceText?.takeIf { hasRange && it.isNotBlank() },
+            effectivenessLabel = chip.effectivenessLabel,
+            effectivenessTone = chip.effectivenessTone,
+            note = note
         )
     }
 
@@ -327,7 +539,8 @@ object BattleGlanceHudModel {
                     typeName = "",
                     effectivenessLabel = null,
                     damageSummary = null,
-                    isBest = false
+                    isBest = false,
+                    slot = slot
                 )
             } else {
                 MoveGlanceChip(
@@ -336,7 +549,8 @@ object BattleGlanceHudModel {
                     effectivenessLabel = tile.effectivenessText,
                     damageSummary = tile.damageText,
                     isBest = slot == bestSlot,
-                    effectivenessTone = if (tile.effectivenessText != null) tile.effectivenessTone else EffectivenessTone.UNKNOWN
+                    effectivenessTone = if (tile.effectivenessText != null) tile.effectivenessTone else EffectivenessTone.UNKNOWN,
+                    slot = slot
                 )
             }
         }

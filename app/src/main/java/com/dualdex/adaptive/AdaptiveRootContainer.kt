@@ -5,8 +5,11 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
+import android.hardware.display.DisplayManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.view.Display
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -14,13 +17,39 @@ import android.view.ViewGroup
 import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
 import android.widget.TextView
+import android.widget.Toast
+import com.dualdex.DisplayDescriptor
+import com.dualdex.DisplaySelectionPolicy
 import com.dualdex.companion.ui.BattleGlanceDisplayMode
 import com.dualdex.companion.ui.BattleGlanceHudView
 import com.dualdex.companion.ui.CompanionScreenView
+import com.dualdex.companion.ui.DualDexComponents
 import com.dualdex.companion.ui.DualDexTheme
+import com.dualdex.companion.ui.ExternalDisplayBannerController
+import com.dualdex.companion.ui.ExternalDisplayBannerState
+import com.dualdex.companion.ui.ExternalDisplayRoleBanner
+import com.dualdex.companion.ui.FullscreenQuickPillModel
+import com.dualdex.companion.ui.FullscreenQuickPillView
+import com.dualdex.companion.ui.QuickPillAction
+import com.dualdex.emulator.EmulatorSurfaceView
 import com.dualdex.emulator.GameFrameLayout
+import com.dualdex.emulator.SaveStateManager
+import com.dualdex.emulator.TouchControlsGeometry
+import com.dualdex.emulator.TouchControlsLayoutEngine
+import com.dualdex.emulator.TouchControlsLayoutRequest
 import com.dualdex.emulator.TouchOverlayView
+import com.dualdex.emulator.TouchUtilityAction
+import com.dualdex.emulator.storage.UserFacingErrorMapper
+import com.dualdex.settings.SettingsManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.roundToInt
 
 typealias EdgeInsetsPx = InsetsPx
@@ -81,6 +110,13 @@ internal fun ResolvedAdaptiveLayout.videoInControls(): RectPx? {
     return RectPx(video.left - controls.left, video.top - controls.top,
         video.right - controls.left, video.bottom - controls.top)
 }
+
+/** Every on-screen control's touch target, in the coordinates [origin] is expressed in. */
+internal fun TouchControlsGeometry.touchZones(origin: RectPx): List<RectPx> =
+    (listOfNotNull(dpad?.bounds) + buttons.map { it.hitRect } + utilities.map { it.hitRect }).map {
+        RectPx(origin.left + floor(it.left).toInt(), origin.top + floor(it.top).toInt(),
+            origin.left + ceil(it.right).toInt(), origin.top + ceil(it.bottom).toInt())
+    }
 
 internal val CompanionHostMode.isModal get() =
     this == CompanionHostMode.MODAL_SIDE_SHEET || this == CompanionHostMode.MODAL_FULL_SHEET
@@ -179,6 +215,29 @@ class AdaptiveRootContainer(
     }
     private val hideRecovery = Runnable { recovery.visibility = GONE }
 
+    private val viewModel get() = glanceHudView.viewModel
+    private val settings = SettingsManager(context)
+    private var chromeScope: CoroutineScope? = null
+
+    private val quickPill = FullscreenQuickPillView(context, ::refreshQuickPill, ::onQuickPillAction)
+
+    private val displayManager = context.getSystemService(DisplayManager::class.java)
+    private val isDualScreenHandheld = DisplaySelectionPolicy.isKnownDualScreenHandheld(
+        Build.MANUFACTURER.orEmpty(), Build.BRAND.orEmpty(), Build.MODEL.orEmpty()
+    )
+    private var displays: List<DisplayDescriptor> = emptyList()
+    private var displayLabels: Map<Int, String> = emptyMap()
+    private val bannerController = ExternalDisplayBannerController()
+    private val displayBanner = ExternalDisplayRoleBanner(context, ::swapDisplays) {
+        bannerController.dismiss(it)
+        refreshDisplayBanner()
+    }
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) = readDisplays()
+        override fun onDisplayRemoved(displayId: Int) = readDisplays()
+        override fun onDisplayChanged(displayId: Int) = readDisplays()
+    }
+
     init {
         addView(gamePaneHost)
         addView(touchControlsLayer)
@@ -188,6 +247,10 @@ class AdaptiveRootContainer(
         addView(floatingChromeLayer)
         glanceHudHost.addView(glanceHudView, LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
         floatingChromeLayer.addView(recovery)
+        quickPill.visibility = GONE
+        floatingChromeLayer.addView(quickPill, FrameLayout.LayoutParams(
+            LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.LEFT))
+        floatingChromeLayer.addView(displayBanner)
         overlayScrimView.visibility = GONE
         localCompanionHost.visibility = GONE
         overlayScrimView.translationZ = 0f
@@ -204,6 +267,16 @@ class AdaptiveRootContainer(
         // Density can change in place without new pixel bounds; dp-bounded controls must rebuild.
         touchControlsLayer.invalidateGeometry()
         glanceHudView.rebuildChrome()
+        quickPill.rebuildChrome()
+        displayBanner.rebuildChrome()
+        // Below both the peek pill and the host's "Restore Companion" button.
+        displayBanner.layoutParams = FrameLayout.LayoutParams(
+            LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL
+        ).apply {
+            topMargin = dp(BANNER_TOP_DP)
+            marginStart = dp(8)
+            marginEnd = dp(8)
+        }
         with(recovery) {
             setTextColor(DualDexTheme.Color.textPrimary)
             setPadding(dp(8), 0, dp(8), 0)
@@ -233,6 +306,146 @@ class AdaptiveRootContainer(
     fun setBattlePulse(pulsing: Boolean) {
         glanceHudView.setBattlePulse(pulsing)
         touchControlsLayer.battlePulseActive = pulsing
+        quickPill.setBattleAlert(pulsing)
+    }
+
+    // -- Fullscreen quick pill ------------------------------------------------------------------
+
+    private val emulatorView get() = gamePaneHost.gameView as? EmulatorSurfaceView
+    private fun activeRom() = viewModel.activeRomIdentity.value?.takeIf { it.isValid }
+
+    private fun refreshQuickPill(): Unit = quickPill.setSession(
+        hasRom = activeRom() != null,
+        speed = emulatorView?.getSpeedMultiplier() ?: 1,
+        raHardcoreActive = viewModel.coreCoordinator.raHardcorePolicy.isHardcoreActive,
+        rewindEnabled = settings.isRewindEnabled
+    )
+
+    private fun placeQuickPill(layout: ResolvedAdaptiveLayout, input: AdaptiveLayoutInput) {
+        val visible = FullscreenQuickPillModel.isVisible(layout, input.geometry.renderSafeRect, sheetOpen)
+        quickPill.visibility = if (visible) VISIBLE else GONE
+        if (!visible) return
+        refreshQuickPill()
+        val controls = layout.touchControlsRect
+        val zones = if (controls == null) emptyList() else with(touchControlsLayer) {
+            TouchControlsLayoutEngine.compute(
+                TouchControlsLayoutRequest(
+                    widthPx = controls.width,
+                    heightPx = controls.height,
+                    density = resources.displayMetrics.density,
+                    layout = controlsLayout,
+                    videoViewport = videoViewportInView,
+                    touchSafeInsets = touchSafeInsetsInView,
+                    scale = controlsScale,
+                    utilityOnly = utilityOnlyMode,
+                    rewindAvailable = rewindAvailable
+                )
+            ).touchZones(controls)
+        }
+        quickPill.setArea(input.geometry.touchSafeRect, zones + listOfNotNull(layout.glanceHudRect))
+    }
+
+    private fun onQuickPillAction(action: QuickPillAction) {
+        when (action) {
+            QuickPillAction.EXPAND_COMPANION -> glanceHudView.requestExpand()
+            QuickPillAction.FAST_FORWARD -> {
+                val emulator = emulatorView ?: return
+                val speed = FullscreenQuickPillModel.nextSpeed(emulator.getSpeedMultiplier())
+                emulator.setSpeedMultiplier(speed)
+                touchControlsLayer.fastForwardActive = speed > 1
+                settings.setRomSpeed(activeRom()?.storageKey, speed)
+                refreshQuickPill()
+            }
+            QuickPillAction.QUICK_SAVE -> runQuickState(save = true)
+            // Replaces unsaved progress, so it is never a single tap next to the game.
+            QuickPillAction.QUICK_LOAD -> {
+                val identity = activeRom() ?: return
+                DualDexComponents.confirm(
+                    context, "Quick Load?", "Replace current progress with the quick save?", "Load",
+                    owner = this, isCurrent = { identity == activeRom() }
+                ) { runQuickState(save = false) }
+            }
+            QuickPillAction.REWIND -> touchControlsLayer.onUtilityAction?.invoke(TouchUtilityAction.REWIND)
+            QuickPillAction.PAUSE_MENU -> touchControlsLayer.onUtilityAction?.invoke(TouchUtilityAction.PAUSE_SAVE)
+        }
+    }
+
+    /** The save manager re-checks ROM identity and Hardcore, which may change while a dialog is up. */
+    private fun runQuickState(save: Boolean) {
+        val identity = activeRom() ?: return
+        val app = context.applicationContext
+        // Not chromeScope: leaving the screen must not cancel a save that has started.
+        CoroutineScope(Dispatchers.IO).launch {
+            val message = try {
+                val manager = SaveStateManager.getInstance(app)
+                if (save) {
+                    if (manager.quickSave(identity)) "Quick saved" else UserFacingErrorMapper.saveStateWriteFailed("Quick Save")
+                } else {
+                    val outcome = manager.quickLoadDetailed(identity)
+                    if (outcome.success) "Quick loaded"
+                    else outcome.userMessage ?: UserFacingErrorMapper.invalidOrIncompatibleSaveState("Quick Save")
+                }
+            } catch (e: Exception) {
+                UserFacingErrorMapper.fromThrowable(
+                    e,
+                    if (save) UserFacingErrorMapper.ErrorContext.SAVE_STATE_SAVE
+                    else UserFacingErrorMapper.ErrorContext.SAVE_STATE_LOAD
+                )
+            }
+            withContext(Dispatchers.Main) { Toast.makeText(app, message, Toast.LENGTH_SHORT).show() }
+        }
+    }
+
+    // -- External monitor banner (SD-1) -----------------------------------------------------------
+
+    private fun readDisplays() {
+        val manager = displayManager ?: return
+        val presentationIds = manager.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION).map { it.displayId }.toSet()
+        val connected = manager.displays
+        displays = connected.map { d ->
+            val isDefault = d.displayId == Display.DEFAULT_DISPLAY
+            val isPresentation = d.displayId in presentationIds
+            // Throws when the display is unplugged mid-read; without a size it is not a candidate.
+            val mode = runCatching { d.mode }.getOrNull()
+            DisplayDescriptor(
+                displayId = d.displayId,
+                isPresentationCategory = isPresentation,
+                isDefaultDisplay = isDefault,
+                widthPx = mode?.physicalWidth ?: 0,
+                heightPx = mode?.physicalHeight ?: 0,
+                isBuiltInDisplay = isDefault || DisplaySelectionPolicy.isLikelyBuiltInSecondaryDisplay(
+                    d.displayId, isDefault, isPresentation, d.flags, d.name, isDualScreenHandheld
+                )
+            )
+        }
+        displayLabels = connected.associate { it.displayId to it.name.orEmpty() }
+        refreshDisplayBanner()
+    }
+
+    private fun refreshDisplayBanner() {
+        // Off-window there is no host display to compare against; attaching reads the displays again.
+        val host = display?.displayId ?: return
+        val state = bannerController.resolve(
+            host, displays, displayLabels, settings.externalMonitorRole, isDualScreenHandheld
+        )
+        displayBanner.bind(state.takeIf { !sheetOpen })
+    }
+
+    /** The host listens for this setting and re-routes the displays itself. */
+    private fun swapDisplays(state: ExternalDisplayBannerState) {
+        settings.externalMonitorRole = state.role.toggled()
+        refreshDisplayBanner()
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        chromeScope?.cancel()
+        chromeScope = CoroutineScope(Dispatchers.Main + SupervisorJob()).also { scope ->
+            scope.launch { viewModel.coreCoordinator.raHardcoreChanges.collect { refreshQuickPill() } }
+            scope.launch { viewModel.activeRomIdentity.collect { refreshQuickPill() } }
+        }
+        displayManager?.registerDisplayListener(displayListener, timer)
+        readDisplays()
     }
 
     /** Ends the HUD's collection and background work; call once when the activity is destroyed. */
@@ -300,6 +513,8 @@ class AdaptiveRootContainer(
             }
             visibility = if (controlsLayout == TouchControlsLayout.HIDDEN) GONE else VISIBLE
         }
+        placeQuickPill(layout, input)
+        refreshDisplayBanner()
         if (previous != layout || toggled) requestLayout()
     }
 
@@ -471,8 +686,15 @@ class AdaptiveRootContainer(
     }
 
     override fun onDetachedFromWindow() {
+        chromeScope?.cancel()
+        chromeScope = null
+        displayManager?.unregisterDisplayListener(displayListener)
         dismissRecovery()
         cancelMotion()
         super.onDetachedFromWindow()
+    }
+
+    private companion object {
+        const val BANNER_TOP_DP = 70
     }
 }

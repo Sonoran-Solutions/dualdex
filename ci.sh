@@ -137,6 +137,14 @@ native_test() {
     native/tests/test_pokemon_reader.c \
     -o native/build/test_runner
   ./native/build/test_runner
+  echo "== libretro core options + MBC3 RTC save tests (ROM-free) =="
+  "$cc" -O2 -std=c11 -Wall -Wextra -Werror \
+    -I native/include \
+    native/src/libretro_core_options.c \
+    native/src/libretro_rtc.c \
+    native/tests/test_core_options_rtc.c \
+    -o native/build/test_core_options_rtc
+  ./native/build/test_core_options_rtc
   # Descriptor offset math, fail-closed memory-map capture, system/core-gated EWRAM sizing and
   # video frame bounds. Links the real libretro_host.c but never dlopens a core or loads a ROM.
   # _POSIX_C_SOURCE exposes fileno/fsync, which libretro_host.c uses, under strict -std=c11.
@@ -144,6 +152,8 @@ native_test() {
   "$cc" -O2 -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror \
     -I native/include \
     native/src/gba_memory_map.c \
+    native/src/libretro_core_options.c \
+    native/src/libretro_rtc.c \
     native/src/libretro_host.c \
     native/src/pokemon_reader.c \
     native/src/rowe_raw_decoder.c \
@@ -201,6 +211,8 @@ tracker_selftest() {
     native/src/pokemon_text.c \
     native/src/gba_memory_map.c \
     native/src/libretro_host.c \
+    native/src/libretro_core_options.c \
+    native/src/libretro_rtc.c \
     -ldl -lpthread \
     -o native/build/runtime_battle_probe_selftest
   ./native/build/runtime_battle_probe_selftest --selftest

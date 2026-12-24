@@ -30,7 +30,9 @@ data class SynergyMember(
     val type2: PokemonType?,
     /** Ability the active pack declares for the known slot; `null` when unresolved, never guessed. */
     val ability: String?,
-    val incoming: Map<PokemonType, Double>
+    val incoming: Map<PokemonType, Double>,
+    /** [ability] is unresolved only because H&S's Legendary Abilities setting was not observed. */
+    val needsLegendarySetting: Boolean = false
 )
 
 data class DefensiveSynergy(
@@ -56,14 +58,15 @@ data class DefensiveSynergy(
 /** Declaration order is display priority. */
 enum class SynergyAlertKind(val label: String) {
     SHARED_WEAKNESS("Shared weakness"),
-    QUAD_WEAKNESS("4x weakness"),
+    /** 4x or more; Dry Skin and Fluffy can push it to 5x or 8x, so the message states the value. */
+    QUAD_WEAKNESS("Severe weakness"),
     UNRESISTED_THREAT("No resist")
 }
 
 data class SynergyAlert(
     val kind: SynergyAlertKind,
     val attackType: PokemonType,
-    /** Exposed members, in party order. For [SynergyAlertKind.QUAD_WEAKNESS], only the 4x ones. */
+    /** Exposed members, in party order. For [SynergyAlertKind.QUAD_WEAKNESS], only those taking 4x or more. */
     val members: List<String>,
     val message: String
 )
@@ -129,5 +132,9 @@ data class TeamSynergyReport(
         )
     }
 }
+
+/** `5.0` -> `5×`, `2.5` -> `2.5×`. */
+internal fun formatMultiplier(multiplier: Double): String =
+    multiplier.toBigDecimal().stripTrailingZeros().toPlainString() + "×"
 
 internal fun List<PokemonType>.names(): String = joinToString(", ") { it.displayName }

@@ -9,6 +9,7 @@ import com.dualdex.pokemon.PokedexLogic
 import com.dualdex.pokemon.PokedexSnapshot
 import com.dualdex.pokemon.PokemonType
 import com.dualdex.pokemon.SpeciesInfo
+import com.dualdex.pokemon.getSupportedMove
 
 /** Species facets; all of them must pass. Stat minimums of 0 are inactive. */
 data class SpeciesSearchFilter(
@@ -56,7 +57,6 @@ data class MoveSearchFilter(
 object CompanionSearchEngine {
     /** Above every move ID in the supported packs; absent IDs are skipped. */
     private const val MAX_MOVE_ID = 1_023
-    private const val GEN3_MOVE_MAX_ID = 354
 
     /** A type-name hit ("fire") ranks after real name hits but before loose ones. */
     private val TYPE_NAME_SCORE = MatchTier.SUBSEQUENCE.ceiling
@@ -95,9 +95,7 @@ object CompanionSearchEngine {
     }
 
     fun searchMoves(pack: GameDataPack, filter: MoveSearchFilter = MoveSearchFilter()): List<MoveInfo> {
-        // The Gen III pack is backed by a shared later-generation list; its own moves end at 354.
-        val maxId = if (pack.allowGlobalFallback && pack.generation <= 3) GEN3_MOVE_MAX_ID else MAX_MOVE_ID
-        val moves = (1..maxId).mapNotNull(pack::getMove).filter { move ->
+        val moves = (1..MAX_MOVE_ID).mapNotNull(pack::getSupportedMove).filter { move ->
             move.name.any(Char::isLetterOrDigit) &&
                 (filter.type == null || move.type == filter.type) &&
                 (filter.category == null || (move.categoryVerified && move.category == filter.category)) &&
@@ -131,7 +129,8 @@ object CompanionSearchEngine {
 
     private fun score(entry: PokedexEntry, text: FuzzyMatcher.Text, number: DexNumberQuery?): Int? {
         val numberScore = number?.score(entry.dexNum)
-        if (entry.spoilerMasked) return numberScore
+        // An exact number is an identifier: "#2" must not also match the "2" in Porygon2.
+        if (entry.spoilerMasked || number?.exactOnly == true) return numberScore
         val nameScore = FuzzyMatcher.match(text, FuzzyMatcher.normalize(entry.species.name))?.score
         val typeScore = TYPE_NAME_SCORE.takeIf {
             text.compact.isNotEmpty() && listOfNotNull(entry.species.type1, entry.species.type2)
@@ -141,7 +140,7 @@ object CompanionSearchEngine {
     }
 
     /** `#25` and `025` name one entry; a bare `25` also lists numbers that contain it. */
-    private class DexNumberQuery(private val value: Int, private val digits: String, private val exactOnly: Boolean) {
+    private class DexNumberQuery(private val value: Int, private val digits: String, val exactOnly: Boolean) {
         fun score(dexNum: Int): Int? = when {
             dexNum == value -> DEX_EXACT_SCORE
             !exactOnly && digits in dexNum.toString() -> DEX_PARTIAL_SCORE

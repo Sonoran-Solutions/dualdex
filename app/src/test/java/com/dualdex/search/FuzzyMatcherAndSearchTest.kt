@@ -121,6 +121,52 @@ class FuzzyMatcherAndSearchTest {
     }
 
     @Test
+    fun exactDexNumbersDoNotMatchDigitsInNames() {
+        for (query in listOf("#2", " #2 ", "#002", "002")) {
+            assertEquals(query, listOf("Ivysaur"), species(query).map { it.species.name })
+            val inHns = CompanionSearchEngine.searchSpecies(hns, SpeciesSearchFilter(query = query))
+            assertEquals(query, listOf("Ivysaur"), inHns.map { it.species.name })
+        }
+        assertEquals(listOf("Porygon2"), species("#233").map { it.species.name })
+        assertEquals("Porygon2", species("porygon2").first().species.name)
+        assertEquals("Porygon2", species("pory2").first().species.name)
+        assertEquals("a bare number still lists partial matches", 2, species("2").first().dexNum)
+        assertTrue(species("2").any { it.species.name == "Porygon2" })
+
+        // A masked entry is found by its number but stays masked.
+        val snapshot = PokedexSnapshot.fromDexSets(seen = setOf(1), caught = emptySet(), maxDexEntries = 251)
+        val masked = CompanionSearchEngine.searchSpecies(hns, SpeciesSearchFilter(query = "#2"), snapshot).single()
+        assertEquals("???", masked.displayName)
+    }
+
+    @Test
+    fun referenceSearchCoversThePacksOwnNationalDex() {
+        fun find(pack: com.dualdex.pokemon.GameDataPack, query: String) =
+            CompanionSearchEngine.searchSpecies(pack, SpeciesSearchFilter(query = query))
+
+        val hisui = mapOf(
+            899 to "Wyrdeer", 900 to "Kleavor", 901 to "Ursaluna", 902 to "Basculegion", 903 to "Sneasler",
+            904 to "Overqwil", 905 to "Enamorus"
+        )
+        // Later numbers differ from the species ID, and regional forms follow Pecharunt (#1025).
+        val later = mapOf(906 to "Sprigatito", 956 to "Espathra", 1017 to "Ogerpon", 1025 to "Pecharunt", 1026 to "Rattata-A", 1080 to "Wooper-P")
+        for ((dex, name) in hisui + later) {
+            assertEquals(name, find(hns, "#$dex").single().species.name)
+            assertEquals(name, find(hns, name).first().species.name)
+            assertTrue(find(ModernDataPack, "#$dex").isEmpty())
+            assertTrue(find(Gen3VanillaDataPack, "#$dex").isEmpty())
+            assertFalse(find(Gen3VanillaDataPack, name).any { it.species.name == name })
+        }
+        val all = CompanionSearchEngine.searchSpecies(hns)
+        assertEquals((1..1080).toList(), all.map { it.dexNum })
+        assertEquals("no species row is listed twice", 1080, all.map { it.species.id }.toSet().size)
+        assertTrue(all.all { PokedexLogic.hasVerifiedBaseStats(it.dexNum, hns) })
+        assertNull(hns.romSpeciesIdForNationalDex(0))
+        assertNull(hns.romSpeciesIdForNationalDex(1081))
+        assertEquals(386, CompanionSearchEngine.searchSpecies(Gen3VanillaDataPack).size)
+    }
+
+    @Test
     fun typeNameQueriesStillListThatType() {
         val fire = species("fire")
         assertTrue(fire.any { it.species.name == "Charizard" })

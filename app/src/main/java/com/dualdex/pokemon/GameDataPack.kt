@@ -61,6 +61,13 @@ interface GameDataPack {
         if (nationalDex > 0) nationalDex else null
 
     /**
+     * Highest National Dex number this pack can list. Packs without a dex of their own use the
+     * range of the shared database, capped at `#386` for Gen III.
+     */
+    val nationalDexMax: Int
+        get() = if (generation <= 3) PokedexSnapshot.GEN3_NATIONAL_MAX else SpeciesDatabase.nationalDexMax
+
+    /**
      * Resolves a verified alternate-form species ID for a `(rawSpeciesId, rawFormId)` pair when
      * backed by a verified form table in this pack; returns `null` when form resolution is not
      * verified so callers keep non-zero forms explicitly unresolved rather than guessing form 0.
@@ -106,7 +113,22 @@ interface GameDataPack {
      * intentionally conservative: no pack pretends to know an ability it has not pinned.
      */
     fun getDeclaredAbilityForSlot(id: Int, slot: Int): DeclaredAbility = DeclaredAbility.Absent
+
+    /**
+     * The ability that replaces slot 0 of [id] while H&S's Legendary Abilities setting is on, or
+     * [DeclaredAbility.Absent] when the setting does not affect [id].
+     */
+    fun getLegendaryModeAbility(id: Int): DeclaredAbility = DeclaredAbility.Absent
 }
+
+private const val GEN3_MOVE_MAX_ID = 354
+
+/**
+ * [GameDataPack.getMove] limited to moves the game itself has. The Gen III pack is backed by a
+ * shared later-generation list, so its [GameDataPack.getMove] also answers for IDs above 354.
+ */
+fun GameDataPack.getSupportedMove(id: Int): MoveInfo? =
+    if (allowGlobalFallback && generation <= 3 && id > GEN3_MOVE_MAX_ID) null else getMove(id)
 
 /**
  * Generation 3 (FireRed / Emerald) compatibility data pack:
@@ -260,6 +282,7 @@ class ProfileOverlayDataPack(
     override val hasStellarType: Boolean get() = basePack.hasStellarType
     override val hasPhysicalSpecialSplit: Boolean get() = basePack.hasPhysicalSpecialSplit
     override val allowGlobalFallback: Boolean get() = basePack.allowGlobalFallback
+    override val nationalDexMax: Int get() = basePack.nationalDexMax
 
     private val convertedSpecies: Map<Int, SpeciesInfo> = customSpecies.mapValues { (id, override) ->
         SpeciesInfo(
@@ -330,6 +353,9 @@ class ProfileOverlayDataPack(
         if (id in convertedSpecies) return DeclaredAbility.Absent
         return basePack.getDeclaredAbilityForSlot(id, slot)
     }
+
+    override fun getLegendaryModeAbility(id: Int): DeclaredAbility =
+        if (id in convertedSpecies) DeclaredAbility.Absent else basePack.getLegendaryModeAbility(id)
 }
 
 /** No ROM-specific identities may escape when an exact data pack's hash is unproven. */

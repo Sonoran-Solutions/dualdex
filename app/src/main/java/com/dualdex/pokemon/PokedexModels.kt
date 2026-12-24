@@ -244,8 +244,7 @@ object PokedexLogic {
         if (snapshot != null) return snapshot.maxDexEntries
         return when {
             gameId in GAME_EMERALD..GAME_SAPPHIRE -> PokedexSnapshot.GEN3_NATIONAL_MAX
-            pack.generation <= 3 -> PokedexSnapshot.GEN3_NATIONAL_MAX
-            else -> 898
+            else -> pack.nationalDexMax
         }
     }
 

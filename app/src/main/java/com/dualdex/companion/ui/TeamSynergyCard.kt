@@ -13,29 +13,62 @@ import com.dualdex.pokemon.hns.HnsChallengeSettingsSnapshot
 import com.dualdex.team.TeamSynergyAnalyzer
 import com.dualdex.team.TeamSynergyReport
 
+/** Every input of the audit; the card re-analyzes only when this changes. */
+internal data class TeamSynergyBindKey(
+    private val members: List<MemberKey>,
+    val pack: GameDataPack,
+    /** Some packs hydrate in place when a ROM is bound, so pack identity alone is not enough. */
+    private val bindingGeneration: Long,
+    val abilitiesTrusted: Boolean,
+    /** H&S's Legendary Abilities setting; `null` until it is observed. */
+    val legendaryAbilities: Boolean?,
+    val typesAltered: Boolean
+) {
+    /** The parts of a party member the audit reads; HP, PP and EXP changes must not rebuild it. */
+    data class MemberKey(
+        val counted: Boolean,
+        val species: Int,
+        val abilitySlot: Int?,
+        val heldItem: Int?,
+        val nickname: String,
+        val moves: List<Int>
+    )
+
+    fun analyze(party: List<ParsedPokemon>): TeamSynergyReport =
+        TeamSynergyAnalyzer.analyze(party, pack, abilitiesTrusted, legendaryAbilities)
+
+    companion object {
+        fun of(
+            party: List<ParsedPokemon>,
+            visual: CompanionViewModel.SessionVisualSnapshot,
+            challenge: HnsChallengeSettingsSnapshot?
+        ) = TeamSynergyBindKey(
+            members = party.map {
+                MemberKey(
+                    counted = it.isValid && !it.isEmpty && !it.isEgg,
+                    species = it.species,
+                    abilitySlot = it.abilitySlot.takeIf { _ -> it.abilitySlotKnown },
+                    heldItem = it.heldItem.takeIf { _ -> it.heldItemKnown },
+                    nickname = it.nickname,
+                    moves = it.moves.toList()
+                )
+            },
+            pack = visual.pack,
+            bindingGeneration = visual.iconBindingGeneration,
+            abilitiesTrusted = challenge?.txRandomAbilities?.observedFlag != true,
+            legendaryAbilities = challenge?.txModeLegendaryAbilities?.observedFlag,
+            typesAltered = challenge?.txRandomType?.observedFlag == true ||
+                challenge?.txRandomTypeEffectiveness?.observedFlag == true ||
+                challenge?.txModeFairyTypes?.observedFlag == false
+        )
+    }
+}
+
 /**
  * Collapsible inline Team Synergy card for the Party screen (no dialog, so #178 does not apply).
  * [bind] is safe to call on every party poll: it only re-analyzes when an input changed.
  */
 internal class TeamSynergyCard(context: Context) : LinearLayout(context) {
-
-    /** The parts of a party member the audit reads; HP, PP and EXP changes must not rebuild it. */
-    private data class MemberKey(
-        val counted: Boolean,
-        val species: Int,
-        val abilitySlot: Int?,
-        val nickname: String,
-        val moves: List<Int>
-    )
-
-    private data class BindKey(
-        val members: List<MemberKey>,
-        val pack: GameDataPack,
-        /** Some packs hydrate in place when a ROM is bound, so pack identity alone is not enough. */
-        val bindingGeneration: Long,
-        val abilitiesTrusted: Boolean,
-        val typesAltered: Boolean
-    )
 
     private val tight = context.dp(DualDexTheme.Spacing.tight)
     private val compact = context.dp(DualDexTheme.Spacing.compact)
@@ -46,7 +79,7 @@ internal class TeamSynergyCard(context: Context) : LinearLayout(context) {
         setPadding(0, compact, 0, tight)
     }
     private var expanded = false
-    private var lastKey: BindKey? = null
+    private var lastKey: TeamSynergyBindKey? = null
     private var report: TeamSynergyReport = TeamSynergyReport.empty()
 
     init {
@@ -68,26 +101,10 @@ internal class TeamSynergyCard(context: Context) : LinearLayout(context) {
         visual: CompanionViewModel.SessionVisualSnapshot,
         challenge: HnsChallengeSettingsSnapshot?
     ) {
-        val key = BindKey(
-            members = party.map {
-                MemberKey(
-                    counted = it.isValid && !it.isEmpty && !it.isEgg,
-                    species = it.species,
-                    abilitySlot = it.abilitySlot.takeIf { _ -> it.abilitySlotKnown },
-                    nickname = it.nickname,
-                    moves = it.moves.toList()
-                )
-            },
-            pack = visual.pack,
-            bindingGeneration = visual.iconBindingGeneration,
-            abilitiesTrusted = challenge?.txRandomAbilities?.observedFlag != true,
-            typesAltered = challenge?.txRandomType?.observedFlag == true ||
-                challenge?.txRandomTypeEffectiveness?.observedFlag == true ||
-                challenge?.txModeFairyTypes?.observedFlag == false
-        )
+        val key = TeamSynergyBindKey.of(party, visual, challenge)
         if (key == lastKey) return
         lastKey = key
-        report = TeamSynergyAnalyzer.analyze(party, visual.pack, key.abilitiesTrusted)
+        report = key.analyze(party)
         renderContent(key)
         updateToggle()
     }
@@ -104,7 +121,7 @@ internal class TeamSynergyCard(context: Context) : LinearLayout(context) {
         toggle.contentDescription = "Team Synergy, $status, ${if (expanded) "expanded" else "collapsed"}"
     }
 
-    private fun renderContent(key: BindKey) {
+    private fun renderContent(key: TeamSynergyBindKey) {
         content.removeAllViews()
         if (report.isEmpty) {
             addLine(
@@ -123,9 +140,18 @@ internal class TeamSynergyCard(context: Context) : LinearLayout(context) {
             addLine("${report.unresolvedCount} party member(s) skipped: typing not known.", DualDexTheme.Color.warning)
         }
 
+        val settingDependent = report.members.filter { it.needsLegendarySetting }
+        if (settingDependent.isNotEmpty()) {
+            addLine(
+                "Legendary Abilities setting not read yet. Typing only for: " +
+                    settingDependent.joinToString(", ") { it.name } + ".",
+                DualDexTheme.Color.warning
+            )
+        }
+
         addHeading("DEFENSE ALERTS")
         val alerts = report.displayAlerts
-        if (alerts.isEmpty()) addLine("No shared, 4x or unresisted weaknesses.")
+        if (alerts.isEmpty()) addLine("No shared, severe or unresisted weaknesses.")
         alerts.forEach { alert ->
             val row = LinearLayout(context).apply {
                 orientation = HORIZONTAL
@@ -162,7 +188,7 @@ internal class TeamSynergyCard(context: Context) : LinearLayout(context) {
 
         val unknownAbilities = report.members.count { it.ability == null }
         addLine(
-            if (unknownAbilities == 0) "Includes declared abilities."
+            if (unknownAbilities == 0) "Includes known abilities."
             else "Ability not known for $unknownAbilities of ${report.members.size}; those use typing only."
         )
     }

@@ -3,10 +3,13 @@ package com.dualdex.team
 import com.dualdex.pokemon.DeclaredAbility
 import com.dualdex.pokemon.GameDataPack
 import com.dualdex.pokemon.MoveCategory
-import com.dualdex.pokemon.MoveDatabase
 import com.dualdex.pokemon.MoveInfo
 import com.dualdex.pokemon.ParsedPokemon
 import com.dualdex.pokemon.PokemonType
+import com.dualdex.pokemon.SpeciesInfo
+import com.dualdex.pokemon.getSupportedMove
+import com.dualdex.pokemon.hns.HeartAndSoul205DataPack
+import com.dualdex.pokemon.hns.HnsDynamicMoveType
 import com.dualdex.pokemon.unbound.UnboundDataPack
 
 /**
@@ -44,7 +47,7 @@ object TeamSynergyAnalyzer {
     )
 
     /** Typeless, or typed at runtime from data the party record does not give us. */
-    private val UNTYPED_MOVES = setOf("struggle", "hiddenpower", "naturalgift", "revelationdance")
+    private val UNTYPED_MOVES = setOf("struggle", "hiddenpower", "naturalgift")
     private val TYPELESS_BEFORE_GEN5 = setOf("futuresight", "doomdesire", "beatup")
 
     /** Ordinary typed damage whose power depends on battle state; packs may store power 0. */
@@ -54,10 +57,11 @@ object TeamSynergyAnalyzer {
         "crushgrip", "heavyslam", "electroball", "heatcrash", "hardpress"
     )
 
+    /** Moves whose type comes from the held item. */
+    private val ITEM_TYPED_MOVES = setOf("judgment", "technoblast", "multiattack")
+
     /** Moves with their own runtime type rule, which the "-ate" abilities do not convert. */
-    private val ATE_EXEMPT_MOVES = setOf(
-        "weatherball", "judgment", "technoblast", "multiattack", "terrainpulse", "terablast"
-    )
+    private val ATE_EXEMPT_MOVES = ITEM_TYPED_MOVES + setOf("weatherball", "terrainpulse")
 
     private val SOUND_MOVES = setOf(
         "uproar", "hypervoice", "bugbuzz", "chatter", "round", "echoedvoice", "relicsong", "snarl",
@@ -83,11 +87,14 @@ object TeamSynergyAnalyzer {
     /**
      * @param abilitiesTrusted false when the running game is known to replace declared abilities
      *   (H&S ability randomizer); every ability is then left unresolved.
+     * @param legendaryAbilities H&S's observed Legendary Abilities setting, or `null` when it was not
+     *   observed; the members it can affect are then left unresolved.
      */
     fun analyze(
         party: List<ParsedPokemon>,
         pack: GameDataPack,
-        abilitiesTrusted: Boolean = true
+        abilitiesTrusted: Boolean = true,
+        legendaryAbilities: Boolean? = null
     ): TeamSynergyReport {
         val types = chartTypes(pack)
         val members = ArrayList<SynergyMember>()
@@ -95,12 +102,13 @@ object TeamSynergyAnalyzer {
         var unresolved = 0
         party.forEachIndexed { index, mon ->
             if (!mon.isValid || mon.isEmpty || mon.isEgg) return@forEachIndexed
-            val member = resolveMember(index, mon, pack, types, abilitiesTrusted)
-            if (member == null) {
+            val species = resolveSpecies(mon, pack)
+            if (species == null) {
                 unresolved++
             } else {
+                val member = resolveMember(index, mon, species, pack, types, abilitiesTrusted, legendaryAbilities)
                 members += member
-                attacks += resolveAttacks(mon, member, pack)
+                attacks += resolveAttacks(mon, species, member, pack)
             }
         }
         if (members.isEmpty()) return TeamSynergyReport.empty(unresolved)
@@ -174,21 +182,32 @@ object TeamSynergyAnalyzer {
     ): Double = pack.getEffectiveness(attack, type1) *
         (type2?.takeIf { it != type1 }?.let { pack.getEffectiveness(attack, it) } ?: 1.0)
 
+    private fun resolveSpecies(mon: ParsedPokemon, pack: GameDataPack): SpeciesInfo? {
+        if (mon.species <= 0) return null
+        // Unbound alternate forms carry a placeholder Normal typing, not a verified one.
+        return pack.getSpeciesByRomSpeciesId(mon.species)
+            ?.takeUnless { it.name.endsWith(UnboundDataPack.FORM_UNVERIFIED_SUFFIX) }
+    }
+
     private fun resolveMember(
         index: Int,
         mon: ParsedPokemon,
+        species: SpeciesInfo,
         pack: GameDataPack,
         types: List<PokemonType>,
-        abilitiesTrusted: Boolean
-    ): SynergyMember? {
-        if (mon.species <= 0) return null
-        val species = pack.getSpeciesByRomSpeciesId(mon.species) ?: return null
-        // Unbound alternate forms carry a placeholder Normal typing, not a verified one.
-        if (species.name.endsWith(UnboundDataPack.FORM_UNVERIFIED_SUFFIX)) return null
-        val ability = if (abilitiesTrusted && mon.abilitySlotKnown) {
-            (pack.getDeclaredAbilityForSlot(species.id, mon.abilitySlot) as? DeclaredAbility.Declared)?.name
+        abilitiesTrusted: Boolean,
+        legendaryAbilities: Boolean?
+    ): SynergyMember {
+        val slotUsable = abilitiesTrusted && mon.abilitySlotKnown
+        val override = if (slotUsable && mon.abilitySlot == 0) {
+            pack.getLegendaryModeAbility(species.id) as? DeclaredAbility.Declared
         } else {
             null
+        }
+        val ability = when {
+            !slotUsable || (override != null && legendaryAbilities == null) -> null
+            override != null && legendaryAbilities == true -> override.name
+            else -> (pack.getDeclaredAbilityForSlot(species.id, mon.abilitySlot) as? DeclaredAbility.Declared)?.name
         }
         return SynergyMember(
             partyIndex = index,
@@ -198,7 +217,8 @@ object TeamSynergyAnalyzer {
             ability = ability,
             incoming = types.associateWith {
                 incomingMultiplier(it, species.type1, species.type2, ability, pack)
-            }
+            },
+            needsLegendarySetting = override != null && legendaryAbilities == null
         )
     }
 
@@ -226,10 +246,9 @@ object TeamSynergyAnalyzer {
         val alerts = ArrayList<Pair<DefensiveSynergy, SynergyAlert>>()
         for (row in defense) {
             val type = row.attackType
-            fun named(vararg buckets: DefenseBucket) = members
-                .filter { DefenseBucket.of(it.incoming.getValue(type)) in buckets }
-                .map { it.name }
-            val exposed = named(DefenseBucket.WEAK, DefenseBucket.QUAD_WEAK)
+            fun inBuckets(vararg buckets: DefenseBucket) =
+                members.filter { DefenseBucket.of(it.incoming.getValue(type)) in buckets }
+            val exposed = inBuckets(DefenseBucket.WEAK, DefenseBucket.QUAD_WEAK).map { it.name }
             fun add(kind: SynergyAlertKind, names: List<String>, message: String) {
                 alerts += row to SynergyAlert(kind, type, names, message)
             }
@@ -238,8 +257,9 @@ object TeamSynergyAnalyzer {
                 add(SynergyAlertKind.SHARED_WEAKNESS, exposed, "${row.exposedCount} members are weak to ${type.displayName}; $cover")
             }
             if (row.quadWeakCount > 0 && row.coveredCount == 0) {
-                val quad = named(DefenseBucket.QUAD_WEAK)
-                add(SynergyAlertKind.QUAD_WEAKNESS, quad, "${quad.joinToString(", ")} takes 4x from ${type.displayName} with no resistant teammate")
+                val quad = inBuckets(DefenseBucket.QUAD_WEAK)
+                val hits = quad.joinToString(", ") { "${it.name} takes ${formatMultiplier(it.incoming.getValue(type))}" }
+                add(SynergyAlertKind.QUAD_WEAKNESS, quad.map { it.name }, "$hits from ${type.displayName} with no resistant teammate")
             }
             if (isUnresisted(row)) {
                 add(SynergyAlertKind.UNRESISTED_THREAT, exposed, "Nobody resists ${type.displayName}; it hits ${exposed.joinToString(", ")} hard")
@@ -253,7 +273,7 @@ object TeamSynergyAnalyzer {
 
     // ---- Offense ---------------------------------------------------------------------------
 
-    /** One damaging move after its user's ability rewrote the type. */
+    /** One damaging move after its user's form, item or ability rewrote the type. */
     private class Attack(
         private val types: List<PokemonType>,
         val stab: Boolean,
@@ -276,15 +296,20 @@ object TeamSynergyAnalyzer {
         }
     }
 
-    private fun resolveAttacks(mon: ParsedPokemon, member: SynergyMember, pack: GameDataPack): List<Attack> {
+    private fun resolveAttacks(
+        mon: ParsedPokemon,
+        species: SpeciesInfo,
+        member: SynergyMember,
+        pack: GameDataPack
+    ): List<Attack> {
         val ability = member.ability?.let(::key)
         return mon.moves.filter { it > 0 }.distinct().mapNotNull { id ->
-            val move = pack.getMove(id)
-                ?: (if (pack.allowGlobalFallback) MoveDatabase.getRaw(id) else null)
-                ?: return@mapNotNull null
+            val move = pack.getSupportedMove(id) ?: return@mapNotNull null
             val name = key(move.name)
             if (!isTypedDamage(move, name, pack)) return@mapNotNull null
-            val type = when {
+            val type = if (name in ITEM_TYPED_MOVES) {
+                itemMoveType(move, mon, pack) ?: return@mapNotNull null
+            } else formMoveType(move, name, species, ability, pack) ?: when {
                 ability == "normalize" -> PokemonType.NORMAL
                 ability == "liquidvoice" && name in SOUND_MOVES -> PokemonType.WATER
                 move.type == PokemonType.NORMAL && name !in ATE_EXEMPT_MOVES ->
@@ -300,6 +325,36 @@ object TeamSynergyAnalyzer {
             )
         }
     }
+
+    /** `null` when the held item, or the type it gives, is not known for this pack. */
+    private fun itemMoveType(move: MoveInfo, mon: ParsedPokemon, pack: GameDataPack): PokemonType? = when {
+        !mon.heldItemKnown -> null
+        mon.heldItem == 0 -> move.type
+        isHeartAndSoul(pack) -> HnsDynamicMoveType.fromHeldItem(move.id, mon.heldItem) ?: move.type
+        else -> null
+    }
+
+    /** Type a move takes from its user's species or form, or `null` when it keeps its own. */
+    private fun formMoveType(
+        move: MoveInfo,
+        name: String,
+        species: SpeciesInfo,
+        ability: String?,
+        pack: GameDataPack
+    ): PokemonType? {
+        val user = key(species.name)
+        return when {
+            name == "revelationdance" -> species.type1
+            // Both follow the form's second type; Combat Breed and Teal Mask have only one.
+            name == "ragingbull" && user.startsWith("tauros") -> species.type2 ?: species.type1
+            name == "ivycudgel" && user.startsWith("ogerpon") -> species.type2 ?: species.type1
+            // Normalize overrides Hangry Morpeko's Aura Wheel.
+            isHeartAndSoul(pack) && ability != "normalize" -> HnsDynamicMoveType.fromSpecies(move.id, species.id)
+            else -> null
+        }
+    }
+
+    private fun isHeartAndSoul(pack: GameDataPack): Boolean = pack.id == HeartAndSoul205DataPack.id
 
     private fun isTypedDamage(move: MoveInfo, name: String, pack: GameDataPack): Boolean =
         move.category != MoveCategory.STATUS &&

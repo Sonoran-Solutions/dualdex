@@ -543,6 +543,39 @@ class Gen45CalcIntegrationTest {
     }
 
     @Test
+    fun sharedLimitationsAreSaidOnceWhicheverMovesAreRefused() {
+        fun knowing(vararg moves: Int) =
+            liveGarchomp.copy(moves = List(4) { NdsMoveSlot(moves.getOrElse(it) { 0 }, 10) })
+        val damage = "Outrage: 289 - 342 HP (72.2 - 85.5%)"
+        val refusal = "Swords Dance: no result — ${CalcCapabilityVerdict.describe(CalcLimitation.GEN45_MOVE_NOT_MODELLED)}"
+        val hacks = listOf("nds_platinum_kaizo", "nds_sacred_gold_storm_silver", "nds_renegade_platinum")
+        for (id in hacks + "nds_platinum") {
+            val profile = proven(id)
+            fun lines(attacker: NdsBattler): List<String> {
+                val text = Gen45LiveCalc.describe(profile, exactTrust(profile), live(attacker), ::engine)!!
+                val expected = mapOf(
+                    CalcLimitation.GEN45_HACK_DATA_NOT_INCLUDED to if (id in hacks) 1 else 0,
+                    CalcLimitation.GEN45_ESTIMATED_ENGINE to 1,
+                    CalcLimitation.GEN45_LIVE_EFFECTS_UNREAD to 1
+                )
+                for ((limitation, count) in expected) {
+                    val disclosure = CalcCapabilityVerdict.describe(limitation)
+                    assertEquals("$id $limitation: $text", count, text.split(disclosure).size - 1)
+                    assertEquals("$id $limitation in the headline", count == 1, disclosure in text.lines().first())
+                }
+                return text.lines().drop(2).map { it.trim() }
+            }
+            assertEquals(id, listOf(damage, refusal), lines(knowing(OUTRAGE, SWORDS_DANCE)))
+            assertEquals(id, listOf(refusal, damage), lines(knowing(SWORDS_DANCE, OUTRAGE)))
+            assertEquals(id, listOf(refusal), lines(knowing(SWORDS_DANCE)))
+            lines(knowing(OUTRAGE, EARTHQUAKE)).let {
+                assertEquals(id, damage, it.first())
+                assertTrue("$id: $it", it.size == 2 && Regex("Earthquake: \\d+ - \\d+ HP \\(.*%\\)").matches(it.last()))
+            }
+        }
+    }
+
+    @Test
     fun liveValuesThatCannotBeTrustedOrNamedAreRefused() {
         val platinum = proven("nds_platinum")
         val trust = exactTrust(platinum)
@@ -736,6 +769,8 @@ class Gen45CalcIntegrationTest {
     }
 
     private companion object {
+        const val SWORDS_DANCE = 14
+        const val EARTHQUAKE = 89
         const val OUTRAGE = 200
     }
 }

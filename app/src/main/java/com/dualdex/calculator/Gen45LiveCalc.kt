@@ -204,7 +204,11 @@ object Gen45LiveCalc {
                     val move = pack.getMove(slot.moveId)?.name ?: "Unknown move"
                     val result = when (val outcome = build(profile, trust, live, from, to, slot.moveId)) {
                         null -> "no result"
-                        is CalcRequestOutcome.Refused -> "no result — ${outcome.verdict.supportDetail}"
+                        is CalcRequestOutcome.Refused -> {
+                            limitations += outcome.verdict.nonBlockingLimitations
+                            val reasons = outcome.verdict.blockingLimitations.map(CalcCapabilityVerdict::describe)
+                            "no result — ${reasons.joinToString("; ")}"
+                        }
                         is CalcRequestOutcome.Ready -> {
                             limitations += outcome.verdict.limitations
                             Gen45ManualCalc.damageText(CalcAuthorizedExecution.calculate(outcome.verdict, calculate))
@@ -215,7 +219,7 @@ object Gen45LiveCalc {
             }
         }
         if (lines.isEmpty()) return null
-        // Refused moves state their own reasons; these are what the numbers shown assume.
+        // What applies to the whole read is said once here; a refused move only adds what blocks it.
         val headline = listOf("read from the battle") + limitations.map(CalcCapabilityVerdict::describe)
         return "${CalcResultPresentation.ESTIMATED_PREFIX} — ${headline.joinToString("; ")}\n${lines.joinToString("\n")}"
     }

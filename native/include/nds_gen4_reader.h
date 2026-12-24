@@ -17,7 +17,6 @@ extern "C" {
  * paused for one call; a change seen during the call is rejected anyway. */
 
 enum {
-    NDS_GEN4_PARTY_RECORD_BYTES = 236,
     NDS_GEN4_BOX_COUNT = 18,
     NDS_GEN4_SPECIES_MAX = 493,
     NDS_GEN4_MOVE_MAX = 467,

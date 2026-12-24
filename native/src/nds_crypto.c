@@ -311,6 +311,15 @@ static bool all_zero(const uint8_t* p, size_t length)
     return true;
 }
 
+/* Only the two real record sizes are accepted, so all later size arithmetic is
+ * bounded and every fixed tail offset is backed by the record. */
+static bool format_valid(const NdsRecordFormat* format)
+{
+    return format && format->decode_text &&
+           (format->party_record_bytes == NDS_GEN4_PARTY_RECORD_BYTES ||
+            format->party_record_bytes == NDS_GEN5_PARTY_RECORD_BYTES);
+}
+
 /* Decrypts and decodes the PID-seeded tail at 0x88. */
 static bool parse_party_tail(const uint8_t* bytes, size_t length, NdsPokemon* m)
 {
@@ -345,7 +354,7 @@ bool nds_parse_record(const NdsRecordFormat* format, const uint8_t* bytes, size_
         return false;
     }
     memset(out, 0, sizeof(*out));
-    if (!format || !bytes ||
+    if (!format_valid(format) || !bytes ||
         (length != NDS_BOX_RECORD_BYTES && length != format->party_record_bytes)) {
         return false;
     }
@@ -428,20 +437,18 @@ bool nds_read_party(NdsMemoryReadFn read, void* user, const NdsRecordFormat* for
     }
     memset(out, 0, sizeof(*out));
     /* One contiguous read, so the count and the records are mutually consistent. */
-    uint8_t raw[8 + NDS_PARTY_CAPACITY * (NDS_BOX_RECORD_BYTES + NDS_CORE_BYTES)];
-    if (!format || !nds_pointer_valid(party_address)) {
+    uint8_t raw[8 + NDS_PARTY_CAPACITY * NDS_GEN4_PARTY_RECORD_BYTES];
+    if (!format_valid(format) || !nds_pointer_valid(party_address)) {
         return false;
     }
     size_t record = format->party_record_bytes;
-    size_t total = 8 + NDS_PARTY_CAPACITY * record;
-    if (total > sizeof(raw) || !nds_read_consistent(read, user, party_address, raw, total)) {
+    if (record > (sizeof(raw) - 8) / NDS_PARTY_CAPACITY ||
+        !nds_read_consistent(read, user, party_address, raw, 8 + NDS_PARTY_CAPACITY * record)) {
         return false;
     }
     uint32_t count = nds_le32(raw + 4);
-    /* Checksummed records authenticate a non-empty party. An empty one has
-     * nothing to check, so there the stored capacity must prove that this is an
-     * initialized Party and not cleared RAM. */
-    if (count > NDS_PARTY_CAPACITY || (count == 0 && nds_le32(raw) != NDS_PARTY_CAPACITY)) {
+    /* The capacity also tells an initialized empty Party from cleared RAM. */
+    if (nds_le32(raw) != NDS_PARTY_CAPACITY || count > NDS_PARTY_CAPACITY) {
         return false;
     }
     NdsPartySnapshot snap;
@@ -465,7 +472,7 @@ bool nds_read_box(NdsMemoryReadFn read, void* user, const NdsRecordFormat* forma
     }
     memset(out, 0, sizeof(*out));
     uint8_t raw[NDS_BOX_SLOTS * NDS_BOX_RECORD_BYTES];
-    if (!format || !nds_pointer_valid(box_address) ||
+    if (!format_valid(format) || !nds_pointer_valid(box_address) ||
         !nds_read_consistent(read, user, box_address, raw, sizeof(raw))) {
         return false;
     }

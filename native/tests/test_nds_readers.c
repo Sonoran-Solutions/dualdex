@@ -7,6 +7,7 @@
 #include "nds_gen5_reader.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static int g_checks = 0;
@@ -531,6 +532,77 @@ static void test_generation_differences(void)
     CHECK(nds_gen5_parse_box_pokemon(raw, 136, &p) && !p.hidden_ability);
 }
 
+/* The shared API takes a caller-supplied format. Records live in exactly sized
+ * heap blocks so that ASan sees any read past `length`. */
+static void test_shared_format_validation(void)
+{
+    static const size_t bad_sizes[] = {0,   1,   2,   135, 136, 137, 138, 155,  156,         219,
+                                       221, 235, 237, 264, 265, 272, SIZE_MAX, SIZE_MAX / 6 + 1,
+                                       (SIZE_MAX - 8) / 6 + 1};
+    const uint32_t address = 0x02001000u;
+    NdsRecordFormat good4 = {236, 493, 467, false, nds_gen4_decode_text};
+    NdsRecordFormat good5 = {220, 649, 559, true, nds_gen5_decode_text};
+    NdsPokemon p;
+    NdsPartySnapshot party;
+    static NdsBoxSnapshot box;
+
+    for (int gen = 4; gen <= 5; gen++) {
+        const NdsRecordFormat good = gen == 5 ? good5 : good4;
+        const size_t full = party_bytes(gen);
+        Mon m = sample_mon(gen, 1);
+        uint8_t raw[236];
+        encode(&m, raw, full);
+        ram_reset();
+        w32(address, 6);
+        w32(address + 4, 1);
+        memcpy(at(address + 8), raw, full);
+        encode(&m, at(address + 0x1000), 136);
+        CHECK(nds_parse_record(&good, raw, full, &p) && p.present);
+        CHECK(nds_read_party(ram_read, &g_ram, &good, address, &party) && party.count == 1);
+        CHECK(nds_read_box(ram_read, &g_ram, &good, address + 0x1000, 0, &box) &&
+              box.occupied == 1);
+        int calls = g_ram.calls;
+
+        for (size_t i = 0; i < sizeof(bad_sizes) / sizeof(bad_sizes[0]); i++) {
+            NdsRecordFormat bad = good;
+            bad.party_record_bytes = bad_sizes[i];
+            /* Both an all-zero and an occupied record of the claimed size. */
+            size_t length = bad_sizes[i] <= 272 ? bad_sizes[i] : 236;
+            uint8_t* bytes = (uint8_t*)calloc(1, length ? length : 1);
+            if (!bytes) abort();
+            for (int occupied = 0; occupied < 2; occupied++) {
+                if (occupied) memcpy(bytes, raw, length < full ? length : full);
+                memset(&p, 0xEE, sizeof(p));
+                CHECK(!nds_parse_record(&bad, bytes, bad_sizes[i], &p) && all_zero(&p, sizeof(p)));
+            }
+            free(bytes);
+            CHECK(!nds_parse_record(&bad, raw, 136, &p));
+            memset(&party, 0xEE, sizeof(party));
+            CHECK(!nds_read_party(ram_read, &g_ram, &bad, address, &party) &&
+                  all_zero(&party, sizeof(party)));
+            memset(&box, 0xEE, sizeof(box));
+            CHECK(!nds_read_box(ram_read, &g_ram, &bad, address + 0x1000, 0, &box) &&
+                  all_zero(&box, sizeof(box)));
+        }
+
+        NdsRecordFormat no_text = good;
+        no_text.decode_text = NULL;
+        const NdsRecordFormat* formats[] = {&no_text, NULL};
+        for (size_t i = 0; i < 2; i++) {
+            memset(&p, 0xEE, sizeof(p));
+            CHECK(!nds_parse_record(formats[i], raw, full, &p) && all_zero(&p, sizeof(p)));
+            CHECK(!nds_parse_record(formats[i], raw, 136, &p));
+            memset(&party, 0xEE, sizeof(party));
+            CHECK(!nds_read_party(ram_read, &g_ram, formats[i], address, &party) &&
+                  all_zero(&party, sizeof(party)));
+            memset(&box, 0xEE, sizeof(box));
+            CHECK(!nds_read_box(ram_read, &g_ram, formats[i], address + 0x1000, 0, &box) &&
+                  all_zero(&box, sizeof(box)));
+        }
+        CHECK(g_ram.calls == calls); /* rejected before any memory access */
+    }
+}
+
 /* ---- text ---------------------------------------------------------------- */
 
 static size_t text4(const uint16_t* units, size_t n, char* out, size_t size)
@@ -594,6 +666,11 @@ static void test_text(void)
     CHECK(nds_gen4_decode_text((const uint8_t*)"ab", 1, NULL, 4) == 0);
     CHECK(nds_gen5_decode_text((const uint8_t*)"ab", 1, out, 0) == 0);
 }
+
+/* Party headers {capacity, count} the games never store in the save block. */
+static const uint32_t k_bad_capacities[][2] = {
+    {0, 6}, {0, 1}, {1, 1}, {2, 3}, {3, 3}, {5, 6}, {7, 6}, {0xFFFFFFFFu, 6}, {0x106, 2}};
+#define BAD_CAPACITIES (sizeof(k_bad_capacities) / sizeof(k_bad_capacities[0]))
 
 /* ---- Gen 4 fixtures ------------------------------------------------------ */
 
@@ -787,6 +864,12 @@ static void test_g4_storage_rejection(void)
     CHECK(g4_party(g, &party) && party.count == 0);
     w32(address, 0); /* cleared RAM is not an empty party */
     CHECK(!g4_party(g, &party));
+    for (size_t i = 0; i < BAD_CAPACITIES; i++) {
+        g4_put_party(g, (int)k_bad_capacities[i][1]);
+        CHECK(g4_party(g, &party) && party.count == k_bad_capacities[i][1]);
+        w32(address, k_bad_capacities[i][0]);
+        CHECK(!g4_party(g, &party) && all_zero(&party, sizeof(party)));
+    }
 
     g4_put_party(g, 5);
     w32(address + 4, 6); /* count claims a slot that is empty */
@@ -963,6 +1046,21 @@ static void test_g4_battle_state(void)
     CHECK(b.battlers[1].present && b.battlers[1].current_hp == 0 &&
           b.battlers[1].status.sleep_turns == 2);
 
+    /* A 178 HP Substitute from Blissey, Baton Passed to a 1 HP Shedinja. The
+     * field is 32 bits wide; anything that fits the 16-bit output is kept. */
+    static const uint32_t passed_hp[] = {178, 1, 0xFFFF};
+    for (size_t i = 0; i < 3; i++) {
+        g4_start_battle(g, false);
+        f = sample_fighter(0);
+        f.species = 292;
+        f.hp = f.max_hp = 1;
+        f.status2 = 1u << 24;
+        f.substitute_hp = passed_hp[i];
+        g4_put_fighter(G4_CONTEXT, 0, &f);
+        CHECK(g4_battle(g, &b) && b.battlers[0].species == 292 && b.battlers[0].max_hp == 1);
+        CHECK(b.battlers[0].substitute && b.battlers[0].substitute_hp == passed_hp[i]);
+    }
+
     /* Weather pairs, fog, and the counter being meaningful only when temporary. */
     static const NdsWeather kinds[] = {NDS_WEATHER_RAIN, NDS_WEATHER_SANDSTORM, NDS_WEATHER_SUN,
                                        NDS_WEATHER_HAIL};
@@ -1064,7 +1162,7 @@ static void test_g4_battle_rejection(void)
     }
 
     /* Out-of-range battler fields. */
-    for (int k = 0; k < 13; k++) {
+    for (int k = 0; k < 15; k++) {
         g4_start_battle(g, false);
         Fighter f = sample_fighter(1);
         switch (k) {
@@ -1080,7 +1178,9 @@ static void test_g4_battle_rejection(void)
         case 9: f.gender = 3; break;
         case 10: f.stages[1] = 13; break;
         case 11: f.stages[7] = 0xFF; break;
-        default: f.status2 = 1u << 24; f.substitute_hp = f.max_hp + 1; break;
+        case 12: f.status2 = 1u << 24; f.substitute_hp = 0x10000; break;
+        case 13: f.status2 = 1u << 24; f.substitute_hp = 0xFFFFFFFFu; break; /* signed -1 */
+        default: f.status2 = 1u << 24; f.substitute_hp = 0; break; /* active but broken */
         }
         g4_put_fighter(G4_CONTEXT, 1, &f);
         CHECK(!g4_battle(g, &b) && all_zero(&b, sizeof(b)));
@@ -1142,6 +1242,46 @@ static void test_g4_custom_layout(void)
         if (k < 3) CHECK(!nds_gen4_read_party(ram_read, &g_ram, &bad, &party));
         else if (k < 6) CHECK(!nds_gen4_read_box(ram_read, &g_ram, &bad, 17, &box));
         else CHECK(!nds_gen4_read_battle(ram_read, &g_ram, &bad, &b));
+    }
+
+    /* Combined overrides that wrap back onto box 0 in 32-bit arithmetic: with a
+     * matching page entry, box 0 would be returned labelled as `box_index`. */
+    static const struct {
+        uint32_t body_bytes, records_offset, stride;
+        uint8_t box_index;
+    } wraps[] = {
+        {0xFFFFFFFFu, 0xFFFFF000u, 0x1000, 1},
+        {0xFFFFFFFFu, 0xFFFFE000u, 0x1000, 2},
+        {0xFFFFFFFFu, 0xFFFEF000u, 0x1000, 17},
+        {0xFFFFFFFFu, 0x20000000u, 0x0E000000u, 16},
+        {0x400000, 0xFFFFF000u, 0x1000, 1},
+        {0x23000, 0xFFFFF000u, 0x1000, 1},
+        {0x23000, 0xFFFFF010u, 0x1000, 0}, /* only offset + box size wraps, to 0 */
+        {0x23000, 0x22011, 0x1000, 0}, /* one byte past the body, no wrap */
+        {0, 0, 0x1000, 0},
+    };
+    g4_setup(g);
+    Mon first = sample_mon(4, 3);
+    encode(&first, at(g4_box_slot(g, 0, 0)), 136);
+    for (size_t i = 0; i < sizeof(wraps) / sizeof(wraps[0]); i++) {
+        NdsGen4Layout bad = *nds_gen4_layout(g->variant);
+        CHECK(nds_gen4_read_box(ram_read, &g_ram, &bad, 0, &box) && box.occupied == 1);
+        bad.save_body_bytes = wraps[i].body_bytes;
+        bad.box_records_offset = wraps[i].records_offset;
+        bad.box_stride = wraps[i].stride;
+        memset(&box, 0xEE, sizeof(box));
+        CHECK(!nds_gen4_read_box(ram_read, &g_ram, &bad, wraps[i].box_index, &box) &&
+              all_zero(&box, sizeof(box)));
+    }
+    /* The whole body must fit in RAM, whatever the page entry says. */
+    static const uint32_t bodies[] = {0, 0x200000, 0x400000, 0x400001, 0xFFFFFFFFu};
+    for (size_t i = 0; i < sizeof(bodies) / sizeof(bodies[0]); i++) {
+        NdsGen4Layout bad = *nds_gen4_layout(g->variant);
+        NdsGen4Progress progress;
+        bad.save_body_bytes = bodies[i];
+        CHECK(!nds_gen4_read_party(ram_read, &g_ram, &bad, &party));
+        CHECK(!nds_gen4_read_box(ram_read, &g_ram, &bad, 0, &box));
+        CHECK(!nds_gen4_read_progress(ram_read, &g_ram, &bad, &progress));
     }
     CHECK(g_ram.out_of_range == 0);
 }
@@ -1208,6 +1348,27 @@ static void test_g4_relocation(void)
     Relocation r = {g->save_ptr, G4_SAVE + 0x24000u, 5, 0};
     CHECK(!nds_gen4_read_party(relocating_read, &r, layout, &party) &&
           all_zero(&party, sizeof(party)));
+
+    /* Only the field page moves, through its own page-table entry, once the old
+     * location bytes have been read; the player page still resolves. */
+    NdsGen4Progress progress;
+    const uint32_t field_entry = G4_SAVE + g->table + (uint32_t)g->field_page * 16u;
+    g4_setup(g);
+    memcpy(at(g4_page(g, PAGE_FIELD + 0x400)), at(g4_page(g, PAGE_FIELD)), 0xA0);
+    w32(g4_page(g, PAGE_FIELD + 0x400), 412);
+    r = (Relocation){field_entry + 8, PAGE_FIELD + 0x400, 12, 0};
+    memset(&progress, 0xEE, sizeof(progress));
+    CHECK(!nds_gen4_read_progress(relocating_read, &r, layout, &progress) &&
+          all_zero(&progress, sizeof(progress)));
+    CHECK(r.seen > r.after);
+    CHECK(nds_gen4_read_progress(ram_read, &g_ram, layout, &progress) && progress.map_id == 412);
+    /* At every other moment too, never the old map: either new or rejected. */
+    for (int after = 0; after < 16; after++) {
+        w32(field_entry + 8, PAGE_FIELD);
+        r = (Relocation){field_entry + 8, PAGE_FIELD + 0x400, after, 0};
+        CHECK(!nds_gen4_read_progress(relocating_read, &r, layout, &progress) ||
+              progress.map_id == 412);
+    }
 
     g4_start_battle(g, false);
     memcpy(at(G4_CONTEXT + 0x8000u), at(G4_CONTEXT), 0x4000);
@@ -1310,6 +1471,28 @@ static void test_g5_storage_rejection(void)
     ram_reset(); /* no game loaded */
     CHECK(!nds_gen5_read_party(ram_read, &g_ram, layout, &party));
     CHECK(!nds_gen5_read_progress(ram_read, &g_ram, layout, &progress));
+    for (uint8_t i = 0; i < 24; i++) {
+        memset(&box, 0xEE, sizeof(box));
+        CHECK(!nds_gen5_read_box(ram_read, &g_ram, layout, i, &box) && all_zero(&box, sizeof(box)));
+    }
+    /* The same all-zero box is a real empty box once a party vouches for it. */
+    for (int count = 0; count <= 6; count += 3) {
+        g5_setup(g, count);
+        memset(at(g5_box_slot(g, 4, 0)), 0, 30 * 136);
+        CHECK(nds_gen5_read_box(ram_read, &g_ram, layout, 4, &box) && box.occupied == 0 &&
+              box.box_index == 4);
+        CHECK(nds_gen5_read_box(ram_read, &g_ram, layout, 5, &box) && box.occupied == 0);
+    }
+    w32(g->first_party_mon - 8, 0);
+    memset(&box, 0xEE, sizeof(box));
+    CHECK(!nds_gen5_read_box(ram_read, &g_ram, layout, 4, &box) && all_zero(&box, sizeof(box)));
+    for (size_t i = 0; i < BAD_CAPACITIES; i++) {
+        g5_setup(g, (int)k_bad_capacities[i][1]);
+        CHECK(nds_gen5_read_party(ram_read, &g_ram, layout, &party));
+        w32(g->first_party_mon - 8, k_bad_capacities[i][0]);
+        CHECK(!nds_gen5_read_party(ram_read, &g_ram, layout, &party) &&
+              all_zero(&party, sizeof(party)));
+    }
     g5_setup(g, 0);
     CHECK(nds_gen5_read_party(ram_read, &g_ram, layout, &party) && party.count == 0);
     g5_setup(g, 3);
@@ -1479,6 +1662,15 @@ static void test_g5_battle(void)
         CHECK(!g5_battle(&l, &b) && all_zero(&b, sizeof(b)));
     }
 
+    /* A 178 HP Substitute Baton Passed to a 1 HP Shedinja. */
+    g5_start_battle(0);
+    p16(at(G5_MON(0)), 292);
+    p16(at(G5_MON(0)) + 0x06, 1);
+    p16(at(G5_MON(0)) + 0x08, 1);
+    p16(at(G5_MON(0)) + 0x36, 178);
+    CHECK(g5_battle(&l, &b) && b.battlers[0].species == 292 && b.battlers[0].max_hp == 1);
+    CHECK(b.battlers[0].substitute && b.battlers[0].substitute_hp == 178);
+
     /* Out-of-range values: {address, value}. */
     const uint32_t cases[][2] = {
         {G5_CONTEXT + 1, 5},        {G5_CONTEXT + 3, 6},        {G5_CONTEXT + 4, 6},
@@ -1486,7 +1678,7 @@ static void test_g5_battle(void)
         {G5_SIDE(0) + 8, 2},        {G5_MON(1) + 0x01, 3},      {G5_MON(1) + 0x07, 2},
         {G5_MON(0) + 0x20, 13},     {G5_MON(0) + 0x27, 17},     {G5_MON(0) + 0x29, 0},
         {G5_MON(0) + 0x2B, 3},      {G5_MON(0) + 0x2C, 6},      {G5_MON(0) + 0x34, 2},
-        {G5_MON(1) + 0x35, 2},      {G5_MON(1) + 0x37, 2},      {G5_MON(1) + 0x15, 3},
+        {G5_MON(1) + 0x35, 2},      {G5_MON(1) + 0x15, 3},
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         g5_start_battle(0);
@@ -1533,6 +1725,7 @@ int main(void)
         test_record_variants(gen);
     }
     test_generation_differences();
+    test_shared_format_validation();
     for (size_t i = 0; i < G4_GAMES; i++) {
         test_g4_storage(&k_g4_games[i]);
         test_g4_battle_modes(&k_g4_games[i]);

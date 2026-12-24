@@ -7,7 +7,11 @@
 extern "C" {
 #endif
 
-/* Clean-room Gen 5 (Black / White / Black 2 / White 2, US/EU) main-RAM reader.
+/* Clean-room Gen 5 (Black / White / Black 2 / White 2, US) main-RAM reader.
+ *
+ * The built-in layouts are for the US releases only. RAM addresses differ by
+ * language, so a European or Japanese release needs a copied layout whose
+ * `save_image` has its own evidence.
  *
  * Record fields follow the public Gen V data structure documentation. The games
  * keep an image of the save file at a fixed main-RAM address, so stored state is
@@ -15,7 +19,6 @@ extern "C" {
  * docs/NDS_GEN45_READER_SPEC.md. */
 
 enum {
-    NDS_GEN5_PARTY_RECORD_BYTES = 220,
     NDS_GEN5_BOX_COUNT = 24,
     NDS_GEN5_SPECIES_MAX = 649,
     NDS_GEN5_MOVE_MAX = 559,
@@ -109,6 +112,8 @@ bool nds_gen5_parse_party_pokemon(const uint8_t* bytes, size_t length, NdsPokemo
 bool nds_gen5_read_party(NdsMemoryReadFn read, void* user, const NdsGen5Layout* layout,
                          NdsPartySnapshot* out);
 
+/* An all-zero box cannot be told from cleared RAM, so this also requires a valid
+ * party (possibly empty) in the same save image. */
 bool nds_gen5_read_box(NdsMemoryReadFn read, void* user, const NdsGen5Layout* layout,
                        uint8_t box_index, NdsBoxSnapshot* out);
 

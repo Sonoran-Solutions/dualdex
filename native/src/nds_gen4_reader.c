@@ -102,6 +102,16 @@ bool nds_gen4_parse_party_pokemon(const uint8_t* bytes, size_t length, NdsPokemo
 
 /* ---- save block ---------------------------------------------------------- */
 
+/* Bounds the caller-supplied save offsets. Added to a valid RAM address they
+ * then stay far below UINT32_MAX, so the sums in resolve_save_page() cannot
+ * wrap. */
+static bool save_layout_valid(const NdsGen4Layout* layout)
+{
+    return layout && layout->save_body_bytes <= NDS_MAIN_RAM_SIZE &&
+           layout->save_body_offset <= NDS_MAIN_RAM_SIZE &&
+           layout->save_page_table_offset <= NDS_MAIN_RAM_SIZE;
+}
+
 /* Resolves sSaveDataPtr -> SaveData.pageInfo[page] -> body address. The entry
  * must carry its own id and describe a range inside the body, which rejects a
  * stale pointer or the wrong game before any record is read. */
@@ -110,9 +120,9 @@ static bool resolve_save_page(NdsMemoryReadFn read, void* user, const NdsGen4Lay
 {
     uint32_t save;
     uint8_t entry[16]; /* s32 id; u32 size; u32 offset; u16 crc; u16 slot */
-    if (!layout || !nds_read_pointer(read, user, layout->save_data_ptr, &save) ||
-        layout->save_page_table_offset > NDS_MAIN_RAM_END - NDS_MAIN_RAM_BASE ||
-        layout->save_body_offset > NDS_MAIN_RAM_END - NDS_MAIN_RAM_BASE ||
+    if (!save_layout_valid(layout) ||
+        !nds_read_pointer(read, user, layout->save_data_ptr, &save) ||
+        !nds_range_valid(save + layout->save_body_offset, layout->save_body_bytes) ||
         !nds_read_consistent(read, user,
                              save + layout->save_page_table_offset + page * 16u, entry,
                              sizeof(entry))) {
@@ -164,12 +174,18 @@ bool nds_gen4_read_box(NdsMemoryReadFn read, void* user, const NdsGen4Layout* la
         return false;
     }
     memset(out, 0, sizeof(*out));
-    if (!layout || box_index >= NDS_GEN4_BOX_COUNT || layout->box_stride < box_bytes ||
-        layout->box_stride > layout->save_body_bytes / NDS_GEN4_BOX_COUNT ||
-        layout->box_records_offset > layout->save_body_bytes) {
+    if (!save_layout_valid(layout) || box_index >= NDS_GEN4_BOX_COUNT ||
+        layout->box_stride < box_bytes ||
+        layout->box_stride > layout->save_body_bytes / NDS_GEN4_BOX_COUNT) {
         return false;
     }
-    uint32_t box_offset = layout->box_records_offset + box_index * layout->box_stride;
+    /* The stride check above also guarantees save_body_bytes > box_bytes. */
+    uint64_t offset = (uint64_t)layout->box_records_offset +
+                      (uint64_t)box_index * layout->box_stride;
+    if (offset > layout->save_body_bytes - box_bytes) {
+        return false;
+    }
+    uint32_t box_offset = (uint32_t)offset;
     uint32_t page;
     if (!resolve_save_page(read, user, layout, layout->page_boxes, box_offset + box_bytes,
                            &page) ||
@@ -202,7 +218,9 @@ bool nds_gen4_read_progress(NdsMemoryReadFn read, void* user, const NdsGen4Layou
                            &field_page) ||
         !nds_read_consistent(read, user, field_page, location, sizeof(location)) ||
         !save_page_unchanged(read, user, layout, layout->page_player, sizeof(player),
-                             player_page)) {
+                             player_page) ||
+        !save_page_unchanged(read, user, layout, layout->page_field_state, sizeof(location),
+                             field_page)) {
         return false;
     }
     const uint8_t* trainer = player + 4;
@@ -332,7 +350,9 @@ static bool decode_battler(const uint8_t* p, uint8_t position, uint8_t party_slo
     b.substitute = (b.volatile_raw & VOLATILE_SUBSTITUTE) != 0;
     uint32_t substitute_hp = b.substitute ? nds_le32(p + 0xA0) : 0;
     bool is_egg = (nds_le32(p + 0x14) & (1u << 30)) != 0;
-    if (is_egg || max_hp > 0xFFFFu || current_hp > max_hp || substitute_hp > max_hp ||
+    /* Not compared with max_hp: Baton Pass hands over the user's Substitute HP. */
+    if (is_egg || max_hp > 0xFFFFu || current_hp > max_hp || substitute_hp > 0xFFFFu ||
+        (b.substitute && substitute_hp == 0) ||
         !nds_decode_stages(p + 0x19, &b.stages)) {
         return false;
     }
@@ -414,14 +434,14 @@ static bool decode_battle(const uint8_t* field, const uint8_t* slots, const uint
 bool nds_gen4_read_battle(NdsMemoryReadFn read, void* user, const NdsGen4Layout* layout,
                           NdsBattleSnapshot* out)
 {
-    const uint32_t ram_bytes = NDS_MAIN_RAM_END - NDS_MAIN_RAM_BASE;
     if (!out) {
         return false;
     }
     memset(out, 0, sizeof(*out));
     BattleChain chain, again;
-    if (!layout || layout->field_conditions_offset > ram_bytes ||
-        layout->selected_slots_offset > ram_bytes || layout->battle_mons_offset > ram_bytes ||
+    if (!layout || layout->field_conditions_offset > NDS_MAIN_RAM_SIZE ||
+        layout->selected_slots_offset > NDS_MAIN_RAM_SIZE ||
+        layout->battle_mons_offset > NDS_MAIN_RAM_SIZE ||
         !resolve_battle(read, user, layout, &chain)) {
         return false;
     }

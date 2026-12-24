@@ -24,6 +24,7 @@ extern "C" {
 
 #define NDS_MAIN_RAM_BASE 0x02000000u
 #define NDS_MAIN_RAM_END 0x02400000u /* exclusive: 4 MiB */
+#define NDS_MAIN_RAM_SIZE (NDS_MAIN_RAM_END - NDS_MAIN_RAM_BASE)
 
 /* Memory callback. `address` is the ARM9 main-RAM address. Must copy exactly
  * `length` bytes and return true, or return false. The readers only ever pass
@@ -55,6 +56,8 @@ uint32_t nds_le32(const uint8_t* p);
 
 enum {
     NDS_BOX_RECORD_BYTES = 136,
+    NDS_GEN4_PARTY_RECORD_BYTES = 236,
+    NDS_GEN5_PARTY_RECORD_BYTES = 220,
     NDS_CORE_OFFSET = 0x08,
     NDS_CORE_BYTES = 128, /* four 32-byte blocks */
     NDS_BLOCK_BYTES = 32,
@@ -154,7 +157,9 @@ typedef struct {
 
 typedef size_t (*NdsTextDecodeFn)(const uint8_t* raw, size_t units, char* out, size_t out_size);
 
-/* What differs between the two generations' records. */
+/* What differs between the two generations' records. Every function taking a
+ * format returns false, before touching a record, unless party_record_bytes is
+ * one of the two NDS_GEN*_PARTY_RECORD_BYTES sizes and decode_text is set. */
 typedef struct {
     size_t party_record_bytes;
     uint16_t species_max, move_max;
@@ -169,7 +174,9 @@ typedef struct {
 bool nds_parse_record(const NdsRecordFormat* format, const uint8_t* bytes, size_t length,
                       NdsPokemon* out);
 
-/* Reads `count` + records of a game Party { s32 capacity; s32 count; mons[6] }. */
+/* Reads a save-block Party { s32 capacity; s32 count; mons[6] }. The games
+ * always initialize that party with capacity 6, so any other capacity is
+ * rejected. */
 bool nds_read_party(NdsMemoryReadFn read, void* user, const NdsRecordFormat* format,
                     uint32_t party_address, NdsPartySnapshot* out);
 
@@ -212,7 +219,7 @@ typedef struct {
     bool transformed;
     bool illusion; /* Gen 5 only */
     bool substitute;
-    uint16_t substitute_hp;
+    uint16_t substitute_hp; /* may exceed max_hp: Baton Pass keeps the user's value */
 } NdsBattler;
 
 /* Range checks shared by both generations. */

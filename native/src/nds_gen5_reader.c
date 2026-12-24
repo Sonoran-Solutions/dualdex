@@ -8,8 +8,8 @@
 #define SAVE_BOX_STRIDE 0x1000
 #define SAVE_PARTY 0x18E00
 
-/* `first_party_mon` is the published RAM address of party slot 1, which sits 8
- * bytes into the Party struct. */
+/* US releases only. `first_party_mon` is the published RAM address of party
+ * slot 1, which sits 8 bytes into the Party struct. */
 #define GEN5_LAYOUT(first_party_mon, badges)                 \
     {                                                        \
         .save_image = (first_party_mon) - 8u - SAVE_PARTY,   \
@@ -90,12 +90,21 @@ bool nds_gen5_read_box(NdsMemoryReadFn read, void* user, const NdsGen5Layout* la
         return false;
     }
     memset(out, 0, sizeof(*out));
-    return layout && box_index < NDS_GEN5_BOX_COUNT &&
-           layout->box_stride >= NDS_BOX_SLOTS * NDS_BOX_RECORD_BYTES &&
-           layout->box_stride <= (NDS_MAIN_RAM_END - NDS_MAIN_RAM_BASE) / NDS_GEN5_BOX_COUNT &&
-           ram_address(layout->save_image, layout->boxes_offset, &boxes) &&
-           ram_address(boxes, box_index * layout->box_stride, &box) &&
-           nds_read_box(read, user, &k_format, box, box_index, out);
+    if (!layout || box_index >= NDS_GEN5_BOX_COUNT ||
+        layout->box_stride < NDS_BOX_SLOTS * NDS_BOX_RECORD_BYTES ||
+        layout->box_stride > NDS_MAIN_RAM_SIZE / NDS_GEN5_BOX_COUNT ||
+        !ram_address(layout->save_image, layout->boxes_offset, &boxes) ||
+        !ram_address(boxes, box_index * layout->box_stride, &box) ||
+        !nds_read_box(read, user, &k_format, box, box_index, out)) {
+        return false;
+    }
+    /* Checked after the box, so a game reset in between is caught too. */
+    NdsPartySnapshot party;
+    if (!nds_gen5_read_party(read, user, layout, &party)) {
+        memset(out, 0, sizeof(*out));
+        return false;
+    }
+    return true;
 }
 
 bool nds_gen5_read_progress(NdsMemoryReadFn read, void* user, const NdsGen5Layout* layout,
@@ -228,7 +237,8 @@ static bool read_battler(Region r, const NdsGen5BattleLayout* b, uint8_t positio
     m.transformed = transformed != 0;
     m.illusion = illusion != 0;
     m.substitute = m.substitute_hp != 0;
-    if (!r.ok || transformed > 1 || illusion > 1 || m.substitute_hp > m.max_hp ||
+    /* substitute_hp may exceed max_hp: Baton Pass hands over the user's value. */
+    if (!r.ok || transformed > 1 || illusion > 1 ||
         !nds_decode_stages(stages, &m.stages) ||
         !nds_battler_valid(&m, NDS_GEN5_SPECIES_MAX, NDS_GEN5_MOVE_MAX, NDS_GEN5_TYPE_MAX)) {
         return false;

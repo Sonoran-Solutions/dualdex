@@ -3,10 +3,10 @@ package com.dualdex.pokemon.nds
 import com.dualdex.pokemon.MoveCategory
 import com.dualdex.pokemon.PokemonType
 
-/** Retail games that share one TM and HM list. */
+/** Retail games that share one TM and HM list, locations included. */
 enum class NdsMachineSet(val pack: NdsDataPack, val profileIds: Set<String>) {
-    /** Location hints follow Platinum; a few places differ in Diamond and Pearl. */
-    DIAMOND_PEARL_PLATINUM(Gen4DataPack, setOf("nds_diamond", "nds_pearl", "nds_platinum")),
+    DIAMOND_PEARL(Gen4DataPack, setOf("nds_diamond", "nds_pearl")),
+    PLATINUM(Gen4DataPack, setOf("nds_platinum")),
     HEARTGOLD_SOULSILVER(Gen4DataPack, setOf("nds_heartgold", "nds_soulsilver")),
     BLACK_WHITE(Gen5DataPack, setOf("nds_black", "nds_white")),
     BLACK2_WHITE2(Gen5DataPack, setOf("nds_black2", "nds_white2"))
@@ -20,7 +20,7 @@ data class NdsMachine(
     val moveName: String,
     val type: PokemonType,
     val category: MoveCategory,
-    /** One place to get it. Other sources may exist. */
+    /** One place to get it, or why it cannot be had. Other sources may exist. */
     val locationHint: String,
     /** HMs never run out; TMs do in Gen 4 but not in Gen 5. */
     val isReusable: Boolean
@@ -40,7 +40,7 @@ object NdsTmCatalog {
 
     private fun row(moveId: Int, firstHint: String, secondHint: String) = Row(moveId, firstHint, secondHint)
 
-    /** Move ID, then where Platinum and HeartGold / SoulSilver keep it. */
+    /** Move ID, then where Platinum (see [diamondPearlHint]) and HeartGold / SoulSilver keep it. */
     private val gen4Tms: List<Row> = listOf(
         row(264, "Oreburgh Gate", "Cianwood Gym prize"), // TM01 Focus Punch
         row(337, "Mt. Coronet", "Route 27"), // TM02 Dragon Claw
@@ -59,11 +59,11 @@ object NdsTmCatalog {
         row(63, "Veilstone Department Store", "Goldenrod Department Store"), // TM15 Hyper Beam
         row(113, "Veilstone Department Store", "Goldenrod Department Store"), // TM16 Light Screen
         row(182, "Veilstone Department Store", "Goldenrod Department Store"), // TM17 Protect
-        row(240, "Route 213", "Slowpoke Well"), // TM18 Rain Dance
+        row(240, "Route 223", "Slowpoke Well"), // TM18 Rain Dance
         row(202, "Route 209", "Celadon Gym prize"), // TM19 Giga Drain
         row(219, "Veilstone Department Store", "Celadon Department Store"), // TM20 Safeguard
         row(218, "Galactic Warehouse in Veilstone", "Celadon Department Store"), // TM21 Frustration
-        row(76, "Veilstone Department Store", "Celadon Department Store"), // TM22 Solar Beam
+        row(76, "Veilstone Department Store", "Goldenrod Department Store"), // TM22 Solar Beam
         row(231, "Iron Island", "Olivine Gym prize"), // TM23 Iron Tail
         row(85, "Valley Windworks", "Goldenrod Game Corner"), // TM24 Thunderbolt
         row(87, "Veilstone Department Store", "Goldenrod Department Store"), // TM25 Thunder
@@ -83,7 +83,7 @@ object NdsTmCatalog {
         row(317, "Ravaged Path", "Union Cave"), // TM39 Rock Tomb
         row(332, "Route 213", "Mt. Mortar"), // TM40 Aerial Ace
         row(259, "Victory Road", "Celadon Department Store"), // TM41 Torment
-        row(263, "Solaceon Town", "Goldenrod Department Store lottery"), // TM42 Facade
+        row(263, "Survival Area", "Goldenrod Department Store lottery"), // TM42 Facade
         row(290, "Amity Square", "Lake of Rage"), // TM43 Secret Power
         row(156, "Veilstone Game Corner", "Goldenrod Game Corner"), // TM44 Rest
         row(213, "Amity Square", "Goldenrod Gym prize"), // TM45 Attract
@@ -119,7 +119,7 @@ object NdsTmCatalog {
         row(14, "Veilstone Game Corner", "Goldenrod Game Corner"), // TM75 Swords Dance
         row(446, "Oreburgh Gym prize", "Mt. Silver"), // TM76 Stealth Rock
         row(244, "Route 211", "Viridian Forest"), // TM77 Psych Up
-        row(445, "Victory Road", "Goldenrod Game Corner"), // TM78 Captivate
+        row(445, "Route 204", "Goldenrod Game Corner"), // TM78 Captivate
         row(399, "Victory Road", "Victory Road"), // TM79 Dark Pulse
         row(157, "Mt. Coronet", "Pewter Gym prize"), // TM80 Rock Slide
         row(404, "Route 221", "Battle Frontier"), // TM81 X Scissor
@@ -135,6 +135,10 @@ object NdsTmCatalog {
         row(430, "Canalave Gym prize", "Route 9"), // TM91 Flash Cannon
         row(433, "Route 213", "Viridian Gym prize") // TM92 Trick Room
     )
+
+    /** Diamond and Pearl have the Battle Park where Platinum has the Battle Frontier. */
+    private fun diamondPearlHint(platinumHint: String) =
+        if (platinumHint == "Battle Frontier") "Battle Park" else platinumHint
 
     /** Move ID, then where Black / White and Black 2 / White 2 keep it. */
     private val gen5Tms: List<Row> = listOf(
@@ -232,15 +236,18 @@ object NdsTmCatalog {
         row(433, "Abundant Shrine", "Abundant Shrine"), // TM92 Trick Room
         row(528, "Victory Road", "Victory Road"), // TM93 Wild Charge
         row(249, "Pinwheel Forest", "Virbank Complex"), // TM94 Rock Smash
-        row(555, "Castelia City, for the Lock Capsule", "Lostlorn Forest") // TM95 Snarl
+        row(
+            555, "Unobtainable in normal play: needs the Lock Capsule event item, which was never released",
+            "Lostlorn Forest"
+        ) // TM95 Snarl
     )
 
-    private val dpptHms: List<Pair<Int, String>> = listOf(
+    private fun sinnohHms(strength: String, defog: String): List<Pair<Int, String>> = listOf(
         15 to "Eterna City, from Cynthia", // HM01 Cut
         19 to "Galactic Warehouse in Veilstone", // HM02 Fly
         57 to "Celestic Town, from the elder", // HM03 Surf
-        70 to "Iron Island, from Riley", // HM04 Strength
-        432 to "Solaceon Ruins", // HM05 Defog
+        70 to strength, // HM04 Strength
+        432 to defog, // HM05 Defog
         249 to "Oreburgh Gate, from a Hiker", // HM06 Rock Smash
         127 to "Sunyshore City, from Jasmine", // HM07 Waterfall
         431 to "Route 217" // HM08 Rock Climb
@@ -277,8 +284,14 @@ object NdsTmCatalog {
 
     private val catalogs: Map<NdsMachineSet, List<NdsMachine>> by lazy {
         mapOf(
-            NdsMachineSet.DIAMOND_PEARL_PLATINUM to
-                build(Gen4DataPack, gen4Tms.map { it.moveId to it.firstHint }, dpptHms),
+            NdsMachineSet.DIAMOND_PEARL to build(
+                Gen4DataPack, gen4Tms.map { it.moveId to diamondPearlHint(it.firstHint) },
+                sinnohHms(strength = "Lost Tower", defog = "Great Marsh")
+            ),
+            NdsMachineSet.PLATINUM to build(
+                Gen4DataPack, gen4Tms.map { it.moveId to it.firstHint },
+                sinnohHms(strength = "Iron Island, from Riley", defog = "Solaceon Ruins")
+            ),
             NdsMachineSet.HEARTGOLD_SOULSILVER to
                 build(Gen4DataPack, gen4Tms.map { it.moveId to it.secondHint }, hgssHms),
             NdsMachineSet.BLACK_WHITE to

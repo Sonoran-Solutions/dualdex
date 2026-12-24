@@ -119,13 +119,42 @@ class NdsGuideCatalogTest {
         }
     }
 
+    private fun context(profileId: String, badgeBits: Int? = null, badgeCount: Int? = null) = GuideLiveContext(
+        profileId, NdsGuideCatalog.NDS_GAME_ID, isSupportedProfile = true, areaName = null,
+        badgeBits = badgeBits, badgeCount = badgeCount, partyNationalDexIds = emptySet(), seenDexIds = emptySet(),
+        caughtDexIds = null
+    )
+
+    /** Late-story opponents and Champions. Iris is also an ordinary Gym Leader in White. */
+    private val storyIdentity = Regex("\\b(N|Ghetsis|Iris|Alder|Cyrus|Cynthia|Giratina|Lance|Red|Archer|Champion \\p{Lu}\\w+)\\b")
+
+    @Test
+    fun storyIdentitiesStayInTheAnswer() {
+        for (id in groups.flatten()) {
+            for (page in GuidePage.values()) {
+                for (card in buildCards(page, context(id), GuideRevealState())) {
+                    val shown = listOf(card.displayTitle, card.entry.hint) + card.entry.areaNames
+                    if (card.entry.id == "bw.boss.opelucid") continue
+                    for (text in shown) assertNull("$id ${card.entry.id}: $text", storyIdentity.find(text)?.value)
+                }
+            }
+            for (cap in caps(id)) {
+                if (cap.entryId != "bw.boss.opelucid") assertNull(cap.title, storyIdentity.find(cap.title)?.value)
+            }
+        }
+        val answers = groups.flatMap { catalog(it.first()) }.associate { it.id to it.answer }
+        for ((entryId, name) in listOf(
+            "pt.boss.cyrus" to "Cyrus", "pt.boss.league" to "Champion Cynthia", "hgss.boss.red" to "Red",
+            "bw.boss.plasma" to "Ghetsis", "b2w2.boss.ghetsis" to "Ghetsis", "b2w2.boss.league" to "Champion Iris",
+            "rp.boss.cyrus_celestic" to "Cyrus", "rp.boss.galactic_hq" to "Cyrus", "rp.boss.cyrus_distortion" to "Cyrus",
+            "sgss.boss.radio_tower" to "Archer", "sgss.boss.red" to "Red",
+            "bb2vw2r.boss.ghetsis" to "Ghetsis", "bb2vw2r.boss.league" to "Champion Iris"
+        )) assertTrue("$entryId answers with $name", name in answers.getValue(entryId))
+    }
+
     @Test
     fun spoilerSafeSearchNeverFindsAnUnseenAce() {
-        val context = GuideLiveContext(
-            "nds_platinum", NdsGuideCatalog.NDS_GAME_ID, isSupportedProfile = true, areaName = null,
-            badgeBits = null, badgeCount = null, partyNationalDexIds = emptySet(), seenDexIds = emptySet(),
-            caughtDexIds = null
-        )
+        val context = context("nds_platinum")
         fun search(query: String, context: GuideLiveContext) =
             GuidePage.values().flatMap { buildCards(it, context, GuideRevealState(), query) }.map { it.entry.id }
         assertTrue(search("Garchomp", context).isEmpty())
@@ -135,6 +164,35 @@ class NdsGuideCatalogTest {
     }
 
     // --- bosses and level caps -----------------------------------------------------------------------
+
+    @Test
+    fun theLeagueIsNextOnceAllEightBadgesAreWon() {
+        val leagues = mapOf(
+            "nds_platinum" to "pt.boss.league",
+            "nds_heartgold" to "hgss.boss.league", "nds_soulsilver" to "hgss.boss.league",
+            "nds_black" to "bw.boss.league", "nds_white" to "bw.boss.league",
+            "nds_black2" to "b2w2.boss.league", "nds_white2" to "b2w2.boss.league",
+            "nds_renegade_platinum" to "rp.boss.league",
+            "nds_sacred_gold_storm_silver" to "sgss.boss.league",
+            "nds_blaze_black2_volt_white2_redux" to "bb2vw2r.boss.league",
+            "nds_platinum_kaizo" to "pk.boss.league"
+        )
+        assertEquals(groups.flatten().toSet(), leagues.keys)
+        for ((id, league) in leagues) {
+            assertEquals(id, listOf(league), catalog(id).filter { it.isLeagueMilestone }.map { it.id })
+            for (context in listOf(context(id, badgeBits = 0xFF), context(id, badgeCount = 8))) {
+                val next = buildCards(GuidePage.NEXT_BOSS, context, GuideRevealState()).filter { it.isNextBoss }
+                assertEquals("$id $context", listOf(league), next.map { it.entry.id })
+                assertFalse(id, next.single().isDone)
+            }
+        }
+    }
+
+    @Test
+    fun lenoraWarnsAboutTheTurnAfterYourOwnKnockout() {
+        val hint = catalog("nds_black").single { it.id == "bw.boss.lenora" }.hint
+        assertTrue(hint, "after you knock out one of her team" in hint && "Retaliate doubles" in hint)
+    }
 
     @Test
     fun everyCatalogCoversAllEightBadgesInTheOrderTheyAreWon() {

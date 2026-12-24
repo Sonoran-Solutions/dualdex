@@ -161,10 +161,14 @@ object NdsEvolutionTable {
         at(299, 476, "Chargestone Cave"),
         at(133, 470, "Moss Rock in Pinwheel Forest"),
         at(133, 471, "Ice Rock in Twist Mountain"),
-        trade(349, 350, "Prism Scale")
+        // Gen 5 has no way to raise Beauty, but a Feebas that arrives with enough of it still evolves.
+        NdsEvolution(
+            349, 350, NdsEvolutionTrigger.CONTEST_BEAUTY, "Beauty of 170 or more, raised in Gen 4 before transfer"
+        )
     )
 
-    private val unova = listOf(
+    private val newInGen5 = listOf(
+        trade(349, 350, "Prism Scale"), // Feebas -> Milotic, besides Beauty
         byLevel(495, 496, 17), byLevel(496, 497, 36), // Snivy line
         byLevel(498, 499, 17), byLevel(499, 500, 36), // Tepig line
         byLevel(501, 502, 17), byLevel(502, 503, 36), // Oshawott line
@@ -223,7 +227,7 @@ object NdsEvolutionTable {
     )
 
     val gen5: List<NdsEvolution> =
-        ((gen4 + movedInGen5).associateBy { it.fromId to it.toId }.values + unova).toList()
+        gen4.map { old -> movedInGen5.find { it.fromId == old.fromId && it.toId == old.toId } ?: old } + newInGen5
 
     /** Empty for a generation other than 4 or 5. */
     fun forGeneration(generation: Int): List<NdsEvolution> = when (generation) {

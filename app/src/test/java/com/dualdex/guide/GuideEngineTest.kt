@@ -124,6 +124,9 @@ class GuideEngineTest {
             GuidePage.values().forEach { page -> assertTrue(catalog.any { it.page == page }) }
             val gyms = catalog.filter { it.page == GuidePage.NEXT_BOSS && it.badgeIndex != null }
             assertEquals((0..7).toList(), gyms.map { it.badgeIndex })
+            // The League is the entry right after the last Gym.
+            val bosses = catalog.filter { it.page == GuidePage.NEXT_BOSS }
+            assertEquals(listOf(bosses[8]), catalog.filter { it.isLeagueMilestone })
             catalog.forEach { assertTrue(it.hint.isNotBlank() && it.answer.isNotBlank()) }
         }
         val allIds = catalogs.flatten().map { it.id }

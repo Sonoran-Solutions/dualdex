@@ -68,9 +68,9 @@ class GuideRevealState {
  * - HERE: entries matching [GuideLiveContext.areaName] first, then the rest alphabetically; with no
  *   match everything is alphabetical (pair with [guideAreaNote]).
  * - NEXT_BOSS: catalog order; done-ticks from badge bits (preferred) or badge count. The next boss is
- *   the first one whose badge is missing, or the first entry after the last badge once all are won.
- *   Checkpoints between Gyms are never next, because no badge tells whether they are done. Without any
- *   badge data nothing is ticked or highlighted.
+ *   the first one whose badge is missing, or the [GuideEntry.isLeagueMilestone] entry once all are won.
+ *   Story checkpoints are never next, because no badge tells whether they are done. Without any badge
+ *   data nothing is ticked or highlighted.
  * - EVOLUTIONS: entries for species in the current party first, then the rest in catalog order.
  * - Spoiler-safe: while a card is not at ANSWER, a title naming an unseen species is masked, and
  *   search never matches masked titles or answers that name unseen species.
@@ -107,7 +107,7 @@ fun buildCards(
     val hasBadgeData = context.badgeBits != null || context.badgeCount != null
     val nextBossId = if (page == GuidePage.NEXT_BOSS && hasBadgeData) {
         val next = badgeEntries.firstOrNull { doneById[it.id] != true }
-            ?: entries.drop(entries.indexOfLast { it.badgeIndex != null } + 1).firstOrNull()
+            ?: entries.firstOrNull { it.isLeagueMilestone }
         next?.id
     } else null
 

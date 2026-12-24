@@ -65,11 +65,12 @@ object GuideCatalog {
         hint: String,
         answer: String,
         levelCap: Int?,
-        spoilers: Set<Int>
+        spoilers: Set<Int>,
+        isLeague: Boolean = false
     ) = GuideEntry(
         id, GuidePage.NEXT_BOSS, GuideEntryKind.BOSS, title, hint, answer,
         areaNames = setOfNotNull(area), badgeIndex = badgeIndex, levelCap = levelCap,
-        spoilerSpeciesDexIds = spoilers
+        spoilerSpeciesDexIds = spoilers, isLeagueMilestone = isLeague
     )
 
     internal fun evo(
@@ -196,7 +197,7 @@ object GuideCatalog {
         boss("frlg.boss.league", null, "Elite Four & Champion", "Indigo Plateau",
             "Five battles in a row with no healing trips: Ice, Fighting, Ghost, Dragon, then your rival. Stock Full Restores and Revives.",
             "Lorelei (Ice, ace Lapras Lv.56), Bruno (Fighting, ace Machamp Lv.58), Agatha (Ghost, ace Gengar Lv.60), Lance (Dragon, ace Dragonite Lv.62), then the Champion rival whose ace is the starter that beats yours, Lv.63. Level cap: Lv.63.",
-            63, setOf(131, 68, 94, 149)),
+            63, setOf(131, 68, 94, 149), isLeague = true),
 
         // EVOLUTIONS
         evo("frlg.evo.bulbasaur", "Bulbasaur", 1, LEVEL,
@@ -336,7 +337,7 @@ object GuideCatalog {
         boss("em.boss.league", null, "Elite Four & Champion Wallace", "Ever Grande City",
             "Five battles back to back: Dark, Ghost, Ice, Dragon, then a Water-focused Champion. Bring Electric and Grass coverage and plenty of healing.",
             "Sidney (Dark, ace Absol Lv.49), Phoebe (Ghost, ace Dusclops Lv.51), Glacia (Ice, ace Walrein Lv.53), Drake (Dragon, ace Salamence Lv.55), Champion Wallace (ace Milotic Lv.58; also Wailord, Tentacruel, Ludicolo, Whiscash, Gyarados). Level cap: Lv.58.",
-            58, setOf(359, 356, 365, 373, 350, 321, 73, 272, 340, 130)),
+            58, setOf(359, 356, 365, 373, 350, 321, 73, 272, 340, 130), isLeague = true),
 
         // EVOLUTIONS
         evo("em.evo.treecko", "Treecko", 252, LEVEL,
@@ -472,7 +473,7 @@ object GuideCatalog {
         boss("hns.boss.league", null, "Johto League", "Indigo Plateau",
             "Five battles in a row: Psychic, Poison, Fighting, Dark, then a Dragon Champion. Ice moves and healing items are key.",
             "Will (Psychic), Koga (Poison), Bruno (Fighting), Karen (Dark), then Champion Lance with several Dragonite. $HNS_DISCLAIMER",
-            null, setOf(149)),
+            null, setOf(149), isLeague = true),
         boss("hns.boss.kanto", null, "Kanto post-game", null,
             "After the League, a second region opens with eight more Gyms and a legendary final challenge.",
             "Sail to Kanto, earn its eight badges, then challenge Red atop Mt. Silver. Expect the hardest fights in the game. $HNS_DISCLAIMER",

@@ -5,7 +5,7 @@ Reference tables and guide catalogs for the Gen 4 and Gen 5 games and four hacks
 | File | Contents |
 |---|---|
 | `pokemon/nds/NdsEvolutionTable.kt` | Evolution methods of the retail games, per generation |
-| `pokemon/nds/NdsTmCatalog.kt` | TM and HM lists with one location each: D/P/Pt, HG/SS, B/W, B2/W2 |
+| `pokemon/nds/NdsTmCatalog.kt` | TM and HM lists with one location each: D/P, Pt, HG/SS, B/W, B2/W2 |
 | `pokemon/nds/NdsHackOverridePack.kt` | Documented species, move and evolution changes of each hack |
 | `guide/NdsGuideCatalog.kt` | Boss, level-cap, evolution and tip cards for the Guide tab |
 
@@ -27,8 +27,8 @@ DS games share that `gameId`, the profile ID alone tells them apart.
 
 | Profile | Guide | TM list | Hack pack |
 |---|---|---|---|
-| `nds_diamond`, `nds_pearl` | none | D/P/Pt | none |
-| `nds_platinum` | own | D/P/Pt | none |
+| `nds_diamond`, `nds_pearl` | none | D/P | none |
+| `nds_platinum` | own | Pt | none |
 | `nds_heartgold`, `nds_soulsilver` | shared by the pair | HG/SS | none |
 | `nds_black`, `nds_white` | shared by the pair | B/W | none |
 | `nds_black2`, `nds_white2` | shared by the pair | B2/W2 | none |
@@ -41,10 +41,11 @@ DS games share that `gameId`, the profile ID alone tells them apart.
 
 - Titles and hints name no species, except the evolving species in an evolution card's title. Every other
   species is named only in the answer and listed in `spoilerSpeciesDexIds`.
+- Titles and hints do not name late-story opponents or Champions. Only the answer does.
 - `badgeIndex` is the game's badge bit. In Platinum and its hacks, Fantina is fought third but gives bit 4.
   Gen 5 bits are assumed to follow Gym order.
-- Rivals, villains, Leagues and later fights have no `badgeIndex`. They are never ticked, and one that comes
-  between two Gyms is never highlighted as the next boss.
+- Rivals, villains, Leagues and later fights have no `badgeIndex`. They are never ticked. Only the one
+  marked `isLeagueMilestone` can be highlighted as the next boss, once all eight badges are won.
 - `GuideCatalog.levelCapsFor` lists every cap in fight order. For a hack, `note` says where the caps come from.
 - There are no area cards for the DS games.
 
@@ -55,11 +56,11 @@ Read on 2026-12-24.
 | Data | Source |
 |---|---|
 | Evolutions, TM moves, retail types, stats and item IDs | [PokéAPI CSV data](https://github.com/PokeAPI/pokeapi/tree/master/data/v2/csv); Gen 4 evolutions, item IDs and badge bits compared with the pret revisions pinned in the reader spec |
-| TM and HM locations | [Serebii](https://www.serebii.net/) TM pages; one source, own wording |
+| TM and HM locations | [Serebii](https://www.serebii.net/) TM pages, own wording; D/P/Pt also compared with [Pokémon Database](https://pokemondb.net/diamond-pearl/tms) |
 | Retail boss teams | [Pokémon Database](https://pokemondb.net/) Gym pages, pret for Platinum and HG/SS |
 | Renegade Platinum | [community documentation wiki](https://fredericdlugi.github.io/platinum-renegade-wiki/) |
-| Sacred Gold / Storm Silver | [ROM Hack Guides](https://romhackguides.com/hacks/sacred-gold-storm-silver/), version 1.0.5 |
-| Redux | [community documentation wiki](https://smilingzero.github.io/BlazeBlack2Redux/), version 1.4.1 |
+| Sacred Gold / Storm Silver | [ROM Hack Guides](https://romhackguides.com/hacks/sacred-gold-storm-silver/), version 1.0.5; base stats compared with a [copy of the hack's Pokémon Changes document](https://www.emulatorhacks.com/2021/08/sacred-gold-and-storm-silver-pokemon-changes.html) |
+| Redux | [community documentation wiki](https://smilingzero.github.io/BlazeBlack2ReduxWiki/), version 1.4.1 |
 | Platinum Kaizo | [PokéHarbor listing](https://www.pokeharbor.com/2026/04/pokemon-platinum-kaizo/); level caps only, one source |
 
 ## Known limits
@@ -67,6 +68,10 @@ Read on 2026-12-24.
 - **Sacred Gold / Storm Silver:** the levels are from a log of Sacred Gold. A
   [second list](https://nuzlockeuniversity.ca/2022/01/18/hardcore-nuzlocke-level-caps-by-generation/) gives
   Whitney Lv.24 and Pryce Lv.44 instead of 22 and 43. About a hundred species changed; 21 are listed.
+- **Sacred Gold / Storm Silver base stats:** the Pokémon Changes document gives only the changed stats, so the
+  rest are the Gen 4 values, not the later buffs to species such as Pidgeot and Ariados. Carnivine's listed
+  stats add up to 514, but the document's total says 480.
+- **Black / White TM95 (Snarl)** needs an event item that was never released, and its entry says so.
 - **Redux:** caps are for Challenge Mode. The answer gives the Normal Mode cap where one is documented.
 - **Renegade Platinum and Redux:** custom types and stats are those of the Complete version.
 - **Illumise in Renegade Platinum** has types only, because its documented stats do not add up to the

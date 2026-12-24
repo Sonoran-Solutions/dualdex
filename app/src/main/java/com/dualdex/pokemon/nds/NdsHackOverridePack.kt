@@ -104,7 +104,8 @@ class NdsHackOverridePack internal constructor(
 
     /**
      * The documented new ways for [speciesId] to evolve; empty when none is documented. A species can have
-     * several, such as Eevee. An evolution that is not listed should still work as in the original game.
+     * several, such as Eevee, or several ways to reach the same evolution. An evolution that is not listed
+     * should still work as in the original game.
      */
     fun evolutionChange(speciesId: Int): List<NdsEvolution> = evolutionChanges[speciesId].orEmpty()
 
@@ -273,7 +274,7 @@ internal object NdsHackOverrideTables {
     private val sacredGoldSpecies = listOf(
         // New types
         species(49, 70, 65, 60, 115, 75, 90, BUG, PSYCHIC), // Venomoth
-        species(83, 52, 90, 55, 58, 62, 60, FIGHTING, FLYING), // Farfetch'd
+        species(83, 55, 110, 55, 60, 65, 105, FIGHTING, FLYING), // Farfetch'd
         species(284, 70, 60, 62, 100, 102, 90, BUG, WATER), // Masquerain
         species(313, 80, 30, 60, 100, 90, 90, BUG, ELECTRIC), // Volbeat
         species(314, 80, 30, 60, 90, 100, 90, BUG, ELECTRIC), // Illumise
@@ -285,12 +286,12 @@ internal object NdsHackOverrideTables {
         // Early routes: base stats only
         species(12, 60, 45, 50, 100, 100, 80), // Butterfree
         species(15, 65, 100, 40, 45, 90, 95), // Beedrill
-        species(18, 103, 91, 75, 70, 70, 101), // Pidgeot
+        species(18, 103, 91, 75, 70, 70, 91), // Pidgeot
         species(20, 65, 91, 60, 50, 70, 107), // Raticate
         species(22, 65, 95, 65, 61, 61, 105), // Fearow
         species(162, 85, 86, 64, 45, 55, 108), // Furret
         species(166, 55, 95, 50, 35, 110, 85), // Ledian
-        species(168, 70, 90, 70, 60, 70, 80), // Ariados
+        species(168, 70, 90, 70, 60, 60, 80), // Ariados
         species(192, 75, 75, 90, 125, 95, 30), // Sunflora
         // Starters: abilities only
         NdsSpeciesOverride(154, note = "Can have Natural Cure"), // Meganium
@@ -418,7 +419,9 @@ internal object NdsHackOverrideTables {
         byItem(525, 526, "Link Cable"), // Boldore -> Gigalith
         byItem(533, 534, "Link Cable"), // Gurdurr -> Conkeldurr
         byItem(588, 589, "Metal Coat"), // Karrablast -> Escavalier
+        NdsEvolution(588, 589, NdsEvolutionTrigger.LEVEL_WITH_PARTY_MEMBER, "Shelmet in the party"),
         byItem(616, 617, "Reaper Cloth"), // Shelmet -> Accelgor
+        NdsEvolution(616, 617, NdsEvolutionTrigger.LEVEL_WITH_PARTY_MEMBER, "Karrablast in the party"),
         byItem(207, 472, "Razor Fang"), // Gligar -> Gliscor
         byItem(215, 461, "Razor Claw"), // Sneasel -> Weavile
         byItem(361, 362, "Ice Stone"), // Snorunt -> Glalie

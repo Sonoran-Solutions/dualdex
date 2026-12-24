@@ -35,6 +35,11 @@ class NdsCompanionDataPacksTest {
         evolution.minLevel?.let { assertTrue("$label $evolution", it in 2..100) }
     }
 
+    /** Two ways to the same evolution are fine; the same way listed twice is not. */
+    private fun assertNoMethodTwice(label: String, table: List<NdsEvolution>) =
+        assertEquals(label, emptyList<Any>(),
+            table.groupBy { Triple(it.fromId, it.toId, it.trigger) }.values.filter { it.size > 1 })
+
     // --- evolutions ------------------------------------------------------------------------------
 
     @Test
@@ -42,7 +47,7 @@ class NdsCompanionDataPacksTest {
         for (generation in listOf(4, 5)) {
             val table = NdsEvolutionTable.forGeneration(generation)
             table.forEach { assertValid("Gen $generation", it, retailPack(generation)) }
-            assertEquals(table.size, table.map { it.fromId to it.toId }.toSet().size)
+            assertNoMethodTwice("Gen $generation", table)
         }
         assertTrue(NdsEvolutionTable.gen4.none { it.toId > 493 })
         assertTrue(NdsEvolutionTable.gen5.any { it.toId > 493 })
@@ -65,9 +70,14 @@ class NdsCompanionDataPacksTest {
         assertEquals(LEVEL_AT_LOCATION, only(4, 82).trigger)
         assertTrue("Mt. Coronet" in only(4, 82).detail)
         assertTrue("Chargestone Cave" in only(5, 82).detail)
-        // Feebas uses Beauty in Gen 4 and a Prism Scale trade in Gen 5.
+        // Feebas uses Beauty in Gen 4; Gen 5 adds a Prism Scale trade and still honors Beauty from Gen 4.
         assertEquals(NdsEvolutionTrigger.CONTEST_BEAUTY, only(4, 349).trigger)
-        assertTrue(NdsEvolutionTable.evolutionsFrom(5, 349).any { it.trigger == TRADE_HOLDING_ITEM })
+        val gen5Feebas = NdsEvolutionTable.evolutionsFrom(5, 349)
+        assertEquals(listOf(350, 350), gen5Feebas.map { it.toId })
+        assertEquals(setOf(NdsEvolutionTrigger.CONTEST_BEAUTY, TRADE_HOLDING_ITEM), gen5Feebas.map { it.trigger }.toSet())
+        assertEquals("Prism Scale", gen5Feebas.single { it.trigger == TRADE_HOLDING_ITEM }.detail)
+        // A moved place replaces the old one instead of adding to it.
+        assertEquals(7, NdsEvolutionTable.evolutionsFrom(5, 133).size)
         assertTrue("fully evolved", NdsEvolutionTable.evolutionsFrom(5, 445).isEmpty())
     }
 
@@ -95,14 +105,41 @@ class NdsCompanionDataPacksTest {
     @Test
     fun machinesThatDifferBetweenGames() {
         fun move(set: NdsMachineSet, label: String) = NdsTmCatalog.find(set, label)?.moveName
-        assertEquals("Earthquake", move(NdsMachineSet.DIAMOND_PEARL_PLATINUM, "TM26"))
-        assertEquals("Defog", move(NdsMachineSet.DIAMOND_PEARL_PLATINUM, "HM05"))
+        assertEquals("Earthquake", move(NdsMachineSet.PLATINUM, "TM26"))
+        assertEquals("Defog", move(NdsMachineSet.DIAMOND_PEARL, "HM05"))
         assertEquals("Whirlpool", move(NdsMachineSet.HEARTGOLD_SOULSILVER, "HM05"))
         assertEquals("Hone Claws", move(NdsMachineSet.BLACK_WHITE, "TM01"))
         assertEquals("Snarl", move(NdsMachineSet.BLACK2_WHITE2, "TM95"))
         assertEquals("Dive", move(NdsMachineSet.BLACK_WHITE, "HM06"))
         assertNull(move(NdsMachineSet.BLACK_WHITE, "HM07"))
         assertNull(move(NdsMachineSet.HEARTGOLD_SOULSILVER, "TM93"))
+    }
+
+    @Test
+    fun machineLocationsFollowTheVersion() {
+        fun where(profileId: String, label: String) =
+            NdsTmCatalog.machinesForProfile(profileId)!!.single { it.label == label }.locationHint
+        for (id in listOf("nds_diamond", "nds_pearl")) {
+            assertEquals(id, "Lost Tower", where(id, "HM04"))
+            assertEquals(id, "Great Marsh", where(id, "HM05"))
+            assertEquals(id, "Battle Park", where(id, "TM04"))
+        }
+        assertEquals("Iron Island, from Riley", where("nds_platinum", "HM04"))
+        assertEquals("Solaceon Ruins", where("nds_platinum", "HM05"))
+        assertEquals("Battle Frontier", where("nds_platinum", "TM04"))
+        for (id in listOf("nds_diamond", "nds_pearl", "nds_platinum")) {
+            assertEquals(id, "Route 223", where(id, "TM18"))
+            assertEquals(id, "Survival Area", where(id, "TM42"))
+            assertEquals(id, "Route 204", where(id, "TM78"))
+        }
+        for (id in listOf("nds_heartgold", "nds_soulsilver")) {
+            assertEquals(id, "Goldenrod Department Store", where(id, "TM22"))
+        }
+        // Snarl's event item was never given out for Black and White.
+        for (id in listOf("nds_black", "nds_white")) {
+            assertTrue(id, "Unobtainable" in where(id, "TM95") && "never released" in where(id, "TM95"))
+        }
+        for (id in listOf("nds_black2", "nds_white2")) assertEquals(id, "Lostlorn Forest", where(id, "TM95"))
     }
 
     @Test
@@ -171,6 +208,7 @@ class NdsCompanionDataPacksTest {
                 assertTrue("$id $moveId", change.power in 0..250)
                 assertEquals("$id $moveId", change.category == MoveCategory.STATUS, change.power == 0)
             }
+            assertNoMethodTwice(id, pack.evolutionChanges.values.flatten())
             for (evolution in pack.evolutionChanges.values.flatten()) {
                 assertValid(id, evolution, retail)
                 assertFalse("$id $evolution", evolution.trigger.needsTrade)
@@ -191,7 +229,31 @@ class NdsCompanionDataPacksTest {
         assertEquals(setOf(196, 197, 470, 471), sacredGold.evolutionChange(133).map { it.toId }.toSet())
         assertEquals(listOf(60, 60, 60), listOf(15, 70, 249).map { sacredGold.moveOverride(it)?.power })
 
+        // Each total is the one its document states.
+        for ((species, stats, total) in listOf(
+            Triple(83, NdsBaseStats(55, 110, 55, 60, 65, 105), 450), // Farfetch'd
+            Triple(18, NdsBaseStats(103, 91, 75, 70, 70, 91), 500), // Pidgeot
+            Triple(168, NdsBaseStats(70, 90, 70, 60, 60, 80), 430) // Ariados
+        )) {
+            assertEquals(stats, sacredGold.speciesOverride(species)?.baseStats)
+            assertEquals(total, stats.total)
+        }
+
         val redux = pack("nds_blaze_black2_volt_white2_redux")
+        assertEquals(
+            setOf(
+                NdsEvolution(588, 589, USE_ITEM, "Metal Coat"),
+                NdsEvolution(588, 589, NdsEvolutionTrigger.LEVEL_WITH_PARTY_MEMBER, "Shelmet in the party")
+            ),
+            redux.evolutionChange(588).toSet()
+        )
+        assertEquals(
+            setOf(
+                NdsEvolution(616, 617, USE_ITEM, "Reaper Cloth"),
+                NdsEvolution(616, 617, NdsEvolutionTrigger.LEVEL_WITH_PARTY_MEMBER, "Karrablast in the party")
+            ),
+            redux.evolutionChange(616).toSet()
+        )
         assertEquals("Link Cable", redux.evolutionChange(533).single().detail)
         assertEquals(listOf(PokemonType.ICE, PokemonType.FIGHTING), redux.speciesOverride(614)?.types)
 

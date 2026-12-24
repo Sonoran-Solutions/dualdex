@@ -39,6 +39,8 @@ enum class GuideEntryKind { AREA_ENCOUNTERS, AREA_ITEMS, AREA_GIFTS, BOSS, EVOLU
  *   Spoiler-safe search never matches answer text that names an unseen species.
  * - [badgeIndex] is the badge bit (0..7) a [GuidePage.NEXT_BOSS] entry awards; `null` for
  *   rivals, villains, League and post-game entries, which are never auto-ticked from badges.
+ * - [isLeagueMilestone] marks the one [GuidePage.NEXT_BOSS] entry of a catalog that is next once every
+ *   badge is won. Story checkpoints before it cannot be ticked, so they must not take its place.
  */
 data class GuideEntry(
     val id: String,
@@ -51,7 +53,8 @@ data class GuideEntry(
     val badgeIndex: Int? = null,
     val levelCap: Int? = null,
     val requiredSpeciesDex: Int? = null,
-    val spoilerSpeciesDexIds: Set<Int> = emptySet()
+    val spoilerSpeciesDexIds: Set<Int> = emptySet(),
+    val isLeagueMilestone: Boolean = false
 )
 
 /** The highest level a boss brings, for players who keep their team at or under it. */

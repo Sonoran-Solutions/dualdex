@@ -13,6 +13,7 @@ import android.util.Log
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.View
+import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -20,18 +21,18 @@ import androidx.core.content.ContextCompat
 import com.dualdex.R
 import com.dualdex.companion.CompanionNavigation
 import com.dualdex.companion.CompanionTab
-import com.dualdex.retroachievements.RaSessionState
-import com.dualdex.retroachievements.RetroAchievementsService
 import com.dualdex.companion.CompanionViewModel
 import com.dualdex.emulator.ShaderFilter
-import com.dualdex.romhack.RomHackProfile
+import com.dualdex.retroachievements.RaSessionState
+import com.dualdex.retroachievements.RetroAchievementsService
 import com.dualdex.romhack.RomCompatibilityMessages
+import com.dualdex.romhack.RomHackProfile
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
 /**
@@ -169,6 +170,9 @@ class CompanionScreenView(
     private var viewScope: CoroutineScope? = null
 
     init {
+        isFocusable = true
+        isFocusableInTouchMode = true
+        descendantFocusability = ViewGroup.FOCUS_BEFORE_DESCENDANTS
         orientation = VERTICAL
         val navigator = DualDexTheme.isNavigator
         if (navigator) {
@@ -443,6 +447,22 @@ class CompanionScreenView(
         post {
             if (viewModel.selectedTab.value == CompanionTab.SAVES) savesView.refreshUI()
         }
+    }
+
+    fun canHandleDocsBackPress() =
+        currentTab == CompanionTab.DOCS && docsViewHolder.isInitialized() && docsView.canHandleBackPress()
+
+    fun handleDocsBackPress() =
+        currentTab == CompanionTab.DOCS && docsViewHolder.isInitialized() && docsView.handleBackPress()
+
+    fun canNavigateBackFromSecondaryScreen() =
+        currentTab !in CompanionNavigation.primaryTabs ||
+            (currentTab == CompanionTab.MORE && viewModel.achievementsOpen.value)
+
+    fun handleBackFromSecondary(): Boolean {
+        if (!canNavigateBackFromSecondaryScreen()) return false
+        navigateTo(CompanionTab.MORE) // selectTab also clears achievementsOpen.
+        return true
     }
 
     private fun navigateTo(tab: CompanionTab) {

@@ -428,8 +428,9 @@ object BattleGlanceHudModel {
         showDamage: Boolean
     ): MoveGlanceBreakdown {
         val known = pres?.takeIf { it.moveId > 0 }
+        val refused = known?.damageConfidence == DamageConfidence.UNAVAILABLE
         val hasRange = known != null && showDamage && !known.isStatMove && known.repeatedStrike == null &&
-            known.maxDamage > 0 && known.damageConfidence != DamageConfidence.UNAVAILABLE
+            known.maxDamage > 0 && !refused
         val estimate = known != null && (known.calculatorSupport == CalcSupport.ESTIMATED ||
             known.damageConfidence == DamageConfidence.ESTIMATE)
         val prefix = if (estimate) "~" else ""
@@ -437,13 +438,15 @@ object BattleGlanceHudModel {
             known == null -> "Calculating…"
             !showDamage -> "Damage is hidden in Settings"
             known.isStatMove -> "Status move · no direct damage"
+            // Before any damage text: a refusal may still carry leftover figures.
+            refused -> known.damageUnavailableText
             hasRange -> listOfNotNull(
                 "Estimate".takeIf { estimate },
                 known.damageScope,
                 DamageBlockerPresentation.ignoredText(known.damageIgnoredMechanics).trim().ifEmpty { null }
             ).joinToString(" · ").ifEmpty { null }
-            known.repeatedStrike != null -> known.repeatedStrike.presentation + if (estimate) " · Estimate" else ""
-            known.damageConfidence == DamageConfidence.UNAVAILABLE -> known.damageUnavailableText
+            // Leads the text: the hit counts run over several lines and the HUD clips the last ones.
+            known.repeatedStrike != null -> (if (estimate) "Estimate · " else "") + known.repeatedStrike.presentation
             else -> known.damageDisplayText
         }
         return MoveGlanceBreakdown(
@@ -493,6 +496,9 @@ object BattleGlanceHudModel {
         GlanceSpeedComparison.UNKNOWN -> null
     }
 
+    private fun isRefused(pres: MovePresentation?) =
+        pres != null && !pres.isStatMove && pres.damageConfidence == DamageConfidence.UNAVAILABLE
+
     private fun isUsable(mon: ParsedPokemon): Boolean = !mon.isEmpty && mon.isValid
 
     private fun emptySlot(index: Int) = PartyGlanceSlot(
@@ -519,7 +525,7 @@ object BattleGlanceHudModel {
         // The strongest usable hit, but only from what the user has chosen to see.
         val usable = slots.filter { tiles[it]?.outOfPp == false }
         val byDamage = if (showDamage) {
-            usable.filter { (known[it]?.maxDamage ?: 0) > 0 }.maxByOrNull { known[it]?.maxDamage ?: 0 }
+            usable.filter { (known[it]?.maxDamage ?: 0) > 0 && !isRefused(known[it]) }.maxByOrNull { known[it]?.maxDamage ?: 0 }
         } else {
             null
         }
@@ -547,7 +553,8 @@ object BattleGlanceHudModel {
                     moveName = tile.name,
                     typeName = tile.typeName,
                     effectivenessLabel = tile.effectivenessText,
-                    damageSummary = tile.damageText,
+                    // The tile text reads only the figures, which a refusal may have left behind.
+                    damageSummary = if (showDamage && isRefused(known[slot])) "Damage n/a" else tile.damageText,
                     isBest = slot == bestSlot,
                     effectivenessTone = if (tile.effectivenessText != null) tile.effectivenessTone else EffectivenessTone.UNKNOWN,
                     slot = slot

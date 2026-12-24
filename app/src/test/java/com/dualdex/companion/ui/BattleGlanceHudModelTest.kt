@@ -15,6 +15,8 @@ import com.dualdex.battle.SwitchConfidenceTier
 import com.dualdex.battle.SwitchDefenseTone
 import com.dualdex.battle.SwitchRecommendation
 import com.dualdex.battle.SwitchRecommendationSource
+import com.dualdex.calculator.RepeatedStrikeResult
+import com.dualdex.calculator.RepeatedStrikeTotal
 import com.dualdex.nuzlocke.AreaEncounter
 import com.dualdex.nuzlocke.EncounterOutcome
 import com.dualdex.nuzlocke.NuzlockeRunState
@@ -514,6 +516,49 @@ class BattleGlanceHudModelTest {
         assertNull(move.koChance)
         assertNull(move.damageLine)
         assertEquals("Damage unavailable · Ability not modelled", move.note)
+    }
+
+    private val multiHit = RepeatedStrikeResult(
+        nominalCounts = listOf(2), firstStrikeRolls = listOf(20, 24),
+        totals = listOf(RepeatedStrikeTotal(nominalCount = 2, minHpLoss = 40, maxHpLoss = 48, minExecutedHits = 2, maxExecutedHits = 2)), assumptions = emptyList()
+    )
+
+    @Test
+    fun `a refused multi-hit move shows its reason and never a leftover number`() {
+        val refused = presentations()[0]!!.copy(
+            repeatedStrike = multiHit, damageConfidence = DamageConfidence.UNAVAILABLE,
+            damageUnavailableReason = "Ability not modelled"
+        )
+        val move = breakdownOf(refused)
+        assertNull(move.damageLine)
+        assertEquals("Damage unavailable · Ability not modelled", move.note)
+
+        // Nor on the chip or the strip, whether or not the refusal kept strike data.
+        for (pres in listOf(refused, refused.copy(repeatedStrike = null))) {
+            val snap = snapshot(isInBattle = true, enemy = pidgey, movePresentations = listOf(pres, null, null, null))
+            assertFalse(snap.moves[0].damageSummary.orEmpty().any(Char::isDigit))
+            assertFalse(listOf("20", "24", "30", "40", "48").any { it in snap.topMoveSummary.orEmpty() })
+        }
+    }
+
+    @Test
+    fun `a refused hit is never singled out by its leftover damage`() {
+        val moves = listOf(
+            presentations()[0]!!, presentations()[1]!!.copy(damageConfidence = DamageConfidence.UNAVAILABLE), null, null
+        )
+        val snap = snapshot(isInBattle = true, enemy = pidgey, movePresentations = moves)
+        assertEquals("Fire Punch", snap.moves.single { it.isBest }.moveName)
+    }
+
+    @Test
+    fun `a multi-hit estimate says so before the lines the hud clips`() {
+        val exact = breakdownOf(presentations()[0]!!.copy(repeatedStrike = multiHit))
+        assertEquals(multiHit.presentation, exact.note)
+        val estimate = breakdownOf(
+            presentations()[0]!!.copy(repeatedStrike = multiHit, damageConfidence = DamageConfidence.ESTIMATE)
+        ).note.orEmpty().lines()
+        assertEquals("Estimate · First strike: 20–24 HP", estimate.first())
+        assertTrue(estimate.size > 2)
     }
 
     @Test

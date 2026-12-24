@@ -14,14 +14,19 @@ import com.dualdex.adaptive.ExternalMonitorRole
 data class ExternalDisplayBannerState(
     val displayId: Int,
     val displayLabel: String,
+    /** The display the companion's own window is on, or null while everything shares one window. */
+    val companionDisplayLabel: String?,
+    /** The configured role. A request, not a fact: only [companionDisplayLabel] says what happened. */
     val role: ExternalMonitorRole,
     val canSwap: Boolean
 ) {
+    /** The game never leaves DualDex's own window, so only the companion's place is ever stated. */
     val roleLabel: String
-        get() = when (role) {
-            ExternalMonitorRole.GAME -> "Game on External Display / Companion on Device"
-            ExternalMonitorRole.COMPANION -> "Game on Device / Companion on External Display"
-        }
+        get() = companionDisplayLabel?.let { "Companion on $it" } ?: "Single Window (Mirror / Local)"
+
+    val swapDescription: String
+        get() = if (companionDisplayLabel != null) "Swap Displays: return the companion to the game window"
+        else "Swap Displays: show the companion on $displayLabel"
 }
 
 /**
@@ -31,24 +36,35 @@ data class ExternalDisplayBannerState(
 class ExternalDisplayBannerController {
     private var dismissedDisplayId: Int? = null
 
-    /** @param labels display names by id; kept out of [DisplayDescriptor], which diagnostics export. */
+    /**
+     * @param displays null when they could not be read: no banner, but a dismissal survives.
+     * @param labels display names by id; kept out of [DisplayDescriptor], which diagnostics export.
+     * @param companionDisplayId the display the companion window is attached to right now, or null.
+     */
     fun resolve(
         hostDisplayId: Int,
-        displays: List<DisplayDescriptor>,
+        displays: List<DisplayDescriptor>?,
         labels: Map<Int, String>,
+        companionDisplayId: Int?,
         role: ExternalMonitorRole,
         isDualScreenHandheld: Boolean = false
     ): ExternalDisplayBannerState? {
+        if (displays == null) return null
         val link = if (isDualScreenHandheld) null else DisplaySelectionPolicy.findExternalMonitor(hostDisplayId, displays)
         val id = link?.display?.displayId
         // Unplugging, or another monitor taking over, ends the dismissal.
         if (id != dismissedDisplayId) dismissedDisplayId = null
         if (link == null || id == null || id == dismissedDisplayId) return null
+        fun label(displayId: Int) = labels[displayId]?.trim()?.ifEmpty { null }
         return ExternalDisplayBannerState(
             displayId = id,
-            displayLabel = labels[id]?.trim()?.ifEmpty { null } ?: "External display",
-            role = if (link.hostsDualDex) ExternalMonitorRole.GAME else role,
-            canSwap = !link.hostsDualDex
+            displayLabel = label(id) ?: "External display",
+            companionDisplayLabel = companionDisplayId?.let {
+                label(it) ?: if (it == id) "External display" else "device screen"
+            },
+            role = role,
+            // When the companion could not be shown where the role puts it, flipping the role moves nothing.
+            canSwap = !link.hostsDualDex && (role == ExternalMonitorRole.COMPANION) == (companionDisplayId != null)
         )
     }
 
@@ -57,7 +73,7 @@ class ExternalDisplayBannerController {
     }
 }
 
-/** The banner itself: display name, current role, Swap Displays and Dismiss. Hidden without a state. */
+/** The banner itself: display name, where the companion is, Swap Displays and Dismiss. Hidden without a state. */
 class ExternalDisplayRoleBanner(
     context: Context,
     private val onSwap: (ExternalDisplayBannerState) -> Unit,
@@ -113,5 +129,6 @@ class ExternalDisplayRoleBanner(
         title?.text = current.displayLabel
         role?.text = current.roleLabel
         swap?.visibility = if (current.canSwap) VISIBLE else GONE
+        swap?.contentDescription = current.swapDescription
     }
 }

@@ -10,8 +10,10 @@ import com.dualdex.adaptive.WindowGeometrySnapshot
 import com.dualdex.adaptive.touchZones
 import com.dualdex.adaptive.videoInControls
 import com.dualdex.companion.ui.QuickPillAction.*
+import com.dualdex.emulator.TouchControlsGeometry
 import com.dualdex.emulator.TouchControlsLayoutEngine
 import com.dualdex.emulator.TouchControlsLayoutRequest
+import com.dualdex.emulator.TouchDpadSpec
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
@@ -97,6 +99,58 @@ class FullscreenQuickPillModelTest {
                 assertTrue(input.geometry.touchSafeRect.contains(spot))
             }
         }
+    }
+
+    @Test
+    fun `the expanded pill wraps to clear every touch control in a tight window`() {
+        var wrapped = 0
+        for ((w, h) in listOf(480 to 320, 640 to 360, 867 to 396)) for (scale in listOf(0.8f, 1f, 1.25f))
+            for (rewind in listOf(false, true)) {
+                val input = input(w, h, preset = UserLayoutOverride.GAME_FULLSCREEN)
+                val layout = DisplayLayoutPolicy.resolve(input)
+                val controls = requireNotNull(layout.touchControlsRect)
+                val zones = TouchControlsLayoutEngine.compute(
+                    TouchControlsLayoutRequest(
+                        controls.width, controls.height, 1f, layout.touchControlsLayout, layout.videoInControls(),
+                        scale = scale, rewindAvailable = rewind
+                    )
+                ).touchZones(controls) + listOfNotNull(layout.glanceHudRect)
+                val state = FullscreenQuickPillState(expanded = true, hasRom = true, rewindEnabled = rewind)
+                val cells = model.buttons(state).size + 1
+                val safe = input.geometry.touchSafeRect
+                for (edge in PillEdge.entries) for (fraction in listOf(0f, 0.4f, 1f)) {
+                    val anchor = QuickPillAnchor(edge, fraction)
+                    val columns = model.columns(anchor, cells, 48, 48, safe, zones)
+                    val rows = model.rows(cells, columns)
+                    val spot = model.place(anchor, columns * 48, rows * 48, safe, zones)
+                    val case = "$w x $h, scale $scale, $cells cells, $anchor: $columns x $rows at $spot"
+                    assertTrue(case, columns * rows >= cells)
+                    assertTrue(case, safe.contains(spot))
+                    assertTrue(case, zones.none(spot::intersects))
+                    if (rows > 1) wrapped++
+                }
+            }
+        assertTrue(wrapped > 0)
+    }
+
+    @Test
+    fun `the expanded pill stays one row where that fits and covers the least where nothing does`() {
+        val anchor = QuickPillAnchor(PillEdge.RIGHT, 0.4f)
+        assertEquals(7, model.columns(anchor, 7, 48, 48, safe, emptyList()))
+        assertEquals(1, model.columns(anchor, 1, 48, 48, safe, listOf(safe)))
+        // Too narrow for one row even without controls in the way.
+        assertEquals(4, model.columns(anchor, 7, 48, 48, RectPx(0, 0, 200, 400), emptyList()))
+        // Everything is taken except a strip too thin for the pill: overlap that strip, not the rest.
+        val left = RectPx(40, 10, 400, 410)
+        val right = RectPx(430, 10, 840, 410)
+        val spot = model.place(anchor, 48, 48, safe, listOf(left, right))
+        assertEquals(18L * 48, spot.intersectionArea(left) + spot.intersectionArea(right))
+    }
+
+    @Test
+    fun `the dpad zone covers the slop ring that still claims a touch`() {
+        val geometry = TouchControlsGeometry.EMPTY.copy(dpad = TouchDpadSpec(100f, 100f, 60f))
+        assertEquals(listOf(RectPx(35, 45, 185, 195)), geometry.touchZones(RectPx(10, 20, 500, 500)))
     }
 
     // -- Idle fade ----------------------------------------------------------------------------

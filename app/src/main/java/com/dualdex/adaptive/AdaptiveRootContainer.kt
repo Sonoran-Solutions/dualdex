@@ -9,6 +9,7 @@ import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.view.Display
 import android.view.Gravity
 import android.view.MotionEvent
@@ -18,8 +19,11 @@ import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
 import android.widget.TextView
 import android.widget.Toast
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStoreOwner
 import com.dualdex.DisplayDescriptor
 import com.dualdex.DisplaySelectionPolicy
+import com.dualdex.EmulationSessionHolder
 import com.dualdex.companion.ui.BattleGlanceDisplayMode
 import com.dualdex.companion.ui.BattleGlanceHudView
 import com.dualdex.companion.ui.CompanionScreenView
@@ -31,8 +35,10 @@ import com.dualdex.companion.ui.ExternalDisplayRoleBanner
 import com.dualdex.companion.ui.FullscreenQuickPillModel
 import com.dualdex.companion.ui.FullscreenQuickPillView
 import com.dualdex.companion.ui.QuickPillAction
+import com.dualdex.emulator.CoreOwner
 import com.dualdex.emulator.EmulatorSurfaceView
 import com.dualdex.emulator.GameFrameLayout
+import com.dualdex.emulator.RomIdentity
 import com.dualdex.emulator.SaveStateManager
 import com.dualdex.emulator.TouchControlsGeometry
 import com.dualdex.emulator.TouchControlsLayoutEngine
@@ -111,9 +117,19 @@ internal fun ResolvedAdaptiveLayout.videoInControls(): RectPx? {
         video.right - controls.left, video.bottom - controls.top)
 }
 
+/**
+ * Runs [action] on the ROM the user [confirmed], or returns null without running it when another ROM
+ * is active by now or this session has lost the core. [action] never sees a ROM read afterwards.
+ */
+internal fun <T : Any> runOnConfirmedRom(
+    confirmed: RomIdentity, activeRom: () -> RomIdentity?, ownsCore: () -> Boolean, action: (RomIdentity) -> T
+): T? = if (ownsCore() && activeRom() == confirmed) action(confirmed) else null
+
 /** Every on-screen control's touch target, in the coordinates [origin] is expressed in. */
 internal fun TouchControlsGeometry.touchZones(origin: RectPx): List<RectPx> =
-    (listOfNotNull(dpad?.bounds) + buttons.map { it.hitRect } + utilities.map { it.hitRect }).map {
+    // The D-pad also claims touches in a slop ring around what it draws.
+    (listOfNotNull(dpad?.run { copy(radius = radius * TouchControlsLayoutEngine.DPAD_SLOP).bounds }) +
+        buttons.map { it.hitRect } + utilities.map { it.hitRect }).map {
         RectPx(origin.left + floor(it.left).toInt(), origin.top + floor(it.top).toInt(),
             origin.left + ceil(it.right).toInt(), origin.top + ceil(it.bottom).toInt())
     }
@@ -225,8 +241,10 @@ class AdaptiveRootContainer(
     private val isDualScreenHandheld = DisplaySelectionPolicy.isKnownDualScreenHandheld(
         Build.MANUFACTURER.orEmpty(), Build.BRAND.orEmpty(), Build.MODEL.orEmpty()
     )
-    private var displays: List<DisplayDescriptor> = emptyList()
+    /** Null when the displays could not be read. */
+    private var displays: List<DisplayDescriptor>? = null
     private var displayLabels: Map<Int, String> = emptyMap()
+    private var topology: DisplayTopology = DisplayTopology.SingleWindow
     private val bannerController = ExternalDisplayBannerController()
     private val displayBanner = ExternalDisplayRoleBanner(context, ::swapDisplays) {
         bannerController.dismiss(it)
@@ -251,6 +269,8 @@ class AdaptiveRootContainer(
         floatingChromeLayer.addView(quickPill, FrameLayout.LayoutParams(
             LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.LEFT))
         floatingChromeLayer.addView(displayBanner)
+        // The host's restore button comes and goes with the companion window, without a new layout.
+        floatingChromeLayer.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> post { refreshDisplayBanner() } }
         overlayScrimView.visibility = GONE
         localCompanionHost.visibility = GONE
         overlayScrimView.translationZ = 0f
@@ -356,35 +376,51 @@ class AdaptiveRootContainer(
                 settings.setRomSpeed(activeRom()?.storageKey, speed)
                 refreshQuickPill()
             }
-            QuickPillAction.QUICK_SAVE -> runQuickState(save = true)
+            QuickPillAction.QUICK_SAVE -> activeRom()?.let { runQuickState(it, save = true) }
             // Replaces unsaved progress, so it is never a single tap next to the game.
             QuickPillAction.QUICK_LOAD -> {
                 val identity = activeRom() ?: return
+                val ownsCore = coreOwnership()
                 DualDexComponents.confirm(
                     context, "Quick Load?", "Replace current progress with the quick save?", "Load",
-                    owner = this, isCurrent = { identity == activeRom() }
-                ) { runQuickState(save = false) }
+                    owner = this, isCurrent = { identity == activeRom() && ownsCore() }
+                ) { runQuickState(identity, save = false) }
             }
             QuickPillAction.REWIND -> touchControlsLayer.onUtilityAction?.invoke(TouchUtilityAction.REWIND)
             QuickPillAction.PAUSE_MENU -> touchControlsLayer.onUtilityAction?.invoke(TouchUtilityAction.PAUSE_SAVE)
         }
     }
 
-    /** The save manager re-checks ROM identity and Hardcore, which may change while a dialog is up. */
-    private fun runQuickState(save: Boolean) {
-        val identity = activeRom() ?: return
+    /**
+     * A check, usable from any thread, that turns false once a newer session has taken the process-wide
+     * core over or this one has ended. Call this itself on the main thread, while the activity lives.
+     */
+    private fun coreOwnership(): () -> Boolean {
+        val token = (context as? ViewModelStoreOwner)
+            ?.let { ViewModelProvider(it)[EmulationSessionHolder::class.java].coreOwnerToken }
+        return { token != null && CoreOwner.process.isOwner(token) }
+    }
+
+    /**
+     * Acts only on [confirmed], the ROM the user chose this for. The save manager then re-checks it and
+     * Hardcore under the lock a ROM switch holds, so a switch after the check here is refused as well.
+     */
+    private fun runQuickState(confirmed: RomIdentity, save: Boolean) {
         val app = context.applicationContext
+        val ownsCore = coreOwnership()
         // Not chromeScope: leaving the screen must not cancel a save that has started.
         CoroutineScope(Dispatchers.IO).launch {
             val message = try {
-                val manager = SaveStateManager.getInstance(app)
-                if (save) {
-                    if (manager.quickSave(identity)) "Quick saved" else UserFacingErrorMapper.saveStateWriteFailed("Quick Save")
-                } else {
-                    val outcome = manager.quickLoadDetailed(identity)
-                    if (outcome.success) "Quick loaded"
-                    else outcome.userMessage ?: UserFacingErrorMapper.invalidOrIncompatibleSaveState("Quick Save")
-                }
+                runOnConfirmedRom(confirmed, ::activeRom, ownsCore) { identity ->
+                    val manager = SaveStateManager.getInstance(app)
+                    if (save) {
+                        if (manager.quickSave(identity)) "Quick saved" else UserFacingErrorMapper.saveStateWriteFailed("Quick Save")
+                    } else {
+                        val outcome = manager.quickLoadDetailed(identity)
+                        if (outcome.success) "Quick loaded"
+                        else outcome.userMessage ?: UserFacingErrorMapper.invalidOrIncompatibleSaveState("Quick Save")
+                    }
+                } ?: "The game changed; nothing was ${if (save) "saved" else "loaded"}."
             } catch (e: Exception) {
                 UserFacingErrorMapper.fromThrowable(
                     e,
@@ -398,35 +434,52 @@ class AdaptiveRootContainer(
 
     // -- External monitor banner (SD-1) -----------------------------------------------------------
 
+    /** Any display can vanish between two reads, and some firmware throws from the calls themselves. */
     private fun readDisplays() {
-        val manager = displayManager ?: return
-        val presentationIds = manager.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION).map { it.displayId }.toSet()
-        val connected = manager.displays
-        displays = connected.map { d ->
-            val isDefault = d.displayId == Display.DEFAULT_DISPLAY
-            val isPresentation = d.displayId in presentationIds
-            // Throws when the display is unplugged mid-read; without a size it is not a candidate.
-            val mode = runCatching { d.mode }.getOrNull()
-            DisplayDescriptor(
-                displayId = d.displayId,
-                isPresentationCategory = isPresentation,
-                isDefaultDisplay = isDefault,
-                widthPx = mode?.physicalWidth ?: 0,
-                heightPx = mode?.physicalHeight ?: 0,
-                isBuiltInDisplay = isDefault || DisplaySelectionPolicy.isLikelyBuiltInSecondaryDisplay(
-                    d.displayId, isDefault, isPresentation, d.flags, d.name, isDualScreenHandheld
+        displays = null
+        runCatching {
+            val manager = displayManager ?: return@runCatching
+            val presentationIds =
+                manager.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION).map { it.displayId }.toSet()
+            val connected = manager.displays
+            displayLabels = connected.associate { it.displayId to it.name.orEmpty() }
+            displays = connected.map { d ->
+                val isDefault = d.displayId == Display.DEFAULT_DISPLAY
+                val isPresentation = d.displayId in presentationIds
+                // Without a size a display is no candidate, but it need not hide the others.
+                val mode = runCatching { d.mode }.getOrNull()
+                DisplayDescriptor(
+                    displayId = d.displayId,
+                    isPresentationCategory = isPresentation,
+                    isDefaultDisplay = isDefault,
+                    widthPx = mode?.physicalWidth ?: 0,
+                    heightPx = mode?.physicalHeight ?: 0,
+                    isBuiltInDisplay = isDefault || DisplaySelectionPolicy.isLikelyBuiltInSecondaryDisplay(
+                        d.displayId, isDefault, isPresentation, d.flags, d.name, isDualScreenHandheld
+                    )
                 )
-            )
-        }
-        displayLabels = connected.associate { it.displayId to it.name.orEmpty() }
+            }
+        }.onFailure { Log.w("DualDex", "Could not read displays; hiding the monitor banner", it) }
         refreshDisplayBanner()
+    }
+
+    /**
+     * The display the companion window is on. The host commits the topology only after that window is
+     * shown, but keeps it when the window is dismissed later and offers its restore button instead.
+     */
+    private fun attachedCompanionDisplayId(): Int? {
+        val external = topology as? DisplayTopology.ExternalCompanionDisplay ?: return null
+        val restoreOffered = (0 until floatingChromeLayer.childCount).map(floatingChromeLayer::getChildAt).any {
+            it.visibility == VISIBLE && it !== recovery && it !== quickPill && it !== displayBanner
+        }
+        return external.displayId.takeIf { !restoreOffered }
     }
 
     private fun refreshDisplayBanner() {
         // Off-window there is no host display to compare against; attaching reads the displays again.
         val host = display?.displayId ?: return
         val state = bannerController.resolve(
-            host, displays, displayLabels, settings.externalMonitorRole, isDualScreenHandheld
+            host, displays, displayLabels, attachedCompanionDisplayId(), settings.externalMonitorRole, isDualScreenHandheld
         )
         displayBanner.bind(state.takeIf { !sheetOpen })
     }
@@ -514,6 +567,7 @@ class AdaptiveRootContainer(
             visibility = if (controlsLayout == TouchControlsLayout.HIDDEN) GONE else VISIBLE
         }
         placeQuickPill(layout, input)
+        topology = input.topology
         refreshDisplayBanner()
         if (previous != layout || toggled) requestLayout()
     }

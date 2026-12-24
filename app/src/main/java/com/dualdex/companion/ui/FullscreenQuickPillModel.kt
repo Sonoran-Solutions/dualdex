@@ -139,7 +139,8 @@ object FullscreenQuickPillModel {
     /**
      * The free spot closest to [anchor]: flush with its edge where possible, otherwise moved along
      * or in from the edge just far enough to clear every zone in [avoid]. [safe] already excludes
-     * cutouts and gesture margins. When the zones leave no room at all, the anchored spot is used.
+     * cutouts and gesture margins. When the zones leave no room at all, the spot covering the least
+     * of them is used.
      */
     fun place(anchor: QuickPillAnchor, width: Int, height: Int, safe: RectPx, avoid: List<RectPx>): RectPx {
         val edgeLeft = if (anchor.edge == PillEdge.LEFT) safe.left else safe.right - width
@@ -152,8 +153,29 @@ object FullscreenQuickPillModel {
         val xs = avoid.flatMap { listOf(it.right, it.left - width) } + home.left
         val ys = avoid.flatMap { listOf(it.bottom, it.top - height) } + home.top
         return xs.flatMap { x -> ys.map { y -> RectPx(x, y, x + width, y + height) } }
-            .filter { spot -> safe.contains(spot) && avoid.none(spot::intersects) }
-            .minByOrNull { abs(it.left - home.left) + abs(it.top - home.top) }
+            .filter(safe::contains)
+            .minWithOrNull(compareBy<RectPx>({ overlap(it, avoid) }, { abs(it.left - home.left) + abs(it.top - home.top) }))
             ?: home
     }
+
+    /**
+     * How many columns to lay [cells] equal cells out in: one row where it has a free spot, otherwise
+     * the fewest wrapped rows that do. In a window with no free spot for any shape, the shape that
+     * covers the least of [avoid].
+     */
+    fun columns(
+        anchor: QuickPillAnchor, cells: Int, cellWidth: Int, cellHeight: Int, safe: RectPx, avoid: List<RectPx>
+    ): Int {
+        if (cells <= 1) return 1
+        // Widest first, and minByOrNull keeps the first of equals: the fewest rows win.
+        val shapes = (1..cells).map { rowCount -> (cells + rowCount - 1) / rowCount }.distinct()
+        val fitting = shapes.filter { it * cellWidth <= safe.width && rows(cells, it) * cellHeight <= safe.height }
+        return fitting.minByOrNull { columns ->
+            overlap(place(anchor, columns * cellWidth, rows(cells, columns) * cellHeight, safe, avoid), avoid)
+        } ?: shapes.first()
+    }
+
+    fun rows(cells: Int, columns: Int): Int = (cells + columns - 1) / columns
+
+    private fun overlap(spot: RectPx, avoid: List<RectPx>): Long = avoid.sumOf { spot.intersectionArea(it) }
 }

@@ -16,14 +16,12 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
-import com.dualdex.battle.ActiveEnemyResolution
 import com.dualdex.battle.ActiveEnemyState
 import com.dualdex.battle.BattleHnsCalculationContext
 import com.dualdex.battle.BattleMovePresentationCacheKey
 import com.dualdex.battle.BattlePresentationBuilder
 import com.dualdex.battle.CachingBattleDamageCalculator
 import com.dualdex.battle.EffectivenessTone
-import com.dualdex.battle.FoeTeamTracker
 import com.dualdex.battle.MovePresentation
 import com.dualdex.battle.MoveTileModels
 import com.dualdex.battle.SwitchAdvisorCacheKey
@@ -41,11 +39,53 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
+
+/** Every ViewModel value the HUD's render reads; a change to any of them must re-render it. */
+internal fun glanceHudInputs(viewModel: CompanionViewModel): List<Flow<*>> = listOf(
+    viewModel.playerParty,
+    viewModel.enemyParty,
+    viewModel.foeTeam,
+    viewModel.isInBattle,
+    viewModel.selectedMemberIndex,
+    viewModel.hnsBattlers,
+    viewModel.selectedHnsEnemyBattler,
+    viewModel.activePlayerBattlerIndex,
+    viewModel.activeEnemyMemberIndex,
+    viewModel.activeEnemyResolution,
+    viewModel.playerStatStages,
+    viewModel.enemyStatStages,
+    viewModel.activeProfile,
+    viewModel.runtimeRomTrust,
+    viewModel.activeRomTitle,
+    viewModel.challengeSettings,
+    viewModel.playerBattlerState,
+    viewModel.enemyBattlerState,
+    viewModel.playerLocation,
+    viewModel.resolvedLocation,
+    viewModel.nuzlockeState,
+    viewModel.isMoveTileDamageShown,
+    viewModel.isMoveTileEffectivenessShown,
+    // Only the count: the rest of the snapshot follows the battle menu cursor, which the HUD ignores.
+    viewModel.battleUiSnapshot.map { it.playerBattlerCount }.distinctUntilChanged()
+)
+
+/** The Battle tab's rule: the advisor models one opponent, so any sign of a double battle withholds it. */
+internal fun isDoublesBattle(viewModel: CompanionViewModel): Boolean {
+    val resolution = viewModel.activeEnemyResolution.value
+    return viewModel.hnsBattlers.value.isNotEmpty() ||
+        resolution.state == ActiveEnemyState.AMBIGUOUS ||
+        resolution.opponentBattlers > 1 ||
+        viewModel.playerBattlerState.value?.state?.battlersCount == 4 ||
+        viewModel.enemyBattlerState.value?.state?.battlersCount == 4 ||
+        viewModel.battleUiSnapshot.value.playerBattlerCount == 2
+}
 
 /**
  * Purpose-built single-screen glance HUD (plan §5.1 #1): a peek pill, a 1-row strip or a 2-row
@@ -140,9 +180,6 @@ class BattleGlanceHudView(
     private var switchStatus = SwitchAdviceStatus.UNAVAILABLE
     private var switchRecommendations: List<SwitchRecommendation> = emptyList()
 
-    // Fed only while the HUD is showing, so a foe seen entirely behind an open sheet stays hidden here.
-    private val foeTracker = FoeTeamTracker()
-
     init {
         clipChildren = false
         clipToPadding = false
@@ -195,30 +232,7 @@ class BattleGlanceHudView(
         viewScope?.cancel()
         val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
         viewScope = scope
-        listOf<StateFlow<*>>(
-            viewModel.playerParty,
-            viewModel.enemyParty,
-            viewModel.isInBattle,
-            viewModel.selectedMemberIndex,
-            viewModel.hnsBattlers,
-            viewModel.selectedHnsEnemyBattler,
-            viewModel.activePlayerBattlerIndex,
-            viewModel.activeEnemyMemberIndex,
-            viewModel.activeEnemyResolution,
-            viewModel.playerStatStages,
-            viewModel.enemyStatStages,
-            viewModel.activeProfile,
-            viewModel.runtimeRomTrust,
-            viewModel.activeRomTitle,
-            viewModel.challengeSettings,
-            viewModel.playerBattlerState,
-            viewModel.enemyBattlerState,
-            viewModel.playerLocation,
-            viewModel.resolvedLocation,
-            viewModel.nuzlockeState,
-            viewModel.isMoveTileDamageShown,
-            viewModel.isMoveTileEffectivenessShown
-        ).forEach { flow ->
+        glanceHudInputs(viewModel).forEach { flow ->
             scope.launch { flow.collectLatest { scheduleRender() } }
         }
         render()
@@ -282,17 +296,6 @@ class BattleGlanceHudView(
         )
 
         pager = pager.forBattle(inBattle, activePlayerIdx)
-        val foeSlots = if (inBattle) {
-            foeTracker.build(
-                enemies = viewModel.enemyParty.value,
-                activeSlot = activeEnemyIdx.takeIf { enemyResolution.hasResolvedSlot || chosenDoublesEnemy != null },
-                nextSlot = null,
-                battleSession = viewModel.battleSessionId
-            )
-        } else {
-            foeTracker.reset()
-            emptyList()
-        }
 
         // The pill shows no moves, so it never pays for the calculator.
         val wantsMoves = displayMode == BattleGlanceDisplayMode.COMPACT_STRIP_1ROW ||
@@ -319,7 +322,7 @@ class BattleGlanceHudView(
         }
         // Ranked only while its page is on screen.
         if (wantsMoves && attacker != null && pager.pane == GlanceHudPane.SWITCH_ADVISOR) {
-            val foe = defender.takeIf { enemyResolution.hasResolvedSlot && !isDoubles(enemyResolution) }
+            val foe = defender.takeIf { enemyResolution.hasResolvedSlot && !isDoublesBattle(viewModel) }
             ensureSwitchAdvice(
                 SwitchAdvisorInput(
                     playerParty = party.toList(),
@@ -362,19 +365,10 @@ class BattleGlanceHudView(
             pager = pager,
             switchStatus = switchStatus,
             switchRecommendations = switchRecommendations,
-            foeSlots = foeSlots
+            foeSlots = viewModel.foeTeam.value
         )
         bind()
     }
-
-    /** The Battle tab's rule: the advisor models one opponent, so any sign of a double battle withholds it. */
-    private fun isDoubles(resolution: ActiveEnemyResolution): Boolean =
-        viewModel.hnsBattlers.value.isNotEmpty() ||
-            resolution.state == ActiveEnemyState.AMBIGUOUS ||
-            resolution.opponentBattlers > 1 ||
-            viewModel.playerBattlerState.value?.state?.battlersCount == 4 ||
-            viewModel.enemyBattlerState.value?.state?.battlersCount == 4 ||
-            viewModel.battleUiSnapshot.value.playerBattlerCount == 2
 
     /** Same ranking pipeline as the Battle tab; an unchanged matchup does no work. */
     private fun ensureSwitchAdvice(input: SwitchAdvisorInput) {

@@ -1,5 +1,6 @@
 package com.dualdex.nuzlocke
 
+import com.dualdex.battle.BattlePresence
 import com.dualdex.pokemon.ParsedPokemon
 import com.dualdex.pokemon.PlayerLocation
 
@@ -21,7 +22,10 @@ class NuzlockeTracker(
         val initialPartyKeys: Set<String>,
         val initialOccupiedSlots: Int,
         val wasDupeSkip: Boolean
-    )
+    ) {
+        /** Set once the game has left this battle, even while its outcome cannot be read yet. */
+        var exited = false
+    }
 
     private var _state: NuzlockeRunState = initialState
     val state: NuzlockeRunState get() = _state
@@ -31,19 +35,52 @@ class NuzlockeTracker(
 
     /**
      * Replaces the tracked state (e.g., on ROM switch) and drops all transient battle/session memory.
+     * Call [interruptSession] first if the replaced state is to be kept.
      */
     fun loadState(nextState: NuzlockeRunState) {
         _state = nextState
-        resetTransientState()
+        dropTransientState()
     }
 
     /**
-     * Drops transient observation tracking (active battle, alive-key cache) without altering the
-     * persisted [NuzlockeRunState]. Called on core reset, state load, ROM unload, or trust drop.
+     * Ends the observation session while the run goes on: core reset, state load, ROM unload, trust
+     * drop, or tracking switched off. A running encounter can no longer be resolved from live reads,
+     * so it is interrupted before the transient tracking (active battle, alive-key cache) is dropped.
+     *
+     * @return true if [state] changed and should be published/persisted.
      */
-    fun resetTransientState() {
+    fun interruptSession(): Boolean {
+        val changed = interruptActiveEncounter()
+        dropTransientState()
+        return changed
+    }
+
+    private fun dropTransientState() {
         observedAlivePartyKeys.clear()
         activeWildEncounter = null
+    }
+
+    /**
+     * Gives up on the running wild encounter because nothing read from now on can belong to its
+     * battle: the next battle began, or the game went back to the title screen. The encounter stays
+     * in the ledger as [EncounterOutcome.PENDING] for manual resolution.
+     *
+     * @return true if [state] changed and should be published/persisted.
+     */
+    fun interruptActiveEncounter(): Boolean {
+        val interrupted = activeWildEncounter ?: return false
+        activeWildEncounter = null
+        return resolveEncounter(interrupted, EncounterOutcome.PENDING)
+    }
+
+    private fun resolveEncounter(encounter: ActiveWildEncounter, outcome: EncounterOutcome): Boolean {
+        if (encounter.wasDupeSkip) return false
+        val existing = _state.encounters[encounter.areaKey]
+        if (existing?.outcome != EncounterOutcome.MET || existing.speciesId != encounter.speciesId) return false
+        val updated = LinkedHashMap(_state.encounters)
+        updated[encounter.areaKey] = existing.copy(outcome = outcome)
+        _state = _state.copy(encounters = updated)
+        return true
     }
 
     /**
@@ -53,6 +90,14 @@ class NuzlockeTracker(
      * recorded and any pending wild-encounter battle-exit resolution is deferred until a fresh
      * party read arrives.
      *
+     * A battle exit is only resolved from a poll that positively saw no battle, by the same rule as
+     * [com.dualdex.chronicle.LiveBattleChronicleFeed]: a party read once the next battle has begun
+     * says nothing about the previous one.
+     *
+     * @param inBattle debounced over several polls, so it trails [presence] on both ends of a battle
+     *   and can stay `true` from one battle into the next.
+     * @param presence what this very poll saw. Only `NOT_OBSERVED` positively means "no battle", and
+     *   a single one ends the running battle whatever [inBattle] says.
      * @return true if [state] changed and should be published/persisted.
      */
     fun onObservation(
@@ -61,14 +106,21 @@ class NuzlockeTracker(
         activeEnemyIndex: Int,
         battleKind: NuzlockeBattleKind,
         inBattle: Boolean,
+        presence: BattlePresence,
         location: PlayerLocation?,
         areaName: String?,
         speciesNameResolver: (Int) -> String = { "#$it" }
     ): Boolean {
         if (!_state.enabled) return false
-        if (party == null) return false
 
         var changed = false
+        activeWildEncounter?.let { running ->
+            if (!inBattle || presence == BattlePresence.NOT_OBSERVED) running.exited = true
+            // Seeing a battle again after the exit means the next one, debounced or not.
+            if (running.exited && presence == BattlePresence.OBSERVED) changed = interruptActiveEncounter()
+        }
+        if (party == null) return changed
+
         val occupiedPartySlots = party.count { it.isValid && !it.isEmpty }
         val validParty = party.filter { it.isValid && !it.isEmpty && !it.isEgg && it.species > 0 }
         val resolvedArea = resolveAreaName(location, areaName)
@@ -103,45 +155,35 @@ class NuzlockeTracker(
             }
         }
 
-        // 2. Wild encounter capture/miss resolution when an active wild battle ends.
+        // 2. Wild encounter capture/miss resolution once the end of the wild battle is confirmed.
         val pending = activeWildEncounter
-        if (pending != null && !inBattle) {
+        if (pending != null && presence == BattlePresence.NOT_OBSERVED) {
             // Fail closed on empty/transient party reads if the player had a party when the battle started.
             if (validParty.isEmpty() && pending.initialPartyKeys.isNotEmpty()) {
                 return changed
             }
             activeWildEncounter = null
-            if (!pending.wasDupeSkip) {
-                val existing = _state.encounters[pending.areaKey]
-                if (existing != null &&
-                    existing.outcome == EncounterOutcome.MET &&
-                    existing.speciesId == pending.speciesId
-                ) {
-                    val currentKeys = validParty.mapNotNull { monIdentityKey(it).ifEmpty { null } }.toSet()
-                    val caughtNewMon = validParty.any { mon ->
-                        val key = monIdentityKey(mon)
-                        key.isNotEmpty() && key !in pending.initialPartyKeys && mon.species == pending.speciesId
-                    }
-                    // When the party was full (>= 6 slots) a catch goes directly to the PC, and when
-                    // battle-exit or party continuity cannot be established, leave the outcome PENDING
-                    // for manual resolution instead of falsely marking MISSED.
-                    val resolvedOutcome = when {
-                        caughtNewMon -> EncounterOutcome.CAUGHT
-                        pending.initialOccupiedSlots !in 1..5 -> EncounterOutcome.PENDING
-                        battleKind != NuzlockeBattleKind.NONE -> EncounterOutcome.PENDING
-                        !currentKeys.containsAll(pending.initialPartyKeys) -> EncounterOutcome.PENDING
-                        else -> EncounterOutcome.MISSED
-                    }
-                    val updatedEncounters = LinkedHashMap(_state.encounters)
-                    updatedEncounters[pending.areaKey] = existing.copy(outcome = resolvedOutcome)
-                    _state = _state.copy(encounters = updatedEncounters)
-                    changed = true
-                }
+            val currentKeys = validParty.mapNotNull { monIdentityKey(it).ifEmpty { null } }.toSet()
+            val caughtNewMon = validParty.any { mon ->
+                val key = monIdentityKey(mon)
+                key.isNotEmpty() && key !in pending.initialPartyKeys && mon.species == pending.speciesId
             }
+            // When the party was full (>= 6 slots) a catch goes directly to the PC, and when party
+            // continuity cannot be established, leave the outcome PENDING for manual resolution
+            // instead of falsely marking MISSED.
+            val resolvedOutcome = when {
+                caughtNewMon -> EncounterOutcome.CAUGHT
+                pending.initialOccupiedSlots !in 1..5 -> EncounterOutcome.PENDING
+                !currentKeys.containsAll(pending.initialPartyKeys) -> EncounterOutcome.PENDING
+                else -> EncounterOutcome.MISSED
+            }
+            if (resolveEncounter(pending, resolvedOutcome)) changed = true
         }
 
-        // 3. First wild encounter detection on entry into a verified wild single battle.
+        // 3. First wild encounter detection on entry into a verified wild single battle, which this
+        // very poll must have seen: the debounced flag alone may still belong to the previous one.
         if (inBattle &&
+            presence == BattlePresence.OBSERVED &&
             activeWildEncounter == null &&
             battleKind == NuzlockeBattleKind.WILD_SINGLE &&
             location != null && location.isValid
@@ -185,7 +227,7 @@ class NuzlockeTracker(
     fun setEnabled(enabled: Boolean): Boolean {
         if (_state.enabled == enabled) return false
         _state = _state.copy(enabled = enabled)
-        resetTransientState()
+        interruptSession()
         return true
     }
 
@@ -224,9 +266,10 @@ class NuzlockeTracker(
         return true
     }
 
+    /** The user starts over: unlike [interruptSession], nothing of the run is kept. */
     fun resetRun(): Boolean {
         val changed = _state.encounters.isNotEmpty() || _state.fallen.isNotEmpty()
-        resetTransientState()
+        dropTransientState()
         if (!changed) return false
         _state = _state.copy(encounters = emptyMap(), fallen = emptyMap())
         return true

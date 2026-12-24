@@ -488,6 +488,39 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         }
     }
 
+    private val exportChronicleLaunchers = com.dualdex.chronicle.ChronicleExportFormat.values().associateWith { format ->
+        registerForActivityResult(ActivityResultContracts.CreateDocument(format.mimeType)) { uri: Uri? ->
+            onChronicleDocumentPicked(format, uri)
+        }
+    }
+
+    private fun onChronicleDocumentPicked(format: com.dualdex.chronicle.ChronicleExportFormat, uri: Uri?) {
+        val transfer = viewModel.chronicleExport
+        val pending = transfer.take(format)
+        if (uri == null) {
+            pending?.let(transfer::cancel)
+            return
+        }
+        // Application-scoped on purpose: the write may outlive this activity.
+        val app = applicationContext
+        if (pending == null) {
+            Toast.makeText(app, "The export expired. Please export the run summary again.", Toast.LENGTH_LONG).show()
+            return
+        }
+        val resolver = app.contentResolver
+        session.sessionScope.launch {
+            val written = transfer.write(pending) { resolver.openOutputStream(uri, "wt") }
+            withContext(Dispatchers.Main) {
+                val message = if (written) {
+                    "Run summary exported as ${format.label}."
+                } else {
+                    "Could not write the run summary. The chosen file may be incomplete."
+                }
+                Toast.makeText(app, message, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
     private fun scanCurrentLibrary() {
         val folderUri = settingsManager.romsFolderUri
             ?.takeIf { it.isNotBlank() }
@@ -998,6 +1031,10 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
             }
             SaveBackupExporter.requestBackupExport = {
                 runOnUiThread { startBackupExportFlow() }
+            }
+
+            viewModel.chronicleExport.launchPicker = { format, fileName ->
+                exportChronicleLaunchers.getValue(format).launch(fileName)
             }
 
             // 6. Setup display UI
@@ -1866,6 +1903,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         com.dualdex.library.PatchFlow.pickPatchRequest = null
         com.dualdex.emulator.storage.SaveShareStore.requestFolderPicker = null
         SaveBackupExporter.requestBackupExport = null
+        viewModel.chronicleExport.launchPicker = null
         session.inputManager.onShortcut = null
         session.inputManager.onTriggerHold = null
         session.inputManager.onChord = null

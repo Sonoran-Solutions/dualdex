@@ -1,6 +1,13 @@
 package com.dualdex.companion
 
 import android.net.Uri
+import com.dualdex.chronicle.BattleChronicleLog
+import com.dualdex.chronicle.ChronicleExportTransfer
+import com.dualdex.chronicle.LiveBattleChronicleFeed
+import com.dualdex.chronicle.LiveBattleObservation
+import com.dualdex.chronicle.LiveChronicleField
+import com.dualdex.chronicle.NuzlockeChronicleBuilder
+import com.dualdex.chronicle.RunChronicleReport
 import com.dualdex.emulator.LibretroCoreCoordinator
 import com.dualdex.emulator.LoadedRomStatus
 import com.dualdex.emulator.RomIdentity
@@ -28,6 +35,7 @@ import com.dualdex.pokemon.unbound.UnboundMapNames
 import com.dualdex.romhack.RomCompatibility
 import com.dualdex.romhack.RomHackProfile
 import com.dualdex.romhack.RuntimeRomTrust
+import com.dualdex.state.SnapshotInvalidationReason
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -637,7 +645,10 @@ class CompanionViewModel(
     suspend fun switchVanillaPokemon(targetPid: Long): com.dualdex.battle.TouchBattleOutcome =
         vanillaTouchBattleController.switchToPokemon(targetPid) { buildVanillaBattleControlContext() }
 
-    internal fun readBattleUiSnapshot(): com.dualdex.battle.BattleUiSnapshot? = try {
+    /** @param inBattle the battle state a poll is about to publish; `null` uses the published one. */
+    internal fun readBattleUiSnapshot(
+        inBattle: Boolean? = null
+    ): com.dualdex.battle.BattleUiSnapshot? = try {
         coreCoordinator.executeExclusive(50L) {
             synchronized(observationSessionLock) {
                 val identity = _activeRomIdentity.value
@@ -673,7 +684,7 @@ class CompanionViewModel(
                     runtimeTrust = trust,
                     userEnabled = _isInteractiveBattleControlsEnabled.value &&
                         coreCoordinator.raHardcorePolicy.mayUseInteractiveBattleControls,
-                    inBattle = _isInBattle.value,
+                    inBattle = inBattle ?: _isInBattle.value, // read only now: a new session cleared it above
                     uiState = raw.state,
                     selectedActionIndex = raw.selectedActionIndex,
                     selectedMoveIndex = raw.selectedMoveIndex,
@@ -1056,7 +1067,24 @@ class CompanionViewModel(
     private var nuzlockeErrorRevision = 0L
     @Volatile private var nuzlockeStore: NuzlockeStore? = nuzlockeStore
     private var nuzlockeTracker: NuzlockeTracker? = null
+    /** Identifies this view model to [NuzlockeWriteQueue.claimRun], which must not retain it. */
+    private val nuzlockeSession = Any()
     private val nuzlockeQueueListener: (String, Long, Result<Unit>) -> Unit = ::onNuzlockeWriteFinished
+
+    /** In-memory battle log of the active Nuzlocke run; guarded by [observationSessionLock]. */
+    private val battleChronicle = LiveBattleChronicleFeed { chronicleClock() }
+
+    /**
+     * Whether [_playerParty] is what the latest poll read. The screen keeps the last known party
+     * through a failed read; an export must not present it as the current squad.
+     */
+    @Volatile private var playerPartyIsCurrent = false
+
+    /** Wall clock of the battle log and the run tracker; tests replace it to compare whole exports. */
+    internal var chronicleClock: () -> Long = System::currentTimeMillis
+
+    /** Pending run-summary export; retained here so it survives activity recreation. */
+    val chronicleExport = ChronicleExportTransfer()
 
     init {
         coreCoordinator.setInteractiveBattleControlsAllowed(_isInteractiveBattleControlsEnabled.value)
@@ -1075,6 +1103,8 @@ class CompanionViewModel(
     fun attachNuzlockeStore(store: NuzlockeStore, replace: Boolean = false) {
         synchronized(observationSessionLock) {
             if (nuzlockeStore != null && !replace) return
+            // Still goes to the store the run came from.
+            interruptNuzlockeSessionLocked()
             nuzlockeStore = store
             nuzlockeWriteQueue = NuzlockeWriteQueue.sharedFor(store).also {
                 it.addWeakListener(nuzlockeQueueListener)
@@ -1092,9 +1122,10 @@ class CompanionViewModel(
             clearNuzlockeSessionLocked()
             return
         }
+        battleChronicle.bindRom(normalized)
+        interruptNuzlockeSessionLocked()
         val current = nuzlockeTracker
         if (current != null && current.state.romSha256.equals(normalized, ignoreCase = true)) {
-            current.resetTransientState()
             _nuzlockeState.value = current.state
             return
         }
@@ -1103,20 +1134,18 @@ class CompanionViewModel(
 
     private fun reloadNuzlockeForRomLocked(romSha256: String) {
         val canonical = NuzlockeStore.canonicalSha256(romSha256) ?: romSha256.trim().lowercase()
-        val store = nuzlockeStore
-        val queue = nuzlockeWriteQueue ?: store?.let {
-            NuzlockeWriteQueue.sharedFor(it).also { shared ->
-                shared.addWeakListener(nuzlockeQueueListener)
-                nuzlockeWriteQueue = shared
+        val queueSnapshot = nuzlockeStore?.let { store ->
+            val queue = nuzlockeWriteQueue ?: NuzlockeWriteQueue.sharedFor(store).also {
+                it.addWeakListener(nuzlockeQueueListener)
+                nuzlockeWriteQueue = it
             }
+            queue.claimRun(store, canonical, nuzlockeSession)
         }
-        val queueSnapshot = queue?.snapshotForRom(canonical)
-        val loaded = queueSnapshot?.state
-            ?: store?.load(canonical)
+        val loaded = queueSnapshot?.state?.withLostBattlesPending()
             ?: NuzlockeRunState(romSha256 = canonical)
         val tracker = nuzlockeTracker
         if (tracker == null) {
-            nuzlockeTracker = NuzlockeTracker(loaded)
+            nuzlockeTracker = NuzlockeTracker(loaded) { chronicleClock() }
         } else {
             tracker.loadState(loaded)
         }
@@ -1125,15 +1154,30 @@ class CompanionViewModel(
         _nuzlockeState.value = loaded
     }
 
+    /**
+     * Ends what the tracker and the battle log observed of the running session, e.g. on a core reset or
+     * state load, and persists the encounter this leaves unresolved. The run itself goes on; see
+     * [resetNuzlockeRun].
+     *
+     * Not persisted once another view model has opened the run, e.g. when this one is closed late: that
+     * one already loaded the encounter as unresolved and may have changed or reset the run since.
+     */
+    private fun interruptNuzlockeSessionLocked() {
+        battleChronicle.interrupt(SnapshotInvalidationReason.ROM_RESET)
+        val tracker = nuzlockeTracker ?: return
+        if (tracker.interruptSession()) publishAndEnqueueNuzlockeLocked(tracker.state, nuzlockeSession)
+    }
+
     private fun clearNuzlockeSessionLocked() {
-        nuzlockeTracker?.resetTransientState()
+        interruptNuzlockeSessionLocked()
         nuzlockeTracker = null
+        battleChronicle.bindRom(null)
         _nuzlockePersistenceError.value = null
         nuzlockeErrorRevision = 0L
         _nuzlockeState.value = null
     }
 
-    private fun publishAndEnqueueNuzlockeLocked(updated: NuzlockeRunState) {
+    private fun publishAndEnqueueNuzlockeLocked(updated: NuzlockeRunState, session: Any? = null) {
         _nuzlockeState.value = updated
         val store = nuzlockeStore ?: return
         val canonical = NuzlockeStore.canonicalSha256(updated.romSha256) ?: return
@@ -1141,7 +1185,7 @@ class CompanionViewModel(
             it.addWeakListener(nuzlockeQueueListener)
             nuzlockeWriteQueue = it
         }
-        queue.enqueueLatest(store, canonical, updated)
+        queue.enqueueLatest(store, canonical, updated, session)
     }
 
     private fun onNuzlockeWriteFinished(romSha256: String, revision: Long, result: Result<Unit>) {
@@ -1167,7 +1211,12 @@ class CompanionViewModel(
         }
     }
 
-    fun setNuzlockeEnabled(enabled: Boolean) = mutateNuzlocke { it.setEnabled(enabled) }
+    fun setNuzlockeEnabled(enabled: Boolean) = mutateNuzlocke { tracker ->
+        tracker.setEnabled(enabled).also { changed ->
+            // Not left to the next poll: tracking may be back on by then.
+            if (changed) battleChronicle.interrupt(SnapshotInvalidationReason.PROVIDER_DISCONNECT)
+        }
+    }
 
     fun setNuzlockeDupesClause(enabled: Boolean) = mutateNuzlocke { it.setDupesClause(enabled) }
 
@@ -1178,8 +1227,56 @@ class CompanionViewModel(
 
     fun reviveNuzlockeFallen(monKey: String) = mutateNuzlocke { it.reviveFallen(monKey) }
 
-    fun resetNuzlockeRun() = mutateNuzlocke { it.resetRun() }
+    fun resetNuzlockeRun() {
+        // One critical section: a poll in between would log the old run's battle into the new run.
+        synchronized(observationSessionLock) {
+            battleChronicle.clear()
+            mutateNuzlocke { it.resetRun() }
+        }
+    }
 
+    /** One consistent view of the active run for the run-summary export; `null` without a run. */
+    class ChronicleSource internal constructor(
+        private val run: NuzlockeRunState,
+        private val party: List<ParsedPokemon>?,
+        private val profileTitle: String?,
+        private val badgeCount: Int?,
+        private val battleLog: BattleChronicleLog,
+        private val pack: com.dualdex.pokemon.GameDataPack
+    ) {
+        fun report(isChampion: Boolean): RunChronicleReport = NuzlockeChronicleBuilder.build(
+            run = run,
+            party = party,
+            profileTitle = profileTitle,
+            badgeCount = badgeCount,
+            isChampion = isChampion,
+            battleLog = battleLog,
+            speciesName = { pack.resolveSpeciesByRomSpeciesId(it).name }
+        )
+    }
+
+    fun chronicleSource(): ChronicleSource? = synchronized(observationSessionLock) {
+        val run = _nuzlockeState.value?.takeIf { it.enabled } ?: return null
+        ChronicleSource(
+            run = run,
+            party = _playerParty.value.takeIf { playerPartyIsCurrent },
+            // The profile name, not the library title: that one can be the user's own file name.
+            profileTitle = _activeProfile.value.takeIf { it != RomHackProfile.UNSUPPORTED }?.name,
+            badgeCount = _trainerCardSnapshot.value?.badgeCount,
+            battleLog = battleChronicle.log(run.romSha256),
+            pack = activeGameDataPack
+        )
+    }
+
+    /**
+     * Orders [stopPolling] against the commits of a poll that is already running, since cancelling
+     * its coroutine cannot interrupt it. A poll publishes only under this lock and only while
+     * [pollGeneration] is still the one it was started with. Always the innermost lock: core lock,
+     * [observationSessionLock], then this one. Only in-memory state is touched under it: a poll reads
+     * everything into a [PolledMemory] first, so stopping never waits for a memory reader.
+     */
+    private val pollCommitLock = Any()
+    @Volatile private var pollGeneration = 0L
     private var pollingJob: Job? = null
     private var generationWatcherJob: Job? = null
     private val battlePresenceStabilizer = com.dualdex.battle.BattlePresenceStabilizer()
@@ -1624,36 +1721,51 @@ class CompanionViewModel(
     }
 
     fun startPolling(intervalMs: Long = 200L) {
-        if (pollingJob?.isActive == true) return
+        synchronized(pollCommitLock) {
+            if (pollingJob?.isActive == true) return
 
-        startGenerationWatcherOnlyForTest()
+            startGenerationWatcherOnlyForTest()
 
-        pollingJob = scope.launch(Dispatchers.IO) {
-            while (isActive) {
-                try {
-                    // Universal capability gate: without an exact-verified ROM the poller must not
-                    // invoke a single profile-dependent reader. Whatever was observed earlier is
-                    // invalidated immediately rather than left on screen as stale data.
-                    pollTick()
-                } catch (e: Throwable) {
-                    android.util.Log.e("DualDex_Companion", "Error in memory poller: ${e.message}", e)
+            val generation = pollGeneration
+            pollingJob = scope.launch(Dispatchers.IO) {
+                while (isActive) {
+                    try {
+                        // Universal capability gate: without an exact-verified ROM the poller must not
+                        // invoke a single profile-dependent reader. Whatever was observed earlier is
+                        // invalidated immediately rather than left on screen as stale data.
+                        pollTick(generation)
+                    } catch (e: Throwable) {
+                        android.util.Log.e("DualDex_Companion", "Error in memory poller: ${e.message}", e)
+                    }
+                    delay(intervalMs)
                 }
-                delay(intervalMs)
             }
         }
     }
 
+    /** Runs [block] unless polling was stopped since [generation]; false if it was. */
+    private inline fun commitPoll(generation: Long, block: () -> Unit): Boolean =
+        synchronized(pollCommitLock) {
+            if (generation != pollGeneration) return@synchronized false
+            block()
+            true
+        }
+
     /**
      * Executes one polling step synchronously without delay.
      * Useful for deterministic testing of the compatibility gate and stabilizers.
+     *
+     * @param generation the [pollGeneration] this poll belongs to; nothing is published once it is over.
      */
-    internal fun pollTick() {
+    internal fun pollTick(generation: Long = pollGeneration) {
         val (revision, identity, trust) = synchronized(observationSessionLock) {
             Triple(observationSessionRevision, _activeRomIdentity.value, _runtimeRomTrust.value)
         }
         if (!trust.mayReadLiveMemory || identity == null) {
             synchronized(observationSessionLock) {
-                if (revision == observationSessionRevision) clearLiveMemoryObservationsLocked()
+                commitPoll(generation) {
+                    if (revision == observationSessionRevision) clearLiveMemoryObservationsLocked()
+                }
             }
             return
         }
@@ -1663,39 +1775,40 @@ class CompanionViewModel(
             // generation. The timeout bounds lock acquisition only, not transaction duration.
             coreCoordinator.executeExclusive(50L) {
                 synchronized(observationSessionLock) {
-                    if (revision != observationSessionRevision ||
-                        trust != _runtimeRomTrust.value || identity != _activeRomIdentity.value
-                    ) return@executeExclusive
-
                     val loaded = coreCoordinator.loadedRomSnapshotLocked()
-                    if (loaded.status != LoadedRomStatus.BOUND ||
-                        !loaded.sha256.equals(identity.sha256, ignoreCase = true) ||
-                        !loaded.sha256.equals(trust.activeRomSha256, ignoreCase = true)
-                    ) {
-                        invalidateMismatchedLoadedSessionLocked(loaded.coreGeneration)
-                        return@executeExclusive
-                    }
+                    val admitted = commitPoll(generation) {
+                        if (revision != observationSessionRevision ||
+                            trust != _runtimeRomTrust.value || identity != _activeRomIdentity.value
+                        ) return@executeExclusive
 
-                    if (lastObservedCoreGeneration != loaded.coreGeneration) {
-                        observationSessionRevision++
-                        clearLiveMemoryObservationsLocked(keepPcBoxRequestFor = loaded.coreGeneration)
-                        lastObservedCoreGeneration = loaded.coreGeneration
-                    }
-                    // Always reconcile the active pack once the loaded ROM is verified as BOUND
-                    // with a matching hash so same-ROM resets, save-state loads, or watcher races
-                    // never strand a verified session on static fallback data.
-                    invalidateRetainedRuntimePackLocked(clearForUnloadOrMismatch = false)
-                    val token = SessionObservationToken(
-                        romSha256 = loaded.sha256!!,
-                        coreGeneration = loaded.coreGeneration,
-                        sessionRevision = observationSessionRevision,
-                        compatibility = trust
-                    )
-                    // The token remains valid through the complete reader/transformation/
-                    // publication batch because both core and session owners stay locked.
-                    check(token.coreGeneration == coreCoordinator.stateGeneration)
+                        if (loaded.status != LoadedRomStatus.BOUND ||
+                            !loaded.sha256.equals(identity.sha256, ignoreCase = true) ||
+                            !loaded.sha256.equals(trust.activeRomSha256, ignoreCase = true)
+                        ) {
+                            invalidateMismatchedLoadedSessionLocked(loaded.coreGeneration)
+                            return@executeExclusive
+                        }
 
-                    pollVerifiedRomMemory()
+                        if (lastObservedCoreGeneration != loaded.coreGeneration) {
+                            observationSessionRevision++
+                            clearLiveMemoryObservationsLocked(keepPcBoxRequestFor = loaded.coreGeneration)
+                            lastObservedCoreGeneration = loaded.coreGeneration
+                        }
+                        // Always reconcile the active pack once the loaded ROM is verified as BOUND
+                        // with a matching hash so same-ROM resets, save-state loads, or watcher races
+                        // never strand a verified session on static fallback data.
+                        invalidateRetainedRuntimePackLocked(clearForUnloadOrMismatch = false)
+                        val token = SessionObservationToken(
+                            romSha256 = loaded.sha256!!,
+                            coreGeneration = loaded.coreGeneration,
+                            sessionRevision = observationSessionRevision,
+                            compatibility = trust
+                        )
+                        // The token remains valid through the complete reader/transformation/
+                        // publication batch because both core and session owners stay locked.
+                        check(token.coreGeneration == coreCoordinator.stateGeneration)
+                    }
+                    if (admitted) pollVerifiedRomMemory(generation)
                 }
             }
         } catch (_: LibretroCoreCoordinator.LockTimeoutException) {
@@ -1705,6 +1818,7 @@ class CompanionViewModel(
 
     /** Caller holds the core lock, then [observationSessionLock]. */
     private fun invalidateMismatchedLoadedSessionLocked(generation: Long) {
+        playerPartyIsCurrent = false
         invalidateRetainedRuntimePackLocked(clearForUnloadOrMismatch = true)
         if (lastObservedCoreGeneration != generation) {
             unboundMapNames.reset()
@@ -1750,59 +1864,198 @@ class CompanionViewModel(
     }
 
     /**
+     * Everything one poll read, before any of it is published. Values the poll had no reason to read
+     * are `null` or empty; [selectedTab] is the tab the on-demand reads were made for.
+     */
+    private class PolledMemory(
+        val gameId: Int,
+        val party: Array<out ParsedPokemon?>?,
+        val enemyParty: Array<out ParsedPokemon?>?,
+        val presence: com.dualdex.battle.BattlePresence,
+        val battle: PolledBattle?,
+        val location: PlayerLocation?,
+        val unboundMapNames: Map<Int, String>,
+        val challengeSettings: com.dualdex.pokemon.hns.HnsChallengeSettingsSnapshot,
+        val battlers: PolledBattlers?,
+        val selectedTab: CompanionTab,
+        val pokedex: PokedexSnapshot?,
+        val trainerCard: com.dualdex.pokemon.TrainerCardSnapshot?,
+        val bag: com.dualdex.pokemon.BagSnapshot?
+    )
+
+    /** Read only while in battle. */
+    private class PolledBattle(
+        val activePlayerSlot: Int,
+        val activeEnemy: com.dualdex.battle.ActiveEnemyResolution,
+        val playerStages: IntArray?,
+        val enemyStages: IntArray?,
+        val uiSnapshot: com.dualdex.battle.BattleUiSnapshot?,
+        val vanillaIsWild: Boolean,
+        /** From the battle-type flags; `UNKNOWN` without a run to track. */
+        val flaggedKind: NuzlockeBattleKind
+    )
+
+    /** Read only where the battle layout is verified. */
+    private class PolledBattlers(
+        val hns: List<com.dualdex.pokemon.hns.HnsBattlerRuntimeState>,
+        val player: com.dualdex.pokemon.hns.HnsBattlerRuntimeState,
+        val enemy: com.dualdex.pokemon.hns.HnsBattlerRuntimeState,
+        val livePlayer: com.dualdex.pokemon.LiveBattlerSnapshot?,
+        val liveEnemy: com.dualdex.pokemon.LiveBattlerSnapshot?
+    )
+
+    /**
      * Reads profile-dependent memory. Only reachable while [RuntimeRomTrust.mayReadLiveMemory] holds,
      * so every offset used here belongs to the verified layout of the running ROM.
      */
-    internal fun pollVerifiedRomMemory() {
+    private fun pollVerifiedRomMemory(generation: Long) {
+        playerPartyIsCurrent = false
         val gameId = _activeGameId.value
+        val party: Array<out ParsedPokemon?>? = coreCoordinator.readPartyFromCore(gameId)
+        // Polling may be stopped during any of these reads, and then nothing is published any more.
+        if (gameId == ROWE_2_1_9_1_GAME_ID) {
+            commitPoll(generation) { publishRoweParty(party) }
+        } else {
+            val memory = readPolledMemory(gameId, party)
+            commitPoll(generation) { publishPolledMemory(memory) }
+        }
+    }
 
+    /**
+     * Every memory read of a poll after the party. Publishes nothing and must not be called under
+     * [pollCommitLock], because a reader may block.
+     */
+    private fun readPolledMemory(gameId: Int, party: Array<out ParsedPokemon?>?): PolledMemory {
+        val trust = _runtimeRomTrust.value
+        // Battle-derived reads are gated one level below mayReadLiveMemory. An exact hash proves
+        // WHICH build is running; it does not prove that the configured `battle_mons_offset` is that
+        // build's address. Where the profile cannot assert the latter (see
+        // RomHackProfile.battleStateReadVerified), the battle globals are not dereferenced at all,
+        // while the structurally-proven party and location reads continue.
+        val battleStateReadable = trust.mayReadBattleState
+        val enemyParty = if (battleStateReadable) coreCoordinator.readEnemyPartyFromCore(gameId) else null
+        val presence = if (battleStateReadable) {
+            com.dualdex.battle.BattlePresence.fromNativeCode(coreCoordinator.readBattlePresence(gameId))
+        } else {
+            // Not "no battle": the question cannot be answered from this layout, so the answer is
+            // withheld rather than defaulted, and nothing battle-derived is published from it.
+            com.dualdex.battle.BattlePresence.UNKNOWN
+        }
+        val battle = if (battlePresenceStabilizer.preview(presence)) readPolledBattle(gameId, trust) else null
+
+        val location = coreCoordinator.readPlayerLocation(gameId)
+        val mapNames = if (location != null && location.isValid && location != _playerLocation.value) {
+            readUnboundMapNames()
+        } else {
+            emptyMap()
+        }
+        val challengeSettings = coreCoordinator.readChallengeSettings(gameId)
+        val battlers = if (battleStateReadable) readPolledBattlers(gameId) else null
+
+        // Live Pokédex, Bag, & Trainer Card: read strictly on demand while those tabs are active
+        // (zero overhead on Party/Battle/Map/Home tabs).
+        val tab = _selectedTab.value
+        val showsCard = tab == CompanionTab.BAG || tab == CompanionTab.GUIDE
+        return PolledMemory(
+            gameId = gameId,
+            party = party,
+            enemyParty = enemyParty,
+            presence = presence,
+            battle = battle,
+            location = location,
+            unboundMapNames = mapNames,
+            challengeSettings = challengeSettings,
+            battlers = battlers,
+            selectedTab = tab,
+            pokedex = if (showsCard || tab == CompanionTab.POKEDEX) coreCoordinator.readPokedex(gameId, trust) else null,
+            trainerCard = if (showsCard) coreCoordinator.readTrainerCard(gameId, trust) else null,
+            bag = if (tab == CompanionTab.BAG) coreCoordinator.readBag(gameId, trust) else null
+        )
+    }
+
+    private fun readPolledBattle(gameId: Int, trust: RuntimeRomTrust): PolledBattle {
+        val loadedSha = _activeRomIdentity.value?.sha256
+        return PolledBattle(
+            activePlayerSlot = coreCoordinator.getActiveBattlerSlot(gameId),
+            activeEnemy = coreCoordinator.resolveActiveEnemy(gameId),
+            playerStages = coreCoordinator.readBattleStatStages(gameId, 0),
+            enemyStages = coreCoordinator.readBattleStatStages(gameId, 1),
+            uiSnapshot = readBattleUiSnapshot(inBattle = true),
+            vanillaIsWild = loadedSha != null && isVanillaGen3Verified(_activeProfile.value, trust) &&
+                vanillaWildBattleProvider?.invoke(gameId, loadedSha) == true,
+            flaggedKind = if (trust.mayReadBattleState && nuzlockeTracker?.state?.enabled == true) {
+                readVerifiedBattleKind(gameId, trust.activeRomSha256)
+            } else {
+                NuzlockeBattleKind.UNKNOWN
+            }
+        )
+    }
+
+    private fun readPolledBattlers(gameId: Int): PolledBattlers {
+        fun live(role: Int) = if (gameId == HNS_GAME_ID) null else coreCoordinator.readLiveBattlerState(gameId, role)
+        return PolledBattlers(
+            hns = coreCoordinator.readHnsBattlers(gameId),
+            player = coreCoordinator.readBattlerRuntimeState(gameId, com.dualdex.pokemon.hns.HnsBattlerRole.PLAYER),
+            enemy = coreCoordinator.readBattlerRuntimeState(gameId, com.dualdex.pokemon.hns.HnsBattlerRole.OPPONENT),
+            livePlayer = live(com.dualdex.pokemon.LiveBattlerSnapshot.ROLE_PLAYER),
+            liveEnemy = live(com.dualdex.pokemon.LiveBattlerSnapshot.ROLE_OPPONENT)
+        )
+    }
+
+    private fun publishRoweParty(playerPartyRaw: Array<out ParsedPokemon?>?) {
         // R.O.W.E. v2.1.9.1 Experimental (gameId = 10): strictly player-party-only.
         // Never invoke enemy, battle, location, or H&S challenge readers; distinguish valid empty
         // party (emptyArray -> publish empty immediately) from failed/incoherent read (null or
         // null/invalid element -> clear immediately without retaining stale party state).
-        if (gameId == ROWE_2_1_9_1_GAME_ID) {
-            val rowePartyRaw: Array<out ParsedPokemon?>? = coreCoordinator.readPartyFromCore(gameId)
-            val nextParty = sanitizeRoweParty(rowePartyRaw, activeGameDataPack)
-            if (nextParty != _playerParty.value) {
-                _playerParty.value = nextParty
-            }
-            if (nextParty.isEmpty() && _selectedMemberIndex.value != 0) {
-                _selectedMemberIndex.value = 0
-            } else if (_selectedMemberIndex.value !in nextParty.indices && nextParty.isNotEmpty()) {
-                _selectedMemberIndex.value = 0
-            }
-            if (_enemyParty.value.isNotEmpty()) _enemyParty.value = emptyList()
-            _battlePresence.value = com.dualdex.battle.BattlePresence.UNKNOWN
-            if (_isInBattle.value) updateCoverageBattlePresence(false)
-            if (_activeEnemyMemberIndex.value != -1) _activeEnemyMemberIndex.value = -1
-            if (_activeEnemyResolution.value != com.dualdex.battle.ActiveEnemyResolution()) {
-                _activeEnemyResolution.value = com.dualdex.battle.ActiveEnemyResolution()
-            }
-            _activePlayerBattlerIndex.value = -1
-            _playerStatStages.value = null
-            _enemyStatStages.value = null
-            _battleUiSnapshot.value = com.dualdex.battle.BattleUiSnapshot()
-            if (_playerBattlerState.value != null) _playerBattlerState.value = null
-            if (_enemyBattlerState.value != null) _enemyBattlerState.value = null
-            if (_livePlayerBattler.value != null) _livePlayerBattler.value = null
-            if (_liveEnemyBattler.value != null) _liveEnemyBattler.value = null
-            if (_hnsBattlers.value.isNotEmpty()) _hnsBattlers.value = emptyList()
-            if (_selectedHnsEnemyBattler.value != null) _selectedHnsEnemyBattler.value = null
-            if (_challengeSettings.value != null) _challengeSettings.value = null
-            return
+        val nextParty = sanitizeRoweParty(playerPartyRaw, activeGameDataPack)
+        if (nextParty != _playerParty.value) {
+            _playerParty.value = nextParty
         }
+        playerPartyIsCurrent = nextParty.isNotEmpty()
+        if (nextParty.isEmpty() && _selectedMemberIndex.value != 0) {
+            _selectedMemberIndex.value = 0
+        } else if (_selectedMemberIndex.value !in nextParty.indices && nextParty.isNotEmpty()) {
+            _selectedMemberIndex.value = 0
+        }
+        if (_enemyParty.value.isNotEmpty()) _enemyParty.value = emptyList()
+        _battlePresence.value = com.dualdex.battle.BattlePresence.UNKNOWN
+        if (_isInBattle.value) updateCoverageBattlePresence(false)
+        if (_activeEnemyMemberIndex.value != -1) _activeEnemyMemberIndex.value = -1
+        if (_activeEnemyResolution.value != com.dualdex.battle.ActiveEnemyResolution()) {
+            _activeEnemyResolution.value = com.dualdex.battle.ActiveEnemyResolution()
+        }
+        _activePlayerBattlerIndex.value = -1
+        _playerStatStages.value = null
+        _enemyStatStages.value = null
+        _battleUiSnapshot.value = com.dualdex.battle.BattleUiSnapshot()
+        if (_playerBattlerState.value != null) _playerBattlerState.value = null
+        if (_enemyBattlerState.value != null) _enemyBattlerState.value = null
+        if (_livePlayerBattler.value != null) _livePlayerBattler.value = null
+        if (_liveEnemyBattler.value != null) _liveEnemyBattler.value = null
+        if (_hnsBattlers.value.isNotEmpty()) _hnsBattlers.value = emptyList()
+        if (_selectedHnsEnemyBattler.value != null) _selectedHnsEnemyBattler.value = null
+        if (_challengeSettings.value != null) _challengeSettings.value = null
+    }
 
-        val playerPartyRaw = coreCoordinator.readPartyFromCore(gameId)
+    /** Publishes one poll. The caller holds [pollCommitLock], so nothing here may read memory. */
+    private fun publishPolledMemory(memory: PolledMemory) {
+        val gameId = memory.gameId
+        val playerPartyRaw = memory.party
+        val enemyPartyRaw = memory.enemyParty
+        val presence = memory.presence
         val freshParty = playerPartyRaw
             ?.filterNotNull()
             ?.filter { !it.isEmpty && it.isValid }
             ?.takeIf { it.isNotEmpty() }
+        var partyGone = false
         if (!freshParty.isNullOrEmpty()) {
             playerPartyStabilizer.onValidRead()
             if (freshParty != _playerParty.value) {
                 _playerParty.value = freshParty
             }
+            playerPartyIsCurrent = true
         } else if (playerPartyStabilizer.onInvalidRead() == LiveObservationDecision.CLEAR) {
+            partyGone = playerPartyRaw?.all { it == null || it.isEmpty } == true
             // Player party previously kept stale members here; sustained invalid reads must clear it.
             if (_playerParty.value.isNotEmpty()) {
                 _playerParty.value = emptyList()
@@ -1812,18 +2065,6 @@ class CompanionViewModel(
             }
         }
 
-        // Battle-derived reads are gated one level below mayReadLiveMemory. An exact hash proves
-        // WHICH build is running; it does not prove that the configured `battle_mons_offset` is that
-        // build's address. Where the profile cannot assert the latter (see
-        // RomHackProfile.battleStateReadVerified), the battle globals are not dereferenced at all,
-        // while the structurally-proven party and location reads above and below continue.
-        val battleStateReadable = _runtimeRomTrust.value.mayReadBattleState
-
-        val enemyPartyRaw = if (battleStateReadable) {
-            coreCoordinator.readEnemyPartyFromCore(gameId)
-        } else {
-            null
-        }
         if (enemyPartyRaw == null) {
             // A failed read is not evidence that the battle ended: debounce it.
             if (enemyPartyStabilizer.onInvalidRead() == LiveObservationDecision.CLEAR &&
@@ -1836,22 +2077,15 @@ class CompanionViewModel(
             publishEnemyPartySlots(enemyPartyRaw.asList())
         }
 
-        val presence = if (battleStateReadable) {
-            com.dualdex.battle.BattlePresence.fromNativeCode(
-                coreCoordinator.readBattlePresence(gameId)
-            )
-        } else {
-            // Not "no battle": the question cannot be answered from this layout, so the answer is
-            // withheld rather than defaulted, and nothing battle-derived is published from it.
-            com.dualdex.battle.BattlePresence.UNKNOWN
-        }
         _battlePresence.value = presence
         val inBattle = battlePresenceStabilizer.update(presence)
+        var freshUiState = com.dualdex.battle.BattleUiState.UNKNOWN
         if (inBattle != _isInBattle.value) {
             updateCoverageBattlePresence(inBattle)
         }
-        if (inBattle) {
-            val activeSlot = coreCoordinator.getActiveBattlerSlot(gameId)
+        val battle = memory.battle
+        if (battle != null) {
+            val activeSlot = battle.activePlayerSlot
             if (activeSlot in _playerParty.value.indices) {
                 _activePlayerBattlerIndex.value = activeSlot
             } else {
@@ -1860,7 +2094,7 @@ class CompanionViewModel(
             // The opponent comes from authoritative battler state only. A fainted-but-not-yet-
             // replaced opponent is a transition: the slot is withheld until the announcement
             // resolves, which is a temporary UNKNOWN rather than the previous enemy.
-            val enemyResolution = coreCoordinator.resolveActiveEnemy(gameId)
+            val enemyResolution = battle.activeEnemy
             val resolvedSlot = enemyResolution.partySlot
                 ?.takeIf { !enemyResolution.isFainted && _enemyParty.value.getOrNull(it) != null }
                 ?: -1
@@ -1880,19 +2114,14 @@ class CompanionViewModel(
                 _activeEnemyResolution.value = publicResolution
             }
 
-            val pStages = coreCoordinator.readBattleStatStages(gameId, 0)
-            _playerStatStages.value = com.dualdex.battle.StatStages.fromRawArray(pStages)
+            _playerStatStages.value = com.dualdex.battle.StatStages.fromRawArray(battle.playerStages)
+            _enemyStatStages.value = com.dualdex.battle.StatStages.fromRawArray(battle.enemyStages)
 
-            val eStages = coreCoordinator.readBattleStatStages(gameId, 1)
-            _enemyStatStages.value = com.dualdex.battle.StatStages.fromRawArray(eStages)
-
-            readBattleUiSnapshot()?.let { _battleUiSnapshot.value = it }
-            val loadedSha = _activeRomIdentity.value?.sha256
-            _vanillaIsWildBattle.value = if (loadedSha != null && isVanillaGen3Verified(_activeProfile.value, _runtimeRomTrust.value)) {
-                vanillaWildBattleProvider?.invoke(gameId, loadedSha) ?: false
-            } else {
-                false
+            battle.uiSnapshot?.let {
+                _battleUiSnapshot.value = it
+                freshUiState = it.state
             }
+            _vanillaIsWildBattle.value = battle.vanillaIsWild
         } else {
             _vanillaIsWildBattle.value = false
             if (_activeEnemyMemberIndex.value != -1) {
@@ -1913,11 +2142,11 @@ class CompanionViewModel(
             if (_liveEnemyBattler.value != null) _liveEnemyBattler.value = null
         }
 
-        val loc = coreCoordinator.readPlayerLocation(gameId)
+        val loc = memory.location
         if (loc != null && loc.isValid) {
             playerLocationStabilizer.onValidRead()
             if (loc != _playerLocation.value) {
-                publishResolvedLocation(loc)
+                publishResolvedLocation(loc, memory.unboundMapNames)
             }
         } else if (playerLocationStabilizer.onInvalidRead() == LiveObservationDecision.CLEAR) {
             // Location previously retained its last known value indefinitely on failed reads.
@@ -1929,7 +2158,7 @@ class CompanionViewModel(
         // A failed read is published as UNAVAILABLE — never replaced with a source default, and
         // never carried across a ROM/profile switch because clearLiveMemoryObservations() runs on
         // every session change.
-        val challengeSnapshot = coreCoordinator.readChallengeSettings(gameId)
+        val challengeSnapshot = memory.challengeSettings
         val nextChallenge =
             if (challengeSnapshot.status != com.dualdex.pokemon.hns.HnsChallengeSettingsStatus.UNAVAILABLE) {
                 challengeSnapshot
@@ -1947,37 +2176,17 @@ class CompanionViewModel(
         // pinned catalogue and the item ID against the exact H&S item catalogue; neither
         // catalogue is the source of the observation and neither enables calculator capability
         // here.
-        if (battleStateReadable) {
-            _hnsBattlers.value = coreCoordinator.readHnsBattlers(gameId).filter {
+        val battlers = memory.battlers
+        if (battlers != null) {
+            _hnsBattlers.value = battlers.hns.filter {
                 it.status == com.dualdex.pokemon.hns.HnsBattlerRuntimeStatus.OBSERVED && it.doubles != null
             }.map { BattlerRuntimeObservation(it, it.resolveAbilityIdentity(activeGameDataPack), it.resolveItemIdentity()) }
             if (_hnsBattlers.value.none { it.state.battlerIndex == _selectedHnsEnemyBattler.value })
                 _selectedHnsEnemyBattler.value = null
-            publishBattlerRuntimeState(
-                gameId,
-                com.dualdex.pokemon.hns.HnsBattlerRole.PLAYER,
-                _playerBattlerState
-            )
-            publishBattlerRuntimeState(
-                gameId,
-                com.dualdex.pokemon.hns.HnsBattlerRole.OPPONENT,
-                _enemyBattlerState
-            )
-            if (gameId != HNS_GAME_ID) {
-                publishLiveBattlerState(
-                    gameId,
-                    com.dualdex.pokemon.LiveBattlerSnapshot.ROLE_PLAYER,
-                    _livePlayerBattler
-                )
-                publishLiveBattlerState(
-                    gameId,
-                    com.dualdex.pokemon.LiveBattlerSnapshot.ROLE_OPPONENT,
-                    _liveEnemyBattler
-                )
-            } else {
-                if (_livePlayerBattler.value != null) _livePlayerBattler.value = null
-                if (_liveEnemyBattler.value != null) _liveEnemyBattler.value = null
-            }
+            publishBattlerRuntimeState(battlers.player, _playerBattlerState)
+            publishBattlerRuntimeState(battlers.enemy, _enemyBattlerState)
+            publishLiveBattlerState(battlers.livePlayer, _livePlayerBattler)
+            publishLiveBattlerState(battlers.liveEnemy, _liveEnemyBattler)
         } else {
             _hnsBattlers.value = emptyList()
             _selectedHnsEnemyBattler.value = null
@@ -1991,123 +2200,170 @@ class CompanionViewModel(
         // Nuzlocke tracker: strictly fed from exact-verified live observations while enabled.
         val tracker = nuzlockeTracker
         if (tracker != null && tracker.state.enabled) {
-            val battleKind = inferNuzlockeBattleKind(
-                inBattle = inBattle,
-                battleStateReadable = battleStateReadable,
-                enemyParty = _enemyParty.value,
-                enemyResolution = _activeEnemyResolution.value,
-                presence = presence,
-                gameId = gameId,
-                romSha256 = _runtimeRomTrust.value.activeRomSha256
-            )
+            // The published flows keep their last value through a failed read; a permanent record must not.
+            val freshEnemyParty = _enemyParty.value.takeIf { enemyPartyRaw != null }
+            val freshLocation = loc?.takeIf { it.isValid }
+            val freshAreaName = _resolvedLocation.value?.name?.takeIf { freshLocation != null }
+            val battleKind = observedBattleKind(battle, presence)
             val pack = activeGameDataPack
-            val changed = tracker.onObservation(
+            var changed = tracker.onObservation(
                 party = freshParty,
-                enemyParty = _enemyParty.value,
+                enemyParty = freshEnemyParty.orEmpty(),
                 activeEnemyIndex = _activeEnemyMemberIndex.value,
                 battleKind = battleKind,
                 inBattle = inBattle,
-                location = _playerLocation.value,
-                areaName = _resolvedLocation.value?.name,
+                presence = presence,
+                location = freshLocation,
+                areaName = freshAreaName,
                 speciesNameResolver = { speciesId ->
                     pack.resolveSpeciesByRomSpeciesId(speciesId).name.ifBlank { "#$speciesId" }
                 }
             )
+            if (partyGone && !inBattle && presence == com.dualdex.battle.BattlePresence.NOT_OBSERVED) {
+                // No battle and, for several reads in a row, no party at all: the game is back at the
+                // title screen (soft reset, credits), where no save is loaded.
+                changed = tracker.interruptActiveEncounter() || changed
+                battleChronicle.interrupt(SnapshotInvalidationReason.TITLE_TRANSITION)
+            } else {
+                battleChronicle.onTick(
+                    chronicleObservation(
+                        gameId = gameId,
+                        inBattle = inBattle,
+                        presence = presence,
+                        battleKind = battleKind,
+                        freshParty = freshParty,
+                        freshEnemyParty = freshEnemyParty,
+                        freshAreaName = freshAreaName,
+                        freshUiState = freshUiState,
+                        pack = pack
+                    )
+                )
+            }
             if (changed) {
                 publishAndEnqueueNuzlockeLocked(tracker.state)
             }
+        } else {
+            battleChronicle.interrupt(SnapshotInvalidationReason.PROVIDER_DISCONNECT)
         }
 
-        // Live Pokédex, Bag, & Trainer Card: read strictly on demand while those tabs are active
-        // (zero overhead on Party/Battle/Map/Home tabs).
-        val activeTab = _selectedTab.value
+        val activeTab = memory.selectedTab
         if (activeTab == CompanionTab.POKEDEX || activeTab == CompanionTab.BAG || activeTab == CompanionTab.GUIDE) {
-            val nextPokedex = coreCoordinator.readPokedex(gameId, _runtimeRomTrust.value)
-            if (nextPokedex != _pokedexSnapshot.value) {
-                _pokedexSnapshot.value = nextPokedex
+            if (memory.pokedex != _pokedexSnapshot.value) {
+                _pokedexSnapshot.value = memory.pokedex
             }
         }
         if (activeTab == CompanionTab.BAG || activeTab == CompanionTab.GUIDE) {
-            val nextCard = coreCoordinator.readTrainerCard(gameId, _runtimeRomTrust.value)
-            if (nextCard != _trainerCardSnapshot.value) {
-                _trainerCardSnapshot.value = nextCard
+            if (memory.trainerCard != _trainerCardSnapshot.value) {
+                _trainerCardSnapshot.value = memory.trainerCard
             }
-            if (activeTab == CompanionTab.BAG) {
-                val nextBag = coreCoordinator.readBag(gameId, _runtimeRomTrust.value)
-                if (nextBag != _bagSnapshot.value) {
-                    _bagSnapshot.value = nextBag
-                }
+            if (activeTab == CompanionTab.BAG && memory.bag != _bagSnapshot.value) {
+                _bagSnapshot.value = memory.bag
             }
         }
     }
 
-    private fun inferNuzlockeBattleKind(
-        inBattle: Boolean,
-        battleStateReadable: Boolean,
-        enemyParty: List<ParsedPokemon?>,
-        enemyResolution: com.dualdex.battle.ActiveEnemyResolution,
-        presence: com.dualdex.battle.BattlePresence,
+    private fun chronicleObservation(
         gameId: Int,
-        romSha256: String?
+        inBattle: Boolean,
+        presence: com.dualdex.battle.BattlePresence,
+        battleKind: NuzlockeBattleKind,
+        freshParty: List<ParsedPokemon>?,
+        freshEnemyParty: List<ParsedPokemon?>?,
+        freshAreaName: String?,
+        freshUiState: com.dualdex.battle.BattleUiState,
+        pack: com.dualdex.pokemon.GameDataPack
+    ): LiveBattleObservation {
+        val doubles = _hnsBattlers.value.firstNotNullOfOrNull { it.state.doubles }
+        // Positions alternate sides: 0/2 are the player's, 1/3 the foe's.
+        fun doublesSlots(side: Int) = (0..1).map { flank ->
+            doubles?.battlers?.firstOrNull { it.position == flank * 2 + side && doubles.alive(it.index) }?.partySlot
+        }
+        // H&S has battle-type memory, so there the single-battler stage reader is only trusted on a
+        // poll that verified a single battle. Skipped changes are picked up by the next one that does.
+        val stagesTrusted = gameId != HNS_GAME_ID ||
+            battleKind == NuzlockeBattleKind.WILD_SINGLE || battleKind == NuzlockeBattleKind.TRAINER_SINGLE
+        return LiveBattleObservation(
+            inBattle = inBattle,
+            presence = presence,
+            party = freshParty,
+            enemyParty = freshEnemyParty,
+            playerSlots = if (doubles != null) doublesSlots(0) else listOf(_activePlayerBattlerIndex.value.takeIf { it >= 0 }),
+            foeSlots = if (doubles != null) doublesSlots(1) else listOf(_activeEnemyMemberIndex.value.takeIf { it >= 0 }),
+            playerStages = _playerStatStages.value.takeIf { stagesTrusted },
+            foeStages = _enemyStatStages.value.takeIf { stagesTrusted },
+            battleKind = battleKind,
+            areaName = freshAreaName,
+            uiState = freshUiState,
+            field = if (gameId == HNS_GAME_ID) {
+                LiveChronicleField.hns(_playerBattlerState.value, _enemyBattlerState.value)
+            } else {
+                LiveChronicleField.other(_activeProfile.value, _livePlayerBattler.value, _liveEnemyBattler.value)
+            },
+            rulesetId = _activeProfile.value.id,
+            speciesName = { pack.resolveSpeciesByRomSpeciesId(it).name }
+        )
+    }
+
+    /**
+     * The battle type as the player can see it, for the Nuzlocke tracker and the battle log. Both end
+     * up in the export, so it never looks at the enemy party, whose size gives away unseen reserves:
+     * without a verified battle-type flag the answer is `UNKNOWN`.
+     */
+    private fun observedBattleKind(
+        battle: PolledBattle?,
+        presence: com.dualdex.battle.BattlePresence
     ): NuzlockeBattleKind {
-        if (!battleStateReadable) return NuzlockeBattleKind.UNKNOWN
-        if (!inBattle) {
+        if (!_runtimeRomTrust.value.mayReadBattleState) return NuzlockeBattleKind.UNKNOWN
+        if (battle == null) {
             return if (presence == com.dualdex.battle.BattlePresence.NOT_OBSERVED) {
                 NuzlockeBattleKind.NONE
             } else {
                 NuzlockeBattleKind.UNKNOWN
             }
         }
-        if (enemyResolution.state == com.dualdex.battle.ActiveEnemyState.AMBIGUOUS ||
-            enemyResolution.opponentBattlers > 1
-        ) {
+        val enemy = _activeEnemyResolution.value
+        if (enemy.state == com.dualdex.battle.ActiveEnemyState.AMBIGUOUS || enemy.opponentBattlers > 1) {
             return NuzlockeBattleKind.DOUBLES
         }
-        if (enemyResolution.state != com.dualdex.battle.ActiveEnemyState.SLOT) {
-            return NuzlockeBattleKind.UNKNOWN
+        val flagged = battle.flaggedKind
+        return when {
+            // True however many battlers are left standing.
+            flagged == NuzlockeBattleKind.DOUBLES || flagged == NuzlockeBattleKind.MULTI_OR_PARTNER -> flagged
+            // "Single" flags only count while an opponent is on the field; they are reset around a battle.
+            enemy.state != com.dualdex.battle.ActiveEnemyState.SLOT -> NuzlockeBattleKind.UNKNOWN
+            _vanillaIsWildBattle.value -> NuzlockeBattleKind.WILD_SINGLE
+            else -> flagged
         }
-        val validEnemyCount = enemyParty.count { it != null && it.isValid && !it.isEmpty }
-        if (validEnemyCount >= 2) {
-            return NuzlockeBattleKind.TRAINER_SINGLE
-        }
-        if (validEnemyCount != 1) {
-            return NuzlockeBattleKind.UNKNOWN
-        }
-        // A 1-Pokémon enemy party cannot distinguish a wild encounter from a 1-Pokémon trainer.
-        // Only report WILD_SINGLE when the verified per-ROM battle-type flags positively confirm it.
-        return readVerifiedSingleBattleKind(gameId, romSha256)
     }
 
-    private fun readVerifiedSingleBattleKind(gameId: Int, romSha256: String?): NuzlockeBattleKind {
+    private fun readVerifiedBattleKind(gameId: Int, romSha256: String?): NuzlockeBattleKind {
         if (gameId != HNS_GAME_ID || !HNS_205_SHA256.equals(romSha256, ignoreCase = true)) {
             return NuzlockeBattleKind.UNKNOWN
         }
-        val flagsBytes = coreCoordinator.readGbaMemory(HNS_BATTLE_TYPE_FLAGS_ADDR, 4)
-            ?.takeIf { it.size == 4 } ?: return NuzlockeBattleKind.UNKNOWN
-        val battlersBytes = coreCoordinator.readGbaMemory(HNS_BATTLERS_COUNT_ADDR, 1)
-            ?.takeIf { it.size == 1 } ?: return NuzlockeBattleKind.UNKNOWN
-        val battlersCount = battlersBytes[0].toInt() and 0xFF
-        if (battlersCount != 2) return NuzlockeBattleKind.UNKNOWN
-
-        val flags = (flagsBytes[0].toInt() and 0xFF) or
-            ((flagsBytes[1].toInt() and 0xFF) shl 8) or
-            ((flagsBytes[2].toInt() and 0xFF) shl 16) or
-            ((flagsBytes[3].toInt() and 0xFF) shl 24)
+        val flags = coreCoordinator.readGbaMemory(HNS_BATTLE_TYPE_FLAGS_ADDR, 4)?.takeIf { it.size == 4 }?.let {
+            (it[0].toInt() and 0xFF) or
+                ((it[1].toInt() and 0xFF) shl 8) or
+                ((it[2].toInt() and 0xFF) shl 16) or
+                ((it[3].toInt() and 0xFF) shl 24)
+        }
+        val battlersCount = coreCoordinator.readGbaMemory(HNS_BATTLERS_COUNT_ADDR, 1)
+            ?.takeIf { it.size == 1 }?.let { it[0].toInt() and 0xFF }
         return when {
-            (flags and HNS_BATTLE_TYPE_MULTI_MASK) != 0 -> NuzlockeBattleKind.MULTI_OR_PARTNER
-            (flags and HNS_BATTLE_TYPE_DOUBLE) != 0 -> NuzlockeBattleKind.UNKNOWN
+            // Either one rules out a single battle, even if the other disagrees or cannot be read.
+            flags != null && (flags and HNS_BATTLE_TYPE_MULTI_MASK) != 0 -> NuzlockeBattleKind.MULTI_OR_PARTNER
+            battlersCount == 4 || (flags != null && (flags and HNS_BATTLE_TYPE_DOUBLE) != 0) -> NuzlockeBattleKind.DOUBLES
+            // A single battle takes both.
+            flags == null || battlersCount != 2 -> NuzlockeBattleKind.UNKNOWN
             (flags and HNS_BATTLE_TYPE_TRAINER) != 0 -> NuzlockeBattleKind.TRAINER_SINGLE
             else -> NuzlockeBattleKind.WILD_SINGLE
         }
     }
 
-    /** Reads one role's live battler state and publishes it with its catalogue identity. */
+    /** Publishes one role's live battler state with its catalogue identity. */
     private fun publishBattlerRuntimeState(
-        gameId: Int,
-        role: Int,
+        state: com.dualdex.pokemon.hns.HnsBattlerRuntimeState,
         target: MutableStateFlow<BattlerRuntimeObservation?>
     ) {
-        val state = coreCoordinator.readBattlerRuntimeState(gameId, role)
         val next =
             if (state.status.isObservation) {
                 BattlerRuntimeObservation(
@@ -2123,15 +2379,12 @@ class CompanionViewModel(
         }
     }
 
-    /** Reads one side's live Singles gBattleMons snapshot for verified non-H&S hacks. */
+    /** Publishes one side's live Singles gBattleMons snapshot; `null` for H&S, which has its own. */
     private fun publishLiveBattlerState(
-        gameId: Int,
-        role: Int,
+        state: com.dualdex.pokemon.LiveBattlerSnapshot?,
         target: MutableStateFlow<com.dualdex.pokemon.LiveBattlerSnapshot?>
     ) {
-        val state = coreCoordinator.readLiveBattlerState(gameId, role)
-        val next =
-            if (state.status != com.dualdex.pokemon.LiveBattlerStatus.UNAVAILABLE) state else null
+        val next = state?.takeIf { it.status != com.dualdex.pokemon.LiveBattlerStatus.UNAVAILABLE }
         if (next != target.value) {
             target.value = next
         }
@@ -2144,16 +2397,21 @@ class CompanionViewModel(
      * unknown map id can only produce "unavailable" -- never another game's
      * location and never the previously shown one.
      */
-    private fun publishResolvedLocation(loc: PlayerLocation) {
+    private fun publishResolvedLocation(loc: PlayerLocation, names: Map<Int, String>) {
         _playerLocation.value = loc
-        val names = if (_locationStrategy.value == LocationStrategy.UNBOUND) {
-            unboundMapNames.names(_runtimeRomTrust.value, coreCoordinator::readGbaMemory)
-        } else emptyMap()
         val resolution: LocationResolution =
             RegionMapDatabase.resolveLocationDetailed(_locationStrategy.value, loc, names)
         _resolvedLocation.value = resolution.section
         _locationUnavailableReason.value = resolution.reason
     }
+
+    /** Session-cached map names that only exist in the Unbound ROM; empty for every other game. */
+    private fun readUnboundMapNames(): Map<Int, String> =
+        if (_locationStrategy.value == LocationStrategy.UNBOUND) {
+            unboundMapNames.names(_runtimeRomTrust.value, coreCoordinator::readGbaMemory)
+        } else {
+            emptyMap()
+        }
 
     /** Drops live location state so no stale marker or name can survive. */
     private fun clearResolvedLocation(reason: LocationUnavailableReason? = null) {
@@ -2184,6 +2442,7 @@ class CompanionViewModel(
         _hnsBattlers.value = emptyList()
         _selectedHnsEnemyBattler.value = null
         if (_playerParty.value.isNotEmpty()) _playerParty.value = emptyList()
+        playerPartyIsCurrent = false
         if (_enemyParty.value.isNotEmpty()) _enemyParty.value = emptyList()
         if (_selectedMemberIndex.value != 0) _selectedMemberIndex.value = 0
         if (_activePlayerBattlerIndex.value != -1) _activePlayerBattlerIndex.value = -1
@@ -2216,27 +2475,36 @@ class CompanionViewModel(
         enemyPartyStabilizer.reset()
         playerLocationStabilizer.reset()
         battlePresenceStabilizer.reset()
-        nuzlockeTracker?.resetTransientState()
+        // Core reset, state load, ROM change or lost trust: the running battle's continuity is gone.
+        interruptNuzlockeSessionLocked()
     }
 
     /** Set by the owning activity: synchronously stop / restart the emulator frame loop. */
     @Volatile var pauseEmulation: () -> Unit = {}
     @Volatile var resumeEmulation: () -> Unit = {}
 
+    /** Nothing a poll reads is published any more once this returns, not even by one already running. */
     fun stopPolling() {
-        pollingJob?.cancel()
-        pollingJob = null
-        generationWatcherJob?.cancel()
-        generationWatcherJob = null
+        synchronized(pollCommitLock) {
+            pollGeneration++
+            pollingJob?.cancel()
+            pollingJob = null
+            generationWatcherJob?.cancel()
+            generationWatcherJob = null
+            playerPartyIsCurrent = false
+        }
     }
 
     /**
      * Ends this view model for good: stops polling, cancels every coroutine it launched on its
      * scope (rewind sync, snapshot refreshes, watchers), and drops the activity-bound emulation callbacks.
+     * The running encounter is persisted as unresolved here, because the generation watcher that does it
+     * for a core reset is already stopped. This waits for a poll that is still reading.
      */
     fun close() {
         stopPolling()
         scope.cancel()
+        synchronized(observationSessionLock) { interruptNuzlockeSessionLocked() }
         pauseEmulation = {}
         resumeEmulation = {}
     }
@@ -2352,7 +2620,7 @@ class CompanionViewModel(
             clearResolvedLocation(LocationUnavailableReason.INVALID_READ)
             return
         }
-        publishResolvedLocation(location)
+        publishResolvedLocation(location, readUnboundMapNames())
     }
 
     fun updatePlayerStatStages(stages: com.dualdex.battle.StatStages) {

@@ -160,7 +160,8 @@ class NuzlockeStoreTest {
         val persistedA = store.loadOrNull(hnsSha)
         assertNotNull(persistedA)
         assertTrue(persistedA!!.enabled)
-        assertEquals(EncounterOutcome.MET, persistedA.encounters["0:16"]?.outcome)
+        // The switch broke the battle off, so its encounter is left for manual resolution.
+        assertEquals(EncounterOutcome.PENDING, persistedA.encounters["0:16"]?.outcome)
     }
 
     @Test

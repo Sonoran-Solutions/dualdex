@@ -139,17 +139,23 @@ class BattlePresenceStabilizer(private val requiredConsecutiveSamples: Int = 2) 
     private var observedSamples = 0
     private var absentSamples = 0
 
+    /** What [update] would return for [presence], without recording the sample. */
+    fun preview(presence: BattlePresence): Boolean = when (presence) {
+        BattlePresence.OBSERVED -> stable || observedSamples + 1 >= requiredConsecutiveSamples
+        BattlePresence.NOT_OBSERVED -> stable && absentSamples + 1 < requiredConsecutiveSamples
+        BattlePresence.UNKNOWN -> stable
+    }
+
     fun update(presence: BattlePresence): Boolean {
+        stable = preview(presence)
         when (presence) {
             BattlePresence.OBSERVED -> {
                 observedSamples++
                 absentSamples = 0
-                if (observedSamples >= requiredConsecutiveSamples) stable = true
             }
             BattlePresence.NOT_OBSERVED -> {
                 absentSamples++
                 observedSamples = 0
-                if (absentSamples >= requiredConsecutiveSamples) stable = false
             }
             BattlePresence.UNKNOWN -> {
                 observedSamples = 0

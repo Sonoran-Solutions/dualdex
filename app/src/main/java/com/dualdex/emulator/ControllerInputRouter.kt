@@ -253,7 +253,8 @@ object ControllerInputRouter {
             physicalMask = gamepad or touch
             latchedMask = latchedMask and physicalMask
             revokedTouchMask = revokedTouchMask and touch
-            val turboMask = touch and turbo.buttons and gamepad.inv()
+            // A revoked touch stays out of turbo even once Hardcore ends; only lifting it clears that.
+            val turboMask = touch and turbo.buttons and gamepad.inv() and revokedTouchMask.inv()
             if (turboMask or turboHeld != 0) {
                 val core = automatedCoordinator ?: coordinatorProvider()
                 updateTurboLocked(turboMask, turbo.cadence, core, core.completedFrames)

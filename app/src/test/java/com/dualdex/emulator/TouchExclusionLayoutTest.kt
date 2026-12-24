@@ -14,10 +14,12 @@ import com.dualdex.adaptive.TouchControlsLayout
 import com.dualdex.adaptive.UserLayoutOverride
 import com.dualdex.adaptive.WindowGeometrySnapshot
 import com.dualdex.adaptive.videoInControls
+import com.dualdex.emulator.InputManager.Companion.BTN_RIGHT
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.hypot
 
 /** Hinge and Companion HUD avoidance, through the production layout policy, at density 1 so px == dp. */
 class TouchExclusionLayoutTest {
@@ -136,7 +138,7 @@ class TouchExclusionLayoutTest {
             val request = request(w, h, scale = scale)
             val g = TouchControlsLayoutEngine.compute(request)
             assertClear("$w x $h", request, g)
-            assertEquals("$w x $h", TouchControlsLayoutEngine.compute(request.copy(exclusions = emptyList())), g)
+            assertEquals("$w x $h", TouchControlsLayoutEngine.compute(request.copy(exclusions = emptyList())), g.copy(blocked = emptyList()))
         }
     }
 
@@ -239,6 +241,119 @@ class TouchExclusionLayoutTest {
                 val state = TouchLayoutEditorState(TouchCustomLayout.DEFAULT, request)
                 assertEquals("$name: overlapping controls", emptySet<TouchControlId>(), state.overlapping())
             }
+        }
+    }
+
+    private val sideBySideDs = CorePresentationSpec(CoreKind.NDS, 512f / 192f)
+
+    /** No two touch targets overlap, none covers an excluded area, and each centre works its own control. */
+    private fun assertSeparateTargets(name: String, request: TouchControlsLayoutRequest, g: TouchControlsGeometry) {
+        val areas = g.controlIds.flatMap { id -> g.hitRectsOf(id).map { id.label to it } } +
+            request.exclusions.map { "exclusion" to rect(it) } +
+            listOfNotNull(request.console.touchScreenRect(request.videoViewport)).map { "stylus screen" to it }
+        for (i in areas.indices) for (j in i + 1 until areas.size) {
+            // Face buttons are round: their bounding squares share corners, checked as circles below.
+            if (areas[i].first == TouchControlId.FACE.label && areas[j].first == TouchControlId.FACE.label) continue
+            assertFalse("$name: ${areas[i]} overlaps ${areas[j]}", areas[i].second.intersects(areas[j].second))
+        }
+        val round = g.buttons.filter { it.round }.map { it.hitRect }
+        for (i in round.indices) for (j in i + 1 until round.size) {
+            val apart = hypot(round[i].centerX - round[j].centerX, round[i].centerY - round[j].centerY)
+            assertTrue("$name: face buttons touch", apart >= (round[i].width + round[j].width) / 2f)
+        }
+        val tracker = TouchPointerTracker(g)
+        for (b in g.buttons) {
+            assertEquals("$name: ${b.label}", b.bit, tracker.onDown(0, b.hitRect.centerX, b.hitRect.centerY).mask)
+        }
+        for (u in g.utilities) {
+            tracker.onDown(0, u.hitRect.centerX, u.hitRect.centerY)
+            assertEquals("$name: ${u.action}", setOf(u.action), tracker.pressedUtilities)
+        }
+        val dpad = g.dpad ?: throw AssertionError("$name: no D-pad")
+        assertEquals("$name: D-pad", BTN_RIGHT, tracker.onDown(0, dpad.centerX + dpad.radius / 2f, dpad.centerY).mask)
+    }
+
+    @Test
+    fun controlsMovedOffTheHudNeverLandOnAnotherControl() {
+        for (scale in listOf(0.8f, 1f, 1.25f)) {
+            val request = request(
+                512, 360, override = UserLayoutOverride.GAME_FULLSCREEN, console = TouchConsoleProfile.NDS,
+                scale = scale, core = sideBySideDs, expectHud = true
+            )
+            assertEquals(312f, request.safeRect.height, 0f)
+            val g = TouchControlsLayoutEngine.compute(request)
+            assertEquals(TouchConsoleProfile.NDS.buttonBits, g.buttons.fold(0) { bits, b -> bits or b.bit })
+            assertEquals(4, g.utilities.size)
+            assertClear("insets @ $scale", request, g)
+            assertSeparateTargets("insets @ $scale", request, g)
+        }
+    }
+
+    @Test
+    fun theFixedDpadSlopNeverTakesStylusInput() {
+        val request = request(
+            400, 360, insets = InsetsPx.ZERO, override = UserLayoutOverride.GAME_FULLSCREEN,
+            console = TouchConsoleProfile.NDS, scale = 1.25f, core = sideBySideDs
+        )
+        val stylus = TouchConsoleProfile.NDS.touchScreenRect(request.videoViewport) ?: throw AssertionError()
+        assertEquals(200f, stylus.left, 0f)
+        assertTrue(stylus.contains(205f, 208f))
+        val g = TouchControlsLayoutEngine.compute(request)
+        assertSlopYields("side by side", g, stylus)
+        val tracker = TouchPointerTracker(g)
+        val down = tracker.onDown(0, 205f, 208f)
+        assertFalse(down.claimSequence)
+        assertEquals(0, down.mask)
+    }
+
+    @Test
+    fun theFixedDpadSlopNeverTakesHudInput() {
+        val request = request(
+            360, 740, override = UserLayoutOverride.CLAMSHELL_TABLETOP, scale = 1.25f, expectHud = true,
+            expectLayout = TouchControlsLayout.TABLETOP_SPLIT_DECK
+        )
+        assertSlopYields("clamshell", TouchControlsLayoutEngine.compute(request), rect(request.exclusions.single()))
+    }
+
+    /** Every point of the slop ring inside [area] falls through, and the ring does reach it. */
+    private fun assertSlopYields(name: String, g: TouchControlsGeometry, area: FloatRect) {
+        val dpad = g.dpad ?: throw AssertionError(name)
+        val reach = dpad.radius * TouchControlsLayoutEngine.DPAD_SLOP
+        val tracker = TouchPointerTracker(g)
+        var checked = 0
+        for (dx in -reach.toInt()..reach.toInt()) for (dy in -reach.toInt()..reach.toInt()) {
+            val x = dpad.centerX + dx
+            val y = dpad.centerY + dy
+            if (hypot(dx.toFloat(), dy.toFloat()) > reach || !area.contains(x, y)) continue
+            checked++
+            val down = tracker.onDown(0, x, y)
+            assertFalse("$name: $x,$y", down.claimSequence)
+            assertEquals("$name: $x,$y", 0, down.mask)
+        }
+        assertTrue("$name: the ring reaches $area", checked > 0)
+    }
+
+    /** A gap of exactly one target, beside the exclusion or between two of them, holds a full-size pill. */
+    @Test
+    fun anExactlyFittingTargetIsNotShrunk() {
+        val base = TouchControlsLayoutRequest(360, 400, 1f, TouchControlsLayout.TABLETOP_SPLIT_DECK, utilityOnly = true)
+        val gaps = mapOf(
+            0f to listOf(RectPx(48, 0, 360, 400)),
+            101f to listOf(RectPx(0, 0, 101, 400), RectPx(149, 0, 360, 400))
+        )
+        for ((left, exclusions) in gaps) for (x in listOf(null, 0.37f, 0.713f)) {
+            val custom = if (x == null) TouchCustomLayout.DEFAULT
+                else TouchCustomLayout.DEFAULT.with(TouchControlId.FAST_FORWARD, TouchControlPlacement(x, 0.31f))
+            val request = base.copy(exclusions = exclusions, customLayout = custom)
+            val g = TouchControlsLayoutEngine.compute(request)
+            assertClear("gap at $left, x $x", request, g)
+            val pill = g.utility(TouchUtilityAction.FAST_FORWARD) ?: throw AssertionError()
+            // A freely placed pill can sit between representable positions.
+            val tolerance = if (x == null) 0f else 0.11f
+            assertEquals("gap at $left, x $x: width", 48f, pill.hitRect.width, tolerance)
+            assertEquals("gap at $left, x $x: height", 48f, pill.hitRect.height, tolerance)
+            assertEquals("gap at $left, x $x: left", left, pill.hitRect.left, tolerance)
+            if (x == null) assertEquals(48f, pill.rect.width, 0f)
         }
     }
 

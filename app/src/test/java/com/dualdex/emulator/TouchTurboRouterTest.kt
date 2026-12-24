@@ -10,6 +10,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -173,6 +174,31 @@ class TouchTurboRouterTest {
         assertEquals("a new touch is a plain hold", BTN_A, native)
         input.touchMask = 0
         assertEquals(0, native)
+    }
+
+    @Test
+    fun aRevokedTurboTouchStaysReleasedAfterHardcoreEndsUntilItIsLifted() {
+        input.touchTurbo = TurboConfig(BTN_A, TurboCadence.HZ_30)
+        input.touchMask = BTN_A
+        step(3)
+        activateHardcore()
+        core.executeExclusive { core.setRaHardcoreLocked(false) }
+        assertFalse(core.raHardcorePolicy.isHardcoreActive)
+        frames.clear()
+
+        input.touchMask = BTN_A or BTN_B
+        assertEquals("native mask", BTN_B, native)
+        step(10)
+        input.touchMask = BTN_A
+        step(10)
+        assertEquals("A was never lifted", ".".repeat(20), pattern())
+        assertEquals("B is an ordinary hold", "#".repeat(10) + ".".repeat(10), pattern(BTN_B))
+
+        input.touchMask = 0
+        frames.clear()
+        input.touchMask = BTN_A
+        step(8)
+        assertEquals("a new press pulses again", "##.#.#.#", pattern())
     }
 
     @Test

@@ -180,7 +180,7 @@ class TouchInputFeaturesTest {
     fun withoutAStickZoneTheFixedDpadIsUnchanged() {
         val fixed = TouchControlsLayoutEngine.compute(TouchControlsLayoutRequest(1000, 500, 1f, TouchControlsLayout.CORNER_ANCHORED_BOUNDED))
         assertNull(fixed.stickZone)
-        assertEquals(fixed, geometry.copy(stickZone = null))
+        assertEquals(fixed, geometry.copy(stickZone = null, blocked = emptyList()))
         val tracker = TouchPointerTracker(fixed).apply { floatingStick = FloatingStickConfig() }
         val dpad = fixed.dpad ?: throw AssertionError()
         assertEquals(BTN_RIGHT, tracker.onDown(0, dpad.centerX + dpad.radius * 0.6f, dpad.centerY).mask)

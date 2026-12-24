@@ -1,5 +1,20 @@
 package com.dualdex.pokemon.hns
 
+import com.dualdex.calculator.CalcFieldInput
+import com.dualdex.calculator.CalcInputOrigin
+import com.dualdex.calculator.CalcInputPreparation
+import com.dualdex.calculator.CalcLimitation
+import com.dualdex.calculator.CalcMoveInput
+import com.dualdex.calculator.CalcParticipantState
+import com.dualdex.calculator.CalcPokemonInput
+import com.dualdex.calculator.CalcRequestBoundary
+import com.dualdex.calculator.CalcRequestOutcome
+import com.dualdex.calculator.DamageCalculationRequest
+import com.dualdex.calculator.EffectiveAbilityResolution
+import com.dualdex.calculator.EffectiveItemResolution
+import com.dualdex.calculator.StatBlock
+import com.dualdex.calculator.census.HnsCalcCensusBaseline as Baseline
+import com.dualdex.pokemon.ParsedPokemon
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -28,15 +43,68 @@ class HnsMoveMechanicsRegistryTest {
     }
 
     @Test
-    fun `friendship and hidden power are state dependent and blocked`() {
-        val ret = HnsMoveMechanicsRegistry.classify(216)
-        assertEquals(HnsMoveMechanicsCategory.UNSUPPORTED_STATE_DEPENDENT, ret.category)
-        assertTrue(ret.requiresBlock)
-        assertEquals("EFFECT_RETURN", ret.effect)
+    fun `friendship and hidden power are state dependent and admitted only from observed state`() {
+        for ((id, effect) in mapOf(216 to "EFFECT_RETURN", 218 to "EFFECT_FRUSTRATION", 237 to "EFFECT_HIDDEN_POWER")) {
+            val entry = HnsMoveMechanicsRegistry.classify(id)
+            assertEquals(HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_LIVE_CONDITION, entry.category)
+            assertEquals(effect, entry.effect)
+            assertFalse("never an ordinary fixed-power hit", id in Hns205MoveEffects.ordinaryMoveIds)
+        }
+        // The category alone admits nothing: the request must carry the observed operand.
+        val ivs = StatBlock(hp = 31, atk = 31, def = 31, spa = 31, spd = 31, spe = 31)
+        for (move in listOf("Return", "Frustration", "Hidden Power")) {
+            val unread = outcome(move)
+            assertTrue("$move without provenance", unread is CalcRequestOutcome.Refused)
+            assertTrue(CalcLimitation.HNS_MOVE_MECHANICS_NOT_MODELLED in
+                (unread as CalcRequestOutcome.Refused).verdict.blockingLimitations)
+        }
+        val back = outcome("Return", friendship = 200) as CalcRequestOutcome.Ready
+        assertEquals(80, back.request.moveOverride?.basePower)
+        val frustration = outcome("Frustration", friendship = 200) as CalcRequestOutcome.Ready
+        assertEquals(22, frustration.request.moveOverride?.basePower)
+        // IVs on an assembled request prove nothing; only the battler's own party record does.
+        assertTrue("Hidden Power from bare IVs", outcome("Hidden Power", ivs = ivs) is CalcRequestOutcome.Refused)
+        val hiddenPower = hiddenPowerFromRecord(pid = 255L) as CalcRequestOutcome.Ready
+        assertEquals("Dark", hiddenPower.request.moveOverride?.type)
+        assertTrue("another personality", hiddenPowerFromRecord(pid = 256L) is CalcRequestOutcome.Refused)
+        assertTrue("another slot", hiddenPowerFromRecord(pid = 255L, partySlot = 1) is CalcRequestOutcome.Refused)
+    }
 
-        val hiddenPower = HnsMoveMechanicsRegistry.classify(237)
-        assertEquals(HnsMoveMechanicsCategory.UNSUPPORTED_FORMULA_DIFFERENT, hiddenPower.category)
-        assertTrue(hiddenPower.requiresBlock)
+    private fun observation(attacker: Boolean) = Baseline.observation(
+        if (attacker) Baseline.Participant.ATTACKER else Baseline.Participant.DEFENDER, 0,
+        if (attacker) 68 else 9, if (attacker) "Machamp" else "Blastoise",
+        listOf(if (attacker) "Fighting" else "Water"), 15, 0, "Insomnia", Hns205ItemCatalogue.get(0), 2)
+
+    /** The participant overload with a parsed all-31 party record, as the screens call it. */
+    private fun hiddenPowerFromRecord(pid: Long, partySlot: Int = 0): CalcRequestOutcome {
+        val record = ParsedPokemon(
+            isValid = true, isEmpty = false, pid = pid, tid = 1, sid = 2, nickname = "", otName = "", species = 68,
+            heldItem = 0, level = 50, nature = 0, natureName = "Hardy", isShiny = false, abilitySlot = 0, isEgg = false,
+            friendship = 0, experience = 1L, hpIv = 31, attackIv = 31, defenseIv = 31, speedIv = 31, spAttackIv = 31,
+            spDefenseIv = 31, hpEv = 0, attackEv = 0, defenseEv = 0, speedEv = 0, spAttackEv = 0, spDefenseEv = 0,
+            moves = intArrayOf(237, 0, 0, 0), pp = intArrayOf(15, 0, 0, 0), currentHp = 100, maxHp = 100, attack = 100,
+            defense = 100, speed = 100, spAttack = 100, spDefense = 100, statusCondition = 0L)
+        return CalcRequestBoundary.build(Baseline.profile, Baseline.trust,
+            attacker = CalcInputPreparation.fromParsed(record, "Machamp", boosts = CalcParticipantState.NONE,
+                effectiveAbility = EffectiveAbilityResolution.ObservedAbility("Insomnia", 15), partySlot = partySlot,
+                effectiveItem = EffectiveItemResolution.BattleEffective(0)),
+            defender = CalcParticipantState(species = "Blastoise", level = 50,
+                origin = CalcInputOrigin.LIVE_READ, partySlot = 0),
+            move = CalcMoveInput("Hidden Power"), field = CalcFieldInput(gameType = "Singles"),
+            challengeSettings = Baseline.challengeSettings, playerBattlerState = observation(true),
+            enemyBattlerState = observation(false), activeBattle = true)
+    }
+
+    private fun outcome(move: String, friendship: Int? = null, ivs: StatBlock? = null): CalcRequestOutcome {
+        val user = observation(true).let { it.copy(state = it.state.copy(friendship = friendship)) }
+        return CalcRequestBoundary.build(Baseline.profile, Baseline.trust,
+            DamageCalculationRequest(
+                attacker = CalcPokemonInput(species = "Machamp", level = 50, ivs = ivs,
+                    origin = CalcInputOrigin.LIVE_READ, partySlot = 0),
+                defender = CalcPokemonInput(species = "Blastoise", level = 50,
+                    origin = CalcInputOrigin.LIVE_READ, partySlot = 0),
+                move = CalcMoveInput(move)),
+            Baseline.challengeSettings, user, observation(false), activeBattle = true)
     }
 
     @Test

@@ -336,6 +336,12 @@ data class CalcHnsLiveBattleState(
     /** Conservative Beak Blast/protection authority; null for legacy/unread packets. */
     val defenderChosenMove: Int? = null,
     val defenderProtectedMethod: Int? = null,
+    /**
+     * The four party-record moves of the observed defender, bound by slot and personality; null when
+     * that identity cannot be shown. The battle moves themselves (`gBattleMons[].moves`) are unread,
+     * so [HnsRepeatedStrikeAuthority] accepts these only where no engine path can have rewritten them.
+     */
+    val defenderRecordMoves: List<Int>? = null,
     val attackerRolloutState: HnsRolloutAuthority.Operands? = null,
     val attackerSlowStartTimer: Int? = null,
     val attackerFlashFireBoosted: Boolean? = null,
@@ -370,6 +376,15 @@ data class CalcHnsLiveBattleState(
     val defenderSelectedGimmick: Int? = null,
     /** `gBattleStruct->partyState[side][slot].ateBerry` for the attacker's authoritative slot; null when unread. */
     val attackerAteBerry: Boolean? = null,
+    /** `gBattleMons[attacker].friendship`; null when unread. Return and Frustration read nothing else. */
+    val attackerFriendship: Int? = null,
+    /**
+     * The attacker's IVs, from the parsed party record whose slot and personality match the observed
+     * battler. The runtime tuple carries no IVs, so an assembled request can never supply these.
+     */
+    val attackerIvs: StatBlock? = null,
+    /** The selected move's own `gBattleMons[attacker].pp` slot before this use; null when unread. */
+    val attackerSelectedMovePp: Int? = null,
     val attackerAnalyticTurnOrder: HnsAnalyticTurnOrder = HnsAnalyticTurnOrder.UNKNOWN,
     // --- Gap C4e correction: live field conditions -------------------------------------------
     /**
@@ -518,6 +533,7 @@ data class DamageCalculationResponse(
     val repeatedStrike: RepeatedStrikeResult? = null,
     val minDamage: Int = 0,
     val maxDamage: Int = 0,
+    /** Every damage roll the engine listed; only its two endpoints when it gave no flat roll list. */
     val range: List<Int> = emptyList(),
     val desc: String = "",
     val moveName: String = "",
@@ -526,6 +542,7 @@ data class DamageCalculationResponse(
     val movePower: Int = 0,
     val attackerName: String = "",
     val defenderName: String = "",
+    /** 0 when the engine reported none, because the maximum it needed was not observed. */
     val defenderMaxHP: Int = 0,
     val koChanceText: String = "",
     val effectiveness: Double? = null,

@@ -1644,7 +1644,7 @@ class BattleConsoleTest {
             enemyObservation = hnsBattler(0, 1, listOf(1, 3), itemId = 481),
             randomAbilities = true
         )
-        val result = buildHnsPresentation(216, context, recordingCalculator(sent)) // Return: friendship-based
+        val result = buildHnsPresentation(68, context, recordingCalculator(sent)) // Counter: damage taken this turn
         assertEquals(DamageConfidence.UNAVAILABLE, result.damageConfidence)
         assertEquals("Move effect not modelled", result.damageUnavailableReason)
         assertEquals(
@@ -1663,16 +1663,25 @@ class BattleConsoleTest {
     @Test
     fun `an item-dependent move stays refused even when the live item is proven irrelevant`() {
         val sent = mutableListOf<DamageCalculationRequest>()
-        // Knock Off reads the foe's item presence; the foe's Choice Band is irrelevant as a hold
-        // effect, but the move-item interaction is an independent, still-unmodelled gate.
-        val result = buildHnsPresentation(282,
-            hnsContext(enemyObservation = hnsBattler(0, 1, listOf(1, 3), itemId = 442)),
-            recordingCalculator(sent))
-        assertEquals(DamageConfidence.UNAVAILABLE, result.damageConfidence)
-        assertTrue(result.damageLimitations.contains(CalcLimitation.HNS_ITEM_DEPENDENT_MOVE_NOT_MODELLED))
-        assertFalse(result.damageLimitations.contains(CalcLimitation.HNS_ITEM_EFFECT_NOT_MODELLED))
-        assertEquals("Move effect not modelled", result.damageUnavailableReason)
-        assertEquals(0, sent.size)
+        val calculator = recordingCalculator(sent)
+        val heldBand = hnsBattler(0, 1, listOf(1, 3), itemId = 442)
+        // Poltergeist reads the foe's item presence; the foe's Choice Band is irrelevant as a hold
+        // effect, but this move-item interaction is an independent, still-unmodelled gate.
+        val poltergeist = buildHnsPresentation(737, hnsContext(enemyObservation = heldBand), calculator)
+        // Knock Off is modelled only from the observed item: an unread one keeps the same gate closed.
+        val unreadItem = buildHnsPresentation(282,
+            hnsContext(enemyObservation = heldBand.copy(state = heldBand.state.copy(itemId = null))), calculator)
+        for (result in listOf(poltergeist, unreadItem)) {
+            assertEquals(DamageConfidence.UNAVAILABLE, result.damageConfidence)
+            assertTrue(result.damageLimitations.contains(CalcLimitation.HNS_ITEM_DEPENDENT_MOVE_NOT_MODELLED))
+            assertEquals(0, sent.size)
+        }
+        assertFalse(poltergeist.damageLimitations.contains(CalcLimitation.HNS_ITEM_EFFECT_NOT_MODELLED))
+        assertEquals("Move effect not modelled", poltergeist.damageUnavailableReason)
+        // The observed Choice Band does authorize Knock Off, so the refusals above are about provenance.
+        assertEquals(DamageConfidence.ESTIMATE,
+            buildHnsPresentation(282, hnsContext(enemyObservation = heldBand), calculator).damageConfidence)
+        assertEquals(442, sent.single().defender.itemId)
     }
 
     // ------------------------------------------------ live field state on the Battle tab

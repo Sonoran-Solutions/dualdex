@@ -289,6 +289,9 @@ hns_generator_test() {
   echo "== calculator beta freeze: frozen evidence inventory hashes =="
   python3 tools/hns-move-mechanics/check_calculator_beta_freeze.py
   (cd tools/hns-move-mechanics && python3 -m unittest test_calculator_beta_freeze_check -v)
+  echo "== H&S attacker-role strike stability contract =="
+  python3 tools/hns-move-mechanics/generate_hns_strike_role_stability.py --check
+  (cd tools/hns-move-mechanics && python3 -m unittest test_generate_hns_strike_role_stability -v)
   echo "== H&S fixed-point accumulator tests =="
   node tools/calc-bundler/test_fixed_point.js
   echo "== Expansion Tier-B UQ4.12 calculator tests =="
@@ -428,6 +431,8 @@ hns_damage_oracle_test() {
   (cd tools/hns-damage-oracle && python3 -m unittest test_rapid_spin_evidence_check -v)
   python3 tools/hns-damage-oracle/post_beta_evidence.py check
   (cd tools/hns-damage-oracle && python3 -m unittest test_post_beta_evidence -v)
+  python3 tools/hns-damage-oracle/fixed_damage_evidence.py check
+  (cd tools/hns-damage-oracle && python3 -m unittest test_fixed_damage_evidence -v)
   echo "== H&S differential damage oracle: shipped calculator vs pinned engine =="
   local cc
   cc="$(find_cc)"
@@ -720,6 +725,8 @@ source_check() {
   python3 tools/hns-move-mechanics/test_semi_invulnerable_preview_contract.py --upstream-dir "$upstream"
   python3 tools/hns-move-mechanics/test_belch_contract.py --upstream-dir "$upstream"
   python3 tools/hns-move-mechanics/test_rapid_spin_contract.py --upstream-dir "$upstream"
+  python3 tools/hns-move-mechanics/generate_hns_strike_role_stability.py --upstream-dir "$upstream" --check
+  python3 tools/hns-damage-oracle/fixed_damage_evidence.py check --upstream-dir "$upstream"
 
   # Reviewed per-hold-effect item capability decisions must cover the exact pinned item domain,
   # every pinned HOLD_EFFECT_* reference and every literal item-identity read; the generated

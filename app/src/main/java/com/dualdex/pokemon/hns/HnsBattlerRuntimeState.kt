@@ -424,6 +424,15 @@ data class HnsBattlerRuntimeState(
      * authoritative party slot. `null` is unread or invalid (never false); `true`/`false` are observed.
      */
     val ateBerry: Boolean? = null,
+    /**
+     * `gBattleMons[battler].friendship`, `.moves` and `.pp` (four slots), or null when unread. The
+     * party record is not a substitute: a mid-battle friendship gain is written to the party mon
+     * only. The current native tuple does not carry these words, so [fromNativeArray] leaves them
+     * null and Return, Frustration and Trump Card stay refused on such an observation.
+     */
+    val friendship: Int? = null,
+    val moves: List<Int>? = null,
+    val pp: List<Int>? = null,
     /** Exact current-action phase result for Analytic: 0 unknown, 1 last, 2 not last. */
     val analyticTurnOrderObserved: Boolean = false,
     val volatileNeutralizingGas: Boolean = false,

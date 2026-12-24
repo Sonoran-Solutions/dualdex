@@ -38,7 +38,7 @@ data class TurnResidualConfig(
     val generation: Int = 3,
     val stealthRock: StealthRockDamage? = null,
     val spikesLayers: Int = 0,
-    /** False for Flying types and Levitate: Spikes then deal nothing. */
+    /** False for Flying types: Spikes then deal nothing. */
     val grounded: Boolean = true,
     val item: ResidualItem = ResidualItem.NONE,
     /** Black Sludge heals Poison types and damages everyone else. */
@@ -54,7 +54,40 @@ data class TurnResidualConfig(
     val focusSash: Boolean = false,
     /** Sturdy only survives a full-HP hit from Gen 5; earlier it blocks one-hit-KO moves only. */
     val sturdy: Boolean = false
-)
+) {
+    /** The rule behind every active effect, including those that depend on the generation. */
+    fun assumptionLabels(): List<String> = buildList {
+        stealthRock?.let { add("Stealth Rock 1/${it.denominator} max HP") }
+        if (spikesLayers > 0) add(if (grounded) "Spikes 1/${spikesDenominator(spikesLayers)} max HP" else "Spikes miss Flying types")
+        if (weather != ResidualWeather.NONE) {
+            val name = if (weather == ResidualWeather.HAIL) "Hail" else "Sandstorm"
+            add(if (weatherImmune) "$name: target is immune" else "$name 1/16 max HP")
+        }
+        when (item) {
+            ResidualItem.LEFTOVERS -> add("Leftovers heal 1/16 max HP")
+            ResidualItem.BLACK_SLUDGE -> add(if (isPoisonType) "Black Sludge heals 1/16 max HP" else "Black Sludge costs 1/8 max HP")
+            ResidualItem.NONE -> Unit
+        }
+        when (status) {
+            ResidualStatus.BURN -> add(if (generation >= 7) "Burn 1/16 max HP (Gen 7+)" else "Burn 1/8 max HP (Gen 3-6)")
+            ResidualStatus.POISON -> add("Poison 1/8 max HP")
+            ResidualStatus.TOXIC -> add("Toxic ⌊max HP/16⌋×n, n counted from $toxicCounter")
+            ResidualStatus.NONE -> Unit
+        }
+        val pinchThreshold = if (gluttony) "1/2" else "1/4"
+        when (berry) {
+            HealingBerry.SITRUS -> add("Sitrus Berry heals ${if (generation >= 4) "1/4 max HP" else "30 HP"} once at 1/2 HP")
+            HealingBerry.ORAN -> add("Oran Berry heals 10 HP once at 1/2 HP")
+            HealingBerry.PINCH_THIRD -> add("Pinch berry heals 1/3 max HP once at $pinchThreshold HP")
+            HealingBerry.PINCH_HALF -> add("Pinch berry heals 1/2 max HP once at $pinchThreshold HP")
+            HealingBerry.NONE -> Unit
+        }
+        if (focusSash) add("Focus Sash survives one hit from full HP at 1 HP")
+        if (sturdy && generation >= 5) add("Sturdy survives a hit from full HP at 1 HP")
+    }
+}
+
+private fun spikesDenominator(layers: Int): Int = when (layers) { 1 -> 8; 2 -> 6; else -> 4 }
 
 /** Rolls of a critical hit, used with probability `chanceNumerator / chanceDenominator`. */
 data class CritModel(val rolls: List<Int>, val chanceNumerator: Int, val chanceDenominator: Int)
@@ -115,6 +148,13 @@ data class KoPlan(
     val twoHitKo: ExactProbability get() = koByTurn[1]
     val threeHitKo: ExactProbability get() = koByTurn[2]
     val fourHitKo: ExactProbability get() = koByTurn[3]
+
+    /** Every turn's cumulative chance, or null when the turns do not differ. */
+    val cumulativeText: String?
+        get() = if (koByTurn.distinct().size == 1) null
+            else koByTurn.withIndex().joinToString(" · ", prefix = "KO by end of turn: ") { (i, chance) ->
+                "T${i + 1} ${chance.toPercentText()}"
+            }
 }
 
 /**
@@ -234,8 +274,6 @@ object MultiTurnKoPlanner {
 
     private fun fraction(maxHp: Int, denominator: Int): Int = (maxHp / denominator).coerceAtLeast(1)
 
-    private fun spikesDenominator(layers: Int): Int = when (layers) { 1 -> 8; 2 -> 6; else -> 4 }
-
     private fun applyEntry(currentHp: Int, maxHp: Int, config: TurnResidualConfig, trace: Trace): State {
         val hp = currentHp - entryDamage(maxHp, config)
         return eatBerry(State(hp, berryUsed = false, sashUsed = false), maxHp, config, trace)
@@ -281,8 +319,10 @@ object MultiTurnKoPlanner {
             ResidualStatus.BURN -> change(-fraction(maxHp, if (config.generation >= 7) 16 else 8))
             ResidualStatus.POISON -> change(-fraction(maxHp, 8))
             ResidualStatus.TOXIC -> {
+                // The sixteenth is floored (minimum 1) before it is multiplied: pokeemerald
+                // src/battle_util.c, ENDTURN_BAD_POISON.
                 val counter = (config.toxicCounter + turn - 1).coerceAtMost(15)
-                change(-(maxHp * counter / 16).coerceAtLeast(1))
+                change(-fraction(maxHp, 16) * counter)
             }
             ResidualStatus.NONE -> Unit
         }

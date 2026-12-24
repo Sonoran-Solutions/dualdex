@@ -12,6 +12,7 @@ import com.dualdex.calculator.*
 import com.dualdex.companion.CompanionViewModel
 import com.dualdex.pokemon.*
 import com.dualdex.tactics.KoPlannerAssumptions
+import com.dualdex.tactics.KoPlannerAttack
 import com.dualdex.tactics.TacticsRules
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collectLatest
@@ -876,7 +877,6 @@ class CalcTabScreenView(
 
         if (res.success) {
             val rangeStr = if (res.range.isNotEmpty()) "${res.minDamage} - ${res.maxDamage} HP" else "N/A"
-            val rollsStr = (res.repeatedStrike?.firstStrikeRolls ?: res.range).joinToString(", ")
             val koText = if (res.koChanceText.isNotBlank()) "\nKO Chance: ${res.koChanceText}" else ""
             val critText = if (isCrit) " [Critical Hit!]" else ""
             val fieldText = CalcLiveFieldResolver.formatAuthorizedFieldSuffix(authorised.request.field)
@@ -886,7 +886,7 @@ class CalcTabScreenView(
                     (res.repeatedStrike?.let { "${it.presentation}\n${it.assumptions.joinToString("; ")}\n" } ?: "Damage Range: $rangeStr\n") +
                     "Move: ${res.moveName} (${res.moveType} ${res.moveCategory}, ${res.movePower} Power)\n" +
                     "Defender Max HP: ${res.defenderMaxHP} HP$koText\n\n" +
-                    "${if (res.repeatedStrike != null) "First-strike rolls" else "Damage Rolls"} (16): [$rollsStr]"
+                    CalcResultPresentation.rollsLine(res)
         } else {
             resultTextView.text = if (res.error == CalcAuthorizedExecution.ECHO_FAILURE) {
                 "Damage unavailable · ${res.error}"
@@ -900,10 +900,11 @@ class CalcTabScreenView(
                 else dataPack.getSpeciesByName(defenderState.species)?.let { listOfNotNull(it.type1, it.type2) }.orEmpty()
             types.takeIf { it.isNotEmpty() }?.let { it to rules.chart }
         }
-        if (res.success && res.repeatedStrike == null && res.range.isNotEmpty() && res.maxDamage > 0 && defenderTypes != null) {
+        val attack = KoPlannerAttack.of(res, moveName, dataPack)
+        if (attack != null && defenderTypes != null) {
             val (types, chart) = defenderTypes
             koPlannerInput = KoPlannerInput(
-                attacks = listOf(KoPlannerAttack(res.moveName.ifBlank { moveName }, res.range)),
+                attacks = listOf(attack),
                 currentHp = authorised.request.defender.curHP ?: res.defenderMaxHP,
                 maxHp = res.defenderMaxHP,
                 defenderTypes = types,
@@ -918,7 +919,7 @@ class CalcTabScreenView(
             critRollsProvider = {
                 (authorize(critical = true) as? CalcRequestOutcome.Ready)
                     ?.let { ready -> CalcAuthorizedExecution.calculate(ready.verdict) { DamageCalculator.calculate(it) } }
-                    ?.takeIf { it.success && it.repeatedStrike == null }?.range
+                    ?.takeIf { it.success }?.exactRolls
             }
         }
         bindKoPlanner()

@@ -364,6 +364,7 @@ class PartyScreenView(
         viewScope = CoroutineScope(Dispatchers.Main + SupervisorJob()).also { scope ->
             scope.launch { viewModel.playerParty.collectLatest { refreshUI() } }
             scope.launch { viewModel.selectedMemberIndex.collectLatest { refreshUI() } }
+            scope.launch { viewModel.challengeSettings.collectLatest { refreshUI() } }
             scope.launch {
                 viewModel.runtimeRomTrust.collectLatest {
                     refreshUI()

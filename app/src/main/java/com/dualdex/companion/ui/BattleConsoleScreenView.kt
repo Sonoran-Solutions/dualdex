@@ -26,10 +26,13 @@ import com.dualdex.pokemon.PokemonType
 import com.dualdex.romhack.RomHackProfile
 import com.dualdex.romhack.RomCompatibilityMessages
 import com.dualdex.tactics.KoPlannerAssumptions
+import com.dualdex.tactics.KoPlannerAttack
+import com.dualdex.tactics.PublicOpponentObservation
 import com.dualdex.tactics.RevealedFoeMoveTracker
 import com.dualdex.tactics.SwitchInDangerInput
 import com.dualdex.tactics.SwitchInDangerPresenter
 import com.dualdex.tactics.TacticsRules
+import com.dualdex.tactics.TeamMatrixRequest
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collectLatest
 
@@ -1341,7 +1344,11 @@ class BattleConsoleScreenView(
         ensureMovePresentations(attacker, defender, profile, runtimeTrust, playerStages, enemyStages, hnsCalculationContext)
 
         // Observed even while the Tactics section is closed, or earlier reveals would be missed.
-        if (inBattle) revealedFoeMoves.observe(viewModel.battleSessionId, enemies) else revealedFoeMoves.reset()
+        if (inBattle) {
+            // Only the one resolved active foe can visibly use a move; doubles are not tracked.
+            val activeSlot = activeEnemyIdx.takeIf { enemyResolution.hasResolvedSlot && viewModel.hnsBattlers.value.isEmpty() }
+            revealedFoeMoves.observe(viewModel.battleSessionId, activeSlot, activeSlot?.let(enemies::getOrNull))
+        } else revealedFoeMoves.reset()
         if (!inBattle) foeTeamTracker.reset()
         if (!inBattle || attacker == null) {
             tacticsFoe = null
@@ -2090,11 +2097,14 @@ class BattleConsoleScreenView(
             tacticsPanel.bindKoPlan(foe?.second?.let { koPlannerInput(it, TacticsRules.of(profile, pack, settings)) })
         }
         if (tacticsPanel.isShowing(BattleTacticsPanelView.Tab.TEAM_TYPES)) {
-            tacticsPanel.bindTeamTypes(teamTypeMatrix(viewModel.playerParty.value, TacticsRules.of(profile, pack, settings)))
+            tacticsPanel.bindTeamTypes(TeamMatrixRequest(viewModel.playerParty.value, profile, pack, settings, healthyOnly = true))
         }
         if (!tacticsPanel.isShowing(BattleTacticsPanelView.Tab.SWITCH_INS)) return
         val scope = viewScope
-        if (foe == null || scope == null) {
+        val observation = foe?.let { (slot, mon) ->
+            PublicOpponentObservation.of(mon, viewModel.enemyStatStages.value, revealedFoeMoves.revealedMoves(slot))
+        }
+        if (observation == null || scope == null) {
             switchInDangerPresenter.cancel()
             tacticsPanel.bindSwitchIns(null, pack.generation, "Available when one active foe is identified.")
             return
@@ -2102,9 +2112,7 @@ class BattleConsoleScreenView(
         switchInDangerPresenter.request(scope, SwitchInDangerInput(
             party = viewModel.playerParty.value,
             activeSlot = viewModel.activePlayerBattlerIndex.value,
-            foe = foe.second,
-            revealedMoveIds = revealedFoeMoves.revealedMoves(foe.first),
-            foeStages = viewModel.enemyStatStages.value,
+            foe = observation,
             profile = profile,
             pack = pack,
             trust = viewModel.runtimeRomTrust.value,
@@ -2123,20 +2131,17 @@ class BattleConsoleScreenView(
     /** Uses the same authorized rolls as the move tiles; moves without exact rolls are left out. */
     private fun koPlannerInput(foe: ParsedPokemon, rules: TacticsRules?): KoPlannerInput? {
         val types = rules?.typesOf(foe)?.ifEmpty { null } ?: return null
-        val moves = lastCachedMoves.filterNotNull().filter {
-            it.damageConfidence != DamageConfidence.UNAVAILABLE && it.repeatedStrike == null && it.maxDamage > 0 &&
-                it.damageRange.isNotEmpty()
-        }
+        val moves = lastCachedMoves.filterNotNull().mapNotNull { move -> KoPlannerAttack.of(move, rules.pack)?.let { move to it } }
         if (moves.isEmpty()) return null
         return KoPlannerInput(
-            attacks = moves.map { KoPlannerAttack(it.name, it.damageRange) },
+            attacks = moves.map { it.second },
             currentHp = foe.currentHp,
             maxHp = foe.maxHp,
             defenderTypes = types,
             generation = rules.chart.generation,
             rockEffectiveness = rules.chart.effectiveness(PokemonType.ROCK, types),
             visibleStatus = KoPlannerAssumptions.visibleStatus(StatusConditionDecoder.decode(foe.statusCondition)),
-            rollsAreEstimated = moves.any { it.damageConfidence != DamageConfidence.VERIFIED }
+            rollsAreEstimated = moves.any { it.first.damageConfidence != DamageConfidence.VERIFIED }
         )
     }
 

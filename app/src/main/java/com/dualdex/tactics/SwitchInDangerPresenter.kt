@@ -2,9 +2,10 @@ package com.dualdex.tactics
 
 import com.dualdex.battle.BattleDamageCalculator
 import com.dualdex.battle.BattlePresence
-import com.dualdex.battle.MoveEffectiveness
 import com.dualdex.battle.SpeedComparison
 import com.dualdex.battle.StatStages
+import com.dualdex.battle.StatusCondition
+import com.dualdex.battle.StatusConditionDecoder
 import com.dualdex.calculator.CalcAuthorizedExecution
 import com.dualdex.calculator.CalcCapabilityPolicy
 import com.dualdex.calculator.CalcFieldInput
@@ -30,43 +31,80 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/**
+ * Everything the switch-in tools may know about the active foe, all of it visible on the battle
+ * screen. Built once from the live read, which goes no further: a hidden item, ability, IV, EV, or
+ * unrevealed move can therefore neither reach a report nor invalidate a cached one.
+ */
+data class PublicOpponentObservation(
+    val pid: Long,
+    /** ROM species id. Typing follows from it under the active [TacticsRules]. */
+    val species: Int,
+    val level: Int,
+    /** HP left in [HP_BAR_STEPS] steps, rounded up. Exact HP would expose the hidden HP investment. */
+    val hpBarSteps: Int,
+    /** The status icon only, without the hidden sleep or Toxic counters. */
+    val status: StatusCondition,
+    val stages: StatStages?,
+    val revealedMoveIds: Set<Int>
+) {
+    /** Null when types are randomized or the foe's species is not known for this ROM. */
+    fun knownFoe(rules: TacticsRules): KnownFoe? {
+        val info = rules.pack.getSpeciesByRomSpeciesId(species) ?: return null
+        val types = rules.typesOf(species).ifEmpty { return null }
+        val maxHp = SwitchInDangerAnalyzer.assumedMaxHp(info.baseHP, level) ?: return null
+        val speed = SwitchInDangerAnalyzer.assumedStat(info.baseSpe, level)?.let {
+            SpeedComparison.calculate(
+                playerBaseSpeed = 1,
+                enemyBaseSpeed = it,
+                enemyStages = stages,
+                enemyParalyzed = status == StatusCondition.PARALYSIS
+            ).enemyEffectiveSpeed
+        }
+        return KnownFoe(
+            species = info,
+            types = types,
+            level = level,
+            currentHp = ceilDiv(maxHp * hpBarSteps, HP_BAR_STEPS),
+            revealedMoves = revealedMoveIds.mapNotNull(rules::move),
+            speed = speed,
+            stages = stages
+        )
+    }
+
+    companion object {
+        /** Width of the in-game HP bar in pixels. */
+        const val HP_BAR_STEPS = 48
+
+        /** Null when there is no conscious, readable foe to observe. */
+        fun of(foe: ParsedPokemon, stages: StatStages?, revealedMoveIds: Set<Int>): PublicOpponentObservation? {
+            if (!foe.isValid || foe.isEmpty || foe.currentHp <= 0 || foe.maxHp <= 0) return null
+            return PublicOpponentObservation(
+                pid = foe.pid,
+                species = foe.species,
+                level = foe.level,
+                hpBarSteps = ceilDiv(foe.currentHp.coerceAtMost(foe.maxHp) * HP_BAR_STEPS, foe.maxHp),
+                status = StatusConditionDecoder.decode(foe.statusCondition),
+                stages = stages,
+                revealedMoveIds = revealedMoveIds
+            )
+        }
+
+        private fun ceilDiv(numerator: Int, denominator: Int): Int = (numerator + denominator - 1) / denominator
+    }
+}
+
 /** One frame of live single-battle state. Equality is the cache key. */
 data class SwitchInDangerInput(
     val party: List<ParsedPokemon>,
     val activeSlot: Int,
-    /** The raw live read. Only [knownFoe] may look at it. */
-    val foe: ParsedPokemon,
-    val revealedMoveIds: Set<Int>,
-    val foeStages: StatStages?,
+    val foe: PublicOpponentObservation,
     val profile: RomHackProfile,
     val pack: GameDataPack,
     val trust: RuntimeRomTrust,
     val challengeSettings: HnsChallengeSettingsSnapshot?,
     val hazards: SwitchInHazards = SwitchInHazards()
-) {
-    /** Null when types are randomized or the foe's species is not known for this ROM. */
-    fun knownFoe(rules: TacticsRules): KnownFoe? {
-        if (!foe.isValid || foe.isEmpty || foe.currentHp <= 0) return null
-        val species = pack.getSpeciesByRomSpeciesId(foe.species) ?: return null
-        val types = rules.typesOf(foe).ifEmpty { return null }
-        // Same effective Speed the battle screen's speed banner already shows.
-        val speed = if (foe.speed <= 0) null else SpeedComparison.calculate(
-            playerBaseSpeed = 1,
-            enemyBaseSpeed = foe.speed,
-            enemyStages = foeStages,
-            enemyParalyzed = (foe.statusCondition and (1L shl 6)) != 0L
-        ).enemyEffectiveSpeed
-        return KnownFoe(
-            species = species,
-            types = types,
-            level = foe.level,
-            currentHp = foe.currentHp,
-            revealedMoves = revealedMoveIds.mapNotNull(rules::move),
-            speed = speed,
-            stages = foeStages
-        )
-    }
-}
+)
 
 /**
  * [SwitchInDamageEvaluator] over the authorized calculator boundary. The foe is sent as a declared
@@ -155,7 +193,7 @@ class SwitchInDangerPresenter(
 
     fun evaluate(input: SwitchInDangerInput): SwitchInReport? {
         val rules = TacticsRules.of(input.profile, input.pack, input.challengeSettings) ?: return null
-        val foe = input.knownFoe(rules) ?: return null
+        val foe = input.foe.knownFoe(rules) ?: return null
         return SwitchInDangerAnalyzer.analyze(
             input.party, input.activeSlot, foe, rules, input.hazards, CalculatorSwitchInEvaluator(input, foe, calculator)
         )

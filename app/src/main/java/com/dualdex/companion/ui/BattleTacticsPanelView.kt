@@ -8,16 +8,15 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import com.dualdex.pokemon.PokemonType
 import com.dualdex.tactics.CritModel
-import com.dualdex.tactics.KoPlanOutcome
 import com.dualdex.tactics.KoPlannerAssumptions
-import com.dualdex.tactics.MultiTurnKoPlanner
+import com.dualdex.tactics.KoPlannerAttack
 import com.dualdex.tactics.ResidualStatus
 import com.dualdex.tactics.ResidualWeather
 import com.dualdex.tactics.SwitchInAssessment
 import com.dualdex.tactics.SwitchInHazards
 import com.dualdex.tactics.SwitchInReport
 import com.dualdex.tactics.SwitchInTier
-import com.dualdex.tactics.TeamTypeMatrix
+import com.dualdex.tactics.TeamMatrixRequest
 
 /**
  * Collapsible inline section: one 48dp header row, and nothing else until it is opened. Rendered in
@@ -103,8 +102,6 @@ private fun TextView.bindChip(label: String, active: Boolean, description: Strin
     }
 }
 
-data class KoPlannerAttack(val name: String, val rolls: List<Int>)
-
 data class KoPlannerInput(
     val attacks: List<KoPlannerAttack>,
     val currentHp: Int,
@@ -185,22 +182,22 @@ internal class KoPlannerView(
         bindChips(input, config.status, critDenominator)
         showLines(input.attacks.map { attack ->
             val crit = if (critDenominator != null && crits != null) CritModel(crits, 1, critDenominator) else null
-            when (val outcome = MultiTurnKoPlanner.plan(attack.rolls, input.currentHp, input.maxHp, config, crit)) {
-                is KoPlanOutcome.Planned -> "${attack.name}: ${outcome.plan.summary}"
-                is KoPlanOutcome.Refused -> "${attack.name}: no plan (${outcome.reason})"
-            }
+            attack.describe(input.currentHp, input.maxHp, config, crit)
         }.ifEmpty { listOf("No exact damage rolls are available for this matchup.") })
-        footnote.visibility = View.VISIBLE
+        // The odds text would describe nothing if every attack is single-turn only.
+        footnote.visibility = if (input.attacks.any { it.repeatable }) View.VISIBLE else View.GONE
         footnote.setTextIfChanged(buildString {
             if (input.rollsAreEstimated) append("The damage rolls are calculator estimates. ")
-            append("Exact odds from ${input.currentHp}/${input.maxHp} HP if the same move hits every turn. ")
+            append("Exact odds from ${input.currentHp}/${input.maxHp} HP if the same move hits every turn, residual effects included. ")
             append(when {
                 input.rollsAreCritical -> "Every hit is critical."
                 critDenominator == null -> "Critical hits are ignored."
                 crits == null -> "Critical rolls are unavailable, so critical hits are ignored."
                 else -> "Includes a 1/$critDenominator critical-hit chance."
             })
-            if (config.status == ResidualStatus.TOXIC) append(" Toxic is counted from its first turn.")
+            append(" Side effects of the move are not applied.")
+            val rules = config.assumptionLabels()
+            if (rules.isNotEmpty()) append("\nAssumes: ${rules.joinToString("; ")}.")
         })
     }
 
@@ -379,5 +376,5 @@ internal class BattleTacticsPanelView(context: Context, private val onRefreshReq
         switchIns.bind(report, emptyText)
     }
 
-    fun bindTeamTypes(matrix: TeamTypeMatrix?) = teamTypes.bind(matrix)
+    fun bindTeamTypes(request: TeamMatrixRequest) = teamTypes.bind(request)
 }

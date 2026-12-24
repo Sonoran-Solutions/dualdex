@@ -3,16 +3,18 @@ package com.dualdex.tactics
 import com.dualdex.pokemon.Gen3VanillaDataPack
 import com.dualdex.pokemon.MoveCategory
 import com.dualdex.pokemon.MoveInfo
+import com.dualdex.pokemon.ParsedPokemon
 import com.dualdex.pokemon.PokemonType
 import com.dualdex.pokemon.PokemonType.*
 import com.dualdex.pokemon.hns.HeartAndSoul205DataPack
-import com.dualdex.pokemon.hns.HnsChallengeField
 import com.dualdex.pokemon.hns.HnsChallengeSettingsSnapshot
 import com.dualdex.romhack.RomHackProfile
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -32,7 +34,7 @@ class TeamTypeMatrixAnalyzerTest {
     private fun TeamTypeMatrix.taking(type: PokemonType) = defense.single { it.type == type }
 
     private fun multiplier(ability: String?, attack: PokemonType, vararg types: PokemonType, chart: TacticsTypeChart = gen6): Double =
-        matrix(chart, member(*types, ability = ability)).taking(attack).taken.single().second
+        DefensiveAbilities.apply(ability, attack, chart.effectiveness(attack, types.toList()), chart.generation)
 
     @Test
     fun `charts match their generation`() {
@@ -82,9 +84,17 @@ class TeamTypeMatrixAnalyzerTest {
         assertEquals(1.0, multiplier("Filter", WATER, STEEL), 0.0)
         assertEquals(0.0, multiplier("Dry Skin", WATER, GRASS), 0.0)
         assertEquals(1.25, multiplier("Dry Skin", FIRE, POISON), 0.0)
-        // In-between multipliers stay in the nearest honest column.
-        assertEquals(1, matrix(gen6, member(POISON, ability = "Dry Skin")).taking(FIRE).weak2x)
-        assertEquals(1, matrix(gen6, member(GROUND, ROCK, ability = "Solid Rock")).taking(WATER).weak2x)
+    }
+
+    @Test
+    fun `a declared ability is a labelled assumption and never hides a weakness`() {
+        val row = matrix(gen6, member(GHOST, POISON, ability = "Levitate", name = "Gastly"), member(FIRE)).taking(GROUND)
+        assertEquals(listOf("Gastly" to 2.0, "Mon" to 2.0), row.taken)
+        assertEquals(2 to 0, row.weak to row.immune)
+        assertEquals(listOf(AbilityAssumption("Gastly", "Levitate", 0.0)), row.abilityAssumptions)
+        assertTrue("Team gap: 2 weak to Ground, 0 resists" in
+            matrix(gen6, member(GHOST, POISON, ability = "Levitate"), member(FIRE)).gapMessages)
+        assertTrue(matrix(gen6, member(GHOST, POISON, ability = "Levitate")).taking(FIRE).abilityAssumptions.isEmpty())
     }
 
     @Test
@@ -97,16 +107,16 @@ class TeamTypeMatrixAnalyzerTest {
 
     @Test
     fun `Wonder Guard only takes super effective hits`() {
-        val row = matrix(gen3, member(BUG, GHOST, ability = "Wonder Guard"))
-        assertEquals(setOf(FIRE, FLYING, ROCK, GHOST, DARK), row.defense.filter { it.weak == 1 }.map { it.type }.toSet())
-        assertEquals(12, row.defense.count { it.immune == 1 })
+        val taken = gen3.types.associateWith { multiplier("Wonder Guard", it, BUG, GHOST, chart = gen3) }
+        assertEquals(setOf(FIRE, FLYING, ROCK, GHOST, DARK), taken.filterValues { it > 1.0 }.keys)
+        assertEquals(12, taken.values.count { it == 0.0 })
     }
 
     @Test
     fun `an unknown ability is never assumed`() {
         assertEquals(2.0, multiplier(null, GROUND, POISON), 0.0)
         // Vanilla tables declare no abilities, so Gastly's Levitate stays unclaimed.
-        assertNull(gen3Rules.abilityOf(mon(92)))
+        assertNull(gen3Rules.declaredAbilityOf(mon(92)))
     }
 
     @Test
@@ -141,22 +151,70 @@ class TeamTypeMatrixAnalyzerTest {
 
     @Test
     fun `party adapter skips eggs and refuses a partly unknown team`() {
-        val team = gen3Rules.teamOf(listOf(mon(6, moves = listOf(53)), mon(3, isEgg = true), mon(0, isEmpty = true), mon(9, currentHp = 0)))!!
+        val team = gen3Rules.teamOf(listOf(mon(6, moves = listOf(53)), mon(3, isEgg = true), mon(0, isEmpty = true), mon(9, currentHp = 0)), healthyOnly = false)!!
         assertEquals(listOf("Mon6", "Mon9"), team.map { it.name })
         assertEquals(listOf(FIRE, FLYING), team[0].types)
         assertEquals(listOf("Flamethrower"), team[0].moves.map { it.name })
-        assertNull(gen3Rules.teamOf(listOf(mon(6), mon(9999))))
-        assertNull(gen3Rules.teamOf(emptyList()))
+        assertNull(gen3Rules.teamOf(listOf(mon(6), mon(9999)), healthyOnly = false))
+        assertNull(gen3Rules.teamOf(emptyList(), healthyOnly = false))
+    }
+
+    private fun request(party: List<ParsedPokemon>, healthyOnly: Boolean) =
+        TeamMatrixRequest(party, RomHackProfile.DEFAULT_FIRERED, Gen3VanillaDataPack, null, healthyOnly)
+
+    @Test
+    fun `a fainted teammate covers the full roster but not the live team`() {
+        val party = listOf(mon(9), mon(134), mon(50, currentHp = 0)) // Blastoise, Vaporeon, fainted Diglett
+        val gap = "Team gap: 2 weak to Electric, 0 resists"
+        val live = TeamMatrixCache().get(request(party, healthyOnly = true)) as TeamMatrixOutcome.Ready
+        assertEquals(2, live.matrix.teamSize)
+        assertTrue(gap in live.matrix.gapMessages)
+        assertEquals("Live (healthy): 2 of 3 Pokémon", live.scope)
+        val roster = TeamMatrixCache().get(request(party, healthyOnly = false)) as TeamMatrixOutcome.Ready
+        assertFalse(gap in roster.matrix.gapMessages)
+        assertEquals("Full roster: 3 Pokémon", roster.scope)
+    }
+
+    @Test
+    fun `an all fainted party has no healthy coverage`() {
+        val party = listOf(mon(9, currentHp = 0), mon(50, currentHp = 0))
+        assertEquals(TeamMatrixOutcome.Unavailable("Every Pokémon has fainted, so there is no healthy type coverage."),
+            TeamMatrixCache().get(request(party, healthyOnly = true)))
+        assertTrue(TeamMatrixCache().get(request(party, healthyOnly = false)) is TeamMatrixOutcome.Ready)
+        assertTrue(TeamMatrixCache().get(request(emptyList(), healthyOnly = true)) is TeamMatrixOutcome.Unavailable)
+    }
+
+    @Test
+    fun `the matrix is reused until a challenge rule changes`() {
+        val cache = TeamMatrixCache()
+        fun get(settings: HnsChallengeSettingsSnapshot?) =
+            cache.get(TeamMatrixRequest(listOf(mon(36)), hnsProfile, HeartAndSoul205DataPack, settings, healthyOnly = true))
+        fun TeamMatrixOutcome.typeCount() = (this as TeamMatrixOutcome.Ready).matrix.defense.size
+
+        val withFairy = get(HnsChallengeSettingsSnapshot(txModeFairyTypes = setting(1)))
+        assertEquals(18, withFairy.typeCount())
+        assertSame(withFairy, get(HnsChallengeSettingsSnapshot(txModeFairyTypes = setting(1)))) // steady 10 Hz poll
+        assertEquals(17, get(HnsChallengeSettingsSnapshot(txModeFairyTypes = setting(0))).typeCount())
+        assertTrue(get(HnsChallengeSettingsSnapshot(txRandomType = setting(1))) is TeamMatrixOutcome.Unavailable)
+        val split = get(HnsChallengeSettingsSnapshot(optionStyle = setting(0)))
+        assertNotSame(split, get(HnsChallengeSettingsSnapshot(optionStyle = setting(1))))
+    }
+
+    @Test
+    fun `H and S option style picks the move category`() {
+        fun category(raw: Int, move: Int) = hnsRules(HnsChallengeSettingsSnapshot(optionStyle = setting(raw)))!!.move(move)!!.category
+        assertEquals(MoveCategory.PHYSICAL, category(0, 9)) // Thunder Punch
+        assertEquals(MoveCategory.SPECIAL, category(1, 9))
+        assertEquals(MoveCategory.STATUS, category(1, 92)) // Toxic
+        assertEquals(setOf(MoveCategory.PHYSICAL, MoveCategory.SPECIAL),
+            hnsRules(null)!!.run { categoriesOf(move(9)!!) }.toSet())
     }
 
     @Test
     fun `observed H and S settings replace the default chart`() {
-        val profile = RomHackProfile.DEFAULT_FIRERED.copy(
-            id = "pokemon_heart_and_soul", engine = "pokeemerald-expansion", gameDataPackId = "hns_2_0_5", hasPhysSpecSplit = true
-        )
-        fun rules(settings: HnsChallengeSettingsSnapshot?) = TacticsRules.of(profile, HeartAndSoul205DataPack, settings)
-        val off = HnsChallengeField(observed = true, raw = 0)
-        val on = HnsChallengeField(observed = true, raw = 1)
+        fun rules(settings: HnsChallengeSettingsSnapshot?) = hnsRules(settings)
+        val off = setting(0)
+        val on = setting(1)
         val clefable = mon(36)
 
         assertEquals(18, rules(null)!!.chart.types.size)
@@ -166,7 +224,7 @@ class TeamTypeMatrixAnalyzerTest {
         assertEquals(listOf(FAIRY), rules(HnsChallengeSettingsSnapshot(txModeFairyTypes = on))!!.typesOf(clefable))
         assertNull(rules(HnsChallengeSettingsSnapshot(txRandomType = on)))
         assertNull(rules(HnsChallengeSettingsSnapshot(txRandomTypeEffectiveness = on)))
-        assertNotNull(rules(null)!!.abilityOf(clefable))
-        assertNull(rules(HnsChallengeSettingsSnapshot(txRandomAbilities = on))!!.abilityOf(clefable))
+        assertNotNull(rules(null)!!.declaredAbilityOf(clefable))
+        assertNull(rules(HnsChallengeSettingsSnapshot(txRandomAbilities = on))!!.declaredAbilityOf(clefable))
     }
 }

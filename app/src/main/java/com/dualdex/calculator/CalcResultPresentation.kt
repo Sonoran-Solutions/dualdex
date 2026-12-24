@@ -48,6 +48,17 @@ data class CalcResultPresentation(
          */
         const val ASSUMED_INPUTS_NOTE: String = "assumed inputs, not read from the game"
 
+        /** The Calc screen's roll list, labelled with the number of rolls it really holds. */
+        fun rollsLine(response: DamageCalculationResponse): String {
+            fun list(label: String, rolls: List<Int>) = "$label (${rolls.size}): [${rolls.joinToString(", ")}]"
+            return when {
+                response.repeatedStrike != null -> list("First-strike rolls", response.repeatedStrike.firstStrikeRolls)
+                response.exactRolls.isNotEmpty() -> list("Damage Rolls", response.exactRolls)
+                response.range.isNotEmpty() -> "Damage Rolls: only the total is known, ${response.range.first()} to ${response.range.last()}"
+                else -> "Damage Rolls: N/A"
+            }
+        }
+
         /**
          * The headline for a verdict, including the build's identity and scope when verified and the
          * full reason list when it is not.

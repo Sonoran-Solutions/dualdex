@@ -1,6 +1,5 @@
 package com.dualdex.tactics
 
-import com.dualdex.battle.MoveEffectiveness
 import com.dualdex.battle.SpeedComparison
 import com.dualdex.battle.StatStages
 import com.dualdex.battle.SwitchAdvisor
@@ -26,10 +25,11 @@ data class KnownFoe(
     val species: SpeciesInfo,
     val types: List<PokemonType>,
     val level: Int,
+    /** Assumed HP left: the visible HP bar applied to the assumed spread's max HP. */
     val currentHp: Int,
     /** Only moves the foe has been seen using this battle. */
     val revealedMoves: List<MoveInfo> = emptyList(),
-    /** Effective Speed when it is known, otherwise null: no speed claim is then made. */
+    /** Assumed effective Speed (see [SwitchInDangerAnalyzer.ASSUMPTIONS]), or null: no speed claim is then made. */
     val speed: Int? = null,
     /** Visible stat stages; null means they were not read. */
     val stages: StatStages? = null
@@ -73,7 +73,9 @@ data class SwitchInReport(
 object SwitchInDangerAnalyzer {
     const val NO_MOVES_BASIS = "STAB estimate · no foe moves revealed"
     const val NO_ATTACKS_BASIS = "STAB estimate · no attacking foe moves revealed"
-    const val ASSUMPTIONS = "Assumes a foe with 31 IVs, no EVs, and no item or ability; max roll, no crit"
+    const val ASSUMPTIONS = "Assumes a foe with 31 IVs, no EVs, a neutral nature, and no item or ability; max roll, no crit. " +
+        "Your team's abilities are not assumed either, because they can be changed or suppressed. " +
+        "Weather and field effects are not applied."
 
     /** Stand-in power for an unseen STAB move (Surf / Thunderbolt class). */
     private const val STAB_BASELINE_POWER = 90
@@ -105,7 +107,9 @@ object SwitchInDangerAnalyzer {
                 .thenBy { it.worstPercentOfCurrentHp ?: Int.MAX_VALUE }
                 .thenBy { it.slot }
         )
-        return SwitchInReport(basis, ASSUMPTIONS, assessments)
+        val assumptions = if (!rules.categoryRuleUnread) ASSUMPTIONS
+            else "$ASSUMPTIONS The physical/special setting was not read, so the worse side counts."
+        return SwitchInReport(basis, assumptions, assessments)
     }
 
     private fun assess(
@@ -123,59 +127,69 @@ object SwitchInDangerAnalyzer {
         if (types.isEmpty()) {
             return SwitchInAssessment(slot, name, null, null, null, false, null, "Typing unknown for this ROM")
         }
-        val ability = rules.abilityOf(mon)
-        fun taken(type: PokemonType): Double =
-            DefensiveAbilities.apply(ability, type, rules.chart.effectiveness(type, types), rules.chart.generation)
+        // Type chart only: a declared ability is no proof of the effective one, so it never lowers a threat.
+        fun taken(type: PokemonType): Double = rules.chart.effectiveness(type, types)
+        fun estimate(type: PokemonType, categories: List<MoveCategory>, power: Int, move: MoveInfo?): Int? {
+            val sides = categories.map { side ->
+                estimateMaxDamage(power, foeAttack(foe, side, move), benchDefense(mon, side), foe.level,
+                    type in foe.types, taken(type), move, rules.chart.generation)
+            }
+            return if (sides.isEmpty() || sides.any { it == null }) null else sides.maxOf { it!! }
+        }
 
         val threats = ArrayList<Threat>()
         val unmodelled = ArrayList<String>()
         for (move in attacks) {
+            // Before any immunity: the listed type or power of these moves is not the real one.
+            if (!TacticsMoveTraits.isBounded(move, rules.pack)) {
+                unmodelled += move.name
+                continue
+            }
             val multiplier = taken(move.type)
-            val hit = if (multiplier == 0.0) null else evaluator?.foeHitsBench(slot, move)
+            // A zero the type chart does not explain would rest on an unverified ability.
+            val hit = if (multiplier == 0.0) null else evaluator?.foeHitsBench(slot, move)?.takeIf { it.maxDamage > 0 }
             val damage = when {
                 multiplier == 0.0 -> 0
                 hit != null -> hit.maxDamage
-                else -> estimateMaxDamage(move.power, move, foeAttack(foe, move.category), benchDefense(mon, move.category),
-                    foe.level, move.type in foe.types, multiplier)
+                else -> estimate(move.type, rules.categoriesOf(move), move.power, move)
             }
             if (damage == null) unmodelled += move.name
             else threats += Threat(move.name, damage, multiplier, hit != null)
         }
         if (attacks.isEmpty()) {
             for (type in foe.types) {
-                val multiplier = taken(type)
-                // Without the physical/special split the type decides the category; with it, take the worse side.
-                val categories = if (rules.pack.hasPhysicalSpecialSplit) listOf(MoveCategory.PHYSICAL, MoveCategory.SPECIAL)
-                    else listOf(MoveEffectiveness.categoryForType(type))
-                val damage = categories.map {
-                    estimateMaxDamage(STAB_BASELINE_POWER, null, foeAttack(foe, it), benchDefense(mon, it), foe.level, true, multiplier)
-                }.let { sides -> if (sides.any { it == null }) null else sides.maxOf { it!! } }
+                val damage = estimate(type, rules.categoriesOf(type), STAB_BASELINE_POWER, move = null)
                 if (damage == null) unmodelled += "${type.displayName} STAB"
-                else threats += Threat("${type.displayName} STAB", damage, multiplier, false)
+                else threats += Threat("${type.displayName} STAB", damage, taken(type), false)
             }
         }
 
-        val hazardDamage = hazardDamage(mon, types, ability, rules, hazards)
-        val revenge = if (mon.currentHp > hazardDamage) revengeKo(slot, mon, types, foe, rules, evaluator) else null
+        val hazardDamage = hazardDamage(mon, types, rules, hazards)
+        val hpAfterEntry = mon.currentHp - hazardDamage
+        val revenge = if (hpAfterEntry > 0) revengeKo(slot, mon, types, foe, rules, evaluator) else null
         val worst = threats.maxWithOrNull(compareBy<Threat> { it.maxDamage }.thenBy { it.multiplier })
-        val cost = hazardDamage.toLong() + (worst?.maxDamage ?: 0)
-        val percent = (cost * 100 / mon.currentHp).toInt()
+        val worstDamage = (worst?.maxDamage ?: 0).toLong()
+        val percent = ((hazardDamage + worstDamage) * 100 / mon.currentHp).toInt()
         val knownResisted = threats.all { it.multiplier < 1.0 }
         // An incomplete moveset may still hide the foe's own-type attacks, whose types are public.
         val stabWeak = !movesetComplete && foe.types.any { taken(it) > 1.0 }
         val bounded = when {
-            percent >= 100 -> SwitchInTier.DANGER_OHKO
-            percent >= 50 -> SwitchInTier.RISKY_2HKO
+            // Entry damage is paid once, so it lowers the HP both hits work on.
+            worstDamage >= hpAfterEntry -> SwitchInTier.DANGER_OHKO
+            2 * worstDamage >= hpAfterEntry -> SwitchInTier.RISKY_2HKO
             // Below here a threat of unknown size could still be the worst one.
             unmodelled.isNotEmpty() || worst == null -> null
             percent < 30 && knownResisted && !stabWeak -> SwitchInTier.SAFE_WALL
             else -> SwitchInTier.PIVOT_OK
         }
-        val note = when {
-            mon.currentHp <= hazardDamage -> "Faints to entry hazards"
-            unmodelled.isNotEmpty() -> "Damage unknown: ${unmodelled.joinToString(", ")}"
-            else -> null
-        }
+        val note = listOfNotNull(
+            when {
+                hpAfterEntry <= 0 -> "Faints to entry hazards"
+                unmodelled.isNotEmpty() -> "Damage unknown: ${unmodelled.joinToString(", ")}"
+                else -> null
+            },
+            withheldImmunity(mon, types, attacks, foe, rules, hazards)
+        ).joinToString(" · ").ifEmpty { null }
         return SwitchInAssessment(
             slot = slot,
             name = name,
@@ -188,8 +202,22 @@ object SwitchInDangerAnalyzer {
         )
     }
 
+    /** Names a declared ability that would block a threat here, so the player can judge it themselves. */
+    private fun withheldImmunity(
+        mon: ParsedPokemon, types: List<PokemonType>, attacks: List<MoveInfo>, foe: KnownFoe, rules: TacticsRules, hazards: SwitchInHazards
+    ): String? {
+        val ability = rules.declaredAbilityOf(mon) ?: return null
+        val incoming = attacks.map { it.type }.ifEmpty { foe.types } +
+            listOfNotNull(PokemonType.GROUND.takeIf { hazards.spikesLayers > 0 })
+        val blocks = incoming.any { type ->
+            val multiplier = rules.chart.effectiveness(type, types)
+            multiplier > 0.0 && DefensiveAbilities.apply(ability, type, multiplier, rules.chart.generation) == 0.0
+        }
+        return if (blocks) "$ability not assumed (unverified live)" else null
+    }
+
     private fun hazardDamage(
-        mon: ParsedPokemon, types: List<PokemonType>, ability: String?, rules: TacticsRules, hazards: SwitchInHazards
+        mon: ParsedPokemon, types: List<PokemonType>, rules: TacticsRules, hazards: SwitchInHazards
     ): Int = MultiTurnKoPlanner.entryDamage(
         mon.maxHp,
         TurnResidualConfig(
@@ -197,12 +225,9 @@ object SwitchInDangerAnalyzer {
             stealthRock = if (!hazards.stealthRock) null
                 else StealthRockDamage.forEffectiveness(rules.chart.effectiveness(PokemonType.ROCK, types)),
             spikesLayers = hazards.spikesLayers.coerceIn(0, 3),
-            grounded = isGrounded(types, ability)
+            grounded = PokemonType.FLYING !in types
         )
     )
-
-    internal fun isGrounded(types: List<PokemonType>, ability: String?): Boolean =
-        PokemonType.FLYING !in types && !ability.equals("Levitate", ignoreCase = true)
 
     private fun revengeKo(
         slot: Int, mon: ParsedPokemon, types: List<PokemonType>, foe: KnownFoe, rules: TacticsRules,
@@ -218,43 +243,59 @@ object SwitchInDangerAnalyzer {
         return mon.moves.indices.mapNotNull { i ->
             if ((mon.pp.getOrNull(i) ?: 0) <= 0) return@mapNotNull null
             val move = mon.moves[i].takeIf { it > 0 }?.let(rules::move) ?: return@mapNotNull null
-            if (move.category == MoveCategory.STATUS) return@mapNotNull null
+            if (move.category == MoveCategory.STATUS || !TacticsMoveTraits.isBounded(move, rules.pack)) return@mapNotNull null
             val multiplier = rules.chart.effectiveness(move.type, foe.types)
-            // The low roll has to be enough: a badge is a plan the player will act on.
+            // The low roll on the weaker side has to be enough: a badge is a plan the player will act on.
             val low = evaluator?.benchHitsFoe(slot, move)?.minDamage
-                ?: estimateMaxDamage(move.power, move, benchAttack(mon, move.category), foeDefense(foe, move.category),
-                    mon.level, move.type in types, multiplier)?.let { it * 85 / 100 }
-                ?: return@mapNotNull null
+                ?: rules.categoriesOf(move).map { side ->
+                    estimateMaxDamage(move.power, benchAttack(mon, side), foeDefense(foe, side), mon.level,
+                        move.type in types, multiplier, move, rules.chart.generation) ?: return@mapNotNull null
+                }.min() * 85 / 100
             when {
                 low <= 0 -> null
                 low >= foe.currentHp -> RevengeKo(move.name, 1)
-                low * 2L >= foe.currentHp -> RevengeKo(move.name, 2)
+                low * 2L >= foe.currentHp && TacticsMoveTraits.isRepeatable(move.name, move.id, rules.pack) -> RevengeKo(move.name, 2)
                 else -> null
             }
         }.minByOrNull { it.hits }
     }
 
     /**
-     * Standard damage formula at the top roll. Null when a stat is unknown or the move's damage does
-     * not come from its listed power.
+     * Standard damage formula at the top roll, over every hit of a fixed multi-hit [move] (null for a
+     * stand-in attack). Null when a stat is unknown.
      */
     private fun estimateMaxDamage(
-        power: Int, move: MoveInfo?, attack: Double?, defense: Double?, level: Int, stab: Boolean, multiplier: Double
+        power: Int, attack: Double?, defense: Double?, level: Int, stab: Boolean, multiplier: Double,
+        move: MoveInfo?, generation: Int
     ): Int? {
         if (multiplier == 0.0) return 0
         if (attack == null || defense == null || level <= 0) return null
-        // Power 0 or 1 is the ROM tables' marker for variable, fixed, and one-hit-KO damage.
-        if (power <= 1 || (move != null && TeamTypeMatrixAnalyzer.isTypelessDamage(move))) return null
         val base = (2 * level / 5 + 2) * power * attack / defense / 50 + 2
-        return (base * (if (stab) 1.5 else 1.0) * multiplier).toInt().coerceAtLeast(1)
+        val critical = if (move == null || !TacticsMoveTraits.alwaysCritical(move)) 1.0 else if (generation >= 6) 1.5 else 2.0
+        val perHit = (base * critical * (if (stab) 1.5 else 1.0) * multiplier).toInt().coerceAtLeast(1)
+        return perHit * (move?.let(TacticsMoveTraits::hitCount) ?: 1)
+    }
+
+    /** A foe stat under the declared spread: 31 IVs, no EVs, neutral nature. Null for an unknown base. */
+    internal fun assumedStat(base: Int, level: Int): Int? = if (base <= 0) null else (2 * base + 31) * level / 100 + 5
+
+    /** Max HP under the same spread. A base of 1 is Shedinja, whose HP never grows. */
+    internal fun assumedMaxHp(base: Int, level: Int): Int? = when {
+        base <= 0 -> null
+        base == 1 -> 1
+        else -> (2 * base + 31) * level / 100 + level + 10
     }
 
     private fun foeStat(base: Int, stage: Int?, level: Int): Double? =
-        if (base <= 0) null else ((2 * base + 31) * level / 100 + 5) * StatStages.statMultiplier(stage ?: 0)
+        assumedStat(base, level)?.let { it * StatStages.statMultiplier(stage ?: 0) }
 
-    private fun foeAttack(foe: KnownFoe, category: MoveCategory): Double? =
-        if (category == MoveCategory.PHYSICAL) foeStat(foe.species.baseAtk, foe.stages?.atk, foe.level)
-        else foeStat(foe.species.baseSpA, foe.stages?.spa, foe.level)
+    private fun foeAttack(foe: KnownFoe, category: MoveCategory, move: MoveInfo?): Double? {
+        val (base, stage) = if (category == MoveCategory.PHYSICAL) foe.species.baseAtk to foe.stages?.atk
+            else foe.species.baseSpA to foe.stages?.spa
+        // A critical hit ignores the attacker's own stat drops.
+        val ignoresDrops = move != null && TacticsMoveTraits.alwaysCritical(move)
+        return foeStat(base, if (ignoresDrops) stage?.coerceAtLeast(0) else stage, foe.level)
+    }
 
     private fun foeDefense(foe: KnownFoe, category: MoveCategory): Double? =
         if (category == MoveCategory.PHYSICAL) foeStat(foe.species.baseDef, foe.stages?.def, foe.level)
@@ -272,43 +313,55 @@ object SwitchInDangerAnalyzer {
 
 /**
  * Remembers which moves each foe has visibly used this battle. A move counts as revealed only when
- * its PP is seen to drop, so an unused move is never reported, not even its existence.
+ * its PP drops while that foe is the resolved active opponent, so neither an unused move nor
+ * anything about a benched foe is ever reported.
  */
 class RevealedFoeMoveTracker {
-    private class Entry(val pid: Long, val moves: List<Int>, var pp: List<Int>) {
+    /** Baselines are per move slot and private; only [revealed] ever leaves the tracker. */
+    private class Entry(val pid: Long) {
+        var moveIds = IntArray(0)
+        var pp = IntArray(0)
         val revealed = LinkedHashSet<Int>()
     }
 
     private var session: Long? = null
     private val entries = HashMap<Int, Entry>()
+    /** The foe seen active by the previous observation; only its baseline is current. */
+    private var lastActive: Entry? = null
 
-    fun observe(battleSession: Long, enemies: List<ParsedPokemon?>) {
+    /** [activeFoe] is the foe in [activeSlot], or null while no single active foe is resolved. */
+    fun observe(battleSession: Long, activeSlot: Int?, activeFoe: ParsedPokemon?) {
         if (battleSession != session) {
-            entries.clear()
+            reset()
             session = battleSession
         }
-        enemies.forEachIndexed { slot, mon ->
-            if (mon == null || !mon.isValid || mon.isEmpty) return@forEachIndexed
-            val moves = mon.moves.toList()
-            val pp = mon.pp.toList()
-            val known = entries[slot]
-            if (known == null || known.pid != mon.pid || known.moves != moves) {
-                entries[slot] = Entry(mon.pid, moves, pp)
-                return@forEachIndexed
-            }
-            moves.forEachIndexed { i, move ->
-                val before = known.pp.getOrNull(i)
-                val now = pp.getOrNull(i)
-                if (move > 0 && before != null && now != null && now < before) known.revealed += move
-            }
-            known.pp = pp
+        if (activeSlot == null || activeFoe == null || !activeFoe.isValid || activeFoe.isEmpty) {
+            lastActive = null
+            return
         }
+        val entry = entries[activeSlot]?.takeIf { it.pid == activeFoe.pid }
+            ?: Entry(activeFoe.pid).also { entries[activeSlot] = it }
+        // A foe that just entered only sets its baseline: a drop from its time on the bench is not a use.
+        if (entry === lastActive) {
+            for (i in activeFoe.moves.indices) {
+                val move = activeFoe.moves[i]
+                // A slot whose move was replaced starts over, without touching any earlier reveal.
+                val sameMove = move > 0 && move == entry.moveIds.getOrNull(i)
+                val before = entry.pp.getOrNull(i) ?: continue
+                val now = activeFoe.pp.getOrNull(i) ?: continue
+                if (sameMove && now < before) entry.revealed += move
+            }
+        }
+        entry.moveIds = activeFoe.moves.copyOf()
+        entry.pp = activeFoe.pp.copyOf()
+        lastActive = entry
     }
 
     fun revealedMoves(slot: Int): Set<Int> = entries[slot]?.revealed?.toSet().orEmpty()
 
     fun reset() {
         entries.clear()
+        lastActive = null
         session = null
     }
 }

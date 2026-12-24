@@ -6,6 +6,8 @@ import com.dualdex.pokemon.Gen3VanillaDataPack
 import com.dualdex.pokemon.MoveInfo
 import com.dualdex.pokemon.ParsedPokemon
 import com.dualdex.pokemon.PokemonType
+import com.dualdex.pokemon.hns.HeartAndSoul205DataPack
+import com.dualdex.pokemon.hns.HnsChallengeSettingsSnapshot
 import com.dualdex.romhack.ProfileMatchMethod
 import com.dualdex.romhack.RomHackProfile
 import com.dualdex.romhack.RuntimeRomTrust
@@ -15,8 +17,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -124,8 +128,39 @@ class SwitchInDangerAnalyzerTest {
         assertEquals("Damage unknown: Seismic Toss", unclear.note)
         val deadly = analyze(listOf(mon(CHARIZARD, currentHp = 40)), waterFoe(SEISMIC_TOSS, SURF)).assessments.single()
         assertEquals(SwitchInTier.DANGER_OHKO, deadly.tier)
-        // Type immunity still applies to fixed damage.
-        assertEquals(SwitchInTier.SAFE_WALL, analyze(listOf(mon(GENGAR)), waterFoe(SEISMIC_TOSS)).assessments.single().tier)
+        // The listed type is not trusted for an unmodelled move, not even for an immunity.
+        assertNull(analyze(listOf(mon(GENGAR)), waterFoe(SEISMIC_TOSS)).assessments.single().tier)
+    }
+
+    @Test
+    fun `Hidden Power is never walled through its listed Normal type`() {
+        val gengar = analyze(listOf(mon(GENGAR)), waterFoe(HIDDEN_POWER)).assessments.single()
+        assertNull(gengar.tier)
+        assertEquals("Damage unknown: Hidden Power", gengar.note)
+        // Nor may a calculator answer for it: the type would come from assumed IVs.
+        assertNull(analyze(listOf(mon(GENGAR)), waterFoe(HIDDEN_POWER), evaluator = fixed(1 to 1)).assessments.single().tier)
+    }
+
+    @Test
+    fun `variable and special moves stay unclear while ordinary ones are modelled`() {
+        for (name in listOf("Weather Ball", "Return", "Low Kick", "Magnitude", "Super Fang", "Counter", "Fissure", "Facade",
+            "Fury Swipes", "Triple Kick", "Beat Up", "Rollout", "Explosion")) {
+            assertFalse(name, TacticsMoveTraits.isBounded(pack.getMoveByName(name)!!, pack))
+        }
+        val hns = HeartAndSoul205DataPack
+        for (name in listOf("Foul Play", "Body Press", "Psyshock", "Gyro Ball", "Stored Power", "Tera Blast", "Acrobatics", "Bullet Seed")) {
+            assertFalse(name, TacticsMoveTraits.isBounded(hns.getMoveByName(name)!!, hns))
+        }
+        for (name in listOf("Surf", "Earthquake", "Thunder Punch", "Double Kick", "Flare Blitz", "Giga Drain", "Surging Strikes")) {
+            assertTrue(name, TacticsMoveTraits.isBounded(hns.getMoveByName(name)!!, hns))
+        }
+    }
+
+    @Test
+    fun `fixed multi-hit moves count every hit`() {
+        // Blastoise Atk 83: (2*83+31)*50/100+5 = 103. (22*30*103/100)/50+2 = 15.596, x2 against Normal = 31 per hit.
+        val twoHits = analyze(listOf(mon(SNORLAX)), waterFoe(DOUBLE_KICK)).assessments.single()
+        assertEquals(62 * 100 / 200, twoHits.worstPercentOfCurrentHp)
     }
 
     @Test
@@ -137,6 +172,61 @@ class SwitchInDangerAnalyzerTest {
         val fainting = analyze(listOf(mon(VENUSAUR, currentHp = 50)), waterFoe(SURF), spikes, fixed(1 to 0)).assessments.single()
         assertEquals(SwitchInTier.DANGER_OHKO, fainting.tier)
         assertEquals("Faints to entry hazards", fainting.note)
+    }
+
+    @Test
+    fun `entry hazards are paid once across a two hit KO`() {
+        fun tier(damage: Int) = analyze(listOf(mon(VENUSAUR)), waterFoe(SURF), SwitchInHazards(spikesLayers = 3), fixed(1 to damage))
+            .assessments.single().tier
+        // 200 HP, 50 from Spikes: 50 + 50 + 50 leaves 50 HP, a 3HKO.
+        assertEquals(SwitchInTier.PIVOT_OK, tier(50))
+        assertEquals(SwitchInTier.PIVOT_OK, tier(74))
+        assertEquals(SwitchInTier.RISKY_2HKO, tier(75))
+        assertEquals(SwitchInTier.RISKY_2HKO, tier(149))
+        assertEquals(SwitchInTier.DANGER_OHKO, tier(150))
+    }
+
+    // ---- H&S rules ----------------------------------------------------------------------------
+
+    private val hns = HeartAndSoul205DataPack
+
+    private fun hnsFoe(species: Int, vararg moves: Int) = hns.getSpecies(species)!!.let {
+        KnownFoe(it, listOfNotNull(it.type1, it.type2), 50, 150, moves.map { id -> hns.getMove(id)!! }, stages = StatStages())
+    }
+
+    @Test
+    fun `an unverified Levitate neither blocks Earthquake nor Spikes`() {
+        val gastly = mon(GASTLY)
+        val rules = hnsRules(null)!!
+        assertEquals("LEVITATE", rules.declaredAbilityOf(gastly))
+        fun assess(hazards: SwitchInHazards) =
+            SwitchInDangerAnalyzer.analyze(listOf(active, gastly), 0, hnsFoe(BLASTOISE, EARTHQUAKE), rules, hazards)
+        val dry = assess(SwitchInHazards()).assessments.single()
+        assertEquals("Earthquake", dry.worstThreat)
+        assertTrue(dry.worstPercentOfCurrentHp!! > 0)
+        assertEquals("LEVITATE not assumed (unverified live)", dry.note)
+        val spikes = assess(SwitchInHazards(spikesLayers = 3)).assessments.single()
+        assertEquals(dry.worstPercentOfCurrentHp!! + 25, spikes.worstPercentOfCurrentHp)
+        assertTrue("abilities are not assumed" in assess(SwitchInHazards()).assumptions)
+        // A calculator that applied the ability cannot bring the immunity back either.
+        val zero = SwitchInDangerAnalyzer.analyze(listOf(active, gastly), 0, hnsFoe(BLASTOISE, EARTHQUAKE), rules, evaluator = fixed(1 to 0))
+        assertEquals(dry.worstPercentOfCurrentHp, zero.assessments.single().worstPercentOfCurrentHp)
+    }
+
+    @Test
+    fun `H and S option style decides which defense Thunder Punch hits`() {
+        // Physically frail, specially bulky: the category decides the danger.
+        val bench = mon(SNORLAX, defense = 50, spDefense = 400)
+        fun percent(settings: HnsChallengeSettingsSnapshot?) = SwitchInDangerAnalyzer.analyze(
+            listOf(active, bench), 0, hnsFoe(ELECTABUZZ, THUNDER_PUNCH), hnsRules(settings)!!
+        ).let { it.assessments.single().worstPercentOfCurrentHp!! to it.assumptions }
+        val split = percent(HnsChallengeSettingsSnapshot(optionStyle = setting(0)))
+        val typeBased = percent(HnsChallengeSettingsSnapshot(optionStyle = setting(1)))
+        assertTrue("$split against $typeBased", split.first > 3 * typeBased.first)
+        // An unread setting counts the worse side and says so.
+        val unread = percent(null)
+        assertEquals(split.first, unread.first)
+        assertTrue("was not read" in unread.second && "was not read" !in split.second)
     }
 
     @Test
@@ -167,8 +257,9 @@ class SwitchInDangerAnalyzerTest {
     )
 
     private fun input(foe: ParsedPokemon, revealed: Set<Int> = emptySet()) = SwitchInDangerInput(
-        party = listOf(active, mon(VENUSAUR, moves = listOf(RAZOR_LEAF)), mon(CHARIZARD)), activeSlot = 0, foe = foe,
-        revealedMoveIds = revealed, foeStages = StatStages(), profile = profile, pack = pack, trust = trust, challengeSettings = null
+        party = listOf(active, mon(VENUSAUR, moves = listOf(RAZOR_LEAF)), mon(CHARIZARD)), activeSlot = 0,
+        foe = PublicOpponentObservation.of(foe, StatStages(), revealed)!!,
+        profile = profile, pack = pack, trust = trust, challengeSettings = null
     )
 
     private val refusingCalculator = BattleDamageCalculator { throw AssertionError("unauthorized calculation") }
@@ -212,21 +303,107 @@ class SwitchInDangerAnalyzerTest {
     }
 
     @Test
+    fun `hidden foe data neither changes the cache key nor triggers a new evaluation`() {
+        val scope = CoroutineScope(Dispatchers.Unconfined + SupervisorJob())
+        val presenter = SwitchInDangerPresenter(refusingCalculator, Dispatchers.Unconfined)
+        val results = AtomicInteger()
+        val seen = mon(BLASTOISE, moves = listOf(SURF, ICE_BEAM), iv = 0, statusCondition = 2)
+        val hiddenChanges = listOf(
+            seen.copy(heldItem = 186), seen.copy(abilitySlot = 1), seen.copy(nature = 3, natureName = "Adamant"),
+            seen.copy(speedIv = 31, attackIv = 31, defenseIv = 31, speed = 180, attack = 300, defense = 300),
+            seen.copy(hpEv = 252, currentHp = 230, maxHp = 230), seen.copy(speedEv = 252),
+            seen.copy(moves = intArrayOf(SURF, EARTHQUAKE, TOXIC, 0)), seen.copy(pp = intArrayOf(1, 1, 0, 0)),
+            seen.copy(statusCondition = 1) // sleep turns left
+        )
+        presenter.request(scope, input(seen, setOf(SURF))) { results.incrementAndGet() }
+        val report = presenter.report
+        for (changed in hiddenChanges) {
+            assertEquals(input(seen, setOf(SURF)), input(changed, setOf(SURF)))
+            presenter.request(scope, input(changed, setOf(SURF))) { results.incrementAndGet() }
+        }
+        assertEquals(1, results.get())
+        assertSame(report, presenter.report)
+        // Visible changes still refresh it.
+        for (visible in listOf(seen.copy(currentHp = 100), seen.copy(statusCondition = 1L shl 6), seen.copy(level = 51))) {
+            assertNotEquals(input(seen, setOf(SURF)), input(visible, setOf(SURF)))
+        }
+    }
+
+    @Test
+    fun `revenge badges ignore the foe's real Speed`() {
+        // Blastoise at level 50: 83 Speed with 0 IVs, 98 with 31. The declared spread is always 98.
+        fun badge(foeIv: Int, foeSpeed: Int, benchSpeed: Int, status: Long = 0L): RevengeKo? {
+            val foe = mon(BLASTOISE, iv = foeIv, speed = foeSpeed, currentHp = 20, statusCondition = status)
+            val live = input(foe).copy(party = listOf(active, mon(VENUSAUR, moves = listOf(RAZOR_LEAF), speed = benchSpeed)))
+            return SwitchInDangerPresenter(refusingCalculator).evaluate(live)!!.assessments.single().revengeKo
+        }
+        for (speed in listOf(90, 98, 99)) assertEquals("bench speed $speed", badge(0, 83, speed), badge(31, 98, speed))
+        assertNull(badge(0, 83, 90))
+        assertNull("tie with the assumed Speed", badge(0, 83, 98))
+        assertEquals(1, badge(31, 98, 99)?.hits)
+        assertEquals("visible paralysis counts", 1, badge(31, 98, 90, status = 1L shl 6)?.hits)
+    }
+
+    @Test
+    fun `an observation needs a conscious foe and rounds HP to the visible bar`() {
+        fun steps(current: Int, max: Int) =
+            PublicOpponentObservation.of(mon(BLASTOISE, currentHp = current, maxHp = max), null, emptySet())?.hpBarSteps
+        assertEquals(48, steps(153, 153))
+        assertEquals(1, steps(1, 153))
+        assertEquals(24, steps(76, 153))
+        assertNull(steps(0, 153))
+        // Blastoise HP 79: (2*79+31)*50/100+60 = 154 under the declared spread.
+        assertEquals(77, PublicOpponentObservation.of(mon(BLASTOISE, currentHp = 100, maxHp = 200), StatStages(), emptySet())!!
+            .knownFoe(gen3Rules)!!.currentHp)
+    }
+
+    private fun foe(vararg pp: Int, pid: Long = 1, moves: List<Int> = listOf(SURF, ICE_BEAM)) =
+        mon(BLASTOISE, moves = moves, pp = pp.toList(), pid = pid)
+
+    @Test
     fun `a foe move is revealed only by a PP drop in the same battle`() {
         val tracker = RevealedFoeMoveTracker()
-        fun foe(vararg pp: Int, pid: Long = 1) = mon(BLASTOISE, moves = listOf(SURF, ICE_BEAM), pp = pp.toList(), pid = pid)
-        tracker.observe(1, listOf(foe(15, 10)))
+        tracker.observe(1, 0, foe(15, 10))
         assertEquals(emptySet<Int>(), tracker.revealedMoves(0))
-        tracker.observe(1, listOf(foe(14, 10)))
+        tracker.observe(1, 0, foe(14, 10))
         assertEquals(setOf(SURF), tracker.revealedMoves(0))
-        tracker.observe(1, listOf(foe(15, 10))) // PP restored: still seen
+        tracker.observe(1, 0, foe(15, 10)) // PP restored: still seen
         assertEquals(setOf(SURF), tracker.revealedMoves(0))
         assertEquals(emptySet<Int>(), tracker.revealedMoves(1))
-        tracker.observe(1, listOf(foe(5, 5, pid = 2))) // different Pokémon in the slot
+        tracker.observe(1, 0, foe(5, 5, pid = 2)) // different Pokémon in the slot
         assertEquals(emptySet<Int>(), tracker.revealedMoves(0))
-        tracker.observe(1, listOf(foe(4, 5, pid = 2)))
-        tracker.observe(2, listOf(foe(3, 5, pid = 2))) // a new battle starts hidden again
+        tracker.observe(1, 0, foe(4, 5, pid = 2))
+        tracker.observe(2, 0, foe(3, 5, pid = 2)) // a new battle starts hidden again
         assertEquals(emptySet<Int>(), tracker.revealedMoves(0))
+    }
+
+    @Test
+    fun `changing an unrevealed move keeps earlier reveals and reveals nothing`() {
+        val tracker = RevealedFoeMoveTracker()
+        tracker.observe(1, 0, foe(15, 10))
+        tracker.observe(1, 0, foe(14, 10))
+        tracker.observe(1, 0, foe(14, 5, moves = listOf(SURF, EARTHQUAKE))) // new move with fewer PP
+        assertEquals(setOf(SURF), tracker.revealedMoves(0))
+        tracker.observe(1, 0, foe(14, 4, moves = listOf(SURF, EARTHQUAKE)))
+        assertEquals(setOf(SURF, EARTHQUAKE), tracker.revealedMoves(0))
+    }
+
+    @Test
+    fun `PP lost on the bench is never a reveal`() {
+        val tracker = RevealedFoeMoveTracker()
+        val lead = foe(15, 10)
+        tracker.observe(1, 0, lead)
+        tracker.observe(1, 0, foe(14, 10))
+        tracker.observe(1, 1, foe(15, 10, pid = 2)) // slot 0 is benched and loses Ice Beam PP meanwhile
+        tracker.observe(1, 0, foe(14, 3))
+        assertEquals(setOf(SURF), tracker.revealedMoves(0))
+        assertEquals(emptySet<Int>(), tracker.revealedMoves(1))
+        // The same holds while no single active foe is resolved.
+        tracker.observe(1, null, null)
+        tracker.observe(1, 0, foe(14, 1))
+        assertEquals(setOf(SURF), tracker.revealedMoves(0))
+        tracker.observe(1, 0, foe(14, 0))
+        assertEquals(setOf(SURF, ICE_BEAM), tracker.revealedMoves(0))
     }
 
     @Test
@@ -237,9 +414,13 @@ class SwitchInDangerAnalyzerTest {
         const val CHARIZARD = 6
         const val BLASTOISE = 9
         const val PIKACHU = 25
+        const val GASTLY = 92
+        const val ELECTABUZZ = 125
         const val GENGAR = 94
         const val SNORLAX = 143
+        const val THUNDER_PUNCH = 9
         const val VINE_WHIP = 22
+        const val DOUBLE_KICK = 24
         const val TAIL_WHIP = 39
         const val SURF = 57
         const val ICE_BEAM = 58
@@ -247,5 +428,6 @@ class SwitchInDangerAnalyzerTest {
         const val RAZOR_LEAF = 75
         const val EARTHQUAKE = 89
         const val TOXIC = 92
+        const val HIDDEN_POWER = 237
     }
 }

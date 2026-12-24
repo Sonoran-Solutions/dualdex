@@ -123,14 +123,60 @@ class MultiTurnKoPlannerTest {
             assertEquals("hp $hp", turn, plan(listOf(0), hp, 160, toxic).guaranteedTurn())
         }
         assertEquals(null, plan(listOf(0), 101, 160, toxic).guaranteedTurn())
-        // floor(100 * 5 / 16) = 31, starting from the fifth poisoned turn.
+        // floor(100 / 16) * 5 = 30, starting from the fifth poisoned turn.
         val fifth = toxic.copy(toxicCounter = 5)
-        assertEquals(1, plan(listOf(0), 31, 100, fifth).guaranteedTurn())
-        assertEquals(2, plan(listOf(0), 32, 100, fifth).guaranteedTurn())
+        assertEquals(1, plan(listOf(0), 30, 100, fifth).guaranteedTurn())
+        assertEquals(2, plan(listOf(0), 31, 100, fifth).guaranteedTurn())
+        // The sixteenth is at least 1 before it is multiplied: 1 + 2 + 3 + 4 = 10 of 15.
+        assertEquals(4, plan(listOf(0), 10, 15, toxic).guaranteedTurn())
+        assertEquals(null, plan(listOf(0), 11, 15, toxic).guaranteedTurn())
         // The multiplier stops at 15: 1500 of 1600 on turn one, the same again on turn two.
         val capped = toxic.copy(toxicCounter = 15)
         assertEquals(1, plan(listOf(0), 1500, 1600, capped).guaranteedTurn())
         assertEquals(2, plan(listOf(0), 1501, 1600, capped).guaranteedTurn())
+    }
+
+    @Test
+    fun `Toxic floors the sixteenth before multiplying it`() {
+        // 105 HP: 43 + 6 leaves 56, then 43 + 6 * 2 leaves 1. Flooring 105 * 2 / 16 = 13 would KO.
+        val plan = plan(listOf(43), 105, config = TurnResidualConfig(status = ResidualStatus.TOXIC))
+        assertTrue(plan.twoHitKo.isImpossible)
+        assertEquals(3, plan.guaranteedTurn())
+    }
+
+    @Test
+    fun `cumulative odds are listed whenever the turns differ`() {
+        val coinFlip = plan(listOf(0, 100), 100)
+        assertEquals("KO by end of turn: T1 50.0% · T2 75.0% · T3 87.5% · T4 93.8%", coinFlip.cumulativeText)
+        assertEquals(
+            "Move: 50.0% chance to OHKO\nKO by end of turn: T1 50.0% · T2 75.0% · T3 87.5% · T4 93.8%",
+            KoPlannerAttack("Move", listOf(0, 100)).describe(100, 100, TurnResidualConfig())
+        )
+        assertEquals("KO by end of turn: T1 0.0% · T2 100.0% · T3 100.0% · T4 100.0%", plan(listOf(50), 100).cumulativeText)
+        assertEquals(null, plan(listOf(100), 100).cumulativeText)
+        assertEquals(null, plan(listOf(0), 100).cumulativeText)
+    }
+
+    @Test
+    fun `active effects disclose their fraction and generation`() {
+        fun labels(config: TurnResidualConfig) = config.assumptionLabels()
+        assertEquals(emptyList<String>(), labels(TurnResidualConfig()))
+        assertEquals(listOf("Burn 1/8 max HP (Gen 3-6)"), labels(TurnResidualConfig(status = ResidualStatus.BURN)))
+        assertEquals(listOf("Burn 1/16 max HP (Gen 7+)"), labels(TurnResidualConfig(generation = 8, status = ResidualStatus.BURN)))
+        assertEquals(
+            listOf("Sandstorm 1/16 max HP", "Leftovers heal 1/16 max HP", "Toxic ⌊max HP/16⌋×n, n counted from 1"),
+            labels(TurnResidualConfig(weather = ResidualWeather.SANDSTORM, item = ResidualItem.LEFTOVERS, status = ResidualStatus.TOXIC))
+        )
+        assertEquals(listOf("Hail: target is immune"), labels(TurnResidualConfig(weather = ResidualWeather.HAIL, weatherImmune = true)))
+        assertEquals(listOf("Sitrus Berry heals 30 HP once at 1/2 HP"), labels(TurnResidualConfig(berry = HealingBerry.SITRUS)))
+        assertEquals(listOf("Sitrus Berry heals 1/4 max HP once at 1/2 HP"),
+            labels(TurnResidualConfig(generation = 4, berry = HealingBerry.SITRUS)))
+        assertEquals(
+            listOf("Stealth Rock 1/8 max HP", "Spikes 1/6 max HP", "Focus Sash survives one hit from full HP at 1 HP",
+                "Sturdy survives a hit from full HP at 1 HP"),
+            labels(TurnResidualConfig(generation = 5, stealthRock = StealthRockDamage.NEUTRAL, spikesLayers = 2,
+                focusSash = true, sturdy = true))
+        )
     }
 
     @Test

@@ -51,7 +51,7 @@ data class KoPlannerAssumptions(
             stealthRock = if (!entryHazards || !stealthRock || generation < 4) null
                 else StealthRockDamage.forEffectiveness(rockEffectiveness),
             spikesLayers = if (entryHazards) spikesLayers else 0,
-            grounded = SwitchInDangerAnalyzer.isGrounded(defenderTypes, ability = null),
+            grounded = PokemonType.FLYING !in defenderTypes,
             item = when (usableItem) {
                 AssumedItem.LEFTOVERS -> ResidualItem.LEFTOVERS
                 AssumedItem.BLACK_SLUDGE -> ResidualItem.BLACK_SLUDGE

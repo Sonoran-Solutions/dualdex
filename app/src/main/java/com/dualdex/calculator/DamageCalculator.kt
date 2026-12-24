@@ -179,6 +179,9 @@ internal fun parseCalcResponseJson(
         }
     }
 
+    // `range` holds only [min, max] outside the addon engines; the distribution is in `damage`.
+    val reportedRolls = if (isAddon) rangeList else parseDamageRolls(resObj.opt("damage"))
+
     val sequence = parseRepeatedStrikeResult(resObj)
     if (HnsRepeatedStrikeAuthority.isFamily(request) && sequence == null)
         return DamageCalculationResponse(success = false, error = "Repeated-strike result missing or malformed")
@@ -195,6 +198,8 @@ internal fun parseCalcResponseJson(
         minDamage = resObj.optInt("minDamage", 0),
         maxDamage = resObj.optInt("maxDamage", 0),
         range = rangeList,
+        damageRolls = if (sequence != null) emptyList() else reportedRolls ?: rangeList,
+        rollsAreEndpointsOnly = reportedRolls == null && rangeList.distinct().size > 1,
         desc = resObj.optString("desc", ""),
         moveName = resObj.optString("moveName", ""),
         moveCategory = resObj.optString("moveCategory", ""),
@@ -221,6 +226,17 @@ internal fun parseCalcResponseJson(
             )
         } else null
     )
+}
+
+/**
+ * The engine's `damage`: an array of rolls or one fixed value. Null when it is absent. A multi-hit
+ * matrix or a malformed entry gives an empty list, because no single-hit distribution exists.
+ */
+private fun parseDamageRolls(damage: Any?): List<Int>? = when (damage) {
+    null, JSONObject.NULL -> null
+    is JSONArray -> (0 until damage.length()).map { (damage.opt(it) as? Int)?.takeIf { roll -> roll >= 0 } }
+        .let { rolls -> if (null in rolls) emptyList() else rolls.filterNotNull() }
+    else -> listOfNotNull((damage as? Int)?.takeIf { it >= 0 })
 }
 
 /**

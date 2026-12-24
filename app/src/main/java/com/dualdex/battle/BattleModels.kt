@@ -630,13 +630,18 @@ object MoveEffectiveness {
         dataPack: GameDataPack = GameDataPackRegistry.getForProfile(profile.engine, profile.hasPhysSpecSplit, profile.gameDataPackId)
     ): Pair<PokemonType?, PokemonType?> {
         if (defender == null || defender.isEmpty || !defender.isValid) return null to null
-        val customOverride = profile.customSpecies[defender.species]
+        return speciesTypesOf(defender.species, profile, dataPack)
+    }
+
+    /** Listed typing of one ROM species id; both null when it is not known for this ROM. */
+    fun speciesTypesOf(romSpeciesId: Int, profile: RomHackProfile, dataPack: GameDataPack): Pair<PokemonType?, PokemonType?> {
+        val customOverride = profile.customSpecies[romSpeciesId]
         if (customOverride != null) {
             val t1 = PokemonType.fromString(customOverride.type1)
             val t2 = PokemonType.fromString(customOverride.type2)?.takeIf { it != t1 }
             return t1 to t2
         }
-        val species = dataPack.getSpeciesByRomSpeciesId(defender.species) ?: return null to null
+        val species = dataPack.getSpeciesByRomSpeciesId(romSpeciesId) ?: return null to null
         val t1 = species.type1
         val t2 = species.type2?.takeIf { it != t1 }
         return t1 to t2
@@ -665,6 +670,8 @@ data class MovePresentation(
     val minDamage: Int,
     val maxDamage: Int,
     val damageRange: List<Int>,
+    /** Every damage roll with its multiplicity; empty when no exact single-hit distribution exists. */
+    val damageRolls: List<Int> = emptyList(),
     val koChanceText: String,
     val damageScope: String? = null,
     val isKnown: Boolean = true,
@@ -1009,6 +1016,7 @@ object BattlePresentationBuilder {
         var minDamage = 0
         var maxDamage = 0
         var range: List<Int> = emptyList()
+        var rolls: List<Int> = emptyList()
         var koChance = ""
         var damageScope: String? = null
 
@@ -1031,6 +1039,7 @@ object BattlePresentationBuilder {
             minDamage = hnsDamage.minDamage
             maxDamage = hnsDamage.maxDamage
             range = hnsDamage.range
+            rolls = hnsDamage.damageRolls
             koChance = hnsDamage.koChanceText
             damageScope = hnsDamage.damageScope
         } else if (canCalculate && attackerStages != null && defenderStages != null) {
@@ -1055,6 +1064,7 @@ object BattlePresentationBuilder {
                 minDamage = response.minDamage
                 maxDamage = response.maxDamage
                 range = response.range
+                rolls = response.exactRolls
                 koChance = response.koChanceText
                 damageScope = response.damageScope
             }
@@ -1082,6 +1092,7 @@ object BattlePresentationBuilder {
             minDamage = minDamage,
             maxDamage = maxDamage,
             damageRange = range,
+            damageRolls = rolls,
             koChanceText = koChance,
             damageScope = damageScope,
             isKnown = moveKnown,

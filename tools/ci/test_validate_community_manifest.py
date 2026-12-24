@@ -27,6 +27,12 @@ GEOGRAPHIC_PHRASES = (
     "United States of America",
 )
 
+CONNECTED_KEYWORDS = (
+    "Emerald Ed. Alpha", "Pokemon Red e Blue", "Pokemon Emerald EUR y J", "Pokemon Emerald DA y FR",
+    "Pokemon Green e Red", "Pokemon Green och Red", "Pokemon Emerald JP Ed. Alpha", "Pokemon Emerald US Ed. Alpha",
+    "Pokemon Emerald FR og DE",
+)
+
 
 def spacings(keyword):
     """Every way of joining the words of a keyword, which are split at spaces and hyphens. Dots and underscores do
@@ -95,6 +101,16 @@ class ValidateCommunityManifestTest(unittest.TestCase):
                 with self.subTest(variant):
                     detection = {"romCode": "BPEE", "headerKeywords": [variant]}
                     self.assertEqual(self.codes(case_bytes({"set": [["detection", detection]]})), codes)
+
+    def test_ampersands_do_not_hide_a_connector(self):
+        """Detection reads "&" as "and", so one next to a connector must not make the keyword look specific."""
+        for keyword in CONNECTED_KEYWORDS:
+            words = keyword.split()
+            for separators in itertools.product(("", " ", "&"), repeat=len(words) - 1):
+                variant = "".join(map("".join, itertools.zip_longest(words, separators, fillvalue="")))
+                with self.subTest(variant):
+                    detection = {"romCode": "BPEE", "headerKeywords": [variant]}
+                    self.assertEqual(self.codes(case_bytes({"set": [["detection", detection]]})), ["GENERIC_KEYWORD"])
 
     def test_results_do_not_depend_on_the_hash_seed(self):
         """Python orders sets of strings by a random seed, so the script runs in a new process for each one."""

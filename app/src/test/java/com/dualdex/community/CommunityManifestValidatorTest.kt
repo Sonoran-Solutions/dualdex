@@ -69,15 +69,30 @@ class CommunityManifestValidatorTest {
         assertTrue("${keywords.size}", keywords.size > 100)
         val mismatches = keywords.flatMap { (keyword, expected) ->
             val words = keyword.split(Regex("[ -]+"))
-            val variants = words.drop(1).fold(listOf(words[0])) { joined, word ->
-                joined.flatMap { start -> listOf("", " ", "-").map { start + it + word } }
-            } + words.joinToString("_") + words.joinToString(".")
-            variants.filter {
-                codes(validate(bytes(listOf("detection", mapOf("romCode" to "BPEE", "headerKeywords" to listOf(it)))))) != expected
-            }
+            val variants = joinedWith(words, "", " ", "-") + words.joinToString("_") + words.joinToString(".")
+            variants.filter { keywordCodes(it) != expected }
         }
         assertEquals(emptyList<String>(), mismatches)
     }
+
+    /** Detection reads "&" as "and", so one next to a connector must not make the keyword look specific. */
+    @Test
+    fun ampersandsDoNotHideAConnector() {
+        val keywords = listOf(
+            "Emerald Ed. Alpha", "Pokemon Red e Blue", "Pokemon Emerald EUR y J", "Pokemon Emerald DA y FR",
+            "Pokemon Green e Red", "Pokemon Green och Red", "Pokemon Emerald JP Ed. Alpha", "Pokemon Emerald US Ed. Alpha",
+            "Pokemon Emerald FR og DE",
+        )
+        val accepted = keywords.flatMap { joinedWith(it.split(' '), "", " ", "&") }
+            .filter { keywordCodes(it) != listOf("GENERIC_KEYWORD") }
+        assertEquals(emptyList<String>(), accepted)
+    }
+
+    private fun joinedWith(words: List<String>, vararg separators: String): List<String> =
+        words.drop(1).fold(listOf(words[0])) { joined, word -> joined.flatMap { start -> separators.map { start + it + word } } }
+
+    private fun keywordCodes(keyword: String) =
+        codes(validate(bytes(listOf("detection", mapOf("romCode" to "BPEE", "headerKeywords" to listOf(keyword))))))
 
     @Test
     fun everyBuiltInIdNameAndHashIsRefused() {

@@ -70,7 +70,7 @@ MIN_CUT_WORD = 4
 MIN_JOINED_CUT_WORD = 5
 # The shortest word that connectors join to any other. Shorter codes also occur inside ordinary words.
 MIN_JOINED_WORD = 4
-# The shortest word that "e" and words for "or" join to any other, and "Ed." to a title word.
+# The shortest word that "e" and words for "or" join to any other.
 MIN_CODE_WORD = 3
 
 DEFAULT_PROFILES_DIR = Path(__file__).resolve().parents[2] / "app/src/main/assets/profiles"
@@ -434,8 +434,7 @@ ADJECTIVE_STEMS = "black clean color colour green hack heart leaf pearl polish r
 
 # Ordinary words that codes and connectors also spell, such as "it e" in "Elite" or "ed en" in "Eden".
 ORDINARY_WORDS = """
-    bade edda eden elite enoch entry ever fidelity finale fore foreseen frog greene guinevere internationale jog
-    kodachrome mode over rare revered rome thee yule
+    bade edda eden elite entry ever fidelity finale fore foreseen frog guinevere mode over rare revered rome thee yule
 """
 
 
@@ -558,33 +557,38 @@ def is_geographic_keyword(plain: str) -> bool:
     """
     size = len(plain)
     partial = size >= MIN_SUBSTRING_KEYWORD
-    # The words that can end at each position. An empty one is a cut-off word too short to join.
-    words_before: list[set[str]] = [set() for _ in range(size + 1)]
+    # The words that can end at each position, and where they begin. An empty one is a cut-off word too short to join.
+    words_before: list[set[tuple[str, int]]] = [set() for _ in range(size + 1)]
     for i in range(size):
         if partial and i >= MIN_CUT_WORD and any(word.endswith(plain[:i]) for word in _GENERIC_WORDS):
             words_before[i].update(
-                [word for word in _GENERIC_WORDS if word.endswith(plain[:i])] if i >= MIN_JOINED_CUT_WORD else [""])
+                [(word, 0) for word in _GENERIC_WORDS if word.endswith(plain[:i])] if i >= MIN_JOINED_CUT_WORD
+                else [("", 0)])
         if i and not words_before[i]:
             continue
         if partial and size - i >= MIN_CUT_WORD and _starts_generic_word(plain[i:]):
             return True
         for end in range(i + 1, size + 1):
             if plain[i:end] in _WHOLE_WORDS:
-                words_before[end].add(plain[i:end])
-        for start, spelled_out in _connector_runs(plain, i):
-            connector = plain[i:start]
-            for end in range(start + 1, size + 1):
-                word = plain[start:end]
-                words = [word] if word in _WHOLE_WORDS else []
-                if not words and partial and end == size and len(word) >= MIN_JOINED_CUT_WORD:
-                    words = [whole for whole in _GENERIC_WORDS if whole.startswith(word)]
-                ordinary = _in_ordinary_word(plain, i, start, end)
-                for after in words:
-                    if _leads(connector, after) if i == 0 else any(
-                            _joins(before, connector, after)
-                            or not ordinary and _joins_codes(before, connector, spelled_out, after)
-                            for before in words_before[i]):
-                        words_before[end].add(after)
+                words_before[end].add((plain[i:end], i))
+        if plain.startswith("and", i):  # "&" is spelled "and". Next to a connector it does not hide the word before it.
+            words_before[i + 3].update(words_before[i])
+        for connector_end, spelled_out in _connector_runs(plain, i):
+            connector = plain[i:connector_end]
+            for start in _after_ands(plain, connector_end):
+                for end in range(start + 1, size + 1):
+                    word = plain[start:end]
+                    words = [word] if word in _WHOLE_WORDS else []
+                    if not words and partial and end == size and len(word) >= MIN_JOINED_CUT_WORD:
+                        words = [whole for whole in _GENERIC_WORDS if whole.startswith(word)]
+                    direct = start == connector_end
+                    for after in words:
+                        if direct and _leads(connector, after) if i == 0 else any(
+                                direct and _joins(before, connector, after)
+                                or _joins_codes(before, begin, connector, spelled_out, after)
+                                and not _in_ordinary_word(plain, before, begin, i, connector_end, after, end)
+                                for before, begin in words_before[i]):
+                            words_before[end].add((after, start))
     return bool(words_before[size])
 
 
@@ -613,17 +617,17 @@ def _joins(before: str, connector: str, after: str) -> bool:
     return shortest >= MIN_JOINED_WORD or shortest > 1 and connector.startswith(("und", "et"))
 
 
-def _joins_codes(before: str, connector: str, spelled_out: bool, after: str) -> bool:
+def _joins_codes(before: str, begin: int, connector: str, spelled_out: bool, after: str) -> bool:
     """True when connectors that are not letters of an ordinary word join the words around them.
 
-    "Ed." for "edition" joins any two generic words, as in "Emerald Ed. Alpha", unless they read as an adjective and a
-    title: "Polished Crystal". "e" and words for "or" join shorter words too, as in "Red e Blue", and "y" even joins
-    single letters: "EUR y J". Any connector joins two languages or regions: "DA y FR". Several single letters in a row
-    spell too many words, such as "Free" and "Eyes".
+    "Ed." for "edition" joins any two generic words, as in "Emerald JP Ed. Alpha", unless they read as an adjective and
+    a title: "Polished Crystal", or "Used Emerald" at the start. "e" and words for "or" join shorter words too, as in
+    "Red e Blue", and "y" even joins single letters: "EUR y J". Any connector joins two languages or regions: "DA y FR".
+    Several single letters in a row spell too many words, such as "Free" and "Eyes".
     """
     if connector == "ed":
-        return len(before) > 1 and (
-            after not in _TITLE_WORDS or len(before) >= MIN_CODE_WORD and before not in _ADJECTIVE_STEMS)
+        adjective = before in _ADJECTIVE_STEMS or before == "us" and begin == 0  # "Used Emerald"
+        return bool(before) and not (adjective and after in _TITLE_WORDS)
     if before in _JOINED_LANGUAGES and after in _JOINED_LANGUAGES:
         return spelled_out or connector in ("e", "o", "y")
     if connector == "y":
@@ -632,11 +636,27 @@ def _joins_codes(before: str, connector: str, spelled_out: bool, after: str) -> 
             and not _NOT_JOINED_AS_PLACES.intersection((before, after)))
 
 
-def _in_ordinary_word(plain: str, start: int, end: int, after_end: int) -> bool:
-    """True when the connector at start..end is part of an ordinary word that does not stop inside the next word."""
-    return any(at <= start and (end == at + len(word) or after_end <= at + len(word))
+def _in_ordinary_word(plain: str, before: str, begin: int, start: int, end: int, after: str, after_end: int) -> bool:
+    """True when the connector at start..end is part of an ordinary word, not a connector between before and after.
+
+    The word may not begin or stop partway through either of them, as "Enoch" would in "Green och Red". After other
+    words, connectors between two languages are read as such: "Emerald FR og DE" has no "Frog" in it, but "Frog EN"
+    does.
+    """
+    codes = before in _JOINED_LANGUAGES and after in _JOINED_LANGUAGES
+    return any(plain.startswith(word, at)
                for word in _ORDINARY_WORDS
-               for at in range(max(0, end - len(word)), start + 1) if plain.startswith(word, at))
+               for at in (*range(max(0, end - len(word)), begin + 1), start)
+               if at <= start and (end == at + len(word) or after_end <= at + len(word))
+               and not (codes and at and at in (begin, start)))
+
+
+def _after_ands(plain: str, start: int) -> list[int]:
+    """Where the word after a connector can begin: at start, or after any "&" there, which is spelled "and"."""
+    starts = [start]
+    while plain.startswith("and", starts[-1]):
+        starts.append(starts[-1] + 3)
+    return starts
 
 
 def _connector_runs(plain: str, start: int) -> list[tuple[int, bool]]:

@@ -359,8 +359,7 @@ internal object CommunityTextPolicy {
 
     /** Ordinary words that codes and connectors also spell, such as "it e" in "Elite" or "ed en" in "Eden". */
     internal const val ORDINARY_WORDS = """
-        bade edda eden elite enoch entry ever fidelity finale fore foreseen frog greene guinevere internationale jog
-        kodachrome mode over rare revered rome thee yule
+        bade edda eden elite entry ever fidelity finale fore foreseen frog guinevere mode over rare revered rome thee yule
     """
 
     /** The shortest cut-off word recognized next to a geographic name. */
@@ -372,7 +371,7 @@ internal object CommunityTextPolicy {
     /** The shortest word that connectors join to any other. Shorter codes also occur inside ordinary words. */
     private const val MIN_JOINED_WORD = 4
 
-    /** The shortest word that "e" and words for "or" join to any other, and "Ed." to a title word. */
+    /** The shortest word that "e" and words for "or" join to any other. */
     private const val MIN_CODE_WORD = 3
 
     private val allowed = ranges(ALLOWED_TEXT)
@@ -486,35 +485,40 @@ internal object CommunityTextPolicy {
     fun isGeographicKeyword(plain: String): Boolean {
         val size = plain.length
         val partial = size >= RomHackDetector.MIN_SUBSTRING_KEYWORD
-        // The words that can end at each position. An empty one is a cut-off word too short to join.
-        val wordsBefore = Array(size + 1) { HashSet<String>() }
+        // The words that can end at each position, and where they begin. An empty one is a cut-off word too short to join.
+        val wordsBefore = Array(size + 1) { HashSet<Pair<String, Int>>() }
         for (i in 0 until size) {
             if (partial && i >= MIN_CUT_WORD) {
                 val cutWords = genericWords.filter { it.endsWith(plain.substring(0, i)) }
-                if (cutWords.isNotEmpty()) wordsBefore[i].addAll(if (i >= MIN_JOINED_CUT_WORD) cutWords else listOf(""))
+                if (cutWords.isNotEmpty()) {
+                    wordsBefore[i].addAll((if (i >= MIN_JOINED_CUT_WORD) cutWords else listOf("")).map { it to 0 })
+                }
             }
             if (i > 0 && wordsBefore[i].isEmpty()) continue
             if (partial && size - i >= MIN_CUT_WORD && startsGenericWord(plain.substring(i))) return true
             for (end in i + 1..size) {
                 val word = plain.substring(i, end)
-                if (word in wholeWords) wordsBefore[end].add(word)
+                if (word in wholeWords) wordsBefore[end].add(word to i)
             }
-            for ((start, spelledOut) in connectorRuns(plain, i)) {
-                val connector = plain.substring(i, start)
-                for (end in start + 1..size) {
+            // "&" is spelled "and". Next to a connector it does not hide the word before it.
+            if (plain.startsWith("and", i)) wordsBefore[i + 3].addAll(wordsBefore[i])
+            for ((connectorEnd, spelledOut) in connectorRuns(plain, i)) {
+                val connector = plain.substring(i, connectorEnd)
+                for (start in afterAnds(plain, connectorEnd)) for (end in start + 1..size) {
                     val word = plain.substring(start, end)
                     val words = when {
                         word in wholeWords -> listOf(word)
                         partial && end == size && word.length >= MIN_JOINED_CUT_WORD -> genericWords.filter { it.startsWith(word) }
                         else -> continue
                     }
-                    val ordinary = inOrdinaryWord(plain, i, start, end)
                     wordsBefore[end].addAll(words.filter { after ->
-                        if (i == 0) leads(connector, after) else wordsBefore[i].any { before ->
-                            joins(before, connector, after) ||
-                                !ordinary && joinsCodes(before, connector, spelledOut, after)
+                        val direct = start == connectorEnd
+                        if (i == 0) direct && leads(connector, after) else wordsBefore[i].any { (before, begin) ->
+                            direct && joins(before, connector, after) ||
+                                joinsCodes(before, begin, connector, spelledOut, after) &&
+                                !inOrdinaryWord(plain, before, begin, i, connectorEnd, after, end)
                         }
-                    })
+                    }.map { it to start })
                 }
             }
         }
@@ -546,14 +550,18 @@ internal object CommunityTextPolicy {
     /**
      * True when connectors that are not letters of an ordinary word join the words around them.
      *
-     * "Ed." for "edition" joins any two generic words, as in "Emerald Ed. Alpha", unless they read as an adjective
-     * and a title: "Polished Crystal". "e" and words for "or" join shorter words too, as in "Red e Blue", and "y"
-     * even joins single letters: "EUR y J". Any connector joins two languages or regions: "DA y FR". Several single
-     * letters in a row spell too many words, such as "Free" and "Eyes".
+     * "Ed." for "edition" joins any two generic words, as in "Emerald JP Ed. Alpha", unless they read as an adjective
+     * and a title: "Polished Crystal", or "Used Emerald" at the start. "e" and words for "or" join shorter words
+     * too, as in "Red e Blue", and "y" even joins single letters: "EUR y J". Any connector joins two languages or
+     * regions: "DA y FR". Several single letters in a row spell too many words, such as "Free" and "Eyes".
      */
-    private fun joinsCodes(before: String, connector: String, spelledOut: Boolean, after: String): Boolean = when {
-        connector == "ed" -> before.length > 1 &&
-            (after !in titleWords || before.length >= MIN_CODE_WORD && before !in adjectiveStems)
+    private fun joinsCodes(
+        before: String, begin: Int, connector: String, spelledOut: Boolean, after: String
+    ): Boolean = when {
+        connector == "ed" -> {
+            val adjective = before in adjectiveStems || before == "us" && begin == 0 // "Used Emerald"
+            before.isNotEmpty() && !(adjective && after in titleWords)
+        }
         before in joinedLanguages && after in joinedLanguages -> spelledOut || connector in setOf("e", "o", "y")
         connector == "y" -> before.length > 1 && before !in notBeforeY
         else -> (connector == "e" || connector in loneConnectors) &&
@@ -561,12 +569,28 @@ internal object CommunityTextPolicy {
             before !in notJoinedAsPlaces && after !in notJoinedAsPlaces
     }
 
-    /** True when the connector at [start]..[end] is part of an ordinary word that does not stop inside the next word. */
-    private fun inOrdinaryWord(plain: String, start: Int, end: Int, afterEnd: Int): Boolean = ordinaryWords.any { word ->
-        (maxOf(0, end - word.length)..start).any { at ->
-            plain.startsWith(word, at) && (end == at + word.length || afterEnd <= at + word.length)
+    /**
+     * True when the connector at [start]..[end] is part of an ordinary word, not a connector between [before] and
+     * [after]. The word may not begin or stop partway through either of them, as "Enoch" would in "Green och Red".
+     * After other words, connectors between two languages are read as such: "Emerald FR og DE" has no "Frog" in it,
+     * but "Frog EN" does.
+     */
+    private fun inOrdinaryWord(
+        plain: String, before: String, begin: Int, start: Int, end: Int, after: String, afterEnd: Int
+    ): Boolean {
+        val codes = before in joinedLanguages && after in joinedLanguages
+        return ordinaryWords.any { word ->
+            ((maxOf(0, end - word.length)..begin) + start).any { at ->
+                at <= start && plain.startsWith(word, at) &&
+                    (end == at + word.length || afterEnd <= at + word.length) &&
+                    !(codes && at > 0 && (at == begin || at == start))
+            }
         }
     }
+
+    /** Where the word after a connector can begin: at [start], or after any "&" there, which is spelled "and". */
+    private fun afterAnds(plain: String, start: Int): List<Int> =
+        generateSequence(start) { it + 3 }.takeWhile { it == start || plain.startsWith("and", it - 3) }.toList()
 
     /** Connectors in a row up to [end]. [spelledOut] means none is a single letter, [continues] that more can follow. */
     private data class ConnectorRun(val end: Int, val spelledOut: Boolean, val continues: Boolean)

@@ -46,11 +46,14 @@ class CloudBackupSnapshotCodecTest {
     private fun build() = CloudBackupSnapshotCodec.build(sources(), archive)
 
     /** Writes an arbitrary archive, bypassing the encoder. */
-    private fun forge(entries: List<Pair<String, ByteArray>>, deflate: Set<String> = emptySet()): File {
+    private fun forge(
+        entries: List<Pair<String, ByteArray>>, deflate: Set<String> = emptySet(), extraField: ByteArray? = null
+    ): File {
         val file = temp.newFile()
         ZipOutputStream(file.outputStream()).use { zip ->
             for ((name, bytes) in entries) {
                 zip.putNextEntry(ZipEntry(name).apply {
+                    extra = extraField
                     if (name !in deflate) {
                         method = ZipEntry.STORED
                         size = bytes.size.toLong()
@@ -66,13 +69,13 @@ class CloudBackupSnapshotCodecTest {
 
     /** A structurally perfect archive around [manifest], including a matching digest. */
     private fun forgeWithManifest(
-        manifest: String, payload: List<Pair<String, ByteArray>>, deflate: Set<String> = emptySet()
+        manifest: String, payload: List<Pair<String, ByteArray>>, deflate: Set<String> = emptySet(), extraField: ByteArray? = null
     ) = forge(
         payload + listOf(
             CloudBackupSnapshotCodec.MANIFEST_ENTRY to manifest.toByteArray(),
             CloudBackupSnapshotCodec.MANIFEST_DIGEST_ENTRY to
                 CloudBackupSnapshotCodec.sha256(manifest.toByteArray()).toByteArray()
-        ), deflate
+        ), deflate, extraField
     )
 
     private fun manifestFor(vararg payload: Pair<String, ByteArray>) = String(
@@ -467,6 +470,39 @@ class CloudBackupSnapshotCodecTest {
         archive.writeBytes(good)
         assertDamaged("oversized", limit = good.size - 1L)
         assertEquals(built, CloudBackupSnapshotCodec.verify(archive, good.size.toLong()))
+    }
+
+    @Test fun endRecordInsideASaveNeverHidesACutOffArchive() {
+        val path = "saves_v2/$rom/battery.sav"
+        // Far more than the directory needs at least, so the size of the entries alone does not cover the save.
+        val extraField = littleEndian(5000) { putShort(0x7777).putShort(4996) }
+        val archives = mapOf(
+            "built" to tree.withEndRecordsInSave { save ->
+                CloudBackupSnapshotCodec.build(listOf(tree.source(path, save)) + sources().drop(1), archive)
+                archive.readBytes()
+            },
+            "extra fields" to tree.withEndRecordsInSave { save ->
+                forgeWithManifest(manifestFor(path to save), listOf(path to save), extraField = extraField).readBytes()
+            }
+        )
+        for ((label, good) in archives) {
+            archive.writeBytes(good)
+            val built = CloudBackupSnapshotCodec.verify(archive)
+            assertZipErrorsAreInconclusive(label, built, lasting = true)
+            for (cut in listOf(1, 22)) {
+                archive.writeBytes(good.copyOf(good.size - cut))
+                val reads = listOf(
+                    { CloudBackupSnapshotCodec.verify(archive) },
+                    { CloudBackupSnapshotCodec.readEntry(archive, built.entries.first()) }
+                )
+                for (read in reads) {
+                    assertThrows("$label, $cut", InvalidSnapshotException::class.java) { read() }
+                    assertThrows("$label, $cut, fault", InvalidSnapshotException::class.java) {
+                        tree.withZipFault(archive, lasting = true) { read() }
+                    }
+                }
+            }
+        }
     }
 
     /** Every save in it is intact, so it must never be given up as damaged. */

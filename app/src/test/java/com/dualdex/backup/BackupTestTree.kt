@@ -6,6 +6,8 @@ import com.dualdex.nuzlocke.NuzlockeRunState
 import com.dualdex.nuzlocke.NuzlockeStore
 import java.io.File
 import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.nio.file.Files
 import java.util.zip.ZipException
 import org.junit.Assume.assumeFalse
@@ -80,6 +82,25 @@ internal class BackupTestTree(root: File) {
         val file = File(files.parentFile, "forged/archive.zip")
         CloudBackupSnapshotCodec.build(contents.map { (path, bytes) -> source(path, bytes) }, file)
         return file.readBytes()
+    }
+
+    /**
+     * What [build] makes of a 4,096-byte save containing two ZIP end records. The comment of one ends
+     * exactly where the archive does without its last byte, that of the other where it does without
+     * its own 22-byte end record.
+     */
+    fun withEndRecordsInSave(build: (ByteArray) -> ByteArray): ByteArray {
+        val save = bytes(4096, 7)
+        val plain = build(save)
+        val start = String(plain, Charsets.ISO_8859_1).indexOf(String(save, Charsets.ISO_8859_1))
+        check(start >= 0)
+        val fields = ByteBuffer.wrap(save).order(ByteOrder.LITTLE_ENDIAN)
+        for ((at, cut) in listOf(1000 to 1, 2000 to 22)) {
+            val comment = plain.size - cut - (start + at + 22)
+            check(comment in 0..0xFFFF)
+            fields.putInt(at, 0x06054b50).putShort(at + 20, comment.toShort())
+        }
+        return build(save).also { check(it.size == plain.size) }
     }
 
     fun source(path: String, bytes: ByteArray, modified: Long = 1_700_000_000_000) =

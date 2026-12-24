@@ -385,9 +385,15 @@ object CloudBackupSnapshotCodec {
      * passes, unless the archive is cut off there.
      */
     private fun verifyBytes(bytes: ByteArray, maxArchiveBytes: Long, requireValidContent: Boolean) {
+        var minEndOffset = 0L
         try {
             ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
                 val entries = generateSequence { zip.nextEntry }.map { entry ->
+                    // The least an entry takes up before the end record: header, name, extra field
+                    // and stored data here, then header and name again in the directory.
+                    val nameBytes = entry.name.toByteArray().size
+                    minEndOffset += ZIP_LOCAL_HEADER_BYTES + nameBytes + (entry.extra?.size ?: 0) + entry.size +
+                        ZIP_DIRECTORY_HEADER_BYTES + nameBytes
                     entry to { maxBytes: Int -> readBounded(zip, maxBytes) }
                 }
                 verifyEntries(bytes.size.toLong(), maxArchiveBytes, requireValidContent, entries)
@@ -399,17 +405,21 @@ object CloudBackupSnapshotCodec {
         } catch (_: StackOverflowError) {
             throw InvalidSnapshotException("Snapshot is malformed")
         }
-        if (isCutOff(bytes)) throw InvalidSnapshotException("Snapshot is cut off")
+        if (isCutOff(bytes, minEndOffset)) throw InvalidSnapshotException("Snapshot is cut off")
     }
 
     /**
-     * Whether no complete ZIP end record is left where readers look for one. Its fields are not
-     * interpreted: readers differ in what they accept there, but none opens an archive without it.
+     * Whether no ZIP end record is left at or after [minEndOffset] whose comment ends exactly with
+     * [bytes]. A save may contain anything, also what looks like such a record, but all entry data
+     * lies before [minEndOffset]. The other fields are not interpreted: readers differ in what they
+     * accept there.
      */
-    private fun isCutOff(bytes: ByteArray): Boolean {
+    private fun isCutOff(bytes: ByteArray, minEndOffset: Long): Boolean {
         val latest = bytes.size - ZIP_END_BYTES
-        return (latest downTo maxOf(0, latest - ZIP_MAX_COMMENT_BYTES)).none { at ->
-            ZIP_END_SIGNATURE.indices.all { bytes[at + it] == ZIP_END_SIGNATURE[it] }
+        return (latest.toLong() downTo maxOf(minEndOffset, latest.toLong() - ZIP_MAX_COMMENT_BYTES)).none { offset ->
+            val at = offset.toInt()
+            val commentBytes = (bytes[at + 20].toInt() and 0xFF) or ((bytes[at + 21].toInt() and 0xFF) shl 8)
+            at + commentBytes == latest && ZIP_END_SIGNATURE.indices.all { bytes[at + it] == ZIP_END_SIGNATURE[it] }
         }
     }
 
@@ -485,6 +495,8 @@ object CloudBackupSnapshotCodec {
     }
 
     private const val SHA256_HEX_CHARS = 64
+    private const val ZIP_LOCAL_HEADER_BYTES = 30
+    private const val ZIP_DIRECTORY_HEADER_BYTES = 46
     private const val ZIP_END_BYTES = 22
     private const val ZIP_MAX_COMMENT_BYTES = 0xFFFF
     private val ZIP_END_SIGNATURE = byteArrayOf(0x50, 0x4B, 0x05, 0x06)

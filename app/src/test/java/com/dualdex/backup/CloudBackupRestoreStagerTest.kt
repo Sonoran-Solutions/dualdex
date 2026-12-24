@@ -719,6 +719,34 @@ class CloudBackupRestoreStagerTest {
         }
     }
 
+    @Test fun cutOffPendingSnapshotWithAnEndRecordInASaveBlocksNothing() {
+        val romC = source.rom(3)
+        val next = target.archiveOf("saves_v2/$romC/battery.sav" to byteArrayOf(9))
+        val good = target.withEndRecordsInSave { target.archiveOf("saves_v2/$romA/battery.sav" to it) }
+        target.battery(romB, seed = 50)
+        for (cut in listOf(1, 22)) {
+            val bytes = good.copyOf(good.size - cut)
+            assertNull(receive(good).rejection)
+            val pending = File(stagingDir, "pending.zip").apply { writeBytes(bytes) }
+
+            val plan = stager.plan()
+            assertNotNull(plan.rejection)
+            assertTrue(plan.isComplete)
+            val backup = File(temp.root, "backup.zip").apply { writeBytes(target.cloudBackup()) }
+            assertEquals(listOf("saves_v2/$romB/battery.sav"), CloudBackupSnapshotCodec.verify(backup).entries.map { it.relativePath })
+
+            val merged = receive(next)
+            assertNull(merged.rejection)
+            assertEquals(listOf(romC), merged.items.map { it.romSha256 })
+            assertArrayEquals(bytes, File(stagingDir, "rejected.zip").readBytes())
+            assertArrayEquals(next, pending.readBytes())
+
+            pending.writeBytes(bytes)
+            assertEquals(DiscardResult.DISCARDED, stager.discard(stager.plan().discardToken))
+            assertFalse(stagingDir.exists())
+        }
+    }
+
     @Test fun cloudBackupIsRefusedWhileStagedSavesCannotBeRead() {
         target.battery(romA, seed = 50)
         receive()

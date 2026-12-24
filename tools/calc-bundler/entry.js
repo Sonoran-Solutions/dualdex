@@ -743,10 +743,32 @@ function hnsHeldItemAuthority(source, input) {
 }
 
 // An active Plate's serialized type and boost percentage must be the pinned item's (src/data/items.h).
+// The app sends the type in upper case; anything but a string is refused, never coerced. Older request
+// forms omit the raw item; an item-typed move never can.
 function requireHnsPlateOperands(source) {
+  if (hnsItemHoldEffect(source) !== 'HOLD_EFFECT_PLATE' || source.hnsRawItemId === undefined) return;
   const pinned = HNS_ITEM_MOVE_OPERANDS.plates[String(source.hnsRawItemId)];
-  if (!pinned || String(source.hnsItemType).toLowerCase() !== pinned[0].toLowerCase() || source.hnsHoldEffectParam !== pinned[1])
+  if (!pinned || typeof source.hnsItemType !== 'string' || source.hnsItemType.toLowerCase() !== pinned[0].toLowerCase() ||
+      source.hnsHoldEffectParam !== pinned[1])
     throw new Error('H&S Plate operands do not match the pinned item');
+}
+
+// An observed gFieldStatuses: only the pinned STATUS_FIELD_* bits, and at most one terrain.
+function hnsFieldWordValid(word) {
+  const terrain = word & 0x3c0;
+  return Number.isInteger(word) && word >= 0 && word <= 0xfff && (terrain & (terrain - 1)) === 0;
+}
+
+// Operands every H&S move depends on. They are checked before any strike count, immunity or other zero
+// can answer, so a malformed request never returns a number.
+function requireHnsSharedOperands(input) {
+  // GetGlaiveRushModifier (src/battle_util.c:7481) doubles every hit on the target; it is not modelled.
+  if (input.defender?.hnsGlaiveRush)
+    throw new Error('H&S Glaive Rush doubles damage to the target and is not modelled');
+  const word = input.field?.hnsFieldStatuses;
+  if (word !== undefined && word !== null && !hnsFieldWordValid(word))
+    throw new Error('H&S field statuses are outside the pinned domain');
+  requireHnsPlateOperands(input.attacker);
 }
 
 // The pinned type and boost percentage of an active Gem, or null when none is held. An active Gem
@@ -937,28 +959,33 @@ const HNS_ACCURACY_STAGE_RATIOS = [[33, 100], [36, 100], [43, 100], [50, 100], [
 // Ripen, Mind's Eye. Defender: Sand Veil, Tangled Feet, Snow Cloak, Unaware. Both: Cloud Nine, Air Lock.
 const HNS_UNMODELLED_ACCURACY_ABILITIES = [[14, 35, 109, 162, 247, 300, 13, 76], [8, 77, 81, 109, 13, 76]];
 
+// Every operand a growing-strike move must have observed, however its strike count is decided. A sure hit
+// never excuses an unread one: the stages also scale the damage, and Glaive Rush doubles it. Fog refuses.
+function hnsGrowingStrikeOperandsRead(input) {
+  const a = input.attacker, d = input.defender, weather = input.field?.hnsWeatherWord;
+  return [a, d].every(s => Number.isInteger(s?.hnsEffectiveAbilityId) && typeof s.hnsGastroAcid === 'boolean' &&
+      typeof s.hnsNeutralizingGas === 'boolean' && typeof s.hnsAbilityShield === 'boolean' &&
+      typeof s.hnsEffectiveHoldEffect === 'string' && Array.isArray(s.statStages) && s.statStages.length >= 8 &&
+      s.statStages.every(v => Number.isInteger(v) && v >= -6 && v <= 6)) &&
+    [a.hnsSureHitOnDefender, a.hnsUsedMicleBerry, d.hnsTelekinesis, d.hnsForesight, d.hnsMiracleEye]
+      .every(flag => typeof flag === 'boolean') && d.hnsGlaiveRush === false &&
+    Number.isInteger(weather) && weather >= 0 && weather <= 0xffff && (weather & 0x100) === 0 &&
+    hnsFieldWordValid(input.field?.hnsFieldStatuses);
+}
+
 // Pinned CanMoveSkipAccuracyCalc and GetTotalAccuracy (src/battle_util.c:10372,10441) for a move that rolls
 // accuracy on every strike: true when no strike can miss, false when every strike can, null when an operand
-// is unread or not modelled. RandomPercentage always succeeds from 100 up.
+// is not modelled. RandomPercentage always succeeds from 100 up. hnsGrowingStrikeOperandsRead must hold.
 function hnsEveryStrikeConnects(input, move, baseAccuracy) {
-  const a = input.attacker, d = input.defender, sources = [a, d];
-  const word = input.field?.hnsFieldStatuses, weather = input.field?.hnsWeatherWord;
-  if (sources.some(s => !Number.isInteger(s?.hnsEffectiveAbilityId) || typeof s.hnsGastroAcid !== 'boolean' ||
-        typeof s.hnsNeutralizingGas !== 'boolean' || typeof s.hnsAbilityShield !== 'boolean') ||
-      [a.hnsSureHitOnDefender, d.hnsGlaiveRush, d.hnsTelekinesis, d.hnsForesight, d.hnsMiracleEye]
-        .some(flag => typeof flag !== 'boolean')) return null;
+  const a = input.attacker, d = input.defender, sources = [a, d], word = input.field.hnsFieldStatuses;
   const gasActive = sources.some(s => s.hnsNeutralizingGas && !s.hnsGastroAcid);
   const [attackerAbility, defenderAbility] = sources.map(s => gasActive && !s.hnsAbilityShield ? 0 : s.hnsEffectiveAbilityId);
-  // No Guard is not breakable, so a Mold Breaker attacker does not remove the target's.
-  if (a.hnsSureHitOnDefender || d.hnsGlaiveRush || d.hnsTelekinesis || attackerAbility === 99 || defenderAbility === 99) return true;
-
-  const stagesValid = s => Array.isArray(s?.statStages) && s.statStages.length >= 8 &&
-    s.statStages.every(v => Number.isInteger(v) && v >= -6 && v <= 6);
-  if (typeof d.hnsEffectiveHoldEffect !== 'string' || d.hnsEffectiveHoldEffect === 'HOLD_EFFECT_EVASION_UP' ||
+  if (d.hnsEffectiveHoldEffect === 'HOLD_EFFECT_EVASION_UP' ||
       HNS_UNMODELLED_ACCURACY_ABILITIES[0].includes(attackerAbility) ||
-      HNS_UNMODELLED_ACCURACY_ABILITIES[1].includes(defenderAbility) ||
-      !Number.isInteger(weather) || (weather & 0x100) !== 0 || !Number.isInteger(word) ||
-      typeof a.hnsUsedMicleBerry !== 'boolean' || !sources.every(stagesValid)) return null;
+      HNS_UNMODELLED_ACCURACY_ABILITIES[1].includes(defenderAbility)) return null;
+  // No Guard is not breakable, so a Mold Breaker attacker does not remove the target's.
+  if (a.hnsSureHitOnDefender || d.hnsTelekinesis || attackerAbility === 99 || defenderAbility === 99) return true;
+
   const evasion = attackerAbility === 51 || d.hnsForesight || d.hnsMiracleEye ? 0 : d.statStages[7];
   const [dividend, divisor] = HNS_ACCURACY_STAGE_RATIOS[Math.max(-6, Math.min(6, a.statStages[6] - evasion)) + 6];
   let accuracies = [Math.floor(dividend * baseAccuracy / divisor)];
@@ -1031,6 +1058,7 @@ function hnsRepeatedStrikeAuthority(gen, input, attacker, defender, move, field)
     if (!rules || rules.configMacro !== 'B_MULTI_HIT_CHANCE' || rules.latestGeneration !== 9 ||
         JSON.stringify(rules.precedence) !== JSON.stringify(['SKILL_LINK', 'LOADED_DICE', 'ORDINARY_RANDOM'])) return null;
     if (!Number.isInteger(abilityId) || abilityName !== attacker.ability) return null;
+    if (escalating && !hnsGrowingStrikeOperandsRead(input)) return null;
     if (abilityId === 92) {
       const a = input.attacker, d = input.defender;
       if (a.hnsGastroAcid === true || typeof a.hnsGastroAcid !== 'boolean' || typeof d?.hnsGastroAcid !== 'boolean' ||
@@ -1080,8 +1108,8 @@ function hnsRepeatedStrikeAuthority(gen, input, attacker, defender, move, field)
   const ateBoost = id === 96 || sourceType === 'Normal' && ateTypes[id] !== undefined;
   if (id === 96) expectedType = 'Normal';
   else if (sourceType === 'Normal' && ateTypes[id]) expectedType = ateTypes[id];
-  const fieldWord = input.field?.hnsFieldStatuses, terrain = fieldWord & 0x3c0;
-  if (input.gen !== 3 || !Number.isInteger(fieldWord) || (fieldWord < 0 || fieldWord > 0xfff) || (terrain & (terrain - 1)) !== 0 ||
+  const fieldWord = input.field?.hnsFieldStatuses;
+  if (input.gen !== 3 || !hnsFieldWordValid(fieldWord) ||
       typeof input.hnsRepeatedStrikeElectrified !== 'boolean' || input.attacker.hnsActiveGimmick !== 0 || input.defender.hnsActiveGimmick !== 0 ||
       !['PER_MOVE_SPLIT', 'TYPE_BASED'].includes(input.hnsRepeatedStrikeOptionStyle))
     throw new Error('H&S repeated-strike type/category operands unknown');
@@ -1822,9 +1850,11 @@ function calculateHnsDamage(gen, attacker, defender, move, field, input, strikeP
       (!randomPowerSpec || gameType !== 'Singles' || !randomPowerSpec.tiers.some(([power]) => power === strikePower) ||
        !hnsWave4DescriptorValid(input, move, randomPowerSpec, 'FIXED_SINGLE_HIT_RANDOM_POWER')))
     throw new Error('H&S random-power move authority missing or invalid');
-  // Magnitude alone reads the field word for its power, so an unread word must not pass for a clear field.
-  if (input.move?.hnsMoveId === 222 && !Number.isInteger(input.field?.hnsFieldStatuses))
-    throw new Error('H&S Magnitude requires the observed field statuses');
+  // Magnitude reads the field word for its power and an item-dependent move for Ion Deluge and Magic Room,
+  // so an unread word must not pass for a clear field.
+  if ((input.move?.hnsMoveId === 222 || HNS_ITEM_MOVE_SPECS[input.move?.hnsMoveId]) &&
+      !hnsFieldWordValid(input.field?.hnsFieldStatuses))
+    throw new Error('H&S move requires the observed field statuses');
   if (randomPowerSpec) postBetaDamageScope = randomPowerSpec.scope;
   const escalatingSpec = HNS_ESCALATING_SPECS[input.move?.hnsMoveId];
   if (escalatingSpec && ![1, 2, 3].some(strike => strike * escalatingSpec.power === strikePower))
@@ -1858,7 +1888,7 @@ function calculateHnsDamage(gen, attacker, defender, move, field, input, strikeP
       const expected = holdState === 'ACTIVE_EXACT' && holder.hnsEffectiveHoldEffect === itemMoveSpec.typeHoldEffect
         ? HNS_ITEM_MOVE_OPERANDS.types[String(item)] : 'Normal';
       const electrified = expected === 'Normal' && move.type === 'Electric' &&
-        Number.isInteger(input.field?.hnsFieldStatuses) && (input.field.hnsFieldStatuses & 0x400) !== 0;
+        (input.field.hnsFieldStatuses & 0x400) !== 0;
       if (!expected || move.type !== expected && !electrified || input.move.overrides?.ateBoost === true)
         throw new Error('H&S item-typed move does not match the held item');
     } else if (item === 0 || holdState === 'SUPPRESSED_NONE') {
@@ -1868,7 +1898,7 @@ function calculateHnsDamage(gen, attacker, defender, move, field, input, strikeP
       // The type comes from the raw berry (src/battle_main.c:6327), whether or not it can be used.
       const giftType = HNS_ITEM_MOVE_OPERANDS.naturalGift[String(item)]?.[0] ?? 'Normal';
       if (input.move.hnsMoveId === 363 && move.type !== giftType &&
-          !(giftType === 'Normal' && move.type === 'Electric' && (input.field?.hnsFieldStatuses & 0x400) !== 0))
+          !(giftType === 'Normal' && move.type === 'Electric' && (input.field.hnsFieldStatuses & 0x400) !== 0))
         throw new Error('H&S Natural Gift type does not match the held item');
     } else {
       if (holdState !== 'ACTIVE_EXACT')
@@ -2840,9 +2870,6 @@ function calculateHnsDamage(gen, attacker, defender, move, field, input, strikeP
   const item = (input.attacker?.item || attacker.item || '').toLowerCase();
   const attackerHoldEffect = hnsItemHoldEffect(input.attacker);
   const itemParam = input.attacker?.hnsHoldEffectParam;
-  // Older request forms omit the raw item; an item-typed move never can.
-  if (attackerItemActive && attackerHoldEffect === 'HOLD_EFFECT_PLATE' && input.attacker.hnsRawItemId !== undefined)
-    requireHnsPlateOperands(input.attacker);
   const itemType = input.attacker?.hnsItemType;
   const baseSpecies = input.attacker?.hnsBaseSpeciesId;
   const typeBoostType = HNS_TYPE_POWER_ITEMS[item];
@@ -3288,6 +3315,7 @@ function hnsParadoxHighestStat(battler, wonderRoom) {
 
       if (input.typeSystem === 'hns_2_0_5') {
         requireHnsMoveIdentity(input);
+        requireHnsSharedOperands(input);
         const repeatedAuthority = hnsRepeatedStrikeAuthority(gen, input, attacker, defender, move, field);
         const strike = power => calculateHnsDamage(gen, attacker, defender, move, field, input, power);
         const randomPower = HNS_RANDOM_POWER_SPECS[input.move?.hnsMoveId];

@@ -231,7 +231,7 @@ class HnsPostBetaWave6Test {
         // Digging doubles Magnitude and shields it from everything else, so a hidden target refuses.
         for (state in 1..6) refused("semi $state", build("Magnitude", d = observation(false) { it.copy(volatileSemiInvulnerable = state) }))
         val grassy: (HnsBattlerRuntimeState) -> HnsBattlerRuntimeState = { it.copy(fieldStatuses = 0x40) }
-        for (value in listOf(null, JSONObject.NULL, "0", 64.5)) {
+        for (value in listOf(null, JSONObject.NULL, "0", 64.5, -1, 0x1000, 0x140, 4294967296L)) {
             val request = json(build("Magnitude", a = observation(true, edit = grassy), d = observation(false, edit = grassy)))
             request.getJSONObject("field").put("hnsFieldStatuses", value) // null removes the member
             assertFalse("field word $value", engine(listOf(request)).single().getBoolean("success"))
@@ -321,6 +321,30 @@ class HnsPostBetaWave6Test {
                     d = observation(false) { it.copy(fieldStatuses = word) }))
                 assertEquals("$move $ability", range, answer.minDamage to answer.maxDamage)
             }
+        // A sure hit never excuses an unread operand, at the boundary or in the engine.
+        for (move in growingTotals.keys) {
+            fun noGuard(edit: (HnsBattlerRuntimeState) -> HnsBattlerRuntimeState) = observation(true, "No Guard", edit = edit)
+            for ((label, outcome) in listOf(
+                "unread Micle Berry" to build(move, a = noGuard { it.copy(usedMicleBerry = null) }),
+                "unread Lock-On" to build(move, a = noGuard { it.copy(battlerWithSureHit = null) }),
+                "unread stages" to build(move, a = noGuard { it.copy(statStages = emptyList()) }),
+                "fog" to build(move, a = noGuard { it.copy(battleWeather = 1 shl 8) }, d = observation(false) { it.copy(battleWeather = 1 shl 8) })))
+                refused("$move, No Guard, $label", outcome, CalcLimitation.HNS_REPEATED_STRIKE_STATE_UNKNOWN)
+            for (ability in listOf("Insomnia", "No Guard", "Skill Link"))
+                refused("$move, $ability, into Glaive Rush",
+                    build(move, a = observation(true, ability), d = observation(false) { it.copy(volatileGlaiveRush = true) }),
+                    CalcLimitation.HNS_REPEATED_STRIKE_STATE_UNKNOWN, CalcLimitation.HNS_GLAIVE_RUSH_ACTIVE_NOT_MODELLED)
+        }
+        fun boosted(edit: (JSONObject) -> Unit) = engine(listOf(json(build("Triple Kick",
+            a = observation(true, "No Guard", types = listOf("Normal")) { it.copy(rawAttack = 120, statStages = listOf(0, 2, 0, 0, 0, 0, 0, 0)) }
+        )).also(edit))).single()
+        assertEquals("+2 Attack", 57 to 68, boosted { }.let { it.getInt("minDamage") to it.getInt("maxDamage") })
+        for ((label, edit) in listOf<Pair<String, (JSONObject) -> Unit>>(
+            "stages" to { it.getJSONObject("attacker").remove("statStages") },
+            "Micle Berry" to { it.getJSONObject("attacker").remove("hnsUsedMicleBerry") },
+            "fog" to { it.getJSONObject("field").put("hnsWeatherWord", 256) },
+            "Glaive Rush" to { it.getJSONObject("defender").put("hnsGlaiveRush", true) }))
+            assertFalse("engine, No Guard, $label", boosted(edit).getBoolean("success"))
         assertCounts("Zoom Lens in Gravity", "Triple Kick", three, observation(true, item = "Zoom Lens", edit = gravity), observation(false, edit = gravity))
     }
 
@@ -339,11 +363,17 @@ class HnsPostBetaWave6Test {
         // Neutralizing Gas removes an unshielded No Guard, so the strikes can miss again.
         val gas = target.copy(attacker = request.attacker.copy(abilityId = 256), hnsLiveBattleState = live.copy(attackerNeutralizingGas = true))
         assertEquals(HnsRepeatedStrikeCountAuthority.Mode.ACCURACY_PER_STRIKE to listOf(1, 2, 3), mode(gas))
-        for ((label, state) in listOf(
+        // Neither No Guard, Lock-On, Skill Link nor Loaded Dice excuses an unread operand, fog or Glaive Rush.
+        val dice = ready(build("Triple Kick", a = observation(true, item = "Loaded Dice"))).request
+        val lockOn = request.copy(hnsLiveBattleState = live.copy(attackerSureHitOnDefender = true))
+        assertEquals(sure, mode(lockOn))
+        for (context in listOf(request, target, lockOn, dice, request.copy(attacker = request.attacker.copy(abilityId = noGuard)),
+            request.copy(attacker = request.attacker.copy(abilityId = 92)))) for ((label, state) in context.hnsLiveBattleState!!.let { live -> listOf(
+            "Micle Berry" to live.copy(attackerUsedMicleBerry = null), "active Glaive Rush" to live.copy(defenderGlaiveRush = true),
             "weather" to live.copy(weatherObserved = false), "fog" to live.copy(weatherWord = 1 shl 8),
             "field" to live.copy(fieldStatuses = null), "Glaive Rush" to live.copy(defenderGlaiveRush = null),
-            "user stages" to live.copy(attackerStatStages = null), "target stages" to live.copy(defenderStatStages = null)))
-            assertEquals(label, null to null, mode(request.copy(hnsLiveBattleState = state)))
+            "user stages" to live.copy(attackerStatStages = null), "target stages" to live.copy(defenderStatStages = null)) })
+            assertEquals(label, null to null, mode(context.copy(hnsLiveBattleState = state)))
         for (ability in listOf(14, 35, 109, 162, 247, 300))
             assertEquals("user $ability", null to null, mode(request.copy(attacker = request.attacker.copy(abilityId = ability))))
         for (ability in listOf(8, 77, 81, 109))
@@ -395,11 +425,17 @@ class HnsPostBetaWave6Test {
             damage(build("Judgment", a = observation(true, item = "Flame Plate") { it.copy(volatileEmbargo = true) })))
         for ((label, edit) in listOf<Pair<String, (JSONObject) -> Unit>>(
             "missing item type" to { it.remove("hnsItemType") }, "other item type" to { it.put("hnsItemType", "Water") },
+            "array item type" to { it.put("hnsItemType", org.json.JSONArray(listOf("Fire"))) },
             "missing boost" to { it.remove("hnsHoldEffectParam") }, "100% boost" to { it.put("hnsHoldEffectParam", 100) })) {
-            val request = json(build("Judgment", a = observation(true, item = "Flame Plate")))
-            edit(request.getJSONObject("attacker"))
-            assertFalse(label, engine(listOf(request)).single().getBoolean("success"))
+            // An immune target must not turn a malformed Plate into a calculated zero.
+            for (ability in listOf("Insomnia", "Flash Fire")) {
+                val request = json(build("Judgment", a = observation(true, item = "Flame Plate"), d = observation(false, ability)))
+                edit(request.getJSONObject("attacker"))
+                assertFalse("$label into $ability", engine(listOf(request)).single().getBoolean("success"))
+            }
         }
+        assertEquals("Flash Fire absorbs a valid Plate's Judgment", 0,
+            result(build("Judgment", a = observation(true, item = "Flame Plate"), d = observation(false, "Flash Fire"))).getInt("maxDamage"))
         assertEquals("a plate means nothing to Techno Blast", oracle(120), damage(build("Techno Blast", a = observation(true, item = "Flame Plate"))))
     }
 

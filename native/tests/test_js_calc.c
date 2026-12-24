@@ -4901,6 +4901,30 @@ static const hns_wave4_case HNS_WAVE4[] = {
     {"w6_judgment_plate_boost_100", W6_JUDGMENT("Fire"), 0, W4_HELD("250", "HOLD_EFFECT_PLATE") "\"hnsItemType\":\"Fire\",\"hnsHoldEffectParam\":100,", "", "", -1, 0, 0.5, 0, 0},
     {"w6_judgment_plate_other_item_type", W6_JUDGMENT("Fire"), 0, W4_HELD("250", "HOLD_EFFECT_PLATE") "\"hnsItemType\":\"Water\",\"hnsHoldEffectParam\":20,", "", "", -1, 0, 0.5, 0, 0},
     {"w6_judgment_plate_forged_type", W6_JUDGMENT("Normal"), 0, W6_FLAME_PLATE, "", "", -1, 0, 1.0, 0, 0},
+    /* Neutral and immune targets: the operands are checked before any immunity, and never coerced. */
+#define W6_FLASH_FIRE W4_ABILITY("18", "Flash Fire")
+    {"w6_judgment_plate_neutral", W6_JUDGMENT("Fire"), 0, W6_FLAME_PLATE, W5_TYPES("Normal"), "", 120, 0, 1.0, 0, 0},
+    {"w6_judgment_plate_app_casing", W6_JUDGMENT("Fire"), 0, W4_HELD("250", "HOLD_EFFECT_PLATE") "\"hnsItemType\":\"FIRE\",\"hnsHoldEffectParam\":20,", W5_TYPES("Normal"), "", 120, 0, 1.0, 0, 0},
+    {"w6_judgment_plate_flash_fire", W6_JUDGMENT("Fire"), 0, W6_FLAME_PLATE, W6_FLASH_FIRE, "", 0, 0, 0.0, 0, 0},
+    {"w6_judgment_plate_array_type", W6_JUDGMENT("Fire"), 0, W4_HELD("250", "HOLD_EFFECT_PLATE") "\"hnsItemType\":[\"Fire\"],\"hnsHoldEffectParam\":20,", W5_TYPES("Normal"), "", -1, 0, 1.0, 0, 0},
+    {"w6_judgment_plate_object_type", W6_JUDGMENT("Fire"), 0, W4_HELD("250", "HOLD_EFFECT_PLATE") "\"hnsItemType\":{},\"hnsHoldEffectParam\":20,", W5_TYPES("Normal"), "", -1, 0, 1.0, 0, 0},
+    {"w6_judgment_plate_number_type", W6_JUDGMENT("Fire"), 0, W4_HELD("250", "HOLD_EFFECT_PLATE") "\"hnsItemType\":10,\"hnsHoldEffectParam\":20,", W5_TYPES("Normal"), "", -1, 0, 1.0, 0, 0},
+    {"w6_judgment_plate_null_type", W6_JUDGMENT("Fire"), 0, W4_HELD("250", "HOLD_EFFECT_PLATE") "\"hnsItemType\":null,\"hnsHoldEffectParam\":20,", W5_TYPES("Normal"), "", -1, 0, 1.0, 0, 0},
+    {"w6_judgment_plate_array_type_flash_fire", W6_JUDGMENT("Fire"), 0, W4_HELD("250", "HOLD_EFFECT_PLATE") "\"hnsItemType\":[\"Fire\"],\"hnsHoldEffectParam\":20,", W6_FLASH_FIRE, "", -1, 0, 1.0, 0, 0},
+    {"w6_judgment_plate_no_type_flash_fire", W6_JUDGMENT("Fire"), 0, W4_HELD("250", "HOLD_EFFECT_PLATE") "\"hnsHoldEffectParam\":20,", W6_FLASH_FIRE, "", -1, 0, 1.0, 0, 0},
+    {"w6_judgment_plate_boost_100_flash_fire", W6_JUDGMENT("Fire"), 0, W4_HELD("250", "HOLD_EFFECT_PLATE") "\"hnsItemType\":\"Fire\",\"hnsHoldEffectParam\":100,", W6_FLASH_FIRE, "", -1, 0, 1.0, 0, 0},
+    {"w6_judgment_plate_string_boost", W6_JUDGMENT("Fire"), 0, W4_HELD("250", "HOLD_EFFECT_PLATE") "\"hnsItemType\":\"Fire\",\"hnsHoldEffectParam\":\"20\",", W5_TYPES("Normal"), "", -1, 0, 1.0, 0, 0},
+    /* The pinned field word has twelve bits and at most one terrain, whatever the move reads from it. */
+    {"w6_judgment_negative_field", W6_JUDGMENT("Normal"), 0, "", "", ",\"hnsFieldStatuses\":-1", -1, 0, 1.0, 0, 0},
+    {"w6_judgment_unknown_bit_field", W6_JUDGMENT("Normal"), 0, "", "", ",\"hnsFieldStatuses\":4096", -1, 0, 1.0, 0, 0},
+    {"w6_judgment_two_terrains_field", W6_JUDGMENT("Normal"), 0, "", "", ",\"hnsFieldStatuses\":320", -1, 0, 1.0, 0, 0},
+    {"w6_judgment_past_u32_field", W6_JUDGMENT("Normal"), 0, "", "", ",\"hnsFieldStatuses\":4294967296", -1, 0, 1.0, 0, 0},
+    {"w6_judgment_unread_field", W6_JUDGMENT("Normal"), 0, "", "", ",\"hnsFieldStatuses\":null", -1, 0, 1.0, 0, 0},
+    {"w6_poltergeist_unread_field", W6_POLTERGEIST, 0, "", W4_HELD("481", "HOLD_EFFECT_FOCUS_SASH"), ",\"hnsFieldStatuses\":null", -1, 0, 1.0, 0, 0},
+    {"w6_thief_two_terrains", W4_MOVE("168", "Thief", "EFFECT_STEAL_ITEM", W4_FAM("FIXED_SINGLE_HIT_POST_DAMAGE_EFFECT"), "true", "false", "", "", "60", "Dark", "Physical"), 0, "", "", ",\"hnsFieldStatuses\":320", -1, 0, 1.0, 0, 0},
+    /* Glaive Rush on the target doubles any move and is not modelled. */
+    {"w6_thief_glaive_rush", W4_MOVE("168", "Thief", "EFFECT_STEAL_ITEM", W4_FAM("FIXED_SINGLE_HIT_POST_DAMAGE_EFFECT"), "true", "false", "", "", "60", "Dark", "Physical"), 0, "", "\"hnsGlaiveRush\":true,", "", -1, 0, 1.0, 0, 0},
+    {"w6_judgment_glaive_rush", W6_JUDGMENT("Normal"), 0, "", "\"hnsGlaiveRush\":true,", "", -1, 0, 1.0, 0, 0},
     {"w6_judgment_plate_embargo", W6_JUDGMENT("Normal"), 0, W4_SUPPRESSED("250") "\"hnsEmbargo\":true,", "", "", 100, 0, 1.0, 0, 0},
     {"w6_judgment_ordinary_item", W6_JUDGMENT("Normal"), 0, W4_HELD("481", "HOLD_EFFECT_FOCUS_SASH"), "", "", 100, 0, 1.0, 0, 0},
     {"w6_judgment_unread_item", W6_JUDGMENT("Normal"), 0, "\"hnsRawItemId\":null,", "", "", -1, 0, 1.0, 0, 0},
@@ -5108,6 +5132,10 @@ static void check_hns_wave6_random_power(void) {
     static const hns_wave4_case refused[] = {
         {"w6_magnitude_unread_field", W6_MAGNITUDE, 0, "", "", ",\"hnsFieldStatuses\":null", -1, 0, 1.0, 0, 0, NULL},
         {"w6_magnitude_fractional_field", W6_MAGNITUDE, 0, "", "", ",\"hnsFieldStatuses\":64.5", -1, 0, 1.0, 0, 0, NULL},
+        {"w6_magnitude_negative_field", W6_MAGNITUDE, 0, "", "", ",\"hnsFieldStatuses\":-1", -1, 0, 1.0, 0, 0, NULL},
+        {"w6_magnitude_unknown_bit_field", W6_MAGNITUDE, 0, "", "", ",\"hnsFieldStatuses\":4096", -1, 0, 1.0, 0, 0, NULL},
+        {"w6_magnitude_two_terrains_field", W6_MAGNITUDE, 0, "", "", ",\"hnsFieldStatuses\":320", -1, 0, 1.0, 0, 0, NULL},
+        {"w6_magnitude_past_u32_field", W6_MAGNITUDE, 0, "", "", ",\"hnsFieldStatuses\":4294967296", -1, 0, 1.0, 0, 0, NULL},
         {"w6_magnitude_absent_field", W6_MAGNITUDE, 0, "", "", "", -1, 0, 1.0, 0, 0, "\"hnsFieldStatuses\":0,"},
         {"w6_magnitude_claimed_power", W4_MOVE("222", "Magnitude", "EFFECT_MAGNITUDE", W4_FAM("FIXED_SINGLE_HIT_RANDOM_POWER"), "false", "false", "", "", "70", "Ground", "Physical"), 0, "", "", "", -1, 0, 1.0, 0, 0, NULL},
         {"w6_magnitude_forged_family", W4_MOVE("222", "Magnitude", "EFFECT_MAGNITUDE", W4_FAM("FIXED_SINGLE_HIT_LIVE_CONDITION"), "false", "false", "", "", "1", "Ground", "Physical"), 0, "", "", "", -1, 0, 1.0, 0, 0, NULL},
@@ -5155,6 +5183,7 @@ static void check_hns_wave6_growing_strikes(void) {
         {{"w6_triple_kick_skill_link", W6_TRIPLE_KICK, 0, W6_ATK W6_SKILL_LINK, W6_DEF, "", 1, 1, 1.0, 0, 0, NULL}, W6_TOP("SKILL_LINK", "[3]"), {10, 20, 30}, 1, 200},
         W6_COUNT_KICK("w6_triple_kick_no_guard", W6_NO_GUARD, "", "", W6_SURE, 1),
         W6_COUNT_AXEL("w6_triple_axel_no_guard", W6_NO_GUARD, "", "", W6_SURE, 1),
+        {{"w6_triple_axel_loaded_dice", W6_TRIPLE_AXEL, 0, W6_ATK W6_LENS("762", "HOLD_EFFECT_LOADED_DICE"), W6_DEF, "", 1, 0, 0.5, 0, 0, NULL}, W6_TOP("LOADED_DICE", "[3]"), {20, 40, 60}, 1, 200},
         W6_COUNT_KICK("w6_triple_kick_gravity", "", "", W6_GRAVITY, W6_SURE, 1),
         W6_COUNT_AXEL("w6_triple_axel_gravity", "", "", W6_GRAVITY, W6_SURE, 1),
         /* Gravity: stage -1 is 67 x 5/3 = 111, stage -2 is 54 x 5/3 = 90. */
@@ -5170,9 +5199,8 @@ static void check_hns_wave6_growing_strikes(void) {
         /* Keen Eye and Foresight ignore the target's evasion stage. */
         W6_COUNT_KICK("w6_triple_kick_keen_eye", W4_ABILITY("51", "Keen Eye") W6_STAGES("1", "0"), W6_STAGES("0", "3"), "", W6_SURE, 1),
         W6_COUNT_KICK("w6_triple_kick_foresight", W6_STAGES("1", "0"), "\"hnsForesight\":true," W6_STAGES("0", "3"), "", W6_SURE, 1),
-        /* CanMoveSkipAccuracyCalc: Lock-On or Mind Reader, Glaive Rush, Telekinesis, whatever the stages. */
+        /* CanMoveSkipAccuracyCalc: Lock-On or Mind Reader, Telekinesis, whatever the stages. */
         W6_COUNT_KICK("w6_triple_kick_lock_on", "\"hnsSureHitOnDefender\":true," W6_STAGES("-6", "0"), "", "", W6_SURE, 1),
-        W6_COUNT_AXEL("w6_triple_axel_glaive_rush", "", "\"hnsGlaiveRush\":true,", "", W6_SURE, 1),
         W6_COUNT_AXEL("w6_triple_axel_telekinesis", "", "\"hnsTelekinesis\":true,", "", W6_SURE, 1),
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
@@ -5233,6 +5261,29 @@ static void check_hns_wave6_growing_strikes(void) {
         {{"w6_triple_kick_unread_telekinesis", W6_TRIPLE_KICK, 0, W6_ATK, W6_DEF "\"hnsTelekinesis\":null,", "", -1, 1, 1.0, 0, 0, NULL}, W6_PER_STRIKE},
         {{"w6_triple_kick_unread_stages", W6_TRIPLE_KICK, 0, W6_ATK "\"statStages\":null,", W6_DEF, "", -1, 1, 1.0, 0, 0, NULL}, W6_PER_STRIKE},
         {{"w6_triple_kick_unread_weather", W6_TRIPLE_KICK, 0, W6_ATK, W6_DEF, ",\"hnsWeatherWord\":null", -1, 1, 1.0, 0, 0, NULL}, W6_PER_STRIKE},
+        /* GetGlaiveRushModifier (src/battle_util.c:7481) doubles every strike and is not modelled, however the count is decided. */
+        {{"w6_triple_kick_glaive_rush", W6_TRIPLE_KICK, 0, W6_ATK, W6_DEF "\"hnsGlaiveRush\":true,", "", -1, 1, 1.0, 0, 0, NULL}, W6_SURE},
+        {{"w6_triple_axel_glaive_rush", W6_TRIPLE_AXEL, 0, W6_ATK, W6_DEF "\"hnsGlaiveRush\":true,", "", -1, 1, 1.0, 0, 0, NULL}, W6_SURE},
+        {{"w6_triple_axel_glaive_rush_per_strike", W6_TRIPLE_AXEL, 0, W6_ATK, W6_DEF "\"hnsGlaiveRush\":true,", "", -1, 1, 1.0, 0, 0, NULL}, W6_PER_STRIKE},
+        {{"w6_triple_axel_glaive_rush_no_guard", W6_TRIPLE_AXEL, 0, W6_ATK W6_NO_GUARD, W6_DEF "\"hnsGlaiveRush\":true,", "", -1, 1, 1.0, 0, 0, NULL}, W6_SURE},
+        {{"w6_triple_axel_glaive_rush_skill_link", W6_TRIPLE_AXEL, 0, W6_ATK W6_SKILL_LINK, W6_DEF "\"hnsGlaiveRush\":true,", "", -1, 1, 1.0, 0, 0, NULL}, W6_TOP("SKILL_LINK", "[3]")},
+        {{"w6_triple_axel_glaive_rush_loaded_dice", W6_TRIPLE_AXEL, 0, W6_ATK W6_LENS("762", "HOLD_EFFECT_LOADED_DICE"), W6_DEF "\"hnsGlaiveRush\":true,", "", -1, 1, 1.0, 0, 0, NULL}, W6_TOP("LOADED_DICE", "[3]")},
+        /* A sure hit never excuses a missing or unmodelled operand: each differs from an accepted No Guard, Lock-On or Skill Link case by that operand alone. */
+        {{"w6_triple_kick_no_guard_missing_micle", W6_TRIPLE_KICK, 0, W6_ATK W6_NO_GUARD, W6_DEF, "", -1, 1, 1.0, 0, 0, "\"hnsUsedMicleBerry\":false,"}, W6_SURE},
+        {{"w6_triple_kick_no_guard_missing_stages", W6_TRIPLE_KICK, 0, W6_ATK W6_NO_GUARD, W6_DEF, "", -1, 1, 1.0, 0, 0, "\"statStages\":[0,0,0,0,0,0,0,0],"}, W6_SURE},
+        {{"w6_triple_kick_no_guard_fog", W6_TRIPLE_KICK, 0, W6_ATK W6_NO_GUARD, W6_DEF, ",\"hnsWeatherWord\":256", -1, 1, 1.0, 0, 0, NULL}, W6_SURE},
+        {{"w6_triple_axel_no_guard_missing_micle", W6_TRIPLE_AXEL, 0, W6_ATK W6_NO_GUARD, W6_DEF, "", -1, 1, 1.0, 0, 0, "\"hnsUsedMicleBerry\":false,"}, W6_SURE},
+        {{"w6_triple_axel_no_guard_missing_stages", W6_TRIPLE_AXEL, 0, W6_ATK W6_NO_GUARD, W6_DEF, "", -1, 1, 1.0, 0, 0, "\"statStages\":[0,0,0,0,0,0,0,0],"}, W6_SURE},
+        {{"w6_triple_axel_no_guard_fog", W6_TRIPLE_AXEL, 0, W6_ATK W6_NO_GUARD, W6_DEF, ",\"hnsWeatherWord\":256", -1, 1, 1.0, 0, 0, NULL}, W6_SURE},
+        {{"w6_triple_kick_no_guard_short_stages", W6_TRIPLE_KICK, 0, W6_ATK W6_NO_GUARD "\"statStages\":[0,2,0,0,0,0],", W6_DEF, "", -1, 1, 1.0, 0, 0, NULL}, W6_SURE},
+        {{"w6_triple_kick_no_guard_unread_target_stages", W6_TRIPLE_KICK, 0, W6_ATK W6_NO_GUARD, W6_DEF "\"statStages\":null,", "", -1, 1, 1.0, 0, 0, NULL}, W6_SURE},
+        {{"w6_triple_kick_no_guard_unread_weather", W6_TRIPLE_KICK, 0, W6_ATK W6_NO_GUARD, W6_DEF, ",\"hnsWeatherWord\":null", -1, 1, 1.0, 0, 0, NULL}, W6_SURE},
+        {{"w6_triple_kick_no_guard_unread_field", W6_TRIPLE_KICK, 0, W6_ATK W6_NO_GUARD, W6_DEF, ",\"hnsFieldStatuses\":null", -1, 1, 1.0, 0, 0, NULL}, W6_SURE},
+        {{"w6_triple_kick_no_guard_two_terrains", W6_TRIPLE_KICK, 0, W6_ATK W6_NO_GUARD, W6_DEF, ",\"hnsFieldStatuses\":320", -1, 1, 1.0, 0, 0, NULL}, W6_SURE},
+        {{"w6_triple_kick_no_guard_unread_lock_on", W6_TRIPLE_KICK, 0, W6_ATK W6_NO_GUARD "\"hnsSureHitOnDefender\":null,", W6_DEF, "", -1, 1, 1.0, 0, 0, NULL}, W6_SURE},
+        {{"w6_triple_kick_lock_on_missing_micle", W6_TRIPLE_KICK, 0, W6_ATK "\"hnsSureHitOnDefender\":true,", W6_DEF, "", -1, 1, 1.0, 0, 0, "\"hnsUsedMicleBerry\":false,"}, W6_SURE},
+        {{"w6_triple_kick_telekinesis_fog", W6_TRIPLE_KICK, 0, W6_ATK, W6_DEF "\"hnsTelekinesis\":true,", ",\"hnsWeatherWord\":256", -1, 1, 1.0, 0, 0, NULL}, W6_SURE},
+        {{"w6_triple_kick_skill_link_missing_stages", W6_TRIPLE_KICK, 0, W6_ATK W6_SKILL_LINK, W6_DEF, "", -1, 1, 1.0, 0, 0, "\"statStages\":[0,0,0,0,0,0,0,0],"}, W6_TOP("SKILL_LINK", "[3]")},
         {{"w6_triple_kick_no_authority", W6_TRIPLE_KICK, 0, "", "", "", -1, 1, 1.0, 0, 0, NULL}, ""},
         {{"w6_triple_kick_wrong_power", W6_GROWING("167", "Triple Kick", "20", "Fighting"), 0, W6_ATK, W6_DEF, "", -1, 1, 1.0, 0, 0, NULL}, W6_PER_STRIKE},
         {{"w6_triple_kick_beak_blast", W6_TRIPLE_KICK, 0, W6_ATK, W6_DEF "\"hnsChosenMove\":653,", "", -1, 1, 1.0, 0, 0, NULL}, W6_PER_STRIKE},

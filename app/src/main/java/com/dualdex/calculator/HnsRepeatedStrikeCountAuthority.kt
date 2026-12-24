@@ -42,6 +42,7 @@ object HnsRepeatedStrikeCountAuthority {
         if (HnsAbilityRegistry.classify(abilityId).abilityId != abilityId) return unknown()
         val gasActive = live.attackerNeutralizingGas && !attackerVolatiles.gastroAcid ||
             live.defenderNeutralizingGas && !defenderVolatiles.gastroAcid
+        if (isEscalatingMove(moveId) && !growingStrikeOperandsRead(request, live)) return unknown()
         // Skill Link is checked before the hold-effect branch in CancelerMultihitMoves.
         if (abilityId == SKILL_LINK_ABILITY_ID) {
             // Effective ability IDs already fold Gastro Acid to ABILITY_NONE. A still-effective
@@ -75,10 +76,27 @@ object HnsRepeatedStrikeCountAuthority {
         }
     }
 
+    private fun stage(stages: List<Int>?, index: Int): Int? =
+        stages?.takeIf { it.size >= 8 && it.all { value -> value in -6..6 } }?.get(index)
+
+    /**
+     * Every operand a growing-strike move must have observed, however its strike count is decided. A sure
+     * hit never excuses an unread one: the stages also scale the damage, and Glaive Rush doubles it, which
+     * is not modelled. Fog refuses.
+     */
+    private fun growingStrikeOperandsRead(request: DamageCalculationRequest, live: CalcHnsLiveBattleState): Boolean {
+        val defenderHold = HnsHoldEffectAuthority.forRequest(request, HnsItemSide.DEFENDER)
+        return live.attackerSureHitOnDefender != null && live.attackerUsedMicleBerry != null &&
+            live.defenderGlaiveRush == false && live.fieldStatuses != null &&
+            live.weatherObserved && live.weatherWord and WEATHER_FOG == 0 &&
+            stage(live.attackerStatStages, STAT_ACC) != null && stage(live.defenderStatStages, STAT_EVASION) != null &&
+            defenderHold.state != HnsHoldEffectState.UNKNOWN && defenderHold.effectiveHoldEffect != null
+    }
+
     /**
      * Pinned `CanMoveSkipAccuracyCalc` and `GetTotalAccuracy` (`src/battle_util.c:10372,10441`): true when
      * no strike can miss, false when every strike can, null when an operand is unread or not modelled.
-     * `RandomPercentage` always succeeds from 100 up.
+     * `RandomPercentage` always succeeds from 100 up. [growingStrikeOperandsRead] has already held.
      */
     private fun everyStrikeConnects(
         request: DamageCalculationRequest, live: CalcHnsLiveBattleState, moveId: Int, gasActive: Boolean, attackerHold: String
@@ -93,22 +111,16 @@ object HnsRepeatedStrikeCountAuthority {
         val defenderAbility = activeAbility(HnsItemSide.DEFENDER) ?: return null
         val defenderVolatiles = live.defenderPersistentVolatiles ?: return null
         val sureHit = live.attackerSureHitOnDefender ?: return null
-        val glaiveRush = live.defenderGlaiveRush ?: return null
-        // No Guard is not breakable, so a Mold Breaker attacker does not remove the target's.
-        if (sureHit || glaiveRush || defenderVolatiles.telekinesis ||
-            attackerAbility == NO_GUARD_ABILITY_ID || defenderAbility == NO_GUARD_ABILITY_ID) return true
-
-        val defenderHold = HnsHoldEffectAuthority.forRequest(request, HnsItemSide.DEFENDER)
-        if (defenderHold.state == HnsHoldEffectState.UNKNOWN || defenderHold.effectiveHoldEffect == null ||
-            defenderHold.effectiveHoldEffect == "HOLD_EFFECT_EVASION_UP" ||
-            attackerAbility in unmodelledAttackerAccuracyAbilityIds || defenderAbility in unmodelledDefenderAccuracyAbilityIds ||
-            !live.weatherObserved || live.weatherWord and WEATHER_FOG != 0) return null
         val usedMicleBerry = live.attackerUsedMicleBerry ?: return null
         val field = live.fieldStatuses ?: return null
-        fun stage(stages: List<Int>?, index: Int): Int? =
-            stages?.takeIf { it.size >= 8 && it.all { value -> value in -6..6 } }?.get(index)
         val accuracyStage = stage(live.attackerStatStages, STAT_ACC) ?: return null
         val evasionStage = stage(live.defenderStatStages, STAT_EVASION) ?: return null
+        if (HnsHoldEffectAuthority.forRequest(request, HnsItemSide.DEFENDER).effectiveHoldEffect == "HOLD_EFFECT_EVASION_UP" ||
+            attackerAbility in unmodelledAttackerAccuracyAbilityIds || defenderAbility in unmodelledDefenderAccuracyAbilityIds) return null
+        // No Guard is not breakable, so a Mold Breaker attacker does not remove the target's.
+        if (sureHit || defenderVolatiles.telekinesis ||
+            attackerAbility == NO_GUARD_ABILITY_ID || defenderAbility == NO_GUARD_ABILITY_ID) return true
+
         val evasionIgnored = attackerAbility == KEEN_EYE_ABILITY_ID || defenderVolatiles.foresight || defenderVolatiles.miracleEye
         val (dividend, divisor) = accuracyStageRatios[
             (accuracyStage - if (evasionIgnored) 0 else evasionStage).coerceIn(-6, 6) + 6]

@@ -15,6 +15,7 @@ import com.dualdex.romhack.RomHackProfile
 import com.dualdex.settings.HoldSpeedState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 
@@ -171,6 +172,8 @@ class EmulationSessionHolder : ViewModel() {
     var lastRomIsDurable: Boolean = true
     var hasHandledInitialLaunchIntent: Boolean = false
     var isNuzlockeAttached: Boolean = false
+    /** Startup import of restored saves. A ROM load waits for it, so a blank save never becomes a conflict. */
+    var startupRestoreImport: Job? = null
     /** The library game whose cover the user is picking; survives recreation and process death. */
     var pendingCoverSha: String? = null
 

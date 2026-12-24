@@ -86,6 +86,16 @@ class DiagnosticsFormatterTest {
     }
 
     @Test
+    fun format_reportsAndroidBackupStatusAndRedactsPaths() {
+        val snapshot = commitSnapshot("0123456789ab")
+        assertTrue(DiagnosticsFormatter.format(snapshot).contains("- **Android Backup:** not recorded"))
+        assertTrue(DiagnosticsFormatter.format(snapshot.copy(androidBackupStatus = "over quota (bytes=5)"))
+            .contains("- **Android Backup:** over quota (bytes=5)"))
+        assertTrue(DiagnosticsFormatter.format(snapshot.copy(androidBackupStatus = "/data/x"))
+            .contains("- **Android Backup:** [redacted]"))
+    }
+
+    @Test
     fun format_loadedVerifiedRom_includesRequiredFieldsAndCapabilities() {
         val snapshot = DiagnosticsSnapshot(
             versionName = "0.9.0-beta.1",

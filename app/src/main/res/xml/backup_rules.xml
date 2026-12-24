@@ -1,6 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
     <!--
+        DualDexBackupAgent handles backup. For device transfer it calls the platform walk, which
+        reads the deviceToDeviceTransfer includes below, so they are live rules. For cloud it sends
+        only its own compact snapshot; the clientSideEncryption includes are the fallback policy
+        if the agent is ever removed. The platform also checks these paths on file restore.
+
         Android 9-11: separate includes make the transport conditions alternatives.
         Cloud requires client-side encryption; local transfers require the D2D flag.
     -->

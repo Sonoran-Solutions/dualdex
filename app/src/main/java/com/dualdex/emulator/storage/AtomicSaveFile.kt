@@ -45,6 +45,7 @@ object AtomicSaveFile {
 
     fun isInternalSidecarName(fileName: String): Boolean =
         fileName == ".migration_in_progress" ||
+            fileName == BatteryReplaceJournal.FILE_NAME ||
             fileName.endsWith(".tmp") ||
             fileName.endsWith(".bak") ||
             fileName.endsWith(".bak.mtime") ||
@@ -129,6 +130,12 @@ object AtomicSaveFile {
         if (recordedMtime <= 0L || recordedSize != expectedSize) return null
         if (bakFile.lastModified() != recordedMtime) return null
         return recordedMtime
+    }
+
+    /** Whether restoring [targetFile]'s `.bak` now would make it eligible for automatic boot loading. */
+    internal fun hasVerifiedBackup(targetFile: File): Boolean {
+        val bakFile = File(targetFile.parentFile, "${targetFile.name}.bak")
+        return bakFile.isFile && readVerifiedBackupMtime(targetFile, bakFile, bakFile.length()) != null
     }
 
     /**

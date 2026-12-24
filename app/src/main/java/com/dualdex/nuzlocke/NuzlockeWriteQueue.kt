@@ -18,6 +18,10 @@ import kotlin.concurrent.withLock
  * - Switching ROMs never cancels or drops pending writes for previous ROMs.
  * - Failed snapshots and failure errors are retained per canonical SHA-256 until a newer
  *   revision for that ROM succeeds.
+ * - [replaceForRestore] is the only thing that discards writes: a restored run supersedes every
+ *   revision enqueued before it, and starts a new restore epoch that refuses later writes still
+ *   based on the replaced run. While it runs, writes for that ROM are refused, never accepted and
+ *   then dropped.
  */
 internal class NuzlockeWriteQueue {
 
@@ -47,7 +51,18 @@ internal class NuzlockeWriteQueue {
     private val lastCompletedRevisionByRom = HashMap<String, Long>()
     private val latestStateByRom = HashMap<String, StateSnapshot>()
     private val lastErrorByRom = HashMap<String, ErrorSnapshot>()
+    private val supersededRevisionByRom = HashMap<String, Long>()
+    private val restoreEpochByRom = HashMap<String, Long>()
+
+    /** ROMs whose run [replaceForRestore] is replacing right now. */
+    private val restoringRoms = HashSet<String>()
     private var writing = false
+
+    /**
+     * One lock per ROM, held while that ROM's file is written. Always taken before [queueLock],
+     * and never held while callbacks run, so a restore cannot deadlock with a listener.
+     */
+    private val fileLocks = ConcurrentHashMap<String, ReentrantLock>()
 
     private val listenersLock = Any()
     private val listeners = ArrayList<WeakReference<(String, Long, Result<Unit>) -> Unit>>()
@@ -69,7 +84,8 @@ internal class NuzlockeWriteQueue {
 
     /**
      * Enqueues [state] for [romSha256] at [revision]. Returns `false` if [romSha256] is not a
-     * canonical SHA-256 or if a greater-or-equal revision was already enqueued for that ROM.
+     * canonical SHA-256, if a greater-or-equal revision was already enqueued for that ROM, or while
+     * a restore is replacing its run.
      */
     fun enqueue(
         store: NuzlockeStore,
@@ -81,6 +97,7 @@ internal class NuzlockeWriteQueue {
         val canonical = NuzlockeStore.canonicalSha256(romSha256) ?: return false
         val request = WriteRequest(store, canonical, revision, state, onComplete)
         queueLock.withLock {
+            if (canonical in restoringRoms) return false
             val highest = highestEnqueuedRevisionByRom[canonical] ?: 0L
             if (revision <= highest) return false
             highestEnqueuedRevisionByRom[canonical] = revision
@@ -93,16 +110,22 @@ internal class NuzlockeWriteQueue {
 
     /**
      * Atomically allocates the next monotonic revision for [romSha256] and enqueues [state].
+     * Returns null, writing nothing, if a restore is replacing the run right now or replaced it after
+     * [basedOnEpoch] ([RomSnapshot.restoreEpoch] when the caller loaded it): the caller must reload.
+     * It never waits for a restore, because the UI thread calls it.
      */
     fun enqueueLatest(
         store: NuzlockeStore,
         romSha256: String,
         state: NuzlockeRunState,
+        basedOnEpoch: Long? = null,
         onComplete: (String, Long, Result<Unit>) -> Unit = { _, _, _ -> }
     ): Long? {
         val canonical = NuzlockeStore.canonicalSha256(romSha256) ?: return null
         val revision: Long
         queueLock.withLock {
+            if (canonical in restoringRoms) return null
+            if (basedOnEpoch != null && basedOnEpoch != (restoreEpochByRom[canonical] ?: 0L)) return null
             revision = (highestEnqueuedRevisionByRom[canonical] ?: 0L) + 1L
             val request = WriteRequest(store, canonical, revision, state, onComplete)
             highestEnqueuedRevisionByRom[canonical] = revision
@@ -112,6 +135,48 @@ internal class NuzlockeWriteQueue {
         executor.execute(::drainNext)
         return revision
     }
+
+    /**
+     * Runs [replace] while no write for [romSha256] is in flight. It receives the newest local run
+     * that never reached the disk, if any. From the moment that run is read until this returns, new
+     * writes for the ROM are refused, so it really is the last one before the restore. When [replace]
+     * returns true, every revision enqueued so far for that ROM (queued, waiting for the file, or
+     * retained after a failure) is dropped and a new restore epoch starts. When it returns false or
+     * throws, the queue is unchanged.
+     */
+    fun replaceForRestore(romSha256: String, replace: (unsaved: NuzlockeRunState?) -> Boolean): Boolean {
+        val canonical = NuzlockeStore.canonicalSha256(romSha256) ?: return false
+        return fileLock(canonical).withLock {
+            val unsaved = queueLock.withLock {
+                if (!restoringRoms.add(canonical)) return false // Called again from inside [replace].
+                latestStateByRom[canonical]?.state
+            }
+            var replaced = false
+            try {
+                replaced = replace(unsaved)
+            } finally {
+                queueLock.withLock {
+                    if (replaced) supersedeAllLocked(canonical)
+                    restoringRoms.remove(canonical)
+                }
+            }
+            replaced
+        }
+    }
+
+    private fun supersedeAllLocked(canonical: String) {
+        val superseded = highestEnqueuedRevisionByRom[canonical] ?: 0L
+        lastAttemptedRevisionByRom[canonical] = superseded
+        lastCompletedRevisionByRom[canonical] = superseded
+        supersededRevisionByRom[canonical] = superseded
+        restoreEpochByRom[canonical] = (restoreEpochByRom[canonical] ?: 0L) + 1L
+        pendingQueue.removeAll { it.romSha256 == canonical }
+        latestStateByRom.remove(canonical)
+        lastErrorByRom.remove(canonical)
+        if (pendingQueue.isEmpty() && !writing) idleCondition.signalAll()
+    }
+
+    private fun fileLock(canonical: String) = fileLocks.computeIfAbsent(canonical) { ReentrantLock() }
 
     /**
      * Returns the latest un-flushed or failed in-memory state for [romSha256], so a ROM switch
@@ -133,7 +198,9 @@ internal class NuzlockeWriteQueue {
     data class RomSnapshot(
         val state: NuzlockeRunState?,
         val lastError: String?,
-        val lastCompletedRevision: Long
+        val lastCompletedRevision: Long,
+        /** How many restores have replaced this ROM's run; see [enqueueLatest]. */
+        val restoreEpoch: Long
     )
 
     /**
@@ -142,12 +209,13 @@ internal class NuzlockeWriteQueue {
      */
     fun snapshotForRom(romSha256: String): RomSnapshot {
         val canonical = NuzlockeStore.canonicalSha256(romSha256)
-            ?: return RomSnapshot(null, null, 0L)
+            ?: return RomSnapshot(null, null, 0L, 0L)
         return queueLock.withLock {
             RomSnapshot(
                 state = latestStateByRom[canonical]?.state,
                 lastError = lastErrorByRom[canonical]?.message,
-                lastCompletedRevision = lastCompletedRevisionByRom[canonical] ?: 0L
+                lastCompletedRevision = lastCompletedRevisionByRom[canonical] ?: 0L,
+                restoreEpoch = restoreEpochByRom[canonical] ?: 0L
             )
         }
     }
@@ -188,35 +256,7 @@ internal class NuzlockeWriteQueue {
         }
 
         try {
-            val result = try {
-                req.store.saveResult(req.romSha256, req.state)
-            } catch (t: Throwable) {
-                Result.failure(t)
-            }
-
-            queueLock.withLock {
-                val prevCompleted = lastCompletedRevisionByRom[req.romSha256] ?: 0L
-                if (req.revision > prevCompleted) {
-                    lastCompletedRevisionByRom[req.romSha256] = req.revision
-                }
-                if (result.isSuccess) {
-                    if (latestStateByRom[req.romSha256]?.revision == req.revision) {
-                        latestStateByRom.remove(req.romSha256)
-                    }
-                    val errorRev = lastErrorByRom[req.romSha256]?.revision ?: 0L
-                    if (req.revision >= errorRev) {
-                        lastErrorByRom.remove(req.romSha256)
-                    }
-                } else {
-                    val errorRev = lastErrorByRom[req.romSha256]?.revision ?: 0L
-                    if (req.revision >= errorRev) {
-                        lastErrorByRom[req.romSha256] = ErrorSnapshot(
-                            revision = req.revision,
-                            message = formatError(result.exceptionOrNull())
-                        )
-                    }
-                }
-            }
+            val result = fileLock(req.romSha256).withLock { writeUnlessSuperseded(req) } ?: return
 
             // Publish completion callbacks outside queueLock before marking the queue idle so
             // awaitIdle() never returns before save errors are published.
@@ -230,6 +270,40 @@ internal class NuzlockeWriteQueue {
                 }
             }
         }
+    }
+
+    /** Call with the ROM's file lock held. Null when a restore replaced the run while [req] waited. */
+    private fun writeUnlessSuperseded(req: WriteRequest): Result<Unit>? {
+        if (queueLock.withLock { req.revision <= (supersededRevisionByRom[req.romSha256] ?: 0L) }) return null
+        val result = try {
+            req.store.saveResult(req.romSha256, req.state)
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+        queueLock.withLock {
+            val prevCompleted = lastCompletedRevisionByRom[req.romSha256] ?: 0L
+            if (req.revision > prevCompleted) {
+                lastCompletedRevisionByRom[req.romSha256] = req.revision
+            }
+            if (result.isSuccess) {
+                if (latestStateByRom[req.romSha256]?.revision == req.revision) {
+                    latestStateByRom.remove(req.romSha256)
+                }
+                val errorRev = lastErrorByRom[req.romSha256]?.revision ?: 0L
+                if (req.revision >= errorRev) {
+                    lastErrorByRom.remove(req.romSha256)
+                }
+            } else {
+                val errorRev = lastErrorByRom[req.romSha256]?.revision ?: 0L
+                if (req.revision >= errorRev) {
+                    lastErrorByRom[req.romSha256] = ErrorSnapshot(
+                        revision = req.revision,
+                        message = formatError(result.exceptionOrNull())
+                    )
+                }
+            }
+        }
+        return result
     }
 
     private fun notifyListeners(romSha256: String, revision: Long, result: Result<Unit>) {

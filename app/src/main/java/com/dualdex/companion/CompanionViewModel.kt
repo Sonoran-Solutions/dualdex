@@ -1054,6 +1054,8 @@ class CompanionViewModel(
 
     private var nuzlockeWriteQueue: NuzlockeWriteQueue? = null
     private var nuzlockeErrorRevision = 0L
+    /** Restore epoch of the run in [nuzlockeTracker]; a newer one means a restore replaced its file. */
+    private var nuzlockeRestoreEpoch = 0L
     @Volatile private var nuzlockeStore: NuzlockeStore? = nuzlockeStore
     private var nuzlockeTracker: NuzlockeTracker? = null
     private val nuzlockeQueueListener: (String, Long, Result<Unit>) -> Unit = ::onNuzlockeWriteFinished
@@ -1093,7 +1095,9 @@ class CompanionViewModel(
             return
         }
         val current = nuzlockeTracker
-        if (current != null && current.state.romSha256.equals(normalized, ignoreCase = true)) {
+        if (current != null && current.state.romSha256.equals(normalized, ignoreCase = true) &&
+            (nuzlockeWriteQueue?.snapshotForRom(normalized)?.restoreEpoch ?: 0L) == nuzlockeRestoreEpoch
+        ) {
             current.resetTransientState()
             _nuzlockeState.value = current.state
             return
@@ -1122,6 +1126,7 @@ class CompanionViewModel(
         }
         _nuzlockePersistenceError.value = queueSnapshot?.lastError
         nuzlockeErrorRevision = queueSnapshot?.lastCompletedRevision ?: 0L
+        nuzlockeRestoreEpoch = queueSnapshot?.restoreEpoch ?: 0L
         _nuzlockeState.value = loaded
     }
 
@@ -1141,7 +1146,11 @@ class CompanionViewModel(
             it.addWeakListener(nuzlockeQueueListener)
             nuzlockeWriteQueue = it
         }
-        queue.enqueueLatest(store, canonical, updated)
+        if (queue.enqueueLatest(store, canonical, updated, basedOnEpoch = nuzlockeRestoreEpoch) == null) {
+            // A restore replaced this run on disk since it was loaded, or is doing so: the edit was
+            // refused, so show what is stored instead of a change that will never be saved.
+            reloadNuzlockeForRomLocked(canonical)
+        }
     }
 
     private fun onNuzlockeWriteFinished(romSha256: String, revision: Long, result: Result<Unit>) {

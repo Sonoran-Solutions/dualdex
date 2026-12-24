@@ -5,7 +5,11 @@ import com.dualdex.emulator.LibretroCoreCoordinator
 import com.dualdex.emulator.LoadedRomStatus
 import com.dualdex.emulator.RomIdentity
 import com.dualdex.nuzlocke.EncounterOutcome
+import com.dualdex.nuzlocke.LevelCapMode
+import com.dualdex.nuzlocke.LevelCapStatus
 import com.dualdex.nuzlocke.NuzlockeBattleKind
+import com.dualdex.nuzlocke.NuzlockeLevelCaps
+import com.dualdex.nuzlocke.NuzlockePreset
 import com.dualdex.nuzlocke.NuzlockeRunState
 import com.dualdex.nuzlocke.NuzlockeStore
 import com.dualdex.nuzlocke.NuzlockeTracker
@@ -245,7 +249,18 @@ class CompanionViewModel(
     val achievementsOpen = _achievementsOpen.asStateFlow()
 
     fun openAchievements() {
+        _nuzlockeOpen.value = false
         _achievementsOpen.value = true
+        _selectedTab.value = CompanionTab.MORE
+    }
+
+    private val _nuzlockeOpen = MutableStateFlow(false)
+    /** The Nuzlocke screen, shown under More like Achievements rather than as its own tab. */
+    val nuzlockeOpen = _nuzlockeOpen.asStateFlow()
+
+    fun openNuzlocke() {
+        _achievementsOpen.value = false
+        _nuzlockeOpen.value = true
         _selectedTab.value = CompanionTab.MORE
     }
 
@@ -1173,6 +1188,50 @@ class CompanionViewModel(
 
     fun setNuzlockeLevelCap(levelCap: Int?) = mutateNuzlocke { it.setLevelCap(levelCap) }
 
+    fun setNuzlockeLevelCapMode(mode: LevelCapMode) = mutateNuzlocke { it.setLevelCapMode(mode) or syncGymCap(it) }
+
+    fun setNuzlockeManualBadges(badges: Int?) = mutateNuzlocke { it.setManualBadges(badges) or syncGymCap(it) }
+
+    fun setNuzlockeCapTable(tableId: String?) = mutateNuzlocke { it.setCapTable(tableId) or syncGymCap(it) }
+
+    fun applyNuzlockePreset(preset: NuzlockePreset) = mutateNuzlocke { it.applyPreset(preset) or syncGymCap(it) }
+
+    private val _observedBadges = MutableStateFlow<Int?>(null)
+    /** Badges read from the running game this session, or null when no verified read supplied them. */
+    val observedBadges: StateFlow<Int?> = _observedBadges.asStateFlow()
+
+    /** The level cap in force for the active run, with party members at or near it. */
+    fun nuzlockeLevelCapStatus(): LevelCapStatus {
+        val state = _nuzlockeState.value ?: return LevelCapStatus(LevelCapMode.OFF)
+        return levelCapStatus(state, _playerParty.value)
+    }
+
+    private fun levelCapStatus(state: NuzlockeRunState, party: List<ParsedPokemon>): LevelCapStatus {
+        val pack = activeGameDataPack
+        return NuzlockeLevelCaps.evaluate(
+            state = state,
+            profileId = _activeProfile.value.id,
+            liveBadges = _observedBadges.value,
+            party = party,
+            liveTableId = hnsCapTableId(),
+            nameOf = { it.nickname.ifBlank { pack.resolveSpeciesByRomSpeciesId(it.species).name } }
+        )
+    }
+
+    private fun syncGymCap(tracker: NuzlockeTracker): Boolean =
+        tracker.syncGymCap(levelCapStatus(tracker.state, emptyList()).cap)
+
+    /** Heart & Soul's own level-cap challenge setting, when it was read and is switched on. */
+    private fun hnsCapTableId(): String? {
+        val setting = _challengeSettings.value?.txChallengesLevelCap ?: return null
+        if (!setting.observed || setting.outOfDomain) return null
+        return when (setting.raw) {
+            1 -> "hns_normal"
+            2 -> "hns_hard"
+            else -> null
+        }
+    }
+
     fun overrideNuzlockeEncounter(areaKey: String, outcome: EncounterOutcome) =
         mutateNuzlocke { it.overrideEncounterOutcome(areaKey, outcome) }
 
@@ -1190,6 +1249,7 @@ class CompanionViewModel(
 
     fun selectTab(tab: CompanionTab) {
         _achievementsOpen.value = false
+        _nuzlockeOpen.value = false
         _selectedTab.value = tab
         if (_runtimeRomTrust.value.mayReadLiveMemory) {
             if (tab == CompanionTab.POKEDEX || tab == CompanionTab.BAG || tab == CompanionTab.GUIDE) {
@@ -1421,6 +1481,7 @@ class CompanionViewModel(
                 !_runtimeRomTrust.value.mayReadLiveMemory ||
                 snapshot.slots.getOrNull(slot.index) != slot || !slot.canSendToCalc
             ) return
+            clearBattleCalcHandoff()
             _pcBoxCalcAttacker.value = slot
             selectTab(CompanionTab.CALC)
         }
@@ -1988,6 +2049,8 @@ class CompanionViewModel(
             if (_liveEnemyBattler.value != null) _liveEnemyBattler.value = null
         }
 
+        if (battleStateReadable && inBattle) observeFoeIntelLocked()
+
         // Nuzlocke tracker: strictly fed from exact-verified live observations while enabled.
         val tracker = nuzlockeTracker
         if (tracker != null && tracker.state.enabled) {
@@ -2021,13 +2084,15 @@ class CompanionViewModel(
         // Live Pokédex, Bag, & Trainer Card: read strictly on demand while those tabs are active
         // (zero overhead on Party/Battle/Map/Home tabs).
         val activeTab = _selectedTab.value
+        val badgesNeeded = tracker != null && tracker.state.enabled &&
+            tracker.state.levelCapMode == LevelCapMode.PROFILE_GYM_PROGRESSION
         if (activeTab == CompanionTab.POKEDEX || activeTab == CompanionTab.BAG || activeTab == CompanionTab.GUIDE) {
             val nextPokedex = coreCoordinator.readPokedex(gameId, _runtimeRomTrust.value)
             if (nextPokedex != _pokedexSnapshot.value) {
                 _pokedexSnapshot.value = nextPokedex
             }
         }
-        if (activeTab == CompanionTab.BAG || activeTab == CompanionTab.GUIDE) {
+        if (badgesNeeded || activeTab == CompanionTab.BAG || activeTab == CompanionTab.GUIDE) {
             val nextCard = coreCoordinator.readTrainerCard(gameId, _runtimeRomTrust.value)
             if (nextCard != _trainerCardSnapshot.value) {
                 _trainerCardSnapshot.value = nextCard
@@ -2037,6 +2102,49 @@ class CompanionViewModel(
                 if (nextBag != _bagSnapshot.value) {
                     _bagSnapshot.value = nextBag
                 }
+            }
+        }
+        if (tracker != null && badgesNeeded) {
+            // Heart & Soul exposes badges only through an active battler, so its last count this
+            // session stands until the next battle. A failed read never becomes "0 badges".
+            val badges = _trainerCardSnapshot.value?.badgeCount
+                ?: _playerBattlerState.value?.state?.takeIf { it.badgesObserved }
+                    ?.rawBadgesByte?.let { Integer.bitCount(it and 0xFF) }
+            if (badges != null) _observedBadges.value = badges
+            if (syncGymCap(tracker)) publishAndEnqueueNuzlockeLocked(tracker.state)
+        }
+    }
+
+    /**
+     * Feeds the foe memory with the foes actually on the field. Benched foes are never passed on,
+     * and live item/ability words count only when they provably belong to the same Pokémon.
+     */
+    private fun observeFoeIntelLocked() {
+        val enemies = _enemyParty.value
+        val hns = _hnsBattlers.value.filter { o ->
+            val index = o.state.battlerIndex ?: return@filter false
+            o.state.doubles?.let { d -> d.battlers.getOrNull(index)?.position?.and(1) == 1 && d.alive(index) } == true
+        }
+        val slots = if (hns.isNotEmpty()) {
+            hns.mapNotNull { it.state.partySlot }
+        } else {
+            listOf(_activeEnemyMemberIndex.value)
+        }
+        val active = slots.mapNotNull { slot -> enemies.getOrNull(slot)?.let { slot to it } }.toMap()
+        _foeIntel.value = foeIntelMemory.observe(battleSessionId, active) { slot, mon ->
+            val state = (hns.firstOrNull { it.state.partySlot == slot } ?: _enemyBattlerState.value)?.state
+            val live = _liveEnemyBattler.value
+            when {
+                state != null && state.partySlot == slot && state.personalityObserved &&
+                    state.personality == mon.pid.toInt() ->
+                    com.dualdex.battle.FoeBattlerWords(
+                        state.itemId.takeUnless { state.itemOutOfDomain },
+                        state.abilityId.takeUnless { state.abilityOutOfDomain }
+                    )
+                live != null && live.status == com.dualdex.pokemon.LiveBattlerStatus.OBSERVED &&
+                    live.partySlot == slot && live.personality == mon.pid.toInt() ->
+                    com.dualdex.battle.FoeBattlerWords(live.item, live.ability)
+                else -> null
             }
         }
     }
@@ -2217,6 +2325,7 @@ class CompanionViewModel(
         playerLocationStabilizer.reset()
         battlePresenceStabilizer.reset()
         nuzlockeTracker?.resetTransientState()
+        _observedBadges.value = null
     }
 
     /** Set by the owning activity: synchronously stop / restart the emulator frame loop. */
@@ -2297,8 +2406,80 @@ class CompanionViewModel(
     @Volatile var battleSessionId: Long = 0L
         private set
 
+    private val foeIntelMemory = com.dualdex.battle.FoeIntelMemory()
+    private val _foeIntel = MutableStateFlow<Map<Int, com.dualdex.battle.FoeIntel>>(emptyMap())
+    /** What has been revealed about each foe on the field, by enemy party slot. Never raw data. */
+    val foeIntel: StateFlow<Map<Int, com.dualdex.battle.FoeIntel>> = _foeIntel.asStateFlow()
+
+    private val _battleCalcHandoff = MutableStateFlow<com.dualdex.battle.BattleCalcHandoffPayload?>(null)
+    /** The battle snapshot the Calc tab is running a what-if on, or null in its normal mode. */
+    val battleCalcHandoff: StateFlow<com.dualdex.battle.BattleCalcHandoffPayload?> = _battleCalcHandoff.asStateFlow()
+
+    /**
+     * Snapshots the current battle for the Calc tab and opens it.
+     *
+     * @return null on success, otherwise why there is nothing trustworthy to hand over
+     */
+    fun sendBattleToCalc(): String? = synchronized(observationSessionLock) {
+        val chosen = selectedHnsEnemyObservation()
+        val playerSlot =
+            if (_hnsBattlers.value.isNotEmpty()) _selectedMemberIndex.value else _activePlayerBattlerIndex.value
+        val foeSlot = chosen?.state?.partySlot
+            ?: _activeEnemyMemberIndex.value.takeIf { _activeEnemyResolution.value.hasResolvedSlot }
+        val result = com.dualdex.battle.BattleCalcHandoff.build(
+            com.dualdex.battle.BattleCalcHandoffInput(
+                profile = _activeProfile.value,
+                dataPack = activeGameDataPack,
+                trust = _runtimeRomTrust.value,
+                inBattle = _isInBattle.value,
+                battleSession = battleSessionId,
+                party = _playerParty.value,
+                activePlayerSlot = playerSlot,
+                playerStages = observedStages(selectedHnsPlayerObservation(playerSlot), _playerStatStages.value),
+                foe = foeSlot?.let { _enemyParty.value.getOrNull(it) },
+                foeSlot = foeSlot,
+                foeStages = observedStages(chosen, _enemyStatStages.value),
+                foeIntel = foeSlot?.let { _foeIntel.value[it] },
+                opponentBattlers = _activeEnemyResolution.value.opponentBattlers,
+                playerBattlerState = selectedHnsPlayerObservation(playerSlot) ?: _playerBattlerState.value,
+                enemyBattlerState = chosen ?: _enemyBattlerState.value,
+                livePlayerBattler = _livePlayerBattler.value,
+                liveEnemyBattler = _liveEnemyBattler.value
+            )
+        )
+        when (result) {
+            is com.dualdex.battle.BattleCalcHandoffResult.Unavailable -> result.reason
+            is com.dualdex.battle.BattleCalcHandoffResult.Ready -> {
+                clearPcBoxCalcAttacker()
+                _battleCalcHandoff.value = result.payload
+                selectTab(CompanionTab.CALC)
+                null
+            }
+        }
+    }
+
+    /** In doubles the battler's own stages apply; the role-based flow covers only the first pair. */
+    private fun observedStages(
+        doubles: BattlerRuntimeObservation?,
+        singles: com.dualdex.battle.StatStages?
+    ): com.dualdex.battle.StatStages? =
+        if (doubles == null) singles
+        else doubles.state.takeIf { it.stagesObserved && it.statStages.size == 8 }
+            // The battler struct leads with an unused HP stage that StatStages does not carry.
+            ?.let { com.dualdex.battle.StatStages.fromRawArray(it.statStages.drop(1).toIntArray()) }
+
+    fun clearBattleCalcHandoff() {
+        _battleCalcHandoff.value = null
+    }
+
     private fun updateCoverageBattlePresence(active: Boolean) {
         com.dualdex.coverage.HnsCoverage.battle(active)
+        if (!active) {
+            // Every route out of a battle (it ended, ROM switch, state load, lost trust) passes here.
+            foeIntelMemory.clear()
+            _foeIntel.value = emptyMap()
+            clearBattleCalcHandoff()
+        }
         if (active && !_isInBattle.value) battleSessionId++
         _isInBattle.value = active
     }

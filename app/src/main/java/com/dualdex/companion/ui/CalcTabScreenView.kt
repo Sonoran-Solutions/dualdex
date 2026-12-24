@@ -8,6 +8,8 @@ import android.graphics.drawable.Drawable
 import android.view.View
 import android.view.Gravity
 import android.widget.*
+import com.dualdex.battle.BattleWhatIf
+import com.dualdex.battle.StatStages
 import com.dualdex.calculator.*
 import com.dualdex.companion.CompanionViewModel
 import com.dualdex.pokemon.*
@@ -50,6 +52,14 @@ class CalcTabScreenView(
     private val touchTarget = context.dp(DualDexTheme.Spacing.touchTarget)
     private val lineSpacing = context.dp(2).toFloat()
 
+    /** Set while the tab works on a battle handed over by "What-If → Calc"; null in normal use. */
+    private var whatIf: BattleWhatIf? = null
+    private var renderedWhatIf: List<Any?>? = null
+    private val whatIfCard: LinearLayout
+    private val whatIfText: TextView
+    private val whatIfStages: ChipFlowLayout
+    private lateinit var defenderSearchLabel: TextView
+
     private var doublesTargetsKey = emptyList<Int>()
     private val doublesTargetSelector = ChipFlowLayout(context, hGap = compact, vGap = tight)
 
@@ -89,6 +99,23 @@ class CalcTabScreenView(
         }
         titleRow.addView(liveBadgeView)
         content.addView(titleRow)
+
+        whatIfText = TextView(context).apply {
+            setTextColor(DualDexTheme.Color.textSecondary)
+            textSize = 12f
+        }
+        whatIfStages = ChipFlowLayout(context, hGap = compact, vGap = tight)
+        whatIfCard = createCardLayout().apply {
+            visibility = View.GONE
+            addView(DualDexComponents.sectionTitle(context, "What-If from battle"))
+            addView(whatIfText)
+            addView(whatIfStages, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = tight })
+            addView(DualDexComponents.secondaryButton(context, "Exit What-If") {
+                viewModel.clearBattleCalcHandoff()
+                refreshUI()
+            }, LayoutParams(LayoutParams.WRAP_CONTENT, touchTarget).apply { topMargin = compact })
+        }
+        content.addView(whatIfCard)
 
         // Attacker & Defender Header Card
         val matchupCard = createCardLayout().apply {
@@ -140,13 +167,13 @@ class CalcTabScreenView(
             addView(defenderStatView)
 
             // Defender Autocomplete Search Input
-            val searchLabel = TextView(context).apply {
+            defenderSearchLabel = TextView(context).apply {
                 text = "Target Pokemon Search / Autocomplete:"
                 setTextColor(DualDexTheme.Color.textSecondary)
                 textSize = 12f
                 setPadding(0, tight, 0, tight)
             }
-            addView(searchLabel)
+            addView(defenderSearchLabel)
 
             val speciesSuggestions = listOf(
                 "Bulbasaur", "Ivysaur", "Venusaur", "Charmander", "Charmeleon", "Charizard",
@@ -247,6 +274,10 @@ class CalcTabScreenView(
                 styleCheckBox(this)
                 setOnCheckedChangeListener { buttonView, checked ->
                     if (suppressFieldControlListeners || !buttonView.isEnabled) return@setOnCheckedChangeListener
+                    if (whatIf != null) {
+                        editWhatIf { it.copy(isReflect = checked, isLightScreen = checked) }
+                        return@setOnCheckedChangeListener
+                    }
                     if (manualHasScreens != checked) {
                         manualHasScreens = checked
                         recalculate()
@@ -341,7 +372,8 @@ class CalcTabScreenView(
     private fun showWeatherPicker() {
         if (!weatherButton.isEnabled || weatherDialog != null) return
         val labels = weatherOptions.map { if (it == "None") "Clear" else it }.toTypedArray()
-        val checked = weatherOptions.indexOf(manualWeather ?: "None").coerceAtLeast(0)
+        val current = whatIf.let { if (it != null) it.weather else manualWeather }
+        val checked = weatherOptions.indexOf(current ?: "None").coerceAtLeast(0)
         weatherDialog = DualDexComponents.showDialog(
             android.app.AlertDialog.Builder(context)
                 .setTitle("Weather")
@@ -350,7 +382,9 @@ class CalcTabScreenView(
                     // A live battle may have locked the control while the picker was open.
                     if (!weatherButton.isEnabled) return@setSingleChoiceItems
                     val chosen = if (position == 0) null else weatherOptions[position]
-                    if (manualWeather != chosen) {
+                    if (whatIf != null) {
+                        editWhatIf { it.copy(weather = chosen) }
+                    } else if (manualWeather != chosen) {
                         manualWeather = chosen
                         recalculate()
                     }
@@ -454,6 +488,7 @@ class CalcTabScreenView(
                 refreshUI()
             }
         }
+        scope.launch { viewModel.battleCalcHandoff.collectLatest { refreshUI() } }
     }
 
     override fun onDetachedFromWindow() {
@@ -463,6 +498,20 @@ class CalcTabScreenView(
     }
 
     fun refreshUI() {
+        val payload = viewModel.battleCalcHandoff.value
+        if (payload !== whatIf?.payload) {
+            whatIf = payload?.let { BattleWhatIf(it) }
+            renderedWhatIf = null
+        }
+        val inWhatIf = whatIf != null
+        whatIfCard.visibility = if (inWhatIf) View.VISIBLE else View.GONE
+        defenderSearchLabel.visibility = if (inWhatIf) View.GONE else View.VISIBLE
+        defenderAutoInput.visibility = defenderSearchLabel.visibility
+        whatIf?.let {
+            renderWhatIf(it)
+            return
+        }
+
         val dataPack = viewModel.activeGameDataPack
         val party = viewModel.playerParty.value
         val opponents = viewModel.hnsBattlers.value.filter { o ->
@@ -538,41 +587,18 @@ class CalcTabScreenView(
         if (party.isNotEmpty()) {
             party.forEachIndexed { idx, mon ->
                 val isSelected = (boxedSlot == null && idx == selectedIdx)
-                val chip = LinearLayout(context).apply {
-                    orientation = VERTICAL
-                    gravity = Gravity.CENTER
-                    minimumHeight = touchTarget
-                    setPadding(compact, tight, compact, tight)
-                    background = chipBackground(isSelected)
-                    isClickable = true
-                    isFocusable = true
-                    setOnClickListener {
-                        viewModel.clearPcBoxCalcAttacker()
-                        viewModel.selectMember(idx)
-                        refreshUI()
-                    }
-                }
                 val monName = if (mon.nickname.isNotBlank()) mon.nickname else dataPack.resolveSpeciesByRomSpeciesId(mon.species).name
-                val nameLabel = TextView(context).apply {
-                    text = "$monName (Lv.${mon.level})"
-                    setTextColor(if (isSelected) DualDexTheme.Color.textPrimary else DualDexTheme.Color.textSecondary)
-                    textSize = 12f
-                    typeface = if (isSelected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                addAttackerChip(
+                    title = "$monName (Lv.${mon.level})",
+                    detail = "${mon.currentHp}/${mon.maxHp} HP",
+                    detailColor = if (mon.maxHp <= 0) DualDexTheme.Color.textDisabled
+                    else DualDexComponents.hpColor(mon.currentHp, mon.maxHp),
+                    selected = isSelected
+                ) {
+                    viewModel.clearPcBoxCalcAttacker()
+                    viewModel.selectMember(idx)
+                    refreshUI()
                 }
-                val hpLabel = TextView(context).apply {
-                    text = "${mon.currentHp}/${mon.maxHp} HP"
-                    setTextColor(
-                        if (mon.maxHp <= 0) DualDexTheme.Color.textDisabled
-                        else DualDexComponents.hpColor(mon.currentHp, mon.maxHp)
-                    )
-                    textSize = 10.5f
-                }
-                chip.addView(nameLabel)
-                chip.addView(hpLabel)
-                val lp = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-                    marginEnd = compact
-                }
-                partySelectorContainer.addView(chip, lp)
             }
         }
 
@@ -636,7 +662,6 @@ class CalcTabScreenView(
         // 3. Attacker Moves (scrollable with power/type indicators; prefers live gBattleMons.moves[4]
         // when inspecting the active non-H&S battler so Transform/Mimic moves stay in sync with
         // CalcRequestBoundary's liveMoveIds check).
-        movesContainer.removeAllViews()
         val activeProfileForMoves = viewModel.activeProfile.value
         val isExactHnsForMoves =
             CalcCapabilityPolicy.capabilityFor(activeProfileForMoves)?.ruleset == CalcRuleset.HNS_2_0_5
@@ -658,7 +683,44 @@ class CalcTabScreenView(
                 (dataPack.getMoveByName(it) ?: MoveDatabase.getByName(it))?.let { m -> availableMoves.add(m) }
             }
         }
+        renderMoves(availableMoves, hasLiveMoves, dataPack)
+        recalculate()
+    }
 
+    private fun addAttackerChip(
+        title: String, detail: String, detailColor: Int, selected: Boolean, onSelect: () -> Unit
+    ) {
+        val chip = LinearLayout(context).apply {
+            orientation = VERTICAL
+            gravity = Gravity.CENTER
+            minimumHeight = touchTarget
+            setPadding(compact, tight, compact, tight)
+            background = chipBackground(selected)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { onSelect() }
+        }
+        chip.addView(TextView(context).apply {
+            text = title
+            setTextColor(if (selected) DualDexTheme.Color.textPrimary else DualDexTheme.Color.textSecondary)
+            textSize = 12f
+            typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+        })
+        chip.addView(TextView(context).apply {
+            text = detail
+            setTextColor(detailColor)
+            textSize = 10.5f
+        })
+        partySelectorContainer.addView(chip, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+            marginEnd = compact
+        })
+    }
+
+    private fun renderMoves(availableMoves: List<MoveInfo>, hasLiveMoves: Boolean, dataPack: GameDataPack) {
+        movesContainer.removeAllViews()
+        if ((selectedMoveName.isEmpty() || availableMoves.none { it.name == selectedMoveName }) && availableMoves.isNotEmpty()) {
+            selectedMoveName = availableMoves[0].name
+        }
         val movesScroll = HorizontalScrollView(context).apply {
             isHorizontalScrollBarEnabled = false
             clipToPadding = false
@@ -711,14 +773,153 @@ class CalcTabScreenView(
         }
         movesScroll.addView(btnRow)
         movesContainer.addView(movesScroll)
+    }
 
-        if ((selectedMoveName.isEmpty() || availableMoves.none { m: MoveInfo -> m.name == selectedMoveName }) && availableMoves.isNotEmpty()) {
-            selectedMoveName = availableMoves[0].name
+    private fun editWhatIf(edit: (BattleWhatIf) -> BattleWhatIf) {
+        whatIf = whatIf?.let(edit)
+        refreshUI()
+    }
+
+    /**
+     * Shows the handed-over battle. The snapshot is immutable, so live polling only gets past the
+     * key check when something the result depends on really changed.
+     */
+    private fun renderWhatIf(scenario: BattleWhatIf) {
+        val key = listOf(
+            scenario, selectedMoveName, isCrit, viewModel.runtimeRomTrust.value, viewModel.challengeSettings.value
+        )
+        if (key == renderedWhatIf) return
+
+        val payload = scenario.payload
+        val foe = payload.foe
+        val pack = payload.dataPack
+        doublesTargetSelector.visibility = View.GONE
+        liveBadgeView.text = "What-If"
+        liveBadgeView.setTextColor(DualDexTheme.Color.warning)
+        liveBadgeView.background = badgeBackground(DualDexTheme.Color.warning)
+        whatIfText.text = "Snapshot of the battle. Changes here don't affect the game.\n" +
+            scenario.assumptions().joinToString("\n") { "• $it" }
+
+        whatIfStages.removeAllViews()
+        val mine = scenario.attackerStages
+        val theirs = scenario.defenderStages
+        addStageStepper("Your Atk", mine.atk) { v -> editWhatIf { it.copy(attackerStages = it.attackerStages.copy(atk = v)) } }
+        addStageStepper("Your SpA", mine.spa) { v -> editWhatIf { it.copy(attackerStages = it.attackerStages.copy(spa = v)) } }
+        addStageStepper("Foe Def", theirs.def) { v -> editWhatIf { it.copy(defenderStages = it.defenderStages.copy(def = v)) } }
+        addStageStepper("Foe SpD", theirs.spd) { v -> editWhatIf { it.copy(defenderStages = it.defenderStages.copy(spd = v)) } }
+
+        partySelectorContainer.removeAllViews()
+        payload.attackers.forEach { member ->
+            addAttackerChip(
+                title = "${member.displayName} (Lv.${member.participant.level})",
+                detail = if (member.partySlot == payload.activeSlot) "In battle" else "Bench",
+                detailColor = DualDexTheme.Color.textSecondary,
+                selected = member.partySlot == scenario.attackerSlot
+            ) { editWhatIf { it.withAttacker(member.partySlot) } }
         }
-        recalculate()
+
+        val attacker = scenario.attacker.participant
+        attackerHeaderView.text = "🔵 Attacker: ${scenario.attacker.displayName} (Lv. ${attacker.level})"
+        attackerStatView.text = "${attacker.species} · ${attacker.nature ?: "Nature unknown"} · " +
+            "${attacker.item ?: "No item applied"} · ${attacker.ability ?: "No ability applied"}"
+        defenderHeaderView.text = "🔴 Defender: ${foe.speciesName} (Lv. ${foe.level})"
+        val seenMoves = foe.revealedMoveIds.map { pack.resolveMove(it).name }
+        defenderStatView.text = listOf(
+            foe.typeNames.joinToString("/").ifEmpty { "Types unknown" },
+            "HP: ${foe.hpPercent?.let { "$it%" } ?: "?"}",
+            "Item: ${foe.item ?: "?"}",
+            "Ability: ${foe.ability ?: "?"}",
+            "IVs, EVs, nature: ?"
+        ).joinToString(" · ") + "\nSeen moves: ${seenMoves.joinToString(" · ").ifEmpty { "none yet" }}"
+
+        renderMoves(scenario.attacker.moveIds.map { pack.resolveMove(it) }, hasLiveMoves = true, dataPack = pack)
+        syncFieldControls(
+            CalcLiveFieldUiState(
+                isLiveControlled = false,
+                displayWeather = scenario.weather,
+                displayReflect = scenario.isReflect,
+                displayLightScreen = scenario.isLightScreen,
+                statusNote = "Copied from the battle. Change anything to see what happens.",
+                screensCheckboxLabel = CalcLiveFieldResolver.MANUAL_SCREENS_LABEL,
+                isWarning = false
+            )
+        )
+        calculateWhatIf(scenario)
+        // renderMoves may have replaced a move this attacker doesn't know.
+        renderedWhatIf = key.toMutableList().also { it[1] = selectedMoveName }
+    }
+
+    private fun addStageStepper(label: String, stage: Int, onChange: (Int) -> Unit) {
+        whatIfStages.addView(LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(DualDexComponents.smallButton(context, "−") { onChange(stage - 1) }.apply {
+                contentDescription = "Lower $label stage"
+                isEnabled = stage > -6
+            })
+            addView(TextView(context).apply {
+                text = "$label ${StatStages.formatStage(stage)}"
+                setTextColor(DualDexTheme.Color.textPrimary)
+                textSize = 12f
+                setPadding(tight, 0, tight, 0)
+            })
+            addView(DualDexComponents.smallButton(context, "+") { onChange(stage + 1) }.apply {
+                contentDescription = "Raise $label stage"
+                isEnabled = stage < 6
+            })
+        })
+    }
+
+    /**
+     * Runs the hypothetical at both ends of the foe's possible spreads. Participants are MANUAL and
+     * no live snapshot is supplied, so the boundary judges an assertion, never a reading.
+     */
+    private fun calculateWhatIf(scenario: BattleWhatIf) {
+        val payload = scenario.payload
+        val move = payload.dataPack.getMoveByName(selectedMoveName)
+        if (move == null) {
+            resultTextView.text = "Move data unavailable for this game"
+            return
+        }
+        var headline = ""
+        val lines = scenario.foeBounds(move.category).map { bound ->
+            val outcome = CalcRequestBoundary.build(
+                profile = payload.profile,
+                trust = viewModel.runtimeRomTrust.value,
+                attacker = scenario.attackerState(),
+                defender = bound.defender,
+                move = CalcMoveInput(name = selectedMoveName, isCrit = isCrit),
+                field = scenario.fieldInput(),
+                challengeSettings = viewModel.challengeSettings.value
+            )
+            if (outcome !is CalcRequestOutcome.Ready) {
+                resultTextView.text =
+                    CalcResultPresentation.forVerdict((outcome as CalcRequestOutcome.Refused).verdict).headline
+                return
+            }
+            // Verified rules are still not a verified answer when the foe's stats are unknown.
+            headline = if (outcome.verdict.isVerified) {
+                "${CalcResultPresentation.ESTIMATED_PREFIX} — ${CalcResultPresentation.ASSUMED_INPUTS_NOTE}"
+            } else {
+                CalcResultPresentation.forVerdict(outcome.verdict, outcome.request).headline
+            }
+            val result = CalcAuthorizedExecution.calculate(outcome.verdict) { DamageCalculator.calculate(it) }
+            if (!result.success) {
+                resultTextView.text = "Damage unavailable · ${result.error ?: "calculation failed"}"
+                return
+            }
+            whatIfRangeLine(bound.label, result.minDamage, result.maxDamage, result.defenderMaxHP)
+        }
+        resultTextView.text = "$headline\n\n$selectedMoveName vs ${payload.foe.speciesName}" +
+            (if (isCrit) " [Critical Hit!]" else "") + "\n" + lines.joinToString("\n") +
+            (payload.foe.hpPercent?.let { "\nFoe HP when snapshotted: about $it%" } ?: "")
     }
 
     private fun recalculate() {
+        if (whatIf != null) {
+            refreshUI()
+            return
+        }
         val party = viewModel.playerParty.value
         val selectedIdx = viewModel.selectedMemberIndex.value
 
@@ -925,6 +1126,10 @@ class CalcTabScreenView(
     }
 
     companion object {
+        /** "Frailest spread: 80-95 HP (61-73%)"; percentages round down so a KO is never overstated. */
+        internal fun whatIfRangeLine(label: String, min: Int, max: Int, maxHp: Int): String =
+            "$label: $min-$max HP" + if (maxHp > 0) " (${min * 100 / maxHp}-${max * 100 / maxHp}%)" else ""
+
         /**
          * Selects the attacker move IDs to render in the Calc tab. When in a live non-H&S battle
          * and the selected party slot matches the observed active player battler, prefers live

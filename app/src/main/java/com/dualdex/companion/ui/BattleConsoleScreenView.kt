@@ -23,6 +23,7 @@ import com.dualdex.pokemon.MoveCategory
 import com.dualdex.pokemon.MoveDatabase
 import com.dualdex.pokemon.ParsedPokemon
 import com.dualdex.pokemon.PokemonType
+import com.dualdex.pokemon.resolveMove
 import com.dualdex.romhack.RomHackProfile
 import com.dualdex.romhack.RomCompatibilityMessages
 import kotlinx.coroutines.*
@@ -170,6 +171,7 @@ class BattleConsoleScreenView(
     private lateinit var speedBannerView: LinearLayout
     private lateinit var foeTeamRow: ChipFlowLayout
     private val foeTeamTracker = FoeTeamTracker()
+    private lateinit var foeIntelRow: ChipFlowLayout
     private lateinit var speedBannerTitle: TextView
     private lateinit var speedBannerDetail: TextView
     private val readOnlyNoticeView: LinearLayout
@@ -235,6 +237,7 @@ class BattleConsoleScreenView(
         }
         titleRow.addView(DualDexComponents.screenTitle(context, "Battle"), LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         titleRow.addView(DualDexComponents.ghostControl(context, "Calculator") {
+            viewModel.clearBattleCalcHandoff()
             onOpenCalculatorRequested?.invoke()
         })
         topChrome.addView(titleRow)
@@ -313,6 +316,20 @@ class BattleConsoleScreenView(
             visibility = View.GONE
         }
         liveBattleContainer.addView(foeTeamRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = context.dp(DualDexTheme.Spacing.section)
+        })
+        foeIntelRow = ChipFlowLayout(
+            context, hGap = context.dp(DualDexTheme.Spacing.tight), vGap = context.dp(DualDexTheme.Spacing.tight)
+        ).apply { visibility = View.GONE }
+        liveBattleContainer.addView(foeIntelRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = context.dp(DualDexTheme.Spacing.compact)
+        })
+        liveBattleContainer.addView(DualDexComponents.secondaryButton(context, "What-If → Calc") {
+            val problem = viewModel.sendBattleToCalc()
+            if (problem != null) showFeedback(problem) else onOpenCalculatorRequested?.invoke()
+        }.apply {
+            contentDescription = "What-If, open this matchup in the calculator"
+        }, LayoutParams(LayoutParams.WRAP_CONTENT, context.dp(DualDexTheme.Spacing.touchTarget)).apply {
             bottomMargin = context.dp(DualDexTheme.Spacing.section)
         })
 
@@ -1220,6 +1237,7 @@ class BattleConsoleScreenView(
             scope.launch { viewModel.playerBattlerState.collectLatest { refreshUI() } }
             scope.launch { viewModel.enemyBattlerState.collectLatest { refreshUI() } }
             scope.launch { viewModel.battleUiSnapshot.collectLatest { refreshUI() } }
+            scope.launch { viewModel.foeIntel.collectLatest { refreshUI() } }
             scope.launch { viewModel.isInteractiveBattleControlsEnabled.collectLatest { refreshUI() } }
             scope.launch { viewModel.coreCoordinator.raHardcoreChanges.collectLatest { refreshUI() } }
             scope.launch { viewModel.isMoveTileDamageShown.collectLatest { refreshUI() } }
@@ -1467,6 +1485,8 @@ class BattleConsoleScreenView(
                 activeEnemyIdx.takeIf { enemyResolution.hasResolvedSlot || chosenDoublesEnemy != null }
             )
 
+            bindFoeIntel(viewModel.foeIntel.value[activeEnemyIdx]?.takeIf { defender != null }, profile)
+
             // Update Move Cards
             bindMoves(defender, uiSnap)
 
@@ -1544,6 +1564,40 @@ class BattleConsoleScreenView(
                 else cell.paintFlags and android.graphics.Paint.STRIKE_THRU_TEXT_FLAG.inv()
             cell.background = if (foe.active) DualDexComponents.roundedDrawable(
                 context, DualDexTheme.Color.surfaceSelected, DualDexTheme.Radius.control) else null
+        }
+    }
+
+    /** Only what the foe has shown so far; [FoeIntel] never holds anything else. */
+    private fun bindFoeIntel(intel: FoeIntel?, profile: RomHackProfile) {
+        foeIntelRow.visibility = if (intel == null) View.GONE else View.VISIBLE
+        if (intel == null) return
+        val pack = viewModel.activeGameDataPack
+        val item = intel.item?.let {
+            val name = BattleCalcHandoff.itemName(profile, it.itemId) ?: "Item #${it.itemId}"
+            if (it.held) "Item: $name" else "Item: $name (gone)"
+        }
+        val ability = intel.abilityId?.let {
+            "Ability: ${BattleCalcHandoff.abilityName(profile, it) ?: "#$it"}"
+        }
+        val labels = listOfNotNull(intel.seenMovesLabel { pack.resolveMove(it).name }, item, ability)
+        while (foeIntelRow.childCount < labels.size) {
+            foeIntelRow.addView(TextView(context).apply {
+                textSize = DualDexTheme.Type.compact
+                setTextColor(DualDexTheme.Color.textPrimary)
+                background = DualDexComponents.roundedDrawable(
+                    context, DualDexTheme.Color.elevatedSurface, DualDexTheme.Radius.pill, DualDexTheme.Color.border
+                )
+                setPadding(context.dp(DualDexTheme.Spacing.compact), context.dp(DualDexTheme.Spacing.tight),
+                    context.dp(DualDexTheme.Spacing.compact), context.dp(DualDexTheme.Spacing.tight))
+            })
+        }
+        for (i in 0 until foeIntelRow.childCount) {
+            val pill = foeIntelRow.getChildAt(i) as TextView
+            val label = labels.getOrNull(i)
+            pill.visibility = if (label == null) View.GONE else View.VISIBLE
+            if (label == null || pill.text.toString() == label) continue
+            pill.text = label
+            pill.contentDescription = "Foe ${label.replace("?", "not seen")}"
         }
     }
 

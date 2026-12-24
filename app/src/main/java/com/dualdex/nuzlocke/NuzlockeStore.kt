@@ -153,6 +153,10 @@ class NuzlockeStore internal constructor(
             } else {
                 put("levelCap", JSONObject.NULL)
             }
+            put("levelCapMode", state.levelCapMode.name)
+            put("preset", state.preset.name)
+            state.manualBadges?.let { put("manualBadges", it) }
+            state.capTableId?.let { put("capTableId", it) }
             put("encounters", JSONArray().apply {
                 for (enc in state.encounters.values) {
                     put(JSONObject().apply {
@@ -239,13 +243,23 @@ class NuzlockeStore internal constructor(
             }
         }
 
-        return NuzlockeRunState(
+        // Added after schema 1 shipped: absent or unrecognised values take the model's defaults, so
+        // files from older (and newer) builds keep loading.
+        val base = NuzlockeRunState(
             romSha256 = canonicalExpected,
             enabled = enabled,
             dupesClause = dupesClause,
             levelCap = levelCap,
             encounters = encounters,
             fallen = fallen
+        )
+        val capMode = root.optString("levelCapMode", "")
+        val preset = root.optString("preset", "")
+        return base.copy(
+            levelCapMode = LevelCapMode.values().firstOrNull { it.name == capMode } ?: base.levelCapMode,
+            preset = NuzlockePreset.values().firstOrNull { it.name == preset } ?: base.preset,
+            manualBadges = root.optInt("manualBadges", -1).takeIf { it in 0..GymCapTable.BADGES },
+            capTableId = root.optString("capTableId", "").takeIf { it.isNotBlank() }
         )
     }
 

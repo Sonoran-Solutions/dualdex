@@ -195,10 +195,61 @@ class NuzlockeTracker(
         return true
     }
 
+    /** Sets a custom cap, or turns the cap off when null. */
     fun setLevelCap(levelCap: Int?): Boolean {
         val normalized = levelCap?.takeIf { it > 0 }?.coerceAtMost(100)
-        if (_state.levelCap == normalized) return false
-        _state = _state.copy(levelCap = normalized)
+        return update(
+            _state.copy(
+                levelCap = normalized,
+                levelCapMode = if (normalized != null) LevelCapMode.CUSTOM else LevelCapMode.OFF
+            )
+        )
+    }
+
+    fun setLevelCapMode(mode: LevelCapMode): Boolean = update(
+        _state.copy(
+            levelCapMode = mode,
+            // Leaving gym progression keeps its number as a starting point for a custom cap.
+            levelCap = if (mode == LevelCapMode.CUSTOM) _state.levelCap ?: DEFAULT_CUSTOM_CAP else null
+        )
+    )
+
+    /** Records the cap gym progression resolved to, so every screen shows the same number. */
+    fun syncGymCap(cap: Int?): Boolean {
+        if (_state.levelCapMode != LevelCapMode.PROFILE_GYM_PROGRESSION) return false
+        return update(_state.copy(levelCap = cap))
+    }
+
+    fun setManualBadges(badges: Int?): Boolean =
+        update(_state.copy(manualBadges = badges?.coerceIn(0, GymCapTable.BADGES)))
+
+    fun setCapTable(tableId: String?): Boolean = update(_state.copy(capTableId = tableId))
+
+    /**
+     * Applies a rule preset. Hardcore turns on the Dupes Clause and a level cap, keeping a custom
+     * cap the player already chose; Standard drops only the gym cap Hardcore would have added.
+     */
+    fun applyPreset(preset: NuzlockePreset): Boolean {
+        val custom = _state.levelCapMode == LevelCapMode.CUSTOM
+        return update(
+            when (preset) {
+                NuzlockePreset.HARDCORE -> _state.copy(
+                    preset = preset,
+                    dupesClause = true,
+                    levelCapMode = if (custom) LevelCapMode.CUSTOM else LevelCapMode.PROFILE_GYM_PROGRESSION
+                )
+                NuzlockePreset.STANDARD -> _state.copy(
+                    preset = preset,
+                    levelCapMode = if (custom) LevelCapMode.CUSTOM else LevelCapMode.OFF,
+                    levelCap = if (custom) _state.levelCap else null
+                )
+            }
+        )
+    }
+
+    private fun update(next: NuzlockeRunState): Boolean {
+        if (next == _state) return false
+        _state = next
         return true
     }
 
@@ -248,5 +299,9 @@ class NuzlockeTracker(
         val trimmed = areaName?.trim()
         if (!trimmed.isNullOrEmpty()) return trimmed
         return if (location != null && location.isValid) "Area ${areaKeyOf(location)}" else null
+    }
+
+    private companion object {
+        const val DEFAULT_CUSTOM_CAP = 15
     }
 }

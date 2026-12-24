@@ -87,6 +87,34 @@ ROM Thumb callback pointers shipped per exact-hash config (`HandleInputChooseTar
 - Probe `HandleInputChooseTarget` across all 7 games.
 - Probe battle party-menu cursor and action submenu state + wire live providers and physical-device acceptance (`moveSelectionVerified`, `partyCursorVerified`, `partySwitchVerified`, `partyActionMenuVerified`, `interactiveControlsVerified` stay `false`).
 
+### 2.4 Touch Controller Input Rules
+
+`VanillaTouchBattleController` and `BattleInteractionPolicy` refuse input unless every rule holds. The
+same checks run before a macro, between its presses, and inside the write itself.
+
+- **RetroAchievements Hardcore.** One check, `isHardcoreBlocked`, covers both sources: the dispatcher's
+  `isInteractiveAllowed` and the new `VanillaBattleControlContext.raHardcoreActive`. Either one refuses
+  everything, ahead of every other reason. `BattleInteractionPolicy.evaluate` has the same
+  `raHardcoreActive` input and then grants no capability. Both default to `false`:
+  `CompanionViewModel` still folds Hardcore into `userEnabled`, which blocks input but reports the
+  Settings reason until integration passes the flag.
+- **Doubles.** Only `playerBattlerCount == 1` is accepted. The native reader counts battler positions,
+  so a Double Battle with a fainted partner still reports 2. `HandleInputChooseTarget` is unprobed (§2.3),
+  so nothing else proves that a move cannot open the target prompt. Party switching now needs the same
+  proof.
+- **`gBattlerControllerFuncs` while a menu opens.** Only `COMMAND_MENU`, `ANIMATION_OR_TEXT` and
+  `UNKNOWN` may precede the expected menu. Any other state aborts at once instead of waiting for the
+  timeout, such as `SELECTION_MESSAGE` when the active Pokémon is trapped.
+- **`gPartyMenu.slotId`** (`pret/pokeemerald` and `pret/pokefirered src/party_menu.c`). 0-5 are party
+  slots, 6 is CONFIRM (never shown when switching in battle) and 7 is CANCEL. UP from CANCEL lands on
+  the last party member. The walk accepts occupied slots and 7, and aborts if a press moves the cursor
+  anywhere but the expected slot.
+- **Ruby and Sapphire have no `gPartyMenu`.** The cursor lives in sprite data (`gSprites[...].data[0]`),
+  so a party reader for them needs its own evidence and must report the same 0-5 / 7 convention.
+
+These rules change no profile flag. `partyCursorVerified`, `partySwitchVerified`,
+`partyActionMenuVerified` and `interactiveControlsVerified` stay `false` for all eight games.
+
 ## 3. Native Config-Driven UI Reader & Inheritance Isolation
 
 - `pokemon_read_battle_ui_gba()` and `pokemon_read_player_location_gba()` in `native/src/pokemon_reader.c` run off generated `GameMemoryConfig` fields (`native/src/gamedata_configs_gen.h`), with `battle_ui_rev1_rom_shift` gated on header revision byte `0x080000BC` (`<= 1`).
@@ -94,7 +122,8 @@ ROM Thumb callback pointers shipped per exact-hash config (`HandleInputChooseTar
 
 ## 4. ROM-Free Test & Phase 0 Tooling Coverage
 
-- **Native C fixtures (`native/tests/test_memory_fixture.c`, `native/tests/test_pokemon_reader.c`):** Exercises production `CONFIG_EMERALD`, `CONFIG_FIRERED` (both Rev 0 and Rev 1 via `0x080000BC`, plus refusal of cross-revision callbacks and `rev > 1`), `CONFIG_LEAFGREEN`, `CONFIG_EMERALD_LEGACY`, `CONFIG_EMERALD_KAIZO`, `CONFIG_RUBY`, and `CONFIG_SAPPHIRE` explicit `SaveBlock1` ASLR/static resolution, 14-box PC replay (both pointer-based and static-base R/S `0x020300A0` + ROM species/dex lookup), battle lifecycle gating, non-KO `gCurrentTurnActionNumber = 1, 2` vs `gAbsentBattlerFlags = 0`, teardown (`gBattleOutcome != 0` / `gMain.inBattle == 0` with stale `gBattleMons`), and Battle UI menu/cursor decoding (`1`, `2`, `8`, `7`).
+- **Native C fixtures (`native/tests/test_memory_fixture.c`, `native/tests/test_pokemon_reader.c`):** Exercises production `CONFIG_EMERALD`, `CONFIG_FIRERED` (both Rev 0 and Rev 1 via `0x080000BC`, plus refusal of cross-revision callbacks and `rev > 1`), `CONFIG_LEAFGREEN`, `CONFIG_EMERALD_LEGACY`, `CONFIG_EMERALD_KAIZO`, `CONFIG_RUBY`, and `CONFIG_SAPPHIRE` explicit `SaveBlock1` ASLR/static resolution, 14-box PC replay (both pointer-based and static-base R/S `0x020300A0` + ROM species/dex lookup), battle lifecycle gating, non-KO `gCurrentTurnActionNumber = 1, 2` vs `gAbsentBattlerFlags = 0`, teardown (`gBattleOutcome != 0` / `gMain.inBattle == 0` with stale `gBattleMons`), and Battle UI menu/cursor decoding (`1`, `2`, `8`, `7`). `test_battle_ui_transitions_all_touch_layouts` drives the full command → opening → move → refusal → turn → command sequence, and Doubles refusal, on all 7 layouts plus Heart & Soul.
+- **Kotlin controller tests (`VanillaTouchBattleControllerTest.kt`, `BattleInteractionPolicyTest.kt`):** Hardcore raised before every write of every action, every UI state during menu opening, every party size and cursor slot including CANCEL, impossible slot ids, cursor jumps, and all 8 bundled profiles through the policy.
 - **Kotlin unit tests (`app/src/test/java/com/dualdex/battle/VanillaBattleUiAuditTest.kt`, `Wave2VanillaInPlacePackTest.kt`, `RomHackProfileTest.kt`, `ProfileSchemaValidatorTest.kt`, `RomCompatibilityTest.kt`, `Wave4TouchBattleIntegrationTest.kt`):** Verifies unlocked `battleStateReadVerified` / `battleUiVerified` / cursor flags across all 7 Vanilla/In-Place profiles (`vanilla_firered` included), while keeping `moveSelectionVerified`, `party*Verified`, and `interactiveControlsVerified` strictly `false`.
 - **Phase 0 batch extractor (`tools/rom-evidence/phase0_batch_extract.py`):** Scans a private local ROM directory, runs `rom_identify.py --json`, dispatches `vanilla_inplace_extract.py` / `cfru_extract.py` / `expansion_extract.py`, and emits sanitized JSON reports outside Git checkouts.
 

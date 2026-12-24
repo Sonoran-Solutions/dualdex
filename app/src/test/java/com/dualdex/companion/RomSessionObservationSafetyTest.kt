@@ -11,6 +11,10 @@ import com.dualdex.romhack.RomHackProfile
 import com.dualdex.battle.*
 import com.dualdex.calculator.CalcInputField
 import com.dualdex.calculator.CalcParticipantPresenter
+import com.dualdex.guide.GUIDE_MASKED_SPECIES_TITLE
+import com.dualdex.guide.GuidePage
+import com.dualdex.guide.GuideRevealState
+import com.dualdex.guide.buildCards
 import com.dualdex.pokemon.PlayerLocation
 import com.dualdex.pokemon.hns.*
 import org.junit.Assert.assertFalse
@@ -660,4 +664,31 @@ class RomSessionObservationSafetyTest {
         assertTrue(vm.guideRenderSnapshot().context.isSupportedProfile)
     }
 
+    @Test fun liveGuideShowsTorchicInPartyAndKeepsUnseenRaltsHidden() {
+        // Torchic is internal species row 280, which is Ralts' National Dex number.
+        val hoennGames = listOf(
+            "vanilla_ruby" to 4, "vanilla_sapphire" to 5, "vanilla_emerald" to 1, "emerald_legacy" to 11
+        )
+        for ((profileId, gameId) in hoennGames) {
+            val core = object : LibretroCoreCoordinator(bridge = syntheticRomBridge()) {
+                override fun readPartyFromCore(gameId: Int): Array<ParsedPokemon>? = arrayOf(mon(280))
+            }
+            val vm = CompanionViewModel(coreCoordinator = core)
+            val profile = profileA.copy(id = profileId, gameId = gameId)
+            vm.setRomSession(RomCompatibility.verified(profile, shaA), identityA)
+            bindSyntheticRom(core, identityA)
+            vm.pollTick()
+
+            val context = vm.guideRenderSnapshot().context
+            assertEquals(profileId, setOf(255), context.partyNationalDexIds)
+            val cards = buildCards(GuidePage.EVOLUTIONS, context, GuideRevealState())
+            val torchic = cards.single { it.entry.requiredSpeciesDex == 255 }
+            assertTrue(profileId, torchic.isInParty)
+            assertEquals(profileId, "Torchic", torchic.displayTitle)
+            val ralts = cards.single { it.entry.requiredSpeciesDex == 280 }
+            assertFalse(profileId, ralts.isInParty)
+            assertTrue(profileId, ralts.isTitleMasked)
+            assertEquals(profileId, GUIDE_MASKED_SPECIES_TITLE, ralts.displayTitle)
+        }
+    }
 }

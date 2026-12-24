@@ -1,5 +1,7 @@
 package com.dualdex.guide
 
+import com.dualdex.pokemon.RuntimeRomTableReader
+
 /**
  * Clean-room, hint-first progression catalogs for the verified primary profiles.
  *
@@ -19,24 +21,59 @@ object GuideCatalog {
     const val HNS_PROFILE_ID = "heart_and_soul"
     /** Matches `heart_and_soul.json` and `CompanionViewModel.HNS_GAME_ID` (6 is Ghost Grey). */
     const val HNS_GAME_ID = 8
+    const val LEAFGREEN_PROFILE_ID = "vanilla_leafgreen"
+    const val LEAFGREEN_GAME_ID = 3
+    const val RUBY_PROFILE_ID = "vanilla_ruby"
+    const val RUBY_GAME_ID = 4
+    const val SAPPHIRE_PROFILE_ID = "vanilla_sapphire"
+    const val SAPPHIRE_GAME_ID = 5
+    const val EMERALD_LEGACY_PROFILE_ID = "emerald_legacy"
+    const val EMERALD_LEGACY_GAME_ID = 11
+    const val EMERALD_KAIZO_PROFILE_ID = "emerald_kaizo"
+    const val EMERALD_KAIZO_GAME_ID = 12
 
     /** Exact-pair lookup; `null` means no verified guide exists for this profile. */
     fun catalogFor(profileId: String, gameId: Int): List<GuideEntry>? = when {
         profileId == FIRERED_PROFILE_ID && gameId == FIRERED_GAME_ID -> fireRed
         profileId == EMERALD_PROFILE_ID && gameId == EMERALD_GAME_ID -> emerald
         profileId == HNS_PROFILE_ID && gameId == HNS_GAME_ID -> heartAndSoul
+        profileId == LEAFGREEN_PROFILE_ID && gameId == LEAFGREEN_GAME_ID -> leafGreen
+        profileId == RUBY_PROFILE_ID && gameId == RUBY_GAME_ID -> ruby
+        profileId == SAPPHIRE_PROFILE_ID && gameId == SAPPHIRE_GAME_ID -> sapphire
+        profileId == EMERALD_LEGACY_PROFILE_ID && gameId == EMERALD_LEGACY_GAME_ID -> emeraldLegacy
+        profileId == EMERALD_KAIZO_PROFILE_ID && gameId == EMERALD_KAIZO_GAME_ID -> emeraldKaizo
+        else -> null
+    }
+
+    /**
+     * National Dex number for a raw party species ID, the only ID domain the catalogs use.
+     *
+     * Retail Gen III games and the in-place Emerald hacks store internal species rows (Torchic is
+     * row 280, which is Ralts' National Dex number). Heart & Soul already stores National Dex IDs.
+     * `null` for empty rows and for games without a catalog, whose ID domain is not established here.
+     */
+    fun nationalDexForRomSpecies(gameId: Int, romSpeciesId: Int): Int? = when (gameId) {
+        FIRERED_GAME_ID, LEAFGREEN_GAME_ID, EMERALD_GAME_ID, RUBY_GAME_ID, SAPPHIRE_GAME_ID,
+        EMERALD_LEGACY_GAME_ID, EMERALD_KAIZO_GAME_ID ->
+            RuntimeRomTableReader.GEN3_INTERNAL_TO_NATIONAL_DEX[romSpeciesId]
+        HNS_GAME_ID -> romSpeciesId.takeIf { it > 0 }
         else -> null
     }
 
     val fireRed: List<GuideEntry> by lazy { fireRedEntries() }
     val emerald: List<GuideEntry> by lazy { emeraldEntries() }
     val heartAndSoul: List<GuideEntry> by lazy { heartAndSoulEntries() }
+    val leafGreen: List<GuideEntry> by lazy { GuideCatalogVariants.leafGreen() }
+    val ruby: List<GuideEntry> by lazy { GuideCatalogVariants.ruby() }
+    val sapphire: List<GuideEntry> by lazy { GuideCatalogVariants.sapphire() }
+    val emeraldLegacy: List<GuideEntry> by lazy { GuideCatalogVariants.emeraldLegacy() }
+    val emeraldKaizo: List<GuideEntry> by lazy { GuideCatalogVariants.emeraldKaizo() }
 
     // ---------------------------------------------------------------------------------------------
     // Builders
     // ---------------------------------------------------------------------------------------------
 
-    private fun area(
+    internal fun area(
         id: String,
         title: String,
         kind: GuideEntryKind,
@@ -46,7 +83,7 @@ object GuideCatalog {
         spoilers: Set<Int> = emptySet()
     ) = GuideEntry(id, GuidePage.HERE, kind, title, hint, answer, areaNames = areas, spoilerSpeciesDexIds = spoilers)
 
-    private fun boss(
+    internal fun boss(
         id: String,
         badgeIndex: Int?,
         title: String,
@@ -61,7 +98,7 @@ object GuideCatalog {
         spoilerSpeciesDexIds = spoilers
     )
 
-    private fun evo(
+    internal fun evo(
         id: String,
         species: String,
         dex: Int,
@@ -73,13 +110,13 @@ object GuideCatalog {
         requiredSpeciesDex = dex, spoilerSpeciesDexIds = spoilers
     )
 
-    private fun tip(id: String, title: String, hint: String, answer: String) =
+    internal fun tip(id: String, title: String, hint: String, answer: String) =
         GuideEntry(id, GuidePage.TIPS, GuideEntryKind.TIP, title, hint, answer)
 
-    private const val STONE = "Evolution stone"
-    private const val LEVEL = "Level-up"
-    private const val FRIENDSHIP = "Friendship"
-    private const val TRADE = "Link trade"
+    internal const val STONE = "Evolution stone"
+    internal const val LEVEL = "Level-up"
+    internal const val FRIENDSHIP = "Friendship"
+    internal const val TRADE = "Link trade"
 
     // ---------------------------------------------------------------------------------------------
     // FireRed (Gen III Kanto)
@@ -145,9 +182,9 @@ object GuideCatalog {
             "Find the Secret Key in the Pokémon Mansion to open Blaine's Fire Gym (Volcano Badge). The lab revives your fossil. Afterwards, Bill takes you to the Sevii Islands."),
         area("frlg.here.victory_road", "Victory Road", GuideEntryKind.AREA_ENCOUNTERS,
             "Badge gates come first, then boulder puzzles that need a field move.",
-            "Route 23 checks all eight badges. Inside, use Strength on the boulder switches. Wild: Machop/Machoke, Geodude/Graveler, Onix, Zubat/Golbat.",
+            "Route 23 checks all eight badges. Inside, use Strength on the boulder switches. Wild: Machop/Machoke, Geodude, Onix, Marowak, Arbok, Zubat/Golbat.",
             areas = setOf("Victory Road", "Route 23"),
-            spoilers = setOf(66, 67, 74, 75, 95, 41, 42)),
+            spoilers = setOf(66, 67, 74, 95, 105, 24, 41, 42)),
 
         // NEXT BOSS
         boss("frlg.boss.brock", 0, "Brock — Pewter Gym", "Pewter City",
@@ -184,7 +221,7 @@ object GuideCatalog {
             50, setOf(111, 51, 31, 34)),
         boss("frlg.boss.league", null, "Elite Four & Champion", "Indigo Plateau",
             "Five battles in a row with no healing trips: Ice, Fighting, Ghost, Dragon, then your rival. Stock Full Restores and Revives.",
-            "Lorelei (Ice, ace Lapras Lv.56), Bruno (Fighting, ace Machamp Lv.58), Agatha (Ghost, ace Gengar Lv.60), Lance (Dragon, ace Dragonite Lv.62), then the Champion rival whose ace is the starter that beats yours, Lv.63. Level cap: Lv.63.",
+            "Lorelei (Ice, ace Lapras Lv.54), Bruno (Fighting, ace Machamp Lv.56), Agatha (Ghost, ace Gengar Lv.58), Lance (Dragon, ace Dragonite Lv.60), then the Champion rival whose ace is the starter that beats yours, Lv.63. Level cap: Lv.63.",
             63, setOf(131, 68, 94, 149)),
 
         // EVOLUTIONS
@@ -210,9 +247,9 @@ object GuideCatalog {
         evo("frlg.evo.magikarp", "Magikarp", 129, LEVEL,
             "Magikarp → Gyarados at Lv.20. Keep it in the party with an Exp. Share or switch it in early.", setOf(130)),
         evo("frlg.evo.golbat", "Golbat", 42, FRIENDSHIP,
-            "Zubat → Golbat at Lv.22. Golbat evolves into Crobat on level-up with high friendship.", setOf(41, 169)),
+            "Zubat → Golbat at Lv.22. Golbat evolves into Crobat on level-up with high friendship, but only once you have the National Dex.", setOf(41, 169)),
         evo("frlg.evo.chansey", "Chansey", 113, FRIENDSHIP,
-            "Chansey evolves into Blissey on level-up with high friendship (a Gen II evolution that FireRed keeps).", setOf(242)),
+            "Chansey evolves into Blissey on level-up with high friendship, but only once you have the National Dex.", setOf(242)),
 
         // TIPS
         tip("frlg.tip.vs_seeker", "VS Seeker",
@@ -277,7 +314,7 @@ object GuideCatalog {
             spoilers = setOf(352)),
         area("em.here.lilycove", "Lilycove City", GuideEntryKind.AREA_ITEMS,
             "The biggest store in Hoenn, the Contest Hall, and a villain base by the sea.",
-            "The Department Store has TMs and evolution stones. The Contest Hall hosts all contest ranks. Team Aqua's Hideout is reached by Surf from the east shore."),
+            "The Department Store sells TMs and battle items. The Contest Hall hosts all contest ranks. Team Aqua's Hideout is reached by Surf from the east shore."),
         area("em.here.mossdeep", "Mossdeep City", GuideEntryKind.AREA_ITEMS,
             "A two-leader Gym, a space center, and a field move for going underwater.",
             "Tate & Liza's Psychic Gym (double battle) awards the Mind Badge. Steven gives HM08 Dive. A fisherman's house gives the Super Rod."),

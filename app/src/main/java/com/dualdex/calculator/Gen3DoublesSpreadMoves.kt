@@ -82,3 +82,74 @@ internal object Gen3DoublesSpreadMoves {
      */
     fun isSpread(moveName: String): Boolean = SPREAD_MOVES.keys.any { it.equals(moveName.trim(), ignoreCase = true) }
 }
+
+/**
+ * The two Generation III damage steps that depend on how many defending battlers are alive.
+ *
+ * Source: `CalculateBaseDamage`, identical in all three pinned decompilations —
+ * `pret/pokeemerald src/pokemon.c:3270`/`:3276` (physical) and `:3321`/`:3327` (special),
+ * `pret/pokefirered src/pokemon.c:2547`/`:2553` and `:2598`/`:2604`,
+ * `pret/pokeruby src/calculate_base_damage.c:241`/`:246` and `:288`/`:293`:
+ *
+ * ```
+ * if (screen up && gCritMultiplier == 1)
+ *     damage = (double && alive defenders == 2) ? 2 * (damage / 3) : damage / 2;
+ * if (double && target == MOVE_TARGET_BOTH && alive defenders == 2)
+ *     damage /= 2;
+ * ```
+ *
+ * Both steps run on the damage before the roll: after the `/ 50` and burn, before the physical minimum
+ * of 1, weather, Flash Fire, `+ 2`, critical, STAB and type. They cannot be applied to a finished roll,
+ * so the calculator can use this only through a hook at that point. Until one exists the Doubles gates
+ * ([CalcLimitation.VANILLA_DOUBLES_SCREEN_NOT_MODELLED],
+ * [CalcLimitation.VANILLA_DOUBLES_SPREAD_NOT_MODELLED]) stay closed.
+ *
+ * `aliveDefenderSideCount` is `CountAliveMonsInBattle(BATTLE_ALIVE_DEF_SIDE)`: the defending side's
+ * battlers whose `gAbsentBattlerFlags` bit is clear. It cannot be inferred from the battle format, so
+ * null or anything but 1 or 2 returns null.
+ */
+internal object VanillaGen3DoublesAuthority {
+
+    private val ALIVE_COUNTS = 1..2
+
+    /**
+     * Whether the cartridge halves [moveName]: only the [Gen3DoublesSpreadMoves] against two alive
+     * defenders. Earthquake, Explosion and the other `MOVE_TARGET_FOES_AND_ALLY` moves are never halved.
+     * Null when the alive count is unknown or invalid.
+     */
+    fun isSpreadHalved(moveName: String, aliveDefenderSideCount: Int?): Boolean? {
+        if (aliveDefenderSideCount == null || aliveDefenderSideCount !in ALIVE_COUNTS) return null
+        return aliveDefenderSideCount == 2 && Gen3DoublesSpreadMoves.isSpread(moveName)
+    }
+
+    /**
+     * Reflect or Light Screen on pre-roll [damage]. The division by 3 truncates first, so 62 becomes
+     * 40, not `floor(62 * 2 / 3) = 41`. Null when the alive count is unknown or invalid.
+     */
+    fun screened(damage: Int, aliveDefenderSideCount: Int?): Int? = when (aliveDefenderSideCount) {
+        2 -> 2 * (damage / 3)
+        1 -> damage / 2
+        else -> null
+    }
+
+    /**
+     * Both steps in cartridge order on [preRollDamage]. [screenActive] is Reflect for a physical move or
+     * Light Screen for a special one; a critical hit skips it but not the spread reduction. Null when
+     * the alive count is unknown or invalid.
+     */
+    fun reduce(
+        preRollDamage: Int,
+        moveName: String,
+        screenActive: Boolean,
+        isCritical: Boolean,
+        aliveDefenderSideCount: Int?
+    ): Int? {
+        val halved = isSpreadHalved(moveName, aliveDefenderSideCount) ?: return null
+        val afterScreen = if (screenActive && !isCritical) {
+            screened(preRollDamage, aliveDefenderSideCount) ?: return null
+        } else {
+            preRollDamage
+        }
+        return if (halved) afterScreen / 2 else afterScreen
+    }
+}

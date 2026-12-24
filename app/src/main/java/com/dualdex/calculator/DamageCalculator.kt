@@ -98,12 +98,11 @@ internal fun parseCalcResponseJson(
     val isAddon = isUnbound || isExpansionTierB
     val isTierB = isExpansionTierB ||
         (isUnbound && CalcLimitation.TIER_B_ESTIMATED_ENGINE in request.preparationLimitations)
-    val invalidResultError = if (isUnbound) "Invalid Unbound calculator result" else "Invalid addon calculator result"
-    val invalidRollError = if (isUnbound) "Invalid Unbound damage roll" else "Invalid addon damage roll"
-    val resObj = if (isAddon) {
-        runCatching { JSONObject(resJsonStr) }.getOrNull()
-            ?: return DamageCalculationResponse(success = false, error = invalidResultError)
-    } else JSONObject(resJsonStr)
+    val engine = if (isUnbound) "Unbound " else if (isExpansionTierB) "addon " else ""
+    val invalidResultError = "Invalid ${engine}calculator result"
+    val invalidRollError = "Invalid ${engine}damage roll"
+    val resObj = runCatching { JSONObject(resJsonStr) }.getOrNull()
+        ?: return DamageCalculationResponse(success = false, error = invalidResultError)
     val success = if (isAddon) resObj.opt("success") == true else resObj.optBoolean("success", false)
     if (!success) {
         return DamageCalculationResponse(
@@ -115,13 +114,19 @@ internal fun parseCalcResponseJson(
     val rangeArray = resObj.optJSONArray(if (isAddon) "damage" else "range") ?: JSONArray()
     val rangeList = mutableListOf<Int>()
     for (i in 0 until rangeArray.length()) {
-        if (isAddon) {
-            val roll = rangeArray.opt(i) as? Int
-                ?: return DamageCalculationResponse(success = false, error = invalidRollError)
-            rangeList.add(roll)
-        } else {
-            rangeList.add(rangeArray.getInt(i))
-        }
+        val roll = rangeArray.opt(i) as? Int
+            ?: return DamageCalculationResponse(success = false, error = invalidRollError)
+        rangeList.add(roll)
+    }
+    // A repeated-strike response publishes no flat rolls or range; its own parser below is strict.
+    if (!isAddon && !HnsRepeatedStrikeAuthority.isFamily(request)) {
+        val rolls = resObj.optJSONArray("damage")
+        if (rolls == null || rolls.length() == 0 || (0 until rolls.length()).any { ((rolls.opt(it) as? Int) ?: -1) < 0 })
+            return DamageCalculationResponse(success = false, error = invalidRollError)
+        val min = resObj.opt("minDamage") as? Int
+        val max = resObj.opt("maxDamage") as? Int
+        if (min == null || max == null || min !in 0..max || rangeList != listOf(min, max))
+            return DamageCalculationResponse(success = false, error = invalidResultError)
     }
     var validatedExpansionEffectiveness: Double? = null
     if (isAddon) {

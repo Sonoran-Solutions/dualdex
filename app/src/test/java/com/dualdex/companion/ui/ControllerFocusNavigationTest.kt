@@ -189,6 +189,56 @@ class ControllerFocusNavigationTest {
         assertNull(CompanionFocusPolicy.restoredIndex(-1, "a", listOf("a")))
     }
 
+    private fun keys(vararg labels: String, ids: Map<Int, Any> = emptyMap()) =
+        labels.mapIndexed { index, label -> FocusKey(ids[index], label, index) }
+
+    /** Returning to a tab finds the control in a rebuilt hierarchy, independently per destination. */
+    @Test
+    fun everyDestinationRestoresItsOwnControlAfterARebuild() {
+        val memory = FocusMemory<Pair<CompanionTab, Boolean>>()
+        val pokedex = CompanionTab.POKEDEX to false
+        val more = CompanionTab.MORE to false
+        val achievements = CompanionTab.MORE to true
+        memory.remember(pokedex, FocusKey(25, "Number 25, Pikachu, seen", 3))
+        memory.remember(more, FocusKey(null, "Settings", 2))
+        memory.remember(achievements, FocusKey(null, "Sign in", 0))
+
+        // Rebuilt with a new row above, and Pikachu's own label changed because it was caught.
+        val rebuilt = keys(
+            "All", "Seen", "Show more", "Number 24, Arbok", "Number 25, Pikachu, caught",
+            ids = mapOf(3 to 24, 4 to 25)
+        )
+        assertEquals(4, memory.resolve(pokedex, rebuilt))
+        assertEquals(1, memory.resolve(more, keys("Guide", "Settings", "Saves")))
+        assertEquals(0, memory.resolve(achievements, keys("Sign in", "Settings")))
+        assertNull("never visited", memory.resolve(CompanionTab.BAG to false, rebuilt))
+        assertNull("nothing left", memory.resolve(pokedex, emptyList()))
+        assertEquals("position when the control is gone", 1, memory.resolve(pokedex, keys("a", "b")))
+    }
+
+    @Test
+    fun openingAPokedexEntryFocusesTheCardAndClosingReturnsToTheRow() {
+        val rows = keys("Number 1", "Number 4, seen", "Number 7", ids = mapOf(0 to 1, 1 to 4, 2 to 7))
+        val card = keys("Close Charmander details")
+        val focus = DetailFocus()
+
+        assertEquals("into the card, not back to the row", 0, focus.opened(rows[1], card))
+        val rebuilt = keys("Number 1", "Number 2", "Number 4, caught", ids = mapOf(0 to 1, 1 to 2, 2 to 4))
+        assertEquals("same species in the rebuilt list", 2, focus.closed(rebuilt))
+        assertNull("only once", focus.closed(rebuilt))
+
+        // Opening another row while a card is open returns to the latest one.
+        focus.opened(rows[0], card)
+        focus.opened(rows[2], card)
+        assertEquals(2, focus.closed(rows))
+
+        focus.opened(rows[2], card)
+        assertEquals("row filtered out", 0, focus.closed(rows.take(1)))
+        focus.opened(rows[2], card)
+        assertNull("empty list", focus.closed(emptyList()))
+        assertNull("card without controls", focus.opened(rows[0], emptyList()))
+    }
+
     @Test
     fun mapAreaButtonsVisitEverySectionOfEveryCanvas() {
         for (strategy in LocationStrategy.values()) for (region in RegionId.values()) {

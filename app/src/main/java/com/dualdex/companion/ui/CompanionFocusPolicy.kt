@@ -1,5 +1,8 @@
 package com.dualdex.companion.ui
 
+import android.view.View
+import android.view.ViewGroup
+import android.widget.TextView
 import com.dualdex.companion.CompanionNavigation
 import com.dualdex.companion.CompanionTab
 
@@ -108,11 +111,62 @@ object CompanionFocusPolicy {
      * After a pane rebuilt its rows: the control with the same label closest to the old position,
      * else whatever now sits there, else the last one left.
      */
-    fun restoredIndex(previousIndex: Int, previousLabel: String?, labels: List<String?>): Int? {
-        if (previousIndex < 0 || labels.isEmpty()) return null
-        return labels.indices
-            .filter { previousLabel != null && labels[it] == previousLabel }
-            .minByOrNull { Math.abs(it - previousIndex) }
-            ?: previousIndex.coerceAtMost(labels.lastIndex)
+    fun restoredIndex(previousIndex: Int, previousLabel: String?, labels: List<String?>): Int? =
+        restoredIndex(FocusKey(null, previousLabel, previousIndex), labels.mapIndexed { i, label -> FocusKey(null, label, i) })
+
+    /** As above, but an explicit [FocusKey.id] wins over the label, which may change with live data. */
+    fun restoredIndex(previous: FocusKey, controls: List<FocusKey>): Int? {
+        if (previous.index < 0 || controls.isEmpty()) return null
+        fun nearest(matches: (FocusKey) -> Boolean) = controls.indices.filter { matches(controls[it]) }
+            .minByOrNull { Math.abs(it - previous.index) }
+        return previous.id?.let { id -> nearest { it.id == id } }
+            ?: previous.label?.let { label -> nearest { it.label == label } }
+            ?: previous.index.coerceAtMost(controls.lastIndex)
     }
+}
+
+/**
+ * Names a control without holding its view, so it can be found again after its screen was rebuilt.
+ * [id] is a stable view tag or id when the control has one; [index] is its place in focus order.
+ */
+data class FocusKey(val id: Any?, val label: String?, val index: Int)
+
+/** Tags are only names when they are values; some views tag themselves with cached state objects. */
+internal fun focusKeyOf(view: View, index: Int) = FocusKey(
+    id = view.tag?.takeIf { it is String || it is Int } ?: view.id.takeIf { it != View.NO_ID },
+    label = (view.contentDescription ?: (view as? TextView)?.text)?.toString(),
+    index = index
+)
+
+internal fun ViewGroup.focusables(): List<View> =
+    ArrayList<View>().also { addFocusables(it, View.FOCUS_DOWN, View.FOCUSABLES_ALL) }
+
+internal fun List<View>.focusKeys(): List<FocusKey> = mapIndexed { index, view -> focusKeyOf(view, index) }
+
+/** The last focused control of every destination, resolved against whatever its screen shows now. */
+class FocusMemory<D> {
+    private val keys = mutableMapOf<D, FocusKey>()
+
+    fun remember(destination: D, key: FocusKey) {
+        keys[destination] = key
+    }
+
+    /** Index into [controls], or null when nothing was focused there yet or nothing is left. */
+    fun resolve(destination: D, controls: List<FocusKey>): Int? =
+        keys[destination]?.let { CompanionFocusPolicy.restoredIndex(it, controls) }
+}
+
+/** Focus for a list whose rows open a detail card: into the card, then back to the same row. */
+class DetailFocus {
+    private var origin: FocusKey? = null
+
+    /** Index of the control to focus in the opened card. */
+    fun opened(row: FocusKey, detailControls: List<FocusKey>): Int? {
+        origin = row
+        return detailControls.indices.firstOrNull()
+    }
+
+    /** Index of the row to focus in the rebuilt list; its neighbour when a filter removed the row. */
+    fun closed(rows: List<FocusKey>): Int? =
+        origin?.let { CompanionFocusPolicy.restoredIndex(it, rows) }.also { origin = null }
 }

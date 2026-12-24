@@ -52,6 +52,86 @@ const VALID_TYPES = new Set([
 const VALID_CATEGORIES = new Set(['Physical', 'Special', 'Status']);
 const STAT_NAMES = ['hp', 'atk', 'def', 'spa', 'spd', 'spe'];
 
+// Numeric trust boundary. The engine multiplies these operands together, so one absurd value
+// (level 1e308) overflows to Infinity/NaN, which JSON.stringify then writes as null rolls inside
+// a "successful" response. Bounds are the widest value the games can store for each operand.
+const MAX_U8 = 0xff;
+const MAX_U16 = 0xffff;
+const MAX_U32 = 0xffffffff;
+const MAX_INT32 = 0x7fffffff;
+
+function requireInteger(value, min, max, label) {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < min || value > max) {
+    // String(): JSON.stringify would report NaN and Infinity as null.
+    const got = typeof value === 'number' ? String(value) : JSON.stringify(value);
+    throw new Error('Invalid ' + label + ': expected integer ' + min + '..' + max + ', got ' + got);
+  }
+  return value;
+}
+
+// Absent (undefined/null) means "use the documented default"; anything else must be in range.
+function optionalInteger(value, min, max, label) {
+  return value === undefined || value === null ? undefined : requireInteger(value, min, max, label);
+}
+
+function validateStatTable(raw, min, max, label) {
+  if (raw === undefined || raw === null) return;
+  if (typeof raw !== 'object' || Array.isArray(raw)) throw new Error(label + ' must be an object');
+  for (const key of Object.keys(raw)) requireInteger(raw[key], min, max, label + '.' + key);
+}
+
+function validateBattlerNumbers(battler, label) {
+  optionalInteger(battler.level, 1, 100, label + ' level');
+  optionalInteger(battler.curHP, 0, MAX_U16, label + ' curHP');
+  validateStatTable(battler.ivs, 0, 31, label + ' ivs');
+  validateStatTable(battler.evs, 0, MAX_U8, label + ' evs');
+  validateStatTable(battler.boosts, -6, 6, label + ' boosts');
+}
+
+// Backstop for every operand without a rule of its own (live H&S words, HP pairs, weights...): no
+// stored game value exceeds 32 bits. Iterative, so request nesting cannot exhaust the JS stack.
+function rejectUnrepresentableNumbers(root) {
+  const pending = [root];
+  while (pending.length > 0) {
+    const value = pending.pop();
+    if (typeof value === 'number') {
+      if (!Number.isFinite(value) || Math.abs(value) > MAX_U32) {
+        throw new Error('Numeric input out of range: ' + String(value));
+      }
+    } else if (value !== null && typeof value === 'object') {
+      for (const key of Object.keys(value)) pending.push(value[key]);
+    }
+  }
+}
+
+function isDamageInteger(value) {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= MAX_INT32;
+}
+
+// Final invariant of every successful response. A repeated-strike response deliberately publishes
+// no flat rolls or range (its totals are not one distribution); its first-strike rolls are checked
+// instead, and it is the only shape allowed to omit them.
+function assertDamageContract(response) {
+  const repeated = response.repeatedStrike;
+  const rolls = repeated ? repeated.firstStrikeRolls : response.damage;
+  const { minDamage, maxDamage, range } = response;
+  const rangeOk = Array.isArray(range) && (repeated
+    ? range.length === 0 && Array.isArray(response.damage) && response.damage.length === 0
+    : range.length === 2 && range[0] === minDamage && range[1] === maxDamage);
+  if (!Array.isArray(rolls) || rolls.length === 0 || !rolls.every(isDamageInteger) ||
+      !isDamageInteger(minDamage) || !isDamageInteger(maxDamage) || minDamage > maxDamage || !rangeOk) {
+    throw new Error('Invalid non-finite damage calculation');
+  }
+  return response;
+}
+
+// @smogon/calc returns one roll array per hit for multi-hit moves. Hits roll independently, so their
+// totals are not a 16-roll vector: publish only the summed endpoints, exactly what range() reports.
+function publishedRolls(result) {
+  if (!Array.isArray(result.damage)) return [result.damage];
+  return result.damage.some(Array.isArray) ? result.range() : result.damage;
+}
+
 function validateSpeciesOverrides(raw, label) {
   if (raw === undefined || raw === null) return undefined;
   if (typeof raw !== 'object' || Array.isArray(raw)) {
@@ -78,7 +158,7 @@ function validateSpeciesOverrides(raw, label) {
     const baseStats = {};
     for (const stat of STAT_NAMES) {
       const val = raw.baseStats[stat];
-      if (typeof val !== 'number' || !Number.isInteger(val) || val <= 0) {
+      if (typeof val !== 'number' || !Number.isInteger(val) || val <= 0 || val > MAX_U16) {
         throw new Error('Invalid base stat ' + stat + ' in ' + label + ': expected positive integer, got ' + JSON.stringify(val));
       }
       baseStats[stat] = val;
@@ -117,7 +197,7 @@ function validateMoveOverrides(raw) {
 
   if (raw.basePower !== undefined) {
     const bp = raw.basePower;
-    if (typeof bp !== 'number' || !Number.isInteger(bp) || bp < 0) {
+    if (typeof bp !== 'number' || !Number.isInteger(bp) || bp < 0 || bp > MAX_U16) {
       throw new Error('Invalid move basePower: expected non-negative integer, got ' + JSON.stringify(bp));
     }
     result.basePower = bp;
@@ -196,7 +276,8 @@ globalThis.DualDexCalc = {
   calculateDamage: function(inputJsonStr) {
     try {
       const input = typeof inputJsonStr === 'string' ? JSON.parse(inputJsonStr) : inputJsonStr;
-      const genNum = input.gen || 3;
+      rejectUnrepresentableNumbers(input);
+      const genNum = optionalInteger(input.gen, 1, 9, 'gen') ?? 3;
       const baseGen = Generations.get(genNum);
 
       let gen = baseGen;
@@ -219,6 +300,9 @@ globalThis.DualDexCalc = {
       }
 
       const isHns = input.typeSystem === 'hns_2_0_5';
+
+      validateBattlerNumbers(input.attacker, 'attacker');
+      validateBattlerNumbers(input.defender, 'defender');
 
       const attackerOptions = {
         level: input.attacker.level || 50
@@ -254,7 +338,7 @@ globalThis.DualDexCalc = {
         const validated = {};
         for (const [shortKey, longKey] of pairs) {
           const val = rawStats[longKey] !== undefined ? rawStats[longKey] : rawStats[shortKey];
-          if (typeof val !== 'number' || !Number.isInteger(val) || val <= 0) {
+          if (typeof val !== 'number' || !Number.isInteger(val) || val <= 0 || val > MAX_U16) {
             throw new Error('Invalid rawStats.' + longKey + ': expected positive integer, got ' + JSON.stringify(val));
           }
           validated[shortKey] = val;
@@ -2626,14 +2710,14 @@ function hnsParadoxHighestStat(battler, wonderRoom) {
       if (input.typeSystem === 'hns_2_0_5') {
         const repeatedAuthority = hnsRepeatedStrikeAuthority(gen, input, attacker, defender, move, field);
         const response = calculateHnsDamage(gen, attacker, defender, move, field, input);
-        return JSON.stringify(repeatedAuthority === null ? response : hnsRepeatedStrikeResponse(response, repeatedAuthority, input.move.isCrit === true, input.defender.maxHpAtHit));
+        return JSON.stringify(assertDamageContract(repeatedAuthority === null ? response : hnsRepeatedStrikeResponse(response, repeatedAuthority, input.move.isCrit === true, input.defender.maxHpAtHit)));
       }
 
       const result = calculate(gen, attacker, defender, move, field);
 
-      const damageArray = Array.isArray(result.damage) ? result.damage : [result.damage];
-      const minDmg = damageArray[0] || 0;
-      const maxDmg = damageArray[damageArray.length - 1] || 0;
+      const damageArray = publishedRolls(result);
+      const minDmg = damageArray[0];
+      const maxDmg = damageArray[damageArray.length - 1];
       const isImmune = maxDmg === 0;
       const range = result.range ? result.range() : [minDmg, maxDmg];
       const ko = (!isImmune && result.kochance) ? result.kochance(false) : null;
@@ -2658,7 +2742,7 @@ function hnsParadoxHighestStat(battler, wonderRoom) {
         }
       }
 
-      return JSON.stringify({
+      return JSON.stringify(assertDamageContract({
         success: true,
         damage: damageArray,
         minDamage: minDmg,
@@ -2676,7 +2760,7 @@ function hnsParadoxHighestStat(battler, wonderRoom) {
         defenderMaxHP: defender.maxHP(),
         koChanceText: ko ? ko.text : "",
         effectiveness: typeEffectiveness
-      });
+      }));
     } catch (e) {
       return JSON.stringify({
         success: false,

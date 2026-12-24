@@ -204,11 +204,10 @@ class CompanionScreenView(
 
     private var currentTab: CompanionTab = CompanionTab.HOME
 
-    /** Last focused control per screen, so returning to a tab lands where the user left it. */
-    private val rememberedFocus = mutableMapOf<CompanionTab, View>()
+    /** Last focused control per screen (Achievements shares the More tab), kept across rebuilds. */
+    private val focusMemory = FocusMemory<Pair<CompanionTab, Boolean>>()
+    private val destination get() = currentTab to achievementsOpen
     private var contentFocus: View? = null
-    private var contentFocusIndex = -1
-    private var contentFocusLabel: String? = null
     private val focusTracker = ViewTreeObserver.OnGlobalFocusChangeListener { _, focused -> onFocusMoved(focused) }
     private var viewScope: CoroutineScope? = null
 
@@ -455,19 +454,20 @@ class CompanionScreenView(
 
     private fun selectedTabButton(): View? = tabButtons[CompanionNavigation.primaryTabFor(currentTab)]
 
-    private fun focusablesIn(group: ViewGroup): List<View> =
-        ArrayList<View>().also { group.addFocusables(it, View.FOCUS_DOWN, View.FOCUSABLES_ALL) }
-
     private fun canHoldFocus(view: View) = view.isShown && view.isFocusable && view.isEnabled
 
     /** The remembered control, else the first one that is not a text field (which opens a keyboard). */
     private fun contentTarget(): View? {
-        rememberedFocus[currentTab]
-            ?.takeIf { canHoldFocus(it) && regionOf(it) == FocusRegion.CONTENT }
-            ?.let { return it }
-        val controls = focusablesIn(contentContainer)
-        return controls.firstOrNull { !it.onCheckIsTextEditor() } ?: controls.firstOrNull()
+        val controls = contentContainer.focusables()
+        return rememberedControl(controls)
+            ?: controls.firstOrNull { !it.onCheckIsTextEditor() }
+            ?: controls.firstOrNull()
     }
+
+    private fun rememberedControl(controls: List<View>): View? =
+        focusMemory.resolve(destination, controls.focusKeys())
+            ?.let(controls::get)
+            ?.takeIf(::canHoldFocus)
 
     private fun contentTargetFrom(region: FocusRegion): View? = contentTarget()
         ?: headerControls().firstOrNull { it.isShown }
@@ -520,7 +520,7 @@ class CompanionScreenView(
             )
         }
         if (focused is ViewGroup && focused.isClickable && focused !== this) {
-            focusablesIn(focused).firstOrNull { it !== focused && directionTo(focused, it) == direction }
+            focused.focusables().firstOrNull { it !== focused && directionTo(focused, it) == direction }
                 ?.let { return it }
         }
         var card = focused.parent as? ViewGroup
@@ -569,9 +569,7 @@ class CompanionScreenView(
         val previous = contentFocus
         if (focused != null && regionOf(focused) == FocusRegion.CONTENT) {
             contentFocus = focused
-            contentFocusIndex = focusablesIn(contentContainer).indexOf(focused)
-            contentFocusLabel = focusLabel(focused)
-            rememberedFocus[currentTab] = focused
+            focusMemory.remember(destination, focusKeyOf(focused, contentContainer.focusables().indexOf(focused)))
         } else if (previous != null) {
             contentFocus = null
             if (!canHoldFocus(previous)) post(::restoreContentFocus)
@@ -580,13 +578,8 @@ class CompanionScreenView(
 
     private fun restoreContentFocus() {
         if (isInTouchMode || !isShown || contentContainer.hasFocus()) return
-        val controls = focusablesIn(contentContainer)
-        val index = CompanionFocusPolicy.restoredIndex(contentFocusIndex, contentFocusLabel, controls.map(::focusLabel))
-        (index?.let(controls::get) ?: selectedTabButton())?.requestFocus()
+        (rememberedControl(contentContainer.focusables()) ?: selectedTabButton())?.requestFocus()
     }
-
-    private fun focusLabel(view: View): String? =
-        (view.contentDescription ?: (view as? TextView)?.text)?.toString()
 
     private fun backStep(): CompanionBackStep = CompanionFocusPolicy.resolveBack(
         hasDocsHistory = canHandleDocsBackPress(),

@@ -80,6 +80,7 @@ class PokedexScreenView(
     private var searchQuery: String = ""
     private var spoilerSafe: Boolean = true
     private var selectedDexNum: Int? = null
+    private val detailFocus = DetailFocus()
     private var visibleLimit: Int = PAGE_SIZE
     private var lastRomShaForBitmaps: String? = null
     private var lastIconBindingGen: Long = -1L
@@ -693,15 +694,26 @@ class PokedexScreenView(
     override val hasBackStep: Boolean get() = selectedDexNum != null
 
     override fun stepBack() {
-        val origin = selectedDexNum ?: return
+        if (selectedDexNum == null) return
         selectedDexNum = null
         refreshUI()
-        focusEntry(origin)
+        val rows = listContainer.focusables()
+        detailFocus.closed(rows.focusKeys())?.let { rows[it].requestFocus() }
     }
 
-    /** The rebuilt row of the same species. A no-op by touch: rows are not focusable in touch mode. */
-    private fun focusEntry(dexNum: Int) {
-        listContainer.findViewWithTag<View>(dexNum)?.requestFocus()
+    /** By touch the focus requests here and in [stepBack] are no-ops: these controls refuse touch focus. */
+    private fun openEntry(row: View, dexNum: Int) {
+        val origin = focusKeyOf(row, listContainer.focusables().indexOf(row))
+        selectedDexNum = dexNum
+        refreshUI()
+        val controls = detailCard.focusables()
+        detailFocus.opened(origin, controls.focusKeys())?.let { controls[it].requestFocus() }
+        // After the rebuilt detail card is laid out: it sits below the controls on short panes.
+        listScroll.post {
+            val target = if (controlsInScroll) detailCard.top else 0
+            if (MotionPolicy.shouldAnimate(context)) listScroll.smoothScrollTo(0, target)
+            else listScroll.scrollTo(0, target)
+        }
     }
 
     private fun buildEntryRow(
@@ -737,17 +749,7 @@ class PokedexScreenView(
                     }
                 }
             }
-            setOnClickListener {
-                selectedDexNum = entry.dexNum
-                refreshUI()
-                focusEntry(entry.dexNum)
-                // After the rebuilt detail card is laid out: it sits below the controls on short panes.
-                listScroll.post {
-                    val target = if (controlsInScroll) detailCard.top else 0
-                    if (MotionPolicy.shouldAnimate(context)) listScroll.smoothScrollTo(0, target)
-                    else listScroll.scrollTo(0, target)
-                }
-            }
+            setOnClickListener { openEntry(this, entry.dexNum) }
         }
 
         val iconView = PixelIconView(context).apply {

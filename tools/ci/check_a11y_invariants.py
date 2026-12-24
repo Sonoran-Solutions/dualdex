@@ -4,15 +4,18 @@
 The companion builds its views in Kotlin, so no layout linter sees them. This gate checks the four
 rules that regress silently:
 
-  R1  A container, image or custom-drawn view with a click handler sets `contentDescription`
-      (or calls AccessibilityHelpers.makeControl, which requires one).
+  R1  A container, image or custom-drawn view with a click handler sets a non-blank
+      `contentDescription` (or passes one to AccessibilityHelpers.makeControl), and never a null one.
   R2  The shared button/chip/tab factories keep a minimum height of at least 48 dp.
   R3  Screen titles and section headers are marked as accessibility headings.
   R4  A clickable view is never hidden from accessibility services.
 
-It is a lexical check over one view-construction block at a time, not a Kotlin parser. A click
-handler attached to a variable outside its construction block (R1) is matched by variable name.
+It is a lexical check over one view-construction block at a time, not a Kotlin parser. Only what is
+addressed to that view counts: `this`/`it` in its own trailing lambdas, or its variable name in the
+scope that declares it. Anything assigned inside a listener body happens later and describes nothing.
 Views reached only through a local helper's return value or a holder property are not seen.
+
+Files are found recursively and identified by their path relative to the checked directory.
 """
 
 import argparse
@@ -26,10 +29,22 @@ MIN_TARGET_DP = 48
 
 # Views that speak their own text need no description. Everything else that is clickable does.
 TEXT_VIEWS = {"TextView", "Button", "EditText", "CheckBox", "Switch", "RadioButton", "ToggleButton"}
-VIEW_CTOR = re.compile(r"\b((?:[A-Z]\w*)?(?:View|Layout|Button|Text|Bar|Box|Switch))\s*\(\s*(?:context|this\.context)\b")
-HANDLER = re.compile(r"\bsetOn(?:Long)?ClickListener\b(?!\s*\(\s*null\s*\))|\bisClickable\s*=\s*true\b")
-DESCRIBED = re.compile(r"\bcontentDescription\s*=(?!\s*(?:null\b|\"\"))|\bmakeControl\s*\(")
-HIDDEN = re.compile(r"\bimportantForAccessibility\s*=\s*(?:View\.)?IMPORTANT_FOR_ACCESSIBILITY_NO(?:_HIDE_DESCENDANTS)?\b")
+ANDROID_VIEWS = TEXT_VIEWS | {
+    "View", "ImageView", "ImageButton", "LinearLayout", "FrameLayout", "RelativeLayout", "GridLayout", "TableLayout",
+    "TableRow", "ScrollView", "HorizontalScrollView", "ProgressBar", "SeekBar", "Spinner", "WebView", "ListView",
+    "GridView", "SurfaceView", "TextureView", "ViewFlipper", "Space", "AutoCompleteTextView",
+}
+# A class not declared in the checked sources is still a view when it is named and constructed like one.
+VIEW_LIKE = r"(?:[A-Z]\w*)?(?:View|Layout|Button|Text|Bar|Box|Switch)(?=\s*\(\s*(?:[\w.@]*(?:[cC]ontext|[cC]tx|[aA]ctivity)\b|this@))"
+# The properties the rules look at, as set on the view itself.
+ATTRIBUTE = r"(?:contentDescription|setOnClickListener|setOnLongClickListener|isClickable|isLongClickable|importantForAccessibility)\b"
+# SELF marks an attribute that addressed() proved to belong to the view under test.
+SELF = "§"
+HANDLER = re.compile(rf"{SELF}setOn(?:Long)?ClickListener\b(?!\s*\(\s*null\s*\))|{SELF}is(?:Long)?Clickable\s*=\s*true\b")
+DESCRIPTION = re.compile(rf"{SELF}contentDescription\s*=(?!=)\s*")
+BLANK = re.compile(r'(?:null|"\s*"|"""\s*""")\s*(?=$|[;,)}\n])')
+HIDDEN = re.compile(rf"{SELF}importantForAccessibility\s*=\s*(?:View\.)?IMPORTANT_FOR_ACCESSIBILITY_NO(?:_HIDE_DESCENDANTS)?\b")
+LISTENER = re.compile(r"\b(?:set|add)On\w*Listener\b|\baddTextChangedListener\b")
 HEADING = re.compile(r"\bisAccessibilityHeading\s*=\s*true\b")
 MIN_HEIGHT = re.compile(r"\bminimumHeight\s*=\s*(?:\w+\.)?dp\(\s*([\w.]+)\s*\)")
 
@@ -54,8 +69,8 @@ LOCAL_HEADING = re.compile(r"\bfun\s+(title|screenTitle|sectionTitle|sectionHead
 def mask(source):
     """Blanks comments and string contents, keeping offsets, so braces and words in them don't count.
 
-    String quotes stay, and a non-empty literal keeps one filler character, so an empty
-    contentDescription is still distinguishable from a real one.
+    String quotes stay, and a literal with something to say keeps one filler character, so an empty or
+    whitespace-only contentDescription is still distinguishable from a real one.
     """
     out = list(source)
     i, n = 0, len(source)
@@ -104,7 +119,8 @@ def mask(source):
             i = end
         elif source[i] == '"':
             end, quote = string_end(i)
-            blank(i + quote, end - quote, keep_first=True)
+            spoken = re.sub(r"\\(?:[tnrb]|u0020|u00[aA]0|u200[bB])|\s", "", source[i + quote:end - quote])
+            blank(i + quote, end - quote, keep_first=bool(spoken))
             i = end
         elif source[i] == "'":
             match = re.match(r"'(?:\\u[0-9a-fA-F]{4}|\\.|[^'\\\n])'", source[i:])
@@ -132,48 +148,163 @@ def closing(text, start):
     return len(text)
 
 
-def blocks(text):
-    """Yields (offset, type name, variable or None, own text) for each view construction.
+def declared_views(sources):
+    """Names of the classes in {file: source} that extend a View, directly or through one another."""
+    parents = {}
+    for source in sources.values():
+        text = mask(source)
+        for match in re.finditer(r"\bclass\s+(\w+)(?:\s+@?\w+(?:\s+constructor)?)?\s*\(", text):
+            supertype = re.match(r"\s*:\s*(?:[\w.]+\.)?(\w+)", text[closing(text, match.end() - 1):])
+            if supertype:
+                parents[match.group(1)] = supertype.group(1)
+    views = set(ANDROID_VIEWS)
+    while True:
+        found = {name for name, parent in parents.items() if parent in views and name not in views}
+        if not found:
+            return frozenset(views)
+        views |= found
 
-    `own text` is the trailing `.apply { ... }` with nested view constructions removed, so a child's
-    click handler or description is never credited to its parent.
+
+def trailing_lambdas(text, end):
+    """The `.apply { }` / `.also { }` chain starting at end, as [(function, body start, body end)], and its end."""
+    found = []
+    while True:
+        match = re.match(r"\s*\??\.(apply|also)\s*\{", text[end:])
+        if not match:
+            return found, end
+        body = end + match.end()
+        end = closing(text, body - 1)
+        found.append((match.group(1), body, end - 1))
+
+
+def blocks(text, views=ANDROID_VIEWS):
+    """Yields (offset, type name, variable or None, lambdas) for each view construction.
+
+    `lambdas` are the (function, body) pairs configuring the view, with nested view constructions
+    removed, so a child's click handler or description is never credited to its parent.
     """
+    constructor = re.compile(rf"\b((?:{'|'.join(sorted(views))})(?=\s*\(\s*[^)\s])|{VIEW_LIKE})\s*\(")
     spans = []
-    for match in VIEW_CTOR.finditer(text):
-        if re.search(r"\b(?:class|fun|is|as\??|:)\s+$", text[max(0, match.start() - 8):match.start()]):
+    for match in constructor.finditer(text):
+        before = text[max(0, match.start() - 80):match.start()]
+        is_object = re.search(r"\bobject\s*:\s*(?:[\w.]+\.)?$", before)
+        if re.search(r"(?:\b(?:class|fun|is|as\??)\s+|:\s*)(?:[\w.]+\.)?$", before) and not is_object:
             continue
-        end = closing(text, text.index("(", match.start()))
+        end = closing(text, match.end() - 1)
         start = match.start()
-        anonymous = re.match(r"\s*\{", text[end:]) if re.search(r"\bobject\s*:\s*$", text[:start]) else None
+        lambdas = []
+        anonymous = re.match(r"\s*\{", text[end:]) if is_object else None
         if anonymous:
-            end = closing(text, end + anonymous.end() - 1)
-        while True:
-            trailing = re.match(r"\s*\.(?:apply|also)\s*\{", text[end:])
-            if not trailing:
-                break
-            end = closing(text, end + trailing.end() - 1)
+            body = end + anonymous.end()
+            end = closing(text, body - 1)
+            lambdas.append(("apply", body, end - 1))
+        chained, end = trailing_lambdas(text, end)
         line_start = text.rfind("\n", 0, start) + 1
-        name = re.search(r"(?:va[lr]\s+)?(\w+)(?:\s*:\s*[\w<>?.]+)?\s*=\s*(?:object\s*:\s*)?$", text[line_start:start])
+        name = re.search(r"(?:va[lr]\s+)?(\w+)(?:\s*:\s*[\w<>?.]+)?\s*=\s*(?:object\s*:\s*)?(?:[a-z][\w.]*\.)?$", text[line_start:start])
         # `fun row(): View = LinearLayout(...)` matches the return type, not a variable.
         variable = name.group(1) if name and not name.group(1)[0].isupper() else None
-        spans.append((start, end, match.group(1), variable))
-    for start, end, kind, name in spans:
-        own = list(text[start:end])
-        for other_start, other_end, _, _ in spans:
+        spans.append((start, end, match.group(1), variable, lambdas + chained))
+    for start, end, kind, name, lambdas in spans:
+        own = list(text)
+        for other_start, other_end, *_ in spans:
             if start < other_start and other_end <= end:
-                for k in range(other_start - start, other_end - start):
-                    if own[k] != "\n":
-                        own[k] = " "
-        yield start, kind, name, "".join(own)
+                own[other_start:other_end] = blanked(text[other_start:other_end])
+        yield start, kind, name, [(function, "".join(own[low:high])) for function, low, high in lambdas]
 
 
-def without_listener_bodies(own):
-    """What a click does later is not part of how the view is described or hidden now."""
-    out = own
-    for match in reversed(list(re.finditer(r"\bsetOn\w+Listener\s*\{", own))):
-        end = closing(own, match.end() - 1)
-        out = out[:match.end()] + re.sub(r"[^\n]", " ", own[match.end():end - 1]) + out[end - 1:]
+def blanked(text):
+    return re.sub(r"[^\n]", " ", text)
+
+
+def without_listener_bodies(text):
+    """What a listener does later is not part of how the view is described now."""
+    out = text
+    for match in LISTENER.finditer(text):
+        end = match.end()
+        while True:  # Either or both of `(argument)` and a trailing `{ lambda }`.
+            opening = re.match(r"\s*[({]", text[end:])
+            if not opening:
+                break
+            start = end + opening.end()
+            end = closing(text, start - 1)
+            out = out[:start] + blanked(text[start:end - 1]) + out[end - 1:]
+            if text[start - 1] == "{":
+                break
     return out
+
+
+def top_level_arguments(text):
+    """Splits an argument list at its own commas."""
+    parts, depth, last = [], 0, 0
+    for i, char in enumerate(text):
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+        elif char == "," and depth == 0:
+            parts.append(text[last:i])
+            last = i + 1
+    return [part.strip() for part in parts + [text[last:]] if part.strip()]
+
+
+def addressed(text, function, variable=None):
+    """The text with SELF before each attribute that belongs to the view; no other attribute has it.
+
+    function: "apply" (the view is `this`), "also" (`it` or a named parameter) or None (`variable`).
+    A makeControl call on the view becomes the description assignment it performs.
+    """
+    if function == "also":
+        parameter = re.match(r"\s*(\w+)\s*->", text)
+        receiver = parameter.group(1) if parameter else "it"
+    else:
+        receiver = "this" if function == "apply" else variable
+    out = text
+    # Inside a scope function on something else, `this` and `it` are no longer the view.
+    if function:
+        changes_this = r"(?:\.\s*(?:apply|run)|\bwith\s*\([^()]*(?:\([^()]*\)[^()]*)*\))\s*\{"
+        changes_it = r"\.\s*(?:also|let)\s*\{(?!\s*\w+\s*->)"
+        for match in re.finditer(changes_this if function == "apply" else changes_it, text):
+            if receiver not in ("this", "it") or re.search(r"(?<![\w.])this(?:@\w+)?\??$|\(\s*this\s*\)\s*\{$",
+                                                          text[:match.start()] if match.group()[0] == "." else match.group()):
+                continue
+            end = closing(text, match.end() - 1)
+            out = out[:match.end()] + blanked(text[match.end():end - 1]) + out[end - 1:]
+    name = r"this(?:@\w+)?" if receiver == "this" else rf"(?:this(?:@\w+)?\.)?{re.escape(receiver)}"
+
+    def described(match):
+        end = closing(out, match.end() - 1)
+        arguments = [re.sub(r"^(?:view|description)\s*=\s*", "", a) for a in top_level_arguments(out[match.end():end - 1])]
+        if len(arguments) != 2 or not re.fullmatch(name, arguments[0]):
+            return match.group()
+        return f"{SELF}contentDescription = {arguments[1]};" + match.group()
+
+    out = re.sub(r"(?<![\w])(?:AccessibilityHelpers\s*\.\s*)?makeControl\s*\(", described, out)
+    out = re.sub(rf"(?<![\w.{SELF}]){name}\s*(?:\?|!!)?\.\s*(?={ATTRIBUTE})", SELF, out)
+    if function == "apply":
+        out = re.sub(rf"(?<![\w.@{SELF}])(?={ATTRIBUTE})", SELF, out)  # `return@setOnClickListener` is a label.
+    return out
+
+
+def configured_later(scope, variable):
+    """Bodies of `variable.apply { }`, `variable.also { }`... and `with(variable) { }` in its scope."""
+    names = re.escape(variable)
+    for match in re.finditer(rf"(?<![\w.]){names}\s*\??\.\s*(apply|run|also|let)\s*\{{|\bwith\s*\(\s*{names}\s*\)\s*\{{", scope):
+        body = scope[match.end():closing(scope, match.end() - 1) - 1]
+        yield ("also" if match.group(1) in ("also", "let") else "apply"), body
+
+
+class ViewState:
+    """What the text configuring one view says about it."""
+
+    def __init__(self, parts):
+        parts = list(parts)
+        everything = "\n".join(addressed(*part) for part in parts)
+        now = "\n".join(addressed(without_listener_bodies(part[0]), *part[1:]) for part in parts)
+        descriptions = [bool(BLANK.match(now, match.end())) for match in DESCRIPTION.finditer(now)]
+        self.clickable = bool(HANDLER.search(everything))
+        self.hidden = bool(HIDDEN.search(everything))
+        self.described = False in descriptions
+        self.cleared = True in descriptions
 
 
 def enclosing_scope(text, offset):
@@ -189,49 +320,76 @@ def enclosing_scope(text, offset):
     return 0, len(text)
 
 
-def self_describing_classes(sources):
-    """Custom views that set their own contentDescription, not merely one on a child they build."""
-    names = set()
+def class_bodies(text, views):
+    """Yields (offset, class name, supertype, body) of each view class, without nested classes."""
+    for match in re.finditer(r"\bclass\s+(\w+)(?:\s+@?\w+(?:\s+constructor)?)?\s*\(", text):
+        if match.group(1) not in views:
+            continue
+        end = closing(text, match.end() - 1)
+        supertype = re.match(r"\s*:\s*(?:[\w.]+\.)?(\w+)", text[end:])
+        # The supertype call may be followed by interfaces, but not by another declaration.
+        body_start = re.match(r"[^{}=]*\{", text[end:])
+        if not supertype or not body_start:
+            continue
+        start = end + body_start.end()
+        body = text[start:closing(text, start - 1) - 1]
+        for nested in re.finditer(r"\b(?:class|object|interface)\b[^{}\n]*\{", body):
+            nested_end = closing(body, nested.end() - 1)
+            body = body[:nested.end()] + blanked(body[nested.end():nested_end - 1]) + body[nested_end - 1:]
+        yield match.start(), match.group(1), supertype.group(1), body
+
+
+def class_state(body, views):
+    """The class's own `this`: constructions of child views inside it are someone else."""
+    own = list(body)
+    for start, *_ in blocks(body, views):
+        end = closing(body, body.index("(", start))
+        _, end = trailing_lambdas(body, end)
+        own[start:end] = blanked(body[start:end])
+    return ViewState([("".join(own), "apply")])
+
+
+def self_describing_classes(sources, views):
+    """Custom views that give themselves a real contentDescription, not merely one on a child they build."""
+    own, parents = set(), {}
     for source in sources.values():
-        text = mask(source)
-        for match in re.finditer(r"\bclass\s+(\w+)[^{(]*\(", text):
-            body_start = text.find("{", closing(text, match.end() - 1))
-            if body_start < 0:
-                continue
-            body = text[body_start:closing(text, body_start)]
-            children = "".join(own for _, _, _, own in blocks(body))
-            if len(re.findall(r"(?<![.\w])contentDescription\s*=", body)) > \
-                    len(re.findall(r"(?<![.\w])contentDescription\s*=", children)):
-                names.add(match.group(1))
-    return names
+        for _, name, supertype, body in class_bodies(mask(source), views):
+            parents[name] = supertype
+            if class_state(body, views).described:
+                own.add(name)
+    inherited = {name for name in parents if parents[name] in own | TEXT_VIEWS}
+    return frozenset(own | inherited)
 
 
-def check_views(name, source, self_describing=frozenset()):
+def check_views(name, source, self_describing=frozenset(), views=ANDROID_VIEWS):
     text = mask(source)
     problems = []
     is_field = {m.group(1) for m in re.finditer(r"(?m)^    (?:private |internal )?(?:lateinit )?va[lr] (\w+)", text)}
-    for start, kind, variable, own in blocks(text):
-        setup = without_listener_bodies(own)
-        clickable = bool(HANDLER.search(setup))
-        described = bool(DESCRIBED.search(setup))
-        hidden = bool(HIDDEN.search(setup))
+
+    def report(start, kind, label, state):
+        line = source.count("\n", 0, start) + 1
+        if not state.clickable:
+            return
+        if kind not in TEXT_VIEWS:
+            if state.cleared:
+                problems.append(f"{name}:{line}: R1 clickable {label} sets a null or blank contentDescription")
+            elif not state.described and kind not in self_describing:
+                problems.append(f"{name}:{line}: R1 clickable {label} has no contentDescription")
+        if state.hidden:
+            problems.append(f"{name}:{line}: R4 clickable {label} is hidden from accessibility services")
+
+    for start, kind, variable, lambdas in blocks(text, views):
+        parts = [(body, function) for function, body in lambdas]
         if variable:
             low, high = (0, len(text)) if variable in is_field else enclosing_scope(text, start)
             scope = text[low:high]
-            reference = rf"\b{re.escape(variable)}\??\."
-            clickable = clickable or bool(re.search(reference + HANDLER.pattern.replace(r"|\b", rf"|{reference}"), scope))
-            described = described or bool(re.search(
-                reference + r"contentDescription\s*=(?!\s*(?:null\b|\"\"))"
-                rf"|\bmakeControl\s*\(\s*{re.escape(variable)}\b", scope))
-            hidden = hidden or bool(re.search(reference + HIDDEN.pattern, scope))
-        if not clickable:
-            continue
-        line = source.count("\n", 0, start) + 1
-        label = f"{kind} `{variable}`" if variable else kind
-        if kind not in TEXT_VIEWS and kind not in self_describing and not described:
-            problems.append(f"{name}:{line}: R1 clickable {label} has no contentDescription")
-        if hidden:
-            problems.append(f"{name}:{line}: R4 clickable {label} is hidden from accessibility services")
+            parts.append((scope, None, variable))
+            parts += [(body, function) for function, body in configured_later(scope, variable)]
+        report(start, kind, f"{kind} `{variable}`" if variable else kind, ViewState(parts))
+    # A view class that makes itself clickable is held to the same rules wherever it is used.
+    for start, kind, supertype, body in class_bodies(text, views):
+        if supertype not in TEXT_VIEWS:
+            report(start, kind, f"class {kind}", class_state(body, views))
     return problems
 
 
@@ -289,11 +447,12 @@ def check_factories(sources):
 
 
 def check(sources):
-    """All problems in {file name: source}."""
+    """All problems in {path relative to the UI directory: source}."""
     problems = check_factories(sources)
-    self_describing = self_describing_classes(sources)
+    views = declared_views(sources)
+    self_describing = self_describing_classes(sources, views)
     for name, source in sorted(sources.items()):
-        problems += check_views(name, source, self_describing)
+        problems += check_views(name, source, self_describing, views)
     return problems
 
 
@@ -301,7 +460,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--ui-dir", type=Path, default=ROOT / UI_DIR)
     args = parser.parse_args()
-    sources = {path.name: path.read_text(encoding="utf-8") for path in sorted(args.ui_dir.glob("*.kt"))}
+    sources = {path.relative_to(args.ui_dir).as_posix(): path.read_text(encoding="utf-8")
+               for path in sorted(args.ui_dir.rglob("*.kt"))}
     if not sources:
         print(f"error: no Kotlin sources in {args.ui_dir}", file=sys.stderr)
         return 1
@@ -311,7 +471,9 @@ def main():
     if problems:
         print(f"accessibility invariants: {len(problems)} problem(s)", file=sys.stderr)
         return 1
-    clickable = sum(1 for source in sources.values() for _, _, _, own in blocks(mask(source)) if HANDLER.search(own))
+    views = declared_views(sources)
+    clickable = sum(ViewState((body, function) for function, body in lambdas).clickable
+                    for source in sources.values() for *_, lambdas in blocks(mask(source), views))
     print(f"accessibility invariants: {len(sources)} files, {clickable} clickable view blocks, 0 problems")
     return 0
 

@@ -32,7 +32,7 @@ def problems(screen="", components=COMPONENTS, theme=THEME, **extra):
     return gate.check(sources)
 
 
-class ViewRules(unittest.TestCase):
+class RuleAssertions(unittest.TestCase):
     def assertRule(self, rule, screen, **extra):
         found = problems(screen, **extra)
         self.assertEqual(len(found), 1, found)
@@ -41,6 +41,8 @@ class ViewRules(unittest.TestCase):
     def assertClean(self, screen, **extra):
         self.assertEqual(problems(screen, **extra), [])
 
+
+class ViewRules(RuleAssertions):
     def test_baseline_fixture_is_clean(self):
         self.assertClean("")
 
@@ -127,6 +129,102 @@ class ViewRules(unittest.TestCase):
         self.assertClean("val v = ImageView(context).apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }")
 
 
+class Bypasses(RuleAssertions):
+    """Constructions that an earlier version of the gate let through."""
+
+    CLICK = "setOnClickListener { go() }"
+
+    def test_blank_helper_description_is_rejected(self):
+        for value in ('""', '"   "', '"\\t\\u0020"', '""""""', '""" """', "null", 'description = ""'):
+            for call in ("makeControl", "AccessibilityHelpers.makeControl"):
+                with self.subTest(value=value, call=call):
+                    self.assertRule("R1", f"val v = ImageView(context).apply {{ {call}(this, {value}); {self.CLICK} }}")
+                    self.assertRule("R1", f"fun f() {{ val v = ImageView(context)\n{call}(v, {value})\nv.{self.CLICK} }}")
+        self.assertClean(f'val v = ImageView(context).apply {{ makeControl(view = this, description = "Go"); {self.CLICK} }}')
+        self.assertClean(f'val v = ImageView(context).apply {{ makeControl(this, "$a, ${{b(1, "x")}}"); {self.CLICK} }}')
+
+    def test_whitespace_description_is_rejected(self):
+        self.assertRule("R1", f'val v = ImageView(context).apply {{ contentDescription = "  "; {self.CLICK} }}')
+
+    def test_description_of_another_view_is_not_credited(self):
+        for other in ('icon.contentDescription = "Icon"', 'icon?.contentDescription = "Icon"',
+                      'makeControl(icon, "Icon")', 'icon.apply { contentDescription = "Icon" }',
+                      'with(icon) { contentDescription = "Icon" }', 'holder.row.contentDescription = "Icon"'):
+            with self.subTest(other):
+                self.assertRule("R1", f"val row = LinearLayout(context).apply {{ {self.CLICK}; {other} }}")
+                self.assertRule("R1", f"fun f() {{ val row = LinearLayout(context)\nrow.{self.CLICK}\n{other} }}")
+
+    def test_every_spelling_of_the_right_receiver_is_credited(self):
+        for body in ('.apply { this.contentDescription = "Go"; %s }', '.apply { this@apply.contentDescription = "Go"; %s }',
+                     '.also { it.contentDescription = "Go"; it.%s }', '.also { v -> v.contentDescription = "Go"; v.%s }',
+                     '.apply { %s }.also { it.contentDescription = "Go" }', '.apply { if (x) { contentDescription = "Go" }; %s }',
+                     '.apply { this.apply { contentDescription = "Go" }; %s }'):
+            with self.subTest(body):
+                self.assertClean("val row = LinearLayout(context)" + body % self.CLICK)
+        for later in ('row.contentDescription = "Go"', 'row?.contentDescription = "Go"', 'this.row.contentDescription = "Go"',
+                      'row.apply { contentDescription = "Go" }', 'with(row) { contentDescription = "Go" }',
+                      'row.also { it.contentDescription = "Go" }'):
+            with self.subTest(later):
+                self.assertClean(f"fun f() {{ val row = LinearLayout(context)\nrow.{self.CLICK}\n{later} }}")
+
+    def test_implicit_receiver_inside_also_is_another_view(self):
+        self.assertRule("R1", f'val row = LinearLayout(context).also {{ contentDescription = "Outer"; it.{self.CLICK} }}')
+
+    def test_description_only_inside_a_listener_is_rejected(self):
+        for listener in ('icon.setOnClickListener { icon.contentDescription = "Later" }',
+                         'icon.setOnLongClickListener { icon.contentDescription = "Later"; true }',
+                         'icon.setOnClickListener(View.OnClickListener { icon.contentDescription = "Later" })',
+                         'icon.setOnClickListener(object : View.OnClickListener { override fun onClick(v: View) { icon.contentDescription = "Later" } })',
+                         f'icon.{self.CLICK}\nicon.setOnFocusChangeListener {{ _, _ -> icon.contentDescription = "Later" }}',
+                         f'icon.{self.CLICK}\nother.setOnClickListener {{ AccessibilityHelpers.makeControl(icon, "Later") }}'):
+            with self.subTest(listener):
+                self.assertRule("R1", f"fun f() {{ val icon = ImageView(context)\n{listener} }}")
+                self.assertClean(f'fun f() {{ val icon = ImageView(context)\n{listener}\nicon.contentDescription = "Now" }}')
+
+    def test_any_constructor_argument_is_recognized(self):
+        for argument in ("ctx", "activity", "this", "this@Screen", "parent.context", "requireContext()", "holder.host, null"):
+            with self.subTest(argument):
+                self.assertRule("R1", f"val v = ImageView({argument}).apply {{ {self.CLICK} }}")
+                self.assertRule("R1", f"val v = android.widget.ImageView({argument}).apply {{ {self.CLICK} }}")
+        for argument in ("ctx", "activity"):
+            self.assertRule("R1", f"val v = ThirdPartyImageView({argument}).apply {{ {self.CLICK} }}")
+        found = problems("val v = ImageView(ctx).apply { isClickable = true; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }")
+        self.assertEqual([p.split()[1] for p in found], ["R1", "R4"], found)
+
+    def test_custom_view_with_a_null_description_is_not_self_describing(self):
+        for value in ("null", '""', '"  "'):
+            tile = f"class Tile(context: Context) : View(context) {{ init {{ contentDescription = {value} }} }}"
+            with self.subTest(value):
+                self.assertRule("R1", f"val t = Tile(ctx).apply {{ {self.CLICK} }}", Tile=tile)
+                self.assertRule("R1", "", Tile=tile.replace("init {", f"init {{ {self.CLICK};"))
+
+    def test_clearing_the_description_of_a_control_is_rejected(self):
+        tile = 'class Tile(context: Context) : View(context) { init { contentDescription = "Tile" } }'
+        self.assertClean(f"val t = Tile(ctx).apply {{ {self.CLICK} }}", Tile=tile)
+        self.assertRule("R1", f"val t = Tile(ctx).apply {{ contentDescription = null; {self.CLICK} }}", Tile=tile)
+        self.assertRule("R1", f'fun f() {{ val v = ImageView(ctx)\nv.contentDescription = "Go"\nv.{self.CLICK}\nv.contentDescription = null }}')
+        self.assertClean("val v = ImageView(ctx).apply { contentDescription = null }")
+
+    def test_custom_view_that_makes_itself_clickable(self):
+        tile = "class Tile(context: Context) : FrameLayout(context) { init { " + self.CLICK + " } }"
+        self.assertRule("R1", "", Tile=tile)
+        self.assertRule("R1", "", Tile=tile.replace("init {", 'val icon = ImageView(context).apply { contentDescription = "Icon" }\ninit {'))
+        self.assertClean("", Tile=tile.replace("init {", 'init { contentDescription = "Tile";'))
+        self.assertClean("", Tile=tile.replace("FrameLayout", "TextView"))
+        # A label is not a handler, and a child's handler is not the container's.
+        self.assertClean("", Tile=tile.replace(self.CLICK, "child.setOnClickListener { return@setOnClickListener }"))
+
+    def test_views_declared_in_the_sources_are_recognized_by_name(self):
+        tile = "abstract class Base(c: Context) : View(c)\nclass Glyph(c: Context) : Base(c)"
+        self.assertRule("R1", f"val g = Glyph(host).apply {{ {self.CLICK} }}", Glyph=tile)
+
+    def test_same_file_name_in_two_directories_is_checked_twice(self):
+        bad = f"val v = ImageView(context).apply {{ {self.CLICK} }}"
+        found = gate.check({"DualDexTheme.kt": THEME, "DualDexComponents.kt": COMPONENTS, "Row.kt": "", "battle/Row.kt": bad})
+        self.assertEqual(len(found), 1, found)
+        self.assertTrue(found[0].startswith("battle/Row.kt:1: R1 "), found)
+
+
 class FactoryRules(unittest.TestCase):
     def test_short_or_missing_minimum_height_is_rejected(self):
         for old, new in (("dp(56)", "dp(40)"), ("minimumHeight = context.dp(56)", "textSize = 12f")):
@@ -172,6 +270,13 @@ class CommandLine(unittest.TestCase):
             for name, text in (("DualDexTheme.kt", THEME), ("DualDexComponents.kt", COMPONENTS)):
                 Path(directory, name).write_text(text, encoding="utf-8")
             self.assertEqual(self.run_gate("--ui-dir", directory).returncode, 0)
+            nested = Path(directory, "battle", "tiles", "Bad.kt")
+            nested.parent.mkdir(parents=True)
+            nested.write_text("val v = ImageView(ctx).apply { isClickable = true }", encoding="utf-8")
+            result = self.run_gate("--ui-dir", directory)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("battle/tiles/Bad.kt:1: R1", result.stderr)
+            nested.unlink()
             Path(directory, "Bad.kt").write_text("val v = ImageView(context).apply { isClickable = true }", encoding="utf-8")
             self.assertEqual(self.run_gate("--ui-dir", directory).returncode, 1)
 

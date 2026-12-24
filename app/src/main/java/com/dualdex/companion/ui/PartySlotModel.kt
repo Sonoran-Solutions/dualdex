@@ -239,8 +239,28 @@ object PartySlotModel {
         else -> fallbackDisplayHeightPx / 2
     }
 
-    fun accessibilityLabel(index: Int, state: PartySlotState?): String {
-        val slot = "Party slot ${index + 1}"
+    /**
+     * Classic mode's tile, with the same semantics as the Navigator slot. Selection is left out: the
+     * tile sets `isSelected`, which TalkBack already speaks.
+     */
+    fun classicAccessibilityLabel(index: Int, mon: ParsedPokemon, displayName: String): String = accessibilityLabel(
+        index,
+        PartySlotState(
+            name = displayName,
+            level = mon.level,
+            currentHp = mon.currentHp,
+            maxHp = mon.maxHp,
+            status = statusLabel(mon),
+            gender = null,
+            shiny = mon.isShiny,
+            isEgg = mon.isEgg,
+            selected = false
+        ),
+        noun = "Party member"
+    )
+
+    fun accessibilityLabel(index: Int, state: PartySlotState?, noun: String = "Party slot"): String {
+        val slot = "$noun ${index + 1}"
         if (state == null) return "$slot, empty"
         if (state.isEgg) {
             return buildString {

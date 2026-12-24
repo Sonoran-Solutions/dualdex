@@ -59,16 +59,33 @@ git diff --check
 HNS_UPSTREAM_DIR=/path/to/pokehns-expansion ./ci.sh source-check
 ```
 
-`a11y-check` needs only Python and also runs first in `test` and `all`. It is a lexical check
-of `companion/ui`: click handlers on views without their own text need a `contentDescription`,
-the shared control factories keep 48 dp, titles are headings, and no clickable view is hidden
+`a11y-check` needs only Python. `test` and `all` run it third, after the native-core packaging and
+ProGuard/JNI checks and before the first native suite. It is a lexical check of every Kotlin file
+under `companion/ui`: click handlers on views without their own text need a non-blank
+`contentDescription`, the shared control factories keep 48 dp, titles are headings, and no clickable view is hidden
 from TalkBack. It does not replace a TalkBack pass on a device.
 
-`sanitize-all` rebuilds the host-native test binaries and QuickJS with
-`-fsanitize=address,undefined -fno-sanitize-recover=all` and leak detection, then runs them all.
-It is not part of `test`, which runs the same deterministic, ROM-free fuzz corpus
-(`native/tests/test_native_fuzz_corpus.c`) without sanitizers. Run it after changing
+`sanitize-all` rebuilds the host-native test binaries, QuickJS and rcheevos with
+`-fsanitize=address,undefined -fno-sanitize-recover=all` and leak detection, then runs 13 suites:
+
+| Area | Suites |
+|---|---|
+| Party, battle and save readers | `test_pokemon_reader`, `test_memory_fixture`, `test_gb_gbc_readers` |
+| R.O.W.E. raw decoder | `test_rowe_raw_decoder`, `test_rowe_identity_adapter` |
+| libretro host | `test_native_memory_safety`, `test_core_options_rtc` |
+| RetroAchievements bridge | `test_ra_bridge` |
+| Calculator goldens and damage oracle | `test_js_calc`, `test_js_calc_gen12`, `test_hns_damage_oracle` |
+| Runtime battle tracker | `runtime_battle_probe --selftest` |
+| Fuzz corpus (reader and QuickJS sections) | `test_native_fuzz_corpus` |
+
+It covers C code only: the Unbound host oracle and the Python, Node and Kotlin suites are not part of
+it. It is not part of `test`, which runs the same suites without sanitizers. Run it after changing
 `native/src` or `native/include`.
+
+The fuzz corpus is deterministic and ROM-free, and pins a fingerprint of its generated inputs per
+section, which gcc and clang must both reproduce. Changing the corpus on purpose, including the
+profile offsets in `gamedata/gen3` that lay out its RAM snapshots, means updating the constants in
+`native/tests/test_native_fuzz_corpus.c`; the failure message prints the new value.
 
 Use the JDK 17 / Android SDK, NDK and CMake prerequisites in `AGENTS.md`.
 The source checkout must be the workflow's pinned revision; the canonical script

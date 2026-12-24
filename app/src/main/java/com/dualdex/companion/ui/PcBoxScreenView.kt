@@ -167,8 +167,9 @@ internal class PcBoxScreenView(
             PcBoxAvailability.LOADING -> "Reading PC Boxes…"
             PcBoxAvailability.AVAILABLE -> if (snapshot.occupiedSlots().isEmpty()) "This box is empty." else ""
         }
-        if (statusMessage.isEmpty()) statusText.clear() else statusText.set(statusMessage)
         status.visibility = if (statusMessage.isEmpty()) View.GONE else View.VISIBLE
+        if (statusMessage.isEmpty()) statusText.clear()
+        else statusText.set(statusMessage, important = snapshot.availability == PcBoxAvailability.UNREADABLE)
 
         val visual = renderState.visual
         lastRenderedState = renderState

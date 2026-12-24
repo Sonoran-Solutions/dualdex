@@ -181,7 +181,7 @@ class BattleConsoleScreenView(
     // Inline long-press details. The companion screen is a presentation window, which cannot
     // host a Dialog (Window type mismatch crash), so details render in the view hierarchy.
     private val moveDetailsPanel: TextView
-    private var moveDetailsSlot: Int? = null
+    private val moveDetails = MoveDetailsState()
     private val vanillaActionRow: LinearLayout
     private val bagActionButton: TextView
     private val runActionButton: TextView
@@ -414,7 +414,7 @@ class BattleConsoleScreenView(
                 showFeedback("Refused: $reason")
                 return@secondaryButton
             }
-            showFeedback("Opening Bag...")
+            showFeedback("Opening Bag...", progress = true)
             scope.launch {
                 showTouchBattleOutcome(viewModel.openVanillaBag(), "Opened Bag")
             }
@@ -430,7 +430,7 @@ class BattleConsoleScreenView(
                 showFeedback("Refused: $reason")
                 return@secondaryButton
             }
-            showFeedback("Attempting to run...")
+            showFeedback("Attempting to run...", progress = true)
             scope.launch {
                 val (outcome, acceptedMessage) = viewModel.executeVanillaRun()
                 if (outcome == TouchBattleOutcome.Accepted && acceptedMessage != null) {
@@ -636,6 +636,7 @@ class BattleConsoleScreenView(
 
     fun selectMode(mode: BattleMode) {
         activeMode = mode
+        if (moveDetails.paneChanged(mode)) moveDetailsPanel.visibility = View.GONE
         modeSegmentedControl.setSelectedIndex(mode.ordinal)
         battleScrollView.visibility = if (mode == BattleMode.BATTLE) View.VISIBLE else View.GONE
         typeMatchupsView.visibility = if (mode == BattleMode.TYPE_MATCHUPS) View.VISIBLE else View.GONE
@@ -1255,31 +1256,47 @@ class BattleConsoleScreenView(
             switchAdvisorPresenter.cancel()
             actionFeedbackResetJob?.cancel()
             actionFeedbackResetJob = null
+            hideFeedback() // Its timer is gone, so it would still be there on the next visit.
         }
     }
 
-    override val hasBackStep: Boolean get() = moveDetailsPanel.visibility == View.VISIBLE
+    /** isShown, not visibility: the panel stays VISIBLE inside a hidden pane or an ended battle. */
+    override val hasBackStep: Boolean get() = moveDetails.hasBackStep(moveDetailsPanel.isShown)
 
     /** Closes the move details and returns to the tile they belong to. */
     override fun stepBack() {
-        val origin = moveDetailsSlot?.let(moveHolders::getOrNull)
-        moveDetailsSlot = null
+        val origin = moveDetails.close()?.let(moveHolders::getOrNull)
         moveDetailsPanel.visibility = View.GONE
         origin?.root?.requestFocus()
     }
 
-    private fun showFeedback(msg: String, durationMs: Long = 2500L) {
+    /** [progress] marks text the outcome will replace; everything else must be heard in full. */
+    private fun showFeedback(msg: String, progress: Boolean = false, durationMs: Long = 2500L) {
         actionFeedbackMessage = msg
-        actionFeedback.set(msg)
         actionFeedbackText.visibility = View.VISIBLE
+        actionFeedback.set(msg, important = !progress)
 
         actionFeedbackResetJob?.cancel()
         actionFeedbackResetJob = viewScope?.launch {
             delay(durationMs)
-            actionFeedbackMessage = null
-            actionFeedback.clear()
-            actionFeedbackText.visibility = View.GONE
+            hideFeedback()
         }
+    }
+
+    private fun showReadOnlyNotice(msg: String) {
+        readOnlyNoticeView.visibility = View.VISIBLE
+        readOnlyNotice.set(msg)
+    }
+
+    private fun hideReadOnlyNotice() {
+        readOnlyNotice.clear()
+        readOnlyNoticeView.visibility = View.GONE
+    }
+
+    private fun hideFeedback() {
+        actionFeedbackMessage = null
+        actionFeedback.clear()
+        actionFeedbackText.visibility = View.GONE
     }
 
     fun refreshUI() {
@@ -1346,6 +1363,7 @@ class BattleConsoleScreenView(
         ensureMovePresentations(attacker, defender, profile, runtimeTrust, playerStages, enemyStages, hnsCalculationContext)
 
         if (!inBattle) foeTeamTracker.reset()
+        if (moveDetails.battleChanged(inBattle)) moveDetailsPanel.visibility = View.GONE
         if (!inBattle || attacker == null) {
             switchAdvisorPresenter.clear()
             lastRenderedSwitchRecommendations = null
@@ -1412,40 +1430,32 @@ class BattleConsoleScreenView(
             when {
                 vanillaSupported -> when {
                     hardcoreBlocked -> {
-                        readOnlyNotice.set("Read-only: touch battle controls are disabled in RetroAchievements Hardcore mode.")
-                        readOnlyNoticeView.visibility = View.VISIBLE
+                        showReadOnlyNotice("Read-only: touch battle controls are disabled in RetroAchievements Hardcore mode.")
                     }
                     !viewModel.isInteractiveBattleControlsEnabled.value -> {
-                        readOnlyNotice.set("Read-only: touch battle controls are disabled in Settings.")
-                        readOnlyNoticeView.visibility = View.VISIBLE
+                        showReadOnlyNotice("Read-only: touch battle controls are disabled in Settings.")
                     }
                     uiSnap.playerBattlerCount != 1 -> {
-                        readOnlyNotice.set("Read-only: touch battle controls require a verified singles battle.")
-                        readOnlyNoticeView.visibility = View.VISIBLE
+                        showReadOnlyNotice("Read-only: touch battle controls require a verified singles battle.")
                     }
                     uiSnap.state != BattleUiState.COMMAND_MENU && uiSnap.state != BattleUiState.MOVE_MENU -> {
-                        readOnlyNotice.set("Read-only: waiting for battle command or move menu.")
-                        readOnlyNoticeView.visibility = View.VISIBLE
+                        showReadOnlyNotice("Read-only: waiting for battle command or move menu.")
                     }
                     opponentNotice != null -> {
-                        readOnlyNotice.set(opponentNotice)
-                        readOnlyNoticeView.visibility = View.VISIBLE
+                        showReadOnlyNotice(opponentNotice)
                     }
-                    else -> readOnlyNoticeView.visibility = View.GONE
+                    else -> hideReadOnlyNotice()
                 }
                 hardcoreBlocked && BattleInteractionPolicy.isInteractiveVerified(profile, runtimeTrust) -> {
-                    readOnlyNotice.set("Read-only: interactive battle controls are disabled in RetroAchievements Hardcore mode.")
-                    readOnlyNoticeView.visibility = View.VISIBLE
+                    showReadOnlyNotice("Read-only: interactive battle controls are disabled in RetroAchievements Hardcore mode.")
                 }
                 !uiSnap.inputSafe -> {
-                    readOnlyNotice.set(uiSnap.readOnlyReason ?: "Read-only: interactive battle controls are unavailable.")
-                    readOnlyNoticeView.visibility = View.VISIBLE
+                    showReadOnlyNotice(uiSnap.readOnlyReason ?: "Read-only: interactive battle controls are unavailable.")
                 }
                 opponentNotice != null -> {
-                    readOnlyNotice.set(opponentNotice)
-                    readOnlyNoticeView.visibility = View.VISIBLE
+                    showReadOnlyNotice(opponentNotice)
                 }
-                else -> readOnlyNoticeView.visibility = View.GONE
+                else -> hideReadOnlyNotice()
             }
 
             if (vanillaSupported) {
@@ -1691,7 +1701,7 @@ class BattleConsoleScreenView(
                 if (tile.damageText != null || tile.effectivenessText != null) View.VISIBLE else View.GONE
 
             holder.root.setOnLongClickListener {
-                moveDetailsSlot = if (moveDetailsSlot == i) null else i
+                moveDetails.toggle(i)
                 bindMoves(defender, viewModel.battleUiSnapshot.value)
                 true
             }
@@ -1706,7 +1716,7 @@ class BattleConsoleScreenView(
                             showFeedback("Selection unavailable: ${currentUi.readOnlyReason ?: "Read-only"}")
                             return@setOnClickListener
                         }
-                        showFeedback("Selecting ${pres.name}...")
+                        showFeedback("Selecting ${pres.name}...", progress = true)
                         scope.launch {
                             when (val result = viewModel.battleInputAdapter.executeSelectMove(i, currentUi)) {
                                 com.dualdex.battle.BattleInputResult.Success -> Unit
@@ -1722,7 +1732,7 @@ class BattleConsoleScreenView(
                             showFeedback("Selection unavailable: touch controls disabled")
                             return@setOnClickListener
                         }
-                        showFeedback("Selecting ${pres.name}...")
+                        showFeedback("Selecting ${pres.name}...", progress = true)
                         scope.launch {
                             showTouchBattleOutcome(viewModel.selectVanillaMove(i), "Selected ${pres.name}")
                         }
@@ -1737,10 +1747,10 @@ class BattleConsoleScreenView(
             }
         }
 
-        val detailsPres = moveDetailsSlot?.let { slot -> lastCachedMoves.getOrNull(slot)?.takeIf { it.moveId > 0 } }
+        val detailsPres = moveDetails.slot?.let { slot -> lastCachedMoves.getOrNull(slot)?.takeIf { it.moveId > 0 } }
         if (detailsPres == null) {
             // Moves are briefly empty while a recalculation runs; keep the slot open through that.
-            if (lastCachedMoves.isNotEmpty()) moveDetailsSlot = null
+            if (lastCachedMoves.isNotEmpty()) moveDetails.close()
             moveDetailsPanel.visibility = View.GONE
         } else {
             moveDetailsPanel.text = moveDetailsText(detailsPres, defender)
@@ -1819,7 +1829,7 @@ class BattleConsoleScreenView(
                             showFeedback("Switch unavailable: ${currentSnap.readOnlyReason ?: "Read-only"}")
                             return@setOnClickListener
                         }
-                        showFeedback("Switching to ${mon.nickname}...")
+                        showFeedback("Switching to ${mon.nickname}...", progress = true)
                         scope.launch {
                             val ok = viewModel.battleInputAdapter.switchPokemon(
                                 targetSlot = slot,
@@ -1842,7 +1852,7 @@ class BattleConsoleScreenView(
                     holder.actionWidget.isFocusable = true
                     holder.actionWidget.setOnClickListener {
                         val scope = viewScope ?: return@setOnClickListener
-                        showFeedback("Switching to ${mon.nickname}...")
+                        showFeedback("Switching to ${mon.nickname}...", progress = true)
                         scope.launch {
                             showTouchBattleOutcome(
                                 viewModel.switchVanillaPokemon(mon.pid),

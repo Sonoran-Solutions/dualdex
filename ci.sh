@@ -19,8 +19,9 @@
 #                    # + isolated ROWE raw decoder + identity adapter
 #   ./ci.sh rowe-test # host-only raw decoder + identity adapter synthetic tests
 #   ./ci.sh rowe-sanitize # same focused suite with ASan + UBSan (compiler required)
-#   ./ci.sh sanitize-all # every ROM-free native suite + fuzz corpus (incl. QuickJS) under
-#                    # ASan + UBSan + LeakSanitizer; not part of `test`
+#   ./ci.sh sanitize-all # all 13 ROM-free native suites (readers, memory safety, RetroAchievements
+#                    # bridge, calculator goldens + damage oracle, tracker selftests, fuzz corpus)
+#                    # under ASan + UBSan + LeakSanitizer; not part of `test`
 #   ./ci.sh a11y-check # static accessibility invariants of the companion UI + checker tests
 #   ./ci.sh coverage-test # focused H&S debug coverage tests + structural release proof
 #   ./ci.sh build    # assemble the debug APK
@@ -449,9 +450,11 @@ calc_test() {
   ./native/build/test_native_fuzz_corpus_js js
 }
 
-# Every ROM-free native suite, plus the fuzz corpus with the real QuickJS engine, under
-# AddressSanitizer, UndefinedBehaviorSanitizer and LeakSanitizer. Nothing is suppressed and the
-# first report aborts. Objects are compiled once, in parallel, and shared by the suites.
+# Every ROM-free native suite that `test` runs (reader, GB/GBC, memory safety, RetroAchievements
+# bridge, calculator goldens, damage oracle, runtime tracker selftests) plus the fuzz corpus with the
+# real QuickJS engine, under AddressSanitizer, UndefinedBehaviorSanitizer and LeakSanitizer. Nothing
+# is suppressed and the first report aborts. Objects are compiled once and shared; builds and suites
+# run in parallel, at most one per CPU, and each suite's log is printed whole.
 sanitize_all() {
   echo "== native suites + fuzz corpus under ASan/UBSan/LSan =="
   local cc
@@ -466,25 +469,40 @@ sanitize_all() {
   local san=(-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all)
   local own=("${san[@]}" -std=c11 -D_GNU_SOURCE -Wall -Wextra -I native/include -I native/tests)
   local js=(-DCONFIG_VERSION='"2024-01-13"' -DCONFIG_BIGNUM -fno-strict-aliasing)
+  local rc=(-DRC_CLIENT_SUPPORTS_HASH -I native/rcheevos/include)
   rm -rf "$out"
-  mkdir -p "$out"
+  mkdir -p "$out/rcheevos"
 
-  local pids=() pid src
+  local pids=() pid src limit
+  limit="$(nproc)"
+  sanitize_spawn() {
+    while [ "$(jobs -rp | wc -l)" -ge "$limit" ]; do wait -n || true; done # Status is read below.
+    "$@" & pids+=("$!")
+  }
   for src in quickjs libregexp libunicode dtoa; do
-    "$cc" "${san[@]}" -std=c11 -D_GNU_SOURCE "${js[@]}" -w -I native/quickjs \
-      -c "native/quickjs/$src.c" -o "$out/$src.o" & pids+=("$!")
+    sanitize_spawn "$cc" "${san[@]}" -std=c11 -D_GNU_SOURCE "${js[@]}" -w -I native/quickjs \
+      -c "native/quickjs/$src.c" -o "$out/$src.o"
+  done
+  for src in native/rcheevos/src/*.c native/rcheevos/src/{rapi,rcheevos,rhash}/*.c; do
+    sanitize_spawn "$cc" "${san[@]}" -std=c11 -D_GNU_SOURCE "${rc[@]}" -w \
+      -c "$src" -o "$out/rcheevos/$(basename "$src" .c).o"
   done
   for src in pokemon_reader rowe_raw_decoder pokemon_text gba_memory_map gb_gen1_reader \
       gbc_gen2_reader libretro_core_options libretro_rtc libretro_host; do
-    "$cc" "${own[@]}" -Werror -c "native/src/$src.c" -o "$out/$src.o" & pids+=("$!")
+    sanitize_spawn "$cc" "${own[@]}" -Werror -c "native/src/$src.c" -o "$out/$src.o"
   done
-  "$cc" "${own[@]}" "${js[@]}" -isystem native/quickjs \
-    -c native/src/js_calc_engine.c -o "$out/js_calc_engine.o" & pids+=("$!")
+  sanitize_spawn "$cc" "${own[@]}" "${rc[@]}" -Werror -c native/src/ra_bridge.c -o "$out/ra_bridge.o"
+  sanitize_spawn "$cc" "${own[@]}" "${js[@]}" -isystem native/quickjs \
+    -c native/src/js_calc_engine.c -o "$out/js_calc_engine.o"
   for src in memory_fixture rowe_identity_adapter test_pokemon_reader test_memory_fixture \
       test_rowe_raw_decoder test_rowe_identity_adapter test_native_memory_safety \
-      test_gb_gbc_readers test_core_options_rtc test_native_fuzz_corpus; do
-    "$cc" "${own[@]}" -DDUALDEX_FUZZ_JS -c "native/tests/$src.c" -o "$out/$src.o" & pids+=("$!")
+      test_gb_gbc_readers test_core_options_rtc test_ra_bridge test_js_calc test_js_calc_gen12 \
+      test_hns_damage_oracle test_native_fuzz_corpus; do
+    sanitize_spawn "$cc" "${own[@]}" "${rc[@]}" -DDUALDEX_FUZZ_JS -DDUALDEX_WRAP_MALLOC \
+      -c "native/tests/$src.c" -o "$out/$src.o"
   done
+  sanitize_spawn "$cc" "${own[@]}" -c tools/hns-runtime-probe/runtime_battle_probe.c \
+    -o "$out/runtime_battle_probe.o"
   local failed=0
   for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
   if [ "$failed" -ne 0 ]; then
@@ -493,24 +511,52 @@ sanitize_all() {
   fi
 
   local reader=(pokemon_reader rowe_raw_decoder pokemon_text gba_memory_map)
-  sanitize_suite() {
-    local name="$1" object
+  local host=(libretro_core_options libretro_rtc libretro_host)
+  local engine=(js_calc_engine quickjs libregexp libunicode dtoa)
+  local rcheevos=()
+  for src in "$out"/rcheevos/*.o; do rcheevos+=("rcheevos/$(basename "$src" .o)"); done
+  local suites=()
+  pids=()
+  sanitize_run() { # name, then the program arguments, `--` and the objects it links besides its own
+    local name="$1" object arguments=() objects=() link=(-lm -ldl -lpthread)
+    [ "$name" != test_ra_bridge ] || link+=(-Wl,--wrap=malloc) # Its allocation failure injection.
     shift
-    local objects=()
+    while [ "$1" != "--" ]; do arguments+=("$1"); shift; done
+    shift
     for object in "$name" "$@"; do objects+=("$out/$object.o"); done
-    "$cc" "${san[@]}" "${objects[@]}" -lm -ldl -lpthread -o "$out/$name"
-    echo "-- $name"
-    ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=print_stacktrace=1 "./$out/$name"
+    "$cc" "${san[@]}" "${objects[@]}" "${link[@]}" -o "$out/$name" || return 1
+    ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=print_stacktrace=1 "./$out/$name" "${arguments[@]}"
   }
-  sanitize_suite test_pokemon_reader "${reader[@]}"
-  sanitize_suite test_memory_fixture "${reader[@]}" memory_fixture
-  sanitize_suite test_rowe_raw_decoder "${reader[@]}" memory_fixture
-  sanitize_suite test_rowe_identity_adapter rowe_raw_decoder rowe_identity_adapter
-  sanitize_suite test_native_memory_safety "${reader[@]}" libretro_core_options libretro_rtc libretro_host
-  sanitize_suite test_gb_gbc_readers gb_gen1_reader gbc_gen2_reader
-  sanitize_suite test_core_options_rtc libretro_core_options libretro_rtc
-  sanitize_suite test_native_fuzz_corpus "${reader[@]}" js_calc_engine quickjs libregexp libunicode dtoa
-  echo "== sanitize-all: 8 suites clean =="
+  sanitize_suite() {
+    suites+=("$1")
+    sanitize_spawn sanitize_run "$@" >"$out/$1.log" 2>&1
+  }
+  sanitize_suite test_js_calc -- "${engine[@]}"
+  sanitize_suite test_hns_damage_oracle -- "${engine[@]}"
+  sanitize_suite test_js_calc_gen12 -- "${engine[@]}"
+  sanitize_suite test_native_fuzz_corpus -- "${reader[@]}" "${engine[@]}"
+  sanitize_suite test_pokemon_reader -- "${reader[@]}"
+  sanitize_suite test_memory_fixture -- "${reader[@]}" memory_fixture
+  sanitize_suite test_rowe_raw_decoder -- "${reader[@]}" memory_fixture
+  sanitize_suite test_rowe_identity_adapter -- rowe_raw_decoder rowe_identity_adapter
+  sanitize_suite test_native_memory_safety -- "${reader[@]}" "${host[@]}"
+  sanitize_suite test_gb_gbc_readers -- gb_gen1_reader gbc_gen2_reader
+  sanitize_suite test_core_options_rtc -- libretro_core_options libretro_rtc
+  sanitize_suite test_ra_bridge -- gba_memory_map ra_bridge "${rcheevos[@]}"
+  sanitize_suite runtime_battle_probe --selftest -- "${reader[@]}" "${host[@]}"
+  local i status
+  for i in "${!suites[@]}"; do
+    status=0
+    wait "${pids[$i]}" || status=$?
+    echo "-- ${suites[$i]}"
+    cat "$out/${suites[$i]}.log"
+    if [ "$status" -ne 0 ]; then
+      echo "error: ${suites[$i]} failed under sanitizers (exit $status)" >&2
+      failed=1
+    fi
+  done
+  [ "$failed" -eq 0 ] || return 1
+  echo "== sanitize-all: ${#suites[@]} suites clean =="
 }
 
 # H&S 2.0.5 differential damage oracle (issue #90). ROM-free and upstream-free: the committed golden

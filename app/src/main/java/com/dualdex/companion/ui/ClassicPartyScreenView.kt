@@ -200,12 +200,12 @@ class ClassicPartyScreenView(
                 ).apply {
                     marginEnd = if (index == party.lastIndex) 0 else context.dp(DualDexTheme.Spacing.compact)
                 })
-                bindMember(holder, mon, index == selectedIdx, pack)
+                bindMember(holder, index, mon, index == selectedIdx, pack)
             }
             return
         }
 
-        party.forEachIndexed { index, mon -> bindMember(chipHolders[index], mon, index == selectedIdx, pack) }
+        party.forEachIndexed { index, mon -> bindMember(chipHolders[index], index, mon, index == selectedIdx, pack) }
     }
 
     private fun createMemberSlot(index: Int, selected: Boolean): MemberHolder {
@@ -288,6 +288,7 @@ class ClassicPartyScreenView(
 
     private fun bindMember(
         holder: MemberHolder,
+        index: Int,
         mon: ParsedPokemon,
         selected: Boolean,
         pack: com.dualdex.pokemon.GameDataPack
@@ -298,11 +299,8 @@ class ClassicPartyScreenView(
         holder.name.setTextColor(if (selected) DualDexTheme.Color.accent else DualDexTheme.Color.textPrimary)
         holder.level.text = "Lv. ${mon.level}"
         holder.hpText.text = SemanticBadges.hpText(mon.currentHp, mon.maxHp)
-        holder.root.contentDescription = buildString {
-            append("${holder.name.text}, level ${mon.level}, ")
-            append(AccessibilityHelpers.hpDescription(mon.currentHp, mon.maxHp))
-            PartySlotModel.statusLabel(mon)?.let { append(", ${AccessibilityHelpers.statusDescription(it)}") }
-        }
+        holder.root.contentDescription =
+            PartySlotModel.classicAccessibilityLabel(index, mon, holder.name.text.toString())
         DualDexComponents.updateHpBar(holder.hpBar, mon.currentHp, mon.maxHp)
     }
 
@@ -539,9 +537,11 @@ class ClassicPartyScreenView(
             if (mon.isShiny) append(" ★")
         }
         holder.level.text = "Lv. ${mon.level}"
+        holder.level.contentDescription = if (mon.isEgg) "Egg" else null
         holder.speciesLabel.text = speciesDisplayName
         holder.hpLabel.text = "HP  ${SemanticBadges.hpText(mon.currentHp, mon.maxHp)}"
-        holder.hpLabel.contentDescription = AccessibilityHelpers.hpDescription(mon.currentHp, mon.maxHp)
+        holder.hpLabel.contentDescription =
+            if (mon.isEgg) "No HP, Egg" else AccessibilityHelpers.hpDescription(mon.currentHp, mon.maxHp)
         holder.hpLabel.setTextColor(DualDexComponents.hpColor(mon.currentHp, mon.maxHp))
         DualDexComponents.updateHpBar(holder.hpBar, mon.currentHp, mon.maxHp)
 

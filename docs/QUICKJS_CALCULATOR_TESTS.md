@@ -327,6 +327,16 @@ while an explicit canonical `"Singles"` was forwarded unchanged and produced
 `gen3_spread_move_lowercase_singles` (and the equivalence group) but not
 `gen3_spread_move_canonical_singles`.
 
+## Response contract
+
+`entry.js` refuses numeric input the games cannot store (level 1..100, IVs 0..31, EVs 0..255, stages
+-6..+6, 16-bit HP and stats, and nothing beyond 32 bits anywhere) instead of letting it overflow into
+`null` rolls. Every `success: true` response then has to satisfy one final invariant or it becomes a
+failure: `damage` is a non-empty array of finite non-negative integers, and `range` is exactly
+`[minDamage, maxDamage]`. Multi-hit moves publish only their summed endpoints as `damage`, because
+their hits roll independently. H&S repeated strikes keep `damage` and `range` empty and report
+`repeatedStrike` instead. The fuzz corpus and `CalcResponseContractTest` enforce this on both sides.
+
 ## Regenerating the shipped bundle
 
 `tools/calc-bundler/entry.js` is the source of truth; `calc_bundle.js` is

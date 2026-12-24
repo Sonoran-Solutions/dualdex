@@ -8,8 +8,12 @@
  *
  * Usage: test_native_fuzz_corpus [reader|js]   (default: every compiled-in section)
  *
- * Every input derives from fixed seeds, so a failure always reproduces from the printed case. The
- * binary is useful unsanitized (contracts, crashes), but its purpose is `./ci.sh sanitize-all`:
+ * Every input derives from fixed seeds, so a failure always reproduces from the printed case. C leaves
+ * the evaluation order of operands and arguments open, so no expression below draws from an Rng more
+ * than once, and each section folds the inputs it generated into a pinned fingerprint: a compiler or
+ * an edit that changes the corpus fails the run instead of silently testing something else.
+ *
+ * The binary is useful unsanitized (contracts, crashes), but its purpose is `./ci.sh sanitize-all`:
  * buffers handed to production code are exact-size heap allocations, so ASan reports the first
  * out-of-bounds byte rather than the first one past some padding.
  */
@@ -17,6 +21,8 @@
 #include "pokemon_reader.h"
 #include "pokemon_text.h"
 
+#include <inttypes.h>
+#include <math.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -27,11 +33,13 @@
 static unsigned long g_checks = 0;
 static unsigned long g_failures = 0;
 static char g_case[160] = "(startup)";
+/* Set only while a checker self-test provokes a failure on purpose. */
+static bool g_quiet = false;
 
 #define CHECK(cond) do { \
     g_checks++; \
     if (!(cond)) { \
-        if (g_failures++ < 20) fprintf(stderr, "FAIL %s:%d [%s]: %s\n", __FILE__, __LINE__, g_case, #cond); \
+        if (g_failures++ < 20 && !g_quiet) fprintf(stderr, "FAIL %s:%d [%s]: %s\n", __FILE__, __LINE__, g_case, #cond); \
     } \
 } while (0)
 
@@ -68,6 +76,43 @@ static void rng_fill(Rng* r, uint8_t* out, size_t length) {
     }
 }
 
+/*
+ * FNV-1a over every generated input: buffers, lengths, capacities, addresses and request text. The
+ * expected values change only when the corpus is changed on purpose, which includes the profile
+ * offsets (gamedata/gen3) the snapshots are laid out from; the mismatch message prints the new value.
+ * Before re-pinning, confirm that gcc and clang still agree on it.
+ */
+#define CORPUS_SEED 0xCBF29CE484222325ull
+#define READER_CORPUS 0x88BA48AF90330396ull
+#define JS_CORPUS 0x10C7368946C6013Aull
+static uint64_t g_corpus = CORPUS_SEED;
+
+static void corpus_bytes(const void* bytes, size_t length) {
+    const uint8_t* p = bytes;
+    uint64_t hash = g_corpus;
+    for (size_t i = 0; i < length; i++) hash = (hash ^ p[i]) * 0x100000001B3ull;
+    g_corpus = hash;
+}
+
+static void corpus_u64(uint64_t value) {
+    uint8_t bytes[8];
+    for (int i = 0; i < 8; i++) bytes[i] = (uint8_t)(value >> (i * 8));
+    corpus_bytes(bytes, sizeof(bytes));
+}
+
+static void corpus_buffer(const void* bytes, size_t length) {
+    corpus_u64(length);
+    corpus_bytes(bytes, length);
+}
+
+static void check_corpus(const char* section, uint64_t expected) {
+    snprintf(g_case, sizeof(g_case), "%s corpus fingerprint: got 0x%016" PRIX64 ", pinned 0x%016" PRIX64,
+             section, g_corpus, expected);
+    CHECK(g_corpus == expected);
+    printf("fuzz %s: corpus fingerprint 0x%016" PRIX64 "\n", section, g_corpus);
+    g_corpus = CORPUS_SEED;
+}
+
 static void put16(uint8_t* p, uint16_t v) {
     p[0] = (uint8_t)v;
     p[1] = (uint8_t)(v >> 8);
@@ -83,6 +128,8 @@ static void put32(uint8_t* p, uint32_t v) {
 /* ------------------------------------------------------------------------------------------ */
 
 static void check_decode(const uint8_t* bytes, size_t length, size_t dst_size) {
+    corpus_buffer(bytes, length);
+    corpus_u64(dst_size);
     uint8_t* src = xmalloc(length);
     if (length) memcpy(src, bytes, length);
     char* dst = xmalloc(dst_size);
@@ -121,7 +168,9 @@ static void fuzz_text(void) {
         snprintf(g_case, sizeof(g_case), "text random %d", i);
         uint8_t bytes[64];
         rng_fill(&rng, bytes, sizeof(bytes));
-        check_decode(bytes, rng_below(&rng, sizeof(bytes) + 1), dst_sizes[rng_below(&rng, (uint32_t)dst_count)]);
+        const uint32_t length = rng_below(&rng, sizeof(bytes) + 1);
+        const uint32_t capacity = rng_below(&rng, (uint32_t)dst_count);
+        check_decode(bytes, length, dst_sizes[capacity]);
     }
 
     snprintf(g_case, sizeof(g_case), "text NULL arguments");
@@ -143,7 +192,9 @@ static uint32_t edge_u32(Rng* r) {
         0x03000000u, 0x03007FFFu, 0x08000000u
     };
     if (rng_below(r, 3) == 0) return (uint32_t)rng_next(r);
-    return edges[rng_below(r, sizeof(edges) / sizeof(edges[0]))] + rng_below(r, 5) - 2u;
+    const uint32_t edge = edges[rng_below(r, sizeof(edges) / sizeof(edges[0]))];
+    const uint32_t jitter = rng_below(r, 5);
+    return edge + jitter - 2u;
 }
 
 static void fuzz_memory_map(void) {
@@ -151,6 +202,7 @@ static void fuzz_memory_map(void) {
     enum { BACKING = 0x200 };
     uint8_t* backing = xmalloc(BACKING);
     rng_fill(&rng, backing, BACKING);
+    corpus_buffer(backing, BACKING);
 
     for (int i = 0; i < 3000; i++) {
         snprintf(g_case, sizeof(g_case), "memory map %d", i);
@@ -162,19 +214,30 @@ static void fuzz_memory_map(void) {
             const uint32_t length = rng_below(&rng, BACKING + 1);
             const uint32_t offset = rng_below(&rng, BACKING - length + 1);
             const size_t before = gba_memory_map_count(&table);
-            const bool added = gba_memory_map_add(&table, rng_below(&rng, 16) ? backing : NULL, edge_u32(&rng), length,
-                                                  rng_below(&rng, 4) ? 0 : edge_u32(&rng),
-                                                  rng_below(&rng, 4) ? 0 : edge_u32(&rng), offset, rng_next(&rng));
+            uint8_t* const host = rng_below(&rng, 16) ? backing : NULL;
+            const uint32_t start = edge_u32(&rng);
+            const bool with_select = rng_below(&rng, 4) == 0;
+            const uint32_t select = with_select ? edge_u32(&rng) : 0;
+            const bool with_disconnect = rng_below(&rng, 4) == 0;
+            const uint32_t disconnect = with_disconnect ? edge_u32(&rng) : 0;
+            const uint64_t flags = rng_next(&rng);
+            corpus_u64(host != NULL); corpus_u64(start); corpus_u64(length); corpus_u64(select);
+            corpus_u64(disconnect); corpus_u64(offset); corpus_u64(flags);
+            const bool added = gba_memory_map_add(&table, host, start, length, select, disconnect, offset, flags);
             CHECK(gba_memory_map_count(&table) == before + (added ? 1u : 0u));
             CHECK(gba_memory_map_count(&table) <= DUALDEX_GBA_REGION_CAPACITY);
         }
         for (int k = 0; k < 24; k++) {
             uint32_t address = edge_u32(&rng);
             DualDexGbaRegion region;
-            if (gba_memory_map_get(&table, rng_below(&rng, DUALDEX_GBA_REGION_CAPACITY + 2), &region)) {
-                address = region.start + rng_below(&rng, region.length + 3) - 1u;
+            const uint32_t index = rng_below(&rng, DUALDEX_GBA_REGION_CAPACITY + 2);
+            if (gba_memory_map_get(&table, index, &region)) {
+                const uint32_t into = rng_below(&rng, region.length + 3);
+                address = region.start + into - 1u;
             }
-            const size_t length = rng_below(&rng, 8) ? rng_below(&rng, 24) : (size_t)edge_u32(&rng);
+            const bool ordinary = rng_below(&rng, 8) != 0;
+            const size_t length = ordinary ? rng_below(&rng, 24) : edge_u32(&rng);
+            corpus_u64(address); corpus_u64(length);
             const uint8_t* resolved = NULL;
             const uint8_t* direct = gba_memory_map_resolve(&table, address, length, &resolved);
             CHECK(direct == resolved);
@@ -252,6 +315,9 @@ static void build_mon(Rng* rng, uint8_t* out, uint32_t pid, bool plaintext, bool
 
 static void parse_exact(const uint8_t* record, bool party, PokemonStorageLayout layout, size_t misalign) {
     const size_t size = party ? PARTY_BYTES : BOX_BYTES;
+    corpus_buffer(record, size);
+    corpus_u64((uint64_t)layout);
+    corpus_u64(misalign);
     uint8_t* raw = xmalloc(size + misalign);
     memset(raw, 0, size + misalign);
     memcpy(raw + misalign, record, size);
@@ -304,10 +370,20 @@ static void fuzz_single_records(void) {
 
     for (int i = 0; i < 6000; i++) {
         snprintf(g_case, sizeof(g_case), "record mutation %d", i);
-        build_mon(&rng, record, (uint32_t)rng_next(&rng), rng_below(&rng, 3) == 0, rng_below(&rng, 2) == 0);
+        const uint32_t pid = (uint32_t)rng_next(&rng);
+        const bool plaintext = rng_below(&rng, 3) == 0;
+        const bool sane_stats = rng_below(&rng, 2) == 0;
+        build_mon(&rng, record, pid, plaintext, sane_stats);
         const uint32_t flips = rng_below(&rng, 6);
-        for (uint32_t f = 0; f < flips; f++) record[rng_below(&rng, PARTY_BYTES)] ^= (uint8_t)(1u << rng_below(&rng, 8));
-        parse_exact(record, rng_below(&rng, 2) == 0, LAYOUTS[rng_below(&rng, LAYOUT_COUNT)], rng_below(&rng, 4));
+        for (uint32_t f = 0; f < flips; f++) {
+            const uint32_t at = rng_below(&rng, PARTY_BYTES);
+            const uint32_t bit = rng_below(&rng, 8);
+            record[at] ^= (uint8_t)(1u << bit);
+        }
+        const bool party = rng_below(&rng, 2) == 0;
+        const uint32_t layout = rng_below(&rng, LAYOUT_COUNT);
+        const uint32_t misalign = rng_below(&rng, 4);
+        parse_exact(record, party, LAYOUTS[layout], misalign);
     }
 
     snprintf(g_case, sizeof(g_case), "record NULL arguments and names");
@@ -321,6 +397,7 @@ static void fuzz_single_records(void) {
         char* title = xmalloc(16);
         rng_fill(&rng, (uint8_t*)title, 16);
         if (rng_below(&rng, 2)) memcpy(title, "POKEMON EMER", 12);
+        corpus_buffer(title, 16);
         (void)pokemon_detect_game(title);
         free(title);
     }
@@ -364,7 +441,8 @@ static void poke_gba(uint8_t* ewram, size_t ewram_size, uint8_t* iwram, uint32_t
 
 /* Lays out a plausible "party loaded, battle running" snapshot, then the caller corrupts it. */
 static void seed_snapshot(Rng* rng, const GameMemoryConfig* cfg, uint8_t* ewram, size_t size, uint8_t* iwram) {
-    const uint8_t count = (uint8_t)(rng_below(rng, 8) ? 1 + rng_below(rng, 6) : rng_next(rng));
+    const bool sane_count = rng_below(rng, 8) != 0;
+    const uint8_t count = sane_count ? (uint8_t)(1 + rng_below(rng, 6)) : (uint8_t)rng_next(rng);
     const bool plaintext = cfg->storage_layout == PKMN_STORAGE_CFRU || cfg->storage_layout == PKMN_STORAGE_CFRU_UNVERIFIED;
     poke(ewram, size, cfg->player_party_count_offset, &count, 1);
     poke(ewram, size, cfg->enemy_party_count_offset, &count, 1);
@@ -372,13 +450,16 @@ static void seed_snapshot(Rng* rng, const GameMemoryConfig* cfg, uint8_t* ewram,
     poke_gba(ewram, size, iwram, cfg->enemy_party_count_gba_address, count, 1);
     for (uint32_t slot = 0; slot < 6; slot++) {
         uint8_t mon[PARTY_BYTES];
-        build_mon(rng, mon, (uint32_t)rng_next(rng), plaintext, true);
+        const uint32_t player_pid = (uint32_t)rng_next(rng);
+        build_mon(rng, mon, player_pid, plaintext, true);
         poke(ewram, size, cfg->player_party_offset + slot * PARTY_BYTES, mon, sizeof(mon));
-        build_mon(rng, mon, (uint32_t)rng_next(rng), plaintext, true);
+        const uint32_t enemy_pid = (uint32_t)rng_next(rng);
+        build_mon(rng, mon, enemy_pid, plaintext, true);
         poke(ewram, size, cfg->enemy_party_offset + slot * PARTY_BYTES, mon, sizeof(mon));
     }
 
-    const uint8_t battlers = rng_below(rng, 6) ? (uint8_t)(rng_below(rng, 3) ? 2 : 4) : (uint8_t)rng_next(rng);
+    const bool sane_battlers = rng_below(rng, 6) != 0;
+    const uint8_t battlers = sane_battlers ? (rng_below(rng, 3) ? 2 : 4) : (uint8_t)rng_next(rng);
     const uint8_t positions[4] = {0, 1, 2, 3};
     uint8_t indexes[8];
     for (int i = 0; i < 4; i++) put16(indexes + i * 2, (uint16_t)rng_below(rng, 7));
@@ -416,9 +497,10 @@ static void mutate(Rng* rng, uint8_t* ram, size_t size, uint32_t focus) {
     const uint32_t rounds = rng_below(rng, 24);
     for (uint32_t i = 0; i < rounds; i++) {
         /* Half of the damage lands near a structure the reader actually looks at. */
-        size_t at = rng_below(rng, 2) ? rng_below(rng, (uint32_t)size) : (size_t)focus + rng_below(rng, 0x400);
+        const bool anywhere = rng_below(rng, 2) != 0;
+        size_t at = anywhere ? rng_below(rng, (uint32_t)size) : (size_t)focus + rng_below(rng, 0x400);
         at %= size;
-        const size_t run = 1 + rng_below(rng, 16) < size - at ? 1 + rng_below(rng, 16) : 1;
+        const size_t run = 1 + rng_below(rng, 16);
         const size_t length = run < size - at ? run : size - at;
         switch (rng_below(rng, 5)) {
             case 0:  memset(ram + at, 0x00, length); break;
@@ -565,7 +647,8 @@ static size_t pick_ewram_size(Rng* rng, const GameMemoryConfig* cfg) {
                 cfg->player_party_offset, cfg->enemy_party_offset, cfg->battle_mons_offset,
                 cfg->battler_party_indexes_offset, cfg->battlers_count_offset, cfg->battle_struct_ptr_offset
             };
-            const size_t size = (size_t)anchors[rng_below(rng, 6)] % EWRAM_BYTES + rng_below(rng, 0x180);
+            const size_t anchor = anchors[rng_below(rng, sizeof(anchors) / sizeof(anchors[0]))] % EWRAM_BYTES;
+            const size_t size = anchor + rng_below(rng, 0x180);
             return size < EWRAM_BYTES ? size : EWRAM_BYTES;
         }
         default: return EWRAM_BYTES;
@@ -592,20 +675,27 @@ static uint64_t run_snapshot(uint64_t seed, int index) {
         memset(iwram, fill, IWRAM_BYTES);
     }
     if (rng_below(&rng, 8)) seed_snapshot(&rng, cfg, ewram, size, iwram);
-    mutate(&rng, ewram, size, rng_below(&rng, 2) ? cfg->player_party_offset : cfg->battle_mons_offset);
+    const uint32_t focus = rng_below(&rng, 2) ? cfg->player_party_offset : cfg->battle_mons_offset;
+    mutate(&rng, ewram, size, focus);
     mutate(&rng, iwram, IWRAM_BYTES, cfg->save_block1_ptr_gba_address % IWRAM_BYTES);
 
     FuzzBus bus;
     memset(&bus, 0, sizeof(bus));
     bus.faults.state = rng_next(&rng);
-    bus.fail_one_in = rng_below(&rng, 4) ? 0 : 2 + rng_below(&rng, 30);
+    const bool faulty = rng_below(&rng, 4) == 0;
+    bus.fail_one_in = faulty ? 2 + rng_below(&rng, 30) : 0;
     bus.rom_salt = rng_next(&rng);
     gba_memory_map_clear(&bus.table);
     if (size) CHECK(gba_memory_map_add(&bus.table, ewram, DUALDEX_GBA_EWRAM_BASE, (uint32_t)size, 0, 0, 0, 0));
     CHECK(gba_memory_map_add(&bus.table, iwram, DUALDEX_GBA_IWRAM_BASE, IWRAM_BYTES, 0, 0, 0, 0));
 
     /* The reader caches discovered bases; keep them alive across some frames, as polling does. */
-    if (rng_below(&rng, 3)) pokemon_reader_reset();
+    const bool reset = rng_below(&rng, 3) != 0;
+    if (reset) pokemon_reader_reset();
+    corpus_u64((uint64_t)game);
+    corpus_buffer(ewram, size);
+    corpus_buffer(iwram, IWRAM_BYTES);
+    corpus_u64(bus.faults.state); corpus_u64(bus.fail_one_in); corpus_u64(bus.rom_salt); corpus_u64(reset);
     const uint64_t digest = drive_reader(&bus, ewram, size, iwram, cfg, game, index % 16 == 0);
     free(iwram);
     free(ewram);
@@ -668,6 +758,7 @@ static void fuzz_reader(void) {
         CHECK(digest == first[i]);
     }
     pokemon_reader_reset();
+    check_corpus("reader", READER_CORPUS);
     printf("fuzz reader: %d mutated RAM snapshots (+%d replayed) over %d profiles\n", SNAPSHOTS, REPLAYED, GAME_COUNT);
 }
 
@@ -708,19 +799,88 @@ static char* read_file(const char* path) {
     return text;
 }
 
-/* NULL (script exception) or one well-formed response: a bare failure, or finite damage. */
-static void check_response(char* response) {
-    if (!response) return;
+/* Same contract as number_reject_reason() in test_js_calc.c, plus: damage is never negative. */
+static bool is_damage_number(const jl_value* value) {
+    if (!jl_is_num(value)) return false;
+    const double number = jl_num(value);
+    return isfinite(number) && number == floor(number) && number >= 0.0 && number <= 2147483647.0;
+}
+
+/*
+ * NULL (script exception) or one well-formed response: a bare failure, or finite integral damage with
+ * consistent bounds. Returns whether the response reports success, and frees it.
+ */
+static bool check_response(char* response) {
+    if (!response) return false;
+    bool succeeded = false;
+    /* json_lite.h refuses an escaped NUL by design, but the engine legitimately echoes one back in a
+     * name. Neutralize it so the rest of that response is still checked. */
+    for (char* nul = response; (nul = strstr(nul, "\\u0000")) != NULL; nul += 6) memcpy(nul, "\\ufffd", 6);
     jl_value* doc = jl_parse(response);
-    /* json_lite.h refuses an escaped NUL by design; the engine legitimately echoes one back. */
-    CHECK(doc != NULL || strstr(response, "\\u0000") != NULL);
+    CHECK(doc != NULL);
     if (doc) {
         const jl_value* success = jl_get(doc, "success");
+        const jl_value* damage = jl_get(doc, "damage");
         CHECK(jl_is_bool(success));
-        if (!jl_bool(success)) CHECK(jl_get(doc, "damage") == NULL);
+        succeeded = jl_bool(success) != 0;
+        if (!succeeded) {
+            CHECK(damage == NULL);
+        } else {
+            const jl_value* min = jl_get(doc, "minDamage");
+            const jl_value* max = jl_get(doc, "maxDamage");
+            const jl_value* range = jl_get(doc, "range");
+            CHECK(jl_len(damage) > 0);
+            for (int i = 0; i < jl_len(damage); i++) CHECK(is_damage_number(jl_at(damage, i)));
+            CHECK(is_damage_number(min) && is_damage_number(max) && jl_num(min) <= jl_num(max));
+            CHECK(jl_len(range) == 2);
+            CHECK(is_damage_number(jl_at(range, 0)) && jl_num(jl_at(range, 0)) == jl_num(min));
+            CHECK(is_damage_number(jl_at(range, 1)) && jl_num(jl_at(range, 1)) == jl_num(max));
+        }
         jl_free(doc);
     }
     free(response);
+    return succeeded;
+}
+
+/* The checker is the only thing standing between a malformed success and a green run, so prove it. */
+static void check_response_selftest(void) {
+    static const struct { const char* text; bool valid; } cases[] = {
+        {"{\"success\":true,\"damage\":[1,2],\"minDamage\":1,\"maxDamage\":2,\"range\":[1,2]}", true},
+        {"{\"success\":true,\"damage\":[0],\"minDamage\":0,\"maxDamage\":0,\"range\":[0,0]}", true},
+        {"{\"success\":false,\"error\":\"x\"}", true},
+        {"{\"success\":true}", false},
+        {"{\"success\":true,\"damage\":[null]}", false},
+        {"{\"success\":true,\"damage\":[1],\"minDamage\":1,\"maxDamage\":1,\"range\":[null,1]}", false},
+        {"{\"success\":true,\"damage\":[null],\"minDamage\":null,\"maxDamage\":null,\"range\":[null,null]}", false},
+        {"{\"success\":true,\"damage\":[],\"minDamage\":1,\"maxDamage\":1,\"range\":[1,1]}", false},
+        {"{\"success\":true,\"damage\":[[1,2]],\"minDamage\":1,\"maxDamage\":2,\"range\":[1,2]}", false},
+        {"{\"success\":true,\"damage\":[1.5],\"minDamage\":1,\"maxDamage\":2,\"range\":[1,2]}", false},
+        {"{\"success\":true,\"damage\":[-1],\"minDamage\":1,\"maxDamage\":2,\"range\":[1,2]}", false},
+        {"{\"success\":true,\"damage\":[\"1\"],\"minDamage\":1,\"maxDamage\":1,\"range\":[1,1]}", false},
+        {"{\"success\":true,\"damage\":[1],\"maxDamage\":1,\"range\":[1,1]}", false},
+        {"{\"success\":true,\"damage\":[1],\"minDamage\":1,\"range\":[1,1]}", false},
+        {"{\"success\":true,\"damage\":[1],\"minDamage\":1,\"maxDamage\":1}", false},
+        {"{\"success\":true,\"damage\":[1],\"minDamage\":1,\"maxDamage\":1,\"range\":[1]}", false},
+        {"{\"success\":true,\"damage\":[1],\"minDamage\":1,\"maxDamage\":1,\"range\":[1,2]}", false},
+        {"{\"success\":true,\"damage\":[2,1],\"minDamage\":2,\"maxDamage\":1,\"range\":[2,1]}", false},
+        {"{\"success\":true,\"damage\":[1e308],\"minDamage\":1,\"maxDamage\":1,\"range\":[1,1]}", false},
+        {"{\"success\":false,\"damage\":[1]}", false},
+        {"{\"success\":\"true\"}", false},
+        {"{}", false}, {"[]", false}, {"", false}, {"{\"success\":true,\"desc\":\"\\u0000\"}", false}
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const size_t length = strlen(cases[i].text);
+        char* copy = xmalloc(length + 1);
+        memcpy(copy, cases[i].text, length + 1);
+        const unsigned long failures = g_failures;
+        g_quiet = true;
+        (void)check_response(copy);
+        g_quiet = false;
+        const bool accepted = g_failures == failures;
+        g_failures = failures;
+        snprintf(g_case, sizeof(g_case), "js response checker self-test %zu", i);
+        CHECK(accepted == cases[i].valid);
+    }
 }
 
 /* A hostile request must not degrade the next honest one. */
@@ -730,12 +890,14 @@ static void check_golden(const char* expected) {
     free(again);
 }
 
-static void request(const char* text, size_t length) {
+static bool request(const char* text, size_t length) {
+    corpus_buffer(text, length);
     char* exact = xmalloc(length + 1);
     memcpy(exact, text, length);
     exact[length] = '\0';
-    check_response(js_calc_calculate(exact));
+    const bool succeeded = check_response(js_calc_calculate(exact));
     free(exact);
+    return succeeded;
 }
 
 static char* nested(const char* open, const char* close, int depth, const char* core) {
@@ -761,9 +923,12 @@ static void fuzz_js_requests(const char* golden) {
         "\"\\u0000\"", "{\"move\":{\"name\":\"\\u0000\\ud800\"}}"
     };
     static const char* const names[] = {"Missingno", "", " ", "toString", "__proto__", "Blaziken\\u0000", "\\ud800", "\xF0\x9F\x92\xA5"};
-    static const char* const numbers[] = {
-        "0", "-0", "-1", "1", "100", "101", "255", "65535", "2147483647", "-2147483648", "4294967296", "1e308",
-        "1e999", "-1e999", "0.5", "1e-320", "null", "\"50\"", "[]", "{}", "true", "NaN", "Infinity"
+    /* `refused`: outside every field's range (or not a number), so no field may accept it. */
+    static const struct { const char* text; bool refused; } numbers[] = {
+        {"0", false}, {"-0", false}, {"-1", false}, {"1", false}, {"100", false}, {"101", true}, {"255", true},
+        {"65535", true}, {"2147483647", true}, {"-2147483648", true}, {"4294967296", true}, {"1e308", true},
+        {"1e999", true}, {"-1e999", true}, {"0.5", true}, {"1e-320", true}, {"null", false}, {"\"50\"", true},
+        {"[]", true}, {"{}", true}, {"true", true}, {"NaN", true}, {"Infinity", true}
     };
     for (size_t i = 0; i < sizeof(fixed) / sizeof(fixed[0]); i++) {
         snprintf(g_case, sizeof(g_case), "js fixed request %zu", i);
@@ -792,19 +957,25 @@ static void fuzz_js_requests(const char* golden) {
             request(text, strlen(text));
         }
     }
+    int numeric_cases = 0, numeric_successes = 0;
     for (size_t i = 0; i < sizeof(numbers) / sizeof(numbers[0]); i++) {
         for (int where = 0; where < 4; where++) {
-            snprintf(g_case, sizeof(g_case), "js number %s field %d", numbers[i], where);
-            const char* n = numbers[i];
+            snprintf(g_case, sizeof(g_case), "js number %s field %d", numbers[i].text, where);
+            const char* n = numbers[i].text;
             snprintf(text, sizeof(text),
                      "{\"gen\":%s,\"attacker\":{\"species\":\"Swampert\",\"level\":%s,\"ivs\":{\"atk\":%s},\"evs\":{\"atk\":%s},"
                      "\"boosts\":{\"atk\":%s},\"curHP\":%s},\"defender\":{\"species\":\"Blaziken\",\"level\":50},"
                      "\"move\":{\"name\":\"Earthquake\"},\"field\":{\"gameType\":\"Singles\"}}",
                      where == 0 ? n : "3", where == 1 ? n : "50", where == 2 ? n : "31", where == 2 ? n : "0",
                      where == 3 ? n : "0", where == 3 ? n : "100");
-            request(text, strlen(text));
+            const bool succeeded = request(text, strlen(text));
+            if (numbers[i].refused) CHECK(!succeeded);
+            numeric_cases++;
+            if (succeeded) numeric_successes++;
         }
     }
+    /* Neither the hostile cases nor the honest ones may quietly disappear. */
+    CHECK(numeric_cases == 92 && numeric_successes > 0);
     check_golden(golden);
 
     /* Nesting past any sane request, up to far beyond the engine's own stack limit. */
@@ -830,6 +1001,7 @@ static void fuzz_js_requests(const char* golden) {
         text_huge[0] = '"';
         text_huge[huge[i] - 1] = '"';
         text_huge[huge[i]] = '\0';
+        corpus_buffer(text_huge, huge[i]);
         char* response = js_calc_calculate(text_huge);
         if (huge[i] > (32u << 20)) CHECK(response == NULL);
         check_response(response);
@@ -845,7 +1017,8 @@ static void fuzz_js_requests(const char* golden) {
         const uint32_t edits = 1 + rng_below(&rng, 4);
         for (uint32_t e = 0; e < edits; e++) {
             /* NUL included: it simply ends the C string early. */
-            mutated[rng_below(&rng, sizeof(GOLDEN) - 1)] = (char)rng_next(&rng);
+            const uint32_t at = rng_below(&rng, sizeof(GOLDEN) - 1);
+            mutated[at] = (char)rng_next(&rng);
         }
         request(mutated, strlen(mutated));
     }
@@ -903,6 +1076,7 @@ static void fuzz_js_lifecycle(void) {
 }
 
 static void fuzz_js(void) {
+    check_response_selftest();
     /* First, so the shipped bundle below also proves that nothing hostile lingers in the slots. */
     fuzz_js_lifecycle();
     snprintf(g_case, sizeof(g_case), "js shipped bundle");
@@ -916,6 +1090,7 @@ static void fuzz_js(void) {
     free(golden);
     js_calc_cleanup_all();
     free(bundle);
+    check_corpus("js", JS_CORPUS);
     printf("fuzz js: shipped calculator bundle, hostile requests and lifecycles\n");
 }
 #endif

@@ -419,7 +419,9 @@ open class RomSessionManager(
                             return@executeExclusive false
                         }
                         val oldIdentity = saveStateManager.activeIdentity
-                        if (oldIdentity != null && oldIdentity.isValid) {
+                        if (oldIdentity != null && oldIdentity.isValid &&
+                            !saveStateManager.mustDiscardLiveBattery(oldIdentity)
+                        ) {
                             val flushResult = saveStateManager.flushBatterySave(oldIdentity)
                             if (flushResult !is com.dualdex.emulator.storage.SaveWriteResult.Success) {
                                 Log.e(TAG, "Failed to flush SRAM for previous game ${oldIdentity.displayName}. Aborting ROM switch!")
@@ -449,8 +451,13 @@ open class RomSessionManager(
                         // #153: resume where the player left off (newest of auto-resume and manual states).
                         if (settingsManager?.isBootResumeEnabled != false) {
                             if (coreCoordinator.raHardcorePolicy.mayAutoResumeState) {
-                                saveStateManager.loadNewestResumeState(newIdentity)?.let {
-                                    Log.i(TAG, "Resumed ${newIdentity.storageKey} from $it")
+                                // A resume state is staged like the battery save, which a linked folder just refused.
+                                if (saveStateManager.hasContainedSaveFolders(newIdentity)) {
+                                    saveStateManager.loadNewestResumeState(newIdentity)?.let {
+                                        Log.i(TAG, "Resumed ${newIdentity.storageKey} from $it")
+                                    }
+                                } else {
+                                    Log.w(TAG, "Skipping boot resume for ${newIdentity.storageKey}: save folders are not contained")
                                 }
                             } else {
                                 when (val preserved = saveStateManager.preserveSkippedAutoResume(newIdentity)) {
@@ -666,15 +673,14 @@ open class RomSessionManager(
             sourceDisplayName: String?
         ): Pair<RomCompatibility, String> {
             if (system.id == SystemId.GBA) {
-                val detection = RomHackDetector.detectCompatibility(cachedRomFile, loadedProfiles, preferredTitle)
+                val detection = RomHackDetector.detectCompatibility(cachedRomFile, loadedProfiles, preferredTitle, system)
                 return detection to sessionTitle(preferredTitle, detection)
             }
             val title = preferredTitle?.takeIf { it.isNotBlank() }
                 ?: sourceTitleStem(sourceDisplayName)
                 ?: cachedRomFile.nameWithoutExtension
-            return RomCompatibility.unsupported(
-                sha256 = sha256,
-                reason = "${system.displayName} ROMs have no DualDex game profiles; emulation only"
+            return RomHackDetector.detectCompatibilityFromBytes(
+                headerBytes = ByteArray(0), sha256 = sha256, profiles = loadedProfiles, system = system
             ) to title
         }
 

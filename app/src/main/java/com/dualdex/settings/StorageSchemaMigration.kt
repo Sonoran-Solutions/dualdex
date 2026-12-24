@@ -44,6 +44,16 @@ object StorageSchemaMigration {
     }
 
     /**
+     * The stored version under [key], 0 when there is none. This app only ever writes an Int, so any
+     * other type is from a build it does not know and counts as newer: read-only, never overwritten.
+     */
+    internal fun storedVersion(prefs: SharedPreferences, key: String): Int = try {
+        prefs.getInt(key, 0)
+    } catch (_: ClassCastException) {
+        Int.MAX_VALUE
+    }
+
+    /**
      * Evaluates and applies deterministic schema migrations on [prefs].
      *
      * - Future schema versions (> current) are never modified or downgraded.
@@ -55,8 +65,8 @@ object StorageSchemaMigration {
         targetStorageVersion: Int = CURRENT_STORAGE_SCHEMA_VERSION,
         targetSettingsVersion: Int = CURRENT_SETTINGS_SCHEMA_VERSION
     ): Outcome {
-        val currentStorage = prefs.getInt(KEY_STORAGE_SCHEMA_VERSION, 0)
-        val currentSettings = prefs.getInt(KEY_SETTINGS_SCHEMA_VERSION, 0)
+        val currentStorage = storedVersion(prefs, KEY_STORAGE_SCHEMA_VERSION)
+        val currentSettings = storedVersion(prefs, KEY_SETTINGS_SCHEMA_VERSION)
 
         if (currentStorage > targetStorageVersion || currentSettings > targetSettingsVersion) {
             return Outcome.UnsupportedNewerSchema(
@@ -91,14 +101,14 @@ object StorageSchemaMigration {
                         hasCurrentValue = false,
                         currentValue = true,
                         hasLegacyValue = true,
-                        legacyValue = prefs.getBoolean(LEGACY_KEY_BATTLE_AUTO_OPEN, true)
+                        legacyValue = prefs.safeBoolean(LEGACY_KEY_BATTLE_AUTO_OPEN, true)
                     )
                     editor.putBoolean(KEY_BATTLE_AUTO_OPEN, resolved)
                 }
                 editor.remove(LEGACY_KEY_BATTLE_AUTO_OPEN)
             }
             if (prefs.contains(KEY_FAST_FORWARD)) {
-                val speed = prefs.getInt(KEY_FAST_FORWARD, SettingsManager.MIN_SPEED)
+                val speed = prefs.safeInt(KEY_FAST_FORWARD, SettingsManager.MIN_SPEED)
                 val clamped = speed.coerceIn(SettingsManager.MIN_SPEED, SettingsManager.MAX_SPEED)
                 if (clamped != speed) {
                     editor.putInt(KEY_FAST_FORWARD, clamped)

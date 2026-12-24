@@ -84,4 +84,40 @@ class CoreVideoGeometryTest {
         // A bad aspect on an otherwise unchanged frame resolves to the same geometry.
         assertNull(tracker.update(160, 144, Float.NaN))
     }
+
+    // ---- Placement on the surface ----
+
+    /** Left, bottom, right and top in surface pixels. */
+    private fun placed(width: Int, height: Int, geometry: CoreVideoGeometry, stretch: Boolean = false, integer: Boolean = false): List<Float> {
+        val quad = videoQuad(width, height, geometry, stretch, integer)
+        assertEquals(8, quad.size)
+        return listOf((quad[0] + 1) / 2 * width, (quad[1] + 1) / 2 * height, (quad[6] + 1) / 2 * width, (quad[7] + 1) / 2 * height)
+    }
+
+    private fun assertPlaced(expected: List<Float>, actual: List<Float>) =
+        expected.zip(actual).forEach { (e, a) -> assertEquals("$expected / $actual", e, a, 0.01f) }
+
+    @Test
+    fun integerScalingUsesTheLargestWholeFactorOnWholePixels() {
+        val gba = CoreVideoGeometry.GBA_DEFAULT
+        assertPlaced(listOf(240f, 60f, 1680f, 1020f), placed(1920, 1080, gba, integer = true)) // 6x
+        assertPlaced(listOf(8f, 5f, 488f, 325f), placed(497, 331, gba, integer = true)) // 2x, odd remainder
+        val gb = CoreVideoGeometry.fromFrame(160, 144)
+        assertPlaced(listOf(400f, 36f, 1520f, 1044f), placed(1920, 1080, gb, integer = true)) // 7x
+        assertPlaced(listOf(0f, 0f, 160f, 144f), placed(160, 144, gb, integer = true))
+    }
+
+    @Test
+    fun integerScalingLetterboxesWhenThePictureDoesNotFitAndBeatsStretch() {
+        val gba = CoreVideoGeometry.GBA_DEFAULT
+        assertPlaced(listOf(0f, 20f, 120f, 100f), placed(120, 120, gba, integer = true))
+        assertPlaced(placed(1920, 1080, gba, integer = true), placed(1920, 1080, gba, stretch = true, integer = true))
+    }
+
+    @Test
+    fun otherModesFillOrLetterbox() {
+        val gba = CoreVideoGeometry.GBA_DEFAULT
+        assertPlaced(listOf(0f, 0f, 1920f, 1080f), placed(1920, 1080, gba, stretch = true))
+        assertPlaced(listOf(150f, 0f, 1770f, 1080f), placed(1920, 1080, gba))
+    }
 }

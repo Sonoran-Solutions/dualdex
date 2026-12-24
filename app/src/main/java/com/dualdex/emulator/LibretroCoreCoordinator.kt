@@ -16,6 +16,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.nio.ByteBuffer
+import java.util.Collections
+import java.util.WeakHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantLock
@@ -135,6 +137,7 @@ open class LibretroCoreCoordinator(
 
     companion object {
         private const val TAG = "LibretroCoordinator"
+        private const val OPTION_GB_PALETTE = "mgba_gb_colors"
 
         private val POKEDEX_LAYOUT_SHA256_BY_GAME_ID: Map<Int, Set<String>> = mapOf(
             // vanilla_emerald (GAME_EMERALD = 1)
@@ -166,6 +169,9 @@ open class LibretroCoreCoordinator(
     /** A direct load is playable but remains unbound until RomSessionManager authorizes it. */
     private var romUnloaded = true
     private var loadedRomSha256: String? = null
+
+    /** mGBA palette preset name (e.g. "Grayscale") for original Game Boy games, set before every ROM load. */
+    @Volatile var dmgPalettePreset: String? = null
 
     @Volatile private var raHardcoreArmed = false
     private val _raRom = MutableStateFlow<RaRom?>(null)
@@ -200,12 +206,40 @@ open class LibretroCoreCoordinator(
         } catch (_: UnsatisfiedLinkError) {}
     }
 
+    /** Weak, so a save manager is not kept alive by the process-wide [defaultInstance]. */
+    private val hardcoreActivationListeners =
+        Collections.synchronizedSet(Collections.newSetFromMap(WeakHashMap<Runnable, Boolean>()))
+
+    /**
+     * Runs [listener] every time Hardcore becomes active, by toggle or by a ROM load, on the
+     * activating thread with [lock] held. It must not wait for another lock. Held weakly: the caller
+     * keeps the reference.
+     */
+    internal fun addHardcoreActivationListener(listener: Runnable) {
+        hardcoreActivationListeners.add(listener)
+    }
+
+    internal fun removeHardcoreActivationListener(listener: Runnable) {
+        hardcoreActivationListeners.remove(listener)
+    }
+
+    /** The only writer of [raHardcorePolicy], so no activation can be missed. */
+    private fun publishRaPolicy(policy: RaHardcorePolicy) {
+        val activated = policy.isHardcoreActive && !raHardcorePolicy.isHardcoreActive
+        _raHardcore.value = policy
+        if (!activated) return
+        val listeners = synchronized(hardcoreActivationListeners) { hardcoreActivationListeners.toList() }
+        for (listener in listeners) {
+            runCatching { listener.run() }.onFailure { Log.e(TAG, "Hardcore activation listener failed", it) }
+        }
+    }
+
     internal fun setRaHardcoreLocked(active: Boolean) {
         check(ownsCore())
         val changed = raHardcorePolicy.isHardcoreActive != active
         val policy = RaHardcorePolicy(active)
         if (changed) {
-            _raHardcore.value = policy
+            publishRaPolicy(policy)
             if (active) {
                 // Cancel any outstanding injected press and reconcile the native button mask
                 // before a reset starts a protected run.
@@ -228,7 +262,7 @@ open class LibretroCoreCoordinator(
         val rom = md5?.takeIf { it.length == 32 && it.all { c -> c in '0'..'9' || c in 'a'..'f' } }
             ?.let { RaRom(it, stateGeneration) }
         val policy = RaHardcorePolicy(raHardcoreArmed && rom != null)
-        _raHardcore.value = policy
+        publishRaPolicy(policy)
         rewindBuffer.enforceHardcorePolicy(policy)
         if (!policy.mayUseRewind) {
             rewindFrameCounter = 0L
@@ -607,6 +641,8 @@ open class LibretroCoreCoordinator(
         advanceGeneration()
         rewindBuffer.bindSession(null, stateGeneration)
         val ok = onCoreThread {
+            // Cleaning up the core drops its options, so every load sets them again.
+            dmgPalettePreset?.let { setCoreOptionNative(OPTION_GB_PALETTE, it) }
             bridge?.loadRom(romPath) ?: try {
                 LibretroHost.nativeLoadRom(romPath)
             } catch (_: UnsatisfiedLinkError) {
@@ -648,6 +684,30 @@ open class LibretroCoreCoordinator(
                 0L
             }
         }
+    }
+
+    /** Size of the RTC block the core appends to this cartridge's battery RAM in a `.sav`, 0 without one. */
+    fun getRtcSize(): Long = executeExclusive {
+        onCoreThread {
+            bridge?.getRtcSize() ?: try {
+                LibretroHost.nativeGetRtcSize()
+            } catch (_: UnsatisfiedLinkError) {
+                0L
+            }
+        }
+    }
+
+    private fun setCoreOptionNative(key: String, value: String): Boolean =
+        bridge?.setCoreOption(key, value) ?: try {
+            LibretroHost.nativeSetCoreOption(key, value)
+        } catch (_: UnsatisfiedLinkError) {
+            false
+        }
+
+    /** Applies [dmgPalettePreset] to the running game. Waits for the core, so not for the main thread. */
+    fun applyDmgPalettePreset(): Boolean = executeExclusive {
+        val preset = dmgPalettePreset ?: return@executeExclusive false
+        onCoreThread { setCoreOptionNative(OPTION_GB_PALETTE, preset) }
     }
 
     fun getSaveStateSize(): Long = executeExclusive {

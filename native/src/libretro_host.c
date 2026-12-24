@@ -1071,6 +1071,12 @@ bool libretro_host_load_save_ram(const char* save_path) {
     return libretro_rtc_load_save_file(save_path, ram, ram_size, rtc, rtc_size, &cls);
 }
 
+size_t libretro_host_get_rtc_size(void) {
+    void *ram, *rtc;
+    size_t ram_size, rtc_size;
+    return query_save_buffers(&ram, &ram_size, &rtc, &rtc_size) ? rtc_size : 0;
+}
+
 bool libretro_host_flush_save_ram(const char* save_path) {
     void *ram, *rtc;
     size_t ram_size, rtc_size;

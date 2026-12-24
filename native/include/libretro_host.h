@@ -308,9 +308,15 @@ bool libretro_host_load_save_ram(const char* save_path);
 bool libretro_host_flush_save_ram(const char* save_path);
 
 /**
- * Get active core cartridge battery save RAM size in bytes.
+ * Get active core cartridge battery save RAM size in bytes, without any RTC block.
  */
 size_t libretro_host_get_save_ram_size(void);
+
+/**
+ * Size in bytes of the cartridge's RTC block (48 for MBC3 RTC carts on mGBA), 0 without one.
+ * libretro_host_flush_save_ram() writes save RAM followed by this block.
+ */
+size_t libretro_host_get_rtc_size(void);
 
 /**
  * Get active core serialize state size in bytes.

@@ -4,7 +4,10 @@ import android.util.Log
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.Path
 import java.nio.file.StandardCopyOption
+import java.util.UUID
 
 object AtomicSaveFile {
 
@@ -29,14 +32,19 @@ object AtomicSaveFile {
     @Volatile
     var beforeRestoreCopyHook: ((File) -> Unit)? = null
 
+    /** Runs before every atomic move; throwing makes that move fail. */
+    @Volatile
+    var atomicMoveHook: ((File, File) -> Unit)? = null
+
     fun backupProvenanceFile(targetFile: File): File =
         File(targetFile.parentFile, "${targetFile.name}.bak.mtime")
 
     fun autoLoadExcludedFile(targetFile: File): File =
         File(targetFile.parentFile, "${targetFile.name}.no_autoload")
 
+    /** A marker that is a link counts as present, wherever it leads. */
     fun isAutoLoadExcluded(targetFile: File): Boolean =
-        autoLoadExcludedFile(targetFile).exists()
+        Files.exists(autoLoadExcludedFile(targetFile).toPath(), LinkOption.NOFOLLOW_LINKS)
 
     fun clearAutoLoadExcluded(targetFile: File): Boolean {
         val file = autoLoadExcludedFile(targetFile)
@@ -50,6 +58,78 @@ object AtomicSaveFile {
             fileName.endsWith(".bak.mtime") ||
             fileName.endsWith(".no_autoload")
 
+    /** Everything a write to, or recovery of, a target may read, replace or delete beside it. */
+    private val SIBLING_SUFFIXES =
+        listOf("", ".tmp", ".bak", ".bak.mtime", ".bak.mtime.tmp", ".no_autoload", ".no_autoload.tmp")
+
+    /** Names of [fileName] and every file this object may keep beside it. */
+    fun siblingNames(fileName: String): List<String> = SIBLING_SUFFIXES.map { "$fileName$it" }
+
+    /** The target's folder and the one holding it: a save is `saves_v2/<rom>/<file>`, and either may be a link. */
+    private fun foldersOf(targetFile: File): List<Path> =
+        listOfNotNull(targetFile.absoluteFile.parentFile?.parentFile, targetFile.absoluteFile.parentFile).map(File::toPath)
+
+    /**
+     * True, with a log entry, when the saves root, the target's folder, the target or any file kept
+     * beside it is a symbolic link. Following one would read or write outside the saves root, so
+     * nothing is touched.
+     */
+    private fun refusesLinks(targetFile: File): Boolean {
+        val dir = targetFile.parentFile?.toPath() ?: return true
+        val linked = (foldersOf(targetFile) + siblingNames(targetFile.name).map { dir.resolve(it) })
+            .firstOrNull(Files::isSymbolicLink) ?: return false
+        Log.e(TAG, "Refusing ${targetFile.name}: ${linked.fileName} is a symbolic link")
+        return true
+    }
+
+    /** True when [file], its folder or the one holding that is a symbolic link, so reading it could lead anywhere. */
+    fun isReachedThroughLink(file: File): Boolean =
+        Files.isSymbolicLink(file.toPath()) || foldersOf(file).any(Files::isSymbolicLink)
+
+    /**
+     * A new, empty staging file beside [targetFile]. The name cannot be predicted and creation fails
+     * on anything already there, a link included, so opening it afterwards cannot reach another file.
+     */
+    private fun createStagedFile(targetFile: File): File =
+        File(targetFile.parentFile, "${targetFile.name}.${UUID.randomUUID()}.tmp").also { Files.createFile(it.toPath()) }
+
+    /**
+     * Copies [source] into the staged file [tmpFile], syncs it, and checks that exactly
+     * [expectedSize] bytes arrived, so only a complete copy is ever moved into place.
+     */
+    private fun copyToStaged(source: File, tmpFile: File, expectedSize: Long): Boolean {
+        val copied = source.inputStream().use { input ->
+            FileOutputStream(tmpFile).use { output ->
+                val count = input.copyTo(output)
+                output.flush()
+                val hook = syncHook
+                if (hook != null) hook(output) else output.fd.sync()
+                count
+            }
+        }
+        if (copied == expectedSize && tmpFile.length() == expectedSize) return true
+        Log.e(TAG, "Staged copy verification failed for ${tmpFile.name}: expected $expectedSize, copied $copied, got ${tmpFile.length()}")
+        return false
+    }
+
+    /** Removes temp files of [targetFile] and its sidecars left by a process that died mid-write. */
+    private fun deleteLeftoverTemps(targetFile: File) {
+        val staged = Regex(Regex.escape(targetFile.name) + "(\\.bak\\.mtime|\\.no_autoload)?(\\.[0-9a-f-]{36})?\\.tmp")
+        targetFile.parentFile?.listFiles { file -> staged.matches(file.name) }.orEmpty().forEach { file ->
+            Log.w(TAG, "Cleaning up leftover ${file.name}")
+            file.delete()
+        }
+    }
+
+    /** Deletes [targetFile] with its backup, sidecars and temp files. Links are removed, not followed. */
+    fun deleteWithSiblings(targetFile: File) {
+        if (foldersOf(targetFile).any(Files::isSymbolicLink)) return
+        for (name in siblingNames(targetFile.name)) {
+            runCatching { Files.deleteIfExists(targetFile.toPath().resolveSibling(name)) }
+        }
+        deleteLeftoverTemps(targetFile)
+    }
+
     private fun applyLastModified(file: File, mtime: Long): Boolean {
         val hook = preserveTimestampHook
         return if (hook != null) {
@@ -59,13 +139,19 @@ object AtomicSaveFile {
         }
     }
 
-    private fun moveFileAtomically(src: File, dst: File): Boolean = try {
+    /** Replaces [dst] with [src] in one step, or throws and leaves both as they were. */
+    private fun moveAtomicallyOrThrow(src: File, dst: File) {
+        atomicMoveHook?.invoke(src, dst)
         Files.move(
             src.toPath(),
             dst.toPath(),
             StandardCopyOption.ATOMIC_MOVE,
             StandardCopyOption.REPLACE_EXISTING
         )
+    }
+
+    private fun moveFileAtomically(src: File, dst: File): Boolean = try {
+        moveAtomicallyOrThrow(src, dst)
         true
     } catch (e: Exception) {
         Log.w(TAG, "Atomic move failed, falling back to REPLACE_EXISTING move: ${e.message}")
@@ -88,8 +174,10 @@ object AtomicSaveFile {
         if (!parent.exists() && !parent.mkdirs()) return false
         val bytes = content.toByteArray(Charsets.UTF_8)
         if (bytes.isEmpty()) return false
-        val tmpFile = File(parent, "${sidecarFile.name}.tmp")
+        if (refusesLinks(sidecarFile)) return false
+        var tmpFile: File? = null
         return try {
+            tmpFile = createStagedFile(sidecarFile)
             FileOutputStream(tmpFile).use { fos ->
                 fos.write(bytes)
                 fos.flush()
@@ -100,20 +188,20 @@ object AtomicSaveFile {
                     fos.fd.sync()
                 }
             }
-            if (!tmpFile.exists() || tmpFile.length() != bytes.size.toLong()) {
-                if (tmpFile.exists()) tmpFile.delete()
+            if (tmpFile.length() != bytes.size.toLong()) {
+                tmpFile.delete()
                 return false
             }
             val moved = moveFileAtomically(tmpFile, sidecarFile)
             if (moved && sidecarFile.exists() && sidecarFile.length() == bytes.size.toLong()) {
                 true
             } else {
-                if (tmpFile.exists()) tmpFile.delete()
+                tmpFile.delete()
                 false
             }
         } catch (e: Exception) {
             Log.w(TAG, "Failed to write sidecar ${sidecarFile.name}: ${e.message}")
-            if (tmpFile.exists()) tmpFile.delete()
+            tmpFile?.delete()
             false
         }
     }
@@ -185,14 +273,14 @@ object AtomicSaveFile {
 
     /**
      * Atomically write a byte array to targetFile with durability and previous-good backup (.bak).
-     * When [expectedPriorSize] is set and the existing [targetFile] does not match that size (e.g.
+     * When [expectedPriorSizes] is set and the existing [targetFile] has none of those sizes (e.g.
      * a truncated canonical file left beside a valid `.bak`), rotation is skipped so the existing
-     * valid `.bak` is never overwritten by corrupt bytes.
+     * valid `.bak` is never overwritten by corrupt bytes. An empty set never rotates.
      */
     fun writeBytes(
         targetFile: File,
         bytes: ByteArray,
-        expectedPriorSize: Long? = null
+        expectedPriorSizes: Set<Long>? = null
     ): Boolean {
         if (bytes.isEmpty()) {
             Log.e(TAG, "Refusing to write 0-byte file to ${targetFile.absolutePath}")
@@ -200,16 +288,19 @@ object AtomicSaveFile {
         }
 
         val parent = targetFile.parentFile ?: return false
+        if (refusesLinks(targetFile)) return false
         if (!parent.exists() && !parent.mkdirs()) {
             Log.e(TAG, "Failed to create directory: ${parent.absolutePath}")
             return false
         }
 
-        val tmpFile = File(parent, "${targetFile.name}.tmp")
+        var tmpFile: File? = null
         val bakFile = File(parent, "${targetFile.name}.bak")
         val expectedSize = bytes.size.toLong()
 
         try {
+            deleteLeftoverTemps(targetFile)
+            tmpFile = createStagedFile(targetFile)
             // 1. Write complete new file to temp
             FileOutputStream(tmpFile).use { fos ->
                 fos.write(bytes)
@@ -223,19 +314,19 @@ object AtomicSaveFile {
             }
 
             // 2. Verify temp file bytes
-            if (!tmpFile.exists() || tmpFile.length() != expectedSize) {
+            if (tmpFile.length() != expectedSize) {
                 Log.e(TAG, "Temp write verification failed for ${tmpFile.name}: expected $expectedSize, got ${tmpFile.length()}")
-                if (tmpFile.exists()) tmpFile.delete()
+                tmpFile.delete()
                 return false
             }
 
             // 3. Retain/rotate previous canonical file as .bak (FAIL CLOSED if backup cannot be created).
             // Never rotate a truncated/wrong-size canonical file over an existing valid .bak.
-            val priorValidForBackup = expectedPriorSize == null || targetFile.length() == expectedPriorSize
+            val priorValidForBackup = expectedPriorSizes == null || targetFile.length() in expectedPriorSizes
             if (targetFile.exists() && targetFile.length() > 0L && priorValidForBackup) {
                 if (!rotateBackup(targetFile, bakFile)) {
                     Log.e(TAG, "Aborting atomic write: failed to create verified previous-good backup")
-                    if (tmpFile.exists()) tmpFile.delete()
+                    tmpFile.delete()
                     return false
                 }
             }
@@ -257,7 +348,7 @@ object AtomicSaveFile {
             return false
         } catch (e: Exception) {
             Log.e(TAG, "Exception during atomic write to ${targetFile.absolutePath}: ${e.message}", e)
-            if (tmpFile.exists()) tmpFile.delete()
+            tmpFile?.delete()
             return false
         }
     }
@@ -266,24 +357,31 @@ object AtomicSaveFile {
      * Atomically copy a staging file to targetFile with durability and previous-good backup (.bak).
      * When [markAutoLoadExcluded] is true (e.g. migrating an already excluded state), writes
      * `<target>.no_autoload` durably before committing [targetFile] and preserves it after commit.
-     * When [expectedPriorSize] is set and the existing [targetFile] does not match that size (e.g.
+     * When [expectedPriorSizes] is set and the existing [targetFile] has none of those sizes (e.g.
      * a truncated canonical file left beside a valid `.bak`), rotation is skipped so the existing
-     * valid `.bak` is never overwritten by corrupt bytes.
+     * valid `.bak` is never overwritten by corrupt bytes. An empty set never rotates.
+     * A [stagingFile] that is a link, or lies in a linked folder, is refused: its content would
+     * otherwise become a regular file that no later link check can tell apart.
      */
     fun copyFromStaging(
         stagingFile: File,
         targetFile: File,
         markAutoLoadExcluded: Boolean = false,
-        expectedPriorSize: Long? = null,
+        expectedPriorSizes: Set<Long>? = null,
         preserveSourceTimestampForAutoLoad: Boolean = false,
         preserveSourceTimestamp: Boolean = false
     ): Boolean {
+        if (isReachedThroughLink(stagingFile)) {
+            Log.e(TAG, "Refusing to copy ${stagingFile.name}: it is reached through a symbolic link")
+            return false
+        }
         if (!stagingFile.exists() || stagingFile.length() == 0L) {
             Log.e(TAG, "Staging file missing or empty: ${stagingFile.absolutePath}")
             return false
         }
 
         val parent = targetFile.parentFile ?: return false
+        if (refusesLinks(targetFile)) return false
         if (!parent.exists() && !parent.mkdirs()) {
             Log.e(TAG, "Failed to create directory: ${parent.absolutePath}")
             return false
@@ -291,28 +389,16 @@ object AtomicSaveFile {
 
         val expectedSize = stagingFile.length()
         val sourceMtime = stagingFile.lastModified()
-        val tmpFile = File(parent, "${targetFile.name}.tmp")
+
+        var tmpFile: File? = null
         val bakFile = File(parent, "${targetFile.name}.bak")
 
         try {
-            // 1. Copy staging to temp file with fsync
-            stagingFile.inputStream().use { input ->
-                FileOutputStream(tmpFile).use { output ->
-                    input.copyTo(output)
-                    output.flush()
-                    val hook = syncHook
-                    if (hook != null) {
-                        hook(output)
-                    } else {
-                        output.fd.sync()
-                    }
-                }
-            }
-
-            // 2. Verify temp file
-            if (!tmpFile.exists() || tmpFile.length() != expectedSize) {
-                Log.e(TAG, "Temp staging copy verification failed for ${tmpFile.name}: expected $expectedSize, got ${tmpFile.length()}")
-                if (tmpFile.exists()) tmpFile.delete()
+            deleteLeftoverTemps(targetFile)
+            tmpFile = createStagedFile(targetFile)
+            // 1-2. Copy staging to temp file with fsync, and verify it
+            if (!copyToStaged(stagingFile, tmpFile, expectedSize)) {
+                tmpFile.delete()
                 return false
             }
 
@@ -325,18 +411,18 @@ object AtomicSaveFile {
                     tmpFile.lastModified() == sourceMtime
                 if (!timestampVerified) {
                     Log.e(TAG, "Aborting atomic staging copy: failed to verify original timestamp ($sourceMtime) on ${tmpFile.name}")
-                    if (tmpFile.exists()) tmpFile.delete()
+                    tmpFile.delete()
                     return false
                 }
             }
 
             // 3. Retain/rotate previous canonical file as .bak (FAIL CLOSED if backup cannot be created).
             // Never rotate a truncated/wrong-size canonical file over an existing valid .bak.
-            val priorValidForBackup = expectedPriorSize == null || targetFile.length() == expectedPriorSize
+            val priorValidForBackup = expectedPriorSizes == null || targetFile.length() in expectedPriorSizes
             if (targetFile.exists() && targetFile.length() > 0L && priorValidForBackup) {
                 if (!rotateBackup(targetFile, bakFile)) {
                     Log.e(TAG, "Aborting atomic staging copy: failed to create verified previous-good backup")
-                    if (tmpFile.exists()) tmpFile.delete()
+                    tmpFile.delete()
                     return false
                 }
             }
@@ -347,7 +433,7 @@ object AtomicSaveFile {
             val guardWithExclusion = markAutoLoadExcluded || preserveSourceTimestampForAutoLoad
             if (guardWithExclusion && !writeSidecarAtomically(autoLoadExcludedFile(targetFile), "excluded\n")) {
                 Log.e(TAG, "Aborting atomic staging copy: failed to persist auto-load exclusion marker for ${targetFile.name}")
-                if (tmpFile.exists()) tmpFile.delete()
+                tmpFile.delete()
                 return false
             }
 
@@ -378,7 +464,7 @@ object AtomicSaveFile {
             return false
         } catch (e: Exception) {
             Log.e(TAG, "Exception during atomic copy to ${targetFile.absolutePath}: ${e.message}", e)
-            if (tmpFile.exists()) tmpFile.delete()
+            tmpFile?.delete()
             return false
         }
     }
@@ -388,14 +474,20 @@ object AtomicSaveFile {
      * original modification timestamp so recovered backups never masquerade as fresher than
      * newer saves.
      *
-     * Writes a durable `<target>.no_autoload` exclusion sidecar BEFORE copying any `.bak` bytes
-     * into `targetFile`, and removes it ONLY after verifying both backup provenance (`.bak.mtime`)
+     * The backup is copied to a synced, size-checked temp file and then moved into place, so an
+     * interrupted restore never leaves a partial `targetFile`: a save cut off before its clock has
+     * the size of a valid save without one, and would pass for it. Only an atomic move will do: when
+     * there is none, the restore fails and both the target and its backup stay as they were.
+     *
+     * Writes a durable `<target>.no_autoload` exclusion sidecar BEFORE publishing any `.bak` bytes
+     * as `targetFile`, and removes it ONLY after verifying both backup provenance (`.bak.mtime`)
      * and the restored file's exact original timestamp. Any backup with unknown provenance (such
      * as pre-fix backups or failed rotation timestamps) or failed restore timestamp preservation
      * stays durably excluded from automatic boot loading across all callers and reopens, while
      * remaining available for explicit user restoration.
      */
     fun restoreBackupDetailed(targetFile: File): RecoveryOutcome {
+        if (refusesLinks(targetFile)) return RecoveryOutcome.UNAVAILABLE
         val bakFile = File(targetFile.parentFile, "${targetFile.name}.bak")
         if (!bakFile.exists() || !bakFile.isFile || bakFile.length() == 0L) {
             return RecoveryOutcome.UNAVAILABLE
@@ -411,11 +503,15 @@ object AtomicSaveFile {
 
         beforeRestoreCopyHook?.invoke(targetFile)
 
+        var tmpFile: File? = null
         return try {
-            bakFile.copyTo(targetFile, overwrite = true)
-            if (!targetFile.exists() || targetFile.length() != expectedSize) {
+            tmpFile = createStagedFile(targetFile)
+            if (!copyToStaged(bakFile, tmpFile, expectedSize)) {
+                tmpFile.delete()
                 return RecoveryOutcome.UNAVAILABLE
             }
+            moveAtomicallyOrThrow(tmpFile, targetFile)
+            if (targetFile.length() != expectedSize) return RecoveryOutcome.UNAVAILABLE
             val timestampPreserved = if (verifiedOriginalMtime != null) {
                 applyLastModified(targetFile, verifiedOriginalMtime) &&
                     targetFile.lastModified() == verifiedOriginalMtime
@@ -435,6 +531,7 @@ object AtomicSaveFile {
             }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to restore backup for ${targetFile.name}: ${e.message}")
+            tmpFile?.delete()
             RecoveryOutcome.UNAVAILABLE
         }
     }
@@ -450,28 +547,33 @@ object AtomicSaveFile {
      * reporting whether the target was already valid or restored from `.bak` with/without
      * establishing the backup's original modification timestamp.
      */
-    fun recoverInterruptedDetailed(targetFile: File, expectedSize: Long? = null): RecoveryOutcome {
+    fun recoverInterruptedDetailed(targetFile: File, expectedSize: Long? = null): RecoveryOutcome =
+        recoverInterruptedDetailed(targetFile, setOfNotNull(expectedSize?.takeIf { it > 0L }))
+
+    /**
+     * [recoverInterruptedDetailed] for a file with several valid sizes: a target of any of
+     * [validSizes] is kept, and only a `.bak` of one of them is restored. Empty means unknown.
+     * Nothing is read, restored or cleaned up through a symbolic link: that is [RecoveryOutcome.UNAVAILABLE].
+     */
+    fun recoverInterruptedDetailed(targetFile: File, validSizes: Set<Long>): RecoveryOutcome {
         val parent = targetFile.parentFile ?: return RecoveryOutcome.UNAVAILABLE
-        val tmpFile = File(parent, "${targetFile.name}.tmp")
+        if (refusesLinks(targetFile)) return RecoveryOutcome.UNAVAILABLE
         val bakFile = File(parent, "${targetFile.name}.bak")
 
-        if (expectedSize != null && expectedSize > 0L) {
-            val isTargetInvalid = !targetFile.exists() || targetFile.length() == 0L || targetFile.length() != expectedSize
+        if (validSizes.isNotEmpty()) {
+            val isTargetInvalid = !targetFile.exists() || targetFile.length() !in validSizes
             if (isTargetInvalid) {
-                if (bakFile.exists() && bakFile.isFile && bakFile.length() == expectedSize) {
-                    Log.w(TAG, "Interrupted write detected for ${targetFile.name} (expected $expectedSize bytes, target has ${if (targetFile.exists()) targetFile.length() else -1}). Restoring from .bak")
+                if (bakFile.exists() && bakFile.isFile && bakFile.length() in validSizes) {
+                    Log.w(TAG, "Interrupted write detected for ${targetFile.name} (expected $validSizes bytes, target has ${if (targetFile.exists()) targetFile.length() else -1}). Restoring from .bak")
                     val outcome = restoreBackupDetailed(targetFile)
-                    if (tmpFile.exists()) tmpFile.delete()
+                    deleteLeftoverTemps(targetFile)
                     return outcome
                 }
                 return RecoveryOutcome.UNAVAILABLE
             }
 
-            // Target exists and matches expectedSize
-            if (tmpFile.exists()) {
-                Log.w(TAG, "Cleaning up leftover .tmp file for ${targetFile.name}")
-                tmpFile.delete()
-            }
+            // Target exists and has a valid size
+            deleteLeftoverTemps(targetFile)
             return RecoveryOutcome.TARGET_VALID
         }
 
@@ -481,19 +583,14 @@ object AtomicSaveFile {
             if (bakFile.exists() && bakFile.isFile && bakFile.length() > 0L) {
                 Log.w(TAG, "Interrupted write detected for ${targetFile.name}. Restoring from .bak (${bakFile.length()} bytes)")
                 val outcome = restoreBackupDetailed(targetFile)
-                if (tmpFile.exists()) {
-                    tmpFile.delete()
-                }
+                deleteLeftoverTemps(targetFile)
                 return outcome
             }
         }
 
         // Case 2: Target file is valid, clean up any lingering .tmp file
         if (targetFile.exists() && targetFile.length() > 0L) {
-            if (tmpFile.exists()) {
-                Log.w(TAG, "Cleaning up leftover .tmp file for ${targetFile.name}")
-                tmpFile.delete()
-            }
+            deleteLeftoverTemps(targetFile)
             return RecoveryOutcome.TARGET_VALID
         }
 
@@ -508,4 +605,7 @@ object AtomicSaveFile {
      */
     fun recoverInterrupted(targetFile: File, expectedSize: Long? = null): Boolean =
         recoverInterruptedDetailed(targetFile, expectedSize) != RecoveryOutcome.UNAVAILABLE
+
+    fun recoverInterrupted(targetFile: File, validSizes: Set<Long>): Boolean =
+        recoverInterruptedDetailed(targetFile, validSizes) != RecoveryOutcome.UNAVAILABLE
 }

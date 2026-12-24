@@ -1,5 +1,7 @@
 package com.dualdex.romhack
 
+import com.dualdex.system.SystemDescriptor
+import com.dualdex.system.SystemId
 import java.io.File
 import java.io.FileInputStream
 import java.security.MessageDigest
@@ -34,7 +36,8 @@ object RomHackDetector {
     fun detectCompatibility(
         romFile: File,
         profiles: List<RomHackProfile>,
-        preferredTitle: String? = null
+        preferredTitle: String? = null,
+        system: SystemDescriptor? = SystemDescriptor.fromFilename(romFile.name)
     ): RomCompatibility {
         if (!romFile.exists()) {
             return RomCompatibility.unsupported(
@@ -64,21 +67,32 @@ object RomHackDetector {
             sha256,
             profiles,
             preferredTitle ?: romFile.name,
-            romLength = romFile.length()
+            romLength = romFile.length(),
+            system = system
         )
     }
 
     /**
      * [romLength] is the real size of the whole ROM in bytes, as reported by its storage; null
      * means unknown and is treated as not retail-size (no vanilla profile by header or base game).
+     *
+     * Profiles, names and header offsets here all describe GBA cartridges, so a ROM of any other
+     * [system] is never matched, whatever its name says. An unknown system is treated as GBA.
      */
     fun detectCompatibilityFromBytes(
         headerBytes: ByteArray,
         sha256: String = "",
         profiles: List<RomHackProfile>,
         fileName: String = "",
-        romLength: Long? = null
+        romLength: Long? = null,
+        system: SystemDescriptor? = SystemDescriptor.fromFilename(fileName)
     ): RomCompatibility {
+        if (system != null && system.id != SystemId.GBA) {
+            return RomCompatibility.unsupported(
+                sha256 = sha256,
+                reason = "${system.displayName} ROMs have no DualDex game profiles; emulation only"
+            )
+        }
         val retailSize = romLength == RETAIL_ROM_SIZE
 
         // Extract 12-byte ROM title at offset 0xA0 (160)

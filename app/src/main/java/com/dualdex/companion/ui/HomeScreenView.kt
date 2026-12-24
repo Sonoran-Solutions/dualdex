@@ -24,16 +24,24 @@ import com.dualdex.emulator.SaveStateManager
 import com.dualdex.emulator.storage.UserFacingErrorMapper
 import com.dualdex.library.AppUpdater
 import com.dualdex.library.CoverArt
+import com.dualdex.library.LibraryFilterState
 import com.dualdex.library.LibraryPrefs
 import com.dualdex.library.LibraryScanDiagnostics
 import com.dualdex.library.LibraryScanner
+import com.dualdex.library.LibrarySortOrder
+import com.dualdex.library.LibraryProfileFilter
+import com.dualdex.library.LibrarySystemFilter
 import com.dualdex.library.OnboardingPolicy
 import com.dualdex.library.PatchFlow
 import com.dualdex.library.RomInfo
 import com.dualdex.library.RomLibraryIndex
+import com.dualdex.romhack.ProfileLoader
 import com.dualdex.romhack.RomCompatibilityMessages
 import com.dualdex.romhack.RomCompatibilityStatus
+import com.dualdex.romhack.RomHackDetector
 import com.dualdex.settings.SettingsManager
+import com.dualdex.system.SystemDescriptor
+import com.dualdex.system.SystemId
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -101,12 +109,16 @@ class HomeScreenView(
     private val resumeTextColumn: LinearLayout
     private val resumeButton: TextView
     private val resumeGameLabel: TextView
+    private val resumeMetaLabel: TextView
     private val folderStatusText: TextView
     private val searchInput: EditText
+    private val favoritesFilterBtn: TextView
+    private val sortBtn: TextView
     private val patchButton: TextView
     private val patchBanner: LinearLayout
     private val patchMessage: TextView
     private val playPatchedButton: TextView
+    private val cancelPatchButton: TextView
     private val romsContainer: LinearLayout
 
     private var allRoms: List<RomItem> = emptyList()
@@ -116,6 +128,9 @@ class HomeScreenView(
     private var transientContinueUri: String? = null
     private var activeRowPanel: InlineRowPanel? = null
     private var showHidden = false
+    private var filter = LibraryFilterState()
+    /** An IPS patch is waiting for its base ROM: a row tap answers that instead of playing. */
+    private var choosingPatchBase = false
 
     private val actionStrips = ResponsiveActionStrips(this)
     private var sideBySideResume = false
@@ -258,12 +273,18 @@ class HomeScreenView(
                 maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
                 typeface = Typeface.DEFAULT_BOLD
-                setPadding(0, context.dp(DualDexTheme.Spacing.tight), 0, context.dp(DualDexTheme.Spacing.standard))
+                setPadding(0, context.dp(DualDexTheme.Spacing.tight), 0, 0)
+            }
+            resumeMetaLabel = TextView(context).apply {
+                setTextColor(DualDexTheme.Color.textSecondary)
+                textSize = DualDexTheme.Type.meta
+                setPadding(0, 0, 0, context.dp(DualDexTheme.Spacing.standard))
             }
             resumeTextColumn = LinearLayout(context).apply {
                 orientation = VERTICAL
                 addView(DualDexComponents.sectionTitle(context, "Continue"))
                 addView(resumeGameLabel)
+                addView(resumeMetaLabel)
             }
             resumeButton = DualDexComponents.primaryButton(context, "Resume") {
                 val uriStr = settingsManager.lastPlayedRomUri
@@ -307,7 +328,7 @@ class HomeScreenView(
             LayoutParams.WRAP_CONTENT
         ).apply { topMargin = context.dp(DualDexTheme.Spacing.compact) })
 
-        patchButton = DualDexComponents.secondaryButton(context, "Patch ROM (.bps/.ups)") {
+        patchButton = DualDexComponents.secondaryButton(context, "Patch ROM (.bps/.ups/.ips)") {
             PatchFlow.pickPatchRequest?.invoke()
         }.apply { visibility = View.GONE }
         content.addView(patchButton, LayoutParams(
@@ -322,9 +343,11 @@ class HomeScreenView(
             setTextIsSelectable(true)
         }
         playPatchedButton = DualDexComponents.ghostControl(context, "Play patched ROM")
+        cancelPatchButton = DualDexComponents.ghostControl(context, "Cancel patch") { PatchFlow.cancelBaseChoice() }
         patchBanner = DualDexComponents.surfaceCard(context).apply {
             visibility = View.GONE
             addView(patchMessage)
+            addView(cancelPatchButton, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
             addView(playPatchedButton, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         }
         content.addView(patchBanner, LayoutParams(
@@ -346,14 +369,52 @@ class HomeScreenView(
             addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) =
-                    filterRoms(s?.toString().orEmpty())
+                    updateFilter(filter.copy(query = s?.toString().orEmpty()))
                 override fun afterTextChanged(s: Editable?) = Unit
             })
         }
         content.addView(searchInput, LayoutParams(
             LayoutParams.MATCH_PARENT,
             LayoutParams.WRAP_CONTENT
-        ).apply { bottomMargin = context.dp(DualDexTheme.Spacing.section) })
+        ).apply { bottomMargin = context.dp(DualDexTheme.Spacing.compact) })
+
+        val systemFilters = LibrarySystemFilter.entries
+        content.addView(
+            DualDexComponents.segmentedControl(
+                context = context,
+                items = systemFilters.map { it.label },
+                initialIndex = systemFilters.indexOf(filter.system),
+                onItemSelected = { updateFilter(filter.copy(system = systemFilters[it])) }
+            ),
+            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+        )
+        val profileFilters = LibraryProfileFilter.entries
+        content.addView(
+            DualDexComponents.segmentedControl(
+                context = context,
+                items = profileFilters.map { it.label },
+                initialIndex = profileFilters.indexOf(filter.profile),
+                onItemSelected = { updateFilter(filter.copy(profile = profileFilters[it])) }
+            ),
+            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                topMargin = context.dp(DualDexTheme.Spacing.compact)
+            }
+        )
+        favoritesFilterBtn = DualDexComponents.ghostControl(context, "") {
+            updateFilter(filter.copy(favoritesOnly = !filter.favoritesOnly))
+        }
+        sortBtn = DualDexComponents.ghostControl(context, "") {
+            val orders = LibrarySortOrder.entries
+            updateFilter(filter.copy(sort = orders[(filter.sort.ordinal + 1) % orders.size]))
+        }
+        content.addView(actionStrips.strip(favoritesFilterBtn, sortBtn), LayoutParams(
+            LayoutParams.MATCH_PARENT,
+            LayoutParams.WRAP_CONTENT
+        ).apply {
+            topMargin = context.dp(DualDexTheme.Spacing.compact)
+            bottomMargin = context.dp(DualDexTheme.Spacing.section)
+        })
+        renderFilterControls()
 
         content.addView(DualDexComponents.sectionTitle(context, "Games"), LayoutParams(
             LayoutParams.MATCH_PARENT,
@@ -449,6 +510,14 @@ class HomeScreenView(
         if (!lastUri.isNullOrBlank() && !lastTitle.isNullOrBlank()) {
             resumeCard.visibility = View.VISIBLE
             resumeGameLabel.text = lastTitle
+            val rom = allRoms.firstOrNull { it.uri.toString() == lastUri }
+            val meta = listOfNotNull(
+                RomLibraryIndex.formatLastPlayed(libraryPrefs.lastPlayedAtMs(lastUri, rom?.sha256)),
+                SystemDescriptor.fromFilename(rom?.fileName)?.displayName,
+                rom?.profileName?.takeIf { it.isNotBlank() && it != lastTitle }
+            ).joinToString(" · ")
+            resumeMetaLabel.text = meta
+            resumeMetaLabel.visibility = if (meta.isEmpty()) View.GONE else View.VISIBLE
         } else {
             resumeCard.visibility = View.GONE
         }
@@ -471,12 +540,21 @@ class HomeScreenView(
     private fun renderPatchStatus(status: PatchFlow.Status) {
         patchButton.visibility = if (PatchFlow.pickPatchRequest != null) View.VISIBLE else View.GONE
         patchButton.isEnabled = status != PatchFlow.Status.Patching
+        if (choosingPatchBase != status is PatchFlow.Status.ChooseBase) {
+            choosingPatchBase = !choosingPatchBase
+            renderRoms()
+        }
         patchBanner.visibility = if (status == PatchFlow.Status.Idle) View.GONE else View.VISIBLE
         playPatchedButton.visibility = View.GONE
         playPatchedButton.setOnClickListener(null)
+        cancelPatchButton.visibility = if (status is PatchFlow.Status.ChooseBase) View.VISIBLE else View.GONE
         patchMessage.text = when (status) {
             PatchFlow.Status.Idle -> ""
             PatchFlow.Status.Patching -> "Matching the base ROM and verifying the patch…"
+            is PatchFlow.Status.ChooseBase ->
+                "IPS patches don't say which ROM they are for, so DualDex can't check. Tap the base ROM for " +
+                    "\"${status.patchName}\" in the list below. Your original ROM is not changed, but the wrong " +
+                    "choice makes a broken game."
             is PatchFlow.Status.Failed -> status.reason
             is PatchFlow.Status.Saved -> {
                 if (onPlayRomRequested != null) {
@@ -497,13 +575,28 @@ class HomeScreenView(
         }
     }
 
-    private fun refilter() = filterRoms(searchInput.text.toString())
+    private fun refilter() = renderRoms()
+
+    private fun updateFilter(next: LibraryFilterState) {
+        filter = next
+        renderFilterControls()
+        renderRoms()
+    }
+
+    private fun renderFilterControls() {
+        favoritesFilterBtn.text = if (filter.favoritesOnly) "★ Favorites only" else "☆ Favorites only"
+        favoritesFilterBtn.isSelected = filter.favoritesOnly
+        favoritesFilterBtn.contentDescription =
+            "Show favorites only, ${if (filter.favoritesOnly) "on" else "off"}"
+        sortBtn.text = "Sort: ${filter.sort.label}"
+    }
 
     private fun displayTitle(rom: RomItem) = libraryPrefs.customName(rom.uri.toString()) ?: rom.title
 
-    private fun filterRoms(query: String) {
+    private fun renderRoms() {
         romsContainer.removeAllViews()
         val hidden = libraryPrefs.hidden()
+        val favorites = libraryPrefs.favorites()
         val entriesByUri = allRoms.associateBy { it.uri.toString() }
         val annotatedAll = RomLibraryIndex.annotate(
             entries = allRoms.map { rom ->
@@ -517,7 +610,8 @@ class HomeScreenView(
                     profileName = rom.profileName
                 )
             },
-            lastPlayedLookup = { uriStr, sha -> libraryPrefs.lastPlayedAtMs(uriStr, sha) }
+            lastPlayedLookup = { uriStr, sha -> libraryPrefs.lastPlayedAtMs(uriStr, sha) },
+            isFavorite = { uriStr, sha -> RomLibraryIndex.isFavorite(favorites, uriStr, sha) }
         )
 
         val visible = if (showHidden) {
@@ -525,21 +619,13 @@ class HomeScreenView(
         } else {
             annotatedAll.filter { it.entry.uriString !in hidden }
         }
-        val filtered = if (query.isBlank()) {
-            visible
-        } else {
-            visible.filter {
-                it.entry.title.contains(query, ignoreCase = true) ||
-                    it.entry.fileName.contains(query, ignoreCase = true) ||
-                    (it.hackVersionLabel?.contains(query, ignoreCase = true) == true)
-            }
-        }
+        val filtered = filter.apply(visible)
 
         if (filtered.isEmpty()) {
             val detail = if (allRoms.isEmpty()) {
                 "Choose a ROM folder or open a ROM file to get started."
             } else {
-                "Try a different search."
+                "Try a different search or filter."
             }
             romsContainer.addView(DualDexComponents.emptyState(context, "No games found", detail))
             return
@@ -597,8 +683,11 @@ class HomeScreenView(
             isFocusable = true
             isFocusableInTouchMode = false
             isClickable = true
-            contentDescription = "$title, ${annotated.compatibilityBadge}. Tap to play, long-press for info and options."
-            setOnClickListener { requestPlay(rom) }
+            contentDescription = "$title, ${annotated.compatibilityBadge}. " +
+                if (choosingPatchBase) "Tap to use as the patch's base ROM." else "Tap to play, long-press for info and options."
+            setOnClickListener {
+                if (choosingPatchBase) PatchFlow.applyToBase(context, rom.uri, rom.fileName) else requestPlay(rom)
+            }
             setOnLongClickListener {
                 activeRowPanel = if (activeRowPanel?.targetUriString == annotated.entry.uriString) {
                     null
@@ -672,6 +761,21 @@ class HomeScreenView(
         })
 
         row.addView(textCol, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(TextView(context).apply {
+            text = if (annotated.isFavorite) "★" else "☆"
+            setTextColor(if (annotated.isFavorite) DualDexTheme.Color.accent else DualDexTheme.Color.textSecondary)
+            textSize = DualDexTheme.Type.chevron
+            gravity = Gravity.CENTER
+            isFocusable = true
+            isFocusableInTouchMode = false
+            isClickable = true
+            background = DualDexComponents.controlBackground(context, DualDexButtonStyle.GHOST, selected = false)
+            contentDescription = if (annotated.isFavorite) "Remove $title from favorites" else "Add $title to favorites"
+            setOnClickListener {
+                libraryPrefs.setFavorite(annotated.entry.uriString, annotated.normalizedSha256, !annotated.isFavorite)
+                refilter()
+            }
+        }, LayoutParams(context.dp(DualDexTheme.Spacing.touchTarget), context.dp(DualDexTheme.Spacing.touchTarget)))
         row.addView(TextView(context).apply {
             text = "›"
             setTextColor(DualDexTheme.Color.textSecondary)
@@ -1005,8 +1109,12 @@ class HomeScreenView(
     private fun buildRomInfo(rom: RomItem): String {
         val stream = context.contentResolver.openInputStream(rom.uri)
             ?: throw FileNotFoundException("ROM stream returned null")
-        val sums = RomInfo.checksums(stream)
-        val h = sums.header
+        val (header, sums) = LibraryScanner.headerAndChecksums(stream)
+        val compatibility = RomHackDetector.detectCompatibilityFromBytes(
+            header, sums.sha256, ProfileLoader.loadProfilesFromAssets(context), rom.fileName, sums.size
+        )
+        // The title/code fields sit at GBA header offsets and mean nothing for other systems.
+        val h = sums.header?.takeIf { SystemDescriptor.fromFilename(rom.fileName)?.id == SystemId.GBA }
         val identity = RomIdentity.create(sums.sha256, displayTitle(rom))
         val saveDir = SaveStateManager.getInstance(context).canonicalRomDirPath(identity)
         val files = saveDir.listFiles()?.filter { it.length() > 0 }.orEmpty()
@@ -1017,15 +1125,14 @@ class HomeScreenView(
         val lastPlayed = libraryPrefs.lastPlayedAtMs(rom.uri.toString(), sums.sha256)
             ?.let { RomLibraryIndex.formatLastPlayed(it) }
         return buildString {
-            appendLine("Header title: ${h?.title ?: "?"}")
-            appendLine("Game code: ${h?.gameCode ?: "?"}  Maker: ${h?.makerCode ?: "?"}  Revision: ${h?.revision ?: "?"}")
-            appendLine("Status: ${RomLibraryIndex.compatibilityBadge(rom.status)}${rom.profileName.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""}")
-            lastPlayed?.let { appendLine("Last played: $it") }
-            appendLine("Size: ${sums.size} bytes")
-            appendLine("CRC32: ${sums.crc32}")
-            appendLine("SHA-1: ${sums.sha1}")
-            appendLine("SHA-256: ${sums.sha256}")
-            appendLine("Save chip: ${sums.saveType}")
+            RomInfo.details(rom.fileName, sums, compatibility).rows().forEach { (label, value) ->
+                appendLine("$label: $value")
+            }
+            h?.let {
+                appendLine("Header: ${it.title} · ${it.gameCode} · maker ${it.makerCode} · revision ${it.revision}")
+            }
+            lastPlayed?.let { appendLine(it) }
+            if (h != null) appendLine("Save chip: ${sums.saveType}")
             appendLine("Battery save: ${if (files.any { it.name == "battery.sav" }) "present" else "none"}")
             appendLine("State slots used: ${if (slots.isEmpty()) "none" else slots.joinToString()}")
             appendLine("Backups: ${if (backups.isEmpty()) "none" else backups.joinToString { it.name }}")
@@ -1051,7 +1158,8 @@ class HomeScreenView(
             scope.launch {
                 viewModel.scannedRoms.collectLatest { roms ->
                     allRoms = roms
-                    filterRoms(searchInput.text.toString())
+                    renderRoms()
+                    updateResumeCard()
                     updateFolderStatus()
                 }
             }

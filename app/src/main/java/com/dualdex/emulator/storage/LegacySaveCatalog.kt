@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import com.dualdex.emulator.RomIdentity
 import java.io.File
+import java.nio.file.Files
 import java.util.Locale
 
 enum class MigrationResult {
@@ -34,64 +35,57 @@ open class LegacySaveCatalog(
 
     /**
      * Scan available legacy save files and generate suggestions without mutating or claiming them.
+     * Symbolic links are skipped: a name or size from outside the legacy folders must never be listed.
      */
     fun discoverCandidates(): List<LegacyCandidate> {
         val candidates = mutableListOf<LegacyCandidate>()
         val seenSources = mutableSetOf<String>()
 
         // 1. Scan app-internal legacy dir (filesDir/saves)
-        if (legacyDir.exists() && legacyDir.isDirectory) {
-            val files = legacyDir.listFiles { f ->
-                f.isFile && f.length() > 0L &&
-                    !AtomicSaveFile.isInternalSidecarName(f.name) &&
-                    !f.name.endsWith(".migrated.bak") &&
-                    !f.name.endsWith(".orig.bak") &&
-                    (f.name.endsWith(".sav") || f.name.endsWith(".state"))
-            } ?: emptyArray()
-
-            for (file in files) {
-                if (seenSources.add(file.absolutePath)) {
-                    val candidate = parseCandidate(file)
-                    candidates.add(candidate)
-                }
+        val files = childrenOf(legacyDir) { f ->
+            isCandidateFile(f) && (f.name.endsWith(".sav") || f.name.endsWith(".state"))
+        }
+        for (file in files) {
+            if (seenSources.add(file.absolutePath)) {
+                val candidate = parseCandidate(file)
+                candidates.add(candidate)
             }
         }
 
         // 2. Scan legacy staged folders in saves_fallback
-        if (fallbackDir.exists() && fallbackDir.isDirectory) {
-            val legacySubdirs = fallbackDir.listFiles { f ->
-                f.isDirectory && f.name.startsWith("legacy_")
-            } ?: emptyArray()
-
-            for (dir in legacySubdirs) {
-                val base = dir.name.removePrefix("legacy_")
-                val files = dir.listFiles { f ->
-                    f.isFile && f.length() > 0L &&
-                        !AtomicSaveFile.isInternalSidecarName(f.name) &&
-                        !f.name.endsWith(".migrated.bak") &&
-                        !f.name.endsWith(".orig.bak")
-                } ?: emptyArray()
-
-                for (file in files) {
-                    if (seenSources.add(file.absolutePath)) {
-                        candidates.add(
-                            LegacyCandidate(
-                                sourceFile = file,
-                                baseName = base,
-                                suggestedTitle = base.replace('_', ' '),
-                                targetFileName = file.name,
-                                sizeBytes = file.length(),
-                                isAssigned = isSourceAssigned(file),
-                                assignedRomHash = getAssignedRomHash(file)
-                            )
+        for (dir in childrenOf(fallbackDir) { f -> f.isDirectory && f.name.startsWith("legacy_") }) {
+            val base = dir.name.removePrefix("legacy_")
+            for (file in childrenOf(dir, ::isCandidateFile)) {
+                if (seenSources.add(file.absolutePath)) {
+                    candidates.add(
+                        LegacyCandidate(
+                            sourceFile = file,
+                            baseName = base,
+                            suggestedTitle = base.replace('_', ' '),
+                            targetFileName = file.name,
+                            sizeBytes = file.length(),
+                            isAssigned = isSourceAssigned(file),
+                            assignedRomHash = getAssignedRomHash(file)
                         )
-                    }
+                    )
                 }
             }
         }
 
         return candidates
     }
+
+    /** Children of [dir] that pass [accept]. Links are dropped before [accept] sees them, and a [dir] reached through one is not listed. */
+    private fun childrenOf(dir: File, accept: (File) -> Boolean): List<File> {
+        if (AtomicSaveFile.isReachedThroughLink(dir) || !dir.isDirectory) return emptyList()
+        return dir.listFiles { f -> !Files.isSymbolicLink(f.toPath()) && accept(f) }.orEmpty().toList()
+    }
+
+    private fun isCandidateFile(f: File): Boolean =
+        f.isFile && f.length() > 0L &&
+            !AtomicSaveFile.isInternalSidecarName(f.name) &&
+            !f.name.endsWith(".migrated.bak") &&
+            !f.name.endsWith(".orig.bak")
 
     private fun parseCandidate(file: File): LegacyCandidate {
         val name = file.name
@@ -213,6 +207,13 @@ open class LegacySaveCatalog(
             AtomicSaveFile.isInternalSidecarName(candidate.targetFileName)
         ) {
             Log.e(TAG, "Refusing to assign internal sidecar file: ${source.name} -> ${candidate.targetFileName}")
+            return MigrationResult.FAILURE
+        }
+        // Checked before the backups beside the source are written, which must not lead elsewhere either.
+        val linked = listOf(source, File(source.parentFile, "${source.name}.orig.bak"), File(source.parentFile, "${source.name}.migrated.bak"))
+            .firstOrNull(AtomicSaveFile::isReachedThroughLink)
+        if (linked != null) {
+            Log.e(TAG, "Refusing to migrate ${source.name}: ${linked.name} is reached through a symbolic link")
             return MigrationResult.FAILURE
         }
         if (!source.exists() || source.length() == 0L) {

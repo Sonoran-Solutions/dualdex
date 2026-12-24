@@ -88,6 +88,7 @@ class SaveSafetyFaultInjectionTest {
         @Volatile var failFlush = false
         @Volatile var shortFlushBytes: Int? = null
         @Volatile var rejectImportCandidate = false
+        @Volatile var rejectImportRollback = false
         val refuseRomTags: MutableSet<String> = Collections.synchronizedSet(mutableSetOf<String>())
         val events: MutableList<String> = Collections.synchronizedList(mutableListOf<String>())
         val violations: MutableList<String> = Collections.synchronizedList(mutableListOf<String>())
@@ -146,6 +147,7 @@ class SaveSafetyFaultInjectionTest {
             // Mirrors libretro_host_load_save_ram: a size mismatch is refused, never partially loaded.
             if (!file.isFile || file.length() != ramSize) return false
             if (rejectImportCandidate && savePath.contains("__import_candidate")) return false
+            if (rejectImportRollback && savePath.contains("__import_rollback")) return false
             val bytes = file.readBytes()
             val expectedOwner = loadedRomTag
             if (expectedOwner != null && !hasOwner(bytes, expectedOwner)) {
@@ -583,6 +585,99 @@ class SaveSafetyFaultInjectionTest {
         assertArrayEquals("live SRAM must be rolled back after a failed commit", gen2, bridge.sram)
         assertFalse(eventsSince(mark).contains("resetCore"))
         assertEquals(emptyList<String>(), strayTempFiles(dir))
+    }
+
+    private fun rollbackSnapshots(): List<File> =
+        File(baseDir, "save_staging").listFiles().orEmpty().filter { "__import_rollback" in it.name }
+
+    /** Stores [stored], plays on to [live], then imports [imported]: the core takes it, the disk and the rollback fail. */
+    private fun importWithRefusedRollback(
+        id: RomIdentity, stored: ByteArray, live: ByteArray, imported: ByteArray
+    ): SaveOpOutcome {
+        bridge.sram = stored
+        assertTrue(flushOk(id))
+        bridge.sram = live
+        // Only the commit of battery.sav itself rotates a backup here.
+        AtomicSaveFile.backupHook = { _, _ -> false }
+        bridge.rejectImportRollback = true
+        val outcome = ssm.importBatterySaveDetailed(id, ByteArrayInputStream(imported))
+        AtomicSaveFile.backupHook = null
+        bridge.rejectImportRollback = false
+        assertArrayEquals("the core is left running the unconfirmed import", imported, bridge.sram)
+        return outcome
+    }
+
+    @Test
+    fun import_rollbackRefusedByCore_keepsSnapshotAndNeverPersistsUnconfirmedSram() {
+        ssm.setActiveGame(identity)
+        val outcome = importWithRefusedRollback(identity, stored = gen1, live = gen2, imported = gen3)
+        assertFalse(outcome.success)
+        assertEquals(SaveStateManager.LIVE_BATTERY_BLOCKED_MESSAGE, outcome.userMessage)
+        assertArrayEquals("the pre-import game must stay recoverable", gen2, rollbackSnapshots().single().readBytes())
+
+        val canonical = ssm.getCanonicalFile(identity, BATTERY)
+        val saves = snapshotTree(ssm.canonicalBaseDirPath())
+        assertFalse(flushOk(identity))
+        assertFalse(ssm.exportBatterySave(identity, ByteArrayOutputStream()))
+        // Boot resume would load any of these states, and with them the unconfirmed SRAM.
+        assertFalse(ssm.saveAutoResume(identity))
+        assertFalse(ssm.saveSlot(identity, 1))
+        assertFalse(ssm.quickSave(identity))
+        assertFalse(ssm.restartGame(identity))
+        assertArrayEquals("the stored save must survive", gen1, canonical.readBytes())
+        assertEquals("nothing may be written while blocked", saves, snapshotTree(ssm.canonicalBaseDirPath()))
+
+        // A refused import changes nothing; it must not lift the block either.
+        bridge.rejectImportCandidate = true
+        assertFalse(ssm.importBatterySaveDetailed(identity, ByteArrayInputStream(gen1)).success)
+        bridge.rejectImportCandidate = false
+        assertFalse(flushOk(identity))
+
+        // Closing is the way out: it unloads without writing, and a reload saves normally again.
+        assertTrue(ssm.closeGame(identity))
+        assertEquals(saves, snapshotTree(ssm.canonicalBaseDirPath()))
+        ssm.setActiveGame(identity)
+        assertTrue(ssm.loadBatterySave(identity))
+        assertArrayEquals(gen1, bridge.sram)
+        bridge.sram = gen2
+        assertTrue(flushOk(identity))
+        assertArrayEquals(gen2, canonical.readBytes())
+        assertEquals("the snapshot is still there", 1, rollbackSnapshots().size)
+    }
+
+    @Test
+    fun import_afterRefusedRollback_reloadingTheSaveOrACompleteImportLiftsTheBlock() {
+        ssm.setActiveGame(identity)
+        importWithRefusedRollback(identity, stored = gen1, live = gen2, imported = gen3)
+        assertTrue(ssm.loadBatterySave(identity))
+        assertArrayEquals(gen1, bridge.sram)
+        assertTrue(flushOk(identity))
+
+        importWithRefusedRollback(identity, stored = gen1, live = gen2, imported = gen3)
+        assertFalse(flushOk(identity))
+        assertTrue(ssm.importBatterySaveDetailed(identity, ByteArrayInputStream(gen2)).success)
+        assertTrue(flushOk(identity))
+        assertArrayEquals(gen2, ssm.getCanonicalFile(identity, BATTERY).readBytes())
+    }
+
+    @Test
+    fun import_afterRefusedRollback_switchingRomsIsAllowedAndDiscardsTheUnconfirmedSram() = runBlocking<Unit> {
+        val session = newSession()
+        val romA = romFile("blocked_a.gba", 0x0A)
+        val romB = romFile("blocked_b.gba", 0x0B)
+        suspend fun switch(rom: File) = session.switchRomFile(rom, emptyList(), rom.nameWithoutExtension)
+        assertTrue(switch(romA) is SwitchResult.Success)
+        val idA = requireNotNull(ssm.activeIdentity)
+        val stored = sramOf(idA.sha256, 1)
+        importWithRefusedRollback(idA, stored, live = sramOf(idA.sha256, 2), imported = sramOf(idA.sha256, 3))
+        val savesOfA = snapshotTree(ssm.canonicalRomDirPath(idA))
+
+        assertTrue("a blocked save must not trap the player in this ROM", switch(romB) is SwitchResult.Success)
+        assertEquals(savesOfA, snapshotTree(ssm.canonicalRomDirPath(idA)))
+        assertTrue(switch(romA) is SwitchResult.Success)
+        assertArrayEquals(stored, bridge.sram)
+        assertTrue(flushOk(idA))
+        assertEquals(emptyList<String>(), bridge.violations.toList())
     }
 
     @Test
@@ -1221,7 +1316,7 @@ class SaveSafetyFaultInjectionTest {
         return AtomicSaveFile.copyFromStaging(
             stagingFile = staged,
             targetFile = canonical,
-            expectedPriorSize = SRAM_SIZE.toLong()
+            expectedPriorSizes = setOf(SRAM_SIZE.toLong())
         )
     }
 

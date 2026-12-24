@@ -196,7 +196,7 @@ def replays(doc: dict) -> tuple[list[dict], list[tuple[str, list[int] | None]]]:
     add("Guillotine vs Ghost", request(12, 50, 50, 200, 0, def_types=("Ghost",)), zero)
     add("Fissure vs Flying", request(90, 50, 50, 200, 0, def_types=("Flying",)), zero)
     add("Sheer Cold vs Ice", request(329, 50, 50, 200, 0, def_types=("Water", "Ice")), zero)
-    add("Psywave vs Dark", request(149, 50, 50, 200, 0, def_types=("Dark",)), zero)
+    add("Psywave vs Dark", request(149, 50, 50, 200, 0, def_types=("Dark",)), [0] * 101)
 
     def without(req, side, key):
         del req[side][key]

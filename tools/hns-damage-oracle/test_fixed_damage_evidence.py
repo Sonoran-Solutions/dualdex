@@ -36,6 +36,26 @@ class FixedDamageEvidenceTest(unittest.TestCase):
         self.assertIn("Accuracy is", rolled["damageScope"])
         self.assertNotIn("Accuracy is", sure["damageScope"])
 
+    def test_an_immune_target_keeps_the_psywave_roll_count(self):
+        dark, = evidence.run_bundle([evidence.request(149, 50, 50, 200, 0, def_types=("Dark",))])
+        self.assertEqual([0] * 101, dark["damage"])
+        self.assertEqual(0, dark["effectiveness"])
+
+    def test_an_unread_maximum_hp_yields_no_percentage(self):
+        toss = evidence.make_req(
+            move_id=69, move_name="Seismic Toss", move_effect="EFFECT_LEVEL_DAMAGE",
+            move_family="FIXED_SINGLE_HIT_FIXED_DAMAGE", move_type="Fighting", move_category="Physical", move_power=1,
+            makes_contact=True, atk_level=50, def_hp=200, def_types=["Water"])
+        for req, damage in ((evidence.request(149, 50, 50, 200, 0), "25-75"), (toss, "50-50")):
+            observed = copy.deepcopy(req)
+            del req["defender"]["maxHpAtHit"]
+            unread, known = evidence.run_bundle([req, observed])
+            self.assertTrue(unread["success"], unread)
+            self.assertIsNone(unread["defenderMaxHP"])
+            self.assertTrue(unread["desc"].endswith(": " + damage), unread["desc"])
+            self.assertEqual(known["damage"], unread["damage"])
+            self.assertIn("%", known["desc"])
+
 
 if __name__ == "__main__":
     unittest.main()

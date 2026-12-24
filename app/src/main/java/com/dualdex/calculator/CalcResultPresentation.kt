@@ -30,16 +30,23 @@ data class CalcResultPresentation(
 
         /**
          * The roll list with its real count. Up to 16 rolls are listed in full; a longer list
-         * (Psywave's 101) shows its interval and evenly spaced samples, since every roll is equally likely.
+         * (Psywave's 101) shows its interval and evenly spaced samples. It says nothing about how likely
+         * a value is: several rolls can give the same damage. A list of zeroes is shown as one zero.
          */
         fun rollSummary(response: DamageCalculationResponse): String {
             val rolls = response.repeatedStrike?.firstStrikeRolls ?: response.range
             val label = "${if (response.repeatedStrike != null) "First-strike rolls" else "Damage Rolls"} (${rolls.size})"
+            if (rolls.isNotEmpty() && rolls.all { it == 0 })
+                return "$label: 0" + if (response.effectiveness == 0.0) " (immune)" else ""
             if (rolls.size <= LISTED_ROLLS) return "$label: [${rolls.joinToString(", ")}]"
             val step = (rolls.size - 1) / 10
             val samples = (rolls.indices step step).joinToString(", ") { rolls[it].toString() }
-            return "$label: ${rolls.first()}–${rolls.last()}, equally likely (every ${step}th: $samples)"
+            return "$label: ${rolls.first()}–${rolls.last()} (every ${step}th: $samples)"
         }
+
+        /** The target's maximum HP, or that it is unknown; the engine reports none it would have to invent. */
+        fun defenderMaxHpLine(response: DamageCalculationResponse): String =
+            "Defender Max HP: " + if (response.defenderMaxHP > 0) "${response.defenderMaxHP} HP" else "not read"
 
         /** Prefix used for a calculation whose inputs and rules are both fully covered. */
         const val VERIFIED_PREFIX = "✅ Verified"

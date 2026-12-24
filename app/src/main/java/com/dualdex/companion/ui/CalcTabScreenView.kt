@@ -870,7 +870,7 @@ class CalcTabScreenView(
                     "${res.damageScope?.let { "$it\n" } ?: ""}${res.desc}$critText$fieldText\n\n" +
                     (res.repeatedStrike?.let { "${it.presentation}\n${it.assumptions.joinToString("; ")}\n" } ?: "Damage Range: $rangeStr\n") +
                     "Move: ${res.moveName} (${res.moveType} ${res.moveCategory}, ${res.movePower} Power)\n" +
-                    "Defender Max HP: ${res.defenderMaxHP} HP$koText\n\n" +
+                    "${CalcResultPresentation.defenderMaxHpLine(res)}$koText\n\n" +
                     CalcResultPresentation.rollSummary(res)
         } else {
             resultTextView.text = if (res.error == CalcAuthorizedExecution.ECHO_FAILURE) {

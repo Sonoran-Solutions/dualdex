@@ -542,6 +542,7 @@ data class DamageCalculationResponse(
     val movePower: Int = 0,
     val attackerName: String = "",
     val defenderName: String = "",
+    /** 0 when the engine reported none, because the maximum it needed was not observed. */
     val defenderMaxHP: Int = 0,
     val koChanceText: String = "",
     val effectiveness: Double? = null,

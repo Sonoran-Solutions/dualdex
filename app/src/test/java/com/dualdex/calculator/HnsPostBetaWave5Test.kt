@@ -59,7 +59,7 @@ class HnsPostBetaWave5Test {
 
     private fun engine(requests: List<JSONObject>): List<JSONObject> {
         val answers = ArrayList<JSONObject>()
-        ShippedBundleStream.run(root, requests.asSequence().map { it.toString() }) { _, line -> answers += JSONObject(line) }
+        ShippedBundleStream.run(root, requests.asSequence().map { it.toString() }) { _, answer -> answers += answer }
         assertEquals("one answer per request", requests.size, answers.size)
         return answers
     }
@@ -198,16 +198,40 @@ class HnsPostBetaWave5Test {
     // ------------------------------------------------------------------ Psywave
 
     @Test
-    fun `Psywave lists its 101 equally likely values`() {
+    fun `Psywave lists its 101 rolls`() {
         for (level in listOf(1, 50, 77, 100))
             assertEquals("L$level", (50..150).map { maxOf(1, level * it / 100) }, damage(build("Psywave", attackerLevel = level)))
         val response = shown(build("Psywave"))
         assertEquals("the app keeps every roll", (50..150).map { 50 * it / 100 }, response.range)
         assertEquals(25 to 75, response.minDamage to response.maxDamage)
         assertEquals(200, response.defenderMaxHP)
-        assertEquals("Damage Rolls (101): 25–75, equally likely (every 10th: 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75)",
+        assertEquals("Damage Rolls (101): 25–75 (every 10th: 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75)",
             CalcResultPresentation.rollSummary(response))
-        assertEquals(0, damage(build("Psywave", d = observation(false, types = listOf("Dark")))).last())
+        val immune = shown(build("Psywave", d = observation(false, types = listOf("Dark"))))
+        assertEquals("immunity keeps the roll count", List(101) { 0 }, immune.range)
+        assertEquals("Damage Rolls (101): 0 (immune)", CalcResultPresentation.rollSummary(immune))
+    }
+
+    /** The rebuilt maximum here is 154, below the 200 HP the target really has. */
+    @Test
+    fun `fixed damage without an observed maximum HP shows no percentage`() {
+        for ((move, damage) in listOf("Psywave" to "25-75", "Seismic Toss" to "50-50")) {
+            val known = shown(build(move))
+            assertEquals("Defender Max HP: 200 HP", CalcResultPresentation.defenderMaxHpLine(known))
+            assertTrue(known.desc, known.desc.endsWith("%)"))
+            // The boundary drops both HP values when the maximum is unread; the engine must also cope with one.
+            val unread = build(move, d = observation(false) { it.copy(maxHp = 0) })
+            assertFalse(json(unread).getJSONObject("defender").has("hpAtHit"))
+            val currentOnly = json(build(move)).apply { getJSONObject("defender").remove("maxHpAtHit") }
+            assertEquals(200, currentOnly.getJSONObject("defender").getInt("hpAtHit"))
+            val request = ready(unread).request
+            for (response in listOf(shown(unread), parseCalcResponseJson(request, engine(listOf(currentOnly)).single().toString()))) {
+                assertTrue(response.error, response.success)
+                assertEquals(move, known.range, response.range)
+                assertTrue(response.desc, response.desc.endsWith(": $damage"))
+                assertEquals("Defender Max HP: not read", CalcResultPresentation.defenderMaxHpLine(response))
+            }
+        }
     }
 
     @Test
@@ -218,6 +242,9 @@ class HnsPostBetaWave5Test {
         val kick = shown(build("Double Kick"))
         assertTrue(kick.range.isEmpty())
         assertTrue(CalcResultPresentation.rollSummary(kick).startsWith("First-strike rolls (16): ["))
+        val zeroes = DamageCalculationResponse(success = true, range = List(16) { 0 })
+        assertEquals("a zero is not always an immunity", "Damage Rolls (16): 0", CalcResultPresentation.rollSummary(zeroes))
+        assertEquals("Damage Rolls (16): 0 (immune)", CalcResultPresentation.rollSummary(zeroes.copy(effectiveness = 0.0)))
         // The generic engine answers a fixed-damage move with one value, and may nest one list per hit.
         val vanilla = DamageCalculationRequest(attacker = CalcPokemonInput("Gengar"), defender = CalcPokemonInput("Snorlax"),
             move = CalcMoveInput("Night Shade"))

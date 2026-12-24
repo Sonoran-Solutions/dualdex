@@ -2022,17 +2022,17 @@ function calculateHnsDamage(gen, attacker, defender, move, field, input) {
 
   for (const failure of ohkoFailures) addImmunity(...failure);
 
-  // Fixed damage is compared with the live maximum HP when it was observed; the reconstructed one ignores
-  // the target's real IVs and EVs.
-  const liveMaxHP = input.defender?.maxHpAtHit;
-  const fixedMaxHP = (fixedDamageFamily || endeavorFamily) && liveMaxHP !== undefined && liveMaxHP !== null;
-  if (fixedMaxHP && (!Number.isInteger(liveMaxHP) || liveMaxHP < 1 || liveMaxHP > 65535 ||
-      input.defender.hpAtHit > liveMaxHP))
+  // Exact fixed damage is only compared with the observed maximum HP. The reconstructed one ignores the
+  // target's real IVs and EVs and can be below its current HP, so an unread maximum is reported as null.
+  const exactDamageFamily = fixedDamageFamily || endeavorFamily;
+  const liveMaxHP = input.defender?.maxHpAtHit ?? null;
+  if (exactDamageFamily && liveMaxHP !== null && (!Number.isInteger(liveMaxHP) || liveMaxHP < 1 ||
+      liveMaxHP > 65535 || input.defender.hpAtHit > liveMaxHP))
     throw new Error('H&S live defender maximum HP is invalid');
-  const maxHP = fixedMaxHP ? liveMaxHP : defender.maxHP();
+  const maxHP = exactDamageFamily ? liveMaxHP : defender.maxHP();
 
   if (move.category === 'Status' || move.bp === 0 || typeEffectiveness === 0) {
-    const zeroRolls = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    const zeroRolls = Array(fixedDamageRolls ? fixedDamageRolls.length : 16).fill(0);
     const descStr = attacker.name + ' ' + move.name + ' vs. ' + defender.name + ': 0-0 (0 - 0%)';
     return {
       success: true,
@@ -2068,12 +2068,13 @@ function calculateHnsDamage(gen, attacker, defender, move, field, input) {
     };
   }
 
-  if (fixedDamageFamily || endeavorFamily) {
+  if (exactDamageFamily) {
     const fixedRolls = fixedDamageRolls || Array(16).fill(fixedDamageValue);
     const fixedMax = fixedRolls[fixedRolls.length - 1];
     const pct = value => ((value / maxHP) * 100).toFixed(1);
     const descStr = attacker.name + ' ' + move.name + ' vs. ' + defender.name + ': ' +
-      fixedDamageValue + '-' + fixedMax + ' (' + pct(fixedDamageValue) + ' - ' + pct(fixedMax) + '%)';
+      fixedDamageValue + '-' + fixedMax +
+      (maxHP === null ? '' : ' (' + pct(fixedDamageValue) + ' - ' + pct(fixedMax) + '%)');
     return {
       success: true,
       damage: fixedRolls,

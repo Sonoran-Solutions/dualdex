@@ -68,10 +68,26 @@ class PredictiveBackSheetControllerTest {
             // Only that gesture is consumed; the next plain Back acts.
             assertTrue(name, controller.commit(action))
         }
-        // Closed and reopened: the gesture stays spent.
+        // Closed and reopened with an intervening progress callback: the gesture stays spent.
         controller.start(back(), 0f)
         controller.update(back(sheet = false), 0.4f)
         assertFalse(controller.commit(back()))
+
+        // Closed and reopened WITHOUT an intervening progress callback: onSheetClosed invalidates
+        // the preview while preserving targetedSheet until commit so the reopened sheet stays open.
+        controller.start(back(), 0.2f)
+        assertTrue(controller.isPreviewing)
+        assertTrue(controller.onSheetClosed())
+        assertFalse(controller.isPreviewing)
+        assertFalse(controller.onSheetClosed())
+        assertNull(controller.update(back(), 0.6f))
+        assertFalse(controller.commit(back()))
+        // Next plain Back or fresh gesture works normally once the stale gesture has completed.
+        assertTrue(controller.commit(back()))
+        assertEquals(0.25f, controller.start(back(), 0.25f)!!, 0f)
+        assertTrue(controller.commit(back()))
+        // Closing after an already-committed gesture reports no active preview to cancel.
+        assertFalse(controller.onSheetClosed())
     }
 
     @Test fun ordinaryBackAndIntactGesturesCommit() {

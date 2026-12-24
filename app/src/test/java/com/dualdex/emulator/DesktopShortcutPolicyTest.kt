@@ -110,10 +110,15 @@ class DesktopShortcutPolicyTest {
         for (mayLoadNow in listOf(false, true)) {
             assertNotNull("mayLoadNow=$mayLoadNow", QuickStateShortcut.refusal(refused, mayLoadNow))
         }
-        // An accepted load still obeys a policy that turned Hardcore since; saving is always allowed.
-        assertNotNull(QuickStateShortcut.refusal(DesktopShortcut.QUICK_LOAD, mayLoadState = false))
-        assertNull(QuickStateShortcut.refusal(DesktopShortcut.QUICK_LOAD, mayLoadState = true))
-        assertNull(QuickStateShortcut.refusal(DesktopShortcut.QUICK_SAVE, mayLoadState = false))
+        // Terminal refusal and quick save do not re-read live Hardcore policy.
+        var policyReads = 0
+        assertNotNull(QuickStateShortcut.refusal(refused) { policyReads++; true })
+        assertNull(QuickStateShortcut.refusal(DesktopShortcut.QUICK_SAVE) { policyReads++; false })
+        assertEquals(0, policyReads)
+        // An accepted load still obeys a live policy check.
+        assertNotNull(QuickStateShortcut.refusal(DesktopShortcut.QUICK_LOAD) { policyReads++; false })
+        assertNull(QuickStateShortcut.refusal(DesktopShortcut.QUICK_LOAD) { policyReads++; true })
+        assertEquals(2, policyReads)
     }
 
     @Test fun tabCyclingNeedsAVisibleCompanion() {

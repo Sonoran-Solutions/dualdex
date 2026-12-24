@@ -257,9 +257,16 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
     }
 
     private fun quickStateShortcut(request: DesktopShortcut) {
+        if (request == DesktopShortcut.QUICK_LOAD_REFUSED) {
+            QuickStateShortcut.refusal(request, mayLoadState = false)?.let {
+                Toast.makeText(this, it, Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
         val identity = viewModel.activeRomIdentity.value?.takeIf { it.isValid } ?: return
-        val mayLoad = LibretroCoreCoordinator.defaultInstance.raHardcorePolicy.mayLoadSaveState
-        QuickStateShortcut.refusal(request, mayLoad)?.let {
+        QuickStateShortcut.refusal(request) {
+            LibretroCoreCoordinator.defaultInstance.raHardcorePolicy.mayLoadSaveState
+        }?.let {
             Toast.makeText(this, it, Toast.LENGTH_SHORT).show()
             return
         }
@@ -628,7 +635,12 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         inputRouter.swallowUntilUp(event.deviceId, event.keyCode)
         when (shortcut) {
             DesktopShortcut.TOGGLE_COMPANION -> toggleOrFocusCompanion()
-            DesktopShortcut.QUICK_SAVE, DesktopShortcut.QUICK_LOAD, DesktopShortcut.QUICK_LOAD_REFUSED ->
+            DesktopShortcut.QUICK_LOAD_REFUSED -> {
+                QuickStateShortcut.refusal(shortcut, mayLoadState = false)?.let {
+                    Toast.makeText(this, it, Toast.LENGTH_SHORT).show()
+                }
+            }
+            DesktopShortcut.QUICK_SAVE, DesktopShortcut.QUICK_LOAD ->
                 quickStateShortcut(shortcut)
             DesktopShortcut.NEXT_TAB -> cycleCompanionTab(1)
             DesktopShortcut.PREVIOUS_TAB -> cycleCompanionTab(-1)
@@ -810,6 +822,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         val open = requestOpen && layout.companionHostMode.isModal
         val toggled = open != root.sheetOpen
         if (toggled && open) releaseAllEmulationInputs()
+        if (toggled && !open && sheetBackPreview.onSheetClosed()) showSheetBackPreview(null)
         root.applyLayout(layout, open, input)
         currentCompanionScreenView?.setChromeDensity(layout.chromeDensity)
         root.setBattlePulse(session.battleAutoOpenCoordinator.currentPulseActive(layout.companionHostMode, open))

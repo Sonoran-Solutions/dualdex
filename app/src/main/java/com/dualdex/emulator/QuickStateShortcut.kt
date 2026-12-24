@@ -6,14 +6,17 @@ import com.dualdex.emulator.storage.UserFacingErrorMapper
 object QuickStateShortcut {
     /**
      * The Hardcore refusal to show instead of running [request], or null to go ahead.
-     * [DesktopShortcut.QUICK_LOAD_REFUSED] stays refused even if Hardcore has been turned off since.
+     * [DesktopShortcut.QUICK_LOAD_REFUSED] stays refused without consulting [mayLoadState].
      */
-    fun refusal(request: DesktopShortcut, mayLoadState: Boolean): String? {
+    fun refusal(request: DesktopShortcut, mayLoadState: () -> Boolean): String? {
         val refused = request == DesktopShortcut.QUICK_LOAD_REFUSED ||
-            (request == DesktopShortcut.QUICK_LOAD && !mayLoadState)
+            (request == DesktopShortcut.QUICK_LOAD && !mayLoadState())
         return if (refused) UserFacingErrorMapper.invalidOrIncompatibleSaveState("Quick Save", hardcoreBlocked = true)
         else null
     }
+
+    fun refusal(request: DesktopShortcut, mayLoadState: Boolean): String? =
+        refusal(request) { mayLoadState }
 
     /**
      * Returns the message to show, or null when the issuing session no longer owns the core. The ROM

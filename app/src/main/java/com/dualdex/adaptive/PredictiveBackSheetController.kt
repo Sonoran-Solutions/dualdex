@@ -39,6 +39,18 @@ class PredictiveBackSheetController {
         return allowed
     }
 
+    /**
+     * The modal sheet closed while a gesture may have been targeting it. Stops any active preview
+     * while preserving [targetedSheet] until [commit] or [end], so closing and reopening the sheet
+     * without an intervening progress callback cannot let the original gesture dismiss the new sheet.
+     * Returns true when an active preview was invalidated.
+     */
+    fun onSheetClosed(): Boolean {
+        val wasPreviewing = isPreviewing
+        isPreviewing = false
+        return wasPreviewing
+    }
+
     /** The gesture was cancelled or committed. */
     fun end() {
         isPreviewing = false

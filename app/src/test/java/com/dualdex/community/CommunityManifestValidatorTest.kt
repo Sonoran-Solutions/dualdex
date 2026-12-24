@@ -7,6 +7,8 @@ import com.dualdex.community.CommunityManifestFixtures.manifest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.text.Normalizer
+import java.util.Locale
 
 class CommunityManifestValidatorTest {
 
@@ -33,6 +35,20 @@ class CommunityManifestValidatorTest {
         is String -> node.toCharArray().joinToString("", "\"", "\"") { "\\u%04x".format(it.code) }
         StrictJson.NotAnInteger -> "5.5"
         else -> node.toString()
+    }
+
+    /** The JDK's own country list, so a missing country does not depend on someone thinking of it. */
+    @Test
+    fun everyIsoCountryNameIsGeographic() {
+        val names = listOf("en", "es", "fr", "de", "it", "pt", "nl").flatMap { language ->
+            Locale.getISOCountries().flatMap { country ->
+                // "Myanmar (Burma)" is two names.
+                Locale(language, country).getDisplayCountry(Locale(language)).split(" (", ")")
+            }
+        }.map { Normalizer.normalize(it, Normalizer.Form.NFKD).replace(Regex("\\p{M}"), "").replace('\u2019', '\'') }
+            .filter { Regex("[A-Za-z0-9 &'._-]{4,32}").matches(it) } // Only what a keyword may contain.
+        assertTrue("${names.size}", names.size > 240 * 7)
+        assertEquals(emptyList<String>(), names.filterNot { CommunityTextPolicy.isGeographicKeyword(it) })
     }
 
     @Test

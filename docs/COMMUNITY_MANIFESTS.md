@@ -79,7 +79,7 @@ Text may use Latin, Greek, Cyrillic, Hebrew, Arabic, Devanagari, Thai, Japanese,
 ### Detection
 
 - **`sha256`** (up to 16) is the most reliable rule: the lowercase SHA-256 of the exact ROM. Hashes owned by a built-in profile are rejected.
-- **`headerKeywords`** (up to 8) match the original file name, without its extension, and, on GBA, the ROM header title. Renaming a game in the library does not change the match, and when a storage app does not report the file name only the header is compared. Each needs 4–32 characters and must be specific to the hack. Game codes, built-in profile names, and anything made only of official game names, regions, languages, revisions, edition words, dump tags or file formats (`Pokemon USA`, `North America`, `Deutsch`, `Rev 1`, `No-Intro`, `USA.gba`) are rejected.
+- **`headerKeywords`** (up to 8) match the original file name, without its extension, and, on GBA, the ROM header title. Renaming a game in the library does not change the match, and when a storage app does not report the file name only the header is compared. Each needs 4–32 characters and must be specific to the hack. Game codes, built-in profile names, and anything made only of official game names, countries, regions, languages, revisions, edition words, dump tags or file formats (`Pokemon USA`, `North America`, `El Salvador`, `Deutsch`, `Rev 1`, `No-Intro`, `USA.gba`) are rejected.
 - **`romCode`** (GBA only) narrows the keyword match to one game code. Used alone it must be a code of your own: retail codes such as `BPEE` or `BPRE` are shared by every hack of that game, so they also need a `sha256` or a keyword.
 
 ## Check a manifest before publishing
@@ -102,4 +102,4 @@ It applies the same rules as the app and prints each problem with its error code
 
 ## Maintaining the validators
 
-`CommunityManifestValidator.kt` (with `CommunityTextPolicy.kt`) and `validate_community_manifest.py` implement the same rules. Both are tested against [`manifest_vectors.json`](../app/src/test/resources/community/manifest_vectors.json), so add a vector with every rule change. The character, look-alike and generic-word tables in `CommunityTextPolicy.kt` have identical copies in the Python script, and its tests compare them.
+`CommunityManifestValidator.kt` (with `CommunityTextPolicy.kt`) and `validate_community_manifest.py` implement the same rules. Both are tested against [`manifest_vectors.json`](../app/src/test/resources/community/manifest_vectors.json), so add a vector with every rule change. The character, look-alike, generic-word and geographic-name tables in `CommunityTextPolicy.kt` have identical copies in the Python script, and its tests compare them.

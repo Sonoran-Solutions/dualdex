@@ -64,6 +64,8 @@ UNSUPPORTED_PROFILE_ID = "unsupported_rom"
 # RomHackDetector.kt: extensions dropped before matching, and the shortest run-together match.
 ROM_NAME_EXTENSIONS = {"gba", "agb", "bin", "gb", "sgb", "gbc", "nds", "zip", "7z", "rar", "gz"}
 MIN_SUBSTRING_KEYWORD = 6
+# The shortest cut-off word recognized next to a geographic name.
+MIN_CUT_WORD = 4
 
 DEFAULT_PROFILES_DIR = Path(__file__).resolve().parents[2] / "app/src/main/assets/profiles"
 
@@ -87,7 +89,7 @@ class BuiltIn(NamedTuple):
     sha256: tuple[str, ...]
 
 
-# The next six tables are identical copies of those in CommunityTextPolicy.kt. They are written out
+# The next eight tables are identical copies of those in CommunityTextPolicy.kt. They are written out
 # because the Unicode version differs between Python, the JDK and Android releases.
 
 # Accepted code point ranges. Controls, formatting, fillers, joiners, variation selectors, private
@@ -156,6 +158,235 @@ GENERIC_WORDS = """
     argentina chile colombia peru mandarin cantonese hindi thai pal ntsc ntscu ntscj
 """
 
+# Comma-separated countries, territories and world regions: every ISO 3166-1 entry, with the names used in
+# English, Spanish, French, German, Italian, Portuguese and Dutch, and common names in local languages.
+GEOGRAPHIC_NAMES = """
+    abkhazia, aegypten, aequatorialguinea, aethiopien, afeganistao, afganistan, afghanistan, africa,
+    africa centrale, africa del nord, africa del sud, africa do norte, africa do sul, africa meridional,
+    africa occidental, africa occidentale, africa ocidental, africa oriental, africa orientale, africa
+    septentrional, africa subsaariana, africa subsahariana, afrika, afrique, afrique australe, afrique
+    centrale, afrique de l est, afrique de l ouest, afrique du nord, afrique du sud, afrique
+    occidentale, afrique orientale, afrique septentrionale, afrique subsaharienne, agypten, al iraq, al
+    jazair, al maghrib, aland, aland islands, alandinseln, albania, albanie, albanien, alemanha,
+    alemania, algeria, algerie, algerien, algerije, allemagne, altre isole americane del pacifico,
+    america centrale, america del nord, america del norte, america del sud, america do norte, america do
+    sul, america latina, america setentrional, american samoa, americas, americhe, amerika, amerikaans
+    samoa, amerikaanse maagdeneilanden, amerikanisch samoa, amerikanische jungferninseln, amerikanische
+    uberseeinseln, amerikanische ueberseeinseln, amerique, amerique centrale, amerique du nord, amerique
+    du sud, amerique latine, amerique septentrionale, ameriques, andorra, andorre, angleterre, angola,
+    anguila, anguilla, antarctica, antarctique, antarktis, antartida, antartide, antigua, antigua and
+    barbuda, antigua e barbuda, antigua et barbuda, antigua und barbuda, antigua y barbuda, antilles,
+    aomen, aotearoa, apac, aquatorialguinea, arab, arabia, arabia saudi, arabia saudita, arabie
+    saoudite, argelia, argentina, argentine, argentinie, argentinien, armenia, armenie, armenien, aruba,
+    ascension island, aserbaidschan, asia, asia centrale, asia del sud, asia meridional, asia
+    occidental, asia occidentale, asia ocidental, asia oriental, asia orientale, asia pacific, asie,
+    asie centrale, asie de l est, asie de l ouest, asie du sud, asie du sud est, asien, athiopien,
+    australasia, australasie, australasien, australazie, australia, australie, australien, austria,
+    autriche, azerbaidjan, azerbaigian, azerbaijan, azerbaijao, azerbaiyan, azerbaycan, azerbeidzjan,
+    azie, azores, bahamas, bahrain, bahrein, balcanes, balcani, balcas, balgariya, balkan, balkans,
+    baltic, baltic states, baltics, banglades, bangladesch, bangladesh, barbade, barbados, barbuda,
+    barein, belarus, belgica, belgie, belgien, belgio, belgique, belgium, belice, belize, benelux,
+    benin, bermuda, bermudas, bermudes, bharat, bhoutan, bhutan, bielarus, bielorrusia, bielorrussia,
+    bielorusia, bielorussia, bielorussie, birma, birmania, birmanie, bissau, bolivarian, bolivia,
+    bolivia plurinational state of, bolivie, bolivien, bonaire, bonaire sint eustatius and saba, bosna,
+    bosna i hercegovina, bosnia, bosnia and herzegovina, bosnia e herzegovina, bosnia ed erzegovina,
+    bosnia y herzegovina, bosnie en herzegovina, bosnie herzegovine, bosnien und herzegowina, botsuana,
+    botswana, bouvet island, bouveteiland, bouvetinsel, brasil, brasile, brasilien, brazil, brazilie,
+    bresil, britische jungferninseln, british indian ocean territory, british isles, british virgin
+    islands, brits indische oceaanterritorium, britse maagdeneilanden, brunei, brunei darussalam,
+    bulgaria, bulgarie, bulgarien, bulgarije, bulgariya, bundesrepublik, bundesrepublik deutschland,
+    burkina faso, burma, burquina faso, burundi, butan, butao, cabo verde, caicos islands, camaroes,
+    cambodge, cambodia, cambodja, cambogia, camboja, camboya, cameroon, cameroun, camerun, canada,
+    canary islands, cap vert, cape verde, capo verde, caraibes, caraibi, caraibi olandesi, caribbean,
+    caribbean netherlands, caribe, caribe neerlandes, caribisch gebied, caribisch nederland, catar,
+    caucasus, cayman islands, cazaquistao, cechia, centraal afrika, centraal afrikaanse republiek,
+    centraal azie, central african republic, central america, central asia, central europe,
+    centroamerica, cercano oriente, ceska republika, cesko, ceylon, chad, chade, channel islands,
+    chequia, chile, chili, china, chine, chipre, choson, christmas island, christmaseiland, chypre,
+    ciad, cidade do vaticano, cile, cina, cipro, citta del vaticano, ciudad del vaticano, cocos, cocos
+    keeling islands, cocoseilanden, colombia, colombie, comoras, comore, comoren, comores, comoros,
+    confederation, congo, congo brazzaville, congo kinshasa, congo the democratic republic of the, cook
+    islands, cookeilanden, cookinseln, corea, corea del nord, corea del norte, corea del sud, corea del
+    sur, coree, coree du nord, coree du sud, coreia, coreia do norte, coreia do sul, costa d avorio,
+    costa de marfil, costa do marfim, costa rica, cote d ivoire, crna gora, croacia, croatia, croatie,
+    croazia, cuba, curacao, curazao, cymru, cyprus, czech republic, czechia, czechoslovakia, dach,
+    daehan, daehan minguk, daenemark, dahomey, danemark, danimarca, danmark, denemarken, denmark,
+    dinamarca, djibouti, djibuti, dominica, dominicaanse republiek, dominican republic, dominikanische
+    republik, dominique, dprk, dr congo, dschibuti, duitsland, east africa, east asia, east germany,
+    east timor, eastern africa, eastern asia, eastern europe, eastern republic of uruguay, ecosse,
+    ecuador, ee uu, eesti, egipto, egito, egitto, egypt, egypte, eire, el salvador, elfenbeinkueste,
+    elfenbeinkuste, ellada, emea, emirados arabes unidos, emirate, emirates, emirati arabi uniti,
+    emiratos arabes, emiratos arabes unidos, emirats arabes unis, engeland, england, equador, equateur,
+    equatoriaal guinea, equatorial guinea, eritrea, eritreia, erythree, escandinavia, escocia,
+    eslovaquia, eslovenia, espagne, espanha, espanya, essuatini, estados, estados unidos, estados unidos
+    da america, estados unidos de america, estland, estonia, estonie, estremo oriente, esuatini,
+    eswatini, etat de la cite du vatican, etats unis, etats unis d amerique, ethiopia, ethiopie,
+    etiopia, eu, eua, eurasia, europa, europa meridional, europa meridionale, europa occidental, europa
+    occidentale, europa ocidental, europa oriental, europa orientale, europa septentrional, europa
+    setentrional, europa settentrionale, europaeische union, europaische union, europe, europe de l est,
+    europe de l ouest, europe du nord, europe du sud, european union, europese unie, extreme orient,
+    extremo oriente, faeroe islands, faeroeer, faeroer, falkland islands, falkland islands malvinas,
+    falklandeilanden, falklandinseln, falklands, far east, faroe islands, faroer, faroes, federal
+    democratic republic of nepal, federal republic of germany, federal republic of nigeria, federal
+    republic of somalia, federated states, federative republic of brazil, ferner osten, fidji, fidschi,
+    figi, fiji, filipijnen, filipinas, filippine, finland, finlande, finlandia, finnland, fiyi, foroyar,
+    franca, france, francia, frankreich, frankrijk, frans guyana, frans polynesie, franzoesisch guayana,
+    franzoesisch polynesien, franzosisch guayana, franzosisch polynesien, french guiana, french
+    polynesia, french southern territories, futuna, gabao, gabon, gabonese republic, gabun, gales,
+    gambia, gambie, gana, georgia, georgia del sud e sandwich australi, georgie, georgien, germania,
+    germany, ghana, giamaica, giappone, gibilterra, gibraltar, gibuti, giordania, gra bretanha, gran
+    bretagna, gran bretana, granada, grand duchy, grande bretagne, great britain, grece, grecia, greece,
+    greenland, grenada, grenade, grenadines, griechenland, griekenland, groenland, groenlandia,
+    gronland, groot brittannie, grossbritannien, guadalupa, guadalupe, guadeloupe, guam, guatemala,
+    guayana francesa, guernesey, guernsey, guiana, guiana francesa, guine, guine equatorial, guinea,
+    guinea bisau, guinea bissau, guinea ecuatorial, guinea equatoriale, guinee, guinee equatoriale,
+    guyana, guyana francese, guyane francaise, haiti, hanguk, hashemite, hayastan, heard and mcdonald
+    islands, heard en mcdonaldeilanden, heard island and mcdonald islands, heard und mcdonaldinseln,
+    hellas, hellenic, helvetia, herzegovina, hindustan, hispanoamerica, holanda, holland, hollande, holy
+    see, holy see vatican city state, honduras, hong kong, hong kong rae da china, hong kong sar china,
+    hongarije, hongkong sar van china, hongrie, horn of africa, hrvatska, hungary, hungria, iberia,
+    iberian, iberian peninsula, iberoamerica, iceland, iemen, ierland, ijsland, ile bouvet, ile
+    christmas, ile de man, ile norfolk, iles aland, iles caimans, iles cocos, iles cook, iles feroe,
+    iles heard et macdonald, iles malouines, iles mariannes du nord, iles marshall, iles pitcairn, iles
+    salomon, iles turques et caiques, iles vierges britanniques, iles vierges des etats unis, ilha
+    bouvet, ilha christmas, ilha de man, ilha norfolk, ilhas aland, ilhas cayman, ilhas cocos, ilhas
+    cook, ilhas faroe, ilhas georgia do sul e sandwich do sul, ilhas heard e mcdonald, ilhas malvinas,
+    ilhas marianas do norte, ilhas marshall, ilhas menores distantes dos eua, ilhas pitcairn, ilhas
+    salomao, ilhas turcas e caicos, ilhas virgens americanas, ilhas virgens britanicas, independent
+    state of papua new guinea, independent state of samoa, india, indien, indochina, indonesia,
+    indonesie, indonesien, inghilterra, inglaterra, irak, iran, iran islamic republic of, iraq, iraque,
+    ireland, irland, irlanda, irlanda del nord, irlanda del norte, irlanda do norte, irlande, irlande du
+    nord, isla bouvet, isla de man, isla de navidad, isla norfolk, islamic, islamic republic, island,
+    islanda, islande, islandia, islas aland, islas caiman, islas cocos, islas cook, islas feroe, islas
+    heard y mcdonald, islas malvinas, islas marianas del norte, islas marshall, islas menores alejadas
+    de ee uu, islas pitcairn, islas salomon, islas turcas y caicos, islas virgenes britanicas, islas
+    virgenes de ee uu, isle of man, isola bouvet, isola christmas, isola di man, isola norfolk, isole
+    aland, isole cayman, isole cocos, isole cook, isole faer oer, isole falkland, isole heard e
+    mcdonald, isole marianne settentrionali, isole marshall, isole pitcairn, isole salomone, isole turks
+    e caicos, isole vergini americane, isole vergini britanniche, israel, israele, italia, italie,
+    italien, italy, ivoorkust, ivory coast, jamaica, jamaika, jamaique, jan mayen, japan, japao, japon,
+    jemen, jersey, jordan, jordania, jordanie, jordanien, joseon, kaaimaneilanden, kaapverdie,
+    kaimaninseln, kalaallit nunaat, kambodscha, kameroen, kamerun, kampuchea, kanada, kap verde,
+    karibik, karibische niederlande, kasachstan, katar, kazachstan, kazajistan, kazakhstan, kazakistan,
+    keeling, kenia, kenya, kibris, kirghizistan, kirghizstan, kirgisistan, kirgizie, kirguistan,
+    kiribati, koenigreich, koeweit, kokosinseln, kolumbien, komoren, kongo brazzaville, kongo kinshasa,
+    konigreich, koninkrijk, korea, korea democratic people s republic of, korea republic of, kosova,
+    kosove, kosovo, koweit, kroatie, kroatien, kuba, kuwait, kyrgyz republic, kyrgyzstan, lao people s
+    democratic republic, laos, latam, lateinamerika, latijns amerika, latin america, latinoamerica,
+    latvia, latvija, lebanese republic, lebanon, lejano oriente, lesotho, lesoto, letland, letonia,
+    lettland, lettonia, lettonie, letzebuerg, levant, liban, libano, libanon, liberia, libia, libie,
+    libya, libye, libyen, liechtenstein, lietuva, litauen, lithuania, litouwen, lituania, lituanie,
+    lubnan, lussemburgo, luxembourg, luxemburg, luxemburgo, macao, macao sar china, macau, macau rae da
+    china, macau sar van china, macedoine du nord, macedonia, macedonia del nord, macedonia del norte,
+    macedonia do norte, madagascar, madagaskar, madeira, maghreb, maghrib, magyarorszag, makedonija,
+    malaisie, malasia, malaui, malawi, malaysia, maldivas, maldive, maldiven, maldives, malediven,
+    maleisie, mali, malta, malte, maroc, marocco, marokko, marrocos, marruecos, marshall islands,
+    marshalleilanden, marshallinseln, martinica, martinique, mauretanien, maurice, mauricia, mauricio,
+    mauritania, mauritanie, mauritius, mayotte, mazedonien, medio oriente, mejico, melanesia, melanesie,
+    melanesien, mena, messico, mexico, mexiko, mexique, mianmar, micronesia, micronesia federated states
+    of, micronesian region, micronesie, micronesische regio, midden amerika, midden oosten, middle
+    africa, middle east, middle eastern, mikronesien, mikronesisches inselgebiet, minor outlying
+    islands, miquelon, misr, mittelamerika, mittlerer osten, mocambique, moldavia, moldavie, moldawien,
+    moldova, moldova republic of, monaco, monde, mondo, mongolei, mongolia, mongolie, montenegro,
+    montserrat, morocco, mosambik, moyen orient, mozambico, mozambique, muang thai, mundo, myanmar,
+    nabije oosten, naher osten, namibia, namibie, nauru, near east, nederland, nepal, netherlands,
+    netherlands antilles, neukaledonien, neuseeland, nevis, new caledonia, new zealand, nicaragua,
+    niederlande, nieuw caledonie, nieuwzeeland, niger, nigeria, nihon, nippon, nippon koku, niue,
+    noerdliche marianen, noerdliches amerika, noord afrika, noord amerika, noord europa, noord ierland,
+    noord macedonie, noordelijk amerika, noordelijke marianen, noordkorea, noorwegen, nord america,
+    nordafrica, nordafrika, nordamerika, nordeuropa, nordic, nordic countries, nordics, nordirland,
+    nordkorea, nordliche marianen, nordliches amerika, nordmazedonien, noreg, norfolk, norfolk island,
+    norfolkinsel, norge, norteamerica, north africa, north america, north asia, north korea, north
+    macedonia, northeast asia, northern africa, northern america, northern asia, northern cyprus,
+    northern europe, northern ireland, northern mariana islands, noruega, norvege, norvegia, norway,
+    norwegen, nouvelle caledonie, nouvelle zelande, nova caledonia, nova zelandia, ntsc, nueva
+    caledonia, nueva zelanda, nueva zelandia, nuova caledonia, nuova zelanda, oceania, oceanie, oeganda,
+    oekraine, oesterreich, oezbekistan, olanda, oman, oost afrika, oost azie, oost europa, oost timor,
+    oostenrijk, oriente medio, oriente proximo, ostafrika, ostasien, osterreich, osteuropa, osttimor,
+    ouganda, ouzbekistan, ozbekiston, ozeanien, paesi bassi, paises baixos, paises baixos caribenhos,
+    paises bajos, pakistan, pal, palaos, palastinensische autonomiegebiete, palau, palestijnse gebieden,
+    palestine, palestine state of, palestinian territories, panama, papoea nieuw guinea, papouasie
+    nouvelle guinee, papua, papua neuguinea, papua new guinea, papua nova guine, papua nueva guinea,
+    papua nuova guinea, paquistao, paraguai, paraguay, partie neerlandaise, pays bas, pays bas
+    caribeens, pays de galles, peninsula iberica, perou, persia, peru, philippinen, philippines,
+    pilipinas, pitcairn, pitcairn islands, pitcairneilanden, pitcairninseln, plurinational, poland,
+    polen, polinesia, polinesia francesa, polinesia francese, pologne, polonia, polska, polynesia,
+    polynesie, polynesie francaise, polynesien, portogallo, portorico, portugal, principality, principe,
+    proche orient, puerto rico, qatar, qazaqstan, quenia, quirguistao, quiribati, r a s chinoise de hong
+    kong, r a s chinoise de macao, rae de hong kong, rae de macao, ras di hong kong, ras di macao,
+    regiao da micronesia, region micronesienne, regione micronesiana, regno, regno unito, reino, reino
+    unido, repubblica, repubblica ceca, repubblica centrafricana, repubblica dominicana, republica,
+    republica centroafricana, republica checa, republica democratica del congo, republica do congo,
+    republica dominicana, republica tcheca, republiek, republik, republik moldau, republique, republique
+    centrafricaine, republique dominicaine, republique tcheque, reuniao, reunion, rhodesia, riunione,
+    roemenie, romania, romenia, rossija, rossiya, roumanie, royaume, royaume uni, ruanda, rumaenien,
+    rumania, rumanien, rusia, rusland, russia, russian federation, russie, russland, rwanda, rwandese
+    republic, saara ocidental, saba, sahara occidental, sahara occidentale, sahel, saint barthelemy,
+    saint christophe et nieves, saint helena, saint kitts, saint kitts and nevis, saint kitts e nevis,
+    saint kitts und nevis, saint lucia, saint marin, saint martin, saint martin french part, saint
+    pierre and miquelon, saint pierre e miquelon, saint pierre en miquelon, saint pierre et miquelon,
+    saint pierre und miquelon, saint vincent, saint vincent and grenadines, saint vincent and the
+    grenadines, saint vincent e grenadine, saint vincent et les grenadines, saint vincent und die
+    grenadinen, sainte helene, sainte lucie, sakartvelo, salomonen, salomonseilanden, salvador, sambia,
+    samoa, samoa americana, samoa americane, san bartolome, san cristobal y nieves, san marino, san
+    martin, san pedro y miquelon, san vicente y las granadinas, sant elena, santa elena, santa helena,
+    santa lucia, santo tome y principe, sao bartolomeu, sao cristovao e nevis, sao martinho, sao pedro e
+    miquelao, sao tome, sao tome and principe, sao tome e principe, sao tome et principe, sao tome und
+    principe, sao vicente e granadinas, saoedi arabie, saudi, saudi arabia, saudiarabien, scandinavia,
+    scandinavie, schotland, schottland, schweden, schweiz, schwiiz, scozia, secam, seicheles, senegal,
+    serbia, serbia and montenegro, serbie, serbien, serra leoa, servia, servie, severna makedonija,
+    seychellen, seychelles, shqiperi, shqiperia, siam, sierra leona, sierra leone, simbabwe, singapore,
+    singapour, singapur, singapura, sint eustatius, sint helena, sint maarten, sint maarten dutch part,
+    siria, skandinavien, slovacchia, slovak republic, slovakia, slovaquie, slovenia, slovenie,
+    slovenija, slovensko, slowakei, slowakije, slowenien, socialist republic, soedan, solomon islands,
+    somalia, somalie, somaliland, sonderverwaltungsregion hongkong, sonderverwaltungsregion macau,
+    soudan, soudan du sud, south africa, south america, south asia, south korea, south ossetia, south
+    sudan, southeast asia, southeastern europe, southern africa, southern asia, southern europe, soviet
+    union, spagna, spain, spanien, spanje, spitsbergen en jan mayen, spitzbergen und jan mayen, srbija,
+    sri lanka, st barthelemy, st christophe et nieves, st helena, st kitts, st kitts and nevis, st kitts
+    e nevis, st kitts und nevis, st lucia, st marin, st martin, st martin french part, st pierre and
+    miquelon, st pierre e miquelon, st pierre en miquelon, st pierre et miquelon, st pierre und
+    miquelon, st vincent, st vincent and grenadines, st vincent and the grenadines, st vincent e
+    grenadine, st vincent et les grenadines, st vincent und die grenadinen, stati uniti, stati uniti d
+    america, sub saharaans afrika, sub saharan africa, subsahara afrika, sud est asiatico, sudafrica,
+    sudafrika, sudamerica, sudamerika, sudan, sudan del sur, sudao, sudao do sul, sudasien, sudeste
+    asiatico, sudeuropa, sudkorea, sudliches afrika, sudostasien, sudsudan, suecia, suedafrika,
+    suedamerika, suedasien, suede, suedeuropa, suedkorea, suedliches afrika, suedostasien, suedsudan,
+    suica, suid afrika, suisse, suiza, sultanate, suomi, sureste asiatico, surinam, suriname, suriya,
+    svalbard, svalbard and jan mayen, svalbard e jan mayen, svalbard et jan mayen, svalbard y jan mayen,
+    sverige, svezia, svizra, svizzera, swaziland, sweden, swiss confederation, switzerland, syria,
+    syrian arab republic, syrie, syrien, tadjikistan, tadjiquistao, tadschikistan, tadzjikistan,
+    tagikistan, tailandia, taiwan, taiwan province of china, tajikistan, tansania, tanzania, tanzania
+    united republic of, tanzanie, tayikistan, tchad, tchequia, tchequie, terre australi francesi, terres
+    australes francaises, territoires palestiniens, territori palestinesi, territorios australes
+    franceses, territorios franceses do sul, territorios palestinos, thailand, thailande, thailandia,
+    tibet, timor est, timor leste, timor oriental, tobago, togo, togolese republic, tokelau, tonga,
+    transnistria, trinidad, trinidad and tobago, trinidad e tobago, trinidad und tobago, trinidad y
+    tobago, trinite et tobago, tristan da cunha, tschad, tschechien, tschechische republik, tsjaad,
+    tsjechie, tsjechische republiek, tuerkei, tunesie, tunesien, tunez, tunisia, tunisie, turchia,
+    turcomenistao, turkei, turkey, turkije, turkiye, turkiye cumhuriyeti, turkmenistan, turks and
+    caicos, turks and caicos islands, turks en caicoseilanden, turks und caicosinseln, turquia, turquie,
+    tuvalu, u s outlying islands, uae, ucraina, ucrania, uganda, uk, ukraina, ukraine, ukrayina, ungarn,
+    ungheria, uniao europeia, union europea, union europeenne, unione europea, united arab emirates,
+    united kingdom, united states, united states minor outlying islands, upper volta, urdun, uruguai,
+    uruguay, us minor outlying islands, us virgin islands, usa, usbekistan, ussr, uzbekistan,
+    uzbequistao, vanuatu, vaticaanstad, vatican, vatican city, vatikanstadt, venezuela, venezuela
+    bolivarian republic of, vereinigte arabische emirate, vereinigte staaten, vereinigte staaten von
+    amerika, vereinigtes koenigreich, vereinigtes konigreich, verenigd koninkrijk, verenigde arabische
+    emiraten, verenigde staten, verenigde staten van amerika, verre oosten, vicino oriente, viet nam,
+    vietna, vietname, virgin islands, virgin islands british, virgin islands u s, wallis, wallis and
+    futuna, wallis e futuna, wallis et futuna, wallis und futuna, wallis y futuna, weihnachtsinsel,
+    weissrussland, welt, wereld, west africa, west asia, west germany, west indies, westelijke sahara,
+    western africa, western asia, western europe, western sahara, westsahara, wit rusland, world,
+    xianggang, yemen, yibuti, yisrael, yugoslavia, zaire, zambia, zambie, zentralafrika,
+    zentralafrikanische republik, zentralasien, zhongguo, zhonghua, zhonghua minguo, zimbabue, zimbabwe,
+    zuid afrika, zuid amerika, zuid azie, zuid europa, zuid soedan, zuidelijk afrika, zuidkorea,
+    zuidoost azie, zweden, zwitserland, zypern
+"""
+
+# Words that join geographic names. They count only as separate words.
+GEOGRAPHIC_CONNECTORS = "and d da de del der des di die do dos du e ed el en et l la las le les los of the und van y"
+
 
 def _ranges(table: str) -> list[range]:
     bounds = [token.split("-") for token in table.split()]
@@ -167,6 +398,8 @@ _MARKS = _ranges(COMBINING_MARKS)
 _DECORATIVE_MARKS = {int(cp, 16): None for cp in DECORATIVE_MARKS.split()}
 _CIRCLED_MARKS = {chr(int(cp, 16)) for cp in CIRCLED_MARKS.split()}
 _GENERIC_WORDS = tuple(GENERIC_WORDS.split())
+_WHOLE_WORDS = _GENERIC_WORDS + tuple("".join(name.split()) for name in GEOGRAPHIC_NAMES.split(","))
+_GEOGRAPHIC_CONNECTORS = frozenset(GEOGRAPHIC_CONNECTORS.split())
 _CONFUSABLES = {int(cp, 16): group[0] for group in CONFUSABLES.split() for cp in group[2:].split(",")}
 
 
@@ -249,6 +482,38 @@ def is_generic_keyword(plain: str) -> bool:
             if partial and word.startswith(plain[i:]):
                 return True
             if plain.startswith(word, i):
+                reachable[i + len(word)] = True
+    return reachable[-1]
+
+
+def is_geographic_keyword(text: str) -> bool:
+    """True when a keyword is only geographic names, generic words and connectors, such as "Pokemon Emerald Romania".
+
+    Names count only whole, spaced or run together, so "Malice" is not taken for "Mali". Only a generic word of
+    MIN_CUT_WORD letters or more may be cut off at either end, as in "eraldRomania".
+    """
+    words = re.findall("[a-z0-9]+", _fold(text).lower())
+    plain = "".join(words)
+    partial = len(plain) >= MIN_SUBSTRING_KEYWORD
+    connectors = {}
+    start = 0
+    for word in words:
+        if word in _GEOGRAPHIC_CONNECTORS:
+            connectors[start] = len(word)
+        start += len(word)
+    reachable = [True] + [False] * len(plain)
+    for i in range(len(plain)):
+        if partial and i >= MIN_CUT_WORD and any(word.endswith(plain[:i]) for word in _GENERIC_WORDS):
+            reachable[i] = True
+        if not reachable[i]:
+            continue
+        rest = plain[i:]
+        if partial and len(rest) >= MIN_CUT_WORD and any(word.startswith(rest) for word in _GENERIC_WORDS):
+            return True
+        if i in connectors:
+            reachable[i + connectors[i]] = True
+        for word in _WHOLE_WORDS:
+            if rest.startswith(word):
                 reachable[i + len(word)] = True
     return reachable[-1]
 
@@ -523,7 +788,7 @@ class Checker:
             self.fail(field, "INVALID_KEYWORD", "headerKeywords need 4-32 plain characters")
         elif GAME_CODE_LIKE.fullmatch(stem.strip().upper()):
             self.fail(field, "VANILLA_HEADER_HIJACK", "A game code is not a distinct hack keyword")
-        elif is_generic_keyword(plain):
+        elif is_generic_keyword(plain) or is_geographic_keyword(stem):
             self.fail(field, "GENERIC_KEYWORD", "This keyword would match official games")
         elif len(plain) < 4:
             self.fail(field, "INVALID_KEYWORD", "headerKeywords need 4-32 plain characters")

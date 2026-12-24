@@ -110,7 +110,7 @@ class ValidateCommunityManifestTest(unittest.TestCase):
 
     def test_text_tables_match_the_app(self):
         for name in ("ALLOWED_TEXT", "COMBINING_MARKS", "CONFUSABLES", "DECORATIVE_MARKS", "CIRCLED_MARKS",
-                     "GENERIC_WORDS"):
+                     "GENERIC_WORDS", "GEOGRAPHIC_NAMES", "GEOGRAPHIC_CONNECTORS"):
             with self.subTest(name):
                 app = re.search(rf'const val {name} = ("""|")(.*?)\1', KOTLIN_TEXT, re.S).group(2)
                 self.assertGreater(len(app.split()), 3)

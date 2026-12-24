@@ -329,7 +329,7 @@ object CommunityManifestValidator {
                 !KEYWORD.matches(value) || squash(value).length < 4 -> invalidKeyword(field)
                 GAME_CODE_LIKE.matches(stem.trim().uppercase()) ->
                     fail(field, "VANILLA_HEADER_HIJACK", "A game code is not a distinct hack keyword")
-                CommunityTextPolicy.isGenericKeyword(plain) ->
+                CommunityTextPolicy.isGenericKeyword(plain) || CommunityTextPolicy.isGeographicKeyword(stem) ->
                     fail(field, "GENERIC_KEYWORD", "This keyword would match official games")
                 plain.length < 4 -> invalidKeyword(field)
                 builtIns.any { p -> squash(p.name) == plain || p.headerTitles.any { squash(it) == plain } } ->

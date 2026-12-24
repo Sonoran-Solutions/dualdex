@@ -10,6 +10,8 @@ interface LibretroCoreBridge {
     fun unloadRom(): Boolean = true
     fun getSaveRamSize(): Long = 131072L
     fun getRtcSize(): Long = 0L
+    /** Whether the core itself, not the ROM's file name, shows that it is emulating a GBA. */
+    fun isGbaConfirmed(): Boolean = false
     fun getSaveStateSize(): Long = 262144L
     fun saveState(statePath: String): Boolean = true
     fun loadState(statePath: String): Boolean = true

@@ -747,6 +747,20 @@ open class LibretroCoreCoordinator(
         }
     }
 
+    /**
+     * Whether the core's own memory map or geometry shows a GBA. Unlike [activeSystem], which follows
+     * the file name, this is safe to base a destructive decision on; false whenever it is unknown.
+     */
+    fun isGbaConfirmed(): Boolean = executeExclusive {
+        onCoreThread {
+            bridge?.isGbaConfirmed() ?: try {
+                LibretroHost.nativeIsGbaConfirmed()
+            } catch (_: UnsatisfiedLinkError) {
+                false
+            }
+        }
+    }
+
     fun getSaveStateSize(): Long = executeExclusive {
         onCoreThread {
             bridge?.getSaveStateSize() ?: try {

@@ -32,6 +32,7 @@ class BatterySaveFormatsTest {
         var sram = SRAM
         var rtc = 48
         var refuseLoads = false
+        var gba = false // what the core sees in the ROM, whatever its name says
         var loaded: ByteArray? = null
 
         override fun loadRom(romPath: String, system: SystemId?): Boolean {
@@ -40,6 +41,7 @@ class BatterySaveFormatsTest {
         }
         override fun getSaveRamSize(): Long = sram.toLong()
         override fun getRtcSize(): Long = rtc.toLong()
+        override fun isGbaConfirmed(): Boolean = gba
         override fun loadSaveRam(savePath: String): Boolean {
             val bytes = File(savePath).readBytes()
             val footer = bytes.size - sram
@@ -204,11 +206,45 @@ class BatterySaveFormatsTest {
     fun aGbaSaveStillLosesTheStandaloneMgbaFooter() {
         bridge.sram = 131072
         bridge.rtc = 0
+        bridge.gba = true
         val emerald = rom("Emerald.gba")
         play(emerald)
         val withFooter = save(131072, 0x11) + save(16, 0x22)
         assertTrue(saves.importBatterySave(identityOf(emerald), withFooter.inputStream()))
         assertArrayEquals(save(131072, 0x11), bridge.loaded)
+    }
+
+    @Test
+    fun aGameBoySaveIsNotCutWhenTheFileNameHidesItsSystem() {
+        bridge.rtc = 0
+        val rom = rom("Red.bin")
+        play(rom)
+        assertEquals("the name alone says GBA", SystemId.GBA, saves.coreCoordinator.activeSystem)
+        val canonical = saves.getCanonicalFile(identityOf(rom), "battery.sav")
+        val original = save(32768, 0x11)
+        val foreign = save(32784, 0x22)
+        assertTrue(saves.importBatterySave(identityOf(rom), original.inputStream()))
+
+        fun assertRefused(case: String) {
+            assertFalse(case, saves.importBatterySave(identityOf(rom), foreign.inputStream()))
+            shared = foreign
+            assertFalse("$case, shared", saves.loadSharedSave(identityOf(rom)))
+            assertArrayEquals(case, original, canonical.readBytes())
+            assertArrayEquals(case, original, bridge.loaded)
+        }
+        assertRefused("misnamed")
+
+        // A real GBA game under the same name does lose the footer.
+        bridge.gba = true
+        assertTrue(saves.importBatterySave(identityOf(rom), foreign.inputStream()))
+        assertArrayEquals(save(32768, 0x22), canonical.readBytes())
+        assertTrue(saves.importBatterySave(identityOf(rom), original.inputStream()))
+
+        bridge.gba = false
+        assertTrue(saves.coreCoordinator.loadRom("mystery.rom"))
+        assertNull(saves.coreCoordinator.activeSystem)
+        bridge.loaded = original
+        assertRefused("unknown system")
     }
 
     @Test
@@ -232,14 +268,26 @@ class BatterySaveFormatsTest {
         }
         assertArrayEquals(refused, rejectedCopies().single().readBytes())
 
-        // An import the core accepts ends the rejection, and rotation resumes.
+        // Neither an import the core accepts nor a reload ends the protection.
         bridge.refuseLoads = false
         val imported = save(32816, 0x33)
         assertTrue(saves.importBatterySave(id, imported.inputStream()))
+        assertArrayEquals(imported, battery.readBytes())
         assertArrayEquals(good, backup.readBytes())
-        bridge.loaded = save(32816, 0x44)
+        repeat(3) { flush ->
+            if (flush == 2) assertTrue(saves.loadBatterySave(id))
+            bridge.loaded = save(32816, 0x44 + flush)
+            assertTrue(saves.flushBatterySave(id) is SaveWriteResult.Success)
+            assertArrayEquals(bridge.loaded, battery.readBytes())
+            assertArrayEquals("backup after import and flush $flush", good, backup.readBytes())
+        }
+
+        // The next session starts from a save the core takes, so rotation resumes.
+        val previous = battery.readBytes()
+        play(crystal)
+        bridge.loaded = save(32816, 0x77)
         assertTrue(saves.flushBatterySave(id) is SaveWriteResult.Success)
-        assertArrayEquals(imported, backup.readBytes())
+        assertArrayEquals(previous, backup.readBytes())
     }
 
     @Test
@@ -292,6 +340,61 @@ class BatterySaveFormatsTest {
         assertTrue(play(crystal) is SwitchResult.Failure)
         assertArrayEquals(save(1234, 9), outside.readBytes())
         assertTrue(rejectedCopies().isEmpty())
+    }
+
+    @Test
+    fun aLinkOfValidSizeIsNeitherLoadedNorReported() {
+        val outside = File(baseDir, "outside.sav").apply { writeBytes(save(32816, 9)) }
+        backup.writeBytes(save(32816, 0x22))
+        Files.createSymbolicLink(battery.toPath(), outside.absoluteFile.toPath())
+        val id = identityOf(crystal)
+
+        assertFalse(saves.getBatterySaveInfo(id).exists)
+        assertTrue(play(crystal) is SwitchResult.Failure)
+        assertNull("never reached the core", bridge.loaded)
+
+        // The same once the ROM is active, when recovery and info know the valid sizes.
+        saves.setActiveGame(id)
+        assertFalse(saves.loadBatterySave(id))
+        assertFalse(saves.getBatterySaveInfo(id).exists)
+        assertFalse(saves.exportBatterySave(id, java.io.ByteArrayOutputStream()))
+        assertNull(bridge.loaded)
+        assertTrue(Files.isSymbolicLink(battery.toPath()))
+        assertArrayEquals(save(32816, 9), outside.readBytes())
+        assertArrayEquals(save(32816, 0x22), backup.readBytes())
+    }
+
+    @Test
+    fun recoveryNeverWritesThroughALinkedExclusionMarker() {
+        val victim = File(baseDir, "victim.sav").apply { writeBytes(save(500, 7)) }
+        val link = File(battery.parentFile, "battery.sav.no_autoload.tmp").toPath()
+        Files.createSymbolicLink(link, victim.absoluteFile.toPath())
+        backup.writeBytes(save(32816, 0x22))
+        val id = identityOf(crystal)
+
+        // A truncated and a missing save both ask for recovery from the backup.
+        for (truncated in listOf(true, false)) {
+            if (truncated) battery.writeBytes(save(100, 0x11)) else battery.delete()
+            saves.activeIdentity = null
+
+            assertFalse(saves.getBatterySaveInfo(id).exists)
+            assertTrue(play(crystal) is SwitchResult.Failure)
+            saves.setActiveGame(id)
+            assertFalse(saves.loadBatterySave(id))
+            assertFalse(saves.getBatterySaveInfo(id).exists)
+
+            assertArrayEquals(save(500, 7), victim.readBytes())
+            assertTrue(Files.isSymbolicLink(link))
+            assertEquals(truncated, battery.exists())
+            assertArrayEquals(save(32816, 0x22), backup.readBytes())
+            assertNull(bridge.loaded)
+        }
+
+        // Without the link the same backup is recovered.
+        saves.activeIdentity = null
+        Files.delete(link)
+        assertTrue(play(crystal) is SwitchResult.Success)
+        assertArrayEquals(save(32816, 0x22), bridge.loaded)
     }
 
     private companion object {

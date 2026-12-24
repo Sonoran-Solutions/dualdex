@@ -443,6 +443,8 @@ bool libretro_host_is_ra_hardcore_protected(void) {
 }
 
 #ifdef DUALDEX_WITH_RCHEEVOS
+static size_t query_serialize_size(void);
+
 static bool read_ra_memory(void* user, uint32_t address, uint8_t* out, size_t length) {
     (void)user;
     // Each reader refuses every session but its own system's.
@@ -469,6 +471,14 @@ void libretro_host_ra_set_hardcore(bool enabled) {
         libretro_host_reset();
     }
 }
+
+void libretro_host_ra_load_game(const char* md5, uint32_t console_id) {
+    if (!g_ra) return;
+    if (g_core_handle && g_is_game_loaded && libretro_host_get_gba_region_count() == 0) {
+        (void)query_serialize_size();
+    }
+    ra_bridge_load_game(g_ra, md5, console_id, libretro_host_get_confirmed_system());
+}
 #else
 struct RaBridge* libretro_host_ra_client(bool create) {
     (void)create;
@@ -479,6 +489,11 @@ void libretro_host_ra_logout(void) {}
 
 void libretro_host_ra_set_hardcore(bool enabled) {
     (void)enabled;
+}
+
+void libretro_host_ra_load_game(const char* md5, uint32_t console_id) {
+    (void)md5;
+    (void)console_id;
 }
 #endif
 
@@ -1038,8 +1053,8 @@ size_t libretro_host_get_save_ram_size(void) {
     return p_retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);
 }
 
-// The only caller of retro_serialize_size: the call makes mGBA run its deferred setup, which
-// libretro_host_load_save_ram() has to know about. 0 when the core cannot serialize.
+// The only caller of retro_serialize_size: the call makes mGBA run its deferred setup (publishing
+// its memory map), which libretro_host_load_save_ram() has to know about. 0 when the core cannot serialize.
 static size_t query_serialize_size(void) {
     if (!p_retro_serialize_size) return 0;
     g_core_setup_forced = true;

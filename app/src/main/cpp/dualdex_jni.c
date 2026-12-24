@@ -1637,6 +1637,13 @@ Java_com_dualdex_emulator_LibretroHost_nativeGetRtcSize(JNIEnv* env, jobject thi
     return (jlong)libretro_host_get_rtc_size();
 }
 
+JNIEXPORT jboolean JNICALL
+Java_com_dualdex_emulator_LibretroHost_nativeIsGbaConfirmed(JNIEnv* env, jobject thiz) {
+    (void)env;
+    (void)thiz;
+    return libretro_host_get_confirmed_system() == DUALDEX_SYSTEM_GBA ? JNI_TRUE : JNI_FALSE;
+}
+
 JNIEXPORT jlong JNICALL
 Java_com_dualdex_emulator_LibretroHost_nativeGetSaveStateSize(JNIEnv* env, jobject thiz) {
     (void)env;
@@ -1931,8 +1938,7 @@ Java_com_dualdex_emulator_LibretroHost_nativeRaLoadGame(JNIEnv* env, jobject thi
         if (hash) (*env)->ReleaseStringUTFChars(env, md5, hash);
         return;
     }
-    ra_bridge_load_game(libretro_host_ra_client(false), hash, (uint32_t)console_id,
-                        libretro_host_get_confirmed_system());
+    libretro_host_ra_load_game(hash, (uint32_t)console_id);
     (*env)->ReleaseStringUTFChars(env, md5, hash);
 }
 

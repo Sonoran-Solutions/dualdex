@@ -3,6 +3,7 @@
 #include "rc_consoles.h"
 
 #include <assert.h>
+#include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -486,6 +487,132 @@ static void check_console_bound_to_system(DualDexGbaRegionTable* memory) {
     ra_bridge_destroy(bridge);
 }
 
+/*
+ * The real host, compiled into this file: its core entry points are set directly, so nothing is
+ * dlopened and the suite's link line stays the same.
+ */
+#define DUALDEX_WITH_RCHEEVOS
+static void* no_dlopen(const char* path, int flags) { (void)path; (void)flags; return NULL; }
+static void* no_dlsym(void* handle, const char* name) { (void)handle; (void)name; return NULL; }
+static int no_dlclose(void* handle) { (void)handle; return 0; }
+static char* no_dlerror(void) { return NULL; }
+#define dlopen no_dlopen
+#define dlsym no_dlsym
+#define dlclose no_dlclose
+#define dlerror no_dlerror
+#include "../src/libretro_core_options.c"
+#include "../src/libretro_rtc.c"
+#include "../src/libretro_host.c"
+
+void pokemon_reader_reset(void) {}
+
+static struct { bool gba, mapped; unsigned forced; } deferred;
+
+/* Like mGBA, publishes the memory map on the first serialize call or frame, not at load. */
+static void deferred_setup(void) {
+    if (deferred.mapped) return;
+    deferred.mapped = true;
+    struct retro_memory_descriptor d[2];
+    memset(d, 0, sizeof(d));
+    if (deferred.gba) {
+        d[0].ptr = iwram; d[0].start = DUALDEX_GBA_IWRAM_BASE; d[0].len = sizeof(iwram);
+        d[1].ptr = ewram; d[1].start = DUALDEX_GBA_EWRAM_BASE; d[1].len = sizeof(ewram);
+    } else {
+        d[0].ptr = gb_wram; d[0].start = 0xC000; d[0].len = 0x1000;
+        d[1].ptr = gb_wram; d[1].start = 0xD000; d[1].len = 0x1000; d[1].offset = 0x1000;
+    }
+    struct retro_memory_map map = { d, 2 };
+    assert(core_environment_cb(RETRO_ENVIRONMENT_SET_MEMORY_MAPS, &map));
+}
+
+static size_t deferred_serialize_size(void) { deferred.forced++; deferred_setup(); return 16; }
+static bool deferred_load(const struct retro_game_info* game) { (void)game; deferred.mapped = false; deferred.forced = 0; return true; }
+static void deferred_unload(void) {}
+static void deferred_port(unsigned port, unsigned device) { (void)port; (void)device; }
+static void deferred_av_info(struct retro_system_av_info* info) {
+    info->geometry.base_width = deferred.gba ? 240 : 160;
+    info->geometry.base_height = deferred.gba ? 160 : 144;
+}
+
+/* Loads the ROM and its set without running a frame, as when the game stays paused after a switch. */
+static void check_deferred_map(DualDexSystemId system, uint32_t console_id, bool through_host) {
+    char rom[] = "/tmp/dualdex_ra_rom_XXXXXX";
+    int fd = mkstemp(rom);
+    assert(fd >= 0 && write(fd, "x", 1) == 1 && close(fd) == 0);
+    deferred.gba = system == DUALDEX_SYSTEM_GBA;
+    assert(libretro_host_load_rom_for_system(rom, system));
+    assert(unlink(rom) == 0);
+    assert(libretro_host_get_gba_region_count() == 0 && libretro_host_get_confirmed_system() == system);
+
+    const char* md5 = "0123456789abcdef0123456789abcdef";
+    libretro_host_ra_load_game(md5, console_id); /* no client yet: the core is left alone */
+    assert(deferred.forced == 0);
+    RaBridge* bridge = libretro_host_ra_client(true);
+    assert(bridge);
+    ra_bridge_begin_login(bridge, "SyntheticUser", "test-token", true);
+    reply(bridge, request(bridge, "r=login2&"), "{\"Success\":true,\"User\":\"SyntheticUser\",\"Token\":\"test-token\"}");
+
+    if (through_host) libretro_host_ra_load_game(md5, console_id);
+    else ra_bridge_load_game(bridge, md5, console_id, libretro_host_get_confirmed_system());
+    assert(ra_bridge_game_status(bridge) == RA_GAME_LOADING);
+    assert(deferred.forced == (through_host ? 1u : 0u));
+
+    uint8_t* watched = deferred.gba ? &ewram[0] : &gb_wram[0x1000];
+    *watched = 0;
+    char body[1024];
+    int written = snprintf(body, sizeof(body),
+        "{\"Success\":true,\"GameId\":9,\"Title\":\"Paused\",\"ConsoleId\":%u,"
+        "\"ImageIconUrl\":\"https://media.retroachievements.org/Images/001.png\","
+        "\"Sets\":[{\"AchievementSetId\":9,\"GameId\":9,\"Title\":\"Core\",\"Type\":\"core\","
+        "\"ImageIconUrl\":\"https://media.retroachievements.org/Images/001.png\","
+        "\"Achievements\":[{\"ID\":88,\"Title\":\"A\",\"Description\":\"B\",\"Flags\":3,\"Points\":5,"
+        "\"MemAddr\":\"0xH%s=7\",\"Author\":\"Test\",\"BadgeName\":\"1\",\"Created\":1,\"Modified\":1}],"
+        "\"Leaderboards\":[]}]}", (unsigned)console_id, deferred.gba ? "8000" : "d000");
+    assert(written > 0 && (size_t)written < sizeof(body));
+    reply(bridge, request(bridge, "r=achievementsets&"), body);
+    reply(bridge, request(bridge, "r=startsession&"), "{\"Success\":true}");
+    assert(ra_bridge_is_active(bridge));
+
+    rc_client_achievement_list_t* list = ra_bridge_achievements(bridge);
+    assert(list && list->num_buckets == 1 && list->buckets[0].num_achievements == 1);
+    assert(list->buckets[0].bucket_type == (through_host ? RC_CLIENT_ACHIEVEMENT_BUCKET_LOCKED
+                                                         : RC_CLIENT_ACHIEVEMENT_BUCKET_UNSUPPORTED));
+    rc_client_destroy_achievement_list(list);
+
+    /* Resuming cannot revive a disabled achievement; an enabled one triggers. */
+    deferred_setup();
+    RaUnlockEvent event;
+    ra_bridge_do_frame(bridge);
+    assert(!ra_bridge_pop_unlock(bridge, &event));
+    *watched = 7;
+    ra_bridge_do_frame(bridge);
+    assert(ra_bridge_pop_unlock(bridge, &event) == through_host);
+
+    /* A map the core already published is not asked for again. */
+    if (through_host) {
+        libretro_host_ra_load_game(md5, console_id);
+        assert(deferred.forced == 1);
+    }
+    libretro_host_ra_logout();
+    assert(libretro_host_unload_rom());
+}
+
+static void check_deferred_maps(void) {
+    int core;
+    g_core_handle = &core;
+    p_retro_load_game = deferred_load;
+    p_retro_unload_game = deferred_unload;
+    p_retro_set_controller_port_device = deferred_port;
+    p_retro_get_system_av_info = deferred_av_info;
+    p_retro_serialize_size = deferred_serialize_size;
+    for (int through_host = 0; through_host < 2; through_host++) {
+        check_deferred_map(DUALDEX_SYSTEM_GBA, RC_CONSOLE_GAMEBOY_ADVANCE, through_host);
+        check_deferred_map(DUALDEX_SYSTEM_GB, RC_CONSOLE_GAMEBOY, through_host);
+        check_deferred_map(DUALDEX_SYSTEM_GBC, RC_CONSOLE_GAMEBOY_COLOR, through_host);
+    }
+    libretro_host_cleanup();
+}
+
 int main(void) {
     DualDexGbaRegionTable memory = {0};
     assert(gba_memory_map_add(&memory, iwram, DUALDEX_GBA_IWRAM_BASE, sizeof(iwram), 0, 0, 0, 0));
@@ -512,6 +639,7 @@ int main(void) {
     check_gb_memory(RC_CONSOLE_GAMEBOY_COLOR);
     check_gb_game(RC_CONSOLE_GAMEBOY);
     check_gb_game(RC_CONSOLE_GAMEBOY_COLOR);
+    check_deferred_maps();
     puts("RetroAchievements bridge checks passed");
     return 0;
 }

@@ -40,6 +40,8 @@ object LibretroHost {
     external fun nativeGetSaveRamSize(): Long
     /** RTC block of an MBC3 clock cartridge, else 0. */
     external fun nativeGetRtcSize(): Long
+    /** True only when the loaded ROM is GBA by the core's own evidence as well as the frontend's. */
+    external fun nativeIsGbaConfirmed(): Boolean
     external fun nativeGetSaveStateSize(): Long
     external fun nativeStepFrame()
     external fun nativeSetInputButtons(buttonMask: Int)

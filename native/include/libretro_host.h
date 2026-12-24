@@ -157,6 +157,13 @@ void libretro_host_step_frame(void);
 struct RaBridge* libretro_host_ra_client(bool create);
 void libretro_host_ra_logout(void);
 void libretro_host_ra_set_hardcore(bool enabled);
+
+/**
+ * Starts loading the achievement set of the running game. rcheevos permanently disables every
+ * achievement whose memory it cannot read when the set arrives, which can be before the first frame,
+ * so the core is first made to publish its memory map.
+ */
+void libretro_host_ra_load_game(const char* md5, uint32_t console_id);
 void libretro_host_set_ra_hardcore_protected(bool protected_session);
 bool libretro_host_is_ra_hardcore_protected(void);
 

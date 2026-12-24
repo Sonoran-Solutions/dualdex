@@ -21,7 +21,6 @@ import com.dualdex.emulator.storage.SaveWriteResult
 import com.dualdex.emulator.storage.UserFacingErrorMapper
 import com.dualdex.settings.SettingsManager
 import com.dualdex.settings.StorageSchemaMigration
-import com.dualdex.system.SystemId
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -136,9 +135,9 @@ open class SaveStateManager(
     private val shareExportSeqByRom = ConcurrentHashMap<String, AtomicLong>()
 
     /**
-     * The core refused this session's `battery.sav`, whatever its length. Until an import replaces
-     * it or another game starts, nothing in `battery.sav` (the refused bytes, then a run begun from
-     * blank SRAM) may be rotated over the last good `.bak`.
+     * This session's `battery.sav` was refused, by the core or because it is not safely contained.
+     * Until the next [setActiveGame], nothing in `battery.sav` (the refused bytes, a run begun from
+     * blank SRAM, or a later import) may be rotated over the last good `.bak`.
      */
     private var batteryRejectedForSession = false
 
@@ -1006,10 +1005,13 @@ open class SaveStateManager(
             } else if (fileName.endsWith(".state")) {
                 setOfNotNull(nativeGetSaveStateSize().takeIf { it > 0 })
             } else emptySet()
-            if (!isStorageSchemaReadOnly()) {
+            val refusal = if (fileName == SaveStateFiles.BATTERY) validateActiveSaveContainmentLocked(identity) else null
+            if (refusal != null) {
+                Log.e(TAG, "Not reading battery save info for ${identity.storageKey}: $refusal")
+            } else if (!isStorageSchemaReadOnly()) {
                 AtomicSaveFile.recoverInterrupted(canonicalFile, validSizes)
             }
-            if (canonicalFile.exists() && canonicalFile.length() > 0L) {
+            if (refusal == null && canonicalFile.exists() && canonicalFile.length() > 0L) {
                 val ts = canonicalFile.lastModified()
                 val dateStr = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date(ts))
                 SaveSlotInfo(
@@ -1043,6 +1045,13 @@ open class SaveStateManager(
         if (profileName != null) activeProfileName = profileName
         if (profileId != null) activeProfileId = profileId
 
+        // Before recovery, which writes the save and its sidecars, and before anything is read.
+        validateActiveSaveContainmentLocked(identity)?.let { reason ->
+            Log.e(TAG, "Refusing battery save load for ${identity.storageKey}: $reason")
+            batteryRejectedForSession = true
+            return false
+        }
+
         val readOnly = isStorageSchemaReadOnly()
         val canonicalFile = if (readOnly) {
             canonicalFilePath(identity, "battery.sav")
@@ -1052,12 +1061,12 @@ open class SaveStateManager(
         if (!readOnly) {
             AtomicSaveFile.recoverInterrupted(canonicalFile, batterySaveFormat()?.acceptedBytes.orEmpty())
         }
-        batteryRejectedForSession = false
         if (!canonicalFile.exists() || canonicalFile.length() == 0L) {
             return false
         }
 
         // Rejected until the core has taken it, so a failed or throwing copy counts as well.
+        val rejectedEarlier = batteryRejectedForSession
         batteryRejectedForSession = true
         val stagingFile = getStagingFile(identity, "battery.sav")
         canonicalFile.copyTo(stagingFile, overwrite = true)
@@ -1066,24 +1075,25 @@ open class SaveStateManager(
         }
 
         val loaded = nativeLoadSaveRam(stagingFile.absolutePath)
-        batteryRejectedForSession = !loaded
+        batteryRejectedForSession = rejectedEarlier || !loaded
         return loaded
     }
 
     /**
      * Keeps a byte-identical copy of a battery save the core refused beside the original, as
      * `battery.rejected-<hash>.sav`: the next flush replaces battery.sav with this session's blank
-     * SRAM. True when there was nothing to keep or the copy is in place. Never writes through or
+     * SRAM. True when there was nothing to keep or the copy is in place; false when the save files
+     * are not safely contained, since nothing could be saved this session. Never writes through or
      * trusts a symbolic link: the copy is a new file, moved into place once complete.
      */
     internal fun preserveRejectedBatterySave(identity: RomIdentity): Boolean = synchronized(globalSaveLock) {
         val rejected = canonicalFilePath(identity, SaveStateFiles.BATTERY).toPath()
-        if (!Files.exists(rejected, LinkOption.NOFOLLOW_LINKS)) return true
         try {
             validateActiveSaveContainmentLocked(identity)?.let { reason ->
                 Log.e(TAG, "Refusing to preserve rejected battery save for ${identity.storageKey}: $reason")
                 return false
             }
+            if (!Files.exists(rejected, LinkOption.NOFOLLOW_LINKS)) return true
             if (Files.size(rejected) == 0L) return true
             val digest = sha256NoFollow(rejected)
             val copyName = "battery.rejected-${digest.take(16)}.sav"
@@ -1404,9 +1414,10 @@ open class SaveStateManager(
             // 2. Normalize known emulator footer formats ONLY when appropriate
             // Standalone mGBA on PC adds a 16-byte RTC footer to GBA saves (expectedRamSize + 16).
             // Game Boy saves have no such footer: 16 stray bytes there mean the file is not ours.
-            val isGbaCartridge = (coreCoordinator.activeSystem ?: SystemId.GBA) == SystemId.GBA &&
-                format.rtcBytes == 0L
-            val cleanBytes = if (isGbaCartridge && rawBytes.size == expectedRamSize + 16) {
+            // activeSystem comes from the file name (a Game Boy ROM may be called .bin), so ask the core.
+            val cleanBytes = if (rawBytes.size == expectedRamSize + 16 && format.rtcBytes == 0L &&
+                coreCoordinator.isGbaConfirmed()
+            ) {
                 Log.i(TAG, "Stripping 16-byte mGBA RTC footer from import (${rawBytes.size} -> $expectedRamSize)")
                 rawBytes.copyOfRange(0, expectedRamSize)
             } else {
@@ -1478,8 +1489,6 @@ open class SaveStateManager(
                         nativeLoadSaveRam(sramBackup.absolutePath) // Rollback live SRAM
                         return@executeExclusive false
                     }
-
-                    batteryRejectedForSession = false // the core has loaded what battery.sav now holds
 
                     if (preImportBackupCreated) {
                         prunePreImportBatteryBackups(canonicalDir, MAX_PRE_IMPORT_BACKUPS)
@@ -1580,6 +1589,11 @@ open class SaveStateManager(
                 } finally {
                     runCatching { Files.deleteIfExists(tempLiveSram.toPath()) }
                 }
+            }
+
+            validateActiveSaveContainmentLocked(identity)?.let { reason ->
+                Log.e(TAG, "Export aborted: active save containment failed for ${identity.storageKey}: $reason")
+                return false
             }
 
             // 1. Capture current SRAM into staging

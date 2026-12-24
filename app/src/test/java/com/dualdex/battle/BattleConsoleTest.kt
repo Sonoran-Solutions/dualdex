@@ -1,5 +1,8 @@
 package com.dualdex.battle
 
+import com.dualdex.pokemon.hns.HnsAbilityCategory
+import com.dualdex.calculator.HnsAbilityRequestRelevance
+import com.dualdex.calculator.HnsAbilityRequestDecision
 import com.dualdex.calculator.DamageCalculationRequest
 import com.dualdex.calculator.DamageCalculationResponse
 import com.dualdex.calculator.CalcLimitation
@@ -1633,6 +1636,55 @@ class BattleConsoleTest {
         assertEquals(442, sent.single().attacker.itemId)
         assertNull(sent.single().defender.item)
         assertNull(sent.single().defender.itemId)
+    }
+
+    @Test
+    fun `an unrevealed foe is never described beyond what the battle has shown`() {
+        val calculator = recordingCalculator(mutableListOf())
+        fun shown(moveId: Int, context: BattleHnsCalculationContext, intel: FoeIntel?): MovePresentation =
+            buildHnsPresentation(moveId, context, calculator).spoilerSafe(intel)
+        fun allText(pres: MovePresentation) = listOf(
+            pres.damageDisplayText, pres.damageUnavailableText, pres.damageUnavailableReason.orEmpty(),
+            MoveTileModels.fullDamageText(pres, 20),
+            MoveTileModels.from(pres, 20, showDamage = true, showEffectiveness = true, selectionAllowed = true).contentDescription
+        ).joinToString("\n")
+
+        val sash = hnsContext(playerItemId = 442, enemyObservation = hnsBattler(0, 1, listOf(1, 3), itemId = 481))
+        val nothingSeen = shown(33, sash, null)
+        assertFalse(allText(nothingSeen), allText(nothingSeen).contains("Focus Sash"))
+        assertTrue(nothingSeen.damageDisplayText.contains("Foe item and ability not revealed"))
+        assertEquals("a foe holding nothing reads exactly the same",
+            allText(shown(33, hnsContext(playerItemId = 442), null)), allText(nothingSeen))
+
+        val sashSeen = shown(33, sash, FoeIntel(0, item = FoeItemIntel(481, held = true)))
+        assertTrue(sashSeen.damageDisplayText.contains("Ignores:\nFoe: Focus Sash"))
+        assertTrue(sashSeen.damageDisplayText.contains("Foe ability not revealed"))
+        assertFalse("a used-up item says nothing about a new one",
+            allText(shown(33, sash, FoeIntel(0, item = FoeItemIntel(481, held = false)))).contains("Focus Sash"))
+
+        // The player's own caveats are theirs to see.
+        val own = shown(33, hnsContext(playerAbilityId = 37, playerAbilityName = "Huge Power", randomAbilities = true), null)
+        assertTrue(own.damageDisplayText.contains("You: Huge Power"))
+    }
+
+    @Test
+    fun `refusal reasons do not name an unrevealed foe ability or item`() {
+        val foeAbility = DamageBlockerPresentation.Ability(HnsAbilityRequestDecision(
+            5, "Sturdy", HnsAbilitySide.DEFENDER, HnsAbilityCategory.UNSUPPORTED_DAMAGE_RELEVANT,
+            HnsAbilityRequestRelevance.UNKNOWN, rationale = "Sturdy may apply"))
+        val damp = DamageBlockerPresentation.Mechanic(
+            "Damp prevents this move from executing", listOf(CalcLimitation.HNS_DAMP_BLOCKS_EXPLOSION))
+        listOf(foeAbility, damp).forEach { blocker ->
+            val refused = buildHnsPresentation(216, hnsContext()).copy(
+                damageBlockers = listOf(blocker), damageUnavailableReason = blocker.headline,
+                damageAbilityBlockers = listOf(foeAbility.decision)
+            )
+            val hidden = refused.spoilerSafe(null)
+            assertEquals("Damage unavailable · Damage interaction not modelled", hidden.damageUnavailableText)
+            assertEquals("Damage interaction not modelled", hidden.damageUnavailableReason)
+            assertTrue(hidden.damageAbilityBlockers.isEmpty())
+            assertEquals(refused, refused.spoilerSafe(FoeIntel(0, abilityId = 5)))
+        }
     }
 
     @Test

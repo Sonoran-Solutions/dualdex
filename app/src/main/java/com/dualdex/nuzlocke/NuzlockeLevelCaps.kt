@@ -85,12 +85,12 @@ object NuzlockeLevelCaps {
     // pokemonunbound.miraheze.org/wiki/Level_Cap
     private val UNBOUND = listOf(
         GymCapTable(
-            "unbound_vanilla", "Vanilla", listOf(15, 22, 29, 33, 37, 51, 55, 60, 66),
-            mapOf(4 to "Rises to Lv43 after Tarmigan Mansion")
+            "unbound_vanilla", "Vanilla", listOf(15, 22, 29, 33, 43, 51, 55, 60, 66),
+            mapOf(4 to "Lv37 until Tarmigan Mansion is cleared, then Lv43 for Gym 5")
         ),
         GymCapTable(
-            "unbound_difficult", "Difficult+", listOf(20, 26, 32, 36, 40, 52, 57, 61, 75),
-            mapOf(4 to "Rises to Lv45 after Tarmigan Mansion")
+            "unbound_difficult", "Difficult+", listOf(20, 26, 32, 36, 45, 52, 57, 61, 75),
+            mapOf(4 to "Lv40 until Tarmigan Mansion is cleared, then Lv45 for Gym 5")
         )
     )
 
@@ -151,8 +151,10 @@ object NuzlockeLevelCaps {
             ?: tables.firstOrNull { it.id == state.capTableId }
             ?: tables.firstOrNull()
             ?: return LevelCapStatus(mode, unavailableReason = "No gym caps for this game. Set a custom cap instead.")
-        val badges = liveBadges?.takeIf { it in 0..GymCapTable.BADGES }?.let { BadgeCount(it, BadgeCountSource.LIVE) }
-            ?: state.manualBadges?.let { BadgeCount(it, BadgeCountSource.MANUAL) }
+        // An impossible count from either source is no count at all.
+        val possible = 0..GymCapTable.BADGES
+        val badges = liveBadges?.takeIf { it in possible }?.let { BadgeCount(it, BadgeCountSource.LIVE) }
+            ?: state.manualBadges?.takeIf { it in possible }?.let { BadgeCount(it, BadgeCountSource.MANUAL) }
             ?: return LevelCapStatus(
                 mode, table = table, unavailableReason = "Badge count not read. Set your badges to see the cap."
             )

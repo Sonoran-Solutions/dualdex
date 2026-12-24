@@ -1,17 +1,29 @@
 package com.dualdex.battle
 
+import com.dualdex.romhack.ProfileLoader
 import com.dualdex.calculator.CalcGameTypes
 import com.dualdex.calculator.CalcInputField
 import com.dualdex.calculator.CalcInputOrigin
 import com.dualdex.calculator.CalcInputPreparation
 import com.dualdex.calculator.CalcMoveInput
 import com.dualdex.calculator.CalcRequestBoundary
+import com.dualdex.calculator.CalcRawStats
 import com.dualdex.calculator.CalcRequestOutcome
 import com.dualdex.calculator.StatBlock
+import com.dualdex.calculator.buildCalcRequestJson
+import com.dualdex.calculator.parseCalcResponseJson
 import com.dualdex.companion.CompanionTab
 import com.dualdex.companion.ui.CalcTabScreenView
 import com.dualdex.pokemon.Gen3VanillaDataPack
+import com.dualdex.pokemon.LiveBattlerTypeEncoding
 import com.dualdex.pokemon.MoveCategory
+import com.dualdex.pokemon.PokemonType
+import com.dualdex.pokemon.hns.BattlerRuntimeObservation
+import com.dualdex.pokemon.hns.HnsBattlerRuntimeState
+import com.dualdex.pokemon.hns.HnsBattlerRuntimeStatus
+import com.dualdex.pokemon.hns.HnsDoublesBattler
+import com.dualdex.pokemon.hns.HnsDoublesRuntimeState
+import com.dualdex.pokemon.unbound.UnboundDataPack
 import com.dualdex.romhack.RuntimeRomTrust
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -19,6 +31,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 class BattleCalcHandoffTest {
     private val charizard = fixtureMon(
@@ -137,7 +150,7 @@ class BattleCalcHandoffTest {
         assertEquals("Naughty" to "Calm", scenario.foeBounds(MoveCategory.SPECIAL).map { it.defender.nature }.let { it[0] to it[1] })
         listOf(frail, bulky).forEach {
             assertNull(it.item)
-            assertNull(it.ability)
+            assertEquals(BattleCalcHandoff.NEUTRAL_ABILITY, it.ability)
             assertEquals(CalcInputOrigin.MANUAL, it.origin)
         }
         assertTrue(scenario.assumptions().any { it.contains("IVs, EVs and nature are hidden") })
@@ -241,6 +254,145 @@ class BattleCalcHandoffTest {
         assertEquals("Frailest: 80-95 HP", CalcTabScreenView.whatIfRangeLine("Frailest", 80, 95, 0))
     }
 
+    // --- Active battler -----------------------------------------------------------------------
+
+    @Test
+    fun selectedAttackerMustBeAHatchedPokemonOnTheField() {
+        val egg = fixtureMon(pid = 6L, isEgg = true)
+        val base = input().copy(livePlayerBattler = null)
+        assertEquals(BattleCalcHandoff.NOT_ON_FIELD, reason(base.copy(party = listOf(charizard, egg), activePlayerSlot = 1)))
+        assertEquals("the live battler is slot 0", BattleCalcHandoff.NOT_ON_FIELD, reason(input().copy(activePlayerSlot = 1)))
+        val observed = BattlerRuntimeObservation(
+            HnsBattlerRuntimeState(status = HnsBattlerRuntimeStatus.OBSERVED, partySlot = 0)
+        )
+        assertEquals(BattleCalcHandoff.NOT_ON_FIELD, reason(base.copy(activePlayerSlot = 1, playerBattlerState = observed)))
+    }
+
+    @Test
+    fun effectiveBattleStateReplacesTheStoredPartyRecord() {
+        val base = input()
+        val live = base.livePlayerBattler!!.copy(
+            attack = 111, defense = 112, speed = 113, spAttack = 114, spDefense = 115, hp = 77, maxHp = 160,
+            status1 = 1 shl 6, type1 = 11, type2 = 11, moves = listOf(57, 0, 0, 0)
+        )
+        val attacker = payload(base.copy(livePlayerBattler = live)).attackers.first { it.partySlot == 0 }
+        val state = attacker.participant
+        assertEquals(CalcRawStats(111, 112, 113, 114, 115), state.unbound!!.stats)
+        assertEquals(160, state.unbound!!.maxHp)
+        assertEquals(listOf(PokemonType.WATER), state.unbound!!.types)
+        assertEquals(77, state.curHP)
+        assertEquals("par", state.status)
+        assertEquals(listOf(57), attacker.moveIds)
+        assertNull("the bench has no battle state", payload(base).attackers.first { it.partySlot == 1 }.participant.unbound)
+
+        val unread = payload(base.copy(livePlayerBattler = live.copy(attack = 0))).attackers.first()
+        assertNull(unread.participant.unbound)
+        assertTrue(unread.notes.toString(), unread.notes.any { it.contains("battle stats not read") })
+    }
+
+    @Test
+    fun transformedBattlersAreRefused() {
+        val base = input()
+        assertTrue(reason(base.copy(livePlayerBattler = base.livePlayerBattler!!.copy(species = 130))).startsWith("Your Pokémon has transformed"))
+        assertTrue(reason(base.copy(liveEnemyBattler = base.liveEnemyBattler!!.copy(species = 6))).startsWith("The opponent has transformed"))
+        val transformed = BattlerRuntimeObservation(HnsBattlerRuntimeState(
+            status = HnsBattlerRuntimeStatus.OBSERVED, partySlot = 0, speciesId = 6, volatileTransformed = true
+        ))
+        assertTrue(reason(base.copy(playerBattlerState = transformed)).contains("transformed"))
+    }
+
+    // --- Through the shipped engine ----------------------------------------------------------
+
+    private val root = generateSequence(File(checkNotNull(System.getProperty("user.dir")))) { it.parentFile }
+        .first { File(it, "ci.sh").isFile }
+
+    private fun maxDamage(scenario: BattleWhatIf, move: String): List<Int> {
+        val category = Gen3VanillaDataPack.getMoveByName(move)!!.category
+        return scenario.foeBounds(category).map { bound ->
+            val outcome = CalcRequestBoundary.build(
+                profile = fixtureProfile(), trust = fixtureTrust(), attacker = scenario.attackerState(),
+                defender = bound.defender, move = CalcMoveInput(name = move), field = scenario.fieldInput()
+            ) as CalcRequestOutcome.Ready
+            val request = scenario.withEffectiveStats(outcome.verdict, bound.defender).request!!
+            val process = ProcessBuilder(
+                "node", File(root, "tools/calc-bundler/run_production_request.js").path,
+                File(root, "app/src/main/assets/calc_bundle.js").path
+            ).redirectErrorStream(true).start()
+            process.outputStream.bufferedWriter().use { it.write(buildCalcRequestJson(request)) }
+            val json = process.inputStream.bufferedReader().readText()
+            assertEquals(json, 0, process.waitFor())
+            val response = parseCalcResponseJson(request, json)
+            assertTrue(json, response.success)
+            response.maxDamage
+        }
+    }
+
+    @Test
+    fun unrevealedLanturnDoesNotGetVoltAbsorb() {
+        // National 171 has the same internal ID in Gen III; its first listed ability is Volt Absorb.
+        val lanturn = fixtureMon(species = 171, pid = 9L)
+        fun scenario(intel: FoeIntel?) = BattleWhatIf(payload(input().copy(
+            foe = lanturn, foeIntel = intel,
+            liveEnemyBattler = fixtureBattler(lanturn, battlerIndex = 1, ability = 10)
+        )))
+        val hidden = scenario(null)
+        assertEquals("Lanturn", hidden.payload.foe.speciesName)
+        assertTrue(hidden.assumptions().any { it.contains("ability not revealed, no effect assumed") })
+        maxDamage(hidden, "Thunderbolt").forEach { assertTrue("$it", it > 0) }
+        assertEquals("once revealed it counts", listOf(0, 0), maxDamage(scenario(FoeIntel(0, abilityId = 10)), "Thunderbolt"))
+
+        val illuminate = scenario(FoeIntel(0, abilityId = 35))
+        assertTrue(illuminate.assumptions().any { it.contains("Illuminate isn't applied") })
+        assertEquals("an ability with no effect isn't swapped for Volt Absorb",
+            maxDamage(hidden, "Thunderbolt"), maxDamage(illuminate, "Thunderbolt"))
+    }
+
+    @Test
+    fun effectiveStatsReachTheEngine() {
+        val base = input()
+        fun scenario(spAttack: Int) = BattleWhatIf(payload(base.copy(
+            livePlayerBattler = base.livePlayerBattler!!.copy(spAttack = spAttack)
+        )))
+        // Lv50 Charizard, 31 IV, 85 EV, Modest: (2*109+31+21)*50/100+5 = 140, +10% = 154.
+        val derived = BattleWhatIf(payload(base.copy(livePlayerBattler = null)))
+        assertEquals("same stats, same damage as the engine's own", maxDamage(derived.copy(weather = "Rain", isLightScreen = true), "Flamethrower"),
+            maxDamage(scenario(154), "Flamethrower"))
+        maxDamage(scenario(308), "Flamethrower").zip(maxDamage(scenario(154), "Flamethrower")).forEach { (high, low) ->
+            assertTrue("$high vs $low", high > low * 3 / 2)
+        }
+    }
+
+    // --- Unbound's own numbering --------------------------------------------------------------
+
+    private val unboundProfile = ProfileLoader.parseProfile(File(root, "app/src/main/assets/profiles/unbound.json").readText())
+
+    @Test
+    fun unboundItemsAndAbilitiesUseUnboundsOwnIds() {
+        mapOf(215 to "Charcoal", 494 to "Assault Vest", 495 to "Eviolite", 496 to "Fist Plate").forEach { (id, name) ->
+            assertEquals(name, BattleCalcHandoff.itemName(unboundProfile, id))
+        }
+        assertEquals("Volt Absorb", BattleCalcHandoff.abilityName(unboundProfile, 10))
+        assertNull(BattleCalcHandoff.abilityName(unboundProfile, 0))
+        assertNull(BattleCalcHandoff.itemName(unboundProfile, 60_000))
+
+        val mine = fixtureMon(species = 6, pid = 100L, heldItem = 215)
+        val ready = payload(input().copy(
+            profile = unboundProfile, dataPack = UnboundDataPack,
+            trust = fixtureTrust(unboundProfile, unboundProfile.sha256Hashes.single()),
+            party = listOf(mine),
+            livePlayerBattler = fixtureBattler(mine, ability = 66).copy(typeEncoding = LiveBattlerTypeEncoding.CFRU, type3 = 20),
+            liveEnemyBattler = null,
+            foeIntel = FoeIntel(0, item = FoeItemIntel(494, held = true), abilityId = 10)
+        ))
+        val attacker = ready.attackers.single().participant
+        assertEquals("Charcoal", attacker.item)
+        assertEquals("Blaze", attacker.ability)
+        assertEquals("Assault Vest", ready.foe.item)
+        assertEquals("Volt Absorb", ready.foe.ability)
+        val defender = BattleWhatIf(ready).foeBounds(MoveCategory.SPECIAL).first().defender
+        assertEquals("Assault Vest" to "Volt Absorb", defender.item to defender.ability)
+    }
+
     // --- Through the view model --------------------------------------------------------------
 
     @Test
@@ -261,6 +413,59 @@ class BattleCalcHandoffTest {
         core.presence = 0
         repeat(3) { vm.pollTick() }
         assertNull(vm.battleCalcHandoff.value)
+    }
+
+    @Test
+    fun staleBattleIsRefusedBetweenACoreResetAndTheNextPoll() {
+        val core = FakeBattleCore()
+        val vm = liveViewModel(core)
+        repeat(3) { vm.pollTick() }
+        // The generation advances here; nothing has cleared the old battle's observations yet.
+        core.resetCore()
+        assertTrue(vm.isInBattle.value)
+        assertTrue(vm.sendBattleToCalc()!!.contains("updating"))
+        assertNull(vm.battleCalcHandoff.value)
+
+        repeat(3) { vm.pollTick() }
+        assertNull("the battle read after the reset is fine", vm.sendBattleToCalc())
+    }
+
+    @Test
+    fun stabilizedPresenceIsNotEnoughForAHandoff() {
+        val core = FakeBattleCore()
+        val vm = liveViewModel(core)
+        repeat(3) { vm.pollTick() }
+        core.presence = -1
+        vm.pollTick()
+        assertTrue("an unreadable sample keeps the battle open", vm.isInBattle.value)
+        assertTrue(vm.sendBattleToCalc()!!.contains("updating"))
+        assertNull(vm.battleCalcHandoff.value)
+    }
+
+    @Test
+    fun doublesSelectionOnTheBenchIsRefused() {
+        val doubles = HnsDoublesRuntimeState(4, 0, listOf(0, 0), false, (0..3).map {
+            HnsDoublesBattler(it, it, it / 2, 100, 6, 0, 0, false, false, false, 0, 0, 0)
+        })
+        val core = FakeBattleCore().apply {
+            party = Array(3) { fixtureMon(pid = 100L + it, isEgg = it == 2) }
+            enemies = Array(2) { fixtureMon(pid = 1L + it) }
+            hnsBattlers = (0..3).map {
+                HnsBattlerRuntimeState(
+                    status = HnsBattlerRuntimeStatus.OBSERVED, battlerIndex = it, partySlot = it / 2,
+                    speciesId = 6, doubles = doubles
+                )
+            }
+        }
+        val vm = liveViewModel(core)
+        repeat(3) { vm.pollTick() }
+        vm.selectHnsEnemyBattler(1)
+        vm.selectMember(2)
+        assertEquals(BattleCalcHandoff.NOT_ON_FIELD, vm.sendBattleToCalc())
+        assertNull(vm.battleCalcHandoff.value)
+        vm.selectMember(1)
+        assertNull(vm.sendBattleToCalc())
+        assertEquals(1, vm.battleCalcHandoff.value!!.activeSlot)
     }
 
     @Test

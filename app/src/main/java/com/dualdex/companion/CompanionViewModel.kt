@@ -2105,12 +2105,10 @@ class CompanionViewModel(
             }
         }
         if (tracker != null && badgesNeeded) {
-            // Heart & Soul exposes badges only through an active battler, so its last count this
-            // session stands until the next battle. A failed read never becomes "0 badges".
-            val badges = _trainerCardSnapshot.value?.badgeCount
-                ?: _playerBattlerState.value?.state?.takeIf { it.badgesObserved }
-                    ?.rawBadgesByte?.let { Integer.bitCount(it and 0xFF) }
-            if (badges != null) _observedBadges.value = badges
+            // A failed read never becomes "0 badges". Heart & Soul has no badge count here: the
+            // battler's rawBadgesByte holds badge 1 in bit 7 beside unrelated flags, and badges 2-8
+            // are in the next byte, so the player's own count is used.
+            _trainerCardSnapshot.value?.badgeCount?.let { _observedBadges.value = it }
             if (syncGymCap(tracker)) publishAndEnqueueNuzlockeLocked(tracker.state)
         }
     }
@@ -2424,6 +2422,10 @@ class CompanionViewModel(
         val chosen = selectedHnsEnemyObservation()
         val playerSlot =
             if (_hnsBattlers.value.isNotEmpty()) _selectedMemberIndex.value else _activePlayerBattlerIndex.value
+        // In doubles the selected party member can be on the bench.
+        if (_isInBattle.value && _hnsBattlers.value.isNotEmpty() && selectedHnsPlayerObservation(playerSlot) == null) {
+            return@synchronized com.dualdex.battle.BattleCalcHandoff.NOT_ON_FIELD
+        }
         val foeSlot = chosen?.state?.partySlot
             ?: _activeEnemyMemberIndex.value.takeIf { _activeEnemyResolution.value.hasResolvedSlot }
         val result = com.dualdex.battle.BattleCalcHandoff.build(
@@ -2449,12 +2451,19 @@ class CompanionViewModel(
         )
         when (result) {
             is com.dualdex.battle.BattleCalcHandoffResult.Unavailable -> result.reason
-            is com.dualdex.battle.BattleCalcHandoffResult.Ready -> {
-                clearPcBoxCalcAttacker()
-                _battleCalcHandoff.value = result.payload
-                selectTab(CompanionTab.CALC)
-                null
-            }
+            is com.dualdex.battle.BattleCalcHandoffResult.Ready ->
+                // A reset or state load replaces the battle before the next poll clears these
+                // observations, and _isInBattle stays true through unreadable presence samples.
+                if (lastObservedCoreGeneration != coreCoordinator.stateGeneration ||
+                    _battlePresence.value != com.dualdex.battle.BattlePresence.OBSERVED
+                ) {
+                    "Battle data is updating. Try again in a moment"
+                } else {
+                    clearPcBoxCalcAttacker()
+                    _battleCalcHandoff.value = result.payload
+                    selectTab(CompanionTab.CALC)
+                    null
+                }
         }
     }
 

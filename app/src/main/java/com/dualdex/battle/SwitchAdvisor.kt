@@ -102,6 +102,23 @@ object SwitchAdvisor {
 
     private const val PARALYSIS_MASK = 1L shl 6
 
+    /** Fills a foe move slot the player hasn't seen used. Counts as a threat that can't be judged. */
+    const val UNSEEN_MOVE = -1
+
+    /**
+     * [opponent] with only its revealed moves. All four slots are always filled, so neither the
+     * unseen moves nor how many there are can influence a recommendation.
+     */
+    fun spoilerSafeOpponent(opponent: ParsedPokemon, intel: FoeIntel?): ParsedPokemon {
+        val seen = intel?.moves.orEmpty().map { it.moveId }
+        return opponent.copy(
+            moves = IntArray(FoeIntel.MOVE_SLOTS) { seen.getOrElse(it) { UNSEEN_MOVE } },
+            pp = IntArray(FoeIntel.MOVE_SLOTS) { i ->
+                seen.getOrNull(i)?.let { opponent.pp.getOrNull(opponent.moves.indexOf(it)) } ?: 1
+            }
+        )
+    }
+
     private data class OpponentMoveScan(
         val usableDamagingMoves: List<MoveInfo>,
         val unresolvedMoveCount: Int
@@ -561,6 +578,10 @@ object SwitchAdvisor {
         var unresolvedCount = 0
         for (i in opponent.moves.indices) {
             val moveId = opponent.moves[i]
+            if (moveId == UNSEEN_MOVE) {
+                unresolvedCount++
+                continue
+            }
             if (moveId <= 0) continue
             if (hasPopulatedPp && (opponent.pp.getOrNull(i) ?: 0) <= 0) continue
             val moveInfo = dataPack.getMove(moveId)

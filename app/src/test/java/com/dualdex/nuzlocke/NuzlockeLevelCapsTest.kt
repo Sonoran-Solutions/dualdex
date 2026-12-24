@@ -7,6 +7,8 @@ import com.dualdex.battle.fixtureMon
 import com.dualdex.battle.fixtureProfile
 import com.dualdex.battle.liveViewModel
 import com.dualdex.companion.CompanionTab
+import com.dualdex.pokemon.hns.HnsBattlerRuntimeState
+import com.dualdex.pokemon.hns.HnsBattlerRuntimeStatus
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -39,7 +41,7 @@ class NuzlockeLevelCapsTest {
             "vanilla_ruby" to listOf(15, 18, 23, 28, 31, 33, 42, 43, 58),
             "vanilla_sapphire" to listOf(15, 18, 23, 28, 31, 33, 42, 43, 58),
             "heart_and_soul" to listOf(11, 16, 21, 25, 31, 36, 38, 45, 56),
-            "unbound" to listOf(15, 22, 29, 33, 37, 51, 55, 60, 66),
+            "unbound" to listOf(15, 22, 29, 33, 43, 51, 55, 60, 66),
             "radical_red" to listOf(15, 27, 34, 44, 59, 68, 76, 81, 85)
         )
         expected.forEach { (profile, caps) ->
@@ -77,7 +79,26 @@ class NuzlockeLevelCapsTest {
         assertEquals(8, capAt("heart_and_soul", 0, liveTable = "hns_hard").cap)
         assertEquals("another game's table is ignored", 15,
             capAt("vanilla_emerald", 0, gymRun.copy(capTableId = "unbound_difficult")).cap)
-        assertTrue(capAt("unbound", 4).note!!.contains("Tarmigan"))
+    }
+
+    @Test
+    fun unboundsFifthGymCapIsInForceAndTheEarlierCheckpointIsNoted() {
+        val vanilla = capAt("unbound", 4)
+        assertEquals(43, vanilla.cap)
+        assertTrue(vanilla.note!!, vanilla.note!!.contains("Lv37 until Tarmigan Mansion"))
+        val difficult = capAt("unbound", 4, gymRun.copy(capTableId = "unbound_difficult"))
+        assertEquals(45, difficult.cap)
+        assertTrue(difficult.note!!, difficult.note!!.contains("Lv40 until Tarmigan Mansion"))
+    }
+
+    @Test
+    fun impossibleManualBadgesAreTreatedAsNotSet() {
+        listOf(9, -1, Int.MAX_VALUE, Int.MIN_VALUE).forEach {
+            val status = capAt("vanilla_ruby", null, gymRun.copy(manualBadges = it))
+            assertNull("$it", status.cap)
+            assertNotNull("$it", status.unavailableReason)
+            assertEquals("a live count still works", 15, capAt("vanilla_ruby", 0, gymRun.copy(manualBadges = it)).cap)
+        }
     }
 
     @Test
@@ -248,6 +269,28 @@ class NuzlockeLevelCapsTest {
         vm.clearLiveMemoryObservations()
         assertNull(vm.observedBadges.value)
         assertNull(vm.nuzlockeLevelCapStatus().cap)
+    }
+
+    @Test
+    fun heartAndSoulsRawFlagByteIsNeverCountedAsBadges() {
+        // Bit 7 is badge 1 and bits 0-6 are unrelated flags; badges 2-8 aren't in this byte at all.
+        listOf(0x00, 0x7F, 0x80, 0xFF).forEach { raw ->
+            val core = FakeBattleCore().apply {
+                playerState = HnsBattlerRuntimeState(
+                    status = HnsBattlerRuntimeStatus.OBSERVED, battlerIndex = 0, partySlot = 0,
+                    badgesObserved = true, rawBadgesByte = raw
+                )
+            }
+            val vm = liveViewModel(core, profile = fixtureProfile().copy(id = "heart_and_soul", gameId = 8))
+            vm.setNuzlockeEnabled(true)
+            vm.setNuzlockeLevelCapMode(LevelCapMode.PROFILE_GYM_PROGRESSION)
+            vm.setNuzlockeManualBadges(3)
+            repeat(3) { vm.pollTick() }
+            assertEquals("the byte really was read", raw, vm.playerBattlerState.value!!.state.rawBadgesByte)
+            assertNull(vm.observedBadges.value)
+            assertEquals(BadgeCount(3, BadgeCountSource.MANUAL), vm.nuzlockeLevelCapStatus().badges)
+            assertEquals(25, vm.nuzlockeState.value!!.levelCap)
+        }
     }
 
     @Test

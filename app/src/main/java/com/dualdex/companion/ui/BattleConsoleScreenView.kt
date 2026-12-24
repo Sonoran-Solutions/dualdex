@@ -1497,7 +1497,8 @@ class BattleConsoleScreenView(
                 playerBattlerState?.state?.battlersCount == 4 ||
                 enemyBattlerState?.state?.battlersCount == 4 ||
                 uiSnap.playerBattlerCount == 2
-            val singleBattleOpponent = if (!isDoubles && enemyResolution.hasResolvedSlot) defender else null
+            val singleBattleOpponent = defender?.takeIf { !isDoubles && enemyResolution.hasResolvedSlot }
+                ?.let { SwitchAdvisor.spoilerSafeOpponent(it, viewModel.foeIntel.value[activeEnemyIdx]) }
             ensureSwitchRecommendations(
                 party = party,
                 activePlayerIdx = activePlayerIdx,
@@ -1653,16 +1654,24 @@ class BattleConsoleScreenView(
         }
     }
 
+    /** [lastCachedMoves] as the player may see them: hidden foe items and abilities are never named. */
+    private fun shownMoves(): List<MovePresentation?> {
+        val foeSlot = viewModel.selectedHnsEnemyObservation()?.state?.partySlot ?: viewModel.activeEnemyMemberIndex.value
+        val intel = viewModel.foeIntel.value[foeSlot]
+        return lastCachedMoves.map { it?.spoilerSafe(intel) }
+    }
+
     private fun bindMoves(defender: ParsedPokemon?, uiSnap: BattleUiSnapshot) {
         val hnsSelectable = uiSnap.inputSafe && uiSnap.capabilities.selectMove
         val availability = viewModel.currentVanillaTouchActionAvailability()
         val showDamage = viewModel.isMoveTileDamageShown.value
         val showEffectiveness = viewModel.isMoveTileEffectivenessShown.value
         val defenderMaxHp = defender?.maxHp?.takeIf { it > 0 }
+        val moves = shownMoves()
 
         for (i in 0 until 4) {
             val holder = moveHolders[i]
-            val pres = lastCachedMoves.getOrNull(i)?.takeIf { it.moveId > 0 }
+            val pres = moves.getOrNull(i)?.takeIf { it.moveId > 0 }
             val canSelectMove = hnsSelectable || availability.canSelectMove(i)
 
             if (pres == null) {
@@ -1770,7 +1779,7 @@ class BattleConsoleScreenView(
             }
         }
 
-        val detailsPres = moveDetailsSlot?.let { slot -> lastCachedMoves.getOrNull(slot)?.takeIf { it.moveId > 0 } }
+        val detailsPres = moveDetailsSlot?.let { slot -> moves.getOrNull(slot)?.takeIf { it.moveId > 0 } }
         if (detailsPres == null) {
             // Moves are briefly empty while a recalculation runs; keep the slot open through that.
             if (lastCachedMoves.isNotEmpty()) moveDetailsSlot = null
@@ -1961,7 +1970,7 @@ class BattleConsoleScreenView(
 
         // Update Detailed Move Calculations
         moveDetailsContainer.removeAllViews()
-        val knownMoves = lastCachedMoves.filterNotNull()
+        val knownMoves = shownMoves().filterNotNull()
         if (knownMoves.isEmpty()) {
             moveDetailsContainer.addView(TextView(context).apply {
                 text = "No move calculations available."

@@ -6,11 +6,16 @@ import com.dualdex.emulator.RomIdentity
 import com.dualdex.emulator.bindSyntheticRom
 import com.dualdex.emulator.syntheticRomBridge
 import com.dualdex.nuzlocke.NuzlockeStore
+import com.dualdex.pokemon.Gen3VanillaDataPack
 import com.dualdex.pokemon.LiveBattlerSnapshot
 import com.dualdex.pokemon.LiveBattlerStatus
 import com.dualdex.pokemon.LiveBattlerTypeEncoding
 import com.dualdex.pokemon.ParsedPokemon
+import com.dualdex.pokemon.PokemonType
+import com.dualdex.pokemon.SpeciesInfo
 import com.dualdex.pokemon.TrainerCardSnapshot
+import com.dualdex.pokemon.hns.HnsBattlerRole
+import com.dualdex.pokemon.hns.HnsBattlerRuntimeState
 import com.dualdex.romhack.RomCompatibility
 import com.dualdex.romhack.RomHackProfile
 import com.dualdex.romhack.RuntimeRomTrust
@@ -66,9 +71,17 @@ internal fun fixtureBattler(
     status = LiveBattlerStatus.OBSERVED, battlerIndex = battlerIndex, partySlot = partySlot,
     battlersCount = battlersCount, typeEncoding = LiveBattlerTypeEncoding.VANILLA_GEN3,
     species = mon.species, hp = mon.currentHp, maxHp = mon.maxHp, level = mon.level,
+    attack = mon.attack, defense = mon.defense, speed = mon.speed,
+    spAttack = mon.spAttack, spDefense = mon.spDefense, status1 = mon.statusCondition.toInt(),
+    type1 = gen3TypeId(mon) { it.type1 }, type2 = gen3TypeId(mon) { it.type2 ?: it.type1 }, type3 = 0xFF,
     item = item, ability = ability, personality = mon.pid.toInt(), moves = mon.moves.toList(),
     fieldStateObserved = true, battleWeather = weather, sideStatus = sideStatus, fieldStatuses = fieldStatuses
 )
+
+private fun gen3TypeId(mon: ParsedPokemon, pick: (SpeciesInfo) -> PokemonType): Int {
+    val type = pick(Gen3VanillaDataPack.getSpeciesByRomSpeciesId(mon.species)!!)
+    return ((0..8) + (10..17)).first { PokemonType.fromGbaId(it) == type }
+}
 
 /** A core whose memory reads are plain variables, driven through the view model's real poll. */
 internal class FakeBattleCore : LibretroCoreCoordinator(bridge = syntheticRomBridge()) {
@@ -77,6 +90,8 @@ internal class FakeBattleCore : LibretroCoreCoordinator(bridge = syntheticRomBri
     var presence = 1
     var activeEnemy = 0
     var enemyBattler: LiveBattlerSnapshot? = null
+    var playerState: HnsBattlerRuntimeState? = null
+    var hnsBattlers: List<HnsBattlerRuntimeState> = emptyList()
     var card: TrainerCardSnapshot? = null
     var cardReads = 0
 
@@ -90,6 +105,11 @@ internal class FakeBattleCore : LibretroCoreCoordinator(bridge = syntheticRomBri
     override fun readBattleStatStages(gameId: Int, battlerIndex: Int): IntArray? = IntArray(7)
     override fun readLiveBattlerState(gameId: Int, role: Int): LiveBattlerSnapshot =
         enemyBattler?.takeIf { role == LiveBattlerSnapshot.ROLE_OPPONENT } ?: LiveBattlerSnapshot()
+
+    override fun readBattlerRuntimeState(gameId: Int, role: Int): HnsBattlerRuntimeState =
+        playerState?.takeIf { role == HnsBattlerRole.PLAYER } ?: HnsBattlerRuntimeState()
+
+    override fun readHnsBattlers(gameId: Int): List<HnsBattlerRuntimeState> = hnsBattlers
 
     override fun readTrainerCard(gameId: Int, runtimeTrust: RuntimeRomTrust): TrainerCardSnapshot? {
         cardReads++

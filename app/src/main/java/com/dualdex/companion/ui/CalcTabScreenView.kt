@@ -8,6 +8,7 @@ import android.graphics.drawable.Drawable
 import android.view.View
 import android.view.Gravity
 import android.widget.*
+import com.dualdex.battle.BattleCalcHandoff
 import com.dualdex.battle.BattleWhatIf
 import com.dualdex.battle.StatStages
 import com.dualdex.calculator.*
@@ -821,7 +822,8 @@ class CalcTabScreenView(
         val attacker = scenario.attacker.participant
         attackerHeaderView.text = "🔵 Attacker: ${scenario.attacker.displayName} (Lv. ${attacker.level})"
         attackerStatView.text = "${attacker.species} · ${attacker.nature ?: "Nature unknown"} · " +
-            "${attacker.item ?: "No item applied"} · ${attacker.ability ?: "No ability applied"}"
+            "${attacker.item ?: "No item applied"} · " +
+            (attacker.ability?.takeUnless { it == BattleCalcHandoff.NEUTRAL_ABILITY } ?: "No ability applied")
         defenderHeaderView.text = "🔴 Defender: ${foe.speciesName} (Lv. ${foe.level})"
         val seenMoves = foe.revealedMoveIds.map { pack.resolveMove(it).name }
         defenderStatView.text = listOf(
@@ -897,13 +899,17 @@ class CalcTabScreenView(
                     CalcResultPresentation.forVerdict((outcome as CalcRequestOutcome.Refused).verdict).headline
                 return
             }
-            // Verified rules are still not a verified answer when the foe's stats are unknown.
-            headline = if (outcome.verdict.isVerified) {
+            // Verified rules are still not a verified answer when the foe's stats are unknown. An
+            // ability left out of the request is already listed in the assumptions.
+            val onlyAbilityLeftOut = outcome.verdict.ruleset == CalcRuleset.VANILLA_GEN3 &&
+                outcome.verdict.limitations.all { it == CalcLimitation.ABILITY_NOT_MODELLED }
+            headline = if (outcome.verdict.isVerified || onlyAbilityLeftOut) {
                 "${CalcResultPresentation.ESTIMATED_PREFIX} — ${CalcResultPresentation.ASSUMED_INPUTS_NOTE}"
             } else {
                 CalcResultPresentation.forVerdict(outcome.verdict, outcome.request).headline
             }
-            val result = CalcAuthorizedExecution.calculate(outcome.verdict) { DamageCalculator.calculate(it) }
+            val verdict = scenario.withEffectiveStats(outcome.verdict, bound.defender)
+            val result = CalcAuthorizedExecution.calculate(verdict) { DamageCalculator.calculate(it) }
             if (!result.success) {
                 resultTextView.text = "Damage unavailable · ${result.error ?: "calculation failed"}"
                 return

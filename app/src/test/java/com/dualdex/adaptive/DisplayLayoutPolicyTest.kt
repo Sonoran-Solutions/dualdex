@@ -389,12 +389,27 @@ class DisplayLayoutPolicyTest {
     @Test fun monitorRoleOnlyAffectsRemovableDisplays() {
         for (role in ExternalMonitorRole.values()) {
             assertEquals(DisplayTopology.SingleWindow, DisplayLayoutPolicy.resolveTopology(null, true, role))
-            assertEquals(external, DisplayLayoutPolicy.resolveTopology(1, true, role))
+            assertEquals(DisplayTopology.ExternalCompanionDisplay(1, isBuiltInDisplay = true),
+                DisplayLayoutPolicy.resolveTopology(1, true, role))
         }
         assertEquals(DisplayTopology.ExternalCompanionDisplay(7),
             DisplayLayoutPolicy.resolveTopology(7, false, ExternalMonitorRole.COMPANION))
         assertEquals(DisplayTopology.SingleWindow,
             DisplayLayoutPolicy.resolveTopology(7, false, ExternalMonitorRole.GAME))
+    }
+
+    @Test fun builtInHandheldPanelKeepsAutoTouchHiddenAfterTouch() {
+        val window = WindowGeometrySnapshot(RectPx(0, 0, 1210, 820), 1f)
+        val thor = DisplayTopology.ExternalCompanionDisplay(1, isBuiltInDisplay = true)
+        val touched = TouchControlsState(TouchControlsPreference.AUTO_LAST_INPUT, LastInputSource.TOUCH, true)
+        assertEquals(HIDDEN, resolve(AdaptiveLayoutInput(window, thor, touched)).touchControlsLayout)
+        assertNull(resolve(AdaptiveLayoutInput(window, thor, touched)).touchControlsRect)
+        // A removable monitor still follows the last input.
+        assertEquals(CORNER_ANCHORED_BOUNDED, resolve(AdaptiveLayoutInput(window, external, touched)).touchControlsLayout)
+        for (preference in listOf(TouchControlsPreference.ALWAYS, TouchControlsPreference.HYBRID_UTILITY_ONLY)) {
+            val forced = TouchControlsState(preference, LastInputSource.GAMEPAD, true)
+            assertEquals(CORNER_ANCHORED_BOUNDED, resolve(AdaptiveLayoutInput(window, thor, forced)).touchControlsLayout)
+        }
     }
 
     @Test fun explicitPresetsOverrideContinuousFoldPosture() {

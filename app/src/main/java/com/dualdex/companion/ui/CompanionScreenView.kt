@@ -52,7 +52,8 @@ class CompanionScreenView(
     private val onPlayRomRequested: ((Uri, String) -> Unit)? = null,
     private val onStretchChanged: ((Boolean) -> Unit)? = null,
     private val onChooseSavesFolderRequested: (() -> Unit)? = null,
-    private val onVisualStyleChanged: (() -> Unit)? = null
+    private val onVisualStyleChanged: (() -> Unit)? = null,
+    private val onCloseOrCollapseRequested: (() -> Unit)? = null
 ) : LinearLayout(context) {
 
     private data class PrimaryDestination(val tab: CompanionTab, val iconRes: Int, val microLabel: String)
@@ -70,6 +71,7 @@ class CompanionScreenView(
     private val contentContainer: FrameLayout
     private val tabButtons = mutableMapOf<CompanionTab, DualDexNavigationItem>()
     private val contextBar: LinearLayout
+    internal val sheetHeader: View get() = contextBar
     private val profileLabel: TextView
     private val liveIndicator: TextView
     private val battleIndicator: TextView
@@ -200,6 +202,17 @@ class CompanionScreenView(
                 )
                 setBackgroundColor(DualDexTheme.Color.surface)
             }
+        }
+        onCloseOrCollapseRequested?.let { close ->
+            contextBar.addView(TextView(context).apply {
+                text = "✕"
+                textSize = 20f
+                gravity = Gravity.CENTER
+                contentDescription = "Close companion"
+                setTextColor(DualDexTheme.Color.textPrimary)
+                isFocusable = true
+                setOnClickListener { close() }
+            }, LayoutParams(context.dp(48), context.dp(48)))
         }
         if (navigator) {
             contextBar.addView(DualDexComponents.microLabel(context, "DUALDEX NAV"), LayoutParams(

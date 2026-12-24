@@ -52,7 +52,8 @@ enum class ExternalMonitorRole { COMPANION, GAME }
 
 sealed interface DisplayTopology {
     object SingleWindow : DisplayTopology
-    data class ExternalCompanionDisplay(val displayId: Int) : DisplayTopology
+    /** [isBuiltInDisplay]: a handheld's own second panel (AYN Thor), not a removable monitor. */
+    data class ExternalCompanionDisplay(val displayId: Int, val isBuiltInDisplay: Boolean = false) : DisplayTopology
 }
 
 enum class SizeBucketV2 { COMPACT, MEDIUM, EXPANDED, LARGE, XLARGE }

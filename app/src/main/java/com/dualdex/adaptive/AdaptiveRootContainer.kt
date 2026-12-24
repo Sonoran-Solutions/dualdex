@@ -1,22 +1,28 @@
 package com.dualdex.adaptive
 
+import android.animation.ValueAnimator
 import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Paint
 import android.graphics.Rect
+import android.graphics.drawable.GradientDrawable
+import android.os.Handler
+import android.os.Looper
+import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
+import android.widget.TextView
 import com.dualdex.companion.ui.CompanionScreenView
+import com.dualdex.companion.ui.DualDexTheme
 import com.dualdex.emulator.GameFrameLayout
 import com.dualdex.emulator.TouchOverlayView
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
-data class EdgeInsetsPx(val left: Int = 0, val top: Int = 0, val right: Int = 0, val bottom: Int = 0)
-
-data class AdaptiveWindowInsets(
-    val renderSafe: EdgeInsetsPx = EdgeInsetsPx(),
-    val touchSafe: EdgeInsetsPx = EdgeInsetsPx(),
-    val ime: EdgeInsetsPx = EdgeInsetsPx()
-)
+typealias EdgeInsetsPx = InsetsPx
 
 /** Where the companion lives relative to the game window. */
 enum class HostArrangement {
@@ -67,86 +73,101 @@ data class AdaptivePaneBounds(val game: PaneRect, val companion: PaneRect?, val 
     }
 }
 
-/**
- * The activity's only content view, installed once. Its children are added here, in Z-order, and
- * never removed: switching [arrangement] only re-measures and re-lays them out, so the emulator's
- * GLSurfaceView inside [gamePaneHost] keeps its surface across display, style, and density changes.
- *
- * The game pane snaps to its new bounds; nothing here animates its size, raises its Z-order, or
- * clips it with an outline.
- */
+/** Keep negative offsets when a deck sits entirely below the video. */
+internal fun ResolvedAdaptiveLayout.videoInControls(): RectPx? {
+    val video = videoViewportRect ?: return null
+    val controls = touchControlsRect ?: return null
+    return RectPx(video.left - controls.left, video.top - controls.top,
+        video.right - controls.left, video.bottom - controls.top)
+}
+
+internal val CompanionHostMode.isModal get() =
+    this == CompanionHostMode.MODAL_SIDE_SHEET || this == CompanionHostMode.MODAL_FULL_SHEET
+
+/** The permanent children are installed in compositing order. Only the sheet and scrim move. */
 class AdaptiveRootContainer(
     context: Context,
     val gamePaneHost: GameFrameLayout,
     val touchControlsLayer: TouchOverlayView
 ) : ViewGroup(context) {
-
-    private var insets = AdaptiveWindowInsets()
+    private fun dp(value: Int) = (resources.displayMetrics.density * value).roundToInt()
     private var lastNonImeRenderSafeBottom = 0
     private var lastNonImeTouchSafeBottom = 0
-    private val controlsBottomInset: Int
-        get() = if (arrangement == HostArrangement.SINGLE_SCREEN_SPLIT && insets.ime.bottom > 0)
-            lastNonImeTouchSafeBottom else insets.touchSafe.bottom
+    private var render = InsetsPx.ZERO
+    private var touch = InsetsPx.ZERO
+    private var ime = InsetsPx.ZERO
     private var revealEditor = false
+    var onGeometryChanged: (() -> Unit)? = null
     var onGameTouch: (() -> Unit)? = null
+    var onToggle: (() -> Unit)? = null
+    var onRecoverTouch: (() -> Unit)? = null
+    var resolved: ResolvedAdaptiveLayout? = null
+        private set
+    var sheetOpen = false
+        private set
+    val localCompanionVisible get() = sheetOpen || when (resolved?.companionHostMode) {
+        CompanionHostMode.DOCKED_RIGHT, CompanionHostMode.DOCKED_BOTTOM -> true
+        else -> false
+    }
+    private var canRecover = false
 
-    fun updateInsets(renderSafe: EdgeInsetsPx, touchSafe: EdgeInsetsPx, ime: EdgeInsetsPx) {
-        val next = AdaptiveWindowInsets(renderSafe, touchSafe, ime)
-        if (next == insets) return
-        if (ime.bottom == 0) {
+    fun geometry(bounds: RectPx) = WindowGeometrySnapshot(
+        bounds, resources.displayMetrics.density, render, touch, ime, fold = null
+    )
+
+    fun updateInsets(renderSafe: InsetsPx, touchSafe: InsetsPx, keyboard: InsetsPx) {
+        if (keyboard.bottom == 0) {
             lastNonImeRenderSafeBottom = renderSafe.bottom
             lastNonImeTouchSafeBottom = touchSafe.bottom
         }
-        insets = next
+        val nextRender = renderSafe.copy(bottom = lastNonImeRenderSafeBottom)
+        val nextTouch = touchSafe.copy(bottom = lastNonImeTouchSafeBottom)
+        if (nextRender == render && nextTouch == touch && keyboard == ime) return
+        render = nextRender
+        touch = nextTouch
+        ime = keyboard
         revealEditor = ime.bottom > 0
-        floatingChromeLayer.setPadding(touchSafe.left, touchSafe.top, touchSafe.right, touchSafe.bottom)
+        floatingChromeLayer.setPadding(touch.left, touch.top, touch.right, touch.bottom)
+        onGeometryChanged?.invoke()
         requestLayout()
     }
 
-    // Observe before TouchOverlayView consumes the down, without stealing its pointer stream.
-    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-        if (!sheetOpen && event.actionMasked == MotionEvent.ACTION_DOWN &&
-            event.x >= gamePaneHost.left && event.x < gamePaneHost.right &&
-            event.y >= gamePaneHost.top && event.y < gamePaneHost.bottom &&
-            (localCompanionHost.visibility != VISIBLE || event.y < localCompanionHost.top)
-        ) onGameTouch?.invoke()
-        return super.dispatchTouchEvent(event)
+    val glanceHudHost = FrameLayout(context)
+    val overlayScrimView = View(context).apply {
+        setBackgroundColor(0x99000000.toInt())
+        setOnClickListener { if (sheetOpen) onToggle?.invoke() }
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
     }
-
-    var sheetOpen = false
-        set(value) {
-            if (field == value) return
-            field = value
-            gamePaneHost.descendantFocusability = if (value) FOCUS_BLOCK_DESCENDANTS else FOCUS_AFTER_DESCENDANTS
-            if (value) gamePaneHost.clearFocus()
-            gamePaneHost.importantForAccessibility = if (value) IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-                else IMPORTANT_FOR_ACCESSIBILITY_AUTO
-            touchControlsLayer.importantForAccessibility = gamePaneHost.importantForAccessibility
-            requestLayout()
-        }
-
-    /** Reserved for the Phase 3 battle glance HUD. */
-    val glanceHudHost = FrameLayout(context).apply { visibility = View.GONE }
-
-    /** Reserved for the Phase 2 modal-sheet scrim. */
-    val overlayScrimView = View(context).apply { visibility = View.GONE }
-
-    /** Holds the activity-context companion in [HostArrangement.SINGLE_SCREEN_SPLIT]. */
-    val localCompanionHost = FrameLayout(context).apply { visibility = View.GONE }
-
-    /** Holds chrome floating over the game in [HostArrangement.EXTERNAL_PRESENTATION]. */
+    val localCompanionHost = FrameLayout(context).apply { isClickable = true }
     val floatingChromeLayer = FrameLayout(context)
-
-    /** Layers that always cover the whole window; cached so measure/layout allocate nothing. */
-    private val fullWindowOverlays: Array<View> = arrayOf(glanceHudHost, overlayScrimView, floatingChromeLayer)
-
-    var arrangement: HostArrangement = HostArrangement.EXTERNAL_PRESENTATION
-        set(value) {
-            if (field == value) return
-            field = value
-            applyArrangementVisibility()
-            requestLayout()
+    private fun pill(label: String, click: () -> Unit) = TextView(context).apply {
+        text = label
+        gravity = Gravity.CENTER
+        textSize = 13f
+        // Stay one 48 dp row at large font scales.
+        maxLines = 1
+        ellipsize = android.text.TextUtils.TruncateAt.END
+        isFocusable = true
+        setOnClickListener { click() }
+    }
+    private val peek = pill("Companion ↗") { onToggle?.invoke() }
+    private val timer = Handler(Looper.getMainLooper())
+    private val recovery = pill("🎮 Show Touch Controls") {
+        dismissRecovery()
+        onRecoverTouch?.invoke()
+    }
+    private val hideRecovery = Runnable { recovery.visibility = GONE }
+    private var battle = false
+    private val pulse = ValueAnimator.ofFloat(0.35f, 1f).apply {
+        duration = 850
+        repeatMode = ValueAnimator.REVERSE
+        repeatCount = ValueAnimator.INFINITE
+        addUpdateListener {
+            val alpha = ((it.animatedValue as Float) * 255).roundToInt()
+            (peek.background as GradientDrawable).setStroke(dp(2),
+                (DualDexTheme.Color.accent and 0xffffff) or (alpha shl 24))
         }
+    }
 
     init {
         addView(gamePaneHost)
@@ -155,101 +176,293 @@ class AdaptiveRootContainer(
         addView(overlayScrimView)
         addView(localCompanionHost)
         addView(floatingChromeLayer)
-        applyArrangementVisibility()
+        glanceHudHost.addView(peek)
+        floatingChromeLayer.addView(recovery)
+        overlayScrimView.visibility = GONE
+        localCompanionHost.visibility = GONE
+        overlayScrimView.translationZ = 0f
+        localCompanionHost.translationZ = 0f
+        floatingChromeLayer.translationZ = 2f
+        refreshChrome()
+        gamePaneHost.setOnClickListener { showRecovery() }
+        gamePaneHost.isFocusable = false
+        gamePaneHost.isClickable = false
     }
 
-    private fun applyArrangementVisibility() {
-        val split = arrangement == HostArrangement.SINGLE_SCREEN_SPLIT
-        localCompanionHost.visibility = if (split) View.VISIBLE else View.GONE
-        floatingChromeLayer.visibility = if (split) View.GONE else View.VISIBLE
+    fun refreshChrome() {
+        dismissRecovery()
+        // Density can change in place without new pixel bounds; dp-bounded controls must rebuild.
+        touchControlsLayer.invalidateGeometry()
+        for (button in listOf(peek, recovery)) {
+            button.setTextColor(DualDexTheme.Color.textPrimary)
+            button.setPadding(dp(8), 0, dp(8), 0)
+            button.layoutParams = FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(48), Gravity.CENTER)
+            button.background = GradientDrawable().apply {
+                cornerRadius = dp(24).toFloat()
+                setColor(DualDexTheme.Color.surface)
+                setStroke(dp(1), DualDexTheme.Color.accent)
+            }
+        }
+        resolved?.let { stylePanel(it.companionHostMode) }
     }
 
-    /** Shows [view] as the local companion, replacing any previous one; null clears it. */
-    fun setLocalCompanionView(view: CompanionScreenView?) {
-        localCompanionHost.removeAllViews()
-        if (view != null) {
-            localCompanionHost.addView(
-                view,
-                FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
-            )
+    private fun showRecovery() {
+        if (!canRecover) return
+        dismissRecovery()
+        recovery.visibility = VISIBLE
+        timer.postDelayed(hideRecovery, 3000L)
+    }
+
+    private fun dismissRecovery() {
+        timer.removeCallbacks(hideRecovery)
+        recovery.visibility = GONE
+    }
+
+    fun setBattle(active: Boolean) {
+        battle = active
+        peek.text = if (battle) "Battle ↗" else "Companion ↗"
+        touchControlsLayer.battlePulseActive = active
+        updatePulse()
+    }
+
+    private fun updatePulse() {
+        if (battle && peek.isShown && windowVisibility == VISIBLE) {
+            if (!pulse.isStarted) pulse.start()
+        } else {
+            pulse.cancel()
+            (peek.background as GradientDrawable).setStroke(dp(1), DualDexTheme.Color.accent)
         }
     }
 
-    /** Detaches the local companion. The caller still owns it and must release it. */
-    fun clearLocalCompanionView() = setLocalCompanionView(null)
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        updatePulse()
+    }
 
-    private fun paneBounds(w: Int, h: Int) = AdaptivePaneBounds.resolve(
-        arrangement, w, h, insets.renderSafe, sheetOpen, insets.ime.bottom, lastNonImeRenderSafeBottom
-    )
+    fun setLocalCompanionView(view: CompanionScreenView) {
+        localCompanionHost.addView(view, LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+    }
+
+    fun clearLocalCompanionView() = localCompanionHost.removeAllViews()
+
+    fun applyLayout(layout: ResolvedAdaptiveLayout, open: Boolean, input: AdaptiveLayoutInput) {
+        val previous = resolved
+        val mode = layout.companionHostMode
+        val changed = previous == null || previous.companionHostMode != mode ||
+            previous.companionPaneRect != layout.companionPaneRect || previous.gamePaneRect != layout.gamePaneRect
+        val toggled = sheetOpen != open
+        resolved = layout
+        sheetOpen = open
+        // A built-in handheld panel is the controller; tapping it to hand back focus is not a request for touch.
+        val isBuiltInExternalDisplay =
+            (input.topology as? DisplayTopology.ExternalCompanionDisplay)?.isBuiltInDisplay == true
+        canRecover = input.touch.preference == TouchControlsPreference.AUTO_LAST_INPUT &&
+            input.touch.hasPhysicalGamepad && !open && !isBuiltInExternalDisplay &&
+            layout.touchControlsLayout == TouchControlsLayout.HIDDEN
+        gamePaneHost.isClickable = canRecover
+        if (!canRecover || changed) dismissRecovery()
+        if (changed) stylePanel(mode)
+        if (changed || toggled) {
+            headerDrag = false
+            showPanel(layout, animate = !changed && mode.isModal && isLaidOut)
+        }
+        if (toggled) {
+            gamePaneHost.descendantFocusability = if (open) FOCUS_BLOCK_DESCENDANTS else FOCUS_AFTER_DESCENDANTS
+            if (open) gamePaneHost.clearFocus()
+            gamePaneHost.importantForAccessibility = if (open) IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                else IMPORTANT_FOR_ACCESSIBILITY_AUTO
+            touchControlsLayer.importantForAccessibility = if (open) IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                else IMPORTANT_FOR_ACCESSIBILITY_YES
+            touchControlsLayer.isEnabled = !open
+        }
+        // Outer-corner controls float over a docked pane; their empty space still passes touches
+        // through to it. Closed or open modal sheets keep child order, so the scrim and sheet
+        // stay above the controls.
+        val floatTouchOverDock = !open &&
+            (mode == CompanionHostMode.DOCKED_RIGHT || mode == CompanionHostMode.DOCKED_BOTTOM)
+        touchControlsLayer.translationZ = if (floatTouchOverDock) 1f else 0f
+        glanceHudHost.visibility = if (!open && layout.glanceHudMode != GlanceHudMode.NONE) VISIBLE else GONE
+        updatePulse()
+        with(touchControlsLayer) {
+            if (previous?.touchControlsRect != layout.touchControlsRect ||
+                previous?.touchControlsLayout != layout.touchControlsLayout) clearHeldState()
+            controlsLayout = layout.touchControlsLayout
+            videoViewportInView = layout.videoInControls()
+            val controls = layout.touchControlsRect
+            touchSafeInsetsInView = if (controls == null) InsetsPx.ZERO else {
+                val safe = input.geometry.touchSafeRect.clippedTo(controls)
+                InsetsPx(safe.left - controls.left, safe.top - controls.top,
+                    controls.right - safe.right, controls.bottom - safe.bottom)
+            }
+            visibility = if (controlsLayout == TouchControlsLayout.HIDDEN) GONE else VISIBLE
+        }
+        if (previous != layout || toggled) requestLayout()
+    }
+
+    private fun stylePanel(mode: CompanionHostMode) {
+        localCompanionHost.setBackgroundColor(DualDexTheme.Color.background)
+        localCompanionHost.foreground = if (mode.isModal) GradientDrawable().apply {
+            setColor(android.graphics.Color.TRANSPARENT)
+            setStroke(dp(1), DualDexTheme.Color.border)
+        } else null
+    }
+
+    private fun cancelMotion() {
+        localCompanionHost.animate().cancel()
+        overlayScrimView.animate().cancel()
+    }
+
+    private fun showPanel(layout: ResolvedAdaptiveLayout, animate: Boolean) {
+        cancelMotion()
+        val panel = localCompanionHost
+        val mode = layout.companionHostMode
+        if (!animate) {
+            panel.translationX = 0f
+            panel.translationY = 0f
+            panel.visibility = if (localCompanionVisible) VISIBLE else GONE
+            overlayScrimView.visibility = if (sheetOpen) VISIBLE else GONE
+            overlayScrimView.alpha = if (sheetOpen) 1f else 0f
+            return
+        }
+        val rect = layout.companionPaneRect ?: return
+        val x = if (mode == CompanionHostMode.MODAL_SIDE_SHEET) (width - rect.left).toFloat() else 0f
+        val y = if (mode == CompanionHostMode.MODAL_FULL_SHEET) (height - rect.top).toFloat() else 0f
+        if (panel.visibility == GONE) {
+            panel.translationX = x
+            panel.translationY = y
+        }
+        panel.visibility = VISIBLE
+        overlayScrimView.visibility = VISIBLE
+        val easing = DecelerateInterpolator()
+        overlayScrimView.animate().alpha(if (sheetOpen) 1f else 0f).setDuration(180).setInterpolator(easing)
+        panel.animate().translationX(if (sheetOpen) 0f else x).translationY(if (sheetOpen) 0f else y)
+            .setDuration(180).setInterpolator(easing).withEndAction {
+                if (!sheetOpen && resolved?.companionHostMode?.isModal == true) {
+                    panel.visibility = GONE
+                    overlayScrimView.visibility = GONE
+                }
+            }
+    }
+
+    private var headerDrag = false
+    private var startX = 0f
+    private var startY = 0f
+    override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
+        if (!sheetOpen) return false
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                startX = event.x
+                startY = event.y
+                val header = (localCompanionHost.getChildAt(0) as? CompanionScreenView)?.sheetHeader
+                headerDrag = false
+                if (header != null && header.isShown) {
+                    header.getDrawingRect(headerBounds)
+                    offsetDescendantRectToMyCoords(header, headerBounds)
+                    headerDrag = headerBounds.contains(startX.toInt(), startY.toInt())
+                }
+            }
+            MotionEvent.ACTION_MOVE -> if (headerDrag) {
+                val dx = event.x - startX
+                val dy = event.y - startY
+                val side = resolved?.companionHostMode == CompanionHostMode.MODAL_SIDE_SHEET
+                val distance = if (side) dx else dy
+                val cross = if (side) dy else dx
+                if (distance > dp(56) && distance > abs(cross)) {
+                    onToggle?.invoke()
+                    return true
+                }
+            }
+            else -> headerDrag = false
+        }
+        return false
+    }
+    private val headerBounds = Rect()
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (!sheetOpen && event.actionMasked == MotionEvent.ACTION_DOWN &&
+            event.x >= gamePaneHost.left && event.x < gamePaneHost.right &&
+            event.y >= gamePaneHost.top && event.y < gamePaneHost.bottom
+        ) onGameTouch?.invoke()
+        return super.dispatchTouchEvent(event)
+    }
+
+    /** Reached only by taps no child consumed, e.g. the empty portrait deck below the game. */
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (!canRecover) return super.onTouchEvent(event)
+        if (event.actionMasked == MotionEvent.ACTION_UP) showRecovery()
+        return true
+    }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val w = MeasureSpec.getSize(widthMeasureSpec)
         val h = MeasureSpec.getSize(heightMeasureSpec)
+        val resized = measuredWidth != w || measuredHeight != h
         setMeasuredDimension(w, h)
-        val bounds = paneBounds(w, h)
+        if (resized) onGeometryChanged?.invoke()
+        val layout = resolved ?: return
+        fun measureChildAt(view: View, rect: RectPx?) {
+            if (rect != null && view.visibility != GONE) {
+                view.measure(MeasureSpec.makeMeasureSpec(rect.width, MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(rect.height, MeasureSpec.EXACTLY))
+            }
+        }
+        measureChildAt(gamePaneHost, layout.gamePaneRect)
+        measureChildAt(touchControlsLayer, layout.touchControlsRect)
+        measureChildAt(glanceHudHost, layout.glanceHudRect)
+        val full = RectPx(0, 0, w, h)
+        measureChildAt(overlayScrimView, full)
+        val pane = layout.companionPaneRect
+        if (pane != null && localCompanionHost.visibility != GONE) {
+            val overlap = (ime.bottom - (h - pane.bottom)).coerceIn(0, pane.height)
+            localCompanionHost.setPadding(0, 0, 0, overlap)
+            measureChildAt(localCompanionHost, pane)
+        }
+        measureChildAt(floatingChromeLayer, full)
+    }
 
-        gamePaneHost.measure(exactly(bounds.game.width), exactly(bounds.game.height))
-        // The controls sit over the game picture itself, which the game pane sizes (it shrinks to
-        // the video aspect under the status bar), so they are measured after it.
-        val picture = gamePaneHost.gameView
-        if (touchControlsLayer.visibility != View.GONE) {
-            val game = bounds.game
-            val safe = insets.touchSafe
-            val safeWidth = minOf(game.right, w - safe.right) - maxOf(game.left, safe.left)
-            val safeHeight = minOf(game.bottom, h - controlsBottomInset) - maxOf(game.top, safe.top)
-            touchControlsLayer.measure(
-                exactly(minOf(safeWidth, picture?.measuredWidth ?: game.width)),
-                exactly(minOf(safeHeight, picture?.measuredHeight ?: game.height))
-            )
-        }
-        val companion = bounds.companion
-        if (companion != null && localCompanionHost.visibility != View.GONE) {
-            localCompanionHost.isClickable = sheetOpen || bounds.imePadding > 0
-            localCompanionHost.setPadding(0, 0, 0, bounds.imePadding)
-            localCompanionHost.measure(exactly(companion.width), exactly(companion.height))
-        }
-        for (overlay in fullWindowOverlays) {
-            if (overlay.visibility != View.GONE) overlay.measure(exactly(w), exactly(h))
+    private val divider = Paint()
+    override fun dispatchDraw(canvas: Canvas) {
+        super.dispatchDraw(canvas)
+        val pane = resolved?.companionPaneRect ?: return
+        divider.color = DualDexTheme.Color.border
+        val x = pane.left.toFloat()
+        val y = pane.top.toFloat()
+        when (resolved?.companionHostMode) {
+            CompanionHostMode.DOCKED_RIGHT -> canvas.drawRect(x - dp(2), y, x, pane.bottom.toFloat(), divider)
+            CompanionHostMode.DOCKED_BOTTOM -> canvas.drawRect(x, y - dp(2), pane.right.toFloat(), y, divider)
+            else -> Unit
         }
     }
 
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
-        val w = r - l
-        val h = b - t
-        val bounds = paneBounds(w, h)
-        val game = bounds.game
-
-        // layout() positions the game pane's own children synchronously, so the picture's
-        // offsets read below are current.
-        gamePaneHost.layout(game.left, game.top, game.right, game.bottom)
-        if (touchControlsLayer.visibility != View.GONE) {
-            val picture = gamePaneHost.gameView
-            val safe = insets.touchSafe
-            val left = (game.left + (picture?.left ?: 0))
-                .coerceAtMost(w - safe.right - touchControlsLayer.measuredWidth).coerceAtLeast(safe.left)
-            val top = (game.top + (picture?.top ?: 0))
-                .coerceAtMost(h - controlsBottomInset - touchControlsLayer.measuredHeight).coerceAtLeast(safe.top)
-            touchControlsLayer.layout(
-                left,
-                top,
-                left + touchControlsLayer.measuredWidth,
-                top + touchControlsLayer.measuredHeight
-            )
+        val layout = resolved ?: return
+        fun place(view: View, rect: RectPx?) {
+            if (rect != null && view.visibility != GONE) view.layout(rect.left, rect.top, rect.right, rect.bottom)
         }
-        val companion = bounds.companion
-        if (companion != null && localCompanionHost.visibility != View.GONE) {
-            localCompanionHost.layout(companion.left, companion.top, companion.right, companion.bottom)
-            if (revealEditor) {
-                revealEditor = false
-                localCompanionHost.findFocus()?.let { editor ->
-                    editor.requestRectangleOnScreen(Rect(0, 0, editor.width, editor.height), true)
-                }
+        place(gamePaneHost, layout.gamePaneRect)
+        place(touchControlsLayer, layout.touchControlsRect)
+        place(glanceHudHost, layout.glanceHudRect)
+        overlayScrimView.layout(0, 0, r - l, b - t)
+        place(localCompanionHost, layout.companionPaneRect)
+        if (revealEditor && localCompanionHost.visibility == VISIBLE) {
+            revealEditor = false
+            localCompanionHost.findFocus()?.let { editor ->
+                editor.requestRectangleOnScreen(Rect(0, 0, editor.width, editor.height), true)
             }
         }
-        for (overlay in fullWindowOverlays) {
-            if (overlay.visibility != View.GONE) overlay.layout(0, 0, w, h)
+        floatingChromeLayer.layout(0, 0, r - l, b - t)
+        // Center the temporary action over the game even when the dock takes half the window.
+        val game = layout.gamePaneRect
+        if (recovery.visibility == VISIBLE && game != null) {
+            recovery.translationX = game.left + (game.width - recovery.width) / 2f - recovery.left
+            recovery.translationY = game.top + (game.height - recovery.height) / 2f - recovery.top
         }
     }
 
-    private fun exactly(size: Int) = MeasureSpec.makeMeasureSpec(size.coerceAtLeast(0), MeasureSpec.EXACTLY)
+    override fun onDetachedFromWindow() {
+        dismissRecovery()
+        cancelMotion()
+        pulse.cancel()
+        super.onDetachedFromWindow()
+    }
 }

@@ -101,6 +101,20 @@ class InputQuickWinsTest {
         assertFalse(TouchControlsMath.shouldShow(TouchOverlayMode.AUTO, hasPhysicalGamepad = true))
         assertTrue(TouchControlsMath.shouldShow(TouchOverlayMode.ALWAYS, hasPhysicalGamepad = true))
         assertFalse(TouchControlsMath.shouldShow(TouchOverlayMode.NEVER, hasPhysicalGamepad = false))
+        assertTrue(TouchControlsMath.shouldShow(TouchOverlayMode.HYBRID, hasPhysicalGamepad = true))
+        assertTrue(TouchControlsMath.shouldShow(TouchOverlayMode.HYBRID, hasPhysicalGamepad = false))
+    }
+
+    @Test
+    fun gamepadMotionCountsOnlyPastDeadzone() {
+        assertFalse(TouchControlsMath.isActiveGamepadMotion(0f, 0f, 0f, 0f, 0f, 0f))
+        assertFalse(TouchControlsMath.isActiveGamepadMotion(0.4f, -0.4f, 0.39f, -0.39f, 0.5f, 0.5f))
+        assertTrue(TouchControlsMath.isActiveGamepadMotion(-1f, 0f, 0f, 0f, 0f, 0f))
+        assertTrue(TouchControlsMath.isActiveGamepadMotion(0f, 1f, 0f, 0f, 0f, 0f))
+        assertTrue(TouchControlsMath.isActiveGamepadMotion(0f, 0f, 0.41f, 0f, 0f, 0f))
+        assertTrue(TouchControlsMath.isActiveGamepadMotion(0f, 0f, 0f, -0.41f, 0f, 0f))
+        assertTrue(TouchControlsMath.isActiveGamepadMotion(0f, 0f, 0f, 0f, 0.51f, 0f))
+        assertTrue(TouchControlsMath.isActiveGamepadMotion(0f, 0f, 0f, 0f, 0f, 1f))
     }
 
     @Test

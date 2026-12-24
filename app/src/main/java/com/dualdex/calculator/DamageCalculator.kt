@@ -1,10 +1,19 @@
 package com.dualdex.calculator
 
 import android.content.Context
+import com.dualdex.champions.ChampionsBundleRequest
+import com.dualdex.champions.ChampionsBundleResponse
+import com.dualdex.companion.modern.ModernConsoleCatalog
 import com.dualdex.pokemon.ParsedPokemon
 import com.dualdex.pokemon.hns.Hns205SpeciesMechanics
 import org.json.JSONArray
 import org.json.JSONObject
+
+/** The calculator bundles with a QuickJS context of their own. [nativeId] is the `JsCalcRuleset` value in js_calc_engine.h. */
+enum class ModernCalcEngine(internal val nativeId: Int, internal val assetName: String) {
+    CHAMPIONS(2, ChampionsBundleRequest.ASSET_NAME),
+    GEN69(3, ModernConsoleCatalog.GEN69_ASSET_NAME)
+}
 
 object DamageCalculator {
 
@@ -17,6 +26,10 @@ object DamageCalculator {
     private external fun nativeInit(bundleJs: String): Boolean
     private external fun nativeCalculate(inputJson: String): String?
     private external fun nativeCleanup()
+    private external fun nativeInitRuleset(ruleset: Int, bundleJs: String): Boolean
+    private external fun nativeCalculateRuleset(ruleset: Int, inputJson: String): String?
+
+    private val readyEngines = mutableSetOf<ModernCalcEngine>()
 
     fun initialize(context: Context): Boolean {
         if (isInitialized) return true
@@ -41,6 +54,35 @@ object DamageCalculator {
 
         return parseCalcResponseJson(request, resJsonStr)
     }
+
+    /**
+     * Runs one raw request in [engine], loading its bundle on first use; call it off the main thread.
+     * Null when the engine is unavailable. A refused request is a `success: false` response instead.
+     */
+    fun evaluateModern(context: Context, engine: ModernCalcEngine, requestJson: String): String? {
+        val isReady = synchronized(readyEngines) {
+            engine in readyEngines || loadModern(context, engine).also { if (it) readyEngines += engine }
+        }
+        return if (isReady) nativeCalculateRuleset(engine.nativeId, requestJson) else null
+    }
+
+    private fun loadModern(context: Context, engine: ModernCalcEngine): Boolean = try {
+        nativeInitRuleset(engine.nativeId, context.assets.open(engine.assetName).bufferedReader().use { it.readText() })
+    } catch (e: java.io.IOException) {
+        android.util.Log.e("DualDex", "Cannot read ${engine.assetName}", e)
+        false
+    }
+
+    /** Champions Stat Points, or the EV system of [generation] 6..9 when one is given. */
+    fun calculateModern(context: Context, request: ChampionsBundleRequest, generation: Int? = null): ChampionsBundleResponse =
+        if (generation == null) {
+            ChampionsBundleResponse.parse(evaluateModern(context, ModernCalcEngine.CHAMPIONS, request.toJson()), request.mode)
+        } else {
+            ChampionsBundleResponse.parse(
+                evaluateModern(context, ModernCalcEngine.GEN69, request.toGen69Json(generation)),
+                ChampionsBundleRequest.GEN69_RULESETS.getValue(generation)
+            )
+        }
 
     fun calculateFromParsed(
         attacker: ParsedPokemon,

@@ -402,6 +402,110 @@ boundaries, fail-closed inputs, and ruleset isolation, cleanup and
 cross-thread calls. The Gen 1-2 bundle evaluates in its own context, so the
 Gen III / H&S goldens and `calc_bundle.js` are untouched.
 
+## Gen 6-9 (`gen69_calc_bundle.js`) and Champions (`champions_calc_bundle.js`)
+
+`JS_CALC_RULESET_GEN69` and `JS_CALC_RULESET_CHAMPIONS` are further slots of the
+same engine. Both entries (`tools/calc-bundler/gen69_entry.js`,
+`champions_entry.js`) share the fail-closed request parsing in
+`modern-common.js`: an unknown key, name or out-of-range value is an error, and
+anything the engine fills in is listed in `assumptions`.
+
+- `gen69` takes `gen` 6, 7, 8 or 9 and accepts only that generation's mechanics
+  (Mega/Primal in 6-7, Z-Moves in 7, Dynamax in 8, Terastallization in 9).
+  Legends: Arceus is not modelled.
+- `champions` takes `mode: "champions_sp"` (Stat Points: 0-32 per stat, 66 in
+  total, flat Level 50) or `mode: "gen9_ev"` (EVs, IVs, level); a request never
+  mixes them. SP map to `EV = 8 * SP - 4` (0 for 0 SP), which gives exactly
+  `HP = base + SP + 75` and `floor((base + SP + 20) * nature)`.
+- `champions-data.js` holds the Champions Mega registry, move changes and new
+  abilities, with sources in its header. Abilities that 0.11.0 cannot reproduce
+  exactly are refused, not approximated. Tera is accepted but reported as
+  hypothetical in SP mode. Roster and regulation legality are not checked.
+
+Rules `modern-common.js` adds around the engine, for both bundles:
+
+- **Turn order.** Trick Room and priority decide the power of Fishious Rend, Bolt
+  Beak, Payback and Analytic. The target is assumed to use a priority 0 move
+  (reported); a Speed tie is refused for these. Assurance, Avalanche and Revenge
+  depend on an event instead: `move.isPowerDoubled`. Speed 1809+ wraps around in
+  Trick Room in Gen 6-9 and `gen9_ev`, but not in `champions_sp`.
+- **`speed.movePriority`** is the effective priority, including Prankster, Gale
+  Wings, Triage and Grassy Glide. `speed.first` is within one bracket and is
+  `unknown` when both sides always move last (Lagging Tail, Stall).
+- **Disguise / Ice Face.** The intact form takes the first strike (Ice Face:
+  physical only). `abilityOn: false` or the broken form turns that off. Mold
+  Breaker and its equivalents (Teravolt, Turboblaze, Sunsteel Strike, Moongeist
+  Beam, Photon Geyser) bypass it unless protected by Ability Shield.
+  Neutralizing Gas does not suppress Disguise or Ice Face, matching official
+  Gen 8/9 rules, Pokemon Showdown, and `@smogon/calc`.
+- **Noice Face.** Eiscue with `abilityOn: false` is calculated and reported as
+  `Eiscue-Noice` (base Def 70, SpD 50, Spe 130). When a multi-strike physical move breaks
+  an intact Ice Face, strike 1 deals 0 and the remaining strikes hit Noice Face, with
+  everything but the form carried over. `speed.first` and order-dependent power still
+  use the intact form's Speed, since the order is settled before the hit;
+  `speed.defenderAfterMove` and `firstAfterMove` use the Noice Face Speed. `defender`
+  describes the Pokemon before the hit. A Download boost that the form change would
+  flip is refused.
+- **Speed after the move.** `speed.defenderAfterMove` and `firstAfterMove` appear when a
+  connecting move changes a Speed stage or breaks an Ice Face. Modelled stage changes are the
+  moves that always lower the target's Speed (Icy Wind, Bulldoze, Rock Tomb, Low Sweep, ...),
+  Max Strike (target -1) and Max Airstream (user +1, reported as `speed.attackerAfterMove`),
+  including Clear Body and its equivalents, Contrary, Simple and Mold Breaker. Shield Dust and
+  Sheer Force do not stop the Max Moves' effects. Parental Bond applies the target's stage change
+  once per strike, so twice wherever the move strikes twice (not for spread moves with several
+  targets). When its first strike breaks an intact Disguise or Ice Face, the Speeds after a
+  Speed-lowering move are left out and disclosed instead.
+  `firstAfterMove` is left out, and `assumptions` names the cause, when something else can
+  change a Speed or force a switch: moves that change the user's own Speed (Flame Charge,
+  Trailblaze, Rapid Spin, Scale Shot, Aqua Step, Hammer Arm, Ice Hammer, V-create, ...), weather
+  and terrain moves (Max Geyser, Max Flare, Max Lightning, Ice Spinner, ...), possible paralysis
+  (Nuzzle, Body Slam, ...), item removal (Knock Off, Thief, ...), switching moves (U-turn, Dragon
+  Tail, ...), G-Max Foam Burst, and reactive abilities and items. `defenderAfterMove` is left out
+  too when the target's Speed is the uncertain one; that includes Max Hailstorm, whose hail can
+  restore the Ice Face. The turn order before the move is not affected.
+- **Reactive abilities and items** are never modelled, only disclosed, and that also happens for
+  hits that have no post-move Speeds to report:
+  - Inactive Unburden on either side while its holder has any item, in Magic Room too. Which hits
+    use up or remove an item is not modelled.
+  - Mirror Herb and Opportunist when the other side's Speed can rise (Max Airstream, Flame Charge,
+    or Contrary turning a drop into a boost).
+  - Weak Armor, Rattled, Steam Engine, Motor Drive (when it absorbs the move), Anger Shell, Gooey,
+    Cotton Down, and Mirror Armor when it reflects a Speed drop.
+  - White Herb, Salac Berry, Eject Button, Eject Pack, Red Card, Emergency Exit and Wimp Out.
+
+  A Speed drop is resolved in the games' order: Covert Cloak, Shield Dust and Sheer Force remove the
+  secondary effect; Contrary or Simple changes its stages; Clear Amulet stops what is still a drop;
+  Clear Body, Mirror Armor and the like come last. So Clear Amulet does not stop the boost that
+  Contrary makes of a drop, and leaves Mirror Armor nothing to reflect. A stopped drop is not reported.
+- **Rivalry** needs both genders, but only when the attacker has it and it is not suppressed.
+- **Spicy Spray** burns on every strike, so multi-strike physical moves into it are
+  refused unless the attacker cannot be burned: it already has a status, is Fire-type
+  (after Terastallization), has Thermal Exchange, Water Veil, Water Bubble, Purifying
+  Salt or Comatose in effect, or is grounded on Misty Terrain. Other protection (Leaf
+  Guard, Safeguard, ...) is not recognised and stays refused.
+- **Neutralizing Gas** is applied before entry effects, Speed abilities and the
+  construction of the move, so a suppressed ability changes neither the Max Move (Pixilate)
+  nor the default number of strikes (Skill Link). An explicit `move.hits` is kept.
+  Ability Shield prevents the suppression, except in Magic Room.
+- **Dynamax** floors current and maximum HP alike, ignores Choice Scarf and turns
+  status moves into Max Guard. A protected Dynamaxed target is behind Max Guard,
+  which also stops Max Moves.
+- **Dragon Darts** strikes each target once in Doubles, twice in Singles or with
+  `hitsSingleTarget`; `hits` overrides both. It remains a two-strike move in every case, so
+  a single dart gets neither the 60 BP Terastallization floor nor a Parental Bond strike.
+- **Fixed damage** (Super Fang, Nature's Madness, Ruination, Endeavor, Seismic Toss,
+  Night Shade, Sonic Boom, Dragon Rage, Final Gambit) respects immunities. Other
+  moves without a power model (Counter, OHKO moves, Beat Up, ...) are refused, so a
+  successful 0 means immunity, protection or failure.
+
+```bash
+cd tools/calc-bundler && npm run build:champions && npm run build:gen69   # regenerate; rebuild twice and compare sha256sum
+node tools/calc-bundler/test_champions_and_gen69.js                       # fast check of the shipped artifacts
+```
+
+`native/tests/test_js_calc_modern.c` runs both bundles through the production
+engine, including ruleset isolation. Both checks are part of `calc_test()`.
+
 ## Scope
 
 This suite establishes calculator execution and regression coverage for the

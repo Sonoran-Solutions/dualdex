@@ -1681,6 +1681,37 @@ Java_com_dualdex_calculator_DamageCalculator_nativeCalculate(JNIEnv* env, jobjec
     return j_out;
 }
 
+/* The Champions and Gen 6-9 bundles run in their own QuickJS contexts; `ruleset` is a JsCalcRuleset. */
+JNIEXPORT jboolean JNICALL
+Java_com_dualdex_calculator_DamageCalculator_nativeInitRuleset(JNIEnv* env, jobject thiz, jint ruleset, jstring bundle_js) {
+    (void)thiz;
+    if (!bundle_js) return JNI_FALSE;
+
+    const char* js_str = (*env)->GetStringUTFChars(env, bundle_js, NULL);
+    if (!js_str) return JNI_FALSE;
+    bool ok = js_calc_init_ruleset((JsCalcRuleset)ruleset, js_str);
+    (*env)->ReleaseStringUTFChars(env, bundle_js, js_str);
+
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_dualdex_calculator_DamageCalculator_nativeCalculateRuleset(JNIEnv* env, jobject thiz, jint ruleset, jstring input_json) {
+    (void)thiz;
+    if (!input_json) return NULL;
+
+    const char* json_str = (*env)->GetStringUTFChars(env, input_json, NULL);
+    if (!json_str) return NULL;
+    char* result_str = js_calc_calculate_ruleset((JsCalcRuleset)ruleset, json_str);
+    (*env)->ReleaseStringUTFChars(env, input_json, json_str);
+
+    if (!result_str) return NULL;
+
+    jstring j_out = (*env)->NewStringUTF(env, result_str);
+    free(result_str);
+    return j_out;
+}
+
 JNIEXPORT void JNICALL
 Java_com_dualdex_calculator_DamageCalculator_nativeCleanup(JNIEnv* env, jobject thiz) {
     (void)env;

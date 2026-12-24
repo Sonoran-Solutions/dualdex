@@ -430,6 +430,27 @@
 {"name": "valid keyword 'Emerald Rogue' with BPEE", "codes": [], "set": [["detection", {"romCode": "BPEE", "headerKeywords": ["Emerald Rogue"]}]]},
 {"name": "valid keyword 'FireRed Rocket' with BPEE", "codes": [], "set": [["detection", {"romCode": "BPEE", "headerKeywords": ["FireRed Rocket"]}]]},
 {"name": "valid keyword 'Emerald Descent' with BPEE", "codes": [], "set": [["detection", {"romCode": "BPEE", "headerKeywords": ["Emerald Descent"]}]]},
-{"name": "valid keyword 'Elite Redux' with BPEE", "codes": [], "set": [["detection", {"romCode": "BPEE", "headerKeywords": ["Elite Redux"]}]]}
+{"name": "valid keyword 'Elite Redux' with BPEE", "codes": [], "set": [["detection", {"romCode": "BPEE", "headerKeywords": ["Elite Redux"]}]]},
+{"name": "generic keyword 'USAundEU' with BPEE", "codes": ["GENERIC_KEYWORD"], "set": [["detection", {"romCode": "BPEE", "headerKeywords": ["USAundEU"]}]]},
+{"name": "generic keyword 'Espana yUSA' with BPEE", "codes": ["GENERIC_KEYWORD"], "set": [["detection", {"romCode": "BPEE", "headerKeywords": ["Espana yUSA"]}]]},
+{"name": "generic keyword 'France EtLes PaysBas' with BPEE", "codes": ["GENERIC_KEYWORD"], "set": [["detection", {"romCode": "BPEE", "headerKeywords": ["France EtLes PaysBas"]}]]},
+{"name": "generic keyword 'SpanishY English' with BPEE", "codes": ["GENERIC_KEYWORD"], "set": [["detection", {"romCode": "BPEE", "headerKeywords": ["SpanishY English"]}]]},
+{"name": "generic keyword 'USA und EU' with BPEE", "codes": ["GENERIC_KEYWORD"], "set": [["detection", {"romCode": "BPEE", "headerKeywords": ["USA und EU"]}]]},
+{"name": "generic keyword 'Espana y USA' with BPEE", "codes": ["GENERIC_KEYWORD"], "set": [["detection", {"romCode": "BPEE", "headerKeywords": ["Espana y USA"]}]]},
+{"name": "generic keyword 'France et les Pays Bas' with BPEE", "codes": ["GENERIC_KEYWORD"], "set": [["detection", {"romCode": "BPEE", "headerKeywords": ["France et les Pays Bas"]}]]},
+{"name": "generic keyword 'Spanish Y English' with BPEE", "codes": ["GENERIC_KEYWORD"], "set": [["detection", {"romCode": "BPEE", "headerKeywords": ["Spanish Y English"]}]]},
+{"name": "generic keyword 'ENundFR' with BPEE", "codes": ["GENERIC_KEYWORD"], "set": [["detection", {"romCode": "BPEE", "headerKeywords": ["ENundFR"]}]]},
+{"name": "generic keyword 'US y UK' with BPEE", "codes": ["GENERIC_KEYWORD"], "set": [["detection", {"romCode": "BPEE", "headerKeywords": ["US y UK"]}]]},
+{"name": "generic keyword 'Brasil eUS' with BPEE", "codes": ["GENERIC_KEYWORD"], "set": [["detection", {"romCode": "BPEE", "headerKeywords": ["Brasil eUS"]}]]},
+{"name": "generic keyword 'PT doBrasil' with BPEE", "codes": ["GENERIC_KEYWORD"], "set": [["detection", {"romCode": "BPEE", "headerKeywords": ["PT doBrasil"]}]]},
+{"name": "generic keyword 'Pokemon Emerald KR' with BPEE", "codes": ["GENERIC_KEYWORD"], "set": [["detection", {"romCode": "BPEE", "headerKeywords": ["Pokemon Emerald KR"]}]]},
+{"name": "valid keyword 'Elite Emerald' with BPEE", "codes": [], "set": [["detection", {"romCode": "BPEE", "headerKeywords": ["Elite Emerald"]}]]},
+{"name": "valid keyword 'Free Emerald' with BPEE", "codes": [], "set": [["detection", {"romCode": "BPEE", "headerKeywords": ["Free Emerald"]}]]},
+{"name": "valid keyword 'Very Emerald' with BPEE", "codes": [], "set": [["detection", {"romCode": "BPEE", "headerKeywords": ["Very Emerald"]}]]},
+{"name": "valid keyword 'Emerald Eyes' with BPEE", "codes": [], "set": [["detection", {"romCode": "BPEE", "headerKeywords": ["Emerald Eyes"]}]]},
+{"name": "valid keyword 'Emerald Ladies' with BPEE", "codes": [], "set": [["detection", {"romCode": "BPEE", "headerKeywords": ["Emerald Ladies"]}]]},
+{"name": "valid keyword 'Elder World' with BPEE", "codes": [], "set": [["detection", {"romCode": "BPEE", "headerKeywords": ["Elder World"]}]]},
+{"name": "valid keyword 'Rubyland Deluxe' with BPEE", "codes": [], "set": [["detection", {"romCode": "BPEE", "headerKeywords": ["Rubyland Deluxe"]}]]},
+{"name": "valid keyword 'Pink Red' with BPEE", "codes": [], "set": [["detection", {"romCode": "BPEE", "headerKeywords": ["Pink Red"]}]]}
 ]
 }

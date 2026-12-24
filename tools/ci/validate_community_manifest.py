@@ -66,7 +66,9 @@ ROM_NAME_EXTENSIONS = {"gba", "agb", "bin", "gb", "sgb", "gbc", "nds", "zip", "7
 MIN_SUBSTRING_KEYWORD = 6
 # The shortest cut-off word recognized next to a geographic name.
 MIN_CUT_WORD = 4
-# The shortest place or word recognized as run together with a connector.
+# The shortest one recognized next to a connector: "Descent" is not "des" and a cut-off "central".
+MIN_JOINED_CUT_WORD = 5
+# The shortest word that connectors join to any other. Shorter codes also occur inside ordinary words.
 MIN_JOINED_WORD = 4
 
 DEFAULT_PROFILES_DIR = Path(__file__).resolve().parents[2] / "app/src/main/assets/profiles"
@@ -207,7 +209,7 @@ GEOGRAPHIC_NAMES = """
     caucasus, cayman islands, cazaquistao, cechia, centraal afrika, centraal afrikaanse republiek,
     centraal azie, central african republic, central america, central asia, central europe,
     centroamerica, cercano oriente, ceska republika, cesko, ceylon, chad, chade, channel islands,
-    chequia, chile, chili, china, chine, chipre, choson, christmas island, christmaseiland, chypre,
+    chequia, chile, chili, china, chine, chipre, choson, christmas island, christmaseiland, chypre, cn,
     ciad, cidade do vaticano, cile, cina, cipro, citta del vaticano, ciudad del vaticano, cocos, cocos
     keeling islands, cocoseilanden, colombia, colombie, comoras, comore, comoren, comores, comoros,
     confederation, congo, congo brazzaville, congo kinshasa, congo the democratic republic of the, cook
@@ -279,7 +281,7 @@ GEOGRAPHIC_NAMES = """
     keeling, kenia, kenya, kibris, kirghizistan, kirghizstan, kirgisistan, kirgizie, kirguistan,
     kiribati, koenigreich, koeweit, kokosinseln, kolumbien, komoren, kongo brazzaville, kongo kinshasa,
     konigreich, koninkrijk, korea, korea democratic people s republic of, korea republic of, kosova,
-    kosove, kosovo, koweit, kroatie, kroatien, kuba, kuwait, kyrgyz republic, kyrgyzstan, lao people s
+    kosove, kosovo, koweit, kr, kroatie, kroatien, kuba, kuwait, kyrgyz republic, kyrgyzstan, lao people s
     democratic republic, laos, latam, lateinamerika, latijns amerika, latin america, latinoamerica,
     latvia, latvija, lebanese republic, lebanon, lejano oriente, lesotho, lesoto, letland, letonia,
     lettland, lettonia, lettonie, letzebuerg, levant, liban, libano, libanon, liberia, libia, libie,
@@ -396,8 +398,14 @@ GEOGRAPHIC_NAMES = """
     zuidoost azie, zweden, zwitserland, zypern
 """
 
-# Words that join geographic names. Inside a longer word they count only next to a place or between full words.
+# Words that join geographic names, or lead one.
 GEOGRAPHIC_CONNECTORS = "and d da de del der des di die do dos du e ed el en et l la las le les los of the und van y"
+
+# Listed places that are more often a video format or an ordinary word, so connectors treat them as such.
+NOT_JOINED_AS_PLACES = "pal world"
+
+# Short generic words that "y" does not join, because they spell English words with it, such as "very".
+NOT_BEFORE_Y = "and da la the ver"
 
 
 def _ranges(table: str) -> list[range]:
@@ -413,6 +421,8 @@ _GENERIC_WORDS = tuple(GENERIC_WORDS.split())
 _PLACES = frozenset("".join(name.split()) for name in GEOGRAPHIC_NAMES.split(","))
 _WHOLE_WORDS = _PLACES.union(_GENERIC_WORDS)
 _GEOGRAPHIC_CONNECTORS = frozenset(GEOGRAPHIC_CONNECTORS.split())
+_JOINED_PLACES = _PLACES.difference(NOT_JOINED_AS_PLACES.split())
+_NOT_BEFORE_Y = frozenset(NOT_BEFORE_Y.split())
 _CONFUSABLES = {int(cp, 16): group[0] for group in CONFUSABLES.split() for cp in group[2:].split(",")}
 
 
@@ -499,63 +509,72 @@ def is_generic_keyword(plain: str) -> bool:
     return reachable[-1]
 
 
-def is_geographic_keyword(text: str) -> bool:
-    """True when a keyword is only geographic names, generic words and connectors, such as "Pokemon Emerald Romania".
+def is_geographic_keyword(plain: str) -> bool:
+    """True when a squashed keyword is only geographic names, generic words and connectors: "pokemonemeraldromania".
 
-    Names count only whole, spaced or run together, so "Malice" is not taken for "Mali". Only a generic word of
-    MIN_CUT_WORD letters or more may be cut off at either end, as in "eraldRomania".
+    Names count only whole, so "Malice" is not taken for "Mali". Only a generic word of MIN_CUT_WORD letters or
+    more may be cut off at either end, as in "eraldRomania".
 
-    Detection ignores separators, so "EspanaYPortugal" is as geographic as "Espana y Portugal". Connectors inside
-    a longer word must be attached to a place, or have full words attached on both sides. The latter excludes
-    "ed", which is also an English ending: "Polished Crystal" is a real title.
+    Detection ignores separators, so this never sees them: "USAundEU" must be judged exactly as "USA und EU" is.
+    Connectors have to join two words or lead one, since a trailing "y" or "e" is usually part of a name.
     """
-    words = re.findall("[a-z0-9]+", _fold(text).lower())
-    plain = "".join(words)
-    partial = len(plain) >= MIN_SUBSTRING_KEYWORD
-    separate_words = {}
-    start = 0
-    for word in words:
-        separate_words[start] = word
-        start += len(word)
-    reachable = [True] + [False] * len(plain)
-    after_word = [False] * len(reachable)  # A word of MIN_JOINED_WORD letters or more ends here.
-    after_place = [False] * len(reachable)  # So does a place of that length.
-
-    def reach(end: int, word: str) -> None:
-        reachable[end] = True
-        if len(word) >= MIN_JOINED_WORD:
-            after_word[end] = True
-            after_place[end] |= word in _PLACES
-
-    for i in range(len(plain)):
+    size = len(plain)
+    partial = size >= MIN_SUBSTRING_KEYWORD
+    # The words that can end at each position. An empty one is a cut-off word too short to join.
+    words_before: list[set[str]] = [set() for _ in range(size + 1)]
+    for i in range(size):
         if partial and i >= MIN_CUT_WORD and any(word.endswith(plain[:i]) for word in _GENERIC_WORDS):
-            reachable[i] = True
-        if not reachable[i]:
+            words_before[i].add(plain[:i] if i >= MIN_JOINED_CUT_WORD else "")
+        if i and not words_before[i]:
             continue
-        rest = plain[i:]
-        if partial and len(rest) >= MIN_CUT_WORD and any(word.startswith(rest) for word in _GENERIC_WORDS):
+        if partial and size - i >= MIN_CUT_WORD and _starts_generic_word(plain[i:]):
             return True
-        if separate_words.get(i) in _GEOGRAPHIC_CONNECTORS:
-            reachable[i + len(separate_words[i])] = True
-        for word in _WHOLE_WORDS:
-            if rest.startswith(word):
-                reach(i + len(word), word)
-        attached_before = i not in separate_words
-        for end in _connector_ends(plain, i):
-            attached_after = end not in separate_words
-            between_words = attached_before and attached_after and after_word[i] and plain[i:end] != "ed"
-            for word in _WHOLE_WORDS:
-                if not plain.startswith(word, end):
+        for end in range(i + 1, size + 1):
+            if plain[i:end] in _WHOLE_WORDS:
+                words_before[end].add(plain[i:end])
+        for start in _connector_ends(plain, i):
+            connector = plain[i:start]
+            for end in range(start + 1, size + 1):
+                word = plain[start:end]
+                cut = partial and end == size and len(word) >= MIN_JOINED_CUT_WORD and _starts_generic_word(word)
+                if not cut and word not in _WHOLE_WORDS:
                     continue
-                long = len(word) >= MIN_JOINED_WORD
-                if (attached_before and after_place[i] or attached_after and long and word in _PLACES
-                        or between_words and long):
-                    reach(end + len(word), word)
-    return reachable[-1]
+                if any(_joins(before, connector, word) for before in words_before[i]) if i else _leads(connector, word):
+                    words_before[end].add(word)
+    return bool(words_before[size])
+
+
+def _starts_generic_word(text: str) -> bool:
+    return any(word.startswith(text) for word in _GENERIC_WORDS)
+
+
+def _leads(connector: str, word: str) -> bool:
+    """True when one connector can stand before the first word: "LosEstadosUnidos", but not "Elder World"."""
+    return connector in _GEOGRAPHIC_CONNECTORS and len(word) >= MIN_JOINED_WORD and (
+        len(connector) > 1 or word in _JOINED_PLACES)
+
+
+def _joins(before: str, connector: str, after: str) -> bool:
+    """True when connectors between two words read as joining them, not as letters of an ordinary word.
+
+    Any connector joins a place to a word, or two full words. "ed" is also an English ending, so it joins only
+    places: "Polished Crystal" is a real title. Two short codes, or a code and a word that is not a place, need a
+    clear conjunction: "ENundFR" is two languages, but "Elite Emerald" is not "it e emerald".
+    """
+    if connector.startswith("ed"):
+        return before in _JOINED_PLACES and after in _JOINED_PLACES
+    if before in _JOINED_PLACES or after in _JOINED_PLACES:
+        return True
+    shortest = min(len(before), len(after))
+    return (shortest >= MIN_JOINED_WORD
+            or shortest > 1 and (connector.startswith(("und", "et")) or connector == "y" and before not in _NOT_BEFORE_Y))
 
 
 def _connector_ends(plain: str, start: int) -> set[int]:
-    """Where one or more connectors in a row, starting at start, can end: "delas" ends after "de" or "las"."""
+    """Where connectors in a row, starting at start, can end: "etles" ends after "et" or "les".
+
+    An elided "d" or "l" belongs to the next word, so it ends the row: "Rubyland" has no "l and" in it.
+    """
     ends = set()
     pending = [start]
     while pending:
@@ -564,7 +583,8 @@ def _connector_ends(plain: str, start: int) -> set[int]:
             end = begin + len(connector)
             if plain.startswith(connector, begin) and end not in ends:
                 ends.add(end)
-                pending.append(end)
+                if connector not in ("d", "l"):
+                    pending.append(end)
     return ends
 
 
@@ -838,7 +858,7 @@ class Checker:
             self.fail(field, "INVALID_KEYWORD", "headerKeywords need 4-32 plain characters")
         elif GAME_CODE_LIKE.fullmatch(stem.strip().upper()):
             self.fail(field, "VANILLA_HEADER_HIJACK", "A game code is not a distinct hack keyword")
-        elif is_generic_keyword(plain) or is_geographic_keyword(stem):
+        elif is_generic_keyword(plain) or is_geographic_keyword(plain):
             self.fail(field, "GENERIC_KEYWORD", "This keyword would match official games")
         elif len(plain) < 4:
             self.fail(field, "INVALID_KEYWORD", "headerKeywords need 4-32 plain characters")

@@ -131,7 +131,7 @@ internal object CommunityTextPolicy {
         caucasus, cayman islands, cazaquistao, cechia, centraal afrika, centraal afrikaanse republiek,
         centraal azie, central african republic, central america, central asia, central europe,
         centroamerica, cercano oriente, ceska republika, cesko, ceylon, chad, chade, channel islands,
-        chequia, chile, chili, china, chine, chipre, choson, christmas island, christmaseiland, chypre,
+        chequia, chile, chili, china, chine, chipre, choson, christmas island, christmaseiland, chypre, cn,
         ciad, cidade do vaticano, cile, cina, cipro, citta del vaticano, ciudad del vaticano, cocos, cocos
         keeling islands, cocoseilanden, colombia, colombie, comoras, comore, comoren, comores, comoros,
         confederation, congo, congo brazzaville, congo kinshasa, congo the democratic republic of the, cook
@@ -203,7 +203,7 @@ internal object CommunityTextPolicy {
         keeling, kenia, kenya, kibris, kirghizistan, kirghizstan, kirgisistan, kirgizie, kirguistan,
         kiribati, koenigreich, koeweit, kokosinseln, kolumbien, komoren, kongo brazzaville, kongo kinshasa,
         konigreich, koninkrijk, korea, korea democratic people s republic of, korea republic of, kosova,
-        kosove, kosovo, koweit, kroatie, kroatien, kuba, kuwait, kyrgyz republic, kyrgyzstan, lao people s
+        kosove, kosovo, koweit, kr, kroatie, kroatien, kuba, kuwait, kyrgyz republic, kyrgyzstan, lao people s
         democratic republic, laos, latam, lateinamerika, latijns amerika, latin america, latinoamerica,
         latvia, latvija, lebanese republic, lebanon, lejano oriente, lesotho, lesoto, letland, letonia,
         lettland, lettonia, lettonie, letzebuerg, levant, liban, libano, libanon, liberia, libia, libie,
@@ -320,13 +320,22 @@ internal object CommunityTextPolicy {
         zuidoost azie, zweden, zwitserland, zypern
     """
 
-    /** Words that join geographic names. Inside a longer word they count only next to a place or between full words. */
+    /** Words that join geographic names, or lead one. */
     internal const val GEOGRAPHIC_CONNECTORS = "and d da de del der des di die do dos du e ed el en et l la las le les los of the und van y"
+
+    /** Listed places that are more often a video format or an ordinary word, so connectors treat them as such. */
+    internal const val NOT_JOINED_AS_PLACES = "pal world"
+
+    /** Short generic words that "y" does not join, because they spell English words with it, such as "very". */
+    internal const val NOT_BEFORE_Y = "and da la the ver"
 
     /** The shortest cut-off word recognized next to a geographic name. */
     private const val MIN_CUT_WORD = 4
 
-    /** The shortest place or word recognized as run together with a connector. */
+    /** The shortest one recognized next to a connector: "Descent" is not "des" and a cut-off "central". */
+    private const val MIN_JOINED_CUT_WORD = 5
+
+    /** The shortest word that connectors join to any other. Shorter codes also occur inside ordinary words. */
     private const val MIN_JOINED_WORD = 4
 
     private val allowed = ranges(ALLOWED_TEXT)
@@ -337,6 +346,8 @@ internal object CommunityTextPolicy {
     private val places = GEOGRAPHIC_NAMES.split(',').map { tokens(it).joinToString("") }.toSet()
     private val wholeWords = (genericWords + places).toSet()
     private val geographicConnectors = tokens(GEOGRAPHIC_CONNECTORS).toSet()
+    private val joinedPlaces = places - tokens(NOT_JOINED_AS_PLACES).toSet()
+    private val notBeforeY = tokens(NOT_BEFORE_Y).toSet()
     private val confusables: Map<Char, Char> = tokens(CONFUSABLES).flatMap { group ->
         group.substring(2).split(',').map { it.toInt(16).toChar() to group[0] }
     }.toMap()
@@ -421,59 +432,68 @@ internal object CommunityTextPolicy {
     }
 
     /**
-     * True when a keyword is only geographic names, generic words and connectors, such as "Pokemon Emerald
-     * Romania". Names count only whole, spaced or run together, so "Malice" is not taken for "Mali". Only a
-     * generic word of [MIN_CUT_WORD] letters or more may be cut off at either end, as in "eraldRomania".
+     * True when a [squash]ed keyword is only geographic names, generic words and connectors, such as
+     * "pokemonemeraldromania". Names count only whole, so "Malice" is not taken for "Mali". Only a generic word
+     * of [MIN_CUT_WORD] letters or more may be cut off at either end, as in "eraldRomania".
      *
-     * Detection ignores separators, so "EspanaYPortugal" is as geographic as "Espana y Portugal". Connectors
-     * inside a longer word must be attached to a place, or have full words attached on both sides. The latter
-     * excludes "ed", which is also an English ending: "Polished Crystal" is a real title.
+     * Detection ignores separators, so this never sees them: "USAundEU" must be judged exactly as "USA und EU"
+     * is. Connectors have to join two words or lead one, since a trailing "y" or "e" is usually part of a name.
      */
-    fun isGeographicKeyword(text: String): Boolean {
-        val words = fold(text).lowercase().split(Regex("[^a-z0-9]+")).filter { it.isNotEmpty() }
-        val plain = words.joinToString("")
-        val partial = plain.length >= RomHackDetector.MIN_SUBSTRING_KEYWORD
-        val separateWords = HashMap<Int, String>()
-        var start = 0
-        for (word in words) {
-            separateWords[start] = word
-            start += word.length
-        }
-        val reachable = BooleanArray(plain.length + 1)
-        val afterWord = BooleanArray(plain.length + 1) // A word of MIN_JOINED_WORD letters or more ends here.
-        val afterPlace = BooleanArray(plain.length + 1) // So does a place of that length.
-        fun reach(end: Int, word: String) {
-            reachable[end] = true
-            if (word.length < MIN_JOINED_WORD) return
-            afterWord[end] = true
-            if (word in places) afterPlace[end] = true
-        }
-        reachable[0] = true
-        for (i in plain.indices) {
-            if (partial && i >= MIN_CUT_WORD && genericWords.any { it.endsWith(plain.substring(0, i)) }) reachable[i] = true
-            if (!reachable[i]) continue
-            val rest = plain.substring(i)
-            if (partial && rest.length >= MIN_CUT_WORD && genericWords.any { it.startsWith(rest) }) return true
-            separateWords[i]?.let { if (it in geographicConnectors) reachable[i + it.length] = true }
-            for (word in wholeWords) {
-                if (rest.startsWith(word)) reach(i + word.length, word)
+    fun isGeographicKeyword(plain: String): Boolean {
+        val size = plain.length
+        val partial = size >= RomHackDetector.MIN_SUBSTRING_KEYWORD
+        // The words that can end at each position. An empty one is a cut-off word too short to join.
+        val wordsBefore = Array(size + 1) { HashSet<String>() }
+        for (i in 0 until size) {
+            if (partial && i >= MIN_CUT_WORD && genericWords.any { it.endsWith(plain.substring(0, i)) }) {
+                wordsBefore[i].add(if (i >= MIN_JOINED_CUT_WORD) plain.substring(0, i) else "")
             }
-            val attachedBefore = i !in separateWords
-            for (end in connectorEnds(plain, i)) {
-                val attachedAfter = end !in separateWords
-                val betweenWords = attachedBefore && attachedAfter && afterWord[i] && plain.substring(i, end) != "ed"
-                for (word in wholeWords) {
-                    if (!plain.startsWith(word, end)) continue
-                    val long = word.length >= MIN_JOINED_WORD
-                    if (attachedBefore && afterPlace[i] || attachedAfter && long && word in places ||
-                        betweenWords && long) reach(end + word.length, word)
+            if (i > 0 && wordsBefore[i].isEmpty()) continue
+            if (partial && size - i >= MIN_CUT_WORD && startsGenericWord(plain.substring(i))) return true
+            for (end in i + 1..size) {
+                val word = plain.substring(i, end)
+                if (word in wholeWords) wordsBefore[end].add(word)
+            }
+            for (start in connectorEnds(plain, i)) {
+                val connector = plain.substring(i, start)
+                for (end in start + 1..size) {
+                    val word = plain.substring(start, end)
+                    val cut = partial && end == size && word.length >= MIN_JOINED_CUT_WORD && startsGenericWord(word)
+                    if (!cut && word !in wholeWords) continue
+                    val counts = if (i == 0) leads(connector, word) else wordsBefore[i].any { joins(it, connector, word) }
+                    if (counts) wordsBefore[end].add(word)
                 }
             }
         }
-        return reachable[plain.length]
+        return wordsBefore[size].isNotEmpty()
     }
 
-    /** Where one or more connectors in a row, starting at [start], can end: "delas" ends after "de" or "las". */
+    private fun startsGenericWord(text: String): Boolean = genericWords.any { it.startsWith(text) }
+
+    /** True when one connector can stand before the first word: "LosEstadosUnidos", but not "Elder World". */
+    private fun leads(connector: String, word: String): Boolean =
+        connector in geographicConnectors && word.length >= MIN_JOINED_WORD &&
+            (connector.length > 1 || word in joinedPlaces)
+
+    /**
+     * True when connectors between two words read as joining them, not as letters of an ordinary word.
+     *
+     * Any connector joins a place to a word, or two full words. "ed" is also an English ending, so it joins
+     * only places: "Polished Crystal" is a real title. Two short codes, or a code and a word that is not a
+     * place, need a clear conjunction: "ENundFR" is two languages, but "Elite Emerald" is not "it e emerald".
+     */
+    private fun joins(before: String, connector: String, after: String): Boolean {
+        if (connector.startsWith("ed")) return before in joinedPlaces && after in joinedPlaces
+        if (before in joinedPlaces || after in joinedPlaces) return true
+        val shortest = minOf(before.length, after.length)
+        return shortest >= MIN_JOINED_WORD || shortest > 1 && (connector.startsWith("und") ||
+            connector.startsWith("et") || connector == "y" && before !in notBeforeY)
+    }
+
+    /**
+     * Where connectors in a row, starting at [start], can end: "etles" ends after "et" or "les". An elided "d"
+     * or "l" belongs to the next word, so it ends the row: "Rubyland" has no "l and" in it.
+     */
     private fun connectorEnds(plain: String, start: Int): Set<Int> {
         val ends = LinkedHashSet<Int>()
         val pending = ArrayDeque(listOf(start))
@@ -481,7 +501,9 @@ internal object CommunityTextPolicy {
             val from = pending.removeFirst()
             for (connector in geographicConnectors) {
                 val end = from + connector.length
-                if (plain.startsWith(connector, from) && ends.add(end)) pending.add(end)
+                if (plain.startsWith(connector, from) && ends.add(end) && connector != "d" && connector != "l") {
+                    pending.add(end)
+                }
             }
         }
         return ends

@@ -2,6 +2,7 @@
 import contextlib
 import copy
 import io
+import itertools
 import json
 import re
 import sys
@@ -17,6 +18,12 @@ ROOT = Path(__file__).resolve().parents[2]
 VECTORS = json.loads((ROOT / "app/src/test/resources/community/manifest_vectors.json").read_text(encoding="utf-8"))
 KOTLIN = (ROOT / "app/src/main/java/com/dualdex/community/CommunityManifestValidator.kt").read_text(encoding="utf-8")
 KOTLIN_TEXT = (ROOT / "app/src/main/java/com/dualdex/community/CommunityTextPolicy.kt").read_text(encoding="utf-8")
+
+GEOGRAPHIC_PHRASES = (
+    "USA und EU", "Espana y USA", "France et les Pays Bas", "Spanish Y English", "Espana y Portugal",
+    "France et Italie", "Deutschland und Frankreich", "El Salvador", "Bosnia and Herzegovina",
+    "United States of America",
+)
 
 
 def case_bytes(case):
@@ -62,6 +69,22 @@ class ValidateCommunityManifestTest(unittest.TestCase):
         for case in VECTORS["cases"]:
             with self.subTest(case["name"]):
                 self.assertEqual(self.codes(case_bytes(case)), case["codes"])
+
+    def test_separators_never_change_a_keyword_decision(self):
+        """Detection ignores separators, so every way of joining a keyword's words must get the same codes."""
+        keywords = {keyword: ["GENERIC_KEYWORD"] for keyword in GEOGRAPHIC_PHRASES}
+        for case in VECTORS["cases"]:
+            match = re.fullmatch("(?:generic|valid) keyword '(.+)' with BPEE", case["name"])
+            if match and case["codes"] in ([], ["GENERIC_KEYWORD"]):
+                keywords[match.group(1)] = case["codes"]
+        self.assertGreater(len(keywords), 100)
+        for keyword, codes in keywords.items():
+            words = re.split("[ -]+", keyword)
+            for separators in itertools.product(("", " ", "-"), repeat=len(words) - 1):
+                variant = "".join(map("".join, itertools.zip_longest(words, separators, fillvalue="")))
+                with self.subTest(variant):
+                    detection = {"romCode": "BPEE", "headerKeywords": [variant]}
+                    self.assertEqual(self.codes(case_bytes({"set": [["detection", detection]]})), codes)
 
     def test_every_builtin_id_name_and_hash_is_refused(self):
         self.assertEqual(len(self.builtins), len(list(vcm.DEFAULT_PROFILES_DIR.glob("*.json"))))
@@ -110,10 +133,11 @@ class ValidateCommunityManifestTest(unittest.TestCase):
 
     def test_text_tables_match_the_app(self):
         for name in ("ALLOWED_TEXT", "COMBINING_MARKS", "CONFUSABLES", "DECORATIVE_MARKS", "CIRCLED_MARKS",
-                     "GENERIC_WORDS", "GEOGRAPHIC_NAMES", "GEOGRAPHIC_CONNECTORS"):
+                     "GENERIC_WORDS", "GEOGRAPHIC_NAMES", "GEOGRAPHIC_CONNECTORS", "NOT_JOINED_AS_PLACES",
+                     "NOT_BEFORE_Y"):
             with self.subTest(name):
                 app = re.search(rf'const val {name} = ("""|")(.*?)\1', KOTLIN_TEXT, re.S).group(2)
-                self.assertGreater(len(app.split()), 3)
+                self.assertGreater(len(app.split()), 1)
                 self.assertEqual(getattr(vcm, name).split(), app.split())
 
     def test_accepted_text_has_no_invisible_or_unassigned_characters(self):

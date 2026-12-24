@@ -48,7 +48,35 @@ class CommunityManifestValidatorTest {
         }.map { Normalizer.normalize(it, Normalizer.Form.NFKD).replace(Regex("\\p{M}"), "").replace('\u2019', '\'') }
             .filter { Regex("[A-Za-z0-9 &'._-]{4,32}").matches(it) } // Only what a keyword may contain.
         assertTrue("${names.size}", names.size > 240 * 7)
-        assertEquals(emptyList<String>(), names.filterNot { CommunityTextPolicy.isGeographicKeyword(it) })
+        assertEquals(emptyList<String>(), names.filterNot { CommunityTextPolicy.isGeographicKeyword(CommunityTextPolicy.squash(it)) })
+    }
+
+    /** Detection ignores separators, so every way of joining a keyword's words must get the same codes. */
+    @Test
+    fun separatorsNeverChangeAKeywordDecision() {
+        val keywords = listOf(
+            "USA und EU", "Espana y USA", "France et les Pays Bas", "Spanish Y English", "Espana y Portugal",
+            "France et Italie", "Deutschland und Frankreich", "El Salvador", "Bosnia and Herzegovina",
+            "United States of America",
+        ).associateWith<String, Any?> { listOf("GENERIC_KEYWORD") }.toMutableMap()
+        val name = Regex("(?:generic|valid) keyword '(.+)' with BPEE")
+        for (case in CommunityManifestFixtures.cases) {
+            val keyword = name.matchEntire(case["name"] as String)?.groupValues?.get(1) ?: continue
+            if (case["codes"] == emptyList<String>() || case["codes"] == listOf("GENERIC_KEYWORD")) {
+                keywords[keyword] = case["codes"]
+            }
+        }
+        assertTrue("${keywords.size}", keywords.size > 100)
+        val mismatches = keywords.flatMap { (keyword, expected) ->
+            val words = keyword.split(Regex("[ -]+"))
+            val variants = words.drop(1).fold(listOf(words[0])) { joined, word ->
+                joined.flatMap { start -> listOf("", " ", "-").map { start + it + word } }
+            }
+            variants.filter {
+                codes(validate(bytes(listOf("detection", mapOf("romCode" to "BPEE", "headerKeywords" to listOf(it)))))) != expected
+            }
+        }
+        assertEquals(emptyList<String>(), mismatches)
     }
 
     @Test

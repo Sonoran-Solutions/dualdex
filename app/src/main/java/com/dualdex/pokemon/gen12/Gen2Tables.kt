@@ -275,9 +275,13 @@ internal val GEN2_SPECIES: List<SpeciesInfo> = listOf(
     SpeciesInfo(251, "Celebi", PSYCHIC, GRASS, 100, 100, 100, 100, 100, 100)
 )
 
+/** Moves whose "???" type [PokemonType] cannot express: Curse. */
+internal val GEN2_UNRESOLVED_TYPE_MOVES = setOf(174)
+
 /**
  * Gen 2 moves 1..251: type, base power, accuracy percent, PP. Curse (174) has the "???" type in the
- * games; [PokemonType] cannot express that, and as a status move it is listed as Ghost.
+ * games; [PokemonType] cannot express that, so it is listed as Ghost for display only and is excluded
+ * from the pack's authoritative moves ([GEN2_UNRESOLVED_TYPE_MOVES]).
  */
 internal val GEN2_MOVES = listOf(
     gbMove(1, "Pound", NORMAL, 40, 100, 35),
@@ -291,7 +295,7 @@ internal val GEN2_MOVES = listOf(
     gbMove(9, "Thunder Punch", ELECTRIC, 75, 100, 15),
     gbMove(10, "Scratch", NORMAL, 40, 100, 35),
     gbMove(11, "Vise Grip", NORMAL, 55, 100, 30),
-    gbMove(12, "Guillotine", NORMAL, 0, 30, 5),
+    gbMove(12, "Guillotine", NORMAL, 0, 30, 5, damaging = true),
     gbMove(13, "Razor Wind", NORMAL, 80, 75, 10),
     gbMove(14, "Swords Dance", NORMAL, 0, 100, 30),
     gbMove(15, "Cut", NORMAL, 50, 95, 30),
@@ -396,7 +400,7 @@ internal val GEN2_MOVES = listOf(
     gbMove(114, "Haze", ICE, 0, 100, 30),
     gbMove(115, "Reflect", PSYCHIC, 0, 100, 20),
     gbMove(116, "Focus Energy", NORMAL, 0, 100, 30),
-    gbMove(117, "Bide", NORMAL, 0, 100, 10),
+    gbMove(117, "Bide", NORMAL, 0, 100, 10, damaging = true),
     gbMove(118, "Metronome", NORMAL, 0, 100, 10),
     gbMove(119, "Mirror Move", FLYING, 0, 100, 20),
     gbMove(120, "Self-Destruct", NORMAL, 200, 100, 5),

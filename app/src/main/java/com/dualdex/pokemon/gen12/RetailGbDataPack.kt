@@ -12,22 +12,31 @@ private val SPECIAL_TYPES = setOf(
 )
 
 /**
- * A Gen 1/2 move record. Category follows the move's type. The games store power 0 for status moves
- * and 1 for moves whose damage comes from their effect (OHKO, fixed, or variable damage).
+ * A Gen 1/2 move record. A damaging move's category follows its type. The games store power 1 for most
+ * moves whose damage comes from their effect (OHKO, fixed, or variable damage) and 0 for status moves,
+ * but a few effect-driven attacks are stored with power 0 too; those rows pass [damaging] = true.
  */
-internal fun gbMove(id: Int, name: String, type: PokemonType, power: Int, accuracy: Int, pp: Int) = MoveInfo(
+internal fun gbMove(
+    id: Int,
+    name: String,
+    type: PokemonType,
+    power: Int,
+    accuracy: Int,
+    pp: Int,
+    damaging: Boolean = power > 0
+) = MoveInfo(
     id = id,
     name = name,
     type = type,
     category = when {
-        power == 0 -> MoveCategory.STATUS
+        !damaging -> MoveCategory.STATUS
         type in SPECIAL_TYPES -> MoveCategory.SPECIAL
         else -> MoveCategory.PHYSICAL
     },
     power = power,
     accuracy = accuracy,
     pp = pp,
-    variablePowerDescription = if (power == 1) "Variable" else null
+    variablePowerDescription = if (damaging && power <= 1) "Variable" else null
 )
 
 /**
@@ -38,7 +47,9 @@ sealed class RetailGbDataPack(
     private val species: List<SpeciesInfo>,
     private val moves: List<MoveInfo>,
     private val typeChart: Map<PokemonType, Map<PokemonType, Double>>,
-    private val typesByRomId: Map<Int, PokemonType>
+    private val typesByRomId: Map<Int, PokemonType>,
+    /** Moves whose listed record is not exactly the game's, so it must not be presented as verified. */
+    private val nonAuthoritativeMoveIds: Set<Int> = emptySet()
 ) : GameDataPack {
     private val speciesByName = species.associateBy { it.name.lowercase() }
     private val movesByName = moves.associateBy { it.name.lowercase() }
@@ -57,7 +68,8 @@ sealed class RetailGbDataPack(
         typeChart[attackType]?.get(defType) ?: 1.0
 
     final override fun isSpeciesAuthoritative(id: Int): Boolean = getSpecies(id) != null
-    final override fun isMoveAuthoritative(id: Int): Boolean = getMove(id) != null
+    final override fun isMoveAuthoritative(id: Int): Boolean =
+        getMove(id) != null && id !in nonAuthoritativeMoveIds
 
     /** Decodes a type byte of a battle or party struct; null for ids this generation does not use. */
     fun typeFromRomId(romTypeId: Int): PokemonType? = typesByRomId[romTypeId]

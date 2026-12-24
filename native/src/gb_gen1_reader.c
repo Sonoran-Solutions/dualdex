@@ -3,6 +3,8 @@
 
 #include <string.h>
 
+enum { GB_GEN1_NAME_END = 0x50 }; /* text terminator */
+
 /* Addresses match the pret pokered / pokeblue / pokeyellow symbol files.
  * Yellow's WRAM is shifted down by one byte only from the 0xCFxx region
  * onwards; wPlayerMonNumber and the stat-modifier arrays are NOT shifted. */
@@ -167,7 +169,7 @@ size_t gb_gen1_decode_text(const uint8_t* raw, size_t raw_length, char* out, siz
     if (!raw) {
         return 0;
     }
-    for (size_t i = 0; i < raw_length && raw[i] != 0x50; i++) {
+    for (size_t i = 0; i < raw_length && raw[i] != GB_GEN1_NAME_END; i++) {
         uint8_t c = raw[i];
         char single[2] = {0, 0};
         const char* glyph = single;
@@ -312,6 +314,19 @@ static bool read_name(GbGen1MemoryReadFn read, void* user, uint32_t address, cha
 {
     uint8_t raw[GB_GEN1_NAME_BYTES];
     if (!read_wram(read, user, address, raw, sizeof(raw))) {
+        return false;
+    }
+    gb_gen1_decode_text(raw, sizeof(raw), out, out_size);
+    return true;
+}
+
+/* As read_name, but rejects a field with no 0x50 terminator (corrupt box record). */
+static bool read_terminated_name(GbGen1MemoryReadFn read, void* user, uint32_t address, char* out,
+                                 size_t out_size)
+{
+    uint8_t raw[GB_GEN1_NAME_BYTES];
+    if (!read_wram(read, user, address, raw, sizeof(raw)) ||
+        !memchr(raw, GB_GEN1_NAME_END, sizeof(raw))) {
         return false;
     }
     gb_gen1_decode_text(raw, sizeof(raw), out, out_size);
@@ -484,10 +499,10 @@ bool gb_gen1_read_current_pc_box(GbGen1MemoryReadFn read, void* user, GbGen1Vari
         if (!read_wram(read, user, (uint32_t)cfg->box_mons + i * GB_GEN1_BOX_STRUCT_BYTES, raw,
                        sizeof(raw)) ||
             !gb_gen1_parse_box_struct(raw, sizeof(raw), m) || m->internal_species != species[i] ||
-            !read_name(read, user, (uint32_t)cfg->box_mon_ot + i * GB_GEN1_NAME_BYTES, m->ot_name,
-                       sizeof(m->ot_name)) ||
-            !read_name(read, user, (uint32_t)cfg->box_mon_nicks + i * GB_GEN1_NAME_BYTES,
-                       m->nickname, sizeof(m->nickname))) {
+            !read_terminated_name(read, user, (uint32_t)cfg->box_mon_ot + i * GB_GEN1_NAME_BYTES,
+                                  m->ot_name, sizeof(m->ot_name)) ||
+            !read_terminated_name(read, user, (uint32_t)cfg->box_mon_nicks + i * GB_GEN1_NAME_BYTES,
+                                  m->nickname, sizeof(m->nickname))) {
             return false;
         }
     }

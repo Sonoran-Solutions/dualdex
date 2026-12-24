@@ -25,6 +25,8 @@ class Gen12DataPackTest {
         FIRE, WATER, GRASS, ELECTRIC, PSYCHIC, ICE, DRAGON
     )
     private val gen2Types = gen1Types + STEEL + DARK
+    /** Attacks the games store with power 0: Night Shade and Bide in Gen 1, Guillotine and Bide in Gen 2. */
+    private val zeroPowerDamagingMoves = mapOf(1 to setOf(101, 117), 2 to setOf(12, 117))
     private val specialTypes = setOf(FIRE, WATER, GRASS, ELECTRIC, PSYCHIC, ICE, DRAGON, DARK)
 
     private fun nativeSource(name: String): String =
@@ -74,7 +76,7 @@ class Gen12DataPackTest {
             for (m in moves) {
                 assertTrue(m.name, m.type in types && m.pp in 1..40 && m.accuracy in 30..100)
                 val expected = when {
-                    m.power == 0 -> MoveCategory.STATUS
+                    m.power == 0 && m.id !in zeroPowerDamagingMoves.getValue(pack.generation) -> MoveCategory.STATUS
                     m.type in specialTypes -> MoveCategory.SPECIAL
                     else -> MoveCategory.PHYSICAL
                 }
@@ -160,6 +162,54 @@ class Gen12DataPackTest {
         assertMove(Gen2DataPack, 247, "Shadow Ball", GHOST, MoveCategory.PHYSICAL, 80)
         assertMove(Gen2DataPack, 251, "Beat Up", DARK, MoveCategory.SPECIAL, 10)
         assertEquals("Variable", Gen2DataPack.getMove(237)!!.powerDisplay)
+    }
+
+    @Test
+    fun effectDrivenAttacksAreNeverStatusMoves() {
+        // Stored power 0 is preserved, but these four records deal damage.
+        assertMove(Gen1DataPack, 101, "Night Shade", GHOST, MoveCategory.PHYSICAL, 0)
+        assertMove(Gen1DataPack, 117, "Bide", NORMAL, MoveCategory.PHYSICAL, 0)
+        assertMove(Gen2DataPack, 12, "Guillotine", NORMAL, MoveCategory.PHYSICAL, 0)
+        assertMove(Gen2DataPack, 117, "Bide", NORMAL, MoveCategory.PHYSICAL, 0)
+
+        // Every other fixed, OHKO, counter or variable damage move is stored with power 1.
+        assertMove(Gen1DataPack, 12, "Guillotine", NORMAL, MoveCategory.PHYSICAL, 1)
+        assertMove(Gen1DataPack, 82, "Dragon Rage", DRAGON, MoveCategory.SPECIAL, 1)
+        assertMove(Gen2DataPack, 101, "Night Shade", GHOST, MoveCategory.PHYSICAL, 1)
+        val gen1 = listOf(
+            "Guillotine", "Horn Drill", "Sonic Boom", "Counter", "Seismic Toss", "Dragon Rage", "Fissure",
+            "Night Shade", "Bide", "Psywave", "Super Fang"
+        )
+        val gen2 = gen1 + listOf(
+            "Flail", "Reversal", "Return", "Present", "Frustration", "Magnitude", "Hidden Power", "Mirror Coat"
+        )
+        for ((pack, names) in listOf(Gen1DataPack to gen1, Gen2DataPack to gen2)) for (name in names) {
+            val move = pack.getMoveByName(name)!!
+            val expected = if (move.type in specialTypes) MoveCategory.SPECIAL else MoveCategory.PHYSICAL
+            assertEquals("${pack.id} $name", expected, move.category)
+        }
+        // Low Kick has a normal base power before Gen 3.
+        for (pack in listOf(Gen1DataPack, Gen2DataPack)) {
+            assertMove(pack, 67, "Low Kick", FIGHTING, MoveCategory.PHYSICAL, 50)
+        }
+
+        // The complete set of damaging power-0 records, so a new one cannot slip in unnoticed.
+        for ((pack, count) in listOf(Gen1DataPack to 165, Gen2DataPack to 251)) {
+            val found = (1..count).map { pack.getMove(it)!! }.filter { it.power == 0 && it.category != MoveCategory.STATUS }
+            assertEquals(zeroPowerDamagingMoves.getValue(pack.generation), found.map { it.id }.toSet())
+            assertTrue(found.all { it.powerDisplay == "Variable" })
+        }
+        assertEquals(MoveCategory.STATUS, Gen2DataPack.getMoveByName("Nightmare")!!.category)
+        assertEquals(MoveCategory.STATUS, Gen2DataPack.getMoveByName("Pain Split")!!.category)
+    }
+
+    @Test
+    fun gen2CurseIsNotAuthoritativeBecauseItsTypeCannotBeRepresented() {
+        assertEquals("Curse", Gen2DataPack.getMove(174)!!.name)
+        assertEquals(MoveCategory.STATUS, Gen2DataPack.getMove(174)!!.category)
+        assertEquals(listOf(174), (1..251).filterNot(Gen2DataPack::isMoveAuthoritative))
+        assertTrue((1..165).all(Gen1DataPack::isMoveAuthoritative))
+        for (outside in listOf(-1, 0, 252)) assertFalse(Gen2DataPack.isMoveAuthoritative(outside))
     }
 
     @Test
@@ -271,23 +321,40 @@ class Gen12DataPackTest {
 
     @Test
     fun gen2HeldItems() {
-        assertNull(Gen2Items.name(0))
-        assertNull(Gen2Items.name(256))
-        assertEquals("Master Ball", Gen2Items.name(0x01))
-        assertEquals("Leftovers", Gen2Items.name(0x92))
-        assertEquals("Thick Club", Gen2Items.name(0x76))
-        assertEquals("Light Ball", Gen2Items.name(0xA3))
-        assertEquals("HM07", Gen2Items.name(0xF9))
+        val crystal = Gen2MapNames.Variant.CRYSTAL
+        assertNull(Gen2Items.name(0, crystal))
+        assertNull(Gen2Items.name(256, crystal))
+        assertEquals("Master Ball", Gen2Items.name(0x01, crystal))
+        assertEquals("Leftovers", Gen2Items.name(0x92, crystal))
+        assertEquals("Thick Club", Gen2Items.name(0x76, crystal))
+        assertEquals("Light Ball", Gen2Items.name(0xA3, crystal))
+        assertEquals("HM07", Gen2Items.name(0xF9, crystal))
         val boosts = (0..255).filter { Gen2Items.boostedType(it) != null }
         assertEquals(18, boosts.size)
         assertEquals(gen2Types.toSet(), boosts.map { Gen2Items.boostedType(it) }.toSet())
-        assertTrue(boosts.all { Gen2Items.name(it) != null })
-        val byName = boosts.associate { Gen2Items.name(it) to Gen2Items.boostedType(it) }
+        assertTrue(boosts.all { Gen2Items.name(it, crystal) != null })
+        val byName = boosts.associate { Gen2Items.name(it, crystal) to Gen2Items.boostedType(it) }
         assertEquals(DRAGON, byName["Dragon Scale"])
         assertFalse("Dragon Fang" in byName)
         assertEquals(NORMAL, byName["Pink Bow"])
         assertEquals(NORMAL, byName["Polkadot Bow"])
         assertEquals(FIRE, byName["Charcoal"])
+    }
+
+    @Test
+    fun crystalOnlyItemsAreUnusedInGoldAndSilver() {
+        val gs = Gen2MapNames.Variant.GOLD_SILVER
+        val crystal = Gen2MapNames.Variant.CRYSTAL
+        val crystalOnly = mapOf(0x46 to "Clear Bell", 0x73 to "GS Ball", 0x74 to "Blue Card", 0x81 to "Egg Ticket")
+        for (id in -1..256) {
+            val name = Gen2Items.name(id, crystal)
+            if (id in crystalOnly) {
+                assertEquals(crystalOnly[id], name)
+                assertNull("$name", Gen2Items.name(id, gs))
+            } else {
+                assertEquals(name, Gen2Items.name(id, gs))
+            }
+        }
     }
 
     @Test

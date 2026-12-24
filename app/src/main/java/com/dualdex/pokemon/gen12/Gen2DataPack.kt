@@ -23,17 +23,28 @@ private val GEN2_TYPES_BY_ROM_ID = mapOf(
 )
 
 /** Gold / Silver / Crystal. ROM species ids are National Dex numbers. */
-object Gen2DataPack : RetailGbDataPack(GEN2_SPECIES, GEN2_MOVES, GEN2_TYPE_CHART, GEN2_TYPES_BY_ROM_ID) {
+object Gen2DataPack : RetailGbDataPack(
+    GEN2_SPECIES, GEN2_MOVES, GEN2_TYPE_CHART, GEN2_TYPES_BY_ROM_ID, GEN2_UNRESOLVED_TYPE_MOVES
+) {
     override val id: String = "gen2_gsc"
     override val generation: Int = 2
 
     override fun romSpeciesIdForNationalDex(nationalDex: Int): Int? =
         nationalDex.takeIf { getSpecies(it) != null }
 
-    /** Damage multiplier for a player's moves of each type in [badgeBoostedTypes]. */
+    /**
+     * Nominal damage multiplier for a player's moves of each type in [badgeBoostedTypes].
+     *
+     * Not exact at low damage: the games add `max(1, damage / 8)` (integer division, result capped at
+     * 65535), so the boost is always at least 1. It does not apply at all in link battles, nor in
+     * Crystal's Battle Tower.
+     */
     const val BADGE_TYPE_BOOST_MULTIPLIER = 1.125
 
-    /** Move types boosted by the player's badges (`wJohtoBadges`, `wKantoBadges`). */
+    /**
+     * Move types boosted by the player's badges (`wJohtoBadges`, `wKantoBadges`). Callers must skip the
+     * boost where the games do; see [BADGE_TYPE_BOOST_MULTIPLIER].
+     */
     fun badgeBoostedTypes(johtoBadges: Int, kantoBadges: Int): Set<PokemonType> {
         val mask = (johtoBadges and 0xFF) or ((kantoBadges and 0xFF) shl 8)
         return BADGE_TYPES.filterIndexedTo(mutableSetOf<PokemonType>()) { bit, _ -> mask and (1 shl bit) != 0 }

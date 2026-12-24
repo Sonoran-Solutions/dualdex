@@ -97,6 +97,10 @@ static void wname(Wram* w, uint32_t address, const char* text)
     wbytes(w, address, raw, sizeof(raw));
 }
 
+/* Eleven 'A' glyphs: a full name field with no 0x50 terminator. */
+static const uint8_t k_unterminated_name[11] = {0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
+                                                0x80, 0x80, 0x80, 0x80, 0x80};
+
 static bool all_zero(const void* p, size_t n)
 {
     const uint8_t* b = (const uint8_t*)p;
@@ -679,7 +683,19 @@ static void test_gen1_pc_box(GbGen1Variant variant)
     G1_BOX_REJECTS((w8(&w, cfg->box_species, 0x1F), w8(&w, cfg->box_mons, 0x1F))); /* MissingNo. */
     G1_BOX_REJECTS(w8(&w, (uint32_t)cfg->box_mons + 3, 0));
     G1_BOX_REJECTS(w8(&w, (uint32_t)cfg->box_mons + 2 * 33 + 3, 101));
+    /* An OT or nickname with no 0x50 terminator, in the first and last occupied slot. */
+    for (uint32_t slot = 0; slot < 3; slot += 2) {
+        G1_BOX_REJECTS(wbytes(&w, cfg->box_mon_ot + slot * 11, k_unterminated_name, 11));
+        G1_BOX_REJECTS(wbytes(&w, cfg->box_mon_nicks + slot * 11, k_unterminated_name, 11));
+    }
 #undef G1_BOX_REJECTS
+    /* A terminator in the last byte is enough, and unoccupied slots are not validated. */
+    g1_setup_box(&w, cfg, 3);
+    wbytes(&w, cfg->box_mon_nicks, k_unterminated_name, 10);
+    wbytes(&w, cfg->box_mon_ot + 3 * 11, k_unterminated_name, 11);
+    wbytes(&w, cfg->box_mon_nicks + 3 * 11, k_unterminated_name, 11);
+    CHECK(gb_gen1_read_current_pc_box(wram_read, &w, variant, &b) && b.count == 3);
+    CHECK(strcmp(b.members[0].nickname, "AAAAAAAAAA") == 0);
 
     g1_setup_box(&w, cfg, 3);
     CHECK_EVERY_READ_FAILURE(&w, gb_gen1_read_current_pc_box(wram_read, &w, variant, &b), &b, 12);
@@ -1506,6 +1522,27 @@ static void test_gen2_pc_box(GbcGen2Variant variant)
     G2_BOX_REJECTS(22 + 2 * 32 + 31, 0);  /* level 0 in the last slot */
     G2_BOX_REJECTS(22 + 2 * 32 + 31, 101);
 #undef G2_BOX_REJECTS
+    /* An OT or nickname with no 0x50 terminator, in every occupied slot (slot 1 is an Egg). */
+    for (int slot = 0; slot < 3; slot++) {
+        for (int field = 0; field < 2; field++) {
+            uint8_t* name = s.bytes + offsets[2] + (field ? 882 : 662) + slot * 11;
+            uint8_t saved[11];
+            memcpy(saved, name, sizeof(saved));
+            memcpy(name, k_unterminated_name, sizeof(saved));
+            memset(&b, 0xAA, sizeof(b));
+            CHECK(!gbc_gen2_read_pc_box_sram(sram_read, &s, 0x8000, variant, 3, &b));
+            CHECK(all_zero(&b, sizeof(b)));
+            name[10] = 0x50; /* a terminator in the last byte is enough */
+            CHECK(gbc_gen2_read_pc_box_sram(sram_read, &s, 0x8000, variant, 3, &b));
+            CHECK(strcmp(field ? b.members[slot].nickname : b.members[slot].ot_name,
+                         "AAAAAAAAAA") == 0);
+            memcpy(name, saved, sizeof(saved));
+        }
+    }
+    /* Unoccupied slots are not validated. */
+    memcpy(s.bytes + offsets[2] + 662 + 3 * 11, k_unterminated_name, 11);
+    memcpy(s.bytes + offsets[2] + 882 + 3 * 11, k_unterminated_name, 11);
+    CHECK(gbc_gen2_read_pc_box_sram(sram_read, &s, 0x8000, variant, 3, &b) && b.count == 3);
     CHECK_EVERY_READ_FAILURE(&s, gbc_gen2_read_pc_box_sram(sram_read, &s, 0x8000, variant, 3, &b), &b, 11);
 
     uint8_t raw[48];

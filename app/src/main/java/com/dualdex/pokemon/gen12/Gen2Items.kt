@@ -4,8 +4,9 @@ import com.dualdex.pokemon.PokemonType
 
 /** Gen 2 items by id (0x01..0xFF), as stored in the held-item byte. */
 object Gen2Items {
-    /** Item [id]'s name, or null for "no item" (0) and ids the games leave unused. */
-    fun name(id: Int): String? = NAMES.getOrNull(id - 1)
+    /** Item [id]'s name in [variant], or null for "no item" (0) and ids that version leaves unused. */
+    fun name(id: Int, variant: Gen2MapNames.Variant): String? =
+        if (variant == Gen2MapNames.Variant.GOLD_SILVER && id in CRYSTAL_ONLY) null else NAMES.getOrNull(id - 1)
 
     /** The move type a held item strengthens by 10% ([TYPE_BOOST_MULTIPLIER]), or null. */
     fun boostedType(id: Int): PokemonType? = TYPE_BOOSTS[id]
@@ -34,10 +35,10 @@ object Gen2Items {
         0xAA to PokemonType.NORMAL // Polkadot Bow
     )
 
-    /**
-     * Index = id - 1. Clear Bell (0x46), GS Ball (0x73), Blue Card (0x74) and Egg Ticket (0x81)
-     * exist only in Crystal; Gold and Silver leave those ids unused.
-     */
+    /** Clear Bell, GS Ball, Blue Card and Egg Ticket; Gold and Silver leave these ids unused. */
+    private val CRYSTAL_ONLY = setOf(0x46, 0x73, 0x74, 0x81)
+
+    /** Crystal's items. Index = id - 1. */
     private val NAMES: List<String?> = listOf(
         "Master Ball", "Ultra Ball", "Bright Powder", "Great Ball", "Poke Ball", null, "Bicycle", "Moon Stone",
         "Antidote", "Burn Heal", "Ice Heal", "Awakening", "Paralyze Heal", "Full Restore", "Max Potion",

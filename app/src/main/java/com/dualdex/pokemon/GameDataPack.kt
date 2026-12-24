@@ -332,8 +332,8 @@ class ProfileOverlayDataPack(
     }
 }
 
-/** No ROM-specific identities may escape when an exact data pack's hash is unproven. */
-private object UnverifiedDataPack : GameDataPack {
+/** No ROM-specific identities may escape when an exact pack's hash is unproven or no pack describes the game. */
+internal object UnverifiedDataPack : GameDataPack {
     override val id = "unverified"
     override val generation = 3
     override val hasFairyType = false
@@ -349,6 +349,8 @@ private object UnverifiedDataPack : GameDataPack {
 
 object GameDataPackRegistry {
     private val exactPackIds = setOf("hns_2_0_5", "heart_and_soul", "hns", "unbound_exact", "gen1_rby", "gen2_gsc")
+    /** Game Boy engines: no GBA-era pack describes them, so only an explicit pack id may supply data. */
+    private val gameBoyEngines = setOf("gen 1", "gen 2", "polished crystal", "prism")
     private val sha256Format = Regex("[0-9a-f]{64}")
 
     private data class RuntimeBinding(
@@ -434,6 +436,9 @@ object GameDataPackRegistry {
         if (customPackId.equals("rowe_2_1_9_1", ignoreCase = true) &&
             romSha256 != null &&
             !RoweDataPack.ROM_SHA256.equals(romSha256, ignoreCase = true)) {
+            return UnverifiedDataPack
+        }
+        if (customPackId.isNullOrBlank() && engine.trim().lowercase() in gameBoyEngines) {
             return UnverifiedDataPack
         }
         val basePack: GameDataPack = if (!customPackId.isNullOrBlank()) {

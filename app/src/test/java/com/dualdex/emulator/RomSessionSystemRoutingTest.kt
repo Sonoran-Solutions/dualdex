@@ -4,6 +4,7 @@ import android.net.FakeUri
 import android.net.Uri
 import com.dualdex.romhack.ProfileLoader
 import com.dualdex.romhack.RomCompatibilityStatus
+import com.dualdex.romhack.RomHackDetector
 import com.dualdex.romhack.RomHackProfile
 import com.dualdex.settings.SettingsManager
 import com.dualdex.system.SystemDescriptor
@@ -278,6 +279,48 @@ class RomSessionSystemRoutingTest {
         assertEquals(RomHackProfile.UNSUPPORTED.id, success.profile.id)
         assertEquals("Pokemon Unbound FireRed", success.identity.displayName)
     }
+
+    @Test
+    fun gameBoySessionsRecognizeTheirOwnProfilesLikeTheLibraryWithoutGrantingTrust() {
+        val profiles = profilesFromAssets()
+        val file = romFile("cached.tmp", 0x00)
+        val unknownSha = RomIdentity.calculateSha256(file)
+        fun hashOf(id: String) = profiles.single { it.id == id }.sha256Hashes.single()
+
+        for ((system, source, sha, id) in listOf(
+            SessionCase(SystemId.GB, "renamed.gb", hashOf("gb_red"), "gb_red"),
+            SessionCase(SystemId.GBC, "renamed.gbc", hashOf("gbc_crystal"), "gbc_crystal"),
+            SessionCase(SystemId.GB, "Gold.gb", hashOf("gbc_gold"), "gbc_gold"),
+            SessionCase(SystemId.GBC, "Pokemon Prism.gbc", unknownSha, "gbc_prism"),
+            SessionCase(SystemId.GBC, "content://prov/document/primary%3AROMs%2FPokemon%20Crystal%20Clear.gbc", unknownSha, "gbc_crystal_clear")
+        )) {
+            val (session, title) = RomSessionManager.detectSessionCompatibility(
+                file, SystemDescriptor.forSystem(system), sha, profiles, null, source
+            )
+            assertEquals(source, id, session.detectedProfile?.id)
+            assertEquals(RomCompatibilityStatus.RECOGNIZED_UNVERIFIED, session.status)
+            assertEquals(sha, session.sha256)
+            assertFalse(source, session.isVerified)
+            assertFalse(source, session.mayReadLiveMemory)
+            // The source name, not the profile name, still titles the session (legacy save key).
+            assertEquals(RomSessionManager.sourceTitleStem(source), title)
+
+            val library = RomHackDetector.detectCompatibilityFromBytes(
+                ByteArray(192), sha, profiles, SystemDescriptor.lastNameSegment(source)!!, file.length()
+            )
+            assertEquals("library and session must agree on $source", library, session)
+        }
+
+        // The same names and hashes in a GBA session select no Game Boy profile.
+        for ((name, sha) in listOf("Pokemon Polished Crystal.gba" to unknownSha, "red.gba" to hashOf("gb_red"))) {
+            val (gba, _) = RomSessionManager.detectSessionCompatibility(
+                file, SystemDescriptor.forSystem(SystemId.GBA), sha, profiles, name.substringBeforeLast('.'), name
+            )
+            assertEquals(name, RomCompatibilityStatus.UNSUPPORTED, gba.status)
+        }
+    }
+
+    private data class SessionCase(val system: SystemId, val source: String, val sha256: String, val profileId: String)
 
     @Test
     fun sourceTitleStemDropsOnlyARomExtension() {

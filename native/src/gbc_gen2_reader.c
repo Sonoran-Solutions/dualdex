@@ -3,6 +3,8 @@
 
 #include <string.h>
 
+enum { GBC_GEN2_NAME_END = 0x50 }; /* text terminator */
+
 /* Addresses match the pret pokegold / pokesilver / pokecrystal symbol files. */
 static const GbcGen2MemoryConfig k_configs[] = {
     [GBC_GEN2_GOLD_SILVER] = {
@@ -201,7 +203,7 @@ size_t gbc_gen2_decode_text(const uint8_t* raw, size_t raw_length, char* out, si
     if (!raw) {
         return 0;
     }
-    for (size_t i = 0; i < raw_length && raw[i] != 0x50; i++) {
+    for (size_t i = 0; i < raw_length && raw[i] != GBC_GEN2_NAME_END; i++) {
         uint8_t c = raw[i];
         char single[2] = {0, 0};
         const char* glyph = single;
@@ -584,7 +586,9 @@ bool gbc_gen2_read_pc_box_sram(GbcGen2SramReadFn read, void* user, size_t sram_s
             !gbc_gen2_parse_box_struct(raw, sizeof(raw), is_egg, m) ||
             (!is_egg && m->species != species[i]) ||
             !read(user, base + BOX_OTS + i * GBC_GEN2_NAME_BYTES, ot, sizeof(ot)) ||
-            !read(user, base + BOX_NICKS + i * GBC_GEN2_NAME_BYTES, nick, sizeof(nick))) {
+            !memchr(ot, GBC_GEN2_NAME_END, sizeof(ot)) ||
+            !read(user, base + BOX_NICKS + i * GBC_GEN2_NAME_BYTES, nick, sizeof(nick)) ||
+            !memchr(nick, GBC_GEN2_NAME_END, sizeof(nick))) {
             return false;
         }
         gbc_gen2_decode_text(ot, sizeof(ot), m->ot_name, sizeof(m->ot_name));

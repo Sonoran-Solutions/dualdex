@@ -653,9 +653,10 @@ open class RomSessionManager(
 
         /**
          * Compatibility and session title for a verified cached ROM. GBA ROMs go through
-         * [RomHackDetector] exactly as before. Profiles and the 0xA0 header heuristics describe
-         * GBA cartridges only, so any other system is [RomCompatibility.unsupported] and titled by
-         * [preferredTitle] or its source file name, never matched to a GBA profile.
+         * [RomHackDetector] exactly as before. Other systems are matched, by hash or source file name
+         * as in the library scan, only against their own system's profiles, and are titled by
+         * [preferredTitle] or the source file name so a match never renames the session. The cached
+         * file is named by hash, so it cannot supply the name.
          */
         internal fun detectSessionCompatibility(
             cachedRomFile: File,
@@ -666,16 +667,22 @@ open class RomSessionManager(
             sourceDisplayName: String?
         ): Pair<RomCompatibility, String> {
             if (system.id == SystemId.GBA) {
-                val detection = RomHackDetector.detectCompatibility(cachedRomFile, loadedProfiles, preferredTitle)
+                val detection = RomHackDetector.detectCompatibility(
+                    cachedRomFile, loadedProfiles, preferredTitle, system.id
+                )
                 return detection to sessionTitle(preferredTitle, detection)
             }
-            val title = preferredTitle?.takeIf { it.isNotBlank() }
-                ?: sourceTitleStem(sourceDisplayName)
-                ?: cachedRomFile.nameWithoutExtension
-            return RomCompatibility.unsupported(
+            val sourceTitle = sourceTitleStem(sourceDisplayName)
+            val requestedTitle = preferredTitle?.takeIf { it.isNotBlank() }
+            val detection = RomHackDetector.detectCompatibilityFromBytes(
+                headerBytes = ByteArray(0),
                 sha256 = sha256,
-                reason = "${system.displayName} ROMs have no DualDex game profiles; emulation only"
-            ) to title
+                profiles = loadedProfiles,
+                fileName = sourceTitle ?: requestedTitle.orEmpty(),
+                romLength = cachedRomFile.length(),
+                system = system.id
+            )
+            return detection to (requestedTitle ?: sourceTitle ?: cachedRomFile.nameWithoutExtension)
         }
 
         /** The source file name without a recognized ROM extension, or null when it names nothing. */

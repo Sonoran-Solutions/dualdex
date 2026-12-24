@@ -1,9 +1,14 @@
 package com.dualdex.romhack
 
+import com.dualdex.pokemon.GameDataPackRegistry
+import com.dualdex.pokemon.UnverifiedDataPack
 import com.dualdex.pokemon.gen12DataPackOrNull
+import com.dualdex.system.SystemId
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -59,11 +64,16 @@ class Gen12ProfileTest {
         assertEquals(listOf("gb_red", "gb_blue", "gbc_gold", "gbc_crystal"), pinned)
         for (id in pinned) {
             val hash = byId.getValue(id).sha256Hashes.single()
-            val result = detect("renamed.bin", hash)
-            assertEquals(id, result.profile.id)
-            assertEquals(ProfileMatchMethod.EXACT_SHA256, result.matchMethod)
-            assertEquals(RomCompatibilityStatus.RECOGNIZED_UNVERIFIED, result.status)
-            assertFalse("$id must not read live memory", result.mayReadLiveMemory)
+            // Dual-mode cartridges are dumped as either .gb or .gbc.
+            for (fileName in listOf("renamed.gb", "renamed.gbc")) {
+                val result = detect(fileName, hash)
+                assertEquals(id, result.profile.id)
+                assertEquals(ProfileMatchMethod.EXACT_SHA256, result.matchMethod)
+                assertEquals(RomCompatibilityStatus.RECOGNIZED_UNVERIFIED, result.status)
+                assertFalse("$id must not be verified", result.isVerified)
+                assertFalse("$id must not read live memory", result.mayReadLiveMemory)
+            }
+            assertNull("$id must not match a GBA ROM", detect("renamed.gba", hash).detectedProfile)
         }
     }
 
@@ -83,8 +93,76 @@ class Gen12ProfileTest {
         for (id in listOf("gbc_polished_crystal", "gbc_prism")) with(byId.getValue(id)) {
             assertEquals(null, gameDataPackId)
             assertTrue(id, hasPhysSpecSplit)
+            // Neither may borrow the modern (Gen 8) tables, whichever entry point asks.
+            assertSame(UnverifiedDataPack, GameDataPackRegistry.getForProfile(this))
+            assertSame(UnverifiedDataPack, GameDataPackRegistry.resolveForSession(this, "0".repeat(64)))
+            assertSame(UnverifiedDataPack, GameDataPackRegistry.getForProfile(engine, hasPhysSpecSplit, gameDataPackId))
+        }
+        for (engine in listOf("Gen 1", "Gen 2", "Polished Crystal", "Prism")) for (split in listOf(true, false)) {
+            assertSame(engine, UnverifiedDataPack, GameDataPackRegistry.getForProfile(engine, split))
         }
         assertTrue(byId.getValue("gbc_polished_crystal").hasEvs)
+    }
+
+    /** A 192-byte GBA header with [title] at 0xA0 and [code] at 0xAC. */
+    private fun gbaHeader(title: String, code: String) = ByteArray(192).also { header ->
+        title.toByteArray(Charsets.US_ASCII).copyInto(header, 0xA0)
+        code.toByteArray(Charsets.US_ASCII).copyInto(header, 0xAC)
+    }
+
+    @Test
+    fun gbaRomsNeverMatchAGameBoyProfile() {
+        val unknownSha = "0".repeat(64)
+        for (title in listOf("CRYSTALCLEAR", "POKEMONPRISM", "POLISHEDCRYS")) {
+            val result = RomHackDetector.detectCompatibilityFromBytes(
+                gbaHeader(title, "ZZZZ"), unknownSha, catalog.profiles, "rom.gba", 16L * 1024 * 1024
+            )
+            assertEquals(title, RomCompatibilityStatus.UNSUPPORTED, result.status)
+        }
+        // The base game is still identified behind a colliding title.
+        val fireRedBased = RomHackDetector.detectCompatibilityFromBytes(
+            gbaHeader("CRYSTALCLEAR", "BPRE"), unknownSha, catalog.profiles, "rom.gba", RomHackDetector.RETAIL_ROM_SIZE
+        )
+        assertEquals("vanilla_firered", fireRedBased.profile.id)
+
+        for (id in all) {
+            val name = byId.getValue(id).name
+            // .bin and extensionless names are GBA throughout the app.
+            for (fileName in listOf("$name.gba", "$name.agb", "$name.bin", name)) {
+                assertNull(fileName, detect(fileName).detectedProfile)
+            }
+        }
+        assertNull(detect("Pokemon Polished Crystal.gba").detectedProfile)
+    }
+
+    @Test
+    fun gameBoyRomsNeverMatchAGbaProfile() {
+        val gbaProfiles = catalog.profiles.filter { it.id !in all }
+        for (extension in listOf("gb", "sgb", "gbc", "nds")) {
+            for (profile in gbaProfiles) {
+                val fileName = "${profile.name}.$extension"
+                assertNull(fileName, detect(fileName).detectedProfile)
+                for (hash in profile.sha256Hashes) assertNull(fileName, detect(fileName, hash).detectedProfile)
+            }
+            // Bytes at the GBA header offsets mean nothing in another system's ROM.
+            val result = RomHackDetector.detectCompatibilityFromBytes(
+                gbaHeader("POKEMON FIRE", "BPRE"), "0".repeat(64), catalog.profiles, "rom.$extension",
+                RomHackDetector.RETAIL_ROM_SIZE
+            )
+            assertEquals(extension, RomCompatibilityStatus.UNSUPPORTED, result.status)
+        }
+    }
+
+    @Test
+    fun anExplicitSystemOverridesTheFileName() {
+        fun detectAs(system: SystemId, fileName: String) = RomHackDetector.detectCompatibilityFromBytes(
+            ByteArray(192), "0".repeat(64), catalog.profiles, fileName, 2L * 1024 * 1024, system
+        ).detectedProfile?.id
+        assertEquals("gbc_prism", detectAs(SystemId.GBC, "Pokemon Prism"))
+        assertEquals("gbc_prism", detectAs(SystemId.GB, "Pokemon Prism"))
+        assertNull(detectAs(SystemId.GBA, "Pokemon Prism.gbc"))
+        assertNull(detectAs(SystemId.NDS, "Pokemon Prism.gbc"))
+        assertNull(detectAs(SystemId.GBC, "Pokemon Radical Red.gba"))
     }
 
     @Test

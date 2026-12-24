@@ -49,4 +49,18 @@ class AdaptiveSettingsDisplayModelTest {
         assertEquals(2, model.opacityIndex(Float.NaN))
         assertEquals("73%", model.percentLabel(0.726f))
     }
+
+    @Test fun touchCalibrationStepsRoundTripAndLabelTheirDirection() {
+        model.deadzoneSteps.forEachIndexed { i, step -> assertEquals(i, model.deadzoneIndex(step)) }
+        model.diagonalSteps.forEachIndexed { i, step -> assertEquals(i, model.diagonalIndex(step)) }
+        model.offsetSteps.forEachIndexed { i, step -> assertEquals(i, model.offsetIndex(step)) }
+        assertEquals(model.diagonalSteps.size, model.diagonalLabels.size)
+        assertEquals("20%", model.percentLabel(model.deadzoneSteps[model.deadzoneIndex(Float.NaN)]))
+        assertEquals("Balanced", model.diagonalLabels[model.diagonalIndex(Float.NaN)])
+        assertEquals(0f, model.offsetSteps[model.offsetIndex(Float.POSITIVE_INFINITY)], 0f)
+        assertEquals(
+            listOf("Left 24", "Left 12", "0", "Right 12", "Right 24"),
+            model.offsetSteps.map { model.offsetLabel(it, "Left", "Right") }
+        )
+    }
 }

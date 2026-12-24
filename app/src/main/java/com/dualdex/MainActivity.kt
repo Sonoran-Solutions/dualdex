@@ -1382,6 +1382,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
             utilityOnlyMode = mode.toTouchControlsPreference() == TouchControlsPreference.HYBRID_UTILITY_ONLY
             controlsScale = settingsManager.touchControlsScale
             controlsOpacity = settingsManager.touchControlsOpacity
+            ergonomics = settingsManager.touchErgonomics
         }
     }
 

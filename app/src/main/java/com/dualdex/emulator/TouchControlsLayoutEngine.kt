@@ -69,6 +69,7 @@ data class TouchUtilitySpec(val action: TouchUtilityAction, val rect: FloatRect,
  * [layout] and [effectivePreset] are what was actually used; either differs from the request after
  * a fallback. Utility-only geometry has nothing to rearrange and always reports STANDARD.
  * [videoObstacle] is the video the controls keep clear of, or null when they float over it.
+ * [hudExclusionRect] is the glance HUD between the tabletop columns, or null in other layouts.
  */
 data class TouchControlsGeometry(
     val layout: TouchControlsLayout,
@@ -76,7 +77,8 @@ data class TouchControlsGeometry(
     val buttons: List<TouchButtonSpec>,
     val utilities: List<TouchUtilitySpec>,
     val effectivePreset: TouchLayoutPreset = TouchLayoutPreset.STANDARD,
-    val videoObstacle: FloatRect? = null
+    val videoObstacle: FloatRect? = null,
+    val hudExclusionRect: FloatRect? = null
 ) {
     fun utility(action: TouchUtilityAction) = utilities.firstOrNull { it.action == action }
 
@@ -139,6 +141,10 @@ object TouchControlsLayoutEngine {
 
     /** Room a nudged cluster leaves beside the video, the HUD and the safe edge for its outline. */
     const val RIM_CLEARANCE_DP = PRESSED_RIM_STROKE_DP / 2f + 0.25f
+
+    /** The Companion pill's battle-pulse ring: its distance from the pill, and its centred stroke. */
+    const val PULSE_OUTSET_DP = 3f
+    const val PULSE_STROKE_DP = 2f
 
     /** Widest outer cluster column in the tabletop and corner-anchored layouts. */
     const val COLUMN_DP = DisplayLayoutPolicy.TABLETOP_COLUMN_MAX_DP.toFloat()
@@ -225,8 +231,8 @@ object TouchControlsLayoutEngine {
         val candidates = if (wanted.isOneHanded) listOf(wanted, TouchLayoutPreset.COMPACT, last) else listOf(wanted, last)
         val placed = candidates.distinct().firstNotNullOfOrNull { preset ->
             place(request, preset, config.swapShouldersWithMirror)?.takeIf { isWellFormed(it, safe, obstacles) }
-        } ?: tight
-        return nudge(placed, config, d, safe, video, hud).copy(videoObstacle = video)
+        } ?: tight.takeIf { isWellFormed(it, safe, obstacles) } ?: return TouchControlsGeometry.EMPTY
+        return nudge(placed, config, d, safe, video, hud).copy(videoObstacle = video, hudExclusionRect = hud)
     }
 
     /** The tabletop glance HUD, placed by the policy's own rule. */
@@ -740,10 +746,12 @@ object TouchControlsLayoutEngine {
 
         fun columnPills(left: FloatRect, right: FloatRect, pillTop: Float): List<TouchUtilitySpec> {
             val (leftActions, rightActions) = splitActions()
-            // Two 48 dp pills fit a 96 dp column; under 112 they share out what is left evenly.
+            // Two 48 dp pills fit a 96 dp column; under 120 they share out what is left evenly, so in
+            // any pillarbox gutter the inner pill's outline and pulse ring stay clear of the video.
             val spare = max(0f, min(left.width, right.width) - 2 * target)
-            val edge = if (spare >= margin + gap) margin else spare / 3f
-            val pillPitch = target + if (spare >= margin + gap) gap else edge
+            val roomy = spare >= 2 * margin + gap
+            val edge = if (roomy) margin else spare / 3f
+            val pillPitch = target + if (roomy) gap else edge
             return leftActions.mapIndexed { i, action ->
                 pill(action, left.left + edge + i * pillPitch, pillTop, pillPitch)
             } + rightActions.mapIndexed { i, action ->
@@ -953,7 +961,8 @@ class TouchPointerTracker(
         action != null && geometry.utility(action)?.hitRect?.contains(x, y) == true
 
     // The D-pad's slop ring ranks last so it never steals a touch aimed at a neighbouring control, and
-    // stops at the video beside it: only a pointer that already owns the pad may steer from there.
+    // stops at the video or glance HUD beside it: only a pointer that already owns the pad may steer
+    // from there.
     private fun classify(x: Float, y: Float): Pointer {
         val dpad = geometry.dpad
         val dpadDistance = dpad?.let { hypot(x - it.centerX, y - it.centerY) }
@@ -963,7 +972,8 @@ class TouchPointerTracker(
             buttonAt(x, y) != null -> Role.BUTTON
             utility != null -> Role.UTILITY
             dpad != null && dpadDistance != null && dpadDistance <= dpad.radius * TouchControlsLayoutEngine.DPAD_SLOP &&
-                geometry.videoObstacle?.contains(x, y) != true -> Role.DPAD
+                geometry.videoObstacle?.contains(x, y) != true &&
+                geometry.hudExclusionRect?.contains(x, y) != true -> Role.DPAD
             else -> Role.NONE
         }
         return Pointer(role, utility.takeIf { role == Role.UTILITY }, x, y)

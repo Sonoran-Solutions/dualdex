@@ -85,8 +85,14 @@ class TouchErgonomicsSettingsTest {
     @Test
     fun wronglyTypedPreferencesFallBackInsteadOfCrashing() {
         val fake = FakeSharedPreferences()
+        val thrown = HashMap<String, Int>()
         val throwing = object : SharedPreferences by fake {
-            private fun corrupt(key: String?) = key != null && key.startsWith("touch_")
+            // The visibility mode predates the "touch_" names.
+            private fun corrupt(key: String?): Boolean {
+                if (key == null || !(key.startsWith("touch_") || key == "key_touch_overlay_mode")) return false
+                thrown.merge(key, 1, Int::plus)
+                return true
+            }
             override fun getFloat(key: String?, defValue: Float) =
                 if (corrupt(key)) throw ClassCastException() else fake.getFloat(key, defValue)
             override fun getString(key: String?, defValue: String?) =
@@ -98,7 +104,15 @@ class TouchErgonomicsSettingsTest {
         assertEquals(TouchErgonomicsConfig(), settings.touchErgonomics)
         assertEquals(1f, settings.touchControlsScale, 0f)
         assertEquals(0.55f, settings.touchControlsOpacity, 0f)
+        assertEquals(null, thrown["key_touch_overlay_mode"])
         assertEquals(TouchOverlayMode.AUTO, settings.touchOverlayMode)
+        assertEquals("the legacy key really threw", 1, thrown["key_touch_overlay_mode"])
+        assertTrue("every other key threw too: $thrown", thrown.keys.containsAll(
+            floatKeys + listOf(
+                "touch_layout_preset", "touch_haptic_strength", "touch_swap_shoulders_with_mirror",
+                "touch_controls_scale", "touch_controls_opacity"
+            )
+        ))
     }
 
     @Test

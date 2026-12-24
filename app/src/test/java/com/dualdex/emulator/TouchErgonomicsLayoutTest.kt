@@ -20,6 +20,7 @@ import com.dualdex.adaptive.videoInControls
 import com.dualdex.emulator.InputManager.Companion.BTN_A
 import com.dualdex.emulator.InputManager.Companion.BTN_B
 import com.dualdex.emulator.InputManager.Companion.BTN_L
+import com.dualdex.emulator.InputManager.Companion.BTN_LEFT
 import com.dualdex.emulator.InputManager.Companion.BTN_R
 import com.dualdex.emulator.InputManager.Companion.BTN_SELECT
 import com.dualdex.emulator.InputManager.Companion.BTN_START
@@ -133,7 +134,9 @@ class TouchErgonomicsLayoutTest {
             for (rect in rects) assertFalse("$where: $rect covers the HUD $hud", rect.intersects(hud))
         }
         if (g.layout != CORNER_ANCHORED_BOUNDED) r.videoViewport?.toFloats()?.let { video ->
-            for (rect in rects) assertFalse("$where: $rect covers the video", rect.intersects(video))
+            for (rect in rects + g.utilities.map { it.rect.outset(PULSE_REACH_DP * density) }) {
+                assertFalse("$where: $rect covers the video", rect.intersects(video))
+            }
         }
     }
 
@@ -426,6 +429,72 @@ class TouchErgonomicsLayoutTest {
     }
 
     @Test
+    fun touchesStartingInsideTheHudNeverClaimThePad() {
+        val (r, hud) = tabletopRequest(360, 800)
+        val g = compute(r, config(ONE_HANDED_RIGHT, listOf(-24f, 0f, 0f, 0f)))
+        val pad = g.pad()
+        assertEquals(hud, g.hudExclusionRect)
+        val (x, y) = 251f to 208f
+        assertTrue(hud.contains(x, y))
+        assertTrue("in the slop ring", pad.centerX - x in pad.radius..pad.radius * TouchControlsLayoutEngine.DPAD_SLOP)
+
+        val tracker = TouchPointerTracker(g)
+        assertEquals(TouchPointerResult(claimSequence = false, mask = 0), tracker.onDown(0, x, y))
+        assertEquals("the ring still works beside the HUD", BTN_LEFT, tracker.onDown(0, hud.right + 0.5f, y).mask)
+        tracker.onUp(0, hud.right + 0.5f, y)
+
+        // A second finger is refused too, even while another control holds the sequence.
+        val a = g.button(BTN_A).rect
+        tracker.onDown(0, a.centerX, a.centerY)
+        assertEquals(TouchPointerResult(claimSequence = true, mask = BTN_A), tracker.onPointerDown(1, x, y))
+        tracker.onUp(0, a.centerX, a.centerY)
+
+        // A finger that went down on the pad keeps steering over the HUD.
+        assertEquals(TouchPointerResult(claimSequence = true, mask = 0), tracker.onDown(0, pad.centerX, pad.centerY))
+        assertEquals(TouchPointerResult(claimSequence = true, mask = BTN_LEFT), tracker.onMove(0, x, y))
+    }
+
+    // ---- Pillarbox gutters ----
+
+    @Test
+    fun utilityOutlinesAndPulseStayOffThePillarboxVideo() {
+        val video = RectPx(112, 0, 652, 360)
+        val base = TouchControlsLayoutRequest(764, 360, 1f, LANDSCAPE_PILLARBOX, video)
+        for (r in listOf(base, base.copy(utilityOnly = true))) for (preset in TouchLayoutPreset.entries) {
+            for (rewind in listOf(true, false)) {
+                val g = compute(r, config(preset), rewind = rewind)
+                assertEquals(LANDSCAPE_PILLARBOX, g.layout)
+                assertEquals("the view clips drawing to this", video.toFloats(), g.videoObstacle)
+                assertEquals(if (rewind) 4 else 3, g.utilities.size)
+                for (u in g.utilities) {
+                    assertFalse("$preset ${u.action} ${u.rect}", u.rect.outset(PULSE_REACH_DP).intersects(video.toFloats()))
+                    assertTrue("$preset ${u.action}", u.hitRect.width >= 48f && u.hitRect.height >= 48f)
+                }
+            }
+        }
+        assertEquals(LEFT_HANDED, compute(base, config(LEFT_HANDED)).effectivePreset)
+    }
+
+    /** Too small for any device: whatever cannot be laid out cleanly is dropped, not overlapped. */
+    @Test
+    fun tinyContainersAreValidOrEmpty() {
+        for (w in 1..121 step 5) for (h in 1..121 step 5) for (preset in TouchLayoutPreset.entries) {
+            for (layout in listOf(PORTRAIT_DECK, TABLETOP_SPLIT_DECK, CORNER_ANCHORED_BOUNDED, LANDSCAPE_PILLARBOX)) {
+                val r = TouchControlsLayoutRequest(w, h, 1f, layout)
+                val g = compute(r, config(preset))
+                val hits = g.hitRects().map { it.outset(-1f / 64f) }
+                if (g != TouchControlsGeometry.EMPTY) assertEquals(11, hits.size)
+                for (i in hits.indices) {
+                    assertTrue("$layout $w x $h $preset: ${hits[i]}", safeRect(r).contains(hits[i]))
+                    for (j in i + 1 until hits.size) {
+                        assertFalse("$layout $w x $h $preset", hits[i].intersects(hits[j]))
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
     fun shortNarrowTabletopDecksHoldEveryControl() {
         // A fold with 220 dp below it, of which a 32 dp gesture inset leaves 188.
         val fold = FoldSnapshot(RectPx(0, 280, 320, 280), FoldOrientation.HORIZONTAL, FoldState.HALF_OPENED, true)
@@ -520,5 +589,11 @@ class TouchErgonomicsLayoutTest {
         }
         assertEquals(TouchErgonomicsConfig(), TouchErgonomicsConfig(STANDARD, Float.NaN, Float.NaN, Float.NaN).sanitized())
         assertNotEquals(compute(deck, config(STANDARD)), compute(deck, config(STANDARD, listOf(4f, 0f, 0f, 0f))))
+    }
+
+    private companion object {
+        /** How far the battle-pulse ring paints past a pill; every other outline is narrower. */
+        const val PULSE_REACH_DP =
+            TouchControlsLayoutEngine.PULSE_OUTSET_DP + TouchControlsLayoutEngine.PULSE_STROKE_DP / 2f
     }
 }

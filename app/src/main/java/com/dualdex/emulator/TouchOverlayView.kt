@@ -253,10 +253,14 @@ class TouchOverlayView(context: Context, private val onMask: (Int) -> Unit) : Vi
         val d = resources.displayMetrics.density
         rim.strokeWidth = TouchControlsLayoutEngine.RIM_STROKE_DP * d
         pressedRim.strokeWidth = TouchControlsLayoutEngine.PRESSED_RIM_STROKE_DP * d
-        accentRing.strokeWidth = 2f * d
+        accentRing.strokeWidth = TouchControlsLayoutEngine.PULSE_STROKE_DP * d
+        val saved = canvas.save()
+        // Beside or below the video, no outline or pulse ring may paint over it.
+        g.videoObstacle?.let { canvas.clipOutRect(it.left, it.top, it.right, it.bottom) }
         g.dpad?.let { drawDpad(canvas, it) }
         for (b in g.buttons) drawButton(canvas, b)
         for (u in g.utilities) drawUtility(canvas, u, d)
+        canvas.restoreToCount(saved)
     }
 
     private fun drawDpad(canvas: Canvas, pad: TouchDpadSpec) {
@@ -312,7 +316,7 @@ class TouchOverlayView(context: Context, private val onMask: (Int) -> Unit) : Vi
         canvas.drawRoundRect(tmpRect, corner, corner, if (pressed) pressedFill else if (active) accentFill else fill)
         canvas.drawRoundRect(tmpRect, corner, corner, if (pressed || active) pressedRim else rim)
         if (u.action == TouchUtilityAction.COMPANION && battlePulseActive) {
-            val out = 3f * density
+            val out = TouchControlsLayoutEngine.PULSE_OUTSET_DP * density
             tmpRect.inset(-out, -out)
             canvas.drawRoundRect(tmpRect, corner + out, corner + out, accentRing)
         }

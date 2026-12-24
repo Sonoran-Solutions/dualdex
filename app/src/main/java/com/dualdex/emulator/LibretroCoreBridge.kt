@@ -1,9 +1,17 @@
 package com.dualdex.emulator
 
+import com.dualdex.system.SystemId
+
 interface LibretroCoreBridge {
     fun loadRom(romPath: String): Boolean = true
+    fun loadRom(romPath: String, system: SystemId?): Boolean = loadRom(romPath)
+    fun setCoreOption(key: String, value: String): Boolean = true
+    fun setDirectories(systemDir: String?, saveDir: String?): Boolean = true
     fun unloadRom(): Boolean = true
     fun getSaveRamSize(): Long = 131072L
+    fun getRtcSize(): Long = 0L
+    /** Whether the core itself, not the ROM's file name, shows that it is emulating a GBA. */
+    fun isGbaConfirmed(): Boolean = false
     fun getSaveStateSize(): Long = 262144L
     fun saveState(statePath: String): Boolean = true
     fun loadState(statePath: String): Boolean = true

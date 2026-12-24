@@ -7,6 +7,7 @@ import android.provider.OpenableColumns
 import android.util.Log
 import androidx.documentfile.provider.DocumentFile
 import com.dualdex.emulator.storage.AtomicSaveFile
+import com.dualdex.emulator.storage.BatterySaveFormat
 import com.dualdex.emulator.storage.LegacyCandidate
 import com.dualdex.emulator.storage.LegacySaveCatalog
 import com.dualdex.emulator.storage.MigrationResult
@@ -29,8 +30,13 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.InputStream
 import java.io.OutputStream
+import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.LinkOption
+import java.nio.file.Path
+import java.nio.file.StandardCopyOption
+import java.nio.file.StandardOpenOption
+import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -128,6 +134,13 @@ open class SaveStateManager(
     private var failedAutoResumePreservationGeneration: Long? = null
     private val shareExportSeqByRom = ConcurrentHashMap<String, AtomicLong>()
 
+    /**
+     * This session's `battery.sav` was refused, by the core or because it is not safely contained.
+     * Until the next [setActiveGame], nothing in `battery.sav` (the refused bytes, a run begun from
+     * blank SRAM, or a later import) may be rotated over the last good `.bak`.
+     */
+    private var batteryRejectedForSession = false
+
     var activeIdentity: RomIdentity? = null
         set(value) {
             field = value
@@ -149,7 +162,13 @@ open class SaveStateManager(
 
     private fun nativeLoadSaveRam(path: String): Boolean = coreCoordinator.loadSaveRam(path)
     private fun nativeFlushSaveRam(path: String): Boolean = coreCoordinator.flushSaveRam(path)
-    private fun nativeGetSaveRamSize(): Long = coreCoordinator.getSaveRamSize()
+    private fun batterySaveFormat(): BatterySaveFormat? = coreCoordinator.executeExclusive {
+        BatterySaveFormat.of(coreCoordinator.getSaveRamSize(), coreCoordinator.getRtcSize())
+    }
+
+    /** Sizes at which the existing `battery.sav` may become `.bak`; see [AtomicSaveFile.copyFromStaging]. */
+    private fun rotatableBatterySizes(format: BatterySaveFormat?): Set<Long>? =
+        if (batteryRejectedForSession) emptySet() else format?.acceptedBytes
     private fun nativeGetSaveStateSize(): Long = coreCoordinator.getSaveStateSize()
     private fun nativeSaveState(path: String): Boolean = coreCoordinator.saveState(path)
     private fun nativeLoadState(path: String): Boolean = coreCoordinator.loadState(path)
@@ -160,6 +179,7 @@ open class SaveStateManager(
             romSessionGeneration++
             undoCapturedGeneration = null
             undoCapturedRomSha256 = null
+            batteryRejectedForSession = false
             activeIdentity = identity
             activeProfileName = profileName
             activeProfileId = profileId
@@ -187,8 +207,11 @@ open class SaveStateManager(
             if (!exists()) mkdirs()
         }
 
+    private fun stagingDirPath(): File =
+        File(customBaseDir ?: context?.filesDir ?: File("build/test_saves"), "save_staging")
+
     private val stagingDir: File
-        get() = File(customBaseDir ?: context?.filesDir ?: File("build/test_saves"), "save_staging").apply {
+        get() = stagingDirPath().apply {
             if (!exists()) mkdirs()
         }
 
@@ -374,7 +397,7 @@ open class SaveStateManager(
             AtomicSaveFile.copyFromStaging(
                 stagingFile = stagingFile,
                 targetFile = it,
-                expectedPriorSize = expectedStateSize
+                expectedPriorSizes = expectedStateSize?.let { size -> setOf(size) }
             )
         }
     }
@@ -979,15 +1002,19 @@ open class SaveStateManager(
     private fun getFileInfo(identity: RomIdentity, fileName: String, slotIndex: Int): SaveSlotInfo =
         synchronized(globalSaveLock) {
             val canonicalFile = canonicalFilePath(identity, fileName)
-            val expectedSize = if (fileName == "battery.sav") {
-                nativeGetSaveRamSize().takeIf { it > 0 }
+            val validSizes = if (fileName == "battery.sav") {
+                // Another ROM's save must not be judged (and replaced by its .bak) by this cartridge's sizes.
+                if (isLoadedRom(identity)) batterySaveFormat()?.acceptedBytes.orEmpty() else emptySet()
             } else if (fileName.endsWith(".state")) {
-                nativeGetSaveStateSize().takeIf { it > 0 }
-            } else null
-            if (!isStorageSchemaReadOnly()) {
-                AtomicSaveFile.recoverInterrupted(canonicalFile, expectedSize)
+                setOfNotNull(nativeGetSaveStateSize().takeIf { it > 0 })
+            } else emptySet()
+            val refusal = if (fileName == SaveStateFiles.BATTERY) validateActiveSaveContainmentLocked(identity) else null
+            if (refusal != null) {
+                Log.e(TAG, "Not reading battery save info for ${identity.storageKey}: $refusal")
+            } else if (!isStorageSchemaReadOnly()) {
+                AtomicSaveFile.recoverInterrupted(canonicalFile, validSizes)
             }
-            if (canonicalFile.exists() && canonicalFile.length() > 0L) {
+            if (refusal == null && canonicalFile.exists() && canonicalFile.length() > 0L) {
                 val ts = canonicalFile.lastModified()
                 val dateStr = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date(ts))
                 SaveSlotInfo(
@@ -1021,30 +1048,113 @@ open class SaveStateManager(
         if (profileName != null) activeProfileName = profileName
         if (profileId != null) activeProfileId = profileId
 
+        // Before recovery, which writes the save and its sidecars, and before anything is read.
+        validateActiveSaveContainmentLocked(identity)?.let { reason ->
+            Log.e(TAG, "Refusing battery save load for ${identity.storageKey}: $reason")
+            batteryRejectedForSession = true
+            return false
+        }
+
         val readOnly = isStorageSchemaReadOnly()
         val canonicalFile = if (readOnly) {
             canonicalFilePath(identity, "battery.sav")
         } else {
             getCanonicalFile(identity, "battery.sav")
         }
-        val expectedRamSize = nativeGetSaveRamSize()
         if (!readOnly) {
-            AtomicSaveFile.recoverInterrupted(canonicalFile, if (expectedRamSize > 0) expectedRamSize else null)
+            AtomicSaveFile.recoverInterrupted(canonicalFile, batterySaveFormat()?.acceptedBytes.orEmpty())
         }
         if (!canonicalFile.exists() || canonicalFile.length() == 0L) {
             return false
         }
 
+        // Rejected until the core has taken it, so a failed or throwing copy counts as well.
+        val rejectedEarlier = batteryRejectedForSession
+        batteryRejectedForSession = true
         val stagingFile = getStagingFile(identity, "battery.sav")
         canonicalFile.copyTo(stagingFile, overwrite = true)
         if (!stagingFile.exists() || stagingFile.length() == 0L) {
             return false
         }
 
-        return nativeLoadSaveRam(stagingFile.absolutePath)
+        val loaded = nativeLoadSaveRam(stagingFile.absolutePath)
+        batteryRejectedForSession = rejectedEarlier || !loaded
+        return loaded
     }
 
-    private fun validateActiveSaveContainmentLocked(identity: RomIdentity): String? {
+    /**
+     * Keeps a byte-identical copy of a battery save the core refused beside the original, as
+     * `battery.rejected-<hash>.sav`: the next flush replaces battery.sav with this session's blank
+     * SRAM. True when there was nothing to keep or the copy is in place; false when the save files
+     * are not safely contained, since nothing could be saved this session. Never writes through or
+     * trusts a symbolic link: the copy is a new file, moved into place once complete.
+     */
+    internal fun preserveRejectedBatterySave(identity: RomIdentity): Boolean = synchronized(globalSaveLock) {
+        val rejected = canonicalFilePath(identity, SaveStateFiles.BATTERY).toPath()
+        try {
+            validateActiveSaveContainmentLocked(identity)?.let { reason ->
+                Log.e(TAG, "Refusing to preserve rejected battery save for ${identity.storageKey}: $reason")
+                return false
+            }
+            if (!Files.exists(rejected, LinkOption.NOFOLLOW_LINKS)) return true
+            if (Files.size(rejected) == 0L) return true
+            val digest = sha256NoFollow(rejected)
+            val copyName = "battery.rejected-${digest.take(16)}.sav"
+            validateActiveSaveContainmentLocked(identity, listOf(copyName, "$copyName.tmp"))?.let { reason ->
+                Log.e(TAG, "Refusing to preserve rejected battery save for ${identity.storageKey}: $reason")
+                return false
+            }
+            val copy = rejected.resolveSibling(copyName)
+            val independentCopyExists = Files.exists(copy, LinkOption.NOFOLLOW_LINKS) &&
+                !Files.isSameFile(copy, rejected) && sha256NoFollow(copy) == digest
+            if (independentCopyExists) return true
+
+            val tmp = rejected.resolveSibling("$copyName.tmp")
+            Files.deleteIfExists(tmp) // left by an interrupted attempt
+            try {
+                // CREATE_NEW fails on anything already there, a link included.
+                FileChannel.open(tmp, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE).use { out ->
+                    FileChannel.open(rejected, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS).use { input ->
+                        val size = input.size()
+                        var copied = 0L
+                        while (copied < size) {
+                            val n = input.transferTo(copied, size - copied, out)
+                            if (n <= 0L) break
+                            copied += n
+                        }
+                    }
+                    out.force(true)
+                }
+                if (sha256NoFollow(tmp) != digest) return false
+                Files.move(tmp, copy, StandardCopyOption.REPLACE_EXISTING)
+            } finally {
+                Files.deleteIfExists(tmp)
+            }
+            sha256NoFollow(copy) == digest
+        } catch (e: java.io.IOException) {
+            Log.e(TAG, "Could not preserve rejected battery save: ${e.message}", e)
+            false
+        }
+    }
+
+    private fun sha256NoFollow(path: Path): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS).use { input ->
+            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    /** Why the ROM's save files may not be written, or null. [extraTargets] are file names checked like the battery's own. */
+    private fun validateActiveSaveContainmentLocked(
+        identity: RomIdentity,
+        extraTargets: List<String> = emptyList()
+    ): String? {
         if (!SaveBackupExporter.isSafeArchiveComponent(identity.storageKey)) {
             return "Unsafe ROM storage key"
         }
@@ -1078,7 +1188,7 @@ open class SaveStateManager(
                 "${SaveStateFiles.BATTERY}.bak.mtime.tmp",
                 "${SaveStateFiles.BATTERY}.no_autoload",
                 "${SaveStateFiles.BATTERY}.no_autoload.tmp"
-            )
+            ) + extraTargets
             for (name in protectedTargets) {
                 val targetPath = romDirPath.resolve(name)
                 if (Files.isSymbolicLink(targetPath)) {
@@ -1091,6 +1201,41 @@ open class SaveStateManager(
                     val targetRealPath = targetPath.toRealPath()
                     if (!targetRealPath.startsWith(canonicalRootRealPath)) {
                         return "Save target $name escapes canonical saves root"
+                    }
+                }
+            }
+        }
+        return null
+    }
+
+    private fun validateStagingContainmentLocked(
+        identity: RomIdentity,
+        targetNames: List<String>
+    ): String? {
+        if (!SaveBackupExporter.isSafeArchiveComponent(identity.storageKey)) {
+            return "Unsafe ROM storage key"
+        }
+        val stagingPath = stagingDirPath().toPath()
+        if (Files.isSymbolicLink(stagingPath)) {
+            return "Save staging root must not be a symbolic link"
+        }
+        if (Files.exists(stagingPath, LinkOption.NOFOLLOW_LINKS)) {
+            if (!Files.isDirectory(stagingPath, LinkOption.NOFOLLOW_LINKS)) {
+                return "Save staging root is not a directory"
+            }
+            val stagingRealPath = stagingPath.toRealPath()
+            for (name in targetNames) {
+                val targetPath = stagingPath.resolve(name)
+                if (Files.isSymbolicLink(targetPath)) {
+                    return "Staging target $name must not be a symbolic link"
+                }
+                if (Files.exists(targetPath, LinkOption.NOFOLLOW_LINKS)) {
+                    if (!Files.isRegularFile(targetPath, LinkOption.NOFOLLOW_LINKS)) {
+                        return "Staging target $name is not a regular file"
+                    }
+                    val targetRealPath = targetPath.toRealPath()
+                    if (!targetRealPath.startsWith(stagingRealPath)) {
+                        return "Staging target $name escapes save staging root"
                     }
                 }
             }
@@ -1120,11 +1265,10 @@ open class SaveStateManager(
         // battery.sav's mtime past the resume state written in between, or the next boot rejects it as stale.
         val unchanged = canonicalFile.isFile && canonicalFile.length() == stagingFile.length() &&
             canonicalFile.readBytes().contentEquals(stagingFile.readBytes())
-        val expectedRamSize = nativeGetSaveRamSize().takeIf { it > 0 }
         val committed = unchanged || AtomicSaveFile.copyFromStaging(
             stagingFile = stagingFile,
             targetFile = canonicalFile,
-            expectedPriorSize = expectedRamSize
+            expectedPriorSizes = rotatableBatterySizes(batterySaveFormat())
         )
         if (!committed) {
             Log.e(TAG, "Atomic commit to canonical battery.sav failed")
@@ -1276,14 +1420,14 @@ open class SaveStateManager(
         }
 
         try {
-            // 1. Determine active core's expected SRAM size FIRST (FAIL CLOSED if not determinable)
-            val coreRamSize = nativeGetSaveRamSize()
-            if (coreRamSize <= 0L || coreRamSize > MAX_SUPPORTED_SRAM_BYTES) {
-                Log.e(TAG, "Import rejected: loaded core SRAM size cannot be determined ($coreRamSize)")
+            // 1. Determine the cartridge's save sizes FIRST (FAIL CLOSED if not determinable)
+            val format = batterySaveFormat()
+            if (format == null || format.sramBytes > MAX_SUPPORTED_SRAM_BYTES) {
+                Log.e(TAG, "Import rejected: loaded core SRAM size cannot be determined ($format)")
                 return SaveOpOutcome(false, UserFacingErrorMapper.invalidBatterySave())
             }
-            val expectedRamSize = coreRamSize.toInt()
-            val maxAllowedBytes = expectedRamSize + MAX_SUPPORTED_RTC_FOOTER_BYTES
+            val expectedRamSize = format.canonicalBytes.toInt()
+            val maxAllowedBytes = maxImportBytes(format)
 
             val rawBytes = inputStream.use { stream ->
                 when (val bounded = readStreamBounded(stream, maxAllowedBytes)) {
@@ -1306,17 +1450,21 @@ open class SaveStateManager(
             }
 
             // 2. Normalize known emulator footer formats ONLY when appropriate
-            // Standalone mGBA on PC adds a 16-byte RTC footer (expectedRamSize + 16)
-            val cleanBytes = if (rawBytes.size == expectedRamSize + 16) {
+            // Standalone mGBA on PC adds a 16-byte RTC footer to GBA saves (expectedRamSize + 16).
+            // Game Boy saves have no such footer: 16 stray bytes there mean the file is not ours.
+            // activeSystem comes from the file name (a Game Boy ROM may be called .bin), so ask the core.
+            val cleanBytes = if (rawBytes.size == expectedRamSize + 16 && format.rtcBytes == 0L &&
+                coreCoordinator.isGbaConfirmed()
+            ) {
                 Log.i(TAG, "Stripping 16-byte mGBA RTC footer from import (${rawBytes.size} -> $expectedRamSize)")
                 rawBytes.copyOfRange(0, expectedRamSize)
             } else {
                 rawBytes
             }
 
-            // 3. Require normalized size to match active game's expected SRAM size
-            if (cleanBytes.size != expectedRamSize) {
-                Log.e(TAG, "Import rejected: candidate file size ${cleanBytes.size} != expected SRAM size $expectedRamSize")
+            // 3. Require a size this cartridge's core loads
+            if (cleanBytes.size.toLong() !in format.acceptedBytes) {
+                Log.e(TAG, "Import rejected: candidate file size ${cleanBytes.size} not in ${format.acceptedBytes}")
                 return SaveOpOutcome(
                     false,
                     UserFacingErrorMapper.invalidBatterySave(
@@ -1326,11 +1474,15 @@ open class SaveStateManager(
                 )
             }
 
-            val sramBackup = File(stagingDir, "${identity.storageKey}__import_rollback.sav")
-            val tempCandidate = File(stagingDir, "${identity.storageKey}__import_candidate.tmp")
+            val sramBackupName = "${identity.storageKey}__import_rollback.sav"
+            val tempCandidateName = "${identity.storageKey}__import_candidate.tmp"
+            val stagingRoot = stagingDirPath()
+            val sramBackup = File(stagingRoot, sramBackupName)
+            val tempCandidate = File(stagingRoot, tempCandidateName)
             val canonicalDir = getCanonicalRomDir(identity)
             val canonicalFile = File(canonicalDir, SaveStateFiles.BATTERY)
             var preImportBackupCreated = false
+            var stagingValidated = false
 
             val transactionSuccess = try {
                 coreCoordinator.executeExclusive {
@@ -1338,6 +1490,12 @@ open class SaveStateManager(
                         Log.e(TAG, "Import aborted: active save containment failed for ${identity.storageKey}: $containmentReason")
                         return@executeExclusive false
                     }
+                    validateStagingContainmentLocked(identity, listOf(sramBackupName, tempCandidateName))?.let { stagingReason ->
+                        Log.e(TAG, "Import aborted: save staging containment failed for ${identity.storageKey}: $stagingReason")
+                        return@executeExclusive false
+                    }
+                    stagingValidated = true
+                    if (!stagingRoot.exists()) stagingRoot.mkdirs()
 
                     // 4. Capture current SRAM from active core to rollback file before mutating
                     val backupOk = nativeFlushSaveRam(sramBackup.absolutePath)
@@ -1346,8 +1504,18 @@ open class SaveStateManager(
                         return@executeExclusive false
                     }
 
-                    // 5. Test load candidate into live core from temp file
-                    tempCandidate.writeBytes(cleanBytes)
+                    // 5. Test load candidate into live core from temp file (never follow symlinks)
+                    val tempPath = tempCandidate.toPath()
+                    if (Files.isSymbolicLink(tempPath)) {
+                        Log.e(TAG, "Import aborted: staging candidate became a symbolic link")
+                        return@executeExclusive false
+                    }
+                    Files.deleteIfExists(tempPath)
+                    Files.newOutputStream(
+                        tempPath,
+                        java.nio.file.StandardOpenOption.CREATE_NEW,
+                        java.nio.file.StandardOpenOption.WRITE
+                    ).use { it.write(cleanBytes) }
 
                     val loaded = nativeLoadSaveRam(tempCandidate.absolutePath)
                     if (!loaded) {
@@ -1372,7 +1540,7 @@ open class SaveStateManager(
                     val committed = AtomicSaveFile.writeBytes(
                         targetFile = canonicalFile,
                         bytes = cleanBytes,
-                        expectedPriorSize = expectedRamSize.toLong()
+                        expectedPriorSizes = rotatableBatterySizes(format)
                     )
                     if (!committed) {
                         Log.e(TAG, "Import failed: atomic canonical commit failed, rolling back live SRAM")
@@ -1389,8 +1557,20 @@ open class SaveStateManager(
                     true
                 }
             } finally {
-                if (tempCandidate.exists()) tempCandidate.delete()
-                if (sramBackup.exists()) sramBackup.delete()
+                if (stagingValidated) {
+                    val tempPath = tempCandidate.toPath()
+                    runCatching {
+                        if (!Files.isSymbolicLink(tempPath) && Files.isRegularFile(tempPath, LinkOption.NOFOLLOW_LINKS)) {
+                            Files.deleteIfExists(tempPath)
+                        }
+                    }
+                    val backupPath = sramBackup.toPath()
+                    runCatching {
+                        if (!Files.isSymbolicLink(backupPath) && Files.isRegularFile(backupPath, LinkOption.NOFOLLOW_LINKS)) {
+                            Files.deleteIfExists(backupPath)
+                        }
+                    }
+                }
             }
 
             if (!transactionSuccess) {
@@ -1407,7 +1587,7 @@ open class SaveStateManager(
             // A resume state carries its own SRAM; booting into an older one would roll back this import.
             clearAutoResume(identity)
 
-            Log.i(TAG, "Import battery save succeeded for ${identity.storageKey} ($expectedRamSize bytes)")
+            Log.i(TAG, "Import battery save succeeded for ${identity.storageKey} (${cleanBytes.size} bytes)")
             return SaveOpOutcome(
                 success = true,
                 userMessage = if (preImportBackupCreated) {
@@ -1481,6 +1661,11 @@ open class SaveStateManager(
                 }
             }
 
+            validateActiveSaveContainmentLocked(identity)?.let { reason ->
+                Log.e(TAG, "Export aborted: active save containment failed for ${identity.storageKey}: $reason")
+                return false
+            }
+
             // 1. Capture current SRAM into staging
             val stagingFile = getStagingFile(identity, "battery.sav")
             val flushed = nativeFlushSaveRam(stagingFile.absolutePath)
@@ -1491,11 +1676,10 @@ open class SaveStateManager(
 
             // 2. Commit newly captured SRAM to canonical internal store
             val canonicalFile = getCanonicalFile(identity, "battery.sav")
-            val expectedRamSize = nativeGetSaveRamSize().takeIf { it > 0 }
             val committed = AtomicSaveFile.copyFromStaging(
                 stagingFile = stagingFile,
                 targetFile = canonicalFile,
-                expectedPriorSize = expectedRamSize
+                expectedPriorSizes = rotatableBatterySizes(batterySaveFormat())
             )
             if (!committed || !canonicalFile.exists() || canonicalFile.length() == 0L) {
                 Log.e(TAG, "Export aborted: failed to commit fresh SRAM to canonical store")
@@ -1529,10 +1713,9 @@ open class SaveStateManager(
         // a valid queued export.
         synchronized(globalSaveLock) {
             if (refuse("loadSharedSave", identity) || isStorageSchemaReadOnly()) return false
-            val coreRamSize = nativeGetSaveRamSize()
-            if (coreRamSize <= 0L || coreRamSize > MAX_SUPPORTED_SRAM_BYTES) return false
-            val maxAllowedBytes = coreRamSize.toInt() + MAX_SUPPORTED_RTC_FOOTER_BYTES
-            val (name, bytes) = saveShareStore.readShared(identity, maxAllowedBytes) ?: return false
+            val format = batterySaveFormat()
+            if (format == null || format.sramBytes > MAX_SUPPORTED_SRAM_BYTES) return false
+            val (name, bytes) = saveShareStore.readShared(identity, maxImportBytes(format)) ?: return false
             val canonicalFile = getCanonicalFile(identity, "battery.sav")
             if (flushBatterySaveCanonicalOnlyLocked(identity) !is SaveWriteResult.Success) return false
             if (!saveShareStore.writeBackup(identity, canonicalFile, name.substringAfterLast('.', "sav"))) return false
@@ -1980,8 +2163,13 @@ open class SaveStateManager(
     companion object {
         private const val TAG = "SaveStateManager"
         private const val MAX_SUPPORTED_SRAM_BYTES = 512 * 1024L
-        private const val MAX_SUPPORTED_RTC_FOOTER_BYTES = 48
+        private const val MAX_SUPPORTED_RTC_FOOTER_BYTES = 48L
         private const val BACKUP_STREAM_BUFFER_SIZE = 16 * 1024
+
+        /** Import read limit: the largest valid save, with room to recognize a foreign footer. */
+        private fun maxImportBytes(format: BatterySaveFormat): Int =
+            (format.sramBytes + maxOf(format.rtcBytes, MAX_SUPPORTED_RTC_FOOTER_BYTES)).toInt()
+
         internal const val MAX_PRE_IMPORT_BACKUPS = 3
         private val PRE_IMPORT_BACKUP_REGEX = Regex("""^battery\.pre-import-(\d{8}-\d{6})(?:-(\d+))?\.sav$""")
         internal const val SCHEMA_READ_ONLY_MESSAGE =

@@ -29,7 +29,15 @@ object CalcAuthorizedExecution {
                 CalcLimitation.TIER_B_ESTIMATED_ENGINE !in verdict.limitations)
         ) return DamageCalculationResponse(success = false, error = "Tier-B request must remain explicitly estimated")
 
+        val isGen12 = Gen12CalcInputs.isGen12(verdict.ruleset)
+        if (isGen12 != Gen12CalcInputs.isTypeSystem(request.typeSystem) ||
+            (isGen12 && (verdict.support != CalcSupport.ESTIMATED || request.gen12Operands == null))
+        ) return DamageCalculationResponse(success = false, error = "Gen 1/2 request was not authorized")
+
         val response = calculate(request)
+        if (isGen12 && response.success &&
+            !Gen12CalcInputs.validRolls(response.range, response.minDamage, response.maxDamage)
+        ) return DamageCalculationResponse(success = false, error = "Invalid Gen 1/2 calculator result")
         if (isUnbound && response.success &&
             !validUnboundRolls(response.range, response.minDamage, response.maxDamage)
         ) {

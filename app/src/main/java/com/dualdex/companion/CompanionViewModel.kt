@@ -28,6 +28,7 @@ import com.dualdex.pokemon.unbound.UnboundMapNames
 import com.dualdex.romhack.RomCompatibility
 import com.dualdex.romhack.RomHackProfile
 import com.dualdex.romhack.RuntimeRomTrust
+import com.dualdex.state.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -248,6 +249,29 @@ class CompanionViewModel(
         _achievementsOpen.value = true
         _selectedTab.value = CompanionTab.MORE
     }
+
+    /** All snapshot state below is guarded by [observationSessionLock]. */
+    private val snapshotGuard = SnapshotSessionGuard()
+    private var snapshotSequence = 0L
+
+    /** Separates sessions that observations were cleared between without a core or session change. */
+    private var snapshotEpoch = 0L
+    private var gen12Provider: Gen12GameStateProvider? = null
+    internal var snapshotClock: () -> Long = System::currentTimeMillis
+
+    private val _battleSnapshot = MutableStateFlow<VersionedBattleSnapshot?>(null)
+
+    /**
+     * The latest accepted observation of the running game, refreshed on every poll tick. After a ROM
+     * switch, reset or loss of trust it is a data-free invalidated snapshot until the new session's
+     * first tick. Null until something has been observed.
+     */
+    val battleSnapshot: StateFlow<VersionedBattleSnapshot?> = _battleSnapshot.asStateFlow()
+
+    private val _gen12Battle = MutableStateFlow<com.dualdex.pokemon.gen12.Gen12LiveBattle?>(null)
+
+    /** The verified Game Boy battle in progress, or null. */
+    val gen12Battle: StateFlow<com.dualdex.pokemon.gen12.Gen12LiveBattle?> = _gen12Battle.asStateFlow()
 
     private val _scannedRoms = MutableStateFlow<List<RomItem>>(emptyList())
     val scannedRoms: StateFlow<List<RomItem>> = _scannedRoms.asStateFlow()
@@ -1188,6 +1212,10 @@ class CompanionViewModel(
     private val enemyPartyStabilizer = LiveObservationStabilizer()
     private val playerLocationStabilizer = LiveObservationStabilizer()
 
+    /** When the retained party and location were last really read; only meaningful while stale. */
+    private var playerPartyObservedAtMs = 0L
+    private var playerLocationObservedAtMs = 0L
+
     fun selectTab(tab: CompanionTab) {
         _achievementsOpen.value = false
         _selectedTab.value = tab
@@ -1695,7 +1723,14 @@ class CompanionViewModel(
                     // publication batch because both core and session owners stay locked.
                     check(token.coreGeneration == coreCoordinator.stateGeneration)
 
-                    pollVerifiedRomMemory()
+                    val sessionId = "${token.romSha256}:${token.coreGeneration}:${token.sessionRevision}:$snapshotEpoch"
+                    val gen12System = com.dualdex.pokemon.gen12.Gen12GameSystem.forProfile(_activeProfile.value)
+                    if (gen12System != null) {
+                        pollGen12Memory(gen12System, sessionId)
+                    } else {
+                        pollVerifiedRomMemory()
+                        publishGbaSnapshotLocked(sessionId)
+                    }
                 }
             }
         } catch (_: LibretroCoreCoordinator.LockTimeoutException) {
@@ -1747,6 +1782,137 @@ class CompanionViewModel(
             // silently mislabeling them as form 0 (rawSpecies) or publishing an unvalidated target.
             member.copy(species = 0, rawSpecies = member.rawSpecies, rawForm = member.rawForm)
         }
+    }
+
+    /**
+     * Game Boy counterpart of [pollVerifiedRomMemory]. The GBA readers are never called here: their
+     * offsets mean nothing in a Game Boy core. Caller holds the core lock and [observationSessionLock].
+     */
+    private fun pollGen12Memory(system: com.dualdex.pokemon.gen12.Gen12GameSystem, sessionId: String) {
+        val provider = gen12Provider?.takeIf { it.sessionId == sessionId }
+            ?: Gen12GameStateProvider(sessionId, system, coreCoordinator, snapshotGuard).also {
+                it.addListener { snapshot -> _battleSnapshot.value = snapshot }
+                gen12Provider = it
+            }
+        val observation = provider.read(_runtimeRomTrust.value) ?: return
+
+        val party = observation.party
+        if (party != null) {
+            playerPartyStabilizer.onValidRead()
+            _playerParty.value = party
+        } else if (playerPartyStabilizer.onInvalidRead() == LiveObservationDecision.CLEAR) {
+            _playerParty.value = emptyList()
+        }
+        if (_selectedMemberIndex.value !in _playerParty.value.indices) _selectedMemberIndex.value = 0
+
+        _battlePresence.value = observation.presence
+        val inBattle = battlePresenceStabilizer.update(observation.presence)
+        if (inBattle != _isInBattle.value) updateCoverageBattlePresence(inBattle)
+        // A transient failed read withholds the battlers but does not end the battle.
+        val battle = observation.battle
+        _gen12Battle.value = battle
+        // Only the active opponent is readable, so it is the one known enemy slot.
+        _enemyParty.value = listOfNotNull(battle?.enemy)
+        _activeEnemyMemberIndex.value = if (battle != null) 0 else -1
+        _activeEnemyResolution.value = if (battle != null) {
+            com.dualdex.battle.ActiveEnemyResolution(state = com.dualdex.battle.ActiveEnemyState.SLOT, partySlot = 0)
+        } else {
+            com.dualdex.battle.ActiveEnemyResolution()
+        }
+        _activePlayerBattlerIndex.value = battle?.activePartySlot ?: -1
+        _playerStatStages.value = battle?.playerStages
+        _enemyStatStages.value = battle?.enemyStages
+
+        val now = snapshotClock()
+        if (party != null) playerPartyObservedAtMs = now
+        provider.publish(
+            LiveSnapshotInput(
+                pack = system.pack,
+                party = _playerParty.value,
+                partyIsStale = party == null,
+                partyObservedAtMs = playerPartyObservedAtMs,
+                player = battle?.let {
+                    ActiveBattler(
+                        it.activePartySlot, LiveBattlerReading.of(it.player),
+                        _playerParty.value.getOrNull(it.activePartySlot), it.playerStages,
+                        recordIsStale = party == null
+                    )
+                },
+                opponent = battle?.let { ActiveBattler(0, LiveBattlerReading.of(it.enemy), null, it.enemyStages) },
+                badgesMask = observation.badgesMask,
+                itemVariant = system.itemVariant
+            ),
+            sequence = ++snapshotSequence,
+            timestampMs = now,
+            packVersion = com.dualdex.BuildConfig.VERSION_NAME
+        )
+    }
+
+    /** Publishes what [pollVerifiedRomMemory] just stored as one coherent snapshot. */
+    private fun publishGbaSnapshotLocked(sessionId: String) {
+        val inBattle = _isInBattle.value
+        val playerSlot = _activePlayerBattlerIndex.value
+        val enemySlot = _activeEnemyMemberIndex.value
+        val livePlayer = _livePlayerBattler.value
+        val liveEnemy = _liveEnemyBattler.value
+        val field = if (inBattle && livePlayer != null && liveEnemy != null) {
+            com.dualdex.calculator.CalcLiveFieldResolver
+                .resolveNonHns(_activeProfile.value, livePlayer, liveEnemy).takeIf { it.fieldStateObserved }
+        } else {
+            null
+        }
+        val now = snapshotClock()
+        val partyIsStale = playerPartyStabilizer.consecutiveInvalidReads > 0
+        if (!partyIsStale) playerPartyObservedAtMs = now
+        val locationIsStale = playerLocationStabilizer.consecutiveInvalidReads > 0
+        if (!locationIsStale) playerLocationObservedAtMs = now
+        val input = LiveSnapshotInput(
+            pack = activeGameDataPack,
+            party = _playerParty.value,
+            partyIsStale = partyIsStale,
+            partyObservedAtMs = playerPartyObservedAtMs,
+            player = if (inBattle && playerSlot >= 0) ActiveBattler(
+                playerSlot,
+                LiveBattlerReading.of(livePlayer?.takeIf { it.partySlot == playerSlot }),
+                _playerParty.value.getOrNull(playerSlot),
+                _playerStatStages.value,
+                recordIsStale = partyIsStale
+            ) else null,
+            opponent = if (inBattle && enemySlot >= 0) ActiveBattler(
+                enemySlot,
+                LiveBattlerReading.of(liveEnemy?.takeIf { it.partySlot == enemySlot }),
+                _enemyParty.value.getOrNull(enemySlot),
+                _enemyStatStages.value,
+                recordIsStale = enemyPartyStabilizer.consecutiveInvalidReads > 0
+            ) else null,
+            battleFormat = when (livePlayer?.battlersCount) {
+                2 -> "Singles"
+                4 -> "Doubles"
+                else -> null
+            },
+            weather = when (field?.weatherStatus) {
+                com.dualdex.calculator.LiveWeatherStatus.CLEAR -> "None"
+                com.dualdex.calculator.LiveWeatherStatus.MODELLED -> field.weatherName
+                else -> null
+            },
+            opponentSideConditions = when (field?.defenderSideStatus) {
+                com.dualdex.calculator.LiveSideStatus.NONE -> emptySet()
+                com.dualdex.calculator.LiveSideStatus.MODELLED -> setOfNotNull(
+                    "Reflect".takeIf { field.defenderSide?.isReflect == true },
+                    "Light Screen".takeIf { field.defenderSide?.isLightScreen == true }
+                )
+                else -> null
+            },
+            locationName = _resolvedLocation.value?.name,
+            locationIsStale = locationIsStale,
+            locationObservedAtMs = playerLocationObservedAtMs
+        )
+        val decision = snapshotGuard.offer(
+            LiveSnapshotFactory.build(
+                input, sessionId, ++snapshotSequence, now, com.dualdex.BuildConfig.VERSION_NAME
+            )
+        )
+        if (decision is GuardDecision.Accepted) _battleSnapshot.value = decision.snapshot
     }
 
     /**
@@ -2181,6 +2347,15 @@ class CompanionViewModel(
             _pcBoxSnapshot.value = PcBoxSnapshot.unavailable(PcBoxAvailability.IDLE)
         }
         clearPcBoxCalcAttacker()
+        // Terminal: the closed session can never publish again. A no-op when already closed.
+        snapshotGuard.invalidate(SnapshotInvalidationReason.SESSION_SWITCH, snapshotClock(), snapshotSequence + 1)
+            ?.let {
+                _battleSnapshot.value = it
+                snapshotSequence = it.sequenceOrFrame
+                snapshotEpoch++
+            }
+        gen12Provider = null
+        if (_gen12Battle.value != null) _gen12Battle.value = null
         _hnsBattlers.value = emptyList()
         _selectedHnsEnemyBattler.value = null
         if (_playerParty.value.isNotEmpty()) _playerParty.value = emptyList()

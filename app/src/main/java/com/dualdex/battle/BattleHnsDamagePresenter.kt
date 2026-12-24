@@ -12,6 +12,7 @@ import com.dualdex.calculator.CalcRequestBoundary
 import com.dualdex.calculator.CalcRequestOutcome
 import com.dualdex.calculator.CalcSupport
 import com.dualdex.calculator.CalcCapabilityVerdict
+import com.dualdex.calculator.Gen12BattleKey
 import com.dualdex.calculator.HnsAbilityRequestDecision
 import com.dualdex.calculator.HnsItemRequestDecision
 import com.dualdex.pokemon.GameDataPackRegistry
@@ -19,6 +20,7 @@ import com.dualdex.pokemon.MoveCategory
 import com.dualdex.pokemon.MoveInfo
 import com.dualdex.pokemon.ParsedPokemon
 import com.dualdex.pokemon.PokemonType
+import com.dualdex.pokemon.gen12.Gen12LiveBattle
 import com.dualdex.pokemon.hns.BattlerRuntimeObservation
 import com.dualdex.pokemon.hns.HnsBattlerRuntimeStateIds
 import com.dualdex.pokemon.hns.HnsBattlerRuntimeStatus
@@ -54,7 +56,11 @@ data class BattlePokemonPresentationKey(
     val ivs: List<Int>,
     val evs: List<Int>,
     val moves: List<Int>,
-    val pp: List<Int>
+    val pp: List<Int>,
+    /** Gen 1/2 damage is computed from the observed stats, and Return/Frustration from happiness. */
+    val stats: List<Int>,
+    val friendship: Int,
+    val ivsEvsKnown: Boolean
 ) {
     companion object {
         fun from(mon: ParsedPokemon?): BattlePokemonPresentationKey? = mon?.let {
@@ -69,7 +75,10 @@ data class BattlePokemonPresentationKey(
                 ivs = listOf(it.hpIv, it.attackIv, it.defenseIv, it.spAttackIv, it.spDefenseIv, it.speedIv),
                 evs = listOf(it.hpEv, it.attackEv, it.defenseEv, it.spAttackEv, it.spDefenseEv, it.speedEv),
                 moves = it.moves.toList(),
-                pp = it.pp.toList()
+                pp = it.pp.toList(),
+                stats = listOf(it.attack, it.defense, it.spAttack, it.spDefense, it.speed),
+                friendship = it.friendship,
+                ivsEvsKnown = it.ivsEvsKnown
             )
         }
     }
@@ -89,7 +98,8 @@ data class BattleMovePresentationCacheKey(
     val activeEnemySlot: Int?,
     val challengeSettings: HnsChallengeSettingsSnapshot?,
     val playerBattlerState: BattlerRuntimeObservation?,
-    val enemyBattlerState: BattlerRuntimeObservation?
+    val enemyBattlerState: BattlerRuntimeObservation?,
+    val gen12Battle: Gen12BattleKey? = null
 ) {
     companion object {
         fun from(
@@ -99,7 +109,8 @@ data class BattleMovePresentationCacheKey(
             runtimeTrust: RuntimeRomTrust,
             playerStages: StatStages?,
             enemyStages: StatStages?,
-            context: BattleHnsCalculationContext
+            context: BattleHnsCalculationContext,
+            gen12Battle: Gen12LiveBattle? = null
         ) = BattleMovePresentationCacheKey(
             attacker = BattlePokemonPresentationKey.from(attacker),
             defender = BattlePokemonPresentationKey.from(defender),
@@ -113,7 +124,8 @@ data class BattleMovePresentationCacheKey(
             activeEnemySlot = context.activeEnemySlot,
             challengeSettings = context.challengeSettings,
             playerBattlerState = context.playerBattlerState,
-            enemyBattlerState = context.enemyBattlerState
+            enemyBattlerState = context.enemyBattlerState,
+            gen12Battle = Gen12BattleKey.from(gen12Battle)
         )
     }
 }

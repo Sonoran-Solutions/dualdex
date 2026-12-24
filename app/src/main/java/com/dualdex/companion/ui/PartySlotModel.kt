@@ -1,6 +1,12 @@
 package com.dualdex.companion.ui
 
+import com.dualdex.pokemon.GameDataPack
+import com.dualdex.pokemon.MoveInfo
 import com.dualdex.pokemon.ParsedPokemon
+import com.dualdex.pokemon.gen12.Gen2HiddenPower
+import com.dualdex.pokemon.gen12.Gen2Items
+import com.dualdex.pokemon.gen12.Gen2MapNames
+import com.dualdex.pokemon.resolveMove
 
 /** Frame states of an in-game-style party slot (issue #151). */
 enum class SlotFrame { NORMAL, SELECTED, FAINTED, SELECTED_FAINTED, NO_HP, NO_HP_SELECTED, EMPTY }
@@ -28,6 +34,9 @@ data class PartySlotState(
     val frame: SlotFrame get() = PartySlotModel.frameFor(this)
     val visualState: PartySlotVisualState get() = PartySlotModel.visualStateFor(this)
 }
+
+/** One cell of the Status page's stat grid. */
+data class PartyStatCell(val label: String, val value: String, val detail: String)
 
 /**
  * How the six slots are arranged at an integer GBA pixel scale. [cellWidth] is the pixel width
@@ -111,6 +120,84 @@ object PartySlotModel {
         0 -> '♂'
         254 -> '♀'
         else -> if (genderRatio > (pid and 0xFF).toInt()) '♀' else '♂'
+    }
+
+    /**
+     * The six stat grid cells in HP/Atk/Def/SpA/SpD/Spe order. Gen 1/2 records carry DVs in the IV
+     * fields and 16-bit Stat Exp in the EV fields; Gen 1 has one Special, so its fifth cell is null.
+     */
+    fun statCells(mon: ParsedPokemon, generation: Int): List<PartyStatCell?> {
+        val values = listOf(mon.maxHp, mon.attack, mon.defense, mon.spAttack, mon.spDefense, mon.speed)
+        val ivs = listOf(mon.hpIv, mon.attackIv, mon.defenseIv, mon.spAttackIv, mon.spDefenseIv, mon.speedIv)
+        val evs = listOf(mon.hpEv, mon.attackEv, mon.defenseEv, mon.spAttackEv, mon.spDefenseEv, mon.speedEv)
+        val labels = if (generation == 1) {
+            listOf("HP", "ATK", "DEF", "SPC", null, "SPE")
+        } else {
+            listOf("HP", "ATK", "DEF", "SPA", "SPD", "SPE")
+        }
+        return labels.mapIndexed { i, label ->
+            label?.let {
+                PartyStatCell(
+                    label = it,
+                    value = values[i].toString(),
+                    detail = when {
+                        generation <= 2 && mon.ivsEvsKnown -> "DV ${ivs[i]}\nStat Exp ${evs[i]}"
+                        generation <= 2 -> "DV —\nStat Exp —"
+                        mon.ivsEvsKnown -> "IV ${ivs[i]} · EV ${evs[i]}"
+                        else -> "IV — · EV —"
+                    }
+                )
+            }
+        }
+    }
+
+    /** The line under the stat grid. */
+    fun statFooter(mon: ParsedPokemon, generation: Int): String = when {
+        generation <= 2 -> "DVs 0–15 · Stat Exp 0–65535 per stat"
+        mon.ivsEvsKnown -> "EV total  ${mon.totalEvs} / 510"
+        else -> "EV total  Unavailable"
+    }
+
+    /** Gen 2 Hidden Power, fixed by the DVs; null in every other generation and for eggs. */
+    fun hiddenPowerLabel(mon: ParsedPokemon, generation: Int): String? {
+        if (generation != 2 || mon.isEgg) return null
+        val hiddenPower = Gen2HiddenPower.of(mon) ?: return null
+        return "Hidden Power  ${hiddenPower.type.displayName} ${hiddenPower.power}"
+    }
+
+    /** A known move as [mon] uses it, so a Gen 2 Hidden Power shows the type and power of its DVs. */
+    fun moveOf(mon: ParsedPokemon, moveId: Int, pack: GameDataPack): MoveInfo =
+        Gen2HiddenPower.resolve(pack.resolveMove(moveId), mon, pack.generation)
+
+    /**
+     * One row per stat of both Gen 1/2 battlers' DVs and Stat Exp: label, player, opponent. Empty in
+     * later generations and when neither battler is known.
+     */
+    fun battleTrainingRows(
+        player: ParsedPokemon?,
+        opponent: ParsedPokemon?,
+        generation: Int
+    ): List<Triple<String, String, String>> {
+        if (generation > 2) return emptyList()
+        val sides = listOf(player, opponent).map { mon ->
+            mon?.takeIf { it.isValid && !it.isEmpty }?.let { statCells(it, generation) }
+        }
+        val labels = sides.firstNotNullOfOrNull { it } ?: return emptyList()
+        return labels.indices.mapNotNull { i ->
+            labels[i]?.let { Triple(it.label, sides[0]?.get(i)?.detail ?: "—", sides[1]?.get(i)?.detail ?: "—") }
+        }
+    }
+
+    /**
+     * Gen 2 held item from the running game's item table; null in Gen 1, which has no held items. An id
+     * [variant] does not use, or any id when the variant is unknown, is shown as unknown.
+     */
+    fun gbHeldItemLabel(mon: ParsedPokemon, generation: Int, variant: Gen2MapNames.Variant?): String? = when {
+        generation != 2 -> null
+        !mon.heldItemKnown -> "Held item  Unavailable"
+        mon.heldItem <= 0 -> "Held item  None"
+        else -> "Held item  " +
+            (variant?.let { Gen2Items.name(mon.heldItem, it) } ?: "Unknown (#${mon.heldItem})")
     }
 
     fun frameFor(state: PartySlotState): SlotFrame {

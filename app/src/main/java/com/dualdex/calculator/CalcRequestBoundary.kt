@@ -1639,6 +1639,48 @@ object CalcRequestBoundary {
     }
 
     /**
+     * Gen 1/2 authorization. A manual hypothetical needs no ROM. A live read needs the exact verified
+     * ROM and a profile that is itself verified, layout included, plus an answer to whether a battle is
+     * running: in one the battle layout has to be proven as well, exactly like the readers that would
+     * have supplied it, and out of one the absence has to be observed. An unknown answer is refused,
+     * because a party record is wrong for a battler with stages, badge boosts or a status.
+     */
+    private fun authorizeGen12(
+        profile: RomHackProfile,
+        trust: RuntimeRomTrust?,
+        request: DamageCalculationRequest,
+        ruleset: CalcRuleset,
+        isLiveRead: Boolean,
+        inBattle: Boolean,
+        overworldObserved: Boolean
+    ): CalcRequestOutcome {
+        // The shared preparation counts ability and nature as missing; re-derive that verdict from
+        // the fields these games actually have.
+        val limitations = LinkedHashSet(
+            request.preparationLimitations - CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN
+        )
+        if (Gen12CalcInputs.unknownLiveFields(ruleset, request).isNotEmpty() ||
+            (isLiveRead && !request.isFromLiveRead()) ||
+            listOf(request.attacker, request.defender).any { Gen12CalcInputs.lacksBattleStats(it, inBattle) }
+        ) limitations += CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN
+
+        val exact = CalcCapabilityPolicy.isExactRuntimeVerified(profile, trust)
+        val battleReadable = exact && profile.battleStateReadVerified && trust?.mayReadBattleState == true
+        if ((isLiveRead && !exact) || (inBattle && !battleReadable) ||
+            (isLiveRead && !inBattle && !overworldObserved)
+        ) {
+            limitations += CalcLimitation.LIVE_INPUTS_NOT_VERIFIED
+        }
+        if (inBattle) limitations += CalcLimitation.GEN12_LIVE_FIELD_UNREAD
+
+        val verdict = CalcCapabilityPolicy.evaluate(
+            profile, trust, request.copy(preparationLimitations = limitations.toList())
+        )
+        val authorized = verdict.request ?: return CalcRequestOutcome.Refused(verdict)
+        return CalcRequestOutcome.Ready(authorized, verdict)
+    }
+
+    /**
      * The single authorization decision every entrypoint above funnels into.
      *
      * Trust and completeness are evaluated separately because they are separate defects with
@@ -1659,6 +1701,15 @@ object CalcRequestBoundary {
         liveEnemyBattler: com.dualdex.pokemon.LiveBattlerSnapshot? = null
     ): CalcRequestOutcome {
         val ruleset = CalcCapabilityPolicy.capabilityFor(profile)?.ruleset
+        if (ruleset != null && Gen12CalcInputs.isGen12(ruleset)) {
+            return authorizeGen12(
+                profile, trust, request, ruleset,
+                isLiveRead = liveReadHint || request.isFromLiveRead(),
+                inBattle = activeBattle || battlePresence == com.dualdex.battle.BattlePresence.OBSERVED,
+                overworldObserved = !activeBattle &&
+                    battlePresence == com.dualdex.battle.BattlePresence.NOT_OBSERVED
+            )
+        }
         if (ruleset == CalcRuleset.UNBOUND_CFRU) {
             val isLiveRead = liveReadHint || request.isFromLiveRead()
             val hasLiveSnapshots = livePlayerBattler != null || liveEnemyBattler != null

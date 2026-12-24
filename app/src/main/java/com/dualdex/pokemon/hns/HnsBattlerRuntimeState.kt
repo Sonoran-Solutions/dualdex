@@ -627,7 +627,7 @@ data class HnsBattlerRuntimeState(
             val c4e = raw.size >= C4E_TUPLE_LEN
             val hpObserved = c4e && raw[42] != 0
             val statusObserved = c4e && raw[45] != 0
-            val volatilesObserved = c4e && raw[47] != 0
+            val volatilesObserved = c4e && raw[47] == 1
             val gimmickObserved = c4e && raw[52] != 0
             val fieldStatusesReadable = c4e && raw[54] != 0
             // Gap C4e correction: weather / defender-side status operands. Decoded only from the

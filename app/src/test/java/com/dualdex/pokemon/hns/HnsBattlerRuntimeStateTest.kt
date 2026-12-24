@@ -79,6 +79,31 @@ class HnsBattlerRuntimeStateTest {
         }
     }
 
+    /** A full tuple whose volatile window is read, with Transform set and every Group D sibling in domain. */
+    private fun observedTransformTuple(): IntArray = c4eObservedTuple().copyOf(184).also {
+        it[47] = 1
+        it[80] = 1
+        val state = HnsBattlerRuntimeState.fromNativeArray(it)
+        assertTrue(state.volatileTransformed)
+        assertTrue(state.groupDVolatilesObserved)
+    }
+
+    @Test fun `a malformed volatile read flag observes neither Transform nor Group D`() {
+        for (flag in listOf(2, -1)) {
+            val state = HnsBattlerRuntimeState.fromNativeArray(observedTransformTuple().also { it[47] = flag })
+            assertFalse("raw[47] = $flag", state.volatileTransformed)
+            assertFalse("raw[47] = $flag", state.groupDVolatilesObserved)
+        }
+    }
+
+    @Test fun `a malformed Transform bit observes neither Transform nor Group D`() {
+        for (bit in listOf(2, -1)) {
+            val state = HnsBattlerRuntimeState.fromNativeArray(observedTransformTuple().also { it[80] = bit })
+            assertFalse("raw[80] = $bit", state.volatileTransformed)
+            assertFalse("raw[80] = $bit", state.groupDVolatilesObserved)
+        }
+    }
+
     // ------------------------------------------------------------------
     // Tuple decode
     // ------------------------------------------------------------------

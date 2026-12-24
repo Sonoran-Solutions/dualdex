@@ -21,4 +21,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "dualdex"
-include(":app")
+include(":core-domain", ":core-calc", ":app", ":app-champions")

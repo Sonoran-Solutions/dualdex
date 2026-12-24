@@ -28,7 +28,10 @@ All agents **MUST** use the canonical CI script at the repository root. Do not i
 # Run the full test suite (native, calculator, H&S tooling, and Kotlin unit tests)
 ./ci.sh test
 
-# Build debug APK (app-debug.apk)
+# Build + verify the Play-clean DualDex Champions APK (app-champions-debug.apk)
+./ci.sh champions-build
+
+# Build + verify both debug APKs (app-debug.apk and app-champions-debug.apk)
 ./ci.sh build
 
 # Complete test + build cycle
@@ -36,6 +39,13 @@ All agents **MUST** use the canonical CI script at the repository root. Do not i
 ```
 
 See the header comment in `ci.sh` for exactly which suites each target runs. `./ci.sh release` also exists but is reserved for humans (see Repository Safety Rules).
+
+Gradle modules (see [docs/PACKAGING_SPLIT_PREP.md](docs/PACKAGING_SPLIT_PREP.md) §0):
+
+- `:core-domain`: plain Kotlin/JVM domain code. Never reference `android.*` or `androidx.*` here.
+- `:core-calc`: QuickJS calculator library (`libdualdex_calc.so`), MIT-only sources.
+- `:app`: the DualDex emulator app.
+- `:app-champions`: Play-clean companion. No permissions, no emulator code, no dependency on `:app`.
 
 - **Prerequisites**: JDK 17, Android SDK Platform 34, Android NDK 27.2.12479018, CMake 3.22.1, and a host C compiler (GCC or Clang) for the native host suites.
 - **Git Submodules**: `native/quickjs` is a submodule required to build **and** to run the calculator suite. `./ci.sh test`, `build`, and `all` check it out at the exact commit recorded by the superproject and fail (rather than degrade) if it is missing, stale, or wrong.
@@ -57,7 +67,8 @@ Gates that remain explicit: human merge approval (section 1), release signing (s
 | Memory fixtures, ROWE decoder, identity adapter | `./ci.sh fixture-test` / `./ci.sh rowe-test` (`rowe-sanitize` for memory-safety concerns) | exit 0 | TBD (not yet baselined) | profile JSON or `pokemon_reader.*` offsets changed → `./ci.sh test` |
 | H&S coverage and release proof | `./ci.sh coverage-test` | exit 0 | TBD (not yet baselined) | coverage-affecting UI or battle console changes |
 | Everything (native, calculator, oracle, generators, Kotlin) | `./ci.sh test` | exit 0 | TBD (not yet baselined) | any cross-boundary change; required once per candidate via `all` |
-| Candidate APK | `./ci.sh build` / `./ci.sh all` | `app-debug.apk` produced, exit 0 | TBD (not yet baselined) | once per review candidate, by the integration owner |
+| Champions app, `:core-calc` native library | `./ci.sh champions-build` | `app-champions-debug.apk` produced and Play-clean, exit 0 | TBD (not yet baselined) | `:core-domain` or `js_calc_engine.c` changed → `./ci.sh test` |
+| Candidate APKs | `./ci.sh build` / `./ci.sh all` | `app-debug.apk` and `app-champions-debug.apk` produced, exit 0 | TBD (not yet baselined) | once per review candidate, by the integration owner |
 
 ---
 

@@ -18,8 +18,12 @@ import kotlin.concurrent.withLock
  * - Switching ROMs never cancels or drops pending writes for previous ROMs.
  * - Failed snapshots and failure errors are retained per canonical SHA-256 until a newer
  *   revision for that ROM succeeds.
+ *
+ * Only [sharedFor] creates queues: a second queue for one directory would have its own revisions
+ * and could overwrite a newer snapshot. For the same reason a queue only accepts stores of the
+ * directory it was created for.
  */
-internal class NuzlockeWriteQueue {
+class NuzlockeWriteQueue private constructor(private val boundDir: File) {
 
     private data class WriteRequest(
         val store: NuzlockeStore,
@@ -70,6 +74,8 @@ internal class NuzlockeWriteQueue {
     /**
      * Enqueues [state] for [romSha256] at [revision]. Returns `false` if [romSha256] is not a
      * canonical SHA-256 or if a greater-or-equal revision was already enqueued for that ROM.
+     *
+     * @throws IllegalArgumentException if [store] does not write to the directory of this queue
      */
     fun enqueue(
         store: NuzlockeStore,
@@ -78,6 +84,7 @@ internal class NuzlockeWriteQueue {
         state: NuzlockeRunState,
         onComplete: (String, Long, Result<Unit>) -> Unit = { _, _, _ -> }
     ): Boolean {
+        requireBoundStore(store)
         val canonical = NuzlockeStore.canonicalSha256(romSha256) ?: return false
         val request = WriteRequest(store, canonical, revision, state, onComplete)
         queueLock.withLock {
@@ -93,6 +100,8 @@ internal class NuzlockeWriteQueue {
 
     /**
      * Atomically allocates the next monotonic revision for [romSha256] and enqueues [state].
+     *
+     * @throws IllegalArgumentException if [store] does not write to the directory of this queue
      */
     fun enqueueLatest(
         store: NuzlockeStore,
@@ -100,6 +109,7 @@ internal class NuzlockeWriteQueue {
         state: NuzlockeRunState,
         onComplete: (String, Long, Result<Unit>) -> Unit = { _, _, _ -> }
     ): Long? {
+        requireBoundStore(store)
         val canonical = NuzlockeStore.canonicalSha256(romSha256) ?: return null
         val revision: Long
         queueLock.withLock {
@@ -167,6 +177,11 @@ internal class NuzlockeWriteQueue {
             }
             return true
         }
+    }
+
+    private fun requireBoundStore(store: NuzlockeStore) {
+        val dir = canonicalDir(store.directory)
+        require(dir == boundDir) { "Queue for $boundDir cannot write to $dir" }
     }
 
     private fun drainNext() {
@@ -256,10 +271,10 @@ internal class NuzlockeWriteQueue {
 
         fun sharedFor(store: NuzlockeStore): NuzlockeWriteQueue {
             val key = canonicalDir(store.directory)
-            return sharedQueues.computeIfAbsent(key) { NuzlockeWriteQueue() }
+            return sharedQueues.computeIfAbsent(key) { NuzlockeWriteQueue(it) }
         }
 
-        internal fun formatError(error: Throwable?): String =
+        fun formatError(error: Throwable?): String =
             error?.message?.takeIf { it.isNotBlank() } ?: "Failed to save Nuzlocke progress."
 
         private fun canonicalDir(dir: File): File =

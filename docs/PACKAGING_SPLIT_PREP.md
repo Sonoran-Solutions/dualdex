@@ -1,9 +1,9 @@
 # Packaging Split Prep: `:app-emulator` / `:app-champions` (Roadmap §2.5, `F5`)
 
-**Status:** Spec only. Today's build is unchanged: one `:app` module,
-`compileSdk 34`, and the existing `app/build.gradle.kts`, `settings.gradle.kts`,
-and `AndroidManifest.xml`. This spec maps the future split so a later PR can
-carry it out step by step without regressing `./ci.sh all`.
+**Status:** Partly landed (Wave 6A). `:core-domain`, `:core-calc` and the
+Play-clean `:app-champions` exist next to `:app`, which is still the emulator app
+under its old module name. Section 0 describes what landed. Sections 1–4 are the
+original spec and use the target name `:app-emulator` for today's `:app`.
 
 **Decisions it follows:** `D-1` (monorepo with two app targets) and `D-2`
 (integrated GPLv3 `:app-emulator` once `melonDS DS` is embedded, first-party
@@ -12,7 +12,50 @@ source stays MIT). See [LONG_TERM_PLATFORM_ROADMAP.md](LONG_TERM_PLATFORM_ROADMA
 
 ---
 
-## 1. Current baseline (`origin/main @ 994b13f`)
+## 0. Landed state (Wave 6A)
+
+```text
+:core-domain  (org.jetbrains.kotlin.jvm, no android.*)
+   ▲      ▲
+   │      └── :core-calc  (com.android.library, libdualdex_calc.so)
+   │             ▲
+ :app         :app-champions
+```
+
+| Module | Contents today |
+|---|---|
+| `:core-domain` | `com.dualdex.nuzlocke`, `guide`, `system`, `state`, and the `ParsedPokemon` / `PlayerLocation` model files of `com.dualdex.pokemon`. Package names are unchanged. |
+| `:core-calc` | `com.dualdex.core.calc.QuickJsCalcBridge`, its JSON contract, and `libdualdex_calc.so` (QuickJS-NG + `js_calc_engine.c` only). It packages `calc_bundle.js`, copied at build time from the one committed file in `app/src/main/assets/`. |
+| `:app` | The emulator app (`com.dualdex`). Depends on `:core-domain` only. |
+| `:app-champions` | `com.dualdex.champions`: one offline Activity that runs a sample calculation and shows its notices subset. No permissions and no AndroidX (`androidx.core` would add a permission to the merged manifest). |
+
+**Deferred, on purpose:**
+
+- **`:app` → `:app-emulator` rename (step 1).** Cosmetic, and a ~250-file move would
+  conflict with every open feature PR. It gets its own commit after those merge.
+- **`:app` → `:core-calc` dependency and the `DamageCalculator` move (step 4).** `:app`
+  still links QuickJS into `libdualdex_native.so`. Depending on `:core-calc` now would
+  ship a second copy of the engine in its APK.
+- **`coverage`.** `HnsCoverage` calls the per-variant `HnsCoverageFactory`
+  (`app/src/debug`, `app/src/release`), and its API uses battle, calculator and
+  profile types that are still in `:app`.
+- **The rest of `battle`, `calculator`, `pokemon` and `romhack` (step 3).** They depend
+  on each other through `GameDataPack` and `RomHackProfile`, so they must move together,
+  along with the generators that write into `app/src/main/java/`.
+- **`:core-ui` (step 5) and the `store` / `sideload` flavors (step 6).**
+- **A Champions release target.** `:app-champions` has the same `validateReleaseSigning`
+  gate as `:app`, but `./ci.sh release` still builds only `:app`.
+
+**Gates:** `./ci.sh test` runs the unit tests of all four modules,
+`check_core_domain_pure.py` and the source half of `check_champions_play_clean.py`.
+`./ci.sh champions-build` (also part of `build`) builds the Champions APK and checks its
+contents, not only its file names: ELF identity, exports, dependencies and 16 KB segment
+alignment, the merged manifest tree, native-load and class-loader references in the dex, hidden
+executables, and a byte-for-byte match of the packaged bundle and notices.
+
+---
+
+## 1. Baseline before the split (`origin/main @ 994b13f`)
 
 ### 1.1 Build configuration
 
@@ -67,8 +110,8 @@ or calls `System.loadLibrary`.
 | `romhack` (`ProfileLoader`, profiles) | 6 | 1 (`ProfileLoader`) | 0 | Profile models → `:core-domain`. The asset-backed loader → `:app-emulator`. |
 | `settings` | 5 | 2 (`SettingsManager`, `StorageSchemaMigration`) | 0 | `AboutSectionSummary` → `:core-ui`. Android persistence → each app module. |
 
-`SystemId` and `SystemDescriptor` don't exist yet. They land in `F0` (roadmap
-§2.1 and §4 step 3) and are created directly in `:core-domain`.
+`SystemId` and `SystemDescriptor` landed in `:app` after this baseline and are now
+in `:core-domain`.
 
 ---
 
@@ -122,13 +165,13 @@ those updates in the same commit as the move, never afterwards.
 | # | Step | Verification gate |
 |---|---|---|
 | 0 | **Prep (this PR).** `THIRD_PARTY_NOTICES.md` + asset mirror + `ThirdPartyNoticeIntegrityTest`. | `./ci.sh test` |
-| 1 | **Rename `:app` → `:app-emulator`** (`git mv app app-emulator`, `include(":app-emulator")`). No code changes. Update `ci.sh`, `tools/ci/*.py`, and test path lookups (`app/src/main/...` → `app-emulator/src/main/...`, including `ThirdPartyNoticeIntegrityTest` constants). `applicationId` stays `com.dualdex`. | `./ci.sh all`. `check_native_core_packaging.py --apk` and `check_apk_assets_audit.py` give byte-identical results to before. The APK `lib/` and `assets/` entry lists match the pre-rename APK. |
-| 2 | **Create empty `:core-domain`** (`kotlin.jvm`, JVM 17) and add it as a dependency of `:app-emulator`. Add a CI grep check: no `import android` under `core-domain/`. | `./ci.sh test` |
-| 3 | **Move pure packages into `:core-domain`**, keeping package names (`com.dualdex.nuzlocke`, `guide`, `coverage`, `calculator/census`, `pokemon/hns`, `pokemon/rowe`, `pokemon/unbound`, pure `battle`/`calculator`/`romhack` models). Move their tests too. Do it one package per commit; anything that needs Android stays behind. | `./ci.sh test` per commit. The JUnit test count across modules equals the pre-move count, with no tests dropped. |
-| 4 | **Create `:core-calc`**: split `CMakeLists.txt` into `libdualdex_calc.so` (QuickJS-NG + `js_calc_engine.c`) and the emulator-side `libdualdex_native.so`. Move `DamageCalculator` and the calc bundles. Update `proguard-rules.pro` → `consumer-rules.pro` and `check_proguard_jni_rules.py`. | `./ci.sh test` (calculator goldens unchanged, `docs/QUICKJS_CALCULATOR_TESTS.md`). `./ci.sh build`. The APK still passes the asset audit, with no duplicate assets across modules. |
+| 1 | **Deferred** (§0). **Rename `:app` → `:app-emulator`** (`git mv app app-emulator`, `include(":app-emulator")`). No code changes. Update `ci.sh`, `tools/ci/*.py`, and test path lookups (`app/src/main/...` → `app-emulator/src/main/...`, including `ThirdPartyNoticeIntegrityTest` constants). `applicationId` stays `com.dualdex`. | `./ci.sh all`. `check_native_core_packaging.py --apk` and `check_apk_assets_audit.py` give byte-identical results to before. The APK `lib/` and `assets/` entry lists match the pre-rename APK. |
+| 2 | **Landed.** **Create empty `:core-domain`** (`kotlin.jvm`, JVM 17) and add it as a dependency of `:app-emulator`. Add a CI grep check: no `import android` under `core-domain/`. | `./ci.sh test` |
+| 3 | **Partly landed** (§0). **Move pure packages into `:core-domain`**, keeping package names (`com.dualdex.nuzlocke`, `guide`, `coverage`, `calculator/census`, `pokemon/hns`, `pokemon/rowe`, `pokemon/unbound`, pure `battle`/`calculator`/`romhack` models). Move their tests too. Do it one package per commit; anything that needs Android stays behind. | `./ci.sh test` per commit. The JUnit test count across modules equals the pre-move count, with no tests dropped. |
+| 4 | **Partly landed**: the library exists, `DamageCalculator` has not moved (§0). **Create `:core-calc`**: split `CMakeLists.txt` into `libdualdex_calc.so` (QuickJS-NG + `js_calc_engine.c`) and the emulator-side `libdualdex_native.so`. Move `DamageCalculator` and the calc bundles. Update `proguard-rules.pro` → `consumer-rules.pro` and `check_proguard_jni_rules.py`. | `./ci.sh test` (calculator goldens unchanged, `docs/QUICKJS_CALCULATOR_TESTS.md`). `./ci.sh build`. The APK still passes the asset audit, with no duplicate assets across modules. |
 | 5 | **Create `:core-ui`**: move `DualDexTheme`, `DualDexComponents`, `CompanionViewModel`, shared screens, and `AboutSectionSummary`. Add the in-app notices viewer that reads `THIRD_PARTY_NOTICES.md` from assets. | `./ci.sh coverage-test`, `./ci.sh test`, and a manual Thor dual-screen smoke |
 | 6 | **Add `store` / `sideload` flavors to `:app-emulator`** (optional). The `store` flavor removes `REQUEST_INSTALL_PACKAGES`, `UpdateFileProvider`, and `AppUpdater`. | `./ci.sh all` (default variant stays sideload). Merged-manifest check: the `store` manifest has no `REQUEST_INSTALL_PACKAGES`. |
-| 7 | **Add `:app-champions`** on `:core-domain` + `:core-calc` + `:core-ui`, with its own manifest (no permissions) and notices subset. | New `ci.sh` target (for example `champions-build`) and a fail-closed check: (a) no `lib/*/libmgba_libretro.so` or any `*_libretro.so` in the APK, (b) the merged manifest has no `REQUEST_INSTALL_PACKAGES`, `INTERNET`, or storage permission, (c) no `DexClassLoader`/`System.load(` with a non-constant path, (d) the notices subset passes its parity test. Plus `./ci.sh all`. |
+| 7 | **Landed** without `:core-ui`. **Add `:app-champions`** on `:core-domain` + `:core-calc` + `:core-ui`, with its own manifest (no permissions) and notices subset. | New `ci.sh` target (for example `champions-build`) and a fail-closed check: (a) no `lib/*/libmgba_libretro.so` or any `*_libretro.so` in the APK, (b) the merged manifest has no `REQUEST_INSTALL_PACKAGES`, `INTERNET`, or storage permission, (c) no `DexClassLoader`/`System.load(` with a non-constant path, (d) the notices subset passes its parity test. Plus `./ci.sh all`. |
 | 8 | **Docs.** Update `ARCHITECTURE.md`, `CONTRIBUTING.md`, `AGENTS.md` §2 (target list), and `RELEASE_ENGINEERING.md` (per-target signing and channels). | Diff review |
 
 **Rollback:** every step is a pure move or an addition. Reverting the step's
@@ -139,8 +182,8 @@ changes.
 
 ## 4. Open items for the executing PR
 
-- Pick the `:app-champions` `applicationId` and launcher identity, with fan-tool
-  IP review (roadmap §3.2).
+- Confirm the `:app-champions` `applicationId` (`com.dualdex.champions` today) and
+  replace the placeholder launcher icon, with fan-tool IP review (roadmap §3.2).
 - Decide whether the `store` flavor of `:app-emulator` ships at all, or whether
   Play gets only `:app-champions`.
 - Decide whether `INTERNET` in `:app-champions` (`CH2+` data-pack updates) needs a

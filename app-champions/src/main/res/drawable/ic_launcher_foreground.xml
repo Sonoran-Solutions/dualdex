@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Placeholder podium mark; launcher identity is an open item in docs/PACKAGING_SPLIT_PREP.md. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#F2C14E"
+        android:pathData="M45,36h18v38h-18z" />
+    <path
+        android:fillColor="#DCE6F0"
+        android:pathData="M27,50h18v24h-18z M63,56h18v18h-18z" />
+</vector>

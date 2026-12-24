@@ -626,6 +626,50 @@ for (const raw of ['{not json', 'null', '[]', '']) rejects(gen69, 'malformed ' +
       reactive(label + ' Protect keeps Motor Drive from activating', web(rotom, snorlax('Motor Drive'), { defenderSide: { isProtected: true } }), NONE, null);
       reactive(label + ' Mold Breaker ignores Motor Drive', web(mon('Rotom-Wash', 'Mold Breaker'), snorlax('Motor Drive')), [undefined, 33, 'attacker'], null);
       reactive(label + ' Rattled', calc(request(cinccino, snorlax('Rattled'), 'Knock Off')), NONE, 'Rattled');
+      for (const move of ['Rock Tomb', 'Electroweb', 'Bulldoze', 'Icy Wind', 'Low Sweep']) {
+        reactive(label + ' Sheer Force removes the drop of ' + move, calc(request(mon('Cinccino', 'Sheer Force'), snorlax('Thick Fat'), move)), NONE, null);
+      }
+      // Parental Bond applies the effect once per strike (attempt-5 P2-01). Mega Kangaskhan 100+20 = 120, or 152 fully trained.
+      const kangaskhan = (extra) => mega('Kangaskhan', 'Kangaskhan-Mega', extra);
+      const trained = kangaskhan(label === 'Champions' ? { sps: { spe: 32 } } : { evs: { spe: 252 } });
+      if (['Gen 6', 'Gen 7', 'Champions'].includes(label)) {
+        const malamar = mon('Malamar', 'Contrary'); // 73+20 = 93
+        r = calc(request(trained, malamar, 'Rock Tomb'));
+        reactive(label + ' Parental Bond Rock Tomb into Contrary', r, [undefined, 186, 'defender'], null);
+        check(label + ' Speeds before Parental Bond Rock Tomb', r.speed.attacker === 152 && r.speed.defender === 93 && r.speed.first === 'attacker' && r.damageByHit.length === 2, JSON.stringify(r));
+        if (label !== 'Gen 6') check(label + ' Parental Bond Rock Tomb damage', same(r.range, [38, 46]), JSON.stringify(r.range));
+        // Garchomp 122 -> 61, x1.5 = 91; one stage would leave 81 -> 121 and the target first.
+        const scarfed = (extra) => mon('Garchomp', 'Rough Skin', Object.assign({ item: 'Choice Scarf' }, extra));
+        r = calc(request(kangaskhan(), scarfed(), 'Rock Tomb'));
+        reactive(label + ' Parental Bond Rock Tomb into a Choice Scarf', r, [undefined, 91, 'attacker'], null);
+        check(label + ' Choice Scarf before the move', r.speed.attacker === 120 && r.speed.defender === 183 && r.speed.first === 'defender', JSON.stringify(r.speed));
+        // Stages stop at 6: 93 * 4 = 372; floor(122 / 4) = 30, x1.5 = 45.
+        reactive(label + ' Parental Bond stops at +6', calc(request(trained, mon('Malamar', 'Contrary', { boosts: { spe: 5 } }), 'Rock Tomb')), [undefined, 372, 'defender'], null);
+        reactive(label + ' Parental Bond stops at -6', calc(request(kangaskhan(), scarfed({ boosts: { spe: -5 } }), 'Rock Tomb')), [undefined, 45, 'attacker'], null);
+        reactive(label + ' Parental Bond into Simple', calc(request(trained, snorlax('Simple'), 'Rock Tomb')), [undefined, 16, 'attacker'], null); // -4: floor(50 / 3)
+        reactive(label + ' Parental Bond into Clear Body', calc(request(trained, snorlax('Clear Body'), 'Rock Tomb')), NONE, null);
+        // A spread move strikes once in Doubles, unless one target is left. 93 * 3 / 2 = 139
+        for (const [move, field, count, expected] of [
+          ['Bulldoze', {}, 2, 186], ['Bulldoze', { gameType: 'Doubles' }, 1, 139], [{ name: 'Bulldoze', hitsSingleTarget: true }, { gameType: 'Doubles' }, 2, 186],
+          ['Rock Tomb', { gameType: 'Doubles' }, 2, 186],
+        ]) {
+          r = calc(request(trained, malamar, move, Object.assign({ gameType: 'Singles' }, field)));
+          reactive(label + ' Parental Bond ' + JSON.stringify([move, field]), r, [undefined, expected, count === 2 ? 'defender' : 'attacker'], null);
+          check(label + ' Parental Bond strikes ' + JSON.stringify([move, field]), r.damageByHit.length === count, JSON.stringify(r.damageByHit));
+        }
+      }
+    }
+    // Kangaskhan 90+20 = 110; Snorlax 50 -> 25.
+    for (const move of ['Icy Wind', 'Electroweb', 'Bulldoze', 'Rock Tomb', 'Mud Shot', 'Low Sweep', 'Drum Beating', 'Pounce', 'Glaciate']) {
+      reactive('Parental Bond ' + move, gen69(g(9, mon('Kangaskhan', 'Parental Bond'), snorlax('Thick Fat'), move)), [undefined, 25, 'attacker'], null);
+    }
+    for (const [label, calc, request] of systems) {
+      const bond = mon('Kangaskhan', 'Parental Bond');
+      reactive(label + ' Parental Bond Tackle breaks Ice Face', calc(request(bond, eiscue, 'Tackle')), [undefined, 150, 'defender'], null);
+      reactive(label + ' Parental Bond Rock Tomb into Ice Face', calc(request(bond, eiscue, 'Rock Tomb')), NONE, 'second strike after an intact Ice Face');
+      reactive(label + ' Parental Bond Rock Tomb into Noice Face', calc(request(bond, mon('Eiscue-Noice', 'Ice Face'), 'Rock Tomb')), [undefined, 75, 'attacker'], null);
+      reactive(label + ' Parental Bond Rock Tomb into Disguise', calc(request(bond, mon('Mimikyu', 'Disguise'), 'Rock Tomb')), NONE, 'second strike after an intact Disguise');
+      reactive(label + ' Parental Bond Rock Tomb into a broken Disguise', calc(request(bond, mon('Mimikyu', 'Disguise', { abilityOn: false }), 'Rock Tomb')), [undefined, 58, 'attacker'], null); // 116
     }
     reactive('suppressed Unburden is predictable', gen69(g(9, mon('Weezing', 'Neutralizing Gas'), balloon, 'Electroweb')), [undefined, 92, 'defender'], null); // 80 < 92
     for (const [label, calc, request] of systems.slice(1)) {
@@ -639,9 +683,22 @@ for (const raw of ['{not json', 'null', '[]', '']) rejects(gen69, 'malformed ' +
       reactive(label + ' Opportunist copies a Contrary boost', web(fast('Opportunist'), enamorus()), [undefined, 189, undefined], 'Opportunist');
       reactive(label + ' Contrary boost without a copier', web(fast('Levitate'), enamorus()), [undefined, 189, 'defender'], null);
       reactive(label + ' Mirror Herb does not copy a drop', web(fast('Levitate', 'Mirror Herb'), mon('Enamorus', 'Healer')), [undefined, 84, 'attacker'], null);
-      for (const item of ['Clear Amulet', 'Covert Cloak']) {
-        reactive(label + ' ' + item + ' blocks the Contrary boost', web(fast('Levitate', 'Mirror Herb'), enamorus(item)), NONE, null);
-      }
+      // Attempt-5 P2-02: Covert Cloak removes the effect before Contrary; Contrary turns the drop into a boost before Clear Amulet.
+      reactive(label + ' Covert Cloak leaves Contrary nothing to flip', web(fast('Levitate', 'Mirror Herb'), enamorus('Covert Cloak')), NONE, null);
+      reactive(label + ' Clear Amulet lets the Contrary boost through', web(fast('Levitate', 'Mirror Herb'), enamorus('Clear Amulet')), [undefined, 189, undefined], 'Mirror Herb');
+      reactive(label + ' Clear Amulet and Contrary without a copier', web(fast('Levitate'), enamorus('Clear Amulet')), [undefined, 189, 'defender'], null);
+      reactive(label + ' Mold Breaker ignores Contrary, so Clear Amulet blocks', web(fast('Mold Breaker', 'Mirror Herb'), enamorus('Clear Amulet')), NONE, null);
+      reactive(label + ' Clear Amulet blocks an ordinary drop', web(rotom, snorlax('Thick Fat', { item: 'Clear Amulet' })), NONE, null);
+      reactive(label + ' Clear Amulet blocks the Simple drop', web(rotom, snorlax('Simple', { item: 'Clear Amulet' })), NONE, null);
+      // Corviknight 67+20 = 87 -> 58
+      const corviknight = (item) => mon('Corviknight', 'Mirror Armor', { item });
+      reactive(label + ' Corviknight reflects Electroweb', web(rotom, corviknight()), NONE, 'Mirror Armor');
+      reactive(label + ' Clear Amulet leaves Mirror Armor nothing to reflect', web(rotom, corviknight('Clear Amulet')), NONE, null);
+      const breaker = mon('Rotom-Wash', 'Mold Breaker');
+      reactive(label + ' Clear Amulet stops a Mold Breaker drop', web(breaker, corviknight('Clear Amulet')), NONE, null);
+      reactive(label + ' Magic Room switches Clear Amulet off', calc(request(breaker, corviknight('Clear Amulet'), 'Electroweb', { isMagicRoom: true })), [undefined, 58, 'attacker'], null);
+      reactive(label + ' Ability Shield keeps Mirror Armor against Mold Breaker', web(breaker, corviknight('Ability Shield')), NONE, 'Mirror Armor');
+      reactive(label + ' Mold Breaker does not ignore Full Metal Body', web(breaker, snorlax('Full Metal Body')), NONE, null);
       reactive(label + ' Mirror Herb copies the user\'s Flame Charge', calc(request(cinccino, Object.assign({}, eiscue, { item: 'Mirror Herb' }), 'Flame Charge')), NONE, 'Mirror Herb');
       reactive(label + ' Mirror Armor reflects Electroweb', web(rotom, snorlax('Mirror Armor')), NONE, 'Mirror Armor');
       reactive(label + ' Covert Cloak leaves Mirror Armor nothing to reflect', web(rotom, snorlax('Mirror Armor', { item: 'Covert Cloak' })), NONE, null);

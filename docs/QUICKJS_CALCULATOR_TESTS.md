@@ -451,7 +451,10 @@ Rules `modern-common.js` adds around the engine, for both bundles:
   moves that always lower the target's Speed (Icy Wind, Bulldoze, Rock Tomb, Low Sweep, ...),
   Max Strike (target -1) and Max Airstream (user +1, reported as `speed.attackerAfterMove`),
   including Clear Body and its equivalents, Contrary, Simple and Mold Breaker. Shield Dust and
-  Sheer Force do not stop the Max Moves' effects.
+  Sheer Force do not stop the Max Moves' effects. Parental Bond applies the target's stage change
+  once per strike, so twice wherever the move strikes twice (not for spread moves with several
+  targets). When its first strike breaks an intact Disguise or Ice Face, the Speeds after a
+  Speed-lowering move are left out and disclosed instead.
   `firstAfterMove` is left out, and `assumptions` names the cause, when something else can
   change a Speed or force a switch: moves that change the user's own Speed (Flame Charge,
   Trailblaze, Rapid Spin, Scale Shot, Aqua Step, Hammer Arm, Ice Hammer, V-create, ...), weather
@@ -470,7 +473,10 @@ Rules `modern-common.js` adds around the engine, for both bundles:
     Cotton Down, and Mirror Armor when it reflects a Speed drop.
   - White Herb, Salac Berry, Eject Button, Eject Pack, Red Card, Emergency Exit and Wimp Out.
 
-  Clear Amulet, Covert Cloak and Shield Dust stop a Speed drop, so there is nothing to report.
+  A Speed drop is resolved in the games' order: Covert Cloak, Shield Dust and Sheer Force remove the
+  secondary effect; Contrary or Simple changes its stages; Clear Amulet stops what is still a drop;
+  Clear Body, Mirror Armor and the like come last. So Clear Amulet does not stop the boost that
+  Contrary makes of a drop, and leaves Mirror Armor nothing to reflect. A stopped drop is not reported.
 - **Rivalry** needs both genders, but only when the attacker has it and it is not suppressed.
 - **Spicy Spray** burns on every strike, so multi-strike physical moves into it are
   refused unless the attacker cannot be burned: it already has a status, is Fire-type

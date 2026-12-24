@@ -356,6 +356,36 @@ static void check_champions_stats_and_speed(void) {
     check_json_int("Contrary: 126 * 3 / 2", 189, jl_get(speed, "defenderAfterMove"));
     check("no order after the copied boost", jl_get(speed, "firstAfterMove") == NULL);
     jl_free(doc);
+
+    /* Contrary flips the drop before Clear Amulet, which then has nothing to stop. */
+    g_fixture = "gen9_clear_amulet_contrary";
+    doc = run(JS_CALC_RULESET_GEN69,
+              GEN(9, "\"species\":\"Rotom-Wash\",\"ability\":\"Levitate\",\"item\":\"Mirror Herb\",\"nature\":\"Timid\",\"evs\":{\"spe\":252}",
+                  NEUTRAL("Enamorus", "Contrary") ",\"item\":\"Clear Amulet\"", "\"name\":\"Electroweb\"", ""));
+    speed = jl_get(doc, "speed");
+    check_json_int("Contrary: 126 * 3 / 2", 189, jl_get(speed, "defenderAfterMove"));
+    check("no order after the copied boost", jl_get(speed, "firstAfterMove") == NULL);
+    jl_free(doc);
+
+    /* Parental Bond applies Rock Tomb's Speed change once per strike. */
+    g_fixture = "gen7_parental_bond_rock_tomb_contrary";
+    doc = run(JS_CALC_RULESET_GEN69,
+              GEN(7, "\"species\":\"Kangaskhan\",\"megaForm\":\"Kangaskhan-Mega\",\"nature\":\"Serious\",\"evs\":{\"spe\":252}",
+                  NEUTRAL("Malamar", "Contrary"), "\"name\":\"Rock Tomb\"", ""));
+    speed = jl_get(doc, "speed");
+    check_json_int("Mega Kangaskhan", 152, jl_get(speed, "attacker"));
+    check_json_int("Contrary twice: 93 * 2", 186, jl_get(speed, "defenderAfterMove"));
+    check_json_str("186 > 152", "defender", jl_get(speed, "firstAfterMove"));
+    jl_free(doc);
+
+    g_fixture = "champions_parental_bond_rock_tomb_scarf";
+    doc = run(JS_CALC_RULESET_CHAMPIONS,
+              SP("\"species\":\"Kangaskhan\",\"megaForm\":\"Kangaskhan-Mega\",\"nature\":\"Serious\"",
+                 NEUTRAL("Garchomp", "Rough Skin") ",\"item\":\"Choice Scarf\"", "\"name\":\"Rock Tomb\"", ""));
+    speed = jl_get(doc, "speed");
+    check_json_int("Choice Scarf: floor(122 / 2) * 1.5", 91, jl_get(speed, "defenderAfterMove"));
+    check_json_str("120 > 91", "attacker", jl_get(speed, "firstAfterMove"));
+    jl_free(doc);
 }
 
 /* ------------------------------------------------------------------ */

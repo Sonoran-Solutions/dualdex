@@ -292,26 +292,35 @@ const SPEED_DROPS = {
 
 const ignoresAbility = (attacker, defender) => attacker.hasAbility('Mold Breaker', 'Teravolt', 'Turboblaze') && !defender.hasItem('Ability Shield');
 
-/** Stages the move tries to take off the target's Speed, before anything on the target's side. */
-function attemptedSpeedDrop(move, attacker) {
-  // Max Strike's drop is not a secondary effect, so Sheer Force, Shield Dust and Covert Cloak do not stop it.
-  if (move.named('Max Strike')) return 1;
-  return move.isZ || move.isMax || attacker.hasAbility('Sheer Force') ? 0 : SPEED_DROPS[move.originalName] || 0;
+/**
+ * Speed stages one strike brings to the target's own drop-blocking Ability, in the games' order:
+ * suppressed secondary effects, then Contrary / Simple, then Clear Amulet, which stops drops only.
+ */
+function incomingSpeedStages(move, attacker, defender) {
+  const ignored = ignoresAbility(attacker, defender);
+  let stages;
+  if (move.named('Max Strike')) {
+    stages = -1; // Not a secondary effect: Sheer Force, Shield Dust and Covert Cloak do not stop it.
+  } else {
+    if (move.isZ || move.isMax || !hasOwn(SPEED_DROPS, move.originalName)) return 0;
+    if (attacker.hasAbility('Sheer Force') || defender.hasItem('Covert Cloak') || (defender.hasAbility('Shield Dust') && !ignored)) return 0;
+    stages = -SPEED_DROPS[move.originalName];
+  }
+  if (defender.hasAbility('Contrary') && !ignored) stages = -stages;
+  if (defender.hasAbility('Simple') && !ignored) stages *= 2;
+  return stages < 0 && defender.hasItem('Clear Amulet') ? 0 : stages;
 }
 
-function speedDropStages(move, attacker, defender) {
-  const isMaxStrike = move.named('Max Strike');
-  const stages = attemptedSpeedDrop(move, attacker);
-  if (!stages || defender.hasItem('Clear Amulet') || (defender.hasItem('Covert Cloak') && !isMaxStrike)) return 0;
-  if (defender.hasAbility('Full Metal Body')) return 0;
-  if (!ignoresAbility(attacker, defender)) {
-    if (defender.hasAbility('Clear Body', 'White Smoke', 'Mirror Armor')) return 0;
-    if (defender.hasAbility('Shield Dust') && !isMaxStrike) return 0;
-    if (defender.hasAbility('Flower Veil') && defender.hasType('Grass')) return 0;
-    if (defender.hasAbility('Contrary')) return stages;
-    if (defender.hasAbility('Simple')) return -2 * stages;
-  }
-  return -stages;
+const reflectsSpeedDrop = (move, attacker, defender) => defender.hasAbility('Mirror Armor') && !ignoresAbility(attacker, defender)
+  && incomingSpeedStages(move, attacker, defender) < 0;
+
+/** Speed stages one strike changes on the target. */
+function targetSpeedStages(move, attacker, defender) {
+  const stages = incomingSpeedStages(move, attacker, defender);
+  if (stages >= 0) return stages;
+  if (defender.hasAbility('Full Metal Body') || reflectsSpeedDrop(move, attacker, defender)) return 0;
+  const blocks = defender.hasAbility('Clear Body', 'White Smoke') || (defender.hasAbility('Flower Veil') && defender.hasType('Grass'));
+  return blocks && !ignoresAbility(attacker, defender) ? 0 : stages;
 }
 
 /** Max Airstream raises the user's Speed. */
@@ -371,7 +380,7 @@ function userReaction(move, attacker, defender, held, drop, raise) {
   if (own) return own;
   if (defender.hasItem('Red Card')) return defender.item;
   const reacts = defender.hasAbility('Cotton Down', 'Gulp Missile', 'Sand Spit', 'Seed Sower')
-    || (defender.hasAbility('Mirror Armor') && attemptedSpeedDrop(move, attacker) > 0 && !ignoresAbility(attacker, defender) && !defender.hasItem('Covert Cloak'))
+    || reflectsSpeedDrop(move, attacker, defender)
     || (move.flags.contact && (defender.hasAbility('Effect Spore', 'Gooey', 'Lingering Aroma', 'Mummy', 'Pickpocket', 'Static', 'Tangling Hair', 'Wandering Spirit')
       || (defender.hasAbility('Flame Body', 'Poison Point') && attacker.hasAbility('Quick Feet') && !attacker.status)));
   return reacts ? defender.ability : undefined;
@@ -473,20 +482,25 @@ function resolveOrder(gens, attacker, defender, move, battle, assumptions) {
   };
   /**
    * Speeds after a hit that changes a Speed stage or breaks an Ice Face; left out where they are not predictable.
-   * An ability or item that can change a Speed is disclosed for every hit. `hit` is the engine's move.
+   * An ability or item that can change a Speed is disclosed for every hit. `hit` is the engine's move,
+   * `strikeCount` how often it strikes this target, `blockedBy` the intact Disguise / Ice Face that took the first strike.
    */
-  const afterHit = (hit, connects, breaksIceFace) => {
+  const afterHit = (hit, connects, strikeCount, blockedBy) => {
+    const breaksIceFace = blockedBy === 'Ice Face';
     const disclose = (causes) => assumptions.push('The turn order after the move is not predicted: ' + causes.join(' and ') + ' can change a Speed or force a switch');
     if (!connects) {
       const isAbsorbed = d.hasAbility('Motor Drive') && hit.hasType('Electric') && hit.category !== 'Status' && !field.defenderSide.isProtected;
       if (isAbsorbed) disclose([d.ability]);
       return;
     }
-    const drop = speedDropStages(move, a, d);
+    // Parental Bond repeats the effect. A target that faints to the first strike has no Speed left to report.
+    const drop = strikeCount * targetSpeedStages(move, a, d);
     const raise = speedRaiseStages(move, a);
     const isReported = drop !== 0 || raise !== 0 || breaksIceFace;
     const unknownUser = (isReported && changesUserSpeed(move) ? move.name : undefined) || userReaction(move, a, d, attacker.item, drop, raise);
-    const unknownTarget = (isReported && changesTargetSpeed(move, a, d) ? move.name : undefined) || targetReaction(move, hit, a, d, defender.item, drop)
+    // Whether the strike that breaks the form also changes the Speed stage is not modelled when another follows.
+    const unknownStrike = drop !== 0 && strikeCount > 1 && blockedBy ? 'a second strike after an intact ' + blockedBy : undefined;
+    const unknownTarget = unknownStrike || (isReported && changesTargetSpeed(move, a, d) ? move.name : undefined) || targetReaction(move, hit, a, d, defender.item, drop)
       || (raise > 0 || unknownUser || changesUserSpeed(move) ? boostCopier(d) : undefined);
     const causes = [...new Set([unknownTarget, unknownUser])].filter(Boolean);
     if (causes.length) disclose(causes);
@@ -761,7 +775,7 @@ export function runCalculation(spec) {
       koChance = '';
     }
   }
-  order.afterHit(result.move, connects, breaksIceFace);
+  order.afterHit(result.move, connects, damageByHit.length, blockedBy);
   const maxHP = defender.maxHP();
   return {
     damage: damageByHit.length === 1 ? damageByHit[0] : null,

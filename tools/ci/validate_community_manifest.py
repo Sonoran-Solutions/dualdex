@@ -151,6 +151,9 @@ GENERIC_WORDS = """
     intro nointro redump tosec goodtools goodgba goodgbx goodgbc goodgb goodnds gba agb gb sgb gbc cgb dmg
     gbx nds ndsi ntr bin zip rar 7z bpee bpej bped bpef bpei bpes bpre bprj bprd bprf bpri bprs bpge bpgj
     bpgd bpgf bpgi bpgs axve axvj axvd axvf axvi axvs axpe axpj axpd axpf axpi axps
+    of the for in la el republic federation commonwealth democratic peoples people state union island
+    islands africa african oceania americas indian scotland wales singapore malaysia philippines ukraine
+    argentina chile colombia peru mandarin cantonese hindi thai pal ntsc ntscu ntscj
 """
 
 

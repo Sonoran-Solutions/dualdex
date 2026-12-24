@@ -1,7 +1,11 @@
 package com.dualdex.sprites
 
+import com.dualdex.companion.CompanionTab
 import com.dualdex.companion.CompanionViewModel
+import com.dualdex.emulator.LibretroCoreBridge
+import com.dualdex.emulator.LibretroCoreCoordinator
 import com.dualdex.emulator.RomIdentity
+import com.dualdex.emulator.SaveStateManager
 import com.dualdex.pokemon.DecodedIcon
 import com.dualdex.pokemon.RomIconTableSpec
 import com.dualdex.pokemon.VanillaMonIconSpec
@@ -11,6 +15,13 @@ import com.dualdex.romhack.RomHackProfile
 import com.dualdex.romhack.RuntimeRomTrust
 import java.io.File
 import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.concurrent.thread
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -18,6 +29,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Runnable
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -108,6 +120,39 @@ class GbaRomIconExtractorTest {
     }
 
     @Test
+    fun rejectsPalettePointersIntoAnyTable() {
+        val tables = mapOf(
+            "icon pointers" to SyntheticIconRom.POINTERS, // 0x08000100
+            "last icon pointer" to SyntheticIconRom.POINTERS + 28,
+            "ends inside the icon pointers" to SyntheticIconRom.POINTERS - 28,
+            "palette indices" to SyntheticIconRom.PALETTE_INDICES,
+            "palette table" to SyntheticIconRom.PALETTE_TABLE
+        )
+        for ((name, target) in tables) {
+            val rom = SyntheticIconRom().addIcon(1, 0, pattern)
+            rom.u32(SyntheticIconRom.PALETTE_TABLE, base + target)
+            assertNull(name, extract(rom, 1))
+        }
+        // Directly before a table is still fine.
+        val rom = SyntheticIconRom().addIcon(1, 0, pattern)
+        rom.u32(SyntheticIconRom.PALETTE_TABLE, base + SyntheticIconRom.POINTERS - 32)
+        assertNotNull(extract(rom, 1))
+    }
+
+    @Test
+    fun rejectsCompressedSheetsThatRunIntoATable() {
+        // A literal stream at 0x08001000 with the palette-index table inside it, at 0x08001004.
+        val rom = SyntheticIconRom(lz77 = true).addIcon(1, 0) { _, _, _ -> 0 }
+        val stream = base + SyntheticIconRom.ICONS
+        assertNotNull(extract(rom, 1))
+        assertEquals(0, rom.bytes[SyntheticIconRom.ICONS + 4 + 1].toInt())
+        assertNull(extract(rom, 1, rom.spec.copy(paletteIndexTableGba = stream + 4)))
+        // The stream uses 1156 bytes: a table over its last byte is rejected, one right after is not.
+        assertNull(extract(rom, 1, rom.spec.copy(paletteIndexTableGba = stream + 1155)))
+        assertNotNull(extract(rom, 1, rom.spec.copy(paletteIndexTableGba = stream + 1156)))
+    }
+
+    @Test
     fun unownUsesItsLetterOnlyWhenTheLayoutIsKnown() {
         // Two bits each from bytes 3..0, base 4, mod 28.
         assertEquals(0, GbaRomIconExtractor.unownForm(0L))
@@ -188,6 +233,12 @@ class GbaRomIconExtractorTest {
     private fun romFile(rom: SyntheticIconRom, name: String = "rom.gba"): File =
         temp.newFile(name).apply { writeBytes(rom.bytes) }
 
+    private fun shaOf(bytes: ByteArray): String =
+        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+    private fun open(file: File, sha256: String = shaOf(file.readBytes()), dir: File = temp.root): VerifiedRomFile? =
+        VerifiedRomFile.open(file, dir, sha256)
+
     /** Runs loads inline, so the first get() returns null and the second sees the result. */
     private fun inlineCache(maxEntries: Int = 48) =
         RuntimePokemonIconCache(CoroutineScope(Dispatchers.Unconfined), Dispatchers.Unconfined, maxEntries)
@@ -201,9 +252,10 @@ class GbaRomIconExtractorTest {
     @Test
     fun cacheReturnsNullUntilTheBackgroundLoadPublishes() {
         val rom = SyntheticIconRom().addIcon(1, 0, pattern)
+        val sha = shaOf(rom.bytes)
         val io = QueueDispatcher()
         val cache = RuntimePokemonIconCache(CoroutineScope(io), io)
-        cache.bind(sha, romFile(rom), rom.spec)
+        cache.bind(open(romFile(rom))!!, rom.spec)
         val before = cache.revision.value
         assertNull(cache.get(sha, 1))
         assertNull(cache.get(sha, 1))
@@ -219,9 +271,10 @@ class GbaRomIconExtractorTest {
     @Test
     fun failedIconsAreNotRetriedAndNeverRepaint() {
         val rom = SyntheticIconRom()
+        val sha = shaOf(rom.bytes)
         val io = QueueDispatcher()
         val cache = RuntimePokemonIconCache(CoroutineScope(io), io)
-        cache.bind(sha, romFile(rom), rom.spec)
+        cache.bind(open(romFile(rom))!!, rom.spec)
         val before = cache.revision.value
         assertNull(cache.get(sha, 1))
         io.runAll()
@@ -234,8 +287,9 @@ class GbaRomIconExtractorTest {
     fun cacheIsBoundedAndEvictsLeastRecentlyUsed() {
         val rom = SyntheticIconRom()
         for (species in 1..3) rom.addIcon(species, 0, pattern)
+        val sha = shaOf(rom.bytes)
         val cache = inlineCache(maxEntries = 4) // two two-frame icons
-        cache.bind(sha, romFile(rom), rom.spec)
+        cache.bind(open(romFile(rom))!!, rom.spec)
         cache.get(sha, 1)
         cache.get(sha, 2)
         assertNotNull(cache.get(sha, 1)) // 2 is now the oldest
@@ -248,21 +302,24 @@ class GbaRomIconExtractorTest {
 
     @Test
     fun switchingOrClosingTheRomDropsEveryIconAndStaleLoads() {
-        val romA = SyntheticIconRom().addIcon(1, 0, pattern)
+        val romA = SyntheticIconRom().addIcon(1, 0, pattern).addIcon(2, 0, pattern)
         val romB = SyntheticIconRom().addIcon(1, 2, pattern)
-        val shaB = "b".repeat(64)
+        val shaA = shaOf(romA.bytes)
+        val shaB = shaOf(romB.bytes)
         val io = QueueDispatcher()
         val cache = RuntimePokemonIconCache(CoroutineScope(io), io)
-        val fileB = romFile(romB, "b.gba")
-        cache.bind(sha, romFile(romA, "a.gba"), romA.spec)
-        cache.get(sha, 1)
+        val openA = open(romFile(romA, "a.gba"))!!
+        val openB = open(romFile(romB, "b.gba"))!!
+        cache.bind(openA, romA.spec)
+        cache.get(shaA, 1)
         io.runAll()
         assertEquals(2, cache.size())
 
-        cache.get(sha, 2) // still queued when the ROM changes
-        cache.bind(shaB, fileB, romB.spec)
+        cache.get(shaA, 2) // still queued when the ROM changes
+        cache.bind(openB, romB.spec)
+        assertFalse("the old ROM file is closed", openA.isOpen)
         assertEquals(0, cache.size())
-        assertNull(cache.get(sha, 1))
+        assertNull(cache.get(shaA, 1))
         assertNull(cache.get(shaB, 1))
         io.runAll()
         assertPixels(cache.get(shaB, 1), 2, pattern)
@@ -270,88 +327,262 @@ class GbaRomIconExtractorTest {
 
         cache.purge() // core unload: icons go, a recovered session may load them again
         assertEquals(0, cache.size())
+        assertTrue(openB.isOpen)
         val afterPurge = cache.revision.value
         cache.purge()
         assertEquals(afterPurge, cache.revision.value)
         cache.get(shaB, 1)
         cache.clear()
+        assertFalse("closing the session closes its file", openB.isOpen)
         io.runAll()
         assertEquals(0, cache.size())
-        assertNull(cache.get(shaB, 1))
-
-        cache.bind(shaB, fileB, null)
         assertNull(cache.get(shaB, 1))
         assertEquals(0, io.queue.size)
     }
 
+    // ---- Verified ROM file ----
+
     @Test
-    fun refusesSymlinksDirectoriesMissingAndChangedFiles() {
-        val rom = SyntheticIconRom().addIcon(1, 0, pattern)
-        val real = romFile(rom)
-        val link = Files.createSymbolicLink(temp.root.toPath().resolve("link.gba"), real.toPath()).toFile()
-        for (file in listOf(link, temp.newFolder("dir.gba"), File(temp.root, "missing.gba"))) {
-            val cache = inlineCache()
-            cache.bind(sha, file, rom.spec)
-            cache.get(sha, 1)
-            assertNull(file.name, cache.get(sha, 1))
-        }
-        val cache = inlineCache()
-        cache.bind(sha, real, rom.spec)
-        real.appendBytes(ByteArray(4)) // no longer the file that was hashed
-        cache.get(sha, 1)
-        assertNull(cache.get(sha, 1))
+    fun onlyBytesMatchingTheDigestOpen() {
+        val file = romFile(SyntheticIconRom().addIcon(1, 0, pattern))
+        val sha = shaOf(file.readBytes())
+        assertNull("made-up digest", open(file, "a".repeat(64)))
+        open(file, sha.uppercase())!!.use { assertEquals(sha, it.sha256) }
+
+        // Replaced after the caller hashed it, with the same length and timestamp.
+        val modified = file.lastModified()
+        file.writeBytes(file.readBytes().also { it[SyntheticIconRom.ICONS]++ })
+        assertTrue(file.setLastModified(modified))
+        assertNull(open(file, sha))
     }
 
     @Test
-    fun readsOnlyTheRangesAnIconNeedsAndWritesNothing() {
+    fun replacedRomBytesAreNeverDecodedUnderTheOldDigest() {
+        val original = SyntheticIconRom().addIcon(1, 0, pattern).addIcon(2, 0, pattern)
+        val other = SyntheticIconRom().addIcon(1, 2) { _, x, _ -> x % 16 }.addIcon(2, 2) { _, x, _ -> x % 16 }
+        assertEquals(original.bytes.size, other.bytes.size)
+        val sha = shaOf(original.bytes)
+
+        // Another file renamed over the pathname: reads stay on the verified file.
+        val renamed = romFile(original, "renamed.gba")
+        val renamedModified = renamed.lastModified()
+        val cache = inlineCache()
+        cache.bind(open(renamed)!!, original.spec)
+        val replacement = romFile(other, "replacement.gba")
+        Files.move(replacement.toPath(), renamed.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        assertTrue(renamed.setLastModified(renamedModified))
+        assertArrayEquals(other.bytes, renamed.readBytes())
+        cache.get(sha, 1)
+        assertPixels(cache.get(sha, 1), 0, pattern)
+        cache.clear()
+
+        // The same file overwritten in place: its bytes no longer match, so nothing is decoded.
+        val overwritten = romFile(original, "overwritten.gba")
+        val overwrittenModified = overwritten.lastModified()
+        cache.bind(open(overwritten)!!, original.spec)
+        cache.get(sha, 1)
+        assertPixels(cache.get(sha, 1), 0, pattern)
+        overwritten.writeBytes(other.bytes)
+        assertTrue(overwritten.setLastModified(overwrittenModified))
+        cache.get(sha, 2)
+        assertNull(cache.get(sha, 2))
+        assertPixels(cache.get(sha, 1), 0, pattern)
+    }
+
+    @Test
+    fun refusesLinksDirectoriesMissingEmptyAndOutsideFiles() {
+        val rom = SyntheticIconRom().addIcon(1, 0, pattern)
+        val sha = shaOf(rom.bytes)
+        val files = temp.newFolder("files")
+        val cacheDir = File(files, "rom_cache").apply { mkdir() }
+        val real = File(cacheDir, "rom.gba").apply { writeBytes(rom.bytes) }
+        open(real, sha, files)!!.close()
+
+        val link = Files.createSymbolicLink(cacheDir.toPath().resolve("link.gba"), real.toPath()).toFile()
+        assertNull("symlinked file", open(link, sha, files))
+        assertNull("directory", open(cacheDir, sha, files))
+        assertNull("missing", open(File(cacheDir, "missing.gba"), sha, files))
+        assertNull("empty", open(File(cacheDir, "empty.gba").apply { createNewFile() }, dir = files))
+        assertNull("outside the trusted directory", open(romFile(rom, "outside.gba"), sha, files))
+        assertNull("climbs out", open(File(files, "../outside.gba"), sha, files))
+    }
+
+    @Test
+    fun refusesARomBelowASymlinkedParentDirectory() {
+        val rom = SyntheticIconRom().addIcon(1, 0, pattern)
+        val sha = shaOf(rom.bytes)
+        val files = temp.newFolder("files")
+        val elsewhere = temp.newFolder("elsewhere")
+        val inside = File(files, "real").apply { mkdir() }
+        for (target in listOf(elsewhere, inside)) {
+            File(target, "synthetic.bin").writeBytes(rom.bytes)
+            val romCache = files.toPath().resolve("rom_cache")
+            Files.deleteIfExists(romCache)
+            Files.createSymbolicLink(romCache, target.toPath())
+            val throughLink = File(files, "rom_cache/synthetic.bin")
+            assertTrue("the leaf itself is a regular file", Files.isRegularFile(throughLink.toPath(), LinkOption.NOFOLLOW_LINKS))
+            assertNull(target.name, open(throughLink, sha, files))
+        }
+
+        // A link above the trusted directory is the system's (/data/user/0 on Android) and is fine.
+        val alias = Files.createSymbolicLink(temp.root.toPath().resolve("alias"), files.toPath()).toFile()
+        open(File(alias, "real/synthetic.bin"), sha, alias)!!.close()
+    }
+
+    @Test
+    fun handlesTheLargestRomAndWritesNothing() {
         val rom = SyntheticIconRom().addIcon(1, 0, pattern)
         // A sparse 32 MiB image: the largest legal ROM.
         val file = romFile(rom)
         java.io.RandomAccessFile(file, "rw").use { it.setLength(GbaRomPointerTable.MAX_ROM_BYTES) }
+        val sha = shaOf(file.readBytes())
         val modified = file.lastModified()
         val cache = inlineCache()
-        cache.bind(sha, file, rom.spec)
+        val opened = open(file, sha)!!
+        cache.bind(opened, rom.spec)
         cache.get(sha, 1)
         assertPixels(cache.get(sha, 1), 0, pattern)
+        // A read that spans a chunk boundary, and the very last byte.
+        val boundary = GbaRomPointerTable.ROM_BASE + VerifiedRomFile.CHUNK_BYTES
+        assertArrayEquals(ByteArray(8), opened.table.read(boundary - 4, 8))
+        assertEquals(0, opened.table.readByte(GbaRomPointerTable.ROM_LAST))
         cache.clear()
+        assertNull("closed", opened.table.readByte(GbaRomPointerTable.ROM_LAST))
         assertEquals(listOf("rom.gba"), temp.root.list()!!.toList())
         assertEquals(modified, file.lastModified())
         assertEquals(GbaRomPointerTable.MAX_ROM_BYTES, file.length())
 
         java.io.RandomAccessFile(file, "rw").use { it.setLength(GbaRomPointerTable.MAX_ROM_BYTES + 1) }
-        assertNull("oversized", GbaRomPointerTable.withFile(file) { it })
+        assertNull("oversized", open(file))
     }
 
     // ---- Session wiring ----
+
+    private fun CompanionViewModel.load(rom: SyntheticIconRom, file: File, profileOf: (RomHackProfile) -> RomHackProfile = { it }) {
+        val sha = shaOf(rom.bytes)
+        val profile = profileOf(profile(mapOf(sha to rom.spec), sha))
+        setRomSession(
+            RomCompatibility.verified(profile, sha), RomIdentity.create(sha, file.name),
+            romFile = file, romTrustedDir = temp.root
+        )
+    }
+
+    private fun awaitIcon(vm: CompanionViewModel, sha: String, species: Int = 1): DecodedIcon? {
+        val deadline = System.nanoTime() + 5_000_000_000L
+        while (System.nanoTime() < deadline) {
+            vm.runtimeIconCache.get(sha, species)?.let { return it }
+            Thread.sleep(5)
+        }
+        return null
+    }
 
     @Test
     fun viewModelExtractsOnlyForVerifiedSessionsAndDropsIconsWhenTheyEnd() {
         val rom = SyntheticIconRom().addIcon(1, 0, pattern)
         val file = romFile(rom)
-        val identity = RomIdentity(sha, "Synthetic")
-        val declared = profile(mapOf(sha to rom.spec))
+        val sha = shaOf(rom.bytes)
         val vm = CompanionViewModel(scope = CoroutineScope(Dispatchers.Default))
-        fun load(): DecodedIcon? {
-            val deadline = System.nanoTime() + 5_000_000_000L
-            while (System.nanoTime() < deadline) {
-                vm.runtimeIconCache.get(sha, 1)?.let { return it }
-                Thread.sleep(5)
-            }
-            return null
-        }
 
-        vm.setRomSession(RomCompatibility.verified(declared, sha), identity, romFile = file)
-        assertPixels(load(), 0, pattern)
+        vm.load(rom, file)
+        assertPixels(awaitIcon(vm, sha), 0, pattern)
         vm.clearRomSession()
         assertEquals(0, vm.runtimeIconCache.size())
         assertNull(vm.runtimeIconCache.get(sha, 1))
 
         // Same file and tables, but the profile was never verified: nothing is bound to load.
-        val unverified = declared.copy(isVerified = false, memoryLayoutVerified = false)
-        vm.setRomSession(RomCompatibility.verified(unverified, sha), identity, romFile = file)
+        vm.load(rom, file) { it.copy(isVerified = false, memoryLayoutVerified = false) }
         assertNull(vm.runtimeIconCache.get(sha, 1))
         Thread.sleep(50)
         assertNull(vm.runtimeIconCache.get(sha, 1))
         assertEquals(0, vm.runtimeIconCache.size())
+    }
+
+    // ---- Close Game (needs no view, so a detached Settings screen cannot delay it) ----
+
+    private class CloseGameBridge : LibretroCoreBridge {
+        var onFlush: () -> Unit = {}
+        var onUnload: () -> Unit = {}
+        override fun getSaveRamSize() = 131072L
+        override fun getSaveStateSize() = 1024L
+        override fun saveState(statePath: String): Boolean {
+            File(statePath).writeBytes(ByteArray(1024) { 3 })
+            return true
+        }
+        override fun flushSaveRam(savePath: String): Boolean {
+            onFlush()
+            File(savePath).writeBytes(ByteArray(131072) { 5 })
+            return true
+        }
+        override fun unloadRom(): Boolean {
+            onUnload()
+            return true
+        }
+    }
+
+    private fun saveStates(bridge: CloseGameBridge) = LibretroCoreCoordinator(bridge).let { core ->
+        SaveStateManager(customBaseDir = temp.newFolder("saves"), customCoordinator = core).also { it.coreBridge = bridge } to core
+    }
+
+    @Test
+    fun closeGameEndsTheIconSessionEvenAfterLeavingSettingsDuringTheSave() {
+        val rom = SyntheticIconRom().addIcon(1, 0, pattern).addIcon(2, 0, pattern)
+        val sha = shaOf(rom.bytes)
+        val saving = CountDownLatch(1)
+        val finishSave = CountDownLatch(1)
+        val bridge = CloseGameBridge()
+        val (saves, core) = saveStates(bridge)
+        val vm = CompanionViewModel(scope = CoroutineScope(Dispatchers.Default), coreCoordinator = core)
+        vm.load(rom, romFile(rom))
+        val identity = vm.activeRomIdentity.value!!
+        saves.setActiveGame(identity)
+        assertPixels(awaitIcon(vm, sha), 0, pattern)
+        bridge.onFlush = { saving.countDown(); finishSave.await(5, TimeUnit.SECONDS) }
+
+        vm.selectTab(CompanionTab.SETTINGS)
+        val closed = AtomicBoolean()
+        val closing = thread { closed.set(vm.closeGame(saves, identity)) }
+        assertTrue(saving.await(5, TimeUnit.SECONDS))
+        vm.selectTab(CompanionTab.PARTY) // Settings is detached while the save is still running
+        assertEquals("still open until the save succeeds", identity, vm.activeRomIdentity.value)
+        vm.runtimeIconCache.get(sha, 2) // a decode that may still be pending at the unload
+        finishSave.countDown()
+        closing.join(5_000)
+
+        assertTrue(closed.get())
+        assertNull(vm.activeRomIdentity.value)
+        assertFalse(vm.runtimeRomTrust.value.hasActiveRom)
+        assertNull(vm.runtimeIconCache.get(sha, 1))
+        Thread.sleep(50)
+        assertEquals("no pending decode published", 0, vm.runtimeIconCache.size())
+        vm.close()
+    }
+
+    @Test
+    fun lateCloseGameCleanupNeverEndsANewerSession() {
+        val romA = SyntheticIconRom().addIcon(1, 0, pattern)
+        val romB = SyntheticIconRom().addIcon(1, 2, pattern)
+        val fileA = romFile(romA, "a.gba")
+        val fileB = romFile(romB, "b.gba")
+        val bridge = CloseGameBridge()
+        val (saves, core) = saveStates(bridge)
+        val vm = CompanionViewModel(scope = CoroutineScope(Dispatchers.Default), coreCoordinator = core)
+
+        // Reopening the very same ROM is a new session too.
+        for ((rom, file, palette) in listOf(Triple(romB, fileB, 2), Triple(romA, fileA, 0))) {
+            vm.load(romA, fileA)
+            val identityA = vm.activeRomIdentity.value!!
+            saves.setActiveGame(identityA)
+            bridge.onUnload = { vm.load(rom, file) } // opened before Close Game gets to its cleanup
+            assertTrue(vm.closeGame(saves, identityA))
+            assertEquals(shaOf(rom.bytes), vm.activeRomIdentity.value?.sha256)
+            assertPixels(awaitIcon(vm, shaOf(rom.bytes)), palette, pattern)
+        }
+
+        val current = vm.romSessionToken
+        assertFalse(vm.clearRomSession(current - 1))
+        assertNotNull(vm.activeRomIdentity.value)
+        assertTrue(vm.clearRomSession(current))
+        assertNull(vm.activeRomIdentity.value)
+        vm.close()
     }
 }

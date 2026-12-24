@@ -12,6 +12,63 @@ import android.widget.ScrollView
 import com.dualdex.pokemon.DecodedIcon
 
 /**
+ * Everything one slot keeps that is decoded or drawn from the player's ROM: the icon, its frame
+ * bitmaps, and the rendered slot. It holds artwork only while the slot is attached, because a
+ * detached Party view stays cached and nothing would tell it that the game was closed.
+ * Generic over the bitmap type [B] so these lifetime rules are unit tested without Android.
+ */
+internal class PartySlotArtwork<B : Any>(
+    private val toFrame: (DecodedIcon, Int) -> B,
+    private val recycle: (B) -> Unit
+) {
+    private var attached = false
+    private var frames: List<B> = emptyList()
+    var icon: DecodedIcon? = null
+        private set
+    var rendered: B? = null
+        private set
+
+    fun attach() {
+        attached = true
+    }
+
+    /** Drops and recycles everything; until the next [attach] nothing is accepted. */
+    fun detach() {
+        attached = false
+        setIcon(null)
+        recycleRendered()
+    }
+
+    /** Returns true when the slot must be redrawn. */
+    fun setIcon(next: DecodedIcon?): Boolean {
+        val accepted = next.takeIf { attached }
+        if (accepted == icon) return false
+        frames.forEach(recycle)
+        frames = emptyList()
+        icon = accepted
+        return true
+    }
+
+    /** Replaces the rendered slot with [create]'s bitmap; null while detached. */
+    fun newRendered(create: () -> B): B? {
+        recycleRendered()
+        if (attached) rendered = create()
+        return rendered
+    }
+
+    fun frame(index: Int): B? {
+        val current = icon ?: return null
+        if (frames.isEmpty()) frames = current.frames.indices.map { toFrame(current, it) }
+        return frames.getOrNull(index)
+    }
+
+    private fun recycleRendered() {
+        rendered?.let(recycle)
+        rendered = null
+    }
+}
+
+/**
  * One in-game-style party slot (issue #151), drawn procedurally on the GBA pixel grid.
  *
  * The slot is rendered at one GBA pixel per bitmap pixel into a tiny bitmap, then blitted at an
@@ -28,11 +85,8 @@ class PartySlotView(context: Context) : View(context) {
     private var index = 0
     private var scale = 1
     private var windowWidth = PartySlotModel.MIN_WINDOW_WIDTH
-    private var bitmap: Bitmap? = null
+    private val artwork = PartySlotArtwork(DecodedIcon::toBitmap, Bitmap::recycle)
     private var bitmapCanvas: Canvas? = null
-    private var speciesIcon: DecodedIcon? = null
-    private var speciesIconFrames: List<Bitmap> = emptyList()
-    private var externalIconBitmap: Bitmap? = null
     private var bobUp = false
     private val pixel = Paint().apply { isAntiAlias = false }
     private val blit = Paint().apply { isFilterBitmap = false; isAntiAlias = false; isDither = false }
@@ -66,19 +120,22 @@ class PartySlotView(context: Context) : View(context) {
     }
 
     fun setGrid(scale: Int, windowWidth: Int) {
-        if (this.scale == scale && this.windowWidth == windowWidth && bitmap != null) return
+        if (this.scale == scale && this.windowWidth == windowWidth && artwork.rendered != null) return
         this.scale = scale
         this.windowWidth = windowWidth
+        createBitmap()
+        render()
+    }
+
+    private fun createBitmap() {
         val w = windowWidth + PartySlotModel.PAD * 2
         val h = PartySlotModel.slotViewHeight
-        bitmap?.recycle()
-        bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { bitmapCanvas = Canvas(it) }
-        render()
+        bitmapCanvas = artwork.newRendered { Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888) }?.let { Canvas(it) }
     }
 
     /** Binds new data; an identical state is a no-op so a 10 Hz poll does not repaint. */
     fun bind(newState: PartySlotState?) {
-        if (newState == state && bitmap != null) return
+        if (newState == state && artwork.rendered != null) return
         val previous = state
         state = newState
         val empty = newState == null
@@ -97,50 +154,31 @@ class PartySlotView(context: Context) : View(context) {
     /**
      * Binds the species mini-icon extracted from the running ROM.
      * When null, the slot gracefully falls back to its built-in procedural Poké Ball artwork.
+     * Ignored while detached: the host refreshes its slots again once they are attached.
      */
     fun setSpeciesIcon(icon: DecodedIcon?) {
-        if (speciesIcon == icon && externalIconBitmap == null) return
-        recycleSpeciesIconFrames()
-        speciesIcon = icon
-        externalIconBitmap = null
-        render()
-    }
-
-    /** Binds a pre-rendered species mini-icon [Bitmap]; pass null to restore fallback rendering. */
-    fun setSpeciesIconBitmap(iconBitmap: Bitmap?) {
-        if (externalIconBitmap === iconBitmap && speciesIcon == null) return
-        recycleSpeciesIconFrames()
-        speciesIcon = null
-        externalIconBitmap = iconBitmap
-        render()
+        if (artwork.setIcon(icon)) render()
     }
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        artwork.attach()
+        createBitmap()
         updateBob()
-        if (speciesIcon != null) render()
+        render()
     }
 
     override fun onDetachedFromWindow() {
         removeCallbacks(bobTick)
-        recycleSpeciesIconFrames()
+        bitmapCanvas = null
+        artwork.detach()
         super.onDetachedFromWindow()
     }
 
-    private fun recycleSpeciesIconFrames() {
-        speciesIconFrames.forEach { if (!it.isRecycled) it.recycle() }
-        speciesIconFrames = emptyList()
-    }
-
     private fun resolveIconBitmap(bobFrame: Boolean): Bitmap? {
-        externalIconBitmap?.takeUnless { it.isRecycled }?.let { return it }
-        val icon = speciesIcon ?: return null
-        if (speciesIconFrames.isEmpty() || speciesIconFrames.any { it.isRecycled }) {
-            recycleSpeciesIconFrames()
-            speciesIconFrames = icon.frames.indices.map { idx -> icon.toBitmap(idx) }
-        }
-        return speciesIconFrames.getOrNull(
-            PartySlotModel.iconFrame(animating = shouldBob(), secondBeat = bobFrame, frameCount = speciesIconFrames.size)
+        val icon = artwork.icon ?: return null
+        return artwork.frame(
+            PartySlotModel.iconFrame(animating = shouldBob(), secondBeat = bobFrame, frameCount = icon.frames.size)
         )
     }
 
@@ -161,7 +199,7 @@ class PartySlotView(context: Context) : View(context) {
     }
 
     override fun onDraw(canvas: Canvas) {
-        val bmp = bitmap ?: return
+        val bmp = artwork.rendered ?: return
         val w = bmp.width * scale
         val h = bmp.height * scale
         val left = (width - w) / 2

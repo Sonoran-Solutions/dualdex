@@ -1,12 +1,5 @@
 package com.dualdex.sprites
 
-import java.io.File
-import java.nio.ByteBuffer
-import java.nio.channels.SeekableByteChannel
-import java.nio.file.Files
-import java.nio.file.LinkOption
-import java.nio.file.StandardOpenOption
-
 /**
  * Bounds-checked reads of a GBA cartridge image by GBA address.
  *
@@ -56,40 +49,8 @@ class GbaRomPointerTable private constructor(
                 rom.copyOfRange(offset.toInt(), offset.toInt() + length)
             }
 
-        /**
-         * Opens [romFile] for the duration of [block], reading only the ranges it asks for. Null
-         * for a symlink, a non-regular or oversized file, or any I/O error. The link check is
-         * part of the open itself, so the file cannot be swapped for a link in between.
-         */
-        fun <T> withFile(romFile: File, block: (GbaRomPointerTable) -> T?): T? = try {
-            val path = romFile.toPath()
-            if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
-                null
-            } else {
-                Files.newByteChannel(path, setOf(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)).use { channel ->
-                    val size = channel.size()
-                    if (size !in 1L..MAX_ROM_BYTES) {
-                        null
-                    } else {
-                        block(GbaRomPointerTable(size) { offset, length -> readFully(channel, offset, length) })
-                    }
-                }
-            }
-        } catch (_: java.io.IOException) {
-            null
-        } catch (_: UnsupportedOperationException) {
-            null
-        } catch (_: java.nio.file.InvalidPathException) {
-            null
-        }
-
-        private fun readFully(channel: SeekableByteChannel, offset: Long, length: Int): ByteArray? {
-            val buffer = ByteBuffer.allocate(length)
-            channel.position(offset)
-            while (buffer.hasRemaining()) {
-                if (channel.read(buffer) < 0) return null
-            }
-            return buffer.array()
-        }
+        /** Reads through [readAt], whose bytes must already be trusted; see [VerifiedRomFile]. */
+        internal fun of(romLength: Long, readAt: (offset: Long, length: Int) -> ByteArray?): GbaRomPointerTable =
+            GbaRomPointerTable(romLength, readAt)
     }
 }

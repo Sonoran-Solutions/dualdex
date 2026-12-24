@@ -1,8 +1,11 @@
 package com.dualdex.companion.ui
 
+import com.dualdex.pokemon.DecodedIcon
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -177,12 +180,52 @@ class PartySlotModelTest {
     // ---- ROM mini-icons (#151 phase 2) ----
 
     @Test
-    fun eggsFallenAndEmptySlotsKeepProceduralArt() {
+    fun eggsFaintedFallenAndEmptySlotsKeepProceduralArt() {
         assertTrue(PartySlotModel.mayShowIcon(slotState()))
-        assertTrue(PartySlotModel.mayShowIcon(slotState(currentHp = 0)))
+        assertTrue(PartySlotModel.mayShowIcon(slotState(currentHp = 1)))
+        assertFalse(PartySlotModel.mayShowIcon(slotState(currentHp = 0)))
+        assertFalse(PartySlotModel.mayShowIcon(slotState(currentHp = 0, selected = true)))
         assertFalse(PartySlotModel.mayShowIcon(slotState(isEgg = true)))
         assertFalse(PartySlotModel.mayShowIcon(slotState(isFallenNuzlocke = true)))
         assertFalse(PartySlotModel.mayShowIcon(null))
+    }
+
+    private class FakeBitmap { var recycled = 0 }
+
+    @Test
+    fun slotHoldsRomArtworkOnlyWhileAttached() {
+        val created = mutableListOf<FakeBitmap>()
+        fun bitmap() = FakeBitmap().also { created += it }
+        val artwork = PartySlotArtwork({ _, _ -> bitmap() }, { b: FakeBitmap -> b.recycled++ })
+        val icon = DecodedIcon(frames = List(2) { IntArray(32 * 32) })
+
+        // A refresh of the cached, detached view must not hand it artwork.
+        assertFalse(artwork.setIcon(icon))
+        assertNull(artwork.newRendered(::bitmap))
+        assertNull(artwork.icon)
+        assertEquals(0, created.size)
+
+        artwork.attach()
+        assertTrue(artwork.setIcon(icon))
+        assertFalse("unchanged", artwork.setIcon(icon))
+        val rendered = artwork.newRendered(::bitmap)
+        assertSame(artwork.frame(1), artwork.frame(1))
+        assertEquals("slot and two frames", 3, created.size)
+
+        // Session invalidated while visible: the icon and its frames go, the slot is redrawn.
+        assertTrue(artwork.setIcon(null))
+        assertNull(artwork.frame(0))
+        assertSame(rendered, artwork.rendered)
+        assertEquals(2, created.sumOf { it.recycled })
+
+        assertTrue(artwork.setIcon(icon))
+        artwork.frame(0)
+        artwork.detach()
+        assertNull(artwork.icon)
+        assertNull(artwork.frame(0))
+        assertNull(artwork.rendered)
+        artwork.detach()
+        assertTrue("each bitmap recycled exactly once", created.size == 5 && created.all { it.recycled == 1 })
     }
 
     @Test

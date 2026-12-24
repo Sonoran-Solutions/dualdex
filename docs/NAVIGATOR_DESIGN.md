@@ -113,17 +113,26 @@ Only the first four fields are required. The rest default to the values shown, e
 `unownFormBase` (the icon row of Unown B), which has no default; without it, only Unown A has an
 icon.
 
-**Memory only.** `RuntimePokemonIconCache` opens the ROM file read-only, refuses symlinks, and
-reads just the ranges one icon needs (about 1 KB), never the whole ROM. Decoded frames live in an
-LRU of at most 48 and are never written to disk, logged, or bundled. Closing, switching, or
-unloading the ROM drops all of them, and a decode still in flight for the old ROM is discarded.
+**Verified bytes only.** When a session starts, `VerifiedRomFile` opens the cached ROM read-only,
+hashes it through that open file, and refuses it unless the SHA-256 is the session's. It also
+refuses any symlink from `rom_cache` down to the file. The file stays open for the session and is
+never reopened by name. Every 64 KiB chunk is checked against a digest taken during that first hash
+each time it is read, so a ROM replaced or overwritten later, even with the same length and
+timestamp, is never decoded.
+
+**Memory only.** An icon needs a handful of chunk reads, and the ROM is never held in memory as a
+whole for this. `RuntimePokemonIconCache` keeps decoded frames in an LRU of at most 48; they are
+never written to disk, logged, or bundled. Closing, switching, or unloading the ROM drops all of
+them, and a decode still in flight for the old ROM is discarded. Close Game ends the session as soon
+as the core has unloaded, whichever screen is open. A slot drops its icon, frame bitmaps, and
+rendered bitmap when it is detached, so the Party view kept behind another tab holds no artwork.
 
 **Never blocks.** A lookup returns at once. The first one for a Pokémon starts a background load
 and the slot draws its Poké Ball until the icon is ready.
 
-**Fallback.** The procedural Poké Ball slot is drawn, with unchanged geometry, for eggs, empty
-slots, unverified ROMs, builds without tables, species without a valid icon, any out-of-bounds or
-corrupt data, and while loading. Fallen Nuzlocke members keep the gravestone.
+**Fallback.** The procedural Poké Ball slot is drawn, with unchanged geometry, for eggs, fainted
+Pokémon, empty slots, unverified ROMs, builds without tables, species without a valid icon, any
+out-of-bounds or corrupt data (including a palette or icon that overlaps a table), and while loading. Fallen Nuzlocke members keep the gravestone.
 
 **Layout.** The icon is drawn 1:1 on the slot's GBA pixel grid, so it scales by the same integer
 as everything else with filtering off. Level, status, and HP sit beside it and the full name runs

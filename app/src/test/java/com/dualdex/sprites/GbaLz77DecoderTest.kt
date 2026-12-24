@@ -20,6 +20,16 @@ class GbaLz77DecoderTest {
     }
 
     @Test
+    fun reportsExactlyTheInputBytesItUsed() {
+        // Four header bytes, one flag byte, three literals, and one two-byte copy; the rest is not ours.
+        val stream = bytes(0x10, 6, 0, 0, 0x10, 'a'.code, 'b'.code, 'c'.code, 0x00, 0x02)
+        val decoded = GbaLz77Decoder.decompressMeasured(ByteArray(3) + stream + ByteArray(20), offset = 3)!!
+        assertArrayEquals("abcabc".toByteArray(), decoded.bytes)
+        assertEquals(stream.size, decoded.consumedInputBytes)
+        assertEquals(4 + 1024 + 128, GbaLz77Decoder.decompressMeasured(SyntheticIconRom.literalLz77(ByteArray(1024)))!!.consumedInputBytes)
+    }
+
+    @Test
     fun overlappingBackReferenceRepeatsLikeRle() {
         // One literal, then copy 18 bytes from 1 back.
         assertArrayEquals(ByteArray(19) { 7 }, GbaLz77Decoder.decompress(bytes(0x10, 19, 0, 0, 0x40, 7, 0xF0, 0x00)))

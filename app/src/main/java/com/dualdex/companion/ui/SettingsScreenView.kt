@@ -685,11 +685,7 @@ class SettingsScreenView(
                         owner = this@SettingsScreenView,
                         isCurrent = { viewModel.activeRomIdentity.value?.sha256.equals(identity.sha256, ignoreCase = true) }) {
                         runSessionAction("Game closed", "Close refused: could not write the cartridge save") {
-                            SaveStateManager.getInstance(context).closeGame(
-                                identity,
-                                pauseEmulation = { viewModel.stopPolling(); viewModel.pauseEmulation() },
-                                resumeEmulation = { viewModel.resumeEmulation(); viewModel.startPolling(100L) }
-                            ).also { ok -> if (ok) post { viewModel.clearRomSession() } }
+                            viewModel.closeGame(SaveStateManager.getInstance(context), identity)
                         }
                     }
                 }, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f))

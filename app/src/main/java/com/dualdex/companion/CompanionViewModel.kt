@@ -30,6 +30,7 @@ import com.dualdex.romhack.RomHackProfile
 import com.dualdex.romhack.RuntimeRomTrust
 import com.dualdex.sprites.RuntimeIconTables
 import com.dualdex.sprites.RuntimePokemonIconCache
+import com.dualdex.sprites.VerifiedRomFile
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -240,6 +241,10 @@ class CompanionViewModel(
     private val observationSessionLock = Any()
     private var observationSessionRevision = 0L
     private var lastObservedCoreGeneration: Long? = null
+
+    /** Names the published ROM session; every [setRomSession] starts a new one, even for the same ROM. */
+    @Volatile internal var romSessionToken = 0L
+        private set
 
     private val _selectedTab = MutableStateFlow(CompanionTab.HOME)
     val selectedTab: StateFlow<CompanionTab> = _selectedTab.asStateFlow()
@@ -1500,6 +1505,10 @@ class CompanionViewModel(
      * installed, and [romIconCache] is bound BEFORE `_activeRomIdentity` is published so no UI
      * observer can render fallback icons with the previous pack or stale observations during
      * transition.
+     *
+     * [romFile] is read for party icons only when its tables are known, it lies inside
+     * [romTrustedDir] without symlinks, and its content matches [identity]. That check hashes the
+     * file, so call this off the main thread.
      */
     fun setRomSession(
         compatibility: RomCompatibility,
@@ -1507,12 +1516,21 @@ class CompanionViewModel(
         iconRomBytes: ByteArray? = null,
         iconTableSpec: com.dualdex.pokemon.RomIconTableSpec? = null,
         romFile: java.io.File? = null,
+        romTrustedDir: java.io.File? = null,
         headerTitle: String? = null,
         regionMapRomBytes: ByteArray? = null,
         regionMapSpecs: Map<RegionId, com.dualdex.pokemon.RegionMapGraphicsSpec> = emptyMap()
     ) {
         val trust = RuntimeRomTrust.from(compatibility, identity.sha256)
+        val iconTables = RuntimeIconTables.resolve(compatibility.profile, trust)
+        // Hashed before taking the monitor so UI snapshots never wait for it.
+        val iconRom = if (iconTables != null && romFile != null && romTrustedDir != null) {
+            VerifiedRomFile.open(romFile, romTrustedDir, identity.sha256)
+        } else {
+            null
+        }
         synchronized(observationSessionLock) {
+            romSessionToken++
             unboundMapNames.reset()
             observationSessionRevision++
             clearLiveMemoryObservationsLocked()
@@ -1525,7 +1543,11 @@ class CompanionViewModel(
             } else {
                 romIconCache.bindRom(identity.sha256, null, null)
             }
-            runtimeIconCache.bind(identity.sha256, romFile, RuntimeIconTables.resolve(compatibility.profile, trust))
+            if (iconRom != null && iconTables != null) {
+                runtimeIconCache.bind(iconRom, iconTables)
+            } else {
+                runtimeIconCache.clear()
+            }
             // Fail closed: bytes are retained only when a verified spec exists; otherwise the
             // procedural vector map is used and no ROM reference is held for the map.
             if (regionMapRomBytes != null && regionMapSpecs.isNotEmpty()) {
@@ -1616,6 +1638,33 @@ class CompanionViewModel(
             publishLocationStrategy()
             clearNuzlockeSessionLocked()
         }
+    }
+
+    /**
+     * [clearRomSession] for cleanup that may arrive late: does nothing and returns false once
+     * another session has replaced the one named by [sessionToken].
+     */
+    internal fun clearRomSession(sessionToken: Long): Boolean = synchronized(observationSessionLock) {
+        if (sessionToken != romSessionToken) return false
+        clearRomSession()
+        true
+    }
+
+    /**
+     * Closes [identity]'s game through [saveStates] and ends its session as soon as the core has
+     * unloaded it. Runs on the calling worker thread and needs no view, so leaving Settings while
+     * the save is still being written cannot postpone the cleanup.
+     */
+    fun closeGame(saveStates: com.dualdex.emulator.SaveStateManager, identity: RomIdentity): Boolean {
+        var closingSession = romSessionToken
+        val closed = saveStates.closeGame(
+            identity,
+            pauseEmulation = { stopPolling(); pauseEmulation() },
+            resumeEmulation = { resumeEmulation(); startPolling(100L) },
+            onUnloading = { closingSession = romSessionToken }
+        )
+        if (closed) clearRomSession(closingSession)
+        return closed
     }
 
     fun setProfile(profile: RomHackProfile) {
@@ -2245,11 +2294,13 @@ class CompanionViewModel(
 
     /**
      * Ends this view model for good: stops polling, cancels every coroutine it launched on its
-     * scope (rewind sync, snapshot refreshes, watchers), and drops the activity-bound emulation callbacks.
+     * scope (rewind sync, snapshot refreshes, watchers), closes the ROM file held for party icons,
+     * and drops the activity-bound emulation callbacks.
      */
     fun close() {
         stopPolling()
         scope.cancel()
+        runtimeIconCache.clear()
         pauseEmulation = {}
         resumeEmulation = {}
     }

@@ -95,9 +95,17 @@ object GbaRomIconExtractor {
         } && ranges.indices.none { a -> (a + 1 until ranges.size).any { b -> ranges[a].overlaps(ranges[b]) } }
     }
 
+    /** True when data a table points to shares bytes with a table: the pointer or stream is corrupt. */
+    private fun overlapsTable(spec: RomIconTableSpec, address: Long, bytes: Int): Boolean {
+        val payload = address until address + bytes
+        return tableRanges(spec).any { it.overlaps(payload) }
+    }
+
     private fun readPalette(rom: GbaRomPointerTable, spec: RomIconTableSpec, index: Int): IntArray? {
         val address = if (spec.paletteTableUsesSpritePaletteStruct) {
-            rom.readPointer(spec.paletteTableGba + index.toLong() * SPRITE_PALETTE_BYTES) ?: return null
+            val target = rom.readPointer(spec.paletteTableGba + index.toLong() * SPRITE_PALETTE_BYTES) ?: return null
+            if (overlapsTable(spec, target, Gba4bppTileDecoder.PALETTE_BYTES)) return null
+            target
         } else {
             spec.paletteTableGba + index.toLong() * Gba4bppTileDecoder.PALETTE_BYTES
         }
@@ -114,10 +122,17 @@ object GbaRomIconExtractor {
         } else {
             sheetBytes
         }
-        val stored = address until address + storedBytes
-        if (tableRanges(spec).any { it.contains(address) || (!spec.iconDataLz77 && it.overlaps(stored)) }) return null
-        val bytes = rom.read(address, storedBytes) ?: return null
-        val sheet = if (spec.iconDataLz77) GbaLz77Decoder.decompress(bytes) ?: return null else bytes
-        return sheet.takeIf { it.size >= sheetBytes }
+        val stored = rom.read(address, storedBytes) ?: return null
+        val sheet: ByteArray
+        val usedBytes: Int
+        if (spec.iconDataLz77) {
+            val decoded = GbaLz77Decoder.decompressMeasured(stored) ?: return null
+            sheet = decoded.bytes
+            usedBytes = decoded.consumedInputBytes
+        } else {
+            sheet = stored
+            usedBytes = storedBytes
+        }
+        return sheet.takeIf { it.size >= sheetBytes && !overlapsTable(spec, address, usedBytes) }
     }
 }

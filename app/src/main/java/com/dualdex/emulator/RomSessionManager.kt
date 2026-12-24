@@ -561,6 +561,8 @@ open class RomSessionManager(
                     iconRomBytes = verifiedIconBytes,
                     iconTableSpec = if (verifiedIconBytes != null) iconSpec else null,
                     romFile = cachedRomFile.takeIf { isGba },
+                    // The parent of rom_cache, so a symlinked rom_cache itself is refused too.
+                    romTrustedDir = romCacheDir.absoluteFile.parentFile,
                     headerTitle = headerTitle,
                     regionMapRomBytes = verifiedIconBytes,
                     regionMapSpecs = if (verifiedIconBytes != null) regionMapSpecsForRom else emptyMap()

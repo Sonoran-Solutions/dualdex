@@ -913,12 +913,14 @@ open class SaveStateManager(
      * the battery save and the resume state (unless a skipped boot-resume state is preserved), and
      * only if both succeeded unload the ROM. On any failure nothing is unloaded and
      * [resumeEmulation] restarts the game. On success emulation stays paused; the caller clears
-     * its session.
+     * its session. [onUnloading] runs under the core lock right before the unload, so the caller can
+     * note which session is ending; it must not block.
      */
     fun closeGame(
         identity: RomIdentity,
         pauseEmulation: () -> Unit = {},
-        resumeEmulation: () -> Unit = {}
+        resumeEmulation: () -> Unit = {},
+        onUnloading: () -> Unit = {}
     ): Boolean {
         pauseEmulation()
         val closed = synchronized(globalSaveLock) {
@@ -927,6 +929,7 @@ open class SaveStateManager(
                 flushBatterySave(identity) is SaveWriteResult.Success &&
                 (hasPreservedAutoResume(identity) || saveAutoResume(identity)) &&
                 coreCoordinator.executeExclusive {
+                    onUnloading()
                     coreCoordinator.unloadRom()
                     activeIdentity = null
                     true

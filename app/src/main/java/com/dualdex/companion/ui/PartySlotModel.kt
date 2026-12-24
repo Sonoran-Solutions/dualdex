@@ -196,9 +196,9 @@ object PartySlotModel {
         animatorsEnabled && state != null && state.selected && !state.isFallenNuzlocke &&
             state.visualState != PartySlotVisualState.SELECTED_FAINTED
 
-    /** True when the slot may show a ROM mini-icon; eggs and fallen Pokémon keep procedural art. */
+    /** True when the slot may show a ROM mini-icon; eggs, fainted and fallen Pokémon keep procedural art. */
     fun mayShowIcon(state: PartySlotState?): Boolean =
-        state != null && !state.isEgg && !state.isFallenNuzlocke
+        state != null && state.currentHp > 0 && !state.isEgg && !state.isFallenNuzlocke
 
     /** Mini-icon frame to draw; frame 0 unless the idle animation is on its second beat. */
     fun iconFrame(animating: Boolean, secondBeat: Boolean, frameCount: Int): Int =

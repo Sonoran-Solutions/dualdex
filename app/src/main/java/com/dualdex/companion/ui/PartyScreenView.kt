@@ -425,23 +425,22 @@ class PartyScreenView(
                 val knownSpecies = if (mon.species > 0) pack.getSpeciesByRomSpeciesId(mon.species) else null
                 val species = knownSpecies ?: pack.resolveSpeciesByRomSpeciesId(mon.species)
                 val monKey = monIdentityKey(mon)
-                slot.bind(
-                    PartySlotState(
-                        name = mon.nickname.ifBlank { species.name.ifBlank { "#${mon.species}" } },
-                        level = mon.level,
-                        currentHp = mon.currentHp,
-                        maxHp = mon.maxHp,
-                        status = PartySlotModel.statusLabel(mon),
-                        gender = PartySlotModel.gender(mon.pid, species.genderRatio),
-                        shiny = mon.isShiny,
-                        isEgg = mon.isEgg,
-                        selected = index == selectedIdx,
-                        isFallenNuzlocke = monKey.isNotEmpty() && monKey in fallenKeys,
-                        isActiveLead = index == activeLeadIdx,
-                    )
+                val slotState = PartySlotState(
+                    name = mon.nickname.ifBlank { species.name.ifBlank { "#${mon.species}" } },
+                    level = mon.level,
+                    currentHp = mon.currentHp,
+                    maxHp = mon.maxHp,
+                    status = PartySlotModel.statusLabel(mon),
+                    gender = PartySlotModel.gender(mon.pid, species.genderRatio),
+                    shiny = mon.isShiny,
+                    isEgg = mon.isEgg,
+                    selected = index == selectedIdx,
+                    isFallenNuzlocke = monKey.isNotEmpty() && monKey in fallenKeys,
+                    isActiveLead = index == activeLeadIdx,
                 )
-                // Null (egg, unverified ROM, no table, corrupt data, still loading) draws the Poké Ball.
-                val icon = if (knownSpecies != null && !mon.isEgg) {
+                slot.bind(slotState)
+                // Null (egg, fainted, unverified ROM, no table, corrupt data, still loading) draws the Poké Ball.
+                val icon = if (knownSpecies != null && PartySlotModel.mayShowIcon(slotState)) {
                     viewModel.runtimeIconCache.get(
                         romSha256 = romSha,
                         speciesId = mon.species,

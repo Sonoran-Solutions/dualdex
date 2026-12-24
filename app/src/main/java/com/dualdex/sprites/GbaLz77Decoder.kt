@@ -10,6 +10,9 @@ object GbaLz77Decoder {
     const val MAGIC_LZ77: Int = 0x10
     const val DEFAULT_MAX_OUTPUT_BYTES: Int = 65536
 
+    /** A decoded stream: its output and how many input bytes, header included, it occupied. */
+    class Decompressed(val bytes: ByteArray, val consumedInputBytes: Int)
+
     /** Output size declared by the header at [offset], or `null` if the header or size is invalid. */
     fun decompressedSize(
         rom: ByteArray,
@@ -25,6 +28,13 @@ object GbaLz77Decoder {
         return size.takeIf { it in 1..maxOutputBytes }
     }
 
+    /** The output of [decompressMeasured] alone. */
+    fun decompress(
+        rom: ByteArray,
+        offset: Int = 0,
+        maxOutputBytes: Int = DEFAULT_MAX_OUTPUT_BYTES
+    ): ByteArray? = decompressMeasured(rom, offset, maxOutputBytes)?.bytes
+
     /**
      * Decompresses a GBA LZ77 (`0x10`) stream starting at [offset] in [rom].
      *
@@ -32,11 +42,11 @@ object GbaLz77Decoder {
      * little-endian uncompressed length is `0` or exceeds [maxOutputBytes], any read overruns
      * [rom], or any back-reference has `disp > outPos` or writes past the declared output size.
      */
-    fun decompress(
+    fun decompressMeasured(
         rom: ByteArray,
         offset: Int = 0,
         maxOutputBytes: Int = DEFAULT_MAX_OUTPUT_BYTES
-    ): ByteArray? {
+    ): Decompressed? {
         val uncompressedSize = decompressedSize(rom, offset, maxOutputBytes) ?: return null
 
         val out = ByteArray(uncompressedSize)
@@ -67,6 +77,6 @@ object GbaLz77Decoder {
                 }
             }
         }
-        return out
+        return Decompressed(out, inPos - offset)
     }
 }

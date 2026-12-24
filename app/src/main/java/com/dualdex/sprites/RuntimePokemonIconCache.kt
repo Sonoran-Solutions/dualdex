@@ -2,7 +2,6 @@ package com.dualdex.sprites
 
 import com.dualdex.pokemon.DecodedIcon
 import com.dualdex.pokemon.RomIconTableSpec
-import java.io.File
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -15,9 +14,9 @@ import kotlinx.coroutines.launch
  * Party icons extracted from the player's own ROM, held in memory only.
  *
  * [get] never blocks on I/O: a miss returns null (the caller draws its procedural Poké Ball),
- * loads in the background, and bumps [revision] once the icon is ready. Only the few hundred bytes
- * an icon needs are read from the ROM file, and nothing is ever written. Binding another ROM,
- * [purge], and [clear] drop every icon and discard decodes still in flight.
+ * loads in the background, and bumps [revision] once the icon is ready. Icons are read only through
+ * the bound [VerifiedRomFile], a few chunks at a time, and nothing is ever written. Binding another
+ * ROM, [purge], and [clear] drop every icon and discard decodes still in flight.
  */
 class RuntimePokemonIconCache(
     private val scope: CoroutineScope,
@@ -30,13 +29,7 @@ class RuntimePokemonIconCache(
 
     private data class Key(val romSha256: String, val speciesId: Int, val formId: Int, val frame: Int)
 
-    private class Binding(val romSha256: String, val romFile: File, val spec: RomIconTableSpec) {
-        val length = romFile.length()
-        val lastModified = romFile.lastModified()
-
-        /** The ROM was hashed before binding; refuse the file if it changed since. */
-        fun isUnchanged() = romFile.length() == length && romFile.lastModified() == lastModified
-    }
+    private class Binding(val rom: VerifiedRomFile, val spec: RomIconTableSpec)
 
     private val lock = Any()
     private var binding: Binding? = null
@@ -53,20 +46,18 @@ class RuntimePokemonIconCache(
     /** Changes whenever a repaint could show something different. */
     val revision: StateFlow<Long> = _revision.asStateFlow()
 
-    /** Starts a ROM session. A null [spec] or [romFile] binds nothing, so every icon is procedural. */
-    fun bind(romSha256: String, romFile: File?, spec: RomIconTableSpec?) {
-        val next = if (romFile != null && spec != null) Binding(romSha256.lowercase(), romFile, spec) else null
+    /** Starts a ROM session. The cache owns [rom] from here on and closes it when the session ends. */
+    fun bind(rom: VerifiedRomFile, spec: RomIconTableSpec) = replaceBinding(Binding(rom, spec))
+
+    /** Ends the ROM session and closes its file. Until the next [bind] every icon is procedural. */
+    fun clear() = replaceBinding(null)
+
+    private fun replaceBinding(next: Binding?) {
         synchronized(lock) {
+            val previous = binding
             binding = next
             purge()
-        }
-    }
-
-    /** Ends the ROM session. */
-    fun clear() {
-        synchronized(lock) {
-            binding = null
-            purge()
+            if (previous?.rom !== next?.rom) previous?.rom?.close()
         }
     }
 
@@ -92,8 +83,8 @@ class RuntimePokemonIconCache(
         val startedGeneration: Long
         synchronized(lock) {
             source = binding ?: return null
-            if (!source.romSha256.equals(romSha256, ignoreCase = true)) return null
-            key = Key(source.romSha256, speciesId, formId, 0)
+            if (!source.rom.sha256.equals(romSha256, ignoreCase = true)) return null
+            key = Key(source.rom.sha256, speciesId, formId, 0)
             val cached = (0 until source.spec.frameCount).map { frames[key.copy(frame = it)] }
             if (cached.any { it != null && it.isEmpty() }) return null
             val complete = cached.filterNotNull()
@@ -102,13 +93,7 @@ class RuntimePokemonIconCache(
             startedGeneration = generation
         }
         scope.launch(dispatcher) {
-            val icon = if (source.isUnchanged()) {
-                GbaRomPointerTable.withFile(source.romFile) {
-                    GbaRomIconExtractor.extract(it, speciesId, source.spec, formId)
-                }
-            } else {
-                null
-            }
+            val icon = GbaRomIconExtractor.extract(source.rom.table, speciesId, source.spec, formId)
             synchronized(lock) {
                 if (generation != startedGeneration) return@launch
                 loading.remove(key)

@@ -4,6 +4,10 @@ import com.dualdex.community.CommunityManifestFixtures.builtIns
 import com.dualdex.community.CommunityManifestFixtures.bytes
 import com.dualdex.community.CommunityManifestFixtures.codes
 import com.dualdex.community.CommunityManifestFixtures.manifest
+import com.dualdex.companion.ui.ManifestToggleControl
+import com.dualdex.companion.ui.toggleManifest
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -19,6 +23,7 @@ import java.io.File
 import java.io.FileNotFoundException
 import java.io.InputStream
 import java.nio.file.Files
+import java.nio.file.Path
 
 class CommunityManifestStoreTest {
 
@@ -161,17 +166,124 @@ class CommunityManifestStoreTest {
         assertArrayEquals(original, outside.readBytes())
     }
 
+    /** No fixed side-file name is ever opened, so a link planted at one is neither followed nor truncated. */
     @Test
-    fun symlinkedTempOrBackupFileIsNeverWrittenThrough() {
+    fun plantedSideFileLinksAreNeverWrittenThrough() {
         folder.mkdirs()
         val victim = File(filesDir, "battery.sav").apply { writeText("save") }
-        for (suffix in listOf(".tmp", ".bak")) {
-            val link = File(folder, "starlight-saga.json$suffix").toPath()
-            Files.createSymbolicLink(link, victim.toPath())
-            assertEquals(suffix, listOf("UNSAFE_STORAGE"), codes(registry().import(bytes())))
+        val suffixes = listOf(".tmp", ".bak", ".bak.mtime", ".bak.mtime.tmp", ".no_autoload", ".no_autoload.tmp")
+        for (plant in listOf<(Path) -> Unit>({ Files.createSymbolicLink(it, victim.toPath()) }, { Files.createLink(it, victim.toPath()) })) {
+            for (suffix in suffixes) plant(File(folder, "starlight-saga.json$suffix").toPath())
+            val registry = registry()
+            assertEquals(emptyList<String>(), codes(registry.import(bytes())))
+            assertNull(registry.setEnabled("starlight-saga", false))
+            assertNull(registry.setEnabled("starlight-saga", true))
             assertEquals("save", victim.readText())
-            Files.delete(link)
+            assertEquals(listOf("starlight-saga"), registry().ids())
+            assertNull(registry.remove("starlight-saga"))
+            assertEquals("save", victim.readText())
+            for (suffix in suffixes) Files.delete(File(folder, "starlight-saga.json$suffix").toPath())
+            assertEquals(emptyList<String>(), folder.list()!!.toList())
         }
+    }
+
+    @Test
+    fun hardLinkedEntryIsNotReplacedOrTruncated() {
+        registry().import(bytes())
+        val entry = File(folder, "starlight-saga.json")
+        val other = File(filesDir, "other-name.json")
+        Files.createLink(other.toPath(), entry.toPath())
+        val original = other.readBytes()
+        assertEquals("UNSAFE_STORAGE", registry().setEnabled("starlight-saga", false)?.code)
+        assertArrayEquals(original, other.readBytes())
+        assertEquals(listOf("starlight-saga.json"), folder.list()!!.toList())
+    }
+
+    /** Swaps made after the first checks and before the new file is published. */
+    @Test
+    fun replacementDuringAWriteIsCaughtBeforePublishing() {
+        val victim = File(filesDir, "battery.sav").apply { writeText("save") }
+        val outside = temp.newFolder("outside")
+        val entry = File(folder, "starlight-saga.json")
+        val moved = File(filesDir, "moved")
+        fun swap(name: String, action: () -> Unit) = name to action
+        val swaps = listOf(
+            swap("entry symlink") { Files.createSymbolicLink(entry.toPath(), victim.toPath()) },
+            swap("entry hard link") { Files.createLink(entry.toPath(), victim.toPath()) },
+            swap("entry directory") { assertTrue(entry.mkdir()) },
+            swap("temp hard link") { Files.createLink(File(filesDir, "leak").toPath(), folder.listFiles()!!.single().toPath()) },
+            swap("folder symlink") {
+                assertTrue(folder.renameTo(moved))
+                Files.createSymbolicLink(folder.toPath(), outside.toPath())
+            }
+        )
+        for ((name, action) in swaps) {
+            val store = CommunityManifestStore(filesDir, beforePublish = action)
+            val error = runCatching { store.add(manifest()) }.exceptionOrNull() as? CommunityManifestStoreException
+            assertEquals(name, "UNSAFE_STORAGE", error?.code)
+            assertEquals(name, "save", victim.readText())
+            assertEquals(name, 0, outside.list()!!.size)
+            Files.deleteIfExists(entry.toPath())
+            Files.deleteIfExists(File(filesDir, "leak").toPath())
+        }
+    }
+
+    @Test
+    fun concurrentTogglesAlwaysLeaveOneValidFile() {
+        registry().import(bytes())
+        val failures = java.util.concurrent.ConcurrentLinkedQueue<String>()
+        val registry = registry()
+        (0 until 4).map { t ->
+            kotlin.concurrent.thread {
+                repeat(25) { i -> registry.setEnabled("starlight-saga", (t + i) % 2 == 0)?.let { failures += it.code } }
+            }
+        }.forEach { it.join() }
+        assertEquals(emptyList<String>(), failures.toList())
+        assertEquals(listOf("starlight-saga.json"), folder.list()!!.toList())
+        assertEquals(registry.isEnabled("starlight-saga"), registry().isEnabled("starlight-saga"))
+    }
+
+    @Test
+    fun abandonedTempFilesAreRemovedByTheNextWrite() {
+        val died = CommunityManifestStore(filesDir, beforePublish = { throw IllegalStateException("killed") })
+        folder.mkdirs()
+        File(folder, "${java.util.UUID.randomUUID()}.manifest.tmp").writeText("partial")
+        assertTrue(runCatching { died.add(manifest()) }.isFailure)
+        assertEquals(emptyList<String>(), folder.list()!!.toList())
+    }
+
+    // ---- Settings toggle ----------------------------------------------------------------------
+
+    private class FakeToggle(var on: Boolean) : ManifestToggleControl {
+        val enabledCalls = mutableListOf<Boolean>()
+        override fun setEnabled(enabled: Boolean) { enabledCalls += enabled }
+        override fun showOn(on: Boolean) { this.on = on }
+    }
+
+    @Test
+    fun failedDisableRestoresTheControlToOn() = runBlocking {
+        registry().import(bytes())
+        val registry = CommunityManifestRegistry(
+            CommunityManifestStore(filesDir, beforePublish = { throw java.io.IOException("disk full") }), builtIns
+        )
+        val before = registry.state.value
+        val control = FakeToggle(on = false) // The tap already moved it.
+        val error = toggleManifest(registry, "starlight-saga", on = false, control = control, io = Dispatchers.Unconfined)
+        assertEquals("WRITE_FAILED", error?.code)
+        assertEquals("an equal state is not emitted again, so rendering cannot fix the control", before, registry.state.value)
+        assertTrue(control.on)
+        assertEquals(listOf(false, true), control.enabledCalls)
+        assertTrue(registry().isEnabled("starlight-saga"))
+    }
+
+    @Test
+    fun successfulToggleShowsTheStoredState() = runBlocking {
+        val registry = registry().also { it.import(bytes()) }
+        val control = FakeToggle(on = false)
+        assertNull(toggleManifest(registry, "starlight-saga", on = false, control = control, io = Dispatchers.Unconfined))
+        assertFalse(control.on)
+        assertFalse(registry().isEnabled("starlight-saga"))
+        assertEquals(listOf(false, true), control.enabledCalls)
     }
 
     @Test

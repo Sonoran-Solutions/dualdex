@@ -99,7 +99,8 @@ class RomScanCache(private val file: File, profiles: List<RomHackProfile>) {
                 .joinToString("") { "%02x".format(it) }
         }
 
-        const val FORMAT_VERSION = 1
+        // 2: bundled GBA profiles no longer match GB, GBC or NDS files.
+        const val FORMAT_VERSION = 2
         const val MAX_DEPTH = 3
         fun isRomName(name: String): Boolean = SystemDescriptor.isSupportedRomFilename(name)
     }

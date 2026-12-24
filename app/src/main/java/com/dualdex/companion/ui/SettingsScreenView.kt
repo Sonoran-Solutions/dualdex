@@ -31,6 +31,7 @@ import com.dualdex.emulator.CoreLocator
 import com.dualdex.emulator.CoreProvenance
 import com.dualdex.emulator.SaveStateManager
 import com.dualdex.emulator.ShaderFilter
+import com.dualdex.emulator.SmartFastForward
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -280,7 +281,7 @@ class SettingsScreenView(
                 interactiveBattleControls = BattleInteractionPolicy.isInteractiveVerified(profile, trust) &&
                     viewModel.isInteractiveBattleControlsEnabled.value,
                 battleAutoOpen = viewModel.isBattleAutoOpenEnabled.value,
-                smartFastForward = settingsManager.isSmartFastForwardEnabled,
+                smartFastForward = settingsManager.isSmartFastForwardEnabled && SmartFastForward.mayScanMemory(trust),
                 moveTileDamage = viewModel.isMoveTileDamageShown.value,
                 moveTileEffectiveness = viewModel.isMoveTileEffectivenessShown.value
             ),

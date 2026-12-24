@@ -13,6 +13,7 @@ A ROM matched by a community manifest always has the status `COMMUNITY_UNVERIFIE
 | Emulation, saves and states | Yes | Yes |
 | Level caps, notes and links in **Docs** | Yes | Profile-specific |
 | Live party, map or battle reads | **Never** | When proven for that exact ROM |
+| Smart Fast-Forward menu detection | No (it scans memory) | Yes |
 | Damage numbers | No | Within the profile's proven scope |
 
 - **The ceiling is enforced twice.** The schema has no field for trust, and `RuntimeRomTrust` separately refuses live memory for any community profile, whatever its other values are.
@@ -60,7 +61,7 @@ Unknown fields are rejected. Leave optional fields out instead of using `null` o
 |---|---|---|
 | `schemaVersion` | Yes | `1` |
 | `manifestId` | Yes | 2–48 characters of `a-z 0-9 _ -`, starting with a letter or digit. Built-in ids and anything starting with `vanilla` are reserved. |
-| `displayName` | Yes | Up to 64 characters, different from every built-in profile name |
+| `displayName` | Yes | Up to 64 characters. It must not match or imitate a built-in profile name, including with look-alike letters. |
 | `author` | Yes | Up to 64 characters |
 | `version` | Yes | Up to 32 characters of `A-Z a-z 0-9 . _ + -` |
 | `description` | Yes | Up to 500 characters |
@@ -73,12 +74,12 @@ Unknown fields are rejected. Leave optional fields out instead of using `null` o
 | `capabilities.notes` | No | Up to 2000 characters on one line |
 | `capabilities.guideLinks` | No | Up to 16 `{label, url}` entries with `https://` addresses |
 
-Text cannot contain control characters, line breaks, or invisible and direction-changing characters. Web addresses need a domain name and cannot contain a user name, port or spaces. The file must be strict UTF-8 JSON of at most 256 KiB, nested at most 16 levels, with no comments or repeated keys.
+Text may use Latin, Greek, Cyrillic, Hebrew, Arabic, Devanagari, Thai, Japanese, Korean and Chinese characters, common punctuation and emoji. Everything else is rejected, including control characters, line breaks, and invisible, joining and direction-changing characters. The exact ranges are listed in both validators, so the result does not depend on a Unicode version. That also rules out the hidden variation selector some keyboards add after symbols such as ❤. Web addresses need a domain name and cannot contain a user name, port or spaces. The file must be strict UTF-8 JSON of at most 256 KiB, nested at most 16 levels, with no comments or repeated keys.
 
 ### Detection
 
 - **`sha256`** (up to 16) is the most reliable rule: the lowercase SHA-256 of the exact ROM. Hashes owned by a built-in profile are rejected.
-- **`headerKeywords`** (up to 8) match the file name and, on GBA, the ROM header title. Each needs 4–32 characters and must be specific to the hack. Game codes, official game names and built-in profile names are rejected.
+- **`headerKeywords`** (up to 8) match the original file name, without its extension, and, on GBA, the ROM header title. Renaming a game in the library does not change the match. Each needs 4–32 characters and must be specific to the hack. Game codes, built-in profile names, and anything made only of official game names, regions, languages, revisions or file formats (`Pokemon USA`, `Rev 1`, `USA.gba`) are rejected.
 - **`romCode`** (GBA only) narrows the keyword match to one game code. Used alone it must be a code of your own: retail codes such as `BPEE` or `BPRE` are shared by every hack of that game, so they also need a `sha256` or a keyword.
 
 ## Check a manifest before publishing
@@ -101,4 +102,4 @@ It applies the same rules as the app and prints each problem with its error code
 
 ## Maintaining the validators
 
-`CommunityManifestValidator.kt` and `validate_community_manifest.py` implement the same rules. Both are tested against [`manifest_vectors.json`](../app/src/test/resources/community/manifest_vectors.json), so add a vector with every rule change.
+`CommunityManifestValidator.kt` (with `CommunityTextPolicy.kt`) and `validate_community_manifest.py` implement the same rules. Both are tested against [`manifest_vectors.json`](../app/src/test/resources/community/manifest_vectors.json), so add a vector with every rule change. The character, look-alike and generic-word tables in `CommunityTextPolicy.kt` have identical copies in the Python script, and its tests compare them.

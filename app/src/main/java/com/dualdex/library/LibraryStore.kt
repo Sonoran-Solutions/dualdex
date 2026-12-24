@@ -137,7 +137,8 @@ internal class PatchRefreshTracker(initialHandledSavedKey: Any? = null) {
         triggerScan: (currentFolderUri: String?) -> Unit
     ): Boolean = when (status) {
         is PatchFlow.Status.Patching -> onPatching()
-        is PatchFlow.Status.Saved -> onSaved(status, currentFolderUri, triggerScan)
+        // The id, not the status: a compatibility refresh of the same save needs no new scan.
+        is PatchFlow.Status.Saved -> onSaved(status.saveId, currentFolderUri, triggerScan)
         PatchFlow.Status.Idle, is PatchFlow.Status.Failed -> false
     }
 

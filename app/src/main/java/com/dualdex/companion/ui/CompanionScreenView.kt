@@ -37,7 +37,6 @@ import com.dualdex.emulator.ShaderFilter
 import com.dualdex.retroachievements.RaSessionState
 import com.dualdex.retroachievements.RetroAchievementsService
 import com.dualdex.romhack.RomCompatibilityMessages
-import com.dualdex.romhack.RomHackProfile
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -95,6 +94,8 @@ class CompanionScreenView(
     private var headerTargets: List<Pair<View, Rect>> = emptyList()
     internal val sheetHeader: View get() = contextBar
     private val profileLabel: TextView
+    /** Community disclosure: no weight and no ellipsis, unlike [profileLabel]. */
+    private val trustBadge: TextView
     private val liveIndicator: TextView
     private val battleIndicator: TextView
     private var layoutPresetBtn: TextView? = null
@@ -244,6 +245,17 @@ class CompanionScreenView(
             maxLines = 1
             layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
         }
+        trustBadge = DualDexComponents.microLabel(context, "", DualDexTheme.Color.warning).apply {
+            textSize = DualDexTheme.Type.compact
+            letterSpacing = 0f
+            // Wraps to a second line instead of being cut on a very narrow rail or at large text sizes.
+            isSingleLine = false
+            maxLines = 2
+            ellipsize = null
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            contentDescription = "Unverified community profile. ${RomCompatibilityMessages.COMMUNITY_UNVERIFIED_DETAIL}"
+            visibility = View.GONE
+        }
         // Text plus colour, so trust is never communicated by colour alone.
         liveIndicator = DualDexComponents.microLabel(context, "● LIVE", DualDexTheme.Color.success).apply {
             textSize = DualDexTheme.Type.compact
@@ -285,6 +297,10 @@ class CompanionScreenView(
             }
         )
 
+        // Before the title and the optional actions, so it is measured, and read out, first.
+        contextBar.addView(trustBadge, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+            marginEnd = context.dp(DualDexTheme.Spacing.compact)
+        })
         contextBar.addView(profileLabel)
         contextBar.addView(liveIndicator, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
             marginStart = context.dp(DualDexTheme.Spacing.compact)
@@ -759,27 +775,15 @@ class CompanionScreenView(
         val inBattle = viewModel.isInBattle.value
         val trust = viewModel.runtimeRomTrust.value
         if (identity != null) {
-            val displayName = identity.displayName.trim().ifBlank { "Game" }
-            val profile = viewModel.activeProfile.value
-            val profileName = RomCompatibilityMessages.profileLabel(profile, trust.status).trim()
-            val baseLabel = if (
-                profileName.isNotBlank() &&
-                !ContextLabelFormatter.namesDescribeSameGame(displayName, profileName)
-            ) {
-                "$displayName · $profileName"
-            } else {
-                displayName
-            }
-            profileLabel.text = if (trust.hasActiveRom && !trust.isVerified && profile.id != RomHackProfile.UNSUPPORTED.id) {
-                "$baseLabel [${RomCompatibilityMessages.badge(trust.status)}]"
-            } else {
-                baseLabel
-            }
-            profileLabel.visibility = View.VISIBLE
+            val labels = ContextLabelFormatter.contextStrip(identity.displayName, viewModel.activeProfile.value, trust)
+            profileLabel.text = labels.title
+            trustBadge.text = labels.pinnedTrustBadge.orEmpty()
         } else {
             profileLabel.text = ""
-            profileLabel.visibility = View.VISIBLE
+            trustBadge.text = ""
         }
+        profileLabel.visibility = View.VISIBLE
+        trustBadge.visibility = if (trustBadge.text.isEmpty()) View.GONE else View.VISIBLE
         liveIndicator.visibility = if (identity != null && trust.hasActiveRom && trust.isVerified) View.VISIBLE else View.GONE
         battleIndicator.visibility = if (inBattle) View.VISIBLE else View.GONE
         contextBar.visibility = View.VISIBLE

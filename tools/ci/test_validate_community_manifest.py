@@ -6,6 +6,7 @@ import json
 import re
 import sys
 import tempfile
+import unicodedata
 import unittest
 from pathlib import Path
 
@@ -15,6 +16,7 @@ import validate_community_manifest as vcm
 ROOT = Path(__file__).resolve().parents[2]
 VECTORS = json.loads((ROOT / "app/src/test/resources/community/manifest_vectors.json").read_text(encoding="utf-8"))
 KOTLIN = (ROOT / "app/src/main/java/com/dualdex/community/CommunityManifestValidator.kt").read_text(encoding="utf-8")
+KOTLIN_TEXT = (ROOT / "app/src/main/java/com/dualdex/community/CommunityTextPolicy.kt").read_text(encoding="utf-8")
 
 
 def case_bytes(case):
@@ -105,6 +107,23 @@ class ValidateCommunityManifestTest(unittest.TestCase):
         docs = (ROOT / "docs/COMMUNITY_MANIFESTS.md").read_text(encoding="utf-8")
         example = re.search(r"```json\n(.*?)```", docs, re.S).group(1)
         self.assertEqual(self.codes(example.encode("utf-8")), [])
+
+    def test_text_tables_match_the_app(self):
+        for name in ("ALLOWED_TEXT", "COMBINING_MARKS", "CONFUSABLES", "GENERIC_WORDS"):
+            with self.subTest(name):
+                app = re.search(rf'const val {name} = """(.*?)"""', KOTLIN_TEXT, re.S).group(1)
+                self.assertGreater(len(app.split()), 10)
+                self.assertEqual(getattr(vcm, name).split(), app.split())
+
+    def test_accepted_text_has_no_invisible_or_unassigned_characters(self):
+        """The fixed table is checked against this Python's Unicode data, which only ever grows."""
+        for code_point in (cp for r in vcm._ALLOWED for cp in r if cp != 0x20):
+            category = unicodedata.category(chr(code_point))
+            self.assertNotIn(category[0], "CZ", hex(code_point))
+            is_mark = any(code_point in r for r in vcm._MARKS)
+            self.assertEqual(is_mark, category[0] == "M", hex(code_point))
+        for filler in (0x034F, 0x115F, 0x1160, 0x3164, 0xFFA0, *range(0xFE00, 0xFE10)):
+            self.assertFalse(vcm._is_allowed(chr(filler)), hex(filler))
 
     def test_error_codes_match_the_app(self):
         app = set(re.findall(r'"([A-Z0-9]+(?:_[A-Z0-9]+)+|OVERSIZED)"', KOTLIN))

@@ -146,6 +146,9 @@ object RomCompatibilityMessages {
 
     const val COMMUNITY_UNVERIFIED_BADGE: String = "Community · Manual companion only"
 
+    /** Pinned in the context strip, where [COMMUNITY_UNVERIFIED_BADGE] would not fit. */
+    const val COMMUNITY_UNVERIFIED_STRIP_BADGE: String = "UNVERIFIED · COMMUNITY"
+
     const val UNSUPPORTED_BADGE: String = "Unsupported ROM"
 
     const val RECOGNIZED_UNVERIFIED_DETAIL: String =

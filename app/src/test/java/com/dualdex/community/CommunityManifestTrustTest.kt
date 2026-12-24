@@ -1,5 +1,6 @@
 package com.dualdex.community
 
+import android.net.FakeUri
 import com.dualdex.CompanionCapabilitiesSummary
 import com.dualdex.DiagnosticsFormatter
 import com.dualdex.DiagnosticsSnapshot
@@ -9,9 +10,14 @@ import com.dualdex.community.CommunityManifestFixtures.builtIns
 import com.dualdex.community.CommunityManifestFixtures.manifest
 import com.dualdex.companion.CompanionViewModel
 import com.dualdex.companion.ui.CommunityManifestsPresenter
+import com.dualdex.companion.ui.ContextLabelFormatter
+import com.dualdex.companion.ui.ContextStripLabels
 import com.dualdex.companion.ui.OfflineGuideContent
 import com.dualdex.emulator.RomIdentity
 import com.dualdex.emulator.RomSessionManager
+import com.dualdex.library.LibraryScanner
+import com.dualdex.library.PatchFlow
+import com.dualdex.library.PatchRefreshTracker
 import com.dualdex.library.RomScanCache
 import com.dualdex.romhack.ProfileMatchMethod
 import com.dualdex.romhack.RomCompatibility
@@ -196,6 +202,132 @@ class CommunityManifestTrustTest {
         assertEquals(RomCompatibilityStatus.UNSUPPORTED, session(otherSha, "Other.gbc").first.status)
     }
 
+    // ---- One result for library, patching and sessions ----------------------------------------
+
+    private val keywordOnly = manifest(listOf("detection", mapOf("headerKeywords" to listOf("Starlight Saga")))).toProfile()
+
+    /** What each caller makes of the same ROM file: library scan, patch output, and game session. */
+    private fun everywhere(
+        rom: ByteArray, name: String, profiles: List<RomHackProfile>, preferredTitle: String? = null
+    ): Map<String, RomCompatibility> {
+        val hash = java.security.MessageDigest.getInstance("SHA-256").digest(rom).joinToString("") { "%02x".format(it) }
+        val system = requireNotNull(SystemDescriptor.fromFilename(name))
+        val dir = temp.newFolder()
+        java.io.File(dir, name).writeBytes(rom)
+        val scanned = LibraryScanner.scanPrivateRomDirectory(dir, RomScanCache(java.io.File(temp.root, "cache-${dir.name}.json"), profiles), profiles).single()
+        val cached = java.io.File(temp.newFolder(), "$hash.${system.canonicalExtension}").apply { writeBytes(rom) }
+        val patched = PatchFlow.PatchedRom(rom, hash, name.substringBeforeLast('.'), system.canonicalExtension).detect(profiles)
+        val session = RomSessionManager.detectSessionCompatibility(cached, system, hash, profiles, preferredTitle, name).first
+        assertEquals("library $name", patched.status, scanned.status)
+        assertEquals("library $name", patched.detectedProfile?.name.orEmpty(), scanned.profileName)
+        return mapOf("patch" to patched, "session" to session)
+    }
+
+    @Test
+    fun gbcRomsAreDetectedAlikeEverywhereAndNeverByGbaHeuristics() {
+        // FireRed-looking bytes at the GBA header offsets must mean nothing in a GBC ROM.
+        val rom = header("POKEMON FIRE", "BPRE").copyOf(4096)
+        val hash = java.security.MessageDigest.getInstance("SHA-256").digest(rom).joinToString("") { "%02x".format(it) }
+        val byName = manifest(listOf("console", "gbc"), listOf("detection", mapOf("headerKeywords" to listOf("Starlight Saga")))).toProfile()
+        val byHash = manifest(listOf("console", "gbc"), listOf("detection", mapOf("sha256" to listOf(hash)))).toProfile()
+
+        for ((where, result) in everywhere(rom, "Pokemon Unbound Starlight Saga.gbc", builtIns + byName)) {
+            assertEquals(where, "community:starlight-saga", result.profile.id)
+            assertEquals(where, ProfileMatchMethod.FILENAME_KEYWORD, result.matchMethod)
+            assertManualOnly(result)
+        }
+        for ((where, result) in everywhere(rom, "Anything.gbc", builtIns + byHash)) {
+            assertEquals(where, ProfileMatchMethod.EXACT_SHA256, result.matchMethod)
+            assertManualOnly(result)
+        }
+        for ((where, result) in everywhere(rom, "Pokemon Unbound FireRed.gbc", builtIns + byName)) {
+            assertEquals(where, RomCompatibilityStatus.UNSUPPORTED, result.status)
+        }
+        // Control: as a GBA ROM the bundled name match keeps precedence.
+        for ((where, result) in everywhere(rom, "Pokemon Unbound Starlight Saga.gba", builtIns + keywordOnly, "Pokemon Unbound Starlight Saga")) {
+            assertEquals(where, "unbound", result.profile.id)
+        }
+    }
+
+    @Test
+    fun directOpenAndRenamedEntriesMatchTheOriginalFileName() {
+        val rom = header("SOMETHING", "BPEE").copyOf(4096)
+        // Direct open has no title; a library entry may have been renamed to anything, even a built-in name.
+        for (title in listOf(null, "Starlight Saga", "My favourite", "Pokemon Unbound")) {
+            for ((where, result) in everywhere(rom, "Starlight Saga.gba", builtIns + keywordOnly, title)) {
+                assertEquals("$where titled $title", "community:starlight-saga", result.profile.id)
+                assertManualOnly(result)
+            }
+        }
+        // A title is not evidence: renaming another ROM does not attach the profile.
+        for ((where, result) in everywhere(rom, "Other.gba", builtIns + keywordOnly, "Starlight Saga")) {
+            assertFalse(where, result.profile.isCommunityManifest)
+        }
+    }
+
+    @Test
+    fun sessionReadsTheFileNameFromUrisAndKeepsItsTitle() {
+        val rom = temp.newFile("${"0".repeat(64)}.gba").apply { writeBytes(header("SOMETHING", "ZZZZ")) }
+        fun session(source: String?, title: String? = null, profiles: List<RomHackProfile> = builtIns + keywordOnly) =
+            RomSessionManager.detectSessionCompatibility(rom, SystemDescriptor.forSystem(SystemId.GBA), "", profiles, title, source)
+        for (source in listOf(
+            "Starlight Saga.gba", "content://prov/document/primary%3AROMs%2FStarlight%20Saga.gba",
+            "file:///sdcard/ROMs/Starlight%20Saga.gba", "/sdcard/ROMs/Starlight Saga.gba"
+        )) {
+            assertTrue(source, session(source).first.profile.isCommunityManifest)
+            // Without a title, the session title (and legacy save key) is what it was without the manifest.
+            assertEquals(source, session(source, profiles = builtIns).second, session(source).second)
+        }
+        // Folder names are not the file name.
+        assertFalse(session("/sdcard/Starlight Saga/Other.gba").first.profile.isCommunityManifest)
+        // An opaque document names nothing, so only then the title is used.
+        assertFalse(session("content://prov/document/msf%3A12").first.profile.isCommunityManifest)
+        assertTrue(session("content://prov/document/msf%3A12", "Starlight Saga").first.profile.isCommunityManifest)
+    }
+
+    @Test
+    fun romExtensionsAreNotPartOfTheMatchedName() {
+        for ((name, stem) in mapOf(
+            "Example (USA).gba" to "Example (USA)", "a.GBA.zip" to "a", "Saga v1.4.gba" to "Saga v1.4",
+            "Saga v1.4" to "Saga v1.4", ".gba" to ".gba", "x.7z" to "x", "" to ""
+        )) assertEquals(stem, RomHackDetector.romNameStem(name))
+        // Even a manifest that skipped validation cannot match through the extension.
+        val unchecked = keywordOnly.copy(headerTitles = listOf("USAgba"))
+        assertFalse(detect(community = unchecked, fileName = "Example (USA).gba").profile.isCommunityManifest)
+        val withExtension = keywordOnly.copy(headerTitles = listOf("Starlight Saga.gba"))
+        assertTrue(detect(community = withExtension, fileName = "Starlight Saga.gba").profile.isCommunityManifest)
+    }
+
+    @Test
+    fun savedPatchFollowsManifestChanges() {
+        val rom = header("SOMETHING", "ZZZZ")
+        val registry = CommunityManifestRegistry(CommunityManifestStore(temp.newFolder("files")), builtIns)
+        registry.importFrom { CommunityManifestFixtures.bytes(listOf("detection", mapOf("headerKeywords" to listOf("Starlight Saga")))).inputStream() }
+        fun current() = builtIns + registry.enabledProfiles()
+        val patched = PatchFlow.PatchedRom(rom, otherSha, "Starlight Saga", "gba")
+        var status: PatchFlow.Status = PatchFlow.Status.Saved(
+            FakeUri("file:///x/Starlight.gba"), "Starlight Saga.gba", null, patched.detect(current()), 7L, patched
+        )
+        val scans = mutableListOf<String?>()
+        val tracker = PatchRefreshTracker()
+        fun refresh(): RomCompatibility {
+            status = PatchFlow.refreshed(status, current())
+            tracker.onPatchStatus(status, { null }) { scans += it }
+            return (status as PatchFlow.Status.Saved).compatibility
+        }
+        assertEquals("community:starlight-saga", refresh().profile.id)
+
+        assertNull(registry.setEnabled("starlight-saga", false))
+        assertEquals(RomCompatibilityStatus.UNSUPPORTED, refresh().status)
+        assertNull(refresh().detectedProfile)
+        assertNull(registry.setEnabled("starlight-saga", true))
+        assertEquals("community:starlight-saga", refresh().profile.id)
+        assertNull(registry.remove("starlight-saga"))
+        assertFalse(refresh().profile.isCommunityManifest)
+        assertEquals("the same save is scanned once", 1, scans.size)
+        assertEquals(PatchFlow.Status.Idle, PatchFlow.refreshed(PatchFlow.Status.Idle, current()))
+    }
+
     // ---- Saves, library and disclosure --------------------------------------------------------
 
     /** The title feeds the legacy save key, so installing a manifest must not change it. */
@@ -242,6 +374,25 @@ class CommunityManifestTrustTest {
         assertTrue(text, text.contains("COMMUNITY_UNVERIFIED (exactRuntimeVerified=false)"))
         assertFalse(text, text.contains("Saga") || text.contains("/storage") || text.contains("author"))
         assertTrue(report("community:../evil").contains("- **Profile:** community manifest [redacted]"))
+    }
+
+    @Test
+    fun contextStripPinsTheDisclosureOutsideTheAuthorsText() {
+        val name = "Verified by DualDex official live companion data for this game"
+        val claimed = manifest(listOf("displayName", name)).toProfile()
+        val trust = RuntimeRomTrust.from(detect(community = claimed, sha256 = sha), sha)
+        val labels = ContextLabelFormatter.contextStrip("My game", claimed, trust)
+        assertEquals("UNVERIFIED · COMMUNITY", labels.pinnedTrustBadge)
+        assertEquals("My game · $name", labels.title)
+        // It stays even when the names match and the title collapses to one of them.
+        assertEquals("UNVERIFIED · COMMUNITY", ContextLabelFormatter.contextStrip(name, claimed, trust).pinnedTrustBadge)
+
+        // Other statuses keep their single label.
+        val builtIn = builtIns.first { it.id == "unbound" }
+        val recognized = RuntimeRomTrust(status = RomCompatibilityStatus.RECOGNIZED_UNVERIFIED, activeRomSha256 = sha)
+        assertEquals(ContextStripLabels("Pokemon Unbound [Unverified version]", null),
+            ContextLabelFormatter.contextStrip("Pokemon Unbound", builtIn, recognized))
+        assertNull(ContextLabelFormatter.contextStrip("x", claimed, RuntimeRomTrust()).pinnedTrustBadge)
     }
 
     @Test

@@ -1,11 +1,14 @@
 package com.dualdex.community
 
+import com.dualdex.community.CommunityTextPolicy.skeleton
+import com.dualdex.community.CommunityTextPolicy.squash
+import com.dualdex.romhack.RomHackDetector
 import com.dualdex.romhack.RomHackProfile
 import com.dualdex.system.SystemId
+import java.math.BigInteger
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
-import java.text.Normalizer
 
 data class CommunityManifestError(val field: String, val code: String, val message: String)
 
@@ -61,23 +64,9 @@ object CommunityManifestValidator {
     /** Three-letter prefixes shared by every ROM built on a retail Gen III game, in any region. */
     private val VANILLA_ROM_CODE_PREFIXES = setOf("BPE", "BPR", "BPG", "AXV", "AXP")
 
-    /** A keyword found inside any of these would match official games or ordinary file-name tags. */
-    private val GENERIC_NAMES: List<String> = listOf(
-        "Red", "Blue", "Green", "Yellow", "Gold", "Silver", "Crystal", "Ruby", "Sapphire", "Emerald",
-        "FireRed", "LeafGreen", "Diamond", "Pearl", "Platinum", "HeartGold", "SoulSilver", "Black",
-        "White", "Black 2", "White 2"
-    ).map { squash("Pokemon $it Version") } +
-        listOf("pokemongame", "pokemonromhack", "gameboyadvance", "gameboycolor", "nintendods", "usaeuropejapan", "english")
-
     fun isGenericRomCode(code: String): Boolean = code.take(3) in VANILLA_ROM_CODE_PREFIXES
 
     fun isSafeHttpsUrl(url: String): Boolean = url.length <= MAX_URL && HTTPS_URL.matches(url)
-
-    /** Accent-folded lowercase ASCII alphanumerics, so "Pokémon Emerald" cannot pass as a new name. */
-    internal fun squash(text: String): String =
-        Normalizer.normalize(text.replace("&", "and"), Normalizer.Form.NFKD)
-            .filter { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' }
-            .lowercase()
 
     /** [builtIns] is the bundled catalog; without it collisions cannot be ruled out, so all fail. */
     fun validate(bytes: ByteArray, builtIns: List<RomHackProfile>): ManifestValidation {
@@ -136,14 +125,15 @@ object CommunityManifestValidator {
 
             when (val version = root["schemaVersion"]) {
                 null -> fail("schemaVersion", "MISSING_REQUIRED_FIELD", "schemaVersion is required")
-                !is Long -> fail("schemaVersion", "INVALID_FIELD_TYPE", "schemaVersion must be an integer")
-                CommunityManifestV1.SCHEMA_VERSION.toLong() -> Unit
-                else -> fail("schemaVersion", "UNSUPPORTED_SCHEMA_VERSION", "Only schemaVersion 1 is supported")
+                is Long, is BigInteger -> if (version != CommunityManifestV1.SCHEMA_VERSION.toLong()) {
+                    fail("schemaVersion", "UNSUPPORTED_SCHEMA_VERSION", "Only schemaVersion 1 is supported")
+                }
+                else -> fail("schemaVersion", "INVALID_FIELD_TYPE", "schemaVersion must be an integer")
             }
             val id = manifestId(root)
             val name = text(root, "", "displayName", 64)
-            if (name != null && (squash(name).isEmpty() || builtIns.any { squash(it.name) == squash(name) })) {
-                fail("displayName", "BUILTIN_NAME_COLLISION", "displayName must be distinct from every built-in profile name")
+            if (name != null && (squash(name).isEmpty() || builtIns.any { looksLike(it.name, name) })) {
+                fail("displayName", "BUILTIN_NAME_COLLISION", "displayName must not match or imitate a built-in profile name")
             }
             val author = text(root, "", "author", 64)
             val version = pattern(root, "", "version", VERSION, "INVALID_VERSION", "version may use letters, digits and . _ + - (max 32)")
@@ -209,6 +199,10 @@ object CommunityManifestValidator {
             )
         }
 
+        /** "Heart & Soul" imitates "Pokemon Heart & Soul" as much as the full name does. */
+        private fun looksLike(builtIn: String, name: String): Boolean =
+            skeleton(builtIn).removePrefix("pokemon") == skeleton(name).removePrefix("pokemon")
+
         // ---- Structure ------------------------------------------------------------------------
 
         /** Untrusted key names are only echoed back when they are short and plain. */
@@ -258,21 +252,14 @@ object CommunityManifestValidator {
                 when {
                     value.codePointCount(0, value.length) > max ->
                         fail(path + key, "STRING_TOO_LONG", "$key is limited to $max characters")
-                    value.codePoints().anyMatch(::isForbiddenCodePoint) ->
-                        fail(path + key, "CONTROL_CHARACTER", "$key contains control or invisible characters")
-                    value.isEmpty() || value.first() == ' ' || value.last() == ' ' ->
+                    !value.codePoints().allMatch(CommunityTextPolicy::isAllowed) ->
+                        fail(path + key, "CONTROL_CHARACTER", "$key contains control, invisible or unsupported characters")
+                    value.isEmpty() || value.first() == ' ' || value.last() == ' ' ||
+                        !CommunityTextPolicy.hasVisibleCharacter(value) ->
                         fail(path + key, "BLANK_OR_PADDED", "$key must not be blank or start or end with a space")
                     else -> value
                 }
             }
-
-        /** Controls, bidi/zero-width formatting, lone surrogates, and every separator but U+0020. */
-        private fun isForbiddenCodePoint(cp: Int): Boolean = when (Character.getType(cp).toByte()) {
-            Character.CONTROL, Character.FORMAT, Character.SURROGATE,
-            Character.LINE_SEPARATOR, Character.PARAGRAPH_SEPARATOR -> true
-            Character.SPACE_SEPARATOR -> cp != 0x20
-            else -> false
-        }
 
         private fun pattern(node: Map<*, *>, path: String, key: String, regex: Regex, code: String, message: String): String? =
             string(node, path, key)?.let { if (regex.matches(it)) it else fail(path + key, code, message) }
@@ -340,19 +327,24 @@ object CommunityManifestValidator {
         }
 
         private fun keyword(field: String, value: String): String? {
-            val plain = squash(value)
+            // Detection ignores ROM file extensions, so "USA.gba" is judged as "USA".
+            val stem = RomHackDetector.romNameStem(value)
+            val plain = squash(stem)
             return when {
-                !KEYWORD.matches(value) || plain.length < 4 ->
-                    fail(field, "INVALID_KEYWORD", "headerKeywords need 4-32 plain characters")
-                GAME_CODE_LIKE.matches(value.trim().uppercase()) ->
+                !KEYWORD.matches(value) || squash(value).length < 4 -> invalidKeyword(field)
+                GAME_CODE_LIKE.matches(stem.trim().uppercase()) ->
                     fail(field, "VANILLA_HEADER_HIJACK", "A game code is not a distinct hack keyword")
-                GENERIC_NAMES.any { plain in it } ->
+                CommunityTextPolicy.isGenericKeyword(plain) ->
                     fail(field, "GENERIC_KEYWORD", "This keyword would match official games")
+                plain.length < 4 -> invalidKeyword(field)
                 builtIns.any { p -> squash(p.name) == plain || p.headerTitles.any { squash(it) == plain } } ->
                     fail(field, "BUILTIN_KEYWORD_COLLISION", "This keyword belongs to a built-in profile")
                 else -> value
             }
         }
+
+        private fun invalidKeyword(field: String): Nothing? =
+            fail(field, "INVALID_KEYWORD", "headerKeywords need 4-32 plain characters")
 
         // ---- Capabilities ---------------------------------------------------------------------
 

@@ -75,6 +75,10 @@ class CommunityManifestRegistry(
     fun setEnabled(manifestId: String, enabled: Boolean): CommunityManifestError? =
         mutate { store.setEnabled(manifestId, enabled, builtIns) }
 
+    /** The enabled flag as stored, whatever a control on screen currently shows. */
+    fun isEnabled(manifestId: String): Boolean =
+        state.value.listing.installed.any { it.manifest.manifestId == manifestId && it.enabled }
+
     /** Null on success, otherwise the reason nothing changed. */
     @Synchronized
     fun remove(manifestId: String): CommunityManifestError? = mutate { store.remove(manifestId) }

@@ -6,6 +6,7 @@ import com.dualdex.system.SystemId
 import java.io.File
 import java.io.FileInputStream
 import java.security.MessageDigest
+import java.util.Locale
 
 enum class ProfileMatchMethod {
     EXACT_SHA256,
@@ -37,7 +38,9 @@ object RomHackDetector {
     fun detectCompatibility(
         romFile: File,
         profiles: List<RomHackProfile>,
-        preferredTitle: String? = null
+        preferredTitle: String? = null,
+        sourceFileName: String? = null,
+        system: SystemId = SystemDescriptor.fromFilename(romFile.name)?.id ?: SystemId.GBA
     ): RomCompatibility {
         if (!romFile.exists()) {
             return RomCompatibility.unsupported(
@@ -68,16 +71,25 @@ object RomHackDetector {
             profiles,
             preferredTitle ?: romFile.name,
             romLength = romFile.length(),
-            system = SystemDescriptor.fromFilename(romFile.name)?.id ?: SystemId.GBA
+            system = system,
+            sourceFileName = sourceFileName ?: preferredTitle ?: romFile.name
         )
     }
 
     /**
+     * The one detection path shared by the library, patching and ROM sessions.
+     *
+     * Bundled profiles and the 0xA0 header heuristics describe GBA cartridges, so they are consulted
+     * only when [system] is GBA; any other system is [RomCompatibility.unsupported] unless a
+     * community manifest for that same system matches.
+     *
      * [romLength] is the real size of the whole ROM in bytes, as reported by its storage; null
      * means unknown and is treated as not retail-size (no vanilla profile by header or base game).
      *
      * Community profiles in [profiles] are consulted only after the bundled ones, wherever they
-     * appear in the list; see [detectCommunityManifest].
+     * appear in the list; see [detectCommunityManifest]. They match [sourceFileName], the ROM's
+     * original file name. [fileName] may instead be a display title: it drives bundled recognition
+     * and through it the session title and legacy save key, which must not move.
      */
     fun detectCompatibilityFromBytes(
         headerBytes: ByteArray,
@@ -85,34 +97,62 @@ object RomHackDetector {
         profiles: List<RomHackProfile>,
         fileName: String = "",
         romLength: Long? = null,
-        system: SystemId = SystemDescriptor.fromFilename(fileName)?.id ?: SystemId.GBA
+        system: SystemId = SystemDescriptor.fromFilename(fileName)?.id ?: SystemId.GBA,
+        sourceFileName: String = fileName
     ): RomCompatibility {
         val (community, bundled) = profiles.partition { it.isCommunityManifest }
-        val builtIn = detectBundledProfile(headerBytes, sha256, bundled, fileName, romLength)
-        return detectCommunityManifest(builtIn, headerBytes, sha256, community, fileName, system) ?: builtIn
+        fun detectBuiltIn(name: String) = if (system == SystemId.GBA) {
+            detectBundledProfile(headerBytes, sha256, bundled, romNameStem(name), romLength)
+        } else {
+            RomCompatibility.unsupported(
+                sha256 = sha256,
+                reason = "${SystemDescriptor.forSystem(system).displayName} ROMs have no DualDex game profiles; emulation only"
+            )
+        }
+        val builtIn = detectBuiltIn(fileName)
+        if (community.isEmpty()) return builtIn
+        // Precedence is decided on the source name, so a custom title cannot change the outcome.
+        val bySourceName = if (sourceFileName == fileName) builtIn else detectBuiltIn(sourceFileName)
+        val match = detectCommunityManifest(
+            bySourceName.matchMethod, headerBytes, sha256, community, romNameStem(sourceFileName), system
+        ) ?: return builtIn
+        return RomCompatibility.communityUnverified(match.first, sha256, match.second, builtIn)
+    }
+
+    private val ARCHIVE_EXTENSIONS = setOf("zip", "7z", "rar", "gz")
+
+    /** [name] without ROM or archive extensions, which say nothing about which game it is. */
+    internal fun romNameStem(name: String): String {
+        var stem = name
+        while (true) {
+            val dot = stem.lastIndexOf('.')
+            if (dot <= 0) return stem
+            val extension = stem.substring(dot + 1).trim().lowercase(Locale.ROOT)
+            if (extension !in ARCHIVE_EXTENSIONS && extension !in SystemDescriptor.allRomExtensions()) return stem
+            stem = stem.substring(0, dot).trimEnd()
+        }
     }
 
     /**
-     * The community profile for a ROM that bundled detection resolved to [builtIn], or null to keep
-     * [builtIn]. A bundled exact hash always wins. A community exact hash outranks only bundled
-     * *heuristics*, which are guesses from a name; community heuristics fill in when no bundled
-     * profile recognized the hack by name. The result is always
-     * [RomCompatibilityStatus.COMMUNITY_UNVERIFIED].
+     * The community profile for a ROM that bundled detection resolved by [builtInMethod], and how it
+     * matched, or null to keep the bundled result. A bundled exact hash always wins. A community
+     * exact hash outranks only bundled *heuristics*, which are guesses from a name; community
+     * heuristics fill in when no bundled profile recognized the hack by name.
      */
-    internal fun detectCommunityManifest(
-        builtIn: RomCompatibility,
+    private fun detectCommunityManifest(
+        builtInMethod: ProfileMatchMethod,
         headerBytes: ByteArray,
         sha256: String,
         profiles: List<RomHackProfile>,
-        fileName: String,
+        nameStem: String,
         system: SystemId
-    ): RomCompatibility? {
-        if (builtIn.matchMethod == ProfileMatchMethod.EXACT_SHA256) return null
+    ): Pair<RomHackProfile, ProfileMatchMethod>? {
+        if (builtInMethod == ProfileMatchMethod.EXACT_SHA256) return null
         val candidates = profiles.filter { it.communityManifest?.console == system }
 
         candidates.firstOrNull { p -> sha256.isNotBlank() && p.sha256Hashes.any { it.equals(sha256, ignoreCase = true) } }
-            ?.let { return RomCompatibility.communityUnverified(it, sha256, ProfileMatchMethod.EXACT_SHA256, builtIn) }
-        if (builtIn.matchMethod == ProfileMatchMethod.FILENAME_KEYWORD || builtIn.matchMethod == ProfileMatchMethod.HEADER_TITLE) {
+            ?.let { return it to ProfileMatchMethod.EXACT_SHA256 }
+        if (builtInMethod == ProfileMatchMethod.FILENAME_KEYWORD || builtInMethod == ProfileMatchMethod.HEADER_TITLE) {
             return null
         }
 
@@ -122,15 +162,16 @@ object RomHackDetector {
         for (p in candidates) {
             val romCode = p.communityManifest?.romCode
             if (romCode != null && romCode != code) continue
+            val keywords = p.headerTitles.map(::romNameStem)
             val method = when {
-                p.headerTitles.any { keywordMatches(fileName, it) } -> ProfileMatchMethod.FILENAME_KEYWORD
-                p.headerTitles.any { keywordMatches(title, it) } -> ProfileMatchMethod.HEADER_TITLE
+                keywords.any { keywordMatches(nameStem, it) } -> ProfileMatchMethod.FILENAME_KEYWORD
+                keywords.any { keywordMatches(title, it) } -> ProfileMatchMethod.HEADER_TITLE
                 // A code alone identifies a hack only when it is not a retail game's code.
-                p.headerTitles.isEmpty() && romCode != null && !CommunityManifestValidator.isGenericRomCode(romCode) ->
+                keywords.isEmpty() && romCode != null && !CommunityManifestValidator.isGenericRomCode(romCode) ->
                     ProfileMatchMethod.HEADER_TITLE
                 else -> continue
             }
-            return RomCompatibility.communityUnverified(p, sha256, method, builtIn)
+            return p to method
         }
         return null
     }
@@ -254,7 +295,7 @@ object RomHackDetector {
     private fun isVanillaProfile(p: RomHackProfile): Boolean = p.id.startsWith("vanilla_")
 
     private val GAME_CODE = Regex("^[AB][A-Z0-9]{2}[A-Z]$")
-    private const val MIN_SUBSTRING_KEYWORD = 6
+    internal const val MIN_SUBSTRING_KEYWORD = 6
 
     /**
      * Recognition keyword match, deliberately stricter than a substring test: game codes never

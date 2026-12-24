@@ -254,19 +254,14 @@ class PatchFlowTest {
         val sha = "cd".repeat(32)
 
         // Control: the same bytes and name as a GBA ROM are recognized by the GBA detector.
-        val asGba = PatchFlow.detectPatchedCompatibility(bytes, sha, "Pokemon Unbound", "gba") { profiles }
+        val asGba = PatchFlow.PatchedRom(bytes, sha, "Pokemon Unbound", "gba").detect(profiles)
         assertTrue(asGba.status != RomCompatibilityStatus.UNSUPPORTED)
 
         for (extension in listOf("gb", "gbc", "nds")) {
-            var loaded = false
-            val result = PatchFlow.detectPatchedCompatibility(bytes, sha, "Pokemon Unbound FireRed", extension) {
-                loaded = true
-                profiles
-            }
+            val result = PatchFlow.PatchedRom(bytes, sha, "Pokemon Unbound FireRed", extension).detect(profiles)
             assertEquals(extension, RomCompatibilityStatus.UNSUPPORTED, result.status)
             assertEquals(RomHackProfile.UNSUPPORTED.id, result.profile.id)
             assertEquals(sha, result.sha256)
-            assertFalse("profiles must not be loaded for $extension", loaded)
         }
     }
 

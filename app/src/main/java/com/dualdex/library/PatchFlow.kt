@@ -29,6 +29,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 internal data class StagedDocument(val uriString: String, val name: String?)
@@ -55,8 +56,30 @@ object PatchFlow {
             val fileName: String,
             val linkedFolder: Uri?,
             val compatibility: RomCompatibility,
-            val saveId: Long = 0L
+            val saveId: Long = 0L,
+            /** What [compatibility] was detected from, so it can follow community manifest changes. */
+            val rom: PatchedRom? = null
         ) : Status
+    }
+
+    /** The detection inputs of a patched ROM, without its bytes. */
+    class PatchedRom internal constructor(
+        outputBytes: ByteArray,
+        private val sha256: String,
+        private val stem: String,
+        private val extension: String
+    ) {
+        private val header = outputBytes.copyOf(RomInfo.HEADER_SIZE)
+        private val length = outputBytes.size.toLong()
+
+        /** The same detection as the library and ROM sessions, for the output's own system. */
+        internal fun detect(profiles: List<RomHackProfile>): RomCompatibility = RomHackDetector.detectCompatibilityFromBytes(
+            headerBytes = header,
+            sha256 = sha256,
+            profiles = profiles,
+            fileName = "$stem.${normalizedExtension(extension)}",
+            romLength = length
+        )
     }
 
     private val scope = CoroutineScope(Dispatchers.IO)
@@ -84,7 +107,25 @@ object PatchFlow {
             } catch (_: OutOfMemoryError) {
                 Status.Failed("DualDex ran out of memory while patching this ROM.")
             }
+            // A manifest may have changed while the ROM was being saved.
+            if (mutableStatus.value is Status.Saved) refreshCompatibility(activeProfiles(app))
         }
+    }
+
+    private fun activeProfiles(context: Context): List<RomHackProfile> =
+        CommunityManifestRegistry.withCommunityProfiles(ProfileLoader.loadProfilesFromAssets(context))
+
+    /**
+     * Re-detects a saved patch against [profiles], so its banner and play confirmation never keep a
+     * community profile that was since disabled or removed.
+     */
+    fun refreshCompatibility(profiles: List<RomHackProfile>) {
+        mutableStatus.update { refreshed(it, profiles) }
+    }
+
+    internal fun refreshed(status: Status, profiles: List<RomHackProfile>): Status {
+        val rom = (status as? Status.Saved)?.rom ?: return status
+        return status.copy(compatibility = rom.detect(profiles))
     }
 
     private fun patch(context: Context, uri: Uri): Status {
@@ -114,18 +155,14 @@ object PatchFlow {
                 is PatchOutcome.Failure -> return Status.Failed(outcome.reason)
                 is PatchOutcome.Success -> outcome
             }
-            val compatibility = detectPatchedCompatibility(
-                outputBytes = result.outputBytes,
-                sha256 = result.sha256,
-                stem = outputStem,
-                extension = extension
-            ) { CommunityManifestRegistry.withCommunityProfiles(ProfileLoader.loadProfilesFromAssets(context)) }
+            val patched = PatchedRom(result.outputBytes, result.sha256, outputStem, extension)
+            val compatibility = patched.detect(activeProfiles(context))
             val linkedOutput = saveToFolder(context, root, outputStem, result.outputBytes, extension)
             if (linkedOutput != null) {
-                return Status.Saved(linkedOutput.first, linkedOutput.second, folder, compatibility, nextSaveId.incrementAndGet())
+                return Status.Saved(linkedOutput.first, linkedOutput.second, folder, compatibility, nextSaveId.incrementAndGet(), patched)
             }
             val output = savePrivately(context, outputStem, result.outputBytes, extension)
-            return Status.Saved(Uri.fromFile(output), output.name, null, compatibility, nextSaveId.incrementAndGet())
+            return Status.Saved(Uri.fromFile(output), output.name, null, compatibility, nextSaveId.incrementAndGet(), patched)
         } finally {
             spoolFile.delete()
         }
@@ -173,31 +210,6 @@ object PatchFlow {
         } finally {
             if (!spooled) temporary.delete()
         }
-    }
-
-    /**
-     * Compatibility of a patched ROM. Profiles and the 0xA0 header heuristics describe GBA
-     * cartridges only, so any other system is [RomCompatibility.unsupported] without loading or
-     * consulting a profile.
-     */
-    internal fun detectPatchedCompatibility(
-        outputBytes: ByteArray,
-        sha256: String,
-        stem: String,
-        extension: String,
-        loadProfiles: () -> List<RomHackProfile>
-    ): RomCompatibility {
-        val ext = normalizedExtension(extension)
-        if (ext != SystemDescriptor.forSystem(SystemId.GBA).canonicalExtension) {
-            return RomCompatibility.unsupported(sha256 = sha256)
-        }
-        return RomHackDetector.detectCompatibilityFromBytes(
-            headerBytes = outputBytes,
-            sha256 = sha256,
-            profiles = loadProfiles(),
-            fileName = "$stem.$ext",
-            romLength = outputBytes.size.toLong()
-        )
     }
 
     /**

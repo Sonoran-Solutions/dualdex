@@ -79,8 +79,8 @@ import java.io.File
 import java.io.FileOutputStream
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collectIndexed
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -1031,8 +1031,11 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                 lifecycleScope.launch {
                     registry.state.map { state -> state.listing.installed.filter { it.enabled } }
                         .distinctUntilChanged()
-                        .drop(1)
-                        .collect { scanCurrentLibrary() }
+                        .collectIndexed { index, _ ->
+                            // The first value too: it may have changed while no activity was alive.
+                            com.dualdex.library.PatchFlow.refreshCompatibility(loadedProfiles)
+                            if (index > 0) scanCurrentLibrary()
+                        }
                 }
             }
             lifecycleScope.launch {
@@ -1078,7 +1081,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                 }
             }
             val patchRefreshTracker = com.dualdex.library.PatchRefreshTracker(
-                com.dualdex.library.PatchFlow.status.value as? com.dualdex.library.PatchFlow.Status.Saved
+                (com.dualdex.library.PatchFlow.status.value as? com.dualdex.library.PatchFlow.Status.Saved)?.saveId
             )
             lifecycleScope.launch {
                 com.dualdex.library.PatchFlow.status.collect { st ->
@@ -1164,7 +1167,8 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         val core = LibretroCoreCoordinator.defaultInstance
         val sha = identity.sha256.lowercase()
         // Profile-layout reads (gMain address, player location) only for the exact verified ROM, by
-        // the same gate as the companion; any other ROM keeps the IWRAM-only gMain discovery.
+        // the same gate as the companion; any other ROM keeps the IWRAM-only gMain discovery, except
+        // a community-matched one, which SmartFastForward never reads.
         val trust = viewModel.runtimeRomTrust.value
         val exact = SmartFastForward.mayReadProfileMemory(trust, identity.sha256)
         return SmartFastForward(
@@ -1177,6 +1181,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
             },
             onLearned = { settingsManager.setSmartFastForwardLearned(sha, it.encode()) },
             isEnabled = { settingsManager.isSmartFastForwardEnabled },
+            trust = { viewModel.runtimeRomTrust.value },
         )
     }
 

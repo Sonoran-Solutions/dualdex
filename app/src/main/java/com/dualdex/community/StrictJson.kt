@@ -1,12 +1,15 @@
 package com.dualdex.community
 
+import java.math.BigInteger
+
 /**
  * Small RFC 8259 reader for untrusted manifests.
  *
  * `org.json` is not used here on purpose: Android's implementation accepts comments, single quotes,
  * unquoted text and duplicate keys, and the host-test artifact behaves differently, so a check
  * proven on the host would not hold on a device. Objects become [Map], arrays [List], integers
- * [Long] (or [NotAnInteger] when fractional or out of range), and the rest String/Boolean/null.
+ * [Long] (or [BigInteger] when out of its range), other numbers [NotAnInteger], and the rest
+ * String/Boolean/null.
  */
 internal object StrictJson {
 
@@ -192,7 +195,7 @@ internal object StrictJson {
                 ?: malformed("unexpected character")
             if (match.value.length > MAX_NUMBER_CHARS) malformed("number too long")
             pos += match.value.length
-            return if (match.groupValues[1].isEmpty()) match.value.toLongOrNull() ?: NotAnInteger else NotAnInteger
+            return if (match.groupValues[1].isEmpty()) match.value.toLongOrNull() ?: BigInteger(match.value) else NotAnInteger
         }
     }
 

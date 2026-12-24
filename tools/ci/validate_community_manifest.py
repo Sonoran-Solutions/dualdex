@@ -61,6 +61,9 @@ FORBIDDEN_KEYS = {
 }
 VANILLA_ROM_CODE_PREFIXES = {"BPE", "BPR", "BPG", "AXV", "AXP"}
 UNSUPPORTED_PROFILE_ID = "unsupported_rom"
+# RomHackDetector.kt: extensions dropped before matching, and the shortest run-together match.
+ROM_NAME_EXTENSIONS = {"gba", "agb", "bin", "gb", "sgb", "gbc", "nds", "zip", "7z", "rar", "gz"}
+MIN_SUBSTRING_KEYWORD = 6
 
 DEFAULT_PROFILES_DIR = Path(__file__).resolve().parents[2] / "app/src/main/assets/profiles"
 
@@ -84,19 +87,128 @@ class BuiltIn(NamedTuple):
     sha256: tuple[str, ...]
 
 
+# The next four tables are identical copies of those in CommunityTextPolicy.kt. They are written out
+# because the Unicode version differs between Python, the JDK and Android releases.
+
+# Accepted code point ranges. Controls, formatting, fillers, joiners, variation selectors, private
+# use and everything unlisted are refused.
+ALLOWED_TEXT = """
+    0020-007E 00A1-00AC 00AE-017F 01A0-01A1 01AF-01B0 01CD-01DC 01E6-01E7 01EA-01EB 0200-021B 0300-0331
+    0386 0388-038A 038C 038E-03A1 03A3-03CE 0400-045F 0490-0493 049A-049B 04A2-04A3 04AE-04B1 04BA-04BB
+    04D0-04E9 05B0-05BD 05BF 05C1-05C2 05D0-05EA 05F3-05F4 060C 061B 061F-063A 0640-0652 0660-066A
+    0670-06D3 06D5 06F0-06F9 0900-097F 0E01-0E3A 0E3F-0E5B 1E00-1E99 1E9E 1EA0-1EF9 2010-2015 2018-2022
+    2026 2030 2032-2033 2039-203C 2047-2049 20A0-20BF 2116 2122 2139 2160-216B 2170-217B 2190-21FF 2212
+    221E 2248 2260 2264-2265 231A-231B 23E9-23F3 23F8-23FA 2460-24EA 25A0-27BF 2B05-2B07 2B1B-2B1C 2B50
+    2B55 3001-3020 3030 3041-3096 3099-30FF 3105-312F 3131-3163 3165-318E 31F0-31FF 3400-4DB5 4E00-9FEF
+    AC00-D7A3 F900-FA6D FF01-FF9F FFE0-FFE6 1F1E6-1F1FF 1F300-1F64F 1F680-1F6D4 1F90D-1F945 1F947-1F970
+    20000-2A6D6
+"""
+
+# The accepted marks that draw nothing without a base character.
+COMBINING_MARKS = """
+    0300-0331 05B0-05BD 05BF 05C1-05C2 064B-0652 0670 0900-0903 093A-093C 093E-094F 0951-0957 0962-0963
+    0E31 0E34-0E3A 0E47-0E4E 3099-309A
+"""
+
+# `letter:code points` that are easily read as that ASCII letter, after compatibility folding.
+CONFUSABLES = """
+    a:0410,0430,04D8,04D9,0391,03B1,039B,0040 b:0412,0432,042A,044A,042C,044C,0392,03B2,00DF,1E9E
+    c:0421,0441,03C2,00A2 d:0110,0111,00D0,00F0 e:0415,0435,0404,0454,042D,044D,0395,03B5,03A3,20AC
+    f:0492,0493 h:041D,043D,04A2,04A3,04BA,04BB,040B,045B,0402,0452,0126,0127,0397
+    i:0406,0456,0399,03B9,0131 j:0408,0458 k:041A,043A,049A,049B,039A,03BA,0138
+    l:0141,0142,007C,05D5,05DF,0627,0661,1175,00A3 m:041C,043C,039C
+    n:041F,043F,0418,0438,039D,03B7,014A,014B,03C0
+    o:041E,043E,04E8,04E9,039F,03BF,03C3,03B8,0398,00F8,00D8,25CB,25CF,25CE,25EF,2B55,3007,0E50,05E1,0647,0665,0966,110B
+    p:0420,0440,03A1,03C1,00FE,00DE r:0413,0433,042F,044F,0490,0491 s:0405,0455,0024
+    t:0422,0442,03A4,03C4,0166,0167 u:03C5,03BC,040F,045F v:03BD w:0428,0448,0429,0449,03C9
+    x:0425,0445,03A7,03C7 y:0423,0443,04AE,04AF,04B0,04B1,03A5,03B3,00A5 z:0396,03B6
+"""
+
+# Words of official titles, regions, languages, revisions, formats and retail game codes.
+GENERIC_WORDS = """
+    pokemon version edition game boy advance color colour nintendo ds dsi and red blue green yellow gold
+    silver crystal ruby sapphire emerald fire leaf diamond pearl platinum heart soul black white rom
+    hack patch patched clean trimmed retail usa us eur eu europe jpn jp japan japanese world france
+    french germany german spain spanish italy italian england english uk korea korean china chinese
+    netherlands dutch australia asia brazil portugal portuguese en fr de es it ja ko zh pt nl u j rev
+    reva revb revc revd revision ver v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 0 1 2 3 4 5 6 7 8 9 alpha beta demo
+    proto prototype sample debug kiosk unl unlicensed virtual console gba agb gb sgb gbc cgb dmg nds
+    ndsi ntr bin zip rar 7z bpee bpej bped bpef bpei bpes bpre bprj bprd bprf bpri bprs bpge bpgj bpgd
+    bpgf bpgi bpgs axve axvj axvd axvf axvi axvs axpe axpj axpd axpf axpi axps
+"""
+
+
+def _ranges(table: str) -> list[range]:
+    bounds = [token.split("-") for token in table.split()]
+    return [range(int(b[0], 16), int(b[-1], 16) + 1) for b in bounds]
+
+
+_ALLOWED = _ranges(ALLOWED_TEXT)
+_MARKS = _ranges(COMBINING_MARKS)
+_GENERIC_WORDS = tuple(GENERIC_WORDS.split())
+_CONFUSABLES = {int(cp, 16): group[0] for group in CONFUSABLES.split() for cp in group[2:].split(",")}
+
+
+def _is_allowed(c: str) -> bool:
+    return any(ord(c) in r for r in _ALLOWED)
+
+
+def _has_visible(text: str) -> bool:
+    return any(c != " " and not any(ord(c) in r for r in _MARKS) for c in text)
+
+
+def _fold(text: str) -> str:
+    return unicodedata.normalize("NFKD", text).replace("&", "and")
+
+
+def _ascii_alphanumerics(text: str) -> str:
+    return "".join(c for c in text if c.isascii() and c.isalnum()).lower()
+
+
 def squash(text: str) -> str:
-    folded = unicodedata.normalize("NFKD", text.replace("&", "and"))
-    return "".join(c for c in folded if c.isascii() and c.isalnum()).lower()
+    return _ascii_alphanumerics(_fold(text))
 
 
-GENERIC_NAMES = [
-    squash(f"Pokemon {name} Version")
-    for name in (
-        "Red", "Blue", "Green", "Yellow", "Gold", "Silver", "Crystal", "Ruby", "Sapphire", "Emerald",
-        "FireRed", "LeafGreen", "Diamond", "Pearl", "Platinum", "HeartGold", "SoulSilver", "Black",
-        "White", "Black 2", "White 2",
-    )
-] + ["pokemongame", "pokemonromhack", "gameboyadvance", "gameboycolor", "nintendods", "usaeuropejapan", "english"]
+def skeleton(text: str) -> str:
+    """squash() after replacing look-alikes, for comparing names a player only sees."""
+    plain = _ascii_alphanumerics(_fold(text).translate(_CONFUSABLES))
+    return plain.translate(str.maketrans("01i", "oll")).replace("rn", "m").replace("vv", "w")
+
+
+def looks_like(builtin: str, name: str) -> bool:
+    """"Heart & Soul" imitates "Pokemon Heart & Soul" as much as the full name does."""
+    return skeleton(builtin).removeprefix("pokemon") == skeleton(name).removeprefix("pokemon")
+
+
+def rom_name_stem(name: str) -> str:
+    """The name without ROM or archive extensions, which detection ignores."""
+    while True:
+        stem, dot, extension = name.rpartition(".")
+        if not dot or not stem or extension.strip().lower() not in ROM_NAME_EXTENSIONS:
+            return name
+        name = stem.rstrip()
+
+
+def is_generic_keyword(plain: str) -> bool:
+    """True when a squashed keyword could match a file named only after an official game and its tags.
+
+    Keywords long enough to match inside a run-together name may begin or end partway through a word.
+    """
+    if any(plain in word for word in _GENERIC_WORDS):
+        return True
+    partial = len(plain) >= MIN_SUBSTRING_KEYWORD
+    reachable = [True] + [False] * len(plain)
+    for i in range(len(plain)):
+        if i and partial and any(word.endswith(plain[:i]) for word in _GENERIC_WORDS):
+            reachable[i] = True
+        if not reachable[i]:
+            continue
+        for word in _GENERIC_WORDS:
+            if partial and word.startswith(plain[i:]):
+                return True
+            if plain.startswith(word, i):
+                reachable[i + len(word)] = True
+    return reachable[-1]
 
 
 def load_builtins(profiles_dir: Path) -> list[BuiltIn]:
@@ -187,11 +299,6 @@ def _label(key: str) -> str:
     return key if re.fullmatch(r"[A-Za-z0-9_]{1,40}", key) else "<key>"
 
 
-def _is_forbidden_char(c: str) -> bool:
-    category = unicodedata.category(c)
-    return category in ("Cc", "Cf", "Cs", "Zl", "Zp") or (category == "Zs" and c != " ")
-
-
 class Checker:
     def __init__(self, builtins: list[BuiltIn]):
         self.builtins = builtins
@@ -239,9 +346,9 @@ class Checker:
             return None
         if len(value) > limit:
             self.fail(path + key, "STRING_TOO_LONG", f"{key} is limited to {limit} characters")
-        elif any(_is_forbidden_char(c) for c in value):
-            self.fail(path + key, "CONTROL_CHARACTER", f"{key} contains control or invisible characters")
-        elif not value or value[0] == " " or value[-1] == " ":
+        elif not all(_is_allowed(c) for c in value):
+            self.fail(path + key, "CONTROL_CHARACTER", f"{key} contains control, invisible or unsupported characters")
+        elif not value or value[0] == " " or value[-1] == " " or not _has_visible(value):
             self.fail(path + key, "BLANK_OR_PADDED", f"{key} must not be blank or start or end with a space")
         else:
             return value
@@ -311,9 +418,9 @@ class Checker:
 
         self.manifest_id(root)
         name = self.text(root, "", "displayName", 64)
-        if name is not None and (not squash(name) or any(squash(b.name) == squash(name) for b in self.builtins)):
+        if name is not None and (not squash(name) or any(looks_like(b.name, name) for b in self.builtins)):
             self.fail("displayName", "BUILTIN_NAME_COLLISION",
-                      "displayName must be distinct from every built-in profile name")
+                      "displayName must not match or imitate a built-in profile name")
         self.text(root, "", "author", 64)
         self.pattern(root, "", "version", VERSION, "INVALID_VERSION",
                      "version may use letters, digits and . _ + - (max 32)")
@@ -368,13 +475,16 @@ class Checker:
             self.fail(field, "BUILTIN_SHA256_COLLISION", "This ROM hash belongs to a built-in profile")
 
     def keyword(self, field: str, value: str) -> None:
-        plain = squash(value)
-        if not KEYWORD.fullmatch(value) or len(plain) < 4:
+        stem = rom_name_stem(value)  # Detection ignores extensions, so "USA.gba" is judged as "USA".
+        plain = squash(stem)
+        if not KEYWORD.fullmatch(value) or len(squash(value)) < 4:
             self.fail(field, "INVALID_KEYWORD", "headerKeywords need 4-32 plain characters")
-        elif GAME_CODE_LIKE.fullmatch(value.strip().upper()):
+        elif GAME_CODE_LIKE.fullmatch(stem.strip().upper()):
             self.fail(field, "VANILLA_HEADER_HIJACK", "A game code is not a distinct hack keyword")
-        elif any(plain in name for name in GENERIC_NAMES):
+        elif is_generic_keyword(plain):
             self.fail(field, "GENERIC_KEYWORD", "This keyword would match official games")
+        elif len(plain) < 4:
+            self.fail(field, "INVALID_KEYWORD", "headerKeywords need 4-32 plain characters")
         elif any(plain == squash(b.name) or any(plain == squash(k) for k in b.keywords) for b in self.builtins):
             self.fail(field, "BUILTIN_KEYWORD_COLLISION", "This keyword belongs to a built-in profile")
 

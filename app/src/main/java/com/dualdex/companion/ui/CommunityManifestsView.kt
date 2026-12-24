@@ -16,6 +16,7 @@ import com.dualdex.community.ManifestValidation
 import com.dualdex.community.RejectedCommunityManifest
 import com.dualdex.companion.CompanionViewModel
 import com.dualdex.system.SystemDescriptor
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -56,6 +57,33 @@ object CommunityManifestsPresenter {
         }
         val hidden = errors.size - MAX_SHOWN_ERRORS
         return if (hidden > 0) "$shown\n• and $hidden more" else shown
+    }
+}
+
+/** The parts of an On/Off control that [toggleManifest] drives. */
+internal interface ManifestToggleControl {
+    fun setEnabled(enabled: Boolean)
+    fun showOn(on: Boolean)
+}
+
+/**
+ * Applies one On/Off choice, with [control] disabled until it is stored. The control moved as soon as
+ * it was tapped, and a failed write leaves the registry state equal to before, which its StateFlow
+ * does not emit again, so the control is always set back from what is actually stored.
+ */
+internal suspend fun toggleManifest(
+    registry: CommunityManifestRegistry,
+    manifestId: String,
+    on: Boolean,
+    control: ManifestToggleControl,
+    io: CoroutineDispatcher = Dispatchers.IO
+): CommunityManifestError? {
+    control.setEnabled(false)
+    try {
+        return withContext(io) { registry.setEnabled(manifestId, on) }
+    } finally {
+        control.showOn(registry.isEnabled(manifestId))
+        control.setEnabled(true)
     }
 }
 
@@ -142,14 +170,15 @@ class CommunityManifestsView(
         }
 
         val states = listOf("Off", "On")
-        rows.addView(DualDexComponents.segmentedControl(
+        lateinit var control: DualDexSegmentedControl
+        control = DualDexComponents.segmentedControl(
             context = context,
             items = states,
             initialIndex = if (entry.enabled) 1 else 0,
-            onItemSelected = { index -> mutate { it.setEnabled(manifest.manifestId, index == 1) } }
-        ).also { control ->
-            states.forEachIndexed { i, state -> control.getChildAt(i).contentDescription = "${manifest.displayName}, $state" }
-        })
+            onItemSelected = { index -> toggle(manifest.manifestId, index == 1, control) }
+        )
+        states.forEachIndexed { i, state -> control.getChildAt(i).contentDescription = "${manifest.displayName}, $state" }
+        rows.addView(control)
         val links = manifest.guideLinks.map { it.label to it.url } + listOfNotNull(manifest.sourceUrl?.let { "Source" to it })
         links.forEach { (name, url) ->
             // The whole address stays visible: the label is the author's text, not proof of a destination.
@@ -168,6 +197,18 @@ class CommunityManifestsView(
                 mutate { it.remove(manifestId) }
             }
         }.apply { contentDescription = "Remove $name" }
+
+    private fun toggle(manifestId: String, on: Boolean, segments: DualDexSegmentedControl) {
+        val target = registry ?: return
+        val control = object : ManifestToggleControl {
+            override fun setEnabled(enabled: Boolean) { segments.isEnabled = enabled }
+            override fun showOn(on: Boolean) = segments.setSelectedIndex(if (on) 1 else 0)
+        }
+        // Immediate, so the control is already disabled when a second queued tap arrives.
+        CoroutineScope(Dispatchers.Main.immediate).launch {
+            toggleManifest(target, manifestId, on, control)?.let { toast(it.message) }
+        }
+    }
 
     /** File work outlives a detached view on purpose; only the failure notice needs the main thread. */
     private fun mutate(action: (CommunityManifestRegistry) -> CommunityManifestError?) {

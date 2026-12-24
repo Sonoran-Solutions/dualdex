@@ -1,13 +1,19 @@
 package com.dualdex.community
 
-import com.dualdex.emulator.storage.AtomicSaveFile
 import com.dualdex.romhack.RomHackProfile
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
+import java.nio.file.StandardOpenOption.CREATE_NEW
+import java.nio.file.StandardOpenOption.WRITE
+import java.util.UUID
 
 data class InstalledCommunityManifest(val manifest: CommunityManifestV1, val enabled: Boolean)
 
@@ -25,11 +31,16 @@ class CommunityManifestStoreException(val code: String, message: String) : IOExc
 
 /**
  * Manifests under `filesDir/community_manifests/<manifestId>.json`, each wrapped with its canonical
- * digest and enabled flag. The directory and its entries are never followed through symlinks, and
- * every file is fully revalidated on read, so an app update that starts bundling a ROM also retires
- * any community manifest that claimed it.
+ * digest and enabled flag. The directory and its entries are never followed through symlinks, an
+ * existing file is never opened for writing (see [write]), and every file is fully revalidated on
+ * read, so an app update that starts bundling a ROM also retires any community manifest that
+ * claimed it.
  */
-class CommunityManifestStore(filesDir: File) {
+class CommunityManifestStore(
+    filesDir: File,
+    /** Test seam: runs after the new content is on disk and before it is published. */
+    private val beforePublish: () -> Unit = {}
+) {
 
     private val rootPath: Path = File(filesDir, DIRECTORY).toPath()
 
@@ -91,7 +102,7 @@ class CommunityManifestStore(filesDir: File) {
             throw CommunityManifestStoreException("DUPLICATE_MANIFEST_ID", "A profile with this id is already installed; remove it first")
         }
         if (entries(root).size >= MAX_MANIFESTS) throw tooMany()
-        write(path, InstalledCommunityManifest(manifest, enabled = true))
+        write(root, path, InstalledCommunityManifest(manifest, enabled = true))
     }
 
     @Synchronized
@@ -104,7 +115,7 @@ class CommunityManifestStore(filesDir: File) {
         } catch (_: InvalidEntry) {
             throw CommunityManifestStoreException("INVALID_STORED_MANIFEST", "This profile is no longer valid; remove it")
         }
-        if (current.enabled != enabled) write(path, current.copy(enabled = enabled))
+        if (current.enabled != enabled) write(root, path, current.copy(enabled = enabled))
     }
 
     /** Deletes the entry itself; a symlink planted in its place is unlinked, never followed. */
@@ -114,7 +125,6 @@ class CommunityManifestStore(filesDir: File) {
         val path = entry(root, manifestId)
         if (Files.isDirectory(path, NOFOLLOW_LINKS)) throw unreadable()
         if (!Files.deleteIfExists(path)) throw notInstalled()
-        sidecars(path).forEach { Files.deleteIfExists(it) }
     }
 
     private class InvalidEntry(val errors: List<CommunityManifestError>) : Exception()
@@ -139,11 +149,14 @@ class CommunityManifestStore(filesDir: File) {
         }
     }
 
-    private fun write(path: Path, entry: InstalledCommunityManifest) {
-        // AtomicSaveFile opens its sidecars by name and would write through a planted link.
-        if ((sidecars(path) + path).any { Files.isSymbolicLink(it) }) {
-            throw CommunityManifestStoreException("UNSAFE_STORAGE", "The community profile folder contains a link")
-        }
+    /**
+     * Writes a new, randomly named file and renames it over [path]. The content only ever goes into
+     * a file this call created (`CREATE_NEW` fails on any existing name, link or not), and a rename
+     * replaces the directory entry, so nothing planted in the folder is opened or truncated.
+     * `AtomicSaveFile` is not used: it reopens its fixed-name sidecars, and manifests can be imported
+     * again, so they need no previous-good copy.
+     */
+    private fun write(root: Path, path: Path, entry: InstalledCommunityManifest) {
         val bytes = StrictJson.canonical(
             mapOf(
                 "storeVersion" to STORE_VERSION,
@@ -152,20 +165,49 @@ class CommunityManifestStore(filesDir: File) {
                 "manifest" to entry.manifest.toTree()
             )
         ).toByteArray(Charsets.UTF_8)
-        if (!AtomicSaveFile.writeBytes(path.toFile(), bytes)) {
+        removeAbandonedTempFiles(root)
+        val temp = root.resolve("${UUID.randomUUID()}$TEMP_SUFFIX")
+        try {
+            FileChannel.open(temp, setOf(CREATE_NEW, WRITE, NOFOLLOW_LINKS)).use { channel ->
+                val buffer = ByteBuffer.wrap(bytes)
+                while (buffer.hasRemaining()) channel.write(buffer)
+                channel.force(true)
+            }
+            beforePublish()
+            // The folder or either name may have been swapped since it was first checked.
+            root(create = false)
+            requireOwnFile(temp)
+            if (Files.exists(path, NOFOLLOW_LINKS)) requireOwnFile(path)
+            Files.move(temp, path, ATOMIC_MOVE, REPLACE_EXISTING)
+        } catch (e: CommunityManifestStoreException) {
+            throw e
+        } catch (_: IOException) {
             throw CommunityManifestStoreException("WRITE_FAILED", "Could not save the community profile")
+        } finally {
+            runCatching { Files.deleteIfExists(temp) }
         }
-        // Manifests can be imported again, so no previous-good copy is kept beside a verified write.
-        sidecars(path).forEach { runCatching { Files.deleteIfExists(it) } }
+        // Makes the rename durable. The new content is already in place if this fails.
+        runCatching { FileChannel.open(root).use { it.force(true) } }
     }
 
-    private fun sidecars(path: Path): List<Path> {
-        val file = path.toFile()
-        return listOf(
-            File("${file.path}.tmp"), File("${file.path}.bak"), File("${file.path}.bak.mtime.tmp"),
-            AtomicSaveFile.backupProvenanceFile(file), AtomicSaveFile.autoLoadExcludedFile(file)
-        ).map { it.toPath() }
+    /** A regular file with no second name; link counts are skipped where the platform hides them. */
+    private fun requireOwnFile(path: Path) {
+        val links = try {
+            (Files.getAttribute(path, "unix:nlink", NOFOLLOW_LINKS) as? Number)?.toInt()
+        } catch (_: UnsupportedOperationException) {
+            null
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+        if (!Files.isRegularFile(path, NOFOLLOW_LINKS) || (links ?: 1) != 1) {
+            throw CommunityManifestStoreException("UNSAFE_STORAGE", "The community profile folder contains a link")
+        }
     }
+
+    /** Left behind only when the process died mid-write; unlinking never follows a link. */
+    private fun removeAbandonedTempFiles(root: Path) = Files.list(root).use { stream ->
+        stream.iterator().asSequence().filter { TEMP_NAME.matches(it.fileName.toString()) }.toList()
+    }.forEach { runCatching { Files.deleteIfExists(it) } }
 
     private fun unreadable() = CommunityManifestStoreException("CORRUPT_STORED_MANIFEST", "The stored profile is unreadable or was modified")
     private fun notInstalled() = CommunityManifestStoreException("NOT_INSTALLED", "This profile is not installed")
@@ -175,6 +217,8 @@ class CommunityManifestStore(filesDir: File) {
         const val DIRECTORY = "community_manifests"
         const val MAX_MANIFESTS = 64
         private const val STORE_VERSION = 1L
+        private const val TEMP_SUFFIX = ".manifest.tmp"
+        private val TEMP_NAME = Regex("[0-9a-f-]{36}\\.manifest\\.tmp")
         private const val MAX_STORED_BYTES = CommunityManifestValidator.MAX_BYTES + 4 * 1024
 
         /** Reads at most [limit] bytes; null when the stream holds more. */

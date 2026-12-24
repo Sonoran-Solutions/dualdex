@@ -17,6 +17,9 @@ from oracle import COMMIT, FLAGS, Runner, encoded, require, sha, source_identity
 
 ROOT = Path(__file__).resolve().parent
 CORPUS = ROOT / "extended_corpus.json"
+# Identity of the pinned commit's tree and of the damage source it contains.
+CFRU_TREE = "aef5036b507a6649feb6c80cc496fb4ee314575b"
+DAMAGE_SOURCE_SHA256 = "c24aae2e8cb02adf1c91f9ad27ffcd0ff24e643977eb209124f34e1d8543768f"
 HARNESS_FILES = ("extended_host.c", "extended_matrix.py", "extended_oracle.py", "matrix.py",
                  "oracle.py", "unsupported.h")
 # Exact-ROM evidence for Unbound 2.1.1.1 (docs/UNBOUND_BATTLE_GLOBALS_EVIDENCE.md) shows
@@ -123,6 +126,8 @@ def check(document):
                                "harness_sha256", "builds", "flags"}, "provenance fields")
     require(provenance["authority"] == "host-compiled-source-only", "authority")
     require(provenance["cfru_commit"] == COMMIT, "CFRU commit")
+    require(provenance["cfru_tree"] == CFRU_TREE, "CFRU tree")
+    require(provenance["damage_source_sha256"] == DAMAGE_SOURCE_SHA256, "damage source hash")
     require(provenance["harness_sha256"] == harness_hash(), "stale harness hash: regenerate")
     require(provenance["flags"] == FLAGS, "compiler flags")
     require(provenance["builds"] == {str(key): value for key, value in BUILDS.items()}, "build switches")

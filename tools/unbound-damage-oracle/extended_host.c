@@ -188,6 +188,9 @@ static void setup(void) {
     host_move_flags[gCurrentMove].gPercent33RecoilMoves = !!(flags & 16);
     host_move_flags[gCurrentMove].gPulseAuraMoves = !!(flags & 32);
     host_move_flags[gCurrentMove].gSoundMoves = !!(flags & 64);
+    /* Bit 128 marks a stat-changing move; the calculator refuses it with Parental Bond. */
+    assert(v[F_parental_bond_active] != 1 || !(flags & 128));
+    host_move_flags[gCurrentMove].gMovesCanUnfreezeAttacker = !!(flags & 256);
 
     atk->level = v[F_level];
     atk->attack = v[F_attack]; atk->spAttack = v[F_sp_attack];
@@ -244,8 +247,14 @@ static void setup(void) {
         gProtectStructs[0].helpingHand = v[F_helping_hand];
     }
 
-    /* attackcanceler hides an ignored ability for the whole move (DisabledMoldBreakerAbilities). */
-    if (IsTargetAbilityIgnored(def->ability, atk->ability, gCurrentMove)) def->ability = ABILITY_NONE;
+    /* attackcanceler hides every other battler's ignored ability, the target's ally included, for the
+     * whole move (DisabledMoldBreakerAbilities). */
+    for (int b = 1; b < gBattlersCount; ++b)
+        if (IsTargetAbilityIgnored(gBattleMons[b].ability, atk->ability, gCurrentMove))
+            gBattleMons[b].ability = ABILITY_NONE;
+    /* CANCELLER_THAW cures the attacker before damage. */
+    if ((atk->status1 & STATUS1_FREEZE) && gSpecialMoveFlags[gCurrentMove].gMovesCanUnfreezeAttacker)
+        atk->status1 &= ~STATUS1_FREEZE;
     /* Force the observed grounding when it differs from what type and ability already imply. */
     for (int b = 0; b < 2; ++b) {
         int grounded = v[b ? F_defender_grounded : F_attacker_grounded];

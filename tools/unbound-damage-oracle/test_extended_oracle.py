@@ -31,6 +31,10 @@ class ExtendedOracleTest(unittest.TestCase):
             "short vector": lambda d: d["cases"][0]["rolls"].pop(),
             "unsorted vector": lambda d: d["cases"][0].update(rolls=[2] + [1] * 15),
             "other source": lambda d: d["provenance"].update(cfru_commit="0" * 40),
+            "other tree": lambda d: d["provenance"].update(cfru_tree="bogus"),
+            "other tree hash": lambda d: d["provenance"].update(cfru_tree="0" * 40),
+            "other damage source": lambda d: d["provenance"].update(damage_source_sha256="bogus"),
+            "other damage source hash": lambda d: d["provenance"].update(damage_source_sha256="0" * 64),
             "stale harness": lambda d: d["provenance"].update(harness_sha256="0" * 64),
         }.items():
             with self.subTest(name), self.assertRaises(ValueError):

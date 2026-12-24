@@ -57,8 +57,21 @@ equal(damage(special({ weather: cfru.WEATHER_SNOW, defender_type_1: 15, defender
   rolls(42), 'Snow leaves Ice Special Defense');
 equal(damage(physical({ weather: cfru.WEATHER_HAIL, defender_type_1: 15, defender_type_2: 15 })),
   rolls(44), 'Hail leaves Ice Defense');
-equal(damage(special({ attacker_status: cfru.STATUS_FROSTBITE })), rolls(21), 'Frostbite halves special');
-equal(damage(physical({ attacker_status: cfru.STATUS_FROSTBITE })), rolls(44), 'Frostbite spares physical');
+const frostbitten = Object.freeze({ attacker_status: cfru.STATUS_FROSTBITE, move_flags: 0 });
+const thawing = Object.freeze({ ...frostbitten, move_flags: cfru.MOVE_FLAG_THAWS_USER });
+equal(damage(special(frostbitten)), rolls(21), 'Frostbite halves special');
+equal(damage(physical(frostbitten)), rolls(44), 'Frostbite spares physical');
+const ends = values => [values[0], values[15]];
+const scald = special({ move_type: 11 });
+equal(ends(damage({ ...scald, ...frostbitten })), [17, 21], 'Frostbite halves a Water move that does not thaw');
+equal(ends(damage({ ...scald, ...thawing })), [35, 42], 'Scald thaws its user before damage');
+const flameWheel = physical({ power: 60, move_type: 10, attacker_ability: 62 });
+equal(ends(damage({ ...flameWheel, ...frostbitten })), [42, 50], 'Guts while frostbitten');
+equal(ends(damage({ ...flameWheel, ...thawing })), [28, 34], 'Flame Wheel thaws its user before Guts');
+equal(damage(physical({ power: 70, move_kind: K.FACADE, ...thawing })), rolls(phys(70)),
+  'a cured user does not power up Facade');
+equal(damage({ ...flameWheel, attacker_status: cfru.STATUS_BURN, move_flags: cfru.MOVE_FLAG_THAWS_USER }),
+  damage({ ...flameWheel, attacker_status: cfru.STATUS_BURN }), 'thawing cures no other status');
 equal(damage(physical({ attacker_status: cfru.STATUS_BURN })), rolls(22), 'burn halves physical');
 equal(damage(physical({ attacker_status: cfru.STATUS_PARALYSIS })), rolls(44), 'paralysis changes no damage');
 equal(damage(physical({ attacker_status: cfru.STATUS_POISON, attacker_ability: 62 })),
@@ -104,13 +117,21 @@ const doubles = changes => damage({ ...physical(), ...alone, ...changes }, 'Doub
 equal(doubles({}), rolls(44), 'Doubles single target');
 equal(doubles({ is_spread: 1, target_count: 2 }), rolls(33), 'spread x0.75 with two targets');
 equal(doubles({ is_spread: 1, target_count: 3 }), rolls(33), 'spread x0.75 with three targets');
-equal(doubles({ is_spread: 1, target_count: 1 }), rolls(44), 'spread move with one target left');
+equal(doubles({ is_spread: 1, target_count: 1, defender_side_count: 1 }), rolls(44), 'spread move with one target left');
 equal(doubles({ screens: 1 }), rolls(29), 'Reflect 2/3 in Doubles');
 equal(doubles({ screens: 1, defender_side_count: 1 }), rolls(22), 'Reflect 1/2 beside a fainted ally');
 equal(doubles({ category: 1, screens: 2 }), rolls(28), 'Light Screen 2/3 in Doubles');
 equal(doubles({ screens: 1, critical: 1 }), rolls(66), 'critical hits ignore screens');
 equal(doubles({ helping_hand: 1 }), rolls(66), 'Helping Hand x1.5');
 equal(doubles({ friend_guard: 1 }), rolls(33), 'Friend Guard x0.75');
+for (const breaker of [152, 262, 263]) {
+  equal(ends(doubles({ friend_guard: 1, attacker_ability: breaker })), [37, 44], `${breaker} suppresses Friend Guard`);
+}
+const guardedGeyser = { category: 1, move_type: 14, move_kind: K.PHOTON_GEYSER };
+equal(doubles({ ...guardedGeyser, friend_guard: 1 }), doubles(guardedGeyser), 'Photon Geyser suppresses Friend Guard');
+const case402 = extended.find(({ id }) => id === 402);
+equal([case402.input.attacker_ability, case402.input.friend_guard, ends(damage(case402.input, 'Doubles'))],
+  [152, 1, [148, 175]], 'corpus case 402: Mold Breaker against Friend Guard');
 equal(doubles({ power_spot: 1 }), rolls(phys(104)), 'Power Spot x1.3');
 equal(doubles({ battery: 1 }), rolls(44), 'Battery ignores physical moves');
 equal(doubles({ battery: 1, category: 1 }), rolls(spec(104)), 'Battery x1.3 special');
@@ -228,8 +249,10 @@ equal(damage(strikes(3, 3, { defender_ability: 81, defender_full_hp: 1 })),
   one.map((roll, i) => rolls(22)[i] + 2 * roll), 'Multiscale covers the first strike only');
 equal(damage(strikes(2, 2, { move_type: 1, defender_hold_effect: cfru.HOLD_EFFECT_RESIST_BERRY,
   defender_item_param: 1 })), rolls(44).map((roll, i) => roll + rolls(88)[i]), 'one resist berry per move');
-equal(damage(physical({ attacker_ability: 151, parental_bond_active: 1 })),
-  one.map((roll, i) => roll + rolls(11)[i]), 'Parental Bond 1.0 + 0.25');
+const bond = Object.freeze({ attacker_ability: 151, parental_bond_active: 1, move_flags: 0 });
+equal(damage(physical(bond)), one.map((roll, i) => roll + rolls(11)[i]), 'Parental Bond 1.0 + 0.25');
+equal(ends(damage(special({ power: 140 }))), [61, 72], 'Overheat, first strike');
+refuses(special({ ...bond, power: 140, move_flags: cfru.MOVE_FLAG_CHANGES_STATS }), 'Parental Bond Overheat');
 equal(damage(physical({ attacker_ability: 151, parental_bond_active: 0 })), one, 'Parental Bond inactive');
 
 // 7. Abilities.
@@ -333,12 +356,18 @@ for (const [name, changes] of Object.entries({
   'reversed strikes': { hits_min: 5, hits_max: 2 }, 'six strikes': { hits_min: 6, hits_max: 6 },
   'Skill Link with a range': { attacker_ability: 79, hits_min: 2, hits_max: 5 },
   'Parental Bond unknown': { attacker_ability: 151 }, 'Parental Bond without the ability': { parental_bond_active: 1 },
-  'Parental Bond multi-hit': { attacker_ability: 151, parental_bond_active: 1, hits_min: 2, hits_max: 2 },
-  'Parental Bond Knock Off': { attacker_ability: 151, parental_bond_active: 1, move_kind: K.KNOCK_OFF, defender_item_removable: 1 },
+  'Parental Bond without move flags': { attacker_ability: 151, parental_bond_active: 1 },
+  'Frostbite without move flags': { attacker_status: 32 },
+  'Parental Bond multi-hit': { ...bond, hits_min: 2, hits_max: 2 },
+  'Parental Bond Knock Off': { ...bond, move_kind: K.KNOCK_OFF, defender_item_removable: 1 },
   'HP above maximum': { defender_hp: 2, defender_max_hp: 1 },
   'contradictory full HP': { defender_ability: 81, defender_full_hp: 1, defender_hp: 1, defender_max_hp: 2 },
   'contradictory pinch': { attacker_ability: 66, attacker_pinch_active: 1, attacker_hp: 2, attacker_max_hp: 2 },
   'itemless with an item': { move_kind: K.ACROBATICS, attacker_itemless: 1, attacker_hold_effect: 74 },
+  'itemless with an unmatched Gem': { power: 55, move_type: 2, move_kind: K.ACROBATICS, attacker_itemless: 1,
+    attacker_hold_effect: 94, attacker_item_param: 10 },
+  'holding a Gem that was consumed': { power: 55, move_type: 2, move_kind: K.ACROBATICS, attacker_itemless: 0,
+    attacker_hold_effect: 94, attacker_item_param: 2 },
   'berry without type': { defender_hold_effect: 95 }, 'berry with type 9': { defender_hold_effect: 95, defender_item_param: 9 },
   'stray defender param': { defender_item_param: 1 }, 'Gem without type': { attacker_hold_effect: 94 },
   'Metronome unknown': { attacker_hold_effect: 111 }, 'Metronome 30%': { attacker_hold_effect: 111, attacker_metronome_percent: 30 },
@@ -379,7 +408,12 @@ for (const field of Object.keys(alone)) {
 }
 refuses({ ...pair, battery: 1, power_spot: 1 }, 'two partner abilities', 'Doubles');
 refuses({ ...pair, friend_guard: 1, defender_side_count: 1 }, 'Friend Guard without a partner', 'Doubles');
-refuses({ ...pair, attacker_ability: 151, parental_bond_active: 1, is_spread: 1, target_count: 2 },
+for (const [name, changes] of Object.entries({
+  'single-target move with three targets': { target_count: 3 },
+  'spread move that misses a living foe': { is_spread: 1, target_count: 1 },
+  'more targets than battlers': { is_spread: 1, target_count: 3, defender_side_count: 1 },
+})) refuses({ ...pair, ...changes }, name, 'Doubles');
+refuses({ ...pair, ...bond, is_spread: 1, target_count: 2 },
   'Parental Bond on a spread hit', 'Doubles');
 
 // 10. Shipped bundle.
@@ -399,7 +433,8 @@ for (const { id, game_type: gameType, input, rolls: expected } of extended) {
 const ball = ship('Singles', special({ power: 50, weather: 1, move_kind: K.WEATHER_BALL }));
 equal([ball.moveType, ball.movePower, ball.moveCategory], ['Water', 100, 'Special'], 'bundle reports the resolved move');
 equal(/ over 2–5 hits$/.test(ship('Singles', strikes(2, 5)).desc), true, 'bundle labels strike ranges');
-equal(ship('Doubles', physical()).success, false, 'bundle refuses Doubles without topology');
+equal(ship('Doubles', physical()), { success: false, error: 'gameType Doubles is missing required operands: ' +
+  Object.keys(alone).join(', ') }, 'bundle names the missing Doubles operands');
 equal(ship('Triples', physical()).success, false, 'bundle refuses other formats');
 
 console.log(`unbound cfru: ${core.length} core + ${extended.length} extended source-backed cases, ${checks} checks OK`);

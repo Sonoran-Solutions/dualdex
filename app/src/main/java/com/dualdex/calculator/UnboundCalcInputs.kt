@@ -6,7 +6,6 @@ import com.dualdex.pokemon.PokemonType
 import com.dualdex.pokemon.SpeciesDatabase
 import com.dualdex.pokemon.SpeciesInfo
 import com.dualdex.pokemon.unbound.UnboundDataPack
-import com.dualdex.pokemon.unbound.UnboundNameTables
 import com.dualdex.pokemon.unbound.UnboundSpeciesTable
 import com.dualdex.romhack.RomHackProfile
 import org.json.JSONObject
@@ -85,6 +84,8 @@ internal object UnboundCalcInputs {
     private const val MOVE_FLAG_RECOIL = 1 shl 4
     private const val MOVE_FLAG_PULSE = 1 shl 5
     private const val MOVE_FLAG_SOUND = 1 shl 6
+    private const val MOVE_FLAG_CHANGES_STATS = 1 shl 7
+    private const val MOVE_FLAG_THAWS_USER = 1 shl 8
 
     private const val TERRAIN_GRASSY = 2
     private const val GROUND_TYPE = 4
@@ -188,6 +189,22 @@ internal object UnboundCalcInputs {
     private val parentalBondUnmodelledKinds: Set<Int> = setOf(
         KIND_FIXED_DAMAGE, KIND_LEVEL_DAMAGE, KIND_HALF_TARGET_HP, KIND_KNOCK_OFF, KIND_BRINE
     )
+    // Moves whose CFRU effect can move an Attack, Defense, Sp. Atk, or Sp. Def stage of either side.
+    // CFRU applies it before the second Parental Bond strike, which the engine derives from
+    // first-strike stats, so an active Parental Bond refuses all of them, chance effects included.
+    private val statChangingMoveIds: Set<Int> = setOf(
+        315, 354, 369, 428,                         // Overheat, Psycho Boost, Draco Meteor, Leaf Storm
+        276, 365, 379, 554, 559, 593, 753,          // EFFECT_SUPERPOWER: Superpower, Close Combat, V-create, ...
+        246, 318, 388,                              // Ancient Power, Silver Wind, Ominous Wind
+        232, 309, 211,                              // Metal Claw, Meteor Mash, Steel Wing
+        231, 242, 249, 455, 596, 607,               // target Defense: Iron Tail, Crunch, Rock Smash, ...
+        51, 94, 247, 295, 362, 372, 373, 374, 449,  // target Sp. Def: Acid, Psychic, Shadow Ball, ...
+        62, 463,                                    // target Attack: Aurora Beam, Play Rough
+        296, 418, 419, 464                          // target Sp. Atk: Mist Ball, Snarl, Struggle Bug, Moonblast
+    )
+    // CFRU gMovesCanUnfreezeAttacker: Flame Wheel, Sacred Fire, Flare Blitz, Scald, Steam Eruption,
+    // Fusion Flare, Burn Up, Pyro Ball, Scorching Sands. The user is cured before damage.
+    private val userThawingMoveIds: Set<Int> = setOf(172, 221, 434, 459, 520, 555, 583, 696, 731)
 
     // Audited exact-pack Unbound internal move IDs (ordinary single-hit fixed-power moves across
     // all 18 modern types). Moves with their own damage rule or several strikes are listed above;
@@ -251,6 +268,8 @@ internal object UnboundCalcInputs {
         0, 10, 11, 18, 25, 26, 31, 33, 34, 47, 63, 80, 81, 97, 98, 101, 113, 124, 131, 141, 148, 161,
         166, 169, 171, 177, 186, 208, 246, 248, 249, 261
     )
+    // Swift Swim, Chlorophyll, Sand Rush, Slush Rush -> the weather that doubles Speed.
+    private val weatherSpeedAbilities = mapOf(33 to 1, 34 to 32, 124 to 8, 171 to 128)
     private val pinchAttackerAbilities = setOf(65, 66, 67, 68) // Overgrow, Blaze, Torrent, Swarm
     private val fullHpDefenderAbilities = setOf(81, 169)       // Multiscale, Shadow Shield
     private val typeChangeAbilities = setOf(135, 136, 137, 138, 237) // the -ate abilities, Normalize
@@ -268,12 +287,21 @@ internal object UnboundCalcInputs {
     private const val ABILITY_BATTERY = 233
     private const val ABILITY_POWER_SPOT = 251
     private const val ABILITY_DAMP = 6
-    // Partner abilities that reach across the field and are not modelled: Cloud Nine,
-    // Neutralizing Gas, Dark Aura, Fairy Aura, Aura Break, Flower Gift.
-    private val unmodelledPartnerAbilities = setOf(13, 74, 132, 133, 134, 205)
-    // Unnerve and both As One abilities stop the opposing side from eating Berries.
-    private val unnervePartnerAbilities = setOf(153, 154, 192)
-    private val flagSensitiveAttackerAbilities = setOf(91, 92, 93, 127, 128, 129, 246)
+    private const val ABILITY_UNNERVE = 192
+    // Partner abilities reviewed against CFRU: each is either modelled (Battery, Power Spot, Steely
+    // Spirit, Friend Guard, Unnerve, Damp) or leaves the other battlers' hits alone. 0 is no ability.
+    // Left out, and so refused:
+    // - IDs without an exact-ROM identity in UnboundNameTables: 74 Neutralizing Gas, 77, 153/154 As
+    //   One, 164, 178, 208, 235, 239, 255, 269, 271 and above.
+    // - Field-wide damage effects: 13 Cloud Nine, 256 Air Lock, 132..134 auras, 205 Flower Gift,
+    //   212..214 primal weather.
+    // - Redirecting or blocking the hit: 31 Lightning Rod, 131 Storm Drain, 221 Dazzling, 268 Queenly
+    //   Majesty. Symbiosis (229) hands the user a new item mid-move.
+    internal val reviewedPartnerAbilities: Set<Int> = listOf(
+        0..12, 14..30, 32..73, 75..76, 78..130, 135..152, 155..163, 165..177, 179..204, 206..207,
+        209..211, 215..220, 222..228, 230..234, 236..238, 240..254, 257..267, 270..270
+    ).flatten().toSet()
+    private val flagSensitiveAttackerAbilities = setOf(91, 92, 93, 127, 128, 129, ABILITY_PARENTAL_BOND, 246)
     private val flagSensitiveDefenderAbilities = setOf(161, 208, 246)
 
     private val abilityNames = (attackerAbilities + defenderAbilities).mapNotNull { id ->
@@ -290,6 +318,9 @@ internal object UnboundCalcInputs {
         /** National Dex IDs that activate a species-locked item; empty when any holder works. */
         val holders: Set<Int> = emptySet()
     )
+
+    // Public CFRU calls 604 Ice Gem, but the pinned exact-ROM name table does not identify it.
+    private const val UNIDENTIFIED_ITEM_ID = 604
 
     // Exact Unbound internal item IDs verified from UnboundNameTables.ITEM.
     private val modelledItemsById: Map<Int, ModelledItem> = (listOf(
@@ -356,7 +387,7 @@ internal object UnboundCalcInputs {
     } + listOf(0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15, 16, 17, 23).mapIndexed { index, type ->
         // Normal Gem .. Fairy Gem
         ModelledItem(590 + index, attackerEffect = HOLD_EFFECT_GEM, attackerParam = type)
-    }).associateBy { it.unboundItemId }
+    }.filter { it.unboundItemId != UNIDENTIFIED_ITEM_ID }).associateBy { it.unboundItemId }
 
     private fun normalizeItemKey(name: String): String =
         name.trim().lowercase().replace("-", "").replace(" ", "")
@@ -423,6 +454,8 @@ internal object UnboundCalcInputs {
         if (unboundMoveId in recoilMoveIds) flags = flags or MOVE_FLAG_RECOIL
         if (unboundMoveId in pulseMoveIds) flags = flags or MOVE_FLAG_PULSE
         if (unboundMoveId in soundMoveIds) flags = flags or MOVE_FLAG_SOUND
+        if (unboundMoveId in statChangingMoveIds) flags = flags or MOVE_FLAG_CHANGES_STATS
+        if (unboundMoveId in userThawingMoveIds) flags = flags or MOVE_FLAG_THAWS_USER
         return flags
     }
 
@@ -431,8 +464,8 @@ internal object UnboundCalcInputs {
      *
      * Refuses with [CalcLimitation.UNBOUND_LIVE_BATTLE_STATE_UNAVAILABLE] when the profile has not
      * verified live battle state reads, refuses Doubles, and requires both active Singles battlers to
-     * provide complete LIVE_READ battle observations (never party fallback). Terrain, Hail, and
-     * state-dependent moves additionally need an observed [context].
+     * provide complete LIVE_READ battle observations (never party fallback). Hail and state-dependent
+     * moves additionally need an observed [context]. Terrain is refused, see [prepare].
      */
     fun prepareLiveBattleSingles(
         profile: RomHackProfile,
@@ -502,6 +535,12 @@ internal object UnboundCalcInputs {
         if (terrain != 0 && (context?.attackerGrounded == null || context.defenderGrounded == null)) {
             return refuse(CalcLimitation.FIELD_CONDITION_NOT_MODELLED)
         }
+        // Nothing reconciles request.field.terrain with the terrain in live RAM, so a manual choice
+        // must not change a live battle's damage, whatever the context says about grounding.
+        val liveBattle = listOf(request.attacker, request.defender).any {
+            it.origin == CalcInputOrigin.LIVE_READ && it.unbound?.partyMoveIds == null
+        }
+        if (terrain != 0 && liveBattle) return refuse(CalcLimitation.FIELD_CONDITION_NOT_MODELLED)
         val move = UnboundDataPack.getMoveByName(request.move.name)
             ?: return refuse(CalcLimitation.MOVE_NOT_IN_PINNED_DATA)
         if (request.attacker.unbound?.partyMoveIds?.let { move.id !in it } == true ||
@@ -552,7 +591,7 @@ internal object UnboundCalcInputs {
             "defender_hold_effect" to defender.item.defenderEffect
         )
 
-        if (attacker.ability in flagSensitiveAttackerAbilities ||
+        if (attacker.status == STATUS_FROSTBITE || attacker.ability in flagSensitiveAttackerAbilities ||
             defender.ability in flagSensitiveDefenderAbilities
         ) {
             values["move_flags"] = computeMoveFlags(move.id)
@@ -576,7 +615,7 @@ internal object UnboundCalcInputs {
         }
 
         if (defender.item.defenderEffect == HOLD_EFFECT_RESIST_BERRY) {
-            if (doubles?.attackerPartnerAbilityId in unnervePartnerAbilities) {
+            if (doubles?.attackerPartnerAbilityId == ABILITY_UNNERVE) {
                 return refuse(CalcLimitation.UNBOUND_MODIFIER_NOT_MODELLED)
             }
             values["defender_item_param"] = defender.item.defenderParam
@@ -621,7 +660,7 @@ internal object UnboundCalcInputs {
         var targetCount = 1
         if (doubles != null) {
             val partners = listOfNotNull(doubles.attackerPartnerAbilityId, doubles.defenderPartnerAbilityId)
-            if (partners.any { it !in UnboundNameTables.ABILITY.indices || it in unmodelledPartnerAbilities } ||
+            if (partners.any { it !in reviewedPartnerAbilities } ||
                 (move.id in explosionMoveIds && ABILITY_DAMP in partners)
             ) return refuse(CalcLimitation.UNBOUND_MODIFIER_NOT_MODELLED)
 
@@ -650,8 +689,9 @@ internal object UnboundCalcInputs {
             if (kind in parentalBondUnmodelledKinds || move.id == MOVE_TWINEEDLE) {
                 return refuse(CalcLimitation.UNBOUND_MOVE_NOT_MODELLED)
             }
-            values["parental_bond_active"] =
-                (!multiHit && move.id !in parentalBondBannedMoveIds && targetCount < 2).flag()
+            val active = !multiHit && move.id !in parentalBondBannedMoveIds && targetCount < 2
+            if (active && move.id in statChangingMoveIds) return refuse(CalcLimitation.UNBOUND_MOVE_NOT_MODELLED)
+            values["parental_bond_active"] = active.flag()
         }
         // Under Grassy Terrain the engine wants every Ground move to say whether it is halved.
         if (kind != KIND_ORDINARY || (terrain == TERRAIN_GRASSY && moveType == GROUND_TYPE)) {
@@ -729,6 +769,10 @@ internal object UnboundCalcInputs {
                 if (attacker.stats.speed !in 1..999 || defender.stats.speed !in 1..999) {
                     return CalcLimitation.STAT_VALUES_OUT_OF_RANGE
                 }
+                // CFRU divides by the target's effective Speed, which truncation can bring to zero.
+                if (kind == KIND_ELECTRO_BALL &&
+                    effectiveSpeed(defender, values.getValue("weather"), defenderTailwind) == 0
+                ) return CalcLimitation.STAT_VALUES_OUT_OF_RANGE
                 values["attacker_speed"] = attacker.stats.speed
                 values["attacker_speed_stage"] = attacker.boosts.spe + 6
                 values["attacker_tailwind"] = if (attackerTailwind) 1 else 0
@@ -747,6 +791,16 @@ internal object UnboundCalcInputs {
             }
         }
         return null
+    }
+
+    /** CFRU SpeedCalc for a target: stage, weather ability, Tailwind, paralysis, truncating each time. */
+    private fun effectiveSpeed(target: Participant, weather: Int, tailwind: Boolean): Int {
+        val stage = target.boosts.spe
+        var speed = if (stage < 0) target.stats.speed * 2 / (2 - stage) else target.stats.speed * (2 + stage) / 2
+        if (weather != 0 && weatherSpeedAbilities[target.ability] == weather) speed *= 2
+        if (tailwind) speed *= 2
+        if (target.status == STATUS_PARALYSIS) speed /= 2
+        return speed
     }
 
     private data class Participant(
@@ -871,19 +925,18 @@ internal object UnboundCalcInputs {
     }
 
     private val SLEEP_TURNS = 1..7
+    private const val STATUS_FROSTBITE = 32
+    private const val STATUS_PARALYSIS = 64
 
     // status1 bits. Unbound enables FROSTBITE, so its freeze bit is Frostbite and does not stop moves.
     private val statusByName: Map<String?, Int> = mapOf(
-        null to 0, "slp" to 1, "psn" to 8, "brn" to 16, "frz" to 32, "par" to 64, "tox" to 128
+        null to 0, "slp" to 1, "psn" to 8, "brn" to 16, "frz" to STATUS_FROSTBITE,
+        "par" to STATUS_PARALYSIS, "tox" to 128
     )
 
     /** Reduces a raw party status word to one modelled condition; null when it is not exactly one. */
-    private fun statusWord(raw: Long?): Int? {
-        if (raw == null) return null
-        // Bits 8..11 count Toxic turns and only mean something while badly poisoned.
-        val word = if (raw and 0x80L != 0L) raw and 0xF00L.inv() else raw
-        return word.takeIf { it in 1L..7L || it.toInt() in statusByName.values && it in 0L..128L }?.toInt()
-    }
+    private fun statusWord(raw: Long?): Int? =
+        raw?.let { statusByName[CalcInputPreparation.statusNameOfWord(it)] }
 
     private val natureNames = listOf(
         "Hardy", "Lonely", "Brave", "Adamant", "Naughty", "Bold", "Docile", "Relaxed",

@@ -3,6 +3,7 @@ package com.dualdex.calculator
 import com.dualdex.pokemon.MoveCategory
 import com.dualdex.pokemon.PokemonType
 import com.dualdex.pokemon.unbound.UnboundDataPack
+import com.dualdex.pokemon.unbound.UnboundNameTables
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -112,7 +113,7 @@ class UnboundCalcInputsTest {
         }
         operands(party(0x20)).assertValues("attacker_status" to 32)
         operands(party(0x380)).assertValues("attacker_status" to 128)
-        for (word in listOf(null, 3L, 0x18L, 0x90L, 0x300L, 0x1000L, 0x1_0000_0008L)) {
+        for (word in listOf(null, 3L, 0x18L, 0x90L, 0x300L, 0x28L, 0x1000L, 0x1008L, 0x1_0000_0008L)) {
             assertRefused(CalcLimitation.STATUS_NOT_MODELLED, party(word))
         }
     }
@@ -148,6 +149,19 @@ class UnboundCalcInputsTest {
         for (name in listOf("Seismic Toss", "Sonic Boom", "Super Fang", "Knock Off", "Brine", "Twineedle")) {
             assertRefused(CalcLimitation.UNBOUND_MOVE_NOT_MODELLED, bond.move(name), UnboundBattleContext())
         }
+        // The first strike would change a stat that the second strike reads.
+        for (name in listOf(
+            "Overheat", "Draco Meteor", "Leaf Storm", "Psycho Boost", "Superpower", "Close Combat", "Hammer Arm",
+            "V-create", "Acid Spray", "Ancient Power", "Meteor Mash", "Crunch", "Shadow Ball"
+        )) assertRefused(CalcLimitation.UNBOUND_MOVE_NOT_MODELLED, bond.move(name), UnboundBattleContext())
+        // The exact-ROM move table does not identify these, so no user can calculate them.
+        for (name in listOf("Power-Up Punch", "Clanging Scales", "Mystical Fire")) {
+            assertRefused(CalcLimitation.MOVE_NOT_IN_PINNED_DATA, bond.move(name), UnboundBattleContext())
+        }
+        operands(base.move("Overheat")) // Without Parental Bond there is no second strike.
+        operands(bond.move("Snarl").copy(field = doublesField),
+            UnboundBattleContext(doubles = noPartners.copy(defenderPartnerAbilityId = 0)))
+            .assertValues("parental_bond_active" to 0)
         val spread = bond.move("Heat Wave").copy(field = doublesField)
         operands(spread, UnboundBattleContext(doubles = noPartners)).assertValues("parental_bond_active" to 1)
         operands(spread, UnboundBattleContext(doubles = noPartners.copy(defenderPartnerAbilityId = 0)))
@@ -155,12 +169,36 @@ class UnboundCalcInputsTest {
     }
 
     @Test
+    fun `a frostbitten user says whether its move thaws it`() {
+        val thaws = 1 shl 8
+        fun flags(name: String, status: String? = "frz") =
+            operands(base.move(name).attacker { copy(status = status, abilityId = 62) })
+        for (name in listOf("Scald", "Flame Wheel", "Sacred Fire", "Flare Blitz")) {
+            flags(name).assertValues("attacker_status" to 32)
+            assertEquals(name, thaws, flags(name).getInt("move_flags") and thaws)
+            assertFalse(flags(name, status = "brn").has("move_flags"))
+        }
+        assertEquals(0, flags("Flamethrower").getInt("move_flags") and thaws)
+    }
+
+    @Test
     fun `Gems and resist Berries carry the exact CFRU type`() {
         val gemTypes = listOf(0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15, 16, 17, 23)
         gemTypes.forEachIndexed { index, type ->
+            if (590 + index == 604) return@forEachIndexed
             operands(base.attacker { copy(itemId = 590 + index) }).assertValues(
                 "attacker_hold_effect" to 94, "attacker_item_param" to type, "old_gem_boost" to 1
             )
+        }
+        // Public CFRU puts Ice Gem at 604, but the exact-ROM name table does not identify that row.
+        assertEquals(0, UnboundNameTables.ITEM[604])
+        assertFalse(UnboundCalcInputs.isSupportedItemId(604))
+        assertRefused(
+            CalcLimitation.UNBOUND_MODIFIER_NOT_MODELLED,
+            base.move("Ice Beam").attacker { copy(itemId = 604) }
+        )
+        for (id in 1..728) {
+            if (UnboundCalcInputs.isSupportedItemId(id)) assertTrue("item $id", UnboundNameTables.ITEM[id] > 0)
         }
         val berries = mapOf(
             "Occa Berry" to 10, "Passho Berry" to 11, "Wacan Berry" to 13, "Rindo Berry" to 12,
@@ -274,6 +312,25 @@ class UnboundCalcInputsTest {
             },
             UnboundBattleContext(attackerTailwind = false, defenderTailwind = false)
         )
+    }
+
+    @Test
+    fun `Electro Ball refuses a target whose effective Speed truncates to zero`() {
+        // 5 Speed at -6 is 1, and paralysis halves that to 0.
+        val slow = base.defender {
+            copy(
+                status = "par", boosts = StatBlock(spe = -6),
+                unbound = defenderRaw.copy(stats = defenderRaw.stats.copy(speed = 5))
+            )
+        }
+        val still = UnboundBattleContext(attackerTailwind = false, defenderTailwind = false)
+        assertRefused(CalcLimitation.STAT_VALUES_OUT_OF_RANGE, slow.move("Electro Ball"), still)
+        operands(slow.move("Gyro Ball"), still).assertValues("defender_speed" to 5)
+        operands(slow.move("Electro Ball"), still.copy(defenderTailwind = true))
+        operands(slow.move("Electro Ball").defender { copy(status = null) }, still)
+        val chlorophyll = slow.move("Electro Ball").defender { copy(abilityId = 34) }
+        assertRefused(CalcLimitation.STAT_VALUES_OUT_OF_RANGE, chlorophyll, still)
+        operands(chlorophyll.copy(field = CalcFieldInput(weather = "Sun")), still)
     }
 
     @Test
@@ -402,19 +459,26 @@ class UnboundCalcInputsTest {
         val request = base.copy(field = doublesField)
         fun context(attacker: Int?, defender: Int?) =
             UnboundBattleContext(doubles = UnboundDoublesState(false, attacker, defender))
-        for (id in listOf(13, 74, 132, 133, 134, 205, -1, 9999)) {
+        // Field effects, redirection, a mid-move item, and IDs without an exact-ROM identity (74, 292).
+        for (id in listOf(13, 31, 74, 131, 132, 133, 134, 153, 154, 205, 229, 256, 292, -1, 9999)) {
             assertRefused(modifier, request, context(id, 0))
             assertRefused(modifier, request, context(0, id))
         }
-        for (id in listOf(153, 154, 192)) {
-            assertRefused(modifier, request.defender { copy(item = "Occa Berry") }, context(id, 0))
-            operands(request, context(id, 0))
+        // Air Lock would cancel the Sun that the operands claim.
+        val sun = request.copy(field = doublesField.copy(weather = "Sun"))
+        assertRefused(modifier, sun, context(256, 0))
+        assertRefused(modifier, sun, context(0, 256))
+        operands(sun, context(0, 0)).assertValues("weather" to 32)
+        for (id in UnboundCalcInputs.reviewedPartnerAbilities - 0) {
+            assertTrue("partner ability $id", UnboundNameTables.ABILITY[id] > 0)
         }
+        assertRefused(modifier, request.defender { copy(item = "Occa Berry") }, context(192, 0))
+        operands(request, context(192, 0))
         assertRefused(modifier, request.move("Explosion"), context(0, 6))
     }
 
     @Test
-    fun `live Singles entrypoint accepts a context but never Doubles`() {
+    fun `live Singles entrypoint accepts a context but never Doubles or manual terrain`() {
         val profile = com.dualdex.romhack.ProfileLoader.parseProfile(
             repoFile("app/src/main/assets/profiles/unbound.json").readText()
         ).copy(battleStateReadVerified = true)
@@ -422,8 +486,7 @@ class UnboundCalcInputsTest {
             origin = CalcInputOrigin.LIVE_READ, boosts = StatBlock(), abilityId = 0, itemId = 0
         )
         val request = base.copy(
-            attacker = live(base.attacker), defender = live(base.defender),
-            field = CalcFieldInput(terrain = "Misty")
+            attacker = live(base.attacker), defender = live(base.defender)
         )
         fun prepare(input: DamageCalculationRequest, context: UnboundBattleContext?, verified: Boolean = true) =
             linkedSetOf<CalcLimitation>().let { limits ->
@@ -432,7 +495,15 @@ class UnboundCalcInputsTest {
                 ) to limits.toSet()
             }
         assertNotNull(prepare(request, grounded).first)
-        assertEquals(setOf(CalcLimitation.FIELD_CONDITION_NOT_MODELLED), prepare(request, null).second)
+        for (name in listOf("Electric", "Grassy", "Misty", "Psychic")) {
+            val manual = request.copy(field = CalcFieldInput(terrain = name))
+            for (context in listOf(grounded, null)) {
+                val (operands, limits) = prepare(manual, context)
+                assertNull("live $name Terrain is not observed", operands)
+                assertEquals(setOf(CalcLimitation.FIELD_CONDITION_NOT_MODELLED), limits)
+                assertRefused(CalcLimitation.FIELD_CONDITION_NOT_MODELLED, manual, context)
+            }
+        }
         assertEquals(
             setOf(CalcLimitation.UNBOUND_LIVE_BATTLE_STATE_UNAVAILABLE), prepare(request, grounded, false).second
         )
@@ -482,6 +553,18 @@ class UnboundCalcInputsTest {
             emit(base.attacker { copy(itemId = item) }, full)
             emit(base.defender { copy(itemId = item) }, full)
             emit(base.move("Acrobatics").attacker { copy(itemId = item) }, full)
+        }
+        for (status in listOf("psn", "brn", "frz", "par", "tox")) for (id in moves) {
+            emit(base.move(moveName(id)).attacker { copy(status = status) }, full)
+        }
+        // Down to the Speeds that truncate to zero, which only Electro Ball must refuse.
+        for (name in listOf("Electro Ball", "Gyro Ball")) for (speed in 1..9) for (stage in -6..0) {
+            for (status in listOf(null, "par")) emit(base.move(name).defender {
+                copy(
+                    status = status, boosts = StatBlock(spe = stage),
+                    unbound = defenderRaw.copy(stats = defenderRaw.stats.copy(speed = speed))
+                )
+            }, full)
         }
         assertEquals(0, moves.size - moves.count { UnboundDataPack.getMoveByName(moveName(it))?.id == it })
         assertTrue("too few emitted requests: ${requests.length()} ($refused refused)", requests.length() > 1200)

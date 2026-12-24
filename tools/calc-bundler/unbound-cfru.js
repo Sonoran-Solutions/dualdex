@@ -37,7 +37,10 @@ const MOVE_FLAG_BITE = 1 << 3;
 const MOVE_FLAG_RECOIL = 1 << 4;
 const MOVE_FLAG_PULSE = 1 << 5;
 const MOVE_FLAG_SOUND = 1 << 6;
-const MOVE_FLAGS_MAX = (1 << 7) - 1;
+// A strike may move an Attack, Defense, Sp. Atk or Sp. Def stage of either side (Overheat, Crunch).
+const MOVE_FLAG_CHANGES_STATS = 1 << 7;
+const MOVE_FLAG_THAWS_USER = 1 << 8; // cfru gMovesCanUnfreezeAttacker: Scald, Flame Wheel, ...
+const MOVE_FLAGS_MAX = (1 << 9) - 1;
 
 // Damage-relevant move identity. Absent or ORDINARY means a plain fixed-power hit.
 const MOVE_KIND = Object.freeze({
@@ -315,6 +318,8 @@ function validate(input, gameType) {
   if (FULL_HP_HALVE_ABILITIES.includes(defenderAbility)) need(input, 'defender_full_hp');
   if (defenderAbility === 63) need(input, 'defender_status');
   if (defenderAbility === 208) need(input, 'move_flags');
+  // Frostbite only counts if the move does not thaw its user first.
+  if (input.attacker_status === STATUS_FROSTBITE) need(input, 'move_flags');
 
   // Observed HP must agree with itself and with the derived flags.
   for (const side of ['attacker', 'defender']) {
@@ -336,8 +341,13 @@ function validate(input, gameType) {
   need(input, ...(KIND_OPERANDS[kind] || []));
   if (has(KIND_CATEGORY, kind) && input.category !== KIND_CATEGORY[kind]) unsupported('category');
   if (kind === MOVE_KIND.WEATHER_BALL && input.move_type !== 0) unsupported('move_type');
-  // A held Gem is consumed before damage, so it is the only item an itemless attacker may show.
+  // A Gem of the move's final type is consumed before damage, so it is the only item an itemless
+  // attacker may show; a Gem of another type is still held.
   if (input.attacker_itemless === 1 && item !== HOLD_EFFECT_NONE && item !== HOLD_EFFECT_GEM) {
+    unsupported('attacker_itemless');
+  }
+  if (has(input, 'attacker_itemless') && item === HOLD_EFFECT_GEM &&
+      (input.attacker_item_param === resolveType(input, kind)[0]) !== (input.attacker_itemless === 1)) {
     unsupported('attacker_itemless');
   }
 
@@ -350,8 +360,14 @@ function validate(input, gameType) {
 
   // Battle format.
   if (gameType === 'Doubles') {
-    need(input, ...Object.keys(DOUBLES_FIELDS).filter(field => field !== 'defender_side_count'));
-    if (input.screens !== 0) need(input, 'defender_side_count');
+    const missing = Object.keys(DOUBLES_FIELDS).filter(field => !has(input, field));
+    if (missing.length > 0) {
+      throw new RangeError(`gameType Doubles is missing required operands: ${missing.join(', ')}`);
+    }
+    // A spread move hits every living foe and possibly the user's ally; anything else hits one target.
+    const foes = input.defender_side_count;
+    if (input.is_spread === 1 ? input.target_count < foes || input.target_count > foes + 1
+      : input.target_count !== 1) unsupported('target_count');
     if (input.battery + input.power_spot + input.steely_spirit > 1) unsupported('partner ability');
     if (input.friend_guard === 1 && input.defender_side_count === 1) unsupported('friend_guard');
   } else {
@@ -366,9 +382,14 @@ function validate(input, gameType) {
     if (input.hits_min > input.hits_max) unsupported('hits_min');
     if (ability === 79 && input.hits_min !== input.hits_max) unsupported('hits_min'); // Skill Link
   }
-  if (input.parental_bond_active === 1 &&
-      (ability !== 151 || input.hits_max > 1 || PARENTAL_BOND_UNMODELLED.includes(kind) ||
-       (input.is_spread === 1 && input.target_count >= 2))) unsupported('parental_bond_active');
+  if (input.parental_bond_active === 1) {
+    if (ability !== 151 || input.hits_max > 1 || PARENTAL_BOND_UNMODELLED.includes(kind) ||
+        (input.is_spread === 1 && input.target_count >= 2)) unsupported('parental_bond_active');
+    // CFRU applies the move's stat changes before the second strike, which this engine derives from
+    // first-strike stats. The caller must therefore state whether the move has any.
+    need(input, 'move_flags');
+    if (input.move_flags & MOVE_FLAG_CHANGES_STATS) unsupported('parental_bond_active');
+  }
   return kind;
 }
 
@@ -464,6 +485,10 @@ function typeMultipliers(input, kind, type) {
  */
 function analyzeUnboundHit(input, gameType = 'Singles') {
   const kind = validate(input, gameType);
+  // CANCELLER_THAW (cfru/src/attackcanceler.c:726-738) cures the user before any damage or Guts check.
+  if (input.attacker_status === STATUS_FROSTBITE && (input.move_flags & MOVE_FLAG_THAWS_USER)) {
+    input = { ...input, attacker_status: 0 };
+  }
   const ability = input.attacker_ability;
   const item = input.attacker_hold_effect;
   const defenderItem = input.defender_hold_effect;
@@ -476,6 +501,8 @@ function analyzeUnboundHit(input, gameType = 'Singles') {
   const ignoresAbility = MOLD_BREAKER_ABILITIES.includes(ability) || kind === MOVE_KIND.PHOTON_GEYSER;
   const defenderAbility = ignoresAbility && MOLD_BREAKER_IGNORED.includes(input.defender_ability)
     ? 0 : input.defender_ability;
+  // The attack canceller hides ignored abilities of every other battler, the target's ally included.
+  const friendGuard = input.friend_guard === 1 && !ignoresAbility;
 
   let physical = input.category === 0;
   if (kind === MOVE_KIND.PHOTON_GEYSER) {
@@ -667,7 +694,7 @@ function analyzeUnboundHit(input, gameType = 'Singles') {
     if (defenderAbility === 246 && (flags & MOVE_FLAG_SOUND)) damage = Math.floor(damage / 2);
     if (defenderAbility === 248 && !physical) damage = Math.floor(damage / 2);
 
-    if (input.friend_guard === 1) damage = scale(damage, 75, 100);
+    if (friendGuard) damage = scale(damage, 75, 100);
     // The first strike eats the berry. Unnerve (192) prevents that; Ripen (249) doubles it.
     if (firstStrike && defenderItem === HOLD_EFFECT_RESIST_BERRY && ability !== 192 &&
         input.defender_item_param === type && (effectiveness > 0 || type === 0)) {
@@ -743,6 +770,8 @@ module.exports = {
   MOVE_FLAG_RECOIL,
   MOVE_FLAG_PULSE,
   MOVE_FLAG_SOUND,
+  MOVE_FLAG_CHANGES_STATS,
+  MOVE_FLAG_THAWS_USER,
   HOLD_EFFECT_NONE,
   HOLD_EFFECT_CHOICE,
   HOLD_EFFECT_ASSAULT_VEST,

@@ -57,7 +57,13 @@ It uses `oracle.py`'s runner limits and source checks. Changing any harness file
 `tools/calc-bundler/test_unbound_cfru.js` compares the calculator and shipped bundle with both
 corpora; `test_extended_oracle.py` runs it during unittest discovery.
 
-Three rules are outside this oracle: Snow (not in CFRU), Dry Skin's Water immunity (decided outside
+`extended_host.c` reproduces two attack-canceller steps that precede damage: Mold Breaker hides the
+ignored abilities of every other battler, including the target's ally, and a thawing move cures its
+user's Frostbite. The check also pins the CFRU tree and `damage_calc.c` hashes.
+
+Parental Bond with a move that changes stats between strikes is refused, not modelled.
+
+Three more rules are outside this oracle: Snow (not in CFRU), Dry Skin's Water immunity (decided outside
 `damage_calc.c`), and the two-to-five-strike envelope (a presentation rule).
 
 See [authority, stub inventory and future consumption](../../docs/UNBOUND_DAMAGE_ORACLE.md).

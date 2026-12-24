@@ -159,8 +159,32 @@ def final_type(case):
     return {135: 15, 136: 23, 137: 2, 237: 13}.get(ability, 0) if case["move_type"] == 0 else case["move_type"]
 
 
+def directed():
+    """Attack-canceller transitions that random cases rarely reach. They follow the random cases, so
+    those keep their IDs."""
+    base = {"level": 50, "power": 80, "category": 0, "move_type": 0, "attack": 123, "sp_attack": 137,
+            "defense": 101, "sp_defense": 119, "attack_stage": 6, "sp_attack_stage": 6,
+            "defense_stage": 6, "sp_defense_stage": 6, "attacker_type_1": 2, "attacker_type_2": 2,
+            "defender_type_1": 0, "defender_type_2": 0, "attacker_status": 0, "weather": 0, "screens": 0,
+            "critical": 0, "attacker_ability": 0, "defender_ability": 0, "attacker_hold_effect": 0,
+            "defender_hold_effect": 0, "move_flags": 0}
+    guarded = dict.fromkeys(DOUBLES, 0) | {"target_count": 1, "defender_side_count": 2, "friend_guard": 1}
+    result = [{"game_type": "Doubles", "input": base | guarded | change} for change in (
+        {}, {"attacker_ability": 152}, {"attacker_ability": 152, "defender_ability": 148},
+        {"category": 1}, {"category": 1, "move_type": 14, "move_kind": 7})]
+    # Frostbite with and without move flag 256 (the move thaws its user): Scald, Flame Wheel with
+    # Guts, and Facade.
+    for change in ({"category": 1, "move_type": 11, "power": 80},
+                   {"move_type": 10, "power": 60, "attacker_ability": 62},
+                   {"power": 70, "move_kind": 13}):
+        result += [{"game_type": "Singles", "input": base | change | {"attacker_status": 32, "move_flags": flags}}
+                   for flags in (0, 256)]
+    return result
+
+
 def cases():
     rng = random.Random(20261224)
     result = [scenario(rng, kind) for kind in KINDS for _ in range(PER_KIND)]
     result += [scenario(rng) for _ in range(MIXED)]
+    result += directed()
     return [{"id": index, **case} for index, case in enumerate(result)]

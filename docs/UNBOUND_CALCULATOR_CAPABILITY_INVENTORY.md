@@ -13,7 +13,7 @@ Nothing here is `VERIFIED`: every result carries `UNBOUND_CFRU_SOURCE_APPROXIMAT
 
 | Evidence | What it establishes | What it does not establish |
 |---|---|---|
-| `tools/unbound-damage-oracle/corpus.json` (579 cases) and `extended_corpus.json` (778 cases) | `unbound-cfru.js` equals the compiled public CFRU source, roll for roll, on those inputs | That Unbound's private build runs the same code |
+| `tools/unbound-damage-oracle/corpus.json` (579 cases) and `extended_corpus.json` (789 cases) | `unbound-cfru.js` equals the compiled public CFRU source, roll for roll, on those inputs | That Unbound's private build runs the same code |
 | [Exact-ROM static evidence](UNBOUND_BATTLE_GLOBALS_EVIDENCE.md) | `OLD_ATE_BOOST`, `OLD_GEM_BOOST`, `PORTAL_POWER`, and `FROSTBITE` are on; `OLD_CRIT_DAMAGE`, `OLD_TERRAIN_BOOST`, and `OLD_MOVE_SPLIT` are off | Any other switch |
 
 These switches have **no exact-ROM evidence**. The engine uses the public default (off), so an
@@ -35,10 +35,10 @@ These need nothing beyond the existing `DamageCalculationRequest`, so production
 |---|---|
 | Moves | 210 fixed-power hits, including Self-Destruct, Explosion, V-create, Eternabeam, and the 150-power recharge moves |
 | Field | Singles; Rain, Sun, Sand; Reflect and Light Screen |
-| Status | Poison, bad poison, burn, paralysis, and Frostbite on either side; sleep on the target only |
+| Status | Poison, bad poison, burn, paralysis, and Frostbite on either side; sleep on the target only. A status word that is not exactly one condition is refused. Scald, Flame Wheel, Sacred Fire, and Flare Blitz cure the user's Frostbite before damage |
 | Attacker abilities added | Skill Link, Scrappy, Infiltrator, -ate abilities and Normalize (×1.3), Unaware, Defeatist, Toxic Boost, Parental Bond, Mold Breaker, Turboblaze, Teravolt, Steely Spirit, Unnerve, weather Speed abilities |
 | Defender abilities added | Marvel Scale, Unaware, Grass Pelt, Portal Power (by numeric ID), Ripen, weather Speed abilities |
-| Items added | Gems (×1.5), type-resist Berries, Soul Dew, Deep Sea Tooth, Deep Sea Scale, Light Ball, Thick Club |
+| Items added | Gems (×1.5) except Ice Gem, type-resist Berries, Soul Dew, Deep Sea Tooth, Deep Sea Scale, Light Ball, Thick Club |
 
 ### Implemented, but not yet reachable from the app
 
@@ -51,7 +51,7 @@ request model, plus an observed or user-entered source for each value.
 |---|---|
 | Electric, Grassy, Misty, Psychic Terrain | Grounded state of both sides |
 | Hail | A context |
-| Doubles spread, Helping Hand, screens | Helping Hand state and both partners' ability or absence; Battery, Power Spot, Steely Spirit, and Friend Guard follow from those |
+| Doubles spread, Helping Hand, screens | Helping Hand state and both partners' ability or absence; Battery, Power Spot, Steely Spirit, and Friend Guard follow from those. Mold Breaker, Turboblaze, Teravolt, and Photon Geyser cancel Friend Guard |
 | Fixed, level, and half-HP damage; Brine | Target HP where the move reads it |
 | Psyshock, Psystrike, Secret Sword, Body Press, Foul Play, Photon Geyser, Chip Away, Sacred Sword | None beyond the participants |
 | Eruption, Water Spout, Dragon Energy, Flail, Reversal | Attacker HP |
@@ -63,7 +63,8 @@ request model, plus an observed or user-entered source for each value.
 | 7 two-strike and 14 two-to-five-strike moves | None; Skill Link fixes the count at five |
 | Flash Fire, Analytic, Slow Start, Stakeout; Metronome item | The active state or current bonus |
 
-Live Doubles stays refused even with a context.
+Live Doubles and live terrain stay refused even with a context: nothing reconciles a manual terrain
+choice with the terrain in live RAM.
 
 ### Reading the numbers
 
@@ -80,8 +81,14 @@ Live Doubles stays refused even with a context.
   callers, but no oracle covers it and the Unbound adapter never sends it.
 - **Loaded Dice:** absent from CFRU.
 - **Moves:** Magnitude, Triple Kick, Triple Axel, Dragon Darts, OHKO moves, counter-type moves, Z-Moves, Max Moves.
-- **Parental Bond** with fixed-damage moves, Brine, Knock Off, or Twineedle.
-- **Field-wide partner abilities:** Cloud Nine, Neutralizing Gas, auras, Flower Gift.
+- **Parental Bond** with fixed-damage moves, Brine, Knock Off, or Twineedle, and with any move that can
+  change an Attack, Defense, Sp. Atk, or Sp. Def stage (Overheat, Superpower, Crunch, Shadow Ball, and
+  so on). CFRU applies the change before the second strike.
+- **Partner abilities** outside a reviewed list of exact IDs. Refused: Cloud Nine, Air Lock,
+  Neutralizing Gas, auras, Flower Gift, primal weather, Lightning Rod, Storm Drain, Dazzling, Queenly
+  Majesty, Symbiosis, and every ID that the exact-ROM name table does not identify, including As One.
+- **Ice Gem (item 604):** the exact-ROM name table does not identify that ID.
+- **Electro Ball** against a target whose effective Speed truncates to zero.
 - **Modes:** inverse battles, raids and shields, Battle Circus, and Scalemons are not detected.
 - Any other ability, item, or status combination is refused by exact ID.
 

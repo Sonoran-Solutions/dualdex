@@ -516,30 +516,34 @@ object CalcInputPreparation {
 
     /**
      * The status string a live read carries: a real status name, null when the Pokemon has none, or
-     * [UNKNOWN_STATUS] for a non-zero condition matching no known bit.
+     * [UNKNOWN_STATUS] for a word that is not exactly one known condition.
      *
-     * The bit layout is the one the battle console already uses for the same purpose. A condition
-     * that matches none of these bits is reported as unknown rather than as no status, so it is
-     * refused instead of being computed as healthy.
+     * The bit layout is the one the battle console already uses for the same purpose. The game never
+     * combines conditions, so a word with contradictory or unclaimed bits is a bad read. It is
+     * reported as unknown and refused; picking one of its bits would compute a wrong status.
      */
     fun statusNameOf(parsed: ParsedPokemon): String? = statusNameOfWord(parsed.statusCondition)
 
-    fun statusNameOfWord(statusCondition: Long): String? = when {
-        statusCondition == 0L -> null
-        (statusCondition and (1L shl 7)) != 0L -> "tox"
-        (statusCondition and (1L shl 3)) != 0L -> "psn"
-        (statusCondition and (1L shl 4)) != 0L -> "brn"
-        (statusCondition and (1L shl 5)) != 0L -> "frz"
-        (statusCondition and (1L shl 6)) != 0L -> "par"
-        (statusCondition and 0x7L) != 0L -> "slp"
-        else -> UNKNOWN_STATUS
+    fun statusNameOfWord(statusCondition: Long): String? {
+        // Bits 8..11 count Toxic turns and only mean something while badly poisoned.
+        val toxic = statusCondition and 0x80L != 0L
+        return when (if (toxic) statusCondition and 0xF00L.inv() else statusCondition) {
+            0L -> null
+            in 1L..7L -> "slp"
+            0x08L -> "psn"
+            0x10L -> "brn"
+            0x20L -> "frz"
+            0x40L -> "par"
+            0x80L -> "tox"
+            else -> UNKNOWN_STATUS
+        }
     }
 
     /** The sentinel a live read uses for an empty held-item slot. */
     const val NO_ITEM: String = "None"
 
     /**
-     * Returned by [statusNameOf] for a non-zero condition that matches no known bit. It is
+     * Returned by [statusNameOf] for a word that is not exactly one known condition. It is
      * deliberately not a real status name, so the policy refuses it instead of computing it.
      */
     const val UNKNOWN_STATUS: String = "unrecognised-status-bits"

@@ -145,6 +145,15 @@ native_test() {
     native/tests/test_gb_gbc_readers.c \
     -o native/build/test_gb_gbc_readers
   ./native/build/test_gb_gbc_readers
+  echo "== NDS Gen 4 / Gen 5 reader tests (synthetic main RAM, ROM-free) =="
+  "$cc" -O2 -std=c11 -Wall -Wextra -Werror \
+    -I native/include \
+    native/src/nds_crypto.c \
+    native/src/nds_gen4_reader.c \
+    native/src/nds_gen5_reader.c \
+    native/tests/test_nds_readers.c \
+    -o native/build/test_nds_readers
+  ./native/build/test_nds_readers
   echo "== libretro core options + MBC3 RTC save tests (ROM-free) =="
   "$cc" -O2 -std=c11 -Wall -Wextra -Werror \
     -I native/include \

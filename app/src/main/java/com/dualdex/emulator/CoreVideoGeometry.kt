@@ -1,5 +1,8 @@
 package com.dualdex.emulator
 
+import com.dualdex.system.SystemDescriptor
+import com.dualdex.system.SystemId
+
 /**
  * What the core is currently presenting: the raw framebuffer size and the aspect ratio it should be
  * displayed at. The two differ for cores with non-square pixels, so layout must use [displayAspect]
@@ -8,6 +11,12 @@ package com.dualdex.emulator
 data class CoreVideoGeometry(val fbWidth: Int, val fbHeight: Int, val displayAspect: Float) {
 
     companion object {
+        /**
+         * Bytes to hold any frame the host publishes: `DUALDEX_VIDEO_FRAME_CAPACITY_BYTES` in
+         * `libretro_host.h`. The largest is both DS screens at 4x, 1024 x 1536 at 4 bytes a pixel.
+         */
+        const val MAX_FRAME_BYTES = 8 * 1024 * 1024
+
         /** Used before the first valid frame, and whenever a frame reports a degenerate size. */
         val GBA_DEFAULT = CoreVideoGeometry(240, 160, 1.5f)
 
@@ -22,6 +31,14 @@ data class CoreVideoGeometry(val fbWidth: Int, val fbHeight: Int, val displayAsp
             if (fbWidth <= 0 || fbHeight <= 0) return GBA_DEFAULT
             return CoreVideoGeometry(fbWidth, fbHeight, resolveAspect(fbWidth, fbHeight, displayAspect))
         }
+
+        /** What the core of [descriptor]'s system presents. A DS frame is both screens stacked; [NdsDualScreenLayout] places them. */
+        fun forSystem(descriptor: SystemDescriptor): CoreVideoGeometry =
+            if (descriptor.id == SystemId.NDS) {
+                fromFrame(descriptor.nativeWidth, descriptor.nativeHeight * 2)
+            } else {
+                fromFrame(descriptor.nativeWidth, descriptor.nativeHeight, descriptor.defaultAspectRatio)
+            }
 
         internal fun resolveAspect(fbWidth: Int, fbHeight: Int, displayAspect: Float): Float =
             if (displayAspect.isFinite() && displayAspect > 0f) displayAspect

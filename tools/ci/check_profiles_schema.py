@@ -21,6 +21,8 @@ CURRENT_SCHEMA_VERSION = 1
 
 ID_SLUG_RE = re.compile(r"^[a-z0-9_]+$")
 SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+NDS_GAME_CODE_RE = re.compile(r"^[A-Z0-9]{4}$")
+SYSTEM_IDS = ("gba", "gb", "gbc", "nds")
 
 EWRAM_BASE = 0x02000000
 EWRAM_END = 0x0203FFFF
@@ -196,6 +198,28 @@ def validate_profile_doc(doc: object, source_name: str) -> list[str]:
     if not is_exact_int(game_id) or game_id < 0:
         errors.append(f"{source_name} ({pid}): gameId must be an integer >= 0")
 
+    # 2b. System and NDS game codes
+    system_id = doc.get("systemId", "gba")
+    game_codes = doc.get("gameCodes", [])
+    if system_id not in SYSTEM_IDS:
+        errors.append(f"{source_name} ({pid}): systemId must be one of {', '.join(SYSTEM_IDS)}")
+    if not isinstance(game_codes, list) or not all(isinstance(c, str) for c in game_codes):
+        errors.append(f"{source_name} ({pid}): gameCodes must be an array of strings")
+    elif system_id == "nds":
+        if (
+            not game_codes
+            or len(set(game_codes)) != len(game_codes)
+            or not all(NDS_GAME_CODE_RE.fullmatch(c) for c in game_codes)
+        ):
+            errors.append(f"{source_name} ({pid}): an NDS profile needs distinct 4-character uppercase gameCodes")
+        # These address the GBA readers, which must never run on a DS core.
+        if any(doc.get(f, 0) != 0 for f in ("gameId", "playerPartyOffset", "enemyPartyOffset")):
+            errors.append(
+                f"{source_name} ({pid}): an NDS profile must leave gameId, playerPartyOffset and enemyPartyOffset at 0"
+            )
+    elif game_codes:
+        errors.append(f"{source_name} ({pid}): gameCodes is only valid for NDS profiles")
+
     # 3. Boolean field types
     for bfield in BOOLEAN_FIELDS:
         if bfield in doc and not isinstance(doc[bfield], bool):
@@ -233,9 +257,13 @@ def validate_profile_doc(doc: object, source_name: str) -> list[str]:
 
     if is_verified and len(hashes) == 0:
         errors.append(f"{source_name} ({pid}): isVerified=true requires non-empty sha256Hashes")
+    # gameId selects a GBA layout. A DS layout belongs to its own reader, and gameId stays 0 there.
+    lacks_game_id = system_id != "nds" and (not is_exact_int(game_id) or game_id <= 0)
+    if is_verified and lacks_game_id:
+        errors.append(f"{source_name} ({pid}): isVerified=true requires gameId > 0")
     if memory_layout_verified and not is_verified:
         errors.append(f"{source_name} ({pid}): memoryLayoutVerified=true requires isVerified=true")
-    if memory_layout_verified and (not is_exact_int(game_id) or game_id <= 0):
+    if memory_layout_verified and lacks_game_id:
         errors.append(f"{source_name} ({pid}): memoryLayoutVerified=true requires gameId > 0")
     if battle_state_read_verified and not memory_layout_verified:
         errors.append(
@@ -405,7 +433,9 @@ def verify_repository(root: Path) -> tuple[list[str], int]:
             if not is_exact_int(gid):
                 continue
             if gid == 0:
-                if doc.get("isVerified", False) or doc.get("memoryLayoutVerified", False):
+                if doc.get("systemId", "gba") != "nds" and (
+                    doc.get("isVerified", False) or doc.get("memoryLayoutVerified", False)
+                ):
                     errors.append(f"{pid}: gameId=0 scaffold cannot claim verification")
                 continue
             if gid not in gd_by_game_id:

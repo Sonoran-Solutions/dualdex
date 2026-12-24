@@ -7,6 +7,9 @@
 #include "hns_live_battle_layout_gen.h"
 #include "pokemon_text.h"
 #include "libretro_host.h"
+#include "gb_gen1_reader.h"
+#include "gbc_gen2_reader.h"
+#include "nds_wire.h"
 #include "ra_bridge.h"
 #include "js_calc_engine.h"
 
@@ -691,22 +694,110 @@ Java_com_dualdex_emulator_LibretroHost_nativeLoadCore(JNIEnv* env, jobject thiz,
     if (!core_path) return JNI_FALSE;
 
     const char* path_str = (*env)->GetStringUTFChars(env, core_path, NULL);
-    bool ok = libretro_host_init(path_str);
+    if (!path_str) return JNI_FALSE;
+    jni_reset_active_battler_cache();
+    bool ok = libretro_host_load_core(path_str);
     (*env)->ReleaseStringUTFChars(env, core_path, path_str);
 
     return ok ? JNI_TRUE : JNI_FALSE;
 }
 
+JNIEXPORT void JNICALL
+Java_com_dualdex_emulator_LibretroHost_nativeUnloadCore(JNIEnv* env, jobject thiz) {
+    (void)env;
+    (void)thiz;
+    jni_reset_active_battler_cache();
+    libretro_host_unload_core();
+}
+
+/* The host maps the file read-only itself, so no image byte ever crosses into the JVM heap. */
 JNIEXPORT jboolean JNICALL
-Java_com_dualdex_emulator_LibretroHost_nativeLoadRom(JNIEnv* env, jobject thiz, jstring rom_path) {
+Java_com_dualdex_emulator_LibretroHost_nativeLoadGamePath(JNIEnv* env, jobject thiz, jstring game_path,
+                                                          jint system_id) {
+    (void)thiz;
+    if (!game_path) return JNI_FALSE;
+
+    const char* path_str = (*env)->GetStringUTFChars(env, game_path, NULL);
+    if (!path_str) return JNI_FALSE;
+    jni_reset_active_battler_cache();
+    bool ok = libretro_host_load_game_path(path_str, (DualDexSystemId)system_id);
+    (*env)->ReleaseStringUTFChars(env, game_path, path_str);
+
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+static int16_t jni_clamp_axis(jint value) {
+    if (value < -0x7fff) return -0x7fff;
+    if (value > 0x7fff) return 0x7fff;
+    return (int16_t)value;
+}
+
+JNIEXPORT void JNICALL
+Java_com_dualdex_emulator_LibretroHost_nativeSetPointer(JNIEnv* env, jobject thiz, jint x, jint y,
+                                                        jboolean pressed) {
+    (void)env;
+    (void)thiz;
+    libretro_host_set_pointer(jni_clamp_axis(x), jni_clamp_axis(y), pressed == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL
+Java_com_dualdex_emulator_LibretroHost_nativeSetMicActive(JNIEnv* env, jobject thiz, jboolean active) {
+    (void)env;
+    (void)thiz;
+    libretro_host_set_mic_active(active == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL
+Java_com_dualdex_emulator_LibretroHost_nativeSetLidClosed(JNIEnv* env, jobject thiz, jboolean closed) {
+    (void)env;
+    (void)thiz;
+    libretro_host_set_lid_closed(closed == JNI_TRUE);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_dualdex_emulator_LibretroHost_nativeLoadRom(JNIEnv* env, jobject thiz, jstring rom_path,
+                                                     jint system_id) {
     (void)thiz;
     if (!rom_path) return JNI_FALSE;
 
     const char* path_str = (*env)->GetStringUTFChars(env, rom_path, NULL);
+    if (!path_str) return JNI_FALSE;
     jni_reset_active_battler_cache();
-    bool ok = libretro_host_load_rom(path_str);
+    bool ok = libretro_host_load_rom_for_system(path_str, (DualDexSystemId)system_id);
     (*env)->ReleaseStringUTFChars(env, rom_path, path_str);
 
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_dualdex_emulator_LibretroHost_nativeSetCoreOption(JNIEnv* env, jobject thiz, jstring key,
+                                                           jstring value) {
+    (void)thiz;
+    if (!key || !value) return JNI_FALSE;
+    const char* key_str = (*env)->GetStringUTFChars(env, key, NULL);
+    if (!key_str) return JNI_FALSE;
+    const char* value_str = (*env)->GetStringUTFChars(env, value, NULL);
+    bool ok = value_str && libretro_host_set_core_option(key_str, value_str);
+    if (value_str) (*env)->ReleaseStringUTFChars(env, value, value_str);
+    (*env)->ReleaseStringUTFChars(env, key, key_str);
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+/* A null directory clears it, so the core's directory query fails instead of seeing a stale path. */
+JNIEXPORT jboolean JNICALL
+Java_com_dualdex_emulator_LibretroHost_nativeSetDirectories(JNIEnv* env, jobject thiz, jstring system_dir,
+                                                            jstring save_dir) {
+    (void)thiz;
+    const char* system_str = system_dir ? (*env)->GetStringUTFChars(env, system_dir, NULL) : NULL;
+    if (system_dir && !system_str) return JNI_FALSE;
+    const char* save_str = save_dir ? (*env)->GetStringUTFChars(env, save_dir, NULL) : NULL;
+    bool ok = !save_dir || save_str;
+    if (ok) {
+        ok = libretro_host_set_system_directory(system_str);
+        ok = libretro_host_set_save_directory(save_str) && ok;
+    }
+    if (save_str) (*env)->ReleaseStringUTFChars(env, save_dir, save_str);
+    if (system_str) (*env)->ReleaseStringUTFChars(env, system_dir, system_str);
     return ok ? JNI_TRUE : JNI_FALSE;
 }
 
@@ -722,6 +813,20 @@ Java_com_dualdex_emulator_LibretroHost_nativeSetInputButtons(JNIEnv* env, jobjec
     (void)env;
     (void)thiz;
     libretro_host_set_input_buttons((uint32_t)button_mask);
+}
+
+/*
+ * libretro's XRGB8888 is B,G,R,X in memory. Every JVM consumer (the GL_RGBA upload, slot thumbnails)
+ * reads format 1 as R,G,B,X, so the copy is converted here, once. Rows are already packed.
+ */
+static void jni_bgrx_to_rgbx(void* pixels, size_t count) {
+    unsigned char* p = (unsigned char*)pixels;
+    for (size_t i = 0; i < count; i++, p += 4) {
+        uint32_t v;
+        memcpy(&v, p, sizeof(v));
+        v = (v & 0xff00ff00u) | ((v >> 16) & 0xffu) | ((v & 0xffu) << 16);
+        memcpy(p, &v, sizeof(v));
+    }
 }
 
 JNIEXPORT jboolean JNICALL
@@ -744,6 +849,7 @@ Java_com_dualdex_emulator_LibretroHost_nativeGetVideoFrame(
 
     bool ok = libretro_host_copy_video_frame(dst, (size_t)dst_capacity, &w, &h, &pitch, &fmt);
     if (!ok) return JNI_FALSE;
+    if (fmt == 1) jni_bgrx_to_rgbx(dst, pitch / 4 * h);
 
     if (out_metadata) {
         jint meta[4] = {
@@ -1595,6 +1701,13 @@ Java_com_dualdex_emulator_LibretroHost_nativeGetSaveRamSize(JNIEnv* env, jobject
 }
 
 JNIEXPORT jlong JNICALL
+Java_com_dualdex_emulator_LibretroHost_nativeGetRtcSize(JNIEnv* env, jobject thiz) {
+    (void)env;
+    (void)thiz;
+    return (jlong)libretro_host_get_rtc_size();
+}
+
+JNIEXPORT jlong JNICALL
 Java_com_dualdex_emulator_LibretroHost_nativeGetSaveStateSize(JNIEnv* env, jobject thiz) {
     (void)env;
     (void)thiz;
@@ -1688,6 +1801,39 @@ Java_com_dualdex_calculator_DamageCalculator_nativeCleanup(JNIEnv* env, jobject 
     js_calc_cleanup();
 }
 
+/* The Gen 4-5 bundle runs in its own ruleset context; the calls above address the default one. */
+JNIEXPORT jboolean JNICALL
+Java_com_dualdex_calculator_DamageCalculator_nativeInitGen45(JNIEnv* env, jobject thiz, jstring bundle_js) {
+    (void)thiz;
+    if (!bundle_js) return JNI_FALSE;
+    const char* js_str = (*env)->GetStringUTFChars(env, bundle_js, NULL);
+    if (!js_str) return JNI_FALSE;
+    bool ok = js_calc_init_ruleset(JS_CALC_RULESET_GEN45, js_str);
+    (*env)->ReleaseStringUTFChars(env, bundle_js, js_str);
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_dualdex_calculator_DamageCalculator_nativeCalculateGen45(JNIEnv* env, jobject thiz, jstring input_json) {
+    (void)thiz;
+    if (!input_json) return NULL;
+    const char* json_str = (*env)->GetStringUTFChars(env, input_json, NULL);
+    if (!json_str) return NULL;
+    char* result_str = js_calc_calculate_ruleset(JS_CALC_RULESET_GEN45, json_str);
+    (*env)->ReleaseStringUTFChars(env, input_json, json_str);
+    if (!result_str) return NULL;
+    jstring j_out = (*env)->NewStringUTF(env, result_str);
+    free(result_str);
+    return j_out;
+}
+
+JNIEXPORT void JNICALL
+Java_com_dualdex_calculator_DamageCalculator_nativeCleanupGen45(JNIEnv* env, jobject thiz) {
+    (void)env;
+    (void)thiz;
+    js_calc_cleanup_ruleset(JS_CALC_RULESET_GEN45);
+}
+
 /* Smart fast-forward: raw bounds-checked read of emulated GBA memory (IWRAM/EWRAM). */
 JNIEXPORT jboolean JNICALL
 Java_com_dualdex_emulator_LibretroHost_nativeReadGbaMemory(JNIEnv* env, jobject thiz, jint address, jbyteArray out) {
@@ -1698,6 +1844,20 @@ Java_com_dualdex_emulator_LibretroHost_nativeReadGbaMemory(JNIEnv* env, jobject 
     jbyte* buf = (*env)->GetByteArrayElements(env, out, NULL);
     if (!buf) return JNI_FALSE;
     bool ok = jni_gba_read((uint32_t)address, buf, (size_t)len);
+    (*env)->ReleaseByteArrayElements(env, out, buf, ok ? 0 : JNI_ABORT);
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+/* Bounds-checked read of confirmed NDS main RAM; false for every other system. */
+JNIEXPORT jboolean JNICALL
+Java_com_dualdex_emulator_LibretroHost_nativeReadNdsMainRam(JNIEnv* env, jobject thiz, jint address, jbyteArray out) {
+    (void)thiz;
+    if (!out) return JNI_FALSE;
+    jsize len = (*env)->GetArrayLength(env, out);
+    if (len <= 0 || (uint32_t)len > DUALDEX_NDS_MAIN_RAM_BYTES) return JNI_FALSE;
+    jbyte* buf = (*env)->GetByteArrayElements(env, out, NULL);
+    if (!buf) return JNI_FALSE;
+    bool ok = libretro_host_read_nds_main_ram((uint32_t)address, (uint8_t*)buf, (size_t)len);
     (*env)->ReleaseByteArrayElements(env, out, buf, ok ? 0 : JNI_ABORT);
     return ok ? JNI_TRUE : JNI_FALSE;
 }
@@ -1879,7 +2039,8 @@ Java_com_dualdex_emulator_LibretroHost_nativeRaHardcore(JNIEnv* env, jobject thi
 }
 
 JNIEXPORT void JNICALL
-Java_com_dualdex_emulator_LibretroHost_nativeRaLoadGame(JNIEnv* env, jobject thiz, jstring md5) {
+Java_com_dualdex_emulator_LibretroHost_nativeRaLoadGame(JNIEnv* env, jobject thiz, jstring md5,
+                                                       jint console_id) {
     (void)thiz;
     if (!md5 || (*env)->ExceptionCheck(env)) return;
     const char* hash = (*env)->GetStringUTFChars(env, md5, NULL);
@@ -1887,7 +2048,8 @@ Java_com_dualdex_emulator_LibretroHost_nativeRaLoadGame(JNIEnv* env, jobject thi
         if (hash) (*env)->ReleaseStringUTFChars(env, md5, hash);
         return;
     }
-    ra_bridge_load_game(libretro_host_ra_client(false), hash);
+    ra_bridge_load_game(libretro_host_ra_client(false), hash, (uint32_t)console_id,
+                        libretro_host_get_confirmed_system());
     (*env)->ReleaseStringUTFChars(env, md5, hash);
 }
 
@@ -2155,4 +2317,351 @@ Java_com_dualdex_pokemon_PokemonBridge_nativeReadLiveBattlerState(
     if (!result) return NULL;
     (*env)->SetIntArrayRegion(env, result, 0, LIVE_BATTLER_SNAPSHOT_TUPLE_LEN, values);
     return result;
+}
+
+/* ---- Game Boy Gen 1 / Gen 2 party and battle readers ----
+ *
+ * Little-endian byte wire, decoded by GbWireReader in PokemonBridge.kt. Any layout change must be
+ * made on both sides; the decoder rejects a wire that is not consumed exactly.
+ */
+enum { GB_WIRE_PARTY = 1, GB_WIRE_BATTLE = 2, GB_WIRE_CAPACITY = 1024 };
+
+typedef struct {
+    uint8_t bytes[GB_WIRE_CAPACITY];
+    size_t size;
+    bool overflow;
+} GbWire;
+
+static void gb_wire_bytes(GbWire* w, const void* src, size_t n) {
+    if (w->overflow || n > sizeof(w->bytes) - w->size) {
+        w->overflow = true;
+        return;
+    }
+    memcpy(w->bytes + w->size, src, n);
+    w->size += n;
+}
+
+static void gb_wire_u8(GbWire* w, uint8_t v) { gb_wire_bytes(w, &v, 1); }
+
+static void gb_wire_u16(GbWire* w, uint16_t v) {
+    uint8_t le[2];
+    write16_le_buf(le, v);
+    gb_wire_bytes(w, le, sizeof(le));
+}
+
+static void gb_wire_u32(GbWire* w, uint32_t v) {
+    uint8_t le[4];
+    write32_le_buf(le, v);
+    gb_wire_bytes(w, le, sizeof(le));
+}
+
+static jbyteArray gb_wire_to_java(JNIEnv* env, const GbWire* w) {
+    if (w->overflow) return NULL;
+    jbyteArray result = (*env)->NewByteArray(env, (jsize)w->size);
+    if (result) (*env)->SetByteArrayRegion(env, result, 0, (jsize)w->size, (const jbyte*)w->bytes);
+    return result;
+}
+
+/** Physical WRAM reader for the GB/GBC readers; false for every non-GB/GBC session. */
+static bool jni_gb_memory_read_cb(void* user, uint32_t address, void* out, size_t length) {
+    (void)user;
+    return libretro_host_read_gb_wram(address, out, length);
+}
+
+static void gb_wire_moves(GbWire* w, const uint8_t* moves, const uint8_t* pp, const uint8_t* pp_ups) {
+    gb_wire_bytes(w, moves, 4);
+    gb_wire_bytes(w, pp, 4);
+    gb_wire_bytes(w, pp_ups, 4);
+}
+
+static void gb_wire_dvs(GbWire* w, uint8_t atk, uint8_t def, uint8_t spd, uint8_t spc, uint8_t hp) {
+    const uint8_t dvs[5] = {atk, def, spd, spc, hp};
+    gb_wire_bytes(w, dvs, sizeof(dvs));
+}
+
+static void gb_wire_stat_exp(GbWire* w, const uint16_t* stat_exp) {
+    for (int i = 0; i < 5; i++) gb_wire_u16(w, stat_exp[i]);
+}
+
+static void gb_wire_gen1_party_mon(GbWire* w, const GbGen1Pokemon* p) {
+    gb_wire_u8(w, p->internal_species);
+    gb_wire_u16(w, p->national_species);
+    gb_wire_u8(w, p->level);
+    gb_wire_u8(w, p->status);
+    gb_wire_u8(w, p->type1);
+    gb_wire_u8(w, p->type2);
+    gb_wire_u8(w, p->catch_rate_or_held_item);
+    gb_wire_moves(w, p->moves, p->pp, p->pp_ups);
+    gb_wire_dvs(w, p->dvs.attack, p->dvs.defense, p->dvs.speed, p->dvs.special, p->dvs.hp);
+    gb_wire_u16(w, p->current_hp);
+    gb_wire_u16(w, p->max_hp);
+    gb_wire_u16(w, p->attack);
+    gb_wire_u16(w, p->defense);
+    gb_wire_u16(w, p->speed);
+    gb_wire_u16(w, p->special);
+    gb_wire_u16(w, p->ot_id);
+    gb_wire_u32(w, p->experience);
+    gb_wire_stat_exp(w, p->stat_exp);
+    gb_wire_bytes(w, p->nickname, sizeof(p->nickname));
+    gb_wire_bytes(w, p->ot_name, sizeof(p->ot_name));
+}
+
+static void gb_wire_gen1_battle_mon(GbWire* w, const GbGen1BattleMon* p) {
+    gb_wire_u8(w, p->internal_species);
+    gb_wire_u16(w, p->national_species);
+    gb_wire_u8(w, p->level);
+    gb_wire_u8(w, p->status);
+    gb_wire_u8(w, p->type1);
+    gb_wire_u8(w, p->type2);
+    gb_wire_u8(w, p->catch_rate);
+    gb_wire_moves(w, p->moves, p->pp, p->pp_ups);
+    gb_wire_dvs(w, p->dvs.attack, p->dvs.defense, p->dvs.speed, p->dvs.special, p->dvs.hp);
+    gb_wire_u16(w, p->current_hp);
+    gb_wire_u16(w, p->max_hp);
+    gb_wire_u16(w, p->attack);
+    gb_wire_u16(w, p->defense);
+    gb_wire_u16(w, p->speed);
+    gb_wire_u16(w, p->special);
+}
+
+static void gb_wire_gen1_stages(GbWire* w, const GbGen1StatStages* s) {
+    const int8_t v[6] = {s->attack, s->defense, s->speed, s->special, s->accuracy, s->evasion};
+    gb_wire_bytes(w, v, sizeof(v));
+}
+
+static void gb_wire_gen2_party_mon(GbWire* w, const GbcGen2Pokemon* p) {
+    gb_wire_u8(w, p->species);
+    gb_wire_u8(w, p->is_egg ? 1 : 0);
+    gb_wire_u8(w, p->is_shiny ? 1 : 0);
+    gb_wire_u8(w, p->held_item);
+    gb_wire_u8(w, p->level);
+    gb_wire_u8(w, p->status);
+    gb_wire_u8(w, p->happiness);
+    gb_wire_u8(w, p->pokerus);
+    gb_wire_u16(w, p->caught_data);
+    gb_wire_moves(w, p->moves, p->pp, p->pp_ups);
+    gb_wire_dvs(w, p->dvs.attack, p->dvs.defense, p->dvs.speed, p->dvs.special, p->dvs.hp);
+    gb_wire_u16(w, p->current_hp);
+    gb_wire_u16(w, p->max_hp);
+    gb_wire_u16(w, p->attack);
+    gb_wire_u16(w, p->defense);
+    gb_wire_u16(w, p->speed);
+    gb_wire_u16(w, p->sp_attack);
+    gb_wire_u16(w, p->sp_defense);
+    gb_wire_u16(w, p->ot_id);
+    gb_wire_u32(w, p->experience);
+    gb_wire_stat_exp(w, p->stat_exp);
+    gb_wire_bytes(w, p->nickname, sizeof(p->nickname));
+    gb_wire_bytes(w, p->ot_name, sizeof(p->ot_name));
+}
+
+static void gb_wire_gen2_battle_mon(GbWire* w, const GbcGen2BattleMon* p) {
+    gb_wire_u8(w, p->species);
+    gb_wire_u8(w, p->is_shiny ? 1 : 0);
+    gb_wire_u8(w, p->held_item);
+    gb_wire_u8(w, p->level);
+    gb_wire_u8(w, p->status);
+    gb_wire_u8(w, p->happiness);
+    gb_wire_u8(w, p->type1);
+    gb_wire_u8(w, p->type2);
+    gb_wire_moves(w, p->moves, p->pp, p->pp_ups);
+    gb_wire_dvs(w, p->dvs.attack, p->dvs.defense, p->dvs.speed, p->dvs.special, p->dvs.hp);
+    gb_wire_u16(w, p->current_hp);
+    gb_wire_u16(w, p->max_hp);
+    gb_wire_u16(w, p->attack);
+    gb_wire_u16(w, p->defense);
+    gb_wire_u16(w, p->speed);
+    gb_wire_u16(w, p->sp_attack);
+    gb_wire_u16(w, p->sp_defense);
+}
+
+static void gb_wire_gen2_stages(GbWire* w, const GbcGen2StatStages* s) {
+    const int8_t v[7] = {s->attack, s->defense, s->speed, s->sp_attack, s->sp_defense, s->accuracy, s->evasion};
+    gb_wire_bytes(w, v, sizeof(v));
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_dualdex_pokemon_PokemonBridge_nativeReadGen1Party(JNIEnv* env, jobject thiz, jint variant) {
+    (void)thiz;
+    GbGen1PartySnapshot snap;
+    if (!gb_gen1_read_party(jni_gb_memory_read_cb, NULL, (GbGen1Variant)variant, &snap)) return NULL;
+
+    GbWire w = {.size = 0};
+    gb_wire_u8(&w, 1);
+    gb_wire_u8(&w, GB_WIRE_PARTY);
+    gb_wire_u8(&w, snap.badges_mask);
+    gb_wire_u8(&w, snap.count);
+    for (uint8_t i = 0; i < snap.count; i++) gb_wire_gen1_party_mon(&w, &snap.members[i]);
+    return gb_wire_to_java(env, &w);
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_dualdex_pokemon_PokemonBridge_nativeReadGen1Battle(JNIEnv* env, jobject thiz, jint variant) {
+    (void)thiz;
+    GbGen1BattleSnapshot snap;
+    if (!gb_gen1_read_battle(jni_gb_memory_read_cb, NULL, (GbGen1Variant)variant, &snap)) return NULL;
+
+    GbWire w = {.size = 0};
+    gb_wire_u8(&w, 1);
+    gb_wire_u8(&w, GB_WIRE_BATTLE);
+    gb_wire_u8(&w, snap.in_battle ? 1 : 0);
+    gb_wire_u8(&w, snap.is_in_battle_raw);
+    if (snap.in_battle) {
+        gb_wire_u8(&w, snap.party_count);
+        gb_wire_u8(&w, snap.active_party_slot);
+        gb_wire_u8(&w, snap.badges_mask);
+        gb_wire_gen1_battle_mon(&w, &snap.player);
+        gb_wire_gen1_stages(&w, &snap.player_stages);
+        gb_wire_gen1_battle_mon(&w, &snap.enemy);
+        gb_wire_gen1_stages(&w, &snap.enemy_stages);
+    }
+    return gb_wire_to_java(env, &w);
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_dualdex_pokemon_PokemonBridge_nativeReadGen2Party(JNIEnv* env, jobject thiz, jint variant) {
+    (void)thiz;
+    GbcGen2PartySnapshot snap;
+    if (!gbc_gen2_read_party(jni_gb_memory_read_cb, NULL, (GbcGen2Variant)variant, &snap)) return NULL;
+
+    GbWire w = {.size = 0};
+    gb_wire_u8(&w, 2);
+    gb_wire_u8(&w, GB_WIRE_PARTY);
+    gb_wire_u8(&w, snap.count);
+    for (uint8_t i = 0; i < snap.count; i++) gb_wire_gen2_party_mon(&w, &snap.members[i]);
+    return gb_wire_to_java(env, &w);
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_dualdex_pokemon_PokemonBridge_nativeReadGen2Battle(JNIEnv* env, jobject thiz, jint variant) {
+    (void)thiz;
+    GbcGen2BattleSnapshot snap;
+    if (!gbc_gen2_read_battle(jni_gb_memory_read_cb, NULL, (GbcGen2Variant)variant, &snap)) return NULL;
+
+    GbWire w = {.size = 0};
+    gb_wire_u8(&w, 2);
+    gb_wire_u8(&w, GB_WIRE_BATTLE);
+    gb_wire_u8(&w, snap.in_battle ? 1 : 0);
+    gb_wire_u8(&w, snap.battle_mode);
+    if (snap.in_battle) {
+        gb_wire_u8(&w, snap.party_count);
+        gb_wire_u8(&w, snap.active_party_slot);
+        gb_wire_gen2_battle_mon(&w, &snap.player);
+        gb_wire_gen2_stages(&w, &snap.player_stages);
+        gb_wire_gen2_battle_mon(&w, &snap.enemy);
+        gb_wire_gen2_stages(&w, &snap.enemy_stages);
+    }
+    return gb_wire_to_java(env, &w);
+}
+
+/* ---- Nintendo DS Gen 4 / Gen 5 readers ----
+ *
+ * Every call returns NULL unless the loaded core is running an NDS game and exposes all 4 MiB of
+ * main RAM, `variant` is a known value, and the reader validated what it found. The bytes are
+ * built by nds_wire.c and decoded by NdsWireReader in NdsLiveState.kt.
+ */
+static bool jni_nds_memory_read_cb(void* user, uint32_t address, void* out, size_t length) {
+    (void)user;
+    return libretro_host_read_nds_main_ram(address, (uint8_t*)out, length);
+}
+
+static const NdsGen4Layout* nds_gen4_layout_for(jint variant) {
+    if (variant < NDS_GEN4_DIAMOND_US || variant > NDS_GEN4_SACRED_GOLD_STORM_SILVER) return NULL;
+    if (libretro_host_get_confirmed_system() != DUALDEX_SYSTEM_NDS) return NULL;
+    return nds_gen4_layout((NdsGen4Variant)variant);
+}
+
+static const NdsGen5Layout* nds_gen5_layout_for(jint variant) {
+    if (variant < NDS_GEN5_BLACK_US || variant > NDS_GEN5_VOLT_WHITE2_REDUX) return NULL;
+    if (libretro_host_get_confirmed_system() != DUALDEX_SYSTEM_NDS) return NULL;
+    return nds_gen5_layout((NdsGen5Variant)variant);
+}
+
+static jbyteArray nds_wire_to_java(JNIEnv* env, const NdsWire* w) {
+    jbyteArray result = (*env)->NewByteArray(env, (jsize)w->size);
+    if (result) (*env)->SetByteArrayRegion(env, result, 0, (jsize)w->size, (const jbyte*)w->bytes);
+    return result;
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_dualdex_pokemon_PokemonBridge_nativeReadNdsGen4Party(JNIEnv* env, jobject thiz, jint variant) {
+    (void)thiz;
+    const NdsGen4Layout* layout = nds_gen4_layout_for(variant);
+    NdsPartySnapshot snap;
+    if (!layout || !nds_gen4_read_party(jni_nds_memory_read_cb, NULL, layout, &snap)) return NULL;
+    NdsWire w;
+    return nds_wire_party(&w, 4, &snap) ? nds_wire_to_java(env, &w) : NULL;
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_dualdex_pokemon_PokemonBridge_nativeReadNdsGen4Box(JNIEnv* env, jobject thiz, jint variant, jint box_index) {
+    (void)thiz;
+    const NdsGen4Layout* layout = nds_gen4_layout_for(variant);
+    NdsBoxSnapshot snap;
+    if (box_index < 0 || box_index >= NDS_GEN4_BOX_COUNT) return NULL;
+    if (!layout || !nds_gen4_read_box(jni_nds_memory_read_cb, NULL, layout, (uint8_t)box_index, &snap)) return NULL;
+    NdsWire w;
+    return nds_wire_box(&w, 4, &snap) ? nds_wire_to_java(env, &w) : NULL;
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_dualdex_pokemon_PokemonBridge_nativeReadNdsGen4Progress(JNIEnv* env, jobject thiz, jint variant) {
+    (void)thiz;
+    const NdsGen4Layout* layout = nds_gen4_layout_for(variant);
+    NdsGen4Progress snap;
+    if (!layout || !nds_gen4_read_progress(jni_nds_memory_read_cb, NULL, layout, &snap)) return NULL;
+    NdsWire w;
+    return nds_wire_gen4_progress(&w, &snap) ? nds_wire_to_java(env, &w) : NULL;
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_dualdex_pokemon_PokemonBridge_nativeReadNdsGen4Battle(JNIEnv* env, jobject thiz, jint variant) {
+    (void)thiz;
+    const NdsGen4Layout* layout = nds_gen4_layout_for(variant);
+    NdsBattleSnapshot snap;
+    if (!layout || !nds_gen4_read_battle(jni_nds_memory_read_cb, NULL, layout, &snap)) return NULL;
+    NdsWire w;
+    return nds_wire_battle(&w, 4, &snap) ? nds_wire_to_java(env, &w) : NULL;
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_dualdex_pokemon_PokemonBridge_nativeReadNdsGen5Party(JNIEnv* env, jobject thiz, jint variant) {
+    (void)thiz;
+    const NdsGen5Layout* layout = nds_gen5_layout_for(variant);
+    NdsPartySnapshot snap;
+    if (!layout || !nds_gen5_read_party(jni_nds_memory_read_cb, NULL, layout, &snap)) return NULL;
+    NdsWire w;
+    return nds_wire_party(&w, 5, &snap) ? nds_wire_to_java(env, &w) : NULL;
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_dualdex_pokemon_PokemonBridge_nativeReadNdsGen5Box(JNIEnv* env, jobject thiz, jint variant, jint box_index) {
+    (void)thiz;
+    const NdsGen5Layout* layout = nds_gen5_layout_for(variant);
+    NdsBoxSnapshot snap;
+    if (box_index < 0 || box_index >= NDS_GEN5_BOX_COUNT) return NULL;
+    if (!layout || !nds_gen5_read_box(jni_nds_memory_read_cb, NULL, layout, (uint8_t)box_index, &snap)) return NULL;
+    NdsWire w;
+    return nds_wire_box(&w, 5, &snap) ? nds_wire_to_java(env, &w) : NULL;
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_dualdex_pokemon_PokemonBridge_nativeReadNdsGen5Progress(JNIEnv* env, jobject thiz, jint variant) {
+    (void)thiz;
+    const NdsGen5Layout* layout = nds_gen5_layout_for(variant);
+    NdsGen5Progress snap;
+    if (!layout || !nds_gen5_read_progress(jni_nds_memory_read_cb, NULL, layout, &snap)) return NULL;
+    NdsWire w;
+    return nds_wire_gen5_progress(&w, &snap) ? nds_wire_to_java(env, &w) : NULL;
+}
+
+/* No stock layout describes the Gen 5 battle state (battle.available is false), so this is always NULL. */
+JNIEXPORT jbyteArray JNICALL
+Java_com_dualdex_pokemon_PokemonBridge_nativeReadNdsGen5Battle(JNIEnv* env, jobject thiz, jint variant) {
+    (void)thiz;
+    const NdsGen5Layout* layout = nds_gen5_layout_for(variant);
+    NdsBattleSnapshot snap;
+    if (!layout || !nds_gen5_read_battle(jni_nds_memory_read_cb, NULL, layout, &snap)) return NULL;
+    NdsWire w;
+    return nds_wire_battle(&w, 5, &snap) ? nds_wire_to_java(env, &w) : NULL;
 }

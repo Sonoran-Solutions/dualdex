@@ -149,10 +149,14 @@ class TouchOverlayView(context: Context, private val onMask: (Int) -> Unit) : Vi
 
     var onUtilityAction: ((TouchUtilityAction) -> Unit)? = null
     var onGamepadCapabilityChanged: ((Boolean) -> Unit)? = null
+    /** Called after [geometry] is rebuilt, possibly during layout. */
+    var onGeometryRebuilt: (() -> Unit)? = null
 
     private val im = context.getSystemService(AndroidInputManager::class.java)
     private val tracker = TouchPointerTracker()
-    private var geometry = TouchControlsGeometry.EMPTY
+    /** The controls as laid out, in this view's coordinates. */
+    var geometry = TouchControlsGeometry.EMPTY
+        private set
     private var lastMask = 0
     private var pressedUtilities = emptySet<TouchUtilityAction>()
     private val rewindRepeat = object : Runnable {
@@ -232,6 +236,7 @@ class TouchOverlayView(context: Context, private val onMask: (Int) -> Unit) : Vi
         tracker.geometry = geometry
         accessHelper.invalidateRoot()
         invalidate()
+        onGeometryRebuilt?.invoke()
     }
 
     private fun applyOpacity() {

@@ -19,6 +19,13 @@ data class CalcResultPresentation(
         const val DAMAGING_TURN_PREVIEW_SCOPE: String =
             "Damaging-turn preview. Assumes current conditions when the strike occurs."
 
+        /**
+         * The critical-hit label for the strike that was calculated. [request] must be the authorised
+         * one: the boundary forces or blocks some crits, so the user's checkbox can disagree with it.
+         */
+        fun criticalHitSuffix(request: DamageCalculationRequest): String =
+            if (request.move.isCrit) " [Critical Hit!]" else ""
+
         /** Prefix used for a calculation whose inputs and rules are both fully covered. */
         const val VERIFIED_PREFIX = "✅ Verified"
 

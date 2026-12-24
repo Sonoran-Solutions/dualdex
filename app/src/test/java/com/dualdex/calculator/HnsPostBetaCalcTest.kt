@@ -231,13 +231,13 @@ class HnsPostBetaCalcTest {
         val mortalSheer = rolls(build("Mortal Spin", a = observation(true, ability = "Sheer Force")) as CalcRequestOutcome.Ready)
         assertTrue("Sheer Force must boost Mortal Spin", mortalSheer.last() > mortalNeutral.last())
 
-        // All 14 post-beta moves refuse Doubles and semi-invulnerable targets.
+        // These families refuse Doubles; fixed damage is covered in HnsPostBetaWave4Test.
         val aBase = observation(true, battlersCount = 4)
         val dBase = observation(false, battlersCount = 4)
         val packet = Baseline.doublesPacket(aBase.state, dBase.state)
         val aDbl = aBase.copy(state = aBase.state.copy(doubles = packet))
         val dDbl = dBase.copy(state = dBase.state.copy(doubles = packet))
-        for (move in listOf("Seismic Toss", "Dragon Rage", "Flail", "Eruption", "Pursuit", "Sucker Punch", "Mortal Spin")) {
+        for (move in listOf("Flail", "Eruption", "Pursuit", "Sucker Punch", "Mortal Spin")) {
             val dbl = build(move, a = aDbl, d = dDbl, r = request(move, gameType = "Doubles"))
             assertTrue("$move must refuse Doubles", dbl is CalcRequestOutcome.Refused)
             val semi = build(move, d = observation(false, semiInvulnerable = 1))

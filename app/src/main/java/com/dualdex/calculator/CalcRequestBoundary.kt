@@ -128,6 +128,7 @@ object CalcRequestBoundary {
             trust = trust,
             request = prepared.request,
             liveReadHint = false,
+            attackerIvRecord = attacker.ivRecord,
             challengeSettings = challengeSettings,
             playerBattlerState = playerBattlerState,
             enemyBattlerState = enemyBattlerState,
@@ -574,7 +575,8 @@ object CalcRequestBoundary {
         playerBattlerState: com.dualdex.pokemon.hns.BattlerRuntimeObservation?,
         enemyBattlerState: com.dualdex.pokemon.hns.BattlerRuntimeObservation?,
         activeBattle: Boolean,
-        isExactVerified: Boolean
+        isExactVerified: Boolean,
+        attackerIvRecord: CalcIvRecord?
     ): CalcHnsLiveBattleState? {
         val battleContext = activeBattle || playerBattlerState != null || enemyBattlerState != null
         if (!battleContext) return null
@@ -854,6 +856,9 @@ object CalcRequestBoundary {
             attackerBeadsOfRuin = attackerRuntime?.takeIf { it.groupDVolatilesObserved }?.volatileBeadsOfRuin,
             defenderBeadsOfRuin = defenderRuntime?.takeIf { it.groupDVolatilesObserved }?.volatileBeadsOfRuin,
             defenderIsFirstTurn = defenderRuntime?.takeIf { it.firstTurnObserved }?.isFirstTurn,
+            attackerFriendship = attackerRuntime?.friendship,
+            attackerIvs = recordIvs(attackerIvRecord, attackerRuntime),
+            attackerSelectedMovePp = attackerRuntime?.let { HnsPostBetaMoveAuthority.selectedMovePp(it, request.move.name) },
             attackerSupremeOverlordCounter = attackerRuntime?.takeIf { it.supremeOverlordCounterObserved }?.supremeOverlordCounter,
             attackerNeutralizingGas = attackerRuntime?.takeIf { it.groupDVolatilesObserved }?.volatileNeutralizingGas,
             defenderNeutralizingGas = defenderRuntime?.takeIf { it.groupDVolatilesObserved }?.volatileNeutralizingGas,
@@ -1427,6 +1432,20 @@ object CalcRequestBoundary {
         return state
     }
 
+    /**
+     * The IVs of the party record that is this observed battler: same slot and same 32-bit
+     * personality, which `gBattleMons` copies from the party. Null when either cannot be shown. Read
+     * only from the immutable record, never from the participant's replaceable IVs.
+     */
+    private fun recordIvs(
+        record: CalcIvRecord?,
+        runtime: com.dualdex.pokemon.hns.HnsBattlerRuntimeState?
+    ): StatBlock? {
+        if (record == null || runtime == null || !runtime.personalityObserved) return null
+        if (!slotMatches(record.partySlot, runtime)) return null
+        return record.ivs.takeIf { record.personality.toInt() == runtime.personality }
+    }
+
     /** `gBattleStruct->gimmick.activeGimmick[side][slot]`, or null when the slot-matched value was not read. */
     private fun authoritativeObservedGimmick(
         participantPartySlot: Int?,
@@ -1650,6 +1669,8 @@ object CalcRequestBoundary {
         trust: RuntimeRomTrust?,
         request: DamageCalculationRequest,
         liveReadHint: Boolean,
+        /** The attacker's party record; null for an already-assembled request, which proves none. */
+        attackerIvRecord: CalcIvRecord? = null,
         challengeSettings: HnsChallengeSettingsSnapshot? = null,
         playerBattlerState: com.dualdex.pokemon.hns.BattlerRuntimeObservation? = null,
         enemyBattlerState: com.dualdex.pokemon.hns.BattlerRuntimeObservation? = null,
@@ -1946,7 +1967,8 @@ object CalcRequestBoundary {
                     playerBattlerState = playerBattlerState,
                     enemyBattlerState = enemyBattlerState,
                     activeBattle = activeBattle,
-                    isExactVerified = readIsTrusted
+                    isExactVerified = readIsTrusted,
+                    attackerIvRecord = attackerIvRecord
                 )
             } else {
                 null
@@ -1967,10 +1989,12 @@ object CalcRequestBoundary {
         // The live field conditions (weather, defender-side screens) are boundary-owned too: in an
         // active battle they are rebound from the observed words so a caller's clear/no-screens
         // default can never stand in for an unobserved live state.
-        val liveBound = CalcDataOverrides.applyHnsMoveAuthority(
-            reconcileLiveFieldConditions(
-                request = identityBound,
-                live = identityBound.hnsLiveBattleState
+        val liveBound = HnsPostBetaMoveAuthority.bindStrikeOperands(
+            CalcDataOverrides.applyHnsMoveAuthority(
+                reconcileLiveFieldConditions(
+                    request = identityBound,
+                    live = identityBound.hnsLiveBattleState
+                )
             )
         )
         // Live provenance is a property of the request. The hint may add it, never remove it.

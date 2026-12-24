@@ -57,13 +57,26 @@ object CalcAuthorizedExecution {
 
         for (mechanic in verdict.ignoredMechanics) {
             val neutral = when (mechanic) {
-                is IgnoredCalcMechanic.Ability -> when (mechanic.decision.side) {
-                    HnsAbilitySide.ATTACKER -> echo.attackerAbility == "(other)"
-                    HnsAbilitySide.DEFENDER -> echo.defenderAbility == "(other)"
+                is IgnoredCalcMechanic.Ability -> {
+                    val attacker = mechanic.decision.side == HnsAbilitySide.ATTACKER
+                    val sent = if (attacker) request.attacker else request.defender
+                    val echoed = if (attacker) echo.attackerAbility else echo.defenderAbility
+                    if (sent.abilityId != null && sent.abilityId == mechanic.decision.abilityId) {
+                        mayKeepIdentity(request, mechanic) && echoed == sent.ability
+                    } else {
+                        echoed == "(other)"
+                    }
                 }
-                is IgnoredCalcMechanic.Item -> when (mechanic.decision.side) {
-                    HnsItemSide.ATTACKER -> echo.attackerItem == null
-                    HnsItemSide.DEFENDER -> echo.defenderItem == null
+                is IgnoredCalcMechanic.Item -> {
+                    val attacker = mechanic.decision.side == HnsItemSide.ATTACKER
+                    val sent = if (attacker) request.attacker else request.defender
+                    val echoed = if (attacker) echo.attackerItem else echo.defenderItem
+                    if (sent.itemId != null && sent.itemId == mechanic.decision.itemId) {
+                        // An item the engine does not model is sent as an ID without a name.
+                        mayKeepIdentity(request, mechanic) && echoed == sent.item
+                    } else {
+                        echoed == null
+                    }
                 }
                 is IgnoredCalcMechanic.Field -> request.hnsLiveBattleState?.fieldStatuses?.let {
                     (it and mechanic.decision.rawMask) == 0
@@ -73,6 +86,13 @@ object CalcAuthorizedExecution {
         }
         return response
     }
+
+    /**
+     * The only ignored identities the policy sends unneutralized: ones the selected move reads as its
+     * own operand, whose caveat (a survival cap, execution state or turn order) the engine never applies.
+     */
+    private fun mayKeepIdentity(request: DamageCalculationRequest, mechanic: IgnoredCalcMechanic): Boolean =
+        CalcCapabilityPolicy.isEngineInertCaveat(mechanic) && HnsPostBetaMoveAuthority.readsIdentity(request, mechanic)
 
     internal fun validRepeatedStrikeResponse(request: DamageCalculationRequest, response: DamageCalculationResponse): Boolean {
         if (!HnsRepeatedStrikeAuthority.isFamily(request)) return response.repeatedStrike == null

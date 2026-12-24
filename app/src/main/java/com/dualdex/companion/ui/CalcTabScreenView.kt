@@ -864,7 +864,7 @@ class CalcTabScreenView(
             val rangeStr = if (res.range.isNotEmpty()) "${res.minDamage} - ${res.maxDamage} HP" else "N/A"
             val rollsStr = (res.repeatedStrike?.firstStrikeRolls ?: res.range).joinToString(", ")
             val koText = if (res.koChanceText.isNotBlank()) "\nKO Chance: ${res.koChanceText}" else ""
-            val critText = if (isCrit) " [Critical Hit!]" else ""
+            val critText = CalcResultPresentation.criticalHitSuffix(authorised.request)
             val fieldText = CalcLiveFieldResolver.formatAuthorizedFieldSuffix(authorised.request.field)
 
             resultTextView.text = "${presentation.headline}\n\n" +

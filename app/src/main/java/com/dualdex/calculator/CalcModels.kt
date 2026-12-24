@@ -370,6 +370,15 @@ data class CalcHnsLiveBattleState(
     val defenderSelectedGimmick: Int? = null,
     /** `gBattleStruct->partyState[side][slot].ateBerry` for the attacker's authoritative slot; null when unread. */
     val attackerAteBerry: Boolean? = null,
+    /** `gBattleMons[attacker].friendship`; null when unread. Return and Frustration read nothing else. */
+    val attackerFriendship: Int? = null,
+    /**
+     * The attacker's IVs, from the parsed party record whose slot and personality match the observed
+     * battler. The runtime tuple carries no IVs, so an assembled request can never supply these.
+     */
+    val attackerIvs: StatBlock? = null,
+    /** The selected move's own `gBattleMons[attacker].pp` slot before this use; null when unread. */
+    val attackerSelectedMovePp: Int? = null,
     val attackerAnalyticTurnOrder: HnsAnalyticTurnOrder = HnsAnalyticTurnOrder.UNKNOWN,
     // --- Gap C4e correction: live field conditions -------------------------------------------
     /**

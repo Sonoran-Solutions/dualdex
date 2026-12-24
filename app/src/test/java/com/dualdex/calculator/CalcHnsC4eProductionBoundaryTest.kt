@@ -3175,16 +3175,16 @@ class CalcHnsC4eProductionBoundaryTest {
 
     @Test
     fun `the move-item interaction gate stays independent of item relevance`() {
-        // Knock Off reads the foe's item presence even though Choice Band's own effect is irrelevant.
+        // Poltergeist reads the foe's item presence even though Choice Band's own effect is irrelevant.
         val refused = refusedOf(
-            build(trustFor(exactSha), goldenARequest(move = "Knock Off"), playerObservation(), enemyObservation(itemId = 442)),
-            "Knock Off is item-dependent"
+            build(trustFor(exactSha), goldenARequest(move = "Poltergeist"), playerObservation(), enemyObservation(itemId = 442)),
+            "Poltergeist is item-dependent"
         )
         assertTrue(refused.verdict.limitations.contains(CalcLimitation.HNS_ITEM_DEPENDENT_MOVE_NOT_MODELLED))
         assertFalse(refused.verdict.limitations.contains(CalcLimitation.HNS_ITEM_EFFECT_NOT_MODELLED))
         // A non-ordinary move is never an operand for clearing an item that needs the ordinary path.
         val scarf = refusedOf(
-            build(trustFor(exactSha), goldenARequest(move = "Knock Off"), playerObservation(itemId = 444), enemyObservation()),
+            build(trustFor(exactSha), goldenARequest(move = "Poltergeist"), playerObservation(itemId = 444), enemyObservation()),
             "Choice Scarf needs an ordinary move"
         )
         assertEquals(HnsItemRequestRelevance.UNKNOWN, scarf.verdict.hnsItemDecisions.single().relevance)

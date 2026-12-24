@@ -412,6 +412,41 @@ static const gen45_fixture FIXTURES[] = {
      "\"defender\":{\"species\":\"Blissey\",\"level\":50},"
      "\"move\":{\"name\":\"Acrobatics\"},\"field\":{}}", 5, 0,
      {114, 115, 117, 118, 120, 121, 121, 123, 124, 126, 127, 129, 130, 132, 133, 135}},
+    {"g5 Acrobatics with Klutz and nothing held is 110 BP",
+     "{\"gen\":5,\"attacker\":{\"species\":\"Swoobat\",\"level\":50,\"ability\":\"Klutz\"},"
+     "\"defender\":{\"species\":\"Blissey\",\"level\":50},"
+     "\"move\":{\"name\":\"Acrobatics\"},\"field\":{}}", 5, 0,
+     {160, 162, 163, 165, 168, 169, 171, 172, 175, 177, 178, 180, 183, 184, 186, 189}},
+    {"g5 Acrobatics with Klutz and an inert held item is 55 BP",
+     "{\"gen\":5,\"attacker\":{\"species\":\"Swoobat\",\"level\":50,\"ability\":\"Klutz\",\"hasInertHeldItem\":true},"
+     "\"defender\":{\"species\":\"Blissey\",\"level\":50},"
+     "\"move\":{\"name\":\"Acrobatics\"},\"field\":{}}", 5, 0,
+     {81, 82, 82, 84, 84, 85, 87, 87, 88, 90, 90, 91, 93, 93, 94, 96}},
+    {"g5 Acrobatics with Klutz and Leftovers is 55 BP",
+     "{\"gen\":5,\"attacker\":{\"species\":\"Swoobat\",\"level\":50,\"ability\":\"Klutz\",\"item\":\"Leftovers\"},"
+     "\"defender\":{\"species\":\"Blissey\",\"level\":50},"
+     "\"move\":{\"name\":\"Acrobatics\"},\"field\":{}}", 5, 0,
+     {81, 82, 82, 84, 84, 85, 87, 87, 88, 90, 90, 91, 93, 93, 94, 96}},
+    {"g5 Acrobatics with Klutz and Macho Brace is 55 BP",
+     "{\"gen\":5,\"attacker\":{\"species\":\"Swoobat\",\"level\":50,\"ability\":\"Klutz\",\"item\":\"Macho Brace\"},"
+     "\"defender\":{\"species\":\"Blissey\",\"level\":50},"
+     "\"move\":{\"name\":\"Acrobatics\"},\"field\":{}}", 5, 0,
+     {81, 82, 82, 84, 84, 85, 87, 87, 88, 90, 90, 91, 93, 93, 94, 96}},
+    {"g5 Acrobatics with Klutz and an unused Flying Gem is 55 BP",
+     "{\"gen\":5,\"attacker\":{\"species\":\"Swoobat\",\"level\":50,\"ability\":\"Klutz\",\"item\":\"Flying Gem\"},"
+     "\"defender\":{\"species\":\"Blissey\",\"level\":50},"
+     "\"move\":{\"name\":\"Acrobatics\"},\"field\":{}}", 5, 0,
+     {81, 82, 82, 84, 84, 85, 87, 87, 88, 90, 90, 91, 93, 93, 94, 96}},
+    {"g5 Acrobatics with Unaware and an inert held item is 55 BP",
+     "{\"gen\":5,\"attacker\":{\"species\":\"Swoobat\",\"level\":50,\"ability\":\"Unaware\",\"hasInertHeldItem\":true},"
+     "\"defender\":{\"species\":\"Blissey\",\"level\":50},"
+     "\"move\":{\"name\":\"Acrobatics\"},\"field\":{}}", 5, 0,
+     {81, 82, 82, 84, 84, 85, 87, 87, 88, 90, 90, 91, 93, 93, 94, 96}},
+    {"g5 Acrobatics with Unaware and a used Flying Gem is 110 BP x1.5",
+     "{\"gen\":5,\"attacker\":{\"species\":\"Swoobat\",\"level\":50,\"ability\":\"Unaware\",\"item\":\"Flying Gem\"},"
+     "\"defender\":{\"species\":\"Blissey\",\"level\":50},"
+     "\"move\":{\"name\":\"Acrobatics\"},\"field\":{}}", 5, 0,
+     {238, 241, 244, 247, 250, 253, 256, 258, 261, 264, 267, 270, 273, 276, 279, 282}},
     {"g5 Frost Breath crits unasked",
      "{\"gen\":5,\"attacker\":{\"species\":\"Cloyster\",\"level\":50},"
      "\"defender\":{\"species\":\"Blissey\",\"level\":50},"

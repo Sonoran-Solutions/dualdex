@@ -1220,7 +1220,7 @@ data class CalcCapabilityVerdict(
                 "Gen 4/5 damage is an estimate"
             CalcLimitation.GEN45_HACK_DATA_NOT_INCLUDED ->
                 "this hack's own stats, types, abilities and moves are not included: the original game's values are " +
-                    "assumed wherever you do not enter the hack's"
+                    "assumed wherever the hack's are neither entered nor read from the game"
             CalcLimitation.GEN45_FAIRY_VALUES_ASSUMED ->
                 "Fairy types and moves use the main-series values"
             CalcLimitation.GEN45_ABILITY_NOT_SET ->

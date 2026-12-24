@@ -193,6 +193,7 @@ object Gen45LiveCalc {
         if (trust?.mayReadBattleState != true) return NOT_READABLE
         val battle = live?.battle?.battle ?: return null
         val lines = mutableListOf<String>()
+        val limitations = linkedSetOf<CalcLimitation>()
         battle.battlers.forEachIndexed { from, attacker ->
             if (attacker == null || attacker.side != 0) return@forEachIndexed
             battle.battlers.forEachIndexed inner@{ to, defender ->
@@ -204,16 +205,19 @@ object Gen45LiveCalc {
                     val result = when (val outcome = build(profile, trust, live, from, to, slot.moveId)) {
                         null -> "no result"
                         is CalcRequestOutcome.Refused -> "no result — ${outcome.verdict.supportDetail}"
-                        is CalcRequestOutcome.Ready -> Gen45ManualCalc.damageText(
-                            CalcAuthorizedExecution.calculate(outcome.verdict, calculate)
-                        )
+                        is CalcRequestOutcome.Ready -> {
+                            limitations += outcome.verdict.limitations
+                            Gen45ManualCalc.damageText(CalcAuthorizedExecution.calculate(outcome.verdict, calculate))
+                        }
                     }
                     lines += "  $move: $result"
                 }
             }
         }
-        return lines.takeIf { it.isNotEmpty() }
-            ?.joinToString("\n", prefix = "${CalcResultPresentation.ESTIMATED_PREFIX} — read from the battle\n")
+        if (lines.isEmpty()) return null
+        // Refused moves state their own reasons; these are what the numbers shown assume.
+        val headline = listOf("read from the battle") + limitations.map(CalcCapabilityVerdict::describe)
+        return "${CalcResultPresentation.ESTIMATED_PREFIX} — ${headline.joinToString("; ")}\n${lines.joinToString("\n")}"
     }
 
     private fun packFor(profile: RomHackProfile): NdsDataPack? =

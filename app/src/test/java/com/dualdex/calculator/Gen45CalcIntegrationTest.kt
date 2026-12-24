@@ -230,6 +230,25 @@ class Gen45CalcIntegrationTest {
     }
 
     @Test
+    fun klutzDoesNotMakeAcrobaticsForgetTheHeldItem() {
+        fun swoobat(ability: String, item: String) = run(
+            outcome(
+                manual(
+                    CalcRuleset.GEN5_NDS, Gen45ManualSide(species = "Swoobat", ability = ability, item = item),
+                    lv50Blissey, "Acrobatics"
+                )
+            )
+        ).let { listOf(it.minDamage, it.maxDamage, it.movePower) }
+
+        assertEquals(listOf(160, 189, 110), swoobat("Klutz", ""))
+        for (item in listOf("Lucky Egg", "Leftovers", "Macho Brace", "Flying Gem")) {
+            assertEquals(item, listOf(81, 96, 55), swoobat("Klutz", item))
+        }
+        assertEquals(listOf(81, 96, 55), swoobat("Unaware", "Lucky Egg"))
+        assertEquals("a gem that is used up", 110, swoobat("Unaware", "Flying Gem").last())
+    }
+
+    @Test
     fun movesThatAlwaysCritAreAcceptedAndSaidToCrit() {
         fun input(move: String, defender: Gen45ManualSide = lv50Blissey, isCrit: Boolean = false) =
             manual(CalcRuleset.GEN5_NDS, Gen45ManualSide(species = "Cloyster"), defender, move).copy(isCrit = isCrit)
@@ -501,6 +520,26 @@ class Gen45CalcIntegrationTest {
         val screened = run(build(platinum, trust, live(opponentSide = noSide.copy(reflect = true, reflectTurns = 3))))
         assertTrue("Reflect is read from the battle", screened.maxDamage in rolls.last() / 2 - 2..rolls.last() / 2 + 2)
         assertNull("no battle, nothing to describe", Gen45LiveCalc.describe(platinum, trust, NdsLiveState(null, null), ::neverRun))
+    }
+
+    @Test
+    fun aLiveHackBattleSaysThatRetailDataIsAssumed() {
+        val disclosure = CalcCapabilityVerdict.describe(CalcLimitation.GEN45_HACK_DATA_NOT_INCLUDED)
+        for (id in listOf("nds_platinum_kaizo", "nds_sacred_gold_storm_silver", "nds_renegade_platinum")) {
+            val profile = proven(id)
+            val trust = exactTrust(profile)
+            val limitations = ready(build(profile, trust)).verdict.limitations
+            assertTrue(id, CalcLimitation.GEN45_HACK_DATA_NOT_INCLUDED in limitations)
+            val text = Gen45LiveCalc.describe(profile, trust, live(), ::engine)!!
+            assertTrue(text, text.startsWith("${CalcResultPresentation.ESTIMATED_PREFIX} — read from the battle; "))
+            assertTrue(text, "Outrage: 289 - 342 HP (72.2 - 85.5%)" in text)
+            for (limitation in limitations) assertTrue("$limitation: $text", CalcCapabilityVerdict.describe(limitation) in text)
+            assertEquals("said once: $text", 2, text.split(disclosure).size)
+        }
+        val platinum = proven("nds_platinum")
+        val retail = Gen45LiveCalc.describe(platinum, exactTrust(platinum), live(), ::engine)!!
+        assertFalse(retail, disclosure in retail)
+        assertTrue(retail, CalcCapabilityVerdict.describe(CalcLimitation.GEN45_LIVE_EFFECTS_UNREAD) in retail)
     }
 
     @Test

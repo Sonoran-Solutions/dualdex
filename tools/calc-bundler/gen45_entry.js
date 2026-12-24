@@ -27,6 +27,7 @@
 //     plausible small numbers. guardOverflow() refuses the request instead.
 // 10. Moves that are always typeless ignore a type override. That override fails here.
 // 11. Held items it does not list cannot be passed on. hasInertHeldItem says that one is held.
+// 12. Klutz deletes the held item, so Acrobatics would count it as gone. KLUTZ_PROOF_ITEM keeps it held.
 //
 // Drayano-style hacks change data, not formulas. `overrides` on a Pokemon or move
 // carries that data for one request. "Fairy" additionally needs the top-level
@@ -89,6 +90,8 @@ const COMPUTED_TYPE_MOVES = new Set(['Weather Ball', 'Judgment', 'Techno Blast',
 // Stands in for a held item the library does not list. Neither generation's mechanics nor the KO
 // chance ever reads it, but "is anything held?" (Acrobatics) is answered correctly.
 const INERT_ITEM = 'Quick Claw';
+// An item the library leaves in place under Klutz. It only halves the holder's Speed, which Acrobatics ignores.
+const KLUTZ_PROOF_ITEM = 'Macho Brace';
 
 const PLATE_TYPES = {
   'Flame Plate': 'Fire', 'Splash Plate': 'Water', 'Zap Plate': 'Electric', 'Meadow Plate': 'Grass',
@@ -478,6 +481,10 @@ function calculateRequest(input) {
     fail('Rivalry needs attacker.gender and defender.gender');
   }
   const move = buildMove(input.move, ctx, attacker, defender);
+  if (move.name === 'Acrobatics' && attacker.ability === 'Klutz' && attacker.pokemon.item) {
+    // Klutz stops the item's effect, not its possession. A Flying Gem is not used up either.
+    attacker.pokemon.item = KLUTZ_PROOF_ITEM;
+  }
   const { field, isTrickRoom, unused } = buildField(input.field, ctx);
 
   const run = () => calculate(ctx.gens, attacker.pokemon, defender.pokemon, move, field);

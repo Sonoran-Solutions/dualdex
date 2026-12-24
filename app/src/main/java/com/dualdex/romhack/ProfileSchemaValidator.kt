@@ -708,6 +708,19 @@ object ProfileSchemaValidator {
             )
         }
 
+        // gameId selects a GBA layout. A DS layout belongs to its own reader, and gameId stays 0 there.
+        val lacksGameId = profile.system != SystemId.NDS && profile.gameId <= 0
+        if (profile.isVerified && lacksGameId) {
+            errors.add(
+                ValidationError(
+                    profileId = pid,
+                    field = "isVerified",
+                    code = "VERIFIED_WITHOUT_GAME_ID",
+                    message = "isVerified=true requires gameId > 0"
+                )
+            )
+        }
+
         if (profile.memoryLayoutVerified) {
             if (!profile.isVerified) {
                 errors.add(
@@ -719,8 +732,7 @@ object ProfileSchemaValidator {
                     )
                 )
             }
-            // gameId selects a GBA layout. A DS layout belongs to its own reader, and gameId stays 0 there.
-            if (profile.system != SystemId.NDS && profile.gameId <= 0) {
+            if (lacksGameId) {
                 errors.add(
                     ValidationError(
                         profileId = pid,

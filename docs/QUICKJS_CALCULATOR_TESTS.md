@@ -437,7 +437,9 @@ Chant is not an input.
 
 **Held items the library does not list** (Exp. Share, Lucky Egg and similar) are
 sent as `hasInertHeldItem: true`. They change nothing except Acrobatics, which
-is 55 power while anything is held. Fling and Natural Gift are refused.
+is 55 power while anything is held. Fling and Natural Gift are refused. Klutz stops
+an item's effect but not its possession, so Acrobatics stays at 55 power with any
+held item, including a Flying Gem, which Klutz keeps from being used up.
 
 **Refused rather than approximated:** Gen 5 operands that would wrap around the
 16- or 32-bit intermediate values, a type override on a move that is always
@@ -448,8 +450,8 @@ exist on `Object.prototype`.
 knows which hacks have the Fairy type (Renegade Platinum and Blaze Black 2 /
 Volt White 2 Redux) and supplies the main-series Fairy typings and six Fairy
 moves for them. All other stats, types, abilities and moves are the original
-game's unless they are typed in. Every result for a hack says so, with the Fairy
-option on or off.
+game's unless they are typed in or read from a running battle. Every result for a
+hack says so, manual or live, with the Fairy option on or off.
 
 ## Scope
 

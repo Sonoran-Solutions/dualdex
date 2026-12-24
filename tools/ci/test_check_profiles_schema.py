@@ -13,7 +13,9 @@ import check_profiles_schema as chk
 
 PROFILES = ROOT / "app/src/main/assets/profiles"
 VERIFIED = {"isVerified": True, "memoryLayoutVerified": True, "battleStateReadVerified": True}
+IDENTITY_ONLY = {"isVerified": True, "memoryLayoutVerified": False}
 NEEDS_GAME_ID = "memoryLayoutVerified=true requires gameId > 0"
+IDENTITY_NEEDS_GAME_ID = "isVerified=true requires gameId > 0"
 
 
 def profile(pid, **changes):
@@ -66,6 +68,25 @@ class VerifiedProfileTest(unittest.TestCase):
             self.assertTrue(any(NEEDS_GAME_ID in e for e in self.errors(doc)), system)
         errors = self.repository_errors(profile("vanilla_emerald", gameId=0))
         self.assertIn("vanilla_emerald: gameId=0 scaffold cannot claim verification", errors)
+
+    def test_identity_only_verification_needs_a_game_id_except_on_nds(self):
+        emerald = profile("vanilla_emerald")
+        flags_off = {k: False for k in emerald if k.endswith("Verified")}
+        for system in ("gba", "gb", "gbc"):
+            doc = {**emerald, **flags_off, **IDENTITY_ONLY, "systemId": system}
+            self.assertEqual(self.errors(doc), [], system)
+            doc["gameId"] = 0
+            self.assertEqual(self.errors(doc), [f"vanilla_emerald.json (vanilla_emerald): {IDENTITY_NEEDS_GAME_ID}"], system)
+            errors = self.repository_errors(doc)
+            self.assertTrue(any(IDENTITY_NEEDS_GAME_ID in e for e in errors), (system, errors))
+            self.assertIn("vanilla_emerald: gameId=0 scaffold cannot claim verification", errors)
+            doc["isVerified"] = False
+            self.assertEqual(self.errors(doc), [], system)
+        nds = profile("nds_platinum", sha256Hashes=["d" * 64], **IDENTITY_ONLY)
+        self.assertEqual(nds["gameId"], 0)
+        self.assertEqual(self.errors(nds), [])
+        self.assertEqual(self.repository_errors(nds), [])
+        self.assertTrue(any("requires non-empty sha256Hashes" in e for e in self.errors({**nds, "sha256Hashes": []})))
 
     def test_shipped_nds_profiles_are_unverified(self):
         for path in PROFILES.glob("nds_*.json"):

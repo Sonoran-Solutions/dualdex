@@ -290,6 +290,17 @@ const CASES = [
   ['g5 Acrobatics with an inert held item is 55 BP',
     req(5, mon('Crobat', { level: 50, hasInertHeldItem: true }), mon('Blissey', { level: 50 }), 'Acrobatics'),
     gen5({ level: 50, bp: 55, a: stat(90, 0, 10, 50), d: stat(10, 0, 10, 50), stab: 1 })],
+  ...[
+    ['Klutz and nothing held is 110 BP', { ability: 'Klutz' }, 110],
+    ['Klutz and an inert held item is 55 BP', { ability: 'Klutz', hasInertHeldItem: true }, 55],
+    ['Klutz and Leftovers is 55 BP', { ability: 'Klutz', item: 'Leftovers' }, 55],
+    ['Klutz and Macho Brace is 55 BP', { ability: 'Klutz', item: 'Macho Brace' }, 55],
+    ['Klutz and an unused Flying Gem is 55 BP', { ability: 'Klutz', item: 'Flying Gem' }, 55],
+    ['Unaware and an inert held item is 55 BP', { ability: 'Unaware', hasInertHeldItem: true }, 55],
+    ['Unaware and a used Flying Gem is 110 BP x1.5', { ability: 'Unaware', item: 'Flying Gem' }, 165],
+  ].map(([name, holder, bp]) => ['g5 Acrobatics with ' + name,
+    req(5, mon('Swoobat', { level: 50, ...holder }), mon('Blissey', { level: 50 }), 'Acrobatics'),
+    gen5({ level: 50, bp, a: stat(57, 0, 10, 50), d: stat(10, 0, 10, 50), stab: 1 })]),
   ['g5 Frost Breath crits unasked',
     req(5, mon('Cloyster', { level: 50 }), mon('Blissey', { level: 50 }), { name: 'Frost Breath', isCrit: false }),
     gen5({ level: 50, bp: 40, a: stat(85, 0, 10, 50), d: stat(135, 0, 10, 50), crit: 1, stab: 1 })],
@@ -405,6 +416,9 @@ check('immunity is zero damage', same(damage(req(4, chomp(), mon('Gengar', { abi
   const held = calc(req(5, mon('Crobat', { hasInertHeldItem: true }), blissey({ hasInertHeldItem: true }), 'Knock Off'));
   check('inert held items are echoed as such, never as an item', held.success && held.attackerItem === null && held.defenderItem === null
     && held.attackerHasInertHeldItem === true && held.defenderHasInertHeldItem === true, JSON.stringify(held));
+  const klutz = calc(req(5, mon('Swoobat', { ability: 'Klutz', item: 'Leftovers' }), blissey(), 'Acrobatics'));
+  check('an item kept through Klutz is echoed under its own name', klutz.attackerItem === 'Leftovers' && klutz.movePower === 55,
+    JSON.stringify(klutz));
   for (const gen of [4, 5]) {
     const plain = req(gen, chomp(), mon('Metagross'), 'Outrage');
     const inert = req(gen, chomp({ hasInertHeldItem: true }), mon('Metagross', { hasInertHeldItem: true }), 'Outrage');

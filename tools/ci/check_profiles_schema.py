@@ -257,10 +257,13 @@ def validate_profile_doc(doc: object, source_name: str) -> list[str]:
 
     if is_verified and len(hashes) == 0:
         errors.append(f"{source_name} ({pid}): isVerified=true requires non-empty sha256Hashes")
+    # gameId selects a GBA layout. A DS layout belongs to its own reader, and gameId stays 0 there.
+    lacks_game_id = system_id != "nds" and (not is_exact_int(game_id) or game_id <= 0)
+    if is_verified and lacks_game_id:
+        errors.append(f"{source_name} ({pid}): isVerified=true requires gameId > 0")
     if memory_layout_verified and not is_verified:
         errors.append(f"{source_name} ({pid}): memoryLayoutVerified=true requires isVerified=true")
-    # gameId selects a GBA layout. A DS layout belongs to its own reader, and gameId stays 0 there.
-    if memory_layout_verified and system_id != "nds" and (not is_exact_int(game_id) or game_id <= 0):
+    if memory_layout_verified and lacks_game_id:
         errors.append(f"{source_name} ({pid}): memoryLayoutVerified=true requires gameId > 0")
     if battle_state_read_verified and not memory_layout_verified:
         errors.append(

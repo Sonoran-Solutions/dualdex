@@ -1,5 +1,6 @@
 package com.dualdex.romhack
 
+import com.dualdex.system.SystemId
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -329,6 +330,28 @@ class ProfileSchemaValidatorTest {
         assertInvalidWithCode(
             ProfileSchemaValidator.validateProfile(baseValidProfile(gameId = 0, isVerified = true, memoryLayoutVerified = true)),
             "MEMORY_LAYOUT_WITHOUT_GAME_ID"
+        )
+    }
+
+    @Test
+    fun identityOnlyVerificationNeedsAGameIdExceptOnNds() {
+        for (system in listOf(SystemId.GBA, SystemId.GB, SystemId.GBC)) {
+            val identityOnly = baseValidProfile(gameId = 0, isVerified = true, memoryLayoutVerified = false).copy(system = system)
+            val result = ProfileSchemaValidator.validateProfile(identityOnly)
+            assertFalse("$system", result.isValid)
+            assertEquals(
+                "$system", listOf("VERIFIED_WITHOUT_GAME_ID"),
+                (result as ProfileSchemaValidator.ValidationResult.Invalid).errors.map { it.code }
+            )
+            for (allowed in listOf(identityOnly.copy(gameId = 1), identityOnly.copy(isVerified = false))) {
+                assertTrue("$system $allowed", ProfileSchemaValidator.validateProfile(allowed).isValid)
+            }
+        }
+        val nds = baseValidProfile(gameId = 0, isVerified = true, memoryLayoutVerified = false)
+            .copy(system = SystemId.NDS, gameCodes = listOf("CPUE"))
+        assertTrue("${ProfileSchemaValidator.validateProfile(nds)}", ProfileSchemaValidator.validateProfile(nds).isValid)
+        assertInvalidWithCode(
+            ProfileSchemaValidator.validateProfile(nds.copy(sha256Hashes = emptyList())), "VERIFIED_WITHOUT_HASHES"
         )
     }
 

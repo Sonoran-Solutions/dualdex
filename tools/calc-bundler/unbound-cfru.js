@@ -185,6 +185,8 @@ const DOUBLES_FIELDS = {
 // validated against the held item instead.
 const OPTIONAL_RANGES = {
   move_flags: [0, MOVE_FLAGS_MAX],
+  // The move may give its target a primary status (Body Slam, Scald, Tri Attack), whatever the chance.
+  move_inflicts_status: [0, 1],
   attacker_pinch_active: [0, 1],
   defender_full_hp: [0, 1],
   defender_can_evolve: [0, 1],
@@ -379,16 +381,25 @@ function validate(input, gameType) {
   // Multiple strikes.
   if (has(input, 'hits_min') || has(input, 'hits_max')) {
     need(input, 'hits_min', 'hits_max');
+    // CFRU's multi-hit moves are all plain fixed-power hits; every other kind strikes once.
+    if (kind !== MOVE_KIND.ORDINARY) unsupported('hits_max');
     if (input.hits_min > input.hits_max) unsupported('hits_min');
     if (ability === 79 && input.hits_min !== input.hits_max) unsupported('hits_min'); // Skill Link
   }
+  // The first strike could switch on Marvel Scale's Defense boost, which later strikes would then face.
+  const healthyMarvelScale = defenderAbility === 63 && input.defender_status === 0;
+  if (input.hits_max > 1 && healthyMarvelScale && input.move_inflicts_status === 1) unsupported('hits_max');
   if (input.parental_bond_active === 1) {
     if (ability !== 151 || input.hits_max > 1 || PARENTAL_BOND_UNMODELLED.includes(kind) ||
         (input.is_spread === 1 && input.target_count >= 2)) unsupported('parental_bond_active');
-    // CFRU applies the move's stat changes before the second strike, which this engine derives from
-    // first-strike stats. The caller must therefore state whether the move has any.
+    // CFRU applies the move's stat changes and status before the second strike, which this engine
+    // derives from first-strike stats. The caller must therefore state whether the move has any.
     need(input, 'move_flags');
     if (input.move_flags & MOVE_FLAG_CHANGES_STATS) unsupported('parental_bond_active');
+    if (healthyMarvelScale) {
+      need(input, 'move_inflicts_status');
+      if (input.move_inflicts_status === 1) unsupported('parental_bond_active');
+    }
   }
   return kind;
 }

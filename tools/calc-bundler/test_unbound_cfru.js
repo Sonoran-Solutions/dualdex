@@ -254,6 +254,18 @@ equal(damage(physical(bond)), one.map((roll, i) => roll + rolls(11)[i]), 'Parent
 equal(ends(damage(special({ power: 140 }))), [61, 72], 'Overheat, first strike');
 refuses(special({ ...bond, power: 140, move_flags: cfru.MOVE_FLAG_CHANGES_STATS }), 'Parental Bond Overheat');
 equal(damage(physical({ attacker_ability: 151, parental_bond_active: 0 })), one, 'Parental Bond inactive');
+// A first-strike status would switch on Marvel Scale before the second strike.
+const bodySlam = (changes, bondChanges = bond) => physical({ power: 85, defender_ability: 63, defender_status: 0,
+  ...bondChanges, move_inflicts_status: 1, ...changes });
+refuses(bodySlam(), 'Parental Bond Body Slam into a healthy Marvel Scale');
+equal(ends(damage(bodySlam({ defender_status: cfru.STATUS_PARALYSIS }))), [33, 40],
+  'Parental Bond Body Slam into an already paralysed Marvel Scale');
+equal(ends(damage(bodySlam({ defender_ability: 0 }))), [48, 58], 'Parental Bond Body Slam without Marvel Scale');
+equal(ends(damage(bodySlam({ move_inflicts_status: 0 }))), [48, 58], 'Parental Bond Marvel Scale without a status chance');
+equal(ends(damage(bodySlam({ parental_bond_active: 0 }))), [39, 47], 'a single Body Slam into a healthy Marvel Scale');
+const { move_inflicts_status: _status, ...undeclared } = bodySlam();
+refuses(undeclared, 'Parental Bond into a healthy Marvel Scale without the status chance');
+refuses(bodySlam({ hits_min: 2, hits_max: 2 }, {}), 'Twineedle into a healthy Marvel Scale');
 
 // 7. Abilities.
 for (const [ability, type] of [[135, 15], [136, 23], [137, 2], [237, 13]]) {
@@ -359,6 +371,10 @@ for (const [name, changes] of Object.entries({
   'Parental Bond without move flags': { attacker_ability: 151, parental_bond_active: 1 },
   'Frostbite without move flags': { attacker_status: 32 },
   'Parental Bond multi-hit': { ...bond, hits_min: 2, hits_max: 2 },
+  'two-hit Brine': { power: 65, move_kind: K.BRINE, defender_hp: 101, defender_max_hp: 200, hits_min: 2, hits_max: 2 },
+  'two-hit Knock Off': { power: 65, move_kind: K.KNOCK_OFF, defender_item_removable: 1,
+    defender_hold_effect: 71, defender_can_evolve: 0, hits_min: 2, hits_max: 2 },
+  'two-hit Super Fang': { power: 1, move_kind: K.HALF_TARGET_HP, defender_hp: 200, hits_min: 2, hits_max: 2 },
   'Parental Bond Knock Off': { ...bond, move_kind: K.KNOCK_OFF, defender_item_removable: 1 },
   'HP above maximum': { defender_hp: 2, defender_max_hp: 1 },
   'contradictory full HP': { defender_ability: 81, defender_full_hp: 1, defender_hp: 1, defender_max_hp: 2 },
@@ -396,6 +412,7 @@ const kindOperands = {
 for (const [name, operands] of Object.entries(kindOperands)) {
   const complete = physical({ move_kind: K[name], ...operands });
   assert.equal(damage(complete).length, 16);
+  refuses({ ...complete, hits_min: 2, hits_max: 2 }, `two-hit ${name}`);
   for (const field of Object.keys(operands)) {
     const { [field]: _, ...missing } = complete;
     refuses(missing, `${name} without ${field}`);
@@ -436,5 +453,9 @@ equal(/ over 2–5 hits$/.test(ship('Singles', strikes(2, 5)).desc), true, 'bund
 equal(ship('Doubles', physical()), { success: false, error: 'gameType Doubles is missing required operands: ' +
   Object.keys(alone).join(', ') }, 'bundle names the missing Doubles operands');
 equal(ship('Triples', physical()).success, false, 'bundle refuses other formats');
+equal(ship('Singles', bodySlam()), { success: false, error: 'Unsupported operand: parental_bond_active' },
+  'bundle refuses Parental Bond Body Slam into a healthy Marvel Scale');
+equal(ship('Singles', physical({ power: 1, move_kind: K.HALF_TARGET_HP, defender_hp: 200, hits_min: 2, hits_max: 2 })),
+  { success: false, error: 'Unsupported operand: hits_max' }, 'bundle refuses a two-hit Super Fang');
 
 console.log(`unbound cfru: ${core.length} core + ${extended.length} extended source-backed cases, ${checks} checks OK`);

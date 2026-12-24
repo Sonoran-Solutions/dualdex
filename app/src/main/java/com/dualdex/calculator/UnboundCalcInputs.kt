@@ -202,6 +202,15 @@ internal object UnboundCalcInputs {
         62, 463,                                    // target Attack: Aurora Beam, Play Rough
         296, 418, 419, 464                          // target Sp. Atk: Mist Ball, Snarl, Struggle Bug, Moonblast
     )
+    // Admitted moves whose CFRU effect can give the target a primary status, whatever the chance. The
+    // first strike can thereby switch on Marvel Scale's Defense boost before a later strike.
+    private val statusInflictingMoveIds: Set<Int> = setOf(
+        7, 52, 53, 126, 172, 221, 257, 299, 383, 434, 459, 551, 575, // EFFECT_BURN_HIT
+        8, 58, 59, 181, 501,                                         // EFFECT_FREEZE_HIT
+        9, 34, 84, 85, 87, 122, 209, 225, 344, 368, 375, 550,        // EFFECT_PARALYZE_HIT, EFFECT_THUNDER
+        40, MOVE_TWINEEDLE, 124, 188, 305, 342, 366, 378, 424, 531,  // EFFECT_POISON_HIT, EFFECT_BAD_POISON_HIT
+        161, 431, 432, 433                                           // Tri Attack and the elemental Fangs
+    )
     // CFRU gMovesCanUnfreezeAttacker: Flame Wheel, Sacred Fire, Flare Blitz, Scald, Steam Eruption,
     // Fusion Flare, Burn Up, Pyro Ball, Scorching Sands. The user is cured before damage.
     private val userThawingMoveIds: Set<Int> = setOf(172, 221, 434, 459, 520, 555, 583, 696, 731)
@@ -515,6 +524,8 @@ internal object UnboundCalcInputs {
             else -> false
         }
         if (!formatObserved) return refuse(CalcLimitation.FIELD_CONDITION_NOT_MODELLED)
+        // No reader observes a live Doubles field, so a supplied context cannot vouch for one.
+        if (doubles != null && request.isFromLiveRead()) return refuse(CalcLimitation.FIELD_CONDITION_NOT_MODELLED)
         val weather = when (request.field.weather) {
             null -> 0
             "Rain" -> 1
@@ -684,14 +695,20 @@ internal object UnboundCalcInputs {
                 else if (attacker.ability == ABILITY_SKILL_LINK) 5 else 2
             values["hits_max"] = if (move.id in twoStrikeMoves) 2 else 5
         }
+        val healthyMarvelScale = defender.ability == ABILITY_MARVEL_SCALE && defender.status == 0
+        val canTriggerMarvelScale = healthyMarvelScale && move.id in statusInflictingMoveIds
+        if (multiHit && canTriggerMarvelScale) return refuse(CalcLimitation.UNBOUND_MOVE_NOT_MODELLED)
         if (attacker.ability == ABILITY_PARENTAL_BOND) {
             // Twineedle is not an EFFECT_DOUBLE_HIT move, so CFRU would stack both mechanics.
             if (kind in parentalBondUnmodelledKinds || move.id == MOVE_TWINEEDLE) {
                 return refuse(CalcLimitation.UNBOUND_MOVE_NOT_MODELLED)
             }
             val active = !multiHit && move.id !in parentalBondBannedMoveIds && targetCount < 2
-            if (active && move.id in statChangingMoveIds) return refuse(CalcLimitation.UNBOUND_MOVE_NOT_MODELLED)
+            if (active && (move.id in statChangingMoveIds || canTriggerMarvelScale)) {
+                return refuse(CalcLimitation.UNBOUND_MOVE_NOT_MODELLED)
+            }
             values["parental_bond_active"] = active.flag()
+            if (active && healthyMarvelScale) values["move_inflicts_status"] = 0
         }
         // Under Grassy Terrain the engine wants every Ground move to say whether it is halved.
         if (kind != KIND_ORDINARY || (terrain == TERRAIN_GRASSY && moveType == GROUND_TYPE)) {

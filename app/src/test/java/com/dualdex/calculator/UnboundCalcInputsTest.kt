@@ -169,6 +169,53 @@ class UnboundCalcInputsTest {
     }
 
     @Test
+    fun `several strikes refuse a status that would switch on Marvel Scale between them`() {
+        val refusal = CalcLimitation.UNBOUND_MOVE_NOT_MODELLED
+        val context = UnboundBattleContext()
+        val bond = base.attacker { copy(abilityId = 151) }
+        val healthy = bond.defender { copy(abilityId = 63) }
+
+        assertRefused(refusal, healthy.move("Body Slam"))
+        operands(healthy.move("Body Slam").defender { copy(status = "par") })
+            .assertValues("parental_bond_active" to 1, "defender_status" to 64)
+        operands(bond.move("Body Slam")).assertValues("parental_bond_active" to 1)
+        operands(base.move("Body Slam").defender { copy(abilityId = 63) }).assertValues("defender_status" to 0)
+        // A spread move that hits two targets is a single strike.
+        operands(healthy.move("Heat Wave").copy(field = doublesField),
+            UnboundBattleContext(doubles = noPartners.copy(defenderPartnerAbilityId = 0)))
+            .assertValues("parental_bond_active" to 0)
+
+        operands(healthy.move("Earthquake"))
+            .assertValues("parental_bond_active" to 1, "defender_status" to 0, "move_inflicts_status" to 0)
+
+        // Every admitted move that CFRU lets burn, freeze, paralyse, or poison; nothing else changes.
+        val inflicting = setOf(
+            "Fire Punch", "Ember", "Flamethrower", "Fire Blast", "Flame Wheel", "Sacred Fire", "Heat Wave",
+            "Blaze Kick", "Lava Plume", "Flare Blitz", "Scald", "Blue Flare", "Searing Shot",
+            "Ice Punch", "Ice Beam", "Blizzard", "Powder Snow", "Freeze-Dry",
+            "Thunder Punch", "Body Slam", "Thunder Shock", "Thunderbolt", "Thunder", "Lick", "Spark",
+            "Dragon Breath", "Volt Tackle", "Discharge", "Force Palm", "Bolt Strike",
+            "Poison Sting", "Sludge", "Sludge Bomb", "Poison Fang", "Poison Tail", "Cross Poison",
+            "Gunk Shot", "Poison Jab", "Sludge Wave", "Tri Attack", "Fire Fang", "Ice Fang", "Thunder Fang"
+        )
+        fun prepares(request: DamageCalculationRequest) =
+            UnboundCalcInputs.prepare(request, linkedSetOf(), context) != null
+        val moves = UnboundCalcInputs.run {
+            ordinaryMoves + specialMoveKinds.keys + twoStrikeMoves + twoToFiveStrikeMoves
+        }.map(::moveName)
+        assertEquals(inflicting, moves.filter {
+            prepares(bond.move(it)) && !prepares(healthy.move(it))
+        }.toSet())
+        for (name in inflicting) assertRefused(refusal, healthy.move(name), context)
+
+        // Twineedle strikes twice on its own.
+        val twineedle = base.move("Twineedle").defender { copy(abilityId = 63) }
+        assertRefused(refusal, twineedle, context)
+        operands(twineedle.defender { copy(status = "psn") }, context).assertValues("hits_max" to 2)
+        operands(base.move("Twineedle"), context).assertValues("hits_max" to 2)
+    }
+
+    @Test
     fun `a frostbitten user says whether its move thaws it`() {
         val thaws = 1 shl 8
         fun flags(name: String, status: String? = "frz") =
@@ -507,11 +554,18 @@ class UnboundCalcInputsTest {
         assertEquals(
             setOf(CalcLimitation.UNBOUND_LIVE_BATTLE_STATE_UNAVAILABLE), prepare(request, grounded, false).second
         )
-        val (operands, limits) = prepare(
-            request.copy(field = doublesField), UnboundBattleContext(doubles = noPartners)
-        )
-        assertNull(operands)
-        assertEquals(setOf(CalcLimitation.FIELD_CONDITION_NOT_MODELLED), limits)
+        // Both entry points refuse live Doubles, and one live participant is enough.
+        val doublesContext = UnboundBattleContext(doubles = noPartners)
+        val liveDoubles = request.copy(field = doublesField)
+        for (input in listOf(
+            liveDoubles, liveDoubles.copy(attacker = base.attacker), liveDoubles.copy(defender = base.defender)
+        )) {
+            val (operands, limits) = prepare(input, doublesContext)
+            assertNull(operands)
+            assertEquals(setOf(CalcLimitation.FIELD_CONDITION_NOT_MODELLED), limits)
+            assertRefused(CalcLimitation.FIELD_CONDITION_NOT_MODELLED, input, doublesContext)
+        }
+        operands(base.copy(field = doublesField), doublesContext).assertValues("target_count" to 1)
     }
 
     // --- Contract with the shipped engine -----------------------------------------------------
@@ -544,6 +598,9 @@ class UnboundCalcInputsTest {
             emit(request.copy(field = CalcFieldInput(weather = "Hail", terrain = "Grassy")), full)
             emit(request.copy(field = doubles), pair)
             emit(request.attacker { copy(abilityId = 151) }.copy(field = doubles), pair)
+            for (status in listOf(null, "par")) emit(
+                request.attacker { copy(abilityId = 151) }.defender { copy(abilityId = 63, status = status) }, full
+            )
         }
         for (ability in 0..263) for (name in listOf("Flamethrower", "Rock Blast", "Gyro Ball")) {
             emit(base.move(name).attacker { copy(abilityId = ability) }, full)

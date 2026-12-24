@@ -496,4 +496,59 @@ class DiagnosticsFormatterTest {
             )
         )
     }
+
+    @Test
+    fun redactRemovesPathsUrisSecretsAndEmails() {
+        // Each input hides the word "canary" somewhere it must not survive.
+        val inputs = listOf(
+            "Path: /storage/emulated/0/My canary Games/a.gba (16 MiB)",
+            "opened/storage/1234-ABCD/canary",
+            "/data/user/0/com.dualdex/files/canary",
+            "/data",
+            "see /home/canary/file and more canary",
+            "C:\\Users\\canary\\rom.gba",
+            "content://com.android.externalstorage.documents/tree/primary%3Acanary",
+            "CONTENT://canary",
+            "file:///sdcard/canary's ROMs/x.gba",
+            "https://user:canary@example.com/x?y=1",
+            "primary%3AROMs%2Fcanary",
+            "content%3A%2F%2Fcanary",
+            "last save canary Emerald.sav",
+            "canary.ss3",
+            "token=canary",
+            "\"Token\": \"canary with spaces\"",
+            "raSessionToken: canary",
+            "password = canary horse battery",
+            "api_key=canary",
+            "API key: canary",
+            "Cookie: a=b; PHPSESSID=canary",
+            "Set-Cookie: canary",
+            "Authorization: Bearer canary",
+            "used bearer canary",
+            "r=login2&u=canary&p=canary&t=canary",
+            "mail first.canary+tag@sub.example.co.uk now",
+            "canary@localhost",
+            "key AbCd1234canaryEfGh5678IjKl90"
+        )
+        for (input in inputs) {
+            val output = DiagnosticsFormatter.redact(input)
+            assertFalse("leaked from <$input>: <$output>", output.contains("canary"))
+            assertTrue("no marker for <$input>: <$output>", output.contains("[redacted]"))
+            assertEquals("redaction must be stable", output, DiagnosticsFormatter.redact(output))
+        }
+    }
+
+    @Test
+    fun redactKeepsOrdinaryDiagnosticsAndOtherLines() {
+        val report = """
+            - **App:** DualDex 0.9.0-beta.1
+            - **Commit:** 0123456789abcdef0123456789abcdef01234567
+            - **Device:** AYN / Thor (ABI: arm64-v8a)
+            - **Core:** mGBA 0.11-1-e31759b (libretro, commit e31759b, NDK r27c / clang 18.0.3, MPL-2.0, arm64-v8a)
+            - **Engine / Base Game:** pokeemerald-expansion / Emerald
+            - **Displays:** 2 (id=0 1920x1080 [default], id=1 1240x1080 [presentation])
+        """.trimIndent()
+        assertEquals(report, DiagnosticsFormatter.redact(report))
+        assertEquals("a\n[redacted]\nb", DiagnosticsFormatter.redact("a\n/storage/x\nb"))
+    }
 }

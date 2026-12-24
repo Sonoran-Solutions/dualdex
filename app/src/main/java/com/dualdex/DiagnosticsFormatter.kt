@@ -58,6 +58,47 @@ object DiagnosticsFormatter {
     private val PATH_SEPARATOR_OR_SCHEME_REGEX = Regex("(?i)(://|[a-z]:\\\\|[/\\\\])")
     private val ROM_EXTENSION_SUFFIX_REGEX = Regex("(?i)\\.(gba|gb|gbc|sav|srm|ss[0-9]|zip|bps|ups)$")
 
+    private const val REDACTED = "[redacted]"
+
+    /**
+     * Free-text redaction rules, applied in order. Values that may contain spaces (paths, header and
+     * labelled secrets, ROM file names) are removed to the end of the line: losing trailing text is
+     * acceptable in a public report, leaking the rest of a path or password is not.
+     */
+    private val REDACTION_RULES: List<Pair<Regex, String>> = listOf(
+        // Cookie / Authorization headers and bearer tokens.
+        Regex("(?i)\\b((?:set-)?cookie|(?:proxy-)?authorization)\\b[\"']?\\s*[:=].*") to "$1: $REDACTED",
+        Regex("(?i)\\b(bearer|basic)\\s+\\S.*") to "$1 $REDACTED",
+        // Labelled secrets: token=, "Password":, api_key=, PHPSESSID=, session id: ...
+        Regex(
+            "(?i)([\\w-]*(?:token|passw(?:or)?d|passphrase|secret|credential|api[ _-]?key|sess(?:ion)?[ _-]?id)[\\w-]*)" +
+                "[\"']?\\s*[:=].*"
+        ) to "$1: $REDACTED",
+        // RetroAchievements query parameters: u/z user, p password, t token, y web API key.
+        Regex("(?i)(?<![A-Za-z0-9])([uptyz])=[^\\s&]+") to "$1=$REDACTED",
+        // Any URI, including content:// and file://, and percent-encoded SAF document ids.
+        Regex("(?i)\\b[a-z][a-z0-9+.-]*://.*") to REDACTED,
+        Regex("(?i)\\S*%(?:2F|3A|5C|40).*") to REDACTED,
+        // Known Android roots anywhere, then any absolute POSIX or Windows path.
+        Regex("(?i)/(?:storage|sdcard|data|mnt|emulated)\\b.*") to REDACTED,
+        Regex("(?<![A-Za-z0-9])/[^\\s/]+/.*") to REDACTED,
+        Regex("(?i)(?<![A-Za-z0-9])[a-z]:\\\\.*") to REDACTED,
+        // ROM, patch, and save file names, which can carry a personal name.
+        Regex("(?i)[^\\r\\n:*\"|]*\\.(?:gba|agb|gbc?|sgb|nds|sav|srm|state|ss\\d|zip|bps|ups)\\b") to REDACTED,
+        Regex("[^\\s@<>\"'()|]+@[^\\s@<>\"'()|]+") to REDACTED,
+        // Unlabelled opaque keys. Pure-hex runs (commit, short ROM hash) are kept.
+        Regex("(?<![\\w-])(?![0-9a-fA-F]+(?![\\w-]))(?=[\\w-]*[0-9])(?=[\\w-]*[A-Za-z])[\\w-]{24,}") to REDACTED
+    )
+
+    /**
+     * Strips file paths, URIs, ROM file names, RetroAchievements credentials, API keys, cookies, and
+     * email-like strings from arbitrary text, line by line. Defense in depth for reports users paste
+     * in public: callers should still never put such values in a report.
+     */
+    fun redact(text: String): String = REDACTION_RULES.fold(text) { current, (pattern, replacement) ->
+        pattern.replace(current, replacement)
+    }
+
     fun format(snapshot: DiagnosticsSnapshot): String {
         val versionLine = "${BuildInfoFormatter.versionLabel(sanitizeField(snapshot.versionName, "unknown"))} " +
             "(versionCode ${snapshot.versionCode}, ${sanitizeField(snapshot.buildType, "unknown")})"
@@ -135,7 +176,7 @@ object DiagnosticsFormatter {
         }
     }
 
-    private fun formatDisplays(displays: List<DisplayDescriptor>): String {
+    internal fun formatDisplays(displays: List<DisplayDescriptor>): String {
         if (displays.isEmpty()) return "0 (none)"
         val summary = displays
             .sortedBy { it.displayId }

@@ -1,6 +1,6 @@
 # DualDex
 
-DualDex is an open-source Android GBA emulator and live Pokémon companion. It was built first for the **AYN Thor** dual-screen handheld, and it now also adapts to single-screen phones, tablets, foldables and external displays.
+DualDex is an open-source Android emulator and live Pokémon companion. It plays GBA, GB and GBC games; the live companion features currently cover GBA profiles only (see [Supported systems](#supported-systems)). It was built first for the **AYN Thor** dual-screen handheld, and it now also adapts to single-screen phones, tablets, foldables and external displays.
 
 The project started from a simple idea: if the Thor already has a second screen, it should be doing something useful while you play. On a dual-screen handheld the top display runs the game and the bottom display shows live party information, battle tools, damage calculations, documentation, saves and other game-specific companion features. On a single screen, DualDex fits the game and the companion into one window (a docked rail, a stacked pane, a modal sheet or a compact battle glance strip), depending on the window's measured size and posture.
 
@@ -26,9 +26,19 @@ See [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) for the current release plan an
 
 ## What DualDex does
 
-### GBA emulation
+### Supported systems
 
-DualDex uses an embedded **mGBA libretro core** for Game Boy Advance emulation.
+| System | Emulation | Live companion | RetroAchievements |
+|---|---|---|---|
+| Game Boy Advance | Yes, bundled mGBA core | Yes, on exact-hash verified profiles | Yes, when the ROM has a set |
+| Game Boy / Game Boy Color | Yes, the same bundled mGBA core, including battery saves with a real-time-clock footer | **Not yet.** Native Gen 1 and Gen 2 readers are in the tree and host-tested, but no profile or screen uses them | **Not yet.** GB/GBC games are reported as having no set |
+| Nintendo DS | **No.** `.nds` files are recognized and refused before the running game is touched | No | No |
+
+DS support needs a second core. The plan is an embedded melonDS DS core with a dual-surface layout; see [docs/LONG_TERM_PLATFORM_ROADMAP.md](docs/LONG_TERM_PLATFORM_ROADMAP.md). The digests, build toolchain and licence of the core that ships today are in [docs/MGBA_CORE_PROVENANCE.md](docs/MGBA_CORE_PROVENANCE.md).
+
+### Emulation
+
+DualDex uses an embedded **mGBA libretro core** for GBA, GB and GBC.
 
 Current emulator features include:
 
@@ -54,13 +64,21 @@ Depending on the game and profile, that can include:
 - Automatic calculator attacker/defender data
 - ROM-specific mechanics and custom species data
 
-DualDex must never show confident-looking live data when the exact ROM layout has not been verified. Unsupported or unverified games still play as normal GBA games, without unsafe companion parsing.
+DualDex must never show confident-looking live data when the exact ROM layout has not been verified. Unsupported or unverified games still play normally, without unsafe companion parsing.
 
 ### Damage calculator
 
 DualDex embeds `@smogon/calc` locally through QuickJS-NG. Calculations run on-device and need no network connection.
 
 The calculator can use live party and opponent data when the active game profile provides it. It also supports common field settings such as weather, screens and critical hits. ROM hacks change much more than species names, so calculator behavior follows explicit per-game rulesets (`VANILLA_GEN3`, `HNS_2_0_5`, `UNBOUND_CFRU`, `EXPANSION_TIER_B`, `CFRU_TIER_B`) instead of assuming every GBA Pokémon game uses vanilla Gen 3 mechanics. Each result is labelled **Verified** or **Approximate**, and requests outside a ruleset's proven scope are refused rather than guessed.
+
+| Ruleset | Used by | Result label |
+|---|---|---|
+| `VANILLA_GEN3` | 5 retail Gen 3 builds, plus Emerald Legacy and Emerald Kaizo | Verified ceiling for retail; Approximate for the two hacks and for live in-battle forecasts |
+| `HNS_2_0_5` (Wave 4) | Heart & Soul 2.0.5 | Approximate |
+| `UNBOUND_CFRU`, `CFRU_TIER_B` | Unbound; Radical Red, GS Chronicles, Odyssey | Approximate, Singles ordinary hits |
+| `EXPANSION_TIER_B` | R.O.W.E., Emerald Imperium, Emerald Seaglass, Lazarus | Approximate, Singles ordinary hits |
+| Gen 1 and Gen 2 | Nothing yet | Bundle and native rulesets are tested by `./ci.sh test`, but the app does not call them |
 
 **H&S calculator status:** The H&S calculator completed its planned pre-beta baseline with verified arithmetic/oracle evidence across 422 admitted move IDs and a 2,523-scenario oracle corpus, while its live-session production ceiling remains **`ESTIMATED`**. On **2026-12-17**, the project owner waived the post-beta precondition and lifted the pre-beta freeze early (`state: "lifted-by-owner"`). Bounded, source-audited backlog work has since grown the admitted set to 481 moves ([docs/HNS_POST_BETA_CALC_SLICE.md](docs/HNS_POST_BETA_CALC_SLICE.md)) while monotonically preserving the 422-move baseline and the 14 hash-locked pre-beta evidence artifacts. See [docs/CALCULATOR_BETA_FREEZE.md](docs/CALCULATOR_BETA_FREEZE.md) and [docs/HNS_CALCULATOR_FINAL_PREBETA_ACCEPTANCE.md](docs/HNS_CALCULATOR_FINAL_PREBETA_ACCEPTANCE.md).
 
@@ -72,9 +90,13 @@ The companion currently includes:
 - Battle console, foe-team panel and Calc-Driven Best Switch
 - Damage calculator
 - Map/location data and the game's region map
-- PC Box viewer, Bag and Trainer Card
+- PC Box viewer
+- Pokédex with All / Caught / Seen / Unseen and type filters; species you have not seen stay masked
+- Bag with search across pockets, and Trainer Card with a badge summary
 - Spoiler-safe Guide and game documentation
-- Save management, RetroAchievements, settings and emulator options
+- RetroAchievements list with progress, All / Locked / Unlocked / Missable filters and a banner naming what Hardcore locks
+- Diagnostics inspector with a one-tap sanitized bug report
+- Save management, settings and emulator options
 
 **Assistant status:** Removed from the app build, navigation and Settings. Its implementation and tests are kept under `disabled/assistant/` for possible future reimplementation.
 
@@ -180,11 +202,11 @@ On the Thor, the companion is controlled from the bottom touchscreen. On single-
    - Open the `.apk` from your file manager or browser. When Android prompts you, tap **Settings** and enable **Allow from this source** for that file manager or browser (or use **Settings → Apps → Special app access → Install unknown apps**).
    - If you later use DualDex's built-in GitHub Releases updater, Android will prompt you to grant **Install unknown apps** to DualDex itself (`Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES`).
 2. **Launch DualDex and check the layout:**
-   - On dual-screen handhelds such as the AYN Thor, the top screen hosts the GBA emulator (`MainActivity`) and the bottom display opens `CompanionPresentation` automatically.
+   - On dual-screen handhelds such as the AYN Thor, the top screen hosts the emulator (`MainActivity`) and the bottom display opens `CompanionPresentation` automatically.
    - On single-screen phones, tablets and foldables, DualDex picks an adaptive single-window layout (see [Adaptive layouts](#adaptive-layouts-dual-screen-and-single-screen)). You can override it in `Settings → Adaptive Display & Touch`.
 3. **Select your ROMs folder (SAF):**
-   - DualDex ships **zero ROMs or BIOS files**. Supply your own legally obtained `.gba` ROMs.
-   - On the companion **Library** tab, tap **ROM Folder** to grant persistent Storage Access Framework read access to a folder of `.gba` files, then tap **Refresh**. Or tap **Open ROM File** to pick a single `.gba` file.
+   - DualDex ships **zero ROMs or BIOS files**. Supply your own legally obtained `.gba`, `.gb` or `.gbc` ROMs.
+   - On the companion **Library** tab, tap **ROM Folder** to grant persistent Storage Access Framework read access to your ROM folder, then tap **Refresh**. Or tap **Open ROM File** to pick a single ROM.
 4. **Optional: configure save mirroring and save sharing (SAF):**
    - By default, DualDex stores canonical SHA-256-keyed battery saves (`.sav`) and save states in private app storage.
    - In **More → Saves** (or **More → Settings → Save Storage**), tap **Choose Folder** to mirror saves to a shared folder (for example in `Documents`), or tap **Share Folder** under **Share With Other Emulators** to exchange `<rom>.sav` / `<rom>.srm` files with RetroArch, mGBA, Pizza Boy or My Boy.
@@ -195,10 +217,10 @@ On the Thor, the companion is controlled from the bottom touchscreen. On single-
 - **I see an invalid ROM, missing core, or save error message.**
   - DualDex maps internal storage and core errors through `UserFacingErrorMapper` without exposing raw stack traces.
   - *Missing core (`libmgba_libretro.so`):* reinstall an APK built for your device ABI (`arm64-v8a` for the AYN Thor and Android handhelds/phones, `x86_64` for emulators).
-  - *Invalid ROM:* confirm the file is an uncompressed, readable `.gba` ROM. If you have a base ROM and a patch file, use **Patch ROM (.bps/.ups)** in **Library**.
+  - *Invalid ROM:* confirm the file is an uncompressed, readable `.gba`, `.gb` or `.gbc` ROM. `.nds` files are not supported yet. If you have a base ROM and a patch file, use **Patch ROM (.bps/.ups)** in **Library**.
   - *Invalid battery save (`.sav`):* GBA saves must match the game's expected cartridge save size (for example 64 KiB or 128 KiB). Choose a matching `.sav` exported from a standard GBA emulator.
 - **Why are Rewind, save-state loads, cheats and interactive battle controls disabled?**
-  - Check **More → Achievements**. While **RetroAchievements Hardcore mode** is active, DualDex locks **Rewind** (and clears rewind history), blocks **save-state loads** (including Quick Load from L2/R2 or the on-screen **Save / Load** menu, and automatic resume states), disables **cheats**, and keeps **interactive battle controls** read-only. Switch to Softcore or sign out of RetroAchievements to unlock those features. See [docs/RETROACHIEVEMENTS.md](docs/RETROACHIEVEMENTS.md).
+  - Check **More → Achievements**. While **RetroAchievements Hardcore mode** is active, DualDex locks **Rewind** (and clears rewind history), blocks **save-state loads** (including Quick Load from L2/R2 or the on-screen **Save / Load** menu, and automatic resume states), disables **cheats**, and keeps **interactive battle controls** read-only. All of these follow one switch (`RaHardcorePolicy`), so none can stay unlocked on its own. Fast-forward and the Turbo A / Turbo B buttons are **not** locked. Switch to Softcore or sign out of RetroAchievements to unlock those features. See [docs/RETROACHIEVEMENTS.md](docs/RETROACHIEVEMENTS.md).
   - Separately, **no** shipped profile enables `interactiveControlsVerified = true`, and only Heart & Soul 2.0.5 enables `moveSelectionVerified = true`. Vanilla, CFRU and Expansion profiles stay **read-only** for battle UI and cursor observation until per-ROM interactive input proofs are complete.
 - **Why did Save Sharing report a conflict instead of overwriting `<rom>.sav`?**
   - `SaveShareStore` follows a **never-clobber** rule. DualDex only overwrites the shared `<rom>.sav` / `<rom>.srm` if it is missing, identical to DualDex's save, or unchanged since DualDex's last export. If another emulator modified the shared file, DualDex leaves it alone and reports a conflict until you open **More → Saves** and tap **LOAD SAVE** under **Share With Other Emulators**, which first backs up your current save as `<rom>.backup-<date>.sav`.
@@ -209,7 +231,7 @@ On the Thor, the companion is controlled from the bottom touchscreen. On single-
 - **The game paused when I opened the companion on my phone.**
   - That is `Auto-Pause on Modal Overlay`: a full-screen companion sheet covering more than half of the video pauses play. Turn it off in `Settings → Adaptive Display & Touch`, or use a docked layout preset, which keeps the game running.
 - **How do I report a bug without leaking ROMs or saves?**
-  - Open **More → Settings → About & Diagnostics** and tap **Copy Diagnostics**. It copies sanitized version, core provenance, display, ROM SHA-256 and capability flags to your clipboard, and never ROM bytes, file paths or save contents. Then tap **Report a Bug** (or open a [GitHub issue](https://github.com/Sonoran-Solutions/dualdex/issues/new)) and paste the diagnostics block.
+  - Open **More → Diagnostics** and tap **Copy Sanitized Bug Report**. It copies the build, game (short hash only), profile flags, core, calculator, display and RetroAchievements mode as Markdown. File paths, content URIs, credentials and email-like text are redacted. **More → Settings → About & Diagnostics → Copy Diagnostics** gives the longer block with the full ROM SHA-256. Read either one before you post it. Then tap **Report a Bug** (or open a [GitHub issue](https://github.com/Sonoran-Solutions/dualdex/issues/new)) and paste the diagnostics block.
 
 ## Building DualDex
 
@@ -327,6 +349,7 @@ Long term, the goal is to make DualDex a multi-generation Pokémon companion pla
 - [CONTRIBUTING.md](CONTRIBUTING.md): contributing code and ROM profiles
 - [docs/SINGLE_SCREEN_ADAPTIVE_PLAN.md](docs/SINGLE_SCREEN_ADAPTIVE_PLAN.md): single-screen, tablet, foldable and external-display adaptive architecture and its acceptance matrix
 - [docs/QA_SOAK_RUNBOOK.md](docs/QA_SOAK_RUNBOOK.md): operator runbook for save-safe installs, the AYN Thor soak and the adaptive hardware acceptance matrix
+- [docs/DUALDEX_QA_RUNBOOK.md](docs/DUALDEX_QA_RUNBOOK.md): short device checklist for phones, foldables, dual-screen handhelds, external monitors, GB/GBC clock saves and RetroAchievements Hardcore
 - [docs/THOR_HARDWARE_ACCEPTANCE.md](docs/THOR_HARDWARE_ACCEPTANCE.md): AYN Thor hardware acceptance gate and recorded results
 - [docs/ROM_SESSION_HARDWARE_ACCEPTANCE.md](docs/ROM_SESSION_HARDWARE_ACCEPTANCE.md): ROM session safety and Thor session evidence
 - [docs/QUICKJS_CALCULATOR_TESTS.md](docs/QUICKJS_CALCULATOR_TESTS.md): calculator golden fixtures and their provenance
@@ -340,7 +363,7 @@ Long term, the goal is to make DualDex a multi-generation Pokémon companion pla
 
 DualDex is still early, so bug reports and testing feedback are useful, especially around save behavior, ROM compatibility, battle tracking, AYN Thor hardware behavior, and single-screen phone/tablet/foldable layouts.
 
-If you're reporting a ROM-hack compatibility issue, include the exact hack version whenever possible and paste the **Copy Diagnostics** block from **More → Settings**. Do not upload ROMs, save files or save states to GitHub issues.
+If you're reporting a ROM-hack compatibility issue, include the exact hack version whenever possible and paste the report from **More → Diagnostics → Copy Sanitized Bug Report**. Do not upload ROMs, save files or save states to GitHub issues.
 
 ## License
 

@@ -19,8 +19,9 @@ import android.widget.Switch
 import android.widget.TextView
 import com.dualdex.retroachievements.RaAccountStatus
 import com.dualdex.retroachievements.RaAchievement
-import com.dualdex.retroachievements.RaGameStatus
+import com.dualdex.retroachievements.RaAchievementFilter
 import com.dualdex.retroachievements.RaHardcorePolicy
+import com.dualdex.retroachievements.RaScreenModel
 import com.dualdex.retroachievements.RaSessionState
 import com.dualdex.retroachievements.RetroAchievementsService
 import kotlin.math.roundToInt
@@ -37,7 +38,34 @@ class AchievementsScreenView(
     private val signOut = DualDexComponents.secondaryButton(context, "Sign out", service::signOut)
     private val retry = DualDexComponents.secondaryButton(context, "Retry saved sign-in", service::retrySignIn)
     private val accountText = label("")
+    private val consoleBadge = label("", DualDexTheme.Type.compact).apply {
+        typeface = Typeface.DEFAULT_BOLD
+        val inset = context.dp(DualDexTheme.Spacing.compact)
+        setPadding(inset, inset / 2, inset, inset / 2)
+        background = DualDexComponents.roundedDrawable(
+            context, DualDexTheme.Color.elevatedSurface, DualDexTheme.Radius.pill, DualDexTheme.Color.border
+        )
+    }
+    private val modeTitle = label("").apply { typeface = Typeface.DEFAULT_BOLD }
+    private val modeDetail = label("", DualDexTheme.Type.meta)
+    private val modeBanner = DualDexComponents.surfaceCard(context, elevated = true).apply {
+        addView(modeTitle)
+        addView(modeDetail)
+    }
     private val gameText = label("")
+    private val progressText = label("").apply { typeface = Typeface.DEFAULT_BOLD }
+    private val progressBar = ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal).apply {
+        progressTintList = ColorStateList.valueOf(DualDexTheme.Color.accent)
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+    private var filter = RaAchievementFilter.ALL
+    private val filterTabs = DualDexComponents.segmentedControl(
+        context, RaAchievementFilter.values().map { it.label }
+    ) { index ->
+        filter = RaAchievementFilter.values()[index]
+        showAchievements(service.state.value.achievements)
+    }
+    private val filterEmpty = label("")
     private val notice = label("").apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
     private val leaderboard = label("")
     private var rendering = false
@@ -72,14 +100,20 @@ class AchievementsScreenView(
             addView(signIn, fullRow())
             addView(retry, fullRow())
             addView(signOut, fullRow())
+            addView(consoleBadge, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+            addView(gameText)
+            addView(progressText)
+            addView(progressBar, fullRow())
+            addView(modeBanner, fullRow())
             addView(hardcore, fullRow())
             addView(label(RaHardcorePolicy.SUMMARY))
             addView(label("Enabling Hardcore restarts a supported game once its achievement set loads."))
             addView(banners, fullRow())
             addView(sound, fullRow())
-            addView(gameText)
             addView(notice)
             addView(leaderboard)
+            addView(filterTabs, fullRow())
+            addView(filterEmpty)
         }
 
         addView(ListView(context).apply {
@@ -108,21 +142,44 @@ class AchievementsScreenView(
         hardcore.isChecked = state.hardcoreRequested
         banners.isChecked = state.showBanners
         sound.isChecked = state.playUnlockSound
-        val mode = if (state.hardcorePolicy.isHardcoreActive) "Hardcore" else "Softcore"
-        gameText.text = when (state.game) {
-            RaGameStatus.NONE -> if (state.account == RaAccountStatus.SIGNED_IN) "Open a GBA game to check for achievements." else ""
-            RaGameStatus.LOADING -> "Looking up achievement set…"
-            RaGameStatus.ACTIVE -> "${state.gameTitle.orEmpty()} · $mode"
-            RaGameStatus.NO_SET -> "No RetroAchievements set for this ROM."
-            RaGameStatus.UNAVAILABLE -> "Achievement set unavailable. Retrying…"
+        val system = if (state.account == RaAccountStatus.SIGNED_IN) {
+            DiagnosticsInspectorView.activeSystem(context)
+        } else {
+            null
         }
+        consoleBadge.text = system?.shortName.orEmpty()
+        consoleBadge.contentDescription = system?.let { "Console: ${it.displayName}" }
+        consoleBadge.visibility = if (system == null) View.GONE else View.VISIBLE
+        gameText.text = RaScreenModel.gameStatus(state, system)
         gameText.visibility = if (gameText.text.isEmpty()) View.GONE else View.VISIBLE
-        notice.text = state.message ?: if (state.offline) "Offline. Pending submissions will retry automatically." else ""
+        modeTitle.text = RaScreenModel.modeTitle(state.hardcorePolicy)
+        modeTitle.setTextColor(
+            if (state.hardcorePolicy.isHardcoreActive) DualDexTheme.Color.warning else DualDexTheme.Color.textPrimary
+        )
+        modeDetail.text = RaScreenModel.modeDetail(state)
+        notice.text = listOfNotNull(
+            state.message, RaScreenModel.OFFLINE_TEXT.takeIf { state.offline }
+        ).joinToString("\n")
         notice.visibility = if (notice.text.isEmpty()) View.GONE else View.VISIBLE
         leaderboard.text = state.attempts.joinToString("\n") { "${it.title} · ${it.value}" }
         leaderboard.visibility = if (state.attempts.isEmpty()) View.GONE else View.VISIBLE
-        achievements.update(state.achievements)
+        showAchievements(state.achievements)
         rendering = false
+    }
+
+    private fun showAchievements(all: List<RaAchievement>) {
+        val shown = all.filter(filter::accepts)
+        val progress = RaScreenModel.progress(all)
+        val visibility = if (all.isEmpty()) View.GONE else View.VISIBLE
+        progressText.text = progress.label
+        progressText.visibility = visibility
+        progressBar.max = progress.total.coerceAtLeast(1)
+        progressBar.progress = progress.unlocked
+        progressBar.visibility = visibility
+        filterTabs.visibility = visibility
+        filterEmpty.text = RaScreenModel.emptyFilterText(filter)
+        filterEmpty.visibility = if (all.isNotEmpty() && shown.isEmpty()) View.VISIBLE else View.GONE
+        achievements.update(shown)
     }
 
     private fun submit() {
@@ -195,12 +252,17 @@ class AchievementsScreenView(
             previous = list
             rows = if (list.isEmpty()) emptyList() else buildList {
                 val (unlocked, locked) = list.partition { it.unlocked }
-                add(Row.Group("Unlocked (${unlocked.size})"))
-                unlocked.forEach { add(Row.Entry(it)) }
-                add(Row.Group("Locked (${locked.size})"))
-                locked.forEach { add(Row.Entry(it)) }
+                addGroup("Unlocked", unlocked)
+                addGroup("Locked", locked)
             }
             notifyDataSetChanged()
+        }
+
+        /** A filter can leave one side empty; an empty group has no heading. */
+        private fun MutableList<Row>.addGroup(title: String, entries: List<RaAchievement>) {
+            if (entries.isEmpty()) return
+            add(Row.Group("$title (${entries.size})"))
+            entries.forEach { add(Row.Entry(it)) }
         }
 
         override fun getCount() = rows.size

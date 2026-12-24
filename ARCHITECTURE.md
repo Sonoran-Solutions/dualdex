@@ -1,153 +1,135 @@
 # DualDex Technical Architecture
 
-**DualDex** is a high-performance dual-screen Game Boy Advance emulator and real-time companion tool engineered specifically for the **AYN Thor** dual-display Android handheld.
+DualDex is an Android emulator with a live Pokémon companion. One app process runs a libretro core, reads verified game state from emulated memory, and shows it on a second display or in the same window.
 
-```
-┌─────────────────────────────────────────────────────────────┐
-│                 TOP SCREEN: 6.0" AMOLED (1920x1080, 16:9)    │
-│  ┌───────────────────────────────────────────────────────┐  │
-│  │                                                       │  │
-│  │            mGBA Emulation (3:2 Native Ratio)          │  │
-│  │             OpenGL ES 2.0 / Retro Shaders             │  │
-│  │                                                       │  │
-│  └───────────────────────────────────────────────────────┘  │
-└─────────────────────────────────────────────────────────────┘
-                               ▲
-                 Shared Memory │ (Zero-Copy EWRAM)
-                               ▼
-┌─────────────────────────────────────────────────────────────┐
-│               BOTTOM SCREEN: 3.92" AMOLED (1240x1080)        │
-│  ┌───────────────────────────────────────────────────────┐  │
-│  │ DualDex Companion: Presentation API                   │  │
-│  │ Library | Party | Battle | Map | More                 │  │
-│  └───────────────────────────────────────────────────────┘  │
-└─────────────────────────────────────────────────────────────┘
-```
+It was built first for the AYN Thor. The layout engine now also covers phones, tablets, foldables and external monitors, though hardware acceptance for those is still open (see [README.md](README.md#adaptive-layouts-dual-screen-and-single-screen)).
 
----
-
-## 1. System Components & Data Flow
+## 1. Components and data flow
 
 ```mermaid
 graph TB
-    subgraph "Hardware & OS Layer"
-        HW_TOP["Top AMOLED Display (Display 0)"]
-        HW_BOT["Bottom AMOLED Display (Display 1)"]
-        CONTROLLER["AYN Thor Physical Controller"]
-    end
-
-    subgraph "Top Screen: Main Activity"
+    subgraph "Game surface"
         MA["MainActivity"]
-        GLVIEW["EmulatorSurfaceView (GLES 2.0)"]
-        AUDIO["AudioDriver (AudioTrack 32768Hz)"]
-        INP["InputManager"]
+        ROOT["AdaptiveRootContainer"]
+        GL["EmulatorSurfaceView (OpenGL ES 2.0)"]
+        INP["InputManager / InputOwnershipRouter"]
+        AUDIO["AudioDriver (AudioTrack)"]
     end
 
-    subgraph "Native C Layer (NDK / CMake)"
+    subgraph "Core ownership"
+        CO["LibretroCoreCoordinator"]
+        RS["RomSessionManager"]
+        SS["SaveStateManager"]
+        RA["RetroAchievementsService + RaHardcorePolicy"]
+    end
+
+    subgraph "Native C11"
         LH["libretro_host.c"]
-        MGBA["libmgba_libretro.so"]
-        EWRAM[("mGBA EWRAM (256KB)")]
-        PR["pokemon_reader.c (Gen 3 Decryptor)"]
+        MGBA["libmgba_libretro.so (GBA, GB, GBC)"]
+        PR["pokemon_reader.c (Gen 3 family)"]
+        BR["ra_bridge.c (rcheevos)"]
         QJS["js_calc_engine.c (QuickJS-NG)"]
-        CALC_JS["calc_bundle.js (@smogon/calc)"]
     end
 
-    subgraph "Bottom Screen: Companion Presentation"
-        CP["CompanionPresentation"]
-        CVM["CompanionViewModel (10Hz Coroutine Poller)"]
-        PARTY["PartyScreenView (Adaptive IV/EV)"]
-        BATTLE_UI["BattleConsoleScreenView"]
-        CALC_UI["CalcTabScreenView (secondary)"]
-        DOCS["DocsScreenView (WebView/Offline)"]
-        SAVES["SaveStateScreenView"]
+    subgraph "Companion"
+        CVM["CompanionViewModel"]
+        UI["CompanionScreenView"]
+        CALC["DamageCalculator + CalcCapabilityPolicy"]
     end
 
-    CONTROLLER --> INP
-    INP --> LH
-    LH --> MGBA
-    MGBA --> EWRAM
-    LH -->|"RGB565 / XRGB8888"| GLVIEW
-    LH -->|"16-bit Stereo PCM"| AUDIO
-    GLVIEW --> HW_TOP
-
-    CVM -->|"100ms Polling"| PR
-    PR -->|"Zero-Copy Read"| EWRAM
-    CVM --> CP
-    CP --> PARTY
-    CP --> BATTLE_UI
-    CP --> CALC_UI
-    CP --> DOCS
-    CP --> SAVES
-    CALC_UI --> QJS
-    QJS --> CALC_JS
-    CP --> HW_BOT
+    MA --> ROOT --> GL
+    INP --> CO
+    RS --> CO
+    SS --> CO
+    CO --> LH --> MGBA
+    LH --> GL
+    LH --> AUDIO
+    CO --> PR --> CVM
+    CO --> BR --> RA
+    RA -->|"Hardcore policy"| CO
+    CVM --> UI
+    UI --> CALC --> QJS
 ```
 
-### Companion Navigation
+The companion UI runs in one of two hosts: `CompanionPresentation` on a second display, or the companion pane, rail or sheet inside `AdaptiveRootContainer` on a single screen.
 
-The companion shell has five primary destinations: **Library**, **Party**, **Battle**, **Map**, and **More**. Battle opens `BattleConsoleScreenView`, the canonical live battle destination. More is the secondary utility hub for Calculator, Type Matchups, Saves, Docs, Cheats, and Settings; those screen identities remain available for direct internal navigation without appearing as primary tabs.
+### Companion navigation
 
-The Assistant was removed from the app build and Settings. The project decided not to use it for now; its source and tests remain under `disabled/assistant/`, outside the app source sets.
+There are five primary destinations: **Library**, **Party**, **Battle**, **Map** and **More**. More opens Pokédex, Bag & Trainer, Guide, Calculator, Type Matchups, Saves, Docs, Cheats, Achievements and Settings, and expands the Diagnostics inspector in place.
 
----
+The Assistant was removed from the build. Its source and tests are under `disabled/assistant/`, outside the app source sets.
 
-## 2. Emulation & Native Engine
+## 2. Systems and cores
 
-### Minimal Libretro Frontend (`libretro_host.c`)
-Unlike RetroArch or large multi-system emulators, DualDex uses a custom, lightweight C11 frontend designed for zero overhead:
-- **Dynamic Symbol Resolution**: `CoreLocator` resolves the canonical packaged `libmgba_libretro.so` inside `nativeLibraryDir` (`mgba_libretro.so` is retained only as a secondary local-development fallback and is never packaged in `jniLibs/`), and `libretro_host.c` loads it using `dlopen()` and resolves the essential core callbacks via `RESOLVE_SYM` (see [docs/MGBA_CORE_PROVENANCE.md](docs/MGBA_CORE_PROVENANCE.md)).
-- **Zero-Copy Memory Access**: Obtains the direct pointer to the 256KB External Work RAM (EWRAM) via `retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM)`. This allows reading party data without pausing the emulation thread.
-- **Audio Ring Buffer**: 65,536-sample lock-free stereo PCM buffer fed by `core_audio_sample_batch_cb` and consumed by Android's low-latency `AudioTrack` at $32,768\text{ Hz}$.
-- **Video Pipeline**: OpenGL ES 2.0 textured quad with nearest-neighbor and sharp bilinear filtering, rendering with $0.84375\times$ horizontal scale to maintain exact GBA $3:2$ pixel aspect ratio on 16:9 top screens.
+`SystemDescriptor` holds the static facts for each system: extensions, native size, aspect ratio, ROM and save limits, rewind budget, and whether the bundled core can run it.
 
-### Gen 3 Memory Parser (`pokemon_reader.c`)
-- **Structure**: Parses the 100-byte Gen 3 Pokémon data structure from EWRAM (`0x02024284` for FireRed, `0x020244EC` for Emerald).
-- **Decryption**: Decrypts the 48-byte personality block using a 32-bit XOR key (`PID ^ OTID`).
-- **Substructure Unscrambling**: Computes `PID % 24` to determine the permutation of the 4 twelve-byte substructures:
-  - **Growth** (Species, held item, experience)
-  - **Attacks** (4 moves, PP values)
-  - **EVs & Condition** (Effort values, contest stats)
-  - **Miscellaneous** (IVs, ability, shininess, nature modifier)
-- **Checksum Verification**: Validates 16-bit additive checksum to discard transient states during battle or party swaps.
-- **Opponent Reading**: Automatically monitors `gEnemyParty` (`0x0202402C` on FireRed) to populate in-battle stats and damage calculations.
-
----
-
-## 3. Damage Calculator Integration
-
-- **Engine**: Embedded **QuickJS-NG** evaluation engine running `@smogon/calc` bundled with `esbuild`.
-- **Performance**: Sub-millisecond damage calculation ($< 0.8\text{ms}$ per scenario) directly on-device without network calls.
-- **Custom Mechanics**:
-  - Dynamically passes field conditions (Weather: Sun, Rain, Sand, Hail; Reflect / Light Screen; Critical Hit).
-  - Adapts to ROM hack overrides (e.g. Physical/Special split in Gen 3 hacks, custom regional typings, Fairy type support).
-
----
-
-## 4. Multi-Display Lifecycle & Graceful Fallback
-
-```kotlin
-// Dual-Screen vs Single-Screen detection
-val presentationDisplays = displayManager.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION)
-if (presentationDisplays.isNotEmpty()) {
-    // AYN Thor hardware: attach CompanionPresentation to Display 1
-    showPresentation(presentationDisplays[0])
-} else {
-    // Single-screen fallback: split layout with top emulator & bottom companion
-    setupVerticalSplitLayout()
-}
-```
-
-If the secondary display is disconnected or the device sleeps, `DisplayManager.DisplayListener` cleanly dismisses the `Presentation` and switches to the vertical split mode without dropping emulation frames.
-
----
-
-## 5. Performance Benchmarks
-
-| Metric | Target | Measured Result |
+| System | Core | State on this branch |
 |---|---|---|
-| **Emulation Frame Rate** | $59.73\text{ FPS}$ | $60.0\text{ FPS}$ (stable) |
-| **Fast-Forward Speed** | $2\times - 4\times$ | Up to $4\times$ ($240\text{ FPS}$) |
-| **EWRAM Polling Latency** | $< 1.0\text{ms}$ | **$0.04\text{ms}$** per 100ms cycle |
-| **Damage Calculation Time** | $< 5.0\text{ms}$ | **$0.78\text{ms}$** via QuickJS |
-| **Native Library Size** | $< 10\text{ MB}$ | **$2.4\text{ MB}$** (`arm64-v8a`) |
-| **Total Memory Footprint** | $< 150\text{ MB}$ | **$58\text{ MB}$** RSS |
+| GBA | Bundled mGBA | Emulation, live companion on verified profiles, RetroAchievements |
+| GB / GBC | Bundled mGBA | Emulation and clock-aware battery saves. `gb_gen1_reader.c` and `gbc_gen2_reader.c` are compiled and host-tested but not called from the app. No bundled profiles |
+| NDS | None | Recognized only. `RomSessionManager` refuses the ROM before copying it or unloading the current game |
+
+DS support is planned as a separate embedded melonDS DS core; see [docs/LONG_TERM_PLATFORM_ROADMAP.md](docs/LONG_TERM_PLATFORM_ROADMAP.md).
+
+`CoreLocator` resolves the packaged `libmgba_libretro.so` in `nativeLibraryDir`, and `libretro_host.c` loads it with `dlopen()`. Digests, toolchain and licence are recorded in [docs/MGBA_CORE_PROVENANCE.md](docs/MGBA_CORE_PROVENANCE.md).
+
+### Battery saves
+
+Saves are keyed by ROM SHA-256 and written atomically. Game Boy cartridges with a real-time clock append a footer after the cartridge RAM. `libretro_rtc.c` classifies the file by size (44-byte, 48-byte or the core's exact size) and treats an unexpected size as unknown rather than silently dropping the clock data.
+
+## 3. Live memory and trust
+
+A ROM gets live companion data only when its SHA-256 matches a verified profile in `app/src/main/assets/profiles/`. There are 17 bundled profiles: 16 verified and one, Ghost Grey, unverified. Filenames and header titles never grant trust.
+
+For Gen 3 family games, `pokemon_reader.c` parses party and battle structures at offsets defined by the profile. The vanilla layout is a 100-byte party record whose 48-byte block is XOR-decrypted with `PID ^ OTID`, unscrambled using `PID % 24`, and checked against its 16-bit checksum. Some CFRU and expansion games use other record layouts; the profile selects the right one. Records that fail validation are discarded.
+
+Offsets must stay in step across `pokemon_reader.h`, `pokemon_reader.c` and the profile JSON.
+
+Observations are bound to the ROM session that produced them, so data read just before a ROM switch is rejected.
+
+## 4. Damage calculator
+
+`@smogon/calc` runs on-device inside QuickJS-NG, with no network access. `CalcRuleset` selects the mechanics and `CalcCapabilityPolicy` decides whether a request is Verified, Approximate or refused.
+
+| Ruleset | Scope |
+|---|---|
+| `VANILLA_GEN3` | Verified ceiling for the five retail builds; Approximate for Emerald Legacy and Emerald Kaizo |
+| `HNS_2_0_5` | Heart & Soul 2.0.5, Wave 4. Approximate live ceiling |
+| `UNBOUND_CFRU`, `CFRU_TIER_B` | Unbound; Radical Red, GS Chronicles, Odyssey. Approximate, Singles ordinary hits |
+| `EXPANSION_TIER_B` | R.O.W.E., Emerald Imperium, Emerald Seaglass, Lazarus. Approximate, Singles ordinary hits |
+
+A separate Gen 1–2 bundle (`gen12_calc_bundle.js`) and its native rulesets are tested by `./ci.sh test`. No Kotlin code selects them yet.
+
+Expected values and their sources are in [docs/QUICKJS_CALCULATOR_TESTS.md](docs/QUICKJS_CALCULATOR_TESTS.md).
+
+## 5. Displays and layout
+
+`DisplayLayoutPolicy` is pure JVM code. It takes window metrics, insets and fold bounds and returns a layout, without checking device names.
+
+- **Dual-screen handheld:** the game stays on the main display and `CompanionPresentation` runs on the second one.
+- **External monitor:** the External Monitor Role setting chooses whether the monitor shows the companion or the game.
+- **Phone, tablet, foldable:** one window holds the game with a companion pane, rail or sheet, and can split along a fold.
+
+`EmulationSessionHolder` keeps the running game across rotation, folding, resizing and Activity recreation. `InputOwnershipRouter` keeps typed text out of the game. If a second display goes away, **Restore Companion** reattaches it when it returns.
+
+The full design is in [docs/SINGLE_SCREEN_ADAPTIVE_PLAN.md](docs/SINGLE_SCREEN_ADAPTIVE_PLAN.md).
+
+## 6. RetroAchievements Hardcore
+
+`RaHardcorePolicy.isHardcoreActive` is the only switch. Every restriction derives from it:
+
+| Locked in Hardcore | Not locked |
+|---|---|
+| Cheats, save-state loads, auto-resume, rewind, touch battle controls | Battery saves, normal controller input, fast-forward, Turbo A / Turbo B |
+
+The coordinator checks the policy at the core boundary, and the companion reads the same object to show what is locked. `RaHardcoreSingleSwitchContractTest` fails if a new capability does not follow the switch or is missing from the list shown to the player.
+
+The bridge maps GBA memory only, so GB and GBC games report no achievement set. See [docs/RETROACHIEVEMENTS.md](docs/RETROACHIEVEMENTS.md).
+
+## 7. Diagnostics
+
+`DiagnosticsInspectorModel` builds the More → Diagnostics rows and the bug report from the same data. It shows a short ROM hash and never receives paths, content URIs or credentials as fields. The finished report also passes through `DiagnosticsFormatter.redact`, which removes storage paths, `content://` and `file://` URIs, tokens, cookies, keys and email-like text.
+
+## 8. Performance
+
+Performance targets and how to measure them are in [docs/QA_SOAK_RUNBOOK.md](docs/QA_SOAK_RUNBOOK.md#38-lifecycle--performance-gates-from-62). Record measured values with the device and build they came from.

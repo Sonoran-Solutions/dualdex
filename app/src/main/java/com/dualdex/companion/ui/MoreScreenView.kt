@@ -52,7 +52,25 @@ class MoreScreenView(
         content.addView(row("Cheats", "Manage game-specific cheats", CompanionTab.CHEATS))
         content.addView(row("Achievements", "RetroAchievements progress, account, and Hardcore settings", onAchievementsSelected))
         content.addView(row("Settings", "Display, controls, and storage", CompanionTab.SETTINGS))
+        // Expands in place: More has no back stack of its own for a sub-screen.
+        var inspector: DiagnosticsInspectorView? = null
+        lateinit var diagnosticsRow: View
+        diagnosticsRow = row("Diagnostics", "Build, game, and capability details, plus a safe bug report") {
+            val open = inspector
+            if (open != null) {
+                content.removeView(open)
+                inspector = null
+            } else {
+                inspector = DiagnosticsInspectorView(context).also { content.addView(it) }
+                post { smoothScrollTo(0, diagnosticsRow.top) }
+            }
+            diagnosticsRow.contentDescription = diagnosticsLabel(expanded = inspector != null)
+        }
+        diagnosticsRow.contentDescription = diagnosticsLabel(expanded = false)
+        content.addView(diagnosticsRow)
     }
+
+    private fun diagnosticsLabel(expanded: Boolean) = "Diagnostics, ${if (expanded) "expanded" else "collapsed"}"
 
     private fun title(value: String) = TextView(context).apply {
         text = value

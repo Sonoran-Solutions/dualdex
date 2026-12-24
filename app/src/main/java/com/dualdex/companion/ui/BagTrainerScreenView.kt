@@ -15,6 +15,31 @@ import com.dualdex.pokemon.BagTrainerLogic
 import com.dualdex.pokemon.GameDataPack
 import com.dualdex.pokemon.TrainerCardSnapshot
 
+/** Pure wording and pocket matching for [BagTrainerScreenView]. */
+internal object BagTrainerScreenModel {
+    fun badgeSummary(earned: Int, total: Int): String = when {
+        total == 0 -> "Badges: not available for this game"
+        earned == total -> "Badges  $earned / $total · All earned"
+        else -> "Badges  $earned / $total"
+    }
+
+    /** Matches per pocket for [query], so a search can point at pockets other than the open one. */
+    fun matchCounts(bag: BagSnapshot, query: String, gameId: Int, pack: GameDataPack): Map<BagPocketType, Int> =
+        BagPocketType.values().associateWith {
+            BagTrainerLogic.filterPocketItems(bag.itemsIn(it), query, gameId, pack).size
+        }
+
+    /** Text under the search box, or empty when the open pocket's rows need no explanation. */
+    fun itemStatus(pocket: BagPocketType, pocketSize: Int, query: String, matches: Map<BagPocketType, Int>): String {
+        val here = matches[pocket] ?: 0
+        if (query.isBlank()) return if (pocketSize == 0) "This pocket is empty." else ""
+        val elsewhere = matches.filter { (other, count) -> other != pocket && count > 0 }
+            .entries.joinToString(", ") { (other, count) -> "${other.label} ($count)" }
+        val local = if (here == 0) "No matches in ${pocket.label}." else "$here of $pocketSize in ${pocket.label}."
+        return if (elsewhere.isEmpty()) local else "$local Also in: $elsewhere."
+    }
+}
+
 class BagTrainerScreenView(context: Context) : LinearLayout(context) {
     private val tight = context.dp(DualDexTheme.Spacing.tight)
     private val compact = context.dp(DualDexTheme.Spacing.compact)
@@ -47,6 +72,8 @@ class BagTrainerScreenView(context: Context) : LinearLayout(context) {
         addView(playTime)
     }
     private val dex = label("", DualDexTheme.Type.meta)
+    private val badgeSummary = label("", DualDexTheme.Type.meta)
+    private val badgeMeter = SegmentedMeterView(context, segments = 8)
     private val badges = ChipFlowLayout(context, hGap = tight, vGap = compact)
     private var shownBadges: Pair<Int, Int>? = null
     private val trainerSection = DualDexComponents.surfaceCard(context, elevated = true).apply {
@@ -80,6 +107,10 @@ class BagTrainerScreenView(context: Context) : LinearLayout(context) {
         minHeight = touchTarget
         minimumHeight = touchTarget
     }
+    private val clearSearch = DualDexComponents.smallButton(context, "×") { search.setText("") }.apply {
+        contentDescription = "Clear item search"
+        visibility = View.GONE
+    }
     private val itemStatus = label("").apply {
         accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
     }
@@ -107,6 +138,12 @@ class BagTrainerScreenView(context: Context) : LinearLayout(context) {
             topMargin = tight
         })
         trainerDetails.addView(dex)
+        trainerDetails.addView(badgeSummary, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            topMargin = compact
+        })
+        trainerDetails.addView(badgeMeter, LayoutParams(LayoutParams.MATCH_PARENT, context.dp(8)).apply {
+            topMargin = tight
+        })
         trainerDetails.addView(badges, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             topMargin = compact
         })
@@ -121,7 +158,13 @@ class BagTrainerScreenView(context: Context) : LinearLayout(context) {
         bagDetails.addView(pocketTabs, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = compact
         })
-        bagDetails.addView(search, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+        bagDetails.addView(LinearLayout(context).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(search, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+            addView(clearSearch, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                marginStart = tight
+            })
+        }, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = compact
         })
         bagDetails.addView(itemStatus)
@@ -232,7 +275,12 @@ class BagTrainerScreenView(context: Context) : LinearLayout(context) {
         if (shownBadges == badgeState) return
         shownBadges = badgeState
         badges.removeAllViews()
-        BagTrainerLogic.badgeNamesForGame(gameId).forEachIndexed { index, badge ->
+        val badgeNames = BagTrainerLogic.badgeNamesForGame(gameId)
+        val earnedCount = badgeNames.indices.count(card::hasBadge)
+        badgeSummary.text = BagTrainerScreenModel.badgeSummary(earnedCount, badgeNames.size)
+        badgeMeter.visibility = if (badgeNames.isEmpty()) View.GONE else View.VISIBLE
+        badgeMeter.setValue(earnedCount, badgeNames.size, DualDexTheme.Color.success)
+        badgeNames.forEachIndexed { index, badge ->
             val earned = card.hasBadge(index)
             badges.addView(label(if (earned) "●\n$badge" else "○\n$badge").apply {
                 gravity = Gravity.CENTER
@@ -249,20 +297,25 @@ class BagTrainerScreenView(context: Context) : LinearLayout(context) {
         itemRows.removeAllViews()
         val bag = bagSnapshot ?: return
         val activePack = pack ?: return
+        val query = search.text.toString()
+        val searching = query.isNotBlank()
+        clearSearch.visibility = if (query.isEmpty()) View.GONE else View.VISIBLE
+        val matches = BagTrainerScreenModel.matchCounts(bag, query, gameId, activePack)
         pocketButtons.forEach { (pocket, button) ->
-            val count = bag.itemsIn(pocket).size
-            button.text = "${pocket.label}\n$count"
+            val total = bag.itemsIn(pocket).size
+            val found = matches[pocket] ?: 0
+            button.text = if (searching) "${pocket.label}\n$found/$total" else "${pocket.label}\n$total"
             button.isSelected = pocket == selectedPocket
-            button.contentDescription = "${pocket.label} pocket, $count ${if (count == 1) "item" else "items"}"
+            button.contentDescription = if (searching) {
+                "${pocket.label} pocket, $found of $total items match"
+            } else {
+                "${pocket.label} pocket, $total ${if (total == 1) "item" else "items"}"
+            }
         }
         val slots = bag.itemsIn(selectedPocket)
-        val items = BagTrainerLogic.filterPocketItems(slots, search.text.toString(), gameId, activePack)
-        itemStatus.text = when {
-            slots.isEmpty() -> "This pocket is empty."
-            items.isEmpty() -> "No items match your search."
-            else -> ""
-        }
-        itemStatus.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
+        val items = BagTrainerLogic.filterPocketItems(slots, query, gameId, activePack)
+        itemStatus.text = BagTrainerScreenModel.itemStatus(selectedPocket, slots.size, query, matches)
+        itemStatus.visibility = if (itemStatus.text.isEmpty()) View.GONE else View.VISIBLE
         items.forEach { (slot, itemName) ->
             itemRows.addView(LinearLayout(context).apply {
                 gravity = Gravity.CENTER_VERTICAL

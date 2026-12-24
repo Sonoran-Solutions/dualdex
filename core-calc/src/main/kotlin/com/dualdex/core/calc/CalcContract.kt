@@ -84,11 +84,16 @@ object CalcContract {
         val max = root.opt("maxDamage")
         if (min is Int && max is Int) {
             if (min < 0 || max < min) return null
-            if (range.isEmpty() || range == listOf(min, max)) return min..max
-            val hits = rolls(root.opt("damage")) ?: return null
-            val total = hits.sumOf { it.toLong() }
-            val isFixedMultiHit = hits.size in 2 until SINGLE_HIT_ROLLS && hits.first() == min && hits.last() == max
-            return if (isFixedMultiHit && range.all { it.toLong() == total }) range[0]..range[1] else null
+            // Checked first: the bounds of several hits are not totals, even if range repeats them.
+            val perHit = root.opt("damage") as? JSONArray
+            if (perHit != null && isMultiHit(perHit)) {
+                val hits = rolls(perHit) ?: return null
+                val total = hits.sumOf { it.toLong() }
+                val consistent = hits.first() == min && hits.last() == max &&
+                    range.isNotEmpty() && range.all { it.toLong() == total }
+                return if (consistent) range[0]..range[1] else null
+            }
+            return if (range.isEmpty() || range == listOf(min, max)) min..max else null
         }
 
         val damage = root.opt("damage") as? JSONArray ?: return null
@@ -100,6 +105,10 @@ object CalcContract {
             range[1].toLong() == hits.sumOf { it.last().toLong() }
         return if (consistent) range[0]..range[1] else null
     }
+
+    /** True when [damage] has one entry per hit instead of the rolls of a single hit. */
+    private fun isMultiHit(damage: JSONArray): Boolean =
+        damage.length() in 2 until SINGLE_HIT_ROLLS || (0 until damage.length()).any { damage.opt(it) is JSONArray }
 
     /** [value] as an ascending list of non-negative integers, or `null` when it is anything else. */
     private fun rolls(value: Any?): List<Int>? {

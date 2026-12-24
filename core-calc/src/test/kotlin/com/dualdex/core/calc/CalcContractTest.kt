@@ -149,6 +149,13 @@ class CalcContractTest {
             """{"success":true,"minDamage":4,"maxDamage":5,"range":[4,6]}""",
             """{"success":true,"minDamage":4,"maxDamage":5,"range":[4]}""",
             """{"success":true,"damage":[50,50],"minDamage":50,"maxDamage":50,"range":[100,101]}""",
+            // The bounds of one hit are not the total of a fixed multi-hit move.
+            """{"success":true,"damage":[50,50],"minDamage":50,"maxDamage":50,"range":[50,50]}""",
+            """{"success":true,"damage":[50,50],"minDamage":50,"maxDamage":50,"range":[]}""",
+            """{"success":true,"damage":[50,50],"minDamage":50,"maxDamage":50}""",
+            """{"success":true,"damage":[50,50],"minDamage":100,"maxDamage":100,"range":[100,100]}""",
+            """{"success":true,"damage":["50","50"],"minDamage":50,"maxDamage":50,"range":[50,50]}""",
+            """{"success":true,"damage":[[4,5],[4,5]],"minDamage":4,"maxDamage":5,"range":[4,5]}""",
             """{"success":true,"damage":[[4,5],[4,5]],"minDamage":[4,5],"maxDamage":5,"range":[8,10]}""",
             """{"success":true,"damage":[[4,5],[4,5]],"minDamage":[4,5],"maxDamage":[4,5]}""",
             """{"success":true,"damage":[[4,5],[4,5]],"minDamage":[4,5],"maxDamage":[4,5],"range":[8,11]}""",

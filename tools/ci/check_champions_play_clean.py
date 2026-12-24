@@ -19,13 +19,13 @@ import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
-from apk_formats import Dex, FormatError, parse_axml, parse_elf
+from apk_formats import Dex, FormatError, Symbol, parse_axml, parse_elf
 
 # Every module packaged into the APK. A project dependency outside this list is an error.
 MODULES = ("app-champions", "core-calc", "core-domain")
 APPLICATION_ID = "com.dualdex.champions"
 NAMESPACE = "com.dualdex.champions.app"
-MAIN_ACTIVITY = f"{NAMESPACE}.ChampionsMainActivity"
+MAIN_ACTIVITY = f"{NAMESPACE}.ChampionsMainActivity"  # the only component allowed, exported or not
 NOTICES = "assets/THIRD_PARTY_NOTICES.md"
 # Packaged asset -> the committed file it must equal.
 APPROVED_ASSETS = {
@@ -128,8 +128,7 @@ def check_manifest(root: ET.Element, where: str, merged: bool) -> list[str]:
             name = NAMESPACE + name
         filters = activity.findall("intent-filter")
         if name != MAIN_ACTIVITY:
-            if filters or activity.get(f"{ANDROID}exported") != "false":
-                errors.append(f"{where}: only {MAIN_ACTIVITY} may be exported: {name}")
+            errors.append(f"{where}: activity not allowed: {name}")
             continue
         launchers += 1
         if activity.get(f"{ANDROID}exported") != "true":
@@ -230,6 +229,19 @@ def check_source(root: Path) -> list[str]:
     return errors + check_notices((root / notices).read_text(encoding="utf-8"), notices)
 
 
+def callable_error(symbol: Symbol) -> str | None:
+    """Why the runtime could not resolve and call the defined [symbol] as a JNI function, or None."""
+    for ok, reason in (
+        (symbol.type == 2, "not STT_FUNC"),
+        (symbol.bind == 1, "not STB_GLOBAL"),
+        (symbol.visibility == 0, "not STV_DEFAULT"),
+        (symbol.executable, "not in an executable segment"),
+    ):
+        if not ok:
+            return reason
+    return None
+
+
 def check_library(data: bytes, abi: str, jni_exports: set[str], where: str) -> list[str]:
     try:
         elf = parse_elf(data)
@@ -241,12 +253,15 @@ def check_library(data: bytes, abi: str, jni_exports: set[str], where: str) -> l
     if elf.soname != CALC_LIB:
         errors.append(f"{where}: SONAME is {elf.soname}, not {CALC_LIB}")
     errors += [f"{where}: dependency not allowed: {n}" for n in elf.needed if n not in ALLOWED_NEEDED]
-    exports = {s for s in elf.exported if s.startswith("Java_")}
+    jni_symbols = [s for s in elf.symbols if s.defined and s.name.startswith("Java_")]
+    exports = {s.name for s in jni_symbols}
+    errors += [f"{where}: JNI export {s.name} is {reason}" for s in jni_symbols if (reason := callable_error(s))]
     errors += [f"{where}: missing JNI export {s}" for s in sorted(jni_exports - exports)]
     errors += [f"{where}: unexpected JNI export {s}" for s in sorted(exports - jni_exports)]
-    symbols = sorted(elf.exported | elf.undefined)
+    symbols = sorted({s.name for s in elf.symbols})  # any type, binding or visibility
+    undefined = {s.name for s in elf.symbols if not s.defined}
     errors += [f"{where}: forbidden emulator symbol: {s}" for s in symbols if FORBIDDEN_SYMBOL_RE.search(s)]
-    errors += [f"{where}: dynamic library loading: {s}" for s in sorted(elf.undefined & FORBIDDEN_IMPORTS)]
+    errors += [f"{where}: dynamic library loading: {s}" for s in sorted(undefined & FORBIDDEN_IMPORTS)]
     text = {m.group(0).decode().lower() for m in FORBIDDEN_LIB_TEXT_RE.finditer(data)}
     errors += [f"{where}: emulator code marker: {t}" for t in sorted(text)]
     for s in elf.loads:

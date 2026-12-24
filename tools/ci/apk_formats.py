@@ -40,6 +40,34 @@ class Segment(NamedTuple):
     vaddr: int
     filesz: int
     align: int
+    memsz: int
+    flags: int
+
+
+class Symbol(NamedTuple):
+    """One dynamic symbol. [executable] is true when its address lies in a PT_LOAD segment with PF_X."""
+    name: str
+    info: int
+    other: int
+    shndx: int
+    value: int
+    executable: bool
+
+    @property
+    def defined(self) -> bool:
+        return self.shndx != 0
+
+    @property
+    def type(self) -> int:
+        return self.info & 0xF
+
+    @property
+    def bind(self) -> int:
+        return self.info >> 4
+
+    @property
+    def visibility(self) -> int:
+        return self.other & 0x3
 
 
 class Elf(NamedTuple):
@@ -47,8 +75,7 @@ class Elf(NamedTuple):
     loads: list[Segment]
     soname: str | None
     needed: list[str]
-    exported: set[str]
-    undefined: set[str]
+    symbols: list[Symbol]
 
 
 @_fail_closed
@@ -65,11 +92,11 @@ def parse_elf(data: bytes) -> Elf:
     phentsize, phnum = struct.unpack_from("<HH", data, 54)
     loads, dynamic = [], None
     for i in range(phnum):
-        ptype, _, offset, vaddr, _, filesz, _, align = struct.unpack_from("<IIQQQQQQ", data, phoff + i * phentsize)
+        ptype, flags, offset, vaddr, _, filesz, memsz, align = struct.unpack_from("<IIQQQQQQ", data, phoff + i * phentsize)
         if ptype == 1:  # PT_LOAD
-            loads.append(Segment(offset, vaddr, filesz, align))
+            loads.append(Segment(offset, vaddr, filesz, align, memsz, flags))
         elif ptype == 2:  # PT_DYNAMIC
-            dynamic = Segment(offset, vaddr, filesz, align)
+            dynamic = Segment(offset, vaddr, filesz, align, memsz, flags)
     if not loads or dynamic is None:
         raise FormatError("no PT_LOAD or PT_DYNAMIC segment")
 
@@ -102,12 +129,14 @@ def parse_elf(data: bytes) -> Elf:
         while not struct.unpack_from("<I", data, buckets + 4 * nbuckets + 4 * (last - first))[0] & 1:
             last += 1
         count = last + 1
-    exported, undefined = set(), set()
+    symbols = []
     for i in range(1, count):
-        st_name, _, _, shndx, _, _ = struct.unpack_from("<IBBHQQ", data, symtab + 24 * i)
-        (exported if shndx else undefined).add(name(st_name))
-    return Elf(machine, loads, name(tags[14][0]) if 14 in tags else None, [name(v) for v in tags.get(1, [])],
-               exported, undefined)
+        st_name, info, other, shndx, value, _ = struct.unpack_from("<IBBHQQ", data, symtab + 24 * i)
+        # Reserved section indexes such as SHN_ABS are not addresses in a segment.
+        executable = 0 < shndx < 0xFF00 and any(
+            s.flags & 1 and s.vaddr <= value < s.vaddr + s.memsz for s in loads)
+        symbols.append(Symbol(name(st_name), info, other, shndx, value, executable))
+    return Elf(machine, loads, name(tags[14][0]) if 14 in tags else None, [name(v) for v in tags.get(1, [])], symbols)
 
 
 # --- DEX ---------------------------------------------------------------------------------------

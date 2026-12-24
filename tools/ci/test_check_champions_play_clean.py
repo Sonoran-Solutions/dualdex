@@ -72,8 +72,12 @@ def axml(xml, utf8=False):
     return struct.pack("<HHI", 3, 8, 8 + len(pool) + len(body)) + pool + body
 
 
-def elf(machine=183, soname=chk.CALC_LIB, needed=("liblog.so", "libc.so"), exports=JNI_EXPORTS, imports=("malloc",), aligns=(0x4000, 0x4000)):
-    """A 64-bit shared object with the parts the dynamic linker reads: PT_LOAD, PT_DYNAMIC, DT_GNU_HASH."""
+def elf(machine=183, soname=chk.CALC_LIB, needed=("liblog.so", "libc.so"), exports=JNI_EXPORTS, imports=("malloc",), aligns=(0x4000, 0x4000),
+        info=0x12, other=0, shndx=1, value=0x40, flags=5):
+    """A 64-bit shared object with the parts the dynamic linker reads: PT_LOAD, PT_DYNAMIC, DT_GNU_HASH.
+
+    [info], [other], [shndx] and [value] describe the last export; [flags] are those of every PT_LOAD.
+    """
     strtab = b"\0"
     def ref(s):
         nonlocal strtab
@@ -81,7 +85,8 @@ def elf(machine=183, soname=chk.CALC_LIB, needed=("liblog.so", "libc.so"), expor
         return len(strtab) - len(s.encode()) - 1
     symbols = [struct.pack("<IBBHQQ", 0, 0, 0, 0, 0, 0)]
     symbols += [struct.pack("<IBBHQQ", ref(s), 0x12, 0, 0, 0, 0) for s in imports]
-    symbols += [struct.pack("<IBBHQQ", ref(s), 0x12, 0, 1, 0x40, 4) for s in exports]
+    symbols += [struct.pack("<IBBHQQ", ref(s), 0x12, 0, 1, 0x40, 4) for s in exports[:-1]]
+    symbols += [struct.pack("<IBBHQQ", ref(s), info, other, shndx, value, 4) for s in exports[-1:]]
     first = 1 + len(imports)
     gnu_hash = struct.pack("<IIIIQI", 1, first, 1, 0, 0, first if exports else 0)
     gnu_hash += b"".join(struct.pack("<I", i == len(exports) - 1) for i in range(len(exports)))
@@ -94,7 +99,7 @@ def elf(machine=183, soname=chk.CALC_LIB, needed=("liblog.so", "libc.so"), expor
     size = dynamic_at + 16 * len(dynamic)
     header = b"\x7fELF\x02\x01\x01" + b"\0" * 9
     header += struct.pack("<HHIQQQIHHHHHH", 3, machine, 1, 0, 64, 0, 0, 64, 56, len(aligns) + 1, 0, 0, 0)
-    header += b"".join(struct.pack("<IIQQQQQQ", 1, 5, 0, 0, 0, size, size, align) for align in aligns)
+    header += b"".join(struct.pack("<IIQQQQQQ", 1, flags, 0, 0, 0, size, size, align) for align in aligns)
     header += struct.pack("<IIQQQQQQ", 2, 6, dynamic_at, dynamic_at, 0, 16 * len(dynamic), 16 * len(dynamic), 8)
     return header + b"".join(symbols) + gnu_hash + strtab + b"".join(struct.pack("<QQ", *d) for d in dynamic)
 
@@ -224,6 +229,30 @@ class ApkTest(TempDirTest):
             with self.subTest(expected=expected):
                 self.assertFails(self.check(arm64=library), expected)
 
+    def test_jni_exports_must_be_callable_functions(self):
+        for reason, overrides in (
+            ("not STT_FUNC", {"info": 0x11}),  # GLOBAL OBJECT: a variable
+            ("not STT_FUNC", {"info": 0x10}),  # GLOBAL NOTYPE
+            ("not STB_GLOBAL", {"info": 0x02}),  # LOCAL FUNC
+            ("not STB_GLOBAL", {"info": 0x22}),  # WEAK FUNC
+            ("not STV_DEFAULT", {"other": 2}),  # HIDDEN
+            ("not STV_DEFAULT", {"other": 3}),  # PROTECTED
+            ("not in an executable segment", {"flags": 6}),  # RW
+            ("not in an executable segment", {"value": 0x100000}),  # outside every segment
+            ("not in an executable segment", {"shndx": 0xFFF1}),  # SHN_ABS
+        ):
+            with self.subTest(reason=reason, overrides=overrides):
+                expected = f"JNI export {JNI_EXPORTS[-1]} is {reason}"
+                self.assertFails(self.check(arm64=elf(**overrides)), expected)
+                self.assertFails(self.check({"lib/x86_64/libdualdex_calc.so": elf(machine=62, **overrides)}), expected)
+        self.assertFails(self.check(arm64=elf(shndx=0)), f"missing JNI export {JNI_EXPORTS[-1]}")
+
+    def test_emulator_symbols_fail_whatever_their_type(self):
+        for overrides in ({"info": 0x11}, {"info": 0x02}, {"other": 2}, {"value": 0x100000}):
+            with self.subTest(overrides=overrides):
+                library = elf(exports=JNI_EXPORTS + ("retro_run",), **overrides)
+                self.assertFails(self.check(arm64=library), "forbidden emulator symbol: retro_run")
+
     def test_emulator_symbols_fail(self):
         for symbol in ("retro_init", "retro_run", "rc_client_create", "mCoreCreate", "_ZN7melonDS3NDSC1Ev", "mgba_version"):
             with self.subTest(symbol=symbol):
@@ -282,9 +311,10 @@ class ApkTest(TempDirTest):
 
     def test_activity_exports(self):
         other = '<activity android:name="com.dualdex.champions.app.Other" {} /><activity '
-        for exported in ("", 'android:exported="true"'):
-            self.assertFails(self.manifest("<activity ", other.format(exported)), "may be exported")
-        self.assertEqual(self.manifest("<activity ", other.format('android:exported="false"')), [])
+        for exported in ("", 'android:exported="true"', 'android:exported="false"'):
+            with self.subTest(exported=exported):
+                self.assertFails(self.manifest("<activity ", other.format(exported)),
+                                 "activity not allowed: com.dualdex.champions.app.Other")
         self.assertFails(self.manifest('android:exported="true"', 'android:exported="false"'), "must be exported")
         self.assertFails(self.manifest(LAUNCHER, ""), "may only have the launcher intent filter")
         self.assertFails(self.manifest("app.ChampionsMainActivity", "app.Renamed"), "expected exactly one")
@@ -397,12 +427,19 @@ class SourceTest(TempDirTest):
         self.assertFails(errors, "may only have the launcher intent filter")
         self.assertFails(errors, "application/x-gba-rom")
 
-    def test_extra_exported_component_fails(self):
+    def test_extra_component_fails(self):
         manifest = "app-champions/src/main/AndroidManifest.xml"
-        for entry, expected in (('<activity android:name=".Other" android:exported="true" />', "may be exported"),
-                                ('<service android:name=".Sync" />', "forbidden <service>")):
+        original = (self.dir / manifest).read_text(encoding="utf-8")
+        other = "activity not allowed: com.dualdex.champions.app.Other"
+        for entry, expected in (
+            ('<activity android:name=".Other" android:exported="true" />', other),
+            ('<activity android:name=".Other" android:exported="false" />', other),
+            ('<activity android:name="com.dualdex.champions.app.Other" android:exported="false" />', other),
+            ('<service android:name=".Sync" />', "forbidden <service>"),
+        ):
             with self.subTest(entry=entry):
                 self.assertFails(self.edit(manifest, "</activity>", "</activity>" + entry), expected)
+                (self.dir / manifest).write_text(original, encoding="utf-8")
 
     def test_library_or_debug_manifest_permission_fails(self):
         text = ('<manifest xmlns:android="http://schemas.android.com/apk/res/android">'

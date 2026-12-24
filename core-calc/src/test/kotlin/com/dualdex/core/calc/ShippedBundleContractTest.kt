@@ -13,8 +13,9 @@ class ShippedBundleContractTest {
         generateSequence(File(requireNotNull(System.getProperty("user.dir"))).absoluteFile) { it.parentFile }
             .first { File(it, "ci.sh").isFile && File(it, "settings.gradle.kts").isFile }
 
-    private fun calculate(attacker: String, move: String): CalcBridgeResult {
-        val request = """{"gen":3,"attacker":{"species":"$attacker","level":50},""" +
+    private fun calculate(attacker: String, move: String, gen: Int = 3, ability: String? = null): CalcBridgeResult {
+        val abilityField = ability?.let { ""","ability":"$it"""" }.orEmpty()
+        val request = """{"gen":$gen,"attacker":{"species":"$attacker","level":50$abilityField},""" +
             """"defender":{"species":"Squirtle","level":50},"move":{"name":"$move"}}"""
         assertNull(CalcContract.requestError(request))
         val output = File.createTempFile("calc-response", ".json")
@@ -36,8 +37,8 @@ class ShippedBundleContractTest {
         }
     }
 
-    private fun assertDamage(expected: IntRange, attacker: String, move: String) {
-        val result = calculate(attacker, move)
+    private fun assertDamage(expected: IntRange, attacker: String, move: String, gen: Int = 3, ability: String? = null) {
+        val result = calculate(attacker, move, gen, ability)
         assertTrue("$attacker $move: $result", result is CalcBridgeResult.Success)
         result as CalcBridgeResult.Success
         assertEquals("$attacker $move", expected, result.minDamage..result.maxDamage)
@@ -52,6 +53,11 @@ class ShippedBundleContractTest {
         assertDamage(22..26, "Pikachu", "Double Kick")
         assertDamage(56..68, "Hitmonlee", "Double Kick")
     }
+
+    /** Two fixed hits of 50: `damage` is `[50, 50]`, so only `range` has the total. */
+    @Test
+    fun fixedDamageMultiHitMoveReportsItsTotal() =
+        assertDamage(100..100, "Kangaskhan", "Seismic Toss", gen = 6, ability = "Parental Bond")
 
     @Test
     fun engineErrorsStayFailures() {

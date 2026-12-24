@@ -5,10 +5,12 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.File
 import java.nio.channels.FileChannel
 import java.nio.file.Path
 import java.util.concurrent.CountDownLatch
@@ -74,6 +76,32 @@ class NuzlockeStoreTest {
         assertTrue(NuzlockeWriteQueue::class.java.constructors.all { it.isSynthetic })
         val dir = tempFolder.newFolder("one_queue")
         assertSame(NuzlockeWriteQueue.sharedFor(NuzlockeStore(dir)), NuzlockeWriteQueue.sharedFor(NuzlockeStore(dir)))
+    }
+
+    /** Another directory's queue has its own revisions, so it must not write to this one. */
+    @Test
+    fun queueRejectsStoresOfAnotherDirectory() {
+        val dirA = tempFolder.newFolder("bound_a")
+        val storeA = NuzlockeStore(dirA)
+        val storeB = NuzlockeStore(tempFolder.newFolder("bound_b"))
+        val qa = NuzlockeWriteQueue.sharedFor(storeA)
+        val qb = NuzlockeWriteQueue.sharedFor(storeB)
+        val newer = NuzlockeRunState(shaA, enabled = true, levelCap = 52)
+        val older = NuzlockeRunState(shaA, enabled = true, levelCap = 38)
+
+        assertTrue(qa.enqueue(storeA, shaA, revision = 2L, state = newer))
+        assertTrue(qa.awaitIdle(5_000L))
+        assertFalse(qa.enqueue(storeA, shaA, revision = 1L, state = older))
+        assertThrows(IllegalArgumentException::class.java) { qb.enqueue(storeA, shaA, revision = 1L, state = older) }
+        assertThrows(IllegalArgumentException::class.java) { qb.enqueueLatest(storeA, shaA, older) }
+        assertTrue(qb.awaitIdle(5_000L))
+        assertEquals(52, storeA.load(shaA).levelCap)
+
+        // The rejected calls left no trace in qb, and another path to the bound directory is accepted.
+        assertNull(qb.latestStateForRom(shaA))
+        assertEquals(1L, qb.enqueueLatest(storeB, shaA, older))
+        assertEquals(3L, qa.enqueueLatest(NuzlockeStore(File(dirA, ".")), shaA, newer))
+        assertTrue(qa.awaitIdle(5_000L) && qb.awaitIdle(5_000L))
     }
 
     @Test

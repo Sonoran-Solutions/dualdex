@@ -152,9 +152,8 @@ object CloudBackupSnapshotCodec {
             QuotaBackupSelection.Category.CANONICAL_BATTERY, QuotaBackupSelection.Category.STATE -> bytes.isNotEmpty()
             QuotaBackupSelection.Category.SAVE_METADATA ->
                 RomSaveMetadata.fromJson(String(bytes, Charsets.UTF_8))?.sha256.equals(rom, ignoreCase = true)
-            QuotaBackupSelection.Category.NUZLOCKE -> rom != null && runCatching {
-                NuzlockeStore(File("")).decode(String(bytes, Charsets.UTF_8), rom) != null
-            }.getOrDefault(false)
+            QuotaBackupSelection.Category.NUZLOCKE ->
+                rom != null && NuzlockeStore.validateStrictJson(String(bytes, Charsets.UTF_8), rom)
             QuotaBackupSelection.Category.LEGACY_ASSIGNMENTS -> {
                 // Only hash-to-hash assignments: a stray value of any other shape keeps the file out.
                 val rest = String(bytes, Charsets.UTF_8).replace(ASSIGNMENT, "")

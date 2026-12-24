@@ -1147,7 +1147,8 @@ class CompanionViewModel(
             nuzlockeWriteQueue = it
         }
         if (queue.enqueueLatest(store, canonical, updated, basedOnEpoch = nuzlockeRestoreEpoch) == null) {
-            // A restore replaced this run on disk since it was loaded: show that one, not the old one.
+            // A restore replaced this run on disk since it was loaded, or is doing so: the edit was
+            // refused, so show what is stored instead of a change that will never be saved.
             reloadNuzlockeForRomLocked(canonical)
         }
     }

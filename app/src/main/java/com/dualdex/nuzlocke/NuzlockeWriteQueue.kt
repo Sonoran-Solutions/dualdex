@@ -20,7 +20,8 @@ import kotlin.concurrent.withLock
  *   revision for that ROM succeeds.
  * - [replaceForRestore] is the only thing that discards writes: a restored run supersedes every
  *   revision enqueued before it, and starts a new restore epoch that refuses later writes still
- *   based on the replaced run.
+ *   based on the replaced run. While it runs, writes for that ROM are refused, never accepted and
+ *   then dropped.
  */
 internal class NuzlockeWriteQueue {
 
@@ -52,6 +53,9 @@ internal class NuzlockeWriteQueue {
     private val lastErrorByRom = HashMap<String, ErrorSnapshot>()
     private val supersededRevisionByRom = HashMap<String, Long>()
     private val restoreEpochByRom = HashMap<String, Long>()
+
+    /** ROMs whose run [replaceForRestore] is replacing right now. */
+    private val restoringRoms = HashSet<String>()
     private var writing = false
 
     /**
@@ -80,7 +84,8 @@ internal class NuzlockeWriteQueue {
 
     /**
      * Enqueues [state] for [romSha256] at [revision]. Returns `false` if [romSha256] is not a
-     * canonical SHA-256 or if a greater-or-equal revision was already enqueued for that ROM.
+     * canonical SHA-256, if a greater-or-equal revision was already enqueued for that ROM, or while
+     * a restore is replacing its run.
      */
     fun enqueue(
         store: NuzlockeStore,
@@ -92,6 +97,7 @@ internal class NuzlockeWriteQueue {
         val canonical = NuzlockeStore.canonicalSha256(romSha256) ?: return false
         val request = WriteRequest(store, canonical, revision, state, onComplete)
         queueLock.withLock {
+            if (canonical in restoringRoms) return false
             val highest = highestEnqueuedRevisionByRom[canonical] ?: 0L
             if (revision <= highest) return false
             highestEnqueuedRevisionByRom[canonical] = revision
@@ -104,8 +110,9 @@ internal class NuzlockeWriteQueue {
 
     /**
      * Atomically allocates the next monotonic revision for [romSha256] and enqueues [state].
-     * Returns null, writing nothing, if a restore replaced the run after [basedOnEpoch]
-     * ([RomSnapshot.restoreEpoch] when the caller loaded it): the caller must reload.
+     * Returns null, writing nothing, if a restore is replacing the run right now or replaced it after
+     * [basedOnEpoch] ([RomSnapshot.restoreEpoch] when the caller loaded it): the caller must reload.
+     * It never waits for a restore, because the UI thread calls it.
      */
     fun enqueueLatest(
         store: NuzlockeStore,
@@ -117,6 +124,7 @@ internal class NuzlockeWriteQueue {
         val canonical = NuzlockeStore.canonicalSha256(romSha256) ?: return null
         val revision: Long
         queueLock.withLock {
+            if (canonical in restoringRoms) return null
             if (basedOnEpoch != null && basedOnEpoch != (restoreEpochByRom[canonical] ?: 0L)) return null
             revision = (highestEnqueuedRevisionByRom[canonical] ?: 0L) + 1L
             val request = WriteRequest(store, canonical, revision, state, onComplete)
@@ -130,28 +138,42 @@ internal class NuzlockeWriteQueue {
 
     /**
      * Runs [replace] while no write for [romSha256] is in flight. It receives the newest local run
-     * that never reached the disk, if any. When it returns true, every revision enqueued so far for
-     * that ROM (queued, waiting for the file, or retained after a failure) is dropped and a new
-     * restore epoch starts. When it returns false or throws, the queue is unchanged.
+     * that never reached the disk, if any. From the moment that run is read until this returns, new
+     * writes for the ROM are refused, so it really is the last one before the restore. When [replace]
+     * returns true, every revision enqueued so far for that ROM (queued, waiting for the file, or
+     * retained after a failure) is dropped and a new restore epoch starts. When it returns false or
+     * throws, the queue is unchanged.
      */
     fun replaceForRestore(romSha256: String, replace: (unsaved: NuzlockeRunState?) -> Boolean): Boolean {
         val canonical = NuzlockeStore.canonicalSha256(romSha256) ?: return false
         return fileLock(canonical).withLock {
-            val unsaved = queueLock.withLock { latestStateByRom[canonical]?.state }
-            if (!replace(unsaved)) return false
-            queueLock.withLock {
-                val superseded = highestEnqueuedRevisionByRom[canonical] ?: 0L
-                lastAttemptedRevisionByRom[canonical] = superseded
-                lastCompletedRevisionByRom[canonical] = superseded
-                supersededRevisionByRom[canonical] = superseded
-                restoreEpochByRom[canonical] = (restoreEpochByRom[canonical] ?: 0L) + 1L
-                pendingQueue.removeAll { it.romSha256 == canonical }
-                latestStateByRom.remove(canonical)
-                lastErrorByRom.remove(canonical)
-                if (pendingQueue.isEmpty() && !writing) idleCondition.signalAll()
+            val unsaved = queueLock.withLock {
+                if (!restoringRoms.add(canonical)) return false // Called again from inside [replace].
+                latestStateByRom[canonical]?.state
             }
-            true
+            var replaced = false
+            try {
+                replaced = replace(unsaved)
+            } finally {
+                queueLock.withLock {
+                    if (replaced) supersedeAllLocked(canonical)
+                    restoringRoms.remove(canonical)
+                }
+            }
+            replaced
         }
+    }
+
+    private fun supersedeAllLocked(canonical: String) {
+        val superseded = highestEnqueuedRevisionByRom[canonical] ?: 0L
+        lastAttemptedRevisionByRom[canonical] = superseded
+        lastCompletedRevisionByRom[canonical] = superseded
+        supersededRevisionByRom[canonical] = superseded
+        restoreEpochByRom[canonical] = (restoreEpochByRom[canonical] ?: 0L) + 1L
+        pendingQueue.removeAll { it.romSha256 == canonical }
+        latestStateByRom.remove(canonical)
+        lastErrorByRom.remove(canonical)
+        if (pendingQueue.isEmpty() && !writing) idleCondition.signalAll()
     }
 
     private fun fileLock(canonical: String) = fileLocks.computeIfAbsent(canonical) { ReentrantLock() }

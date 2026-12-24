@@ -6,7 +6,10 @@ import com.dualdex.backup.CloudRestorePlan.Classification
 import com.dualdex.backup.CloudRestorePlan.Kind
 import com.dualdex.backup.CloudRestorePlan.UnitKey
 import com.dualdex.emulator.storage.AtomicSaveFile
+import com.dualdex.emulator.storage.BatteryReplaceJournal
 import com.dualdex.emulator.storage.SaveStateFiles
+import com.dualdex.nuzlocke.NuzlockeRunState
+import com.dualdex.nuzlocke.NuzlockeStore
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -72,8 +75,12 @@ class CloudBackupRestoreStagerTest {
         stager = CloudBackupRestoreStager(target.files)
     }
 
-    /** The save steps of opening and closing [rom] without playing: auto-resume, then the unchanged-SRAM check. */
+    /**
+     * The save steps of opening and closing [rom] without playing: settle an interrupted replacement,
+     * auto-resume, then the unchanged-SRAM check. `InterruptedReplaceTest` runs the real code.
+     */
     private fun launchAndFlush(rom: String) {
+        assertTrue(BatteryReplaceJournal.recover(live("saves_v2/$rom")))
         val battery = live("saves_v2/$rom/battery.sav")
         val sram = target.bootState(rom)?.let { live("saves_v2/$rom/$it") }?.readBytes() ?: battery.readBytes()
         if (!sram.contentEquals(battery.readBytes())) assertTrue(AtomicSaveFile.writeBytes(battery, sram))
@@ -178,10 +185,13 @@ class CloudBackupRestoreStagerTest {
 
     @Test fun deathBetweenBarrierAndSwapLeavesTheLocalSaveInPlace() {
         val local = target.battery(romA, seed = 50).readBytes()
-        target.file("saves_v2/$romA/slot_1.state", target.bytes(5000, 77), 1_710_000_000_000)
+        val state = target.file("saves_v2/$romA/slot_1.state", local, 1_710_000_000_000) // Same SRAM, more progress.
         receive()
         dieDuringReplace(romA) { live("saves_v2/$romA/battery.sav.tmp").exists() }
+        assertNull("barred while the replacement is unsettled", target.bootState(romA))
         launchAndFlush(romA)
+        assertEquals("slot_1.state", target.bootState(romA))
+        assertArrayEquals(local, state.readBytes())
         assertArrayEquals(local, live("saves_v2/$romA/battery.sav").readBytes())
         assertEquals(ApplyResult.APPLIED, replace(romA))
         assertArrayEquals(local, live("saves_v2/$romA/battery.sav.bak").readBytes())
@@ -194,7 +204,133 @@ class CloudBackupRestoreStagerTest {
         receive()
         assertEquals(ApplyResult.APPLIED, replace(romA))
         assertNull(target.bootState(romA))
-        assertTrue(live("saves_v2/$romA/resume_barrier").lastModified() >= live("saves_v2/$romA/slot_1.state").lastModified())
+        assertTrue(live("saves_v2/$romA/resume_barrier").lastModified() <= System.currentTimeMillis())
+        // Progress made from now on is not held back until the future date has passed.
+        target.file("saves_v2/$romA/auto_resume.state", target.bytes(5000, 78), System.currentTimeMillis() + 1000)
+        assertEquals("auto_resume.state", target.bootState(romA))
+    }
+
+    @Test fun snapshotFromAClockAheadKeepsItsOrderAndNeverLandsInTheFuture() {
+        val t = 1_700_000_000_000
+        val rom = source.rom(3)
+        source.battery(rom, modified = t)
+        source.file("saves_v2/$rom/auto_resume.state", byteArrayOf(1), t + 3000)
+        source.file("saves_v2/$rom/slot_1.state", byteArrayOf(2), t + 5000)
+        assertEquals("slot_1.state", source.bootState(rom))
+        stager = CloudBackupRestoreStager(target.files) { t + 1000 }
+        receive()
+        stager.applyNonConflicting(null)
+        assertEquals("slot_1.state", target.bootState(rom))
+        val times = listOf("battery.sav", "auto_resume.state", "slot_1.state").map { live("saves_v2/$rom/$it").lastModified() }
+        assertEquals(listOf(t - 4000, t - 1000, t + 1000), times)
+    }
+
+    @Test fun orderSurvivesWhenShiftedTimesWouldFallBefore1970() {
+        val rom = source.rom(3)
+        source.battery(rom, modified = 5000)
+        source.file("saves_v2/$rom/auto_resume.state", byteArrayOf(1), 6000)
+        source.file("saves_v2/$rom/slot_1.state", byteArrayOf(2), 7000)
+        source.file("saves_v2/$rom/slot_2.state", byteArrayOf(3), 1_700_000_100_000)
+        stager = CloudBackupRestoreStager(target.files) { 1_700_000_000_000 }
+        receive()
+        stager.applyNonConflicting(null)
+        val times = listOf("battery.sav", "auto_resume.state", "slot_1.state", "slot_2.state").map { live("saves_v2/$rom/$it").lastModified() }
+        assertEquals(listOf(1000L, 2000L, 3000L, 1_700_000_000_000L), times)
+    }
+
+    @Test fun replacingWithABatteryFromTheFutureNeverHoldsBackNewProgress() {
+        val now = 1_700_000_000_000
+        target.battery(romA, seed = 50, modified = now - 5000)
+        target.file("saves_v2/$romA/auto_resume.state", target.bytes(5000, 77), now - 1000)
+        // One state, and one recoverable `.bak`, from a time when this device's clock was ahead.
+        target.file("saves_v2/$romA/slot_1.state", target.bytes(5000, 78), now + 86_400_000)
+        val slot2 = target.file("saves_v2/$romA/slot_2.state", target.bytes(5000, 79), now + 86_400_000)
+        assertTrue(AtomicSaveFile.writeBytes(slot2, target.bytes(5000, 80)))
+        slot2.setLastModified(now - 2000)
+        source.battery(romA, seed = 1, modified = now + 50_000)
+        File(source.files, "saves_v2/$romA/auto_resume.state").setLastModified(now + 60_000)
+        stager = CloudBackupRestoreStager(target.files) { now }
+        receive()
+        assertEquals(ApplyResult.APPLIED, replace(romA))
+        assertEquals(now - 10_000, live("saves_v2/$romA/battery.sav").lastModified())
+        assertEquals(now, live("saves_v2/$romA/resume_barrier").lastModified())
+        assertNull(target.bootState(romA))
+        // Boot recovery of the old `.bak` must not bring its future date back into play.
+        assertTrue(slot2.delete())
+        AtomicSaveFile.recoverInterrupted(slot2)
+        assertTrue(slot2.exists())
+        assertNull(target.bootState(romA))
+        target.file("saves_v2/$romA/quicksave.state", target.bytes(5000, 81), now + 1000)
+        assertEquals("quicksave.state", target.bootState(romA))
+    }
+
+    @Test fun truncatedLocalSaveNeverPushesAValidBackupOut() {
+        val good = target.file("saves_v2/$romA/battery.sav.bak", target.bytes(4096, 60)).readBytes()
+        target.file("saves_v2/$romA/battery.sav", byteArrayOf(1, 2, 3))
+        receive()
+        assertEquals(ApplyResult.APPLIED, replace(romA))
+        assertArrayEquals(source.bytes(4096, 1), live("saves_v2/$romA/battery.sav").readBytes())
+        assertArrayEquals(good, live("saves_v2/$romA/battery.sav.bak").readBytes())
+        val aside = live("saves_v2/$romA").list()!!.single { it.startsWith("battery.pre-import-") }
+        assertArrayEquals(byteArrayOf(1, 2, 3), live("saves_v2/$romA/$aside").readBytes())
+    }
+
+    @Test fun validLocalSaveStillReplacesAnOlderBackup() {
+        target.file("saves_v2/$romA/battery.sav.bak", target.bytes(4096, 60))
+        val local = target.battery(romA, seed = 50).readBytes()
+        receive()
+        assertEquals(ApplyResult.APPLIED, replace(romA))
+        assertArrayEquals(local, live("saves_v2/$romA/battery.sav.bak").readBytes())
+        assertTrue(live("saves_v2/$romA").list()!!.none { it.startsWith("battery.pre-import-") })
+    }
+
+    @Test fun malformedNuzlockeRunNeverDisplacesAGoodPendingOne() {
+        val good = NuzlockeStore(File(source.files, "nuzlocke"))
+        assertTrue(good.save(romA, NuzlockeRunState(romA, enabled = true, levelCap = 55)))
+        receive()
+        val bad = """{"romSha256":"$romA","schemaVersion":1,"encounters":"bad","fallen":42}"""
+        assertEquals("Snapshot entry content is invalid", receive(target.archiveOf("nuzlocke/$romA.json" to bad.toByteArray())).rejection)
+        assertEquals(setOf(ApplyResult.APPLIED), stager.applyNonConflicting(null).values.toSet())
+        assertEquals(55, NuzlockeStore(live("nuzlocke")).load(romA).levelCap)
+    }
+
+    @Test fun unownedFilesWithTemporaryLookingNamesSurvive() {
+        val names = listOf("import.tmp", "incoming.zip.part", "resolved.tmp")
+        names.forEach { target.file("cloud_restore_staging/$it", byteArrayOf(7)) }
+        val leftover = target.file("cloud_restore_staging/import-${java.util.UUID.randomUUID()}.tmp", byteArrayOf(8))
+        target.battery(romB, seed = 50) // Keeps something undecided, so decisions get recorded too.
+        receive()
+        stager.applyNonConflicting(null)
+        names.forEach { assertArrayEquals(it, byteArrayOf(7), File(stagingDir, it).readBytes()) }
+        assertFalse("an interrupted import's own file is cleaned up", leftover.exists())
+        assertEquals((names + listOf("pending.zip", "resolved.txt")).sorted(), stagingDir.list()!!.sorted())
+    }
+
+    @Test fun stagingReplacedByALinkDuringReceiptCannotReachOutside() {
+        val outside = temp.newFolder("outside")
+        val moved = File(target.files, "moved-staging")
+        val bytes = snapshotBytes()
+        for (complete in listOf(false, true)) {
+            var temporary = ""
+            val input = object : java.io.InputStream() {
+                val body = bytes.copyOf(if (complete) bytes.size else 1000).inputStream()
+                override fun read() = body.read()
+                override fun read(b: ByteArray, off: Int, len: Int): Int {
+                    if (temporary.isEmpty()) {
+                        temporary = stagingDir.list()!!.single()
+                        assertTrue(stagingDir.renameTo(moved))
+                        Files.createSymbolicLink(stagingDir.toPath(), outside.toPath())
+                        for (name in listOf("incoming.zip.part", "incoming.zip", temporary)) File(outside, name).writeText("sentinel")
+                    }
+                    return body.read(b, off, len)
+                }
+            }
+            assertFalse(stager.receiveSnapshot(input, bytes.size.toLong()))
+            for (name in listOf("incoming.zip.part", "incoming.zip", temporary)) assertEquals(name, "sentinel", File(outside, name).readText())
+            assertEquals("the temporary file is removed from where it really is", 0, moved.list()!!.size)
+            Files.delete(stagingDir.toPath())
+            assertTrue(moved.delete())
+        }
     }
 
     @Test fun statesBehindTheResumeBarrierStayUnbootableAfterBackupAndFreshRestore() {

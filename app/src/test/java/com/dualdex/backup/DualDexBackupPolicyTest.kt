@@ -292,8 +292,8 @@ class DualDexBackupPolicyTest {
     @Test fun transferredFilesThatCouldNotBeKeptAreNotCountedAsKept() {
         val rom = tree.rom(1)
         tree.battery(rom, seed = 9)
-        // Something undeletable where the temp file belongs.
-        tree.file("cloud_restore_staging/device_tree/saves_v2/$rom/slot_1.state.part/x", byteArrayOf(1))
+        // A directory where the file belongs.
+        tree.file("cloud_restore_staging/device_tree/saves_v2/$rom/slot_1.state/x", byteArrayOf(1))
         assertFalse(restore("saves_v2/$rom/battery.sav", byteArrayOf(1)))
         assertFalse(restore("saves_v2/$rom/slot_1.state", byteArrayOf(2)))
         policy.restoreFinished()
@@ -330,6 +330,79 @@ class DualDexBackupPolicyTest {
         val kept = File(tree.files, "${CloudBackupRestoreStager.STAGING_DIR}/device_tree/saves_v2/$rom/battery.sav")
         assertArrayEquals(byteArrayOf(1), kept.readBytes())
         assertEquals(3L, tree.status.last(restore = true)?.counts?.get("KEPT_LOCAL"))
+    }
+
+    private fun quarantined(path: String) = File(tree.files, "${CloudBackupRestoreStager.STAGING_DIR}/device_tree/$path")
+
+    @Test fun transferredLeftoverPartFileAndItsNeighborAreBothKept() {
+        val rom = tree.rom(1)
+        tree.battery(rom, seed = 9)
+        assertFalse(restore("saves_v2/$rom/battery.sav.part", byteArrayOf(1)))
+        assertFalse(restore("saves_v2/$rom/battery.sav", byteArrayOf(2)))
+        policy.restoreFinished()
+        assertArrayEquals(byteArrayOf(1), quarantined("saves_v2/$rom/battery.sav.part").readBytes())
+        assertArrayEquals(byteArrayOf(2), quarantined("saves_v2/$rom/battery.sav").readBytes())
+        assertEquals(2L, tree.status.last(restore = true)?.counts?.get("KEPT_LOCAL"))
+    }
+
+    @Test fun secondTransferOfTheSameFileNeverOverwritesTheFirst() {
+        val rom = tree.rom(1)
+        tree.battery(rom, seed = 9)
+        repeat(2) {
+            assertFalse(restore("saves_v2/$rom/battery.sav", byteArrayOf(it.toByte())))
+            policy.restoreFinished()
+        }
+        // The newest one can be imported; the one before it stays as evidence until discarded.
+        assertArrayEquals(byteArrayOf(1), quarantined("saves_v2/$rom/battery.sav").readBytes())
+        val older = quarantined("saves_v2/$rom").listFiles()!!.single { it.name != "battery.sav" }
+        assertArrayEquals(byteArrayOf(0), older.readBytes())
+        assertEquals(1, CloudBackupRestoreStager(tree.files).plan().unusableFiles)
+    }
+
+    @Test fun reusedInstanceStartsEverySessionFresh() {
+        val rom = tree.rom(1)
+        assertTrue(restore("saves_v2/$rom/battery.sav", byteArrayOf(1)))
+        policy.restoreFinished()
+        assertEquals(1L, tree.status.last(restore = true)?.counts?.get("FILES"))
+        val local = tree.battery(rom, seed = 9).readBytes()
+        assertFalse(restore("saves_v2/$rom/battery.sav", byteArrayOf(2)))
+        policy.restoreFinished()
+        assertArrayEquals(local, File(tree.files, "saves_v2/$rom/battery.sav").readBytes())
+        val counts = tree.status.last(restore = true)!!.counts
+        assertEquals(0L to 1L, counts["FILES"] to counts["KEPT_LOCAL"])
+        // A session with a refused snapshot must not make the next one look refused.
+        assertFalse(restore(QuotaBackupSelection.CLOUD_SNAPSHOT_PATH, ByteArray(500)))
+        policy.restoreFinished()
+        assertEquals(Event.RESTORE_REJECTED, tree.status.last(restore = true)?.event)
+        assertTrue(restore("saves/Old.sav", byteArrayOf(1)))
+        policy.restoreFinished()
+        assertEquals(Event.RESTORE_FILES_WRITTEN, tree.status.last(restore = true)?.event)
+    }
+
+    @Test fun appRootThatIsItselfALinkIsRefused() {
+        val real = temp.newFolder("elsewhere", "files")
+        val linked = File(temp.newFolder("app2"), "files")
+        Files.createSymbolicLink(linked.toPath(), real.toPath())
+        policy = DualDexBackupPolicy(linked, tree.prefs)
+        for (root in listOf(linked, real.canonicalFile)) {
+            assertFalse(restore("saves/Old.sav", byteArrayOf(1), root = root))
+            assertFalse(restore(QuotaBackupSelection.CLOUD_SNAPSHOT_PATH, ByteArray(500), root = root))
+        }
+        policy.restoreFinished()
+        assertTrue(real.list()!!.isEmpty())
+    }
+
+    @Test fun metadataWithoutAnySaveIsBackedUp() {
+        val rom = tree.rom(1)
+        tree.metadata(rom)
+        assertEquals(listOf("saves_v2/$rom/metadata.json"), paths(cloud()))
+        assertEquals(Event.CLOUD_PREPARED, tree.status.last(restore = false)?.event)
+        assertEquals(1L, tree.status.last(restore = false)?.counts?.get("FILES"))
+        // A damaged one is counted as left out, not ignored.
+        tree.battery(tree.rom(2))
+        tree.file("saves_v2/$rom/metadata.json", "{broken".toByteArray())
+        assertEquals(listOf("saves_v2/${tree.rom(2)}/battery.sav"), paths(cloud()))
+        assertEquals(1L, tree.status.last(restore = false)?.counts?.get("LEFT_OUT"))
     }
 
     @Test fun unknownEscapingAndSymlinkedDestinationsAreDiscarded() {

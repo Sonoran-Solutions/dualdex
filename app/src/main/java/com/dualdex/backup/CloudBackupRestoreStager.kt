@@ -3,6 +3,8 @@ package com.dualdex.backup
 import com.dualdex.backup.QuotaBackupSelection.Category
 import com.dualdex.emulator.SaveStateManager
 import com.dualdex.emulator.storage.AtomicSaveFile
+import com.dualdex.emulator.storage.BatteryReplaceJournal
+import com.dualdex.emulator.storage.FileDigest
 import com.dualdex.emulator.storage.RomSaveMetadata
 import com.dualdex.emulator.storage.SaveStateFiles
 import com.dualdex.nuzlocke.NuzlockeStore
@@ -13,12 +15,10 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.io.UncheckedIOException
 import java.nio.channels.Channels
-import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.LinkOption
-import java.nio.file.StandardCopyOption
-import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.BasicFileAttributes
+import java.util.UUID
 
 /**
  * What importing the staged data would do. [rejection] is set when a whole staged set is unusable;
@@ -29,8 +29,11 @@ data class CloudRestorePlan(
     val items: List<Item>,
     val rejection: String? = null,
     val unusableFiles: Int = 0,
-    /** Identifies everything staged and the local saves next to it, as shown to the user before a discard. */
-    val discardToken: String = ""
+    /**
+     * Digest of everything staged and of the local saves next to it, as shown to the user before a
+     * discard. Null when any of it could not be read; nothing can be discarded then.
+     */
+    val discardToken: String? = null
 ) {
     enum class Kind { SAVES, NUZLOCKE }
 
@@ -53,10 +56,16 @@ data class CloudRestorePlan(
         val displayName: String?,
         val entries: List<CloudBackupSnapshotCodec.Entry>,
         val source: Source = Source.CLOUD_SNAPSHOT,
-        /** Digest of the staged entries and of the local files they would replace. */
-        val fingerprint: String = ""
+        /** Digest of the staged entries and of every local file next to them. Null when one could not be read. */
+        val fingerprint: String? = null
     ) {
         val unit: UnitKey get() = UnitKey(kind, romSha256)
+
+        /** Applying it can only add states to free slots; the battery save stays as it is. */
+        val onlyAddsStates: Boolean
+            get() = kind == Kind.SAVES && entries.any { it.pathClass.category == Category.STATE } &&
+                entries.none { it.pathClass.category == Category.CANONICAL_BATTERY }
+
         val reviewed: ReviewedUnit get() = ReviewedUnit(unit, source, fingerprint)
     }
 
@@ -65,9 +74,10 @@ data class CloudRestorePlan(
 
     /**
      * One replacement as the user saw it. It stops matching once the staged copy or the local save
-     * changes, so a confirmation can never be applied to something else.
+     * changes, so a confirmation can never be applied to something else. Without a [fingerprint] it
+     * never matches.
      */
-    data class ReviewedUnit(val unit: UnitKey, val source: Source, val fingerprint: String)
+    data class ReviewedUnit(val unit: UnitKey, val source: Source, val fingerprint: String?)
 }
 
 /**
@@ -77,6 +87,9 @@ data class CloudRestorePlan(
  * Callers of the apply methods pass the loaded ROM's hash, because a running core would later
  * flush its own SRAM over an import, and must first check `SettingsManager.isSchemaReadOnly`.
  * The app goes through [CloudBackupRestoreCoordinator], which does both.
+ *
+ * Everything written to or deleted from staging goes through an [AnchoredDirectory], and temporary
+ * files have random names, so neither a planted link nor a file of the same name can be affected.
  */
 class CloudBackupRestoreStager(
     private val filesDir: File,
@@ -106,16 +119,14 @@ class CloudBackupRestoreStager(
      * [finishRestore] can only ever see the one received here.
      */
     fun receiveSnapshot(input: InputStream, size: Long): Boolean {
-        val cleared = runCatching {
-            CloudBackupSnapshotCodec.requireNoSymlinks(filesDir, incoming)
-            Files.deleteIfExists(incoming.toPath())
-        }.isSuccess
+        val cleared = runCatching { removeStaged(incoming) }.isSuccess
         return receive(input, size, incoming, if (cleared) 1..CloudBackupSnapshotCodec.MAX_ARCHIVE_BYTES else LongRange.EMPTY)
     }
 
     /**
      * Keeps a restored device-transfer file whose live counterpart already exists. Fails rather
-     * than keep it with the time of the restore, because file times decide resume order.
+     * than keep it with the time of the restore, because file times decide resume order. A different
+     * copy already held for the same path is set aside under a new name, never overwritten.
      */
     fun quarantineDeviceFile(relativePath: String, input: InputStream, size: Long, modifiedAtMillis: Long = 0): Boolean =
         receive(input, size, File(deviceTree, relativePath), 0..Long.MAX_VALUE, modifiedAtMillis)
@@ -135,14 +146,14 @@ class CloudBackupRestoreStager(
             } else {
                 val received = manifest.entries.map { stagedSource(it) { CloudBackupSnapshotCodec.readEntry(incoming, it) } }
                 CloudBackupSnapshotCodec.build(received + undecided, pending, MAX_PENDING_BYTES)
-                Files.deleteIfExists(incoming.toPath())
+                removeStaged(incoming)
             }
         } catch (e: IOException) {
             if (Files.exists(incoming.toPath(), LinkOption.NOFOLLOW_LINKS)) move(incoming, rejected)
             val reason = (e as? CloudBackupSnapshotCodec.InvalidSnapshotException)?.message
             return CloudRestorePlan(null, emptyList(), reason ?: "Snapshot could not be staged")
         }
-        resolved.delete()
+        removeStaged(resolved)
         plan()
     }
 
@@ -179,8 +190,11 @@ class CloudBackupRestoreStager(
             CloudRestorePlan.UnitKey(kind, entry.pathClass.romSha256.orEmpty())
         }
 
-    /** Re-verifies everything staged and compares it with live data. Read-only. */
-    fun plan(): CloudRestorePlan = synchronized(SaveStateManager.globalSaveLock) {
+    /**
+     * Re-verifies everything staged and compares it with live data. Read-only. Hashing all of staging
+     * for [CloudRestorePlan.discardToken] is only needed when the plan is shown: see [forReview].
+     */
+    fun plan(forReview: Boolean = true): CloudRestorePlan = synchronized(SaveStateManager.globalSaveLock) {
         val snapshot = planSnapshot()
         val setAside = if (Files.exists(rejected.toPath(), LinkOption.NOFOLLOW_LINKS)) 1 else 0
         val plan = try {
@@ -192,18 +206,22 @@ class CloudBackupRestoreStager(
         } catch (e: IOException) {
             snapshot.copy(rejection = snapshot.rejection ?: e.message, unusableFiles = setAside)
         }
-        plan.copy(discardToken = discardToken(plan))
+        if (forReview) plan.copy(discardToken = discardToken(plan)) else plan
     }
 
-    private fun discardToken(plan: CloudRestorePlan): String = try {
+    private fun discardToken(plan: CloudRestorePlan): String? = try {
         CloudBackupSnapshotCodec.requireNoSymlinks(filesDir, staging)
-        val files = walk(staging).map { file ->
-            val attributes = Files.readAttributes(file.toPath(), BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
-            "${file.relativeTo(staging).path}|${attributes.size()}|${attributes.lastModifiedTime().toMillis()}"
-        }
-        digest(plan.items.map { "${it.classification}|${it.fingerprint}" } + files)
+        val units = plan.items.map { "${it.classification}|${it.fingerprint ?: throw IOException("Unreadable save")}" }
+        digest(units + walk(staging).map { describe(it, it.relativeTo(staging).path) })
     } catch (_: IOException) {
-        ""
+        null
+    }
+
+    /** Name, size, time and content of one file. Throws when it cannot be read completely or is a link. */
+    private fun describe(file: File, name: String): String {
+        val attributes = Files.readAttributes(file.toPath(), BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+        if (attributes.isDirectory) return "$name|directory"
+        return "$name|${attributes.size()}|${attributes.lastModifiedTime().toMillis()}|${FileDigest.sha256(file)}"
     }
 
     /** Every non-directory under [root], links included but not followed, in a stable order. */
@@ -218,7 +236,8 @@ class CloudBackupRestoreStager(
         }
     }
 
-    private fun digest(lines: List<String>) = CloudBackupSnapshotCodec.sha256(lines.joinToString("\n").toByteArray())
+    private fun digest(lines: List<String>) =
+        CloudBackupSnapshotCodec.sha256(lines.joinToString("\n") { "${it.length}:$it" }.toByteArray())
 
     private fun planSnapshot(): CloudRestorePlan = try {
         CloudBackupSnapshotCodec.requireNoSymlinks(filesDir, pending)
@@ -279,7 +298,8 @@ class CloudBackupRestoreStager(
         activeRomSha256: String?,
         snapshotOnly: Boolean = false
     ): Map<CloudRestorePlan.Item, ApplyResult> = synchronized(SaveStateManager.globalSaveLock) {
-        applyUnits(plan(), replace = false, activeRomSha256) {
+        settleInterruptedReplacements()
+        applyUnits(plan(forReview = false), replace = false, activeRomSha256) {
             it.classification == CloudRestorePlan.Classification.SAFE_TO_IMPORT_NEW &&
                 !(snapshotOnly && it.source == CloudRestorePlan.Source.DEVICE_TRANSFER)
         }
@@ -290,18 +310,32 @@ class CloudBackupRestoreStager(
      * any of them no longer matches, on the staged or the local side, nothing is replaced.
      *
      * Swaps the battery save (the local one stays in `battery.sav.bak`) or Nuzlocke run
-     * (`.json.bak`) and never overwrites a local state; a resume barrier, in place before the swap,
-     * stops local states from rolling the restored save back at boot.
+     * (`.json.bak`) and never overwrites a local state; [BatteryReplaceJournal] stops local states
+     * from rolling the restored save back at boot.
      */
     @Throws(StaleReviewException::class)
     fun replaceConflicts(
         reviewed: Set<CloudRestorePlan.ReviewedUnit>,
         activeRomSha256: String?
     ): Map<CloudRestorePlan.Item, ApplyResult> = synchronized(SaveStateManager.globalSaveLock) {
-        val plan = plan()
+        settleInterruptedReplacements()
+        if (reviewed.any { it.fingerprint.isNullOrBlank() }) throw StaleReviewException()
+        val plan = plan(forReview = false)
         val conflicts = plan.items.filter { it.classification == CloudRestorePlan.Classification.CONFLICT_LOCAL_EXISTS }
         if (!conflicts.map { it.reviewed }.containsAll(reviewed)) throw StaleReviewException()
         applyUnits(plan, replace = true, activeRomSha256) { it in conflicts && it.reviewed in reviewed }
+    }
+
+    /**
+     * Settles battery replacements the app died in the middle of, so states barred for a swap that
+     * never happened can resume again. A ROM that cannot be settled stays as it is and is retried.
+     */
+    fun settleInterruptedReplacements() = synchronized(SaveStateManager.globalSaveLock) {
+        val saves = File(filesDir, "saves_v2")
+        for (rom in saves.list().orEmpty()) {
+            val romDir = File(saves, rom)
+            if (runCatching { CloudBackupSnapshotCodec.requireNoSymlinks(filesDir, romDir) }.isSuccess) BatteryReplaceJournal.recover(romDir)
+        }
     }
 
     /** At most one staged copy per unit is applied, so a second one cannot push the local save out of `.bak`. */
@@ -311,6 +345,7 @@ class CloudBackupRestoreStager(
         activeRomSha256: String?,
         eligible: (CloudRestorePlan.Item) -> Boolean
     ): Map<CloudRestorePlan.Item, ApplyResult> {
+        runCatching { if (stagingExists()) openStaging().use { sweep(it, "import", "resolved") } }
         val taken = hashSetOf<CloudRestorePlan.UnitKey>()
         val results = plan.items.associateWith { item ->
             when {
@@ -334,19 +369,16 @@ class CloudBackupRestoreStager(
 
     /**
      * Deletes everything staged, without following links, if it is still what the user reviewed:
-     * [reviewedToken] is [CloudRestorePlan.discardToken].
+     * [reviewedToken] is [CloudRestorePlan.discardToken]. Data that cannot be read completely was
+     * never fully reviewed, so it is not discarded.
      */
-    fun discard(reviewedToken: String): DiscardResult = synchronized(SaveStateManager.globalSaveLock) {
+    fun discard(reviewedToken: String?): DiscardResult = synchronized(SaveStateManager.globalSaveLock) {
         try {
             CloudBackupSnapshotCodec.requireNoSymlinks(filesDir, staging)
-            if (plan().discardToken != reviewedToken) return DiscardResult.STALE_REVIEW
-            if (Files.exists(staging.toPath(), LinkOption.NOFOLLOW_LINKS)) {
-                Files.walk(staging.toPath()).use { walk -> walk.sorted(Comparator.reverseOrder()).forEach { Files.delete(it) } }
-            }
+            if (reviewedToken.isNullOrBlank() || plan().discardToken != reviewedToken) return DiscardResult.STALE_REVIEW
+            AnchoredDirectory.open(filesDir, filesDir).use { it.deleteTree(STAGING_DIR) }
             DiscardResult.DISCARDED
         } catch (_: IOException) {
-            DiscardResult.FAILED
-        } catch (_: UncheckedIOException) {
             DiscardResult.FAILED
         }
     }
@@ -357,7 +389,7 @@ class CloudBackupRestoreStager(
      * carried: they have no manifest, and a snapshot would make them look verified and import
      * them unasked on the next fresh install.
      */
-    internal fun carryForwardSources(): List<CloudBackupSnapshotCodec.Source> = plan().items
+    internal fun carryForwardSources(): List<CloudBackupSnapshotCodec.Source> = plan(forReview = false).items
         .filter {
             it.source == CloudRestorePlan.Source.CLOUD_SNAPSHOT &&
                 it.classification == CloudRestorePlan.Classification.SAFE_TO_IMPORT_NEW
@@ -392,11 +424,15 @@ class CloudBackupRestoreStager(
                 CloudRestorePlan.Classification.BLOCKED_SLOTS_IN_USE
             else -> CloudRestorePlan.Classification.CONFLICT_LOCAL_EXISTS
         }
-        val fingerprint = digest(
-            listOf("$source|$kind|$rom") +
-                entries.map { "${it.relativePath}|${it.sizeBytes}|${it.sha256}|${it.modifiedAtMillis}" } +
-                if (valid) liveFiles(unit) else emptyList()
-        )
+        val fingerprint = try {
+            digest(
+                listOf("$source|$kind|$rom") +
+                    entries.map { "${it.relativePath}|${it.sizeBytes}|${it.sha256}|${it.modifiedAtMillis}" } +
+                    if (valid) liveFiles(unit) else emptyList()
+            )
+        } catch (_: IOException) {
+            null
+        }
         return CloudRestorePlan.Item(rom, kind, classification, displayName, entries, source, fingerprint)
     }
 
@@ -411,21 +447,22 @@ class CloudBackupRestoreStager(
     private fun holds(file: File, entry: CloudBackupSnapshotCodec.Entry) =
         file.isFile && file.length() == entry.sizeBytes && CloudBackupSnapshotCodec.sha256(file.readBytes()) == entry.sha256
 
-    /** Name, size and time of the local files a unit competes with, plus content digests of the saves and their `.bak`. */
+    /**
+     * Every local file a unit competes with, contents included: a replacement also decides about the
+     * states and recovery copies next to the battery save.
+     */
     private fun liveFiles(unit: CloudRestorePlan.UnitKey): List<String> {
         val files = when (unit.kind) {
-            CloudRestorePlan.Kind.SAVES -> File(filesDir, "saves_v2/${unit.romSha256}").listFiles().orEmpty()
-                .filter { !it.name.startsWith(QuotaBackupSelection.METADATA_FILE) }.sorted()
+            CloudRestorePlan.Kind.SAVES -> {
+                val romDir = File(filesDir, "saves_v2/${unit.romSha256}")
+                val present = Files.exists(romDir.toPath(), LinkOption.NOFOLLOW_LINKS)
+                (if (present) romDir.listFiles() ?: throw IOException("Unreadable save directory") else emptyArray())
+                    .filter { !it.name.startsWith(QuotaBackupSelection.METADATA_FILE) }.sorted()
+            }
             CloudRestorePlan.Kind.NUZLOCKE -> listOf(".json", ".json.bak").map { File(filesDir, "nuzlocke/${unit.romSha256}$it") }
+                .filter { Files.exists(it.toPath(), LinkOption.NOFOLLOW_LINKS) }
         }
-        val digested = setOf(SaveStateFiles.BATTERY, "${SaveStateFiles.BATTERY}.bak")
-        return files.filter { Files.exists(it.toPath(), LinkOption.NOFOLLOW_LINKS) }.map { file ->
-            val attributes = Files.readAttributes(file.toPath(), BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
-            val content = if (attributes.isRegularFile && attributes.size() <= Category.CANONICAL_BATTERY.maxEntryBytes &&
-                (unit.kind == CloudRestorePlan.Kind.NUZLOCKE || file.name in digested)
-            ) CloudBackupSnapshotCodec.sha256(file.readBytes()) else ""
-            "${file.name}|${attributes.size()}|${attributes.lastModifiedTime().toMillis()}|$content"
-        }
+        return files.map { describe(it, it.name) }
     }
 
     /**
@@ -444,9 +481,12 @@ class CloudBackupRestoreStager(
 
     /** Battery first: if anything after it fails, the essential save is in place and the unit stays pending. */
     private fun importEntries(item: CloudRestorePlan.Item, replace: Boolean) {
+        val now = now()
+        val times = restoredTimes(item.entries, now)
         val battery = item.entries.firstOrNull { it.pathClass.category == Category.CANONICAL_BATTERY }
-        if (replace && battery != null) raiseResumeBarrier(File(filesDir, battery.relativePath).parentFile!!, battery.modifiedAtMillis)
+        if (replace && battery != null) replaceBattery(item.source, battery, times.getValue(battery), now)
         for (entry in item.entries.sortedBy { it.pathClass.category.ordinal }) {
+            if (replace && entry == battery) continue
             val category = entry.pathClass.category
             val target = File(filesDir, entry.relativePath)
             requireSafeTarget(target)
@@ -459,57 +499,92 @@ class CloudBackupRestoreStager(
             // Retrying a half-finished replace must not rotate the restored bytes over the local `.bak`.
             if (holds(target, entry)) continue
             // A state may resume at boot only if a verified snapshot says so, next to the battery save it belongs to.
-            val explicitOnly = category == Category.STATE && (
-                item.source == CloudRestorePlan.Source.DEVICE_TRANSFER || (replace && battery == null) ||
-                    // Limiting both times to now would hide that this state is older than the battery save.
-                    (battery != null && entry.modifiedAtMillis < battery.modifiedAtMillis && battery.modifiedAtMillis > now())
-                )
-            val bytes = readStaged(item.source, entry)
-            // A future timestamp would make every later local state look stale.
-            withWorkFile(bytes, minOf(entry.modifiedAtMillis, now())) { work ->
-                val written = AtomicSaveFile.copyFromStaging(
-                    stagingFile = work,
-                    targetFile = target,
-                    markAutoLoadExcluded = explicitOnly,
-                    preserveSourceTimestampForAutoLoad = category == Category.STATE,
-                    preserveSourceTimestamp = category == Category.CANONICAL_BATTERY
-                )
-                if (!written || !target.readBytes().contentEquals(bytes)) throw IOException("Import could not be verified")
-                // An excluded state is published with the time of the copy; show and compare it by its own.
-                if (explicitOnly && !target.setLastModified(work.lastModified())) throw IOException("Import time could not be kept")
-            }
+            val explicitOnly = category == Category.STATE &&
+                (item.source == CloudRestorePlan.Source.DEVICE_TRANSFER || (replace && battery == null))
+            publish(item.source, entry, target, times.getValue(entry), explicitOnly)
         }
     }
 
     /**
-     * Makes every state now in [romDir] ineligible for boot resume, durably, before its battery save
-     * is replaced. If this fails, or the app dies right after it, the local save is still untouched.
+     * The times a unit's files get here. File times decide which state resumes, and one from the
+     * future would make every later local state look stale. So when the other device's clock was
+     * ahead, the whole unit moves back by the same amount, which keeps its order.
      */
-    private fun raiseResumeBarrier(romDir: File, incomingBatteryMillis: Long) {
-        val barrier = File(romDir, SaveStateFiles.RESUME_BARRIER)
-        requireSafeTarget(barrier)
-        // A `.bak` counts too: boot recovery can bring one back with its original time.
-        val states = SaveStateFiles.allResumeStateNames.flatMap { listOf(it, "$it.bak") }
-        val time = maxOf(now(), incomingBatteryMillis, (states + barrier.name).maxOf { File(romDir, it).lastModified() })
-        withWorkFile(time.toString().toByteArray(), time) { work ->
-            if (!AtomicSaveFile.copyFromStaging(work, barrier, preserveSourceTimestamp = true) || barrier.lastModified() < time) {
-                throw IOException("Resume barrier could not be written")
-            }
-        }
-        // The timestamp is what counts, and it was set after the content was synced.
-        FileChannel.open(barrier.toPath(), StandardOpenOption.WRITE).use { it.force(true) }
-        FileChannel.open(romDir.toPath(), StandardOpenOption.READ).use { it.force(true) }
+    private fun restoredTimes(entries: List<CloudBackupSnapshotCodec.Entry>, now: Long): Map<CloudBackupSnapshotCodec.Entry, Long> {
+        val ahead = (entries.maxOf { it.modifiedAtMillis } - now).coerceAtLeast(0)
+        if (ahead == 0L) return entries.associateWith { it.modifiedAtMillis }
+        val ranked = entries.map { it.modifiedAtMillis }.distinct().sorted()
+        // The lower bound also rises with rank, so files that would land before 1970 keep their order too.
+        return entries.associateWith { maxOf(it.modifiedAtMillis - ahead, (ranked.indexOf(it.modifiedAtMillis) + 1) * 1000L) }
     }
 
-    private fun withWorkFile(bytes: ByteArray, modifiedAtMillis: Long, block: (File) -> Unit) {
-        val work = File(staging, "import.tmp")
-        val channel = createOwned(work)
+    private fun replaceBattery(source: CloudRestorePlan.Source, battery: CloudBackupSnapshotCodec.Entry, time: Long, now: Long) {
+        val target = File(filesDir, battery.relativePath)
+        val romDir = target.parentFile!!
+        val touched = SaveStateFiles.allResumeStateNames + SaveStateFiles.RESUME_BARRIER + BatteryReplaceJournal.FILE_NAME + target.name
+        touched.forEach { requireSafeTarget(File(romDir, it)) }
+        try {
+            BatteryReplaceJournal.begin(romDir, battery.sha256, now)
+            if (holds(target, battery)) {
+                if (target.lastModified() > now && !target.setLastModified(time)) throw IOException("Import time could not be set")
+            } else {
+                // The restored copy tells how large this ROM's save should be.
+                val keepBackup = isBetterBackup(target, battery.sizeBytes)
+                if (keepBackup && target.length() > 0 &&
+                    SaveStateManager.createPreImportBatteryBackupLocked(romDir, target, now) == null
+                ) throw IOException("Local save could not be set aside")
+                publish(source, battery, target, time, rotateLocal = !keepBackup)
+            }
+            BatteryReplaceJournal.finish(romDir)
+        } catch (e: IOException) {
+            // If the swap did not happen, local states can resume again. Otherwise it is settled as done.
+            BatteryReplaceJournal.recover(romDir)
+            throw e
+        }
+    }
+
+    /** Whether [battery] is damaged and its `.bak` is not, so rotating would lose the only good local copy. */
+    private fun isBetterBackup(battery: File, expectedSize: Long): Boolean {
+        val backup = File(battery.parentFile, "${battery.name}.bak")
+        if (!backup.isFile || backup.length() == 0L || battery.length() == expectedSize) return false
+        return backup.length() == expectedSize || backup.length() > battery.length()
+    }
+
+    private fun publish(
+        source: CloudRestorePlan.Source,
+        entry: CloudBackupSnapshotCodec.Entry,
+        target: File,
+        time: Long,
+        explicitOnly: Boolean = false,
+        rotateLocal: Boolean = true
+    ) {
+        val category = entry.pathClass.category
+        val bytes = readStaged(source, entry)
+        withWorkFile(bytes, time) { work ->
+            val written = AtomicSaveFile.copyFromStaging(
+                stagingFile = work,
+                targetFile = target,
+                markAutoLoadExcluded = explicitOnly,
+                // Only a local file of the restored size would be rotated, and it does not have that size.
+                expectedPriorSize = if (rotateLocal) null else entry.sizeBytes,
+                preserveSourceTimestampForAutoLoad = category == Category.STATE,
+                preserveSourceTimestamp = category == Category.CANONICAL_BATTERY
+            )
+            if (!written || !target.readBytes().contentEquals(bytes)) throw IOException("Import could not be verified")
+            // An excluded state is published with the time of the copy; show and compare it by its own.
+            if (explicitOnly && !target.setLastModified(work.lastModified())) throw IOException("Import time could not be kept")
+        }
+    }
+
+    private fun withWorkFile(bytes: ByteArray, modifiedAtMillis: Long, block: (File) -> Unit) = openStaging().use { directory ->
+        val name = temporaryName("import", "tmp")
+        val channel = directory.create(name)
         try {
             channel.use { Channels.newOutputStream(it).write(bytes) }
-            if (!work.setLastModified(modifiedAtMillis)) throw IOException("Import time could not be set")
-            block(work)
+            directory.setModified(name, modifiedAtMillis)
+            block(File(staging, name))
         } finally {
-            work.delete()
+            directory.deleteIfExists(name)
         }
     }
 
@@ -520,31 +595,43 @@ class CloudBackupRestoreStager(
     private fun finishUnits(plan: CloudRestorePlan, finished: Set<CloudRestorePlan.Item>) {
         CloudBackupSnapshotCodec.requireNoSymlinks(filesDir, pending)
         val (fromSnapshot, fromDevice) = finished.partition { it.source == CloudRestorePlan.Source.CLOUD_SNAPSHOT }
-        for (file in fromDevice.flatMap { it.entries }.map { File(deviceTree, it.relativePath) }) {
-            Files.deleteIfExists(file.toPath())
-            // Prunes directories this emptied; delete() refuses the first one that still holds a file.
-            generateSequence(file.parentFile) { it.parentFile }.takeWhile { it != staging }.all { it.delete() }
+        if (fromDevice.isNotEmpty()) {
+            openStaging().use { directory ->
+                for (entry in fromDevice.flatMap { it.entries }) removeAndPrune(directory, listOf(deviceTree.name) + entry.relativePath.split('/'))
+            }
         }
         val manifest = plan.manifestSha256
         if (manifest != null) {
             val open = plan.items.filter { it.source == CloudRestorePlan.Source.CLOUD_SNAPSHOT && it !in finished }
             if (open.all { it.classification == CloudRestorePlan.Classification.REJECTED_INVALID }) {
-                if (open.isEmpty()) Files.deleteIfExists(pending.toPath()) else move(pending, rejected)
-                resolved.delete()
+                if (open.isEmpty()) removeStaged(pending) else move(pending, rejected)
+                removeStaged(resolved)
             } else if (fromSnapshot.isNotEmpty()) {
                 recordResolved(manifest, resolvedUnits(manifest) + fromSnapshot.map { unitId(it.unit) })
             }
         }
-        staging.delete() // Only succeeds when empty.
+        AnchoredDirectory.open(filesDir, filesDir).use { it.deleteDirectoryIfEmpty(STAGING_DIR) }
     }
 
-    private fun recordResolved(manifest: String, done: Set<String>) {
-        val temp = File(staging, "resolved.tmp")
-        createOwned(temp).use {
-            Channels.newOutputStream(it).write((listOf(manifest) + done.sorted()).joinToString("\n").toByteArray())
-            it.force(true)
+    /** Deletes the file at [path] and the directories this leaves empty. */
+    private fun removeAndPrune(directory: AnchoredDirectory, path: List<String>) {
+        if (path.size == 1) return directory.deleteIfExists(path[0])
+        directory.open(path[0]).use { removeAndPrune(it, path.drop(1)) }
+        directory.deleteDirectoryIfEmpty(path[0])
+    }
+
+    private fun recordResolved(manifest: String, done: Set<String>) = openStaging().use { directory ->
+        val temp = temporaryName("resolved", "tmp")
+        val channel = directory.create(temp)
+        try {
+            channel.use {
+                Channels.newOutputStream(it).write((listOf(manifest) + done.sorted()).joinToString("\n").toByteArray())
+                it.force(true)
+            }
+            directory.rename(temp, directory, resolved.name)
+        } finally {
+            directory.deleteIfExists(temp) // Already gone after a successful rename.
         }
-        move(temp, resolved)
     }
 
     /** Bound to the manifest digest, so decisions about one snapshot never apply to another. */
@@ -569,48 +656,66 @@ class CloudBackupRestoreStager(
         allowed: LongRange,
         modifiedAtMillis: Long = 0
     ): Boolean {
-        val temp = File(target.parentFile, "${target.name}.part")
+        val temp = temporaryName("incoming", "part")
         // Null when the size is refused or the path is unsafe; then nothing below touches the disk.
-        val owned = if (size in allowed) runCatching { createOwned(temp) }.getOrNull() else null
-        if (owned == null) {
+        val directory = if (size in allowed) runCatching { openStaging() }.getOrNull() else null
+        val channel = directory?.runCatching { sweep(this, "incoming"); create(temp) }?.getOrNull()
+        if (directory == null || channel == null) {
+            directory?.close()
             drain(input, size, output = null)
             return false
         }
-        return try {
-            val complete = drain(input, size, Channels.newOutputStream(owned))
-            complete && runCatching {
-                owned.force(true)
-                owned.close()
-                if (modifiedAtMillis > 0 && !temp.setLastModified(modifiedAtMillis)) throw IOException("Time could not be kept")
-                move(temp, target)
-            }.isSuccess
-        } finally {
-            runCatching { owned.close() }
-            runCatching { Files.deleteIfExists(temp.toPath()) } // Already gone after a successful move.
+        return directory.use {
+            try {
+                val complete = drain(input, size, Channels.newOutputStream(channel))
+                complete && runCatching {
+                    channel.force(true)
+                    channel.close()
+                    if (modifiedAtMillis > 0) directory.setModified(temp, modifiedAtMillis)
+                    publishReceived(directory, temp, target)
+                }.isSuccess
+            } finally {
+                runCatching { channel.close() }
+                runCatching { directory.deleteIfExists(temp) } // Already gone after a successful rename.
+            }
         }
     }
 
-    /**
-     * Creates [file] below staging for this call alone, so the caller may delete it again. A leftover
-     * from an interrupted run is replaced, but only once no part of the path is a link.
-     */
-    private fun createOwned(file: File): FileChannel {
-        CloudBackupSnapshotCodec.requireNoSymlinks(filesDir, file)
-        Files.createDirectories(file.parentFile!!.toPath())
-        Files.deleteIfExists(file.toPath())
-        return FileChannel.open(
-            file.toPath(), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS
-        )
+    private fun publishReceived(directory: AnchoredDirectory, temp: String, target: File) =
+        AnchoredDirectory.open(filesDir, target.parentFile!!, create = true).use { destination ->
+            if (!directory.isAt(staging)) throw IOException("Restore staging was replaced")
+            val existing = destination.attributes(target.name)
+            if (existing != null) {
+                if (!existing.isRegularFile) throw IOException("Staged path is in use")
+                destination.rename(target.name, destination, "${target.name}.superseded-${UUID.randomUUID()}")
+            }
+            directory.rename(temp, destination, target.name)
+        }
+
+    private fun stagingExists() = Files.exists(staging.toPath(), LinkOption.NOFOLLOW_LINKS)
+    private fun openStaging() = AnchoredDirectory.open(filesDir, staging, create = true)
+
+    /** Never the name of a file that is already there, so creating one never needs to delete another. */
+    private fun temporaryName(purpose: String, suffix: String) = "$purpose-${UUID.randomUUID()}.$suffix"
+
+    /** Deletes temporary files an interrupted run left behind. Only [temporaryName] makes such names. */
+    private fun sweep(directory: AnchoredDirectory, vararg purposes: String) {
+        for (name in directory.names()) {
+            if (TEMPORARY_NAME.matches(name) && name.substringBefore('-') in purposes) directory.deleteIfExists(name)
+        }
     }
 
-    private fun move(from: File, to: File) {
-        CloudBackupSnapshotCodec.requireNoSymlinks(filesDir, to)
-        Files.move(from.toPath(), to.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+    private fun removeStaged(file: File) {
+        if (stagingExists()) openStaging().use { it.deleteIfExists(file.name) }
     }
+
+    /** Both files are directly in staging. */
+    private fun move(from: File, to: File) = openStaging().use { it.rename(from.name, it, to.name) }
 
     companion object {
         const val STAGING_DIR = "cloud_restore_staging"
         private const val MAX_NAME_CHARS = 160
+        private val TEMPORARY_NAME = Regex("[a-z]+-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\\.(part|tmp)")
 
         /** Room for undecided units of earlier snapshots next to a full new one. */
         private const val MAX_PENDING_BYTES = 4 * CloudBackupSnapshotCodec.MAX_ARCHIVE_BYTES

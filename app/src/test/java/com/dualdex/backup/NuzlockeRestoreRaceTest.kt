@@ -3,9 +3,11 @@ package com.dualdex.backup
 import com.dualdex.backup.CloudRestorePlan.Kind
 import com.dualdex.companion.CompanionViewModel
 import com.dualdex.emulator.RomIdentity
+import com.dualdex.emulator.storage.AtomicSaveFile
 import com.dualdex.nuzlocke.NuzlockeRunState
 import com.dualdex.nuzlocke.NuzlockeStore
 import com.dualdex.nuzlocke.NuzlockeWriteQueue
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -59,6 +61,8 @@ class NuzlockeRestoreRaceTest {
         assertTrue(NuzlockeStore(File(donor.files, "nuzlocke")).save(romA, run(romA, RESTORED)))
         tree.cloudRestore(donor.cloudBackup())
     }
+
+    @After fun clearHook() { AtomicSaveFile.syncHook = null }
 
     private fun run(rom: String, levelCap: Int) = NuzlockeRunState(rom, enabled = true, levelCap = levelCap)
     private fun cap(rom: String = romA) = disk.load(rom).levelCap
@@ -147,6 +151,47 @@ class NuzlockeRestoreRaceTest {
         assertEquals(RESTORED, cap())
         assertTrue(disk.load(romA).dupesClause)
         assertEquals(RESTORED, vm.nuzlockeState.value?.levelCap)
+    }
+
+    @Test fun editDuringTheReplacementIsRefusedInsteadOfAcceptedAndDropped() {
+        val queue = NuzlockeWriteQueue.sharedFor(disk)
+        val reviewed = reviewed()
+        val vm = viewModel()
+        vm.setRomIdentity(RomIdentity(romA, "A"))
+        var attempts = 0
+        AtomicSaveFile.syncHook = {
+            if (attempts++ == 0) {
+                assertNull(queue.enqueueLatest(disk, romA, run(romA, 30)))
+                assertFalse(queue.enqueue(disk, romA, 100, run(romA, 30)))
+                vm.setNuzlockeLevelCap(31)
+                assertEquals("a refused edit is not shown as saved", 10, vm.nuzlockeState.value?.levelCap)
+                // Other games are not affected.
+                assertEquals(1L, queue.enqueueLatest(disk, romB, run(romB, 40)))
+            }
+            it.fd.sync()
+        }
+        assertEquals(1, coordinator.replaceConflicts(reviewed).imported)
+        AtomicSaveFile.syncHook = null
+        assertTrue(attempts > 0)
+        assertTrue(queue.awaitIdle(10_000))
+        assertEquals(RESTORED, cap())
+        assertEquals(10, backupCap())
+        assertEquals(40, cap(romB))
+        assertNull(queue.latestStateForRom(romA))
+        // The restore is over: an edit of the restored run is accepted and lands.
+        vm.setRomIdentity(RomIdentity(romA, "A"))
+        vm.setNuzlockeLevelCap(60)
+        assertTrue(vm.awaitNuzlockePersistence(10_000))
+        assertEquals(60, cap())
+    }
+
+    @Test fun editsAreAcceptedAgainAfterAReplacementThatThrew() {
+        val queue = NuzlockeWriteQueue()
+        assertTrue(runCatching { queue.replaceForRestore(romA) { throw IOException("disk full") } }.isFailure)
+        assertEquals(0L, queue.snapshotForRom(romA).restoreEpoch)
+        assertEquals(1L, queue.enqueueLatest(disk, romA, run(romA, 20)))
+        assertTrue(queue.awaitIdle())
+        assertEquals(20, cap())
     }
 
     @Test fun failedRestoreKeepsTheQueuedRevision() {

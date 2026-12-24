@@ -45,6 +45,7 @@ object AtomicSaveFile {
 
     fun isInternalSidecarName(fileName: String): Boolean =
         fileName == ".migration_in_progress" ||
+            fileName == BatteryReplaceJournal.FILE_NAME ||
             fileName.endsWith(".tmp") ||
             fileName.endsWith(".bak") ||
             fileName.endsWith(".bak.mtime") ||

@@ -63,7 +63,7 @@ class CloudBackupRestoreCoordinator(
      * Deletes all staged data if it is still what [CloudRestoreUiModel.discardToken] described.
      * Local saves are not touched.
      */
-    fun discard(reviewedToken: String): DiscardResult = synchronized(SaveStateManager.globalSaveLock) {
+    fun discard(reviewedToken: String?): DiscardResult = synchronized(SaveStateManager.globalSaveLock) {
         if (isReadOnly()) return DiscardResult.FAILED
         stager.discard(reviewedToken).also {
             if (it == DiscardResult.DISCARDED) status.record(CloudBackupStatus.Event.RESTORE_DISCARDED)
@@ -71,6 +71,8 @@ class CloudBackupRestoreCoordinator(
     }
 
     fun uiModel(): CloudRestoreUiModel = synchronized(SaveStateManager.globalSaveLock) {
+        // Before anything is shown: settling later would make what the user reviewed stale.
+        if (!isReadOnly()) stager.settleInterruptedReplacements()
         CloudRestoreUiModel.build(stager.plan(), status.last(restore = false), status.last(restore = true), isReadOnly())
     }
 
@@ -87,7 +89,7 @@ class CloudBackupRestoreCoordinator(
                 return Outcome(failed = 1)
             }
             val results = byItem.values
-            val left = stager.plan()
+            val left = stager.plan(forReview = false)
             fun count(classification: Classification) = left.items.count { it.classification == classification }
             Outcome(
                 imported = results.count { it == ApplyResult.APPLIED },

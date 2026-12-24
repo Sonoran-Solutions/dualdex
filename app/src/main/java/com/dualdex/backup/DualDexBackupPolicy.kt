@@ -150,7 +150,19 @@ internal class DualDexBackupPolicy(
         }
     }
 
-    fun restoreFinished() {
+    /** Ends the session. Android may reuse this instance, so nothing carries over to the next one. */
+    fun restoreFinished() = try {
+        recordRestoreOutcome()
+    } finally {
+        snapshotDelivered = false
+        snapshotReceived = false
+        filesRestored = 0
+        filesKeptLocal = 0
+        filesNotKept = 0
+        liveUnits.clear()
+    }
+
+    private fun recordRestoreOutcome() {
         if (snapshotReceived) {
             val plan = runCatching { stager.finishRestore() }
                 .getOrDefault(CloudRestorePlan(null, emptyList(), "staging failed"))
@@ -198,10 +210,15 @@ internal class DualDexBackupPolicy(
         if (path == QuotaBackupSelection.LEGACY_CATALOG_PATH) File(sharedPrefsDir, QuotaBackupSelection.LEGACY_CATALOG_FILE)
         else File(filesDir, path)
 
-    /** Null when outside the known roots or behind a symlink. Android passes canonicalized roots. */
+    /**
+     * Null when outside the known roots or behind a symlink. Android passes canonicalized roots, so
+     * links above a root are resolved, but a root that is itself a link is never accepted.
+     */
     private fun relativePath(destination: File): String? {
         for ((root, prefix) in listOf(filesDir to "", sharedPrefsDir to "sharedpref/")) {
-            for (base in listOf(root.absoluteFile, root.canonicalFile)) {
+            val direct = root.absoluteFile
+            val canonical = direct.parentFile?.let { File(it.canonicalFile, direct.name) } ?: direct
+            for (base in listOf(direct, canonical)) {
                 if (!destination.toPath().toAbsolutePath().startsWith(base.toPath())) continue
                 return runCatching {
                     CloudBackupSnapshotCodec.requireNoSymlinks(base, destination)

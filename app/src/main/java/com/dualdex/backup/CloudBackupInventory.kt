@@ -33,7 +33,6 @@ internal class CloudBackupInventory(private val filesDir: File, private val shar
         var heldBack = 0
         val saves = File(filesDir, "saves_v2")
         if (exists(saves)) {
-            val metadataFiles = linkedMapOf<String, File>()
             for ((romKey, file) in SaveBackupExporter.collectBackupFiles(saves, includeEmpty = true)) {
                 val path = "saves_v2/$romKey/${file.name}"
                 val pathClass = QuotaBackupSelection.classify(path)
@@ -42,15 +41,17 @@ internal class CloudBackupInventory(private val filesDir: File, private val shar
                     if (file.name == "battery.sav") unassignable++
                     continue
                 }
-                metadataFiles[romKey] = File(file.parentFile, QuotaBackupSelection.METADATA_FILE)
                 if (pathClass.category == QuotaBackupSelection.Category.STATE && isBarredFromAutoResume(file)) {
                     heldBack++
                     continue
                 }
                 addOpaque(path, file)
             }
-            metadataFiles.forEach { (romKey, file) ->
-                addValidated("saves_v2/$romKey/${QuotaBackupSelection.METADATA_FILE}", file)
+            // Independent of the saves above: a game's identity record counts even before its first save.
+            for (romKey in (saves.list() ?: throw IOException("Unreadable saves directory")).sorted()) {
+                val path = "saves_v2/$romKey/${QuotaBackupSelection.METADATA_FILE}"
+                val isRomDirectory = Files.isDirectory(File(saves, romKey).toPath(), LinkOption.NOFOLLOW_LINKS)
+                if (isRomDirectory && QuotaBackupSelection.classify(path) != null) addValidated(path, File(filesDir, path))
             }
         }
         val nuzlocke = File(filesDir, "nuzlocke")

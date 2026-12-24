@@ -111,8 +111,15 @@ class CloudBackupRestoreCoordinatorTest {
         restoreFromCloud()
         val outside = temp.newFolder("outside")
         val victim = File(outside, "keep").apply { writeText("x") }
-        Files.createSymbolicLink(File(staging, "link").toPath(), outside.toPath())
+        val link = File(staging, "link").toPath()
+        Files.createSymbolicLink(link, outside.toPath())
         val before = live()
+        // What a link stands for cannot be shown to the user, so nothing at all is discarded.
+        assertNull(coordinator.uiModel().discardToken)
+        assertFalse(coordinator.uiModel().canDiscard)
+        for (token in listOf(null, "", " ")) assertEquals(DiscardResult.STALE_REVIEW, coordinator.discard(token))
+        assertTrue(File(staging, "pending.zip").exists())
+        Files.delete(link)
         assertEquals(DiscardResult.DISCARDED, discard())
         assertFalse(staging.exists())
         assertTrue(victim.exists())
@@ -231,6 +238,66 @@ class CloudBackupRestoreCoordinatorTest {
         assertTrue(coordinator.replaceConflicts(reshown).staleReview)
         assertArrayEquals(played, battery(romB).readBytes())
         assertEquals(2, coordinator.replaceConflicts(coordinator.uiModel().conflicts).imported)
+    }
+
+    @Test fun replaceIsStaleOnceALocalStateChangedBehindTheSameSizeAndTime() {
+        target.battery(romB, seed = 50)
+        val state = target.file("saves_v2/$romB/slot_1.state", target.bytes(500, 1))
+        restoreFromCloud()
+        val shown = coordinator.uiModel().conflicts
+        target.file("saves_v2/$romB/slot_1.state", target.bytes(500, 2))
+        val before = live()
+        assertTrue(coordinator.replaceConflicts(shown).staleReview)
+        assertEquals(before, live())
+        assertEquals("slot_1.state", target.bootState(romB))
+        assertArrayEquals(target.bytes(500, 2), state.readBytes())
+        assertEquals(1, coordinator.replaceConflicts(coordinator.uiModel().conflicts).imported)
+    }
+
+    @Test fun replaceWithoutACompleteFingerprintIsRefused() {
+        target.battery(romB, seed = 50)
+        restoreFromCloud()
+        val before = live()
+        for (missing in listOf(null, "")) {
+            assertTrue(coordinator.replaceConflicts(coordinator.uiModel().conflicts.mapTo(hashSetOf()) { it.copy(fingerprint = missing) }).staleReview)
+        }
+        // A link next to the save cannot be read, so there is nothing complete to confirm.
+        Files.createSymbolicLink(File(target.files, "saves_v2/$romB/notes").toPath(), temp.newFolder("elsewhere").toPath())
+        assertTrue(coordinator.uiModel().conflicts.isEmpty())
+        assertFalse(coordinator.uiModel().canReplace)
+        assertEquals(before, live())
+    }
+
+    @Test fun discardIsStaleOnceAnUnsupportedFileChangedBehindTheSameSizeAndTime() {
+        target.file("saves/Old.sav", byteArrayOf(9))
+        target.deviceRestore(1_650_000_000_000, "saves/Old.sav" to target.bytes(500, 1))
+        val token = coordinator.uiModel().discardToken
+        val staged = target.file("cloud_restore_staging/device_tree/saves/Old.sav", target.bytes(500, 2), 1_650_000_000_000)
+        assertEquals(DiscardResult.STALE_REVIEW, coordinator.discard(token))
+        assertArrayEquals(target.bytes(500, 2), staged.readBytes())
+        assertEquals(DiscardResult.DISCARDED, discard())
+    }
+
+    @Test fun stateForAFreeSlotIsAddedWithoutTouchingTheBatterySave() {
+        val local = target.battery(romA, seed = 40).readBytes()
+        target.cloudRestore(target.archiveOf("saves_v2/$romA/slot_1.state" to byteArrayOf(3, 4)))
+        val model = coordinator.uiModel()
+        assertEquals("Add", model.replaceAction)
+        assertTrue("keeps your current battery save unchanged" in model.replaceMessage)
+        assertEquals(Outcome(imported = 1), coordinator.replaceConflicts(model.conflicts))
+        assertArrayEquals(local, battery(romA).readBytes())
+        assertArrayEquals(byteArrayOf(3, 4), File(target.files, "saves_v2/$romA/slot_1.state").readBytes())
+        assertFalse(bak(romA).exists() || File(target.files, "saves_v2/$romA/resume_barrier").exists())
+        assertNull(target.bootState(romA))
+    }
+
+    @Test fun discardNamesTheCloudAndTheTransferredCopyOfTheSameGame() {
+        target.battery(romB, seed = 50)
+        target.cloudRestore(target.archiveOf("saves_v2/$romB/battery.sav" to target.bytes(4096, 2)))
+        target.deviceRestore(1_650_000_000_000, "saves_v2/$romB/battery.sav" to target.bytes(4096, 7))
+        val message = coordinator.uiModel().discardMessage
+        assertTrue(message, message.startsWith("2 restored items"))
+        for (origin in listOf("cloud backup", "device transfer")) assertTrue(message, "• Game ${romB.take(8)}, from $origin" in message)
     }
 
     @Test fun discardIsStaleOnceMoreWasStagedOrTheLocalSaveIsGone() {

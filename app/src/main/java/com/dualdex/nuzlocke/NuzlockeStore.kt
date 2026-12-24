@@ -2,7 +2,9 @@ package com.dualdex.nuzlocke
 
 import com.dualdex.emulator.storage.JsonDepthGuard
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
+import org.json.JSONTokener
 import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
@@ -252,6 +254,66 @@ class NuzlockeStore internal constructor(
     companion object {
         private const val SCHEMA_VERSION = 1
         private val SHA256_REGEX = Regex("^[0-9a-f]{64}$")
+        private val ROOT_KEYS = setOf(
+            "schemaVersion", "romSha256", "enabled", "dupesClause", "levelCap", "encounters", "fallen"
+        )
+        private val ENCOUNTER_KEYS = setOf(
+            "areaKey", "areaName", "speciesId", "speciesName", "level", "outcome", "recordedAtMs"
+        )
+        private val FALLEN_KEYS = setOf(
+            "monKey", "speciesId", "speciesName", "nickname", "level", "areaName", "fallenAtMs"
+        )
+
+        /**
+         * Whether [json] is a complete run for [expectedRomSha256], exactly as [encode] writes it.
+         * [decode] is lenient so a damaged local file still opens; a run that enters a backup or
+         * replaces another one must pass this instead. Every version of [encode] has written every
+         * field, so a missing, unknown or mistyped one means damage, not an older format.
+         */
+        internal fun validateStrictJson(json: String, expectedRomSha256: String): Boolean {
+            val expected = canonicalSha256(expectedRomSha256) ?: return false
+            if (!JsonDepthGuard.isSafe(json)) return false
+            return try {
+                val tokener = JSONTokener(json)
+                val root = tokener.nextValue() as? JSONObject ?: return false
+                tokener.nextClean() == '\u0000' &&
+                    root.keys().asSequence().toSet() == ROOT_KEYS &&
+                    root.get("schemaVersion") == SCHEMA_VERSION &&
+                    root.get("romSha256") == expected &&
+                    root.get("enabled") is Boolean &&
+                    root.get("dupesClause") is Boolean &&
+                    (root.isNull("levelCap") || root.isPositiveInt("levelCap")) &&
+                    isValidList(root.get("encounters"), ENCOUNTER_KEYS, "areaKey", "recordedAtMs") { item ->
+                        EncounterOutcome.values().any { it.name == item.get("outcome") }
+                    } &&
+                    isValidList(root.get("fallen"), FALLEN_KEYS, "monKey", "fallenAtMs") { it.get("nickname") is String }
+            } catch (_: JSONException) {
+                false
+            }
+        }
+
+        /** Checks the fields both record types share. [idKey] must be unique: [decode] keys its map by it. */
+        private fun isValidList(
+            value: Any,
+            keys: Set<String>,
+            idKey: String,
+            timeKey: String,
+            isValidRest: (JSONObject) -> Boolean
+        ): Boolean {
+            val array = value as? JSONArray ?: return false
+            val ids = HashSet<String>()
+            return (0 until array.length()).all { index ->
+                val item = array.opt(index) as? JSONObject ?: return false
+                val id = item.opt(idKey) as? String ?: return false
+                val time = item.opt(timeKey)
+                item.keys().asSequence().toSet() == keys && id.isNotBlank() && ids.add(id) &&
+                    item.get("areaName") is String && item.get("speciesName") is String &&
+                    item.isPositiveInt("speciesId") && (item.get("level") as? Int ?: -1) >= 0 &&
+                    (time is Int || time is Long) && (time as Number).toLong() >= 0 && isValidRest(item)
+            }
+        }
+
+        private fun JSONObject.isPositiveInt(key: String) = (get(key) as? Int ?: 0) > 0
 
         fun canonicalSha256(romSha256: String?): String? {
             val normalized = romSha256?.trim()?.lowercase() ?: return null

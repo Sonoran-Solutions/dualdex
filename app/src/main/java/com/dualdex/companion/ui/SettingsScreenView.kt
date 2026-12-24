@@ -197,7 +197,7 @@ class SettingsScreenView(
         }
         restoreReplaceBtn = DualDexComponents.destructiveButton(context, "Replace Conflicting Saves") {
             val shown = restoreModel?.takeIf { it.canReplace } ?: return@destructiveButton
-            DualDexComponents.confirm(context, "Replace saves on this device?", shown.replaceMessage, "Replace",
+            DualDexComponents.confirm(context, shown.replaceTitle, shown.replaceMessage, shown.replaceAction,
                 owner = this@SettingsScreenView, isCurrent = { restoreModel === shown }) {
                 runRestoreAction {
                     it.replaceConflicts(shown.conflicts)
@@ -232,6 +232,7 @@ class SettingsScreenView(
         if (model != null) {
             restoreStatusTv.text = model.statusLine
             restoreStagedTv.text = model.stagedLine.orEmpty()
+            restoreReplaceBtn.text = model.replaceLabel
         }
         fun show(view: View, visible: Boolean) { view.visibility = if (visible) View.VISIBLE else View.GONE }
         show(restoreStagedTv, restoreStagedTv.text.isNotEmpty())

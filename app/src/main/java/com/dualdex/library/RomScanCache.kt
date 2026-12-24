@@ -2,6 +2,7 @@ package com.dualdex.library
 
 import com.dualdex.romhack.RomCompatibilityStatus
 import com.dualdex.romhack.RomHackProfile
+import com.dualdex.system.SystemDescriptor
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -100,7 +101,6 @@ class RomScanCache(private val file: File, profiles: List<RomHackProfile>) {
 
         const val FORMAT_VERSION = 1
         const val MAX_DEPTH = 3
-        private val ROM_EXTENSIONS = setOf("gba", "bin", "agb")
-        fun isRomName(name: String) = name.substringAfterLast('.', "").lowercase() in ROM_EXTENSIONS
+        fun isRomName(name: String): Boolean = SystemDescriptor.isSupportedRomFilename(name)
     }
 }

@@ -16,134 +16,174 @@
 #define LOG_CALC(...) do { fprintf(stderr, "DualDex_JNI: " __VA_ARGS__); fputc('\n', stderr); } while (0)
 #endif
 
-static JSRuntime* g_rt = NULL;
-static JSContext* g_ctx = NULL;
+// One isolated QuickJS runtime/context per ruleset, so the Gen III / H&S bundle and the Gen 1-2
+// bundle never share globals (both define DualDexCalc) and cleaning one never frees the other.
+typedef struct {
+    JSRuntime* rt;
+    JSContext* ctx;
+} JsCalcSlot;
+
+static JsCalcSlot g_slots[JS_CALC_RULESET_COUNT];
 
 // JNI calls arrive on several threads (coroutine pools, the UI). A QuickJS runtime is not
 // thread-safe, and its stack-overflow check is relative to the stack top it last recorded, so
 // another thread's stack reads as "Maximum call stack size exceeded" (#177) or is unchecked.
-// Every entry point holds this lock, and each call re-anchors the limit on the calling thread.
+// Every entry point holds this lock (shared by all slots), and each call re-anchors the limit on
+// the calling thread.
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 // Stay well inside a 1 MiB Android Java-thread stack after the JNI/ART frames above us, so a
 // runaway script throws instead of hitting the guard page.
 #define JS_CALC_STACK_SIZE (512 * 1024)
+// Reasonable memory limit for mobile/handheld, per runtime.
+#define JS_CALC_MEMORY_LIMIT (32 * 1024 * 1024)
 
-static void cleanup_locked(void) {
-    if (g_ctx) {
-        JS_FreeContext(g_ctx);
-        g_ctx = NULL;
+static JsCalcSlot* slot_for(JsCalcRuleset ruleset) {
+    // Compare as int: the enum may be unsigned, and callers can pass any integer value.
+    int index = (int)ruleset;
+    if (index < 0 || index >= (int)JS_CALC_RULESET_COUNT) return NULL;
+    return &g_slots[index];
+}
+
+static void cleanup_locked(JsCalcSlot* slot) {
+    if (slot->ctx) {
+        JS_FreeContext(slot->ctx);
+        slot->ctx = NULL;
     }
-    if (g_rt) {
-        JS_FreeRuntime(g_rt);
-        g_rt = NULL;
+    if (slot->rt) {
+        JS_FreeRuntime(slot->rt);
+        slot->rt = NULL;
     }
 }
 
-static bool init_locked(const char* bundle_js_code) {
+static bool init_locked(JsCalcSlot* slot, const char* bundle_js_code) {
     if (!bundle_js_code) return false;
 
-    if (g_ctx != NULL) {
+    if (slot->ctx != NULL) {
         // Already initialized
         return true;
     }
 
-    g_rt = JS_NewRuntime();
-    if (!g_rt) return false;
+    slot->rt = JS_NewRuntime();
+    if (!slot->rt) return false;
 
-    // Set reasonable memory limit for mobile/handheld (e.g., 32 MB)
-    JS_SetMemoryLimit(g_rt, 32 * 1024 * 1024);
-    JS_SetMaxStackSize(g_rt, JS_CALC_STACK_SIZE);
+    JS_SetMemoryLimit(slot->rt, JS_CALC_MEMORY_LIMIT);
+    JS_SetMaxStackSize(slot->rt, JS_CALC_STACK_SIZE);
 
-    g_ctx = JS_NewContext(g_rt);
-    if (!g_ctx) {
-        JS_FreeRuntime(g_rt);
-        g_rt = NULL;
+    slot->ctx = JS_NewContext(slot->rt);
+    if (!slot->ctx) {
+        JS_FreeRuntime(slot->rt);
+        slot->rt = NULL;
         return false;
     }
 
     // Evaluate calc bundle
-    JSValue val = JS_Eval(g_ctx, bundle_js_code, strlen(bundle_js_code), "<calc_bundle.js>", JS_EVAL_TYPE_GLOBAL);
+    JSValue val = JS_Eval(slot->ctx, bundle_js_code, strlen(bundle_js_code), "<calc_bundle.js>", JS_EVAL_TYPE_GLOBAL);
     if (JS_IsException(val)) {
-        JSValue exc = JS_GetException(g_ctx);
-        const char* exc_str = JS_ToCString(g_ctx, exc);
+        JSValue exc = JS_GetException(slot->ctx);
+        const char* exc_str = JS_ToCString(slot->ctx, exc);
         fprintf(stderr, "QuickJS calc_bundle error: %s\n", exc_str ? exc_str : "unknown");
-        JS_FreeCString(g_ctx, exc_str);
-        JS_FreeValue(g_ctx, exc);
-        JS_FreeValue(g_ctx, val);
-        cleanup_locked();
+        JS_FreeCString(slot->ctx, exc_str);
+        JS_FreeValue(slot->ctx, exc);
+        JS_FreeValue(slot->ctx, val);
+        cleanup_locked(slot);
         return false;
     }
 
-    JS_FreeValue(g_ctx, val);
+    JS_FreeValue(slot->ctx, val);
     return true;
 }
 
-bool js_calc_init(const char* bundle_js_code) {
+bool js_calc_init_ruleset(JsCalcRuleset ruleset, const char* bundle_js_code) {
+    JsCalcSlot* slot = slot_for(ruleset);
+    if (!slot) return false;
     pthread_mutex_lock(&g_lock);
-    bool ok = init_locked(bundle_js_code);
+    bool ok = init_locked(slot, bundle_js_code);
     pthread_mutex_unlock(&g_lock);
     return ok;
 }
 
-static char* calculate_locked(const char* input_json_str) {
-    if (!g_ctx || !input_json_str) return NULL;
-    JS_UpdateStackTop(g_rt);
+bool js_calc_init(const char* bundle_js_code) {
+    return js_calc_init_ruleset(JS_CALC_RULESET_DEFAULT, bundle_js_code);
+}
 
-    JSValue global = JS_GetGlobalObject(g_ctx);
-    JSValue calc_obj = JS_GetPropertyStr(g_ctx, global, "DualDexCalc");
+static char* calculate_locked(JsCalcSlot* slot, const char* input_json_str) {
+    JSContext* ctx = slot->ctx;
+    if (!ctx || !input_json_str) return NULL;
+    JS_UpdateStackTop(slot->rt);
+
+    JSValue global = JS_GetGlobalObject(ctx);
+    JSValue calc_obj = JS_GetPropertyStr(ctx, global, "DualDexCalc");
     if (JS_IsUndefined(calc_obj) || JS_IsNull(calc_obj)) {
-        JS_FreeValue(g_ctx, global);
+        JS_FreeValue(ctx, global);
         return NULL;
     }
 
-    JSValue calc_func = JS_GetPropertyStr(g_ctx, calc_obj, "calculateDamage");
-    if (!JS_IsFunction(g_ctx, calc_func)) {
-        JS_FreeValue(g_ctx, calc_func);
-        JS_FreeValue(g_ctx, calc_obj);
-        JS_FreeValue(g_ctx, global);
+    JSValue calc_func = JS_GetPropertyStr(ctx, calc_obj, "calculateDamage");
+    if (!JS_IsFunction(ctx, calc_func)) {
+        JS_FreeValue(ctx, calc_func);
+        JS_FreeValue(ctx, calc_obj);
+        JS_FreeValue(ctx, global);
         return NULL;
     }
 
-    JSValue arg = JS_NewString(g_ctx, input_json_str);
-    JSValue res = JS_Call(g_ctx, calc_func, calc_obj, 1, &arg);
+    JSValue arg = JS_NewString(ctx, input_json_str);
+    JSValue res = JS_Call(ctx, calc_func, calc_obj, 1, &arg);
 
     char* out_str = NULL;
     if (!JS_IsException(res)) {
-        const char* c_str = JS_ToCString(g_ctx, res);
+        const char* c_str = JS_ToCString(ctx, res);
         if (c_str) {
             out_str = strdup(c_str);
-            JS_FreeCString(g_ctx, c_str);
+            JS_FreeCString(ctx, c_str);
         }
     } else {
-        JSValue exc = JS_GetException(g_ctx);
-        const char* exc_str = JS_ToCString(g_ctx, exc);
+        JSValue exc = JS_GetException(ctx);
+        const char* exc_str = JS_ToCString(ctx, exc);
         if (exc_str) {
             // Log the error but don't return raw string as it's not JSON
             LOG_CALC("QuickJS calc error: %s", exc_str);
-            JS_FreeCString(g_ctx, exc_str);
+            JS_FreeCString(ctx, exc_str);
         }
-        JS_FreeValue(g_ctx, exc);
+        JS_FreeValue(ctx, exc);
         // Return NULL to signal error to caller
     }
 
-    JS_FreeValue(g_ctx, res);
-    JS_FreeValue(g_ctx, arg);
-    JS_FreeValue(g_ctx, calc_func);
-    JS_FreeValue(g_ctx, calc_obj);
-    JS_FreeValue(g_ctx, global);
+    JS_FreeValue(ctx, res);
+    JS_FreeValue(ctx, arg);
+    JS_FreeValue(ctx, calc_func);
+    JS_FreeValue(ctx, calc_obj);
+    JS_FreeValue(ctx, global);
 
     return out_str;
 }
 
-char* js_calc_calculate(const char* input_json_str) {
+char* js_calc_calculate_ruleset(JsCalcRuleset ruleset, const char* input_json_str) {
+    JsCalcSlot* slot = slot_for(ruleset);
+    if (!slot) return NULL;
     pthread_mutex_lock(&g_lock);
-    char* out = calculate_locked(input_json_str);
+    char* out = calculate_locked(slot, input_json_str);
     pthread_mutex_unlock(&g_lock);
     return out;
 }
 
-void js_calc_cleanup(void) {
+char* js_calc_calculate(const char* input_json_str) {
+    return js_calc_calculate_ruleset(JS_CALC_RULESET_DEFAULT, input_json_str);
+}
+
+void js_calc_cleanup_ruleset(JsCalcRuleset ruleset) {
+    JsCalcSlot* slot = slot_for(ruleset);
+    if (!slot) return;
     pthread_mutex_lock(&g_lock);
-    cleanup_locked();
+    cleanup_locked(slot);
+    pthread_mutex_unlock(&g_lock);
+}
+
+void js_calc_cleanup(void) {
+    js_calc_cleanup_ruleset(JS_CALC_RULESET_DEFAULT);
+}
+
+void js_calc_cleanup_all(void) {
+    pthread_mutex_lock(&g_lock);
+    for (int i = 0; i < (int)JS_CALC_RULESET_COUNT; i++) cleanup_locked(&g_slots[i]);
     pthread_mutex_unlock(&g_lock);
 }

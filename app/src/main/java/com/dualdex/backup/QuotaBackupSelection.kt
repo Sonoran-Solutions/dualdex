@@ -50,6 +50,8 @@ object QuotaBackupSelection {
         val unprotectedRomIdentities: Set<String>,
         val inventoryComplete: Boolean,
         val budgetExceeded: Boolean,
+        /** Battery saves and metadata alone outnumber [MAX_ENTRIES], so no archive could hold them. */
+        val entryLimitExceeded: Boolean,
         val verdict: Verdict
     )
 
@@ -102,8 +104,8 @@ object QuotaBackupSelection {
     /**
      * Packs candidates into [budgetBytes] in strict priority order.
      *
-     * - Battery saves and their metadata are one unit: if they do not all fit, nothing is selected
-     *   ([Verdict.REFUSAL]) rather than silently dropping one ROM's only save.
+     * - Battery saves and their metadata are one unit: if they do not all fit the budget and
+     *   [MAX_ENTRIES], nothing is selected ([Verdict.REFUSAL]) rather than silently dropping one ROM's only save.
      * - The remaining Tier 1 records follow, then states newest first. A record that does not fit
      *   is skipped and later, smaller ones are still considered.
      * - An invalid record is excluded and reported; it never blocks the other ROMs, because a refused
@@ -136,27 +138,31 @@ object QuotaBackupSelection {
         }
         fun cost(candidate: Candidate) = candidate.sizeBytes + entryOverheadBytes
         val essentialCost = essential.sumOf(::cost)
-        if (!inventoryComplete || essentialCost > budgetBytes) {
-            valid.forEach { exclusions[it] = "essential collection refused as a whole" }
+        val tooMany = essential.size > MAX_ENTRIES
+        if (!inventoryComplete || essentialCost > budgetBytes || tooMany) {
+            val reason = if (tooMany) "essential collection exceeds the entry limit" else "essential collection refused as a whole"
+            valid.forEach { exclusions[it] = reason }
             return Result(
                 emptyList(), exclusions, 0, emptySet(), discovered, inventoryComplete,
-                essentialCost > budgetBytes, Verdict.REFUSAL
+                essentialCost > budgetBytes, tooMany, Verdict.REFUSAL
             )
         }
 
         val selected = essential.toMutableList()
         var remaining = budgetBytes - essentialCost
         for (candidate in optional) {
-            if (selected.size < MAX_ENTRIES && cost(candidate) <= remaining) {
-                selected += candidate
-                remaining -= cost(candidate)
-            } else {
-                exclusions[candidate] = "does not fit the remaining budget"
+            when {
+                selected.size >= MAX_ENTRIES -> exclusions[candidate] = "entry limit reached"
+                cost(candidate) > remaining -> exclusions[candidate] = "does not fit the remaining budget"
+                else -> {
+                    selected += candidate
+                    remaining -= cost(candidate)
+                }
             }
         }
         val covered = batteryOwners(selected)
         return Result(
-            selected, exclusions, selected.sumOf { it.sizeBytes }, covered, discovered - covered, true, false,
+            selected, exclusions, selected.sumOf { it.sizeBytes }, covered, discovered - covered, true, false, false,
             if (exclusions.isEmpty()) Verdict.SUCCESS else Verdict.PARTIAL
         )
     }

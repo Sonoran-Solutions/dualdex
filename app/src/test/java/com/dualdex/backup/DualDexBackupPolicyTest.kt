@@ -138,6 +138,33 @@ class DualDexBackupPolicyTest {
         assertEquals(1L, tree.status.last(restore = false)?.counts?.get("LEFT_OUT"))
     }
 
+    @Test fun statesBehindTheResumeBarrierAreLeftOutAndCounted() {
+        val rom = tree.rom(1)
+        tree.battery(rom, modified = 1_600_000_000_000)
+        tree.file("saves_v2/$rom/slot_1.state", byteArrayOf(1), 1_600_000_200_000)
+        tree.file("saves_v2/$rom/resume_barrier", byteArrayOf(1), 1_600_000_400_000)
+        tree.file("saves_v2/$rom/slot_2.state", byteArrayOf(2), 1_600_000_500_000)
+        assertEquals(listOf("saves_v2/$rom/battery.sav", "saves_v2/$rom/slot_2.state"), paths(cloud()))
+        assertEquals(Event.CLOUD_PREPARED_PARTIAL, tree.status.last(restore = false)?.event)
+        assertEquals(1L, tree.status.last(restore = false)?.counts?.get("LEFT_OUT"))
+    }
+
+    @Test fun emptyBatterySaveIsReportedAsUnprotected() {
+        tree.battery(tree.rom(1))
+        tree.file("saves_v2/${tree.rom(2)}/battery.sav", ByteArray(0))
+        assertEquals(listOf("saves_v2/${tree.rom(1)}/battery.sav"), paths(cloud()))
+        val last = tree.status.last(restore = false)!!
+        assertEquals(Event.CLOUD_PREPARED_PARTIAL, last.event)
+        assertEquals(1L, last.counts["UNPROTECTED_ROMS"])
+        assertEquals(1L, last.counts["LEFT_OUT"])
+    }
+
+    @Test fun moreBatterySavesThanOneSnapshotHoldsAreRefusedByName() {
+        repeat(QuotaBackupSelection.MAX_ENTRIES + 1) { tree.file("saves_v2/%064x/battery.sav".format(it), byteArrayOf(1)) }
+        assertCloudRefused(Event.CLOUD_REFUSED_TOO_MANY_FILES)
+        assertEquals(QuotaBackupSelection.MAX_ENTRIES + 1L, tree.status.last(restore = false)?.counts?.get("UNPROTECTED_ROMS"))
+    }
+
     @Test fun symlinksInTheSaveTreeAbortCloudBackup() {
         val rom = tree.rom(1)
         val outside = temp.newFolder("outside").apply { File(this, "battery.sav").writeText("x") }
@@ -245,6 +272,35 @@ class DualDexBackupPolicyTest {
         assertFalse(restore(QuotaBackupSelection.CLOUD_SNAPSHOT_PATH, ByteArray(500)))
         policy.restoreFinished()
         assertEquals(Event.RESTORE_REJECTED, tree.status.last(restore = true)?.event)
+    }
+
+    @Test fun failedReceiptNeverPromotesASnapshotLeftByAnEarlierRestore() {
+        val donor = BackupTestTree(temp.newFolder("donor"))
+        donor.battery(donor.rom(1))
+        val valid = donor.cloudBackup()
+        val oversized = CloudBackupSnapshotCodec.MAX_ARCHIVE_BYTES + 1
+        for ((bytes, size) in listOf(valid.copyOf(100) to valid.size.toLong(), ByteArray(oversized.toInt()) to oversized)) {
+            tree.file("cloud_restore_staging/incoming.zip", valid) // The app died before onRestoreFinished.
+            policy = DualDexBackupPolicy(tree.files, tree.prefs)
+            policy.restoreFile(bytes.inputStream(), size, tree.snapshot, false) { error("must be staged") }
+            policy.restoreFinished()
+            assertEquals(Event.RESTORE_REJECTED, tree.status.last(restore = true)?.event)
+            assertTrue(File(tree.files, CloudBackupRestoreStager.STAGING_DIR).list().orEmpty().isEmpty())
+        }
+    }
+
+    @Test fun transferredFilesThatCouldNotBeKeptAreNotCountedAsKept() {
+        val rom = tree.rom(1)
+        tree.battery(rom, seed = 9)
+        // Something undeletable where the temp file belongs.
+        tree.file("cloud_restore_staging/device_tree/saves_v2/$rom/slot_1.state.part/x", byteArrayOf(1))
+        assertFalse(restore("saves_v2/$rom/battery.sav", byteArrayOf(1)))
+        assertFalse(restore("saves_v2/$rom/slot_1.state", byteArrayOf(2)))
+        policy.restoreFinished()
+        val last = tree.status.last(restore = true)!!
+        assertEquals(Event.RESTORE_FILES_INCOMPLETE, last.event)
+        assertEquals(1L, last.counts["KEPT_LOCAL"])
+        assertEquals(1L, last.counts["NOT_KEPT"])
     }
 
     @Test fun freshDeviceTransferRestoresInPlace() {

@@ -102,6 +102,25 @@ class QuotaBackupSelectionTest {
         assertEquals(Verdict.REFUSAL, QuotaBackupSelection.select(canonical(a), true, 129, 10).verdict)
     }
 
+    @Test fun moreEssentialsThanOneArchiveCanHoldAreRefusedAtSelection() {
+        fun batteries(count: Int) = (1..count).map { Candidate("saves_v2/%064x/battery.sav".format(it), 1, 1) }
+        val overhead = CloudBackupSnapshotCodec.ENTRY_OVERHEAD_BYTES
+        fun pack(records: List<Candidate>) =
+            QuotaBackupSelection.select(records, true, QuotaBackupSelection.DEFAULT_BUDGET_BYTES, overhead)
+        val refused = pack(batteries(QuotaBackupSelection.MAX_ENTRIES + 1))
+        assertEquals(Verdict.REFUSAL, refused.verdict)
+        assertTrue(refused.entryLimitExceeded && refused.selected.isEmpty())
+        assertFalse(refused.budgetExceeded)
+        assertEquals(QuotaBackupSelection.MAX_ENTRIES + 1, refused.unprotectedRomIdentities.size)
+        assertEquals(setOf("essential collection exceeds the entry limit"), refused.excluded.values.toSet())
+
+        val state = state(a, "slot_1", 1, 1)
+        val full = pack(batteries(QuotaBackupSelection.MAX_ENTRIES) + state)
+        assertEquals(QuotaBackupSelection.MAX_ENTRIES, full.selected.size)
+        assertEquals("entry limit reached", full.excluded[state])
+        assertFalse(full.entryLimitExceeded)
+    }
+
     @Test fun tierOnePacksBeforeAnyState() {
         val nuzlocke = Candidate("nuzlocke/$a.json", 50, 1)
         val catalog = Candidate(QuotaBackupSelection.LEGACY_CATALOG_PATH, 40, 1)

@@ -1,6 +1,7 @@
 package com.dualdex.backup
 
 import com.dualdex.emulator.storage.RomSaveMetadata
+import com.dualdex.emulator.storage.SaveStateFiles
 import com.dualdex.nuzlocke.NuzlockeRunState
 import com.dualdex.nuzlocke.NuzlockeStore
 import java.io.File
@@ -43,6 +44,40 @@ internal class BackupTestTree(root: File) {
     fun legacyCatalog(rom: String) = preference(
         "dualdex_legacy_catalog.xml", "    <string name=\"assigned_${"c".repeat(64)}\">$rom</string>"
     )
+
+    /** What booting [rom] would auto-resume, by the same inputs as `SaveStateManager.loadNewestResumeState`. */
+    fun bootState(rom: String): String? {
+        val dir = File(files, "saves_v2/$rom")
+        return SaveStateFiles.newestResumeState(dir, File(dir, SaveStateFiles.RESUME_BARRIER).lastModified())?.name
+    }
+
+    /** The bytes an encrypted cloud backup of this tree hands to Android. */
+    fun cloudBackup(): ByteArray {
+        var bytes: ByteArray? = null
+        DualDexBackupPolicy(files, prefs).fullBackup(true, false, 0, { error("not a transfer") }) { bytes = it.readBytes() }
+        return checkNotNull(bytes)
+    }
+
+    /** Delivers [bytes] the way the Android agent does. */
+    fun cloudRestore(bytes: ByteArray) = DualDexBackupPolicy(files, prefs).run {
+        restoreFile(bytes.inputStream(), bytes.size.toLong(), snapshot, false) { error("must be staged") }
+        restoreFinished()
+    }
+
+    /** Delivers device-transfer files the way the Android agent does; each must be quarantined. */
+    fun deviceRestore(modified: Long, vararg contents: Pair<String, ByteArray>) = DualDexBackupPolicy(files, prefs).run {
+        for ((path, bytes) in contents) {
+            restoreFile(bytes.inputStream(), bytes.size.toLong(), File(files, path), false, modified) { error("must be staged") }
+        }
+        restoreFinished()
+    }
+
+    /** A structurally perfect archive with arbitrary contents, which the production backup would refuse to pack. */
+    fun archiveOf(vararg contents: Pair<String, ByteArray>): ByteArray {
+        val file = File(files.parentFile, "forged/archive.zip")
+        CloudBackupSnapshotCodec.build(contents.map { (path, bytes) -> source(path, bytes) }, file)
+        return file.readBytes()
+    }
 
     fun source(path: String, bytes: ByteArray, modified: Long = 1_700_000_000_000) =
         CloudBackupSnapshotCodec.Source(path, bytes.size.toLong(), modified) { bytes }

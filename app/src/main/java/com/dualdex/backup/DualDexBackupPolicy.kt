@@ -19,9 +19,12 @@ internal class DualDexBackupPolicy(
     private val stager = CloudBackupRestoreStager(filesDir)
     private val snapshot = File(filesDir, QuotaBackupSelection.CLOUD_SNAPSHOT_PATH)
 
+    /** Whether a cloud snapshot arrived in this restore, and whether it was staged completely. */
+    private var snapshotDelivered = false
     private var snapshotReceived = false
     private var filesRestored = 0L
     private var filesKeptLocal = 0L
+    private var filesNotKept = 0L
     private val liveUnits = hashMapOf<String, Boolean>()
 
     /**
@@ -70,11 +73,12 @@ internal class DualDexBackupPolicy(
                     CloudBackupStatus.Count.FILES to selection.selected.size.toLong(),
                     CloudBackupStatus.Count.ROMS to selection.coveredRomIdentities.size.toLong(),
                     CloudBackupStatus.Count.BYTES to selection.selectedBytes,
-                    CloudBackupStatus.Count.LEFT_OUT to leftOut,
+                    CloudBackupStatus.Count.LEFT_OUT to leftOut + inventory.heldBackStates,
                     CloudBackupStatus.Count.UNPROTECTED_ROMS to
                         selection.unprotectedRomIdentities.size.toLong() + inventory.unassignableSaves
                 )
                 event = when {
+                    selection.entryLimitExceeded -> CloudBackupStatus.Event.CLOUD_REFUSED_TOO_MANY_FILES
                     selection.verdict == QuotaBackupSelection.Verdict.REFUSAL ->
                         CloudBackupStatus.Event.CLOUD_REFUSED_OVER_BUDGET
                     selection.selected.isEmpty() && leftOut == 0L -> CloudBackupStatus.Event.CLOUD_NOTHING_TO_BACK_UP
@@ -84,7 +88,7 @@ internal class DualDexBackupPolicy(
                             selection.selected.map { inventory.sources.getValue(it.relativePath) },
                             snapshot, QuotaBackupSelection.archiveLimitFor(quotaBytes)
                         )
-                        if (leftOut == 0L) CloudBackupStatus.Event.CLOUD_PREPARED
+                        if (leftOut + inventory.heldBackStates == 0L) CloudBackupStatus.Event.CLOUD_PREPARED
                         else CloudBackupStatus.Event.CLOUD_PREPARED_PARTIAL
                     }
                 }
@@ -96,7 +100,9 @@ internal class DualDexBackupPolicy(
                 else -> throw IOException()
             }
         } catch (_: Exception) {
-            if (event != CloudBackupStatus.Event.CLOUD_REFUSED_OVER_BUDGET) event = CloudBackupStatus.Event.CLOUD_FAILED
+            if (event != CloudBackupStatus.Event.CLOUD_REFUSED_OVER_BUDGET &&
+                event != CloudBackupStatus.Event.CLOUD_REFUSED_TOO_MANY_FILES
+            ) event = CloudBackupStatus.Event.CLOUD_FAILED
             // No cause: exporter and filesystem messages can contain paths and ROM hashes.
             throw IOException("Cloud snapshot was not backed up")
         } finally {
@@ -131,14 +137,12 @@ internal class DualDexBackupPolicy(
         when {
             path == null || route == QuotaBackupSelection.RestoreRoute.REJECT -> discard(input, size)
             route == QuotaBackupSelection.RestoreRoute.STAGE_CLOUD_SNAPSHOT -> {
-                snapshotReceived = true
-                if (isDirectory) discard(input, size) else stager.receiveSnapshot(input, size)
+                snapshotDelivered = true
+                snapshotReceived = if (isDirectory) false.also { discard(input, size) } else stager.receiveSnapshot(input, size)
             }
             isDirectory -> restoreInPlace()
-            hasLiveCounterpart(path) -> {
-                filesKeptLocal++
-                stager.quarantineDeviceFile(path, input, size, modifiedAtMillis)
-            }
+            hasLiveCounterpart(path) ->
+                if (stager.quarantineDeviceFile(path, input, size, modifiedAtMillis)) filesKeptLocal++ else filesNotKept++
             else -> {
                 filesRestored++
                 restoreInPlace()
@@ -158,6 +162,16 @@ internal class DualDexBackupPolicy(
                     CloudBackupStatus.Count.ROMS to plan.items.distinctBy { it.romSha256 }.size.toLong()
                 )
             }
+        } else if (snapshotDelivered) {
+            // Truncated, oversized or unwritable. An earlier pending snapshot, if any, is untouched.
+            status.record(CloudBackupStatus.Event.RESTORE_REJECTED)
+        } else if (filesNotKept > 0) {
+            status.record(
+                CloudBackupStatus.Event.RESTORE_FILES_INCOMPLETE,
+                CloudBackupStatus.Count.FILES to filesRestored,
+                CloudBackupStatus.Count.KEPT_LOCAL to filesKeptLocal,
+                CloudBackupStatus.Count.NOT_KEPT to filesNotKept
+            )
         } else if (filesRestored + filesKeptLocal > 0) {
             status.record(
                 CloudBackupStatus.Event.RESTORE_FILES_WRITTEN,

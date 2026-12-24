@@ -19,6 +19,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import com.dualdex.backup.CloudBackupRestoreCoordinator
+import com.dualdex.backup.CloudBackupRestoreStager.DiscardResult
 import com.dualdex.backup.CloudBackupStatus
 import com.dualdex.backup.CloudRestoreUiModel
 import com.dualdex.BuildInfo
@@ -65,7 +66,9 @@ class SettingsScreenView(
     private val onTabSelected: ((com.dualdex.companion.CompanionTab) -> Unit)? = null,
     private val onChooseSavesFolderRequested: (() -> Unit)? = null,
     private val onVisualStyleChanged: (() -> Unit)? = null,
-    private val onRestoredSavesImported: (() -> Unit)? = null
+    private val onRestoredSavesImported: (() -> Unit)? = null,
+    /** Scope of the companion shell while it is attached; it outlives a switch to another tab. */
+    private val hostScope: () -> CoroutineScope? = { null }
 ) : LinearLayout(context) {
 
     private val settingsManager = SettingsManager(context)
@@ -189,7 +192,7 @@ class SettingsScreenView(
         addView(restoreStagedTv)
         restoreImportBtn = DualDexComponents.secondaryButton(context, "Import New Saves") {
             if (restoreModel?.canImport == true) {
-                runRestoreAction { restoreCoordinator.importNew().let { CloudRestoreUiModel.resultMessage(it) to (it.imported > 0) } }
+                runRestoreAction { it.importNew().let { done -> CloudRestoreUiModel.resultMessage(done) to (done.imported > 0) } }
             }
         }
         restoreReplaceBtn = DualDexComponents.destructiveButton(context, "Replace Conflicting Saves") {
@@ -197,8 +200,8 @@ class SettingsScreenView(
             DualDexComponents.confirm(context, "Replace saves on this device?", shown.replaceMessage, "Replace",
                 owner = this@SettingsScreenView, isCurrent = { restoreModel === shown }) {
                 runRestoreAction {
-                    restoreCoordinator.replaceConflicts(shown.conflicts)
-                        .let { CloudRestoreUiModel.resultMessage(it) to (it.imported > 0) }
+                    it.replaceConflicts(shown.conflicts)
+                        .let { done -> CloudRestoreUiModel.resultMessage(done) to (done.imported > 0) }
                 }
             }
         }
@@ -207,7 +210,11 @@ class SettingsScreenView(
             DualDexComponents.confirm(context, "Discard restored data?", shown.discardMessage, "Discard",
                 owner = this@SettingsScreenView, isCurrent = { restoreModel === shown }) {
                 runRestoreAction {
-                    (if (restoreCoordinator.discard()) "Restored data discarded" else "Could not discard all restored data") to false
+                    when (it.discard(shown.discardToken)) {
+                        DiscardResult.DISCARDED -> "Restored data discarded"
+                        DiscardResult.STALE_REVIEW -> CloudRestoreUiModel.STALE_REVIEW_MESSAGE
+                        DiscardResult.FAILED -> "Could not discard all restored data"
+                    } to false
                 }
             }
         }
@@ -237,14 +244,19 @@ class SettingsScreenView(
         showRestoreModel(withContext(Dispatchers.IO) { restoreCoordinator.uiModel() })
     }
 
-    /** [action] returns the message to show and whether saves were imported. It outlives this view. */
-    private fun runRestoreAction(action: () -> Pair<String, Boolean>) {
+    /**
+     * [action] returns the message to show and whether saves were imported. It always runs to the
+     * end, so it must not capture this view; the result is dropped once the companion is gone.
+     */
+    private fun runRestoreAction(action: (CloudBackupRestoreCoordinator) -> Pair<String, Boolean>) {
+        val owner = hostScope() ?: viewScope ?: return
+        val coordinator = restoreCoordinator
         showRestoreModel(null)
-        CoroutineScope(Dispatchers.Main).launch {
-            val (message, imported) = withContext(Dispatchers.IO) { action() }
-            Toast.makeText(context, message, Toast.LENGTH_LONG).show()
-            refreshRestoreCard()
-            if (imported) onRestoredSavesImported?.invoke()
+        OwnerBoundAction.shared.run(owner, work = { action(coordinator) }) { result ->
+            Toast.makeText(context, result?.first ?: "Could not finish; try again", Toast.LENGTH_LONG).show()
+            // Off screen, the card reloads by itself when Settings is opened again.
+            if (isAttachedToWindow) refreshRestoreCard()
+            if (result?.second == true) onRestoredSavesImported?.invoke()
         }
     }
 

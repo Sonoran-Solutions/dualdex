@@ -20,7 +20,7 @@ Before working down the individual tasks, keep the following release-level rules
 - [ ] **Feature-freeze major additions until the beta blockers are complete.**
   - Do not add new major companion features, broad single-screen work, ads, cloud saves, or speculative emulator features during hardening.
   - H&S 2.0.5 retains an `ESTIMATED` live-session calculator ceiling (pre-beta freeze lifted early by owner waiver on 2026-12-17 with the 422-move baseline monotonically preserved); Unbound 2.1.1.1 now has 2-boot-verified live battle reads and read-only Battle UI/cursors (`battleStateReadVerified = true`, `battleUiVerified = true`, `interactiveControlsVerified = false`) alongside production `ESTIMATED` Singles ordinary-hit calculator mode, and remaining compatibility work is either keeping that scoped `ESTIMATED` beta posture documented or completing exact-ROM Thumb oracle verification.
-  - **Owner decision:** R.O.W.E. (#59) and quota-aware cloud backup (#186/#194) are deferred to post-beta; they are no longer beta prerequisites.
+  - **Owner decision:** R.O.W.E. (#59) and quota-aware cloud backup (#186/#194) as a promised feature are deferred to post-beta; neither feature is a beta prerequisite. `DualDexBackupAgent` is nevertheless registered in `AndroidManifest.xml`, so any production release that contains it needs the real-device backup gate under [Android Backups](#android-backups) first.
   - Put other good new ideas into issues/backlog instead of expanding the beta scope.
 - [ ] Keep the initial beta promise narrow:
   - Reliable GBA Pokémon emulation on AYN Thor.
@@ -38,7 +38,7 @@ Before working down the individual tasks, keep the following release-level rules
 Owner-approved sequence for `0.9.0-beta.1` (see [docs/EARLY_ACCESS_PLAN.md](docs/EARLY_ACCESS_PLAN.md)):
 
 - **Included:** exact Vanilla FireRed (rev 0/1), exact Vanilla Emerald, exact Heart & Soul 2.0.5, exact Pokémon Unbound 2.1.1.1.
-- **Deferred to post-beta:** R.O.W.E. (#59) and quota-aware cloud backup (#186/#194).
+- **Deferred to post-beta:** R.O.W.E. (#59) and quota-aware cloud backup (#186/#194) as a promised feature. The registered backup agent still needs its real-device gate before it ships.
 - **Not claimed:** Ghost Grey remains unverified pending the author's opt-out confirmation.
 
 Steps:
@@ -66,7 +66,7 @@ Steps:
 **Deferred to post-beta (owner decision):**
 
 - **R.O.W.E. (#59).** Bespoke unencrypted 76-byte party layout; exact-hash `rowe.json` (`fdf6a69e…4a772d3`) now ships with verified player & enemy 76-byte party decoding (`PKMN_STORAGE_ROWE_76`), 96-byte `gBattleMons`, `SaveBlock1` location, Singles wild + trainer live battle & read-only Battle UI + cursors (`battleStateReadVerified = true`, `battleUiVerified = true`, `interactiveControlsVerified = false`), `21 × 30 × 52`-byte PC Box storage, and ROM-verified `RoweBaseStatsTable`/`RoweMoveMetaTable` powering `EXPANSION_TIER_B` (`ESTIMATED` Singles ordinary-hit; Doubles and adaptive `split == 3` moves remain fail-closed). Thor hardware validation remains open; not a `0.9.0-beta.1` blocker.
-- **Quota-aware cloud backup (#186/#194).** The agent in [docs/ANDROID_CLOUD_BACKUP_DESIGN.md](docs/ANDROID_CLOUD_BACKUP_DESIGN.md) is implemented, registered and host-tested, including the startup import and the Settings conflict choices. **Open before any build ships with it:** disposable-device transport QA (hardware pending). Local atomic saves, save sharing and explicit export cover sideloaded Early Access.
+- **Quota-aware cloud backup (#186/#194).** The agent in [docs/ANDROID_CLOUD_BACKUP_DESIGN.md](docs/ANDROID_CLOUD_BACKUP_DESIGN.md) is implemented, registered and host-tested, including the startup import and the Settings conflict choices. **Open before a production release ships with it:** real-device Auto Backup and device-transfer QA on disposable devices (hardware pending). Local atomic saves, save sharing and explicit export cover sideloaded Early Access.
 - **Ghost Grey** stays unverified (`ghost_grey.json` has `isVerified: false` and no hashes) pending the author's opt-out confirmation. Do not claim support.
 
 Compatibility scales through the **Tier A / Tier B** model in [docs/EARLY_ACCESS_PLAN.md](docs/EARLY_ACCESS_PLAN.md): Tier A is verified live memory + exact calculator, Tier B is verified live memory + estimated calculator. Tier B lets CFRU and pokeemerald-expansion hacks onboard without a full 17-slice oracle campaign, and is not part of the `0.9.0-beta.1` blocker set.
@@ -150,7 +150,7 @@ Before promoting a release candidate (AYN Thor gate currently **HOLD** per [docs
 - [ ] If a blocker is found, fix only the blocker and cut `rc2`/later rather than silently changing the tested artifact.
 - [ ] Promote the same tested commit/artifact lineage to `0.9.0-beta.1` once the RC passes the tester rings and soak tests.
 
-> **Target beta promise:** DualDex runs GBA Pokémon games reliably on the AYN Thor, protects the user's saves, and provides trustworthy live companion information for a small documented list of exact ROM versions. The `0.9.0-beta.1` ROM list is exact FireRed (rev 0/1) + exact Emerald + exact H&S 2.0.5 + exact Unbound 2.1.1.1, followed by RC/cut and the beta rings. R.O.W.E. and cloud backup moved to post-beta. Full plan: [docs/EARLY_ACCESS_PLAN.md](docs/EARLY_ACCESS_PLAN.md).
+> **Target beta promise:** DualDex runs GBA Pokémon games reliably on the AYN Thor, protects the user's saves, and provides trustworthy live companion information for a small documented list of exact ROM versions. The `0.9.0-beta.1` ROM list is exact FireRed (rev 0/1) + exact Emerald + exact H&S 2.0.5 + exact Unbound 2.1.1.1, followed by RC/cut and the beta rings. R.O.W.E. and cloud backup as a promised feature moved to post-beta; the registered backup agent still has to pass its real-device gate. Full plan: [docs/EARLY_ACCESS_PLAN.md](docs/EARLY_ACCESS_PLAN.md).
 
 ## Phase 1 — Release Blockers
 
@@ -406,7 +406,8 @@ Should define:
 - [x] Exclude ROM caches/copies, sensitive preferences, debug data, generated caches, and dedicated save staging.
 - [x] Include canonical battery saves, save states, metadata, and unmigrated legacy/recovery saves.
 - [x] Document storage scope, backup-size limitations, and independent save-export guidance in [ANDROID_BACKUP_POLICY.md](docs/ANDROID_BACKUP_POLICY.md).
-- [ ] On a disposable Android device/profile, verify cloud restore and device-to-device transfer; do not use the owner's only saves for restore experiments.
+- [x] Register `DualDexBackupAgent` in `AndroidManifest.xml` and cover it with host tests (no real transport has run it).
+- [ ] **Gate for any production release containing the agent:** on a disposable Android device/profile, verify Auto Backup and restore on an encrypted cloud transport, and device-to-device transfer; do not use the owner's only saves for restore experiments.
 - [ ] On AYN Thor, after confirming version/signing compatibility and preserving save digests, verify existing saves, ROM loading, companion operation, and effective installed rules.
 
 ### Privacy Policy

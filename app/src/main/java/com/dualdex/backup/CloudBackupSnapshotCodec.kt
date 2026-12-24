@@ -1,6 +1,7 @@
 package com.dualdex.backup
 
 import com.dualdex.emulator.SaveStateManager
+import com.dualdex.emulator.storage.JsonDepthGuard
 import com.dualdex.emulator.storage.RomSaveMetadata
 import com.dualdex.nuzlocke.NuzlockeStore
 import org.json.JSONObject
@@ -100,9 +101,16 @@ object CloudBackupSnapshotCodec {
         }
     }
 
-    /** Validates structure, manifest and every entry digest. Nothing is extracted. */
+    /**
+     * Validates structure, manifest and every entry digest. Nothing is extracted.
+     * [requireValidContent] also applies [isContentValid] to every entry.
+     */
     @Throws(InvalidSnapshotException::class)
-    fun verify(archive: File, maxArchiveBytes: Long = MAX_ARCHIVE_BYTES): Manifest = reading(archive) { zip ->
+    fun verify(
+        archive: File,
+        maxArchiveBytes: Long = MAX_ARCHIVE_BYTES,
+        requireValidContent: Boolean = false
+    ): Manifest = reading(archive) { zip ->
         if (archive.length() !in 1..maxArchiveBytes) throw InvalidSnapshotException("Snapshot size is out of range")
         val names = HashSet<String>()
         for (entry in zip.entries()) {
@@ -124,7 +132,10 @@ object CloudBackupSnapshotCodec {
         for (entry in entries) {
             total += entry.sizeBytes
             if (total > maxArchiveBytes) throw InvalidSnapshotException("Snapshot contents are too large")
-            zip.readVerified(entry)
+            val bytes = zip.readVerified(entry)
+            if (requireValidContent && !isContentValid(entry.relativePath, bytes)) {
+                throw InvalidSnapshotException("Snapshot entry content is invalid")
+            }
         }
         Manifest(digest, entries)
     }
@@ -166,7 +177,9 @@ object CloudBackupSnapshotCodec {
     }.toByteArray(Charsets.UTF_8)
 
     private fun decodeManifest(bytes: ByteArray): List<Entry> {
-        val root = JSONObject(String(bytes, Charsets.UTF_8))
+        val text = String(bytes, Charsets.UTF_8)
+        if (!JsonDepthGuard.isSafe(text)) throw InvalidSnapshotException("Snapshot is malformed")
+        val root = JSONObject(text)
         if (root.optString("format") != FORMAT || root.optString("magic") != MAGIC) {
             throw InvalidSnapshotException("Not a DualDex cloud snapshot")
         }
@@ -185,6 +198,9 @@ object CloudBackupSnapshotCodec {
                 ) throw InvalidSnapshotException("Snapshot manifest entry is out of range")
             }
         }
+        if (entries.distinctBy { it.relativePath }.size != entries.size) {
+            throw InvalidSnapshotException("Snapshot manifest lists a path twice")
+        }
         // Canonical form only: rejects unknown, repeated or contradictory fields in one comparison.
         if (!encodeManifest(entries).contentEquals(bytes)) throw InvalidSnapshotException("Snapshot manifest is not canonical")
         return entries
@@ -199,7 +215,7 @@ object CloudBackupSnapshotCodec {
         throw e
     } catch (_: Exception) {
         throw InvalidSnapshotException("Snapshot is malformed")
-    } catch (_: StackOverflowError) { // org.json recurses on nested input
+    } catch (_: StackOverflowError) { // JsonDepthGuard bounds nesting first; this is the backstop.
         throw InvalidSnapshotException("Snapshot is malformed")
     }
 
@@ -236,12 +252,16 @@ object CloudBackupSnapshotCodec {
     internal fun sha256(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256")
         .digest(bytes).joinToString("") { "%02x".format(it) }
 
-    /** Rejects a [target] outside [root], or any symlink among the components below [root]. */
+    /**
+     * Rejects a [target] outside [root], and any symlink at [root] itself or below it. The parents
+     * of [root] are created by the platform, not the app, and may be links (`/data/user/0` is one).
+     */
     @Throws(IOException::class)
     internal fun requireNoSymlinks(root: File, target: File) {
         val base = root.toPath().toAbsolutePath().normalize()
         val path = target.toPath().toAbsolutePath()
         if (path != path.normalize() || !path.startsWith(base)) throw IOException("Backup path escapes app storage")
+        if (Files.isSymbolicLink(base)) throw IOException("Refusing symlink in backup storage")
         var current = base
         for (part in base.relativize(path)) {
             current = current.resolve(part)

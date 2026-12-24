@@ -173,6 +173,12 @@ class CloudBackupSnapshotCodecTest {
         assertRejected(file, "Snapshot has a duplicate entry")
     }
 
+    @Test fun manifestListingOneStoredEntryTwiceIsRejected() {
+        val entry = "saves_v2/$rom/battery.sav" to byteArrayOf(1)
+        CloudBackupSnapshotCodec.verify(forgeWithManifest(manifestFor(entry), listOf(entry)))
+        assertRejected(forgeWithManifest(manifestFor(entry, entry), listOf(entry)), "Snapshot manifest lists a path twice")
+    }
+
     @Test fun compressedBombsAndOversizedDataAreRejectedBeforeInflation() {
         val path = "saves_v2/$rom/quicksave.state"
         val bomb = ByteArray(64 * 1024 * 1024)
@@ -230,6 +236,11 @@ class CloudBackupSnapshotCodecTest {
         assertTrue(valid("nuzlocke/$rom.json", run))
         assertFalse(valid("nuzlocke/${tree.rom(2)}.json", run))
         assertFalse(valid("nuzlocke/$rom.json", "{"))
+        // 40 levels: org.json would still parse this, so only the depth check can refuse it.
+        for (nested in listOf(40, 5_000).map { "[".repeat(it) + "]".repeat(it) }) {
+            assertFalse(valid("saves_v2/$rom/metadata.json", metadata.replaceFirst("{", "{\"x\":$nested,")))
+            assertFalse(valid("nuzlocke/$rom.json", run.replaceFirst("{", "{\"x\":$nested,")))
+        }
 
         tree.legacyCatalog(rom)
         val catalog = File(tree.prefs, "dualdex_legacy_catalog.xml").readText()

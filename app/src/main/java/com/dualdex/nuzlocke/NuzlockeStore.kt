@@ -1,5 +1,6 @@
 package com.dualdex.nuzlocke
 
+import com.dualdex.emulator.storage.JsonDepthGuard
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -107,7 +108,7 @@ class NuzlockeStore internal constructor(
 
         synchronized(storeLock) {
             val target = File(baseDir, "$canonicalExpected.json")
-            val tmp = File(baseDir, "${target.name}.tmp")
+            var tmp: Path? = null
             return try {
                 if (!baseDir.exists() && !baseDir.mkdirs() && !baseDir.isDirectory) {
                     return Result.failure(IOException("Unable to create Nuzlocke directory: $baseDir"))
@@ -116,25 +117,23 @@ class NuzlockeStore internal constructor(
                     return Result.failure(IOException("Nuzlocke path is not a directory: $baseDir"))
                 }
                 val payload = encode(canonicalStateObj).toByteArray(StandardCharsets.UTF_8)
-                FileChannel.open(
-                    tmp.toPath(),
-                    StandardOpenOption.CREATE,
-                    StandardOpenOption.TRUNCATE_EXISTING,
-                    StandardOpenOption.WRITE
-                ).use { channel ->
+                // A unique, exclusively created name: a restore or another store instance may be
+                // writing this ROM's file too, and must never share a temp file with this write.
+                val staged = Files.createTempFile(baseDir.toPath(), "${target.name}.", ".tmp").also { tmp = it }
+                FileChannel.open(staged, StandardOpenOption.WRITE).use { channel ->
                     val buffer = ByteBuffer.wrap(payload)
                     while (buffer.hasRemaining()) {
                         channel.write(buffer)
                     }
                     fileOps.forceFile(channel)
                 }
-                fileOps.atomicMove(tmp.toPath(), target.toPath())
+                fileOps.atomicMove(staged, target.toPath())
                 fileOps.forceDir(baseDir.toPath())
                 Result.success(Unit)
             } catch (e: Exception) {
                 Result.failure(e)
             } finally {
-                runCatching { Files.deleteIfExists(tmp.toPath()) }
+                tmp?.let { runCatching { Files.deleteIfExists(it) } }
             }
         }
     }
@@ -185,6 +184,7 @@ class NuzlockeStore internal constructor(
 
     internal fun decode(raw: String, expectedRomSha256: String): NuzlockeRunState? {
         val canonicalExpected = canonicalSha256(expectedRomSha256) ?: return null
+        if (!JsonDepthGuard.isSafe(raw)) return null
         val root = JSONObject(raw)
         if (root.has("schemaVersion") && root.optInt("schemaVersion", -1) != SCHEMA_VERSION) {
             return null

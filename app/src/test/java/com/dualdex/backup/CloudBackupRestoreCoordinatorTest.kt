@@ -1,6 +1,7 @@
 package com.dualdex.backup
 
 import com.dualdex.backup.CloudBackupRestoreCoordinator.Outcome
+import com.dualdex.backup.CloudBackupRestoreStager.DiscardResult
 import com.dualdex.backup.CloudBackupStatus.Event
 import com.dualdex.backup.CloudRestorePlan.Kind
 import com.dualdex.backup.CloudRestorePlan.UnitKey
@@ -39,13 +40,13 @@ class CloudBackupRestoreCoordinatorTest {
 
     /** Goes through the same policy the Android agent uses. */
     private fun restoreFromCloud() {
-        var bytes = ByteArray(0)
-        DualDexBackupPolicy(source.files, source.prefs).fullBackup(true, false, 0, {}) { bytes = it.readBytes() }
-        DualDexBackupPolicy(target.files, target.prefs).apply {
-            restoreFile(bytes.inputStream(), bytes.size.toLong(), target.snapshot, false) { error("must be staged") }
-            restoreFinished()
-        }
+        target.cloudRestore(source.cloudBackup())
     }
+
+    private fun reviewed(rom: String, kind: Kind = Kind.SAVES) =
+        coordinator.uiModel().conflicts.filterTo(hashSetOf()) { it.unit == UnitKey(kind, rom) }.also { assertEquals(1, it.size) }
+    private fun discard() = coordinator.discard(coordinator.uiModel().discardToken)
+    private fun bak(rom: String) = File(target.files, "saves_v2/$rom/battery.sav.bak")
 
     private fun battery(rom: String) = File(target.files, "saves_v2/$rom/battery.sav")
     private fun live() = target.digests().filterKeys { it.startsWith("saves_v2/") || it.startsWith("nuzlocke/") }
@@ -80,7 +81,7 @@ class CloudBackupRestoreCoordinatorTest {
         assertEquals(Event.RESTORE_PENDING_IMPORT, restoreRecord?.event)
         assertEquals(1L, restoreRecord?.counts?.get("IMPORTED"))
         val model = coordinator.uiModel()
-        assertEquals(setOf(UnitKey(Kind.SAVES, romB)), model.conflicts)
+        assertEquals(listOf(UnitKey(Kind.SAVES, romB)), model.conflicts.map { it.unit })
         assertTrue(model.canReplace && model.canDiscard)
         assertFalse(model.canImport)
         assertTrue("Beta" in model.replaceMessage && "Alpha" !in model.replaceMessage)
@@ -101,7 +102,7 @@ class CloudBackupRestoreCoordinatorTest {
         target.battery(romA, seed = 40)
         val localB = target.battery(romB, seed = 50).readBytes()
         restoreFromCloud()
-        assertEquals(Outcome(imported = 1, conflicts = 1), coordinator.replaceConflicts(setOf(UnitKey(Kind.SAVES, romA))))
+        assertEquals(Outcome(imported = 1, conflicts = 1), coordinator.replaceConflicts(reviewed(romA)))
         assertArrayEquals(localB, battery(romB).readBytes())
     }
 
@@ -112,7 +113,7 @@ class CloudBackupRestoreCoordinatorTest {
         val victim = File(outside, "keep").apply { writeText("x") }
         Files.createSymbolicLink(File(staging, "link").toPath(), outside.toPath())
         val before = live()
-        assertTrue(coordinator.discard())
+        assertEquals(DiscardResult.DISCARDED, discard())
         assertFalse(staging.exists())
         assertTrue(victim.exists())
         assertEquals(before, live())
@@ -139,8 +140,8 @@ class CloudBackupRestoreCoordinatorTest {
         val before = target.digests()
         coordinator.importNonConflictingOnStartup()
         coordinator.importNew()
-        coordinator.replaceConflicts(setOf(UnitKey(Kind.SAVES, romB)))
-        assertFalse(coordinator.discard())
+        coordinator.replaceConflicts(reviewed(romB))
+        assertEquals(DiscardResult.FAILED, discard())
         assertEquals(before, target.digests())
         val model = coordinator.uiModel()
         assertFalse(model.canImport || model.canReplace || model.canDiscard)
@@ -184,11 +185,115 @@ class CloudBackupRestoreCoordinatorTest {
         val local = target.battery(romB, seed = 50).readBytes()
         restoreFromCloud()
         target.file("cloud_restore_staging/device_tree/saves_v2/$romB/battery.sav", target.bytes(4096, 7))
-        val outcome = coordinator.replaceConflicts(setOf(UnitKey(Kind.SAVES, romB)))
+        val outcome = coordinator.replaceConflicts(reviewed(romB))
         assertEquals(1, outcome.imported)
         assertArrayEquals(source.bytes(4096, 2), battery(romB).readBytes())
         assertArrayEquals(local, File(target.files, "saves_v2/$romB/battery.sav.bak").readBytes())
         assertEquals(1, outcome.conflicts)
+    }
+
+    @Test fun secondConfirmationOfAnOldScreenIsStaleAndKeepsTheOriginalInBak() {
+        val local = target.battery(romB, seed = 50).readBytes()
+        restoreFromCloud()
+        coordinator.importNonConflictingOnStartup()
+        target.deviceRestore(1_650_000_000_000, "saves_v2/$romB/battery.sav" to target.bytes(4096, 7))
+        // Two Settings screens, both loaded before either acts.
+        val first = coordinator.uiModel()
+        val second = coordinator.uiModel()
+        assertEquals(1, coordinator.replaceConflicts(first.conflicts).imported)
+        val before = live()
+        val outcome = coordinator.replaceConflicts(second.conflicts)
+        assertTrue(outcome.staleReview)
+        assertEquals(0, outcome.imported + outcome.failed)
+        assertEquals(before, live())
+        assertArrayEquals(source.bytes(4096, 2), battery(romB).readBytes())
+        assertArrayEquals(local, bak(romB).readBytes())
+        assertEquals(CloudRestoreUiModel.STALE_REVIEW_MESSAGE, CloudRestoreUiModel.resultMessage(outcome))
+        // The transferred copy is still there and can be chosen after a fresh look at what it replaces.
+        assertEquals(listOf(CloudRestorePlan.Source.DEVICE_TRANSFER), coordinator.uiModel().conflicts.map { it.source })
+    }
+
+    @Test fun replaceIsStaleOnceTheLocalSaveOrTheStagedCopyChanged() {
+        target.battery(romA, seed = 40)
+        target.battery(romB, seed = 50)
+        restoreFromCloud()
+        val shown = coordinator.uiModel().conflicts
+        val played = target.battery(romB, seed = 51).readBytes()
+        assertTrue(coordinator.replaceConflicts(shown).staleReview)
+        // Nothing is applied, not even the ROM whose review still matches.
+        assertArrayEquals(target.bytes(4096, 40), battery(romA).readBytes())
+        assertArrayEquals(played, battery(romB).readBytes())
+        assertFalse(bak(romA).exists() || bak(romB).exists())
+
+        val reshown = coordinator.uiModel().conflicts
+        source.battery(romB, seed = 3)
+        restoreFromCloud()
+        assertTrue(coordinator.replaceConflicts(reshown).staleReview)
+        assertArrayEquals(played, battery(romB).readBytes())
+        assertEquals(2, coordinator.replaceConflicts(coordinator.uiModel().conflicts).imported)
+    }
+
+    @Test fun discardIsStaleOnceMoreWasStagedOrTheLocalSaveIsGone() {
+        target.battery(romB, seed = 50)
+        restoreFromCloud()
+        var token = coordinator.uiModel().discardToken
+        target.deviceRestore(1_650_000_000_000, "saves_v2/$romB/battery.sav" to target.bytes(4096, 7))
+        val before = target.digests()
+        assertEquals(DiscardResult.STALE_REVIEW, coordinator.discard(token))
+        assertEquals(before, target.digests())
+        // The staged copy has become the only one left.
+        token = coordinator.uiModel().discardToken
+        assertTrue(battery(romB).delete())
+        assertEquals(DiscardResult.STALE_REVIEW, coordinator.discard(token))
+        assertTrue(File(staging, "pending.zip").exists())
+        assertEquals(DiscardResult.DISCARDED, discard())
+        assertFalse(staging.exists())
+    }
+
+    @Test fun deeplyNestedStagedDataIsSetAsideAtStartupAndLaterRestoresWork() {
+        // As if staged before contents were checked on receipt.
+        val nested = "{\"a\":".repeat(5_000) + "1" + "}".repeat(5_000)
+        val metadata = "{\"sha256\":\"$romA\",\"displayName\":\"Alpha\",\"x\":$nested}".toByteArray()
+        target.file("cloud_restore_staging/pending.zip", target.archiveOf("saves_v2/$romA/metadata.json" to metadata))
+        assertEquals(1, coordinator.importNonConflictingOnStartup().rejected)
+        assertEquals(listOf("rejected.zip"), staging.list()!!.toList())
+        assertTrue(live().isEmpty())
+        assertEquals(Outcome(), coordinator.importNonConflictingOnStartup())
+        restoreFromCloud()
+        assertEquals(2, coordinator.importNonConflictingOnStartup().imported)
+        assertArrayEquals(source.bytes(4096, 1), battery(romA).readBytes())
+    }
+
+    @Test fun identityRecordsWithoutASaveNeverStayPending() {
+        target.battery(romB, seed = 50)
+        target.metadata(romB, "Local name")
+        val local = live()
+        target.cloudRestore(target.archiveOf(*listOf(romA, romB).map { rom ->
+            "saves_v2/$rom/metadata.json" to File(source.files, "saves_v2/$rom/metadata.json").readBytes()
+        }.toTypedArray()))
+        assertEquals(Outcome(imported = 2), coordinator.importNonConflictingOnStartup())
+        assertFalse(staging.exists())
+        assertEquals(local, live() - "saves_v2/$romA/metadata.json")
+    }
+
+    @Test fun statesWhoseSlotsAreTakenAreShownButNeverOfferedForReplacement() {
+        val state = target.file("saves_v2/$romA/slot_1.state", byteArrayOf(1, 2))
+        target.cloudRestore(target.archiveOf("saves_v2/$romA/slot_1.state" to byteArrayOf(3, 4)))
+        assertEquals(Outcome(blocked = 1), coordinator.importNonConflictingOnStartup())
+        var model = coordinator.uiModel()
+        assertFalse(model.canReplace || model.canImport)
+        assertTrue(model.canDiscard)
+        assertTrue("slots are in use" in model.stagedLine!!)
+        assertArrayEquals(byteArrayOf(1, 2), state.readBytes())
+        // Once the slot is free the same copy can be used, and then nothing is left over.
+        target.battery(romA, seed = 40)
+        assertTrue(state.delete())
+        model = coordinator.uiModel()
+        assertTrue(model.canReplace)
+        assertEquals(Outcome(imported = 1), coordinator.replaceConflicts(model.conflicts))
+        assertArrayEquals(byteArrayOf(3, 4), state.readBytes())
+        assertNull("a restored state must not roll back the local save", target.bootState(romA))
+        assertFalse(staging.exists())
     }
 
     @Test fun recordedStatusHoldsNoTitlesPathsOrHashes() {

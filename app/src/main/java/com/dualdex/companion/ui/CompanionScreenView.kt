@@ -161,7 +161,8 @@ class CompanionScreenView(
             onTabSelected = ::switchTab,
             onChooseSavesFolderRequested = onChooseSavesFolderRequested,
             onVisualStyleChanged = onVisualStyleChanged,
-            onRestoredSavesImported = onRestoredSavesImported
+            onRestoredSavesImported = onRestoredSavesImported,
+            hostScope = { viewScope }
         )
     }
     private val retroAchievements = RetroAchievementsService.get(context)

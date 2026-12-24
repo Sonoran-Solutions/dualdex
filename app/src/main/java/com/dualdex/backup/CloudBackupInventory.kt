@@ -2,6 +2,7 @@ package com.dualdex.backup
 
 import com.dualdex.emulator.storage.AtomicSaveFile
 import com.dualdex.emulator.storage.SaveBackupExporter
+import com.dualdex.emulator.storage.SaveStateFiles
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -18,7 +19,9 @@ internal class CloudBackupInventory(private val filesDir: File, private val shar
         val candidates: List<QuotaBackupSelection.Candidate>,
         val sources: Map<String, CloudBackupSnapshotCodec.Source>,
         /** Battery saves in a folder that is not a ROM SHA-256; they cannot be restored to a ROM. */
-        val unassignableSaves: Int
+        val unassignableSaves: Int,
+        /** States this device would never resume at boot, so a restore must not be able to either. */
+        val heldBackStates: Int
     )
 
     private val candidates = mutableListOf<QuotaBackupSelection.Candidate>()
@@ -27,10 +30,11 @@ internal class CloudBackupInventory(private val filesDir: File, private val shar
     /** [carriedForward] holds restored saves still awaiting import; live files always win. */
     fun scan(carriedForward: List<CloudBackupSnapshotCodec.Source> = emptyList()): Result {
         var unassignable = 0
+        var heldBack = 0
         val saves = File(filesDir, "saves_v2")
         if (exists(saves)) {
             val metadataFiles = linkedMapOf<String, File>()
-            for ((romKey, file) in SaveBackupExporter.collectBackupFiles(saves)) {
+            for ((romKey, file) in SaveBackupExporter.collectBackupFiles(saves, includeEmpty = true)) {
                 val path = "saves_v2/$romKey/${file.name}"
                 val pathClass = QuotaBackupSelection.classify(path)
                 if (pathClass == null) {
@@ -39,8 +43,10 @@ internal class CloudBackupInventory(private val filesDir: File, private val shar
                     continue
                 }
                 metadataFiles[romKey] = File(file.parentFile, QuotaBackupSelection.METADATA_FILE)
-                // The exclusion marker is not transferred, so restoring this state would re-enable auto-resume.
-                if (pathClass.category == QuotaBackupSelection.Category.STATE && AtomicSaveFile.isAutoLoadExcluded(file)) continue
+                if (pathClass.category == QuotaBackupSelection.Category.STATE && isBarredFromAutoResume(file)) {
+                    heldBack++
+                    continue
+                }
                 addOpaque(path, file)
             }
             metadataFiles.forEach { (romKey, file) ->
@@ -61,8 +67,15 @@ internal class CloudBackupInventory(private val filesDir: File, private val shar
             if (source.relativePath in sources) continue
             add(source, valid = true)
         }
-        return Result(candidates, sources, unassignable)
+        return Result(candidates, sources, unassignable, heldBack)
     }
+
+    /**
+     * The `.no_autoload` marker and `resume_barrier` are not in the snapshot. Without them a fresh
+     * install would boot into a state they rule out here and roll the battery save back to it.
+     */
+    private fun isBarredFromAutoResume(state: File): Boolean = AtomicSaveFile.isAutoLoadExcluded(state) ||
+        state.lastModified() <= File(state.parentFile, SaveStateFiles.RESUME_BARRIER).lastModified() // 0 when absent
 
     private fun addOpaque(path: String, file: File) {
         requireRegular(file)

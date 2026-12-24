@@ -2,17 +2,20 @@
 
 DualDex uses an explicit Android backup allowlist. The allowlist preserves app-private saves and migration recovery data while leaving ROM bytes, credentials, debug data, caches, and ordinary preferences out of automatic transfer. Device transfer follows `app/src/main/res/xml/data_extraction_rules.xml` on Android 12+ and `app/src/main/res/xml/backup_rules.xml` on Android 11 and earlier. Cloud backup is narrower: `DualDexBackupAgent` sends one compact snapshot instead of the allowlisted folders.
 
+**Release status.** `DualDexBackupAgent` is registered in `AndroidManifest.xml` with no runtime switch, so every build of this revision uses it. It is host-tested only. Auto Backup and device transfer must both be verified on real disposable devices before a production release ships it; see the [open gates](ANDROID_CLOUD_BACKUP_DESIGN.md#open-gates).
+
 ## What each transport gets
 
 | | Device transfer | Encrypted cloud backup | Unencrypted cloud backup |
 | --- | --- | --- | --- |
-| `battery.sav`, `metadata.json` per ROM | Yes | Yes; all of them, or the backup is refused | No |
-| Nuzlocke runs (`filesDir/nuzlocke/<sha256>.json`) | No (not in the XML allowlist) | Yes | No |
-| `dualdex_legacy_catalog.xml` | Yes | Yes, if it holds only hash-to-hash assignments | No |
-| Quick save, auto-resume, slots 1–10 | Yes | Newest first, while they fit | No |
-| `.bak` copies, pre-import copies, undo state, thumbnails | Yes | No | No |
+| `battery.sav`, `metadata.json` per ROM | Yes | Every valid one, or the backup is refused. An empty, oversized or invalid record is left out and counted | No |
+| Nuzlocke runs (`filesDir/nuzlocke/<sha256>.json`) | No (not in the XML allowlist) | Valid ones, while they fit after the saves above | No |
+| `dualdex_legacy_catalog.xml` | Yes | If it holds only hash-to-hash assignments and fits | No |
+| Quick save, auto-resume, slots 1–10 | Yes | Newest first, while they fit. States this device would not resume at boot because of `.no_autoload` or `resume_barrier` are left out and counted | No |
+| `.bak` copies, pre-import copies, undo state, thumbnails, resume markers | Yes | No | No |
 | `saves/` and `saves_fallback/` legacy files | Yes | **No** | No |
-| ROMs, other preferences, RetroAchievements token, logs, temporary files | No | No | No |
+| Leftover `<file>.tmp` inside the save folders after an interrupted write | Possibly: the XML rules cover whole folders | No | No |
+| ROMs, other preferences, RetroAchievements token, logs, `save_staging/` and other temporary files | No | No | No |
 
 A legacy save that was never assigned to a ROM therefore has no cloud copy. Assign it to its ROM, or use device transfer; `Export / Backup All Saves` covers `saves_v2/` only.
 
@@ -22,7 +25,7 @@ For device transfer the agent calls the platform's own `BackupAgent.onFullBackup
 
 | App-owned storage | Purpose and classification | Device-transfer policy, and XML fallback for cloud |
 | --- | --- | --- |
-| `filesDir/saves_v2/<sha256>/` | Essential canonical battery saves, states, thumbnails, identity/profile metadata, and `.bak` recovery copies. User data; identity is portable because the directory key is the ROM SHA-256. Not a ROM payload. | Included in cloud backup when encryption is supported and in device transfer. |
+| `filesDir/saves_v2/<sha256>/` | Essential canonical battery saves, states, thumbnails, identity/profile metadata, and `.bak` recovery copies. User data; identity is portable because the directory key is the ROM SHA-256. Not a ROM payload. | Included in both policies. |
 | `filesDir/saves/` | Recoverable legacy `.sav` and `.state` files, including original and migrated copies. | Included in both policies. |
 | `filesDir/saves_fallback/` | Recoverable legacy and old-identity migration backups. | Included in both policies. |
 | `sharedpref/dualdex_legacy_catalog.xml` | Source-path-to-ROM-hash assignments used to prevent a legacy save from being silently assigned to another ROM. This is migration integrity metadata, not a convenience setting or credential. | Included as one exact SharedPreferences file. |
@@ -30,9 +33,9 @@ For device transfer the agent calls the platform's own `BackupAgent.onFullBackup
 | `filesDir/rom_cache/` | Cached ROMs named by hash (`.gba`) and incoming ROM copies (`incoming_*.tmp`). Copyrighted ROM payloads and temporary copies. | Excluded because it is outside the allowlist. |
 | `filesDir/frontend_roms/` | ROM copies received from front-end launchers when the source cannot be read directly. Copyrighted ROM payloads. | Excluded because it is outside the allowlist. |
 | `filesDir/library_scan_cache.json` | Regenerable ROM scan metadata. | Excluded. |
-| `filesDir/nuzlocke/` | Per-ROM Nuzlocke run records. User data. | Outside the XML allowlist; included in the cloud snapshot. |
+| `filesDir/nuzlocke/` | Per-ROM Nuzlocke run records. User data. | Outside the XML allowlist; packed into the cloud snapshot when valid and when they fit. |
 | `filesDir/cloud_backup/` | The snapshot while a cloud backup is running; deleted afterwards. | Only the agent sends it. |
-| `filesDir/cloud_restore_staging/` | Restored data waiting for import or a choice in Settings. | Excluded; saves not yet imported are carried into the next cloud snapshot. |
+| `filesDir/cloud_restore_staging/` | Restored data waiting for import or a choice in Settings. | Excluded. Cloud saves not yet imported, for ROMs with no local save, are carried into the next cloud snapshot. Device-transfer files are not, because nothing verified them. |
 | `filesDir/cloud_backup_status.json` | Last backup and restore outcome: fixed event names and numbers. | Excluded. |
 | `filesDir/covers/` | Regenerable cover-art cache. | Excluded. |
 | `filesDir/hns-coverage/log.json` (debug build) | Debug calculator observations. | Excluded. |
@@ -69,13 +72,13 @@ The preserved pre-update Thor manifest contains 65 files matched by the current 
 
 The primary battery/metadata set fits under the quota on this device, but XML cannot select those filenames across arbitrary ROM-hash directories. That is why cloud backup now uses the agent's compact snapshot. A host test rebuilds this category layout with synthetic files: all battery saves, metadata and states fit the default budget, the recovery copies are left out, and with a 2 MiB quota the battery saves still pack. The real dataset has not been run through the agent. Measurement used the protected pre-update per-file manifest (`ed63e0aed3502afd6b5f39da84a671a4bb7f7338e7cd368f8e1a7691f3c9a929`); that manifest stays outside the repository with the device backup because it contains user-data paths and hashes.
 
-If battery saves and metadata alone exceed the budget (80% of the reported quota, at most 20 MiB, less 256 KiB), the agent refuses rather than drop some ROMs silently. A refused or failed backup can delete the previous cloud copy ([issue #194 analysis](BACKUP_REFUSAL_ISSUE_194_ANALYSIS.md)). Copy Diagnostics reports the last outcome; explicit export remains the dependable backup.
+If the valid battery saves and metadata alone exceed the budget (80% of the reported quota, at most 20 MiB, less 256 KiB) or the 4,096-entry limit, the agent refuses rather than drop some ROMs silently. An invalid record, such as a zero-byte `battery.sav`, does not cause a refusal: it is left out, and the outcome is recorded as partial with that ROM counted as unprotected. A refused or failed backup can delete the previous cloud copy ([issue #194 analysis](BACKUP_REFUSAL_ISSUE_194_ANALYSIS.md)). Copy Diagnostics reports the last outcome; explicit export remains the dependable backup.
 
 ## Restore behavior and limits
 
-**Cloud snapshot.** Restored snapshots go to `filesDir/cloud_restore_staging/` and are verified there. At the next app start, saves for ROMs with no local save are imported automatically. If a ROM already has a local save, that save is kept and the restored one waits in **Settings > Android Backup**, where you can replace the local save (it is kept as a `.bak` file) or discard the restored data. This is host-tested only; no Android transport has delivered a snapshot to it yet.
+**Cloud snapshot.** Restored snapshots go to `filesDir/cloud_restore_staging/` and are fully verified there, contents included. One that fails is set aside and never displaces an earlier pending one; a good one takes over the undecided saves of the earlier one. At the next app start, saves for ROMs with no local save are imported automatically. If a ROM already has a local save, that save is kept and the restored one waits in **Settings > Android Backup**, where you can replace the local save (it is kept as a `.bak` file) or discard the restored data. The dialog names every game affected and where its copy came from, and the choice is refused if either copy changed in the meantime. This is host-tested only; no Android transport has delivered a snapshot to it yet.
 
-**Device transfer, and cloud backups made before the agent existed.** Files are restored in place as before. Android does not clear app data before restoring an app that has its own backup agent, so a ROM that already has local saves keeps them, and its restored files are held in `cloud_restore_staging/device_tree/`. The same Settings card offers to replace the local save with them; they are never imported automatically.
+**Device transfer, and cloud backups made before the agent existed.** Files are restored in place as before. Android does not clear app data before restoring an app that has its own backup agent, so a ROM that already has local saves keeps them, and its restored files are held in `cloud_restore_staging/device_tree/`. The same Settings card offers to replace the local save with them; they are never imported automatically, never added to a cloud backup, and their save states never auto-resume.
 
 Restore does not require the original ROM to be present: save files and metadata remain in the restored hash-keyed directory. DualDex loads a battery save only after a ROM is selected and computes that ROM's SHA-256. Selecting the same bytes resolves to the same identity; ROMs with similar names but different bytes have separate directories. If the ROM is absent, the save remains stored but cannot be loaded yet. Legacy candidates remain available for explicit review/migration; the included catalog preserves assignments when present.
 

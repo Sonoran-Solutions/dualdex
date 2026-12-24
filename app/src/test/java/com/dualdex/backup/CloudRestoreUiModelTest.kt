@@ -5,6 +5,7 @@ import com.dualdex.backup.CloudBackupStatus.Event
 import com.dualdex.backup.CloudBackupStatus.Record
 import com.dualdex.backup.CloudRestorePlan.Classification
 import com.dualdex.backup.CloudRestorePlan.Kind
+import com.dualdex.backup.CloudRestorePlan.Source
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -12,8 +13,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CloudRestoreUiModelTest {
-    private fun item(index: Int, classification: Classification, name: String? = "Game $index", kind: Kind = Kind.SAVES) =
-        CloudRestorePlan.Item(CloudBackupSnapshotCodec.sha256("$index".toByteArray()), kind, classification, name, emptyList())
+    private fun item(index: Int, classification: Classification, name: String? = "Game $index", kind: Kind = Kind.SAVES,
+        source: Source = Source.CLOUD_SNAPSHOT) =
+        CloudRestorePlan.Item(CloudBackupSnapshotCodec.sha256("$index".toByteArray()), kind, classification, name, emptyList(), source)
 
     private fun model(
         vararg items: CloudRestorePlan.Item,
@@ -60,14 +62,30 @@ class CloudRestoreUiModelTest {
     @Test fun replaceMessageNamesTheGamesAndCleansRestoredTitles() {
         val items = (1..7).map { item(it, Classification.CONFLICT_LOCAL_EXISTS) }.toTypedArray()
         val message = model(*items).replaceMessage
-        assertTrue("• Game 5" in message && "• and 2 more" in message)
-        assertFalse("• Game 6" in message)
+        // Confirming replaces all seven, so all seven are named.
+        assertEquals((1..7).map { "• Game $it, from cloud backup" }, message.lines().filter { it.startsWith("•") })
+        assertTrue((1..7).all { "• Game $it, from cloud backup" in model(*items).discardMessage })
         val odd = model(
             item(1, Classification.CONFLICT_LOCAL_EXISTS, "Evil\u202E\n\u0000Name" + "x".repeat(100)),
             item(2, Classification.CONFLICT_LOCAL_EXISTS, null, Kind.NUZLOCKE)
         ).replaceMessage
-        assertTrue("• EvilName" + "x".repeat(32) + "\n" in odd)
+        assertTrue("• EvilName" + "x".repeat(32) + ", from cloud backup\n" in odd)
         assertTrue(Regex("• Game [0-9a-f]{8} \\(Nuzlocke run\\)").containsMatchIn(odd))
+    }
+
+    @Test fun provenanceAndIdenticalTitlesAreToldApart() {
+        val model = model(
+            item(1, Classification.CONFLICT_LOCAL_EXISTS, "Emerald"),
+            item(2, Classification.CONFLICT_LOCAL_EXISTS, "Emerald", source = Source.DEVICE_TRANSFER),
+            item(3, Classification.CONFLICT_LOCAL_EXISTS, "Ruby", source = Source.DEVICE_TRANSFER),
+            item(3, Classification.CONFLICT_LOCAL_EXISTS, null, Kind.NUZLOCKE)
+        )
+        val lines = model.replaceMessage.lines().filter { it.startsWith("•") }
+        assertTrue(lines[0], Regex("• Emerald \\[[0-9a-f]{8}], from cloud backup").matches(lines[0]))
+        assertTrue(lines[1], Regex("• Emerald \\[[0-9a-f]{8}], from device transfer").matches(lines[1]))
+        assertEquals("• Ruby, from device transfer", lines[2])
+        assertEquals("• Ruby (Nuzlocke run), from cloud backup", lines[3])
+        assertTrue("(from cloud backup and device transfer)" in model.stagedLine!!)
     }
 
     @Test fun resultMessagesAreHonest() {

@@ -1,6 +1,6 @@
 # Quota-Aware Android Cloud Backup Design
 
-Status: **implemented and registered in the manifest; host-tested only.** No Android transport, real or local, has run this agent. The device gates below are open. Restored saves are imported at startup when nothing local is in the way, and otherwise from Settings.
+Status: **implemented and host-tested only.** `DualDexBackupAgent` is registered in `AndroidManifest.xml` with no runtime switch, but no Android transport, real or local, has run it. Real-device Auto Backup and device-transfer verification ([open gates](#open-gates)) must pass before a production release. Restored saves are imported at startup when nothing local is in the way, and otherwise from Settings.
 
 ## Implementation
 
@@ -20,29 +20,33 @@ Code is in `com.dualdex.backup`:
 
 **Backup.** Device transfer calls `super.onFullBackup`, the platform walk used before the agent existed. Encrypted cloud backup lists and copies saves under `SaveStateManager.globalSaveLock`, writes a temp file, syncs it, re-verifies it, renames it, releases the lock, streams that one file, and deletes it. A transport with neither flag gets nothing.
 
-**Archive.** A ZIP of uncompressed entries, then `manifest.json` (format, magic, schema version, and per entry: path, kind, tier, ROM SHA-256, size, SHA-256, modified time), then `manifest.sha256`. The digest detects damage and truncation. It is not a signature, because no key survives a reinstall. Verification rejects compressed, duplicate, unlisted, missing or oversized entries, any path outside the fixed grammar, and any manifest that is not byte-for-byte canonical.
+**Archive.** A ZIP of uncompressed entries, then `manifest.json` (format, magic, schema version, and per entry: path, kind, tier, ROM SHA-256, size, SHA-256, modified time), then `manifest.sha256`. The digest detects damage and truncation. It is not a signature, because no key survives a reinstall. Verification rejects compressed, duplicate, unlisted, missing or oversized entries, a manifest that lists a path twice, any path outside the fixed grammar, and any manifest that is not byte-for-byte canonical. JSON nested deeper than 32 levels is refused before Android's recursive parser sees it, in the manifest, save metadata and Nuzlocke runs.
 
-**Priority.** Battery saves and metadata go in together or the backup is refused. Nuzlocke runs and the legacy-assignment file follow, then resume, quick and slot states, newest first. States that do not fit are skipped.
+**Priority.** All valid battery saves and metadata go in together, or the backup is refused: over budget, or more than 4,096 entries. Nuzlocke runs and the legacy-assignment file follow, then resume, quick and slot states, newest first. Any of these that do not fit are skipped and counted.
 
 **Restore.** `CloudRestorePlan` marks each ROM's saves, and each Nuzlocke run, `SAFE_TO_IMPORT_NEW`, `CONFLICT_LOCAL_EXISTS` or `REJECTED_INVALID`. Every step re-verifies the manifest and each entry's SHA-256, refuses symlinks and paths outside app storage, and holds `SaveStateManager.globalSaveLock`. Nothing is changed when the stored schema is newer than the app.
 
+- **Receipt.** The snapshot is promoted to `pending.zip` only after its structure, digests and every entry's contents check out; otherwise the earlier pending snapshot and its recorded decisions stay as they were. A failed receipt also drops any file left by an earlier interrupted restore, so that file can never be promoted instead. Undecided units of the earlier snapshot are merged into the new one. For the same ROM the newer battery save or Nuzlocke run wins; a newer snapshot without a battery save only adds to the older unit.
+
 - **Startup.** `MainActivity` starts `importNonConflictingOnStartup` on an IO coroutine once per session, before the library scan. A ROM load waits for it, so a new blank save cannot turn a restored one into a conflict. It imports only snapshot units marked `SAFE_TO_IMPORT_NEW`, does nothing while a ROM is loaded, and rescans the library if it imported anything.
-- **Settings > Android Backup.** Shows the last backup and restore outcome. When something is staged it also offers **Import New Saves**, **Replace Conflicting Saves** and **Discard Staged Restore**; the last two ask first. Replace applies only to the games named in the dialog. The local battery save stays in `battery.sav.bak` (a Nuzlocke run in `.json.bak`), replacing any older `.bak`. Local states are never overwritten, and a restored state for the same slot is dropped. The loaded ROM is skipped.
-- **Device-transfer files** held because the ROM already had saves appear as conflicts in the same card. They have no manifest, so startup never imports them. Files the import cannot use, such as recovery copies and legacy saves, stay until discarded.
+- **Settings > Android Backup.** Shows the last backup and restore outcome. When something is staged it also offers **Import New Saves**, **Replace Conflicting Saves** and **Discard Staged Restore**; the last two ask first. Both dialogs name every unit affected and whether it came from cloud backup or device transfer. A confirmation is bound to digests of the staged copy and the local files it was shown for; if either changed, nothing happens and the card reloads. The local battery save stays in `battery.sav.bak` (a Nuzlocke run in `.json.bak`), replacing any older `.bak`. Before the battery save is swapped, `resume_barrier` is written and synced with a time no earlier than any local state, so no local state can resume over the restored save even if the app dies halfway. Local states are never overwritten, and a restored state for the same slot is dropped. Restored data that is only states, all for slots in use, is listed but not offered for replacement. The loaded ROM is skipped.
+- **Device-transfer files** held because the ROM already had saves appear as conflicts in the same card. They have no manifest, so startup never imports them. Files the import cannot use, such as recovery copies and legacy saves, stay until discarded. Imported device-transfer states are marked `.no_autoload`: they can be loaded by hand but never resume at boot. A file that could not be held is counted as not kept.
+- **Nuzlocke runs** are written by the app on its own queue. A restore waits for a write in progress, saves any local progress that never reached the disk (it becomes the `.json.bak`), swaps the file, and drops every older queued or failed revision. A screen still holding the old run reloads instead of writing it back.
+- **Lifecycle.** An import or replace started in Settings always finishes. Its message and refresh are dropped if the companion screen is gone by then.
 - **Cleanup.** Staging is deleted once nothing in it is left to decide. A damaged snapshot, or one with only invalid units left, is kept as `rejected.zip` until discarded and never replaces an earlier good one.
 
 **Changes from the design below**
 
-- One bad record (invalid metadata, an oversized save, a save folder that is not a ROM hash) is left out and counted instead of refusing the whole backup. #194 showed that a refusal can delete the previous cloud copy, so refusing would put every other ROM at risk.
+- One bad record (invalid metadata, an empty or oversized save, a save folder that is not a ROM hash) is left out and counted instead of refusing the whole backup. #194 showed that a refusal can delete the previous cloud copy, so refusing would put every other ROM at risk.
 - Legacy and recovery saves are never in the cloud snapshot, so the portable legacy bindings were dropped. The legacy-assignment file is included as evidence but never imported: its keys hash the old device's absolute paths.
 - Ordinary device-transfer files are still restored in place when nothing local exists, rather than staged. This keeps the shipped behavior. ROMs with local saves are protected.
-- States marked `.no_autoload` are left out, because the marker is not transferred and the state would become eligible for auto-resume.
-- Saves staged from a restore but not yet imported are carried into the next cloud snapshot, which would otherwise replace the only cloud copy of them.
+- States marked `.no_autoload`, or no newer than `resume_barrier`, are left out and counted. Neither marker is in the snapshot, so on a fresh install such a state could resume over the battery save. Manual states made before the last import or replace therefore have no cloud copy.
+- Saves staged from a cloud restore but not yet imported, for ROMs with no local save, are carried into the next cloud snapshot, which would otherwise replace the only cloud copy of them. Quarantined device-transfer files are never carried: a snapshot would make unverified data look verified and import it unasked on the next fresh install.
 - Restore problems are recorded, not thrown. In AOSP `android-14.0.0_r75`, `PerformUnifiedRestoreTask` clears the app's data after a failed restore, and `FullRestoreEngine` skips its usual clear beforehand when the app has its own agent.
 
 ### Open gates
 
-1. **Disposable-device QA (hardware pending)** on Android 9–11 and 12+: cloud backup and restore on an encrypted transport, device transfer in both directions, `onQuotaExceeded`, behavior after a refusal, and the startup import and Settings card on a real restore. Never use an owner's only saves.
+1. **Disposable-device QA (hardware pending; required before a production release)** on Android 9–11 and 12+: cloud backup and restore on an encrypted transport, device transfer in both directions, `onQuotaExceeded`, behavior after a refusal, and the startup import and Settings card on a real restore. Never use an owner's only saves.
 2. **Previous-copy retention** (#194) on real Google transport is unknown.
 
 The startup import settles owner decision 1 below for ROMs with no local save: they are imported without asking. Replacing a local save always asks.

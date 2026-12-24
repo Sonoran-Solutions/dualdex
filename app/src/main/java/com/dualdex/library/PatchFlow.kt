@@ -7,7 +7,10 @@ import androidx.documentfile.provider.DocumentFile
 import com.dualdex.romhack.ProfileLoader
 import com.dualdex.romhack.RomCompatibility
 import com.dualdex.romhack.RomHackDetector
+import com.dualdex.romhack.RomHackProfile
 import com.dualdex.settings.SettingsManager
+import com.dualdex.system.SystemDescriptor
+import com.dualdex.system.SystemId
 import java.io.File
 import java.io.FileDescriptor
 import java.io.FileOutputStream
@@ -97,28 +100,30 @@ object PatchFlow {
         try {
             val header = RomPatcher.inspect(spoolFile)
             val candidates = romDocuments(root).map { doc ->
-                RomPatcher.BaseRomCandidate(doc.uri, doc.length().takeIf { it > 0 }) {
+                RomPatcher.BaseRomCandidate(doc, doc.length().takeIf { it > 0 }) {
                     context.contentResolver.openInputStream(doc.uri)
                 }
             }
             val match = RomPatcher.findMatchingBaseRomWithBudget(header, candidates, spoolFile.length())
                 ?: return Status.Failed("No base ROM matched ${header.sourceSize} bytes and CRC32 %08x.".format(header.sourceCrc32))
+            // The patched ROM keeps the matched base ROM's system, so a .gbc base never becomes a .gba.
+            val extension = SystemDescriptor.canonicalExtensionFor(match.entry.name, SystemId.GBA)
+            val outputStem = normalizeOutputStem(stem, extension)
             val result = when (val outcome = RomPatcher.apply(match.bytes, spoolFile)) {
                 is PatchOutcome.Failure -> return Status.Failed(outcome.reason)
                 is PatchOutcome.Success -> outcome
             }
-            val compatibility = RomHackDetector.detectCompatibilityFromBytes(
-                headerBytes = result.outputBytes,
+            val compatibility = detectPatchedCompatibility(
+                outputBytes = result.outputBytes,
                 sha256 = result.sha256,
-                profiles = ProfileLoader.loadProfilesFromAssets(context),
-                fileName = "$stem.gba",
-                romLength = result.outputBytes.size.toLong()
-            )
-            val linkedOutput = saveToFolder(context, root, stem, result.outputBytes)
+                stem = outputStem,
+                extension = extension
+            ) { ProfileLoader.loadProfilesFromAssets(context) }
+            val linkedOutput = saveToFolder(context, root, outputStem, result.outputBytes, extension)
             if (linkedOutput != null) {
                 return Status.Saved(linkedOutput.first, linkedOutput.second, folder, compatibility, nextSaveId.incrementAndGet())
             }
-            val output = savePrivately(context, stem, result.outputBytes)
+            val output = savePrivately(context, outputStem, result.outputBytes, extension)
             return Status.Saved(Uri.fromFile(output), output.name, null, compatibility, nextSaveId.incrementAndGet())
         } finally {
             spoolFile.delete()
@@ -169,8 +174,56 @@ object PatchFlow {
         }
     }
 
-    internal fun outputNames(stem: String) = generateSequence(0) { it + 1 }.map {
-        if (it == 0) "$stem.gba" else "$stem ($it).gba"
+    /**
+     * Compatibility of a patched ROM. Profiles and the 0xA0 header heuristics describe GBA
+     * cartridges only, so any other system is [RomCompatibility.unsupported] without loading or
+     * consulting a profile.
+     */
+    internal fun detectPatchedCompatibility(
+        outputBytes: ByteArray,
+        sha256: String,
+        stem: String,
+        extension: String,
+        loadProfiles: () -> List<RomHackProfile>
+    ): RomCompatibility {
+        val ext = normalizedExtension(extension)
+        if (ext != SystemDescriptor.forSystem(SystemId.GBA).canonicalExtension) {
+            return RomCompatibility.unsupported(sha256 = sha256)
+        }
+        return RomHackDetector.detectCompatibilityFromBytes(
+            headerBytes = outputBytes,
+            sha256 = sha256,
+            profiles = loadProfiles(),
+            fileName = "$stem.$ext",
+            romLength = outputBytes.size.toLong()
+        )
+    }
+
+    /**
+     * Drops a trailing ROM extension of the output's own system from a patch-derived stem
+     * (`PolishedCrystal.gbc.bps` -> `PolishedCrystal`, not `PolishedCrystal.gbc.gbc`). The stem is
+     * kept as is when nothing would remain.
+     */
+    internal fun normalizeOutputStem(rawStem: String, extension: String): String {
+        val dot = rawStem.lastIndexOf('.')
+        if (dot <= 0) return rawStem
+        val trailing = SystemDescriptor.fromExtension(rawStem.substring(dot + 1)) ?: return rawStem
+        if (trailing.canonicalExtension != normalizedExtension(extension)) return rawStem
+        return rawStem.substring(0, dot).trim(' ', '.').ifEmpty { rawStem }
+    }
+
+    /** Canonical extension for a known ROM [extension]; anything unrecognized falls back to GBA. */
+    internal fun normalizedExtension(extension: String): String =
+        SystemDescriptor.fromExtension(extension)?.canonicalExtension ?: SystemDescriptor.forSystem(SystemId.GBA).canonicalExtension
+
+    internal fun outputNames(
+        stem: String,
+        extension: String = SystemDescriptor.forSystem(SystemId.GBA).canonicalExtension
+    ): Sequence<String> {
+        val ext = normalizedExtension(extension)
+        return generateSequence(0) { it + 1 }.map {
+            if (it == 0) "$stem.$ext" else "$stem ($it).$ext"
+        }
     }
 
     internal fun stagingFileName(uniqueToken: String): String = ".dualdex_patch_${uniqueToken}.tmp"
@@ -180,15 +233,17 @@ object PatchFlow {
 
     /**
      * Stages the patched ROM under a non-ROM `.tmp` filename, writes + flushes completely,
-     * and atomically publishes it to `<stem>.gba` via rename only after writing succeeds.
+     * and atomically publishes it to `<stem>.<extension>` via rename only after writing succeeds.
      * Returns null (cleaning up staging) if the provider does not support safe staged rename.
      */
     internal fun publishStagedDocument(
         target: SafDocumentTarget,
         stem: String,
         bytes: ByteArray,
-        uniqueToken: String = UUID.randomUUID().toString().replace("-", "")
+        uniqueToken: String = UUID.randomUUID().toString().replace("-", ""),
+        extension: String = SystemDescriptor.forSystem(SystemId.GBA).canonicalExtension
     ): StagedDocument? {
+        val normalizedExt = normalizedExtension(extension)
         val existing = try {
             if (!target.canWrite()) return null
             target.listEntryNamesAndUris()
@@ -199,7 +254,7 @@ object PatchFlow {
         }
         val existingNames = existing.mapNotNull { it.name?.lowercase() }.toSet()
         val existingUris = existing.map { it.uriString }.toSet()
-        val finalTargetName = outputNames(stem).first { it.lowercase() !in existingNames }
+        val finalTargetName = outputNames(stem, normalizedExt).first { it.lowercase() !in existingNames }
         val stagingName = generateSequence(0) { it + 1 }
             .map { idx -> if (idx == 0) stagingFileName(uniqueToken) else stagingFileName("${uniqueToken}_$idx") }
             .first { it.lowercase() !in existingNames }
@@ -214,10 +269,7 @@ object PatchFlow {
 
         if (staged.uriString in existingUris) return null
         val actualStagingName = staged.name
-        if (actualStagingName.isNullOrBlank() ||
-            RomScanCache.isRomName(actualStagingName) ||
-            actualStagingName.endsWith(".gba", ignoreCase = true)
-        ) {
+        if (actualStagingName.isNullOrBlank() || RomScanCache.isRomName(actualStagingName)) {
             runCatching { target.deleteDocument(staged.uriString) }
             return null
         }
@@ -227,7 +279,9 @@ object PatchFlow {
             target.writeAll(staged.uriString, bytes)
             val renamed = target.renameDocument(staged.uriString, finalTargetName) ?: return null
             val actualFinalName = renamed.name?.takeIf {
-                it.endsWith(".gba", ignoreCase = true) && !isStagingFileName(it)
+                !it.startsWith(".") &&
+                    SystemDescriptor.fromFilename(it)?.canonicalExtension == normalizedExt &&
+                    !isStagingFileName(it)
             } ?: run {
                 if (renamed.uriString !in existingUris) {
                     runCatching { target.deleteDocument(renamed.uriString) }
@@ -338,8 +392,16 @@ object PatchFlow {
         }
     }
 
-    private fun saveToFolder(context: Context, root: DocumentFile, stem: String, bytes: ByteArray): Pair<Uri, String>? {
-        val published = publishStagedDocument(AndroidSafDocumentTarget(context, root), stem, bytes) ?: return null
+    private fun saveToFolder(
+        context: Context,
+        root: DocumentFile,
+        stem: String,
+        bytes: ByteArray,
+        extension: String = SystemDescriptor.forSystem(SystemId.GBA).canonicalExtension
+    ): Pair<Uri, String>? {
+        val published = publishStagedDocument(
+            AndroidSafDocumentTarget(context, root), stem, bytes, extension = extension
+        ) ?: return null
         val name = published.name ?: return null
         return Uri.parse(published.uriString) to name
     }
@@ -382,7 +444,8 @@ object PatchFlow {
         dir: File,
         stem: String,
         bytes: ByteArray,
-        fileOps: PrivateFileOps = DefaultPrivateFileOps
+        fileOps: PrivateFileOps = DefaultPrivateFileOps,
+        extension: String = SystemDescriptor.forSystem(SystemId.GBA).canonicalExtension
     ): File {
         if (!dir.exists() && !dir.mkdirs() && !dir.isDirectory) {
             throw IOException("Could not create DualDex’s patched ROM folder.")
@@ -391,7 +454,7 @@ object PatchFlow {
             throw IOException("DualDex’s patched ROM path is not a directory.")
         }
         val existingNames = dir.listFiles()?.map { it.name.lowercase() }?.toSet().orEmpty()
-        val targetName = outputNames(stem).first {
+        val targetName = outputNames(stem, extension).first {
             val lower = it.lowercase()
             lower !in existingNames && "$lower.tmp" !in existingNames
         }
@@ -400,6 +463,10 @@ object PatchFlow {
         return output
     }
 
-    private fun savePrivately(context: Context, stem: String, bytes: ByteArray): File =
-        savePrivatelyToDir(File(context.filesDir, "patched_roms"), stem, bytes)
+    private fun savePrivately(
+        context: Context,
+        stem: String,
+        bytes: ByteArray,
+        extension: String = SystemDescriptor.forSystem(SystemId.GBA).canonicalExtension
+    ): File = savePrivatelyToDir(File(context.filesDir, "patched_roms"), stem, bytes, extension = extension)
 }

@@ -366,7 +366,41 @@ unreadable by construction; the run-time equivalence check above is the drift
 evidence.
 
 Regeneration is a deliberate, reviewable step. `./ci.sh test` uses the
-committed bundle and never requires Node.
+committed bundles and never regenerates them (it does run plain-`node` checks
+of committed artifacts, such as `test_gen12_calc.js` below).
+
+## Gen 1-2 calculator (`gen12_calc_bundle.js`) and calculator rulesets
+
+`native/include/js_calc_engine.h` exposes one QuickJS runtime per ruleset:
+`JS_CALC_RULESET_DEFAULT` (the `calc_bundle.js` stack above, also what
+`js_calc_init` / `js_calc_calculate` / `js_calc_cleanup` address) and
+`JS_CALC_RULESET_GEN12` (`gen12_calc_bundle.js`). Every slot is serialized by
+the same lock, has the same 32 MiB / 512 KiB limits, and re-anchors the stack
+top on each call. `js_calc_cleanup_ruleset(r)` frees only `r`;
+`js_calc_cleanup_all()` frees every slot. Out-of-range rulesets fail closed.
+
+`tools/calc-bundler/gen12_entry.js` (+ `gen12-math.js`) wraps @smogon/calc
+0.11.0's `calculateRBYGSC` but supplies cartridge stats: `Stats.calcStatRBYFromDV`
+hard-codes the maximum Stat Exp term (+63), and `calculate()` clones both
+Pokemon, which would rebuild that. The entry installs the true
+DV/Stat Exp stats (`floor(min(255, ceil(sqrt(x))) / 4)`) on every clone, keeps
+them as `rawStats` for modifier-ignoring crits, and exposes Gen 1 badge boosts
+(`floor(x * 9 / 8)`) and live battle-struct `liveStats` as the non-crit stats.
+`liveStats.atk` with burn is refused (the battle struct already holds the halved
+Attack, and the damage routine would halve it again). Gen 2 Hidden Power is
+derived from the attacker's DVs.
+
+```bash
+cd tools/calc-bundler && npm run build:gen12     # regenerate; rebuild twice and compare sha256sum
+node tools/calc-bundler/test_gen12_calc.js       # fast check of the shipped artifact in a vm sandbox
+```
+
+`native/tests/test_js_calc_gen12.c` (run by `calc_test()` together with the
+Node check) asserts all 39 rolls of each hand-derived Gen 1-2 golden, with the
+arithmetic next to every fixture, plus raw/effective stats, Stat Exp rounding
+boundaries, fail-closed inputs, and ruleset isolation, cleanup and
+cross-thread calls. The Gen 1-2 bundle evaluates in its own context, so the
+Gen III / H&S goldens and `calc_bundle.js` are untouched.
 
 ## Scope
 

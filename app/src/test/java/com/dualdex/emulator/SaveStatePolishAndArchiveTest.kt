@@ -3,6 +3,7 @@ package com.dualdex.emulator
 import com.dualdex.emulator.RomDurableResumeTest.FakeSharedPreferences
 import com.dualdex.emulator.storage.AtomicSaveFile
 import com.dualdex.emulator.storage.BatterySaveFormat
+import com.dualdex.emulator.storage.LegacySaveCatalog
 import com.dualdex.emulator.storage.SaveStateFiles
 import com.dualdex.emulator.storage.UnifiedSaveArchive
 import com.dualdex.emulator.storage.UnifiedSaveArchive.Contents
@@ -1072,28 +1073,74 @@ class SaveStatePolishAndArchiveTest {
         }
     }
 
+    /** A folder with one regular save in each legacy location, and the catalog that scans it. */
+    private fun legacyFolders(): Pair<File, LegacySaveCatalog> {
+        val base = tmp.newFolder()
+        for (path in listOf(LEGACY_SAVE, LEGACY_STAGED_SAVE)) {
+            File(base, path).apply { parentFile!!.mkdirs() }.writeBytes(gbSram)
+        }
+        return base to LegacySaveCatalog(customLegacyDir = File(base, "saves"), customFallbackDir = File(base, "saves_fallback"))
+    }
+
+    private fun LegacySaveCatalog.discoveredIn(base: File): Set<String> =
+        discoverCandidates().map { it.sourceFile.relativeTo(base).path }.toSet()
+
     @Test
-    fun assigningALegacySaveRefusesLinks() {
-        for (linked in listOf("Game.sav", "Game.sav.orig.bak", "Game.sav.migrated.bak", "saves")) {
-            val base = tmp.newFolder()
+    fun legacyDiscoverySkipsLinks() {
+        val (plain, plainCatalog) = legacyFolders()
+        assertEquals(setOf(LEGACY_SAVE, LEGACY_STAGED_SAVE), plainCatalog.discoveredIn(plain))
+
+        val expected = mapOf(
+            "saves" to setOf(LEGACY_STAGED_SAVE),
+            "saves_fallback" to setOf(LEGACY_SAVE),
+            "saves_fallback/legacy_Linked" to setOf(LEGACY_SAVE, LEGACY_STAGED_SAVE),
+            "saves/Linked.sav" to setOf(LEGACY_SAVE, LEGACY_STAGED_SAVE),
+            "saves/Linked_slot_1.state" to setOf(LEGACY_SAVE, LEGACY_STAGED_SAVE),
+            "saves_fallback/legacy_Old/linked.sav" to setOf(LEGACY_SAVE, LEGACY_STAGED_SAVE)
+        )
+        for ((path, found) in expected) {
+            val (base, catalog) = legacyFolders()
+            // Holds a save wherever the link would put it: as a root, a legacy_ folder or a file.
             val outside = tmp.newFolder()
-            val legacyDir = File(base, "saves")
-            if (linked == "saves") {
-                File(outside, "Game.sav").writeBytes(gbSram)
-                Files.createSymbolicLink(legacyDir.toPath(), outside.toPath())
-            } else {
-                legacyDir.mkdirs()
-                if (linked != "Game.sav") File(legacyDir, "Game.sav").writeBytes(gbSram)
-                val sentinel = File(outside, "sentinel").apply { writeBytes(gbSram) }
-                Files.createSymbolicLink(File(legacyDir, linked).toPath(), sentinel.toPath())
-            }
+            File(outside, "Secret.sav").writeBytes(gbSram)
+            File(outside, "legacy_Secret").apply { mkdirs() }.let { File(it, "battery.sav").writeBytes(gbSram) }
             val before = contentsOf(outside)
-            val catalog = com.dualdex.emulator.storage.LegacySaveCatalog(customLegacyDir = legacyDir, customFallbackDir = tmp.newFolder())
-            val candidate = catalog.discoverCandidates().single { it.sourceFile.name == "Game.sav" }
+            val link = File(base, path).apply { deleteRecursively() }
+            val linksFile = path.endsWith(".sav") || path.endsWith(".state")
+            Files.createSymbolicLink(link.toPath(), (if (linksFile) File(outside, "Secret.sav") else outside).toPath())
+            assertEquals(path, found, catalog.discoveredIn(base))
+            assertEquals(path, before, contentsOf(outside))
+        }
+    }
+
+    @Test
+    fun assigningALegacySaveRefusesLinksMadeAfterDiscovery() {
+        val links = listOf(LEGACY_SAVE, LEGACY_STAGED_SAVE).flatMap { save ->
+            val folders = generateSequence(File(save).parentFile) { it.parentFile }.map { it.path }
+            (listOf(save, "$save.orig.bak", "$save.migrated.bak") + folders).map { save to it }
+        }
+        for ((save, path) in links) {
+            val (base, catalog) = legacyFolders()
+            val source = File(base, save)
+            val candidate = catalog.discoverCandidates().single { it.sourceFile == source }
+            val outside = tmp.newFolder()
+            val link = File(base, path)
+            // Through a linked folder the source path still leads to a save, outside.
+            val linksFolder = link.isDirectory
+            val sentinel = if (linksFolder) File(outside, source.relativeTo(link).path) else File(outside, "sentinel")
+            sentinel.apply { parentFile!!.mkdirs() }.writeBytes(gbSram)
+            link.deleteRecursively()
+            Files.createSymbolicLink(link.toPath(), (if (linksFolder) outside else sentinel).toPath())
+            assertTrue(path, source.isFile)
+            val before = contentsOf(outside)
+            val besideSource = source.parentFile!!.list()!!.toSet()
             val target = tmp.newFolder()
-            assertFalse(linked, catalog.assignCandidateToRom(candidate, rom, target).isSuccess)
-            assertEquals(linked, before, contentsOf(outside))
-            assertEquals(linked, emptyList<String>(), target.list()!!.toList())
+
+            assertFalse(path, catalog.assignCandidateToRom(candidate, rom, target).isSuccess)
+            assertEquals(path, before, contentsOf(outside))
+            assertEquals("$path: no backup is written", besideSource, source.parentFile!!.list()!!.toSet())
+            assertTrue(path, Files.isSymbolicLink(link.toPath()))
+            assertEquals(path, emptyList<String>(), target.list()!!.toList())
         }
     }
 
@@ -1219,6 +1266,9 @@ class SaveStatePolishAndArchiveTest {
         }
 
     private companion object {
+        const val LEGACY_SAVE = "saves/Game.sav"
+        const val LEGACY_STAGED_SAVE = "saves_fallback/legacy_Old/battery.sav"
+
         /** Contains letters, so a wrong-case key differs from it. */
         const val ROM_SHA = "0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f9"
     }

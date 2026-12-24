@@ -799,7 +799,7 @@ class CloudBackupRestoreStagerTest {
         assertTrue(CloudBackupSnapshotCodec.verify(next).entries.any { it.relativePath == "saves_v2/$romB/battery.sav" })
     }
 
-    @Test fun cloudBackupIsRefusedWhileTheZipDirectoryOfStagedSavesHasADamagedLength() {
+    @Test fun cloudBackupIsRefusedWhileTheZipDirectoryOfStagedSavesIsDamaged() {
         val staged = "saves_v2/$romA/battery.sav"
         target.battery(romB, seed = 50)
         val good = target.archiveOf(staged to target.bytes(4096, 7))
@@ -825,6 +825,12 @@ class CloudBackupRestoreStagerTest {
             val reproduced = damaged.getValue("record 2, comment +1")
             pending.writeBytes(reproduced)
             assertRefused("$directory, no fault", reproduced)
+            for ((label, bytes) in target.withLocalSignaturesInDirectory(zip).mapKeys { "$directory, ${it.key}" }) {
+                pending.writeBytes(bytes)
+                assertFalse(label, stager.plan().isComplete)
+                assertRefused(label, bytes)
+                target.withZipFault(pending, lasting = true) { assertRefused("$label, fault", bytes) }
+            }
         }
 
         pending.writeBytes(good)

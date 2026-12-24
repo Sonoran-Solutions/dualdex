@@ -351,14 +351,6 @@ class CloudBackupSnapshotCodecTest {
         assertEquals(built, CloudBackupSnapshotCodec.verify(archive))
     }
 
-    /** `ZipFile` ignores the checksum in front of an entry, reading front to back does not. */
-    @Test fun passingZipErrorOnAnArchiveOnlyZipFileAcceptsIsNotCalledDamage() {
-        val built = build()
-        archive.writeBytes(archive.readBytes().also { it[14] = (it[14].toInt() xor 1).toByte() })
-        assumeTrue(runCatching { CloudBackupSnapshotCodec.verify(archive) }.isSuccess)
-        assertZipErrorsAreInconclusive("local checksum", built, lasting = false)
-    }
-
     @Test fun entryThatAGoodArchiveDoesNotContainIsNotCalledDamage() {
         val built = build()
         val before = archive.readBytes()
@@ -484,12 +476,16 @@ class CloudBackupSnapshotCodecTest {
         val archives = tree.nonCanonicalArchives("saves_v2/$rom/battery.sav")
         archive.parentFile!!.mkdirs()
         for ((label, bytes) in archives) {
-            // Extra fields in front of an entry are found first, everything else by the size of the archive.
+            // The end record is checked first, then extra fields in front of an entry, then the size of the archive.
+            val withoutEndRecord = listOf("archive comment", "zip64", "trailing").any { it in label }
             val inLocalHeader = label == "timestamps" || "extra fields" in label && "directory" !in label && !label.endsWith("true")
             archive.writeBytes(bytes)
-            assertDamagedWithAndWithoutFault(
-                label, "Snapshot ${if (inLocalHeader) "entry metadata" else "container"} is not canonical"
-            ) { CloudBackupSnapshotCodec.verify(archive) }
+            val message = when {
+                withoutEndRecord -> "Snapshot end record is damaged"
+                inLocalHeader -> "Snapshot entry metadata is not canonical"
+                else -> "Snapshot container is not canonical"
+            }
+            assertDamagedWithAndWithoutFault(label, message) { CloudBackupSnapshotCodec.verify(archive) }
             for (cut in listOf(1, 22, 40)) {
                 archive.writeBytes(bytes.copyOf(bytes.size - cut))
                 assertDamagedWithAndWithoutFault("$label, $cut") { CloudBackupSnapshotCodec.verify(archive) }
@@ -511,13 +507,78 @@ class CloudBackupSnapshotCodecTest {
     @Test fun damagedEndRecordIsCalledDamage() {
         build()
         val good = archive.readBytes()
-        for (at in good.size - 22 until good.size) {
-            archive.writeBytes(good.copyOf().also { it[at] = (it[at].toInt() xor 1).toByte() })
-            // `ZipFile` may ignore the damage, depending on the Java version.
-            val error = assertThrows("byte $at", InvalidSnapshotException::class.java) {
-                tree.withZipFault(archive, lasting = true) { CloudBackupSnapshotCodec.verify(archive) }
+        for (at in good.size - 22 until good.size) for (bit in 0..7) {
+            archive.writeBytes(good.copyOf().also { it[at] = (it[at].toInt() xor (1 shl bit)).toByte() })
+            assertDamagedWithAndWithoutFault("byte $at, bit $bit", "Snapshot end record is damaged") {
+                CloudBackupSnapshotCodec.verify(archive)
             }
-            assertEquals("Snapshot end record is damaged", error.message)
+        }
+    }
+
+    /** `ZipFile` ignores most of a local header, so nothing but our own check finds these. */
+    @Test fun forgedLocalHeaderIsCalledDamage() {
+        build()
+        val good = archive.readBytes()
+        for ((directory, zip) in mapOf("built" to good, "reversed" to tree.withReversedDirectory(good))) {
+            for ((label, bytes) in tree.withForgedLocalHeader(zip)) {
+                archive.writeBytes(bytes)
+                ZipFile(archive).use {
+                    val battery = it.getInputStream(it.getEntry("saves_v2/$rom/battery.sav")).readBytes()
+                    assertArrayEquals(label, tree.bytes(4096, 7), battery)
+                }
+                assertDamagedWithAndWithoutFault("$directory, $label") { CloudBackupSnapshotCodec.verify(archive) }
+            }
+        }
+    }
+
+    /** What is accepted through `ZipFile` must be exactly what the copy in memory shows to be sound. */
+    @Test fun everyBitFlipInALocalHeaderIsJudgedTheSameWithAndWithoutZipFile() {
+        val built = build()
+        val good = archive.readBytes()
+        val nameEnd = 30 + built.entries.first().relativePath.length
+        val harmless = sortedSetOf<Int>()
+        for (at in 0 until nameEnd) for (bit in 0..7) {
+            archive.writeBytes(good.copyOf().also { it[at] = (it[at].toInt() xor (1 shl bit)).toByte() })
+            val label = "byte $at, bit $bit"
+            val accepted = try {
+                CloudBackupSnapshotCodec.verify(archive) == built
+            } catch (_: InvalidSnapshotException) {
+                false
+            }
+            if (accepted) {
+                harmless += at
+                assertInconclusive(label) { tree.withZipFault(archive, lasting = true) { CloudBackupSnapshotCodec.verify(archive) } }
+            } else {
+                assertDamagedWithAndWithoutFault(label) { CloudBackupSnapshotCodec.verify(archive) }
+            }
+        }
+        // Version, flags without a meaning here, and the time, which the manifest has too.
+        assertEquals(setOf(4, 5, 6, 7, 10, 11, 12, 13), harmless)
+    }
+
+    /** The same wrong checksum in both places, so they agree with each other but not with the save. */
+    @Test fun wrongChecksumInBothHeadersIsCalledDamage() {
+        build()
+        val bytes = archive.readBytes()
+        val directory = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).getInt(bytes.size - 6)
+        for (at in listOf(14, directory + 16)) bytes[at] = (bytes[at].toInt() xor 1).toByte()
+        archive.writeBytes(bytes)
+        assertDamagedWithAndWithoutFault("checksum") { CloudBackupSnapshotCodec.verify(archive) }
+    }
+
+    /** Reading front to back must stop at the directory, or it takes these records for more entries. */
+    @Test fun localSignaturesInTheZipDirectoryAreNotCalledDamage() {
+        val entry = build().entries.first()
+        val good = archive.readBytes()
+        for ((directory, zip) in mapOf("built" to good, "reversed" to tree.withReversedDirectory(good))) {
+            for ((label, bytes) in tree.withLocalSignaturesInDirectory(zip).mapKeys { "$directory, ${it.key}" }) {
+                archive.writeBytes(bytes)
+                assertUnreadable(archive, entry)
+                for (read in listOf({ CloudBackupSnapshotCodec.verify(archive) }, { CloudBackupSnapshotCodec.readEntry(archive, entry) })) {
+                    assertInconclusive(label) { tree.withZipFault(archive, lasting = true) { read() } }
+                }
+                assertArrayEquals(label, bytes, archive.readBytes())
+            }
         }
     }
 

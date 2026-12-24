@@ -38,8 +38,9 @@ import java.util.zip.ZipOutputStream
  * then `manifest.sha256`, which binds the exact manifest bytes and doubles as the completion marker.
  *
  * Only the container that [build] writes is valid: no extra fields, no entry or archive comments, no
- * ZIP64 records and nothing behind the end record. The entries therefore determine the exact size of
- * the archive, which [verify] requires, so nothing in an entry can hide that the archive was cut off.
+ * ZIP64 records and nothing between the entries, the directory and the end record or behind that. The
+ * entries therefore determine the end record and the exact size of the archive, which [verify]
+ * requires, so nothing in an entry can hide that the archive was cut off.
  *
  * The digest detects corruption, truncation and partial edits. It is not a signature: no key
  * survives a reinstall, so someone who can rewrite the whole cloud dataset can also rewrite the
@@ -271,14 +272,19 @@ object CloudBackupSnapshotCodec {
     /** What [verifyEntries] keeps of an entry it has read. */
     private class Found(val sizeBytes: Long, val sha256: String, val isContentValid: Boolean)
 
-    /** Every check of [verify], in one pass over the [entries] of an archive, each with a way to read up to so many bytes of it. */
+    /**
+     * Every check of [verify], in one pass over the [entries] of an archive, each with a way to read
+     * up to so many bytes of it. [readAt] reads exactly so many bytes at an offset of the archive.
+     */
     private fun verifyEntries(
         archiveBytes: Long,
         maxArchiveBytes: Long,
         requireValidContent: Boolean,
+        readAt: (Long, Int) -> ByteArray,
         entries: Sequence<Pair<ZipEntry, (Int) -> ByteArray>>
     ): Manifest {
         if (archiveBytes !in 1..maxArchiveBytes) throw InvalidSnapshotException("Snapshot size is out of range")
+        val zipEntries = HashMap<String, ZipEntry>()
         val found = HashMap<String, Found?>()
         val ownFiles = HashMap<String, ByteArray>()
         var total = 0L
@@ -303,10 +309,13 @@ object CloudBackupSnapshotCodec {
                 MANIFEST_DIGEST_ENTRY -> SHA256_HEX_CHARS
                 else -> QuotaBackupSelection.classify(name)?.category?.maxEntryBytes ?: 0
             }
+            zipEntries[name] = entry
             found[name] = null
             // Not worth reading otherwise: no manifest that passes below can list such an entry.
             if (entry.size <= maxBytes) {
                 val bytes = read(maxBytes)
+                // `ZipFile` does not compare them.
+                if (CRC32().apply { update(bytes) }.value != entry.crc) throw InvalidSnapshotException("Snapshot entry checksum mismatch")
                 if (isOwnFile) ownFiles[name] = bytes
                 else found[name] = Found(
                     bytes.size.toLong(), sha256(bytes), !requireValidContent || isContentValid(name, bytes)
@@ -330,10 +339,56 @@ object CloudBackupSnapshotCodec {
             if (!actual.isContentValid) throw InvalidSnapshotException("Snapshot entry content is invalid")
         }
         // Also notices what only the ZIP directory or its end records contain, and anything cut off.
-        if (archiveBytes != localBytes + directoryBytes(listed) + ZIP_END_BYTES) {
+        val directoryBytes = directoryBytes(listed)
+        if (archiveBytes != localBytes + directoryBytes + ZIP_END_BYTES) {
             throw InvalidSnapshotException("Snapshot container is not canonical")
         }
+        verifyCanonicalEndRecord(readAt(archiveBytes - ZIP_END_BYTES, ZIP_END_BYTES), zipEntries.size, localBytes, directoryBytes)
+        verifyLocalHeaders(localBytes, zipEntries, readAt)
         return Manifest(digest, listed)
+    }
+
+    /**
+     * Requires that the first [directoryOffset] bytes are exactly the [entries], each behind a header
+     * that agrees with it. `ZipFile` takes nearly everything from the ZIP directory instead.
+     */
+    private fun verifyLocalHeaders(directoryOffset: Long, entries: Map<String, ZipEntry>, readAt: (Long, Int) -> ByteArray) {
+        fun requireCanonical(condition: Boolean) {
+            if (!condition) throw InvalidSnapshotException("Snapshot entry header is not canonical")
+        }
+        val missing = HashMap(entries)
+        var offset = 0L
+        while (offset < directoryOffset) {
+            val nameOffset = offset + ZIP_LOCAL_HEADER_BYTES
+            requireCanonical(nameOffset <= directoryOffset)
+            val header = ByteBuffer.wrap(readAt(offset, ZIP_LOCAL_HEADER_BYTES)).order(ByteOrder.LITTLE_ENDIAN)
+            requireCanonical(header.getInt(0) == ZIP_LOCAL_SIGNATURE)
+            requireCanonical(header.getShort(6).toInt() and ZIP_UNSUPPORTED_FLAGS == 0)
+            requireCanonical(header.getShort(8).toInt() == ZipEntry.STORED)
+            val nameBytes = header.getShort(26).toInt() and 0xFFFF
+            requireCanonical(header.getShort(28).toInt() == 0) // Length of the extra field.
+            requireCanonical(nameOffset + nameBytes <= directoryOffset)
+            // Removed, so that a second header of the same name is refused.
+            val entry = decodeStrictUtf8(readAt(nameOffset, nameBytes))?.let(missing::remove)
+            requireCanonical(
+                entry != null && header.getInt(14) == entry.crc.toInt() &&
+                    header.getInt(18).toLong() == entry.size && header.getInt(22).toLong() == entry.size
+            )
+            offset = nameOffset + nameBytes + header.getInt(22)
+        }
+        requireCanonical(offset == directoryOffset && missing.isEmpty())
+    }
+
+    /** Requires that [end] is the end record [build] writes behind such a ZIP directory, in all of its bytes. */
+    private fun verifyCanonicalEndRecord(end: ByteArray, entryCount: Int, directoryOffset: Long, directoryBytes: Long) {
+        val expected = ByteBuffer.allocate(ZIP_END_BYTES).order(ByteOrder.LITTLE_ENDIAN)
+            .putInt(ZIP_END_SIGNATURE)
+            .putShort(0).putShort(0) // Disk numbers.
+            .putShort(entryCount.toShort()).putShort(entryCount.toShort())
+            .putInt(directoryBytes.toInt()).putInt(directoryOffset.toInt())
+            .putShort(0) // Comment length.
+            .array()
+        if (!end.contentEquals(expected)) throw InvalidSnapshotException("Snapshot end record is damaged")
     }
 
     /** The size of the canonical ZIP directory of an archive with these [entries]. */
@@ -344,14 +399,24 @@ object CloudBackupSnapshotCodec {
     /** [verify] through `ZipFile`. Null if that failed for whatever reason. */
     private fun verifyFile(archive: File, maxArchiveBytes: Long, requireValidContent: Boolean): Manifest? =
         readingZip(archive) { size, zip ->
-            if (!zip.comment.isNullOrEmpty()) throw InvalidSnapshotException("Snapshot archive comment is not allowed")
-            verifyEntries(size, maxArchiveBytes, requireValidContent, zip.entries().asSequence().map { entry ->
-                entry to { maxBytes ->
+            val entries = zip.entries().asSequence().map { entry ->
+                entry to { maxBytes: Int ->
                     zipAccessHook?.invoke(archive)
                     zip.getInputStream(entry).use { readBounded(it, maxBytes) }
                 }
-            })
+            }
+            FileChannel.open(archive.toPath(), StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS).use { channel ->
+                verifyEntries(size, maxArchiveBytes, requireValidContent, { at, count -> readAt(channel, at, count) }, entries)
+            }
         }
+
+    private fun readAt(channel: FileChannel, offset: Long, count: Int): ByteArray {
+        val buffer = ByteBuffer.allocate(count)
+        while (buffer.hasRemaining()) {
+            if (channel.read(buffer, offset + buffer.position()) < 0) throw IOException("Snapshot changed while reading")
+        }
+        return buffer.array()
+    }
 
     /**
      * Runs [block] with the size of [archive] and the open archive. Null if anything in there fails,
@@ -403,16 +468,19 @@ object CloudBackupSnapshotCodec {
 
     /**
      * [verify] on a complete archive in memory, so every failure is damage. This reads the entries
-     * front to back, which leaves only the ZIP directory behind them unchecked. Damage to that alone
-     * passes: every save is intact, and the exact size and the end record show that nothing is cut off.
+     * front to back and stops where the end record says that the ZIP directory starts, which leaves
+     * only that directory unchecked. Damage to it alone passes, whatever it is: every save is intact,
+     * and the exact size and the end record show that nothing is cut off.
      */
     private fun verifyBytes(bytes: ByteArray, maxArchiveBytes: Long, requireValidContent: Boolean) {
-        val manifest = try {
-            ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
+        val directoryOffset = directoryOffset(bytes)
+        try {
+            ZipInputStream(ByteArrayInputStream(bytes, 0, directoryOffset)).use { zip ->
                 val entries = generateSequence { zip.nextEntry }.map { entry ->
                     entry to { maxBytes: Int -> readBounded(zip, maxBytes) }
                 }
-                verifyEntries(bytes.size.toLong(), maxArchiveBytes, requireValidContent, entries)
+                val readAt = { at: Long, count: Int -> bytes.copyOfRange(at.toInt(), at.toInt() + count) }
+                verifyEntries(bytes.size.toLong(), maxArchiveBytes, requireValidContent, readAt, entries)
             }
         } catch (e: InvalidSnapshotException) {
             throw e
@@ -421,23 +489,18 @@ object CloudBackupSnapshotCodec {
         } catch (_: StackOverflowError) {
             throw InvalidSnapshotException("Snapshot is malformed")
         }
-        val end = bytes.copyOfRange(bytes.size - ZIP_END_BYTES, bytes.size)
-        if (!end.contentEquals(endRecord(bytes.size, manifest.entries))) {
-            throw InvalidSnapshotException("Snapshot end record is damaged")
-        }
     }
 
-    /** The canonical ZIP end record of an archive of [archiveBytes] with these [entries]. */
-    private fun endRecord(archiveBytes: Int, entries: List<Entry>): ByteArray {
-        val count = (entries.size + 2).toShort() // With the manifest and its digest.
-        val directoryBytes = directoryBytes(entries).toInt()
-        return ByteBuffer.allocate(ZIP_END_BYTES).order(ByteOrder.LITTLE_ENDIAN)
-            .putInt(ZIP_END_SIGNATURE)
-            .putShort(0).putShort(0) // Disk numbers.
-            .putShort(count).putShort(count)
-            .putInt(directoryBytes).putInt(archiveBytes - ZIP_END_BYTES - directoryBytes)
-            .putShort(0) // Comment length.
-            .array()
+    /** Where the ZIP directory starts, from an end record that closes [bytes] and does not contradict itself. */
+    private fun directoryOffset(bytes: ByteArray): Int {
+        val endOffset = bytes.size - ZIP_END_BYTES
+        if (endOffset < 0) throw InvalidSnapshotException("Snapshot end record is damaged")
+        val end = bytes.copyOfRange(endOffset, bytes.size)
+        val fields = ByteBuffer.wrap(end).order(ByteOrder.LITTLE_ENDIAN)
+        val directoryOffset = fields.getInt(16)
+        if (directoryOffset !in 0..endOffset) throw InvalidSnapshotException("Snapshot end record is damaged")
+        verifyCanonicalEndRecord(end, fields.getShort(10).toInt(), directoryOffset.toLong(), (endOffset - directoryOffset).toLong())
+        return directoryOffset
     }
 
     /** All bytes of [archive]. Throws a plain [IOException] unless exactly its size could be read. */
@@ -516,7 +579,11 @@ object CloudBackupSnapshotCodec {
     private const val ZIP_LOCAL_HEADER_BYTES = 30
     private const val ZIP_DIRECTORY_HEADER_BYTES = 46
     private const val ZIP_END_BYTES = 22
+    private const val ZIP_LOCAL_SIGNATURE = 0x04034b50
     private const val ZIP_END_SIGNATURE = 0x06054b50
+
+    /** Encryption and data descriptors, which `ZipInputStream` refuses for a STORED entry. */
+    private const val ZIP_UNSUPPORTED_FLAGS = 0x0001 or 0x0008
     private val SHA256_HEX = Regex("[0-9a-f]{64}")
     private val ASSIGNMENT = Regex("<string name=\"assigned_[0-9a-f]{64}\">[0-9a-fA-F]{64}</string>")
     private val EMPTY_PREFERENCES = Regex("\\s*<\\?xml[^<>]*\\?>\\s*<map\\s*(/>|>\\s*</map>)\\s*")

@@ -279,6 +279,55 @@ internal class BackupTestTree(root: File) {
         return damaged
     }
 
+    /**
+     * [zip], which has no archive comment, with the signature of a local header instead of that of a
+     * directory record: in each record, in all of them, and all over the directory. Nothing else differs.
+     */
+    fun withLocalSignaturesInDirectory(zip: ByteArray): Map<String, ByteArray> {
+        val records = directoryRecords(zip)
+        val signature = littleEndian(4) { putInt(0x04034b50) }
+        fun signed(at: List<Int>) = zip.copyOf().also { bytes -> at.forEach { signature.copyInto(bytes, it) } }
+        return records.withIndex().associate { (index, record) -> "signature $index" to signed(listOf(record)) } + mapOf(
+            "every signature" to signed(records),
+            "nothing but signatures" to zip.copyOf().also {
+                for (at in records.first() until zip.size - 22) it[at] = signature[(at - records.first()) % 4]
+            }
+        )
+    }
+
+    /**
+     * [zip], which has no archive comment, with a first local header that differs from its directory
+     * record. `ZipFile` finds every save, and the size of the archive is the same.
+     */
+    fun withForgedLocalHeader(zip: ByteArray): Map<String, ByteArray> {
+        val nameEnd = ByteBuffer.wrap(zip).order(ByteOrder.LITTLE_ENDIAN).getShort(26) + 30
+        val extra = zip.copyOf().also {
+            ByteBuffer.wrap(it).order(ByteOrder.LITTLE_ENDIAN).putShort(26, (nameEnd - 30 - 4).toShort()).putShort(28, 4)
+                .putInt(nameEnd - 4, 0xCAFE)
+        }
+        // Everything behind the first name moves forward by one byte.
+        val end = zip.size - 22
+        val shifted = zip.copyOf().also {
+            val fields = ByteBuffer.wrap(it).order(ByteOrder.LITTLE_ENDIAN)
+            fields.putShort(26, (nameEnd - 30 - 1).toShort())
+            for (record in directoryRecords(zip)) {
+                val offset = fields.getInt(record + 42)
+                if (offset > 0) fields.putInt(record + 42, offset - 1)
+            }
+        }
+        val directory = directoryRecords(zip).first()
+        val padding = ByteArray(1)
+        val moved = shifted.copyOf().also {
+            ByteBuffer.wrap(it).order(ByteOrder.LITTLE_ENDIAN).putInt(end + 16, directory - 1)
+        }
+        fun ByteArray.withoutNameEnd(until: Int) = copyOf(nameEnd - 1) + copyOfRange(nameEnd, until)
+        return mapOf(
+            "extra field" to extra,
+            "short name, padded directory" to shifted.withoutNameEnd(directory) + padding + shifted.copyOfRange(directory, zip.size),
+            "short name, trailing byte" to moved.withoutNameEnd(zip.size) + padding
+        ).onEach { (label, bytes) -> check(bytes.size == zip.size) { label } }
+    }
+
     fun source(path: String, bytes: ByteArray, modified: Long = 1_700_000_000_000) =
         CloudBackupSnapshotCodec.Source(path, bytes.size.toLong(), modified) { bytes }
 

@@ -205,7 +205,7 @@ request may state, not what is read from memory.
   quantiles between them. They are not 16 individual rolls.
 - Both abilities must be stated for terrain, any weather beyond Rain / Sun / Sand, any status beyond
   Burn, and every move in the Moves row. Terrain also needs both items, Knock Off the target's item,
-  and Acrobatics the user's item. Missing state is refused.
+  and Acrobatics and two-to-five-hit moves (Loaded Dice) the user's item. Missing state is refused.
 - Terrain is manual-only: no live reader decodes it, so any request with a live-read participant that
   carries a terrain is refused.
 - A raw status word must be exactly one status (sleep turns, one status bit, or Toxic with its counter).

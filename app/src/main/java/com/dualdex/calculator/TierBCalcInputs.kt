@@ -459,20 +459,21 @@ internal object TierBCalcInputs {
      * Admitted moves whose first Parental Bond strike can change what the second one is calculated
      * from (`additionalEffects` in upstream 1.15.2 `src/data/moves_info.h`): every guaranteed stat
      * stage change, every chance-based one to a stat the second strike reads (the user's Attack or
-     * Sp. Atk, the target's Defense or Sp. Def), and Core Enforcer's ability suppression.
+     * Sp. Atk, the target's Defense or Sp. Def), and Core Enforcer's ability suppression. Secret Power
+     * is included because the battle environment, which no request carries, can make it lower Defense.
      */
     internal val stateChangingMoves: Set<String> = setOf(
         "acid", "acid spray", "ancient power", "apple acid", "aqua step", "armor cannon",
         "bitter malice", "breaking swipe", "bug buzz", "bulldoze", "charge beam", "chilling water",
-        "clanging scales", "close combat", "core enforcer", "crush claw", "draco meteor",
+        "clanging scales", "close combat", "core enforcer", "crunch", "crush claw", "draco meteor",
         "dragon ascent", "drum beating", "earth power", "electroweb", "energy ball", "esper wing",
         "fiery dance", "fire lash", "flame charge", "flash cannon", "fleur cannon", "focus blast",
         "glaciate", "hammer arm", "headlong rush", "ice hammer", "icy wind", "iron tail", "leaf storm",
         "liquidation", "low sweep", "lumina crash", "lunge", "luster purge", "make it rain",
         "metal claw", "meteor mash", "mud shot", "mud-slap", "mystical fire", "mystical power",
         "ominous wind", "overheat", "pounce", "power-up punch", "psychic", "psycho boost",
-        "psyshield bash", "razor shell", "rock smash", "rock tomb", "seed flare", "shadow ball",
-        "shadow bone", "silver wind", "skitter smack", "snarl", "spin out", "spirit break",
+        "psyshield bash", "razor shell", "rock smash", "rock tomb", "secret power", "seed flare",
+        "shadow ball", "shadow bone", "silver wind", "skitter smack", "snarl", "spin out", "spirit break",
         "struggle bug", "superpower", "thunderous kick", "torch song", "trailblaze", "triple arrows",
         "trop kick", "v-create"
     )
@@ -1739,7 +1740,8 @@ internal object TierBCalcInputs {
         normalizedMoveName == PHOTON_GEYSER || normalizedMoveName == SEASONAL_BEAM ||
             normalizedMoveName == SHELL_SIDE_ARM -> isAdaptiveCategory
         move.effect == "KnockOff" -> statesItem(request.defender)
-        move.effect == "Acrobatics" -> statesItem(request.attacker)
+        // Loaded Dice raises the minimum strike count of a two-to-five-hit move.
+        move.effect == "Acrobatics" || move.multiHit == "TwoToFive" -> statesItem(request.attacker)
         else -> true
     }
 

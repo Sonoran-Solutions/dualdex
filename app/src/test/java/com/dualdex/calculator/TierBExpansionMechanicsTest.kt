@@ -474,7 +474,8 @@ class TierBExpansionMechanicsTest {
         val bond = CalcPokemonInput("Sylveon", ability = "Parental Bond")
         for (move in listOf(
             "Power-Up Punch", "Acid Spray", "Apple Acid", "Mystical Fire", "Struggle Bug", "Icy Wind", "Rock Tomb", "Charge Beam",
-            "Flame Charge", "Trailblaze", "Aqua Step", "Torch Song", "Close Combat", "Overheat", "Shadow Ball", "Bulldoze", "Core Enforcer"
+            "Flame Charge", "Trailblaze", "Aqua Step", "Torch Song", "Close Combat", "Overheat", "Shadow Ball", "Bulldoze", "Core Enforcer",
+            "Crunch", "Secret Power"
         )) {
             assertRefused(CalcLimitation.TIER_B_MODIFIER_NOT_MODELLED, stated(move, bond))
             assertTrue(move, operands(stated(move)).getBoolean("isStateChanging"))
@@ -585,6 +586,39 @@ class TierBExpansionMechanicsTest {
         assertEquals(null to 0, prepared(participant("Sylveon", none)).let { it.item to it.itemId })
         assertEquals(null to null, prepared(participant("Sylveon", null)).let { it.item to it.itemId })
         assertEquals(null, prepared(participant("Sylveon", none).copy(origin = CalcInputOrigin.LIVE_READ)).itemId)
+    }
+
+    @Test
+    fun `two-to-five-hit moves need the attacker item that sets the strike count`() {
+        fun outcome(move: String, attackerItem: String?): CalcRequestOutcome {
+            val hash = expansion.sha256Hashes.first()
+            return CalcRequestBoundary.build(
+                profile = expansion, trust = RuntimeRomTrust.from(RomCompatibility.verified(expansion, hash), hash),
+                attacker = CalcParticipantState("Sylveon", 50, ability = "None", item = attackerItem),
+                defender = CalcParticipantState("Snorlax", 50, ability = "None", item = null),
+                move = CalcMoveInput(move), field = CalcFieldInput()
+            )
+        }
+        val twoToFive = TierBCalcInputs.extendedMovesByName.filterValues { it.multiHit == "TwoToFive" }.keys
+        assertEquals(14, twoToFive.size)
+        for (move in twoToFive) {
+            val missing = outcome(move, null)
+            assertTrue("$move: expected refusal, got $missing", missing is CalcRequestOutcome.Refused)
+            assertTrue(CalcLimitation.TIER_B_MOVE_NOT_MODELLED in (missing as CalcRequestOutcome.Refused).verdict.blockingLimitations)
+            assertTrue(move, outcome(move, CalcInputPreparation.NO_ITEM) is CalcRequestOutcome.Ready)
+        }
+        // A fixed strike count does not depend on the item.
+        assertTrue(outcome("Double Kick", null) is CalcRequestOutcome.Ready)
+
+        val ready = listOf(CalcInputPreparation.NO_ITEM, "Loaded Dice").map { outcome("Bullet Seed", it) as CalcRequestOutcome.Ready }
+        assertEquals(0, ready[0].request.attacker.itemId)
+        val (none, dice) = ready.zip(runBundle(ready.map { buildCalcRequestJson(it.request) })).map { (outcome, json) ->
+            CalcAuthorizedExecution.calculate(outcome.verdict) { parseCalcResponseJson(it, json) }
+                .also { assertTrue("${it.error}", it.success) }
+        }
+        assertEquals("four strikes at least, not two", 2 * none.minDamage, dice.minDamage)
+        assertEquals("five strikes at most", none.maxDamage, dice.maxDamage)
+        assertTrue(none.maxDamage > dice.minDamage)
     }
 
     @Test

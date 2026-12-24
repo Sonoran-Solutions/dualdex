@@ -1,6 +1,8 @@
 package com.dualdex.emulator
 
+import android.view.InputDevice
 import android.view.KeyEvent
+import android.view.MotionEvent
 import com.dualdex.settings.ControllerMappingSummary
 import com.dualdex.settings.HoldSpeedState
 import com.dualdex.settings.SettingsManager
@@ -61,6 +63,142 @@ class InputManagerShortcutTest {
         val m = manager(log)
         m.onTriggerAxes(0.5f, 0.6f)
         assertEquals(emptyList<InputManager.Trigger>(), log)
+    }
+
+    @Test
+    fun releaseAllInputsClearsButtonsChordsTouchAndTriggerHolds() {
+        val shortcuts = mutableListOf<InputManager.Trigger>()
+        val holds = mutableListOf<Pair<InputManager.Trigger, Boolean>>()
+        val chords = mutableListOf<String>()
+        var inReleaseCallback = false
+        val m = manager(shortcuts)
+        m.onTriggerHold = { tr, held ->
+            holds += tr to held
+            if (inReleaseCallback) {
+                // State-first: everything is already released when external callbacks run.
+                assertEquals(0, m.getCurrentMask())
+                assertEquals(0, m.touchMask)
+                assertEquals(0, ControllerInputRouter.getPhysicalMask())
+            }
+        }
+        m.onChord = { chords += it.id }
+        try {
+            m.onKeyDown(KeyEvent.KEYCODE_BUTTON_A)
+            m.onKeyDown(KeyEvent.KEYCODE_DPAD_LEFT)
+            m.onKeyDown(KeyEvent.KEYCODE_BUTTON_SELECT)
+            m.onKeyDown(KeyEvent.KEYCODE_BUTTON_R1) // completes SELECT+R1; R1 withheld
+            assertEquals(listOf(InputManager.CHORD_TOGGLE_FAST_FORWARD), chords)
+            m.touchMask = InputManager.BTN_B
+            m.onTriggerAxes(0.9f, 0f)                   // analog L2 held
+            m.onKeyDown(KeyEvent.KEYCODE_BUTTON_R2)     // digital R2 held
+            assertEquals(listOf(InputManager.Trigger.L2, InputManager.Trigger.R2), shortcuts)
+            assertTrue(ControllerInputRouter.getPhysicalMask() != 0)
+            holds.clear()
+
+            inReleaseCallback = true
+            m.releaseAllInputs()
+            inReleaseCallback = false
+
+            assertEquals(0, m.getCurrentMask())
+            assertEquals(0, m.touchMask)
+            assertEquals(0, ControllerInputRouter.getPhysicalMask())
+            assertEquals(
+                listOf(InputManager.Trigger.L2 to false, InputManager.Trigger.R2 to false),
+                holds
+            )
+            assertEquals("release must not synthesize presses", 2, shortcuts.size)
+
+            // Stale releases after the reset are no-ops; nothing re-fires or re-holds.
+            holds.clear()
+            m.onKeyUp(KeyEvent.KEYCODE_BUTTON_R2)
+            m.onKeyUp(KeyEvent.KEYCODE_BUTTON_R1)
+            m.onTriggerAxes(0f, 0f)
+            assertTrue(holds.isEmpty())
+            assertEquals(0, m.getCurrentMask())
+
+            // A second release with nothing held fires no callbacks and stays at 0.
+            m.releaseAllInputs()
+            assertTrue(holds.isEmpty())
+            assertEquals(0, ControllerInputRouter.getPhysicalMask())
+
+            // Fresh input works normally afterwards.
+            m.onKeyDown(KeyEvent.KEYCODE_BUTTON_START)
+            assertEquals(InputManager.BTN_START, m.getCurrentMask())
+        } finally {
+            ControllerInputRouter.reset()
+        }
+    }
+
+    @Test
+    fun keyRepeatsAfterReleaseAreConsumedWithoutRepressing() {
+        val shortcuts = mutableListOf<InputManager.Trigger>()
+        val holds = mutableListOf<Pair<InputManager.Trigger, Boolean>>()
+        val chords = mutableListOf<String>()
+        val m = manager(shortcuts).apply {
+            onTriggerHold = { tr, held -> holds += tr to held }
+            onChord = { chords += it.id }
+        }
+        try {
+            m.onKeyDown(KeyEvent.KEYCODE_BUTTON_A)
+            m.onKeyDown(KeyEvent.KEYCODE_BUTTON_SELECT)
+            m.onKeyDown(KeyEvent.KEYCODE_BUTTON_L2)
+            m.releaseAllInputs()
+            shortcuts.clear(); holds.clear(); chords.clear()
+
+            for (key in intArrayOf(
+                KeyEvent.KEYCODE_BUTTON_A,
+                KeyEvent.KEYCODE_BUTTON_B,
+                KeyEvent.KEYCODE_DPAD_LEFT,
+                KeyEvent.KEYCODE_BUTTON_SELECT,
+                KeyEvent.KEYCODE_BUTTON_R1,
+                KeyEvent.KEYCODE_BUTTON_L2,
+                KeyEvent.KEYCODE_BUTTON_R2
+            )) {
+                assertTrue("repeat of $key consumed", m.onKeyDown(key, repeatCount = 1))
+            }
+            assertEquals(0, m.getCurrentMask())
+            assertEquals(0, ControllerInputRouter.getPhysicalMask())
+            assertTrue(chords.isEmpty())
+            assertTrue(shortcuts.isEmpty())
+            assertFalse(holds.any { it.second })
+        } finally {
+            ControllerInputRouter.reset()
+        }
+    }
+
+    @Test
+    fun genericMotionAcceptsOnlyJoystickOrGamepadMoves() {
+        val move = MotionEvent.ACTION_MOVE
+        assertTrue(InputManager.isGamepadMotion(move, InputDevice.SOURCE_JOYSTICK))
+        assertTrue(InputManager.isGamepadMotion(move, InputDevice.SOURCE_GAMEPAD))
+        assertTrue(InputManager.isGamepadMotion(move, InputDevice.SOURCE_JOYSTICK or InputDevice.SOURCE_GAMEPAD))
+
+        // Pointer and button-class sources share class bits with joystick/gamepad but are not them.
+        for (source in intArrayOf(
+            InputDevice.SOURCE_MOUSE,
+            InputDevice.SOURCE_STYLUS,
+            InputDevice.SOURCE_TOUCHSCREEN,
+            InputDevice.SOURCE_TOUCHPAD,
+            InputDevice.SOURCE_KEYBOARD,
+            InputDevice.SOURCE_DPAD,
+            0
+        )) {
+            assertFalse("source 0x${source.toString(16)}", InputManager.isGamepadMotion(move, source))
+        }
+
+        for (action in intArrayOf(
+            MotionEvent.ACTION_DOWN,
+            MotionEvent.ACTION_UP,
+            MotionEvent.ACTION_HOVER_MOVE,
+            MotionEvent.ACTION_SCROLL
+        )) {
+            assertFalse("action $action", InputManager.isGamepadMotion(action, InputDevice.SOURCE_JOYSTICK))
+            assertFalse("action $action", InputManager.isGamepadMotion(action, InputDevice.SOURCE_GAMEPAD))
+        }
+
+        assertTrue(InputManager.isExactSource(InputDevice.SOURCE_GAMEPAD, InputDevice.SOURCE_GAMEPAD))
+        assertFalse(InputManager.isExactSource(InputDevice.SOURCE_KEYBOARD, InputDevice.SOURCE_GAMEPAD))
+        assertFalse(InputManager.isExactSource(InputDevice.SOURCE_GAMEPAD, 0))
     }
 
     @Test

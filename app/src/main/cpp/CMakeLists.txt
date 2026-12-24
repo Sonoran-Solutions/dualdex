@@ -40,6 +40,8 @@ add_library(
     "${NATIVE_ROOT}/src/pokemon_text.c"
     "${NATIVE_ROOT}/src/gba_memory_map.c"
     "${NATIVE_ROOT}/src/libretro_host.c"
+    "${NATIVE_ROOT}/src/libretro_core_options.c"
+    "${NATIVE_ROOT}/src/libretro_rtc.c"
     "${NATIVE_ROOT}/src/ra_bridge.c"
     "${NATIVE_ROOT}/src/js_calc_engine.c"
     "${NATIVE_ROOT}/quickjs/quickjs.c"

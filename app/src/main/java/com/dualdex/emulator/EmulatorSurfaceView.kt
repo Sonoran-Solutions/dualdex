@@ -5,7 +5,6 @@ import android.opengl.GLES20
 import android.opengl.GLSurfaceView
 import android.util.AttributeSet
 import android.util.Log
-import android.view.KeyEvent
 import android.view.SurfaceHolder
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -236,20 +235,23 @@ internal class EmulationLoopController(
 
 class EmulatorSurfaceView @JvmOverloads constructor(
     context: Context,
-    attrs: AttributeSet? = null
+    attrs: AttributeSet? = null,
+    /** Injected so held-input state can outlive this view when its activity is recreated. */
+    private val inputManager: InputManager = InputManager()
 ) : GLSurfaceView(context, attrs), GLSurfaceView.Renderer {
 
     private companion object {
         const val TAG = "DualDexEmu"
     }
 
-    private val inputManager = InputManager()
-
     fun setShortcutHandler(handler: ((InputManager.Trigger) -> Unit)?) { inputManager.onShortcut = handler }
     fun setTriggerHoldHandler(handler: ((InputManager.Trigger, Boolean) -> Unit)?) { inputManager.onTriggerHold = handler }
     fun setChordHandler(handler: ((ChordMatcher.Chord) -> Unit)?) { inputManager.onChord = handler }
     fun setRewindChordEnabled(enabled: Boolean) { inputManager.rewindChordEnabled = enabled }
     fun resetTriggerHolds() { inputManager.resetTriggers() }
+
+    /** Releases buttons, chords, touch overlay, and trigger holds (pause, focus loss, unload). */
+    fun releaseAllInputs() { inputManager.releaseAllInputs() }
     fun setSwapAB(swap: Boolean) { inputManager.swapAB = swap }
     fun setTouchMask(mask: Int) { inputManager.touchMask = mask }
 
@@ -269,6 +271,15 @@ class EmulatorSurfaceView @JvmOverloads constructor(
     @Volatile var smartFastForward: SmartFastForward? = null
     /** Optional callback fired when effective frame speed changes (used by pitch-steady FF audio). */
     @Volatile var onEffectiveSpeedChanged: ((Float) -> Unit)? = null
+
+    /** Written on the GL thread only when the core's frame geometry changes. */
+    private val geometryTracker = CoreVideoGeometryTracker()
+
+    /** Geometry of the most recent core frame; [CoreVideoGeometry.GBA_DEFAULT] before the first one. */
+    val currentVideoGeometry: CoreVideoGeometry get() = geometryTracker.current
+
+    /** Invoked on the main thread when [currentVideoGeometry] changes (never per frame). */
+    @Volatile var onVideoGeometryChanged: ((CoreVideoGeometry) -> Unit)? = null
 
     @Volatile
     private var currentFilter: ShaderFilter = ShaderFilter.NEAREST
@@ -393,11 +404,6 @@ class EmulatorSurfaceView @JvmOverloads constructor(
         super.onPause()
     }
 
-    override fun onResume() {
-        super.onResume()
-        startEmulation()
-    }
-
     init {
         setEGLContextClientVersion(2)
         setRenderer(this)
@@ -465,17 +471,17 @@ class EmulatorSurfaceView @JvmOverloads constructor(
                  1.0f,  1.0f
             )
         } else {
-            // Authentic 3:2 GBA aspect ratio (240x160 = 1.5)
-            val gbaAspect = 1.5f
+            // The core's display aspect (3:2 for GBA) letterboxed inside the surface
+            val videoAspect = geometryTracker.current.displayAspect
             val screenAspect = if (surfaceHeight > 0) surfaceWidth.toFloat() / surfaceHeight.toFloat() else (16f / 9f)
             val scaleX: Float
             val scaleY: Float
-            if (screenAspect > gbaAspect) {
-                scaleX = gbaAspect / screenAspect
+            if (screenAspect > videoAspect) {
+                scaleX = videoAspect / screenAspect
                 scaleY = 1.0f
             } else {
                 scaleX = 1.0f
-                scaleY = screenAspect / gbaAspect
+                scaleY = screenAspect / videoAspect
             }
             floatArrayOf(
                 -scaleX, -scaleY,
@@ -551,6 +557,12 @@ class EmulatorSurfaceView @JvmOverloads constructor(
             val height = frameMetadata[1]
             val pixelFormat = frameMetadata[3] // 2 = RGB565, 1 = XRGB8888
 
+            val previousAspect = geometryTracker.current.displayAspect
+            geometryTracker.update(width, height)?.let { changed ->
+                if (changed.displayAspect != previousAspect) updateVertices()
+                post { onVideoGeometryChanged?.invoke(changed) }
+            }
+
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textureId)
             pixelBuffer.position(0)
 
@@ -603,21 +615,6 @@ class EmulatorSurfaceView @JvmOverloads constructor(
 
         GLES20.glDisableVertexAttribArray(posHandle)
         GLES20.glDisableVertexAttribArray(texCoordHandle)
-    }
-
-    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
-        if (inputManager.onKeyDown(keyCode, event?.repeatCount ?: 0)) return true
-        return super.onKeyDown(keyCode, event)
-    }
-
-    override fun onKeyUp(keyCode: Int, event: KeyEvent?): Boolean {
-        if (inputManager.onKeyUp(keyCode)) return true
-        return super.onKeyUp(keyCode, event)
-    }
-
-    override fun onGenericMotionEvent(event: android.view.MotionEvent): Boolean {
-        if (inputManager.onGenericMotionEvent(event)) return true
-        return super.onGenericMotionEvent(event)
     }
 
     private fun loadShader(type: Int, shaderCode: String): Int {

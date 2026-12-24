@@ -99,6 +99,8 @@ internal class RewindPreferenceSynchronizer(
         }
     }
 
+    internal fun retainsReaderForTest(): Boolean = synchronized(stateLock) { latestReader != null }
+
     internal suspend fun awaitIdleForTest() {
         while (true) {
             val job = synchronized(stateLock) {
@@ -119,6 +121,8 @@ internal class RewindPreferenceSynchronizer(
                     if (!dirty) {
                         workerRunning = false
                         exitedNormally = true
+                        // Converged: drop the caller's lambda so it cannot pin a view or activity.
+                        latestReader = null
                         return
                     }
                     dirty = false
@@ -193,6 +197,9 @@ internal class RewindPreferenceSynchronizer(
             if (!exitedNormally) {
                 synchronized(stateLock) {
                     workerRunning = false
+                    // Cancelled (even mid-backoff with a pending request): nothing runs the reader
+                    // again until a new request supplies a fresh one, so never pin this one.
+                    latestReader = null
                 }
             }
         }
@@ -2221,6 +2228,17 @@ class CompanionViewModel(
         pollingJob = null
         generationWatcherJob?.cancel()
         generationWatcherJob = null
+    }
+
+    /**
+     * Ends this view model for good: stops polling, cancels every coroutine it launched on its
+     * scope (rewind sync, snapshot refreshes, watchers), and drops the activity-bound emulation callbacks.
+     */
+    fun close() {
+        stopPolling()
+        scope.cancel()
+        pauseEmulation = {}
+        resumeEmulation = {}
     }
 
     internal val rewindPreferenceSynchronizer = RewindPreferenceSynchronizer(

@@ -5,7 +5,8 @@
 # One command vocabulary shared by humans, Antigravity, agents, and GitHub
 # Actions. Run from the repo root:
 #
-#   ./ci.sh test     # native reader + memory fixture replay + ROM-evidence tooling +
+#   ./ci.sh test     # native reader + native memory safety + memory fixture replay +
+#                    # ROM-evidence tooling +
 #                    # H&S tracker selftests +
 #                    # QuickJS calculator suite + H&S differential damage oracle
 #                    # (committed corpus, ROM-free) + data-pack generator tests
@@ -144,6 +145,31 @@ native_test() {
     native/tests/test_gb_gbc_readers.c \
     -o native/build/test_gb_gbc_readers
   ./native/build/test_gb_gbc_readers
+  echo "== libretro core options + MBC3 RTC save tests (ROM-free) =="
+  "$cc" -O2 -std=c11 -Wall -Wextra -Werror \
+    -I native/include \
+    native/src/libretro_core_options.c \
+    native/src/libretro_rtc.c \
+    native/tests/test_core_options_rtc.c \
+    -o native/build/test_core_options_rtc
+  ./native/build/test_core_options_rtc
+  # Descriptor offset math, fail-closed memory-map capture, system/core-gated EWRAM sizing and
+  # video frame bounds. Links the real libretro_host.c but never dlopens a core or loads a ROM.
+  # _POSIX_C_SOURCE exposes fileno/fsync, which libretro_host.c uses, under strict -std=c11.
+  echo "== native memory safety tests (ROM-free, core-free) =="
+  "$cc" -O2 -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror \
+    -I native/include \
+    native/src/gba_memory_map.c \
+    native/src/libretro_core_options.c \
+    native/src/libretro_rtc.c \
+    native/src/libretro_host.c \
+    native/src/pokemon_reader.c \
+    native/src/rowe_raw_decoder.c \
+    native/src/pokemon_text.c \
+    native/tests/test_native_memory_safety.c \
+    -ldl -lpthread \
+    -o native/build/test_native_memory_safety
+  ./native/build/test_native_memory_safety
   echo "== RetroAchievements native bridge tests (rcheevos, ROM-free) =="
   mkdir -p native/build/ra_objs
   (
@@ -193,6 +219,8 @@ tracker_selftest() {
     native/src/pokemon_text.c \
     native/src/gba_memory_map.c \
     native/src/libretro_host.c \
+    native/src/libretro_core_options.c \
+    native/src/libretro_rtc.c \
     -ldl -lpthread \
     -o native/build/runtime_battle_probe_selftest
   ./native/build/runtime_battle_probe_selftest --selftest
@@ -361,6 +389,27 @@ calc_test() {
     -lm -ldl -lpthread \
     -o native/build/test_js_calc
   ./native/build/test_js_calc
+
+  # Gen 1-2 cartridge Stat Exp goldens (gen12_calc_bundle.js) and the multi-ruleset
+  # engine API, against the same engine, QuickJS sources and defines.
+  echo "== QuickJS Gen 1-2 calculator + multi-ruleset suite (host) =="
+  "$cc" -O2 -std=c11 -Wall -Wextra \
+    -D_GNU_SOURCE \
+    -DCONFIG_VERSION='"2024-01-13"' \
+    -DCONFIG_BIGNUM \
+    -fno-strict-aliasing \
+    -I native/include \
+    -I native/quickjs \
+    native/quickjs/quickjs.c \
+    native/quickjs/libregexp.c \
+    native/quickjs/libunicode.c \
+    native/quickjs/dtoa.c \
+    native/src/js_calc_engine.c \
+    native/tests/test_js_calc_gen12.c \
+    -lm -ldl -lpthread \
+    -o native/build/test_js_calc_gen12
+  ./native/build/test_js_calc_gen12
+  node tools/calc-bundler/test_gen12_calc.js
 }
 
 # H&S 2.0.5 differential damage oracle (issue #90). ROM-free and upstream-free: the committed golden

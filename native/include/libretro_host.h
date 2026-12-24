@@ -8,6 +8,7 @@
 #include "gba_memory_map.h"
 
 struct RaBridge;
+struct retro_memory_map;
 
 #ifdef __cplusplus
 extern "C" {
@@ -44,6 +45,72 @@ typedef struct {
     double sample_rate;
 } EmulatorCoreStatus;
 
+// ---------------------------------------------------------------------------
+// System / core identity and memory capabilities
+//
+// Every GBA-specific memory path (EWRAM pointer, GBA address reads, the 256 KiB mGBA EWRAM size
+// workaround) is gated on these so a GB/GBC/NDS/unknown session fails closed instead of
+// reading a non-GBA RAM block with GBA offsets.
+// ---------------------------------------------------------------------------
+
+typedef enum {
+    DUALDEX_SYSTEM_UNKNOWN = 0,
+    DUALDEX_SYSTEM_GBA = 1,
+    DUALDEX_SYSTEM_GB = 2,
+    DUALDEX_SYSTEM_GBC = 3,
+    DUALDEX_SYSTEM_NDS = 4
+} DualDexSystemId;
+
+typedef enum {
+    DUALDEX_CORE_UNKNOWN = 0,
+    DUALDEX_CORE_MGBA = 1,
+    DUALDEX_CORE_OTHER = 2
+} DualDexCoreId;
+
+/** GBA EWRAM size mGBA really backs RETRO_MEMORY_SYSTEM_RAM with in GBA mode. */
+#define DUALDEX_MGBA_GBA_EWRAM_BYTES 0x40000u
+
+typedef struct {
+    DualDexSystemId system_id;
+    DualDexCoreId   core_id;
+    bool   supports_gba_ewram_direct;  // RETRO_MEMORY_SYSTEM_RAM is GBA EWRAM
+    bool   supports_gba_address_map;   // libretro_host_read_gba_address() is meaningful
+    bool   supports_gb_wram_banks;     // GB/GBC banked WRAM semantics apply
+    size_t expected_system_ram_bytes;  // 0x40000 GBA, 0x2000 GB, 0x8000 GBC, 0x400000 NDS, 0 unknown
+    bool   apply_mgba_gba_ewram_size_workaround; // only GBA + mGBA
+} DualDexMemoryCapabilities;
+
+/** System from a ROM path's extension (.gba/.gb/.gbc/.nds, case-insensitive); UNKNOWN otherwise. */
+DualDexSystemId libretro_host_detect_system_from_path(const char* rom_file_path);
+
+/** MGBA when the name/path contains "mgba" (case-insensitive), OTHER for any other name, UNKNOWN for NULL/empty. */
+DualDexCoreId libretro_host_detect_core_from_name(const char* core_name_or_path);
+
+/** System of the loaded ROM (UNKNOWN when nothing is loaded). */
+DualDexSystemId libretro_host_get_active_system(void);
+
+/** Override the active system (explicit callers and host tests). */
+void libretro_host_set_active_system(DualDexSystemId system_id);
+
+/** Core detected by libretro_host_init() (UNKNOWN when no core is loaded). */
+DualDexCoreId libretro_host_get_active_core(void);
+
+/** Override the active core (host tests). */
+void libretro_host_set_active_core(DualDexCoreId core_id);
+
+DualDexMemoryCapabilities libretro_host_get_memory_capabilities_for(DualDexSystemId system_id, DualDexCoreId core_id);
+DualDexMemoryCapabilities libretro_host_get_memory_capabilities(void);
+
+/**
+ * Size of the EWRAM block that may be dereferenced through @p raw_ptr.
+ *
+ * Returns 0 (refuse) unless @p system_id is GBA and @p raw_ptr is non-NULL. The 0x40000 floor
+ * that works around mGBA reporting the GB WRAM size for RETRO_MEMORY_SYSTEM_RAM is applied only
+ * for GBA + mGBA; any other GBA core's @p reported_size is returned unchanged.
+ */
+size_t libretro_host_effective_ewram_size(DualDexSystemId system_id, DualDexCoreId core_id,
+                                          const void* raw_ptr, size_t reported_size);
+
 /**
  * Initialize the Libretro host and load the core from shared library path (e.g. mgba_libretro.so).
  */
@@ -75,6 +142,33 @@ bool libretro_host_is_ra_hardcore_protected(void);
  * Get pointer to the most recent video frame buffer.
  */
 bool libretro_host_get_video_frame(EmulatorVideoFrame* out_frame);
+
+/** Byte capacity of the host framebuffer that core frames are copied into (512 x 512 x 4). */
+#define DUALDEX_VIDEO_FRAME_CAPACITY_BYTES (512u * 512u * 4u)
+
+/**
+ * Overflow-safe geometry check for a frame of @p width x @p height in @p pixel_format
+ * (0 = 0RGB1555, 1 = XRGB8888, 2 = RGB565) whose source rows are @p pitch bytes apart, packed
+ * into @p buffer_capacity bytes.
+ *
+ * Rejects zero dimensions, unknown formats, `pitch < width * bpp`, and any packed size
+ * (`width * bpp * height`) that overflows or exceeds @p buffer_capacity. On success stores the
+ * packed row size and total size; on failure stores 0 to both (when non-NULL).
+ */
+bool libretro_host_validate_video_frame(unsigned int width, unsigned int height, size_t pitch,
+                                        int pixel_format, size_t buffer_capacity,
+                                        size_t* out_row_bytes, size_t* out_total_bytes);
+
+/**
+ * Copy one core frame into the host framebuffer and publish its metadata (what the libretro
+ * video callback does). A frame that fails libretro_host_validate_video_frame() against
+ * DUALDEX_VIDEO_FRAME_CAPACITY_BYTES is rejected whole: nothing is copied and the previously
+ * published frame and metadata stay intact. A NULL @p data (libretro frame dupe) is a no-op.
+ *
+ * @return true only when the frame was copied and published.
+ */
+bool libretro_host_ingest_video_frame(const void* data, unsigned int width, unsigned int height,
+                                      size_t pitch, int pixel_format);
 
 /**
  * Retrieve pending 16-bit PCM audio samples from the core audio buffer.
@@ -110,6 +204,7 @@ typedef struct {
     uint32_t offset;      // descriptor offset added after translation
     uint64_t flags;       // RETRO_MEMDESC_* flags
     bool     present;     // false for an unused slot
+    DualDexAddressSpaceKind address_space; // inferred semantics of the guest window
 } DualDexGbaMemoryRegion;
 
 /**
@@ -121,9 +216,37 @@ typedef struct {
  * region, that runs past the end of one, or that arrives before any map was captured fails
  * closed with false and leaves @p out untouched.
  *
+ * Fails closed while a non-GBA game is loaded (see libretro_host_get_active_system()).
+ *
  * @return true only when the whole request was satisfied from a single mapped region.
  */
 bool libretro_host_read_gba_address(uint32_t address, void* out, size_t length);
+
+/**
+ * Classify one published descriptor for @p system_id from its geometry. GBA regions are FIXED;
+ * GB/GBC banked windows are SWITCHED_WINDOW unless a non-zero backing offset (or an address
+ * beyond the 16-bit bus) pins a specific PHYSICAL_BANK; NDS/unknown stay UNKNOWN.
+ */
+DualDexAddressSpaceKind libretro_host_infer_address_space(DualDexSystemId system_id, uint64_t start,
+                                                          uint64_t offset);
+
+/**
+ * Copy a core-published memory map into @p out (cleared first), tagging each region for
+ * @p system_id. Unmappable descriptors (NULL ptr or zero len) are skipped as the libretro spec
+ * allows. A mappable descriptor that cannot be stored (more than DUALDEX_GBA_REGION_CAPACITY
+ * mappable descriptors, or start/len/offset beyond 32 bits) fails closed: @p out is left empty
+ * and false is returned, so a partial map is never produced. A NULL @p mmap yields an empty
+ * table and false.
+ */
+bool libretro_host_capture_memory_map_table(const struct retro_memory_map* mmap,
+                                            DualDexSystemId system_id,
+                                            DualDexGbaRegionTable* out);
+
+/**
+ * Capture @p mmap for the active system and publish it as the host's region table (what
+ * RETRO_ENVIRONMENT_SET_MEMORY_MAPS does). On failure the published table is cleared.
+ */
+bool libretro_host_capture_memory_map(const struct retro_memory_map* mmap);
 
 /**
  * Number of memory-map regions currently captured (0 when no ROM is loaded or the core
@@ -171,12 +294,16 @@ bool libretro_host_serialize_state_bytes(uint8_t* out_buf, size_t capacity, size
 bool libretro_host_unserialize_state_bytes(const uint8_t* data, size_t size);
 
 /**
- * Load cartridge battery save RAM (SRAM / Flash 128KB) from a .sav file.
+ * Load cartridge battery save RAM (SRAM / Flash 128KB) plus any RETRO_MEMORY_RTC footer from a
+ * .sav file (pure SRAM, SRAM+44B or SRAM+48B RTC). Must run before the first frame: mGBA parses
+ * SRAM and RTC on its first retro_run. Unrecognized sizes fail closed and are backed up to
+ * "<save_path>.bak[.N]"; live buffers and the original file are left untouched.
  */
 bool libretro_host_load_save_ram(const char* save_path);
 
 /**
- * Flush cartridge battery save RAM to a .sav file on disk.
+ * Atomically flush cartridge battery save RAM (+ RTC block when the core exposes one) to a .sav
+ * file via temp file + fsync + rename. An existing unrecognized file is backed up first.
  */
 bool libretro_host_flush_save_ram(const char* save_path);
 
@@ -207,6 +334,9 @@ double libretro_host_get_sample_rate(void);
 
 /**
  * Thread-safe copy of the most recent video frame buffer and metadata into dst.
+ *
+ * Fails closed (false, nothing copied, outputs untouched) when no frame is published or the
+ * full frame (`pitch * height`) does not fit in @p dst_capacity; frames are never truncated.
  */
 bool libretro_host_copy_video_frame(void* dst, size_t dst_capacity, unsigned int* out_w, unsigned int* out_h, size_t* out_pitch, int* out_fmt);
 
@@ -237,7 +367,26 @@ void libretro_host_cheat_reset(void);
 void libretro_host_cheat_set(unsigned index, bool enabled, const char* code);
 
 /**
- * Unload ROM and core.
+ * Set a frontend core-option override (e.g. "mgba_gb_model" = "Game Boy Color"). Overrides take
+ * precedence over core defaults, survive core re-registration, and raise GET_VARIABLE_UPDATE.
+ * Set before libretro_host_load_rom for options the core only reads at load time.
+ */
+bool libretro_host_set_core_option(const char* key, const char* value);
+
+/** Directory reported for RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY (NULL/"" = unset, query fails). */
+bool libretro_host_set_system_directory(const char* dir_path);
+
+/** Directory reported for RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY (NULL/"" = unset, query fails). */
+bool libretro_host_set_save_directory(const char* dir_path);
+
+/**
+ * Apply mGBA GB/GBC defaults: mgba_sgb_borders = "OFF" and mgba_gb_model = gb_model_value
+ * (NULL/"" = "Autodetect"). See LIBRETRO_MGBA_GB_MODEL_* in libretro_core_options.h.
+ */
+void libretro_host_apply_gb_default_options(const char* gb_model_value);
+
+/**
+ * Unload ROM and core. Also resets core options and directories to their defaults.
  */
 void libretro_host_cleanup(void);
 

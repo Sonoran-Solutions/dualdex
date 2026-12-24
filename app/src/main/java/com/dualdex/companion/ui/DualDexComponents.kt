@@ -95,6 +95,8 @@ object DualDexComponents {
     internal fun presentationDialogWindowType(displayId: Int?): Int? =
         if (displayId != null && displayId != android.view.Display.DEFAULT_DISPLAY) TYPE_PRESENTATION else null
 
+    internal var onDialogVisibilityChanged: ((android.app.AlertDialog, Boolean) -> Unit)? = null
+
     fun showDialog(
         builder: android.app.AlertDialog.Builder,
         owner: View? = null,
@@ -115,7 +117,10 @@ object DualDexComponents {
                 }
             }.also(host::addOnAttachStateChangeListener)
         }
+        // Pair dismissal with the original activity even across recreation.
+        val observer = onDialogVisibilityChanged
         dialog.setOnDismissListener {
+            observer?.invoke(dialog, false)
             if (detachListener != null) owner?.removeOnAttachStateChangeListener(detachListener)
             onDismiss()
         }
@@ -125,6 +130,7 @@ object DualDexComponents {
             if (detachListener != null) owner?.removeOnAttachStateChangeListener(detachListener)
             throw failure
         }
+        observer?.invoke(dialog, true)
         return dialog
     }
 

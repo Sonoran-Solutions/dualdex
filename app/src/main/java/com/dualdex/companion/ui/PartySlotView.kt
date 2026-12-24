@@ -462,6 +462,29 @@ class PartySlotGrid(context: Context, onSlotClicked: (Int) -> Unit) : ScrollView
     private var spec = PartySlotModel.chooseGrid(0, 0, gap, minScale)
     var maxHeightFraction = 0.55f
 
+    /** Host content height used when this grid is measured without a height bound; 0 = unknown. */
+    private var viewportHeightBudgetField: Int = 0
+    var viewportHeightBudgetPx: Int
+        get() = viewportHeightBudgetField
+        set(value) {
+            if (viewportHeightBudgetField != value) {
+                viewportHeightBudgetField = value
+                requestLayout()
+            }
+        }
+
+    /**
+     * Measure-pass variant used by the host's `onMeasure`: marks this grid and its parent for
+     * re-measure via [forceLayout] instead of posting a mid-measure [requestLayout].
+     */
+    internal fun setViewportHeightBudgetFromMeasure(value: Int) {
+        if (viewportHeightBudgetField != value) {
+            viewportHeightBudgetField = value
+            forceLayout()
+            (parent as? View)?.forceLayout()
+        }
+    }
+
     val slots: List<PartySlotView> = List(PartySlotModel.SLOT_COUNT) { i ->
         PartySlotView(context).apply {
             setIndex(i)
@@ -498,12 +521,13 @@ class PartySlotGrid(context: Context, onSlotClicked: (Int) -> Unit) : ScrollView
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val width = MeasureSpec.getSize(widthMeasureSpec)
-        val offered = MeasureSpec.getSize(heightMeasureSpec)
-        val budget = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED || offered == 0) {
-            resources.displayMetrics.heightPixels / 2
-        } else {
-            (offered * maxHeightFraction).toInt()
-        }
+        val budget = PartySlotModel.resolveHeightBudget(
+            offeredHeightPx = MeasureSpec.getSize(heightMeasureSpec),
+            isUnspecified = MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED,
+            maxHeightFraction = maxHeightFraction,
+            viewportHeightBudgetPx = viewportHeightBudgetPx,
+            fallbackDisplayHeightPx = resources.displayMetrics.heightPixels
+        )
         spec = PartySlotModel.chooseGrid(width, budget, gap, minScale)
         val natural = spec.totalHeight(gap)
         slotLayout.measure(

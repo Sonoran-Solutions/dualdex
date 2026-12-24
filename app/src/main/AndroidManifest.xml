@@ -24,8 +24,8 @@
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTask"
-            android:configChanges="orientation|keyboardHidden|screenSize|screenLayout|smallestScreenSize"
-            android:screenOrientation="landscape">
+            android:configChanges="orientation|keyboardHidden|screenSize|screenLayout|smallestScreenSize|density|keyboard|navigation|uiMode"
+            android:resizeableActivity="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -41,8 +41,8 @@
             android:launchMode="singleTask"
             android:excludeFromRecents="true"
             android:theme="@style/Theme.DualDex.Translucent"
-            android:configChanges="orientation|keyboardHidden|screenSize|screenLayout|smallestScreenSize"
-            android:screenOrientation="landscape" />
+            android:configChanges="orientation|keyboardHidden|screenSize|screenLayout|smallestScreenSize|density|keyboard|navigation|uiMode"
+            android:resizeableActivity="true" />
 
         <provider
             android:name=".library.UpdateFileProvider"

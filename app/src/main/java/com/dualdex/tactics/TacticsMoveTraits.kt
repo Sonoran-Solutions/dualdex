@@ -143,6 +143,16 @@ internal object TacticsMoveTraits {
 
     fun isNonLethal(name: String): Boolean = key(name) in NON_LETHAL
 
+    /**
+     * Longest KO, in turns, that [move] can deliver alone with [pp] uses left. 0 means it never takes
+     * the last HP or cannot be used. Every hit of a multi-hit move shares one use.
+     */
+    fun maxKoTurns(move: MoveInfo, pp: Int, pack: GameDataPack): Int = when {
+        pp <= 0 || isNonLethal(move.name) -> 0
+        !repeatsTotalDamage(move, pack) -> 1
+        else -> pp
+    }
+
     /** False when the hit cannot be bounded from the listed type, category, and power. */
     fun isBounded(move: MoveInfo, pack: GameDataPack): Boolean {
         val key = key(move.name)

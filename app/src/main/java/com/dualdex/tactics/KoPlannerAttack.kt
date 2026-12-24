@@ -10,14 +10,18 @@ data class KoPlannerAttack(
     val name: String,
     val rolls: List<Int>,
     /** False when a later turn would not deal this damage again; no multi-turn odds are then shown. */
-    val repeatable: Boolean = true
+    val repeatable: Boolean = true,
+    /** Turns to plan: fewer than [MultiTurnKoPlanner.MAX_TURNS] when the PP runs out first, 0 without PP. */
+    val turns: Int = MultiTurnKoPlanner.MAX_TURNS
 ) {
     /** The planner's text for this attack: its summary, then cumulative odds when they vary by turn. */
     fun describe(currentHp: Int, maxHp: Int, config: TurnResidualConfig, crit: CritModel? = null): String {
+        if (turns <= 0) return "$name: ${KoClaims.ppLeft(0)}"
         if (!repeatable) return "$name: $SINGLE_TURN_ONLY"
-        return when (val outcome = MultiTurnKoPlanner.plan(rolls, currentHp, maxHp, config, crit)) {
+        val ppLimit = if (turns < MultiTurnKoPlanner.MAX_TURNS) " · ${KoClaims.ppLeft(turns)}" else ""
+        return when (val outcome = MultiTurnKoPlanner.plan(rolls, currentHp, maxHp, config, crit, turns)) {
             is KoPlanOutcome.Planned ->
-                listOfNotNull("$name: ${outcome.plan.summary}", outcome.plan.cumulativeText).joinToString("\n")
+                listOfNotNull("$name: ${outcome.plan.summary}$ppLimit", outcome.plan.cumulativeText).joinToString("\n")
             is KoPlanOutcome.Refused -> "$name: no plan (${outcome.reason})"
         }
     }
@@ -46,16 +50,19 @@ data class KoPlannerAttack(
                 moveId = move.moveId,
                 rolls = move.damageRolls,
                 singleTurnScope = move.damageScope != null || move.repeatedStrike != null,
-                pack = pack
+                pack = pack,
+                // Unknown PP sets no limit.
+                turns = move.currentPp?.coerceIn(0, MultiTurnKoPlanner.MAX_TURNS) ?: MultiTurnKoPlanner.MAX_TURNS
             )
         }
 
         private fun create(
-            name: String, moveId: Int?, rolls: List<Int>, singleTurnScope: Boolean, pack: GameDataPack
+            name: String, moveId: Int?, rolls: List<Int>, singleTurnScope: Boolean, pack: GameDataPack,
+            turns: Int = MultiTurnKoPlanner.MAX_TURNS
         ): KoPlannerAttack? {
             val repeatable = !singleTurnScope && TacticsMoveTraits.isRepeatable(name, moveId, pack)
             if (repeatable && rolls.isEmpty()) return null
-            return KoPlannerAttack(name, rolls, repeatable)
+            return KoPlannerAttack(name, rolls, repeatable, turns)
         }
     }
 }

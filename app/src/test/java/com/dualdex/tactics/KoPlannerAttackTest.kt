@@ -166,6 +166,43 @@ class KoPlannerAttackTest {
         assertEquals("120–120 HP · 60–60% · guaranteed 2HKO", tile("Rock Slide", "guaranteed 2HKO").first)
     }
 
+    private fun rockSlideTile(pp: Int?, claim: String = "", damage: List<Int> = rockSlide) = BattlePresentationBuilder.build(
+        moveInfo = pack.getMoveByName("Rock Slide")!!, currentPp = pp, attacker = mon(68), defender = mon(143),
+        profile = RomHackProfile.DEFAULT_FIRERED, attackerStages = StatStages(), defenderStages = StatStages(),
+        calculator = BattleDamageCalculator {
+            parseCalcResponseJson(it, json("Rock Slide", damage.toString(), damage.first(), damage.last())).copy(koChanceText = claim)
+        }
+    )
+
+    @Test
+    fun `battle details drop engine KO claims the remaining PP cannot reach`() {
+        fun claim(pp: Int?, text: String) = rockSlideTile(pp, text).koChanceText
+        for (text in listOf("guaranteed 2HKO", "41.4% chance to 2HKO", "guaranteed KO in 2 turns after toxic damage")) {
+            assertEquals("No PP left", claim(0, text))
+            assertEquals("Only 1 PP left", claim(1, text))
+            assertEquals(text, claim(2, text))
+            assertEquals("unknown PP sets no limit", text, claim(null, text))
+        }
+        assertEquals("Only 2 PP left", claim(2, "guaranteed 3HKO"))
+        assertEquals("guaranteed OHKO", claim(1, "guaranteed OHKO"))
+        assertEquals("No PP left", claim(0, "guaranteed OHKO"))
+        assertEquals("", claim(0, ""))
+    }
+
+    @Test
+    fun `battle plans stop when the PP runs out`() {
+        fun plan(pp: Int?, hp: Int, damage: List<Int> = listOf(50)) =
+            KoPlannerAttack.of(rockSlideTile(pp, damage = damage), pack)!!.describe(hp, hp, TurnResidualConfig())
+        assertEquals("Rock Slide: No PP left", plan(0, 50))
+        assertEquals("Rock Slide: guaranteed OHKO · Only 1 PP left", plan(1, 50))
+        assertEquals("Rock Slide: 6.3% chance to OHKO · Only 1 PP left", plan(1, 60, rockSlide))
+        assertEquals("Rock Slide: no KO within 1 hit · Only 1 PP left", plan(1, 100))
+        assertEquals("Rock Slide: guaranteed 2HKO · Only 2 PP left\nKO by end of turn: T1 0.0% · T2 100.0%", plan(2, 100))
+        assertEquals("Rock Slide: no KO within 2 hits · Only 2 PP left", plan(2, 101))
+        val unlimited = "Rock Slide: guaranteed 2HKO\nKO by end of turn: T1 0.0% · T2 100.0% · T3 100.0% · T4 100.0%"
+        for (pp in listOf(4, 10, null)) assertEquals(unlimited, plan(pp, 100))
+    }
+
     @Test
     fun `battle tiles plan with all sixteen engine rolls`() {
         val tile = BattlePresentationBuilder.build(

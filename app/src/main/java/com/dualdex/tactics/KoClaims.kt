@@ -11,9 +11,22 @@ internal object KoClaims {
     const val LEAVES_ONE_HP = "Leaves at least 1 HP"
     const val SINGLE_TURN = "Single-turn preview only"
 
-    /** [engineText] when [name] can back it, otherwise the honest replacement. */
-    fun text(engineText: String, name: String, moveId: Int?, pack: GameDataPack, singleTurnScope: Boolean): String = when {
+    /** The engine writes `2HKO`, or `KO in 2 turns` when Toxic is involved. */
+    private val MULTI_TURN_CLAIM = Regex("""(\d+)HKO|KO in (\d+) turns""")
+
+    /** Turns the claim needs; 0 when [engineText] claims no KO. */
+    private fun claimedTurns(engineText: String): Int =
+        if ("OHKO" in engineText) 1
+        else MULTI_TURN_CLAIM.find(engineText)?.groupValues?.drop(1)?.firstNotNullOfOrNull(String::toIntOrNull) ?: 0
+
+    fun ppLeft(pp: Int): String = if (pp <= 0) "No PP left" else "Only $pp PP left"
+
+    /** [engineText] when [name] can back it, otherwise the honest replacement. A null [pp] is unknown and sets no limit. */
+    fun text(
+        engineText: String, name: String, moveId: Int?, pack: GameDataPack, singleTurnScope: Boolean, pp: Int? = null
+    ): String = when {
         TacticsMoveTraits.isNonLethal(name) -> LEAVES_ONE_HP
+        pp != null && claimedTurns(engineText) > pp -> ppLeft(pp)
         // One hit is all these moves promise, so a one-hit claim stands.
         engineText.isBlank() || "OHKO" in engineText -> engineText
         singleTurnScope || !TacticsMoveTraits.isRepeatable(name, moveId, pack) -> SINGLE_TURN

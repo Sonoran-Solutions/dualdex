@@ -267,9 +267,9 @@ object SwitchInDangerAnalyzer {
         ).playerMovesFirst == true
         if (!faster || foe.currentHp <= 0) return null
         return mon.moves.indices.mapNotNull { i ->
-            if ((mon.pp.getOrNull(i) ?: 0) <= 0) return@mapNotNull null
             val move = mon.moves[i].takeIf { it > 0 }?.let(rules::move) ?: return@mapNotNull null
-            if (move.category == MoveCategory.STATUS || TacticsMoveTraits.isNonLethal(move.name) ||
+            val koTurns = TacticsMoveTraits.maxKoTurns(move, mon.pp.getOrNull(i) ?: 0, rules.pack)
+            if (koTurns == 0 || move.category == MoveCategory.STATUS ||
                 !TacticsMoveTraits.isBounded(move, rules.pack)) return@mapNotNull null
             val multiplier = rules.chart.effectiveness(move.type, foe.types)
             // The low roll on the weaker side has to be enough: a badge is a plan the player will act on.
@@ -281,7 +281,7 @@ object SwitchInDangerAnalyzer {
             when {
                 low <= 0 -> null
                 low >= foe.currentHp -> RevengeKo(move.name, 1)
-                low * 2L >= foe.currentHp && TacticsMoveTraits.repeatsTotalDamage(move, rules.pack) -> RevengeKo(move.name, 2)
+                low * 2L >= foe.currentHp && koTurns >= 2 -> RevengeKo(move.name, 2)
                 else -> null
             }
         }.minByOrNull { it.hits }

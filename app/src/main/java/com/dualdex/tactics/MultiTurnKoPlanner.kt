@@ -136,6 +136,7 @@ sealed class KoPlanOutcome {
 /**
  * Cumulative KO probabilities. [koByTurn]`[n - 1]` is the chance the defender has fainted by the end
  * of turn `n`, residuals included; [koOnHitByTurn] excludes turn `n`'s own end-of-turn residuals.
+ * Both hold one entry per planned turn.
  */
 data class KoPlan(
     val koByTurn: List<ExactProbability>,
@@ -182,8 +183,11 @@ object MultiTurnKoPlanner {
         currentHp: Int,
         maxHp: Int,
         config: TurnResidualConfig = TurnResidualConfig(),
-        crit: CritModel? = null
+        crit: CritModel? = null,
+        /** Fewer than [MAX_TURNS] when the move runs out of PP first. */
+        turns: Int = MAX_TURNS
     ): KoPlanOutcome {
+        require(turns in 1..MAX_TURNS)
         refusalReason(rolls, currentHp, maxHp, config, crit)?.let { return KoPlanOutcome.Refused(it) }
 
         val (hits, turnDenominator) = hitWeights(rolls, crit)
@@ -198,7 +202,7 @@ object MultiTurnKoPlanner {
         // traces[n] is what had fired by the end of turn n; traces[0] is the entry step.
         val traces = arrayListOf(trace.copy())
 
-        for (turn in 1..MAX_TURNS) {
+        for (turn in 1..turns) {
             total *= turnDenominator
             fainted *= turnDenominator
 
@@ -361,7 +365,7 @@ object MultiTurnKoPlanner {
 
         val first = byTurn.indexOfFirst { !it.isImpossible }
         // With no KO in range every configured effect had its chance to matter.
-        val turnIndex = if (first >= 0) first else MAX_TURNS - 1
+        val turnIndex = if (first >= 0) first else byTurn.lastIndex
         val lastResidualsMatter = first < 0 || byTurn[turnIndex] != onHit[turnIndex]
         val residualsActed = turnIndex > 0 || lastResidualsMatter
         val trace = traces[turnIndex + 1]
@@ -395,7 +399,7 @@ object MultiTurnKoPlanner {
             else -> " after ${effects.dropLast(1).joinToString(", ")} & ${effects.last()}"
         }
 
-        if (first < 0) return "no KO within $MAX_TURNS hits$suffix"
+        if (first < 0) return "no KO within ${byTurn.size} ${if (byTurn.size == 1) "hit" else "hits"}$suffix"
         if (byTurn[first].isCertain) return "guaranteed ${koName(first + 1)}$suffix"
         val guaranteed = byTurn.indexOfFirst { it.isCertain }
         val fallback = if (guaranteed > 0) " (guaranteed ${koName(guaranteed + 1)})" else ""

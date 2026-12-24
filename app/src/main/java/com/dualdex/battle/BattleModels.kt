@@ -1096,7 +1096,8 @@ object BattlePresentationBuilder {
             damageRolls = rolls,
             koChanceText = if (damageConfidence == DamageConfidence.UNAVAILABLE) koChance else KoClaims.text(
                 koChance, resolvedMoveInfo.name, resolvedMoveInfo.id, pack,
-                singleTurnScope = damageScope != null || repeatedStrike != null
+                singleTurnScope = damageScope != null || repeatedStrike != null,
+                pp = currentPp
             ),
             damageScope = damageScope,
             isKnown = moveKnown,

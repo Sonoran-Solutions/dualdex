@@ -322,6 +322,21 @@ class SwitchInDangerAnalyzerTest {
         assertNull("speed tie", badge(120, 150))
         assertNull("paralyzed", badge(100, 150, status = 1L shl 6))
         assertNull("no PP", badge(100, 150, pp = 0))
+        assertNull("no PP", badge(100, 75, pp = 0))
+        assertEquals("one use is enough for an OHKO", 1, badge(100, 150, pp = 1))
+        assertNull("one use cannot hit twice", badge(100, 75, pp = 1))
+        assertEquals(2, badge(100, 75, pp = 2))
+    }
+
+    @Test
+    fun `every hit of a multi-hit move shares one use`() {
+        fun badge(low: Int, pp: Int) = analyze(
+            listOf(mon(VENUSAUR, moves = listOf(DOUBLE_KICK), pp = listOf(pp), speed = 120)),
+            waterFoe(SURF, speed = 100), evaluator = fixed(1 to 50, back = SwitchInHit(low, low + 20))
+        ).assessments.single().revengeKo?.hits
+        assertEquals(1, badge(150, pp = 1))
+        assertNull(badge(75, pp = 1))
+        assertEquals(2, badge(75, pp = 2))
     }
 
     // ---- Spoiler safety -----------------------------------------------------------------------

@@ -415,12 +415,14 @@ NOT_JOINED_AS_PLACES = "pal world"
 NOT_BEFORE_Y = "and da la the ver"
 
 # Regions and languages that are not places, or are too short for MIN_JOINED_WORD. Connectors join any two of them.
+# "world" and "region" are left out because "da y" and "da le" also spell "Day World" and "Dale Region".
 JOINED_LANGUAGES = """
     african american arabic asian australian brazilian british canadian cantonese castellano chinese czech da
-    danish dansk de deutsch dutch en english es espanol eu eur european fi finnish fr francais french german greek
-    hebrew hindi hungarian indian it italian italiano j ja japanese jp jpn ko korean latin mandarin mexican
-    nederlands nihongo nl no norsk norwegian pal polish polski portugues portuguese pt russian spanish sv svenska
-    swedish taiwanese thai turkish u uk us usa zh
+    danish dansk de deutsch dutch en english es espanol eu eur european fi finnish fr francais french german global
+    greek hebrew hindi hungarian indian international it italian italiano j ja japanese jp jpn ko korean latin
+    mandarin mexican multi multilang nederlands nihongo nl no norsk norwegian ntscj ntscu pal polish polski
+    portugues portuguese pt russian simplified spanish sv svenska swedish taiwanese thai traditional turkish u uk
+    us usa worldwide zh
 """
 
 # Words of titles. After "ed" they can also follow an adjective, as in "Polished Crystal".
@@ -581,7 +583,8 @@ def is_geographic_keyword(plain: str) -> bool:
                     words = [word] if word in _WHOLE_WORDS else []
                     if not words and partial and end == size and len(word) >= MIN_JOINED_CUT_WORD:
                         words = [whole for whole in _GENERIC_WORDS if whole.startswith(word)]
-                    direct = start == connector_end
+                    # A lone connector still joins across "&". An elided "l" does not: "Rubyland" has no "l & " in it.
+                    direct = start == connector_end or connector in _LONE_CONNECTORS
                     for after in words:
                         if direct and _leads(connector, after) if i == 0 else any(
                                 direct and _joins(before, connector, after)

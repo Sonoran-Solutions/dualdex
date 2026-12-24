@@ -30,7 +30,8 @@ GEOGRAPHIC_PHRASES = (
 CONNECTED_KEYWORDS = (
     "Emerald Ed. Alpha", "Pokemon Red e Blue", "Pokemon Emerald EUR y J", "Pokemon Emerald DA y FR",
     "Pokemon Green e Red", "Pokemon Green och Red", "Pokemon Emerald JP Ed. Alpha", "Pokemon Emerald US Ed. Alpha",
-    "Pokemon Emerald FR og DE",
+    "Pokemon Emerald FR og DE", "Pokemon Emerald US or Japan", "Pokemon Emerald FR og Canada", "JP or Europe",
+    "Pokemon Emerald JP or Global", "Pokemon Emerald US o Global", "Pokemon Emerald EN or Multi",
 )
 
 

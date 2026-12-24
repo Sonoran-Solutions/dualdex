@@ -81,7 +81,8 @@ class CommunityManifestValidatorTest {
         val keywords = listOf(
             "Emerald Ed. Alpha", "Pokemon Red e Blue", "Pokemon Emerald EUR y J", "Pokemon Emerald DA y FR",
             "Pokemon Green e Red", "Pokemon Green och Red", "Pokemon Emerald JP Ed. Alpha", "Pokemon Emerald US Ed. Alpha",
-            "Pokemon Emerald FR og DE",
+            "Pokemon Emerald FR og DE", "Pokemon Emerald US or Japan", "Pokemon Emerald FR og Canada", "JP or Europe",
+            "Pokemon Emerald JP or Global", "Pokemon Emerald US o Global", "Pokemon Emerald EN or Multi",
         )
         val accepted = keywords.flatMap { joinedWith(it.split(' '), "", " ", "&") }
             .filter { keywordCodes(it) != listOf("GENERIC_KEYWORD") }

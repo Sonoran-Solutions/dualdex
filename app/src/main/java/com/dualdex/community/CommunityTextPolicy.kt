@@ -336,14 +336,16 @@ internal object CommunityTextPolicy {
 
     /**
      * Regions and languages that are not places, or are too short for [MIN_JOINED_WORD]. Connectors join any
-     * two of them.
+     * two of them. "world" and "region" are left out because "da y" and "da le" also spell "Day World" and
+     * "Dale Region".
      */
     internal const val JOINED_LANGUAGES = """
-        african american arabic asian australian brazilian british canadian cantonese castellano chinese czech da
-        danish dansk de deutsch dutch en english es espanol eu eur european fi finnish fr francais french german greek
-        hebrew hindi hungarian indian it italian italiano j ja japanese jp jpn ko korean latin mandarin mexican
-        nederlands nihongo nl no norsk norwegian pal polish polski portugues portuguese pt russian spanish sv svenska
-        swedish taiwanese thai turkish u uk us usa zh
+        african american arabic asian australian brazilian british canadian cantonese castellano chinese czech da danish
+        dansk de deutsch dutch en english es espanol eu eur european fi finnish fr francais french german global greek
+        hebrew hindi hungarian indian international it italian italiano j ja japanese jp jpn ko korean latin mandarin
+        mexican multi multilang nederlands nihongo nl no norsk norwegian ntscj ntscu pal polish polski portugues
+        portuguese pt russian simplified spanish sv svenska swedish taiwanese thai traditional turkish u uk us usa
+        worldwide zh
     """
 
     /** Words of titles. After "ed" they can also follow an adjective, as in "Polished Crystal". */
@@ -512,7 +514,8 @@ internal object CommunityTextPolicy {
                         else -> continue
                     }
                     wordsBefore[end].addAll(words.filter { after ->
-                        val direct = start == connectorEnd
+                        // A lone connector still joins across "&". An elided "l" does not: "Rubyland" has no "l & " in it.
+                        val direct = start == connectorEnd || connector in loneConnectors
                         if (i == 0) direct && leads(connector, after) else wordsBefore[i].any { (before, begin) ->
                             direct && joins(before, connector, after) ||
                                 joinsCodes(before, begin, connector, spelledOut, after) &&

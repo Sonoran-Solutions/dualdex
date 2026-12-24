@@ -152,6 +152,22 @@ class HnsPostBetaWave4Test {
 
     // ------------------------------------------------------------------ registry
 
+    /** The engine refuses a move whose ID and name disagree, so its catalogue may not drift from the pack's. */
+    @Test
+    fun `the bundled move catalogue is exactly the pinned data pack's`() {
+        val bundled = JSONObject(File(root, "tools/calc-bundler/hns_move_names.json").readText())
+        val movesCount = JSONObject(File(root, "tools/hns-move-mechanics/hns_repeated_strike_contract.json").readText())
+            .getInt("movesCount")
+        for (id in 1 until movesCount) {
+            assertEquals("move $id", checkNotNull(HeartAndSoul205DataPack.getMove(id)).name, bundled.getString(id.toString()))
+        }
+        assertEquals("no extra IDs", movesCount - 1, bundled.length())
+        assertNull("the pack ends where the catalogue does", HeartAndSoul205DataPack.getMove(movesCount))
+        // The engine compares names without case, spaces or punctuation, so that form must stay unique.
+        assertEquals(movesCount - 1, (1 until movesCount)
+            .map { bundled.getString(it.toString()).lowercase().replace(Regex("[^a-z0-9]"), "") }.toSet().size)
+    }
+
     @Test
     fun `wave 4 registry is exact and unobservable or multi-hit relatives stay refused`() {
         for (id in setOf(480, 524, 745, 798))

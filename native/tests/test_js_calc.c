@@ -4429,6 +4429,7 @@ typedef struct {
     double effectiveness;
     long weather;           /* UQ4.12 weather modifier, 0 = none */
     long screen;            /* UQ4.12 final modifier, 0 = none */
+    const char* omit;       /* a neutral member removed from both battlers; JSON null is not an omission */
 } hns_wave4_case;
 
 #define W4_FIXED(DAMAGE) (-1000 - (DAMAGE)) /* sixteen equal rolls of DAMAGE */
@@ -4646,7 +4647,7 @@ static const hns_wave4_case HNS_WAVE4[] = {
     /* Species 1572 is the last pinned one, and Power Spot (249) x1.3 needs its holder listed: 60 -> 78. */
     {"w4_dragon_tail_doubles_power_spot", W4_DRAGON_TAIL, 0, "", "", W4_DOUBLES("1", W4_PACKET("0", "[15,249]", "0", "249", "15", "1572", "143")), 78, 0, 1.0, 0, 0},
     {"w4_dragon_tail_doubles_suppressed_partner", W4_DRAGON_TAIL, 0, "", "", W4_DOUBLES("1", W4_PACKET("0", "[0,15]", "0", "0", "15", "68", "143")), 60, 0, 1.0, 0, 0},
-    /* An ordinary hit with any listed ability outside the engine-read five claims the complete list. */
+    /* An ordinary hit lists every living battler too. */
 #define W4_TACKLE_DOUBLES(PACKET) \
     W4_ORDINARY_TACKLE, 0, "", "", W4_DOUBLES("1", PACKET)
 #define W4_ORDINARY_TACKLE "\"name\":\"Tackle\",\"hnsMoveId\":33,\"hnsMoveEffect\":\"EFFECT_HIT\",\"hnsFixedSingleHit\":true," \
@@ -4683,6 +4684,13 @@ static const hns_wave4_case HNS_WAVE4[] = {
     {"w4_storm_throw_shield_denied", W4_STORM_THROW, 1, W4_BREAKER, W4_ARMOR W4_HELD("758", "HOLD_EFFECT_ABILITY_SHIELD"), "", -1, 1, 1.0, 0, 0},
     {"w4_storm_throw_shield_suppressed", W4_STORM_THROW, 1, W4_BREAKER, W4_ARMOR W4_SUPPRESSED("758") "\"hnsEmbargo\":true,", "", 60, 1, 1.0, 0, 0},
     {"w4_tackle_shield_no_item", W4_ORDINARY_TACKLE, 0, W4_BREAKER, W4_ARMOR W4_FORGED_SHIELD, "", -1, 0, 1.0, 0, 0},
+    /* Magic Room or Embargo denies the flag even when an ordinary hit omits the raw item. Fur Coat
+     * (169) doubles Defense, so Mold Breaker's 40 BP hit and a shielded one differ. */
+#define W4_FUR_COAT W4_ABILITY("169", "Fur Coat")
+#define W4_NO_RAW_ITEM "\"hnsRawItemId\":0,"
+    {"w4_tackle_fur_coat_no_raw_item", W4_ORDINARY_TACKLE, 0, W4_BREAKER, W4_FUR_COAT, "", 40, 0, 1.0, 0, 0, W4_NO_RAW_ITEM},
+    {"w4_tackle_fur_coat_shield_magic_room", W4_ORDINARY_TACKLE, 0, W4_BREAKER, W4_FUR_COAT W4_FORGED_SHIELD, W4_MAGIC_ROOM, -1, 0, 1.0, 0, 0, W4_NO_RAW_ITEM},
+    {"w4_tackle_fur_coat_shield_embargo", W4_ORDINARY_TACKLE, 0, W4_BREAKER, W4_FUR_COAT W4_FORGED_SHIELD "\"hnsEmbargo\":true,", "", -1, 0, 1.0, 0, 0, W4_NO_RAW_ITEM},
     /* The Klutz name and its numeric ID must agree in both directions. */
     {"w4_fling_klutz_name_other_id", W4_FLING, 0, W4_ABILITY("15", "Klutz") W4_HELD("484", "HOLD_EFFECT_IRON_BALL"), "", "", -1, 0, 1.0, 0, 0},
     {"w4_fling_klutz_id_other_name", W4_FLING, 0, W4_ABILITY("103", "Insomnia") W4_HELD("484", "HOLD_EFFECT_IRON_BALL"), "", "", -1, 0, 1.0, 0, 0},
@@ -4701,6 +4709,11 @@ static const hns_wave4_case HNS_WAVE4[] = {
     {"w4_stomp_unminimized", W4_ORDINARY(W4_ID("23"), "Stomp", "65"), 0, "", "", "", 65, 0, 1.0, 0, 0},
 #define W4_BAD_TACKLE_ID(SUFFIX, ID) \
     {"w4_tackle_" SUFFIX, W4_ORDINARY(ID, "Tackle", "40"), 0, "", W4_MINIMIZED, "", -1, 0, 1.0, 0, 0}
+    /* The whole catalogue is checked, not only the IDs the engine reads: Pound (1) and Water Gun (55) are
+     * ordinary moves. w4_tackle_minimized is the same request with Tackle's own ID (33). */
+    W4_BAD_TACKLE_ID("pound_id", W4_ID("1")), W4_BAD_TACKLE_ID("water_gun_id", W4_ID("55")),
+    {"w4_pound_id", W4_ORDINARY(W4_ID("1"), "Pound", "40"), 0, "", "", "", 40, 0, 1.0, 0, 0},
+    {"w4_unknown_name_tackle_id", W4_ORDINARY(W4_ID("33"), "NotAMove", "40"), 0, "", "", "", -1, 0, 1.0, 0, 0},
     W4_BAD_TACKLE_ID("stomp_id", W4_ID("23")), W4_BAD_TACKLE_ID("body_slam_id", W4_ID("34")),
     W4_BAD_TACKLE_ID("dragon_rush_id", W4_ID("407")), W4_BAD_TACKLE_ID("heavy_slam_id", W4_ID("484")),
     W4_BAD_TACKLE_ID("heat_crash_id", W4_ID("535")), W4_BAD_TACKLE_ID("steamroller_id", W4_ID("537")),
@@ -4756,8 +4769,10 @@ static const hns_wave4_case HNS_WAVE4[] = {
     W4_CEASELESS_FIELD("ignored", W4_IGNORED, "", "[15,22]", "15", 97),
     W4_CEASELESS_FIELD("ignored_two_unheld", W4_IGNORED, "", "[15,22,30]", "15", -1),
     W4_CEASELESS_FIELD("ignored_dark_aura", W4_IGNORED, "", "[15,186]", "15", -1),
-    /* The ordinary hit's abridged list may not hide a partner ability that changes damage. */
-    {"w4_tackle_doubles_empty_neutral_partners", W4_TACKLE_DOUBLES(W4_PACKET("0", "[]", "0", "15", "15", "68", "143")), 40, 0, 1.0, 0, 0},
+    /* A selected battler without an ID must be one the boundary ignored, not a named ability it hides. */
+    W4_CEASELESS_FIELD("named_without_id", "\"ability\":\"Dark Aura\",\"hnsEffectiveAbilityId\":null,", "", "[15]", "15", -1),
+    /* An ordinary hit may not abridge the list, whichever abilities it leaves out. */
+    {"w4_tackle_doubles_empty_neutral_partners", W4_TACKLE_DOUBLES(W4_PACKET("0", "[]", "0", "15", "15", "68", "143")), -1, 0, 1.0, 0, 0},
 #define W4_HIDDEN_PARTNER(SUFFIX, FIELD, AP, DP) \
     {"w4_tackle_doubles_hidden_" SUFFIX, W4_TACKLE_DOUBLES(W4_PACKET("0", FIELD, "0", AP, DP, "68", "143")), -1, 0, 1.0, 0, 0}
     W4_HIDDEN_PARTNER("power_spot", "[]", "249", "15"), W4_HIDDEN_PARTNER("battery", "[]", "217", "15"),
@@ -4766,6 +4781,11 @@ static const hns_wave4_case HNS_WAVE4[] = {
     W4_HIDDEN_PARTNER("friend_guard", "[]", "15", "132"), W4_HIDDEN_PARTNER("dark_aura", "[]", "186", "15"),
     W4_HIDDEN_PARTNER("power_spot_beside_aura", "[186]", "249", "186"),
     W4_HIDDEN_PARTNER("aura_without_holder", "[186]", "15", "15"),
+    /* Omitting both Embargo operands does not excuse an abridged list. */
+#define W4_NO_EMBARGO "\"hnsEmbargo\":false,"
+    {"w4_tackle_doubles_no_embargo_hidden_power_spot", W4_TACKLE_DOUBLES(W4_PACKET("0", "[]", "0", "249", "15", "68", "143")), -1, 0, 1.0, 0, 0, W4_NO_EMBARGO},
+    {"w4_tackle_doubles_no_embargo_selected_unlisted", W4_TACKLE_DOUBLES(W4_PACKET("0", "[249]", "0", "249", "249", "68", "143")), -1, 0, 1.0, 0, 0, W4_NO_EMBARGO},
+    {"w4_tackle_doubles_no_embargo_power_spot", W4_TACKLE_DOUBLES(W4_PACKET("0", "[15,249]", "0", "249", "15", "68", "143")), 52, 0, 1.0, 0, 0, W4_NO_EMBARGO},
     {"w4_tackle_doubles_power_spot", W4_TACKLE_DOUBLES(W4_PACKET("0", "[15,249]", "0", "249", "15", "68", "143")), 52, 0, 1.0, 0, 0},
     /* Every item-dependent, always-crit and live-condition family refuses Doubles. */
     {"w4_knock_off_doubles", W4_KNOCK_OFF, 0, "", "", ",\"gameType\":\"Doubles\"", -1, 0, 1.0, 0, 0},
@@ -4808,6 +4828,11 @@ static void check_hns_wave4_moves(void) {
             "\"field\":{\"gameType\":\"Singles\",\"hnsFieldStatuses\":0,\"hnsWeatherWord\":0%s}}",
             c->attacker, c->defender, c->crit ? "true" : "false", c->move, c->field);
         check_condition("request fits its buffer", written > 0 && (size_t)written < sizeof(request));
+        if (c->omit) {
+            int omitted = 0;
+            for (char* at; (at = strstr(request, c->omit)) != NULL; omitted++) memset(at, ' ', strlen(c->omit));
+            check_condition("both neutral members were omitted", omitted == 2);
+        }
         char* raw = js_calc_calculate(request);
         jl_value* doc = raw ? jl_parse(raw) : NULL;
         check_condition("response parses", doc != NULL);

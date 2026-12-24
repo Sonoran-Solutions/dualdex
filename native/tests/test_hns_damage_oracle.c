@@ -638,8 +638,38 @@ static int build_request(const jl_value* entry, sbuf* sb, err_t* err) {
         sb_append(sb, ",\"fieldAbilities\":[");
         const jl_value* abilities = jl_get(doubles_operands, "fieldAbilities");
         if (!jl_is_arr(abilities)) return set_err(err, "missing observed field abilities");
-        for (size_t i = 0; i < jl_len(abilities); i++)
-            sb_append(sb, "%s%ld", i ? "," : "", (long)jl_num(jl_at(abilities, (int)i)));
+        /* The corpus records only the abilities the pinned engine reads from the field. Production
+         * lists the effective ability of every living battler, so add the observed ones it omits. */
+        long listed[8], candidate;
+        int listed_count = 0;
+        const int recorded = jl_len(abilities);
+        if (recorded > 4) return set_err(err, "too many observed field abilities");
+        for (int i = 0; i < recorded + 4; i++) {
+            if (i < recorded) {
+                if (!jl_is_num(jl_at(abilities, i))) return set_err(err, "observed field ability is not a number");
+                candidate = (long)jl_num(jl_at(abilities, i));
+            } else if (i < recorded + 2) {
+                const jl_value* battler = i == recorded ? o_atk : o_def;
+                long gastro_acid;
+                if (!get_int(battler, "abilityId", 0, 310, &candidate, err) ||
+                    !get_int(jl_get(battler, "runtime"), "gastroAcid", 0, 1, &gastro_acid, err)) return 0;
+                if (gastro_acid) candidate = 0;
+            } else {
+                const int attacker_side = i == recorded + 2;
+                long species;
+                if (!get_int(doubles_operands, attacker_side ? "attackerPartnerSpecies" : "defenderPartnerSpecies",
+                             0, 65535, &species, err) ||
+                    !get_int(doubles_operands, attacker_side ? "attackerPartnerAbility" : "defenderPartnerAbility",
+                             0, 310, &candidate, err)) return 0;
+                if (species == 0) continue;
+            }
+            int seen = 0;
+            for (int j = 0; j < listed_count; j++) seen |= listed[j] == candidate;
+            if (seen) continue;
+            sb_append(sb, "%s%ld", listed_count ? "," : "", candidate);
+            listed[listed_count++] = candidate;
+        }
+        if (listed_count > 4) return set_err(err, "more field abilities than living battlers");
         sb_append(sb, "]}");
     }
     if (reflect || light_screen) {

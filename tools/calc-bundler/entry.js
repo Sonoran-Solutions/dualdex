@@ -6,6 +6,7 @@ import hnsMoveMetadata from '../hns-move-mechanics/hns_move_damage_metadata.json
 import hnsSpeedContract from '../hns-move-mechanics/hns_speed_contract.json';
 import hnsGroupDDomains from '../hns-layout/group_d_domains.json';
 import hnsSpeciesWeights from './hns_species_weights.json';
+import hnsMoveNames from './hns_move_names.json';
 
 // @smogon/calc compares field.gameType against the canonical capitalised
 // strings ('Singles'/'Doubles'); its own Field default is 'Singles'. DualDex
@@ -152,6 +153,10 @@ import HNS_TYPE_CHART from './hns_type_chart.json';
 function toID(text) {
   return ('' + text).toLowerCase().replace(/[^a-z0-9]/g, '');
 }
+
+// The whole pinned H&S 2.0.5 move catalogue by name. toID drops case, spaces and punctuation, so
+// "SolarBeam" is Solar Beam, and the pinned names stay distinct under it.
+const HNS_MOVE_IDS_BY_NAME = new Map(Object.entries(hnsMoveNames).map(([id, name]) => [toID(name), Number(id)]));
 
 class HnsType {
   constructor(name, effectiveness) {
@@ -535,25 +540,21 @@ function hnsHiddenPowerType(ivs) {
   return HNS_HIDDEN_POWER_TYPES[Math.floor((15 * bits) / 63)];
 }
 
-// Every move whose damage this engine selects by numeric ID, with its pinned name.
-const HNS_ID_READ_MOVE_NAMES = new Map([
+// Every move whose damage this engine selects by numeric ID: these may never omit it.
+const HNS_ID_READ_MOVE_IDS = new Set([
   ...[HNS_FIXED_DAMAGE_SPECS, HNS_HP_SCALED_SPECS, HNS_SITUATIONAL_SPECS, HNS_WEIGHT_SCALED_SPECS,
     HNS_PSYSHOCK_SPECS, HNS_CROSS_STAT_ATTACK_SPECS, HNS_POST_DAMAGE_EFFECT_SPECS, HNS_IGNORE_DEF_STAGES_SPECS,
     HNS_TARGET_HP_SCALED_SPECS, HNS_SOLAR_SPECS, HNS_CHARGE_PREVIEW_SPECS, HNS_EXACT_FORMULA_SPECS,
     HNS_ALWAYS_CRIT_SPECS, HNS_LIVE_CONDITION_SPECS, HNS_ITEM_MOVE_SPECS
-  ].flatMap(specs => Object.entries(specs).map(([id, spec]) => [Number(id), spec.name])),
-  ...Object.entries(hnsMoveMetadata.moves).filter(([, move]) => move.name)
-    .map(([id, move]) => [Number(id), move.name.toLowerCase()]),
-  [HNS_FACADE_SPEC.id, HNS_FACADE_SPEC.name], [HNS_MORTAL_SPIN_SPEC.id, HNS_MORTAL_SPIN_SPEC.name],
-  // Minimize doublers without a spec of their own.
-  [23, 'stomp'], [34, 'body slam'], [407, 'dragon rush'], [537, 'steamroller'],
-  [57, 'surf'], [250, 'whirlpool'], [89, 'earthquake'], [523, 'bulldoze'], [120, 'self-destruct'], [153, 'explosion'],
-  [205, 'rollout'], [301, 'ice ball'], [229, 'rapid spin'], [360, 'gyro ball'], [362, 'brine'], [486, 'electro ball'],
-  [369, 'u-turn'], [521, 'volt switch'], [740, 'flip turn'],
-  [265, 'smelling salts'], [358, 'wake-up slap'], [474, 'venoshock'], [506, 'hex'], [767, 'barb barrage'],
-  [772, 'infernal parade']
+  ].flatMap(specs => Object.keys(specs).map(Number)),
+  ...Object.entries(hnsMoveMetadata.moves).filter(([, move]) => move.name).map(([id]) => Number(id)),
+  HNS_FACADE_SPEC.id, HNS_MORTAL_SPIN_SPEC.id,
+  23, 34, 407, 537, // Minimize doublers without a spec: Stomp, Body Slam, Dragon Rush, Steamroller
+  57, 250, 89, 523, 120, 153, // Surf, Whirlpool, Earthquake, Bulldoze, Self-Destruct, Explosion
+  205, 301, 229, 360, 362, 486, // Rollout, Ice Ball, Rapid Spin, Gyro Ball, Brine, Electro Ball
+  369, 521, 740, // U-turn, Volt Switch, Flip Turn
+  265, 358, 474, 506, 767, 772 // Smelling Salts, Wake-Up Slap, Venoshock, Hex, Barb Barrage, Infernal Parade
 ]);
-const HNS_ID_READ_MOVE_IDS = new Map([...HNS_ID_READ_MOVE_NAMES].map(([id, name]) => [name, id]));
 // The Wave 4 moves that share the situational family with earlier waves.
 const HNS_WAVE4_SITUATIONAL_IDS = [248, 264, 353];
 // Effects that belong to Wave 4 moves alone, so they identify the family even under another name.
@@ -566,16 +567,15 @@ function hnsWave4Spec(id) {
 }
 
 // Object lookup accepts "138" where the strict comparisons below do not, and an omitted ID skips every
-// family check. So before any dispatch or ID-specific modifier the ID must be a pinned move ID, and an
-// ID this engine reads must agree with the move name in both directions. Only a request with no pinned
-// move descriptor at all may omit it.
+// family check. So before any dispatch or ID-specific modifier the ID must be a pinned move ID and the
+// name must be that move's pinned name. Only a request with no pinned move descriptor at all may omit
+// the ID, and never for a move this engine reads by ID.
 function requireHnsMoveIdentity(input) {
-  const m = input.move, id = m?.hnsMoveId, name = m?.name?.toLowerCase();
-  const idValid = id === undefined ? m?.hnsMoveEffect === undefined && m?.hnsIsOrdinary !== true
-    : Number.isInteger(id) && id > 0 && id < hnsRepeatedStrikeContract.movesCount;
-  const expectedName = HNS_ID_READ_MOVE_NAMES.get(id), expectedId = HNS_ID_READ_MOVE_IDS.get(name);
-  if (!idValid || expectedName !== undefined && expectedName !== name || expectedId !== undefined && expectedId !== id ||
-      HNS_WAVE4_EFFECTS.has(m?.hnsMoveEffect) && hnsWave4Spec(id)?.effect !== m.hnsMoveEffect)
+  const m = input.move, id = m?.hnsMoveId, namedId = HNS_MOVE_IDS_BY_NAME.get(toID(m?.name));
+  const valid = id === undefined
+    ? m?.hnsMoveEffect === undefined && m?.hnsIsOrdinary !== true && !HNS_ID_READ_MOVE_IDS.has(namedId)
+    : Number.isInteger(id) && id === namedId;
+  if (!valid || HNS_WAVE4_EFFECTS.has(m?.hnsMoveEffect) && hnsWave4Spec(id)?.effect !== m.hnsMoveEffect)
     throw new Error('H&S move ID is missing or does not match the pinned move');
 }
 
@@ -596,31 +596,23 @@ function requireHnsDoublesPacket(gameType, input) {
   const packet = input.field?.hnsDoubles;
   if (packet === undefined) return;
   const inRange = (value, max) => Number.isInteger(value) && value >= 0 && value <= max;
-  // The boundary lists the effective ability of every living battler. The frozen differential oracle
-  // instead lists only the abilities the engine reads from this set, so an ordinary hit may carry that
-  // abridged form. Any other ability in the list, or any other move, claims the complete set.
+  // The list names the effective ability of every living battler, whatever the move.
   const fieldRead = [13, 76, 186, 187, 188]; // Cloud Nine, Air Lock, Dark Aura, Fairy Aura, Aura Break
-  // Plus, Minus, Flower Gift, Friend Guard, Battery, Power Spot, Steely Spirit.
-  const partnerRead = [57, 58, 122, 132, 217, 249, 252];
   const listed = Array.isArray(packet?.fieldAbilities) ? packet.fieldAbilities : [];
-  const complete = input.move?.hnsIsOrdinary !== true || listed.some(id => !fieldRead.includes(id));
-  // Even abridged, the list must name every ability that changes damage. The corpus adapter leaves the
-  // partner-read ones out; it is recognised by the Embargo operand it never sends and the boundary does.
-  const corpusForm = input.attacker?.hnsEmbargo === undefined && input.defender?.hnsEmbargo === undefined;
-  const mayOmit = id => !complete && !fieldRead.includes(id) && (corpusForm || !partnerRead.includes(id));
   // An absent partner is species 0 with ability 0.
   const partnerValid = (ability, species) => inRange(ability, 310) && inRange(species, HNS_SPECIES_COUNT - 1) &&
-    (species === 0 ? ability === 0 : listed.includes(ability) || mayOmit(ability));
+    (species === 0 ? ability === 0 : listed.includes(ability));
   // The selected battlers are living too, and Gastro Acid makes an effective ability 0. One whose ability
   // the boundary ignored carries no ID, so it accounts for at most one entry that has no other holder,
   // and never for an ability the engine would apply from this list.
-  const effective = [input.attacker, input.defender]
-    .map(b => b?.hnsGastroAcid === true ? 0 : b?.hnsEffectiveAbilityId);
+  const battlers = [input.attacker, input.defender];
+  const effective = battlers.map(b => b?.hnsGastroAcid === true ? 0 : b?.hnsEffectiveAbilityId);
   const selected = effective.filter(Number.isInteger);
   const holders = [...selected, packet?.attackerPartnerAbility, packet?.defenderPartnerAbility];
   const unheld = listed.filter(id => !holders.includes(id));
-  const listValid = new Set(listed).size === listed.length && (!complete || listed.length > 0) &&
-    selected.every(id => listed.includes(id) || mayOmit(id)) &&
+  const listValid = new Set(listed).size === listed.length && listed.length > 0 &&
+    selected.every(id => listed.includes(id)) &&
+    effective.every((id, i) => Number.isInteger(id) || resolveAbility(battlers[i]?.ability, true) === '(other)') &&
     unheld.length <= effective.length - selected.length && !unheld.some(id => fieldRead.includes(id));
   if (gameType !== 'Doubles' || packet === null || typeof packet !== 'object' || Array.isArray(packet) ||
       !inRange(packet.helpingHand, 7) || !inRange(packet.ruinFlags, 15) ||
@@ -656,7 +648,8 @@ function hnsAbilityIdentityConsistent(source, battler) {
 // Pinned GetBattlerHoldEffectIgnoreAbility: Ability Shield works through Klutz, but not under Magic
 // Room or Embargo. The declared flag must be what the raw item and those operands produce, and an
 // active Ability Shield hold effect must agree with both. Older request forms omit the raw item or
-// Embargo and prove nothing either way; Wave 4 moves need both.
+// Embargo and prove nothing either way, but a suppressor that is present always denies the flag. Wave 4
+// moves need both.
 function requireHnsAbilityShield(source, input) {
   const declared = source?.hnsAbilityShield, word = input.field?.hnsFieldStatuses, embargo = source?.hnsEmbargo;
   const claimed = hnsActiveHoldEffect(source, 'HOLD_EFFECT_ABILITY_SHIELD', 'ability shield');
@@ -667,6 +660,7 @@ function requireHnsAbilityShield(source, input) {
   const wave4 = Boolean(hnsWave4Spec(input.move?.hnsMoveId));
   const unproven = !wave4 && (source.hnsRawItemId === undefined || held && !suppressed && !operandsRead);
   if (claimed && (suppressed || declared === false || source.hnsRawItemId !== undefined && !held || wave4 && declared !== true) ||
+      declared === true && suppressed ||
       declared !== undefined && !unproven && declared !== (held && !suppressed && operandsRead))
     throw new Error('H&S Ability Shield state does not match the held item and its suppressors');
 }

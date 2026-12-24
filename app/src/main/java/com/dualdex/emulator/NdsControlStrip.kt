@@ -68,7 +68,8 @@ class NdsControlStrip(
     }
 
     private fun pill(label: String, description: String) = TextView(context).apply {
-        val target = dp(48)
+        val target = dp(TARGET_DP)
+        val margin = dp(MARGIN_DP)
         text = label
         contentDescription = description
         gravity = Gravity.CENTER
@@ -81,12 +82,23 @@ class NdsControlStrip(
             cornerRadius = target / 2f
             setStroke(dp(1), Color.parseColor("#806366F1"))
         }
-        layoutParams = LayoutParams(target, target).apply { setMargins(dp(4), dp(4), dp(4), dp(4)) }
+        layoutParams = LayoutParams(target, target).apply { setMargins(margin, margin, margin, margin) }
     }
 
-    private fun dp(value: Int) = (value * resources.displayMetrics.density).roundToInt()
+    private fun dp(value: Int) = px(value, resources.displayMetrics.density)
 
-    private companion object {
-        const val CLICK_BLOW_MS = 1000L
+    companion object {
+        private const val CLICK_BLOW_MS = 1000L
+        private const val PILLS = 3
+        private const val TARGET_DP = 48
+        private const val MARGIN_DP = 4
+
+        private fun px(dp: Int, density: Float) = (dp * density).roundToInt()
+
+        /** Width and height of the whole strip, known before it is measured. */
+        fun preferredSizePx(density: Float): Pair<Int, Int> {
+            val pill = px(TARGET_DP, density) + 2 * px(MARGIN_DP, density)
+            return PILLS * pill to pill
+        }
     }
 }

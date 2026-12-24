@@ -1,8 +1,13 @@
 package com.dualdex.emulator
 
+import com.dualdex.adaptive.InsetsPx
+import com.dualdex.adaptive.RectPx
+import com.dualdex.adaptive.ResolvedAdaptiveLayout
 import com.dualdex.system.SystemId
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.ceil
+import kotlin.math.floor
 
 /** One of the two NDS screens. In the core's stacked frame, [TOP] is the upper half. */
 enum class NdsScreen {
@@ -40,6 +45,9 @@ data class NdsRect(val left: Float, val top: Float, val right: Float, val bottom
     val width: Float get() = right - left
     val height: Float get() = bottom - top
     fun contains(x: Float, y: Float): Boolean = x >= left && x < right && y >= top && y < bottom
+    fun overlapArea(other: NdsRect): Float =
+        maxOf(0f, minOf(right, other.right) - maxOf(left, other.left)) *
+            maxOf(0f, minOf(bottom, other.bottom) - maxOf(top, other.top))
 }
 
 enum class NdsArrangement(
@@ -226,6 +234,80 @@ object NdsDualScreenLayout {
             x = Math.round((u * 2f - 1f) * POINTER_MAX),
             y = Math.round(v * POINTER_MAX)
         )
+    }
+
+    /**
+     * Where the DS control strip goes in window pixels, or null without a game pane: on the game,
+     * clear of the glance HUD if [hudVisible] and of every control in [touch], whose coordinates are
+     * relative to the layout's touch controls rectangle.
+     */
+    fun placeControlStrip(
+        layout: ResolvedAdaptiveLayout,
+        touch: TouchControlsGeometry,
+        hudVisible: Boolean,
+        windowWidth: Int,
+        windowHeight: Int,
+        safeInsets: InsetsPx,
+        stripWidth: Int,
+        stripHeight: Int
+    ): NdsRect? {
+        val pane = layout.gamePaneRect ?: return null
+        val hud = layout.glanceHudRect?.takeIf { hudVisible }
+            ?.let { NdsRect(it.left.toFloat(), it.top.toFloat(), it.right.toFloat(), it.bottom.toFloat()) }
+        val origin = layout.touchControlsRect
+        fun inWindow(rects: List<FloatRect>) = if (origin == null) emptyList() else rects.map {
+            NdsRect(origin.left + it.left, origin.top + it.top, origin.left + it.right, origin.top + it.bottom)
+        }
+        val utilities = inWindow(touch.utilities.map { it.hitRect })
+        val gameplay = inWindow(listOfNotNull(touch.dpad?.bounds) + touch.buttons.map { it.hitRect })
+        return placeControlStrip(
+            windowWidth, windowHeight, safeInsets, pane, stripWidth, stripHeight,
+            avoidRects = listOfNotNull(hud) + utilities + gameplay, utilityRects = utilities
+        )
+    }
+
+    /**
+     * Places a [stripWidth] x [stripHeight] strip inside the safe part of [gamePaneRect], or of the
+     * window if the pane is too small for it. It takes the first position that touches none of
+     * [avoidRects]: an edge or corner, else directly below or above one of them. If all are blocked
+     * it covers as little as possible, first of [utilityRects] (a subset of [avoidRects]), then of all.
+     */
+    fun placeControlStrip(
+        windowWidth: Int,
+        windowHeight: Int,
+        safeInsets: InsetsPx,
+        gamePaneRect: RectPx,
+        stripWidth: Int,
+        stripHeight: Int,
+        avoidRects: List<NdsRect>,
+        utilityRects: List<NdsRect> = emptyList()
+    ): NdsRect {
+        val safe = safeInsets.inset(RectPx(0, 0, windowWidth, windowHeight))
+        val area = gamePaneRect.clippedTo(safe)
+            .takeIf { it.width >= stripWidth && it.height >= stripHeight } ?: safe
+        val left = area.left
+        val top = area.top
+        val right = maxOf(left, area.right - stripWidth)
+        val bottom = maxOf(top, area.bottom - stripHeight)
+        val center = left + (right - left) / 2
+
+        val besideObstacles = avoidRects
+            .flatMap { listOf(ceil(it.bottom).toInt(), floor(it.top).toInt() - stripHeight) }
+            .filter { it in top..bottom }.distinct().sorted()
+        val nudged = listOf(center, left, right).flatMap { x -> besideObstacles.map { x to it } }
+        val anchors = listOf(
+            center to top, center to bottom, left to top, right to top, left to bottom, right to bottom
+        )
+        // A tall pane stacks the DS screens, so its bottom edge is the touch screen: stay near the top.
+        val ordered = if (area.height > area.width) {
+            anchors.take(1) + nudged.filter { it.first == center } + anchors.drop(1) + nudged
+        } else anchors + nudged
+        val candidates = ordered.map { (x, y) ->
+            NdsRect(x.toFloat(), y.toFloat(), (x + stripWidth).toFloat(), (y + stripHeight).toFloat())
+        }
+        fun NdsRect.covered(rects: List<NdsRect>) = rects.sumOf { overlapArea(it).toDouble() }
+        return candidates.firstOrNull { it.covered(avoidRects) == 0.0 }
+            ?: candidates.sortedWith(compareBy({ it.covered(utilityRects) }, { it.covered(avoidRects) })).first()
     }
 }
 

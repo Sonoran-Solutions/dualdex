@@ -1,5 +1,18 @@
 package com.dualdex.emulator
 
+import com.dualdex.adaptive.AdaptiveLayoutInput
+import com.dualdex.adaptive.CompanionHostMode
+import com.dualdex.adaptive.CorePresentationSpec
+import com.dualdex.adaptive.DisplayLayoutPolicy
+import com.dualdex.adaptive.FoldOrientation
+import com.dualdex.adaptive.FoldSnapshot
+import com.dualdex.adaptive.FoldState
+import com.dualdex.adaptive.InsetsPx
+import com.dualdex.adaptive.RectPx
+import com.dualdex.adaptive.ResolvedAdaptiveLayout
+import com.dualdex.adaptive.TouchControlsLayout
+import com.dualdex.adaptive.WindowGeometrySnapshot
+import com.dualdex.adaptive.videoInControls
 import com.dualdex.emulator.NdsScreen.BOTTOM
 import com.dualdex.emulator.NdsScreen.TOP
 import com.dualdex.emulator.NdsSurfaceRole.PRIMARY
@@ -12,6 +25,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.roundToInt
 
 class NdsDualScreenLayoutTest {
 
@@ -289,6 +303,183 @@ class NdsDualScreenLayoutTest {
         assertNull("not laid out yet", layout.hingeInSurface(fold, 0, 0, 0, 0))
     }
 
+    // ---- DS control strip ----
+
+    private class Strip(
+        val rect: NdsRect,
+        val layout: ResolvedAdaptiveLayout,
+        val touch: TouchControlsGeometry,
+        val safe: RectPx,
+        val label: String
+    ) {
+        val pane get() = layout.gamePaneRect!!
+        val hud get() = layout.glanceHudRect?.toNds()
+    }
+
+    /** The strip in a [w] x [h] dp window, solved from the same layout and touch geometry as in the app. */
+    private fun strip(
+        w: Int, h: Int, density: Float = 1f, foldAtDp: Int? = null, insetsDp: InsetsPx = InsetsPx.ZERO,
+        aspect: Float = 1.5f, touchScale: Float = 1f
+    ): Strip {
+        fun px(dp: Int) = (dp * density).roundToInt()
+        val window = RectPx(0, 0, px(w), px(h))
+        val insets = InsetsPx(px(insetsDp.left), px(insetsDp.top), px(insetsDp.right), px(insetsDp.bottom))
+        val fold = foldAtDp?.let {
+            FoldSnapshot(RectPx(0, px(it), window.right, px(it)), FoldOrientation.HORIZONTAL, FoldState.HALF_OPENED)
+        }
+        val geometry = WindowGeometrySnapshot(window, density, insets, fold = fold)
+        val resolved = DisplayLayoutPolicy.resolve(
+            AdaptiveLayoutInput(geometry, core = CorePresentationSpec.GBA().copy(displayAspect = aspect))
+        )
+        val touch = resolved.touchControlsRect?.let { controls ->
+            val safe = geometry.touchSafeRect.clippedTo(controls)
+            TouchControlsLayoutEngine.compute(
+                TouchControlsLayoutRequest(
+                    controls.width, controls.height, density, resolved.touchControlsLayout, resolved.videoInControls(),
+                    InsetsPx(safe.left - controls.left, safe.top - controls.top,
+                        controls.right - safe.right, controls.bottom - safe.bottom),
+                    touchScale, rewindAvailable = true
+                )
+            )
+        } ?: TouchControlsGeometry.EMPTY
+        val (stripW, stripH) = NdsControlStrip.preferredSizePx(density)
+        val rect = layout.placeControlStrip(
+            resolved, touch, hudVisible = true, window.width, window.height, insets, stripW, stripH
+        )!!
+        val label = "${w}x$h@$density aspect $aspect: $rect"
+        assertEquals(label, stripW.toFloat(), rect.width, 0f)
+        assertEquals(label, stripH.toFloat(), rect.height, 0f)
+        return Strip(rect, resolved, touch, geometry.touchSafeRect, label)
+    }
+
+    private fun Strip.assertOnTheGame() {
+        for (bounds in listOf(pane, safe)) {
+            assertTrue("$label outside $bounds", rect.left >= bounds.left && rect.top >= bounds.top &&
+                rect.right <= bounds.right && rect.bottom <= bounds.bottom)
+        }
+    }
+
+    /** In window pixels, by name. */
+    private fun Strip.controls(): Map<String, NdsRect> {
+        val origin = layout.touchControlsRect ?: return emptyMap()
+        val targets = touch.utilities.map { "${it.action}" to it.hitRect } +
+            touch.buttons.map { it.label to it.hitRect } + listOfNotNull(touch.dpad?.let { "D-pad" to it.bounds })
+        assertEquals("$label: four pills, six buttons and a D-pad", 11, targets.size)
+        return targets.associate { (name, hit) ->
+            name to NdsRect(origin.left + hit.left, origin.top + hit.top, origin.left + hit.right, origin.top + hit.bottom)
+        }
+    }
+
+    private fun Strip.assertCoversNothing() {
+        assertOnTheGame()
+        hud?.let { assertEquals("$label covers the HUD $it", 0f, rect.overlapArea(it), 0f) }
+        for ((name, target) in controls()) assertEquals("$label covers $name $target", 0f, rect.overlapArea(target), 0f)
+    }
+
+    /** All that is possible where the controls fill the window. */
+    private fun Strip.assertOffTheUtilityPills() {
+        assertOnTheGame()
+        val controls = controls()
+        for (action in touch.utilities.map { "${it.action}" }) {
+            assertEquals("$label covers $action", 0f, rect.overlapArea(controls.getValue(action)), 0f)
+        }
+    }
+
+    private companion object {
+        /** GBA, and the DS arrangements: one screen, stacked, side by side, one large and one small. */
+        val ASPECTS = listOf(1.5f, 4f / 3f, 2f / 3f, 8f / 3f, 2f)
+
+        fun RectPx.toNds() = NdsRect(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat())
+    }
+
+    @Test
+    fun theStripStaysAboveTheFoldOfATabletop() {
+        for (density in listOf(1f, 2f)) for (aspect in ASPECTS) {
+            val strip = strip(704, 852, density, foldAtDp = 438, aspect = aspect)
+            fun px(dp: Int) = (dp * density).roundToInt()
+            assertEquals(RectPx(0, 0, px(704), px(438)), strip.pane)
+            assertEquals(RectPx(px(180), px(438), px(524), px(852)), strip.layout.glanceHudRect)
+            assertEquals(TouchControlsLayout.TABLETOP_SPLIT_DECK, strip.touch.layout)
+            strip.assertCoversNothing()
+        }
+        assertRect(268f, 0f, 436f, 56f, strip(704, 852, foldAtDp = 438).rect)
+    }
+
+    @Test
+    fun theStripStaysOffTheUtilityPillsOfAPortraitPhone() {
+        for (density in listOf(1f, 3f)) {
+            val strip = strip(360, 800, density)
+            assertEquals(TouchControlsLayout.PORTRAIT_DECK, strip.touch.layout)
+            assertEquals(TouchUtilityAction.values().toList(), strip.touch.utilities.map { it.action })
+            assertEquals("the HUD is right below the game", strip.pane.bottom, strip.layout.glanceHudRect!!.top)
+            strip.assertCoversNothing()
+        }
+        assertRect(96f, 0f, 264f, 56f, strip(360, 800).rect)
+    }
+
+    @Test
+    fun theStripAvoidsAHudThatFloatsOverTheGame() {
+        for (density in listOf(1f, 2.625f)) for (aspect in ASPECTS) {
+            val phone = strip(800, 360, density, insetsDp = InsetsPx(24, 0, 24, 16), aspect = aspect)
+            assertTrue("the HUD is on the game", phone.pane.intersects(phone.layout.glanceHudRect!!))
+            phone.assertCoversNothing()
+        }
+        assertEquals(TouchControlsLayout.LANDSCAPE_PILLARBOX, strip(800, 360).touch.layout)
+
+        // Stacked DS screens in portrait: under the HUD on the upper screen, not over the touch screen.
+        val stacked = strip(360, 800, aspect = 2f / 3f)
+        assertTrue(stacked.pane.intersects(stacked.layout.glanceHudRect!!))
+        stacked.assertCoversNothing()
+        assertEquals(stacked.hud!!.bottom, stacked.rect.top, 0f)
+    }
+
+    @Test
+    fun theStripStaysOffTheDockedCompanionOfATablet() {
+        for (density in listOf(1f, 2f)) for (aspect in ASPECTS) {
+            val tablet = strip(1280, 720, density, insetsDp = InsetsPx(0, 24, 0, 24), aspect = aspect)
+            assertEquals(CompanionHostMode.DOCKED_RIGHT, tablet.layout.companionHostMode)
+            assertEquals(0f, tablet.rect.overlapArea(tablet.layout.companionPaneRect!!.toNds()), 0f)
+            tablet.assertCoversNothing()
+        }
+    }
+
+    @Test
+    fun theStripStaysOnTheGameInEveryWindow() {
+        for (w in 280..1400 step 40) for (h in 280..1400 step 40) for (aspect in ASPECTS) {
+            strip(w, h, aspect = aspect, insetsDp = InsetsPx(0, 24, 0, 16)).run {
+                if (w <= 360) assertOffTheUtilityPills() else assertCoversNothing()
+            }
+        }
+        // Split-screen halves of a phone and a tablet.
+        for ((w, h) in listOf(412 to 420, 640 to 720, 600 to 480)) {
+            for (aspect in ASPECTS) strip(w, h, aspect = aspect).assertCoversNothing()
+        }
+    }
+
+    @Test
+    fun aCrowdedStripMovesAsideThenCoversAsLittleAsPossible() {
+        val pane = RectPx(0, 0, 400, 300)
+        fun place(avoid: List<NdsRect>, utilities: List<NdsRect> = emptyList(), within: RectPx = pane) =
+            layout.placeControlStrip(400, 300, InsetsPx(10, 20, 10, 20), within, 100, 50, avoid, utilities)
+
+        assertRect(150f, 20f, 250f, 70f, place(emptyList()))
+        // Both edges are taken: directly under the upper obstacle.
+        val upper = NdsRect(0f, 0f, 400f, 90.5f)
+        val lower = NdsRect(0f, 200f, 400f, 300f)
+        assertRect(150f, 91f, 250f, 141f, place(listOf(upper, lower)))
+
+        // No free spot: the bottom covers less, unless that is where the utility pills are.
+        val all = NdsRect(0f, 0f, 400f, 300f)
+        val bar = NdsRect(0f, 0f, 400f, 100f)
+        assertEquals(230f, place(listOf(all, bar)).top, 0f)
+        val pills = NdsRect(0f, 240f, 400f, 300f)
+        assertEquals(0f, place(listOf(all, pills, bar), listOf(pills)).overlapArea(pills), 0f)
+
+        // A pane too small for the strip: still on screen, inside the insets.
+        val tiny = place(emptyList(), within = RectPx(380, 280, 400, 300))
+        assertTrue("$tiny", tiny.left >= 10f && tiny.top >= 20f && tiny.right <= 390f && tiny.bottom <= 280f)
+    }
+
     /** The views need a device; this only pins that the activity drives them through the layout. */
     @Test
     fun theActivityAndPresentationUseTheLayout() {
@@ -298,7 +489,7 @@ class NdsDualScreenLayoutTest {
         for (call in listOf(
             "setNdsScreenShown(", "NdsDualScreenLayout.takesSecondDisplay(", "ndsDisplay.swapScreens()",
             "emu.foldHinge = NdsDualScreenLayout.hingeInSurface(", ".setMicActive(active)", ".setLidClosed(!lidClosed)",
-            "createNdsSurface = ::createSecondNdsSurface", "surfaceRole = NdsSurfaceRole.SECONDARY"
+            "NdsDualScreenLayout.placeControlStrip(", "createNdsSurface = ::createSecondNdsSurface", "surfaceRole = NdsSurfaceRole.SECONDARY"
         )) assertTrue("MainActivity must call $call", call in activity)
         assertTrue("createNdsSurface?.invoke(" in java.io.File(main, "companion/CompanionPresentation.kt").readText())
     }

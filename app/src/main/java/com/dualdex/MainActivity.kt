@@ -1,5 +1,6 @@
 package com.dualdex
 
+import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
@@ -64,6 +65,7 @@ import com.dualdex.emulator.RomUriPermissionManager
 import com.dualdex.emulator.SaveStateManager
 import com.dualdex.emulator.ShaderFilter
 import com.dualdex.emulator.SmartFastForward
+import com.dualdex.emulator.TouchControlsGeometry
 import com.dualdex.emulator.TouchControlsMath
 import com.dualdex.emulator.TouchOverlayView
 import com.dualdex.emulator.TouchUtilityAction
@@ -825,7 +827,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         val shown = nds && !root.sheetOpen
         if (!shown) controls.releaseMic()
         controls.visibility = if (shown) View.VISIBLE else View.GONE
-        if (shown) placeNdsControls(root, controls)
+        placeNdsControls()
     }
 
     /** The fold moves relative to the game view whenever either is laid out again. */
@@ -841,29 +843,31 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         )
     }
 
-    /** Centered on the game: at the top in portrait, below the HUD; at the bottom in landscape. */
-    private fun placeNdsControls(root: AdaptiveRootContainer, controls: NdsControlStrip) {
+    /** Keeps the DS controls on the game and off the HUD and the touch controls, see [NdsDualScreenLayout]. */
+    private fun placeNdsControls() {
+        val root = adaptiveRoot ?: return
+        val controls = ndsControls?.takeIf { it.visibility == View.VISIBLE } ?: return
         val layout = root.resolved ?: return
-        val pane = layout.gamePaneRect ?: return
+        if (root.measuredWidth <= 0 || root.measuredHeight <= 0) return
         val layer = root.floatingChromeLayer
-        val portrait = root.measuredHeight > root.measuredWidth
-        val params = controls.layoutParams as FrameLayout.LayoutParams
-        val gravity = Gravity.CENTER_HORIZONTAL or if (portrait) Gravity.TOP else Gravity.BOTTOM
-        if (params.gravity != gravity) {
-            params.gravity = gravity
-            controls.layoutParams = params
-        }
-        controls.translationX =
-            (pane.left + pane.right - (layer.paddingLeft + root.measuredWidth - layer.paddingRight)) / 2f
-        controls.translationY = if (portrait) {
-            val hud = layout.glanceHudRect?.takeIf { root.glanceHudHost.visibility == View.VISIBLE }
-            (maxOf(pane.top, hud?.bottom ?: 0) - layer.paddingTop).coerceAtLeast(0).toFloat()
-        } else {
-            (pane.bottom - (root.measuredHeight - layer.paddingBottom)).coerceAtMost(0).toFloat()
-        }
+        val touch = root.touchControlsLayer
+        val (preferredWidth, preferredHeight) = NdsControlStrip.preferredSizePx(resources.displayMetrics.density)
+        val placed = NdsDualScreenLayout.placeControlStrip(
+            layout = layout,
+            touch = if (touch.visibility == View.VISIBLE) touch.geometry else TouchControlsGeometry.EMPTY,
+            hudVisible = root.glanceHudHost.visibility == View.VISIBLE,
+            windowWidth = root.measuredWidth,
+            windowHeight = root.measuredHeight,
+            safeInsets = InsetsPx(layer.paddingLeft, layer.paddingTop, layer.paddingRight, layer.paddingBottom),
+            stripWidth = controls.measuredWidth.takeIf { it > 0 } ?: preferredWidth,
+            stripHeight = controls.measuredHeight.takeIf { it > 0 } ?: preferredHeight
+        ) ?: return
+        controls.translationX = placed.left - layer.paddingLeft
+        controls.translationY = placed.top - layer.paddingTop
     }
 
     /** (Re)builds the DS controls; their sizes are baked from density. */
+    @SuppressLint("RtlHardcoded")
     private fun installNdsControls(root: AdaptiveRootContainer) {
         ndsControls?.let(root.floatingChromeLayer::removeView)
         val controls = NdsControlStrip(
@@ -875,7 +879,10 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         ndsControls = controls
         root.floatingChromeLayer.addView(
             controls,
-            FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT)
+            // LEFT, not START: placeNdsControls() offsets it from the left edge in window pixels.
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.LEFT
+            )
         )
     }
 
@@ -1452,7 +1459,12 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
             root.onToggle = ::toggleCompanion
             root.onRecoverTouch = { recordInput(LastInputSource.TOUCH) }
             root.onGeometryChanged = { resolveAdaptiveLayout() }
-            root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> syncNdsHinge() }
+            root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                syncNdsHinge()
+                placeNdsControls()
+            }
+            // The controls also move without a layout pass, e.g. when their scale changes.
+            overlay.onGeometryRebuilt = ::placeNdsControls
             installNdsControls(root)
             ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
                 fun edges(types: Int) = insets.getInsets(types).let { EdgeInsetsPx(it.left, it.top, it.right, it.bottom) }

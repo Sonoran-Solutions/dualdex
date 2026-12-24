@@ -266,6 +266,49 @@ class NdsSessionTest {
     }
 
     @Test
+    fun turningHardcoreOnOpensTheLid() {
+        installBothCores()
+        play(rom("Platinum.nds"))
+        core.setLidClosed(true)
+        bridge.events.clear()
+        core.executeExclusive { core.setRaHardcoreLocked(true) }
+        assertFalse(core.ndsLidClosed)
+        assertEquals("the host agrees", listOf("lid:false"), bridge.events)
+
+        // Neither setting the same mode again nor leaving Hardcore resets the core.
+        core.setLidClosed(true)
+        core.executeExclusive { core.setRaHardcoreLocked(true) }
+        assertTrue(core.ndsLidClosed)
+        core.executeExclusive { core.setRaHardcoreLocked(false) }
+        assertTrue(core.ndsLidClosed)
+    }
+
+    /** Without a bridge, as in the app: the native client may or may not reset the core. */
+    @Test
+    fun theLidMatchesTheHostAfterTheNativeHardcoreSwitch() {
+        for (hostResets in listOf(true, false)) {
+            var hostLidClosed = false
+            val switches = mutableListOf<Boolean>()
+            val native = object : LibretroCoreCoordinator(bridge = null) {
+                override fun setLidClosed(closed: Boolean) {
+                    hostLidClosed = closed
+                    super.setLidClosed(closed)
+                }
+                override fun raHardcoreNative(active: Boolean) {
+                    switches += active
+                    if (active && hostResets) hostLidClosed = false
+                }
+            }
+            native.setLidClosed(true)
+            assertTrue(native.ndsLidClosed && hostLidClosed)
+            native.executeExclusive { native.setRaHardcoreLocked(true) }
+            assertEquals(listOf(true), switches)
+            assertFalse("host resets: $hostResets", hostLidClosed)
+            assertEquals(hostLidClosed, native.ndsLidClosed)
+        }
+    }
+
+    @Test
     fun rewindIsOffForNdsAndStaysOnForTheOthers() {
         installBothCores()
         core.setRewindEnabled(true)

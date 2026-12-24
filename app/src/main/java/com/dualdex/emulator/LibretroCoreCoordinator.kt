@@ -196,7 +196,7 @@ open class LibretroCoreCoordinator(
     /** How the two NDS screens are arranged, shared by every surface that draws this core. */
     internal val ndsDisplay = NdsDisplayController()
 
-    /** Whether the player closed the NDS lid. The host opens it for every game and console reset. */
+    /** Whether the player closed the NDS lid. The host opens it for every game and console reset, Hardcore's included. */
     @Volatile internal var ndsLidClosed: Boolean = false
         private set
 
@@ -281,6 +281,9 @@ open class LibretroCoreCoordinator(
         if (changed && bridge == null) {
             onCoreThread { raHardcoreNative(active) }
         }
+        // Turning Hardcore on resets the core, which boots a DS with its lid open. Setting it on both
+        // sides keeps them equal even if the native client had no active game and skipped the reset.
+        if (changed && active) setLidClosed(false)
     }
 
     private fun updateRaRom(md5: String? = null) {

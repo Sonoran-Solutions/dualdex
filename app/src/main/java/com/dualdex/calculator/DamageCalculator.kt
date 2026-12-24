@@ -530,6 +530,7 @@ internal fun buildCalcRequestJson(request: DamageCalculationRequest): String =
         }
         request.hnsLiveBattleState?.defenderChosenMove?.let { defObj.put("hnsChosenMove", it) }
         request.hnsLiveBattleState?.defenderProtectedMethod?.let { defObj.put("hnsProtectedMethod", it) }
+        request.hnsLiveBattleState?.defenderRecordMoves?.let { defObj.put("hnsRecordMoves", JSONArray(it)) }
         put("defender", defObj)
 
         // Move

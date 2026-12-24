@@ -1836,7 +1836,8 @@ object CalcCapabilityPolicy {
                         it.relevance == HnsAbilityRequestRelevance.RELEVANT &&
                         !HnsDoublesAuthority.isExactPlusMinus(it) &&
                         !HnsAbilityContextPolicy.isExactHitEscapeLongReach(it) &&
-                        !HnsAbilityContextPolicy.isExactWeightScaledMetalAbility(it)
+                        !HnsAbilityContextPolicy.isExactWeightScaledMetalAbility(it) &&
+                        !HnsAbilityContextPolicy.isExactOhkoSturdy(it)
                 }
                 .distinctBy { it.side to it.abilityId }
                 .mapTo(this) { IgnoredCalcMechanic.Ability(it) }
@@ -2616,6 +2617,7 @@ object CalcCapabilityPolicy {
                 !HnsAbilityContextPolicy.isExactStatusDoubleComatose(decision) &&
                 !HnsAbilityContextPolicy.isExactHitEscapeLongReach(decision) &&
                 !HnsAbilityContextPolicy.isExactWeightScaledMetalAbility(decision) &&
+                !HnsAbilityContextPolicy.isExactOhkoSturdy(decision) &&
                 !(request.hnsLiveBattleState?.doubles != null &&
                     HnsDoublesAuthority.isExactPlusMinus(decision))
             ) {

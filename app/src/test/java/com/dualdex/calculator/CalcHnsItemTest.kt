@@ -78,8 +78,8 @@ class CalcHnsItemTest {
             assertEquals("move $moveId", "EFFECT_OHKO", entry.effect)
             assertFalse("move $moveId must remain blocked", entry.category.isSupportedForOrdinaryDamage)
             assertEquals(
-                "move $moveId has a different damage formula",
-                HnsMoveMechanicsCategory.UNSUPPORTED_FORMULA_DIFFERENT,
+                "move $moveId deals the target's HP, never an item-modified ordinary hit",
+                HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_FIXED_DAMAGE,
                 entry.category
             )
         }

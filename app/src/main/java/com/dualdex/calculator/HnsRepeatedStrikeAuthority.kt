@@ -2,6 +2,7 @@ package com.dualdex.calculator
 
 import com.dualdex.pokemon.hns.HeartAndSoul205DataPack
 import com.dualdex.pokemon.hns.Hns205MoveEffects
+import com.dualdex.pokemon.hns.Hns205StrikeRoleStability
 import com.dualdex.pokemon.hns.HnsAbilityRegistry
 
 /** Sequence authorization is independent of the selected-strike arithmetic policies. */
@@ -46,16 +47,19 @@ object HnsRepeatedStrikeAuthority {
             HnsHoldEffectAuthority.forRequest(request, HnsItemSide.ATTACKER))
         if (contact == HnsContactAuthority.UNKNOWN) return unknown()
         if (contact == HnsContactAuthority.CONTACT && HnsHoldEffectAuthority.forRequest(request, HnsItemSide.ATTACKER).effectiveHoldEffect != "HOLD_EFFECT_PROTECTIVE_PADS") {
-            // MOVE_NONE is observed before current-turn selection commits, not a harmless move.
-            if (live.defenderChosenMove == null || live.defenderChosenMove !in 1 until Hns205MoveEffects.selectedMoveCount ||
+            // MOVE_NONE is observed before current-turn selection commits, not a harmless move. It is
+            // authorized only when no move the defender can still select is Beak Blast.
+            if (live.defenderChosenMove == null || live.defenderChosenMove !in 0 until Hns205MoveEffects.selectedMoveCount ||
+                live.defenderChosenMove == 0 && !selectableMovesExcludeBeakBlast(live) ||
                 live.defenderProtectedMethod == null || live.defenderProtectedMethod !in 0..127) return unknown()
             if (live.defenderProtectedMethod != 0 ||
                 Hns205MoveEffects.effectById[live.defenderChosenMove] == "EFFECT_BEAK_BLAST") return unsupported()
         }
-        for (participant in listOf(request.attacker, request.defender)) {
-            val id = participant.abilityId ?: return unknown()
+        for (side in HnsItemSide.entries) {
+            val id = (if (side == HnsItemSide.ATTACKER) request.attacker else request.defender).abilityId ?: return unknown()
             if (HnsAbilityRegistry.classify(id).abilityId != id) return unknown()
-            if (id !in Hns205MoveEffects.repeatedStrikeStableAbilityIds && !(variable && id in VARIABLE_MULTI_HIT_STABLE_SUPPRESSION_ABILITY_IDS))
+            if (id !in Hns205MoveEffects.repeatedStrikeStableAbilityIds && !(variable && id in VARIABLE_MULTI_HIT_STABLE_SUPPRESSION_ABILITY_IDS) &&
+                !(side == HnsItemSide.ATTACKER && id in Hns205StrikeRoleStability.attackerStableAbilityIds))
                 return unsupported()
         }
         for (side in HnsItemSide.entries) {
@@ -63,6 +67,18 @@ object HnsRepeatedStrikeAuthority {
             if (effect !in Hns205MoveEffects.repeatedStrikeStableHoldEffects) return unsupported()
         }
         return Result(Stability.STABLE)
+    }
+
+    /**
+     * `gChosenMoveByBattler` is only ever written from the battler's own move slots, and those are
+     * copied from its party record. Transform, Mimic and Sketch are the only paths that make them
+     * differ, so an untransformed defender whose record holds none of those moves cannot select Beak Blast.
+     */
+    private fun selectableMovesExcludeBeakBlast(live: CalcHnsLiveBattleState): Boolean {
+        val moves = live.defenderRecordMoves ?: return false
+        return live.defenderTransformed == false && moves.size == 4 &&
+            moves.all { it in 0 until Hns205MoveEffects.selectedMoveCount } && moves.any { it != 0 } &&
+            moves.none { it in Hns205StrikeRoleStability.beakBlastMoveIds || it in Hns205StrikeRoleStability.moveSlotRewritingMoveIds }
     }
 
     private val VARIABLE_MULTI_HIT_STABLE_SUPPRESSION_ABILITY_IDS = setOf(103, 256) // Klutz and Neutralizing Gas are frozen by live effective ability/item authority.

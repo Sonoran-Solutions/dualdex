@@ -99,6 +99,10 @@ object HnsAbilityContextPolicy {
             decision.relevance == HnsAbilityRequestRelevance.RELEVANT &&
             decision.rule == "weight_scaled_metal_ability_exact"
 
+    fun isExactOhkoSturdy(decision: HnsAbilityRequestDecision): Boolean =
+        decision.abilityId == 5 && decision.relevance == HnsAbilityRequestRelevance.RELEVANT &&
+            decision.rule == "sturdy_ohko_exact"
+
     /** Turn order reaches damage only through an attacker's Analytic, which excludes Future Sight. */
     private fun analyticReadsTurnOrder(c: Context): Boolean =
         c.attackerAbilityId == 148 && !HnsPostBetaMoveAuthority.isFutureSightMove(c.moveId)
@@ -481,7 +485,9 @@ object HnsAbilityContextPolicy {
             5 -> when {
                 c.selectedStrikeModelled != true || !abilityObserved(c) -> null
                 c.side == HnsAbilitySide.ATTACKER -> proof("group_e_sturdy_attacker",
-                    "src/battle_util.c:8186", "The survival check reads only the defender ability; OHKO moves remain independently refused.")
+                    "src/battle_util.c:8186", "The survival check and the one-hit-KO check both read only the defender ability.")
+                HnsPostBetaMoveAuthority.isOhkoMove(c.moveId) -> relevant("sturdy_ohko_exact", "src/battle_util.c:10597",
+                    "An effective defender Sturdy makes a one-hit KO move fail at any HP and regardless of the Sturdy option; the engine applies that exact zero.")
                 c.defenderHp == null || c.defenderMaxHp == null || c.defenderMaxHp <= 0 ||
                     c.defenderHp !in 1..c.defenderMaxHp -> unknownProof(
                         "group_e_sturdy_hp_unobserved", "src/battle_util.c:8186",

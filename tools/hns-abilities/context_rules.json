@@ -5883,6 +5883,17 @@
         ]
       },
       {
+        "rule": "sturdy_ohko_exact",
+        "predicate": "One-hit KO move; effective defender Sturdy.",
+        "rationale": "DoesOHKOMoveMissTarget refuses the hit before damage, at any HP and without reading the Sturdy option; the engine applies the same zero.",
+        "evidence": [
+          {
+            "source": "src/battle_util.c:10597",
+            "contains": "cv->abilities[cv->battlerDef] == ABILITY_STURDY"
+          }
+        ]
+      },
+      {
         "rule": "group_e_sturdy_below_full_hp",
         "predicate": "Ordinary move; live defender HP below full.",
         "rationale": "Survival predicate cannot hold.",

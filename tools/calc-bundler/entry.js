@@ -2,6 +2,7 @@ import { calculate, Generations, Pokemon, Move, Field, Side } from '@smogon/calc
 import hnsStatusContract from '../hns-move-mechanics/hns_status_contract.json';
 const hnsStatus = hnsStatusContract.statuses;
 import hnsRepeatedStrikeContract from '../hns-move-mechanics/hns_repeated_strike_contract.json';
+import hnsStrikeRoleStability from '../hns-move-mechanics/hns_strike_role_stability.json';
 import hnsMoveMetadata from '../hns-move-mechanics/hns_move_damage_metadata.json';
 import hnsSpeedContract from '../hns-move-mechanics/hns_speed_contract.json';
 import hnsGroupDDomains from '../hns-layout/group_d_domains.json';
@@ -398,17 +399,24 @@ const HNS_BREAKABLE_DEFENDER_ABILITIES = new Set([
   'Queenly Majesty', 'Dazzling', 'Armor Tail',
   'Heatproof', 'Water Bubble',
   'Filter', 'Solid Rock', 'Multiscale', 'Ice Scales', 'Punk Rock', 'Fur Coat', 'Fluffy',
-  'Unaware', 'Heavy Metal', 'Light Metal', 'Battle Armor', 'Shell Armor'
+  'Unaware', 'Heavy Metal', 'Light Metal', 'Battle Armor', 'Shell Armor', 'Sturdy'
 ]);
 
 // Post-beta H&S 2.0.5 fixed/level/HP-scaled/situational/Mortal Spin descriptor specs.
 // Every move ID, effect, contact, Sheer Force, and base power matches pinned src/data/moves_info.h.
+const HNS_OHKO_SCOPE = 'One-hit KO if it lands: removes all current target HP. Accuracy is low and not included.';
 const HNS_FIXED_DAMAGE_SPECS = {
   49:  { name: 'sonic boom',   effect: 'EFFECT_FIXED_HP_DAMAGE',      makesContact: false, kind: 'fixed_hp',      amount: 20, scope: 'Fixed HP damage (20 HP).' },
   69:  { name: 'seismic toss', effect: 'EFFECT_LEVEL_DAMAGE',         makesContact: true,  kind: 'level',         amount: 0,  scope: 'Fixed level-based damage (equals attacker level).' },
   82:  { name: 'dragon rage',  effect: 'EFFECT_FIXED_HP_DAMAGE',      makesContact: false, kind: 'fixed_hp',      amount: 40, scope: 'Fixed HP damage (40 HP).' },
   101: { name: 'night shade',  effect: 'EFFECT_LEVEL_DAMAGE',         makesContact: false, kind: 'level',         amount: 0,  scope: 'Fixed level-based damage (equals attacker level).' },
-  162: { name: 'super fang',   effect: 'EFFECT_FIXED_PERCENT_DAMAGE', makesContact: true,  kind: 'half_target_hp', amount: 0, scope: 'Fixed 50% current target HP damage (minimum 1).' }
+  162: { name: 'super fang',   effect: 'EFFECT_FIXED_PERCENT_DAMAGE', makesContact: true,  kind: 'half_target_hp', amount: 0, scope: 'Fixed 50% current target HP damage (minimum 1).' },
+  // Wave 5: Psywave's 101 equally likely values, and one-hit KO moves.
+  149: { name: 'psywave',      effect: 'EFFECT_PSYWAVE',              makesContact: false, kind: 'psywave',       amount: 0,  scope: 'Random level-based damage (50% to 150% of attacker level).' },
+  12:  { name: 'guillotine',   effect: 'EFFECT_OHKO',                 makesContact: true,  kind: 'ohko',          amount: 0,  scope: HNS_OHKO_SCOPE },
+  32:  { name: 'horn drill',   effect: 'EFFECT_OHKO',                 makesContact: true,  kind: 'ohko',          amount: 0,  scope: HNS_OHKO_SCOPE },
+  90:  { name: 'fissure',      effect: 'EFFECT_OHKO',                 makesContact: false, kind: 'ohko',          amount: 0,  scope: HNS_OHKO_SCOPE },
+  329: { name: 'sheer cold',   effect: 'EFFECT_OHKO',                 makesContact: false, kind: 'ohko',          amount: 0,  scope: HNS_OHKO_SCOPE, immuneType: 'ice' }
 };
 const HNS_HP_SCALED_SPECS = {
   175: { name: 'flail',       effect: 'EFFECT_FLAIL',                 makesContact: true,  kind: 'flail' },
@@ -483,7 +491,7 @@ const HNS_SOLAR_SPECS = {
   632: { name: 'solar blade', effect: 'EFFECT_SOLAR_BEAM', makesContact: true,  power: 125, abilityFlags: ['slicingMove'] }
 };
 const HNS_CHARGE_PREVIEW_SPECS = {
-  13:  { name: 'razor wind',  effect: 'EFFECT_TWO_TURNS_ATTACK', makesContact: false, power: 80,  sheerForce: false, allowUnknownSheerForce: false, flags: ['windMove'], abilityFlags: [] },
+  13:  { name: 'razor wind',  effect: 'EFFECT_TWO_TURNS_ATTACK', makesContact: false, power: 80,  sheerForce: false, allowUnknownSheerForce: false, flags: ['windMove'], allowUnknownFlags: true, abilityFlags: [] },
   130: { name: 'skull bash',  effect: 'EFFECT_TWO_TURNS_ATTACK', makesContact: true,  power: 130, sheerForce: false, allowUnknownSheerForce: true,  flags: [],           abilityFlags: [] },
   143: { name: 'sky attack',  effect: 'EFFECT_TWO_TURNS_ATTACK', makesContact: false, power: 140, sheerForce: true,  allowUnknownSheerForce: true,  flags: [],           abilityFlags: [] },
   728: { name: 'meteor beam', effect: 'EFFECT_TWO_TURNS_ATTACK', makesContact: false, power: 120, sheerForce: false, allowUnknownSheerForce: false, flags: [],           abilityFlags: [] }
@@ -857,6 +865,17 @@ function hnsContactAuthority(move, attacker, input) {
   return true;
 }
 
+// gChosenMoveByBattler is only written from the battler's own slots, which equal its party record
+// unless it transformed or knows Mimic/Sketch. An uncommitted (MOVE_NONE) selection is harmless
+// only when none of those moves can be Beak Blast.
+function hnsSelectableMovesExcludeBeakBlast(defender) {
+  const moves = defender?.hnsRecordMoves;
+  const barred = [...hnsStrikeRoleStability.beakBlastMoveIds, ...hnsStrikeRoleStability.moveSlotRewritingMoveIds];
+  return defender?.hnsTransformed === false && Array.isArray(moves) && moves.length === 4 &&
+    moves.every(id => Number.isInteger(id) && id >= 0 && id < hnsRepeatedStrikeContract.movesCount && !barred.includes(id)) &&
+    moves.some(id => id !== 0);
+}
+
 // Recompute from boundary-owned operands; a caller's sequenceStable flag is never authority.
 function hnsRepeatedStrikeAuthority(gen, input, attacker, defender, move, field) {
   if (input.typeSystem !== 'hns_2_0_5') return null;
@@ -993,7 +1012,8 @@ function hnsRepeatedStrikeAuthority(gen, input, attacker, defender, move, field)
           : source.hnsHoldEffectState !== 'SUPPRESSED_NONE' || source.hnsEffectiveHoldEffect !== 'HOLD_EFFECT_NONE' || !holdSuppressed))
       throw new Error('H&S repeated-strike effective item authority forged or unread');
     const variableSuppressionAbility = !fixed && (id === 103 || id === 256);
-    if (!hnsRepeatedStrikeContract.stableAbilityIds.includes(id) && !variableSuppressionAbility ||
+    const attackerStable = source === input.attacker && hnsStrikeRoleStability.attackerStableAbilityIds.includes(id);
+    if (!hnsRepeatedStrikeContract.stableAbilityIds.includes(id) && !variableSuppressionAbility && !attackerStable ||
         resolveAbility(hnsSpeedContract.abilities[String(id)], true) !== battler.ability ||
         !['ACTIVE_EXACT', 'SUPPRESSED_NONE'].includes(source.hnsHoldEffectState) ||
         !hnsRepeatedStrikeContract.stableHoldEffects.includes(source.hnsEffectiveHoldEffect))
@@ -1014,8 +1034,8 @@ function hnsRepeatedStrikeAuthority(gen, input, attacker, defender, move, field)
   if (contact === null) throw new Error('H&S repeated-strike contact unknown');
   if (contact && !hnsActiveHoldEffect(input.attacker, 'HOLD_EFFECT_PROTECTIVE_PADS', 'protective pads')) {
     const chosen = input.defender.hnsChosenMove, protect = input.defender.hnsProtectedMethod;
-    if (!Number.isInteger(chosen) || chosen <= 0 || chosen >= hnsRepeatedStrikeContract.movesCount || protect !== 0 ||
-        chosen === hnsRepeatedStrikeContract.beakBlastMoveId)
+    if (!Number.isInteger(chosen) || chosen < 0 || chosen >= hnsRepeatedStrikeContract.movesCount || protect !== 0 ||
+        chosen === hnsRepeatedStrikeContract.beakBlastMoveId || chosen === 0 && !hnsSelectableMovesExcludeBeakBlast(input.defender))
       throw new Error('H&S repeated-strike contact reaction state unknown or active');
   }
   return {hp, fixed, counts, family};
@@ -1205,12 +1225,13 @@ function calculateHnsDamage(gen, attacker, defender, move, field, input) {
 
   // Post-beta fixed/level/percent damage family: Seismic Toss, Night Shade, Dragon Rage, Sonic Boom, Super Fang.
   const fixedDamageSpec = HNS_FIXED_DAMAGE_SPECS[input.move?.hnsMoveId];
-  const fixedDamageEffectMatch = ['EFFECT_LEVEL_DAMAGE', 'EFFECT_FIXED_HP_DAMAGE', 'EFFECT_FIXED_PERCENT_DAMAGE']
+  const fixedDamageEffectMatch = ['EFFECT_LEVEL_DAMAGE', 'EFFECT_FIXED_HP_DAMAGE', 'EFFECT_FIXED_PERCENT_DAMAGE', 'EFFECT_PSYWAVE', 'EFFECT_OHKO']
     .includes(input.move?.hnsMoveEffect);
   const fixedDamageFamily = Boolean(fixedDamageSpec) ||
     fixedDamageEffectMatch ||
     input.move?.hnsMoveFamily === 'FIXED_SINGLE_HIT_FIXED_DAMAGE';
   let fixedDamageValue = null;
+  let fixedDamageRolls = null; // Only Psywave's fixed damage is random.
   if (fixedDamageFamily) {
     if (!fixedDamageSpec ||
         input.move?.name?.toLowerCase() !== fixedDamageSpec.name ||
@@ -1231,13 +1252,28 @@ function calculateHnsDamage(gen, attacker, defender, move, field, input) {
       if (!Number.isInteger(lvl) || lvl < 1 || lvl > 100)
         throw new Error('H&S level-based damage requires a valid attacker level (1..100)');
       fixedDamageValue = lvl;
-    } else if (fixedDamageSpec.kind === 'half_target_hp') {
+    } else if (fixedDamageSpec.kind === 'psywave') {
+      const lvl = attacker.level;
+      if (!Number.isInteger(lvl) || lvl < 1 || lvl > 100)
+        throw new Error('H&S level-based damage requires a valid attacker level (1..100)');
+      // level * (Random() % 101 + 50) / 100, then the shared minimum of 1 (src/battle_util.c:7821).
+      fixedDamageRolls = Array.from({ length: 101 }, (_, r) => Math.max(1, Math.floor(lvl * (r + 50) / 100)));
+      fixedDamageValue = fixedDamageRolls[0];
+    } else {
       const defHp = input.defender?.hpAtHit;
       const defMaxHp = input.defender?.maxHpAtHit;
       if (!Number.isInteger(defHp) || !Number.isInteger(defMaxHp) ||
           defMaxHp <= 0 || defMaxHp > 65535 || defHp <= 0 || defHp > defMaxHp)
-        throw new Error('H&S Super Fang requires authoritative live defender HP');
-      fixedDamageValue = Math.max(1, Math.floor(defHp / 2));
+        throw new Error('H&S target-HP damage requires authoritative live defender HP');
+      if (fixedDamageSpec.kind === 'ohko') {
+        if (![attacker.level, defender.level].every(l => Number.isInteger(l) && l >= 1 && l <= 100))
+          throw new Error('H&S one-hit KO moves require valid battler levels (1..100)');
+        if (!hnsAbilityIdentityConsistent(input.attacker, attacker) || !hnsAbilityIdentityValid(input.defender, defender))
+          throw new Error('H&S one-hit KO moves require observed abilities');
+        fixedDamageValue = defHp;
+      } else {
+        fixedDamageValue = Math.max(1, Math.floor(defHp / 2));
+      }
     }
     postBetaDamageScope = fixedDamageSpec.scope;
   }
@@ -1283,8 +1319,9 @@ function calculateHnsDamage(gen, attacker, defender, move, field, input) {
   ].includes(input.move?.hnsMoveEffect);
   let falseSwipeCap = null;
   if (situationalSpec || situationalEffectMatch || input.move?.hnsMoveFamily === 'FIXED_SINGLE_HIT_SITUATIONAL') {
+    // Fake Out's contact is a config expression in the pinned table, so the boundary reports it as unknown.
     const contactValid = situationalSpec?.allowUnknownContact
-      ? (input.move?.hnsMakesContact !== false)
+      ? (input.move?.hnsUnknownContact === true || input.move?.hnsMakesContact === true)
       : (input.move?.hnsMakesContact === situationalSpec?.makesContact && input.move?.hnsUnknownContact === false);
     if (!situationalSpec || !contactValid ||
         input.move?.name?.toLowerCase() !== situationalSpec.name ||
@@ -1561,7 +1598,12 @@ function calculateHnsDamage(gen, attacker, defender, move, field, input) {
     const sheerValid = chargePreviewSpec?.allowUnknownSheerForce
       ? (input.move?.hnsSheerForceAffected === undefined || input.move?.hnsSheerForceAffected === chargePreviewSpec.sheerForce)
       : (input.move?.hnsUnknownSheerForce === false && input.move?.hnsSheerForceAffected === chargePreviewSpec?.sheerForce);
-    if (!chargePreviewSpec || !sheerValid ||
+    // Razor Wind's wind flag is a config expression too; it matters only to Wind Rider, which must refuse.
+    const sameFlags = (flags, expected) => Array.isArray(flags) && JSON.stringify(flags) === JSON.stringify(expected);
+    const flagsValid = sameFlags(input.move?.hnsMoveFlags, chargePreviewSpec?.flags) ||
+      chargePreviewSpec?.allowUnknownFlags === true && sameFlags(input.move?.hnsMoveFlags, []) &&
+        sameFlags(input.move?.hnsUnknownMoveFlags, chargePreviewSpec.flags) && defender.ability !== 'Wind Rider';
+    if (!chargePreviewSpec || !sheerValid || !flagsValid ||
         input.move?.name?.toLowerCase() !== chargePreviewSpec.name ||
         (input.move.hnsMoveFamily !== undefined && input.move.hnsMoveFamily !== 'FIXED_SINGLE_HIT_CHARGE_PREVIEW') ||
         input.move.hnsMoveEffect !== chargePreviewSpec.effect ||
@@ -1569,8 +1611,6 @@ function calculateHnsDamage(gen, attacker, defender, move, field, input) {
         move.bp !== chargePreviewSpec.power ||
         input.move.hnsMakesContact !== chargePreviewSpec.makesContact ||
         input.move.hnsUnknownContact !== false || input.move.hnsUnknownPunching !== false ||
-        !Array.isArray(input.move.hnsMoveFlags) ||
-        JSON.stringify(input.move.hnsMoveFlags) !== JSON.stringify(chargePreviewSpec.flags) ||
         !Array.isArray(input.move.hnsMoveAbilityFlags) ||
         JSON.stringify(input.move.hnsMoveAbilityFlags) !== JSON.stringify(chargePreviewSpec.abilityFlags) ||
         semiState !== 0 || input.defender?.hnsSubstitute !== false || gameType !== 'Singles')
@@ -1877,6 +1917,15 @@ function calculateHnsDamage(gen, attacker, defender, move, field, input) {
     const sharesType = defender.types.filter(isRealType).some(t => atkSet.has(String(t).toLowerCase()));
     if (!sharesType) addImmunity('move', 'src/battle_script_commands.c:Synchronoise', 'Synchronoise');
   }
+  // DoesOHKOMoveMissTarget and the pinned same-type immunity: the KO never happens, at any accuracy.
+  if (fixedDamageSpec?.kind === 'ohko') {
+    if (defender.level > attacker.level)
+      addImmunity('move', 'src/battle_util.c:10591', 'higher-level target');
+    if (defenderAbility === 'Sturdy' && !defenderAbilitySuppressed)
+      addImmunity('ability', 'src/battle_util.c:10597', 'Sturdy');
+    if (defender.types?.some(t => String(t).toLowerCase() === fixedDamageSpec.immuneType))
+      addImmunity('move', 'src/battle_util.c:8397', 'same-type target');
+  }
   // Execution checks that make the selected move do nothing before damage is calculated.
   if (liveConditionSpec) {
     const asleep = (battler) => {
@@ -1995,16 +2044,17 @@ function calculateHnsDamage(gen, attacker, defender, move, field, input) {
   }
 
   if (fixedDamageFamily || endeavorFamily) {
-    const fixedRolls = Array(16).fill(fixedDamageValue);
-    const pct = ((fixedDamageValue / maxHP) * 100).toFixed(1);
+    const fixedRolls = fixedDamageRolls || Array(16).fill(fixedDamageValue);
+    const fixedMax = fixedRolls[fixedRolls.length - 1];
+    const pct = value => ((value / maxHP) * 100).toFixed(1);
     const descStr = attacker.name + ' ' + move.name + ' vs. ' + defender.name + ': ' +
-      fixedDamageValue + '-' + fixedDamageValue + ' (' + pct + ' - ' + pct + '%)';
+      fixedDamageValue + '-' + fixedMax + ' (' + pct(fixedDamageValue) + ' - ' + pct(fixedMax) + '%)';
     return {
       success: true,
       damage: fixedRolls,
       minDamage: fixedDamageValue,
-      maxDamage: fixedDamageValue,
-      range: [fixedDamageValue, fixedDamageValue],
+      maxDamage: fixedMax,
+      range: [fixedDamageValue, fixedMax],
       desc: descStr,
       moveName: move.name,
       moveCategory: move.category,

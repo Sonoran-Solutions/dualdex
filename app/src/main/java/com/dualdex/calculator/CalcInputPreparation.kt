@@ -85,20 +85,21 @@ data class CalcParticipantState(
 }
 
 /**
- * The IVs of one parsed party record together with the slot and personality that identify it.
+ * The IVs and moves of one parsed party record together with the slot and personality that identify it.
  *
  * Only [CalcInputPreparation.fromParsed] creates one, straight from the [ParsedPokemon], and it has no
- * `copy`, so a holder can neither pair other IVs with this identity nor another identity with these IVs.
+ * `copy`, so a holder can neither pair other values with this identity nor another identity with these values.
  */
 class CalcIvRecord private constructor(
     internal val partySlot: Int,
     internal val personality: Long,
-    internal val ivs: StatBlock
+    internal val ivs: StatBlock,
+    internal val moves: List<Int>
 ) {
     override fun equals(other: Any?): Boolean = other is CalcIvRecord &&
-        partySlot == other.partySlot && personality == other.personality && ivs == other.ivs
+        partySlot == other.partySlot && personality == other.personality && ivs == other.ivs && moves == other.moves
 
-    override fun hashCode(): Int = listOf(partySlot, personality, ivs).hashCode()
+    override fun hashCode(): Int = listOf(partySlot, personality, ivs, moves).hashCode()
 
     internal companion object {
         /** Null for a record that is empty, invalid, an egg, or whose IVs were not read. */
@@ -107,7 +108,8 @@ class CalcIvRecord private constructor(
             else CalcIvRecord(
                 partySlot, parsed.pid,
                 StatBlock(hp = parsed.hpIv, atk = parsed.attackIv, def = parsed.defenseIv,
-                    spa = parsed.spAttackIv, spd = parsed.spDefenseIv, spe = parsed.speedIv)
+                    spa = parsed.spAttackIv, spd = parsed.spDefenseIv, spe = parsed.speedIv),
+                parsed.moves.toList()
             )
     }
 }

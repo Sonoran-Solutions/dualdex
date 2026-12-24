@@ -188,8 +188,11 @@ data class HnsMoveMechanicsEntry(
  */
 object HnsMoveMechanicsRegistry {
 
-    /** Post-beta Singles fixed/level/percent damage move IDs. */
-    val fixedSingleHitFixedDamageMoveIds: Set<Int> = setOf(49, 69, 82, 101, 162)
+    /** `EFFECT_OHKO`: Guillotine, Horn Drill, Fissure, Sheer Cold. Damage is the target's current HP. */
+    val ohkoMoveIds: Set<Int> = setOf(12, 32, 90, 329)
+
+    /** Every admitted `DoFixedDamageMoveCalc` move: fixed, level, percent, Psywave and one-hit KO damage. */
+    val fixedSingleHitFixedDamageMoveIds: Set<Int> = setOf(49, 69, 82, 101, 149, 162) + ohkoMoveIds
 
     /** Post-beta Singles attacker-HP-ratio scaled move IDs. */
     val fixedSingleHitHpScaledMoveIds: Set<Int> = setOf(175, 179, 284, 323)
@@ -427,7 +430,7 @@ object HnsMoveMechanicsRegistry {
         if (moveId in fixedSingleHitFixedDamageMoveIds) {
             return HnsMoveMechanicsEntry(moveId, Hns205MoveEffects.effectById[moveId],
                 HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_FIXED_DAMAGE,
-                "Pinned Singles fixed/level/percent damage hit; Group C type/ability immunities apply before fixed damage.")
+                "Pinned fixed/level/percent/Psywave/one-hit-KO damage hit; Group C type/ability immunities apply before fixed damage.")
         }
         if (moveId in fixedSingleHitHpScaledMoveIds) {
             return HnsMoveMechanicsEntry(moveId, Hns205MoveEffects.effectById[moveId],

@@ -29,6 +29,9 @@ import com.dualdex.pokemon.hns.HnsMoveMechanicsRegistry
  *      Frustration (218), Hidden Power (237), Weather Ball (311), Trump Card (376),
  *      Punishment (386), Sky Drop (507), Burn Up (645), Raging Bull (801), Double Shock (818).
  *
+ *  - Wave 5 (+5 moves): one-hit KOs Guillotine (12), Horn Drill (32), Fissure (90), Sheer Cold (329),
+ *    and Psywave (149), all from `DoFixedDamageMoveCalc`.
+ *
  * Retaliate (514), Stomping Tantrum (661), Lash Out (736) and Temper Flare (843) stay refused: the
  * runtime reader does not observe retaliateTimer, stompingTantrumTimer or lashOutAffected.
  * Counter (68), Mirror Coat (243), and Metal Burst (368) remain explicitly deferred/refused because
@@ -46,6 +49,7 @@ internal object HnsPostBetaMoveAuthority {
     const val MOVE_SKULL_BASH = 130
     const val MOVE_DREAM_EATER = 138
     const val MOVE_HIGH_JUMP_KICK = 136
+    const val MOVE_PSYWAVE = 149
     const val MOVE_SKY_ATTACK = 143
     const val MOVE_SUPER_FANG = 162
     const val MOVE_SNORE = 173
@@ -181,6 +185,8 @@ internal object HnsPostBetaMoveAuthority {
     fun isFixedDamageMove(moveId: Int?): Boolean =
         moveId != null && (moveId in HnsMoveMechanicsRegistry.fixedSingleHitFixedDamageMoveIds || moveId == MOVE_ENDEAVOR)
 
+    fun isOhkoMove(moveId: Int?): Boolean = moveId != null && moveId in HnsMoveMechanicsRegistry.ohkoMoveIds
+
     fun isHpScaledMove(moveId: Int?): Boolean =
         moveId != null && moveId in HnsMoveMechanicsRegistry.fixedSingleHitHpScaledMoveIds
 
@@ -295,7 +301,7 @@ internal object HnsPostBetaMoveAuthority {
             HnsItemDependentMoveAuthority.isCandidate(moveId)
         return when (mechanic) {
             is IgnoredCalcMechanic.Ability -> when (mechanic.decision.side) {
-                HnsAbilitySide.DEFENDER -> isAlwaysCritMove(moveId) || moveId == MOVE_DREAM_EATER
+                HnsAbilitySide.DEFENDER -> isAlwaysCritMove(moveId) || isOhkoMove(moveId) || moveId == MOVE_DREAM_EATER
                 // Klutz decides whether a held item is active, so the item readers need the ability too.
                 HnsAbilitySide.ATTACKER -> moveId == MOVE_SNORE || readsAttackerItem && request.attacker.itemId != 0
             }
@@ -654,12 +660,12 @@ internal object HnsPostBetaMoveAuthority {
 
         when (category) {
             HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_FIXED_DAMAGE -> {
-                if (moveId == MOVE_SEISMIC_TOSS || moveId == MOVE_NIGHT_SHADE) {
-                    if (request.attacker.level !in 1..100) {
+                if (moveId == MOVE_SEISMIC_TOSS || moveId == MOVE_NIGHT_SHADE || moveId == MOVE_PSYWAVE || isOhkoMove(moveId)) {
+                    if (request.attacker.level !in 1..100 || isOhkoMove(moveId) && request.defender.level !in 1..100) {
                         result += CalcLimitation.HNS_LIVE_BATTLE_STATE_NOT_MODELLED
                     }
                 }
-                if (moveId == MOVE_SUPER_FANG) {
+                if (moveId == MOVE_SUPER_FANG || isOhkoMove(moveId)) {
                     val hp = live?.defenderHp
                     val maxHp = live?.defenderMaxHp
                     if (hp == null || maxHp == null || maxHp !in 1..65535 || hp !in 1..maxHp) {

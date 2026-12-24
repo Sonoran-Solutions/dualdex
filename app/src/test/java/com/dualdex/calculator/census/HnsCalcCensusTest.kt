@@ -836,6 +836,28 @@ class HnsCalcCensusTest {
         }
     }
 
+    /** A displayable tier is only a promise until the shipped engine really answers the same request. */
+    @Test
+    fun `every displayable census request calculates in the shipped bundle`() {
+        val displayable = artifacts().run.requests.filter { it.outcome.displayable }
+        val byJson = displayable.groupBy {
+            com.dualdex.calculator.buildCalcRequestJson(requireNotNull(it.outcome.authorizedRequest) { it.key })
+        }
+        val unique = byJson.keys.toList()
+        val process = ProcessBuilder("node", File(root, "tools/calc-bundler/run_production_request.js").path,
+            File(root, "app/src/main/assets/calc_bundle.js").path).redirectErrorStream(true).start()
+        // The script reads all of its input before it answers, so writing first cannot deadlock.
+        process.outputStream.bufferedWriter().use { it.write(unique.joinToString(",", "[", "]")) }
+        val text = process.inputStream.bufferedReader().readText()
+        assertEquals(text.take(500), 0, process.waitFor())
+        val answers = org.json.JSONArray(text)
+        assertEquals(unique.size, answers.length())
+        val failures = unique.indices.filterNot { answers.getJSONObject(it).getBoolean("success") }
+            .map { "${byJson.getValue(unique[it]).first().key}: ${answers.getJSONObject(it).optString("error")}" }
+        assertEquals("displayable but refused by the engine: ${failures.take(10)}", 0, failures.size)
+        println("census requests executed: ${displayable.size} displayable, ${unique.size} distinct")
+    }
+
     @Test
     fun `the pinned ability domain helper is the catalogue's own domain`() {
         val domain = HnsAbilityRegistry.pinnedAbilityDomain()

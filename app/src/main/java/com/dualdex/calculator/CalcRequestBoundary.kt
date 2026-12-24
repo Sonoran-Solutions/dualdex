@@ -128,7 +128,8 @@ object CalcRequestBoundary {
             trust = trust,
             request = prepared.request,
             liveReadHint = false,
-            attackerIvRecord = attacker.ivRecord,
+            attackerRecord = attacker.ivRecord,
+            defenderRecord = defender.ivRecord,
             challengeSettings = challengeSettings,
             playerBattlerState = playerBattlerState,
             enemyBattlerState = enemyBattlerState,
@@ -576,7 +577,8 @@ object CalcRequestBoundary {
         enemyBattlerState: com.dualdex.pokemon.hns.BattlerRuntimeObservation?,
         activeBattle: Boolean,
         isExactVerified: Boolean,
-        attackerIvRecord: CalcIvRecord?
+        attackerRecord: CalcIvRecord?,
+        defenderRecord: CalcIvRecord?
     ): CalcHnsLiveBattleState? {
         val battleContext = activeBattle || playerBattlerState != null || enemyBattlerState != null
         if (!battleContext) return null
@@ -857,7 +859,8 @@ object CalcRequestBoundary {
             defenderBeadsOfRuin = defenderRuntime?.takeIf { it.groupDVolatilesObserved }?.volatileBeadsOfRuin,
             defenderIsFirstTurn = defenderRuntime?.takeIf { it.firstTurnObserved }?.isFirstTurn,
             attackerFriendship = attackerRuntime?.friendship,
-            attackerIvs = recordIvs(attackerIvRecord, attackerRuntime),
+            attackerIvs = observedRecord(attackerRecord, attackerRuntime)?.ivs,
+            defenderRecordMoves = observedRecord(defenderRecord, defenderRuntime)?.moves,
             attackerSelectedMovePp = attackerRuntime?.let { HnsPostBetaMoveAuthority.selectedMovePp(it, request.move.name) },
             attackerSupremeOverlordCounter = attackerRuntime?.takeIf { it.supremeOverlordCounterObserved }?.supremeOverlordCounter,
             attackerNeutralizingGas = attackerRuntime?.takeIf { it.groupDVolatilesObserved }?.volatileNeutralizingGas,
@@ -1433,17 +1436,16 @@ object CalcRequestBoundary {
     }
 
     /**
-     * The IVs of the party record that is this observed battler: same slot and same 32-bit
-     * personality, which `gBattleMons` copies from the party. Null when either cannot be shown. Read
-     * only from the immutable record, never from the participant's replaceable IVs.
+     * [record] when it is this observed battler's party record: same slot and same 32-bit
+     * personality, which `gBattleMons` copies from the party. Null when either cannot be shown.
      */
-    private fun recordIvs(
+    private fun observedRecord(
         record: CalcIvRecord?,
         runtime: com.dualdex.pokemon.hns.HnsBattlerRuntimeState?
-    ): StatBlock? {
+    ): CalcIvRecord? {
         if (record == null || runtime == null || !runtime.personalityObserved) return null
         if (!slotMatches(record.partySlot, runtime)) return null
-        return record.ivs.takeIf { record.personality.toInt() == runtime.personality }
+        return record.takeIf { it.personality.toInt() == runtime.personality }
     }
 
     /** `gBattleStruct->gimmick.activeGimmick[side][slot]`, or null when the slot-matched value was not read. */
@@ -1669,8 +1671,9 @@ object CalcRequestBoundary {
         trust: RuntimeRomTrust?,
         request: DamageCalculationRequest,
         liveReadHint: Boolean,
-        /** The attacker's party record; null for an already-assembled request, which proves none. */
-        attackerIvRecord: CalcIvRecord? = null,
+        /** The participants' party records; null for an already-assembled request, which proves none. */
+        attackerRecord: CalcIvRecord? = null,
+        defenderRecord: CalcIvRecord? = null,
         challengeSettings: HnsChallengeSettingsSnapshot? = null,
         playerBattlerState: com.dualdex.pokemon.hns.BattlerRuntimeObservation? = null,
         enemyBattlerState: com.dualdex.pokemon.hns.BattlerRuntimeObservation? = null,
@@ -1968,7 +1971,8 @@ object CalcRequestBoundary {
                     enemyBattlerState = enemyBattlerState,
                     activeBattle = activeBattle,
                     isExactVerified = readIsTrusted,
-                    attackerIvRecord = attackerIvRecord
+                    attackerRecord = attackerRecord,
+                    defenderRecord = defenderRecord
                 )
             } else {
                 null

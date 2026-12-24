@@ -4762,7 +4762,14 @@ class CalcHnsC4eProductionBoundaryTest {
         val below = readyOf(build(trustFor(exactSha), goldenARequest(), playerObservation(),
             enemyObservation(abilityId = 5, abilityName = "Sturdy", hp = 14, maxHp = 15)), "below full HP")
         assertFalse(below.verdict.isCaveatedEstimate)
-        for (move in listOf("Fissure", "Return")) {
+        // A one-hit KO move is exactly blocked by Sturdy, at full HP or below, never estimated past it.
+        for (hp in listOf(14, 15)) {
+            val ohko = readyOf(build(trustFor(exactSha), goldenARequest("Fissure"), playerObservation(),
+                enemyObservation(abilityId = 5, abilityName = "Sturdy", hp = hp, maxHp = 15)), "Sturdy blocks a one-hit KO")
+            assertFalse(ohko.verdict.isCaveatedEstimate)
+            assertEquals("Sturdy", ohko.request.defender.ability)
+        }
+        for (move in listOf("Magnitude", "Return")) {
             refusedOf(build(trustFor(exactSha), goldenARequest(move), playerObservation(),
                 enemyObservation(abilityId = 5, abilityName = "Sturdy")), "move semantics stay independent")
         }

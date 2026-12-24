@@ -336,6 +336,12 @@ data class CalcHnsLiveBattleState(
     /** Conservative Beak Blast/protection authority; null for legacy/unread packets. */
     val defenderChosenMove: Int? = null,
     val defenderProtectedMethod: Int? = null,
+    /**
+     * The four party-record moves of the observed defender, bound by slot and personality; null when
+     * that identity cannot be shown. The battle moves themselves (`gBattleMons[].moves`) are unread,
+     * so [HnsRepeatedStrikeAuthority] accepts these only where no engine path can have rewritten them.
+     */
+    val defenderRecordMoves: List<Int>? = null,
     val attackerRolloutState: HnsRolloutAuthority.Operands? = null,
     val attackerSlowStartTimer: Int? = null,
     val attackerFlashFireBoosted: Boolean? = null,

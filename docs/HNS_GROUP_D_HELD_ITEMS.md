@@ -95,7 +95,8 @@ move, still blocks. Remaining rare-mechanic handling is tracked in [issue #93](h
 
 The ordinary move allow-list is generated from the pinned `EFFECT_HIT` data and is strict. This
 slice does not model Pledge or OHKO formulas: move IDs `518–520` (`EFFECT_PLEDGE`) and `12`, `32`,
-`90`, `329` (`EFFECT_OHKO`) remain outside the ordinary surface. A source-derived Kotlin regression
+`90`, `329` (`EFFECT_OHKO`) remain outside the ordinary surface. (Post-beta Wave 5 models the four OHKO
+moves as fixed damage that no item modifies.) A source-derived Kotlin regression
 asserts that boundary. Gem/item effects cannot authorize a non-ordinary move.
 
 For Gems and resist berries, the current item identity is the timing authority. The modeled selected

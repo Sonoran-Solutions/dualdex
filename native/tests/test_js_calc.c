@@ -4791,6 +4791,30 @@ static const hns_wave4_case HNS_WAVE4[] = {
     {"w4_knock_off_doubles", W4_KNOCK_OFF, 0, "", "", ",\"gameType\":\"Doubles\"", -1, 0, 1.0, 0, 0},
     {"w4_weather_ball_doubles", W4_WEATHER_BALL("Normal"), 0, "", "", ",\"gameType\":\"Doubles\"", -1, 0, 1.0, 0, 0},
     {"w4_storm_throw_substitute", W4_CRIT("480", "Storm Throw", "true", "", "60", "Fighting"), 1, "", "\"hnsSubstitute\":true,", "", -1, 1, 1.0, 0, 0},
+
+    /* Wave 5 one-hit KO moves: the target's current HP (200), or an exact zero that no accuracy roll can
+     * change (DoesOHKOMoveMissTarget, src/battle_util.c:10583). fixed_damage_evidence.py runs the pinned C. */
+#define W5_OHKO(ID, NAME, CONTACT, TYPE, CAT) \
+    W4_MOVE(ID, NAME, "EFFECT_OHKO", W4_FAM("FIXED_SINGLE_HIT_FIXED_DAMAGE"), CONTACT, "false", "", "", "1", TYPE, CAT)
+#define W5_GUILLOTINE W5_OHKO("12", "Guillotine", "true", "Normal", "Physical")
+#define W5_FISSURE W5_OHKO("90", "Fissure", "false", "Ground", "Physical")
+#define W5_SHEER_COLD W5_OHKO("329", "Sheer Cold", "false", "Ice", "Special")
+#define W5_TYPES(TYPE) "\"overrides\":{\"types\":[\"" TYPE "\"]},"
+#define W5_STURDY W4_ABILITY("5", "Sturdy")
+    {"w5_guillotine", W5_GUILLOTINE, 0, "", "", "", W4_FIXED(200), 0, 1.0, 0, 0},
+    {"w5_horn_drill_wounded", W5_OHKO("32", "Horn Drill", "true", "Normal", "Physical"), 0, "", "\"hpAtHit\":137,", "", W4_FIXED(137), 0, 1.0, 0, 0},
+    {"w5_fissure", W5_FISSURE, 0, "", "", "", W4_FIXED(200), 0, 1.0, 0, 0},
+    {"w5_sheer_cold", W5_SHEER_COLD, 0, "", "", "", W4_FIXED(200), 0, 1.0, 0, 0},
+    {"w5_fissure_higher_level_target", W5_FISSURE, 0, "", "\"level\":51,", "", 0, 0, 1.0, 0, 0},
+    {"w5_fissure_sturdy", W5_FISSURE, 0, "", W5_STURDY, "", 0, 0, 1.0, 0, 0},
+    {"w5_fissure_sturdy_mold_breaker", W5_FISSURE, 0, W4_ABILITY("104", "Mold Breaker"), W5_STURDY, "", W4_FIXED(200), 0, 1.0, 0, 0},
+    {"w5_fissure_sturdy_mold_breaker_shield", W5_FISSURE, 0, W4_ABILITY("104", "Mold Breaker"), W5_STURDY W4_SHIELD, "", 0, 0, 1.0, 0, 0},
+    {"w5_guillotine_ghost", W5_GUILLOTINE, 0, "", W5_TYPES("Ghost"), "", 0, 0, 1.0, 0, 0},
+    {"w5_fissure_flying", W5_FISSURE, 0, "", W5_TYPES("Flying"), "", 0, 0, 1.0, 0, 0},
+    {"w5_sheer_cold_ice", W5_SHEER_COLD, 0, "", W5_TYPES("Ice"), "", 0, 0, 1.0, 0, 0},
+    {"w5_fissure_forged_id", W5_OHKO("89", "Fissure", "false", "Ground", "Physical"), 0, "", "", "", -1, 0, 1.0, 0, 0},
+    {"w5_fissure_level_out_of_domain", W5_FISSURE, 0, "", "\"level\":101,", "", -1, 0, 1.0, 0, 0},
+    {"w5_fissure_hp_unread", W5_FISSURE, 0, "", "\"hpAtHit\":null,", "", -1, 0, 1.0, 0, 0},
 };
 
 /* CalcMoveBasePower as the response reports it: never the placeholder, and before every modifier. */

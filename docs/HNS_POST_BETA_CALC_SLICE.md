@@ -59,7 +59,7 @@ Added on `feat/w6-hns-calc-wave3`, verified against pinned `pokehns-expansion` `
   - `FIXED_SINGLE_HIT_SITUATIONAL` (+7 -> 11): `False Swipe` (206) & `Hold Back` (610) (clamped to `max(0, defenderHp - 1)`), `Fake Out` (252, +3 priority, `makesContact = true`, Sheer Force ×1.3) & `First Impression` (623, +2 priority) with Psychic Terrain & Dazzling/Queenly Majesty/Armor Tail gates, `Revenge` (279), `Avalanche` (419), `Payback` (371) with explicit doubling caveats/toggles.
   - `FIXED_SINGLE_HIT_EXACT_FORMULA` (+5): `Endeavor` (283, `max(0, defenderHp - attackerHp)` after immunities), `Synchronoise` (485, shared-type check), `Stored Power` (500) & `Power Trip` (644) (`20 + 20 * sum(posAtkStages[1..7])`), `Freeze-Dry` (573, `2.0x` vs Water).
 
-## 6. Wave 4 Admitted Moves (+23 moves: 481 -> 504) & Wave 5 Extensions
+## 6. Wave 4 Admitted Moves (+23 moves: 481 -> 504) & Doubles Extension
 
 Verified against pinned `pokehns-expansion` `Release-v2.0.5` (`1f42b74dff0e9fe942419845d040663dd829a973`). Every move admitted below is Singles-only; the Doubles extension listed here covers selected-target moves from earlier waves. Every move needs a neutral defender semi-invulnerable state and no Substitute, and refuses when any operand it reads is unobserved.
 
@@ -84,7 +84,38 @@ displaying a number 8092/8450 → 8152/8450. Admitted moves 481 → 504.
 
 **Evidence:** `HnsPostBetaWave4Test` (boundary -> serializer -> shipped bundle, against an independent roll oracle), `BattleHnsWave4PresentationTest` (Battle-tab operand wiring), and the `w4_*` cases in `native/tests/test_js_calc.c`.
 
-## 7. Verification & Integration Note
+## 7. Wave 5: attacker-role strike stability, one-hit KO moves and Psywave (+5 moves: 504 -> 509)
+
+Verified against the same pinned source. Three things changed what production admits; one thing changed what the census measures.
+
+- **One-hit KO moves (+4, `FIXED_SINGLE_HIT_FIXED_DAMAGE`):** `Guillotine` (12), `Horn Drill` (32), `Fissure` (90), `Sheer Cold` (329). A landed hit removes the target's current HP (`DoFixedDamageMoveCalc`). It shows an exact zero for a higher-level target and for an effective Sturdy at any HP (`DoesOHKOMoveMissTarget`, `src/battle_util.c:10583`), and for type immunity, including Ice targets of Sheer Cold. Mold Breaker removes Sturdy unless an active Ability Shield keeps it. The number excludes accuracy, and the `damageScope` caveat says so. Unread target HP, level or either ability refuses.
+- **Psywave (+1, 149):** `max(1, level * (50..150) / 100)`. The result carries all 101 equally likely values, not 16 rolls.
+- **Multi-strike moves, attacker ability:** `hns_repeated_strike_contract.json` lists abilities that are inert between strikes on either side. `Hns205StrikeRoleStability` adds 28 that are inert only for the *attacker* (Sturdy, Intimidate, Chlorophyll, Swift Swim, Poison Point, ...). `generate_hns_strike_role_stability.py` derives this from the 25 move-end states that run between two strikes. It refuses to emit an ability that any handler in that window names; the one reviewed exception is Vital Spirit, which only cures sleep. The attacker dispatch itself names Poison Touch, Toxic Chain, Stench and Poison Puppeteer, which stay refused. The same abilities on the *defender* are still judged by the original list.
+- **Multi-strike contact moves, uncommitted foe selection:** `gChosenMoveByBattler == MOVE_NONE` used to refuse, because the foe might be charging Beak Blast. It now clears only when the foe's own party record rules that out: the record matches the observed slot and personality, the foe is not transformed, all four IDs are in domain, at least one is real, and none is Beak Blast (653), Mimic (102) or Sketch (166). The generator pins every writer of `gChosenMoveByBattler`. The record is the one Battle and Switch Advisor already pass for the foe; no new RAM field is read. This refines, and does not contradict, the `MOVE_NONE` rationale in slices 12 and 13. An observed selection, active protection and unread state behave as before.
+- **Census baseline:** the neutral baseline now states that the contact-reaction words are observed (no selection, no protection) and gives each defender its own four-move party record. Before this the census could not express the state the reader delivers, so contact multi-strikes were refused for lack of input. Part of the coverage gain therefore comes from this and not from new formulas.
+
+**Engine agreement fix.** `Fake Out` and `Razor Wind` were admitted by the policy but refused by the shipped engine: 22 census requests counted as displayable while the app showed an error. The engine compared a flag that the generated table reports as *unknown* (a config expression) with a resolved value. It now accepts that exact shape, still refuses Razor Wind into Wind Rider, and treats Fake Out as contact on both sides. `HnsCalcCensusTest` now runs **every** displayable census request through the shipped bundle, and `HnsPostBetaWave5Test` does the same for every admitted move, so this class of mismatch fails CI.
+
+### Blocker audit
+
+Each remaining attacker-side ability and item blocker named for this wave was traced to the requests that carry it.
+
+| Blocker | Finding |
+|---|---|
+| Sturdy, Liquid Ooze, Scrappy, Swarm, Technician, Sheer Force, Aftermath, Quick Draw, Surge Surfer | Not independent: they appear only beside a move that is itself unmodelled, or on a multi-strike transition. They clear with the move. |
+| Life Orb, Charcoal, Draco Plate, Expert Belt, Hard Stone, Miracle Seed, Electric Seed, Quick Claw | Same: only beside an unmodelled move. |
+| Lagging Tail | Blocks only together with Analytic, which needs the action order it changes (4 requests). |
+| Scope Lens | Clears on single-hit moves. On multi-strikes it is outside the reviewed stable hold-effect list, so 6 requests (Dual Chop, Double Kick) stay refused. Left fail-closed; not yet reviewed. |
+| Truant | Genuine: the loafing counter is not read. |
+| Analytic | Genuine: action order is unknown while the menu is open. |
+
+**Still refused:** `Belch` (berry state unread); `Natural Gift` and `Fling` without a usable item; `Magnitude`, `Spit Up`, `Rage Fist`, `Retaliate`, `Beat Up`, `Triple Kick`, `Fury Cutter`, `Stomping Tantrum`, `Lash Out`, `Present`; `Counter`, `Mirror Coat`, `Metal Burst`, `Bide`; `Return`, `Frustration`, `Trump Card` (fields unread in production); `Hidden Power` in the census (the baseline has no attacker IVs); and every Doubles multi-strike. Multi-strikes also stay refused with a hold effect outside the stable list, such as Scope Lens, King's Rock or Leftovers.
+
+**Census effect:** lead matchups displayable 1024/1302 (78.6%) → **1202/1302 (92.3%)**; Singles 1016/1284 → 1194/1284, Doubles 8/18 unchanged. Refused requests 830 → 390: 358 newly displayed are multi-strike requests, 82 are one-hit KO or Psywave. No previously displayed request changed tier. Lead requests displaying a number 8152/8450 → 8344/8450. These figures describe the neutral baseline, not every state a real battle can reach.
+
+**Evidence:** `tools/hns-damage-oracle/fixed_damage_evidence.py` compiles `DoFixedDamageMoveCalc` and `DoesOHKOMoveMissTarget` verbatim from the pinned source and compares their output with the shipped bundle: 504 cases, including Psywave at every level 1..100 with all 101 rolls, plus 5 malformed requests that must refuse. Type effectiveness is outside those two functions, so the four immunity cases there assert the expected zero directly. Further coverage: `HnsPostBetaWave5Test`, the `w5_*` cases in `native/tests/test_js_calc.c`, and `test_generate_hns_strike_role_stability.py`.
+
+## 8. Verification & Integration Note
 
 - **Differential oracle evidence:** `tools/hns-damage-oracle/post-beta-evidence.json`, `post_beta_evidence.py`, and `test_post_beta_evidence.py` verify 103 positive vectors and 25 fail-closed negative vectors directly against the shipped `app/src/main/assets/calc_bundle.js` (including exact parity between `hns_species_weights.json` and `Hns205SpeciesWeights.kt`).
 - **Historical Slice 15–17 census scripts:** `report_semi_invulnerable_coverage.py`, `report_belch_coverage.py`, and `report_rapid_spin_coverage.py` pin their Slice 17 endpoint to immutable commit `1af2f6c4460f623ac8668955af41e476146d8465` (matching Slices 12–14), preventing historical reports from failing once the live census advances.

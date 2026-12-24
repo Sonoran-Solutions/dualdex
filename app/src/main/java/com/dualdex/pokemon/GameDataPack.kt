@@ -348,7 +348,7 @@ private object UnverifiedDataPack : GameDataPack {
 }
 
 object GameDataPackRegistry {
-    private val exactPackIds = setOf("hns_2_0_5", "heart_and_soul", "hns", "unbound_exact")
+    private val exactPackIds = setOf("hns_2_0_5", "heart_and_soul", "hns", "unbound_exact", "gen1_rby", "gen2_gsc")
     private val sha256Format = Regex("[0-9a-f]{64}")
 
     private data class RuntimeBinding(
@@ -443,7 +443,7 @@ object GameDataPackRegistry {
                 "rowe_2_1_9_1" -> RoweDataPack
                 "modern", "modern_cfru", "cfru" -> ModernDataPack
                 "gen3_vanilla", "vanilla" -> Gen3VanillaDataPack
-                else -> Gen3VanillaDataPack
+                else -> gen12DataPackOrNull(customPackId) ?: Gen3VanillaDataPack
             }
         } else if (engine.equals("Vanilla", ignoreCase = true) && !hasPhysSpecSplit) {
             Gen3VanillaDataPack

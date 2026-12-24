@@ -662,7 +662,7 @@ class RomHackProfileTest {
         val profilesDir = File(repositoryRoot(), "app/src/main/assets/profiles")
         val loaded = ProfileLoader.loadAllProfilesValidated(profilesDir)
         assertTrue("Unexpected profile load failures: ${loaded.failures}", loaded.failures.isEmpty())
-        assertEquals(17, loaded.profiles.size)
+        assertEquals(26, loaded.profiles.size)
         loaded.profiles.forEach { profile ->
             assertEquals("${profile.id} schemaVersion", RomHackProfile.CURRENT_SCHEMA_VERSION, profile.schemaVersion)
         }

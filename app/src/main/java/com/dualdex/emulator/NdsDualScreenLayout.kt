@@ -6,6 +6,7 @@ import com.dualdex.adaptive.ResolvedAdaptiveLayout
 import com.dualdex.system.SystemId
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
 
@@ -262,15 +263,16 @@ object NdsDualScreenLayout {
         val gameplay = inWindow(listOfNotNull(touch.dpad?.bounds) + touch.buttons.map { it.hitRect })
         return placeControlStrip(
             windowWidth, windowHeight, safeInsets, pane, stripWidth, stripHeight,
-            avoidRects = listOfNotNull(hud) + utilities + gameplay, utilityRects = utilities
+            avoidRects = listOfNotNull(hud) + utilities + gameplay, priorityRects = listOfNotNull(hud) + utilities
         )
     }
 
     /**
      * Places a [stripWidth] x [stripHeight] strip inside the safe part of [gamePaneRect], or of the
      * window if the pane is too small for it. It takes the first position that touches none of
-     * [avoidRects]: an edge or corner, else directly below or above one of them. If all are blocked
-     * it covers as little as possible, first of [utilityRects] (a subset of [avoidRects]), then of all.
+     * [avoidRects]: an edge or corner, else one against the sides of one or two of them, which finds
+     * a free position whenever there is one. If there is none it covers as little as possible, first
+     * of [priorityRects] (a subset of [avoidRects]), then of all.
      */
     fun placeControlStrip(
         windowWidth: Int,
@@ -280,7 +282,7 @@ object NdsDualScreenLayout {
         stripWidth: Int,
         stripHeight: Int,
         avoidRects: List<NdsRect>,
-        utilityRects: List<NdsRect> = emptyList()
+        priorityRects: List<NdsRect> = emptyList()
     ): NdsRect {
         val safe = safeInsets.inset(RectPx(0, 0, windowWidth, windowHeight))
         val area = gamePaneRect.clippedTo(safe)
@@ -291,23 +293,30 @@ object NdsDualScreenLayout {
         val bottom = maxOf(top, area.bottom - stripHeight)
         val center = left + (right - left) / 2
 
-        val besideObstacles = avoidRects
+        val bounds = NdsRect(left.toFloat(), top.toFloat(), area.right.toFloat(), area.bottom.toFloat())
+        val obstacles = avoidRects.filter { it.overlapArea(bounds) > 0f }
+        val besideX = obstacles
+            .flatMap { listOf(ceil(it.right).toInt(), floor(it.left).toInt() - stripWidth) }
+            .filter { it in left..right }.sortedBy { abs(it - center) }
+        val besideY = obstacles
             .flatMap { listOf(ceil(it.bottom).toInt(), floor(it.top).toInt() - stripHeight) }
-            .filter { it in top..bottom }.distinct().sorted()
-        val nudged = listOf(center, left, right).flatMap { x -> besideObstacles.map { x to it } }
+            .filter { it in top..bottom }.sorted()
+        val xs = (listOf(center, left, right) + besideX).distinct()
+        val nudged = xs.flatMap { x -> besideY.map { x to it } }
+        val edges = xs.flatMap { listOf(it to top, it to bottom) }
         val anchors = listOf(
             center to top, center to bottom, left to top, right to top, left to bottom, right to bottom
         )
         // A tall pane stacks the DS screens, so its bottom edge is the touch screen: stay near the top.
-        val ordered = if (area.height > area.width) {
-            anchors.take(1) + nudged.filter { it.first == center } + anchors.drop(1) + nudged
-        } else anchors + nudged
+        val ordered = (if (area.height > area.width) {
+            anchors.take(1) + nudged.filter { it.first == center } + anchors.drop(1) + nudged + edges
+        } else anchors + nudged + edges).distinct()
         val candidates = ordered.map { (x, y) ->
             NdsRect(x.toFloat(), y.toFloat(), (x + stripWidth).toFloat(), (y + stripHeight).toFloat())
         }
         fun NdsRect.covered(rects: List<NdsRect>) = rects.sumOf { overlapArea(it).toDouble() }
         return candidates.firstOrNull { it.covered(avoidRects) == 0.0 }
-            ?: candidates.sortedWith(compareBy({ it.covered(utilityRects) }, { it.covered(avoidRects) })).first()
+            ?: candidates.sortedWith(compareBy({ it.covered(priorityRects) }, { it.covered(avoidRects) })).first()
     }
 }
 

@@ -319,7 +319,7 @@ class NdsDualScreenLayoutTest {
     /** The strip in a [w] x [h] dp window, solved from the same layout and touch geometry as in the app. */
     private fun strip(
         w: Int, h: Int, density: Float = 1f, foldAtDp: Int? = null, insetsDp: InsetsPx = InsetsPx.ZERO,
-        aspect: Float = 1.5f, touchScale: Float = 1f
+        aspect: Float = 1.5f, touchScale: Float = 1f, rewind: Boolean = true
     ): Strip {
         fun px(dp: Int) = (dp * density).roundToInt()
         val window = RectPx(0, 0, px(w), px(h))
@@ -338,7 +338,7 @@ class NdsDualScreenLayoutTest {
                     controls.width, controls.height, density, resolved.touchControlsLayout, resolved.videoInControls(),
                     InsetsPx(safe.left - controls.left, safe.top - controls.top,
                         controls.right - safe.right, controls.bottom - safe.bottom),
-                    touchScale, rewindAvailable = true
+                    touchScale, rewindAvailable = rewind
                 )
             )
         } ?: TouchControlsGeometry.EMPTY
@@ -346,7 +346,7 @@ class NdsDualScreenLayoutTest {
         val rect = layout.placeControlStrip(
             resolved, touch, hudVisible = true, window.width, window.height, insets, stripW, stripH
         )!!
-        val label = "${w}x$h@$density aspect $aspect: $rect"
+        val label = "${w}x$h@$density aspect $aspect rewind $rewind: $rect"
         assertEquals(label, stripW.toFloat(), rect.width, 0f)
         assertEquals(label, stripH.toFloat(), rect.height, 0f)
         return Strip(rect, resolved, touch, geometry.touchSafeRect, label)
@@ -364,7 +364,7 @@ class NdsDualScreenLayoutTest {
         val origin = layout.touchControlsRect ?: return emptyMap()
         val targets = touch.utilities.map { "${it.action}" to it.hitRect } +
             touch.buttons.map { it.label to it.hitRect } + listOfNotNull(touch.dpad?.let { "D-pad" to it.bounds })
-        assertEquals("$label: four pills, six buttons and a D-pad", 11, targets.size)
+        assertEquals("$label: the pills, six buttons and a D-pad", touch.utilities.size + 7, targets.size)
         return targets.associate { (name, hit) ->
             name to NdsRect(origin.left + hit.left, origin.top + hit.top, origin.left + hit.right, origin.top + hit.bottom)
         }
@@ -376,13 +376,31 @@ class NdsDualScreenLayoutTest {
         for ((name, target) in controls()) assertEquals("$label covers $name $target", 0f, rect.overlapArea(target), 0f)
     }
 
-    /** All that is possible where the controls fill the window. */
-    private fun Strip.assertOffTheUtilityPills() {
-        assertOnTheGame()
-        val controls = controls()
-        for (action in touch.utilities.map { "${it.action}" }) {
-            assertEquals("$label covers $action", 0f, rect.overlapArea(controls.getValue(action)), 0f)
+    /** Tries every pixel, independently of how the layout searches. */
+    private fun Strip.freePlaceExists(): Boolean {
+        val obstacles = controls().values + listOfNotNull(hud)
+        val area = pane.clippedTo(safe)
+        val (w, h) = rect.width.toInt() to rect.height.toInt()
+        return (area.top..area.bottom - h).any { y ->
+            (area.left..area.right - w).any { x ->
+                val at = NdsRect(x.toFloat(), y.toFloat(), (x + w).toFloat(), (y + h).toFloat())
+                obstacles.none { it.overlapArea(at) > 0f }
+            }
         }
+    }
+
+    /**
+     * Nothing is covered, unless the controls leave no free place in the window. Then the strip is
+     * still off the HUD and the utility pills. Returns whether it is clear of everything.
+     */
+    private fun Strip.assertCoversNothingAvoidable(): Boolean {
+        assertOnTheGame()
+        val covered = (controls() + listOfNotNull(hud?.let { "HUD" to it })).filterValues { rect.overlapArea(it) > 0f }.keys
+        if (covered.isEmpty()) return true
+        assertFalse("$label covers $covered although there is a free place", freePlaceExists())
+        val kept = touch.utilities.map { "${it.action}" } + "HUD"
+        assertTrue("$label covers $covered", covered.none { it in kept })
+        return false
     }
 
     private companion object {
@@ -445,28 +463,52 @@ class NdsDualScreenLayoutTest {
 
     @Test
     fun theStripStaysOnTheGameInEveryWindow() {
-        for (w in 280..1400 step 40) for (h in 280..1400 step 40) for (aspect in ASPECTS) {
-            strip(w, h, aspect = aspect, insetsDp = InsetsPx(0, 24, 0, 16)).run {
-                if (w <= 360) assertOffTheUtilityPills() else assertCoversNothing()
+        for (rewind in listOf(false, true)) for (aspect in ASPECTS) {
+            for (w in 280..1400 step 40) for (h in 280..1400 step 40) {
+                val strip = strip(w, h, aspect = aspect, insetsDp = InsetsPx(0, 24, 0, 16), rewind = rewind)
+                val clear = strip.assertCoversNothingAvoidable()
+                // Only windows this small can be too full of controls for the strip.
+                assertTrue("${strip.label} covers a control", clear || (w <= 360 && h <= 480))
             }
         }
-        // Split-screen halves of a phone and a tablet.
-        for ((w, h) in listOf(412 to 420, 640 to 720, 600 to 480)) {
-            for (aspect in ASPECTS) strip(w, h, aspect = aspect).assertCoversNothing()
+    }
+
+    @Test
+    fun theStripCoversNothingInSplitScreenAndLandscapeWindows() {
+        val windows = listOf(
+            360 to 400, 360 to 416, 360 to 800, 412 to 420, 600 to 480, 640 to 720, 704 to 852,
+            640 to 360, 800 to 360, 1280 to 720
+        )
+        val full = mutableSetOf<Triple<Int, Int, Boolean>>()
+        for (rewind in listOf(false, true)) for ((w, h) in windows) for (density in listOf(1f, 2.625f)) for (aspect in ASPECTS) {
+            if (!strip(w, h, density, aspect = aspect, rewind = rewind).assertCoversNothingAvoidable()) {
+                full += Triple(w, h, rewind)
+            }
         }
+        // With the rewind pill, the HUD and the controls of these two leave no gap as large as the strip.
+        assertEquals(setOf(Triple(360, 400, true), Triple(360, 416, true)), full)
+
+        // Free only between the pills, right below the HUD and off the center.
+        for (h in listOf(400, 416)) for (aspect in ASPECTS) strip(360, h, aspect = aspect, rewind = false).assertCoversNothing()
+        assertRect(112f, 48f, 280f, 104f, strip(360, 400, aspect = 4f / 3f, rewind = false).rect)
+        assertRect(112f, 48f, 280f, 104f, strip(360, 416, aspect = 4f / 3f, rewind = false).rect)
     }
 
     @Test
     fun aCrowdedStripMovesAsideThenCoversAsLittleAsPossible() {
         val pane = RectPx(0, 0, 400, 300)
-        fun place(avoid: List<NdsRect>, utilities: List<NdsRect> = emptyList(), within: RectPx = pane) =
-            layout.placeControlStrip(400, 300, InsetsPx(10, 20, 10, 20), within, 100, 50, avoid, utilities)
+        fun place(avoid: List<NdsRect>, priority: List<NdsRect> = emptyList(), within: RectPx = pane) =
+            layout.placeControlStrip(400, 300, InsetsPx(10, 20, 10, 20), within, 100, 50, avoid, priority)
 
         assertRect(150f, 20f, 250f, 70f, place(emptyList()))
         // Both edges are taken: directly under the upper obstacle.
         val upper = NdsRect(0f, 0f, 400f, 90.5f)
         val lower = NdsRect(0f, 200f, 400f, 300f)
         assertRect(150f, 91f, 250f, 141f, place(listOf(upper, lower)))
+
+        // Both corners and the center of the only free row are taken: between two obstacles.
+        val between = listOf(upper, lower, NdsRect(0f, 90f, 200.5f, 200f), NdsRect(320f, 90f, 400f, 200f))
+        assertRect(201f, 91f, 301f, 141f, place(between))
 
         // No free spot: the bottom covers less, unless that is where the utility pills are.
         val all = NdsRect(0f, 0f, 400f, 300f)

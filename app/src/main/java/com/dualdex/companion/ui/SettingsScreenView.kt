@@ -29,8 +29,13 @@ import com.dualdex.battle.BattleInteractionPolicy
 import com.dualdex.companion.CompanionViewModel
 import com.dualdex.emulator.CoreLocator
 import com.dualdex.emulator.CoreProvenance
+import com.dualdex.emulator.FloatingStickConfig
 import com.dualdex.emulator.SaveStateManager
 import com.dualdex.emulator.ShaderFilter
+import com.dualdex.emulator.TouchLayoutEditorOverlayView
+import com.dualdex.emulator.TouchVisualSkin
+import com.dualdex.emulator.TurboCadence
+import com.dualdex.emulator.TurboConfig
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -44,6 +49,7 @@ import com.dualdex.settings.CompanionToggleShortcut
 import com.dualdex.settings.ControllerMappingSummary
 import com.dualdex.settings.RewindHotkey
 import com.dualdex.settings.SettingsManager
+import com.dualdex.settings.TouchHapticMode
 import com.dualdex.settings.TouchOverlayMode
 import com.dualdex.settings.TriggerShortcutMode
 
@@ -66,6 +72,7 @@ class SettingsScreenView(
 
     private val settingsManager = SettingsManager(context)
     private lateinit var syncAdaptiveSettings: () -> Unit
+    private lateinit var syncTouchControlSettings: () -> Unit
     private lateinit var speedSegment: DualDexSegmentedControl
     private lateinit var triggerSegment: DualDexSegmentedControl
     private lateinit var abLayoutSegment: DualDexSegmentedControl
@@ -99,6 +106,7 @@ class SettingsScreenView(
 
     private fun syncControllerSettings() {
         syncAdaptiveSettings()
+        syncTouchControlSettings()
         speedSegment.setSelectedIndex(speedValues.indexOf(settingsManager.fastForwardMultiplier).coerceAtLeast(0))
         val mode = settingsManager.triggerShortcutMode
         triggerSegment.setSelectedIndex(triggerModes.indexOf(mode))
@@ -120,6 +128,7 @@ class SettingsScreenView(
         rewindHotkeySegment.setSelectedIndex(rewindHotkeys.indexOf(hk).coerceAtLeast(0))
         rewindHotkeySegment.alpha = if (rewindAllowed) 1.0f else 0.5f
         rewindMappingValue.text = rewindMappingText()
+        syncTouchControlSettings()
 
         if (!rewindAllowed) {
             rewindStatusText.text = "Locked by RetroAchievements Hardcore mode — Rewind is disabled and history is cleared."
@@ -320,41 +329,139 @@ class SettingsScreenView(
         super.onDetachedFromWindow()
     }
 
+    private fun addCaption(card: LinearLayout, label: String): TextView = TextView(context).apply {
+        text = label
+        textSize = DualDexTheme.Type.meta
+        setTextColor(DualDexTheme.Color.textSecondary)
+        setPadding(0, context.dp(DualDexTheme.Spacing.compact), 0, context.dp(DualDexTheme.Spacing.tight))
+        card.addView(this)
+    }
+
+    /** A titled segmented control that is inert while settings are read-only. */
+    private fun addSegment(
+        card: LinearLayout, title: String, labels: List<String>, select: (Int) -> Unit
+    ): DualDexSegmentedControl {
+        val writable = !settingsManager.isSchemaReadOnly
+        addCaption(card, title)
+        val control = DualDexComponents.segmentedControl(context, labels) { index ->
+            if (writable) select(index)
+        }
+        control.isEnabled = writable
+        for (i in labels.indices) {
+            control.getChildAt(i).apply {
+                isEnabled = writable
+                contentDescription = "$title, ${labels[i]}"
+                setPadding(0, 0, 0, 0)
+            }
+        }
+        card.addView(control)
+        return control
+    }
+
+    private fun buildTouchControlsCard(): LinearLayout {
+        val writable = !settingsManager.isSchemaReadOnly
+        val pad = context.dp(DualDexTheme.Spacing.compact)
+        val card = DualDexComponents.surfaceCard(context).apply {
+            setPadding(pad, paddingTop, pad, paddingBottom)
+            addView(DualDexComponents.sectionTitle(context, "Touch Controls"))
+        }
+        fun action(button: TextView) {
+            button.isEnabled = writable
+            card.addView(button, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = pad })
+        }
+
+        action(DualDexComponents.primaryButton(context, "Customize Layout…") {
+            TouchLayoutEditorOverlayView.requestOpen?.invoke()
+        })
+        addCaption(card, "Move, resize and fade each control over the game. Layouts are saved per console and screen shape.")
+
+        val skins = TouchVisualSkin.values().toList()
+        val skin = addSegment(card, "Skin", skins.map { it.label }) { settingsManager.touchVisualSkin = skins[it] }
+
+        val stick = addSegment(card, "Floating Thumbstick", listOf("Off (D-Pad)", "On")) {
+            settingsManager.isFloatingStickEnabled = it == 1
+        }
+        val biases = listOf(0f, 0.3f, FloatingStickConfig.DEFAULT_DIAGONAL_BIAS, 0.7f)
+        val diagonals = addSegment(card, "Thumbstick Diagonals", listOf("4-Way", "Narrow", "Even", "Wide")) {
+            settingsManager.floatingStickDiagonalBias = biases[it]
+        }
+
+        addCaption(card, "Turbo Buttons (hold to auto-fire)")
+        val turboRow = LinearLayout(context).apply { orientation = HORIZONTAL }
+        val turboButtons = TurboConfig.ELIGIBLE.map { (label, bit) ->
+            DualDexComponents.smallButton(context, label) {
+                val turbo = settingsManager.touchTurbo
+                settingsManager.touchTurbo = turbo.copy(buttons = turbo.buttons xor bit)
+                syncTouchControlSettings()
+            }.also {
+                it.isEnabled = writable
+                turboRow.addView(it, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+            }
+        }
+        card.addView(turboRow)
+        val cadences = TurboCadence.values().reversed()
+        val cadence = addSegment(card, "Turbo Speed", cadences.map { it.label }) {
+            settingsManager.touchTurbo = settingsManager.touchTurbo.copy(cadence = cadences[it])
+        }
+        val turboStatus = addCaption(card, "")
+
+        val haptics = TouchHapticMode.values().toList()
+        val haptic = addSegment(card, "Haptic Feedback", haptics.map { it.label }) {
+            settingsManager.touchHapticMode = haptics[it]
+        }
+        val autoHide = addSegment(card, "Auto-Hide on Gamepad", listOf("On (Default)", "Off")) {
+            settingsManager.isTouchAutoHideOnGamepad = it == 0
+        }
+        addCaption(card, "In Auto mode, controls fade out when a gamepad is used and return when you touch the game.")
+
+        syncTouchControlSettings = {
+            skin.setSelectedIndex(skins.indexOf(settingsManager.touchVisualSkin))
+            stick.setSelectedIndex(if (settingsManager.isFloatingStickEnabled) 1 else 0)
+            val bias = settingsManager.floatingStickDiagonalBias
+            diagonals.setSelectedIndex(biases.indices.minByOrNull { kotlin.math.abs(biases[it] - bias) } ?: 2)
+            val turbo = settingsManager.touchTurbo
+            turboButtons.forEachIndexed { i, button ->
+                val (label, bit) = TurboConfig.ELIGIBLE[i]
+                val on = turbo.buttons and bit != 0
+                button.isSelected = on
+                button.background = DualDexComponents.controlBackground(context, DualDexButtonStyle.SECONDARY, on)
+                button.contentDescription = "Turbo $label, ${if (on) "on" else "off"}"
+            }
+            cadence.setSelectedIndex(cadences.indexOf(turbo.cadence))
+            val locked = turbo.effective(viewModel.coreCoordinator.raHardcorePolicy.isHardcoreActive) != turbo
+            turboStatus.text = if (locked) "Paused by RetroAchievements Hardcore mode — turbo buttons act as normal buttons."
+                else "Applies to on-screen buttons only."
+            turboStatus.setTextColor(if (locked) DualDexTheme.Color.warning else DualDexTheme.Color.textSecondary)
+            haptic.setSelectedIndex(haptics.indexOf(settingsManager.touchHapticMode))
+            autoHide.setSelectedIndex(if (settingsManager.isTouchAutoHideOnGamepad) 0 else 1)
+        }
+        syncTouchControlSettings()
+
+        action(DualDexComponents.secondaryButton(context, "Reset All Layouts") {
+            DualDexComponents.confirm(
+                context, "Reset all touch layouts?",
+                "Every console and screen shape returns to its default control positions.",
+                "Reset", owner = this
+            ) {
+                settingsManager.resetAllTouchLayouts()
+                Toast.makeText(context, "Touch layouts reset", Toast.LENGTH_SHORT).show()
+            }
+        })
+        if (!writable) card.alpha = 0.6f
+        return card
+    }
+
     private fun buildAdaptiveCard(): LinearLayout {
         val model = AdaptiveSettingsDisplayModel
         val writable = !settingsManager.isSchemaReadOnly
         val pad = context.dp(DualDexTheme.Spacing.compact)
-        val gap = context.dp(DualDexTheme.Spacing.tight)
         val card = DualDexComponents.surfaceCard(context).apply {
             setPadding(pad, paddingTop, pad, paddingBottom)
             addView(DualDexComponents.sectionTitle(context, "Adaptive Display & Touch"))
         }
 
-        fun caption(label: String) {
-            card.addView(TextView(context).apply {
-                text = label
-                textSize = DualDexTheme.Type.meta
-                setTextColor(DualDexTheme.Color.textSecondary)
-                setPadding(0, pad, 0, gap)
-            })
-        }
-
-        fun segment(title: String, labels: List<String>, select: (Int) -> Unit): DualDexSegmentedControl {
-            caption(title)
-            val control = DualDexComponents.segmentedControl(context, labels) { index ->
-                if (writable) select(index)
-            }
-            control.isEnabled = writable
-            for (i in labels.indices) {
-                control.getChildAt(i).apply {
-                    isEnabled = writable
-                    contentDescription = "$title, ${labels[i]}"
-                    setPadding(0, 0, 0, 0)
-                }
-            }
-            card.addView(control)
-            return control
-        }
+        fun caption(label: String) = addCaption(card, label)
+        fun segment(title: String, labels: List<String>, select: (Int) -> Unit) = addSegment(card, title, labels, select)
 
         val layoutPicker = DualDexComponents.secondaryButton(context, "") {
             if (writable) {
@@ -552,6 +659,10 @@ class SettingsScreenView(
         })
 
         content.addView(buildAdaptiveCard(), LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = context.dp(DualDexTheme.Spacing.section)
+        })
+
+        content.addView(buildTouchControlsCard(), LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = context.dp(DualDexTheme.Spacing.section)
         })
 

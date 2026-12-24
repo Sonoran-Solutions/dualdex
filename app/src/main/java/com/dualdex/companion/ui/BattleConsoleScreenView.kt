@@ -7,12 +7,14 @@ import android.graphics.drawable.StateListDrawable
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.graphics.ColorUtils
+import com.dualdex.adaptive.ChromeDensity
 import com.dualdex.battle.*
 import com.dualdex.companion.CompanionViewModel
 import com.dualdex.calculator.CalcCapabilityPolicy
@@ -75,7 +77,13 @@ class BattleConsoleScreenView(
 ) : LinearLayout(context) {
 
     private var doublesTargetsKey = emptyList<Int>()
-    private val doublesTargetSelector = LinearLayout(context).apply { orientation = HORIZONTAL }
+    private val doublesTargetSelector = ChipFlowLayout(
+        context, hGap = context.dp(DualDexTheme.Spacing.compact), vGap = context.dp(DualDexTheme.Spacing.tight)
+    )
+    private var chromeDensity = ChromeDensity.STANDARD
+    /** Responsive state applied in [onMeasure]; rebuilt only when one of the two flags flips. */
+    private var compactMoveTiles = false
+    private var narrowChips = false
 
     // View Holders for incremental in-place updates
     private class CombatantHolder(
@@ -83,11 +91,11 @@ class BattleConsoleScreenView(
         val roleLabel: TextView,
         val nameView: TextView,
         val levelView: TextView,
-        val typesRow: LinearLayout,
+        val typesRow: ViewGroup,
         val hpBar: ProgressBar,
         val hpTextView: TextView,
         val statusBadge: TextView,
-        val statChipsRow: LinearLayout
+        val statChipsRow: ViewGroup
     )
 
     private class MoveTileHolder(
@@ -155,7 +163,7 @@ class BattleConsoleScreenView(
     private lateinit var playerCombatantHolder: CombatantHolder
     private lateinit var enemyCombatantHolder: CombatantHolder
     private lateinit var speedBannerView: LinearLayout
-    private lateinit var foeTeamRow: LinearLayout
+    private lateinit var foeTeamRow: ChipFlowLayout
     private val foeTeamTracker = FoeTeamTracker()
     private lateinit var speedBannerTitle: TextView
     private lateinit var speedBannerDetail: TextView
@@ -294,8 +302,9 @@ class BattleConsoleScreenView(
 
         // Build Matchup Card
         buildMatchupSection(liveBattleContainer)
-        foeTeamRow = LinearLayout(context).apply {
-            orientation = HORIZONTAL
+        // Equal-width single row on normal panes; wraps to full names on sub-360 dp rails.
+        foeTeamRow = ChipFlowLayout(context, hGap = 0, vGap = context.dp(DualDexTheme.Spacing.tight)).apply {
+            equalWidthSingleRow = true
             visibility = View.GONE
         }
         liveBattleContainer.addView(foeTeamRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
@@ -568,6 +577,39 @@ class BattleConsoleScreenView(
         refreshUI()
     }
 
+    /** Density of the hosting shell; move tiles only shrink in COMPACT on a short viewport. */
+    fun setChromeDensity(density: ChromeDensity) {
+        if (density == chromeDensity) return
+        chromeDensity = density
+        requestLayout()
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val density = resources.displayMetrics.density
+        val widthDp = if (MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.UNSPECIFIED) 0f
+        else MeasureSpec.getSize(widthMeasureSpec) / density
+        val heightDp = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED) 0f
+        else MeasureSpec.getSize(heightMeasureSpec) / density
+
+        val compactTiles = BattleConsoleResponsivePolicy.useCompactMoveTiles(chromeDensity, heightDp)
+        if (compactTiles != compactMoveTiles) {
+            compactMoveTiles = compactTiles
+            val minHeight = context.dp(BattleConsoleResponsivePolicy.moveTileMinHeightDp(chromeDensity, heightDp))
+            val vertical = context.dp(BattleConsoleResponsivePolicy.moveTileVerticalPaddingDp(chromeDensity, heightDp))
+            moveHolders.forEach { holder ->
+                holder.root.minimumHeight = minHeight
+                holder.root.setPadding(holder.root.paddingLeft, vertical, holder.root.paddingRight, vertical)
+            }
+        }
+        val narrow = BattleConsoleResponsivePolicy.shouldUseCompactChipLayout(widthDp)
+        if (narrow != narrowChips) {
+            narrowChips = narrow
+            foeTeamRow.equalWidthSingleRow = !narrow
+        }
+        // Before the children are measured, so this pass already uses the adapted tiles and chips.
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+    }
+
     fun selectMode(mode: BattleMode) {
         activeMode = mode
         modeSegmentedControl.setSelectedIndex(mode.ordinal)
@@ -698,8 +740,9 @@ class BattleConsoleScreenView(
         nameRow.addView(levelView)
         root.addView(nameRow)
 
-        val typesRow = LinearLayout(context).apply {
-            orientation = HORIZONTAL
+        // Each combatant column is under 150 dp on a 320 dp rail, so type and stage chips wrap.
+        val chipGap = context.dp(DualDexTheme.Spacing.tight)
+        val typesRow = ChipFlowLayout(context, hGap = chipGap, vGap = chipGap).apply {
             setPadding(0, 0, 0, context.dp(DualDexTheme.Spacing.tight))
         }
         root.addView(typesRow)
@@ -727,8 +770,7 @@ class BattleConsoleScreenView(
         hpRow.addView(statusBadge)
         root.addView(hpRow)
 
-        val statChipsRow = LinearLayout(context).apply {
-            orientation = HORIZONTAL
+        val statChipsRow = ChipFlowLayout(context, hGap = chipGap, vGap = chipGap).apply {
             setPadding(0, context.dp(DualDexTheme.Spacing.tight), 0, 0)
         }
         root.addView(statChipsRow)
@@ -739,7 +781,7 @@ class BattleConsoleScreenView(
     private fun createMoveTileHolder(): MoveTileHolder {
         val root = LinearLayout(context).apply {
             orientation = VERTICAL
-            minimumHeight = context.dp(MOVE_TILE_MIN_HEIGHT_DP)
+            minimumHeight = context.dp(BattleConsoleResponsivePolicy.MOVE_TILE_MIN_HEIGHT_DP)
             setPadding(
                 context.dp(DualDexTheme.Spacing.compact),
                 context.dp(DualDexTheme.Spacing.compact),
@@ -1412,7 +1454,7 @@ class BattleConsoleScreenView(
                 ellipsize = TextUtils.TruncateAt.END
                 setPadding(context.dp(DualDexTheme.Spacing.tight), context.dp(DualDexTheme.Spacing.tight),
                     context.dp(DualDexTheme.Spacing.tight), context.dp(DualDexTheme.Spacing.tight))
-            }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+            })
         }
         for (i in 0 until foeTeamRow.childCount) {
             val cell = foeTeamRow.getChildAt(i) as TextView
@@ -1454,11 +1496,7 @@ class BattleConsoleScreenView(
         summary.typeNames.forEach { typeName ->
             val type = PokemonType.fromString(typeName)
             if (type != null) {
-                holder.typesRow.addView(DualDexComponents.typeBadge(context, type), LayoutParams(
-                    LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT
-                ).apply {
-                    marginEnd = context.dp(DualDexTheme.Spacing.tight)
-                })
+                holder.typesRow.addView(DualDexComponents.typeBadge(context, type))
             }
         }
 
@@ -1497,8 +1535,6 @@ class BattleConsoleScreenView(
                 typeface = Typeface.DEFAULT_BOLD
                 setPadding(context.dp(4), context.dp(1), context.dp(4), context.dp(1))
                 background = DualDexComponents.roundedDrawable(context, DualDexTheme.Color.surfaceDisabled, DualDexTheme.Radius.control, color)
-            }, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-                marginEnd = context.dp(DualDexTheme.Spacing.tight)
             })
         }
     }
@@ -1870,17 +1906,22 @@ class BattleConsoleScreenView(
             gravity = Gravity.CENTER_VERTICAL
             setPadding(0, context.dp(2), 0, context.dp(2))
         }
+        // The label keeps its width and the value wraps, so a long field or weather status can
+        // never squeeze the label away or run off a narrow rail.
         row.addView(TextView(context).apply {
             text = label
             setTextColor(DualDexTheme.Color.textSecondary)
             textSize = DualDexTheme.Type.meta
-        }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        }, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+            marginEnd = context.dp(DualDexTheme.Spacing.compact)
+        })
         row.addView(TextView(context).apply {
             text = value
             setTextColor(DualDexTheme.Color.textPrimary)
             textSize = DualDexTheme.Type.meta
             typeface = Typeface.DEFAULT_BOLD
-        })
+            gravity = Gravity.END
+        }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         container.addView(row)
     }
 
@@ -2100,9 +2141,95 @@ class BattleConsoleScreenView(
     }
 
     private companion object {
-        /** Tall enough for name, type/PP and damage lines; above the 48dp touch minimum. */
-        const val MOVE_TILE_MIN_HEIGHT_DP = 64
         const val PLACEHOLDER_STYLE_KEY = "placeholder"
         const val MAX_SWITCH_RECOMMENDATIONS = 3
+    }
+}
+
+/**
+ * Left-to-right chip row that wraps onto further lines instead of clipping. With
+ * [equalWidthSingleRow] the visible children share one row equally, like weighted cells.
+ */
+internal class ChipFlowLayout(
+    context: Context,
+    private val hGap: Int,
+    private val vGap: Int
+) : ViewGroup(context) {
+
+    var equalWidthSingleRow = false
+        set(value) {
+            if (field == value) return
+            field = value
+            requestLayout()
+        }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val widthMode = MeasureSpec.getMode(widthMeasureSpec)
+        val bounded = widthMode != MeasureSpec.UNSPECIFIED
+        val available = (MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight).coerceAtLeast(0)
+        val unspecified = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+        var contentWidth = 0
+        var contentHeight = 0
+
+        if (equalWidthSingleRow && bounded) {
+            val visible = (0 until childCount).count { getChildAt(it).visibility != GONE }
+            if (visible > 0) {
+                val cell = ((available - hGap * (visible - 1)) / visible).coerceAtLeast(0)
+                val cellSpec = MeasureSpec.makeMeasureSpec(cell, MeasureSpec.EXACTLY)
+                for (i in 0 until childCount) {
+                    val child = getChildAt(i)
+                    if (child.visibility == GONE) continue
+                    child.measure(cellSpec, unspecified)
+                    contentHeight = maxOf(contentHeight, child.measuredHeight)
+                }
+                contentWidth = available
+            }
+        } else {
+            val childWidthSpec = if (bounded) MeasureSpec.makeMeasureSpec(available, MeasureSpec.AT_MOST) else unspecified
+            var rowWidth = 0
+            var rowHeight = 0
+            for (i in 0 until childCount) {
+                val child = getChildAt(i)
+                if (child.visibility == GONE) continue
+                child.measure(childWidthSpec, unspecified)
+                val needed = if (rowWidth == 0) child.measuredWidth else rowWidth + hGap + child.measuredWidth
+                if (bounded && rowWidth > 0 && needed > available) {
+                    contentWidth = maxOf(contentWidth, rowWidth)
+                    contentHeight += rowHeight + vGap
+                    rowWidth = child.measuredWidth
+                    rowHeight = child.measuredHeight
+                } else {
+                    rowWidth = needed
+                    rowHeight = maxOf(rowHeight, child.measuredHeight)
+                }
+            }
+            contentWidth = maxOf(contentWidth, rowWidth)
+            contentHeight += rowHeight
+        }
+        setMeasuredDimension(
+            resolveSize(contentWidth + paddingLeft + paddingRight, widthMeasureSpec),
+            resolveSize(contentHeight + paddingTop + paddingBottom, heightMeasureSpec)
+        )
+    }
+
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        val available = r - l - paddingLeft - paddingRight
+        var x = paddingLeft
+        var y = paddingTop
+        var rowHeight = 0
+        for (i in 0 until childCount) {
+            val child = getChildAt(i)
+            if (child.visibility == GONE) continue
+            val w = child.measuredWidth
+            val h = child.measuredHeight
+            if (!equalWidthSingleRow && x > paddingLeft && x - paddingLeft + w > available) {
+                x = paddingLeft
+                y += rowHeight + vGap
+                rowHeight = 0
+            }
+            child.layout(x, y, x + w, y + h)
+            x += w + hGap
+            rowHeight = maxOf(rowHeight, h)
+        }
     }
 }

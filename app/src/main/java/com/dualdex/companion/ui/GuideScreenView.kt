@@ -7,6 +7,7 @@ import android.text.TextUtils
 import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -32,6 +33,21 @@ class GuideScreenView(context: Context) : LinearLayout(context) {
     private val tight = context.dp(DualDexTheme.Spacing.tight)
     private val compact = context.dp(DualDexTheme.Spacing.compact)
     private val standard = context.dp(DualDexTheme.Spacing.standard)
+    private val touchTarget = context.dp(SecondaryScreensPassBResponsivePolicy.TOUCH_TARGET_DP)
+    private val fontScale: Float get() = resources.configuration.fontScale
+
+    /** Responsive state applied in [onMeasure]; each flag only rebuilds what it controls on a flip. */
+    private var controlsInScroll = false
+    private var wrappedPages = false
+    private var stackedCardPills = false
+    /**
+     * The search field took focus while the controls were pinned and the IME then made the pane
+     * short: the block cannot move into the scroll body without dropping the IME, so the chrome
+     * above the search row is hidden until focus leaves or the pane grows back.
+     */
+    private var compactSearchChromeForIme = false
+    /** Whether [refresh] wants the first-open notice shown; applied unless the IME compacted the chrome. */
+    private var noticeWanted = false
 
     private val revealState = GuideRevealState()
     private val dismissedNoticeRoms = HashSet<String>()
@@ -50,6 +66,11 @@ class GuideScreenView(context: Context) : LinearLayout(context) {
     private val areaNote: TextView
     private val listContainer: LinearLayout
     private val listScroll: ScrollView
+    private val controlsBlock: LinearLayout
+    /** Header and page tabs above the search row; hidden while [compactSearchChromeForIme]. */
+    private val imeCollapsibleChrome: List<View>
+    private val scrollBody: LinearLayout
+    private val pageRow: ChipFlowLayout
 
     init {
         orientation = VERTICAL
@@ -66,7 +87,11 @@ class GuideScreenView(context: Context) : LinearLayout(context) {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        titleRow.addView(DualDexComponents.sectionTitle(context, "Guide"), LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        // Pinned above the cards on tall panes; moved into the scroll body on short ones.
+        controlsBlock = LinearLayout(context).apply { orientation = VERTICAL }
+        titleRow.addView(DualDexComponents.sectionTitle(context, "Guide").apply {
+            isAccessibilityHeading = true
+        }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         spoilerPill = DualDexComponents.smallButton(context, spoilerLabel()) {
             spoilerSafe = !spoilerSafe
             refresh()
@@ -81,7 +106,7 @@ class GuideScreenView(context: Context) : LinearLayout(context) {
             ellipsize = TextUtils.TruncateAt.END
         }
         headerCard.addView(subtitle, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-        addView(headerCard, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+        controlsBlock.addView(headerCard, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = tight
         })
 
@@ -102,26 +127,28 @@ class GuideScreenView(context: Context) : LinearLayout(context) {
             romKey?.let(dismissedNoticeRoms::add)
             refresh()
         }.apply { contentDescription = "Dismiss guide notice" })
-        addView(noticeBanner, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+        controlsBlock.addView(noticeBanner, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = tight
         })
 
         // Page selector pills.
-        val pageRow = LinearLayout(context).apply {
-            orientation = HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+        // Equal-width cells while they fit; wraps at natural widths on narrow rails and large fonts.
+        pageRow = ChipFlowLayout(context, hGap = tight, vGap = tight).apply {
+            equalWidthSingleRow = true
         }
-        GuidePage.values().forEachIndexed { index, page ->
+        GuidePage.values().forEach { page ->
             val pill = DualDexComponents.smallButton(context, page.label) { selectPage(page) }.apply {
                 isSingleLine = true
                 ellipsize = TextUtils.TruncateAt.END
+                // After setSingleLine: it switches TextView's own minimum back to line units.
+                minHeight = touchTarget
+                minimumHeight = touchTarget
+                contentDescription = "${page.label.lowercase()} guide page"
             }
             pageButtons[page] = pill
-            pageRow.addView(pill, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
-                if (index > 0) marginStart = tight
-            })
+            pageRow.addView(pill)
         }
-        addView(pageRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+        controlsBlock.addView(pageRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = tight
         })
 
@@ -132,6 +159,10 @@ class GuideScreenView(context: Context) : LinearLayout(context) {
         }
         searchInput = DualDexComponents.styledInput(context, "Search this page…").apply {
             isSingleLine = true
+            minHeight = touchTarget
+            minimumHeight = touchTarget
+            // A pane-layout flip (and the IME-compacted chrome) waits for blur; apply it once focus leaves.
+            setOnFocusChangeListener { _, focused -> if (!focused) this@GuideScreenView.requestLayout() }
         }
         clearSearchBtn = DualDexComponents.smallButton(context, "×") {
             searchInput.setText("")
@@ -154,7 +185,7 @@ class GuideScreenView(context: Context) : LinearLayout(context) {
         searchRow.addView(clearSearchBtn, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
             marginStart = tight
         })
-        addView(searchRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+        controlsBlock.addView(searchRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = tight
         })
 
@@ -164,16 +195,84 @@ class GuideScreenView(context: Context) : LinearLayout(context) {
             setPadding(tight, 0, tight, tight)
             visibility = View.GONE
         }
-        addView(areaNote, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        controlsBlock.addView(areaNote, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        addView(controlsBlock, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        // noticeBanner is also above the search row, but refresh() owns it; see [applyNoticeVisibility].
+        imeCollapsibleChrome = listOf(headerCard, pageRow)
 
         listContainer = LinearLayout(context).apply { orientation = VERTICAL }
-        listScroll = ScrollView(context).apply {
-            isVerticalScrollBarEnabled = true
+        scrollBody = LinearLayout(context).apply {
+            orientation = VERTICAL
             addView(listContainer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         }
+        listScroll = ScrollView(context).apply {
+            isVerticalScrollBarEnabled = true
+            addView(scrollBody, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        }
         addView(listScroll, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+        // The IME shrinks the whole pane; keep the focused search field on screen when it does.
+        DualDexComponents.keepFocusedFieldVisibleOnShrink(this)
 
         refresh()
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val density = resources.displayMetrics.density
+        val widthDp = if (MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.UNSPECIFIED) 0f
+        else SecondaryScreensPassBResponsivePolicy.paneDp(MeasureSpec.getSize(widthMeasureSpec), density)
+        val heightDp = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED) 0f
+        else SecondaryScreensPassBResponsivePolicy.paneDp(MeasureSpec.getSize(heightMeasureSpec), density)
+
+        // An UNSPECIFIED (0 dp) probe keeps the adapted state instead of flipping it back and forth.
+        if (widthDp > 0f) {
+            val wrap = SecondaryScreensPassBResponsivePolicy.shouldWrapTabs(
+                widthDp,
+                fontScale,
+                pageButtons.size,
+                SecondaryScreensPassBResponsivePolicy.GUIDE_PAGE_MIN_TAB_WIDTH_DP
+            )
+            if (wrap != wrappedPages) {
+                wrappedPages = wrap
+                pageRow.equalWidthSingleRow = !wrap
+            }
+            val stackPills = SecondaryScreensPassBResponsivePolicy.shouldStackGuideCardPills(widthDp, fontScale)
+            if (stackPills != stackedCardPills) {
+                stackedCardPills = stackPills
+                refresh()
+            }
+        }
+        if (heightDp > 0f) {
+            val scrollControls = SecondaryScreensPassBResponsivePolicy.shouldScrollHeaderControls(heightDp, fontScale)
+            // Moving the block would drop focus (and the IME) from the search field, so wait for blur.
+            val searchFocused = searchInput.hasFocus()
+            if (scrollControls != controlsInScroll && !searchFocused) setControlsInScroll(scrollControls)
+            setCompactSearchChromeForIme(scrollControls && !controlsInScroll && searchFocused)
+        }
+        // Before the children are measured, so this pass already uses the adapted layout.
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+    }
+
+    private fun setControlsInScroll(inScroll: Boolean) {
+        controlsInScroll = inScroll
+        // Removing the block clears focus inside it; restore a controller-focused header control.
+        val focusedControl = controlsBlock.findFocus()?.takeIf { it !== searchInput }
+        (controlsBlock.parent as? ViewGroup)?.removeView(controlsBlock)
+        val params = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+        if (inScroll) scrollBody.addView(controlsBlock, 0, params) else addView(controlsBlock, 0, params)
+        focusedControl?.requestFocus()
+    }
+
+    /** Hides or restores the chrome above the search row; a no-op unless the state changes. */
+    private fun setCompactSearchChromeForIme(compactChrome: Boolean) {
+        if (compactChrome == compactSearchChromeForIme) return
+        compactSearchChromeForIme = compactChrome
+        val chromeVisibility = if (compactChrome) View.GONE else View.VISIBLE
+        imeCollapsibleChrome.forEach { it.visibility = chromeVisibility }
+        applyNoticeVisibility()
+    }
+
+    private fun applyNoticeVisibility() {
+        noticeBanner.visibility = if (noticeWanted && !compactSearchChromeForIme) View.VISIBLE else View.GONE
     }
 
     /**
@@ -224,7 +323,8 @@ class GuideScreenView(context: Context) : LinearLayout(context) {
         } else {
             "Spoiler-safe mode off."
         }
-        noticeBanner.visibility = if (supported && romKey != null && romKey !in dismissedNoticeRoms) View.VISIBLE else View.GONE
+        noticeWanted = supported && romKey != null && romKey !in dismissedNoticeRoms
+        applyNoticeVisibility()
         pageButtons.forEach { (page, button) ->
             val selected = page == activePage
             button.isSelected = selected
@@ -316,10 +416,23 @@ class GuideScreenView(context: Context) : LinearLayout(context) {
             gravity = Gravity.CENTER_VERTICAL
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         }
-        if (card.isDone) topRow.addView(pill("✓", DualDexTheme.Color.success, filled = false), pillParams())
-        if (card.isNextBoss) topRow.addView(pill("NEXT", DualDexTheme.Color.onAccent, filled = true), pillParams())
-        if (card.isInParty) topRow.addView(pill("IN PARTY", DualDexTheme.Color.accent, filled = false), pillParams())
-        if (card.isCurrentArea) topRow.addView(pill("HERE", DualDexTheme.Color.accent, filled = false), pillParams())
+        val pills = ChipFlowLayout(context, hGap = tight, vGap = tight).apply {
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            if (card.isDone) addView(pill("✓", DualDexTheme.Color.success, filled = false))
+            if (card.isNextBoss) addView(pill("NEXT", DualDexTheme.Color.onAccent, filled = true))
+            if (card.isInParty) addView(pill("IN PARTY", DualDexTheme.Color.accent, filled = false))
+            if (card.isCurrentArea) addView(pill("HERE", DualDexTheme.Color.accent, filled = false))
+        }
+        if (pills.childCount > 0) {
+            if (stackedCardPills) {
+                // Narrow rails: pills get their own line so the title keeps the full card width.
+                cardView.addView(pills, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = tight
+                })
+            } else {
+                topRow.addView(pills, pillParams())
+            }
+        }
         topRow.addView(TextView(context).apply {
             text = card.displayTitle
             setTextColor(

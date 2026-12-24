@@ -3,6 +3,7 @@ package com.dualdex.companion.ui
 import android.content.Context
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.widget.LinearLayout
@@ -26,6 +27,12 @@ class TypeChartScreenView(
     private val type1Buttons = mutableMapOf<PokemonType, View>()
     private val type2Buttons = mutableMapOf<PokemonType, View>()
     private val noneType2Button: TextView
+    private val matchupLabels = mutableListOf<TextView>()
+
+    private var shortPanePadding = false
+    private var typeCellWidthPx = 0
+    private var matchupLabelWidthPx =
+        context.dp(SecondaryScreensPassAResponsivePolicy.matchupLabelWidthDp(resources.configuration.fontScale))
 
     init {
         orientation = VERTICAL
@@ -105,6 +112,9 @@ class TypeChartScreenView(
                 textSize = DualDexTheme.Type.compact
                 typeface = Typeface.DEFAULT_BOLD
                 gravity = Gravity.CENTER
+                minHeight = context.dp(DualDexTheme.Spacing.touchTarget)
+                minimumHeight = context.dp(DualDexTheme.Spacing.touchTarget)
+                minWidth = context.dp(DualDexTheme.Spacing.touchTarget)
                 setPadding(
                     context.dp(DualDexTheme.Spacing.standard),
                     context.dp(DualDexTheme.Spacing.tight),
@@ -120,7 +130,9 @@ class TypeChartScreenView(
                     updateMatchupDisplay()
                 }
             }
-            topRow.addView(noneType2Button)
+            topRow.addView(noneType2Button, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                marginStart = context.dp(DualDexTheme.Spacing.compact)
+            })
             addView(topRow)
 
             val grid = createTypePickerGrid(isSecondary = true) { chosen ->
@@ -167,6 +179,7 @@ class TypeChartScreenView(
 
     fun updateMatchupDisplay() {
         resultContainer.removeAllViews()
+        matchupLabels.clear()
 
         val steelResists = viewModel?.activeProfile?.value?.steelResistsGhostDark ?: steelResistsGhostDark
         val profile = TypeChart.getDefenseProfile(selectedType1, selectedType2, steelResists)
@@ -222,65 +235,104 @@ class TypeChartScreenView(
             typeface = Typeface.DEFAULT_BOLD
             includeFontPadding = false
         }
-        row.addView(labelView, LayoutParams(context.dp(68), LayoutParams.WRAP_CONTENT))
+        matchupLabels += labelView
+        row.addView(labelView, LayoutParams(matchupLabelWidthPx, LayoutParams.WRAP_CONTENT))
 
-        val badgesContainer = LinearLayout(context).apply {
-            orientation = HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
+        // Badges wrap onto further lines instead of clipping when a row holds many types.
+        val badgesContainer = ChipFlowLayout(
+            context,
+            context.dp(DualDexTheme.Spacing.compact),
+            context.dp(DualDexTheme.Spacing.tight)
+        )
         types.forEach { type ->
-            badgesContainer.addView(DualDexComponents.typeBadge(context, type), LayoutParams(
-                LayoutParams.WRAP_CONTENT,
-                LayoutParams.WRAP_CONTENT
-            ).apply {
-                marginEnd = context.dp(DualDexTheme.Spacing.compact)
-            })
+            badgesContainer.addView(DualDexComponents.typeBadge(context, type))
         }
         row.addView(badgesContainer, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         resultContainer.addView(row)
     }
 
-    private fun createTypePickerGrid(isSecondary: Boolean, onSelected: (PokemonType) -> Unit): LinearLayout {
-        val container = LinearLayout(context).apply {
-            orientation = VERTICAL
+    /**
+     * Wrapping grid of touch-sized type chips. The cell width comes from [onMeasure], so the
+     * column count follows the pane width and font scale instead of a fixed six per row.
+     */
+    private fun createTypePickerGrid(isSecondary: Boolean, onSelected: (PokemonType) -> Unit): ChipFlowLayout {
+        val gap = context.dp(SecondaryScreensPassAResponsivePolicy.TYPE_PICKER_GAP_DP)
+        val container = ChipFlowLayout(context, gap, gap)
+        val targetMap = if (isSecondary) type2Buttons else type1Buttons
+        val chipPadding = context.dp(DualDexTheme.Spacing.tight)
+
+        PokemonType.values().take(SecondaryScreensPassAResponsivePolicy.TYPE_PICKER_TYPE_COUNT).forEach { t ->
+            val btn = TextView(context).apply {
+                text = t.displayName
+                textSize = DualDexTheme.Type.compact
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(DualDexTheme.Color.textPrimary)
+                gravity = Gravity.CENTER
+                setSingleLine(true)
+                ellipsize = TextUtils.TruncateAt.END
+                minHeight = context.dp(DualDexTheme.Spacing.touchTarget)
+                minimumHeight = context.dp(DualDexTheme.Spacing.touchTarget)
+                minWidth = context.dp(DualDexTheme.Spacing.touchTarget)
+                setPadding(chipPadding, 0, chipPadding, 0)
+                isFocusable = true
+                isFocusableInTouchMode = false
+                isClickable = true
+                setOnClickListener { onSelected(t) }
+            }
+            targetMap[t] = btn
+            container.addView(btn)
+        }
+        return container
+    }
+
+    /** Sizes the picker cells, label column and padding before the children are measured. */
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val density = resources.displayMetrics.density.takeIf { it > 0f } ?: 1f
+        val fontScale = resources.configuration.fontScale
+        val widthPx = if (MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.UNSPECIFIED) 0
+        else MeasureSpec.getSize(widthMeasureSpec)
+        val heightDp = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED) 0f
+        else MeasureSpec.getSize(heightMeasureSpec) / density
+
+        val shortPane = SecondaryScreensPassAResponsivePolicy.isShortPane(heightDp)
+        if (shortPane != shortPanePadding) {
+            shortPanePadding = shortPane
+            setPadding(
+                paddingLeft,
+                context.dp(if (shortPane) DualDexTheme.Spacing.compact else DualDexTheme.Spacing.standard),
+                paddingRight,
+                context.dp(if (shortPane) DualDexTheme.Spacing.compact else DualDexTheme.Spacing.major)
+            )
         }
 
-        val allTypes = PokemonType.values().toList()
-        val targetMap = if (isSecondary) type2Buttons else type1Buttons
-
-        // 3 rows of 6 types
-        for (row in 0 until 3) {
-            val rowLayout = LinearLayout(context).apply {
-                orientation = HORIZONTAL
-                setPadding(0, context.dp(2), 0, context.dp(2))
-            }
-            for (col in 0 until 6) {
-                val idx = row * 6 + col
-                if (idx < allTypes.size) {
-                    val t = allTypes[idx]
-                    val btn = TextView(context).apply {
-                        text = t.displayName
-                        textSize = DualDexTheme.Type.compact
-                        typeface = Typeface.DEFAULT_BOLD
-                        setTextColor(DualDexTheme.Color.textPrimary)
-                        gravity = Gravity.CENTER
-                        minimumHeight = context.dp(DualDexTheme.Spacing.touchTarget)
-                        setPadding(context.dp(4), context.dp(2), context.dp(4), context.dp(2))
-                        isFocusable = true
-                        isFocusableInTouchMode = false
-                        isClickable = true
-                        setOnClickListener { onSelected(t) }
-                    }
-                    targetMap[t] = btn
-                    rowLayout.addView(btn, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1.0f).apply {
-                        setMargins(context.dp(2), 0, context.dp(2), 0)
-                    })
+        // The picker sits inside the screen padding and one surface card's padding.
+        val cardPaddingPx = 2 * context.dp(DualDexTheme.Spacing.section)
+        val gridWidthPx = if (widthPx > 0) widthPx - paddingLeft - paddingRight - cardPaddingPx else 0
+        val columns = SecondaryScreensPassAResponsivePolicy.typePickerColumns(gridWidthPx / density, fontScale)
+        val cellPx = SecondaryScreensPassAResponsivePolicy.typePickerCellWidthPx(
+            gridWidthPx,
+            context.dp(SecondaryScreensPassAResponsivePolicy.TYPE_PICKER_GAP_DP),
+            columns
+        )
+        if (cellPx > 0 && cellPx != typeCellWidthPx) {
+            typeCellWidthPx = cellPx
+            (type1Buttons.values + type2Buttons.values).forEach { chip ->
+                if (chip is TextView) {
+                    chip.minWidth = cellPx
+                    chip.maxWidth = cellPx
                 }
             }
-            container.addView(rowLayout)
         }
 
-        return container
+        val labelPx = context.dp(SecondaryScreensPassAResponsivePolicy.matchupLabelWidthDp(fontScale))
+        if (labelPx != matchupLabelWidthPx) {
+            matchupLabelWidthPx = labelPx
+            matchupLabels.forEach { label ->
+                label.layoutParams = label.layoutParams.apply { width = labelPx }
+            }
+        }
+
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
     }
 
     private fun typeBadgeBackground(type: PokemonType, selected: Boolean): GradientDrawable {
@@ -289,9 +341,9 @@ class TypeChartScreenView(
             cornerRadius = context.dp(DualDexTheme.Radius.control).toFloat()
             setColor(type.colorHex.toInt())
             if (selected) {
-                setStroke(context.dp(2), DualDexTheme.Color.textPrimary)
+                setStroke(context.dp(DualDexTheme.Control.focusStroke), DualDexTheme.Color.textPrimary)
             } else {
-                setStroke(context.dp(1), DualDexTheme.Color.transparent)
+                setStroke(context.dp(DualDexTheme.Control.defaultStroke), DualDexTheme.Color.transparent)
             }
         }
     }

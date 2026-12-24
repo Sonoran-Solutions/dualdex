@@ -2,10 +2,10 @@ package com.dualdex.companion.ui
 
 import android.content.Context
 import android.text.Editable
+import android.text.TextUtils
 import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
-import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -19,6 +19,10 @@ class BagTrainerScreenView(context: Context) : LinearLayout(context) {
     private val tight = context.dp(DualDexTheme.Spacing.tight)
     private val compact = context.dp(DualDexTheme.Spacing.compact)
     private val standard = context.dp(DualDexTheme.Spacing.standard)
+    private val touchTarget = context.dp(SecondaryScreensPassBResponsivePolicy.TOUCH_TARGET_DP)
+    private val fontScale: Float get() = resources.configuration.fontScale
+    /** Applied in [onMeasure]; the pocket strip is only rebuilt when the flag flips. */
+    private var wrappedPocketTabs = false
 
     private val status = label("Load a ROM to view the Trainer Card and Bag.").apply {
         background = DualDexComponents.pixelFrameBackground(context, fillColor = DualDexTheme.Color.elevatedSurface)
@@ -31,10 +35,19 @@ class BagTrainerScreenView(context: Context) : LinearLayout(context) {
     private val gender = label("", DualDexTheme.Type.meta).apply {
         background = DualDexComponents.pixelFrameBackground(context, fillColor = DualDexTheme.Color.surface)
         setPadding(compact, tight, compact, tight)
+        isSingleLine = true
     }
-    private val stats = label("", DualDexTheme.Type.meta)
+    // One label per fact in a wrapping strip: a narrow rail breaks between facts, never inside one.
+    private val trainerId = label("", DualDexTheme.Type.meta)
+    private val money = label("", DualDexTheme.Type.meta)
+    private val playTime = label("", DualDexTheme.Type.meta)
+    private val stats = ChipFlowLayout(context, hGap = standard, vGap = tight).apply {
+        addView(trainerId)
+        addView(money)
+        addView(playTime)
+    }
     private val dex = label("", DualDexTheme.Type.meta)
-    private val badges = LinearLayout(context)
+    private val badges = ChipFlowLayout(context, hGap = tight, vGap = compact)
     private var shownBadges: Pair<Int, Int>? = null
     private val trainerSection = DualDexComponents.surfaceCard(context, elevated = true).apply {
         background = DualDexComponents.pixelFrameBackground(context, fillColor = DualDexTheme.Color.elevatedSurface)
@@ -53,10 +66,19 @@ class BagTrainerScreenView(context: Context) : LinearLayout(context) {
             renderBagItems()
         }.apply {
             setPadding(tight, tight, tight, tight)
+            minHeight = touchTarget
+            minimumHeight = touchTarget
         }
+    }
+    /** Equal-width cells while they fit; wraps at natural widths on narrow rails and large fonts. */
+    private val pocketTabs = ChipFlowLayout(context, hGap = tight, vGap = tight).apply {
+        equalWidthSingleRow = true
     }
     private val search = DualDexComponents.styledInput(context, "Search items by name or #ID").apply {
         isSingleLine = true
+        // After setSingleLine: it switches TextView's own minimum back to line units.
+        minHeight = touchTarget
+        minimumHeight = touchTarget
     }
     private val itemStatus = label("").apply {
         accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
@@ -81,12 +103,11 @@ class BagTrainerScreenView(context: Context) : LinearLayout(context) {
             addView(name, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
             addView(gender)
         })
-        trainerDetails.addView(stats)
+        trainerDetails.addView(stats, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            topMargin = tight
+        })
         trainerDetails.addView(dex)
-        trainerDetails.addView(HorizontalScrollView(context).apply {
-            isFillViewport = true
-            addView(badges, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
-        }, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+        trainerDetails.addView(badges, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             topMargin = compact
         })
         trainerSection.addView(trainerDetails)
@@ -96,13 +117,8 @@ class BagTrainerScreenView(context: Context) : LinearLayout(context) {
             isAccessibilityHeading = true
         }, sectionTitleParams())
         bagSection.addView(bagNotice)
-        bagDetails.addView(LinearLayout(context).apply {
-            pocketButtons.values.forEachIndexed { index, button ->
-                addView(button, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply {
-                    if (index > 0) marginStart = tight
-                })
-            }
-        }, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+        pocketButtons.values.forEach { pocketTabs.addView(it) }
+        bagDetails.addView(pocketTabs, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = compact
         })
         bagDetails.addView(search, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
@@ -127,7 +143,33 @@ class BagTrainerScreenView(context: Context) : LinearLayout(context) {
                 })
                 addView(bagSection)
             })
+            // The IME shrinks the pane; keep the focused item search on screen when it does.
+            DualDexComponents.keepFocusedFieldVisibleOnShrink(this)
         }, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val widthDp = if (MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.UNSPECIFIED) 0f
+        else SecondaryScreensPassBResponsivePolicy.paneDp(
+            MeasureSpec.getSize(widthMeasureSpec), resources.displayMetrics.density
+        )
+        // An UNSPECIFIED (0 dp) probe keeps the adapted strip instead of flipping it back and forth.
+        if (widthDp > 0f) {
+            val wrap = SecondaryScreensPassBResponsivePolicy.shouldWrapTabs(
+                widthDp,
+                fontScale,
+                pocketButtons.size,
+                SecondaryScreensPassBResponsivePolicy.BAG_POCKET_MIN_TAB_WIDTH_DP
+            )
+            if (wrap != wrappedPocketTabs) {
+                wrappedPocketTabs = wrap
+                pocketTabs.equalWidthSingleRow = !wrap
+                val horizontal = context.dp(SecondaryScreensPassBResponsivePolicy.tabHorizontalPaddingDp(wrap))
+                pocketButtons.values.forEach { it.setPadding(horizontal, tight, horizontal, tight) }
+            }
+        }
+        // Before the children are measured, so this pass already uses the adapted strip.
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
     }
 
     fun render(
@@ -175,7 +217,9 @@ class BagTrainerScreenView(context: Context) : LinearLayout(context) {
 
         name.text = card.playerName
         gender.text = if (card.isFemale) "Female" else "Male"
-        stats.text = "ID No. ${card.formattedTrainerId}  ·  ${card.formattedMoney}  ·  Play time ${card.formattedPlayTime}"
+        trainerId.text = "ID No. ${card.formattedTrainerId}"
+        money.text = card.formattedMoney
+        playTime.text = "Play time ${card.formattedPlayTime}"
         dex.text = when {
             caught != null && seen != null -> "Pokédex  $caught caught · $seen seen"
             caught != null -> "Pokédex  $caught caught"
@@ -192,10 +236,12 @@ class BagTrainerScreenView(context: Context) : LinearLayout(context) {
             val earned = card.hasBadge(index)
             badges.addView(label(if (earned) "●\n$badge" else "○\n$badge").apply {
                 gravity = Gravity.CENTER
-                minWidth = context.dp(58)
+                minWidth = context.dp(SecondaryScreensPassBResponsivePolicy.fontScaledDp(
+                    SecondaryScreensPassBResponsivePolicy.TRAINER_BADGE_CHIP_MIN_WIDTH_DP, fontScale
+                ))
                 if (earned) setTextColor(DualDexTheme.Color.success)
                 contentDescription = "$badge badge, ${if (earned) "earned" else "unearned"}"
-            }, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, 1f))
+            })
         }
     }
 
@@ -207,6 +253,7 @@ class BagTrainerScreenView(context: Context) : LinearLayout(context) {
             val count = bag.itemsIn(pocket).size
             button.text = "${pocket.label}\n$count"
             button.isSelected = pocket == selectedPocket
+            button.contentDescription = "${pocket.label} pocket, $count ${if (count == 1) "item" else "items"}"
         }
         val slots = bag.itemsIn(selectedPocket)
         val items = BagTrainerLogic.filterPocketItems(slots, search.text.toString(), gameId, activePack)
@@ -221,9 +268,14 @@ class BagTrainerScreenView(context: Context) : LinearLayout(context) {
                 gravity = Gravity.CENTER_VERTICAL
                 background = DualDexComponents.pixelFrameBackground(context, fillColor = DualDexTheme.Color.surface)
                 setPadding(standard, compact, standard, compact)
-                addView(label(itemName, DualDexTheme.Type.body), LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+                // The name takes the flexible width and wraps; the quantity keeps its full width.
+                addView(label(itemName, DualDexTheme.Type.body).apply {
+                    maxLines = 2
+                    ellipsize = TextUtils.TruncateAt.END
+                }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
                 addView(label("×${slot.quantity}", DualDexTheme.Type.meta).apply {
                     typeface = DualDexTheme.Type.device
+                    isSingleLine = true
                     setPadding(compact, 0, 0, 0)
                     contentDescription = "Quantity ${slot.quantity}"
                 })

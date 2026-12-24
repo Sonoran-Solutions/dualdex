@@ -11,6 +11,7 @@ import android.text.TextUtils
 import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -71,6 +72,7 @@ class PokedexScreenView(
     private val compact = context.dp(DualDexTheme.Spacing.compact)
     private val tight = context.dp(DualDexTheme.Spacing.tight)
     private val standard = context.dp(DualDexTheme.Spacing.standard)
+    private val touchTarget = context.dp(SecondaryScreensPassBResponsivePolicy.TOUCH_TARGET_DP)
 
     private var regionMode: PokedexRegionMode = PokedexRegionMode.REGIONAL
     private var regionUserSelected = false
@@ -85,6 +87,26 @@ class PokedexScreenView(
     private var silhouetteBitmap: Bitmap? = null
     private var viewScope: CoroutineScope? = null
 
+    /** Responsive state applied in [onMeasure]; each flag only rebuilds what it controls on a flip. */
+    private var controlsInScroll = false
+    private var stackedHeaderActions = false
+    private var wrappedFilters = false
+    /**
+     * The search field took focus while the controls were pinned and the IME then made the pane
+     * short: the block cannot move into the scroll body without dropping the IME, so the chrome
+     * above the search row is hidden until focus leaves or the pane grows back.
+     */
+    private var compactSearchChromeForIme = false
+    private val fontScale: Float get() = resources.configuration.fontScale
+
+    private val controlsBlock: LinearLayout
+    /** Everything in [controlsBlock] above the search row; hidden while [compactSearchChromeForIme]. */
+    private val imeCollapsibleChrome: List<View>
+    private val scrollBody: LinearLayout
+    private val titleRow: LinearLayout
+    private val titleView: TextView
+    private val headerActions: ChipFlowLayout
+    private val filterRow: ChipFlowLayout
     private val counterSummary: TextView
     private val progressMeter: SegmentedMeterView
     private val noticeBanner: TextView
@@ -108,14 +130,16 @@ class PokedexScreenView(
             background = DualDexComponents.pixelFrameBackground(context, fillColor = DualDexTheme.Color.elevatedSurface)
             setPadding(standard, compact, standard, compact)
         }
-        val titleRow = LinearLayout(context).apply {
+        // Pinned above the list on tall panes; moved into the scroll body on short ones.
+        controlsBlock = LinearLayout(context).apply { orientation = VERTICAL }
+        titleRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        titleRow.addView(
-            DualDexComponents.sectionTitle(context, "Pokédex"),
-            LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
-        )
+        titleView = DualDexComponents.sectionTitle(context, "Pokédex").apply {
+            isAccessibilityHeading = true
+        }
+        titleRow.addView(titleView, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         spoilerBtn = DualDexComponents.smallButton(context, "Spoilers: Hide") {
             spoilerSafe = !spoilerSafe
             refreshUI()
@@ -124,10 +148,12 @@ class PokedexScreenView(
             viewModel.refreshPokedex()
             refreshUI()
         }
-        titleRow.addView(spoilerBtn, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
-        titleRow.addView(refreshBtn, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-            marginStart = tight
-        })
+        // The two actions wrap as a group, and stack under the title on narrow rails.
+        headerActions = ChipFlowLayout(context, hGap = tight, vGap = tight).apply {
+            addView(spoilerBtn)
+            addView(refreshBtn)
+        }
+        titleRow.addView(headerActions, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
         headerCard.addView(titleRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
         counterSummary = TextView(context).apply {
@@ -149,7 +175,7 @@ class PokedexScreenView(
             visibility = View.GONE
         }
         headerCard.addView(noticeBanner, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-        addView(headerCard, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+        controlsBlock.addView(headerCard, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = tight
         })
 
@@ -164,26 +190,30 @@ class PokedexScreenView(
             visibleLimit = PAGE_SIZE
             refreshUI()
         }
-        addView(regionToggle, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+        controlsBlock.addView(regionToggle, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = tight
         })
 
-        val filterRow = LinearLayout(context).apply {
-            orientation = HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+        // Equal-width cells while they fit; wraps at natural widths on narrow rails and large fonts.
+        filterRow = ChipFlowLayout(context, hGap = tight, vGap = tight).apply {
+            equalWidthSingleRow = true
         }
-        PokedexFilter.values().forEachIndexed { idx, filter ->
+        PokedexFilter.values().forEach { filter ->
             val pill = DualDexComponents.smallButton(context, filter.label) {
                 activeFilter = filter
                 visibleLimit = PAGE_SIZE
                 refreshUI()
+            }.apply {
+                isSingleLine = true
+                ellipsize = TextUtils.TruncateAt.END
+                minHeight = touchTarget
+                minimumHeight = touchTarget
+                contentDescription = "Filter: ${filter.label}"
             }
             filterButtons[filter] = pill
-            filterRow.addView(pill, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
-                if (idx > 0) marginStart = tight
-            })
+            filterRow.addView(pill)
         }
-        addView(filterRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+        controlsBlock.addView(filterRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = tight
         })
 
@@ -193,6 +223,11 @@ class PokedexScreenView(
         }
         searchInput = DualDexComponents.styledInput(context, "Search # or species…").apply {
             isSingleLine = true
+            // After setSingleLine: it switches TextView's own minimum back to line units.
+            minHeight = touchTarget
+            minimumHeight = touchTarget
+            // A pane-layout flip (and the IME-compacted chrome) waits for blur; apply it once focus leaves.
+            setOnFocusChangeListener { _, focused -> if (!focused) this@PokedexScreenView.requestLayout() }
         }
         clearSearchBtn = DualDexComponents.smallButton(context, "×") {
             searchInput.setText("")
@@ -217,12 +252,15 @@ class PokedexScreenView(
         searchRow.addView(clearSearchBtn, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
             marginStart = tight
         })
-        addView(searchRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+        controlsBlock.addView(searchRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = tight
         })
+        addView(controlsBlock, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        // refreshUI only toggles noticeBanner inside headerCard, never these, so typing keeps them hidden.
+        imeCollapsibleChrome = listOf(headerCard, regionToggle, filterRow)
 
         // Scrollable content hosting the inline detail card + species rows.
-        val scrollBody = LinearLayout(context).apply {
+        scrollBody = LinearLayout(context).apply {
             orientation = VERTICAL
         }
         detailCard = LinearLayout(context).apply {
@@ -244,8 +282,73 @@ class PokedexScreenView(
             addView(scrollBody, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         }
         addView(listScroll, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+        // The IME shrinks the whole pane; keep the focused search field on screen when it does.
+        DualDexComponents.keepFocusedFieldVisibleOnShrink(this)
 
         refreshUI()
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val density = resources.displayMetrics.density
+        val widthDp = if (MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.UNSPECIFIED) 0f
+        else SecondaryScreensPassBResponsivePolicy.paneDp(MeasureSpec.getSize(widthMeasureSpec), density)
+        val heightDp = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED) 0f
+        else SecondaryScreensPassBResponsivePolicy.paneDp(MeasureSpec.getSize(heightMeasureSpec), density)
+
+        // An UNSPECIFIED (0 dp) probe keeps the adapted state instead of flipping it back and forth.
+        if (widthDp > 0f) {
+            val stack = SecondaryScreensPassBResponsivePolicy.shouldStackHeaderActions(widthDp, fontScale)
+            if (stack != stackedHeaderActions) {
+                stackedHeaderActions = stack
+                titleRow.orientation = if (stack) VERTICAL else HORIZONTAL
+                titleView.layoutParams = if (stack) {
+                    LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = tight }
+                } else {
+                    LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
+                }
+                headerActions.layoutParams = LayoutParams(
+                    if (stack) LayoutParams.MATCH_PARENT else LayoutParams.WRAP_CONTENT,
+                    LayoutParams.WRAP_CONTENT
+                )
+            }
+            val wrap = SecondaryScreensPassBResponsivePolicy.shouldWrapTabs(
+                widthDp,
+                fontScale,
+                filterButtons.size,
+                SecondaryScreensPassBResponsivePolicy.POKEDEX_FILTER_MIN_TAB_WIDTH_DP
+            )
+            if (wrap != wrappedFilters) {
+                wrappedFilters = wrap
+                filterRow.equalWidthSingleRow = !wrap
+            }
+        }
+        if (heightDp > 0f) {
+            val scrollControls = SecondaryScreensPassBResponsivePolicy.shouldScrollHeaderControls(heightDp, fontScale)
+            // Moving the block would drop focus (and the IME) from the search field, so wait for blur.
+            val searchFocused = searchInput.hasFocus()
+            if (scrollControls != controlsInScroll && !searchFocused) setControlsInScroll(scrollControls)
+            setCompactSearchChromeForIme(scrollControls && !controlsInScroll && searchFocused)
+        }
+        // Before the children are measured, so this pass already uses the adapted layout.
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+    }
+
+    private fun setControlsInScroll(inScroll: Boolean) {
+        controlsInScroll = inScroll
+        // Removing the block clears focus inside it; restore a controller-focused header control.
+        val focusedControl = controlsBlock.findFocus()?.takeIf { it !== searchInput }
+        (controlsBlock.parent as? ViewGroup)?.removeView(controlsBlock)
+        val params = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+        if (inScroll) scrollBody.addView(controlsBlock, 0, params) else addView(controlsBlock, 0, params)
+        focusedControl?.requestFocus()
+    }
+
+    /** Hides or restores [imeCollapsibleChrome]; a no-op unless the state changes. */
+    private fun setCompactSearchChromeForIme(compactChrome: Boolean) {
+        if (compactChrome == compactSearchChromeForIme) return
+        compactSearchChromeForIme = compactChrome
+        val chromeVisibility = if (compactChrome) View.GONE else View.VISIBLE
+        imeCollapsibleChrome.forEach { it.visibility = chromeVisibility }
     }
 
     override fun onAttachedToWindow() {
@@ -401,13 +504,12 @@ class PokedexScreenView(
             setTextColor(DualDexTheme.Color.textPrimary)
             textSize = DualDexTheme.Type.sectionTitle
             typeface = Typeface.DEFAULT_BOLD
-            isSingleLine = true
+            // Two lines keep long names whole beside the Close button on narrow rails.
+            maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
         })
 
-        val badgeRow = LinearLayout(context).apply {
-            orientation = HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+        val badgeRow = ChipFlowLayout(context, hGap = tight, vGap = tight).apply {
             setPadding(0, tight, 0, 0)
         }
         if (snapshot != null) {
@@ -424,17 +526,9 @@ class PokedexScreenView(
             badgeRow.addView(statusPill(statusText, statusColor))
         }
         if (!entry.spoilerMasked) {
-            badgeRow.addView(DualDexComponents.typeBadge(context, entry.species.type1).apply {
-                layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-                    if (badgeRow.childCount > 0) marginStart = tight
-                }
-            })
+            badgeRow.addView(DualDexComponents.typeBadge(context, entry.species.type1))
             entry.species.type2?.let { second ->
-                badgeRow.addView(DualDexComponents.typeBadge(context, second).apply {
-                    layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-                        marginStart = tight
-                    }
-                })
+                badgeRow.addView(DualDexComponents.typeBadge(context, second))
             }
         }
         identityCol.addView(badgeRow)
@@ -443,6 +537,8 @@ class PokedexScreenView(
         val closeBtn = DualDexComponents.smallButton(context, "Close") {
             selectedDexNum = null
             refreshUI()
+        }.apply {
+            contentDescription = "Close ${entry.displayName} details"
         }
         topRow.addView(closeBtn, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
         detailCard.addView(topRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
@@ -476,6 +572,12 @@ class PokedexScreenView(
                 "SPD" to sp.baseSpD,
                 "SPE" to sp.baseSpe
             )
+            val statLabelWidth = context.dp(SecondaryScreensPassBResponsivePolicy.fontScaledDp(
+                SecondaryScreensPassBResponsivePolicy.POKEDEX_STAT_LABEL_WIDTH_DP, fontScale
+            ))
+            val statValueWidth = context.dp(SecondaryScreensPassBResponsivePolicy.fontScaledDp(
+                SecondaryScreensPassBResponsivePolicy.POKEDEX_STAT_VALUE_WIDTH_DP, fontScale
+            ))
             for ((statLabel, statValue) in stats) {
                 val row = LinearLayout(context).apply {
                     orientation = HORIZONTAL
@@ -486,14 +588,16 @@ class PokedexScreenView(
                     setTextColor(DualDexTheme.Color.textSecondary)
                     textSize = DualDexTheme.Type.compact
                     typeface = DualDexTheme.Type.device
-                }, LayoutParams(context.dp(34), LayoutParams.WRAP_CONTENT))
+                    isSingleLine = true
+                }, LayoutParams(statLabelWidth, LayoutParams.WRAP_CONTENT))
                 row.addView(TextView(context).apply {
                     text = statValue.toString().padStart(3, ' ')
                     setTextColor(DualDexTheme.Color.textPrimary)
                     textSize = DualDexTheme.Type.compact
                     typeface = DualDexTheme.Type.device
                     gravity = Gravity.END
-                }, LayoutParams(context.dp(32), LayoutParams.WRAP_CONTENT).apply {
+                    isSingleLine = true
+                }, LayoutParams(statValueWidth, LayoutParams.WRAP_CONTENT).apply {
                     marginEnd = compact
                 })
                 val barColor = when {
@@ -521,17 +625,22 @@ class PokedexScreenView(
 
         // Abilities (honest about pack availability).
         val abilities = PokedexLogic.declaredAbilitiesFor(sp.id, pack)
-        val abilityText = if (abilities.isNotEmpty()) {
-            abilities.joinToString(" · ") { (slotLabel, name) -> "$slotLabel: $name" }
+        if (abilities.isNotEmpty()) {
+            // One chip per ability slot, so a narrow rail wraps between abilities, not inside one.
+            detailCard.addView(ChipFlowLayout(context, hGap = tight, vGap = tight).apply {
+                setPadding(0, compact, 0, 0)
+                abilities.forEach { (slotLabel, name) ->
+                    addView(statusPill("$slotLabel: $name", DualDexTheme.Color.textSecondary, singleLine = false))
+                }
+            }, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         } else {
-            "Declared abilities unavailable for active data pack (${pack.id})."
+            detailCard.addView(TextView(context).apply {
+                text = "Declared abilities unavailable for active data pack (${pack.id})."
+                setTextColor(DualDexTheme.Color.textSecondary)
+                textSize = DualDexTheme.Type.compact
+                setPadding(0, compact, 0, 0)
+            })
         }
-        detailCard.addView(TextView(context).apply {
-            text = abilityText
-            setTextColor(DualDexTheme.Color.textSecondary)
-            textSize = DualDexTheme.Type.compact
-            setPadding(0, compact, 0, 0)
-        })
     }
 
     private fun renderEntriesList(
@@ -616,7 +725,8 @@ class PokedexScreenView(
             setOnClickListener {
                 selectedDexNum = entry.dexNum
                 refreshUI()
-                listScroll.smoothScrollTo(0, 0)
+                // After the rebuilt detail card is laid out: it sits below the controls on short panes.
+                listScroll.post { listScroll.smoothScrollTo(0, if (controlsInScroll) detailCard.top else 0) }
             }
         }
 
@@ -636,7 +746,12 @@ class PokedexScreenView(
             textSize = DualDexTheme.Type.meta
             typeface = DualDexTheme.Type.device
             isSingleLine = true
-        }, LayoutParams(context.dp(46), LayoutParams.WRAP_CONTENT))
+        }, LayoutParams(
+            context.dp(SecondaryScreensPassBResponsivePolicy.fontScaledDp(
+                SecondaryScreensPassBResponsivePolicy.POKEDEX_DEX_NUMBER_WIDTH_DP, fontScale
+            )),
+            LayoutParams.WRAP_CONTENT
+        ))
 
         row.addView(TextView(context).apply {
             text = entry.displayName
@@ -663,6 +778,7 @@ class PokedexScreenView(
                 setTextColor(DualDexTheme.Color.textSecondary)
                 textSize = DualDexTheme.Type.compact
                 typeface = DualDexTheme.Type.device
+                isSingleLine = true
             })
         } else {
             row.addView(TextView(context).apply {
@@ -670,16 +786,19 @@ class PokedexScreenView(
                 setTextColor(DualDexTheme.Color.textDisabled)
                 textSize = DualDexTheme.Type.compact
                 typeface = DualDexTheme.Type.device
+                isSingleLine = true
             })
         }
         return row
     }
 
-    private fun statusPill(label: String, color: Int): TextView = TextView(context).apply {
+    /** Trailing pills stay on one line so the flexible name beside them is what gives way. */
+    private fun statusPill(label: String, color: Int, singleLine: Boolean = true): TextView = TextView(context).apply {
         text = label
         setTextColor(color)
         textSize = DualDexTheme.Type.compact
         typeface = Typeface.DEFAULT_BOLD
+        isSingleLine = singleLine
         setPadding(compact, context.dp(2), compact, context.dp(2))
         background = DualDexComponents.roundedDrawable(
             context,

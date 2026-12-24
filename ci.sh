@@ -703,6 +703,11 @@ source_check() {
   python3 tools/hns-items/generate_hns_species_mechanics.py \
     --upstream-dir "$upstream" --cpp-bin "$cpp_bin" --check
 
+  # The Evolution Readiness Advisor's H&S rules come from the same preprocessed gSpeciesInfo.
+  echo "== H&S evolution table verification (pinned upstream) =="
+  python3 tools/hns-data-pack/generate_hns_evolutions.py \
+    --upstream-dir "$upstream" --cpp-bin "$cpp_bin" --check
+
   # 1f. The move-effect / ordinary-move map must regenerate byte-for-byte from the
   #     pinned source. This is the source-check for the move-mechanics capability
   #     gate (Gap C4a). It parses the raw designated initializers, so it needs no

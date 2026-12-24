@@ -63,6 +63,15 @@ class RuntimeRomDataPack(
     override fun getMoveByName(name: String): MoveInfo? = movesByName[normalize(name)]
     override fun isSpeciesAuthoritative(id: Int): Boolean = speciesBaseStatsVerified && id in species
     override fun isMoveAuthoritative(id: Int): Boolean = moveAccuracyPpVerified && moves[id]?.categoryVerified == true
+
+    /** Evolutions are not read from the ROM, so only the exact retail images may use the retail table. */
+    override fun getEvolutions(romSpeciesId: Int): List<EvolutionRule>? =
+        if (romSha256 in ReviewedVanillaInPlaceConfigs.RETAIL_SHA256S && romSpeciesId in species) {
+            Gen3VanillaDataPack.getEvolutions(romSpeciesId)
+        } else {
+            null
+        }
+
     fun getItem(id: Int): RuntimeItemEntry? = items[id]
     fun getItemName(id: Int): String? = getItem(id)?.name
 

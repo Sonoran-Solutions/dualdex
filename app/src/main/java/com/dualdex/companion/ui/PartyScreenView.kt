@@ -25,6 +25,7 @@ import com.dualdex.romhack.RomCompatibilityMessages
 import com.dualdex.romhack.RuntimeRomTrust
 import com.dualdex.pokemon.ParsedPokemon
 import com.dualdex.pokemon.PokemonType
+import com.dualdex.pokemon.RuntimeRomDataPack
 import com.dualdex.pokemon.TypeChart
 import com.dualdex.pokemon.NatureTable
 import com.dualdex.pokemon.resolveMove
@@ -61,6 +62,7 @@ class PartyScreenView(
 
     private data class DetailHolder(
         val pid: Long,
+        val isEgg: Boolean,
         var species: Int,
         val title: TextView,
         val identitySuffix: TextView,
@@ -730,11 +732,20 @@ class PartyScreenView(
         val isActiveLead = selectedIdx == activeLeadIdx
         val holder = detailHolder
         val iconGen = render.visual.iconBindingGeneration
-        if (holder == null || holder.pid != mon.pid || holder.pack !== pack || holder.iconBindingGeneration != iconGen) {
+        if (holder == null || holder.pid != mon.pid || holder.isEgg != mon.isEgg || holder.pack !== pack || holder.iconBindingGeneration != iconGen) {
             detailHolder = createDetail(mon, gameId, pack, iconGen, isActiveLead)
         } else {
             bindDetail(holder, mon, gameId, pack, isActiveLead)
         }
+    }
+
+    /** Reads the selection at tap time; the detail panel outlives individual polling updates. */
+    private fun openTrainingSheet() {
+        val render = viewModel.partyRenderSnapshot()
+        if (render.party.isEmpty()) return
+        val mon = render.party[render.selectedMemberIndex.coerceIn(render.party.indices)]
+        val pack = render.visual.pack
+        TrainingSpeedDialog.open(this, mon, pack) { itemId -> trainingItemName(itemId, render.activeGameId, pack) }
     }
 
     private fun createDetail(
@@ -862,6 +873,15 @@ class PartyScreenView(
         detailContainer.addView(summary, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = gap
         })
+
+        if (!mon.isEgg) {
+            detailContainer.addView(
+                DualDexComponents.secondaryButton(context, "Training & Speed", ::openTrainingSheet).apply {
+                    contentDescription = "Training and Speed: EVs, evolution and Speed tiers for this Pokémon"
+                },
+                LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = gap }
+            )
+        }
 
         // Pages.
         val statusPage = LinearLayout(context).apply { orientation = VERTICAL }
@@ -995,7 +1015,7 @@ class PartyScreenView(
         }
 
         return DetailHolder(
-            mon.pid, mon.species, title, identitySuffix, leadPill, statusPill, level, speciesLabel,
+            mon.pid, mon.isEgg, mon.species, title, identitySuffix, leadPill, statusPill, level, speciesLabel,
             typeRow, badgesRow, hpLabel, hpMeter, expLabel, nature, heldItem, ability,
             statHolders, evTotal, moveHolders, defenseContent, pack, iconBindingGeneration
         ).also { bindDetail(it, mon, gameId, pack, isActiveLead, forceTypes = true) }
@@ -1317,3 +1337,11 @@ internal fun resolveHeldItem(itemId: Int, gameId: Int, pack: GameDataPack): Item
     pack === UnboundDataPack || itemId <= 0 -> UnboundDataPack.getItem(itemId)
     else -> ItemDatabase.ItemInfo(itemId, "Item #$itemId")
 }
+
+/**
+ * Item name for the training sheet's Everstone and evolution-item checks. Gen III packs always use the
+ * Gen III item table, because [usesExpansionItems] does not list LeafGreen, Ruby or Sapphire.
+ */
+internal fun trainingItemName(itemId: Int, gameId: Int, pack: GameDataPack): String =
+    (pack as? RuntimeRomDataPack)?.getItemName(itemId)
+        ?: if (pack.generation == 3) ItemDatabase.get(itemId).name else resolveHeldItem(itemId, gameId, pack).name

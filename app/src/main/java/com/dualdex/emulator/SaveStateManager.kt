@@ -152,6 +152,13 @@ open class SaveStateManager(
     private val _backupStatus = MutableStateFlow<BackupStatus?>(null)
     val backupStatus: StateFlow<BackupStatus?> = _backupStatus.asStateFlow()
     private var failedAutoResumePreservationGeneration: Long? = null
+
+    /**
+     * True after a failed import whose rollback the core refused: the running game may hold a save the
+     * player was told was not imported. Until a ROM load, a loaded battery save or a complete import
+     * replaces it, neither it nor a state containing it is written to disk. Guarded by [globalSaveLock].
+     */
+    private var liveBatteryPersistenceBlocked = false
     private val shareExportSeqByRom = ConcurrentHashMap<String, AtomicLong>()
 
     var activeIdentity: RomIdentity? = null
@@ -190,6 +197,7 @@ open class SaveStateManager(
         synchronized(globalSaveLock) {
             romSessionGeneration++
             undoCapture = null
+            liveBatteryPersistenceBlocked = false
             activeIdentity = identity
             activeProfileName = profileName
             activeProfileId = profileId
@@ -388,6 +396,14 @@ open class SaveStateManager(
     private fun isLoadedRom(identity: RomIdentity): Boolean =
         activeIdentity?.sha256.equals(identity.sha256, ignoreCase = true)
 
+    /**
+     * True when the running game's battery RAM is left over from a failed import and must never reach
+     * disk. Leaving the game then skips the usual flush; it could not succeed, and reloading is the way out.
+     */
+    fun mustDiscardLiveBattery(identity: RomIdentity): Boolean = synchronized(globalSaveLock) {
+        liveBatteryPersistenceBlocked && isLoadedRom(identity)
+    }
+
     private fun refuse(op: String, identity: RomIdentity): Boolean {
         if (!identity.isValid) {
             Log.e(TAG, "Refusing $op on invalid RomIdentity")
@@ -402,6 +418,11 @@ open class SaveStateManager(
 
     /** Serializes the core into [fileName] via staging; the previous file is kept as `.bak` by [AtomicSaveFile]. */
     private fun writeState(identity: RomIdentity, fileName: String): File? {
+        // A state carries the live battery RAM, and boot resume would bring it back after a reload.
+        if (liveBatteryPersistenceBlocked) {
+            Log.e(TAG, "Refusing to write $fileName: $LIVE_BATTERY_BLOCKED_MESSAGE")
+            return null
+        }
         val stagingFile = getStagingFile(identity, fileName)
         val ok = nativeSaveState(stagingFile.absolutePath)
         if (!ok || !stagingFile.exists() || stagingFile.length() == 0L) return null
@@ -964,7 +985,7 @@ open class SaveStateManager(
      * the battery save and the resume state (unless a skipped boot-resume state is preserved), and
      * only if both succeeded unload the ROM. On any failure nothing is unloaded and
      * [resumeEmulation] restarts the game. On success emulation stays paused; the caller clears
-     * its session.
+     * its session. A game that [mustDiscardLiveBattery] is unloaded without writing anything.
      */
     fun closeGame(
         identity: RomIdentity,
@@ -974,9 +995,12 @@ open class SaveStateManager(
         pauseEmulation()
         val closed = synchronized(globalSaveLock) {
             !refuse("closeGame", identity) &&
-                !hasFailedAutoResumePreservationLocked(identity) &&
-                flushBatterySave(identity) is SaveWriteResult.Success &&
-                (hasPreservedAutoResume(identity) || saveAutoResume(identity)) &&
+                (
+                    mustDiscardLiveBattery(identity) ||
+                        !hasFailedAutoResumePreservationLocked(identity) &&
+                        flushBatterySave(identity) is SaveWriteResult.Success &&
+                        (hasPreservedAutoResume(identity) || saveAutoResume(identity))
+                    ) &&
                 coreCoordinator.executeExclusive {
                     coreCoordinator.unloadRom()
                     activeIdentity = null
@@ -1073,6 +1097,12 @@ open class SaveStateManager(
         if (profileName != null) activeProfileName = profileName
         if (profileId != null) activeProfileId = profileId
 
+        // Before anything is created, recovered, cleaned up or read: a link could lead outside the save folders.
+        validateBatteryPathsLocked(identity)?.let { reason ->
+            Log.e(TAG, "Refusing battery save load for ${identity.storageKey}: $reason")
+            return false
+        }
+
         val readOnly = isStorageSchemaReadOnly()
         val canonicalFile = if (readOnly) {
             canonicalFilePath(identity, "battery.sav")
@@ -1092,7 +1122,9 @@ open class SaveStateManager(
             return false
         }
 
-        return nativeLoadSaveRam(stagingFile.absolutePath)
+        val loaded = nativeLoadSaveRam(stagingFile.absolutePath)
+        if (loaded) liveBatteryPersistenceBlocked = false
+        return loaded
     }
 
     /** Why the ROM's save files may not be written, or null. [extraTargets] are file names checked like the battery's own. */
@@ -1170,10 +1202,14 @@ open class SaveStateManager(
         return null
     }
 
-    /** Checks everything a capture of the live battery save into `battery.sav` writes. */
-    private fun validateBatteryCaptureLocked(identity: RomIdentity): String? =
+    /** Checks every path a load or capture of `battery.sav` uses. */
+    private fun validateBatteryPathsLocked(identity: RomIdentity): String? =
         validateActiveSaveContainmentLocked(identity)
             ?: validateStagingContainmentLocked(identity, listOf(stagingName(identity, SaveStateFiles.BATTERY)))
+
+    /** Why the live battery save may not be captured into `battery.sav`, or null. */
+    private fun validateBatteryCaptureLocked(identity: RomIdentity): String? =
+        LIVE_BATTERY_BLOCKED_MESSAGE.takeIf { liveBatteryPersistenceBlocked } ?: validateBatteryPathsLocked(identity)
 
     private fun flushBatterySaveCanonicalOnlyLocked(identity: RomIdentity): SaveWriteResult {
         // An activity can hold an identity captured before another entry point switched ROMs;
@@ -1477,6 +1513,7 @@ open class SaveStateManager(
         val canonicalDir = getCanonicalRomDir(identity)
         val canonicalFile = File(canonicalDir, SaveStateFiles.BATTERY)
         var preImportBackupCreated = false
+        var rollbackRefused = false
 
         val committed = try {
             coreCoordinator.executeExclusive {
@@ -1511,19 +1548,24 @@ open class SaveStateManager(
                     false
                 }
                 if (!replaced) {
-                    if (!nativeLoadSaveRam(rollback.absolutePath)) {
-                        Log.e(TAG, "Import rollback: core refused its own previous battery save")
+                    rollbackRefused = !runCatching { nativeLoadSaveRam(rollback.absolutePath) }.getOrDefault(false)
+                    if (rollbackRefused) {
+                        liveBatteryPersistenceBlocked = true
+                        Log.e(TAG, "Import rollback: core refused its own previous battery save, kept as ${rollback.name}")
                     }
                     restoreStoredBatterySave(canonicalFile, storedBefore, storedMtime)
                     return@executeExclusive false
                 }
                 if (preImportBackupCreated) prunePreImportBatteryBackups(canonicalDir, MAX_PRE_IMPORT_BACKUPS)
+                liveBatteryPersistenceBlocked = false
                 nativeResetCore()
                 true
             }
         } finally {
-            for (file in listOf(rollback, candidate)) runCatching { Files.deleteIfExists(file.toPath()) }
+            // A refused rollback is the only copy of what the game held before the import.
+            for (file in listOfNotNull(candidate, rollback.takeUnless { rollbackRefused })) runCatching { Files.deleteIfExists(file.toPath()) }
         }
+        if (rollbackRefused) return SaveOpOutcome(false, LIVE_BATTERY_BLOCKED_MESSAGE)
         if (!committed) return SaveOpOutcome(false, UserFacingErrorMapper.invalidBatterySave())
 
         // Supersede any pending earlier share-export snapshot for this ROM so an older SRAM
@@ -2156,6 +2198,9 @@ open class SaveStateManager(
 
         internal const val MAX_PRE_IMPORT_BACKUPS = 3
         private val PRE_IMPORT_BACKUP_REGEX = Regex("""^battery\.pre-import-(\d{8}-\d{6})(?:-(\d+))?\.sav$""")
+        internal const val LIVE_BATTERY_BLOCKED_MESSAGE =
+            "The import failed and the game's previous save could not be put back. " +
+                "Saving is off until you close and reopen the game."
         internal const val SCHEMA_READ_ONLY_MESSAGE =
             "Saves were written by a newer version of DualDex; save modifications are disabled to protect your data."
         val globalSaveLock = Any()

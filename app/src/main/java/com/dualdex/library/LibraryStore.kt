@@ -221,9 +221,9 @@ object LibraryScanner {
                 found.mapNotNull { doc ->
                     val key = doc.uri.toString()
                     seen += key
-                    val verdict = cache.lookup(key, doc.length(), doc.lastModified())
-                        ?: runCatching { inspect(context, doc, profiles) }.getOrNull()?.also { cache.put(it) }
                     val name = doc.name ?: return@mapNotNull null
+                    val verdict = cache.lookup(key, doc.length(), doc.lastModified(), name)
+                        ?: runCatching { inspect(context, doc, name, profiles) }.getOrNull()?.also { cache.put(it) }
                     ScannedRomRecord(
                         title = name.substringBeforeLast('.'),
                         fileName = name,
@@ -262,11 +262,11 @@ object LibraryScanner {
                 val file = File(uri.path ?: uriStr)
                 val size = file.length()
                 val mtime = file.lastModified()
-                val verdict = cache.lookup(uriStr, size, mtime)
+                val verdict = cache.lookup(uriStr, size, mtime, file.name)
                     ?: runCatching {
                         val (header, sums) = headerAndChecksums(file.inputStream())
                         val compat = RomHackDetector.detectCompatibilityFromBytes(header, sums.sha256, profiles, file.name, size)
-                        ScanVerdict(uriStr, size, mtime, sums.sha256, compat.status, compat.detectedProfile?.name.orEmpty())
+                        ScanVerdict(uriStr, size, mtime, sums.sha256, compat.status, compat.detectedProfile?.name.orEmpty(), file.name)
                     }.getOrNull()?.also { cache.put(it) }
                 seen += uriStr
                 persistedRecords += ScannedRomRecord(
@@ -287,8 +287,8 @@ object LibraryScanner {
                 }
                 val size = doc.length()
                 val mtime = doc.lastModified()
-                val verdict = cache.lookup(uriStr, size, mtime)
-                    ?: runCatching { inspect(context, doc, profiles) }.getOrNull()?.also { cache.put(it) }
+                val verdict = cache.lookup(uriStr, size, mtime, name)
+                    ?: runCatching { inspect(context, doc, name, profiles) }.getOrNull()?.also { cache.put(it) }
                 seen += uriStr
                 persistedRecords += ScannedRomRecord(
                     title = name.substringBeforeLast('.'),
@@ -360,11 +360,11 @@ object LibraryScanner {
             seenKeys += uriString
             val size = file.length()
             val mtime = file.lastModified()
-            val verdict = cache.lookup(uriString, size, mtime)
+            val verdict = cache.lookup(uriString, size, mtime, file.name)
                 ?: runCatching {
                     val (header, sums) = headerAndChecksums(file.inputStream())
                     val compat = RomHackDetector.detectCompatibilityFromBytes(header, sums.sha256, profiles, file.name, size)
-                    ScanVerdict(uriString, size, mtime, sums.sha256, compat.status, compat.detectedProfile?.name.orEmpty())
+                    ScanVerdict(uriString, size, mtime, sums.sha256, compat.status, compat.detectedProfile?.name.orEmpty(), file.name)
                 }.getOrNull()?.also { cache.put(it) }
             ScannedRomRecord(
                 title = file.name.substringBeforeLast('.'),
@@ -406,13 +406,13 @@ object LibraryScanner {
         }
     }
 
-    private fun inspect(context: Context, doc: DocumentFile, profiles: List<RomHackProfile>): ScanVerdict? {
+    private fun inspect(context: Context, doc: DocumentFile, name: String, profiles: List<RomHackProfile>): ScanVerdict? {
         val (header, sums) = context.contentResolver.openInputStream(doc.uri)?.let(::headerAndChecksums) ?: return null
-        val compat = RomHackDetector.detectCompatibilityFromBytes(header, sums.sha256, profiles, doc.name.orEmpty(), doc.length())
+        val compat = RomHackDetector.detectCompatibilityFromBytes(header, sums.sha256, profiles, name, doc.length())
         // No detected profile (unsupported, or a base-game hack with no profile): no profile name, so
         // the library never labels or searches cover art by the "Unsupported ROM" placeholder.
         val profileName = compat.detectedProfile?.name.orEmpty()
-        return ScanVerdict(doc.uri.toString(), doc.length(), doc.lastModified(), sums.sha256, compat.status, profileName)
+        return ScanVerdict(doc.uri.toString(), doc.length(), doc.lastModified(), sums.sha256, compat.status, profileName, name)
     }
 
     /** Reads the 192-byte header and checksums the whole stream; [input] is always closed. */

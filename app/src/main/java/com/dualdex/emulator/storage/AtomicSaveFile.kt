@@ -77,6 +77,25 @@ object AtomicSaveFile {
     private fun createStagedFile(targetFile: File): File =
         File(targetFile.parentFile, "${targetFile.name}.${UUID.randomUUID()}.tmp").also { Files.createFile(it.toPath()) }
 
+    /**
+     * Copies [source] into the staged file [tmpFile], syncs it, and checks that exactly
+     * [expectedSize] bytes arrived, so only a complete copy is ever moved into place.
+     */
+    private fun copyToStaged(source: File, tmpFile: File, expectedSize: Long): Boolean {
+        val copied = source.inputStream().use { input ->
+            FileOutputStream(tmpFile).use { output ->
+                val count = input.copyTo(output)
+                output.flush()
+                val hook = syncHook
+                if (hook != null) hook(output) else output.fd.sync()
+                count
+            }
+        }
+        if (copied == expectedSize && tmpFile.length() == expectedSize) return true
+        Log.e(TAG, "Staged copy verification failed for ${tmpFile.name}: expected $expectedSize, copied $copied, got ${tmpFile.length()}")
+        return false
+    }
+
     /** Removes temp files of [targetFile] and its sidecars left by a process that died mid-write. */
     private fun deleteLeftoverTemps(targetFile: File) {
         val staged = Regex(Regex.escape(targetFile.name) + "(\\.bak\\.mtime|\\.no_autoload)?(\\.[0-9a-f-]{36})?\\.tmp")
@@ -350,23 +369,8 @@ object AtomicSaveFile {
         try {
             deleteLeftoverTemps(targetFile)
             tmpFile = createStagedFile(targetFile)
-            // 1. Copy staging to temp file with fsync
-            stagingFile.inputStream().use { input ->
-                FileOutputStream(tmpFile).use { output ->
-                    input.copyTo(output)
-                    output.flush()
-                    val hook = syncHook
-                    if (hook != null) {
-                        hook(output)
-                    } else {
-                        output.fd.sync()
-                    }
-                }
-            }
-
-            // 2. Verify temp file
-            if (tmpFile.length() != expectedSize) {
-                Log.e(TAG, "Temp staging copy verification failed for ${tmpFile.name}: expected $expectedSize, got ${tmpFile.length()}")
+            // 1-2. Copy staging to temp file with fsync, and verify it
+            if (!copyToStaged(stagingFile, tmpFile, expectedSize)) {
                 tmpFile.delete()
                 return false
             }
@@ -443,8 +447,12 @@ object AtomicSaveFile {
      * original modification timestamp so recovered backups never masquerade as fresher than
      * newer saves.
      *
-     * Writes a durable `<target>.no_autoload` exclusion sidecar BEFORE copying any `.bak` bytes
-     * into `targetFile`, and removes it ONLY after verifying both backup provenance (`.bak.mtime`)
+     * The backup is copied to a synced, size-checked temp file and then moved into place, so an
+     * interrupted restore never leaves a partial `targetFile`: a save cut off before its clock has
+     * the size of a valid save without one, and would pass for it.
+     *
+     * Writes a durable `<target>.no_autoload` exclusion sidecar BEFORE publishing any `.bak` bytes
+     * as `targetFile`, and removes it ONLY after verifying both backup provenance (`.bak.mtime`)
      * and the restored file's exact original timestamp. Any backup with unknown provenance (such
      * as pre-fix backups or failed rotation timestamps) or failed restore timestamp preservation
      * stays durably excluded from automatic boot loading across all callers and reopens, while
@@ -467,9 +475,13 @@ object AtomicSaveFile {
 
         beforeRestoreCopyHook?.invoke(targetFile)
 
+        var tmpFile: File? = null
         return try {
-            bakFile.copyTo(targetFile, overwrite = true)
-            if (!targetFile.exists() || targetFile.length() != expectedSize) {
+            tmpFile = createStagedFile(targetFile)
+            if (!copyToStaged(bakFile, tmpFile, expectedSize) ||
+                !moveFileAtomically(tmpFile, targetFile) || targetFile.length() != expectedSize
+            ) {
+                tmpFile.delete()
                 return RecoveryOutcome.UNAVAILABLE
             }
             val timestampPreserved = if (verifiedOriginalMtime != null) {
@@ -491,6 +503,7 @@ object AtomicSaveFile {
             }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to restore backup for ${targetFile.name}: ${e.message}")
+            tmpFile?.delete()
             RecoveryOutcome.UNAVAILABLE
         }
     }
@@ -512,9 +525,11 @@ object AtomicSaveFile {
     /**
      * [recoverInterruptedDetailed] for a file with several valid sizes: a target of any of
      * [validSizes] is kept, and only a `.bak` of one of them is restored. Empty means unknown.
+     * Nothing is read, restored or cleaned up through a symbolic link: that is [RecoveryOutcome.UNAVAILABLE].
      */
     fun recoverInterruptedDetailed(targetFile: File, validSizes: Set<Long>): RecoveryOutcome {
         val parent = targetFile.parentFile ?: return RecoveryOutcome.UNAVAILABLE
+        if (refusesLinks(targetFile)) return RecoveryOutcome.UNAVAILABLE
         val bakFile = File(parent, "${targetFile.name}.bak")
 
         if (validSizes.isNotEmpty()) {

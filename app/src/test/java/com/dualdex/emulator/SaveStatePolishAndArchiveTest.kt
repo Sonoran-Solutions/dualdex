@@ -404,12 +404,16 @@ class SaveStatePolishAndArchiveTest {
 
     // ---- Save archive through the save manager ----
 
-    /** A core whose `.sav` is SRAM followed by its clock, with the native host's size rules. */
+    /**
+     * A core whose `.sav` is SRAM followed by its clock. Loading mirrors `libretro_rtc_load_save_file()`:
+     * the same sizes are accepted, and the clock is zeroed before whatever footer there is is copied in.
+     */
     private class CartBridge(sramBytes: Int, private val rtcBytes: Int) : LibretroCoreBridge {
         var sram = ByteArray(sramBytes) { 0x11 }
         var clock = ByteArray(rtcBytes) { 0x22 }
         var resets = 0
         var refuseCandidate = false
+        var loads = 0
 
         override fun getSaveRamSize(): Long = sram.size.toLong()
         override fun getRtcSize(): Long = rtcBytes.toLong()
@@ -417,11 +421,9 @@ class SaveStatePolishAndArchiveTest {
         override fun loadSaveRam(savePath: String): Boolean {
             if (refuseCandidate && "__import_candidate" in savePath) return false
             val bytes = File(savePath).readBytes()
-            when (bytes.size) {
-                sram.size -> Unit
-                sram.size + rtcBytes -> clock = bytes.copyOfRange(sram.size, bytes.size)
-                else -> return false
-            }
+            if (bytes.size.toLong() !in BatterySaveFormat(sram.size.toLong(), rtcBytes.toLong()).acceptedBytes) return false
+            loads++
+            clock = bytes.copyOfRange(sram.size, bytes.size).copyOf(rtcBytes)
             sram = bytes.copyOf(sram.size)
             return true
         }
@@ -491,11 +493,29 @@ class SaveStatePolishAndArchiveTest {
     }
 
     @Test
-    fun saveWithoutClockImportsIntoAClockGameAndKeepsItsClock() {
+    fun saveWithoutClockImportsIntoAClockGameAndResetsItsClock() {
+        val noClock = ByteArray(48)
         val (saves, bridge) = clockGame()
         assertTrue(saves.importSaveArchive(rom, gbArchive(rtc = null)).success)
         assertArrayEquals(gbSram, bridge.sram)
-        assertArrayEquals(otherClock, bridge.clock)
+        assertArrayEquals("the replaced save's clock must not leak into the imported one", noClock, bridge.clock)
+        assertArrayEquals(gbSram, saves.battery().readBytes())
+        assertArrayEquals("previous save", otherSram + otherClock, File(saves.battery().path + ".bak").readBytes())
+
+        // The same after a reload, whatever clock the core had, and the next flush stores it.
+        bridge.clock = otherClock
+        assertTrue(saves.loadBatterySave(rom))
+        assertArrayEquals(gbSram, bridge.sram)
+        assertArrayEquals(noClock, bridge.clock)
+        assertTrue(saves.flushBatterySave(rom) is com.dualdex.emulator.storage.SaveWriteResult.Success)
+        assertArrayEquals(gbSram + noClock, saves.battery().readBytes())
+    }
+
+    @Test
+    fun aShortClockFooterIsPaddedLikeTheNativeCore() {
+        val (saves, bridge) = clockGame()
+        assertTrue(saves.importSaveArchive(rom, gbArchive(rtc = rtc.copyOf(44))).success)
+        assertArrayEquals(rtc.copyOf(44) + ByteArray(4), bridge.clock)
     }
 
     @Test
@@ -610,6 +630,122 @@ class SaveStatePolishAndArchiveTest {
         assertNotEquals("battery.rtc.tmp", during.single())
         assertTrue(during.single(), AtomicSaveFile.isInternalSidecarName(during.single()))
         assertEquals(listOf("battery.rtc"), dir.list()!!.toList())
+    }
+
+    /** Replaces the ROM's save folder with a link to a folder holding a usable save and a temp file. */
+    private fun linkRomFolderOutside(saves: SaveStateManager): File {
+        val outside = tmp.newFolder()
+        File(outside, "battery.sav").writeBytes(gbSram + rtc)
+        File(outside, "battery.sav.tmp").writeText("sentinel")
+        val folder = saves.battery().parentFile!!
+        assertTrue(folder.deleteRecursively())
+        Files.createSymbolicLink(folder.toPath(), outside.toPath())
+        return outside
+    }
+
+    @Test
+    fun recoveryInALinkedFolderTouchesNothing() {
+        val (saves, bridge) = clockGame()
+        val outside = linkRomFolderOutside(saves)
+        val sizes = BatterySaveFormat(32L * 1024, 48).acceptedBytes
+        fun assertOutsideUntouched(step: String) {
+            assertEquals(step, setOf("battery.sav", "battery.sav.tmp"), outside.list()!!.toSet())
+            assertEquals(step, "sentinel", File(outside, "battery.sav.tmp").readText())
+        }
+        for (validSizes in listOf(sizes, emptySet())) {
+            assertEquals(
+                AtomicSaveFile.RecoveryOutcome.UNAVAILABLE,
+                AtomicSaveFile.recoverInterruptedDetailed(saves.battery(), validSizes)
+            )
+            assertOutsideUntouched("recovery with $validSizes")
+        }
+        saves.getBatterySaveInfo(rom)
+        assertOutsideUntouched("save info")
+        val loads = bridge.loads
+        assertFalse(saves.loadBatterySave(rom))
+        assertOutsideUntouched("load")
+        assertEquals(loads, bridge.loads)
+        assertArrayEquals(otherSram, bridge.sram)
+    }
+
+    @Test
+    fun recoveryRefusesALinkedSaveOfAValidSize() {
+        val dir = tmp.newFolder()
+        val outside = tmp.newFile().apply { writeBytes(gbSram) }
+        val target = File(dir, "battery.sav")
+        Files.createSymbolicLink(target.toPath(), outside.toPath())
+        File(dir, "battery.sav.bak").writeBytes(otherSram)
+        assertFalse(AtomicSaveFile.recoverInterrupted(target, 32L * 1024))
+        assertFalse(AtomicSaveFile.recoverInterrupted(target))
+        assertArrayEquals(gbSram, outside.readBytes())
+        assertTrue(Files.isSymbolicLink(target.toPath()))
+    }
+
+    @Test
+    fun loadingRefusesALinkedSaveFile() {
+        val (saves, bridge) = clockGame()
+        val outside = tmp.newFile().apply { writeBytes(gbSram + rtc) }
+        val link = saves.battery().toPath()
+        Files.delete(link)
+        Files.createSymbolicLink(link, outside.toPath())
+        assertFalse(saves.loadBatterySave(rom))
+        assertEquals(0, bridge.loads)
+        assertArrayEquals(otherSram, bridge.sram)
+        assertArrayEquals(gbSram + rtc, outside.readBytes())
+    }
+
+    @Test
+    fun loadingRefusesALinkedStagingFolderOrFile() {
+        for (linkFolder in listOf(true, false)) {
+            val (saves, bridge) = clockGame()
+            val outside = tmp.newFolder()
+            val victim = File(outside, "victim").apply { writeText("outside") }
+            val staged = saves.getStagingFile(rom, SaveStateFiles.BATTERY)
+            if (linkFolder) {
+                assertTrue(staged.parentFile!!.deleteRecursively())
+                Files.createSymbolicLink(staged.parentFile!!.toPath(), outside.toPath())
+            } else {
+                Files.deleteIfExists(staged.toPath())
+                Files.createSymbolicLink(staged.toPath(), victim.toPath())
+            }
+            assertFalse(saves.loadBatterySave(rom))
+            assertEquals(0, bridge.loads)
+            assertEquals(listOf("victim"), outside.list()!!.toList())
+            assertEquals("outside", victim.readText())
+            assertArrayEquals(otherSram + otherClock, saves.battery().readBytes())
+        }
+    }
+
+    @Test
+    fun anInterruptedBackupRestoreNeverLeavesASaveWithoutItsClock() {
+        val dir = tmp.newFolder()
+        val sizes = BatterySaveFormat(32L * 1024, 48).acceptedBytes
+        val full = gbSram + rtc
+        val torn = ByteArray(100)
+        val target = File(dir, "battery.sav").apply { writeBytes(torn) }
+        File(dir, "battery.sav.bak").writeBytes(full)
+
+        // The copy stops after the SRAM, which alone has the size of a valid save.
+        var interruptions = 0
+        AtomicSaveFile.syncHook = { stream ->
+            if (stream.channel.size() == full.size.toLong()) {
+                interruptions++
+                assertArrayEquals("the save is not written in place", torn, target.readBytes())
+                stream.channel.truncate(gbSram.size.toLong())
+            }
+        }
+        assertFalse(AtomicSaveFile.recoverInterrupted(target, sizes))
+        assertEquals("the backup is copied to a synced temp file", 1, interruptions)
+        assertArrayEquals("a partial copy is never published", torn, target.readBytes())
+        assertArrayEquals(full, File(dir, "battery.sav.bak").readBytes())
+        assertFalse(dir.list()!!.any { it.endsWith(".tmp") })
+
+        AtomicSaveFile.syncHook = null
+        assertTrue(AtomicSaveFile.recoverInterrupted(target, sizes))
+        assertEquals(32_816L, target.length())
+        assertArrayEquals(full, target.readBytes())
+        assertArrayEquals(full, File(dir, "battery.sav.bak").readBytes())
+        assertFalse(dir.list()!!.any { it.endsWith(".tmp") })
     }
 
     @Test

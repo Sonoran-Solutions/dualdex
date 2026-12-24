@@ -419,7 +419,9 @@ open class RomSessionManager(
                             return@executeExclusive false
                         }
                         val oldIdentity = saveStateManager.activeIdentity
-                        if (oldIdentity != null && oldIdentity.isValid) {
+                        if (oldIdentity != null && oldIdentity.isValid &&
+                            !saveStateManager.mustDiscardLiveBattery(oldIdentity)
+                        ) {
                             val flushResult = saveStateManager.flushBatterySave(oldIdentity)
                             if (flushResult !is com.dualdex.emulator.storage.SaveWriteResult.Success) {
                                 Log.e(TAG, "Failed to flush SRAM for previous game ${oldIdentity.displayName}. Aborting ROM switch!")

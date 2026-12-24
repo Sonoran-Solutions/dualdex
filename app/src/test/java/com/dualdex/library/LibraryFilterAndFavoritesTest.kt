@@ -238,6 +238,35 @@ class LibraryFilterAndFavoritesTest {
         )
     }
 
+    @Test
+    fun renamingARomAtTheSameUriIsNotServedFromTheCache() {
+        val dir = tmp.newFolder()
+        val cacheFile = File(tmp.root, "rename-cache.json")
+        // Like a SAF document whose ID, size and modification time all survive a rename.
+        fun scan(): String {
+            val cache = RomScanCache(cacheFile, profiles)
+            val records = LibraryScanner.scanPrivateRomDirectory(dir, cache, profiles) { "content://roms/document/7" }
+            cache.retainAndSave(setOf("content://roms/document/7"))
+            return records.single().profileName
+        }
+        val gba = File(dir, "HNS.gba").apply { writeBytes(ByteArray(512)); setLastModified(1_700_000_000_000L) }
+        assertEquals("Pokemon Heart & Soul", scan())
+
+        val gbc = File(dir, "HNS.gbc")
+        assertTrue(gba.renameTo(gbc))
+        assertEquals(1_700_000_000_000L, gbc.lastModified())
+        assertEquals("a Game Boy Color ROM must not keep the GBA profile", "", scan())
+        assertTrue(gbc.renameTo(File(dir, "Other.gba")))
+        assertEquals("a name that matches nothing must not keep the old result", "", scan())
+        assertTrue(File(dir, "Other.gba").renameTo(gba))
+        assertEquals("Pokemon Heart & Soul", scan())
+
+        val cached = RomScanCache(cacheFile, profiles)
+        val key = "content://roms/document/7"
+        assertEquals("the new name is cached", "HNS.gba", cached.lookup(key, 512, 1_700_000_000_000L, "hns.GBA")?.fileName)
+        assertEquals(null, cached.lookup(key, 512, 1_700_000_000_000L, "HNS.gbc"))
+    }
+
     private val sums = RomInfo.checksums("abc".toByteArray().inputStream())
 
     @Test

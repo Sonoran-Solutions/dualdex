@@ -4,12 +4,23 @@
 // anything the engine would silently assume is reported in `assumptions`.
 
 import { calculate, Pokemon, Move, Field } from '@smogon/calc';
-import { getFinalSpeed, checkAirLock, checkItem, checkEmbody } from '@smogon/calc/dist/mechanics/util';
+import { getFinalSpeed, checkAirLock, checkItem, checkEmbody, checkTeraformZero, isGrounded } from '@smogon/calc/dist/mechanics/util';
+import { getBerryResistType } from '@smogon/calc/dist/items';
+import { Pokemon as EnginePokemon } from '@smogon/calc/dist/pokemon';
 
 export const STATS6 = ['hp', 'atk', 'def', 'spa', 'spd', 'spe'];
 const BOOST_KEYS = ['atk', 'def', 'spa', 'spd', 'spe'];
 const STATUSES = ['', 'brn', 'par', 'psn', 'tox', 'slp', 'frz'];
 const ROLLS = 16;
+
+// The games floor both HP values when a Pokemon Dynamaxes. 0.11.0 floors maxHP but
+// rounds curHP up, so a full-HP Pokemon with an odd product exceeded its own maximum
+// and lost Multiscale. Corrected on the base class, which is what the engine clones into;
+// the public Pokemon only inherits from it.
+EnginePokemon.prototype.curHP = function curHP(original) {
+  if (original || !this.isDynamaxed || this.species.baseStats.hp === 1) return this.originalCurHP;
+  return Math.floor((this.originalCurHP * (150 + 5 * this.dynamaxLevel)) / 100);
+};
 
 export const hasOwn = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
 export const toID = (text) => ('' + text).toLowerCase().replace(/[^a-z0-9]+/g, '');
@@ -76,6 +87,9 @@ export function parseEvIvSpread(where, raw) {
   return { evs, ivs: parseStatTable(where + '.ivs', raw.ivs, 0, 31, 31), level: optionalInt(where, raw, 'level', 1, 100, 50) };
 }
 
+// The engine applies these only when `abilityOn` is true.
+const OFF_UNLESS_STATED = ['Flash Fire', 'Intimidate', 'Minus', 'Plus', 'Slow Start', 'Stakeout', 'Teraform Zero', 'Unburden'];
+
 const POKEMON_KEYS = ['species', 'megaForm', 'nature', 'ability', 'abilityOn', 'item', 'boosts', 'status', 'curHP', 'gender'];
 
 /**
@@ -93,6 +107,7 @@ export function buildPokemon(rules, where, raw, assumptions) {
   if (/-(Mega|Primal)\b/.test(base.name)) {
     fail(where + '.species must be the base species; select ' + base.name + ' through ' + where + '.megaForm');
   }
+  if (/-Gmax$/.test(base.name) && gens.num !== 8) fail(where + '.species ' + base.name + ': Gigantamax exists only in Gen 8');
   let item = raw.item === undefined || raw.item === null || raw.item === ''
     ? undefined : lookup(gens.items, where + '.item', raw.item).name;
 
@@ -113,6 +128,10 @@ export function buildPokemon(rules, where, raw, assumptions) {
   } else {
     ability = base.abilities && base.abilities[0];
     assumptions.push(where + '.ability not given; using ' + (ability || 'none'));
+  }
+
+  if (raw.abilityOn === undefined && OFF_UNLESS_STATED.includes(ability)) {
+    assumptions.push(where + '.abilityOn not given; ' + ability + ' is treated as not active');
   }
 
   let nature = 'Serious';
@@ -145,6 +164,8 @@ export function buildPokemon(rules, where, raw, assumptions) {
   // The constructor reads curHP 0 as "full", so validate against the real maximum here.
   // For a Dynamaxed Pokemon this is the pre-Dynamax HP; the engine scales it.
   pokemon.originalCurHP = optionalInt(where, raw, 'curHP', 1, pokemon.rawStats.hp, pokemon.rawStats.hp);
+  // Disguise / Ice Face only: an explicit `abilityOn: false` means already broken.
+  pokemon.isFormBroken = raw.abilityOn === false;
   return pokemon;
 }
 
@@ -164,11 +185,53 @@ export function parseTera(gens, where, raw) {
 }
 
 /** Move.hits is ignored by @smogon/calc for single-hit moves, so an out-of-range count must be refused here. */
-export function parseHits(raw, data) {
+function parseHits(raw, data) {
   if (raw.hits === undefined) return undefined;
   const range = Array.isArray(data.multihit) ? data.multihit : [data.multihit || 1, data.multihit || 1];
   const min = data.multiaccuracy ? 1 : range[0];
   return intInRange('move.hits', raw.hits, min, range[1]);
+}
+
+export const MOVE_KEYS = ['name', 'isCrit', 'hits', 'hitsSingleTarget', 'isPowerDoubled'];
+
+// Power doubles on an event of the same turn that neither Speed nor Trick Room decides.
+const DOUBLED_BY_EVENT = {
+  Assurance: 'the target already lost HP this turn',
+  Avalanche: 'the target already damaged the user this turn',
+  Revenge: 'the target already damaged the user this turn',
+};
+
+/** Shared Move options. `isTransformed`: the move is used as a Z-Move or Max Move. */
+export function parseMoveOptions(raw, data, attacker, gameType, isTransformed, dataOverrides, assumptions) {
+  const overrides = Object.assign({}, dataOverrides);
+  const hitsSingleTarget = optionalBool('move', raw, 'hitsSingleTarget');
+  let hits;
+  if (data.name === 'Dragon Darts' && !isTransformed) {
+    // Two darts: one for each opponent in Doubles, both for a lone or redirecting target.
+    const split = gameType !== 'Singles' && !hitsSingleTarget;
+    hits = optionalInt('move', raw, 'hits', 1, 2, split ? 1 : 2);
+    if (split && raw.hits === undefined) assumptions.push('Dragon Darts strikes each of the two opponents once; set move.hitsSingleTarget when it strikes this target twice');
+    overrides.multihit = hits;
+  } else {
+    hits = parseHits(raw, data);
+  }
+  // A spread move with one remaining target is not reduced to 0.75x.
+  if (hitsSingleTarget) {
+    if (['Expanding Force', 'Tera Starstorm'].includes(data.name)) fail('move.hitsSingleTarget is not supported for ' + data.name);
+    overrides.target = 'normal';
+  }
+  const isPowerDoubled = optionalBool('move', raw, 'isPowerDoubled');
+  const event = !isTransformed && hasOwn(DOUBLED_BY_EVENT, data.name) ? DOUBLED_BY_EVENT[data.name] : undefined;
+  if (isPowerDoubled) {
+    if (!event) fail('move.isPowerDoubled is only for ' + Object.keys(DOUBLED_BY_EVENT).join(', '));
+    if (attacker.hasAbility('Parental Bond')) fail('move.isPowerDoubled with Parental Bond is not modelled');
+    overrides.basePower = 2 * (overrides.basePower || data.basePower);
+  } else if (event && raw.isPowerDoubled === undefined) {
+    assumptions.push(data.name + ' at normal power; set move.isPowerDoubled if ' + event);
+  }
+  const options = { isCrit: optionalBool('move', raw, 'isCrit'), hits };
+  if (Object.keys(overrides).length) options.overrides = overrides;
+  return options;
 }
 
 const DOUBLES_ONLY_SIDE = ['isHelpingHand', 'isFriendGuard', 'isBattery', 'isPowerSpot', 'isSteelySpirit'];
@@ -176,7 +239,7 @@ const SIDE_FLAGS = ['isReflect', 'isLightScreen', 'isProtected', 'isTailwind', '
 const FIELD_FLAGS = ['isMagicRoom', 'isWonderRoom', 'isGravity', 'isAuraBreak', 'isFairyAura', 'isDarkAura'];
 export const RUIN_FLAGS = ['isBeadsOfRuin', 'isSwordOfRuin', 'isTabletsOfRuin', 'isVesselOfRuin'];
 
-/** rules: { gameType (default), weathers, terrains, fieldFlags, sideFlags } */
+/** rules: { gameType (default), weathers, terrains, fieldFlags, sideFlags, trickRoomWraps } */
 export function buildField(rules, raw) {
   const input = raw === undefined ? {} : raw;
   const fieldFlags = FIELD_FLAGS.concat(rules.fieldFlags);
@@ -200,7 +263,7 @@ export function buildField(rules, raw) {
     }
     options[name] = out;
   }
-  return { field: new Field(options), isTrickRoom: optionalBool('field', input, 'isTrickRoom') };
+  return { field: new Field(options), isTrickRoom: optionalBool('field', input, 'isTrickRoom'), trickRoomWraps: rules.trickRoomWraps };
 }
 
 // ---------------------------------------------------------------------------
@@ -226,42 +289,126 @@ function speedDropStages(move, attacker, defender) {
   return -stages;
 }
 
-/** Trick Room action value: 10000 - speed, truncated to 13 bits, so 1809+ Speed wraps around to "fastest". */
-export const trickRoomValue = (speed) => (10000 - speed) & 0x1fff;
+/**
+ * Main-series Trick Room action value: 10000 - speed, truncated to 13 bits, so 1809+
+ * Speed wraps around to "fastest". Pokemon Champions removed the wrap-around.
+ */
+const trickRoomValue = (speed, wraps) => (wraps ? (10000 - speed) & 0x1fff : 10000 - speed);
 
-function firstMover(attacker, defender, isTrickRoom) {
-  const a = isTrickRoom ? trickRoomValue(attacker) : attacker;
-  const d = isTrickRoom ? trickRoomValue(defender) : defender;
+function firstBySpeed(attacker, defender, battle) {
+  const value = (speed) => (battle.isTrickRoom ? trickRoomValue(speed, battle.trickRoomWraps) : speed);
+  const a = value(attacker);
+  const d = value(defender);
   return a === d ? 'tie' : a > d ? 'attacker' : 'defender';
 }
 
-function speedReport(gens, attacker, defender, move, battle, dealtDamage) {
+function battleSpeed(gens, pokemon, field, side) {
+  const p = pokemon.clone();
+  // Dynamax switches the Choice Scarf off; the item itself stays held.
+  if (p.isDynamaxed && p.hasItem('Choice Scarf')) p.item = undefined;
+  return getFinalSpeed(gens, p, field, side);
+}
+
+const movesLastInBracket = (pokemon, move) => pokemon.hasAbility('Stall') || pokemon.hasItem('Lagging Tail', 'Full Incense')
+  || (!!move && pokemon.hasAbility('Mycelium Might') && move.category === 'Status');
+
+// Everything below zero, which 0.11.0 leaves out of its move data. Same in Gen 6-9 but for Teleport.
+const NEGATIVE_PRIORITY = {
+  'Trick Room': -7, 'Circle Throw': -6, 'Dragon Tail': -6, Roar: -6, Whirlwind: -6, Counter: -5, 'Mirror Coat': -5, Avalanche: -4, Revenge: -4,
+  'Beak Blast': -3, 'Focus Punch': -3, 'Shell Trap': -3, 'Vital Throw': -1,
+};
+const HEALING_STATUS_MOVES = [
+  'Floral Healing', 'Heal Order', 'Heal Pulse', 'Healing Wish', 'Jungle Healing', 'Life Dew', 'Lunar Blessing', 'Lunar Dance', 'Milk Drink', 'Moonlight',
+  'Morning Sun', 'Purify', 'Recover', 'Rest', 'Revival Blessing', 'Roost', 'Shore Up', 'Slack Off', 'Soft-Boiled', 'Strength Sap', 'Swallow', 'Synthesis', 'Wish',
+];
+
+/** The priority bracket the move is really used in. `attacker` has its effective ability and item. */
+function effectivePriority(gens, attacker, move, field) {
+  let priority = hasOwn(NEGATIVE_PRIORITY, move.name) ? NEGATIVE_PRIORITY[move.name] : move.priority;
+  if (move.named('Teleport') && gens.num >= 8) priority = -6;
+  if (move.named('Grassy Glide') && field.hasTerrain('Grassy') && isGrounded(attacker, field)) priority += 1;
+  if (attacker.hasAbility('Prankster') && move.category === 'Status') priority += 1;
+  if (attacker.hasAbility('Triage') && (move.drain || HEALING_STATUS_MOVES.includes(move.name))) priority += 3;
+  if (attacker.hasAbility('Gale Wings') && (gens.num === 6 || attacker.curHP() === attacker.maxHP())) {
+    if (move.named('Tera Blast') && attacker.teraType === 'Flying') fail('The priority of a Flying Tera Blast with Gale Wings is not modelled');
+    if (move.hasType('Flying')) priority += 1;
+  }
+  return priority;
+}
+
+/** Speeds and turn order, from the Pokemon with their effective abilities. */
+function resolveOrder(gens, attacker, defender, move, battle, assumptions) {
   const field = battle.field.clone();
   const a = attacker.clone();
   const d = defender.clone();
   for (const p of [a, d]) {
     checkAirLock(p, field);
+    checkTeraformZero(p, field);
     checkItem(p, field.isMagicRoom);
     checkEmbody(p, gens);
   }
-  const attackerSpeed = getFinalSpeed(gens, a, field, field.attackerSide);
-  const defenderSpeed = getFinalSpeed(gens, d, field, field.defenderSide);
+  const speeds = [battleSpeed(gens, a, field, field.attackerSide), battleSpeed(gens, d, field, field.defenderSide)];
+  let first = firstBySpeed(speeds[0], speeds[1], battle);
+  const late = [movesLastInBracket(a, move), movesLastInBracket(d)];
+  if (late[0] && late[1]) {
+    first = 'unknown';
+    assumptions.push('Both Pokemon always move last in their priority bracket; their order is not modelled');
+  } else if (late[0] || late[1]) {
+    first = late[0] ? 'defender' : 'attacker';
+  }
+  for (const [where, p] of [['attacker', a], ['defender', d]]) {
+    if (p.hasItem('Quick Claw', 'Custap Berry') || p.hasAbility('Quick Draw')) {
+      assumptions.push(where + ': ' + (p.hasAbility('Quick Draw') ? p.ability : p.item) + ' is treated as not activated');
+    }
+  }
   const report = {
-    attacker: attackerSpeed,
-    defender: defenderSpeed,
+    attacker: speeds[0],
+    defender: speeds[1],
     isTrickRoom: battle.isTrickRoom,
     // Within one priority bracket; the move's own bracket is `movePriority`.
-    first: firstMover(attackerSpeed, defenderSpeed, battle.isTrickRoom),
-    movePriority: move.priority,
+    first,
+    movePriority: effectivePriority(gens, a, move, field),
   };
-  const stages = dealtDamage ? speedDropStages(move, a, d) : 0;
-  if (stages !== 0) {
+  /** Speeds after a hit that lowers the target's Speed. */
+  const afterHit = () => {
+    const stages = speedDropStages(move, a, d);
+    if (stages === 0) return;
     d.boosts.spe = Math.max(-6, Math.min(6, d.boosts.spe + stages));
-    const after = getFinalSpeed(gens, d, field, field.defenderSide);
-    report.defenderAfterMove = after;
-    report.firstAfterMove = firstMover(attackerSpeed, after, battle.isTrickRoom);
+    report.defenderAfterMove = battleSpeed(gens, d, field, field.defenderSide);
+    report.firstAfterMove = late[0] || late[1] ? first : firstBySpeed(speeds[0], report.defenderAfterMove, battle);
+  };
+  return { report, afterHit };
+}
+
+/**
+ * The Speeds to show the engine. It derives "who moves first" from Speed alone, so
+ * for order-dependent power it gets a pair that encodes the resolved order.
+ */
+function engineSpeeds(attacker, defender, move, battle, report, assumptions) {
+  const real = [report.attacker, report.defender];
+  const isOrderMove = move.named('Bolt Beak', 'Fishious Rend', 'Payback');
+  const isAnalytic = attacker.hasAbility('Analytic') && move.category !== 'Status';
+  if (!isOrderMove && !isAnalytic) return real;
+  const what = isOrderMove ? move.name : 'Analytic';
+  let isFirst;
+  if (battle.field.defenderSide.isSwitching === 'in') {
+    // A target that just switched in counts as "yet to move" for the moves, but as done for Analytic.
+    if (isOrderMove && isAnalytic) fail(move.name + ' with Analytic against a target switching in is not modelled');
+    isFirst = isOrderMove;
+  } else if (report.movePriority !== 0) {
+    isFirst = report.movePriority > 0;
+  } else if (report.first === 'attacker' || report.first === 'defender') {
+    isFirst = report.first === 'attacker';
+  } else {
+    fail(what + ' depends on the turn order, which is ' + (report.first === 'tie' ? 'a Speed tie' : 'not known') + ' here');
   }
-  return report;
+  assumptions.push(what + ': the target is assumed to use a priority 0 move' + (battle.field.gameType === 'Singles' ? '' : '; other Pokemon on the field are ignored'));
+  if (move.named('Gyro Ball', 'Electro Ball')) {
+    // Power needs the real Speeds, so they must already imply the right order.
+    if ((real[0] > real[1]) !== isFirst) fail('Analytic with ' + move.name + ' in this turn order is not modelled');
+    return real;
+  }
+  return isFirst ? [2, 1] : [1, 2];
 }
 
 // ---------------------------------------------------------------------------
@@ -301,6 +448,97 @@ function describe(pokemon) {
 }
 
 /**
+ * calculate() works on clones, and a clone forgets anything that is not a constructor
+ * option. `patch` is applied again to every clone.
+ */
+function pin(object, patch) {
+  patch(object);
+  const clone = object.clone;
+  object.clone = function pinnedClone() {
+    return pin(clone.call(this), patch);
+  };
+  return object;
+}
+
+const pinSpeed = (pokemon, speed) => pin(pokemon, (p) => {
+  Object.defineProperty(p.stats, 'spe', { configurable: true, enumerable: true, get: () => speed, set: () => {} });
+});
+
+// Disguise and Ice Face are deliberately not listed: an intact form is treated as bypassed by
+// Neutralizing Gas, and the response says so. (Pokemon Showdown and @smogon/calc both class the
+// two as unsuppressable; add them here to follow that reading instead.)
+const NOT_SUPPRESSED_BY_GAS = [
+  'As One (Glastrier)', 'As One (Spectrier)', 'Battle Bond', 'Comatose', 'Gulp Missile', 'Multitype', 'Neutralizing Gas', 'Power Construct',
+  'RKS System', 'Schooling', 'Shields Down', 'Stance Change', 'Tera Shift', 'Zen Mode', 'Zero to Hero',
+];
+
+/** True when `other`'s Neutralizing Gas switches off `pokemon`'s ability. */
+export function isSuppressed(pokemon, other, field) {
+  return other.hasAbility('Neutralizing Gas') && !!pokemon.ability && !NOT_SUPPRESSED_BY_GAS.includes(pokemon.ability)
+    && !(pokemon.hasItem('Ability Shield') && !field.isMagicRoom);
+}
+
+/** A copy whose ability is already gone when Neutralizing Gas suppresses it, so that entry and Speed effects never happen. */
+function withEffectiveAbility(pokemon, other, field) {
+  const copy = pokemon.clone();
+  return isSuppressed(pokemon, other, field) ? pin(copy, (p) => { p.ability = ''; p.boostedStat = undefined; }) : copy;
+}
+
+const half = (hp) => Math.max(1, Math.floor(hp / 2));
+// Damage that ignores power, stats and rolls, but not immunity. HP is the pre-Dynamax value, as in the games.
+const FIXED_DAMAGE = {
+  'Dragon Rage': () => 40,
+  Endeavor: (attacker, hp) => Math.max(0, hp - attacker.curHP()),
+  'Final Gambit': (attacker) => attacker.curHP(),
+  "Nature's Madness": (attacker, hp) => half(hp),
+  'Night Shade': (attacker) => attacker.level,
+  Ruination: (attacker, hp) => half(hp),
+  'Seismic Toss': (attacker) => attacker.level,
+  'Sonic Boom': () => 20,
+  'Super Fang': (attacker, hp) => half(hp),
+};
+const DEPENDS_ON_TARGET_HP = ['Endeavor', "Nature's Madness", 'Ruination', 'Super Fang'];
+const NO_PARENTAL_BOND = ['Endeavor', 'Final Gambit'];
+
+/** One strike per engine strike; Parental Bond's second one sees the HP the first one left. */
+function fixedStrikes(name, attacker, defender, count) {
+  const out = [];
+  let hp = defender.curHP(true);
+  for (let i = 0; i < (NO_PARENTAL_BOND.includes(name) ? 1 : count); i++) {
+    const damage = FIXED_DAMAGE[name](attacker, hp);
+    out.push(new Array(ROLLS).fill(damage));
+    hp = Math.max(1, hp - damage);
+  }
+  return out;
+}
+
+// Protect and Max Guard do not stop these at all.
+const IGNORES_PROTECTION = ['Doom Desire', 'Feint', 'Future Sight', 'G-Max One Blow', 'G-Max Rapid Flow'];
+const EXPLOSIONS = ['Explosion', 'Mind Blown', 'Misty Explosion', 'Self-Destruct'];
+const INTACT_FORMS = { Mimikyu: 'Disguise', 'Mimikyu-Totem': 'Disguise', Eiscue: 'Ice Face' };
+
+/** The intact Disguise / Ice Face that takes the first strike of this hit, or undefined. */
+function intactForm(spec, result, damageByHit) {
+  const { defender, assumptions } = spec;
+  const ability = hasOwn(INTACT_FORMS, defender.name) ? INTACT_FORMS[defender.name] : undefined;
+  if (!ability || defender.ability !== ability || defender.isFormBroken) return undefined;
+  if (ability === 'Ice Face' && result.move.category !== 'Physical') return undefined;
+  // The engine blanks the ability on its own copy when the attacker, the move or Neutralizing Gas bypasses it.
+  if (result.defender.ability !== ability) {
+    assumptions.push('defender: ' + ability + ' is bypassed' + (spec.attacker.hasAbility('Neutralizing Gas') ? ' by Neutralizing Gas' : ''));
+    return undefined;
+  }
+  const berry = defender.item;
+  if (damageByHit.length > 1 && berry && (getBerryResistType(berry) === result.move.type || ['Kee Berry', 'Maranga Berry', 'Luminous Moss'].includes(berry))) {
+    fail(berry + ' behind an intact ' + ability + ' is not modelled for a multi-strike move');
+  }
+  assumptions.push('defender: the intact ' + ability + ' takes the first strike; use the broken form or abilityOn false afterwards');
+  return ability;
+}
+
+const sumOf = (damageByHit, pick) => damageByHit.reduce((sum, rolls) => sum + pick.apply(null, rolls), 0);
+
+/**
  * Runs the engine. `spec` holds the Pokemon as requested; `spec.engine`, when
  * given, holds the substituted objects the engine must see instead (see
  * champions_entry.js) and `spec.relabel(rawDesc)` restores the real names.
@@ -311,18 +549,73 @@ export function runCalculation(spec) {
   if ([attacker, defender].some((p) => p.ability === 'Rivalry') && !spec.gendersGiven) {
     fail('Rivalry needs attacker.gender and defender.gender');
   }
-  const result = calculate(gens, engine.attacker, engine.defender, engine.move, engine.field);
+  for (const [where, pokemon, other] of [['attacker', attacker, defender], ['defender', defender, attacker]]) {
+    if (isSuppressed(pokemon, other, battle.field)) {
+      assumptions.push(where + ': ' + pokemon.ability + ' is suppressed by Neutralizing Gas; give anything it did earlier as boosts');
+    }
+  }
+  const effective = (pokemon, other) => withEffectiveAbility(pokemon, other, battle.field);
+
+  const order = resolveOrder(gens, effective(attacker, defender), effective(defender, attacker), move, battle, assumptions);
+  const engineAttacker = effective(engine.attacker, engine.defender);
+  const engineDefender = effective(engine.defender, engine.attacker);
+  const speeds = engineSpeeds(engineAttacker, engineDefender, engine.move, battle, order.report, assumptions);
+  // The Gen 6 code divides by Speed.
+  pinSpeed(engineAttacker, Math.max(1, speeds[0]));
+  pinSpeed(engineDefender, Math.max(1, speeds[1]));
+
+  const field = engine.field.clone();
+  const ignoresProtection = IGNORES_PROTECTION.includes(move.name);
+  // The only protection a Dynamaxed Pokemon has is Max Guard, which also stops Max Moves.
+  const isMaxGuarded = field.defenderSide.isProtected && defender.isDynamaxed && !ignoresProtection;
+  if (ignoresProtection) field.defenderSide.isProtected = false;
+
+  const run = (patch) => calculate(gens, engineAttacker, engineDefender,
+    pin(engine.move.clone(), (m) => Object.assign(m, { priority: order.report.movePriority }, patch)), field);
+  const isFixed = hasOwn(FIXED_DAMAGE, move.name);
+  // A fixed-damage move runs as an ordinary one under a neutral name, only to learn whether and how often it connects.
+  const result = run(isFixed ? { name: 'Fixed Damage', bp: 60 } : {});
   if (spec.verify) spec.verify(result);
-  const damageByHit = strikes(result.damage);
-  const minDamage = damageByHit.reduce((sum, rolls) => sum + Math.min.apply(null, rolls), 0);
-  const maxDamage = damageByHit.reduce((sum, rolls) => sum + Math.max.apply(null, rolls), 0);
+  let damageByHit = strikes(result.damage);
+  if (isMaxGuarded) {
+    damageByHit = strikes(0);
+    if (move.category !== 'Status') assumptions.push('defender: Max Guard blocks ' + move.name);
+  } else if (EXPLOSIONS.includes(move.name) && [result.attacker, result.defender].some((p) => p.hasAbility('Damp'))) {
+    damageByHit = strikes(0);
+    assumptions.push('Damp prevents ' + move.name);
+  }
+  // Whether the move connects; an intact Disguise below still lets secondary effects through.
+  const connects = sumOf(damageByHit, Math.max) > 0;
+  if (!connects && !isMaxGuarded && move.category !== 'Status' && !move.bp && sumOf(strikes(run({ bp: 60 }).damage), Math.max) > 0) {
+    fail('The damage of ' + move.name + ' is not modelled');
+  }
+  if (connects && isFixed) {
+    damageByHit = fixedStrikes(move.name, attacker, defender, damageByHit.length);
+    if (sumOf(damageByHit, Math.max) === 0) assumptions.push(move.name + ' fails: the user does not have less HP than the target');
+  }
+  const blockedBy = connects ? intactForm(spec, result, damageByHit) : undefined;
+  if (blockedBy) damageByHit[0] = strikes(0)[0];
+  if (isFixed) {
+    const { attackerName, defenderName, HPEVs, defenderTera, isDefenderDynamaxed } = result.rawDesc;
+    result.rawDesc = { attackerName, moveName: move.name, defenderName, HPEVs, defenderTera, isDefenderDynamaxed };
+  }
+  result.damage = damageByHit.length === 1 ? damageByHit[0] : damageByHit;
+
+  const minDamage = sumOf(damageByHit, Math.min);
+  const maxDamage = sumOf(damageByHit, Math.max);
   if (spec.relabel) spec.relabel(result.rawDesc);
   let desc = '';
   let koChance = '';
   if (maxDamage > 0) {
     desc = result.desc();
     koChance = result.kochance(false).text;
+    // The engine assumes that every use repeats this damage; these do not.
+    if (blockedBy || DEPENDS_ON_TARGET_HP.includes(move.name)) {
+      desc = desc.split(' -- ')[0];
+      koChance = '';
+    }
   }
+  if (connects) order.afterHit();
   const maxHP = defender.maxHP();
   return {
     damage: damageByHit.length === 1 ? damageByHit[0] : null,
@@ -331,14 +624,14 @@ export function runCalculation(spec) {
     minDamage,
     maxDamage,
     percentOfMaxHP: [percent(minDamage, maxHP), percent(maxDamage, maxHP)],
-    movePower: result.move.bp,
-    moveName: result.move.name,
+    movePower: isFixed ? 0 : result.move.bp,
+    moveName: isFixed ? move.name : result.move.name,
     moveType: result.move.type,
     moveCategory: result.move.category,
     isSpread: battle.field.gameType !== 'Singles' && ['allAdjacent', 'allAdjacentFoes'].includes(result.move.target),
     attacker: describe(attacker),
     defender: describe(defender),
-    speed: speedReport(gens, attacker, defender, move, battle, maxDamage > 0),
+    speed: order.report,
     koChance,
     desc,
     assumptions,

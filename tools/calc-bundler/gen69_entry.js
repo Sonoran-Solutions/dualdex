@@ -21,8 +21,8 @@
 
 import { Generations } from '@smogon/calc';
 import {
-  RUIN_FLAGS, buildField, buildMove, buildPokemon, checkKeys, fail, hasOwn, jsonBoundary, lookup, optionalBool, optionalInt,
-  parseBoostedStat, parseEvIvSpread, parseHits, parseTera, runCalculation,
+  MOVE_KEYS, RUIN_FLAGS, buildField, buildMove, buildPokemon, checkKeys, fail, hasOwn, jsonBoundary, lookup, optionalBool, optionalInt,
+  parseBoostedStat, parseEvIvSpread, parseMoveOptions, parseTera, runCalculation,
 } from './modern-common.js';
 
 const RULESETS = { 6: 'gen6_xy_oras', 7: 'gen7_sm_usum', 8: 'gen8_swsh_bdsp', 9: 'gen9_sv' };
@@ -95,6 +95,7 @@ function rulesFor(gen, gens) {
 function fieldRules(gen) {
   return {
     gameType: 'Singles',
+    trickRoomWraps: true,
     weathers: WEATHERS[gen],
     terrains: ['Electric', 'Grassy', 'Misty'].concat(gen >= 7 ? ['Psychic'] : []),
     fieldFlags: gen === 9 ? RUIN_FLAGS : [],
@@ -142,32 +143,27 @@ function checkZMove(attacker, data) {
   if (!data.zMove || !data.zMove.basePower) fail('move.useZ: ' + data.name + ' has no damaging Z-Move');
 }
 
-function parseMove(gen, gens, raw, attacker) {
-  checkKeys('move', raw, ['name', 'isCrit', 'hits', 'hitsSingleTarget'].concat(
-    gen === 7 ? ['useZ'] : [], gen === 8 ? ['useMax'] : [], gen === 9 ? ['isStellarFirstUse'] : [],
-  ));
-  const data = lookup(gens.moves, 'move.name', raw.name);
+function parseMove(gen, gens, raw, attacker, gameType, assumptions) {
+  checkKeys('move', raw, MOVE_KEYS.concat(gen === 7 ? ['useZ'] : [], gen === 8 ? ['useMax'] : [], gen === 9 ? ['isStellarFirstUse'] : []));
+  let data = lookup(gens.moves, 'move.name', raw.name);
   if (data.isZ || data.isMax) fail('move.name must be the base move, not ' + data.name);
-  const options = { isCrit: optionalBool('move', raw, 'isCrit'), hits: parseHits(raw, data) };
-  if (gen === 7 && optionalBool('move', raw, 'useZ')) {
-    checkZMove(attacker, data);
-    options.useZ = true;
-  }
-  if (gen === 8) {
-    // A Dynamaxed Pokemon can only use Max Moves, and nobody else can.
-    if (raw.useMax !== undefined && optionalBool('move', raw, 'useMax') !== attacker.isDynamaxed) {
-      fail('move.useMax must match attacker.isDynamaxed');
-    }
-    options.useMax = attacker.isDynamaxed;
+  const useZ = gen === 7 && optionalBool('move', raw, 'useZ');
+  if (useZ) checkZMove(attacker, data);
+  // A Dynamaxed Pokemon can only use Max Moves, and nobody else can.
+  const useMax = !!attacker.isDynamaxed;
+  if (raw.useMax !== undefined && optionalBool('move', raw, 'useMax') !== useMax) fail('move.useMax must match attacker.isDynamaxed');
+  const options = parseMoveOptions(raw, data, attacker, gameType, useZ || useMax, undefined, assumptions);
+  options.useZ = useZ;
+  options.useMax = useMax;
+  // Status moves carry no category in the engine's tables, and it does not turn them into Max Guard.
+  if (useMax && (data.category || 'Status') === 'Status') {
+    assumptions.push('Dynamaxed: ' + data.name + ' becomes Max Guard');
+    data = gens.moves.get('maxguard');
+    delete options.overrides;
   }
   if (gen === 9) {
     options.isStellarFirstUse = optionalBool('move', raw, 'isStellarFirstUse');
     if (options.isStellarFirstUse && attacker.teraType !== 'Stellar') fail('move.isStellarFirstUse needs attacker.teraType Stellar');
-  }
-  // A spread move with one remaining target is not reduced to 0.75x.
-  if (optionalBool('move', raw, 'hitsSingleTarget')) {
-    if (['Expanding Force', 'Tera Starstorm'].includes(data.name)) fail('move.hitsSingleTarget is not supported for ' + data.name);
-    options.overrides = { target: 'normal' };
   }
   return buildMove(gens, attacker, data, options);
 }
@@ -181,12 +177,13 @@ function handle(input) {
   const assumptions = [];
   const attacker = buildPokemon(rules, 'attacker', input.attacker, assumptions);
   const defender = buildPokemon(rules, 'defender', input.defender, assumptions);
+  const battle = buildField(fieldRules(gen), input.field);
   const result = runCalculation({
     gens,
     attacker,
     defender,
-    move: parseMove(gen, gens, input.move, attacker),
-    battle: buildField(fieldRules(gen), input.field),
+    move: parseMove(gen, gens, input.move, attacker, battle.field.gameType, assumptions),
+    battle,
     assumptions,
     gendersGiven: input.attacker.gender !== undefined && input.defender.gender !== undefined,
   });

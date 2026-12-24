@@ -32,6 +32,13 @@ data class ChampionsCombatant(
     val nature: String,
     /** Required unless [megaForm] fixes it, so the engine never has to guess. */
     val ability: String? = null,
+    /**
+     * Whether a conditional ability is in effect: Intimidate or Flash Fire triggered, Slow Start or
+     * Unburden running, and for Disguise / Ice Face `false` once it is broken. Null leaves it to the
+     * bundle, which treats Disguise / Ice Face as intact and the others as not active, and says so in
+     * [ChampionsBundleResponse.Success.assumptions].
+     */
+    val abilityOn: Boolean? = null,
     val item: String? = null,
     /** Full form name, e.g. `Charizard-Mega-X`; the bundle validates it against its Mega registry. */
     val megaForm: String? = null,
@@ -62,8 +69,13 @@ data class ChampionsMove(
     val isCrit: Boolean = false,
     val hits: Int? = null,
     val isStellarFirstUse: Boolean = false,
-    /** A spread move with only one target left: no x0.75. */
-    val hitsSingleTarget: Boolean = false
+    /** Only one target left: a spread move loses its x0.75, and Dragon Darts strikes it twice. */
+    val hitsSingleTarget: Boolean = false,
+    /**
+     * Assurance: the target already lost HP this turn. Avalanche / Revenge: it already damaged the
+     * user. Null means normal power, reported as an assumption. Other moves do not accept it.
+     */
+    val isPowerDoubled: Boolean? = null
 )
 
 data class ChampionsSide(
@@ -115,6 +127,7 @@ data class ChampionsBundleRequest(
             "move",
             JSONObject().put("name", move.name).put("isCrit", move.isCrit).putOpt("hits", move.hits)
                 .put("isStellarFirstUse", move.isStellarFirstUse).put("hitsSingleTarget", move.hitsSingleTarget)
+                .putOpt("isPowerDoubled", move.isPowerDoubled)
         )
         .put(
             "field",
@@ -128,7 +141,7 @@ data class ChampionsBundleRequest(
 
     private fun combatant(c: ChampionsCombatant): JSONObject {
         val json = JSONObject().put("species", c.species).put("nature", c.nature)
-            .putOpt("ability", c.ability).putOpt("item", c.item).putOpt("megaForm", c.megaForm).putOpt("teraType", c.teraType)
+            .putOpt("ability", c.ability).putOpt("abilityOn", c.abilityOn).putOpt("item", c.item).putOpt("megaForm", c.megaForm).putOpt("teraType", c.teraType)
             .putOpt("status", c.status).putOpt("curHP", c.currentHp).putOpt("gender", c.gender)
             .putOpt("boostedStat", c.boostedStat?.key).put("alliesFainted", c.alliesFainted)
             .put("boosts", block(c.boosts, BattleStat.values().filter { it != BattleStat.HP }))
@@ -195,10 +208,11 @@ sealed interface ChampionsBundleResponse {
 
         private fun success(root: JSONObject): Success {
             val hits = list(root.getJSONArray("damageByHit")) { strike -> list(strike as? JSONArray ?: malformed("damageByHit"), ::int) }
-            if (hits.isEmpty() || hits.any { rolls -> rolls.size != ROLLS || rolls.any { it < 0 } }) malformed("damageByHit")
+            if (hits.isEmpty() || hits.any { rolls -> rolls.size != ROLLS || rolls.first() < 0 || rolls != rolls.sorted() }) malformed("damageByHit")
             val min = int(root.get("minDamage"))
             val max = int(root.get("maxDamage"))
-            if (min != hits.sumOf { it.min() } || max != hits.sumOf { it.max() }) malformed("damage range")
+            // Long: huge rolls must not wrap around to a total that happens to match.
+            if (min.toLong() != hits.sumOf { it.first().toLong() } || max.toLong() != hits.sumOf { it.last().toLong() }) malformed("damage range")
             val mode = string(root, "ruleset")
             if (mode != ChampionsBundleRequest.MODE_CHAMPIONS_SP && mode != ChampionsBundleRequest.MODE_GEN9_EV) malformed("ruleset")
             val defender = root.getJSONObject("defender")
@@ -210,9 +224,9 @@ sealed interface ChampionsBundleResponse {
                 maxDamage = max,
                 attackerStats = stats(root.getJSONObject("attacker")),
                 defenderStats = stats(defender),
-                defenderMaxHp = int(defender.get("maxHP")),
-                attackerSpeed = int(speed.get("attacker")),
-                defenderSpeed = int(speed.get("defender")),
+                defenderMaxHp = atLeast(1, "maxHP", defender.get("maxHP")),
+                attackerSpeed = atLeast(0, "speed", speed.get("attacker")),
+                defenderSpeed = atLeast(0, "speed", speed.get("defender")),
                 description = string(root, "desc"),
                 koChance = string(root, "koChance"),
                 assumptions = list(root.getJSONArray("assumptions")) { it as? String ?: malformed("assumptions") }
@@ -220,10 +234,13 @@ sealed interface ChampionsBundleResponse {
         }
 
         private fun stats(side: JSONObject): StatBlock =
-            side.getJSONObject("stats").let { json -> BattleStat.block { int(json.get(it.key)) } }
+            side.getJSONObject("stats").let { json -> BattleStat.block { atLeast(1, it.key, json.get(it.key)) } }
 
         // org.json's typed getters coerce ("12" -> 12, 1.9 -> 1); these do not.
         private fun int(value: Any?): Int = value as? Int ?: malformed("expected an integer, got $value")
+
+        private fun atLeast(minimum: Int, what: String, value: Any?): Int =
+            int(value).also { if (it < minimum) malformed("$what must be at least $minimum, got $it") }
 
         private fun string(json: JSONObject, key: String): String = json.get(key) as? String ?: malformed(key)
 

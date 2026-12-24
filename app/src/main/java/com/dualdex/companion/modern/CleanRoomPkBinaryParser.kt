@@ -95,9 +95,18 @@ sealed interface PkParseResult {
 /**
  * Clean-room, read-only parser for unencrypted `.pk6` / `.pk7` / `.pk8` / `.pk9` files.
  *
- * Written only from the publicly documented structure (field order, offsets and the checksum
- * rule of the "Pokémon data structure" articles); it contains no code or tables from any save
- * editor. It never decrypts, repairs or writes data. BDSP (`.pb8`) and Legends (`.pa8`,
+ * Written only from publicly documented structure (field order, offsets and the checksum rule);
+ * it contains no code or tables from any save editor. Public references:
+ *  - Bulbapedia, "Pokémon data structure":
+ *    https://bulbapedia.bulbagarden.net/wiki/Pok%C3%A9mon_data_structure
+ *  - Project Pokémon, "PKM Structure (XY)", for the 232 / 260 byte Generation 6 layout that
+ *    `.pk7` shares: https://projectpokemon.org/home/docs/gen-6/pkm-structure-xy-r66/
+ *
+ * UNCONFIRMED: the offsets of all four formats have only been exercised with synthetic files, not
+ * with exports from real hardware, and no per-field public reference is recorded here for `.pk8`
+ * and `.pk9`. [ModernConsoleGame.limitation] tells the user so.
+ *
+ * It never decrypts, repairs or writes data. BDSP (`.pb8`) and Legends (`.pa8`,
  * `.pa9`) files are different structures and are not accepted.
  *
  * The 16-bit checksum at 0x06 is the sum of every little-endian 16-bit word from 0x08 to the

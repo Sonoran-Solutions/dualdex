@@ -35,12 +35,15 @@ data class SpeedTier(val priority: Int, val entries: List<SpeedEntry>) {
     val isTie: Boolean get() = entries.size > 1
 }
 
-/** Exact effective Speed and turn order, using the main-series rounding. */
+/**
+ * Exact effective Speed and turn order in Pokémon Champions, using the main-series rounding.
+ *
+ * Trick Room strictly reverses effective Speed inside a priority bracket. The main-series
+ * overflow, where 1809 or more Speed acts first in Trick Room, does not exist in Champions; it is
+ * modelled only in the calculator bundles' Gen 6-9 modes.
+ */
 object ChampionsSpeedLadder {
     const val MAX_SPEED = 10000
-
-    /** Lowest Speed that wraps around in Trick Room and acts first; see [trickRoomValue]. */
-    const val TRICK_ROOM_WRAP_SPEED = 1809
 
     private const val ONE = 4096
     private const val ONE_AND_A_HALF = 6144
@@ -60,15 +63,9 @@ object ChampionsSpeedLadder {
         return result.coerceAtMost(MAX_SPEED)
     }
 
-    /**
-     * The value the games compare under Trick Room: `10000 - speed`, kept to 13 bits. Up to 1808
-     * the result is `1808 - speed`, so slower is better. At [TRICK_ROOM_WRAP_SPEED] it jumps to
-     * 8191, ahead of everything below it, and falls again from there.
-     */
-    fun trickRoomValue(effectiveSpeed: Int): Int = (MAX_SPEED - effectiveSpeed) and 0x1FFF
-
+    /** Higher acts first. */
     private fun orderValue(entry: SpeedEntry, trickRoom: Boolean): Int =
-        entry.effectiveSpeed.let { if (trickRoom) trickRoomValue(it) else it }
+        if (trickRoom) -entry.effectiveSpeed else entry.effectiveSpeed
 
     /** Positive when [a] acts before [b], negative when after, 0 on a speed tie. */
     fun compare(a: SpeedEntry, b: SpeedEntry, trickRoom: Boolean): Int =

@@ -72,13 +72,26 @@ class ChampionsSpeedLadderTest {
     }
 
     @Test
-    fun `1809 speed wraps around in Trick Room`() {
-        assertEquals(1809, ChampionsSpeedLadder.TRICK_ROOM_WRAP_SPEED)
-        assertEquals(0, ChampionsSpeedLadder.trickRoomValue(1808))
-        assertEquals(8191, ChampionsSpeedLadder.trickRoomValue(1809))
-        assertEquals(0, ChampionsSpeedLadder.trickRoomValue(10000))
-        val entries = listOf(SpeedEntry("1808", 1808), SpeedEntry("1", 1), SpeedEntry("1809", 1809), SpeedEntry("1810", 1810))
-        assertEquals(listOf(listOf("1809"), listOf("1810"), listOf("1"), listOf("1808")), order(entries, trickRoom = true))
+    fun `Trick Room has no 1809 overflow in Champions`() {
+        val entries = listOf(SpeedEntry("1808", 1808), SpeedEntry("1", 1), SpeedEntry("1809", 1809), SpeedEntry("1810", 1810), SpeedEntry("80", 80))
+        assertEquals(listOf("1", "80", "1808", "1809", "1810").map(::listOf), order(entries, trickRoom = true))
+        // Regieleki 277 at +6 with Choice Scarf and Tailwind: 3324, still behind Speed 80.
+        val regieleki = SpeedEntry("Regieleki", 277, SpeedModifiers(stage = 6, tailwind = true, choiceScarf = true))
+        val incineroar = SpeedEntry("Incineroar", 80)
+        assertEquals(3324, regieleki.effectiveSpeed)
+        assertEquals(listOf(listOf("Incineroar"), listOf("Regieleki")), order(listOf(regieleki, incineroar), trickRoom = true))
+        assertTrue(ChampionsSpeedLadder.compare(regieleki, incineroar, trickRoom = true) < 0)
+        assertEquals(listOf(listOf("cap"), listOf("Regieleki")), order(listOf(SpeedEntry("cap", 10000), regieleki)))
+    }
+
+    @Test
+    fun `Trick Room reverses Speed inside each priority bracket only`() {
+        val entries = listOf(
+            SpeedEntry("fast", 2000), SpeedEntry("slow", 50),
+            SpeedEntry("fast +1", 2000, priority = 1), SpeedEntry("slow +1", 50, priority = 1),
+            SpeedEntry("fast -7", 2000, priority = -7), SpeedEntry("slow -7", 50, priority = -7)
+        )
+        assertEquals(listOf("slow +1", "fast +1", "slow", "fast", "slow -7", "fast -7").map(::listOf), order(entries, trickRoom = true))
     }
 
     @Test

@@ -22,10 +22,11 @@ data class PreviewMove(
     val type: PokemonType,
     val category: PreviewMoveCategory,
     val power: Int = 0,
-    /** Hits both opponents: x0.75 in Doubles. */
+    /** Hits both opponents at once: x0.75 in Doubles. Every other move has exactly one target. */
     val isSpread: Boolean = false
 ) {
     init {
+        require(name.isNotBlank()) { "A move needs a name" }
         require(power in 0..250) { "$name: power must be in 0..250, got $power" }
         require(category != PreviewMoveCategory.STATUS || power == 0) { "$name: a status move has no power" }
     }
@@ -34,6 +35,7 @@ data class PreviewMove(
 }
 
 data class PreviewPokemon(
+    /** Species or form name; it identifies the Pokémon, so a team cannot contain it twice. */
     val name: String,
     val types: List<PokemonType>,
     /** Final battle stats, e.g. from [ChampionsSpSpread.stats]. */
@@ -44,13 +46,20 @@ data class PreviewPokemon(
     val immunities: Set<PokemonType> = emptySet()
 ) {
     init {
+        require(name.isNotBlank()) { "A Pokémon needs a name" }
         require(types.size in 1..2 && types.distinct().size == types.size) { "$name must have one or two different types" }
         require(moves.size <= 4) { "$name has ${moves.size} moves; the maximum is 4" }
-        require(BattleStat.values().all { it.of(stats) >= 1 }) { "$name: every stat must be at least 1" }
+        require(moves.distinctBy { it.name.trim().lowercase() }.size == moves.size) { "$name has the same move twice" }
+        require(BattleStat.values().all { it.of(stats) in 1..MAX_STAT }) { "$name: every stat must be in 1..$MAX_STAT" }
     }
 
     val speedControl: Set<SpeedControl> get() = moves.mapNotNull { SpeedControl.fromMove(it.name) }.toSet()
     internal val speedEntry: SpeedEntry get() = SpeedEntry(name, stats.spe, speedModifiers)
+
+    companion object {
+        /** Far above any real stat, and the limit [SpeedEntry] has for Speed. */
+        const val MAX_STAT = ChampionsSpeedLadder.MAX_SPEED
+    }
 }
 
 /** One of mine against one of theirs. Damage is an average-roll fraction of maximum HP, capped at 1. */
@@ -101,6 +110,8 @@ class ChampionsTeamPreviewMatrix(
     init {
         require(mine.size in BRING..TEAM_SIZE) { "My team must have $BRING..$TEAM_SIZE Pokémon, got ${mine.size}" }
         require(theirs.size in BRING..TEAM_SIZE) { "The opposing team must have $BRING..$TEAM_SIZE Pokémon, got ${theirs.size}" }
+        requireDistinct("My team", mine)
+        requireDistinct("The opposing team", theirs)
     }
 
     /** `matchups[mine][theirs]`, 6x6 for full teams. */
@@ -135,12 +146,11 @@ class ChampionsTeamPreviewMatrix(
         return PreviewLead(pair.first, pair.second, scores.average(), scores.min(), control)
     }
 
-    /** 2v2: both of a side may focus one target, whose HP loss is capped at 100%. */
     private fun scorePair(my: Pair<Int, Int>, their: Pair<Int, Int>): Double {
         val rows = my.toList()
         val columns = their.toList()
-        val dealt = columns.sumOf { t -> rows.sumOf { m -> matchups[m][t].damageDealt }.coerceAtMost(1.0) } / 2
-        val taken = rows.sumOf { m -> columns.sumOf { t -> matchups[m][t].damageTaken }.coerceAtMost(1.0) } / 2
+        val dealt = bestTurn(rows.map { mine[it] }, columns.map { theirs[it] })
+        val taken = bestTurn(columns.map { theirs[it] }, rows.map { mine[it] })
         val speed = rows.sumOf { m -> columns.sumOf { t -> matchups[m][t].speedEdge } } / 4.0
         return dealt - taken + SPEED_WEIGHT * speed
     }
@@ -153,6 +163,11 @@ class ChampionsTeamPreviewMatrix(
     }
 
     companion object {
+        private fun requireDistinct(who: String, team: List<PreviewPokemon>) {
+            val twice = team.groupBy { it.name.trim().lowercase() }.values.firstOrNull { it.size > 1 }
+            require(twice == null) { "$who contains ${twice?.first()?.name} twice" }
+        }
+
         const val TEAM_SIZE = 6
         const val BRING = 4
 
@@ -171,10 +186,28 @@ class ChampionsTeamPreviewMatrix(
             val physical = move.category == PreviewMoveCategory.PHYSICAL
             val attack = if (physical) attacker.stats.atk else attacker.stats.spa
             val defense = if (physical) target.stats.def else target.stats.spd
-            val base = 22 * move.power * attack / defense / 50 + 2
+            val base = 22L * move.power * attack / defense / 50 + 2
             val damage = base * AVERAGE_ROLL * effectiveness(move, target) *
                 (if (move.isSpread) 0.75 else 1.0) * (if (move.type in attacker.types) 1.5 else 1.0)
             return (damage / target.stats.hp).coerceAtMost(1.0)
+        }
+
+        /**
+         * The best single turn of an attacking pair: the average HP fraction both targets lose, each
+         * capped at 100%. Every attacker uses one move; it hits one target, or both when it is a
+         * spread move. All combinations are tried, so focusing one target and splitting are both covered.
+         */
+        internal fun bestTurn(attackers: List<PreviewPokemon>, targets: List<PreviewPokemon>): Double {
+            val options = attackers.map { attacker ->
+                attacker.moves.filter { it.isDamaging }.flatMap { move ->
+                    val damage = targets.map { estimateDamage(attacker, it, move) }
+                    if (move.isSpread) listOf(damage)
+                    else targets.indices.map { target -> damage.mapIndexed { i, value -> if (i == target) value else 0.0 } }
+                }.ifEmpty { listOf(targets.map { 0.0 }) }
+            }
+            return options.fold(listOf(targets.map { 0.0 })) { turns, choices ->
+                turns.flatMap { turn -> choices.map { choice -> turn.zip(choice, Double::plus) } }
+            }.maxOf { turn -> turn.sumOf { it.coerceAtMost(1.0) } } / targets.size
         }
 
         private fun bestHit(attacker: PreviewPokemon, target: PreviewPokemon): Pair<PreviewMove?, Double> =

@@ -239,10 +239,14 @@ damageCase(champions, 'gen9_ev keeps Beak Blast at 100', ev(mon('Toucannon', 'Ke
   check('equal Speed is a tie', s.first === 'tie');
   s = champions(sp(Object.assign({}, GARCHOMP, { item: 'Choice Scarf' }), Object.assign({}, GARCHOMP, { status: 'par' }), 'Protect')).speed;
   check('Choice Scarf x1.5 (half rounds down) and paralysis x0.5', s.attacker === 253 && s.defender === 84, JSON.stringify(s));
-  // Regieleki 200+32+20 = 252, Timid 277; +6 = 1108; Scarf + Tailwind = 3324. 10000 - 3324 = 6676 stays below 8192, so it moves first in Trick Room.
+  // Regieleki 200+32+20 = 252, Timid 277; +6 = 1108; Scarf + Tailwind = 3324. Champions has no 1809 wrap-around: slower is always first in Trick Room.
   const fast = mon('Regieleki', 'Transistor', { nature: 'Timid', sps: { spe: 32 }, item: 'Choice Scarf', boosts: { spe: 6 } });
   s = champions(sp(fast, INCINEROAR, 'Protect', { isTrickRoom: true, attackerSide: { isTailwind: true } })).speed;
-  check('Trick Room wraps at 1809 Speed', s.attacker === 3324 && s.first === 'attacker', JSON.stringify(s));
+  check('Champions Trick Room does not wrap at 1809 Speed', s.attacker === 3324 && s.first === 'defender', JSON.stringify(s));
+  // Main series: 10000 - 3324 = 6676 stays below 8192, so it does move first. 252 EVs give the same 277.
+  const fastEv = mon('Regieleki', 'Transistor', { nature: 'Timid', evs: { spe: 252 }, item: 'Choice Scarf', boosts: { spe: 6 } });
+  s = champions(ev(fastEv, mon('Incineroar', 'Blaze'), 'Protect', { isTrickRoom: true, attackerSide: { isTailwind: true } })).speed;
+  check('gen9_ev Trick Room wraps at 1809 Speed', s.attacker === 3324 && s.first === 'attacker', JSON.stringify(s));
 }
 {
   // Flutter Mane 55/55/55/135/135/135, 32 Spe: Spe 187 is highest -> x1.5 = 280 (half rounds down) in sun or with Booster Energy
@@ -391,6 +395,293 @@ rejects(gen69, 'IV 32', g(9, mon('Garchomp', 'Rough Skin', { ivs: { atk: 32 } })
 rejects(gen69, 'EV 253', g(9, mon('Garchomp', 'Rough Skin', { evs: { atk: 253 } }), PIXIE, 'Protect'), /0\.\.252/);
 rejects(gen69, 'SPs outside Champions', g(9, mon('Garchomp', 'Rough Skin', { sps: { atk: 32 } }), PIXIE, 'Protect'), /Unsupported attacker field: "sps"/);
 for (const raw of ['{not json', 'null', '[]', '']) rejects(gen69, 'malformed ' + JSON.stringify(raw), raw, /./);
+
+// ---------------------------------------------------------------------------
+// Turn order (P1-01, P1-02): Trick Room drives order-dependent power
+// ---------------------------------------------------------------------------
+{
+  // Neutral, 0 EV / 0 SP: other = B + 20, HP = B + 75 in both systems.
+  // Snorlax 160/110/65/65/110/30: HP 235, Def 85, SpD 130, Spe 50 - slower than every attacker below.
+  const snorlax = mon('Snorlax', 'Thick Fat');
+  const systems = [['Gen 8', gen69, (a, d, m, f) => g(8, a, d, m, f)], ['Champions', champions, (a, d, m, f) => sp(a, d, m, Object.assign({ gameType: 'Singles' }, f))]];
+  for (const [label, calc, request] of systems) {
+    const champ = label === 'Champions';
+    const rend = champ ? 80 : 85;
+    const cases = [
+      // Dracovish Atk 110, Spe 95; Strong Jaw x1.5
+      ['Fishious Rend', mon('Dracovish', 'Strong Jaw'), { a: 110, d: 85, stab: STAB, bpMods: [6144] }, { bp: 2 * rend }, { bp: rend }],
+      // Dracozolt Atk 120, Spe 95
+      ['Bolt Beak', mon('Dracozolt', 'Volt Absorb'), { a: 120, d: 85, stab: STAB }, { bp: 2 * rend }, { bp: rend }],
+      // Garchomp Atk 150, Spe 122
+      ['Payback', mon('Garchomp', 'Rough Skin'), { a: 150, d: 85 }, { bp: 50 }, { bp: 100 }],
+      // Magnezone SpA 150, Spe 80; Analytic 5325/4096 only when moving last
+      ['Flash Cannon', mon('Magnezone', 'Analytic'), { bp: 80, a: 150, d: 130, stab: STAB }, {}, { bpMods: [5325] }],
+    ];
+    for (const [move, attacker, common, first, last] of cases) {
+      let r = damageCase(calc, label + ' ' + move + ' moving first', request(attacker, snorlax, move), Object.assign({}, common, first));
+      check(label + ' ' + move + ' order', r.speed.first === 'attacker' && r.assumptions.some((a) => /priority 0/.test(a)), JSON.stringify(r.speed));
+      r = damageCase(calc, label + ' ' + move + ' in Trick Room', request(attacker, snorlax, move, { isTrickRoom: true }), Object.assign({}, common, last));
+      check(label + ' ' + move + ' Trick Room order', r.speed.first === 'defender', JSON.stringify(r.speed));
+      rejects(calc, label + ' ' + move + ' on a Speed tie', request(attacker, attacker, move), /Speed tie/);
+    }
+    check(label + ' a tie is fine when order does not matter', calc(request(CHOMP, CHOMP, 'Dragon Claw')).success);
+    // Priority beats Speed: Analytic Quick Attack never moves last against a priority 0 move.
+    damageCase(calc, label + ' Analytic with a priority move', request(mon('Porygon2', 'Analytic'), mon('Garchomp', 'Rough Skin'), 'Quick Attack'), { bp: 40, a: 100, d: 115, stab: STAB });
+    rejects(calc, label + ' Payback against Lagging Tail on both sides', request(mon('Garchomp', 'Rough Skin', { item: 'Lagging Tail' }), mon('Snorlax', 'Thick Fat', { item: 'Lagging Tail' }), 'Payback'), /not known/);
+    damageCase(calc, label + ' Lagging Tail moves last', request(mon('Garchomp', 'Rough Skin', { item: 'Lagging Tail' }), snorlax, 'Payback'), { bp: 100, a: 150, d: 85 });
+    // Payback is not doubled against a target that switches in.
+    damageCase(calc, label + ' Payback against a switch-in', request(CHOMP, snorlax, 'Payback', { isTrickRoom: true, defenderSide: { isSwitching: 'in' } }), { bp: 50, a: 150, d: 85 });
+    // Assurance / Avalanche / Revenge depend on an event, not on Speed. Thick Fat halves Attack for Ice.
+    for (const [move, bp, extra] of [['Assurance', 60, {}], ['Avalanche', 60, { aMods: [2048] }], ['Revenge', 60, { eff: 2 }]]) {
+      for (const isTrickRoom of [false, true]) {
+        const r = damageCase(calc, label + ' ' + move + ' undoubled', request(CHOMP, snorlax, move, { isTrickRoom }), Object.assign({ bp, a: 150, d: 85 }, extra));
+        check(label + ' ' + move + ' discloses the doubling condition', r.assumptions.some((a) => /isPowerDoubled/.test(a)), JSON.stringify(r.assumptions));
+        damageCase(calc, label + ' ' + move + ' doubled', request(CHOMP, snorlax, { name: move, isPowerDoubled: true }, { isTrickRoom }), Object.assign({ bp: 2 * bp, a: 150, d: 85 }, extra));
+      }
+    }
+    rejects(calc, label + ' isPowerDoubled on another move', request(CHOMP, snorlax, { name: 'Dragon Claw', isPowerDoubled: true }), /only for/);
+    // Gyro Ball power needs the real Speeds: floor(25 * 122 / 50) + 1 = 62, Trick Room or not.
+    for (const isTrickRoom of [false, true]) {
+      damageCase(calc, label + ' Gyro Ball', request(snorlax, CHOMP, 'Gyro Ball', { isTrickRoom }), { bp: 62, a: 130, d: 115 });
+    }
+    rejects(calc, label + ' Analytic Gyro Ball in Trick Room', request(mon('Magnezone', 'Analytic'), snorlax, 'Gyro Ball', { isTrickRoom: true }), /not modelled/);
+  }
+  const wraps = (gen) => gen69(g(gen, mon('Ninjask', 'Speed Boost', { evs: { spe: 252 }, nature: 'Jolly', item: 'Choice Scarf', boosts: { spe: 6 }, level: 100 }), CHOMP, 'Protect', { isTrickRoom: true, attackerSide: { isTailwind: true } })).speed;
+  for (const gen of [6, 7, 8, 9]) check('Gen ' + gen + ' keeps the 1809 wrap', wraps(gen).attacker >= 1809 && wraps(gen).first === 'attacker', JSON.stringify(wraps(gen)));
+}
+
+// ---------------------------------------------------------------------------
+// Intact Disguise / Ice Face, Damp, Spicy Spray (P1-03)
+// ---------------------------------------------------------------------------
+{
+  // Mimikyu 55/90/80/50/105/96: Def 100. Earthquake, Ground vs Ghost/Fairy x1
+  const mimikyu = mon('Mimikyu', 'Disguise');
+  const hit = { bp: 100, a: 150, d: 100, stab: STAB };
+  const note = (r, pattern) => r.assumptions.some((a) => pattern.test(a));
+  for (const gen of [7, 8, 9]) {
+    const r = gen69(g(gen, CHOMP, mimikyu, 'Earthquake'));
+    check('Gen ' + gen + ' Disguise blocks the hit', r.success && r.maxDamage === 0 && note(r, /intact Disguise/), JSON.stringify(r));
+    damageCase(gen69, 'Gen ' + gen + ' busted Disguise', g(gen, CHOMP, mon('Mimikyu-Busted', 'Disguise'), 'Earthquake'), hit);
+    damageCase(gen69, 'Gen ' + gen + ' Disguise declared broken', g(gen, CHOMP, mon('Mimikyu', 'Disguise', { abilityOn: false }), 'Earthquake'), hit);
+    damageCase(gen69, 'Gen ' + gen + ' Mold Breaker bypasses Disguise', g(gen, mon('Garchomp', 'Mold Breaker'), mimikyu, 'Earthquake'), hit);
+  }
+  check('Disguise blocks special hits too', gen69(g(9, PIXIE, mimikyu, 'Moonblast')).maxDamage === 0);
+  check('Champions Disguise blocks', champions(sp(GARCHOMP, mimikyu, 'Earthquake')).maxDamage === 0);
+  check('an immune target needs no Disguise', !note(gen69(g(9, CHOMP, mimikyu, 'Body Slam')), /Disguise/));
+  check('Ability Shield keeps Disguise against Mold Breaker', gen69(g(9, mon('Garchomp', 'Mold Breaker'), mon('Mimikyu', 'Disguise', { item: 'Ability Shield' }), 'Earthquake')).maxDamage === 0);
+  // Solgaleo Atk 157, Sunsteel Strike 100, Steel vs Ghost/Fairy x2; Lunala SpA 157 vs SpD 125, Moongeist Beam 100, Ghost x2
+  damageCase(gen69, 'Sunsteel Strike bypasses Disguise', g(8, mon('Solgaleo', 'Full Metal Body'), mimikyu, 'Sunsteel Strike'), { bp: 100, a: 157, d: 100, stab: STAB, eff: 2 });
+  damageCase(gen69, 'Moongeist Beam bypasses Disguise', g(8, mon('Lunala', 'Shadow Shield'), mimikyu, 'Moongeist Beam'), { bp: 100, a: 157, d: 125, stab: STAB, eff: 2 });
+  {
+    const r = damageCase(gen69, 'Neutralizing Gas bypasses Disguise', g(9, mon('Garchomp', 'Neutralizing Gas'), mimikyu, 'Earthquake'), hit);
+    check('Neutralizing Gas bypass is disclosed', note(r, /Disguise is suppressed by Neutralizing Gas/), JSON.stringify(r.assumptions));
+  }
+  {
+    // Bullet Seed-style multi-strike: only the first strike is lost. Cinccino Atk 115; Rock Blast 25 BP x1
+    const r = gen69(g(9, mon('Cinccino', 'Skill Link'), mimikyu, 'Rock Blast'));
+    const one = rolls({ bp: 25, a: 115, d: 100 });
+    check('Disguise takes only the first strike', same(r.damageByHit, [new Array(16).fill(0), one, one, one, one]) && r.koChance === '', JSON.stringify(r));
+  }
+  // Eiscue 75/80/110/65/90/50: Def 130, SpD 110. Earthquake x1; Moonblast x1
+  const eiscue = mon('Eiscue', 'Ice Face');
+  const iced = { bp: 100, a: 150, d: 130, stab: STAB };
+  for (const gen of [8, 9]) {
+    check('Gen ' + gen + ' Ice Face blocks a physical hit', gen69(g(gen, CHOMP, eiscue, 'Earthquake')).maxDamage === 0);
+    damageCase(gen69, 'Gen ' + gen + ' Ice Face lets special hits through', g(gen, PIXIE, eiscue, 'Moonblast'), { bp: 95, a: 130, d: 110, stab: STAB });
+    damageCase(gen69, 'Gen ' + gen + ' Mold Breaker bypasses Ice Face', g(gen, mon('Garchomp', 'Mold Breaker'), eiscue, 'Earthquake'), iced);
+    damageCase(gen69, 'Gen ' + gen + ' Neutralizing Gas bypasses Ice Face', g(gen, mon('Garchomp', 'Neutralizing Gas'), eiscue, 'Earthquake'), iced);
+  }
+  check('Damp prevents Explosion', gen69(g(9, mon('Snorlax', 'Thick Fat'), mon('Quagsire', 'Damp'), 'Explosion')).maxDamage === 0);
+
+  const scovillain = mega('Scovillain', 'Scovillain-Mega');
+  rejects(champions, 'multi-strike physical move into Spicy Spray', sp(mon('Cinccino', 'Skill Link'), scovillain, 'Tail Slap'), /Spicy Spray/);
+  check('single strike into Spicy Spray', champions(sp(GARCHOMP, scovillain, 'Dragon Claw')).maxDamage > 0);
+  check('an already burned user is not burned again', champions(sp(mon('Cinccino', 'Skill Link', { status: 'brn' }), scovillain, 'Tail Slap')).damageByHit.length === 5);
+  check('special multi-strike into Spicy Spray', champions(sp(mon('Greninja', 'Torrent'), scovillain, 'Water Shuriken')).success);
+  check('Neutralizing Gas switches Spicy Spray off', champions(sp(mon('Cinccino', 'Neutralizing Gas'), scovillain, 'Tail Slap')).success);
+}
+
+// ---------------------------------------------------------------------------
+// Dynamax (P1-04, P2-01, P2-04)
+// ---------------------------------------------------------------------------
+{
+  // Lugia 106/90/130/90/154/110: HP 181 (odd), Def 150. Dragon Claw 80 x1; Garchomp HP 183 (odd)
+  const claw = { bp: 80, a: 150, d: 150, stab: STAB };
+  for (let level = 0; level <= 10; level++) {
+    const max = { isDynamaxed: true, dynamaxLevel: level };
+    const scaled = (hp) => Math.floor((hp * (15 + level / 2)) / 10);
+    const r = damageCase(gen69, 'Dynamax Level ' + level + ' Multiscale at full HP', g(8, CHOMP, mon('Lugia', 'Multiscale', max), 'Dragon Claw'), Object.assign({ final: [2048] }, claw));
+    check('Dynamax Level ' + level + ' full HP', r.defender.curHP === r.defender.maxHP && r.defender.maxHP === scaled(181), JSON.stringify(r.defender));
+    let ok = true;
+    for (let hp = 1; hp <= 183; hp++) {
+      const a = gen69(g(8, mon('Garchomp', 'Rough Skin', Object.assign({ curHP: hp }, max)), PIXIE, 'Protect')).attacker;
+      ok = ok && a.curHP === scaled(hp) && (hp === 183 ? a.curHP === a.maxHP : a.curHP < a.maxHP);
+    }
+    check('Dynamax Level ' + level + ' scales every current HP', ok);
+    damageCase(gen69, 'Dynamax Level ' + level + ' damaged Multiscale', g(8, CHOMP, mon('Lugia', 'Multiscale', Object.assign({ curHP: 180 }, max)), 'Dragon Claw'), claw);
+  }
+  const lugia = gen69(g(8, CHOMP, mon('Lugia', 'Multiscale', { isDynamaxed: true, dynamaxLevel: 0 }), 'Dragon Claw'));
+  check('Multiscale Lugia takes 23-27 at Dynamax Level 0', lugia.minDamage === 23 && lugia.maxDamage === 27, JSON.stringify(lugia.range));
+
+  const scarf = (extra) => mon('Garchomp', 'Rough Skin', Object.assign({ item: 'Choice Scarf' }, extra));
+  const jolteon = mon('Jolteon', 'Volt Absorb'); // Spe 150
+  let s = gen69(g(8, scarf({ isDynamaxed: true }), jolteon, 'Earthquake')).speed;
+  check('Dynamax switches Choice Scarf off', s.attacker === 122 && s.defender === 150 && s.first === 'defender', JSON.stringify(s));
+  s = gen69(g(8, scarf(), jolteon, 'Earthquake')).speed;
+  check('Choice Scarf without Dynamax', s.attacker === 183 && s.first === 'attacker', JSON.stringify(s));
+  // The damage path agrees: Gyro Ball power uses 122, not 183. floor(25 * 122 / 50) + 1 = 62
+  damageCase(gen69, 'Gyro Ball into a Dynamaxed Scarf holder', g(8, mon('Snorlax', 'Thick Fat'), scarf({ isDynamaxed: true }), 'Gyro Ball'), { bp: 62, a: 130, d: 115 });
+
+  for (const gen of [6, 7, 9]) rejects(gen69, 'Gigantamax in Gen ' + gen, g(gen, mon('Charizard-Gmax', 'Blaze'), PIXIE, 'Protect'), gen === 9 ? /only in Gen 8/ : /Unknown attacker\.species|only in Gen 8/);
+  rejects(champions, 'Gigantamax in champions_sp', sp(mon('Charizard-Gmax', 'Blaze'), INCINEROAR, 'Protect'), /only in Gen 8/);
+  rejects(champions, 'Gigantamax defender in gen9_ev', ev(mon('Garchomp', 'Rough Skin'), mon('Charizard-Gmax', 'Blaze'), 'Protect'), /only in Gen 8/);
+
+  const max = mon('Garchomp', 'Rough Skin', { isDynamaxed: true });
+  const guarded = { defenderSide: { isProtected: true } };
+  let r = gen69(g(8, max, PIXIE, 'Trick Room'));
+  check('a Dynamaxed status move is Max Guard', r.moveName === 'Max Guard' && r.maxDamage === 0 && r.speed.movePriority === 4 && r.moveCategory === 'Status', JSON.stringify(r));
+  r = gen69(g(8, max, mon('Sylveon', 'Pixilate', { isDynamaxed: true }), 'Earthquake', guarded));
+  check('Max Guard blocks Max Quake', r.success && r.maxDamage === 0 && r.moveName === 'Max Quake' && r.assumptions.some((a) => /Max Guard/.test(a)), JSON.stringify(r));
+  // Plain Protect only quarters a Max Move: Max Quake 130 BP, x1024/4096 applied last
+  r = gen69(g(8, max, PIXIE, 'Earthquake', guarded));
+  check('Max Quake through Protect is quartered', same(r.damage, rolls({ bp: 130, a: 150, d: 85, stab: STAB }).map((x) => mul(x, 1024))), JSON.stringify(r.damage));
+  const urshifu = mon('Urshifu-Gmax', 'Unseen Fist', { isDynamaxed: true });
+  check('G-Max One Blow ignores Max Guard', gen69(g(8, urshifu, mon('Snorlax', 'Thick Fat', { isDynamaxed: true }), 'Wicked Blow', guarded)).maxDamage
+    === gen69(g(8, urshifu, mon('Snorlax', 'Thick Fat', { isDynamaxed: true }), 'Wicked Blow')).maxDamage);
+}
+
+// ---------------------------------------------------------------------------
+// Dragon Darts (P1-05)
+// ---------------------------------------------------------------------------
+{
+  // Dragapult 88/120/75/100/75/142: Atk 140 vs Snorlax Def 85, 50 BP STAB
+  const dart = { bp: 50, a: 140, d: 85, stab: STAB };
+  const pult = mon('Dragapult', 'Clear Body');
+  const lax = mon('Snorlax', 'Thick Fat');
+  const requests = [
+    ['Champions', champions, (m, gameType) => sp(pult, lax, Object.assign({ name: 'Dragon Darts' }, m), { gameType })],
+    ['Gen 8', gen69, (m, gameType) => g(8, pult, lax, Object.assign({ name: 'Dragon Darts' }, m), { gameType })],
+    ['Gen 9', gen69, (m, gameType) => g(9, pult, lax, Object.assign({ name: 'Dragon Darts' }, m), { gameType })],
+  ];
+  for (const [label, calc, request] of requests) {
+    for (const [m, gameType, expected] of [
+      [{ hitsSingleTarget: false }, 'Doubles', [dart]], [{}, 'Doubles', [dart]], [{ hitsSingleTarget: true }, 'Doubles', [dart, dart]], [{}, 'Singles', [dart, dart]],
+      [{ hits: 1 }, 'Doubles', [dart]], [{ hits: 2 }, 'Doubles', [dart, dart]], [{ hits: 1 }, 'Singles', [dart]],
+    ]) {
+      const r = damageCase(calc, label + ' Dragon Darts ' + JSON.stringify(m) + ' ' + gameType, request(m, gameType), expected);
+      check(label + ' Dragon Darts range', same(r.range, expected.length === 1 ? [48, 57] : [96, 114]), JSON.stringify(r.range));
+    }
+    rejects(calc, label + ' three darts', request({ hits: 3 }, 'Doubles'), /move\.hits/);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Fixed and conditional damage (P1-06)
+// ---------------------------------------------------------------------------
+{
+  const lax = (extra) => mon('Snorlax', 'Thick Fat', extra); // HP 235
+  const systems = [6, 7, 8, 9].map((gen) => ['Gen ' + gen, gen69, (a, d, m, f) => g(gen, a, d, m, f), gen]);
+  systems.push(['Champions', champions, sp, 9]);
+  for (const [label, calc, request, gen] of systems) {
+    const fixed = (name, attacker, defender, move, expected) => {
+      const r = calc(request(attacker, defender, move));
+      check(label + ' ' + name, r.success && same(r.damageByHit, [new Array(16).fill(expected)]) && r.moveName === move, JSON.stringify(r).slice(0, 300));
+      return r;
+    };
+    const raticate = mon('Raticate', 'Guts');
+    const r = fixed('Super Fang', raticate, lax(), 'Super Fang', 117);
+    check(label + ' Super Fang promises no KO', r.koChance === '' && /Super Fang vs\. .*Snorlax/.test(r.desc) && !/KO/.test(r.desc), r.desc);
+    fixed('Super Fang uses current HP', raticate, lax({ curHP: 101 }), 'Super Fang', 50);
+    fixed('Super Fang deals at least 1', raticate, lax({ curHP: 1 }), 'Super Fang', 1);
+    fixed('Super Fang cannot hit Ghost', raticate, mon('Gengar', 'Cursed Body'), 'Super Fang', 0);
+    fixed('Scrappy Super Fang hits Ghost', mon('Raticate', 'Scrappy'), mon('Gengar', 'Cursed Body', { curHP: 100 }), 'Super Fang', 50);
+    fixed('Endeavor', mon('Staraptor', 'Intimidate', { curHP: 1 }), lax(), 'Endeavor', 234);
+    fixed('Endeavor fails with more HP', mon('Staraptor', 'Intimidate'), lax({ curHP: 10 }), 'Endeavor', 0);
+    fixed('Endeavor cannot hit Ghost', mon('Staraptor', 'Intimidate', { curHP: 1 }), mon('Gengar', 'Cursed Body'), 'Endeavor', 0);
+    fixed('Seismic Toss', mon('Blissey', 'Natural Cure'), lax(), 'Seismic Toss', 50);
+    fixed('Seismic Toss cannot hit Ghost', mon('Blissey', 'Natural Cure'), mon('Gengar', 'Cursed Body'), 'Seismic Toss', 0);
+    fixed('Night Shade', mon('Gengar', 'Cursed Body'), CHOMP, 'Night Shade', 50);
+    fixed('Night Shade cannot hit Normal', mon('Gengar', 'Cursed Body'), lax(), 'Night Shade', 0);
+    fixed('Sonic Boom', mon('Magnezone', 'Sturdy'), lax(), 'Sonic Boom', 20);
+    fixed('Dragon Rage', CHOMP, lax(), 'Dragon Rage', 40);
+    fixed('Dragon Rage cannot hit Fairy', CHOMP, mon('Sylveon', 'Pixilate'), 'Dragon Rage', 0);
+    fixed('Final Gambit', mon('Staraptor', 'Intimidate', { curHP: 77 }), lax(), 'Final Gambit', 77);
+    if (gen >= 7) {
+      fixed("Nature's Madness", mon('Tapu Koko', 'Electric Surge'), lax(), "Nature's Madness", 117);
+      fixed("Nature's Madness deals at least 1", mon('Tapu Koko', 'Electric Surge'), lax({ curHP: 1 }), "Nature's Madness", 1);
+    }
+    if (gen >= 9) {
+      fixed('Ruination', mon('Chien-Pao', 'Sword of Ruin'), lax(), 'Ruination', 117);
+      fixed("Mind's Eye Super Fang hits Ghost", mon('Raticate', "Mind's Eye"), mon('Gengar', 'Cursed Body', { curHP: 100 }), 'Super Fang', 50);
+    }
+    check(label + ' Protect stops Super Fang', calc(request(raticate, lax(), 'Super Fang', { defenderSide: { isProtected: true } })).maxDamage === 0);
+    for (const move of ['Counter', 'Mirror Coat', 'Metal Burst', 'Guillotine', 'Fissure', 'Sheer Cold', 'Psywave', 'Present', 'Magnitude', 'Beat Up', 'Trump Card', 'Spit Up', 'Bide'].concat(gen >= 9 ? ['Comeuppance'] : [])) {
+      rejects(calc, label + ' unmodelled ' + move, request(CHOMP, lax(), move), /not modelled/);
+    }
+    const immune = calc(request(CHOMP, mon('Gengar', 'Cursed Body'), 'Counter'));
+    check(label + ' an immune target is a real 0', immune.success && immune.maxDamage === 0, JSON.stringify(immune));
+  }
+  // Parental Bond: two level-based strikes, but Endeavor strikes once.
+  check('Parental Bond Seismic Toss', same(gen69(g(7, mega('Kangaskhan', 'Kangaskhan-Mega'), lax(), 'Seismic Toss')).range, [100, 100]));
+  check('Parental Bond Endeavor', same(gen69(g(7, mega('Kangaskhan', 'Kangaskhan-Mega', { curHP: 1 }), lax(), 'Endeavor')).range, [234, 234]));
+  // A Dynamaxed target loses half of its pre-Dynamax HP.
+  check('Super Fang into Dynamax', same(gen69(g(8, mon('Raticate', 'Guts'), lax({ isDynamaxed: true }), 'Super Fang')).range, [117, 117]));
+}
+
+// ---------------------------------------------------------------------------
+// Neutralizing Gas, priority, conditional abilities (P2-02, P2-03, P2-05)
+// ---------------------------------------------------------------------------
+{
+  const gas = (extra) => mon('Weezing', 'Neutralizing Gas', extra);
+  for (const gen of [8, 9]) {
+    const speed = (attacker, defender, field) => gen69(g(gen, attacker, defender, 'Protect', field)).speed;
+    const leafeon = (extra) => mon('Leafeon', 'Chlorophyll', extra); // Spe 115
+    check('Gen ' + gen + ' Chlorophyll', speed(leafeon(), CHOMP, { weather: 'Sun' }).attacker === 230);
+    check('Gen ' + gen + ' Neutralizing Gas stops Chlorophyll', speed(leafeon(), gas(), { weather: 'Sun' }).attacker === 115);
+    check('Gen ' + gen + ' Neutralizing Gas stops Chlorophyll on defence', speed(gas(), leafeon(), { weather: 'Sun' }).defender === 115);
+    check('Gen ' + gen + ' Neutralizing Gas stops Surge Surfer', speed(mon('Raichu-Alola', 'Surge Surfer'), gas(), { terrain: 'Electric' }).attacker === 130);
+  }
+  check('Ability Shield keeps Chlorophyll', gen69(g(9, mon('Leafeon', 'Chlorophyll', { item: 'Ability Shield' }), gas(), 'Protect', { weather: 'Sun' })).speed.attacker === 230);
+
+  // Mega Tatsugiri SpA 135+20 = 155: Special Order +1 = 232. Weezing SpD 90; Dragon Pulse 85 x1
+  const tatsugiri = mega('Tatsugiri', 'Tatsugiri-Curly-Mega');
+  let r = damageCase(champions, 'Neutralizing Gas stops Special Order', sp(tatsugiri, gas(), 'Dragon Pulse'), { bp: 85, a: 155, d: 90, stab: STAB });
+  check('no Special Order claim under Neutralizing Gas', !r.assumptions.some((a) => /\+1 SpA/.test(a)) && r.assumptions.some((a) => /suppressed/.test(a)), JSON.stringify(r.assumptions));
+  damageCase(champions, 'Special Order without Neutralizing Gas', sp(tatsugiri, mon('Weezing', 'Levitate'), 'Dragon Pulse'), { bp: 85, a: 232, d: 90, stab: STAB });
+  // Entry effects of the engine itself: Intimidate under Neutralizing Gas does not lower Attack. Weezing Atk 110, Gunk Shot 120 vs Incineroar Def 110
+  damageCase(gen69, 'Neutralizing Gas stops Intimidate', g(9, gas(), mon('Incineroar', 'Intimidate', { abilityOn: true }), 'Gunk Shot'), { bp: 120, a: 110, d: 110, stab: STAB });
+
+  const priority = (gen, attacker, move, field) => gen69(g(gen, attacker, PIXIE, move, field)).speed.movePriority;
+  const plain = mon('Garchomp', 'Rough Skin');
+  for (const [move, value] of [['Trick Room', -7], ['Roar', -6], ['Whirlwind', -6], ['Dragon Tail', -6], ['Circle Throw', -6], ['Counter', -5], ['Mirror Coat', -5],
+    ['Avalanche', -4], ['Revenge', -4], ['Focus Punch', -3], ['Vital Throw', -1], ['Tackle', 0], ['Tailwind', 0], ['Quick Attack', 1], ['Extreme Speed', 2], ['Fake Out', 3], ['Protect', 4], ['Helping Hand', 5]]) {
+    if (['Counter', 'Mirror Coat'].includes(move)) continue; // refused: no damage model
+    for (const gen of [6, 7, 8, 9]) check('Gen ' + gen + ' ' + move + ' priority', priority(gen, plain, move) === value, priority(gen, plain, move));
+  }
+  check('Champions Trick Room priority', champions(sp(GARCHOMP, INCINEROAR, 'Trick Room')).speed.movePriority === -7);
+  check('Teleport priority', priority(7, plain, 'Teleport') === 0 && priority(8, plain, 'Teleport') === -6);
+  check('Ally Switch priority', priority(6, plain, 'Ally Switch') === 1 && priority(7, plain, 'Ally Switch') === 2);
+  check('Prankster status moves', priority(9, mon('Whimsicott', 'Prankster'), 'Tailwind') === 1 && priority(9, mon('Whimsicott', 'Prankster'), 'Trick Room') === -6);
+  check('Prankster leaves damaging moves alone', priority(9, mon('Whimsicott', 'Prankster'), 'Moonblast') === 0);
+  check('Neutralizing Gas stops Prankster', gen69(g(9, mon('Whimsicott', 'Prankster'), gas(), 'Tailwind')).speed.movePriority === 0);
+  const rilla = mon('Rillaboom', 'Overgrow');
+  check('Grassy Glide', priority(9, rilla, 'Grassy Glide', { terrain: 'Grassy' }) === 1 && priority(9, rilla, 'Grassy Glide') === 0);
+  check('airborne Grassy Glide', priority(9, mon('Rillaboom', 'Overgrow', { item: 'Air Balloon' }), 'Grassy Glide', { terrain: 'Grassy' }) === 0);
+  const talon = (extra) => mon('Talonflame', 'Gale Wings', extra);
+  check('Gale Wings at full HP', priority(9, talon(), 'Brave Bird') === 1 && priority(9, talon({ curHP: 100 }), 'Brave Bird') === 0 && priority(6, talon({ curHP: 100 }), 'Brave Bird') === 1);
+  check('Triage', priority(9, mon('Comfey', 'Triage'), 'Draining Kiss') === 3 && priority(9, mon('Comfey', 'Triage'), 'Floral Healing') === 3 && priority(9, mon('Comfey', 'Triage'), 'Moonblast') === 0);
+  // Effective priority reaches the damage path: Psychic Terrain and Queenly Majesty stop it.
+  check('Psychic Terrain blocks Gale Wings', gen69(g(9, talon(), PIXIE, 'Brave Bird', { terrain: 'Psychic' })).maxDamage === 0);
+  check('Queenly Majesty blocks Grassy Glide', gen69(g(9, rilla, mon('Tsareena', 'Queenly Majesty'), 'Grassy Glide', { terrain: 'Grassy' })).maxDamage === 0
+    && gen69(g(9, rilla, mon('Tsareena', 'Queenly Majesty'), 'Grassy Glide')).maxDamage > 0);
+
+  // Intimidate: Atk 182 at -1 = 121
+  const intimidate = (extra) => sp(GARCHOMP, mon('Incineroar', 'Intimidate', Object.assign({ sps: { hp: 32 } }, extra)), 'Earthquake');
+  r = damageCase(champions, 'active Intimidate', intimidate({ abilityOn: true }), Object.assign({ spread: true }, EQ, { a: 121 }));
+  check('explicit abilityOn is not an assumption', r.assumptions.length === 0 && same(r.range, [92, 110]), JSON.stringify([r.range, r.assumptions]));
+  r = damageCase(champions, 'Intimidate defaults to inactive', intimidate(), Object.assign({ spread: true }, EQ));
+  check('the Intimidate default is disclosed', r.assumptions.some((a) => /Intimidate is treated as not active/.test(a)), JSON.stringify(r.assumptions));
+}
 
 console.log('champions + gen69 calculators: ' + passed + ' passed, ' + failed + ' failed');
 process.exit(failed === 0 && passed >= 60 ? 0 : 1);

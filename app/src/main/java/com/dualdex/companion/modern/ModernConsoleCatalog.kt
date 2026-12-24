@@ -28,6 +28,7 @@ data class ModernConsoleGame(
     val gimmicks: Set<BattleGimmick>,
     /** Binary export [CleanRoomPkBinaryParser] can read; null means Pokepaste / manual entry only. */
     val pkFormat: PkFormat?,
+    /** Shown to the user next to the import options. Always set when [pkFormat] is. */
     val limitation: String? = null
 ) {
     val supportLevel: ModernSupportLevel get() = ModernSupportLevel.LEVEL_1_MANUAL_IMPORT
@@ -68,6 +69,11 @@ object ModernConsoleCatalog {
         )
     )
 
+    private fun unconfirmedImport(format: PkFormat) =
+        "The .${format.extension} import is experimental: its byte offsets come from public format documentation and " +
+            "have only been tested with synthetic files. They still await confirmation against exports from real hardware. " +
+            "Check every imported value, or use a Pokepaste."
+
     fun find(id: String): ModernConsoleGame? = games.firstOrNull { it.id == id }
 
     private fun gen69(
@@ -77,5 +83,5 @@ object ModernConsoleCatalog {
         generation: Int,
         pkFormat: PkFormat?,
         vararg gimmicks: BattleGimmick
-    ) = ModernConsoleGame(id, displayName, platform, GEN69_ASSET_NAME, generation, ModernStatSystem.EV_IV, gimmicks.toSet(), pkFormat)
+    ) = ModernConsoleGame(id, displayName, platform, GEN69_ASSET_NAME, generation, ModernStatSystem.EV_IV, gimmicks.toSet(), pkFormat, pkFormat?.let(::unconfirmedImport))
 }

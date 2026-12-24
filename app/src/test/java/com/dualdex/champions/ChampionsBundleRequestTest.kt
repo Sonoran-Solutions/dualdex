@@ -24,7 +24,8 @@ class ChampionsBundleRequestTest {
          "attacker":{"stats":{"hp":185,"atk":182,"def":115,"spa":90,"spd":105,"spe":169},"maxHP":185},
          "defender":{"stats":{"hp":202,"atk":135,"def":112,"spa":90,"spd":156,"spe":80},"maxHP":202},
          "speed":{"attacker":169,"defender":80},
-         "koChance":"guaranteed 2HKO","desc":"32 Atk Garchomp Earthquake vs. 32 HP / 2 Def Incineroar","assumptions":[]}
+         "koChance":"guaranteed 2HKO","desc":"32 Atk Garchomp Earthquake vs. 32 HP / 2 Def Incineroar",
+         "assumptions":["defender.abilityOn not given; Intimidate is treated as not active"]}
     """.trimIndent()
 
     @Test
@@ -85,6 +86,7 @@ class ChampionsBundleRequestTest {
         assertEquals(StatBlock(185, 182, 115, 90, 105, 169), result.attackerStats)
         assertEquals(202, result.defenderMaxHp)
         assertEquals(169 to 80, result.attackerSpeed to result.defenderSpeed)
+        assertEquals(listOf("defender.abilityOn not given; Intimidate is treated as not active"), result.assumptions)
     }
 
     @Test
@@ -99,5 +101,47 @@ class ChampionsBundleRequestTest {
             response.replace("\"ruleset\":\"champions_sp\"", "\"ruleset\":\"gen9_sv\""),
             response.replace("\"spe\":169", "\"speed\":169")
         )) assertTrue("$bad", ChampionsBundleResponse.parse(bad) is ChampionsBundleResponse.Failure)
+    }
+
+    @Test
+    fun `conditional states are sent only when given`() {
+        fun json(defender: ChampionsCombatant, move: ChampionsMove = ChampionsMove("Earthquake")) =
+            JSONObject(ChampionsBundleRequest(garchomp, defender, move).toJson())
+        assertFalse(json(incineroar).getJSONObject("defender").has("abilityOn"))
+        assertFalse(json(incineroar).getJSONObject("move").has("isPowerDoubled"))
+        // The bundle test asserts what this request gives: 92-110 instead of 138-164.
+        assertEquals(true, json(incineroar.copy(abilityOn = true)).getJSONObject("defender").get("abilityOn"))
+        // An explicit false is a statement (a broken Disguise), not the default.
+        assertEquals(false, json(incineroar.copy(abilityOn = false)).getJSONObject("defender").get("abilityOn"))
+        assertEquals(true, json(incineroar, ChampionsMove("Assurance", isPowerDoubled = true)).getJSONObject("move").get("isPowerDoubled"))
+    }
+
+    @Test
+    fun `multi-strike totals`() {
+        fun reply(strikes: List<List<Int>>, min: Int, max: Int) = ChampionsBundleResponse.parse(
+            JSONObject(response).put("damageByHit", org.json.JSONArray(strikes)).put("minDamage", min).put("maxDamage", max).toString()
+        )
+        val rolls = (10..25).toList()
+        assertEquals(20 to 50, (reply(listOf(rolls, rolls), 20, 50) as ChampionsBundleResponse.Success).let { it.minDamage to it.maxDamage })
+        val huge = List(16) { Int.MAX_VALUE }
+        // Int.MAX_VALUE * 2 wraps to -2 in Int arithmetic.
+        assertTrue(reply(listOf(huge, huge), -2, -2) is ChampionsBundleResponse.Failure)
+        assertTrue(reply(listOf(rolls.reversed()), 10, 25) is ChampionsBundleResponse.Failure)
+        assertTrue(reply(listOf(listOf(-1) + rolls.drop(1)), -1, 25) is ChampionsBundleResponse.Failure)
+        assertTrue(reply(listOf(rolls), 25, 10) is ChampionsBundleResponse.Failure)
+    }
+
+    @Test
+    fun `out of range numbers are failures`() {
+        for ((from, to) in listOf(
+            "\"maxHP\":202" to "\"maxHP\":-202",
+            "\"maxHP\":202" to "\"maxHP\":0",
+            "\"attacker\":169" to "\"attacker\":-169",
+            "\"defender\":80" to "\"defender\":-1",
+            "\"atk\":182" to "\"atk\":-182"
+        )) {
+            assertTrue(from, response.contains(from))
+            assertTrue(to, ChampionsBundleResponse.parse(response.replace(from, to)) is ChampionsBundleResponse.Failure)
+        }
     }
 }

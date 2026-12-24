@@ -52,6 +52,7 @@ object PokepasteParser {
     const val MAX_LINE_CHARS = 200
     const val DEFAULT_LEVEL = 100
     private const val MAX_EV_TOTAL = 510
+    private const val CHAMPIONS_LEVEL = 50
 
     private val TEAM_HEADER = Regex("^===.*===$")
     private val GENDER_SUFFIX = Regex("^(.*\\S)\\s+\\(([MF])\\)$")
@@ -66,9 +67,16 @@ object PokepasteParser {
         if (text.length > MAX_INPUT_CHARS) {
             return failure("Paste is ${text.length} characters long; the maximum is $MAX_INPUT_CHARS")
         }
+        val rawLines = text.removePrefix("\uFEFF").lines()
+        // Before trimming and before headers are skipped, both of which would hide the problem.
+        // Such input is not a text paste at all, so nothing of it is imported.
+        rawLines.forEachIndexed { index, raw ->
+            if (raw.length > MAX_LINE_CHARS) return failure("Line is longer than $MAX_LINE_CHARS characters", index + 1)
+            if (raw.any { it.isISOControl() && it != '\t' }) return failure("Line contains control characters", index + 1)
+        }
         val blocks = mutableListOf<MutableList<IndexedValue<String>>>()
         var startNew = true
-        text.removePrefix("\uFEFF").lines().map { it.replace('\u00A0', ' ').trim() }.withIndex().forEach { line ->
+        rawLines.map { it.replace('\u00A0', ' ').trim() }.withIndex().forEach { line ->
             if (line.value.isEmpty() || TEAM_HEADER.matches(line.value)) {
                 startNew = true
             } else {
@@ -91,8 +99,8 @@ object PokepasteParser {
         return PokepasteResult(sets, diagnostics)
     }
 
-    private fun failure(message: String) =
-        PokepasteResult(emptyList(), listOf(PokepasteDiagnostic(PokepasteDiagnostic.Severity.ERROR, 1, message)))
+    private fun failure(message: String, line: Int = 1) =
+        PokepasteResult(emptyList(), listOf(PokepasteDiagnostic(PokepasteDiagnostic.Severity.ERROR, line, message)))
 
     private class SetReader(
         private val lines: List<IndexedValue<String>>,
@@ -100,7 +108,8 @@ object PokepasteParser {
     ) {
         private var line = 0
         private var failed = false
-        private val seen = mutableSetOf<String>()
+        /** Attribute to the line it was given on. */
+        private val seen = mutableMapOf<String, Int>()
         private val moves = mutableListOf<String>()
         private var set = PokepasteSet(species = "")
 
@@ -108,19 +117,27 @@ object PokepasteParser {
             lines.forEachIndexed { position, (index, text) ->
                 line = index + 1
                 when {
-                    text.length > MAX_LINE_CHARS -> error("Line is longer than $MAX_LINE_CHARS characters")
-                    text.any { it.isISOControl() } -> error("Line contains control characters")
+                    '\t' in text -> error("Line contains control characters")
                     position == 0 -> readHeader(text)
                     text.startsWith("-") -> readMove(text.drop(1).trim())
                     else -> readAttribute(text)
                 }
             }
+            validateStatPoints()
             return if (failed) null else set.copy(moves = moves.toList())
         }
 
-        private fun error(message: String) {
+        /** Champions has neither IVs nor levels. Checked last, so the order of the lines does not matter. */
+        private fun validateStatPoints() {
+            if (set.sps == null) return
+            if (set.ivs != null) error("IVs and SPs cannot be combined", seen.getValue("iv"))
+            val level = set.level
+            if (level != null && level != CHAMPIONS_LEVEL) error("A set with SPs is always Level $CHAMPIONS_LEVEL, got $level", seen.getValue("level"))
+        }
+
+        private fun error(message: String, at: Int = line) {
             failed = true
-            diagnostics += PokepasteDiagnostic(PokepasteDiagnostic.Severity.ERROR, line, message)
+            diagnostics += PokepasteDiagnostic(PokepasteDiagnostic.Severity.ERROR, at, message)
         }
 
         private fun warn(message: String) {
@@ -183,7 +200,7 @@ object PokepasteParser {
 
         private fun firstTime(key: String): Boolean {
             // "SP:" and "SPs:" are the same attribute.
-            val unique = seen.add(key.lowercase().removeSuffix("s"))
+            val unique = seen.putIfAbsent(key.lowercase().removeSuffix("s"), line) == null
             if (!unique) error("$key is given twice")
             return unique
         }
@@ -225,7 +242,7 @@ object PokepasteParser {
             val problems = ChampionsSpSpread.validate(points)
             when {
                 set.evs != null -> error("EVs and SPs cannot be combined")
-                problems.isNotEmpty() -> problems.forEach(::error)
+                problems.isNotEmpty() -> problems.forEach { error(it) }
                 else -> set = set.copy(sps = ChampionsSpSpread(points))
             }
         }

@@ -422,6 +422,35 @@ anything the engine fills in is listed in `assumptions`.
   exactly are refused, not approximated. Tera is accepted but reported as
   hypothetical in SP mode. Roster and regulation legality are not checked.
 
+Rules `modern-common.js` adds around the engine, for both bundles:
+
+- **Turn order.** Trick Room and priority decide the power of Fishious Rend, Bolt
+  Beak, Payback and Analytic. The target is assumed to use a priority 0 move
+  (reported); a Speed tie is refused for these. Assurance, Avalanche and Revenge
+  depend on an event instead: `move.isPowerDoubled`. Speed 1809+ wraps around in
+  Trick Room in Gen 6-9 and `gen9_ev`, but not in `champions_sp`.
+- **`speed.movePriority`** is the effective priority, including Prankster, Gale
+  Wings, Triage and Grassy Glide. `speed.first` is within one bracket and is
+  `unknown` when both sides always move last (Lagging Tail, Stall).
+- **Disguise / Ice Face.** The intact form takes the first strike (Ice Face:
+  physical only). `abilityOn: false` or the broken form turns that off. Mold
+  Breaker and its equivalents bypass it, and so does Neutralizing Gas here.
+  Pokemon Showdown and @smogon/calc instead class both abilities as not
+  suppressible by Neutralizing Gas, so this is an open point (see
+  `NOT_SUPPRESSED_BY_GAS`); the response always reports it.
+- **Spicy Spray** burns on every strike, so multi-strike physical moves into it are
+  refused unless the attacker cannot be burned.
+- **Neutralizing Gas** is applied before entry effects and Speed abilities.
+- **Dynamax** floors current and maximum HP alike, ignores Choice Scarf and turns
+  status moves into Max Guard. A protected Dynamaxed target is behind Max Guard,
+  which also stops Max Moves.
+- **Dragon Darts** strikes each target once in Doubles, twice in Singles or with
+  `hitsSingleTarget`; `hits` overrides both.
+- **Fixed damage** (Super Fang, Nature's Madness, Ruination, Endeavor, Seismic Toss,
+  Night Shade, Sonic Boom, Dragon Rage, Final Gambit) respects immunities. Other
+  moves without a power model (Counter, OHKO moves, Beat Up, ...) are refused, so a
+  successful 0 means immunity, protection or failure.
+
 ```bash
 cd tools/calc-bundler && npm run build:champions && npm run build:gen69   # regenerate; rebuild twice and compare sha256sum
 node tools/calc-bundler/test_champions_and_gen69.js                       # fast check of the shipped artifacts

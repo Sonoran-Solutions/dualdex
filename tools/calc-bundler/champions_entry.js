@@ -34,8 +34,8 @@
 import { Generations } from '@smogon/calc';
 import { CHAMPIONS_MEGAS, CHAMPIONS_MOVES, CHAMPIONS_ONLY_ABILITIES } from './champions-data.js';
 import {
-  RUIN_FLAGS, buildField, buildMove, buildPokemon, checkKeys, fail, hasOwn, jsonBoundary, lookup, oneOf, optionalBool,
-  optionalInt, parseBoostedStat, parseEvIvSpread, parseHits, parseStatTable, parseTera, runCalculation, sumStats,
+  MOVE_KEYS, RUIN_FLAGS, buildField, buildMove, buildPokemon, checkKeys, fail, hasOwn, isSuppressed, jsonBoundary, lookup, oneOf,
+  optionalBool, optionalInt, parseBoostedStat, parseEvIvSpread, parseMoveOptions, parseStatTable, parseTera, runCalculation, sumStats,
 } from './modern-common.js';
 
 const MAX_PER_STAT = 32;
@@ -90,20 +90,15 @@ const FIELD_RULES = {
   sideFlags: ['isAuroraVeil', 'isBattery', 'isPowerSpot', 'isSteelySpirit'],
 };
 
-function parseMove(mode, raw, attacker) {
-  checkKeys('move', raw, ['name', 'isCrit', 'hits', 'isStellarFirstUse', 'hitsSingleTarget']);
+function parseMove(mode, raw, attacker, gameType, assumptions) {
+  checkKeys('move', raw, MOVE_KEYS.concat('isStellarFirstUse'));
   const data = lookup(gens.moves, 'move.name', raw.name);
   if (data.isZ || data.isMax) fail('move.name: Z-Moves and Max Moves do not exist here: ' + data.name);
   const isStellarFirstUse = optionalBool('move', raw, 'isStellarFirstUse');
   if (isStellarFirstUse && attacker.teraType !== 'Stellar') fail('move.isStellarFirstUse needs attacker.teraType Stellar');
-  const overrides = mode === 'champions_sp' && hasOwn(CHAMPIONS_MOVES, data.name) ? Object.assign({}, CHAMPIONS_MOVES[data.name]) : {};
-  // A spread move with one remaining target is not reduced to 0.75x.
-  if (optionalBool('move', raw, 'hitsSingleTarget')) {
-    if (['Expanding Force', 'Tera Starstorm'].includes(data.name)) fail('move.hitsSingleTarget is not supported for ' + data.name);
-    overrides.target = 'normal';
-  }
-  const options = { isCrit: optionalBool('move', raw, 'isCrit'), hits: parseHits(raw, data), isStellarFirstUse };
-  if (Object.keys(overrides).length) options.overrides = overrides;
+  const overrides = mode === 'champions_sp' && hasOwn(CHAMPIONS_MOVES, data.name) ? CHAMPIONS_MOVES[data.name] : undefined;
+  const options = parseMoveOptions(raw, data, attacker, gameType, false, overrides, assumptions);
+  options.isStellarFirstUse = isStellarFirstUse;
   return { data, options };
 }
 
@@ -131,8 +126,7 @@ function adaptChampionsAbilities(attacker, defender, parsedMove, move, battle) {
   };
   let verify;
 
-  // Neutralizing Gas removes the ability altogether: the engine already blanks the unknown name.
-  const active = (pokemon, other) => (CHAMPIONS_ONLY_ABILITIES.includes(pokemon.ability) && !other.hasAbility('Neutralizing Gas') ? pokemon.ability : '');
+  const active = (pokemon, other) => (CHAMPIONS_ONLY_ABILITIES.includes(pokemon.ability) && !isSuppressed(pokemon, other, field) ? pokemon.ability : '');
   const attacking = active(attacker, defender);
   const defending = active(defender, attacker);
 
@@ -178,7 +172,15 @@ function adaptChampionsAbilities(attacker, defender, parsedMove, move, battle) {
       if (result.move.type === 'Fire') unsupported('Aura Guard', 'against a Fire contact move');
     };
   }
-  // Spicy Spray and Piercing Drill do not change an unprotected hit.
+  if (defending === 'Spicy Spray' && !attacker.status && !attacker.hasType('Fire')) {
+    // Every strike burns its user, so later physical strikes would be halved.
+    verify = (result) => {
+      if (result.move.category === 'Physical' && Array.isArray(result.damage) && Array.isArray(result.damage[0])) {
+        unsupported('Spicy Spray', 'against a multi-strike physical move');
+      }
+    };
+  }
+  // Piercing Drill does not change an unprotected hit.
   return { engine, labels, verify };
 }
 
@@ -202,17 +204,17 @@ function handle(input) {
   if (mode === 'champions_sp' && (attacker.teraType || defender.teraType)) {
     assumptions.push('Terastallization is hypothetical: Champions battles are Mega-only as of Regulation M-D');
   }
+  const battle = buildField(Object.assign({ trickRoomWraps: mode !== 'champions_sp' }, FIELD_RULES), input.field);
   // Special Order raises SpA one stage on entry. Applied for the caller, exactly
   // like the engine's own Intrepid Sword / Dauntless Shield / Download handling.
-  for (const [where, pokemon] of [['attacker', attacker], ['defender', defender]]) {
-    if (pokemon.ability === 'Special Order') {
+  for (const [where, pokemon, other] of [['attacker', attacker, defender], ['defender', defender, attacker]]) {
+    if (pokemon.ability === 'Special Order' && !isSuppressed(pokemon, other, battle.field)) {
       pokemon.boosts.spa = Math.min(6, pokemon.boosts.spa + 1);
       assumptions.push(where + ': Special Order +1 SpA applied on top of the given boosts');
     }
   }
-  const parsedMove = parseMove(mode, input.move, attacker);
+  const parsedMove = parseMove(mode, input.move, attacker, battle.field.gameType, assumptions);
   const move = buildMove(gens, attacker, parsedMove.data, parsedMove.options);
-  const battle = buildField(FIELD_RULES, input.field);
   const { engine, labels, verify } = mode === 'champions_sp'
     ? adaptChampionsAbilities(attacker, defender, parsedMove, move, battle)
     : { engine: {}, labels: [], verify: undefined };

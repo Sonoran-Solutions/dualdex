@@ -131,4 +131,69 @@ class ChampionsTeamPreviewMatrixTest {
         assertThrows(IllegalArgumentException::class.java) { mon("x", hp = 0) }
         assertThrows(IllegalArgumentException::class.java) { PreviewMove("x", PokemonType.FIRE, PreviewMoveCategory.STATUS, 40) }
     }
+
+    private val protect = PreviewMove("Protect", PokemonType.NORMAL, PreviewMoveCategory.STATUS)
+
+    @Test
+    fun `a single-target move hits only one opponent per turn`() {
+        val attackers = List(4) { mon("A$it", tackle) }
+        val defenders = List(4) { mon("D$it", protect) }
+        // floor(22*40*100/100/50)+2 = 19; x0.925 x1.5 STAB, 150 HP.
+        val one = ChampionsTeamPreviewMatrix.estimateDamage(attackers[0], defenders[0], tackle)
+        assertEquals(0.17575, one, 1e-9)
+        // Two Tackles land on two bars in total: (0.17575 + 0.17575) / 2, not 0.3515.
+        assertTrue(ChampionsTeamPreviewMatrix(attackers, defenders).leads.all { Math.abs(it.averageScore - one) < 1e-9 && Math.abs(it.worstScore - one) < 1e-9 })
+        // Incoming damage follows the same rule.
+        assertTrue(ChampionsTeamPreviewMatrix(defenders, attackers).leads.all { Math.abs(it.averageScore + one) < 1e-9 })
+    }
+
+    @Test
+    fun `only spread moves hit both opponents, at three quarters`() {
+        val spread = PreviewMove("Swift", PokemonType.NORMAL, PreviewMoveCategory.PHYSICAL, 40, isSpread = true)
+        val targets = listOf(mon("x", protect), mon("y", protect))
+        val one = 0.17575
+        fun turn(vararg attackers: PreviewPokemon) = ChampionsTeamPreviewMatrix.bestTurn(attackers.toList(), targets)
+        assertEquals(one * 0.75, turn(mon("a", spread), mon("b", protect)), 1e-9)
+        assertEquals((one * 1.5 + one) / 2, turn(mon("a", spread), mon("b", tackle)), 1e-9)
+        assertEquals(one / 2, turn(mon("a", tackle), mon("b", protect)), 1e-9)
+        assertEquals(0.0, turn(mon("a", protect), mon("b", protect)), 0.0)
+    }
+
+    @Test
+    fun `the pair picks targets and moves together`() {
+        val ground = mon("ground", earthquake.copy(name = "High Horsepower", isSpread = false), atk = 400)
+        val normal = mon("normal", tackle)
+        // Ground cannot hit the Flying type and knocks out the Steel type; the partner must therefore take the Flying type.
+        val steel = mon("steel", types = listOf(PokemonType.STEEL))
+        val flying = mon("flying", types = listOf(PokemonType.FLYING))
+        assertEquals((1.0 + 0.17575) / 2, ChampionsTeamPreviewMatrix.bestTurn(listOf(ground, normal), listOf(steel, flying)), 1e-9)
+        // Overkill on one target is worth nothing: two knock-out hits are split.
+        val bait = listOf(mon("s1", types = listOf(PokemonType.STEEL)), mon("s2", types = listOf(PokemonType.STEEL)))
+        assertEquals(1.0, ChampionsTeamPreviewMatrix.bestTurn(listOf(ground, ground), bait), 0.0)
+        assertEquals(0.5, ChampionsTeamPreviewMatrix.bestTurn(listOf(ground, mon("idle", protect)), bait), 0.0)
+    }
+
+    @Test
+    fun `duplicate and unusable team members are rejected`() {
+        val four = team(4)
+        assertThrows(IllegalArgumentException::class.java) { ChampionsTeamPreviewMatrix(List(4) { four[0] }, team()) }
+        assertThrows(IllegalArgumentException::class.java) { ChampionsTeamPreviewMatrix(team(), four.dropLast(1) + mon(" p0 ")) }
+        // The same Pokémon on both sides is a legal mirror.
+        assertEquals(6, ChampionsTeamPreviewMatrix(four, four).leads.size)
+        assertThrows(IllegalArgumentException::class.java) { mon(" ") }
+        assertThrows(IllegalArgumentException::class.java) { PreviewMove("", PokemonType.FIRE, PreviewMoveCategory.STATUS) }
+        assertThrows(IllegalArgumentException::class.java) { mon("x", tackle, PreviewMove("tackle ", PokemonType.NORMAL, PreviewMoveCategory.PHYSICAL, 40)) }
+        for (bad in listOf(-1, 0, 10001, 3000000, Int.MAX_VALUE)) {
+            assertThrows(IllegalArgumentException::class.java) { mon("x", atk = bad) }
+            assertThrows(IllegalArgumentException::class.java) { mon("x", spa = bad) }
+            assertThrows(IllegalArgumentException::class.java) { mon("x", hp = bad) }
+        }
+    }
+
+    @Test
+    fun `the largest accepted values do not overflow`() {
+        val hardest = PreviewMove("Hardest", PokemonType.NORMAL, PreviewMoveCategory.PHYSICAL, 250)
+        val frail = PreviewPokemon("frail", listOf(PokemonType.NORMAL), StatBlock(PreviewPokemon.MAX_STAT, 1, 1, 1, 1, 1), listOf(tackle))
+        assertEquals(1.0, ChampionsTeamPreviewMatrix.estimateDamage(mon("x", hardest, atk = PreviewPokemon.MAX_STAT), frail, hardest), 0.0)
+    }
 }

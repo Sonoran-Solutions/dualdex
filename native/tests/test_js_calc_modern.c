@@ -11,7 +11,7 @@
  * Expected-value provenance
  * -------------------------
  * Hand-derived from the published formulas, independently of the engine; all 16
- * rolls of every strike are asserted. The broader matrix (355 checks) runs under
+ * rolls of every strike are asserted. The broader matrix runs under
  * Node in tools/calc-bundler/test_champions_and_gen69.js; this suite proves the
  * same artifacts give the same answers inside the production QuickJS engine.
  *
@@ -180,6 +180,32 @@ static const Fixture FIXTURES[] = {
      GEN(9, NEUTRAL("Chien-Pao", "Sword of Ruin"), NEUTRAL("Garchomp", "Rough Skin"), "\"name\":\"Icicle Crash\"", ""),
      "gen9_sv", "Ice", 1,
      {{312, 316, 316, 324, 328, 328, 336, 340, 340, 348, 348, 352, 360, 360, 364, 372}}},
+    /* Trick Room lets Snorlax (Spe 50) act before Dracovish (Spe 95), so Fishious Rend keeps its Champions 80 BP.
+     * x1.5 Strong Jaw = 120; Atk 110 vs Def 85: 22*120*110/85 = 3416 -> 68 + 2 = 70 */
+    {"champions_trick_room_fishious_rend", JS_CALC_RULESET_CHAMPIONS,
+     SP(NEUTRAL("Dracovish", "Strong Jaw"), NEUTRAL("Snorlax", "Thick Fat"), "\"name\":\"Fishious Rend\"", "\"isTrickRoom\":true"), "champions_sp", "Water", 1,
+     {{88, 90, 90, 91, 93, 94, 94, 96, 97, 97, 99, 100, 100, 102, 103, 105}}},
+    /* One dart for each opponent: 50 BP, Atk 140 vs Def 85: 1811 -> 36 + 2 = 38 */
+    {"champions_dragon_darts_split", JS_CALC_RULESET_CHAMPIONS,
+     SP(NEUTRAL("Dragapult", "Clear Body"), NEUTRAL("Snorlax", "Thick Fat"), "\"name\":\"Dragon Darts\"", ""), "champions_sp", "Dragon", 1,
+     {{48, 48, 49, 49, 49, 51, 51, 51, 52, 52, 54, 54, 54, 55, 55, 57}}},
+    {"champions_dragon_darts_one_target", JS_CALC_RULESET_CHAMPIONS,
+     SP(NEUTRAL("Dragapult", "Clear Body"), NEUTRAL("Snorlax", "Thick Fat"), "\"name\":\"Dragon Darts\",\"hitsSingleTarget\":true", ""), "champions_sp", "Dragon", 2,
+     {{48, 48, 49, 49, 49, 51, 51, 51, 52, 52, 54, 54, 54, 55, 55, 57},
+      {48, 48, 49, 49, 49, 51, 51, 51, 52, 52, 54, 54, 54, 55, 55, 57}}},
+    /* Super Fang: floor(235 / 2) */
+    {"gen9_super_fang", JS_CALC_RULESET_GEN69,
+     GEN(9, NEUTRAL("Raticate", "Guts"), NEUTRAL("Snorlax", "Thick Fat"), "\"name\":\"Super Fang\"", ""), "gen9_sv", "Normal", 1,
+     {{117, 117, 117, 117, 117, 117, 117, 117, 117, 117, 117, 117, 117, 117, 117, 117}}},
+    /* Intact Disguise takes the first strike */
+    {"gen9_disguise", JS_CALC_RULESET_GEN69,
+     GEN(9, NEUTRAL("Garchomp", "Rough Skin"), NEUTRAL("Mimikyu", "Disguise"), EARTHQUAKE, ""), "gen9_sv", "Ground", 1,
+     {{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}}},
+    /* Dynamax Level 0 keeps Multiscale at full HP (181 -> 271). Dragon Claw 80, Atk 150 vs Def 150: 35 + 2 = 37, x0.5 */
+    {"gen8_dynamax_multiscale", JS_CALC_RULESET_GEN69,
+     GEN(8, NEUTRAL("Garchomp", "Rough Skin"), NEUTRAL("Lugia", "Multiscale") ",\"isDynamaxed\":true,\"dynamaxLevel\":0", "\"name\":\"Dragon Claw\"", ""),
+     "gen8_swsh_bdsp", "Dragon", 1,
+     {{23, 23, 24, 24, 24, 24, 24, 25, 25, 25, 26, 26, 26, 27, 27, 27}}},
 };
 #define FIXTURE_COUNT ((int)(sizeof(FIXTURES) / sizeof(FIXTURES[0])))
 
@@ -259,12 +285,17 @@ static const Rejected REJECTED[] = {
     {"champions_unlisted_mega", JS_CALC_RULESET_CHAMPIONS, SP("\"species\":\"Garchomp\",\"megaForm\":\"Garchomp-Mega-X\"", INCINEROAR_SP, EARTHQUAKE, "")},
     {"champions_mega_and_tera", JS_CALC_RULESET_CHAMPIONS, SP("\"species\":\"Garchomp\",\"megaForm\":\"Garchomp-Mega\",\"teraType\":\"Fire\"", INCINEROAR_SP, EARTHQUAKE, "")},
     {"champions_gen69_request", JS_CALC_RULESET_CHAMPIONS, GEN(9, NEUTRAL("Garchomp", "Rough Skin"), NEUTRAL("Sylveon", "Pixilate"), EARTHQUAKE, "")},
+    {"champions_order_on_speed_tie", JS_CALC_RULESET_CHAMPIONS, SP(GARCHOMP_SP, GARCHOMP_SP, "\"name\":\"Payback\"", "")},
+    {"champions_multi_strike_into_spicy_spray", JS_CALC_RULESET_CHAMPIONS,
+     SP(NEUTRAL("Cinccino", "Skill Link"), "\"species\":\"Scovillain\",\"megaForm\":\"Scovillain-Mega\"", "\"name\":\"Tail Slap\"", "")},
+    {"champions_gmax", JS_CALC_RULESET_CHAMPIONS, SP(NEUTRAL("Charizard-Gmax", "Blaze"), INCINEROAR_SP, EARTHQUAKE, "")},
     {"champions_malformed", JS_CALC_RULESET_CHAMPIONS, "{not json"},
     {"gen69_gen5", JS_CALC_RULESET_GEN69, GEN(5, NEUTRAL("Garchomp", "Rough Skin"), NEUTRAL("Sylveon", "Pixilate"), EARTHQUAKE, "")},
     {"gen69_mega_in_gen9", JS_CALC_RULESET_GEN69, GEN(9, "\"species\":\"Garchomp\",\"megaForm\":\"Garchomp-Mega\"", NEUTRAL("Sylveon", "Pixilate"), EARTHQUAKE, "")},
     {"gen69_tera_in_gen8", JS_CALC_RULESET_GEN69, GEN(8, "\"species\":\"Garchomp\",\"teraType\":\"Fire\"", NEUTRAL("Sylveon", "Pixilate"), EARTHQUAKE, "")},
     {"gen69_z_without_crystal", JS_CALC_RULESET_GEN69, GEN(7, NEUTRAL("Garchomp", "Rough Skin"), NEUTRAL("Sylveon", "Pixilate"), "\"name\":\"Earthquake\",\"useZ\":true", "")},
     {"gen69_champions_request", JS_CALC_RULESET_GEN69, SP(GARCHOMP_SP, INCINEROAR_SP, EARTHQUAKE, "")},
+    {"gen69_unmodelled_move", JS_CALC_RULESET_GEN69, GEN(9, NEUTRAL("Garchomp", "Rough Skin"), NEUTRAL("Sylveon", "Pixilate"), "\"name\":\"Counter\"", "")},
     {"gen69_malformed", JS_CALC_RULESET_GEN69, "[]"},
 };
 #define REJECTED_COUNT ((int)(sizeof(REJECTED) / sizeof(REJECTED[0])))

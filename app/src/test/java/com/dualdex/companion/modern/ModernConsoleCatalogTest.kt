@@ -25,11 +25,22 @@ class ModernConsoleCatalogTest {
     fun `import format and calculator generation agree`() {
         for (game in ModernConsoleCatalog.games) {
             game.pkFormat?.let { assertEquals(game.id, game.calculatorGeneration, it.generation) }
-            if (game.pkFormat == null) assertNotNull("${game.id} must explain the missing import", game.limitation)
+            assertNotNull("${game.id} must state its import limitation", game.limitation)
         }
         val champions = ModernConsoleCatalog.find("champions")!!
         assertEquals(ModernStatSystem.CHAMPIONS_STAT_POINTS, champions.statSystem)
         assertEquals("champions_calc_bundle.js", champions.calculatorAsset)
         assertNull(champions.calculatorGeneration)
+    }
+
+    @Test
+    fun `binary imports disclose that their offsets are unconfirmed`() {
+        val importable = ModernConsoleCatalog.games.filter { it.pkFormat != null }
+        assertEquals(PkFormat.values().toSet(), importable.map { it.pkFormat }.toSet())
+        for (game in importable) {
+            val limitation = game.limitation.orEmpty()
+            assertTrue(game.id, limitation.contains(".${game.pkFormat!!.extension} "))
+            assertTrue(game.id, limitation.contains("await confirmation against exports from real hardware"))
+        }
     }
 }

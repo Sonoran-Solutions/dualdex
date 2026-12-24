@@ -85,6 +85,37 @@ class PokepasteParserTest {
     }
 
     @Test
+    fun `stat points exclude IVs and other levels in any line order`() {
+        assertRejected("Garchomp\nSPs: 32 Atk\nIVs: 0 Spe", 3, "IVs and SPs cannot be combined")
+        assertRejected("Garchomp\nIVs: 0 Spe\nSPs: 32 Atk", 2, "IVs and SPs cannot be combined")
+        assertRejected("Garchomp\nIVs: 31 HP\nSPs: 32 Atk", 2, "IVs and SPs cannot be combined")
+        assertRejected("Garchomp\nSPs: 32 Atk\nLevel: 100", 3, "always Level 50")
+        assertRejected("Garchomp\nLevel: 49\nSPs: 32 Atk", 2, "always Level 50")
+        for (lines in listOf(listOf("SPs: 32 Atk", "IVs: 0 Spe", "Level: 100"), listOf("Level: 100", "IVs: 0 Spe", "SPs: 32 Atk"))) {
+            assertEquals(2, PokepasteParser.parse("Garchomp\n" + lines.joinToString("\n")).errors.size)
+        }
+        assertEquals(50, one("Garchomp\nSPs: 32 Atk\nLevel: 50").level)
+        assertEquals(50, one("Garchomp\nLevel: 50\nSPs: 32 Atk").level)
+        assertThrows(IllegalArgumentException::class.java) {
+            PokepasteParser.export(listOf(PokepasteSet("Garchomp", sps = ChampionsSpSpread(atk = 32), level = 100)))
+        }
+    }
+
+    @Test
+    fun `raw lines are checked before trimming and before headers are skipped`() {
+        assertRejected("===\u0000===\nPikachu", 1, "control characters")
+        assertRejected("=== " + "x".repeat(300) + " ===\nPikachu", 1, "longer than")
+        assertRejected("Pikachu\u000B", 1, "control characters")
+        assertRejected("Pikachu\n\u000B\n", 2, "control characters")
+        assertRejected("Pikachu\n- Tackle\u000C", 3 - 1, "control characters")
+        assertRejected("\u001FPikachu", 1, "control characters")
+        assertRejected("Pikachu\n\n" + " ".repeat(PokepasteParser.MAX_LINE_CHARS + 1), 3, "longer than")
+        assertRejected("Pikachu" + " ".repeat(PokepasteParser.MAX_LINE_CHARS), 1, "longer than")
+        assertRejected("Pika\tchu", 1, "control characters")
+        assertEquals("Pikachu", one("\tPikachu\t").species)
+    }
+
+    @Test
     fun `reads a full team with headers, CRLF, trailing spaces and a BOM`() {
         val team = "\uFEFF=== [gen9vgc] Team ===\r\n\r\n" + List(6) { "Mon$it @ Item$it  \r\n- Move$it  " }.joinToString("\r\n\r\n\r\n")
         val result = PokepasteParser.parse(team)

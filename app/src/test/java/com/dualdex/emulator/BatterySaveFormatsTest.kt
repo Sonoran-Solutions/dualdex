@@ -402,11 +402,11 @@ class BatterySaveFormatsTest {
         assertTrue(play(crystal) is SwitchResult.Success)
         val id = requireNotNull(saves.activeIdentity)
         backup.writeBytes(save(32816, 0x22))
-        val stagingRoot = File(baseDir, "save_staging").apply { mkdirs() }
+        val stagingRoot = saves.getStagingFile(id, "import_candidate.tmp").parentFile!!
         val candidateLink = File(stagingRoot, "${id.storageKey}__import_candidate.tmp").toPath()
         Files.createSymbolicLink(candidateLink, backup.absoluteFile.toPath())
 
-        val candidateOutcome = saves.importBatterySave(id, java.io.ByteArrayInputStream(save(32816, 0x77)))
+        val candidateOutcome = saves.importBatterySaveDetailed(id, java.io.ByteArrayInputStream(save(32816, 0x77)))
         assertFalse("import must refuse linked staging candidate", candidateOutcome.success)
         assertArrayEquals("protected .bak must be untouched", save(32816, 0x22), backup.readBytes())
         assertTrue("link itself must remain untouched", Files.isSymbolicLink(candidateLink))
@@ -415,7 +415,7 @@ class BatterySaveFormatsTest {
         Files.delete(candidateLink)
         val rollbackLink = File(stagingRoot, "${id.storageKey}__import_rollback.sav").toPath()
         Files.createSymbolicLink(rollbackLink, backup.absoluteFile.toPath())
-        val rollbackOutcome = saves.importBatterySave(id, java.io.ByteArrayInputStream(save(32816, 0x77)))
+        val rollbackOutcome = saves.importBatterySaveDetailed(id, java.io.ByteArrayInputStream(save(32816, 0x77)))
         assertFalse("import must refuse linked rollback file", rollbackOutcome.success)
         assertArrayEquals("protected .bak must be untouched", save(32816, 0x22), backup.readBytes())
 
@@ -424,7 +424,7 @@ class BatterySaveFormatsTest {
         stagingRoot.deleteRecursively()
         val outsideDir = File(baseDir, "outside_staging").apply { mkdirs() }
         Files.createSymbolicLink(stagingRoot.toPath(), outsideDir.absoluteFile.toPath())
-        val dirOutcome = saves.importBatterySave(id, java.io.ByteArrayInputStream(save(32816, 0x77)))
+        val dirOutcome = saves.importBatterySaveDetailed(id, java.io.ByteArrayInputStream(save(32816, 0x77)))
         assertFalse("import must refuse linked save_staging directory", dirOutcome.success)
         assertArrayEquals("protected .bak must be untouched", save(32816, 0x22), backup.readBytes())
     }

@@ -1559,12 +1559,16 @@ open class SaveStateManager(
             } finally {
                 if (stagingValidated) {
                     val tempPath = tempCandidate.toPath()
-                    if (!Files.isSymbolicLink(tempPath) && Files.isRegularFile(tempPath, LinkOption.NOFOLLOW_LINKS)) {
-                        Files.deleteIfExists(tempPath)
+                    runCatching {
+                        if (!Files.isSymbolicLink(tempPath) && Files.isRegularFile(tempPath, LinkOption.NOFOLLOW_LINKS)) {
+                            Files.deleteIfExists(tempPath)
+                        }
                     }
                     val backupPath = sramBackup.toPath()
-                    if (!Files.isSymbolicLink(backupPath) && Files.isRegularFile(backupPath, LinkOption.NOFOLLOW_LINKS)) {
-                        Files.deleteIfExists(backupPath)
+                    runCatching {
+                        if (!Files.isSymbolicLink(backupPath) && Files.isRegularFile(backupPath, LinkOption.NOFOLLOW_LINKS)) {
+                            Files.deleteIfExists(backupPath)
+                        }
                     }
                 }
             }

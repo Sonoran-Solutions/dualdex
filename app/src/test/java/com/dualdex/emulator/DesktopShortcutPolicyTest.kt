@@ -11,6 +11,7 @@ import com.dualdex.settings.CompanionToggleShortcut
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -60,10 +61,10 @@ class DesktopShortcutPolicyTest {
     }
 
     @Test fun textEntryAndDialogsKeepEveryKey() {
-        val closing = BackAction.CLOSE_MODAL_SHEET
         for ((code, meta, _) in bindings + Triple(KEYCODE_ESCAPE, 0, DesktopShortcut.BACK)) {
-            assertNull("typing $code", press(code, meta, context(TEXT_ENTRY, back = closing)))
-            assertNull("dialog $code", press(code, meta, context(DIALOG, back = closing)))
+            for (state in listOf(TEXT_ENTRY, DIALOG)) for (back in BackAction.values()) {
+                assertNull("$state $code $back", press(code, meta, context(state, back = back)))
+            }
         }
     }
 
@@ -104,6 +105,17 @@ class DesktopShortcutPolicyTest {
         }
     }
 
+    @Test fun aRefusedQuickLoadStaysRefusedWhenHardcoreEndsBeforeItRuns() {
+        val refused = press(KEYCODE_F8, 0, context(mayLoad = false))!!
+        for (mayLoadNow in listOf(false, true)) {
+            assertNotNull("mayLoadNow=$mayLoadNow", QuickStateShortcut.refusal(refused, mayLoadNow))
+        }
+        // An accepted load still obeys a policy that turned Hardcore since; saving is always allowed.
+        assertNotNull(QuickStateShortcut.refusal(DesktopShortcut.QUICK_LOAD, mayLoadState = false))
+        assertNull(QuickStateShortcut.refusal(DesktopShortcut.QUICK_LOAD, mayLoadState = true))
+        assertNull(QuickStateShortcut.refusal(DesktopShortcut.QUICK_SAVE, mayLoadState = false))
+    }
+
     @Test fun tabCyclingNeedsAVisibleCompanion() {
         assertNull(press(KEYCODE_TAB, ctrl, context(visible = false)))
         assertNull(press(KEYCODE_TAB, ctrl or shift, context(visible = false)))
@@ -127,11 +139,9 @@ class DesktopShortcutPolicyTest {
             for (state in listOf(GAME, MODAL_OVERLAY, WEBVIEW)) {
                 assertEquals("$back in $state", expected, press(KEYCODE_ESCAPE, 0, context(state, back = back)))
             }
-            assertEquals(
-                "$back in dialog", DesktopShortcut.BACK.takeIf { back == BackAction.DISMISS_TRANSIENT_POPUP },
-                press(KEYCODE_ESCAPE, 0, context(DIALOG, back = back))
-            )
-            assertNull(press(KEYCODE_ESCAPE, ctrl, context(back = back)))
+            for (meta in listOf(ctrl, shift, alt, META_META_ON)) {
+                assertNull("$back meta $meta", press(KEYCODE_ESCAPE, meta, context(back = back)))
+            }
         }
     }
 

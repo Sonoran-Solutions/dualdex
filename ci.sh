@@ -605,6 +605,12 @@ source_check() {
     --check tools/hns-runtime-probe/evidence/hns-cross-region-inventory.json \
     --check-embedded tools/hns-runtime-probe/evidence/location-runtime-evidence.json
 
+  # 1c. The analyzer's metatile/warp model must match the pinned engine sources. The self-contained
+  #     `test` target skips BehaviourModelTest for lack of a checkout, so this is where it runs. It
+  #     fails rather than skips when HNS_UPSTREAM_DIR (exported above) is unusable.
+  HNS_UPSTREAM_DIR="$upstream" python3 -m unittest discover \
+    -s tools/hns-map-data -p 'test_hns_route.py' -t tools/hns-map-data -v
+
   # 2. The committed Kotlin data pack (species, moves, AND the ability catalogue
   #    with its per-species slot declarations) must regenerate byte-for-byte from
   #    the pinned source. This is the check that actually compares the committed

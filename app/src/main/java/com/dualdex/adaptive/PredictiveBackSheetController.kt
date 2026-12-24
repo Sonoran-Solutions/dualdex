@@ -2,7 +2,7 @@ package com.dualdex.adaptive
 
 /**
  * Decides whether a Back gesture may preview closing the modal companion sheet. It never closes
- * anything: the caller commits through the normal Back path when the gesture completes.
+ * anything: the caller commits through the normal Back path when the gesture completes and [commit] allows it.
  */
 class PredictiveBackSheetController {
     data class SheetPreview(val translationX: Float, val translationY: Float, val scrimAlpha: Float)
@@ -10,19 +10,39 @@ class PredictiveBackSheetController {
     var isPreviewing = false
         private set
 
+    /** The gesture in progress began as "close the sheet", whatever Back would do by now. */
+    private var targetedSheet = false
+
     /** The progress to show, or null when [action] is anything but closing the sheet. */
     fun start(action: BackAction, progress: Float): Float? {
-        isPreviewing = action == BackAction.CLOSE_MODAL_SHEET
-        return progress.takeIf { isPreviewing }?.let(::sanitize)
+        targetedSheet = action == BackAction.CLOSE_MODAL_SHEET
+        return preview(action, progress)
     }
 
     /** Null once another layer takes over Back; the preview then stays off until the next [start]. */
     fun update(action: BackAction, progress: Float): Float? =
-        if (isPreviewing) start(action, progress) else null
+        if (isPreviewing) preview(action, progress) else null
+
+    private fun preview(action: BackAction, progress: Float): Float? {
+        isPreviewing = action == BackAction.CLOSE_MODAL_SHEET
+        return progress.takeIf { isPreviewing }?.let(::sanitize)
+    }
+
+    /**
+     * Ends the gesture and returns whether Back may perform [action]. False when the gesture was
+     * closing a sheet that has since gone or been covered: the user never aimed at what is there now.
+     * Always true without a gesture (a Back key or button).
+     */
+    fun commit(action: BackAction): Boolean {
+        val allowed = !targetedSheet || (isPreviewing && action == BackAction.CLOSE_MODAL_SHEET)
+        end()
+        return allowed
+    }
 
     /** The gesture was cancelled or committed. */
     fun end() {
         isPreviewing = false
+        targetedSheet = false
     }
 
     companion object {

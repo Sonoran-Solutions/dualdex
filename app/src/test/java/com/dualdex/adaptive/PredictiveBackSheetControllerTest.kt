@@ -53,6 +53,41 @@ class PredictiveBackSheetControllerTest {
         assertEquals(0f, controller.start(BackAction.CLOSE_MODAL_SHEET, 0f)!!, 0f)
     }
 
+    @Test fun aSheetClosedMidGestureConsumesTheCommit() {
+        val afterClose = mapOf(
+            "exit confirmation" to back(sheet = false),
+            "secondary screen" to back(sheet = false, secondary = true),
+            "frontend" to back(sheet = false, frontend = true),
+            "home" to back(sheet = false, rom = false),
+            "dialog on top" to back(popup = true)
+        )
+        for ((name, action) in afterClose) for (sawProgress in listOf(false, true)) {
+            controller.start(back(), 0f)
+            if (sawProgress) assertNull(name, controller.update(action, 0.5f))
+            assertFalse("$name progress=$sawProgress", controller.commit(action))
+            // Only that gesture is consumed; the next plain Back acts.
+            assertTrue(name, controller.commit(action))
+        }
+        // Closed and reopened: the gesture stays spent.
+        controller.start(back(), 0f)
+        controller.update(back(sheet = false), 0.4f)
+        assertFalse(controller.commit(back()))
+    }
+
+    @Test fun ordinaryBackAndIntactGesturesCommit() {
+        for (action in BackAction.values()) {
+            assertTrue("no gesture: $action", controller.commit(action))
+            controller.start(action, 0f)
+            controller.update(action, 0.5f)
+            assertTrue("gesture: $action", controller.commit(action))
+            assertFalse(controller.isPreviewing)
+        }
+        // A cancelled sheet gesture leaves nothing behind for the next Back.
+        controller.start(back(), 0.5f)
+        controller.end()
+        assertTrue(controller.commit(back(sheet = false)))
+    }
+
     private fun assertPreview(mode: CompanionHostMode, progress: Float, expected: SheetPreview) {
         val actual = requireNotNull(PredictiveBackSheetController.preview(mode, progress, 400, 800))
         assertEquals("$mode x @ $progress", expected.translationX, actual.translationX, 1e-3f)

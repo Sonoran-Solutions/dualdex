@@ -50,13 +50,15 @@ object DesktopShortcutPolicy {
         if (!InputManager.isExactSource(source, InputDevice.SOURCE_KEYBOARD) ||
             flags and KeyEvent.FLAG_SOFT_KEYBOARD != 0
         ) return null
-        if (context.ownership == InputOwnershipState.TEXT_ENTRY) return null
+        // Escape included: an editor or dialog owns every key, even one pressed on the other display.
+        if (context.ownership == InputOwnershipState.TEXT_ENTRY ||
+            context.ownership == InputOwnershipState.DIALOG
+        ) return null
 
         val modifiers = modifiers(metaState)
         if (keyCode == KeyEvent.KEYCODE_ESCAPE) {
-            return DesktopShortcut.BACK.takeIf { modifiers == Modifiers.NONE && escapeStaysInApp(context) }
+            return DesktopShortcut.BACK.takeIf { modifiers == Modifiers.NONE && escapeStaysInApp(context.backAction) }
         }
-        if (context.ownership == InputOwnershipState.DIALOG) return null
 
         return when (modifiers) {
             Modifiers.NONE -> when (keyCode) {
@@ -88,11 +90,9 @@ object DesktopShortcutPolicy {
         else -> DesktopShortcut.QUICK_LOAD_REFUSED
     }
 
-    private fun escapeStaysInApp(context: Context) = when (context.backAction) {
-        BackAction.DISMISS_TRANSIENT_POPUP -> true
-        // Behind some other dialog, Back would act on a layer the user cannot see.
-        BackAction.DOCS_WEBVIEW_GO_BACK, BackAction.CLOSE_MODAL_SHEET, BackAction.COMPANION_SECONDARY_BACK ->
-            context.ownership != InputOwnershipState.DIALOG
+    private fun escapeStaysInApp(backAction: BackAction) = when (backAction) {
+        BackAction.DISMISS_TRANSIENT_POPUP, BackAction.DOCS_WEBVIEW_GO_BACK,
+        BackAction.CLOSE_MODAL_SHEET, BackAction.COMPANION_SECONDARY_BACK -> true
         BackAction.MOVE_TASK_TO_BACK, BackAction.SHOW_EXIT_CONFIRM_DIALOG, BackAction.SYSTEM_BACK_FINISH -> false
     }
 }

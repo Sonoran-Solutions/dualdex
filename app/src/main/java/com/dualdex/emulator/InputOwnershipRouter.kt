@@ -57,6 +57,31 @@ class InputOwnershipRouter(
         if (deviceId in activeDevices) onDeviceDisconnected()
     }
 
+    /**
+     * The rest of a window's key path once [DesktopShortcutPolicy] has declined the event. [toViews]
+     * reaches the view tree only; [toWindow] also reaches the activity's or dialog's own key handling.
+     */
+    fun dispatchKeyEvent(
+        event: KeyEvent, state: InputOwnershipState, toViews: () -> Boolean, toWindow: () -> Boolean
+    ) = dispatchKey(
+        state, event.deviceId, event.keyCode, event.source, event.action, event.repeatCount, toViews, toWindow
+    )
+
+    internal fun dispatchKey(
+        state: InputOwnershipState, deviceId: Int, keyCode: Int, source: Int, action: Int, repeatCount: Int = 0,
+        toViews: () -> Boolean, toWindow: () -> Boolean
+    ): Boolean {
+        if (onKey(state, deviceId, keyCode, source, action, repeatCount)) return true
+        val dialog = state == InputOwnershipState.DIALOG
+        if (isKeyboardEscape(keyCode, source)) {
+            // Left unhandled it would still become Back: Dialog maps Escape to onBackPressed, and
+            // so do some key layouts. The focused editor or page may use it; nothing else may.
+            if (!dialog) toViews()
+            return true
+        }
+        return !dialog && toWindow()
+    }
+
     fun onKeyEvent(event: KeyEvent, state: InputOwnershipState) =
         onKey(state, event.deviceId, event.keyCode, event.source, event.action, event.repeatCount)
 
@@ -86,7 +111,9 @@ class InputOwnershipRouter(
         val backButton = keyCode == KeyEvent.KEYCODE_BUTTON_B
         // An editor or WebView can own focus inside the expanded sheet.
         val modal = state == InputOwnershipState.MODAL_OVERLAY || isModalSheetOpen()
-        if (toggle || (modal && (backButton || keyCode == KeyEvent.KEYCODE_ESCAPE))) {
+        // Keyboard Escape belongs to DesktopShortcutPolicy, which also sees modifiers and editors.
+        val dismiss = backButton || (keyCode == KeyEvent.KEYCODE_ESCAPE && !isKeyboardEscape(keyCode, source))
+        if (toggle || (modal && dismiss)) {
             if (action == KeyEvent.ACTION_DOWN) {
                 swallowNextUpKeys.add(key)
                 if (repeatCount == 0) {
@@ -130,6 +157,9 @@ class InputOwnershipRouter(
     }
 
     companion object {
+        private fun isKeyboardEscape(keyCode: Int, source: Int) =
+            keyCode == KeyEvent.KEYCODE_ESCAPE && InputManager.isExactSource(source, InputDevice.SOURCE_KEYBOARD)
+
         fun isTrueGamepadEvent(keyCode: Int, source: Int): Boolean =
             InputManager.isExactSource(source, InputDevice.SOURCE_GAMEPAD) ||
                 InputManager.isExactSource(source, InputDevice.SOURCE_JOYSTICK) ||

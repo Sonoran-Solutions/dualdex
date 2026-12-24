@@ -58,6 +58,7 @@ import com.dualdex.emulator.InputOwnershipRouter
 import com.dualdex.emulator.InputOwnershipState
 import com.dualdex.emulator.LibretroCoreCoordinator
 import com.dualdex.emulator.LibretroHost
+import com.dualdex.emulator.QuickStateShortcut
 import com.dualdex.emulator.RomIdentity
 import com.dualdex.emulator.RomUriPermissionManager
 import com.dualdex.emulator.SaveStateManager
@@ -207,7 +208,9 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                 applySpeedStep(speed) // Settings screen follows via its prefs listener
                 Toast.makeText(this, "Speed ${speed}x", Toast.LENGTH_SHORT).show()
             }
-            TriggerShortcutMode.QUICK_SAVE_LOAD -> quickStateShortcut(trigger == InputManager.Trigger.L2)
+            TriggerShortcutMode.QUICK_SAVE_LOAD -> quickStateShortcut(
+                if (trigger == InputManager.Trigger.L2) DesktopShortcut.QUICK_SAVE else DesktopShortcut.QUICK_LOAD
+            )
         }
     }
 
@@ -253,35 +256,22 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         }
     }
 
-    private fun quickStateShortcut(save: Boolean) {
+    private fun quickStateShortcut(request: DesktopShortcut) {
         val identity = viewModel.activeRomIdentity.value?.takeIf { it.isValid } ?: return
-        if (!save && !LibretroCoreCoordinator.defaultInstance.raHardcorePolicy.mayLoadSaveState) {
-            Toast.makeText(
-                this,
-                UserFacingErrorMapper.invalidOrIncompatibleSaveState("Quick Save", hardcoreBlocked = true),
-                Toast.LENGTH_SHORT
-            ).show()
+        val mayLoad = LibretroCoreCoordinator.defaultInstance.raHardcorePolicy.mayLoadSaveState
+        QuickStateShortcut.refusal(request, mayLoad)?.let {
+            Toast.makeText(this, it, Toast.LENGTH_SHORT).show()
             return
         }
-        CoroutineScope(Dispatchers.IO).launch {
-            val msg = try {
-                if (save) {
-                    if (saveStateManager.quickSave(identity)) "Quick saved"
-                    else UserFacingErrorMapper.saveStateWriteFailed("Quick Save")
-                } else {
-                    val outcome = saveStateManager.quickLoadDetailed(identity)
-                    if (outcome.success) "Quick loaded"
-                    else outcome.userMessage ?: UserFacingErrorMapper.invalidOrIncompatibleSaveState("Quick Save")
-                }
-            } catch (e: Exception) {
-                UserFacingErrorMapper.fromThrowable(
-                    e,
-                    if (save) UserFacingErrorMapper.ErrorContext.SAVE_STATE_SAVE
-                    else UserFacingErrorMapper.ErrorContext.SAVE_STATE_LOAD
-                )
-            }
+        val holder = session
+        val manager = saveStateManager
+        val app = applicationContext
+        holder.sessionScope.launch {
+            val msg = QuickStateShortcut.run(manager, identity, request) {
+                !holder.isCleared && CoreOwner.process.isOwner(holder.coreOwnerToken)
+            } ?: return@launch
             withContext(Dispatchers.Main) {
-                Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
+                Toast.makeText(app, msg, Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -606,8 +596,11 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         observeGamepad(event)
         return handleDesktopShortcut(event, currentFocus) ||
-            inputRouter.onKeyEvent(event, ownership(currentFocus)) ||
-            (!dialogActive && super.dispatchKeyEvent(event))
+            inputRouter.dispatchKeyEvent(
+                event, ownership(currentFocus),
+                toViews = { window.superDispatchKeyEvent(event) },
+                toWindow = { super.dispatchKeyEvent(event) }
+            )
     }
 
     /** Hardware-keyboard shortcuts for either window; runs before the key can reach the game. */
@@ -635,12 +628,11 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         inputRouter.swallowUntilUp(event.deviceId, event.keyCode)
         when (shortcut) {
             DesktopShortcut.TOGGLE_COMPANION -> toggleOrFocusCompanion()
-            DesktopShortcut.QUICK_SAVE -> quickStateShortcut(save = true)
-            // quickStateShortcut re-checks the live Hardcore policy and shows the refusal.
-            DesktopShortcut.QUICK_LOAD, DesktopShortcut.QUICK_LOAD_REFUSED -> quickStateShortcut(save = false)
+            DesktopShortcut.QUICK_SAVE, DesktopShortcut.QUICK_LOAD, DesktopShortcut.QUICK_LOAD_REFUSED ->
+                quickStateShortcut(shortcut)
             DesktopShortcut.NEXT_TAB -> cycleCompanionTab(1)
             DesktopShortcut.PREVIOUS_TAB -> cycleCompanionTab(-1)
-            DesktopShortcut.BACK -> onBackPressedDispatcher.onBackPressed()
+            DesktopShortcut.BACK -> navigateBack(resolveBackAction())
             DesktopShortcut.TOGGLE_FULLSCREEN -> {
                 immersive = !immersive
                 applySystemBars()
@@ -879,37 +871,44 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
 
     private val layeredBack = object : OnBackPressedCallback(true) {
         override fun handleOnBackStarted(backEvent: BackEventCompat) =
-            show(sheetBackPreview.start(resolveBackAction(), backEvent.progress))
+            showSheetBackPreview(sheetBackPreview.start(resolveBackAction(), backEvent.progress))
 
         override fun handleOnBackProgressed(backEvent: BackEventCompat) =
-            show(sheetBackPreview.update(resolveBackAction(), backEvent.progress))
+            showSheetBackPreview(sheetBackPreview.update(resolveBackAction(), backEvent.progress))
 
         override fun handleOnBackCancelled() {
             sheetBackPreview.end()
-            show(null)
-        }
-
-        /** Only moves views. The sheet closes, and emulation resumes, when Back commits. */
-        private fun show(progress: Float?) {
-            val root = adaptiveRoot ?: return
-            if (progress != null) root.previewSheetBackProgress(progress) else root.cancelSheetBackPreview()
+            showSheetBackPreview(null)
         }
 
         override fun handleOnBackPressed() {
-            sheetBackPreview.end()
-            val screen = backTargetScreen()
             val action = resolveBackAction()
-            // A committed close animates on from the previewed position instead.
-            if (action != BackAction.CLOSE_MODAL_SHEET) show(null)
-            when (action) {
-                BackAction.DISMISS_TRANSIENT_POPUP -> exitDialog?.cancel()
-                BackAction.DOCS_WEBVIEW_GO_BACK -> screen?.handleDocsBackPress()
-                BackAction.CLOSE_MODAL_SHEET -> setSheetOpen(false)
-                BackAction.COMPANION_SECONDARY_BACK -> screen?.handleBackFromSecondary()
-                BackAction.MOVE_TASK_TO_BACK -> moveTaskToBack(true)
-                BackAction.SHOW_EXIT_CONFIRM_DIALOG -> showExitDialog()
-                BackAction.SYSTEM_BACK_FINISH -> finish()
-            }
+            if (sheetBackPreview.commit(action)) navigateBack(action) else showSheetBackPreview(null)
+        }
+    }
+
+    /** Only moves views. The sheet closes, and emulation resumes, when Back commits. */
+    private fun showSheetBackPreview(progress: Float?) {
+        val root = adaptiveRoot ?: return
+        if (progress != null) root.previewSheetBackProgress(progress) else root.cancelSheetBackPreview()
+    }
+
+    /**
+     * Escape and the companion window's Back call this directly, not through the dispatcher, so
+     * they cannot be mistaken for the end of a Back gesture still in progress on this window.
+     */
+    private fun navigateBack(action: BackAction) {
+        val screen = backTargetScreen()
+        // A committed close animates on from the previewed position instead.
+        if (action != BackAction.CLOSE_MODAL_SHEET) showSheetBackPreview(null)
+        when (action) {
+            BackAction.DISMISS_TRANSIENT_POPUP -> exitDialog?.cancel()
+            BackAction.DOCS_WEBVIEW_GO_BACK -> screen?.handleDocsBackPress()
+            BackAction.CLOSE_MODAL_SHEET -> setSheetOpen(false)
+            BackAction.COMPANION_SECONDARY_BACK -> screen?.handleBackFromSecondary()
+            BackAction.MOVE_TASK_TO_BACK -> moveTaskToBack(true)
+            BackAction.SHOW_EXIT_CONFIRM_DIALOG -> showExitDialog()
+            BackAction.SYSTEM_BACK_FINISH -> finish()
         }
     }
 
@@ -1517,11 +1516,11 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                     when (items[index]) {
                         layoutPreset -> showLayoutPresetPicker()
                         companion -> toggleOrFocusCompanion()
-                        "Quick Save" -> if (current()) quickStateShortcut(save = true)
+                        "Quick Save" -> if (current()) quickStateShortcut(DesktopShortcut.QUICK_SAVE)
                         "Quick Load" -> DualDexComponents.confirm(
                             this, "Quick Load?", "Replace current progress with the quick save?",
                             "Load", owner = root, isCurrent = ::current
-                        ) { quickStateShortcut(save = false) }
+                        ) { quickStateShortcut(DesktopShortcut.QUICK_LOAD) }
                     }
                 }
                 .setNegativeButton("Cancel", null),
@@ -1756,7 +1755,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                 router = inputRouter,
                 ownership = ::ownership,
                 onFocusChanged = { focused -> updateWindowFocus(presentation = true, focused = focused) },
-                onBack = { onBackPressedDispatcher.onBackPressed() },
+                onBack = { navigateBack(resolveBackAction()) },
                 onOpenRomRequested = { openRomLauncher.launch(arrayOf("*/*")) },
                 onShaderChanged = { filter: ShaderFilter -> emulatorView?.setShaderFilter(filter) },
                 onSpeedChanged = { speed: Int -> applySpeedStep(speed) },

@@ -301,7 +301,7 @@ The immediate goal is **`0.9.0-beta.1` Early Access on the AYN Thor**, with the 
 ### Pending hardware qualification (not a Thor beta blocker)
 
 - **Adaptive single-screen acceptance:** the phone, tablet, foldable, input hot-plug, accessibility, RetroAchievements Hardcore and Android 16/17 matrix from §6.2 of [docs/SINGLE_SCREEN_ADAPTIVE_PLAN.md](docs/SINGLE_SCREEN_ADAPTIVE_PLAN.md), recorded with [docs/QA_SOAK_RUNBOOK.md](docs/QA_SOAK_RUNBOOK.md).
-- **`targetSdk 36`, AGP and Kotlin upgrades:** a separate post-beta infrastructure PR (owner decision `SD-4`).
+- **Android 16/17 behavior on SDK 36:** the `compileSdk`/`targetSdk 36`, AGP `8.9.1` and Kotlin `2.1.20` upgrade is implemented, ahead of the post-beta slot that owner decision `SD-4` originally planned. What remains is running the Android 16/17 rows (§3.7) of [docs/QA_SOAK_RUNBOOK.md](docs/QA_SOAK_RUNBOOK.md) on hardware.
 
 ### Deferred to post-beta
 

@@ -234,7 +234,7 @@ Record `adb -s <serial> shell dumpsys window displays | head -n 60` before and a
 | T-2 | Portrait | The game sits on top and the docked companion is below it, with no wasted overlap |
 | T-3 | Split-screen and freeform resize | Drag the split divider and resize the freeform window through several sizes. The layout re-resolves without a restart (G-a, G-b) |
 | T-4 | Touch controls | dp-bounded, corner-anchored controls that do not scale with screen width |
-| T-5 | External display | Attach and detach HDMI/USB-C/DeX 10× with each **External Monitor Role** (Companion / Game). The role is honored, landscape stays pinned while the external companion is active, and no orphaned WebView or duplicate presentation remains |
+| T-5 | External display | Attach and detach HDMI/USB-C/DeX 10× with each **External Monitor Role** (Companion / Game). The role is honored, landscape stays pinned while the external companion is active (except on `sw >= 600dp` displays, where Android 16+ ignores the lock, as in X-2), and no orphaned WebView or duplicate presentation remains |
 
 ### 3.3 Foldable (Galaxy Z Fold 7 / Fold 8 class)
 

@@ -1067,6 +1067,8 @@ class CompanionViewModel(
     private var nuzlockeErrorRevision = 0L
     @Volatile private var nuzlockeStore: NuzlockeStore? = nuzlockeStore
     private var nuzlockeTracker: NuzlockeTracker? = null
+    /** Identifies this view model to [NuzlockeWriteQueue.claimRun], which must not retain it. */
+    private val nuzlockeSession = Any()
     private val nuzlockeQueueListener: (String, Long, Result<Unit>) -> Unit = ::onNuzlockeWriteFinished
 
     /** In-memory battle log of the active Nuzlocke run; guarded by [observationSessionLock]. */
@@ -1139,7 +1141,7 @@ class CompanionViewModel(
                 nuzlockeWriteQueue = shared
             }
         }
-        val queueSnapshot = queue?.snapshotForRom(canonical)
+        val queueSnapshot = queue?.claimRun(canonical, nuzlockeSession)
         val loaded = (queueSnapshot?.state ?: store?.load(canonical))?.withLostBattlesPending()
             ?: NuzlockeRunState(romSha256 = canonical)
         val tracker = nuzlockeTracker
@@ -1157,11 +1159,14 @@ class CompanionViewModel(
      * Ends what the tracker and the battle log observed of the running session, e.g. on a core reset or
      * state load, and persists the encounter this leaves unresolved. The run itself goes on; see
      * [resetNuzlockeRun].
+     *
+     * Not persisted once another view model has opened the run, e.g. when this one is closed late: that
+     * one already loaded the encounter as unresolved and may have changed or reset the run since.
      */
     private fun interruptNuzlockeSessionLocked() {
         battleChronicle.interrupt(SnapshotInvalidationReason.ROM_RESET)
         val tracker = nuzlockeTracker ?: return
-        if (tracker.interruptSession()) publishAndEnqueueNuzlockeLocked(tracker.state)
+        if (tracker.interruptSession()) publishAndEnqueueNuzlockeLocked(tracker.state, nuzlockeSession)
     }
 
     private fun clearNuzlockeSessionLocked() {
@@ -1173,7 +1178,7 @@ class CompanionViewModel(
         _nuzlockeState.value = null
     }
 
-    private fun publishAndEnqueueNuzlockeLocked(updated: NuzlockeRunState) {
+    private fun publishAndEnqueueNuzlockeLocked(updated: NuzlockeRunState, session: Any? = null) {
         _nuzlockeState.value = updated
         val store = nuzlockeStore ?: return
         val canonical = NuzlockeStore.canonicalSha256(updated.romSha256) ?: return
@@ -1181,7 +1186,7 @@ class CompanionViewModel(
             it.addWeakListener(nuzlockeQueueListener)
             nuzlockeWriteQueue = it
         }
-        queue.enqueueLatest(store, canonical, updated)
+        queue.enqueueLatest(store, canonical, updated, session)
     }
 
     private fun onNuzlockeWriteFinished(romSha256: String, revision: Long, result: Result<Unit>) {

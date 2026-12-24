@@ -44,6 +44,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -653,6 +654,46 @@ class LiveBattleChronicleTest {
             assertEquals(name, mapOf("Zubat" to EncounterOutcome.PENDING), reopened.ledger())
             assertTrue(name, reopened.battles().isEmpty())
         }
+    }
+
+    @Test
+    fun aLateTeardownNeverOverwritesTheRunOfANewerSession() {
+        val none = emptyMap<String, EncounterOutcome>()
+        val pending = mapOf("Zubat" to EncounterOutcome.PENDING)
+        fun stoppedMidBattle() = LiveGame(8, hnsSha).also {
+            it.flags = wildFlags
+            it.enterBattle(zubat)
+            it.vm.stopPolling()
+            assertEquals(mapOf("Zubat" to EncounterOutcome.MET), it.stored(hnsSha))
+        }
+        val stores = listOf<Pair<String, (NuzlockeStore) -> NuzlockeStore>>(
+            "same store" to { it },
+            "own store on the same directory" to { NuzlockeStore(File(it.directory, ".")) }
+        )
+        for ((name, storeOf) in stores) {
+            val older = stoppedMidBattle()
+            val newer = LiveGame(8, hnsSha, storeOf(older.store))
+            assertEquals(name, pending, newer.ledger())
+            newer.vm.resetNuzlockeRun()
+            assertEquals(name, none, newer.stored(hnsSha))
+            older.vm.close()
+            assertEquals(name, none, older.stored(hnsSha))
+            assertEquals(name, none, LiveGame(8, hnsSha, storeOf(older.store)).ledger())
+
+            // Without a newer session the teardown is what persists the encounter as unresolved.
+            val only = stoppedMidBattle()
+            only.vm.close()
+            assertEquals(name, pending, only.stored(hnsSha))
+            assertEquals(name, pending, LiveGame(8, hnsSha, storeOf(only.store)).ledger())
+        }
+
+        // The run was replaced on disk without any session claiming it.
+        val older = stoppedMidBattle()
+        val replaced = older.store.load(hnsSha).copy(encounters = emptyMap(), levelCap = 42)
+        assertTrue(NuzlockeStore(older.store.directory).save(hnsSha, replaced))
+        older.vm.close()
+        assertEquals(none, older.stored(hnsSha))
+        assertEquals(replaced, LiveGame(8, hnsSha, older.store).vm.nuzlockeState.value)
     }
 
     @Test

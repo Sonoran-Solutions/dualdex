@@ -18,6 +18,8 @@ import kotlin.concurrent.withLock
  * - Switching ROMs never cancels or drops pending writes for previous ROMs.
  * - Failed snapshots and failure errors are retained per canonical SHA-256 until a newer
  *   revision for that ROM succeeds.
+ * - A session that only closes its own run ([enqueueLatest] with `session`) never replaces a run that
+ *   a later session has opened ([claimRun]) or that something else has put on disk since.
  */
 internal class NuzlockeWriteQueue {
 
@@ -26,6 +28,7 @@ internal class NuzlockeWriteQueue {
         val romSha256: String,
         val revision: Long,
         val state: NuzlockeRunState,
+        val onlyOverOwnWrite: Boolean,
         val onComplete: (String, Long, Result<Unit>) -> Unit
     )
 
@@ -47,7 +50,11 @@ internal class NuzlockeWriteQueue {
     private val lastCompletedRevisionByRom = HashMap<String, Long>()
     private val latestStateByRom = HashMap<String, StateSnapshot>()
     private val lastErrorByRom = HashMap<String, ErrorSnapshot>()
+    private val sessionByRom = HashMap<String, Any>()
     private var writing = false
+
+    /** What the last write of this queue left on disk, `null` for no readable run. Writer thread only. */
+    private val leftOnDiskByRom = HashMap<String, NuzlockeRunState?>()
 
     private val listenersLock = Any()
     private val listeners = ArrayList<WeakReference<(String, Long, Result<Unit>) -> Unit>>()
@@ -79,7 +86,7 @@ internal class NuzlockeWriteQueue {
         onComplete: (String, Long, Result<Unit>) -> Unit = { _, _, _ -> }
     ): Boolean {
         val canonical = NuzlockeStore.canonicalSha256(romSha256) ?: return false
-        val request = WriteRequest(store, canonical, revision, state, onComplete)
+        val request = WriteRequest(store, canonical, revision, state, onlyOverOwnWrite = false, onComplete)
         queueLock.withLock {
             val highest = highestEnqueuedRevisionByRom[canonical] ?: 0L
             if (revision <= highest) return false
@@ -93,18 +100,26 @@ internal class NuzlockeWriteQueue {
 
     /**
      * Atomically allocates the next monotonic revision for [romSha256] and enqueues [state].
+     *
+     * With a [session], [state] is written only while that session is the last one to have claimed the
+     * run, and only over what this queue itself left on disk. Otherwise the run has moved on without
+     * the session, and its snapshot would bring back what was reset or changed since.
+     *
+     * @return `null` if nothing was enqueued.
      */
     fun enqueueLatest(
         store: NuzlockeStore,
         romSha256: String,
         state: NuzlockeRunState,
+        session: Any? = null,
         onComplete: (String, Long, Result<Unit>) -> Unit = { _, _, _ -> }
     ): Long? {
         val canonical = NuzlockeStore.canonicalSha256(romSha256) ?: return null
         val revision: Long
         queueLock.withLock {
+            if (session != null && sessionByRom[canonical] !== session) return null
             revision = (highestEnqueuedRevisionByRom[canonical] ?: 0L) + 1L
-            val request = WriteRequest(store, canonical, revision, state, onComplete)
+            val request = WriteRequest(store, canonical, revision, state, onlyOverOwnWrite = session != null, onComplete)
             highestEnqueuedRevisionByRom[canonical] = revision
             latestStateByRom[canonical] = StateSnapshot(revision, state)
             pendingQueue.addLast(request)
@@ -152,6 +167,16 @@ internal class NuzlockeWriteQueue {
         }
     }
 
+    /**
+     * Makes [session] the one that owns the run of [romSha256], superseding any earlier session, and
+     * returns what it has to start from. Atomic, so a write of the superseded session is either part of
+     * the snapshot (or already on disk), or refused. [session] is retained: pass a plain token.
+     */
+    fun claimRun(romSha256: String, session: Any): RomSnapshot = queueLock.withLock {
+        NuzlockeStore.canonicalSha256(romSha256)?.let { sessionByRom[it] = session }
+        snapshotForRom(romSha256)
+    }
+
     fun lastCompletedRevisionForRom(romSha256: String): Long {
         val canonical = NuzlockeStore.canonicalSha256(romSha256) ?: return 0L
         return queueLock.withLock { lastCompletedRevisionByRom[canonical] ?: 0L }
@@ -189,7 +214,14 @@ internal class NuzlockeWriteQueue {
 
         try {
             val result = try {
-                req.store.saveResult(req.romSha256, req.state)
+                if (req.onlyOverOwnWrite && changedOnDisk(req)) {
+                    Result.success(Unit) // Nothing left to save: the newer run on disk stands.
+                } else {
+                    req.store.saveResult(req.romSha256, req.state).also {
+                        // Read back even after a failure, which can leave either run on disk.
+                        leftOnDiskByRom[req.romSha256] = req.store.loadOrNull(req.romSha256)
+                    }
+                }
             } catch (t: Throwable) {
                 Result.failure(t)
             }
@@ -231,6 +263,10 @@ internal class NuzlockeWriteQueue {
             }
         }
     }
+
+    private fun changedOnDisk(req: WriteRequest): Boolean =
+        req.romSha256 in leftOnDiskByRom &&
+            req.store.loadOrNull(req.romSha256) != leftOnDiskByRom[req.romSha256]
 
     private fun notifyListeners(romSha256: String, revision: Long, result: Result<Unit>) {
         val active = synchronized(listenersLock) {

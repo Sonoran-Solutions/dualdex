@@ -70,6 +70,8 @@ MIN_CUT_WORD = 4
 MIN_JOINED_CUT_WORD = 5
 # The shortest word that connectors join to any other. Shorter codes also occur inside ordinary words.
 MIN_JOINED_WORD = 4
+# The shortest word that "e" and words for "or" join to any other, and "Ed." to a title word.
+MIN_CODE_WORD = 3
 
 DEFAULT_PROFILES_DIR = Path(__file__).resolve().parents[2] / "app/src/main/assets/profiles"
 
@@ -399,7 +401,12 @@ GEOGRAPHIC_NAMES = """
 """
 
 # Words that join geographic names, or lead one.
-GEOGRAPHIC_CONNECTORS = "and d da de del der des di die do dos du e ed el en et l la las le les los of the und van y"
+GEOGRAPHIC_CONNECTORS = """
+    and d da de del der des di die do dos du e ed el en et l la las le les los o och oder of og or ou the und van y
+"""
+
+# Connectors that do not combine with others, because they spell ordinary words with them, such as "order" or "undo".
+LONE_CONNECTORS = "o och oder og or ou"
 
 # Listed places that are more often a video format or an ordinary word, so connectors treat them as such.
 NOT_JOINED_AS_PLACES = "pal world"
@@ -416,14 +423,20 @@ JOINED_LANGUAGES = """
     swedish taiwanese thai turkish u uk us usa zh
 """
 
-# Words that can follow "Ed." for "edition", besides places and languages.
-EDITION_WORDS = """
-    0 1 2 3 4 5 6 7 8 9 beta classic complete deluxe demo edition final gba multi rev reva revb revc revd revision
-    rom standard v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 ver version
+# Words of titles. After "ed" they can also follow an adjective, as in "Polished Crystal".
+TITLE_WORDS = """
+    alpha black blue crystal diamond emerald fire gold green heart leaf pearl platinum pokemon red ruby sapphire silver
+    soul white world yellow
 """
 
+# Generic words that "ed" turns into such an adjective, whole or cut off, as in "Mastered Emerald".
+ADJECTIVE_STEMS = "black clean color colour green hack heart leaf pearl polish remaster silver switch yellow"
+
 # Ordinary words that codes and connectors also spell, such as "it e" in "Elite" or "ed en" in "Eden".
-ORDINARY_WORDS = "edda eden elite fidelity foreseen"
+ORDINARY_WORDS = """
+    bade edda eden elite enoch entry ever fidelity finale fore foreseen frog greene guinevere internationale jog
+    kodachrome mode over rare revered rome thee yule
+"""
 
 
 def _ranges(table: str) -> list[range]:
@@ -439,10 +452,14 @@ _GENERIC_WORDS = tuple(GENERIC_WORDS.split())
 _PLACES = frozenset("".join(name.split()) for name in GEOGRAPHIC_NAMES.split(","))
 _WHOLE_WORDS = _PLACES.union(_GENERIC_WORDS)
 _GEOGRAPHIC_CONNECTORS = tuple(sorted(GEOGRAPHIC_CONNECTORS.split()))
-_JOINED_PLACES = _PLACES.difference(NOT_JOINED_AS_PLACES.split())
+_LONE_CONNECTORS = frozenset(LONE_CONNECTORS.split())
+_NOT_JOINED_AS_PLACES = frozenset(NOT_JOINED_AS_PLACES.split())
+_JOINED_PLACES = _PLACES - _NOT_JOINED_AS_PLACES
+_ENDS_RUN = _LONE_CONNECTORS.union(("d", "l"))
 _NOT_BEFORE_Y = frozenset(NOT_BEFORE_Y.split())
 _JOINED_LANGUAGES = frozenset(JOINED_LANGUAGES.split())
-_AFTER_ED = _JOINED_PLACES.union(_JOINED_LANGUAGES, EDITION_WORDS.split())
+_TITLE_WORDS = frozenset(TITLE_WORDS.split())
+_ADJECTIVE_STEMS = frozenset(ADJECTIVE_STEMS.split())
 _ORDINARY_WORDS = tuple(ORDINARY_WORDS.split())
 _CONFUSABLES = {int(cp, 16): group[0] for group in CONFUSABLES.split() for cp in group[2:].split(",")}
 
@@ -585,27 +602,34 @@ def _joins(before: str, connector: str, after: str) -> bool:
     """True when connectors between two words read as joining them, not as letters of an ordinary word.
 
     Any connector joins a place to a word, or two full words. "ed" is also an English ending, so here it joins only
-    places: "Polished Crystal" is a real title. Two short codes, or a code and a word that is not a place, need a
-    clear conjunction: "ENundFR" is two languages, but "Elite Emerald" is not "it e emerald".
+    places: "Polished Crystal" is a real title. Shorter words need a clear conjunction: "ENundFR" is two languages, but
+    "Elite Emerald" is not "it e emerald".
     """
     if connector.startswith("ed"):
         return before in _JOINED_PLACES and after in _JOINED_PLACES
     if before in _JOINED_PLACES or after in _JOINED_PLACES:
         return True
     shortest = min(len(before), len(after))
-    return (shortest >= MIN_JOINED_WORD
-            or shortest > 1 and (connector.startswith(("und", "et")) or connector == "y" and before not in _NOT_BEFORE_Y))
+    return shortest >= MIN_JOINED_WORD or shortest > 1 and connector.startswith(("und", "et"))
 
 
 def _joins_codes(before: str, connector: str, spelled_out: bool, after: str) -> bool:
-    """True when the words around the connectors show that they are not letters of an ordinary word.
+    """True when connectors that are not letters of an ordinary word join the words around them.
 
-    "Ed." for "edition" comes before a place, language or version: "Emerald Ed. USA". Other connectors come between
-    two languages or regions: "EUR e JPN". Single letters in a row spell too many words, such as "Free" and "Eyes".
+    "Ed." for "edition" joins any two generic words, as in "Emerald Ed. Alpha", unless they read as an adjective and a
+    title: "Polished Crystal". "e" and words for "or" join shorter words too, as in "Red e Blue", and "y" even joins
+    single letters: "EUR y J". Any connector joins two languages or regions: "DA y FR". Several single letters in a row
+    spell too many words, such as "Free" and "Eyes".
     """
     if connector == "ed":
-        return len(before) > 1 and after in _AFTER_ED
-    return (spelled_out or connector == "e") and before in _JOINED_LANGUAGES and after in _JOINED_LANGUAGES
+        return len(before) > 1 and (
+            after not in _TITLE_WORDS or len(before) >= MIN_CODE_WORD and before not in _ADJECTIVE_STEMS)
+    if before in _JOINED_LANGUAGES and after in _JOINED_LANGUAGES:
+        return spelled_out or connector in ("e", "o", "y")
+    if connector == "y":
+        return len(before) > 1 and before not in _NOT_BEFORE_Y
+    return ((connector == "e" or connector in _LONE_CONNECTORS) and min(len(before), len(after)) >= MIN_CODE_WORD
+            and not _NOT_JOINED_AS_PLACES.intersection((before, after)))
 
 
 def _in_ordinary_word(plain: str, start: int, end: int, after_end: int) -> bool:
@@ -628,8 +652,8 @@ def _connector_runs(plain: str, start: int) -> list[tuple[int, bool]]:
         if not continues:
             continue
         for connector in _GEOGRAPHIC_CONNECTORS:
-            if plain.startswith(connector, begin):
-                run = (begin + len(connector), spelled_out and len(connector) > 1, connector not in ("d", "l"))
+            if plain.startswith(connector, begin) and (begin == start or connector not in _LONE_CONNECTORS):
+                run = (begin + len(connector), spelled_out and len(connector) > 1, connector not in _ENDS_RUN)
                 if run not in seen:
                     seen.add(run)
                     pending.append(run)

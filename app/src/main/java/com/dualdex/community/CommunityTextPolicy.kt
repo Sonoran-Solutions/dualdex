@@ -321,7 +321,12 @@ internal object CommunityTextPolicy {
     """
 
     /** Words that join geographic names, or lead one. */
-    internal const val GEOGRAPHIC_CONNECTORS = "and d da de del der des di die do dos du e ed el en et l la las le les los of the und van y"
+    internal const val GEOGRAPHIC_CONNECTORS = """
+        and d da de del der des di die do dos du e ed el en et l la las le les los o och oder of og or ou the und van y
+    """
+
+    /** Connectors that do not combine with others, because they spell ordinary words with them, such as "order". */
+    internal const val LONE_CONNECTORS = "o och oder og or ou"
 
     /** Listed places that are more often a video format or an ordinary word, so connectors treat them as such. */
     internal const val NOT_JOINED_AS_PLACES = "pal world"
@@ -341,14 +346,22 @@ internal object CommunityTextPolicy {
         swedish taiwanese thai turkish u uk us usa zh
     """
 
-    /** Words that can follow "Ed." for "edition", besides places and languages. */
-    internal const val EDITION_WORDS = """
-        0 1 2 3 4 5 6 7 8 9 beta classic complete deluxe demo edition final gba multi rev reva revb revc revd revision
-        rom standard v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 ver version
+    /** Words of titles. After "ed" they can also follow an adjective, as in "Polished Crystal". */
+    internal const val TITLE_WORDS = """
+        alpha black blue crystal diamond emerald fire gold green heart leaf pearl platinum pokemon red ruby sapphire silver
+        soul white world yellow
+    """
+
+    /** Generic words that "ed" turns into such an adjective, whole or cut off, as in "Mastered Emerald". */
+    internal const val ADJECTIVE_STEMS = """
+        black clean color colour green hack heart leaf pearl polish remaster silver switch yellow
     """
 
     /** Ordinary words that codes and connectors also spell, such as "it e" in "Elite" or "ed en" in "Eden". */
-    internal const val ORDINARY_WORDS = "edda eden elite fidelity foreseen"
+    internal const val ORDINARY_WORDS = """
+        bade edda eden elite enoch entry ever fidelity finale fore foreseen frog greene guinevere internationale jog
+        kodachrome mode over rare revered rome thee yule
+    """
 
     /** The shortest cut-off word recognized next to a geographic name. */
     private const val MIN_CUT_WORD = 4
@@ -359,6 +372,9 @@ internal object CommunityTextPolicy {
     /** The shortest word that connectors join to any other. Shorter codes also occur inside ordinary words. */
     private const val MIN_JOINED_WORD = 4
 
+    /** The shortest word that "e" and words for "or" join to any other, and "Ed." to a title word. */
+    private const val MIN_CODE_WORD = 3
+
     private val allowed = ranges(ALLOWED_TEXT)
     private val marks = ranges(COMBINING_MARKS)
     private val decorativeMarks = characters(DECORATIVE_MARKS)
@@ -367,10 +383,14 @@ internal object CommunityTextPolicy {
     private val places = GEOGRAPHIC_NAMES.split(',').map { tokens(it).joinToString("") }.toSet()
     private val wholeWords = (genericWords + places).toSet()
     private val geographicConnectors = tokens(GEOGRAPHIC_CONNECTORS).sorted()
-    private val joinedPlaces = places - tokens(NOT_JOINED_AS_PLACES).toSet()
+    private val loneConnectors = tokens(LONE_CONNECTORS).toSet()
+    private val endsRun = loneConnectors + setOf("d", "l")
+    private val notJoinedAsPlaces = tokens(NOT_JOINED_AS_PLACES).toSet()
+    private val joinedPlaces = places - notJoinedAsPlaces
     private val notBeforeY = tokens(NOT_BEFORE_Y).toSet()
     private val joinedLanguages = tokens(JOINED_LANGUAGES).toSet()
-    private val afterEd = joinedPlaces + joinedLanguages + tokens(EDITION_WORDS)
+    private val titleWords = tokens(TITLE_WORDS).toSet()
+    private val adjectiveStems = tokens(ADJECTIVE_STEMS).toSet()
     private val ordinaryWords = tokens(ORDINARY_WORDS)
     private val confusables: Map<Char, Char> = tokens(CONFUSABLES).flatMap { group ->
         group.substring(2).split(',').map { it.toInt(16).toChar() to group[0] }
@@ -512,27 +532,33 @@ internal object CommunityTextPolicy {
      * True when connectors between two words read as joining them, not as letters of an ordinary word.
      *
      * Any connector joins a place to a word, or two full words. "ed" is also an English ending, so here it
-     * joins only places: "Polished Crystal" is a real title. Two short codes, or a code and a word that is not a
-     * place, need a clear conjunction: "ENundFR" is two languages, but "Elite Emerald" is not "it e emerald".
+     * joins only places: "Polished Crystal" is a real title. Shorter words need a clear conjunction: "ENundFR" is
+     * two languages, but "Elite Emerald" is not "it e emerald".
      */
     private fun joins(before: String, connector: String, after: String): Boolean {
         if (connector.startsWith("ed")) return before in joinedPlaces && after in joinedPlaces
         if (before in joinedPlaces || after in joinedPlaces) return true
         val shortest = minOf(before.length, after.length)
-        return shortest >= MIN_JOINED_WORD || shortest > 1 && (connector.startsWith("und") ||
-            connector.startsWith("et") || connector == "y" && before !in notBeforeY)
+        return shortest >= MIN_JOINED_WORD ||
+            shortest > 1 && (connector.startsWith("und") || connector.startsWith("et"))
     }
 
     /**
-     * True when the words around the connectors show that they are not letters of an ordinary word.
+     * True when connectors that are not letters of an ordinary word join the words around them.
      *
-     * "Ed." for "edition" comes before a place, language or version: "Emerald Ed. USA". Other connectors come
-     * between two languages or regions: "EUR e JPN". Single letters in a row spell too many words, such as "Free"
-     * and "Eyes".
+     * "Ed." for "edition" joins any two generic words, as in "Emerald Ed. Alpha", unless they read as an adjective
+     * and a title: "Polished Crystal". "e" and words for "or" join shorter words too, as in "Red e Blue", and "y"
+     * even joins single letters: "EUR y J". Any connector joins two languages or regions: "DA y FR". Several single
+     * letters in a row spell too many words, such as "Free" and "Eyes".
      */
-    private fun joinsCodes(before: String, connector: String, spelledOut: Boolean, after: String): Boolean {
-        if (connector == "ed") return before.length > 1 && after in afterEd
-        return (spelledOut || connector == "e") && before in joinedLanguages && after in joinedLanguages
+    private fun joinsCodes(before: String, connector: String, spelledOut: Boolean, after: String): Boolean = when {
+        connector == "ed" -> before.length > 1 &&
+            (after !in titleWords || before.length >= MIN_CODE_WORD && before !in adjectiveStems)
+        before in joinedLanguages && after in joinedLanguages -> spelledOut || connector in setOf("e", "o", "y")
+        connector == "y" -> before.length > 1 && before !in notBeforeY
+        else -> (connector == "e" || connector in loneConnectors) &&
+            minOf(before.length, after.length) >= MIN_CODE_WORD &&
+            before !in notJoinedAsPlaces && after !in notJoinedAsPlaces
     }
 
     /** True when the connector at [start]..[end] is part of an ordinary word that does not stop inside the next word. */
@@ -560,8 +586,9 @@ internal object CommunityTextPolicy {
             if (!run.continues) continue
             for (connector in geographicConnectors) {
                 if (!plain.startsWith(connector, run.end)) continue
+                if (run.end > start && connector in loneConnectors) continue
                 val next = ConnectorRun(
-                    run.end + connector.length, run.spelledOut && connector.length > 1, connector != "d" && connector != "l")
+                    run.end + connector.length, run.spelledOut && connector.length > 1, connector !in endsRun)
                 if (runs.add(next)) pending.add(next)
             }
         }

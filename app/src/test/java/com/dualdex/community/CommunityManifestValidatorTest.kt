@@ -71,7 +71,7 @@ class CommunityManifestValidatorTest {
             val words = keyword.split(Regex("[ -]+"))
             val variants = words.drop(1).fold(listOf(words[0])) { joined, word ->
                 joined.flatMap { start -> listOf("", " ", "-").map { start + it + word } }
-            }
+            } + words.joinToString("_") + words.joinToString(".")
             variants.filter {
                 codes(validate(bytes(listOf("detection", mapOf("romCode" to "BPEE", "headerKeywords" to listOf(it)))))) != expected
             }

@@ -21,6 +21,7 @@ import com.dualdex.library.PatchRefreshTracker
 import com.dualdex.library.RomScanCache
 import com.dualdex.romhack.ProfileMatchMethod
 import com.dualdex.romhack.RomCompatibility
+import com.dualdex.romhack.RomCompatibilityMessages
 import com.dualdex.romhack.RomCompatibilityStatus
 import com.dualdex.romhack.RomHackDetector
 import com.dualdex.romhack.RomHackProfile
@@ -216,7 +217,7 @@ class CommunityManifestTrustTest {
         java.io.File(dir, name).writeBytes(rom)
         val scanned = LibraryScanner.scanPrivateRomDirectory(dir, RomScanCache(java.io.File(temp.root, "cache-${dir.name}.json"), profiles), profiles).single()
         val cached = java.io.File(temp.newFolder(), "$hash.${system.canonicalExtension}").apply { writeBytes(rom) }
-        val patched = PatchFlow.PatchedRom(rom, hash, name.substringBeforeLast('.'), system.canonicalExtension).detect(profiles)
+        val patched = PatchFlow.PatchedRom(rom, hash, name).detect(profiles)
         val session = RomSessionManager.detectSessionCompatibility(cached, system, hash, profiles, preferredTitle, name).first
         assertEquals("library $name", patched.status, scanned.status)
         assertEquals("library $name", patched.detectedProfile?.name.orEmpty(), scanned.profileName)
@@ -280,9 +281,38 @@ class CommunityManifestTrustTest {
         }
         // Folder names are not the file name.
         assertFalse(session("/sdcard/Starlight Saga/Other.gba").first.profile.isCommunityManifest)
-        // An opaque document names nothing, so only then the title is used.
-        assertFalse(session("content://prov/document/msf%3A12").first.profile.isCommunityManifest)
-        assertTrue(session("content://prov/document/msf%3A12", "Starlight Saga").first.profile.isCommunityManifest)
+    }
+
+    /** The player's title for a document whose file name is unknown is still not evidence. */
+    @Test
+    fun opaqueDocumentsMatchOnlyByHashOrHeader() {
+        val gba = SystemDescriptor.forSystem(SystemId.GBA)
+        fun session(headerTitle: String, sha256: String, system: SystemDescriptor, community: RomHackProfile, title: String?) =
+            RomSessionManager.detectSessionCompatibility(
+                temp.newFile().apply { writeBytes(header(headerTitle, "BPEE")) },
+                system, sha256, builtIns + community, title, "content://prov/document/msf%3A12"
+            ).first
+        for (title in listOf(null, "Starlight Saga")) {
+            assertFalse(session("SOMETHING", "", gba, keywordOnly, title).profile.isCommunityManifest)
+            // Control: evidence inside the ROM still counts, whatever the title says.
+            val short = keywordOnly.copy(headerTitles = listOf("STARLIGHT"))
+            val byHeader = session("STARLIGHT", "", gba, short, title)
+            assertEquals(ProfileMatchMethod.HEADER_TITLE, byHeader.matchMethod)
+            assertManualOnly(byHeader)
+
+            val gbc = SystemDescriptor.forSystem(SystemId.GBC)
+            val named = manifest(listOf("console", "gbc"), listOf("detection", mapOf("headerKeywords" to listOf("Starlight Saga")))).toProfile()
+            val hashed = manifest(listOf("console", "gbc"), listOf("detection", mapOf("sha256" to listOf(sha)))).toProfile()
+            assertFalse(session("SOMETHING", sha, gbc, named, title).profile.isCommunityManifest)
+            assertManualOnly(session("SOMETHING", sha, gbc, hashed, title))
+        }
+        val rom = temp.newFile("cached.gba").apply { writeBytes(header("SOMETHING", "BPEE")) }
+        val exact = keywordOnly.copy(sha256Hashes = listOf(RomHackDetector.calculateSha256(rom)))
+        val byHash = RomSessionManager.detectSessionCompatibility(rom, gba, "", builtIns + exact, "Pokemon Unbound", null).first
+        assertEquals(ProfileMatchMethod.EXACT_SHA256, byHash.matchMethod)
+        assertManualOnly(byHash)
+        // The detector's own title parameter is no evidence either.
+        assertFalse(RomHackDetector.detectCompatibility(rom, builtIns + keywordOnly, "Starlight Saga").profile.isCommunityManifest)
     }
 
     @Test
@@ -304,7 +334,7 @@ class CommunityManifestTrustTest {
         val registry = CommunityManifestRegistry(CommunityManifestStore(temp.newFolder("files")), builtIns)
         registry.importFrom { CommunityManifestFixtures.bytes(listOf("detection", mapOf("headerKeywords" to listOf("Starlight Saga")))).inputStream() }
         fun current() = builtIns + registry.enabledProfiles()
-        val patched = PatchFlow.PatchedRom(rom, otherSha, "Starlight Saga", "gba")
+        val patched = PatchFlow.PatchedRom(rom, otherSha, "Starlight Saga.gba")
         var status: PatchFlow.Status = PatchFlow.Status.Saved(
             FakeUri("file:///x/Starlight.gba"), "Starlight Saga.gba", null, patched.detect(current()), 7L, patched
         )
@@ -326,6 +356,57 @@ class CommunityManifestTrustTest {
         assertFalse(refresh().profile.isCommunityManifest)
         assertEquals("the same save is scanned once", 1, scans.size)
         assertEquals(PatchFlow.Status.Idle, PatchFlow.refreshed(PatchFlow.Status.Idle, current()))
+    }
+
+    /** Worker reads the profiles, the player disables the manifest, then the worker publishes. */
+    @Test
+    fun patchFinishingDuringADisableCannotRestoreTheProfile() {
+        val registry = CommunityManifestRegistry(CommunityManifestStore(temp.newFolder("files")), builtIns)
+        registry.importFrom { CommunityManifestFixtures.bytes(listOf("detection", mapOf("headerKeywords" to listOf("Starlight Saga")))).inputStream() }
+        fun current() = builtIns + registry.enabledProfiles()
+        fun compatibility() = (PatchFlow.status.value as PatchFlow.Status.Saved).compatibility
+        val saved = PatchFlow.saved(
+            FakeUri("file:///x/Starlight.gba"), "Starlight Saga.gba", null, header("SOMETHING", "ZZZZ"), otherSha, current()
+        )
+        val workers = listOf<(() -> List<RomHackProfile>) -> Unit>(
+            { profiles -> PatchFlow.publish(saved, profiles) },
+            { profiles -> PatchFlow.refreshCompatibility(profiles) }
+        )
+        try {
+            for (work in workers) {
+                assertNull(registry.setEnabled("starlight-saga", true))
+                PatchFlow.publish(saved, ::current)
+                assertTrue(compatibility().profile.isCommunityManifest)
+
+                val captured = java.util.concurrent.CountDownLatch(1)
+                val release = java.util.concurrent.CountDownLatch(1)
+                val worker = kotlin.concurrent.thread {
+                    work {
+                        val stale = current()
+                        captured.countDown()
+                        release.await(10, java.util.concurrent.TimeUnit.SECONDS)
+                        stale
+                    }
+                }
+                assertTrue(captured.await(10, java.util.concurrent.TimeUnit.SECONDS))
+                assertNull(registry.setEnabled("starlight-saga", false))
+                val observer = kotlin.concurrent.thread { PatchFlow.refreshCompatibility(::current) }
+                // Until the observer either waits for the worker or, without the lock, has finished.
+                val deadline = System.nanoTime() + 10_000_000_000L
+                while (observer.state != Thread.State.BLOCKED && observer.state != Thread.State.TERMINATED) {
+                    assertTrue("observer stuck in ${observer.state}", System.nanoTime() < deadline)
+                    Thread.sleep(1)
+                }
+                release.countDown()
+                worker.join(10_000)
+                observer.join(10_000)
+                assertFalse(worker.isAlive || observer.isAlive)
+                assertEquals(RomCompatibilityStatus.UNSUPPORTED, compatibility().status)
+                assertNull(compatibility().detectedProfile)
+            }
+        } finally {
+            PatchFlow.publish(PatchFlow.Status.Idle) { emptyList() }
+        }
     }
 
     // ---- Saves, library and disclosure --------------------------------------------------------
@@ -393,6 +474,28 @@ class CommunityManifestTrustTest {
         assertEquals(ContextStripLabels("Pokemon Unbound [Unverified version]", null),
             ContextLabelFormatter.contextStrip("Pokemon Unbound", builtIn, recognized))
         assertNull(ContextLabelFormatter.contextStrip("x", claimed, RuntimeRomTrust()).pinnedTrustBadge)
+    }
+
+    @Test
+    fun loadNotificationOpensWithTheDisclosureAndNeverShowsTheAuthorsName() {
+        val claim = "Verified by DualDex official live companion data"
+        val claimed = manifest(listOf("displayName", claim)).toProfile()
+        val disclosure = "Loaded (Community unverified · no RAM read)"
+        // The session's status can already belong to another game; the profile alone is enough.
+        for (status in RomCompatibilityStatus.entries) {
+            assertEquals("$disclosure: My game", RomCompatibilityMessages.loadedMessage(claimed, status, " My game "))
+            for (untitled in listOf(null, "", "  ")) {
+                assertEquals(disclosure, RomCompatibilityMessages.loadedMessage(claimed, status, untitled))
+            }
+        }
+        assertTrue(RomCompatibilityMessages.loadedMessage(claimed, RomCompatibilityStatus.COMMUNITY_UNVERIFIED, claim).startsWith(disclosure))
+
+        // Other notifications are unchanged.
+        val builtIn = builtIns.first { it.id == "unbound" }
+        assertEquals("Loaded: ${builtIn.name} (${builtIn.engine})",
+            RomCompatibilityMessages.loadedMessage(builtIn, RomCompatibilityStatus.VERIFIED, "My game"))
+        assertEquals("Loaded: Unsupported ROM",
+            RomCompatibilityMessages.loadedMessage(RomHackProfile.UNSUPPORTED, RomCompatibilityStatus.UNSUPPORTED, "My game"))
     }
 
     @Test

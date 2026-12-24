@@ -149,6 +149,9 @@ object RomCompatibilityMessages {
     /** Pinned in the context strip, where [COMMUNITY_UNVERIFIED_BADGE] would not fit. */
     const val COMMUNITY_UNVERIFIED_STRIP_BADGE: String = "UNVERIFIED · COMMUNITY"
 
+    /** Opens the load notification, before any name. */
+    const val COMMUNITY_UNVERIFIED_LOADED: String = "Loaded (Community unverified · no RAM read)"
+
     const val UNSUPPORTED_BADGE: String = "Unsupported ROM"
 
     const val RECOGNIZED_UNVERIFIED_DETAIL: String =
@@ -163,6 +166,18 @@ object RomCompatibilityMessages {
     /** A missing detected profile must use the same status wording as the library. */
     fun profileLabel(profile: RomHackProfile, status: RomCompatibilityStatus): String =
         if (profile.id == RomHackProfile.UNSUPPORTED.id) badge(status) else profile.name
+
+    /**
+     * The notification for a ROM that just loaded. A community profile's name is its author's text and
+     * could claim to be verified, so it is never shown here: only DualDex's own disclosure, followed by
+     * [romTitle], the name the player opened the game by.
+     */
+    fun loadedMessage(profile: RomHackProfile, status: RomCompatibilityStatus, romTitle: String?): String = when {
+        profile.isCommunityManifest || status == RomCompatibilityStatus.COMMUNITY_UNVERIFIED ->
+            COMMUNITY_UNVERIFIED_LOADED + romTitle?.trim()?.takeIf { it.isNotEmpty() }?.let { ": $it" }.orEmpty()
+        profile.id == RomHackProfile.UNSUPPORTED.id -> "Loaded: ${profileLabel(profile, status)}"
+        else -> "Loaded: ${profileLabel(profile, status)} (${profile.engine})"
+    }
 
     /** Short, single-line reason shown in a compact status surface. */
     fun badge(status: RomCompatibilityStatus): String = when (status) {

@@ -61,7 +61,7 @@ Unknown fields are rejected. Leave optional fields out instead of using `null` o
 |---|---|---|
 | `schemaVersion` | Yes | `1` |
 | `manifestId` | Yes | 2–48 characters of `a-z 0-9 _ -`, starting with a letter or digit. Built-in ids and anything starting with `vanilla` are reserved. |
-| `displayName` | Yes | Up to 64 characters. It must not match or imitate a built-in profile name, including with look-alike letters. |
+| `displayName` | Yes | Up to 64 characters. It must not match or imitate a built-in profile name, including with look-alike letters or added marks such as ™. |
 | `author` | Yes | Up to 64 characters |
 | `version` | Yes | Up to 32 characters of `A-Z a-z 0-9 . _ + -` |
 | `description` | Yes | Up to 500 characters |
@@ -79,7 +79,7 @@ Text may use Latin, Greek, Cyrillic, Hebrew, Arabic, Devanagari, Thai, Japanese,
 ### Detection
 
 - **`sha256`** (up to 16) is the most reliable rule: the lowercase SHA-256 of the exact ROM. Hashes owned by a built-in profile are rejected.
-- **`headerKeywords`** (up to 8) match the original file name, without its extension, and, on GBA, the ROM header title. Renaming a game in the library does not change the match. Each needs 4–32 characters and must be specific to the hack. Game codes, built-in profile names, and anything made only of official game names, regions, languages, revisions or file formats (`Pokemon USA`, `Rev 1`, `USA.gba`) are rejected.
+- **`headerKeywords`** (up to 8) match the original file name, without its extension, and, on GBA, the ROM header title. Renaming a game in the library does not change the match, and when a storage app does not report the file name only the header is compared. Each needs 4–32 characters and must be specific to the hack. Game codes, built-in profile names, and anything made only of official game names, regions, languages, revisions, dump tags or file formats (`Pokemon USA`, `Deutsch`, `Rev 1`, `No-Intro`, `USA.gba`) are rejected.
 - **`romCode`** (GBA only) narrows the keyword match to one game code. Used alone it must be a code of your own: retail codes such as `BPEE` or `BPRE` are shared by every hack of that game, so they also need a `sha256` or a keyword.
 
 ## Check a manifest before publishing

@@ -1,6 +1,5 @@
 package com.dualdex.community
 
-import com.dualdex.community.CommunityTextPolicy.skeleton
 import com.dualdex.community.CommunityTextPolicy.squash
 import com.dualdex.romhack.RomHackDetector
 import com.dualdex.romhack.RomHackProfile
@@ -132,7 +131,7 @@ object CommunityManifestValidator {
             }
             val id = manifestId(root)
             val name = text(root, "", "displayName", 64)
-            if (name != null && (squash(name).isEmpty() || builtIns.any { looksLike(it.name, name) })) {
+            if (name != null && (squash(name).isEmpty() || builtIns.any { CommunityTextPolicy.looksLike(it.name, name) })) {
                 fail("displayName", "BUILTIN_NAME_COLLISION", "displayName must not match or imitate a built-in profile name")
             }
             val author = text(root, "", "author", 64)
@@ -198,10 +197,6 @@ object CommunityManifestValidator {
                 guideLinks = links
             )
         }
-
-        /** "Heart & Soul" imitates "Pokemon Heart & Soul" as much as the full name does. */
-        private fun looksLike(builtIn: String, name: String): Boolean =
-            skeleton(builtIn).removePrefix("pokemon") == skeleton(name).removePrefix("pokemon")
 
         // ---- Structure ------------------------------------------------------------------------
 

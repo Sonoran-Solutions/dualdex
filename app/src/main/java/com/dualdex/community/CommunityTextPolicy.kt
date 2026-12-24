@@ -8,7 +8,7 @@ import java.text.Normalizer
  *
  * The tables are written out instead of asking [Character.getType] because the Unicode version
  * differs between Android releases, the JDK and Python. `validate_community_manifest.py` holds
- * identical copies of all four, and its tests compare them.
+ * identical copies of all six, and its tests compare them.
  */
 internal object CommunityTextPolicy {
 
@@ -49,27 +49,46 @@ internal object CommunityTextPolicy {
         x:0425,0445,03A7,03C7 y:0423,0443,04AE,04AF,04B0,04B1,03A5,03B3,00A5 z:0396,03B6
     """
 
-    /** Words of official titles, regions, languages, revisions, formats and retail game codes. */
+    /** Trademark, service, registered and copyright marks, which NFKD may spell out (`™` as `TM`). */
+    internal const val DECORATIVE_MARKS = "2122 2120 00AE 00A9"
+
+    /** Circled R and C, which can pass for `®` and `©` or for the letters themselves. */
+    internal const val CIRCLED_MARKS = "24C7 24E1 24B8 24D2"
+
+    /** Words of official titles, regions, languages, revisions, dump tags, formats and retail game codes. */
     internal const val GENERIC_WORDS = """
-        pokemon version edition game boy advance color colour nintendo ds dsi and red blue green yellow gold
-        silver crystal ruby sapphire emerald fire leaf diamond pearl platinum heart soul black white rom
-        hack patch patched clean trimmed retail usa us eur eu europe jpn jp japan japanese world france
-        french germany german spain spanish italy italian england english uk korea korean china chinese
-        netherlands dutch australia asia brazil portugal portuguese en fr de es it ja ko zh pt nl u j rev
-        reva revb revc revd revision ver v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 0 1 2 3 4 5 6 7 8 9 alpha beta demo
-        proto prototype sample debug kiosk unl unlicensed virtual console gba agb gb sgb gbc cgb dmg nds
-        ndsi ntr bin zip rar 7z bpee bpej bped bpef bpei bpes bpre bprj bprd bprf bpri bprs bpge bpgj bpgd
-        bpgf bpgi bpgs axve axvj axvd axvf axvi axvs axpe axpj axpd axpf axpi axps
+        pokemon version edition game boy advance color colour nintendo ds dsi switch online wii and red
+        blue green yellow gold silver crystal ruby sapphire emerald fire leaf diamond pearl platinum heart
+        soul black white usa us eur eu europe european jpn jp japan japanese nihongo world america american
+        latin canada canadian mexico brazil brasil brazilian portugal portuguese portugues france french
+        francais germany german deutsch deutschland austria switzerland spain spanish espana espanol
+        castellano italy italian italia italiano uk england english british ireland netherlands dutch
+        nederlands belgium sweden swedish svenska norway norwegian norsk denmark danish dansk finland
+        finnish suomi scandinavia poland polish polski russia russian czech hungary hungarian greece greek
+        turkey turkish israel hebrew arabic india indonesia thailand vietnam asia china chinese simplified
+        traditional taiwan taiwanese hong kong hongkong korea korean australia australian new zealand en fr
+        de es it ja ko zh pt nl sv no da fi u j multi language languages translation translated retail
+        official original rev reva revb revc revd revision ver v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 0 1 2 3 4 5 6
+        7 8 9 alpha beta final demo proto prototype sample promo debug kiosk unl unlicensed bootleg pirate
+        aftermarket homebrew virtual console rom roms romhack hack mod modded patch patched fix fixed clean
+        trimmed untrimmed verified unverified dump good bad overdump intro nointro redump tosec goodtools
+        goodgba goodgbx goodgbc goodgb goodnds gba agb gb sgb gbc cgb dmg gbx nds ndsi ntr bin zip rar 7z
+        bpee bpej bped bpef bpei bpes bpre bprj bprd bprf bpri bprs bpge bpgj bpgd bpgf bpgi bpgs axve axvj
+        axvd axvf axvi axvs axpe axpj axpd axpf axpi axps
     """
 
     private val allowed = ranges(ALLOWED_TEXT)
     private val marks = ranges(COMBINING_MARKS)
+    private val decorativeMarks = characters(DECORATIVE_MARKS)
+    private val circledMarks = characters(CIRCLED_MARKS)
     private val genericWords = tokens(GENERIC_WORDS)
     private val confusables: Map<Char, Char> = tokens(CONFUSABLES).flatMap { group ->
         group.substring(2).split(',').map { it.toInt(16).toChar() to group[0] }
     }.toMap()
 
     private fun tokens(table: String): List<String> = table.trim().split(Regex("\\s+"))
+
+    private fun characters(table: String): Set<Char> = tokens(table).map { it.toInt(16).toChar() }.toSet()
 
     private fun ranges(table: String): List<IntRange> = tokens(table).map { token ->
         token.substringBefore('-').toInt(16)..token.substringAfter('-').toInt(16)
@@ -84,12 +103,22 @@ internal object CommunityTextPolicy {
     /** Accent-folded lowercase ASCII alphanumerics, so "Pokémon Emerald" cannot pass as a new name. */
     fun squash(text: String): String = asciiAlphanumerics(fold(text))
 
-    /** [squash] after replacing look-alikes, for comparing names a player only sees. */
+    /** [squash] after dropping decorative marks and replacing look-alikes, for names a player only sees. */
     fun skeleton(text: String): String {
-        val replaced = fold(text).map { confusables[it] ?: it }.joinToString("")
+        val replaced = fold(text.filterNot { it in decorativeMarks }).map { confusables[it] ?: it }.joinToString("")
         return asciiAlphanumerics(replaced)
             .replace('0', 'o').replace('1', 'l').replace('i', 'l')
             .replace("rn", "m").replace("vv", "w")
+    }
+
+    /**
+     * True when a player could take [name] for [builtIn]. "Heart & Soul" imitates "Pokemon Heart & Soul"
+     * as much as the full name does. Circled marks are tried both as letters and as decoration.
+     */
+    fun looksLike(builtIn: String, name: String): Boolean {
+        val target = skeleton(builtIn).removePrefix("pokemon")
+        return listOf(name, name.filterNot { it in circledMarks })
+            .any { skeleton(it).removePrefix("pokemon") == target }
     }
 
     private fun fold(text: String): String =

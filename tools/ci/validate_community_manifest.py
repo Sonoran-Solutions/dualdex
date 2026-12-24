@@ -87,7 +87,7 @@ class BuiltIn(NamedTuple):
     sha256: tuple[str, ...]
 
 
-# The next four tables are identical copies of those in CommunityTextPolicy.kt. They are written out
+# The next six tables are identical copies of those in CommunityTextPolicy.kt. They are written out
 # because the Unicode version differs between Python, the JDK and Android releases.
 
 # Accepted code point ranges. Controls, formatting, fillers, joiners, variation selectors, private
@@ -124,17 +124,31 @@ CONFUSABLES = """
     x:0425,0445,03A7,03C7 y:0423,0443,04AE,04AF,04B0,04B1,03A5,03B3,00A5 z:0396,03B6
 """
 
-# Words of official titles, regions, languages, revisions, formats and retail game codes.
+# Trademark, service, registered and copyright marks, which NFKD may spell out (U+2122 as "TM").
+DECORATIVE_MARKS = "2122 2120 00AE 00A9"
+
+# Circled R and C, which can pass for the registered and copyright marks or for the letters themselves.
+CIRCLED_MARKS = "24C7 24E1 24B8 24D2"
+
+# Words of official titles, regions, languages, revisions, dump tags, formats and retail game codes.
 GENERIC_WORDS = """
-    pokemon version edition game boy advance color colour nintendo ds dsi and red blue green yellow gold
-    silver crystal ruby sapphire emerald fire leaf diamond pearl platinum heart soul black white rom
-    hack patch patched clean trimmed retail usa us eur eu europe jpn jp japan japanese world france
-    french germany german spain spanish italy italian england english uk korea korean china chinese
-    netherlands dutch australia asia brazil portugal portuguese en fr de es it ja ko zh pt nl u j rev
-    reva revb revc revd revision ver v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 0 1 2 3 4 5 6 7 8 9 alpha beta demo
-    proto prototype sample debug kiosk unl unlicensed virtual console gba agb gb sgb gbc cgb dmg nds
-    ndsi ntr bin zip rar 7z bpee bpej bped bpef bpei bpes bpre bprj bprd bprf bpri bprs bpge bpgj bpgd
-    bpgf bpgi bpgs axve axvj axvd axvf axvi axvs axpe axpj axpd axpf axpi axps
+    pokemon version edition game boy advance color colour nintendo ds dsi switch online wii and red blue
+    green yellow gold silver crystal ruby sapphire emerald fire leaf diamond pearl platinum heart soul
+    black white usa us eur eu europe european jpn jp japan japanese nihongo world america american latin
+    canada canadian mexico brazil brasil brazilian portugal portuguese portugues france french francais
+    germany german deutsch deutschland austria switzerland spain spanish espana espanol castellano italy
+    italian italia italiano uk england english british ireland netherlands dutch nederlands belgium sweden
+    swedish svenska norway norwegian norsk denmark danish dansk finland finnish suomi scandinavia poland
+    polish polski russia russian czech hungary hungarian greece greek turkey turkish israel hebrew arabic
+    india indonesia thailand vietnam asia china chinese simplified traditional taiwan taiwanese hong kong
+    hongkong korea korean australia australian new zealand en fr de es it ja ko zh pt nl sv no da fi u j
+    multi language languages translation translated retail official original rev reva revb revc revd
+    revision ver v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 0 1 2 3 4 5 6 7 8 9 alpha beta final demo proto prototype
+    sample promo debug kiosk unl unlicensed bootleg pirate aftermarket homebrew virtual console rom roms
+    romhack hack mod modded patch patched fix fixed clean trimmed untrimmed verified unverified dump good
+    bad overdump intro nointro redump tosec goodtools goodgba goodgbx goodgbc goodgb goodnds gba agb gb sgb
+    gbc cgb dmg gbx nds ndsi ntr bin zip rar 7z bpee bpej bped bpef bpei bpes bpre bprj bprd bprf bpri bprs
+    bpge bpgj bpgd bpgf bpgi bpgs axve axvj axvd axvf axvi axvs axpe axpj axpd axpf axpi axps
 """
 
 
@@ -145,6 +159,8 @@ def _ranges(table: str) -> list[range]:
 
 _ALLOWED = _ranges(ALLOWED_TEXT)
 _MARKS = _ranges(COMBINING_MARKS)
+_DECORATIVE_MARKS = {int(cp, 16): None for cp in DECORATIVE_MARKS.split()}
+_CIRCLED_MARKS = {int(cp, 16): None for cp in CIRCLED_MARKS.split()}
 _GENERIC_WORDS = tuple(GENERIC_WORDS.split())
 _CONFUSABLES = {int(cp, 16): group[0] for group in CONFUSABLES.split() for cp in group[2:].split(",")}
 
@@ -170,14 +186,19 @@ def squash(text: str) -> str:
 
 
 def skeleton(text: str) -> str:
-    """squash() after replacing look-alikes, for comparing names a player only sees."""
-    plain = _ascii_alphanumerics(_fold(text).translate(_CONFUSABLES))
+    """squash() after dropping decorative marks and replacing look-alikes, for names a player only sees."""
+    plain = _ascii_alphanumerics(_fold(text.translate(_DECORATIVE_MARKS)).translate(_CONFUSABLES))
     return plain.translate(str.maketrans("01i", "oll")).replace("rn", "m").replace("vv", "w")
 
 
 def looks_like(builtin: str, name: str) -> bool:
-    """"Heart & Soul" imitates "Pokemon Heart & Soul" as much as the full name does."""
-    return skeleton(builtin).removeprefix("pokemon") == skeleton(name).removeprefix("pokemon")
+    """True when a player could take name for builtin.
+
+    "Heart & Soul" imitates "Pokemon Heart & Soul" as much as the full name does. Circled marks are tried
+    both as letters and as decoration.
+    """
+    target = skeleton(builtin).removeprefix("pokemon")
+    return any(skeleton(n).removeprefix("pokemon") == target for n in (name, name.translate(_CIRCLED_MARKS)))
 
 
 def rom_name_stem(name: str) -> str:

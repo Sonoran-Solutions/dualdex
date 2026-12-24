@@ -109,10 +109,11 @@ class ValidateCommunityManifestTest(unittest.TestCase):
         self.assertEqual(self.codes(example.encode("utf-8")), [])
 
     def test_text_tables_match_the_app(self):
-        for name in ("ALLOWED_TEXT", "COMBINING_MARKS", "CONFUSABLES", "GENERIC_WORDS"):
+        for name in ("ALLOWED_TEXT", "COMBINING_MARKS", "CONFUSABLES", "DECORATIVE_MARKS", "CIRCLED_MARKS",
+                     "GENERIC_WORDS"):
             with self.subTest(name):
-                app = re.search(rf'const val {name} = """(.*?)"""', KOTLIN_TEXT, re.S).group(1)
-                self.assertGreater(len(app.split()), 10)
+                app = re.search(rf'const val {name} = ("""|")(.*?)\1', KOTLIN_TEXT, re.S).group(2)
+                self.assertGreater(len(app.split()), 3)
                 self.assertEqual(getattr(vcm, name).split(), app.split())
 
     def test_accepted_text_has_no_invisible_or_unassigned_characters(self):

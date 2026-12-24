@@ -62,12 +62,11 @@ object PatchFlow {
         ) : Status
     }
 
-    /** The detection inputs of a patched ROM, without its bytes. */
+    /** The detection inputs of a patched ROM saved as [fileName], without its bytes. */
     class PatchedRom internal constructor(
         outputBytes: ByteArray,
         private val sha256: String,
-        private val stem: String,
-        private val extension: String
+        private val fileName: String
     ) {
         private val header = outputBytes.copyOf(RomInfo.HEADER_SIZE)
         private val length = outputBytes.size.toLong()
@@ -77,7 +76,7 @@ object PatchFlow {
             headerBytes = header,
             sha256 = sha256,
             profiles = profiles,
-            fileName = "$stem.${normalizedExtension(extension)}",
+            fileName = fileName,
             romLength = length
         )
     }
@@ -94,8 +93,10 @@ object PatchFlow {
         if (previous == Status.Patching || !mutableStatus.compareAndSet(previous, Status.Patching)) return
         val app = context.applicationContext
         scope.launch {
-            mutableStatus.value = try {
-                patch(app, uri)
+            val bundled = ProfileLoader.loadProfilesFromAssets(app)
+            val currentProfiles = { CommunityManifestRegistry.withCommunityProfiles(bundled) }
+            val outcome = try {
+                patch(app, uri, currentProfiles)
             } catch (e: IllegalArgumentException) {
                 Status.Failed(e.message ?: "Invalid patch.")
             } catch (e: IOException) {
@@ -107,20 +108,28 @@ object PatchFlow {
             } catch (_: OutOfMemoryError) {
                 Status.Failed("DualDex ran out of memory while patching this ROM.")
             }
-            // A manifest may have changed while the ROM was being saved.
-            if (mutableStatus.value is Status.Saved) refreshCompatibility(activeProfiles(app))
+            publish(outcome, currentProfiles)
         }
     }
 
-    private fun activeProfiles(context: Context): List<RomHackProfile> =
-        CommunityManifestRegistry.withCommunityProfiles(ProfileLoader.loadProfilesFromAssets(context))
+    /**
+     * Held while the profiles are read *and* the status they produce is stored. Every manifest change
+     * is followed by a refresh, so whichever update runs last has seen the latest change.
+     */
+    private val statusLock = Any()
+
+    /** Shows [outcome], re-detected because a manifest may have changed while the ROM was being saved. */
+    internal fun publish(outcome: Status, currentProfiles: () -> List<RomHackProfile>) = synchronized(statusLock) {
+        mutableStatus.value = refreshed(outcome, currentProfiles())
+    }
 
     /**
-     * Re-detects a saved patch against [profiles], so its banner and play confirmation never keep a
-     * community profile that was since disabled or removed.
+     * Re-detects a saved patch, so its banner and play confirmation never keep a community profile
+     * that was since disabled or removed. [currentProfiles] must read the live registry, not a copy
+     * taken by the caller.
      */
-    fun refreshCompatibility(profiles: List<RomHackProfile>) {
-        mutableStatus.update { refreshed(it, profiles) }
+    fun refreshCompatibility(currentProfiles: () -> List<RomHackProfile>) = synchronized(statusLock) {
+        mutableStatus.update { refreshed(it, currentProfiles()) }
     }
 
     internal fun refreshed(status: Status, profiles: List<RomHackProfile>): Status {
@@ -128,7 +137,7 @@ object PatchFlow {
         return status.copy(compatibility = rom.detect(profiles))
     }
 
-    private fun patch(context: Context, uri: Uri): Status {
+    private fun patch(context: Context, uri: Uri, currentProfiles: () -> List<RomHackProfile>): Status {
         val folder = SettingsManager(context).romsFolderUri?.let(Uri::parse)
             ?: return Status.Failed("Choose a ROM folder containing the base ROM first.")
         val root = DocumentFile.fromTreeUri(context, folder)?.takeIf { it.isDirectory }
@@ -155,17 +164,31 @@ object PatchFlow {
                 is PatchOutcome.Failure -> return Status.Failed(outcome.reason)
                 is PatchOutcome.Success -> outcome
             }
-            val patched = PatchedRom(result.outputBytes, result.sha256, outputStem, extension)
-            val compatibility = patched.detect(activeProfiles(context))
             val linkedOutput = saveToFolder(context, root, outputStem, result.outputBytes, extension)
             if (linkedOutput != null) {
-                return Status.Saved(linkedOutput.first, linkedOutput.second, folder, compatibility, nextSaveId.incrementAndGet(), patched)
+                return saved(linkedOutput.first, linkedOutput.second, folder, result.outputBytes, result.sha256, currentProfiles())
             }
             val output = savePrivately(context, outputStem, result.outputBytes, extension)
-            return Status.Saved(Uri.fromFile(output), output.name, null, compatibility, nextSaveId.incrementAndGet(), patched)
+            return saved(Uri.fromFile(output), output.name, null, result.outputBytes, result.sha256, currentProfiles())
         } finally {
             spoolFile.delete()
         }
+    }
+
+    /**
+     * The outcome for a ROM published as [fileName]. That is the name the library and a session will
+     * detect it by, and a SAF provider may have chosen another one than was asked for.
+     */
+    internal fun saved(
+        uri: Uri,
+        fileName: String,
+        linkedFolder: Uri?,
+        outputBytes: ByteArray,
+        sha256: String,
+        profiles: List<RomHackProfile>
+    ): Status.Saved {
+        val rom = PatchedRom(outputBytes, sha256, fileName)
+        return Status.Saved(uri, fileName, linkedFolder, rom.detect(profiles), nextSaveId.incrementAndGet(), rom)
     }
 
     private fun romDocuments(dir: DocumentFile, depth: Int = 0): Sequence<DocumentFile> = sequence {

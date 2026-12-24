@@ -1,7 +1,10 @@
 package com.dualdex.library
 
+import android.net.FakeUri
+import com.dualdex.community.CommunityManifestFixtures
 import com.dualdex.romhack.ProfileLoader
 import com.dualdex.romhack.RomCompatibilityStatus
+import com.dualdex.romhack.RomHackDetector
 import com.dualdex.romhack.RomHackProfile
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -254,14 +257,43 @@ class PatchFlowTest {
         val sha = "cd".repeat(32)
 
         // Control: the same bytes and name as a GBA ROM are recognized by the GBA detector.
-        val asGba = PatchFlow.PatchedRom(bytes, sha, "Pokemon Unbound", "gba").detect(profiles)
+        val asGba = PatchFlow.PatchedRom(bytes, sha, "Pokemon Unbound.gba").detect(profiles)
         assertTrue(asGba.status != RomCompatibilityStatus.UNSUPPORTED)
 
         for (extension in listOf("gb", "gbc", "nds")) {
-            val result = PatchFlow.PatchedRom(bytes, sha, "Pokemon Unbound FireRed", extension).detect(profiles)
+            val result = PatchFlow.PatchedRom(bytes, sha, "Pokemon Unbound FireRed.$extension").detect(profiles)
             assertEquals(extension, RomCompatibilityStatus.UNSUPPORTED, result.status)
             assertEquals(RomHackProfile.UNSUPPORTED.id, result.profile.id)
             assertEquals(sha, result.sha256)
+        }
+    }
+
+    /** The banner must agree with the library and session, which only ever see the published name. */
+    @Test
+    fun savedPatchIsDetectedByTheNameTheProviderPublished() {
+        val builtIns = ProfileLoader.loadAllProfiles(File(repositoryRoot(), "app/src/main/assets/profiles"))
+        val profiles = builtIns + CommunityManifestFixtures.manifest(
+            listOf("detection", mapOf("headerKeywords" to listOf("Starlight Saga")))
+        ).toProfile()
+        val rom = ByteArray(0x200) { 7 }
+        val sha = "cd".repeat(32)
+        // Requested stem, provider's name (null keeps the request), whether the final name matches.
+        for ((stem, renamed, matches) in listOf(
+            Triple("Starlight Saga", null, true),
+            Triple("Starlight Saga", "Starlight Saga (1).gba", true),
+            Triple("Starlight Saga", "document-42.gba", false),
+            Triple("foo", "Starlight Saga.gba", true)
+        )) {
+            val published = requireNotNull(
+                PatchFlow.publishStagedDocument(FakeSafTarget(forcedRenameName = renamed), stem, rom, uniqueToken = "t")
+            )
+            val name = requireNotNull(published.name)
+            val saved = PatchFlow.saved(FakeUri(published.uriString), name, null, rom, sha, profiles)
+            val library = RomHackDetector.detectCompatibilityFromBytes(rom.copyOf(RomInfo.HEADER_SIZE), sha, profiles, name, rom.size.toLong())
+            assertEquals(name, saved.fileName)
+            assertEquals(name, matches, saved.compatibility.profile.isCommunityManifest)
+            assertEquals(name, library, saved.compatibility)
+            assertEquals(name, library, (PatchFlow.refreshed(saved, profiles) as PatchFlow.Status.Saved).compatibility)
         }
     }
 

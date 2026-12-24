@@ -1033,7 +1033,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                         .distinctUntilChanged()
                         .collectIndexed { index, _ ->
                             // The first value too: it may have changed while no activity was alive.
-                            com.dualdex.library.PatchFlow.refreshCompatibility(loadedProfiles)
+                            com.dualdex.library.PatchFlow.refreshCompatibility { loadedProfiles }
                             if (index > 0) scanCurrentLibrary()
                         }
                 }
@@ -1261,8 +1261,9 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                         holder.onRefreshHomeScreen?.invoke()
                         Toast.makeText(
                             app,
-                            "Loaded: ${RomCompatibilityMessages.profileLabel(result.profile, vm.runtimeRomTrust.value.status)}" +
-                                if (result.profile.id == RomHackProfile.UNSUPPORTED.id) "" else " (${result.profile.engine})",
+                            RomCompatibilityMessages.loadedMessage(
+                                result.profile, vm.runtimeRomTrust.value.status, preferredTitle
+                            ),
                             Toast.LENGTH_LONG
                         ).show()
                     }

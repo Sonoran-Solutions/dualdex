@@ -39,7 +39,7 @@ object RomHackDetector {
         romFile: File,
         profiles: List<RomHackProfile>,
         preferredTitle: String? = null,
-        sourceFileName: String? = null,
+        sourceFileName: String? = romFile.name,
         system: SystemId = SystemDescriptor.fromFilename(romFile.name)?.id ?: SystemId.GBA
     ): RomCompatibility {
         if (!romFile.exists()) {
@@ -72,7 +72,7 @@ object RomHackDetector {
             preferredTitle ?: romFile.name,
             romLength = romFile.length(),
             system = system,
-            sourceFileName = sourceFileName ?: preferredTitle ?: romFile.name
+            sourceFileName = sourceFileName
         )
     }
 
@@ -88,8 +88,9 @@ object RomHackDetector {
      *
      * Community profiles in [profiles] are consulted only after the bundled ones, wherever they
      * appear in the list; see [detectCommunityManifest]. They match [sourceFileName], the ROM's
-     * original file name. [fileName] may instead be a display title: it drives bundled recognition
-     * and through it the session title and legacy save key, which must not move.
+     * original file name; null means that name is unknown, which leaves only the hash and the ROM
+     * header as evidence. [fileName] may instead be a display title: it drives bundled recognition and
+     * through it the session title and legacy save key, which must not move.
      */
     fun detectCompatibilityFromBytes(
         headerBytes: ByteArray,
@@ -98,7 +99,7 @@ object RomHackDetector {
         fileName: String = "",
         romLength: Long? = null,
         system: SystemId = SystemDescriptor.fromFilename(fileName)?.id ?: SystemId.GBA,
-        sourceFileName: String = fileName
+        sourceFileName: String? = fileName
     ): RomCompatibility {
         val (community, bundled) = profiles.partition { it.isCommunityManifest }
         fun detectBuiltIn(name: String) = if (system == SystemId.GBA) {
@@ -112,9 +113,10 @@ object RomHackDetector {
         val builtIn = detectBuiltIn(fileName)
         if (community.isEmpty()) return builtIn
         // Precedence is decided on the source name, so a custom title cannot change the outcome.
-        val bySourceName = if (sourceFileName == fileName) builtIn else detectBuiltIn(sourceFileName)
+        val sourceName = sourceFileName.orEmpty()
+        val bySourceName = if (sourceName == fileName) builtIn else detectBuiltIn(sourceName)
         val match = detectCommunityManifest(
-            bySourceName.matchMethod, headerBytes, sha256, community, romNameStem(sourceFileName), system
+            bySourceName.matchMethod, headerBytes, sha256, community, romNameStem(sourceName), system
         ) ?: return builtIn
         return RomCompatibility.communityUnverified(match.first, sha256, match.second, builtIn)
     }

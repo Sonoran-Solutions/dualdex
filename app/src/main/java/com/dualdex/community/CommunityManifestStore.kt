@@ -13,6 +13,7 @@ import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.nio.file.StandardOpenOption.CREATE_NEW
 import java.nio.file.StandardOpenOption.WRITE
+import java.nio.file.attribute.BasicFileAttributes
 import java.util.UUID
 
 data class InstalledCommunityManifest(val manifest: CommunityManifestV1, val enabled: Boolean)
@@ -39,7 +40,9 @@ class CommunityManifestStoreException(val code: String, message: String) : IOExc
 class CommunityManifestStore(
     filesDir: File,
     /** Test seam: runs after the new content is on disk and before it is published. */
-    private val beforePublish: () -> Unit = {}
+    private val beforePublish: () -> Unit = {},
+    /** Test seam: runs right after the rename, standing in for a swap that raced it. */
+    private val afterPublish: () -> Unit = {}
 ) {
 
     private val rootPath: Path = File(filesDir, DIRECTORY).toPath()
@@ -153,6 +156,10 @@ class CommunityManifestStore(
      * Writes a new, randomly named file and renames it over [path]. The content only ever goes into
      * a file this call created (`CREATE_NEW` fails on any existing name, link or not), and a rename
      * replaces the directory entry, so nothing planted in the folder is opened or truncated.
+     *
+     * The channel stays open until the end, so the new file's inode cannot be reused, and the file is
+     * checked by identity and content on both sides of the rename: a swapped file is refused before it,
+     * and one that raced it is reported instead of passing for a successful change.
      * `AtomicSaveFile` is not used: it reopens its fixed-name sidecars, and manifests can be imported
      * again, so they need no previous-good copy.
      */
@@ -172,13 +179,17 @@ class CommunityManifestStore(
                 val buffer = ByteBuffer.wrap(bytes)
                 while (buffer.hasRemaining()) channel.write(buffer)
                 channel.force(true)
+                val fileKey = fileKey(temp)
+                beforePublish()
+                // The folder or either name may have been swapped since it was first checked.
+                root(create = false)
+                if (Files.exists(path, NOFOLLOW_LINKS)) requireOwnFile(path)
+                requireWrittenFile(temp, fileKey, bytes)
+                Files.move(temp, path, ATOMIC_MOVE, REPLACE_EXISTING)
+                afterPublish()
+                root(create = false)
+                requireWrittenFile(path, fileKey, bytes)
             }
-            beforePublish()
-            // The folder or either name may have been swapped since it was first checked.
-            root(create = false)
-            requireOwnFile(temp)
-            if (Files.exists(path, NOFOLLOW_LINKS)) requireOwnFile(path)
-            Files.move(temp, path, ATOMIC_MOVE, REPLACE_EXISTING)
         } catch (e: CommunityManifestStoreException) {
             throw e
         } catch (_: IOException) {
@@ -201,6 +212,19 @@ class CommunityManifestStore(
         }
         if (!Files.isRegularFile(path, NOFOLLOW_LINKS) || (links ?: 1) != 1) {
             throw CommunityManifestStoreException("UNSAFE_STORAGE", "The community profile folder contains a link")
+        }
+    }
+
+    /** Device and inode, or null where the platform has none; the content check still applies there. */
+    private fun fileKey(path: Path): Any? =
+        Files.readAttributes(path, BasicFileAttributes::class.java, NOFOLLOW_LINKS).fileKey()
+
+    /** [path] is still the very file this write created, holding exactly [bytes]. */
+    private fun requireWrittenFile(path: Path, fileKey: Any?, bytes: ByteArray) {
+        requireOwnFile(path)
+        val content = Files.newInputStream(path, NOFOLLOW_LINKS).use { readBounded(it, bytes.size) }
+        if (fileKey(path) != fileKey || !bytes.contentEquals(content)) {
+            throw CommunityManifestStoreException("UNSAFE_STORAGE", "The community profile was replaced while it was being saved")
         }
     }
 

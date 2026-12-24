@@ -228,6 +228,38 @@ class CommunityManifestStoreTest {
         }
     }
 
+    /** Every substitute is a regular file with one name, so only its identity or content gives it away. */
+    @Test
+    fun ordinaryFileSwappedInDuringADisableIsNeverReportedAsSuccess() {
+        val entry = File(folder, "starlight-saga.json")
+        fun temp() = folder.listFiles()!!.single { it.name.endsWith(".manifest.tmp") }
+        fun replace(target: File, content: ByteArray) {
+            val planted = File(filesDir, "planted").apply { writeBytes(content) }
+            Files.move(planted.toPath(), target.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        }
+        registry().import(bytes())
+        val enabled = entry.readBytes()
+        fun store(before: () -> Unit = {}, after: () -> Unit = {}) = CommunityManifestStore(filesDir, before, after)
+        val swaps = mapOf(
+            "old enabled entry renamed over the new file" to store(before = { replace(temp(), enabled) }),
+            "new file deleted and recreated" to store(before = { temp().run { assertTrue(delete()); writeBytes(enabled) } }),
+            "new file overwritten in place" to store(before = { temp().writeBytes(enabled) }),
+            "other file with the same content" to store(before = { replace(temp(), temp().readBytes()) }),
+            "swap racing the rename" to store(after = { replace(entry, enabled) })
+        )
+        for ((name, store) in swaps) {
+            val registry = CommunityManifestRegistry(store, builtIns)
+            assertEquals(name, "UNSAFE_STORAGE", registry.setEnabled("starlight-saga", false)?.code)
+            // What is shown matches what is stored: the profile is still on, not silently "off".
+            assertTrue(name, registry.isEnabled("starlight-saga"))
+            assertTrue(name, registry().isEnabled("starlight-saga"))
+            assertArrayEquals(name, enabled, entry.readBytes())
+            assertEquals(name, listOf("starlight-saga.json"), folder.list()!!.toList())
+        }
+        assertNull(registry().setEnabled("starlight-saga", false))
+        assertFalse(registry().isEnabled("starlight-saga"))
+    }
+
     @Test
     fun concurrentTogglesAlwaysLeaveOneValidFile() {
         registry().import(bytes())

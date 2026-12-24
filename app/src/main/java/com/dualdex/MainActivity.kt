@@ -77,6 +77,7 @@ import java.io.File
 import java.io.FileOutputStream
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -379,6 +380,23 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                         ).show()
                     }
                 }
+            }
+        }
+    }
+
+    /** Champions companion: shows one PK file. The read is bounded, needs no ROM and changes nothing. */
+    private val inspectPkLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) {
+            val champions = viewModel.championsSession
+            CoroutineScope(Dispatchers.IO).launch {
+                val name = androidx.documentfile.provider.DocumentFile.fromSingleUri(this@MainActivity, uri)?.name.orEmpty()
+                val inspection = try {
+                    contentResolver.openInputStream(uri)?.use { com.dualdex.champions.ui.PkInspection.read(name, it) }
+                } catch (e: Exception) {
+                    Log.w("DualDex", "Could not read the PK file: ${e.message}")
+                    null
+                } ?: com.dualdex.champions.ui.PkInspection.unreadable(name)
+                champions.state.update { it.copy(pkInspection = inspection) }
             }
         }
     }
@@ -984,6 +1002,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                 session.pendingCoverSha = sha
                 pickCoverLauncher.launch(arrayOf("image/*"))
             }
+            viewModel.championsSession.requestPkFile = { inspectPkLauncher.launch(arrayOf("*/*")) }
             com.dualdex.library.PatchFlow.pickPatchRequest = {
                 runOnUiThread { pickPatchLauncher.launch(arrayOf("*/*")) }
             }
@@ -1863,6 +1882,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         viewModel.pauseEmulation = {}
         viewModel.resumeEmulation = {}
         com.dualdex.library.CoverArt.pickRequest = null
+        viewModel.championsSession.requestPkFile = null
         com.dualdex.library.PatchFlow.pickPatchRequest = null
         com.dualdex.emulator.storage.SaveShareStore.requestFolderPicker = null
         SaveBackupExporter.requestBackupExport = null

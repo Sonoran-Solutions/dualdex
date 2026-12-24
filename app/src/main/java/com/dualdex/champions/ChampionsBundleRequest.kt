@@ -104,7 +104,7 @@ data class ChampionsField(
     val defenderSide: ChampionsSide = ChampionsSide()
 )
 
-/** A request to `champions_calc_bundle.js` (`DualDexCalc.calculateDamage`). */
+/** A request to `champions_calc_bundle.js`, or through [toGen69Json] to `gen69_calc_bundle.js` (`DualDexCalc.calculateDamage`). */
 data class ChampionsBundleRequest(
     val attacker: ChampionsCombatant,
     val defender: ChampionsCombatant,
@@ -119,8 +119,31 @@ data class ChampionsBundleRequest(
 
     val mode: String get() = if (attacker.spread is ChampionsStatSpread.StatPoints) MODE_CHAMPIONS_SP else MODE_GEN9_EV
 
-    fun toJson(): String = JSONObject()
-        .put("mode", mode)
+    fun toJson(): String = body().put("mode", mode).toString()
+
+    /**
+     * The same matchup for `gen69_calc_bundle.js`. Mechanics [generation] does not have are left out
+     * when they are off, and passed on when they are on, so that the bundle refuses them by name.
+     */
+    fun toGen69Json(generation: Int): String {
+        require(generation in GEN69_RULESETS) { "Generation must be one of ${GEN69_RULESETS.keys}, got $generation" }
+        require(mode == MODE_GEN9_EV) { "Generation $generation uses EVs and IVs, not Stat Points" }
+        val json = body().put("gen", generation)
+        val field = json.getJSONObject("field")
+        fun dropOff(target: JSONObject, vararg keys: String) =
+            keys.filter { target.opt(it) == false || target.opt(it) == 0 }.forEach(target::remove)
+        if (generation < 9) {
+            for (side in listOf("attacker", "defender")) dropOff(json.getJSONObject(side), "alliesFainted")
+            dropOff(json.getJSONObject("move"), "isStellarFirstUse")
+            dropOff(field, "isBeadsOfRuin", "isSwordOfRuin", "isTabletsOfRuin", "isVesselOfRuin")
+            // Snow replaced Hail in Generation 9.
+            if (this.field.weather == "Snow") field.put("weather", "Hail")
+        }
+        if (generation < 7) for (side in listOf("attackerSide", "defenderSide")) dropOff(field.getJSONObject(side), "isAuroraVeil")
+        return json.toString()
+    }
+
+    private fun body(): JSONObject = JSONObject()
         .put("attacker", combatant(attacker))
         .put("defender", combatant(defender))
         .put(
@@ -137,7 +160,6 @@ data class ChampionsBundleRequest(
                 .put("isTabletsOfRuin", field.tabletsOfRuin).put("isVesselOfRuin", field.vesselOfRuin)
                 .put("attackerSide", side(field.attackerSide)).put("defenderSide", side(field.defenderSide))
         )
-        .toString()
 
     private fun combatant(c: ChampionsCombatant): JSONObject {
         val json = JSONObject().put("species", c.species).put("nature", c.nature)
@@ -164,6 +186,9 @@ data class ChampionsBundleRequest(
         const val ASSET_NAME = "champions_calc_bundle.js"
         const val MODE_CHAMPIONS_SP = "champions_sp"
         const val MODE_GEN9_EV = "gen9_ev"
+
+        /** Generation to the `ruleset` that `gen69_calc_bundle.js` answers with. */
+        val GEN69_RULESETS = mapOf(6 to "gen6_xy_oras", 7 to "gen7_sm_usum", 8 to "gen8_swsh_bdsp", 9 to "gen9_sv")
     }
 }
 
@@ -191,13 +216,20 @@ sealed interface ChampionsBundleResponse {
     companion object {
         private const val ROLLS = 16
 
+        private val CHAMPIONS_BUNDLE_MODES = setOf(ChampionsBundleRequest.MODE_CHAMPIONS_SP, ChampionsBundleRequest.MODE_GEN9_EV)
+
         /** Never throws; anything unexpected (including a null engine result) is a [Failure]. */
-        fun parse(json: String?): ChampionsBundleResponse {
+        fun parse(json: String?): ChampionsBundleResponse = parse(json, CHAMPIONS_BUNDLE_MODES)
+
+        /** Also a [Failure] when the engine answered for another ruleset than [expectedRuleset]. */
+        fun parse(json: String?, expectedRuleset: String): ChampionsBundleResponse = parse(json, setOf(expectedRuleset))
+
+        private fun parse(json: String?, rulesets: Set<String>): ChampionsBundleResponse {
             if (json == null) return Failure("The calculator returned no result")
             return try {
                 val root = JSONObject(json)
                 when (root.get("success")) {
-                    true -> success(root)
+                    true -> success(root, rulesets)
                     false -> Failure(string(root, "error"))
                     else -> Failure("Malformed calculator response: success is not a boolean")
                 }
@@ -206,7 +238,7 @@ sealed interface ChampionsBundleResponse {
             }
         }
 
-        private fun success(root: JSONObject): Success {
+        private fun success(root: JSONObject, rulesets: Set<String>): Success {
             val hits = list(root.getJSONArray("damageByHit")) { strike -> list(strike as? JSONArray ?: malformed("damageByHit"), ::int) }
             if (hits.isEmpty() || hits.any { rolls -> rolls.size != ROLLS || rolls.first() < 0 || rolls != rolls.sorted() }) malformed("damageByHit")
             val min = int(root.get("minDamage"))
@@ -214,7 +246,7 @@ sealed interface ChampionsBundleResponse {
             // Long: huge rolls must not wrap around to a total that happens to match.
             if (min.toLong() != hits.sumOf { it.first().toLong() } || max.toLong() != hits.sumOf { it.last().toLong() }) malformed("damage range")
             val mode = string(root, "ruleset")
-            if (mode != ChampionsBundleRequest.MODE_CHAMPIONS_SP && mode != ChampionsBundleRequest.MODE_GEN9_EV) malformed("ruleset")
+            if (mode !in rulesets) malformed("ruleset")
             val defender = root.getJSONObject("defender")
             val speed = root.getJSONObject("speed")
             return Success(

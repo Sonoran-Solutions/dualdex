@@ -311,8 +311,12 @@ function incomingSpeedStages(move, attacker, defender) {
   return stages < 0 && defender.hasItem('Clear Amulet') ? 0 : stages;
 }
 
+/** The part of a Speed stage change that fits in -6..+6. Nothing reacts to a change that does not happen. */
+const cappedSpeedStages = (pokemon, stages) => Math.max(-6, Math.min(6, pokemon.boosts.spe + stages)) - pokemon.boosts.spe;
+
+/** Mirror Armor has nothing to reflect when its holder's Speed cannot fall any further. */
 const reflectsSpeedDrop = (move, attacker, defender) => defender.hasAbility('Mirror Armor') && !ignoresAbility(attacker, defender)
-  && incomingSpeedStages(move, attacker, defender) < 0;
+  && cappedSpeedStages(defender, incomingSpeedStages(move, attacker, defender)) < 0;
 
 /** Speed stages one strike changes on the target. */
 function targetSpeedStages(move, attacker, defender) {
@@ -494,9 +498,12 @@ function resolveOrder(gens, attacker, defender, move, battle, assumptions) {
       return;
     }
     // Parental Bond repeats the effect. A target that faints to the first strike has no Speed left to report.
-    const drop = strikeCount * targetSpeedStages(move, a, d);
-    const raise = speedRaiseStages(move, a);
-    const isReported = drop !== 0 || raise !== 0 || breaksIceFace;
+    const targetStages = strikeCount * targetSpeedStages(move, a, d);
+    const userStages = speedRaiseStages(move, a);
+    // A Speed already at its limit is still reported, but reactions only see the stages that really change.
+    const isReported = targetStages !== 0 || userStages !== 0 || breaksIceFace;
+    const drop = cappedSpeedStages(d, targetStages);
+    const raise = cappedSpeedStages(a, userStages);
     const unknownUser = (isReported && changesUserSpeed(move) ? move.name : undefined) || userReaction(move, a, d, attacker.item, drop, raise);
     // Whether the strike that breaks the form also changes the Speed stage is not modelled when another follows.
     const unknownStrike = drop !== 0 && strikeCount > 1 && blockedBy ? 'a second strike after an intact ' + blockedBy : undefined;
@@ -508,14 +515,14 @@ function resolveOrder(gens, attacker, defender, move, battle, assumptions) {
     const shift = (pokemon, stages, side) => {
       // Protosynthesis / Quark Drive keep the stat they boosted first.
       if (isQPActive(pokemon, field)) pokemon.boostedStat = getQPBoostedStat(pokemon, gens);
-      pokemon.boosts.spe = Math.max(-6, Math.min(6, pokemon.boosts.spe + stages));
+      pokemon.boosts.spe += stages;
       return battleSpeed(gens, pokemon, field, side);
     };
     if (!unknownTarget) report.defenderAfterMove = shift(breaksIceFace ? toNoiceFace(d) : d, drop, field.defenderSide);
     // An unpredictable target can also change the user's Speed (Mirror Herb, a stolen item).
     if (causes.length) return;
     const attackerAfterMove = shift(a, raise, field.attackerSide);
-    if (raise !== 0) report.attackerAfterMove = attackerAfterMove;
+    if (userStages !== 0) report.attackerAfterMove = attackerAfterMove;
     report.firstAfterMove = late[0] || late[1] ? first : firstBySpeed(attackerAfterMove, report.defenderAfterMove, battle);
   };
   return { report, afterHit };

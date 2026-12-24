@@ -7,6 +7,8 @@ data class SpeedModifiers(
     val choiceScarf: Boolean = false,
     /** Protosynthesis / Quark Drive active with Speed as the boosted stat. */
     val paradoxSpeedBoost: Boolean = false,
+    /** Chlorophyll, Swift Swim, Sand Rush, Slush Rush or Surge Surfer in its weather or terrain. */
+    val fieldAbilityBoost: Boolean = false,
     val paralyzed: Boolean = false
 ) {
     init {
@@ -54,6 +56,7 @@ object ChampionsSpeedLadder {
         val stage = modifiers.stage
         val staged = if (stage >= 0) speed * (2 + stage) / 2 else speed * 2 / (2 - stage)
         val chained = listOfNotNull(
+            DOUBLE.takeIf { modifiers.fieldAbilityBoost },
             DOUBLE.takeIf { modifiers.tailwind },
             ONE_AND_A_HALF.takeIf { modifiers.paradoxSpeedBoost },
             ONE_AND_A_HALF.takeIf { modifiers.choiceScarf }

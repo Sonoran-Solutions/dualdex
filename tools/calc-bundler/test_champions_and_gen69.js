@@ -694,6 +694,18 @@ for (const raw of ['{not json', 'null', '[]', '']) rejects(gen69, 'malformed ' +
       const corviknight = (item) => mon('Corviknight', 'Mirror Armor', { item });
       reactive(label + ' Corviknight reflects Electroweb', web(rotom, corviknight()), NONE, 'Mirror Armor');
       reactive(label + ' Clear Amulet leaves Mirror Armor nothing to reflect', web(rotom, corviknight('Clear Amulet')), NONE, null);
+      // PR #296 P3-01: a stage already at its limit does not change, so nothing reacts. 126 * 4 = 504; floor(87 / 4) = 21.
+      const maxed = (item, spe = 6) => mon('Enamorus', 'Contrary', { item, boosts: { spe } });
+      for (const item of [undefined, 'Clear Amulet']) {
+        r = web(fast('Levitate', 'Mirror Herb'), maxed(item));
+        reactive(label + ' Mirror Herb has nothing to copy at +6 ' + item, r, [undefined, 504, 'defender'], null);
+        check(label + ' Speed before the move at +6 ' + item, r.speed.defender === 504, JSON.stringify(r.speed));
+        reactive(label + ' Opportunist has nothing to copy at +6 ' + item, web(fast('Opportunist'), maxed(item)), [undefined, 504, 'defender'], null);
+        reactive(label + ' Mirror Herb copies the step from +5 to +6 ' + item, web(fast('Levitate', 'Mirror Herb'), maxed(item, 5)), [undefined, 504, undefined], 'Mirror Herb');
+      }
+      const lowered = (spe) => mon('Corviknight', 'Mirror Armor', { boosts: { spe } });
+      reactive(label + ' Mirror Armor has nothing to reflect at -6', web(rotom, lowered(-6)), [undefined, 21, 'attacker'], null);
+      reactive(label + ' Mirror Armor still reflects at -5', web(rotom, lowered(-5)), NONE, 'Mirror Armor');
       const breaker = mon('Rotom-Wash', 'Mold Breaker');
       reactive(label + ' Clear Amulet stops a Mold Breaker drop', web(breaker, corviknight('Clear Amulet')), NONE, null);
       reactive(label + ' Magic Room switches Clear Amulet off', calc(request(breaker, corviknight('Clear Amulet'), 'Electroweb', { isMagicRoom: true })), [undefined, 58, 'attacker'], null);

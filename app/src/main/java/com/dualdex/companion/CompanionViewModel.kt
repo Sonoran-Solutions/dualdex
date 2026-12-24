@@ -220,6 +220,7 @@ enum class CompanionTab(val title: String) {
     CHEATS("Cheats"),
     SAVES("Saves"),
     BATTLE("Battle"),
+    CHAMPIONS("Champions Companion"),
     SETTINGS("Settings"),
     MORE("More")
 }
@@ -248,6 +249,9 @@ class CompanionViewModel(
         _achievementsOpen.value = true
         _selectedTab.value = CompanionTab.MORE
     }
+
+    /** Standalone Champions companion; deliberately untouched by ROM switches and unloads. */
+    val championsSession = com.dualdex.champions.ui.ChampionsCompanionSession()
 
     private val _scannedRoms = MutableStateFlow<List<RomItem>>(emptyList())
     val scannedRoms: StateFlow<List<RomItem>> = _scannedRoms.asStateFlow()

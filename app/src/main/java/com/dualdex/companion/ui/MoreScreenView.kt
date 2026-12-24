@@ -43,6 +43,7 @@ class MoreScreenView(
         content.addView(row("Hint-First Guide", "Spoiler-safe area hints, next boss, and evolutions", CompanionTab.GUIDE))
         content.addView(row("Calculator", "Manual damage calculations", CompanionTab.CALC))
         content.addView(row("Type Matchups", "Manual strengths and weaknesses", CompanionTab.TYPES))
+        content.addView(row("Champions Companion", "Team builder, Speed tiers, Team Preview and calculator; no ROM needed", CompanionTab.CHAMPIONS))
 
         content.addView(sectionTitle("Utilities").apply {
             setPadding(0, context.dp(DualDexTheme.Spacing.section), 0, context.dp(DualDexTheme.Spacing.compact))

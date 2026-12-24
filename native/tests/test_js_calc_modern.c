@@ -296,6 +296,15 @@ static void check_stats(const jl_value* side, const int expected[6]) {
     for (int i = 0; i < 6; i++) check_json_int(KEYS[i], expected[i], jl_get(stats, KEYS[i]));
 }
 
+static int has_assumption(const jl_value* doc, const char* text) {
+    const jl_value* list = jl_get(doc, "assumptions");
+    for (int i = 0; i < jl_len(list); i++) {
+        const char* entry = jl_str(jl_at(list, i));
+        if (entry && strstr(entry, text)) return 1;
+    }
+    return 0;
+}
+
 static void check_champions_stats_and_speed(void) {
     g_fixture = "champions_stats";
     /* 32/32/2 is legal although it maps to 516 EVs */
@@ -365,6 +374,37 @@ static void check_champions_stats_and_speed(void) {
     speed = jl_get(doc, "speed");
     check_json_int("Contrary: 126 * 3 / 2", 189, jl_get(speed, "defenderAfterMove"));
     check("no order after the copied boost", jl_get(speed, "firstAfterMove") == NULL);
+    jl_free(doc);
+
+    /* PR #296 P3-01: at the stage limit nothing changes, so Mirror Herb and Mirror Armor do not react. */
+    g_fixture = "champions_mirror_herb_at_plus_6";
+    doc = run(JS_CALC_RULESET_CHAMPIONS,
+              SP("\"species\":\"Rotom-Wash\",\"ability\":\"Levitate\",\"item\":\"Mirror Herb\",\"nature\":\"Timid\",\"sps\":{\"spe\":32}",
+                 NEUTRAL("Enamorus", "Contrary") ",\"item\":\"Clear Amulet\",\"boosts\":{\"spe\":6}", "\"name\":\"Electroweb\"", ""));
+    speed = jl_get(doc, "speed");
+    check_json_int("126 * 4 before the move", 504, jl_get(speed, "defender"));
+    check_json_int("126 * 4 after the move", 504, jl_get(speed, "defenderAfterMove"));
+    check_json_str("504 > 151", "defender", jl_get(speed, "firstAfterMove"));
+    check("no reaction disclosed", !has_assumption(doc, "Mirror Herb"));
+    jl_free(doc);
+
+    g_fixture = "gen9_mirror_armor_at_minus_6";
+    doc = run(JS_CALC_RULESET_GEN69,
+              GEN(9, NEUTRAL("Rotom-Wash", "Levitate"), NEUTRAL("Corviknight", "Mirror Armor") ",\"boosts\":{\"spe\":-6}",
+                  "\"name\":\"Electroweb\"", ""));
+    speed = jl_get(doc, "speed");
+    check_json_int("floor(87 / 4)", 21, jl_get(speed, "defenderAfterMove"));
+    check_json_str("106 > 21", "attacker", jl_get(speed, "firstAfterMove"));
+    check("no reflection disclosed", !has_assumption(doc, "Mirror Armor"));
+    jl_free(doc);
+
+    /* One stage above the limit it does react: the helper is not vacuous. */
+    g_fixture = "gen9_mirror_armor_at_minus_5";
+    doc = run(JS_CALC_RULESET_GEN69,
+              GEN(9, NEUTRAL("Rotom-Wash", "Levitate"), NEUTRAL("Corviknight", "Mirror Armor") ",\"boosts\":{\"spe\":-5}",
+                  "\"name\":\"Electroweb\"", ""));
+    check("no Speed after the reflected drop", jl_get(jl_get(doc, "speed"), "defenderAfterMove") == NULL);
+    check("reflection disclosed", has_assumption(doc, "Mirror Armor"));
     jl_free(doc);
 
     /* Parental Bond applies Rock Tomb's Speed change once per strike. */

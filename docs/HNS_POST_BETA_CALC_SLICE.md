@@ -59,7 +59,30 @@ Added on `feat/w6-hns-calc-wave3`, verified against pinned `pokehns-expansion` `
   - `FIXED_SINGLE_HIT_SITUATIONAL` (+7 -> 11): `False Swipe` (206) & `Hold Back` (610) (clamped to `max(0, defenderHp - 1)`), `Fake Out` (252, +3 priority, `makesContact = true`, Sheer Force ×1.3) & `First Impression` (623, +2 priority) with Psychic Terrain & Dazzling/Queenly Majesty/Armor Tail gates, `Revenge` (279), `Avalanche` (419), `Payback` (371) with explicit doubling caveats/toggles.
   - `FIXED_SINGLE_HIT_EXACT_FORMULA` (+5): `Endeavor` (283, `max(0, defenderHp - attackerHp)` after immunities), `Synchronoise` (485, shared-type check), `Stored Power` (500) & `Power Trip` (644) (`20 + 20 * sum(posAtkStages[1..7])`), `Freeze-Dry` (573, `2.0x` vs Water).
 
-## 6. Verification & Integration Note
+## 6. Wave 4 Admitted Moves (+23 moves: 481 -> 504) & Wave 5 Extensions
+
+Verified against pinned `pokehns-expansion` `Release-v2.0.5` (`1f42b74dff0e9fe942419845d040663dd829a973`). Every move below is Singles-only, needs a neutral defender semi-invulnerable state and no Substitute, and refuses when any operand it reads is unobserved.
+
+- **Item-dependent moves (+4, `HnsItemDependentMoveAuthority`).** The static C3 audit still marks all eight item-dependent moves as blocking. One request clears only when the battle-effective item (`gBattleMons[].item`, never party storage or manual input) resolves in the pinned tables that `tools/hns-calc-census/generate_hns_item_move_operands.py` generates for both Kotlin and QuickJS.
+  - `Knock Off` (282): `x1.5` base-power modifier when `CanBattlerGetOrLoseItem` holds. Mail, Z-Crystals, the Enigma Berry, form-changing items on their own species, Booster Energy with a Paradox species and Ogerpon's masks give no boost. Sticky Hold is not read by this check.
+  - `Acrobatics` (512): 110 BP with no item or a matching Gem (`gemBoost`), otherwise 55.
+  - `Natural Gift` (363) and `Fling` (374): pinned berry type and power, and pinned Fling power. Both refuse with no usable item, and under Klutz, Embargo or Magic Room.
+  - `Poltergeist`, `Judgment`, `Techno Blast` and `Multi-Attack` stay refused.
+- **`FIXED_SINGLE_HIT_ALWAYS_CRIT` (+4):** `Storm Throw` (480), `Frost Breath` (524), `Wicked Blow` (745), `Flower Trick` (798). The boundary sets the crit; only an effective Battle Armor or Shell Armor blocks it, and QuickJS rejects a request whose crit flag disagrees.
+- **`FIXED_SINGLE_HIT_LIVE_CONDITION` (+12):** `Dream Eater` (138), `Snore` (173), `Return` (216), `Frustration` (218), `Hidden Power` (237), `Weather Ball` (311), `Trump Card` (376), `Punishment` (386), `Sky Drop` (507), `Burn Up` (645), `Raging Bull` (801), `Double Shock` (818). Friendship and PP come from the player's active party record; Return, Frustration, Trump Card and Hidden Power refuse without it, or while the user is transformed.
+- **`FIXED_SINGLE_HIT_SITUATIONAL` (+3):** `Future Sight` (248), `Focus Punch` (264), `Doom Desire` (353), each with a `damageScope` caveat. `@smogon/calc` forces the two delayed moves to the typeless `???` type in Gen <= 4 regardless of overrides; `entry.js` restores the pinned type for H&S so STAB, effectiveness and immunities apply.
+- **Doubles:** the fixed-damage family and the selected-target members of `FIXED_SINGLE_HIT_POST_DAMAGE_EFFECT` now also run in Doubles, only with the complete bound four-battler packet. `Twister` (spread) and `Uproar` (random target) stay Singles-only, as does every other post-beta family.
+- **Abilities:** `Surge Surfer` (207) follows the other speed abilities: irrelevant to a hit unless the attacker has Analytic. The remaining Life Orb, Gem, Scrappy, Sturdy, Swarm, Technician and Sheer Force census blockers were side effects of an unmodelled move and clear with it.
+- **Still refused:** `Retaliate` (514), `Stomping Tantrum` (661), `Lash Out` (736) and `Temper Flare` (843), because the runtime reader does not observe `retaliateTimer`, `stompingTantrumTimer` or `lashOutAffected`. Truant's loafing state and Analytic's action order are also unobserved.
+
+**Census effect:** lead matchups displayable 980/1302 (75.3%) → 1024/1302
+(78.6%); Singles 974/1284 → 1016/1284, Doubles 6/18 → 8/18. Refused requests
+1052 → 830, with no previously displayed request becoming refused. Lead requests
+displaying a number 8092/8450 → 8152/8450. Admitted moves 481 → 504.
+
+**Evidence:** `HnsPostBetaWave4Test` (boundary -> serializer -> shipped bundle, against an independent roll oracle), `BattleHnsWave4PresentationTest` (Battle-tab operand wiring), and the `w4_*` cases in `native/tests/test_js_calc.c`.
+
+## 7. Verification & Integration Note
 
 - **Differential oracle evidence:** `tools/hns-damage-oracle/post-beta-evidence.json`, `post_beta_evidence.py`, and `test_post_beta_evidence.py` verify 103 positive vectors and 25 fail-closed negative vectors directly against the shipped `app/src/main/assets/calc_bundle.js` (including exact parity between `hns_species_weights.json` and `Hns205SpeciesWeights.kt`).
 - **Historical Slice 15–17 census scripts:** `report_semi_invulnerable_coverage.py`, `report_belch_coverage.py`, and `report_rapid_spin_coverage.py` pin their Slice 17 endpoint to immutable commit `1af2f6c4460f623ac8668955af41e476146d8465` (matching Slices 12–14), preventing historical reports from failing once the live census advances.

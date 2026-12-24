@@ -1,5 +1,6 @@
 package com.dualdex.calculator
 
+import com.dualdex.pokemon.PokemonType
 import com.dualdex.pokemon.hns.HnsFieldState
 import com.dualdex.pokemon.hns.HnsFieldStatus
 import com.dualdex.pokemon.hns.HnsMoveMechanicsCategory
@@ -21,6 +22,15 @@ import com.dualdex.pokemon.hns.HnsMoveMechanicsRegistry
  *    - Defense-swap Special moves: Psyshock (473), Psystrike (540), Secret Sword (548).
  *    - Cross-stat Attack moves: Foul Play (492), Body Press (704).
  *
+ *  - Wave 4 (+23 moves; the four item-dependent ones live in [HnsItemDependentMoveAuthority]):
+ *    - Always-critical hits: Storm Throw (480), Frost Breath (524), Wicked Blow (745), Flower Trick (798).
+ *    - Scope-caveated hits: Future Sight (248), Focus Punch (264), Doom Desire (353).
+ *    - Observed live condition, type or power: Dream Eater (138), Snore (173), Return (216),
+ *      Frustration (218), Hidden Power (237), Weather Ball (311), Trump Card (376),
+ *      Punishment (386), Sky Drop (507), Burn Up (645), Raging Bull (801), Double Shock (818).
+ *
+ * Retaliate (514), Stomping Tantrum (661), Lash Out (736) and Temper Flare (843) stay refused: the
+ * runtime reader does not observe retaliateTimer, stompingTantrumTimer or lashOutAffected.
  * Counter (68), Mirror Coat (243), and Metal Burst (368) remain explicitly deferred/refused because
  * they require live incoming damage taken earlier in the turn, which is absent at the pre-action menu.
  */
@@ -34,25 +44,36 @@ internal object HnsPostBetaMoveAuthority {
     const val MOVE_DRAGON_RAGE = 82
     const val MOVE_NIGHT_SHADE = 101
     const val MOVE_SKULL_BASH = 130
+    const val MOVE_DREAM_EATER = 138
     const val MOVE_HIGH_JUMP_KICK = 136
     const val MOVE_SKY_ATTACK = 143
     const val MOVE_SUPER_FANG = 162
+    const val MOVE_SNORE = 173
     const val MOVE_FLAIL = 175
     const val MOVE_REVERSAL = 179
     const val MOVE_FALSE_SWIPE = 206
+    const val MOVE_RETURN = 216
+    const val MOVE_FRUSTRATION = 218
     const val MOVE_PURSUIT = 228
+    const val MOVE_HIDDEN_POWER = 237
     const val MOVE_TWISTER = 239
+    const val MOVE_FUTURE_SIGHT = 248
     const val MOVE_FAKE_OUT = 252
     const val MOVE_UPROAR = 253
     const val MOVE_FACADE = 263
+    const val MOVE_FOCUS_PUNCH = 264
     const val MOVE_REVENGE = 279
     const val MOVE_ENDEAVOR = 283
     const val MOVE_ERUPTION = 284
+    const val MOVE_WEATHER_BALL = 311
     const val MOVE_WATER_SPOUT = 323
     const val MOVE_SKY_UPPERCUT = 327
+    const val MOVE_DOOM_DESIRE = 353
     const val MOVE_PAYBACK = 371
     const val MOVE_ASSURANCE = 372
+    const val MOVE_TRUMP_CARD = 376
     const val MOVE_WRING_OUT = 378
+    const val MOVE_PUNISHMENT = 386
     const val MOVE_LAST_RESORT = 387
     const val MOVE_SUCKER_PUNCH = 389
     const val MOVE_AVALANCHE = 419
@@ -65,6 +86,7 @@ internal object HnsPostBetaMoveAuthority {
     const val MOVE_FOUL_PLAY = 492
     const val MOVE_CHIP_AWAY = 498
     const val MOVE_STORED_POWER = 500
+    const val MOVE_SKY_DROP = 507
     const val MOVE_CIRCLE_THROW = 509
     const val MOVE_DRAGON_TAIL = 525
     const val MOVE_HEAT_CRASH = 535
@@ -78,11 +100,14 @@ internal object HnsPostBetaMoveAuthority {
     const val MOVE_DARKEST_LARIAT = 626
     const val MOVE_SOLAR_BLADE = 632
     const val MOVE_POWER_TRIP = 644
+    const val MOVE_BURN_UP = 645
     const val MOVE_BODY_PRESS = 704
     const val MOVE_METEOR_BEAM = 728
     const val MOVE_STONE_AXE = 758
     const val MOVE_CEASELESS_EDGE = 773
     const val MOVE_MORTAL_SPIN = 794
+    const val MOVE_RAGING_BULL = 801
+    const val MOVE_DOUBLE_SHOCK = 818
     const val MOVE_SUPERCELL_SLAM = 844
 
     /**
@@ -100,6 +125,28 @@ internal object HnsPostBetaMoveAuthority {
     private const val ABILITY_HEAVY_METAL = 134
     private const val ABILITY_LIGHT_METAL = 135
     private const val ITEM_FLOAT_STONE = 495
+    private const val ABILITY_BATTLE_ARMOR = 4
+    private const val ABILITY_CLOUD_NINE = 13
+    private const val ABILITY_PRESSURE = 46
+    private const val ABILITY_SHELL_ARMOR = 75
+    private const val ABILITY_AIR_LOCK = 76
+    private const val ABILITY_TRIAGE = 205
+
+    /** `src/data/pokemon/species_info`: Paldean Tauros breed -> `GetSpeciesType(species, 1)`. */
+    private val RAGING_BULL_TYPES = mapOf(
+        1402 to PokemonType.FIGHTING, 1403 to PokemonType.FIRE, 1404 to PokemonType.WATER
+    )
+
+    /** `gTypesInfo` entries with `isHiddenPowerType`, in enum order. */
+    private val HIDDEN_POWER_TYPES = listOf(
+        PokemonType.FIGHTING, PokemonType.FLYING, PokemonType.POISON, PokemonType.GROUND,
+        PokemonType.ROCK, PokemonType.BUG, PokemonType.GHOST, PokemonType.STEEL,
+        PokemonType.FIRE, PokemonType.WATER, PokemonType.GRASS, PokemonType.ELECTRIC,
+        PokemonType.PSYCHIC, PokemonType.ICE, PokemonType.DRAGON, PokemonType.DARK
+    )
+
+    /** `sTrumpCardPowerTable`, indexed by the PP left after this use's deduction. */
+    private val TRUMP_CARD_POWER_TABLE = intArrayOf(200, 80, 60, 50, 40)
 
     private val postBetaCategories = setOf(
         HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_FIXED_DAMAGE,
@@ -115,7 +162,14 @@ internal object HnsPostBetaMoveAuthority {
         HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_FACADE,
         HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_SOLAR,
         HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_CHARGE_PREVIEW,
-        HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_EXACT_FORMULA
+        HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_EXACT_FORMULA,
+        HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_ALWAYS_CRIT,
+        HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_LIVE_CONDITION
+    )
+
+    private val doublesSelectedTargetCategories = setOf(
+        HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_FIXED_DAMAGE,
+        HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_POST_DAMAGE_EFFECT
     )
 
     fun isPostBetaCategory(category: HnsMoveMechanicsCategory): Boolean =
@@ -153,6 +207,119 @@ internal object HnsPostBetaMoveAuthority {
 
     fun isCrossStatAttackMove(moveId: Int?): Boolean =
         moveId != null && moveId in HnsMoveMechanicsRegistry.fixedSingleHitCrossStatAttackMoveIds
+
+    /**
+     * Selected-target hits whose Doubles strike is the Singles one plus the partner slots every
+     * ordinary hit already takes from the live packet. Fixed damage reads no partner modifier at
+     * all. Twister (spread) and Uproar (random target) are excluded by their pinned target class.
+     */
+    fun isDoublesSelectedTargetMove(moveId: Int?): Boolean = moveId != null &&
+        HnsMoveMechanicsRegistry.classify(moveId).category in doublesSelectedTargetCategories &&
+        com.dualdex.pokemon.hns.Hns205MoveEffects.targetClassByMoveId[moveId] ==
+        com.dualdex.pokemon.hns.Hns205MoveEffects.SpreadTargetClass.TARGET_SELECTED
+
+    fun isAlwaysCritMove(moveId: Int?): Boolean =
+        moveId != null && moveId in HnsMoveMechanicsRegistry.fixedSingleHitAlwaysCritMoveIds
+
+    /** Live-condition moves whose `CalcMoveBasePower` integer differs from the pinned power. */
+    fun isLivePowerMove(moveId: Int?): Boolean = isBoundaryPowerMove(moveId) ||
+        moveId == MOVE_WEATHER_BALL || moveId == MOVE_PUNISHMENT
+
+    /**
+     * Moves whose power operand (friendship or PP) QuickJS never sees. The boundary writes the
+     * resolved integer into the move override and [limitations] requires exactly that value.
+     */
+    fun isBoundaryPowerMove(moveId: Int?): Boolean =
+        moveId == MOVE_RETURN || moveId == MOVE_FRUSTRATION || moveId == MOVE_TRUMP_CARD
+
+    /** [type] is null when a required live operand was not observed. */
+    data class DynamicType(val type: PokemonType?)
+
+    /**
+     * The type `GetDynamicMoveType` assigns before, or excludes from, every attacker-ability
+     * rewrite; null for a move with no such branch.
+     */
+    fun dynamicMoveType(request: DamageCalculationRequest, moveId: Int): DynamicType? = when (moveId) {
+        HnsItemDependentMoveAuthority.MOVE_NATURAL_GIFT ->
+            DynamicType(HnsItemDependentMoveAuthority.resolve(request, moveId)?.type)
+        MOVE_HIDDEN_POWER -> DynamicType(
+            // Transform copies the target's IVs into gBattleMons, which no reader observes.
+            request.attacker.ivs?.takeIf { request.hnsLiveBattleState?.attackerTransformed == false }
+                ?.let(::hiddenPowerType)
+        )
+        MOVE_WEATHER_BALL -> DynamicType(weatherBallType(request))
+        MOVE_RAGING_BULL -> request.hnsLiveBattleState?.attackerSpeciesId.let { species ->
+            if (species == null) DynamicType(null) else RAGING_BULL_TYPES[species]?.let(::DynamicType)
+        }
+        else -> null
+    }
+
+    /** Pinned `EFFECT_HIDDEN_POWER`: `15 * typeBits / 63` over the 16 Hidden Power types. */
+    fun hiddenPowerType(ivs: StatBlock): PokemonType? {
+        val ordered = listOf(ivs.hp, ivs.atk, ivs.def, ivs.spe, ivs.spa, ivs.spd)
+        if (ordered.any { it !in 0..31 }) return null
+        val bits = ordered.foldIndexed(0) { index, acc, iv -> acc or ((iv and 1) shl index) }
+        return HIDDEN_POWER_TYPES[(HIDDEN_POWER_TYPES.size - 1) * bits / 63]
+    }
+
+    /** The engine's `HasWeatherEffect() ? gBattleWeather : 0`, or null when an operand is unread. */
+    private fun effectiveWeather(request: DamageCalculationRequest): Int? {
+        val live = request.hnsLiveBattleState?.takeIf { it.weatherObserved } ?: return null
+        val suppressors = setOf(ABILITY_CLOUD_NINE, ABILITY_AIR_LOCK)
+        for ((ability, hp) in listOf(
+            request.attacker.abilityId to live.attackerHp, request.defender.abilityId to live.defenderHp
+        )) {
+            if (ability == null || hp == null) return null
+            if (ability in suppressors && hp > 0) return 0
+        }
+        return live.weatherWord
+    }
+
+    private fun weatherBallType(request: DamageCalculationRequest): PokemonType? {
+        val weather = effectiveWeather(request) ?: return null
+        val hold = HnsHoldEffectAuthority.forRequest(request, HnsItemSide.ATTACKER)
+        val umbrella = hold.effectiveHoldEffect == "HOLD_EFFECT_UTILITY_UMBRELLA"
+        if (weather and 0x1f != 0 && hold.state == HnsHoldEffectState.UNKNOWN) return null
+        return when {
+            weather and 0x07 != 0 && !umbrella -> PokemonType.WATER
+            weather and 0x20 != 0 -> PokemonType.ROCK
+            weather and 0x18 != 0 && !umbrella -> PokemonType.FIRE
+            weather and 0xc0 != 0 -> PokemonType.ICE
+            else -> PokemonType.NORMAL
+        }
+    }
+
+    /**
+     * Whether an always-critical move actually crits: `CalcCritChanceStage` is blocked only by the
+     * defender's effective Battle Armor / Shell Armor (both breakable). Null when undecidable.
+     */
+    fun alwaysCritLands(request: DamageCalculationRequest): Boolean? {
+        val defender = request.defender.abilityId ?: return null
+        if (defender != ABILITY_BATTLE_ARMOR && defender != ABILITY_SHELL_ARMOR) return true
+        val attacker = request.attacker.abilityId ?: return null
+        if (attacker !in HnsGroupCPolicy.moldBreakerAbilityIds) return false
+        return HnsHoldEffectAuthority.abilityShieldActiveIgnoringAbilityForRequest(request, HnsItemSide.DEFENDER)
+            ?.let { shielded -> !shielded }
+    }
+
+    /**
+     * Rebinds the two strike operands a caller must not choose for the Wave 4 families: the
+     * guaranteed crit outcome, and the friendship- or PP-derived base power. An unresolved operand
+     * is left untouched and refused by [limitations].
+     */
+    fun bindStrikeOperands(request: DamageCalculationRequest): DamageCalculationRequest {
+        if (request.typeSystem != "hns_2_0_5") return request
+        val moveId = com.dualdex.pokemon.hns.HeartAndSoul205DataPack.getMoveByName(request.move.name)?.id
+            ?: return request
+        if (isAlwaysCritMove(moveId)) {
+            val crit = alwaysCritLands(request) ?: return request
+            return request.copy(move = request.move.copy(isCrit = crit))
+        }
+        if (!isBoundaryPowerMove(moveId)) return request
+        val override = request.moveOverride ?: return request
+        val power = dynamicBasePower(request, moveId) ?: return request
+        return request.copy(moveOverride = override.copy(basePower = power))
+    }
 
     /**
      * True when [status1] contains only Facade's modelled primary statuses:
@@ -270,6 +437,18 @@ internal object HnsPostBetaMoveAuthority {
         }
     }
 
+    /** Pinned defender `GetBattlerWeight` from live operands, or null when any is unread. */
+    private fun defenderWeight(request: DamageCalculationRequest): Int? {
+        val live = request.hnsLiveBattleState ?: return null
+        if (live.defenderAutotomizeCount != 0) return null
+        return battlerWeightHectograms(
+            live.defenderSpeciesId,
+            request.defender.abilityId ?: return null,
+            defenderWeightAbilitySuppressed(request) ?: return null,
+            resolveFloatStoneActive(request, HnsItemSide.DEFENDER) ?: return null
+        )
+    }
+
     private fun defenderWeightAbilitySuppressed(request: DamageCalculationRequest): Boolean? {
         val defAbilityId = request.defender.abilityId
         if (defAbilityId != ABILITY_HEAVY_METAL && defAbilityId != ABILITY_LIGHT_METAL) return false
@@ -307,6 +486,25 @@ internal object HnsPostBetaMoveAuthority {
             if (stages.size < 8 || stages.any { it !in -6..6 }) return null
             val boosts = (1 until 8).sumOf { maxOf(0, stages[it]) }
             return 20 + 20 * boosts
+        }
+        if (isLivePowerMove(moveId)) return when (moveId) {
+            // Friendship and PP belong to the user's own record; Transform copies another moveset.
+            MOVE_RETURN, MOVE_FRUSTRATION -> request.move.hnsUserFriendship
+                ?.takeIf { it in 0..255 && live.attackerTransformed == false }
+                ?.let { maxOf(1, 10 * (if (moveId == MOVE_RETURN) it else 255 - it) / 25) }
+            MOVE_TRUMP_CARD -> {
+                val pp = request.move.hnsCurrentPp?.takeIf { it in 1..64 && live.attackerTransformed == false }
+                    ?: return null
+                val defenderAbility = request.defender.abilityId ?: return null
+                // CancelerPPDeduction runs before damage, and Pressure costs one more PP.
+                val left = maxOf(0, pp - if (defenderAbility == ABILITY_PRESSURE) 2 else 1)
+                TRUMP_CARD_POWER_TABLE[minOf(left, TRUMP_CARD_POWER_TABLE.lastIndex)]
+            }
+            MOVE_WEATHER_BALL -> effectiveWeather(request)?.let { if (it != 0) 100 else 50 }
+            // CountBattlerStatIncreases(battlerDef, FALSE): accuracy and evasion are excluded.
+            MOVE_PUNISHMENT -> live.defenderStatStages?.takeIf { it.size >= 8 && it.all { s -> s in -6..6 } }
+                ?.let { stages -> minOf(200, 60 + 20 * (1..5).sumOf { maxOf(0, stages[it]) }) }
+            else -> null
         }
         if (isWeightScaledMove(moveId)) {
             if (live.defenderAutotomizeCount != 0) return null
@@ -365,6 +563,16 @@ internal object HnsPostBetaMoveAuthority {
             "Damaging-turn hit preview at current stats (excludes charge turn)."
         MOVE_ENDEAVOR ->
             "Fixed HP-equalizing damage (max(0, target HP - user HP))."
+        MOVE_FUTURE_SIGHT, MOVE_DOOM_DESIRE ->
+            "Lands two turns later. Assumes the user is still active and both battlers keep their current stats, types and field."
+        MOVE_FOCUS_PUNCH ->
+            "Assumes the user is not hit before it moves; Focus Punch fails if it loses focus."
+        MOVE_SNORE ->
+            "Works only while the user is asleep; assumes its sleep state does not change before it moves."
+        MOVE_DREAM_EATER ->
+            "Deals damage only while the target is asleep; an awake target takes none."
+        MOVE_SKY_DROP ->
+            "Damaging-turn preview. Assumes current conditions when the target is dropped."
         else -> null
     }
 
@@ -382,8 +590,12 @@ internal object HnsPostBetaMoveAuthority {
         val category = HnsMoveMechanicsRegistry.classify(moveId).category
         if (!isPostBetaCategory(category)) return result
 
-        // All four post-beta families are Singles-only (selected hit against one active target).
-        if (request.field.gameType != "Singles" || live?.observedBattlersCount != 2) {
+        // Post-beta families are Singles-only, except the selected-target hits of
+        // [isDoublesSelectedTargetMove] once the complete four-battler packet is bound.
+        val singles = request.field.gameType == CalcGameTypes.SINGLES && live?.observedBattlersCount == 2
+        val boundDoubles = request.field.gameType == CalcGameTypes.DOUBLES && live?.observedBattlersCount == 4 &&
+            live.doubles != null && isDoublesSelectedTargetMove(moveId)
+        if (!singles && !boundDoubles) {
             result += CalcLimitation.HNS_MOVE_MECHANICS_NOT_MODELLED
         }
 
@@ -509,8 +721,60 @@ internal object HnsPostBetaMoveAuthority {
                     else -> Unit
                 }
             }
+            HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_ALWAYS_CRIT ->
+                if (alwaysCritLands(request) != request.move.isCrit) {
+                    result += CalcLimitation.HNS_IMMUNITY_CONTEXT_UNVERIFIED
+                }
+            HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_LIVE_CONDITION ->
+                liveConditionLimitation(request, live, moveId)?.let(result::add)
             else -> Unit
         }
         return result
+    }
+
+    /** The first unread or failing operand of one live-condition move, or null when all are exact. */
+    private fun liveConditionLimitation(
+        request: DamageCalculationRequest,
+        live: CalcHnsLiveBattleState?,
+        moveId: Int
+    ): CalcLimitation? = when (moveId) {
+        MOVE_DREAM_EATER -> when {
+            !HnsDefenderStatus.isValid(live?.defenderStatus1) -> CalcLimitation.HNS_DEFENDER_STATUS_UNKNOWN
+            live?.attackerHealBlock == null -> CalcLimitation.HNS_HEAL_BLOCK_STATE_UNKNOWN
+            live.attackerHealBlock == true -> CalcLimitation.HNS_HEAL_BLOCK_ACTIVE
+            // Triage would raise this healing move's priority; that execution path is unreviewed.
+            request.attacker.abilityId == ABILITY_TRIAGE -> CalcLimitation.HNS_IMMUNITY_CONTEXT_UNVERIFIED
+            else -> null
+        }
+        MOVE_SNORE -> CalcLimitation.HNS_LIVE_STATUS_NOT_MODELLED.takeIf { live?.attackerStatus1 == null }
+        MOVE_RETURN, MOVE_FRUSTRATION, MOVE_TRUMP_CARD -> CalcLimitation.HNS_MOVE_MECHANICS_NOT_MODELLED.takeIf {
+            val power = dynamicBasePower(request, moveId)
+            power == null || request.moveOverride?.basePower != power
+        }
+        MOVE_HIDDEN_POWER, MOVE_RAGING_BULL -> CalcLimitation.HNS_MOVE_MECHANICS_NOT_MODELLED.takeIf {
+            dynamicMoveType(request, moveId)?.let { it.type == null } == true
+        }
+        MOVE_WEATHER_BALL -> CalcLimitation.HNS_LIVE_BATTLE_STATE_NOT_MODELLED.takeIf {
+            dynamicMoveType(request, moveId)?.type == null || dynamicBasePower(request, moveId) == null
+        }
+        MOVE_PUNISHMENT -> CalcLimitation.HNS_LIVE_BATTLE_STATE_NOT_MODELLED.takeIf {
+            dynamicBasePower(request, moveId) == null
+        }
+        MOVE_BURN_UP, MOVE_DOUBLE_SHOCK -> CalcLimitation.HNS_MOVE_MECHANICS_NOT_MODELLED.takeIf {
+            val required = if (moveId == MOVE_BURN_UP) "Fire" else "Electric"
+            live?.attackerTypes?.any { it.equals(required, ignoreCase = true) } != true
+        }
+        MOVE_SKY_DROP -> when {
+            live?.attackerSemiInvulnerableState == null -> CalcLimitation.HNS_SEMI_INVULNERABLE_STATE_UNKNOWN
+            live.attackerSemiInvulnerableState != 0 || live.attackerMultipleTurns != false ->
+                CalcLimitation.HNS_SEMI_INVULNERABLE_EXECUTION_NOT_MODELLED
+            live.fieldStatuses == null || live.defenderTypes.isNullOrEmpty() ->
+                CalcLimitation.HNS_LIVE_BATTLE_STATE_NOT_MODELLED
+            live.fieldStatuses and HnsFieldStatus.GRAVITY.mask != 0 -> CalcLimitation.HNS_MOVE_MECHANICS_NOT_MODELLED
+            // QuickJS re-derives the 200 kg check; Heavy/Light Metal stays with the ability gate.
+            defenderWeight(request) == null -> CalcLimitation.HNS_LIVE_BATTLE_STATE_NOT_MODELLED
+            else -> null
+        }
+        else -> CalcLimitation.HNS_MOVE_MECHANICS_NOT_MODELLED
     }
 }

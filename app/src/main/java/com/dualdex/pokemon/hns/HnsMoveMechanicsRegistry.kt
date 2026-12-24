@@ -100,6 +100,12 @@ enum class HnsMoveMechanicsCategory {
     /** Singles exact live-state formula moves (Endeavor, Synchronoise, Stored Power, Freeze-Dry, Power Trip). */
     FIXED_SINGLE_HIT_EXACT_FORMULA,
 
+    /** Singles always-critical hit; the crit is blocked only by effective Battle Armor / Shell Armor. */
+    FIXED_SINGLE_HIT_ALWAYS_CRIT,
+
+    /** Singles hit whose execution, type or base power is exact from observed live state. */
+    FIXED_SINGLE_HIT_LIVE_CONDITION,
+
     /** Plain fixed-two EFFECT_HIT; sequence stability is authorized separately. */
     FIXED_TWO_HIT_PLAIN,
 
@@ -136,7 +142,7 @@ enum class HnsMoveMechanicsCategory {
 
     /** True when a request may pass the move-mechanics gate with no blocker from this registry. */
     val isSupportedFixedSingleHit: Boolean
-        get() = this == ORDINARY_PROVEN_EQUIVALENT || this == FIXED_SINGLE_HIT_RECOIL || this == FIXED_SINGLE_HIT_DRAIN || this == FIXED_SINGLE_HIT_EARTHQUAKE || this == FIXED_SINGLE_HIT_EXPLOSION || this == FIXED_SINGLE_HIT_UNDERWATER || this == FIXED_SINGLE_HIT_SEMI_INVULNERABLE_PREVIEW || this == FIXED_SINGLE_HIT_STATUS_DOUBLE || this == FIXED_SINGLE_HIT_BRINE || this == FIXED_SINGLE_HIT_GYRO_BALL || this == FIXED_SINGLE_HIT_ELECTRO_BALL || this == FIXED_SINGLE_HIT_ROLLOUT || this == FIXED_SINGLE_HIT_ESCAPE || this == FIXED_SINGLE_HIT_RAPID_SPIN || this == FIXED_SINGLE_HIT_BELCH || this == FIXED_SINGLE_HIT_MORTAL_SPIN || this == FIXED_SINGLE_HIT_FIXED_DAMAGE || this == FIXED_SINGLE_HIT_HP_SCALED || this == FIXED_SINGLE_HIT_SITUATIONAL || this == FIXED_SINGLE_HIT_WEIGHT_SCALED || this == FIXED_SINGLE_HIT_PSYSHOCK || this == FIXED_SINGLE_HIT_CROSS_STAT_ATTACK || this == FIXED_SINGLE_HIT_POST_DAMAGE_EFFECT || this == FIXED_SINGLE_HIT_IGNORE_DEF_STAGES || this == FIXED_SINGLE_HIT_TARGET_HP_SCALED || this == FIXED_SINGLE_HIT_FACADE || this == FIXED_SINGLE_HIT_SOLAR || this == FIXED_SINGLE_HIT_CHARGE_PREVIEW || this == FIXED_SINGLE_HIT_EXACT_FORMULA
+        get() = this == ORDINARY_PROVEN_EQUIVALENT || this == FIXED_SINGLE_HIT_RECOIL || this == FIXED_SINGLE_HIT_DRAIN || this == FIXED_SINGLE_HIT_EARTHQUAKE || this == FIXED_SINGLE_HIT_EXPLOSION || this == FIXED_SINGLE_HIT_UNDERWATER || this == FIXED_SINGLE_HIT_SEMI_INVULNERABLE_PREVIEW || this == FIXED_SINGLE_HIT_STATUS_DOUBLE || this == FIXED_SINGLE_HIT_BRINE || this == FIXED_SINGLE_HIT_GYRO_BALL || this == FIXED_SINGLE_HIT_ELECTRO_BALL || this == FIXED_SINGLE_HIT_ROLLOUT || this == FIXED_SINGLE_HIT_ESCAPE || this == FIXED_SINGLE_HIT_RAPID_SPIN || this == FIXED_SINGLE_HIT_BELCH || this == FIXED_SINGLE_HIT_MORTAL_SPIN || this == FIXED_SINGLE_HIT_FIXED_DAMAGE || this == FIXED_SINGLE_HIT_HP_SCALED || this == FIXED_SINGLE_HIT_SITUATIONAL || this == FIXED_SINGLE_HIT_WEIGHT_SCALED || this == FIXED_SINGLE_HIT_PSYSHOCK || this == FIXED_SINGLE_HIT_CROSS_STAT_ATTACK || this == FIXED_SINGLE_HIT_POST_DAMAGE_EFFECT || this == FIXED_SINGLE_HIT_IGNORE_DEF_STAGES || this == FIXED_SINGLE_HIT_TARGET_HP_SCALED || this == FIXED_SINGLE_HIT_FACADE || this == FIXED_SINGLE_HIT_SOLAR || this == FIXED_SINGLE_HIT_CHARGE_PREVIEW || this == FIXED_SINGLE_HIT_EXACT_FORMULA || this == FIXED_SINGLE_HIT_ALWAYS_CRIT || this == FIXED_SINGLE_HIT_LIVE_CONDITION
 
     /** Arithmetic eligibility for one strike, never a sequence-stability verdict. */
     val isSupportedSelectedStrike: Boolean
@@ -189,7 +195,7 @@ object HnsMoveMechanicsRegistry {
     val fixedSingleHitHpScaledMoveIds: Set<Int> = setOf(175, 179, 284, 323)
 
     /** Post-beta Singles situational/conditional move IDs with explicit damageScope caveats. */
-    val fixedSingleHitSituationalMoveIds: Set<Int> = setOf(206, 228, 252, 279, 371, 372, 387, 389, 419, 610, 623)
+    val fixedSingleHitSituationalMoveIds: Set<Int> = setOf(206, 228, 248, 252, 264, 279, 353, 371, 372, 387, 389, 419, 610, 623)
 
     /** Post-beta Singles Mortal Spin ID (same EFFECT_RAPID_SPIN family as Rapid Spin 229). */
     val fixedSingleHitMortalSpinMoveIds: Set<Int> = setOf(794)
@@ -223,6 +229,17 @@ object HnsMoveMechanicsRegistry {
 
     /** Post-beta Wave 3 Singles exact live-state formula move IDs (Endeavor 283, Synchronoise 485, Stored Power 500, Freeze-Dry 573, Power Trip 644). */
     val fixedSingleHitExactFormulaMoveIds: Set<Int> = setOf(283, 485, 500, 573, 644)
+
+    /** Wave 4 Singles always-critical move IDs (Storm Throw, Frost Breath, Wicked Blow, Flower Trick). */
+    val fixedSingleHitAlwaysCritMoveIds: Set<Int> = setOf(480, 524, 745, 798)
+
+    /**
+     * Wave 4 Singles hits whose execution, type or base power is an exact function of observed
+     * live state: Dream Eater, Snore, Return, Frustration, Hidden Power, Weather Ball, Trump Card,
+     * Punishment, Sky Drop, Burn Up, Raging Bull, Double Shock.
+     */
+    val fixedSingleHitLiveConditionMoveIds: Set<Int> =
+        setOf(138, 173, 216, 218, 237, 311, 376, 386, 507, 645, 801, 818)
 
     /**
      * Reflect-damage moves (Counter 68, Mirror Coat 243, Metal Burst 368) remain explicitly refused:
@@ -473,6 +490,16 @@ object HnsMoveMechanicsRegistry {
             return HnsMoveMechanicsEntry(moveId, Hns205MoveEffects.effectById[moveId],
                 HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_EXACT_FORMULA,
                 "Pinned Singles exact live-state formula hit (Endeavor, Synchronoise, Stored Power, Power Trip, Freeze-Dry).")
+        }
+        if (moveId in fixedSingleHitAlwaysCritMoveIds) {
+            return HnsMoveMechanicsEntry(moveId, Hns205MoveEffects.effectById[moveId],
+                HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_ALWAYS_CRIT,
+                "Pinned Singles alwaysCriticalHit strike; only effective Battle Armor / Shell Armor (or refused Lucky Chant) blocks the crit.")
+        }
+        if (moveId in fixedSingleHitLiveConditionMoveIds) {
+            return HnsMoveMechanicsEntry(moveId, Hns205MoveEffects.effectById[moveId],
+                HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_LIVE_CONDITION,
+                "Pinned Singles hit whose execution, type or base power is read from observed live state; any unread operand refuses.")
         }
         if (moveId in deferredIncomingDamageMoveIds) {
             return HnsMoveMechanicsEntry(moveId, Hns205MoveEffects.effectById[moveId] ?: "EFFECT_REFLECT_DAMAGE",

@@ -69,7 +69,7 @@ internal object HnsDoublesAuthority {
         val move = HeartAndSoul205DataPack.getMoveByName(request.move.name)
         if (move != null && HnsPostBetaMoveAuthority.isPostBetaCategory(
                 HnsMoveMechanicsRegistry.classify(move.id).category
-            )
+            ) && !HnsPostBetaMoveAuthority.isDoublesSelectedTargetMove(move.id)
         ) return null to CalcLimitation.HNS_MOVE_MECHANICS_NOT_MODELLED
         if (move?.id?.let { "ignoresTargetAbility" in Hns205MoveEffects.immunityFlagsById[it].orEmpty() } == true)
             return null to CalcLimitation.HNS_DOUBLES_SUPPRESSION_UNRESOLVED

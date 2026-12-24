@@ -50,9 +50,9 @@ The census reports what the Battle tab would display, which is deliberately NOT 
 
 | Tier | Requests |
 |---|---:|
-| `FULLY_MODELLED` | 22760 |
+| `FULLY_MODELLED` | 22982 |
 | `CAVEATED_ESTIMATE` | 466 |
-| `REFUSED` | 1052 |
+| `REFUSED` | 830 |
 
 ## Denominators
 
@@ -66,7 +66,7 @@ The census reports what the Battle tab would display, which is deliberately NOT 
 | - reference lead -> trainer | 14656 |
 | - trainer -> reference lead | 9622 |
 | Moves excluded, not damaging | 4782 |
-| Of the eligible requests, refused by `HNS_MOVE_MECHANICS_NOT_MODELLED` | 416 |
+| Of the eligible requests, refused by `HNS_MOVE_MECHANICS_NOT_MODELLED` | 306 |
 
 **Eligibility rule.** A pinned move is eligible when its own record declares a base power greater than zero: it deals damage, so the production policy has a real verdict for it. A move whose damage shape is outside the admitted fixed single-hit subset is therefore **evaluated and refused** with `HNS_MOVE_MECHANICS_NOT_MODELLED`, and it counts in the denominator and in the blocker ranking. Only a move with no base power at all is excluded, because there is no damage number to display or refuse for it; those are recorded in `excludedMoves` with their reason and excluded from every damage metric above.
 
@@ -74,7 +74,7 @@ The census reports what the Battle tab would display, which is deliberately NOT 
 
 **Definition.** For every trainer battle, the *trainer lead* is the trainer's pinned party slot 0 (the pinned source uses no party pools and no party-index shuffling; the inventory extractor fails closed if that ever changes). The *matchup* is that lead paired with each reference team lead, in both directions, over the eligible damaging moves of that pair. A pair *displays* only when **every** eligible request in it displays a number.
 
-> **75.3% of trainer-battle lead matchups display every eligible damaging move** (980 of 1302 reference-pair evaluations over 651 of 651 trainer battles).
+> **78.6% of trainer-battle lead matchups display every eligible damaging move** (1024 of 1302 reference-pair evaluations over 651 of 651 trainer battles).
 
 | | |
 |---|---:|
@@ -82,16 +82,16 @@ The census reports what the Battle tab would display, which is deliberately NOT 
 | Battles included in the lead metric | 651 |
 | Battles excluded: lead has no eligible damaging move | 0 |
 | Lead pairs evaluated (battle x reference team) | 1302 |
-| Lead pairs whose every eligible request displays | 980 |
+| Lead pairs whose every eligible request displays | 1024 |
 | Eligible requests in the lead metric | 8450 |
-| Of those, displaying | 8092 |
+| Of those, displaying | 8152 |
 
 Split by the trainer's own battle format; Doubles requests require the complete source-proven live operand packet in addition to target count:
 
 | Format | Pairs evaluated | Pairs displaying | Coverage |
 |---|---:|---:|---:|
-| Singles | 1284 | 974 | 75.9% |
-| Doubles | 18 | 6 | 33.3% |
+| Singles | 1284 | 1016 | 79.1% |
+| Doubles | 18 | 8 | 44.4% |
 
 A battle whose lead has no eligible damaging move is excluded rather than counted as covered or as blocked, because there is no damage number in question for it. Its party members are still counted in the trainer-level inventory and in the blocker counts.
 
@@ -101,31 +101,31 @@ Ranked by the number of distinct trainer battles affected, then by requests. A b
 
 | # | Blocker | Limitation | Side | Battles | Requests |
 |---:|---|---|---|---:|---:|
-| 1 | HNS_MOVE_MECHANICS_NOT_MODELLED | `HNS_MOVE_MECHANICS_NOT_MODELLED` | - | 156 | 416 |
+| 1 | HNS_MOVE_MECHANICS_NOT_MODELLED | `HNS_MOVE_MECHANICS_NOT_MODELLED` | - | 124 | 306 |
 | 2 | HNS_REPEATED_STRIKE_STATE_UNKNOWN | `HNS_REPEATED_STRIKE_STATE_UNKNOWN` | - | 94 | 224 |
-| 3 | HNS_ITEM_DEPENDENT_MOVE_NOT_MODELLED | `HNS_ITEM_DEPENDENT_MOVE_NOT_MODELLED` | - | 68 | 152 |
-| 4 | HNS_REPEATED_STRIKE_TRANSITION_NOT_MODELLED | `HNS_REPEATED_STRIKE_TRANSITION_NOT_MODELLED` | - | 58 | 158 |
+| 3 | HNS_REPEATED_STRIKE_TRANSITION_NOT_MODELLED | `HNS_REPEATED_STRIKE_TRANSITION_NOT_MODELLED` | - | 58 | 158 |
+| 4 | HNS_ITEM_DEPENDENT_MOVE_NOT_MODELLED | `HNS_ITEM_DEPENDENT_MOVE_NOT_MODELLED` | - | 28 | 60 |
 | 5 | HNS_BELCH_BERRY_STATE_UNKNOWN | `HNS_BELCH_BERRY_STATE_UNKNOWN` | - | 21 | 64 |
-| 6 | Sturdy | `HNS_ABILITY_EFFECT_NOT_MODELLED` | attacker | 10 | 30 |
-| 7 | Life Orb | `HNS_ITEM_EFFECT_NOT_MODELLED` | attacker | 3 | 8 |
-| 8 | Swarm | `HNS_ABILITY_CONDITION_UNVERIFIED` | attacker | 3 | 6 |
-| 9 | Technician | `HNS_ABILITY_CONDITION_UNVERIFIED` | attacker | 3 | 6 |
-| 10 | Liquid Ooze | `HNS_ABILITY_EFFECT_NOT_MODELLED` | attacker | 3 | 6 |
-| 11 | Surge Surfer | `HNS_ABILITY_EFFECT_NOT_MODELLED` | defender | 2 | 16 |
-| 12 | Analytic | `HNS_ABILITY_CONDITION_UNVERIFIED` | attacker | 2 | 8 |
-| 13 | Surge Surfer | `HNS_ABILITY_EFFECT_NOT_MODELLED` | attacker | 2 | 8 |
-| 14 | Scrappy | `HNS_ABILITY_EFFECT_NOT_MODELLED` | attacker | 2 | 6 |
-| 15 | Blaze | `HNS_ABILITY_CONDITION_UNVERIFIED` | attacker | 2 | 4 |
-| 16 | Sheer Force | `HNS_ABILITY_CONDITION_UNVERIFIED` | attacker | 2 | 4 |
-| 17 | HNS_DOUBLES_SELECTED_TARGET_UNRESOLVED | `HNS_DOUBLES_SELECTED_TARGET_UNRESOLVED` | - | 2 | 4 |
-| 18 | HNS_EFFECTIVE_SPEED_UNKNOWN | `HNS_EFFECTIVE_SPEED_UNKNOWN` | - | 2 | 4 |
-| 19 | Flying Gem | `HNS_ITEM_EFFECT_NOT_MODELLED` | attacker | 2 | 4 |
-| 20 | Truant | `HNS_ABILITY_EFFECT_NOT_MODELLED` | attacker | 1 | 8 |
-| 21 | Iron Fist | `HNS_ABILITY_CONDITION_UNVERIFIED` | attacker | 1 | 2 |
-| 22 | Aftermath | `HNS_ABILITY_EFFECT_NOT_MODELLED` | attacker | 1 | 2 |
-| 23 | Cud Chew | `HNS_ABILITY_EFFECT_NOT_MODELLED` | attacker | 1 | 2 |
-| 24 | Quick Draw | `HNS_ABILITY_EFFECT_NOT_MODELLED` | attacker | 1 | 2 |
-| 25 | Unburden | `HNS_ABILITY_EFFECT_NOT_MODELLED` | attacker | 1 | 2 |
+| 6 | Sturdy | `HNS_ABILITY_EFFECT_NOT_MODELLED` | attacker | 10 | 28 |
+| 7 | Swarm | `HNS_ABILITY_CONDITION_UNVERIFIED` | attacker | 3 | 6 |
+| 8 | Liquid Ooze | `HNS_ABILITY_EFFECT_NOT_MODELLED` | attacker | 3 | 6 |
+| 9 | Analytic | `HNS_ABILITY_CONDITION_UNVERIFIED` | attacker | 2 | 8 |
+| 10 | Technician | `HNS_ABILITY_CONDITION_UNVERIFIED` | attacker | 2 | 4 |
+| 11 | Scrappy | `HNS_ABILITY_EFFECT_NOT_MODELLED` | attacker | 2 | 4 |
+| 12 | HNS_DOUBLES_SELECTED_TARGET_UNRESOLVED | `HNS_DOUBLES_SELECTED_TARGET_UNRESOLVED` | - | 2 | 4 |
+| 13 | HNS_EFFECTIVE_SPEED_UNKNOWN | `HNS_EFFECTIVE_SPEED_UNKNOWN` | - | 2 | 4 |
+| 14 | Life Orb | `HNS_ITEM_EFFECT_NOT_MODELLED` | attacker | 2 | 4 |
+| 15 | Truant | `HNS_ABILITY_EFFECT_NOT_MODELLED` | attacker | 1 | 8 |
+| 16 | Sheer Force | `HNS_ABILITY_CONDITION_UNVERIFIED` | attacker | 1 | 2 |
+| 17 | Aftermath | `HNS_ABILITY_EFFECT_NOT_MODELLED` | attacker | 1 | 2 |
+| 18 | Quick Draw | `HNS_ABILITY_EFFECT_NOT_MODELLED` | attacker | 1 | 2 |
+| 19 | Surge Surfer | `HNS_ABILITY_EFFECT_NOT_MODELLED` | attacker | 1 | 2 |
+| 20 | Charcoal | `HNS_ITEM_EFFECT_NOT_MODELLED` | attacker | 1 | 2 |
+| 21 | Draco Plate | `HNS_ITEM_EFFECT_NOT_MODELLED` | attacker | 1 | 2 |
+| 22 | Electric Seed | `HNS_ITEM_EFFECT_NOT_MODELLED` | attacker | 1 | 2 |
+| 23 | Expert Belt | `HNS_ITEM_EFFECT_NOT_MODELLED` | attacker | 1 | 2 |
+| 24 | Hard Stone | `HNS_ITEM_EFFECT_NOT_MODELLED` | attacker | 1 | 2 |
+| 25 | Lagging Tail | `HNS_ITEM_EFFECT_NOT_MODELLED` | attacker | 1 | 2 |
 
 ## Ignored mechanics in caveated estimates
 
@@ -143,14 +143,14 @@ These named abilities and items are neutralized by production policy before the 
 
 | Limitation | Battles | Requests |
 |---|---:|---:|
-| `HNS_MOVE_MECHANICS_NOT_MODELLED` | 156 | 416 |
+| `HNS_MOVE_MECHANICS_NOT_MODELLED` | 124 | 306 |
 | `HNS_REPEATED_STRIKE_STATE_UNKNOWN` | 94 | 224 |
-| `HNS_ITEM_DEPENDENT_MOVE_NOT_MODELLED` | 68 | 152 |
 | `HNS_REPEATED_STRIKE_TRANSITION_NOT_MODELLED` | 58 | 158 |
-| `HNS_ABILITY_EFFECT_NOT_MODELLED` | 21 | 82 |
+| `HNS_ITEM_DEPENDENT_MOVE_NOT_MODELLED` | 28 | 60 |
 | `HNS_BELCH_BERRY_STATE_UNKNOWN` | 21 | 64 |
-| `HNS_ITEM_EFFECT_NOT_MODELLED` | 14 | 30 |
-| `HNS_ABILITY_CONDITION_UNVERIFIED` | 13 | 30 |
+| `HNS_ABILITY_EFFECT_NOT_MODELLED` | 19 | 52 |
+| `HNS_ITEM_EFFECT_NOT_MODELLED` | 11 | 22 |
+| `HNS_ABILITY_CONDITION_UNVERIFIED` | 8 | 20 |
 | `HNS_DOUBLES_SELECTED_TARGET_UNRESOLVED` | 2 | 4 |
 | `HNS_EFFECTIVE_SPEED_UNKNOWN` | 2 | 4 |
 
@@ -158,8 +158,7 @@ These named abilities and items are neutralized by production policy before the 
 
 | Item | Side | Battles | Requests |
 |---|---|---:|---:|
-| Life Orb | attacker | 3 | 8 |
-| Flying Gem | attacker | 2 | 4 |
+| Life Orb | attacker | 2 | 4 |
 | Charcoal | attacker | 1 | 2 |
 | Draco Plate | attacker | 1 | 2 |
 | Electric Seed | attacker | 1 | 2 |
@@ -182,7 +181,7 @@ Under Random Abilities any of the pinned domain's 310 abilities can be installed
 
 Counts are weighted by the cohort's eligible requests; battle counts de-duplicate trainer battles within each disposition. Refusals are attributed only to the exact ability entry in production's blocker list, while caveats use its ignored-mechanic list. Thus an unsupported move can refuse a request without making a caveatable ability look like a blocker. *Rules* lists the reviewed contextual rules that fired.
 
-**Weighted request-trial totals.** Across the eligible ability/side/category contexts, production classified 605454 request trials as refused, 13766 as caveated, and 3044980 as clear. These totals count each ability assignment over each eligible request once and exclude the ambiguous opposite-ability contexts described above.
+**Weighted request-trial totals.** Across the eligible ability/side/category contexts, production classified 587056 request trials as refused, 13862 as caveated, and 3063282 as clear. These totals count each ability assignment over each eligible request once and exclude the ambiguous opposite-ability contexts described above.
 
 ### Abilities that cause refusals
 
@@ -214,8 +213,8 @@ Counts are weighted by the cohort's eligible requests; battle counts de-duplicat
 |---:|---|---|---|---:|---:|---|
 | 1 | Huge Power | attacker | Physical | 475 | 4405 | attack_stat_ability_physical_move |
 | 2 | Pure Power | attacker | Physical | 475 | 4405 | attack_stat_ability_physical_move |
-| 3 | Sturdy | defender | Physical | 410 | 2828 | group_e_sturdy_survival_estimate,group_e_survival |
-| 4 | Sturdy | defender | Special | 332 | 1716 | group_e_sturdy_survival_estimate,group_e_survival |
+| 3 | Sturdy | defender | Physical | 410 | 2878 | group_e_sturdy_survival_estimate,group_e_survival |
+| 4 | Sturdy | defender | Special | 333 | 1762 | group_e_sturdy_survival_estimate,group_e_survival |
 | 5 | Thick Fat | defender | Special | 89 | 280 | group_e_fixed_hit_modifier,thick_fat_fire_or_ice_move,thick_fat_other_move_type |
 | 6 | Thick Fat | defender | Physical | 50 | 132 | group_e_fixed_hit_modifier,thick_fat_fire_or_ice_move,thick_fat_other_move_type |
 
@@ -345,6 +344,7 @@ These rows have a reviewed context rule and at least one explicit proof of irrel
 | Stakeout | 4 | 2 | 0 | stakeout_defender_role_irrelevant, stakeout_raw_first_turn_other |
 | Water Bubble | 4 | 2 | 0 | water_bubble_attacker_nonwater_move, water_bubble_defender_fire_move |
 | Slush Rush | 4 | 2 | 0 | electro_ball_speed_ability_exact, group_e_order_modifier, speed_ability_without_analytic |
+| Surge Surfer | 4 | 2 | 0 | electro_ball_speed_ability_exact, group_e_move_execution, speed_ability_without_analytic |
 | Innards Out | 4 | 2 | 0 | after_hit_ability_outside_single_hit |
 | Fluffy | 4 | 2 | 0 | fluffy_attacker_side, fluffy_contact_unknown |
 | Tangling Hair | 4 | 2 | 0 | after_hit_ability_outside_single_hit |
@@ -389,7 +389,6 @@ These rows have a reviewed context rule and at least one explicit proof of irrel
 | Analytic | 2 | 4 | 0 | analytic_defender_role_irrelevant |
 | Long Reach | 2 | 4 | 0 | group_e_move_execution |
 | Triage | 2 | 4 | 0 | group_e_move_execution |
-| Surge Surfer | 2 | 4 | 0 | electro_ball_speed_ability_exact, group_e_move_execution |
 | Parental Bond | 1 | 4 | 0 | group_e_move_execution |
 | Neutralizing Gas | 1 | 4 | 0 | group_e_suppression |
 
@@ -399,12 +398,12 @@ The same ability can be clear, caveated, or refused on different sides and in di
 
 | Side | Category | Refusing abilities | Requests refused (max) | Caveated abilities | Requests caveated (max) |
 |---|---|---:|---:|---:|---:|
-| attacker | Physical | 52 | 4405 | 2 | 4405 |
-| attacker | Special | 52 | 2643 | 0 | 0 |
-| defender | Physical | 127 | 2988 | 2 | 2828 |
-| defender | Special | 123 | 1784 | 2 | 1716 |
+| attacker | Physical | 51 | 4405 | 2 | 4405 |
+| attacker | Special | 51 | 2643 | 0 | 0 |
+| defender | Physical | 127 | 2988 | 2 | 2878 |
+| defender | Special | 123 | 1784 | 2 | 1762 |
 
-Across all 1240 ranked rows the strongest three-valued ability result was `PROVEN_IRRELEVANT` in 850 rows, `RELEVANT` in 72 rows and `UNKNOWN` in 318 rows. These policy results are distinct from the trial dispositions above: RELEVANT may be caveated, while UNKNOWN remains refused. Clear, caveated and refused request/battle counts are included in each `abilityTrials` row. The per-ability-per-side-per-category detail is in `census.json` under `abilityTrials`; the per-cohort detail used to derive it is printed by `DUALDEX_CENSUS_FULL=true DUALDEX_CENSUS_GENERATE=true ./ci.sh test`.
+Across all 1240 ranked rows the strongest three-valued ability result was `PROVEN_IRRELEVANT` in 852 rows, `RELEVANT` in 72 rows and `UNKNOWN` in 316 rows. These policy results are distinct from the trial dispositions above: RELEVANT may be caveated, while UNKNOWN remains refused. Clear, caveated and refused request/battle counts are included in each `abilityTrials` row. The per-ability-per-side-per-category detail is in `census.json` under `abilityTrials`; the per-cohort detail used to derive it is printed by `DUALDEX_CENSUS_FULL=true DUALDEX_CENSUS_GENERATE=true ./ci.sh test`.
 
 ## Historical snapshots
 

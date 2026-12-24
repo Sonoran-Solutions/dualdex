@@ -1967,10 +1967,12 @@ object CalcRequestBoundary {
         // The live field conditions (weather, defender-side screens) are boundary-owned too: in an
         // active battle they are rebound from the observed words so a caller's clear/no-screens
         // default can never stand in for an unobserved live state.
-        val liveBound = CalcDataOverrides.applyHnsMoveAuthority(
-            reconcileLiveFieldConditions(
-                request = identityBound,
-                live = identityBound.hnsLiveBattleState
+        val liveBound = HnsPostBetaMoveAuthority.bindStrikeOperands(
+            CalcDataOverrides.applyHnsMoveAuthority(
+                reconcileLiveFieldConditions(
+                    request = identityBound,
+                    live = identityBound.hnsLiveBattleState
+                )
             )
         )
         // Live provenance is a property of the request. The hint may add it, never remove it.

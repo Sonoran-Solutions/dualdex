@@ -4407,6 +4407,186 @@ static void check_hns_fixed_two_production_vectors(void) {
     jl_free(vectors); free(text);
 }
 
+/* ------------------------------------------------------------------ */
+/* H&S Wave 4 moves (pinned pokehns-expansion 1f42b74d).               */
+/*                                                                      */
+/* Expected rolls come from hns_calc_rolls(), the independent pinned    */
+/* transcription above, with base power, crit, type and effectiveness   */
+/* hand-derived from src/battle_util.c CalcMoveBasePower /              */
+/* CalcMoveBasePowerAfterModifiers and src/battle_main.c                */
+/* GetDynamicMoveType. A NULL-roll case must be refused.                */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    const char* id;
+    const char* move;       /* complete "move" members after isCrit */
+    int crit;
+    const char* attacker;   /* extra attacker members, each with a trailing comma */
+    const char* defender;   /* extra defender members, each with a trailing comma */
+    const char* field;      /* extra field members, each with a leading comma */
+    int bp;                 /* final base power; 0 = zero damage; -1 = must refuse */
+    int stab;
+    double effectiveness;
+    long weather;           /* UQ4.12 weather modifier, 0 = none */
+    long screen;            /* UQ4.12 final modifier, 0 = none */
+} hns_wave4_case;
+
+#define W4_MOVE(ID, NAME, EFFECT, FAMILY, CONTACT, SF, FLAGS, AFLAGS, BP, TYPE, CAT) \
+    "\"name\":\"" NAME "\",\"hnsMoveId\":" ID ",\"hnsMoveEffect\":\"" EFFECT "\"," FAMILY \
+    "\"hnsIsOrdinary\":false,\"hnsMakesContact\":" CONTACT ",\"hnsUnknownContact\":false," \
+    "\"hnsUnknownPunching\":false,\"hnsUnknownSheerForce\":false,\"hnsSheerForceAffected\":" SF "," \
+    "\"hnsMoveFlags\":[" FLAGS "],\"hnsMoveAbilityFlags\":[" AFLAGS "],\"effectivePriority\":0," \
+    "\"overrides\":{\"basePower\":" BP ",\"type\":\"" TYPE "\",\"category\":\"" CAT "\"}"
+#define W4_FAM(NAME) "\"hnsFixedSingleHit\":true,\"hnsMoveFamily\":\"" NAME "\","
+#define W4_ITEM_FAM "\"hnsFixedSingleHit\":false,"
+#define W4_CRIT(ID, NAME, CONTACT, AFLAGS, BP, TYPE) \
+    W4_MOVE(ID, NAME, "EFFECT_HIT", W4_FAM("FIXED_SINGLE_HIT_ALWAYS_CRIT"), CONTACT, "false", "", AFLAGS, BP, TYPE, "Physical")
+#define W4_LIVE(ID, NAME, EFFECT, CONTACT, SF, FLAGS, BP, TYPE, CAT) \
+    W4_MOVE(ID, NAME, EFFECT, W4_FAM("FIXED_SINGLE_HIT_LIVE_CONDITION"), CONTACT, SF, FLAGS, "", BP, TYPE, CAT)
+#define W4_KNOCK_OFF W4_MOVE("282", "Knock Off", "EFFECT_KNOCK_OFF", W4_ITEM_FAM, "true", "false", "", "", "65", "Dark", "Physical")
+#define W4_ACROBATICS W4_MOVE("512", "Acrobatics", "EFFECT_ACROBATICS", W4_ITEM_FAM, "true", "false", "", "", "55", "Flying", "Physical")
+#define W4_GIFT(TYPE) W4_MOVE("363", "Natural Gift", "EFFECT_NATURAL_GIFT", W4_ITEM_FAM, "false", "false", "", "", "1", TYPE, "Physical")
+#define W4_FLING W4_MOVE("374", "Fling", "EFFECT_FLING", W4_ITEM_FAM, "false", "false", "", "", "1", "Dark", "Physical")
+#define W4_WEATHER_BALL(TYPE) W4_LIVE("311", "Weather Ball", "EFFECT_WEATHER_BALL", "false", "false", "\"ballisticMove\"", "50", TYPE, "Special")
+#define W4_DREAM_EATER W4_LIVE("138", "Dream Eater", "EFFECT_DREAM_EATER", "false", "false", "", "100", "Psychic", "Special")
+#define W4_SNORE W4_LIVE("173", "Snore", "EFFECT_SNORE", "false", "true", "\"soundMove\"", "50", "Normal", "Special")
+#define W4_HELD(ID, EFFECT) "\"hnsRawItemId\":" ID ",\"hnsHoldEffectState\":\"ACTIVE_EXACT\",\"hnsEffectiveHoldEffect\":\"" EFFECT "\","
+#define W4_IVS(HP, ATK, DEF, SPE, SPA, SPD) "\"ivs\":{\"hp\":" HP ",\"atk\":" ATK ",\"def\":" DEF ",\"spe\":" SPE ",\"spa\":" SPA ",\"spd\":" SPD "},"
+#define W4_ARMOR "\"ability\":\"Shell Armor\",\"hnsEffectiveAbilityId\":75,"
+
+static const hns_wave4_case HNS_WAVE4[] = {
+    /* Knock Off: 65 * 1.5 = 97.5 rounds half-down to 97 for a removable item only. */
+    {"w4_knock_off_no_item", W4_KNOCK_OFF, 0, "", "", "", 65, 0, 1.0, 0, 0},
+    {"w4_knock_off_item", W4_KNOCK_OFF, 0, "", "\"hnsRawItemId\":481,", "", 97, 0, 1.0, 0, 0},
+    {"w4_knock_off_z_crystal", W4_KNOCK_OFF, 0, "", "\"hnsRawItemId\":357,", "", 65, 0, 1.0, 0, 0},
+    {"w4_knock_off_mail", W4_KNOCK_OFF, 0, "", "\"hnsRawItemId\":199,", "", 65, 0, 1.0, 0, 0},
+    {"w4_knock_off_unread_item", W4_KNOCK_OFF, 0, "", "\"hnsRawItemId\":null,", "", -1, 0, 1.0, 0, 0},
+    {"w4_knock_off_unread_species", W4_KNOCK_OFF, 0, "", "\"hnsRawItemId\":481,\"hnsSpeciesId\":null,", "", -1, 0, 1.0, 0, 0},
+    /* Acrobatics: doubled with an empty hand, or by a matching gem, whose own x1.3 then applies. */
+    {"w4_acrobatics_empty", W4_ACROBATICS, 0, "", "", "", 110, 0, 1.0, 0, 0},
+    {"w4_acrobatics_held", W4_ACROBATICS, 0, W4_HELD("442", "HOLD_EFFECT_NONE"), "", "", 55, 0, 1.0, 0, 0},
+    {"w4_acrobatics_unread_hold", W4_ACROBATICS, 0, "\"hnsRawItemId\":442,\"hnsHoldEffectState\":\"UNKNOWN\",", "", "", -1, 0, 1.0, 0, 0},
+    /* Cheri Berry (514): Fire 80, resisted by Water. */
+    {"w4_natural_gift_cheri", W4_GIFT("Fire"), 0, W4_HELD("514", "HOLD_EFFECT_CURE_PAR"), "", "", 80, 0, 0.5, 0, 0},
+    {"w4_natural_gift_forged_type", W4_GIFT("Normal"), 0, W4_HELD("514", "HOLD_EFFECT_CURE_PAR"), "", "", -1, 0, 1.0, 0, 0},
+    {"w4_natural_gift_not_a_berry", W4_GIFT("Normal"), 0, W4_HELD("442", "HOLD_EFFECT_NONE"), "", "", -1, 0, 1.0, 0, 0},
+    {"w4_natural_gift_suppressed", W4_GIFT("Fire"), 0, "\"hnsRawItemId\":514,", "", "", -1, 0, 0.5, 0, 0},
+    {"w4_fling_berry", W4_FLING, 0, W4_HELD("514", "HOLD_EFFECT_CURE_PAR"), "", "", 10, 0, 1.0, 0, 0},
+    {"w4_fling_130", W4_FLING, 0, W4_HELD("484", "HOLD_EFFECT_NONE"), "", "", 130, 0, 1.0, 0, 0},
+    {"w4_fling_empty", W4_FLING, 0, "", "", "", -1, 0, 1.0, 0, 0},
+    {"w4_fling_z_crystal", W4_FLING, 0, W4_HELD("357", "HOLD_EFFECT_Z_CRYSTAL"), "", "", -1, 0, 1.0, 0, 0},
+    /* Always-critical moves. */
+    {"w4_storm_throw", W4_CRIT("480", "Storm Throw", "true", "", "60", "Fighting"), 1, "", "", "", 60, 1, 1.0, 0, 0},
+    {"w4_wicked_blow", W4_CRIT("745", "Wicked Blow", "true", "\"punchingMove\"", "75", "Dark"), 1, "", "", "", 75, 0, 1.0, 0, 0},
+    {"w4_flower_trick", W4_CRIT("798", "Flower Trick", "false", "", "70", "Grass"), 1, "", "", "", 70, 0, 2.0, 0, 0},
+    {"w4_storm_throw_shell_armor", W4_CRIT("480", "Storm Throw", "true", "", "60", "Fighting"), 0, "", W4_ARMOR, "", 60, 1, 1.0, 0, 0},
+    {"w4_storm_throw_forged_noncrit", W4_CRIT("480", "Storm Throw", "true", "", "60", "Fighting"), 0, "", "", "", -1, 1, 1.0, 0, 0},
+    {"w4_storm_throw_forged_crit", W4_CRIT("480", "Storm Throw", "true", "", "60", "Fighting"), 1, "", W4_ARMOR, "", -1, 1, 1.0, 0, 0},
+    /* Sleep-conditional moves. */
+    {"w4_dream_eater_asleep", W4_DREAM_EATER, 0, "", "\"status1\":2,", "", 100, 0, 1.0, 0, 0},
+    {"w4_dream_eater_awake", W4_DREAM_EATER, 0, "", "", "", 0, 0, 1.0, 0, 0},
+    {"w4_dream_eater_unread", W4_DREAM_EATER, 0, "", "\"status1\":null,", "", -1, 0, 1.0, 0, 0},
+    {"w4_snore_asleep", W4_SNORE, 0, "\"status1\":3,", "", "", 50, 0, 1.0, 0, 0},
+    {"w4_snore_awake", W4_SNORE, 0, "", "", "", 0, 0, 1.0, 0, 0},
+    /* Friendship and PP powers arrive already resolved; anything outside the range refuses. */
+    {"w4_return_102", W4_LIVE("216", "Return", "EFFECT_RETURN", "true", "false", "", "102", "Normal", "Physical"), 0, "", "", "", 102, 0, 1.0, 0, 0},
+    {"w4_return_103", W4_LIVE("216", "Return", "EFFECT_RETURN", "true", "false", "", "103", "Normal", "Physical"), 0, "", "", "", -1, 0, 1.0, 0, 0},
+    {"w4_frustration_1", W4_LIVE("218", "Frustration", "EFFECT_FRUSTRATION", "true", "false", "", "1", "Normal", "Physical"), 0, "", "", "", 1, 0, 1.0, 0, 0},
+    {"w4_trump_card_200", W4_LIVE("376", "Trump Card", "EFFECT_TRUMP_CARD", "true", "false", "", "200", "Normal", "Special"), 0, "", "", "", 200, 0, 1.0, 0, 0},
+    {"w4_trump_card_70", W4_LIVE("376", "Trump Card", "EFFECT_TRUMP_CARD", "true", "false", "", "70", "Normal", "Special"), 0, "", "", "", -1, 0, 1.0, 0, 0},
+    {"w4_return_transformed", W4_LIVE("216", "Return", "EFFECT_RETURN", "true", "false", "", "102", "Normal", "Physical"), 0, "\"hnsTransformed\":true,", "", "", -1, 0, 1.0, 0, 0},
+    /* Hidden Power: 15 * 63 / 63 = 15 -> Dark; HP+Speed bits 9 -> 15 * 9 / 63 = 2 -> Poison. */
+    {"w4_hidden_power_dark", W4_LIVE("237", "Hidden Power", "EFFECT_HIDDEN_POWER", "false", "false", "", "60", "Dark", "Special"), 0, W4_IVS("31","31","31","31","31","31"), "", "", 60, 0, 1.0, 0, 0},
+    {"w4_hidden_power_poison", W4_LIVE("237", "Hidden Power", "EFFECT_HIDDEN_POWER", "false", "false", "", "60", "Poison", "Special"), 0, W4_IVS("31","30","30","31","30","30"), "", "", 60, 0, 1.0, 0, 0},
+    {"w4_hidden_power_forged_type", W4_LIVE("237", "Hidden Power", "EFFECT_HIDDEN_POWER", "false", "false", "", "60", "Ice", "Special"), 0, W4_IVS("31","31","31","31","31","31"), "", "", -1, 0, 1.0, 0, 0},
+    {"w4_hidden_power_unread_ivs", W4_LIVE("237", "Hidden Power", "EFFECT_HIDDEN_POWER", "false", "false", "", "60", "Dark", "Special"), 0, "", "", "", -1, 0, 1.0, 0, 0},
+    /* Weather Ball: 50 clear, 100 in weather; rain and sun also apply their own x1.5. */
+    {"w4_weather_ball_clear", W4_WEATHER_BALL("Normal"), 0, "", "", ",\"hnsWeatherWord\":0", 50, 0, 1.0, 0, 0},
+    {"w4_weather_ball_rain", W4_WEATHER_BALL("Water"), 0, "", "", ",\"hnsWeatherWord\":1,\"weather\":\"Rain\"", 100, 0, 0.5, 6144, 0},
+    {"w4_weather_ball_sun", W4_WEATHER_BALL("Fire"), 0, "", "", ",\"hnsWeatherWord\":8,\"weather\":\"Sun\"", 100, 0, 0.5, 6144, 0},
+    {"w4_weather_ball_sand", W4_WEATHER_BALL("Rock"), 0, "", "", ",\"hnsWeatherWord\":32,\"weather\":\"Sand\"", 100, 0, 1.0, 0, 0},
+    {"w4_weather_ball_wrong_type", W4_WEATHER_BALL("Normal"), 0, "", "", ",\"hnsWeatherWord\":1,\"weather\":\"Rain\"", -1, 0, 1.0, 0, 0},
+    {"w4_weather_ball_unread", W4_WEATHER_BALL("Normal"), 0, "", "", ",\"hnsWeatherWord\":null", -1, 0, 1.0, 0, 0},
+    /* Punishment: +2 Atk and +1 Speed = 120; Accuracy/Evasion never count; capped at 200. */
+    {"w4_punishment_3", W4_LIVE("386", "Punishment", "EFFECT_PUNISHMENT", "true", "false", "", "60", "Dark", "Physical"), 0, "", "\"statStages\":[0,2,0,1,0,-1,6,6],", "", 120, 0, 1.0, 0, 0},
+    {"w4_punishment_cap", W4_LIVE("386", "Punishment", "EFFECT_PUNISHMENT", "true", "false", "", "60", "Dark", "Physical"), 0, "", "\"statStages\":[0,6,0,6,0,0,0,0],", "", 200, 0, 1.0, 0, 0},
+    {"w4_punishment_unread", W4_LIVE("386", "Punishment", "EFFECT_PUNISHMENT", "true", "false", "", "60", "Dark", "Physical"), 0, "", "\"statStages\":null,", "", -1, 0, 1.0, 0, 0},
+    /* Type- and form-gated moves. */
+    {"w4_burn_up_fire", W4_LIVE("645", "Burn Up", "EFFECT_FAIL_IF_NOT_ARG_TYPE", "true", "false", "", "130", "Fire", "Special"), 0, "\"overrides\":{\"types\":[\"Fire\"]},", "", "", 130, 1, 0.5, 0, 0},
+    {"w4_burn_up_not_fire", W4_LIVE("645", "Burn Up", "EFFECT_FAIL_IF_NOT_ARG_TYPE", "true", "false", "", "130", "Fire", "Special"), 0, "", "", "", -1, 0, 0.5, 0, 0},
+    {"w4_double_shock", W4_LIVE("818", "Double Shock", "EFFECT_FAIL_IF_NOT_ARG_TYPE", "true", "false", "", "120", "Electric", "Physical"), 0, "\"overrides\":{\"types\":[\"Electric\"]},", "", "", 120, 1, 2.0, 0, 0},
+    {"w4_raging_bull_reflect", W4_LIVE("801", "Raging Bull", "EFFECT_RAGING_BULL", "true", "false", "", "90", "Normal", "Physical"), 0, "", "", ",\"defenderSide\":{\"isReflect\":true}", 90, 0, 1.0, 0, 0},
+    {"w4_raging_bull_blaze_type", W4_LIVE("801", "Raging Bull", "EFFECT_RAGING_BULL", "true", "false", "", "90", "Fire", "Physical"), 0, "\"hnsSpeciesId\":1403,", "", "", 90, 0, 0.5, 0, 0},
+    {"w4_raging_bull_blaze_forged", W4_LIVE("801", "Raging Bull", "EFFECT_RAGING_BULL", "true", "false", "", "90", "Normal", "Physical"), 0, "\"hnsSpeciesId\":1403,", "", "", -1, 0, 1.0, 0, 0},
+    /* Sky Drop: Blastoise is 85.5 kg; Snorlax (143, 460 kg) and Flying types are untouched. */
+    {"w4_sky_drop", W4_LIVE("507", "Sky Drop", "EFFECT_SKY_DROP", "true", "false", "", "60", "Flying", "Physical"), 0, "", "", "", 60, 0, 1.0, 0, 0},
+    {"w4_sky_drop_heavy", W4_LIVE("507", "Sky Drop", "EFFECT_SKY_DROP", "true", "false", "", "60", "Flying", "Physical"), 0, "", "\"hnsSpeciesId\":143,", "", 0, 0, 1.0, 0, 0},
+    {"w4_sky_drop_flying", W4_LIVE("507", "Sky Drop", "EFFECT_SKY_DROP", "true", "false", "", "60", "Flying", "Physical"), 0, "", "\"overrides\":{\"types\":[\"Flying\"]},", "", 0, 0, 1.0, 0, 0},
+    {"w4_sky_drop_gravity", W4_LIVE("507", "Sky Drop", "EFFECT_SKY_DROP", "true", "false", "", "60", "Flying", "Physical"), 0, "", "", ",\"hnsFieldStatuses\":32", -1, 0, 1.0, 0, 0},
+    /* Scope-caveated ordinary strikes. */
+    {"w4_future_sight", W4_MOVE("248", "Future Sight", "EFFECT_FUTURE_SIGHT", W4_FAM("FIXED_SINGLE_HIT_SITUATIONAL"), "false", "false", "", "", "120", "Psychic", "Special"), 0, "", "", "", 120, 0, 1.0, 0, 0},
+    {"w4_future_sight_dark_immune", W4_MOVE("248", "Future Sight", "EFFECT_FUTURE_SIGHT", W4_FAM("FIXED_SINGLE_HIT_SITUATIONAL"), "false", "false", "", "", "120", "Psychic", "Special"), 0, "", "\"overrides\":{\"types\":[\"Dark\"]},", "", 0, 0, 1.0, 0, 0},
+    {"w4_future_sight_stab", W4_MOVE("248", "Future Sight", "EFFECT_FUTURE_SIGHT", W4_FAM("FIXED_SINGLE_HIT_SITUATIONAL"), "false", "false", "", "", "120", "Psychic", "Special"), 0, "\"overrides\":{\"types\":[\"Psychic\"]},", "", "", 120, 1, 1.0, 0, 0},
+    {"w4_doom_desire", W4_MOVE("353", "Doom Desire", "EFFECT_FUTURE_SIGHT", W4_FAM("FIXED_SINGLE_HIT_SITUATIONAL"), "false", "false", "", "", "140", "Steel", "Special"), 0, "", "", "", 140, 0, 0.5, 0, 0},
+    {"w4_focus_punch", W4_MOVE("264", "Focus Punch", "EFFECT_FOCUS_PUNCH", W4_FAM("FIXED_SINGLE_HIT_SITUATIONAL"), "true", "false", "", "\"punchingMove\"", "150", "Fighting", "Physical"), 0, "", "", "", 150, 1, 1.0, 0, 0},
+    {"w4_focus_punch_no_punch_flag", W4_MOVE("264", "Focus Punch", "EFFECT_FOCUS_PUNCH", W4_FAM("FIXED_SINGLE_HIT_SITUATIONAL"), "true", "false", "", "", "150", "Fighting", "Physical"), 0, "", "", "", -1, 1, 1.0, 0, 0},
+    /* Dragon Tail in Doubles needs the bound partner operands; Helping Hand makes 60 into 90. */
+#define W4_DRAGON_TAIL W4_MOVE("525", "Dragon Tail", "EFFECT_HIT_SWITCH_TARGET", W4_FAM("FIXED_SINGLE_HIT_POST_DAMAGE_EFFECT"), "true", "false", "", "", "60", "Dragon", "Physical")
+    {"w4_dragon_tail_doubles_helped", W4_DRAGON_TAIL, 0, "", "", ",\"gameType\":\"Doubles\",\"targetCount\":1,\"hnsDoubles\":{\"helpingHand\":1,\"fieldAbilities\":[15],\"ruinFlags\":0,\"attackerPartnerAbility\":15,\"defenderPartnerAbility\":15,\"attackerPartnerSpecies\":68,\"defenderPartnerSpecies\":143}", 90, 0, 1.0, 0, 0},
+    {"w4_dragon_tail_doubles_unbound", W4_DRAGON_TAIL, 0, "", "", ",\"gameType\":\"Doubles\",\"targetCount\":1", -1, 0, 1.0, 0, 0},
+    /* Every item-dependent, always-crit and live-condition family refuses Doubles. */
+    {"w4_knock_off_doubles", W4_KNOCK_OFF, 0, "", "", ",\"gameType\":\"Doubles\"", -1, 0, 1.0, 0, 0},
+    {"w4_weather_ball_doubles", W4_WEATHER_BALL("Normal"), 0, "", "", ",\"gameType\":\"Doubles\"", -1, 0, 1.0, 0, 0},
+    {"w4_storm_throw_substitute", W4_CRIT("480", "Storm Throw", "true", "", "60", "Fighting"), 1, "", "\"hnsSubstitute\":true,", "", -1, 1, 1.0, 0, 0},
+};
+
+/* json_lite and QuickJS both keep the LAST duplicate member, so each case's extra members are
+ * appended after the neutral ones they override. */
+static void check_hns_wave4_moves(void) {
+    static char request[8192];
+    for (size_t i = 0; i < sizeof(HNS_WAVE4) / sizeof(HNS_WAVE4[0]); i++) {
+        const hns_wave4_case* c = &HNS_WAVE4[i];
+        g_fixture = c->id;
+        int written = snprintf(request, sizeof(request),
+            "{\"gen\":3,\"typeSystem\":\"hns_2_0_5\",\"attacker\":{\"species\":\"Machamp\",\"level\":50,"
+            "\"ability\":\"Insomnia\",\"hnsEffectiveAbilityId\":15,\"hp\":200,\"maxHP\":200,"
+            "\"overrides\":{\"types\":[\"Fighting\"]},\"hnsSpeciesId\":68,\"hnsBaseSpeciesId\":68,\"status1\":0,"
+            "\"hnsRawItemId\":0,\"hnsHoldEffectState\":\"SUPPRESSED_NONE\",\"hnsEffectiveHoldEffect\":\"HOLD_EFFECT_NONE\","
+            "\"hnsTransformed\":false,\"hnsMultipleTurns\":false,\"hnsAttackerSemiInvulnerableState\":0,"
+            "\"hnsGastroAcid\":false,\"hnsNeutralizingGas\":false,\"hnsAutotomizeCount\":0,\"hnsActiveGimmick\":0,%s"
+            "\"rawStats\":{\"attack\":140,\"defense\":100,\"speed\":100,\"spAttack\":140,\"spDefense\":100}},"
+            "\"defender\":{\"species\":\"Blastoise\",\"level\":50,\"ability\":\"Insomnia\",\"hnsEffectiveAbilityId\":15,"
+            "\"hpAtHit\":200,\"maxHpAtHit\":200,\"overrides\":{\"types\":[\"Water\"]},\"hnsSpeciesId\":9,"
+            "\"hnsBaseSpeciesId\":9,\"status1\":0,\"statStages\":[0,0,0,0,0,0,0,0],\"hnsRawItemId\":0,"
+            "\"hnsHoldEffectState\":\"SUPPRESSED_NONE\",\"hnsEffectiveHoldEffect\":\"HOLD_EFFECT_NONE\","
+            "\"hnsSemiInvulnerableState\":0,\"hnsSubstitute\":false,\"hnsMinimize\":false,\"hnsAutotomizeCount\":0,"
+            "\"hnsGastroAcid\":false,\"hnsNeutralizingGas\":false,\"hnsAbilityShield\":false,%s"
+            "\"rawStats\":{\"attack\":100,\"defense\":100,\"speed\":90,\"spAttack\":100,\"spDefense\":100}},"
+            "\"move\":{\"isCrit\":%s,%s},"
+            "\"field\":{\"gameType\":\"Singles\",\"hnsFieldStatuses\":0,\"hnsWeatherWord\":0%s}}",
+            c->attacker, c->defender, c->crit ? "true" : "false", c->move, c->field);
+        check_condition("request fits its buffer", written > 0 && (size_t)written < sizeof(request));
+        char* raw = js_calc_calculate(request);
+        jl_value* doc = raw ? jl_parse(raw) : NULL;
+        check_condition("response parses", doc != NULL);
+        int success = doc && jl_bool(jl_get(doc, "success"));
+        if (c->bp < 0) {
+            check_condition("must be refused", doc && !success);
+        } else {
+            double engine[ROLL_COUNT] = {0};
+            long expected[ROLL_COUNT] = {0};
+            if (c->bp > 0) hns_calc_rolls(50, c->bp, 140, 100, c->stab, c->effectiveness, c->crit, 0, c->weather, c->screen, expected);
+            check_condition("must be computed", success);
+            check_condition("sixteen rolls", success && response_rolls(doc, engine) == ROLL_COUNT);
+            check_condition("rolls match the independent oracle", rolls_equal(engine, expected));
+            if (success && !rolls_equal(engine, expected))
+                printf("    got %g..%g, expected %ld..%ld\n", engine[0], engine[15], expected[0], expected[15]);
+        }
+        jl_free(doc);
+        free(raw);
+    }
+}
+
 static void check_unbound_cfru(void) {
     /* SOURCE_APPROXIMATE: case 1 of tools/unbound-damage-oracle/corpus.json. */
     static const int rolls[ROLL_COUNT] =
@@ -4658,6 +4838,9 @@ int main(void) {
 
     check_group_c_immunity_causes();
     check_hns_fixed_two_production_vectors();
+
+    printf("-- H&S Wave 4: item-dependent, always-critical, live-condition and Doubles moves --\n");
+    check_hns_wave4_moves();
 
     printf("-- Gap C2: authoritative effective ability input + conditional ability support --\n");
     check_gap_c2_abilities();

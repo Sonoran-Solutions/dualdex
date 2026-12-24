@@ -87,16 +87,33 @@ data class HnsMoveAuthority(
             if (!HeartAndSoul205DataPack.isMoveAuthoritative(move.id)) return NONE
 
             val sourceType = sourceMoveType(request, move.type)
+            // Callers classify by static move ID, which always refuses item-dependent moves; the
+            // request-local authority is what proves one of them for these exact live items.
+            val strikeModelled = if (HnsItemDependentMoveAuthority.isCandidate(move.id)) {
+                HnsItemDependentMoveAuthority.resolve(request, move.id) != null
+            } else {
+                selectedStrikeModelled
+            }
+            val dynamicType = HnsPostBetaMoveAuthority.dynamicMoveType(request, move.id)
             val sourceCategory = move.category
             val sourceSoundMove = soundMove(move.id)
             val live = request.hnsLiveBattleState
             val abilityId = request.attacker.abilityId
 
             val rewrite = when {
-                selectedStrikeModelled != true -> Rewrite(HnsAbilityTypeRewriteOutcome.UNKNOWN, null, null)
+                strikeModelled != true -> Rewrite(HnsAbilityTypeRewriteOutcome.UNKNOWN, null, null)
                 abilityId == null -> Rewrite(HnsAbilityTypeRewriteOutcome.UNKNOWN, null, null)
                 live == null || live.attackerGimmick == null || live.attackerGimmick != 0 ->
                     Rewrite(HnsAbilityTypeRewriteOutcome.UNKNOWN, null, null)
+                // GetDynamicMoveType returns these types before, or excludes them from, every
+                // ability rewrite; a null type means a required live operand was not observed.
+                dynamicType != null -> dynamicType.type?.let {
+                    Rewrite(
+                        if (abilityId in TYPE_CHANGING_ABILITY_IDS) HnsAbilityTypeRewriteOutcome.PROVEN_NOT_APPLICABLE
+                        else HnsAbilityTypeRewriteOutcome.NOT_USED,
+                        it, false
+                    )
+                } ?: Rewrite(HnsAbilityTypeRewriteOutcome.UNKNOWN, null, null)
                 abilityId !in TYPE_CHANGING_ABILITY_IDS ->
                     Rewrite(HnsAbilityTypeRewriteOutcome.NOT_USED, sourceType, false)
                 sourceType == null -> Rewrite(HnsAbilityTypeRewriteOutcome.UNKNOWN, null, null)

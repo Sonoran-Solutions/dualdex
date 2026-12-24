@@ -89,9 +89,10 @@ object HnsAbilityContextPolicy {
             decision.rule == "hit_escape_long_reach_contact"
 
     fun isExactStatusDoubleComatose(decision: HnsAbilityRequestDecision): Boolean =
-        decision.abilityId == 213 && decision.side == HnsAbilitySide.DEFENDER &&
+        decision.abilityId == 213 &&
+            (decision.side == HnsAbilitySide.DEFENDER || decision.rule == "sleep_condition_comatose") &&
             decision.relevance == HnsAbilityRequestRelevance.RELEVANT &&
-            decision.rule == "status_double_comatose_sleep"
+            decision.rule in setOf("status_double_comatose_sleep", "sleep_condition_comatose")
 
     fun isExactWeightScaledMetalAbility(decision: HnsAbilityRequestDecision): Boolean =
         decision.abilityId in setOf(134, 135) &&
@@ -445,6 +446,16 @@ object HnsAbilityContextPolicy {
                     "Effective Comatose contributes sleep bits only to this family's pre-hit base-power predicate.")
                 else proof("status_double_attacker_comatose", "src/battle_util.c:6398-6403",
                     "This selected-hit predicate reads defender ability; attacker Comatose cannot alter it.")
+            // Dream Eater reads the defender's Comatose, Snore the attacker's; the other side's copy
+            // is not read by either execution check or by the damage formula.
+            abilityId == 213 && (c.moveId == HnsPostBetaMoveAuthority.MOVE_DREAM_EATER ||
+                c.moveId == HnsPostBetaMoveAuthority.MOVE_SNORE) &&
+                c.selectedStrikeModelled == true && c.observedBattlersCount == 2 && abilityObserved(c) ->
+                if ((side == HnsAbilitySide.DEFENDER) == (c.moveId == HnsPostBetaMoveAuthority.MOVE_DREAM_EATER))
+                    relevant("sleep_condition_comatose", "src/battle_move_resolution.c:1209",
+                        "Effective Comatose satisfies this move's sleep requirement; no damage operand changes.")
+                else proof("sleep_condition_comatose_other_side", "src/battle_move_resolution.c:1209",
+                    "The sleep requirement reads the other battler, so this Comatose cannot alter the hit.")
             doublesExact && abilityId in setOf(57, 58) ->
                 relevant("doubles_plus_minus_exact", "src/battle_util.c:7026-7044",
                     "The live partner effective identity authorizes the exact category-specific Plus/Minus Attack accumulator slot.")
@@ -671,7 +682,7 @@ object HnsAbilityContextPolicy {
                     "This effect changes speed, and the attacker has no Analytic dependency."
                 )
             }
-            84, 95, 146, 202, 259 -> when {
+            84, 95, 146, 202, 207, 259 -> when {
                 c.selectedStrikeModelled != true || c.attackerAbilityId == null -> null
                 c.side == HnsAbilitySide.DEFENDER && c.attackerAbilityId == 148 -> relevant(
                     "speed_ability_attacker_analytic", "src/battle_util.c:6691",
@@ -1685,10 +1696,13 @@ object HnsAbilityContextPolicy {
             moveBasePower = when {
                 moveId in com.dualdex.pokemon.hns.Hns205MoveEffects.fixedSingleHitRolloutMoveIds ->
                     HnsRolloutAuthority.forRequest(request).basePower
+                moveId != null && HnsItemDependentMoveAuthority.isCandidate(moveId) ->
+                    HnsItemDependentMoveAuthority.basePower(request, moveId, authority.effectiveType)
                 moveId != null && (HnsPostBetaMoveAuthority.isHpScaledMove(moveId) ||
                     HnsPostBetaMoveAuthority.isWeightScaledMove(moveId) ||
                     HnsPostBetaMoveAuthority.isTargetHpScaledMove(moveId) ||
-                    HnsPostBetaMoveAuthority.isStoredPowerMove(moveId)) ->
+                    HnsPostBetaMoveAuthority.isStoredPowerMove(moveId) ||
+                    HnsPostBetaMoveAuthority.isLivePowerMove(moveId)) ->
                     HnsPostBetaMoveAuthority.dynamicBasePower(request, moveId)
                 else -> pinnedMove?.power
             },
@@ -2044,6 +2058,7 @@ object HnsAbilityContextPolicy {
         146 -> "src/battle_main.c:4950"
         202 -> "src/battle_main.c:4952"
         95 -> "src/battle_main.c:4957"
+        207 -> "src/battle_main.c:4959"
         84 -> "src/battle_main.c:4967"
         else -> "src/battle_main.c:5470"
     }
@@ -2137,7 +2152,7 @@ object HnsAbilityContextPolicy {
                 disposition?.tier == com.dualdex.pokemon.hns.HnsGroupETier.HARD_REFUSAL &&
                 !(id in setOf(57, 58) && rule == "doubles_plus_minus_exact") &&
                 !(id == 203 && rule in setOf("rollout_long_reach_contact", "hit_escape_long_reach_contact")) &&
-                !(id == 213 && rule == "status_double_comatose_sleep") &&
+                !(id == 213 && rule in setOf("status_double_comatose_sleep", "sleep_condition_comatose")) &&
                 !(id in setOf(134, 135) && rule == "weight_scaled_metal_ability_exact"))
         return HnsAbilityRequestDecision(id, name, side, category,
             if (refused) HnsAbilityRequestRelevance.UNKNOWN else relevance,

@@ -54,7 +54,8 @@ data class BattlePokemonPresentationKey(
     val ivs: List<Int>,
     val evs: List<Int>,
     val moves: List<Int>,
-    val pp: List<Int>
+    val pp: List<Int>,
+    val friendship: Int
 ) {
     companion object {
         fun from(mon: ParsedPokemon?): BattlePokemonPresentationKey? = mon?.let {
@@ -69,7 +70,8 @@ data class BattlePokemonPresentationKey(
                 ivs = listOf(it.hpIv, it.attackIv, it.defenseIv, it.spAttackIv, it.spDefenseIv, it.speedIv),
                 evs = listOf(it.hpEv, it.attackEv, it.defenseEv, it.spAttackEv, it.spDefenseEv, it.speedEv),
                 moves = it.moves.toList(),
-                pp = it.pp.toList()
+                pp = it.pp.toList(),
+                friendship = it.friendship
             )
         }
     }
@@ -217,7 +219,7 @@ object BattleHnsDamagePresenter {
             trust = runtimeTrust,
             attacker = attackerState,
             defender = defenderState,
-            move = CalcMoveInput(name = moveInfo.name),
+            move = moveInput(moveInfo, context),
             // In an active H&S battle the boundary replaces all caller defaults below with
             // observed runtime state, or refuses if the corresponding word was not read.
             field = CalcFieldInput(gameType = if (observedDoubles(context)) CalcGameTypes.DOUBLES else CalcGameTypes.SINGLES),
@@ -293,7 +295,8 @@ object BattleHnsDamagePresenter {
                             effectivenessConfidence = requestTypePresentation.effectivenessConfidence,
                             confidence = DamageConfidence.ESTIMATE,
                             repeatedStrike = response.repeatedStrike,
-                            damageScope = response.damageScope,
+                            damageScope = response.damageScope
+                                ?: com.dualdex.calculator.HnsPostBetaMoveAuthority.damageScopeCaveat(moveInfo.id),
                             minDamage = response.minDamage,
                             maxDamage = response.maxDamage,
                             range = response.range,
@@ -315,6 +318,21 @@ object BattleHnsDamagePresenter {
                 }
             }
         }
+    }
+
+    /**
+     * Friendship and current PP come from the active slot's own parsed record. A record the reader
+     * marked incomplete, or a move that is not in exactly one slot, leaves the operand unread.
+     */
+    private fun moveInput(moveInfo: MoveInfo, context: BattleHnsCalculationContext): CalcMoveInput {
+        val user = context.playerParty.getOrNull(context.activePlayerSlot)
+            ?.takeIf { it.isValid && !it.isEmpty && it.ivsEvsKnown }
+        val slot = user?.moves?.indices?.singleOrNull { user.moves[it] == moveInfo.id }
+        return CalcMoveInput(
+            name = moveInfo.name,
+            hnsUserFriendship = user?.friendship,
+            hnsCurrentPp = slot?.let { user.pp.getOrNull(it) }
+        )
     }
 
     private fun categoryFromRequest(request: com.dualdex.calculator.DamageCalculationRequest): MoveCategory? {

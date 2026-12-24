@@ -67,7 +67,11 @@ data class StatBlock(
 
 data class CalcMoveInput(
     val name: String,
-    val isCrit: Boolean = false
+    val isCrit: Boolean = false,
+    /** H&S Return/Frustration: the user's friendship from its parsed party record, or null if unread. */
+    val hnsUserFriendship: Int? = null,
+    /** H&S Trump Card: the move slot's PP before this use, from the party record, or null if unread. */
+    val hnsCurrentPp: Int? = null
 )
 
 data class SideConditions(

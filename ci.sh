@@ -296,7 +296,7 @@ hns_generator_test() {
   echo "== H&S runtime-layout and release-phase evidence tests =="
   (cd tools/hns-layout && python3 -m unittest test_hns_live_layout -v)
   echo "== H&S data-pack generator tests =="
-  (cd tools/hns-data-pack && python3 -m unittest test_generate_hns_data_pack -v)
+  (cd tools/hns-data-pack && python3 -m unittest test_generate_hns_data_pack test_generate_hns_evolutions -v)
   echo "== H&S type-system generator tests =="
   (cd tools/hns-type-system && python3 -m unittest test_generate_hns_type_system -v)
   echo "== H&S item-catalogue generator tests =="

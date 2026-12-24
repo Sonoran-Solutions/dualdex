@@ -85,6 +85,9 @@ sealed class OutspeedResult {
     /** [fitsBudget] is false when the 510 total leaves too few EVs without lowering another stat. */
     data class Achievable(val evsNeeded: Int, val speed: Int, val fitsBudget: Boolean) : OutspeedResult()
     data class UnreachableAtCurrentNatureIv(val bestSpeed: Int) : OutspeedResult()
+
+    /** The active pack has no verified base Speed for the species, so nothing can be projected. */
+    object UnverifiedBaseStats : OutspeedResult()
 }
 
 data class SpeedBenchmark(
@@ -92,7 +95,7 @@ data class SpeedBenchmark(
     /** True for 252 EVs and a Speed-raising nature, false for 0 EVs and a neutral nature. Both use 31 IVs. */
     val maxInvestment: Boolean,
     val speed: Int,
-    /** Species of the active pack with this base Speed, for recognition only. */
+    /** Species whose verified base Speed in the active pack is this one, for recognition only. */
     val examples: List<String>
 ) {
     val label: String get() = "Base $baseSpeed ${if (maxInvestment) "max Speed" else "uninvested"}"
@@ -118,7 +121,9 @@ object SpeedTierComparator {
             if (context.ability.isDoubler) result *= 2
             if (context.ability == SpeedAbility.SLOW_START) result /= 2
         }
-        when (context.item) {
+        // Unburden only starts once the held item is gone, so that item no longer changes Speed.
+        val itemLost = context.ability == SpeedAbility.UNBURDEN && context.abilityActive
+        when (if (itemLost) SpeedItem.NONE else context.item) {
             SpeedItem.CHOICE_SCARF -> result = result * 150 / 100
             SpeedItem.HALVING -> result /= 2
             SpeedItem.QUICK_POWDER -> if (context.isDitto) result *= 2
@@ -144,7 +149,9 @@ object SpeedTierComparator {
     private fun examplesByBaseSpeed(pack: GameDataPack): Map<Int, List<String>> {
         // The Gen III pack shares a database that also lists later species.
         val lastDex = if (pack.generation == 3) 386 else 1025
-        return (1..lastDex).mapNotNull(pack::getSpeciesByNationalDex)
+        return (1..lastDex)
+            .filter { dex -> pack.romSpeciesIdForNationalDex(dex)?.let(pack::hasVerifiedBaseStats) == true }
+            .mapNotNull(pack::getSpeciesByNationalDex)
             .groupBy(SpeciesInfo::baseSpe, SpeciesInfo::name)
             .mapValues { (_, names) -> names.distinct().take(2) }
     }
@@ -182,8 +189,9 @@ object SpeedTierComparator {
         context: SpeedContext = SpeedContext()
     ): OutspeedResult {
         val own = report[TrainingStat.SPEED]
+        val inputs = own.projection?.inputs ?: return OutspeedResult.UnverifiedBaseStats
         return evsToOutspeed(
-            own.inputs, own.ev, report.remainingTotalEvs, level,
+            inputs, own.ev, report.remainingTotalEvs, level,
             benchmarkSpeed(targetBaseSpeed, maxInvestment, level), rules, context
         )
     }

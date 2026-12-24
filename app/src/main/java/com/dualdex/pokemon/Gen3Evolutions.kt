@@ -11,12 +11,12 @@ import com.dualdex.pokemon.EvolutionCondition.UpperPidMod10
  *
  * Transcribed from `gEvolutionTable` in pret/pokeemerald `d2e25d26edb99e4341377c8c42af1c41e452a635`
  * (`src/data/pokemon/evolution.h`), which is identical in pret/pokefirered. Item IDs are the retail
- * Gen III item IDs. The games differ only in code, not data: FireRed/LeafGreen have no clock and stop
- * evolutions past #151 until the National Dex is obtained, which the notes call out.
+ * Gen III item IDs. The games differ only in code, not data: FireRed/LeafGreen have no clock, so rules marked
+ * `requiresClock` never fire there, and stop evolutions past #151 until the National Dex is obtained, which
+ * the notes call out.
  */
 internal object Gen3Evolutions {
     private const val FRIENDSHIP_THRESHOLD = 220
-    private const val NO_CLOCK_IN_FRLG = "Not possible in FireRed/LeafGreen, which have no clock"
     private const val FRLG_NATIONAL_DEX = "FireRed/LeafGreen: needs the National Dex"
     private val DAY = Circumstance("between 12:00 and 23:59", routine = true)
     private val NIGHT = Circumstance("between 0:00 and 11:59", routine = true)
@@ -28,6 +28,9 @@ internal object Gen3Evolutions {
 
     private fun friendship(target: Int, vararg conditions: EvolutionCondition, note: String? = null) =
         level(0, target, MinFriendship(FRIENDSHIP_THRESHOLD), *conditions, note = note)
+
+    private fun timedFriendship(target: Int, time: EvolutionCondition) =
+        friendship(target, time).copy(requiresClock = true)
 
     private fun beauty(value: Int, target: Int) = level(0, target, Circumstance("with Beauty $value or more"))
 
@@ -113,7 +116,7 @@ internal object Gen3Evolutions {
         120 to listOf(item(97, 121)), // Staryu
         123 to listOf(trade(212, HoldsItem(199), note = FRLG_NATIONAL_DEX)), // Scyther
         129 to listOf(level(20, 130)), // Magikarp
-        133 to listOf(item(96, 135), item(97, 134), item(95, 136), friendship(196, DAY, note = NO_CLOCK_IN_FRLG), friendship(197, NIGHT, note = NO_CLOCK_IN_FRLG)), // Eevee
+        133 to listOf(item(96, 135), item(97, 134), item(95, 136), timedFriendship(196, DAY), timedFriendship(197, NIGHT)), // Eevee
         137 to listOf(trade(233, HoldsItem(218), note = FRLG_NATIONAL_DEX)), // Porygon
         138 to listOf(level(40, 139)), // Omanyte
         140 to listOf(level(40, 141)), // Kabuto

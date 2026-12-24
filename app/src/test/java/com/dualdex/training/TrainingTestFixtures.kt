@@ -39,16 +39,32 @@ internal fun playerMon(
 internal fun readyReport(mon: ParsedPokemon, pack: GameDataPack): EvTrainingReport =
     (EvTrainingPlanner.analyze(mon, pack) as EvTrainingResult.Ready).report
 
+internal const val EMERALD = 1
+internal const val FIRERED = 2
+internal const val LEAFGREEN = 3
+internal const val RUBY = 4
+internal const val SAPPHIRE = 5
+internal const val HNS = 8
+
 internal val gen3Item: (Int) -> String = { ItemDatabase.get(it, isExpansion = false).name }
 internal val expansionItem: (Int) -> String = { ItemDatabase.get(it, isExpansion = true).name }
 
-/** [delegate] with one species replaced, for base stats that no bundled species has. */
+/** [delegate] as if its base stats were verified, to exercise projections under its rules. */
+internal class VerifiedStatsPack(
+    private val delegate: GameDataPack,
+    override val generation: Int = delegate.generation
+) : GameDataPack by delegate {
+    override fun hasVerifiedBaseStats(romSpeciesId: Int) = true
+}
+
+/** [delegate] with one species replaced by verified base stats that no bundled species has. */
 internal class SingleSpeciesPack(
     private val delegate: GameDataPack,
     private val species: SpeciesInfo
 ) : GameDataPack by delegate {
     override fun getSpecies(id: Int): SpeciesInfo? = species.takeIf { it.id == id }
     override fun getSpeciesByRomSpeciesId(romSpeciesId: Int): SpeciesInfo? = getSpecies(romSpeciesId)
+    override fun hasVerifiedBaseStats(romSpeciesId: Int) = true
 }
 
 internal fun speciesOf(id: Int, name: String, hp: Int, atk: Int, def: Int, spa: Int, spd: Int, spe: Int) =

@@ -1,7 +1,9 @@
 package com.dualdex.training
 
+import com.dualdex.pokemon.GameDataPack
 import com.dualdex.pokemon.Gen3VanillaDataPack
 import com.dualdex.pokemon.ModernDataPack
+import com.dualdex.pokemon.ParsedPokemon
 import com.dualdex.pokemon.hns.HeartAndSoul205DataPack
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -22,7 +24,7 @@ class EvTrainingPlannerTest {
     fun publishedGarchompExampleMatchesEveryStat() {
         val mon = playerMon(445, 78, "Adamant", evs = listOf(74, 190, 91, 48, 84, 23), ivs = listOf(24, 12, 30, 16, 23, 5))
         val report = readyReport(mon, SingleSpeciesPack(ModernDataPack, garchomp))
-        assertEquals(listOf(289, 278, 193, 135, 171, 171), report.stats.map { it.current.value })
+        assertEquals(listOf(289, 278, 193, 135, 171, 171), report.stats.map { it.projection!!.current.value })
         assertEquals(510, report.totalEvsUsed)
         assertEquals(0, report.remainingTotalEvs)
     }
@@ -47,15 +49,15 @@ class EvTrainingPlannerTest {
     @Test
     fun shedinjaAlwaysHasOneHp() {
         // Vanilla Gen III stores Shedinja at internal row 303, H&S at 292.
-        for ((pack, species) in listOf(Gen3VanillaDataPack to 303, HeartAndSoul205DataPack to 292)) {
+        for ((pack, species) in listOf(VerifiedStatsPack(Gen3VanillaDataPack) to 303, HeartAndSoul205DataPack to 292)) {
             assertEquals("Shedinja", pack.getSpeciesByRomSpeciesId(species)?.name)
-            val hp = readyReport(playerMon(species, 100, evs = listOf(252, 0, 0, 0, 0, 0)), pack)[TrainingStat.HP]
+            val hp = readyReport(playerMon(species, 100, evs = listOf(252, 0, 0, 0, 0, 0)), pack)[TrainingStat.HP].projection!!
             assertEquals(1, hp.current.value)
             assertEquals(1, hp.atLevel50.value)
             assertEquals(252, hp.current.wastedEvs)
             assertNull(hp.current.evsToNextPoint)
         }
-        assertTrue(readyReport(playerMon(302, 100), Gen3VanillaDataPack)[TrainingStat.HP].current.value > 1)
+        assertTrue(readyReport(playerMon(302, 100), VerifiedStatsPack(Gen3VanillaDataPack))[TrainingStat.HP].projection!!.current.value > 1)
     }
 
     @Test
@@ -64,11 +66,11 @@ class EvTrainingPlannerTest {
         val minted = timid.copy(hiddenNature = natureId("Modest"), natureModified = true)
         val plain = readyReport(timid, HeartAndSoul205DataPack)
         val mint = readyReport(minted, HeartAndSoul205DataPack)
-        assertEquals(11, plain[TrainingStat.SPEED].inputs.natureNum)
-        assertEquals(9, plain[TrainingStat.ATTACK].inputs.natureNum)
-        assertEquals(10, plain[TrainingStat.HP].inputs.natureNum)
-        assertEquals(10, mint[TrainingStat.SPEED].inputs.natureNum)
-        assertEquals(11, mint[TrainingStat.SP_ATTACK].inputs.natureNum)
+        assertEquals(11, plain[TrainingStat.SPEED].projection!!.inputs.natureNum)
+        assertEquals(9, plain[TrainingStat.ATTACK].projection!!.inputs.natureNum)
+        assertEquals(10, plain[TrainingStat.HP].projection!!.inputs.natureNum)
+        assertEquals(10, mint[TrainingStat.SPEED].projection!!.inputs.natureNum)
+        assertEquals(11, mint[TrainingStat.SP_ATTACK].projection!!.inputs.natureNum)
     }
 
     // ---- Wasted EVs and next point ---------------------------------------------------------
@@ -137,19 +139,20 @@ class EvTrainingPlannerTest {
         val attack = plan[TrainingStat.ATTACK]
         assertEquals(152, attack.evsNeeded)
         assertEquals(0, attack.berries)
-        assertEquals(38, attack.gainAtCurrentLevel)
-        assertEquals(38, attack.gainAtLevel100)
-        assertEquals(19, attack.gainAtLevel50)
+        assertEquals(38, attack.gain?.atCurrentLevel)
+        assertEquals(38, attack.gain?.atLevel100)
+        assertEquals(19, attack.gain?.atLevel50)
 
         val hp = plan[TrainingStat.HP] // 30 -> 20 -> 10 -> 0, then 4 to earn back.
-        assertEquals(26, hp.evsToReduce)
         assertEquals(3, hp.berries)
+        assertEquals("the berries remove all 30, not 26", 30, hp.berryReduction)
+        assertEquals(0, hp.postBerryEv)
         assertEquals(4, hp.evsNeeded)
-        assertEquals(-6, hp.gainAtLevel100)
+        assertEquals(-6, hp.gain?.atLevel100)
 
         assertEquals(0, plan[TrainingStat.SPEED].evsNeeded)
         assertEquals(156, plan.totalEvsNeeded)
-        assertEquals(26, plan.totalEvsToReduce)
+        assertEquals(30, plan.totalBerryReduction)
     }
 
     @Test
@@ -160,8 +163,8 @@ class EvTrainingPlannerTest {
         assertEquals(90, BerryRuleset.GEN_4_DROP_TO_100.afterOne(100))
         assertEquals(0, BerryRuleset.MINUS_TEN.afterOne(3))
 
-        fun attackPlan(berries: BerryRuleset, target: Int): StatSpreadDelta {
-            val report = readyReport(playerMon(445, 100, evs = listOf(0, 252, 0, 0, 0, 0)), SingleSpeciesPack(ModernDataPack, garchomp))
+        fun attackPlan(berries: BerryRuleset, target: Int, current: Int = 252): StatSpreadDelta {
+            val report = readyReport(playerMon(445, 100, evs = listOf(0, current, 0, 0, 0, 0)), SingleSpeciesPack(ModernDataPack, garchomp))
             return EvTrainingPlanner.planSpread(
                 report.copy(rules = report.rules.copy(berries = berries)), EvSpread(attack = target)
             )[TrainingStat.ATTACK]
@@ -172,6 +175,12 @@ class EvTrainingPlannerTest {
         assertEquals(13 to 6, modern.berries to modern.evsNeeded)
         val gen4 = attackPlan(BerryRuleset.GEN_4_DROP_TO_100, 128) // One berry lands on 100.
         assertEquals(1 to 28, gen4.berries to gen4.evsNeeded)
+        assertEquals(152 to 100, gen4.berryReduction to gen4.postBerryEv)
+        val twoSteps = attackPlan(BerryRuleset.GEN_4_DROP_TO_100, 96, current = 150) // 150 -> 100 -> 90.
+        assertEquals(2 to 6, twoSteps.berries to twoSteps.evsNeeded)
+        assertEquals(60 to 90, twoSteps.berryReduction to twoSteps.postBerryEv)
+        val none = attackPlan(BerryRuleset.MINUS_TEN, 252)
+        assertEquals(listOf(0, 0, 252, 0), listOf(none.berries, none.berryReduction, none.postBerryEv, none.evsNeeded))
     }
 
     // ---- Yields ----------------------------------------------------------------------------
@@ -245,17 +254,60 @@ class EvTrainingPlannerTest {
         assertTrue(EvTrainingPlanner.analyze(good, noStats) is EvTrainingResult.Unavailable)
     }
 
+    private fun isReady(mon: ParsedPokemon, pack: GameDataPack) = EvTrainingPlanner.analyze(mon, pack) is EvTrainingResult.Ready
+
+    @Test
+    fun evsOverTheGamesLimitsAreRefused() {
+        fun speedEv(ev: Int) = playerMon(26, evs = listOf(0, 0, 0, 0, 0, ev))
+        assertTrue(isReady(speedEv(252), HeartAndSoul205DataPack))
+        assertFalse(isReady(speedEv(253), HeartAndSoul205DataPack))
+        assertTrue(isReady(speedEv(253), Gen3VanillaDataPack))
+        assertTrue(isReady(speedEv(255), Gen3VanillaDataPack))
+        assertFalse(isReady(speedEv(256), Gen3VanillaDataPack))
+        for (pack in listOf(Gen3VanillaDataPack, HeartAndSoul205DataPack)) {
+            val full = playerMon(26, evs = listOf(252, 252, 6, 0, 0, 0))
+            assertEquals(0, readyReport(full, pack).remainingTotalEvs)
+            assertFalse(isReady(full.copy(speedEv = 1), pack))
+        }
+    }
+
+    @Test
+    fun invalidStatNaturesAreRefusedRatherThanWrapped() {
+        for (pack in listOf(Gen3VanillaDataPack, HeartAndSoul205DataPack)) {
+            for (nature in listOf(0, 24)) assertTrue(isReady(playerMon(26).copy(hiddenNature = nature), pack))
+            for (nature in listOf(-1, 25)) assertFalse("$nature", isReady(playerMon(26).copy(hiddenNature = nature), pack))
+        }
+    }
+
+    /** The bundled Gen III pack lists later-generation base stats: Raichu 110 Speed instead of 100. */
+    @Test
+    fun unverifiedBaseStatsAreNeverProjected() {
+        val raichu = playerMon(26, 50, evs = listOf(5, 0, 0, 100, 0, 0))
+        val report = readyReport(raichu, Gen3VanillaDataPack)
+        assertFalse(report.hasProjections)
+        assertTrue(report.stats.all { it.projection == null })
+        assertNull(report.matchesLiveStats)
+        // What does not need base stats still works.
+        assertEquals(105 to 405, report.totalEvsUsed to report.remainingTotalEvs)
+        assertEquals(1, report[TrainingStat.HP].uncountedEvs)
+        val hp = EvTrainingPlanner.planSpread(report, EvSpread(hp = 4))[TrainingStat.HP]
+        assertEquals(listOf(1, 5, 4), listOf(hp.berries, hp.berryReduction, hp.evsNeeded))
+        assertNull(hp.gain)
+
+        assertTrue(readyReport(raichu, HeartAndSoul205DataPack).hasProjections)
+    }
+
     @Test
     fun liveStatMismatchIsReported() {
-        val pack = Gen3VanillaDataPack
+        val pack = VerifiedStatsPack(Gen3VanillaDataPack)
         val mon = playerMon(25, 50)
-        val stats = readyReport(mon, pack).stats.associate { it.stat to it.current.value }
+        val stats = readyReport(mon, pack).stats.associate { it.stat to it.projection!!.current.value }
         val live = mon.copy(
             maxHp = stats.getValue(TrainingStat.HP), attack = stats.getValue(TrainingStat.ATTACK),
             defense = stats.getValue(TrainingStat.DEFENSE), spAttack = stats.getValue(TrainingStat.SP_ATTACK),
             spDefense = stats.getValue(TrainingStat.SP_DEFENSE), speed = stats.getValue(TrainingStat.SPEED)
         )
-        assertTrue(readyReport(live, pack).matchesLiveStats)
-        assertFalse(readyReport(live.copy(speedEv = 252), pack).matchesLiveStats)
+        assertEquals(true, readyReport(live, pack).matchesLiveStats)
+        assertEquals(false, readyReport(live.copy(speedEv = 252), pack).matchesLiveStats)
     }
 }

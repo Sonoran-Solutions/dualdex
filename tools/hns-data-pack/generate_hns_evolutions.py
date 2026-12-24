@@ -20,6 +20,15 @@ TIMES = {
     ("IF_TIME", "TIME_NIGHT"): "at night",
     ("IF_NOT_TIME", "TIME_NIGHT"): "at any time except night",
 }
+# EVO_SPIN's parameter is an enum EvoSpinDirections (include/constants/pokemon.h). The durations are the ones
+# CanTriggerSpinEvolution (src/field_player_avatar.c) compares against; it matches the parameter exactly.
+SPINS = {
+    "SPIN_CW_SHORT": "by spinning clockwise for less than 5 seconds",
+    "SPIN_CW_LONG": "by spinning clockwise for at least 5 but under 10 seconds",
+    "SPIN_CCW_SHORT": "by spinning counterclockwise for less than 5 seconds",
+    "SPIN_CCW_LONG": "by spinning counterclockwise for at least 5 but under 10 seconds",
+    "SPIN_EITHER": "by spinning in either direction for 10 seconds or more",
+}
 WEATHERS = {"WEATHER_RAIN": "in rain", "WEATHER_FOG": "in fog"}
 
 
@@ -189,8 +198,8 @@ class Renderer:
                 "EVO_SPLIT_FROM_EVO": f"when {self.names[species_id]} evolves with an empty party slot",
                 "EVO_BATTLE_END": "at the end of a battle",
                 "EVO_SCRIPT_TRIGGER": "through an in-game event",
-                "EVO_SPIN": "by spinning in the overworld",
-            }.get(method) or fail(f"unhandled evolution method {method}")
+            }.get(method) or (self.lookup(SPINS, param) if method == "EVO_SPIN"
+                              else fail(f"unhandled evolution method {method}"))
             conditions.insert(0, f"at({kstr(text)})")
         if conditions:
             fields.append(f"conditions = listOf({', '.join(conditions)})")
@@ -294,20 +303,21 @@ def render(names, table):
     return "\n".join(lines + ["}", ""])
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--upstream-dir", required=True)
     parser.add_argument("--cpp-bin", required=True)
     parser.add_argument("--check", action="store_true")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     data_pack.verify_git_commit(args.upstream_dir)
     names, table = build(args.upstream_dir, args.cpp_bin)
-    output = render(names, table)
+    # Raw bytes, because text mode would hide line-ending changes.
+    output = render(names, table).encode("utf-8")
     if args.check:
-        if not OUTPUT.exists() or OUTPUT.read_text() != output:
+        if not OUTPUT.exists() or OUTPUT.read_bytes() != output:
             fail(f"generated evolution table is stale: {OUTPUT}")
     else:
-        OUTPUT.write_text(output)
+        OUTPUT.write_bytes(output)
     print(f"evolution table: {len(table)} species, {sum(map(len, table.values()))} rules")
 
 

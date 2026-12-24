@@ -21,6 +21,18 @@ The nature used is `hiddenNature`, which is what H&S computes stats from after a
 be removed without lowering the stat at that level, found by evaluating the formula, so level and nature rounding are
 included. Arguments outside level 1..100, IV 0..31, EV 0..255 or base 1..255 are rejected, never clamped.
 
+A record is refused, with no plan at all, when a stat's EVs are over the game's per-stat cap, the EV total is over 510,
+or the nature ID is outside 0..24.
+
+### Unverified base stats
+
+Projected stats need `GameDataPack.hasVerifiedBaseStats`. The bundled Gen III pack, used for FireRed and Emerald (and for
+LeafGreen, Ruby and Sapphire until their tables are read from the ROM), carries later-generation base stats: its Raichu has
+110 base Speed, not 100. For a species without verified base stats the sheet therefore hides projected stats, "next
+point", stat changes of a target spread, and EVs needed to outspeed a tier, and says why. It still shows the EV
+budget and caps, EVs past a multiple of 4, berry and battle counts, evolutions, and the observed Speed stat against the
+reference tiers at the current level. Tier examples only list species with verified base stats.
+
 If the game's own current stats differ from the formula, the sheet says so. Gen III applies new EVs only when stats are
 recalculated (level-up or PC withdrawal). H&S features such as hyper training or the base-stat equalizer also cause it.
 
@@ -39,13 +51,14 @@ packs" follow the pack's declared generation, not the hack's verified source.
   Power item never combine.
 - **EV-reducing berries:** each lowers a stat by 10. Gen IV alone also drops anything still above 100 straight to 100.
   The rule therefore splits at Gen IV, not between Gen V and Gen VI. In Gen III only Emerald's berries lower EVs.
+  The sheet shows what the berries really remove (30 → 0) apart from the EVs to earn back (+4).
 
 ## Effective Speed
 
 Each step floors, in this order: stage, ability, held item, Tailwind, paralysis. Gen III doubles Speed for Swift Swim and
 Chlorophyll before the stage ratio, which can change the result by one point. This order is the one used by the pinned
 H&S source and pret/pokeemerald. DS and later official games chain 4096-based modifiers and can differ by one point.
-Badge boosts are not included. "EVs to outspeed" requires being strictly faster; a tie does not count.
+Active Unburden ignores the held item, because it starts only once that item is gone. Badge boosts are not included. "EVs to outspeed" requires being strictly faster; a tie does not count.
 
 ## Evolution data
 
@@ -64,6 +77,7 @@ R.O.W.E., Unbound and all other hacks show "No evolution data"; retail evolution
 | `READY_NOW` | Every condition DualDex can check is met, including item evolutions (the item is named; the Bag is not checked) |
 | `APPROACHING` | At most 3 levels and at most 30 friendship short |
 | `FUTURE` | Further away, a trade, or a condition that is unmet or cannot be read (location, weather, Beauty) |
+| `UNAVAILABLE_IN_GAME` | The running game can never trigger it: Espeon and Umbreon in FireRed/LeafGreen, which have no clock |
 | `FINAL_OR_UNKNOWN` | Does not evolve, cannot evolve as this individual, or no data |
 
 Time of day is shown as a reminder and does not hold back `READY_NOW`. The friendship threshold is 220 in both tables.

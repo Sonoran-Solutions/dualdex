@@ -18,9 +18,9 @@ import com.dualdex.training.TrainingSheetModel
 internal object TrainingSpeedDialog {
 
     /** Shows a snapshot of [mon]; it does not follow later polling updates. */
-    fun open(owner: View, mon: ParsedPokemon, pack: GameDataPack, itemName: (Int) -> String) {
+    fun open(owner: View, mon: ParsedPokemon, pack: GameDataPack, gameId: Int, itemName: (Int) -> String) {
         val context = owner.context
-        val model = TrainingSheetModel(mon, pack, itemName)
+        val model = TrainingSheetModel(mon, pack, gameId, itemName)
         val name = mon.nickname.ifBlank { pack.resolveSpeciesByRomSpeciesId(mon.species).name }
         val content = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL

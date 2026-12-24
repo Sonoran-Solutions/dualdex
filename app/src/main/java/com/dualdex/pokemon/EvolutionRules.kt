@@ -47,6 +47,8 @@ data class EvolutionRule(
     val conditions: List<EvolutionCondition> = emptyList(),
     /** True when the build lets this species evolve while holding an Everstone. */
     val ignoresEverstone: Boolean = false,
+    /** True when the rule reads the time of day, so it never fires in a game without a clock. */
+    val requiresClock: Boolean = false,
     /** Extra caveat, e.g. a restriction that applies to only some games sharing the pack. */
     val note: String? = null
 )

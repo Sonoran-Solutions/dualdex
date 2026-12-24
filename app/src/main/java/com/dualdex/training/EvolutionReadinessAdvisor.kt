@@ -8,7 +8,12 @@ import com.dualdex.pokemon.ParsedPokemon
 import com.dualdex.pokemon.resolveMove
 
 /** Ordered from most to least urgent. */
-enum class EvolutionReadiness { READY_NOW, APPROACHING, FUTURE, FINAL_OR_UNKNOWN }
+enum class EvolutionReadiness {
+    READY_NOW, APPROACHING, FUTURE,
+    /** The pack's table lists it, but the running game can never trigger it. */
+    UNAVAILABLE_IN_GAME,
+    FINAL_OR_UNKNOWN
+}
 
 data class EvolutionOption(
     val targetName: String,
@@ -32,6 +37,8 @@ object EvolutionReadinessAdvisor {
     const val APPROACHING_LEVELS = 3
     const val APPROACHING_FRIENDSHIP = 30
 
+    /** Native game IDs of FireRed and LeafGreen, whose code disables evolutions by time of day. */
+    private val GAMES_WITHOUT_CLOCK = setOf(2, 3)
     private const val EVERSTONE = "Everstone"
     private val AMPED_NATURES = setOf(0, 2, 3, 4, 6, 8, 9, 11, 13, 14, 19, 22, 24)
 
@@ -41,10 +48,11 @@ object EvolutionReadinessAdvisor {
     )
 
     /**
+     * @param gameId native ID of the running game; games sharing a pack can differ in what they allow.
      * @param itemName resolves an item ID of the running game to its display name.
      * @return null for an empty slot, an invalid record or an Egg.
      */
-    fun advise(mon: ParsedPokemon, pack: GameDataPack, itemName: (Int) -> String): EvolutionAdvice? {
+    fun advise(mon: ParsedPokemon, pack: GameDataPack, gameId: Int, itemName: (Int) -> String): EvolutionAdvice? {
         if (!mon.isValid || mon.isEmpty || mon.isEgg) return null
         val rules = pack.getEvolutions(mon.species)
             ?: return finalOrUnknown("No evolution data for this species in this game")
@@ -53,7 +61,7 @@ object EvolutionReadinessAdvisor {
         val holdsEverstone = mon.heldItemKnown && mon.heldItem > 0 &&
             itemName(mon.heldItem).equals(EVERSTONE, ignoreCase = true)
         val candidates = rules
-            .mapNotNull { evaluate(it, mon, pack, itemName, holdsEverstone) }
+            .mapNotNull { evaluate(it, mon, pack, gameId, itemName, holdsEverstone) }
             .distinctBy { it.option.summary }
             .sortedBy { it.option.readiness }
         if (candidates.isEmpty()) return finalOrUnknown("This individual cannot evolve (wrong gender, nature or personality)")
@@ -95,10 +103,15 @@ object EvolutionReadinessAdvisor {
         rule: EvolutionRule,
         mon: ParsedPokemon,
         pack: GameDataPack,
+        gameId: Int,
         itemName: (Int) -> String,
         holdsEverstone: Boolean
     ): Candidate? {
         val target = pack.getSpeciesByRomSpeciesId(rule.targetSpeciesId)?.name ?: "Unknown Species #${rule.targetSpeciesId}"
+        if (rule.requiresClock && gameId in GAMES_WITHOUT_CLOCK) {
+            val reason = "$target is not possible in FireRed/LeafGreen, which have no clock"
+            return Candidate(EvolutionOption(target, rule.method, EvolutionReadiness.UNAVAILABLE_IN_GAME, reason, false), null)
+        }
         val details = mutableListOf<String>()
         var unmet = rule.method == EvolutionMethod.TRADE || rule.method == EvolutionMethod.OTHER
         var friendshipThreshold: Int? = null

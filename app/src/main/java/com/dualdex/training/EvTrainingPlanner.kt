@@ -172,14 +172,22 @@ data class EvLevelProjection(
     val evsToNextPoint: Int?
 )
 
-data class StatTraining(
+/** Everything about one stat that depends on its base stat. */
+data class StatProjection(
     val inputs: StatInputs,
-    val ev: Int,
     val current: EvLevelProjection,
     val atLevel50: EvLevelProjection,
     val atLevel100: EvLevelProjection
+)
+
+data class StatTraining(
+    val stat: TrainingStat,
+    val ev: Int,
+    /** Null when the active pack has no verified base stats for the species. */
+    val projection: StatProjection?
 ) {
-    val stat: TrainingStat get() = inputs.stat
+    /** EVs past the last multiple of 4. They never count, at any level and whatever the base stat. */
+    val uncountedEvs: Int get() = ev % 4
 }
 
 data class EvTrainingReport(
@@ -188,12 +196,13 @@ data class EvTrainingReport(
     val stats: List<StatTraining>,
     /**
      * False when the game's own current stats differ from the formula. Gen III only recalculates
-     * stats on level-up or PC withdrawal, so freshly earned EVs cause this too.
+     * stats on level-up or PC withdrawal, so freshly earned EVs cause this too. Null without projections.
      */
-    val matchesLiveStats: Boolean
+    val matchesLiveStats: Boolean?
 ) {
     val totalEvsUsed: Int = stats.sumOf { it.ev }
-    val remainingTotalEvs: Int = (EvCapRuleset.TOTAL_MAX - totalEvsUsed).coerceAtLeast(0)
+    val remainingTotalEvs: Int = EvCapRuleset.TOTAL_MAX - totalEvsUsed
+    val hasProjections: Boolean get() = stats.all { it.projection != null }
 
     operator fun get(stat: TrainingStat): StatTraining = stats.first { it.stat == stat }
 }
@@ -203,24 +212,30 @@ sealed class EvTrainingResult {
     data class Unavailable(val reason: String) : EvTrainingResult()
 }
 
+/** Change in the stat's value once the target is reached. */
+data class StatGain(val atCurrentLevel: Int, val atLevel50: Int, val atLevel100: Int)
+
 data class StatSpreadDelta(
     val stat: TrainingStat,
     val currentEv: Int,
     val targetEv: Int,
-    /** Surplus EVs over the target. */
-    val evsToReduce: Int,
     /** Fewest [TrainingStat.reducingBerry] that bring the stat to or below the target. */
     val berries: Int,
-    /** EVs still to earn, including any a berry overshoots by. */
-    val evsNeeded: Int,
-    val gainAtCurrentLevel: Int,
-    val gainAtLevel50: Int,
-    val gainAtLevel100: Int
-)
+    /** EVs left after eating [berries]; below [targetEv] when the last berry overshoots. */
+    val postBerryEv: Int,
+    /** Null when the active pack has no verified base stats for the species. */
+    val gain: StatGain?
+) {
+    /** EVs the berries really remove, including any overshoot. */
+    val berryReduction: Int get() = currentEv - postBerryEv
+
+    /** EVs to earn after the berries, including any overshoot to win back. */
+    val evsNeeded: Int get() = targetEv - postBerryEv
+}
 
 data class SpreadPlan(val target: EvSpread, val deltas: List<StatSpreadDelta>) {
     val totalEvsNeeded: Int get() = deltas.sumOf { it.evsNeeded }
-    val totalEvsToReduce: Int get() = deltas.sumOf { it.evsToReduce }
+    val totalBerryReduction: Int get() = deltas.sumOf { it.berryReduction }
 
     operator fun get(stat: TrainingStat): StatSpreadDelta = deltas.first { it.stat == stat }
 }
@@ -260,33 +275,44 @@ object EvTrainingPlanner {
         return EvLevelProjection(level, value, ev - leastEv, nextEv?.minus(ev))
     }
 
-    /** Reads [mon] (always the player's own Pokémon) against the active [pack]'s base stats. */
+    /**
+     * Reads [mon] (always the player's own Pokémon). Values that depend on base stats are only projected when
+     * the active [pack] has verified ones; a record the game itself could not hold is refused.
+     */
     fun analyze(mon: ParsedPokemon, pack: GameDataPack): EvTrainingResult {
         if (!mon.isValid || mon.isEmpty) return EvTrainingResult.Unavailable("No Pokémon in this slot")
         if (mon.isEgg) return EvTrainingResult.Unavailable("Eggs cannot be trained")
         if (!mon.ivsEvsKnown) return EvTrainingResult.Unavailable("IVs and EVs cannot be read in this game")
         val species = pack.getSpeciesByRomSpeciesId(mon.species)
             ?: return EvTrainingResult.Unavailable("This species is not in the active game data")
+        val rules = TrainingRules.forPack(pack)
+        val verified = pack.hasVerifiedBaseStats(mon.species)
         if (mon.level !in 1..100 || TrainingStat.entries.any {
-                it.base(species) !in 1..255 || it.iv(mon) !in 0..31 || it.ev(mon) !in 0..255
+                it.iv(mon) !in 0..31 || (verified && it.base(species) !in 1..255)
             }
         ) return EvTrainingResult.Unavailable("Stats for this Pokémon are out of range")
+        if (TrainingStat.entries.any { it.ev(mon) !in 0..rules.evCap.perStatMax } ||
+            TrainingStat.entries.sumOf { it.ev(mon) } > EvCapRuleset.TOTAL_MAX
+        ) return EvTrainingResult.Unavailable("EVs for this Pokémon are over this game's limits")
 
         // Mints change the nature the game computes stats with, not the displayed one.
-        val nature = NatureTable.get(mon.hiddenNature)
+        val nature = NatureTable.getOrNull(mon.hiddenNature)
+            ?: return EvTrainingResult.Unavailable("The nature of this Pokémon is not valid")
         // IDs differ between packs, and every pack takes this name from its own species table.
         val isShedinja = species.name.equals("Shedinja", ignoreCase = true)
         val stats = TrainingStat.entries.map { stat ->
-            val inputs = StatInputs(stat, stat.base(species), stat.iv(mon), natureNum(nature, stat.natureStat), isShedinja)
             val ev = stat.ev(mon)
-            StatTraining(inputs, ev, project(inputs, ev, mon.level), project(inputs, ev, 50), project(inputs, ev, 100))
+            StatTraining(stat, ev, if (!verified) null else {
+                val inputs = StatInputs(stat, stat.base(species), stat.iv(mon), natureNum(nature, stat.natureStat), isShedinja)
+                StatProjection(inputs, project(inputs, ev, mon.level), project(inputs, ev, 50), project(inputs, ev, 100))
+            })
         }
         return EvTrainingResult.Ready(
             EvTrainingReport(
                 level = mon.level,
-                rules = TrainingRules.forPack(pack),
+                rules = rules,
                 stats = stats,
-                matchesLiveStats = stats.all { it.current.value == it.stat.live(mon) }
+                matchesLiveStats = if (!verified) null else stats.all { it.projection?.current?.value == it.stat.live(mon) }
             )
         )
     }
@@ -301,17 +327,14 @@ object EvTrainingPlanner {
                 ev = report.rules.berries.afterOne(ev)
                 berries++
             }
-            fun gain(level: Int) = training.inputs.at(goal, level) - training.inputs.at(training.ev, level)
+            fun StatInputs.gain(level: Int) = at(goal, level) - at(training.ev, level)
             StatSpreadDelta(
                 stat = training.stat,
                 currentEv = training.ev,
                 targetEv = goal,
-                evsToReduce = (training.ev - goal).coerceAtLeast(0),
                 berries = berries,
-                evsNeeded = goal - ev,
-                gainAtCurrentLevel = gain(report.level),
-                gainAtLevel50 = gain(50),
-                gainAtLevel100 = gain(100)
+                postBerryEv = ev,
+                gain = training.projection?.inputs?.run { StatGain(gain(report.level), gain(50), gain(100)) }
             )
         }
     )

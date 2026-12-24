@@ -23,6 +23,7 @@ import com.dualdex.training.EvolutionReadiness.APPROACHING
 import com.dualdex.training.EvolutionReadiness.FINAL_OR_UNKNOWN
 import com.dualdex.training.EvolutionReadiness.FUTURE
 import com.dualdex.training.EvolutionReadiness.READY_NOW
+import com.dualdex.training.EvolutionReadiness.UNAVAILABLE_IN_GAME
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -34,8 +35,8 @@ class EvolutionReadinessAdvisorTest {
     private val hns = HeartAndSoul205DataPack
     private val vanilla = Gen3VanillaDataPack
 
-    private fun vanillaAdvice(mon: ParsedPokemon) = EvolutionReadinessAdvisor.advise(mon, vanilla, gen3Item)!!
-    private fun hnsAdvice(mon: ParsedPokemon) = EvolutionReadinessAdvisor.advise(mon, hns, expansionItem)!!
+    private fun vanillaAdvice(mon: ParsedPokemon, gameId: Int = EMERALD) = EvolutionReadinessAdvisor.advise(mon, vanilla, gameId, gen3Item)!!
+    private fun hnsAdvice(mon: ParsedPokemon) = EvolutionReadinessAdvisor.advise(mon, hns, HNS, expansionItem)!!
     private fun EvolutionAdvice.option(target: String) = options.first { it.targetName == target }
 
     private fun item(symbol: String) = Hns205ItemCatalogue.getBySymbol(symbol)!!.itemId
@@ -105,7 +106,41 @@ class EvolutionReadinessAdvisorTest {
         assertTrue(advice.option("Flareon").summary.contains("Fire Stone"))
         assertEquals(APPROACHING, advice.option("Espeon").readiness)
         assertTrue(advice.option("Umbreon").summary.startsWith("Friendship 205/220 — 15 more for Umbreon"))
-        assertTrue(advice.option("Umbreon").summary.contains("no clock"))
+    }
+
+    @Test
+    fun timedEvolutionsAreUnavailableWithoutAClock() {
+        val eevee = playerMon(133, 20, friendship = 255)
+        for (gameId in listOf(FIRERED, LEAFGREEN)) {
+            val advice = vanillaAdvice(eevee, gameId)
+            for (target in listOf("Espeon", "Umbreon")) {
+                assertEquals(UNAVAILABLE_IN_GAME, advice.option(target).readiness)
+                assertTrue(advice.option(target).summary.contains("no clock"))
+            }
+            assertEquals("Can evolve into Jolteon/Vaporeon/Flareon", advice.headline)
+            assertEquals("untimed friendship still works", READY_NOW, vanillaAdvice(playerMon(42, friendship = 220), gameId).readiness)
+        }
+        for (gameId in listOf(EMERALD, RUBY, SAPPHIRE)) for (target in listOf("Espeon", "Umbreon")) {
+            assertEquals(READY_NOW, vanillaAdvice(eevee, gameId).option(target).readiness)
+            assertEquals(FUTURE, vanillaAdvice(eevee.copy(friendship = 100), gameId).option(target).readiness)
+        }
+        val timed = RuntimeRomTableReader.GEN3_INTERNAL_TO_NATIONAL_DEX.keys.flatMap(Gen3Evolutions::get).filter { it.requiresClock }
+        assertEquals(listOf(196, 197), timed.map { it.targetSpeciesId })
+    }
+
+    @Test
+    fun milcerysSpinEvolutionsKeepTheirRequirement() {
+        val options = hnsAdvice(playerMon(868, 20)).options
+        assertEquals("no path is merged away", hns.getEvolutions(868)!!.size, options.size)
+        val spins = options.map { it.summary }.filter { it.contains("spinning") }
+        assertEquals(63, spins.size) // 7 sweets, 9 forms each.
+        for ((spin, count) in listOf(
+            "by spinning clockwise for less than 5 seconds" to 14,
+            "by spinning clockwise for at least 5 but under 10 seconds" to 14,
+            "by spinning counterclockwise for less than 5 seconds" to 14,
+            "by spinning counterclockwise for at least 5 but under 10 seconds" to 14,
+            "by spinning in either direction for 10 seconds or more" to 7
+        )) assertEquals(spin, count, spins.count { it.contains(spin) })
     }
 
     @Test
@@ -115,7 +150,7 @@ class EvolutionReadinessAdvisorTest {
             override fun getEvolutions(romSpeciesId: Int) =
                 vanilla.getEvolutions(romSpeciesId)?.filter { it.method == EvolutionMethod.LEVEL_UP }
         }
-        val advice = EvolutionReadinessAdvisor.advise(playerMon(133, 20, friendship = 205), friendshipOnly, gen3Item)!!
+        val advice = EvolutionReadinessAdvisor.advise(playerMon(133, 20, friendship = 205), friendshipOnly, EMERALD, gen3Item)!!
         assertEquals("Friendship 205/220 — 15 more for Espeon/Umbreon", advice.headline)
     }
 
@@ -186,7 +221,7 @@ class EvolutionReadinessAdvisorTest {
     @Test
     fun eggsEmptyAndInvalidSlotsAreSkipped() {
         for (mon in listOf(playerMon(393, isEgg = true), playerMon(393, isEmpty = true), playerMon(393, isValid = false))) {
-            assertNull(EvolutionReadinessAdvisor.advise(mon, vanilla, gen3Item))
+            assertNull(EvolutionReadinessAdvisor.advise(mon, vanilla, EMERALD, gen3Item))
         }
     }
 
@@ -197,7 +232,7 @@ class EvolutionReadinessAdvisorTest {
         assertEquals("Does not evolve", dragonite.headline)
         for (pack in listOf(ModernDataPack, RoweDataPack, UnboundDataPack)) {
             assertNull(pack.id, pack.getEvolutions(1))
-            val advice = EvolutionReadinessAdvisor.advise(playerMon(1, 50), pack, expansionItem)!!
+            val advice = EvolutionReadinessAdvisor.advise(playerMon(1, 50), pack, 0, expansionItem)!!
             assertEquals(FINAL_OR_UNKNOWN, advice.readiness)
             assertTrue(advice.headline.startsWith("No evolution data"))
         }

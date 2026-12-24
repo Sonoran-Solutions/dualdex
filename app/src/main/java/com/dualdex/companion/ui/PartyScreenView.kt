@@ -745,7 +745,7 @@ class PartyScreenView(
         if (render.party.isEmpty()) return
         val mon = render.party[render.selectedMemberIndex.coerceIn(render.party.indices)]
         val pack = render.visual.pack
-        TrainingSpeedDialog.open(this, mon, pack) { itemId -> trainingItemName(itemId, render.activeGameId, pack) }
+        TrainingSpeedDialog.open(this, mon, pack, render.activeGameId) { itemId -> trainingItemName(itemId, render.activeGameId, pack) }
     }
 
     private fun createDetail(

@@ -1,5 +1,6 @@
 package com.dualdex.training
 
+import com.dualdex.pokemon.GameDataPack
 import com.dualdex.pokemon.Gen3VanillaDataPack
 import com.dualdex.pokemon.ModernDataPack
 import com.dualdex.pokemon.hns.HeartAndSoul205DataPack
@@ -76,6 +77,24 @@ class SpeedTierComparatorTest {
     }
 
     @Test
+    fun activeUnburdenIgnoresTheLostItem() {
+        for (item in SpeedItem.entries) {
+            val holder = SpeedContext(item = item, ability = SpeedAbility.UNBURDEN, isDitto = true)
+            assertEquals("$item", 200, effective(100, holder.copy(abilityActive = true)))
+            assertEquals("$item", effective(100, holder.copy(ability = SpeedAbility.NONE)), effective(100, holder))
+        }
+    }
+
+    @Test
+    fun outspeedingNeedsVerifiedBaseStats() {
+        fun against(pack: GameDataPack) =
+            SpeedTierComparator.evsToOutspeedBase(readyReport(playerMon(26, 50), pack), 100, false, 50, SpeedRuleset.forPack(pack))
+        assertEquals(OutspeedResult.UnverifiedBaseStats, against(Gen3VanillaDataPack))
+        assertEquals(HeartAndSoul205DataPack.getSpecies(26)?.baseSpe, 110)
+        assertEquals(OutspeedResult.AlreadyFaster(130), against(HeartAndSoul205DataPack))
+    }
+
+    @Test
     fun modifiersStackWithAFloorAfterEachStep() {
         val all = SpeedContext(
             stage = -1, item = SpeedItem.CHOICE_SCARF, ability = SpeedAbility.SWIFT_SWIM,
@@ -113,6 +132,7 @@ class SpeedTierComparatorTest {
             }
         }
         assertTrue(SpeedTierComparator.benchmarks(HeartAndSoul205DataPack, 50).any { it.examples.isNotEmpty() })
+        assertTrue("unverified base Speeds are not examples", SpeedTierComparator.benchmarks(Gen3VanillaDataPack, 50).all { it.examples.isEmpty() })
     }
 
     @Test
@@ -148,7 +168,7 @@ class SpeedTierComparatorTest {
     @Test
     fun partyPokemonCompareAgainstATargetBaseSpeed() {
         // Vanilla Jolteon: base 130.
-        val report = readyReport(playerMon(135, 50, "Timid", evs = listOf(252, 0, 0, 252, 0, 0)), Gen3VanillaDataPack)
+        val report = readyReport(playerMon(135, 50, "Timid", evs = listOf(252, 0, 0, 252, 0, 0)), VerifiedStatsPack(Gen3VanillaDataPack))
         fun against(base: Int, max: Boolean, level: Int) =
             SpeedTierComparator.evsToOutspeedBase(report, base, max, level, SpeedRuleset.GEN_3)
         assertEquals(OutspeedResult.AlreadyFaster(165), against(130, false, 50))

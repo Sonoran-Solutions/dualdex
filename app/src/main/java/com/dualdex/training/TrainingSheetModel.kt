@@ -14,6 +14,7 @@ data class SheetSection(val title: String, val lines: List<SheetLine>)
 class TrainingSheetModel(
     private val mon: ParsedPokemon,
     private val pack: GameDataPack,
+    private val gameId: Int,
     private val itemName: (Int) -> String
 ) {
     private val training = EvTrainingPlanner.analyze(mon, pack)
@@ -31,18 +32,29 @@ class TrainingSheetModel(
         val lines = mutableListOf(
             SheetLine("${report.totalEvsUsed} / ${EvCapRuleset.TOTAL_MAX} used · ${report.remainingTotalEvs} remaining")
         )
-        report.stats.forEach { stat ->
-            val next = stat.current.evsToNextPoint?.let { "+$it for next point" } ?: "no further points"
-            val wasted = if (stat.current.wastedEvs > 0) " · ${stat.current.wastedEvs} wasted" else ""
-            lines += SheetLine("${stat.stat.label} ${stat.current.value}: ${stat.ev} EVs$wasted · $next")
+        if (!report.hasProjections) {
+            report.stats.forEach { stat ->
+                val wasted = if (stat.uncountedEvs > 0) " · ${stat.uncountedEvs} wasted" else ""
+                lines += SheetLine("${stat.stat.label}: ${stat.ev} / ${report.rules.evCap.perStatMax} EVs$wasted")
+            }
+            lines += SheetLine("Wasted counts EVs past a multiple of 4, which never add a point", SheetTone.MUTED)
+            lines += SheetLine("Projected stats are unavailable: $NO_BASE_STATS", SheetTone.WARNING)
+            return SheetSection("EV BUDGET", lines)
         }
-        val wasted50 = report.stats.sumOf { it.atLevel50.wastedEvs }
-        val wasted100 = report.stats.sumOf { it.atLevel100.wastedEvs }
+        val projections = report.stats.mapNotNull { it.projection }
+        projections.zip(report.stats) { projection, stat ->
+            val current = projection.current
+            val next = current.evsToNextPoint?.let { "+$it for next point" } ?: "no further points"
+            val wasted = if (current.wastedEvs > 0) " · ${current.wastedEvs} wasted" else ""
+            lines += SheetLine("${stat.stat.label} ${current.value}: ${stat.ev} EVs$wasted · $next")
+        }
+        val wasted50 = projections.sumOf { it.atLevel50.wastedEvs }
+        val wasted100 = projections.sumOf { it.atLevel100.wastedEvs }
         lines += SheetLine(
             "Wasted counts EVs adding nothing at Lv. ${report.level}. At Lv. 50: $wasted50 · at Lv. 100: $wasted100",
             SheetTone.MUTED
         )
-        if (!report.matchesLiveStats) lines += SheetLine(
+        if (report.matchesLiveStats == false) lines += SheetLine(
             "The game currently shows different stats. New EVs may not be applied until the next level-up, " +
                 "or this game changes its stats.",
             SheetTone.WARNING
@@ -51,7 +63,7 @@ class TrainingSheetModel(
     }
 
     private fun evolutionSection(): SheetSection {
-        val advice = EvolutionReadinessAdvisor.advise(mon, pack, itemName)
+        val advice = EvolutionReadinessAdvisor.advise(mon, pack, gameId, itemName)
             ?: return SheetSection("EVOLUTION", listOf(SheetLine("Not available for this slot", SheetTone.MUTED)))
         val lines = mutableListOf<SheetLine>()
         advice.everstoneWarning?.let { lines += SheetLine(it, SheetTone.WARNING) }
@@ -60,6 +72,7 @@ class TrainingSheetModel(
             lines += when (option.readiness) {
                 EvolutionReadiness.READY_NOW -> SheetLine("Ready: ${option.summary}", SheetTone.GOOD)
                 EvolutionReadiness.APPROACHING -> SheetLine("Soon: ${option.summary}")
+                EvolutionReadiness.UNAVAILABLE_IN_GAME -> SheetLine("Unavailable: ${option.summary}", SheetTone.MUTED)
                 else -> SheetLine("Later: ${option.summary}", SheetTone.MUTED)
             }
         }
@@ -88,10 +101,12 @@ class TrainingSheetModel(
             lines += SheetLine("Choice Scarf and Tailwind first appear in Gen IV; shown for reference", SheetTone.MUTED)
         }
         if (own.ability != SpeedAbility.NONE && own.ability != SpeedAbility.QUICK_FEET) {
-            lines += SheetLine("${own.ability.displayName} active: ${live(own.copy(abilityActive = true))}")
+            val trigger = if (own.ability == SpeedAbility.UNBURDEN) "active (item lost)" else "active"
+            lines += SheetLine("${own.ability.displayName} $trigger: ${live(own.copy(abilityActive = true))}")
         }
         val report = report ?: return SheetSection("SPEED", lines)
 
+        if (!report.hasProjections) return SheetSection("SPEED", lines + liveTiers(report.level))
         lines += nextTier(report, report.level, rules)
         if (report.level != 50) lines += nextTier(report, 50, rules)
         lines += SheetLine("Tiers at Lv. ${report.level}, both sides without items or boosts:", SheetTone.MUTED)
@@ -104,6 +119,19 @@ class TrainingSheetModel(
             )
         }
         return SheetSection("SPEED", lines)
+    }
+
+    /** Observed Speed against the reference tiers; without verified base stats no EV advice is possible. */
+    private fun liveTiers(level: Int): List<SheetLine> {
+        val lines = mutableListOf(SheetLine("EVs to outspeed are unavailable: $NO_BASE_STATS", SheetTone.WARNING))
+        if (mon.speed <= 0) return lines
+        lines += SheetLine("Current Speed stat against tiers at Lv. $level, without items or boosts:", SheetTone.MUTED)
+        SpeedTierComparator.benchmarks(pack, level).forEach { tier ->
+            val faster = mon.speed > tier.speed
+            val text = if (faster) "currently faster" else if (mon.speed == tier.speed) "currently tied" else "currently slower"
+            lines += SheetLine("${tier.label} · ${tier.speed}: $text", if (faster) SheetTone.GOOD else SheetTone.NORMAL)
+        }
+        return lines
     }
 
     private fun outspeed(report: EvTrainingReport, tier: SpeedBenchmark, level: Int, rules: SpeedRuleset) =
@@ -122,6 +150,7 @@ class TrainingSheetModel(
         is OutspeedResult.Achievable ->
             "+${result.evsNeeded} Speed EVs" + if (result.fitsBudget) "" else " (over budget; lower another stat first)"
         is OutspeedResult.UnreachableAtCurrentNatureIv -> "out of reach with this nature and IV"
+        OutspeedResult.UnverifiedBaseStats -> "unavailable: $NO_BASE_STATS"
     }
 
     /** What it takes to reach [preset], one line per stat that changes. */
@@ -134,14 +163,15 @@ class TrainingSheetModel(
         if (changes.isEmpty()) return lines + SheetLine("This Pokémon already has this spread", SheetTone.GOOD)
         for (delta in changes) {
             val steps = mutableListOf<String>()
-            if (delta.berries > 0) steps += "-${delta.evsToReduce} EVs with ${delta.berries}× ${delta.stat.reducingBerry}"
+            if (delta.berries > 0) steps += "-${delta.berryReduction} EVs (${delta.currentEv} → ${delta.postBerryEv}) " +
+                "with ${delta.berries}× ${delta.stat.reducingBerry}"
             if (delta.evsNeeded > 0) steps += "+${delta.evsNeeded} EVs, ${battles(delta, report.rules.bestItem)}"
-            lines += SheetLine(
-                "${delta.stat.label}: ${steps.joinToString(", then ")} · " +
-                    "stat ${signed(delta.gainAtCurrentLevel)} now, ${signed(delta.gainAtLevel50)} at Lv. 50, " +
-                    "${signed(delta.gainAtLevel100)} at Lv. 100"
-            )
+            val gain = delta.gain?.let {
+                " · stat ${signed(it.atCurrentLevel)} now, ${signed(it.atLevel50)} at Lv. 50, ${signed(it.atLevel100)} at Lv. 100"
+            }.orEmpty()
+            lines += SheetLine("${delta.stat.label}: ${steps.joinToString(", then ")}$gain")
         }
+        if (!report.hasProjections) lines += SheetLine("Stat changes are unavailable: $NO_BASE_STATS", SheetTone.WARNING)
         if (pack.generation == 3 && changes.any { it.berries > 0 }) {
             lines += SheetLine("In Gen III only Emerald's berries lower EVs", SheetTone.MUTED)
         }
@@ -159,5 +189,6 @@ class TrainingSheetModel(
 
     private companion object {
         const val PARALYSIS_BIT = 1L shl 6
+        const val NO_BASE_STATS = "base stats are not verified for this game"
     }
 }

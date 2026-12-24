@@ -294,7 +294,8 @@ object PokedexLogic {
     }
 
     /**
-     * Builds filtered Pokédex rows for [dexNumbers].
+     * Builds filtered Pokédex rows for [dexNumbers]. Numbers outside [pack]'s own National Dex
+     * ([GameDataPack.supportsNationalDex]) are skipped.
      *
      * When a live [snapshot] is active and [spoilerSafe] is enabled, unseen species are masked as
      * `"???"` and excluded from name-based search matches so spoilers cannot leak through search.
@@ -330,6 +331,7 @@ object PokedexLogic {
     ): List<PokedexEntry> {
         val result = ArrayList<PokedexEntry>()
         for (dexNum in dexNumbers) {
+            if (!pack.supportsNationalDex(dexNum)) continue
             val species = (
                 pack.getSpeciesByNationalDex(dexNum)
                     ?: if (pack.allowGlobalFallback) SpeciesDatabase.getRaw(dexNum) else null

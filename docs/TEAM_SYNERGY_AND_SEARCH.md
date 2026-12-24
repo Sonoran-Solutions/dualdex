@@ -63,7 +63,7 @@ it uses the standard types. Weather, Gravity and defensive held items are not co
 - **No resist:** at least one member is weak and nobody resists. The card hides this when a shared
   weakness for the same type already says it.
 - **Offense** counts typed damaging moves, including variable-power moves such as Low Kick. Status,
-  fixed-damage and OHKO moves are ignored, as are Struggle, Hidden Power and Natural Gift, and Future
+  fixed-damage and OHKO moves are ignored, as are Struggle and Hidden Power, and Future
   Sight, Doom Desire and Beat Up before Gen V. Move IDs the active pack does not support are ignored
   too; search uses the same check (`getSupportedMove`), so vanilla Gen III ends at move 354. Freeze-Dry, Flying Press, Thousand Arrows, Scrappy, Mind's Eye, Normalize, Liquid
   Voice and the four "-ate" abilities follow their own rules.
@@ -77,9 +77,11 @@ it uses the standard types. Weather, Gravity and defensive held items are not co
   | Aura Wheel (H&S) | Dark for Hangry Morpeko, otherwise Electric |
   | Tera Starstorm (H&S) | Stellar for Stellar Terapagos, otherwise Normal |
   | Judgment, Techno Blast, Multi-Attack | The held Plate, Drive or Memory; Normal without one |
+  | Natural Gift (H&S) | The held berry's type in `gNaturalGiftTable`; skipped without a listed berry |
 
   Only H&S has a verified item table. In other packs an item-typed move is skipped while its user
-  holds anything, because the type is unknown. Weather Ball and Terrain Pulse stay Normal: their type
+  holds anything, because the type is unknown, and Natural Gift is
+  always skipped. A Klutz user counts as holding nothing. Weather Ball and Terrain Pulse stay Normal: their type
   depends on the battle.
 - A defending type is a **gap** when no move hits it for more than 1×. Common dual-type walls such as
   Steel/Flying and Water/Ground are checked separately.
@@ -120,6 +122,9 @@ and the shared database's `#898` for other packs. Heart & Soul uses its own Nati
 entries, generated from the pinned source. Species IDs match dex numbers up to Enamorus (`#905`), Gen
 IX follows to `#1025`, and the build then numbers regional forms separately (Alolan Rattata `#1026`
 to Paldean Wooper `#1080`).
+
+Dex numbers passed in by a caller or taken from a live Pokédex are held to the same limits
+(`GameDataPack.supportsNationalDex`), so vanilla Gen III never lists `#387`.
 
 ### Filters
 

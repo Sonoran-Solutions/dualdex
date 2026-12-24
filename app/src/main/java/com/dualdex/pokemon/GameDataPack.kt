@@ -68,6 +68,14 @@ interface GameDataPack {
         get() = if (generation <= 3) PokedexSnapshot.GEN3_NATIONAL_MAX else SpeciesDatabase.nationalDexMax
 
     /**
+     * True when [nationalDex] is in this game's National Dex. A pack backed by the shared database
+     * also answers [getSpeciesByNationalDex] for later species, so it is bounded by [nationalDexMax];
+     * a pack with its own table contains exactly the entries it resolves.
+     */
+    fun supportsNationalDex(nationalDex: Int): Boolean = nationalDex > 0 &&
+        if (allowGlobalFallback) nationalDex <= nationalDexMax else getSpeciesByNationalDex(nationalDex) != null
+
+    /**
      * Resolves a verified alternate-form species ID for a `(rawSpeciesId, rawFormId)` pair when
      * backed by a verified form table in this pack; returns `null` when form resolution is not
      * verified so callers keep non-zero forms explicitly unresolved rather than guessing form 0.
@@ -283,6 +291,9 @@ class ProfileOverlayDataPack(
     override val hasPhysicalSpecialSplit: Boolean get() = basePack.hasPhysicalSpecialSplit
     override val allowGlobalFallback: Boolean get() = basePack.allowGlobalFallback
     override val nationalDexMax: Int get() = basePack.nationalDexMax
+
+    override fun supportsNationalDex(nationalDex: Int): Boolean =
+        nationalDex in convertedSpecies || basePack.supportsNationalDex(nationalDex)
 
     private val convertedSpecies: Map<Int, SpeciesInfo> = customSpecies.mapValues { (id, override) ->
         SpeciesInfo(

@@ -20,6 +20,9 @@ import re
 import subprocess
 import sys
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hns-items"))
+from generate_hns_items import parse_item_enum  # noqa: E402
+
 PINNED_COMMIT_SHA = "1f42b74dff0e9fe942419845d040663dd829a973"
 
 DEFAULT_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -889,6 +892,36 @@ def parse_national_dex(output, species_ids):
     return [first_species[dex] for dex in expected]
 
 
+def parse_natural_gift(output, item_ids):
+    """Parse the preprocessed `gNaturalGiftTable` to {item ID: (item constant, type, power)}.
+
+    Keys are `ITEM_TO_BERRY(item)` designators. Every row must be understood; an unparsed remainder
+    is a hard error, never a dropped row. A berry without a row (the e-Reader Enigma Berry) stays absent.
+    """
+    match = re.search(r"gNaturalGiftTable\[\]\s*=\s*\{(.*?)\}\s*;", output, re.S)
+    if not match:
+        raise ValueError("Could not find gNaturalGiftTable in preprocessed src/battle_util.c")
+    row_re = re.compile(
+        r"\[\s*\(\(\(\s*(ITEM_[A-Z0-9_]+)\s*\)\s*-\s*FIRST_BERRY_INDEX\s*\)\s*\+\s*1\s*\)\s*\]"
+        r"\s*=\s*\{\s*(TYPE_[A-Z]+)\s*,\s*(\d+)\s*\}"
+    )
+    remainder = re.sub(r"[\s,]", "", row_re.sub("", match.group(1)))
+    if remainder:
+        raise ValueError(f"Unparsed gNaturalGiftTable content: {remainder!r}")
+    gifts = {}
+    for item, type_constant, power in row_re.findall(match.group(1)):
+        if item not in item_ids:
+            raise ValueError(f"Natural Gift berry {item} has no item ID")
+        if type_constant not in TYPE_MAP:
+            raise ValueError(f"Natural Gift berry {item} has unsupported type {type_constant}")
+        if item_ids[item] in gifts:
+            raise ValueError(f"Duplicate Natural Gift row for {item}")
+        gifts[item_ids[item]] = (item, TYPE_MAP[type_constant], int(power))
+    if not gifts:
+        raise ValueError("gNaturalGiftTable is empty")
+    return gifts
+
+
 def validate_extracted_data(species_dict, moves_dict, abilities_dict, species_abilities):
     # Required canonical IDs
     if 500 not in species_dict or species_dict[500]["name"] != "Emboar":
@@ -999,7 +1032,7 @@ def validate_extracted_data(species_dict, moves_dict, abilities_dict, species_ab
 
 
 def generate_kotlin_source(species_dict, moves_dict, abilities_dict, species_abilities,
-                           legendary_abilities, national_dex):
+                           legendary_abilities, national_dex, natural_gifts):
     # Species IDs equal dex numbers up to here; later dex numbers need the explicit table.
     dex_identity_max = next(
         (i for i, species_id in enumerate(national_dex) if species_id != i + 1), len(national_dex)
@@ -1074,6 +1107,12 @@ def generate_kotlin_source(species_dict, moves_dict, abilities_dict, species_abi
         species_name = species_dict[species_id]["name"]
         ability_name = abilities_dict[ability_id]["name"]
         lines.append(f"        {species_id} to {ability_id}, // {species_name}: {ability_name}")
+    lines.append("    )")
+    lines.append("")
+    lines.append("    /** Berry item ID -> Natural Gift type from gNaturalGiftTable [src/battle_util.c:6176]. */")
+    lines.append("    private val naturalGiftTypes = mapOf(")
+    for item_id, (item, gift_type, power) in sorted(natural_gifts.items()):
+        lines.append(f"        {item_id} to {gift_type}, // {item}, power {power}")
     lines.append("    )")
     lines.append("")
     lines.append("    private val speciesMap = HashMap<Int, SpeciesInfo>()")
@@ -1179,6 +1218,9 @@ def generate_kotlin_source(species_dict, moves_dict, abilities_dict, species_abi
     lines.append("    /** Slot 0 only, and only while abilities are not randomized [src/pokemon.c:5548-5565]. */")
     lines.append("    override fun getLegendaryModeAbility(id: Int): DeclaredAbility =")
     lines.append("        legendaryAbilityIds[id]?.let(::getAbility) ?: DeclaredAbility.Absent")
+    lines.append("")
+    lines.append("    /** Natural Gift's type while its user holds [itemId], or null when that item is not in the table. */")
+    lines.append("    fun naturalGiftType(itemId: Int): PokemonType? = naturalGiftTypes[itemId]")
     lines.append("")
     lines.append("    /**")
     lines.append("     * Authoritative name -> entry lookups for this exact build.")
@@ -1356,8 +1398,14 @@ def main():
     national_dex = parse_national_dex(pokemon_source, set(species_dict))
     print(f"Extracted {len(legendary_abilities)} legendary overrides and {len(national_dex)} dex numbers.")
 
+    print("Extracting Natural Gift berry table...")
+    battle_util_source = run_cpp(cpp_bin, upstream_dir, "src/battle_util.c")
+    item_ids, _ = parse_item_enum(battle_util_source)
+    natural_gifts = parse_natural_gift(battle_util_source, item_ids)
+    print(f"Extracted {len(natural_gifts)} Natural Gift berries.")
+
     kotlin_code = generate_kotlin_source(species_dict, moves_dict, abilities_dict, species_abilities,
-                                         legendary_abilities, national_dex)
+                                         legendary_abilities, national_dex, natural_gifts)
 
     if args.verify:
         print(f"Verifying determinism against {args.out_file}...")

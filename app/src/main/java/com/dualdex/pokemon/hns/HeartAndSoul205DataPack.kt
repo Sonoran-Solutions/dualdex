@@ -81,6 +81,77 @@ object HeartAndSoul205DataPack : GameDataPack {
         250 to 32, // Ho-Oh: SERENE GRACE
     )
 
+    /** Berry item ID -> Natural Gift type from gNaturalGiftTable [src/battle_util.c:6176]. */
+    private val naturalGiftTypes = mapOf(
+        514 to PokemonType.FIRE, // ITEM_CHERI_BERRY, power 80
+        515 to PokemonType.WATER, // ITEM_CHESTO_BERRY, power 80
+        516 to PokemonType.ELECTRIC, // ITEM_PECHA_BERRY, power 80
+        517 to PokemonType.GRASS, // ITEM_RAWST_BERRY, power 80
+        518 to PokemonType.ICE, // ITEM_ASPEAR_BERRY, power 80
+        519 to PokemonType.FIGHTING, // ITEM_LEPPA_BERRY, power 80
+        520 to PokemonType.POISON, // ITEM_ORAN_BERRY, power 80
+        521 to PokemonType.GROUND, // ITEM_PERSIM_BERRY, power 80
+        522 to PokemonType.FLYING, // ITEM_LUM_BERRY, power 80
+        523 to PokemonType.PSYCHIC, // ITEM_SITRUS_BERRY, power 80
+        524 to PokemonType.BUG, // ITEM_FIGY_BERRY, power 80
+        525 to PokemonType.ROCK, // ITEM_WIKI_BERRY, power 80
+        526 to PokemonType.GHOST, // ITEM_MAGO_BERRY, power 80
+        527 to PokemonType.DRAGON, // ITEM_AGUAV_BERRY, power 80
+        528 to PokemonType.DARK, // ITEM_IAPAPA_BERRY, power 80
+        529 to PokemonType.STEEL, // ITEM_RAZZ_BERRY, power 80
+        530 to PokemonType.FIRE, // ITEM_BLUK_BERRY, power 90
+        531 to PokemonType.WATER, // ITEM_NANAB_BERRY, power 90
+        532 to PokemonType.ELECTRIC, // ITEM_WEPEAR_BERRY, power 90
+        533 to PokemonType.GRASS, // ITEM_PINAP_BERRY, power 90
+        534 to PokemonType.ICE, // ITEM_POMEG_BERRY, power 90
+        535 to PokemonType.FIGHTING, // ITEM_KELPSY_BERRY, power 90
+        536 to PokemonType.POISON, // ITEM_QUALOT_BERRY, power 90
+        537 to PokemonType.GROUND, // ITEM_HONDEW_BERRY, power 90
+        538 to PokemonType.FLYING, // ITEM_GREPA_BERRY, power 90
+        539 to PokemonType.PSYCHIC, // ITEM_TAMATO_BERRY, power 90
+        540 to PokemonType.BUG, // ITEM_CORNN_BERRY, power 90
+        541 to PokemonType.ROCK, // ITEM_MAGOST_BERRY, power 90
+        542 to PokemonType.GHOST, // ITEM_RABUTA_BERRY, power 90
+        543 to PokemonType.DRAGON, // ITEM_NOMEL_BERRY, power 90
+        544 to PokemonType.DARK, // ITEM_SPELON_BERRY, power 90
+        545 to PokemonType.STEEL, // ITEM_PAMTRE_BERRY, power 90
+        546 to PokemonType.FIRE, // ITEM_WATMEL_BERRY, power 100
+        547 to PokemonType.WATER, // ITEM_DURIN_BERRY, power 100
+        548 to PokemonType.ELECTRIC, // ITEM_BELUE_BERRY, power 100
+        549 to PokemonType.NORMAL, // ITEM_CHILAN_BERRY, power 80
+        550 to PokemonType.FIRE, // ITEM_OCCA_BERRY, power 80
+        551 to PokemonType.WATER, // ITEM_PASSHO_BERRY, power 80
+        552 to PokemonType.ELECTRIC, // ITEM_WACAN_BERRY, power 80
+        553 to PokemonType.GRASS, // ITEM_RINDO_BERRY, power 80
+        554 to PokemonType.ICE, // ITEM_YACHE_BERRY, power 80
+        555 to PokemonType.FIGHTING, // ITEM_CHOPLE_BERRY, power 80
+        556 to PokemonType.POISON, // ITEM_KEBIA_BERRY, power 80
+        557 to PokemonType.GROUND, // ITEM_SHUCA_BERRY, power 80
+        558 to PokemonType.FLYING, // ITEM_COBA_BERRY, power 80
+        559 to PokemonType.PSYCHIC, // ITEM_PAYAPA_BERRY, power 80
+        560 to PokemonType.BUG, // ITEM_TANGA_BERRY, power 80
+        561 to PokemonType.ROCK, // ITEM_CHARTI_BERRY, power 80
+        562 to PokemonType.GHOST, // ITEM_KASIB_BERRY, power 80
+        563 to PokemonType.DRAGON, // ITEM_HABAN_BERRY, power 80
+        564 to PokemonType.DARK, // ITEM_COLBUR_BERRY, power 80
+        565 to PokemonType.STEEL, // ITEM_BABIRI_BERRY, power 80
+        566 to PokemonType.FAIRY, // ITEM_ROSELI_BERRY, power 80
+        567 to PokemonType.GRASS, // ITEM_LIECHI_BERRY, power 100
+        568 to PokemonType.ICE, // ITEM_GANLON_BERRY, power 100
+        569 to PokemonType.FIGHTING, // ITEM_SALAC_BERRY, power 100
+        570 to PokemonType.POISON, // ITEM_PETAYA_BERRY, power 100
+        571 to PokemonType.GROUND, // ITEM_APICOT_BERRY, power 100
+        572 to PokemonType.FLYING, // ITEM_LANSAT_BERRY, power 100
+        573 to PokemonType.PSYCHIC, // ITEM_STARF_BERRY, power 100
+        574 to PokemonType.BUG, // ITEM_ENIGMA_BERRY, power 100
+        575 to PokemonType.ROCK, // ITEM_MICLE_BERRY, power 100
+        576 to PokemonType.GHOST, // ITEM_CUSTAP_BERRY, power 100
+        577 to PokemonType.DRAGON, // ITEM_JABOCA_BERRY, power 100
+        578 to PokemonType.DARK, // ITEM_ROWAP_BERRY, power 100
+        579 to PokemonType.FAIRY, // ITEM_KEE_BERRY, power 100
+        580 to PokemonType.DARK, // ITEM_MARANGA_BERRY, power 100
+    )
+
     private val speciesMap = HashMap<Int, SpeciesInfo>()
     private val movesMap = HashMap<Int, MoveInfo>()
 
@@ -173,6 +244,9 @@ object HeartAndSoul205DataPack : GameDataPack {
     /** Slot 0 only, and only while abilities are not randomized [src/pokemon.c:5548-5565]. */
     override fun getLegendaryModeAbility(id: Int): DeclaredAbility =
         legendaryAbilityIds[id]?.let(::getAbility) ?: DeclaredAbility.Absent
+
+    /** Natural Gift's type while its user holds [itemId], or null when that item is not in the table. */
+    fun naturalGiftType(itemId: Int): PokemonType? = naturalGiftTypes[itemId]
 
     /**
      * Authoritative name -> entry lookups for this exact build.

@@ -465,6 +465,55 @@ class TeamSynergyAnalyzerTest {
     }
 
     @Test
+    fun naturalGiftTakesItsTypeFromTheHeldBerry() {
+        fun item(symbol: String) = requireNotNull(Hns205ItemCatalogue.getBySymbol(symbol)).itemId
+        assertEquals(514, item("ITEM_CHERI_BERRY"))
+        val pansear = mon(PANSEAR, NATURAL_GIFT, item = 514)
+        assertMoveType(FIRE, true, pansear)
+        assertEquals(2.0, TeamSynergyAnalyzer.analyze(listOf(pansear), HNS).offense(GRASS).bestStab!!, 0.0)
+
+        // One berry from each power tier of gNaturalGiftTable, plus its last row.
+        val berries = mapOf(
+            "PECHA" to ELECTRIC, "PASSHO" to WATER, "WACAN" to ELECTRIC, "ROSELI" to FAIRY,
+            "NANAB" to WATER, "LIECHI" to GRASS, "MARANGA" to DARK
+        )
+        for ((berry, type) in berries) {
+            assertMoveType(type, false, mon(PANSEAR, NATURAL_GIFT, item = item("ITEM_${berry}_BERRY")))
+        }
+        assertMoveType(FIRE, true, mon(PANSEAR, NATURAL_GIFT, item = item("ITEM_OCCA_BERRY")))
+        assertMoveType(NORMAL, true, mon(SNORLAX, NATURAL_GIFT, item = item("ITEM_CHILAN_BERRY")))
+        // The berry decides even for abilities that rewrite Normal or every move.
+        for (ability in listOf("Pixilate", "Normalize")) {
+            assertMoveType(FIRE, true, pansear, AbilityPack(HNS, mapOf(PANSEAR to ability)))
+        }
+    }
+
+    @Test
+    fun naturalGiftWithoutAUsableBerryIsNotAnAttack() {
+        fun item(symbol: String) = requireNotNull(Hns205ItemCatalogue.getBySymbol(symbol)).itemId
+        fun assertSkipped(label: String, mon: ParsedPokemon, pack: GameDataPack = HNS) {
+            val report = TeamSynergyAnalyzer.analyze(listOf(mon), pack)
+            assertEquals(label, 0, report.damagingMoveCount)
+            assertTrue(label, report.offense.all { it.bestMove == null && it.bestStab == null })
+        }
+        assertSkipped("no item", mon(PANSEAR, NATURAL_GIFT))
+        assertSkipped("item not read", mon(PANSEAR, NATURAL_GIFT, item = 514, itemKnown = false))
+        assertSkipped("unknown item ID", mon(PANSEAR, NATURAL_GIFT, item = 60_000))
+        // The e-Reader berry is in the berry pocket but has no gNaturalGiftTable row.
+        for (symbol in listOf("ITEM_LEFTOVERS", "ITEM_BERRY_JUICE", "ITEM_FLAME_PLATE", "ITEM_ENIGMA_BERRY_E_READER")) {
+            assertSkipped(symbol, mon(PANSEAR, NATURAL_GIFT, item = item(symbol)))
+        }
+        assertSkipped("Klutz", mon(PANSEAR, NATURAL_GIFT, item = 514), AbilityPack(HNS, mapOf(PANSEAR to "Klutz")))
+        for (item in listOf(0, 514)) {
+            assertSkipped("no verified table", mon(PANSEAR, NATURAL_GIFT, item = item), ModernDataPack)
+        }
+        // Klutz also stops a Plate from changing Judgment, which still works as a Normal move.
+        assertMoveType(
+            NORMAL, true, mon(ARCEUS, JUDGMENT, item = item("ITEM_FLAME_PLATE")), AbilityPack(HNS, mapOf(ARCEUS to "Klutz"))
+        )
+    }
+
+    @Test
     fun teraBlastIsConvertedByAteAbilities() {
         // TrySetAteType exempts Tera Blast only while Terastallized.
         assertMoveType(FAIRY, false, mon(SNORLAX, TERA_BLAST), AbilityPack(HNS, mapOf(SNORLAX to "Pixilate")))
@@ -543,6 +592,7 @@ class TeamSynergyAnalyzerTest {
         const val ZAPDOS = 145
         const val ENTEI = 244
         const val ARCEUS = 493
+        const val PANSEAR = 513
         const val FERROTHORN = 598
         const val GENESECT = 649
         const val SILVALLY = 773
@@ -570,6 +620,7 @@ class TeamSynergyAnalyzerTest {
         const val THUNDERBOLT = 85
         const val EARTHQUAKE = 89
         const val HYPER_VOICE = 304
+        const val NATURAL_GIFT = 363
         const val CLOSE_COMBAT = 370
         const val FLYING_PRESS = 560
         const val FREEZE_DRY = 573

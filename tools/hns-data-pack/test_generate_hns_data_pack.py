@@ -292,5 +292,35 @@ class NationalDexTests(unittest.TestCase):
                 gen.parse_national_dex(self.ENUM + self.species(*entries), {1, 2})
 
 
+class NaturalGiftTests(unittest.TestCase):
+    IDS = {"ITEM_CHERI_BERRY": 514, "ITEM_OCCA_BERRY": 550}
+
+    @staticmethod
+    def row(item, gift="{TYPE_FIRE, 80}"):
+        return f"    [((({item}) - FIRST_BERRY_INDEX) + 1)] = {gift},\n"
+
+    @staticmethod
+    def table(rows):
+        return "const struct TypePower gNaturalGiftTable[] =\n{\n" + rows + "};\n"
+
+    def test_rows_map_item_ids_to_type_and_power(self):
+        rows = self.row("ITEM_OCCA_BERRY") + self.row("ITEM_CHERI_BERRY", "{TYPE_WATER, 90}")
+        self.assertEqual(
+            {514: ("ITEM_CHERI_BERRY", "PokemonType.WATER", 90),
+             550: ("ITEM_OCCA_BERRY", "PokemonType.FIRE", 80)},
+            gen.parse_natural_gift(self.table(rows), self.IDS),
+        )
+
+    def test_drift_fails_instead_of_dropping_rows(self):
+        cheri = self.row("ITEM_CHERI_BERRY")
+        for rows in (self.row("ITEM_NEW_BERRY"), self.row("ITEM_CHERI_BERRY", "{TYPE_MYSTERY, 80}"),
+                     self.row("ITEM_CHERI_BERRY", "{TYPE_FIRE, POWER}"),
+                     cheri + "    [2] = {TYPE_FIRE, 80},\n", cheri + cheri, ""):
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                gen.parse_natural_gift(self.table(rows), self.IDS)
+        with self.assertRaises(ValueError):
+            gen.parse_natural_gift("", self.IDS)
+
+
 if __name__ == "__main__":
     unittest.main()

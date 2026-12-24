@@ -47,7 +47,7 @@ object TeamSynergyAnalyzer {
     )
 
     /** Typeless, or typed at runtime from data the party record does not give us. */
-    private val UNTYPED_MOVES = setOf("struggle", "hiddenpower", "naturalgift")
+    private val UNTYPED_MOVES = setOf("struggle", "hiddenpower")
     private val TYPELESS_BEFORE_GEN5 = setOf("futuresight", "doomdesire", "beatup")
 
     /** Ordinary typed damage whose power depends on battle state; packs may store power 0. */
@@ -58,7 +58,7 @@ object TeamSynergyAnalyzer {
     )
 
     /** Moves whose type comes from the held item. */
-    private val ITEM_TYPED_MOVES = setOf("judgment", "technoblast", "multiattack")
+    private val ITEM_TYPED_MOVES = setOf("judgment", "technoblast", "multiattack", "naturalgift")
 
     /** Moves with their own runtime type rule, which the "-ate" abilities do not convert. */
     private val ATE_EXEMPT_MOVES = ITEM_TYPED_MOVES + setOf("weatherball", "terrainpulse")
@@ -308,7 +308,7 @@ object TeamSynergyAnalyzer {
             val name = key(move.name)
             if (!isTypedDamage(move, name, pack)) return@mapNotNull null
             val type = if (name in ITEM_TYPED_MOVES) {
-                itemMoveType(move, mon, pack) ?: return@mapNotNull null
+                itemMoveType(move, name, mon, ability, pack) ?: return@mapNotNull null
             } else formMoveType(move, name, species, ability, pack) ?: when {
                 ability == "normalize" -> PokemonType.NORMAL
                 ability == "liquidvoice" && name in SOUND_MOVES -> PokemonType.WATER
@@ -326,12 +326,25 @@ object TeamSynergyAnalyzer {
         }
     }
 
-    /** `null` when the held item, or the type it gives, is not known for this pack. */
-    private fun itemMoveType(move: MoveInfo, mon: ParsedPokemon, pack: GameDataPack): PokemonType? = when {
-        !mon.heldItemKnown -> null
-        mon.heldItem == 0 -> move.type
-        isHeartAndSoul(pack) -> HnsDynamicMoveType.fromHeldItem(move.id, mon.heldItem) ?: move.type
-        else -> null
+    /**
+     * `null` when the held item, or the type it gives, is not known for this pack, and when Natural
+     * Gift has no usable berry and so fails.
+     */
+    private fun itemMoveType(
+        move: MoveInfo,
+        name: String,
+        mon: ParsedPokemon,
+        ability: String?,
+        pack: GameDataPack
+    ): PokemonType? {
+        val withoutItem = move.type.takeUnless { name == "naturalgift" }
+        return when {
+            !mon.heldItemKnown -> null
+            // Klutz suppresses the held item.
+            mon.heldItem == 0 || ability == "klutz" -> withoutItem
+            isHeartAndSoul(pack) -> HnsDynamicMoveType.fromHeldItem(move.id, mon.heldItem) ?: withoutItem
+            else -> null
+        }
     }
 
     /** Type a move takes from its user's species or form, or `null` when it keeps its own. */

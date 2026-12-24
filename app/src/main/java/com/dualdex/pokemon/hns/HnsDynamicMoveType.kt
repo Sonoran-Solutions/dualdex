@@ -10,6 +10,7 @@ import com.dualdex.pokemon.PokemonType
  * battle state.
  */
 object HnsDynamicMoveType {
+    private const val NATURAL_GIFT = 363
     private const val AURA_WHEEL = 711
     private const val TERA_STARSTORM = 834
     private const val MORPEKO_HANGRY = 1226
@@ -29,8 +30,12 @@ object HnsDynamicMoveType {
         "ITEM_CHILL_DRIVE" to PokemonType.ICE
     )
 
-    /** The type [heldItem] gives [moveId], or `null` when the move keeps its own type. */
+    /**
+     * The type [heldItem] gives [moveId], or `null` when it gives none. Natural Gift then fails; the
+     * other moves keep their own type.
+     */
     fun fromHeldItem(moveId: Int, heldItem: Int): PokemonType? {
+        if (moveId == NATURAL_GIFT) return HeartAndSoul205DataPack.naturalGiftType(heldItem)
         val required = holdEffectByMove[moveId] ?: return null
         val item = Hns205ItemCatalogue.get(heldItem)?.takeIf { it.holdEffect == required } ?: return null
         return when (required) {

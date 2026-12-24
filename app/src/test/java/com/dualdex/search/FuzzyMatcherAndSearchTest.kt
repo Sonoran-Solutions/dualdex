@@ -167,6 +167,37 @@ class FuzzyMatcherAndSearchTest {
     }
 
     @Test
+    fun explicitDexNumbersStayInsideThePacksNationalDex() {
+        fun find(pack: com.dualdex.pokemon.GameDataPack, query: String, vararg dex: Int) =
+            CompanionSearchEngine.searchSpecies(pack, SpeciesSearchFilter(query = query), dexNumbers = dex.toList())
+                .map { it.dexNum to it.species.name }
+
+        val deoxys = listOf(386 to "Deoxys")
+        assertEquals(deoxys, find(Gen3VanillaDataPack, "#386", 386))
+        assertTrue(find(Gen3VanillaDataPack, "#387", 387).isEmpty())
+        assertTrue(find(Gen3VanillaDataPack, "Turtwig", 387).isEmpty())
+        assertEquals(deoxys, find(Gen3VanillaDataPack, "", 386, 387))
+        assertTrue(find(Gen3VanillaDataPack, "", -1, 0, 387, 898, 1081).isEmpty())
+
+        assertEquals(listOf(387 to "Turtwig"), find(ModernDataPack, "#387", 387))
+        assertEquals(listOf(898), find(ModernDataPack, "", 0, 898, 899).map { it.first })
+        assertEquals(
+            (899..905).toList() + 1080,
+            find(hns, "", -1, 0, 899, 900, 901, 902, 903, 904, 905, 1080, 1081).map { it.first }
+        )
+
+        // The shared builder and a live Pokédex larger than the pack obey the same limit.
+        assertEquals(listOf(386), PokedexLogic.buildEntries(380..400, Gen3VanillaDataPack, null).map { it.dexNum }.takeLast(1))
+        val snapshot = PokedexSnapshot.fromDexSets(seen = setOf(386, 387), caught = emptySet(), maxDexEntries = 400)
+        assertEquals(386, CompanionSearchEngine.searchSpecies(Gen3VanillaDataPack, snapshot = snapshot).last().dexNum)
+
+        // A profile's own species stay available outside the base range.
+        val custom = com.dualdex.romhack.SpeciesOverride(name = "Lichtoise", type1 = "Water", type2 = "Ghost")
+        val overlay = com.dualdex.pokemon.ProfileOverlayDataPack(Gen3VanillaDataPack, mapOf(500 to custom))
+        assertEquals(listOf(386 to "Deoxys", 500 to "Lichtoise"), find(overlay, "", 386, 387, 500))
+    }
+
+    @Test
     fun typeNameQueriesStillListThatType() {
         val fire = species("fire")
         assertTrue(fire.any { it.species.name == "Charizard" })

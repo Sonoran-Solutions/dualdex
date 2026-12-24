@@ -68,10 +68,14 @@ class JniSymbolContractTest {
     }
 
     @Test
-    fun retroAchievementsEntryPointsAreLinked() {
+    fun retroAchievementsAndNdsEntryPointsAreLinked() {
         val natives = Class.forName("com.dualdex.emulator.LibretroHost", false, javaClass.classLoader)
             .declaredMethods.filter { Modifier.isNative(it.modifiers) }.map { it.name }
-        for (method in listOf("nativeRaLogin", "nativeRaLoadGame", "nativeSetRaHardcoreProtected", "nativeGetRtcSize")) {
+        for (method in listOf(
+            "nativeRaLogin", "nativeRaLoadGame", "nativeSetRaHardcoreProtected", "nativeGetRtcSize",
+            "nativeUnloadCore", "nativeLoadGamePath", "nativeSetPointer", "nativeSetMicActive",
+            "nativeSetLidClosed", "nativeReadNdsMainRam"
+        )) {
             assertTrue(method, method in natives)
             assertTrue(method, "Java_com_dualdex_emulator_LibretroHost_$method" in exported)
         }

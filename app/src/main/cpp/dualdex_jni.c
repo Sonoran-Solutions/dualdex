@@ -693,10 +693,64 @@ Java_com_dualdex_emulator_LibretroHost_nativeLoadCore(JNIEnv* env, jobject thiz,
     if (!core_path) return JNI_FALSE;
 
     const char* path_str = (*env)->GetStringUTFChars(env, core_path, NULL);
-    bool ok = libretro_host_init(path_str);
+    if (!path_str) return JNI_FALSE;
+    jni_reset_active_battler_cache();
+    bool ok = libretro_host_load_core(path_str);
     (*env)->ReleaseStringUTFChars(env, core_path, path_str);
 
     return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_dualdex_emulator_LibretroHost_nativeUnloadCore(JNIEnv* env, jobject thiz) {
+    (void)env;
+    (void)thiz;
+    jni_reset_active_battler_cache();
+    libretro_host_unload_core();
+}
+
+/* The host maps the file read-only itself, so no image byte ever crosses into the JVM heap. */
+JNIEXPORT jboolean JNICALL
+Java_com_dualdex_emulator_LibretroHost_nativeLoadGamePath(JNIEnv* env, jobject thiz, jstring game_path,
+                                                          jint system_id) {
+    (void)thiz;
+    if (!game_path) return JNI_FALSE;
+
+    const char* path_str = (*env)->GetStringUTFChars(env, game_path, NULL);
+    if (!path_str) return JNI_FALSE;
+    jni_reset_active_battler_cache();
+    bool ok = libretro_host_load_game_path(path_str, (DualDexSystemId)system_id);
+    (*env)->ReleaseStringUTFChars(env, game_path, path_str);
+
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+static int16_t jni_clamp_axis(jint value) {
+    if (value < -0x7fff) return -0x7fff;
+    if (value > 0x7fff) return 0x7fff;
+    return (int16_t)value;
+}
+
+JNIEXPORT void JNICALL
+Java_com_dualdex_emulator_LibretroHost_nativeSetPointer(JNIEnv* env, jobject thiz, jint x, jint y,
+                                                        jboolean pressed) {
+    (void)env;
+    (void)thiz;
+    libretro_host_set_pointer(jni_clamp_axis(x), jni_clamp_axis(y), pressed == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL
+Java_com_dualdex_emulator_LibretroHost_nativeSetMicActive(JNIEnv* env, jobject thiz, jboolean active) {
+    (void)env;
+    (void)thiz;
+    libretro_host_set_mic_active(active == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL
+Java_com_dualdex_emulator_LibretroHost_nativeSetLidClosed(JNIEnv* env, jobject thiz, jboolean closed) {
+    (void)env;
+    (void)thiz;
+    libretro_host_set_lid_closed(closed == JNI_TRUE);
 }
 
 JNIEXPORT jboolean JNICALL
@@ -760,6 +814,20 @@ Java_com_dualdex_emulator_LibretroHost_nativeSetInputButtons(JNIEnv* env, jobjec
     libretro_host_set_input_buttons((uint32_t)button_mask);
 }
 
+/*
+ * libretro's XRGB8888 is B,G,R,X in memory. Every JVM consumer (the GL_RGBA upload, slot thumbnails)
+ * reads format 1 as R,G,B,X, so the copy is converted here, once. Rows are already packed.
+ */
+static void jni_bgrx_to_rgbx(void* pixels, size_t count) {
+    unsigned char* p = (unsigned char*)pixels;
+    for (size_t i = 0; i < count; i++, p += 4) {
+        uint32_t v;
+        memcpy(&v, p, sizeof(v));
+        v = (v & 0xff00ff00u) | ((v >> 16) & 0xffu) | ((v & 0xffu) << 16);
+        memcpy(p, &v, sizeof(v));
+    }
+}
+
 JNIEXPORT jboolean JNICALL
 Java_com_dualdex_emulator_LibretroHost_nativeGetVideoFrame(
     JNIEnv* env,
@@ -780,6 +848,7 @@ Java_com_dualdex_emulator_LibretroHost_nativeGetVideoFrame(
 
     bool ok = libretro_host_copy_video_frame(dst, (size_t)dst_capacity, &w, &h, &pitch, &fmt);
     if (!ok) return JNI_FALSE;
+    if (fmt == 1) jni_bgrx_to_rgbx(dst, pitch / 4 * h);
 
     if (out_metadata) {
         jint meta[4] = {
@@ -1741,6 +1810,20 @@ Java_com_dualdex_emulator_LibretroHost_nativeReadGbaMemory(JNIEnv* env, jobject 
     jbyte* buf = (*env)->GetByteArrayElements(env, out, NULL);
     if (!buf) return JNI_FALSE;
     bool ok = jni_gba_read((uint32_t)address, buf, (size_t)len);
+    (*env)->ReleaseByteArrayElements(env, out, buf, ok ? 0 : JNI_ABORT);
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+/* Bounds-checked read of confirmed NDS main RAM; false for every other system. */
+JNIEXPORT jboolean JNICALL
+Java_com_dualdex_emulator_LibretroHost_nativeReadNdsMainRam(JNIEnv* env, jobject thiz, jint address, jbyteArray out) {
+    (void)thiz;
+    if (!out) return JNI_FALSE;
+    jsize len = (*env)->GetArrayLength(env, out);
+    if (len <= 0 || (uint32_t)len > DUALDEX_NDS_MAIN_RAM_BYTES) return JNI_FALSE;
+    jbyte* buf = (*env)->GetByteArrayElements(env, out, NULL);
+    if (!buf) return JNI_FALSE;
+    bool ok = libretro_host_read_nds_main_ram((uint32_t)address, (uint8_t*)buf, (size_t)len);
     (*env)->ReleaseByteArrayElements(env, out, buf, ok ? 0 : JNI_ABORT);
     return ok ? JNI_TRUE : JNI_FALSE;
 }

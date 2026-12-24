@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail-closed packaging guard for bundled mGBA libretro core binaries (issue #19).
+"""Fail-closed packaging guard for the bundled libretro core binaries (issue #19).
 
 Verifies that:
 1. docs/MGBA_CORE_PROVENANCE.md records valid pinned SHA-256 digests and byte sizes
@@ -11,6 +11,9 @@ Verifies that:
    no duplicate-content .so files.
 4. Each packaged libmgba_libretro.so matches the pinned SHA-256 digest and byte
    size recorded in docs/MGBA_CORE_PROVENANCE.md.
+5. The NDS core libmelondsds_libretro.so is optional, but when any ABI carries it,
+   every ABI does, and it meets the same rules against
+   docs/MELONDS_CORE_PROVENANCE.md and MelonDsProvenance in CoreProvenance.kt.
 """
 
 from __future__ import annotations
@@ -26,6 +29,11 @@ SUPPORTED_ABIS = ("arm64-v8a", "x86_64")
 CANONICAL_CORE = "libmgba_libretro.so"
 FORBIDDEN_DUPLICATE = "mgba_libretro.so"
 PROVENANCE_DOC = Path("docs/MGBA_CORE_PROVENANCE.md")
+NDS_CORE = "libmelondsds_libretro.so"
+NDS_FORBIDDEN_DUPLICATE = "melondsds_libretro.so"
+NDS_PROVENANCE_DOC = Path("docs/MELONDS_CORE_PROVENANCE.md")
+NDS_KT_APK_MAP = "MELONDSDS_APK_SHA256_BY_ABI"
+NDS_KT_SOURCE_MAP = "MELONDSDS_SOURCE_SHA256_BY_ABI"
 CORE_PROVENANCE_KT = Path("app/src/main/java/com/dualdex/emulator/CoreProvenance.kt")
 JNILIBS_DIR = Path("app/src/main/jniLibs")
 
@@ -42,14 +50,14 @@ PACKAGED_PROVENANCE_ROW_RE = re.compile(
 )
 
 KT_PIN_MAP_RE = re.compile(
-    r"val\s+(?P<name>PINNED_SHA256_BY_ABI|PINNED_UNSTRIPPED_SHA256_BY_ABI)\s*:\s*Map<String,\s*String>\s*=\s*mapOf\((?P<body>[^)]*)\)",
+    r"val\s+(?P<name>PINNED_SHA256_BY_ABI|PINNED_UNSTRIPPED_SHA256_BY_ABI|MELONDSDS_APK_SHA256_BY_ABI|MELONDSDS_SOURCE_SHA256_BY_ABI)\s*:\s*Map<String,\s*String>\s*=\s*mapOf\((?P<body>[^)]*)\)",
     re.DOTALL,
 )
 KT_PIN_ENTRY_RE = re.compile(r'"(?P<abi>[A-Za-z0-9_-]+)"\s+to\s+"(?P<sha256>[0-9a-fA-F]{64})"')
 
 
-def parse_provenance(doc_path: Path) -> dict[str, tuple[int, str]]:
-    """Parse pinned (size_bytes, sha256) entries per ABI from MGBA_CORE_PROVENANCE.md."""
+def parse_provenance(doc_path: Path, core: str = CANONICAL_CORE) -> dict[str, tuple[int, str]]:
+    """Parse pinned (size_bytes, sha256) entries per ABI from the provenance doc of core."""
     if not doc_path.is_file():
         raise ValueError(f"missing provenance document: {doc_path}")
 
@@ -62,9 +70,9 @@ def parse_provenance(doc_path: Path) -> dict[str, tuple[int, str]]:
         filename = match.group("filename")
         size = int(match.group("size"))
         sha256 = match.group("sha256")
-        if filename != CANONICAL_CORE:
+        if filename != core:
             raise ValueError(
-                f"{doc_path}:{line_no}: expected canonical filename {CANONICAL_CORE!r}, got {filename!r}"
+                f"{doc_path}:{line_no}: expected canonical filename {core!r}, got {filename!r}"
             )
         if abi in entries:
             raise ValueError(f"{doc_path}:{line_no}: duplicate provenance entry for ABI {abi!r}")
@@ -81,8 +89,8 @@ def parse_provenance(doc_path: Path) -> dict[str, tuple[int, str]]:
     return entries
 
 
-def parse_packaged_provenance(doc_path: Path) -> dict[str, tuple[int, str]]:
-    """Parse packaged APK (stripped_size, stripped_sha256) entries from MGBA_CORE_PROVENANCE.md."""
+def parse_packaged_provenance(doc_path: Path, core: str = CANONICAL_CORE) -> dict[str, tuple[int, str]]:
+    """Parse packaged APK (stripped_size, stripped_sha256) entries from the provenance doc of core."""
     if not doc_path.is_file():
         raise ValueError(f"missing provenance document: {doc_path}")
 
@@ -95,7 +103,7 @@ def parse_packaged_provenance(doc_path: Path) -> dict[str, tuple[int, str]]:
         abi = match.group("abi")
         size = int(match.group("size"))
         sha256 = match.group("sha256")
-        expected_entry = f"lib/{abi}/{CANONICAL_CORE}"
+        expected_entry = f"lib/{abi}/{core}"
         if entry != expected_entry:
             raise ValueError(
                 f"{doc_path}:{line_no}: expected packaged entry {expected_entry!r}, got {entry!r}"
@@ -109,7 +117,7 @@ def parse_packaged_provenance(doc_path: Path) -> dict[str, tuple[int, str]]:
 
 
 def parse_core_provenance_kt(kt_path: Path) -> dict[str, dict[str, str]]:
-    """Parse PINNED_SHA256_BY_ABI (and optional PINNED_UNSTRIPPED_SHA256_BY_ABI) from CoreProvenance.kt."""
+    """Parse PINNED_SHA256_BY_ABI (and any other pin map present) from CoreProvenance.kt."""
     if not kt_path.is_file():
         raise ValueError(f"missing CoreProvenance.kt: {kt_path}")
 
@@ -138,6 +146,77 @@ def parse_core_provenance_kt(kt_path: Path) -> dict[str, dict[str, str]]:
     if unexpected:
         raise ValueError(f"{kt_path}: unexpected ABI entries in PINNED_SHA256_BY_ABI: {', '.join(unexpected)}")
     return maps
+
+
+def nds_core_bundled(root: Path) -> bool:
+    """True when any ABI directory carries the NDS core, which then has to be complete."""
+    return any((root / JNILIBS_DIR / abi / NDS_CORE).exists() for abi in SUPPORTED_ABIS)
+
+
+def verify_nds_sources(root: Path) -> list[str]:
+    """Verify the committed NDS core and its Kotlin pins against its provenance doc."""
+    problems: list[str] = []
+    for abi in SUPPORTED_ABIS:
+        rel = JNILIBS_DIR / abi / NDS_FORBIDDEN_DUPLICATE
+        if (root / rel).exists() or (root / rel).is_symlink():
+            problems.append(f"unprefixed core filename present: {rel}")
+    if not nds_core_bundled(root):
+        return problems
+
+    try:
+        pinned = parse_provenance(root / NDS_PROVENANCE_DOC, NDS_CORE)
+        packaged = parse_packaged_provenance(root / NDS_PROVENANCE_DOC, NDS_CORE)
+        kt_maps = parse_core_provenance_kt(root / CORE_PROVENANCE_KT)
+    except ValueError as exc:
+        return problems + [str(exc)]
+
+    for abi in SUPPORTED_ABIS:
+        rel = JNILIBS_DIR / abi / NDS_CORE
+        path = root / rel
+        if path.is_symlink() or not path.is_file():
+            problems.append(f"missing NDS core binary (bundled for another ABI): {rel}")
+        else:
+            actual = (path.stat().st_size, sha256_file(path))
+            if actual != pinned[abi]:
+                problems.append(
+                    f"{rel}: size or sha256 mismatch (expected {pinned[abi]} per {NDS_PROVENANCE_DOC}, got {actual})"
+                )
+        if abi not in packaged:
+            problems.append(f"{NDS_PROVENANCE_DOC}: missing packaged APK provenance row for ABI {abi}")
+        for map_name, documented in ((NDS_KT_SOURCE_MAP, pinned), (NDS_KT_APK_MAP, packaged)):
+            kt_sha = kt_maps.get(map_name, {}).get(abi)
+            if abi in documented and kt_sha != documented[abi][1]:
+                problems.append(
+                    f"{CORE_PROVENANCE_KT}: {map_name}[{abi!r}] ({kt_sha}) "
+                    f"does not match {NDS_PROVENANCE_DOC} ({documented[abi][1]})"
+                )
+    return problems
+
+
+def verify_nds_apk(root: Path, apk_path: Path, entries: dict[str, tuple[int, str]]) -> list[str]:
+    """Verify the NDS core among the APK entries, given as name -> (size, sha256)."""
+    problems = [
+        f"{apk_path}: unprefixed core filename present in APK: lib/{abi}/{NDS_FORBIDDEN_DUPLICATE}"
+        for abi in SUPPORTED_ABIS
+        if f"lib/{abi}/{NDS_FORBIDDEN_DUPLICATE}" in entries
+    ]
+    in_apk = any(f"lib/{abi}/{NDS_CORE}" in entries for abi in SUPPORTED_ABIS)
+    if not in_apk and not nds_core_bundled(root):
+        return problems
+    try:
+        packaged = parse_packaged_provenance(root / NDS_PROVENANCE_DOC, NDS_CORE)
+    except ValueError as exc:
+        return problems + [str(exc)]
+    for abi in SUPPORTED_ABIS:
+        name = f"lib/{abi}/{NDS_CORE}"
+        if name not in entries:
+            problems.append(f"{apk_path}: missing packaged NDS core binary: {name}")
+        elif entries[name] != packaged.get(abi):
+            problems.append(
+                f"{apk_path}: {name} size or sha256 mismatch "
+                f"(expected {packaged.get(abi)} per {NDS_PROVENANCE_DOC}, got {entries[name]})"
+            )
+    return problems
 
 
 def sha256_file(path: Path) -> str:
@@ -180,6 +259,7 @@ def verify_apk(root: Path, apk_path: Path) -> list[str]:
             for abi in unexpected_abis:
                 problems.append(f"{apk_path}: unexpected ABI directory in APK: lib/{abi}")
 
+            entries_seen: dict[str, tuple[int, str]] = {}
             for abi in SUPPORTED_ABIS:
                 canonical_entry = f"lib/{abi}/{CANONICAL_CORE}"
                 forbidden_entry = f"lib/{abi}/{FORBIDDEN_DUPLICATE}"
@@ -199,6 +279,7 @@ def verify_apk(root: Path, apk_path: Path) -> list[str]:
                             digest.update(chunk)
                             size += len(chunk)
                     actual_sha = digest.hexdigest()
+                    entries_seen[entry_name] = (size, actual_sha)
                     if size == 0:
                         problems.append(f"{apk_path}: empty shared library in APK: {entry_name}")
                         continue
@@ -229,6 +310,7 @@ def verify_apk(root: Path, apk_path: Path) -> list[str]:
                                     f"{apk_path}: {canonical_entry} sha256 mismatch "
                                     f"(expected {doc_sha} per {PROVENANCE_DOC}, got {actual_sha})"
                                 )
+            problems.extend(verify_nds_apk(root, apk_path, entries_seen))
     except zipfile.BadZipFile as exc:
         problems.append(f"{apk_path}: invalid APK zip archive: {exc}")
 
@@ -339,6 +421,7 @@ def verify(root: Path) -> list[str]:
         except ValueError as exc:
             problems.append(str(exc))
 
+    problems.extend(verify_nds_sources(root))
     return problems
 
 
@@ -354,7 +437,7 @@ def main(argv: list[str] | None = None) -> int:
         "--apk",
         type=Path,
         default=None,
-        help="Optional built APK path to verify packaged stripped lib/<abi>/libmgba_libretro.so digests.",
+        help="Optional built APK path to verify packaged stripped core digests.",
     )
     args = parser.parse_args(argv)
 
@@ -371,6 +454,10 @@ def main(argv: list[str] | None = None) -> int:
         f"native core packaging: verified {CANONICAL_CORE} for {', '.join(SUPPORTED_ABIS)} "
         f"against {PROVENANCE_DOC}{apk_note} (no duplicates)"
     )
+    if nds_core_bundled(args.root):
+        print(f"native core packaging: verified {NDS_CORE} against {NDS_PROVENANCE_DOC}")
+    else:
+        print(f"native core packaging: {NDS_CORE} is not bundled; NDS games will report a missing core")
     return 0
 
 

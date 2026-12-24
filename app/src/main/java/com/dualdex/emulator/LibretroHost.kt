@@ -28,7 +28,15 @@ object LibretroHost {
         }
     }
 
+    /** Replaces the loaded core when [coreLibPath] names another one; the same path keeps it. */
     external fun nativeLoadCore(coreLibPath: String): Boolean
+    /** Drops the game and the core library, so a different core can be loaded. */
+    external fun nativeUnloadCore()
+    /**
+     * Loads a game straight from its file, without a JVM copy. The host refuses relative or `..`
+     * paths, symlinks, non-regular files, and images that are empty or over 512 MiB.
+     */
+    external fun nativeLoadGamePath(gamePath: String, systemId: Int): Boolean
     /** [systemId] is a [nativeId]; it becomes the active system before the core sees the ROM. */
     external fun nativeLoadRom(romPath: String, systemId: Int): Boolean
     /** Overrides a core option. Options the core reads at load time must be set before [nativeLoadRom]. */
@@ -43,6 +51,11 @@ object LibretroHost {
     external fun nativeGetSaveStateSize(): Long
     external fun nativeStepFrame()
     external fun nativeSetInputButtons(buttonMask: Int)
+    /** `RETRO_DEVICE_POINTER` position in -0x7fff..0x7fff over the whole core frame. */
+    external fun nativeSetPointer(x: Int, y: Int, pressed: Boolean)
+    /** Blows into the NDS microphone while [active]. */
+    external fun nativeSetMicActive(active: Boolean)
+    external fun nativeSetLidClosed(closed: Boolean)
     external fun nativeGetVideoFrame(directBuffer: ByteBuffer, outMetadata: IntArray): Boolean
     external fun nativeGetAudioSamples(outBuffer: ShortArray): Int
     external fun nativeClearAudio()
@@ -96,6 +109,8 @@ object LibretroHost {
     external fun nativeCheatReset()
     external fun nativeCheatSet(index: Int, enabled: Boolean, code: String)
     external fun nativeReadGbaMemory(address: Int, out: ByteArray): Boolean
+    /** Reads confirmed NDS main RAM; [address] is absolute, in `0x02000000 until 0x02400000`. */
+    external fun nativeReadNdsMainRam(address: Int, out: ByteArray): Boolean
     external fun nativeGetMainStructAddress(gameId: Int): Int
     external fun nativeCleanup()
 

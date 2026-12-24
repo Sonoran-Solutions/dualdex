@@ -1,0 +1,286 @@
+package com.dualdex.emulator
+
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+
+/** One of the two NDS screens. In the core's stacked frame, [TOP] is the upper half. */
+enum class NdsScreen {
+    TOP, BOTTOM;
+
+    val other: NdsScreen get() = if (this == TOP) BOTTOM else TOP
+}
+
+/** What the player picks. The `DS_` modes are for two displays, the others for one. */
+enum class NdsLayoutMode {
+    /** Top screen on display 0, touch screen on display 1. */
+    DS_TOP_BOTTOM_SPLIT,
+    /** Both screens on display 0, in the arrangement that fits it best; the companion keeps display 1. */
+    DS_BOTH_TOP_COMPANION_BOTTOM,
+    /** One screen filling display 0; swapping flips to the other. */
+    DS_SINGLE_FOCUS_FLIP,
+    PORTRAIT_STACKED,
+    LANDSCAPE_SIDE_BY_SIDE,
+    /** One large screen with the other beside it at half its size. */
+    LANDSCAPE_HYBRID_FOCUS,
+    /** One screen on each side of a horizontal fold hinge. */
+    FOLDABLE_CLAMSHELL
+}
+
+/** Which display a surface is on: [PRIMARY] is display 0, [SECONDARY] is display 1. */
+enum class NdsSurfaceRole { PRIMARY, SECONDARY }
+
+data class NdsDisplayState(
+    val mode: NdsLayoutMode = NdsLayoutMode.DS_BOTH_TOP_COMPANION_BOTTOM,
+    val swapped: Boolean = false
+)
+
+/** Pixels from the surface's top-left corner; right and bottom are exclusive. */
+data class NdsRect(val left: Float, val top: Float, val right: Float, val bottom: Float) {
+    val width: Float get() = right - left
+    val height: Float get() = bottom - top
+    fun contains(x: Float, y: Float): Boolean = x >= left && x < right && y >= top && y < bottom
+}
+
+enum class NdsArrangement(
+    /** Width over height of the whole arrangement; null when it takes the display's own shape. */
+    internal val aspect: Float?
+) {
+    SINGLE(4f / 3f),
+    STACKED(2f / 3f),
+    SIDE_BY_SIDE(8f / 3f),
+    HYBRID(2f),
+    CLAMSHELL(null)
+}
+
+/** [first] is the upper, left, large, or only screen, depending on [arrangement]. */
+data class NdsView(val arrangement: NdsArrangement, val first: NdsScreen)
+
+/** Where one screen is drawn. */
+data class NdsPlacement(val screen: NdsScreen, val rect: NdsRect)
+
+/** `RETRO_DEVICE_POINTER` axes, -0x7fff..0x7fff over the core's whole stacked frame. */
+data class NdsPointer(val x: Int, val y: Int)
+
+/**
+ * Splits the core's stacked DS frame into its two screens and places them on a surface. Pure JVM:
+ * the renderer draws what this returns, and touch input is mapped through the same placements.
+ */
+object NdsDualScreenLayout {
+    const val SCREEN_WIDTH = 256
+    const val SCREEN_HEIGHT = 192
+    private const val MAX_SCALE = 4
+    private const val SCREEN_ASPECT = 4f / 3f
+    private const val POINTER_MAX = 0x7fff
+
+    private val TOP_UV = NdsRect(0f, 0f, 1f, 0.5f)
+    private val BOTTOM_UV = NdsRect(0f, 0.5f, 1f, 1f)
+
+    /** The part of the frame texture that holds [screen], with v growing downwards. */
+    fun uvFor(screen: NdsScreen): NdsRect = if (screen == NdsScreen.TOP) TOP_UV else BOTTOM_UV
+
+    /** True for a frame of both screens stacked without a gap, at 1x to 4x. */
+    fun isStackedFrame(width: Int, height: Int): Boolean =
+        width % SCREEN_WIDTH == 0 && width / SCREEN_WIDTH in 1..MAX_SCALE &&
+            height == width / SCREEN_WIDTH * SCREEN_HEIGHT * 2
+
+    /**
+     * What a surface shows, or null for nothing. [displayWidth] and [displayHeight] are those of the
+     * display, never the surface: the surface is sized from the resulting aspect, so choosing from
+     * it would feed back into itself. A split without a second surface shows both screens instead,
+     * so the touch screen is always reachable.
+     */
+    fun viewFor(
+        state: NdsDisplayState,
+        role: NdsSurfaceRole,
+        secondaryAttached: Boolean,
+        displayWidth: Int,
+        displayHeight: Int
+    ): NdsView? {
+        val first = if (state.swapped) NdsScreen.BOTTOM else NdsScreen.TOP
+        val split = state.mode == NdsLayoutMode.DS_TOP_BOTTOM_SPLIT && secondaryAttached
+        if (role == NdsSurfaceRole.SECONDARY) {
+            return if (split) NdsView(NdsArrangement.SINGLE, first.other) else null
+        }
+        val arrangement = when (state.mode) {
+            NdsLayoutMode.DS_TOP_BOTTOM_SPLIT ->
+                if (split) NdsArrangement.SINGLE else bestForBoth(displayWidth, displayHeight)
+            NdsLayoutMode.DS_BOTH_TOP_COMPANION_BOTTOM -> bestForBoth(displayWidth, displayHeight)
+            NdsLayoutMode.DS_SINGLE_FOCUS_FLIP -> NdsArrangement.SINGLE
+            NdsLayoutMode.PORTRAIT_STACKED -> NdsArrangement.STACKED
+            NdsLayoutMode.LANDSCAPE_SIDE_BY_SIDE -> NdsArrangement.SIDE_BY_SIDE
+            NdsLayoutMode.LANDSCAPE_HYBRID_FOCUS -> NdsArrangement.HYBRID
+            NdsLayoutMode.FOLDABLE_CLAMSHELL -> NdsArrangement.CLAMSHELL
+        }
+        return NdsView(arrangement, first)
+    }
+
+    /** Whichever equal-size arrangement draws the screens larger. */
+    private fun bestForBoth(width: Int, height: Int): NdsArrangement {
+        val stacked = minOf(width / SCREEN_WIDTH.toFloat(), height / (2f * SCREEN_HEIGHT))
+        val sideBySide = minOf(width / (2f * SCREEN_WIDTH), height / SCREEN_HEIGHT.toFloat())
+        return if (sideBySide > stacked) NdsArrangement.SIDE_BY_SIDE else NdsArrangement.STACKED
+    }
+
+    /** Aspect the surface should be given to show [view] without bars. */
+    fun aspectOf(view: NdsView, displayWidth: Int, displayHeight: Int): Float =
+        view.arrangement.aspect
+            ?: if (displayWidth > 0 && displayHeight > 0) displayWidth.toFloat() / displayHeight
+            else NdsArrangement.STACKED.aspect!!
+
+    /**
+     * Screen rectangles of [view] on a [width] x [height] surface. Screens keep 4:3 and are centered
+     * with bars unless [stretch]. [hinge] is the horizontal fold in surface pixels, kept clear by
+     * [NdsArrangement.CLAMSHELL]; without a usable one the surface is split in half.
+     */
+    fun placements(
+        view: NdsView,
+        width: Int,
+        height: Int,
+        hinge: NdsRect? = null,
+        stretch: Boolean = false
+    ): List<NdsPlacement> {
+        if (width <= 0 || height <= 0) return emptyList()
+        val surface = NdsRect(0f, 0f, width.toFloat(), height.toFloat())
+        val second = view.first.other
+        val aspect = view.arrangement.aspect
+        if (aspect == null) {
+            val fold = hinge?.takeIf { it.top > 0f && it.bottom >= it.top && it.bottom < surface.bottom }
+            val middle = surface.bottom / 2
+            val upper = surface.copy(bottom = fold?.top ?: middle)
+            val lower = surface.copy(top = fold?.bottom ?: middle)
+            return listOf(
+                NdsPlacement(view.first, if (stretch) upper else fit(upper, SCREEN_ASPECT)),
+                NdsPlacement(second, if (stretch) lower else fit(lower, SCREEN_ASPECT))
+            )
+        }
+        val box = if (stretch) surface else fit(surface, aspect)
+        return when (view.arrangement) {
+            NdsArrangement.STACKED -> listOf(
+                NdsPlacement(view.first, box.part(0f, 0f, 1f, 0.5f)),
+                NdsPlacement(second, box.part(0f, 0.5f, 1f, 1f))
+            )
+            NdsArrangement.SIDE_BY_SIDE -> listOf(
+                NdsPlacement(view.first, box.part(0f, 0f, 0.5f, 1f)),
+                NdsPlacement(second, box.part(0.5f, 0f, 1f, 1f))
+            )
+            NdsArrangement.HYBRID -> listOf(
+                NdsPlacement(view.first, box.part(0f, 0f, 2f / 3f, 1f)),
+                NdsPlacement(second, box.part(2f / 3f, 0.5f, 1f, 1f))
+            )
+            else -> listOf(NdsPlacement(view.first, box))
+        }
+    }
+
+    /** The largest [aspect] rectangle centered in [area]. */
+    private fun fit(area: NdsRect, aspect: Float): NdsRect {
+        val w = minOf(area.width, area.height * aspect)
+        val h = w / aspect
+        val left = area.left + (area.width - w) / 2
+        val top = area.top + (area.height - h) / 2
+        return NdsRect(left, top, left + w, top + h)
+    }
+
+    private fun NdsRect.part(l: Float, t: Float, r: Float, b: Float) =
+        NdsRect(left + width * l, top + height * t, left + width * r, top + height * b)
+
+    /**
+     * Maps a touch at surface pixel ([x], [y]) to the core's pointer. Null for a touch on the top
+     * screen or a bar; with [clamp], those map to the nearest touch-screen edge instead, so a drag
+     * that leaves the screen does not jump. Always null when the touch screen is not shown.
+     *
+     * The core reads the pointer against its whole frame, whose lower half is the touch screen, so
+     * y spans only 0..0x7fff.
+     */
+    fun pointerFor(placements: List<NdsPlacement>, x: Float, y: Float, clamp: Boolean = false): NdsPointer? {
+        val rect = placements.firstOrNull { it.screen == NdsScreen.BOTTOM }?.rect ?: return null
+        if (rect.width <= 0f || rect.height <= 0f || x.isNaN() || y.isNaN()) return null
+        if (!clamp && !rect.contains(x, y)) return null
+        val u = ((x - rect.left) / rect.width).coerceIn(0f, 1f)
+        val v = ((y - rect.top) / rect.height).coerceIn(0f, 1f)
+        return NdsPointer(
+            x = Math.round((u * 2f - 1f) * POINTER_MAX),
+            y = Math.round(v * POINTER_MAX)
+        )
+    }
+}
+
+/** The arrangement shared by all surfaces of one core, read by each of them on every vsync. */
+class NdsDisplayController {
+    private val stateRef = AtomicReference(NdsDisplayState())
+    private val secondarySurfaces = AtomicInteger(0)
+
+    val state: NdsDisplayState get() = stateRef.get()
+
+    /** True while a [NdsSurfaceRole.SECONDARY] surface is on screen. */
+    val secondaryAttached: Boolean get() = secondarySurfaces.get() > 0
+
+    fun setMode(mode: NdsLayoutMode) {
+        update { it.copy(mode = mode) }
+    }
+
+    /**
+     * Exchanges the two screens. Only texture coordinates change, with no surface or core work, so
+     * it shows on the next vsync of each display.
+     */
+    fun swapScreens() {
+        update { it.copy(swapped = !it.swapped) }
+    }
+
+    private inline fun update(change: (NdsDisplayState) -> NdsDisplayState) {
+        while (true) {
+            val old = stateRef.get()
+            if (stateRef.compareAndSet(old, change(old))) return
+        }
+    }
+
+    internal fun onSecondaryAttached() { secondarySurfaces.incrementAndGet() }
+    internal fun onSecondaryDetached() { secondarySurfaces.updateAndGet { maxOf(0, it - 1) } }
+}
+
+/**
+ * Follows the one finger that acts as the stylus. A touch counts only when it starts on the touch
+ * screen; it is then clamped to that screen until lifted. Synchronized because an input release may
+ * come from another thread than the touches.
+ */
+internal class NdsStylusTracker(private val send: (x: Int, y: Int, pressed: Boolean) -> Unit) {
+    private var pointerId = NONE
+    private var last = NdsPointer(0, 0)
+
+    val isDown: Boolean @Synchronized get() = pointerId != NONE
+
+    /** Returns whether this finger became the stylus. */
+    @Synchronized
+    fun onDown(id: Int, x: Float, y: Float, placements: List<NdsPlacement>): Boolean {
+        if (isDown) return false
+        last = NdsDualScreenLayout.pointerFor(placements, x, y) ?: return false
+        pointerId = id
+        send(last.x, last.y, true)
+        return true
+    }
+
+    @Synchronized
+    fun onMove(id: Int, x: Float, y: Float, placements: List<NdsPlacement>) {
+        if (id != pointerId) return
+        val at = NdsDualScreenLayout.pointerFor(placements, x, y, clamp = true) ?: return cancel()
+        if (at == last) return
+        last = at
+        send(at.x, at.y, true)
+    }
+
+    @Synchronized
+    fun onUp(id: Int) {
+        if (id == pointerId) cancel()
+    }
+
+    /** Lifts the stylus where it was, e.g. when the layout under the finger changed. */
+    @Synchronized
+    fun cancel() {
+        if (!isDown) return
+        pointerId = NONE
+        send(last.x, last.y, false)
+    }
+
+    private companion object {
+        const val NONE = -1
+    }
+}

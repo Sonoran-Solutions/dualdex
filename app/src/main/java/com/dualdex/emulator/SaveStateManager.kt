@@ -1204,6 +1204,11 @@ open class SaveStateManager(
             Log.e(TAG, "Refusing battery save flush for ${identity.storageKey}: $reason")
             return SaveWriteResult.Failure(reason)
         }
+        // DS homebrew and some cards have no save memory. Reporting that as a failed flush would
+        // keep the player from ever leaving the game, since a switch or close aborts on failure.
+        if (coreCoordinator.activeSystem == SystemId.NDS && coreCoordinator.getSaveRamSize() == 0L) {
+            return SaveWriteResult.Success(canonicalWritten = false, mirrorStatus = MirrorStatus.UNAVAILABLE)
+        }
 
         val stagingFile = getStagingFile(identity, "battery.sav")
         val flushed = nativeFlushSaveRam(stagingFile.absolutePath)
@@ -1287,7 +1292,7 @@ open class SaveStateManager(
         val initialStatus: MirrorStatus
         synchronized(globalSaveLock) {
             val canonicalResult = flushBatterySaveCanonicalOnlyLocked(identity)
-            if (canonicalResult !is SaveWriteResult.Success) {
+            if (canonicalResult !is SaveWriteResult.Success || !canonicalResult.canonicalWritten) {
                 return canonicalResult
             }
 

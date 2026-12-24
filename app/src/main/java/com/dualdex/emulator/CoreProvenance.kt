@@ -116,3 +116,48 @@ object CoreProvenance {
         md.digest().joinToString("") { "%02x".format(it) }
     }.getOrNull()
 }
+
+/**
+ * Verified provenance metadata for the bundled melonDS DS libretro core, which plays NDS.
+ *
+ * Same two-digest scheme as [CoreProvenance]: [MELONDSDS_APK_SHA256_BY_ABI] is what
+ * `nativeLibraryDir` holds on a device, [MELONDSDS_SOURCE_SHA256_BY_ABI] is the committed
+ * `app/src/main/jniLibs/` input. Sourced from `docs/MELONDS_CORE_PROVENANCE.md`, reproduced by
+ * `tools/build_melondsds_android.sh`, enforced by `tools/ci/check_native_core_packaging.py`.
+ */
+object MelonDsProvenance {
+    const val CORE_NAME = "melonDS DS (libretro)"
+    const val CANONICAL_FILENAME = CoreLocator.MELONDSDS_CORE_FILENAME
+    const val VERSION = "1.4.0"
+    const val UPSTREAM_COMMIT = "f394adbacb5722ee97c1b37c8064da9a25818310"
+    /** melonDS revision the core embeds. */
+    const val MELONDS_COMMIT = "16f127dbb587a73371827ce79689c5d237c4b59b"
+    const val TOOLCHAIN_SUMMARY = CoreProvenance.TOOLCHAIN_SUMMARY
+    const val LICENSE_SPDX = "GPL-3.0-or-later"
+
+    /** Packaged APK-extracted (`llvm-strip --strip-unneeded`) SHA-256 digests verified at runtime. */
+    val MELONDSDS_APK_SHA256_BY_ABI: Map<String, String> = mapOf(
+        "arm64-v8a" to "f391a3bfb67177c91bdcb78b587b2401939c9f35518ce631a147400e4504ae7b",
+        "x86_64" to "3d9f6f584cd0033f41761ad70b397f103d15ce31d71be75f61c4766dd6dd0c9b"
+    )
+
+    /** Committed `app/src/main/jniLibs/<abi>/libmelondsds_libretro.so` SHA-256 digests. */
+    val MELONDSDS_SOURCE_SHA256_BY_ABI: Map<String, String> = mapOf(
+        "arm64-v8a" to "2640c1c8f930313e4db709b2f5ca61e32838730b58dad4d52d036ddcdddcdee5",
+        "x86_64" to "e7d92723df40958f1c2b77866b9d3a06ebe60d2837e76a25a2feb8a18dccbb44"
+    )
+
+    /** True only for the canonical file name carrying the digest pinned for [cpuAbi]. */
+    fun isPinned(cpuAbi: String, filename: String, sha256: String?): Boolean =
+        filename == CANONICAL_FILENAME && sha256 != null &&
+            MELONDSDS_APK_SHA256_BY_ABI[cpuAbi].equals(sha256.trim(), ignoreCase = true)
+
+    /** Diagnostics line for [coreFile]; version and license are claimed only for the pinned binary. */
+    fun diagnosticsSummaryForFile(coreFile: File?, cpuAbi: String): String = when {
+        coreFile == null || !coreFile.isFile || !coreFile.canRead() ->
+            "missing ($CANONICAL_FILENAME not found)"
+        isPinned(cpuAbi, coreFile.name, CoreProvenance.computeSha256(coreFile)) ->
+            "melonDS DS $VERSION (libretro, commit ${UPSTREAM_COMMIT.take(7)}, $TOOLCHAIN_SUMMARY, $LICENSE_SPDX, $cpuAbi)"
+        else -> "melonDS DS (libretro, unverified binary: ${coreFile.name}, $cpuAbi)"
+    }
+}

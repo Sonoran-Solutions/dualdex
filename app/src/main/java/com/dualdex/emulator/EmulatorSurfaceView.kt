@@ -5,7 +5,9 @@ import android.opengl.GLES20
 import android.opengl.GLSurfaceView
 import android.util.AttributeSet
 import android.util.Log
+import android.view.MotionEvent
 import android.view.SurfaceHolder
+import com.dualdex.system.SystemId
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
@@ -151,8 +153,6 @@ internal class EmulationLoopController(
         rateProvider: () -> Float,
         onEffectiveSpeedChanged: (Float) -> Unit
     ) {
-        val targetFps = 59.7275
-        val baseIntervalNs = (1_000_000_000.0 / targetFps).toLong() // 16,742,706 ns
         var nextDeadlineNs = System.nanoTime()
 
         FastForwardDiagnostics.refreshFromSystemProperty()
@@ -167,7 +167,7 @@ internal class EmulationLoopController(
                     onEffectiveSpeedChanged(rate)
                 }
                 val speed = rate.toInt().coerceIn(1, 8)
-                val targetIntervalNs = (baseIntervalNs / rate).toLong().coerceAtLeast(1_000_000L)
+                val targetIntervalNs = (frameIntervalNs(coordinator.activeSystem) / rate).toLong().coerceAtLeast(1_000_000L)
                 FastForwardDiagnostics.onSpeedChanged(speed)
                 FastForwardDiagnostics.setTargetInterval(targetIntervalNs)
                 FastForwardDiagnostics.onLoopIteration()
@@ -230,6 +230,12 @@ internal class EmulationLoopController(
 
     companion object {
         const val DEFAULT_JOIN_TIMEOUT_MS = 300L
+
+        private const val GBA_FRAME_NS = 16_742_706L // 59.7275 fps, also GB and GBC
+        private const val NDS_FRAME_NS = 16_715_113L // 59.8261 fps
+
+        internal fun frameIntervalNs(system: SystemId?): Long =
+            if (system == SystemId.NDS) NDS_FRAME_NS else GBA_FRAME_NS
     }
 }
 
@@ -242,6 +248,8 @@ class EmulatorSurfaceView @JvmOverloads constructor(
 
     private companion object {
         const val TAG = "DualDexEmu"
+        /** Two triangle-strip quads of four (x, y) vertices. */
+        const val NDS_QUAD_FLOATS = 2 * 4 * 2
     }
 
     fun setShortcutHandler(handler: ((InputManager.Trigger) -> Unit)?) { inputManager.onShortcut = handler }
@@ -250,8 +258,11 @@ class EmulatorSurfaceView @JvmOverloads constructor(
     fun setRewindChordEnabled(enabled: Boolean) { inputManager.rewindChordEnabled = enabled }
     fun resetTriggerHolds() { inputManager.resetTriggers() }
 
-    /** Releases buttons, chords, touch overlay, and trigger holds (pause, focus loss, unload). */
-    fun releaseAllInputs() { inputManager.releaseAllInputs() }
+    /** Releases buttons, chords, touch overlay, trigger holds and the DS stylus (pause, focus loss, unload). */
+    fun releaseAllInputs() {
+        inputManager.releaseAllInputs()
+        stylus.cancel()
+    }
     fun setSwapAB(swap: Boolean) { inputManager.swapAB = swap }
     fun setTouchMask(mask: Int) { inputManager.touchMask = mask }
 
@@ -264,6 +275,7 @@ class EmulatorSurfaceView @JvmOverloads constructor(
     private var isTextureAllocated = false
     private var lastAllocatedWidth = 0
     private var lastAllocatedHeight = 0
+    private var lastAllocatedFormat = 0
 
     @Volatile
     private var speedMultiplier: Int = 1
@@ -425,6 +437,32 @@ class EmulatorSurfaceView @JvmOverloads constructor(
     private var surfaceWidth: Int = 1920
     private var surfaceHeight: Int = 1080
 
+    private val ndsDisplay get() = LibretroCoreCoordinator.defaultInstance.ndsDisplay
+
+    /**
+     * Which display this surface is on; set it before the view is attached. A [NdsSurfaceRole.SECONDARY]
+     * surface only draws and takes touches. It never paces the core, which the primary one does.
+     */
+    var surfaceRole: NdsSurfaceRole = NdsSurfaceRole.PRIMARY
+        set(value) {
+            check(!isAttachedToWindow) { "surfaceRole must be set before the view is attached" }
+            field = value
+        }
+
+    /** Horizontal fold in this view's pixels for [NdsLayoutMode.FOLDABLE_CLAMSHELL]; null when flat. */
+    @Volatile var foldHinge: NdsRect? = null
+
+    /** Where the DS screens are drawn; empty outside an NDS session. Written on the GL thread. */
+    @Volatile private var ndsPlacements: List<NdsPlacement> = emptyList()
+    private val ndsVertexBuffer = newFloatBuffer(NDS_QUAD_FLOATS)
+    private val ndsTexCoordBuffer = newFloatBuffer(NDS_QUAD_FLOATS)
+    private val stylus = NdsStylusTracker { x, y, pressed ->
+        LibretroCoreCoordinator.defaultInstance.setPointer(x, y, pressed)
+    }
+
+    private fun newFloatBuffer(floats: Int): FloatBuffer =
+        ByteBuffer.allocateDirect(floats * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+
     private val loopController = EmulationLoopController(
         coordinator = LibretroCoreCoordinator.defaultInstance,
         onWarn = { Log.w(TAG, it) },
@@ -432,6 +470,7 @@ class EmulatorSurfaceView @JvmOverloads constructor(
     )
 
     fun startEmulation() {
+        if (surfaceRole == NdsSurfaceRole.SECONDARY) return
         loopController.start(
             rateProvider = {
                 // Smart FF runs every frame (it counts frames to learn/verify) but only ever slows down.
@@ -468,7 +507,39 @@ class EmulatorSurfaceView @JvmOverloads constructor(
 
     override fun onPause() {
         stopEmulation()
+        stylus.cancel()
         super.onPause()
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (surfaceRole == NdsSurfaceRole.SECONDARY) ndsDisplay.onSecondaryAttached()
+    }
+
+    override fun onDetachedFromWindow() {
+        if (surfaceRole == NdsSurfaceRole.SECONDARY) ndsDisplay.onSecondaryDetached()
+        stylus.cancel()
+        super.onDetachedFromWindow()
+    }
+
+    /** Fingers on the drawn DS touch screen become the stylus; everything else is left alone. */
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        val placements = ndsPlacements
+        val i = event.actionIndex
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                if (!stylus.onDown(event.getPointerId(i), event.getX(i), event.getY(i), placements) &&
+                    !stylus.isDown
+                ) return super.onTouchEvent(event)
+            }
+            MotionEvent.ACTION_MOVE -> for (p in 0 until event.pointerCount) {
+                stylus.onMove(event.getPointerId(p), event.getX(p), event.getY(p), placements)
+            }
+            MotionEvent.ACTION_POINTER_UP -> stylus.onUp(event.getPointerId(i))
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> stylus.cancel()
+            else -> return super.onTouchEvent(event)
+        }
+        return true
     }
 
     init {
@@ -624,7 +695,7 @@ class EmulatorSurfaceView @JvmOverloads constructor(
     override fun onDrawFrame(gl: GL10?) {
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
 
-        // Fetch latest frame pixels from native buffer (paced at 59.7275 FPS by DualDexEmuLoop;
+        // Fetch latest frame pixels from native buffer (paced by DualDexEmuLoop;
         // retro_run itself executes on the coordinator's emulator owner thread)
         pixelBuffer.position(0)
         val hasFrame = LibretroCoreCoordinator.defaultInstance.getVideoFrame(pixelBuffer, frameMetadata)
@@ -635,7 +706,9 @@ class EmulatorSurfaceView @JvmOverloads constructor(
             val pixelFormat = frameMetadata[3] // 2 = RGB565, 1 = XRGB8888
 
             publishGeometry(
-                width, height, LibretroCoreCoordinator.defaultInstance.displayAspectFor(width, height)
+                width, height,
+                ndsAspectFor(width, height)
+                    ?: LibretroCoreCoordinator.defaultInstance.displayAspectFor(width, height)
             )
 
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textureId)
@@ -644,7 +717,9 @@ class EmulatorSurfaceView @JvmOverloads constructor(
             val glFormat = if (pixelFormat == 2) GLES20.GL_RGB else GLES20.GL_RGBA
             val glType = if (pixelFormat == 2) GLES20.GL_UNSIGNED_SHORT_5_6_5 else GLES20.GL_UNSIGNED_BYTE
 
-            if (!isTextureAllocated || lastAllocatedWidth != width || lastAllocatedHeight != height) {
+            if (!isTextureAllocated || lastAllocatedWidth != width || lastAllocatedHeight != height ||
+                lastAllocatedFormat != pixelFormat
+            ) {
                 // Initial texture allocation
                 GLES20.glTexImage2D(
                     GLES20.GL_TEXTURE_2D, 0, glFormat,
@@ -654,6 +729,7 @@ class EmulatorSurfaceView @JvmOverloads constructor(
                 isTextureAllocated = true
                 lastAllocatedWidth = width
                 lastAllocatedHeight = height
+                lastAllocatedFormat = pixelFormat
             } else {
                 // High-performance zero-reallocation subimage update
                 GLES20.glTexSubImage2D(
@@ -667,10 +743,20 @@ class EmulatorSurfaceView @JvmOverloads constructor(
         // the texture still holds the previous session's last frame.
         if (!hasFrame) {
             LibretroCoreCoordinator.defaultInstance.systemVideoGeometry?.let {
-                publishGeometry(it.fbWidth, it.fbHeight, it.displayAspect)
+                publishGeometry(it.fbWidth, it.fbHeight, ndsAspectFor(it.fbWidth, it.fbHeight) ?: it.displayAspect)
             }
+            updateNdsPlacements(emptyList())
             return
         }
+
+        val ndsView = ndsViewFor(frameMetadata[0], frameMetadata[1])
+        updateNdsPlacements(
+            ndsView?.let {
+                NdsDualScreenLayout.placements(it, surfaceWidth, surfaceHeight, foldHinge, stretchToFit)
+            }.orEmpty()
+        )
+        // The second display belongs to the companion except while it shows a DS screen.
+        if (ndsView == null && surfaceRole == NdsSurfaceRole.SECONDARY) return
 
         // Render with active shader filter
         activeProgram = consoleShader?.let { consoleProgramMap[it] }
@@ -687,19 +773,59 @@ class EmulatorSurfaceView @JvmOverloads constructor(
         }
 
         GLES20.glEnableVertexAttribArray(posHandle)
-        GLES20.glVertexAttribPointer(posHandle, 2, GLES20.GL_FLOAT, false, 0, vertexBuffer)
+        GLES20.glVertexAttribPointer(posHandle, 2, GLES20.GL_FLOAT, false, 0, if (ndsView != null) ndsVertexBuffer else vertexBuffer)
 
         GLES20.glEnableVertexAttribArray(texCoordHandle)
-        GLES20.glVertexAttribPointer(texCoordHandle, 2, GLES20.GL_FLOAT, false, 0, texCoordBuffer)
+        GLES20.glVertexAttribPointer(texCoordHandle, 2, GLES20.GL_FLOAT, false, 0, if (ndsView != null) ndsTexCoordBuffer else texCoordBuffer)
 
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textureId)
         GLES20.glUniform1i(texHandle, 0)
 
-        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        for (quad in 0 until if (ndsView != null) ndsPlacements.size else 1) {
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, quad * 4, 4)
+        }
 
         GLES20.glDisableVertexAttribArray(posHandle)
         GLES20.glDisableVertexAttribArray(texCoordHandle)
+    }
+
+    /** What this surface shows of a [width] x [height] DS frame; null for any other frame or for nothing. */
+    private fun ndsViewFor(width: Int, height: Int): NdsView? {
+        if (LibretroCoreCoordinator.defaultInstance.activeSystem != SystemId.NDS ||
+            !NdsDualScreenLayout.isStackedFrame(width, height)
+        ) return null
+        val metrics = resources.displayMetrics
+        return NdsDualScreenLayout.viewFor(
+            ndsDisplay.state, surfaceRole, ndsDisplay.secondaryAttached, metrics.widthPixels, metrics.heightPixels
+        )
+    }
+
+    private fun ndsAspectFor(width: Int, height: Int): Float? = ndsViewFor(width, height)?.let {
+        val metrics = resources.displayMetrics
+        NdsDualScreenLayout.aspectOf(it, metrics.widthPixels, metrics.heightPixels)
+    }
+
+    /** Rebuilds the quads when the layout changed, and lifts a stylus that was down on the old one. */
+    private fun updateNdsPlacements(placements: List<NdsPlacement>) {
+        if (placements == ndsPlacements) return
+        ndsVertexBuffer.position(0)
+        ndsTexCoordBuffer.position(0)
+        for ((screen, rect) in placements) {
+            val left = rect.left / surfaceWidth * 2f - 1f
+            val right = rect.right / surfaceWidth * 2f - 1f
+            val top = 1f - rect.top / surfaceHeight * 2f
+            val bottom = 1f - rect.bottom / surfaceHeight * 2f
+            ndsVertexBuffer.put(floatArrayOf(left, bottom, right, bottom, left, top, right, top))
+            val uv = NdsDualScreenLayout.uvFor(screen)
+            ndsTexCoordBuffer.put(
+                floatArrayOf(uv.left, uv.bottom, uv.right, uv.bottom, uv.left, uv.top, uv.right, uv.top)
+            )
+        }
+        ndsVertexBuffer.position(0)
+        ndsTexCoordBuffer.position(0)
+        ndsPlacements = placements
+        post { stylus.cancel() }
     }
 
     private fun publishGeometry(width: Int, height: Int, displayAspect: Float) {

@@ -55,6 +55,11 @@ uint32_t ra_bridge_read_memory(const RaBridge* bridge, uint32_t address, uint8_t
         if (region->type == RC_MEMORY_TYPE_UNUSED) return 0;
         if (length - 1 > region->end_address - address) return 0;
         const uint32_t absolute = region->real_address + (address - region->start_address);
+        /* On DS only main RAM has a fixed address. The layout's DTCM entry (0x0E000000) is a
+         * placeholder no reader can check, so it stays unmapped. */
+        if (bridge->console_id == RC_CONSOLE_NINTENDO_DS &&
+            (absolute < DUALDEX_NDS_MAIN_RAM_BASE || absolute >= DUALDEX_NDS_MAIN_RAM_END ||
+             length > DUALDEX_NDS_MAIN_RAM_END - absolute)) return 0;
         return bridge->read(bridge->read_userdata, absolute, out, length) ? length : 0;
     }
     return 0;

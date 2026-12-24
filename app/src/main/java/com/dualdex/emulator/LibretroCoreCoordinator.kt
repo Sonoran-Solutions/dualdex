@@ -191,9 +191,22 @@ open class LibretroCoreCoordinator(
 
     /** What the loaded system presents, known before its first frame; null when no ROM is loaded. */
     val systemVideoGeometry: CoreVideoGeometry?
-        get() = activeSystem?.let(SystemDescriptor::forSystem)?.let {
-            CoreVideoGeometry.fromFrame(it.nativeWidth, it.nativeHeight, it.defaultAspectRatio)
-        }
+        get() = activeSystem?.let(SystemDescriptor::forSystem)?.let(CoreVideoGeometry::forSystem)
+
+    /** How the two NDS screens are arranged, shared by every surface that draws this core. */
+    internal val ndsDisplay = NdsDisplayController()
+
+    /** Path of the core library in the host; null when none is loaded or the last load failed. */
+    @Volatile internal var loadedCorePath: String? = null
+        private set
+
+    /**
+     * Digest the rewind ring may bind to: the loaded ROM's, or null for a system that does not
+     * support rewind. A null binding stores nothing, so NDS states (tens of MiB) are never captured.
+     */
+    private fun rewindSessionSha(): String? = loadedRomSha256?.takeIf {
+        activeSystem?.let(SystemDescriptor::forSystem)?.rewindSupportedByDefault != false
+    }
 
     /**
      * Display aspect for a [fbWidth] x [fbHeight] frame: the system's own when the frame is its
@@ -253,7 +266,7 @@ open class LibretroCoreCoordinator(
                 // before a reset starts a protected run.
                 advanceGeneration()
             }
-            rewindBuffer.bindSession(loadedRomSha256, stateGeneration)
+            rewindBuffer.bindSession(rewindSessionSha(), stateGeneration)
             rewindFrameCounter = 0L
         }
         rewindBuffer.enforceHardcorePolicy(policy)
@@ -319,7 +332,7 @@ open class LibretroCoreCoordinator(
         }
         rewindBuffer.setEnabled(enabled)
         if (enabled) {
-            rewindBuffer.bindSession(loadedRomSha256, stateGeneration)
+            rewindBuffer.bindSession(rewindSessionSha(), stateGeneration)
         } else {
             rewindBuffer.clear()
         }
@@ -526,7 +539,7 @@ open class LibretroCoreCoordinator(
     private fun captureRewindSnapshotOnCoreThreadIfDue() {
         reconcilePendingRewindEnabledLocked()
         if (!_rewindEnabled || !raHardcorePolicy.mayUseRewind || romUnloaded) return
-        val sha = loadedRomSha256 ?: return
+        val sha = rewindSessionSha() ?: return
         val gen = stateGeneration
         val frameNum = ++rewindFrameCounter
         if (!rewindBuffer.shouldCaptureFrame(frameNum)) return
@@ -560,7 +573,7 @@ open class LibretroCoreCoordinator(
         if (!_rewindEnabled || !raHardcorePolicy.mayUseRewind || romUnloaded) {
             return@executeExclusive false
         }
-        val sha = loadedRomSha256 ?: return@executeExclusive false
+        val sha = rewindSessionSha() ?: return@executeExclusive false
         rewindBuffer.enforceHardcorePolicy(raHardcorePolicy)
         if (!raHardcorePolicy.mayUseRewind) {
             return@executeExclusive false
@@ -596,13 +609,19 @@ open class LibretroCoreCoordinator(
         } finally {
             rewindFrameCounter = 0L
             if (!transferSucceeded) {
-                rewindBuffer.bindSession(loadedRomSha256, stateGeneration)
+                rewindBuffer.bindSession(rewindSessionSha(), stateGeneration)
             }
         }
     }
 
+    /** Makes [coreLibPath] the loaded core, keeping it when it already is. Any running game is dropped otherwise. */
+    fun ensureCore(coreLibPath: String): Boolean = executeExclusive {
+        loadedCorePath == coreLibPath || loadCore(coreLibPath)
+    }
+
     fun loadCore(coreLibPath: String): Boolean = executeExclusive {
         romBindingGeneration++
+        loadedCorePath = null
         cheatRomSha256 = null
         loadedRomSha256 = null
         romUnloaded = true
@@ -616,12 +635,13 @@ open class LibretroCoreCoordinator(
         var loaded = false
         try {
             loaded = onCoreThread {
-                try {
+                bridge?.loadCore(coreLibPath) ?: try {
                     LibretroHost.nativeLoadCore(coreLibPath)
                 } catch (_: UnsatisfiedLinkError) {
                     true
                 }
             }
+            loadedCorePath = coreLibPath.takeIf { loaded }
             return@executeExclusive loaded
         } finally {
             if (!loaded && !wasPinned) {
@@ -634,14 +654,23 @@ open class LibretroCoreCoordinator(
         loadRomLocked(romPath, SystemDescriptor.fromFilename(romPath)?.id, null, null)
     }
 
-    /** The session manager calls this only after hashing the exact cached file passed below. */
+    /** Loads [gamePath] through the streaming path; the image is never read into the JVM heap. */
+    fun loadGamePath(gamePath: String, system: SystemId): Boolean = executeExclusive {
+        loadRomLocked(gamePath, system, null, null)
+    }
+
+    /**
+     * The session manager calls this only after hashing the exact cached file passed below.
+     * [raHash] identifies the game to RetroAchievements; blank means it cannot be identified.
+     */
     internal fun loadVerifiedRom(
         romPath: String,
         identity: RomIdentity,
-        system: SystemId = SystemId.GBA
+        system: SystemId = SystemId.GBA,
+        raHash: String = identity.md5
     ): Boolean = executeExclusive {
         require(identity.isValid && identity.sha256.matches(Regex("[0-9a-fA-F]{64}")))
-        loadRomLocked(romPath, system, identity.sha256.lowercase(), identity.md5.lowercase())
+        loadRomLocked(romPath, system, identity.sha256.lowercase(), raHash.lowercase())
     }
 
     private fun loadRomLocked(
@@ -663,7 +692,14 @@ open class LibretroCoreCoordinator(
             if (system == SystemId.GB) {
                 setCoreOptionNative(OPTION_GB_PALETTE, dmgPalettePreset ?: DEFAULT_GB_PALETTE)
             }
-            bridge?.loadRom(romPath, system) ?: try {
+            val coreBridge = bridge
+            if (system == SystemId.NDS) {
+                coreBridge?.loadGamePath(romPath, system) ?: try {
+                    LibretroHost.nativeLoadGamePath(romPath, system.nativeId)
+                } catch (_: UnsatisfiedLinkError) {
+                    false
+                }
+            } else coreBridge?.loadRom(romPath, system) ?: try {
                 LibretroHost.nativeLoadRom(romPath, system.nativeId)
             } catch (_: UnsatisfiedLinkError) {
                 false
@@ -674,7 +710,7 @@ open class LibretroCoreCoordinator(
         if (ok) loadedRomSha256 = authorizedSha256
         updateRaRom(md5.takeIf { ok })
         rewindFrameCounter = 0L
-        rewindBuffer.bindSession(if (ok) authorizedSha256 else null, stateGeneration)
+        rewindBuffer.bindSession(rewindSessionSha(), stateGeneration)
         rewindBuffer.enforceHardcorePolicy(raHardcorePolicy)
         return ok
     }
@@ -771,7 +807,7 @@ open class LibretroCoreCoordinator(
         if (!raHardcorePolicy.mayLoadSaveState) return@executeExclusive false
         advanceGeneration()
         rewindFrameCounter = 0L
-        rewindBuffer.bindSession(loadedRomSha256, stateGeneration)
+        rewindBuffer.bindSession(rewindSessionSha(), stateGeneration)
         onCoreThread {
             bridge?.loadState(statePath) ?: try {
                 LibretroHost.nativeLoadState(statePath)
@@ -784,7 +820,7 @@ open class LibretroCoreCoordinator(
     fun loadSaveRam(savePath: String): Boolean = executeExclusive {
         advanceGeneration()
         rewindFrameCounter = 0L
-        rewindBuffer.bindSession(loadedRomSha256, stateGeneration)
+        rewindBuffer.bindSession(rewindSessionSha(), stateGeneration)
         onCoreThread {
             bridge?.loadSaveRam(savePath) ?: try {
                 LibretroHost.nativeLoadSaveRam(savePath)
@@ -807,7 +843,7 @@ open class LibretroCoreCoordinator(
     fun resetCore(): Unit = executeExclusive {
         advanceGeneration()
         rewindFrameCounter = 0L
-        rewindBuffer.bindSession(loadedRomSha256, stateGeneration)
+        rewindBuffer.bindSession(rewindSessionSha(), stateGeneration)
         onCoreThread {
             val coreBridge = bridge
             if (coreBridge != null) {
@@ -845,6 +881,7 @@ open class LibretroCoreCoordinator(
         updateRaRom()
         advanceGeneration()
         rewindBuffer.bindSession(null, stateGeneration)
+        loadedCorePath = null
         if (bridge == null) {
             onCoreThread {
                 LibretroHost.nativeCleanup()
@@ -940,6 +977,50 @@ open class LibretroCoreCoordinator(
 
     open fun setInputButtons(buttonMask: Int) {
         LibretroHost.nativeSetInputButtons(buttonMask)
+    }
+
+    /**
+     * Touch position as `RETRO_DEVICE_POINTER` axes; see [NdsDualScreenLayout.pointerFor].
+     *
+     * Like [setInputButtons], the three calls below skip the lock and the owner thread: they only
+     * publish an atomic input snapshot that the core samples on its next frame.
+     */
+    open fun setPointer(x: Int, y: Int, pressed: Boolean) =
+        publishInput({ it.setPointer(x, y, pressed) }) { LibretroHost.nativeSetPointer(x, y, pressed) }
+
+    /** Blows into the NDS microphone while [active]. */
+    open fun setMicActive(active: Boolean) =
+        publishInput({ it.setMicActive(active) }) { LibretroHost.nativeSetMicActive(active) }
+
+    /** Closes or opens the NDS lid; most games sleep while it is closed. */
+    open fun setLidClosed(closed: Boolean) =
+        publishInput({ it.setLidClosed(closed) }) { LibretroHost.nativeSetLidClosed(closed) }
+
+    private inline fun publishInput(toBridge: (LibretroCoreBridge) -> Unit, toHost: () -> Unit) {
+        val coreBridge = bridge
+        if (coreBridge != null) {
+            toBridge(coreBridge)
+        } else {
+            try {
+                toHost()
+            } catch (_: UnsatisfiedLinkError) {}
+        }
+    }
+
+    /**
+     * Fills [out] from NDS main RAM at the absolute [address]. False, leaving [out] unspecified,
+     * unless an NDS ROM is loaded and the whole range lies in `0x02000000 until 0x02400000`.
+     */
+    open fun readNdsMainRam(address: Int, out: ByteArray): Boolean = try {
+        executeExclusive(50L) {
+            activeSystem == SystemId.NDS && onCoreThread {
+                bridge?.readNdsMainRam(address, out) ?: LibretroHost.nativeReadNdsMainRam(address, out)
+            }
+        }
+    } catch (_: LinkageError) {
+        false
+    } catch (_: Exception) {
+        false
     }
 
     /**

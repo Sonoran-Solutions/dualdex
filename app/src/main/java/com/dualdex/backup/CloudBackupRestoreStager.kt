@@ -136,7 +136,8 @@ class CloudBackupRestoreStager(
     /**
      * Fully verifies a received snapshot, contents included, and only then promotes it to pending.
      * A bad one is set aside as `rejected.zip`, and the earlier pending snapshot and its decisions
-     * stay as they are. Units of the earlier one that are still undecided are carried over.
+     * stay as they are. Units of the earlier one that are still undecided are carried over. If the
+     * earlier one cannot be read, nothing is merged: it may be fine, so it keeps its place.
      *
      * Staging is opened once, and every change goes through that handle. Throws, changing nothing
      * more, once the staging path leads to another directory.
@@ -159,8 +160,10 @@ class CloudBackupRestoreStager(
                 // The failure may be about files in a directory that took the place of this one.
                 requireStagingAt(directory)
                 if (directory.attributes(incoming.name) != null) directory.rename(incoming.name, directory, rejected.name)
-                val reason = (e as? CloudBackupSnapshotCodec.InvalidSnapshotException)?.message
-                return CloudRestorePlan(null, emptyList(), reason ?: "Snapshot could not be staged")
+                val invalid = e as? CloudBackupSnapshotCodec.InvalidSnapshotException
+                return CloudRestorePlan(
+                    null, emptyList(), invalid?.message ?: "Snapshot could not be staged", isComplete = invalid != null
+                )
             }
             directory.deleteIfExists(resolved.name)
         }
@@ -175,6 +178,7 @@ class CloudBackupRestoreStager(
     /**
      * Entries of the current pending snapshot that [incoming] must not displace. The newer
      * snapshot decides a ROM's saves only if it brings a battery save; without one it adds to them.
+     * Throws, leaving the pending snapshot in place, when it cannot be read.
      */
     private fun undecidedAfter(
         incoming: CloudBackupSnapshotCodec.Manifest,
@@ -186,7 +190,7 @@ class CloudBackupRestoreStager(
             CloudBackupSnapshotCodec.verify(pending, MAX_PENDING_BYTES)
         } catch (_: CloudBackupSnapshotCodec.InvalidSnapshotException) {
             requireStagingAt(directory)
-            // Damaged on disk: nothing in it can be imported, so keep it as evidence only.
+            // Read and found damaged: nothing in it can be imported, so keep it as evidence only.
             directory.rename(pending.name, directory, rejected.name)
             return emptyList()
         }
@@ -422,13 +426,17 @@ class CloudBackupRestoreStager(
      * came from, so it must carry them until they are imported. Device-transfer files are never
      * carried: they have no manifest, and a snapshot would make them look verified and import
      * them unasked on the next fresh install.
+     *
+     * Throws when the staged snapshot cannot be read: a backup without its saves would replace the
+     * only cloud copy of them. A damaged one has nothing to carry.
      */
-    internal fun carryForwardSources(): List<CloudBackupSnapshotCodec.Source> = plan(forReview = false).items
-        .filter {
-            it.source == CloudRestorePlan.Source.CLOUD_SNAPSHOT &&
-                it.classification == CloudRestorePlan.Classification.SAFE_TO_IMPORT_NEW
-        }
-        .flatMap { item -> item.entries.map { entry -> stagedSource(entry) { readStaged(item.source, entry) } } }
+    @Throws(IOException::class)
+    internal fun carryForwardSources(): List<CloudBackupSnapshotCodec.Source> = synchronized(SaveStateManager.globalSaveLock) {
+        val snapshot = planSnapshot()
+        if (!snapshot.isComplete) throw IOException("Staged snapshot could not be read")
+        snapshot.items.filter { it.classification == CloudRestorePlan.Classification.SAFE_TO_IMPORT_NEW }
+            .flatMap { item -> item.entries.map { entry -> stagedSource(entry) { readStaged(item.source, entry) } } }
+    }
 
     private fun planUnit(
         unit: CloudRestorePlan.UnitKey,

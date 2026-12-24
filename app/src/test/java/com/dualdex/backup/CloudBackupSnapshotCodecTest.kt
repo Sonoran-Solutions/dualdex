@@ -7,6 +7,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -17,6 +18,7 @@ import java.io.IOException
 import java.nio.file.Files
 import java.util.zip.CRC32
 import java.util.zip.ZipEntry
+import java.util.zip.ZipException
 import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 
@@ -272,12 +274,37 @@ class CloudBackupSnapshotCodecTest {
         assertRejected(forgeWithManifest(good, emptyList()), "Snapshot entries do not match the manifest")
     }
 
-    @Test fun symlinkedOrMissingArchiveIsRejected() {
+    @Test fun symlinkedArchiveIsRejected() {
         build()
         val link = File(temp.root, "link.zip")
         Files.createSymbolicLink(link.toPath(), archive.toPath())
         assertRejected(link, "Snapshot is not a regular file")
-        assertRejected(File(temp.root, "missing.zip"))
+    }
+
+    /** Fails without claiming that the archive is damaged, and without naming its path. */
+    private fun assertUnreadable(file: File, entry: CloudBackupSnapshotCodec.Entry) {
+        for (read in listOf({ CloudBackupSnapshotCodec.verify(file) }, { CloudBackupSnapshotCodec.readEntry(file, entry) })) {
+            val error = assertThrows(IOException::class.java) { read() }
+            assertFalse(error is InvalidSnapshotException)
+            assertEquals("Snapshot could not be read", error.message)
+        }
+    }
+
+    @Test fun archiveThatCannotBeReadIsNotCalledDamaged() {
+        val built = build()
+        val entry = built.entries.first()
+        assertUnreadable(File(temp.root, "missing.zip"), entry)
+        tree.withoutAccess(archive) { assertUnreadable(archive, entry) }
+        tree.withoutAccess(archive.parentFile!!) { assertUnreadable(archive, entry) }
+        assertEquals(built, CloudBackupSnapshotCodec.verify(archive))
+    }
+
+    @Test fun zipErrorCausedByAFailedReadIsNotCalledDamage() {
+        // Opens as a regular file of size 0, which ZipFile calls an empty archive, but reading it fails with EIO.
+        val file = File("/proc/self/mem")
+        assumeTrue(Files.isReadable(file.toPath()))
+        assertThrows(ZipException::class.java) { ZipFile(file) }
+        assertUnreadable(file, build().entries.first())
     }
 
     @Test fun contentChecksBindIdentityAndKeepOtherPreferenceValuesOut() {

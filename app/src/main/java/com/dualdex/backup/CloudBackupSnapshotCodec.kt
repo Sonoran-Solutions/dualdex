@@ -6,6 +6,7 @@ import com.dualdex.emulator.storage.RomSaveMetadata
 import com.dualdex.nuzlocke.NuzlockeStore
 import org.json.JSONObject
 import java.io.BufferedOutputStream
+import java.io.EOFException
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
@@ -25,6 +26,7 @@ import java.security.MessageDigest
 import java.util.UUID
 import java.util.zip.CRC32
 import java.util.zip.ZipEntry
+import java.util.zip.ZipException
 import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 
@@ -49,6 +51,10 @@ object CloudBackupSnapshotCodec {
     const val ENTRY_OVERHEAD_BYTES = 1024L
     private const val MAX_MANIFEST_BYTES = MAX_ENTRIES * ENTRY_OVERHEAD_BYTES.toInt()
 
+    /**
+     * The archive was read and its contents are wrong. Being unable to read it is a plain
+     * [IOException] instead: that says nothing about the archive, which must then be left alone.
+     */
     class InvalidSnapshotException(message: String) : IOException(message)
 
     class Source(
@@ -154,14 +160,15 @@ object CloudBackupSnapshotCodec {
     /**
      * Validates structure, manifest and every entry digest. Nothing is extracted.
      * [requireValidContent] also applies [isContentValid] to every entry.
+     * Throws [InvalidSnapshotException] only for damage, any other [IOException] if it cannot be read.
      */
-    @Throws(InvalidSnapshotException::class)
+    @Throws(IOException::class)
     fun verify(
         archive: File,
         maxArchiveBytes: Long = MAX_ARCHIVE_BYTES,
         requireValidContent: Boolean = false
-    ): Manifest = reading(archive) { zip ->
-        if (archive.length() !in 1..maxArchiveBytes) throw InvalidSnapshotException("Snapshot size is out of range")
+    ): Manifest = reading(archive) { zip, archiveBytes ->
+        if (archiveBytes !in 1..maxArchiveBytes) throw InvalidSnapshotException("Snapshot size is out of range")
         val names = HashSet<String>()
         for (entry in zip.entries()) {
             if (names.size >= MAX_ENTRIES + 2) throw InvalidSnapshotException("Snapshot has too many entries")
@@ -190,9 +197,9 @@ object CloudBackupSnapshotCodec {
         Manifest(digest, entries)
     }
 
-    /** Reads one entry again, re-checking its size and digest. */
-    @Throws(InvalidSnapshotException::class)
-    fun readEntry(archive: File, entry: Entry): ByteArray = reading(archive) { it.readVerified(entry) }
+    /** Reads one entry again, re-checking its size and digest. Fails like [verify]. */
+    @Throws(IOException::class)
+    fun readEntry(archive: File, entry: Entry): ByteArray = reading(archive) { zip, _ -> zip.readVerified(entry) }
 
     /** Semantic check shared by backup selection and restore planning. Saves and states are opaque. */
     fun isContentValid(relativePath: String, bytes: ByteArray): Boolean {
@@ -267,17 +274,35 @@ object CloudBackupSnapshotCodec {
         return entries
     }
 
-    private fun <T> reading(archive: File, block: (ZipFile) -> T): T = try {
-        if (!Files.isRegularFile(archive.toPath(), LinkOption.NOFOLLOW_LINKS)) {
-            throw InvalidSnapshotException("Snapshot is not a regular file")
-        }
-        ZipFile(archive).use(block)
+    /** Runs [block] with the open archive and its size. */
+    private fun <T> reading(archive: File, block: (ZipFile, Long) -> T): T = try {
+        // Unlike `Files.isRegularFile` and `File.length`, this throws when the file cannot be examined.
+        val attributes = Files.readAttributes(archive.toPath(), BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+        if (!attributes.isRegularFile) throw InvalidSnapshotException("Snapshot is not a regular file")
+        ZipFile(archive).use { block(it, attributes.size()) }
     } catch (e: InvalidSnapshotException) {
         throw e
-    } catch (_: Exception) {
-        throw InvalidSnapshotException("Snapshot is malformed")
+    } catch (e: Exception) {
+        val blamesContent = when (e) {
+            is ZipException, is EOFException -> true
+            is IOException, is SecurityException -> false
+            else -> true // Unchecked parser failures, and JSONException.
+        }
+        // Android's ZipFile also reports failed opens and reads as ZipException, so the bytes must prove readable.
+        if (blamesContent && isReadable(archive)) throw InvalidSnapshotException("Snapshot is malformed")
+        throw IOException("Snapshot could not be read") // No cause: filesystem messages contain paths.
     } catch (_: StackOverflowError) { // JsonDepthGuard bounds nesting first; this is the backstop.
         throw InvalidSnapshotException("Snapshot is malformed")
+    }
+
+    /** Whether every byte of [file] can be read right now. */
+    private fun isReadable(file: File): Boolean = try {
+        Files.newInputStream(file.toPath(), StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS).use(::digestOf)
+        true
+    } catch (_: IOException) {
+        false
+    } catch (_: SecurityException) {
+        false
     }
 
     private fun ZipFile.readVerified(entry: Entry): ByteArray =

@@ -37,7 +37,7 @@ Code is in `com.dualdex.backup`:
 - **Device-transfer files** held because the ROM already had saves appear as conflicts in the same card. They have no manifest, so startup never imports them. Files the import cannot use, such as recovery copies and legacy saves, stay until discarded. Imported device-transfer states are marked `.no_autoload`: they can be loaded by hand but never resume at boot. A file that could not be held is counted as not kept. A different copy already held under the same path is renamed to `<name>.superseded-<id>`, never overwritten.
 - **Nuzlocke runs** are written by the app on its own queue. A restore waits for a write in progress, saves any local progress that never reached the disk (it becomes the `.json.bak`), swaps the file, and drops every older queued or failed revision. While that runs, new edits of the same run are refused rather than accepted and lost. A screen still holding the old run reloads instead of writing it back.
 - **Lifecycle.** An import or replace started in Settings always finishes. Its message and refresh are dropped if the companion screen is gone by then.
-- **Cleanup.** Staging is deleted once nothing in it is left to decide. A damaged snapshot, or one with only invalid units left, is kept as `rejected.zip` until discarded and never replaces an earlier good one.
+- **Cleanup.** Staging is deleted once nothing in it is left to decide. A damaged snapshot, or one with only invalid units left, is kept as `rejected.zip` until discarded and never replaces an earlier good one. A pending snapshot is only set aside once it was read and found damaged. If it cannot be read, it stays pending with its decisions, and a snapshot received meanwhile is set aside instead of merged.
 
 **Changes from the design below**
 
@@ -45,7 +45,7 @@ Code is in `com.dualdex.backup`:
 - Legacy and recovery saves are never in the cloud snapshot, so the portable legacy bindings were dropped. The legacy-assignment file is included as evidence but never imported: its keys hash the old device's absolute paths.
 - Ordinary device-transfer files are still restored in place when nothing local exists, rather than staged. This keeps the shipped behavior. ROMs with local saves are protected.
 - States marked `.no_autoload`, or no newer than `resume_barrier`, are left out and counted. Neither marker is in the snapshot, so on a fresh install such a state could resume over the battery save. Manual states made before the last import or replace therefore have no cloud copy.
-- Saves staged from a cloud restore but not yet imported, for ROMs with no local save, are carried into the next cloud snapshot, which would otherwise replace the only cloud copy of them. Quarantined device-transfer files are never carried: a snapshot would make unverified data look verified and import it unasked on the next fresh install.
+- Saves staged from a cloud restore but not yet imported, for ROMs with no local save, are carried into the next cloud snapshot, which would otherwise replace the only cloud copy of them. If the staged snapshot cannot be read, the backup fails instead of leaving them out. Quarantined device-transfer files are never carried: a snapshot would make unverified data look verified and import it unasked on the next fresh install.
 - Restore problems are recorded, not thrown. In AOSP `android-14.0.0_r75`, `PerformUnifiedRestoreTask` clears the app's data after a failed restore, and `FullRestoreEngine` skips its usual clear beforehand when the app has its own agent.
 
 ### Open gates

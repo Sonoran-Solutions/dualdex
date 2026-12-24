@@ -620,6 +620,75 @@ class CloudBackupRestoreStagerTest {
         assertEquals(3, stager.plan().items.size)
     }
 
+    @Test fun unreadablePendingSnapshotSurvivesLaterReceiptsAndMergesOnceReadable() {
+        target.battery(romA, seed = 50)
+        receive()
+        stager.applyNonConflicting(null) // Leaves romA undecided and records the rest as done.
+        val pending = File(stagingDir, "pending.zip")
+        val decisions = File(stagingDir, "resolved.txt")
+        val (snapshotA, decided) = pending.readBytes() to decisions.readBytes()
+        val romC = source.rom(3)
+        val snapshotB = target.archiveOf("saves_v2/$romC/battery.sav" to byteArrayOf(9))
+        val malformed = snapshotB.copyOf(snapshotB.size / 2)
+        target.withoutAccess(pending) {
+            for (received in listOf(snapshotB, malformed)) {
+                val plan = receive(received)
+                assertNotNull(plan.rejection)
+                assertTrue(plan.items.isEmpty())
+                // Only the snapshot that just arrived is set aside.
+                assertArrayEquals(received, File(stagingDir, "rejected.zip").readBytes())
+                assertArrayEquals(decided, decisions.readBytes())
+                assertEquals(listOf("pending.zip", "rejected.zip", "resolved.txt"), stagingDir.list()!!.sorted())
+            }
+            val plan = stager.plan()
+            assertFalse(plan.isComplete)
+            assertNull("what cannot be read cannot be discarded", plan.discardToken)
+            assertTrue(stager.applyNonConflicting(null).isEmpty())
+        }
+        assertArrayEquals(snapshotA, pending.readBytes())
+        assertArrayEquals(decided, decisions.readBytes())
+        assertEquals(listOf(romA), stager.plan().items.map { it.romSha256 })
+        val merged = receive(snapshotB)
+        assertNull(merged.rejection)
+        assertEquals(setOf(romA, romC), merged.items.map { it.romSha256 }.toSet())
+        assertEquals(ApplyResult.APPLIED, replace(romA))
+        stager.applyNonConflicting(null)
+        assertArrayEquals(source.bytes(4096, 1), live("saves_v2/$romA/battery.sav").readBytes())
+        assertArrayEquals(byteArrayOf(9), live("saves_v2/$romC/battery.sav").readBytes())
+    }
+
+    @Test fun corruptPendingSnapshotIsSetAsideForTheNextOne() {
+        val romC = source.rom(3)
+        val next = target.archiveOf("saves_v2/$romC/battery.sav" to byteArrayOf(9))
+        val good = snapshotBytes()
+        val corrupt = listOf(
+            byteArrayOf(), "not a zip".toByteArray(), good.copyOf(good.size / 2),
+            good.copyOf().also { it[200] = (it[200].toInt() xor 1).toByte() }
+        )
+        for (bytes in corrupt) {
+            receive()
+            val pending = File(stagingDir, "pending.zip").apply { writeBytes(bytes) }
+            assertThrows(CloudBackupSnapshotCodec.InvalidSnapshotException::class.java) { CloudBackupSnapshotCodec.verify(pending) }
+            val plan = receive(next)
+            assertNull(plan.rejection)
+            assertEquals(listOf(romC), plan.items.map { it.romSha256 })
+            assertArrayEquals(bytes, File(stagingDir, "rejected.zip").readBytes())
+            assertArrayEquals(next, pending.readBytes())
+            assertTrue(stagingDir.deleteRecursively())
+        }
+    }
+
+    @Test fun cloudBackupIsRefusedWhileStagedSavesCannotBeRead() {
+        target.battery(romA, seed = 50)
+        receive()
+        target.withoutAccess(File(stagingDir, "pending.zip")) {
+            assertThrows(IOException::class.java) { target.cloudBackup() }
+            assertEquals(CloudBackupStatus.Event.CLOUD_FAILED, target.status.last(restore = false)?.event)
+        }
+        val next = File(temp.root, "next.zip").apply { writeBytes(target.cloudBackup()) }
+        assertTrue(CloudBackupSnapshotCodec.verify(next).entries.any { it.relativePath == "saves_v2/$romB/battery.sav" })
+    }
+
     @Test fun truncatedOrOversizedStreamsAreNotStaged() {
         val bytes = snapshotBytes()
         assertFalse(stager.receiveSnapshot(bytes.copyOf(100).inputStream(), bytes.size.toLong()))

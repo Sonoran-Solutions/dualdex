@@ -36,6 +36,22 @@ class HnsBattlerRuntimeStateTest {
         }
     }
 
+    @Test fun `battler position decodes without the Doubles packet and is never inferred from the index`() {
+        val raw = observedTuple(battler = 1).copyOf(184).also { it[182] = 1 }
+        for ((position, playerSide) in listOf(0 to true, 1 to false, 2 to true, 3 to false)) {
+            val state = HnsBattlerRuntimeState.fromNativeArray(raw.copyOf().also { it[183] = position })
+            assertNull(state.doubles)
+            assertEquals(position, state.battlerPosition)
+            assertEquals(playerSide, state.isPlayerSide)
+        }
+        for (unread in listOf(raw.copyOf(182), raw.copyOf().also { it[182] = 0 },
+            raw.copyOf().also { it[183] = 4 }, raw.copyOf().also { it[183] = -1 })) {
+            val state = HnsBattlerRuntimeState.fromNativeArray(unread)
+            assertNull(state.battlerPosition)
+            assertNull(state.isPlayerSide)
+        }
+    }
+
     // ------------------------------------------------------------------
     // Tuple decode
     // ------------------------------------------------------------------

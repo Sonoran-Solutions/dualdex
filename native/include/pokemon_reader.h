@@ -1114,6 +1114,10 @@ typedef struct {
     uint16_t locked_move;
     bool     analytic_turn_order_observed;
     uint8_t  analytic_turn_order; // 0 UNKNOWN, 1 LAST_TO_MOVE, 2 NOT_LAST_TO_MOVE
+    // This battler's gBattlerPositions value (bit 0 = side), which any battler index can hold.
+    // Independent of doubles_observed.
+    bool     battler_position_observed;
+    uint8_t  battler_position;
     bool doubles_observed;
     uint32_t doubles_operands[58]; // version 1, count, absent, Follow Me x2, action flags (Mold Breaker/Pledge); 4 x 13 records
 } BattlerRuntimeState;

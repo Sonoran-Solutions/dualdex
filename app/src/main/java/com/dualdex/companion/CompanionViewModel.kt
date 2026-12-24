@@ -1020,31 +1020,37 @@ class CompanionViewModel(
 
     fun selectHnsEnemyBattler(index: Int) {
         _selectedHnsEnemyBattler.value = index.takeIf { wanted -> _hnsBattlers.value.any {
-            it.state.battlerIndex == wanted && it.state.doubles?.battlers?.getOrNull(wanted)?.position?.and(1) == 1
+            it.state.battlerIndex == wanted && it.state.isPlayerSide == false
         } }
     }
 
-    fun selectedHnsPlayerObservation(slot: Int): BattlerRuntimeObservation? =
-        hnsPlayerObservation(_hnsBattlers.value, slot)
-
-    private fun hnsPlayerObservation(battlers: List<BattlerRuntimeObservation>, slot: Int) =
-        battlers.singleOrNull { it.state.partySlot == slot && isHnsPlayerSide(it.state) }
-
-    /** An invalid field can leave the Doubles packet unread; H&S battler indexes then still alternate sides. */
-    private fun isHnsPlayerSide(state: com.dualdex.pokemon.hns.HnsBattlerRuntimeState): Boolean {
-        val index = state.battlerIndex ?: return false
-        return (state.doubles?.battlers?.getOrNull(index)?.position ?: index) and 1 == 0
+    fun selectedHnsPlayerObservation(slot: Int): BattlerRuntimeObservation? {
+        val battlers = _hnsBattlers.value
+        val state = hnsPlayerBattler(battlers.map { it.state }, slot)
+        return battlers.firstOrNull { it.state === state }
     }
 
     /**
-     * The indexed Doubles battlers. An OBSERVED_INVALID one is not a calculator operand and is dropped,
-     * except a transformed player battler: it is kept only so that its party moves and PP stay refused.
-     * The calculator boundary accepts operands from OBSERVED states alone.
+     * The player battler in party [slot]. Without one, a transformed battler of that slot whose side was
+     * not read stands in: it may be the player's, so its moves count as unread.
+     */
+    private fun hnsPlayerBattler(
+        battlers: List<com.dualdex.pokemon.hns.HnsBattlerRuntimeState>, slot: Int
+    ): com.dualdex.pokemon.hns.HnsBattlerRuntimeState? {
+        val inSlot = battlers.filter { it.partySlot == slot }
+        return inSlot.singleOrNull { it.isPlayerSide == true }
+            ?: inSlot.firstOrNull { it.isPlayerSide == null && it.volatileTransformed }
+    }
+
+    /**
+     * The indexed Doubles battlers. One that is OBSERVED_INVALID or has no shared packet is not a calculator
+     * operand and is dropped, except a transformed battler not known to be a foe: it is kept only so that its
+     * party moves and PP stay refused. The calculator boundary requires OBSERVED states with the packet.
      */
     private fun readHnsDoublesBattlers(gameId: Int): List<BattlerRuntimeObservation> =
         coreCoordinator.readHnsBattlers(gameId).filter {
             (it.status == com.dualdex.pokemon.hns.HnsBattlerRuntimeStatus.OBSERVED && it.doubles != null) ||
-                (it.status.isObservation && it.battlersCount == 4 && it.volatileTransformed && isHnsPlayerSide(it))
+                (it.status.isObservation && it.battlersCount == 4 && it.volatileTransformed && it.isPlayerSide != false)
         }.map { BattlerRuntimeObservation(it, it.resolveAbilityIdentity(activeGameDataPack), it.resolveItemIdentity()) }
 
     fun selectedHnsEnemyObservation(): BattlerRuntimeObservation? = _selectedHnsEnemyBattler.value?.let { index ->
@@ -1082,7 +1088,8 @@ class CompanionViewModel(
             }
             val single = coreCoordinator.readBattlerRuntimeState(gameId, com.dualdex.pokemon.hns.HnsBattlerRole.PLAYER)
             val live = if (single.status == com.dualdex.pokemon.hns.HnsBattlerRuntimeStatus.AMBIGUOUS) {
-                hnsPlayerObservation(readHnsDoublesBattlers(gameId), selectedMemberIndex.value)?.state
+                // The player's own record holds the flag, with or without the shared Doubles packet.
+                hnsPlayerBattler(coreCoordinator.readHnsBattlers(gameId), selectedMemberIndex.value)
             } else {
                 single
             }

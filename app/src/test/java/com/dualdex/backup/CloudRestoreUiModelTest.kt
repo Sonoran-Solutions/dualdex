@@ -66,7 +66,11 @@ class CloudRestoreUiModelTest {
         val model = model(item(1, Classification.CONFLICT_LOCAL_EXISTS, fingerprint = null), token = null)
         assertFalse(model.canReplace || model.canDiscard)
         assertTrue("cannot be compared" in model.stagedLine!! && "cannot be read" in model.stagedLine!!)
-        assertFalse(model(item(1, Classification.CONFLICT_LOCAL_EXISTS), token = "").canDiscard)
+        for (token in listOf(null, "")) {
+            val incomplete = model(item(1, Classification.CONFLICT_LOCAL_EXISTS), token = token)
+            assertFalse(incomplete.canReplace || incomplete.canDiscard)
+            assertTrue("nothing can be replaced or discarded" in incomplete.stagedLine!!)
+        }
     }
 
     @Test fun nothingStagedIsOneQuietStatusWithoutActions() {

@@ -268,6 +268,73 @@ class CloudBackupRestoreCoordinatorTest {
         assertEquals(before, live())
     }
 
+    @Test fun aLinkedLocalSaveBlocksDiscardAndKeepsTheStagedCopy() {
+        val outside = File(temp.newFolder("outside"), "battery.sav").apply { writeBytes(target.bytes(4096, 60)) }
+        target.battery(romB, seed = 50)
+        restoreFromCloud()
+        val shown = coordinator.uiModel()
+        assertTrue(battery(romB).delete())
+        Files.createSymbolicLink(battery(romB).toPath(), outside.toPath())
+        val model = coordinator.uiModel()
+        assertNull(model.discardToken)
+        assertFalse(model.canDiscard || model.canReplace)
+        for (token in listOf(shown.discardToken, model.discardToken)) assertEquals(DiscardResult.STALE_REVIEW, coordinator.discard(token))
+        assertTrue(coordinator.replaceConflicts(shown.conflicts).staleReview)
+        // Startup must not write the good staged copy off as damaged either, or it could be discarded afterwards.
+        coordinator.importNonConflictingOnStartup()
+        assertEquals(listOf("pending.zip", "resolved.txt"), staging.list()!!.sorted())
+        assertNull(coordinator.uiModel().discardToken)
+        assertArrayEquals(target.bytes(4096, 60), outside.readBytes())
+        Files.delete(battery(romB).toPath())
+        assertEquals(1, coordinator.importNonConflictingOnStartup().imported)
+        assertArrayEquals(source.bytes(4096, 2), battery(romB).readBytes())
+    }
+
+    @Test fun aLinkInStagingBlocksReplacementAsWellAsDiscard() {
+        target.battery(romB, seed = 50)
+        restoreFromCloud()
+        val shown = coordinator.uiModel()
+        assertTrue(shown.canReplace && shown.canDiscard)
+        val before = live()
+        val outside = temp.newFolder("outside")
+        for (path in listOf("link", "device_tree/saves_v2/$romA/battery.sav")) {
+            val link = File(staging, path).apply { parentFile!!.mkdirs() }.toPath()
+            Files.createSymbolicLink(link, outside.toPath())
+            val model = coordinator.uiModel()
+            assertFalse(path, model.canReplace || model.canDiscard)
+            assertTrue(path, "nothing can be replaced or discarded" in model.stagedLine!!)
+            for (reviewed in listOf(shown.conflicts, model.conflicts)) if (reviewed.isNotEmpty()) {
+                assertTrue(path, coordinator.replaceConflicts(reviewed).staleReview)
+            }
+            assertEquals(path, DiscardResult.STALE_REVIEW, coordinator.discard(shown.discardToken))
+            assertEquals(path, before, live())
+            Files.delete(link)
+        }
+        assertEquals(1, coordinator.replaceConflicts(coordinator.uiModel().conflicts).imported)
+    }
+
+    @Test fun replaceIsStaleOnceALeftoverTemporaryFileItWouldOverwriteChanged() {
+        source.nuzlocke(romB)
+        target.nuzlocke(romB)
+        target.battery(romB, seed = 50)
+        target.metadata(romA)
+        restoreFromCloud()
+        coordinator.importNonConflictingOnStartup()
+        val paths = listOf("nuzlocke/$romB.json.tmp", "nuzlocke/$romB.json.bak", "saves_v2/$romB/battery.sav.tmp",
+            "saves_v2/$romB/slot_1.state.tmp", "saves_v2/$romB/metadata.json.tmp")
+        for (path in paths) {
+            target.file(path, target.bytes(300, 1))
+            val shown = coordinator.uiModel()
+            assertEquals(2, shown.conflicts.size)
+            target.file(path, target.bytes(300, 2)) // Same size and time.
+            val before = live()
+            assertTrue(path, coordinator.replaceConflicts(shown.conflicts).staleReview)
+            assertEquals(path, DiscardResult.STALE_REVIEW, coordinator.discard(shown.discardToken))
+            assertEquals(path, before, live())
+        }
+        assertEquals(2, coordinator.replaceConflicts(coordinator.uiModel().conflicts).imported)
+    }
+
     @Test fun discardIsStaleOnceAnUnsupportedFileChangedBehindTheSameSizeAndTime() {
         target.file("saves/Old.sav", byteArrayOf(9))
         target.deviceRestore(1_650_000_000_000, "saves/Old.sav" to target.bytes(500, 1))

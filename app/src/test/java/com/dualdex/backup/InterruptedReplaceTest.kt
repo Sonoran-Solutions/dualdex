@@ -143,6 +143,52 @@ class InterruptedReplaceTest {
         assertTrue("settling again changes nothing", BatteryReplaceJournal.recover(live("")))
     }
 
+    /** A `.bak` from the future whose provenance record does not describe it must stay unverified. */
+    @Test fun rollbackNeverMakesAnUnverifiedBackupEligible() {
+        val slot = live("slot_1.state")
+        val future = now + 86_400_000
+        val size = SRAM + 100
+        val records = listOf("${future - 5000}:$size", "$future:${size - 1}", "garbage", "", "$future:$size:1")
+        for (record in records) {
+            live("slot_1.state.no_autoload").delete()
+            slot.delete()
+            tree.file("saves_v2/$rom/slot_1.state.bak", tree.bytes(size, 6), future)
+            val provenance = tree.file("saves_v2/$rom/slot_1.state.bak.mtime", record.toByteArray())
+            dieWhileStagingTheBattery()
+            assertTrue(BatteryReplaceJournal.recover(live("")))
+            assertArrayEquals(record, record.toByteArray(), provenance.readBytes())
+            assertTrue(live("auto_resume.state").delete())
+            assertEquals(record, AtomicSaveFile.RecoveryOutcome.RESTORED_WITHOUT_ORIGINAL_TIMESTAMP, AtomicSaveFile.restoreBackupDetailed(slot))
+            assertNull(record, tree.bootState(rom))
+            tree.file("saves_v2/$rom/auto_resume.state", progress, now - 30_000)
+        }
+    }
+
+    @Test fun rollbackRestoresTheExactBytesOfAVerifiedRecord() {
+        val slot = live("slot_1.state")
+        val future = (now + 86_400_000) / 1000 * 1000
+        tree.file("saves_v2/$rom/slot_1.state.bak", tree.bytes(SRAM + 100, 6), future)
+        val record = " $future:${SRAM + 100}\n"
+        val provenance = tree.file("saves_v2/$rom/slot_1.state.bak.mtime", record.toByteArray())
+        dieWhileStagingTheBattery()
+        assertFalse("removed while the replacement is unsettled", provenance.exists())
+        assertTrue(BatteryReplaceJournal.recover(live("")))
+        assertEquals(record, provenance.readText())
+        assertEquals(AtomicSaveFile.RecoveryOutcome.RESTORED_WITH_ORIGINAL_TIMESTAMP, AtomicSaveFile.restoreBackupDetailed(slot))
+    }
+
+    @Test fun backupChangedAfterItsRecordWasRemovedStaysUnverified() {
+        val slot = live("slot_1.state")
+        val future = now + 86_400_000
+        val backup = tree.file("saves_v2/$rom/slot_1.state.bak", tree.bytes(SRAM + 100, 6), future)
+        tree.file("saves_v2/$rom/slot_1.state.bak.mtime", "${backup.lastModified()}:${SRAM + 100}".toByteArray())
+        dieWhileStagingTheBattery()
+        tree.file("saves_v2/$rom/slot_1.state.bak", tree.bytes(SRAM + 50, 7), future + 60_000)
+        assertTrue(BatteryReplaceJournal.recover(live("")))
+        assertEquals(AtomicSaveFile.RecoveryOutcome.RESTORED_WITHOUT_ORIGINAL_TIMESTAMP, AtomicSaveFile.restoreBackupDetailed(slot))
+        assertEquals("auto_resume.state", tree.bootState(rom))
+    }
+
     @Test fun startupSettlesEveryGameAndTheReplacementCanBeRepeated() {
         dieWhileStagingTheBattery()
         CloudBackupRestoreCoordinator(tree.files).importNonConflictingOnStartup()

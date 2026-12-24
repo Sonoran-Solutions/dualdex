@@ -71,7 +71,7 @@ data class CloudRestoreUiModel(
                 "${items(blocked.size)} with only save states, whose slots are in use on this device${origins(blocked)} (kept until discarded)"
                     .takeIf { blocked.isNotEmpty() },
                 "$unusable damaged or unsupported (kept until discarded)".takeIf { unusable > 0 },
-                "some files cannot be read, so nothing can be discarded right now".takeIf { anyStaged && !isReadable },
+                "some files cannot be read, so nothing can be replaced or discarded right now".takeIf { anyStaged && !isReadable },
                 "changes are disabled because this data belongs to a newer DualDex version".takeIf { readOnly }
             ).joinToString("\n", prefix = "Restored data:\n") { "• $it" }
 
@@ -82,7 +82,7 @@ data class CloudRestoreUiModel(
                 conflicts = reviewed.mapTo(linkedSetOf()) { it.reviewed },
                 discardToken = plan.discardToken,
                 canImport = new.isNotEmpty() && !readOnly,
-                canReplace = reviewed.isNotEmpty() && !readOnly,
+                canReplace = reviewed.isNotEmpty() && isReadable && !readOnly,
                 canDiscard = anyStaged && isReadable && !readOnly,
                 replaceLabel = if (onlyAdds) "Add Restored Save States" else "Replace Conflicting Saves",
                 replaceTitle = if (onlyAdds) "Add save states?" else "Replace saves on this device?",
@@ -97,7 +97,7 @@ data class CloudRestoreUiModel(
             return listOfNotNull(
                 ("The restored copy replaces the save on this device for:\n" + names(plan, replacements) +
                     "\n\nEach replaced save is kept next to the new one as a .bak file, in place of any older .bak. If the save " +
-                    "here is damaged and its .bak is not, that .bak stays and the damaged save is kept as a pre-import copy.")
+                    "here may be damaged and its .bak looks more complete, that .bak stays and the save is kept as a pre-import copy.")
                     .takeIf { replacements.isNotEmpty() },
                 ("Add save states (keeps your current battery save unchanged) for:\n" + names(plan, additions) +
                     "\n\nAdded states can be loaded by hand and never resume by themselves.")

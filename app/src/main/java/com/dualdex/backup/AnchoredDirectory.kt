@@ -3,6 +3,8 @@ package com.dualdex.backup
 import java.io.Closeable
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
+import java.nio.channels.Channels
 import java.nio.channels.FileChannel
 import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
@@ -30,6 +32,10 @@ internal class AnchoredDirectory private constructor(private val stream: SecureD
         )
         return channel as? FileChannel ?: channel.close().let { throw IOException("Staged file cannot be synced") }
     }
+
+    /** Reads a file. Fails when [name] is a link. */
+    fun read(name: String): InputStream =
+        Channels.newInputStream(stream.newByteChannel(component(name), setOf(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)))
 
     /** Null when [name] does not exist. Describes a link itself, not its target. */
     fun attributes(name: String): BasicFileAttributes? = try {

@@ -423,6 +423,16 @@ class NuzlockeStoreTest {
         val twice = org.json.JSONObject(valid).apply { getJSONArray("fallen").run { put(getJSONObject(0)) } }
         assertFalse(check(twice.toString()))
         assertFalse(check("$valid {}"))
+        // Text `JSONTokener` reads as this same complete run although it is not JSON.
+        val lenient = listOf(
+            valid.replace("\"enabled\"", "enabled"), valid.replace("\"enabled\"", "'enabled'"), valid.replace("\"Wurmple\"", "'Wurmple'"),
+            valid.replace("\"Wurmple\"", "Wurmple"), "// run\n$valid", "$valid /* end */", valid.replace("true", "TRUE"),
+            valid.trimEnd().dropLast(1) + ",}", valid.replaceFirst(",", ";")
+        )
+        for (json in lenient) {
+            assertTrue(json != valid)
+            assertFalse(json, check(json))
+        }
         assertFalse(check(""))
     }
 

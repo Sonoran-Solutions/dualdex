@@ -109,6 +109,40 @@ class CloudBackupSnapshotCodecTest {
         assertEquals(listOf(archive.name), archive.parentFile!!.list()!!.toList())
     }
 
+    @Test fun directorySwappedForAnIdenticalLookingOneIsNoticed() {
+        val directory = archive.parentFile!!
+        val moved = File(temp.root, "moved")
+        val decoy = temp.newFolder("decoy")
+        // The path still leads to a perfectly valid archive of the same name, just not to the one being built.
+        build()
+        val valid = archive.readBytes()
+        var temporary = ""
+        CloudBackupSnapshotCodec.temporaryCreatedHook = {
+            temporary = it
+            assertTrue(directory.renameTo(moved))
+            Files.createSymbolicLink(directory.toPath(), decoy.toPath())
+            File(decoy, it).writeBytes(valid)
+        }
+        try {
+            assertEquals("Snapshot self-check failed", assertThrows(IOException::class.java) { build() }.message)
+        } finally {
+            CloudBackupSnapshotCodec.temporaryCreatedHook = null
+        }
+        assertArrayEquals(valid, File(decoy, temporary).readBytes())
+        assertEquals(listOf(archive.name), moved.list()!!.toList())
+    }
+
+    @Test fun metadataAndManifestMustBeStrictJson() {
+        val metadata = com.dualdex.emulator.storage.RomSaveMetadata(rom, "Game").toJson()
+        val path = "saves_v2/$rom/metadata.json"
+        assertTrue(CloudBackupSnapshotCodec.isContentValid(path, metadata.toByteArray()))
+        for (bad in listOf(metadata.replace("\"sha256\"", "sha256"), "$metadata //", metadata.trimEnd().dropLast(1) + ",}")) {
+            assertFalse(bad, CloudBackupSnapshotCodec.isContentValid(path, bad.toByteArray()))
+        }
+        val payload = "saves_v2/$rom/battery.sav" to byteArrayOf(1)
+        assertRejected(forgeWithManifest(manifestFor(payload).replace("\"format\"", "format"), listOf(payload)), "Snapshot is malformed")
+    }
+
     @Test fun buildRefusesSymlinkedDirectoryAndUnlistedPaths() {
         val outside = temp.newFolder("outside")
         Files.createSymbolicLink(archive.parentFile!!.toPath(), outside.toPath())

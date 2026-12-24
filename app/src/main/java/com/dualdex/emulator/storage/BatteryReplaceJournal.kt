@@ -23,6 +23,7 @@ internal object BatteryReplaceJournal {
     private const val HEADER = "dualdex-battery-replace 1"
     private const val ABSENT = "absent"
     private val SHA256 = Regex("[0-9a-f]{64}")
+    private val HEX_BYTES = Regex("([0-9a-f]{2})+")
 
     private data class Intent(
         val oldBatterySha256: String?,
@@ -30,12 +31,15 @@ internal object BatteryReplaceJournal {
         val priorBarrierMs: Long?,
         /** States from the future that get a `.no_autoload` marker they did not have. */
         val excludedStates: List<String>,
-        /** States whose `.bak` is from the future and loses the record that would make it eligible. */
-        val unverifiedBackups: List<String>
+        /**
+         * States whose `.bak` is from the future and loses the provenance record that makes it
+         * eligible, with that record's exact bytes. A record that does not verify is left alone.
+         */
+        val removedProvenance: Map<String, ByteArray>
     ) {
         fun encode() = (
             listOf(HEADER, "old ${oldBatterySha256 ?: ABSENT}", "target $targetBatterySha256", "barrier ${priorBarrierMs ?: ABSENT}") +
-                excludedStates.map { "excluded $it" } + unverifiedBackups.map { "unverified $it" }
+                excludedStates.map { "excluded $it" } + removedProvenance.map { (name, bytes) -> "provenance $name ${toHex(bytes)}" }
             ).joinToString("\n", postfix = "\n")
     }
 
@@ -59,13 +63,13 @@ internal object BatteryReplaceJournal {
                 val state = File(romDir, it)
                 state.lastModified() > nowMs && !AtomicSaveFile.isAutoLoadExcluded(state)
             },
-            unverifiedBackups = SaveStateFiles.allResumeStateNames.filter {
-                backupOf(romDir, it).lastModified() > nowMs && exists(AtomicSaveFile.backupProvenanceFile(File(romDir, it)))
-            }
+            removedProvenance = SaveStateFiles.allResumeStateNames.filter {
+                File(romDir, "$it.bak").lastModified() > nowMs && AtomicSaveFile.hasVerifiedBackup(File(romDir, it))
+            }.associateWith { AtomicSaveFile.backupProvenanceFile(File(romDir, it)).readBytes() }
         )
         writeDurably(journal, intent.encode())
         for (name in intent.excludedStates) writeDurably(AtomicSaveFile.autoLoadExcludedFile(File(romDir, name)), "excluded\n")
-        for (name in intent.unverifiedBackups) Files.deleteIfExists(AtomicSaveFile.backupProvenanceFile(File(romDir, name)).toPath())
+        for (name in intent.removedProvenance.keys) Files.deleteIfExists(AtomicSaveFile.backupProvenanceFile(File(romDir, name)).toPath())
         writeDurably(barrier, nowMs.toString(), nowMs)
     }
 
@@ -116,12 +120,8 @@ internal object BatteryReplaceJournal {
             writeDurably(barrier, intent.priorBarrierMs.toString(), intent.priorBarrierMs)
         }
         for (name in intent.excludedStates) Files.deleteIfExists(AtomicSaveFile.autoLoadExcludedFile(File(romDir, name)).toPath())
-        for (name in intent.unverifiedBackups) {
-            val backup = backupOf(romDir, name)
-            if (isRegular(backup)) {
-                writeDurably(AtomicSaveFile.backupProvenanceFile(File(romDir, name)), "${backup.lastModified()}:${backup.length()}")
-            }
-        }
+        // Never rebuilt from the backup as it is now: that would vouch for a file nothing had verified.
+        for ((name, bytes) in intent.removedProvenance) writeDurably(AtomicSaveFile.backupProvenanceFile(File(romDir, name)), bytes)
         syncDirectory(romDir)
     }
 
@@ -133,25 +133,36 @@ internal object BatteryReplaceJournal {
         val target = value(2, "target")?.takeIf(SHA256::matches) ?: return null
         val barrier = value(3, "barrier") ?: return null
         val barrierMs = if (barrier == ABSENT) null else barrier.toLongOrNull()?.takeIf { it >= 0 } ?: return null
-        val rest = lines.drop(4).map { it.substringBefore(' ') to it.substringAfter(' ') }
-        if (rest.any { (key, name) -> key !in setOf("excluded", "unverified") || !SaveStateFiles.isResumeStateName(name) }) return null
-        return Intent(
-            old.takeIf { it != ABSENT }, target, barrierMs,
-            rest.filter { it.first == "excluded" }.map { it.second }, rest.filter { it.first == "unverified" }.map { it.second }
-        )
+        val excluded = ArrayList<String>()
+        val provenance = LinkedHashMap<String, ByteArray>()
+        for (parts in lines.drop(4).map { it.split(' ') }) {
+            if (parts.size < 2 || !SaveStateFiles.isResumeStateName(parts[1])) return null
+            when {
+                parts[0] == "excluded" && parts.size == 2 -> excluded += parts[1]
+                parts[0] == "provenance" && parts.size == 3 -> provenance[parts[1]] = fromHex(parts[2]) ?: return null
+                else -> return null
+            }
+        }
+        return Intent(old.takeIf { it != ABSENT }, target, barrierMs, excluded, provenance)
     }
 
-    private fun backupOf(romDir: File, stateName: String) = File(romDir, "$stateName.bak")
+    private fun toHex(bytes: ByteArray) = bytes.joinToString("") { "%02x".format(it) }
+    private fun fromHex(hex: String): ByteArray? =
+        if (!HEX_BYTES.matches(hex)) null else hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+
     private fun exists(file: File) = Files.exists(file.toPath(), LinkOption.NOFOLLOW_LINKS)
     private fun isRegular(file: File) = Files.isRegularFile(file.toPath(), LinkOption.NOFOLLOW_LINKS)
 
     /** Content and time are on disk before [file] appears under its name, and the name before this returns. */
-    private fun writeDurably(file: File, content: String, modifiedAtMs: Long? = null) {
+    private fun writeDurably(file: File, content: String, modifiedAtMs: Long? = null) =
+        writeDurably(file, content.toByteArray(Charsets.UTF_8), modifiedAtMs)
+
+    private fun writeDurably(file: File, content: ByteArray, modifiedAtMs: Long? = null) {
         val directory = file.parentFile!!
         val temp = Files.createTempFile(directory.toPath(), "${file.name}.", ".tmp")
         try {
             FileChannel.open(temp, StandardOpenOption.WRITE).use { channel ->
-                val bytes = ByteBuffer.wrap(content.toByteArray(Charsets.UTF_8))
+                val bytes = ByteBuffer.wrap(content)
                 while (bytes.hasRemaining()) channel.write(bytes)
                 if (modifiedAtMs != null && !temp.toFile().setLastModified(modifiedAtMs)) throw IOException("Time could not be set")
                 channel.force(true)

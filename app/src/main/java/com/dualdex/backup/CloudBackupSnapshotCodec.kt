@@ -5,16 +5,19 @@ import com.dualdex.emulator.storage.JsonDepthGuard
 import com.dualdex.emulator.storage.RomSaveMetadata
 import com.dualdex.nuzlocke.NuzlockeStore
 import org.json.JSONObject
+import java.io.BufferedOutputStream
 import java.io.File
-import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.io.OutputStream
+import java.nio.channels.Channels
 import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.LinkOption
-import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
+import java.security.DigestOutputStream
 import java.security.MessageDigest
+import java.util.UUID
 import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
@@ -62,42 +65,73 @@ object CloudBackupSnapshotCodec {
 
     data class Manifest(val sha256: String, val entries: List<Entry>)
 
+    /** Called with the temporary file's name right after it was created. For tests. */
+    @Volatile
+    internal var temporaryCreatedHook: ((String) -> Unit)? = null
+
     /**
      * Builds and re-verifies the archive in a private temp file next to [destination], then renames
      * it into place atomically. On any failure [destination] is untouched and the temp file is gone.
+     *
+     * The temp file is created, read back, published and deleted through the open directory, so
+     * replacing that directory with a link meanwhile fails the build and changes nothing elsewhere.
      */
     @Throws(IOException::class)
     fun build(sources: List<Source>, destination: File, maxArchiveBytes: Long = MAX_ARCHIVE_BYTES): Manifest {
         if (sources.size !in 1..MAX_ENTRIES) throw IOException("Snapshot entry count is out of range")
-        val directory = destination.parentFile ?: throw IOException("Snapshot has no parent directory")
-        requireNoSymlinks(directory.absoluteFile.parentFile ?: directory, destination)
-        Files.createDirectories(directory.toPath())
-        val temp = Files.createTempFile(directory.toPath(), "snapshot-", ".tmp")
-        try {
-            val entries = ArrayList<Entry>(sources.size)
-            FileOutputStream(temp.toFile()).use { output ->
-                val zip = ZipOutputStream(output)
-                for (source in sources) {
-                    val bytes = source.read()
-                    if (bytes.size.toLong() != source.sizeBytes) throw IOException("Snapshot source changed while reading")
-                    entries += Entry(source.relativePath, source.sizeBytes, sha256(bytes), source.modifiedAtMillis)
-                    zip.putStored(source.relativePath, bytes)
+        val path = destination.absoluteFile.parentFile ?: throw IOException("Snapshot has no parent directory")
+        val root = path.parentFile ?: path
+        requireNoSymlinks(root, destination)
+        return AnchoredDirectory.open(root, path, create = true).use { directory ->
+            val temp = "snapshot-${UUID.randomUUID()}.tmp"
+            val channel = directory.create(temp)
+            try {
+                val written = MessageDigest.getInstance("SHA-256")
+                val entries = channel.use {
+                    temporaryCreatedHook?.invoke(temp)
+                    val output = DigestOutputStream(BufferedOutputStream(Channels.newOutputStream(it)), written)
+                    writeArchive(sources, output).also { _ ->
+                        output.flush()
+                        channel.force(true)
+                    }
                 }
-                val manifestBytes = encodeManifest(entries)
-                zip.putStored(MANIFEST_ENTRY, manifestBytes)
-                zip.putStored(MANIFEST_DIGEST_ENTRY, sha256(manifestBytes).toByteArray(Charsets.US_ASCII))
-                zip.finish()
-                output.fd.sync()
+                // `ZipFile` can only open a path, which might name another file by now. So the bytes
+                // behind the open directory must also be the ones written above.
+                val manifest = verify(File(path, temp), maxArchiveBytes)
+                if (manifest.entries != entries || !directory.isAt(path) ||
+                    !directory.read(temp).use(::digestOf).contentEquals(written.digest())
+                ) throw IOException("Snapshot self-check failed")
+                directory.rename(temp, directory, destination.name)
+                runCatching { FileChannel.open(path.toPath(), StandardOpenOption.READ).use { it.force(true) } }
+                manifest
+            } finally {
+                directory.deleteIfExists(temp) // Already gone after a successful rename.
             }
-            val manifest = verify(temp.toFile(), maxArchiveBytes)
-            if (manifest.entries != entries) throw IOException("Snapshot self-check failed")
-            Files.move(
-                temp, destination.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING
-            )
-            runCatching { FileChannel.open(directory.toPath(), StandardOpenOption.READ).use { it.force(true) } }
-            return manifest
-        } finally {
-            Files.deleteIfExists(temp)
+        }
+    }
+
+    private fun writeArchive(sources: List<Source>, output: OutputStream): List<Entry> {
+        val zip = ZipOutputStream(output)
+        val entries = sources.map { source ->
+            val bytes = source.read()
+            if (bytes.size.toLong() != source.sizeBytes) throw IOException("Snapshot source changed while reading")
+            zip.putStored(source.relativePath, bytes)
+            Entry(source.relativePath, source.sizeBytes, sha256(bytes), source.modifiedAtMillis)
+        }
+        val manifestBytes = encodeManifest(entries)
+        zip.putStored(MANIFEST_ENTRY, manifestBytes)
+        zip.putStored(MANIFEST_DIGEST_ENTRY, sha256(manifestBytes).toByteArray(Charsets.US_ASCII))
+        zip.finish()
+        return entries
+    }
+
+    private fun digestOf(input: InputStream): ByteArray {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buffer = ByteArray(64 * 1024)
+        while (true) {
+            val read = input.read(buffer)
+            if (read < 0) return digest.digest()
+            digest.update(buffer, 0, read)
         }
     }
 
@@ -150,8 +184,9 @@ object CloudBackupSnapshotCodec {
         val rom = pathClass.romSha256
         return when (pathClass.category) {
             QuotaBackupSelection.Category.CANONICAL_BATTERY, QuotaBackupSelection.Category.STATE -> bytes.isNotEmpty()
-            QuotaBackupSelection.Category.SAVE_METADATA ->
-                RomSaveMetadata.fromJson(String(bytes, Charsets.UTF_8))?.sha256.equals(rom, ignoreCase = true)
+            QuotaBackupSelection.Category.SAVE_METADATA -> String(bytes, Charsets.UTF_8).let {
+                JsonDepthGuard.isStrict(it) && RomSaveMetadata.fromJson(it)?.sha256.equals(rom, ignoreCase = true)
+            }
             QuotaBackupSelection.Category.NUZLOCKE ->
                 rom != null && NuzlockeStore.validateStrictJson(String(bytes, Charsets.UTF_8), rom)
             QuotaBackupSelection.Category.LEGACY_ASSIGNMENTS -> {
@@ -177,7 +212,7 @@ object CloudBackupSnapshotCodec {
 
     private fun decodeManifest(bytes: ByteArray): List<Entry> {
         val text = String(bytes, Charsets.UTF_8)
-        if (!JsonDepthGuard.isSafe(text)) throw InvalidSnapshotException("Snapshot is malformed")
+        if (!JsonDepthGuard.isStrict(text)) throw InvalidSnapshotException("Snapshot is malformed")
         val root = JSONObject(text)
         if (root.optString("format") != FORMAT || root.optString("magic") != MAGIC) {
             throw InvalidSnapshotException("Not a DualDex cloud snapshot")

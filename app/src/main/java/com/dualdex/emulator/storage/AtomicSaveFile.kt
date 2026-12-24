@@ -132,6 +132,12 @@ object AtomicSaveFile {
         return recordedMtime
     }
 
+    /** Whether restoring [targetFile]'s `.bak` now would make it eligible for automatic boot loading. */
+    internal fun hasVerifiedBackup(targetFile: File): Boolean {
+        val bakFile = File(targetFile.parentFile, "${targetFile.name}.bak")
+        return bakFile.isFile && readVerifiedBackupMtime(targetFile, bakFile, bakFile.length()) != null
+    }
+
     /**
      * Rotates the existing canonical [targetFile] into [bakFile].
      * Deletes any stale provenance sidecar before mutating [bakFile], and publishes

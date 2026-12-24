@@ -65,7 +65,10 @@ class CloudBackupRestoreStagerTest {
     /** Stands in for the process dying: nothing in the import catches an [Error]. */
     private class ProcessDeath : Error()
 
-    @After fun clearHooks() { AtomicSaveFile.syncHook = null }
+    @After fun clearHooks() {
+        AtomicSaveFile.syncHook = null
+        CloudBackupSnapshotCodec.temporaryCreatedHook = null
+    }
 
     /** Dies at the first file sync for which [now] holds. */
     private fun dieDuringReplace(rom: String, now: () -> Boolean) {
@@ -275,6 +278,22 @@ class CloudBackupRestoreStagerTest {
         assertArrayEquals(byteArrayOf(1, 2, 3), live("saves_v2/$romA/$aside").readBytes())
     }
 
+    @Test fun equallyTruncatedRestoredSaveNeverPushesAValidBackupOut() {
+        // Local save, its `.bak`, restored save.
+        for ((local, backup, restored) in listOf(Triple(3, 4096, 3), Triple(3, 4096, 5), Triple(5000, 4096, 5000), Triple(8192, 131_088, 8192))) {
+            val name = "$local/$backup/$restored"
+            live("saves_v2/$romB").deleteRecursively()
+            val good = target.file("saves_v2/$romB/battery.sav.bak", target.bytes(backup, 60)).readBytes()
+            val canonical = target.battery(romB, seed = 50, size = local).readBytes()
+            receive(target.archiveOf("saves_v2/$romB/battery.sav" to target.bytes(restored, 7)))
+            assertEquals(name, ApplyResult.APPLIED, replace(romB))
+            assertArrayEquals(name, target.bytes(restored, 7), live("saves_v2/$romB/battery.sav").readBytes())
+            assertArrayEquals(name, good, live("saves_v2/$romB/battery.sav.bak").readBytes())
+            val aside = live("saves_v2/$romB").list()!!.single { it.startsWith("battery.pre-import-") }
+            assertArrayEquals(name, canonical, live("saves_v2/$romB/$aside").readBytes())
+        }
+    }
+
     @Test fun validLocalSaveStillReplacesAnOlderBackup() {
         target.file("saves_v2/$romA/battery.sav.bak", target.bytes(4096, 60))
         val local = target.battery(romA, seed = 50).readBytes()
@@ -289,7 +308,16 @@ class CloudBackupRestoreStagerTest {
         assertTrue(good.save(romA, NuzlockeRunState(romA, enabled = true, levelCap = 55)))
         receive()
         val bad = """{"romSha256":"$romA","schemaVersion":1,"encounters":"bad","fallen":42}"""
-        assertEquals("Snapshot entry content is invalid", receive(target.archiveOf("nuzlocke/$romA.json" to bad.toByteArray())).rejection)
+        val run = File(source.files, "nuzlocke/$romA.json").readText()
+        // Complete runs in text that `JSONTokener` parses although it is not JSON.
+        val lenient = listOf(
+            run.replace("\"enabled\"", "enabled"), run.replace("\"$romA\"", "'$romA'"), "/* run */ $run",
+            run.trimEnd().dropLast(1) + ",}", run.replace("\"enabled\":", "\"enabled\"=")
+        )
+        for (json in lenient + bad) {
+            assertTrue(json != run)
+            assertEquals("Snapshot entry content is invalid", receive(target.archiveOf("nuzlocke/$romA.json" to json.toByteArray())).rejection)
+        }
         assertEquals(setOf(ApplyResult.APPLIED), stager.applyNonConflicting(null).values.toSet())
         assertEquals(55, NuzlockeStore(live("nuzlocke")).load(romA).levelCap)
     }
@@ -331,6 +359,35 @@ class CloudBackupRestoreStagerTest {
             Files.delete(stagingDir.toPath())
             assertTrue(moved.delete())
         }
+    }
+
+    @Test fun stagingReplacedByALinkWhileSnapshotsAreMergedCannotReachOutside() {
+        target.battery(romA, seed = 50)
+        receive()
+        val pending = File(stagingDir, "pending.zip").readBytes()
+        val outside = temp.newFolder("outside")
+        val moved = File(target.files, "moved-staging")
+        val next = target.archiveOf("saves_v2/${source.rom(3)}/battery.sav" to byteArrayOf(9))
+        assertTrue(stager.receiveSnapshot(next.inputStream(), next.size.toLong()))
+        var names = emptyList<String>()
+        CloudBackupSnapshotCodec.temporaryCreatedHook = { temporary ->
+            assertTrue(File(stagingDir, temporary).exists())
+            names = listOf(temporary, "pending.zip", "incoming.zip", "rejected.zip", "resolved.txt")
+            assertTrue(stagingDir.renameTo(moved))
+            Files.createSymbolicLink(stagingDir.toPath(), outside.toPath())
+            for (name in names) File(outside, name).writeText("sentinel")
+        }
+        assertThrows(IOException::class.java) { stager.finishRestore() }
+        CloudBackupSnapshotCodec.temporaryCreatedHook = null
+        assertEquals(5, names.size)
+        for (name in names) assertEquals(name, "sentinel", File(outside, name).readText())
+        assertEquals(names.size, outside.list()!!.size)
+        assertEquals("the temporary file is removed from where it really is", listOf("incoming.zip", "pending.zip"), moved.list()!!.sorted())
+        assertArrayEquals(pending, File(moved, "pending.zip").readBytes())
+        // With the real directory back, the same merge succeeds.
+        Files.delete(stagingDir.toPath())
+        assertTrue(moved.renameTo(stagingDir))
+        assertEquals(setOf(romA, romB, source.rom(3)), stager.finishRestore().items.map { it.romSha256 }.toSet())
     }
 
     @Test fun statesBehindTheResumeBarrierStayUnbootableAfterBackupAndFreshRestore() {
@@ -379,9 +436,18 @@ class CloudBackupRestoreStagerTest {
     @Test fun snapshotWithOnlyInvalidUnitsLeftIsSetAside() {
         receive()
         val saves = File(target.files, "saves_v2").apply { mkdirs() }
-        Files.createSymbolicLink(File(saves, romA).toPath(), temp.newFolder("outside").toPath())
+        val link = File(saves, romA).toPath()
+        Files.createSymbolicLink(link, temp.newFolder("outside").toPath())
         stager.applyNonConflicting(null)
         assertArrayEquals(source.bytes(4096, 2), live("saves_v2/$romB/battery.sav").readBytes())
+        // The link is a local problem: the staged copy is fine and stays usable.
+        assertEquals(listOf("pending.zip", "resolved.txt"), stagingDir.list()!!.sorted())
+        assertEquals(DiscardResult.STALE_REVIEW, stager.discard(stager.plan().discardToken))
+        Files.delete(link)
+        // Staged before contents were checked on receipt.
+        val bad = target.archiveOf("saves_v2/$romA/metadata.json" to "{}".toByteArray())
+        target.file("cloud_restore_staging/pending.zip", bad)
+        stager.applyNonConflicting(null)
         assertEquals(listOf("rejected.zip"), stagingDir.list()!!.toList())
         assertEquals(1, stager.plan().unusableFiles)
         assertEquals(DiscardResult.DISCARDED, stager.discard(stager.plan().discardToken))

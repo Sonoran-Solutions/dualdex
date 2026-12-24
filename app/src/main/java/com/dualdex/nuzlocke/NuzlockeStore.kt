@@ -4,7 +4,6 @@ import com.dualdex.emulator.storage.JsonDepthGuard
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
-import org.json.JSONTokener
 import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
@@ -272,12 +271,11 @@ class NuzlockeStore internal constructor(
          */
         internal fun validateStrictJson(json: String, expectedRomSha256: String): Boolean {
             val expected = canonicalSha256(expectedRomSha256) ?: return false
-            if (!JsonDepthGuard.isSafe(json)) return false
+            // First, because `org.json` also parses text that is not JSON.
+            if (!JsonDepthGuard.isStrict(json)) return false
             return try {
-                val tokener = JSONTokener(json)
-                val root = tokener.nextValue() as? JSONObject ?: return false
-                tokener.nextClean() == '\u0000' &&
-                    root.keys().asSequence().toSet() == ROOT_KEYS &&
+                val root = JSONObject(json)
+                root.keys().asSequence().toSet() == ROOT_KEYS &&
                     root.get("schemaVersion") == SCHEMA_VERSION &&
                     root.get("romSha256") == expected &&
                     root.get("enabled") is Boolean &&

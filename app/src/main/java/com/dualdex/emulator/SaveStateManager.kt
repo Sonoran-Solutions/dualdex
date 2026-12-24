@@ -1964,7 +1964,7 @@ open class SaveStateManager(
     companion object {
         private const val TAG = "SaveStateManager"
         private const val MAX_SUPPORTED_SRAM_BYTES = 512 * 1024L
-        private const val MAX_SUPPORTED_RTC_FOOTER_BYTES = 48
+        internal const val MAX_SUPPORTED_RTC_FOOTER_BYTES = 48
         private const val BACKUP_STREAM_BUFFER_SIZE = 16 * 1024
         internal const val MAX_PRE_IMPORT_BACKUPS = 3
         private val PRE_IMPORT_BACKUP_REGEX = Regex("""^battery\.pre-import-(\d{8}-\d{6})(?:-(\d+))?\.sav$""")

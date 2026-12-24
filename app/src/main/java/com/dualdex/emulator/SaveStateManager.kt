@@ -207,8 +207,11 @@ open class SaveStateManager(
             if (!exists()) mkdirs()
         }
 
+    private fun stagingDirPath(): File =
+        File(customBaseDir ?: context?.filesDir ?: File("build/test_saves"), "save_staging")
+
     private val stagingDir: File
-        get() = File(customBaseDir ?: context?.filesDir ?: File("build/test_saves"), "save_staging").apply {
+        get() = stagingDirPath().apply {
             if (!exists()) mkdirs()
         }
 
@@ -1205,6 +1208,41 @@ open class SaveStateManager(
         return null
     }
 
+    private fun validateStagingContainmentLocked(
+        identity: RomIdentity,
+        targetNames: List<String>
+    ): String? {
+        if (!SaveBackupExporter.isSafeArchiveComponent(identity.storageKey)) {
+            return "Unsafe ROM storage key"
+        }
+        val stagingPath = stagingDirPath().toPath()
+        if (Files.isSymbolicLink(stagingPath)) {
+            return "Save staging root must not be a symbolic link"
+        }
+        if (Files.exists(stagingPath, LinkOption.NOFOLLOW_LINKS)) {
+            if (!Files.isDirectory(stagingPath, LinkOption.NOFOLLOW_LINKS)) {
+                return "Save staging root is not a directory"
+            }
+            val stagingRealPath = stagingPath.toRealPath()
+            for (name in targetNames) {
+                val targetPath = stagingPath.resolve(name)
+                if (Files.isSymbolicLink(targetPath)) {
+                    return "Staging target $name must not be a symbolic link"
+                }
+                if (Files.exists(targetPath, LinkOption.NOFOLLOW_LINKS)) {
+                    if (!Files.isRegularFile(targetPath, LinkOption.NOFOLLOW_LINKS)) {
+                        return "Staging target $name is not a regular file"
+                    }
+                    val targetRealPath = targetPath.toRealPath()
+                    if (!targetRealPath.startsWith(stagingRealPath)) {
+                        return "Staging target $name escapes save staging root"
+                    }
+                }
+            }
+        }
+        return null
+    }
+
     private fun flushBatterySaveCanonicalOnlyLocked(identity: RomIdentity): SaveWriteResult {
         // An activity can hold an identity captured before another entry point switched ROMs;
         // flushing then would write the loaded ROM's SRAM into this ROM's save.
@@ -1436,11 +1474,15 @@ open class SaveStateManager(
                 )
             }
 
-            val sramBackup = File(stagingDir, "${identity.storageKey}__import_rollback.sav")
-            val tempCandidate = File(stagingDir, "${identity.storageKey}__import_candidate.tmp")
+            val sramBackupName = "${identity.storageKey}__import_rollback.sav"
+            val tempCandidateName = "${identity.storageKey}__import_candidate.tmp"
+            val stagingRoot = stagingDirPath()
+            val sramBackup = File(stagingRoot, sramBackupName)
+            val tempCandidate = File(stagingRoot, tempCandidateName)
             val canonicalDir = getCanonicalRomDir(identity)
             val canonicalFile = File(canonicalDir, SaveStateFiles.BATTERY)
             var preImportBackupCreated = false
+            var stagingValidated = false
 
             val transactionSuccess = try {
                 coreCoordinator.executeExclusive {
@@ -1448,6 +1490,12 @@ open class SaveStateManager(
                         Log.e(TAG, "Import aborted: active save containment failed for ${identity.storageKey}: $containmentReason")
                         return@executeExclusive false
                     }
+                    validateStagingContainmentLocked(identity, listOf(sramBackupName, tempCandidateName))?.let { stagingReason ->
+                        Log.e(TAG, "Import aborted: save staging containment failed for ${identity.storageKey}: $stagingReason")
+                        return@executeExclusive false
+                    }
+                    stagingValidated = true
+                    if (!stagingRoot.exists()) stagingRoot.mkdirs()
 
                     // 4. Capture current SRAM from active core to rollback file before mutating
                     val backupOk = nativeFlushSaveRam(sramBackup.absolutePath)
@@ -1456,8 +1504,18 @@ open class SaveStateManager(
                         return@executeExclusive false
                     }
 
-                    // 5. Test load candidate into live core from temp file
-                    tempCandidate.writeBytes(cleanBytes)
+                    // 5. Test load candidate into live core from temp file (never follow symlinks)
+                    val tempPath = tempCandidate.toPath()
+                    if (Files.isSymbolicLink(tempPath)) {
+                        Log.e(TAG, "Import aborted: staging candidate became a symbolic link")
+                        return@executeExclusive false
+                    }
+                    Files.deleteIfExists(tempPath)
+                    Files.newOutputStream(
+                        tempPath,
+                        java.nio.file.StandardOpenOption.CREATE_NEW,
+                        java.nio.file.StandardOpenOption.WRITE
+                    ).use { it.write(cleanBytes) }
 
                     val loaded = nativeLoadSaveRam(tempCandidate.absolutePath)
                     if (!loaded) {
@@ -1499,8 +1557,16 @@ open class SaveStateManager(
                     true
                 }
             } finally {
-                if (tempCandidate.exists()) tempCandidate.delete()
-                if (sramBackup.exists()) sramBackup.delete()
+                if (stagingValidated) {
+                    val tempPath = tempCandidate.toPath()
+                    if (!Files.isSymbolicLink(tempPath) && Files.isRegularFile(tempPath, LinkOption.NOFOLLOW_LINKS)) {
+                        Files.deleteIfExists(tempPath)
+                    }
+                    val backupPath = sramBackup.toPath()
+                    if (!Files.isSymbolicLink(backupPath) && Files.isRegularFile(backupPath, LinkOption.NOFOLLOW_LINKS)) {
+                        Files.deleteIfExists(backupPath)
+                    }
+                }
             }
 
             if (!transactionSuccess) {

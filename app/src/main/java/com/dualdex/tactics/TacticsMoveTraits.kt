@@ -70,13 +70,14 @@ internal object TacticsMoveTraits {
         "Storm Throw", "Frost Breath", "Zippy Zap", "Wicked Blow", "Surging Strikes", "Flower Trick"
     )
 
+    /** Never takes the last HP, on any turn. */
+    private val NON_LETHAL = names("False Swipe", "Hold Back")
+
     /** The hit itself, or the right to use it, changes from one turn to the next. */
-    private val NOT_REPEATABLE = ONE_HIT_KO + VARIABLE_HITS + names(
+    private val NOT_REPEATABLE = ONE_HIT_KO + VARIABLE_HITS + NON_LETHAL + names(
         // Follows either side's HP.
         "Super Fang", "Nature's Madness", "Ruination", "Guardian of Alola", "Endeavor", "Eruption", "Water Spout",
         "Dragon Energy", "Flail", "Reversal", "Crush Grip", "Wring Out", "Hard Press", "Final Gambit", "Pain Split", "Brine",
-        // Never takes the last HP.
-        "False Swipe", "Hold Back",
         // First turn only, or needs something the plan cannot promise every turn.
         "Fake Out", "First Impression", "Belch", "Focus Punch", "Counter", "Mirror Coat", "Metal Burst", "Comeuppance",
         "Bide", "Spit Up", "Future Sight", "Doom Desire", "Sucker Punch", "Thunderclap", "Upper Hand", "Shell Trap",
@@ -119,8 +120,11 @@ internal object TacticsMoveTraits {
         UNSUPPORTED_STATE_DEPENDENT, UNSUPPORTED_FORMULA_DIFFERENT, ITEM_DEPENDENT_HANDLED_ELSEWHERE
     )
 
+    /** Overlay and runtime packs append to the id of the pack they wrap. */
+    private fun isHns(pack: GameDataPack): Boolean = pack.id.startsWith(HeartAndSoul205DataPack.id)
+
     private fun hnsCategory(moveId: Int?, pack: GameDataPack): HnsMoveMechanicsCategory? =
-        if (pack.id.startsWith(HeartAndSoul205DataPack.id)) HnsMoveMechanicsRegistry.classify(moveId).category else null
+        if (isHns(pack)) HnsMoveMechanicsRegistry.classify(moveId).category else null
 
     /** True only when hitting again next turn deals the same damage distribution. */
     fun isRepeatable(name: String, moveId: Int?, pack: GameDataPack): Boolean {
@@ -129,6 +133,15 @@ internal object TacticsMoveTraits {
         if (key in NOT_REPEATABLE || (key == "knockoff" && pack.generation >= 6)) return false
         return hnsCategory(moveId, pack) !in HNS_NOT_REPEATABLE
     }
+
+    /**
+     * Like [isRepeatable], for tools that judge the total damage of a turn: every hit of a fixed
+     * multi-hit move lands again next turn, even where the planner has no single-hit rolls for it.
+     */
+    fun repeatsTotalDamage(move: MoveInfo, pack: GameDataPack): Boolean =
+        key(move.name) in FIXED_HITS || isRepeatable(move.name, move.id, pack)
+
+    fun isNonLethal(name: String): Boolean = key(name) in NON_LETHAL
 
     /** False when the hit cannot be bounded from the listed type, category, and power. */
     fun isBounded(move: MoveInfo, pack: GameDataPack): Boolean {
@@ -145,4 +158,7 @@ internal object TacticsMoveTraits {
     fun hitCount(move: MoveInfo): Int = FIXED_HITS[key(move.name)] ?: 1
 
     fun alwaysCritical(move: MoveInfo): Boolean = key(move.name) in ALWAYS_CRITICAL
+
+    /** H&S pairs modern data with `B_CRIT_MULTIPLIER GEN_3`, so the pack's generation alone would understate it. */
+    fun criticalMultiplier(pack: GameDataPack): Double = if (pack.generation >= 6 && !isHns(pack)) 1.5 else 2.0
 }

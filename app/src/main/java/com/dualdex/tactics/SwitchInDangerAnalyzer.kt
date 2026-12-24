@@ -3,6 +3,7 @@ package com.dualdex.tactics
 import com.dualdex.battle.SpeedComparison
 import com.dualdex.battle.StatStages
 import com.dualdex.battle.SwitchAdvisor
+import com.dualdex.pokemon.GameDataPack
 import com.dualdex.pokemon.MoveCategory
 import com.dualdex.pokemon.MoveInfo
 import com.dualdex.pokemon.ParsedPokemon
@@ -81,7 +82,12 @@ object SwitchInDangerAnalyzer {
     private const val STAB_BASELINE_POWER = 90
     private const val MOVE_SLOTS = 4
 
-    private data class Threat(val name: String, val maxDamage: Int, val multiplier: Double, val calculated: Boolean)
+    private data class Threat(
+        val name: String, val maxDamage: Int, val multiplier: Double, val calculated: Boolean,
+        /** False when the same damage cannot follow next turn. */
+        val repeatable: Boolean = true,
+        val nonLethal: Boolean = false
+    )
 
     fun analyze(
         party: List<ParsedPokemon>,
@@ -132,11 +138,13 @@ object SwitchInDangerAnalyzer {
         fun estimate(type: PokemonType, categories: List<MoveCategory>, power: Int, move: MoveInfo?): Int? {
             val sides = categories.map { side ->
                 estimateMaxDamage(power, foeAttack(foe, side, move), benchDefense(mon, side), foe.level,
-                    type in foe.types, taken(type), move, rules.chart.generation)
+                    type in foe.types, taken(type), move, rules.pack)
             }
             return if (sides.isEmpty() || sides.any { it == null }) null else sides.maxOf { it!! }
         }
 
+        val hazardDamage = hazardDamage(mon, types, rules, hazards)
+        val hpAfterEntry = mon.currentHp - hazardDamage
         val threats = ArrayList<Threat>()
         val unmodelled = ArrayList<String>()
         for (move in attacks) {
@@ -153,8 +161,19 @@ object SwitchInDangerAnalyzer {
                 hit != null -> hit.maxDamage
                 else -> estimate(move.type, rules.categoriesOf(move), move.power, move)
             }
-            if (damage == null) unmodelled += move.name
-            else threats += Threat(move.name, damage, multiplier, hit != null)
+            if (damage == null) {
+                unmodelled += move.name
+                continue
+            }
+            val nonLethal = TacticsMoveTraits.isNonLethal(move.name)
+            threats += Threat(
+                name = move.name,
+                maxDamage = if (nonLethal) damage.coerceAtMost((hpAfterEntry - 1).coerceAtLeast(0)) else damage,
+                multiplier = multiplier,
+                calculated = hit != null,
+                repeatable = TacticsMoveTraits.repeatsTotalDamage(move, rules.pack),
+                nonLethal = nonLethal
+            )
         }
         if (attacks.isEmpty()) {
             for (type in foe.types) {
@@ -164,11 +183,13 @@ object SwitchInDangerAnalyzer {
             }
         }
 
-        val hazardDamage = hazardDamage(mon, types, rules, hazards)
-        val hpAfterEntry = mon.currentHp - hazardDamage
         val revenge = if (hpAfterEntry > 0) revengeKo(slot, mon, types, foe, rules, evaluator) else null
         val worst = threats.maxWithOrNull(compareBy<Threat> { it.maxDamage }.thenBy { it.multiplier })
         val worstDamage = (worst?.maxDamage ?: 0).toLong()
+        // Two turns need a hit that is still there next turn; any other hit can come before or after it.
+        val twoTurnDamage = threats.filter { it.repeatable }.maxOfOrNull { it.maxDamage + worstDamage } ?: 0L
+        // Too much damage to call the switch safe, with no known second hit to call it a 2HKO.
+        val followUpUnknown = worst != null && twoTurnDamage < hpAfterEntry && 2 * worstDamage >= hpAfterEntry
         val percent = ((hazardDamage + worstDamage) * 100 / mon.currentHp).toInt()
         val knownResisted = threats.all { it.multiplier < 1.0 }
         // An incomplete moveset may still hide the foe's own-type attacks, whose types are public.
@@ -176,9 +197,9 @@ object SwitchInDangerAnalyzer {
         val bounded = when {
             // Entry damage is paid once, so it lowers the HP both hits work on.
             worstDamage >= hpAfterEntry -> SwitchInTier.DANGER_OHKO
-            2 * worstDamage >= hpAfterEntry -> SwitchInTier.RISKY_2HKO
+            twoTurnDamage >= hpAfterEntry -> SwitchInTier.RISKY_2HKO
             // Below here a threat of unknown size could still be the worst one.
-            unmodelled.isNotEmpty() || worst == null -> null
+            unmodelled.isNotEmpty() || worst == null || followUpUnknown -> null
             percent < 30 && knownResisted && !stabWeak -> SwitchInTier.SAFE_WALL
             else -> SwitchInTier.PIVOT_OK
         }
@@ -188,13 +209,18 @@ object SwitchInDangerAnalyzer {
                 unmodelled.isNotEmpty() -> "Damage unknown: ${unmodelled.joinToString(", ")}"
                 else -> null
             },
+            when {
+                hpAfterEntry <= 0 || !followUpUnknown || worstDamage >= hpAfterEntry -> null
+                worst?.nonLethal == true -> "${worst.name} leaves at least 1 HP; follow-up unclear"
+                else -> "${worst?.name} counted for one hit only; follow-up unclear"
+            },
             withheldImmunity(mon, types, attacks, foe, rules, hazards)
         ).joinToString(" · ").ifEmpty { null }
         return SwitchInAssessment(
             slot = slot,
             name = name,
             tier = bounded,
-            worstPercentOfCurrentHp = percent.takeIf { bounded != null },
+            worstPercentOfCurrentHp = percent.takeIf { bounded != null || (followUpUnknown && unmodelled.isEmpty()) },
             worstThreat = worst?.name,
             usedCalculator = worst?.calculated == true,
             revengeKo = revenge,
@@ -243,18 +269,19 @@ object SwitchInDangerAnalyzer {
         return mon.moves.indices.mapNotNull { i ->
             if ((mon.pp.getOrNull(i) ?: 0) <= 0) return@mapNotNull null
             val move = mon.moves[i].takeIf { it > 0 }?.let(rules::move) ?: return@mapNotNull null
-            if (move.category == MoveCategory.STATUS || !TacticsMoveTraits.isBounded(move, rules.pack)) return@mapNotNull null
+            if (move.category == MoveCategory.STATUS || TacticsMoveTraits.isNonLethal(move.name) ||
+                !TacticsMoveTraits.isBounded(move, rules.pack)) return@mapNotNull null
             val multiplier = rules.chart.effectiveness(move.type, foe.types)
             // The low roll on the weaker side has to be enough: a badge is a plan the player will act on.
             val low = evaluator?.benchHitsFoe(slot, move)?.minDamage
                 ?: rules.categoriesOf(move).map { side ->
                     estimateMaxDamage(move.power, benchAttack(mon, side), foeDefense(foe, side), mon.level,
-                        move.type in types, multiplier, move, rules.chart.generation) ?: return@mapNotNull null
+                        move.type in types, multiplier, move, rules.pack) ?: return@mapNotNull null
                 }.min() * 85 / 100
             when {
                 low <= 0 -> null
                 low >= foe.currentHp -> RevengeKo(move.name, 1)
-                low * 2L >= foe.currentHp && TacticsMoveTraits.isRepeatable(move.name, move.id, rules.pack) -> RevengeKo(move.name, 2)
+                low * 2L >= foe.currentHp && TacticsMoveTraits.repeatsTotalDamage(move, rules.pack) -> RevengeKo(move.name, 2)
                 else -> null
             }
         }.minByOrNull { it.hits }
@@ -266,12 +293,13 @@ object SwitchInDangerAnalyzer {
      */
     private fun estimateMaxDamage(
         power: Int, attack: Double?, defense: Double?, level: Int, stab: Boolean, multiplier: Double,
-        move: MoveInfo?, generation: Int
+        move: MoveInfo?, pack: GameDataPack
     ): Int? {
         if (multiplier == 0.0) return 0
         if (attack == null || defense == null || level <= 0) return null
         val base = (2 * level / 5 + 2) * power * attack / defense / 50 + 2
-        val critical = if (move == null || !TacticsMoveTraits.alwaysCritical(move)) 1.0 else if (generation >= 6) 1.5 else 2.0
+        val critical = if (move == null || !TacticsMoveTraits.alwaysCritical(move)) 1.0
+            else TacticsMoveTraits.criticalMultiplier(pack)
         val perHit = (base * critical * (if (stab) 1.5 else 1.0) * multiplier).toInt().coerceAtLeast(1)
         return perHit * (move?.let(TacticsMoveTraits::hitCount) ?: 1)
     }
@@ -355,6 +383,14 @@ class RevealedFoeMoveTracker {
         entry.moveIds = activeFoe.moves.copyOf()
         entry.pp = activeFoe.pp.copyOf()
         lastActive = entry
+    }
+
+    /**
+     * Call when observation stops. The foe may leave, lose PP, and return unseen, so the next frame
+     * only sets a new baseline. Earlier reveals stay.
+     */
+    fun invalidateActiveBaseline() {
+        lastActive = null
     }
 
     fun revealedMoves(slot: Int): Set<Int> = entries[slot]?.revealed?.toSet().orEmpty()

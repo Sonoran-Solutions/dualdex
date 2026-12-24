@@ -11,6 +11,7 @@ import android.widget.*
 import com.dualdex.calculator.*
 import com.dualdex.companion.CompanionViewModel
 import com.dualdex.pokemon.*
+import com.dualdex.tactics.KoClaims
 import com.dualdex.tactics.KoPlannerAssumptions
 import com.dualdex.tactics.KoPlannerAttack
 import com.dualdex.tactics.TacticsRules
@@ -867,9 +868,9 @@ class CalcTabScreenView(
             return
         }
 
-        val res = CalcAuthorizedExecution.calculate(authorised.verdict) { request ->
+        val res = KoClaims.correct(CalcAuthorizedExecution.calculate(authorised.verdict) { request ->
             DamageCalculator.calculate(request)
-        }
+        }, moveName, dataPack)
         val presentation = CalcResultPresentation.forVerdict(
             verdict = authorised.verdict,
             request = authorised.request

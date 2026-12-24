@@ -9,6 +9,7 @@ import com.dualdex.pokemon.PokemonType
 import com.dualdex.pokemon.unbound.UnboundDataPack
 import com.dualdex.romhack.RomHackProfile
 import com.dualdex.romhack.RuntimeRomTrust
+import com.dualdex.tactics.TacticsMoveTraits
 import kotlin.math.roundToInt
 
 /** Whether a switch recommendation was driven by authorized calculator damage ranges or type-matchup fallback. */
@@ -221,7 +222,7 @@ object SwitchAdvisor {
                 compositeScore += (hpRatio - 1.0) * 5.0
             }
 
-            val reasonTag = buildReasonTag(offense, defense)
+            val reasonTag = buildReasonTag(offense, defense, dataPack)
             val offenseSummary = buildOffenseSummary(offense)
             val defenseBadge = buildDefenseBadge(defense)
 
@@ -630,13 +631,16 @@ object SwitchAdvisor {
         return if (paralyzed) (base * 0.25).toInt().coerceAtLeast(1) else base
     }
 
-    private fun buildReasonTag(offense: OffenseEvaluation, defense: DefenseEvaluation): String {
+    private fun buildReasonTag(offense: OffenseEvaluation, defense: DefenseEvaluation, dataPack: GameDataPack): String {
+        val move = offense.moveId?.let(dataPack::getMove)
         val offenseTag = if (offense.tier != SwitchConfidenceTier.TYPE_FALLBACK &&
             offense.currentHpMinPercent != null && offense.currentHpMaxPercent != null
         ) {
             when {
+                move != null && TacticsMoveTraits.isNonLethal(move.name) -> null
                 offense.currentHpMinPercent >= 100.0 -> "OHKO"
                 offense.currentHpMaxPercent >= 100.0 -> "Poss. OHKO"
+                move != null && !TacticsMoveTraits.repeatsTotalDamage(move, dataPack) -> null
                 offense.currentHpMinPercent >= 50.0 -> "2HKO"
                 offense.currentHpMaxPercent >= 50.0 -> "Poss. 2HKO"
                 else -> null

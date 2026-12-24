@@ -1262,6 +1262,7 @@ class BattleConsoleScreenView(
             calculationJob = null
             switchAdvisorPresenter.cancel()
             switchInDangerPresenter.cancel()
+            revealedFoeMoves.invalidateActiveBaseline()
             actionFeedbackResetJob?.cancel()
             actionFeedbackResetJob = null
         }
@@ -1347,7 +1348,10 @@ class BattleConsoleScreenView(
         if (inBattle) {
             // Only the one resolved active foe can visibly use a move; doubles are not tracked.
             val activeSlot = activeEnemyIdx.takeIf { enemyResolution.hasResolvedSlot && viewModel.hnsBattlers.value.isEmpty() }
-            revealedFoeMoves.observe(viewModel.battleSessionId, activeSlot, activeSlot?.let(enemies::getOrNull))
+            // A one-off refresh while detached is not continuous observation and must not set a baseline.
+            if (viewScope != null) {
+                revealedFoeMoves.observe(viewModel.battleSessionId, activeSlot, activeSlot?.let(enemies::getOrNull))
+            }
         } else revealedFoeMoves.reset()
         if (!inBattle) foeTeamTracker.reset()
         if (!inBattle || attacker == null) {

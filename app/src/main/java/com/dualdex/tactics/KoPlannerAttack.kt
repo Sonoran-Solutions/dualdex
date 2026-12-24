@@ -24,7 +24,7 @@ data class KoPlannerAttack(
 
     companion object {
         const val SINGLE_TURN_ONLY =
-            "Single-turn preview only · move damage varies or is non-repeatable across turns"
+            "${KoClaims.SINGLE_TURN} · move damage varies or is non-repeatable across turns"
 
         /** Null when the calculator gave no damage or no exact rolls to plan with. */
         fun of(response: DamageCalculationResponse, moveName: String, pack: GameDataPack): KoPlannerAttack? {

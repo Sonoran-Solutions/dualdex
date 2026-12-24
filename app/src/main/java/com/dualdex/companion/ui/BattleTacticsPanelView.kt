@@ -17,6 +17,7 @@ import com.dualdex.tactics.SwitchInHazards
 import com.dualdex.tactics.SwitchInReport
 import com.dualdex.tactics.SwitchInTier
 import com.dualdex.tactics.TeamMatrixRequest
+import com.dualdex.tactics.TurnResidualConfig
 
 /**
  * Collapsible inline section: one 48dp header row, and nothing else until it is opened. Rendered in
@@ -116,6 +117,25 @@ data class KoPlannerInput(
     val rollsAreEstimated: Boolean = false
 )
 
+/**
+ * Everything the planner's text depends on; equality decides whether to render again. The critical
+ * rolls belong here because stat stages can change them while the normal rolls stay the same.
+ */
+internal data class KoPlannerRenderState(
+    val input: KoPlannerInput,
+    val assumptions: KoPlannerAssumptions,
+    /** Null while critical hits are ignored. */
+    val critDenominator: Int?,
+    /** Null when critical hits are ignored or their rolls are unavailable. */
+    val critRolls: List<Int>?
+) {
+    fun lines(config: TurnResidualConfig): List<String> {
+        val crit = if (critDenominator != null && critRolls != null) CritModel(critRolls, 1, critDenominator) else null
+        return input.attacks.map { it.describe(input.currentHp, input.maxHp, config, crit) }
+            .ifEmpty { listOf("No exact damage rolls are available for this matchup.") }
+    }
+}
+
 /** What-if controls plus one exact KO line per attack. */
 internal class KoPlannerView(
     context: Context,
@@ -127,7 +147,7 @@ internal class KoPlannerView(
     private var assumptions = KoPlannerAssumptions()
     private var critDenominatorIndex = 0
     private var input: KoPlannerInput? = null
-    private var renderedKey: Any? = null
+    private var rendered: KoPlannerRenderState? = null
 
     private val results = LinearLayout(context).apply { orientation = VERTICAL }
     private val footnote = tacticsText(context, DualDexTheme.Color.textSecondary, DualDexTheme.Type.compact)
@@ -161,7 +181,7 @@ internal class KoPlannerView(
     fun bind(next: KoPlannerInput?) {
         input = next
         if (next == null) {
-            renderedKey = null
+            rendered = null
             showLines(listOf("No exact damage rolls are available for this matchup."))
             footnote.visibility = View.GONE
         } else {
@@ -170,20 +190,17 @@ internal class KoPlannerView(
     }
 
     private fun render(input: KoPlannerInput) {
-        val key = Triple(input, assumptions, critDenominatorIndex)
-        if (key == renderedKey) return
-        renderedKey = key
-
         val critDenominator = CRIT_DENOMINATORS[critDenominatorIndex].takeIf { critRolls != null && !input.rollsAreCritical }
         val crits = critDenominator?.let { critRolls?.invoke() }?.takeIf { it.isNotEmpty() }
+        val state = KoPlannerRenderState(input, assumptions, critDenominator, crits)
+        if (state == rendered) return
+        rendered = state
+
         val config = assumptions.toConfig(
             input.generation, input.defenderTypes, input.rockEffectiveness, input.visibleStatus, entryHazards
         )
         bindChips(input, config.status, critDenominator)
-        showLines(input.attacks.map { attack ->
-            val crit = if (critDenominator != null && crits != null) CritModel(crits, 1, critDenominator) else null
-            attack.describe(input.currentHp, input.maxHp, config, crit)
-        }.ifEmpty { listOf("No exact damage rolls are available for this matchup.") })
+        showLines(state.lines(config))
         // The odds text would describe nothing if every attack is single-turn only.
         footnote.visibility = if (input.attacks.any { it.repeatable }) View.VISIBLE else View.GONE
         footnote.setTextIfChanged(buildString {

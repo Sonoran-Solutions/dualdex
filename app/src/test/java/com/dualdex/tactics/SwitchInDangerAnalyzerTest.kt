@@ -3,11 +3,13 @@ package com.dualdex.tactics
 import com.dualdex.battle.BattleDamageCalculator
 import com.dualdex.battle.StatStages
 import com.dualdex.pokemon.Gen3VanillaDataPack
+import com.dualdex.pokemon.ModernDataPack
 import com.dualdex.pokemon.MoveInfo
 import com.dualdex.pokemon.ParsedPokemon
 import com.dualdex.pokemon.PokemonType
 import com.dualdex.pokemon.hns.HeartAndSoul205DataPack
 import com.dualdex.pokemon.hns.HnsChallengeSettingsSnapshot
+import com.dualdex.pokemon.unbound.UnboundDataPack
 import com.dualdex.romhack.ProfileMatchMethod
 import com.dualdex.romhack.RomHackProfile
 import com.dualdex.romhack.RuntimeRomTrust
@@ -164,6 +166,61 @@ class SwitchInDangerAnalyzerTest {
     }
 
     @Test
+    fun `an incoming hit that cannot be repeated is never doubled into a 2HKO`() {
+        fun assess(damage: Int, vararg moves: Int) =
+            analyze(listOf(mon(SNORLAX)), waterFoe(*moves), evaluator = fixed(1 to damage)).assessments.single()
+        val fakeOut = assess(120, FAKE_OUT)
+        assertNull(fakeOut.tier)
+        assertEquals(60, fakeOut.worstPercentOfCurrentHp)
+        assertEquals("Fake Out counted for one hit only; follow-up unclear", fakeOut.note)
+        assertEquals(SwitchInTier.DANGER_OHKO, assess(200, FAKE_OUT).tier)
+        assertEquals(SwitchInTier.PIVOT_OK, assess(99, FAKE_OUT).tier)
+        // A repeatable move is a known second hit.
+        assertEquals(SwitchInTier.RISKY_2HKO, assess(120, FAKE_OUT, SURF).tier)
+        assertEquals(SwitchInTier.RISKY_2HKO, assess(120, SURF).tier)
+    }
+
+    @Test
+    fun `a follow-up adds its own damage to a one-time hit`() {
+        fun tier(surfDamage: Int) = analyze(listOf(mon(SNORLAX)), waterFoe(FAKE_OUT, SURF), evaluator = object : SwitchInDamageEvaluator {
+            override fun foeHitsBench(benchSlot: Int, move: MoveInfo) = (if (move.id == FAKE_OUT) 120 else surfDamage).let { SwitchInHit(it, it) }
+            override fun benchHitsFoe(benchSlot: Int, move: MoveInfo) = null
+        }).assessments.single().tier
+        assertEquals(SwitchInTier.RISKY_2HKO, tier(80))
+        assertNull(tier(79))
+    }
+
+    @Test
+    fun `an incoming False Swipe never KOs by itself`() {
+        fun assess(damage: Int, vararg moves: Int) =
+            analyze(listOf(mon(SNORLAX)), waterFoe(*moves), evaluator = fixed(1 to damage)).assessments.single()
+        for (damage in listOf(120, 200, 500)) {
+            val hit = assess(damage, FALSE_SWIPE)
+            assertNull("$damage", hit.tier)
+            assertTrue(hit.worstPercentOfCurrentHp!! < 100)
+            assertEquals("False Swipe leaves at least 1 HP; follow-up unclear", hit.note)
+        }
+        val frail = analyze(listOf(mon(SNORLAX, currentHp = 1)), waterFoe(FALSE_SWIPE), evaluator = fixed(1 to 50)).assessments.single()
+        assertNotEquals(SwitchInTier.DANGER_OHKO, frail.tier)
+        assertNotEquals(SwitchInTier.RISKY_2HKO, frail.tier)
+        // Anything lethal after it finishes the job.
+        assertEquals(SwitchInTier.RISKY_2HKO, assess(120, FALSE_SWIPE, SURF).tier)
+    }
+
+    @Test
+    fun `revenge badges respect non-lethal and one-time moves`() {
+        fun badge(move: Int, low: Int) = analyze(
+            listOf(mon(VENUSAUR, moves = listOf(move), speed = 120)), waterFoe(SURF, speed = 100),
+            evaluator = fixed(1 to 50, back = SwitchInHit(low, low + 20))
+        ).assessments.single().revengeKo?.hits
+        assertNull(badge(FALSE_SWIPE, 500))
+        assertNull(badge(FALSE_SWIPE, 100))
+        assertEquals(1, badge(FAKE_OUT, 150))
+        assertNull(badge(FAKE_OUT, 100))
+        assertEquals(2, badge(RAZOR_LEAF, 100))
+    }
+
+    @Test
     fun `entry hazards count against current HP and spare airborne Pokemon`() {
         val spikes = SwitchInHazards(spikesLayers = 3)
         val report = analyze(listOf(mon(VENUSAUR), mon(CHARIZARD)), waterFoe(SURF), spikes, fixed(1 to 50, 2 to 50))
@@ -192,6 +249,28 @@ class SwitchInDangerAnalyzerTest {
 
     private fun hnsFoe(species: Int, vararg moves: Int) = hns.getSpecies(species)!!.let {
         KnownFoe(it, listOfNotNull(it.type1, it.type2), 50, 150, moves.map { id -> hns.getMove(id)!! }, stages = StatStages())
+    }
+
+    @Test
+    fun `H and S guaranteed critical hits double damage`() {
+        // Urshifu Atk 130: 150 at level 50. ((22*25*150/100)/50+2)*2*1.5 = 55.5 -> 55 a hit, 165 in all.
+        fun tier(hp: Int) = SwitchInDangerAnalyzer.analyze(
+            listOf(active, mon(SNORLAX, currentHp = hp, maxHp = hp)), 0,
+            hnsFoe(RAPID_STRIKE_URSHIFU, SURGING_STRIKES), hnsRules(null)!!
+        ).assessments.single().tier
+        assertEquals(SwitchInTier.DANGER_OHKO, tier(150))
+        assertEquals(SwitchInTier.DANGER_OHKO, tier(165))
+        assertEquals("three critical hits land again next turn", SwitchInTier.RISKY_2HKO, tier(166))
+        assertEquals(SwitchInTier.RISKY_2HKO, tier(330))
+        assertEquals(SwitchInTier.PIVOT_OK, tier(331))
+    }
+
+    @Test
+    fun `the critical multiplier follows the ruleset rather than the data generation`() {
+        assertEquals(2.0, TacticsMoveTraits.criticalMultiplier(hns), 0.0)
+        assertEquals(2.0, TacticsMoveTraits.criticalMultiplier(pack), 0.0)
+        assertEquals(1.5, TacticsMoveTraits.criticalMultiplier(ModernDataPack), 0.0)
+        assertEquals(1.5, TacticsMoveTraits.criticalMultiplier(UnboundDataPack), 0.0)
     }
 
     @Test
@@ -313,11 +392,15 @@ class SwitchInDangerAnalyzerTest {
             seen.copy(speedIv = 31, attackIv = 31, defenseIv = 31, speed = 180, attack = 300, defense = 300),
             seen.copy(hpEv = 252, currentHp = 230, maxHp = 230), seen.copy(speedEv = 252),
             seen.copy(moves = intArrayOf(SURF, EARTHQUAKE, TOXIC, 0)), seen.copy(pp = intArrayOf(1, 1, 0, 0)),
-            seen.copy(statusCondition = 1) // sleep turns left
+            seen.copy(statusCondition = 1), // sleep turns left
+            seen.copy(pid = seen.pid + 1), // encodes the nature
+            seen.copy(pid = 77, nature = 3, natureName = "Adamant", heldItem = 186, abilitySlot = 1, attackIv = 0, speedEv = 252,
+                moves = intArrayOf(SURF, EARTHQUAKE, TOXIC, 0), pp = intArrayOf(1, 1, 0, 0))
         )
         presenter.request(scope, input(seen, setOf(SURF))) { results.incrementAndGet() }
         val report = presenter.report
         for (changed in hiddenChanges) {
+            assertEquals(input(seen, setOf(SURF)).foe, input(changed, setOf(SURF)).foe)
             assertEquals(input(seen, setOf(SURF)), input(changed, setOf(SURF)))
             presenter.request(scope, input(changed, setOf(SURF))) { results.incrementAndGet() }
         }
@@ -407,6 +490,20 @@ class SwitchInDangerAnalyzerTest {
     }
 
     @Test
+    fun `PP lost while the Battle view was detached is never a reveal`() {
+        val tracker = RevealedFoeMoveTracker()
+        tracker.observe(1, 0, foe(15, 10))
+        tracker.observe(1, 0, foe(14, 10))
+        tracker.invalidateActiveBaseline() // detached: the foe leaves, loses Ice Beam PP, and returns unseen
+        tracker.observe(1, 0, foe(14, 9))
+        assertEquals("earlier reveals stay", setOf(SURF), tracker.revealedMoves(0))
+        tracker.observe(1, 0, foe(14, 9))
+        assertEquals(setOf(SURF), tracker.revealedMoves(0))
+        tracker.observe(1, 0, foe(14, 8)) // a drop seen after reattaching counts again
+        assertEquals(setOf(SURF, ICE_BEAM), tracker.revealedMoves(0))
+    }
+
+    @Test
     fun `surf fixture is the Gen 3 move`() = assertEquals(95, surf.power)
 
     private companion object {
@@ -418,6 +515,7 @@ class SwitchInDangerAnalyzerTest {
         const val ELECTABUZZ = 125
         const val GENGAR = 94
         const val SNORLAX = 143
+        const val RAPID_STRIKE_URSHIFU = 1230
         const val THUNDER_PUNCH = 9
         const val VINE_WHIP = 22
         const val DOUBLE_KICK = 24
@@ -428,6 +526,9 @@ class SwitchInDangerAnalyzerTest {
         const val RAZOR_LEAF = 75
         const val EARTHQUAKE = 89
         const val TOXIC = 92
+        const val FALSE_SWIPE = 206
         const val HIDDEN_POWER = 237
+        const val FAKE_OUT = 252
+        const val SURGING_STRIKES = 746
     }
 }

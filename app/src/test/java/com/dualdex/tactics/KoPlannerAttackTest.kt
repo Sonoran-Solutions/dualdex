@@ -2,6 +2,7 @@ package com.dualdex.tactics
 
 import com.dualdex.battle.BattleDamageCalculator
 import com.dualdex.battle.BattlePresentationBuilder
+import com.dualdex.battle.MoveTileModels
 import com.dualdex.battle.StatStages
 import com.dualdex.calculator.CalcMoveInput
 import com.dualdex.calculator.CalcPokemonInput
@@ -11,13 +12,17 @@ import com.dualdex.calculator.DamageCalculationResponse
 import com.dualdex.calculator.StatBlock
 import com.dualdex.calculator.buildCalcRequestJson
 import com.dualdex.calculator.parseCalcResponseJson
+import com.dualdex.companion.ui.KoPlannerInput
+import com.dualdex.companion.ui.KoPlannerRenderState
 import com.dualdex.pokemon.GameDataPack
 import com.dualdex.pokemon.Gen3VanillaDataPack
+import com.dualdex.pokemon.PokemonType
 import com.dualdex.pokemon.hns.HeartAndSoul205DataPack
 import com.dualdex.romhack.RomHackProfile
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -60,26 +65,105 @@ class KoPlannerAttackTest {
             KoPlannerAttack.of(response, "Rock Slide", pack)!!.describe(60, 60, TurnResidualConfig()))
     }
 
+    /** Runs the shipped `calc_bundle.js` against a Snorlax. */
+    private fun engine(
+        attacker: String, move: String, critical: Boolean = false, attackStage: Int = 0, defenseStage: Int = 0, snorlaxHp: Int? = null
+    ): DamageCalculationResponse {
+        fun mon(species: String, boosts: StatBlock, hp: Int? = null) = CalcPokemonInput(species, nature = "Hardy", curHP = hp,
+            ivs = StatBlock(31, 31, 31, 31, 31, 31), evs = StatBlock(), boosts = boosts)
+        val request = DamageCalculationRequest(
+            attacker = mon(attacker, StatBlock(atk = attackStage)), defender = mon("Snorlax", StatBlock(def = defenseStage), snorlaxHp),
+            move = CalcMoveInput(move, isCrit = critical)
+        )
+        val root = generateSequence(File("").absoluteFile, File::getParentFile).first { File(it, "tools/calc-bundler").isDirectory }
+        val process = ProcessBuilder("node", File(root, "tools/calc-bundler/run_production_request.js").path,
+            File(root, "app/src/main/assets/calc_bundle.js").path).redirectErrorStream(true).start()
+        process.outputStream.use { it.write(buildCalcRequestJson(request).toByteArray()) }
+        val output = process.inputStream.bufferedReader().readText()
+        assertEquals(output, 0, process.waitFor())
+        return parseCalcResponseJson(request, output)
+    }
+
     @Test
     fun `the shipped calculator bundle feeds the planner its full distribution`() {
-        val spread = StatBlock(31, 31, 31, 31, 31, 31)
-        fun mon(species: String) = CalcPokemonInput(species, nature = "Hardy", ivs = spread, evs = StatBlock())
-        fun engine(critical: Boolean): DamageCalculationResponse {
-            val request = DamageCalculationRequest(
-                attacker = mon("Machamp"), defender = mon("Snorlax"), move = CalcMoveInput("Rock Slide", isCrit = critical)
-            )
-            val root = generateSequence(File("").absoluteFile, File::getParentFile).first { File(it, "tools/calc-bundler").isDirectory }
-            val process = ProcessBuilder("node", File(root, "tools/calc-bundler/run_production_request.js").path,
-                File(root, "app/src/main/assets/calc_bundle.js").path).redirectErrorStream(true).start()
-            process.outputStream.use { it.write(buildCalcRequestJson(request).toByteArray()) }
-            val output = process.inputStream.bufferedReader().readText()
-            assertEquals(output, 0, process.waitFor())
-            return parseCalcResponseJson(request, output)
-        }
-        assertRockSlideOdds(KoPlannerAttack.of(engine(critical = false), "Rock Slide", pack)!!)
-        val crits = engine(critical = true).exactRolls
+        assertRockSlideOdds(KoPlannerAttack.of(engine("Machamp", "Rock Slide"), "Rock Slide", pack)!!)
+        val crits = engine("Machamp", "Rock Slide", critical = true).exactRolls
         assertEquals(16, crits.size)
         assertTrue("$crits", crits.first() > rockSlide.last() && crits.distinct().size > 2)
+    }
+
+    @Test
+    fun `stat stages that only change critical rolls still refresh the planner`() {
+        fun state(stage: Int): KoPlannerRenderState {
+            val normal = engine("Machamp", "Rock Slide", attackStage = stage, defenseStage = stage)
+            val crits = engine("Machamp", "Rock Slide", critical = true, attackStage = stage, defenseStage = stage)
+            val input = KoPlannerInput(
+                attacks = listOf(KoPlannerAttack.of(normal, "Rock Slide", pack)!!), currentHp = 120, maxHp = 235,
+                defenderTypes = listOf(PokemonType.NORMAL), generation = 3, rockEffectiveness = 1.0
+            )
+            return KoPlannerRenderState(input, KoPlannerAssumptions(), critDenominator = 16, critRolls = crits.exactRolls)
+        }
+        fun ohko(state: KoPlannerRenderState) =
+            plan(state.input.attacks.single(), 120, CritModel(state.critRolls!!, 1, 16)).ohko.toDouble()
+
+        val neutral = state(0)
+        val boosted = state(2)
+        // A critical hit ignores the defender's +2 but keeps the attacker's: only its rolls double.
+        assertEquals(neutral.input, boosted.input)
+        assertEquals(102 to 120, neutral.critRolls!!.let { it.first() to it.last() })
+        assertEquals(200 to 236, boosted.critRolls!!.let { it.first() to it.last() })
+        assertNotEquals("the render cache must miss", neutral, boosted)
+        assertEquals("an unchanged matchup still hits", neutral, state(0))
+        assertEquals(0.00390625, ohko(neutral), 0.0)
+        assertEquals(0.0625, ohko(boosted), 0.0)
+        assertTrue(neutral.lines(TurnResidualConfig()).single().startsWith("Rock Slide: 0.4% chance to OHKO"))
+        assertTrue(boosted.lines(TurnResidualConfig()).single().startsWith("Rock Slide: 6.3% chance to OHKO"))
+    }
+
+    @Test
+    fun `the calc screen drops engine KO claims the move cannot keep`() {
+        fun shown(attacker: String, move: String, hp: Int): Pair<DamageCalculationResponse, DamageCalculationResponse> {
+            val raw = engine(attacker, move, snorlaxHp = hp)
+            return raw to KoClaims.correct(raw, move, pack)
+        }
+        for ((attacker, move, claim) in listOf(
+            Triple("Scyther", "False Swipe", "Leaves at least 1 HP"), Triple("Kangaskhan", "Fake Out", "Single-turn preview only")
+        )) {
+            val (raw, fixed) = shown(attacker, move, 45)
+            assertEquals("guaranteed 2HKO", raw.koChanceText)
+            assertEquals(claim, fixed.koChanceText)
+            assertFalse(fixed.desc, "HKO" in fixed.desc)
+            assertTrue(fixed.desc, "${raw.minDamage}-${raw.maxDamage}" in fixed.desc)
+            assertEquals(raw.exactRolls, fixed.exactRolls)
+        }
+        // Nothing lets False Swipe take the last HP, but a lethal first Fake Out is real.
+        assertEquals("Leaves at least 1 HP", shown("Scyther", "False Swipe", 5).second.koChanceText)
+        val (lethal, kept) = shown("Kangaskhan", "Fake Out", 5)
+        assertEquals("guaranteed OHKO", lethal.koChanceText)
+        assertEquals(lethal, kept)
+        val (surf, unchanged) = shown("Kangaskhan", "Surf", 45)
+        assertEquals("guaranteed 3HKO", surf.koChanceText)
+        assertEquals(surf, unchanged)
+    }
+
+    @Test
+    fun `battle details drop engine KO claims the move cannot keep`() {
+        fun tile(move: String, claim: String) = BattlePresentationBuilder.build(
+            moveInfo = pack.getMoveByName(move)!!, currentPp = 10, attacker = mon(68), defender = mon(143),
+            profile = RomHackProfile.DEFAULT_FIRERED, attackerStages = StatStages(), defenderStages = StatStages(),
+            calculator = BattleDamageCalculator {
+                parseCalcResponseJson(it, json(move, "[120]", 120, 120)).copy(koChanceText = claim)
+            }
+        ).let { MoveTileModels.fullDamageText(it, 200) to it.damageDisplayText }
+
+        for (claim in listOf("guaranteed OHKO", "guaranteed 2HKO")) {
+            val (details, line) = tile("False Swipe", claim)
+            assertEquals("120–120 HP · 60–60% · Leaves at least 1 HP", details)
+            assertEquals("120-120 (Estimate) · Leaves at least 1 HP", line)
+        }
+        assertEquals("120–120 HP · 60–60% · Single-turn preview only", tile("Fake Out", "guaranteed 2HKO").first)
+        assertEquals("120–120 HP · 60–60% · guaranteed OHKO", tile("Fake Out", "guaranteed OHKO").first)
+        assertEquals("120–120 HP · 60–60% · guaranteed 2HKO", tile("Rock Slide", "guaranteed 2HKO").first)
     }
 
     @Test

@@ -204,6 +204,24 @@ class SwitchAdvisorTest {
     }
 
     @Test
+    fun `KO tags respect non-lethal and one-time moves`() {
+        fun tag(move: Int, damage: Int) = SwitchAdvisor.rankSwitches(
+            playerParty = listOf(mon(species = 3, nickname = "Venusaur"), mon(species = 143, nickname = "Snorlax", moves = intArrayOf(move, 0, 0, 0), pp = intArrayOf(10, 0, 0, 0))),
+            activePlayerSlot = 0,
+            opponent = mon(species = 6, nickname = "Charizard", moves = intArrayOf(53, 0, 0, 0), pp = intArrayOf(15, 0, 0, 0), maxHp = 150, currentHp = 150),
+            profile = verifiedFireRed, dataPack = Gen3VanillaDataPack, runtimeTrust = exactTrust
+        ) { attacker, defender, _ ->
+            SwitchDamageEstimate(if (attacker.species == 143) damage else 1, if (attacker.species == 143) damage else 1,
+                defender.maxHp, CalcSupport.VERIFIED)
+        }.single().reasonTag
+        assertFalse(tag(206, 200).contains("HKO")) // False Swipe
+        assertFalse(tag(206, 100).contains("HKO"))
+        assertTrue(tag(252, 200).contains("OHKO")) // Fake Out
+        assertFalse(tag(252, 100).contains("HKO"))
+        assertTrue(tag(33, 100).contains("2HKO")) // Tackle
+    }
+
+    @Test
     fun `ranks calc-backed high neutral STAB damage ahead of weak super-effective coverage`() {
         val active = mon(species = 25, nickname = "Pikachu")
         // Alakazam: Psychic (neutral 1x STAB against Snorlax) deals 85-95% via calc

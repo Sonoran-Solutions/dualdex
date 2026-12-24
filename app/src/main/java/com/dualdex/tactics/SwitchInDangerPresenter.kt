@@ -33,11 +33,10 @@ import kotlinx.coroutines.withContext
 
 /**
  * Everything the switch-in tools may know about the active foe, all of it visible on the battle
- * screen. Built once from the live read, which goes no further: a hidden item, ability, IV, EV, or
- * unrevealed move can therefore neither reach a report nor invalidate a cached one.
+ * screen. Built once from the live read, which goes no further: a hidden item, ability, IV, EV, PID
+ * (it encodes the nature), or unrevealed move can therefore neither reach a report nor invalidate a cached one.
  */
 data class PublicOpponentObservation(
-    val pid: Long,
     /** ROM species id. Typing follows from it under the active [TacticsRules]. */
     val species: Int,
     val level: Int,
@@ -80,7 +79,6 @@ data class PublicOpponentObservation(
         fun of(foe: ParsedPokemon, stages: StatStages?, revealedMoveIds: Set<Int>): PublicOpponentObservation? {
             if (!foe.isValid || foe.isEmpty || foe.currentHp <= 0 || foe.maxHp <= 0) return null
             return PublicOpponentObservation(
-                pid = foe.pid,
                 species = foe.species,
                 level = foe.level,
                 hpBarSteps = ceilDiv(foe.currentHp.coerceAtMost(foe.maxHp) * HP_BAR_STEPS, foe.maxHp),

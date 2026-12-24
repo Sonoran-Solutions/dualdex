@@ -26,6 +26,7 @@ import com.dualdex.pokemon.SpeciesDatabase
 import com.dualdex.pokemon.TypeChart
 import com.dualdex.romhack.RomHackProfile
 import com.dualdex.romhack.RuntimeRomTrust
+import com.dualdex.tactics.KoClaims
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -1093,7 +1094,10 @@ object BattlePresentationBuilder {
             maxDamage = maxDamage,
             damageRange = range,
             damageRolls = rolls,
-            koChanceText = koChance,
+            koChanceText = if (damageConfidence == DamageConfidence.UNAVAILABLE) koChance else KoClaims.text(
+                koChance, resolvedMoveInfo.name, resolvedMoveInfo.id, pack,
+                singleTurnScope = damageScope != null || repeatedStrike != null
+            ),
             damageScope = damageScope,
             isKnown = moveKnown,
             damageLimitations = hnsDamage?.limitations.orEmpty(),

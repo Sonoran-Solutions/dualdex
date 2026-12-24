@@ -19,7 +19,9 @@ import com.dualdex.emulator.RomIdentity
 import com.dualdex.emulator.bindSyntheticRom
 import com.dualdex.nuzlocke.EncounterOutcome
 import com.dualdex.nuzlocke.NuzlockeBattleKind
+import com.dualdex.nuzlocke.NuzlockeRunState
 import com.dualdex.nuzlocke.NuzlockeStore
+import com.dualdex.nuzlocke.NuzlockeWriteQueue
 import com.dualdex.pokemon.BagSnapshot
 import com.dualdex.pokemon.LiveBattlerSnapshot
 import com.dualdex.pokemon.ParsedPokemon
@@ -45,10 +47,12 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.nio.file.Path
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.concurrent.thread
 
 /** From poll ticks to the battle log: the feed on its own, and wired to the view model's poll loop. */
 class LiveBattleChronicleTest {
@@ -694,6 +698,131 @@ class LiveBattleChronicleTest {
         older.vm.close()
         assertEquals(none, older.stored(hnsSha))
         assertEquals(replaced, LiveGame(8, hnsSha, older.store).vm.nuzlockeState.value)
+    }
+
+    /** Lets a test stop the writer right before or right after a file is replaced, once per hook. */
+    private class HookedFileOps : NuzlockeStore.FileOps by NuzlockeStore.DefaultFileOps {
+        val beforeRename = AtomicReference<Pause?>()
+        val afterRename = AtomicReference<Pause?>()
+
+        override fun atomicMove(source: Path, target: Path) {
+            beforeRename.getAndSet(null)?.hit()
+            NuzlockeStore.DefaultFileOps.atomicMove(source, target)
+        }
+
+        override fun forceDir(dir: Path) {
+            afterRename.getAndSet(null)?.hit()
+            NuzlockeStore.DefaultFileOps.forceDir(dir)
+        }
+    }
+
+    private class Pause {
+        private val reached = CountDownLatch(1)
+        private val released = CountDownLatch(1)
+
+        fun hit() {
+            reached.countDown()
+            check(released.await(20, TimeUnit.SECONDS)) { "never released" }
+        }
+
+        fun awaitReached() = assertTrue(reached.await(20, TimeUnit.SECONDS))
+        fun release() = released.countDown()
+    }
+
+    @Test(timeout = 60_000L)
+    fun reopeningARunNeverStartsFromATeardownThatIsStillQueued() {
+        val met = mapOf("Zubat" to EncounterOutcome.MET)
+        val pending = mapOf("Zubat" to EncounterOutcome.PENDING)
+        val none = emptyMap<String, EncounterOutcome>()
+
+        fun reopen(name: String, savedBeforeBlocking: Boolean, replaceOnDisk: Boolean, expected: Map<String, EncounterOutcome>) {
+            val ops = HookedFileOps()
+            val store = NuzlockeStore(temp.newFolder("reopen${runs++}"), ops)
+            val older = LiveGame(8, hnsSha, store)
+            older.flags = wildFlags
+            if (savedBeforeBlocking) older.enterBattle(zubat)
+            assertEquals(name, if (savedBeforeBlocking) met else none, older.stored(hnsSha))
+
+            // The writer is busy with another ROM.
+            val busy = Pause()
+            ops.beforeRename.set(busy)
+            assertNotNull(NuzlockeWriteQueue.sharedFor(store).enqueueLatest(store, sha, NuzlockeRunState(sha)))
+            busy.awaitReached()
+            if (!savedBeforeBlocking) older.enterBattle(zubat)
+            if (replaceOnDisk) {
+                val empty = NuzlockeRunState(hnsSha, enabled = true)
+                store.fileForRom(hnsSha)!!.writeText(store.encode(empty))
+            }
+
+            older.vm.close()
+            val newer = LiveGame(8, hnsSha, NuzlockeStore(store.directory))
+            assertEquals(name, expected, newer.ledger())
+            newer.vm.setNuzlockeLevelCap(30)
+            busy.release()
+            assertEquals(name, expected, newer.stored(hnsSha))
+            assertEquals(name, 30, store.load(hnsSha).levelCap)
+        }
+
+        reopen("replaced on disk", savedBeforeBlocking = true, replaceOnDisk = true, expected = none)
+        reopen("encounter on disk", savedBeforeBlocking = true, replaceOnDisk = false, expected = pending)
+        // Not a teardown: the encounter itself is still to be saved.
+        reopen("encounter still queued", savedBeforeBlocking = false, replaceOnDisk = false, expected = pending)
+    }
+
+    @Test(timeout = 60_000L)
+    fun aRunReplacedWhileTheQueueIsWritingSurvivesTheTeardown() {
+        val met = mapOf("Zubat" to EncounterOutcome.MET)
+        val replacement = NuzlockeRunState(hnsSha, enabled = true, levelCap = 42)
+
+        fun started(ops: HookedFileOps): LiveGame =
+            LiveGame(8, hnsSha, NuzlockeStore(temp.newFolder("replace${runs++}"), ops)).also {
+                it.flags = wildFlags
+                assertTrue(it.stored(hnsSha).isEmpty())
+            }
+
+        /** Saves through a store of its own, which may have to wait for the paused writer. */
+        fun replaceDuring(pause: Pause, game: LiveGame) {
+            val saved = AtomicReference<Boolean>()
+            val other = thread { saved.set(NuzlockeStore(File(game.store.directory, ".")).save(hnsSha, replacement)) }
+            while (other.isAlive && other.state != Thread.State.BLOCKED) Thread.sleep(1L)
+            pause.release()
+            other.join()
+            assertEquals(true, saved.get())
+        }
+
+        fun assertReplaced(name: String, game: LiveGame) {
+            assertEquals(name, emptyMap<String, EncounterOutcome>(), game.stored(hnsSha))
+            assertEquals(name, replacement, game.store.load(hnsSha))
+        }
+
+        // Right after the encounter was renamed into place, by another store or by anything else.
+        for (throughStore in listOf(true, false)) {
+            val ops = HookedFileOps()
+            val game = started(ops)
+            val renamed = Pause().also(ops.afterRename::set)
+            game.enterBattle(zubat)
+            renamed.awaitReached()
+            assertEquals(met, game.store.load(hnsSha).encounters.values.associate { it.speciesName to it.outcome })
+            if (throughStore) {
+                replaceDuring(renamed, game)
+            } else {
+                game.store.fileForRom(hnsSha)!!.writeText(game.store.encode(replacement))
+                renamed.release()
+            }
+            game.vm.close()
+            assertReplaced("after the rename, through a store: $throughStore", game)
+        }
+
+        // While the teardown has checked the file but not replaced it yet.
+        val ops = HookedFileOps()
+        val game = started(ops)
+        game.enterBattle(zubat)
+        assertEquals(met, game.stored(hnsSha))
+        val checked = Pause().also(ops.beforeRename::set)
+        game.vm.close()
+        checked.awaitReached()
+        replaceDuring(checked, game)
+        assertReplaced("between check and rename", game)
     }
 
     @Test

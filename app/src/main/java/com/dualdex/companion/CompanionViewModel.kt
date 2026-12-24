@@ -1019,10 +1019,12 @@ class CompanionViewModel(
     val selectedHnsEnemyBattler = _selectedHnsEnemyBattler.asStateFlow()
 
     fun selectHnsEnemyBattler(index: Int) {
-        _selectedHnsEnemyBattler.value = index.takeIf { wanted -> _hnsBattlers.value.any {
-            it.state.battlerIndex == wanted && it.state.isPlayerSide == false
-        } }
+        _selectedHnsEnemyBattler.value = index.takeIf { hnsEnemyBattler(it) != null }
     }
+
+    /** The battler at [index] when it was read on the foe's side. An unread side is never a target. */
+    private fun hnsEnemyBattler(index: Int): BattlerRuntimeObservation? =
+        _hnsBattlers.value.singleOrNull { it.state.battlerIndex == index && it.state.isPlayerSide == false }
 
     fun selectedHnsPlayerObservation(slot: Int): BattlerRuntimeObservation? {
         val battlers = _hnsBattlers.value
@@ -1053,9 +1055,8 @@ class CompanionViewModel(
                 (it.status.isObservation && it.battlersCount == 4 && it.volatileTransformed && it.isPlayerSide != false)
         }.map { BattlerRuntimeObservation(it, it.resolveAbilityIdentity(activeGameDataPack), it.resolveItemIdentity()) }
 
-    fun selectedHnsEnemyObservation(): BattlerRuntimeObservation? = _selectedHnsEnemyBattler.value?.let { index ->
-        _hnsBattlers.value.singleOrNull { it.state.battlerIndex == index }
-    }
+    fun selectedHnsEnemyObservation(): BattlerRuntimeObservation? =
+        _selectedHnsEnemyBattler.value?.let(::hnsEnemyBattler)
 
     /**
      * True when the active battler's moves were not read, by the last poll or by the core right now.
@@ -2017,8 +2018,7 @@ class CompanionViewModel(
         // here.
         if (battleStateReadable) {
             _hnsBattlers.value = readHnsDoublesBattlers(gameId)
-            if (_hnsBattlers.value.none { it.state.battlerIndex == _selectedHnsEnemyBattler.value })
-                _selectedHnsEnemyBattler.value = null
+            if (selectedHnsEnemyObservation() == null) _selectedHnsEnemyBattler.value = null
             publishBattlerRuntimeState(
                 gameId,
                 com.dualdex.pokemon.hns.HnsBattlerRole.PLAYER,

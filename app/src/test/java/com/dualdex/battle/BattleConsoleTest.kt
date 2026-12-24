@@ -28,6 +28,7 @@ import com.dualdex.pokemon.hns.HnsChallengeSettingsSnapshot
 import com.dualdex.pokemon.hns.HnsChallengeSettingsStatus
 import com.dualdex.pokemon.hns.HnsDoublesBattler
 import com.dualdex.pokemon.hns.HnsDoublesRuntimeState
+import com.dualdex.pokemon.hns.HnsGroupDLayout
 import com.dualdex.emulator.InputManager
 import com.dualdex.emulator.LibretroCoreCoordinator
 import com.dualdex.emulator.RomIdentity
@@ -37,6 +38,11 @@ import com.dualdex.romhack.RomCompatibility
 import com.dualdex.romhack.RomHackProfile
 import com.dualdex.romhack.ProfileMatchMethod
 import com.dualdex.romhack.RuntimeRomTrust
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import com.dualdex.tactics.KoPlannerAttack
 import com.dualdex.tactics.TurnResidualConfig
@@ -2240,5 +2246,77 @@ class BattleConsoleTest {
             vm.selectHnsEnemyBattler(index)
             assertNull("an unread side is no target either", vm.selectedHnsEnemyBattler.value)
         }
+    }
+
+    /**
+     * The native tuple of a transformed Doubles battler in party slot 0 whose shared packet was not read.
+     * Without a [position] it is the legacy 182-word tuple, which says nothing about the side.
+     */
+    private fun transformedTuple(index: Int, position: Int?): IntArray {
+        val raw = IntArray(if (position == null) 182 else 184)
+        raw[0] = 2 // OBSERVED
+        raw[1] = index
+        raw[3] = 1 // party slot 0 known
+        raw[4] = 1; raw[7] = 1; raw[9] = 1; raw[10] = 13; raw[13] = 1 // ability, one type, item
+        raw[39] = 1; raw[40] = 4; raw[41] = 1 // four battlers
+        raw[42] = 1; raw[43] = 20; raw[44] = 20
+        raw[47] = 1 // volatile window read
+        raw[72] = 1; raw[73] = 152
+        raw[80] = 1 // transformed
+        raw[100] = HnsGroupDLayout.SPECIES_COUNT
+        raw[101] = HnsGroupDLayout.METRONOME_ITEM_COUNTER_WIDTH
+        raw[102] = HnsGroupDLayout.TRANSFORMED_MON_SPECIES_WIDTH
+        if (position != null) { raw[182] = 1; raw[183] = position }
+        return raw
+    }
+
+    @Test
+    fun invalidParadoxStatDoesNotEraseTheObservedTransformOfASwappedPlayer() {
+        val raw = transformedTuple(index = 1, position = 0)
+        raw[0] = 3 // OBSERVED_INVALID
+        raw[82] = 6 // outside NUM_STATS
+        val decoded = HnsBattlerRuntimeState.fromNativeArray(raw)
+        assertFalse("no Group D operand is authorized", decoded.groupDVolatilesObserved)
+
+        val (vm, core) = swappedDoublesSession { if (it.battlerIndex == 1) decoded else it }
+        assertEquals(listOf(1), vm.hnsBattlers.value.map { it.state.battlerIndex })
+        assertNull(vm.hnsBattlers.value.single().state.doubles)
+        assertPlayerMovesRefused(vm, core, slot = 0)
+        assertPlayerMovesIntact(vm, slot = 1)
+    }
+
+    @Test
+    fun selectedFoeIsDroppedWhenItsSideBecomesUnread() {
+        val positions = listOf(1, 0, 3, 2)
+        val party = List(2) { transformTestAttacker(swappedMoves) }
+        val core = HnsMoveMenuCore(party, doublesBattlers(positions = positions))
+        val vm = polledHnsSession(core)
+        vm.selectHnsEnemyBattler(0)
+        vm.pollTick()
+        assertEquals("a foe that is still read stays selected", 0, vm.selectedHnsEnemyBattler.value)
+        assertEquals(false, vm.selectedHnsEnemyObservation()!!.state.isPlayerSide)
+
+        // A view can refresh as soon as the new battlers are published, before the selection is cleared.
+        val targetsOnPublish = mutableListOf<BattlerRuntimeObservation?>()
+        val scope = CoroutineScope(Dispatchers.Unconfined)
+        try {
+            scope.launch { vm.hnsBattlers.drop(1).collect { targetsOnPublish += vm.selectedHnsEnemyObservation() } }
+            val legacy = HnsBattlerRuntimeState.fromNativeArray(transformedTuple(index = 0, position = null))
+            core.battlers = doublesBattlers(packetRead = false, positions = positions) {
+                if (it.battlerIndex == 0) legacy else it.copy(battlerPosition = null)
+            }
+            vm.pollTick()
+        } finally {
+            scope.cancel()
+        }
+
+        val evidence = vm.hnsBattlers.value.single().state
+        assertEquals(0, evidence.battlerIndex)
+        assertNull(evidence.isPlayerSide)
+        assertNull("not retained", vm.selectedHnsEnemyBattler.value)
+        assertNull("not retrieved", vm.selectedHnsEnemyObservation())
+        assertEquals("not retrieved while publishing", listOf(null), targetsOnPublish)
+        assertPlayerMovesRefused(vm, core, slot = 0)
+        assertPlayerMovesIntact(vm, slot = 1)
     }
 }

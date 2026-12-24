@@ -376,6 +376,10 @@ data class HnsBattlerRuntimeState(
     val groupDVolatilesObserved: Boolean = false,
     val volatileSlowStartTimer: Int = 0,
     val volatileFlashFireBoosted: Boolean = false,
+    /**
+     * `volatiles.transformed`, decoded from its own word whenever the volatile window was read: an invalid
+     * sibling must not hide an observed Transform. A calculator operand only with [groupDVolatilesObserved].
+     */
     val volatileTransformed: Boolean = false,
     val volatileBoosterEnergyActivated: Boolean = false,
     val volatileParadoxBoostedStat: Int = 0,
@@ -741,7 +745,7 @@ data class HnsBattlerRuntimeState(
                 groupDVolatilesObserved = groupDVolatilesObserved,
                 volatileSlowStartTimer = if (groupDVolatilesObserved) raw[78] else 0,
                 volatileFlashFireBoosted = groupDVolatilesObserved && raw[79] != 0,
-                volatileTransformed = groupDVolatilesObserved && raw[80] != 0,
+                volatileTransformed = c4eGroupD && volatilesObserved && raw[80] == 1,
                 volatileBoosterEnergyActivated = groupDVolatilesObserved && raw[81] != 0,
                 volatileParadoxBoostedStat = if (groupDVolatilesObserved) raw[82] else 0,
                 volatileVesselOfRuin = groupDVolatilesObserved && raw[83] != 0,

@@ -397,12 +397,12 @@ sealed interface DamageBlockerPresentation {
 /**
  * This presentation with every foe item and ability the player hasn't seen taken out of its text.
  *
- * [MovePresentation]s are built from the full live reading; anything shown to the player goes
- * through here first. [intel] is null when nothing about the foe has been revealed.
+ * H&S [MovePresentation]s are built from the full live reading; anything shown to the player goes
+ * through here first. The vanilla path never sees an unrevealed item to begin with (see
+ * [withRevealedItem]), but still says what is missing. [intel] is null when nothing about the foe
+ * has been revealed.
  */
 fun MovePresentation.spoilerSafe(intel: FoeIntel?): MovePresentation {
-    // Only the H&S path names items and abilities, and it always reports its support level.
-    if (calculatorSupport == null) return this
     val item = intel?.item
     val abilityId = intel?.abilityId
     fun hides(decision: HnsAbilityRequestDecision): Boolean =

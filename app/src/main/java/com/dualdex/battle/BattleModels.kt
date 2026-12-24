@@ -958,7 +958,9 @@ object BattlePresentationBuilder {
         weather: WeatherType = WeatherType.NONE,
         defenderSide: SideEffects = SideEffects(),
         hnsCalculationContext: BattleHnsCalculationContext? = null,
-        dataPack: GameDataPack = GameDataPackRegistry.getForProfile(profile.engine, profile.hasPhysSpecSplit, profile.gameDataPackId)
+        dataPack: GameDataPack = GameDataPackRegistry.getForProfile(profile.engine, profile.hasPhysSpecSplit, profile.gameDataPackId),
+        /** The foe's item as far as the player knows; null while unrevealed, so no item is assumed. */
+        foeItem: FoeItemIntel? = null
     ): MovePresentation {
         val pack = dataPack
         val moveKnown = if (profile.gameDataPackId.equals("unbound_exact", true)) {
@@ -1036,7 +1038,7 @@ object BattlePresentationBuilder {
         } else if (canCalculate && attackerStages != null && defenderStages != null) {
             val request = buildDamageRequest(
                 attacker = attacker,
-                defender = defender,
+                defender = defender?.withRevealedItem(foeItem),
                 moveName = resolvedMoveInfo.name,
                 natureName = attacker.natureName,
                 profile = profile,

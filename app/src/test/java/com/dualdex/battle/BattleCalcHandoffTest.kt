@@ -9,9 +9,9 @@ import com.dualdex.calculator.CalcMoveInput
 import com.dualdex.calculator.CalcRequestBoundary
 import com.dualdex.calculator.CalcRawStats
 import com.dualdex.calculator.CalcRequestOutcome
+import com.dualdex.calculator.DamageCalculationRequest
 import com.dualdex.calculator.StatBlock
 import com.dualdex.calculator.buildCalcRequestJson
-import com.dualdex.calculator.parseCalcResponseJson
 import com.dualdex.companion.CompanionTab
 import com.dualdex.companion.ui.CalcTabScreenView
 import com.dualdex.pokemon.Gen3VanillaDataPack
@@ -25,6 +25,7 @@ import com.dualdex.pokemon.hns.HnsDoublesBattler
 import com.dualdex.pokemon.hns.HnsDoublesRuntimeState
 import com.dualdex.pokemon.unbound.UnboundDataPack
 import com.dualdex.romhack.RuntimeRomTrust
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -306,26 +307,19 @@ class BattleCalcHandoffTest {
     private val root = generateSequence(File(checkNotNull(System.getProperty("user.dir")))) { it.parentFile }
         .first { File(it, "ci.sh").isFile }
 
-    private fun maxDamage(scenario: BattleWhatIf, move: String): List<Int> {
+    private fun requests(scenario: BattleWhatIf, move: String): List<DamageCalculationRequest> {
         val category = Gen3VanillaDataPack.getMoveByName(move)!!.category
         return scenario.foeBounds(category).map { bound ->
             val outcome = CalcRequestBoundary.build(
                 profile = fixtureProfile(), trust = fixtureTrust(), attacker = scenario.attackerState(),
                 defender = bound.defender, move = CalcMoveInput(name = move), field = scenario.fieldInput()
             ) as CalcRequestOutcome.Ready
-            val request = scenario.withEffectiveStats(outcome.verdict, bound.defender).request!!
-            val process = ProcessBuilder(
-                "node", File(root, "tools/calc-bundler/run_production_request.js").path,
-                File(root, "app/src/main/assets/calc_bundle.js").path
-            ).redirectErrorStream(true).start()
-            process.outputStream.bufferedWriter().use { it.write(buildCalcRequestJson(request)) }
-            val json = process.inputStream.bufferedReader().readText()
-            assertEquals(json, 0, process.waitFor())
-            val response = parseCalcResponseJson(request, json)
-            assertTrue(json, response.success)
-            response.maxDamage
+            scenario.withEffectiveStats(outcome.verdict).request!!
         }
     }
+
+    private fun maxDamage(scenario: BattleWhatIf, move: String): List<Int> =
+        requests(scenario, move).map { runShippedCalculator(it).maxDamage }
 
     @Test
     fun unrevealedLanturnDoesNotGetVoltAbsorb() {
@@ -360,6 +354,27 @@ class BattleCalcHandoffTest {
         maxDamage(scenario(308), "Flamethrower").zip(maxDamage(scenario(154), "Flamethrower")).forEach { (high, low) ->
             assertTrue("$high vs $low", high > low * 3 / 2)
         }
+    }
+
+    @Test
+    fun hypotheticalFoeUsesGen3BaseStats() {
+        // Pikachu's base Defense is 30 in Gen III and 40 in the later-generation species table.
+        val attacker = fixtureMon(species = 6, pid = 100L, moves = listOf(163, 0, 0, 0), iv = 31)
+        val pikachu = fixtureMon(species = 25, pid = 1L)
+        val scenario = BattleWhatIf(payload(input().copy(
+            party = listOf(attacker), playerStages = StatStages(), foe = pikachu, foeStages = StatStages(),
+            foeIntel = null,
+            // (2*84+31)*50/100+5 = 104 Attack.
+            livePlayerBattler = fixtureBattler(attacker, ability = 66).copy(attack = 104),
+            liveEnemyBattler = fixtureBattler(pikachu, battlerIndex = 1, ability = 9)
+        )))
+        val requests = requests(scenario, "Slash")
+        requests.forEach {
+            assertEquals("the attacker keeps its live stats", 104, it.vanillaLiveBattleState!!.attackerRawStats.attack)
+            val defender = JSONObject(buildCalcRequestJson(it)).getJSONObject("defender")
+            assertFalse("$defender", defender.has("rawStats") || defender.has("overrides"))
+        }
+        assertEquals(listOf(89 to 105, 31 to 37), requests.map(::runShippedCalculator).map { it.minDamage to it.maxDamage })
     }
 
     // --- Unbound's own numbering --------------------------------------------------------------

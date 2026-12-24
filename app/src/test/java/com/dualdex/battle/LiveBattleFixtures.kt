@@ -1,5 +1,9 @@
 package com.dualdex.battle
 
+import com.dualdex.calculator.DamageCalculationRequest
+import com.dualdex.calculator.DamageCalculationResponse
+import com.dualdex.calculator.buildCalcRequestJson
+import com.dualdex.calculator.parseCalcResponseJson
 import com.dualdex.companion.CompanionViewModel
 import com.dualdex.emulator.LibretroCoreCoordinator
 import com.dualdex.emulator.RomIdentity
@@ -19,6 +23,9 @@ import com.dualdex.pokemon.hns.HnsBattlerRuntimeState
 import com.dualdex.romhack.RomCompatibility
 import com.dualdex.romhack.RomHackProfile
 import com.dualdex.romhack.RuntimeRomTrust
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import java.io.File
 
 internal val FIXTURE_SHA = "a".repeat(64)
 internal val OTHER_SHA = "b".repeat(64)
@@ -81,6 +88,21 @@ internal fun fixtureBattler(
 private fun gen3TypeId(mon: ParsedPokemon, pick: (SpeciesInfo) -> PokemonType): Int {
     val type = pick(Gen3VanillaDataPack.getSpeciesByRomSpeciesId(mon.species)!!)
     return ((0..8) + (10..17)).first { PokemonType.fromGbaId(it) == type }
+}
+
+private val repoRoot = generateSequence(File(checkNotNull(System.getProperty("user.dir")))) { it.parentFile }
+    .first { File(it, "ci.sh").isFile }
+
+/** Runs [request] through the calculator bundle the app ships, exactly as production serializes it. */
+internal fun runShippedCalculator(request: DamageCalculationRequest): DamageCalculationResponse {
+    val process = ProcessBuilder(
+        "node", File(repoRoot, "tools/calc-bundler/run_production_request.js").path,
+        File(repoRoot, "app/src/main/assets/calc_bundle.js").path
+    ).redirectErrorStream(true).start()
+    process.outputStream.bufferedWriter().use { it.write(buildCalcRequestJson(request)) }
+    val json = process.inputStream.bufferedReader().readText()
+    assertEquals(json, 0, process.waitFor())
+    return parseCalcResponseJson(request, json).also { assertTrue(json, it.success) }
 }
 
 /** A core whose memory reads are plain variables, driven through the view model's real poll. */

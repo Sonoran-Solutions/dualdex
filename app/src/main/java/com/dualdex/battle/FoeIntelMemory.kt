@@ -9,6 +9,13 @@ data class FoeMoveIntel(val moveId: Int, val ppUsed: Int)
 data class FoeItemIntel(val itemId: Int, val held: Boolean)
 
 /**
+ * This foe holding only what the player has been shown: the [revealed] item, or nothing. Applied
+ * before a calculation, because the engine's numbers and KO text both give a held item away.
+ */
+fun ParsedPokemon.withRevealedItem(revealed: FoeItemIntel?): ParsedPokemon =
+    copy(heldItem = revealed?.takeIf { it.held }?.itemId ?: 0, heldItemKnown = true)
+
+/**
  * What the player has legitimately learned about one foe this battle.
  *
  * Unrevealed facts are absent rather than flagged: nothing in here can be used to recover them.

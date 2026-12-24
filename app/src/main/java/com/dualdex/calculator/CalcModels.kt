@@ -471,13 +471,17 @@ data class CalcHnsPersistentVolatiles(
             substitute || endured
 }
 
+/**
+ * Observed battle operands for a Gen III request. The defender's are null for a what-if, whose foe
+ * spread is hypothetical: the engine then derives them from its own Gen III species table.
+ */
 data class CalcVanillaLiveBattleState(
     val attackerRawStats: CalcRawStats,
     val attackerMaxHp: Int,
     val attackerTypes: List<String>,
-    val defenderRawStats: CalcRawStats,
-    val defenderMaxHp: Int,
-    val defenderTypes: List<String>
+    val defenderRawStats: CalcRawStats?,
+    val defenderMaxHp: Int?,
+    val defenderTypes: List<String>?
 )
 
 data class DamageCalculationRequest(

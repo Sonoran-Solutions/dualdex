@@ -908,7 +908,7 @@ class CalcTabScreenView(
             } else {
                 CalcResultPresentation.forVerdict(outcome.verdict, outcome.request).headline
             }
-            val verdict = scenario.withEffectiveStats(outcome.verdict, bound.defender)
+            val verdict = scenario.withEffectiveStats(outcome.verdict)
             val result = CalcAuthorizedExecution.calculate(verdict) { DamageCalculator.calculate(it) }
             if (!result.success) {
                 resultTextView.text = "Damage unavailable · ${result.error ?: "calculation failed"}"

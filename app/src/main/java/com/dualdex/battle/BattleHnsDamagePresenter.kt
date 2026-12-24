@@ -89,7 +89,8 @@ data class BattleMovePresentationCacheKey(
     val activeEnemySlot: Int?,
     val challengeSettings: HnsChallengeSettingsSnapshot?,
     val playerBattlerState: BattlerRuntimeObservation?,
-    val enemyBattlerState: BattlerRuntimeObservation?
+    val enemyBattlerState: BattlerRuntimeObservation?,
+    val foeItem: FoeItemIntel? = null
 ) {
     companion object {
         fun from(
@@ -99,7 +100,8 @@ data class BattleMovePresentationCacheKey(
             runtimeTrust: RuntimeRomTrust,
             playerStages: StatStages?,
             enemyStages: StatStages?,
-            context: BattleHnsCalculationContext
+            context: BattleHnsCalculationContext,
+            foeItem: FoeItemIntel? = null
         ) = BattleMovePresentationCacheKey(
             attacker = BattlePokemonPresentationKey.from(attacker),
             defender = BattlePokemonPresentationKey.from(defender),
@@ -113,7 +115,8 @@ data class BattleMovePresentationCacheKey(
             activeEnemySlot = context.activeEnemySlot,
             challengeSettings = context.challengeSettings,
             playerBattlerState = context.playerBattlerState,
-            enemyBattlerState = context.enemyBattlerState
+            enemyBattlerState = context.enemyBattlerState,
+            foeItem = foeItem
         )
     }
 }

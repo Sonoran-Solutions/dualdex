@@ -17,6 +17,7 @@ import com.dualdex.battle.BattleMovePresentationCacheKey
 import com.dualdex.battle.BattlePresentationBuilder
 import com.dualdex.battle.CachingBattleDamageCalculator
 import com.dualdex.battle.EffectivenessTone
+import com.dualdex.battle.FoeItemIntel
 import com.dualdex.battle.MovePresentation
 import com.dualdex.battle.MoveTileModels
 import com.dualdex.companion.CompanionViewModel
@@ -172,6 +173,7 @@ class BattleGlanceHudView(
             viewModel.challengeSettings,
             viewModel.playerBattlerState,
             viewModel.enemyBattlerState,
+            viewModel.foeIntel,
             viewModel.playerLocation,
             viewModel.resolvedLocation,
             viewModel.nuzlockeState,
@@ -245,6 +247,7 @@ class BattleGlanceHudView(
             ensureMovePresentations(
                 attacker = attacker,
                 defender = defender,
+                foeItem = viewModel.foeIntel.value[activeEnemyIdx]?.item,
                 context = BattleHnsCalculationContext(
                     playerParty = party.toList(),
                     activePlayerSlot = activePlayerIdx,
@@ -292,6 +295,7 @@ class BattleGlanceHudView(
     private fun ensureMovePresentations(
         attacker: ParsedPokemon?,
         defender: ParsedPokemon?,
+        foeItem: FoeItemIntel?,
         context: BattleHnsCalculationContext
     ) {
         if (attacker == null) {
@@ -309,7 +313,8 @@ class BattleGlanceHudView(
             runtimeTrust = runtimeTrust,
             playerStages = playerStages,
             enemyStages = enemyStages,
-            context = context
+            context = context,
+            foeItem = foeItem
         )
         if (key == cachedMovesKey) return
         if (key == pendingMovesKey && calculationJob?.isActive == true) return
@@ -335,7 +340,8 @@ class BattleGlanceHudView(
                         attackerStages = playerStages,
                         defenderStages = enemyStages,
                         hnsCalculationContext = context,
-                        dataPack = dataPack
+                        dataPack = dataPack,
+                        foeItem = foeItem
                     )
                 }
             }

@@ -1656,9 +1656,13 @@ class BattleConsoleScreenView(
 
     /** [lastCachedMoves] as the player may see them: hidden foe items and abilities are never named. */
     private fun shownMoves(): List<MovePresentation?> {
-        val foeSlot = viewModel.selectedHnsEnemyObservation()?.state?.partySlot ?: viewModel.activeEnemyMemberIndex.value
-        val intel = viewModel.foeIntel.value[foeSlot]
+        val intel = targetFoeIntel()
         return lastCachedMoves.map { it?.spoilerSafe(intel) }
+    }
+
+    private fun targetFoeIntel(): FoeIntel? {
+        val foeSlot = viewModel.selectedHnsEnemyObservation()?.state?.partySlot ?: viewModel.activeEnemyMemberIndex.value
+        return viewModel.foeIntel.value[foeSlot]
     }
 
     private fun bindMoves(defender: ParsedPokemon?, uiSnap: BattleUiSnapshot) {
@@ -2065,6 +2069,7 @@ class BattleConsoleScreenView(
             return
         }
 
+        val foeItem = targetFoeIntel()?.item
         val key = BattleMovePresentationCacheKey.from(
             attacker = attacker,
             defender = defender,
@@ -2072,7 +2077,8 @@ class BattleConsoleScreenView(
             runtimeTrust = runtimeTrust,
             playerStages = playerStages,
             enemyStages = enemyStages,
-            context = hnsCalculationContext
+            context = hnsCalculationContext,
+            foeItem = foeItem
         )
         if (key == lastMovePresentationKey) {
             return
@@ -2102,7 +2108,8 @@ class BattleConsoleScreenView(
                         attackerStages = playerStages,
                         defenderStages = enemyStages,
                         hnsCalculationContext = hnsCalculationContext,
-                        dataPack = dataPack
+                        dataPack = dataPack,
+                        foeItem = foeItem
                     )
                 }
             }

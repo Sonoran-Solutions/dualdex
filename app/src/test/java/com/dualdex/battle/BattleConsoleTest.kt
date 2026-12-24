@@ -1668,6 +1668,48 @@ class BattleConsoleTest {
     }
 
     @Test
+    fun `an unrevealed vanilla foe item never reaches the calculator or its KO text`() {
+        val leftovers = 200
+        val raichu = createTestPokemon(species = 26, nickname = "Raichu", moves = intArrayOf(85, 0, 0, 0))
+        val sent = mutableListOf<DamageCalculationRequest>()
+        fun shown(foeItemId: Int, intel: FoeIntel?): MovePresentation = BattlePresentationBuilder.build(
+            moveInfo = MoveDatabase.get(85), // Thunderbolt
+            currentPp = 15,
+            attacker = raichu,
+            defender = createTestPokemon(species = 9, nickname = "Blastoise").copy(heldItem = foeItemId),
+            profile = RomHackProfile.DEFAULT_FIRERED,
+            calculator = { request -> sent += request; runShippedCalculator(request) },
+            foeItem = intel?.item
+        ).spoilerSafe(intel)
+
+        val hidden = shown(leftovers, null)
+        assertNull(hidden.calculatorSupport)
+        assertNull(sent.single().defender.item)
+        assertEquals("guaranteed 2HKO", hidden.koChanceText)
+        assertFalse(hidden.damageDisplayText, hidden.damageDisplayText.contains("Leftovers"))
+        assertTrue(hidden.damageDisplayText, hidden.damageDisplayText.contains("Foe item and ability not revealed"))
+        assertEquals("a foe holding nothing reads exactly the same", shown(0, null), hidden)
+
+        val seen = shown(leftovers, FoeIntel(0, item = FoeItemIntel(leftovers, held = true)))
+        assertEquals("Leftovers", sent.last().defender.item)
+        assertEquals("guaranteed 2HKO after Leftovers recovery", seen.koChanceText)
+        assertFalse(seen.damageDisplayText, seen.damageDisplayText.contains("Foe item"))
+
+        val used = shown(leftovers, FoeIntel(0, item = FoeItemIntel(leftovers, held = false)))
+        assertNull(sent.last().defender.item)
+        assertEquals("guaranteed 2HKO", used.koChanceText)
+    }
+
+    @Test
+    fun `revealing the foe item recalculates the move cards`() {
+        fun key(item: FoeItemIntel?) = BattleMovePresentationCacheKey.from(
+            createTestPokemon(), createTestPokemon(species = 9), RomHackProfile.DEFAULT_FIRERED, RuntimeRomTrust(),
+            StatStages(), StatStages(), hnsContext(), item)
+        assertEquals(key(null), key(null))
+        assertNotEquals(key(null), key(FoeItemIntel(200, held = true)))
+    }
+
+    @Test
     fun `refusal reasons do not name an unrevealed foe ability or item`() {
         val foeAbility = DamageBlockerPresentation.Ability(HnsAbilityRequestDecision(
             5, "Sturdy", HnsAbilitySide.DEFENDER, HnsAbilityCategory.UNSUPPORTED_DAMAGE_RELEVANT,

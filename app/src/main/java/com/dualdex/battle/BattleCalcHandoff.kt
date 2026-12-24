@@ -10,7 +10,6 @@ import com.dualdex.calculator.CalcInputPreparation
 import com.dualdex.calculator.CalcLiveFieldResolver
 import com.dualdex.calculator.CalcParticipantPresenter
 import com.dualdex.calculator.CalcParticipantState
-import com.dualdex.calculator.CalcRawStats
 import com.dualdex.calculator.CalcRuleset
 import com.dualdex.calculator.CalcUnboundParticipant
 import com.dualdex.calculator.CalcVanillaLiveBattleState
@@ -480,27 +479,26 @@ data class BattleWhatIf(
     )
 
     /**
-     * Puts the attacker's observed battle stats and types into an authorized Gen III request. The
-     * other engines read them from the participant itself; this one needs both sides spelled out, so
-     * [defender] gets the stats its hypothetical spread works out to.
+     * Puts the attacker's observed battle stats and types into an authorized Gen III request; the
+     * other engines read them from the participant itself. The foe's spread is hypothetical, so its
+     * stats stay unset for the engine to work out: [Gen3VanillaDataPack] has later-generation base
+     * stats (Pikachu's Defense is 40 there, 30 in Gen III).
      */
-    fun withEffectiveStats(verdict: CalcCapabilityVerdict, defender: CalcParticipantState): CalcCapabilityVerdict {
+    fun withEffectiveStats(verdict: CalcCapabilityVerdict): CalcCapabilityVerdict {
         val request = verdict.request
         val mine = attacker.participant.unbound
         if (request == null || mine == null || verdict.ruleset != CalcRuleset.VANILLA_GEN3) return verdict
         val myTypes = mine.types?.map { it.displayName } ?: gen3TypesOf(attacker.participant.species)
-        val theirTypes = gen3TypesOf(defender.species)
-        val (theirStats, theirMaxHp) = gen3Stats(defender) ?: return verdict
-        if (myTypes.isEmpty() || theirTypes.isEmpty()) return verdict
+        if (myTypes.isEmpty()) return verdict
         return verdict.copy(
             request = request.copy(
                 vanillaLiveBattleState = CalcVanillaLiveBattleState(
                     attackerRawStats = mine.stats,
                     attackerMaxHp = mine.maxHp,
                     attackerTypes = myTypes,
-                    defenderRawStats = theirStats,
-                    defenderMaxHp = theirMaxHp,
-                    defenderTypes = theirTypes
+                    defenderRawStats = null,
+                    defenderMaxHp = null,
+                    defenderTypes = null
                 )
             )
         )
@@ -509,27 +507,6 @@ data class BattleWhatIf(
     private fun gen3TypesOf(species: String): List<String> =
         Gen3VanillaDataPack.getSpeciesByName(species)?.let { listOfNotNull(it.type1, it.type2) }.orEmpty()
             .distinct().map { it.displayName }
-
-    /** Gen III stat formula for one of [foeBounds]' spreads. */
-    private fun gen3Stats(mon: CalcParticipantState): Pair<CalcRawStats, Int>? {
-        val base = Gen3VanillaDataPack.getSpeciesByName(mon.species) ?: return null
-        val ivs = mon.ivs ?: return null
-        val evs = mon.evs ?: return null
-        val (raised, lowered) = BOUND_NATURES[mon.nature.orEmpty()] ?: return null
-        fun scaled(base: Int, iv: Int, ev: Int) = (2 * base + iv + ev / 4) * mon.level / 100
-        fun stat(key: String, base: Int, iv: Int, ev: Int): Int {
-            val percent = when (key) { raised -> 110; lowered -> 90; else -> 100 }
-            return (scaled(base, iv, ev) + 5) * percent / 100
-        }
-        val maxHp = if (base.baseHP == 1) 1 else scaled(base.baseHP, ivs.hp, evs.hp) + mon.level + 10
-        return CalcRawStats(
-            attack = stat("atk", base.baseAtk, ivs.atk, evs.atk),
-            defense = stat("def", base.baseDef, ivs.def, evs.def),
-            speed = stat("spe", base.baseSpe, ivs.spe, evs.spe),
-            spAttack = stat("spa", base.baseSpA, ivs.spa, evs.spa),
-            spDefense = stat("spd", base.baseSpD, ivs.spd, evs.spd)
-        ) to maxHp
-    }
 
     /** Everything the result takes for granted, in plain words. */
     fun assumptions(): List<String> = buildList {
@@ -546,13 +523,5 @@ data class BattleWhatIf(
         if (attacker.stages == null) add("Your stat stages not read, neutral assumed")
         addAll(attacker.notes)
         addAll(payload.field.notes)
-    }
-
-    private companion object {
-        /** Raised and lowered stat of the natures [foeBounds] uses. */
-        val BOUND_NATURES = mapOf(
-            "Lonely" to ("atk" to "def"), "Naughty" to ("atk" to "spd"),
-            "Bold" to ("def" to "atk"), "Calm" to ("spd" to "atk")
-        )
     }
 }

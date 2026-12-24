@@ -115,10 +115,12 @@ icon.
 
 **Verified bytes only.** When a session starts, `VerifiedRomFile` opens the cached ROM read-only,
 hashes it through that open file, and refuses it unless the SHA-256 is the session's. It also
-refuses any symlink from the app's files directory down to the file. The file stays open for the session and is
-never reopened by name. Every 64 KiB chunk is checked against a digest taken during that first hash
-each time it is read, so a ROM replaced or overwritten later, even with the same length and
-timestamp, is never decoded.
+refuses any symlink from the app's files directory down to the file: each directory is opened
+relative to the one before it without following links, and where the platform cannot do that
+(no `SecureDirectoryStream`) the ROM is refused and the procedural slots stay. The file stays open
+for the session and is never reopened by name. Every 64 KiB chunk is checked against a digest taken
+during that first hash each time it is read, so a ROM replaced or overwritten later, even with the
+same length and timestamp, is never decoded.
 
 **Memory only.** An icon needs a handful of chunk reads, and the ROM is never held in memory as a
 whole for this. `RuntimePokemonIconCache` keeps decoded frames in an LRU of at most 48; they are

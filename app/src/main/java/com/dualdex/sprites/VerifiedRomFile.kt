@@ -5,6 +5,8 @@ import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
+import java.nio.channels.SeekableByteChannel
+import java.nio.file.DirectoryStream
 import java.nio.file.Files
 import java.nio.file.InvalidPathException
 import java.nio.file.LinkOption
@@ -12,7 +14,6 @@ import java.nio.file.Path
 import java.nio.file.SecureDirectoryStream
 import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.BasicFileAttributeView
-import java.nio.file.attribute.BasicFileAttributes
 import java.security.MessageDigest
 
 /**
@@ -74,10 +75,21 @@ class VerifiedRomFile private constructor(
          * Opens [romFile] and hashes it through the opened channel. Null unless the content matches
          * [sha256] and the file is a regular one of legal size strictly inside [trustedDir], with
          * no symbolic link at that directory or anywhere below it. Links above it (Android's own
-         * `/data/user/0`) are the system's and are resolved. Blocks for the whole hash.
+         * `/data/user/0`) are the system's and are resolved. Also null where the platform cannot
+         * open files relative to a directory descriptor ([SecureDirectoryStream]), since checking
+         * paths instead would leave a race. Blocks for the whole hash.
          */
-        fun open(romFile: File, trustedDir: File, sha256: String): VerifiedRomFile? = try {
-            openLinkFree(romFile, trustedDir)?.let { channel ->
+        fun open(romFile: File, trustedDir: File, sha256: String): VerifiedRomFile? =
+            open(romFile, trustedDir, sha256) { Files.newDirectoryStream(it) }
+
+        /** Test seam: [openDirectory] opens the directory that holds [trustedDir]. */
+        internal fun open(
+            romFile: File,
+            trustedDir: File,
+            sha256: String,
+            openDirectory: (Path) -> DirectoryStream<Path>
+        ): VerifiedRomFile? = try {
+            openLinkFree(romFile, trustedDir, openDirectory)?.let { channel ->
                 var verified: VerifiedRomFile? = null
                 try {
                     verified = verify(channel, sha256.lowercase())
@@ -94,63 +106,55 @@ class VerifiedRomFile private constructor(
             null
         }
 
-        private fun openLinkFree(romFile: File, trustedDir: File): FileChannel? {
+        private fun openLinkFree(
+            romFile: File,
+            trustedDir: File,
+            openDirectory: (Path) -> DirectoryStream<Path>
+        ): FileChannel? {
             val dir = trustedDir.toPath().toAbsolutePath().normalize()
             val file = romFile.toPath().toAbsolutePath().normalize()
             if (file == dir || !file.startsWith(dir)) return null
             // Only what lies above the trusted directory is resolved, never the directory itself.
             val parent = dir.parent?.toRealPath() ?: return null
             val names = listOf(dir.fileName) + dir.relativize(file).toList()
-            return Files.newDirectoryStream(parent).use { stream ->
-                if (stream is SecureDirectoryStream<Path>) openBelow(stream, names) else openByPath(parent, names)
+            // Held out here because closing any directory may still throw once the file is open.
+            var leaf: SeekableByteChannel? = null
+            try {
+                openDirectory(parent).use { stream ->
+                    if (stream is SecureDirectoryStream<Path>) openBelow(stream, names) { leaf = it }
+                }
+            } catch (failure: Throwable) {
+                try {
+                    leaf?.close()
+                } catch (closeFailure: Throwable) {
+                    failure.addSuppressed(closeFailure)
+                }
+                throw failure
             }
-        }
-
-        /**
-         * Walks [names] relative to open directory descriptors, following no link. Each step starts
-         * from the directory already opened, so renaming or replacing one cannot redirect the walk.
-         */
-        private fun openBelow(dir: SecureDirectoryStream<Path>, names: List<Path>): FileChannel? {
-            val name = names.first()
-            if (names.size > 1) {
-                return dir.newDirectoryStream(name, LinkOption.NOFOLLOW_LINKS).use { openBelow(it, names.drop(1)) }
-            }
-            val attributes = dir.getFileAttributeView(name, BasicFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS)
-            if (!attributes.readAttributes().isRegularFile) return null
-            val channel = dir.newByteChannel(name, setOf(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS))
-            if (channel is FileChannel) return channel
-            channel.close()
+            val opened = leaf
+            if (opened is FileChannel) return opened
+            opened?.close()
             return null
         }
 
         /**
-         * Fallback for a platform without [SecureDirectoryStream]: every component must be the same
-         * link-free directory or file before and after the open. Weaker than [openBelow], since a
-         * directory swapped in and back out between the two checks goes unnoticed.
+         * Walks [names] relative to open directory descriptors, following no link, and hands the
+         * opened file to [onOpened]. Each step starts from the directory already opened, so renaming
+         * or replacing one cannot redirect the walk.
          */
-        internal fun openByPath(parent: Path, names: List<Path>): FileChannel? {
-            val before = linkFreeKeys(parent, names) ?: return null
-            val path = names.fold(parent) { at, name -> at.resolve(name) }
-            val channel = FileChannel.open(path, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)
-            var unchanged = false
-            try {
-                unchanged = linkFreeKeys(parent, names) == before
-            } finally {
-                if (!unchanged) channel.close()
+        private fun openBelow(
+            dir: SecureDirectoryStream<Path>,
+            names: List<Path>,
+            onOpened: (SeekableByteChannel) -> Unit
+        ) {
+            val name = names.first()
+            if (names.size > 1) {
+                dir.newDirectoryStream(name, LinkOption.NOFOLLOW_LINKS).use { openBelow(it, names.drop(1), onOpened) }
+                return
             }
-            return channel.takeIf { unchanged }
-        }
-
-        /** Identity of each component, or null unless they are real directories down to a regular file. */
-        private fun linkFreeKeys(parent: Path, names: List<Path>): List<Any>? {
-            var at = parent
-            return names.mapIndexed { i, name ->
-                at = at.resolve(name)
-                val attributes = Files.readAttributes(at, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
-                val expectedType = if (i == names.lastIndex) attributes.isRegularFile else attributes.isDirectory
-                if (!expectedType) return null
-                attributes.fileKey() ?: return null
-            }
+            val attributes = dir.getFileAttributeView(name, BasicFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS)
+            if (!attributes.readAttributes().isRegularFile) return
+            onOpened(dir.newByteChannel(name, setOf(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)))
         }
 
         private fun verify(channel: FileChannel, sha256: String): VerifiedRomFile? {

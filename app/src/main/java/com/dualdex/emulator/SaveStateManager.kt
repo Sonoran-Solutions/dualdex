@@ -119,7 +119,8 @@ open class SaveStateManager(
 
     /**
      * Names the game the core holds. Advances, under [globalSaveLock], in the same transaction that
-     * loads a game, so reopening the very same ROM is a new session too. Never 0 once a game loaded.
+     * loads a game, so reopening the very same ROM is a new session too, and again when [closeGame]
+     * unloads it, so a closed session is never current. Never 0 once a game loaded.
      */
     @Volatile var romSessionGeneration: Long = 0L
         private set
@@ -917,37 +918,37 @@ open class SaveStateManager(
     /**
      * Close Game, in this order: [pauseEmulation] (caller stops the frame loop and polling), write
      * the battery save and the resume state (unless a skipped boot-resume state is preserved), and
-     * only if both succeeded unload the ROM. On any failure nothing is unloaded and
+     * only if both succeeded unload the ROM. If a save fails nothing is unloaded and
      * [resumeEmulation] restarts the game. On success emulation stays paused; the caller clears
      * its session.
      *
-     * [expectedSession] is the [romSessionGeneration] the user asked to close. A request that waited
-     * while another game, or the same ROM again, was loaded is refused before it touches anything:
-     * the newer game is not paused, saved, or unloaded. The check, the saves, and the unload share
-     * one [globalSaveLock] hold, so no ROM switch can come between them.
+     * [expectedSession] is the [romSessionGeneration] the user asked to close. A request for a game
+     * that is no longer loaded, because it was closed already or another game or the same ROM again
+     * was loaded meanwhile, is refused before it touches anything: neither callback runs, and a
+     * newer game is not saved or unloaded. The checks, the callbacks, the saves, and the unload
+     * share one [globalSaveLock] hold, so no ROM switch or other close can come between them.
      */
     fun closeGame(
         identity: RomIdentity,
         pauseEmulation: () -> Unit = {},
         resumeEmulation: () -> Unit = {},
         expectedSession: Long = romSessionGeneration
-    ): Boolean {
-        val closed = synchronized(globalSaveLock) {
-            if (expectedSession != romSessionGeneration) {
-                Log.w(TAG, "Refusing closeGame: session $expectedSession is no longer the loaded one")
-                return false
-            }
-            pauseEmulation()
-            !refuse("closeGame", identity) &&
-                !hasFailedAutoResumePreservationLocked(identity) &&
-                flushBatterySave(identity) is SaveWriteResult.Success &&
-                (hasPreservedAutoResume(identity) || saveAutoResume(identity)) &&
-                coreCoordinator.executeExclusive {
-                    coreCoordinator.unloadRom()
-                    activeIdentity = null
-                    true
-                }
+    ): Boolean = synchronized(globalSaveLock) {
+        if (expectedSession != romSessionGeneration) {
+            Log.w(TAG, "Refusing closeGame: session $expectedSession is no longer the loaded one")
+            return false
         }
+        if (refuse("closeGame", identity)) return false
+        pauseEmulation()
+        val closed = !hasFailedAutoResumePreservationLocked(identity) &&
+            flushBatterySave(identity) is SaveWriteResult.Success &&
+            (hasPreservedAutoResume(identity) || saveAutoResume(identity)) &&
+            coreCoordinator.executeExclusive {
+                coreCoordinator.unloadRom()
+                activeIdentity = null
+                romSessionGeneration++
+                true
+            }
         if (!closed) resumeEmulation()
         return closed
     }

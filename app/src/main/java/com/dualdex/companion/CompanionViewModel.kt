@@ -227,6 +227,12 @@ enum class CompanionTab(val title: String) {
     MORE("More")
 }
 
+/**
+ * One published game: its [identity] and the [com.dualdex.emulator.SaveStateManager.romSessionGeneration]
+ * of its core load, which differs even when the same ROM is opened again.
+ */
+internal data class ActiveRomSession(val identity: RomIdentity, val generation: Long)
+
 class CompanionViewModel(
     private val scope: CoroutineScope = CoroutineScope(Dispatchers.Default + SupervisorJob()),
     var coreCoordinator: LibretroCoreCoordinator = LibretroCoreCoordinator.defaultInstance,
@@ -243,11 +249,11 @@ class CompanionViewModel(
     private var lastObservedCoreGeneration: Long? = null
 
     /**
-     * The published session's [com.dualdex.emulator.SaveStateManager.romSessionGeneration], which
-     * differs for every load, even of the same ROM. 0 when no loaded game stands behind the session.
+     * Generation of the newest load published here; it outlives the session, so that an older load
+     * arriving late is still refused. Guarded by [observationSessionLock] and changed before the
+     * rest of a session is published: read [activeRomSession] to name the session on screen.
      */
-    @Volatile internal var romSessionToken = 0L
-        private set
+    private var romSessionToken = 0L
 
     /** Set by [close] under [observationSessionLock]; no session is published afterwards. */
     private var permanentlyClosed = false
@@ -347,6 +353,19 @@ class CompanionViewModel(
 
     private val _activeRomIdentity = MutableStateFlow<RomIdentity?>(null)
     val activeRomIdentity: StateFlow<RomIdentity?> = _activeRomIdentity.asStateFlow()
+
+    private val _activeRomSession = MutableStateFlow<ActiveRomSession?>(null)
+    /**
+     * The published game as one value. Capture it once and pass it on; reading [activeRomIdentity]
+     * and a generation separately could pair the old game with a newer load of the same ROM.
+     */
+    internal val activeRomSession: StateFlow<ActiveRomSession?> = _activeRomSession.asStateFlow()
+
+    /** The only writer of [activeRomIdentity] and [activeRomSession]. Needs [observationSessionLock]. */
+    private fun publishActiveRomLocked(session: ActiveRomSession?) {
+        _activeRomSession.value = session
+        _activeRomIdentity.value = session?.identity
+    }
 
     private val _activeProfile = MutableStateFlow(RomHackProfile.UNSUPPORTED)
     val activeProfile: StateFlow<RomHackProfile> = _activeProfile.asStateFlow()
@@ -1495,7 +1514,8 @@ class CompanionViewModel(
             runtimeIconCache.clear()
             clearRegionMapSessionLocked()
             observationSessionRevision++
-            _activeRomIdentity.value = identity
+            // No core load was named, so this session can never be closed as one.
+            publishActiveRomLocked(identity?.let { ActiveRomSession(it, generation = 0L) })
             _activeRomTitle.value = identity?.displayName.orEmpty()
             _activeRomHeaderTitle.value = null
             _runtimeRomTrust.value = RuntimeRomTrust()
@@ -1578,7 +1598,7 @@ class CompanionViewModel(
                 _activeRomTitle.value = identity.displayName
                 _activeRomHeaderTitle.value = headerTitle?.trim()?.takeIf { it.isNotEmpty() }
                 _runtimeRomTrust.value = trust
-                _activeRomIdentity.value = identity
+                publishActiveRomLocked(ActiveRomSession(identity, sessionToken))
 
                 // The strategy follows the newly published profile, and publishing it
                 // drops observations taken under the previous one.
@@ -1656,7 +1676,7 @@ class CompanionViewModel(
             _runtimeRomTrust.value = RuntimeRomTrust()
             _activeRomTitle.value = ""
             _activeRomHeaderTitle.value = null
-            _activeRomIdentity.value = null
+            publishActiveRomLocked(null)
             publishLocationStrategy()
             clearNuzlockeSessionLocked()
         }
@@ -1673,26 +1693,25 @@ class CompanionViewModel(
     }
 
     /**
-     * Closes [identity]'s game through [saveStates] and ends its session as soon as the core has
+     * Closes [session]'s game through [saveStates] and ends the session as soon as the core has
      * unloaded it. Runs on the calling worker thread and needs no view, so leaving Settings while
      * the save is still being written cannot postpone the cleanup.
      *
-     * [expectedSessionToken] is the [romSessionToken] read when the user asked to close. If the core
-     * has loaded a game since, even the same ROM and even before that load is published here, the
-     * request is refused and neither the core nor the newer session is touched.
+     * [session] is the [activeRomSession] captured when the user asked to close. If the core has
+     * loaded a game since, even the same ROM and even before that load is published here, or has
+     * already closed this one, the request is refused and nothing is touched.
      */
-    fun closeGame(
+    internal fun closeGame(
         saveStates: com.dualdex.emulator.SaveStateManager,
-        identity: RomIdentity,
-        expectedSessionToken: Long
+        session: ActiveRomSession
     ): Boolean {
         val closed = saveStates.closeGame(
-            identity,
+            session.identity,
             pauseEmulation = { stopPolling(); pauseEmulation() },
             resumeEmulation = { resumeEmulation(); startPolling(100L) },
-            expectedSession = expectedSessionToken
+            expectedSession = session.generation
         )
-        if (closed) clearRomSession(expectedSessionToken)
+        if (closed) clearRomSession(session.generation)
         return closed
     }
 

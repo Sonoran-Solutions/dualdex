@@ -4,7 +4,9 @@ import copy
 import io
 import itertools
 import json
+import os
 import re
+import subprocess
 import sys
 import tempfile
 import unicodedata
@@ -24,6 +26,13 @@ GEOGRAPHIC_PHRASES = (
     "France et Italie", "Deutschland und Frankreich", "El Salvador", "Bosnia and Herzegovina",
     "United States of America",
 )
+
+
+def spacings(keyword):
+    """Every way of joining the words of a keyword, which are split at spaces and hyphens."""
+    words = re.split("[ -]+", keyword)
+    for separators in itertools.product(("", " ", "-"), repeat=len(words) - 1):
+        yield "".join(map("".join, itertools.zip_longest(words, separators, fillvalue="")))
 
 
 def case_bytes(case):
@@ -79,12 +88,31 @@ class ValidateCommunityManifestTest(unittest.TestCase):
                 keywords[match.group(1)] = case["codes"]
         self.assertGreater(len(keywords), 100)
         for keyword, codes in keywords.items():
-            words = re.split("[ -]+", keyword)
-            for separators in itertools.product(("", " ", "-"), repeat=len(words) - 1):
-                variant = "".join(map("".join, itertools.zip_longest(words, separators, fillvalue="")))
+            for variant in spacings(keyword):
                 with self.subTest(variant):
                     detection = {"romCode": "BPEE", "headerKeywords": [variant]}
                     self.assertEqual(self.codes(case_bytes({"set": [["detection", detection]]})), codes)
+
+    def test_results_do_not_depend_on_the_hash_seed(self):
+        """Python orders sets of strings by a random seed, so the script runs in a new process for each one."""
+        keywords = list(spacings("France Di Ed Et Italie"))
+        self.assertEqual(len(keywords), 81)
+        cases = [case_bytes(case) for case in VECTORS["cases"]]
+        cases += [case_bytes({"set": [["detection", {"romCode": "BPEE", "headerKeywords": [k]}]]}) for k in keywords]
+        with tempfile.TemporaryDirectory() as directory:
+            names = [f"{index:04}.json" for index in range(len(cases))]
+            for name, data in zip(names, cases):
+                (Path(directory) / name).write_bytes(data)
+            runs = {seed: subprocess.Popen(
+                [sys.executable, vcm.__file__, *names], cwd=directory, env={**os.environ, "PYTHONHASHSEED": seed},
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) for seed in ("0", "1", "2", "42", "999")}
+            outputs = {seed: run.communicate(timeout=120)[0] for seed, run in runs.items()}
+        for seed, output in outputs.items():
+            with self.subTest(seed=seed):
+                self.assertEqual(runs[seed].returncode, 1)
+                self.assertEqual(output, outputs["0"])
+                for name in names[-len(keywords):]:
+                    self.assertRegex(output, rf"(?m)^.*{name}.*\n?.*GENERIC_KEYWORD")
 
     def test_every_builtin_id_name_and_hash_is_refused(self):
         self.assertEqual(len(self.builtins), len(list(vcm.DEFAULT_PROFILES_DIR.glob("*.json"))))
@@ -134,7 +162,7 @@ class ValidateCommunityManifestTest(unittest.TestCase):
     def test_text_tables_match_the_app(self):
         for name in ("ALLOWED_TEXT", "COMBINING_MARKS", "CONFUSABLES", "DECORATIVE_MARKS", "CIRCLED_MARKS",
                      "GENERIC_WORDS", "GEOGRAPHIC_NAMES", "GEOGRAPHIC_CONNECTORS", "NOT_JOINED_AS_PLACES",
-                     "NOT_BEFORE_Y"):
+                     "NOT_BEFORE_Y", "JOINED_LANGUAGES", "EDITION_WORDS", "ORDINARY_WORDS"):
             with self.subTest(name):
                 app = re.search(rf'const val {name} = ("""|")(.*?)\1', KOTLIN_TEXT, re.S).group(2)
                 self.assertGreater(len(app.split()), 1)

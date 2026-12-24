@@ -93,7 +93,7 @@ class BuiltIn(NamedTuple):
     sha256: tuple[str, ...]
 
 
-# The next eight tables are identical copies of those in CommunityTextPolicy.kt. They are written out
+# The tables down to ORDINARY_WORDS are identical copies of those in CommunityTextPolicy.kt. They are written out
 # because the Unicode version differs between Python, the JDK and Android releases.
 
 # Accepted code point ranges. Controls, formatting, fillers, joiners, variation selectors, private
@@ -407,6 +407,24 @@ NOT_JOINED_AS_PLACES = "pal world"
 # Short generic words that "y" does not join, because they spell English words with it, such as "very".
 NOT_BEFORE_Y = "and da la the ver"
 
+# Regions and languages that are not places, or are too short for MIN_JOINED_WORD. Connectors join any two of them.
+JOINED_LANGUAGES = """
+    african american arabic asian australian brazilian british canadian cantonese castellano chinese czech da
+    danish dansk de deutsch dutch en english es espanol eu eur european fi finnish fr francais french german greek
+    hebrew hindi hungarian indian it italian italiano j ja japanese jp jpn ko korean latin mandarin mexican
+    nederlands nihongo nl no norsk norwegian pal polish polski portugues portuguese pt russian spanish sv svenska
+    swedish taiwanese thai turkish u uk us usa zh
+"""
+
+# Words that can follow "Ed." for "edition", besides places and languages.
+EDITION_WORDS = """
+    0 1 2 3 4 5 6 7 8 9 beta classic complete deluxe demo edition final gba multi rev reva revb revc revd revision
+    rom standard v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 ver version
+"""
+
+# Ordinary words that codes and connectors also spell, such as "it e" in "Elite" or "ed en" in "Eden".
+ORDINARY_WORDS = "edda eden elite fidelity foreseen"
+
 
 def _ranges(table: str) -> list[range]:
     bounds = [token.split("-") for token in table.split()]
@@ -420,9 +438,12 @@ _CIRCLED_MARKS = {chr(int(cp, 16)) for cp in CIRCLED_MARKS.split()}
 _GENERIC_WORDS = tuple(GENERIC_WORDS.split())
 _PLACES = frozenset("".join(name.split()) for name in GEOGRAPHIC_NAMES.split(","))
 _WHOLE_WORDS = _PLACES.union(_GENERIC_WORDS)
-_GEOGRAPHIC_CONNECTORS = frozenset(GEOGRAPHIC_CONNECTORS.split())
+_GEOGRAPHIC_CONNECTORS = tuple(sorted(GEOGRAPHIC_CONNECTORS.split()))
 _JOINED_PLACES = _PLACES.difference(NOT_JOINED_AS_PLACES.split())
 _NOT_BEFORE_Y = frozenset(NOT_BEFORE_Y.split())
+_JOINED_LANGUAGES = frozenset(JOINED_LANGUAGES.split())
+_AFTER_ED = _JOINED_PLACES.union(_JOINED_LANGUAGES, EDITION_WORDS.split())
+_ORDINARY_WORDS = tuple(ORDINARY_WORDS.split())
 _CONFUSABLES = {int(cp, 16): group[0] for group in CONFUSABLES.split() for cp in group[2:].split(",")}
 
 
@@ -524,7 +545,8 @@ def is_geographic_keyword(plain: str) -> bool:
     words_before: list[set[str]] = [set() for _ in range(size + 1)]
     for i in range(size):
         if partial and i >= MIN_CUT_WORD and any(word.endswith(plain[:i]) for word in _GENERIC_WORDS):
-            words_before[i].add(plain[:i] if i >= MIN_JOINED_CUT_WORD else "")
+            words_before[i].update(
+                [word for word in _GENERIC_WORDS if word.endswith(plain[:i])] if i >= MIN_JOINED_CUT_WORD else [""])
         if i and not words_before[i]:
             continue
         if partial and size - i >= MIN_CUT_WORD and _starts_generic_word(plain[i:]):
@@ -532,15 +554,20 @@ def is_geographic_keyword(plain: str) -> bool:
         for end in range(i + 1, size + 1):
             if plain[i:end] in _WHOLE_WORDS:
                 words_before[end].add(plain[i:end])
-        for start in _connector_ends(plain, i):
+        for start, spelled_out in _connector_runs(plain, i):
             connector = plain[i:start]
             for end in range(start + 1, size + 1):
                 word = plain[start:end]
-                cut = partial and end == size and len(word) >= MIN_JOINED_CUT_WORD and _starts_generic_word(word)
-                if not cut and word not in _WHOLE_WORDS:
-                    continue
-                if any(_joins(before, connector, word) for before in words_before[i]) if i else _leads(connector, word):
-                    words_before[end].add(word)
+                words = [word] if word in _WHOLE_WORDS else []
+                if not words and partial and end == size and len(word) >= MIN_JOINED_CUT_WORD:
+                    words = [whole for whole in _GENERIC_WORDS if whole.startswith(word)]
+                ordinary = _in_ordinary_word(plain, i, start, end)
+                for after in words:
+                    if _leads(connector, after) if i == 0 else any(
+                            _joins(before, connector, after)
+                            or not ordinary and _joins_codes(before, connector, spelled_out, after)
+                            for before in words_before[i]):
+                        words_before[end].add(after)
     return bool(words_before[size])
 
 
@@ -557,7 +584,7 @@ def _leads(connector: str, word: str) -> bool:
 def _joins(before: str, connector: str, after: str) -> bool:
     """True when connectors between two words read as joining them, not as letters of an ordinary word.
 
-    Any connector joins a place to a word, or two full words. "ed" is also an English ending, so it joins only
+    Any connector joins a place to a word, or two full words. "ed" is also an English ending, so here it joins only
     places: "Polished Crystal" is a real title. Two short codes, or a code and a word that is not a place, need a
     clear conjunction: "ENundFR" is two languages, but "Elite Emerald" is not "it e emerald".
     """
@@ -570,22 +597,43 @@ def _joins(before: str, connector: str, after: str) -> bool:
             or shortest > 1 and (connector.startswith(("und", "et")) or connector == "y" and before not in _NOT_BEFORE_Y))
 
 
-def _connector_ends(plain: str, start: int) -> set[int]:
-    """Where connectors in a row, starting at start, can end: "etles" ends after "et" or "les".
+def _joins_codes(before: str, connector: str, spelled_out: bool, after: str) -> bool:
+    """True when the words around the connectors show that they are not letters of an ordinary word.
 
-    An elided "d" or "l" belongs to the next word, so it ends the row: "Rubyland" has no "l and" in it.
+    "Ed." for "edition" comes before a place, language or version: "Emerald Ed. USA". Other connectors come between
+    two languages or regions: "EUR e JPN". Single letters in a row spell too many words, such as "Free" and "Eyes".
     """
-    ends = set()
-    pending = [start]
-    while pending:
-        begin = pending.pop()
+    if connector == "ed":
+        return len(before) > 1 and after in _AFTER_ED
+    return (spelled_out or connector == "e") and before in _JOINED_LANGUAGES and after in _JOINED_LANGUAGES
+
+
+def _in_ordinary_word(plain: str, start: int, end: int, after_end: int) -> bool:
+    """True when the connector at start..end is part of an ordinary word that does not stop inside the next word."""
+    return any(at <= start and (end == at + len(word) or after_end <= at + len(word))
+               for word in _ORDINARY_WORDS
+               for at in range(max(0, end - len(word)), start + 1) if plain.startswith(word, at))
+
+
+def _connector_runs(plain: str, start: int) -> list[tuple[int, bool]]:
+    """The connectors in a row that can begin at start: where each run ends, and whether it has no single letters.
+
+    An elided "d" or "l" belongs to the next word, so it ends the row: "Rubyland" has no "l and" in it. Different
+    runs can end at the same place, as "di ed" and "die d" do, so a run is only skipped when its end, whether it is
+    spelled out and whether it can continue have all been seen together.
+    """
+    seen = {(start, True, True)}
+    pending = [(start, True, True)]
+    for begin, spelled_out, continues in pending:  # Grows while it is walked: first in, first out.
+        if not continues:
+            continue
         for connector in _GEOGRAPHIC_CONNECTORS:
-            end = begin + len(connector)
-            if plain.startswith(connector, begin) and end not in ends:
-                ends.add(end)
-                if connector not in ("d", "l"):
-                    pending.append(end)
-    return ends
+            if plain.startswith(connector, begin):
+                run = (begin + len(connector), spelled_out and len(connector) > 1, connector not in ("d", "l"))
+                if run not in seen:
+                    seen.add(run)
+                    pending.append(run)
+    return sorted({(end, spelled_out) for end, spelled_out, _ in pending if end > start})
 
 
 def load_builtins(profiles_dir: Path) -> list[BuiltIn]:

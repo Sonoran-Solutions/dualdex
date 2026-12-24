@@ -8,7 +8,7 @@ import java.text.Normalizer
  *
  * The tables are written out instead of asking [Character.getType] because the Unicode version
  * differs between Android releases, the JDK and Python. `validate_community_manifest.py` holds
- * identical copies of all eight, and its tests compare them.
+ * identical copies of them all, and its tests compare them.
  */
 internal object CommunityTextPolicy {
 
@@ -329,6 +329,27 @@ internal object CommunityTextPolicy {
     /** Short generic words that "y" does not join, because they spell English words with it, such as "very". */
     internal const val NOT_BEFORE_Y = "and da la the ver"
 
+    /**
+     * Regions and languages that are not places, or are too short for [MIN_JOINED_WORD]. Connectors join any
+     * two of them.
+     */
+    internal const val JOINED_LANGUAGES = """
+        african american arabic asian australian brazilian british canadian cantonese castellano chinese czech da
+        danish dansk de deutsch dutch en english es espanol eu eur european fi finnish fr francais french german greek
+        hebrew hindi hungarian indian it italian italiano j ja japanese jp jpn ko korean latin mandarin mexican
+        nederlands nihongo nl no norsk norwegian pal polish polski portugues portuguese pt russian spanish sv svenska
+        swedish taiwanese thai turkish u uk us usa zh
+    """
+
+    /** Words that can follow "Ed." for "edition", besides places and languages. */
+    internal const val EDITION_WORDS = """
+        0 1 2 3 4 5 6 7 8 9 beta classic complete deluxe demo edition final gba multi rev reva revb revc revd revision
+        rom standard v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 ver version
+    """
+
+    /** Ordinary words that codes and connectors also spell, such as "it e" in "Elite" or "ed en" in "Eden". */
+    internal const val ORDINARY_WORDS = "edda eden elite fidelity foreseen"
+
     /** The shortest cut-off word recognized next to a geographic name. */
     private const val MIN_CUT_WORD = 4
 
@@ -345,9 +366,12 @@ internal object CommunityTextPolicy {
     private val genericWords = tokens(GENERIC_WORDS)
     private val places = GEOGRAPHIC_NAMES.split(',').map { tokens(it).joinToString("") }.toSet()
     private val wholeWords = (genericWords + places).toSet()
-    private val geographicConnectors = tokens(GEOGRAPHIC_CONNECTORS).toSet()
+    private val geographicConnectors = tokens(GEOGRAPHIC_CONNECTORS).sorted()
     private val joinedPlaces = places - tokens(NOT_JOINED_AS_PLACES).toSet()
     private val notBeforeY = tokens(NOT_BEFORE_Y).toSet()
+    private val joinedLanguages = tokens(JOINED_LANGUAGES).toSet()
+    private val afterEd = joinedPlaces + joinedLanguages + tokens(EDITION_WORDS)
+    private val ordinaryWords = tokens(ORDINARY_WORDS)
     private val confusables: Map<Char, Char> = tokens(CONFUSABLES).flatMap { group ->
         group.substring(2).split(',').map { it.toInt(16).toChar() to group[0] }
     }.toMap()
@@ -445,8 +469,9 @@ internal object CommunityTextPolicy {
         // The words that can end at each position. An empty one is a cut-off word too short to join.
         val wordsBefore = Array(size + 1) { HashSet<String>() }
         for (i in 0 until size) {
-            if (partial && i >= MIN_CUT_WORD && genericWords.any { it.endsWith(plain.substring(0, i)) }) {
-                wordsBefore[i].add(if (i >= MIN_JOINED_CUT_WORD) plain.substring(0, i) else "")
+            if (partial && i >= MIN_CUT_WORD) {
+                val cutWords = genericWords.filter { it.endsWith(plain.substring(0, i)) }
+                if (cutWords.isNotEmpty()) wordsBefore[i].addAll(if (i >= MIN_JOINED_CUT_WORD) cutWords else listOf(""))
             }
             if (i > 0 && wordsBefore[i].isEmpty()) continue
             if (partial && size - i >= MIN_CUT_WORD && startsGenericWord(plain.substring(i))) return true
@@ -454,14 +479,22 @@ internal object CommunityTextPolicy {
                 val word = plain.substring(i, end)
                 if (word in wholeWords) wordsBefore[end].add(word)
             }
-            for (start in connectorEnds(plain, i)) {
+            for ((start, spelledOut) in connectorRuns(plain, i)) {
                 val connector = plain.substring(i, start)
                 for (end in start + 1..size) {
                     val word = plain.substring(start, end)
-                    val cut = partial && end == size && word.length >= MIN_JOINED_CUT_WORD && startsGenericWord(word)
-                    if (!cut && word !in wholeWords) continue
-                    val counts = if (i == 0) leads(connector, word) else wordsBefore[i].any { joins(it, connector, word) }
-                    if (counts) wordsBefore[end].add(word)
+                    val words = when {
+                        word in wholeWords -> listOf(word)
+                        partial && end == size && word.length >= MIN_JOINED_CUT_WORD -> genericWords.filter { it.startsWith(word) }
+                        else -> continue
+                    }
+                    val ordinary = inOrdinaryWord(plain, i, start, end)
+                    wordsBefore[end].addAll(words.filter { after ->
+                        if (i == 0) leads(connector, after) else wordsBefore[i].any { before ->
+                            joins(before, connector, after) ||
+                                !ordinary && joinsCodes(before, connector, spelledOut, after)
+                        }
+                    })
                 }
             }
         }
@@ -478,8 +511,8 @@ internal object CommunityTextPolicy {
     /**
      * True when connectors between two words read as joining them, not as letters of an ordinary word.
      *
-     * Any connector joins a place to a word, or two full words. "ed" is also an English ending, so it joins
-     * only places: "Polished Crystal" is a real title. Two short codes, or a code and a word that is not a
+     * Any connector joins a place to a word, or two full words. "ed" is also an English ending, so here it
+     * joins only places: "Polished Crystal" is a real title. Two short codes, or a code and a word that is not a
      * place, need a clear conjunction: "ENundFR" is two languages, but "Elite Emerald" is not "it e emerald".
      */
     private fun joins(before: String, connector: String, after: String): Boolean {
@@ -491,21 +524,47 @@ internal object CommunityTextPolicy {
     }
 
     /**
-     * Where connectors in a row, starting at [start], can end: "etles" ends after "et" or "les". An elided "d"
-     * or "l" belongs to the next word, so it ends the row: "Rubyland" has no "l and" in it.
+     * True when the words around the connectors show that they are not letters of an ordinary word.
+     *
+     * "Ed." for "edition" comes before a place, language or version: "Emerald Ed. USA". Other connectors come
+     * between two languages or regions: "EUR e JPN". Single letters in a row spell too many words, such as "Free"
+     * and "Eyes".
      */
-    private fun connectorEnds(plain: String, start: Int): Set<Int> {
-        val ends = LinkedHashSet<Int>()
-        val pending = ArrayDeque(listOf(start))
+    private fun joinsCodes(before: String, connector: String, spelledOut: Boolean, after: String): Boolean {
+        if (connector == "ed") return before.length > 1 && after in afterEd
+        return (spelledOut || connector == "e") && before in joinedLanguages && after in joinedLanguages
+    }
+
+    /** True when the connector at [start]..[end] is part of an ordinary word that does not stop inside the next word. */
+    private fun inOrdinaryWord(plain: String, start: Int, end: Int, afterEnd: Int): Boolean = ordinaryWords.any { word ->
+        (maxOf(0, end - word.length)..start).any { at ->
+            plain.startsWith(word, at) && (end == at + word.length || afterEnd <= at + word.length)
+        }
+    }
+
+    /** Connectors in a row up to [end]. [spelledOut] means none is a single letter, [continues] that more can follow. */
+    private data class ConnectorRun(val end: Int, val spelledOut: Boolean, val continues: Boolean)
+
+    /**
+     * The connectors in a row that can begin at [start]: where each run ends, and whether it is spelled out.
+     *
+     * An elided "d" or "l" belongs to the next word, so it ends the row: "Rubyland" has no "l and" in it. Different
+     * runs can end at the same place, as "di ed" and "die d" do, so a run is only skipped when its end, whether it
+     * is spelled out and whether it can continue have all been seen together.
+     */
+    private fun connectorRuns(plain: String, start: Int): List<Pair<Int, Boolean>> {
+        val runs = linkedSetOf<ConnectorRun>()
+        val pending = ArrayDeque(listOf(ConnectorRun(start, spelledOut = true, continues = true)))
         while (pending.isNotEmpty()) {
-            val from = pending.removeFirst()
+            val run = pending.removeFirst()
+            if (!run.continues) continue
             for (connector in geographicConnectors) {
-                val end = from + connector.length
-                if (plain.startsWith(connector, from) && ends.add(end) && connector != "d" && connector != "l") {
-                    pending.add(end)
-                }
+                if (!plain.startsWith(connector, run.end)) continue
+                val next = ConnectorRun(
+                    run.end + connector.length, run.spelledOut && connector.length > 1, connector != "d" && connector != "l")
+                if (runs.add(next)) pending.add(next)
             }
         }
-        return ends
+        return runs.map { it.end to it.spelledOut }.distinct().sortedWith(compareBy({ it.first }, { it.second }))
     }
 }

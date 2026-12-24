@@ -471,15 +471,21 @@ class BattleInputAdapter(
                 abort(BattleInputResult.UnsupportedProfile("Battle input authority changed"))
             }
         }
-        suspend fun menu(expected: BattleUiState): BattleUiSnapshot {
+        /** Every read before the move confirm is sent: unread moves stop the macro right there. */
+        suspend fun readBeforeConfirm(): BattleUiSnapshot {
             val ui = read()
             if (areMovesUnread()) abort(movesUnread)
+            return ui
+        }
+        suspend fun menu(expected: BattleUiState): BattleUiSnapshot {
+            val ui = readBeforeConfirm()
             if (ui.state != expected) abort(BattleInputResult.UnexpectedTransition(expected, ui.state))
             authority(ui)
             if (!ui.inputSafe) abort(BattleInputResult.UnsupportedProfile("Battle input authority changed"))
             if (cursor(ui) !in 0..3) abort(BattleInputResult.CursorUnavailable("Battle menu cursor is unknown"))
             return ui
         }
+        var writeRefusedForUnreadMoves = false
         fun isSelectMoveWriteAuthorized(
             expectedState: BattleUiState,
             expectedCursor: Int? = null
@@ -492,8 +498,11 @@ class BattleInputAdapter(
                 return false
             }
             val live = reader() ?: return false
-            return !areMovesUnread() &&
-                live.state == expectedState &&
+            if (areMovesUnread()) {
+                writeRefusedForUnreadMoves = true
+                return false
+            }
+            return live.state == expectedState &&
                 live.inputSafe &&
                 live.battlerIndex == currentUi.battlerIndex &&
                 live.playerBattlerCount == 1 &&
@@ -513,6 +522,7 @@ class BattleInputAdapter(
             }
             trace.pressed(button)
             if (!sent) {
+                if (writeRefusedForUnreadMoves) abort(movesUnread)
                 running()
                 val live = reader()
                 if (areMovesUnread()) abort(movesUnread)
@@ -558,7 +568,7 @@ class BattleInputAdapter(
             if (currentUi.state == BattleUiState.COMMAND_MENU) {
                 walk(BattleUiState.COMMAND_MENU, 0)
                 press(InputManager.BTN_A, BattleUiState.COMMAND_MENU, expectedCursor = 0)
-                var observed = read()
+                var observed = readBeforeConfirm()
                 trace.observed(observed.state)
                 var frames = 0
                 // A refused FIGHT (e.g. no usable moves) shows a message the player must dismiss.
@@ -566,7 +576,7 @@ class BattleInputAdapter(
                     observed.state != BattleUiState.SELECTION_MESSAGE && frames < OBSERVATION_FRAMES) {
                     waitFrame()
                     frames++
-                    observed = read()
+                    observed = readBeforeConfirm()
                     trace.observed(observed.state)
                 }
                 if (observed.state != BattleUiState.MOVE_MENU) {

@@ -3,10 +3,12 @@ package com.dualdex.battle
 import com.dualdex.calculator.DamageCalculationRequest
 import com.dualdex.calculator.DamageCalculationResponse
 import com.dualdex.calculator.CalcLimitation
+import com.dualdex.calculator.CalcParticipantPresenter
 import com.dualdex.calculator.CalcSupport
 import com.dualdex.calculator.CalcEngineOperandEcho
 import com.dualdex.calculator.HnsAbilitySide
 import com.dualdex.companion.CompanionViewModel
+import com.dualdex.companion.ui.CalcTabScreenView
 import com.dualdex.companion.ui.BattleGlanceHudModel
 import com.dualdex.pokemon.DeclaredAbility
 import com.dualdex.pokemon.MoveCategory
@@ -24,7 +26,14 @@ import com.dualdex.pokemon.hns.HnsBattlerTypeObservation
 import com.dualdex.pokemon.hns.HnsChallengeField
 import com.dualdex.pokemon.hns.HnsChallengeSettingsSnapshot
 import com.dualdex.pokemon.hns.HnsChallengeSettingsStatus
+import com.dualdex.pokemon.hns.HnsDoublesBattler
+import com.dualdex.pokemon.hns.HnsDoublesRuntimeState
 import com.dualdex.emulator.InputManager
+import com.dualdex.emulator.LibretroCoreCoordinator
+import com.dualdex.emulator.RomIdentity
+import com.dualdex.emulator.bindSyntheticRom
+import com.dualdex.emulator.syntheticRomBridge
+import com.dualdex.romhack.RomCompatibility
 import com.dualdex.romhack.RomHackProfile
 import com.dualdex.romhack.ProfileMatchMethod
 import com.dualdex.romhack.RuntimeRomTrust
@@ -33,6 +42,7 @@ import com.dualdex.tactics.KoPlannerAttack
 import com.dualdex.tactics.TurnResidualConfig
 import org.junit.Assert.*
 import org.junit.Test
+import kotlin.concurrent.thread
 
 class BattleConsoleTest {
 
@@ -1958,4 +1968,184 @@ class BattleConsoleTest {
         assertNotEquals("cached tiles must not outlive Transform", key(own), key(transformed))
     }
 
+    /** A running H&S core at the open move menu, cursor on slot 0. [battlers] is its live battler memory. */
+    private inner class HnsMoveMenuCore(
+        private val party: List<ParsedPokemon>, @Volatile var battlers: List<HnsBattlerRuntimeState>
+    ) : LibretroCoreCoordinator(bridge = syntheticRomBridge()) {
+        val presses = java.util.concurrent.CopyOnWriteArrayList<Int>()
+        @Volatile var uiState = 2 // Move menu
+        @Volatile var uiReads = 0
+        @Volatile var onUiRead: () -> Unit = {}
+        @Volatile var onPress: () -> Unit = {}
+
+        override fun readBattleUiState(gameId: Int): Int {
+            uiReads++
+            onUiRead()
+            return uiState or (1 shl 4) or (1 shl 8) or (1 shl 12) or (1 shl 16)
+        }
+        override fun readBattlePresence(gameId: Int) = 1
+        override fun readPartyFromCore(gameId: Int) = party.toTypedArray()
+        override fun getActiveBattlerSlot(gameId: Int) = if (battlers.size == 4) -1 else 0
+        /** Role reads name nobody in Doubles, as in the native reader. */
+        override fun readBattlerRuntimeState(gameId: Int, role: Int) =
+            if (battlers.size == 4) HnsBattlerRuntimeState(status = HnsBattlerRuntimeStatus.AMBIGUOUS)
+            else battlers[role]
+        override fun readHnsBattlers(gameId: Int) = battlers
+        override fun setInputButtons(buttonMask: Int) {
+            if (buttonMask != 0) { presses += buttonMask; onPress() }
+        }
+    }
+
+    /** A view model with the production adapter and dispatcher, after the polls that detect the battle. */
+    private fun polledHnsSession(core: HnsMoveMenuCore): CompanionViewModel {
+        val profile = hnsProfile.copy(battleUiVerified = true, commandCursorVerified = true,
+            moveCursorVerified = true, moveSelectionVerified = true)
+        val identity = RomIdentity(bundledHnsHash, "H&S test")
+        return CompanionViewModel(coreCoordinator = core).also { vm ->
+            vm.setRomSession(RomCompatibility.verified(profile, bundledHnsHash), identity)
+            bindSyntheticRom(core, identity)
+            vm.setInteractiveBattleControlsEnabled(true)
+            repeat(2) { vm.pollTick() }
+            assertTrue(vm.battleUiSnapshot.value.inputSafe)
+        }
+    }
+
+    /** Taps move slot 0 through the production dispatcher while frames advance, without another poll. */
+    private fun tapWhileRunning(vm: CompanionViewModel, core: HnsMoveMenuCore): BattleInputResult {
+        core.emulationRunning = true
+        val frames = thread { while (core.emulationRunning) { core.stepFrame(); Thread.sleep(1) } }
+        return try {
+            runBlocking { vm.battleInputAdapter.executeSelectMove(0, vm.battleUiSnapshot.value) }
+        } finally {
+            core.emulationRunning = false
+            frames.join(5000)
+        }
+    }
+
+    @Test
+    fun productionWriteReadsTheTransformFlagFromTheLiveCore() {
+        val refused = BattleInputResult.Cancelled(BattleInputAdapter.MOVES_UNREAD)
+        val own = listOf(hnsBattler(0, 0, listOf(13)).state, hnsBattler(0, 1, listOf(1, 3)).state)
+        val party = listOf(transformTestAttacker(intArrayOf(144, 157, 0, 0)))
+        val changed = mapOf(
+            "transformed" to own[0].copy(volatileTransformed = true),
+            "transformed, invalid" to own[0].copy(
+                status = HnsBattlerRuntimeStatus.OBSERVED_INVALID, volatileTransformed = true),
+            "transformed after a switch" to own[0].copy(partySlot = 1, volatileTransformed = true),
+            "volatiles unread" to own[0].copy(groupDVolatilesObserved = false),
+            "unavailable" to HnsBattlerRuntimeState()
+        )
+        // During the tap, UI read 1 is the live menu read and UI read 2 is made inside the locked write
+        // authorization. The UI state and cursor stay the same throughout.
+        for ((name, state) in changed) for (changeOnRead in 1..2) {
+            val case = "$name on UI read $changeOnRead"
+            val core = HnsMoveMenuCore(party, own)
+            val vm = polledHnsSession(core)
+            val polled = core.uiReads
+            core.onUiRead = {
+                if (core.uiReads == polled + changeOnRead) {
+                    // The read itself takes the lock once; a second hold is the dispatcher's own.
+                    assertEquals(case, changeOnRead == 2, core.lock.holdCount > 1)
+                    core.battlers = listOf(state, own[1])
+                }
+            }
+            assertEquals(case, refused, tapWhileRunning(vm, core))
+            assertEquals(case, polled + changeOnRead, core.uiReads)
+            assertFalse("the poll never saw it", vm.playerBattlerState.value!!.state.volatileTransformed)
+            assertEquals(case, emptyList<Int>(), core.presses)
+        }
+        // Unchanged, the same tap confirms, and the player's own Transform afterwards is still a success.
+        val core = HnsMoveMenuCore(party, own)
+        val vm = polledHnsSession(core)
+        core.onPress = {
+            core.uiState = 7 // Turn running
+            core.battlers = listOf(changed.getValue("transformed"), own[1])
+        }
+        assertEquals(BattleInputResult.Success, tapWhileRunning(vm, core))
+        assertEquals(listOf(InputManager.BTN_A), core.presses)
+    }
+
+    /** Four live Doubles battlers, players in party slots 0 and 1. [edit] changes one battler's own record. */
+    private fun doublesBattlers(
+        packetRead: Boolean = true, edit: (HnsBattlerRuntimeState) -> HnsBattlerRuntimeState = { it }
+    ): List<HnsBattlerRuntimeState> {
+        val states = (0..3).map { index ->
+            val player = index % 2 == 0
+            edit(hnsBattler(index / 2, index, if (player) listOf(13) else listOf(1, 3), battlersCount = 4,
+                speciesId = if (player) 152 else 16).state)
+        }
+        val packet = HnsDoublesRuntimeState(4, 0, listOf(0, 0), false, states.map {
+            HnsDoublesBattler(it.battlerIndex!!, it.battlerIndex!!, it.partySlot!!, it.hp, it.speciesId!!, 0, 0,
+                false, false, it.volatileTransformed, 0, 0, 0)
+        })
+        assertTrue(packet.valid())
+        return states.map { it.copy(doubles = packet.takeIf { packetRead }) }
+    }
+
+    /** The Battle tab's context for the player in party [slot] against the foe battler 1. */
+    private fun doublesContext(vm: CompanionViewModel, slot: Int) = hnsContext().copy(
+        playerParty = vm.playerParty.value, activePlayerSlot = slot,
+        playerBattlerState = vm.selectedHnsPlayerObservation(slot) ?: vm.playerBattlerState.value,
+        enemyBattlerState = vm.selectedHnsEnemyObservation()
+    )
+
+    @Test
+    fun invalidTransformedDoublesAttackerStaysRefusedAndIsNoCalculatorOperand() {
+        val moves = intArrayOf(33, 157, 0, 0) // Tackle, Rock Slide
+        val party = listOf(transformTestAttacker(moves), transformTestAttacker(moves))
+        fun polled(battlers: List<HnsBattlerRuntimeState>) = HnsMoveMenuCore(party, battlers).let { core ->
+            polledHnsSession(core).also { it.selectHnsEnemyBattler(1) } to core
+        }
+        fun invalid(state: HnsBattlerRuntimeState) = state.copy(
+            status = HnsBattlerRuntimeStatus.OBSERVED_INVALID, statStages = listOf(9) + List(7) { 0 })
+        fun calculatorRequests(context: BattleHnsCalculationContext): Int {
+            val sent = mutableListOf<DamageCalculationRequest>()
+            buildHnsPresentation(33, context, recordingCalculator(sent))
+            return sent.size
+        }
+
+        // Control: with every battler observed, Tackle is calculated and keeps its party PP.
+        val (clean, _) = polled(doublesBattlers())
+        assertEquals(1, calculatorRequests(doublesContext(clean, 0)))
+        assertEquals(9, PartyMovePp.ofActiveBattler(party[0], doublesContext(clean, 0))[0])
+
+        // An invalid field in one record can also leave the shared Doubles packet unread.
+        for (packetRead in listOf(true, false)) {
+            val case = "packet read $packetRead"
+            val (vm, core) = polled(doublesBattlers(packetRead) {
+                if (it.battlerIndex == 0) invalid(it).copy(volatileTransformed = true) else it
+            })
+            val context = doublesContext(vm, 0)
+            assertNull(case, vm.playerBattlerState.value)
+            assertTrue(case, PartyMovePp.areCurrentMovesUnread(context))
+            assertEquals(case, listOf(null, null, null, null), PartyMovePp.ofActiveBattler(party[0], context))
+            for (tile in battleTiles(moves, context, hnsProfile, hnsTrust).filterNotNull()) {
+                assertNull(case, tile.currentPp)
+                assertEquals(case, DamageConfidence.UNAVAILABLE, tile.damageConfidence)
+                assertFalse(case, MoveTileModels.from(tile, 100, true, true, selectionAllowed = true).selectable)
+            }
+            val calcAttacker = CalcParticipantPresenter.attacker(
+                party = vm.playerParty.value, selectedIndex = 0, speciesNameOf = { "Chikorita" },
+                playerBattlerState = context.playerBattlerState, isExactHns = true, activeBattle = true)
+            assertTrue(case, CalcTabScreenView.areAttackerMovesUnread(true, calcAttacker, context.playerBattlerState))
+            assertEquals(case, BattleInputResult.Cancelled(BattleInputAdapter.MOVES_UNREAD), tapWhileRunning(vm, core))
+            assertEquals(case, emptyList<Int>(), core.presses)
+
+            // The refusal evidence authorizes no calculation, even for a caller that ignores it.
+            assertEquals(HnsBattlerRuntimeStatus.OBSERVED_INVALID, context.playerBattlerState!!.state.status)
+            assertEquals(case, 0, calculatorRequests(context))
+            // The untransformed partner keeps its own moves and PP.
+            val partner = doublesContext(vm, 1)
+            assertFalse(case, PartyMovePp.areCurrentMovesUnread(partner))
+            assertEquals(case, 9, PartyMovePp.ofActiveBattler(party[1], partner)[0])
+        }
+
+        // No other invalid battler is published: neither an untransformed player nor a transformed foe.
+        for (index in 0..1) {
+            val (vm, _) = polled(doublesBattlers {
+                if (it.battlerIndex == index) invalid(it).copy(volatileTransformed = index == 1) else it
+            })
+            assertEquals((0..3) - index, vm.hnsBattlers.value.map { it.state.battlerIndex })
+        }
+    }
 }

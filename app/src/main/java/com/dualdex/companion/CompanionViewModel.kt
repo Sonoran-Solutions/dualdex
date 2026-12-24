@@ -1025,21 +1025,71 @@ class CompanionViewModel(
     }
 
     fun selectedHnsPlayerObservation(slot: Int): BattlerRuntimeObservation? =
-        _hnsBattlers.value.singleOrNull { it.state.partySlot == slot &&
-            it.state.doubles?.battlers?.getOrNull(it.state.battlerIndex ?: -1)?.position?.and(1) == 0 }
+        hnsPlayerObservation(_hnsBattlers.value, slot)
+
+    private fun hnsPlayerObservation(battlers: List<BattlerRuntimeObservation>, slot: Int) =
+        battlers.singleOrNull { it.state.partySlot == slot && isHnsPlayerSide(it.state) }
+
+    /** An invalid field can leave the Doubles packet unread; H&S battler indexes then still alternate sides. */
+    private fun isHnsPlayerSide(state: com.dualdex.pokemon.hns.HnsBattlerRuntimeState): Boolean {
+        val index = state.battlerIndex ?: return false
+        return (state.doubles?.battlers?.getOrNull(index)?.position ?: index) and 1 == 0
+    }
+
+    /**
+     * The indexed Doubles battlers. An OBSERVED_INVALID one is not a calculator operand and is dropped,
+     * except a transformed player battler: it is kept only so that its party moves and PP stay refused.
+     * The calculator boundary accepts operands from OBSERVED states alone.
+     */
+    private fun readHnsDoublesBattlers(gameId: Int): List<BattlerRuntimeObservation> =
+        coreCoordinator.readHnsBattlers(gameId).filter {
+            (it.status == com.dualdex.pokemon.hns.HnsBattlerRuntimeStatus.OBSERVED && it.doubles != null) ||
+                (it.status.isObservation && it.battlersCount == 4 && it.volatileTransformed && isHnsPlayerSide(it))
+        }.map { BattlerRuntimeObservation(it, it.resolveAbilityIdentity(activeGameDataPack), it.resolveItemIdentity()) }
 
     fun selectedHnsEnemyObservation(): BattlerRuntimeObservation? = _selectedHnsEnemyBattler.value?.let { index ->
         _hnsBattlers.value.singleOrNull { it.state.battlerIndex == index }
     }
 
-    /** [com.dualdex.battle.PartyMovePp.areCurrentMovesUnread] for the battler whose moves the Battle tab shows. */
+    /**
+     * True when the active battler's moves were not read, by the last poll or by the core right now.
+     * Write authorization calls this under the core lock, so a Transform since the last poll still refuses.
+     */
     private fun areActiveMovesUnread(): Boolean {
         val slot = if (_hnsBattlers.value.isNotEmpty()) selectedMemberIndex.value else activePlayerBattlerIndex.value
         return com.dualdex.battle.PartyMovePp.areCurrentMovesUnread(
             observation = selectedHnsPlayerObservation(slot) ?: _playerBattlerState.value,
             partySlot = slot,
             liveMoves = com.dualdex.battle.PartyMovePp.observedMoves(_livePlayerBattler.value, slot)
-        )
+        ) || areLiveHnsMovesUnread()
+    }
+
+    /**
+     * Reads the Transform flag of the live H&S player battler from the core. A flag that cannot be read
+     * counts as unread moves. In Singles no polled slot is consulted: the battler the core resolves is the
+     * one that would act. Without battle authority this claims nothing, and [readBattleUiSnapshot] refuses input.
+     */
+    private fun areLiveHnsMovesUnread(): Boolean = try {
+        coreCoordinator.executeExclusive(50L) {
+            val gameId = _activeProfile.value.gameId
+            val trust = _runtimeRomTrust.value
+            val loaded = coreCoordinator.loadedRomSnapshotLocked()
+            if (gameId != HNS_GAME_ID || !_isInBattle.value || !trust.mayReadBattleState ||
+                loaded.status != LoadedRomStatus.BOUND ||
+                !loaded.sha256.equals(trust.activeRomSha256, ignoreCase = true)
+            ) {
+                return@executeExclusive false
+            }
+            val single = coreCoordinator.readBattlerRuntimeState(gameId, com.dualdex.pokemon.hns.HnsBattlerRole.PLAYER)
+            val live = if (single.status == com.dualdex.pokemon.hns.HnsBattlerRuntimeStatus.AMBIGUOUS) {
+                hnsPlayerObservation(readHnsDoublesBattlers(gameId), selectedMemberIndex.value)?.state
+            } else {
+                single
+            }
+            live == null || !live.status.isObservation || !live.groupDVolatilesObserved || live.volatileTransformed
+        }
+    } catch (_: LibretroCoreCoordinator.LockTimeoutException) {
+        false // Only reads between frames can time out: write authorization already holds the core lock.
     }
 
     private val _enemyBattlerState = MutableStateFlow<BattlerRuntimeObservation?>(null)
@@ -1959,9 +2009,7 @@ class CompanionViewModel(
         // catalogue is the source of the observation and neither enables calculator capability
         // here.
         if (battleStateReadable) {
-            _hnsBattlers.value = coreCoordinator.readHnsBattlers(gameId).filter {
-                it.status == com.dualdex.pokemon.hns.HnsBattlerRuntimeStatus.OBSERVED && it.doubles != null
-            }.map { BattlerRuntimeObservation(it, it.resolveAbilityIdentity(activeGameDataPack), it.resolveItemIdentity()) }
+            _hnsBattlers.value = readHnsDoublesBattlers(gameId)
             if (_hnsBattlers.value.none { it.state.battlerIndex == _selectedHnsEnemyBattler.value })
                 _selectedHnsEnemyBattler.value = null
             publishBattlerRuntimeState(

@@ -139,6 +139,21 @@ class BattleInputAdapterTest {
                 assertNull(case, input.selected)
             }
         }
+        // From the command menu, read 3 observes the menu after FIGHT. Unread moves on that read alone,
+        // or on any later one before the confirm, stop the macro even though the next read is clean.
+        for ((unreadOnRead, slowMenu) in listOf(3 to false, 4 to false, 5 to false, 3 to true, 4 to true)) {
+            val case = "only read $unreadOnRead, slow menu $slowMenu"
+            val input = MoveMenuInput(BattleUiState.COMMAND_MENU).apply { authorizeWrites = true }
+            if (slowMenu) {
+                input.afterPress = { input.state = BattleUiState.ANIMATION_OR_TEXT }
+                input.onWait = { if (input.reads >= 4) input.state = BattleUiState.MOVE_MENU }
+            }
+            input.onRead = { input.movesUnread = input.reads + 1 == unreadOnRead }
+            assertEquals(case, refused, input.adapter().executeSelectMove(0, input.snapshot))
+            assertEquals(case, unreadOnRead, input.reads)
+            assertEquals(case, listOf(InputManager.BTN_A), input.buttons) // FIGHT only
+            assertNull(case, input.selected)
+        }
         // After FIGHT or a cursor step, the move itself is still never confirmed.
         for (state in listOf(BattleUiState.COMMAND_MENU, BattleUiState.MOVE_MENU)) {
             val input = MoveMenuInput(state)
@@ -166,7 +181,7 @@ class BattleInputAdapterTest {
             override fun getActiveBattlerSlot(gameId: Int) = 0
             override fun readBattlerRuntimeState(gameId: Int, role: Int) = HnsBattlerRuntimeState(
                 status = status, battlerIndex = role, partySlot = transformedSlot,
-                volatileTransformed = transformed && role == 0
+                groupDVolatilesObserved = true, volatileTransformed = transformed && role == 0
             )
             override fun setInputButtons(buttonMask: Int) { masks += buttonMask }
         }
@@ -198,9 +213,13 @@ class BattleInputAdapterTest {
         status = HnsBattlerRuntimeStatus.OBSERVED_INVALID
         assertEquals(refused, tap())
         assertTrue(masks.isEmpty())
-        core.emulationRunning = false
-        // Another party member's flag does not describe the active battler.
+        // The core resolves the active battler itself, so a polled party slot that lags behind a
+        // switch does not clear the flag of the battler that would act.
         transformedSlot = 1
+        assertEquals(refused, tap())
+        assertTrue(masks.isEmpty())
+        core.emulationRunning = false
+        transformed = false
         assertEquals(BattleInputResult.Paused, tap())
     }
 
@@ -210,6 +229,10 @@ class BattleInputAdapterTest {
         val core = object : LibretroCoreCoordinator(bridge = syntheticRomBridge()) {
             override fun readBattleUiState(gameId: Int): Int? { reads++; return nativeCode }
             override fun readBattlePresence(gameId: Int) = 1
+            override fun readBattlerRuntimeState(gameId: Int, role: Int) = HnsBattlerRuntimeState(
+                status = HnsBattlerRuntimeStatus.OBSERVED, battlerIndex = role, partySlot = 0,
+                groupDVolatilesObserved = true
+            )
             override fun setInputButtons(buttonMask: Int) = Unit
         }
         val hash = "edf76ecf2a1c23a65c62ab63b1c0e775965978c81baeed20e249e96b3417679b"

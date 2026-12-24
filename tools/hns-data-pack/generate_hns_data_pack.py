@@ -20,6 +20,9 @@ import re
 import subprocess
 import sys
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hns-items"))
+from generate_hns_items import parse_item_enum  # noqa: E402
+
 PINNED_COMMIT_SHA = "1f42b74dff0e9fe942419845d040663dd829a973"
 
 DEFAULT_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -824,6 +827,101 @@ def extract_species_abilities(cpp_bin, upstream_dir):
     return abilities, species_abilities
 
 
+def parse_legendary_abilities(output, constant_to_id):
+    """Parse the preprocessed `sLegendaryCustomAbilities` table to {species ID: ability ID}.
+
+    GetAbilityBySpecies substitutes these for slot 0 while tx_Mode_Legendary_Abilities is on.
+    Every row must be understood; an unparsed remainder is a hard error, never a dropped row.
+    """
+    match = re.search(r"sLegendaryCustomAbilities\[\]\s*=\s*\{(.*?)\}\s*;", output, re.S)
+    if not match:
+        raise ValueError("Could not find sLegendaryCustomAbilities in preprocessed src/pokemon.c")
+    row_re = re.compile(r"\{\s*(\d+)\s*,\s*(ABILITY_[A-Za-z0-9_]+)\s*\}")
+    remainder = re.sub(r"[\s,]", "", row_re.sub("", match.group(1)))
+    if remainder:
+        raise ValueError(f"Unparsed sLegendaryCustomAbilities content: {remainder!r}")
+    overrides = {}
+    for species_raw, constant in row_re.findall(match.group(1)):
+        species_id = int(species_raw)
+        if species_id in overrides:
+            raise ValueError(f"Duplicate legendary ability override for species {species_id}")
+        if constant not in constant_to_id:
+            raise ValueError(f"Legendary override ability {constant} has no catalogue ID")
+        overrides[species_id] = constant_to_id[constant]
+    if not overrides:
+        raise ValueError("sLegendaryCustomAbilities is empty")
+    return overrides
+
+
+def parse_national_dex(output, species_ids):
+    """Return the build's National Dex as a list: index i holds the species ID of dex number i + 1.
+
+    Dex numbers come from `enum NationalDexOrder` and each species' `.natDexNum`; the lowest species
+    ID represents a number shared by several forms. The build numbers separate regional forms after
+    the last base species, so the enum must be read from the fully configured translation unit.
+    """
+    match = re.search(r"enum\s+NationalDexOrder\s*\{(.*?)\}", output, re.S)
+    if not match:
+        raise ValueError("Could not find enum NationalDexOrder in preprocessed src/pokemon.c")
+    body = re.sub(r"^\s*#.*$", "", match.group(1), flags=re.M)
+    dex_numbers = {}
+    for name in (part.strip() for part in body.split(",")):
+        if not name:
+            continue
+        if not re.fullmatch(r"NATIONAL_DEX_[A-Za-z0-9_]+", name) or name in dex_numbers:
+            raise ValueError(f"Unsupported NationalDexOrder member: {name!r}")
+        dex_numbers[name] = len(dex_numbers)
+    if dex_numbers.get("NATIONAL_DEX_NONE") != 0:
+        raise ValueError("NATIONAL_DEX_NONE must be the first NationalDexOrder member")
+
+    first_species = {}
+    entries = extract_designated_entries(output, output.find("gSpeciesInfo[] ="), r"\d+", "gSpeciesInfo")
+    for species_id_raw, species_body in entries:
+        species_id = int(species_id_raw)
+        if species_id not in species_ids:
+            continue
+        dex_match = re.search(r"\.natDexNum\s*=\s*([A-Za-z0-9_]+)\s*,", species_body)
+        if not dex_match or dex_match.group(1) not in dex_numbers:
+            raise ValueError(f"Unresolved .natDexNum for species {species_id}")
+        dex = dex_numbers[dex_match.group(1)]
+        first_species[dex] = min(species_id, first_species.get(dex, species_id))
+
+    expected = list(range(1, len(dex_numbers)))
+    if sorted(first_species) != expected:
+        raise ValueError(f"National Dex numbers without a species: {sorted(set(expected) - set(first_species))}")
+    return [first_species[dex] for dex in expected]
+
+
+def parse_natural_gift(output, item_ids):
+    """Parse the preprocessed `gNaturalGiftTable` to {item ID: (item constant, type, power)}.
+
+    Keys are `ITEM_TO_BERRY(item)` designators. Every row must be understood; an unparsed remainder
+    is a hard error, never a dropped row. A berry without a row (the e-Reader Enigma Berry) stays absent.
+    """
+    match = re.search(r"gNaturalGiftTable\[\]\s*=\s*\{(.*?)\}\s*;", output, re.S)
+    if not match:
+        raise ValueError("Could not find gNaturalGiftTable in preprocessed src/battle_util.c")
+    row_re = re.compile(
+        r"\[\s*\(\(\(\s*(ITEM_[A-Z0-9_]+)\s*\)\s*-\s*FIRST_BERRY_INDEX\s*\)\s*\+\s*1\s*\)\s*\]"
+        r"\s*=\s*\{\s*(TYPE_[A-Z]+)\s*,\s*(\d+)\s*\}"
+    )
+    remainder = re.sub(r"[\s,]", "", row_re.sub("", match.group(1)))
+    if remainder:
+        raise ValueError(f"Unparsed gNaturalGiftTable content: {remainder!r}")
+    gifts = {}
+    for item, type_constant, power in row_re.findall(match.group(1)):
+        if item not in item_ids:
+            raise ValueError(f"Natural Gift berry {item} has no item ID")
+        if type_constant not in TYPE_MAP:
+            raise ValueError(f"Natural Gift berry {item} has unsupported type {type_constant}")
+        if item_ids[item] in gifts:
+            raise ValueError(f"Duplicate Natural Gift row for {item}")
+        gifts[item_ids[item]] = (item, TYPE_MAP[type_constant], int(power))
+    if not gifts:
+        raise ValueError("gNaturalGiftTable is empty")
+    return gifts
+
+
 def validate_extracted_data(species_dict, moves_dict, abilities_dict, species_abilities):
     # Required canonical IDs
     if 500 not in species_dict or species_dict[500]["name"] != "Emboar":
@@ -933,7 +1031,12 @@ def validate_extracted_data(species_dict, moves_dict, abilities_dict, species_ab
                 assert aid != 0, f"Species {sid} slot {slot} uses numeric 0 instead of a sentinel"
 
 
-def generate_kotlin_source(species_dict, moves_dict, abilities_dict, species_abilities):
+def generate_kotlin_source(species_dict, moves_dict, abilities_dict, species_abilities,
+                           legendary_abilities, national_dex, natural_gifts):
+    # Species IDs equal dex numbers up to here; later dex numbers need the explicit table.
+    dex_identity_max = next(
+        (i for i, species_id in enumerate(national_dex) if species_id != i + 1), len(national_dex)
+    )
     lines = []
     lines.append("package com.dualdex.pokemon.hns")
     lines.append("")
@@ -967,8 +1070,9 @@ def generate_kotlin_source(species_dict, moves_dict, abilities_dict, species_abi
     lines.append(" *   setting tx_Mode_Legendary_Abilities is ON (default ON, [src/new_game.c:147],")
     lines.append(" *   challenge menu item LEGEN. ABILITIES [src/challenge_menu.c:462], TAB_MODE is")
     lines.append(" *   always unlocked [src/challenge_menu.c:183]); tx_Random_Abilities rerolls")
-    lines.append(" *   abilities entirely [src/pokemon.c:5585]. DualDex reads neither setting, so")
-    lines.append(" *   these declarations are not evidence of a live Pokemon's ability.")
+    lines.append(" *   abilities entirely [src/pokemon.c:5585]. This pack holds no runtime state, so")
+    lines.append(" *   a declaration alone is not evidence of a live Pokemon's ability; callers must")
+    lines.append(" *   combine it with the observed challenge settings and [getLegendaryModeAbility].")
     lines.append(" *")
     lines.append(" * DO NOT EDIT DIRECTLY. Regenerate using:")
     lines.append(" *   python3 tools/hns-data-pack/generate_hns_data_pack.py")
@@ -980,6 +1084,36 @@ def generate_kotlin_source(species_dict, moves_dict, abilities_dict, species_abi
     lines.append("    override val hasStellarType: Boolean = true")
     lines.append("    override val hasPhysicalSpecialSplit: Boolean = true")
     lines.append("    override val allowGlobalFallback: Boolean = false")
+    lines.append("")
+    lines.append("    /**")
+    lines.append("     * Size of the build's own National Dex (enum NationalDexOrder, include/constants/pokedex.h).")
+    lines.append("     * Separate regional forms are numbered after the last base species.")
+    lines.append("     */")
+    lines.append(f"    override val nationalDexMax: Int = {len(national_dex)}")
+    lines.append("")
+    lines.append("    /** Species IDs equal National Dex numbers up to this one. */")
+    lines.append(f"    private const val DEX_IDENTITY_MAX = {dex_identity_max}")
+    lines.append("")
+    lines.append("    /** Species ID for each National Dex number after [DEX_IDENTITY_MAX], in dex order. */")
+    lines.append("    private val laterDexSpeciesIds = intArrayOf(")
+    later = national_dex[dex_identity_max:]
+    for i in range(0, len(later), 16):
+        lines.append("        " + ", ".join(str(species_id) for species_id in later[i:i + 16]) + ",")
+    lines.append("    )")
+    lines.append("")
+    lines.append("    /** Species ID -> ability ID from sLegendaryCustomAbilities [src/pokemon.c:5535]. */")
+    lines.append("    private val legendaryAbilityIds = mapOf(")
+    for species_id, ability_id in sorted(legendary_abilities.items()):
+        species_name = species_dict[species_id]["name"]
+        ability_name = abilities_dict[ability_id]["name"]
+        lines.append(f"        {species_id} to {ability_id}, // {species_name}: {ability_name}")
+    lines.append("    )")
+    lines.append("")
+    lines.append("    /** Berry item ID -> Natural Gift type from gNaturalGiftTable [src/battle_util.c:6176]. */")
+    lines.append("    private val naturalGiftTypes = mapOf(")
+    for item_id, (item, gift_type, power) in sorted(natural_gifts.items()):
+        lines.append(f"        {item_id} to {gift_type}, // {item}, power {power}")
+    lines.append("    )")
     lines.append("")
     lines.append("    private val speciesMap = HashMap<Int, SpeciesInfo>()")
     lines.append("    private val movesMap = HashMap<Int, MoveInfo>()")
@@ -1028,6 +1162,12 @@ def generate_kotlin_source(species_dict, moves_dict, abilities_dict, species_abi
     lines.append("")
     lines.append("    override fun getSpecies(id: Int): SpeciesInfo? = speciesMap[id]")
     lines.append("    override fun getMove(id: Int): MoveInfo? = movesMap[id]")
+    lines.append("    override fun romSpeciesIdForNationalDex(nationalDex: Int): Int? = when (nationalDex) {")
+    lines.append("        in 1..DEX_IDENTITY_MAX -> nationalDex")
+    lines.append("        else -> laterDexSpeciesIds.getOrNull(nationalDex - DEX_IDENTITY_MAX - 1)")
+    lines.append("    }")
+    lines.append("    override fun getSpeciesByNationalDex(nationalDex: Int): SpeciesInfo? =")
+    lines.append("        romSpeciesIdForNationalDex(nationalDex)?.let(speciesMap::get)")
     lines.append("    override fun getEffectiveness(attackType: PokemonType, defType: PokemonType): Double {")
     lines.append("        return TypeChart.getEffectiveness(attackType, defType, steelResistsGhostDark = false).toDouble()")
     lines.append("    }")
@@ -1074,6 +1214,13 @@ def generate_kotlin_source(species_dict, moves_dict, abilities_dict, species_abi
     lines.append("                ?: DeclaredAbility.Absent")
     lines.append("        }")
     lines.append("    }")
+    lines.append("")
+    lines.append("    /** Slot 0 only, and only while abilities are not randomized [src/pokemon.c:5548-5565]. */")
+    lines.append("    override fun getLegendaryModeAbility(id: Int): DeclaredAbility =")
+    lines.append("        legendaryAbilityIds[id]?.let(::getAbility) ?: DeclaredAbility.Absent")
+    lines.append("")
+    lines.append("    /** Natural Gift's type while its user holds [itemId], or null when that item is not in the table. */")
+    lines.append("    fun naturalGiftType(itemId: Int): PokemonType? = naturalGiftTypes[itemId]")
     lines.append("")
     lines.append("    /**")
     lines.append("     * Authoritative name -> entry lookups for this exact build.")
@@ -1243,7 +1390,22 @@ def main():
     validate_extracted_data(species_dict, moves_dict, abilities_dict, species_abilities)
     print("Validation passed.")
 
-    kotlin_code = generate_kotlin_source(species_dict, moves_dict, abilities_dict, species_abilities)
+    print("Extracting legendary ability overrides and National Dex order...")
+    pokemon_source = run_cpp(cpp_bin, upstream_dir, "src/pokemon.c")
+    legendary_abilities = parse_legendary_abilities(
+        pokemon_source, {a["constant"]: a["id"] for a in abilities_dict.values()}
+    )
+    national_dex = parse_national_dex(pokemon_source, set(species_dict))
+    print(f"Extracted {len(legendary_abilities)} legendary overrides and {len(national_dex)} dex numbers.")
+
+    print("Extracting Natural Gift berry table...")
+    battle_util_source = run_cpp(cpp_bin, upstream_dir, "src/battle_util.c")
+    item_ids, _ = parse_item_enum(battle_util_source)
+    natural_gifts = parse_natural_gift(battle_util_source, item_ids)
+    print(f"Extracted {len(natural_gifts)} Natural Gift berries.")
+
+    kotlin_code = generate_kotlin_source(species_dict, moves_dict, abilities_dict, species_abilities,
+                                         legendary_abilities, national_dex, natural_gifts)
 
     if args.verify:
         print(f"Verifying determinism against {args.out_file}...")

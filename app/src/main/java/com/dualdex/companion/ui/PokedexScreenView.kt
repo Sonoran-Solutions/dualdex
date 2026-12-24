@@ -23,7 +23,11 @@ import com.dualdex.pokemon.PokedexFilter
 import com.dualdex.pokemon.PokedexLogic
 import com.dualdex.pokemon.PokedexRegionMode
 import com.dualdex.pokemon.PokedexSnapshot
+import com.dualdex.pokemon.PokemonType
 import com.dualdex.pokemon.RomIconDecoder
+import com.dualdex.search.CompanionSearchEngine
+import com.dualdex.search.SpeciesSearchFilter
+import com.dualdex.team.TeamSynergyAnalyzer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -78,6 +82,10 @@ class PokedexScreenView(
     private var regionUserSelected = false
     private var activeFilter: PokedexFilter = PokedexFilter.ALL
     private var searchQuery: String = ""
+    /** At most two; both must match (dual-type AND). */
+    private val selectedTypes = LinkedHashSet<PokemonType>()
+    private var minBst = 0
+    private var facetsExpanded = false
     private var spoilerSafe: Boolean = true
     private var selectedDexNum: Int? = null
     private var visibleLimit: Int = PAGE_SIZE
@@ -115,6 +123,10 @@ class PokedexScreenView(
     private val filterButtons = LinkedHashMap<PokedexFilter, TextView>()
     private val searchInput: EditText
     private val clearSearchBtn: TextView
+    private val facetToggle: TextView
+    private val facetPanel: LinearLayout
+    private val typeChips = LinkedHashMap<PokemonType, TextView>()
+    private val bstChips = LinkedHashMap<Int, TextView>()
     private val detailCard: LinearLayout
     private val listContainer: LinearLayout
     private val listScroll: ScrollView
@@ -252,6 +264,10 @@ class PokedexScreenView(
         searchRow.addView(clearSearchBtn, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
             marginStart = tight
         })
+        facetToggle = DualDexComponents.smallButton(context, "Filters") { toggleFacets() }
+        searchRow.addView(facetToggle, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+            marginStart = tight
+        })
         controlsBlock.addView(searchRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = tight
         })
@@ -263,6 +279,10 @@ class PokedexScreenView(
         scrollBody = LinearLayout(context).apply {
             orientation = VERTICAL
         }
+        facetPanel = buildFacetPanel()
+        scrollBody.addView(facetPanel, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = compact
+        })
         detailCard = LinearLayout(context).apply {
             orientation = VERTICAL
             background = DualDexComponents.pixelFrameBackground(context, fillColor = DualDexTheme.Color.elevatedSurface)
@@ -286,6 +306,73 @@ class PokedexScreenView(
         DualDexComponents.keepFocusedFieldVisibleOnShrink(this)
 
         refreshUI()
+    }
+
+    private fun toggleFacets() {
+        facetsExpanded = !facetsExpanded
+        refreshUI()
+        // The panel opens at the top of the scroll body, which may be scrolled away.
+        if (facetsExpanded) listScroll.post { listScroll.smoothScrollTo(0, facetPanel.top) }
+    }
+
+    /** Type and base-stat-total chips. Built once so controller focus survives list rebuilds. */
+    private fun buildFacetPanel(): LinearLayout = LinearLayout(context).apply {
+        orientation = VERTICAL
+        visibility = View.GONE
+        addView(DualDexComponents.microLabel(context, "TYPE (UP TO TWO)"))
+        val typeFlow = ChipFlowLayout(context, hGap = tight, vGap = tight)
+        PokemonType.values().filter { it != PokemonType.STELLAR }.forEach { type ->
+            val chip = DualDexComponents.smallButton(context, type.displayName) {
+                if (!selectedTypes.remove(type)) {
+                    // A third pick replaces the older of the two.
+                    if (selectedTypes.size == 2) selectedTypes.remove(selectedTypes.first())
+                    selectedTypes.add(type)
+                }
+                visibleLimit = PAGE_SIZE
+                refreshUI()
+            }.apply { contentDescription = "Type filter: ${type.displayName}" }
+            typeChips[type] = chip
+            typeFlow.addView(chip)
+        }
+        addView(typeFlow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = tight })
+        addView(
+            DualDexComponents.microLabel(context, "BASE STAT TOTAL"),
+            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = compact }
+        )
+        val bstFlow = ChipFlowLayout(context, hGap = tight, vGap = tight)
+        BST_STEPS.forEach { step ->
+            val chip = DualDexComponents.smallButton(context, if (step == 0) "Any" else "$step+") {
+                minBst = step
+                visibleLimit = PAGE_SIZE
+                refreshUI()
+            }.apply {
+                contentDescription = if (step == 0) "Any base stat total" else "Base stat total $step or higher"
+            }
+            bstChips[step] = chip
+            bstFlow.addView(chip)
+        }
+        addView(bstFlow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = tight })
+    }
+
+    private fun updateFacetControls(pack: com.dualdex.pokemon.GameDataPack) {
+        val chartTypes = TeamSynergyAnalyzer.chartTypes(pack)
+        selectedTypes.retainAll(chartTypes.toSet())
+        typeChips.forEach { (type, chip) ->
+            chip.visibility = if (type in chartTypes) View.VISIBLE else View.GONE
+            styleFacetChip(chip, type in selectedTypes)
+        }
+        bstChips.forEach { (step, chip) -> styleFacetChip(chip, step == minBst) }
+        val active = selectedTypes.size + if (minBst > 0) 1 else 0
+        facetToggle.text = if (active > 0) "Filters ($active)" else "Filters"
+        facetToggle.contentDescription =
+            "Type and base stat filters, $active active, ${if (facetsExpanded) "expanded" else "collapsed"}"
+        styleFacetChip(facetToggle, facetsExpanded || active > 0)
+        facetPanel.visibility = if (facetsExpanded) View.VISIBLE else View.GONE
+    }
+
+    private fun styleFacetChip(chip: TextView, selected: Boolean) {
+        chip.isSelected = selected
+        chip.setTextColor(if (selected) DualDexTheme.Color.accent else DualDexTheme.Color.textPrimary)
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -385,6 +472,8 @@ class PokedexScreenView(
             lastIconBindingGen = currentIconGen
             regionUserSelected = false
             selectedDexNum = null
+            selectedTypes.clear()
+            minBst = 0
             visibleLimit = PAGE_SIZE
         } else if (currentIconGen != lastIconBindingGen) {
             recycleBitmaps()
@@ -410,6 +499,7 @@ class PokedexScreenView(
             btn.isSelected = selected
             btn.setTextColor(if (selected) DualDexTheme.Color.accent else DualDexTheme.Color.textPrimary)
         }
+        updateFacetControls(pack)
         spoilerBtn.isEnabled = snapshot != null
         spoilerBtn.text = if (spoilerSafe) "Spoilers: Hide" else "Spoilers: Show"
 
@@ -445,12 +535,16 @@ class PokedexScreenView(
             noticeBanner.visibility = View.VISIBLE
         }
 
-        val entries = PokedexLogic.buildEntries(
-            dexNumbers = dexNumbers,
+        val entries = CompanionSearchEngine.searchSpecies(
             pack = pack,
+            filter = SpeciesSearchFilter(
+                query = searchQuery,
+                types = selectedTypes.toSet(),
+                minBst = minBst,
+                status = activeFilter
+            ),
             snapshot = snapshot,
-            filter = activeFilter,
-            query = searchQuery,
+            dexNumbers = dexNumbers,
             spoilerSafe = spoilerSafe
         )
 
@@ -654,6 +748,8 @@ class PokedexScreenView(
         if (entries.isEmpty()) {
             val detail = if (!liveActive && (activeFilter == PokedexFilter.SEEN || activeFilter == PokedexFilter.CAUGHT)) {
                 "Live Pokédex data is not active for this ROM. Switch to All to browse reference species."
+            } else if (minBst > 0) {
+                "No species match. Species without verified base stats never match a base stat total filter."
             } else {
                 "No species match the current filter or search query."
             }
@@ -726,7 +822,7 @@ class PokedexScreenView(
                 selectedDexNum = entry.dexNum
                 refreshUI()
                 // After the rebuilt detail card is laid out: it sits below the controls on short panes.
-                listScroll.post { listScroll.smoothScrollTo(0, if (controlsInScroll) detailCard.top else 0) }
+                listScroll.post { listScroll.smoothScrollTo(0, if (controlsInScroll || facetsExpanded) detailCard.top else 0) }
             }
         }
 
@@ -842,5 +938,6 @@ class PokedexScreenView(
 
     private companion object {
         const val PAGE_SIZE = 60
+        val BST_STEPS = listOf(0, 300, 400, 500, 600)
     }
 }

@@ -254,5 +254,73 @@ class AbilityEnumParserTests(unittest.TestCase):
         self.assertIn("not in gAbilitiesInfo", str(ctx.exception))
 
 
+class LegendaryAbilityTests(unittest.TestCase):
+    IDS = {"ABILITY_WATER_VEIL": 41, "ABILITY_LIGHTNING_ROD": 31}
+
+    @staticmethod
+    def table(rows):
+        return "} sLegendaryCustomAbilities[] = {\n" + rows + "\n};\n"
+
+    def test_rows_map_species_to_ability_ids(self):
+        rows = "{ 144, ABILITY_WATER_VEIL },\n    { 145, ABILITY_LIGHTNING_ROD },"
+        self.assertEqual({144: 41, 145: 31}, gen.parse_legendary_abilities(self.table(rows), self.IDS))
+
+    def test_drift_fails_instead_of_dropping_rows(self):
+        for rows in ("{ 144, ABILITY_UNKNOWN },", "{ SPECIES_ARTICUNO, ABILITY_WATER_VEIL },",
+                     "{ 144, ABILITY_WATER_VEIL }, { 144, ABILITY_LIGHTNING_ROD },", ""):
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                gen.parse_legendary_abilities(self.table(rows), self.IDS)
+        with self.assertRaises(ValueError):
+            gen.parse_legendary_abilities("", self.IDS)
+
+
+class NationalDexTests(unittest.TestCase):
+    ENUM = "enum NationalDexOrder\n{\n    NATIONAL_DEX_NONE,\n# 7 \"x.h\"\n    NATIONAL_DEX_A,\n    NATIONAL_DEX_B,\n};\n"
+
+    @staticmethod
+    def species(*entries):
+        rows = "".join(f"    [{sid}] = {{ .natDexNum = {dex}, }},\n" for sid, dex in entries)
+        return "const struct SpeciesInfo gSpeciesInfo[] =\n{\n" + rows + "};\n"
+
+    def test_lowest_species_id_represents_each_number(self):
+        source = self.ENUM + self.species((1, "NATIONAL_DEX_A"), (9, "NATIONAL_DEX_B"), (5, "NATIONAL_DEX_B"))
+        self.assertEqual([1, 5], gen.parse_national_dex(source, {1, 5, 9}))
+
+    def test_gaps_and_unknown_constants_fail(self):
+        for entries in ([(1, "NATIONAL_DEX_A")], [(1, "NATIONAL_DEX_A"), (2, "NATIONAL_DEX_C")]):
+            with self.subTest(entries=entries), self.assertRaises(ValueError):
+                gen.parse_national_dex(self.ENUM + self.species(*entries), {1, 2})
+
+
+class NaturalGiftTests(unittest.TestCase):
+    IDS = {"ITEM_CHERI_BERRY": 514, "ITEM_OCCA_BERRY": 550}
+
+    @staticmethod
+    def row(item, gift="{TYPE_FIRE, 80}"):
+        return f"    [((({item}) - FIRST_BERRY_INDEX) + 1)] = {gift},\n"
+
+    @staticmethod
+    def table(rows):
+        return "const struct TypePower gNaturalGiftTable[] =\n{\n" + rows + "};\n"
+
+    def test_rows_map_item_ids_to_type_and_power(self):
+        rows = self.row("ITEM_OCCA_BERRY") + self.row("ITEM_CHERI_BERRY", "{TYPE_WATER, 90}")
+        self.assertEqual(
+            {514: ("ITEM_CHERI_BERRY", "PokemonType.WATER", 90),
+             550: ("ITEM_OCCA_BERRY", "PokemonType.FIRE", 80)},
+            gen.parse_natural_gift(self.table(rows), self.IDS),
+        )
+
+    def test_drift_fails_instead_of_dropping_rows(self):
+        cheri = self.row("ITEM_CHERI_BERRY")
+        for rows in (self.row("ITEM_NEW_BERRY"), self.row("ITEM_CHERI_BERRY", "{TYPE_MYSTERY, 80}"),
+                     self.row("ITEM_CHERI_BERRY", "{TYPE_FIRE, POWER}"),
+                     cheri + "    [2] = {TYPE_FIRE, 80},\n", cheri + cheri, ""):
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                gen.parse_natural_gift(self.table(rows), self.IDS)
+        with self.assertRaises(ValueError):
+            gen.parse_natural_gift("", self.IDS)
+
+
 if __name__ == "__main__":
     unittest.main()

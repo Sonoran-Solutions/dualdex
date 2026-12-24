@@ -1,5 +1,7 @@
 package com.dualdex.pokemon
 
+import com.dualdex.search.CompanionSearchEngine
+
 enum class PokedexFilter(val label: String) {
     ALL("All"),
     SEEN("Seen"),
@@ -242,8 +244,7 @@ object PokedexLogic {
         if (snapshot != null) return snapshot.maxDexEntries
         return when {
             gameId in GAME_EMERALD..GAME_SAPPHIRE -> PokedexSnapshot.GEN3_NATIONAL_MAX
-            pack.generation <= 3 -> PokedexSnapshot.GEN3_NATIONAL_MAX
-            else -> 898
+            else -> pack.nationalDexMax
         }
     }
 
@@ -293,10 +294,12 @@ object PokedexLogic {
     }
 
     /**
-     * Builds filtered Pokédex rows for [dexNumbers].
+     * Builds filtered Pokédex rows for [dexNumbers]. Numbers outside [pack]'s own National Dex
+     * ([GameDataPack.supportsNationalDex]) are skipped.
      *
      * When a live [snapshot] is active and [spoilerSafe] is enabled, unseen species are masked as
      * `"???"` and excluded from name-based search matches so spoilers cannot leak through search.
+     * A non-blank [query] orders the rows by relevance ([CompanionSearchEngine.rankEntries]).
      * When [snapshot] is `null` (reference mode), entries remain unmasked for lookup.
      */
     fun buildEntries(
@@ -326,9 +329,9 @@ object PokedexLogic {
         query: String,
         spoilerSafe: Boolean
     ): List<PokedexEntry> {
-        val term = query.trim()
         val result = ArrayList<PokedexEntry>()
         for (dexNum in dexNumbers) {
+            if (!pack.supportsNationalDex(dexNum)) continue
             val species = (
                 pack.getSpeciesByNationalDex(dexNum)
                     ?: if (pack.allowGlobalFallback) SpeciesDatabase.getRaw(dexNum) else null
@@ -344,21 +347,6 @@ object PokedexLogic {
             if (!passesFilter) continue
 
             val masked = snapshot != null && spoilerSafe && !seen
-            if (term.isNotEmpty()) {
-                val numPlain = dexNum.toString()
-                val numPadded = "#%03d".format(dexNum)
-                val matchesNum = numPlain.contains(term, ignoreCase = true) ||
-                    numPadded.contains(term, ignoreCase = true)
-                val matchesText = if (masked) {
-                    "???".contains(term, ignoreCase = true)
-                } else {
-                    species.name.contains(term, ignoreCase = true) ||
-                        species.type1.displayName.contains(term, ignoreCase = true) ||
-                        (species.type2?.displayName?.contains(term, ignoreCase = true) == true)
-                }
-                if (!matchesNum && !matchesText) continue
-            }
-
             result.add(
                 PokedexEntry(
                     dexNum = dexNum,
@@ -369,7 +357,7 @@ object PokedexLogic {
                 )
             )
         }
-        return result
+        return CompanionSearchEngine.rankEntries(result, query)
     }
 
     /**

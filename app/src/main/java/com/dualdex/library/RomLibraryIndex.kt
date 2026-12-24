@@ -1,12 +1,56 @@
 package com.dualdex.library
 
 import com.dualdex.romhack.RomCompatibilityStatus
+import com.dualdex.system.SystemDescriptor
+import com.dualdex.system.SystemId
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+
+/** Library system chips. [systems] is empty for the chip that filters nothing. */
+enum class LibrarySystemFilter(val label: String, val systems: Set<SystemId>) {
+    ALL("All", emptySet()),
+    GBA("GBA", setOf(SystemId.GBA)),
+    GB_GBC("GB/GBC", setOf(SystemId.GB, SystemId.GBC)),
+    NDS("NDS", setOf(SystemId.NDS))
+}
+
+enum class LibrarySortOrder(val label: String) { RECENT("Recent"), NAME("Name"), SYSTEM("System") }
+
+/** What the library list is narrowed to. Favorites come first in every [sort]. */
+data class LibraryFilterState(
+    val query: String = "",
+    val system: LibrarySystemFilter = LibrarySystemFilter.ALL,
+    val favoritesOnly: Boolean = false,
+    val sort: LibrarySortOrder = LibrarySortOrder.NAME
+) {
+    fun apply(entries: List<RomLibraryIndex.AnnotatedLibraryEntry>): List<RomLibraryIndex.AnnotatedLibraryEntry> {
+        val needle = query.trim()
+        return entries.filter { item ->
+            (!favoritesOnly || item.isFavorite) &&
+                (system.systems.isEmpty() || item.system in system.systems) &&
+                (needle.isEmpty() || listOfNotNull(item.entry.title, item.entry.fileName, item.hackVersionLabel)
+                    .any { it.contains(needle, ignoreCase = true) })
+        }.sortedWith(ORDER.getValue(sort))
+    }
+
+    private companion object {
+        val BY_NAME = compareBy<RomLibraryIndex.AnnotatedLibraryEntry>(
+            { it.entry.title.lowercase(Locale.US) },
+            { it.entry.fileName.lowercase(Locale.US) },
+            { it.entry.uriString }
+        )
+        val FAVORITES_FIRST = compareByDescending<RomLibraryIndex.AnnotatedLibraryEntry> { it.isFavorite }
+        val ORDER = mapOf(
+            LibrarySortOrder.RECENT to FAVORITES_FIRST.thenByDescending { it.lastPlayedAtMs ?: 0L }.then(BY_NAME),
+            LibrarySortOrder.NAME to FAVORITES_FIRST.then(BY_NAME),
+            LibrarySortOrder.SYSTEM to FAVORITES_FIRST.thenBy { it.system?.ordinal ?: Int.MAX_VALUE }.then(BY_NAME)
+        )
+    }
+}
 
 /**
  * Pure-JVM library indexing, duplicate SHA-256 detection, compatibility badge formatting,
@@ -32,7 +76,9 @@ object RomLibraryIndex {
         val compatibilityBadge: String,
         val hackVersionLabel: String?,
         val lastPlayedAtMs: Long?,
-        val lastPlayedLabel: String?
+        val lastPlayedLabel: String?,
+        val system: SystemId?,
+        val isFavorite: Boolean
     )
 
     data class DuplicateGroup(
@@ -107,7 +153,8 @@ object RomLibraryIndex {
         lastPlayedLookup: (uriString: String, normalizedSha256: String) -> Long?,
         nowMs: Long = System.currentTimeMillis(),
         locale: Locale = Locale.US,
-        timeZone: TimeZone = TimeZone.getDefault()
+        timeZone: TimeZone = TimeZone.getDefault(),
+        isFavorite: (uriString: String, normalizedSha256: String) -> Boolean = { _, _ -> false }
     ): List<AnnotatedLibraryEntry> {
         val sorted = entries.sortedWith(
             compareBy<LibraryEntryInput>(
@@ -138,7 +185,9 @@ object RomLibraryIndex {
                 compatibilityBadge = compatibilityBadge(entry.status),
                 hackVersionLabel = hackVersionLabel(entry.status, entry.profileName),
                 lastPlayedAtMs = playedAt,
-                lastPlayedLabel = formatLastPlayed(playedAt, nowMs, locale, timeZone)
+                lastPlayedLabel = formatLastPlayed(playedAt, nowMs, locale, timeZone),
+                system = SystemDescriptor.fromFilename(entry.fileName)?.id,
+                isFavorite = isFavorite(entry.uriString, hash)
             )
         }
     }
@@ -223,6 +272,21 @@ object RomLibraryIndex {
         }
         return obj.toString()
     }
+
+    /**
+     * [favorites] with the ROM pinned or unpinned. A hashed ROM is stored by SHA-256 so the pin
+     * survives a moved or renamed file; unpinning drops both keys.
+     */
+    fun withFavorite(favorites: Set<String>, uriString: String, sha256: String?, favorite: Boolean): Set<String> {
+        val hashKey = lastPlayedKeyForSha256(sha256)
+        val uriKey = lastPlayedKeyForUri(uriString)
+        val cleared = favorites - setOfNotNull(hashKey, uriKey)
+        return if (favorite) cleared + setOfNotNull(hashKey ?: uriKey) else cleared
+    }
+
+    fun isFavorite(favorites: Set<String>, uriString: String, sha256: String?): Boolean =
+        lastPlayedKeyForSha256(sha256)?.let { it in favorites } == true ||
+            lastPlayedKeyForUri(uriString)?.let { it in favorites } == true
 
     fun lastPlayedKeyForSha256(sha256: String?): String? =
         normalizeSha256(sha256).takeIf { it.isNotEmpty() }?.let { "sha256:$it" }

@@ -6,6 +6,7 @@ import com.dualdex.adaptive.ExternalMonitorRole
 import com.dualdex.adaptive.TouchControlsPreference
 import com.dualdex.adaptive.UserLayoutOverride
 import com.dualdex.companion.ui.CompanionVisualStyle
+import com.dualdex.emulator.ConsoleShader
 import com.dualdex.emulator.InputManager
 import com.dualdex.emulator.ShaderFilter
 import com.dualdex.retroachievements.RaHardcorePolicy
@@ -97,6 +98,46 @@ fun effectiveRewindHotkey(
     configuredHotkey: RewindHotkey,
     policy: RaHardcorePolicy
 ): RewindHotkey = if (!rewindEnabled || !policy.mayUseRewind) RewindHotkey.OFF else configuredHotkey
+
+/** Original Game Boy (DMG) colors. [coreOptionValue] is mGBA's own name for its `mgba_gb_colors` option. */
+enum class DmgPalette(val label: String, val coreOptionValue: String) {
+    GRAYSCALE("Grayscale", "Grayscale"),
+    DMG_GREEN("DMG Green", "DMG Green"),
+    POCKET("Game Boy Pocket", "GB Pocket"),
+    LIGHT("Game Boy Light", "GB Light")
+}
+
+/** One row of the shader picker: a plain [ShaderFilter], or a [ConsoleShader] drawn in its place. */
+data class ShaderPreset(val filter: ShaderFilter, val console: ConsoleShader?) {
+    val label: String
+        get() = when (console) {
+            ConsoleShader.GBA_COLOR_CORRECT -> "GBA LCD Color Correction"
+            ConsoleShader.GBC_LCD_GRID -> "GBC LCD Color Correction"
+            ConsoleShader.DMG_GREEN -> "DMG Green LCD"
+            null -> filter.displayName
+        }
+    val description: String get() = console?.description ?: filter.description
+
+    companion object {
+        /** Console presets are offered only when the running renderer can draw them. */
+        fun choices(consoleShaders: Boolean): List<ShaderPreset> =
+            ShaderFilter.entries.map { ShaderPreset(it, null) } +
+                if (consoleShaders) ConsoleShader.entries.map { ShaderPreset(ShaderFilter.NEAREST, it) } else emptyList()
+    }
+}
+
+/**
+ * Live effects only the hosting Activity can apply, because it owns the renderer, core and audio
+ * driver. Installed by the host and cleared when it is destroyed. Settings hides a control whose
+ * hook is null, so it never offers a switch that does nothing.
+ */
+object DisplayAudioHost {
+    var applyConsoleShader: ((ConsoleShader?) -> Unit)? = null
+    var applyIntegerScaling: ((Boolean) -> Unit)? = null
+    var applyDmgPalette: ((DmgPalette) -> Unit)? = null
+    var applyPitchSteadyAudio: ((Boolean) -> Unit)? = null
+}
+
 open class SettingsManager(private val prefs: SharedPreferences) {
 
     val lastSchemaMigrationOutcome: StorageSchemaMigration.Outcome
@@ -151,6 +192,36 @@ open class SettingsManager(private val prefs: SharedPreferences) {
         set(value) {
             editIfWritable { putString(KEY_SHADER_FILTER, value.name) }
         }
+
+    /** Console-style shader drawn instead of [shaderFilter]; null when a plain filter is in use. */
+    val consoleShader: ConsoleShader?
+        get() = ConsoleShader.entries.firstOrNull { it.name == prefs.getString(KEY_CONSOLE_SHADER, null) }
+
+    /** A console preset leaves [shaderFilter] stored as it was, for builds that know only that key. */
+    var shaderPreset: ShaderPreset
+        get() = consoleShader?.let { ShaderPreset(ShaderFilter.NEAREST, it) } ?: ShaderPreset(shaderFilter, null)
+        set(value) = editIfWritable {
+            if (value.console != null) {
+                putString(KEY_CONSOLE_SHADER, value.console.name)
+            } else {
+                remove(KEY_CONSOLE_SHADER)
+                putString(KEY_SHADER_FILTER, value.filter.name)
+            }
+        }
+
+    var dmgPalette: DmgPalette
+        get() = DmgPalette.entries.firstOrNull { it.name == prefs.getString(KEY_DMG_PALETTE, null) } ?: DmgPalette.GRAYSCALE
+        set(value) = editIfWritable { putString(KEY_DMG_PALETTE, value.name) }
+
+    /** Scale the picture only by whole numbers, leaving a border, so every pixel is the same size. */
+    var isIntegerScalingEnabled: Boolean
+        get() = prefs.getBoolean(KEY_INTEGER_SCALING, false)
+        set(value) = editIfWritable { putBoolean(KEY_INTEGER_SCALING, value) }
+
+    /** Keep the normal pitch during fast-forward (WSOLA) instead of the chipmunk effect. */
+    var isPitchSteadyFastForwardEnabled: Boolean
+        get() = prefs.getBoolean(KEY_PITCH_STEADY_AUDIO, true)
+        set(value) = editIfWritable { putBoolean(KEY_PITCH_STEADY_AUDIO, value) }
 
     /** Companion visual style (#133). Navigator by default; Quiet Handheld stays selectable for A/B. */
     var companionVisualStyle: CompanionVisualStyle
@@ -470,6 +541,10 @@ open class SettingsManager(private val prefs: SharedPreferences) {
         private const val KEY_ROM_SPEED_PREFIX = "key_rom_speed_"
         private const val KEY_TRIGGER_MODE = "key_trigger_shortcut_mode"
         private const val KEY_SHADER_FILTER = "key_shader_filter"
+        private const val KEY_CONSOLE_SHADER = "key_console_shader"
+        private const val KEY_DMG_PALETTE = "key_dmg_palette"
+        private const val KEY_INTEGER_SCALING = "key_integer_scaling"
+        private const val KEY_PITCH_STEADY_AUDIO = "key_pitch_steady_audio"
         private const val KEY_FAST_FORWARD = "key_fast_forward"
         private const val KEY_SMART_FAST_FORWARD = "key_smart_fast_forward"
         private const val KEY_REWIND_ENABLED = "key_rewind_enabled"

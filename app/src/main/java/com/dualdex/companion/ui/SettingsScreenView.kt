@@ -42,8 +42,11 @@ import kotlinx.coroutines.withContext
 import com.dualdex.settings.AboutSectionSummary
 import com.dualdex.settings.CompanionToggleShortcut
 import com.dualdex.settings.ControllerMappingSummary
+import com.dualdex.settings.DisplayAudioHost
+import com.dualdex.settings.DmgPalette
 import com.dualdex.settings.RewindHotkey
 import com.dualdex.settings.SettingsManager
+import com.dualdex.settings.ShaderPreset
 import com.dualdex.settings.TouchOverlayMode
 import com.dualdex.settings.TriggerShortcutMode
 
@@ -78,6 +81,13 @@ class SettingsScreenView(
     private lateinit var touchSegment: DualDexSegmentedControl
     private lateinit var touchDisclaimer: TextView
     private lateinit var coreAttributionTv: TextView
+    private lateinit var shaderPicker: TextView
+    private lateinit var shaderDescView: TextView
+    private lateinit var dmgPalettePicker: TextView
+    private lateinit var integerScalingRow: LinearLayout
+    private lateinit var integerScalingSegment: DualDexSegmentedControl
+    private lateinit var pitchSteadyRow: LinearLayout
+    private lateinit var pitchSteadySegment: DualDexSegmentedControl
     private var viewScope: CoroutineScope? = null
     private val speedValues = listOf(1, 2, 3, 4)
     private val triggerModes = TriggerShortcutMode.values().toList()
@@ -97,8 +107,40 @@ class SettingsScreenView(
         }
     }
 
+    /** Also hides the controls whose effect the host cannot apply, see [DisplayAudioHost]. */
+    private fun syncDisplayAndAudio() {
+        val preset = shownShaderPreset()
+        shaderPicker.text = "Shader Preset: ${preset.label} ▾"
+        shaderDescView.text = preset.description
+        dmgPalettePicker.text = "Game Boy Palette: ${settingsManager.dmgPalette.label} ▾"
+        dmgPalettePicker.visibility = visibleIf(DisplayAudioHost.applyDmgPalette != null)
+        integerScalingSegment.setSelectedIndex(if (settingsManager.isIntegerScalingEnabled) 1 else 0)
+        integerScalingRow.visibility = visibleIf(DisplayAudioHost.applyIntegerScaling != null)
+        pitchSteadySegment.setSelectedIndex(if (settingsManager.isPitchSteadyFastForwardEnabled) 1 else 0)
+        pitchSteadyRow.visibility = visibleIf(DisplayAudioHost.applyPitchSteadyAudio != null)
+    }
+
+    /** What is on screen: without a host that draws console presets, that is the plain filter. */
+    private fun shownShaderPreset() =
+        if (DisplayAudioHost.applyConsoleShader != null) settingsManager.shaderPreset
+        else ShaderPreset(settingsManager.shaderFilter, null)
+
+    private fun visibleIf(visible: Boolean) = if (visible) View.VISIBLE else View.GONE
+
+    private fun captioned(caption: String, control: View) = LinearLayout(context).apply {
+        orientation = VERTICAL
+        addView(TextView(context).apply {
+            text = caption
+            setTextColor(DualDexTheme.Color.textSecondary)
+            textSize = DualDexTheme.Type.meta
+            setPadding(0, context.dp(DualDexTheme.Spacing.compact), 0, context.dp(DualDexTheme.Spacing.tight))
+        })
+        addView(control, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+    }
+
     private fun syncControllerSettings() {
         syncAdaptiveSettings()
+        syncDisplayAndAudio()
         speedSegment.setSelectedIndex(speedValues.indexOf(settingsManager.fastForwardMultiplier).coerceAtLeast(0))
         val mode = settingsManager.triggerShortcutMode
         triggerSegment.setSelectedIndex(triggerModes.indexOf(mode))
@@ -483,47 +525,38 @@ class SettingsScreenView(
                 setPadding(0, context.dp(DualDexTheme.Spacing.tight), 0, context.dp(DualDexTheme.Spacing.standard))
             })
 
-            // Shader Filter
-            val filterLabel = TextView(context).apply {
-                text = "Shader Filter"
-                setTextColor(DualDexTheme.Color.textSecondary)
-                textSize = DualDexTheme.Type.meta
-                setPadding(0, context.dp(DualDexTheme.Spacing.compact), 0, context.dp(DualDexTheme.Spacing.tight))
-            }
-            addView(filterLabel)
-
-            val filters = ShaderFilter.values()
-            val filterNames = filters.map { filter ->
-                when (filter) {
-                    ShaderFilter.NEAREST -> "Nearest"
-                    ShaderFilter.SHARP_BILINEAR -> "Bilinear"
-                    ShaderFilter.LCD_GRID -> "LCD Grid"
-                    ShaderFilter.CRT_SCANLINE -> "Scanlines"
-                }
-            }
-            val curFilter = settingsManager.shaderFilter
-            val initialFilterIdx = filters.indexOf(curFilter).coerceAtLeast(0)
-
-            val shaderDescView = TextView(context).apply {
-                text = "${curFilter.displayName} · ${curFilter.description}"
+            // Shader preset
+            shaderDescView = TextView(context).apply {
                 setTextColor(DualDexTheme.Color.textSecondary)
                 textSize = DualDexTheme.Type.compact
                 setPadding(0, context.dp(DualDexTheme.Spacing.tight), 0, context.dp(DualDexTheme.Spacing.standard))
             }
-
-            val shaderSegment = DualDexComponents.segmentedControl(
-                context = context,
-                items = filterNames,
-                initialIndex = initialFilterIdx,
-                onItemSelected = { idx ->
-                    val chosen = filters[idx]
-                    settingsManager.shaderFilter = chosen
-                    onShaderChanged?.invoke(chosen)
-                    shaderDescView.text = "${chosen.displayName} · ${chosen.description}"
+            shaderPicker = DualDexComponents.secondaryButton(context, "") {
+                val choices = ShaderPreset.choices(consoleShaders = DisplayAudioHost.applyConsoleShader != null)
+                DualDexComponents.showChoicePicker(
+                    this@SettingsScreenView, "Shader Preset", choices, shownShaderPreset(), ShaderPreset::label
+                ) { chosen ->
+                    settingsManager.shaderPreset = chosen
+                    onShaderChanged?.invoke(chosen.filter)
+                    DisplayAudioHost.applyConsoleShader?.invoke(chosen.console)
+                    syncDisplayAndAudio()
                 }
-            )
-            addView(shaderSegment)
+            }
+            addView(shaderPicker, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
             addView(shaderDescView)
+
+            dmgPalettePicker = DualDexComponents.secondaryButton(context, "") {
+                DualDexComponents.showChoicePicker(
+                    this@SettingsScreenView, "Game Boy Palette", DmgPalette.entries, settingsManager.dmgPalette, DmgPalette::label
+                ) { chosen ->
+                    settingsManager.dmgPalette = chosen
+                    DisplayAudioHost.applyDmgPalette?.invoke(chosen)
+                    syncDisplayAndAudio()
+                }
+            }
+            addView(dmgPalettePicker, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = context.dp(DualDexTheme.Spacing.standard)
+            })
 
             // Aspect Ratio / Scaling
             val aspectLabel = TextView(context).apply {
@@ -546,6 +579,18 @@ class SettingsScreenView(
                 }
             )
             addView(aspectSegment)
+
+            integerScalingSegment = DualDexComponents.segmentedControl(
+                context = context,
+                items = listOf("Off", "On"),
+                initialIndex = if (settingsManager.isIntegerScalingEnabled) 1 else 0,
+                onItemSelected = { idx ->
+                    settingsManager.isIntegerScalingEnabled = idx == 1
+                    DisplayAudioHost.applyIntegerScaling?.invoke(idx == 1)
+                }
+            )
+            integerScalingRow = captioned("Integer Scaling (whole-number zoom with a border)", integerScalingSegment)
+            addView(integerScalingRow)
         }
         content.addView(displayCard, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = context.dp(DualDexTheme.Spacing.section)
@@ -583,6 +628,18 @@ class SettingsScreenView(
                 }
             )
             addView(speedSegment)
+
+            pitchSteadySegment = DualDexComponents.segmentedControl(
+                context = context,
+                items = listOf("Off", "On"),
+                initialIndex = if (settingsManager.isPitchSteadyFastForwardEnabled) 1 else 0,
+                onItemSelected = { idx ->
+                    settingsManager.isPitchSteadyFastForwardEnabled = idx == 1
+                    DisplayAudioHost.applyPitchSteadyAudio?.invoke(idx == 1)
+                }
+            )
+            pitchSteadyRow = captioned("Pitch-Steady Fast-Forward Audio (WSOLA)", pitchSteadySegment)
+            addView(pitchSteadyRow)
 
             addView(TextView(context).apply {
                 text = "Smart Fast-Forward (experimental: menus at 1x, battles stay fast)"

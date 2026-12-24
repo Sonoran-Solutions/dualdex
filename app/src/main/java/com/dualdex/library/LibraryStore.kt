@@ -17,7 +17,7 @@ import java.io.InputStream
 import java.io.SequenceInputStream
 import java.util.Locale
 
-/** Per-ROM library preferences (hidden, custom name, cover, SteamGridDB key, persisted URIs, last-played). Local only. */
+/** Per-ROM library preferences (hidden, favorite, custom name, cover, SteamGridDB key, persisted URIs, last-played). Local only. */
 class LibraryPrefs internal constructor(
     private val prefs: SharedPreferences,
     private val isReadOnly: () -> Boolean = { false }
@@ -37,6 +37,14 @@ class LibraryPrefs internal constructor(
     fun setHidden(uri: String, hide: Boolean) {
         val next = hidden().toMutableSet().apply { if (hide) add(uri) else remove(uri) }
         editIfWritable { putStringSet("hidden", next) }
+    }
+
+    /** Pinned ROMs, keyed like last-played times; see [RomLibraryIndex.withFavorite]. */
+    fun favorites(): Set<String> = prefs.getStringSet(KEY_FAVORITES, emptySet()).orEmpty()
+    fun isFavorite(uri: String, sha256: String?): Boolean = RomLibraryIndex.isFavorite(favorites(), uri, sha256)
+    fun setFavorite(uri: String, sha256: String?, favorite: Boolean) {
+        val next = RomLibraryIndex.withFavorite(favorites(), uri, sha256, favorite)
+        editIfWritable { putStringSet(KEY_FAVORITES, next) }
     }
 
     fun customName(uri: String): String? = prefs.getString("name:$uri", null)
@@ -107,6 +115,7 @@ class LibraryPrefs internal constructor(
     }
 
     companion object {
+        private const val KEY_FAVORITES = "favorites"
         private const val KEY_LAST_PLAYED_MAP = "last_played_at_ms_json"
         private const val KEY_PERSISTED_ROM_URIS = "persisted_rom_uris_json"
     }
@@ -138,7 +147,7 @@ internal class PatchRefreshTracker(initialHandledSavedKey: Any? = null) {
     ): Boolean = when (status) {
         is PatchFlow.Status.Patching -> onPatching()
         is PatchFlow.Status.Saved -> onSaved(status, currentFolderUri, triggerScan)
-        PatchFlow.Status.Idle, is PatchFlow.Status.Failed -> false
+        PatchFlow.Status.Idle, is PatchFlow.Status.ChooseBase, is PatchFlow.Status.Failed -> false
     }
 
     internal fun onPatching(): Boolean {

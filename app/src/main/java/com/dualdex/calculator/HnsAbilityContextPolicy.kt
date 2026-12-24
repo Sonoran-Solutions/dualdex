@@ -89,14 +89,23 @@ object HnsAbilityContextPolicy {
             decision.rule == "hit_escape_long_reach_contact"
 
     fun isExactStatusDoubleComatose(decision: HnsAbilityRequestDecision): Boolean =
-        decision.abilityId == 213 && decision.side == HnsAbilitySide.DEFENDER &&
+        decision.abilityId == 213 &&
+            (decision.side == HnsAbilitySide.DEFENDER || decision.rule == "sleep_condition_comatose") &&
             decision.relevance == HnsAbilityRequestRelevance.RELEVANT &&
-            decision.rule == "status_double_comatose_sleep"
+            decision.rule in setOf("status_double_comatose_sleep", "sleep_condition_comatose")
 
     fun isExactWeightScaledMetalAbility(decision: HnsAbilityRequestDecision): Boolean =
         decision.abilityId in setOf(134, 135) &&
             decision.relevance == HnsAbilityRequestRelevance.RELEVANT &&
             decision.rule == "weight_scaled_metal_ability_exact"
+
+    fun isExactOhkoSturdy(decision: HnsAbilityRequestDecision): Boolean =
+        decision.abilityId == 5 && decision.relevance == HnsAbilityRequestRelevance.RELEVANT &&
+            decision.rule == "sturdy_ohko_exact"
+
+    /** Turn order reaches damage only through an attacker's Analytic, which excludes Future Sight. */
+    private fun analyticReadsTurnOrder(c: Context): Boolean =
+        c.attackerAbilityId == 148 && !HnsPostBetaMoveAuthority.isFutureSightMove(c.moveId)
 
     fun hasModelledConditionalDamageContext(abilityId: Int?): Boolean =
         abilityId != null && abilityId in MODELLED_CONDITIONAL_DAMAGE_ABILITY_IDS
@@ -165,6 +174,8 @@ object HnsAbilityContextPolicy {
             148 -> when {
                 !attackerRole -> proof("analytic_defender_role_irrelevant", "src/battle_util.c:6691",
                     "Analytic is read only from the attacker ability slot.")
+                HnsPostBetaMoveAuthority.isFutureSightMove(c.moveId) -> proof("analytic_future_sight_excluded", "src/battle_util.c:6691",
+                    "Analytic's modifier excludes EFFECT_FUTURE_SIGHT, so turn order cannot change this strike.")
                 live.attackerAnalyticTurnOrder == HnsAnalyticTurnOrder.UNKNOWN -> null
                 live.attackerAnalyticTurnOrder == HnsAnalyticTurnOrder.LAST_TO_MOVE -> relevant("analytic_phase_proven_last", "src/battle_util.c:1183; src/battle_util.c:6691",
                     "The native reader published LAST_TO_MOVE only after its current-action phase and turn-order consistency checks.")
@@ -395,6 +406,10 @@ object HnsAbilityContextPolicy {
                 c.selectedStrikeModelled == true -> proof("fixed_two_skill_link_count_unchanged",
                     "src/battle_move_resolution.c:1915-1944",
                     "Skill Link is checked only in the random multiHit branch; these frozen strikeCount=2 records take the separate fixed-count branch.")
+            abilityId == 92 && HnsRepeatedStrikeCountAuthority.isEscalatingMove(c.moveId) &&
+                c.selectedStrikeModelled == true && abilityObserved(c) -> proof("escalating_skill_link_accuracy_only",
+                    "src/battle_script_commands.c:1094-1110",
+                    "Skill Link only skips the accuracy check of strikes two and three; HnsRepeatedStrikeCountAuthority owns that, and no strike's damage changes.")
             abilityId == 92 && HnsRepeatedStrikeCountAuthority.isVariableCountMove(c.moveId ?: -1) &&
                 c.selectedStrikeModelled == true && abilityObserved(c) -> proof("variable_multi_hit_skill_link_count_only",
                     "src/battle_move_resolution.c:1915-1944",
@@ -445,6 +460,16 @@ object HnsAbilityContextPolicy {
                     "Effective Comatose contributes sleep bits only to this family's pre-hit base-power predicate.")
                 else proof("status_double_attacker_comatose", "src/battle_util.c:6398-6403",
                     "This selected-hit predicate reads defender ability; attacker Comatose cannot alter it.")
+            // Dream Eater reads the defender's Comatose, Snore the attacker's; the other side's copy
+            // is not read by either execution check or by the damage formula.
+            abilityId == 213 && (c.moveId == HnsPostBetaMoveAuthority.MOVE_DREAM_EATER ||
+                c.moveId == HnsPostBetaMoveAuthority.MOVE_SNORE) &&
+                c.selectedStrikeModelled == true && c.observedBattlersCount == 2 && abilityObserved(c) ->
+                if ((side == HnsAbilitySide.DEFENDER) == (c.moveId == HnsPostBetaMoveAuthority.MOVE_DREAM_EATER))
+                    relevant("sleep_condition_comatose", "src/battle_move_resolution.c:1209",
+                        "Effective Comatose satisfies this move's sleep requirement; no damage operand changes.")
+                else proof("sleep_condition_comatose_other_side", "src/battle_move_resolution.c:1209",
+                    "The sleep requirement reads the other battler, so this Comatose cannot alter the hit.")
             doublesExact && abilityId in setOf(57, 58) ->
                 relevant("doubles_plus_minus_exact", "src/battle_util.c:7026-7044",
                     "The live partner effective identity authorizes the exact category-specific Plus/Minus Attack accumulator slot.")
@@ -464,7 +489,9 @@ object HnsAbilityContextPolicy {
             5 -> when {
                 c.selectedStrikeModelled != true || !abilityObserved(c) -> null
                 c.side == HnsAbilitySide.ATTACKER -> proof("group_e_sturdy_attacker",
-                    "src/battle_util.c:8186", "The survival check reads only the defender ability; OHKO moves remain independently refused.")
+                    "src/battle_util.c:8186", "The survival check and the one-hit-KO check both read only the defender ability.")
+                HnsPostBetaMoveAuthority.isOhkoMove(c.moveId) -> relevant("sturdy_ohko_exact", "src/battle_util.c:10597",
+                    "An effective defender Sturdy makes a one-hit KO move fail at any HP and regardless of the Sturdy option; the engine applies that exact zero.")
                 c.defenderHp == null || c.defenderMaxHp == null || c.defenderMaxHp <= 0 ||
                     c.defenderHp !in 1..c.defenderMaxHp -> unknownProof(
                         "group_e_sturdy_hp_unobserved", "src/battle_util.c:8186",
@@ -658,7 +685,7 @@ object HnsAbilityContextPolicy {
                     "This ability changes only speed in a request whose selected move is independently outside the ordinary damage surface; that move remains refused, so its unresolved turn-order mechanics are not a second ability blocker."
                 )
                 c.attackerAbilityId == null -> null
-                c.side == HnsAbilitySide.DEFENDER && c.attackerAbilityId == 148 ->
+                c.side == HnsAbilitySide.DEFENDER && analyticReadsTurnOrder(c) ->
                     when (c.liveBattleState?.attackerAnalyticTurnOrder) {
                         null, HnsAnalyticTurnOrder.UNKNOWN -> null
                         else -> proof(
@@ -671,9 +698,9 @@ object HnsAbilityContextPolicy {
                     "This effect changes speed, and the attacker has no Analytic dependency."
                 )
             }
-            84, 95, 146, 202, 259 -> when {
+            84, 95, 146, 202, 207, 259 -> when {
                 c.selectedStrikeModelled != true || c.attackerAbilityId == null -> null
-                c.side == HnsAbilitySide.DEFENDER && c.attackerAbilityId == 148 -> relevant(
+                c.side == HnsAbilitySide.DEFENDER && analyticReadsTurnOrder(c) -> relevant(
                     "speed_ability_attacker_analytic", "src/battle_util.c:6691",
                     "Changing turn order can change the attacker's Analytic damage modifier."
                 )
@@ -1465,6 +1492,11 @@ object HnsAbilityContextPolicy {
                         "defender_armor_fixed_noncritical_hit", "src/battle_util.c:8056",
                         "Critical-hit prevention cannot change an explicitly noncritical hit's rolls."
                     )
+                    c.attackerAbilityId in HnsGroupCPolicy.moldBreakerAbilityIds &&
+                        c.defenderAbilityShieldActiveIgnoringAbility == false -> proof(
+                        "defender_armor_suppressed_by_mold_breaker", "src/battle_util.c:4976, src/battle_util.c:8056",
+                        "The attacker's Mold Breaker family ability suppresses this breakable armor, and no active Ability Shield protects it."
+                    )
                     else -> relevant(
                         "defender_armor_critical_hit_conflict", "src/battle_util.c:8056",
                         "A critical request conflicts with the defender's critical-hit prevention."
@@ -1685,10 +1717,13 @@ object HnsAbilityContextPolicy {
             moveBasePower = when {
                 moveId in com.dualdex.pokemon.hns.Hns205MoveEffects.fixedSingleHitRolloutMoveIds ->
                     HnsRolloutAuthority.forRequest(request).basePower
+                moveId != null && HnsItemDependentMoveAuthority.isCandidate(moveId) ->
+                    HnsItemDependentMoveAuthority.basePower(request, moveId, authority.effectiveType)
                 moveId != null && (HnsPostBetaMoveAuthority.isHpScaledMove(moveId) ||
                     HnsPostBetaMoveAuthority.isWeightScaledMove(moveId) ||
                     HnsPostBetaMoveAuthority.isTargetHpScaledMove(moveId) ||
-                    HnsPostBetaMoveAuthority.isStoredPowerMove(moveId)) ->
+                    HnsPostBetaMoveAuthority.isStoredPowerMove(moveId) ||
+                    HnsPostBetaMoveAuthority.isLivePowerMove(moveId)) ->
                     HnsPostBetaMoveAuthority.dynamicBasePower(request, moveId)
                 else -> pinnedMove?.power
             },
@@ -2044,6 +2079,7 @@ object HnsAbilityContextPolicy {
         146 -> "src/battle_main.c:4950"
         202 -> "src/battle_main.c:4952"
         95 -> "src/battle_main.c:4957"
+        207 -> "src/battle_main.c:4959"
         84 -> "src/battle_main.c:4967"
         else -> "src/battle_main.c:5470"
     }
@@ -2137,7 +2173,7 @@ object HnsAbilityContextPolicy {
                 disposition?.tier == com.dualdex.pokemon.hns.HnsGroupETier.HARD_REFUSAL &&
                 !(id in setOf(57, 58) && rule == "doubles_plus_minus_exact") &&
                 !(id == 203 && rule in setOf("rollout_long_reach_contact", "hit_escape_long_reach_contact")) &&
-                !(id == 213 && rule == "status_double_comatose_sleep") &&
+                !(id == 213 && rule in setOf("status_double_comatose_sleep", "sleep_condition_comatose")) &&
                 !(id in setOf(134, 135) && rule == "weight_scaled_metal_ability_exact"))
         return HnsAbilityRequestDecision(id, name, side, category,
             if (refused) HnsAbilityRequestRelevance.UNKNOWN else relevance,

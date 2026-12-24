@@ -40,6 +40,8 @@ import com.dualdex.pokemon.DeclaredAbility
  * | HP / status | defender at full HP, attacker at full HP, `status1 = 0` | neutral, and it makes a pinch ability provably inactive rather than accidentally active |
  * | gimmick | observed `GIMMICK_NONE` | no Tera/Dynamax/Z |
  * | state-backed Group D / item state | personality `255`; timers, raw first-turn value, stored Supreme counter and Paradox selector `0`; volatile flags false; Embargo false, Metronome counter `0`, transformed species `SPECIES_NONE`; selected Dynamax observed false | explicit neutral policy fixture, never a production default |
+ * | contact reaction (`gChosenMoveByBattler`, `gProtectStructs[].protected`) | observed `MOVE_NONE` and `PROTECT_NONE` | the real words while the player is choosing a move, never an assumed harmless selection |
+ * | defender party record | the trainer/reference fixture's own pinned four moves, bound by slot and personality like production | decides whether that uncommitted selection could still be Beak Blast |
  * | Analytic action phase | unobserved | the census measures menu requests and never fabricates a current executing action |
  * | item | the trainer/player fixture's own pinned item ID | truthful, not omitted |
  * | ability | the trainer/player fixture's own pinned effective ability ID | truthful, not omitted |
@@ -231,7 +233,7 @@ object HnsCalcCensusBaseline {
                 volatileChargeTimer = 0,
                 volatileTarShot = false,
                 personalityObserved = true,
-                personality = 255,
+                personality = NEUTRAL_PERSONALITY,
                 // Explicit neutral first-use witness: execution-rollout-chain after Celebrate.
                 // Production never supplies these values for unread operands.
                 rolloutTimer = 0,
@@ -270,12 +272,25 @@ object HnsCalcCensusBaseline {
                 volatileTransformedMonSpecies = 0,
                 gimmickObserved = true,
                 activeGimmick = 0,
+                // The first menu of a battle: nothing stockpiled, repeated, failed, fainted or hit yet.
+                // Friendship, moves and PP belong to the individual Pokemon, so the caller supplies them.
+                stockpileCounter = 0,
+                furyCutterCounter = 0,
+                timesGotHit = 0,
+                stompingTantrumTimer = 0,
+                retaliateTimer = 0,
+                echoedVoiceCounter = 0,
+                battlerWithSureHit = 0,
+                usedMicleBerry = false,
                 fieldStatusesReadable = true,
                 fieldStatuses = 0,
                 weatherReadable = true,
                 battleWeather = 0,
                 sideStatusesReadable = true,
                 sideStatuses = 0,
+                contactReactionStateObserved = true,
+                chosenMove = 0,
+                protectedMethod = 0,
                 switchInPhaseObserved = true,
                 switchInEventsSettled = true
             ),
@@ -286,6 +301,27 @@ object HnsCalcCensusBaseline {
             check(speciesName.isNotEmpty()) { "a census participant must name a species" }
         }
     }
+
+    /**
+     * A battler's party record, built through the production factory from a parsed party entry.
+     * Only its slot, personality, moves and (for an attacker) IVs are consumed; the unused stat words
+     * are zero. [ivs] is HP, Atk, Def, Sp. Atk, Sp. Def, Speed.
+     */
+    fun partyRecord(speciesId: Int, level: Int, partySlot: Int, moveIds: List<Int>, ivs: List<Int> = List(6) { 0 }) =
+        com.dualdex.calculator.CalcIvRecord.from(
+            com.dualdex.pokemon.ParsedPokemon(
+                isValid = true, isEmpty = false, pid = NEUTRAL_PERSONALITY.toLong(), tid = 0, sid = 0,
+                nickname = "", otName = "", species = speciesId, heldItem = 0, level = level,
+                nature = 0, natureName = "", isShiny = false, abilitySlot = 0, isEgg = false,
+                friendship = 0, experience = 0,
+                hpIv = ivs[0], attackIv = ivs[1], defenseIv = ivs[2], speedIv = ivs[5], spAttackIv = ivs[3], spDefenseIv = ivs[4],
+                hpEv = 0, attackEv = 0, defenseEv = 0, speedEv = 0, spAttackEv = 0, spDefenseEv = 0,
+                moves = moveIds.toIntArray(), pp = IntArray(4),
+                currentHp = NEUTRAL_MAX_HP, maxHp = NEUTRAL_MAX_HP,
+                attack = 1, defense = 1, speed = 1, spAttack = 1, spDefense = 1, statusCondition = 0
+            ),
+            partySlot
+        )
 
     /** Clear-weather, no-screen field input. The boundary rebinds these from the observation. */
     fun field(gameType: String) = com.dualdex.calculator.CalcFieldInput(gameType = gameType)
@@ -307,6 +343,9 @@ object HnsCalcCensusBaseline {
      * only through that predicate and through `curHP`-based presentation.
      */
     const val NEUTRAL_MAX_HP: Int = 100
+
+    /** `gBattleMons[].personality`, shared by the observation and the party record it is matched to. */
+    private const val NEUTRAL_PERSONALITY: Int = 255
 
     private fun observed(raw: Int) = HnsChallengeField(observed = true, raw = raw, outOfDomain = false)
 

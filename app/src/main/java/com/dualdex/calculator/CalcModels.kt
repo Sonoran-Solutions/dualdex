@@ -336,6 +336,12 @@ data class CalcHnsLiveBattleState(
     /** Conservative Beak Blast/protection authority; null for legacy/unread packets. */
     val defenderChosenMove: Int? = null,
     val defenderProtectedMethod: Int? = null,
+    /**
+     * The four party-record moves of the observed defender, bound by slot and personality; null when
+     * that identity cannot be shown. The battle moves themselves (`gBattleMons[].moves`) are unread,
+     * so [HnsRepeatedStrikeAuthority] accepts these only where no engine path can have rewritten them.
+     */
+    val defenderRecordMoves: List<Int>? = null,
     val attackerRolloutState: HnsRolloutAuthority.Operands? = null,
     val attackerSlowStartTimer: Int? = null,
     val attackerFlashFireBoosted: Boolean? = null,
@@ -370,6 +376,30 @@ data class CalcHnsLiveBattleState(
     val defenderSelectedGimmick: Int? = null,
     /** `gBattleStruct->partyState[side][slot].ateBerry` for the attacker's authoritative slot; null when unread. */
     val attackerAteBerry: Boolean? = null,
+    /** `gBattleMons[attacker].friendship`; null when unread. Return and Frustration read nothing else. */
+    val attackerFriendship: Int? = null,
+    /**
+     * The attacker's IVs, from the parsed party record whose slot and personality match the observed
+     * battler. The runtime tuple carries no IVs, so an assembled request can never supply these.
+     */
+    val attackerIvs: StatBlock? = null,
+    /** The selected move's own `gBattleMons[attacker].pp` slot before this use; null when unread. */
+    val attackerSelectedMovePp: Int? = null,
+    /** `volatiles.stockpileCounter` (0..3) and `volatiles.furyCutterCounter` (0..5); null when unread. */
+    val attackerStockpileCounter: Int? = null,
+    val attackerFuryCutterCounter: Int? = null,
+    /** `partyState[side][slot].timesGotHit` for the attacker's authoritative slot; null when unread. */
+    val attackerTimesGotHit: Int? = null,
+    /** `battlerState[attacker].stompingTantrumTimer`: 1 means its previous move failed last turn. */
+    val attackerStompingTantrumTimer: Int? = null,
+    /** `gSideTimers[attacker side].retaliateTimer`: 1 means an ally fainted last turn. */
+    val attackerRetaliateTimer: Int? = null,
+    /** Battle-global `gBattleStruct->echoedVoiceCounter` (0..4); null unless both battlers' reads agree. */
+    val echoedVoiceCounter: Int? = null,
+    /** The attacker's `volatiles.battlerWithSureHit` names this defender (Lock-On, Mind Reader); null when unread. */
+    val attackerSureHitOnDefender: Boolean? = null,
+    /** `battlerState[attacker].usedMicleBerry`: its next move is more accurate; null when unread. */
+    val attackerUsedMicleBerry: Boolean? = null,
     val attackerAnalyticTurnOrder: HnsAnalyticTurnOrder = HnsAnalyticTurnOrder.UNKNOWN,
     // --- Gap C4e correction: live field conditions -------------------------------------------
     /**
@@ -518,6 +548,7 @@ data class DamageCalculationResponse(
     val repeatedStrike: RepeatedStrikeResult? = null,
     val minDamage: Int = 0,
     val maxDamage: Int = 0,
+    /** Every damage roll the engine listed; only its two endpoints when it gave no flat roll list. */
     val range: List<Int> = emptyList(),
     val desc: String = "",
     val moveName: String = "",
@@ -526,6 +557,7 @@ data class DamageCalculationResponse(
     val movePower: Int = 0,
     val attackerName: String = "",
     val defenderName: String = "",
+    /** 0 when the engine reported none, because the maximum it needed was not observed. */
     val defenderMaxHP: Int = 0,
     val koChanceText: String = "",
     val effectiveness: Double? = null,
@@ -549,10 +581,14 @@ data class RepeatedStrikeResult(
     val firstStrikeRolls: List<Int>,
     val totals: List<RepeatedStrikeTotal>,
     val assumptions: List<String>,
-    val totalUnavailableReasons: List<CalcLimitation> = emptyList()
+    val totalUnavailableReasons: List<CalcLimitation> = emptyList(),
+    /** Rolls of strikes 2, 3, ... when each has its own power (Triple Kick, Triple Axel); otherwise empty. */
+    val laterStrikeRolls: List<List<Int>> = emptyList()
 ) {
     val presentation: String get() {
-        val first = "First strike: ${firstStrikeRolls.first()}–${firstStrikeRolls.last()} HP"
+        val first = "First strike: ${firstStrikeRolls.first()}–${firstStrikeRolls.last()} HP" +
+            laterStrikeRolls.mapIndexed { index, rolls -> "\nStrike ${index + 2}: ${rolls.first()}–${rolls.last()} HP" }
+                .joinToString("")
         if (nominalCounts == listOf(2) && totals.size == 1) {
             val total = totals.single()
             val hits = if (total.minExecutedHits == total.maxExecutedHits) "${total.maxExecutedHits} executed hits"

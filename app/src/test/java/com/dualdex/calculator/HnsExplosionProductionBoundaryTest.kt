@@ -168,7 +168,7 @@ class HnsExplosionProductionBoundaryTest {
             refused(build(request(move).copy(field=CalcFieldInput(gameType="Doubles")),
                 a.copy(state=a.state.copy(battlersCount=4,doubles=packet)),d.copy(state=d.state.copy(battlersCount=4,doubles=packet))))
         }
-        for (move in listOf("Misty Explosion","Final Gambit","Memento","Steel Beam","Mind Blown","Chloroblast")) refused(build(request(move)))
+        for (move in listOf("Misty Explosion","Final Gambit","Memento","Steel Beam","Mind Blown")) refused(build(request(move)))
         for (id in listOf(1,36,71,89)) assertTrue(HnsMoveMechanicsRegistry.classify(id).category.isSupportedFixedSingleHit)
     }
 }

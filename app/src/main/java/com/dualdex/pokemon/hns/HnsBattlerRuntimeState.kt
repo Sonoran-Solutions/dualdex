@@ -424,6 +424,33 @@ data class HnsBattlerRuntimeState(
      * authoritative party slot. `null` is unread or invalid (never false); `true`/`false` are observed.
      */
     val ateBerry: Boolean? = null,
+    /**
+     * `gBattleMons[battler].friendship`, `.moves` and `.pp` (four slots), or null when unread. The
+     * party record is not a substitute: a mid-battle friendship gain is written to the party mon
+     * only, and Transform rewrites only the battle copy. `moves` and `pp` are read together.
+     */
+    val friendship: Int? = null,
+    val moves: List<Int>? = null,
+    val pp: List<Int>? = null,
+    /**
+     * Live move-power counters, each null when unread or outside the domain the pinned engine can
+     * produce (never zero): `volatiles.stockpileCounter` (0..3), `volatiles.furyCutterCounter`
+     * (0..5), `PartyState.timesGotHit` of the authoritative party slot (0..31),
+     * `BattlerState.stompingTantrumTimer` (0..2), this battler's own
+     * `gSideTimers[side].retaliateTimer` (0..2) and `BattleStruct.echoedVoiceCounter` (0..4).
+     */
+    val stockpileCounter: Int? = null,
+    val furyCutterCounter: Int? = null,
+    val timesGotHit: Int? = null,
+    val stompingTantrumTimer: Int? = null,
+    val retaliateTimer: Int? = null,
+    val echoedVoiceCounter: Int? = null,
+    /**
+     * Accuracy operands, each null when unread: `volatiles.battlerWithSureHit` (0, or the battler index
+     * + 1 this battler's next move cannot miss after Lock-On or Mind Reader) and `BattlerState.usedMicleBerry`.
+     */
+    val battlerWithSureHit: Int? = null,
+    val usedMicleBerry: Boolean? = null,
     /** Exact current-action phase result for Analytic: 0 unknown, 1 last, 2 not last. */
     val analyticTurnOrderObserved: Boolean = false,
     val volatileNeutralizingGas: Boolean = false,
@@ -557,6 +584,12 @@ data class HnsBattlerRuntimeState(
         private const val ITEM_VOLATILES_TUPLE_LEN = 103
         private const val ATE_BERRY_TUPLE_LEN = 180
         private const val AUTOTOMIZE_TUPLE_LEN = 182
+        private const val MOVE_POWER_TUPLE_LEN = 204
+        private const val ACCURACY_TUPLE_LEN = 208
+
+        /** One observed-flag/value pair of an appended payload, or null when not proven. */
+        private fun observedWord(raw: IntArray, flag: Int, index: Int, domain: IntRange, tupleLen: Int = MOVE_POWER_TUPLE_LEN): Int? =
+            if (raw.size >= tupleLen && raw[flag] == 1 && raw[index] in domain) raw[index] else null
 
         fun fromNativeArray(raw: IntArray?): HnsBattlerRuntimeState {
             if (raw == null || raw.size < 16) return HnsBattlerRuntimeState()
@@ -572,6 +605,9 @@ data class HnsBattlerRuntimeState(
                         raw[10 + slot] > HnsBattlerRuntimeStateIds.TYPE_ID_MAX
                 )
             }
+            val moveSlots = raw.takeIf { it.size >= MOVE_POWER_TUPLE_LEN && it[184] == 1 }
+                ?.let { it.slice(185..188) to it.slice(189..192) }
+                ?.takeIf { (moves, pp) -> moves.all { it in 0 until HnsGroupDLayout.MOVES_COUNT } && pp.all { it in 0..255 } }
             val abilityObserved = raw[4] != 0
             val abilityId = raw[6].takeIf { abilityObserved }
             val abilityOutOfDomain = raw[5] != 0 ||
@@ -753,6 +789,17 @@ data class HnsBattlerRuntimeState(
                 selectedGimmickObserved = selectedGimmickObserved,
                 selectedGimmick = if (selectedGimmickObserved) raw[92] else 0,
                 ateBerry = if (raw.size >= ATE_BERRY_TUPLE_LEN && raw[178] == 1 && raw[179] in 0..1) raw[179] == 1 else null,
+                friendship = observedWord(raw, 182, 183, 0..255),
+                moves = moveSlots?.first,
+                pp = moveSlots?.second,
+                stockpileCounter = observedWord(raw, 193, 194, 0..3).takeIf { volatilesObserved },
+                furyCutterCounter = observedWord(raw, 193, 195, 0..5).takeIf { volatilesObserved },
+                timesGotHit = observedWord(raw, 196, 197, 0..HnsGroupDLayout.TIMES_GOT_HIT_MAX),
+                stompingTantrumTimer = observedWord(raw, 198, 199, 0..2),
+                retaliateTimer = observedWord(raw, 200, 201, 0..2),
+                echoedVoiceCounter = observedWord(raw, 202, 203, 0..4),
+                battlerWithSureHit = observedWord(raw, 204, 205, 0..4, ACCURACY_TUPLE_LEN).takeIf { volatilesObserved },
+                usedMicleBerry = observedWord(raw, 206, 207, 0..1, ACCURACY_TUPLE_LEN)?.let { it == 1 },
                 analyticTurnOrderObserved = analyticTurnOrderObserved,
                 volatileNeutralizingGas = groupDVolatilesObserved && raw[95] == 1,
                 healBlockObserved = raw.size >= 165 && raw[162] == 1 && raw[163] == 1 &&

@@ -1185,8 +1185,15 @@ Java_com_dualdex_emulator_LibretroHost_nativeReadChallengeSettings(JNIEnv* env, 
  * See read_doubles_operands and HnsDoublesRuntimeState.decode. */
 /* [178] ateBerry observed (Belch party-state authority), [179] PartyState.ateBerry for the
  * authoritative party slot. [180] autotomizeCount observed, [181] Volatiles.autotomizeCount (0..255).
- * Appended; legacy indexes [0..179] are unchanged. */
-#define BATTLER_RUNTIME_STATE_TUPLE_LEN 182
+ * Appended; legacy indexes [0..179] are unchanged.
+ * [182..203] live move-power operands, each group behind its own observed bit:
+ * [182] friendship observed, [183] friendship; [184] moves/pp observed, [185..188] moves,
+ * [189..192] pp; [193] volatile counters observed, [194] stockpileCounter, [195] furyCutterCounter;
+ * [196] timesGotHit observed, [197] value; [198] stompingTantrumTimer observed, [199] value;
+ * [200] own-side retaliateTimer observed, [201] value; [202] echoedVoiceCounter observed, [203] value.
+ * [204..207] accuracy operands: [204] battlerWithSureHit observed, [205] target battler index + 1 or 0;
+ * [206] usedMicleBerry observed, [207] value. */
+#define BATTLER_RUNTIME_STATE_TUPLE_LEN 208
 
 /**
  * Live battler ability + effective types + current held item for one authoritative
@@ -1425,6 +1432,28 @@ Java_com_dualdex_emulator_LibretroHost_nativeReadBattlerRuntimeState(JNIEnv* env
     values[179] = state.ate_berry ? 1 : 0;
     values[180] = state.autotomize_count_observed ? 1 : 0;
     values[181] = (jint)state.volatile_autotomize_count;
+    values[182] = state.friendship_observed ? 1 : 0;
+    values[183] = (jint)state.friendship;
+    values[184] = state.moves_observed ? 1 : 0;
+    for (int m = 0; m < 4; m++) {
+        values[185 + m] = (jint)state.moves[m];
+        values[189 + m] = (jint)state.pp[m];
+    }
+    values[193] = state.move_counters_observed ? 1 : 0;
+    values[194] = (jint)state.volatile_stockpile_counter;
+    values[195] = (jint)state.volatile_fury_cutter_counter;
+    values[196] = state.times_got_hit_observed ? 1 : 0;
+    values[197] = (jint)state.times_got_hit;
+    values[198] = state.stomping_tantrum_timer_observed ? 1 : 0;
+    values[199] = (jint)state.stomping_tantrum_timer;
+    values[200] = state.retaliate_timer_observed ? 1 : 0;
+    values[201] = (jint)state.retaliate_timer;
+    values[202] = state.echoed_voice_counter_observed ? 1 : 0;
+    values[203] = (jint)state.echoed_voice_counter;
+    values[204] = state.sure_hit_target_observed ? 1 : 0;
+    values[205] = (jint)state.volatile_battler_with_sure_hit;
+    values[206] = state.used_micle_berry_observed ? 1 : 0;
+    values[207] = state.used_micle_berry ? 1 : 0;
     jintArray result = (*env)->NewIntArray(env, BATTLER_RUNTIME_STATE_TUPLE_LEN);
     if (!result) return NULL;
     (*env)->SetIntArrayRegion(env, result, 0, BATTLER_RUNTIME_STATE_TUPLE_LEN, values);

@@ -167,7 +167,7 @@ class HnsVariableMultiHitProductionBoundaryTest {
     @Test fun `fixed two and distinct repeated families remain outside variable count path`() {
         val fixed = ready("Double Kick", observation(true, "Skill Link", "Loaded Dice")).request
         assertEquals(listOf(2), HnsRepeatedStrikeCountAuthority.forRequest(fixed).nominalCounts)
-        for (move in listOf("Twineedle", "Triple Kick", "Triple Axel", "Population Bomb", "Beat Up"))
+        for (move in listOf("Twineedle", "Population Bomb", "Beat Up"))
             assertTrue(move, build(move) is CalcRequestOutcome.Refused)
         val scaleShot = ready("Scale Shot").request
         assertEquals(listOf(2, 3, 4, 5), HnsRepeatedStrikeCountAuthority.forRequest(scaleShot).nominalCounts)

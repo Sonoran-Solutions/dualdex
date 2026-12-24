@@ -4,6 +4,7 @@ import com.dualdex.calculator.CalcCapabilityVerdict
 import com.dualdex.calculator.CalcLimitation
 import com.dualdex.calculator.CalcRuleset
 import com.dualdex.calculator.CalcSupport
+import com.dualdex.calculator.DamageCalculationRequest
 import com.dualdex.calculator.HnsAbilityRequestDecision
 import com.dualdex.calculator.HnsFieldRequestDecision
 import com.dualdex.calculator.HnsItemRequestDecision
@@ -76,7 +77,9 @@ data class HnsCensusOutcome(
     val abilityDecisions: List<HnsAbilityRequestDecision>,
     val itemDecisions: List<HnsItemRequestDecision>,
     val fieldDecisions: List<HnsFieldRequestDecision>,
-    val ignoredMechanics: List<HnsCensusBlocker> = emptyList()
+    val ignoredMechanics: List<HnsCensusBlocker> = emptyList(),
+    /** The exact request production would hand to the engine; null when refused. */
+    val authorizedRequest: DamageCalculationRequest? = null
 ) {
     val displayable: Boolean get() = tier != HnsCensusResultTier.REFUSED
 }
@@ -108,7 +111,8 @@ object HnsCensusDisplayClassifier {
             abilityDecisions = verdict.hnsAbilityDecisions,
             itemDecisions = verdict.hnsItemDecisions,
             fieldDecisions = verdict.hnsFieldDecisions,
-            ignoredMechanics = ignoredMechanics
+            ignoredMechanics = ignoredMechanics,
+            authorizedRequest = verdict.request.takeIf { displayable }
         )
     }
 

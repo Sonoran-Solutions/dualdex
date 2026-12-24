@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Slice 10 starting-head population and exact request-local transitions."""
 import argparse,gzip,json,subprocess,collections
-from report_move_coverage import ROOT,CENSUS,report
+from report_move_coverage import ROOT,CENSUS,load_inventory,report
 START='f6c300e508a33e3d58c8c0d4c423febec1cbe429'
 p=argparse.ArgumentParser(description=__doc__);p.add_argument('--check',action='store_true');a=p.parse_args()
 before=json.loads(gzip.decompress(subprocess.check_output(['git','show',f'{START}:{CENSUS}'],cwd=ROOT)))
 after=json.loads(gzip.decompress((ROOT/CENSUS).read_bytes()))
-inventory=json.loads((ROOT/'tools/hns-calc-census/trainer_inventory.json').read_text())
+inventory=load_inventory()
 assert inventory==json.loads(subprocess.check_output(['git','show',f'{START}:tools/hns-calc-census/trainer_inventory.json'],cwd=ROOT))
 metadata=json.loads((ROOT/'tools/hns-move-mechanics/hns_move_damage_metadata.json').read_text())
 out=report(before,after,inventory,metadata,'EFFECT_ROLLOUT',START)

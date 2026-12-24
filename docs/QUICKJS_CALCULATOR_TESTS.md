@@ -279,6 +279,33 @@ ROM-observed and upstream-test fixtures to oracle scenarios and `check` requires
 each one exactly; those fixtures stay in place as independent controls on the oracle itself. An
 oracle/fixture disagreement is investigated, never resolved by editing whichever side is inconvenient.
 
+### Post-beta Wave 5 fixtures
+
+| Check | Expected values come from |
+|---|---|
+| `w5_*` in `native/tests/test_js_calc.c` | the target's HP, or an exact zero, hand-derived from `DoesOHKOMoveMissTarget`; forged, unread and out-of-domain requests (including absent, null and zero levels) must refuse |
+| `fixed_damage_evidence.py check` | `DoFixedDamageMoveCalc` and `DoesOHKOMoveMissTarget`, lifted verbatim from the pinned source, compiled on the host and executed (Psywave at levels 1..100 with all 101 rolls; one-hit KO by level, HP and Sturdy, also into an Iron Ball Flying target) |
+| `HnsCalcCensusTest`, "every displayable census request calculates in the shipped bundle" | no numbers: it asserts that the engine accepts everything the policy displays. Requests are streamed as NDJSON through one Node process, so neither side holds the whole census |
+
+`check` needs no upstream checkout. `./ci.sh source-check` re-executes the pinned C and compares it with
+the committed JSON. To regenerate:
+
+```bash
+python3 tools/hns-damage-oracle/fixed_damage_evidence.py generate --upstream-dir <pinned checkout>
+```
+
+The accuracy roll is stubbed to succeed, so a recorded KO miss is one no roll could change. The lifted
+functions do not cover type effectiveness; those four cases assert the expected zero directly.
+
+### Post-beta Wave 6 fixtures
+
+| Check | Expected values come from |
+|---|---|
+| `w6_*` in `native/tests/test_js_calc.c` | hand-derived powers, types, weights and failure reasons; forged, unread and out-of-domain operands must refuse |
+| `move_power_evidence.py check` | the pinned power, modifier, random-roll, `Fling` item and failure code, lifted verbatim, compiled on the host and executed. The rolls after base power use the reference arithmetic of the frozen corpus |
+
+Regenerate with `python3 tools/hns-damage-oracle/move_power_evidence.py generate --upstream-dir <pinned checkout>`.
+
 ## `field.gameType` input contract
 
 `@smogon/calc` compares `field.gameType` **case-sensitively** against

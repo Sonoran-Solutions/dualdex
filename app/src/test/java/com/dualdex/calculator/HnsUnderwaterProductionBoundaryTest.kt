@@ -124,7 +124,7 @@ class HnsUnderwaterProductionBoundaryTest {
             val expected=measured("underwater-${move.lowercase()}-dive-rounding")
             assertEquals(expected,damage(out))
             val wrong=JSONObject(buildCalcRequestJson(ready(out).request))
-            wrong.getJSONObject("move").put("hnsMoveId",55).put("hnsIsUnderwater",false).put("hnsDamagesUnderwater",false).getJSONObject("overrides").put("basePower",if(move=="Surf") 180 else 70)
+            wrong.getJSONObject("move").put("hnsMoveId",55).put("name","Water Gun").put("hnsIsUnderwater",false).put("hnsDamagesUnderwater",false).getJSONObject("overrides").put("basePower",if(move=="Surf") 180 else 70)
             wrong.getJSONObject("move").remove("hnsMoveFamily")
             assertNotEquals(expected,runJson(wrong.toString()))
         }

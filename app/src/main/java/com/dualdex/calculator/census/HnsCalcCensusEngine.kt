@@ -9,7 +9,9 @@ import com.dualdex.pokemon.GameDataPackRegistry
 import com.dualdex.pokemon.MoveCategory
 import com.dualdex.pokemon.MoveInfo
 import com.dualdex.pokemon.SpeciesInfo
+import com.dualdex.pokemon.hns.HeartAndSoul205DataPack
 import com.dualdex.pokemon.hns.Hns205ItemCatalogue
+import com.dualdex.pokemon.hns.Hns205StrikeRoleStability
 import com.dualdex.pokemon.hns.HnsAbilityRegistry
 import com.dualdex.romhack.RomHackProfile
 import org.json.JSONArray
@@ -63,6 +65,9 @@ object HnsCalcCensusEngine {
         val item: String?,
         val moves: List<String>,
         val movesSource: String,
+        /** HP, Atk, Def, Sp. Atk, Sp. Def, Speed, as the pinned party entry sets them. */
+        val ivs: List<Int>,
+        val friendship: Int,
         val sourceLine: Int
     )
 
@@ -101,6 +106,7 @@ object HnsCalcCensusEngine {
         val movePower: Int,
         val gameType: String,
         val battlersCount: Int,
+        val defenderMoveIds: List<Int>,
         val outcome: HnsCensusOutcome
     )
 
@@ -140,12 +146,20 @@ object HnsCalcCensusEngine {
         val moveCategory: String,
         val stab: Boolean,
         val gameType: String,
-        val battlersCount: Int
+        val battlersCount: Int,
+        /** The four party-record moves of one member; the cohort splits on [defenderMovesDecideContact]. */
+        val defenderMoveIds: List<Int>
     ) {
         /** The part of the key an ability substitution does not change. */
         val operands: String
             get() = "$direction|$attackerSpeciesId|$defenderSpeciesId|$move|$moveType|" +
                 "$moveCategory|$stab|$gameType|$battlersCount"
+
+        /** The only fact the policy reads from [defenderMoveIds]. */
+        val defenderMovesDecideContact: Boolean
+            get() = defenderMoveIds.any {
+                it in Hns205StrikeRoleStability.beakBlastMoveIds || it in Hns205StrikeRoleStability.moveSlotRewritingMoveIds
+            }
     }
 
     /** One operand cohort: every census request whose ability decisions are decided together. */
@@ -273,6 +287,8 @@ object HnsCalcCensusEngine {
                     item = if (mon.isNull("item")) null else mon.getString("item"),
                     moves = mon.getJSONArray("moves").toStringList(),
                     movesSource = mon.getString("movesSource"),
+                    ivs = mon.getString("ivs").split("/").map(String::toInt),
+                    friendship = mon.getInt("friendship"),
                     sourceLine = mon.getInt("sourceLine")
                 )
             }
@@ -394,6 +410,10 @@ object HnsCalcCensusEngine {
     private fun movesOf(pack: GameDataPack, names: List<String>): List<MoveInfo> =
         names.map { requireNotNull(pack.getMoveByName(it)) { "move $it is not in the pinned pack" } }
 
+    /** The four move slots of a participant's own party record; an empty slot is MOVE_NONE. */
+    private fun moveSlots(pack: GameDataPack, names: List<String>): List<Int> =
+        List(4) { slot -> names.getOrNull(slot)?.let { requireNotNull(pack.getMoveByName(it)).id } ?: 0 }
+
     /**
      * True when a move could ever produce a damage display basis.
      *
@@ -434,40 +454,34 @@ object HnsCalcCensusEngine {
         defenderSpeciesId: Int,
         move: String,
         gameType: String,
-        battlersCount: Int
+        battlersCount: Int,
+        defenderMoveIds: List<Int>,
+        attackerParty: TrainerMon? = null
     ): HnsCensusOutcome {
         // A species the pack refuses to resolve BY NAME is a real production outcome (the
         // calculator cannot tell one form's damage from another's), not a harness failure: the
         // request carries the name and the policy refuses it with SPECIES_NOT_IN_PINNED_DATA.
-
-        val request = com.dualdex.calculator.DamageCalculationRequest(
-            gen = 3,
-            typeSystem = HnsCalcCensusBaseline.DATA_PACK_ID,
-            attacker = com.dualdex.calculator.CalcPokemonInput(
-                species = attackerSpecies,
-                level = attackerLevel,
-                ability = attackerAbilityName,
-                abilityId = attackerAbilityId,
-                item = Hns205ItemCatalogue.get(attackerItemId)?.sourceName,
-                itemId = attackerItemId,
-                itemProvenance = com.dualdex.calculator.CalcItemProvenance.MANUAL,
-                origin = com.dualdex.calculator.CalcInputOrigin.LIVE_READ,
-                partySlot = 0
-            ),
-            defender = com.dualdex.calculator.CalcPokemonInput(
-                species = defenderSpecies,
-                level = defenderLevel,
-                ability = defenderAbilityName,
-                abilityId = defenderAbilityId,
-                item = Hns205ItemCatalogue.get(defenderItemId)?.sourceName,
-                itemId = defenderItemId,
-                itemProvenance = com.dualdex.calculator.CalcItemProvenance.MANUAL,
-                origin = com.dualdex.calculator.CalcInputOrigin.LIVE_READ,
-                partySlot = 1
-            ),
-            move = com.dualdex.calculator.CalcMoveInput(name = move),
-            field = HnsCalcCensusBaseline.field(gameType)
+        //
+        // The participant overload every production screen uses: only it can carry a party record.
+        fun participant(
+            species: String, level: Int, ability: String?, abilityId: Int, itemId: Int, partySlot: Int,
+            record: com.dualdex.calculator.CalcIvRecord?
+        ) = com.dualdex.calculator.CalcParticipantState(
+            species = species,
+            level = level,
+            ability = ability,
+            abilityId = abilityId,
+            item = Hns205ItemCatalogue.get(itemId)?.sourceName,
+            itemId = itemId,
+            itemProvenance = com.dualdex.calculator.CalcItemProvenance.MANUAL,
+            origin = com.dualdex.calculator.CalcInputOrigin.LIVE_READ,
+            partySlot = partySlot,
+            ivRecord = record
         )
+        // A trainer's own IVs, friendship and moves are pinned source facts, at full PP. The reference
+        // fixture declares none of them, so they stay unread for a reference lead.
+        val attackerMoves = attackerParty?.let { mon -> mon.moves.map { requireNotNull(HeartAndSoul205DataPack.getMoveByName(it)) } }
+        val attackerMoveIds = attackerMoves?.let { moves -> List(4) { moves.getOrNull(it)?.id ?: 0 } }
         val attackerObservation = HnsCalcCensusBaseline.observation(
             participant = HnsCalcCensusBaseline.Participant.ATTACKER,
             partySlot = 0,
@@ -479,7 +493,12 @@ object HnsCalcCensusEngine {
             abilityName = attackerAbilityName,
             item = Hns205ItemCatalogue.get(attackerItemId),
             gBattlersCount = battlersCount
-        )
+        ).let { observed ->
+            if (attackerParty == null) observed else observed.copy(state = observed.state.copy(
+                friendship = attackerParty.friendship,
+                moves = attackerMoveIds,
+                pp = List(4) { attackerMoves?.getOrNull(it)?.pp ?: 0 }))
+        }
         val defenderObservation = HnsCalcCensusBaseline.observation(
             participant = HnsCalcCensusBaseline.Participant.DEFENDER,
             partySlot = 1,
@@ -497,7 +516,12 @@ object HnsCalcCensusEngine {
         val outcome = CalcRequestBoundary.build(
             profile = profile,
             trust = HnsCalcCensusBaseline.trust,
-            request = request,
+            attacker = participant(attackerSpecies, attackerLevel, attackerAbilityName, attackerAbilityId, attackerItemId, 0,
+                attackerParty?.let { HnsCalcCensusBaseline.partyRecord(attackerSpeciesId, attackerLevel, 0, checkNotNull(attackerMoveIds), it.ivs) }),
+            defender = participant(defenderSpecies, defenderLevel, defenderAbilityName, defenderAbilityId, defenderItemId, 1,
+                HnsCalcCensusBaseline.partyRecord(defenderSpeciesId, defenderLevel, 1, defenderMoveIds)),
+            move = com.dualdex.calculator.CalcMoveInput(name = move),
+            field = HnsCalcCensusBaseline.field(gameType),
             challengeSettings = HnsCalcCensusBaseline.challengeSettings,
             playerBattlerState = attackerObservation.copy(state = attackerObservation.state.copy(doubles = doublesPacket)),
             enemyBattlerState = defenderObservation.copy(state = defenderObservation.state.copy(doubles = doublesPacket)),
@@ -573,9 +597,11 @@ object HnsCalcCensusEngine {
             for (lead in leads) {
                 val referenceSpecies = requireNotNull(pack.getSpeciesByName(lead.species))
                 val referenceTypes = typesOf(pack, referenceSpecies)
+                val referenceMoveIds = moveSlots(pack, lead.moves)
                 for (mon in trainer.party) {
                     val trainerSpecies = speciesFor(pack, mon.speciesId, mon.species)
                     val trainerTypes = typesOf(pack, trainerSpecies)
+                    val trainerMoveIds = moveSlots(pack, mon.moves)
                     // The catalogue's own display name, never the raw `ABILITY_*` symbol: the
                     // census artifact reads like the rest of DualDex and the policy resolves the
                     // identity from the numeric ID either way.
@@ -618,7 +644,9 @@ object HnsCalcCensusEngine {
                             movePower = move.power,
                             gameType = gameType,
                             battlersCount = battlersCount,
+                            defenderMoveIds = trainerMoveIds,
                             outcome = outcomeFor(
+                                defenderMoveIds = trainerMoveIds,
                                 profile = profile,
                                 attackerSpecies = lead.species,
                                 attackerLevel = lead.level,
@@ -677,7 +705,10 @@ object HnsCalcCensusEngine {
                             movePower = move.power,
                             gameType = gameType,
                             battlersCount = battlersCount,
+                            defenderMoveIds = referenceMoveIds,
                             outcome = outcomeFor(
+                                defenderMoveIds = referenceMoveIds,
+                                attackerParty = mon,
                                 profile = profile,
                                 attackerSpecies = mon.species,
                                 attackerLevel = mon.level,
@@ -746,6 +777,7 @@ object HnsCalcCensusEngine {
             defenderTypes = typesOf(pack, defender),
             defenderSpeciesId = defender.id,
             move = "Tackle",
+            defenderMoveIds = moveSlots(pack, listOf("Tackle")),
             gameType = HnsCalcCensusBaseline.SINGLES_GAME_TYPE,
             battlersCount = HnsCalcCensusBaseline.SINGLES_BATTLERS_COUNT
         )
@@ -878,7 +910,8 @@ object HnsCalcCensusEngine {
                         defenderSpeciesId = defenderSpecies.id,
                         move = key.move,
                         gameType = key.gameType,
-                        battlersCount = key.battlersCount
+                        battlersCount = key.battlersCount,
+                        defenderMoveIds = key.defenderMoveIds
                     )
                     val decision = outcome.abilityDecisions.firstOrNull { it.side.name == side }
                     // The decision enum explains the policy rule; request-level blockers and
@@ -1005,9 +1038,11 @@ object HnsCalcCensusEngine {
                 moveCategory = record.moveCategory,
                 stab = record.moveType in attackerTypes,
                 gameType = record.gameType,
-                battlersCount = record.battlersCount
+                battlersCount = record.battlersCount,
+                defenderMoveIds = record.defenderMoveIds
             )
-            val signature = key.operands + "|" + key.attackerAbilityId + "|" + key.defenderAbilityId
+            val signature = key.operands + "|" + key.attackerAbilityId + "|" + key.defenderAbilityId + "|" +
+                key.defenderMovesDecideContact
             val existing = byKey[signature]
             if (existing == null) {
                 byKey[signature] = CohortAcc(key, linkedSetOf(record.key), linkedSetOf(record.trainerKey))

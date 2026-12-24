@@ -1759,6 +1759,11 @@ object CalcCapabilityPolicy {
             HnsRepeatedStrikeAuthority.forRequest(request).limitation?.let(limitations::add)
             if (ignoredMechanics.isNotEmpty()) limitations.add(CalcLimitation.HNS_REPEATED_STRIKE_CAVEAT_NOT_ALLOWED)
         }
+        // A caveated identity the selected move itself reads is kept for the engine, which is sound
+        // only when the engine applies no effect of its own for it. Otherwise refuse here.
+        if (ignoredMechanics.any { HnsPostBetaMoveAuthority.readsIdentity(request, it) && !isEngineInertCaveat(it) }) {
+            limitations.add(CalcLimitation.HNS_MOVE_MECHANICS_NOT_MODELLED)
+        }
         val blocked = limitations.any { limitation ->
             when (limitation.disposition) {
                 CalcLimitationDisposition.HARD_REFUSAL -> true
@@ -1831,7 +1836,8 @@ object CalcCapabilityPolicy {
                         it.relevance == HnsAbilityRequestRelevance.RELEVANT &&
                         !HnsDoublesAuthority.isExactPlusMinus(it) &&
                         !HnsAbilityContextPolicy.isExactHitEscapeLongReach(it) &&
-                        !HnsAbilityContextPolicy.isExactWeightScaledMetalAbility(it)
+                        !HnsAbilityContextPolicy.isExactWeightScaledMetalAbility(it) &&
+                        !HnsAbilityContextPolicy.isExactOhkoSturdy(it)
                 }
                 .distinctBy { it.side to it.abilityId }
                 .mapTo(this) { IgnoredCalcMechanic.Ability(it) }
@@ -1858,8 +1864,24 @@ object CalcCapabilityPolicy {
     }
 
     /**
+     * Relevant decisions about survival caps, execution state and turn order. The calculator never
+     * applies any of them from the ability or item identity, so that identity may be sent as is.
+     */
+    private val ENGINE_INERT_CAVEAT_RULES = setOf(
+        "group_e_sturdy_survival_estimate", "terapagos_full_hp_relevant",
+        "attacker_move_execution_state_unobserved", "speed_ability_attacker_analytic",
+        "focus_sash_defender_at_max_hp", "focus_band_random_survival", "turn_order_item_attacker_analytic"
+    )
+
+    internal fun isEngineInertCaveat(mechanic: IgnoredCalcMechanic): Boolean = when (mechanic) {
+        is IgnoredCalcMechanic.Ability -> mechanic.decision.rule
+        is IgnoredCalcMechanic.Item -> mechanic.decision.rule
+        is IgnoredCalcMechanic.Field -> null
+    } in ENGINE_INERT_CAVEAT_RULES
+
+    /**
      * Erases both the engine-facing name and the source numeric identity for each caveated
-     * participant. H&S `(other)` is the engine's explicit no-ability value; an absent item is
+     * participant, except an identity the selected move reads as its own operand. H&S `(other)` is the engine's explicit no-ability value; an absent item is
      * ITEM_NONE semantics. This runs after policy evaluation and never changes observed inputs.
      */
     private fun neutralizeIgnoredMechanics(
@@ -1870,11 +1892,13 @@ object CalcCapabilityPolicy {
 
         fun neutralize(input: CalcPokemonInput, side: HnsAbilitySide): CalcPokemonInput {
             val ignoreAbility = ignoredMechanics.any {
-                it is IgnoredCalcMechanic.Ability && it.decision.side == side
+                it is IgnoredCalcMechanic.Ability && it.decision.side == side &&
+                    !HnsPostBetaMoveAuthority.readsIdentity(request, it)
             }
             val itemSide = if (side == HnsAbilitySide.ATTACKER) HnsItemSide.ATTACKER else HnsItemSide.DEFENDER
             val ignoreItem = ignoredMechanics.any {
-                it is IgnoredCalcMechanic.Item && it.decision.side == itemSide
+                it is IgnoredCalcMechanic.Item && it.decision.side == itemSide &&
+                    !HnsPostBetaMoveAuthority.readsIdentity(request, it)
             }
             return input.copy(
                 ability = if (ignoreAbility) "(other)" else input.ability,
@@ -2012,7 +2036,9 @@ object CalcCapabilityPolicy {
         limitations: MutableSet<CalcLimitation>
     ) {
         val move = pack.getMoveByName(request.move.name) ?: return
-        if (com.dualdex.pokemon.hns.HnsMoveItemInteractionRegistry.classify(move.id).requiresBlock) {
+        if (com.dualdex.pokemon.hns.HnsMoveItemInteractionRegistry.classify(move.id).requiresBlock &&
+            HnsItemDependentMoveAuthority.resolve(request, move.id) == null
+        ) {
             limitations.add(CalcLimitation.HNS_ITEM_DEPENDENT_MOVE_NOT_MODELLED)
         }
     }
@@ -2431,14 +2457,14 @@ object CalcCapabilityPolicy {
     }
 
     /**
-     * True when the selected H&S move is a single-hit ordinary move whose damage does not read item
-     * state, false for any other pinned move, and null when the move is not in the pinned pack.
+     * True when the selected H&S move is an admitted strike whose damage does not read item state,
+     * or an item-dependent move [HnsItemDependentMoveAuthority] resolved for this exact request;
+     * false for any other pinned move, and null when the move is not in the pinned pack.
      * This is an OPERAND of item relevance only; it never clears the move's own gates.
      */
     private fun hnsSelectedStrikeModelled(pack: GameDataPack, request: DamageCalculationRequest): Boolean? {
         val move = pack.getMoveByName(request.move.name) ?: return null
-        return com.dualdex.pokemon.hns.HnsMoveMechanicsRegistry.classify(move.id).category.isSupportedSelectedStrike &&
-            !com.dualdex.pokemon.hns.HnsMoveItemInteractionRegistry.classify(move.id).isItemDependent
+        return HnsItemDependentMoveAuthority.isSelectedStrike(request, move.id)
     }
 
     /** The canonical spelling of [item] when the ADV pipeline models it, else null. */
@@ -2478,10 +2504,9 @@ object CalcCapabilityPolicy {
                 // hold-effect descriptors; neutral or request-locally irrelevant items also return
                 // null. Forwarding a raw H&S source name could silently match an unrelated ADV item.
                 //
-                // Stripping non-modelled items is only safe because a move whose damage reads item state is
-                // already refused by HNS_ITEM_DEPENDENT_MOVE_NOT_MODELLED in
-                // collectHnsItemDependentMoveLimitation; this method is reached only for an
-                // authorized request. See that gate for the interaction audit.
+                // Stripping non-modelled items is safe because a move whose damage reads item state is
+                // either refused by HNS_ITEM_DEPENDENT_MOVE_NOT_MODELLED or resolved from the numeric
+                // item ID, which is serialized separately and never from this display name.
                 item = com.dualdex.pokemon.hns.HnsItemRegistry.engineItemName(input.itemId)
             )
             CalcRuleset.UNBOUND_CFRU,
@@ -2592,6 +2617,7 @@ object CalcCapabilityPolicy {
                 !HnsAbilityContextPolicy.isExactStatusDoubleComatose(decision) &&
                 !HnsAbilityContextPolicy.isExactHitEscapeLongReach(decision) &&
                 !HnsAbilityContextPolicy.isExactWeightScaledMetalAbility(decision) &&
+                !HnsAbilityContextPolicy.isExactOhkoSturdy(decision) &&
                 !(request.hnsLiveBattleState?.doubles != null &&
                     HnsDoublesAuthority.isExactPlusMinus(decision))
             ) {
@@ -2711,9 +2737,12 @@ object CalcCapabilityPolicy {
         val facadeStatusIsModelled = selectedMoveId == HnsPostBetaMoveAuthority.MOVE_FACADE &&
             hnsCategory == com.dualdex.pokemon.MoveCategory.PHYSICAL &&
             status1 != null && HnsPostBetaMoveAuthority.hasOnlyPinnedFacadeStatus(status1)
+        // Snore executes only while asleep, and sleep changes no other operand of its hit.
+        val snoreSleepIsModelled = selectedMoveId == HnsPostBetaMoveAuthority.MOVE_SNORE &&
+            status1 != null && status1 in 1..com.dualdex.pokemon.hns.Hns205MoveEffects.STATUS1_SLEEP
         if (status1 == null || status1 != 0 && !gutsPhysicalStatusIsModelled &&
             !toxicBoostPoisonIsModelled && !flareBoostBurnIsModelled &&
-            !facadeStatusIsModelled
+            !facadeStatusIsModelled && !snoreSleepIsModelled
         ) {
             limitations.add(CalcLimitation.HNS_LIVE_STATUS_NOT_MODELLED)
         }

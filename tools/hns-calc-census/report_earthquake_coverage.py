@@ -4,7 +4,7 @@ import argparse
 import gzip
 import json
 import subprocess
-from report_move_coverage import ROOT, CENSUS, report
+from report_move_coverage import ROOT, CENSUS, load_inventory, report
 START = "3703d94fd94c06b63656aa5a46f193b6273a0df1"
 
 def main():
@@ -13,7 +13,7 @@ def main():
     args=p.parse_args()
     before=json.loads(gzip.decompress(subprocess.check_output(['git','show',f'{START}:{CENSUS}'],cwd=ROOT)))
     after=json.loads(gzip.decompress((ROOT/CENSUS).read_bytes()))
-    inventory=json.loads((ROOT/'tools/hns-calc-census/trainer_inventory.json').read_text())
+    inventory=load_inventory()
     old_inventory=json.loads(subprocess.check_output(['git','show',f'{START}:tools/hns-calc-census/trainer_inventory.json'],cwd=ROOT))
     assert inventory==old_inventory, 'Trainer inventory changed'
     metadata=json.loads((ROOT/'tools/hns-move-mechanics/hns_move_damage_metadata.json').read_text())

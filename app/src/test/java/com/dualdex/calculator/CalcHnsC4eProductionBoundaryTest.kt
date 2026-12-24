@@ -3175,16 +3175,16 @@ class CalcHnsC4eProductionBoundaryTest {
 
     @Test
     fun `the move-item interaction gate stays independent of item relevance`() {
-        // Knock Off reads the foe's item presence even though Choice Band's own effect is irrelevant.
+        // Natural Gift needs a berry, so a Zoom Lens blocks it even though the lens's own effect is irrelevant.
         val refused = refusedOf(
-            build(trustFor(exactSha), goldenARequest(move = "Knock Off"), playerObservation(), enemyObservation(itemId = 442)),
-            "Knock Off is item-dependent"
+            build(trustFor(exactSha), goldenARequest(move = "Natural Gift"), playerObservation(itemId = 482), enemyObservation(itemId = 442)),
+            "Natural Gift is item-dependent"
         )
         assertTrue(refused.verdict.limitations.contains(CalcLimitation.HNS_ITEM_DEPENDENT_MOVE_NOT_MODELLED))
         assertFalse(refused.verdict.limitations.contains(CalcLimitation.HNS_ITEM_EFFECT_NOT_MODELLED))
         // A non-ordinary move is never an operand for clearing an item that needs the ordinary path.
         val scarf = refusedOf(
-            build(trustFor(exactSha), goldenARequest(move = "Knock Off"), playerObservation(itemId = 444), enemyObservation()),
+            build(trustFor(exactSha), goldenARequest(move = "Misty Explosion"), playerObservation(itemId = 444), enemyObservation()),
             "Choice Scarf needs an ordinary move"
         )
         assertEquals(HnsItemRequestRelevance.UNKNOWN, scarf.verdict.hnsItemDecisions.single().relevance)
@@ -4762,7 +4762,14 @@ class CalcHnsC4eProductionBoundaryTest {
         val below = readyOf(build(trustFor(exactSha), goldenARequest(), playerObservation(),
             enemyObservation(abilityId = 5, abilityName = "Sturdy", hp = 14, maxHp = 15)), "below full HP")
         assertFalse(below.verdict.isCaveatedEstimate)
-        for (move in listOf("Fissure", "Return")) {
+        // A one-hit KO move is exactly blocked by Sturdy, at full HP or below, never estimated past it.
+        for (hp in listOf(14, 15)) {
+            val ohko = readyOf(build(trustFor(exactSha), goldenARequest("Fissure"), playerObservation(),
+                enemyObservation(abilityId = 5, abilityName = "Sturdy", hp = hp, maxHp = 15)), "Sturdy blocks a one-hit KO")
+            assertFalse(ohko.verdict.isCaveatedEstimate)
+            assertEquals("Sturdy", ohko.request.defender.ability)
+        }
+        for (move in listOf("Counter", "Return")) {
             refusedOf(build(trustFor(exactSha), goldenARequest(move), playerObservation(),
                 enemyObservation(abilityId = 5, abilityName = "Sturdy")), "move semantics stay independent")
         }

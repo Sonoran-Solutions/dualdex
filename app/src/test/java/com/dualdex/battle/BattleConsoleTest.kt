@@ -711,10 +711,9 @@ class BattleConsoleTest {
 
         val defenderHarmful = hnsContext(playerAbilityId = 9, playerAbilityName = "Static", randomAbilities = true,
             enemyObservation = hnsBattler(0, 1, listOf(1, 3), 26, "Levitate"))
-        val opponentRefused = buildHnsPresentation(222, defenderHarmful, calculator) // Magnitude
+        val opponentRefused = buildHnsPresentation(251, defenderHarmful, calculator) // Beat Up
         assertEquals(DamageConfidence.UNAVAILABLE, opponentRefused.damageConfidence)
-        // Magnitude is outside the supported move subset; its Levitate branch is modeled
-        // independently and therefore does not add a second blocker.
+        // Beat Up is outside the supported move subset; Levitate does not add a second blocker.
         assertEquals("Move effect not modelled", opponentRefused.damageUnavailableReason)
         assertEquals(listOf("Move effect not modelled"), opponentRefused.damageBlockers.map { it.detail })
         assertEquals(3, sent.size)
@@ -1644,7 +1643,7 @@ class BattleConsoleTest {
             enemyObservation = hnsBattler(0, 1, listOf(1, 3), itemId = 481),
             randomAbilities = true
         )
-        val result = buildHnsPresentation(216, context, recordingCalculator(sent)) // Return: friendship-based
+        val result = buildHnsPresentation(68, context, recordingCalculator(sent)) // Counter: damage taken this turn
         assertEquals(DamageConfidence.UNAVAILABLE, result.damageConfidence)
         assertEquals("Move effect not modelled", result.damageUnavailableReason)
         assertEquals(
@@ -1663,16 +1662,26 @@ class BattleConsoleTest {
     @Test
     fun `an item-dependent move stays refused even when the live item is proven irrelevant`() {
         val sent = mutableListOf<DamageCalculationRequest>()
-        // Knock Off reads the foe's item presence; the foe's Choice Band is irrelevant as a hold
-        // effect, but the move-item interaction is an independent, still-unmodelled gate.
-        val result = buildHnsPresentation(282,
-            hnsContext(enemyObservation = hnsBattler(0, 1, listOf(1, 3), itemId = 442)),
-            recordingCalculator(sent))
-        assertEquals(DamageConfidence.UNAVAILABLE, result.damageConfidence)
-        assertTrue(result.damageLimitations.contains(CalcLimitation.HNS_ITEM_DEPENDENT_MOVE_NOT_MODELLED))
-        assertFalse(result.damageLimitations.contains(CalcLimitation.HNS_ITEM_EFFECT_NOT_MODELLED))
-        assertEquals("Move effect not modelled", result.damageUnavailableReason)
-        assertEquals(0, sent.size)
+        val calculator = recordingCalculator(sent)
+        val heldBand = hnsBattler(0, 1, listOf(1, 3), itemId = 442)
+        // Natural Gift needs a berry: the user's Zoom Lens and the foe's Choice Band do not block it as hold
+        // effects, but the move-item interaction is an independent gate.
+        val naturalGift = buildHnsPresentation(363, hnsContext(enemyObservation = heldBand,
+            playerObservation = hnsBattler(0, 0, listOf(13), itemId = 482)), calculator)
+        // Knock Off is modelled only from the observed item: an unread one keeps the same gate closed.
+        val unreadItem = buildHnsPresentation(282,
+            hnsContext(enemyObservation = heldBand.copy(state = heldBand.state.copy(itemId = null))), calculator)
+        for (result in listOf(naturalGift, unreadItem)) {
+            assertEquals(DamageConfidence.UNAVAILABLE, result.damageConfidence)
+            assertTrue(result.damageLimitations.contains(CalcLimitation.HNS_ITEM_DEPENDENT_MOVE_NOT_MODELLED))
+            assertEquals(0, sent.size)
+        }
+        assertFalse(naturalGift.damageLimitations.contains(CalcLimitation.HNS_ITEM_EFFECT_NOT_MODELLED))
+        assertEquals("Move effect not modelled", naturalGift.damageUnavailableReason)
+        // The observed Choice Band does authorize Knock Off, so the refusals above are about provenance.
+        assertEquals(DamageConfidence.ESTIMATE,
+            buildHnsPresentation(282, hnsContext(enemyObservation = heldBand), calculator).damageConfidence)
+        assertEquals(442, sent.single().defender.itemId)
     }
 
     // ------------------------------------------------ live field state on the Battle tab

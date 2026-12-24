@@ -289,6 +289,11 @@ hns_generator_test() {
   echo "== calculator beta freeze: frozen evidence inventory hashes =="
   python3 tools/hns-move-mechanics/check_calculator_beta_freeze.py
   (cd tools/hns-move-mechanics && python3 -m unittest test_calculator_beta_freeze_check -v)
+  echo "== H&S attacker-role strike stability contract =="
+  python3 tools/hns-move-mechanics/generate_hns_strike_role_stability.py --check
+  (cd tools/hns-move-mechanics && python3 -m unittest test_generate_hns_strike_role_stability -v)
+  python3 tools/hns-move-mechanics/generate_hns_strike_hold_effect_stability.py --check
+  (cd tools/hns-move-mechanics && python3 -m unittest test_generate_hns_strike_hold_effect_stability -v)
   echo "== H&S fixed-point accumulator tests =="
   node tools/calc-bundler/test_fixed_point.js
   echo "== Expansion Tier-B UQ4.12 calculator tests =="
@@ -428,6 +433,10 @@ hns_damage_oracle_test() {
   (cd tools/hns-damage-oracle && python3 -m unittest test_rapid_spin_evidence_check -v)
   python3 tools/hns-damage-oracle/post_beta_evidence.py check
   (cd tools/hns-damage-oracle && python3 -m unittest test_post_beta_evidence -v)
+  python3 tools/hns-damage-oracle/fixed_damage_evidence.py check
+  (cd tools/hns-damage-oracle && python3 -m unittest test_fixed_damage_evidence -v)
+  python3 tools/hns-damage-oracle/move_power_evidence.py check
+  (cd tools/hns-damage-oracle && python3 -m unittest test_move_power_evidence -v)
   echo "== H&S differential damage oracle: shipped calculator vs pinned engine =="
   local cc
   cc="$(find_cc)"
@@ -703,6 +712,11 @@ source_check() {
   python3 tools/hns-items/generate_hns_species_mechanics.py \
     --upstream-dir "$upstream" --cpp-bin "$cpp_bin" --check
 
+  # Fling powers, Natural Gift powers/types and type-changing item operands.
+  echo "== item-move operand verification (pinned upstream) =="
+  python3 tools/hns-calc-census/generate_hns_item_move_operands.py \
+    --upstream-dir "$upstream" --cpp-bin "$cpp_bin" --check
+
   # 1f. The move-effect / ordinary-move map must regenerate byte-for-byte from the
   #     pinned source. This is the source-check for the move-mechanics capability
   #     gate (Gap C4a). It parses the raw designated initializers, so it needs no
@@ -720,6 +734,10 @@ source_check() {
   python3 tools/hns-move-mechanics/test_semi_invulnerable_preview_contract.py --upstream-dir "$upstream"
   python3 tools/hns-move-mechanics/test_belch_contract.py --upstream-dir "$upstream"
   python3 tools/hns-move-mechanics/test_rapid_spin_contract.py --upstream-dir "$upstream"
+  python3 tools/hns-move-mechanics/generate_hns_strike_role_stability.py --upstream-dir "$upstream" --check
+  python3 tools/hns-move-mechanics/generate_hns_strike_hold_effect_stability.py --upstream-dir "$upstream" --check
+  python3 tools/hns-damage-oracle/fixed_damage_evidence.py check --upstream-dir "$upstream"
+  python3 tools/hns-damage-oracle/move_power_evidence.py check --upstream-dir "$upstream"
 
   # Reviewed per-hold-effect item capability decisions must cover the exact pinned item domain,
   # every pinned HOLD_EFFECT_* reference and every literal item-identity read; the generated

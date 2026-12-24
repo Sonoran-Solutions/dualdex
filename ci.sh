@@ -419,6 +419,27 @@ calc_test() {
     -o native/build/test_js_calc_gen12
   ./native/build/test_js_calc_gen12
   node tools/calc-bundler/test_gen12_calc.js
+
+  # Gen 4-5 goldens and strict-contract checks (gen45_calc_bundle.js), against the same
+  # engine, QuickJS sources and defines.
+  echo "== QuickJS Gen 4-5 calculator suite (host) =="
+  "$cc" -O2 -std=c11 -Wall -Wextra \
+    -D_GNU_SOURCE \
+    -DCONFIG_VERSION='"2024-01-13"' \
+    -DCONFIG_BIGNUM \
+    -fno-strict-aliasing \
+    -I native/include \
+    -I native/quickjs \
+    native/quickjs/quickjs.c \
+    native/quickjs/libregexp.c \
+    native/quickjs/libunicode.c \
+    native/quickjs/dtoa.c \
+    native/src/js_calc_engine.c \
+    native/tests/test_js_calc_gen45.c \
+    -lm -ldl -lpthread \
+    -o native/build/test_js_calc_gen45
+  ./native/build/test_js_calc_gen45
+  node tools/calc-bundler/test_gen45_calc.js
 }
 
 # H&S 2.0.5 differential damage oracle (issue #90). ROM-free and upstream-free: the committed golden

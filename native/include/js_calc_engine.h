@@ -15,6 +15,7 @@ extern "C" {
 typedef enum {
     JS_CALC_RULESET_DEFAULT = 0, /* calc_bundle.js (+ addons): Gen III, H&S, Unbound, Expansion */
     JS_CALC_RULESET_GEN12   = 1, /* gen12_calc_bundle.js: Gen 1-2 cartridge Stat Exp math */
+    JS_CALC_RULESET_GEN45   = 2, /* gen45_calc_bundle.js: Gen 4-5 (DPPt/HGSS/BW/B2W2) */
     JS_CALC_RULESET_COUNT
 } JsCalcRuleset;
 

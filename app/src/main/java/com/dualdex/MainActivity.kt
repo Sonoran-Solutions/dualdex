@@ -119,11 +119,15 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         )
     }
 
-    private fun resetActiveTriggerPresses() {
+    /**
+     * Releases every held emulation input on pause, focus loss, or ROM unload. Input release runs
+     * first so held L2/R2 report `held = false` to their owners; the resets then clear anything left.
+     */
+    private fun releaseAllEmulationInputs() {
+        emulatorView?.releaseAllInputs() // buttons, chords, touch, triggers
         l2PressTracker.reset()
         holdSpeedState.reset()
         emulatorView?.holdSpeed = 0f
-        emulatorView?.resetTriggerHolds()
     }
 
     private fun currentEffectiveRewindHotkey(): RewindHotkey =
@@ -587,7 +591,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
             lifecycleScope.launch {
                 viewModel.activeRomIdentity.collect { id ->
                     if (id == null) {
-                        resetActiveTriggerPresses()
+                        releaseAllEmulationInputs()
                     }
                     emulatorView?.setSpeedMultiplier(settingsManager.romSpeed(id?.takeIf { it.isValid }?.storageKey))
                 }
@@ -688,7 +692,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                     // whole switch; because opening a ROM does not pause the Activity, the
                     // matching onResume() never arrives and the top screen stays black.
                     runOnUiThread {
-                        resetActiveTriggerPresses()
+                        releaseAllEmulationInputs()
                         emulatorView?.pauseEmulationLoop()
                     }
                 },
@@ -845,10 +849,17 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         if (presentation?.isShowing == true) {
             presentation.rebuildContent()
         } else {
-            currentCompanionScreenView?.release()
-            currentCompanionScreenView = null
+            releaseLocalCompanionView()
             setupDisplays()
         }
+    }
+
+    /** Releases the split-screen companion (and its cached docs WebView) before it is replaced or dropped. */
+    private fun releaseLocalCompanionView() {
+        val view = currentCompanionScreenView ?: return
+        currentCompanionScreenView = null
+        (view.parent as? ViewGroup)?.removeView(view)
+        view.release()
     }
 
     private fun currentHostDisplayId(): Int {
@@ -977,6 +988,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
             restoreBottomScreenBtn = restoreBtn
             topRoot.addView(restoreBtn)
 
+            releaseLocalCompanionView()
             setContentView(topRoot)
 
             showPresentation(companionDisplay)
@@ -996,6 +1008,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
 
     private fun setupSplitScreen() {
         Log.i("DualDex", "Running in split-screen fallback mode.")
+        releaseLocalCompanionView()
         restoreBottomScreenBtn?.visibility = View.GONE
         val splitLayout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -1123,13 +1136,13 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (!hasFocus) {
-            resetActiveTriggerPresses()
+            releaseAllEmulationInputs()
         }
     }
 
     override fun onPause() {
         super.onPause()
-        resetActiveTriggerPresses()
+        releaseAllEmulationInputs()
         emulatorView?.onPause()
         audioDriver.stop()
         // Auto-flush cartridge battery save (.sav) and save auto-resume state on pause
@@ -1173,7 +1186,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
 
     override fun onDestroy() {
         settingsManager.unregisterChangeListener(inputPrefsListener)
-        currentCompanionScreenView?.release()
+        releaseLocalCompanionView()
         com.dualdex.library.PatchFlow.pickPatchRequest = null
         com.dualdex.emulator.storage.SaveShareStore.requestFolderPicker = null
         SaveBackupExporter.requestBackupExport = null
@@ -1189,7 +1202,6 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         displayManager?.unregisterDisplayListener(this)
         companionPresentation?.dismiss()
         companionPresentation = null
-        currentCompanionScreenView = null
         emulatorView?.onPause()
         // A newer activity already re-initialised the core; tearing it down would kill its game.
         if (owner) LibretroCoreCoordinator.defaultInstance.cleanup()

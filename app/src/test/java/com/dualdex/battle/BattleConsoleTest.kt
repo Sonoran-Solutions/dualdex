@@ -7,6 +7,7 @@ import com.dualdex.calculator.CalcSupport
 import com.dualdex.calculator.CalcEngineOperandEcho
 import com.dualdex.calculator.HnsAbilitySide
 import com.dualdex.companion.CompanionViewModel
+import com.dualdex.companion.ui.BattleGlanceHudModel
 import com.dualdex.pokemon.DeclaredAbility
 import com.dualdex.pokemon.MoveCategory
 import com.dualdex.pokemon.LiveBattlerSnapshot
@@ -1811,25 +1812,33 @@ class BattleConsoleTest {
         assertNotEquals(key(old), key(new))
     }
 
-    /** Rock Slide's battle tile, built as the Battle tab and the glance HUD build it, with its KO plan at 80 HP. */
+    private fun transformTestAttacker(moves: IntArray) =
+        createTestPokemon(species = 152, moves = moves, pp = intArrayOf(9, 1, 0, 0))
+
+    /** The move tiles as the Battle tab and the glance HUD build them; every damaging move rolls 50. */
+    private fun battleTiles(
+        moves: IntArray, context: BattleHnsCalculationContext, profile: RomHackProfile, trust: RuntimeRomTrust? = null
+    ): List<MovePresentation?> = BattlePresentationBuilder.buildMoveSlots(
+        attacker = transformTestAttacker(moves),
+        defender = createTestPokemon(species = 16, nickname = "Pidgey"),
+        profile = profile,
+        runtimeTrust = trust,
+        calculator = BattleDamageCalculator {
+            DamageCalculationResponse(success = true, damageRolls = List(16) { 50 }, minDamage = 50, maxDamage = 50,
+                range = listOf(50, 50), moveCategory = "Physical", koChanceText = "guaranteed 2HKO")
+        },
+        attackerStages = StatStages(),
+        defenderStages = StatStages(),
+        context = context,
+        dataPack = GameDataPackRegistry.getForProfile(profile)
+    )
+
+    /** Rock Slide's battle tile with its KO plan at 80 HP. */
     private fun rockSlidePlan(
         moves: IntArray, context: BattleHnsCalculationContext, profile: RomHackProfile, trust: RuntimeRomTrust? = null
     ): Triple<MovePresentation, KoPlannerAttack, String> {
         val pack = GameDataPackRegistry.getForProfile(profile)
-        val tile = BattlePresentationBuilder.buildMoveSlots(
-            attacker = createTestPokemon(species = 152, moves = moves, pp = intArrayOf(9, 1, 0, 0)),
-            defender = createTestPokemon(species = 16, nickname = "Pidgey"),
-            profile = profile,
-            runtimeTrust = trust,
-            calculator = BattleDamageCalculator {
-                DamageCalculationResponse(success = true, damageRolls = List(16) { 50 }, minDamage = 50, maxDamage = 50,
-                    range = listOf(50, 50), moveCategory = "Physical", koChanceText = "guaranteed 2HKO")
-            },
-            attackerStages = StatStages(),
-            defenderStages = StatStages(),
-            context = context,
-            dataPack = pack
-        )[1]!!
+        val tile = battleTiles(moves, context, profile, trust)[1]!!
         val attack = KoPlannerAttack.of(tile, pack)!!
         return Triple(tile, attack, attack.describe(80, 80, TurnResidualConfig()))
     }
@@ -1851,37 +1860,74 @@ class BattleConsoleTest {
     }
 
     @Test
-    fun transformedHnsAttackerPlansWithoutItsPartyPp() {
+    fun transformedHnsAttackerGetsNoKoPlanForItsUnreadMoves() {
         val moves = intArrayOf(144, 157, 0, 0) // Transform, Rock Slide
         val own = hnsContext()
         fun observed(partySlot: Int) = hnsBattler(partySlot, 0, listOf(13)).let {
             own.copy(playerBattlerState = it.copy(state = it.state.copy(volatileTransformed = true)))
         }
         assertLastRockSlide(rockSlidePlan(moves, own, hnsProfile, hnsTrust))
-        assertUnknownRockSlidePp(rockSlidePlan(moves, observed(0), hnsProfile, hnsTrust))
+        // H&S does not read the copied moves, so the party's Rock Slide gets no PP, damage or KO plan.
+        val stale = battleTiles(moves, observed(0), hnsProfile, hnsTrust)[1]!!
+        assertNull(stale.currentPp)
+        assertEquals(DamageConfidence.UNAVAILABLE, stale.damageConfidence)
+        assertEquals(0, stale.maxDamage)
+        assertEquals("", stale.koChanceText)
+        assertNull(KoPlannerAttack.of(stale, GameDataPackRegistry.getForProfile(hnsProfile)))
         // The flag of another party member says nothing about this one.
-        assertEquals(1, PartyMovePp.ofActiveBattler(createTestPokemon(moves = moves, pp = intArrayOf(9, 1, 0, 0)), observed(1))[1])
+        assertEquals(1, PartyMovePp.ofActiveBattler(transformTestAttacker(moves), observed(1))[1])
+        assertFalse(PartyMovePp.areCurrentMovesUnread(observed(1)))
+    }
+
+    /** A non-H&S Singles battle whose active battler was read with the moves [live]. */
+    private fun liveMovesContext(vararg live: Int) = BattleHnsCalculationContext(
+        playerParty = emptyList(), activePlayerSlot = 0, activeEnemySlot = 0, challengeSettings = null,
+        playerBattlerState = null, enemyBattlerState = null, activeBattle = true,
+        livePlayerMoves = PartyMovePp.observedMoves(
+            LiveBattlerSnapshot(status = LiveBattlerStatus.OBSERVED, partySlot = 0, battlersCount = 2, moves = live.toList()), 0
+        )
+    )
+
+    @Test
+    fun transformShowsAndPlansOnlyTheLiveMoves() {
+        val profile = RomHackProfile.DEFAULT_FIRERED
+        val pack = GameDataPackRegistry.getForProfile(profile)
+        val partyMoves = intArrayOf(144, 157, 0, 0) // Transform, Rock Slide
+
+        fun assertShown(names: List<String?>, live: BattleHnsCalculationContext) {
+            val tiles = battleTiles(partyMoves, live, profile)
+            assertEquals(names, tiles.map { it?.name })
+            // Unknown PP sets no limit, and each plan names the move the battler has now.
+            assertTrue(tiles.filterNotNull().all { it.currentPp == null })
+            assertEquals(names.filterNotNull(), tiles.filterNotNull().map { KoPlannerAttack.of(it, pack)!!.name })
+
+            fun hudNames(presentations: List<MovePresentation?>) = BattleGlanceHudModel.buildSnapshot(
+                romTitle = "FireRed", isInBattle = true, party = listOf(transformTestAttacker(partyMoves)),
+                activePlayerIndex = 0, enemy = createTestPokemon(species = 16), playerStages = StatStages(),
+                enemyStages = StatStages(), profile = profile, dataPack = pack,
+                movePresentations = presentations, livePlayerMoves = live.livePlayerMoves
+            ).moves.map { it.moveName }
+            assertEquals(names.filterNotNull(), hudNames(tiles))
+            assertEquals("pending names", names.filterNotNull(), hudNames(emptyList()))
+        }
+        assertShown(listOf("Tackle", "Water Gun", null, null), liveMovesContext(33, 55, 0, 0))
+        // Source slots are kept, including one the party has empty and one the copied moveset leaves empty.
+        assertShown(listOf("Tackle", null, "Water Gun", null), liveMovesContext(33, 0, 55, 0))
     }
 
     @Test
     fun replacedLiveMovesetPlansWithoutItsPartyPp() {
-        fun context(vararg live: Int) = BattleHnsCalculationContext(
-            playerParty = emptyList(), activePlayerSlot = 0, activeEnemySlot = 0, challengeSettings = null,
-            playerBattlerState = null, enemyBattlerState = null, activeBattle = true,
-            livePlayerMoves = PartyMovePp.observedMoves(
-                LiveBattlerSnapshot(status = LiveBattlerStatus.OBSERVED, partySlot = 0, battlersCount = 2, moves = live.toList()), 0
-            )
-        )
         fun shown(first: Int, live: BattleHnsCalculationContext) =
             rockSlidePlan(intArrayOf(first, 157, 0, 0), live, RomHackProfile.DEFAULT_FIRERED)
 
-        val own = context(144, 157, 0, 0)
-        val transformed = context(33, 157, 0, 0)
+        val own = liveMovesContext(144, 157, 0, 0)
+        val transformed = liveMovesContext(33, 157, 0, 0)
         assertLastRockSlide(shown(144, own))
         assertUnknownRockSlidePp(shown(144, transformed))
         // Mimic replaces only itself, and an unread moveset replaces nothing.
         assertLastRockSlide(shown(102, transformed))
-        assertLastRockSlide(shown(144, context(0, 0, 0, 0)))
+        assertEquals("Tackle", battleTiles(intArrayOf(102, 157, 0, 0), transformed, RomHackProfile.DEFAULT_FIRERED)[0]!!.name)
+        assertLastRockSlide(shown(144, liveMovesContext(0, 0, 0, 0)))
 
         fun key(c: BattleHnsCalculationContext) = BattleMovePresentationCacheKey.from(
             createTestPokemon(), null, RomHackProfile.DEFAULT_FIRERED, exactTrust(exactProfile()), StatStages(), StatStages(), c)

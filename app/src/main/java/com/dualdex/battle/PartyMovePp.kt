@@ -6,7 +6,7 @@ import com.dualdex.pokemon.ParsedPokemon
 import com.dualdex.pokemon.hns.BattlerRuntimeObservation
 import com.dualdex.pokemon.hns.HnsBattlerRuntimeStatus
 
-/** Which party PP still belongs to the moves a battler has now. A null PP is unknown and sets no limit. */
+/** The moves a battler has now, and which party PP still belongs to them. A null PP is unknown and sets no limit. */
 object PartyMovePp {
     private const val MIMIC_MOVE_ID = 102
 
@@ -20,6 +20,13 @@ object PartyMovePp {
     fun observedMoves(battler: LiveBattlerSnapshot?, partySlot: Int): List<Int>? = battler?.takeIf {
         it.status == LiveBattlerStatus.OBSERVED && it.battlersCount == 2 && it.partySlot == partySlot
     }?.moves?.takeIf { moves -> moves.any { it > 0 } }
+
+    /** The moves [attacker] has now by source slot: its observed [liveMoves], else its party moves. */
+    fun currentMoves(attacker: ParsedPokemon, liveMoves: List<Int>?): List<Int> = liveMoves ?: attacker.moves.asList()
+
+    /** True after an observed Transform whose copied moves were not read: the party moves are then not its moves. */
+    fun areCurrentMovesUnread(context: BattleHnsCalculationContext): Boolean =
+        context.livePlayerMoves == null && isObservedTransformed(context.playerBattlerState, context.activePlayerSlot)
 
     /**
      * PP for each slot of [currentMoves], from the same party slot. A move the party slot does not
@@ -39,11 +46,11 @@ object PartyMovePp {
         }
     }
 
-    /** [remaining] for the active [attacker] of a battle screen, which lists its party moves. */
+    /** [remaining] for the [currentMoves] of the active [attacker] of a battle screen. */
     fun ofActiveBattler(attacker: ParsedPokemon, context: BattleHnsCalculationContext): List<Int?> = remaining(
         partyMoves = attacker.moves,
         partyPp = attacker.pp,
-        currentMoves = context.livePlayerMoves ?: attacker.moves.asList(),
+        currentMoves = currentMoves(attacker, context.livePlayerMoves),
         isTransformed = isObservedTransformed(context.playerBattlerState, context.activePlayerSlot)
     )
 }

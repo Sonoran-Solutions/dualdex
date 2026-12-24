@@ -17,7 +17,7 @@ import com.dualdex.battle.BattleMovePresentationCacheKey
 import com.dualdex.battle.BattlePresentationBuilder
 import com.dualdex.battle.CachingBattleDamageCalculator
 import com.dualdex.battle.EffectivenessTone
-import com.dualdex.battle.MovePresentation
+import com.dualdex.battle.MovePresentationPresenter
 import com.dualdex.battle.MoveTileModels
 import com.dualdex.battle.PartyMovePp
 import com.dualdex.companion.CompanionViewModel
@@ -26,13 +26,11 @@ import com.dualdex.pokemon.ParsedPokemon
 import com.dualdex.pokemon.PokemonType
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /**
  * Purpose-built single-screen glance HUD (plan §5.1 #1): a peek pill, a 1-row strip or a 2-row
@@ -96,10 +94,7 @@ class BattleGlanceHudView(
     }
 
     private val damageCalculator = CachingBattleDamageCalculator()
-    private var calculationJob: Job? = null
-    private var cachedMoves: List<MovePresentation?> = emptyList()
-    private var cachedMovesKey: BattleMovePresentationCacheKey? = null
-    private var pendingMovesKey: BattleMovePresentationCacheKey? = null
+    private val movePresenter = MovePresentationPresenter()
     private var wasInBattle = false
 
     init {
@@ -124,7 +119,7 @@ class BattleGlanceHudView(
         removeCallbacks(renderRunnable)
         renderQueued = false
         if (displayMode == BattleGlanceDisplayMode.HIDDEN || displayMode == BattleGlanceDisplayMode.FLOATING_PEEK_PILL) {
-            clearMoveCalculations()
+            movePresenter.clear()
         }
         removeAllViews()
         clearViewReferences()
@@ -144,7 +139,7 @@ class BattleGlanceHudView(
     fun release() {
         released = true
         stopCollecting()
-        clearMoveCalculations()
+        movePresenter.clear()
         damageCalculator.clear()
     }
 
@@ -192,9 +187,6 @@ class BattleGlanceHudView(
     private fun stopCollecting() {
         removeCallbacks(renderRunnable)
         renderQueued = false
-        calculationJob?.cancel()
-        calculationJob = null
-        pendingMovesKey = null
         viewScope?.cancel()
         viewScope = null
     }
@@ -210,7 +202,7 @@ class BattleGlanceHudView(
     private fun render() {
         // Hidden: nothing to draw, and no damage calculations to run behind the user's back.
         if (displayMode == BattleGlanceDisplayMode.HIDDEN) {
-            clearMoveCalculations()
+            movePresenter.clear()
             return
         }
 
@@ -239,6 +231,8 @@ class BattleGlanceHudView(
             doublesTargetChosen = chosenDoublesEnemy != null
         )
 
+        val livePlayerMoves = PartyMovePp.observedMoves(viewModel.livePlayerBattler.value, activePlayerIdx)
+
         // The pill shows no moves, so it never pays for the calculator.
         val wantsMoves = displayMode == BattleGlanceDisplayMode.COMPACT_STRIP_1ROW ||
             displayMode == BattleGlanceDisplayMode.TACTICAL_HUD_2ROW
@@ -255,13 +249,13 @@ class BattleGlanceHudView(
                         ?: viewModel.playerBattlerState.value,
                     enemyBattlerState = chosenDoublesEnemy ?: viewModel.enemyBattlerState.value,
                     activeBattle = inBattle,
-                    livePlayerMoves = PartyMovePp.observedMoves(viewModel.livePlayerBattler.value, activePlayerIdx)
+                    livePlayerMoves = livePlayerMoves
                     // coverageSession stays null: the Battle tab owns H&S coverage observations,
                     // and a second view must not count the same matchup twice.
                 )
             )
         } else {
-            clearMoveCalculations()
+            movePresenter.clear()
         }
         if (!inBattle && wasInBattle) damageCalculator.clear()
         wasInBattle = inBattle
@@ -277,7 +271,8 @@ class BattleGlanceHudView(
             enemyStages = enemyStages,
             profile = profile,
             dataPack = dataPack,
-            movePresentations = if (wantsMoves) cachedMoves else emptyList(),
+            movePresentations = if (wantsMoves) movePresenter.moves else emptyList(),
+            livePlayerMoves = livePlayerMoves,
             routeName = viewModel.resolvedLocation.value?.name,
             areaKey = location?.let { areaKeyOf(it) },
             nuzlocke = viewModel.nuzlockeState.value,
@@ -297,7 +292,7 @@ class BattleGlanceHudView(
         context: BattleHnsCalculationContext
     ) {
         if (attacker == null) {
-            clearMoveCalculations()
+            movePresenter.clear()
             return
         }
         val profile = viewModel.activeProfile.value
@@ -313,44 +308,20 @@ class BattleGlanceHudView(
             enemyStages = enemyStages,
             context = context
         )
-        if (key == cachedMovesKey) return
-        if (key == pendingMovesKey && calculationJob?.isActive == true) return
-
-        // Never leave the previous matchup's ranges on screen while the new ones are prepared.
-        cachedMoves = emptyList()
-        cachedMovesKey = null
-        calculationJob?.cancel()
-        val scope = viewScope ?: return
-        pendingMovesKey = key
         val dataPack = viewModel.activeGameDataPack
-        calculationJob = scope.launch {
-            val presentations = withContext(Dispatchers.Default) {
-                BattlePresentationBuilder.buildMoveSlots(
-                    attacker = attacker,
-                    defender = defender,
-                    profile = profile,
-                    runtimeTrust = runtimeTrust,
-                    calculator = damageCalculator,
-                    attackerStages = playerStages,
-                    defenderStages = enemyStages,
-                    context = context,
-                    dataPack = dataPack
-                )
-            }
-            if (pendingMovesKey != key) return@launch
-            cachedMovesKey = key
-            cachedMoves = presentations
-            render()
-        }
-    }
-
-    /** Cancels any in-flight calculation and drops results so no stale matchup is ever shown. */
-    private fun clearMoveCalculations() {
-        calculationJob?.cancel()
-        calculationJob = null
-        pendingMovesKey = null
-        cachedMoves = emptyList()
-        cachedMovesKey = null
+        movePresenter.request(viewScope, key, build = {
+            BattlePresentationBuilder.buildMoveSlots(
+                attacker = attacker,
+                defender = defender,
+                profile = profile,
+                runtimeTrust = runtimeTrust,
+                calculator = damageCalculator,
+                attackerStages = playerStages,
+                defenderStages = enemyStages,
+                context = context,
+                dataPack = dataPack
+            )
+        }, onResult = ::render)
     }
 
     // ---------------------------------------------------------------------------------------

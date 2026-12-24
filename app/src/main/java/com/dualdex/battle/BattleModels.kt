@@ -953,7 +953,11 @@ object ParticipantSummaryBuilder {
 
 object BattlePresentationBuilder {
 
-    /** Every move slot of the active [attacker], as the Battle tab and the glance HUD both show it. */
+    /**
+     * Every current move slot of the active [attacker], as the Battle tab and the glance HUD both
+     * show it. When Transform replaced moves that were not read, the party moves are only listed:
+     * without a target they get no damage, effectiveness or KO claim.
+     */
     fun buildMoveSlots(
         attacker: ParsedPokemon,
         defender: ParsedPokemon?,
@@ -966,12 +970,13 @@ object BattlePresentationBuilder {
         dataPack: GameDataPack
     ): List<MovePresentation?> {
         val remainingPp = PartyMovePp.ofActiveBattler(attacker, context)
-        return MoveTileModels.bySourceSlot(attacker.moves.asList()) { slot, moveId ->
+        val target = defender.takeUnless { PartyMovePp.areCurrentMovesUnread(context) }
+        return MoveTileModels.bySourceSlot(PartyMovePp.currentMoves(attacker, context.livePlayerMoves)) { slot, moveId ->
             build(
                 moveInfo = MoveDatabase.get(moveId, dataPack),
                 currentPp = remainingPp.getOrNull(slot),
                 attacker = attacker,
-                defender = defender,
+                defender = target,
                 profile = profile,
                 runtimeTrust = runtimeTrust,
                 calculator = calculator,

@@ -1,5 +1,7 @@
 package com.dualdex.library
 
+import com.dualdex.system.SystemDescriptor
+import com.dualdex.system.SystemId
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
@@ -35,18 +37,46 @@ object FrontendLaunch {
         return null
     }
 
-    /** A plain filesystem path for `/abs/path` or `file://` references, else null (content:// etc.). */
+    /**
+     * A plain filesystem path for `/abs/path` or `file://` references, else null (content:// etc.).
+     * Plain paths are used verbatim; `file://` URIs lose their `?query`/`#fragment` and have valid
+     * `%XX` escapes decoded, never throwing on a literal `%` or turning `+` into a space.
+     */
     fun filesystemPath(reference: String): String? = when {
         reference.startsWith("/") -> reference
-        reference.startsWith("file://") -> java.net.URLDecoder.decode(reference.removePrefix("file://"), "UTF-8")
+        reference.startsWith("file://") -> SystemDescriptor.decodePercentEscapes(
+            SystemDescriptor.stripUriQueryAndFragment(reference.removePrefix("file://"))
+        )
         else -> null
     }
 
-    /** Last path segment of a reference, sanitized for use as a local file name. */
-    fun displayName(reference: String): String {
-        val raw = java.net.URLDecoder.decode(reference, "UTF-8").substringAfterLast('/').substringAfterLast(':')
+    /**
+     * Last path segment of a reference, sanitized for use as a local file name. A reference with
+     * no usable name becomes `frontend_rom.<ext>` using [fallbackSystem]'s canonical extension.
+     */
+    fun displayName(reference: String, fallbackSystem: SystemId = SystemId.GBA): String {
+        return sanitizedFileName(reference).ifEmpty { "frontend_rom.${SystemDescriptor.forSystem(fallbackSystem).canonicalExtension}" }
+    }
+
+    /** The system named by the reference's decoded file name, or null when it is not a known ROM extension. */
+    fun detectSystem(reference: String): SystemDescriptor? =
+        SystemDescriptor.fromFilename(sanitizedFileName(reference))
+
+    /**
+     * Last segment of [reference] with unsafe characters replaced. Plain `/` paths are not
+     * percent-decoded (a literal `%` is part of the name); other references use the same safe
+     * query/fragment stripping and `%XX` decoding as [SystemDescriptor.fromFilename]. A segment of
+     * only dots (`.`, `..`) is no name at all.
+     */
+    private fun sanitizedFileName(reference: String): String {
+        val text = reference.trim()
+        val raw = if (text.startsWith("/")) {
+            text.substring(text.lastIndexOfAny(charArrayOf('/', '\\', ':')) + 1)
+        } else {
+            SystemDescriptor.lastNameSegment(text).orEmpty()
+        }
         val clean = raw.replace(Regex("[^A-Za-z0-9._ ()\\[\\]-]"), "_").trim()
-        return clean.ifEmpty { "frontend_rom.gba" }
+        return if (clean.all { it == '.' }) "" else clean
     }
 
     /**

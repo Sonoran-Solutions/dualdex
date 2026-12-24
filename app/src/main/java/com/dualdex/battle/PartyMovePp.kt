@@ -4,16 +4,18 @@ import com.dualdex.pokemon.LiveBattlerSnapshot
 import com.dualdex.pokemon.LiveBattlerStatus
 import com.dualdex.pokemon.ParsedPokemon
 import com.dualdex.pokemon.hns.BattlerRuntimeObservation
-import com.dualdex.pokemon.hns.HnsBattlerRuntimeStatus
 
 /** The moves a battler has now, and which party PP still belongs to them. A null PP is unknown and sets no limit. */
 object PartyMovePp {
     private const val MIMIC_MOVE_ID = 102
 
-    /** The H&S runtime's own Transform flag, when it describes the party member in [partySlot]. */
+    /**
+     * The H&S runtime's own Transform flag, when it describes the party member in [partySlot]. An
+     * out-of-domain value in another field (OBSERVED_INVALID) does not undo a flag that was read.
+     */
     fun isObservedTransformed(observation: BattlerRuntimeObservation?, partySlot: Int): Boolean =
         observation?.state?.let {
-            it.status == HnsBattlerRuntimeStatus.OBSERVED && it.partySlot == partySlot && it.volatileTransformed
+            it.status.isObservation && it.partySlot == partySlot && it.volatileTransformed
         } == true
 
     /** The live moves of the party member in [partySlot], when it is the observed Singles battler. */

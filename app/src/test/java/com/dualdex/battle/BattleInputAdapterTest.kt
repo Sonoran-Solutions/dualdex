@@ -48,6 +48,7 @@ internal class MoveMenuInput(
     var onRead: () -> Unit = {}
     var readFailures = 0
     var movesUnread = false
+    var authorizeWrites = false
     var reads = 0
     val coreMasks = mutableListOf<Int>()
     fun read(): BattleUiSnapshot? {
@@ -73,6 +74,10 @@ internal class MoveMenuInput(
         onWait()
         return !paused
     }
+    /** With [authorizeWrites], authorizes before any press, as production does under the core lock. */
+    override suspend fun sendFrameButton(
+        buttonMask: Int, settleFrames: Int, authorizeWrite: (() -> Boolean)?
+    ): Boolean = (!authorizeWrites || authorizeWrite == null || authorizeWrite()) && sendFrameButton(buttonMask, settleFrames)
     override suspend fun sendFrameButton(buttonMask: Int, settleFrames: Int): Boolean {
         onPress()
         buttons += buttonMask
@@ -119,8 +124,39 @@ class BattleInputAdapterTest {
         }
     }
 
+    @Test fun movesThatBecomeUnreadDuringTheMacroNeverReachTheGame() = runBlocking {
+        val refused = BattleInputResult.Cancelled(BattleInputAdapter.MOVES_UNREAD)
+        // Read 1 is the live menu read; read 2 is the write authorization of the first press.
+        for (flipOnRead in 1..2) for (state in listOf(BattleUiState.COMMAND_MENU, BattleUiState.MOVE_MENU)) {
+            for (slot in 0..3) {
+                val case = "read $flipOnRead, $state, slot $slot"
+                val input = MoveMenuInput(state).apply { authorizeWrites = true }
+                input.onRead = { if (input.reads + 1 == flipOnRead) input.movesUnread = true }
+                assertEquals(case, refused, input.adapter().executeSelectMove(slot, input.snapshot))
+                assertTrue(case, input.reads >= flipOnRead)
+                assertTrue(case, input.buttons.isEmpty())
+                assertTrue(case, input.coreMasks.all { it == 0 })
+                assertNull(case, input.selected)
+            }
+        }
+        // After FIGHT or a cursor step, the move itself is still never confirmed.
+        for (state in listOf(BattleUiState.COMMAND_MENU, BattleUiState.MOVE_MENU)) {
+            val input = MoveMenuInput(state)
+            input.afterPress = { input.movesUnread = true }
+            assertEquals(refused, input.adapter().executeSelectMove(1, input.snapshot))
+            assertEquals(1, input.buttons.size)
+            assertNull(input.selected)
+        }
+        // Once the confirm is sent, the player's own Transform running is a success, not a refusal.
+        val confirmed = MoveMenuInput()
+        confirmed.afterPress = { confirmed.movesUnread = true }
+        assertEquals(BattleInputResult.Success, confirmed.adapter().executeSelectMove(0, confirmed.snapshot))
+        assertEquals(0, confirmed.selected)
+    }
+
     @Test fun viewModelRefusesMoveInputWhileTheActiveBattlerIsTransformed() = runBlocking {
         var transformed = false
+        var status = HnsBattlerRuntimeStatus.OBSERVED
         var transformedSlot = 0
         val masks = mutableListOf<Int>()
         val core = object : LibretroCoreCoordinator(bridge = syntheticRomBridge()) {
@@ -129,7 +165,7 @@ class BattleInputAdapterTest {
             override fun readPartyFromCore(gameId: Int) = arrayOf(syntheticMon(132), syntheticMon(25))
             override fun getActiveBattlerSlot(gameId: Int) = 0
             override fun readBattlerRuntimeState(gameId: Int, role: Int) = HnsBattlerRuntimeState(
-                status = HnsBattlerRuntimeStatus.OBSERVED, battlerIndex = role, partySlot = transformedSlot,
+                status = status, battlerIndex = role, partySlot = transformedSlot,
                 volatileTransformed = transformed && role == 0
             )
             override fun setInputButtons(buttonMask: Int) { masks += buttonMask }
@@ -157,6 +193,9 @@ class BattleInputAdapterTest {
         transformed = true
         assertEquals(refused, tap())
         core.emulationRunning = true
+        assertEquals(refused, tap())
+        // An invalid value in another field does not undo the Transform flag.
+        status = HnsBattlerRuntimeStatus.OBSERVED_INVALID
         assertEquals(refused, tap())
         assertTrue(masks.isEmpty())
         core.emulationRunning = false

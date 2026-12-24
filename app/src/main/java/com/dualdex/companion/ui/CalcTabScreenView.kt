@@ -860,7 +860,7 @@ class CalcTabScreenView(
         )
 
         koPlannerInput = null
-        if (areAttackerMovesUnread(inBattle, boxedSlot != null, selectedIdx, playerBattlerSnapshot)) {
+        if (areAttackerMovesUnread(inBattle, attackerState, playerBattlerSnapshot)) {
             bindKoPlanner()
             resultTextView.text = ATTACKER_MOVES_UNREAD
             return
@@ -996,17 +996,17 @@ class CalcTabScreenView(
             "Damage unavailable · Transform replaced this Pokémon's moves and the copied moves were not read"
 
         /**
-         * True when the attacker is the live battler and H&S reports it transformed. H&S does not read
-         * the copied moves, so the listed party moves are not its moves and get no damage or KO plan.
-         * A PC Box attacker, a benched party member and any attacker outside battle stay hypothetical.
+         * True when the resolved [attacker] is the live battler and H&S reports it transformed. H&S does
+         * not read the copied moves, so the listed party moves are not its moves and get no damage or KO
+         * plan. The benchmark, a PC Box attacker, a benched party member and any attacker outside battle
+         * stay hypothetical.
          */
         internal fun areAttackerMovesUnread(
             inBattle: Boolean,
-            isPcBoxHypothetical: Boolean,
-            selectedPartySlot: Int,
+            attacker: CalcParticipantState,
             playerBattlerState: com.dualdex.pokemon.hns.BattlerRuntimeObservation?
-        ): Boolean = inBattle && !isPcBoxHypothetical &&
-            PartyMovePp.isObservedTransformed(playerBattlerState, selectedPartySlot)
+        ): Boolean = inBattle && attacker.origin == CalcInputOrigin.LIVE_READ &&
+            attacker.partySlot?.let { PartyMovePp.isObservedTransformed(playerBattlerState, it) } == true
 
         /**
          * Selects the attacker moves to render in the Calc tab. When in a live non-H&S battle

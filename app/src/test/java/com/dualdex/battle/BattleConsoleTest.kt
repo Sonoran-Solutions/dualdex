@@ -1886,15 +1886,18 @@ class BattleConsoleTest {
         }
         val moves = intArrayOf(144, 157, 33, 0) // Transform 9 PP, Rock Slide 1 PP, Tackle 0 PP
         val own = hnsContext()
-        val transformed = own.copy(playerBattlerState = own.playerBattlerState!!.let {
-            it.copy(state = it.state.copy(volatileTransformed = true))
+        fun transformed(status: HnsBattlerRuntimeStatus) = own.copy(playerBattlerState = own.playerBattlerState!!.let {
+            it.copy(state = it.state.copy(status = status, volatileTransformed = true))
         })
         assertEquals(listOf(true, true, false, null), selectable(battleTiles(moves, own, hnsProfile, hnsTrust)))
-        val unread = battleTiles(moves, transformed, hnsProfile, hnsTrust)
-        // The spent Tackle slot has unknown PP now, which must not make it selectable.
-        assertNull(unread[2]!!.currentPp)
-        assertEquals(listOf(false, false, false, null), selectable(unread))
-        assertTrue(MoveTileModels.from(unread[2]!!, 100, true, true, true).contentDescription.endsWith("current move not read"))
+        // An invalid value in another field does not undo the Transform flag.
+        for (status in listOf(HnsBattlerRuntimeStatus.OBSERVED, HnsBattlerRuntimeStatus.OBSERVED_INVALID)) {
+            val unread = battleTiles(moves, transformed(status), hnsProfile, hnsTrust)
+            // The spent Tackle slot has unknown PP now, which must not make it selectable.
+            assertNull(unread[2]!!.currentPp)
+            assertEquals("$status", listOf(false, false, false, null), selectable(unread))
+            assertTrue(MoveTileModels.from(unread[2]!!, 100, true, true, true).contentDescription.endsWith("current move not read"))
+        }
         // Copied moves that were read stay selectable.
         assertEquals(listOf(true, true, null, null),
             selectable(battleTiles(moves, liveMovesContext(33, 55, 0, 0), RomHackProfile.DEFAULT_FIRERED)))

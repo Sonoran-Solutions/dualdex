@@ -6,6 +6,8 @@ import com.dualdex.battle.MoveTileModels
 import com.dualdex.battle.PartyMovePp
 import com.dualdex.battle.StatStages
 import com.dualdex.calculator.CalcMoveInput
+import com.dualdex.calculator.CalcParticipantPresenter
+import com.dualdex.calculator.CalcParticipantState
 import com.dualdex.calculator.CalcPokemonInput
 import com.dualdex.calculator.CalcResultPresentation
 import com.dualdex.calculator.DamageCalculationRequest
@@ -19,6 +21,8 @@ import com.dualdex.pokemon.GameDataPack
 import com.dualdex.pokemon.Gen3VanillaDataPack
 import com.dualdex.pokemon.LiveBattlerSnapshot
 import com.dualdex.pokemon.LiveBattlerStatus
+import com.dualdex.pokemon.ParsedPokemon
+import com.dualdex.pokemon.PcBoxSlot
 import com.dualdex.pokemon.PokemonType
 import com.dualdex.pokemon.hns.BattlerRuntimeObservation
 import com.dualdex.pokemon.hns.HeartAndSoul205DataPack
@@ -204,24 +208,64 @@ class KoPlannerAttackTest {
         assertTrue(PartyMovePp.isObservedTransformed(observed(0, true), 0))
         assertFalse(PartyMovePp.isObservedTransformed(observed(1, true), 0))
         assertFalse(PartyMovePp.isObservedTransformed(observed(0, false), 0))
+        assertTrue(PartyMovePp.isObservedTransformed(observed(0, true, HnsBattlerRuntimeStatus.OBSERVED_INVALID), 0))
+        assertFalse(PartyMovePp.isObservedTransformed(observed(1, true, HnsBattlerRuntimeStatus.OBSERVED_INVALID), 0))
+        assertFalse(PartyMovePp.isObservedTransformed(observed(0, false, HnsBattlerRuntimeStatus.OBSERVED_INVALID), 0))
         assertFalse(PartyMovePp.isObservedTransformed(observed(0, true, HnsBattlerRuntimeStatus.UNAVAILABLE), 0))
         assertFalse(PartyMovePp.isObservedTransformed(null, 0))
     }
 
+    private val ditto = ParsedPokemon(
+        isValid = true, isEmpty = false, pid = 1L, tid = 1, sid = 1, nickname = "Ditto", otName = "Test", species = 132,
+        heldItem = 0, level = 50, nature = 0, natureName = "Hardy", isShiny = false, abilitySlot = 0, isEgg = false,
+        friendship = 70, experience = 125_000L, hpIv = 31, attackIv = 31, defenseIv = 31, speedIv = 31, spAttackIv = 31,
+        spDefenseIv = 31, hpEv = 0, attackEv = 0, defenseEv = 0, speedEv = 0, spAttackEv = 0, spDefenseEv = 0,
+        moves = intArrayOf(144, 157, 0, 0), pp = intArrayOf(9, 3, 0, 0), currentHp = 100, maxHp = 100, attack = 100,
+        defense = 100, speed = 100, spAttack = 100, spDefense = 100, statusCondition = 0L
+    )
+
+    private val transformed = BattlerRuntimeObservation(
+        HnsBattlerRuntimeState(status = HnsBattlerRuntimeStatus.OBSERVED, partySlot = 0, volatileTransformed = true)
+    )
+
+    /** The Calc screen's own attacker for the selected index, as it resolves one without a PC Box pick. */
+    private fun calcAttacker(party: List<ParsedPokemon>, slot: Int, inBattle: Boolean, observation: BattlerRuntimeObservation?) =
+        CalcParticipantPresenter.attacker(
+            party = party, selectedIndex = slot, speciesNameOf = { "Ditto" }, playerBattlerState = observation,
+            isExactHns = true, activeBattle = inBattle
+        )
+
+    @Test
+    fun `the calc benchmark attacker is never the transformed live battler`() {
+        val invalid = transformed.copy(state = transformed.state.copy(status = HnsBattlerRuntimeStatus.OBSERVED_INVALID))
+        for (observation in listOf(transformed, invalid)) {
+            fun unread(attacker: CalcParticipantState) = CalcTabScreenView.areAttackerMovesUnread(true, attacker, observation)
+            // No party was read, so index 0 selects the manual benchmark and not live slot 0.
+            val benchmark = calcAttacker(emptyList(), 0, true, observation)
+            assertEquals(CalcParticipantPresenter.BENCHMARK_ATTACKER, benchmark.species)
+            assertFalse(unread(benchmark))
+            assertTrue(unread(calcAttacker(listOf(ditto), 0, true, observation)))
+            assertFalse(unread(calcAttacker(listOf(ditto, ditto), 1, true, observation)))
+        }
+    }
+
     @Test
     fun `the calc screen withholds a live transformed attacker but keeps hypotheticals`() {
-        val transformed = BattlerRuntimeObservation(
-            HnsBattlerRuntimeState(status = HnsBattlerRuntimeStatus.OBSERVED, partySlot = 0, volatileTransformed = true)
-        )
         val raw = engine("Machamp", "Rock Slide", snorlaxHp = 80)
         /** The Calc screen's KO plan for Rock Slide; null when it withholds the attacker's moves. */
         fun plan(
             slot: Int = 0, inBattle: Boolean = true, boxed: Boolean = false, observation: BattlerRuntimeObservation? = transformed
         ): KoPlannerAttack? {
-            if (CalcTabScreenView.areAttackerMovesUnread(inBattle, boxed, slot, observation)) return null
+            val attacker = if (boxed) {
+                val box = PcBoxSlot(0, ditto, nationalDex = 132, abilityId = 7, growthRate = 0)
+                CalcParticipantPresenter.pcBoxAttacker(box, "Ditto")!!
+            } else {
+                calcAttacker(listOf(ditto, ditto), slot, inBattle, observation)
+            }
+            if (CalcTabScreenView.areAttackerMovesUnread(inBattle, attacker, observation)) return null
             val pp = CalcTabScreenView.resolveDisplayedMoves(
                 inBattle = inBattle, isExactHns = true, isPcBoxHypothetical = boxed, selectedPartySlot = slot,
-                attackerMoves = intArrayOf(144, 157, 0, 0), attackerPp = intArrayOf(9, 3, 0, 0), livePlayerBattler = null,
+                attackerMoves = ditto.moves, attackerPp = ditto.pp, livePlayerBattler = null,
                 isTransformed = PartyMovePp.isObservedTransformed(observation, slot)
             ).single { it.id == 157 }.pp
             return KoPlannerAttack.of(raw, "Rock Slide", pack, pp)
@@ -229,6 +273,8 @@ class KoPlannerAttackTest {
 
         // The active battler no longer has its party's Rock Slide, and what it copied was not read.
         assertNull(plan())
+        // An invalid value in another field does not undo the Transform flag.
+        assertNull(plan(observation = transformed.copy(state = transformed.state.copy(status = HnsBattlerRuntimeStatus.OBSERVED_INVALID))))
         // A benched member, a PC Box attacker and the same member after the battle are hypotheticals.
         assertEquals(3, plan(slot = 1)!!.turns)
         assertEquals(4, plan(boxed = true)!!.turns)

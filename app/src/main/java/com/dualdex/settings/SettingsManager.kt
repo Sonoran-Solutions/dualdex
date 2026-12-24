@@ -6,8 +6,14 @@ import com.dualdex.adaptive.ExternalMonitorRole
 import com.dualdex.adaptive.TouchControlsPreference
 import com.dualdex.adaptive.UserLayoutOverride
 import com.dualdex.companion.ui.CompanionVisualStyle
+import com.dualdex.emulator.FloatingStickConfig
 import com.dualdex.emulator.InputManager
 import com.dualdex.emulator.ShaderFilter
+import com.dualdex.emulator.TouchCustomLayout
+import com.dualdex.emulator.TouchLayoutProfileKey
+import com.dualdex.emulator.TouchVisualSkin
+import com.dualdex.emulator.TurboCadence
+import com.dualdex.emulator.TurboConfig
 import com.dualdex.retroachievements.RaHardcorePolicy
 
 /** When the on-screen touch controls are shown (#153). */
@@ -19,6 +25,9 @@ fun TouchOverlayMode.toTouchControlsPreference() = when (this) {
     TouchOverlayMode.NEVER -> TouchControlsPreference.CONTROLLER_ONLY
     TouchOverlayMode.HYBRID -> TouchControlsPreference.HYBRID_UTILITY_ONLY
 }
+
+/** Vibration for on-screen controls. [CRISP] is the platform's virtual-key effect. */
+enum class TouchHapticMode(val label: String) { OFF("Off"), LIGHT("Light"), CRISP("Crisp") }
 
 enum class CompanionToggleShortcut { L3, R3, OFF }
 
@@ -240,6 +249,62 @@ open class SettingsManager(private val prefs: SharedPreferences) {
         set(value) {
             editIfWritable { putString(KEY_TOUCH_OVERLAY, value.name) }
         }
+
+    var touchVisualSkin: TouchVisualSkin
+        get() = TouchVisualSkin.values().firstOrNull { it.name == prefs.getString(KEY_TOUCH_SKIN, null) }
+            ?: TouchVisualSkin.MODERN_TRANSLUCENT
+        set(value) = editIfWritable { putString(KEY_TOUCH_SKIN, value.name) }
+
+    /** Replaces the on-screen D-pad with a stick that appears under the left thumb. */
+    var isFloatingStickEnabled: Boolean
+        get() = prefs.getBoolean(KEY_TOUCH_FLOATING_STICK, false)
+        set(value) = editIfWritable { putBoolean(KEY_TOUCH_FLOATING_STICK, value) }
+
+    /** See [FloatingStickConfig.diagonalBias]; 0 is 4-way. */
+    var floatingStickDiagonalBias: Float
+        get() = FloatingStickConfig.clampBias(
+            prefs.getFloat(KEY_TOUCH_STICK_DIAGONALS, FloatingStickConfig.DEFAULT_DIAGONAL_BIAS)
+        )
+        set(value) = editIfWritable { putFloat(KEY_TOUCH_STICK_DIAGONALS, FloatingStickConfig.clampBias(value)) }
+
+    /** On-screen auto-fire. The caller applies [TurboConfig.effective] for RetroAchievements Hardcore. */
+    var touchTurbo: TurboConfig
+        get() = TurboConfig(
+            buttons = prefs.getInt(KEY_TOUCH_TURBO_BUTTONS, 0) and TurboConfig.ELIGIBLE_MASK,
+            cadence = TurboCadence.values().firstOrNull { it.name == prefs.getString(KEY_TOUCH_TURBO_CADENCE, null) }
+                ?: TurboCadence.HZ_15
+        )
+        set(value) = editIfWritable {
+            putInt(KEY_TOUCH_TURBO_BUTTONS, value.buttons and TurboConfig.ELIGIBLE_MASK)
+            putString(KEY_TOUCH_TURBO_CADENCE, value.cadence.name)
+        }
+
+    var touchHapticMode: TouchHapticMode
+        get() = TouchHapticMode.values().firstOrNull { it.name == prefs.getString(KEY_TOUCH_HAPTICS, null) }
+            ?: TouchHapticMode.CRISP
+        set(value) = editIfWritable { putString(KEY_TOUCH_HAPTICS, value.name) }
+
+    /**
+     * In [TouchOverlayMode.AUTO], fade the controls out on gamepad input and restore them on a screen
+     * touch. Off keeps them on screen. The other modes are explicit choices and ignore this.
+     */
+    var isTouchAutoHideOnGamepad: Boolean
+        get() = prefs.getBoolean(KEY_TOUCH_AUTO_HIDE, true)
+        set(value) = editIfWritable { putBoolean(KEY_TOUCH_AUTO_HIDE, value) }
+
+    /** The custom layout for [key]; missing or corrupt data is the console default. */
+    fun touchLayout(key: TouchLayoutProfileKey): TouchCustomLayout =
+        TouchCustomLayout.fromJson(prefs.getString(KEY_TOUCH_LAYOUT_PREFIX + key.storageId, null))
+
+    /** Saves every entry in one edit; a default layout removes its stored value. */
+    fun setTouchLayouts(layouts: Map<TouchLayoutProfileKey, TouchCustomLayout>) = editIfWritable {
+        for ((key, layout) in layouts) {
+            val name = KEY_TOUCH_LAYOUT_PREFIX + key.storageId
+            if (layout.isDefault) remove(name) else putString(name, layout.toJson())
+        }
+    }
+
+    fun resetAllTouchLayouts() = setTouchLayouts(TouchLayoutProfileKey.ALL.associateWith { TouchCustomLayout.DEFAULT })
 
     /** Speed step remembered per ROM (by storage key); falls back to the global step. */
     fun romSpeed(romKey: String?): Int =
@@ -467,6 +532,14 @@ open class SettingsManager(private val prefs: SharedPreferences) {
         private const val KEY_TOUCH_SCALE = "touch_controls_scale"
         private const val KEY_TOUCH_OPACITY = "touch_controls_opacity"
         private const val KEY_TOUCH_OVERLAY = "key_touch_overlay_mode"
+        private const val KEY_TOUCH_SKIN = "touch_controls_skin"
+        private const val KEY_TOUCH_FLOATING_STICK = "touch_floating_stick"
+        private const val KEY_TOUCH_STICK_DIAGONALS = "touch_floating_stick_diagonals"
+        private const val KEY_TOUCH_TURBO_BUTTONS = "touch_turbo_buttons"
+        private const val KEY_TOUCH_TURBO_CADENCE = "touch_turbo_cadence"
+        private const val KEY_TOUCH_HAPTICS = "touch_haptic_mode"
+        private const val KEY_TOUCH_AUTO_HIDE = "touch_auto_hide_on_gamepad"
+        private const val KEY_TOUCH_LAYOUT_PREFIX = "touch_layout_"
         private const val KEY_ROM_SPEED_PREFIX = "key_rom_speed_"
         private const val KEY_TRIGGER_MODE = "key_trigger_shortcut_mode"
         private const val KEY_SHADER_FILTER = "key_shader_filter"

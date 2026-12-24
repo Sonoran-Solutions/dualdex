@@ -697,7 +697,10 @@ internal object UnboundCalcInputs {
         }
         val healthyMarvelScale = defender.ability == ABILITY_MARVEL_SCALE && defender.status == 0
         val canTriggerMarvelScale = healthyMarvelScale && move.id in statusInflictingMoveIds
-        if (multiHit && canTriggerMarvelScale) return refuse(CalcLimitation.UNBOUND_MOVE_NOT_MODELLED)
+        if (multiHit && healthyMarvelScale) {
+            if (canTriggerMarvelScale) return refuse(CalcLimitation.UNBOUND_MOVE_NOT_MODELLED)
+            values["move_inflicts_status"] = 0
+        }
         if (attacker.ability == ABILITY_PARENTAL_BOND) {
             // Twineedle is not an EFFECT_DOUBLE_HIT move, so CFRU would stack both mechanics.
             if (kind in parentalBondUnmodelledKinds || move.id == MOVE_TWINEEDLE) {

@@ -266,6 +266,10 @@ equal(ends(damage(bodySlam({ parental_bond_active: 0 }))), [39, 47], 'a single B
 const { move_inflicts_status: _status, ...undeclared } = bodySlam();
 refuses(undeclared, 'Parental Bond into a healthy Marvel Scale without the status chance');
 refuses(bodySlam({ hits_min: 2, hits_max: 2 }, {}), 'Twineedle into a healthy Marvel Scale');
+const { move_inflicts_status: _multiStatus, ...undeclaredMulti } = bodySlam({ hits_min: 2, hits_max: 2 }, {});
+refuses(undeclaredMulti, 'multi-hit into a healthy Marvel Scale without the status chance');
+equal(ends(damage(bodySlam({ hits_min: 2, hits_max: 2, move_inflicts_status: 0 }, {}))), [78, 94],
+  'safe two-hit move into a healthy Marvel Scale');
 
 // 7. Abilities.
 for (const [ability, type] of [[135, 15], [136, 23], [137, 2], [237, 13]]) {

@@ -386,9 +386,12 @@ function validate(input, gameType) {
     if (input.hits_min > input.hits_max) unsupported('hits_min');
     if (ability === 79 && input.hits_min !== input.hits_max) unsupported('hits_min'); // Skill Link
   }
-  // The first strike could switch on Marvel Scale's Defense boost, which later strikes would then face.
+  // The first strike could switch on Marvel Scale's Physical Defense boost, which later strikes would then face.
   const healthyMarvelScale = defenderAbility === 63 && input.defender_status === 0;
-  if (input.hits_max > 1 && healthyMarvelScale && input.move_inflicts_status === 1) unsupported('hits_max');
+  if (input.hits_max > 1 && input.category === 0 && healthyMarvelScale) {
+    need(input, 'move_inflicts_status');
+    if (input.move_inflicts_status === 1) unsupported('hits_max');
+  }
   if (input.parental_bond_active === 1) {
     if (ability !== 151 || input.hits_max > 1 || PARENTAL_BOND_UNMODELLED.includes(kind) ||
         (input.is_spread === 1 && input.target_count >= 2)) unsupported('parental_bond_active');

@@ -756,6 +756,18 @@ class DualDexNavigationItem(
     }
 }
 
+/**
+ * Segments per row so each is at least [minWidth] wide in [available] px: all [count] on one row
+ * where they fit, otherwise the fewest rows with the segments spread evenly over them.
+ */
+internal fun segmentColumns(available: Int, count: Int, minWidth: Int): Int {
+    if (count <= 1 || available >= count * minWidth) return count
+    val perRow = (available / minWidth.coerceAtLeast(1)).coerceAtLeast(1)
+    val rows = (count + perRow - 1) / perRow
+    return (count + rows - 1) / rows
+}
+
+/** Equal-width segments on one row, wrapping onto more rows before any gets narrower than 48 dp. */
 class DualDexSegmentedControl(
     context: Context,
     items: List<String>,
@@ -806,6 +818,45 @@ class DualDexSegmentedControl(
     }
 
     fun getSelectedIndex(): Int = selectedIndex
+
+    private fun columnsFor(width: Int) = segmentColumns(
+        width - paddingLeft - paddingRight, itemViews.size, context.dp(DualDexTheme.Spacing.touchTarget)
+    )
+
+    // The weighted LinearLayout still handles the ordinary single row.
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val width = MeasureSpec.getSize(widthMeasureSpec)
+        val columns = columnsFor(width)
+        if (MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.UNSPECIFIED || columns >= itemViews.size) {
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            return
+        }
+        var height = paddingTop + paddingBottom
+        for (row in itemViews.chunked(columns)) {
+            val cell = MeasureSpec.makeMeasureSpec((width - paddingLeft - paddingRight) / row.size, MeasureSpec.EXACTLY)
+            row.forEach { it.measure(cell, MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)) }
+            val rowHeight = row.maxOf { it.measuredHeight }
+            row.forEach { it.measure(cell, MeasureSpec.makeMeasureSpec(rowHeight, MeasureSpec.EXACTLY)) }
+            height += rowHeight
+        }
+        setMeasuredDimension(width, resolveSize(height, heightMeasureSpec))
+    }
+
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        val columns = columnsFor(r - l)
+        if (columns >= itemViews.size) {
+            super.onLayout(changed, l, t, r, b)
+            return
+        }
+        var y = paddingTop
+        for (row in itemViews.chunked(columns)) {
+            row.forEachIndexed { i, item ->
+                val x = paddingLeft + i * item.measuredWidth
+                item.layout(x, y, x + item.measuredWidth, y + item.measuredHeight)
+            }
+            y += row.first().measuredHeight
+        }
+    }
 
     private fun applySelectionStyles() {
         itemViews.forEachIndexed { index, tv ->

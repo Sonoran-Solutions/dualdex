@@ -251,8 +251,8 @@ class TouchOverlayView(context: Context, private val onMask: (Int) -> Unit) : Vi
     override fun onDraw(canvas: Canvas) {
         val g = geometry
         val d = resources.displayMetrics.density
-        rim.strokeWidth = 1.5f * d
-        pressedRim.strokeWidth = 2f * d
+        rim.strokeWidth = TouchControlsLayoutEngine.RIM_STROKE_DP * d
+        pressedRim.strokeWidth = TouchControlsLayoutEngine.PRESSED_RIM_STROKE_DP * d
         accentRing.strokeWidth = 2f * d
         g.dpad?.let { drawDpad(canvas, it) }
         for (b in g.buttons) drawButton(canvas, b)

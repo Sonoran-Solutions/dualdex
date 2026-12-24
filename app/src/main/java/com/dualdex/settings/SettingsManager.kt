@@ -8,6 +8,7 @@ import com.dualdex.adaptive.UserLayoutOverride
 import com.dualdex.companion.ui.CompanionVisualStyle
 import com.dualdex.emulator.InputManager
 import com.dualdex.emulator.ShaderFilter
+import com.dualdex.emulator.TouchControlsLayoutEngine
 import com.dualdex.emulator.TouchErgonomicsConfig
 import com.dualdex.emulator.TouchHapticStrength
 import com.dualdex.emulator.TouchLayoutPreset
@@ -216,19 +217,24 @@ open class SettingsManager(private val prefs: SharedPreferences) {
             ?: UserLayoutOverride.AUTO
         set(value) = editIfWritable { putString(KEY_LAYOUT_OVERRIDE, value.name) }
 
-    private fun Float.asScale() = if (isNaN()) 1f else coerceIn(0.80f, 1.25f)
-    private fun Float.asOpacity() = if (isNaN()) 0.55f else coerceIn(0.25f, 0.90f)
-
-    var touchControlsScale: Float
-        get() = prefs.getFloat(KEY_TOUCH_SCALE, 1f).asScale()
-        set(value) = editIfWritable { putFloat(KEY_TOUCH_SCALE, value.asScale()) }
-
-    var touchControlsOpacity: Float
-        get() = prefs.getFloat(KEY_TOUCH_OPACITY, 0.55f).asOpacity()
-        set(value) = editIfWritable { putFloat(KEY_TOUCH_OPACITY, value.asOpacity()) }
-
     // Real SharedPreferences throw when a key holds another type.
     private fun <T> readOr(default: T, read: () -> T): T = try { read() } catch (_: ClassCastException) { default }
+
+    var touchControlsScale: Float
+        get() = TouchControlsLayoutEngine.clampScale(
+            readOr(TouchControlsLayoutEngine.DEFAULT_SCALE) {
+                prefs.getFloat(KEY_TOUCH_SCALE, TouchControlsLayoutEngine.DEFAULT_SCALE)
+            }
+        )
+        set(value) = editIfWritable { putFloat(KEY_TOUCH_SCALE, TouchControlsLayoutEngine.clampScale(value)) }
+
+    var touchControlsOpacity: Float
+        get() = TouchControlsLayoutEngine.clampOpacity(
+            readOr(TouchControlsLayoutEngine.DEFAULT_OPACITY) {
+                prefs.getFloat(KEY_TOUCH_OPACITY, TouchControlsLayoutEngine.DEFAULT_OPACITY)
+            }
+        )
+        set(value) = editIfWritable { putFloat(KEY_TOUCH_OPACITY, TouchControlsLayoutEngine.clampOpacity(value)) }
 
     /** Unknown names, wrong types and out-of-range or non-finite numbers all read back as safe values. */
     var touchErgonomics: TouchErgonomicsConfig
@@ -284,8 +290,8 @@ open class SettingsManager(private val prefs: SharedPreferences) {
     }
 
     var touchOverlayMode: TouchOverlayMode
-        get() = TouchOverlayMode.values().firstOrNull { it.name == prefs.getString(KEY_TOUCH_OVERLAY, null) }
-            ?: TouchOverlayMode.AUTO
+        get() = readOr(null) { prefs.getString(KEY_TOUCH_OVERLAY, null) }
+            .let { name -> TouchOverlayMode.values().firstOrNull { it.name == name } } ?: TouchOverlayMode.AUTO
         set(value) {
             editIfWritable { putString(KEY_TOUCH_OVERLAY, value.name) }
         }

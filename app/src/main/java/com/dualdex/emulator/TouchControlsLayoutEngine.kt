@@ -1,5 +1,6 @@
 package com.dualdex.emulator
 
+import com.dualdex.adaptive.DisplayLayoutPolicy
 import com.dualdex.adaptive.InsetsPx
 import com.dualdex.adaptive.RectPx
 import com.dualdex.adaptive.TouchControlsLayout
@@ -13,6 +14,7 @@ import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /** Utility pills drawn next to the gameplay controls. Declaration order is display order. */
 enum class TouchUtilityAction { COMPANION, FAST_FORWARD, REWIND, PAUSE_SAVE }
@@ -29,6 +31,9 @@ data class FloatRect(val left: Float, val top: Float, val right: Float, val bott
         left <= other.left && top <= other.top && right >= other.right && bottom >= other.bottom
     fun intersects(other: FloatRect) =
         left < other.right && other.left < right && top < other.bottom && other.top < bottom
+
+    /** Grown by [by] on every side, or shrunk when it is negative. */
+    fun outset(by: Float) = FloatRect(left - by, top - by, right + by, bottom + by)
 
     fun translate(dx: Float, dy: Float) = FloatRect(left + dx, top + dy, right + dx, bottom + dy)
 
@@ -54,19 +59,24 @@ data class TouchButtonSpec(
     val round: Boolean
 )
 
-/** [rect] is the 48 x 36 dp visual pill; [hitRect] is its 48 x 48 dp touch target. */
+/**
+ * [rect] is the visual pill, 48 x 36 dp unless its neighbour is closer than 4 dp; [hitRect] is its
+ * 48 x 48 dp touch target.
+ */
 data class TouchUtilitySpec(val action: TouchUtilityAction, val rect: FloatRect, val hitRect: FloatRect)
 
 /**
  * [layout] and [effectivePreset] are what was actually used; either differs from the request after
  * a fallback. Utility-only geometry has nothing to rearrange and always reports STANDARD.
+ * [videoObstacle] is the video the controls keep clear of, or null when they float over it.
  */
 data class TouchControlsGeometry(
     val layout: TouchControlsLayout,
     val dpad: TouchDpadSpec?,
     val buttons: List<TouchButtonSpec>,
     val utilities: List<TouchUtilitySpec>,
-    val effectivePreset: TouchLayoutPreset = TouchLayoutPreset.STANDARD
+    val effectivePreset: TouchLayoutPreset = TouchLayoutPreset.STANDARD,
+    val videoObstacle: FloatRect? = null
 ) {
     fun utility(action: TouchUtilityAction) = utilities.firstOrNull { it.action == action }
 
@@ -123,8 +133,15 @@ object TouchControlsLayoutEngine {
     const val UTILITY_H_DP = 36f
     const val MIN_TARGET_DP = 48f
 
-    /** Width of each outer cluster column in the tabletop and corner-anchored layouts. */
-    const val COLUMN_DP = 180f
+    /** Outline widths, centred on a control's edge, so half of each is painted outside it. */
+    const val RIM_STROKE_DP = 1.5f
+    const val PRESSED_RIM_STROKE_DP = 2f
+
+    /** Room a nudged cluster leaves beside the video, the HUD and the safe edge for its outline. */
+    const val RIM_CLEARANCE_DP = PRESSED_RIM_STROKE_DP / 2f + 0.25f
+
+    /** Widest outer cluster column in the tabletop and corner-anchored layouts. */
+    const val COLUMN_DP = DisplayLayoutPolicy.TABLETOP_COLUMN_MAX_DP.toFloat()
 
     /** Narrowest pillarbox gutter that still holds a minimum-scale cluster. */
     const val MIN_GUTTER_DP = 112f
@@ -144,6 +161,13 @@ object TouchControlsLayoutEngine {
     private const val DECK_ROOMY_H_DP = 296f
     private const val COLUMN_TIGHT_DP = 136f
 
+    // A column too narrow to share its shoulder row pairs its rows up before the pad gets this small.
+    private const val MIN_STACKED_PAD_DP = 80f
+
+    // Below this share of its usual side margins a portrait deck has no room for three clusters.
+    private const val MIN_DECK_SPACING = 0.2f
+    private const val TIGHT_EDGE_DP = 2f
+
     // Only reached in containers far smaller than any supported pane.
     private const val MIN_FIT_SCALE = 0.4f
 
@@ -153,8 +177,8 @@ object TouchControlsLayoutEngine {
     // One-handed never draws smaller than compact does at the smallest user scale.
     private const val MIN_ONE_HANDED_SCALE = MIN_SCALE * COMPACT_FACTOR
 
-    // Keeps a nudged control clear of its neighbour despite float rounding.
-    private const val NUDGE_EPS_PX = 1f / 64f
+    // Keeps a nudged control clear of its neighbour, and touching neighbours valid, despite rounding.
+    private const val EPS_PX = 1f / 64f
 
     fun clampScale(scale: Float) = if (scale.isFinite()) scale.coerceIn(MIN_SCALE, MAX_SCALE) else DEFAULT_SCALE
 
@@ -184,35 +208,46 @@ object TouchControlsLayoutEngine {
         }
         val safePx = request.touchSafeInsets.inset(RectPx(0, 0, request.widthPx, request.heightPx))
         if (safePx.isEmpty) return TouchControlsGeometry.EMPTY
+        val d = density(request)
+        val safe = safePx.toFloatRect()
         val config = request.ergonomics.sanitized()
-        val standard = place(request, TouchLayoutPreset.STANDARD) ?: return TouchControlsGeometry.EMPTY
-        if (request.utilityOnly) return standard
+        val wanted = if (request.utilityOnly) TouchLayoutPreset.STANDARD else config.preset
+        // Left-handed fits wherever standard does, being its exact reflection.
+        val last = if (wanted == TouchLayoutPreset.LEFT_HANDED) wanted else TouchLayoutPreset.STANDARD
+        val tight = place(request, last, config.swapShouldersWithMirror, tight = true) ?: return TouchControlsGeometry.EMPTY
 
         // Layouts beside or below the video keep clear of it. Where even the standard controls
         // float over it, it is a backdrop rather than an obstacle.
-        val video = request.videoViewport?.toFloatRect()?.takeIf { v -> standard.hitRects().none(v::intersects) }
-        val safe = safePx.toFloatRect()
-        val placed = when (config.preset) {
-            TouchLayoutPreset.STANDARD -> standard
-            // An exact reflection fits wherever the standard layout does.
-            TouchLayoutPreset.LEFT_HANDED -> place(request, config.preset, config.swapShouldersWithMirror)
-            else -> listOf(config.preset, TouchLayoutPreset.COMPACT).firstNotNullOfOrNull { preset ->
-                place(request, preset, config.swapShouldersWithMirror)?.takeIf { isWellFormed(it, safe, video) }
-            }
-        } ?: standard
-        return nudge(placed, config, density(request), safe, video)
+        val reference = place(request, last) ?: tight
+        val video = request.videoViewport?.toFloatRect()?.takeIf { v -> reference.hitRects().none(v::intersects) }
+        val hud = if (request.layout == TouchControlsLayout.TABLETOP_SPLIT_DECK) hudRect(safePx, d) else null
+        val obstacles = listOfNotNull(video, hud)
+        val candidates = if (wanted.isOneHanded) listOf(wanted, TouchLayoutPreset.COMPACT, last) else listOf(wanted, last)
+        val placed = candidates.distinct().firstNotNullOfOrNull { preset ->
+            place(request, preset, config.swapShouldersWithMirror)?.takeIf { isWellFormed(it, safe, obstacles) }
+        } ?: tight
+        return nudge(placed, config, d, safe, video, hud).copy(videoObstacle = video)
     }
+
+    /** The tabletop glance HUD, placed by the policy's own rule. */
+    private fun hudRect(safe: RectPx, d: Float) = DisplayLayoutPolicy.tabletopHudRect(
+        safe, (DisplayLayoutPolicy.TABLETOP_COLUMN_MAX_DP * d).roundToInt()
+    ).toFloatRect()
 
     private fun density(request: TouchControlsLayoutRequest) =
         request.density.takeIf { it.isFinite() && it > 0f } ?: 1f
 
     private fun RectPx.toFloatRect() = FloatRect(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat())
 
-    /** The unvalidated geometry of [preset], or null when its container is plainly too tight. */
+    /**
+     * The unvalidated geometry of [preset], or null when its container is plainly too tight.
+     * [tight] forces the paired-row columns, which fit any container without overlap.
+     */
     private fun place(
         request: TouchControlsLayoutRequest,
         preset: TouchLayoutPreset,
-        swapShoulders: Boolean = true
+        swapShoulders: Boolean = true,
+        tight: Boolean = false
     ): TouchControlsGeometry? {
         val mirrored = preset.isMirrored
         val w = request.widthPx
@@ -229,7 +264,8 @@ object TouchControlsLayoutEngine {
             actions = if (mirrored) actions.reversed() else actions,
             utilityOnly = request.utilityOnly,
             compact = preset == TouchLayoutPreset.COMPACT,
-            oneHanded = preset == TouchLayoutPreset.ONE_HANDED_RIGHT || preset == TouchLayoutPreset.ONE_HANDED_LEFT
+            oneHanded = preset.isOneHanded,
+            tight = tight
         )
         val g = when (request.layout) {
             TouchControlsLayout.PORTRAIT_DECK -> pass.portraitDeck()
@@ -257,10 +293,11 @@ object TouchControlsLayoutEngine {
         }.reversed()
     )
 
-    private fun isWellFormed(g: TouchControlsGeometry, safe: FloatRect, video: FloatRect?): Boolean {
-        val hits = g.hitRects()
+    private fun isWellFormed(g: TouchControlsGeometry, safe: FloatRect, obstacles: List<FloatRect>): Boolean {
+        // Shrinking one side forgives targets that merely touch.
+        val hits = g.hitRects().map { it.outset(-EPS_PX) }
         return hits.withIndex().all { (i, hit) ->
-            safe.contains(hit) && video?.intersects(hit) != true &&
+            safe.contains(hit) && obstacles.none(hit::intersects) &&
                 (i + 1 until hits.size).none { hits[it].intersects(hit) }
         }
     }
@@ -270,24 +307,26 @@ object TouchControlsLayoutEngine {
         g: TouchControlsGeometry,
         config: TouchErgonomicsConfig,
         d: Float,
-        safe: FloatRect,
-        video: FloatRect?
+        safeArea: FloatRect,
+        video: FloatRect?,
+        hud: FloatRect?
     ): TouchControlsGeometry {
         val dpad = g.dpad ?: return g
-        // Clusters never cross the centre line, nor the glance HUD between the tabletop columns.
-        val halfW = safe.width / 2f
-        val column = if (g.layout == TouchControlsLayout.TABLETOP_SPLIT_DECK) min(COLUMN_DP * d, halfW) else halfW
-        val middle = FloatRect(safe.left + column, safe.top, safe.right - column, safe.bottom)
-        val fixed = listOfNotNull(video, middle) + g.utilities.map { it.hitRect }
+        // Outlines are painted past a control's edge, so clusters stop short of what they must not cover.
+        val rim = RIM_CLEARANCE_DP * d
+        val safe = safeArea.outset(-rim)
+        // Clusters never cross the glance HUD between the tabletop columns, nor the centre line.
+        val middle = hud ?: safeArea.copy(left = safeArea.centerX, right = safeArea.centerX)
+        val fixed = listOfNotNull(video, middle).map { it.outset(rim) } + g.utilities.map { it.hitRect }
         val (face, others) = g.buttons.partition { it.bit == BTN_A || it.bit == BTN_B }
 
         val (px, py) = slide(
-            listOf(dpad.bounds), fixed + g.buttons.map { it.hitRect }, safe,
+            listOf(dpad.bounds), fixed + g.buttons.map { it.hitRect }, safe, rim,
             config.dpadOffsetXDp * d, config.dpadOffsetYDp * d
         )
         val movedDpad = dpad.copy(centerX = dpad.centerX + px, centerY = dpad.centerY + py)
         val (fx, fy) = slide(
-            face.map { it.hitRect }, fixed + others.map { it.hitRect } + movedDpad.bounds, safe,
+            face.map { it.hitRect }, fixed + others.map { it.hitRect } + movedDpad.bounds, safe, rim,
             config.faceOffsetXDp * d, config.faceOffsetYDp * d
         )
         return g.copy(
@@ -301,28 +340,33 @@ object TouchControlsLayoutEngine {
 
     /** The part of ([dx], [dy]) that [group] can travel, sideways first and then vertically. */
     private fun slide(
-        group: List<FloatRect>, obstacles: List<FloatRect>, safe: FloatRect, dx: Float, dy: Float
+        group: List<FloatRect>, obstacles: List<FloatRect>, safe: FloatRect, rim: Float, dx: Float, dy: Float
     ): Pair<Float, Float> {
-        val x = reach(group, obstacles, safe, dx)
+        val x = reach(group, obstacles, safe, rim, dx)
         // Swapping the axes lets one sweep serve both directions.
         fun FloatRect.transposed() = FloatRect(top, left, bottom, right)
         val y = reach(
-            group.map { it.translate(x, 0f).transposed() }, obstacles.map { it.transposed() }, safe.transposed(), dy
+            group.map { it.translate(x, 0f).transposed() }, obstacles.map { it.transposed() }, safe.transposed(), rim, dy
         )
         return Pair(x, y)
     }
 
-    /** How far of [want] the group can move along x. Rects it already touches cannot trap it. */
-    private fun reach(group: List<FloatRect>, obstacles: List<FloatRect>, safe: FloatRect, want: Float): Float {
+    /**
+     * How far of [want] the group can move along x. A rect it already sits deeper than [rim] inside
+     * cannot trap it.
+     */
+    private fun reach(
+        group: List<FloatRect>, obstacles: List<FloatRect>, safe: FloatRect, rim: Float, want: Float
+    ): Float {
         if (want == 0f) return 0f
         val forward = want > 0f
         var limit = abs(want)
         for (r in group) {
-            limit = min(limit, (if (forward) safe.right - r.right else r.left - safe.left) - NUDGE_EPS_PX)
+            limit = min(limit, (if (forward) safe.right - r.right else r.left - safe.left) - EPS_PX)
             for (o in obstacles) {
                 val inLane = r.top < o.bottom && o.top < r.bottom
                 val room = if (forward) o.left - r.right else r.left - o.right
-                if (inLane && room >= 0f) limit = min(limit, room - NUDGE_EPS_PX)
+                if (inLane && room >= -rim - EPS_PX) limit = min(limit, room - EPS_PX)
             }
         }
         return max(0f, limit).let { if (forward) it else -it }
@@ -335,7 +379,8 @@ object TouchControlsLayoutEngine {
         val actions: List<TouchUtilityAction>,
         val utilityOnly: Boolean,
         val compact: Boolean = false,
-        val oneHanded: Boolean = false
+        val oneHanded: Boolean = false,
+        val tight: Boolean = false
     ) {
         /** Applied after fitting, so compact stays tighter than standard in a tight container too. */
         val sizeFactor = if (compact) COMPACT_FACTOR else 1f
@@ -343,11 +388,11 @@ object TouchControlsLayoutEngine {
         val gap = GAP_DP * d
         val target = MIN_TARGET_DP * d
 
-        fun pill(action: TouchUtilityAction, left: Float, top: Float): TouchUtilitySpec {
+        /** [pitch] is the distance to the next pill; the drawn pills never quite touch. */
+        fun pill(action: TouchUtilityAction, left: Float, top: Float, pitch: Float = deckPillPitch): TouchUtilitySpec {
             val hit = FloatRect(left, top, left + target, top + target)
-            return TouchUtilitySpec(
-                action, FloatRect.centered(hit.centerX, hit.centerY, UTILITY_W_DP * d, UTILITY_H_DP * d), hit
-            )
+            val w = min(UTILITY_W_DP * d, pitch - DECK_PILL_GAP_DP * d)
+            return TouchUtilitySpec(action, FloatRect.centered(hit.centerX, hit.centerY, w, UTILITY_H_DP * d), hit)
         }
 
         /** A pill-shaped button drawn centred in a hit rect of at least 48 dp per side. */
@@ -370,18 +415,19 @@ object TouchControlsLayoutEngine {
             val aRect = FloatRect(left + a * (FACE_PAIR_W - 1f), top, left + a * FACE_PAIR_W, top + a)
             val bRect = FloatRect(left, top + a * (FACE_PAIR_H - 1f), left + a, top + a * FACE_PAIR_H)
             val pitch = max(target, a * (FACE_PAIR_W - 1f))
-            fun hit(rect: FloatRect, hitCx: Float): FloatRect {
+            // Each target slides within its own half of the zone before it gives up any width.
+            fun hit(rect: FloatRect, hitCx: Float, from: Float, to: Float): FloatRect {
                 if (a >= target) return rect
+                val hitLeft = (hitCx - target / 2f).coerceAtMost(to - target).coerceAtLeast(from)
                 val hitTop = (rect.centerY - target / 2f).coerceAtMost(zone.bottom - target).coerceAtLeast(zone.top)
                 return FloatRect(
-                    min(rect.left, max(hitCx - target / 2f, zone.left)), min(rect.top, hitTop),
-                    max(rect.right, min(hitCx + target / 2f, zone.right)),
-                    max(rect.bottom, min(hitTop + target, zone.bottom))
+                    min(rect.left, hitLeft), min(rect.top, hitTop),
+                    max(rect.right, min(hitLeft + target, to)), max(rect.bottom, min(hitTop + target, zone.bottom))
                 )
             }
             return listOf(
-                TouchButtonSpec(BTN_A, "A", aRect, hit(aRect, cx + pitch / 2f), round = true),
-                TouchButtonSpec(BTN_B, "B", bRect, hit(bRect, cx - pitch / 2f), round = true)
+                TouchButtonSpec(BTN_A, "A", aRect, hit(aRect, cx + pitch / 2f, cx, zone.right), round = true),
+                TouchButtonSpec(BTN_B, "B", bRect, hit(bRect, cx - pitch / 2f, zone.left, cx), round = true)
             )
         }
 
@@ -392,6 +438,7 @@ object TouchControlsLayoutEngine {
 
         fun portraitDeck(): TouchControlsGeometry? {
             if (oneHanded) return oneHandedCluster(TouchControlsLayout.PORTRAIT_DECK)
+            if (tight) return halves(TouchControlsLayout.PORTRAIT_DECK, safe.top, columnWidth())
             val rowTop = safe.top + margin
             val pillPitch = deckPillPitch
             val pillsW = deckPillsWidth
@@ -411,14 +458,26 @@ object TouchControlsLayoutEngine {
 
             val dpadD = baseDpad * s * d
             val face = baseFace * s * d
-            val pairW = if (compact) faceHitWidth(face) else face * FACE_PAIR_W
-
-            // START/SELECT share the gap between the clusters: side by side when it is wide enough.
-            val gapLeft = safe.left + side + dpadD + gap
-            val gapRight = safe.right - side - pairW - gap
             val ssW = START_SELECT_W_DP * s * d
             val ssH = START_SELECT_H_DP * s * d
             val ssSlotW = max(ssW, target)
+
+            // Small A/B have targets wider than they are drawn. Where those would run into START/SELECT,
+            // the deck is spaced by targets and its margins give way.
+            val drawnW = face * FACE_PAIR_W
+            val hitW = faceHitWidth(face)
+            val between = safe.width - 2 * (side + gap) - dpadD
+            val overhangRoom = gap + min(0f, between - drawnW - ssSlotW) / 2f
+            val byTarget = compact || (hitW - drawnW) / 2f > overhangRoom
+            val pairW = if (byTarget) hitW else drawnW
+            val spacing = if (byTarget) min(1f, 1f + (between - hitW - ssSlotW) / (2 * (side + gap))) else 1f
+            if (spacing < MIN_DECK_SPACING) return null
+            val edge = side * spacing
+            val clusterGap = gap * spacing
+
+            // START/SELECT share the gap between the clusters: side by side when it is wide enough.
+            val gapLeft = safe.left + edge + dpadD + clusterGap
+            val gapRight = safe.right - edge - pairW - clusterGap
             val x = (gapLeft + gapRight) / 2f
             val sideBySide = gapRight - gapLeft >= 2 * ssSlotW + gap
             val ssHalfW = if (sideBySide) ssSlotW + gap / 2f else ssSlotW / 2f
@@ -428,10 +487,10 @@ object TouchControlsLayoutEngine {
                 min(COMPACT_INWARD_DP * d, (gapRight - gapLeft) / 2f - ssHalfW).coerceAtLeast(0f)
             } else 0f
             val cy = if (compact) bandBottom - dpadD / 2f else (bandTop + bandBottom) / 2f
-            val dpad = TouchDpadSpec(safe.left + side + inward + dpadD / 2f, cy, dpadD / 2f)
+            val dpad = TouchDpadSpec(safe.left + edge + inward + dpadD / 2f, cy, dpadD / 2f)
             val buttons = ArrayList<TouchButtonSpec>()
             buttons += facePair(
-                safe.right - side - inward - pairW / 2f, cy, face,
+                safe.right - edge - inward - pairW / 2f, cy, face,
                 FloatRect(x + ssHalfW, rowTop + target, safe.right, safe.bottom)
             )
             if (sideBySide) {
@@ -472,13 +531,18 @@ object TouchControlsLayoutEngine {
 
         fun columnWidth(widthScale: Float = 1f) = min(COLUMN_DP * widthScale * d, safe.width / 2f)
 
+        /** Two columns of the safe area, each [w] wide, from [top] to its bottom edge. */
+        fun halves(layout: TouchControlsLayout, top: Float, w: Float, utilityPillsAtBottom: Boolean = false) = columns(
+            layout,
+            FloatRect(safe.left, top, safe.left + w, safe.bottom),
+            FloatRect(safe.right - w, top, safe.right, safe.bottom),
+            utilityPillsAtBottom
+        )
+
+        /** Fills exactly what the glance HUD leaves free on either side. */
         fun tabletop(): TouchControlsGeometry? {
-            val w = columnWidth()
-            return columns(
-                TouchControlsLayout.TABLETOP_SPLIT_DECK,
-                FloatRect(safe.left, safe.top, safe.left + w, safe.bottom),
-                FloatRect(safe.right - w, safe.top, safe.right, safe.bottom)
-            )
+            val deck = RectPx(safe.left.toInt(), safe.top.toInt(), safe.right.toInt(), safe.bottom.toInt())
+            return halves(TouchControlsLayout.TABLETOP_SPLIT_DECK, safe.top, hudRect(deck, d).left - safe.left)
         }
 
         /** Outer bottom corners, with a height set by the dp specs rather than the window. */
@@ -487,12 +551,7 @@ object TouchControlsLayoutEngine {
             val w = columnWidth(max(1f, scale))
             val natural = columnFixedHeight() + columnBaseDpad(w) * scale * d
             val top = max(safe.top, safe.bottom - natural)
-            return columns(
-                TouchControlsLayout.CORNER_ANCHORED_BOUNDED,
-                FloatRect(safe.left, top, safe.left + w, safe.bottom),
-                FloatRect(safe.right - w, top, safe.right, safe.bottom),
-                utilityPillsAtBottom = utilityOnly
-            )
+            return halves(TouchControlsLayout.CORNER_ANCHORED_BOUNDED, top, w, utilityPillsAtBottom = utilityOnly)
         }
 
         // Margins plus the pill, shoulder and START/SELECT rows, each one 48 dp target tall.
@@ -503,7 +562,8 @@ object TouchControlsLayoutEngine {
 
         /**
          * Two outer columns, each stacked top to bottom: utility pills, shoulder, D-pad or A/B,
-         * then SELECT (left) or START (right). Nothing is placed between the columns.
+         * then SELECT (left) or START (right). Nothing is placed between the columns. Where that stack
+         * would crush the D-pad, standard uses [tightColumns] and compact gives way to it.
          */
         fun columns(
             layout: TouchControlsLayout,
@@ -512,6 +572,7 @@ object TouchControlsLayoutEngine {
             utilityPillsAtBottom: Boolean = false
         ): TouchControlsGeometry? {
             if (oneHanded) return oneHandedColumn(layout, left, right)
+            if (tight) return tightColumns(layout, left, right)
             if (utilityOnly) {
                 val top = if (utilityPillsAtBottom) left.bottom - margin - target else left.top + margin
                 return TouchControlsGeometry(layout, null, emptyList(), columnPills(left, right, top))
@@ -529,6 +590,9 @@ object TouchControlsLayoutEngine {
             val pillsW = 2 * target + gap
             val sharedSlot = colW - 2 * margin - pillsW - gap
             val stackedPad = colH - columnFixedHeight()
+            if (colW < 2 * target || (sharedSlot < target && stackedPad < MIN_STACKED_PAD_DP * d)) {
+                return if (compact) null else tightColumns(layout, left, right)
+            }
             val floorPad = baseDpad * MIN_FIT_SCALE * d
             val sharesRow = sharedSlot >= target && floorPad > if (compact) stackedPad else stackedPad + 2 * gap - d
             val fixedH = columnFixedHeight() - if (sharesRow) target + gap else 0f
@@ -569,14 +633,121 @@ object TouchControlsLayoutEngine {
             )
         }
 
+        /**
+         * [columns] for a container too short or narrow for them: the rows are paired up beside each
+         * other above the D-pad and A/B, or stacked one to a row where that gives larger targets.
+         * Every control gets its own cell and shrinks into it, so nothing overlaps at any size.
+         */
+        fun tightColumns(layout: TouchControlsLayout, left: FloatRect, right: FloatRect): TouchControlsGeometry {
+            val w = min(left.width, right.width)
+            val h = min(left.height, right.height)
+            val (leftActions, rightActions) = splitActions()
+
+            // Stacked, a column needs its rows plus either A above B or a D-pad of 1.5 rows.
+            val stackRows = if (utilityOnly) 2f else max(rightActions.size + 4f, 5.5f)
+            val stackedH = min(target, h / stackRows)
+            // A quarter pixel absorbs the rounding of the column itself.
+            val paired = w / 2f + 0.25f >= min(stackedH, w)
+            val rowH = if (paired) min(target, h / 3f) else stackedH
+            val cellW = if (paired) min(w / 2f, target + gap) else w
+
+            val padSpec = DPAD_MIN_DP * scale * d
+            val rows = if (paired) 2 else 4
+            val mainH = max(min(w, padSpec), if (paired) rowH else 2 * rowH)
+            val rowGap = min(gap, max(0f, h - rows * rowH - mainH) / (rows + 2))
+            fun rowTop(row: Int) = left.top + rowGap + row * (rowH + rowGap)
+            // Measured from the next row, so rows without a gap share an edge exactly.
+            fun rowBottom(row: Int) = rowTop(row + 1) - rowGap
+
+            /** Cell [i] of a column's utility pills followed by its two buttons. */
+            fun cell(column: FloatRect, pills: Int, i: Int, wide: Float): FloatRect {
+                val row = if (!paired) i else if (i < pills) 0 else 1
+                val side = when {
+                    !paired -> 0f
+                    // A lone pill keeps to the outer edge, like the shoulder below it.
+                    i < pills && pills == 1 -> if (column === left) -0.5f else 0.5f
+                    else -> (if (i < pills) i else i - pills) - 0.5f
+                }
+                val hit = FloatRect.centered(column.centerX + side * cellW, 0f, min(max(wide, target), cellW), 0f)
+                return FloatRect(
+                    max(hit.left, if (side > 0f) column.centerX else column.left), rowTop(row),
+                    min(hit.right, if (side < 0f) column.centerX else column.right), rowBottom(row)
+                )
+            }
+            fun drawn(hit: FloatRect, wide: Float, high: Float) = FloatRect.centered(
+                hit.centerX, hit.centerY,
+                min(wide, max(hit.width - DECK_PILL_GAP_DP * d, hit.width / 2f)), high
+            ).let { it.copy(top = max(it.top, hit.top), bottom = min(it.bottom, hit.bottom)) }
+            fun pills(column: FloatRect, own: List<TouchUtilityAction>) = own.mapIndexed { i, action ->
+                val hit = cell(column, own.size, i, target)
+                TouchUtilitySpec(action, drawn(hit, UTILITY_W_DP * d, UTILITY_H_DP * d), hit)
+            }
+            val utilities = pills(left, leftActions) + pills(right, rightActions)
+            if (utilityOnly) return TouchControlsGeometry(layout, null, emptyList(), utilities)
+
+            fun button(bit: Int, label: String, column: FloatRect, pills: Int, i: Int, wide: Float, high: Float) =
+                cell(column, pills, pills + i, wide * scale * d).let { hit ->
+                    TouchButtonSpec(bit, label, drawn(hit, wide * scale * d, high * scale * d), hit, round = false)
+                }
+            val nLeft = leftActions.size
+            val nRight = rightActions.size
+            // Shoulders sit on the outer edge when they share a row, and above START/SELECT otherwise.
+            val rSlot = if (paired) 1 else 0
+            val buttons = listOf(
+                button(BTN_L, "L", left, nLeft, 0, SHOULDER_W_DP, SHOULDER_H_DP),
+                button(BTN_R, "R", right, nRight, rSlot, SHOULDER_W_DP, SHOULDER_H_DP),
+                button(BTN_SELECT, "SELECT", left, nLeft, 1, START_SELECT_W_DP, START_SELECT_H_DP),
+                button(BTN_START, "START", right, nRight, 1 - rSlot, START_SELECT_W_DP, START_SELECT_H_DP)
+            )
+
+            /** What is left of [column] below its rows. */
+            fun main(column: FloatRect, pills: Int): FloatRect {
+                val lastRow = if (paired) 1 else pills + 1
+                return column.copy(top = rowBottom(lastRow), bottom = column.top + h)
+            }
+            val padZone = main(left, nLeft)
+            val padRoom = min(padZone.width, padZone.height)
+            val dpadD = min(padSpec, padRoom - 2 * min(TIGHT_EDGE_DP * d, padRoom / 8f))
+            val faceZone = main(right, nRight)
+            val edge = min(TIGHT_EDGE_DP * d, min(faceZone.width, faceZone.height) / 8f)
+            val faceSpec = FACE_MIN_DP * scale * d
+            val face = if (paired) {
+                val a = min(
+                    faceSpec,
+                    min((faceZone.width - 2 * edge) / FACE_PAIR_W, (faceZone.height - 2 * edge) / FACE_PAIR_H)
+                )
+                facePair(faceZone.centerX, faceZone.centerY, a, faceZone)
+            } else {
+                val cellH = min(faceZone.height / 2f, target + gap)
+                val a = min(faceSpec, min(faceZone.width, cellH) - 2 * edge)
+                val shift = min((faceZone.width - a) / 2f - edge, a / 2f)
+                val cy = faceZone.centerY
+                fun stacked(bit: Int, label: String, x: Float, y: Float, hit: FloatRect) =
+                    TouchButtonSpec(bit, label, FloatRect.centered(x, y, a, a), hit, round = true)
+                listOf(
+                    stacked(BTN_A, "A", faceZone.centerX + shift, cy - cellH / 2f, faceZone.copy(top = max(cy - cellH, faceZone.top), bottom = cy)),
+                    stacked(BTN_B, "B", faceZone.centerX - shift, cy + cellH / 2f, faceZone.copy(top = cy, bottom = min(cy + cellH, faceZone.bottom)))
+                )
+            }
+            return TouchControlsGeometry(
+                layout, TouchDpadSpec(padZone.centerX, padZone.centerY, dpadD / 2f), face + buttons, utilities
+            )
+        }
+
+        /** The pills of the left and the right column, each in left-to-right order. */
+        fun splitActions() =
+            actions.partition { it == TouchUtilityAction.COMPANION || it == TouchUtilityAction.PAUSE_SAVE }
+
         fun columnPills(left: FloatRect, right: FloatRect, pillTop: Float): List<TouchUtilitySpec> {
-            val pillPitch = target + gap
-            val leftActions = actions.filter { it == TouchUtilityAction.COMPANION || it == TouchUtilityAction.PAUSE_SAVE }
-            val rightActions = actions - leftActions.toSet()
+            val (leftActions, rightActions) = splitActions()
+            // Two 48 dp pills fit a 96 dp column; under 112 they share out what is left evenly.
+            val spare = max(0f, min(left.width, right.width) - 2 * target)
+            val edge = if (spare >= margin + gap) margin else spare / 3f
+            val pillPitch = target + if (spare >= margin + gap) gap else edge
             return leftActions.mapIndexed { i, action ->
-                pill(action, left.left + margin + i * pillPitch, pillTop)
+                pill(action, left.left + edge + i * pillPitch, pillTop, pillPitch)
             } + rightActions.mapIndexed { i, action ->
-                pill(action, right.right - margin - target - (rightActions.size - 1 - i) * pillPitch, pillTop)
+                pill(action, right.right - edge - target - (rightActions.size - 1 - i) * pillPitch, pillTop, pillPitch)
             }
         }
 
@@ -692,6 +863,9 @@ data class TouchPointerResult(
  * to the views underneath. Each pointer keeps the role it went down with: a D-pad pointer steers
  * by angle wherever it slides, a button pointer presses whichever button it is over, and a utility
  * pointer fires its action only if it is released without ever leaving its pill.
+ *
+ * The D-pad has one owner at a time, like a physical pad: the newest pointer on it steers, and
+ * lifting that pointer hands the pad back to the one before.
  */
 class TouchPointerTracker(
     var geometry: TouchControlsGeometry = TouchControlsGeometry.EMPTY,
@@ -711,18 +885,13 @@ class TouchPointerTracker(
     val mask: Int
         get() {
             val dpad = geometry.dpad
-            var bits = 0
-            for (p in pointers.values) {
-                if (p.role == Role.DPAD && dpad != null) {
-                    bits = bits or TouchDpadInputResolver.steer(
-                        p.x - dpad.centerX, p.y - dpad.centerY, dpad.radius,
-                        ergonomics.dpadDeadzoneFraction, ergonomics.diagonalBiasDegrees
-                    )
-                } else if (p.role == Role.BUTTON) {
-                    bits = bits or (buttonAt(p.x, p.y)?.bit ?: 0)
-                }
-            }
-            return bits
+            val owner = pointers.values.lastOrNull { it.role == Role.DPAD }
+            var bits = if (dpad == null || owner == null) 0 else TouchDpadInputResolver.steer(
+                owner.x - dpad.centerX, owner.y - dpad.centerY, dpad.radius,
+                ergonomics.dpadDeadzoneFraction, ergonomics.diagonalBiasDegrees
+            )
+            for (p in pointers.values) if (p.role == Role.BUTTON) bits = bits or (buttonAt(p.x, p.y)?.bit ?: 0)
+            return TouchDpadInputResolver.withoutOpposites(bits)
         }
 
     /** Utility pills currently held by a pointer that can still activate them. */
@@ -783,7 +952,8 @@ class TouchPointerTracker(
     private fun isOverUtility(action: TouchUtilityAction?, x: Float, y: Float) =
         action != null && geometry.utility(action)?.hitRect?.contains(x, y) == true
 
-    // The D-pad's slop ring ranks last so it never steals a touch aimed at a neighbouring control.
+    // The D-pad's slop ring ranks last so it never steals a touch aimed at a neighbouring control, and
+    // stops at the video beside it: only a pointer that already owns the pad may steer from there.
     private fun classify(x: Float, y: Float): Pointer {
         val dpad = geometry.dpad
         val dpadDistance = dpad?.let { hypot(x - it.centerX, y - it.centerY) }
@@ -792,8 +962,8 @@ class TouchPointerTracker(
             dpad != null && dpadDistance != null && dpadDistance <= dpad.radius -> Role.DPAD
             buttonAt(x, y) != null -> Role.BUTTON
             utility != null -> Role.UTILITY
-            dpad != null && dpadDistance != null && dpadDistance <= dpad.radius * TouchControlsLayoutEngine.DPAD_SLOP ->
-                Role.DPAD
+            dpad != null && dpadDistance != null && dpadDistance <= dpad.radius * TouchControlsLayoutEngine.DPAD_SLOP &&
+                geometry.videoObstacle?.contains(x, y) != true -> Role.DPAD
             else -> Role.NONE
         }
         return Pointer(role, utility.takeIf { role == Role.UTILITY }, x, y)

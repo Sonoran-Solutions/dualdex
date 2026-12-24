@@ -4,6 +4,7 @@ import com.dualdex.adaptive.ExternalMonitorRole
 import com.dualdex.adaptive.UserLayoutOverride
 import com.dualdex.settings.CompanionToggleShortcut
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AdaptiveSettingsDisplayModelTest {
@@ -48,6 +49,23 @@ class AdaptiveSettingsDisplayModelTest {
         assertEquals(4, model.opacityIndex(1f))
         assertEquals(2, model.opacityIndex(Float.NaN))
         assertEquals("73%", model.percentLabel(0.726f))
+    }
+
+    @Test fun segmentsStayAtLeast48DpWideOnNarrowPanes() {
+        // Screen padding, card padding and the control's own padding, both sides of each.
+        val chrome = 32 + 16 + 4
+        for (steps in listOf(model.scaleSteps, model.opacitySteps, model.deadzoneSteps, model.offsetSteps)) {
+            assertEquals("three segments, then two", 3, segmentColumns(280 - chrome, steps.size, 48))
+        }
+        for (density in listOf(1f, 1.5f, 2.625f, 3f)) for (pane in 200..480 step 4) for (count in 2..6) {
+            val available = ((pane - chrome) * density).toInt()
+            val target = (48 * density).toInt()
+            val columns = segmentColumns(available, count, target)
+            assertTrue("$count in $pane dp @$density: $columns", columns in 1..count && available / columns >= target)
+            if (available >= count * target) assertEquals("one row wherever it fits", count, columns)
+        }
+        assertEquals("never zero columns", 1, segmentColumns(0, 5, 48))
+        assertEquals(5, segmentColumns(308, 5, 48))
     }
 
     @Test fun touchCalibrationStepsRoundTripAndLabelTheirDirection() {

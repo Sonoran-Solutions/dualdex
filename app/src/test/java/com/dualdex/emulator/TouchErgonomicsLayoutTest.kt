@@ -2,6 +2,9 @@ package com.dualdex.emulator
 
 import com.dualdex.adaptive.AdaptiveLayoutInput
 import com.dualdex.adaptive.DisplayLayoutPolicy
+import com.dualdex.adaptive.FoldOrientation
+import com.dualdex.adaptive.FoldSnapshot
+import com.dualdex.adaptive.FoldState
 import com.dualdex.adaptive.InsetsPx
 import com.dualdex.adaptive.RectPx
 import com.dualdex.adaptive.TouchControlsLayout
@@ -30,6 +33,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.min
+import kotlin.math.roundToInt
 
 /** Every preset, scale and fine offset on real device windows. Density 1 unless stated, so px == dp. */
 class TouchErgonomicsLayoutTest {
@@ -115,10 +120,31 @@ class TouchErgonomicsLayoutTest {
         for (i in hits.indices) for (j in i + 1 until hits.size) {
             assertFalse("$where: ${hits[i]} overlaps ${hits[j]}", hits[i].intersects(hits[j]))
         }
-        if (g.layout != CORNER_ANCHORED_BOUNDED) r.videoViewport?.let { v ->
-            val video = FloatRect(v.left.toFloat(), v.top.toFloat(), v.right.toFloat(), v.bottom.toFloat())
-            for (rect in hits) assertFalse("$where: $rect covers the video", rect.intersects(video))
+        assertClear(where, r, g)
+    }
+
+    /** Nothing touchable, and no D-pad outline, over the glance HUD, the video or the safe edge. */
+    private fun assertClear(where: String, r: TouchControlsLayoutRequest, g: TouchControlsGeometry) {
+        val density = r.density.takeIf { it.isFinite() } ?: 1f
+        val rects = g.hitRects() + listOfNotNull(g.dpad?.bounds?.outset(0.75f * density))
+        for (rect in rects) assertTrue("$where: $rect outside", safeRect(r).contains(rect))
+        if (g.layout == TABLETOP_SPLIT_DECK) {
+            val hud = hudOf(r)
+            for (rect in rects) assertFalse("$where: $rect covers the HUD $hud", rect.intersects(hud))
         }
+        if (g.layout != CORNER_ANCHORED_BOUNDED) r.videoViewport?.toFloats()?.let { video ->
+            for (rect in rects) assertFalse("$where: $rect covers the video", rect.intersects(video))
+        }
+    }
+
+    private fun RectPx.toFloats() = FloatRect(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat())
+
+    /** The policy's HUD band, spelled out here so that a change to the shared helper is noticed. */
+    private fun hudOf(r: TouchControlsLayoutRequest): FloatRect {
+        val density = r.density.takeIf { it.isFinite() } ?: 1f
+        val safe = safeRect(r)
+        val column = min((180 * density).roundToInt(), (safe.width * 0.3f).roundToInt())
+        return safe.copy(left = safe.left + column, right = safe.right - column)
     }
 
     /** Six 48 dp targets and their gaps need a 302 dp row; below that L and R give way. */
@@ -327,7 +353,11 @@ class TouchErgonomicsLayoutTest {
             last = g.pad().centerX
         }
         val right = compute(pillarbox, config(STANDARD, listOf(24f, 0f, -24f, 0f)))
-        assertEquals("rests against the video", video.left.toFloat(), right.pad().bounds.right, 0.05f)
+        // The outline is painted 0.75 dp past the pad, so the pad stops that far short, plus a margin.
+        val gap = video.left - right.pad().bounds.right
+        assertTrue("rests just clear of the video: $gap", gap in 0.75f..1.5f)
+        val face = listOf(BTN_A, BTN_B).minOf { right.button(it).rect.left }
+        assertTrue("A/B outlines stay clear too", face - 1f >= video.right)
         val up = compute(pillarbox, config(STANDARD, listOf(0f, -24f, 0f, 0f)))
         assertTrue(up.pad().centerY < compute(pillarbox, config(STANDARD)).pad().centerY)
         assertTrue(up.pad().bounds.top >= up.button(BTN_L).hitRect.bottom)
@@ -340,6 +370,126 @@ class TouchErgonomicsLayoutTest {
                 assertFalse("$preset $o: $rect", rect.intersects(FloatRect(180f, 0f, 524f, 414f)))
             }
         }
+    }
+
+    // ---- Tabletop decks and the glance HUD ----
+
+    private fun tabletopRequest(
+        w: Int, h: Int, density: Float = 1f, touchInsets: InsetsPx = InsetsPx.ZERO, fold: FoldSnapshot? = null
+    ): Pair<TouchControlsLayoutRequest, FloatRect> {
+        fun px(dp: Int) = (dp * density).roundToInt()
+        val insets = InsetsPx(px(touchInsets.left), px(touchInsets.top), px(touchInsets.right), px(touchInsets.bottom))
+        val geometry = WindowGeometrySnapshot(RectPx(0, 0, px(w), px(h)), density, touchSafeInsets = insets, fold = fold)
+        val resolved = DisplayLayoutPolicy.resolve(
+            AdaptiveLayoutInput(
+                geometry, touch = TouchControlsState(TouchControlsPreference.ALWAYS),
+                layoutOverride = if (fold == null) UserLayoutOverride.CLAMSHELL_TABLETOP else UserLayoutOverride.AUTO
+            )
+        )
+        assertEquals(TABLETOP_SPLIT_DECK, resolved.touchControlsLayout)
+        val deck = resolved.touchControlsRect!!
+        val hud = resolved.glanceHudRect!!
+        return TouchControlsLayoutRequest(
+            deck.width, deck.height, density, TABLETOP_SPLIT_DECK, resolved.videoInControls()
+        ) to RectPx(hud.left - deck.left, hud.top - deck.top, hud.right - deck.left, hud.bottom - deck.top).toFloats()
+    }
+
+    @Test
+    fun tabletopControlsNeverOverlapTheHudThePolicyPlaces() {
+        val bounds = mapOf(320 to (96f to 224f), 360 to (108f to 252f), 412 to (124f to 288f), 704 to (180f to 524f))
+        for ((w, h) in listOf(320 to 568, 360 to 800, 412 to 915, 704 to 852)) for (density in listOf(1f, 2f, 2.625f, 3f)) {
+            val (r, hud) = tabletopRequest(w, h, density)
+            assertEquals(hudOf(r), hud)
+            if (density == 1f) assertEquals(bounds.getValue(w), hud.left to hud.right)
+            for (preset in TouchLayoutPreset.entries) for (scale in scales) for (rewind in listOf(true, false)) {
+                for (o in offsets) {
+                    val g = compute(r, config(preset, o), scale, rewind)
+                    val where = "$w x $h @$density $preset scale=$scale rewind=$rewind $o"
+                    for (hit in g.hitRects()) assertFalse("$where: $hit covers $hud", hit.intersects(hud))
+                    if (density == 1f) assertSound(where, r.copy(rewindAvailable = rewind), g)
+                }
+                for (hit in compute(r.copy(utilityOnly = true), config(preset), scale, rewind).hitRects()) {
+                    assertFalse("$w x $h utilities: $hit", hit.intersects(hud))
+                }
+            }
+        }
+    }
+
+    @Test
+    fun oneHandedPadNudgedTowardTheHudStopsBesideIt() {
+        val (r, hud) = tabletopRequest(360, 800)
+        val g = compute(r, config(ONE_HANDED_RIGHT, listOf(-24f, 0f, 0f, 0f)))
+        assertEquals(ONE_HANDED_RIGHT, g.effectivePreset)
+        assertTrue("${g.pad().bounds.left}", g.pad().bounds.left - 0.75f >= hud.right)
+        assertTrue("the pad still moves", g.pad().centerX < compute(r, config(ONE_HANDED_RIGHT)).pad().centerX)
+        assertSound("one-handed", r.copy(rewindAvailable = true), g)
+    }
+
+    @Test
+    fun shortNarrowTabletopDecksHoldEveryControl() {
+        // A fold with 220 dp below it, of which a 32 dp gesture inset leaves 188.
+        val fold = FoldSnapshot(RectPx(0, 280, 320, 280), FoldOrientation.HORIZONTAL, FoldState.HALF_OPENED, true)
+        val folded = tabletopRequest(320, 500, touchInsets = InsetsPx(bottom = 32), fold = fold).first
+        assertEquals(320 to 188, folded.widthPx to folded.heightPx)
+        val requests = listOf(
+            folded,
+            TouchControlsLayoutRequest(320, 188, 1f, TABLETOP_SPLIT_DECK),
+            TouchControlsLayoutRequest(320, 220, 1f, TABLETOP_SPLIT_DECK, touchSafeInsets = InsetsPx(bottom = 32))
+        )
+        for (r in requests) for (preset in TouchLayoutPreset.entries) for (scale in scales) {
+            for (rewind in listOf(true, false)) for (o in offsets) {
+                val g = compute(r, config(preset, o), scale, rewind)
+                val where = "${r.heightPx} $preset scale=$scale rewind=$rewind $o"
+                assertSound(where, r.copy(rewindAvailable = rewind), g)
+                assertTrue("$where: pad ${g.pad().radius * 2f}", g.pad().radius * 2f >= 80f)
+                assertTrue("$where: A ${g.button(BTN_A).rect.width}", g.button(BTN_A).rect.width >= 36f)
+            }
+        }
+    }
+
+    /** Sizes the policy never asks for as well: whatever is asked, nothing may collide. */
+    @Test
+    fun noContainerSizeEverProducesOverlappingTargets() {
+        var checked = 0
+        for (density in listOf(1f, 2f, 2.625f, 3.5f)) for (wDp in 100..760 step 33) for (hDp in 90..440 step 23) {
+            val w = (wDp * density).roundToInt()
+            val h = (hDp * density).roundToInt()
+            val videoW = min(h * 3 / 2, w)
+            val video = RectPx((w - videoW) / 2, 0, (w + videoW) / 2, h)
+            for (layout in listOf(PORTRAIT_DECK, TABLETOP_SPLIT_DECK, CORNER_ANCHORED_BOUNDED, LANDSCAPE_PILLARBOX)) {
+                val r = TouchControlsLayoutRequest(w, h, density, layout, video.takeIf { layout == LANDSCAPE_PILLARBOX })
+                for (preset in TouchLayoutPreset.entries) for (scale in scales) for (rewind in listOf(true, false)) {
+                    for (o in listOf(offsets.first(), offsets.last())) {
+                        val g = compute(r, config(preset, o), scale, rewind)
+                        val where = "$layout $wDp x $hDp @$density $preset scale=$scale rewind=$rewind $o"
+                        val hits = g.hitRects()
+                        assertEquals(where, if (rewind) 11 else 10, hits.size)
+                        for (hit in hits) assertTrue("$where: $hit", hit.width > 0f && hit.height > 0f)
+                        for (b in g.buttons) assertTrue("$where: ${b.label}", b.hitRect.contains(b.rect))
+                        for (i in hits.indices) for (j in i + 1 until hits.size) {
+                            assertFalse("$where: ${hits[i]} overlaps ${hits[j]}", hits[i].intersects(hits[j]))
+                        }
+                        assertClear(where, r, g)
+                        checked++
+                    }
+                }
+            }
+        }
+        assertEquals(4 * 21 * 16 * 4 * 5 * 3 * 2 * 2, checked)
+    }
+
+    // ---- Narrow portrait decks ----
+
+    @Test
+    fun narrowInsetPortraitDeckKeepsFullSizeFaceTargets() {
+        val r = policyRequests(Window("small phone", 320, 568, emptyList()), InsetsPx(left = 40, right = 24)).first()
+        assertEquals(Triple(256, 236, PORTRAIT_DECK), Triple(r.widthPx, r.heightPx, r.layout))
+        for (preset in TouchLayoutPreset.entries) for (scale in scales) for (o in offsets) {
+            val g = compute(r, config(preset, o), scale, rewind = false)
+            assertSound("$preset scale=$scale $o", r.copy(rewindAvailable = false), g)
+            for (bit in listOf(BTN_A, BTN_B)) assertTrue("$preset $scale", g.button(bit).hitRect.width >= 48f)
+        }
+        assertTrue(compute(r, config(STANDARD), 0.80f, rewind = false).pad().radius * 2f >= 90f)
     }
 
     // ---- Density and corrupt input ----

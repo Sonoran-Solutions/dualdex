@@ -52,4 +52,13 @@ object TouchDpadInputResolver {
             else -> vertical
         }
     }
+
+    /** [mask] with any pair of opposite directions released; every other bit is kept. */
+    fun withoutOpposites(mask: Int): Int {
+        var bits = mask
+        for (pair in intArrayOf(BTN_UP or BTN_DOWN, BTN_LEFT or BTN_RIGHT)) {
+            if (bits and pair == pair) bits = bits and pair.inv()
+        }
+        return bits
+    }
 }

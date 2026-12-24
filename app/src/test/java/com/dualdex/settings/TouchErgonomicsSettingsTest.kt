@@ -94,7 +94,30 @@ class TouchErgonomicsSettingsTest {
             override fun getBoolean(key: String?, defValue: Boolean) =
                 if (corrupt(key)) throw ClassCastException() else fake.getBoolean(key, defValue)
         }
-        assertEquals(TouchErgonomicsConfig(), SettingsManager(throwing).touchErgonomics)
+        val settings = SettingsManager(throwing)
+        assertEquals(TouchErgonomicsConfig(), settings.touchErgonomics)
+        assertEquals(1f, settings.touchControlsScale, 0f)
+        assertEquals(0.55f, settings.touchControlsOpacity, 0f)
+        assertEquals(TouchOverlayMode.AUTO, settings.touchOverlayMode)
+    }
+
+    @Test
+    fun nonFiniteScaleAndOpacityUseTheDefaultsOnReadAndWrite() {
+        val prefs = FakeSharedPreferences()
+        val settings = SettingsManager(prefs)
+        for (bad in listOf(Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY)) {
+            prefs.edit().putFloat("touch_controls_scale", bad).putFloat("touch_controls_opacity", bad).apply()
+            assertEquals(1f, settings.touchControlsScale, 0f)
+            assertEquals(0.55f, settings.touchControlsOpacity, 0f)
+
+            settings.touchControlsScale = bad
+            settings.touchControlsOpacity = bad
+            assertEquals(1f, prefs.getFloat("touch_controls_scale", -1f), 0f)
+            assertEquals(0.55f, prefs.getFloat("touch_controls_opacity", -1f), 0f)
+        }
+        settings.touchControlsScale = 9f
+        settings.touchControlsOpacity = 0f
+        assertEquals("finite values still clamp", 1.25f to 0.25f, settings.touchControlsScale to settings.touchControlsOpacity)
     }
 
     @Test

@@ -12,6 +12,8 @@ enum class TouchLayoutPreset(val label: String) {
 
     /** Laid out in a horizontally reflected container, then reflected back. */
     val isMirrored get() = this == LEFT_HANDED || this == ONE_HANDED_LEFT
+
+    val isOneHanded get() = this == ONE_HANDED_RIGHT || this == ONE_HANDED_LEFT
 }
 
 /** [feedbackConstant] is the `View.performHapticFeedback` effect, or null for silence. */

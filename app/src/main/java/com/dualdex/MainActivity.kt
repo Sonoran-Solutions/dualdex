@@ -54,6 +54,11 @@ import com.dualdex.emulator.InputOwnershipRouter
 import com.dualdex.emulator.InputOwnershipState
 import com.dualdex.emulator.LibretroCoreCoordinator
 import com.dualdex.emulator.LibretroHost
+import com.dualdex.emulator.NdsControlStrip
+import com.dualdex.emulator.NdsDualScreenLayout
+import com.dualdex.emulator.NdsLayoutMode
+import com.dualdex.emulator.NdsRect
+import com.dualdex.emulator.NdsSurfaceRole
 import com.dualdex.emulator.RomIdentity
 import com.dualdex.emulator.RomUriPermissionManager
 import com.dualdex.emulator.SaveStateManager
@@ -73,6 +78,7 @@ import com.dualdex.settings.SettingsManager
 import com.dualdex.settings.TriggerShortcutMode
 import com.dualdex.settings.toTouchControlsPreference
 import com.dualdex.settings.effectiveRewindHotkey
+import com.dualdex.system.SystemId
 import java.io.File
 import java.io.FileOutputStream
 import kotlinx.coroutines.CoroutineScope
@@ -109,6 +115,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
     private var currentCompanionScreenView: CompanionScreenView? = null
     private var displayManager: DisplayManager? = null
     private var restoreBottomScreenBtn: TextView? = null
+    private var ndsControls: NdsControlStrip? = null
     private val loadedProfiles: List<RomHackProfile> get() = session.loadedProfiles
     private val audioDriver: AudioDriver get() = session.audioDriver
     private var romScanJob: kotlinx.coroutines.Job? = null
@@ -164,6 +171,8 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         touchOverlay?.clearHeldState()
         inputRouter.clearTrackedKeys()
         emulatorView?.releaseAllInputs() // buttons, chords, touch, triggers
+        companionPresentation?.releaseNdsInput() // a stylus on the second display
+        ndsControls?.releaseMic()
         l2PressTracker.reset()
         holdSpeedState.reset()
         emulatorView?.holdSpeed = 0f
@@ -639,6 +648,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
     private fun toggleCompanion() {
         val root = adaptiveRoot ?: return
         when {
+            companionPresentation?.isShowingNdsScreen == true -> returnSecondDisplayToCompanion()
             topology is DisplayTopology.ExternalCompanionDisplay -> {
                 if (restoreBottomScreenBtn?.isShown == true) restoreBottomScreenBtn?.performClick()
             }
@@ -757,12 +767,17 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         val bounds = if (root.measuredWidth > 0 && root.measuredHeight > 0) {
             RectPx(0, 0, root.measuredWidth, root.measuredHeight)
         } else WindowManagerCompat.currentWindowBounds(this).let { RectPx(0, 0, it.width(), it.height()) }
+        val geometry = root.geometry(bounds)
+        // The DS screens go on both sides of the fold, so the game needs the window the companion
+        // would otherwise dock into; it stays reachable as a sheet.
+        val ndsAroundFold = isNdsSession() && topology is DisplayTopology.SingleWindow &&
+            ndsDisplay.state.mode == NdsLayoutMode.FOLDABLE_CLAMSHELL && horizontalFold(geometry) != null
         val input = AdaptiveLayoutInput(
-            geometry = root.geometry(bounds),
+            geometry = if (ndsAroundFold) geometry.copy(fold = null) else geometry,
             topology = topology,
             touch = currentTouchState(root),
             core = currentCoreSpec(root),
-            layoutOverride = if (railCollapsed) UserLayoutOverride.GAME_FULLSCREEN else settingsManager.userLayoutOverride,
+            layoutOverride = if (railCollapsed || ndsAroundFold) UserLayoutOverride.GAME_FULLSCREEN else settingsManager.userLayoutOverride,
             autoPauseOnModalFullSheet = settingsManager.isAutoPauseOnModalOverlayEnabled,
             isModalSheetOpen = requestOpen
         )
@@ -773,8 +788,9 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         root.applyLayout(layout, open, input)
         currentCompanionScreenView?.setChromeDensity(layout.chromeDensity)
         root.setBattlePulse(session.battleAutoOpenCoordinator.currentPulseActive(layout.companionHostMode, open))
-        lastGeometry = input.geometry
+        lastGeometry = geometry
         syncLayoutPresetAction()
+        syncNdsDisplay()
         val orientation = when (layout.orientationLock) {
             OrientationPolicy.LOCK_LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
             OrientationPolicy.UNLOCKED_USER -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
@@ -784,6 +800,113 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
             if (open) root.localCompanionHost.requestFocus() else focusGame()
         }
         updateOverlayPause()
+    }
+
+    private val ndsDisplay get() = LibretroCoreCoordinator.defaultInstance.ndsDisplay
+
+    private fun isNdsSession() = viewModel.activeRomIdentity.value?.isValid == true &&
+        LibretroCoreCoordinator.defaultInstance.activeSystem == SystemId.NDS
+
+    private fun horizontalFold(geometry: WindowGeometrySnapshot?): RectPx? =
+        geometry?.fold?.takeIf { it.orientation == FoldOrientation.HORIZONTAL }?.boundsInRoot
+
+    /**
+     * Applies the DS arrangement to the views: who has the second display, the hinge, and the DS
+     * controls. Outside an NDS session this leaves the companion where it is and hides the controls.
+     */
+    private fun syncNdsDisplay() {
+        val nds = isNdsSession()
+        companionPresentation?.setNdsScreenShown(
+            NdsDualScreenLayout.takesSecondDisplay(SystemId.NDS.takeIf { nds }, ndsDisplay.state)
+        )
+        syncNdsHinge()
+        val root = adaptiveRoot ?: return
+        val controls = ndsControls ?: return
+        val shown = nds && !root.sheetOpen
+        if (!shown) controls.releaseMic()
+        controls.visibility = if (shown) View.VISIBLE else View.GONE
+        if (shown) placeNdsControls(root, controls)
+    }
+
+    /** The fold moves relative to the game view whenever either is laid out again. */
+    private fun syncNdsHinge() {
+        val root = adaptiveRoot ?: return
+        val emu = emulatorView ?: return
+        val fold = horizontalFold(lastGeometry)?.takeIf { topology is DisplayTopology.SingleWindow }
+        val rootAt = IntArray(2).also(root::getLocationInWindow)
+        val emuAt = IntArray(2).also(emu::getLocationInWindow)
+        emu.foldHinge = NdsDualScreenLayout.hingeInSurface(
+            fold?.let { NdsRect(it.left.toFloat(), it.top.toFloat(), it.right.toFloat(), it.bottom.toFloat()) },
+            left = emuAt[0] - rootAt[0], top = emuAt[1] - rootAt[1], width = emu.width, height = emu.height
+        )
+    }
+
+    /** Centered on the game: at the top in portrait, below the HUD; at the bottom in landscape. */
+    private fun placeNdsControls(root: AdaptiveRootContainer, controls: NdsControlStrip) {
+        val layout = root.resolved ?: return
+        val pane = layout.gamePaneRect ?: return
+        val layer = root.floatingChromeLayer
+        val portrait = root.measuredHeight > root.measuredWidth
+        val params = controls.layoutParams as FrameLayout.LayoutParams
+        val gravity = Gravity.CENTER_HORIZONTAL or if (portrait) Gravity.TOP else Gravity.BOTTOM
+        if (params.gravity != gravity) {
+            params.gravity = gravity
+            controls.layoutParams = params
+        }
+        controls.translationX =
+            (pane.left + pane.right - (layer.paddingLeft + root.measuredWidth - layer.paddingRight)) / 2f
+        controls.translationY = if (portrait) {
+            val hud = layout.glanceHudRect?.takeIf { root.glanceHudHost.visibility == View.VISIBLE }
+            (maxOf(pane.top, hud?.bottom ?: 0) - layer.paddingTop).coerceAtLeast(0).toFloat()
+        } else {
+            (pane.bottom - (root.measuredHeight - layer.paddingBottom)).coerceAtMost(0).toFloat()
+        }
+    }
+
+    /** (Re)builds the DS controls; their sizes are baked from density. */
+    private fun installNdsControls(root: AdaptiveRootContainer) {
+        ndsControls?.let(root.floatingChromeLayer::removeView)
+        val controls = NdsControlStrip(
+            this,
+            onSwap = { ndsDisplay.swapScreens() },
+            onMic = { active -> LibretroCoreCoordinator.defaultInstance.setMicActive(active) },
+            onMenu = ::showNdsMenu
+        ).apply { visibility = View.GONE }
+        ndsControls = controls
+        root.floatingChromeLayer.addView(
+            controls,
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT)
+        )
+    }
+
+    private fun setNdsLayoutMode(mode: NdsLayoutMode) {
+        ndsDisplay.setMode(mode)
+        resolveAdaptiveLayout()
+    }
+
+    private fun returnSecondDisplayToCompanion() = setNdsLayoutMode(NdsLayoutMode.DS_BOTH_TOP_COMPANION_BOTTOM)
+
+    private fun showNdsMenu() {
+        val root = adaptiveRoot ?: return
+        if (dialogActive || !isNdsSession()) return
+        val core = LibretroCoreCoordinator.defaultInstance
+        val modes = NdsDualScreenLayout.availableModes(
+            hasSecondDisplay = topology is DisplayTopology.ExternalCompanionDisplay,
+            hasHorizontalFold = horizontalFold(lastGeometry) != null
+        )
+        val lidClosed = core.ndsLidClosed
+        DualDexComponents.showDialog(
+            AlertDialog.Builder(this).setTitle("DS screens")
+                .setSingleChoiceItems(
+                    modes.map { it.label }.toTypedArray(), modes.indexOf(ndsDisplay.state.mode)
+                ) { dialog, index ->
+                    setNdsLayoutMode(modes[index])
+                    dialog.dismiss()
+                }
+                .setNeutralButton(if (lidClosed) "Open lid" else "Close lid") { _, _ -> core.setLidClosed(!lidClosed) }
+                .setNegativeButton("Cancel", null),
+            owner = root
+        )
     }
 
     private fun resumeIfAllowed() {
@@ -813,7 +936,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
     private val layeredBack = object : OnBackPressedCallback(true) {
         override fun handleOnBackPressed() {
             val screen = currentCompanionScreenView?.takeIf { adaptiveRoot?.localCompanionVisible == true }
-                ?: companionPresentation?.companionScreenView
+                ?: companionPresentation?.visibleCompanionScreenView
             val action = BackNavigationPolicy.resolve(
                 // A Back forwarded by the presentation may arrive while the main dialog owns focus.
                 hasTransientPopup = exitDialog?.isShowing == true,
@@ -1042,6 +1165,8 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                     // Rebinds here, not in handleSelectedRom, so a switch that finished during or
                     // across a recreation still reaches this activity's surface and companion.
                     emulatorView?.smartFastForward = valid?.let { createSmartFastForward(it, viewModel.activeGameId.value) }
+                    // A DS game may take the second display or the fold; any other gives them back.
+                    resolveAdaptiveLayout()
                     companionPresentation?.refreshHomeScreen()
                     currentCompanionScreenView?.refreshHomeScreen()
                     companionPresentation?.refreshSavesTab()
@@ -1327,6 +1452,8 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
             root.onToggle = ::toggleCompanion
             root.onRecoverTouch = { recordInput(LastInputSource.TOUCH) }
             root.onGeometryChanged = { resolveAdaptiveLayout() }
+            root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> syncNdsHinge() }
+            installNdsControls(root)
             ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
                 fun edges(types: Int) = insets.getInsets(types).let { EdgeInsetsPx(it.left, it.top, it.right, it.bottom) }
                 val render = WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
@@ -1348,7 +1475,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
 
     private fun focusGame() {
         companionPresentation?.let { presentation ->
-            presentation.companionScreenView?.requestFocus()
+            presentation.visibleCompanionScreenView?.requestFocus()
             presentation.window?.let { WindowInsetsControllerCompat(it, it.decorView).hide(WindowInsetsCompat.Type.ime()) }
         }
         emulatorView?.requestFocus()
@@ -1413,6 +1540,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                         layoutPreset -> showLayoutPresetPicker()
                         companion -> when {
                             railCollapsed || root.resolved?.companionHostMode?.isModal == true -> toggleCompanion()
+                            companionPresentation?.isShowingNdsScreen == true -> returnSecondDisplayToCompanion()
                             topology is DisplayTopology.ExternalCompanionDisplay -> setupDisplays()
                             else -> root.localCompanionHost.requestFocus()
                         }
@@ -1645,6 +1773,14 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         syncLayoutPresetAction()
     }
 
+    /** The other DS screen, for the second display. It only draws and takes the stylus. */
+    private fun createSecondNdsSurface(context: Context) =
+        EmulatorSurfaceView(context, inputManager = session.inputManager).apply {
+            surfaceRole = NdsSurfaceRole.SECONDARY
+            setStretchToFit(settingsManager.isStretchToFitEnabled)
+            setShaderFilter(settingsManager.shaderFilter)
+        }
+
     private fun showPresentation(display: Display) {
         try {
             companionPresentation?.dismiss()
@@ -1679,7 +1815,8 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                     emulatorView?.setStretchToFit(stretch)
                 },
                 onChooseSavesFolderRequested = { chooseSavesFolderLauncher.launch(null) },
-                onVisualStyleChanged = ::rebuildCompanionForStyleChange
+                onVisualStyleChanged = ::rebuildCompanionForStyleChange,
+                createNdsSurface = ::createSecondNdsSurface
             ).apply {
                 setOnDismissListener {
                     runOnUiThread {
@@ -1740,6 +1877,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         val root = adaptiveRoot ?: return
         gameFrameLayout?.refreshDensityMetrics()
         root.refreshChrome()
+        installNdsControls(root)
         resolveAdaptiveLayout()
         if (topology is DisplayTopology.ExternalCompanionDisplay) {
             // The presentation lives on another display with its own metrics; leave it alone.
@@ -1778,6 +1916,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         super.onPause()
         releaseAllEmulationInputs()
         emulatorView?.onPause()
+        companionPresentation?.onHostPause()
         audioDriver.stop()
         // Auto-flush cartridge battery save (.sav) and save auto-resume state on pause
         // Offload SAF mirroring asynchronously to prevent blocking on slow cloud DocumentProviders
@@ -1796,6 +1935,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         LibretroCoreCoordinator.defaultInstance.clearAudio()
         // Restore the GL surface even when the sheet still owns the emulation pause.
         emulatorView?.onResume()
+        companionPresentation?.onHostResume()
         resumeIfAllowed()
         com.dualdex.library.AppUpdater.onHostResume(this)
 
@@ -1898,6 +2038,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         gameFrameLayout = null
         touchOverlay = null
         restoreBottomScreenBtn = null
+        ndsControls = null
     }
 
     private companion object {

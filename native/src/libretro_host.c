@@ -47,6 +47,8 @@ static void (*p_retro_cheat_set)(unsigned, bool, const char*);
 static void* g_core_handle = NULL;
 static char g_core_path[LIBRETRO_CORE_OPTIONS_PATH_MAX];  // of g_core_handle, "" when none
 static bool g_is_game_loaded = false;
+static bool g_core_need_fullpath = false;  // retro_system_info::need_fullpath of g_core_handle
+static bool g_core_saw_game = false;       // retro_load_game was called since the last retro_init
 // System of the loaded ROM and identity of the loaded core. Every GBA-only memory path is gated
 // on these; both read as UNKNOWN whenever nothing is loaded.
 static _Atomic int g_active_system = DUALDEX_SYSTEM_UNKNOWN;
@@ -906,6 +908,29 @@ static int16_t core_input_state_cb(unsigned port, unsigned device, unsigned inde
     }
 }
 
+// Also starts a core again after retro_deinit, which may drop the callbacks (melonDS DS does).
+static void initialize_core(void) {
+    p_retro_set_environment(core_environment_cb);
+    p_retro_set_video_refresh(core_video_refresh_cb);
+    p_retro_set_audio_sample(core_audio_sample_cb);
+    p_retro_set_audio_sample_batch(core_audio_sample_batch_cb);
+    p_retro_set_input_poll(core_input_poll_cb);
+    p_retro_set_input_state(core_input_state_cb);
+    p_retro_init();
+    g_core_saw_game = false;
+}
+
+// melonDS DS keeps its battery buffer, and the flag that says the buffer is already in the cartridge,
+// from one game to the next: retro_unload_game drops neither. The next game would then run without the
+// battery restored for it, or, on a card without save memory, expose the last game's. Only retro_deinit
+// clears both. A refused retro_load_game can leave them behind too, so any attempt counts.
+static void discard_previous_core_state(void) {
+    if (!g_core_saw_game || libretro_host_get_active_core() != DUALDEX_CORE_MELONDSDS) return;
+    p_retro_deinit();
+    g_pixel_format = DEFAULT_PIXEL_FORMAT;
+    initialize_core();
+}
+
 static void clear_core_symbols(void) {
     p_retro_init = NULL;
     p_retro_deinit = NULL;
@@ -967,12 +992,14 @@ static bool resolve_core_symbols(void) {
     return true;
 }
 
-// Core identity gates the mGBA-only EWRAM size workaround and which systems the core may load.
+// Core identity gates the mGBA-only EWRAM size workaround and which systems the core may load. Also
+// records whether the core opens the ROM file itself.
 // retro_get_system_info may be called before retro_init; the library's file name is the fallback.
 static DualDexCoreId identify_core(const char* core_lib_path) {
     struct retro_system_info info;
     memset(&info, 0, sizeof(info));
     p_retro_get_system_info(&info);
+    g_core_need_fullpath = info.need_fullpath;
     DualDexCoreId core = libretro_host_detect_core_from_name(info.library_name);
     if (core == DUALDEX_CORE_MGBA || core == DUALDEX_CORE_MELONDSDS) return core;
     const char* base = core_lib_path;
@@ -1009,15 +1036,7 @@ bool libretro_host_load_core(const char* core_lib_path) {
     // them keep their slots; whatever does not fit falls back to the core's own default.
     if (libretro_host_get_active_core() == DUALDEX_CORE_MELONDSDS) libretro_host_apply_nds_default_options();
 
-    // Initialize core
-    p_retro_set_environment(core_environment_cb);
-    p_retro_set_video_refresh(core_video_refresh_cb);
-    p_retro_set_audio_sample(core_audio_sample_cb);
-    p_retro_set_audio_sample_batch(core_audio_sample_batch_cb);
-    p_retro_set_input_poll(core_input_poll_cb);
-    p_retro_set_input_state(core_input_state_cb);
-
-    p_retro_init();
+    initialize_core();
     return true;
 }
 
@@ -1036,6 +1055,8 @@ void libretro_host_unload_core(void) {
         g_core_handle = NULL;
     }
     g_core_path[0] = '\0';
+    g_core_need_fullpath = false;
+    g_core_saw_game = false;
     libretro_host_set_active_system(DUALDEX_SYSTEM_UNKNOWN);
     libretro_host_set_active_core(DUALDEX_CORE_UNKNOWN);
 
@@ -1044,7 +1065,6 @@ void libretro_host_unload_core(void) {
     g_target_fps = DEFAULT_TARGET_FPS;
     g_audio_sample_rate = DEFAULT_CORE_SAMPLE_RATE;
     pthread_mutex_unlock(&g_timing_mutex);
-    atomic_store_explicit(&g_current_buttons, 0, memory_order_release);
 
     // Options belong to the core, the directories to the app: the next core reads those while it is
     // being loaded.
@@ -1060,6 +1080,7 @@ bool libretro_host_unload_rom(void) {
 #ifdef DUALDEX_WITH_RCHEEVOS
     ra_bridge_unload_game(g_ra);
 #endif
+    atomic_store_explicit(&g_current_buttons, 0, memory_order_release);
     if (!g_core_handle) return false;
     libretro_host_clear_audio();
     if (g_is_game_loaded && p_retro_unload_game) {
@@ -1104,6 +1125,7 @@ static void drop_previous_game(void) {
     libretro_host_set_active_system(DUALDEX_SYSTEM_UNKNOWN);
 }
 
+// data is NULL and size 0 for a core that reads rom_file_path itself (need_fullpath).
 static bool start_game(const char* rom_file_path, const void* data, size_t size, DualDexSystemId system_id);
 
 static bool resolve_load_system(const char* rom_file_path, DualDexSystemId* system_id) {
@@ -1139,13 +1161,14 @@ bool libretro_host_load_game_path(const char* rom_file_path, DualDexSystemId sys
     size_t size = 0;
     if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0 && st.st_size <= DUALDEX_MAX_GAME_PATH_BYTES) {
         size = (size_t)st.st_size;
-        data = mmap(NULL, size, PROT_READ, MAP_PRIVATE, fd, 0);
+        data = g_core_need_fullpath ? NULL : mmap(NULL, size, PROT_READ, MAP_PRIVATE, fd, 0);
     }
     close(fd);
     if (data == MAP_FAILED) {
         fprintf(stderr, "Refused ROM file (not a regular file of 1 byte to 512 MiB, or unmappable): %s\n", rom_file_path);
         return false;
     }
+    if (!data) return start_game(rom_file_path, NULL, 0, system_id);
     // melonDS DS copies the ROM inside retro_load_game and libretro lets data go right after it.
     bool ok = start_game(rom_file_path, data, size, system_id);
     munmap(data, size);
@@ -1163,6 +1186,10 @@ bool libretro_host_load_rom_for_system(const char* rom_file_path, DualDexSystemI
     if (!f) {
         fprintf(stderr, "Failed to open ROM file: %s\n", rom_file_path);
         return false;
+    }
+    if (g_core_need_fullpath) {
+        fclose(f);
+        return start_game(rom_file_path, NULL, 0, system_id);
     }
 
     fseek(f, 0, SEEK_END);
@@ -1184,6 +1211,7 @@ bool libretro_host_load_rom_for_system(const char* rom_file_path, DualDexSystemI
 
 static bool start_game(const char* rom_file_path, const void* data, size_t size, DualDexSystemId system_id) {
     drop_previous_game();
+    discard_previous_core_state();
 
     struct retro_game_info game_info;
     memset(&game_info, 0, sizeof(game_info));
@@ -1204,6 +1232,7 @@ static bool start_game(const char* rom_file_path, const void* data, size_t size,
     libretro_host_set_active_system(system_id);
     g_core_has_stepped = false;
     g_core_setup_forced = false;
+    g_core_saw_game = true;
     bool ok = p_retro_load_game(&game_info);
 
     if (!ok) {

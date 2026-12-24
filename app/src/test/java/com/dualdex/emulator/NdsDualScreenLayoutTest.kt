@@ -251,4 +251,55 @@ class NdsDualScreenLayoutTest {
         controller.onSecondaryDetached()
         assertFalse(controller.secondaryAttached)
     }
+
+    @Test
+    fun onlyModesTheHardwareCanShowAreOffered() {
+        fun modes(second: Boolean, fold: Boolean) = layout.availableModes(second, fold)
+        for (second in listOf(false, true)) for (fold in listOf(false, true)) {
+            val offered = modes(second, fold)
+            assertEquals(second, NdsLayoutMode.DS_TOP_BOTTOM_SPLIT in offered)
+            assertEquals(fold && !second, NdsLayoutMode.FOLDABLE_CLAMSHELL in offered)
+            assertTrue("the default is always offered", NdsDisplayState().mode in offered)
+        }
+        assertEquals("labels are distinct", NdsLayoutMode.values().size, NdsLayoutMode.values().map { it.label }.toSet().size)
+    }
+
+    @Test
+    fun theSecondDisplayStaysTheCompanionsExceptInAnNdsSplit() {
+        for (system in SystemId.values().toList() + null) for (mode in NdsLayoutMode.values()) {
+            assertEquals(
+                "$system $mode",
+                system == SystemId.NDS && mode == NdsLayoutMode.DS_TOP_BOTTOM_SPLIT,
+                layout.takesSecondDisplay(system, NdsDisplayState(mode))
+            )
+        }
+    }
+
+    @Test
+    fun theHingeIsMovedIntoTheGameSurface() {
+        val fold = NdsRect(0f, 1000f, 1800f, 1040f)
+        assertEquals(NdsRect(-20f, 940f, 1780f, 980f), layout.hingeInSurface(fold, 20, 60, 1760, 1900))
+        val hinge = layout.hingeInSurface(fold, 0, 60, 1800, 1900)
+        val placed = place(NdsLayoutMode.FOLDABLE_CLAMSHELL, 1800, 1900, hinge = hinge)
+        assertTrue(placed.rectOf(TOP).bottom <= 940f && placed.rectOf(BOTTOM).top >= 980f)
+
+        assertNull("no fold", layout.hingeInSurface(null, 0, 0, 1800, 1900))
+        assertNull("surface above the fold", layout.hingeInSurface(fold, 0, 0, 1800, 1000))
+        assertNull("surface below the fold", layout.hingeInSurface(fold, 0, 1040, 1800, 900))
+        assertNull("not laid out yet", layout.hingeInSurface(fold, 0, 0, 0, 0))
+    }
+
+    /** The views need a device; this only pins that the activity drives them through the layout. */
+    @Test
+    fun theActivityAndPresentationUseTheLayout() {
+        val main = generateSequence(java.io.File("").absoluteFile) { it.parentFile }
+            .map { java.io.File(it, "app/src/main/java/com/dualdex") }.first { it.isDirectory }
+        val activity = java.io.File(main, "MainActivity.kt").readText()
+        for (call in listOf(
+            "setNdsScreenShown(", "NdsDualScreenLayout.takesSecondDisplay(", "ndsDisplay.swapScreens()",
+            "emu.foldHinge = NdsDualScreenLayout.hingeInSurface(", ".setMicActive(active)", ".setLidClosed(!lidClosed)",
+            "createNdsSurface = ::createSecondNdsSurface", "surfaceRole = NdsSurfaceRole.SECONDARY"
+        )) assertTrue("MainActivity must call $call", call in activity)
+        assertTrue("createNdsSurface?.invoke(" in java.io.File(main, "companion/CompanionPresentation.kt").readText())
+    }
 }

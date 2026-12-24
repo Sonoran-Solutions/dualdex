@@ -82,4 +82,21 @@ class CoreLocatorMultiCoreTest {
             MelonDsProvenance.diagnosticsSummaryForFile(null, "arm64-v8a")
         )
     }
+
+    @Test
+    fun diagnosticsNameTheCoreThatPlaysTheSystem() {
+        val dir = libDir("libmgba_libretro.so", "libmelondsds_libretro.so").absolutePath
+        fun summary(system: SystemId?) = BundledCoreProvenance.diagnosticsSummary(dir, system, "arm64-v8a")
+        val mgba = CoreProvenance.diagnosticsSummaryForFile(CoreLocator.locate(dir, SystemId.GBA), "arm64-v8a")
+        val melonDs = MelonDsProvenance.diagnosticsSummaryForFile(CoreLocator.locate(dir, SystemId.NDS), "arm64-v8a")
+        assertTrue("libmgba_libretro.so" in mgba && "melonDS DS" in melonDs)
+
+        for (system in listOf(SystemId.GBA, SystemId.GB, SystemId.GBC)) assertEquals("$system", mgba, summary(system))
+        assertEquals(melonDs, summary(SystemId.NDS))
+        assertEquals("no game loaded", "$mgba; $melonDs", summary(null))
+        assertEquals(
+            "missing (libmelondsds_libretro.so not found)",
+            BundledCoreProvenance.diagnosticsSummary(libDir("libmgba_libretro.so").absolutePath, SystemId.NDS, "arm64-v8a")
+        )
+    }
 }

@@ -530,7 +530,7 @@ open class SaveStateManager(
     private fun writeThumbnail(identity: RomIdentity, slotIndex: Int) {
         if (context == null) return
         try {
-            val buffer = java.nio.ByteBuffer.allocateDirect(512 * 512 * 4)
+            val buffer = java.nio.ByteBuffer.allocateDirect(CoreVideoGeometry.MAX_FRAME_BYTES)
             val meta = IntArray(4) // width, height, pitch, pixelFormat
             if (!coreCoordinator.getVideoFrame(buffer, meta)) return
             val (w, h, pitch, fmt) = meta.toList()

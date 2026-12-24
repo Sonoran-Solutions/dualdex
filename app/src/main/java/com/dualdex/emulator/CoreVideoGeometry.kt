@@ -11,6 +11,12 @@ import com.dualdex.system.SystemId
 data class CoreVideoGeometry(val fbWidth: Int, val fbHeight: Int, val displayAspect: Float) {
 
     companion object {
+        /**
+         * Bytes to hold any frame the host publishes: `DUALDEX_VIDEO_FRAME_CAPACITY_BYTES` in
+         * `libretro_host.h`. The largest is both DS screens at 4x, 1024 x 1536 at 4 bytes a pixel.
+         */
+        const val MAX_FRAME_BYTES = 8 * 1024 * 1024
+
         /** Used before the first valid frame, and whenever a frame reports a degenerate size. */
         val GBA_DEFAULT = CoreVideoGeometry(240, 160, 1.5f)
 

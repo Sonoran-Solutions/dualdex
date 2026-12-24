@@ -9,7 +9,9 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.widget.FrameLayout
 import com.dualdex.companion.ui.CompanionScreenView
+import com.dualdex.emulator.EmulatorSurfaceView
 import com.dualdex.emulator.InputOwnershipRouter
 import com.dualdex.emulator.InputOwnershipState
 import kotlinx.coroutines.*
@@ -38,11 +40,21 @@ class CompanionPresentation(
     private val onPlayRomRequested: ((Uri, String) -> Unit)? = null,
     private val onStretchChanged: ((Boolean) -> Unit)? = null,
     private val onChooseSavesFolderRequested: (() -> Unit)? = null,
-    private val onVisualStyleChanged: (() -> Unit)? = null
+    private val onVisualStyleChanged: (() -> Unit)? = null,
+    /** Builds the surface that takes this display over while it shows a DS screen. */
+    private val createNdsSurface: ((Context) -> EmulatorSurfaceView)? = null
 ) : Presentation(context, display) {
 
     var companionScreenView: CompanionScreenView? = null
         private set
+    private lateinit var content: FrameLayout
+    private var ndsSurface: EmulatorSurfaceView? = null
+
+    /** True while a DS screen covers the companion. */
+    val isShowingNdsScreen: Boolean get() = ndsSurface != null
+
+    /** The companion while it is what this display shows; null while a DS screen covers it. */
+    val visibleCompanionScreenView: CompanionScreenView? get() = companionScreenView.takeIf { !isShowingNdsScreen }
     private val presentationScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -67,6 +79,8 @@ class CompanionPresentation(
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        content = FrameLayout(context)
+        setContentView(content)
         showScreen()
 
         // Observe player party updates and notify bottom screen UI
@@ -89,9 +103,54 @@ class CompanionPresentation(
      * dismissing this Presentation, so the top screen and emulator are untouched.
      */
     fun rebuildContent() {
-        companionScreenView?.release()
+        companionScreenView?.let {
+            it.release()
+            content.removeView(it)
+        }
         showScreen()
     }
+
+    /**
+     * Shows a DS screen here instead of the companion, or gives the display back. The companion is
+     * only hidden, so it keeps its tab and scroll position. Does nothing when nothing changes.
+     */
+    fun setNdsScreenShown(shown: Boolean) {
+        if (shown == isShowingNdsScreen || !isShowing) return
+        val screen = companionScreenView ?: return
+        if (shown) {
+            val surface = createNdsSurface?.invoke(context) ?: return
+            ndsSurface = surface
+            screen.visibility = View.GONE
+            content.addView(surface, matchParent())
+            surface.requestFocus()
+        } else {
+            removeNdsSurface()
+            screen.visibility = View.VISIBLE
+            screen.requestFocus()
+        }
+    }
+
+    /** Lifts a stylus held on this display (pause, focus loss, game closed). */
+    fun releaseNdsInput() {
+        ndsSurface?.releaseAllInputs()
+    }
+
+    /** The activity's lifecycle does not reach this window, so it forwards both. */
+    fun onHostPause() {
+        ndsSurface?.onPause()
+    }
+
+    fun onHostResume() {
+        ndsSurface?.onResume()
+    }
+
+    private fun removeNdsSurface() {
+        ndsSurface?.let(content::removeView)
+        ndsSurface = null
+    }
+
+    private fun matchParent() =
+        FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
 
     private fun showScreen() {
         val screen = CompanionScreenView(
@@ -108,18 +167,15 @@ class CompanionPresentation(
             onStretchChanged = onStretchChanged,
             onChooseSavesFolderRequested = onChooseSavesFolderRequested,
             onVisualStyleChanged = onVisualStyleChanged
-        ).apply {
-            layoutParams = ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
-        }
+        )
         companionScreenView = screen
-        setContentView(screen)
+        if (ndsSurface != null) screen.visibility = View.GONE
+        content.addView(screen, 0, matchParent())
     }
 
     override fun onStop() {
         onFocusChanged(false)
+        removeNdsSurface()
         companionScreenView?.release()
         super.onStop()
         // MainActivity reconstructs this Presentation before any future show().

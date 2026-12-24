@@ -269,7 +269,8 @@ class EmulatorSurfaceView @JvmOverloads constructor(
     /** Transient hold-to-speed override (L2 slow-mo / R2 fast-forward); 0 = none. */
     @Volatile
     var holdSpeed: Float = 0f
-    private val pixelBuffer: ByteBuffer = ByteBuffer.allocateDirect(512 * 512 * 4).order(ByteOrder.nativeOrder())
+    private val pixelBuffer: ByteBuffer =
+        ByteBuffer.allocateDirect(CoreVideoGeometry.MAX_FRAME_BYTES).order(ByteOrder.nativeOrder())
     private val frameMetadata = IntArray(4) // width, height, pitch, pixelFormat
     private var textureId: Int = 0
     private var isTextureAllocated = false

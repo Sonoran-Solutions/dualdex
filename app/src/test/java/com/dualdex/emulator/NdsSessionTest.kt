@@ -33,6 +33,10 @@ class NdsSessionTest {
         var serialized = 0
         var saveRamBytes = 32L
         var flushFails = false
+        /** Save memory of each game by file content; null keeps the fixed [saveRamBytes] behavior. */
+        var cartridgeSaveBytes: ((File) -> Int)? = null
+        /** What the running game has in save memory. The native host gives every DS game a new core state. */
+        var saveRam = ByteArray(0)
         override fun loadCore(coreLibPath: String): Boolean {
             events += "core:${File(coreLibPath).name}"
             return loadCoreOk
@@ -43,6 +47,10 @@ class NdsSessionTest {
         }
         override fun loadGamePath(gamePath: String, system: SystemId): Boolean {
             events += "path:$system:${File(gamePath).extension}"
+            cartridgeSaveBytes?.let {
+                saveRam = ByteArray(it(File(gamePath))) { 0xFF.toByte() }
+                saveRamBytes = saveRam.size.toLong()
+            }
             return File(gamePath).isAbsolute && File(gamePath).isFile
         }
         override fun unloadRom(): Boolean {
@@ -51,7 +59,15 @@ class NdsSessionTest {
         }
         override fun flushSaveRam(savePath: String): Boolean {
             if (saveRamBytes == 0L || flushFails) return false
-            File(savePath).writeBytes(ByteArray(saveRamBytes.toInt()) { 0x7E })
+            File(savePath).writeBytes(if (cartridgeSaveBytes != null) saveRam else ByteArray(saveRamBytes.toInt()) { 0x7E })
+            return true
+        }
+        override fun loadSaveRam(savePath: String): Boolean {
+            events += "battery"
+            if (cartridgeSaveBytes == null) return true
+            val bytes = File(savePath).readBytes()
+            if (bytes.size != saveRam.size) return false
+            saveRam = bytes
             return true
         }
         override fun getSaveRamSize(): Long = saveRamBytes
@@ -195,6 +211,58 @@ class NdsSessionTest {
         bridge.flushFails = true
         assertTrue(play(rom("Platinum.nds")) is SwitchResult.Failure)
         assertEquals(SystemId.NDS, core.activeSystem)
+    }
+
+    @Test
+    fun consecutiveGamesEachGetTheirOwnBatteryAndHomebrewGetsNone() {
+        installBothCores()
+        val a = rom("GameA.nds", ByteArray(2048) { 0xA })
+        val b = rom("GameB.nds", ByteArray(2048) { 0xB })
+        val homebrew = rom("Homebrew.nds", ByteArray(2048) { 0xC })
+        bridge.cartridgeSaveBytes = { if (it.readBytes()[0] == 0xC.toByte()) 0 else 64 }
+        fun battery(rom: File) =
+            saves.getCanonicalFile(RomIdentity.create(RomIdentity.calculateSha256(rom), rom.name), "battery.sav")
+        val saveA = ByteArray(64) { 0x1A }
+        val saveB = ByteArray(64) { 0x2B }
+        val blank = ByteArray(64) { 0xFF.toByte() }
+
+        assertTrue(play(a) is SwitchResult.Success)
+        assertArrayEquals(blank, bridge.saveRam)
+        bridge.saveRam = saveA.copyOf()
+
+        assertTrue(play(b) is SwitchResult.Success)
+        assertArrayEquals("B starts without A's battery", blank, bridge.saveRam)
+        bridge.saveRam = saveB.copyOf()
+
+        assertTrue(play(homebrew) is SwitchResult.Success)
+        assertEquals(0, bridge.saveRam.size)
+        assertArrayEquals(saveA, battery(a).readBytes())
+        assertArrayEquals(saveB, battery(b).readBytes())
+
+        for ((game, save) in listOf(a to saveA, b to saveB, a to saveA)) {
+            bridge.events.clear()
+            assertTrue(play(game) is SwitchResult.Success)
+            assertArrayEquals(game.name, save, bridge.saveRam)
+            assertTrue("installed after the load", bridge.events.lastIndexOf("battery") > bridge.events.indexOf("path:NDS:nds"))
+        }
+        assertFalse("homebrew has no battery file", battery(homebrew).exists())
+        assertArrayEquals(saveA, battery(a).readBytes())
+        assertArrayEquals(saveB, battery(b).readBytes())
+    }
+
+    @Test
+    fun theLidIsOpenForEveryGameAndAfterAReset() {
+        installBothCores()
+        for (reopen in listOf<() -> Unit>(
+            { play(rom("Other.nds")) }, { core.resetCore() }, { core.unloadRom() }, { play(rom("Emerald.gba")) }
+        )) {
+            play(rom("Platinum.nds"))
+            assertFalse(core.ndsLidClosed)
+            core.setLidClosed(true)
+            assertTrue(core.ndsLidClosed)
+            reopen()
+            assertFalse(core.ndsLidClosed)
+        }
     }
 
     @Test

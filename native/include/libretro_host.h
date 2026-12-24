@@ -176,12 +176,14 @@ bool libretro_host_load_rom_for_system(const char* rom_file_path, DualDexSystemI
  * @p rom_file_path must be absolute, have no ".." component, and name a regular file (not a symlink)
  * of 1 byte to DUALDEX_MAX_GAME_PATH_BYTES. Anything else is refused before the current game is
  * unloaded. @p system_id is treated as in libretro_host_load_rom_for_system(), and NDS loads first
- * apply libretro_host_apply_nds_default_options().
+ * apply libretro_host_apply_nds_default_options(). A core that sets need_fullpath gets the checked path
+ * and no data instead of the mapping.
  */
 bool libretro_host_load_game_path(const char* rom_file_path, DualDexSystemId system_id);
 
 /**
- * Unload currently loaded ROM from core. Its last video frame is withdrawn with it.
+ * Unload currently loaded ROM from core. Its last video frame is withdrawn with it and every button is
+ * released. melonDS DS keeps the battery of an unloaded game, so the next load reinitializes that core.
  */
 bool libretro_host_unload_rom(void);
 
@@ -202,8 +204,11 @@ bool libretro_host_is_ra_hardcore_protected(void);
  */
 bool libretro_host_get_video_frame(EmulatorVideoFrame* out_frame);
 
-/** Byte capacity of the host framebuffer that core frames are copied into (512 x 512 x 4). */
-#define DUALDEX_VIDEO_FRAME_CAPACITY_BYTES (512u * 512u * 4u)
+/**
+ * Byte capacity of the host framebuffer that core frames are copied into. The largest frame is both DS
+ * screens at 4x, 1024 x 1536 XRGB8888 (6 MiB). Mirrored by CoreVideoGeometry.MAX_FRAME_BYTES.
+ */
+#define DUALDEX_VIDEO_FRAME_CAPACITY_BYTES (8u * 1024u * 1024u)
 
 /**
  * Overflow-safe geometry check for a frame of @p width x @p height in @p pixel_format
@@ -242,7 +247,7 @@ void libretro_host_set_input_buttons(uint32_t button_mask);
 
 // ---------------------------------------------------------------------------
 // Nintendo DS input. Safe from any thread; only an NDS session reports any of it to its core.
-// Unloading the ROM or the core resets all three.
+// Unloading the ROM or the core resets all three, and the buttons above.
 // ---------------------------------------------------------------------------
 
 /** Largest pointer coordinate; the libretro pointer spans [-DUALDEX_POINTER_MAX, DUALDEX_POINTER_MAX]. */

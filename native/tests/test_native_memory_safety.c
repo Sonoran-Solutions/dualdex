@@ -8,6 +8,8 @@
  *   - video frame geometry validation, ingestion and copy bounds;
  *   - whole sessions against a fake in-process core: a Game Boy ROM misnamed `.bin`, serialize-size
  *     bookkeeping before a battery load, RTC size, and frame withdrawal on unload;
+ *   - consecutive DS games on a core that keeps battery state across retro_unload_game, and both values
+ *     of need_fullpath;
  *   - switching between that core and a fake DS core, confirmation and bounds of DS main RAM, ROM
  *     path validation, and DS touch, microphone and lid input.
  *
@@ -316,13 +318,13 @@ static void test_video_frames(void) {
           row == 640 && total == 640u * 144u, "GB 160x144 XRGB8888");
     CHECK(libretro_host_validate_video_frame(256, 384, 1024, RETRO_PIXEL_FORMAT_XRGB8888, cap, &row, &total) &&
           total == 1024u * 384u, "DS 256x384 XRGB8888");
-    CHECK(libretro_host_validate_video_frame(512, 512, 2048, RETRO_PIXEL_FORMAT_XRGB8888, cap, &row, &total) &&
-          total == cap, "exact-capacity 512x512 XRGB8888");
+    CHECK(libretro_host_validate_video_frame(2048, 1024, 8192, RETRO_PIXEL_FORMAT_XRGB8888, cap, &row, &total) &&
+          total == cap, "exact-capacity 2048x1024 XRGB8888");
     CHECK(libretro_host_validate_video_frame(240, 160, 512, RETRO_PIXEL_FORMAT_0RGB1555, cap, &row, &total) &&
           row == 480, "0RGB1555 with padded pitch");
-    CHECK(!libretro_host_validate_video_frame(513, 512, 2052, RETRO_PIXEL_FORMAT_XRGB8888, cap, &row, &total) &&
-          row == 0 && total == 0, "513x512 XRGB8888 rejected");
-    CHECK(!libretro_host_validate_video_frame(1024, 1024, 2048, RETRO_PIXEL_FORMAT_RGB565, cap, NULL, NULL), "1024x1024 RGB565 rejected");
+    CHECK(!libretro_host_validate_video_frame(2049, 1024, 8196, RETRO_PIXEL_FORMAT_XRGB8888, cap, &row, &total) &&
+          row == 0 && total == 0, "2049x1024 XRGB8888 rejected");
+    CHECK(!libretro_host_validate_video_frame(2048, 2049, 4096, RETRO_PIXEL_FORMAT_RGB565, cap, NULL, NULL), "2048x2049 RGB565 rejected");
     CHECK(!libretro_host_validate_video_frame(0x80000000u, 4, SIZE_MAX, RETRO_PIXEL_FORMAT_XRGB8888, cap, NULL, NULL), "0x80000000x4 overflow rejected");
     // Even with an unbounded capacity, width * bpp * height overflowing size_t is rejected.
     CHECK(!libretro_host_validate_video_frame(UINT32_MAX, UINT32_MAX, SIZE_MAX, RETRO_PIXEL_FORMAT_XRGB8888, SIZE_MAX, NULL, NULL),
@@ -337,7 +339,7 @@ static void test_video_frames(void) {
     const size_t src_pitch = 512;  // 240*2 = 480 bytes of pixels + 32 bytes padding
     uint8_t* src = malloc(src_pitch * 160);
     uint8_t* dst = malloc(cap);
-    uint8_t* big = calloc(1, 2u * 1024u * 1024u * 2u);
+    uint8_t* big = calloc(1, 4u * 1024u * 1024u);
     CHECK(src && dst && big, "allocations");
     if (!src || !dst || !big) { free(src); free(dst); free(big); return; }
     for (size_t y = 0; y < 160; y++)
@@ -370,8 +372,8 @@ static void test_video_frames(void) {
     CHECK(libretro_host_copy_video_frame(dst, cap, &w, &h, &pitch, &fmt) && dst[1024 * 383 + 1023] == 0x7C, "DS last pixel byte");
 
     // Every invalid frame is rejected whole and leaves the DS frame's metadata intact.
-    CHECK(!libretro_host_ingest_video_frame(big, 513, 512, 2052, RETRO_PIXEL_FORMAT_XRGB8888), "513x512 rejected");
-    CHECK(!libretro_host_ingest_video_frame(big, 1024, 1024, 2048, RETRO_PIXEL_FORMAT_RGB565), "1024x1024 RGB565 rejected");
+    CHECK(!libretro_host_ingest_video_frame(big, 2049, 1024, 8196, RETRO_PIXEL_FORMAT_XRGB8888), "2049x1024 rejected");
+    CHECK(!libretro_host_ingest_video_frame(big, 2048, 2049, 4096, RETRO_PIXEL_FORMAT_RGB565), "2048x2049 RGB565 rejected");
     CHECK(!libretro_host_ingest_video_frame(big, 0x80000000u, 4, SIZE_MAX, RETRO_PIXEL_FORMAT_XRGB8888), "overflow dims rejected");
     CHECK(!libretro_host_ingest_video_frame(big, 240, 160, 100, RETRO_PIXEL_FORMAT_RGB565), "undersized pitch rejected");
     CHECK(!libretro_host_ingest_video_frame(big, 0, 0, 0, RETRO_PIXEL_FORMAT_RGB565), "zero dims rejected");
@@ -395,6 +397,37 @@ static void test_video_frames(void) {
     free(src);
     free(dst);
     free(big);
+}
+
+// Both DS screens stacked, at every internal scale the composer lays out, from a padded core surface.
+static void test_scaled_nds_frames(void) {
+    for (unsigned scale = 1; scale <= 4; scale++) {
+        const unsigned width = 256u * scale, height = 384u * scale;
+        const size_t row = width * 4u, src_pitch = row + 64u, total = row * height;
+        // Exact sizes, so ASan sees any access past either one.
+        uint8_t* src = malloc(src_pitch * height);
+        uint8_t* dst = malloc(total);
+        CHECK(src && dst, "scaled frame allocations");
+        if (src && dst) {
+            memset(src, 0xEE, src_pitch * height);
+            for (size_t y = 0; y < height; y++) {
+                for (size_t x = 0; x < row; x++) src[y * src_pitch + x] = (uint8_t)(x * 5u + y * 3u + (x >> 8) + scale);
+            }
+            CHECK(libretro_host_ingest_video_frame(src, width, height, src_pitch, RETRO_PIXEL_FORMAT_XRGB8888), "scaled DS frame ingested");
+            expect_frame(width, height, row, RETRO_PIXEL_FORMAT_XRGB8888, "scaled DS frame metadata");
+            unsigned w = 0, h = 0;
+            size_t pitch = 0;
+            int fmt = -1;
+            CHECK(!libretro_host_copy_video_frame(dst, total - 1u, &w, &h, &pitch, &fmt) && w == 0, "one byte short is refused");
+            CHECK(libretro_host_copy_video_frame(dst, total, &w, &h, &pitch, &fmt) && w == width && h == height && pitch == row,
+                  "scaled DS frame copied");
+            bool exact = true;
+            for (size_t y = 0; y < height && exact; y++) exact = memcmp(dst + y * row, src + y * src_pitch, row) == 0;
+            CHECK(exact, "every scaled DS pixel arrives");
+        }
+        free(src);
+        free(dst);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -488,6 +521,22 @@ static void test_gb_wram_reads(void) {
 // Like the packaged mGBA, the fake picks its hardware from the ROM's contents (first byte), always
 // reports 32 KiB of system RAM, and runs its deferred setup (parse battery + RTC, publish the memory
 // map) on the first retro_run or serialize-size call and again on retro_reset.
+static bool g_need_fullpath = false;  // what both fake cores report
+
+// The first bytes of the ROM, zero padded, from wherever the host has to supply them.
+static void read_rom_head(const struct retro_game_info* game, uint8_t head[2]) {
+    memset(head, 0, 2);
+    CHECK(game->path && game->path[0] == '/', "a core always gets the path");
+    CHECK(!g_need_fullpath == (game->data != NULL) && !g_need_fullpath == (game->size != 0), "data unless need_fullpath");
+    if (!g_need_fullpath) {
+        memcpy(head, game->data, game->size < 2 ? game->size : 2);
+        return;
+    }
+    FILE* f = fopen(game->path, "rb");
+    CHECK(f && fread(head, 1, 2, f) > 0, "a need_fullpath core can open the ROM");
+    if (f) fclose(f);
+}
+
 static struct {
     retro_environment_t env;
     retro_video_refresh_t video;
@@ -537,7 +586,9 @@ static size_t fake_serialize_size(void) { fake_deferred_setup(); return 16; }
 static bool fake_serialize(void* out, size_t size) { memset(out, 0x5C, size); return true; }
 static bool fake_unserialize(const void* in, size_t size) { (void)in; return size == 16; }
 static bool fake_load_game(const struct retro_game_info* game) {
-    const uint8_t kind = *(const uint8_t*)game->data;
+    uint8_t head[2];
+    read_rom_head(game, head);
+    const uint8_t kind = head[0];
     fake.gba = kind == 'A';
     fake.rtc = kind == 'R';
     fake.setup_done = false;
@@ -546,7 +597,7 @@ static bool fake_load_game(const struct retro_game_info* game) {
     memset(fake.save, 0, sizeof(fake.save));
     return true;
 }
-static void fake_system_info(struct retro_system_info* info) { info->library_name = "mGBA"; }
+static void fake_system_info(struct retro_system_info* info) { info->library_name = "mGBA"; info->need_fullpath = g_need_fullpath; }
 static void fake_av_info(struct retro_system_av_info* info) {
     info->geometry.base_width = fake.gba ? 240 : 160;
     info->geometry.base_height = fake.gba ? 160 : 144;
@@ -565,9 +616,13 @@ static size_t fake_memory_size(unsigned id) {
 }
 
 // A second core shaped like melonDS DS: stacked 256x384 XRGB8888, its map published from
-// retro_load_game, and all input sampled once per frame. The first ROM byte picks what it exposes.
+// retro_load_game, and all input sampled once per frame. The first ROM byte picks what it exposes, and a
+// second byte gives the card save memory. Like the real core it allocates the battery buffer only for a
+// card that has one, installs it in the first frame, forgets neither in retro_unload_game, and drops
+// everything, its callbacks included, in retro_deinit.
 enum { DS_MAPPED = 'M', DS_RAM_ONLY = 'S', DS_SHORT_RAM = 'T', DS_MAP_WITHOUT_RAM = 'I', DS_REFUSED = 'X' };
 #define DS_RAM_BYTES 0x400000u
+#define DS_SAVE_BYTES 0x2000u
 static struct {
     retro_environment_t env;
     retro_video_refresh_t video;
@@ -576,7 +631,10 @@ static struct {
     uint8_t itcm[0x8000];
     char kind, jit[16], layout[16], system_dir[64];
     size_t rom_size;
-    unsigned loads, unloads, deinits, lid_toggles;
+    unsigned loads, unloads, inits, deinits, lid_toggles;
+    size_t save_size;
+    bool save_installed;
+    uint8_t save[DS_SAVE_BYTES], cartridge_save[DS_SAVE_BYTES];
     bool lid_key, joypad[16];
     int16_t x, y, pressed;
 } ds;
@@ -603,10 +661,30 @@ static void ds_set_environment(retro_environment_t cb) {
 }
 static void ds_set_video(retro_video_refresh_t cb) { ds.video = cb; }
 static void ds_set_input(retro_input_state_t cb) { ds.input = cb; }
-static void ds_deinit(void) { ds.deinits++; }
+static void ds_init(void) {
+    CHECK(ds.env && ds.video && ds.input, "callbacks are set before retro_init");
+    ds.inits++;
+    ds.save_size = 0;
+    ds.save_installed = false;
+}
+static void ds_deinit(void) {
+    CHECK(!ds.ram, "the game is unloaded before retro_deinit");
+    ds.deinits++;
+    ds.env = NULL;
+    ds.video = NULL;
+    ds.input = NULL;
+}
+static void ds_reset(void) { ds.save_installed = false; }
 static bool ds_load_game(const struct retro_game_info* game) {
-    ds.kind = *(const char*)game->data;
+    uint8_t head[2];
+    read_rom_head(game, head);
+    ds.kind = (char)head[0];
     ds.rom_size = game->size;
+    memset(ds.cartridge_save, 0xFF, sizeof(ds.cartridge_save));
+    if (head[1]) {
+        ds.save_size = DS_SAVE_BYTES;
+        memset(ds.save, 0, sizeof(ds.save));
+    }
     ds.lid_key = false;
     ds.lid_toggles = 0;
     ds_option("melonds_jit_enable", ds.jit, sizeof(ds.jit));
@@ -630,6 +708,8 @@ static bool ds_load_game(const struct retro_game_info* game) {
 static void ds_unload_game(void) { ds.unloads++; free(ds.ram); ds.ram = NULL; }
 static void ds_run(void) {
     static uint32_t pixels[256 * 384];
+    if (!ds.save_installed) memcpy(ds.cartridge_save, ds.save, ds.save_size);
+    ds.save_installed = true;
     for (unsigned id = 0; id < 16; id++) ds.joypad[id] = ds.input(0, RETRO_DEVICE_JOYPAD, 0, id) != 0;
     ds.x = ds.input(0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_X);
     ds.y = ds.input(0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_Y);
@@ -639,14 +719,18 @@ static void ds_run(void) {
     ds.lid_key = lid_key;
     ds.video(pixels, 256, 384, 1024);
 }
-static void ds_system_info(struct retro_system_info* info) { info->library_name = "melonDS DS"; }
+static void ds_system_info(struct retro_system_info* info) { info->library_name = "melonDS DS"; info->need_fullpath = g_need_fullpath; }
 static void ds_av_info(struct retro_system_av_info* info) {
     info->geometry.base_width = 256;
     info->geometry.base_height = 384;
     info->timing.fps = 59.8261;
 }
-static void* ds_memory_data(unsigned id) { return id == RETRO_MEMORY_SYSTEM_RAM ? ds.ram : NULL; }
+static void* ds_memory_data(unsigned id) {
+    if (id == RETRO_MEMORY_SAVE_RAM) return ds.save_size ? ds.save : NULL;
+    return id == RETRO_MEMORY_SYSTEM_RAM ? ds.ram : NULL;
+}
 static size_t ds_memory_size(unsigned id) {
+    if (id == RETRO_MEMORY_SAVE_RAM) return ds.save_size;
     return id != RETRO_MEMORY_SYSTEM_RAM ? 0 : ds.kind == DS_SHORT_RAM ? DS_RAM_BYTES - 1 : DS_RAM_BYTES;
 }
 
@@ -677,9 +761,9 @@ typedef struct { const char* name; Fn fn; } Symbol;
 
 void* dlsym(void* handle, const char* name) {
     static const Symbol ds_symbols[] = {
-        { "retro_deinit", ds_deinit }, { "retro_set_environment", (Fn)ds_set_environment },
+        { "retro_init", ds_init }, { "retro_deinit", ds_deinit }, { "retro_set_environment", (Fn)ds_set_environment },
         { "retro_set_video_refresh", (Fn)ds_set_video }, { "retro_set_input_state", (Fn)ds_set_input },
-        { "retro_reset", fake_noop }, { "retro_run", ds_run }, { "retro_load_game", (Fn)ds_load_game },
+        { "retro_reset", ds_reset }, { "retro_run", ds_run }, { "retro_load_game", (Fn)ds_load_game },
         { "retro_unload_game", ds_unload_game }, { "retro_get_system_info", (Fn)ds_system_info },
         { "retro_get_system_av_info", (Fn)ds_av_info }, { "retro_get_memory_data", (Fn)ds_memory_data },
         { "retro_get_memory_size", (Fn)ds_memory_size },
@@ -1015,11 +1099,13 @@ static void test_nds_input(void) {
     libretro_host_set_pointer(1, 1, true);
     libretro_host_set_mic_active(true);
     libretro_host_set_lid_closed(true);
-    load_ds(DS_MAPPED);
+    load_ds(DS_MAPPED);  // the same core stays loaded
     libretro_host_step_frame();
+    CHECK(!ds.joypad[RETRO_DEVICE_ID_JOYPAD_X] && !ds.joypad[RETRO_DEVICE_ID_JOYPAD_Y], "X and Y are released with the game");
     CHECK(!ds.pressed && !ds.joypad[RETRO_DEVICE_ID_JOYPAD_L3] && ds.lid_toggles == 0, "touch, microphone and lid end with the game");
 
     // Any other DS core gets the lid on R3; outside NDS nothing of this is reported.
+    libretro_host_set_input_buttons(DUALDEX_BTN_L2);
     libretro_host_set_active_core(DUALDEX_CORE_OTHER);
     libretro_host_set_lid_closed(true);
     libretro_host_step_frame();
@@ -1033,6 +1119,74 @@ static void test_nds_input(void) {
     libretro_host_step_frame();
     CHECK(!ds.x && !ds.pressed && !ds.joypad[RETRO_DEVICE_ID_JOYPAD_L3] && !ds.joypad[RETRO_DEVICE_ID_JOYPAD_R3], "GBA sessions see none of it");
     CHECK(ds.joypad[RETRO_DEVICE_ID_JOYPAD_L2], "L2 still reaches other systems");
+}
+
+static bool all_bytes(const uint8_t* data, size_t size, uint8_t value) {
+    for (size_t i = 0; i < size; i++) if (data[i] != value) return false;
+    return true;
+}
+
+// Loads a DS game with save memory, restores a battery filled with `battery` and runs its first frame.
+static void play_ds_with_battery(uint8_t battery) {
+    static uint8_t save[DS_SAVE_BYTES];
+    CHECK(libretro_host_load_game_path(tmp_file("game.nds", "MS", 2), DUALDEX_SYSTEM_NDS), "DS game with save memory");
+    CHECK(libretro_host_get_save_ram_size() == DS_SAVE_BYTES && all_bytes(ds.save, DS_SAVE_BYTES, 0), "a blank battery of its own");
+    memset(save, battery, sizeof(save));
+    CHECK(libretro_host_load_save_ram(tmp_file("battery.sav", save, sizeof(save))), "battery restored");
+    libretro_host_step_frame();
+    CHECK(all_bytes(ds.cartridge_save, DS_SAVE_BYTES, battery), "this game's battery is in the cartridge");
+}
+
+static void test_consecutive_nds_batteries(void) {
+    libretro_host_unload_core();  // the test before this one relabelled the core
+    CHECK(libretro_host_load_core("fake-ds"), "DS core");
+    // Directly one after the other, with an unload in between, and after a game the core refused.
+    play_ds_with_battery(0xA1);
+    const unsigned inits = ds.inits, opened = (unsigned)g_open_cores;
+    play_ds_with_battery(0xB2);
+    CHECK(ds.inits == inits + 1 && (unsigned)g_open_cores == opened, "reinitialized once, not reopened");
+    CHECK(libretro_host_unload_rom(), "unload");
+    play_ds_with_battery(0xC3);
+    CHECK(!libretro_host_load_game_path(tmp_file("game.nds", "XS", 2), DUALDEX_SYSTEM_NDS), "refused game with save memory");
+
+    // Homebrew without save memory, after the refused game and then after a played one.
+    for (int i = 0; i < 2; i++) {
+        load_ds(DS_MAPPED);
+        libretro_host_step_frame();
+        CHECK(libretro_host_get_save_ram_size() == 0, "no save memory");
+        CHECK(all_bytes(ds.cartridge_save, DS_SAVE_BYTES, 0xFF), "nothing installed in the cartridge");
+        CHECK(!libretro_host_flush_save_ram(tmp_file("battery.sav", "keep", 4)), "nothing to flush");
+        CHECK(!libretro_host_load_save_ram(tmp_file("battery.sav", "keep", 4)), "nowhere to restore a battery");
+        if (i == 0) play_ds_with_battery(0xD4);
+    }
+    play_ds_with_battery(0xE5);
+
+    // The options and directories the core was opened with are still there after all those restarts.
+    CHECK(strcmp(ds.jit, "disabled") == 0 && strcmp(ds.layout, "top-bottom") == 0 && strcmp(ds.system_dir, "/system") == 0,
+          "options and directories survive reinitialization");
+    CHECK(ds.inits == ds.deinits + 1, "initialized exactly once at a time");
+}
+
+static void test_need_fullpath(void) {
+    for (int fullpath = 1; fullpath >= 0; fullpath--) {  // read_rom_head() checks what the core gets
+        libretro_host_unload_core();
+        g_need_fullpath = fullpath != 0;
+        CHECK(libretro_host_load_core("fake"), "mGBA");
+        load_fake('G', DUALDEX_SYSTEM_GB);
+        load_fake('A', DUALDEX_SYSTEM_GBA);
+        libretro_host_step_frame();
+        CHECK(libretro_host_get_ewram(NULL) != NULL, "GBA session");
+        CHECK(!libretro_host_load_rom_for_system("/nonexistent.gba", DUALDEX_SYSTEM_GBA), "missing ROM");
+
+        CHECK(libretro_host_load_core("fake-ds"), "DS core");
+        load_ds(DS_MAPPED);
+        CHECK(ds.rom_size == (fullpath ? 0u : 1u) && libretro_host_get_confirmed_system() == DUALDEX_SYSTEM_NDS, "DS session");
+        const unsigned loads = ds.loads;
+        CHECK(!libretro_host_load_game_path("/nonexistent.nds", DUALDEX_SYSTEM_NDS) &&
+              !libretro_host_load_game_path(tmp_file("empty.nds", "", 0), DUALDEX_SYSTEM_NDS) &&
+              !libretro_host_load_game_path(g_tmp_dir, DUALDEX_SYSTEM_NDS), "paths are checked either way");
+        CHECK(ds.loads == loads && ds.ram, "and the running game is kept");
+    }
 }
 
 static void test_fake_core_sessions(void) {
@@ -1050,6 +1204,8 @@ static void test_fake_core_sessions(void) {
     test_nds_main_ram();
     test_game_path_validation();
     test_nds_input();
+    test_consecutive_nds_batteries();
+    test_need_fullpath();
     libretro_host_cleanup();
     CHECK(g_open_cores == 0 && ds.ram == NULL, "every core closed, every game unloaded");
     CHECK(libretro_host_load_core("fake-ds") && ds.system_dir[0] == '\0', "cleanup also clears the directories");
@@ -1069,6 +1225,7 @@ int main(void) {
     test_capture_fail_closed();
     test_identity_and_capabilities();
     test_video_frames();
+    test_scaled_nds_frames();
     test_gb_wram_reads();
     test_fake_core_sessions();
     printf("native memory safety: %d checks, %d failures\n", g_checks, g_failures);

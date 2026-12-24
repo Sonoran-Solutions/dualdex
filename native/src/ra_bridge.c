@@ -295,6 +295,9 @@ void ra_bridge_unload_game(RaBridge* bridge) {
     bridge->game = RA_GAME_NONE;
     bridge->processing = false;
     bridge->reset_requested = false;
+    /* The next system may map other memory at the same addresses: no reads until a console is set. */
+    bridge->memory = NULL;
+    bridge->console_id = RC_CONSOLE_UNKNOWN;
     RaUnlockEvent discarded;
     while (ra_bridge_pop_unlock(bridge, &discarded)) {}
 }

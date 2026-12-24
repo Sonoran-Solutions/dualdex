@@ -196,6 +196,10 @@ open class LibretroCoreCoordinator(
     /** How the two NDS screens are arranged, shared by every surface that draws this core. */
     internal val ndsDisplay = NdsDisplayController()
 
+    /** Whether the player closed the NDS lid. The host opens it for every game and console reset. */
+    @Volatile internal var ndsLidClosed: Boolean = false
+        private set
+
     /** Path of the core library in the host; null when none is loaded or the last load failed. */
     @Volatile internal var loadedCorePath: String? = null
         private set
@@ -621,6 +625,7 @@ open class LibretroCoreCoordinator(
 
     fun loadCore(coreLibPath: String): Boolean = executeExclusive {
         romBindingGeneration++
+        ndsLidClosed = false
         loadedCorePath = null
         cheatRomSha256 = null
         loadedRomSha256 = null
@@ -706,6 +711,7 @@ open class LibretroCoreCoordinator(
             }
         }
         romUnloaded = !ok
+        ndsLidClosed = false
         activeSystem = system.takeIf { ok }
         if (ok) loadedRomSha256 = authorizedSha256
         updateRaRom(md5.takeIf { ok })
@@ -740,6 +746,7 @@ open class LibretroCoreCoordinator(
 
     fun unloadRom(): Boolean = executeExclusive {
         romBindingGeneration++
+        ndsLidClosed = false
         cheatRomSha256 = null
         romUnloaded = true
         activeSystem = null
@@ -854,6 +861,7 @@ open class LibretroCoreCoordinator(
                 } catch (_: UnsatisfiedLinkError) {}
             }
         }
+        ndsLidClosed = false
     }
 
     /**
@@ -873,6 +881,7 @@ open class LibretroCoreCoordinator(
 
     fun cleanup(): Unit = executeExclusive {
         romBindingGeneration++
+        ndsLidClosed = false
         cheatRomSha256 = null
         loadedRomSha256 = null
         romUnloaded = true
@@ -993,8 +1002,10 @@ open class LibretroCoreCoordinator(
         publishInput({ it.setMicActive(active) }) { LibretroHost.nativeSetMicActive(active) }
 
     /** Closes or opens the NDS lid; most games sleep while it is closed. */
-    open fun setLidClosed(closed: Boolean) =
+    open fun setLidClosed(closed: Boolean) {
         publishInput({ it.setLidClosed(closed) }) { LibretroHost.nativeSetLidClosed(closed) }
+        ndsLidClosed = closed
+    }
 
     private inline fun publishInput(toBridge: (LibretroCoreBridge) -> Unit, toHost: () -> Unit) {
         val coreBridge = bridge

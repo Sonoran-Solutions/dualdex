@@ -1,5 +1,6 @@
 package com.dualdex.emulator
 
+import com.dualdex.system.SystemId
 import java.io.File
 import java.security.MessageDigest
 
@@ -160,4 +161,21 @@ object MelonDsProvenance {
             "melonDS DS $VERSION (libretro, commit ${UPSTREAM_COMMIT.take(7)}, $TOOLCHAIN_SUMMARY, $LICENSE_SPDX, $cpuAbi)"
         else -> "melonDS DS (libretro, unverified binary: ${coreFile.name}, $cpuAbi)"
     }
+}
+
+/** Diagnostics text for whichever bundled core plays a system, so an NDS session never reports mGBA. */
+object BundledCoreProvenance {
+
+    /** Provenance of the core in [libDir] that plays [system], or of every bundled core when it is null. */
+    fun diagnosticsSummary(
+        libDir: String?,
+        system: SystemId?,
+        cpuAbi: String,
+        summarize: (SystemId, File?) -> String = { played, file -> summaryForFile(played, file, cpuAbi) }
+    ): String = (if (system != null) listOf(system) else listOf(SystemId.GBA, SystemId.NDS))
+        .joinToString("; ") { summarize(it, CoreLocator.locate(libDir, it)) }
+
+    fun summaryForFile(system: SystemId, coreFile: File?, cpuAbi: String): String =
+        if (system == SystemId.NDS) MelonDsProvenance.diagnosticsSummaryForFile(coreFile, cpuAbi)
+        else CoreProvenance.diagnosticsSummaryForFile(coreFile, cpuAbi)
 }

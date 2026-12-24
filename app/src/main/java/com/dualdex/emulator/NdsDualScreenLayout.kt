@@ -1,5 +1,6 @@
 package com.dualdex.emulator
 
+import com.dualdex.system.SystemId
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
@@ -11,19 +12,19 @@ enum class NdsScreen {
 }
 
 /** What the player picks. The `DS_` modes are for two displays, the others for one. */
-enum class NdsLayoutMode {
+enum class NdsLayoutMode(val label: String) {
     /** Top screen on display 0, touch screen on display 1. */
-    DS_TOP_BOTTOM_SPLIT,
+    DS_TOP_BOTTOM_SPLIT("One screen per display"),
     /** Both screens on display 0, in the arrangement that fits it best; the companion keeps display 1. */
-    DS_BOTH_TOP_COMPANION_BOTTOM,
+    DS_BOTH_TOP_COMPANION_BOTTOM("Both screens (automatic)"),
     /** One screen filling display 0; swapping flips to the other. */
-    DS_SINGLE_FOCUS_FLIP,
-    PORTRAIT_STACKED,
-    LANDSCAPE_SIDE_BY_SIDE,
+    DS_SINGLE_FOCUS_FLIP("One screen, swap to flip"),
+    PORTRAIT_STACKED("Stacked"),
+    LANDSCAPE_SIDE_BY_SIDE("Side by side"),
     /** One large screen with the other beside it at half its size. */
-    LANDSCAPE_HYBRID_FOCUS,
+    LANDSCAPE_HYBRID_FOCUS("One large, one small"),
     /** One screen on each side of a horizontal fold hinge. */
-    FOLDABLE_CLAMSHELL
+    FOLDABLE_CLAMSHELL("Around the fold")
 }
 
 /** Which display a surface is on: [PRIMARY] is display 0, [SECONDARY] is display 1. */
@@ -112,6 +113,30 @@ object NdsDualScreenLayout {
             NdsLayoutMode.FOLDABLE_CLAMSHELL -> NdsArrangement.CLAMSHELL
         }
         return NdsView(arrangement, first)
+    }
+
+    /** The modes worth offering: a split needs a second display, a clamshell a horizontal fold. */
+    fun availableModes(hasSecondDisplay: Boolean, hasHorizontalFold: Boolean): List<NdsLayoutMode> =
+        NdsLayoutMode.values().filter {
+            when (it) {
+                NdsLayoutMode.DS_TOP_BOTTOM_SPLIT -> hasSecondDisplay
+                NdsLayoutMode.FOLDABLE_CLAMSHELL -> hasHorizontalFold && !hasSecondDisplay
+                else -> true
+            }
+        }
+
+    /** True when the second display shows a DS screen; for every other system or mode it is the companion's. */
+    fun takesSecondDisplay(system: SystemId?, state: NdsDisplayState): Boolean =
+        system == SystemId.NDS && state.mode == NdsLayoutMode.DS_TOP_BOTTOM_SPLIT
+
+    /**
+     * A horizontal [fold] in window pixels, moved into a [width] x [height] surface whose corner is at
+     * ([left], [top]). Null when it does not cross that surface from side to side.
+     */
+    fun hingeInSurface(fold: NdsRect?, left: Int, top: Int, width: Int, height: Int): NdsRect? {
+        if (fold == null) return null
+        val moved = NdsRect(fold.left - left, fold.top - top, fold.right - left, fold.bottom - top)
+        return moved.takeIf { it.top > 0f && it.bottom < height && it.left < width && it.right > 0f }
     }
 
     /** Whichever equal-size arrangement draws the screens larger. */

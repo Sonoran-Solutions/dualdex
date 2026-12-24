@@ -1759,6 +1759,11 @@ object CalcCapabilityPolicy {
             HnsRepeatedStrikeAuthority.forRequest(request).limitation?.let(limitations::add)
             if (ignoredMechanics.isNotEmpty()) limitations.add(CalcLimitation.HNS_REPEATED_STRIKE_CAVEAT_NOT_ALLOWED)
         }
+        // A caveated identity the selected move itself reads is kept for the engine, which is sound
+        // only when the engine applies no effect of its own for it. Otherwise refuse here.
+        if (ignoredMechanics.any { HnsPostBetaMoveAuthority.readsIdentity(request, it) && !isEngineInertCaveat(it) }) {
+            limitations.add(CalcLimitation.HNS_MOVE_MECHANICS_NOT_MODELLED)
+        }
         val blocked = limitations.any { limitation ->
             when (limitation.disposition) {
                 CalcLimitationDisposition.HARD_REFUSAL -> true
@@ -1858,8 +1863,24 @@ object CalcCapabilityPolicy {
     }
 
     /**
+     * Relevant decisions about survival caps, execution state and turn order. The calculator never
+     * applies any of them from the ability or item identity, so that identity may be sent as is.
+     */
+    private val ENGINE_INERT_CAVEAT_RULES = setOf(
+        "group_e_sturdy_survival_estimate", "terapagos_full_hp_relevant",
+        "attacker_move_execution_state_unobserved", "speed_ability_attacker_analytic",
+        "focus_sash_defender_at_max_hp", "focus_band_random_survival", "turn_order_item_attacker_analytic"
+    )
+
+    private fun isEngineInertCaveat(mechanic: IgnoredCalcMechanic): Boolean = when (mechanic) {
+        is IgnoredCalcMechanic.Ability -> mechanic.decision.rule
+        is IgnoredCalcMechanic.Item -> mechanic.decision.rule
+        is IgnoredCalcMechanic.Field -> null
+    } in ENGINE_INERT_CAVEAT_RULES
+
+    /**
      * Erases both the engine-facing name and the source numeric identity for each caveated
-     * participant. H&S `(other)` is the engine's explicit no-ability value; an absent item is
+     * participant, except an identity the selected move reads as its own operand. H&S `(other)` is the engine's explicit no-ability value; an absent item is
      * ITEM_NONE semantics. This runs after policy evaluation and never changes observed inputs.
      */
     private fun neutralizeIgnoredMechanics(
@@ -1870,11 +1891,13 @@ object CalcCapabilityPolicy {
 
         fun neutralize(input: CalcPokemonInput, side: HnsAbilitySide): CalcPokemonInput {
             val ignoreAbility = ignoredMechanics.any {
-                it is IgnoredCalcMechanic.Ability && it.decision.side == side
+                it is IgnoredCalcMechanic.Ability && it.decision.side == side &&
+                    !HnsPostBetaMoveAuthority.readsIdentity(request, it)
             }
             val itemSide = if (side == HnsAbilitySide.ATTACKER) HnsItemSide.ATTACKER else HnsItemSide.DEFENDER
             val ignoreItem = ignoredMechanics.any {
-                it is IgnoredCalcMechanic.Item && it.decision.side == itemSide
+                it is IgnoredCalcMechanic.Item && it.decision.side == itemSide &&
+                    !HnsPostBetaMoveAuthority.readsIdentity(request, it)
             }
             return input.copy(
                 ability = if (ignoreAbility) "(other)" else input.ability,

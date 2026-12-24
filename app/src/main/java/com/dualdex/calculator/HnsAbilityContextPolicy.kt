@@ -99,6 +99,10 @@ object HnsAbilityContextPolicy {
             decision.relevance == HnsAbilityRequestRelevance.RELEVANT &&
             decision.rule == "weight_scaled_metal_ability_exact"
 
+    /** Turn order reaches damage only through an attacker's Analytic, which excludes Future Sight. */
+    private fun analyticReadsTurnOrder(c: Context): Boolean =
+        c.attackerAbilityId == 148 && !HnsPostBetaMoveAuthority.isFutureSightMove(c.moveId)
+
     fun hasModelledConditionalDamageContext(abilityId: Int?): Boolean =
         abilityId != null && abilityId in MODELLED_CONDITIONAL_DAMAGE_ABILITY_IDS
 
@@ -166,6 +170,8 @@ object HnsAbilityContextPolicy {
             148 -> when {
                 !attackerRole -> proof("analytic_defender_role_irrelevant", "src/battle_util.c:6691",
                     "Analytic is read only from the attacker ability slot.")
+                HnsPostBetaMoveAuthority.isFutureSightMove(c.moveId) -> proof("analytic_future_sight_excluded", "src/battle_util.c:6691",
+                    "Analytic's modifier excludes EFFECT_FUTURE_SIGHT, so turn order cannot change this strike.")
                 live.attackerAnalyticTurnOrder == HnsAnalyticTurnOrder.UNKNOWN -> null
                 live.attackerAnalyticTurnOrder == HnsAnalyticTurnOrder.LAST_TO_MOVE -> relevant("analytic_phase_proven_last", "src/battle_util.c:1183; src/battle_util.c:6691",
                     "The native reader published LAST_TO_MOVE only after its current-action phase and turn-order consistency checks.")
@@ -669,7 +675,7 @@ object HnsAbilityContextPolicy {
                     "This ability changes only speed in a request whose selected move is independently outside the ordinary damage surface; that move remains refused, so its unresolved turn-order mechanics are not a second ability blocker."
                 )
                 c.attackerAbilityId == null -> null
-                c.side == HnsAbilitySide.DEFENDER && c.attackerAbilityId == 148 ->
+                c.side == HnsAbilitySide.DEFENDER && analyticReadsTurnOrder(c) ->
                     when (c.liveBattleState?.attackerAnalyticTurnOrder) {
                         null, HnsAnalyticTurnOrder.UNKNOWN -> null
                         else -> proof(
@@ -684,7 +690,7 @@ object HnsAbilityContextPolicy {
             }
             84, 95, 146, 202, 207, 259 -> when {
                 c.selectedStrikeModelled != true || c.attackerAbilityId == null -> null
-                c.side == HnsAbilitySide.DEFENDER && c.attackerAbilityId == 148 -> relevant(
+                c.side == HnsAbilitySide.DEFENDER && analyticReadsTurnOrder(c) -> relevant(
                     "speed_ability_attacker_analytic", "src/battle_util.c:6691",
                     "Changing turn order can change the attacker's Analytic damage modifier."
                 )
@@ -1475,6 +1481,11 @@ object HnsAbilityContextPolicy {
                     !c.isCrit -> proof(
                         "defender_armor_fixed_noncritical_hit", "src/battle_util.c:8056",
                         "Critical-hit prevention cannot change an explicitly noncritical hit's rolls."
+                    )
+                    c.attackerAbilityId in HnsGroupCPolicy.moldBreakerAbilityIds &&
+                        c.defenderAbilityShieldActiveIgnoringAbility == false -> proof(
+                        "defender_armor_suppressed_by_mold_breaker", "src/battle_util.c:4976, src/battle_util.c:8056",
+                        "The attacker's Mold Breaker family ability suppresses this breakable armor, and no active Ability Shield protects it."
                     )
                     else -> relevant(
                         "defender_armor_critical_hit_conflict", "src/battle_util.c:8056",

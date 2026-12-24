@@ -55,7 +55,7 @@ data class BattlePokemonPresentationKey(
     val evs: List<Int>,
     val moves: List<Int>,
     val pp: List<Int>,
-    val friendship: Int
+    val ivsEvsKnown: Boolean
 ) {
     companion object {
         fun from(mon: ParsedPokemon?): BattlePokemonPresentationKey? = mon?.let {
@@ -71,7 +71,7 @@ data class BattlePokemonPresentationKey(
                 evs = listOf(it.hpEv, it.attackEv, it.defenseEv, it.spAttackEv, it.spDefenseEv, it.speedEv),
                 moves = it.moves.toList(),
                 pp = it.pp.toList(),
-                friendship = it.friendship
+                ivsEvsKnown = it.ivsEvsKnown
             )
         }
     }
@@ -219,7 +219,7 @@ object BattleHnsDamagePresenter {
             trust = runtimeTrust,
             attacker = attackerState,
             defender = defenderState,
-            move = moveInput(moveInfo, context),
+            move = CalcMoveInput(name = moveInfo.name),
             // In an active H&S battle the boundary replaces all caller defaults below with
             // observed runtime state, or refuses if the corresponding word was not read.
             field = CalcFieldInput(gameType = if (observedDoubles(context)) CalcGameTypes.DOUBLES else CalcGameTypes.SINGLES),
@@ -318,21 +318,6 @@ object BattleHnsDamagePresenter {
                 }
             }
         }
-    }
-
-    /**
-     * Friendship and current PP come from the active slot's own parsed record. A record the reader
-     * marked incomplete, or a move that is not in exactly one slot, leaves the operand unread.
-     */
-    private fun moveInput(moveInfo: MoveInfo, context: BattleHnsCalculationContext): CalcMoveInput {
-        val user = context.playerParty.getOrNull(context.activePlayerSlot)
-            ?.takeIf { it.isValid && !it.isEmpty && it.ivsEvsKnown }
-        val slot = user?.moves?.indices?.singleOrNull { user.moves[it] == moveInfo.id }
-        return CalcMoveInput(
-            name = moveInfo.name,
-            hnsUserFriendship = user?.friendship,
-            hnsCurrentPp = slot?.let { user.pp.getOrNull(it) }
-        )
     }
 
     private fun categoryFromRequest(request: com.dualdex.calculator.DamageCalculationRequest): MoveCategory? {

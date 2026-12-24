@@ -854,6 +854,8 @@ object CalcRequestBoundary {
             attackerBeadsOfRuin = attackerRuntime?.takeIf { it.groupDVolatilesObserved }?.volatileBeadsOfRuin,
             defenderBeadsOfRuin = defenderRuntime?.takeIf { it.groupDVolatilesObserved }?.volatileBeadsOfRuin,
             defenderIsFirstTurn = defenderRuntime?.takeIf { it.firstTurnObserved }?.isFirstTurn,
+            attackerFriendship = attackerRuntime?.friendship,
+            attackerSelectedMovePp = attackerRuntime?.let { HnsPostBetaMoveAuthority.selectedMovePp(it, request.move.name) },
             attackerSupremeOverlordCounter = attackerRuntime?.takeIf { it.supremeOverlordCounterObserved }?.supremeOverlordCounter,
             attackerNeutralizingGas = attackerRuntime?.takeIf { it.groupDVolatilesObserved }?.volatileNeutralizingGas,
             defenderNeutralizingGas = defenderRuntime?.takeIf { it.groupDVolatilesObserved }?.volatileNeutralizingGas,

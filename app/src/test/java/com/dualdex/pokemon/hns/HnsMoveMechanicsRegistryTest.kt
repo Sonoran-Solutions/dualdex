@@ -1,5 +1,14 @@
 package com.dualdex.pokemon.hns
 
+import com.dualdex.calculator.CalcInputOrigin
+import com.dualdex.calculator.CalcLimitation
+import com.dualdex.calculator.CalcMoveInput
+import com.dualdex.calculator.CalcPokemonInput
+import com.dualdex.calculator.CalcRequestBoundary
+import com.dualdex.calculator.CalcRequestOutcome
+import com.dualdex.calculator.DamageCalculationRequest
+import com.dualdex.calculator.StatBlock
+import com.dualdex.calculator.census.HnsCalcCensusBaseline as Baseline
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -28,15 +37,43 @@ class HnsMoveMechanicsRegistryTest {
     }
 
     @Test
-    fun `friendship and hidden power are state dependent and blocked`() {
-        val ret = HnsMoveMechanicsRegistry.classify(216)
-        assertEquals(HnsMoveMechanicsCategory.UNSUPPORTED_STATE_DEPENDENT, ret.category)
-        assertTrue(ret.requiresBlock)
-        assertEquals("EFFECT_RETURN", ret.effect)
+    fun `friendship and hidden power are state dependent and admitted only from observed state`() {
+        for ((id, effect) in mapOf(216 to "EFFECT_RETURN", 218 to "EFFECT_FRUSTRATION", 237 to "EFFECT_HIDDEN_POWER")) {
+            val entry = HnsMoveMechanicsRegistry.classify(id)
+            assertEquals(HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_LIVE_CONDITION, entry.category)
+            assertEquals(effect, entry.effect)
+            assertFalse("never an ordinary fixed-power hit", id in Hns205MoveEffects.ordinaryMoveIds)
+        }
+        // The category alone admits nothing: the request must carry the observed operand.
+        val ivs = StatBlock(hp = 31, atk = 31, def = 31, spa = 31, spd = 31, spe = 31)
+        for (move in listOf("Return", "Frustration", "Hidden Power")) {
+            val unread = outcome(move)
+            assertTrue("$move without provenance", unread is CalcRequestOutcome.Refused)
+            assertTrue(CalcLimitation.HNS_MOVE_MECHANICS_NOT_MODELLED in
+                (unread as CalcRequestOutcome.Refused).verdict.blockingLimitations)
+        }
+        val back = outcome("Return", friendship = 200) as CalcRequestOutcome.Ready
+        assertEquals(80, back.request.moveOverride?.basePower)
+        val frustration = outcome("Frustration", friendship = 200) as CalcRequestOutcome.Ready
+        assertEquals(22, frustration.request.moveOverride?.basePower)
+        val hiddenPower = outcome("Hidden Power", ivs = ivs) as CalcRequestOutcome.Ready
+        assertEquals("Dark", hiddenPower.request.moveOverride?.type)
+    }
 
-        val hiddenPower = HnsMoveMechanicsRegistry.classify(237)
-        assertEquals(HnsMoveMechanicsCategory.UNSUPPORTED_FORMULA_DIFFERENT, hiddenPower.category)
-        assertTrue(hiddenPower.requiresBlock)
+    private fun outcome(move: String, friendship: Int? = null, ivs: StatBlock? = null): CalcRequestOutcome {
+        fun observation(attacker: Boolean) = Baseline.observation(
+            if (attacker) Baseline.Participant.ATTACKER else Baseline.Participant.DEFENDER, 0,
+            if (attacker) 68 else 9, if (attacker) "Machamp" else "Blastoise",
+            listOf(if (attacker) "Fighting" else "Water"), 15, 0, "Insomnia", Hns205ItemCatalogue.get(0), 2)
+        val user = observation(true).let { it.copy(state = it.state.copy(friendship = friendship)) }
+        return CalcRequestBoundary.build(Baseline.profile, Baseline.trust,
+            DamageCalculationRequest(
+                attacker = CalcPokemonInput(species = "Machamp", level = 50, ivs = ivs,
+                    origin = CalcInputOrigin.LIVE_READ, partySlot = 0),
+                defender = CalcPokemonInput(species = "Blastoise", level = 50,
+                    origin = CalcInputOrigin.LIVE_READ, partySlot = 0),
+                move = CalcMoveInput(move)),
+            Baseline.challengeSettings, user, observation(false), activeBattle = true)
     }
 
     @Test

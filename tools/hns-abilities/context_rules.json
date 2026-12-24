@@ -23,6 +23,21 @@
             "contains": "ctx->abilityDef == ABILITY_BATTLE_ARMOR"
           }
         ]
+      },
+      {
+        "rule": "defender_armor_suppressed_by_mold_breaker",
+        "predicate": "Defender ability, fixed isCrit=true, effective attacker Mold Breaker, Teravolt or Turboblaze, and an observed inactive Ability Shield.",
+        "rationale": "The armor is a breakable ability, so the attacker's effective ability removes the critical-hit prevention.",
+        "evidence": [
+          {
+            "source": "src/battle_util.c:8056",
+            "contains": "ctx->abilityDef == ABILITY_BATTLE_ARMOR"
+          },
+          {
+            "source": "src/data/abilities.h:38",
+            "contains": ".breakable = TRUE"
+          }
+        ]
       }
     ],
     "always_blocking": [
@@ -711,6 +726,21 @@
           {
             "source": "src/battle_util.c:8056",
             "contains": "ctx->abilityDef == ABILITY_SHELL_ARMOR"
+          }
+        ]
+      },
+      {
+        "rule": "defender_armor_suppressed_by_mold_breaker",
+        "predicate": "Defender ability, fixed isCrit=true, effective attacker Mold Breaker, Teravolt or Turboblaze, and an observed inactive Ability Shield.",
+        "rationale": "The armor is a breakable ability, so the attacker's effective ability removes the critical-hit prevention.",
+        "evidence": [
+          {
+            "source": "src/battle_util.c:8056",
+            "contains": "ctx->abilityDef == ABILITY_SHELL_ARMOR"
+          },
+          {
+            "source": "src/data/abilities.h:573",
+            "contains": ".breakable = TRUE"
           }
         ]
       }
@@ -4841,6 +4871,17 @@
           {
             "source": "src/battle_util.c:6690",
             "contains": "case ABILITY_ANALYTIC:"
+          }
+        ]
+      },
+      {
+        "rule": "analytic_future_sight_excluded",
+        "predicate": "Selected move is Future Sight or Doom Desire (EFFECT_FUTURE_SIGHT).",
+        "rationale": "The Analytic branch excludes this effect, so turn order cannot change the strike.",
+        "evidence": [
+          {
+            "source": "src/battle_util.c:6691",
+            "contains": "moveEffect != EFFECT_FUTURE_SIGHT"
           }
         ]
       }

@@ -4424,13 +4424,14 @@ typedef struct {
     const char* attacker;   /* extra attacker members, each with a trailing comma */
     const char* defender;   /* extra defender members, each with a trailing comma */
     const char* field;      /* extra field members, each with a leading comma */
-    int bp;                 /* final base power; 0 = zero damage; -1 = must refuse */
+    int bp;                 /* final base power; 0 = zero damage; -1 = must refuse; W4_FIXED(n) */
     int stab;
     double effectiveness;
     long weather;           /* UQ4.12 weather modifier, 0 = none */
     long screen;            /* UQ4.12 final modifier, 0 = none */
 } hns_wave4_case;
 
+#define W4_FIXED(DAMAGE) (-1000 - (DAMAGE)) /* sixteen equal rolls of DAMAGE */
 #define W4_MOVE(ID, NAME, EFFECT, FAMILY, CONTACT, SF, FLAGS, AFLAGS, BP, TYPE, CAT) \
     "\"name\":\"" NAME "\",\"hnsMoveId\":" ID ",\"hnsMoveEffect\":\"" EFFECT "\"," FAMILY \
     "\"hnsIsOrdinary\":false,\"hnsMakesContact\":" CONTACT ",\"hnsUnknownContact\":false," \
@@ -4451,30 +4452,66 @@ typedef struct {
 #define W4_DREAM_EATER W4_LIVE("138", "Dream Eater", "EFFECT_DREAM_EATER", "false", "false", "", "100", "Psychic", "Special")
 #define W4_SNORE W4_LIVE("173", "Snore", "EFFECT_SNORE", "false", "true", "\"soundMove\"", "50", "Normal", "Special")
 #define W4_HELD(ID, EFFECT) "\"hnsRawItemId\":" ID ",\"hnsHoldEffectState\":\"ACTIVE_EXACT\",\"hnsEffectiveHoldEffect\":\"" EFFECT "\","
+#define W4_SUPPRESSED(ID) "\"hnsRawItemId\":" ID ",\"hnsHoldEffectState\":\"SUPPRESSED_NONE\",\"hnsEffectiveHoldEffect\":\"HOLD_EFFECT_NONE\","
+#define W4_GEM(ID, TYPE, PARAM) W4_HELD(ID, "HOLD_EFFECT_GEMS") "\"hnsItemType\":" TYPE ",\"hnsHoldEffectParam\":" PARAM ","
+#define W4_KLUTZ "\"ability\":\"Klutz\",\"hnsEffectiveAbilityId\":103,"
+#define W4_MAGIC_ROOM ",\"hnsFieldStatuses\":1"
+#define W4_ABILITY(ID, NAME) "\"ability\":\"" NAME "\",\"hnsEffectiveAbilityId\":" ID ","
+#define W4_SHIELD W4_HELD("758", "HOLD_EFFECT_ABILITY_SHIELD") "\"hnsAbilityShield\":true,"
 #define W4_IVS(HP, ATK, DEF, SPE, SPA, SPD) "\"ivs\":{\"hp\":" HP ",\"atk\":" ATK ",\"def\":" DEF ",\"spe\":" SPE ",\"spa\":" SPA ",\"spd\":" SPD "},"
-#define W4_ARMOR "\"ability\":\"Shell Armor\",\"hnsEffectiveAbilityId\":75,"
+#define W4_ARMOR W4_ABILITY("75", "Shell Armor")
+#define W4_STORM_THROW W4_CRIT("480", "Storm Throw", "true", "", "60", "Fighting")
+#define W4_FUTURE(ID, NAME, BP, TYPE) \
+    W4_MOVE(ID, NAME, "EFFECT_FUTURE_SIGHT", W4_FAM("FIXED_SINGLE_HIT_SITUATIONAL"), "false", "false", "", "", BP, TYPE, "Special")
+#define W4_ANALYTIC_LAST W4_ABILITY("148", "Analytic") "\"hnsAnalyticTurnOrder\":\"LAST_TO_MOVE\","
 
 static const hns_wave4_case HNS_WAVE4[] = {
     /* Knock Off: 65 * 1.5 = 97.5 rounds half-down to 97 for a removable item only. */
     {"w4_knock_off_no_item", W4_KNOCK_OFF, 0, "", "", "", 65, 0, 1.0, 0, 0},
-    {"w4_knock_off_item", W4_KNOCK_OFF, 0, "", "\"hnsRawItemId\":481,", "", 97, 0, 1.0, 0, 0},
-    {"w4_knock_off_z_crystal", W4_KNOCK_OFF, 0, "", "\"hnsRawItemId\":357,", "", 65, 0, 1.0, 0, 0},
-    {"w4_knock_off_mail", W4_KNOCK_OFF, 0, "", "\"hnsRawItemId\":199,", "", 65, 0, 1.0, 0, 0},
+    {"w4_knock_off_item", W4_KNOCK_OFF, 0, "", W4_HELD("481", "HOLD_EFFECT_FOCUS_SASH"), "", 97, 0, 1.0, 0, 0},
+    {"w4_knock_off_z_crystal", W4_KNOCK_OFF, 0, "", W4_HELD("357", "HOLD_EFFECT_Z_CRYSTAL"), "", 65, 0, 1.0, 0, 0},
+    {"w4_knock_off_mail", W4_KNOCK_OFF, 0, "", W4_HELD("199", "HOLD_EFFECT_NONE"), "", 65, 0, 1.0, 0, 0},
     {"w4_knock_off_unread_item", W4_KNOCK_OFF, 0, "", "\"hnsRawItemId\":null,", "", -1, 0, 1.0, 0, 0},
-    {"w4_knock_off_unread_species", W4_KNOCK_OFF, 0, "", "\"hnsRawItemId\":481,\"hnsSpeciesId\":null,", "", -1, 0, 1.0, 0, 0},
+    {"w4_knock_off_unread_species", W4_KNOCK_OFF, 0, "", W4_HELD("481", "HOLD_EFFECT_FOCUS_SASH") "\"hnsSpeciesId\":null,", "", -1, 0, 1.0, 0, 0},
     /* Acrobatics: doubled with an empty hand, or by a matching gem, whose own x1.3 then applies. */
     {"w4_acrobatics_empty", W4_ACROBATICS, 0, "", "", "", 110, 0, 1.0, 0, 0},
-    {"w4_acrobatics_held", W4_ACROBATICS, 0, W4_HELD("442", "HOLD_EFFECT_NONE"), "", "", 55, 0, 1.0, 0, 0},
+    {"w4_acrobatics_held", W4_ACROBATICS, 0, W4_HELD("481", "HOLD_EFFECT_FOCUS_SASH"), "", "", 55, 0, 1.0, 0, 0},
     {"w4_acrobatics_unread_hold", W4_ACROBATICS, 0, "\"hnsRawItemId\":442,\"hnsHoldEffectState\":\"UNKNOWN\",", "", "", -1, 0, 1.0, 0, 0},
     /* Cheri Berry (514): Fire 80, resisted by Water. */
     {"w4_natural_gift_cheri", W4_GIFT("Fire"), 0, W4_HELD("514", "HOLD_EFFECT_CURE_PAR"), "", "", 80, 0, 0.5, 0, 0},
     {"w4_natural_gift_forged_type", W4_GIFT("Normal"), 0, W4_HELD("514", "HOLD_EFFECT_CURE_PAR"), "", "", -1, 0, 1.0, 0, 0},
-    {"w4_natural_gift_not_a_berry", W4_GIFT("Normal"), 0, W4_HELD("442", "HOLD_EFFECT_NONE"), "", "", -1, 0, 1.0, 0, 0},
-    {"w4_natural_gift_suppressed", W4_GIFT("Fire"), 0, "\"hnsRawItemId\":514,", "", "", -1, 0, 0.5, 0, 0},
+    {"w4_natural_gift_not_a_berry", W4_GIFT("Normal"), 0, W4_HELD("442", "HOLD_EFFECT_CHOICE_BAND"), "", "", -1, 0, 1.0, 0, 0},
+    {"w4_natural_gift_suppressed", W4_GIFT("Fire"), 0, W4_SUPPRESSED("514") "\"hnsEmbargo\":true,", "", "", -1, 0, 0.5, 0, 0},
     {"w4_fling_berry", W4_FLING, 0, W4_HELD("514", "HOLD_EFFECT_CURE_PAR"), "", "", 10, 0, 1.0, 0, 0},
-    {"w4_fling_130", W4_FLING, 0, W4_HELD("484", "HOLD_EFFECT_NONE"), "", "", 130, 0, 1.0, 0, 0},
+    {"w4_fling_130", W4_FLING, 0, W4_HELD("484", "HOLD_EFFECT_IRON_BALL"), "", "", 130, 0, 1.0, 0, 0},
     {"w4_fling_empty", W4_FLING, 0, "", "", "", -1, 0, 1.0, 0, 0},
     {"w4_fling_z_crystal", W4_FLING, 0, W4_HELD("357", "HOLD_EFFECT_Z_CRYSTAL"), "", "", -1, 0, 1.0, 0, 0},
+    /* The raw item, its suppressors and the declared hold state must agree. */
+    {"w4_knock_off_exp_share", W4_KNOCK_OFF, 0, "", W4_HELD("877", "HOLD_EFFECT_EXP_SHARE"), "", 97, 0, 1.0, 0, 0},
+    {"w4_knock_off_last_item", W4_KNOCK_OFF, 0, "", W4_HELD("900", "HOLD_EFFECT_NONE"), "", 97, 0, 1.0, 0, 0},
+    {"w4_knock_off_item_domain", W4_KNOCK_OFF, 0, "", W4_HELD("901", "HOLD_EFFECT_NONE"), "", -1, 0, 1.0, 0, 0},
+    {"w4_knock_off_negative_item", W4_KNOCK_OFF, 0, "", W4_HELD("-1", "HOLD_EFFECT_NONE"), "", -1, 0, 1.0, 0, 0},
+    {"w4_knock_off_forged_effect", W4_KNOCK_OFF, 0, "", W4_HELD("481", "HOLD_EFFECT_NONE"), "", -1, 0, 1.0, 0, 0},
+    {"w4_knock_off_forged_suppression", W4_KNOCK_OFF, 0, "", W4_SUPPRESSED("481"), "", -1, 0, 1.0, 0, 0},
+    {"w4_knock_off_unknown_hold_state", W4_KNOCK_OFF, 0, "", "\"hnsRawItemId\":481,\"hnsHoldEffectState\":\"UNKNOWN\",\"hnsEffectiveHoldEffect\":null,\"hnsEmbargo\":null,", "", 97, 0, 1.0, 0, 0},
+    {"w4_knock_off_magic_room", W4_KNOCK_OFF, 0, "", W4_SUPPRESSED("481"), W4_MAGIC_ROOM, 97, 0, 1.0, 0, 0},
+    {"w4_acrobatics_exp_share", W4_ACROBATICS, 0, W4_HELD("877", "HOLD_EFFECT_EXP_SHARE"), "", "", 55, 0, 1.0, 0, 0},
+    {"w4_acrobatics_forged_empty", W4_ACROBATICS, 0, W4_HELD("0", "HOLD_EFFECT_CHOICE_BAND"), "", "", -1, 0, 1.0, 0, 0},
+    {"w4_acrobatics_klutz", W4_ACROBATICS, 0, W4_KLUTZ W4_SUPPRESSED("442"), "", "", 55, 0, 1.0, 0, 0},
+    {"w4_acrobatics_klutz_forged_active", W4_ACROBATICS, 0, W4_KLUTZ W4_HELD("442", "HOLD_EFFECT_CHOICE_BAND"), "", "", -1, 0, 1.0, 0, 0},
+    {"w4_acrobatics_klutz_under_gas_is_active", W4_ACROBATICS, 0, W4_KLUTZ W4_HELD("481", "HOLD_EFFECT_FOCUS_SASH"), "\"hnsNeutralizingGas\":true,", "", 55, 0, 1.0, 0, 0},
+    {"w4_acrobatics_magic_room_forged_active", W4_ACROBATICS, 0, W4_GEM("348", "\"FLYING\"", "30"), "", W4_MAGIC_ROOM, -1, 0, 1.0, 0, 0},
+    {"w4_acrobatics_embargo_forged_active", W4_ACROBATICS, 0, W4_GEM("348", "\"FLYING\"", "30") "\"hnsEmbargo\":true,", "", "", -1, 0, 1.0, 0, 0},
+    {"w4_acrobatics_embargo_unread", W4_ACROBATICS, 0, W4_HELD("442", "HOLD_EFFECT_CHOICE_BAND") "\"hnsEmbargo\":null,", "", "", -1, 0, 1.0, 0, 0},
+    {"w4_acrobatics_embargo_gem", W4_ACROBATICS, 0, W4_SUPPRESSED("348") "\"hnsEmbargo\":true,", "", "", 55, 0, 1.0, 0, 0},
+    /* 110 * 5325 / 4096 = 143. */
+    {"w4_acrobatics_flying_gem", W4_ACROBATICS, 0, W4_GEM("348", "\"FLYING\"", "30"), "", "", 143, 0, 1.0, 0, 0},
+    {"w4_acrobatics_fire_gem", W4_ACROBATICS, 0, W4_GEM("340", "\"FIRE\"", "30"), "", "", 55, 0, 1.0, 0, 0},
+    {"w4_acrobatics_gem_no_param", W4_ACROBATICS, 0, W4_GEM("348", "\"FLYING\"", "null"), "", "", -1, 0, 1.0, 0, 0},
+    {"w4_acrobatics_gem_no_type", W4_ACROBATICS, 0, W4_GEM("348", "null", "30"), "", "", -1, 0, 1.0, 0, 0},
+    {"w4_acrobatics_gem_forged_type", W4_ACROBATICS, 0, W4_GEM("340", "\"FLYING\"", "30"), "", "", -1, 0, 1.0, 0, 0},
+    {"w4_acrobatics_gem_forged_param", W4_ACROBATICS, 0, W4_GEM("348", "\"FLYING\"", "50"), "", "", -1, 0, 1.0, 0, 0},
+    {"w4_fling_klutz_forged_active", W4_FLING, 0, W4_KLUTZ W4_HELD("484", "HOLD_EFFECT_IRON_BALL"), "", "", -1, 0, 1.0, 0, 0},
     /* Always-critical moves. */
     {"w4_storm_throw", W4_CRIT("480", "Storm Throw", "true", "", "60", "Fighting"), 1, "", "", "", 60, 1, 1.0, 0, 0},
     {"w4_wicked_blow", W4_CRIT("745", "Wicked Blow", "true", "\"punchingMove\"", "75", "Dark"), 1, "", "", "", 75, 0, 1.0, 0, 0},
@@ -4482,7 +4519,36 @@ static const hns_wave4_case HNS_WAVE4[] = {
     {"w4_storm_throw_shell_armor", W4_CRIT("480", "Storm Throw", "true", "", "60", "Fighting"), 0, "", W4_ARMOR, "", 60, 1, 1.0, 0, 0},
     {"w4_storm_throw_forged_noncrit", W4_CRIT("480", "Storm Throw", "true", "", "60", "Fighting"), 0, "", "", "", -1, 1, 1.0, 0, 0},
     {"w4_storm_throw_forged_crit", W4_CRIT("480", "Storm Throw", "true", "", "60", "Fighting"), 1, "", W4_ARMOR, "", -1, 1, 1.0, 0, 0},
+#define W4_BREAKERS(SUFFIX, DEFENDER, NONCRIT, CRIT) \
+    {"w4_storm_throw_mold_breaker_" SUFFIX, W4_STORM_THROW, 1, W4_ABILITY("104", "Mold Breaker"), DEFENDER, "", CRIT, 1, 1.0, 0, 0}, \
+    {"w4_storm_throw_teravolt_" SUFFIX, W4_STORM_THROW, 1, W4_ABILITY("164", "Teravolt"), DEFENDER, "", CRIT, 1, 1.0, 0, 0}, \
+    {"w4_storm_throw_turboblaze_" SUFFIX, W4_STORM_THROW, 1, W4_ABILITY("163", "Turboblaze"), DEFENDER, "", CRIT, 1, 1.0, 0, 0}, \
+    {"w4_storm_throw_mold_breaker_noncrit_" SUFFIX, W4_STORM_THROW, 0, W4_ABILITY("104", "Mold Breaker"), DEFENDER, "", NONCRIT, 1, 1.0, 0, 0}, \
+    {"w4_storm_throw_teravolt_noncrit_" SUFFIX, W4_STORM_THROW, 0, W4_ABILITY("164", "Teravolt"), DEFENDER, "", NONCRIT, 1, 1.0, 0, 0}, \
+    {"w4_storm_throw_turboblaze_noncrit_" SUFFIX, W4_STORM_THROW, 0, W4_ABILITY("163", "Turboblaze"), DEFENDER, "", NONCRIT, 1, 1.0, 0, 0}
+    /* Both armors are breakable; Ability Shield keeps them, so then only the noncrit is true. */
+    W4_BREAKERS("battle_armor", W4_ABILITY("4", "Battle Armor"), -1, 60),
+    W4_BREAKERS("shell_armor", W4_ARMOR, -1, 60),
+    W4_BREAKERS("battle_armor_shield", W4_ABILITY("4", "Battle Armor") W4_SHIELD, 60, -1),
+    W4_BREAKERS("shell_armor_shield", W4_ARMOR W4_SHIELD, 60, -1),
+    /* The numeric and textual ability identities must agree and stay in the pinned domain. */
+    {"w4_storm_throw_sturdy", W4_STORM_THROW, 1, "", W4_ABILITY("5", "Sturdy"), "", 60, 1, 1.0, 0, 0},
+    {"w4_storm_throw_ability_negative", W4_STORM_THROW, 1, "", W4_ABILITY("-1", "Insomnia"), "", -1, 1, 1.0, 0, 0},
+    {"w4_storm_throw_ability_domain", W4_STORM_THROW, 1, "", W4_ABILITY("311", "Insomnia"), "", -1, 1, 1.0, 0, 0},
+    {"w4_storm_throw_armor_without_name", W4_STORM_THROW, 1, "", "\"ability\":null,\"hnsEffectiveAbilityId\":75,", "", -1, 1, 1.0, 0, 0},
+    {"w4_storm_throw_armor_name_only", W4_STORM_THROW, 0, "", "\"ability\":\"Shell Armor\",", "", -1, 1, 1.0, 0, 0},
+    {"w4_storm_throw_forged_mold_breaker", W4_STORM_THROW, 1, "\"ability\":\"Mold Breaker\",", W4_ARMOR, "", -1, 1, 1.0, 0, 0},
     /* Sleep-conditional moves. */
+    {"w4_dream_eater_comatose", W4_DREAM_EATER, 0, "", W4_ABILITY("213", "Comatose"), "", 100, 0, 1.0, 0, 0},
+    {"w4_dream_eater_comatose_id_only", W4_DREAM_EATER, 0, "", "\"hnsEffectiveAbilityId\":213,", "", -1, 0, 1.0, 0, 0},
+    {"w4_dream_eater_status_negative", W4_DREAM_EATER, 0, "", "\"status1\":-1,", "", -1, 0, 1.0, 0, 0},
+    {"w4_dream_eater_sleep_and_burn", W4_DREAM_EATER, 0, "", "\"status1\":18,", "", -1, 0, 1.0, 0, 0},
+    {"w4_dream_eater_stray_toxic_counter", W4_DREAM_EATER, 0, "", "\"status1\":256,", "", -1, 0, 1.0, 0, 0},
+    {"w4_dream_eater_ability_negative", W4_DREAM_EATER, 0, "", "\"status1\":2," W4_ABILITY("-1", "Insomnia"), "", -1, 0, 1.0, 0, 0},
+    {"w4_snore_comatose", W4_SNORE, 0, W4_ABILITY("213", "Comatose"), "", "", 50, 0, 1.0, 0, 0},
+    {"w4_snore_comatose_id_only", W4_SNORE, 0, "\"hnsEffectiveAbilityId\":213,", "", "", -1, 0, 1.0, 0, 0},
+    {"w4_snore_status_negative", W4_SNORE, 0, "\"status1\":-1,", "", "", -1, 0, 1.0, 0, 0},
+    {"w4_snore_sleep_and_burn", W4_SNORE, 0, "\"status1\":18,", "", "", -1, 0, 1.0, 0, 0},
     {"w4_dream_eater_asleep", W4_DREAM_EATER, 0, "", "\"status1\":2,", "", 100, 0, 1.0, 0, 0},
     {"w4_dream_eater_awake", W4_DREAM_EATER, 0, "", "", "", 0, 0, 1.0, 0, 0},
     {"w4_dream_eater_unread", W4_DREAM_EATER, 0, "", "\"status1\":null,", "", -1, 0, 1.0, 0, 0},
@@ -4512,8 +4578,9 @@ static const hns_wave4_case HNS_WAVE4[] = {
     {"w4_punishment_cap", W4_LIVE("386", "Punishment", "EFFECT_PUNISHMENT", "true", "false", "", "60", "Dark", "Physical"), 0, "", "\"statStages\":[0,6,0,6,0,0,0,0],", "", 200, 0, 1.0, 0, 0},
     {"w4_punishment_unread", W4_LIVE("386", "Punishment", "EFFECT_PUNISHMENT", "true", "false", "", "60", "Dark", "Physical"), 0, "", "\"statStages\":null,", "", -1, 0, 1.0, 0, 0},
     /* Type- and form-gated moves. */
-    {"w4_burn_up_fire", W4_LIVE("645", "Burn Up", "EFFECT_FAIL_IF_NOT_ARG_TYPE", "true", "false", "", "130", "Fire", "Special"), 0, "\"overrides\":{\"types\":[\"Fire\"]},", "", "", 130, 1, 0.5, 0, 0},
-    {"w4_burn_up_not_fire", W4_LIVE("645", "Burn Up", "EFFECT_FAIL_IF_NOT_ARG_TYPE", "true", "false", "", "130", "Fire", "Special"), 0, "", "", "", -1, 0, 0.5, 0, 0},
+    {"w4_burn_up_fire", W4_LIVE("645", "Burn Up", "EFFECT_FAIL_IF_NOT_ARG_TYPE", "false", "false", "", "130", "Fire", "Special"), 0, "\"overrides\":{\"types\":[\"Fire\"]},", "", "", 130, 1, 0.5, 0, 0},
+    {"w4_burn_up_forged_contact", W4_LIVE("645", "Burn Up", "EFFECT_FAIL_IF_NOT_ARG_TYPE", "true", "false", "", "130", "Fire", "Special"), 0, "\"overrides\":{\"types\":[\"Fire\"]},", "", "", -1, 1, 0.5, 0, 0},
+    {"w4_burn_up_not_fire", W4_LIVE("645", "Burn Up", "EFFECT_FAIL_IF_NOT_ARG_TYPE", "false", "false", "", "130", "Fire", "Special"), 0, "", "", "", -1, 0, 0.5, 0, 0},
     {"w4_double_shock", W4_LIVE("818", "Double Shock", "EFFECT_FAIL_IF_NOT_ARG_TYPE", "true", "false", "", "120", "Electric", "Physical"), 0, "\"overrides\":{\"types\":[\"Electric\"]},", "", "", 120, 1, 2.0, 0, 0},
     {"w4_raging_bull_reflect", W4_LIVE("801", "Raging Bull", "EFFECT_RAGING_BULL", "true", "false", "", "90", "Normal", "Physical"), 0, "", "", ",\"defenderSide\":{\"isReflect\":true}", 90, 0, 1.0, 0, 0},
     {"w4_raging_bull_blaze_type", W4_LIVE("801", "Raging Bull", "EFFECT_RAGING_BULL", "true", "false", "", "90", "Fire", "Physical"), 0, "\"hnsSpeciesId\":1403,", "", "", 90, 0, 0.5, 0, 0},
@@ -4528,12 +4595,46 @@ static const hns_wave4_case HNS_WAVE4[] = {
     {"w4_future_sight_dark_immune", W4_MOVE("248", "Future Sight", "EFFECT_FUTURE_SIGHT", W4_FAM("FIXED_SINGLE_HIT_SITUATIONAL"), "false", "false", "", "", "120", "Psychic", "Special"), 0, "", "\"overrides\":{\"types\":[\"Dark\"]},", "", 0, 0, 1.0, 0, 0},
     {"w4_future_sight_stab", W4_MOVE("248", "Future Sight", "EFFECT_FUTURE_SIGHT", W4_FAM("FIXED_SINGLE_HIT_SITUATIONAL"), "false", "false", "", "", "120", "Psychic", "Special"), 0, "\"overrides\":{\"types\":[\"Psychic\"]},", "", "", 120, 1, 1.0, 0, 0},
     {"w4_doom_desire", W4_MOVE("353", "Doom Desire", "EFFECT_FUTURE_SIGHT", W4_FAM("FIXED_SINGLE_HIT_SITUATIONAL"), "false", "false", "", "", "140", "Steel", "Special"), 0, "", "", "", 140, 0, 0.5, 0, 0},
+    /* Analytic never applies to EFFECT_FUTURE_SIGHT, but still boosts another late mover. */
+    {"w4_future_sight_analytic_last", W4_FUTURE("248", "Future Sight", "120", "Psychic"), 0, W4_ANALYTIC_LAST, "", "", 120, 0, 1.0, 0, 0},
+    {"w4_doom_desire_analytic_last", W4_FUTURE("353", "Doom Desire", "140", "Steel"), 0, W4_ANALYTIC_LAST, "", "", 140, 0, 0.5, 0, 0},
+    {"w4_knock_off_analytic_last", W4_KNOCK_OFF, 0, W4_ANALYTIC_LAST, "", "", 85, 0, 1.0, 0, 0},
     {"w4_focus_punch", W4_MOVE("264", "Focus Punch", "EFFECT_FOCUS_PUNCH", W4_FAM("FIXED_SINGLE_HIT_SITUATIONAL"), "true", "false", "", "\"punchingMove\"", "150", "Fighting", "Physical"), 0, "", "", "", 150, 1, 1.0, 0, 0},
     {"w4_focus_punch_no_punch_flag", W4_MOVE("264", "Focus Punch", "EFFECT_FOCUS_PUNCH", W4_FAM("FIXED_SINGLE_HIT_SITUATIONAL"), "true", "false", "", "", "150", "Fighting", "Physical"), 0, "", "", "", -1, 1, 1.0, 0, 0},
     /* Dragon Tail in Doubles needs the bound partner operands; Helping Hand makes 60 into 90. */
 #define W4_DRAGON_TAIL W4_MOVE("525", "Dragon Tail", "EFFECT_HIT_SWITCH_TARGET", W4_FAM("FIXED_SINGLE_HIT_POST_DAMAGE_EFFECT"), "true", "false", "", "", "60", "Dragon", "Physical")
     {"w4_dragon_tail_doubles_helped", W4_DRAGON_TAIL, 0, "", "", ",\"gameType\":\"Doubles\",\"targetCount\":1,\"hnsDoubles\":{\"helpingHand\":1,\"fieldAbilities\":[15],\"ruinFlags\":0,\"attackerPartnerAbility\":15,\"defenderPartnerAbility\":15,\"attackerPartnerSpecies\":68,\"defenderPartnerSpecies\":143}", 90, 0, 1.0, 0, 0},
     {"w4_dragon_tail_doubles_unbound", W4_DRAGON_TAIL, 0, "", "", ",\"gameType\":\"Doubles\",\"targetCount\":1", -1, 0, 1.0, 0, 0},
+    /* The packet is validated whole before the Fairy immunity and before Dragon Rage's fixed 40. */
+#define W4_DRAGON_RAGE W4_MOVE("82", "Dragon Rage", "EFFECT_FIXED_HP_DAMAGE", W4_FAM("FIXED_SINGLE_HIT_FIXED_DAMAGE"), "false", "false", "", "", "1", "Dragon", "Special")
+#define W4_FAIRY "\"overrides\":{\"types\":[\"Fairy\"]},"
+#define W4_DOUBLES(COUNT, PACKET) ",\"gameType\":\"Doubles\",\"targetCount\":" COUNT ",\"hnsDoubles\":" PACKET
+#define W4_PACKET(HELP, FIELD, RUIN, AP, DP, ASPEC, DSPEC) \
+    "{\"helpingHand\":" HELP ",\"fieldAbilities\":" FIELD ",\"ruinFlags\":" RUIN ",\"attackerPartnerAbility\":" AP \
+    ",\"defenderPartnerAbility\":" DP ",\"attackerPartnerSpecies\":" ASPEC ",\"defenderPartnerSpecies\":" DSPEC "}"
+#define W4_GOOD_PACKET W4_PACKET("0", "[15]", "0", "15", "15", "68", "143")
+#define W4_BAD_DOUBLES(SUFFIX, COUNT, PACKET) \
+    {"w4_dragon_rage_doubles_" SUFFIX, W4_DRAGON_RAGE, 0, "", "", W4_DOUBLES(COUNT, PACKET), -1, 0, 1.0, 0, 0}, \
+    {"w4_dragon_tail_doubles_" SUFFIX, W4_DRAGON_TAIL, 0, "", "", W4_DOUBLES(COUNT, PACKET), -1, 0, 1.0, 0, 0}, \
+    {"w4_dragon_tail_doubles_immune_" SUFFIX, W4_DRAGON_TAIL, 0, "", W4_FAIRY, W4_DOUBLES(COUNT, PACKET), -1, 0, 0.0, 0, 0}
+    {"w4_dragon_rage_doubles", W4_DRAGON_RAGE, 0, "", "", W4_DOUBLES("1", W4_GOOD_PACKET), W4_FIXED(40), 0, 1.0, 0, 0},
+    {"w4_dragon_tail_doubles_immune", W4_DRAGON_TAIL, 0, "", W4_FAIRY, W4_DOUBLES("1", W4_GOOD_PACKET), 0, 0, 0.0, 0, 0},
+    {"w4_dragon_rage_doubles_no_partners", W4_DRAGON_RAGE, 0, "", "", W4_DOUBLES("1", W4_PACKET("0", "[15]", "0", "0", "0", "0", "0")), W4_FIXED(40), 0, 1.0, 0, 0},
+    W4_BAD_DOUBLES("two_targets", "2", W4_GOOD_PACKET),
+    W4_BAD_DOUBLES("no_target_count", "null", W4_GOOD_PACKET),
+    W4_BAD_DOUBLES("zero_targets", "0", W4_GOOD_PACKET),
+    W4_BAD_DOUBLES("array_packet", "1", "[]"),
+    W4_BAD_DOUBLES("empty_packet", "1", "{}"),
+    W4_BAD_DOUBLES("null_packet", "1", "null"),
+    W4_BAD_DOUBLES("helping_hand", "1", W4_PACKET("8", "[15]", "0", "15", "15", "68", "143")),
+    W4_BAD_DOUBLES("ruin_flags", "1", W4_PACKET("0", "[15]", "16", "15", "15", "68", "143")),
+    W4_BAD_DOUBLES("field_abilities_object", "1", W4_PACKET("0", "{}", "0", "15", "15", "68", "143")),
+    W4_BAD_DOUBLES("five_field_abilities", "1", W4_PACKET("0", "[15,15,15,15,15]", "0", "15", "15", "68", "143")),
+    W4_BAD_DOUBLES("field_ability_domain", "1", W4_PACKET("0", "[15,311]", "0", "15", "15", "68", "143")),
+    W4_BAD_DOUBLES("partner_ability", "1", W4_PACKET("0", "[15]", "0", "-1", "15", "68", "143")),
+    W4_BAD_DOUBLES("partner_air_lock_unlisted", "1", W4_PACKET("0", "[15]", "0", "15", "76", "68", "143")),
+    W4_BAD_DOUBLES("absent_partner_ability", "1", W4_PACKET("0", "[15]", "0", "15", "15", "0", "143")),
+    {"w4_dragon_rage_singles_with_packet", W4_DRAGON_RAGE, 0, "", "", ",\"hnsDoubles\":" W4_GOOD_PACKET, -1, 0, 1.0, 0, 0},
     /* Every item-dependent, always-crit and live-condition family refuses Doubles. */
     {"w4_knock_off_doubles", W4_KNOCK_OFF, 0, "", "", ",\"gameType\":\"Doubles\"", -1, 0, 1.0, 0, 0},
     {"w4_weather_ball_doubles", W4_WEATHER_BALL("Normal"), 0, "", "", ",\"gameType\":\"Doubles\"", -1, 0, 1.0, 0, 0},
@@ -4551,14 +4652,14 @@ static void check_hns_wave4_moves(void) {
             "{\"gen\":3,\"typeSystem\":\"hns_2_0_5\",\"attacker\":{\"species\":\"Machamp\",\"level\":50,"
             "\"ability\":\"Insomnia\",\"hnsEffectiveAbilityId\":15,\"hp\":200,\"maxHP\":200,"
             "\"overrides\":{\"types\":[\"Fighting\"]},\"hnsSpeciesId\":68,\"hnsBaseSpeciesId\":68,\"status1\":0,"
-            "\"hnsRawItemId\":0,\"hnsHoldEffectState\":\"SUPPRESSED_NONE\",\"hnsEffectiveHoldEffect\":\"HOLD_EFFECT_NONE\","
+            "\"hnsRawItemId\":0,\"hnsHoldEffectState\":\"ACTIVE_EXACT\",\"hnsEffectiveHoldEffect\":\"HOLD_EFFECT_NONE\",\"hnsEmbargo\":false,"
             "\"hnsTransformed\":false,\"hnsMultipleTurns\":false,\"hnsAttackerSemiInvulnerableState\":0,"
             "\"hnsGastroAcid\":false,\"hnsNeutralizingGas\":false,\"hnsAutotomizeCount\":0,\"hnsActiveGimmick\":0,%s"
             "\"rawStats\":{\"attack\":140,\"defense\":100,\"speed\":100,\"spAttack\":140,\"spDefense\":100}},"
             "\"defender\":{\"species\":\"Blastoise\",\"level\":50,\"ability\":\"Insomnia\",\"hnsEffectiveAbilityId\":15,"
             "\"hpAtHit\":200,\"maxHpAtHit\":200,\"overrides\":{\"types\":[\"Water\"]},\"hnsSpeciesId\":9,"
             "\"hnsBaseSpeciesId\":9,\"status1\":0,\"statStages\":[0,0,0,0,0,0,0,0],\"hnsRawItemId\":0,"
-            "\"hnsHoldEffectState\":\"SUPPRESSED_NONE\",\"hnsEffectiveHoldEffect\":\"HOLD_EFFECT_NONE\","
+            "\"hnsHoldEffectState\":\"ACTIVE_EXACT\",\"hnsEffectiveHoldEffect\":\"HOLD_EFFECT_NONE\",\"hnsEmbargo\":false,"
             "\"hnsSemiInvulnerableState\":0,\"hnsSubstitute\":false,\"hnsMinimize\":false,\"hnsAutotomizeCount\":0,"
             "\"hnsGastroAcid\":false,\"hnsNeutralizingGas\":false,\"hnsAbilityShield\":false,%s"
             "\"rawStats\":{\"attack\":100,\"defense\":100,\"speed\":90,\"spAttack\":100,\"spDefense\":100}},"
@@ -4570,11 +4671,12 @@ static void check_hns_wave4_moves(void) {
         jl_value* doc = raw ? jl_parse(raw) : NULL;
         check_condition("response parses", doc != NULL);
         int success = doc && jl_bool(jl_get(doc, "success"));
-        if (c->bp < 0) {
+        if (c->bp == -1) {
             check_condition("must be refused", doc && !success);
         } else {
             double engine[ROLL_COUNT] = {0};
             long expected[ROLL_COUNT] = {0};
+            if (c->bp <= W4_FIXED(0)) for (int r = 0; r < ROLL_COUNT; r++) expected[r] = W4_FIXED(0) - c->bp;
             if (c->bp > 0) hns_calc_rolls(50, c->bp, 140, 100, c->stab, c->effectiveness, c->crit, 0, c->weather, c->screen, expected);
             check_condition("must be computed", success);
             check_condition("sixteen rolls", success && response_rolls(doc, engine) == ROLL_COUNT);

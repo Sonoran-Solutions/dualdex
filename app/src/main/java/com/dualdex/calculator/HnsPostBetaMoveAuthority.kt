@@ -146,6 +146,8 @@ internal object HnsPostBetaMoveAuthority {
     )
 
     /** `sTrumpCardPowerTable`, indexed by the PP left after this use's deduction. */
+    /** Trump Card has 5 base PP, and PP Max raises it to 8. */
+    private const val TRUMP_CARD_MAX_PP = 8
     private val TRUMP_CARD_POWER_TABLE = intArrayOf(200, 80, 60, 50, 40)
 
     private val postBetaCategories = setOf(
@@ -260,6 +262,43 @@ internal object HnsPostBetaMoveAuthority {
         if (ordered.any { it !in 0..31 }) return null
         val bits = ordered.foldIndexed(0) { index, acc, iv -> acc or ((iv and 1) shl index) }
         return HIDDEN_POWER_TYPES[(HIDDEN_POWER_TYPES.size - 1) * bits / 63]
+    }
+
+    /** The observed PP of [moveName]'s slot, or null unless it is in exactly one of four read slots. */
+    fun selectedMovePp(user: com.dualdex.pokemon.hns.HnsBattlerRuntimeState, moveName: String): Int? {
+        val moves = user.moves?.takeIf { it.size == 4 } ?: return null
+        val pp = user.pp?.takeIf { it.size == 4 } ?: return null
+        val moveId = com.dualdex.pokemon.hns.HeartAndSoul205DataPack.getMoveByName(moveName)?.id ?: return null
+        return moves.indices.singleOrNull { moves[it] == moveId }?.let(pp::get)
+    }
+
+    /** Sky Drop, whose serialized request must carry the operands of its grounded-phase check. */
+    fun isSkyDrop(request: DamageCalculationRequest): Boolean = request.typeSystem == "hns_2_0_5" &&
+        com.dualdex.pokemon.hns.HeartAndSoul205DataPack.getMoveByName(request.move.name)?.id == MOVE_SKY_DROP
+
+    /** `EFFECT_FUTURE_SIGHT` strikes, which Analytic and therefore turn order never modify. */
+    fun isFutureSightMove(moveId: Int?): Boolean = moveId == MOVE_FUTURE_SIGHT || moveId == MOVE_DOOM_DESIRE
+
+    /**
+     * True when the engine revalidates this move against the caveated participant's own ability or
+     * item identity, so neutralizing that identity would leave the strike without its operand.
+     */
+    fun readsIdentity(request: DamageCalculationRequest, mechanic: IgnoredCalcMechanic): Boolean {
+        val moveId = com.dualdex.pokemon.hns.HeartAndSoul205DataPack.getMoveByName(request.move.name)?.id
+        val readsAttackerItem = moveId == MOVE_WEATHER_BALL || moveId != HnsItemDependentMoveAuthority.MOVE_KNOCK_OFF &&
+            HnsItemDependentMoveAuthority.isCandidate(moveId)
+        return when (mechanic) {
+            is IgnoredCalcMechanic.Ability -> when (mechanic.decision.side) {
+                HnsAbilitySide.DEFENDER -> isAlwaysCritMove(moveId) || moveId == MOVE_DREAM_EATER
+                // Klutz decides whether a held item is active, so the item readers need the ability too.
+                HnsAbilitySide.ATTACKER -> moveId == MOVE_SNORE || readsAttackerItem && request.attacker.itemId != 0
+            }
+            is IgnoredCalcMechanic.Item -> when (mechanic.decision.side) {
+                HnsItemSide.DEFENDER -> moveId == HnsItemDependentMoveAuthority.MOVE_KNOCK_OFF
+                HnsItemSide.ATTACKER -> readsAttackerItem
+            }
+            is IgnoredCalcMechanic.Field -> false
+        }
     }
 
     /** The engine's `HasWeatherEffect() ? gBattleWeather : 0`, or null when an operand is unread. */
@@ -488,12 +527,13 @@ internal object HnsPostBetaMoveAuthority {
             return 20 + 20 * boosts
         }
         if (isLivePowerMove(moveId)) return when (moveId) {
-            // Friendship and PP belong to the user's own record; Transform copies another moveset.
-            MOVE_RETURN, MOVE_FRUSTRATION -> request.move.hnsUserFriendship
+            // Friendship and PP come only from the slot-matched observed battler, never from the caller.
+            // Transform copies another moveset.
+            MOVE_RETURN, MOVE_FRUSTRATION -> live.attackerFriendship
                 ?.takeIf { it in 0..255 && live.attackerTransformed == false }
                 ?.let { maxOf(1, 10 * (if (moveId == MOVE_RETURN) it else 255 - it) / 25) }
             MOVE_TRUMP_CARD -> {
-                val pp = request.move.hnsCurrentPp?.takeIf { it in 1..64 && live.attackerTransformed == false }
+                val pp = live.attackerSelectedMovePp?.takeIf { it in 1..TRUMP_CARD_MAX_PP && live.attackerTransformed == false }
                     ?: return null
                 val defenderAbility = request.defender.abilityId ?: return null
                 // CancelerPPDeduction runs before damage, and Pressure costs one more PP.

@@ -92,13 +92,19 @@ def extract(upstream, cpp):
         power = items._field_value(entry, "power")
         move_power[key] = resolve(power, move_symbols) if power else 0
 
-    fling, berries, effects = {}, set(), {}
+    fling, berries, effects, gems = {}, set(), {}, {}
     for key, entry in table:
         item = resolve(key, symbols)
         pocket = (items._field_value(entry, "pocket") or "0").strip()
         effects[item] = (items._field_value(entry, "holdEffect") or "HOLD_EFFECT_NONE").strip()
         if pocket == "POCKET_BERRIES":
             berries.add(item)
+        if effects[item] == "HOLD_EFFECT_GEMS":
+            gem_type = re.search(r"\bTYPE_([A-Z]+)\b", items._field_value(entry, "secondaryId") or "")
+            param = items._field_value(entry, "holdEffectParam")
+            if not gem_type or not param:
+                fail(f"Gem {key} has no pinned type or parameter")
+            gems[item] = (gem_type.group(1).capitalize(), resolve(param, symbols))
         if item == 0:
             continue
         importance = items._field_value(entry, "importance")
@@ -166,6 +172,8 @@ def extract(upstream, cpp):
                 fail(f"unknown form-change table {name}")
             if form_items[name]:
                 species_by_items.setdefault(form_items[name], set()).add(species)
+    if len(gems) != 18:
+        fail(f"{len(gems)} type Gems, expected 18")
     if not paradox:
         fail("no Paradox species found")
 
@@ -175,6 +183,7 @@ def extract(upstream, cpp):
     return {
         "fling": {p: sorted(v) for p, v in sorted(by_power.items())},
         "gifts": dict(sorted(gifts.items())),
+        "gems": dict(sorted(gems.items())),
         "fixed": sorted(fixed),
         "forms": sorted((sorted(s), sorted(i)) for i, s in species_by_items.items()),
         "booster": booster, "masks": masks, "paradox": sorted(paradox),
@@ -244,6 +253,7 @@ def render_kotlin(d):
 
 def render_js(d):
     gifts = {str(i): [t, p] for i, (t, p) in d["gifts"].items()}
+    gems = {str(i): [t, p] for i, (t, p) in d["gems"].items()}
     fling = [[p, ranges(v)] for p, v in d["fling"].items()]
     forms = [[ranges(s), ranges(i)] for s, i in d["forms"]]
     dump = lambda v: json.dumps(v, separators=(",", ":"))  # noqa: E731
@@ -252,6 +262,7 @@ def render_js(d):
         f"const HNS_ITEM_MOVE_OPERANDS = {{",
         f"  fling: {dump(fling)},",
         f"  naturalGift: {dump(gifts)},",
+        f"  gems: {dump(gems)},",
         f"  neverRemovable: {dump(ranges(d['fixed']))},",
         f"  boosterEnergy: {dump(ranges(d['booster']))},",
         f"  ogerponMasks: {dump(ranges(d['masks']))},",

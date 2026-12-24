@@ -67,11 +67,7 @@ data class StatBlock(
 
 data class CalcMoveInput(
     val name: String,
-    val isCrit: Boolean = false,
-    /** H&S Return/Frustration: the user's friendship from its parsed party record, or null if unread. */
-    val hnsUserFriendship: Int? = null,
-    /** H&S Trump Card: the move slot's PP before this use, from the party record, or null if unread. */
-    val hnsCurrentPp: Int? = null
+    val isCrit: Boolean = false
 )
 
 data class SideConditions(
@@ -374,6 +370,10 @@ data class CalcHnsLiveBattleState(
     val defenderSelectedGimmick: Int? = null,
     /** `gBattleStruct->partyState[side][slot].ateBerry` for the attacker's authoritative slot; null when unread. */
     val attackerAteBerry: Boolean? = null,
+    /** `gBattleMons[attacker].friendship`; null when unread. Return and Frustration read nothing else. */
+    val attackerFriendship: Int? = null,
+    /** The selected move's own `gBattleMons[attacker].pp` slot before this use; null when unread. */
+    val attackerSelectedMovePp: Int? = null,
     val attackerAnalyticTurnOrder: HnsAnalyticTurnOrder = HnsAnalyticTurnOrder.UNKNOWN,
     // --- Gap C4e correction: live field conditions -------------------------------------------
     /**

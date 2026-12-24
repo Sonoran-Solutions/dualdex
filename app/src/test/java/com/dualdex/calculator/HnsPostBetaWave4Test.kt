@@ -50,33 +50,41 @@ class HnsPostBetaWave4Test {
         friendship: Int? = null,
         pp: Int? = null,
         isCrit: Boolean = false,
-        gameType: String = "Singles"
+        gameType: String = "Singles",
+        craft: (DamageCalculationRequest) -> DamageCalculationRequest = { it }
     ): CalcRequestOutcome = CalcRequestBoundary.build(
         Baseline.profile, Baseline.trust,
-        DamageCalculationRequest(
+        craft(DamageCalculationRequest(
             attacker = CalcPokemonInput(species = attackerSpecies, level = 50, ivs = ivs,
                 origin = CalcInputOrigin.LIVE_READ, partySlot = 0),
             defender = CalcPokemonInput(species = defenderSpecies, level = 50,
                 origin = CalcInputOrigin.LIVE_READ, partySlot = 1),
-            move = CalcMoveInput(move, isCrit, friendship, pp),
+            move = CalcMoveInput(move, isCrit),
             field = CalcFieldInput(gameType = gameType)
-        ),
-        Baseline.challengeSettings, a, d, activeBattle = true
+        )),
+        Baseline.challengeSettings, a.copy(state = a.state.copy(
+            friendship = friendship ?: a.state.friendship,
+            moves = if (pp != null) listOf(33, 376, 0, 0) else a.state.moves,
+            pp = if (pp != null) listOf(35, pp, 0, 0) else a.state.pp
+        )), d, activeBattle = true
     )
 
     private fun ready(outcome: CalcRequestOutcome): CalcRequestOutcome.Ready =
         outcome as? CalcRequestOutcome.Ready
             ?: error("expected Ready: ${(outcome as CalcRequestOutcome.Refused).verdict.blockingLimitations}")
 
-    private fun json(outcome: CalcRequestOutcome): JSONObject {
+    private fun json(outcome: CalcRequestOutcome): JSONObject =
+        engine(ready(outcome).request).also { assertTrue(it.toString(), it.getBoolean("success")) }
+
+    private fun engine(request: DamageCalculationRequest): JSONObject {
         val p = ProcessBuilder(
             "node", File(root, "tools/calc-bundler/run_production_request.js").path,
             File(root, "app/src/main/assets/calc_bundle.js").path
         ).redirectErrorStream(true).start()
-        p.outputStream.bufferedWriter().use { it.write(buildCalcRequestJson(ready(outcome).request)) }
+        p.outputStream.bufferedWriter().use { it.write(buildCalcRequestJson(request)) }
         val text = p.inputStream.bufferedReader().readText()
         assertEquals(text, 0, p.waitFor())
-        return JSONObject(text).also { assertTrue(text, it.getBoolean("success")) }
+        return JSONObject(text)
     }
 
     private fun rolls(outcome: CalcRequestOutcome): List<Int> =
@@ -133,8 +141,10 @@ class HnsPostBetaWave4Test {
         // A Z-Crystal can never be removed; an Arceus plate can, except from Arceus itself.
         assertEquals(plain, rolls(build("Knock Off", d = observation(false, itemId = 357))))
         // Sticky Hold blocks the removal, not the boost.
-        val sticky = build("Knock Off", d = observation(false, itemId = item("Leftovers"), ability = "Sticky Hold"))
-        if (sticky is CalcRequestOutcome.Ready) assertEquals(oracle(97), rolls(sticky))
+        assertEquals("Sticky Hold", oracle(97),
+            rolls(build("Knock Off", d = observation(false, itemId = item("Leftovers"), ability = "Sticky Hold"))))
+        // Exp. Share S is one of the last items of the pinned 0..900 domain.
+        assertEquals("Exp. Share S", oracle(97), rolls(build("Knock Off", d = observation(false, itemId = 877))))
         refused("unread foe item", build("Knock Off",
             d = observation(false) { it.copy(itemId = null) }), CalcLimitation.HNS_ITEM_DEPENDENT_MOVE_NOT_MODELLED)
         refused("out-of-domain foe item", build("Knock Off",
@@ -147,6 +157,10 @@ class HnsPostBetaWave4Test {
     fun `Acrobatics doubles only without an item or with a matching gem`() {
         assertEquals(oracle(110), rolls(build("Acrobatics")))
         assertEquals(oracle(55), rolls(build("Acrobatics", a = observation(true, itemId = item("Leftovers")))))
+        assertEquals("Exp. Share S", oracle(55), rolls(build("Acrobatics", a = observation(true, itemId = 877))))
+        // Embargo suppresses the gem, so it is only a held item.
+        assertEquals("suppressed gem", oracle(55), rolls(build("Acrobatics",
+            a = observation(true, itemId = item("Flying Gem")) { it.copy(volatileEmbargo = true) })))
         // Flying Gem: doubled power (gemBoost), then the gem's own x1.3 -> 143.
         assertEquals(oracle(143), rolls(build("Acrobatics", a = observation(true, itemId = item("Flying Gem")))))
         assertEquals(oracle(55), rolls(build("Acrobatics", a = observation(true, itemId = item("Fire Gem")))))
@@ -175,13 +189,9 @@ class HnsPostBetaWave4Test {
 
     @Test
     fun `Fling reads the pinned item power and refuses unusable items`() {
-        for (name in listOf("Leftovers", "Iron Ball", "Cheri Berry")) {
-            val id = item(name)
-            assertEquals(name, oracle(Hns205ItemMoveOperands.flingPowerById.getValue(id)),
-                rolls(build("Fling", a = observation(true, itemId = id))))
-        }
-        assertEquals(10, Hns205ItemMoveOperands.flingPowerById[item("Leftovers")])
-        assertEquals(130, Hns205ItemMoveOperands.flingPowerById[item("Iron Ball")])
+        // Literal .flingPower values of the pinned src/data/items.h.
+        for ((name, power) in listOf("Leftovers" to 10, "Iron Ball" to 130, "Cheri Berry" to 10))
+            assertEquals(name, oracle(power), rolls(build("Fling", a = observation(true, itemId = item(name)))))
         refused("empty-handed", build("Fling"), CalcLimitation.HNS_ITEM_DEPENDENT_MOVE_NOT_MODELLED)
         refused("Z-Crystal", build("Fling", a = observation(true, itemId = 357)))
         refused("Magic Room", build("Fling",
@@ -202,8 +212,24 @@ class HnsPostBetaWave4Test {
                     rolls(build(move, d = observation(false, ability = armor), isCrit = true)))
         }
         assertEquals(oracle(60, stab = true, crit = true), rolls(build("Storm Throw")))
-        assertEquals("Mold Breaker ignores the armor", oracle(60, stab = true, crit = true),
-            rolls(build("Storm Throw", a = observation(true, ability = "Mold Breaker"), d = observation(false, ability = "Shell Armor"))))
+        val shield = HnsItemRegistry.resolveIdByName("Ability Shield")!!
+        for (breaker in listOf("Mold Breaker", "Teravolt", "Turboblaze")) for (armor in listOf("Battle Armor", "Shell Armor")) {
+            val label = "$breaker into $armor"
+            for (callerCrit in listOf(false, true)) {
+                val broken = rolls(build("Storm Throw", a = observation(true, ability = breaker),
+                    d = observation(false, ability = armor), isCrit = callerCrit))
+                assertEquals(label, oracle(60, stab = true, crit = true), broken)
+                assertEquals(label, 96 to 114, broken.first() to broken.last())
+                assertEquals("$label behind Ability Shield", oracle(60, stab = true), rolls(build("Storm Throw",
+                    a = observation(true, ability = breaker), d = observation(false, ability = armor, itemId = shield),
+                    isCrit = callerCrit)))
+            }
+            // QuickJS re-derives the crit itself: the same authorized request with it flipped is refused.
+            val authorized = ready(build("Storm Throw", a = observation(true, ability = breaker),
+                d = observation(false, ability = armor))).request
+            assertFalse("$label forged noncrit",
+                engine(authorized.copy(move = authorized.move.copy(isCrit = false))).getBoolean("success"))
+        }
         refused("unread foe ability", build("Storm Throw", d = observation(false) { it.copy(abilityId = null) }))
     }
 
@@ -232,14 +258,14 @@ class HnsPostBetaWave4Test {
     }
 
     @Test
-    fun `friendship and PP powers are boundary owned`() {
+    fun `friendship and PP powers come only from the observed battler`() {
         assertEquals(oracle(102), rolls(build("Return", friendship = 255)))
         assertEquals(oracle(28), rolls(build("Return", friendship = 70)))
         assertEquals("zero friendship clamps to 1 BP", oracle(1), rolls(build("Return", friendship = 0)))
         assertEquals(oracle(102), rolls(build("Frustration", friendship = 0)))
         assertEquals(oracle(1), rolls(build("Frustration", friendship = 255)))
         // PP is deducted before damage: 5 -> 40, 2 -> 80, 1 -> 200, and Pressure costs one more.
-        for ((pp, power) in listOf(5 to 40, 4 to 50, 3 to 60, 2 to 80, 1 to 200))
+        for ((pp, power) in listOf(8 to 40, 5 to 40, 4 to 50, 3 to 60, 2 to 80, 1 to 200))
             assertEquals("$pp PP", oracle(power), rolls(build("Trump Card", pp = pp)))
         assertEquals(oracle(80), rolls(build("Trump Card", pp = 3, d = observation(false, ability = "Pressure"))))
 
@@ -250,7 +276,85 @@ class HnsPostBetaWave4Test {
             refused("$move transformed", build(move, friendship = 255, a = transformed))
         }
         refused("Trump Card unread", build("Trump Card"), CalcLimitation.HNS_MOVE_MECHANICS_NOT_MODELLED)
-        refused("Trump Card without PP", build("Trump Card", pp = 0), CalcLimitation.HNS_MOVE_MECHANICS_NOT_MODELLED)
+        for (pp in listOf(-1, 0, 9, 64))
+            refused("Trump Card at $pp PP", build("Trump Card", pp = pp), CalcLimitation.HNS_MOVE_MECHANICS_NOT_MODELLED)
+        val twoSlots = observation(true) { it.copy(moves = listOf(376, 376, 0, 0), pp = listOf(5, 2, 0, 0)) }
+        refused("Trump Card in two slots", build("Trump Card", a = twoSlots), CalcLimitation.HNS_MOVE_MECHANICS_NOT_MODELLED)
+        val otherMoves = observation(true) { it.copy(moves = listOf(33, 0, 0, 0), pp = listOf(5, 0, 0, 0)) }
+        refused("Trump Card not known", build("Trump Card", a = otherMoves), CalcLimitation.HNS_MOVE_MECHANICS_NOT_MODELLED)
+    }
+
+    @Test
+    fun `a caller cannot supply or contradict friendship and PP`() {
+        // Everything a caller can write on the request: a power, and a whole fabricated live state.
+        fun crafted(power: Int) = { r: DamageCalculationRequest -> r.copy(
+            moveOverride = CalcDataOverrides.buildMoveOverride(r.move.name, HeartAndSoul205DataPack, true)?.copy(basePower = power),
+            hnsLiveBattleState = CalcHnsLiveBattleState(
+                attackerFriendship = 255, attackerSelectedMovePp = 1, attackerTransformed = false)) }
+        assertEquals("observed friendship wins", oracle(28), rolls(build("Return", friendship = 70, craft = crafted(102))))
+        assertEquals("observed friendship wins", oracle(74), rolls(build("Frustration", friendship = 70, craft = crafted(1))))
+        assertEquals("observed PP wins", oracle(40), rolls(build("Trump Card", pp = 5, craft = crafted(200))))
+        for ((move, power) in listOf("Return" to 102, "Frustration" to 102, "Trump Card" to 200)) {
+            refused("$move with only caller operands", build(move, craft = crafted(power)),
+                CalcLimitation.HNS_MOVE_MECHANICS_NOT_MODELLED)
+            // The operands of another party slot's battler prove nothing about this attacker.
+            val otherSlot = observation(true) { it.copy(partySlot = 3, friendship = 255,
+                moves = listOf(376, 0, 0, 0), pp = listOf(1, 0, 0, 0)) }
+            refused("$move from another slot", build(move, a = otherSlot, craft = crafted(power)))
+        }
+    }
+
+    @Test
+    fun `the current native tuple carries no friendship or PP and never fabricates them`() {
+        val decoded = HnsBattlerRuntimeState.fromNativeArray(IntArray(256) { 2 })
+        assertNull(decoded.friendship)
+        assertNull(decoded.moves)
+        assertNull(decoded.pp)
+    }
+
+    @Test
+    fun `survival caveats keep the identities the move itself reads`() {
+        // Knock Off reads the foe's raw item; Focus Sash at full HP stays a named caveat.
+        val sash = build("Knock Off", d = observation(false, itemId = item("Focus Sash")))
+        assertEquals(oracle(97), rolls(sash))
+        assertEquals(listOf(item("Focus Sash")),
+            ready(sash).verdict.ignoredMechanics.map { (it as IgnoredCalcMechanic.Item).decision.itemId })
+        assertEquals(oracle(97), rolls(build("Knock Off", d = observation(false, itemId = item("Focus Band")))))
+        // The other survival items and moves still neutralize the identity.
+        assertNull(ready(build("Tackle", d = observation(false, itemId = item("Focus Sash")))).request.defender.itemId)
+
+        val sturdy = observation(false, ability = "Sturdy")
+        for ((move, expected) in listOf("Storm Throw" to oracle(60, stab = true, crit = true),
+            "Wicked Blow" to oracle(75, crit = true),
+            "Dream Eater" to oracle(100))) {
+            val outcome = build(move, d = sturdy.copy(state = sturdy.state.copy(status1 = if (move == "Dream Eater") 2 else 0)))
+            assertEquals("$move into Sturdy", expected, rolls(outcome))
+            assertEquals(move, listOf(5),
+                ready(outcome).verdict.ignoredMechanics.map { (it as IgnoredCalcMechanic.Ability).decision.abilityId })
+        }
+        assertEquals("both caveats", oracle(97), rolls(build("Knock Off",
+            d = observation(false, ability = "Sturdy", itemId = item("Focus Sash")))))
+        assertNull(ready(build("Tackle", d = sturdy)).request.defender.abilityId)
+        // QuickJS applies Thick Fat by name, so an "ignored" one cannot be sent and is refused up front.
+        refused("Frost Breath into Thick Fat", build("Frost Breath", d = observation(false, ability = "Thick Fat")),
+            CalcLimitation.HNS_MOVE_MECHANICS_NOT_MODELLED)
+    }
+
+    @Test
+    fun `Analytic never boosts Future Sight or waits for its turn order`() {
+        val special = mapOf("Future Sight" to (oracle(120) to (83 to 98)),
+            "Doom Desire" to (oracle(140, effectiveness = 0.5) to (48 to 57)))
+        for ((move, values) in special) for (order in 0..2) {
+            val id = checkNotNull(HeartAndSoul205DataPack.getMoveByName(move)).id
+            val user = observation(true, ability = "Analytic") { it.copy(
+                analyticTurnOrderObserved = order != 0, analyticCurrentMove = id, analyticTurnOrder = order) }
+            for (foe in listOf("Insomnia", "Surge Surfer", "Swift Swim")) {
+                val actual = rolls(build(move, a = user, d = observation(false, ability = foe)))
+                assertEquals("$move, turn order $order, $foe", values.first, actual)
+                assertNotEquals("$move must not show the boosted range", values.second, actual.first() to actual.last())
+            }
+        }
+        refused("ordinary moves still need the order", build("Tackle", a = observation(true, ability = "Analytic")))
     }
 
     @Test
@@ -279,8 +383,9 @@ class HnsPostBetaWave4Test {
             json(weather(1)).getString("moveType") to rolls(weather(1)))
         assertEquals("Fire" to oracle(100, effectiveness = 0.5, weather = 6144),
             json(weather(8)).getString("moveType") to rolls(weather(8)))
-        assertEquals("Rock" to oracle(100), json(weather(0x20)).getString("moveType") to rolls(weather(0x20)))
-        assertEquals("Ice" to oracle(100, effectiveness = 0.5), json(weather(0x40)).getString("moveType") to rolls(weather(0x40)))
+        // Sandstorm and hail are outside the modelled weather set for every move, this one included.
+        for (word in listOf(0x20, 0x40))
+            refused("weather $word", weather(word), CalcLimitation.HNS_LIVE_WEATHER_NOT_MODELLED)
         assertEquals("Cloud Nine", oracle(50), rolls(weather(1, "Cloud Nine")))
         refused("unread weather", weather(null))
     }
@@ -327,6 +432,8 @@ class HnsPostBetaWave4Test {
             d = observation(false, 18, "Pidgeot", listOf("Normal", "Flying")))).getInt("maxDamage"))
         val gravity = { s: HnsBattlerRuntimeState -> s.copy(fieldStatuses = HnsFieldStatus.GRAVITY.mask) }
         refused("Gravity", build("Sky Drop", a = observation(true, edit = gravity), d = observation(false, edit = gravity)))
+        refused("already airborne", build("Sky Drop", a = observation(true) { it.copy(volatileSemiInvulnerable = 1) }))
+        refused("mid multi-turn", build("Sky Drop", a = observation(true) { it.copy(multipleTurns = true) }))
         refused("unread Autotomize", build("Sky Drop", d = observation(false) { it.copy(autotomizeCountObserved = false) }))
     }
 
@@ -359,8 +466,12 @@ class HnsPostBetaWave4Test {
         assertEquals(oracle(90, crit = true), rolls(build("Wicked Blow", a = observation(true, ability = "Iron Fist"))))
         val ghost = observation(false, 94, "Gengar", listOf("Ghost", "Poison"))
         assertEquals(0, json(build("Return", friendship = 255, d = ghost, defenderSpecies = "Gengar")).getInt("maxDamage"))
-        assertEquals("Scrappy", oracle(102), rolls(build("Return", friendship = 255, d = ghost,
-            defenderSpecies = "Gengar", a = observation(true, ability = "Scrappy"))))
+        // The Ghost bypass is not a modelled ability effect, for Return as for any Normal hit.
+        for (move in listOf("Return", "Tackle"))
+            refused("Scrappy $move into Ghost", build(move, friendship = 255, d = ghost, defenderSpecies = "Gengar",
+                a = observation(true, ability = "Scrappy")), CalcLimitation.HNS_ABILITY_EFFECT_NOT_MODELLED)
+        assertEquals("Scrappy into Water", oracle(102), rolls(build("Return", friendship = 255,
+            a = observation(true, ability = "Scrappy"))))
         assertEquals(oracle(110), rolls(build("Acrobatics", a = observation(true, ability = "Sturdy"))))
     }
 

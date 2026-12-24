@@ -4,14 +4,21 @@ import com.dualdex.calculator.CalcLimitation
 import com.dualdex.calculator.DamageCalculationRequest
 import com.dualdex.calculator.DamageCalculationResponse
 import com.dualdex.calculator.HnsPostBetaMoveAuthority
+import com.dualdex.calculator.buildCalcRequestJson
+import com.dualdex.calculator.parseCalcResponseJson
 import com.dualdex.calculator.census.HnsCalcCensusBaseline as Baseline
 import com.dualdex.pokemon.ParsedPokemon
 import com.dualdex.pokemon.hns.HeartAndSoul205DataPack
 import com.dualdex.pokemon.hns.Hns205ItemCatalogue
+import com.dualdex.pokemon.hns.HnsBattlerRuntimeState
 import org.junit.Assert.*
 import org.junit.Test
+import java.io.File
 
-/** The Battle tab's own friendship, PP, IV and scope wiring for the Wave 4 moves. */
+/**
+ * The Battle tab's own friendship, PP, IV and scope wiring for the Wave 4 moves, from the presenter
+ * through the production boundary and serializer to the shipped QuickJS bundle.
+ */
 class BattleHnsWave4PresentationTest {
     private fun mon(species: Int, moves: List<Int> = listOf(33, 0, 0, 0), pp: List<Int> = listOf(35, 0, 0, 0),
                     friendship: Int = 255, known: Boolean = true) = ParsedPokemon(
@@ -23,14 +30,49 @@ class BattleHnsWave4PresentationTest {
         moves = moves.toIntArray(), pp = pp.toIntArray(), currentHp = 100, maxHp = 100, attack = 100, defense = 100,
         speed = 100, spAttack = 100, spDefense = 100, statusCondition = 0L, ivsEvsKnown = known)
 
-    private fun present(moveId: Int, user: ParsedPokemon): Pair<BattleHnsDamagePresentation, DamageCalculationRequest?> {
+    private val root: File
+        get() = generateSequence(File(checkNotNull(System.getProperty("user.dir")))) { it.parentFile }
+            .first { File(it, "ci.sh").isFile }
+
+    private fun engine(request: DamageCalculationRequest): DamageCalculationResponse {
+        val p = ProcessBuilder("node", File(root, "tools/calc-bundler/run_production_request.js").path,
+            File(root, "app/src/main/assets/calc_bundle.js").path).redirectErrorStream(true).start()
+        p.outputStream.bufferedWriter().use { it.write(buildCalcRequestJson(request)) }
+        val text = p.inputStream.bufferedReader().readText()
+        assertEquals(text, 0, p.waitFor())
+        return parseCalcResponseJson(request, text)
+    }
+
+    /** Lv50, no STAB or crit, equal offence and defence: floor(floor(22 * power / 50) + 2) then the roll. */
+    private fun range(power: Int, effectiveness: Double = 1.0): Pair<Int, Int> {
+        val base = 22 * power / 50 + 2
+        fun roll(r: Int) = ((effectiveness * 4096).toInt() * (base * r / 100) + 2047) / 4096
+        return roll(85) to roll(100)
+    }
+
+    private fun assertShown(range: Pair<Int, Int>, shown: BattleHnsDamagePresentation) {
+        assertEquals("${shown.unavailableReason} ${shown.limitations}", DamageConfidence.ESTIMATE, shown.confidence)
+        assertEquals(range, shown.minDamage to shown.maxDamage)
+    }
+
+    private fun assertRefused(result: Pair<BattleHnsDamagePresentation, DamageCalculationRequest?>) {
+        assertNull(result.second)
+        assertEquals(DamageConfidence.UNAVAILABLE, result.first.confidence)
+        assertTrue(CalcLimitation.HNS_MOVE_MECHANICS_NOT_MODELLED in result.first.limitations)
+    }
+
+    private fun present(
+        moveId: Int, user: ParsedPokemon, live: (HnsBattlerRuntimeState) -> HnsBattlerRuntimeState = { it }
+    ): Pair<BattleHnsDamagePresentation, DamageCalculationRequest?> {
         var sent: DamageCalculationRequest? = null
         val foe = mon(16)
         fun observation(attacker: Boolean) = Baseline.observation(
             if (attacker) Baseline.Participant.ATTACKER else Baseline.Participant.DEFENDER, 0,
             if (attacker) 152 else 16, if (attacker) "Chikorita" else "Pidgey",
             if (attacker) listOf("Grass") else listOf("Normal", "Flying"), 15, 0, "Insomnia",
-            Hns205ItemCatalogue.get(0), 2)
+            Hns205ItemCatalogue.get(0), 2).let { o -> o.copy(state = o.state.copy(
+                rawAttack = 100, rawDefense = 100, rawSpAttack = 100, rawSpDefense = 100, rawSpeed = 100)
+                .let { if (attacker) live(it) else it }) }
         val shown = BattleHnsDamagePresenter.build(
             moveInfo = checkNotNull(HeartAndSoul205DataPack.getMove(moveId)), defender = foe,
             profile = Baseline.profile, runtimeTrust = Baseline.trust,
@@ -40,33 +82,51 @@ class BattleHnsWave4PresentationTest {
                 enemyBattlerState = observation(false), activeBattle = true),
             calculator = BattleDamageCalculator { request ->
                 sent = request
-                DamageCalculationResponse(success = true, minDamage = 8, maxDamage = 12, range = listOf(8, 12))
+                engine(request)
             },
             attackerStages = StatStages(), defenderStages = StatStages())
         return shown to sent
     }
 
     @Test
-    fun `Return uses the active slot's friendship and refuses an incomplete record`() {
-        val moves = listOf(216, 0, 0, 0)
-        val (shown, sent) = present(216, mon(152, moves, friendship = 70))
+    fun `Return uses the live battler's friendship and never the party record's`() {
+        val party = mon(152, listOf(216, 0, 0, 0), friendship = 255)
+        val (shown, sent) = present(216, party) { it.copy(friendship = 70) }
         assertEquals(shown.limitations.toString(), 28, sent?.moveOverride?.basePower)
-        val (refused, none) = present(216, mon(152, moves, known = false))
-        assertNull(none)
-        assertTrue(CalcLimitation.HNS_MOVE_MECHANICS_NOT_MODELLED in refused.limitations)
+        assertShown(range(28), shown)
+        assertRefused(present(216, party))
     }
 
     @Test
-    fun `Trump Card uses its own slot's PP and refuses an ambiguous slot`() {
-        assertEquals(80, present(376, mon(152, listOf(33, 376, 0, 0), listOf(35, 2, 0, 0))).second?.moveOverride?.basePower)
-        assertNull(present(376, mon(152, listOf(376, 376, 0, 0), listOf(5, 2, 0, 0))).second)
-        assertNull(present(376, mon(152)).second)
+    fun `Trump Card uses the live slot's PP and never the party record's`() {
+        val party = mon(152, listOf(33, 376, 0, 0), listOf(35, 1, 0, 0))
+        val (shown, sent) = present(376, party) { it.copy(moves = listOf(33, 376, 0, 0), pp = listOf(35, 2, 0, 0)) }
+        assertEquals(80, sent?.moveOverride?.basePower)
+        assertShown(range(80), shown)
+        assertRefused(present(376, party) { it.copy(moves = listOf(376, 376, 0, 0), pp = listOf(5, 2, 0, 0)) })
+        assertRefused(present(376, party) { it.copy(moves = listOf(33, 0, 0, 0), pp = listOf(35, 2, 0, 0)) })
+        assertRefused(present(376, party))
+    }
+
+    @Test
+    fun `Hidden Power follows the IV record and the cache key notices when it becomes incomplete`() {
+        val complete = mon(152, listOf(237, 0, 0, 0))
+        val incomplete = mon(152, listOf(237, 0, 0, 0), known = false)
+        val (shown, sent) = present(237, complete)
+        assertEquals("Dark", sent?.moveOverride?.type)
+        assertShown(range(60), shown)
+        assertRefused(present(237, incomplete))
+        // Every other field is identical, so only ivsEvsKnown can invalidate the cached result.
+        assertNotEquals(BattlePokemonPresentationKey.from(complete), BattlePokemonPresentationKey.from(incomplete))
+        assertEquals(BattlePokemonPresentationKey.from(complete),
+            BattlePokemonPresentationKey.from(mon(152, listOf(237, 0, 0, 0))))
     }
 
     @Test
     fun `scope caveats reach the Battle tab even when the engine omits them`() {
         val (shown, sent) = present(248, mon(152, listOf(248, 0, 0, 0)))
         assertNotNull(sent)
+        assertShown(range(120), shown)
         assertEquals(HnsPostBetaMoveAuthority.damageScopeCaveat(248), shown.damageScope)
     }
 }

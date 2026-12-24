@@ -320,7 +320,8 @@ internal fun buildCalcRequestJson(request: DamageCalculationRequest): String =
                 })
             }
             request.hnsLiveBattleState?.let { live ->
-                if (semiInvulnerablePreview) {
+                // Sky Drop's grounded phase is proven from the same two operands.
+                if (semiInvulnerablePreview || HnsPostBetaMoveAuthority.isSkyDrop(request)) {
                     live.attackerSemiInvulnerableState?.let { put("hnsAttackerSemiInvulnerableState", it) }
                     live.attackerMultipleTurns?.let { put("hnsMultipleTurns", it) }
                 }

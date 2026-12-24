@@ -58,7 +58,6 @@ const STAT_NAMES = ['hp', 'atk', 'def', 'spa', 'spd', 'spe'];
 const MAX_U8 = 0xff;
 const MAX_U16 = 0xffff;
 const MAX_U32 = 0xffffffff;
-const MAX_INT32 = 0x7fffffff;
 
 function requireInteger(value, min, max, label) {
   if (typeof value !== 'number' || !Number.isInteger(value) || value < min || value > max) {
@@ -88,6 +87,16 @@ function validateBattlerNumbers(battler, label) {
   validateStatTable(battler.boosts, -6, 6, label + ' boosts');
 }
 
+// Live H&S battle words. The vanilla path has its own complete-table rule in applyVanillaRawStats.
+function validateHnsBattlerNumbers(battler, label) {
+  validateStatTable(battler.rawStats, 1, MAX_U16, label + ' rawStats');
+  const stages = battler.statStages;
+  if (stages === undefined || stages === null) return;
+  // Shorter than HP..SpDef would be ignored downstream in favour of neutral stages.
+  if (!Array.isArray(stages) || stages.length < 6) throw new Error(label + ' statStages must list every stage');
+  for (let i = 0; i < stages.length; i++) requireInteger(stages[i], -6, 6, label + ' statStages[' + i + ']');
+}
+
 // Backstop for every operand without a rule of its own (live H&S words, HP pairs, weights...): no
 // stored game value exceeds 32 bits. Iterative, so request nesting cannot exhaust the JS stack.
 function rejectUnrepresentableNumbers(root) {
@@ -102,34 +111,6 @@ function rejectUnrepresentableNumbers(root) {
       for (const key of Object.keys(value)) pending.push(value[key]);
     }
   }
-}
-
-function isDamageInteger(value) {
-  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= MAX_INT32;
-}
-
-// Final invariant of every successful response. A repeated-strike response deliberately publishes
-// no flat rolls or range (its totals are not one distribution); its first-strike rolls are checked
-// instead, and it is the only shape allowed to omit them.
-function assertDamageContract(response) {
-  const repeated = response.repeatedStrike;
-  const rolls = repeated ? repeated.firstStrikeRolls : response.damage;
-  const { minDamage, maxDamage, range } = response;
-  const rangeOk = Array.isArray(range) && (repeated
-    ? range.length === 0 && Array.isArray(response.damage) && response.damage.length === 0
-    : range.length === 2 && range[0] === minDamage && range[1] === maxDamage);
-  if (!Array.isArray(rolls) || rolls.length === 0 || !rolls.every(isDamageInteger) ||
-      !isDamageInteger(minDamage) || !isDamageInteger(maxDamage) || minDamage > maxDamage || !rangeOk) {
-    throw new Error('Invalid non-finite damage calculation');
-  }
-  return response;
-}
-
-// @smogon/calc returns one roll array per hit for multi-hit moves. Hits roll independently, so their
-// totals are not a 16-roll vector: publish only the summed endpoints, exactly what range() reports.
-function publishedRolls(result) {
-  if (!Array.isArray(result.damage)) return [result.damage];
-  return result.damage.some(Array.isArray) ? result.range() : result.damage;
 }
 
 function validateSpeciesOverrides(raw, label) {
@@ -303,6 +284,10 @@ globalThis.DualDexCalc = {
 
       validateBattlerNumbers(input.attacker, 'attacker');
       validateBattlerNumbers(input.defender, 'defender');
+      if (isHns) {
+        validateHnsBattlerNumbers(input.attacker, 'attacker');
+        validateHnsBattlerNumbers(input.defender, 'defender');
+      }
 
       const attackerOptions = {
         level: input.attacker.level || 50
@@ -422,6 +407,7 @@ globalThis.DualDexCalc = {
       if (input.field?.defenderSide) fieldOptions.defenderSide = new Side(input.field.defenderSide);
 
 const { halfDown, halfUp, createHnsModifierAccumulator } = require('./hns-fixed-point');
+const { assertDamageContract } = require('./damage-contract');
 
 const HNS_UQ4_12_ONE = 4096;
 const HNS_STATUS1_ANY_MASK = 0x10ff; // pinned include/constants/battle.h: STATUS1_ANY
@@ -2715,7 +2701,9 @@ function hnsParadoxHighestStat(battler, wonderRoom) {
 
       const result = calculate(gen, attacker, defender, move, field);
 
-      const damageArray = publishedRolls(result);
+      // Multi-hit moves keep the library's per-hit shape: it assumes a hit count and repeats the first
+      // hit's power, so a summed total would misstate Gen III Fury Attack or Triple Kick.
+      const damageArray = Array.isArray(result.damage) ? result.damage : [result.damage];
       const minDmg = damageArray[0];
       const maxDmg = damageArray[damageArray.length - 1];
       const isImmune = maxDmg === 0;

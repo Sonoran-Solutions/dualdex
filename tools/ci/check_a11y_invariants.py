@@ -233,6 +233,17 @@ def without_listener_bodies(text):
     return out
 
 
+def is_blank(text, start):
+    """Whether the expression at start is null or a blank literal, inside any number of parentheses."""
+    while opening := re.match(r"\s*\(", text[start:]):
+        inner = start + opening.end()
+        end = closing(text, inner - 1)
+        if not re.match(r"\s*(?:$|[;,)}\n])", text[end:]):
+            return False  # `(null) ?: name` and `("").plus(name)` are not the literal alone.
+        text, start = text[inner:end - 1].strip(), 0
+    return bool(BLANK.match(text, start))
+
+
 def top_level_arguments(text):
     """Splits an argument list at its own commas."""
     parts, depth, last = [], 0, 0
@@ -286,21 +297,24 @@ def addressed(text, function, variable=None):
 
 
 def configured_later(scope, variable):
-    """Bodies of `variable.apply { }`, `variable.also { }`... and `with(variable) { }` in its scope."""
+    """(offset, function, body) of `variable.apply { }`, `variable.also { }`... and `with(variable) { }` in its scope."""
     names = re.escape(variable)
     for match in re.finditer(rf"(?<![\w.]){names}\s*\??\.\s*(apply|run|also|let)\s*\{{|\bwith\s*\(\s*{names}\s*\)\s*\{{", scope):
         body = scope[match.end():closing(scope, match.end() - 1) - 1]
-        yield ("also" if match.group(1) in ("also", "let") else "apply"), body
+        yield match.start(), "also" if match.group(1) in ("also", "let") else "apply", body
 
 
 class ViewState:
-    """What the text configuring one view says about it."""
+    """What the text configuring one view says about it.
 
-    def __init__(self, parts):
+    `deferred` parts sit inside a listener body: they can add a handler or hide the view, never describe it.
+    """
+
+    def __init__(self, parts, deferred=()):
         parts = list(parts)
-        everything = "\n".join(addressed(*part) for part in parts)
+        everything = "\n".join(addressed(*part) for part in [*parts, *deferred])
         now = "\n".join(addressed(without_listener_bodies(part[0]), *part[1:]) for part in parts)
-        descriptions = [bool(BLANK.match(now, match.end())) for match in DESCRIPTION.finditer(now)]
+        descriptions = [is_blank(now, match.end()) for match in DESCRIPTION.finditer(now)]
         self.clickable = bool(HANDLER.search(everything))
         self.hidden = bool(HIDDEN.search(everything))
         self.described = False in descriptions
@@ -379,13 +393,15 @@ def check_views(name, source, self_describing=frozenset(), views=ANDROID_VIEWS):
             problems.append(f"{name}:{line}: R4 clickable {label} is hidden from accessibility services")
 
     for start, kind, variable, lambdas in blocks(text, views):
-        parts = [(body, function) for function, body in lambdas]
+        parts, deferred = [(body, function) for function, body in lambdas], []
         if variable:
             low, high = (0, len(text)) if variable in is_field else enclosing_scope(text, start)
             scope = text[low:high]
             parts.append((scope, None, variable))
-            parts += [(body, function) for function, body in configured_later(scope, variable)]
-        report(start, kind, f"{kind} `{variable}`" if variable else kind, ViewState(parts))
+            now = without_listener_bodies(scope)
+            for offset, function, body in configured_later(scope, variable):
+                (deferred if now[offset].isspace() else parts).append((body, function))
+        report(start, kind, f"{kind} `{variable}`" if variable else kind, ViewState(parts, deferred))
     # A view class that makes itself clickable is held to the same rules wherever it is used.
     for start, kind, supertype, body in class_bodies(text, views):
         if supertype not in TEXT_VIEWS:

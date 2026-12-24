@@ -534,7 +534,14 @@ data class DamageCalculationResponse(
     /** Echo of operands read by the H&S calculation path, used to verify caveat neutralization. */
     val engineEcho: CalcEngineOperandEcho? = null,
     val error: String? = null
-)
+) {
+    /**
+     * True when the engine described each hit of a multi-hit move separately. [minDamage] and [maxDamage]
+     * are then not the move's damage, and [range] sums a hit count the engine assumed: show neither.
+     */
+    val isPerHitOnly: Boolean
+        get() = range.isNotEmpty() && (range.first() != minDamage || range.last() != maxDamage)
+}
 
 data class RepeatedStrikeTotal(
     val nominalCount: Int,

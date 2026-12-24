@@ -1047,7 +1047,7 @@ object BattlePresentationBuilder {
                 dataPack = pack
             )
             val response = calculator.calculate(request)
-            if (response.success && response.maxDamage > 0) {
+            if (response.success && response.maxDamage > 0 && !response.isPerHitOnly) {
                 // Live battle context omits abilities, weather and side effects.  A useful range
                 // is still an estimate, never an asserted final battle result.
                 damageConfidence = DamageConfidence.ESTIMATE

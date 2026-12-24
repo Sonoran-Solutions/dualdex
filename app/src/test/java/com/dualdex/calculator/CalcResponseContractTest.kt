@@ -48,6 +48,39 @@ class CalcResponseContractTest {
     }
 
     @Test
+    fun contradictoryRollsAndBoundsFailCleanly() {
+        val contradictory = listOf(
+            success("[999]", "1", "2", "[1,2]"), success("[1,2]", "1", "3", "[1,3]"), success("[1,5,2]", "1", "2", "[1,2]"),
+            success("[50,50]", "50", "50", "[100,101]"), success("[50,50]", "100", "100", "[100,100]"),
+            success("[1,2]", "1", "2", "[3,3]"), success(List(16) { 1 }.toString(), "1", "1", "[16,16]"),
+            success("[[1,2],[3,4]]", "[1,2]", "[3,4]", "[4,7]"), success("[[1,2],[3,4]]", "4", "6", "[4,6]"),
+            success("[[1,2],[3,4]]", "[1,2]", "[1,2]", "[4,6]"), success("[[1,2],[null]]", "[1,2]", "[null]", "[1,2]"),
+            success("[[1,2],[]]", "[1,2]", "[]", "[1,2]"), success("[[1,2],3]", "[1,2]", "3", "[4,5]"),
+            success("[[-1,2],[3,4]]", "[-1,2]", "[3,4]", "[2,6]")
+        )
+        for (json in contradictory) {
+            val parsed = parse(json)
+            assertFalse(json, parsed.success)
+            assertNotNull(json, parsed.error)
+        }
+    }
+
+    @Test
+    fun perHitResponsesParseWithoutPublishingATotal() {
+        val hit = "[10,10,10,10,10,10,10,11,11,11,11,11,11,11,11,12]"
+        val furyAttack = parse(success("[$hit,$hit,$hit]", hit, hit, "[30,36]"))
+        assertTrue(furyAttack.toString(), furyAttack.success && furyAttack.isPerHitOnly)
+        assertEquals(0 to 0, furyAttack.minDamage to furyAttack.maxDamage)
+
+        val parentalBondSeismicToss = parse(success("[50,50]", "50", "50", "[100,100]"))
+        assertTrue(parentalBondSeismicToss.success && parentalBondSeismicToss.isPerHitOnly)
+        assertEquals(50 to 50, parentalBondSeismicToss.minDamage to parentalBondSeismicToss.maxDamage)
+
+        assertFalse(parse(success()).isPerHitOnly)
+        assertFalse(parse(success("[0]", "0", "0", "[0,0]")).isPerHitOnly)
+    }
+
+    @Test
     fun engineErrorsKeepTheirMessage() {
         val parsed = parse("""{"success":false,"error":"Invalid attacker level"}""")
         assertFalse(parsed.success)

@@ -537,6 +537,25 @@ class BattleConsoleTest {
         assertEquals("Extremely Effective (4x)", fourTimes?.displayName)
     }
 
+    @Test
+    fun perHitMultiHitResponsesPublishNoDamageRange() {
+        fun forecast(min: Int, max: Int, range: List<Int>) = BattlePresentationBuilder.build(
+            moveInfo = MoveDatabase.get(31), // Fury Attack
+            currentPp = 20,
+            attacker = createTestPokemon(species = 22),
+            defender = createTestPokemon(species = 9),
+            profile = RomHackProfile.DEFAULT_FIRERED,
+            calculator = { DamageCalculationResponse(success = true, minDamage = min, maxDamage = max, range = range) }
+        )
+        assertEquals(DamageConfidence.ESTIMATE, forecast(10, 12, listOf(10, 12)).damageConfidence)
+        // Neither the engine's three-hit total nor one hit's damage stands in for the move's.
+        for (perHit in listOf(forecast(0, 0, listOf(30, 36)), forecast(50, 50, listOf(100, 100)))) {
+            assertEquals(DamageConfidence.UNAVAILABLE, perHit.damageConfidence)
+            assertEquals(0 to 0, perHit.minDamage to perHit.maxDamage)
+            assertTrue(perHit.damageRange.isEmpty())
+        }
+    }
+
     // 5. Damage confidence
     @Test
     fun testDamageConfidence() {

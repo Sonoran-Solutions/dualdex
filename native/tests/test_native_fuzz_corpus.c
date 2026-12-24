@@ -806,6 +806,57 @@ static bool is_damage_number(const jl_value* value) {
     return isfinite(number) && number == floor(number) && number >= 0.0 && number <= 2147483647.0;
 }
 
+/* Smallest, largest and summed value of a non-empty array of damage numbers; false for anything else. */
+static bool roll_bounds(const jl_value* rolls, double* min, double* max, double* sum) {
+    if (jl_len(rolls) <= 0) return false;
+    *min = *max = jl_num(jl_at(rolls, 0));
+    *sum = 0.0;
+    for (int i = 0; i < jl_len(rolls); i++) {
+        const jl_value* roll = jl_at(rolls, i);
+        if (!is_damage_number(roll)) return false;
+        *min = fmin(*min, jl_num(roll));
+        *max = fmax(*max, jl_num(roll));
+        *sum += jl_num(roll);
+    }
+    return true;
+}
+
+static bool same_rolls(const jl_value* left, const jl_value* right) {
+    if (jl_len(left) <= 0 || jl_len(left) != jl_len(right)) return false;
+    for (int i = 0; i < jl_len(left); i++) {
+        if (!is_damage_number(jl_at(left, i)) || !is_damage_number(jl_at(right, i))) return false;
+        if (jl_num(jl_at(left, i)) != jl_num(jl_at(right, i))) return false;
+    }
+    return true;
+}
+
+/* The generic response shapes of tools/calc-bundler/damage-contract.js; change both together. */
+static bool damage_shape_ok(const jl_value* doc) {
+    const jl_value* damage = jl_get(doc, "damage");
+    const jl_value* min = jl_get(doc, "minDamage");
+    const jl_value* max = jl_get(doc, "maxDamage");
+    const jl_value* range = jl_get(doc, "range");
+    double low, high, sum;
+    if (jl_len(damage) <= 0 || jl_len(range) != 2 || !roll_bounds(range, &low, &high, &sum)) return false;
+    const double range_min = jl_num(jl_at(range, 0)), range_max = jl_num(jl_at(range, 1));
+    if (jl_is_arr(jl_at(damage, 0))) {
+        /* One roll list per hit: the bounds are the first and last hit's rolls, only the range is a total. */
+        double total_min = 0.0, total_max = 0.0;
+        for (int i = 0; i < jl_len(damage); i++) {
+            if (!roll_bounds(jl_at(damage, i), &low, &high, &sum)) return false;
+            total_min += low;
+            total_max += high;
+        }
+        return same_rolls(min, jl_at(damage, 0)) && same_rolls(max, jl_at(damage, jl_len(damage) - 1)) &&
+               range_min == total_min && range_max == total_max;
+    }
+    if (!roll_bounds(damage, &low, &high, &sum)) return false;
+    if (!is_damage_number(min) || !is_damage_number(max) || jl_num(min) != low || jl_num(max) != high) return false;
+    if (range_min == low && range_max == high) return true;
+    /* Fixed damage repeated once per hit (Parental Bond Seismic Toss): the range is its total. */
+    return jl_len(damage) > 1 && jl_len(damage) < 16 && low == high && range_min == sum && range_max == sum;
+}
+
 /*
  * NULL (script exception) or one well-formed response: a bare failure, or finite integral damage with
  * consistent bounds. Returns whether the response reports success, and frees it.
@@ -826,15 +877,7 @@ static bool check_response(char* response) {
         if (!succeeded) {
             CHECK(damage == NULL);
         } else {
-            const jl_value* min = jl_get(doc, "minDamage");
-            const jl_value* max = jl_get(doc, "maxDamage");
-            const jl_value* range = jl_get(doc, "range");
-            CHECK(jl_len(damage) > 0);
-            for (int i = 0; i < jl_len(damage); i++) CHECK(is_damage_number(jl_at(damage, i)));
-            CHECK(is_damage_number(min) && is_damage_number(max) && jl_num(min) <= jl_num(max));
-            CHECK(jl_len(range) == 2);
-            CHECK(is_damage_number(jl_at(range, 0)) && jl_num(jl_at(range, 0)) == jl_num(min));
-            CHECK(is_damage_number(jl_at(range, 1)) && jl_num(jl_at(range, 1)) == jl_num(max));
+            CHECK(damage_shape_ok(doc));
         }
         jl_free(doc);
     }
@@ -865,6 +908,25 @@ static void check_response_selftest(void) {
         {"{\"success\":true,\"damage\":[2,1],\"minDamage\":2,\"maxDamage\":1,\"range\":[2,1]}", false},
         {"{\"success\":true,\"damage\":[1e308],\"minDamage\":1,\"maxDamage\":1,\"range\":[1,1]}", false},
         {"{\"success\":false,\"damage\":[1]}", false},
+        /* Rolls that contradict the published bounds. */
+        {"{\"success\":true,\"damage\":[999],\"minDamage\":1,\"maxDamage\":2,\"range\":[1,2]}", false},
+        {"{\"success\":true,\"damage\":[1,2],\"minDamage\":1,\"maxDamage\":3,\"range\":[1,3]}", false},
+        {"{\"success\":true,\"damage\":[1,5,2],\"minDamage\":1,\"maxDamage\":2,\"range\":[1,2]}", false},
+        /* Fixed damage once per hit: only equal hits may publish their total. */
+        {"{\"success\":true,\"damage\":[50,50],\"minDamage\":50,\"maxDamage\":50,\"range\":[100,100]}", true},
+        {"{\"success\":true,\"damage\":[50,50],\"minDamage\":50,\"maxDamage\":50,\"range\":[100,101]}", false},
+        {"{\"success\":true,\"damage\":[50,50],\"minDamage\":100,\"maxDamage\":100,\"range\":[100,100]}", false},
+        {"{\"success\":true,\"damage\":[1,2],\"minDamage\":1,\"maxDamage\":2,\"range\":[3,3]}", false},
+        {"{\"success\":true,\"damage\":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],\"minDamage\":1,\"maxDamage\":1,\"range\":[16,16]}", false},
+        /* One roll list per hit. */
+        {"{\"success\":true,\"damage\":[[1,2],[3,4]],\"minDamage\":[1,2],\"maxDamage\":[3,4],\"range\":[4,6]}", true},
+        {"{\"success\":true,\"damage\":[[1,2],[3,4]],\"minDamage\":[1,2],\"maxDamage\":[3,4],\"range\":[4,7]}", false},
+        {"{\"success\":true,\"damage\":[[1,2],[3,4]],\"minDamage\":4,\"maxDamage\":6,\"range\":[4,6]}", false},
+        {"{\"success\":true,\"damage\":[[1,2],[3,4]],\"minDamage\":[1,2],\"maxDamage\":[1,2],\"range\":[4,6]}", false},
+        {"{\"success\":true,\"damage\":[[1,2],[null]],\"minDamage\":[1,2],\"maxDamage\":[null],\"range\":[1,2]}", false},
+        {"{\"success\":true,\"damage\":[[1,2],[]],\"minDamage\":[1,2],\"maxDamage\":[],\"range\":[1,2]}", false},
+        {"{\"success\":true,\"damage\":[[1,2],3],\"minDamage\":[1,2],\"maxDamage\":3,\"range\":[4,5]}", false},
+        {"{\"success\":true,\"damage\":[[-1,2],[3,4]],\"minDamage\":[-1,2],\"maxDamage\":[3,4],\"range\":[2,6]}", false},
         {"{\"success\":\"true\"}", false},
         {"{}", false}, {"[]", false}, {"", false}, {"{\"success\":true,\"desc\":\"\\u0000\"}", false}
     };

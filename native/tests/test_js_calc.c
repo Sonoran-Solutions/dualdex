@@ -3431,6 +3431,85 @@ static int hns_request_rolls(const char* req, double out[ROLL_COUNT]) {
 
 /* Group A depends on this exact H&S result shape. A new output field forces the
  * irrelevance proofs to be revisited, especially a KO or crit probability. */
+/* Rolls of one hit as the shipped engine reports them, against the expected 16. */
+static void check_hit_rolls(const char* field, const double expected[ROLL_COUNT], const jl_value* hit) {
+    check_int(field, ROLL_COUNT, jl_len(hit));
+    for (int i = 0; i < ROLL_COUNT && i < jl_len(hit); i++) check_number(field, (long)expected[i], jl_at(hit, i));
+}
+
+/* Multi-hit moves keep @smogon/calc's per-hit shape. Its Gen III hit count and Triple Kick power are not
+ * the cartridge's, so minDamage/maxDamage must never become a summed total that callers would show. */
+static void check_multi_hit_response_shapes(void) {
+    static const struct { const char* name; const char* request; double hit[ROLL_COUNT]; int low, high; } moves[] = {
+        {"gen3_fury_attack_per_hit",
+         "{\"gen\":3,\"attacker\":{\"species\":\"Fearow\",\"level\":50},\"defender\":{\"species\":\"Swampert\",\"level\":50},"
+         "\"move\":{\"name\":\"Fury Attack\"}}",
+         {10, 10, 10, 10, 10, 10, 10, 11, 11, 11, 11, 11, 11, 11, 11, 12}, 30, 36},
+        {"gen3_triple_kick_per_hit",
+         "{\"gen\":3,\"attacker\":{\"species\":\"Hitmontop\",\"level\":50},\"defender\":{\"species\":\"Swampert\",\"level\":50},"
+         "\"move\":{\"name\":\"Triple Kick\"}}",
+         {7, 7, 7, 7, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 9}, 21, 27}
+    };
+    for (size_t m = 0; m < sizeof(moves) / sizeof(moves[0]); m++) {
+        g_fixture = moves[m].name;
+        char* raw = js_calc_calculate(moves[m].request);
+        jl_value* doc = raw ? jl_parse(raw) : NULL;
+        check_condition("multi-hit response succeeds", jl_bool(jl_get(doc, "success")) == 1);
+        const jl_value* damage = jl_get(doc, "damage");
+        check_int("hit count", 3, jl_len(damage));
+        for (int i = 0; i < 3; i++) check_hit_rolls("damage[hit]", moves[m].hit, jl_at(damage, i));
+        check_hit_rolls("minDamage", moves[m].hit, jl_get(doc, "minDamage"));
+        check_hit_rolls("maxDamage", moves[m].hit, jl_get(doc, "maxDamage"));
+        check_number("range[0]", moves[m].low, jl_at(jl_get(doc, "range"), 0));
+        check_number("range[1]", moves[m].high, jl_at(jl_get(doc, "range"), 1));
+        jl_free(doc);
+        free(raw);
+    }
+
+    g_fixture = "gen6_parental_bond_seismic_toss";
+    char* raw = js_calc_calculate(
+        "{\"gen\":6,\"attacker\":{\"species\":\"Kangaskhan-Mega\",\"level\":50,\"ability\":\"Parental Bond\"},"
+        "\"defender\":{\"species\":\"Swampert\",\"level\":50},\"move\":{\"name\":\"Seismic Toss\"}}");
+    jl_value* doc = raw ? jl_parse(raw) : NULL;
+    check_condition("fixed-damage multi-hit succeeds", jl_bool(jl_get(doc, "success")) == 1);
+    check_int("hit count", 2, jl_len(jl_get(doc, "damage")));
+    check_int("range length", 2, jl_len(jl_get(doc, "range")));
+    for (int i = 0; i < 2; i++) {
+        check_number("damage[hit]", 50, jl_at(jl_get(doc, "damage"), i));
+        check_number("range", 100, jl_at(jl_get(doc, "range"), i));
+    }
+    check_number("minDamage", 50, jl_get(doc, "minDamage"));
+    check_number("maxDamage", 50, jl_get(doc, "maxDamage"));
+    jl_free(doc);
+    free(raw);
+}
+
+/* H&S raw stats and stat stages are bounded before arithmetic, like the vanilla operands. */
+static void check_hns_operand_bounds(void) {
+    static const struct { const char* attack; const char* stage; int success; } cases[] = {
+        {"100", "0", 1}, {"65535", "6", 1}, {"1", "-6", 1},
+        {"65536", "0", 0}, {"1000000", "0", 0}, {"-1", "0", 0}, {"0", "0", 0}, {"1.5", "0", 0}, {"null", "0", 0},
+        {"100", "255", 0}, {"100", "7", 0}, {"100", "-7", 0}, {"100", "0.5", 0}, {"100", "null", 0}
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        g_fixture = "hns_operand_bounds";
+        char request[768];
+        snprintf(request, sizeof(request),
+                 "{\"gen\":3,\"typeSystem\":\"hns_2_0_5\",\"attacker\":{\"species\":\"Swampert\",\"level\":50,\"ability\":\"(other)\","
+                 "\"rawStats\":{\"attack\":%s,\"defense\":100,\"speed\":100,\"spAttack\":100,\"spDefense\":100},"
+                 "\"statStages\":[0,%s,0,0,0,0,0,0]},"
+                 "\"defender\":{\"species\":\"Snorlax\",\"level\":50,\"ability\":\"(other)\"},\"move\":{\"name\":\"Earthquake\"}}",
+                 cases[i].attack, cases[i].stage);
+        char* raw = js_calc_calculate(request);
+        jl_value* doc = raw ? jl_parse(raw) : NULL;
+        check_condition("H&S operand response is well formed", jl_is_bool(jl_get(doc, "success")));
+        check_int(cases[i].attack, cases[i].success, jl_bool(jl_get(doc, "success")));
+        if (!cases[i].success) check_condition("refusal publishes no damage", jl_get(doc, "damage") == NULL);
+        jl_free(doc);
+        free(raw);
+    }
+}
+
 static void check_hns_single_hit_output_contract(void) {
     static const char* keys[] = {
         "success", "damage", "minDamage", "maxDamage", "range", "desc", "moveName",
@@ -4671,6 +4750,10 @@ int main(void) {
 
     printf("-- Group A: H&S single-hit output shape and fixed crit operand --\n");
     check_hns_single_hit_output_contract();
+
+    printf("-- multi-hit response shapes and H&S operand bounds --\n");
+    check_multi_hit_response_shapes();
+    check_hns_operand_bounds();
 
     printf("-- Gap C4b: arithmetic coverage (stat stages, crit ignores, badges, weather, screens, rawStats, target count) --\n");
     check_gap_c4b_arithmetic_coverage();

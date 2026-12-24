@@ -181,6 +181,29 @@ class Bypasses(RuleAssertions):
                 self.assertRule("R1", f"fun f() {{ val icon = ImageView(context)\n{listener} }}")
                 self.assertClean(f'fun f() {{ val icon = ImageView(context)\n{listener}\nicon.contentDescription = "Now" }}')
 
+    def test_scope_function_inside_a_listener_is_rejected(self):
+        for scope in ('icon.apply { contentDescription = "Later" }', 'with(icon) { contentDescription = "Later" }',
+                      'icon.also { it.contentDescription = "Later" }', 'icon.run { makeControl(this, "Later") }'):
+            for listener in (f"icon.setOnClickListener {{ {scope} }}", f"icon.setOnLongClickListener {{ {scope}; true }}",
+                             f"icon.{self.CLICK}\nother.setOnClickListener {{ {scope} }}",
+                             f"icon.apply {{ setOnClickListener {{ {scope} }} }}"):
+                with self.subTest(listener):
+                    self.assertRule("R1", f"fun f() {{ val icon = ImageView(context)\n{listener} }}")
+                    self.assertClean(f"fun f() {{ val icon = ImageView(context)\n{listener}\n{scope.replace('Later', 'Now')} }}")
+        # What a listener's scope function does later can still make the view clickable or hide it.
+        self.assertRule("R1", f"fun f() {{ val icon = ImageView(context)\nother.setOnClickListener {{ icon.apply {{ {self.CLICK} }} }} }}")
+        self.assertRule("R4", f"""fun f() {{ val label = TextView(context)
+            label.setOnClickListener {{ label.apply {{ importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }} }} }}""")
+
+    def test_parenthesized_blank_description_is_rejected(self):
+        for value in ("(null)", "((null))", '("")', '((""))', '( ( " " ) )', '("""  """)'):
+            for body in (f"contentDescription = {value}", f"makeControl(this, {value})", f"makeControl(this, description = {value})"):
+                with self.subTest(body):
+                    self.assertRule("R1", f"val v = ImageView(context).apply {{ {body}; {self.CLICK} }}")
+        for value in ('("Go")', "(name)", '(null) ?: "Go"', '("").plus(name)', '(("") + name)', '(if (x) null else "Go")'):
+            with self.subTest(value):
+                self.assertClean(f"val v = ImageView(context).apply {{ contentDescription = {value}; {self.CLICK} }}")
+
     def test_any_constructor_argument_is_recognized(self):
         for argument in ("ctx", "activity", "this", "this@Screen", "parent.context", "requireContext()", "holder.host, null"):
             with self.subTest(argument):

@@ -2,6 +2,7 @@ package com.dualdex.nuzlocke
 
 import com.dualdex.battle.ActiveEnemyResolution
 import com.dualdex.battle.ActiveEnemyState
+import com.dualdex.battle.BattlePresence
 import com.dualdex.companion.CompanionViewModel
 import com.dualdex.emulator.LibretroCoreBridge
 import com.dualdex.emulator.LibretroCoreCoordinator
@@ -104,6 +105,7 @@ class NuzlockeTrackerTest {
                 activeEnemyIndex = 0,
                 battleKind = NuzlockeBattleKind.WILD_SINGLE,
                 inBattle = true,
+                presence = BattlePresence.OBSERVED,
                 location = route101,
                 areaName = "Route 101",
                 speciesNameResolver = ::resolver
@@ -128,6 +130,7 @@ class NuzlockeTrackerTest {
                 activeEnemyIndex = -1,
                 battleKind = NuzlockeBattleKind.NONE,
                 inBattle = false,
+                presence = BattlePresence.NOT_OBSERVED,
                 location = route101,
                 areaName = "Route 101",
                 speciesNameResolver = ::resolver
@@ -144,6 +147,7 @@ class NuzlockeTrackerTest {
                 activeEnemyIndex = 0,
                 battleKind = NuzlockeBattleKind.WILD_SINGLE,
                 inBattle = true,
+                presence = BattlePresence.OBSERVED,
                 location = route101,
                 areaName = "Route 101",
                 speciesNameResolver = ::resolver
@@ -166,6 +170,7 @@ class NuzlockeTrackerTest {
                 activeEnemyIndex = 0,
                 battleKind = NuzlockeBattleKind.WILD_SINGLE,
                 inBattle = true,
+                presence = BattlePresence.OBSERVED,
                 location = route101,
                 areaName = "Route 101",
                 speciesNameResolver = ::resolver
@@ -181,6 +186,7 @@ class NuzlockeTrackerTest {
                 activeEnemyIndex = -1,
                 battleKind = NuzlockeBattleKind.NONE,
                 inBattle = false,
+                presence = BattlePresence.NOT_OBSERVED,
                 location = route101,
                 areaName = "Route 101",
                 speciesNameResolver = ::resolver
@@ -196,6 +202,7 @@ class NuzlockeTrackerTest {
                 activeEnemyIndex = -1,
                 battleKind = NuzlockeBattleKind.NONE,
                 inBattle = false,
+                presence = BattlePresence.NOT_OBSERVED,
                 location = route101,
                 areaName = "Route 101",
                 speciesNameResolver = ::resolver
@@ -220,6 +227,7 @@ class NuzlockeTrackerTest {
                 activeEnemyIndex = 0,
                 battleKind = NuzlockeBattleKind.WILD_SINGLE,
                 inBattle = true,
+                presence = BattlePresence.OBSERVED,
                 location = route102,
                 areaName = "Route 102",
                 speciesNameResolver = ::resolver
@@ -235,6 +243,7 @@ class NuzlockeTrackerTest {
                 activeEnemyIndex = -1,
                 battleKind = NuzlockeBattleKind.NONE,
                 inBattle = false,
+                presence = BattlePresence.NOT_OBSERVED,
                 location = route102,
                 areaName = "Route 102",
                 speciesNameResolver = ::resolver
@@ -251,6 +260,7 @@ class NuzlockeTrackerTest {
                 activeEnemyIndex = 0,
                 battleKind = NuzlockeBattleKind.WILD_SINGLE,
                 inBattle = true,
+                presence = BattlePresence.OBSERVED,
                 location = route102,
                 areaName = "Route 102",
                 speciesNameResolver = ::resolver
@@ -270,6 +280,7 @@ class NuzlockeTrackerTest {
                 activeEnemyIndex = -1,
                 battleKind = NuzlockeBattleKind.NONE,
                 inBattle = false,
+                presence = BattlePresence.NOT_OBSERVED,
                 location = route102,
                 areaName = "Route 102",
                 speciesNameResolver = ::resolver
@@ -295,6 +306,7 @@ class NuzlockeTrackerTest {
                 activeEnemyIndex = -1,
                 battleKind = NuzlockeBattleKind.NONE,
                 inBattle = false,
+                presence = BattlePresence.NOT_OBSERVED,
                 location = route101,
                 areaName = "Route 101",
                 speciesNameResolver = ::resolver
@@ -310,6 +322,7 @@ class NuzlockeTrackerTest {
                 activeEnemyIndex = 0,
                 battleKind = NuzlockeBattleKind.TRAINER_SINGLE,
                 inBattle = true,
+                presence = BattlePresence.OBSERVED,
                 location = route101,
                 areaName = "Route 101",
                 speciesNameResolver = ::resolver
@@ -331,6 +344,7 @@ class NuzlockeTrackerTest {
                 activeEnemyIndex = -1,
                 battleKind = NuzlockeBattleKind.NONE,
                 inBattle = false,
+                presence = BattlePresence.NOT_OBSERVED,
                 location = route101,
                 areaName = "Route 101",
                 speciesNameResolver = ::resolver
@@ -357,6 +371,7 @@ class NuzlockeTrackerTest {
                 activeEnemyIndex = 0,
                 battleKind = NuzlockeBattleKind.WILD_SINGLE,
                 inBattle = true,
+                presence = BattlePresence.OBSERVED,
                 location = invalidLocation,
                 areaName = "Route 101",
                 speciesNameResolver = ::resolver
@@ -373,6 +388,7 @@ class NuzlockeTrackerTest {
                 activeEnemyIndex = 0,
                 battleKind = NuzlockeBattleKind.WILD_SINGLE,
                 inBattle = true,
+                presence = BattlePresence.OBSERVED,
                 location = null,
                 areaName = null,
                 speciesNameResolver = ::resolver
@@ -388,6 +404,7 @@ class NuzlockeTrackerTest {
                 activeEnemyIndex = 0,
                 battleKind = NuzlockeBattleKind.TRAINER_SINGLE,
                 inBattle = true,
+                presence = BattlePresence.OBSERVED,
                 location = route101,
                 areaName = "Route 101",
                 speciesNameResolver = ::resolver
@@ -400,6 +417,7 @@ class NuzlockeTrackerTest {
                 activeEnemyIndex = 0,
                 battleKind = NuzlockeBattleKind.DOUBLES,
                 inBattle = true,
+                presence = BattlePresence.OBSERVED,
                 location = route101,
                 areaName = "Route 101",
                 speciesNameResolver = ::resolver
@@ -416,6 +434,7 @@ class NuzlockeTrackerTest {
                 activeEnemyIndex = 0,
                 battleKind = NuzlockeBattleKind.WILD_SINGLE,
                 inBattle = true,
+                presence = BattlePresence.OBSERVED,
                 location = route101,
                 areaName = "Route 101",
                 speciesNameResolver = ::resolver
@@ -435,6 +454,7 @@ class NuzlockeTrackerTest {
             activeEnemyIndex = 0,
             battleKind = NuzlockeBattleKind.WILD_SINGLE,
             inBattle = true,
+            presence = BattlePresence.OBSERVED,
             location = route101,
             areaName = "Route 101",
             speciesNameResolver = ::resolver
@@ -501,6 +521,7 @@ class NuzlockeTrackerTest {
                 activeEnemyIndex = 0,
                 battleKind = NuzlockeBattleKind.TRAINER_SINGLE,
                 inBattle = true,
+                presence = BattlePresence.OBSERVED,
                 location = route101,
                 areaName = "Route 101",
                 speciesNameResolver = ::resolver
@@ -516,6 +537,7 @@ class NuzlockeTrackerTest {
                 activeEnemyIndex = 0,
                 battleKind = NuzlockeBattleKind.UNKNOWN,
                 inBattle = true,
+                presence = BattlePresence.OBSERVED,
                 location = route101,
                 areaName = "Route 101",
                 speciesNameResolver = ::resolver
@@ -531,6 +553,7 @@ class NuzlockeTrackerTest {
                 activeEnemyIndex = 0,
                 battleKind = NuzlockeBattleKind.WILD_SINGLE,
                 inBattle = true,
+                presence = BattlePresence.OBSERVED,
                 location = route101,
                 areaName = "Route 101",
                 speciesNameResolver = ::resolver
@@ -637,6 +660,7 @@ class NuzlockeTrackerTest {
                 activeEnemyIndex = 0,
                 battleKind = NuzlockeBattleKind.WILD_SINGLE,
                 inBattle = true,
+                presence = BattlePresence.OBSERVED,
                 location = route101,
                 areaName = "Route 101",
                 speciesNameResolver = ::resolver
@@ -652,6 +676,7 @@ class NuzlockeTrackerTest {
                 activeEnemyIndex = -1,
                 battleKind = NuzlockeBattleKind.NONE,
                 inBattle = false,
+                presence = BattlePresence.NOT_OBSERVED,
                 location = route101,
                 areaName = "Route 101",
                 speciesNameResolver = ::resolver
@@ -667,6 +692,7 @@ class NuzlockeTrackerTest {
                 activeEnemyIndex = 0,
                 battleKind = NuzlockeBattleKind.WILD_SINGLE,
                 inBattle = true,
+                presence = BattlePresence.OBSERVED,
                 location = route101,
                 areaName = "Route 101",
                 speciesNameResolver = ::resolver
@@ -694,6 +720,7 @@ class NuzlockeTrackerTest {
                 activeEnemyIndex = -1,
                 battleKind = NuzlockeBattleKind.NONE,
                 inBattle = false,
+                presence = BattlePresence.NOT_OBSERVED,
                 location = route101,
                 areaName = "Route 101",
                 speciesNameResolver = ::resolver
@@ -709,6 +736,7 @@ class NuzlockeTrackerTest {
                 activeEnemyIndex = -1,
                 battleKind = NuzlockeBattleKind.NONE,
                 inBattle = false,
+                presence = BattlePresence.NOT_OBSERVED,
                 location = route101,
                 areaName = "Route 101",
                 speciesNameResolver = ::resolver
@@ -721,6 +749,7 @@ class NuzlockeTrackerTest {
                 activeEnemyIndex = -1,
                 battleKind = NuzlockeBattleKind.NONE,
                 inBattle = false,
+                presence = BattlePresence.NOT_OBSERVED,
                 location = route101,
                 areaName = "Route 101",
                 speciesNameResolver = ::resolver
@@ -737,6 +766,7 @@ class NuzlockeTrackerTest {
                 activeEnemyIndex = -1,
                 battleKind = NuzlockeBattleKind.NONE,
                 inBattle = false,
+                presence = BattlePresence.NOT_OBSERVED,
                 location = route101,
                 areaName = "Route 101",
                 speciesNameResolver = ::resolver
@@ -752,6 +782,7 @@ class NuzlockeTrackerTest {
                 activeEnemyIndex = -1,
                 battleKind = NuzlockeBattleKind.NONE,
                 inBattle = false,
+                presence = BattlePresence.NOT_OBSERVED,
                 location = route101,
                 areaName = "Route 101",
                 speciesNameResolver = ::resolver
@@ -764,6 +795,7 @@ class NuzlockeTrackerTest {
                 activeEnemyIndex = -1,
                 battleKind = NuzlockeBattleKind.NONE,
                 inBattle = false,
+                presence = BattlePresence.NOT_OBSERVED,
                 location = route101,
                 areaName = "Route 101",
                 speciesNameResolver = ::resolver
@@ -781,6 +813,7 @@ class NuzlockeTrackerTest {
                     activeEnemyIndex = -1,
                     battleKind = NuzlockeBattleKind.NONE,
                     inBattle = false,
+                    presence = BattlePresence.NOT_OBSERVED,
                     location = route101,
                     areaName = "Route 101",
                     speciesNameResolver = ::resolver
@@ -797,6 +830,7 @@ class NuzlockeTrackerTest {
                 activeEnemyIndex = -1,
                 battleKind = NuzlockeBattleKind.NONE,
                 inBattle = false,
+                presence = BattlePresence.NOT_OBSERVED,
                 location = route101,
                 areaName = "Route 101",
                 speciesNameResolver = ::resolver
@@ -812,6 +846,7 @@ class NuzlockeTrackerTest {
                 activeEnemyIndex = -1,
                 battleKind = NuzlockeBattleKind.NONE,
                 inBattle = false,
+                presence = BattlePresence.NOT_OBSERVED,
                 location = route101,
                 areaName = "Route 101",
                 speciesNameResolver = ::resolver
@@ -922,6 +957,7 @@ class NuzlockeTrackerTest {
                 activeEnemyIndex = 0,
                 battleKind = NuzlockeBattleKind.WILD_SINGLE,
                 inBattle = true,
+                presence = BattlePresence.OBSERVED,
                 location = route101,
                 areaName = "Route 101",
                 speciesNameResolver = ::resolver
@@ -937,6 +973,7 @@ class NuzlockeTrackerTest {
                 activeEnemyIndex = -1,
                 battleKind = NuzlockeBattleKind.NONE,
                 inBattle = false,
+                presence = BattlePresence.NOT_OBSERVED,
                 location = route101,
                 areaName = "Route 101",
                 speciesNameResolver = ::resolver
@@ -952,6 +989,7 @@ class NuzlockeTrackerTest {
                 activeEnemyIndex = -1,
                 battleKind = NuzlockeBattleKind.NONE,
                 inBattle = false,
+                presence = BattlePresence.NOT_OBSERVED,
                 location = route101,
                 areaName = "Route 101",
                 speciesNameResolver = ::resolver
@@ -1014,5 +1052,57 @@ class NuzlockeTrackerTest {
         partyResponse = arrayOf(starter, wildZigzagoon)
         vm.pollTick()
         assertEquals(EncounterOutcome.CAUGHT, vm.nuzlockeState.value!!.encounters["0:16"]?.outcome)
+    }
+
+    @Test
+    fun onlyAConfirmedExitResolvesAnEncounterAndTheNextBattleIsTrackedOnItsOwn() {
+        val starter = mon(species = 25, pid = 101L)
+        val wildZigzagoon = mon(species = 263, pid = 202L, level = 3)
+        val wildWurmple = mon(species = 265, pid = 303L, level = 2)
+        val withCatch = listOf(starter, wildZigzagoon)
+        lateinit var tracker: NuzlockeTracker
+
+        fun fight(foe: ParsedPokemon, location: PlayerLocation, party: List<ParsedPokemon>?) = tracker.onObservation(
+            party = party, enemyParty = listOf(foe), activeEnemyIndex = 0,
+            battleKind = NuzlockeBattleKind.WILD_SINGLE, inBattle = true, presence = BattlePresence.OBSERVED,
+            location = location, areaName = null, speciesNameResolver = ::resolver
+        )
+        fun outside(presence: BattlePresence, party: List<ParsedPokemon>?) = tracker.onObservation(
+            party = party, enemyParty = emptyList(), activeEnemyIndex = -1,
+            battleKind = if (presence == BattlePresence.NOT_OBSERVED) NuzlockeBattleKind.NONE else NuzlockeBattleKind.UNKNOWN,
+            inBattle = false, presence = presence,
+            location = route102, areaName = null, speciesNameResolver = ::resolver
+        )
+        fun outcome(areaKey: String) = tracker.state.encounters[areaKey]?.outcome
+        fun leaveUnread() {
+            tracker = NuzlockeTracker(NuzlockeRunState(shaA, enabled = true), clockMs = { 1L })
+            assertTrue(fight(wildZigzagoon, route101, listOf(starter)))
+            assertFalse(outside(BattlePresence.NOT_OBSERVED, party = null))
+        }
+
+        leaveUnread()
+        assertFalse("nothing confirmed yet", outside(BattlePresence.UNKNOWN, withCatch))
+        assertEquals(EncounterOutcome.MET, outcome("0:16"))
+        assertTrue(outside(BattlePresence.NOT_OBSERVED, withCatch))
+        assertEquals(EncounterOutcome.CAUGHT, outcome("0:16"))
+
+        val interruptions = listOf<() -> Boolean>(
+            { outside(BattlePresence.OBSERVED, withCatch) },
+            { outside(BattlePresence.OBSERVED, party = null) },
+            { fight(wildWurmple, route102, party = null) },
+            { tracker.interruptActiveEncounter() }
+        )
+        for ((index, interrupt) in interruptions.withIndex()) {
+            leaveUnread()
+            assertTrue("$index", interrupt())
+            assertFalse("$index: only once", tracker.interruptActiveEncounter())
+            assertEquals("$index", EncounterOutcome.PENDING, outcome("0:16"))
+
+            assertTrue("$index", fight(wildWurmple, route102, withCatch))
+            assertEquals("$index", EncounterOutcome.MET, outcome("0:17"))
+            assertTrue("$index", outside(BattlePresence.NOT_OBSERVED, withCatch))
+            assertEquals("$index", EncounterOutcome.MISSED, outcome("0:17"))
+            assertEquals("$index", EncounterOutcome.PENDING, outcome("0:16"))
+        }
     }
 }

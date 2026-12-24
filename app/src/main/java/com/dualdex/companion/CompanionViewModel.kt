@@ -1244,6 +1244,15 @@ class CompanionViewModel(
         )
     }
 
+    /**
+     * Orders [stopPolling] against the commits of a poll that is already running, since cancelling
+     * its coroutine cannot interrupt it. A poll publishes only under this lock and only while
+     * [pollGeneration] is still the one it was started with. Always the innermost lock: core lock,
+     * [observationSessionLock], then this one. It is not held during the party read that opens a
+     * poll, so stopping never waits for that read; the short remainder of a poll is waited for.
+     */
+    private val pollCommitLock = Any()
+    @Volatile private var pollGeneration = 0L
     private var pollingJob: Job? = null
     private var generationWatcherJob: Job? = null
     private val battlePresenceStabilizer = com.dualdex.battle.BattlePresenceStabilizer()
@@ -1688,36 +1697,51 @@ class CompanionViewModel(
     }
 
     fun startPolling(intervalMs: Long = 200L) {
-        if (pollingJob?.isActive == true) return
+        synchronized(pollCommitLock) {
+            if (pollingJob?.isActive == true) return
 
-        startGenerationWatcherOnlyForTest()
+            startGenerationWatcherOnlyForTest()
 
-        pollingJob = scope.launch(Dispatchers.IO) {
-            while (isActive) {
-                try {
-                    // Universal capability gate: without an exact-verified ROM the poller must not
-                    // invoke a single profile-dependent reader. Whatever was observed earlier is
-                    // invalidated immediately rather than left on screen as stale data.
-                    pollTick()
-                } catch (e: Throwable) {
-                    android.util.Log.e("DualDex_Companion", "Error in memory poller: ${e.message}", e)
+            val generation = pollGeneration
+            pollingJob = scope.launch(Dispatchers.IO) {
+                while (isActive) {
+                    try {
+                        // Universal capability gate: without an exact-verified ROM the poller must not
+                        // invoke a single profile-dependent reader. Whatever was observed earlier is
+                        // invalidated immediately rather than left on screen as stale data.
+                        pollTick(generation)
+                    } catch (e: Throwable) {
+                        android.util.Log.e("DualDex_Companion", "Error in memory poller: ${e.message}", e)
+                    }
+                    delay(intervalMs)
                 }
-                delay(intervalMs)
             }
         }
     }
 
+    /** Runs [block] unless polling was stopped since [generation]; false if it was. */
+    private inline fun commitPoll(generation: Long, block: () -> Unit): Boolean =
+        synchronized(pollCommitLock) {
+            if (generation != pollGeneration) return@synchronized false
+            block()
+            true
+        }
+
     /**
      * Executes one polling step synchronously without delay.
      * Useful for deterministic testing of the compatibility gate and stabilizers.
+     *
+     * @param generation the [pollGeneration] this poll belongs to; nothing is published once it is over.
      */
-    internal fun pollTick() {
+    internal fun pollTick(generation: Long = pollGeneration) {
         val (revision, identity, trust) = synchronized(observationSessionLock) {
             Triple(observationSessionRevision, _activeRomIdentity.value, _runtimeRomTrust.value)
         }
         if (!trust.mayReadLiveMemory || identity == null) {
             synchronized(observationSessionLock) {
-                if (revision == observationSessionRevision) clearLiveMemoryObservationsLocked()
+                commitPoll(generation) {
+                    if (revision == observationSessionRevision) clearLiveMemoryObservationsLocked()
+                }
             }
             return
         }
@@ -1727,39 +1751,40 @@ class CompanionViewModel(
             // generation. The timeout bounds lock acquisition only, not transaction duration.
             coreCoordinator.executeExclusive(50L) {
                 synchronized(observationSessionLock) {
-                    if (revision != observationSessionRevision ||
-                        trust != _runtimeRomTrust.value || identity != _activeRomIdentity.value
-                    ) return@executeExclusive
+                    val admitted = commitPoll(generation) {
+                        if (revision != observationSessionRevision ||
+                            trust != _runtimeRomTrust.value || identity != _activeRomIdentity.value
+                        ) return@executeExclusive
 
-                    val loaded = coreCoordinator.loadedRomSnapshotLocked()
-                    if (loaded.status != LoadedRomStatus.BOUND ||
-                        !loaded.sha256.equals(identity.sha256, ignoreCase = true) ||
-                        !loaded.sha256.equals(trust.activeRomSha256, ignoreCase = true)
-                    ) {
-                        invalidateMismatchedLoadedSessionLocked(loaded.coreGeneration)
-                        return@executeExclusive
+                        val loaded = coreCoordinator.loadedRomSnapshotLocked()
+                        if (loaded.status != LoadedRomStatus.BOUND ||
+                            !loaded.sha256.equals(identity.sha256, ignoreCase = true) ||
+                            !loaded.sha256.equals(trust.activeRomSha256, ignoreCase = true)
+                        ) {
+                            invalidateMismatchedLoadedSessionLocked(loaded.coreGeneration)
+                            return@executeExclusive
+                        }
+
+                        if (lastObservedCoreGeneration != loaded.coreGeneration) {
+                            observationSessionRevision++
+                            clearLiveMemoryObservationsLocked(keepPcBoxRequestFor = loaded.coreGeneration)
+                            lastObservedCoreGeneration = loaded.coreGeneration
+                        }
+                        // Always reconcile the active pack once the loaded ROM is verified as BOUND
+                        // with a matching hash so same-ROM resets, save-state loads, or watcher races
+                        // never strand a verified session on static fallback data.
+                        invalidateRetainedRuntimePackLocked(clearForUnloadOrMismatch = false)
+                        val token = SessionObservationToken(
+                            romSha256 = loaded.sha256!!,
+                            coreGeneration = loaded.coreGeneration,
+                            sessionRevision = observationSessionRevision,
+                            compatibility = trust
+                        )
+                        // The token remains valid through the complete reader/transformation/
+                        // publication batch because both core and session owners stay locked.
+                        check(token.coreGeneration == coreCoordinator.stateGeneration)
                     }
-
-                    if (lastObservedCoreGeneration != loaded.coreGeneration) {
-                        observationSessionRevision++
-                        clearLiveMemoryObservationsLocked(keepPcBoxRequestFor = loaded.coreGeneration)
-                        lastObservedCoreGeneration = loaded.coreGeneration
-                    }
-                    // Always reconcile the active pack once the loaded ROM is verified as BOUND
-                    // with a matching hash so same-ROM resets, save-state loads, or watcher races
-                    // never strand a verified session on static fallback data.
-                    invalidateRetainedRuntimePackLocked(clearForUnloadOrMismatch = false)
-                    val token = SessionObservationToken(
-                        romSha256 = loaded.sha256!!,
-                        coreGeneration = loaded.coreGeneration,
-                        sessionRevision = observationSessionRevision,
-                        compatibility = trust
-                    )
-                    // The token remains valid through the complete reader/transformation/
-                    // publication batch because both core and session owners stay locked.
-                    check(token.coreGeneration == coreCoordinator.stateGeneration)
-
-                    pollVerifiedRomMemory()
+                    if (admitted) pollVerifiedRomMemory(generation)
                 }
             }
         } catch (_: LibretroCoreCoordinator.LockTimeoutException) {
@@ -1818,17 +1843,22 @@ class CompanionViewModel(
      * Reads profile-dependent memory. Only reachable while [RuntimeRomTrust.mayReadLiveMemory] holds,
      * so every offset used here belongs to the verified layout of the running ROM.
      */
-    internal fun pollVerifiedRomMemory() {
+    private fun pollVerifiedRomMemory(generation: Long) {
         playerPartyIsCurrent = false
         val gameId = _activeGameId.value
+        val playerPartyRaw: Array<out ParsedPokemon?>? = coreCoordinator.readPartyFromCore(gameId)
+        // Polling may have been stopped during that read, and then nothing may be published any more.
+        commitPoll(generation) { publishVerifiedRomMemory(gameId, playerPartyRaw) }
+    }
 
+    /** The remainder of [pollVerifiedRomMemory]; the caller also holds [pollCommitLock]. */
+    private fun publishVerifiedRomMemory(gameId: Int, playerPartyRaw: Array<out ParsedPokemon?>?) {
         // R.O.W.E. v2.1.9.1 Experimental (gameId = 10): strictly player-party-only.
         // Never invoke enemy, battle, location, or H&S challenge readers; distinguish valid empty
         // party (emptyArray -> publish empty immediately) from failed/incoherent read (null or
         // null/invalid element -> clear immediately without retaining stale party state).
         if (gameId == ROWE_2_1_9_1_GAME_ID) {
-            val rowePartyRaw: Array<out ParsedPokemon?>? = coreCoordinator.readPartyFromCore(gameId)
-            val nextParty = sanitizeRoweParty(rowePartyRaw, activeGameDataPack)
+            val nextParty = sanitizeRoweParty(playerPartyRaw, activeGameDataPack)
             if (nextParty != _playerParty.value) {
                 _playerParty.value = nextParty
             }
@@ -1859,7 +1889,6 @@ class CompanionViewModel(
             return
         }
 
-        val playerPartyRaw = coreCoordinator.readPartyFromCore(gameId)
         val freshParty = playerPartyRaw
             ?.filterNotNull()
             ?.filter { !it.isEmpty && it.isValid }
@@ -2071,24 +2100,23 @@ class CompanionViewModel(
             val freshAreaName = _resolvedLocation.value?.name?.takeIf { freshLocation != null }
             val battleKind = observedBattleKind(gameId, inBattle, presence)
             val pack = activeGameDataPack
-            val changed = tracker.onObservation(
+            var changed = tracker.onObservation(
                 party = freshParty,
                 enemyParty = freshEnemyParty.orEmpty(),
                 activeEnemyIndex = _activeEnemyMemberIndex.value,
                 battleKind = battleKind,
                 inBattle = inBattle,
+                presence = presence,
                 location = freshLocation,
                 areaName = freshAreaName,
                 speciesNameResolver = { speciesId ->
                     pack.resolveSpeciesByRomSpeciesId(speciesId).name.ifBlank { "#$speciesId" }
                 }
             )
-            if (changed) {
-                publishAndEnqueueNuzlockeLocked(tracker.state)
-            }
             if (partyGone && !inBattle && presence == com.dualdex.battle.BattlePresence.NOT_OBSERVED) {
                 // No battle and, for several reads in a row, no party at all: the game is back at the
                 // title screen (soft reset, credits), where no save is loaded.
+                changed = tracker.interruptActiveEncounter() || changed
                 battleChronicle.interrupt(SnapshotInvalidationReason.TITLE_TRANSITION)
             } else {
                 battleChronicle.onTick(
@@ -2104,6 +2132,9 @@ class CompanionViewModel(
                         pack = pack
                     )
                 )
+            }
+            if (changed) {
+                publishAndEnqueueNuzlockeLocked(tracker.state)
             }
         } else {
             battleChronicle.interrupt(SnapshotInvalidationReason.PROVIDER_DISCONNECT)
@@ -2148,6 +2179,10 @@ class CompanionViewModel(
         fun doublesSlots(side: Int) = (0..1).map { flank ->
             doubles?.battlers?.firstOrNull { it.position == flank * 2 + side && doubles.alive(it.index) }?.partySlot
         }
+        // H&S has battle-type memory, so there the single-battler stage reader is only trusted on a
+        // poll that verified a single battle. Skipped changes are picked up by the next one that does.
+        val stagesTrusted = gameId != HNS_GAME_ID ||
+            battleKind == NuzlockeBattleKind.WILD_SINGLE || battleKind == NuzlockeBattleKind.TRAINER_SINGLE
         return LiveBattleObservation(
             inBattle = inBattle,
             presence = presence,
@@ -2155,8 +2190,8 @@ class CompanionViewModel(
             enemyParty = freshEnemyParty,
             playerSlots = if (doubles != null) doublesSlots(0) else listOf(_activePlayerBattlerIndex.value.takeIf { it >= 0 }),
             foeSlots = if (doubles != null) doublesSlots(1) else listOf(_activeEnemyMemberIndex.value.takeIf { it >= 0 }),
-            playerStages = _playerStatStages.value,
-            foeStages = _enemyStatStages.value,
+            playerStages = _playerStatStages.value.takeIf { stagesTrusted },
+            foeStages = _enemyStatStages.value.takeIf { stagesTrusted },
             battleKind = battleKind,
             areaName = freshAreaName,
             uiState = freshUiState,
@@ -2207,21 +2242,20 @@ class CompanionViewModel(
         if (gameId != HNS_GAME_ID || !HNS_205_SHA256.equals(romSha256, ignoreCase = true)) {
             return NuzlockeBattleKind.UNKNOWN
         }
-        val flagsBytes = coreCoordinator.readGbaMemory(HNS_BATTLE_TYPE_FLAGS_ADDR, 4)
-            ?.takeIf { it.size == 4 } ?: return NuzlockeBattleKind.UNKNOWN
-        val battlersBytes = coreCoordinator.readGbaMemory(HNS_BATTLERS_COUNT_ADDR, 1)
-            ?.takeIf { it.size == 1 } ?: return NuzlockeBattleKind.UNKNOWN
-        val battlersCount = battlersBytes[0].toInt() and 0xFF
-
-        val flags = (flagsBytes[0].toInt() and 0xFF) or
-            ((flagsBytes[1].toInt() and 0xFF) shl 8) or
-            ((flagsBytes[2].toInt() and 0xFF) shl 16) or
-            ((flagsBytes[3].toInt() and 0xFF) shl 24)
+        val flags = coreCoordinator.readGbaMemory(HNS_BATTLE_TYPE_FLAGS_ADDR, 4)?.takeIf { it.size == 4 }?.let {
+            (it[0].toInt() and 0xFF) or
+                ((it[1].toInt() and 0xFF) shl 8) or
+                ((it[2].toInt() and 0xFF) shl 16) or
+                ((it[3].toInt() and 0xFF) shl 24)
+        }
+        val battlersCount = coreCoordinator.readGbaMemory(HNS_BATTLERS_COUNT_ADDR, 1)
+            ?.takeIf { it.size == 1 }?.let { it[0].toInt() and 0xFF }
         return when {
-            battlersCount != 2 && battlersCount != 4 -> NuzlockeBattleKind.UNKNOWN
-            (flags and HNS_BATTLE_TYPE_MULTI_MASK) != 0 -> NuzlockeBattleKind.MULTI_OR_PARTNER
-            // Either one rules out a single battle, even if the other disagrees.
-            battlersCount == 4 || (flags and HNS_BATTLE_TYPE_DOUBLE) != 0 -> NuzlockeBattleKind.DOUBLES
+            // Either one rules out a single battle, even if the other disagrees or cannot be read.
+            flags != null && (flags and HNS_BATTLE_TYPE_MULTI_MASK) != 0 -> NuzlockeBattleKind.MULTI_OR_PARTNER
+            battlersCount == 4 || (flags != null && (flags and HNS_BATTLE_TYPE_DOUBLE) != 0) -> NuzlockeBattleKind.DOUBLES
+            // A single battle takes both.
+            flags == null || battlersCount != 2 -> NuzlockeBattleKind.UNKNOWN
             (flags and HNS_BATTLE_TYPE_TRAINER) != 0 -> NuzlockeBattleKind.TRAINER_SINGLE
             else -> NuzlockeBattleKind.WILD_SINGLE
         }
@@ -2352,12 +2386,16 @@ class CompanionViewModel(
     @Volatile var pauseEmulation: () -> Unit = {}
     @Volatile var resumeEmulation: () -> Unit = {}
 
+    /** Nothing a poll reads is published any more once this returns, not even by one already running. */
     fun stopPolling() {
-        pollingJob?.cancel()
-        pollingJob = null
-        generationWatcherJob?.cancel()
-        generationWatcherJob = null
-        playerPartyIsCurrent = false
+        synchronized(pollCommitLock) {
+            pollGeneration++
+            pollingJob?.cancel()
+            pollingJob = null
+            generationWatcherJob?.cancel()
+            generationWatcherJob = null
+            playerPartyIsCurrent = false
+        }
     }
 
     /**

@@ -13,6 +13,7 @@ import com.dualdex.emulator.LibretroCoreBridge
 import com.dualdex.emulator.LibretroCoreCoordinator
 import com.dualdex.emulator.RomIdentity
 import com.dualdex.emulator.bindSyntheticRom
+import com.dualdex.nuzlocke.EncounterOutcome
 import com.dualdex.nuzlocke.NuzlockeBattleKind
 import com.dualdex.nuzlocke.NuzlockeStore
 import com.dualdex.pokemon.ParsedPokemon
@@ -33,6 +34,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 /** From poll ticks to the battle log: the feed on its own, and wired to the view model's poll loop. */
 class LiveBattleChronicleTest {
@@ -198,15 +203,21 @@ class LiveBattleChronicleTest {
         var location: PlayerLocation? = PlayerLocation(0, 16, 0, 5, 5, 5, 5, 0, 0, isIndoors = false, isValid = true)
         var stages = IntArray(7)
         var battlers: List<HnsBattlerRuntimeState> = emptyList()
-        var flags = trainerFlags
-        var battlersCount = 2
+        /** `null`: that word cannot be read. */
+        var flags: Int? = trainerFlags
+        var battlersCount: Int? = 2
+        /** Runs inside every party read, before it returns. */
+        var onPartyRead: () -> Unit = {}
 
         private val core = object : LibretroCoreCoordinator(object : LibretroCoreBridge {
             override fun loadRom(romPath: String) = true
             override fun loadState(statePath: String) = true
             override fun loadSaveRam(savePath: String) = true
         }) {
-            override fun readPartyFromCore(gameId: Int) = party
+            override fun readPartyFromCore(gameId: Int): Array<ParsedPokemon>? {
+                onPartyRead()
+                return party
+            }
             override fun readEnemyPartyFromCore(gameId: Int) = enemies
             override fun readBattlePresence(gameId: Int) = presence
             override fun getActiveBattlerSlot(gameId: Int) = 0
@@ -219,8 +230,8 @@ class LiveBattleChronicleTest {
             override fun readHnsBattlers(gameId: Int) = battlers
             override fun readPlayerLocation(gameId: Int) = location
             override fun readGbaMemory(address: Int, length: Int): ByteArray? = when (address) {
-                0x020000AC -> byteArrayOf(flags.toByte(), 0, 0, 0)
-                0x020000B0 -> byteArrayOf(battlersCount.toByte())
+                0x020000AC -> flags?.let { byteArrayOf(it.toByte(), 0, 0, 0) }
+                0x020000B0 -> battlersCount?.let { byteArrayOf(it.toByte()) }
                 else -> null
             }
         }
@@ -249,6 +260,9 @@ class LiveBattleChronicleTest {
             tick(2)
         }
 
+        /** A running poll holds the core until it is done. */
+        fun awaitPollEnd() = core.executeExclusive(10_000L) {}
+
         fun leaveBattle() {
             enemies = null
             presence = 0
@@ -258,6 +272,18 @@ class LiveBattleChronicleTest {
         fun exports() = report().let { report -> ChronicleExportFormat.values().map { ChronicleExporter.export(report, it) } }
         fun report() = vm.chronicleSource()!!.report(isChampion = false)
         fun battles() = report().battles
+
+        /** The outcome per species, which every export format has to agree on. */
+        fun ledger(): Map<String, EncounterOutcome> {
+            val (markdown, json) = exports()
+            val outcomes = report().encounters.associate { it.species to it.outcome }
+            assertEquals(outcomes, parseChronicleJson(json).encounters.associate { it.species to it.outcome })
+            val rows = markdown.substringAfter("## Encounter Ledger").substringBefore("## Battle Chronicle").lines()
+            for ((species, outcome) in outcomes) {
+                assertEquals(1, rows.count { it.contains("| $species |") && it.contains("| ${outcome.label} |") })
+            }
+            return outcomes
+        }
     }
 
     @Test
@@ -343,6 +369,73 @@ class LiveBattleChronicleTest {
     }
 
     @Test
+    fun theNextBattlesPartyNeverResolvesThePreviousEncounter() {
+        val caughtZubat = zubat.copy(pid = 9L)
+        val geodude = partyMon(74)
+        val nextRoute = PlayerLocation(0, 17, 0, 5, 5, 5, 5, 0, 0, isIndoors = false, isValid = true)
+        // The party becomes readable on the first raw poll of battle B, or only once B is debounced.
+        for (readableAtOnce in listOf(true, false)) {
+            val game = LiveGame(8, hnsSha)
+            game.flags = wildFlags
+            game.enterBattle(zubat)
+            assertEquals(mapOf("Zubat" to EncounterOutcome.MET), game.ledger())
+            game.party = null
+            game.leaveBattle()
+            assertEquals("still waiting for a party read", mapOf("Zubat" to EncounterOutcome.MET), game.ledger())
+
+            game.location = nextRoute
+            game.enemies = arrayOf(geodude)
+            game.presence = 1
+            if (readableAtOnce) game.party = arrayOf(sparky, caughtZubat)
+            game.tick()
+            assertFalse(game.vm.isInBattle.value)
+            assertEquals(mapOf("Zubat" to EncounterOutcome.PENDING), game.ledger())
+            assertEquals(ChronicleBattleOutcome.INTERRUPTED, game.battles().single().outcome)
+
+            // Battle B is tracked from its own start, with its own party baseline.
+            game.party = arrayOf(sparky, caughtZubat)
+            game.tick()
+            assertEquals(mapOf("Zubat" to EncounterOutcome.PENDING, "Geodude" to EncounterOutcome.MET), game.ledger())
+            game.party = arrayOf(sparky, caughtZubat, geodude)
+            game.leaveBattle()
+            assertEquals(mapOf("Zubat" to EncounterOutcome.PENDING, "Geodude" to EncounterOutcome.CAUGHT), game.ledger())
+            assertEquals(
+                listOf(ChronicleBattleOutcome.INTERRUPTED, ChronicleBattleOutcome.CAUGHT),
+                game.battles().map { it.outcome }
+            )
+        }
+    }
+
+    @Test
+    fun anEncounterWaitsForAConfirmedExitAndEndsAtTheTitleScreen() {
+        fun leftUnread() = LiveGame(8, hnsSha).also {
+            it.flags = wildFlags
+            it.enterBattle(zubat)
+            it.party = null
+            it.leaveBattle()
+        }
+        val withCatch = arrayOf(sparky, zubat.copy(pid = 9L))
+
+        val waiting = leftUnread()
+        waiting.party = withCatch
+        waiting.presence = -1
+        waiting.tick()
+        assertEquals("an unreadable probe confirms nothing", mapOf("Zubat" to EncounterOutcome.MET), waiting.ledger())
+        waiting.presence = 0
+        waiting.tick()
+        assertEquals(mapOf("Zubat" to EncounterOutcome.CAUGHT), waiting.ledger())
+
+        val reset = leftUnread()
+        reset.party = emptyArray()
+        reset.tick(5)
+        assertEquals(mapOf("Zubat" to EncounterOutcome.PENDING), reset.ledger())
+        reset.party = withCatch // the save that is loaded next
+        reset.tick(2)
+        assertEquals(mapOf("Zubat" to EncounterOutcome.PENDING), reset.ledger())
+        assertEquals(ChronicleBattleOutcome.INTERRUPTED, reset.battles().single().outcome)
+    }
+
+    @Test
     fun failedReadsAreSkippedInsteadOfLoggingRetainedValues() {
         val game = LiveGame(8, hnsSha)
         assertNotNull("the fixture location must have a name", game.vm.resolvedLocation.value?.name)
@@ -391,7 +484,7 @@ class LiveBattleChronicleTest {
 
     @Test
     fun doublesAreRecognizedWithoutTheDetailedPacketOrBothBattlers() {
-        fun play(flags: Int, battlersCount: Int): BattleChronicleSession {
+        fun play(flags: Int?, battlersCount: Int?): BattleChronicleSession {
             val game = LiveGame(8, hnsSha)
             game.flags = flags
             game.battlersCount = battlersCount
@@ -404,12 +497,69 @@ class LiveBattleChronicleTest {
             return game.battles().single()
         }
         val trainerDoubles = trainerFlags or 0x01
-        for ((flags, count) in listOf(trainerDoubles to 4, trainerFlags to 4, trainerDoubles to 2)) {
+        val evidence = listOf(
+            trainerDoubles to 4, trainerFlags to 4, trainerDoubles to 2, // agreeing, disagreeing
+            null to 4, trainerDoubles to null // the other one cannot be read
+        )
+        for ((flags, count) in evidence) {
             val battle = play(flags, count)
             assertEquals("$flags/$count", ChronicleBattleKind.DOUBLES, battle.start.kind)
             assertEquals("$flags/$count", 0, battle.events.count { it is StatStageChanged })
         }
+        // Without positive evidence for either, the format is unknown and is not treated as singles.
+        for ((flags, count) in listOf(null to null, null to 2, trainerFlags to null, wildFlags to null)) {
+            val battle = play(flags, count)
+            assertEquals("$flags/$count", ChronicleBattleKind.UNKNOWN, battle.start.kind)
+            assertEquals("$flags/$count", 0, battle.events.count { it is StatStageChanged })
+        }
         assertTrue("singles still record them", play(trainerFlags, 2).events.any { it is StatStageChanged })
+    }
+
+    @Test
+    fun aPollStillReadingWhenPollingStopsPublishesNothing() {
+        val game = LiveGame(8, hnsSha)
+        game.flags = wildFlags
+        game.enterBattle(zubat)
+        game.party = null
+        game.tick()
+        val before = game.report()
+        val partyBefore = game.vm.playerParty.value
+        assertEquals(emptyList<ChronicleSquadMember>(), before.squad)
+
+        // The next poll would restore the squad, record a loss and end both battle and encounter.
+        val reading = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val pollThread = AtomicReference<Thread>()
+        val reads = AtomicInteger()
+        game.party = arrayOf(sparky.copy(currentHp = 0), zubat.copy(pid = 9L))
+        game.enemies = null
+        game.presence = 0
+        game.onPartyRead = {
+            pollThread.set(Thread.currentThread())
+            reads.incrementAndGet()
+            reading.countDown()
+            check(release.await(10, TimeUnit.SECONDS))
+        }
+        try {
+            game.vm.startPolling(intervalMs = 1L)
+            assertTrue(reading.await(10, TimeUnit.SECONDS))
+            game.vm.stopPolling() // returns although the read is still blocked
+        } finally {
+            release.countDown()
+        }
+        game.awaitPollEnd()
+
+        assertEquals("the stopped loop does not poll again", 1, reads.get())
+        assertNotEquals(Thread.currentThread(), pollThread.get())
+        assertEquals(partyBefore, game.vm.playerParty.value)
+        assertTrue(game.vm.isInBattle.value)
+        assertEquals(before, game.report())
+        for (text in game.exports()) assertFalse(text, text.contains("Sparky"))
+
+        // Polling can be resumed, and only then is the party current again.
+        game.onPartyRead = {}
+        game.tick()
+        assertEquals(2, game.report().squad.size + game.report().fallen.size)
     }
 
     @Test

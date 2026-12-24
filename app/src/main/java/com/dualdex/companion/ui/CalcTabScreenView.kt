@@ -1140,6 +1140,7 @@ private class Gen12CalcForm(
     private val attacker: SideFields
     private val defender: SideFields
     private val move: AutoCompleteTextView
+    private val happiness: EditText?
     private val burned: CheckBox
     private val crit: CheckBox
     private val reflect: CheckBox
@@ -1161,6 +1162,11 @@ private class Gen12CalcForm(
         fieldCard.addView(heading("Move & Field", DualDexTheme.Color.success))
         move = autoComplete("Move", Gen12ManualCalc.moveNames(ruleset), "Psychic")
         fieldCard.addView(move, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        happiness = if (hasItemsAndWeather) {
+            numberField("Attacker happiness", "Happiness 0–255 (Return, Frustration)", 3).also {
+                fieldCard.addView(it, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+            }
+        } else null
         if (hasItemsAndWeather) {
             fieldCard.addView(picker("Weather", "Clear", Gen12ManualCalc.WEATHERS) { weather = it })
         }
@@ -1181,7 +1187,7 @@ private class Gen12CalcForm(
 
     fun input(): Gen12ManualInput = Gen12ManualInput(
         ruleset = ruleset,
-        attacker = attacker.read(isBurned = burned.isChecked),
+        attacker = attacker.read(isBurned = burned.isChecked).copy(happiness = happiness?.text?.toString().orEmpty()),
         defender = defender.read(isBurned = false),
         move = move.text.toString(),
         isCrit = crit.isChecked,
@@ -1218,7 +1224,7 @@ private class Gen12CalcForm(
             dvs = numberRow(card, name, "DV", "DVs (0–15; blank = 15, HP follows from the others)", Gen12Stat.DVS, 2),
             statExp = numberRow(card, name, "Stat Exp", "Stat Exp (0–65535; blank = 0)", Gen12Stat.STAT_EXP, 5),
             direct = numberRow(
-                card, name, "stat", "Or actual stats (blank = calculated)", Gen12Stat.direct(ruleset), 3
+                card, name, "stat", "Or status-screen stats (blank = calculated)", Gen12Stat.direct(ruleset), 3
             )
         )
         if (hasItemsAndWeather) {

@@ -117,7 +117,6 @@ data class BattleGlanceSnapshot(
  */
 object BattleGlanceHudModel {
     const val PARTY_SLOTS = PartySlotModel.SLOT_COUNT
-    private const val PARALYSIS_MASK = 1L shl 6
     private const val HP_FRACTION_SCALE = 1000
 
     /** The no-ROM / nothing-read state: six empty slots and no labels. */
@@ -159,6 +158,8 @@ object BattleGlanceHudModel {
 
     /**
      * @param enemy the resolved opponent (see [resolveActiveEnemy]); ignored out of battle.
+     * @param activeBattler the player's active Pokémon as the battle holds it; the party record stands
+     *   in when null. A Game Boy party record does not have the stats used in battle.
      * @param movePresentations the active Pokémon's moves by source slot, as the Battle tab
      *   computes them; empty while pending, in which case chips show names only.
      * @param areaKey Nuzlocke area key (`mapGroup:mapNum`) of a valid player location.
@@ -178,7 +179,8 @@ object BattleGlanceHudModel {
         areaKey: String? = null,
         nuzlocke: NuzlockeRunState? = null,
         showDamage: Boolean = true,
-        showEffectiveness: Boolean = true
+        showEffectiveness: Boolean = true,
+        activeBattler: ParsedPokemon? = null
     ): BattleGlanceSnapshot {
         // Out of battle the lead is the first Pokémon Gen III would send out: Eggs are skipped.
         val leadIndex = if (isInBattle) {
@@ -200,21 +202,14 @@ object BattleGlanceHudModel {
             )
         }
 
-        val active = party.getOrNull(leadIndex)?.takeIf { isUsable(it) && !it.isEgg }
+        val active = (activeBattler?.takeIf { isInBattle } ?: party.getOrNull(leadIndex))?.takeIf { isUsable(it) && !it.isEgg }
         val foe = enemy?.takeIf { isInBattle && isUsable(it) && !it.isEgg }
         val activeSummary = active?.let { ParticipantSummaryBuilder.build(it, leadIndex, profile, playerStages, null, dataPack) }
         val foeSummary = foe?.let { ParticipantSummaryBuilder.build(it, 0, profile, enemyStages, null, dataPack) }
 
         val speed = if (isInBattle && active != null && foe != null) {
             speedOf(
-                BattleSpeedComparison.calculate(
-                    playerBaseSpeed = active.speed,
-                    playerStages = playerStages,
-                    playerParalyzed = (active.statusCondition and PARALYSIS_MASK) != 0L,
-                    enemyBaseSpeed = foe.speed,
-                    enemyStages = enemyStages,
-                    enemyParalyzed = (foe.statusCondition and PARALYSIS_MASK) != 0L
-                )
+                BattleSpeedComparison.ofBattlers(active, playerStages, foe, enemyStages, dataPack)
             )
         } else {
             GlanceSpeedComparison.UNKNOWN

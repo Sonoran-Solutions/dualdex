@@ -28,6 +28,8 @@ import com.dualdex.pokemon.Gen2Stats
 import com.dualdex.pokemon.Gen3VanillaDataPack
 import com.dualdex.pokemon.ParsedPokemon
 import com.dualdex.pokemon.gen12.Gen12GameSystem
+import com.dualdex.pokemon.gen12.Gen12JoinConflict
+import com.dualdex.pokemon.gen12.Gen12LiveState
 import com.dualdex.pokemon.gen12.Gen1DataPack
 import com.dualdex.pokemon.gen12.Gen2DataPack
 import com.dualdex.romhack.ProfileMatchMethod
@@ -41,6 +43,11 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.concurrent.thread
 
 class VersionedBattleSnapshotWiringTest {
     private val shaA = "a".repeat(64)
@@ -100,6 +107,7 @@ class VersionedBattleSnapshotWiringTest {
         var gen1Battle: Gen1BattleSnapshot? = gen1Battle()
         var gen2Party: Gen2PartySnapshot? = null
         var gbaParty: Array<ParsedPokemon>? = arrayOf(gbaMon(25))
+        var gbaEnemyParty: Array<ParsedPokemon>? = arrayOf(gbaMon(150))
 
         override fun readGen1Party(variant: Gen1GameVariant): Gen1PartySnapshot? {
             gbReads += "party1:$variant"; return gen1Party
@@ -117,7 +125,7 @@ class VersionedBattleSnapshotWiringTest {
             gbaReads += "party"; return gbaParty
         }
         override fun readEnemyPartyFromCore(gameId: Int): Array<ParsedPokemon>? {
-            gbaReads += "enemy"; return arrayOf(gbaMon(150))
+            gbaReads += "enemy"; return gbaEnemyParty
         }
         override fun readBattlePresence(gameId: Int): Int { gbaReads += "presence"; return 1 }
         override fun getActiveBattlerSlot(gameId: Int): Int = 0
@@ -164,8 +172,8 @@ class VersionedBattleSnapshotWiringTest {
         assertTrue(vm.isInBattle.value)
         assertEquals(StatStages(atk = 1), vm.playerStatStages.value)
         assertEquals(0, vm.activePlayerBattlerIndex.value)
-        assertEquals(species("Gengar"), vm.enemyParty.value.single().species)
-        assertEquals(0x03, vm.gen12Battle.value!!.badgesMask)
+        assertEquals(species("Gengar"), checkNotNull(vm.enemyParty.value.single()).species)
+        assertEquals(0x03, checkNotNull(vm.gen12Battle.value).badgesMask)
 
         val snapshot = vm.battleSnapshot.value!!
         val opponent = snapshot.opponentCombatants.single()
@@ -194,7 +202,8 @@ class VersionedBattleSnapshotWiringTest {
         assertEquals(old.sessionId, closed.sessionId)
         assertTrue(closed.sequenceOrFrame > old.sequenceOrFrame)
         assertTrue(closed.playerParty.isEmpty() && closed.playerCombatants.isEmpty())
-        assertFalse(closed.badges.isKnown())
+        assertEquals(FieldProvenance.UNKNOWN, closed.badges.provenance)
+        assertNull(closed.badges.value)
         assertNull(vm.gen12Battle.value)
 
         // The core still runs the old ROM: nothing may be published for either session.
@@ -280,6 +289,69 @@ class VersionedBattleSnapshotWiringTest {
             vm.battleSnapshot.value!!.playerParty.single().species.provenance)
     }
 
+    @Test
+    fun aRetainedGbaPartyKeepsItsTimeAndNeverStandsInForABattler() {
+        val core = FakeCore()
+        val vm = session(core, fireRed, identityB)
+        repeat(3) { vm.pollTick() }
+        val fresh = vm.battleSnapshot.value!!
+        assertEquals(1, fresh.playerCombatants.size)
+        assertEquals(1, fresh.opponentCombatants.size)
+        val readAt = fresh.playerParty.single().level.observedAtMs
+
+        core.gbaParty = null
+        repeat(2) { vm.pollTick() }
+        val playerStale = vm.battleSnapshot.value!!
+        val level = playerStale.playerParty.single().level
+        assertEquals(5 to FieldProvenance.STALE, level.value to level.provenance)
+        assertEquals("a stale value keeps the time it was really read", readAt, level.observedAtMs)
+        assertTrue(playerStale.timestampMs > readAt!!)
+        assertTrue("a stale record is not an INFERRED battler", playerStale.playerCombatants.isEmpty())
+        // The enemy party is still being read, so its freshness is its own.
+        assertEquals(FieldProvenance.INFERRED, playerStale.opponentCombatants.single().level.provenance)
+
+        core.gbaParty = arrayOf(gbaMon(25))
+        core.gbaEnemyParty = null
+        vm.pollTick()
+        val enemyStale = vm.battleSnapshot.value!!
+        assertEquals(FieldProvenance.INFERRED, enemyStale.playerCombatants.single().level.provenance)
+        assertTrue(enemyStale.opponentCombatants.isEmpty())
+    }
+
+    @Test
+    fun aPartyRecordThatIsNotTheActiveBattlerIsAConflictAndIsNotMixedIn() {
+        val core = FakeCore()
+        val vm = session(core, red, identityA)
+        vm.pollTick()
+        val joined = checkNotNull(vm.gen12Battle.value)
+        assertTrue(joined.playerConflicts.isEmpty())
+        assertEquals("PIKA" to 5, joined.player.nickname to joined.player.spAttackEv)
+
+        core.gen1Battle = gen1Battle(playerLevel = 21)
+        vm.pollTick()
+        val conflicted = checkNotNull(vm.gen12Battle.value)
+        assertEquals(setOf(Gen12JoinConflict.LEVEL), conflicted.playerConflicts)
+        assertEquals("", conflicted.player.nickname)
+        assertEquals(0, conflicted.player.spAttackEv)
+        assertFalse(conflicted.player.ivsEvsKnown)
+        assertEquals(FieldProvenance.CONFLICTED,
+            vm.battleSnapshot.value!!.playerCombatants.single().level.provenance)
+    }
+
+    @Test
+    fun everyJoinConflictIsNamed() {
+        val battle = gen1Battle()
+        fun conflicts(vararg party: Gen1PartyMon) =
+            checkNotNull(Gen12LiveState.battle(battle, party.map(Gen12LiveState::fromParty))).playerConflicts
+        assertEquals(emptySet<Gen12JoinConflict>(), conflicts(gen1Mon()))
+        assertEquals(setOf(Gen12JoinConflict.PARTY_COUNT), conflicts(gen1Mon(), gen1Mon()))
+        assertEquals(setOf(Gen12JoinConflict.SPECIES), conflicts(gen1Mon(name = "Raichu")))
+        assertEquals(setOf(Gen12JoinConflict.DVS), conflicts(gen1Mon().copy(dvs = dvs.copy(speed = 8))))
+        val egg = listOf(Gen12LiveState.fromParty(gen1Mon()).copy(isEgg = true))
+        assertEquals(setOf(Gen12JoinConflict.EGG), checkNotNull(Gen12LiveState.battle(battle, egg)).playerConflicts)
+        assertNull("a slot outside the party joins nothing", Gen12LiveState.battle(battle, emptyList()))
+    }
+
     // --- provider ------------------------------------------------------------------------------
 
     @Test
@@ -322,6 +394,84 @@ class VersionedBattleSnapshotWiringTest {
         assertEquals(2, heard.size)
     }
 
+    @Test
+    fun invalidatingAReplacedSessionNeverTouchesItsReplacement() {
+        val guard = SnapshotSessionGuard()
+        val old = Gen12GameStateProvider("old", Gen12GameSystem.RED_BLUE, FakeCore(), guard)
+        val new = Gen12GameStateProvider("new", Gen12GameSystem.RED_BLUE, FakeCore(), guard)
+        val input = LiveSnapshotInput(pack = Gen1DataPack, party = emptyList())
+        old.publish(input, 1, 10, "1")
+        new.publish(input, 2, 11, "1")
+        for (reason in SnapshotInvalidationReason.values()) old.invalidate(reason, 12)
+        assertNull(guard.currentSnapshot()!!.invalidationReason)
+        assertTrue(new.publish(input, 3, 13, "1") is GuardDecision.Accepted)
+        assertTrue(old.publish(input, 99, 14, "1") is GuardDecision.Rejected)
+    }
+
+    @Test
+    fun theSessionIsCheckedInTheSameStepAsTheInvalidation() {
+        // Every round races one conditional invalidation against the switch to a new session.
+        repeat(300) { round ->
+            val guard = SnapshotSessionGuard("old")
+            val input = LiveSnapshotInput(pack = Gen1DataPack, party = emptyList())
+            guard.offer(LiveSnapshotFactory.build(input, "old", 1, 10, "1"))
+            val start = CountDownLatch(1)
+            val invalidator = thread {
+                start.await()
+                guard.invalidate(SnapshotInvalidationReason.PROVIDER_DISCONNECT, 11, expectedSessionId = "old")
+            }
+            val switcher = thread {
+                start.await()
+                guard.offer(LiveSnapshotFactory.build(input, "new", 2, 12, "1"))
+            }
+            start.countDown()
+            invalidator.join()
+            switcher.join()
+            assertEquals("round $round", "new", guard.currentValidSnapshot()?.sessionId)
+            assertTrue(guard.isTombstoned("old"))
+        }
+    }
+
+    @Test
+    fun aBattleExitBeforeTheFirstSnapshotKeepsTheSessionAlive() {
+        val guard = SnapshotSessionGuard()
+        val provider = Gen12GameStateProvider("s", Gen12GameSystem.RED_BLUE, FakeCore(), guard)
+        val input = LiveSnapshotInput(pack = Gen1DataPack, party = emptyList())
+        provider.invalidate(SnapshotInvalidationReason.BATTLE_EXIT, 5, atSequenceOrFrame = 10)
+        assertFalse(guard.isTombstoned("s"))
+        assertTrue("the fence still holds", provider.publish(input, 10, 6, "1") is GuardDecision.Rejected)
+        assertTrue(provider.publish(input, 11, 7, "1") is GuardDecision.Accepted)
+
+        val closed = Gen12GameStateProvider("t", Gen12GameSystem.RED_BLUE, FakeCore(), SnapshotSessionGuard())
+        closed.invalidate(SnapshotInvalidationReason.PROVIDER_DISCONNECT, 5, null)
+        assertTrue(closed.publish(input, 1, 6, "1") is GuardDecision.Rejected)
+    }
+
+    @Test
+    fun listenersHearAcceptedSnapshotsInOrder() {
+        val provider = Gen12GameStateProvider("s", Gen12GameSystem.RED_BLUE, FakeCore(), SnapshotSessionGuard())
+        val input = LiveSnapshotInput(pack = Gen1DataPack, party = emptyList())
+        val heard = Collections.synchronizedList(mutableListOf<Long>())
+        // The first listener publishes again; the second must still hear 1 before 2.
+        provider.addListener { if (it.sequenceOrFrame == 1L) provider.publish(input, 2, 11, "1") }
+        provider.addListener { heard += it.sequenceOrFrame }
+        provider.publish(input, 1, 10, "1")
+        assertEquals(listOf(1L, 2L), heard.toList())
+
+        val next = AtomicLong(2)
+        val accepted = AtomicInteger(2)
+        List(4) {
+            thread {
+                repeat(200) {
+                    val sequence = next.incrementAndGet()
+                    if (provider.publish(input, sequence, 20, "1") is GuardDecision.Accepted) accepted.incrementAndGet()
+                }
+            }
+        }.forEach { it.join() }
+        assertEquals(accepted.get(), heard.size)
+        assertEquals(heard.sorted(), heard.toList())
+    }
+
     // --- provenance transitions ----------------------------------------------------------------
 
     private fun build(player: ActiveBattler?, pack: com.dualdex.pokemon.GameDataPack = Gen3VanillaDataPack) =
@@ -337,8 +487,11 @@ class VersionedBattleSnapshotWiringTest {
         val conflicted = level(ActiveBattler(0, live.copy(level = 6), record, null))
         val unknown = build(ActiveBattler(0, live, record, null)).playerCombatants.single().statStages
         val stale = LiveSnapshotFactory.build(
-            LiveSnapshotInput(pack = Gen3VanillaDataPack, party = listOf(record), partyIsStale = true), "s", 1, 5, "1"
+            LiveSnapshotInput(
+                pack = Gen3VanillaDataPack, party = listOf(record), partyIsStale = true, partyObservedAtMs = 3
+            ), "s", 1, 5, "1"
         ).playerParty.single().level
+        assertEquals(3L, stale.observedAtMs)
         assertEquals(
             listOf(FieldProvenance.CONFIRMED, FieldProvenance.INFERRED, FieldProvenance.CONFLICTED,
                 FieldProvenance.UNKNOWN, FieldProvenance.STALE),
@@ -350,14 +503,48 @@ class VersionedBattleSnapshotWiringTest {
     }
 
     @Test
+    fun aStaleRecordNeitherReplacesNorContradictsAReading() {
+        val record = gbaMon(25)
+        val live = LiveBattlerReading.of(record).copy(level = 6)
+        assertTrue(build(ActiveBattler(0, null, record, StatStages(), recordIsStale = true)).playerCombatants.isEmpty())
+        val level = build(ActiveBattler(0, live, record, null, recordIsStale = true)).playerCombatants.single().level
+        assertEquals(6 to FieldProvenance.CONFIRMED, level.value to level.provenance)
+    }
+
+    private fun typhlosion(heldItem: Int = 0x8A, moves: List<GbMoveSlot> = this.moves) = Gen2PartyMon(
+        species = 157, isEgg = false, isShiny = false, heldItem = heldItem, level = 50, status = 0, happiness = 70,
+        pokerus = 0, caughtData = 0, moves = moves, dvs = dvs, hp = 100, maxHp = 140,
+        stats = Gen2Stats(80, 80, 100, 110, 90), otId = 1, experience = 1L, statExp = GbStatExp(0, 0, 0, 0, 0),
+        nickname = "BLAZE", otName = "GOLD"
+    )
+
+    @Test
+    fun itemAndMoveIdsAreResolvedByTheRunningGen2Game() {
+        fun snapshot(id: String, heldItem: Int): BattleCombatantSnapshot {
+            val core = FakeCore()
+            core.gen2Party = Gen2PartySnapshot(listOf(
+                typhlosion(heldItem, listOf(GbMoveSlot(33, 35, 0), GbMoveSlot(0xFE, 5, 0)))
+            ))
+            val vm = session(core, red.copy(id = id, engine = "Gen 2", gameDataPackId = Gen2DataPack.id), identityA)
+            vm.pollTick()
+            return vm.battleSnapshot.value!!.playerParty.single()
+        }
+        for (item in listOf(0x46, 0x73, 0x74, 0x81)) {
+            for (id in listOf("gbc_gold", "gbc_silver")) {
+                assertEquals("$id $item", FieldProvenance.UNKNOWN, snapshot(id, item).heldItem.provenance)
+            }
+            assertEquals("$item", FieldProvenance.CONFIRMED, snapshot("gbc_crystal", item).heldItem.provenance)
+        }
+        assertEquals("Charcoal", snapshot("gbc_gold", 0x8A).heldItem.value)
+        val moves = snapshot("gbc_gold", 0).moves
+        assertEquals(listOf(FieldProvenance.CONFIRMED, FieldProvenance.UNKNOWN), moves.map { it.provenance })
+        assertNull(moves[1].value)
+    }
+
+    @Test
     fun gen2MarksWhatItsReaderCannotSeeAsUnknown() {
         val core = FakeCore()
-        core.gen2Party = Gen2PartySnapshot(listOf(Gen2PartyMon(
-            species = 157, isEgg = false, isShiny = false, heldItem = 0x8A, level = 50, status = 0, happiness = 70,
-            pokerus = 0, caughtData = 0, moves = moves, dvs = dvs, hp = 100, maxHp = 140,
-            stats = Gen2Stats(80, 80, 100, 110, 90), otId = 1, experience = 1L, statExp = GbStatExp(0, 0, 0, 0, 0),
-            nickname = "BLAZE", otName = "GOLD"
-        )))
+        core.gen2Party = Gen2PartySnapshot(listOf(typhlosion()))
         val crystal = red.copy(id = "gbc_crystal", engine = "Gen 2", gameDataPackId = Gen2DataPack.id)
         val vm = session(core, crystal, identityA)
         vm.pollTick()

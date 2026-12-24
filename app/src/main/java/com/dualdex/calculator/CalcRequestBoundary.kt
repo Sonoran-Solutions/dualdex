@@ -1640,8 +1640,10 @@ object CalcRequestBoundary {
 
     /**
      * Gen 1/2 authorization. A manual hypothetical needs no ROM. A live read needs the exact verified
-     * ROM, and anything built during a battle additionally needs a verified profile whose battle
-     * layout is proven, exactly like the readers that would have supplied it.
+     * ROM and a profile that is itself verified, layout included, plus an answer to whether a battle is
+     * running: in one the battle layout has to be proven as well, exactly like the readers that would
+     * have supplied it, and out of one the absence has to be observed. An unknown answer is refused,
+     * because a party record is wrong for a battler with stages, badge boosts or a status.
      */
     private fun authorizeGen12(
         profile: RomHackProfile,
@@ -1649,7 +1651,8 @@ object CalcRequestBoundary {
         request: DamageCalculationRequest,
         ruleset: CalcRuleset,
         isLiveRead: Boolean,
-        inBattle: Boolean
+        inBattle: Boolean,
+        overworldObserved: Boolean
     ): CalcRequestOutcome {
         // The shared preparation counts ability and nature as missing; re-derive that verdict from
         // the fields these games actually have.
@@ -1661,9 +1664,10 @@ object CalcRequestBoundary {
         ) limitations += CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN
 
         val exact = CalcCapabilityPolicy.isExactRuntimeVerified(profile, trust)
-        val battleReadable = exact && profile.isVerified && profile.battleStateReadVerified &&
-            trust?.mayReadBattleState == true
-        if ((isLiveRead && !exact) || (inBattle && !battleReadable)) {
+        val battleReadable = exact && profile.battleStateReadVerified && trust?.mayReadBattleState == true
+        if ((isLiveRead && !exact) || (inBattle && !battleReadable) ||
+            (isLiveRead && !inBattle && !overworldObserved)
+        ) {
             limitations += CalcLimitation.LIVE_INPUTS_NOT_VERIFIED
         }
         if (inBattle) limitations += CalcLimitation.GEN12_LIVE_FIELD_UNREAD
@@ -1700,7 +1704,9 @@ object CalcRequestBoundary {
             return authorizeGen12(
                 profile, trust, request, ruleset,
                 isLiveRead = liveReadHint || request.isFromLiveRead(),
-                inBattle = activeBattle || battlePresence == com.dualdex.battle.BattlePresence.OBSERVED
+                inBattle = activeBattle || battlePresence == com.dualdex.battle.BattlePresence.OBSERVED,
+                overworldObserved = !activeBattle &&
+                    battlePresence == com.dualdex.battle.BattlePresence.NOT_OBSERVED
             )
         }
         if (ruleset == CalcRuleset.UNBOUND_CFRU) {

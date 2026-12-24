@@ -39,6 +39,11 @@ class Gen12GameStateProvider(
 
     private val listeners = CopyOnWriteArrayList<(VersionedBattleSnapshot) -> Unit>()
 
+    /** Guards [undelivered] and [delivering], and makes accepting and queueing one step. */
+    private val deliveryLock = Any()
+    private val undelivered = ArrayDeque<VersionedBattleSnapshot>()
+    private var delivering = false
+
     /** Null when [trust] does not allow live reads. */
     fun read(trust: RuntimeRomTrust): Gen12Observation? {
         if (!trust.mayReadLiveMemory) return null
@@ -82,8 +87,11 @@ class Gen12GameStateProvider(
 
     /** Offers one tick to the session guard and notifies listeners when it is accepted. */
     fun publish(input: LiveSnapshotInput, sequence: Long, timestampMs: Long, packVersion: String): GuardDecision {
-        val decision = guard.offer(LiveSnapshotFactory.build(input, sessionId, sequence, timestampMs, packVersion))
-        if (decision is GuardDecision.Accepted) notifyListeners(decision.snapshot)
+        val snapshot = LiveSnapshotFactory.build(input, sessionId, sequence, timestampMs, packVersion)
+        val decision = synchronized(deliveryLock) {
+            guard.offer(snapshot).also { if (it is GuardDecision.Accepted) undelivered += it.snapshot }
+        }
+        deliver()
         return decision
     }
 
@@ -99,12 +107,11 @@ class Gen12GameStateProvider(
     }
 
     override fun invalidate(reason: SnapshotInvalidationReason, timestampMs: Long, atSequenceOrFrame: Long?) {
-        // The guard may already have moved on to another session, which is not ours to invalidate.
-        if (latestSnapshot() == null) {
-            guard.tombstoneSession(sessionId)
-            return
+        synchronized(deliveryLock) {
+            guard.invalidate(reason, timestampMs, atSequenceOrFrame, expectedSessionId = sessionId)
+                ?.let { undelivered += it }
         }
-        guard.invalidate(reason, timestampMs, atSequenceOrFrame)?.let(::notifyListeners)
+        deliver()
     }
 
     override fun close() {
@@ -112,5 +119,21 @@ class Gen12GameStateProvider(
         listeners.clear()
     }
 
-    private fun notifyListeners(snapshot: VersionedBattleSnapshot) = listeners.forEach { it(snapshot) }
+    /**
+     * Hands out accepted snapshots in the order the guard accepted them, one thread at a time. Listeners
+     * run without the lock, so one of them may publish or invalidate; that snapshot is delivered next.
+     */
+    private fun deliver() {
+        while (true) {
+            val next = synchronized(deliveryLock) {
+                if (delivering) return
+                (undelivered.removeFirstOrNull() ?: return).also { delivering = true }
+            }
+            try {
+                listeners.forEach { it(next) }
+            } finally {
+                synchronized(deliveryLock) { delivering = false }
+            }
+        }
+    }
 }

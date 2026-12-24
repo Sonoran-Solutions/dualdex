@@ -4,6 +4,7 @@ import com.dualdex.battle.BattleDamageCalculator
 import com.dualdex.battle.BattlePresentationBuilder
 import com.dualdex.battle.BattlePresence
 import com.dualdex.battle.DamageConfidence
+import com.dualdex.battle.DataConfidence
 import com.dualdex.battle.StatStages
 import com.dualdex.pokemon.GbDvs
 import com.dualdex.pokemon.GbMoveSlot
@@ -14,7 +15,14 @@ import com.dualdex.pokemon.Gen1BattleSnapshot
 import com.dualdex.pokemon.Gen1PartyMon
 import com.dualdex.pokemon.Gen1StatStages
 import com.dualdex.pokemon.Gen1Stats
+import com.dualdex.pokemon.Gen2ActiveBattle
+import com.dualdex.pokemon.Gen2BattleMon
+import com.dualdex.pokemon.Gen2BattleSnapshot
+import com.dualdex.pokemon.Gen2PartyMon
+import com.dualdex.pokemon.Gen2StatStages
+import com.dualdex.pokemon.Gen2Stats
 import com.dualdex.pokemon.PokemonType
+import com.dualdex.pokemon.gen12.Gen12LiveBattle
 import com.dualdex.pokemon.gen12.Gen12LiveState
 import com.dualdex.pokemon.gen12.Gen1DataPack
 import com.dualdex.pokemon.gen12.Gen2DataPack
@@ -156,18 +164,54 @@ class Gen12CalcIntegrationTest {
     }
 
     @Test
-    fun burnReachesTheEngineOnceAndDirectStatsReplaceIt() {
+    fun statusScreenStatsAreRawSoBurnAndCriticalHitsStillApplyToThem() {
         val burned = Gen12ManualSide("Tauros", isBurned = true)
         val snorlax = Gen12ManualSide("Snorlax")
         val computed = json(manual(CalcRuleset.GEN1_RBY, burned, snorlax, "Body Slam")).getJSONObject("attacker")
         assertEquals("brn", computed.getString("status"))
-        // A stat typed in from the screen already includes the halving.
+        assertFalse(computed.has("rawStats"))
+        // test_gen12_calc.js runs these exact requests: Attack 120 burned rolls 35..42 rather than 68..81,
+        // and a critical hit with Attack 20 or 200 rolls 22..27 or 217..255.
         val direct = json(
-            manual(CalcRuleset.GEN1_RBY, burned.copy(directStats = mapOf(Gen12Stat.ATK to "60")), snorlax, "Body Slam")
+            manual(CalcRuleset.GEN1_RBY, burned.copy(directStats = mapOf(Gen12Stat.ATK to "120")), snorlax, "Body Slam")
         ).getJSONObject("attacker")
-        assertFalse(direct.has("status"))
-        assertEquals(60, direct.getJSONObject("liveStats").getInt("atk"))
-        assertEquals(setOf("atk"), direct.getJSONObject("liveStats").keySet())
+        assertEquals("brn", direct.getString("status"))
+        assertEquals(setOf("atk"), direct.getJSONObject("rawStats").keySet())
+        assertEquals(120, direct.getJSONObject("rawStats").getInt("atk"))
+        assertFalse("a status-screen stat is not a final battle stat", direct.has("liveStats"))
+        for (attack in listOf(20, 200)) {
+            val request = json(manual(
+                CalcRuleset.GEN1_RBY,
+                Gen12ManualSide("Tauros", directStats = mapOf(Gen12Stat.ATK to "$attack")), snorlax, "Body Slam"
+            ) { copy(isCrit = true) })
+            assertTrue(request.getJSONObject("move").getBoolean("isCrit"))
+            assertEquals(attack, request.getJSONObject("attacker").getJSONObject("rawStats").getInt("atk"))
+            assertFalse(request.getJSONObject("attacker").has("liveStats"))
+        }
+    }
+
+    @Test
+    fun aTypedDefenderHpIsTheOneHpBehindEveryNumber() {
+        val input = Gen12ManualInput(
+            CalcRuleset.GEN1_RBY, Gen12ManualSide("Tauros"),
+            Gen12ManualSide("Snorlax", directStats = mapOf(Gen12Stat.HP to "100")), "Body Slam"
+        )
+        val request = ready((Gen12ManualCalc.build(input) as Gen12ManualCalc.Built.Request).outcome).request
+        val defender = JSONObject(buildCalcRequestJson(request)).getJSONObject("defender")
+        assertEquals(100, defender.getJSONObject("rawStats").getInt("hp"))
+        assertFalse(defender.has("liveStats"))
+
+        // The engine's own answer to this request, as asserted in test_gen12_calc.js.
+        val rolls = List(39) { 68 + it * 13 / 38 }
+        val desc = "Tauros Body Slam vs. Snorlax: 68-81 (68 - 81%) -- guaranteed 2HKO"
+        fun engine(hp: Int) = JSONObject(answer("gen1_rby", 1, rolls, hp)).put("desc", desc).toString()
+        val text = Gen12ManualCalc.evaluate(input) { parseCalcResponseJson(it, engine(100)) }
+        assertTrue(text, desc in text)
+        assertTrue(text, "68 - 81 HP (68.0 - 81.0%)" in text)
+        assertTrue(text, "Defender Max HP: 100 HP" in text)
+        assertFalse("no KO in one hit: $text", "OHKO" in text)
+        // An answer computed from another HP than the typed one is an error, not something to relabel.
+        assertFalse(parseCalcResponseJson(request, engine(235)).success)
     }
 
     @Test
@@ -194,8 +238,8 @@ class Gen12CalcIntegrationTest {
         assertEquals(2, request.getInt("gen"))
         val attacker = request.getJSONObject("attacker")
         assertEquals("Charcoal", attacker.getString("item"))
-        assertEquals(129, attacker.getJSONObject("liveStats").getInt("spa"))
-        assertEquals(105, attacker.getJSONObject("liveStats").getInt("spd"))
+        assertEquals(129, attacker.getJSONObject("rawStats").getInt("spa"))
+        assertEquals(105, attacker.getJSONObject("rawStats").getInt("spd"))
         assertTrue(attacker.getJSONObject("boosts").has("spa"))
         assertFalse(attacker.has("badges"))
         assertEquals("Sun", request.getJSONObject("field").getString("weather"))
@@ -212,6 +256,57 @@ class Gen12CalcIntegrationTest {
         assertTrue(CalcLimitation.GEN12_ITEM_NOT_MODELLED in refusal(with("Choice Band")))
         assertTrue("Charcoal" in Gen12CalcInputs.damageItemNames)
         assertFalse("Leftovers" in Gen12CalcInputs.damageItemNames)
+    }
+
+    @Test
+    fun crystalOnlyItemsAreUnknownInGoldAndSilver() {
+        fun heldBy(id: String, item: Int) = CalcRequestBoundary.build(
+            profile = verified(id), trust = exactTrust(true),
+            attacker = checkNotNull(Gen12LiveOperands.player(gen2Battle(item = item), Gen2DataPack)),
+            defender = checkNotNull(Gen12LiveOperands.enemy(gen2Battle(item = item), Gen2DataPack)),
+            move = CalcMoveInput(name = "Body Slam"), field = CalcFieldInput(gameType = CalcGameTypes.SINGLES),
+            activeBattle = true, battlePresence = BattlePresence.OBSERVED
+        )
+        for (item in listOf(0x46, 0x73, 0x74, 0x81)) {
+            ready(heldBy("gbc_crystal", item))
+            for (id in listOf("gbc_gold", "gbc_silver")) {
+                assertTrue("$id $item", CalcLimitation.GEN12_ITEM_NOT_MODELLED in refusal(heldBy(id, item)))
+            }
+        }
+        for (id in listOf("gbc_gold", "gbc_silver", "gbc_crystal")) ready(heldBy(id, 0x8A))
+    }
+
+    @Test
+    fun happinessDecidesReturnAndFrustration() {
+        val powers = mapOf("Return" to mapOf(255 to 102, 70 to 28, 2 to 1, 0 to 1),
+            "Frustration" to mapOf(0 to 102, 185 to 28, 253 to 1, 255 to 1))
+        fun sentPower(outcome: CalcRequestOutcome) =
+            json(outcome).getJSONObject("move").getJSONObject("overrides").getInt("basePower")
+        for ((move, cases) in powers) for ((happiness, power) in cases) {
+            assertEquals("$move $happiness", power, sentPower(manual(
+                CalcRuleset.GEN2_GSC, Gen12ManualSide("Tauros", happiness = "$happiness"), Gen12ManualSide("Snorlax"), move
+            )))
+            assertEquals("live $move $happiness", power, sentPower(liveGen2(gen2Battle(happiness = happiness), move)))
+        }
+        for (move in powers.keys) {
+            // Never the 102 the engine would assume.
+            assertTrue(CalcLimitation.GEN12_HAPPINESS_UNKNOWN in refusal(
+                manual(CalcRuleset.GEN2_GSC, Gen12ManualSide("Tauros"), Gen12ManualSide("Snorlax"), move)
+            ))
+            assertNull(Gen12CalcInputs.happinessPower(move, 256))
+        }
+        assertFalse(json(manual(CalcRuleset.GEN2_GSC, Gen12ManualSide("Tauros"), Gen12ManualSide("Snorlax"), "Body Slam"))
+            .getJSONObject("move").has("overrides"))
+    }
+
+    @Test
+    fun turnDependentMovesAreRefusedLiveAndDisclosedByHand() {
+        for (move in listOf("Rollout", "Fury Cutter", "Rage")) {
+            val byHand = ready(manual(CalcRuleset.GEN2_GSC, Gen12ManualSide("Tauros"), Gen12ManualSide("Snorlax"), move))
+            assertTrue(move, CalcLimitation.GEN12_FIRST_USE_POWER_ASSUMED in byHand.verdict.limitations)
+            assertTrue(move, "first use" in checkNotNull(Gen12CalcInputs.caveatText(byHand.verdict.limitations)))
+            assertTrue(move, CalcLimitation.GEN12_MOVE_NOT_MODELLED in refusal(liveGen2(gen2Battle(), move)))
+        }
     }
 
     @Test
@@ -252,6 +347,7 @@ class Gen12CalcIntegrationTest {
         assertEquals("Attacker level must be 1 to 100", message(Gen12ManualSide("Mew", level = "101")))
         assertEquals("Attacker Atk stat must be 1 to 999",
             message(Gen12ManualSide("Mew", directStats = mapOf(Gen12Stat.ATK to "0"))))
+        assertEquals("Attacker happiness must be 0 to 255", message(Gen12ManualSide("Mew", happiness = "256")))
         assertEquals("Attacker: choose a Gen 1 Pokemon", message(Gen12ManualSide("Chikorita")))
     }
 
@@ -325,12 +421,17 @@ class Gen12CalcIntegrationTest {
         hp = 120, maxHp = 130, stats = stats
     )
 
-    private fun liveBattle(playerStatus: Int = 0, enemyType: PokemonType = PokemonType.NORMAL) = Gen12LiveState.battle(
+    private fun liveBattle(
+        playerStatus: Int = 0,
+        enemyType: PokemonType = PokemonType.NORMAL,
+        editPlayer: (Gen1BattleMon) -> Gen1BattleMon = { it },
+        editEnemy: (Gen1BattleMon) -> Gen1BattleMon = { it }
+    ) = Gen12LiveState.battle(
         Gen1BattleSnapshot(1, Gen1ActiveBattle(
             partyCount = 1, activePartySlot = 0, badgesMask = 0x40,
-            player = battleMon("Alakazam", Gen1Stats(60, 60, 140, 303), PokemonType.PSYCHIC, playerStatus),
+            player = editPlayer(battleMon("Alakazam", Gen1Stats(60, 60, 140, 303), PokemonType.PSYCHIC, playerStatus)),
             playerStages = Gen1StatStages(0, 0, 0, 2, 0, 0),
-            enemy = battleMon("Snorlax", Gen1Stats(120, 75, 40, 80), enemyType),
+            enemy = editEnemy(battleMon("Snorlax", Gen1Stats(120, 75, 40, 80), enemyType)),
             enemyStages = Gen1StatStages(0, 0, 0, 0, 0, 0)
         )),
         listOf(Gen12LiveState.fromParty(Gen1PartyMon(
@@ -347,10 +448,43 @@ class Gen12CalcIntegrationTest {
         profileSha256Hashes = listOf(hash)
     )
 
+    private fun verified(id: String) = profiles.getValue(id).copy(
+        sha256Hashes = listOf(hash), isVerified = true, memoryLayoutVerified = true, battleStateReadVerified = true
+    )
+
+    /** Tauros against Snorlax, as Crystal, Gold or Silver would hold it. */
+    private fun gen2Battle(item: Int = 0, happiness: Int = 70): Gen12LiveBattle {
+        val stats = Gen2Stats(120, 115, 130, 60, 90)
+        fun mon(name: String) = Gen2BattleMon(
+            species = checkNotNull(Gen2DataPack.getSpeciesByName(name)).id, isShiny = false, heldItem = item, level = 50,
+            status = 0, happiness = happiness, type1 = 0, type2 = 0, moves = slots, dvs = dvs, hp = 140, maxHp = 150,
+            stats = stats
+        )
+        val neutral = Gen2StatStages(0, 0, 0, 0, 0, 0, 0)
+        val record = Gen2PartyMon(
+            species = checkNotNull(Gen2DataPack.getSpeciesByName("Tauros")).id, isEgg = false, isShiny = false,
+            heldItem = item, level = 50, status = 0, happiness = happiness, pokerus = 0, caughtData = 0, moves = slots,
+            dvs = dvs, hp = 140, maxHp = 150, stats = stats, otId = 7, experience = 1L,
+            statExp = GbStatExp(0, 0, 0, 0, 0), nickname = "BULL", otName = "GOLD"
+        )
+        return checkNotNull(Gen12LiveState.battle(
+            Gen2BattleSnapshot(1, Gen2ActiveBattle(1, 0, mon("Tauros"), neutral, mon("Snorlax"), neutral)),
+            listOf(Gen12LiveState.fromParty(record))
+        ))
+    }
+
+    private fun liveGen2(battle: Gen12LiveBattle, move: String) = CalcRequestBoundary.build(
+        profile = verified("gbc_crystal"), trust = exactTrust(true),
+        attacker = checkNotNull(Gen12LiveOperands.player(battle, Gen2DataPack)),
+        defender = checkNotNull(Gen12LiveOperands.enemy(battle, Gen2DataPack)),
+        move = CalcMoveInput(name = move), field = CalcFieldInput(gameType = CalcGameTypes.SINGLES),
+        activeBattle = true, battlePresence = BattlePresence.OBSERVED
+    )
+
     private fun present(
         profile: RomHackProfile,
         trust: RuntimeRomTrust?,
-        battle: com.dualdex.pokemon.gen12.Gen12LiveBattle = liveBattle()!!,
+        battle: Gen12LiveBattle = liveBattle()!!,
         seen: MutableList<DamageCalculationRequest> = mutableListOf()
     ) = BattlePresentationBuilder.build(
         moveInfo = psychic, currentPp = 10, attacker = battle.player, defender = battle.enemy, profile = profile,
@@ -385,6 +519,7 @@ class Gen12CalcIntegrationTest {
         )
         for ((profile, trust) in listOf(
             verified.copy(isVerified = false) to exactTrust(true),
+            verified.copy(memoryLayoutVerified = false) to exactTrust(true),
             verified.copy(battleStateReadVerified = false) to exactTrust(true),
             verified to exactTrust(false),
             verified to exactTrust(true).copy(activeRomSha256 = "b".repeat(64)),
@@ -399,6 +534,7 @@ class Gen12CalcIntegrationTest {
         // The live Special already includes the stage and the badge, and is sent as is.
         val attacker = JSONObject(buildCalcRequestJson(seen.single())).getJSONObject("attacker")
         assertEquals(303, attacker.getJSONObject("liveStats").getInt("spc"))
+        assertEquals(130, attacker.getJSONObject("rawStats").getInt("hp"))
         assertEquals(40000, attacker.getJSONObject("statExp").getInt("spc"))
         assertEquals(2, attacker.getJSONObject("boosts").getInt("spc"))
         assertTrue(attacker.getJSONObject("badges").getBoolean("spc"))
@@ -412,7 +548,94 @@ class Gen12CalcIntegrationTest {
         )
         val converted = liveBattle(enemyType = PokemonType.WATER)!!
         assertFalse(converted.typesAreSpeciesTypes)
-        assertEquals(DamageConfidence.UNAVAILABLE, present(verified, exactTrust(true), converted).damageConfidence)
+        val shown = present(verified, exactTrust(true), converted)
+        assertEquals(DamageConfidence.UNAVAILABLE, shown.damageConfidence)
+        assertTrue(CalcLimitation.GEN12_TYPE_CHANGED in shown.damageLimitations)
+        assertEquals(DataConfidence.UNAVAILABLE, shown.effectivenessConfidence)
+        assertNotNull(shown.damageUnavailableReason)
+    }
+
+    private fun refusedLive(battle: Gen12LiveBattle?): List<CalcLimitation> {
+        val seen = mutableListOf<DamageCalculationRequest>()
+        val shown = present(verified("gb_red"), exactTrust(true), checkNotNull(battle), seen)
+        assertEquals(DamageConfidence.UNAVAILABLE, shown.damageConfidence)
+        assertEquals(0, shown.maxDamage)
+        assertTrue("must not reach the engine", seen.isEmpty())
+        return shown.damageLimitations
+    }
+
+    @Test
+    fun aFaintedBattlerGetsNoDamage() {
+        assertTrue(CalcLimitation.GEN12_BATTLER_FAINTED in
+            refusedLive(liveBattle(editEnemy = { it.copy(hp = 0, maxHp = 150) })))
+        assertTrue(CalcLimitation.GEN12_BATTLER_FAINTED in refusedLive(liveBattle(editPlayer = { it.copy(hp = 0) })))
+    }
+
+    @Test
+    fun anImplausibleBattlerGetsNoDamage() {
+        val edits = listOf<(Gen1BattleMon) -> Gen1BattleMon>(
+            { it.copy(stats = it.stats.copy(attack = 0)) },
+            { it.copy(stats = it.stats.copy(defense = 0)) },
+            { it.copy(stats = it.stats.copy(speed = 0)) },
+            { it.copy(stats = it.stats.copy(special = 0)) },
+            { it.copy(maxHp = 0) },
+            { it.copy(hp = 131, maxHp = 130) }
+        )
+        for ((index, edit) in edits.withIndex()) {
+            assertTrue("enemy $index",
+                CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN in refusedLive(liveBattle(editEnemy = edit)))
+            assertTrue("player $index",
+                CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN in refusedLive(liveBattle(editPlayer = edit)))
+        }
+    }
+
+    @Test
+    fun aBattlerThatIsNotItsPartyRecordGetsNoDamage() {
+        // The party holds a level 50 Alakazam with these DVs.
+        for (battle in listOf(
+            liveBattle(editPlayer = { it.copy(level = 51) }),
+            liveBattle(editPlayer = { it.copy(dvs = it.dvs.copy(attack = 11)) }),
+            liveBattle(editPlayer = { it.copy(internalSpecies = gen1Species("Kadabra")) })
+        )) assertTrue(CalcLimitation.GEN12_IDENTITY_CONFLICT in refusedLive(battle))
+    }
+
+    @Test
+    fun aPartyOnlyLiveReadNeedsEveryFlagAndAnObservedOverworld() {
+        val state = CalcInputPreparation.fromParsed(
+            liveBattle()!!.player, "Alakazam", boosts = StatStages().toBoostStatBlock()
+        )
+        fun build(profile: RomHackProfile, presence: BattlePresence?) = CalcRequestBoundary.build(
+            profile = profile, trust = exactTrust(false), attacker = state,
+            defender = CalcParticipantState(species = "Snorlax", level = 50),
+            move = CalcMoveInput(name = "Psychic"), field = CalcFieldInput(gameType = CalcGameTypes.SINGLES),
+            activeBattle = false, battlePresence = presence
+        )
+        val red = verified("gb_red")
+        ready(build(red, BattlePresence.NOT_OBSERVED))
+        for (profile in listOf(red.copy(isVerified = false), red.copy(memoryLayoutVerified = false))) {
+            assertFalse(CalcCapabilityPolicy.isExactRuntimeVerified(profile, exactTrust(true)))
+            assertTrue(CalcLimitation.LIVE_INPUTS_NOT_VERIFIED in refusal(build(profile, BattlePresence.NOT_OBSERVED)))
+        }
+        for (presence in listOf(null, BattlePresence.UNKNOWN, BattlePresence.OBSERVED)) {
+            assertTrue("$presence", CalcLimitation.LIVE_INPUTS_NOT_VERIFIED in refusal(build(red, presence)))
+        }
+    }
+
+    @Test
+    fun aLiveGen2EstimateSaysThatBadgesAreMissing() {
+        val battle = gen2Battle()
+        val bodySlam = checkNotNull(Gen2DataPack.getMoveByName("Body Slam"))
+        val shown = BattlePresentationBuilder.build(
+            moveInfo = bodySlam, currentPp = 10, attacker = battle.player, defender = battle.enemy,
+            profile = verified("gbc_crystal"), runtimeTrust = exactTrust(true),
+            calculator = BattleDamageCalculator {
+                parseCalcResponseJson(it, answer("gen2_gsc", 2, List(39) { roll -> 40 + roll }, hp = 150))
+            },
+            attackerStages = battle.playerStages, defenderStages = battle.enemyStages,
+            dataPack = Gen2DataPack, gen12Battle = battle
+        )
+        assertEquals(DamageConfidence.ESTIMATE, shown.damageConfidence)
+        assertTrue("adge boosts are not applied" in checkNotNull(shown.damageCaveat))
     }
 
     @Test

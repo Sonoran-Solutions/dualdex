@@ -22,6 +22,15 @@
 //     Gen 1 badge -> paralysis for Speed, or the injected liveStats), so those
 //     writes are ignored. Critical hits that ignore modifiers (`ignoreMods`)
 //     read `rawStats`, which stay the true unboosted, un-badged party stats.
+//
+// A caller that knows actual stats has two ways to supply them, and they are not
+// interchangeable:
+//   rawStats   unmodified stats as the status screen shows them. They replace the
+//              DV/Stat Exp result, so stages, badges, burn, screens and critical
+//              hits all apply to them. rawStats.hp is the maximum HP every
+//              percentage, KO chance and description is computed from.
+//   liveStats  battle-struct values that already include every modifier. They
+//              replace the effective stat only; critical hits ignore them.
 
 import { calculate, Generations, Pokemon, Move, Field } from '@smogon/calc';
 import {
@@ -32,7 +41,7 @@ const STATS6 = ['hp', 'atk', 'def', 'spa', 'spd', 'spe'];
 const DV_KEYS = ['atk', 'def', 'spe', 'spc'];
 const STAT_EXP_KEYS = ['hp', 'atk', 'def', 'spe', 'spc'];
 const STATUSES = ['', 'brn', 'par', 'psn', 'tox', 'slp', 'frz'];
-const POKEMON_KEYS = ['species', 'level', 'dvs', 'statExp', 'boosts', 'status', 'curHP', 'item', 'badges', 'liveStats'];
+const POKEMON_KEYS = ['species', 'level', 'dvs', 'statExp', 'boosts', 'status', 'curHP', 'item', 'badges', 'rawStats', 'liveStats'];
 const SIDE_KEYS = ['isReflect', 'isLightScreen', 'isProtected', 'isForesight'];
 const GEN2_WEATHERS = ['Sun', 'Rain', 'Sand'];
 
@@ -118,7 +127,8 @@ function parseBoosts(where, raw, gen) {
   return Object.assign(boosts, parseSpecialSplit(where, raw, gen, (w, v) => intInRange(w, v, -6, 6)));
 }
 
-function parseLiveStats(where, raw, gen) {
+// Shared by rawStats and liveStats; see the header for how the two differ.
+function parseStats(where, raw, gen) {
   if (raw === undefined) return {};
   checkKeys(where, raw, STATS6.concat(['spc']));
   const out = parseSpecialSplit(where, raw, gen, (w, v) => intInRange(w, v, 1, 999));
@@ -196,7 +206,7 @@ function buildPokemon(gen, gens, where, raw) {
   const statExp = parseStatExp(where + '.statExp', raw.statExp);
   const boosts = parseBoosts(where + '.boosts', raw.boosts, gen);
   const badges = parseBadges(where + '.badges', raw.badges, gen);
-  const live = parseLiveStats(where + '.liveStats', raw.liveStats, gen);
+  const live = parseStats(where + '.liveStats', raw.liveStats, gen);
 
   const status = raw.status === undefined || raw.status === null ? '' : raw.status;
   if (!STATUSES.includes(status)) fail(where + '.status is not a supported status: ' + JSON.stringify(raw.status));
@@ -210,9 +220,12 @@ function buildPokemon(gen, gens, where, raw) {
     item = found.name;
   }
 
-  const rawStats = calcRawStats(species.baseStats, dvs, statExp, level);
+  const rawStats = Object.assign(
+    calcRawStats(species.baseStats, dvs, statExp, level),
+    parseStats(where + '.rawStats', raw.rawStats, gen),
+  );
   if (hasOwn(live, 'hp') && live.hp !== rawStats.hp) {
-    fail(where + '.liveStats.hp (' + live.hp + ') does not match the max HP derived from DVs/Stat Exp (' + rawStats.hp + ')');
+    fail(where + '.liveStats.hp (' + live.hp + ') does not match the max HP (' + rawStats.hp + ')');
   }
   // Both games store the burn-halved Attack in the battle struct, while the
   // damage routine below halves Attack for burn again: a live Atk with burn
@@ -256,7 +269,8 @@ function buildMove(gen, gens, raw, attackerDVs) {
       overrides.type = type.name;
     }
     if (hasOwn(raw.overrides, 'basePower')) {
-      overrides.basePower = intInRange('move.overrides.basePower', raw.overrides.basePower, 0, 255);
+      // Not 0: the library reads it as "no override" and would silently use the listed power.
+      overrides.basePower = intInRange('move.overrides.basePower', raw.overrides.basePower, 1, 255);
     }
   }
 

@@ -25,10 +25,15 @@ data class Gen12ManualSide(
     val level: String = "",
     val dvs: Map<Gen12Stat, String> = emptyMap(),
     val statExp: Map<Gen12Stat, String> = emptyMap(),
-    /** Stats read off the status screen; each one replaces the computed stat. */
+    /**
+     * Stats read off the status screen; each one replaces the computed stat. That screen shows neither
+     * stages nor badge boosts nor burn, so all of those (and critical hits) still apply to them.
+     */
     val directStats: Map<Gen12Stat, String> = emptyMap(),
     val item: String? = null,
-    val isBurned: Boolean = false
+    val isBurned: Boolean = false,
+    /** 0..255, needed by the attacker's Return and Frustration only; blank means unknown. */
+    val happiness: String = ""
 )
 
 data class Gen12ManualInput(
@@ -113,7 +118,8 @@ object Gen12ManualCalc {
         }
         val result = CalcAuthorizedExecution.calculate(ready.verdict, calculate)
         if (!result.success) return "Damage unavailable · ${result.error ?: "unknown error"}"
-        val percent = { damage: Int -> "%.1f".format(java.util.Locale.US, damage * 100.0 / result.defenderMaxHP) }
+        // Truncated to tenths like the engine's own description, so the two lines never disagree.
+        val percent = { damage: Int -> (damage * 1000 / result.defenderMaxHP).let { "${it / 10}.${it % 10}" } }
         return buildString {
             append(CalcResultPresentation.forVerdict(ready.verdict, ready.request).headline)
             append("\n\n${result.desc}")
@@ -161,7 +167,10 @@ object Gen12ManualCalc {
                 evs = block(side.statExp, "Stat Exp", 0..Gen12CalcInputs.MAX_STAT_EXP, 0),
                 item = side.item,
                 status = if (side.isBurned) "brn" else null,
-                gen12 = CalcGen12Participant(finalStats = direct.takeIf { it != StatBlock() })
+                gen12 = CalcGen12Participant(
+                    rawStats = direct.takeIf { it != StatBlock() },
+                    happiness = number(side.happiness, "happiness", 0..255, -1).takeIf { it >= 0 }
+                )
             )
         }
 }

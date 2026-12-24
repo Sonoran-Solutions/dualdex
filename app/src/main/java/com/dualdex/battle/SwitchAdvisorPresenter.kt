@@ -10,9 +10,13 @@ import com.dualdex.calculator.CalcRequestBoundary
 import com.dualdex.calculator.CalcRequestOutcome
 import com.dualdex.calculator.CalcRuleset
 import com.dualdex.calculator.CalcSupport
+import com.dualdex.calculator.Gen12BattleKey
+import com.dualdex.calculator.Gen12CalcInputs
+import com.dualdex.calculator.Gen12LiveOperands
 import com.dualdex.pokemon.GameDataPack
 import com.dualdex.pokemon.MoveCategory
 import com.dualdex.pokemon.ParsedPokemon
+import com.dualdex.pokemon.gen12.Gen12LiveBattle
 import com.dualdex.pokemon.hns.BattlerRuntimeObservation
 import com.dualdex.pokemon.hns.HnsChallengeSettingsSnapshot
 import com.dualdex.romhack.RomHackProfile
@@ -61,7 +65,8 @@ data class SwitchAdvisorCacheKey(
     val enemyStages: StatStages?,
     val challengeSettings: HnsChallengeSettingsSnapshot?,
     val playerBattlerState: BattlerRuntimeObservation?,
-    val enemyBattlerState: BattlerRuntimeObservation?
+    val enemyBattlerState: BattlerRuntimeObservation?,
+    val gen12Battle: Gen12BattleKey? = null
 ) {
     companion object {
         fun from(input: SwitchAdvisorInput): SwitchAdvisorCacheKey {
@@ -85,7 +90,8 @@ data class SwitchAdvisorCacheKey(
                 enemyStages = input.enemyStages,
                 challengeSettings = input.challengeSettings,
                 playerBattlerState = input.playerBattlerState,
-                enemyBattlerState = input.enemyBattlerState
+                enemyBattlerState = input.enemyBattlerState,
+                gen12Battle = Gen12BattleKey.from(input.gen12Battle)
             )
         }
     }
@@ -104,8 +110,17 @@ data class SwitchAdvisorInput(
     val challengeSettings: HnsChallengeSettingsSnapshot? = null,
     val playerBattlerState: BattlerRuntimeObservation? = null,
     val enemyBattlerState: BattlerRuntimeObservation? = null,
-    val activeBattle: Boolean = true
+    val activeBattle: Boolean = true,
+    /** The Game Boy battle [opponent] comes from; without it no Gen 1/2 damage is calculated. */
+    val gen12Battle: Gen12LiveBattle? = null
 ) {
+    /**
+     * False when a ranking would rest on wrong facts: the opponent's types are no longer its species'
+     * types, or the party is not the one that is fighting.
+     */
+    val isMatchupKnown: Boolean
+        get() = gen12Battle?.let { it.enemyTypesAreSpeciesTypes && it.playerConflicts.isEmpty() } ?: true
+
     fun hasHealthyBench(): Boolean = playerParty.withIndex().any { (slot, mon) ->
         SwitchAdvisor.isEligibleBenchMember(slot, activePlayerSlot, mon)
     }
@@ -200,6 +215,7 @@ class SwitchAdvisorPresenter(
 
     /** Runs one synchronous ranking pass using the authorized calculator boundary. */
     fun evaluateSync(input: SwitchAdvisorInput): List<SwitchRecommendation> {
+        if (!input.isMatchupKnown) return emptyList()
         val evaluator = evaluatorOverride?.invoke(input) ?: buildAuthorizedEvaluator(input)
         return SwitchAdvisor.rankSwitches(
             playerParty = input.playerParty,
@@ -263,9 +279,16 @@ class SwitchAdvisorPresenter(
             val benchSpecies = speciesNameOf(benchMon)
             if (opponentSpecies.isBlank() || benchSpecies.isBlank()) return@evaluator null
 
+            // A Game Boy battler needs its battle-struct stats; its party record is not a substitute.
+            val isGen12 = Gen12CalcInputs.isGen12(capability.ruleset)
+            val battle = input.gen12Battle
+            if (isGen12 && (battle == null || opponent != battle.enemy)) return@evaluator null
+
             // A benched mon switching in starts with neutral stat stages (0); the active opponent
             // retains its observed in-battle stages.
-            val benchState = CalcParticipantPresenter.attacker(
+            val benchState = if (isGen12) {
+                Gen12LiveOperands.bench(benchMon, battle!!, input.dataPack) ?: return@evaluator null
+            } else CalcParticipantPresenter.attacker(
                 party = input.playerParty,
                 selectedIndex = benchSlot,
                 speciesNameOf = ::speciesNameOf,
@@ -275,7 +298,9 @@ class SwitchAdvisorPresenter(
                 isExactHns = isExactHns,
                 activeBattle = input.activeBattle
             )
-            val opponentState = CalcParticipantPresenter.defender(
+            val opponentState = if (isGen12) {
+                Gen12LiveOperands.enemy(battle!!, input.dataPack) ?: return@evaluator null
+            } else CalcParticipantPresenter.defender(
                 observedOpponent = opponent,
                 chosenSpecies = opponentSpecies,
                 enemyStages = input.enemyStages,
@@ -321,7 +346,8 @@ class SwitchAdvisorPresenter(
                 maxDamage = response.maxDamage,
                 defenderMaxHp = targetMaxHp,
                 support = ready.verdict.support,
-                koChanceText = response.koChanceText
+                koChanceText = response.koChanceText,
+                limitations = ready.verdict.limitations
             )
         }
     }

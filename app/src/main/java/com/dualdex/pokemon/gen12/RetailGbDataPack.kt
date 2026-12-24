@@ -6,7 +6,7 @@ import com.dualdex.pokemon.MoveInfo
 import com.dualdex.pokemon.PokemonType
 import com.dualdex.pokemon.SpeciesInfo
 
-private val SPECIAL_TYPES = setOf(
+internal val SPECIAL_TYPES = setOf(
     PokemonType.FIRE, PokemonType.WATER, PokemonType.GRASS, PokemonType.ELECTRIC,
     PokemonType.PSYCHIC, PokemonType.ICE, PokemonType.DRAGON, PokemonType.DARK
 )

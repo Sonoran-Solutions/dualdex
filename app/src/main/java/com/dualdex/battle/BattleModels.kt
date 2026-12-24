@@ -5,9 +5,6 @@ import com.dualdex.calculator.CalcCapabilityVerdict
 import com.dualdex.calculator.CalcFieldInput
 import com.dualdex.calculator.CalcCapabilityPolicy
 import com.dualdex.calculator.CalcGameTypes
-import com.dualdex.calculator.CalcGen12Badges
-import com.dualdex.calculator.CalcGen12Participant
-import com.dualdex.calculator.CalcInputPreparation
 import com.dualdex.calculator.CalcLimitation
 import com.dualdex.calculator.CalcMoveInput
 import com.dualdex.calculator.CalcPokemonInput
@@ -20,6 +17,7 @@ import com.dualdex.calculator.DamageCalculationRequest
 import com.dualdex.calculator.DamageCalculationResponse
 import com.dualdex.calculator.DamageCalculator
 import com.dualdex.calculator.Gen12CalcInputs
+import com.dualdex.calculator.Gen12LiveOperands
 import com.dualdex.calculator.SideConditions
 import com.dualdex.calculator.StatBlock
 import com.dualdex.pokemon.GameDataPack
@@ -33,6 +31,7 @@ import com.dualdex.pokemon.PokemonType
 import com.dualdex.pokemon.SpeciesDatabase
 import com.dualdex.pokemon.TypeChart
 import com.dualdex.pokemon.gen12.Gen12LiveBattle
+import com.dualdex.pokemon.gen12.Gen2HiddenPower
 import com.dualdex.romhack.RomHackProfile
 import com.dualdex.romhack.RuntimeRomTrust
 import java.util.concurrent.ConcurrentHashMap
@@ -209,12 +208,17 @@ data class StatStages(
         spd = spd
     )
 
-    fun activeStageChips(): List<Pair<String, Int>> {
+    /** Gen 1 has one Special stat, stored here in both Special fields, so it gets a single chip. */
+    fun activeStageChips(generation: Int = 3): List<Pair<String, Int>> {
         val list = mutableListOf<Pair<String, Int>>()
         if (atk != 0) list += "Atk" to atk
         if (def != 0) list += "Def" to def
-        if (spa != 0) list += "SpA" to spa
-        if (spd != 0) list += "SpD" to spd
+        if (generation == 1) {
+            if (spa != 0) list += "Spc" to spa
+        } else {
+            if (spa != 0) list += "SpA" to spa
+            if (spd != 0) list += "SpD" to spd
+        }
         if (spe != 0) list += "Spe" to spe
         if (acc != 0) list += "Acc" to acc
         if (eva != 0) list += "Eva" to eva
@@ -222,6 +226,17 @@ data class StatStages(
     }
 
     companion object {
+        /**
+         * Names of the seven stage rows (attack, defense, speed, both specials, accuracy, evasion). The
+         * fifth is null in Gen 1, whose one Special is already the fourth.
+         */
+        fun rowNames(generation: Int): List<String?> = listOf(
+            "Attack", "Defense", "Speed",
+            if (generation == 1) "Special" else "Sp. Atk",
+            if (generation == 1) null else "Sp. Def",
+            "Accuracy", "Evasion"
+        )
+
         fun formatStage(stage: Int?): String = when {
             stage == null -> "?"
             stage > 0 -> "+$stage"
@@ -611,7 +626,9 @@ object MoveEffectiveness {
         defender: ParsedPokemon?,
         profile: RomHackProfile,
         runtimeTrust: com.dualdex.romhack.RuntimeRomTrust? = null,
-        dataPack: GameDataPack = GameDataPackRegistry.getForProfile(profile.engine, profile.hasPhysSpecSplit, profile.gameDataPackId)
+        dataPack: GameDataPack = GameDataPackRegistry.getForProfile(profile.engine, profile.hasPhysSpecSplit, profile.gameDataPackId),
+        /** The type [moveId] has for its user when that is not its listed type. */
+        moveType: PokemonType? = null
     ): Pair<EffectivenessLabel?, DataConfidence> {
         if (moveId <= 0 || (if (profile.gameDataPackId.equals("unbound_exact", true))
                 dataPack.getMove(moveId) == null else !MoveDatabase.isKnown(moveId))) {
@@ -628,8 +645,7 @@ object MoveEffectiveness {
             return null to DataConfidence.UNAVAILABLE
         }
         val pack = dataPack
-        val moveInfo = MoveDatabase.get(moveId, pack)
-        val label = confidence(moveInfo.type, defT1, defT2, profile.steelResistsGhostDark, pack)
+        val label = confidence(moveType ?: MoveDatabase.get(moveId, pack).type, defT1, defT2, profile.steelResistsGhostDark, pack)
         val resolvedDefender = pack.getSpeciesByRomSpeciesId(defender.species)
         val defenderAuthorityId = resolvedDefender?.id ?: defender.species
         val defenderDataAuthoritative = profile.customSpecies.containsKey(defender.species) ||
@@ -724,6 +740,10 @@ data class MovePresentation(
     val hasDamage: Boolean get() = damageConfidence == DamageConfidence.VERIFIED && maxDamage > 0
     val effectivenessVerified: Boolean get() = effectivenessConfidence == DataConfidence.VERIFIED
     val damageVerified: Boolean get() = damageConfidence == DamageConfidence.VERIFIED
+
+    /** What a Gen 1/2 estimate leaves out; null when nothing, or when there is no estimate. */
+    val damageCaveat: String?
+        get() = Gen12CalcInputs.caveatText(damageLimitations).takeIf { damageConfidence == DamageConfidence.ESTIMATE }
 
     /**
      * The compact unavailable text for the move card: one line for a single blocker (plus the observed
@@ -927,14 +947,10 @@ object ParticipantSummaryBuilder {
             types = emptyList()
         }
 
-        val stats = listOf(
-            "HP" to mon.maxHp,
-            "Atk" to mon.attack,
-            "Def" to mon.defense,
-            "SpA" to mon.spAttack,
-            "SpD" to mon.spDefense,
-            "Spe" to mon.speed
-        )
+        val stats = listOf("HP" to mon.maxHp, "Atk" to mon.attack, "Def" to mon.defense) +
+            (if (pack.generation == 1) listOf("Spc" to mon.spAttack)
+            else listOf("SpA" to mon.spAttack, "SpD" to mon.spDefense)) +
+            ("Spe" to mon.speed)
         val moves = mon.moves.toList().map { id ->
             if (id > 0) {
                 if (profile.gameDataPackId.equals("unbound_exact", true) || pack.generation <= 2) {
@@ -1002,7 +1018,10 @@ object BattlePresentationBuilder {
         val moveKnown = if (profile.gameDataPackId.equals("unbound_exact", true) || pack.generation <= 2) {
             pack.getMove(moveInfo.id) != null
         } else MoveDatabase.isKnown(moveInfo.id)
-        val resolvedMoveInfo = if (moveKnown) MoveDatabase.get(moveInfo.id, pack) else moveInfo
+        val resolvedMoveInfo = if (moveKnown) {
+            Gen2HiddenPower.resolve(MoveDatabase.get(moveInfo.id, pack), attacker, pack.generation)
+        } else moveInfo
+        val hiddenPowerUnresolved = moveKnown && Gen2HiddenPower.isUnresolved(resolvedMoveInfo, pack.generation)
         val attackerLevel = attacker.level.coerceAtLeast(1)
         val defenderLevel = defender?.level ?: attackerLevel
 
@@ -1021,7 +1040,11 @@ object BattlePresentationBuilder {
             null
         }
         val category = if (moveKnown) {
-            if (hnsDamage != null) hnsDamage.category else MoveEffectiveness.resolveMoveCategory(resolvedMoveInfo, profile)
+            when {
+                hnsDamage != null -> hnsDamage.category
+                hiddenPowerUnresolved -> null
+                else -> MoveEffectiveness.resolveMoveCategory(resolvedMoveInfo, profile)
+            }
         } else null
 
         val description = MovePresentationFactory.descriptionFor(
@@ -1035,9 +1058,12 @@ object BattlePresentationBuilder {
         // Evaluate effectiveness
         val (effLabel, effConfidence) = if (moveKnown && hnsDamage != null) {
             hnsDamage.effectiveness to hnsDamage.effectivenessConfidence
-        } else if (moveKnown) {
-            MoveEffectiveness.evaluate(resolvedMoveInfo.id, category, defender, profile, runtimeTrust, pack)
+        } else if (moveKnown && !hiddenPowerUnresolved && gen12Battle?.enemyTypesAreSpeciesTypes != false) {
+            MoveEffectiveness.evaluate(
+                resolvedMoveInfo.id, category, defender, profile, runtimeTrust, pack, moveType = resolvedMoveInfo.type
+            )
         } else {
+            // A changed defender type or an unknown Hidden Power has no honest effectiveness.
             null to DataConfidence.UNAVAILABLE
         }
 
@@ -1120,7 +1146,7 @@ object BattlePresentationBuilder {
             moveId = resolvedMoveInfo.id,
             name = if (moveKnown) resolvedMoveInfo.name else "Unknown Move (#${resolvedMoveInfo.id})",
             typeName = when {
-                !moveKnown -> MoveEffectiveness.UNAVAILABLE
+                !moveKnown || hiddenPowerUnresolved -> MoveEffectiveness.UNAVAILABLE
                 hnsDamage != null -> hnsDamage.moveType?.displayName ?: MoveEffectiveness.UNAVAILABLE
                 else -> resolvedMoveInfo.type.displayName
             },
@@ -1153,8 +1179,8 @@ object BattlePresentationBuilder {
     }
 
     /**
-     * Authorizes one move of an observed Game Boy battle. Null when the shown pair is not the pair
-     * in the battle structs, or when a type change makes the species' types wrong.
+     * Authorizes one move of an observed Game Boy battle. Null when the shown pair is not the pair in
+     * the battle structs; a battler that cannot be calculated with is refused with its reason.
      */
     private fun gen12Outcome(
         battle: Gen12LiveBattle,
@@ -1165,24 +1191,12 @@ object BattlePresentationBuilder {
         runtimeTrust: RuntimeRomTrust?,
         pack: GameDataPack
     ): CalcRequestOutcome? {
-        if (attacker != battle.player || defender != battle.enemy || !battle.typesAreSpeciesTypes) return null
-        fun state(mon: ParsedPokemon, stages: StatStages) = pack.getSpeciesByRomSpeciesId(mon.species)?.let {
-            CalcInputPreparation.fromParsed(mon, it.name, boosts = stages.toBoostStatBlock()).copy(
-                gen12 = CalcGen12Participant(
-                    finalStats = StatBlock(
-                        hp = mon.maxHp, atk = mon.attack, def = mon.defense,
-                        spa = mon.spAttack, spd = mon.spDefense, spe = mon.speed
-                    ),
-                    // Only the player has badges; the opponent observably has none.
-                    badges = if (mon === battle.enemy) CalcGen12Badges() else battle.badgesMask?.let(CalcGen12Badges::fromGen1Mask)
-                )
-            )
-        }
+        if (attacker != battle.player || defender != battle.enemy) return null
         return CalcRequestBoundary.build(
             profile = profile,
             trust = runtimeTrust,
-            attacker = state(battle.player, battle.playerStages) ?: return null,
-            defender = state(battle.enemy, battle.enemyStages) ?: return null,
+            attacker = Gen12LiveOperands.player(battle, pack) ?: return null,
+            defender = Gen12LiveOperands.enemy(battle, pack) ?: return null,
             move = CalcMoveInput(name = move.name),
             field = CalcFieldInput(gameType = CalcGameTypes.SINGLES),
             activeBattle = true,

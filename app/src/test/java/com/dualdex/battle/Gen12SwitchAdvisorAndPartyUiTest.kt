@@ -1,18 +1,29 @@
 package com.dualdex.battle
 
+import com.dualdex.calculator.CalcLimitation
 import com.dualdex.calculator.CalcSupport
+import com.dualdex.calculator.DamageCalculationRequest
+import com.dualdex.calculator.DamageCalculationResponse
+import com.dualdex.calculator.buildCalcRequestJson
 import com.dualdex.companion.ui.PartyStatCell
 import com.dualdex.companion.ui.PartySlotModel
 import com.dualdex.pokemon.Gen3VanillaDataPack
 import com.dualdex.pokemon.MoveCategory
 import com.dualdex.pokemon.ParsedPokemon
 import com.dualdex.pokemon.PokemonType
+import com.dualdex.pokemon.gen12.Gen12JoinConflict
+import com.dualdex.pokemon.gen12.Gen12LiveBattle
 import com.dualdex.pokemon.gen12.Gen1DataPack
 import com.dualdex.pokemon.gen12.Gen2DataPack
+import com.dualdex.pokemon.gen12.Gen2MapNames
 import com.dualdex.pokemon.gen12.RetailGbDataPack
+import com.dualdex.romhack.ProfileMatchMethod
 import com.dualdex.romhack.RomHackProfile
 import com.dualdex.romhack.RuntimeRomTrust
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -163,6 +174,197 @@ class Gen12SwitchAdvisorAndPartyUiTest {
         assertEquals(MoveCategory.PHYSICAL, Gen2DataPack.getMoveByName("Shadow Ball")!!.category)
     }
 
+    // --- live battle operands -------------------------------------------------------------------
+
+    private val hash = "a".repeat(64)
+    private val trust = RuntimeRomTrust(
+        matchMethod = ProfileMatchMethod.EXACT_SHA256, detectedSha256 = hash, activeRomSha256 = hash,
+        profileVerified = true, memoryLayoutVerified = true, battleStateReadVerified = true,
+        profileSha256Hashes = listOf(hash)
+    )
+    private val red = RomHackProfile(
+        id = "gb_red", name = "Red", baseGame = "Red", gameId = 0, engine = "Gen 1", gameDataPackId = Gen1DataPack.id,
+        sha256Hashes = listOf(hash), isVerified = true, memoryLayoutVerified = true, battleStateReadVerified = true
+    )
+    private val crystal = red.copy(id = "gbc_crystal", engine = "Gen 2", gameDataPackId = Gen2DataPack.id)
+
+    private fun battle(player: ParsedPokemon, enemy: ParsedPokemon) = Gen12LiveBattle(
+        activePartySlot = 0, player = player, playerStages = StatStages(), enemy = enemy,
+        enemyStages = StatStages(def = 2), badgesMask = 0x01,
+        playerTypesAreSpeciesTypes = true, enemyTypesAreSpeciesTypes = true
+    )
+
+    private fun input(battle: Gen12LiveBattle, vararg bench: ParsedPokemon, gen2: Boolean = false) = SwitchAdvisorInput(
+        playerParty = listOf(battle.player) + bench, activePlayerSlot = 0, opponent = battle.enemy, activeEnemySlot = 0,
+        profile = if (gen2) crystal else red, dataPack = if (gen2) Gen2DataPack else Gen1DataPack, runtimeTrust = trust,
+        enemyStages = battle.enemyStages, gen12Battle = battle
+    )
+
+    private fun evaluate(input: SwitchAdvisorInput, seen: MutableList<DamageCalculationRequest> = mutableListOf()) =
+        SwitchAdvisorPresenter(calculator = BattleDamageCalculator {
+            seen += it
+            DamageCalculationResponse(success = true, minDamage = 40, maxDamage = 60, defenderMaxHP = 150)
+        }).evaluateSync(input)
+
+    @Test
+    fun theOpponentKeepsItsBattleStatsAndTheBenchItsRecord() {
+        val battle = battle(mon(Gen1DataPack, "Rattata", "Tackle"), mon(Gen1DataPack, "Tauros", "Body Slam").copy(defense = 204))
+        val bench = mon(Gen1DataPack, "Snorlax", "Body Slam", status = 1L shl 4).copy(attack = 77)
+        val seen = mutableListOf<DamageCalculationRequest>()
+        val rec = evaluate(input(battle, bench), seen).single()
+        assertEquals(SwitchRecommendationSource.CALCULATOR, rec.source)
+
+        val offense = JSONObject(buildCalcRequestJson(seen.single { it.attacker.species == "Snorlax" }))
+        // Already doubled by the +2 in the battle struct, so it is sent as final.
+        assertEquals(204, offense.getJSONObject("defender").getJSONObject("liveStats").getInt("def"))
+        val attacker = offense.getJSONObject("attacker")
+        assertEquals(77, attacker.getJSONObject("rawStats").getInt("atk"))
+        assertEquals("brn", attacker.getString("status"))
+        assertTrue(attacker.getJSONObject("badges").getBoolean("atk"))
+        assertFalse(attacker.has("liveStats"))
+        val defense = JSONObject(buildCalcRequestJson(seen.single { it.attacker.species == "Tauros" }))
+        assertTrue(defense.getJSONObject("attacker").has("liveStats"))
+        // What the estimate leaves out is shown with the recommendation.
+        assertTrue("eather and screens" in checkNotNull(rec.caveat))
+    }
+
+    @Test
+    fun aFaintedActivePokemonDoesNotSilenceTheAdvisorButAFaintedOpponentDoes() {
+        val living = mon(Gen1DataPack, "Tauros", "Body Slam")
+        val fainted = mon(Gen1DataPack, "Rattata", "Tackle").copy(currentHp = 0)
+        val bench = mon(Gen1DataPack, "Snorlax", "Body Slam")
+        val rec = evaluate(input(battle(fainted, living), bench)).single()
+        assertEquals("Snorlax" to SwitchRecommendationSource.CALCULATOR, rec.speciesName to rec.source)
+        assertTrue(evaluate(input(battle(bench, living.copy(currentHp = 0)), bench)).isEmpty())
+    }
+
+    @Test
+    fun aConvertedOpponentIsWithheldByMovesAndSwitchesAlike() {
+        val player = mon(Gen2DataPack, "Snorlax", "Body Slam")
+        val normal = battle(player, mon(Gen2DataPack, "Porygon2", "Tri Attack"))
+        val ghost = normal.copy(enemyTypesAreSpeciesTypes = false)
+        val bench = mon(Gen2DataPack, "Tauros", "Body Slam")
+        fun shown(battle: Gen12LiveBattle) = BattlePresentationBuilder.build(
+            moveInfo = checkNotNull(Gen2DataPack.getMoveByName("Body Slam")), currentPp = 10, attacker = battle.player,
+            defender = battle.enemy, profile = crystal, runtimeTrust = trust,
+            calculator = BattleDamageCalculator {
+                DamageCalculationResponse(success = true, minDamage = 40, maxDamage = 60, defenderMaxHP = 150)
+            },
+            attackerStages = battle.playerStages, defenderStages = battle.enemyStages, dataPack = Gen2DataPack,
+            gen12Battle = battle
+        )
+        assertEquals(DamageConfidence.ESTIMATE, shown(normal).damageConfidence)
+        assertEquals(1, evaluate(input(normal, bench, gen2 = true)).size)
+
+        assertEquals(DamageConfidence.UNAVAILABLE, shown(ghost).damageConfidence)
+        assertEquals(DataConfidence.UNAVAILABLE, shown(ghost).effectivenessConfidence)
+        assertTrue(CalcLimitation.GEN12_TYPE_CHANGED in shown(ghost).damageLimitations)
+        assertTrue(evaluate(input(ghost, bench, gen2 = true)).isEmpty())
+        // The active Pokemon's own type change says nothing about the bench.
+        assertEquals(1, evaluate(input(normal.copy(playerTypesAreSpeciesTypes = false), bench, gen2 = true)).size)
+    }
+
+    @Test
+    fun aPartyThatIsNotTheOneFightingGetsNoAdvice() {
+        val battle = battle(mon(Gen1DataPack, "Rattata"), mon(Gen1DataPack, "Tauros", "Body Slam"))
+            .copy(playerConflicts = setOf(Gen12JoinConflict.LEVEL))
+        assertTrue(evaluate(input(battle, mon(Gen1DataPack, "Snorlax", "Body Slam"))).isEmpty())
+    }
+
+    @Test
+    fun everyObservedOperandIsPartOfTheCacheKeys() {
+        val player = mon(Gen2DataPack, "Snorlax", "Hidden Power")
+        val base = battle(player, mon(Gen2DataPack, "Dragonite", "Outrage"))
+        val bench = mon(Gen2DataPack, "Tauros", "Return")
+        fun switchKey(battle: Gen12LiveBattle, benched: ParsedPokemon = bench) =
+            SwitchAdvisorCacheKey.from(input(battle, benched, gen2 = true))
+        fun moveKey(battle: Gen12LiveBattle) = BattleMovePresentationCacheKey.from(
+            battle.player, battle.enemy, crystal, trust, battle.playerStages, battle.enemyStages,
+            BattleHnsCalculationContext(emptyList(), 0, 0, null, null, null, true), battle
+        )
+        assertEquals(switchKey(base), switchKey(base.copy()))
+        assertEquals(moveKey(base), moveKey(base.copy()))
+        for (changed in listOf(
+            base.copy(enemy = base.enemy.copy(defense = 1)), base.copy(enemy = base.enemy.copy(spDefense = 1)),
+            base.copy(enemyTypesAreSpeciesTypes = false), base.copy(badgesMask = 0),
+            base.copy(playerConflicts = setOf(Gen12JoinConflict.DVS))
+        )) {
+            assertNotEquals(switchKey(base), switchKey(changed))
+            assertNotEquals(moveKey(base), moveKey(changed))
+        }
+        // Hidden Power follows the DVs and Return the happiness.
+        assertNotEquals(moveKey(base), moveKey(base.copy(player = player.copy(attackIv = 1))))
+        assertNotEquals(switchKey(base), switchKey(base, bench.copy(attackIv = 1)))
+        assertNotEquals(switchKey(base), switchKey(base, bench.copy(friendship = 255)))
+    }
+
+    @Test
+    fun hiddenPowerHasItsDvTypeEverywhere() {
+        // 15/13/15/15 is Ice 70.
+        val snorlax = mon(Gen2DataPack, "Snorlax", "Hidden Power")
+            .copy(attackIv = 15, defenseIv = 13, speedIv = 15, spAttackIv = 15, spDefenseIv = 15)
+        val dragonite = mon(Gen2DataPack, "Dragonite", "Outrage")
+        val hiddenPower = checkNotNull(Gen2DataPack.getMoveByName("Hidden Power"))
+        fun shown(attacker: ParsedPokemon): MovePresentation {
+            val battle = battle(attacker, dragonite)
+            return BattlePresentationBuilder.build(
+                moveInfo = hiddenPower, currentPp = 10, attacker = attacker, defender = dragonite, profile = crystal,
+                runtimeTrust = trust, calculator = BattleDamageCalculator { DamageCalculationResponse(success = false) },
+                attackerStages = StatStages(), defenderStages = StatStages(), dataPack = Gen2DataPack, gen12Battle = battle
+            )
+        }
+        val ice = shown(snorlax)
+        assertEquals("Ice" to MoveCategory.SPECIAL, ice.typeName to ice.category)
+        assertEquals("70", ice.powerDisplay)
+        assertEquals(EffectivenessLabel.EXTREMELY_EFFECTIVE.displayName, ice.effectiveness)
+        // Without the DVs there is no type to show, and Normal would be wrong.
+        val unknown = shown(snorlax.copy(ivsEvsKnown = false))
+        assertEquals(MoveEffectiveness.UNAVAILABLE to MoveEffectiveness.UNAVAILABLE, unknown.typeName to unknown.effectiveness)
+        assertNull(unknown.category)
+
+        val offense = rank(Gen2DataPack, dragonite, snorlax).single()
+        assertEquals(PokemonType.ICE to 4.0, offense.bestMoveType to offense.offenseEffectiveness)
+        // No STAB for Normal Snorlax, whose damage score then equals that of Psychic Alakazam. Both are
+        // hit neutrally by Dragonite's Dragon and Flying, so nothing else separates them.
+        val score = { name: String ->
+            rank(Gen2DataPack, dragonite, snorlax.copy(species = romId(Gen2DataPack, name))).single().score
+        }
+        assertEquals(score("Alakazam"), score("Snorlax"), 0.0)
+        assertTrue("an Ice type does get STAB", score("Articuno") > score("Snorlax"))
+
+        val party = PartySlotModel.moveOf(snorlax, hiddenPower.id, Gen2DataPack)
+        assertEquals(Triple(PokemonType.ICE, MoveCategory.SPECIAL, "70"), Triple(party.type, party.category, party.powerDisplay))
+        val tackle = checkNotNull(Gen2DataPack.getMoveByName("Tackle"))
+        assertEquals(tackle, PartySlotModel.moveOf(snorlax, tackle.id, Gen2DataPack))
+    }
+
+    // --- battle console -------------------------------------------------------------------------
+
+    @Test
+    fun gen1HasOneSpecialStageAndStat() {
+        val stages = StatStages(spa = 2, spd = 2, spe = -1)
+        assertEquals(listOf("Spc" to 2, "Spe" to -1), stages.activeStageChips(1))
+        assertEquals(listOf("SpA" to 2, "SpD" to 2, "Spe" to -1), stages.activeStageChips(2))
+        assertEquals(listOf("Attack", "Defense", "Speed", "Special", null, "Accuracy", "Evasion"), StatStages.rowNames(1))
+        assertEquals("Sp. Def", StatStages.rowNames(2)[4])
+        fun names(pack: RetailGbDataPack, profile: RomHackProfile) = ParticipantSummaryBuilder
+            .build(mon(pack, "Alakazam"), 0, profile, dataPack = pack).statNames.map { it.first }
+        assertEquals(listOf("HP", "Atk", "Def", "Spc", "Spe"), names(Gen1DataPack, red))
+        assertEquals(listOf("HP", "Atk", "Def", "SpA", "SpD", "Spe"), names(Gen2DataPack, crystal))
+    }
+
+    @Test
+    fun battleDetailsListDvsAndStatExp() {
+        val player = mon(Gen1DataPack, "Alakazam")
+        val rows = PartySlotModel.battleTrainingRows(player, player.copy(ivsEvsKnown = false), 1)
+        assertEquals(listOf("HP", "ATK", "DEF", "SPC", "SPE"), rows.map { it.first })
+        assertEquals(Triple("SPC", "DV 15\nStat Exp 40000", "DV —\nStat Exp —"), rows[3])
+        assertEquals(6, PartySlotModel.battleTrainingRows(player, null, 2).size)
+        assertEquals("—", PartySlotModel.battleTrainingRows(player, null, 2)[0].third)
+        assertTrue(PartySlotModel.battleTrainingRows(player, player, 3).isEmpty())
+        assertTrue(PartySlotModel.battleTrainingRows(null, null, 1).isEmpty())
+    }
+
     // --- party page ----------------------------------------------------------------------------
 
     @Test
@@ -179,7 +381,7 @@ class Gen12SwitchAdvisorAndPartyUiTest {
             ),
             PartySlotModel.statCells(mon, 1)
         )
-        assertNull(PartySlotModel.gbHeldItemLabel(mon, 1))
+        assertNull(PartySlotModel.gbHeldItemLabel(mon, 1, null))
         assertNull(PartySlotModel.hiddenPowerLabel(mon, 1))
         assertTrue("510" !in PartySlotModel.statFooter(mon, 1))
     }
@@ -191,8 +393,13 @@ class Gen12SwitchAdvisorAndPartyUiTest {
         assertEquals(listOf("HP", "ATK", "DEF", "SPA", "SPD", "SPE"), cells.map { it!!.label })
         assertEquals(listOf("104", "105"), listOf(cells[3]!!.value, cells[4]!!.value))
         assertEquals("DV 15\nStat Exp 40000", cells[4]!!.detail)
-        assertEquals("Held item  Charcoal", PartySlotModel.gbHeldItemLabel(mon, 2))
-        assertEquals("Held item  None", PartySlotModel.gbHeldItemLabel(mon.copy(heldItem = 0), 2))
+        val gold = Gen2MapNames.Variant.GOLD_SILVER
+        val crystal = Gen2MapNames.Variant.CRYSTAL
+        assertEquals("Held item  Charcoal", PartySlotModel.gbHeldItemLabel(mon, 2, gold))
+        assertEquals("Held item  None", PartySlotModel.gbHeldItemLabel(mon.copy(heldItem = 0), 2, gold))
+        val crystalOnly = mon.copy(heldItem = 0x73)
+        assertEquals("Held item  Unknown (#115)", PartySlotModel.gbHeldItemLabel(crystalOnly, 2, gold))
+        assertTrue("Unknown" !in checkNotNull(PartySlotModel.gbHeldItemLabel(crystalOnly, 2, crystal)))
         // Atk 14 and Def 13 select type 2 * 4 + 1; every high bit is set, so power is the maximum.
         assertEquals("Hidden Power  Water 70", PartySlotModel.hiddenPowerLabel(mon, 2))
         assertNull(PartySlotModel.hiddenPowerLabel(mon.copy(isEgg = true), 2))
@@ -210,7 +417,7 @@ class Gen12SwitchAdvisorAndPartyUiTest {
         val unknown = mon.copy(ivsEvsKnown = false)
         assertEquals("IV — · EV —", PartySlotModel.statCells(unknown, 3)[0]!!.detail)
         assertEquals("EV total  Unavailable", PartySlotModel.statFooter(unknown, 3))
-        assertNull(PartySlotModel.gbHeldItemLabel(mon, 3))
+        assertNull(PartySlotModel.gbHeldItemLabel(mon, 3, null))
         assertNull(PartySlotModel.hiddenPowerLabel(mon, 3))
     }
 }

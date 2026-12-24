@@ -20,6 +20,7 @@ import com.dualdex.nuzlocke.monIdentityKey
 import com.dualdex.pokemon.DeclaredAbility
 import com.dualdex.pokemon.GameDataPack
 import com.dualdex.pokemon.ItemDatabase
+import com.dualdex.pokemon.gen12.Gen12GameSystem
 import com.dualdex.pokemon.unbound.UnboundDataPack
 import com.dualdex.romhack.RomCompatibilityMessages
 import com.dualdex.romhack.RuntimeRomTrust
@@ -27,7 +28,6 @@ import com.dualdex.pokemon.ParsedPokemon
 import com.dualdex.pokemon.PokemonType
 import com.dualdex.pokemon.TypeChart
 import com.dualdex.pokemon.NatureTable
-import com.dualdex.pokemon.resolveMove
 import com.dualdex.pokemon.resolveSpeciesByRomSpeciesId
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
@@ -56,7 +56,8 @@ class PartyScreenView(
         val name: TextView,
         val typeContainer: LinearLayout,
         val meta: TextView,
-        var moveId: Int = -1
+        var moveId: Int = -1,
+        var type: PokemonType? = null
     )
 
     private data class DetailHolder(
@@ -1075,7 +1076,9 @@ class PartyScreenView(
         if (pack.generation <= 2) {
             // No natures or abilities in these games, and no held items in Gen 1.
             holder.nature.text = PartySlotModel.hiddenPowerLabel(mon, pack.generation).orEmpty()
-            holder.heldItem.text = PartySlotModel.gbHeldItemLabel(mon, pack.generation).orEmpty()
+            holder.heldItem.text = PartySlotModel.gbHeldItemLabel(
+                mon, pack.generation, Gen12GameSystem.forProfile(viewModel.activeProfile.value)?.itemVariant
+            ).orEmpty()
             holder.ability.visibility = View.GONE
             holder.metaCard.visibility = if (pack.generation == 1) View.GONE else View.VISIBLE
         }
@@ -1097,16 +1100,17 @@ class PartyScreenView(
                 moveHolder.moveId = moveId
                 return@forEachIndexed
             }
-            val move = pack.resolveMove(moveId)
+            val move = PartySlotModel.moveOf(mon, moveId, pack)
             val pwrText = move.powerDisplay
             val accText = if (move.accuracy > 0) "${move.accuracy}%" else "—"
             val ppMax = if (move.pp > 0) move.pp.toString() else "—"
             moveHolder.row.visibility = View.VISIBLE
             moveHolder.name.text = move.name
             moveHolder.meta.text = "PP ${mon.pp.getOrNull(index) ?: 0}/$ppMax · Pwr $pwrText · Acc $accText"
-            // Only rebuild the type badge when the move itself changes, not on every poll.
-            if (moveHolder.moveId != moveId) {
+            // Only rebuild the type badge when the move or its type changes, not on every poll.
+            if (moveHolder.moveId != moveId || moveHolder.type != move.type) {
                 moveHolder.moveId = moveId
+                moveHolder.type = move.type
                 moveHolder.typeContainer.removeAllViews()
                 moveHolder.typeContainer.addView(DualDexComponents.typeBadge(context, move.type))
             }

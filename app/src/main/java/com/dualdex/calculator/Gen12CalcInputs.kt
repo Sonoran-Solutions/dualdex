@@ -1,6 +1,7 @@
 package com.dualdex.calculator
 
 import com.dualdex.pokemon.MoveCategory
+import com.dualdex.pokemon.gen12.Gen12GameSystem
 import com.dualdex.pokemon.gen12.Gen1DataPack
 import com.dualdex.pokemon.gen12.Gen2DataPack
 import com.dualdex.pokemon.gen12.Gen2Items
@@ -36,12 +37,23 @@ data class CalcGen12Badges(
  * DVs and 16-bit Stat Exp travel in [CalcPokemonInput.ivs] / [CalcPokemonInput.evs], with the single
  * Special value in both `spa` and `spd`; the HP DV is always derived from the other four.
  *
- * [finalStats] are in-battle stats that already include stages, badge boosts and burn; 0 means "not
- * supplied" and the stat is computed instead. `finalStats.hp` is the real maximum HP.
+ * Two kinds of stat can replace a computed one, and 0 in either means "not supplied":
+ * - [finalStats] are battle-struct stats that already include stages, badge boosts and burn. The engine
+ *   uses them as they are, except on a critical hit, which ignores them. Their `hp` is unused.
+ * - [rawStats] are status-screen or party-record stats. Stages, badges, burn and screens still apply to
+ *   them, and a critical hit uses them. `rawStats.hp` is the maximum HP behind every percentage, KO
+ *   chance and description.
+ *
+ * @property happiness 0..255, which decides the power of Return and Frustration; null when unknown.
+ * @property blockers why this observation must not be calculated with, for example because the battle
+ *   and party records disagree about which Pokemon it is.
  */
 data class CalcGen12Participant(
     val finalStats: StatBlock? = null,
-    val badges: CalcGen12Badges? = null
+    val badges: CalcGen12Badges? = null,
+    val rawStats: StatBlock? = null,
+    val happiness: Int? = null,
+    val blockers: Set<CalcLimitation> = emptySet()
 )
 
 /** One side of a [CalcGen12Operands] request, already validated by [Gen12CalcInputs.prepare]. */
@@ -55,7 +67,8 @@ data class CalcGen12Side(
     val curHp: Int?,
     val item: String?,
     val finalStats: StatBlock?,
-    val badges: CalcGen12Badges?
+    val badges: CalcGen12Badges?,
+    val rawStats: StatBlock? = null
 )
 
 /** The exact operands sent to `gen12_calc_bundle.js`; see `tools/calc-bundler/gen12_entry.js`. */
@@ -67,13 +80,17 @@ data class CalcGen12Operands(
     val isCrit: Boolean,
     val weather: String?,
     val defenderReflect: Boolean,
-    val defenderLightScreen: Boolean
+    val defenderLightScreen: Boolean,
+    /** Return and Frustration only: their power at the user's happiness. */
+    val movePower: Int? = null
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("gen", gen)
         put("attacker", sideJson(attacker))
         put("defender", sideJson(defender))
-        put("move", JSONObject().put("name", moveName).put("isCrit", isCrit))
+        put("move", JSONObject().put("name", moveName).put("isCrit", isCrit).apply {
+            movePower?.let { put("overrides", JSONObject().put("basePower", it)) }
+        })
         put("field", JSONObject().apply {
             weather?.let { put("weather", it) }
             put("defenderSide", JSONObject()
@@ -95,16 +112,18 @@ data class CalcGen12Operands(
         side.status?.let { put("status", it) }
         side.curHp?.let { put("curHP", it) }
         side.item?.let { put("item", it) }
-        // The engine uses a supplied final stat as is and boosts only the ones it computes itself.
-        val live = side.finalStats?.let { stats ->
-            splitSpecial(stats).apply { keys().asSequence().toList().forEach { if (getInt(it) == 0) remove(it) } }
-        }?.takeIf { it.length() > 0 }
-        live?.let { put("liveStats", it) }
+        side.rawStats?.let { supplied(splitSpecial(it).put("hp", it.hp)) }?.let { put("rawStats", it) }
+        side.finalStats?.let { supplied(splitSpecial(it)) }?.let { put("liveStats", it) }
         side.badges?.let {
             put("badges", JSONObject()
                 .put("atk", it.atk).put("def", it.def).put("spe", it.spe).put("spc", it.spc))
         }
     }
+
+    /** Only the stats that were supplied, or null when none was. */
+    private fun supplied(stats: JSONObject): JSONObject? = stats.apply {
+        keys().asSequence().toList().forEach { if (getInt(it) == 0) remove(it) }
+    }.takeIf { it.length() > 0 }
 
     /** Gen 1 has one Special stat (`spc`); Gen 2 splits it. */
     private fun splitSpecial(block: StatBlock): JSONObject = JSONObject().apply {
@@ -165,8 +184,34 @@ object Gen12CalcInputs {
         "Super Fang", "Magnitude", "Present"
     )
 
-    /** Moves whose power depends on happiness or a turn counter that no Gen 2 battle read supplies. */
-    private val LIVE_STATEFUL_MOVES = setOf("Return", "Frustration", "Rollout", "Fury Cutter", "Rage")
+    /** Moves that get stronger with consecutive use, which no battle read counts. */
+    private val TURN_DEPENDENT_MOVES = setOf("Rollout", "Fury Cutter", "Rage")
+    private const val RETURN = "Return"
+    private const val FRUSTRATION = "Frustration"
+
+    /** Whether [moveName]'s power is set by the user's happiness. */
+    fun usesHappiness(moveName: String): Boolean =
+        moveName.equals(RETURN, ignoreCase = true) || moveName.equals(FRUSTRATION, ignoreCase = true)
+
+    /** Gen 2 power of Return or Frustration, or null when [happiness] is missing or impossible. */
+    fun happinessPower(moveName: String, happiness: Int?): Int? {
+        if (happiness == null || happiness !in 0..255) return null
+        val points = if (moveName.equals(FRUSTRATION, ignoreCase = true)) 255 - happiness else happiness
+        return (points * 10 / 25).coerceAtLeast(1)
+    }
+
+    /** What a Gen 1/2 estimate leaves out and the player has to know, beyond it being an estimate. */
+    private val CAVEATS = setOf(
+        CalcLimitation.GEN12_BADGE_BOOST_UNOBSERVED,
+        CalcLimitation.GEN12_LIVE_FIELD_UNREAD,
+        CalcLimitation.GEN12_FIRST_USE_POWER_ASSUMED
+    )
+
+    /** The text to show next to an estimate that carries [limitations], or null when there is none. */
+    fun caveatText(limitations: Collection<CalcLimitation>): String? =
+        limitations.filter { it in CAVEATS }.distinct().takeIf { it.isNotEmpty() }
+            ?.joinToString("; ", transform = CalcCapabilityVerdict::describe)
+            ?.replaceFirstChar { it.uppercase() }
 
     fun isGen12(ruleset: CalcRuleset?): Boolean =
         ruleset == CalcRuleset.GEN1_RBY || ruleset == CalcRuleset.GEN2_GSC
@@ -219,19 +264,19 @@ object Gen12CalcInputs {
         }
 
     /** Canonical name of a selectable Gen 2 item, or null when [name] is not a Gen 2 item. */
-    fun gen2ItemId(name: String): Int? =
-        (1..255).firstOrNull { itemName(it)?.equals(name.trim(), ignoreCase = true) == true }
+    fun gen2ItemId(name: String, variant: Gen2MapNames.Variant = Gen2MapNames.Variant.CRYSTAL): Int? =
+        (1..255).firstOrNull { Gen2Items.name(it, variant)?.equals(name.trim(), ignoreCase = true) == true }
 
     /** Items that change damage, for the manual picker. */
     val damageItemNames: List<String> by lazy {
-        (1..255).mapNotNull { id -> itemName(id)?.takeIf { affectsDamage(id) } }.sorted()
+        // The ids only Crystal uses are key items without a damage effect, so one list serves all three.
+        (1..255).mapNotNull { id ->
+            Gen2Items.name(id, Gen2MapNames.Variant.CRYSTAL)?.takeIf { affectsDamage(id, it) }
+        }.sorted()
     }
 
-    // Crystal's table is a superset; the four extra ids are key items without a damage effect.
-    private fun itemName(id: Int): String? = Gen2Items.name(id, Gen2MapNames.Variant.CRYSTAL)
-
-    private fun affectsDamage(id: Int): Boolean =
-        Gen2Items.boostedType(id) != null || itemName(id) in DAMAGE_ITEMS
+    private fun affectsDamage(id: Int, name: String): Boolean =
+        Gen2Items.boostedType(id) != null || name in DAMAGE_ITEMS
 
     /** Whether the engine can answer for [moveName]; used by the picker and by [prepare]. */
     fun isModelledMove(ruleset: CalcRuleset, moveName: String): Boolean {
@@ -241,9 +286,11 @@ object Gen12CalcInputs {
 
     /**
      * Validates [request] for [ruleset], adding a limitation for everything the engine cannot
-     * represent. Returns null when any of them blocks the calculation.
+     * represent. Returns null when any of them blocks the calculation. [profile] decides which Gen 2
+     * item table applies.
      */
     internal fun prepare(
+        profile: RomHackProfile,
         ruleset: CalcRuleset,
         request: DamageCalculationRequest,
         limitations: MutableCollection<CalcLimitation>
@@ -251,13 +298,24 @@ object Gen12CalcInputs {
         val pack = packFor(ruleset)
         val gen = pack.generation
 
+        val itemVariant = Gen12GameSystem.forProfile(profile)?.itemVariant
+
         val move = pack.getMoveByName(request.move.name)
+        var movePower: Int? = null
         if (move == null) {
             limitations += CalcLimitation.MOVE_NOT_IN_PINNED_DATA
-        } else if (!isModelledMove(ruleset, move.name) ||
-            (move.name in LIVE_STATEFUL_MOVES && request.isFromLiveRead())
-        ) {
+        } else if (!isModelledMove(ruleset, move.name)) {
             limitations += CalcLimitation.GEN12_MOVE_NOT_MODELLED
+        } else if (move.name in TURN_DEPENDENT_MOVES) {
+            // By hand the user can still ask for the first use; a live battle may be further along.
+            limitations += if (request.isFromLiveRead()) {
+                CalcLimitation.GEN12_MOVE_NOT_MODELLED
+            } else {
+                CalcLimitation.GEN12_FIRST_USE_POWER_ASSUMED
+            }
+        } else if (usesHappiness(move.name)) {
+            movePower = happinessPower(move.name, request.attacker.gen12?.happiness)
+            if (movePower == null) limitations += CalcLimitation.GEN12_HAPPINESS_UNKNOWN
         }
 
         val rawWeather = request.field.weather?.trim()?.takeIf { it.isNotEmpty() && !it.equals("None", true) }
@@ -268,8 +326,8 @@ object Gen12CalcInputs {
             (rawWeather != null && weather == null)
         ) limitations += CalcLimitation.FIELD_CONDITION_NOT_MODELLED
 
-        val attacker = prepareSide(pack, request.attacker, limitations)
-        val defender = prepareSide(pack, request.defender, limitations)
+        val attacker = prepareSide(pack, itemVariant, request.attacker, limitations)
+        val defender = prepareSide(pack, itemVariant, request.defender, limitations)
 
         // Gen 1: the attacker's badges raise its offence and the defender's its bulk, so an unknown on
         // either side matters. Gen 2 adds a badge bonus per move type that the engine does not model.
@@ -289,7 +347,8 @@ object Gen12CalcInputs {
             isCrit = request.move.isCrit,
             weather = weather,
             defenderReflect = request.field.defenderSide?.isReflect == true,
-            defenderLightScreen = request.field.defenderSide?.isLightScreen == true
+            defenderLightScreen = request.field.defenderSide?.isLightScreen == true,
+            movePower = movePower
         )
     }
 
@@ -298,6 +357,7 @@ object Gen12CalcInputs {
 
     private fun prepareSide(
         pack: RetailGbDataPack,
+        itemVariant: Gen2MapNames.Variant?,
         input: CalcPokemonInput,
         limitations: MutableCollection<CalcLimitation>
     ): CalcGen12Side? {
@@ -325,15 +385,23 @@ object Gen12CalcInputs {
             blockers += CalcLimitation.BOOSTS_OUT_OF_RANGE
         }
 
+        blockers += input.gen12?.blockers.orEmpty()
         val finalStats = input.gen12?.finalStats
-        if (finalStats != null &&
-            (finalStats.all().any { it !in 0..MAX_STAT } || (gen1 && !unified(finalStats)))
-        ) blockers += CalcLimitation.STAT_VALUES_OUT_OF_RANGE
+        val rawStats = if (input.origin == CalcInputOrigin.LIVE_READ) {
+            liveRawStats(input, finalStats, blockers)
+        } else {
+            input.gen12?.rawStats
+        }
+        for (stats in listOfNotNull(finalStats, rawStats)) {
+            if (stats.all().any { it !in 0..MAX_STAT } || (gen1 && !unified(stats))) {
+                blockers += CalcLimitation.STAT_VALUES_OUT_OF_RANGE
+            }
+        }
 
         val status = input.status?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
         if (status != null && status !in STATUSES) blockers += CalcLimitation.STATUS_NOT_MODELLED
 
-        val item = resolveItem(gen1, input, blockers)
+        val item = resolveItem(itemVariant, input, blockers)
 
         limitations += blockers
         if (blockers.isNotEmpty() || species == null) return null
@@ -343,19 +411,48 @@ object Gen12CalcInputs {
             dvs = dvs,
             statExp = statExp,
             boosts = boosts,
-            // A supplied Attack already contains the burn halving; sending the status too would halve
-            // it twice, which the engine refuses.
+            // A battle-struct Attack already contains the burn halving; sending the status too would
+            // halve it twice, which the engine refuses. A status-screen Attack does not contain it.
             status = status?.takeUnless { it == "brn" && (finalStats?.atk ?: 0) > 0 },
             curHp = input.curHP,
             item = item,
             finalStats = finalStats,
-            badges = input.gen12?.badges?.takeIf { gen1 }
+            badges = input.gen12?.badges?.takeIf { gen1 },
+            rawStats = rawStats
         )
     }
 
-    /** The engine name of a damage-relevant item, or null when there is none to apply. */
+    /**
+     * The unmodified stats behind a live participant, refusing one that cannot be fighting.
+     *
+     * An active battler brings its own [finalStats], so only its maximum HP is taken from here. A
+     * benched one has just its party record, which is exactly what the games load when it is sent out,
+     * before burn and badge boosts.
+     */
+    private fun liveRawStats(
+        input: CalcPokemonInput,
+        finalStats: StatBlock?,
+        blockers: MutableCollection<CalcLimitation>
+    ): StatBlock? {
+        val record = input.unbound
+        val stats = finalStats ?: record?.stats?.let {
+            StatBlock(atk = it.attack, def = it.defense, spa = it.spAttack, spd = it.spDefense, spe = it.speed)
+        }
+        val maxHp = record?.maxHp ?: 0
+        val curHp = input.curHP ?: 0
+        if (curHp <= 0) blockers += CalcLimitation.GEN12_BATTLER_FAINTED
+        if (stats == null || maxHp <= 0 || curHp > maxHp ||
+            listOf(stats.atk, stats.def, stats.spa, stats.spd, stats.spe).any { it <= 0 }
+        ) blockers += CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN
+        return if (finalStats != null) StatBlock(hp = maxHp.coerceAtLeast(0)) else stats?.copy(hp = maxHp)
+    }
+
+    /**
+     * The engine name of a damage-relevant item, or null when there is none to apply. [variant] is null
+     * in Gen 1, which has no held items.
+     */
     private fun resolveItem(
-        gen1: Boolean,
+        variant: Gen2MapNames.Variant?,
         input: CalcPokemonInput,
         blockers: MutableCollection<CalcLimitation>
     ): String? {
@@ -364,18 +461,19 @@ object Gen12CalcInputs {
         val name = input.item?.trim()?.takeIf { it.isNotEmpty() && it != CalcInputPreparation.NO_ITEM }
         val id = if (live) {
             input.unbound?.partyHeldItemId ?: run {
-                if (!gen1) blockers += CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN
+                if (variant != null) blockers += CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN
                 return null
             }
         } else {
-            name?.let { gen2ItemId(it) ?: -1 } ?: 0
+            name?.let { typed -> variant?.let { gen2ItemId(typed, it) } ?: -1 } ?: 0
         }
         if (id == 0) return null
-        if (gen1 || id < 0 || itemName(id) == null) {
+        val itemName = variant?.let { Gen2Items.name(id, it) }
+        if (itemName == null) {
             blockers += CalcLimitation.GEN12_ITEM_NOT_MODELLED
             return null
         }
-        return itemName(id)?.takeIf { affectsDamage(id) }
+        return itemName.takeIf { affectsDamage(id, it) }
     }
 
     internal fun validRolls(rolls: List<Int>, min: Int, max: Int): Boolean =
@@ -394,12 +492,13 @@ object Gen12CalcInputs {
         val rolls = (0 until damage.length()).map { damage.opt(it) as? Int ?: return invalid }
         val min = result.opt("minDamage") as? Int ?: return invalid
         val max = result.opt("maxDamage") as? Int ?: return invalid
-        val computedHp = result.optJSONObject("defenderRawStats")?.opt("hp") as? Int ?: return invalid
+        // The engine's own maximum HP, so percentages here agree with its description and KO text.
+        val maxHp = result.optJSONObject("defenderRawStats")?.opt("hp") as? Int ?: return invalid
+        val suppliedHp = operands.defender.rawStats?.hp?.takeIf { it > 0 }
         if (result.opt("ruleset") != request.typeSystem || result.opt("gen") != operands.gen ||
-            computedHp <= 0 || !validRolls(rolls, min, max)
+            maxHp <= 0 || (suppliedHp != null && suppliedHp != maxHp) || !validRolls(rolls, min, max)
         ) return invalid
 
-        val maxHp = operands.defender.finalStats?.hp?.takeIf { it > 0 } ?: computedHp
         val remainingHp = operands.defender.curHp?.takeIf { it > 0 } ?: maxHp
         val koRolls = rolls.count { it >= remainingHp }
         return DamageCalculationResponse(

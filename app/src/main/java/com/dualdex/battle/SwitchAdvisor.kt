@@ -1,11 +1,14 @@
 package com.dualdex.battle
 
+import com.dualdex.calculator.CalcLimitation
 import com.dualdex.calculator.CalcSupport
+import com.dualdex.calculator.Gen12CalcInputs
 import com.dualdex.pokemon.GameDataPack
 import com.dualdex.pokemon.MoveCategory
 import com.dualdex.pokemon.MoveInfo
 import com.dualdex.pokemon.ParsedPokemon
 import com.dualdex.pokemon.PokemonType
+import com.dualdex.pokemon.gen12.Gen2HiddenPower
 import com.dualdex.pokemon.unbound.UnboundDataPack
 import com.dualdex.romhack.RomHackProfile
 import com.dualdex.romhack.RuntimeRomTrust
@@ -41,7 +44,8 @@ data class SwitchDamageEstimate(
     val maxDamage: Int,
     val defenderMaxHp: Int,
     val support: CalcSupport,
-    val koChanceText: String = ""
+    val koChanceText: String = "",
+    val limitations: List<CalcLimitation> = emptyList()
 ) {
     val minPercent: Double
         get() = if (defenderMaxHp > 0) (minDamage.coerceAtLeast(0) * 100.0) / defenderMaxHp else 0.0
@@ -86,8 +90,13 @@ data class SwitchRecommendation(
     val offenseSummary: String,
     val defenseBadge: String,
     val score: Double,
-    val hasUnmodelledEnemyThreats: Boolean = false
-)
+    val hasUnmodelledEnemyThreats: Boolean = false,
+    /** Every limitation of the estimates behind this recommendation. */
+    val limitations: List<CalcLimitation> = emptyList()
+) {
+    /** What the Gen 1/2 estimates here leave out, or null. */
+    val caveat: String? get() = Gen12CalcInputs.caveatText(limitations)
+}
 
 /**
  * Pure Kotlin calc-driven "Best Switch" ranking engine.
@@ -171,6 +180,10 @@ object SwitchAdvisor {
             val displayName = mon.nickname.trim().ifEmpty { speciesName }
             val hpRatio = (mon.currentHp.toDouble() / mon.maxHp.coerceAtLeast(1)).coerceIn(0.0, 1.0)
 
+            val limitations = LinkedHashSet<CalcLimitation>()
+            val recordingEvaluator: SwitchDamageEvaluator = { attacker, defender, moveId ->
+                damageEvaluator(attacker, defender, moveId)?.also { limitations += it.limitations }
+            }
             val offense = evaluateOffense(
                 benchMon = mon,
                 benchTypes = benchTypes,
@@ -178,7 +191,7 @@ object SwitchAdvisor {
                 opponentTypes = opponentTypes,
                 dataPack = dataPack,
                 runtimeTrust = runtimeTrust,
-                damageEvaluator = damageEvaluator
+                damageEvaluator = recordingEvaluator
             )
 
             val defense = evaluateDefense(
@@ -190,7 +203,7 @@ object SwitchAdvisor {
                 opponentMoveScan = opponentMoveScan,
                 dataPack = dataPack,
                 runtimeTrust = runtimeTrust,
-                damageEvaluator = damageEvaluator
+                damageEvaluator = recordingEvaluator
             )
 
             val hasAnyCalc = offense.tier != SwitchConfidenceTier.TYPE_FALLBACK || defense.hasAnyCalc
@@ -257,7 +270,8 @@ object SwitchAdvisor {
                 offenseSummary = offenseSummary,
                 defenseBadge = defenseBadge,
                 score = compositeScore,
-                hasUnmodelledEnemyThreats = defense.hasUnmodelledEnemyMoves
+                hasUnmodelledEnemyThreats = defense.hasUnmodelledEnemyMoves,
+                limitations = limitations.toList()
             )
         }
 
@@ -299,7 +313,7 @@ object SwitchAdvisor {
             val pp = benchMon.pp.getOrNull(i) ?: 0
             if (pp <= 0) continue
 
-            val moveInfo = dataPack.getMove(moveId) ?: continue
+            val moveInfo = usedMove(moveId, benchMon, dataPack) ?: continue
             if (moveInfo.category == MoveCategory.STATUS) continue
 
             val eff = typeEffectiveness(moveInfo.type, opponentTypes, dataPack) ?: continue
@@ -572,7 +586,7 @@ object SwitchAdvisor {
             val moveId = opponent.moves[i]
             if (moveId <= 0) continue
             if (hasPopulatedPp && (opponent.pp.getOrNull(i) ?: 0) <= 0) continue
-            val moveInfo = dataPack.getMove(moveId)
+            val moveInfo = usedMove(moveId, opponent, dataPack)
             if (moveInfo == null) {
                 unresolvedCount++
                 continue
@@ -582,6 +596,11 @@ object SwitchAdvisor {
         }
         return OpponentMoveScan(usableDamagingMoves = moves, unresolvedMoveCount = unresolvedCount)
     }
+
+    /** The move as [user] uses it; null when unknown, including a Hidden Power of unknown type. */
+    private fun usedMove(moveId: Int, user: ParsedPokemon, dataPack: GameDataPack): MoveInfo? =
+        dataPack.getMove(moveId)?.let { Gen2HiddenPower.resolve(it, user, dataPack.generation) }
+            ?.takeUnless { Gen2HiddenPower.isUnresolved(it, dataPack.generation) }
 
     private fun tierFromSupport(support: CalcSupport, runtimeTrust: RuntimeRomTrust): SwitchConfidenceTier = when {
         support == CalcSupport.VERIFIED && runtimeTrust.exactRuntimeVerified -> SwitchConfidenceTier.VERIFIED

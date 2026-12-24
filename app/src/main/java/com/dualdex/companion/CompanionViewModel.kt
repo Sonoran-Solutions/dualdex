@@ -1212,6 +1212,10 @@ class CompanionViewModel(
     private val enemyPartyStabilizer = LiveObservationStabilizer()
     private val playerLocationStabilizer = LiveObservationStabilizer()
 
+    /** When the retained party and location were last really read; only meaningful while stale. */
+    private var playerPartyObservedAtMs = 0L
+    private var playerLocationObservedAtMs = 0L
+
     fun selectTab(tab: CompanionTab) {
         _achievementsOpen.value = false
         _selectedTab.value = tab
@@ -1819,22 +1823,27 @@ class CompanionViewModel(
         _playerStatStages.value = battle?.playerStages
         _enemyStatStages.value = battle?.enemyStages
 
+        val now = snapshotClock()
+        if (party != null) playerPartyObservedAtMs = now
         provider.publish(
             LiveSnapshotInput(
                 pack = system.pack,
                 party = _playerParty.value,
                 partyIsStale = party == null,
+                partyObservedAtMs = playerPartyObservedAtMs,
                 player = battle?.let {
                     ActiveBattler(
                         it.activePartySlot, LiveBattlerReading.of(it.player),
-                        _playerParty.value.getOrNull(it.activePartySlot), it.playerStages
+                        _playerParty.value.getOrNull(it.activePartySlot), it.playerStages,
+                        recordIsStale = party == null
                     )
                 },
                 opponent = battle?.let { ActiveBattler(0, LiveBattlerReading.of(it.enemy), null, it.enemyStages) },
-                badgesMask = observation.badgesMask
+                badgesMask = observation.badgesMask,
+                itemVariant = system.itemVariant
             ),
             sequence = ++snapshotSequence,
-            timestampMs = snapshotClock(),
+            timestampMs = now,
             packVersion = com.dualdex.BuildConfig.VERSION_NAME
         )
     }
@@ -1852,21 +1861,29 @@ class CompanionViewModel(
         } else {
             null
         }
+        val now = snapshotClock()
+        val partyIsStale = playerPartyStabilizer.consecutiveInvalidReads > 0
+        if (!partyIsStale) playerPartyObservedAtMs = now
+        val locationIsStale = playerLocationStabilizer.consecutiveInvalidReads > 0
+        if (!locationIsStale) playerLocationObservedAtMs = now
         val input = LiveSnapshotInput(
             pack = activeGameDataPack,
             party = _playerParty.value,
-            partyIsStale = playerPartyStabilizer.consecutiveInvalidReads > 0,
+            partyIsStale = partyIsStale,
+            partyObservedAtMs = playerPartyObservedAtMs,
             player = if (inBattle && playerSlot >= 0) ActiveBattler(
                 playerSlot,
                 LiveBattlerReading.of(livePlayer?.takeIf { it.partySlot == playerSlot }),
                 _playerParty.value.getOrNull(playerSlot),
-                _playerStatStages.value
+                _playerStatStages.value,
+                recordIsStale = partyIsStale
             ) else null,
             opponent = if (inBattle && enemySlot >= 0) ActiveBattler(
                 enemySlot,
                 LiveBattlerReading.of(liveEnemy?.takeIf { it.partySlot == enemySlot }),
                 _enemyParty.value.getOrNull(enemySlot),
-                _enemyStatStages.value
+                _enemyStatStages.value,
+                recordIsStale = enemyPartyStabilizer.consecutiveInvalidReads > 0
             ) else null,
             battleFormat = when (livePlayer?.battlersCount) {
                 2 -> "Singles"
@@ -1887,11 +1904,12 @@ class CompanionViewModel(
                 else -> null
             },
             locationName = _resolvedLocation.value?.name,
-            locationIsStale = playerLocationStabilizer.consecutiveInvalidReads > 0
+            locationIsStale = locationIsStale,
+            locationObservedAtMs = playerLocationObservedAtMs
         )
         val decision = snapshotGuard.offer(
             LiveSnapshotFactory.build(
-                input, sessionId, ++snapshotSequence, snapshotClock(), com.dualdex.BuildConfig.VERSION_NAME
+                input, sessionId, ++snapshotSequence, now, com.dualdex.BuildConfig.VERSION_NAME
             )
         )
         if (decision is GuardDecision.Accepted) _battleSnapshot.value = decision.snapshot

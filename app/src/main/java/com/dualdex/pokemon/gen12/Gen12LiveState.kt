@@ -26,6 +26,14 @@ enum class Gen12GameSystem(
     GOLD_SILVER(Gen2DataPack, gen2Variant = Gen2GameVariant.GOLD_SILVER),
     CRYSTAL(Gen2DataPack, gen2Variant = Gen2GameVariant.CRYSTAL);
 
+    /** Which Gen 2 item table this game uses; null in Gen 1, which has no held items. */
+    val itemVariant: Gen2MapNames.Variant?
+        get() = when (gen2Variant) {
+            Gen2GameVariant.GOLD_SILVER -> Gen2MapNames.Variant.GOLD_SILVER
+            Gen2GameVariant.CRYSTAL -> Gen2MapNames.Variant.CRYSTAL
+            null -> null
+        }
+
     companion object {
         /** By retail profile id only: a hack sharing the data pack may have moved its WRAM. */
         fun forProfile(profile: RomHackProfile): Gen12GameSystem? = when (profile.id) {
@@ -38,6 +46,9 @@ enum class Gen12GameSystem(
     }
 }
 
+/** How the active battler in the battle struct contradicts the party record its slot points at. */
+enum class Gen12JoinConflict { PARTY_COUNT, EGG, SPECIES, LEVEL, DVS }
+
 /**
  * One observed Game Boy battle.
  *
@@ -45,8 +56,12 @@ enum class Gen12GameSystem(
  * boosts, burn and paralysis. The enemy's Stat Exp is 0: wild and trainer Pokemon have none.
  *
  * @property badgesMask `wObtainedBadges`, or null where the reader does not expose it (Gen 2).
- * @property typesAreSpeciesTypes false after Conversion or a similar type change, which the engine
- *   cannot represent because it takes types from the species.
+ * @property playerTypesAreSpeciesTypes false after Conversion or a similar type change, which the
+ *   engine cannot represent because it takes types from the species.
+ * @property enemyTypesAreSpeciesTypes the same for the opponent.
+ * @property playerConflicts why [player] is not the party's Pokemon in [activePartySlot]; empty when
+ *   the two agree. On a conflict nothing from the party record is mixed into [player], and nothing may
+ *   be calculated with it. The readers do not report Transform, so a transformed player is a conflict.
  */
 data class Gen12LiveBattle(
     val activePartySlot: Int,
@@ -55,8 +70,12 @@ data class Gen12LiveBattle(
     val enemy: ParsedPokemon,
     val enemyStages: StatStages,
     val badgesMask: Int?,
-    val typesAreSpeciesTypes: Boolean
-)
+    val playerTypesAreSpeciesTypes: Boolean,
+    val enemyTypesAreSpeciesTypes: Boolean,
+    val playerConflicts: Set<Gen12JoinConflict> = emptySet()
+) {
+    val typesAreSpeciesTypes: Boolean get() = playerTypesAreSpeciesTypes && enemyTypesAreSpeciesTypes
+}
 
 /**
  * Presents Game Boy records as [ParsedPokemon] so the existing screens can show them.
@@ -87,11 +106,13 @@ object Gen12LiveState {
     fun battle(snapshot: Gen1BattleSnapshot?, party: List<ParsedPokemon>): Gen12LiveBattle? {
         val battle = snapshot?.battle ?: return null
         val record = party.getOrNull(battle.activePartySlot) ?: return null
-        fun mon(m: Gen1BattleMon, statExp: GbStatExp) = parsed(
+        fun mon(m: Gen1BattleMon) = parsed(
             pack = Gen1DataPack, species = m.internalSpecies, level = m.level, status = m.status,
-            moves = m.moves, dvs = m.dvs, statExp = statExp, hp = m.hp, maxHp = m.maxHp,
+            moves = m.moves, dvs = m.dvs, statExp = NO_STAT_EXP, hp = m.hp, maxHp = m.maxHp,
             stats = intArrayOf(m.stats.attack, m.stats.defense, m.stats.special, m.stats.special, m.stats.speed)
         )
+        val observed = mon(battle.player)
+        val conflicts = joinConflicts(battle.partyCount, party, observed, record)
         val playerStages = battle.playerStages.run {
             stages(attack, defense, speed, special, special, accuracy, evasion)
         } ?: return null
@@ -100,27 +121,30 @@ object Gen12LiveState {
         } ?: return null
         return Gen12LiveBattle(
             activePartySlot = battle.activePartySlot,
-            player = mon(battle.player, statExpOf(record)).identifiedBy(record),
+            player = if (conflicts.isEmpty()) observed.joinedTo(record) else observed.copy(ivsEvsKnown = false),
             playerStages = playerStages,
-            enemy = mon(battle.enemy, NO_STAT_EXP),
+            enemy = mon(battle.enemy),
             enemyStages = enemyStages,
             badgesMask = battle.badgesMask,
-            typesAreSpeciesTypes = battle.player.run { hasSpeciesTypes(Gen1DataPack, internalSpecies, type1, type2) } &&
-                battle.enemy.run { hasSpeciesTypes(Gen1DataPack, internalSpecies, type1, type2) }
+            playerTypesAreSpeciesTypes = battle.player.run { hasSpeciesTypes(Gen1DataPack, internalSpecies, type1, type2) },
+            enemyTypesAreSpeciesTypes = battle.enemy.run { hasSpeciesTypes(Gen1DataPack, internalSpecies, type1, type2) },
+            playerConflicts = conflicts
         )
     }
 
     fun battle(snapshot: Gen2BattleSnapshot?, party: List<ParsedPokemon>): Gen12LiveBattle? {
         val battle = snapshot?.battle ?: return null
         val record = party.getOrNull(battle.activePartySlot) ?: return null
-        fun mon(m: Gen2BattleMon, statExp: GbStatExp) = parsed(
+        fun mon(m: Gen2BattleMon) = parsed(
             pack = Gen2DataPack, species = m.species, level = m.level, status = m.status,
-            moves = m.moves, dvs = m.dvs, statExp = statExp, hp = m.hp, maxHp = m.maxHp,
+            moves = m.moves, dvs = m.dvs, statExp = NO_STAT_EXP, hp = m.hp, maxHp = m.maxHp,
             stats = intArrayOf(
                 m.stats.attack, m.stats.defense, m.stats.spAttack, m.stats.spDefense, m.stats.speed
             ),
             heldItem = m.heldItem, isShiny = m.isShiny, friendship = m.happiness
         )
+        val observed = mon(battle.player)
+        val conflicts = joinConflicts(battle.partyCount, party, observed, record)
         val playerStages = battle.playerStages.run {
             stages(attack, defense, speed, spAttack, spDefense, accuracy, evasion)
         } ?: return null
@@ -129,23 +153,39 @@ object Gen12LiveState {
         } ?: return null
         return Gen12LiveBattle(
             activePartySlot = battle.activePartySlot,
-            player = mon(battle.player, statExpOf(record)).identifiedBy(record),
+            player = if (conflicts.isEmpty()) observed.joinedTo(record) else observed.copy(ivsEvsKnown = false),
             playerStages = playerStages,
-            enemy = mon(battle.enemy, NO_STAT_EXP),
+            enemy = mon(battle.enemy),
             enemyStages = enemyStages,
             badgesMask = null,
-            typesAreSpeciesTypes = battle.player.run { hasSpeciesTypes(Gen2DataPack, species, type1, type2) } &&
-                battle.enemy.run { hasSpeciesTypes(Gen2DataPack, species, type1, type2) }
+            playerTypesAreSpeciesTypes = battle.player.run { hasSpeciesTypes(Gen2DataPack, species, type1, type2) },
+            enemyTypesAreSpeciesTypes = battle.enemy.run { hasSpeciesTypes(Gen2DataPack, species, type1, type2) },
+            playerConflicts = conflicts
         )
     }
 
     private val NO_STAT_EXP = GbStatExp(0, 0, 0, 0, 0)
 
-    private fun statExpOf(mon: ParsedPokemon) =
-        GbStatExp(mon.hpEv, mon.attackEv, mon.defenseEv, mon.speedEv, mon.spAttackEv)
+    private fun joinConflicts(
+        partyCount: Int,
+        party: List<ParsedPokemon>,
+        observed: ParsedPokemon,
+        record: ParsedPokemon
+    ): Set<Gen12JoinConflict> = buildSet {
+        fun dvs(mon: ParsedPokemon) = listOf(mon.attackIv, mon.defenseIv, mon.speedIv, mon.spAttackIv)
+        if (partyCount != party.size) add(Gen12JoinConflict.PARTY_COUNT)
+        if (record.isEgg) add(Gen12JoinConflict.EGG)
+        if (observed.species != record.species) add(Gen12JoinConflict.SPECIES)
+        if (observed.level != record.level) add(Gen12JoinConflict.LEVEL)
+        if (dvs(observed) != dvs(record)) add(Gen12JoinConflict.DVS)
+    }
 
-    private fun ParsedPokemon.identifiedBy(record: ParsedPokemon) =
-        copy(pid = record.pid, tid = record.tid, nickname = record.nickname, otName = record.otName)
+    /** Adds what only the party record knows: who the Pokemon is and its Stat Exp. */
+    private fun ParsedPokemon.joinedTo(record: ParsedPokemon) = copy(
+        pid = record.pid, tid = record.tid, nickname = record.nickname, otName = record.otName,
+        hpEv = record.hpEv, attackEv = record.attackEv, defenseEv = record.defenseEv,
+        speedEv = record.speedEv, spAttackEv = record.spAttackEv, spDefenseEv = record.spDefenseEv
+    )
 
     private fun stages(atk: Int, def: Int, spe: Int, spa: Int, spd: Int, acc: Int, eva: Int): StatStages? =
         if (listOf(atk, def, spe, spa, spd, acc, eva).all { it in -6..6 }) {

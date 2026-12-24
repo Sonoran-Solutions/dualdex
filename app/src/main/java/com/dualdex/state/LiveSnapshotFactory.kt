@@ -36,24 +36,34 @@ data class LiveBattlerReading(
     }
 }
 
-/** One side's active battler: its battle-struct reading, its party record, or both. */
+/**
+ * One side's active battler: its battle-struct reading, its party record, or both.
+ *
+ * @property recordIsStale the record is retained from an earlier tick. It then neither stands in for a
+ *   missing reading nor contradicts a fresh one, because the battler may have changed since.
+ */
 data class ActiveBattler(
     val slot: Int,
     val live: LiveBattlerReading?,
     val record: ParsedPokemon?,
-    val stages: StatStages?
+    val stages: StatStages?,
+    val recordIsStale: Boolean = false
 )
 
 /**
  * Everything one poll tick observed. Null always means "not observed".
  *
  * @property partyIsStale the party is retained from an earlier tick because this read failed.
+ * @property partyObservedAtMs when a stale party was really read; stale values keep that time.
+ * @property locationObservedAtMs the same for a stale location.
+ * @property itemVariant which Gen 2 item table the running game uses; null leaves its items unknown.
  * @property weather `"None"` when observed clear.
  */
 data class LiveSnapshotInput(
     val pack: GameDataPack,
     val party: List<ParsedPokemon>,
     val partyIsStale: Boolean = false,
+    val partyObservedAtMs: Long? = null,
     val player: ActiveBattler? = null,
     val opponent: ActiveBattler? = null,
     val battleFormat: String? = null,
@@ -61,7 +71,9 @@ data class LiveSnapshotInput(
     val opponentSideConditions: Set<String>? = null,
     val locationName: String? = null,
     val locationIsStale: Boolean = false,
-    val badgesMask: Int? = null
+    val locationObservedAtMs: Long? = null,
+    val badgesMask: Int? = null,
+    val itemVariant: Gen2MapNames.Variant? = null
 )
 
 /**
@@ -74,8 +86,10 @@ data class LiveSnapshotInput(
  * | follows from the game's rules                          | [FieldProvenance.INFERRED], [DERIVED]   |
  * | the reader has no such field                           | [FieldProvenance.UNKNOWN], [NOT_EXPOSED] |
  * | could have been read but was not                       | [FieldProvenance.UNKNOWN]               |
+ * | an item or move id the game does not have              | [FieldProvenance.UNKNOWN], with the id  |
  * | retained from an earlier tick                          | [FieldProvenance.STALE]                 |
- * | battle struct and party record disagree on the level   | [FieldProvenance.CONFLICTED]            |
+ * | battle struct and fresh party record disagree on the   | [FieldProvenance.CONFLICTED]            |
+ * | level, or in Gen 1/2 on the species                    |                                         |
  */
 object LiveSnapshotFactory {
     const val LIVE_MEMORY = "live memory"
@@ -93,7 +107,10 @@ object LiveSnapshotFactory {
         timestampMs: Long,
         packVersion: String
     ): VersionedBattleSnapshot {
-        val context = Context(input.pack, timestampMs)
+        val context = Context(input.pack, input.itemVariant, timestampMs)
+        fun since(isStale: Boolean, observedAtMs: Long?) =
+            if (isStale && observedAtMs != null) Context(input.pack, input.itemVariant, observedAtMs) else context
+        val partyContext = since(input.partyIsStale, input.partyObservedAtMs)
         val inBattle = input.player != null || input.opponent != null
         return VersionedBattleSnapshot(
             sessionId = sessionId,
@@ -106,10 +123,10 @@ object LiveSnapshotFactory {
             opponentCombatants = listOfNotNull(input.opponent?.let(context::battler)),
             fieldState = if (inBattle) context.field(input) else BattleFieldSnapshot(),
             playerParty = input.party.mapIndexed { slot, mon ->
-                context.partyMember(slot, mon).let { if (input.partyIsStale) it.markStale() else it }
+                partyContext.partyMember(slot, mon).let { if (input.partyIsStale) it.markStale() else it }
             },
             location = input.locationName?.let { name ->
-                context.live(name).let { if (input.locationIsStale) it.markStale() else it }
+                since(input.locationIsStale, input.locationObservedAtMs).live(name).let { if (input.locationIsStale) it.markStale() else it }
             } ?: ProvenancedValue.unknown(if (input.pack.generation <= 2) NOT_EXPOSED else null),
             badges = input.badgesMask?.let { mask ->
                 context.live(KANTO_BADGES.filterIndexedTo(LinkedHashSet<String>()) { bit, _ ->
@@ -131,7 +148,7 @@ object LiveSnapshotFactory {
         statStages = statStages.markStale()
     )
 
-    private class Context(val pack: GameDataPack, val atMs: Long) {
+    private class Context(val pack: GameDataPack, val itemVariant: Gen2MapNames.Variant?, val atMs: Long) {
         fun <T : Any> live(value: T) = ProvenancedValue.confirmed(value, atMs, LIVE_MEMORY)
         fun <T : Any> fallback(value: T) = ProvenancedValue.inferred(value, atMs, PARTY_FALLBACK)
         fun <T : Any> derived(value: T) = ProvenancedValue.inferred(value, atMs, DERIVED)
@@ -141,12 +158,17 @@ object LiveSnapshotFactory {
 
         fun battler(battler: ActiveBattler): BattleCombatantSnapshot? {
             val live = battler.live
-            val record = battler.record
+            val record = battler.record?.takeUnless { battler.recordIsStale }
             if (live != null) {
                 val observed = combatant(battler.slot, live, battler.stages, itemKnown = true) { live(it) }
-                // Two verified reads of one level: a disagreement is kept as a conflict, never hidden.
-                return if (record == null) observed
-                else observed.copy(level = observed.level.mergeWith(live(record.level)))
+                // Two verified reads of one fact: a disagreement is kept as a conflict, never hidden.
+                if (record == null) return observed
+                return observed.copy(
+                    level = observed.level.mergeWith(live(record.level)),
+                    // Later games have Transform-like effects that legitimately differ from the record.
+                    species = if (pack.generation > 2) observed.species
+                        else observed.species.mergeWith(live(speciesName(record.species)))
+                )
             }
             return record?.let {
                 combatant(battler.slot, LiveBattlerReading.of(it), battler.stages, it.heldItemKnown) { value ->
@@ -167,7 +189,7 @@ object LiveSnapshotFactory {
             val status = CalcInputPreparation.statusNameOfWord(reading.statusCondition)
             return BattleCombatantSnapshot(
                 slotIndex = slot,
-                species = tagged(pack.resolveSpeciesByRomSpeciesId(reading.species).name),
+                species = tagged(speciesName(reading.species)),
                 level = tagged(reading.level),
                 currentHp = tagged(reading.currentHp),
                 maxHp = tagged(reading.maxHp),
@@ -177,10 +199,17 @@ object LiveSnapshotFactory {
                     pack.generation == 1 -> derived("None")
                     !itemKnown -> ProvenancedValue.unknown(NOT_EXPOSED)
                     reading.heldItem <= 0 -> tagged("None")
-                    else -> tagged(itemName(reading.heldItem))
+                    else -> itemName(reading.heldItem)?.let { tagged(it) }
+                        ?: ProvenancedValue.unknown("unrecognised item #${reading.heldItem}")
                 },
                 ability = ProvenancedValue.unknown(NOT_EXPOSED),
-                moves = reading.moves.filter { it > 0 }.map { tagged(pack.resolveMove(it).name) },
+                moves = reading.moves.filter { it > 0 }.map { id ->
+                    if (pack.getMove(id) == null && !pack.allowGlobalFallback) {
+                        ProvenancedValue.unknown("unrecognised move #$id")
+                    } else {
+                        tagged(pack.resolveMove(id).name)
+                    }
+                },
                 // Stages are always a battle-struct read, even when the rest falls back to the party.
                 statStages = stages?.let {
                     live(BattleStatStages(it.atk, it.def, it.spa, it.spd, it.spe, it.acc, it.eva))
@@ -188,8 +217,11 @@ object LiveSnapshotFactory {
             )
         }
 
-        private fun itemName(id: Int): String = when {
-            pack.generation == 2 -> Gen2Items.name(id, Gen2MapNames.Variant.CRYSTAL) ?: "Item #$id"
+        private fun speciesName(romSpecies: Int): String = pack.resolveSpeciesByRomSpeciesId(romSpecies).name
+
+        /** Null for an id the running Gen 2 game does not use. */
+        private fun itemName(id: Int): String? = when {
+            pack.generation == 2 -> itemVariant?.let { Gen2Items.name(id, it) }
             else -> BagTrainerLogic.resolveItemName(id, 0, pack)
         }
 

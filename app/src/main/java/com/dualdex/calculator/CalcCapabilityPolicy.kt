@@ -639,8 +639,23 @@ enum class CalcLimitation {
     /** A status, multi-hit, one-hit-KO or state-dependent move the Gen 1/2 engine cannot answer for. */
     GEN12_MOVE_NOT_MODELLED,
 
-    /** A held item in Gen 1, or one that does not exist in Gen 2. */
-    GEN12_ITEM_NOT_MODELLED;
+    /** A held item in Gen 1, or one that does not exist in the running Gen 2 game. */
+    GEN12_ITEM_NOT_MODELLED,
+
+    /** A battler read from the game has no HP left, so it can neither attack nor be damaged. */
+    GEN12_BATTLER_FAINTED,
+
+    /** The battle's active Pokemon is not the party record it points at, so neither can be trusted. */
+    GEN12_IDENTITY_CONFLICT,
+
+    /** Conversion or a similar effect changed a battler's types; the engine only knows species types. */
+    GEN12_TYPE_CHANGED,
+
+    /** Return or Frustration without the happiness (0..255) that sets its power. */
+    GEN12_HAPPINESS_UNKNOWN,
+
+    /** Rollout, Fury Cutter or Rage by hand: the number is for the first use, later ones hit harder. */
+    GEN12_FIRST_USE_POWER_ASSUMED;
 
     /**
      * The one product disposition for every limitation. This exhaustive `when` is deliberately
@@ -661,6 +676,7 @@ enum class CalcLimitation {
             GEN12_ESTIMATED_ENGINE,
             GEN12_BADGE_BOOST_UNOBSERVED,
             GEN12_LIVE_FIELD_UNREAD,
+            GEN12_FIRST_USE_POWER_ASSUMED,
             MECHANICS_GENERATION_MISMATCH -> CalcLimitationDisposition.NON_BLOCKING
 
             HNS_ABILITY_EFFECT_NOT_MODELLED,
@@ -758,6 +774,10 @@ enum class CalcLimitation {
             LIVE_PARTICIPANT_STATE_UNKNOWN,
             GEN12_MOVE_NOT_MODELLED,
             GEN12_ITEM_NOT_MODELLED,
+            GEN12_BATTLER_FAINTED,
+            GEN12_IDENTITY_CONFLICT,
+            GEN12_TYPE_CHANGED,
+            GEN12_HAPPINESS_UNKNOWN,
             LIVE_INPUTS_NOT_VERIFIED -> CalcLimitationDisposition.HARD_REFUSAL
         }
 
@@ -1196,7 +1216,17 @@ data class CalcCapabilityVerdict(
             CalcLimitation.GEN12_MOVE_NOT_MODELLED ->
                 "this move's damage cannot be calculated for Gen 1/2"
             CalcLimitation.GEN12_ITEM_NOT_MODELLED ->
-                "the held item does not exist in this generation"
+                "the held item does not exist in this game"
+            CalcLimitation.GEN12_BATTLER_FAINTED ->
+                "one of the battlers has fainted"
+            CalcLimitation.GEN12_IDENTITY_CONFLICT ->
+                "the battle and party records disagree about the active Pokemon"
+            CalcLimitation.GEN12_TYPE_CHANGED ->
+                "a battler's types changed during this battle"
+            CalcLimitation.GEN12_HAPPINESS_UNKNOWN ->
+                "this move's power depends on happiness (0 to 255), which is not known"
+            CalcLimitation.GEN12_FIRST_USE_POWER_ASSUMED ->
+                "this move's damage is for its first use, later consecutive hits are stronger"
         }
     }
 }
@@ -1539,7 +1569,7 @@ object CalcCapabilityPolicy {
             val exact = isExactRuntimeVerified(profile, trust)
             // Defence in depth: the boundary applies the stricter in-battle gate as well.
             if (request.isFromLiveRead() && !exact) limitations += CalcLimitation.LIVE_INPUTS_NOT_VERIFIED
-            val operands = Gen12CalcInputs.prepare(capability.ruleset, request, limitations)
+            val operands = Gen12CalcInputs.prepare(profile, capability.ruleset, request, limitations)
             return CalcCapabilityVerdict(
                 support = if (operands == null) CalcSupport.UNSUPPORTED else CalcSupport.ESTIMATED,
                 capability = capability,
@@ -2001,6 +2031,7 @@ object CalcCapabilityPolicy {
     fun isExactRuntimeVerified(profile: RomHackProfile, trust: RuntimeRomTrust?): Boolean {
         if (trust == null) return false
         if (!trust.exactRuntimeVerified) return false
+        if (!profile.isVerified || !profile.memoryLayoutVerified) return false
         val active = trust.activeRomSha256 ?: return false
         return profile.sha256Hashes.any { it.equals(active, ignoreCase = true) }
     }

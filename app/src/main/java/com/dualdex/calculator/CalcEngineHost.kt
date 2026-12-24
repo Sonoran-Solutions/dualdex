@@ -38,3 +38,22 @@ internal class CalcEngineHost(
     fun calculate(engine: CalcEngine, requestJson: String): String? =
         if (ensure(engine)) evaluate(requestJson) else null
 }
+
+/**
+ * Publishes at most one [CalcEngineHost], ever. Two hosts would each track the bundle of the same native
+ * context on their own, and one of them would send requests to an engine that is no longer there.
+ */
+internal class CalcEngineHostHolder {
+    private val hostLock = Any()
+
+    /** Null until [initialize] has succeeded once. */
+    @Volatile
+    var current: CalcEngineHost? = null
+        private set
+
+    /** Creates and loads the host unless there is one; a host that fails to load is not published. */
+    fun initialize(create: () -> CalcEngineHost): Boolean = synchronized(hostLock) {
+        if (current == null) current = create().takeIf { it.ensure(CalcEngine.DEFAULT) }
+        current != null
+    }
+}

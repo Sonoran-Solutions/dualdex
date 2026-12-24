@@ -12,18 +12,18 @@ object DamageCalculator {
         System.loadLibrary("dualdex_native")
     }
 
-    @Volatile private var engineHost: CalcEngineHost? = null
+    private val hosts = CalcEngineHostHolder()
 
     private external fun nativeInit(bundleJs: String): Boolean
     private external fun nativeCalculate(inputJson: String): String?
     private external fun nativeCleanup()
 
     fun initialize(context: Context): Boolean {
-        if (engineHost != null) return true
+        if (hosts.current != null) return true
 
         val assets = context.applicationContext.assets
         fun read(name: String) = assets.open(name).bufferedReader().use { it.readText() }
-        val host = CalcEngineHost(
+        fun create() = CalcEngineHost(
             loadBundle = { engine ->
                 when (engine) {
                     CalcEngine.DEFAULT -> read("calc_bundle.js") + "\n;" + read("unbound_calc_bundle.js") +
@@ -36,7 +36,7 @@ object DamageCalculator {
             cleanup = ::nativeCleanup
         )
         return try {
-            host.ensure(CalcEngine.DEFAULT).also { if (it) engineHost = host }
+            hosts.initialize(::create)
         } catch (e: Exception) {
             e.printStackTrace()
             false
@@ -45,11 +45,11 @@ object DamageCalculator {
 
     /** Reloads the GBA engine after Gen 1/2 use. Call off the main thread: it evaluates a bundle. */
     fun restoreDefaultEngine() {
-        runCatching { engineHost?.ensure(CalcEngine.DEFAULT) }
+        runCatching { hosts.current?.ensure(CalcEngine.DEFAULT) }
     }
 
     fun calculate(request: DamageCalculationRequest): DamageCalculationResponse {
-        val host = engineHost
+        val host = hosts.current
             ?: return DamageCalculationResponse(success = false, error = "Calculator not initialized")
         val reqJson = buildCalcRequestJson(request)
         val engine = if (Gen12CalcInputs.isTypeSystem(request.typeSystem)) CalcEngine.GEN12 else CalcEngine.DEFAULT

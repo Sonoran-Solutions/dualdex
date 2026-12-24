@@ -769,6 +769,71 @@ enum class CalcLimitation {
             LIVE_INPUTS_NOT_VERIFIED -> CalcLimitationDisposition.HARD_REFUSAL
         }
 
+    /**
+     * True when this limitation can only describe state read, or attempted to be read, from the
+     * running game. A typed-in matchup never carries one, so on a request it is live evidence (see
+     * [carriesLiveEvidence]). Limitations that a manual request can also reach are left out.
+     */
+    val describesLiveRead: Boolean
+        get() = when (this) {
+            VANILLA_LIVE_BADGE_BOOST_UNREAD,
+            UNBOUND_PARTY_OPERANDS_ASSUMED,
+            UNBOUND_LIVE_BATTLE_STATE_UNAVAILABLE,
+            CHALLENGE_SETTINGS_UNREADABLE,
+            CATEGORY_SPLIT_TOGGLE_UNREADABLE,
+            FAIRY_TOGGLE_UNREADABLE,
+            RANDOM_TYPES_UNREADABLE,
+            RANDOM_TYPE_EFFECTIVENESS_UNREADABLE,
+            RANDOM_TYPES_ACTIVE_NOT_MODELLED,
+            RANDOM_TYPE_EFFECTIVENESS_ACTIVE_NOT_MODELLED,
+            HNS_BASE_STAT_EQUALIZER_NOT_MODELLED,
+            HNS_RANDOM_MOVES_ACTIVE_NOT_MODELLED,
+            HNS_FLASH_FIRE_BOOST_NOT_MODELLED,
+            HNS_EFFECTIVE_ITEM_UNREADABLE,
+            HNS_SEMI_INVULNERABLE_STATE_UNKNOWN,
+            HNS_SEMI_INVULNERABLE_EXECUTION_NOT_MODELLED,
+            HNS_BELCH_BERRY_STATE_UNKNOWN,
+            HNS_BELCH_BERRY_NOT_EATEN,
+            HNS_HEAL_BLOCK_ACTIVE,
+            HNS_HEAL_BLOCK_STATE_UNKNOWN,
+            HNS_LIVE_BATTLE_STATE_NOT_MODELLED,
+            HNS_DOUBLES_TARGET_COUNT_NOT_MODELLED,
+            HNS_DOUBLES_PARTNER_STATE_UNKNOWN,
+            HNS_DOUBLES_SWITCH_IN_UNSETTLED,
+            HNS_DOUBLES_SELECTED_TARGET_UNRESOLVED,
+            HNS_DOUBLES_SUPPRESSION_UNRESOLVED,
+            HNS_LIVE_BATTLE_FORMAT_NOT_MODELLED,
+            HNS_DYNAMIC_MOVE_TYPE_ACTIVE_NOT_MODELLED,
+            HNS_GLAIVE_RUSH_ACTIVE_NOT_MODELLED,
+            HNS_FIELD_STATUS_NOT_MODELLED,
+            HNS_CHARGE_ACTIVE_NOT_MODELLED,
+            HNS_TAR_SHOT_ACTIVE_NOT_MODELLED,
+            HNS_FORESIGHT_ACTIVE_NOT_MODELLED,
+            HNS_MIRACLE_EYE_ACTIVE_NOT_MODELLED,
+            HNS_GROUNDING_VOLATILE_ACTIVE_NOT_MODELLED,
+            HNS_ROOST_ACTIVE_NOT_MODELLED,
+            HNS_ABILITY_SUPPRESSED_NOT_MODELLED,
+            HNS_SUBSTITUTE_ACTIVE_NOT_MODELLED,
+            HNS_ENDURED_ACTIVE_NOT_MODELLED,
+            HNS_GIMMICK_STATE_UNREADABLE,
+            HNS_GIMMICK_ACTIVE_NOT_MODELLED,
+            HNS_LIVE_STATUS_NOT_MODELLED,
+            HNS_REPEATED_STRIKE_STATE_UNKNOWN,
+            HNS_DEFENDER_HP_UNKNOWN,
+            HNS_EFFECTIVE_SPEED_UNKNOWN,
+            HNS_ROLLOUT_STATE_UNKNOWN,
+            HNS_ROLLOUT_PHASE_OR_LOCK_INCONSISTENT,
+            HNS_DEFENDER_STATUS_UNKNOWN,
+            HNS_ABILITY_CONDITION_UNVERIFIED,
+            HNS_LIVE_WEATHER_UNKNOWN,
+            HNS_LIVE_WEATHER_NOT_MODELLED,
+            HNS_LIVE_SCREENS_UNKNOWN,
+            HNS_LIVE_SIDE_STATUS_NOT_MODELLED,
+            LIVE_PARTICIPANT_STATE_UNKNOWN,
+            LIVE_INPUTS_NOT_VERIFIED -> true
+            else -> false
+        }
+
     /** True when no damage number may be produced at all from this request. */
     val blocksCalculation: Boolean get() = disposition == CalcLimitationDisposition.HARD_REFUSAL
 }
@@ -1914,11 +1979,18 @@ object CalcCapabilityPolicy {
                     )
             }
         }
+        // Vanilla rulesets have no overrides of their own (see [CalcDataOverrides]), so any present
+        // came from the caller. Dropping them keeps the executed request equal to the species and
+        // move identities checked above.
+        val isVanilla = capability.ruleset == CalcRuleset.VANILLA_GEN3
         val normalizedRequest = normaliseNames(
             capability.ruleset,
             request.copy(
                 gen = capability.mechanicsGeneration,
-                typeSystem = if (capability.ruleset == CalcRuleset.VANILLA_GEN3) null else request.typeSystem,
+                typeSystem = if (isVanilla) null else request.typeSystem,
+                attackerOverride = if (isVanilla) null else request.attackerOverride,
+                defenderOverride = if (isVanilla) null else request.defenderOverride,
+                moveOverride = if (isVanilla) null else request.moveOverride,
                 vanillaLiveBattleState = null,
                 unboundOperands = null,
                 expansionTierBOperands = null

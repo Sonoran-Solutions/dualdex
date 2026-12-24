@@ -326,6 +326,30 @@ class RomSessionSystemRoutingTest {
     }
 
     @Test
+    fun encodedDocumentUrisKeepColonsInsideTheFileName() = runBlocking {
+        val profiles = profilesFromAssets()
+        val bytes = fireRedLookingBytes()
+        val documents = "content://com.android.externalstorage.documents"
+        for (address in listOf(
+            "$documents/document/primary%3AROMs%2FPokemon%20FireRed%3A%20Rocket%20Edition.gba",
+            "$documents/document/primary%3APokemon%20FireRed%3A%20Rocket%20Edition.gba",
+            "$documents/tree/primary%3AROMs/document/primary%3AROMs%2FPokemon%20FireRed%3A%20Rocket%20Edition.gba"
+        )) {
+            // The picker supplies no title; Continue supplies the stored base-game one.
+            for (title in listOf(null, "Pokemon FireRed")) {
+                saveStateManager.activeIdentity = null
+                // The real display-name lookup: the URI already names a ROM, so it is used as is.
+                val result = newManager { ByteArrayInputStream(bytes) }
+                    .switchRom(FakeUri(address), profiles, preferredTitle = title)
+                assertTrue("$address $title: $result", result is SwitchResult.Success)
+                val success = result as SwitchResult.Success
+                assertEquals("$address $title", "firered_rocket_edition", success.profile.id)
+                assertEquals("Pokemon FireRed", success.identity.displayName)
+            }
+        }
+    }
+
+    @Test
     fun sourceFileNameNeverOverridesAHackTitleOrGrantsTrust() {
         val profiles = profilesFromAssets()
         val file = File(testBaseDir, "rom.gba").apply { writeBytes(fireRedLookingBytes()) }

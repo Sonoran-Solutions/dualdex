@@ -1662,7 +1662,7 @@ object CalcRequestBoundary {
         // came from the running game refuses the calculation. Only typed-in matchups continue. This
         // runs on the request as supplied, before any path below strips or rebinds live state.
         if (CalcCapabilityPolicy.isManualOnly(profile) && (
-                liveReadHint || request.carriesLiveEvidence() || activeBattle ||
+                liveReadHint || request.carriesLiveEvidence(challengeSettings) || activeBattle ||
                     battlePresence == com.dualdex.battle.BattlePresence.OBSERVED ||
                     playerBattlerState != null || enemyBattlerState != null ||
                     livePlayerBattler != null || liveEnemyBattler != null

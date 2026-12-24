@@ -13,12 +13,14 @@ import com.dualdex.calculator.CalcCapabilityVerdict
 import com.dualdex.calculator.CalcDataOverrides
 import com.dualdex.calculator.CalcLimitation
 import com.dualdex.calculator.CalcMoveInput
+import com.dualdex.calculator.CalcMoveOverride
 import com.dualdex.calculator.CalcParticipantPresenter
 import com.dualdex.calculator.CalcPokemonInput
 import com.dualdex.calculator.CalcRawStats
 import com.dualdex.calculator.CalcRequestBoundary
 import com.dualdex.calculator.CalcRequestOutcome
 import com.dualdex.calculator.CalcRuleset
+import com.dualdex.calculator.CalcSpeciesOverride
 import com.dualdex.calculator.CalcSupport
 import com.dualdex.calculator.CalcUnboundParticipant
 import com.dualdex.calculator.CalcVanillaLiveBattleState
@@ -27,6 +29,9 @@ import com.dualdex.calculator.DamageCalculationResponse
 import com.dualdex.calculator.StatBlock
 import com.dualdex.calculator.buildCalcRequestJson
 import com.dualdex.calculator.parseCalcResponseJson
+import com.dualdex.pokemon.hns.HnsChallengeSettingsSnapshot
+import com.dualdex.pokemon.hns.HnsChallengeSettingsStatus
+import com.dualdex.pokemon.hns.HnsOptionStyle
 import com.dualdex.romhack.ProfileLoader
 import com.dualdex.romhack.ProfileMatchMethod
 import com.dualdex.romhack.RomCompatibility
@@ -304,6 +309,102 @@ class NextWaveGbaHacksTest {
                 CalcCapabilityPolicy.evaluate(profile, null, enriched)
             )
         }
+    }
+
+    @Test
+    fun `a limitation only a live read can produce is refused as live evidence`() {
+        val live = CalcLimitation.values().filter { it.describesLiveRead }
+        assertTrue(CalcLimitation.VANILLA_LIVE_BADGE_BOOST_UNREAD in live)
+        assertTrue(CalcLimitation.UNBOUND_PARTY_OPERANDS_ASSUMED in live)
+        for (profile in nextWave) for (marker in live) {
+            assertRefusedEverywhere(
+                "${profile.id} $marker", CalcLimitation.LIVE_INPUTS_NOT_VERIFIED, profile,
+                request().copy(preparationLimitations = listOf(marker))
+            )
+        }
+        // Every other limitation that does not refuse by itself is one a manual request can carry.
+        // A new one fails here until it is either listed or marked as describing a live read.
+        val manual = setOf(
+            CalcLimitation.UNBOUND_CFRU_SOURCE_APPROXIMATE,
+            CalcLimitation.VANILLA_GEN3_HACK_ESTIMATED,
+            CalcLimitation.TIER_B_ESTIMATED_ENGINE,
+            CalcLimitation.UNVERIFIED_PROFILE_MANUAL_ONLY,
+            CalcLimitation.EV_CAP_ENFORCED,
+            CalcLimitation.VANILLA_GEN3_HACK_RULES_DIFFER,
+            CalcLimitation.ROM_NOT_EXACT_VERIFIED,
+            CalcLimitation.BUILDS_NOT_HASH_VERIFIED,
+            CalcLimitation.ABILITY_NOT_MODELLED,
+            CalcLimitation.ITEM_NOT_MODELLED,
+            CalcLimitation.HNS_ABILITY_EFFECT_NOT_MODELLED,
+            CalcLimitation.HNS_ITEM_EFFECT_NOT_MODELLED,
+            CalcLimitation.ITEM_BOOST_PERCENTAGE_DIFFERS,
+            CalcLimitation.MECHANICS_GENERATION_MISMATCH
+        )
+        assertEquals(manual, CalcLimitation.values().filterNot { it.blocksCalculation || it.describesLiveRead }.toSet())
+        for (profile in nextWave) {
+            ready(profile, request().copy(preparationLimitations = listOf(CalcLimitation.EV_CAP_ENFORCED)))
+        }
+    }
+
+    @Test
+    fun `challenge settings read from the game are refused`() {
+        val manual = request()
+        // The policy has no snapshot parameter: what it can receive is the rules resolved from one.
+        val resolved = CalcHnsRuntimeRules(optionStyle = HnsOptionStyle.PER_MOVE_SPLIT, fairyTypesEnabled = true)
+        for (profile in nextWave) {
+            for (status in listOf(HnsChallengeSettingsStatus.OBSERVED, HnsChallengeSettingsStatus.OBSERVED_INVALID)) {
+                val outcome = CalcRequestBoundary.build(
+                    profile, null, manual, challengeSettings = HnsChallengeSettingsSnapshot(status)
+                )
+                assertTrue("${profile.id} $status got $outcome", outcome is CalcRequestOutcome.Refused)
+                assertRefused(
+                    "${profile.id} $status", CalcLimitation.LIVE_INPUTS_NOT_VERIFIED,
+                    (outcome as CalcRequestOutcome.Refused).verdict
+                )
+            }
+            assertRefusedEverywhere(
+                "${profile.id} rules", CalcLimitation.LIVE_INPUTS_NOT_VERIFIED, profile,
+                manual.copy(hnsRuntimeRules = resolved)
+            )
+            // The UI passes the empty snapshot when nothing was read, which must stay usable.
+            val unread = CalcRequestBoundary.build(
+                profile, null, manual, challengeSettings = HnsChallengeSettingsSnapshot()
+            )
+            assertTrue("${profile.id} got $unread", unread is CalcRequestOutcome.Ready)
+        }
+    }
+
+    @Test
+    fun `direct policy evaluation never executes caller supplied overrides`() {
+        val manual = request()
+        val salamence = CalcSpeciesOverride(StatBlock(95, 135, 80, 110, 80, 100), listOf("Fairy", "Fire"))
+        val tyranitar = CalcSpeciesOverride(StatBlock(100, 134, 110, 95, 100, 61), listOf("Fairy"))
+        val attempts = mapOf(
+            "physical Flamethrower" to manual.copy(moveOverride = CalcMoveOverride(95, "Fire", "Physical")),
+            "Fairy attacker" to manual.copy(attackerOverride = salamence),
+            "Fairy defender" to manual.copy(defenderOverride = tyranitar),
+            "all" to manual.copy(
+                attackerOverride = salamence, defenderOverride = tyranitar,
+                moveOverride = CalcMoveOverride(999, "Fairy", "Physical")
+            )
+        )
+        for (id in listOf("firered_rocket_edition", "firered_omega")) {
+            val profile = profiles.single { it.id == id }
+            val clean = CalcCapabilityPolicy.evaluate(profile, null, manual)
+            assertEquals(CalcSupport.ESTIMATED, clean.support)
+            for ((name, request) in attempts) {
+                assertEquals("$id $name", clean, CalcCapabilityPolicy.evaluate(profile, null, request))
+            }
+            // The rolls of an ordinary Special Flamethrower; the overrides gave 21-25 and 29-35.
+            val response = execute(CalcRequestOutcome.Ready(checkNotNull(clean.request), clean))
+            assertEquals(id, 19 to 23, response.minDamage to response.maxDamage)
+        }
+        // Overrides cannot hide a matchup the hack's own rules refuse, either.
+        val rocket = profiles.single { it.id == "firered_rocket_edition" }
+        assertRefusedEverywhere(
+            "Dragon Claw", CalcLimitation.VANILLA_GEN3_CATEGORY_NOT_MODELLED, rocket,
+            request(move = "Dragon Claw").copy(moveOverride = CalcMoveOverride(80, "Dragon", "Special"))
+        )
     }
 
     @Test

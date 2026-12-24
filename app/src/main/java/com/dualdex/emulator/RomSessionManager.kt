@@ -676,7 +676,7 @@ open class RomSessionManager(
                 val hackBySourceName = if (detection.namesHackOrExactRom()) {
                     null
                 } else {
-                    // A bare display name is used whole: it may contain ':' ("FireRed: Rocket Edition").
+                    // A bare display name is used whole: "FireRed:Rocket Edition" has no volume prefix.
                     sourceDisplayName?.takeIf { it.isNotBlank() }
                         ?.let { if ('/' in it) SystemDescriptor.lastNameSegment(it) else it }
                         ?.let { RomHackDetector.detectCompatibility(cachedRomFile, loadedProfiles, it) }

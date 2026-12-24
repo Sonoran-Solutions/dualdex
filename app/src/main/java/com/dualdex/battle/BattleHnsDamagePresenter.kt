@@ -44,6 +44,8 @@ data class BattleHnsCalculationContext(
 
 /** Stable, value-based participant key (the ParsedPokemon move/PP fields are primitive arrays). */
 data class BattlePokemonPresentationKey(
+    /** Hidden Power is authorized only for the record whose personality matches the live battler. */
+    val pid: Long,
     val species: Int,
     val level: Int,
     val heldItem: Int,
@@ -60,6 +62,7 @@ data class BattlePokemonPresentationKey(
     companion object {
         fun from(mon: ParsedPokemon?): BattlePokemonPresentationKey? = mon?.let {
             BattlePokemonPresentationKey(
+                pid = it.pid,
                 species = it.species,
                 level = it.level,
                 heldItem = it.heldItem,

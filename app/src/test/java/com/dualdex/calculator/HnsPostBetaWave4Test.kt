@@ -80,8 +80,18 @@ class HnsPostBetaWave4Test {
     /** A matching pair of observations and the parsed party record of the attacker, as the screens send them. */
     private fun buildFromRecord(
         move: String, ivs: Int?, pid: Long = 255L, partySlot: Int = 0, speed: Int? = ivs,
-        a: BattlerRuntimeObservation = observation(true)
-    ): CalcRequestOutcome {
+        a: BattlerRuntimeObservation = observation(true),
+        tamper: (CalcParticipantState) -> CalcParticipantState = { it }
+    ): CalcRequestOutcome = CalcRequestBoundary.build(
+        Baseline.profile, Baseline.trust,
+        attacker = tamper(participant(ivs, pid, partySlot, speed)),
+        defender = CalcParticipantState(species = "Blastoise", level = 50,
+            origin = CalcInputOrigin.LIVE_READ, partySlot = 1),
+        move = CalcMoveInput(move), field = CalcFieldInput(gameType = "Singles"),
+        challengeSettings = Baseline.challengeSettings, playerBattlerState = a,
+        enemyBattlerState = observation(false), activeBattle = true)
+
+    private fun participant(ivs: Int?, pid: Long = 255L, partySlot: Int = 0, speed: Int? = ivs): CalcParticipantState {
         val iv = ivs ?: 0
         val record = ParsedPokemon(
             isValid = true, isEmpty = false, pid = pid, tid = 1, sid = 2, nickname = "", otName = "", species = 68,
@@ -91,16 +101,9 @@ class HnsPostBetaWave4Test {
             spDefenseEv = 0, moves = intArrayOf(237, 0, 0, 0), pp = intArrayOf(15, 0, 0, 0), currentHp = 200,
             maxHp = 200, attack = 140, defense = 100, speed = 100, spAttack = 140, spDefense = 100,
             statusCondition = 0L, ivsEvsKnown = ivs != null)
-        return CalcRequestBoundary.build(
-            Baseline.profile, Baseline.trust,
-            attacker = CalcInputPreparation.fromParsed(record, "Machamp", boosts = CalcParticipantState.NONE,
-                effectiveAbility = EffectiveAbilityResolution.ObservedAbility("Insomnia", 15), partySlot = partySlot,
-                effectiveItem = EffectiveItemResolution.BattleEffective(0)),
-            defender = CalcParticipantState(species = "Blastoise", level = 50,
-                origin = CalcInputOrigin.LIVE_READ, partySlot = 1),
-            move = CalcMoveInput(move), field = CalcFieldInput(gameType = "Singles"),
-            challengeSettings = Baseline.challengeSettings, playerBattlerState = a,
-            enemyBattlerState = observation(false), activeBattle = true)
+        return CalcInputPreparation.fromParsed(record, "Machamp", boosts = CalcParticipantState.NONE,
+            effectiveAbility = EffectiveAbilityResolution.ObservedAbility("Insomnia", 15), partySlot = partySlot,
+            effectiveItem = EffectiveItemResolution.BattleEffective(0))
     }
 
     /** The production execution guard and response parser around the shipped bundle. */
@@ -486,6 +489,23 @@ class HnsPostBetaWave4Test {
         // A personality above Int.MAX_VALUE is a negative word in the runtime tuple.
         assertEquals("Dark", json(buildFromRecord("Hidden Power", 31, pid = 0xFFFFFFFFL,
             a = observation(true) { it.copy(personality = -1) })).getString("moveType"))
+    }
+
+    @Test
+    fun `replacing a participant's IVs never replaces the party record's`() {
+        val unmodelled = CalcLimitation.HNS_MOVE_MECHANICS_NOT_MODELLED
+        val thirty = StatBlock(hp = 30, atk = 30, def = 30, spa = 30, spd = 30, spe = 30)
+        // The slot and personality still match the live battler in every case but the last two.
+        assertEquals("Dark", json(buildFromRecord("Hidden Power", 31) { it.copy() }).getString("moveType"))
+        refused("replaced IVs", buildFromRecord("Hidden Power", 31) { it.copy(ivs = thirty) }, unmodelled)
+        refused("one replaced IV", buildFromRecord("Hidden Power", 31) { it.copy(ivs = it.ivs?.copy(spe = 30)) }, unmodelled)
+        refused("filled-in IVs", buildFromRecord("Hidden Power", null) {
+            it.copy(ivs = thirty, unknownFields = emptyList()) }, unmodelled)
+        refused("removed record", buildFromRecord("Hidden Power", 31) { it.copy(ivRecord = null) }, unmodelled)
+        // A record keeps its own identity, so another Pokemon's or slot's cannot be borrowed.
+        for (borrowed in listOf(participant(30, pid = 256L), participant(30, partySlot = 2)))
+            refused("borrowed record", buildFromRecord("Hidden Power", 31) {
+                it.copy(ivs = borrowed.ivs, ivRecord = borrowed.ivRecord) }, unmodelled)
     }
 
     @Test

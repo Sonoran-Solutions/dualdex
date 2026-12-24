@@ -72,7 +72,21 @@ class BattleHnsWave4PresentationTest {
         moveId: Int, user: ParsedPokemon, live: (HnsBattlerRuntimeState) -> HnsBattlerRuntimeState = { it }
     ): Pair<BattleHnsDamagePresentation, DamageCalculationRequest?> {
         var sent: DamageCalculationRequest? = null
-        val foe = mon(16)
+        val shown = BattleHnsDamagePresenter.build(
+            moveInfo = checkNotNull(HeartAndSoul205DataPack.getMove(moveId)), defender = mon(16),
+            profile = Baseline.profile, runtimeTrust = Baseline.trust,
+            context = liveContext(user, live),
+            calculator = BattleDamageCalculator { request ->
+                sent = request
+                engine(request)
+            },
+            attackerStages = StatStages(), defenderStages = StatStages())
+        return shown to sent
+    }
+
+    private fun liveContext(
+        user: ParsedPokemon, live: (HnsBattlerRuntimeState) -> HnsBattlerRuntimeState = { it }
+    ): BattleHnsCalculationContext {
         fun observation(attacker: Boolean) = Baseline.observation(
             if (attacker) Baseline.Participant.ATTACKER else Baseline.Participant.DEFENDER, 0,
             if (attacker) 152 else 16, if (attacker) "Chikorita" else "Pidgey",
@@ -80,19 +94,10 @@ class BattleHnsWave4PresentationTest {
             Hns205ItemCatalogue.get(0), 2).let { o -> o.copy(state = o.state.copy(
                 rawAttack = 100, rawDefense = 100, rawSpAttack = 100, rawSpDefense = 100, rawSpeed = 100)
                 .let { if (attacker) live(it) else it }) }
-        val shown = BattleHnsDamagePresenter.build(
-            moveInfo = checkNotNull(HeartAndSoul205DataPack.getMove(moveId)), defender = foe,
-            profile = Baseline.profile, runtimeTrust = Baseline.trust,
-            context = BattleHnsCalculationContext(
-                playerParty = listOf(user), activePlayerSlot = 0, activeEnemySlot = 0,
-                challengeSettings = Baseline.challengeSettings, playerBattlerState = observation(true),
-                enemyBattlerState = observation(false), activeBattle = true),
-            calculator = BattleDamageCalculator { request ->
-                sent = request
-                engine(request)
-            },
-            attackerStages = StatStages(), defenderStages = StatStages())
-        return shown to sent
+        return BattleHnsCalculationContext(
+            playerParty = listOf(user), activePlayerSlot = 0, activeEnemySlot = 0,
+            challengeSettings = Baseline.challengeSettings, playerBattlerState = observation(true),
+            enemyBattlerState = observation(false), activeBattle = true)
     }
 
     @Test
@@ -133,6 +138,31 @@ class BattleHnsWave4PresentationTest {
         assertNotEquals(BattlePokemonPresentationKey.from(complete), BattlePokemonPresentationKey.from(incomplete))
         assertEquals(BattlePokemonPresentationKey.from(complete),
             BattlePokemonPresentationKey.from(mon(152, listOf(237, 0, 0, 0))))
+    }
+
+    @Test
+    fun `changing only the party PID never reuses a cached Hidden Power presentation`() {
+        // Battle Console and Glance HUD both reuse a presentation exactly while this key is equal.
+        val cache = mutableMapOf<BattleMovePresentationCacheKey, BattleHnsDamagePresentation>()
+        var calculated = 0
+        fun cached(user: ParsedPokemon) = cache.getOrPut(BattleMovePresentationCacheKey.from(
+            user, mon(16), Baseline.profile, Baseline.trust, StatStages(), StatStages(), liveContext(user))) {
+            calculated++
+            present(237, user).first
+        }
+        val owner = mon(152, listOf(237, 0, 0, 0))
+        assertShown(range(60), cached(owner))
+        assertShown(range(60), cached(owner.copy()))
+        assertEquals("an unchanged record is served from the cache", 1, calculated)
+
+        val other = cached(owner.copy(pid = 256L))
+        assertEquals(2, calculated)
+        assertEquals(DamageConfidence.UNAVAILABLE, other.confidence)
+        assertEquals(0 to 0, other.minDamage to other.maxDamage)
+        assertNoType(other)
+        // Only the high word differs.
+        assertNoType(cached(owner.copy(pid = 0x100FFL)))
+        assertEquals(3, calculated)
     }
 
     @Test

@@ -3504,8 +3504,8 @@ static void check_group_c_immunity_causes(void) {
         {"groupc_bulletproof", "{" C4A_MACHAMP_ATTACKER "\"defender\":{\"species\":\"Snorlax\",\"level\":50,\"nature\":\"Hardy\",\"ability\":\"Bulletproof\"," IVS_MAX "," EVS_ZERO "},\"move\":{\"name\":\"Egg Bomb\",\"hnsMoveFlags\":[\"ballisticMove\"]}}", "ability", "src/battle_util.c:2489", "Bulletproof"},
         {"groupc_priority", "{" C4A_MACHAMP_ATTACKER "\"defender\":{\"species\":\"Snorlax\",\"level\":50,\"nature\":\"Hardy\",\"ability\":\"Dazzling\"," IVS_MAX "," EVS_ZERO "},\"move\":{\"name\":\"Quick Attack\",\"effectivePriority\":1,\"hnsTargetClass\":1}}", "ability", "src/battle_move_resolution.c:1406", "Dazzling"},
         {"groupc_wonder_guard", "{" C4A_MACHAMP_ATTACKER "\"defender\":{\"species\":\"Shedinja\",\"level\":50,\"nature\":\"Hardy\",\"ability\":\"Wonder Guard\"," IVS_MAX "," EVS_ZERO "},\"move\":{\"name\":\"Thunderbolt\"}}", "ability", "src/battle_util.c:8421", "Wonder Guard"},
-        {"groupc_levitate", "{" C4A_MACHAMP_ATTACKER "\"defender\":{\"species\":\"Snorlax\",\"level\":50,\"nature\":\"Hardy\",\"ability\":\"Levitate\"," IVS_MAX "," EVS_ZERO "},\"move\":{\"name\":\"Earthquake\"}}", "ability", "src/battle_util.c:8385", "Levitate"},
-        {"groupc_air_balloon", "{" C4A_MACHAMP_ATTACKER "\"defender\":{\"species\":\"Snorlax\",\"level\":50,\"nature\":\"Hardy\",\"ability\":\"(other)\",\"item\":\"Air Balloon\"," IVS_MAX "," EVS_ZERO "},\"move\":{\"name\":\"Earthquake\"}}", "item", "src/battle_util.c:8392", "Air Balloon"},
+        {"groupc_levitate", "{" C4A_MACHAMP_ATTACKER "\"defender\":{\"species\":\"Snorlax\",\"level\":50,\"nature\":\"Hardy\",\"ability\":\"Levitate\"," IVS_MAX "," EVS_ZERO "},\"move\":{\"name\":\"Earthquake\",\"hnsMoveId\":89}}", "ability", "src/battle_util.c:8385", "Levitate"},
+        {"groupc_air_balloon", "{" C4A_MACHAMP_ATTACKER "\"defender\":{\"species\":\"Snorlax\",\"level\":50,\"nature\":\"Hardy\",\"ability\":\"(other)\",\"item\":\"Air Balloon\"," IVS_MAX "," EVS_ZERO "},\"move\":{\"name\":\"Earthquake\",\"hnsMoveId\":89}}", "item", "src/battle_util.c:8392", "Air Balloon"},
         {"groupc_wind_rider", "{" C4A_MACHAMP_ATTACKER "\"defender\":{\"species\":\"Snorlax\",\"level\":50,\"nature\":\"Hardy\",\"ability\":\"Wind Rider\"," IVS_MAX "," EVS_ZERO "},\"move\":{\"name\":\"Gust\",\"hnsMoveFlags\":[\"windMove\"]}}", "ability", "src/battle_util.c:2477", "Wind Rider"},
         {"groupc_ring_target_ability_kept", "{" C4A_MACHAMP_ATTACKER "\"defender\":{\"species\":\"Snorlax\",\"level\":50,\"nature\":\"Hardy\",\"ability\":\"Volt Absorb\",\"item\":\"Ring Target\"," IVS_MAX "," EVS_ZERO "},\"move\":{\"name\":\"Thunderbolt\"}}", "ability", "src/battle_util.c:2444", "Volt Absorb"},
     };
@@ -3593,7 +3593,7 @@ static void check_group_c_immunity_causes(void) {
             "{\"gen\":3,\"typeSystem\":\"hns_2_0_5\","
             "\"attacker\":{\"species\":\"Dragonite\",\"level\":50},"
             "\"defender\":{\"species\":\"Pidgey\",\"level\":50,\"item\":\"Iron Ball\"},"
-            "\"move\":{\"name\":\"Earthquake\"}}";
+            "\"move\":{\"name\":\"Earthquake\",\"hnsMoveId\":89}}";
         char* raw = js_calc_calculate(request);
         check_condition("Iron Ball Ground override produces a response", raw != NULL);
         if (raw) {
@@ -4688,6 +4688,85 @@ static const hns_wave4_case HNS_WAVE4[] = {
     {"w4_fling_klutz_id_other_name", W4_FLING, 0, W4_ABILITY("103", "Insomnia") W4_HELD("484", "HOLD_EFFECT_IRON_BALL"), "", "", -1, 0, 1.0, 0, 0},
     {"w4_acrobatics_klutz_name_other_id", W4_ACROBATICS, 0, W4_ABILITY("15", "Klutz") W4_GEM("348", "\"FLYING\"", "30"), "", "", -1, 0, 1.0, 0, 0},
     {"w4_knock_off_defender_klutz_name_other_id", W4_KNOCK_OFF, 0, "", W4_ABILITY("15", "Klutz") W4_HELD("481", "HOLD_EFFECT_FOCUS_SASH"), "", -1, 0, 1.0, 0, 0},
+    /* ID-specific modifiers need the ID and the name to agree: Stomp (23) doubles against Minimize, and
+     * neither its ID on Tackle nor its name on another ID may gain or lose that x2. */
+#define W4_ORDINARY(ID, NAME, BP) "\"name\":\"" NAME "\"," ID "\"hnsMoveEffect\":\"EFFECT_HIT\",\"hnsFixedSingleHit\":true," \
+    "\"hnsIsOrdinary\":true,\"hnsMakesContact\":true,\"hnsUnknownContact\":false,\"hnsUnknownPunching\":false," \
+    "\"hnsUnknownSheerForce\":false,\"hnsSheerForceAffected\":false,\"hnsMoveFlags\":[],\"hnsMoveAbilityFlags\":[]," \
+    "\"effectivePriority\":0,\"overrides\":{\"basePower\":" BP ",\"type\":\"Normal\",\"category\":\"Physical\"}"
+#define W4_ID(ID) "\"hnsMoveId\":" ID ","
+#define W4_MINIMIZED "\"hnsMinimize\":true,"
+    {"w4_tackle_minimized", W4_ORDINARY(W4_ID("33"), "Tackle", "40"), 0, "", W4_MINIMIZED, "", 40, 0, 1.0, 0, 0},
+    {"w4_stomp_minimized", W4_ORDINARY(W4_ID("23"), "Stomp", "65"), 0, "", W4_MINIMIZED, "", 65, 0, 1.0, 0, 8192},
+    {"w4_stomp_unminimized", W4_ORDINARY(W4_ID("23"), "Stomp", "65"), 0, "", "", "", 65, 0, 1.0, 0, 0},
+#define W4_BAD_TACKLE_ID(SUFFIX, ID) \
+    {"w4_tackle_" SUFFIX, W4_ORDINARY(ID, "Tackle", "40"), 0, "", W4_MINIMIZED, "", -1, 0, 1.0, 0, 0}
+    W4_BAD_TACKLE_ID("stomp_id", W4_ID("23")), W4_BAD_TACKLE_ID("body_slam_id", W4_ID("34")),
+    W4_BAD_TACKLE_ID("dragon_rush_id", W4_ID("407")), W4_BAD_TACKLE_ID("heavy_slam_id", W4_ID("484")),
+    W4_BAD_TACKLE_ID("heat_crash_id", W4_ID("535")), W4_BAD_TACKLE_ID("steamroller_id", W4_ID("537")),
+    W4_BAD_TACKLE_ID("supercell_slam_id", W4_ID("844")), W4_BAD_TACKLE_ID("earthquake_id", W4_ID("89")),
+    W4_BAD_TACKLE_ID("missing_id", ""), W4_BAD_TACKLE_ID("null_id", W4_ID("null")),
+    W4_BAD_TACKLE_ID("zero_id", W4_ID("0")), W4_BAD_TACKLE_ID("negative_id", W4_ID("-23")),
+    W4_BAD_TACKLE_ID("id_935", W4_ID("935")), W4_BAD_TACKLE_ID("id_65535", W4_ID("65535")),
+    {"w4_stomp_tackle_id", W4_ORDINARY(W4_ID("33"), "Stomp", "65"), 0, "", W4_MINIMIZED, "", -1, 0, 1.0, 0, 0},
+    {"w4_stomp_missing_id", W4_ORDINARY("", "Stomp", "65"), 0, "", W4_MINIMIZED, "", -1, 0, 1.0, 0, 0},
+    /* An active Ability Shield hold effect cannot override the flag, the raw item or its suppressors.
+     * Mold Breaker ignores Shell Armor, so the genuine unshielded crit stands. */
+#define W4_SHIELD_EFFECT "\"hnsHoldEffectState\":\"ACTIVE_EXACT\",\"hnsEffectiveHoldEffect\":\"HOLD_EFFECT_ABILITY_SHIELD\","
+#define W4_TACKLE_ARMOR(SUFFIX, CRIT, DEFENDER, FIELD, BP) \
+    {"w4_tackle_armor_" SUFFIX, W4_ORDINARY_TACKLE, CRIT, W4_BREAKER, W4_ARMOR DEFENDER, FIELD, BP, 0, 1.0, 0, 0}
+    W4_TACKLE_ARMOR("unshielded", 1, "", "", 40),
+    W4_TACKLE_ARMOR("effect_no_item", 1, W4_SHIELD_EFFECT, "", -1),
+    W4_TACKLE_ARMOR("effect_no_item_true_flag", 1, W4_SHIELD_EFFECT W4_FORGED_SHIELD, "", -1),
+    W4_TACKLE_ARMOR("effect_other_item", 1, "\"hnsRawItemId\":481," W4_SHIELD_EFFECT, "", -1),
+    W4_TACKLE_ARMOR("effect_false_flag", 1, "\"hnsRawItemId\":758," W4_SHIELD_EFFECT, "", -1),
+    W4_TACKLE_ARMOR("effect_magic_room", 1, "\"hnsRawItemId\":758," W4_SHIELD_EFFECT, W4_MAGIC_ROOM, -1),
+    W4_TACKLE_ARMOR("effect_embargo", 1, "\"hnsRawItemId\":758,\"hnsEmbargo\":true," W4_SHIELD_EFFECT, "", -1),
+    W4_TACKLE_ARMOR("effect_no_flag", 1, "\"hnsAbilityShield\":null," W4_SHIELD_EFFECT, "", -1),
+    {"w4_storm_throw_effect_no_item", W4_STORM_THROW, 0, W4_BREAKER, W4_ARMOR W4_SHIELD_EFFECT, "", -1, 1, 1.0, 0, 0},
+    {"w4_storm_throw_effect_magic_room", W4_STORM_THROW, 0, W4_BREAKER, W4_ARMOR "\"hnsRawItemId\":758," W4_SHIELD_EFFECT, W4_MAGIC_ROOM, -1, 1, 1.0, 0, 0},
+    {"w4_storm_throw_effect_embargo", W4_STORM_THROW, 0, W4_BREAKER, W4_ARMOR "\"hnsRawItemId\":758,\"hnsEmbargo\":true," W4_SHIELD_EFFECT, "", -1, 1, 1.0, 0, 0},
+    /* The Wave 4 situational moves need matching ability names and IDs too, on both sides. */
+#define W4_FOCUS_PUNCH W4_MOVE("264", "Focus Punch", "EFFECT_FOCUS_PUNCH", W4_FAM("FIXED_SINGLE_HIT_SITUATIONAL"), "true", "false", "", "\"punchingMove\"", "150", "Fighting", "Physical")
+#define W4_FORGED_ABILITY(SUFFIX, MOVE, STAB, EFF, NAME) \
+    {"w4_" SUFFIX "_attacker_ability", MOVE, 0, W4_ABILITY("15", NAME), "", "", -1, STAB, EFF, 0, 0}, \
+    {"w4_" SUFFIX "_attacker_ability_no_id", MOVE, 0, "\"ability\":\"" NAME "\",\"hnsEffectiveAbilityId\":null,", "", "", -1, STAB, EFF, 0, 0}, \
+    {"w4_" SUFFIX "_defender_ability", MOVE, 0, "", W4_ABILITY("15", "Fur Coat"), "", -1, STAB, EFF, 0, 0}
+    W4_FORGED_ABILITY("focus_punch", W4_FOCUS_PUNCH, 1, 1.0, "Huge Power"),
+    W4_FORGED_ABILITY("future_sight", W4_FUTURE("248", "Future Sight", "120", "Psychic"), 0, 1.0, "Adaptability"),
+    W4_FORGED_ABILITY("doom_desire", W4_FUTURE("353", "Doom Desire", "140", "Steel"), 0, 0.5, "Steelworker"),
+    /* A neutralized selected ability still leaves every listed ability needing a living holder. */
+#define W4_CEASELESS W4_MOVE("773", "Ceaseless Edge", "EFFECT_CEASELESS_EDGE", W4_FAM("FIXED_SINGLE_HIT_POST_DAMAGE_EFFECT"), "true", "true", "", "\"slicingMove\"", "65", "Dark", "Physical")
+#define W4_GASTRO "\"hnsGastroAcid\":true,"
+#define W4_NEUTRAL "\"ability\":\"(other)\",\"hnsEffectiveAbilityId\":0,"
+#define W4_CEASELESS_FIELD(SUFFIX, ATTACKER, DEFENDER, FIELD, AP, BP) \
+    {"w4_ceaseless_doubles_" SUFFIX, W4_CEASELESS, 0, ATTACKER, DEFENDER, W4_DOUBLES("1", W4_PACKET("1", FIELD, "0", AP, "15", "68", "143")), BP, 0, 1.0, 0, 0}
+    /* Helping Hand: 65 * 1.5 = 97.5 rounds half-down to 97. */
+    W4_CEASELESS_FIELD("gastro", "", W4_GASTRO, "[0,15]", "15", 97),
+    W4_CEASELESS_FIELD("gastro_zero_id", "", W4_NEUTRAL W4_GASTRO, "[0,15]", "15", 97),
+    W4_CEASELESS_FIELD("neutralized", "", W4_NEUTRAL, "[0,15]", "15", 97),
+    W4_CEASELESS_FIELD("gastro_dark_aura", "", W4_GASTRO, "[0,15,186]", "15", -1),
+    W4_CEASELESS_FIELD("gastro_zero_id_dark_aura", "", W4_NEUTRAL W4_GASTRO, "[0,15,186]", "15", -1),
+    W4_CEASELESS_FIELD("neutralized_dark_aura", "", W4_NEUTRAL, "[0,15,186]", "15", -1),
+    W4_CEASELESS_FIELD("attacker_gastro_dark_aura", W4_GASTRO, "", "[0,15,186]", "15", -1),
+    W4_CEASELESS_FIELD("both_gastro_dark_aura", W4_GASTRO, W4_GASTRO, "[0,15,186]", "15", -1),
+    W4_CEASELESS_FIELD("gastro_unlisted_zero", "", W4_GASTRO, "[15]", "15", -1),
+    /* An ability the boundary ignored has no ID: it may account for one entry, never an engine-read one. */
+#define W4_IGNORED "\"ability\":\"(other)\",\"hnsEffectiveAbilityId\":null,"
+    W4_CEASELESS_FIELD("ignored", W4_IGNORED, "", "[15,22]", "15", 97),
+    W4_CEASELESS_FIELD("ignored_two_unheld", W4_IGNORED, "", "[15,22,30]", "15", -1),
+    W4_CEASELESS_FIELD("ignored_dark_aura", W4_IGNORED, "", "[15,186]", "15", -1),
+    /* The ordinary hit's abridged list may not hide a partner ability that changes damage. */
+    {"w4_tackle_doubles_empty_neutral_partners", W4_TACKLE_DOUBLES(W4_PACKET("0", "[]", "0", "15", "15", "68", "143")), 40, 0, 1.0, 0, 0},
+#define W4_HIDDEN_PARTNER(SUFFIX, FIELD, AP, DP) \
+    {"w4_tackle_doubles_hidden_" SUFFIX, W4_TACKLE_DOUBLES(W4_PACKET("0", FIELD, "0", AP, DP, "68", "143")), -1, 0, 1.0, 0, 0}
+    W4_HIDDEN_PARTNER("power_spot", "[]", "249", "15"), W4_HIDDEN_PARTNER("battery", "[]", "217", "15"),
+    W4_HIDDEN_PARTNER("steely_spirit", "[]", "252", "15"), W4_HIDDEN_PARTNER("plus", "[]", "57", "15"),
+    W4_HIDDEN_PARTNER("minus", "[]", "58", "15"), W4_HIDDEN_PARTNER("flower_gift", "[]", "122", "15"),
+    W4_HIDDEN_PARTNER("friend_guard", "[]", "15", "132"), W4_HIDDEN_PARTNER("dark_aura", "[]", "186", "15"),
+    W4_HIDDEN_PARTNER("power_spot_beside_aura", "[186]", "249", "186"),
+    W4_HIDDEN_PARTNER("aura_without_holder", "[186]", "15", "15"),
+    {"w4_tackle_doubles_power_spot", W4_TACKLE_DOUBLES(W4_PACKET("0", "[15,249]", "0", "249", "15", "68", "143")), 52, 0, 1.0, 0, 0},
     /* Every item-dependent, always-crit and live-condition family refuses Doubles. */
     {"w4_knock_off_doubles", W4_KNOCK_OFF, 0, "", "", ",\"gameType\":\"Doubles\"", -1, 0, 1.0, 0, 0},
     {"w4_weather_ball_doubles", W4_WEATHER_BALL("Normal"), 0, "", "", ",\"gameType\":\"Doubles\"", -1, 0, 1.0, 0, 0},

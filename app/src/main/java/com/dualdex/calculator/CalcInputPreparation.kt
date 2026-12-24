@@ -72,8 +72,8 @@ data class CalcParticipantState(
     /** True when an observed item ID was outside the exact H&S item domain. */
     val itemOutOfDomain: Boolean = false,
     val unbound: CalcUnboundParticipant? = null,
-    /** Personality value of the party record [ivs] was parsed from, or null when there is no record. */
-    val recordPersonality: Long? = null
+    /** What the party record itself held. [ivs] can be replaced with `copy`; this cannot be rebuilt. */
+    val ivRecord: CalcIvRecord? = null
 ) {
     companion object {
         /**
@@ -81,6 +81,34 @@ data class CalcParticipantState(
          * item. Used by manual entry, where the user asserts these values rather than reading them.
          */
         val NONE: StatBlock = StatBlock()
+    }
+}
+
+/**
+ * The IVs of one parsed party record together with the slot and personality that identify it.
+ *
+ * Only [CalcInputPreparation.fromParsed] creates one, straight from the [ParsedPokemon], and it has no
+ * `copy`, so a holder can neither pair other IVs with this identity nor another identity with these IVs.
+ */
+class CalcIvRecord private constructor(
+    internal val partySlot: Int,
+    internal val personality: Long,
+    internal val ivs: StatBlock
+) {
+    override fun equals(other: Any?): Boolean = other is CalcIvRecord &&
+        partySlot == other.partySlot && personality == other.personality && ivs == other.ivs
+
+    override fun hashCode(): Int = listOf(partySlot, personality, ivs).hashCode()
+
+    internal companion object {
+        /** Null for a record that is empty, invalid, an egg, or whose IVs were not read. */
+        fun from(parsed: ParsedPokemon, partySlot: Int?): CalcIvRecord? =
+            if (partySlot == null || !parsed.isValid || parsed.isEmpty || parsed.isEgg || !parsed.ivsEvsKnown) null
+            else CalcIvRecord(
+                partySlot, parsed.pid,
+                StatBlock(hp = parsed.hpIv, atk = parsed.attackIv, def = parsed.defenseIv,
+                    spa = parsed.spAttackIv, spd = parsed.spDefenseIv, spe = parsed.speedIv)
+            )
     }
 }
 
@@ -402,7 +430,7 @@ object CalcInputPreparation {
                     partyStatus = it.statusCondition
                 )
             },
-            recordPersonality = parsed.takeIf { it.isValid && !it.isEmpty && !it.isEgg }?.pid
+            ivRecord = CalcIvRecord.from(parsed, partySlot)
         )
     }
 

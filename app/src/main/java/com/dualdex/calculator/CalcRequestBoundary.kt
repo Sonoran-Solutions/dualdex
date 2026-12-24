@@ -128,7 +128,7 @@ object CalcRequestBoundary {
             trust = trust,
             request = prepared.request,
             liveReadHint = false,
-            attackerRecord = attacker,
+            attackerIvRecord = attacker.ivRecord,
             challengeSettings = challengeSettings,
             playerBattlerState = playerBattlerState,
             enemyBattlerState = enemyBattlerState,
@@ -576,7 +576,7 @@ object CalcRequestBoundary {
         enemyBattlerState: com.dualdex.pokemon.hns.BattlerRuntimeObservation?,
         activeBattle: Boolean,
         isExactVerified: Boolean,
-        attackerRecord: CalcParticipantState?
+        attackerIvRecord: CalcIvRecord?
     ): CalcHnsLiveBattleState? {
         val battleContext = activeBattle || playerBattlerState != null || enemyBattlerState != null
         if (!battleContext) return null
@@ -857,7 +857,7 @@ object CalcRequestBoundary {
             defenderBeadsOfRuin = defenderRuntime?.takeIf { it.groupDVolatilesObserved }?.volatileBeadsOfRuin,
             defenderIsFirstTurn = defenderRuntime?.takeIf { it.firstTurnObserved }?.isFirstTurn,
             attackerFriendship = attackerRuntime?.friendship,
-            attackerIvs = recordIvs(attackerRecord, attackerRuntime),
+            attackerIvs = recordIvs(attackerIvRecord, attackerRuntime),
             attackerSelectedMovePp = attackerRuntime?.let { HnsPostBetaMoveAuthority.selectedMovePp(it, request.move.name) },
             attackerSupremeOverlordCounter = attackerRuntime?.takeIf { it.supremeOverlordCounterObserved }?.supremeOverlordCounter,
             attackerNeutralizingGas = attackerRuntime?.takeIf { it.groupDVolatilesObserved }?.volatileNeutralizingGas,
@@ -1434,16 +1434,16 @@ object CalcRequestBoundary {
 
     /**
      * The IVs of the party record that is this observed battler: same slot and same 32-bit
-     * personality, which `gBattleMons` copies from the party. Null when either cannot be shown.
+     * personality, which `gBattleMons` copies from the party. Null when either cannot be shown. Read
+     * only from the immutable record, never from the participant's replaceable IVs.
      */
     private fun recordIvs(
-        record: CalcParticipantState?,
+        record: CalcIvRecord?,
         runtime: com.dualdex.pokemon.hns.HnsBattlerRuntimeState?
     ): StatBlock? {
-        if (record == null || runtime == null || record.origin != CalcInputOrigin.LIVE_READ) return null
-        if (!slotMatches(record.partySlot, runtime) || !runtime.personalityObserved) return null
-        val personality = record.recordPersonality ?: return null
-        return record.ivs.takeIf { personality.toInt() == runtime.personality }
+        if (record == null || runtime == null || !runtime.personalityObserved) return null
+        if (!slotMatches(record.partySlot, runtime)) return null
+        return record.ivs.takeIf { record.personality.toInt() == runtime.personality }
     }
 
     /** `gBattleStruct->gimmick.activeGimmick[side][slot]`, or null when the slot-matched value was not read. */
@@ -1669,8 +1669,8 @@ object CalcRequestBoundary {
         trust: RuntimeRomTrust?,
         request: DamageCalculationRequest,
         liveReadHint: Boolean,
-        /** The attacker's parsed state; null for an already-assembled request, which proves no record. */
-        attackerRecord: CalcParticipantState? = null,
+        /** The attacker's party record; null for an already-assembled request, which proves none. */
+        attackerIvRecord: CalcIvRecord? = null,
         challengeSettings: HnsChallengeSettingsSnapshot? = null,
         playerBattlerState: com.dualdex.pokemon.hns.BattlerRuntimeObservation? = null,
         enemyBattlerState: com.dualdex.pokemon.hns.BattlerRuntimeObservation? = null,
@@ -1968,7 +1968,7 @@ object CalcRequestBoundary {
                     enemyBattlerState = enemyBattlerState,
                     activeBattle = activeBattle,
                     isExactVerified = readIsTrusted,
-                    attackerRecord = attackerRecord
+                    attackerIvRecord = attackerIvRecord
                 )
             } else {
                 null

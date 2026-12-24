@@ -1639,6 +1639,43 @@ object CalcRequestBoundary {
     }
 
     /**
+     * Gen 1/2 authorization. A manual hypothetical needs no ROM. A live read needs the exact verified
+     * ROM, and anything built during a battle additionally needs a verified profile whose battle
+     * layout is proven, exactly like the readers that would have supplied it.
+     */
+    private fun authorizeGen12(
+        profile: RomHackProfile,
+        trust: RuntimeRomTrust?,
+        request: DamageCalculationRequest,
+        ruleset: CalcRuleset,
+        isLiveRead: Boolean,
+        inBattle: Boolean
+    ): CalcRequestOutcome {
+        // The shared preparation counts ability and nature as missing; re-derive that verdict from
+        // the fields these games actually have.
+        val limitations = LinkedHashSet(
+            request.preparationLimitations - CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN
+        )
+        if (Gen12CalcInputs.unknownLiveFields(ruleset, request).isNotEmpty() ||
+            (isLiveRead && !request.isFromLiveRead())
+        ) limitations += CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN
+
+        val exact = CalcCapabilityPolicy.isExactRuntimeVerified(profile, trust)
+        val battleReadable = exact && profile.isVerified && profile.battleStateReadVerified &&
+            trust?.mayReadBattleState == true
+        if ((isLiveRead && !exact) || (inBattle && !battleReadable)) {
+            limitations += CalcLimitation.LIVE_INPUTS_NOT_VERIFIED
+        }
+        if (inBattle) limitations += CalcLimitation.GEN12_LIVE_FIELD_UNREAD
+
+        val verdict = CalcCapabilityPolicy.evaluate(
+            profile, trust, request.copy(preparationLimitations = limitations.toList())
+        )
+        val authorized = verdict.request ?: return CalcRequestOutcome.Refused(verdict)
+        return CalcRequestOutcome.Ready(authorized, verdict)
+    }
+
+    /**
      * The single authorization decision every entrypoint above funnels into.
      *
      * Trust and completeness are evaluated separately because they are separate defects with
@@ -1659,6 +1696,13 @@ object CalcRequestBoundary {
         liveEnemyBattler: com.dualdex.pokemon.LiveBattlerSnapshot? = null
     ): CalcRequestOutcome {
         val ruleset = CalcCapabilityPolicy.capabilityFor(profile)?.ruleset
+        if (ruleset != null && Gen12CalcInputs.isGen12(ruleset)) {
+            return authorizeGen12(
+                profile, trust, request, ruleset,
+                isLiveRead = liveReadHint || request.isFromLiveRead(),
+                inBattle = activeBattle || battlePresence == com.dualdex.battle.BattlePresence.OBSERVED
+            )
+        }
         if (ruleset == CalcRuleset.UNBOUND_CFRU) {
             val isLiveRead = liveReadHint || request.isFromLiveRead()
             val hasLiveSnapshots = livePlayerBattler != null || liveEnemyBattler != null

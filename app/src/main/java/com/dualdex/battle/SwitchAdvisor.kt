@@ -155,7 +155,9 @@ object SwitchAdvisor {
             return emptyList()
         }
         val opponentMoveScan = collectOpponentDamagingMoves(opponent, dataPack)
-        val opponentEffectiveSpeed = effectiveSpeed(opponent)
+        // A Gen 1/2 battle struct already holds the paralysed speed; a benched party record does not.
+        val opponentEffectiveSpeed =
+            if (dataPack.generation <= 2) opponent.speed.coerceAtLeast(1) else effectiveSpeed(opponent)
 
         val recommendations = ArrayList<SwitchRecommendation>(playerParty.size)
 
@@ -192,12 +194,19 @@ object SwitchAdvisor {
             )
 
             val hasAnyCalc = offense.tier != SwitchConfidenceTier.TYPE_FALLBACK || defense.hasAnyCalc
-            if (!hasAnyCalc) {
+            // Gen 1/2 has no abilities or type-changing items, so its own type chart alone is worth
+            // showing, labelled as types only. Later generations need calculator evidence.
+            if (!hasAnyCalc && dataPack.generation > 2) {
                 return@forEachIndexed
             }
 
-            val source = SwitchRecommendationSource.CALCULATOR
+            val source = if (hasAnyCalc) {
+                SwitchRecommendationSource.CALCULATOR
+            } else {
+                SwitchRecommendationSource.TYPE_FALLBACK
+            }
             val confidenceTier = when {
+                !hasAnyCalc -> SwitchConfidenceTier.TYPE_FALLBACK
                 !defense.hasUnmodelledEnemyMoves &&
                     offense.tier == SwitchConfidenceTier.VERIFIED &&
                     defense.hasCompleteCalc &&

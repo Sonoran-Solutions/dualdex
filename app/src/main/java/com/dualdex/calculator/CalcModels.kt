@@ -53,7 +53,9 @@ data class CalcPokemonInput(
     val itemProvenance: CalcItemProvenance = CalcItemProvenance.MANUAL,
     /** True when an observed item ID was outside the exact H&S item domain. */
     val itemOutOfDomain: Boolean = false,
-    val unbound: CalcUnboundParticipant? = null
+    val unbound: CalcUnboundParticipant? = null,
+    /** Gen 1/2 only; see [CalcGen12Participant] for how DVs and Stat Exp are carried. */
+    val gen12: CalcGen12Participant? = null
 )
 
 data class StatBlock(
@@ -507,7 +509,8 @@ data class DamageCalculationRequest(
     val hnsLiveBattleState: CalcHnsLiveBattleState? = null,
     val vanillaLiveBattleState: CalcVanillaLiveBattleState? = null,
     val unboundOperands: CalcUnboundOperands? = null,
-    val expansionTierBOperands: CalcExpansionTierBOperands? = null
+    val expansionTierBOperands: CalcExpansionTierBOperands? = null,
+    val gen12Operands: CalcGen12Operands? = null
 )
 
 data class DamageCalculationResponse(

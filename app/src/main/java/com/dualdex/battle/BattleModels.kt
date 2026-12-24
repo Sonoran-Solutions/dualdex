@@ -1,17 +1,25 @@
 package com.dualdex.battle
 
+import com.dualdex.calculator.CalcAuthorizedExecution
+import com.dualdex.calculator.CalcCapabilityVerdict
 import com.dualdex.calculator.CalcFieldInput
 import com.dualdex.calculator.CalcCapabilityPolicy
 import com.dualdex.calculator.CalcGameTypes
+import com.dualdex.calculator.CalcGen12Badges
+import com.dualdex.calculator.CalcGen12Participant
+import com.dualdex.calculator.CalcInputPreparation
 import com.dualdex.calculator.CalcLimitation
 import com.dualdex.calculator.CalcMoveInput
 import com.dualdex.calculator.CalcPokemonInput
+import com.dualdex.calculator.CalcRequestBoundary
+import com.dualdex.calculator.CalcRequestOutcome
 import com.dualdex.calculator.CalcRuleset
 import com.dualdex.calculator.CalcSupport
 import com.dualdex.calculator.HnsAbilityRequestDecision
 import com.dualdex.calculator.DamageCalculationRequest
 import com.dualdex.calculator.DamageCalculationResponse
 import com.dualdex.calculator.DamageCalculator
+import com.dualdex.calculator.Gen12CalcInputs
 import com.dualdex.calculator.SideConditions
 import com.dualdex.calculator.StatBlock
 import com.dualdex.pokemon.GameDataPack
@@ -24,6 +32,7 @@ import com.dualdex.pokemon.ParsedPokemon
 import com.dualdex.pokemon.PokemonType
 import com.dualdex.pokemon.SpeciesDatabase
 import com.dualdex.pokemon.TypeChart
+import com.dualdex.pokemon.gen12.Gen12LiveBattle
 import com.dualdex.romhack.RomHackProfile
 import com.dualdex.romhack.RuntimeRomTrust
 import java.util.concurrent.ConcurrentHashMap
@@ -296,6 +305,34 @@ data class SpeedComparison(
         }
 
     companion object {
+        /**
+         * Compares two active battlers. Gen 1/2 battle structs hold the speed the game compares,
+         * with stages and paralysis already applied, so neither is applied to it again.
+         */
+        fun ofBattlers(
+            player: ParsedPokemon,
+            playerStages: StatStages?,
+            enemy: ParsedPokemon,
+            enemyStages: StatStages?,
+            dataPack: GameDataPack,
+            playerTailwind: Boolean = false,
+            enemyTailwind: Boolean = false
+        ): SpeedComparison {
+            val isFinal = dataPack.generation <= 2
+            fun stages(observed: StatStages?) = if (isFinal) observed?.let { StatStages() } else observed
+            fun paralyzed(mon: ParsedPokemon) = !isFinal && (mon.statusCondition and (1L shl 6)) != 0L
+            return calculate(
+                playerBaseSpeed = player.speed,
+                playerStages = stages(playerStages),
+                playerParalyzed = paralyzed(player),
+                playerTailwind = playerTailwind,
+                enemyBaseSpeed = enemy.speed,
+                enemyStages = stages(enemyStages),
+                enemyParalyzed = paralyzed(enemy),
+                enemyTailwind = enemyTailwind
+            )
+        }
+
         fun calculate(
             playerBaseSpeed: Int,
             playerStages: StatStages? = StatStages(),
@@ -900,7 +937,7 @@ object ParticipantSummaryBuilder {
         )
         val moves = mon.moves.toList().map { id ->
             if (id > 0) {
-                if (profile.gameDataPackId.equals("unbound_exact", true)) {
+                if (profile.gameDataPackId.equals("unbound_exact", true) || pack.generation <= 2) {
                     pack.getMove(id)?.name ?: "Unknown Move (#$id)"
                 } else if (MoveDatabase.isKnown(id)) MoveDatabase.get(id).name else "Unknown Move (#$id)"
             } else {
@@ -914,7 +951,7 @@ object ParticipantSummaryBuilder {
         }
 
         val isParalyzed = (mon.statusCondition and (1L shl 6)) != 0L
-        val effSpeed = statStages?.let {
+        val effSpeed = if (pack.generation <= 2) mon.speed.takeIf { statStages != null } else statStages?.let {
             val speed = (mon.speed * StatStages.statMultiplier(it.spe)).toInt()
             if (isParalyzed) (speed * 0.25).toInt().coerceAtLeast(1) else speed
         }
@@ -958,10 +995,11 @@ object BattlePresentationBuilder {
         weather: WeatherType = WeatherType.NONE,
         defenderSide: SideEffects = SideEffects(),
         hnsCalculationContext: BattleHnsCalculationContext? = null,
-        dataPack: GameDataPack = GameDataPackRegistry.getForProfile(profile.engine, profile.hasPhysSpecSplit, profile.gameDataPackId)
+        dataPack: GameDataPack = GameDataPackRegistry.getForProfile(profile.engine, profile.hasPhysSpecSplit, profile.gameDataPackId),
+        gen12Battle: Gen12LiveBattle? = null
     ): MovePresentation {
         val pack = dataPack
-        val moveKnown = if (profile.gameDataPackId.equals("unbound_exact", true)) {
+        val moveKnown = if (profile.gameDataPackId.equals("unbound_exact", true) || pack.generation <= 2) {
             pack.getMove(moveInfo.id) != null
         } else MoveDatabase.isKnown(moveInfo.id)
         val resolvedMoveInfo = if (moveKnown) MoveDatabase.get(moveInfo.id, pack) else moveInfo
@@ -1011,6 +1049,7 @@ object BattlePresentationBuilder {
         var range: List<Int> = emptyList()
         var koChance = ""
         var damageScope: String? = null
+        var gen12Verdict: CalcCapabilityVerdict? = null
 
         val defenderSpeciesKnown = defender != null && !defender.isEmpty && defender.isValid &&
                 (profile.customSpecies.containsKey(defender.species) || SpeciesDatabase.isKnown(defender.species))
@@ -1033,6 +1072,23 @@ object BattlePresentationBuilder {
             range = hnsDamage.range
             koChance = hnsDamage.koChanceText
             damageScope = hnsDamage.damageScope
+        } else if (gen12Battle != null && moveKnown && category != MoveCategory.STATUS) {
+            val outcome = gen12Outcome(gen12Battle, resolvedMoveInfo, attacker, defender, profile, runtimeTrust, pack)
+            gen12Verdict = when (outcome) {
+                is CalcRequestOutcome.Ready -> outcome.verdict
+                is CalcRequestOutcome.Refused -> outcome.verdict
+                null -> null
+            }
+            if (outcome is CalcRequestOutcome.Ready) {
+                val response = CalcAuthorizedExecution.calculate(outcome.verdict) { calculator.calculate(it) }
+                if (response.success) {
+                    damageConfidence = DamageConfidence.ESTIMATE
+                    minDamage = response.minDamage
+                    maxDamage = response.maxDamage
+                    range = response.range
+                    koChance = response.koChanceText
+                }
+            }
         } else if (canCalculate && attackerStages != null && defenderStages != null) {
             val request = buildDamageRequest(
                 attacker = attacker,
@@ -1085,13 +1141,52 @@ object BattlePresentationBuilder {
             koChanceText = koChance,
             damageScope = damageScope,
             isKnown = moveKnown,
-            damageLimitations = hnsDamage?.limitations.orEmpty(),
+            damageLimitations = hnsDamage?.limitations ?: gen12Verdict?.limitations.orEmpty(),
             damageAbilityBlockers = hnsDamage?.abilityBlockers.orEmpty(),
             damageItemBlockers = hnsDamage?.itemBlockers.orEmpty(),
             damageBlockers = hnsDamage?.blockers.orEmpty(),
             damageIgnoredMechanics = hnsDamage?.ignoredMechanics.orEmpty(),
-            damageUnavailableReason = hnsDamage?.unavailableReason,
-            calculatorSupport = hnsDamage?.support
+            damageUnavailableReason = hnsDamage?.unavailableReason
+                ?: gen12Verdict?.blockingLimitations?.firstOrNull()?.let(CalcCapabilityVerdict::describe),
+            calculatorSupport = hnsDamage?.support ?: gen12Verdict?.support
+        )
+    }
+
+    /**
+     * Authorizes one move of an observed Game Boy battle. Null when the shown pair is not the pair
+     * in the battle structs, or when a type change makes the species' types wrong.
+     */
+    private fun gen12Outcome(
+        battle: Gen12LiveBattle,
+        move: MoveInfo,
+        attacker: ParsedPokemon,
+        defender: ParsedPokemon?,
+        profile: RomHackProfile,
+        runtimeTrust: RuntimeRomTrust?,
+        pack: GameDataPack
+    ): CalcRequestOutcome? {
+        if (attacker != battle.player || defender != battle.enemy || !battle.typesAreSpeciesTypes) return null
+        fun state(mon: ParsedPokemon, stages: StatStages) = pack.getSpeciesByRomSpeciesId(mon.species)?.let {
+            CalcInputPreparation.fromParsed(mon, it.name, boosts = stages.toBoostStatBlock()).copy(
+                gen12 = CalcGen12Participant(
+                    finalStats = StatBlock(
+                        hp = mon.maxHp, atk = mon.attack, def = mon.defense,
+                        spa = mon.spAttack, spd = mon.spDefense, spe = mon.speed
+                    ),
+                    // Only the player has badges; the opponent observably has none.
+                    badges = if (mon === battle.enemy) CalcGen12Badges() else battle.badgesMask?.let(CalcGen12Badges::fromGen1Mask)
+                )
+            )
+        }
+        return CalcRequestBoundary.build(
+            profile = profile,
+            trust = runtimeTrust,
+            attacker = state(battle.player, battle.playerStages) ?: return null,
+            defender = state(battle.enemy, battle.enemyStages) ?: return null,
+            move = CalcMoveInput(name = move.name),
+            field = CalcFieldInput(gameType = CalcGameTypes.SINGLES),
+            activeBattle = true,
+            battlePresence = BattlePresence.OBSERVED
         )
     }
 }
@@ -1170,16 +1265,13 @@ object FieldStatusBuilder {
         val conditionVerified = attacker != null && ParticipantSummaryBuilder.isMemoryVerified(attacker, runtimeTrust)
 
         val speedComp = if (attacker != null && defender != null && !attacker.isEmpty && !defender.isEmpty && attacker.isValid && defender.isValid) {
-            val pParalyzed = (attacker.statusCondition and (1L shl 6)) != 0L
-            val eParalyzed = (defender.statusCondition and (1L shl 6)) != 0L
-            SpeedComparison.calculate(
-                playerBaseSpeed = attacker.speed,
+            SpeedComparison.ofBattlers(
+                player = attacker,
                 playerStages = playerStages,
-                playerParalyzed = pParalyzed,
-                playerTailwind = playerSide.tailwind,
-                enemyBaseSpeed = defender.speed,
+                enemy = defender,
                 enemyStages = enemyStages,
-                enemyParalyzed = eParalyzed,
+                dataPack = dataPack,
+                playerTailwind = playerSide.tailwind,
                 enemyTailwind = enemySide.tailwind
             )
         } else null
@@ -1189,7 +1281,7 @@ object FieldStatusBuilder {
         if (moves != null) {
             for (id in moves) {
                 if (id <= 0) continue
-                val info = if (profile.gameDataPackId.equals("unbound_exact", true)) {
+                val info = if (profile.gameDataPackId.equals("unbound_exact", true) || dataPack.generation <= 2) {
                     dataPack.getMove(id)
                 } else MoveDatabase.get(id).takeIf { MoveDatabase.isKnown(id) }
                 if (info == null) {
@@ -1206,7 +1298,7 @@ object FieldStatusBuilder {
         val damageNotes = mutableListOf<String>()
         if (participant.isEmpty) damageNotes += "Attacker data unavailable"
         if (opponent.isEmpty) damageNotes += "Opponent data unavailable"
-        if (!profile.isSupportedVanillaGen3()) {
+        if (!profile.isSupportedVanillaGen3() && Gen12CalcInputs.rulesetFor(profile) == null) {
             damageNotes += "Damage calculations unavailable for ${profile.name} (custom/split mechanics)"
         }
 

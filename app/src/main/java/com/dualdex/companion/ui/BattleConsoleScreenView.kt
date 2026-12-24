@@ -23,6 +23,7 @@ import com.dualdex.pokemon.MoveCategory
 import com.dualdex.pokemon.MoveDatabase
 import com.dualdex.pokemon.ParsedPokemon
 import com.dualdex.pokemon.PokemonType
+import com.dualdex.pokemon.gen12.Gen12LiveBattle
 import com.dualdex.romhack.RomHackProfile
 import com.dualdex.romhack.RomCompatibilityMessages
 import kotlinx.coroutines.*
@@ -210,6 +211,7 @@ class BattleConsoleScreenView(
     private val switchAdvisorPresenter = SwitchAdvisorPresenter(calculator = damageCalculator)
     private var lastRenderedSwitchRecommendations: List<SwitchRecommendation>? = null
     private var lastMovePresentationKey: BattleMovePresentationCacheKey? = null
+    private var lastGen12Operands: List<Any?>? = null
     private var latestMovePresentationKey: BattleMovePresentationCacheKey? = null
     /** Indexed by source move slot (null = empty slot); empty while a calculation is pending. */
     private var lastCachedMoves: List<MovePresentation?> = emptyList()
@@ -1206,6 +1208,7 @@ class BattleConsoleScreenView(
         scopeController.onAttach { scope ->
             scope.launch { viewModel.selectedMemberIndex.collectLatest { refreshUI() } }
             scope.launch { viewModel.hnsBattlers.collectLatest { refreshUI() } }
+            scope.launch { viewModel.gen12Battle.collectLatest { refreshUI() } }
             scope.launch { viewModel.selectedHnsEnemyBattler.collectLatest { refreshUI() } }
             scope.launch { viewModel.playerParty.collectLatest { refreshUI() } }
             scope.launch { viewModel.enemyParty.collectLatest { refreshUI() } }
@@ -1296,15 +1299,17 @@ class BattleConsoleScreenView(
         val enemyBattlerState = chosenDoublesEnemy ?: viewModel.enemyBattlerState.value
         val uiSnap = viewModel.battleUiSnapshot.value
 
+        // A Game Boy party record holds unmodified stats; the battle struct holds the real ones.
+        val gen12Battle = viewModel.gen12Battle.value
         val attacker: ParsedPokemon? = if (inBattle) {
-            party.getOrNull(activePlayerIdx)?.takeIf { !it.isEmpty && it.isValid }
+            (gen12Battle?.player ?: party.getOrNull(activePlayerIdx))?.takeIf { !it.isEmpty && it.isValid }
         } else {
             null
         }
         val defender: ParsedPokemon? = if (inBattle &&
             (enemyResolution.hasResolvedSlot || chosenDoublesEnemy != null)
         ) {
-            enemies.getOrNull(activeEnemyIdx)
+            gen12Battle?.enemy ?: enemies.getOrNull(activeEnemyIdx)
         } else {
             null
         }
@@ -1321,7 +1326,9 @@ class BattleConsoleScreenView(
         )
 
         // Cache-aware move presentation calculation
-        ensureMovePresentations(attacker, defender, profile, runtimeTrust, playerStages, enemyStages, hnsCalculationContext)
+        ensureMovePresentations(
+            attacker, defender, profile, runtimeTrust, playerStages, enemyStages, hnsCalculationContext, gen12Battle
+        )
 
         if (!inBattle) foeTeamTracker.reset()
         if (!inBattle || attacker == null) {
@@ -1355,13 +1362,8 @@ class BattleConsoleScreenView(
 
             // Speed comparison
             if (defender != null) {
-                val speedComp = SpeedComparison.calculate(
-                    playerBaseSpeed = attacker.speed,
-                    playerStages = playerStages,
-                    playerParalyzed = (attacker.statusCondition and (1L shl 6)) != 0L,
-                    enemyBaseSpeed = defender.speed,
-                    enemyStages = enemyStages,
-                    enemyParalyzed = (defender.statusCondition and (1L shl 6)) != 0L
+                val speedComp = SpeedComparison.ofBattlers(
+                    attacker, playerStages, defender, enemyStages, viewModel.activeGameDataPack
                 )
                 speedBannerTitle.text = speedComp.orderLabel
                 speedBannerTitle.setTextColor(when {
@@ -1840,8 +1842,11 @@ class BattleConsoleScreenView(
         val playerStages = viewModel.playerStatStages.value
         val enemyStages = viewModel.enemyStatStages.value
         val inBattle = viewModel.isInBattle.value
-        val attacker = viewModel.playerParty.value.getOrNull(viewModel.activePlayerBattlerIndex.value)
-        val defender = viewModel.enemyParty.value.getOrNull(viewModel.activeEnemyMemberIndex.value)
+        val gen12Battle = viewModel.gen12Battle.value
+        val attacker = gen12Battle?.player
+            ?: viewModel.playerParty.value.getOrNull(viewModel.activePlayerBattlerIndex.value)
+        val defender = gen12Battle?.enemy
+            ?: viewModel.enemyParty.value.getOrNull(viewModel.activeEnemyMemberIndex.value)
         val profile = viewModel.activeProfile.value
         val runtimeTrust = viewModel.runtimeRomTrust.value
 
@@ -1891,8 +1896,13 @@ class BattleConsoleScreenView(
         )
 
         addDetailRow(fieldStatusContainer, "Battle Status", if (inBattle) "Active Battle" else "Outside Battle")
-        val weatherDisplay = if (fieldData.weather == WeatherType.UNKNOWN) "Clear / Normal" else fieldData.weather.displayName
+        val generation = viewModel.activeGameDataPack.generation
+        val weatherDisplay = if (generation == 2) "Not read; estimates assume none"
+            else if (fieldData.weather == WeatherType.UNKNOWN) "Clear / Normal" else fieldData.weather.displayName
         addDetailRow(fieldStatusContainer, "Weather", weatherDisplay)
+        if (generation <= 2) {
+            addDetailRow(fieldStatusContainer, "Reflect / Light Screen", "Not read; estimates assume none")
+        }
         addDetailRow(fieldStatusContainer, "Condition", fieldData.condition.displayName)
         if (inBattle && CalcCapabilityPolicy.isExactRuntimeVerified(profile, runtimeTrust)) {
             val fieldState = HnsFieldDiagnostics.observedFieldState(
@@ -1903,7 +1913,11 @@ class BattleConsoleScreenView(
         }
         addDetailRow(fieldStatusContainer, "ROM Profile", "${profile.name} (${if (profile.isVerified) "Verified" else "Unverified"})")
         addDetailRow(fieldStatusContainer, "Engine", profile.engine)
-        addDetailRow(fieldStatusContainer, "Phys/Spec Split", if (profile.hasPhysSpecSplit) "Enabled" else "Standard Gen 3")
+        addDetailRow(fieldStatusContainer, "Phys/Spec Split", when {
+            profile.hasPhysSpecSplit -> "Enabled"
+            generation <= 2 -> "By move type (Gen $generation)"
+            else -> "Standard Gen 3"
+        })
 
         // Update Detailed Move Calculations
         moveDetailsContainer.removeAllViews()
@@ -1992,8 +2006,20 @@ class BattleConsoleScreenView(
         runtimeTrust: com.dualdex.romhack.RuntimeRomTrust,
         playerStages: StatStages?,
         enemyStages: StatStages?,
-        hnsCalculationContext: BattleHnsCalculationContext
+        hnsCalculationContext: BattleHnsCalculationContext,
+        gen12Battle: Gen12LiveBattle?
     ) {
+        // The shared key omits the final stats, badges and types a Game Boy calculation also reads.
+        val gen12Operands = gen12Battle?.let {
+            listOf(it.player, it.enemy).flatMap { mon ->
+                listOf(mon.attack, mon.defense, mon.spAttack, mon.spDefense, mon.speed)
+            } + listOf(it.badgesMask, it.typesAreSpeciesTypes)
+        }
+        if (gen12Operands != lastGen12Operands) {
+            lastGen12Operands = gen12Operands
+            lastMovePresentationKey = null
+            latestMovePresentationKey = null
+        }
         if (attacker == null || attacker.isEmpty) {
             calculationJob?.cancel()
             lastCachedMoves = emptyList()
@@ -2039,7 +2065,8 @@ class BattleConsoleScreenView(
                         attackerStages = playerStages,
                         defenderStages = enemyStages,
                         hnsCalculationContext = hnsCalculationContext,
-                        dataPack = dataPack
+                        dataPack = dataPack,
+                        gen12Battle = gen12Battle
                     )
                 }
             }

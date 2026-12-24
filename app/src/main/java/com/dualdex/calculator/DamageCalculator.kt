@@ -12,31 +12,48 @@ object DamageCalculator {
         System.loadLibrary("dualdex_native")
     }
 
-    @Volatile private var isInitialized = false
+    @Volatile private var engineHost: CalcEngineHost? = null
 
     private external fun nativeInit(bundleJs: String): Boolean
     private external fun nativeCalculate(inputJson: String): String?
     private external fun nativeCleanup()
 
     fun initialize(context: Context): Boolean {
-        if (isInitialized) return true
+        if (engineHost != null) return true
 
-        try {
-            val bundleJs = context.assets.open("calc_bundle.js").bufferedReader().use { it.readText() }
-            val unboundAddonJs = context.assets.open("unbound_calc_bundle.js").bufferedReader().use { it.readText() }
-            val expansionTierBAddonJs = context.assets.open("expansion_tierb_calc_bundle.js").bufferedReader().use { it.readText() }
-            isInitialized = nativeInit("$bundleJs\n;$unboundAddonJs\n;$expansionTierBAddonJs")
-            return isInitialized
+        val assets = context.applicationContext.assets
+        fun read(name: String) = assets.open(name).bufferedReader().use { it.readText() }
+        val host = CalcEngineHost(
+            loadBundle = { engine ->
+                when (engine) {
+                    CalcEngine.DEFAULT -> read("calc_bundle.js") + "\n;" + read("unbound_calc_bundle.js") +
+                        "\n;" + read("expansion_tierb_calc_bundle.js")
+                    CalcEngine.GEN12 -> read("gen12_calc_bundle.js")
+                }
+            },
+            init = ::nativeInit,
+            evaluate = ::nativeCalculate,
+            cleanup = ::nativeCleanup
+        )
+        return try {
+            host.ensure(CalcEngine.DEFAULT).also { if (it) engineHost = host }
         } catch (e: Exception) {
             e.printStackTrace()
-            return false
+            false
         }
     }
 
+    /** Reloads the GBA engine after Gen 1/2 use. Call off the main thread: it evaluates a bundle. */
+    fun restoreDefaultEngine() {
+        runCatching { engineHost?.ensure(CalcEngine.DEFAULT) }
+    }
+
     fun calculate(request: DamageCalculationRequest): DamageCalculationResponse {
-        if (!isInitialized) return DamageCalculationResponse(success = false, error = "Calculator not initialized")
+        val host = engineHost
+            ?: return DamageCalculationResponse(success = false, error = "Calculator not initialized")
         val reqJson = buildCalcRequestJson(request)
-        val resJsonStr = nativeCalculate(reqJson)
+        val engine = if (Gen12CalcInputs.isTypeSystem(request.typeSystem)) CalcEngine.GEN12 else CalcEngine.DEFAULT
+        val resJsonStr = runCatching { host.calculate(engine, reqJson) }.getOrNull()
             ?: return DamageCalculationResponse(success = false, error = "Native calculation returned null")
 
         return parseCalcResponseJson(request, resJsonStr)
@@ -93,6 +110,7 @@ internal fun parseCalcResponseJson(
     request: DamageCalculationRequest,
     resJsonStr: String
 ): DamageCalculationResponse {
+    if (Gen12CalcInputs.isTypeSystem(request.typeSystem)) return Gen12CalcInputs.parseResponse(request, resJsonStr)
     val isUnbound = request.typeSystem == UnboundCalcInputs.TYPE_SYSTEM
     val isExpansionTierB = request.typeSystem == TierBCalcInputs.EXPANSION_TYPE_SYSTEM
     val isAddon = isUnbound || isExpansionTierB
@@ -240,6 +258,10 @@ internal fun buildCalcRequestJson(request: DamageCalculationRequest): String =
         TierBCalcInputs.EXPANSION_TYPE_SYSTEM ->
             request.expansionTierBOperands?.toJson()?.toString()
                 ?: JSONObject().put("typeSystem", TierBCalcInputs.EXPANSION_TYPE_SYSTEM).toString()
+        // The engine rejects unknown keys, so the internal type-system tag is never sent; an empty
+        // object (operands missing) is refused by it.
+        Gen12CalcInputs.GEN1_TYPE_SYSTEM, Gen12CalcInputs.GEN2_TYPE_SYSTEM ->
+            (request.gen12Operands?.toJson() ?: JSONObject()).toString()
         else -> JSONObject().apply {
         val semiInvulnerablePreview = request.typeSystem == "hns_2_0_5" &&
             com.dualdex.pokemon.hns.HeartAndSoul205DataPack.getMoveByName(request.move.name)?.id in

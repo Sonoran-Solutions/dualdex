@@ -49,7 +49,7 @@ class PartyScreenView(
     private val viewModel: CompanionViewModel
 ) : LinearLayout(context) {
 
-    private data class StatHolder(val value: TextView, val detail: TextView)
+    private data class StatHolder(val cell: View, val value: TextView, val detail: TextView)
 
     private data class MoveHolder(
         val row: LinearLayout,
@@ -73,6 +73,7 @@ class PartyScreenView(
         val hpLabel: TextView,
         val hpMeter: PixelHpBarView,
         val expLabel: TextView,
+        val metaCard: View,
         val nature: TextView,
         val heldItem: TextView,
         val ability: TextView,
@@ -914,7 +915,8 @@ class PartyScreenView(
         })
 
         val statHolders = ArrayList<StatHolder>(6)
-        val statLabels = listOf("HP", "ATK", "DEF", "SPA", "SPD", "SPE")
+        // A holder is rebuilt whenever the data pack changes, so the labels can be fixed here.
+        val statLabels = PartySlotModel.statCells(mon, pack.generation).map { it?.label.orEmpty() }
         repeat(2) { rowIndex ->
             val row = LinearLayout(context).apply { orientation = HORIZONTAL }
             repeat(3) { columnIndex ->
@@ -943,7 +945,7 @@ class PartyScreenView(
                 row.addView(cell, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
                     if (columnIndex < 2) marginEnd = tight
                 })
-                statHolders += StatHolder(value, detail)
+                statHolders += StatHolder(cell, value, detail)
             }
             statusPage.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
                 bottomMargin = tight
@@ -996,7 +998,7 @@ class PartyScreenView(
 
         return DetailHolder(
             mon.pid, mon.species, title, identitySuffix, leadPill, statusPill, level, speciesLabel,
-            typeRow, badgesRow, hpLabel, hpMeter, expLabel, nature, heldItem, ability,
+            typeRow, badgesRow, hpLabel, hpMeter, expLabel, metaCard, nature, heldItem, ability,
             statHolders, evTotal, moveHolders, defenseContent, pack, iconBindingGeneration
         ).also { bindDetail(it, mon, gameId, pack, isActiveLead, forceTypes = true) }
     }
@@ -1070,15 +1072,23 @@ class PartyScreenView(
             "Held item  ${item.name}"
         }
         holder.ability.text = "Declared ability  ${resolveAbilityLabel(mon, knownSpecies, pack)}"
-
-        val values = listOf(mon.maxHp, mon.attack, mon.defense, mon.spAttack, mon.spDefense, mon.speed)
-        val ivs = listOf(mon.hpIv, mon.attackIv, mon.defenseIv, mon.spAttackIv, mon.spDefenseIv, mon.speedIv)
-        val evs = listOf(mon.hpEv, mon.attackEv, mon.defenseEv, mon.spAttackEv, mon.spDefenseEv, mon.speedEv)
-        holder.stats.forEachIndexed { index, stat ->
-            stat.value.text = values[index].toString()
-            stat.detail.text = if (mon.ivsEvsKnown) "IV ${ivs[index]} · EV ${evs[index]}" else "IV — · EV —"
+        if (pack.generation <= 2) {
+            // No natures or abilities in these games, and no held items in Gen 1.
+            holder.nature.text = PartySlotModel.hiddenPowerLabel(mon, pack.generation).orEmpty()
+            holder.heldItem.text = PartySlotModel.gbHeldItemLabel(mon, pack.generation).orEmpty()
+            holder.ability.visibility = View.GONE
+            holder.metaCard.visibility = if (pack.generation == 1) View.GONE else View.VISIBLE
         }
-        holder.evTotal.text = if (mon.ivsEvsKnown) "EV total  ${mon.totalEvs} / 510" else "EV total  Unavailable"
+
+        val statCells = PartySlotModel.statCells(mon, pack.generation)
+        holder.stats.forEachIndexed { index, stat ->
+            val cell = statCells[index]
+            // INVISIBLE keeps the remaining cells aligned in the 3x2 grid.
+            stat.cell.visibility = if (cell == null) View.INVISIBLE else View.VISIBLE
+            stat.value.text = cell?.value.orEmpty()
+            stat.detail.text = cell?.detail.orEmpty()
+        }
+        holder.evTotal.text = PartySlotModel.statFooter(mon, pack.generation)
 
         holder.moves.forEachIndexed { index, moveHolder ->
             val moveId = mon.moves.getOrNull(index) ?: 0

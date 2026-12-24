@@ -622,7 +622,25 @@ enum class CalcLimitation {
      * [ROM_NOT_EXACT_VERIFIED]: this says the inputs were read but are not verified, not that a
      * field is missing and not that the ROM is unrecognised.
      */
-    LIVE_INPUTS_NOT_VERIFIED;
+    LIVE_INPUTS_NOT_VERIFIED,
+
+    /** Gen 1/2 results come from the bundled `@smogon/calc` RBY/GSC engine and stay estimates. */
+    GEN12_ESTIMATED_ENGINE,
+
+    /**
+     * Badge boosts were not observed (Gen 1 stat boosts) or are not modelled (Gen 2 per-type
+     * bonus), so none is applied: a badged player's real damage can be about 12% higher.
+     */
+    GEN12_BADGE_BOOST_UNOBSERVED,
+
+    /** The Game Boy battle readers do not expose weather or screens; none is assumed in a live battle. */
+    GEN12_LIVE_FIELD_UNREAD,
+
+    /** A status, multi-hit, one-hit-KO or state-dependent move the Gen 1/2 engine cannot answer for. */
+    GEN12_MOVE_NOT_MODELLED,
+
+    /** A held item in Gen 1, or one that does not exist in Gen 2. */
+    GEN12_ITEM_NOT_MODELLED;
 
     /**
      * The one product disposition for every limitation. This exhaustive `when` is deliberately
@@ -640,6 +658,9 @@ enum class CalcLimitation {
             ABILITY_NOT_MODELLED,
             ITEM_NOT_MODELLED,
             ITEM_BOOST_PERCENTAGE_DIFFERS,
+            GEN12_ESTIMATED_ENGINE,
+            GEN12_BADGE_BOOST_UNOBSERVED,
+            GEN12_LIVE_FIELD_UNREAD,
             MECHANICS_GENERATION_MISMATCH -> CalcLimitationDisposition.NON_BLOCKING
 
             HNS_ABILITY_EFFECT_NOT_MODELLED,
@@ -735,6 +756,8 @@ enum class CalcLimitation {
             STATUS_NOT_MODELLED,
             FIELD_CONDITION_NOT_MODELLED,
             LIVE_PARTICIPANT_STATE_UNKNOWN,
+            GEN12_MOVE_NOT_MODELLED,
+            GEN12_ITEM_NOT_MODELLED,
             LIVE_INPUTS_NOT_VERIFIED -> CalcLimitationDisposition.HARD_REFUSAL
         }
 
@@ -820,7 +843,13 @@ enum class CalcRuleset {
     EXPANSION_TIER_B,
 
     /** Tier-B estimated ordinary-hit Singles ruleset for verified CFRU hacks. */
-    CFRU_TIER_B
+    CFRU_TIER_B,
+
+    /** Retail Red / Blue / Yellow. */
+    GEN1_RBY,
+
+    /** Retail Gold / Silver / Crystal. */
+    GEN2_GSC
 }
 
 /**
@@ -1158,6 +1187,16 @@ data class CalcCapabilityVerdict(
                 "this calculation's engine does not model that weather or terrain"
             CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN ->
                 "a live-read participant is missing a damage-relevant field, and a missing field is not a neutral one"
+            CalcLimitation.GEN12_ESTIMATED_ENGINE ->
+                "Gen 1/2 damage is an estimate"
+            CalcLimitation.GEN12_BADGE_BOOST_UNOBSERVED ->
+                "badge boosts are not applied"
+            CalcLimitation.GEN12_LIVE_FIELD_UNREAD ->
+                "weather and screens are not read from the game, only those set by hand are applied"
+            CalcLimitation.GEN12_MOVE_NOT_MODELLED ->
+                "this move's damage cannot be calculated for Gen 1/2"
+            CalcLimitation.GEN12_ITEM_NOT_MODELLED ->
+                "the held item does not exist in this generation"
         }
     }
 }
@@ -1348,6 +1387,20 @@ object CalcCapabilityPolicy {
         val expansionEngine = engine.equals(HNS_ENGINE, ignoreCase = true)
         val cfruEngine = engine.equals("CFRU", ignoreCase = true)
 
+        // Manual calculations need no ROM, so an unverified retail Game Boy profile still has a row;
+        // CalcRequestBoundary keeps live reads behind the profile's own verification flags.
+        Gen12CalcInputs.rulesetFor(profile)?.let { ruleset ->
+            val pack = Gen12CalcInputs.packFor(ruleset)
+            return CalcCapability(
+                ruleset = ruleset,
+                mechanicsGeneration = pack.generation,
+                contentSource = pack.id,
+                ceiling = CalcSupport.ESTIMATED,
+                alwaysLimitations = listOf(CalcLimitation.GEN12_ESTIMATED_ENGINE),
+                label = "${profile.name} (Generation ${if (pack.generation == 1) "I" else "II"})"
+            )
+        }
+
         if (profile.id == "unbound" && profile.gameDataPackId == UnboundDataPack.id &&
             cfruEngine && profile.hasPhysSpecSplit
         ) {
@@ -1479,6 +1532,35 @@ object CalcCapabilityPolicy {
         request: DamageCalculationRequest
     ): CalcCapabilityVerdict {
         val capability = capabilityFor(profile) ?: return unsupported(profile)
+
+        if (Gen12CalcInputs.isGen12(capability.ruleset)) {
+            val limitations = LinkedHashSet(capability.alwaysLimitations)
+            limitations += request.preparationLimitations
+            val exact = isExactRuntimeVerified(profile, trust)
+            // Defence in depth: the boundary applies the stricter in-battle gate as well.
+            if (request.isFromLiveRead() && !exact) limitations += CalcLimitation.LIVE_INPUTS_NOT_VERIFIED
+            val operands = Gen12CalcInputs.prepare(capability.ruleset, request, limitations)
+            return CalcCapabilityVerdict(
+                support = if (operands == null) CalcSupport.UNSUPPORTED else CalcSupport.ESTIMATED,
+                capability = capability,
+                limitations = limitations.toList(),
+                request = operands?.let {
+                    request.copy(
+                        gen = capability.mechanicsGeneration,
+                        typeSystem = capability.contentSource,
+                        attackerOverride = null,
+                        defenderOverride = null,
+                        moveOverride = null,
+                        hnsRuntimeRules = null,
+                        hnsLiveBattleState = null,
+                        vanillaLiveBattleState = null,
+                        unboundOperands = null,
+                        expansionTierBOperands = null,
+                        gen12Operands = it
+                    )
+                }
+            )
+        }
 
         if (capability.ruleset == CalcRuleset.UNBOUND_CFRU) {
             val limitations = LinkedHashSet(capability.alwaysLimitations)
@@ -1941,6 +2023,7 @@ object CalcCapabilityPolicy {
             com.dualdex.pokemon.hns.HnsAbilityRegistry.classify(ability).category.isSupportedForDamage
         CalcRuleset.UNBOUND_CFRU -> UnboundCalcInputs.abilityId(ability) != null
         CalcRuleset.EXPANSION_TIER_B, CalcRuleset.CFRU_TIER_B -> TierBCalcInputs.isNeutralAbility(ability)
+        CalcRuleset.GEN1_RBY, CalcRuleset.GEN2_GSC -> false
     }
 
     /**
@@ -1953,6 +2036,7 @@ object CalcCapabilityPolicy {
                 com.dualdex.pokemon.hns.HnsAbilityRegistry.classify(abilityId).category.isSupportedForDamage
         CalcRuleset.UNBOUND_CFRU -> UnboundCalcInputs.isSupportedAbilityId(abilityId)
         CalcRuleset.EXPANSION_TIER_B, CalcRuleset.CFRU_TIER_B -> abilityId == 0
+        CalcRuleset.GEN1_RBY, CalcRuleset.GEN2_GSC -> false
     }
 
     /**
@@ -1994,6 +2078,9 @@ object CalcCapabilityPolicy {
             if (UnboundCalcInputs.isNoItem(item)) null else CalcLimitation.UNBOUND_MODIFIER_NOT_MODELLED
         CalcRuleset.EXPANSION_TIER_B, CalcRuleset.CFRU_TIER_B ->
             if (TierBCalcInputs.isNoItem(item)) null else CalcLimitation.TIER_B_MODIFIER_NOT_MODELLED
+        CalcRuleset.GEN1_RBY -> CalcLimitation.GEN12_ITEM_NOT_MODELLED
+        CalcRuleset.GEN2_GSC ->
+            if (Gen12CalcInputs.gen2ItemId(item) != null) null else CalcLimitation.GEN12_ITEM_NOT_MODELLED
     }
 
     /**
@@ -2486,7 +2573,9 @@ object CalcCapabilityPolicy {
             )
             CalcRuleset.UNBOUND_CFRU,
             CalcRuleset.EXPANSION_TIER_B,
-            CalcRuleset.CFRU_TIER_B -> input
+            CalcRuleset.CFRU_TIER_B,
+            CalcRuleset.GEN1_RBY,
+            CalcRuleset.GEN2_GSC -> input
         }
         return request.copy(
             attacker = fix(request.attacker),

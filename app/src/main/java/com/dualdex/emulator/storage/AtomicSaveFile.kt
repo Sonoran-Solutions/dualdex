@@ -4,6 +4,7 @@ import android.util.Log
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.util.UUID
@@ -41,8 +42,9 @@ object AtomicSaveFile {
     fun autoLoadExcludedFile(targetFile: File): File =
         File(targetFile.parentFile, "${targetFile.name}.no_autoload")
 
+    /** A marker that is a link counts as present, wherever it leads. */
     fun isAutoLoadExcluded(targetFile: File): Boolean =
-        autoLoadExcludedFile(targetFile).exists()
+        Files.exists(autoLoadExcludedFile(targetFile).toPath(), LinkOption.NOFOLLOW_LINKS)
 
     fun clearAutoLoadExcluded(targetFile: File): Boolean {
         val file = autoLoadExcludedFile(targetFile)

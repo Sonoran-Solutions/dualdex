@@ -819,6 +819,118 @@ class SaveStatePolishAndArchiveTest {
         assertEquals(0, bridge.loads)
     }
 
+    /** Links [name] in the ROM's otherwise normal save folder to a new file outside holding [content]. */
+    private fun linkOutside(saves: SaveStateManager, name: String, content: String): File {
+        val sentinel = tmp.newFile().apply { writeText(content) }
+        val link = saves.canonicalFilePath(rom, name).toPath()
+        Files.deleteIfExists(link)
+        Files.createSymbolicLink(link, sentinel.toPath())
+        return sentinel
+    }
+
+    @Test
+    fun linkedMetadataIsNeitherReadNorWritten() {
+        val content = """{"sha256":"$ROM_SHA","displayName":"outside","createdAt":1,"updatedAt":1,"saveGeneration":41}"""
+        for (name in AtomicSaveFile.siblingNames("metadata.json")) {
+            val (saves, _) = clockGame()
+            val metadata = saves.canonicalFilePath(rom, "metadata.json")
+            val before = metadata.readText()
+            val sentinel = linkOutside(saves, name, content)
+            saves.setActiveGame(rom)
+            assertTrue("$name: the save itself still succeeds", saves.saveSlot(rom, 1))
+            assertEquals(name, content, sentinel.readText())
+            assertTrue(name, Files.isSymbolicLink(saves.canonicalFilePath(rom, name).toPath()))
+            if (name != metadata.name) assertEquals(name, before, metadata.readText())
+        }
+    }
+
+    @Test
+    fun unreadableLinkedMetadataDoesNotStopTheGame() {
+        val (saves, _) = clockGame()
+        val link = saves.canonicalFilePath(rom, "metadata.json").toPath()
+        Files.delete(link)
+        // Reading through this link would throw.
+        Files.createSymbolicLink(link, tmp.newFolder().toPath())
+        saves.setActiveGame(rom)
+        assertTrue(saves.saveSlot(rom, 1))
+    }
+
+    @Test
+    fun aLinkedPreservationMarkerIsNotReadAndDoesNotBlockResumeSaves() {
+        // Control: the same content in a regular marker does preserve the state.
+        val (control, _) = clockGame()
+        control.canonicalFilePath(rom, SaveStateFiles.PRESERVED_AUTO_RESUME).writeText(SaveStateFiles.AUTO_RESUME)
+        control.setActiveGame(rom)
+        assertTrue(control.hasPreservedAutoResume(rom))
+        assertFalse(control.saveAutoResume(rom))
+
+        for (name in AtomicSaveFile.siblingNames(SaveStateFiles.PRESERVED_AUTO_RESUME)) {
+            val (saves, _) = clockGame()
+            val sentinel = linkOutside(saves, name, SaveStateFiles.AUTO_RESUME)
+            saves.setActiveGame(rom)
+            assertNull(name, saves.preservedAutoResume.value)
+            assertFalse(name, saves.hasPreservedAutoResume(rom))
+            assertTrue(name, saves.saveAutoResume(rom))
+            assertNotEquals(name, "resume", saves.canonicalFilePath(rom, SaveStateFiles.AUTO_RESUME).readText())
+            assertEquals(name, SaveStateFiles.AUTO_RESUME, sentinel.readText())
+        }
+    }
+
+    @Test
+    fun aSkippedResumeIsStillPreservedWhenTheOldMarkerIsALink() {
+        val (saves, _) = clockGame()
+        assertTrue(saves.saveAutoResume(rom))
+        val sentinel = linkOutside(saves, SaveStateFiles.PRESERVED_AUTO_RESUME, SaveStateFiles.QUICK_SAVE)
+        assertTrue(saves.preserveSkippedAutoResume(rom) is PreserveAutoResumeResult.Preserved)
+        val marker = saves.canonicalFilePath(rom, SaveStateFiles.PRESERVED_AUTO_RESUME)
+        assertFalse(Files.isSymbolicLink(marker.toPath()))
+        assertEquals(SaveStateFiles.AUTO_RESUME, marker.readText())
+        assertEquals(SaveStateFiles.QUICK_SAVE, sentinel.readText())
+    }
+
+    @Test
+    fun aMarkerCannotPreserveALinkedState() {
+        val (saves, _) = clockGame()
+        val sentinel = linkOutside(saves, SaveStateFiles.QUICK_SAVE, "outside")
+        saves.canonicalFilePath(rom, SaveStateFiles.PRESERVED_AUTO_RESUME).writeText(SaveStateFiles.QUICK_SAVE)
+        saves.setActiveGame(rom)
+        assertFalse(saves.hasPreservedAutoResume(rom))
+        assertTrue(saves.saveAutoResume(rom))
+        assertEquals("outside", sentinel.readText())
+    }
+
+    @Test
+    fun bootResumeDoesNotFollowLinkedFreshnessFiles() {
+        val (control, _) = clockGame()
+        assertTrue(control.saveAutoResume(rom))
+        assertTrue(control.preserveSkippedAutoResume(rom) is PreserveAutoResumeResult.Preserved)
+        for (name in listOf(SaveStateFiles.RESUME_BARRIER, SaveStateFiles.BATTERY)) {
+            val (saves, _) = clockGame()
+            assertTrue(saves.saveAutoResume(rom))
+            // An old file outside would let every state pass as newer.
+            val sentinel = linkOutside(saves, name, "outside").apply { setLastModified(1_000L) }
+            assertEquals(name, PreserveAutoResumeResult.None, saves.preserveSkippedAutoResume(rom))
+            assertNull(name, saves.loadNewestResumeState(rom))
+            assertEquals(name, "outside", sentinel.readText())
+        }
+    }
+
+    @Test
+    fun oldBranchMigrationRefusesALinkedProgressMarker() {
+        for (exists in listOf(true, false)) {
+            val base = tmp.newFolder()
+            val oldDir = File(base, "saves_fallback/${rom.legacyStorageKey}").apply { mkdirs() }
+            File(oldDir, SaveStateFiles.BATTERY).writeText("old save")
+            val outside = File(tmp.newFolder(), "marker").apply { if (exists) writeText("outside") }
+            Files.createSymbolicLink(File(oldDir, ".migration_in_progress").toPath(), outside.toPath())
+            val saves = SaveStateManager(customBaseDir = base, coreBridge = CartBridge(32 * 1024, 48))
+            assertFalse(saves.migrateOldBranchDirIfPresent(rom))
+            assertEquals(exists, outside.exists())
+            if (exists) assertEquals("outside", outside.readText())
+            assertEquals("old save", File(oldDir, SaveStateFiles.BATTERY).readText())
+        }
+    }
+
     @Test
     fun aBackupIsOnlyRestoredByAnAtomicMove() {
         val sizes = BatterySaveFormat(32L * 1024, 48).acceptedBytes

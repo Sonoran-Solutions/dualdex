@@ -259,6 +259,8 @@ open class SaveStateManager(
     fun isUsingSaf(): Boolean = safMirrorStore.isSafConfigured() && safMirrorStore.getSafFolder() != null
 
     fun getSafMirrorStatus(identity: RomIdentity, fileName: String = "battery.sav"): MirrorStatus {
+        // The check hashes the file, so it must not follow a link either.
+        if (refusesSaveFolder("getSafMirrorStatus", identity, listOf(fileName))) return MirrorStatus.UNAVAILABLE
         val canonicalFile = canonicalFilePath(identity, fileName)
         return safMirrorStore.checkMirrorStatus(identity, fileName, canonicalFile)
     }
@@ -281,14 +283,15 @@ open class SaveStateManager(
         profileId: String?,
         explicitStatus: MirrorStatus? = null
     ) {
-        if (!identity.isValid || isStorageSchemaReadOnly() || refusesSaveFolder("recordMetadata", identity)) return
-        val metaFile = getCanonicalFile(identity, "metadata.json")
+        if (!identity.isValid || isStorageSchemaReadOnly()) return
+        if (refusesSaveFolder("recordMetadata", identity, AtomicSaveFile.siblingNames(METADATA))) return
+        val metaFile = getCanonicalFile(identity, METADATA)
         val existing = if (metaFile.exists()) {
             RomSaveMetadata.fromJson(metaFile.readText())
         } else null
 
         val finalStatus = explicitStatus ?: if (safMirrorStore.isSafConfigured()) {
-            safMirrorStore.checkMirrorStatus(identity, "battery.sav", getCanonicalFile(identity, "battery.sav"))
+            getSafMirrorStatus(identity)
         } else {
             MirrorStatus.UNAVAILABLE
         }
@@ -323,6 +326,10 @@ open class SaveStateManager(
         if (!oldDir.exists() || !oldDir.isDirectory) return false
 
         val inProgressMarker = File(oldDir, ".migration_in_progress")
+        if (Files.isSymbolicLink(inProgressMarker.toPath())) {
+            Log.e(TAG, "Refusing old-branch migration for $oldKey: its progress marker is a symbolic link")
+            return false
+        }
         val resumingIncomplete = inProgressMarker.exists()
 
         val canonicalHasSaves = canonicalDir.listFiles { f ->
@@ -647,13 +654,7 @@ open class SaveStateManager(
 
     private fun deleteDurablePreservedMarkerLocked(identity: RomIdentity) {
         if (isStorageSchemaReadOnly() || refusesSaveFolder("deletePreservedMarker", identity)) return
-        val dir = getCanonicalRomDir(identity)
-        val markerFile = File(dir, SaveStateFiles.PRESERVED_AUTO_RESUME)
-        markerFile.delete()
-        File(dir, "${SaveStateFiles.PRESERVED_AUTO_RESUME}.bak").delete()
-        File(dir, "${SaveStateFiles.PRESERVED_AUTO_RESUME}.tmp").delete()
-        AtomicSaveFile.backupProvenanceFile(markerFile).delete()
-        AtomicSaveFile.autoLoadExcludedFile(markerFile).delete()
+        AtomicSaveFile.deleteWithSiblings(canonicalFilePath(identity, SaveStateFiles.PRESERVED_AUTO_RESUME))
     }
 
     private fun clearPreservedAutoResumeLocked(identity: RomIdentity) {
@@ -693,6 +694,17 @@ open class SaveStateManager(
         return excluded
     }
 
+    /**
+     * When the resume barrier was set, or 0 when there is none. A barrier that is a link says nothing
+     * about when it was set, so then no state is new enough to resume.
+     */
+    private fun resumeBarrierMsLocked(identity: RomIdentity): Long =
+        if (refusesSaveFolder("readResumeBarrier", identity, listOf(SaveStateFiles.RESUME_BARRIER))) {
+            Long.MAX_VALUE
+        } else {
+            canonicalFilePath(identity, SaveStateFiles.RESUME_BARRIER).lastModified()
+        }
+
     private fun isPreservedTargetValidLocked(
         identity: RomIdentity,
         dir: File,
@@ -700,6 +712,7 @@ open class SaveStateManager(
         readOnly: Boolean
     ): Boolean {
         if (fileName.isEmpty() || !SaveStateFiles.isResumeStateName(fileName)) return false
+        if (refusesSaveFolder("readPreservedState", identity, AtomicSaveFile.siblingNames(fileName))) return false
         val target = File(dir, fileName)
         val expectedSize = if (isLoadedRom(identity)) nativeGetSaveStateSize().takeIf { it > 0 } else null
         val isAutoLoadExcluded = if (!readOnly) {
@@ -709,7 +722,7 @@ open class SaveStateManager(
         } else {
             AtomicSaveFile.isAutoLoadExcluded(target)
         }
-        val barrier = File(dir, SaveStateFiles.RESUME_BARRIER).lastModified()
+        val barrier = resumeBarrierMsLocked(identity)
         val invalidatedByBarrier = barrier > 0L && (
             isAutoLoadExcluded || target.lastModified() <= barrier
             )
@@ -717,14 +730,18 @@ open class SaveStateManager(
     }
 
     private fun readDurablePreservedFileNameLocked(identity: RomIdentity): String? {
-        if (!identity.isValid || refusesSaveFolder("readPreservedMarker", identity)) return null
+        if (!identity.isValid) return null
         val readOnly = isStorageSchemaReadOnly()
+        val markerNames = AtomicSaveFile.siblingNames(SaveStateFiles.PRESERVED_AUTO_RESUME)
+        if (refusesSaveFolder("readPreservedMarker", identity, markerNames)) {
+            // Dropped like any other unusable marker (a link is removed, not followed), or a new one could never be written.
+            if (!readOnly) deleteDurablePreservedMarkerLocked(identity)
+            return null
+        }
         val dir = if (readOnly) canonicalRomDirPath(identity) else getCanonicalRomDir(identity)
         if (readOnly && (!dir.exists() || !dir.isDirectory)) return null
         val markerFile = File(dir, SaveStateFiles.PRESERVED_AUTO_RESUME)
-        if (!readOnly) {
-            AtomicSaveFile.recoverInterrupted(markerFile)
-        }
+        if (!readOnly && !AtomicSaveFile.recoverInterrupted(markerFile)) return null
         if (!markerFile.isFile || markerFile.length() == 0L) return null
         val fileName = runCatching { markerFile.readText(Charsets.UTF_8).trim() }.getOrNull()
         if (fileName.isNullOrEmpty() || !isPreservedTargetValidLocked(identity, dir, fileName, readOnly)) {
@@ -818,7 +835,7 @@ open class SaveStateManager(
         }
         val expectedSize = nativeGetSaveStateSize().takeIf { it > 0 }
         val excludedNames = recoverResumeCandidatesLocked(dir, expectedSize)
-        val barrier = File(dir, SaveStateFiles.RESUME_BARRIER).lastModified() // 0 when absent
+        val barrier = resumeBarrierMsLocked(identity)
         val newest = SaveStateFiles.newestResumeState(
             dir = dir,
             barrierMs = barrier,
@@ -938,7 +955,7 @@ open class SaveStateManager(
         if (readOnly && (!dir.exists() || !dir.isDirectory)) return null
         val expectedSize = nativeGetSaveStateSize().takeIf { it > 0 }
         val excludedNames = recoverResumeCandidatesLocked(dir, expectedSize)
-        val barrier = File(dir, SaveStateFiles.RESUME_BARRIER).lastModified() // 0 when absent
+        val barrier = resumeBarrierMsLocked(identity)
         val newest = SaveStateFiles.newestResumeState(
             dir = dir,
             barrierMs = barrier,
@@ -2234,6 +2251,7 @@ open class SaveStateManager(
 
     companion object {
         private const val TAG = "SaveStateManager"
+        private const val METADATA = "metadata.json"
         private const val MAX_SUPPORTED_SRAM_BYTES = 512 * 1024L
         private const val MAX_SUPPORTED_RTC_FOOTER_BYTES = 48L
         private const val BACKUP_STREAM_BUFFER_SIZE = 16 * 1024

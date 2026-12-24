@@ -124,7 +124,8 @@ internal class NuzlockeWriteQueue {
      * With a [session], [state] is written only while that session is the last one to have claimed the
      * run, and only over the file its run comes from. Otherwise the run has moved on without the
      * session, and its snapshot would bring back what was reset or changed since. [onComplete] is not
-     * called for a write that was dropped for this, and an earlier error stays.
+     * called for a write that was dropped for this. An earlier error stays, and so does the progress that
+     * could not be saved then: [claimRun] decides whether another run has taken its place.
      *
      * @return `null` if nothing was enqueued.
      */
@@ -280,12 +281,9 @@ internal class NuzlockeWriteQueue {
                 Result.failure(t)
             }
 
-            if (result == null) {
-                // The other run on disk stands, also against progress that could not be saved before.
-                // If it is not known to be another one, that progress is still to be saved.
-                if (ownFile != null) queueLock.withLock { forgetStateLocked(req) }
-                return
-            }
+            // What is on disk stands, but need not be another run: the file may be missing or corrupt.
+            // So progress that could not be saved before is kept, and claimRun decides about it.
+            if (result == null) return
 
             queueLock.withLock {
                 val prevCompleted = lastCompletedRevisionByRom[req.romSha256] ?: 0L
@@ -323,7 +321,7 @@ internal class NuzlockeWriteQueue {
         }
     }
 
-    /** Drops the retained state that [req] was written after or instead of. */
+    /** Drops the retained state that [req] was written after. */
     private fun forgetStateLocked(req: WriteRequest) {
         val latest = latestStateByRom[req.romSha256]
         if (latest != null && latest.revision <= req.revision) latestStateByRom.remove(req.romSha256)

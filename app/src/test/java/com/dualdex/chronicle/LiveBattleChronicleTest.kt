@@ -37,6 +37,7 @@ import com.dualdex.romhack.RomCompatibility
 import com.dualdex.romhack.RomHackProfile
 import com.dualdex.romhack.RuntimeRomTrust
 import com.dualdex.state.SnapshotInvalidationReason
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -910,47 +911,82 @@ class LiveBattleChronicleTest {
         }
     }
 
+    private val replaceFile = { file: File ->
+        file.writeText(NuzlockeStore(file.parentFile!!).encode(NuzlockeRunState(hnsSha, enabled = true, levelCap = 42)))
+    }
+
+    /**
+     * Opens a run again whose first encounter could not be saved, with its teardown either still queued
+     * or, if [teardownCompletes], already dropped because its file is no longer the one it came from.
+     */
+    private fun reopenAfterFailedWrite(
+        name: String,
+        changeFile: (File) -> Unit,
+        queuedCap: Int? = null,
+        teardownCompletes: Boolean = false,
+        expectedCap: Int,
+        keepsEncounter: Boolean
+    ) {
+        val ops = HookedFileOps()
+        val game = failedFirstWrite(ops, NuzlockeRunState(hnsSha, enabled = true, levelCap = 20), changeFile)
+        val store = game.store
+        val expected = if (keepsEncounter) mapOf("Zubat" to EncounterOutcome.PENDING) else emptyMap()
+
+        val busy = if (teardownCompletes) {
+            val before = store.readBytes(hnsSha)
+            game.vm.close()
+            assertTrue(name, game.vm.awaitNuzlockePersistence())
+            assertArrayEquals(name, before, store.readBytes(hnsSha))
+            blockWriter(store, ops)
+        } else {
+            // Never gets to check the file.
+            blockWriter(store, ops).also {
+                queuedCap?.let(game.vm::setNuzlockeLevelCap)
+                game.vm.close()
+            }
+        }
+        val reopened = LiveGame(8, hnsSha, store)
+        assertEquals(name, expected, reopened.ledger())
+        assertEquals(name, expectedCap, reopened.vm.nuzlockeState.value!!.levelCap)
+        assertEquals(name, "disk full", reopened.vm.nuzlockePersistenceError.value)
+        reopened.vm.setNuzlockeDupesClause(false)
+        assertEquals(name, "disk full", reopened.vm.nuzlockePersistenceError.value)
+
+        // Only an unreadable file is in the way of the next save.
+        store.fileForRom(hnsSha)!!.let { if (it.isDirectory) assertTrue(it.delete()) }
+        busy.release()
+        assertEquals(name, expected, reopened.stored(hnsSha))
+        val saved = store.load(hnsSha)
+        assertEquals(name, expectedCap, saved.levelCap)
+        assertFalse(name, saved.dupesClause)
+        assertNull(name, reopened.vm.nuzlockePersistenceError.value)
+    }
+
+    @Test(timeout = 60_000L)
+    fun aDroppedTeardownLeavesAReplacedRunInPlace() = reopenAfterFailedWrite(
+        "replaced", replaceFile, teardownCompletes = true, expectedCap = 42, keepsEncounter = false
+    )
+
+    @Test(timeout = 60_000L)
+    fun aDroppedTeardownKeepsUnsavedProgressWhenTheFileIsMissing() = reopenAfterFailedWrite(
+        "missing", { assertTrue(it.delete()) }, teardownCompletes = true, expectedCap = 20, keepsEncounter = true
+    )
+
+    @Test(timeout = 60_000L)
+    fun aDroppedTeardownKeepsUnsavedProgressWhenTheFileIsCorrupt() = reopenAfterFailedWrite(
+        "corrupt", { it.writeText("{") }, teardownCompletes = true, expectedCap = 20, keepsEncounter = true
+    )
+
     @Test(timeout = 60_000L)
     fun reopeningARunAfterAFailedWriteStartsFromAnotherRunFoundOnDisk() {
-        val existing = NuzlockeRunState(hnsSha, enabled = true, levelCap = 20)
-        val replacement = existing.copy(levelCap = 42)
-        val replace = { file: File -> file.writeText(NuzlockeStore(file.parentFile!!).encode(replacement)) }
-
-        fun reopen(name: String, changeFile: (File) -> Unit, queuedCap: Int? = null, expectedCap: Int, keepsEncounter: Boolean) {
-            val ops = HookedFileOps()
-            val game = failedFirstWrite(ops, existing, changeFile)
-            val store = game.store
-            val expected = if (keepsEncounter) mapOf("Zubat" to EncounterOutcome.PENDING) else emptyMap()
-
-            // The teardown is still queued when the run is opened again, so it never gets to check the file.
-            val busy = blockWriter(store, ops)
-            queuedCap?.let(game.vm::setNuzlockeLevelCap)
-            game.vm.close()
-            val reopened = LiveGame(8, hnsSha, store)
-            assertEquals(name, expected, reopened.ledger())
-            assertEquals(name, expectedCap, reopened.vm.nuzlockeState.value!!.levelCap)
-            assertEquals(name, "disk full", reopened.vm.nuzlockePersistenceError.value)
-            reopened.vm.setNuzlockeDupesClause(false)
-            assertEquals(name, "disk full", reopened.vm.nuzlockePersistenceError.value)
-
-            // Only an unreadable file is in the way of the next save.
-            store.fileForRom(hnsSha)!!.let { if (it.isDirectory) assertTrue(it.delete()) }
-            busy.release()
-            assertEquals(name, expected, reopened.stored(hnsSha))
-            val saved = store.load(hnsSha)
-            assertEquals(name, expectedCap, saved.levelCap)
-            assertFalse(name, saved.dupesClause)
-            assertNull(name, reopened.vm.nuzlockePersistenceError.value)
-        }
-
-        reopen("replaced", replace, expectedCap = 42, keepsEncounter = false)
+        reopenAfterFailedWrite("replaced", replaceFile, expectedCap = 42, keepsEncounter = false)
         // Nothing shows that another run took its place, so the unsaved progress stays.
-        reopen("unchanged", {}, expectedCap = 20, keepsEncounter = true)
-        reopen("missing", { assertTrue(it.delete()) }, expectedCap = 20, keepsEncounter = true)
-        reopen("corrupt", { it.writeText("{") }, expectedCap = 20, keepsEncounter = true)
-        reopen("unreadable", { assertTrue(it.delete() && it.mkdir()) }, expectedCap = 20, keepsEncounter = true)
+        reopenAfterFailedWrite("unchanged", {}, expectedCap = 20, keepsEncounter = true)
+        reopenAfterFailedWrite("missing", { assertTrue(it.delete()) }, expectedCap = 20, keepsEncounter = true)
+        reopenAfterFailedWrite("corrupt", { it.writeText("{") }, expectedCap = 20, keepsEncounter = true)
+        reopenAfterFailedWrite("unreadable", { assertTrue(it.delete() && it.mkdir()) }, expectedCap = 20, keepsEncounter = true)
         // Changed again since the failure: that write has not failed and is still to be made.
-        reopen("queued again", replace, queuedCap = 25, expectedCap = 25, keepsEncounter = true)
+        reopenAfterFailedWrite("queued again", replaceFile, queuedCap = 25, expectedCap = 25, keepsEncounter = true)
     }
 
     @Test(timeout = 60_000L)

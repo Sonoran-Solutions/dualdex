@@ -23,7 +23,7 @@ This list does not replace a release gate. For Thor acceptance, the soak, `adb` 
 | ALL-4 | After ALL-3, reopen an exact supported FireRed or Emerald build and load an in-game save. In the Pokédex, try All, Caught, Seen, Unseen, then a type | Counts match the list. With Spoilers set to Hide, unseen species stay masked, never appear under a type, and a type that only unseen species have is not offered |
 | ALL-5 | With the same game and save as ALL-4, open the Bag and search for an item in another pocket | Pocket counts update and the result points to the right pocket |
 | ALL-6 | More → Diagnostics → Copy Sanitized Bug Report, paste into a note. Repeat with Settings → Copy Diagnostics | No file paths, `content://` links, usernames, tokens or email addresses in either |
-| ALL-7 | On a second display or a docked companion, expand More → Diagnostics, then press Back twice | The first Back closes Diagnostics; only the second asks about leaving the game |
+| ALL-7 | Open a ROM from inside DualDex, not from an external frontend (there, the second Back sends DualDex to the background). With the game running and the companion on a second display or docked, expand More → Diagnostics, then press Back twice | The first Back closes Diagnostics; only the second asks about leaving the game |
 
 ## 2. Phone
 
@@ -101,9 +101,9 @@ Use a GBA game that has an achievement set. Turning Hardcore on resets the game,
 | RA-6 | Try fast-forward and Turbo A / Turbo B | Both still work; Hardcore does not lock them |
 | RA-7 | Close and reopen the game with Hardcore on | It starts from the battery save, not an auto-resume state |
 | RA-8 | Turn Hardcore off | The assists that worked before RA-3 work again. Touch battle moves stay unavailable where the profile does not allow them |
-| RA-9 | Turn on airplane mode during play, then unlock an achievement or submit a leaderboard score. Keep DualDex open and turn airplane mode off | Game continues. After the failed submission the screen says it is offline; after reconnecting, the submission is retried and the offline notice clears |
+| RA-9 | RA-8 left Hardcore off, and leaderboards do not run in Softcore. Turn on airplane mode during play, then unlock an achievement you have not earned yet. To use a leaderboard score instead, turn Hardcore back on before airplane mode. Keep DualDex open and turn airplane mode off | Game continues. After the failed submission the screen says it is offline; after reconnecting, the submission is retried and the offline notice clears |
 | RA-10 | Reconnect to the network and check that you are signed in. Open a ROM with no set, then a GB or GBC game, and wait for each lookup to finish | The screen says there is no set, and assists are not locked |
-| RA-11 | Sign in, turn Hardcore on and close DualDex. Turn on airplane mode, reopen DualDex and open the game | Sign-in fails, but the banner says **HARDCORE LOCKS ON** and Diagnostics lists the same locked assists. State loads are refused. After reconnecting, sign-in is retried by itself |
+| RA-11 | Sign in and turn Hardcore on. Save in-game, leave with **Exit DualDex**, then use Android Settings → Apps → DualDex → **Force stop**; closing the app alone can keep the old sign-in alive. Turn on airplane mode, start DualDex and open the game | Sign-in fails, but the banner says **HARDCORE LOCKS ON** and Diagnostics lists the same locked assists. State loads are refused. After reconnecting, sign-in is retried by itself |
 
 ## Reporting
 

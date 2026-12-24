@@ -168,7 +168,12 @@ class CompanionScreenView(
         AchievementsScreenView(context, retroAchievements) { navigateTo(CompanionTab.MORE) }
     }
     private val moreViewHolder = lazy {
-        MoreScreenView(context, viewModel::romSessionVerdict, ::navigateTo, viewModel::openAchievements)
+        MoreScreenView(
+            context,
+            { DiagnosticsSession(viewModel.coreCoordinator.loadedRomSnapshot(), viewModel.romSessionVerdict()) },
+            ::navigateTo,
+            viewModel::openAchievements
+        )
     }
     private val moreView by moreViewHolder
     private val hardcoreCheatsNotice by lazy {

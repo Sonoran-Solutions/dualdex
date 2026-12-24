@@ -34,7 +34,7 @@ import java.io.File
 /** Inline (never a dialog, #178) diagnostics panel; hosted and expanded by [MoreScreenView]. */
 class DiagnosticsInspectorView(
     context: Context,
-    private val session: () -> RomSessionVerdict
+    private val session: () -> DiagnosticsSession
 ) : LinearLayout(context) {
     private val copy = DualDexComponents.primaryButton(context, "Copy Sanitized Bug Report") { load(copyWhenReady = true) }
     private val status = text("", DualDexTheme.Type.meta, DualDexTheme.Color.textSecondary).apply {

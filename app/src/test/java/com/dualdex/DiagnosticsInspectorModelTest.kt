@@ -1,8 +1,10 @@
 package com.dualdex
 
 import com.dualdex.companion.CompanionViewModel
-import com.dualdex.companion.RomSessionVerdict
 import com.dualdex.companion.ui.DiagnosticsInspectorModel
+import com.dualdex.companion.ui.DiagnosticsSession
+import com.dualdex.emulator.LibretroCoreBridge
+import com.dualdex.emulator.LibretroCoreCoordinator
 import com.dualdex.emulator.RomIdentity
 import com.dualdex.emulator.RomSessionManager
 import com.dualdex.retroachievements.RaAccountStatus
@@ -11,6 +13,7 @@ import com.dualdex.retroachievements.RaHardcorePolicy
 import com.dualdex.retroachievements.RaSessionState
 import com.dualdex.romhack.ProfileLoader
 import com.dualdex.romhack.ProfileMatchMethod
+import com.dualdex.romhack.RomCompatibility
 import com.dualdex.romhack.RomCompatibilityStatus
 import com.dualdex.romhack.RomHackProfile
 import com.dualdex.romhack.RuntimeRomTrust
@@ -230,21 +233,93 @@ class DiagnosticsInspectorModelTest {
         assertEquals("HEADER_TITLE", noConsole.value("Game", "Detected by"))
     }
 
+    /** A real coordinator and view model, driven in the order [RomSessionManager] switches ROMs. */
+    private inner class Session {
+        val core = LibretroCoreCoordinator(bridge = object : LibretroCoreBridge {})
+        val viewModel = CompanionViewModel(coreCoordinator = core)
+        val a = RomIdentity("a".repeat(64), "a")
+        val b = RomIdentity("b".repeat(64), "b")
+        val collected = mutableListOf<String?>()
+
+        fun load(identity: RomIdentity) {
+            core.unloadRom()
+            assertTrue(core.loadVerifiedRom("${identity.displayName}.gba", identity))
+        }
+
+        fun publish(identity: RomIdentity) =
+            viewModel.setRomSession(
+                RomCompatibility(
+                    status = RomCompatibilityStatus.UNSUPPORTED,
+                    profile = RomHackProfile.UNSUPPORTED,
+                    detectedProfile = null,
+                    matchMethod = ProfileMatchMethod.DEFAULT_FALLBACK,
+                    sha256 = identity.sha256,
+                    reason = "test"
+                ),
+                identity
+            )
+
+        fun collect(during: () -> Unit = {}): String? = DiagnosticsInspectorModel.collectForStableSession(
+            { DiagnosticsSession(core.loadedRomSnapshot(), viewModel.romSessionVerdict()) }
+        ) { verdict ->
+            collected += verdict.identity?.displayName
+            during()
+            verdict.identity?.displayName ?: "none"
+        }
+    }
+
     @Test
     fun collectionThatSpansARomSwitchIsDiscarded() {
-        fun verdict(hex: String) =
-            RomSessionVerdict(RomIdentity(hex.repeat(64), hex), RomHackProfile.UNSUPPORTED, RuntimeRomTrust())
-        var current = verdict("a")
-        val collected = mutableListOf<String>()
-        val result = DiagnosticsInspectorModel.collectForStableSession({ current }) { session ->
-            collected += session.identity!!.displayName
-            current = verdict("b")
-            session.identity!!.displayName
-        }
-        assertEquals("b", result)
-        assertEquals(listOf("a", "b"), collected)
+        val session = Session()
+        session.load(session.a)
+        session.publish(session.a)
+        assertEquals("b", session.collect {
+            if (session.collected.size == 1) {
+                session.load(session.b)
+                session.publish(session.b)
+            }
+        })
+        assertEquals(listOf("a", "b"), session.collected)
+        // A session that never settles is reported as such instead of guessed at.
+        assertNull(session.collect { session.load(session.b) })
+    }
 
-        var flips = 0
-        assertNull(DiagnosticsInspectorModel.collectForStableSession({ verdict("${flips++ % 10}") }) { "mixed" })
+    @Test
+    fun coreThatAdvancesBeforeTheVerdictIsPublishedIsDiscarded() {
+        val session = Session()
+        assertEquals("none", session.collect())
+        session.load(session.a)
+        assertNull("first load is not published yet", session.collect())
+        session.publish(session.a)
+        assertEquals("a", session.collect())
+
+        // The core moves to B during collection while the view model still publishes A.
+        session.collected.clear()
+        assertNull(session.collect { session.load(session.b) })
+        assertEquals("only the attempt that started on A may run", listOf<String?>("a"), session.collected)
+        assertEquals(session.a, session.viewModel.romSessionVerdict().identity)
+
+        // Collection that starts inside the window: before and after agree, but on different games.
+        session.collected.clear()
+        assertNull(session.collect())
+        assertTrue(session.collected.isEmpty())
+
+        session.publish(session.b)
+        assertEquals("b", session.collect())
+
+        // Close Game unloads the core before it clears the session.
+        session.core.unloadRom()
+        assertNull(session.collect())
+        session.viewModel.clearRomSession()
+        assertEquals("none", session.collect())
+    }
+
+    @Test
+    fun reloadingTheSameRomDuringCollectionIsDiscarded() {
+        val session = Session()
+        session.load(session.a)
+        session.publish(session.a)
+        assertEquals("a", session.collect { if (session.collected.size == 1) session.load(session.a) })
+        assertEquals(listOf<String?>("a", "a"), session.collected)
     }
 }

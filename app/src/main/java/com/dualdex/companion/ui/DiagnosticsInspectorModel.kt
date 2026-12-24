@@ -7,6 +7,8 @@ import com.dualdex.calculator.CalcCapability
 import com.dualdex.calculator.CalcCapabilityPolicy
 import com.dualdex.calculator.CalcSupport
 import com.dualdex.companion.RomSessionVerdict
+import com.dualdex.emulator.LoadedRomSnapshot
+import com.dualdex.emulator.LoadedRomStatus
 import com.dualdex.retroachievements.RaAccountStatus
 import com.dualdex.retroachievements.RaGameStatus
 import com.dualdex.retroachievements.RaScreenModel
@@ -19,6 +21,19 @@ import java.io.File
 data class DiagnosticsRow(val label: String, val value: String)
 
 data class DiagnosticsSection(val title: String, val rows: List<DiagnosticsRow>)
+
+/**
+ * The image the core holds next to the verdict the session published. A ROM switch replaces the
+ * image first and publishes later, so in between the two describe different games.
+ */
+data class DiagnosticsSession(val loadedRom: LoadedRomSnapshot, val verdict: RomSessionVerdict) {
+    val isConsistent: Boolean
+        get() = when (val identity = verdict.identity) {
+            null -> loadedRom.status == LoadedRomStatus.UNLOADED
+            else -> loadedRom.status == LoadedRomStatus.BOUND &&
+                identity.sha256.equals(loadedRom.sha256, ignoreCase = true)
+        }
+}
 
 /**
  * Pure model behind the in-app diagnostics inspector and its bug report.
@@ -190,14 +205,17 @@ class DiagnosticsInspectorModel(
             File(romCacheDir, "${sha256.lowercase()}.${system.canonicalExtension}")
 
         /**
-         * Collects from the session's current verdict. A ROM switch during [collect] would mix two
-         * games, so that result is dropped and collected again. Null when the session keeps changing.
+         * Collects from the session's current verdict. A ROM switch around [collect] would mix two
+         * games, so a result counts only if the core held the verdict's ROM, at the same core
+         * generation, before and after. Null when no attempt sees a settled session.
          */
-        fun <T> collectForStableSession(session: () -> RomSessionVerdict, collect: (RomSessionVerdict) -> T): T? {
+        fun <T> collectForStableSession(session: () -> DiagnosticsSession, collect: (RomSessionVerdict) -> T): T? {
             repeat(MAX_COLLECT_ATTEMPTS) {
-                val verdict = session()
-                val result = collect(verdict)
-                if (session() == verdict) return result
+                val before = session()
+                if (before.isConsistent) {
+                    val result = collect(before.verdict)
+                    if (session() == before) return result
+                }
             }
             return null
         }

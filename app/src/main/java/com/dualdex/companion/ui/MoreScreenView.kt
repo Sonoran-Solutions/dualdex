@@ -9,12 +9,11 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import com.dualdex.companion.CompanionTab
-import com.dualdex.companion.RomSessionVerdict
 
 /** Secondary companion destinations, kept out of the five-item primary navigation. */
 class MoreScreenView(
     context: Context,
-    private val romSession: () -> RomSessionVerdict,
+    private val diagnosticsSession: () -> DiagnosticsSession,
     private val onTabSelected: (CompanionTab) -> Unit,
     onAchievementsSelected: () -> Unit
 ) : ScrollView(context) {
@@ -71,7 +70,7 @@ class MoreScreenView(
             collapseDiagnostics()
             return
         }
-        inspector = DiagnosticsInspectorView(context, romSession).also { content.addView(it) }
+        inspector = DiagnosticsInspectorView(context, diagnosticsSession).also { content.addView(it) }
         describeDiagnosticsRow()
         post { smoothScrollTo(0, diagnosticsRow.top) }
     }

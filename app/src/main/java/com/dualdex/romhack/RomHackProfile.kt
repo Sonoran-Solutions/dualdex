@@ -1,5 +1,7 @@
 package com.dualdex.romhack
 
+import com.dualdex.system.SystemId
+
 data class SpeciesOverride(
     val name: String,
     val type1: String,
@@ -65,7 +67,11 @@ data class RomHackProfile(
     val partySwitchVerified: Boolean = false,
     val partyActionMenuVerified: Boolean = false,
     val gameDataPackId: String? = null,
-    val schemaVersion: Int = CURRENT_SCHEMA_VERSION
+    val schemaVersion: Int = CURRENT_SCHEMA_VERSION,
+    /** The console this game runs on. A profile is only ever matched to a ROM of the same system. */
+    val system: SystemId = SystemId.GBA,
+    /** Nintendo DS cartridge game codes (header offset 0x0C) this game ships under; NDS profiles only. */
+    val gameCodes: List<String> = emptyList()
 ) {
     fun isSupportedVanillaGen3(): Boolean =
         isVerified && memoryLayoutVerified && engine.equals("Vanilla", ignoreCase = true) && !hasPhysSpecSplit && customSpecies.isEmpty() && gameId in 1..5

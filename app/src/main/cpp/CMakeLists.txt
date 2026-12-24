@@ -40,6 +40,7 @@ add_library(
     "${NATIVE_ROOT}/src/nds_crypto.c"
     "${NATIVE_ROOT}/src/nds_gen4_reader.c"
     "${NATIVE_ROOT}/src/nds_gen5_reader.c"
+    "${NATIVE_ROOT}/src/nds_wire.c"
     "${NATIVE_ROOT}/src/pokemon_text.c"
     "${NATIVE_ROOT}/src/gba_memory_map.c"
     "${NATIVE_ROOT}/src/libretro_host.c"

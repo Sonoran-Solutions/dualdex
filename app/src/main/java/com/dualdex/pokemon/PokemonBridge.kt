@@ -1,6 +1,14 @@
 package com.dualdex.pokemon
 
 import com.dualdex.emulator.LibretroHost
+import com.dualdex.pokemon.nds.NdsBattleSnapshot
+import com.dualdex.pokemon.nds.NdsBoxSnapshot
+import com.dualdex.pokemon.nds.NdsGen4Progress
+import com.dualdex.pokemon.nds.NdsGen4Variant
+import com.dualdex.pokemon.nds.NdsGen5Progress
+import com.dualdex.pokemon.nds.NdsGen5Variant
+import com.dualdex.pokemon.nds.NdsPartySnapshot
+import com.dualdex.pokemon.nds.NdsWireReader
 
 /** Status of a live Singles `gBattleMons` snapshot read from native memory. */
 enum class LiveBattlerStatus(val code: Int) {
@@ -577,6 +585,45 @@ object PokemonBridge {
 
     internal fun readGen2Battle(variant: Gen2GameVariant): Gen2BattleSnapshot? =
         GbWireReader.gen2Battle(nativeReadGen2Battle(variant.nativeId))
+
+    private external fun nativeReadNdsGen4Party(variant: Int): ByteArray?
+    private external fun nativeReadNdsGen4Box(variant: Int, boxIndex: Int): ByteArray?
+    private external fun nativeReadNdsGen4Progress(variant: Int): ByteArray?
+    private external fun nativeReadNdsGen4Battle(variant: Int): ByteArray?
+    private external fun nativeReadNdsGen5Party(variant: Int): ByteArray?
+    private external fun nativeReadNdsGen5Box(variant: Int, boxIndex: Int): ByteArray?
+    private external fun nativeReadNdsGen5Progress(variant: Int): ByteArray?
+    private external fun nativeReadNdsGen5Battle(variant: Int): ByteArray?
+
+    /**
+     * Nintendo DS main-RAM reads from the running core. The caller holds the core lock (use the
+     * [com.dualdex.emulator.LibretroCoreCoordinator] methods of the same names). Null when the loaded
+     * core is not running an NDS game with 4 MiB of main RAM, or when the state does not validate.
+     */
+    internal fun readNdsGen4Party(variant: NdsGen4Variant): NdsPartySnapshot? =
+        NdsWireReader.party(nativeReadNdsGen4Party(variant.nativeId), 4)
+
+    internal fun readNdsGen4Box(variant: NdsGen4Variant, boxIndex: Int): NdsBoxSnapshot? =
+        NdsWireReader.box(nativeReadNdsGen4Box(variant.nativeId, boxIndex), 4)
+
+    internal fun readNdsGen4Progress(variant: NdsGen4Variant): NdsGen4Progress? =
+        NdsWireReader.gen4Progress(nativeReadNdsGen4Progress(variant.nativeId))
+
+    internal fun readNdsGen4Battle(variant: NdsGen4Variant): NdsBattleSnapshot? =
+        NdsWireReader.battle(nativeReadNdsGen4Battle(variant.nativeId), 4)
+
+    internal fun readNdsGen5Party(variant: NdsGen5Variant): NdsPartySnapshot? =
+        NdsWireReader.party(nativeReadNdsGen5Party(variant.nativeId), 5)
+
+    internal fun readNdsGen5Box(variant: NdsGen5Variant, boxIndex: Int): NdsBoxSnapshot? =
+        NdsWireReader.box(nativeReadNdsGen5Box(variant.nativeId, boxIndex), 5)
+
+    internal fun readNdsGen5Progress(variant: NdsGen5Variant): NdsGen5Progress? =
+        NdsWireReader.gen5Progress(nativeReadNdsGen5Progress(variant.nativeId))
+
+    /** Always null today: no layout describes the Gen 5 battle state, so none is reported. */
+    internal fun readNdsGen5Battle(variant: NdsGen5Variant): NdsBattleSnapshot? =
+        NdsWireReader.battle(nativeReadNdsGen5Battle(variant.nativeId), 5)
 
     /**
      * Read the player's live map coordinates and location from EWRAM.

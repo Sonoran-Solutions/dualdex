@@ -15,6 +15,13 @@ import com.dualdex.pokemon.PcBoxSnapshot
 import com.dualdex.pokemon.PlayerLocation
 import com.dualdex.pokemon.PokedexSnapshot
 import com.dualdex.pokemon.PokemonBridge
+import com.dualdex.pokemon.nds.NdsBattleSnapshot
+import com.dualdex.pokemon.nds.NdsBoxSnapshot
+import com.dualdex.pokemon.nds.NdsGen4Progress
+import com.dualdex.pokemon.nds.NdsGen4Variant
+import com.dualdex.pokemon.nds.NdsGen5Progress
+import com.dualdex.pokemon.nds.NdsGen5Variant
+import com.dualdex.pokemon.nds.NdsPartySnapshot
 import com.dualdex.romhack.RuntimeRomTrust
 import com.dualdex.retroachievements.RaHardcorePolicy
 import com.dualdex.retroachievements.RaRom
@@ -1175,9 +1182,40 @@ open class LibretroCoreCoordinator(
     open fun readGen2Battle(variant: Gen2GameVariant): Gen2BattleSnapshot? =
         readGameBoy { PokemonBridge.readGen2Battle(variant) }
 
-    private fun <T> readGameBoy(read: () -> T?): T? = try {
+    private fun <T> readGameBoy(read: () -> T?): T? = readForSystem(SystemId.GB, SystemId.GBC, read = read)
+
+    /**
+     * Live Nintendo DS reads. Null unless an NDS ROM is loaded and its main RAM currently validates as
+     * [variant]'s layout. The caller picks [variant] from the verified ROM identity.
+     */
+    open fun readNdsGen4Party(variant: NdsGen4Variant): NdsPartySnapshot? =
+        readForSystem(SystemId.NDS) { PokemonBridge.readNdsGen4Party(variant) }
+
+    open fun readNdsGen4Box(variant: NdsGen4Variant, boxIndex: Int): NdsBoxSnapshot? =
+        readForSystem(SystemId.NDS) { PokemonBridge.readNdsGen4Box(variant, boxIndex) }
+
+    open fun readNdsGen4Progress(variant: NdsGen4Variant): NdsGen4Progress? =
+        readForSystem(SystemId.NDS) { PokemonBridge.readNdsGen4Progress(variant) }
+
+    open fun readNdsGen4Battle(variant: NdsGen4Variant): NdsBattleSnapshot? =
+        readForSystem(SystemId.NDS) { PokemonBridge.readNdsGen4Battle(variant) }
+
+    open fun readNdsGen5Party(variant: NdsGen5Variant): NdsPartySnapshot? =
+        readForSystem(SystemId.NDS) { PokemonBridge.readNdsGen5Party(variant) }
+
+    open fun readNdsGen5Box(variant: NdsGen5Variant, boxIndex: Int): NdsBoxSnapshot? =
+        readForSystem(SystemId.NDS) { PokemonBridge.readNdsGen5Box(variant, boxIndex) }
+
+    open fun readNdsGen5Progress(variant: NdsGen5Variant): NdsGen5Progress? =
+        readForSystem(SystemId.NDS) { PokemonBridge.readNdsGen5Progress(variant) }
+
+    /** Always null today: no layout describes the Gen 5 battle state. */
+    open fun readNdsGen5Battle(variant: NdsGen5Variant): NdsBattleSnapshot? =
+        readForSystem(SystemId.NDS) { PokemonBridge.readNdsGen5Battle(variant) }
+
+    private fun <T> readForSystem(vararg systems: SystemId, read: () -> T?): T? = try {
         executeExclusive(50L) {
-            if (activeSystem == SystemId.GB || activeSystem == SystemId.GBC) onCoreThread(read) else null
+            if (activeSystem in systems) onCoreThread(read) else null
         }
     } catch (_: LinkageError) {
         null

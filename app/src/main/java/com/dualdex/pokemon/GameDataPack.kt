@@ -1,6 +1,8 @@
 package com.dualdex.pokemon
 
 import com.dualdex.pokemon.hns.HeartAndSoul205DataPack
+import com.dualdex.pokemon.nds.Gen4DataPack
+import com.dualdex.pokemon.nds.Gen5DataPack
 import com.dualdex.pokemon.rowe.RoweDataPack
 import com.dualdex.pokemon.unbound.UnboundDataPack
 import com.dualdex.pokemon.unbound.UnboundSpeciesTable
@@ -348,7 +350,9 @@ private object UnverifiedDataPack : GameDataPack {
 }
 
 object GameDataPackRegistry {
-    private val exactPackIds = setOf("hns_2_0_5", "heart_and_soul", "hns", "unbound_exact")
+    private val exactPackIds = setOf(
+        "hns_2_0_5", "heart_and_soul", "hns", "unbound_exact", Gen4DataPack.id, Gen5DataPack.id
+    )
     private val sha256Format = Regex("[0-9a-f]{64}")
 
     private data class RuntimeBinding(
@@ -441,6 +445,8 @@ object GameDataPackRegistry {
                 "hns_2_0_5", "heart_and_soul", "hns" -> HeartAndSoul205DataPack
                 "unbound_exact" -> UnboundDataPack
                 "rowe_2_1_9_1" -> RoweDataPack
+                Gen4DataPack.id -> Gen4DataPack
+                Gen5DataPack.id -> Gen5DataPack
                 "modern", "modern_cfru", "cfru" -> ModernDataPack
                 "gen3_vanilla", "vanilla" -> Gen3VanillaDataPack
                 else -> Gen3VanillaDataPack

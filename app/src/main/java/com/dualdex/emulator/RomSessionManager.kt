@@ -694,9 +694,10 @@ open class RomSessionManager(
 
         /**
          * Compatibility and session title for a verified cached ROM. GBA ROMs go through
-         * [RomHackDetector] exactly as before. Profiles and the 0xA0 header heuristics describe
-         * GBA cartridges only, so any other system is [RomCompatibility.unsupported] and titled by
-         * [preferredTitle] or its source file name, never matched to a GBA profile.
+         * [RomHackDetector] exactly as before. NDS ROMs are matched only against NDS profiles, by
+         * hash or by header game code plus source file name (the cached file is named by hash).
+         * Game Boy systems have no profiles, so they are [RomCompatibility.unsupported]. Every
+         * system but GBA is titled by [preferredTitle] or its source file name, never by a profile.
          */
         internal fun detectSessionCompatibility(
             cachedRomFile: File,
@@ -713,6 +714,14 @@ open class RomSessionManager(
             val title = preferredTitle?.takeIf { it.isNotBlank() }
                 ?: sourceTitleStem(sourceDisplayName)
                 ?: cachedRomFile.nameWithoutExtension
+            if (system.id == SystemId.NDS) {
+                val sourceName = SystemDescriptor.lastNameSegment(sourceDisplayName) ?: preferredTitle.orEmpty()
+                val header = ByteArray(com.dualdex.library.RomInfo.HEADER_SIZE)
+                runCatching { java.io.DataInputStream(cachedRomFile.inputStream()).use { it.readFully(header) } }
+                return RomHackDetector.detectCompatibilityFromBytes(
+                    header, sha256, loadedProfiles, sourceName, cachedRomFile.length(), SystemId.NDS
+                ) to title
+            }
             return RomCompatibility.unsupported(
                 sha256 = sha256,
                 reason = "${system.displayName} ROMs have no DualDex game profiles; emulation only"

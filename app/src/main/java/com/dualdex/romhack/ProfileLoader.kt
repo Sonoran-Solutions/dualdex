@@ -2,6 +2,7 @@ package com.dualdex.romhack
 
 import android.content.Context
 import android.util.Log
+import com.dualdex.system.SystemId
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -271,6 +272,16 @@ object ProfileLoader {
             headerTitles.add(headerArray.getString(i))
         }
 
+        val gameCodes = mutableListOf<String>()
+        val gameCodeArray = json.optJSONArray("gameCodes") ?: JSONArray()
+        for (i in 0 until gameCodeArray.length()) {
+            gameCodes.add(gameCodeArray.getString(i))
+        }
+
+        val systemKey = json.optString("systemId", SystemId.GBA.id)
+        val system = SystemId.entries.firstOrNull { it.id == systemKey }
+            ?: throw IllegalArgumentException("Unknown systemId '$systemKey'")
+
         val sha256Hashes = mutableListOf<String>()
         val hashArray = json.optJSONArray("sha256Hashes") ?: JSONArray()
         for (i in 0 until hashArray.length()) {
@@ -331,7 +342,9 @@ object ProfileLoader {
             partySwitchVerified = json.optBoolean("partySwitchVerified", false),
             partyActionMenuVerified = json.optBoolean("partyActionMenuVerified", false),
             gameDataPackId = if (json.has("gameDataPackId") && !json.isNull("gameDataPackId")) json.getString("gameDataPackId") else null,
-            schemaVersion = schemaVersion
+            schemaVersion = schemaVersion,
+            system = system,
+            gameCodes = gameCodes
         )
     }
 

@@ -1,5 +1,6 @@
 package com.dualdex.romhack
 
+import com.dualdex.system.SystemId
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -14,6 +15,7 @@ object ProfileSchemaValidator {
 
     val ID_SLUG_REGEX: Regex = Regex("^[a-z0-9_]+$")
     val SHA256_HEX_REGEX: Regex = Regex("^[0-9a-f]{64}$")
+    val NDS_GAME_CODE_REGEX: Regex = Regex("^[A-Z0-9]{4}$")
 
     val EWRAM_RANGE: LongRange = 0x02000000L..0x0203FFFFL
     val IWRAM_RANGE: LongRange = 0x03000000L..0x03007FFFL
@@ -395,6 +397,34 @@ object ProfileSchemaValidator {
             }
         }
 
+        if (json.has("systemId")) {
+            val rawSystem = json.opt("systemId")
+            if (SystemId.entries.none { it.id == rawSystem }) {
+                errors.add(
+                    ValidationError(
+                        profileId = profileId,
+                        field = "systemId",
+                        code = "INVALID_SYSTEM_ID",
+                        message = "Field 'systemId' must be one of ${SystemId.entries.joinToString { it.id }}"
+                    )
+                )
+            }
+        }
+
+        if (json.has("gameCodes")) {
+            val arr = json.opt("gameCodes")
+            if (arr !is JSONArray || (0 until arr.length()).any { arr.opt(it) !is String }) {
+                errors.add(
+                    ValidationError(
+                        profileId = profileId,
+                        field = "gameCodes",
+                        code = "INVALID_FIELD_TYPE",
+                        message = "Field 'gameCodes' must be an array of strings"
+                    )
+                )
+            }
+        }
+
         if (json.has("sha256Hashes") && !json.isNull("sha256Hashes")) {
             val arr = json.opt("sha256Hashes")
             if (arr !is JSONArray) {
@@ -604,6 +634,41 @@ object ProfileSchemaValidator {
                     field = "gameId",
                     code = "NEGATIVE_GAME_ID",
                     message = "Profile gameId (${profile.gameId}) must be >= 0"
+                )
+            )
+        }
+
+        if (profile.system == SystemId.NDS) {
+            if (profile.gameCodes.isEmpty() || profile.gameCodes.toSet().size != profile.gameCodes.size ||
+                profile.gameCodes.any { !NDS_GAME_CODE_REGEX.matches(it) }
+            ) {
+                errors.add(
+                    ValidationError(
+                        profileId = pid,
+                        field = "gameCodes",
+                        code = "INVALID_GAME_CODES",
+                        message = "An NDS profile needs distinct 4-character uppercase game codes, got ${profile.gameCodes}"
+                    )
+                )
+            }
+            // These address the GBA readers, which must never run on a DS core.
+            if (profile.gameId != 0 || profile.playerPartyOffset != 0L || profile.enemyPartyOffset != 0L) {
+                errors.add(
+                    ValidationError(
+                        profileId = pid,
+                        field = "gameId",
+                        code = "GBA_LAYOUT_ON_NDS_PROFILE",
+                        message = "An NDS profile must leave gameId, playerPartyOffset and enemyPartyOffset at 0"
+                    )
+                )
+            }
+        } else if (profile.gameCodes.isNotEmpty()) {
+            errors.add(
+                ValidationError(
+                    profileId = pid,
+                    field = "gameCodes",
+                    code = "GAME_CODES_WITHOUT_NDS",
+                    message = "gameCodes is only valid for NDS profiles"
                 )
             )
         }

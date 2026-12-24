@@ -151,6 +151,7 @@ native_test() {
     native/src/nds_crypto.c \
     native/src/nds_gen4_reader.c \
     native/src/nds_gen5_reader.c \
+    native/src/nds_wire.c \
     native/tests/test_nds_readers.c \
     -o native/build/test_nds_readers
   ./native/build/test_nds_readers

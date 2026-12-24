@@ -5,6 +5,7 @@
 #include "nds_crypto.h"
 #include "nds_gen4_reader.h"
 #include "nds_gen5_reader.h"
+#include "nds_wire.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -1714,6 +1715,144 @@ static void test_g5_battle(void)
     CHECK(!nds_gen5_read_battle(ram_read, &g_ram, &l, NULL));
 }
 
+/* ---- Kotlin wire ----------------------------------------------------------- */
+
+enum { PARTY_WIRE_SIZE = 254, BOX_WIRE_SIZE = 148, BATTLE_WIRE_SIZE = 223 };
+#define PARTY_WIRE_HASH 0x9EC51F17u
+#define BOX_WIRE_HASH 0x3405AD00u
+#define BATTLE_WIRE_HASH 0x4478978Fu
+
+static uint32_t wire_hash(const NdsWire* w)
+{
+    uint32_t h = 2166136261u; /* FNV-1a */
+    for (size_t i = 0; i < w->size; i++) h = (h ^ w->bytes[i]) * 16777619u;
+    return h;
+}
+
+static void sample_pokemon(NdsPokemon* p, int n)
+{
+    memset(p, 0, sizeof(*p));
+    p->present = true;
+    p->pid = 0x89ABCDEFu;
+    p->ot_id = 0xB0B1;
+    p->ot_secret_id = 0xC0C1;
+    p->is_shiny = true;
+    p->species = (uint16_t)(445 + n);
+    p->held_item = 270;
+    p->experience = 0x01020304u;
+    p->friendship = 255;
+    p->ability = 8;
+    p->nature = 13;
+    for (int i = 0; i < NDS_MOVE_SLOTS; i++) {
+        p->moves[i] = (uint16_t)(400 + i);
+        p->pp[i] = (uint8_t)(10 + i);
+        p->pp_ups[i] = (uint8_t)i;
+    }
+    p->ivs = (NdsStatBytes){31, 30, 29, 28, 27, 26};
+    p->evs = (NdsStatBytes){1, 252, 3, 200, 5, 6};
+    p->is_nicknamed = true;
+    p->gender = NDS_GENDER_FEMALE;
+    p->form = 1;
+    p->pokerus = 0x12;
+    strcpy(p->nickname, "Gible\xC3\xA9");
+    strcpy(p->ot_name, "Cynthia");
+    p->has_party_stats = true;
+    p->status = nds_decode_status(0x90);
+    p->level = 62;
+    p->current_hp = 200;
+    p->max_hp = 210;
+    p->attack = 211;
+    p->defense = 212;
+    p->speed = 213;
+    p->sp_attack = 214;
+    p->sp_defense = 215;
+}
+
+static void sample_battler(NdsBattler* b, int position)
+{
+    memset(b, 0, sizeof(*b));
+    b->present = position != 2;
+    if (!b->present) return;
+    b->side = (uint8_t)(position & 1);
+    b->party_slot = (uint8_t)position;
+    b->species = (uint16_t)(445 + position);
+    b->gender = NDS_GENDER_NONE;
+    b->held_item = 220;
+    b->ability = 24;
+    b->type1 = 4;
+    b->type2 = 16;
+    b->level = 50;
+    b->current_hp = 0x0101;
+    b->max_hp = 0x0202;
+    b->attack = 0x0303;
+    b->defense = 0x0304;
+    b->speed = 0x0305;
+    b->sp_attack = 0x0306;
+    b->sp_defense = 0x0307;
+    for (int i = 0; i < NDS_MOVE_SLOTS; i++) {
+        b->moves[i] = (uint16_t)(89 + i);
+        b->pp[i] = (uint8_t)(5 + i);
+    }
+    b->stages = (NdsStatStages){-6, 6, -1, 1, 2, -2, 3};
+    b->status = nds_decode_status(0x40);
+    b->volatile_raw = 0x01000002u;
+    b->substitute = true;
+    b->substitute_hp = 77;
+}
+
+/* The sizes and hashes below are asserted by NdsLiveReaderAdapterTest.kt on the
+ * wires it builds and decodes, so the two sides cannot drift apart unnoticed. */
+static void test_wire(void)
+{
+    static NdsWire w;
+    static NdsPartySnapshot party;
+    static NdsBoxSnapshot box;
+    static NdsBattleSnapshot battle;
+
+    memset(&party, 0, sizeof(party));
+    party.count = 2;
+    sample_pokemon(&party.members[0], 0);
+    sample_pokemon(&party.members[1], 1);
+    party.members[1].has_party_stats = false;
+    CHECK(nds_wire_party(&w, 4, &party));
+    CHECK(w.size == PARTY_WIRE_SIZE && wire_hash(&w) == PARTY_WIRE_HASH);
+
+    memset(&box, 0, sizeof(box));
+    box.box_index = 17;
+    box.occupied = 1;
+    sample_pokemon(&box.slots[29], 2);
+    box.slots[29].has_party_stats = false;
+    CHECK(nds_wire_box(&w, 5, &box));
+    CHECK(w.size == BOX_WIRE_SIZE && wire_hash(&w) == BOX_WIRE_HASH);
+    for (int i = 0; i < NDS_BOX_SLOTS; i++) sample_pokemon(&box.slots[i], i);
+    CHECK(nds_wire_box(&w, 5, &box)); /* the largest wire fits */
+
+    memset(&battle, 0, sizeof(battle));
+    CHECK(nds_wire_battle(&w, 4, &battle) && w.size == 3 && w.bytes[2] == 0);
+    battle.in_battle = true;
+    battle.is_doubles = true;
+    battle.battler_count = 4;
+    for (int i = 0; i < NDS_MAX_BATTLERS; i++) sample_battler(&battle.battlers[i], i);
+    battle.weather = NDS_WEATHER_SANDSTORM;
+    battle.weather_turns = 3;
+    battle.trick_room_turns = 4;
+    battle.gravity_turns = 5;
+    battle.sides[1] = (NdsSideState){.reflect = true, .stealth_rock = true, .reflect_turns = 2, .spikes_layers = 3};
+    CHECK(nds_wire_battle(&w, 4, &battle));
+    CHECK(w.size == BATTLE_WIRE_SIZE && wire_hash(&w) == BATTLE_WIRE_HASH);
+
+    const NdsGen4Progress g4 = {0x1234, 0x5678, 0xFF, 0x0F, 411, -7, 900};
+    static const uint8_t g4_bytes[] = {4, 3, 0x34, 0x12, 0x78, 0x56, 0xFF, 0x0F, 0x9B, 0x01,
+                                       0xF9, 0xFF, 0xFF, 0xFF, 0x84, 0x03, 0x00, 0x00};
+    CHECK(nds_wire_gen4_progress(&w, &g4));
+    CHECK(w.size == sizeof(g4_bytes) && memcmp(w.bytes, g4_bytes, sizeof(g4_bytes)) == 0);
+
+    const NdsGen5Progress g5 = {0x07, false, 999}; /* an unknown map id is never sent */
+    static const uint8_t g5_bytes[] = {5, 3, 0x07, 0, 0, 0};
+    CHECK(nds_wire_gen5_progress(&w, &g5));
+    CHECK(w.size == sizeof(g5_bytes) && memcmp(w.bytes, g5_bytes, sizeof(g5_bytes)) == 0);
+}
+
 int main(void)
 {
     test_memory_access();
@@ -1739,6 +1878,7 @@ int main(void)
     for (size_t i = 0; i < G5_GAMES; i++) test_g5_storage(&k_g5_games[i]);
     test_g5_storage_rejection();
     test_g5_battle();
+    test_wire();
 
     printf("NDS Gen 4 / Gen 5 readers: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

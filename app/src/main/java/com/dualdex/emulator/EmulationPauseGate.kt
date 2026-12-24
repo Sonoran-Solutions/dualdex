@@ -1,38 +1,67 @@
 package com.dualdex.emulator
 
 /**
- * Pause flag for the frame loop that a late resume cannot clear.
- *
- * Resuming needs the UI thread, so it runs some time after it was requested. By then another Close
- * Game may have paused, saved, and unloaded the game. Every [pause] starts a new epoch, and a
- * resume takes effect only in the epoch it was requested in and only while [isGameLoaded].
+ * One holder's pause of the frame loop, returned by [EmulationPauseGate.pause] and given back to
+ * [EmulationPauseGate.resume]. [game] is the load it paused, or null if no game was loaded.
+ * Compared by identity, so it can only ever release itself.
  */
-internal class EmulationPauseGate(private val isGameLoaded: () -> Boolean) {
-    private var epoch = 0L
+internal class PauseTicket(val game: Long?)
+
+/**
+ * Pause state of the frame loop, shared by everything that saves or replaces the loaded game.
+ *
+ * A pause ends only through its own ticket, and the loop may run again only once every ticket of
+ * the loaded game was given back. So a failed Close Game cannot clear the pause of a ROM switch
+ * that is waiting for it. A ticket is void once its game was unloaded: it neither resumes a later
+ * game nor holds it back.
+ *
+ * The loop is started and stopped under this gate's monitor, so a start can never slip in after a
+ * concurrent [pause] has stopped the loop. Lock order: [SaveStateManager.globalSaveLock], then this
+ * monitor, then the locks of the loop itself. Never take the save lock in a callback.
+ *
+ * [loadedGame] is [SaveStateManager.loadedGameGeneration].
+ */
+internal class EmulationPauseGate(private val loadedGame: () -> Long?) {
+    private val tickets = mutableSetOf<PauseTicket>()
 
     @Volatile var isPaused = false
         private set
 
-    /** Pauses and invalidates every resume requested so far. Call before stopping the frame loop. */
+    /** Pauses and runs [stopLoop]; when this returns the loop is stopped and cannot be started. */
     @Synchronized
-    fun pause() {
-        epoch++
+    fun pause(stopLoop: () -> Unit): PauseTicket {
+        val ticket = PauseTicket(loadedGame())
+        tickets.removeAll { it.game != ticket.game }
+        tickets += ticket
         isPaused = true
+        stopLoop()
+        return ticket
     }
 
     /**
-     * Requests a resume for the current epoch. [post] defers the work to the thread that owns the
-     * frame loop; [restart] runs there only if the request is still valid.
+     * Gives [ticket] back. [post] defers the work to the thread that owns the frame loop;
+     * [restart] runs there only if nothing else holds a pause by then. A null ticket, from a pause
+     * requested while no activity was bound, releases nothing.
      */
-    fun resume(post: (() -> Unit) -> Unit, restart: () -> Unit) {
-        val requested = synchronized(this) { epoch }
-        post { if (unpause(requested)) restart() }
+    fun resume(ticket: PauseTicket?, post: (() -> Unit) -> Unit, restart: () -> Unit) {
+        post { if (release(ticket)) restart() }
+    }
+
+    /** Runs [startLoop] unless paused, and returns whether it ran. */
+    @Synchronized
+    fun startUnlessPaused(startLoop: () -> Unit): Boolean {
+        if (isPaused) return false
+        startLoop()
+        return true
     }
 
     @Synchronized
-    private fun unpause(requested: Long): Boolean {
-        if (requested != epoch || !isGameLoaded()) return false
-        isPaused = false
-        return true
+    private fun release(ticket: PauseTicket?): Boolean {
+        if (ticket != null) {
+            tickets -= ticket
+            val game = loadedGame()
+            if (game != null && ticket.game == game && tickets.none { it.game == game }) isPaused = false
+        }
+        return !isPaused
     }
 }

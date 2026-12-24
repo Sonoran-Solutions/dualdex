@@ -6,6 +6,7 @@ import com.dualdex.companion.CompanionViewModel
 import com.dualdex.emulator.EmulationPauseGate
 import com.dualdex.emulator.LibretroCoreBridge
 import com.dualdex.emulator.LibretroCoreCoordinator
+import com.dualdex.emulator.PauseTicket
 import com.dualdex.emulator.RomIdentity
 import com.dualdex.emulator.RomSessionManager
 import com.dualdex.emulator.SaveStateManager
@@ -29,6 +30,7 @@ import java.nio.file.SecureDirectoryStream
 import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.FileAttribute
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentLinkedDeque
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -707,9 +709,14 @@ class GbaRomIconExtractorTest {
             )
         }
 
-        fun switch(title: String = "Synthetic", onResume: () -> Unit = {}): SwitchResult = runBlocking {
+        fun switch(
+            title: String = "Synthetic",
+            onPause: () -> Unit = {},
+            onResume: () -> Unit = {}
+        ): SwitchResult = runBlocking {
             manager.switchRomFile(
-                source, listOf(profile(mapOf(sha to rom.spec), sha)), title, onEmulationResume = onResume
+                source, listOf(profile(mapOf(sha to rom.spec), sha)), title,
+                onEmulationPause = onPause, onEmulationResume = onResume
             )
         }
 
@@ -754,7 +761,7 @@ class GbaRomIconExtractorTest {
         assertTrue(rig.switch() is SwitchResult.Success)
         val session = rig.vm.activeRomSession.value!!
         val touched = CopyOnWriteArrayList<String>()
-        rig.vm.pauseEmulation = { touched += "pause" }
+        rig.vm.pauseEmulation = { touched += "pause"; null }
         rig.vm.resumeEmulation = { touched += "resume" }
 
         assertTrue(rig.vm.closeGame(rig.saves, session))
@@ -773,18 +780,38 @@ class GbaRomIconExtractorTest {
     }
 
     /** The pause callbacks as MainActivity binds them, with a UI thread that runs only on [drain]. */
-    private inner class DeferredUi(rig: SwitchRig) {
-        val gate = EmulationPauseGate { rig.saves.activeIdentity != null }
-        val queue = ArrayDeque<() -> Unit>()
-        var loopRunning = true
-        val resume = { gate.resume(post = { queue.addLast(it) }) { loopRunning = true } }
+    private inner class DeferredUi(private val rig: SwitchRig) {
+        val gate = EmulationPauseGate { rig.saves.loadedGameGeneration }
+        val queue = ConcurrentLinkedDeque<() -> Unit>()
+        @Volatile var loopRunning = true
 
         init {
-            rig.vm.pauseEmulation = { gate.pause(); loopRunning = false }
-            rig.vm.resumeEmulation = resume
+            rig.vm.pauseEmulation = { gate.pause { loopRunning = false } }
+            rig.vm.resumeEmulation = { ticket ->
+                gate.resume(ticket, post = { queue.addLast(it) }) { gate.startUnlessPaused { loopRunning = true } }
+            }
+        }
+
+        /** A ROM switch bound to the callbacks as MainActivity does it. */
+        fun switch(onPaused: () -> Unit = {}): SwitchResult {
+            var pause: PauseTicket? = null
+            return rig.switch(
+                onPause = { pause = rig.vm.pauseEmulation(); onPaused() },
+                onResume = { rig.vm.resumeEmulation(pause) }
+            )
         }
 
         fun drain() { while (queue.isNotEmpty()) queue.removeFirst()() }
+
+        fun assertPaused(why: String) {
+            assertTrue(why, gate.isPaused)
+            assertFalse(why, loopRunning)
+        }
+
+        fun assertRunning(why: String) {
+            assertFalse(why, gate.isPaused)
+            assertTrue(why, loopRunning)
+        }
     }
 
     @Test
@@ -808,7 +835,7 @@ class GbaRomIconExtractorTest {
         assertFalse("the stale resume restarted the loop", ui.loopRunning)
 
         // The next game is not held back by the closed one.
-        assertTrue(rig.switch(onResume = ui.resume) is SwitchResult.Success)
+        assertTrue(ui.switch() is SwitchResult.Success)
         ui.drain()
         assertFalse(ui.gate.isPaused)
         assertTrue(ui.loopRunning)
@@ -828,7 +855,7 @@ class GbaRomIconExtractorTest {
         assertFalse("the game goes on after a failed close", ui.gate.isPaused)
         assertTrue(ui.loopRunning)
 
-        // The epoch alone refuses it: the game is still loaded, as while a later close is saving.
+        // The other ticket alone refuses it: the game is still loaded, as while a later close is saving.
         assertFalse(rig.vm.closeGame(rig.saves, session))
         rig.vm.pauseEmulation()
         assertNotNull(rig.saves.activeIdentity)
@@ -836,6 +863,175 @@ class GbaRomIconExtractorTest {
         assertTrue(ui.gate.isPaused)
         assertFalse(ui.loopRunning)
         rig.vm.close()
+    }
+
+    @Test
+    fun failedCloseCannotClearThePauseOfASwitchWaitingForIt() {
+        val rig = SwitchRig()
+        assertTrue(rig.switch() is SwitchResult.Success)
+        val session = rig.vm.activeRomSession.value!!
+        val ui = DeferredUi(rig)
+
+        // 1. Close A holds the save lock while it writes the save.
+        val closeSaving = CountDownLatch(1)
+        val failClose = CountDownLatch(1)
+        rig.bridge.flushSucceeds = false
+        rig.bridge.onFlush = { closeSaving.countDown(); failClose.await(5, TimeUnit.SECONDS) }
+        val closed = AtomicReference<Boolean>()
+        val closing = thread { closed.set(rig.vm.closeGame(rig.saves, session)) }
+        assertTrue(closeSaving.await(5, TimeUnit.SECONDS))
+
+        // 2. The switch pauses, then waits for that lock.
+        val switchPaused = CountDownLatch(1)
+        val switched = AtomicReference<SwitchResult>()
+        val switching = thread { switched.set(ui.switch(onPaused = { switchPaused.countDown() })) }
+        assertTrue(switchPaused.await(5, TimeUnit.SECONDS))
+
+        // 3. Close A fails and resumes. The switch is held in its own save: the old game is still loaded.
+        val switchSaving = CountDownLatch(1)
+        val finishSwitch = CountDownLatch(1)
+        rig.bridge.onFlush = {
+            rig.bridge.flushSucceeds = true
+            switchSaving.countDown()
+            finishSwitch.await(5, TimeUnit.SECONDS)
+        }
+        failClose.countDown()
+        closing.join(5_000)
+        assertEquals(false, closed.get())
+        assertTrue(switchSaving.await(5, TimeUnit.SECONDS))
+        assertEquals("still the old game", session.generation, rig.saves.loadedGameGeneration)
+        assertEquals("close A's resume is queued", 1, ui.queue.size)
+        ui.drain()
+        ui.assertPaused("close A cleared the switch's pause")
+
+        // 4. Only the switch's own resume ends it.
+        finishSwitch.countDown()
+        switching.join(5_000)
+        assertTrue(switched.get() is SwitchResult.Success)
+        ui.assertPaused("resumed before the UI thread ran it")
+        ui.drain()
+        ui.assertRunning("the new game is held back")
+        rig.assertSessionIsLive(session.generation + 1)
+        rig.vm.close()
+    }
+
+    @Test
+    fun lateResumeOfAFailedCloseCannotStartTheNextGameBeforeItIsPublished() {
+        val rig = SwitchRig()
+        assertTrue(rig.switch() is SwitchResult.Success)
+        val ui = DeferredUi(rig)
+        rig.bridge.flushSucceeds = false
+        assertFalse(rig.vm.closeGame(rig.saves, rig.vm.activeRomSession.value!!))
+        rig.bridge.flushSucceeds = true
+
+        // Verification runs after the core load and before publication.
+        rig.vm.openVerifiedRom = { file, dir, sha ->
+            assertEquals("close A's resume is still queued", 1, ui.queue.size)
+            ui.drain()
+            ui.assertPaused("the old game's resume started the new game")
+            VerifiedRomFile.open(file, dir, sha)
+        }
+        assertTrue(ui.switch() is SwitchResult.Success)
+        ui.drain()
+        ui.assertRunning("the new game is held back")
+        rig.vm.close()
+    }
+
+    @Test
+    fun switchResumesItsGameWhenACloseUnloadedThePausedOneFirst() {
+        val rig = SwitchRig()
+        assertTrue(rig.switch() is SwitchResult.Success)
+        val session = rig.vm.activeRomSession.value!!
+        val ui = DeferredUi(rig)
+
+        // The close gets the save lock between the switch's pause and its transaction.
+        var closed: Boolean? = null
+        val result = ui.switch(onPaused = {
+            if (closed == null) {
+                closed = rig.vm.closeGame(rig.saves, session)
+                ui.assertPaused("nothing is loaded")
+            }
+        })
+        assertEquals(true, closed)
+        assertTrue(result is SwitchResult.Success)
+        ui.drain()
+        ui.assertRunning("the unloaded game's pause holds the new one")
+        rig.vm.close()
+    }
+
+    @Test
+    fun saveThatThrowsReturnsThePause() {
+        val rig = SwitchRig()
+        assertTrue(rig.switch() is SwitchResult.Success)
+        val session = rig.vm.activeRomSession.value!!
+        val ui = DeferredUi(rig)
+        val lockTimeout = LibretroCoreCoordinator.LockTimeoutException("core busy")
+
+        rig.bridge.onUnload = { throw lockTimeout }
+        assertTrue(runCatching { rig.vm.closeGame(rig.saves, session) }.isFailure)
+        ui.drain()
+        ui.assertRunning("the close kept its pause")
+
+        rig.bridge.onUnload = {}
+        rig.bridge.onFlush = { throw lockTimeout }
+        assertTrue(ui.switch() is SwitchResult.Failure)
+        assertEquals("still the old game", session.generation, rig.saves.loadedGameGeneration)
+        ui.drain()
+        ui.assertRunning("the switch kept its pause")
+        rig.vm.close()
+    }
+
+    private fun awaitBlocked(thread: Thread) {
+        val deadline = System.nanoTime() + 5_000_000_000L
+        while (thread.state != Thread.State.BLOCKED && System.nanoTime() < deadline) Thread.sleep(1)
+        assertEquals("not serialized by the gate", Thread.State.BLOCKED, thread.state)
+    }
+
+    @Test
+    fun pauseDuringALoopStartWaitsAndThenStopsThatLoop() {
+        val gate = EmulationPauseGate { 1L }
+        val events = CopyOnWriteArrayList<String>()
+        val starting = CountDownLatch(1)
+        val finishStart = CountDownLatch(1)
+        val ui = thread {
+            gate.startUnlessPaused {
+                events += "starting"
+                starting.countDown()
+                finishStart.await(5, TimeUnit.SECONDS)
+                events += "started"
+            }
+        }
+        assertTrue(starting.await(5, TimeUnit.SECONDS))
+        val worker = thread { gate.pause { events += "stopped" }; events += "saving" }
+        awaitBlocked(worker)
+        assertEquals("the pause overtook the start", listOf("starting"), events.toList())
+        finishStart.countDown()
+        worker.join(5_000)
+        ui.join(5_000)
+
+        assertEquals(listOf("starting", "started", "stopped", "saving"), events.toList())
+        assertFalse(gate.startUnlessPaused { events += "transient start" })
+        assertEquals("saving", events.last())
+    }
+
+    @Test
+    fun loopStartDuringAPauseWaitsAndIsRefused() {
+        val gate = EmulationPauseGate { 1L }
+        val stopping = CountDownLatch(1)
+        val finishStop = CountDownLatch(1)
+        val worker = thread { gate.pause { stopping.countDown(); finishStop.await(5, TimeUnit.SECONDS) } }
+        assertTrue(stopping.await(5, TimeUnit.SECONDS))
+        val started = AtomicBoolean()
+        val admitted = AtomicReference<Boolean>()
+        val ui = thread { admitted.set(gate.startUnlessPaused { started.set(true) }) }
+        awaitBlocked(ui)
+        finishStop.countDown()
+        worker.join(5_000)
+        ui.join(5_000)
+
+        assertEquals(false, admitted.get())
+        assertFalse("a transient frame loop ran", started.get())
+        assertTrue(gate.isPaused)
     }
 
     @Test
@@ -902,7 +1098,7 @@ class GbaRomIconExtractorTest {
         rig.vm.openVerifiedRom = { file, dir, sha ->
             assertEquals("not published yet", session1, rig.vm.activeRomSession.value)
             assertEquals("already loaded", session1.generation + 1, rig.saves.romSessionGeneration)
-            rig.vm.pauseEmulation = { touched += "pause" }
+            rig.vm.pauseEmulation = { touched += "pause"; null }
             rig.vm.resumeEmulation = { touched += "resume" }
             val before = rig.coreEvents.toList()
             closed = rig.vm.closeGame(rig.saves, session1)

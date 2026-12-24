@@ -124,6 +124,10 @@ open class SaveStateManager(
      */
     @Volatile var romSessionGeneration: Long = 0L
         private set
+
+    /** [romSessionGeneration] of the game in the core, or null while none is loaded. */
+    internal val loadedGameGeneration: Long?
+        get() = if (activeIdentity != null) romSessionGeneration else null
     private var undoCapturedGeneration: Long? = null
     private var undoCapturedRomSha256: String? = null
     private val inMemoryPreservedResumeByRomKey = mutableMapOf<String, String>()
@@ -918,7 +922,7 @@ open class SaveStateManager(
     /**
      * Close Game, in this order: [pauseEmulation] (caller stops the frame loop and polling), write
      * the battery save and the resume state (unless a skipped boot-resume state is preserved), and
-     * only if both succeeded unload the ROM. If a save fails nothing is unloaded and
+     * only if both succeeded unload the ROM. If a save fails or throws nothing is unloaded and
      * [resumeEmulation] restarts the game. On success emulation stays paused; the caller clears
      * its session.
      *
@@ -940,16 +944,21 @@ open class SaveStateManager(
         }
         if (refuse("closeGame", identity)) return false
         pauseEmulation()
-        val closed = !hasFailedAutoResumePreservationLocked(identity) &&
-            flushBatterySave(identity) is SaveWriteResult.Success &&
-            (hasPreservedAutoResume(identity) || saveAutoResume(identity)) &&
-            coreCoordinator.executeExclusive {
-                coreCoordinator.unloadRom()
-                activeIdentity = null
-                romSessionGeneration++
-                true
-            }
-        if (!closed) resumeEmulation()
+        var closed = false
+        try {
+            closed = !hasFailedAutoResumePreservationLocked(identity) &&
+                flushBatterySave(identity) is SaveWriteResult.Success &&
+                (hasPreservedAutoResume(identity) || saveAutoResume(identity)) &&
+                coreCoordinator.executeExclusive {
+                    coreCoordinator.unloadRom()
+                    activeIdentity = null
+                    romSessionGeneration++
+                    true
+                }
+        } finally {
+            // Also when the core lock timed out: an unreturned pause would hold the game for good.
+            if (!closed) resumeEmulation()
+        }
         return closed
     }
 

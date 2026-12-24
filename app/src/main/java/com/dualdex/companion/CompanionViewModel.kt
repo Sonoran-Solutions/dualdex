@@ -3,6 +3,7 @@ package com.dualdex.companion
 import android.net.Uri
 import com.dualdex.emulator.LibretroCoreCoordinator
 import com.dualdex.emulator.LoadedRomStatus
+import com.dualdex.emulator.PauseTicket
 import com.dualdex.emulator.RomIdentity
 import com.dualdex.nuzlocke.EncounterOutcome
 import com.dualdex.nuzlocke.NuzlockeBattleKind
@@ -1705,10 +1706,11 @@ class CompanionViewModel(
         saveStates: com.dualdex.emulator.SaveStateManager,
         session: ActiveRomSession
     ): Boolean {
+        var pause: PauseTicket? = null
         val closed = saveStates.closeGame(
             session.identity,
-            pauseEmulation = { stopPolling(); pauseEmulation() },
-            resumeEmulation = { resumeEmulation(); startPolling(100L) },
+            pauseEmulation = { stopPolling(); pause = pauseEmulation() },
+            resumeEmulation = { resumeEmulation(pause); startPolling(100L) },
             expectedSession = session.generation
         )
         if (closed) clearRomSession(session.generation)
@@ -2329,9 +2331,12 @@ class CompanionViewModel(
         nuzlockeTracker?.resetTransientState()
     }
 
-    /** Set by the owning activity: synchronously stop / restart the emulator frame loop. */
-    @Volatile var pauseEmulation: () -> Unit = {}
-    @Volatile var resumeEmulation: () -> Unit = {}
+    /**
+     * Set by the owning activity: synchronously stop / restart the emulator frame loop. A resume
+     * takes the ticket of the pause it ends; it is null if no activity was bound at that pause.
+     */
+    @Volatile internal var pauseEmulation: () -> PauseTicket? = { null }
+    @Volatile internal var resumeEmulation: (PauseTicket?) -> Unit = {}
 
     fun stopPolling() {
         pollingJob?.cancel()
@@ -2353,7 +2358,7 @@ class CompanionViewModel(
             permanentlyClosed = true
             runtimeIconCache.clear()
         }
-        pauseEmulation = {}
+        pauseEmulation = { null }
         resumeEmulation = {}
     }
 

@@ -16,6 +16,7 @@ import java.io.ByteArrayOutputStream
 import java.io.EOFException
 import java.io.File
 import java.io.IOException
+import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.file.Files
@@ -529,6 +530,76 @@ class CloudBackupSnapshotCodecTest {
                 assertDamagedWithAndWithoutFault("$directory, $label") { CloudBackupSnapshotCodec.verify(archive) }
             }
         }
+    }
+
+    private fun buildBatteries(first: ByteArray, second: ByteArray): ByteArray {
+        val saves = listOf(first, second).mapIndexed { i, save -> tree.source("saves_v2/${tree.rom(i + 1)}/battery.sav", save) }
+        CloudBackupSnapshotCodec.build(saves, archive)
+        return archive.readBytes()
+    }
+
+    /** `ZipFile` still finds both saves in [bytes], or the test would show nothing. */
+    private fun assertZipFileFindsBatteries(label: String, bytes: ByteArray, first: ByteArray, second: ByteArray) {
+        archive.writeBytes(bytes)
+        ZipFile(archive).use { zip ->
+            listOf(first, second).forEachIndexed { i, save ->
+                val entry = zip.getEntry("saves_v2/${tree.rom(i + 1)}/battery.sav")
+                assertArrayEquals(label, save, zip.getInputStream(entry).readBytes())
+            }
+        }
+    }
+
+    /** Each header is sound, but in front of the other save. The directory still has every save right. */
+    @Test fun swappedLocalHeadersAreCalledDamage() {
+        val (first, second) = tree.bytes(4096, 7) to tree.bytes(4096, 3)
+        val good = buildBatteries(first, second)
+        for ((directory, zip) in mapOf("built" to good, "reversed" to tree.withReversedDirectory(good))) {
+            assertZipFileFindsBatteries(directory, zip, first, second)
+            CloudBackupSnapshotCodec.verify(archive)
+            val swapped = tree.withSwappedLocalHeaders(zip, 0, 4211)
+            assertFalse(zip.contentEquals(swapped))
+            assertZipFileFindsBatteries(directory, swapped, first, second)
+            assertDamagedWithAndWithoutFault(directory) { CloudBackupSnapshotCodec.verify(archive) }
+        }
+    }
+
+    /** The bytes behind a local header count, not those the directory points to. */
+    @Test fun damagedSaveWithASoundCopyInAnotherOneIsCalledDamage() {
+        var saves = emptyList<ByteArray>()
+        val archives = tree.withNestedCopyOfDamagedSave { first, second ->
+            saves = listOf(first, second)
+            buildBatteries(first, second)
+        }
+        for ((label, bytes) in archives) {
+            for ((directory, zip) in mapOf("built" to bytes, "reversed" to tree.withReversedDirectory(bytes))) {
+                assertZipFileFindsBatteries("$directory, $label", zip, saves[0], saves[1])
+                assertDamagedWithAndWithoutFault("$directory, $label") { CloudBackupSnapshotCodec.verify(archive) }
+            }
+        }
+    }
+
+    /** A file that is too short for a moment must neither pass nor be called damaged. */
+    @Test fun archiveCutOffWhileReadingIsNotCalledDamage() {
+        build()
+        val good = archive.readBytes()
+        // The first save is read last through this directory, so only our own reads behind that fail.
+        val zip = tree.withReversedDirectory(good)
+        archive.writeBytes(zip)
+        val lastAccess = sources().size + 2
+        var accesses = 0
+        CloudBackupSnapshotCodec.zipAccessHook = {
+            when (accesses++) {
+                lastAccess -> RandomAccessFile(archive, "rw").use { it.setLength(8000) }
+                lastAccess + 1 -> archive.writeBytes(zip)
+            }
+        }
+        try {
+            assertInconclusive("cut off") { CloudBackupSnapshotCodec.verify(archive) }
+        } finally {
+            CloudBackupSnapshotCodec.zipAccessHook = null
+        }
+        assertTrue(accesses > lastAccess + 1)
+        CloudBackupSnapshotCodec.verify(archive)
     }
 
     /** What is accepted through `ZipFile` must be exactly what the copy in memory shows to be sound. */

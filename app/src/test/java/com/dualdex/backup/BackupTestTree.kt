@@ -328,6 +328,39 @@ internal class BackupTestTree(root: File) {
         ).onEach { (label, bytes) -> check(bytes.size == zip.size) { label } }
     }
 
+    /** [zip] with the complete local headers at [first] and [second], which must be equally long, swapped. */
+    fun withSwappedLocalHeaders(zip: ByteArray, first: Int, second: Int): ByteArray {
+        val fields = ByteBuffer.wrap(zip).order(ByteOrder.LITTLE_ENDIAN)
+        val size = 30 + fields.getShort(first + 26)
+        check(listOf(first, second).all { fields.getInt(it) == 0x04034b50 && 30 + fields.getShort(it + 26) == size })
+        return zip.copyOf().also {
+            zip.copyInto(it, first, second, second + size)
+            zip.copyInto(it, second, first, first + size)
+        }
+    }
+
+    /**
+     * What [build] makes of two saves, the first of which contains a copy of the second with its local
+     * header. The directory points to that copy, so `ZipFile` finds both saves, but the second itself
+     * is damaged: once with its checksum intact, once without.
+     */
+    fun withNestedCopyOfDamagedSave(build: (ByteArray, ByteArray) -> ByteArray): Map<String, ByteArray> {
+        val save = bytes(4096, 7)
+        fun secondHeader(zip: ByteArray) = 30 + ByteBuffer.wrap(zip).order(ByteOrder.LITTLE_ENDIAN).getShort(26) + 9000
+        val plain = build(bytes(9000, 3), save)
+        val second = plain.copyOfRange(secondHeader(plain), secondHeader(plain) * 2 - 9000 + save.size)
+        val zip = build(bytes(9000, 3).also { second.copyInto(it, 1000) }, save)
+        val at = secondHeader(zip)
+        check(zip.copyOfRange(at, at + second.size).contentEquals(second))
+        val record = directoryRecords(zip).single { ByteBuffer.wrap(zip).order(ByteOrder.LITTLE_ENDIAN).getInt(it + 42) == at }
+        ByteBuffer.wrap(zip).order(ByteOrder.LITTLE_ENDIAN).putInt(record + 42, at - 9000 + 1000)
+        // CRC-32 is linear, so adding its own polynomial to the data does not change it.
+        val polynomial = byteArrayOf(0x41, 0x06, 0x71, 0xDB.toByte(), 0x01)
+        return mapOf("checksum differs" to byteArrayOf(1), "checksum matches" to polynomial).mapValues { (_, change) ->
+            zip.copyOf().also { change.forEachIndexed { i, b -> it[at + second.size - 100 + i] = (it[at + second.size - 100 + i].toInt() xor b.toInt()).toByte() } }
+        }
+    }
+
     fun source(path: String, bytes: ByteArray, modified: Long = 1_700_000_000_000) =
         CloudBackupSnapshotCodec.Source(path, bytes.size.toLong(), modified) { bytes }
 

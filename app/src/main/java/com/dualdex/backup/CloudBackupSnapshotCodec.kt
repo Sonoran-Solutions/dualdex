@@ -161,7 +161,7 @@ object CloudBackupSnapshotCodec {
 
     private fun digestOf(input: InputStream): ByteArray {
         val digest = MessageDigest.getInstance("SHA-256")
-        val buffer = ByteArray(64 * 1024)
+        val buffer = ByteArray(COPY_BUFFER_BYTES)
         while (true) {
             val read = input.read(buffer)
             if (read < 0) return digest.digest()
@@ -344,15 +344,23 @@ object CloudBackupSnapshotCodec {
             throw InvalidSnapshotException("Snapshot container is not canonical")
         }
         verifyCanonicalEndRecord(readAt(archiveBytes - ZIP_END_BYTES, ZIP_END_BYTES), zipEntries.size, localBytes, directoryBytes)
-        verifyLocalHeaders(localBytes, zipEntries, readAt)
+        val sha256s = listed.associate { it.relativePath to it.sha256 } +
+            mapOf(MANIFEST_ENTRY to digest, MANIFEST_DIGEST_ENTRY to sha256(digestBytes))
+        verifyLocalEntries(localBytes, zipEntries, sha256s, readAt)
         return Manifest(digest, listed)
     }
 
     /**
      * Requires that the first [directoryOffset] bytes are exactly the [entries], each behind a header
-     * that agrees with it. `ZipFile` takes nearly everything from the ZIP directory instead.
+     * that agrees with it and with the digest in [sha256s] of the same name. `ZipFile` takes nearly
+     * everything from the ZIP directory instead, including where the data of an entry is.
      */
-    private fun verifyLocalHeaders(directoryOffset: Long, entries: Map<String, ZipEntry>, readAt: (Long, Int) -> ByteArray) {
+    private fun verifyLocalEntries(
+        directoryOffset: Long,
+        entries: Map<String, ZipEntry>,
+        sha256s: Map<String, String>,
+        readAt: (Long, Int) -> ByteArray
+    ) {
         fun requireCanonical(condition: Boolean) {
             if (!condition) throw InvalidSnapshotException("Snapshot entry header is not canonical")
         }
@@ -368,13 +376,26 @@ object CloudBackupSnapshotCodec {
             val nameBytes = header.getShort(26).toInt() and 0xFFFF
             requireCanonical(header.getShort(28).toInt() == 0) // Length of the extra field.
             requireCanonical(nameOffset + nameBytes <= directoryOffset)
+            val name = decodeStrictUtf8(readAt(nameOffset, nameBytes))
             // Removed, so that a second header of the same name is refused.
-            val entry = decodeStrictUtf8(readAt(nameOffset, nameBytes))?.let(missing::remove)
+            val entry = missing.remove(name)
             requireCanonical(
                 entry != null && header.getInt(14) == entry.crc.toInt() &&
                     header.getInt(18).toLong() == entry.size && header.getInt(22).toLong() == entry.size
             )
-            offset = nameOffset + nameBytes + header.getInt(22)
+            val dataOffset = nameOffset + nameBytes
+            offset = dataOffset + header.getInt(22)
+            requireCanonical(offset <= directoryOffset)
+            val crc = CRC32()
+            val digest = MessageDigest.getInstance("SHA-256")
+            for (at in dataOffset until offset step COPY_BUFFER_BYTES.toLong()) {
+                val chunk = readAt(at, minOf(offset - at, COPY_BUFFER_BYTES.toLong()).toInt())
+                crc.update(chunk)
+                digest.update(chunk)
+            }
+            if (crc.value.toInt() != header.getInt(14) || hex(digest.digest()) != sha256s[name]) {
+                throw InvalidSnapshotException("Snapshot entry does not match its header")
+            }
         }
         requireCanonical(offset == directoryOffset && missing.isEmpty())
     }
@@ -512,7 +533,7 @@ object CloudBackupSnapshotCodec {
             val bytes = ByteArray(Math.toIntExact(size))
             var filled = 0
             while (filled < bytes.size) {
-                val read = input.read(bytes, filled, minOf(bytes.size - filled, 64 * 1024))
+                val read = input.read(bytes, filled, minOf(bytes.size - filled, COPY_BUFFER_BYTES))
                 if (read < 0) throw IOException("Snapshot changed while reading")
                 filled += read
             }
@@ -542,8 +563,9 @@ object CloudBackupSnapshotCodec {
             SaveStateManager.BoundedReadResult.TooLarge -> throw InvalidSnapshotException("Backup data exceeds its size limit")
         }
 
-    internal fun sha256(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256")
-        .digest(bytes).joinToString("") { "%02x".format(it) }
+    internal fun sha256(bytes: ByteArray): String = hex(MessageDigest.getInstance("SHA-256").digest(bytes))
+
+    private fun hex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(it) }
 
     /**
      * Rejects a [target] outside [root], and any symlink at [root] itself or below it. The parents
@@ -575,6 +597,7 @@ object CloudBackupSnapshotCodec {
         false
     }
 
+    private const val COPY_BUFFER_BYTES = 64 * 1024
     private const val SHA256_HEX_CHARS = 64
     private const val ZIP_LOCAL_HEADER_BYTES = 30
     private const val ZIP_DIRECTORY_HEADER_BYTES = 46

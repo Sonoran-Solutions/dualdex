@@ -2033,7 +2033,8 @@ function calculateHnsDamage(gen, attacker, defender, move, field, input) {
 
   if (move.category === 'Status' || move.bp === 0 || typeEffectiveness === 0) {
     const zeroRolls = Array(fixedDamageRolls ? fixedDamageRolls.length : 16).fill(0);
-    const descStr = attacker.name + ' ' + move.name + ' vs. ' + defender.name + ': 0-0 (0 - 0%)';
+    const descStr = attacker.name + ' ' + move.name + ' vs. ' + defender.name + ': 0-0' +
+      (maxHP === null ? '' : ' (0 - 0%)');
     return {
       success: true,
       damage: zeroRolls,

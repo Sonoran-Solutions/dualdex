@@ -873,6 +873,30 @@ class HnsCalcCensusTest {
         )) assertNull(line, parse(line))
     }
 
+    /** org.json reads most of these; a real engine answer comes from JSON.stringify and never looks like them. */
+    @Test
+    fun `an engine answer is strict JSON`() {
+        val parse = com.dualdex.calculator.ShippedBundleStream::parseAnswer
+        for (line in listOf(
+            """{"success":TRUE}""", """{"success":True}""", """{success:true}""", """{'success':true}""",
+            """{"success":true,}""", """{"success":true,"error":garbage}""",
+            // The same leniencies below the root, and the remaining number, string and separator rules.
+            """{"success":true,"a":{"b":[1,2,]}}""", """{"success":true,"a":[1,,2]}""", """{"success":true,"a":[{b:1}]}""",
+            """{"success":true;"a":1}""", """{"success"=true}""", """{"success":true,"a":}""", """{,"success":true}""",
+            """{"success":true,"a":01}""", """{"success":true,"a":+1}""", """{"success":true,"a":.5}""",
+            """{"success":true,"a":1.}""", """{"success":true,"a":1e}""", """{"success":true,"a":-}""",
+            """{"success":true,"a":NaN}""", """{"success":true,"a":Infinity}""", """{"success":true,"a":0x10}""",
+            """{"success":true,"a":"\x"}""", """{"success":true,"a":"\u12g4"}""", "{\"success\":true,\"a\":\"\t\"}",
+            """{"success":true,"a":"open}""", """{"success":true/* comment */}""", """{"success":true} // comment""",
+            """{"success":true,"success":false}""", "{\u00a0\"success\":true}"
+        )) assertNull(line, parse(line))
+        val answer = checkNotNull(parse(
+            """{ "success" : true, "a":[0,-1.5,2E+3,1e-2,[],{}], "b":{"c":null,"d":false}, "e":"\"\\\/\b\f\n\r\t\u00e9 é" }"""))
+        assertEquals(6, answer.getJSONArray("a").length())
+        assertTrue(answer.getJSONObject("b").isNull("c"))
+        assertEquals("\"\\/\b\u000c\n\r\té é", answer.getString("e"))
+    }
+
     @Test
     fun `the pinned ability domain helper is the catalogue's own domain`() {
         val domain = HnsAbilityRegistry.pinnedAbilityDomain()

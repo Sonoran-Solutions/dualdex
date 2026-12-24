@@ -215,19 +215,25 @@ class HnsPostBetaWave5Test {
     /** The rebuilt maximum here is 154, below the 200 HP the target really has. */
     @Test
     fun `fixed damage without an observed maximum HP shows no percentage`() {
-        for ((move, damage) in listOf("Psywave" to "25-75", "Seismic Toss" to "50-50")) {
-            val known = shown(build(move))
+        for ((move, type, damage, percent) in listOf(
+            listOf("Psywave", "Water", "25-75", "12.5 - 37.5%"), listOf("Seismic Toss", "Water", "50-50", "25.0 - 25.0%"),
+            listOf("Psywave", "Dark", "0-0", "0 - 0%"), listOf("Seismic Toss", "Ghost", "0-0", "0 - 0%")
+        )) {
+            val label = "$move into $type"
+            val read = build(move, d = observation(false, types = listOf(type)))
+            val known = shown(read)
             assertEquals("Defender Max HP: 200 HP", CalcResultPresentation.defenderMaxHpLine(known))
-            assertTrue(known.desc, known.desc.endsWith("%)"))
+            assertTrue(known.desc, known.desc.endsWith(": $damage ($percent)"))
+            assertEquals(label, if (damage == "0-0") 0.0 else 1.0, known.effectiveness)
             // The boundary drops both HP values when the maximum is unread; the engine must also cope with one.
-            val unread = build(move, d = observation(false) { it.copy(maxHp = 0) })
-            assertFalse(json(unread).getJSONObject("defender").has("hpAtHit"))
-            val currentOnly = json(build(move)).apply { getJSONObject("defender").remove("maxHpAtHit") }
+            val unread = build(move, d = observation(false, types = listOf(type)) { it.copy(maxHp = 0) })
+            for (key in listOf("hpAtHit", "maxHpAtHit")) assertFalse(json(unread).getJSONObject("defender").has(key))
+            val currentOnly = json(read).apply { getJSONObject("defender").remove("maxHpAtHit") }
             assertEquals(200, currentOnly.getJSONObject("defender").getInt("hpAtHit"))
             val request = ready(unread).request
             for (response in listOf(shown(unread), parseCalcResponseJson(request, engine(listOf(currentOnly)).single().toString()))) {
                 assertTrue(response.error, response.success)
-                assertEquals(move, known.range, response.range)
+                assertEquals(label, known.range, response.range)
                 assertTrue(response.desc, response.desc.endsWith(": $damage"))
                 assertEquals("Defender Max HP: not read", CalcResultPresentation.defenderMaxHpLine(response))
             }

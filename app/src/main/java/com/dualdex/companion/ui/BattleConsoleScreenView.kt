@@ -20,7 +20,6 @@ import com.dualdex.companion.CompanionViewModel
 import com.dualdex.calculator.CalcCapabilityPolicy
 import com.dualdex.calculator.CalcSupport
 import com.dualdex.pokemon.MoveCategory
-import com.dualdex.pokemon.MoveDatabase
 import com.dualdex.pokemon.ParsedPokemon
 import com.dualdex.pokemon.PokemonType
 import com.dualdex.romhack.RomHackProfile
@@ -1238,6 +1237,7 @@ class BattleConsoleScreenView(
             scope.launch { viewModel.challengeSettings.collectLatest { refreshUI() } }
             scope.launch { viewModel.playerBattlerState.collectLatest { refreshUI() } }
             scope.launch { viewModel.enemyBattlerState.collectLatest { refreshUI() } }
+            scope.launch { viewModel.livePlayerBattler.collectLatest { refreshUI() } }
             scope.launch { viewModel.battleUiSnapshot.collectLatest { refreshUI() } }
             scope.launch { viewModel.isInteractiveBattleControlsEnabled.collectLatest { refreshUI() } }
             scope.launch { viewModel.coreCoordinator.raHardcoreChanges.collectLatest { refreshUI() } }
@@ -1338,7 +1338,8 @@ class BattleConsoleScreenView(
             playerBattlerState = playerBattlerState,
             enemyBattlerState = enemyBattlerState,
             activeBattle = inBattle,
-            coverageSession = com.dualdex.coverage.HnsCoverage.sessionToken()
+            coverageSession = com.dualdex.coverage.HnsCoverage.sessionToken(),
+            livePlayerMoves = PartyMovePp.observedMoves(viewModel.livePlayerBattler.value, activePlayerIdx)
         )
 
         // Cache-aware move presentation calculation
@@ -2062,21 +2063,17 @@ class BattleConsoleScreenView(
         val dataPack = viewModel.activeGameDataPack
         calculationJob = scope.launch {
             val presentations = withContext(Dispatchers.Default) {
-                MoveTileModels.bySourceSlot(attacker.moves.asList()) { i, moveId ->
-                    BattlePresentationBuilder.build(
-                        moveInfo = MoveDatabase.get(moveId, dataPack),
-                        currentPp = attacker.pp.getOrNull(i)?.takeIf { it >= 0 },
-                        attacker = attacker,
-                        defender = defender,
-                        profile = profile,
-                        runtimeTrust = runtimeTrust,
-                        calculator = damageCalculator,
-                        attackerStages = playerStages,
-                        defenderStages = enemyStages,
-                        hnsCalculationContext = hnsCalculationContext,
-                        dataPack = dataPack
-                    )
-                }
+                BattlePresentationBuilder.buildMoveSlots(
+                    attacker = attacker,
+                    defender = defender,
+                    profile = profile,
+                    runtimeTrust = runtimeTrust,
+                    calculator = damageCalculator,
+                    attackerStages = playerStages,
+                    defenderStages = enemyStages,
+                    context = hnsCalculationContext,
+                    dataPack = dataPack
+                )
             }
             if (latestMovePresentationKey != key) return@launch
             lastMovePresentationKey = key

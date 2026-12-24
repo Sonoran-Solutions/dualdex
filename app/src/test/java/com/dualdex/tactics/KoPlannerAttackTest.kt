@@ -3,6 +3,7 @@ package com.dualdex.tactics
 import com.dualdex.battle.BattleDamageCalculator
 import com.dualdex.battle.BattlePresentationBuilder
 import com.dualdex.battle.MoveTileModels
+import com.dualdex.battle.PartyMovePp
 import com.dualdex.battle.StatStages
 import com.dualdex.calculator.CalcMoveInput
 import com.dualdex.calculator.CalcPokemonInput
@@ -200,11 +201,11 @@ class KoPlannerAttackTest {
 
         fun observed(slot: Int, transformed: Boolean, status: HnsBattlerRuntimeStatus = HnsBattlerRuntimeStatus.OBSERVED) =
             BattlerRuntimeObservation(HnsBattlerRuntimeState(status = status, partySlot = slot, volatileTransformed = transformed))
-        assertTrue(CalcTabScreenView.isObservedTransformed(observed(0, true), 0))
-        assertFalse(CalcTabScreenView.isObservedTransformed(observed(1, true), 0))
-        assertFalse(CalcTabScreenView.isObservedTransformed(observed(0, false), 0))
-        assertFalse(CalcTabScreenView.isObservedTransformed(observed(0, true, HnsBattlerRuntimeStatus.UNAVAILABLE), 0))
-        assertFalse(CalcTabScreenView.isObservedTransformed(null, 0))
+        assertTrue(PartyMovePp.isObservedTransformed(observed(0, true), 0))
+        assertFalse(PartyMovePp.isObservedTransformed(observed(1, true), 0))
+        assertFalse(PartyMovePp.isObservedTransformed(observed(0, false), 0))
+        assertFalse(PartyMovePp.isObservedTransformed(observed(0, true, HnsBattlerRuntimeStatus.UNAVAILABLE), 0))
+        assertFalse(PartyMovePp.isObservedTransformed(null, 0))
     }
 
     @Test

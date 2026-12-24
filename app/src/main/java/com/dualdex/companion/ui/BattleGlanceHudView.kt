@@ -19,9 +19,9 @@ import com.dualdex.battle.CachingBattleDamageCalculator
 import com.dualdex.battle.EffectivenessTone
 import com.dualdex.battle.MovePresentation
 import com.dualdex.battle.MoveTileModels
+import com.dualdex.battle.PartyMovePp
 import com.dualdex.companion.CompanionViewModel
 import com.dualdex.nuzlocke.areaKeyOf
-import com.dualdex.pokemon.MoveDatabase
 import com.dualdex.pokemon.ParsedPokemon
 import com.dualdex.pokemon.PokemonType
 import kotlinx.coroutines.CoroutineScope
@@ -172,6 +172,7 @@ class BattleGlanceHudView(
             viewModel.challengeSettings,
             viewModel.playerBattlerState,
             viewModel.enemyBattlerState,
+            viewModel.livePlayerBattler,
             viewModel.playerLocation,
             viewModel.resolvedLocation,
             viewModel.nuzlockeState,
@@ -253,7 +254,8 @@ class BattleGlanceHudView(
                     playerBattlerState = viewModel.selectedHnsPlayerObservation(activePlayerIdx)
                         ?: viewModel.playerBattlerState.value,
                     enemyBattlerState = chosenDoublesEnemy ?: viewModel.enemyBattlerState.value,
-                    activeBattle = inBattle
+                    activeBattle = inBattle,
+                    livePlayerMoves = PartyMovePp.observedMoves(viewModel.livePlayerBattler.value, activePlayerIdx)
                     // coverageSession stays null: the Battle tab owns H&S coverage observations,
                     // and a second view must not count the same matchup twice.
                 )
@@ -323,21 +325,17 @@ class BattleGlanceHudView(
         val dataPack = viewModel.activeGameDataPack
         calculationJob = scope.launch {
             val presentations = withContext(Dispatchers.Default) {
-                MoveTileModels.bySourceSlot(attacker.moves.asList()) { slot, moveId ->
-                    BattlePresentationBuilder.build(
-                        moveInfo = MoveDatabase.get(moveId, dataPack),
-                        currentPp = attacker.pp.getOrNull(slot)?.takeIf { it >= 0 },
-                        attacker = attacker,
-                        defender = defender,
-                        profile = profile,
-                        runtimeTrust = runtimeTrust,
-                        calculator = damageCalculator,
-                        attackerStages = playerStages,
-                        defenderStages = enemyStages,
-                        hnsCalculationContext = context,
-                        dataPack = dataPack
-                    )
-                }
+                BattlePresentationBuilder.buildMoveSlots(
+                    attacker = attacker,
+                    defender = defender,
+                    profile = profile,
+                    runtimeTrust = runtimeTrust,
+                    calculator = damageCalculator,
+                    attackerStages = playerStages,
+                    defenderStages = enemyStages,
+                    context = context,
+                    dataPack = dataPack
+                )
             }
             if (pendingMovesKey != key) return@launch
             cachedMovesKey = key

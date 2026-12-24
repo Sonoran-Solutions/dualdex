@@ -8,6 +8,7 @@ import android.graphics.drawable.Drawable
 import android.view.View
 import android.view.Gravity
 import android.widget.*
+import com.dualdex.battle.PartyMovePp
 import com.dualdex.calculator.*
 import com.dualdex.companion.CompanionViewModel
 import com.dualdex.pokemon.*
@@ -876,7 +877,7 @@ class CalcTabScreenView(
             attackerMoves = partyAttacker?.moves,
             attackerPp = partyAttacker?.pp,
             livePlayerBattler = livePlayerBattlerSnapshot,
-            isTransformed = isObservedTransformed(playerBattlerSnapshot, selectedIdx)
+            isTransformed = PartyMovePp.isObservedTransformed(playerBattlerSnapshot, selectedIdx)
         ).firstOrNull { dataPack.resolveMove(it.id).name == moveName }?.pp
         val res = KoClaims.correct(CalcAuthorizedExecution.calculate(authorised.verdict) { request ->
             DamageCalculator.calculate(request)
@@ -986,26 +987,13 @@ class CalcTabScreenView(
     internal data class DisplayedMove(val id: Int, val pp: Int?)
 
     companion object {
-        private const val MIMIC_MOVE_ID = 102
-
-        /** The H&S runtime's own Transform flag, when it describes the selected party member. */
-        internal fun isObservedTransformed(
-            observation: com.dualdex.pokemon.hns.BattlerRuntimeObservation?,
-            selectedPartySlot: Int
-        ): Boolean = observation?.state?.let {
-            it.status == com.dualdex.pokemon.hns.HnsBattlerRuntimeStatus.OBSERVED &&
-                it.partySlot == selectedPartySlot && it.volatileTransformed
-        } == true
-
         /**
          * Selects the attacker moves to render in the Calc tab. When in a live non-H&S battle
          * and the selected party slot matches the observed active player battler, prefers live
          * `gBattleMons.moves[4]` so Transform/Mimic moves stay aligned with `CalcRequestBoundary`.
          *
-         * PP comes from the same party move slot, as on the Battle screen. It stays unknown for a
-         * PC Box hypothetical and for moves the party does not hold, whose own PP the live snapshot
-         * does not carry. Mimic replaces only its own slot. Transform replaces the whole moveset, so
-         * then no slot keeps its party PP, not even one whose copied move happens to match.
+         * PP follows [PartyMovePp.remaining], as on the Battle screen. It stays unknown for a PC Box
+         * hypothetical.
          */
         internal fun resolveDisplayedMoves(
             inBattle: Boolean,
@@ -1017,27 +1005,13 @@ class CalcTabScreenView(
             livePlayerBattler: com.dualdex.pokemon.LiveBattlerSnapshot?,
             isTransformed: Boolean = false
         ): List<DisplayedMove> {
-            fun slots(moves: List<Int>): List<DisplayedMove> {
-                val replaced = (inBattle && isTransformed) || (0 until 4).any { slot ->
-                    val own = attackerMoves?.getOrNull(slot) ?: 0
-                    own != MIMIC_MOVE_ID && own != (moves.getOrNull(slot) ?: 0)
-                }
-                return moves.mapIndexedNotNull { slot, id ->
-                    if (id <= 0) return@mapIndexedNotNull null
-                    val known = !isPcBoxHypothetical && !replaced && attackerMoves?.getOrNull(slot) == id
-                    DisplayedMove(id, if (known) attackerPp?.getOrNull(slot)?.takeIf { it >= 0 } else null)
-                }
+            val liveMoves = PartyMovePp.observedMoves(livePlayerBattler, selectedPartySlot)
+                ?.takeIf { inBattle && !isExactHns && !isPcBoxHypothetical }
+            val moves = liveMoves ?: attackerMoves?.asList().orEmpty()
+            val pp = PartyMovePp.remaining(attackerMoves, attackerPp, moves, inBattle && isTransformed)
+            return moves.mapIndexedNotNull { slot, id ->
+                if (id > 0) DisplayedMove(id, pp[slot].takeIf { !isPcBoxHypothetical }) else null
             }
-            if (inBattle && !isExactHns && !isPcBoxHypothetical &&
-                livePlayerBattler != null &&
-                livePlayerBattler.status == com.dualdex.pokemon.LiveBattlerStatus.OBSERVED &&
-                livePlayerBattler.battlersCount == 2 &&
-                livePlayerBattler.partySlot == selectedPartySlot
-            ) {
-                val liveMoves = slots(livePlayerBattler.moves)
-                if (liveMoves.isNotEmpty()) return liveMoves
-            }
-            return slots(attackerMoves?.asList().orEmpty())
         }
 
         /**

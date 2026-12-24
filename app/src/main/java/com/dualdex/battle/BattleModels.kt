@@ -953,6 +953,36 @@ object ParticipantSummaryBuilder {
 
 object BattlePresentationBuilder {
 
+    /** Every move slot of the active [attacker], as the Battle tab and the glance HUD both show it. */
+    fun buildMoveSlots(
+        attacker: ParsedPokemon,
+        defender: ParsedPokemon?,
+        profile: RomHackProfile,
+        runtimeTrust: RuntimeRomTrust?,
+        calculator: BattleDamageCalculator,
+        attackerStages: StatStages?,
+        defenderStages: StatStages?,
+        context: BattleHnsCalculationContext,
+        dataPack: GameDataPack
+    ): List<MovePresentation?> {
+        val remainingPp = PartyMovePp.ofActiveBattler(attacker, context)
+        return MoveTileModels.bySourceSlot(attacker.moves.asList()) { slot, moveId ->
+            build(
+                moveInfo = MoveDatabase.get(moveId, dataPack),
+                currentPp = remainingPp.getOrNull(slot),
+                attacker = attacker,
+                defender = defender,
+                profile = profile,
+                runtimeTrust = runtimeTrust,
+                calculator = calculator,
+                attackerStages = attackerStages,
+                defenderStages = defenderStages,
+                hnsCalculationContext = context,
+                dataPack = dataPack
+            )
+        }
+    }
+
     fun build(
         moveInfo: MoveInfo,
         currentPp: Int?,

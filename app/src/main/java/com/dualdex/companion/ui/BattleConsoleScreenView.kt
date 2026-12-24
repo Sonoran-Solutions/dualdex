@@ -211,14 +211,13 @@ class BattleConsoleScreenView(
     private val scopeController = AttachedScopeController()
     private val viewScope: CoroutineScope?
         get() = scopeController.currentScope
-    private var calculationJob: Job? = null
     private val damageCalculator: BattleDamageCalculator = CachingBattleDamageCalculator()
     private val switchAdvisorPresenter = SwitchAdvisorPresenter(calculator = damageCalculator)
     private var lastRenderedSwitchRecommendations: List<SwitchRecommendation>? = null
-    private var lastMovePresentationKey: BattleMovePresentationCacheKey? = null
-    private var latestMovePresentationKey: BattleMovePresentationCacheKey? = null
+    private val movePresenter = BattleMovePresenter()
     /** Indexed by source move slot (null = empty slot); empty while a calculation is pending. */
-    private var lastCachedMoves: List<MovePresentation?> = emptyList()
+    private val lastCachedMoves: List<MovePresentation?>
+        get() = movePresenter.presentations
 
     init {
         orientation = VERTICAL
@@ -1287,8 +1286,7 @@ class BattleConsoleScreenView(
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
         scopeController.onDetach {
-            calculationJob?.cancel()
-            calculationJob = null
+            movePresenter.cancel()
             switchAdvisorPresenter.cancel()
             actionFeedbackResetJob?.cancel()
             actionFeedbackResetJob = null
@@ -2080,10 +2078,7 @@ class BattleConsoleScreenView(
         gen12Battle: Gen12LiveBattle?
     ) {
         if (attacker == null || attacker.isEmpty) {
-            calculationJob?.cancel()
-            lastCachedMoves = emptyList()
-            lastMovePresentationKey = null
-            latestMovePresentationKey = null
+            movePresenter.clear()
             return
         }
 
@@ -2097,43 +2092,25 @@ class BattleConsoleScreenView(
             context = hnsCalculationContext,
             gen12Battle = gen12Battle
         )
-        if (key == lastMovePresentationKey) {
-            return
-        }
-        if (key == latestMovePresentationKey && calculationJob?.isActive == true) {
-            return
-        }
-
-        // Do not leave a previous frame's range or category visible while the new live state is
-        // being prepared. refreshUI binds this empty list before the background job completes.
-        lastCachedMoves = emptyList()
-        calculationJob?.cancel()
-        val scope = viewScope ?: return
-        latestMovePresentationKey = key
         val dataPack = viewModel.activeGameDataPack
-        calculationJob = scope.launch {
-            val presentations = withContext(Dispatchers.Default) {
-                MoveTileModels.bySourceSlot(attacker.moves.asList()) { i, moveId ->
-                    BattlePresentationBuilder.build(
-                        moveInfo = MoveDatabase.get(moveId, dataPack),
-                        currentPp = attacker.pp.getOrNull(i)?.takeIf { it >= 0 },
-                        attacker = attacker,
-                        defender = defender,
-                        profile = profile,
-                        runtimeTrust = runtimeTrust,
-                        calculator = damageCalculator,
-                        attackerStages = playerStages,
-                        defenderStages = enemyStages,
-                        hnsCalculationContext = hnsCalculationContext,
-                        dataPack = dataPack,
-                        gen12Battle = gen12Battle
-                    )
-                }
+        movePresenter.requestUpdate(viewScope, key, compute = {
+            MoveTileModels.bySourceSlot(attacker.moves.asList()) { i, moveId ->
+                BattlePresentationBuilder.build(
+                    moveInfo = MoveDatabase.get(moveId, dataPack),
+                    currentPp = attacker.pp.getOrNull(i)?.takeIf { it >= 0 },
+                    attacker = attacker,
+                    defender = defender,
+                    profile = profile,
+                    runtimeTrust = runtimeTrust,
+                    calculator = damageCalculator,
+                    attackerStages = playerStages,
+                    defenderStages = enemyStages,
+                    hnsCalculationContext = hnsCalculationContext,
+                    dataPack = dataPack,
+                    gen12Battle = gen12Battle
+                )
             }
-            if (latestMovePresentationKey != key) return@launch
-            lastMovePresentationKey = key
-            lastCachedMoves = presentations
-
+        }) {
             if (activeMode == BattleMode.BATTLE) {
                 bindMoves(defender, viewModel.battleUiSnapshot.value)
             } else if (activeMode == BattleMode.DETAILS) {

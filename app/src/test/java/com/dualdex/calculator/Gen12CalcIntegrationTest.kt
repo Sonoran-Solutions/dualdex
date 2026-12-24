@@ -215,6 +215,30 @@ class Gen12CalcIntegrationTest {
     }
 
     @Test
+    fun theOhkoChanceIsWordedLikeTheEnginesDescription() {
+        // Level 50 Tauros Body Slam against a Snorlax with 78 HP: 10 of the 39 rolls knock it out. The
+        // description is the shipped engine's own, as asserted in test_gen12_calc.js.
+        val request = ready(manual(
+            CalcRuleset.GEN1_RBY, Gen12ManualSide("Tauros"),
+            Gen12ManualSide("Snorlax", directStats = mapOf(Gen12Stat.HP to "78")), "Body Slam"
+        )).request
+        val rolls = (217..255).map { 81 * it / 255 }
+        assertEquals(10, rolls.count { it >= 78 })
+        val desc = "Tauros Body Slam vs. Snorlax: 68-81 (87.1 - 103.8%) -- 25.6% chance to OHKO"
+        val engine = JSONObject(answer("gen1_rby", 1, rolls, hp = 78)).put("desc", desc).toString()
+        val response = parseCalcResponseJson(request, engine)
+        assertTrue(response.success)
+        assertEquals("25.6% chance to OHKO", response.koChanceText)
+        assertTrue(response.desc.endsWith(response.koChanceText))
+
+        assertEquals("", Gen12CalcInputs.koChanceText(0))
+        assertEquals("2.6% chance to OHKO", Gen12CalcInputs.koChanceText(1))
+        assertEquals("a whole percentage has no decimal", "41% chance to OHKO", Gen12CalcInputs.koChanceText(16))
+        assertEquals("97.4% chance to OHKO", Gen12CalcInputs.koChanceText(38))
+        assertEquals("guaranteed OHKO", Gen12CalcInputs.koChanceText(39))
+    }
+
+    @Test
     fun badgeBoostsComeOnlyFromAnObservedMask() {
         assertEquals(CalcGen12Badges(atk = true), CalcGen12Badges.fromGen1Mask(0x01))
         assertEquals(CalcGen12Badges(def = true), CalcGen12Badges.fromGen1Mask(0x04))
@@ -491,7 +515,7 @@ class Gen12CalcIntegrationTest {
         runtimeTrust = trust,
         calculator = BattleDamageCalculator {
             seen += it
-            parseCalcResponseJson(it, answer("gen1_rby", 1, List(39) { roll -> 40 + roll }))
+            parseCalcResponseJson(it, answer("gen1_rby", 1, List(39) { roll -> 40 + roll }, hp = 130))
         },
         attackerStages = battle.playerStages, defenderStages = battle.enemyStages,
         dataPack = Gen1DataPack, gen12Battle = battle
@@ -587,6 +611,34 @@ class Gen12CalcIntegrationTest {
             assertTrue("player $index",
                 CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN in refusedLive(liveBattle(editPlayer = edit)))
         }
+    }
+
+    @Test
+    fun aBattlerNeedsItsBattleStatsButABenchedPokemonOnlyItsRecord() {
+        val battle = liveBattle()!!
+        val player = checkNotNull(Gen12LiveOperands.player(battle, Gen1DataPack))
+        val enemy = checkNotNull(Gen12LiveOperands.enemy(battle, Gen1DataPack))
+        val bench = checkNotNull(Gen12LiveOperands.bench(battle.player, battle, Gen1DataPack))
+        fun build(attacker: CalcParticipantState, defender: CalcParticipantState, inBattle: Boolean = true) =
+            CalcRequestBoundary.build(
+                profile = verified("gb_red"), trust = exactTrust(true), attacker = attacker, defender = defender,
+                move = CalcMoveInput(name = "Psychic"), field = CalcFieldInput(gameType = CalcGameTypes.SINGLES),
+                activeBattle = inBattle,
+                battlePresence = if (inBattle) BattlePresence.OBSERVED else BattlePresence.NOT_OBSERVED
+            )
+        fun CalcParticipantState.withoutStats() = copy(gen12 = gen12!!.copy(finalStats = null))
+
+        ready(build(player, enemy))
+        ready(build(bench, enemy))
+        ready(build(enemy, bench))
+        // The record behind the battler is complete, yet it is not what is fighting: with the observed
+        // stages, badges and burn applied on top it would be modified twice.
+        for (outcome in listOf(
+            build(player.withoutStats(), enemy), build(player, enemy.withoutStats()),
+            build(player.withoutStats(), enemy, inBattle = false),
+            // In a battle, a live read that does not say what it is counts as a battler.
+            build(player.copy(gen12 = null), enemy), build(player, enemy.copy(gen12 = null))
+        )) assertTrue("$outcome", CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN in refusal(outcome))
     }
 
     @Test

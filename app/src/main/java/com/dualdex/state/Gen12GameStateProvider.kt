@@ -39,10 +39,11 @@ class Gen12GameStateProvider(
 
     private val listeners = CopyOnWriteArrayList<(VersionedBattleSnapshot) -> Unit>()
 
-    /** Guards [undelivered] and [delivering], and makes accepting and queueing one step. */
+    /** Guards [undelivered], [delivering] and [closed], and makes accepting and queueing one step. */
     private val deliveryLock = Any()
     private val undelivered = ArrayDeque<VersionedBattleSnapshot>()
     private var delivering = false
+    private var closed = false
 
     /** Null when [trust] does not allow live reads. */
     fun read(trust: RuntimeRomTrust): Gen12Observation? {
@@ -99,7 +100,7 @@ class Gen12GameStateProvider(
         guard.currentSnapshot()?.takeIf { it.sessionId == sessionId }
 
     override fun addListener(listener: (VersionedBattleSnapshot) -> Unit) {
-        listeners += listener
+        synchronized(deliveryLock) { if (!closed) listeners += listener }
     }
 
     override fun removeListener(listener: (VersionedBattleSnapshot) -> Unit) {
@@ -114,9 +115,18 @@ class Gen12GameStateProvider(
         deliver()
     }
 
+    /**
+     * Accepts no listener from here on. The present ones are dropped by [deliver] once they have heard
+     * the disconnect, which is later than this call when a listener is what closes the provider.
+     */
     override fun close() {
-        invalidate(SnapshotInvalidationReason.PROVIDER_DISCONNECT)
-        listeners.clear()
+        // One step, or another thread could see "closed, nothing queued" and drop the listeners early.
+        synchronized(deliveryLock) {
+            closed = true
+            guard.invalidate(SnapshotInvalidationReason.PROVIDER_DISCONNECT, 0L, null, expectedSessionId = sessionId)
+                ?.let { undelivered += it }
+        }
+        deliver()
     }
 
     /**
@@ -127,7 +137,13 @@ class Gen12GameStateProvider(
         while (true) {
             val next = synchronized(deliveryLock) {
                 if (delivering) return
-                (undelivered.removeFirstOrNull() ?: return).also { delivering = true }
+                val queued = undelivered.removeFirstOrNull()
+                if (queued == null) {
+                    if (closed) listeners.clear()
+                    return
+                }
+                delivering = true
+                queued
             }
             try {
                 listeners.forEach { it(next) }

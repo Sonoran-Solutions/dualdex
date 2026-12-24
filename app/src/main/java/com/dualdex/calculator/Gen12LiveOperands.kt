@@ -34,6 +34,7 @@ object Gen12LiveOperands {
      */
     fun bench(mon: ParsedPokemon, battle: Gen12LiveBattle, pack: GameDataPack): CalcParticipantState? =
         state(mon, StatStages(), pack, CalcGen12Participant(
+            isActiveBattler = false,
             badges = battle.badgesMask?.let(CalcGen12Badges::fromGen1Mask),
             happiness = happiness(mon, pack),
             blockers = if (battle.playerConflicts.isEmpty()) emptySet()
@@ -50,6 +51,7 @@ object Gen12LiveOperands {
         finalStats = StatBlock(
             atk = mon.attack, def = mon.defense, spa = mon.spAttack, spd = mon.spDefense, spe = mon.speed
         ),
+        isActiveBattler = true,
         badges = badges,
         happiness = happiness(mon, pack),
         blockers = blockers

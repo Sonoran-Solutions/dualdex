@@ -20,6 +20,11 @@ import com.dualdex.pokemon.gen12.RetailGbDataPack
 import com.dualdex.romhack.ProfileMatchMethod
 import com.dualdex.romhack.RomHackProfile
 import com.dualdex.romhack.RuntimeRomTrust
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Runnable
+import kotlinx.coroutines.SupervisorJob
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -43,7 +48,9 @@ class Gen12SwitchAdvisorAndPartyUiTest {
         heldItem: Int = 0
     ): ParsedPokemon {
         val ids = IntArray(4) { i -> moves.getOrNull(i)?.let { pack.getMoveByName(it)!!.id } ?: 0 }
-        return record(romId(pack, name), ids, speed, status, heldItem)
+        val mon = record(romId(pack, name), ids, speed, status, heldItem)
+        // Gen 1 has one Special stat, so its reader always reports the same value twice.
+        return if (pack.generation == 1) mon.copy(spDefense = mon.spAttack) else mon
     }
 
     private fun record(
@@ -200,10 +207,15 @@ class Gen12SwitchAdvisorAndPartyUiTest {
         enemyStages = battle.enemyStages, gen12Battle = battle
     )
 
+    /** An engine answer of 40..60 damage: like every Gen 1/2 answer it lists all 39 rolls. */
+    private val engineAnswer = DamageCalculationResponse(
+        success = true, minDamage = 40, maxDamage = 60, range = List(39) { 40 + it * 20 / 38 }, defenderMaxHP = 150
+    )
+
     private fun evaluate(input: SwitchAdvisorInput, seen: MutableList<DamageCalculationRequest> = mutableListOf()) =
         SwitchAdvisorPresenter(calculator = BattleDamageCalculator {
             seen += it
-            DamageCalculationResponse(success = true, minDamage = 40, maxDamage = 60, defenderMaxHP = 150)
+            engineAnswer
         }).evaluateSync(input)
 
     @Test
@@ -247,9 +259,7 @@ class Gen12SwitchAdvisorAndPartyUiTest {
         fun shown(battle: Gen12LiveBattle) = BattlePresentationBuilder.build(
             moveInfo = checkNotNull(Gen2DataPack.getMoveByName("Body Slam")), currentPp = 10, attacker = battle.player,
             defender = battle.enemy, profile = crystal, runtimeTrust = trust,
-            calculator = BattleDamageCalculator {
-                DamageCalculationResponse(success = true, minDamage = 40, maxDamage = 60, defenderMaxHP = 150)
-            },
+            calculator = BattleDamageCalculator { engineAnswer },
             attackerStages = battle.playerStages, defenderStages = battle.enemyStages, dataPack = Gen2DataPack,
             gen12Battle = battle
         )
@@ -262,6 +272,64 @@ class Gen12SwitchAdvisorAndPartyUiTest {
         assertTrue(evaluate(input(ghost, bench, gen2 = true)).isEmpty())
         // The active Pokemon's own type change says nothing about the bench.
         assertEquals(1, evaluate(input(normal.copy(playerTypesAreSpeciesTypes = false), bench, gen2 = true)).size)
+    }
+
+    private class ManualQueueDispatcher : CoroutineDispatcher() {
+        private val queue = ArrayDeque<Runnable>()
+        override fun dispatch(context: CoroutineContext, block: Runnable) = queue.addLast(block)
+        fun runAll() { while (queue.isNotEmpty()) queue.removeFirst().run() }
+    }
+
+    @Test
+    fun aLateMoveCalculationNeverReplacesTheMatchupReturnedTo() {
+        val player = mon(Gen1DataPack, "Tauros", "Body Slam")
+        fun key(enemy: String) = battle(player, mon(Gen1DataPack, enemy)).let {
+            BattleMovePresentationCacheKey.from(
+                it.player, it.enemy, red, trust, it.playerStages, it.enemyStages,
+                BattleHnsCalculationContext(emptyList(), 0, 0, null, null, null, true), it
+            )
+        }
+        fun cards(enemy: String) = listOf(BattlePresentationBuilder.build(
+            moveInfo = checkNotNull(Gen1DataPack.getMoveByName("Body Slam")), currentPp = 10, attacker = player,
+            defender = mon(Gen1DataPack, enemy), profile = red, runtimeTrust = trust,
+            calculator = BattleDamageCalculator { engineAnswer }, dataPack = Gen1DataPack
+        ))
+        val a = cards("Snorlax")
+        val b = cards("Gengar")
+        assertNotEquals(a, b)
+        // B is overtaken before it starts, and again when it is done but not yet shown.
+        for (backgroundFinished in listOf(false, true)) {
+            val main = ManualQueueDispatcher()
+            val background = ManualQueueDispatcher()
+            val scope = CoroutineScope(main + SupervisorJob())
+            val presenter = BattleMovePresenter(background)
+            var shown = 0
+            var calculated = 0
+            fun request(enemy: String, cards: List<MovePresentation?>) =
+                presenter.requestUpdate(scope, key(enemy), { calculated++; cards }) { shown++ }
+            fun drain() = repeat(2) { main.runAll(); background.runAll() }
+
+            request("Snorlax", a)
+            drain()
+            assertEquals(a, presenter.presentations)
+            request("Gengar", b)
+            assertTrue("A is not left on screen while B is pending", presenter.presentations.isEmpty())
+            main.runAll()
+            if (backgroundFinished) background.runAll()
+
+            request("Snorlax", a)
+            assertEquals("A is a cache hit", a, presenter.presentations)
+            drain()
+            assertEquals("late B must be ignored", a, presenter.presentations)
+            assertEquals(1, shown)
+            assertEquals(if (backgroundFinished) 2 else 1, calculated)
+
+            // B was dropped, not remembered as done or pending.
+            request("Gengar", b)
+            drain()
+            assertEquals(b, presenter.presentations)
+            assertEquals(2, shown)
+        }
     }
 
     @Test

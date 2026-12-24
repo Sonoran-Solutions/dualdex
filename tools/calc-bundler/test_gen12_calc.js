@@ -183,6 +183,8 @@ for (const [maxHP, curHP, percent, ko] of [
   [undefined, undefined, '28.9 - 34.4%', '3HKO'],
   [100, undefined, '68 - 81%', 'guaranteed 2HKO'],
   [70, undefined, '97.1 - 115.7%', '% chance to OHKO'],
+  // 10 of 39 rolls reach 78; Gen12CalcInputs.koChanceText has to word it the same way.
+  [78, undefined, '87.1 - 103.8%', '-- 25.6% chance to OHKO'],
   [68, undefined, '100 - 119.1%', 'guaranteed OHKO'],
   [500, 68, '13.6 - 16.2%', 'guaranteed OHKO'],
 ]) {

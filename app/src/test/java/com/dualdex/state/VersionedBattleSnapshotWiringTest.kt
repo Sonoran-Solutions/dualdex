@@ -395,6 +395,36 @@ class VersionedBattleSnapshotWiringTest {
     }
 
     @Test
+    fun aListenerThatClosesTheProviderStillLetsEveryoneHearTheDisconnect() {
+        val provider = Gen12GameStateProvider("s", Gen12GameSystem.RED_BLUE, FakeCore(), SnapshotSessionGuard())
+        val input = LiveSnapshotInput(pack = Gen1DataPack, party = emptyList())
+        val closer = mutableListOf<SnapshotInvalidationReason?>()
+        val other = mutableListOf<SnapshotInvalidationReason?>()
+        val late = mutableListOf<SnapshotInvalidationReason?>()
+        provider.addListener {
+            closer += it.invalidationReason
+            if (it.invalidationReason == null) {
+                provider.close()
+                provider.addListener { snapshot -> late += snapshot.invalidationReason }
+            }
+        }
+        provider.addListener { other += it.invalidationReason }
+        assertTrue(provider.publish(input, 1, 10, "1") is GuardDecision.Accepted)
+        val expected = listOf(null, SnapshotInvalidationReason.PROVIDER_DISCONNECT)
+        assertEquals(expected, closer)
+        assertEquals("the snapshot first, then the disconnect", expected, other)
+
+        // Closed for good: nothing is delivered twice, and nobody new is let in.
+        provider.addListener { snapshot -> late += snapshot.invalidationReason }
+        provider.close()
+        provider.invalidate(SnapshotInvalidationReason.ROM_RESET, 11)
+        assertTrue(provider.publish(input, 2, 12, "1") is GuardDecision.Rejected)
+        assertEquals(expected, closer)
+        assertEquals(expected, other)
+        assertTrue("registered after close()", late.isEmpty())
+    }
+
+    @Test
     fun invalidatingAReplacedSessionNeverTouchesItsReplacement() {
         val guard = SnapshotSessionGuard()
         val old = Gen12GameStateProvider("old", Gen12GameSystem.RED_BLUE, FakeCore(), guard)

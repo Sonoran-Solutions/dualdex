@@ -1660,7 +1660,8 @@ object CalcRequestBoundary {
             request.preparationLimitations - CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN
         )
         if (Gen12CalcInputs.unknownLiveFields(ruleset, request).isNotEmpty() ||
-            (isLiveRead && !request.isFromLiveRead())
+            (isLiveRead && !request.isFromLiveRead()) ||
+            listOf(request.attacker, request.defender).any { Gen12CalcInputs.lacksBattleStats(it, inBattle) }
         ) limitations += CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN
 
         val exact = CalcCapabilityPolicy.isExactRuntimeVerified(profile, trust)

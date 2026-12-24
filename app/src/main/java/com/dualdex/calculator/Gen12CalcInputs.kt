@@ -8,6 +8,7 @@ import com.dualdex.pokemon.gen12.Gen2Items
 import com.dualdex.pokemon.gen12.Gen2MapNames
 import com.dualdex.pokemon.gen12.RetailGbDataPack
 import com.dualdex.romhack.RomHackProfile
+import kotlin.math.roundToInt
 import org.json.JSONObject
 
 /**
@@ -44,12 +45,15 @@ data class CalcGen12Badges(
  *   them, and a critical hit uses them. `rawStats.hp` is the maximum HP behind every percentage, KO
  *   chance and description.
  *
+ * @property isActiveBattler whether a live participant is fighting right now, and so must bring its
+ *   [finalStats]. Only a benched switch candidate, which has nothing but its party record, is false.
  * @property happiness 0..255, which decides the power of Return and Frustration; null when unknown.
  * @property blockers why this observation must not be calculated with, for example because the battle
  *   and party records disagree about which Pokemon it is.
  */
 data class CalcGen12Participant(
     val finalStats: StatBlock? = null,
+    val isActiveBattler: Boolean = true,
     val badges: CalcGen12Badges? = null,
     val rawStats: StatBlock? = null,
     val happiness: Int? = null,
@@ -263,6 +267,15 @@ object Gen12CalcInputs {
             it in FIELDS_ABSENT_FROM_GEN12 || (it == CalcInputField.ITEM && ruleset == CalcRuleset.GEN1_RBY)
         }
 
+    /**
+     * Whether [input] is a live battler without its battle-struct stats. Its party record cannot stand
+     * in for them: stages, badge boosts and burn would be missing or applied a second time. [inBattle]
+     * makes a live read that does not say what it is count as a battler.
+     */
+    fun lacksBattleStats(input: CalcPokemonInput, inBattle: Boolean): Boolean =
+        input.origin == CalcInputOrigin.LIVE_READ && input.gen12?.finalStats == null &&
+            (input.gen12?.isActiveBattler ?: inBattle)
+
     /** Canonical name of a selectable Gen 2 item, or null when [name] is not a Gen 2 item. */
     fun gen2ItemId(name: String, variant: Gen2MapNames.Variant = Gen2MapNames.Variant.CRYSTAL): Int? =
         (1..255).firstOrNull { Gen2Items.name(it, variant)?.equals(name.trim(), ignoreCase = true) == true }
@@ -425,7 +438,7 @@ object Gen12CalcInputs {
     /**
      * The unmodified stats behind a live participant, refusing one that cannot be fighting.
      *
-     * An active battler brings its own [finalStats], so only its maximum HP is taken from here. A
+     * An active battler has to bring its own [finalStats], so only its maximum HP is taken from here. A
      * benched one has just its party record, which is exactly what the games load when it is sent out,
      * before burn and badge boosts.
      */
@@ -441,7 +454,7 @@ object Gen12CalcInputs {
         val maxHp = record?.maxHp ?: 0
         val curHp = input.curHP ?: 0
         if (curHp <= 0) blockers += CalcLimitation.GEN12_BATTLER_FAINTED
-        if (stats == null || maxHp <= 0 || curHp > maxHp ||
+        if (lacksBattleStats(input, inBattle = false) || stats == null || maxHp <= 0 || curHp > maxHp ||
             listOf(stats.atk, stats.def, stats.spa, stats.spd, stats.spe).any { it <= 0 }
         ) blockers += CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN
         return if (finalStats != null) StatBlock(hp = maxHp.coerceAtLeast(0)) else stats?.copy(hp = maxHp)
@@ -480,6 +493,17 @@ object Gen12CalcInputs {
         rolls.size == ROLL_COUNT && rolls.first() == min && rolls.last() == max && min >= 0 &&
             rolls.zipWithNext().all { (low, high) -> low <= high }
 
+    /** OHKO chance as the engine's description words it: rounded to tenths, without a trailing ".0". */
+    internal fun koChanceText(koRolls: Int): String = when (koRolls) {
+        0 -> ""
+        ROLL_COUNT -> "guaranteed OHKO"
+        else -> {
+            val tenths = (koRolls * 1000.0 / ROLL_COUNT).roundToInt()
+            val percent = if (tenths % 10 == 0) "${tenths / 10}" else "${tenths / 10}.${tenths % 10}"
+            "$percent% chance to OHKO"
+        }
+    }
+
     /** Parses the engine's answer; anything malformed or from the wrong ruleset is an error. */
     internal fun parseResponse(request: DamageCalculationRequest, json: String): DamageCalculationResponse {
         val invalid = DamageCalculationResponse(success = false, error = "Invalid Gen 1/2 calculator result")
@@ -514,11 +538,7 @@ object Gen12CalcInputs {
             attackerName = operands.attacker.species,
             defenderName = operands.defender.species,
             defenderMaxHP = maxHp,
-            koChanceText = when (koRolls) {
-                0 -> ""
-                ROLL_COUNT -> "guaranteed OHKO"
-                else -> "${koRolls * 100 / ROLL_COUNT}% chance to OHKO"
-            }
+            koChanceText = koChanceText(koRolls)
         )
     }
 }

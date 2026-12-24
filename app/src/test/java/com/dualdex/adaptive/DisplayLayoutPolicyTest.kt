@@ -439,6 +439,59 @@ class DisplayLayoutPolicyTest {
         assertEquals(438, resolve(input(704, 738, fold = horizontal).copy(touch = controller)).gamePaneRect!!.bottom)
     }
 
+    @Test fun clamshellPresetUsesAFittingFoldBelowTheGenericHeight() {
+        for (w in listOf(400, 704)) {
+            val fold = FoldSnapshot(RectPx(0, 250, w, 250), FoldOrientation.HORIZONTAL, FoldState.FLAT)
+            with(resolve(input(w, 500, fold = fold, preset = CLAMSHELL_TABLETOP))) {
+                assertEquals(TABLETOP_SPLIT_DECK, touchControlsLayout)
+                assertEquals(RectPx(0, 0, w, 250), gamePaneRect)
+                assertEquals(RectPx(0, 250, w, 500), touchControlsRect)
+            }
+            // Without the fold the 500 dp window is too short for a synthetic tabletop.
+            assertEquals(resolve(input(w, 500)), resolve(input(w, 500, preset = CLAMSHELL_TABLETOP)))
+        }
+        // Controller-only needs 300 dp below the hinge, so 250 dp falls back to the no-preset layout.
+        val fold = FoldSnapshot(RectPx(0, 250, 400, 250), FoldOrientation.HORIZONTAL, FoldState.FLAT)
+        assertEquals(
+            resolve(input(400, 500, fold = fold).copy(touch = controller)),
+            resolve(input(400, 500, fold = fold, preset = CLAMSHELL_TABLETOP).copy(touch = controller))
+        )
+    }
+
+    @Test fun presetFeasibilityAgreesWithResolveEverywhere() {
+        val touchStates = listOf(TouchControlsState(), TouchControlsState(TouchControlsPreference.ALWAYS), controller)
+        for (density in listOf(1f, 1.33f, 2.625f)) for (touch in touchStates) for (bar in listOf(false, true)) {
+            val core = CorePresentationSpec.GBA(bar)
+            for (w in 300..1000 step 37) for (h in 300..1000 step 41) {
+                val pw = (w * density).roundToInt()
+                val ph = (h * density).roundToInt()
+                val folds = listOf(
+                    null,
+                    FoldSnapshot(RectPx(0, ph / 2, pw, ph / 2), FoldOrientation.HORIZONTAL, FoldState.FLAT),
+                    FoldSnapshot(RectPx(pw / 2, 0, pw / 2, ph), FoldOrientation.VERTICAL, FoldState.FLAT)
+                )
+                for (fold in folds) {
+                    val geometry = WindowGeometrySnapshot(rect(pw, ph), density, fold = fold)
+                    fun resolved(preset: UserLayoutOverride) = resolve(
+                        AdaptiveLayoutInput(geometry, touch = touch, core = core, layoutOverride = preset)
+                    )
+                    val where = "${w}x$h @$density ${touch.preference} bar=$bar fold=${fold?.orientation}"
+
+                    val docked = resolved(DOCKED_SPLIT).companionHostMode
+                    assertEquals(where, docked == DOCKED_RIGHT || docked == DOCKED_BOTTOM,
+                        DisplayLayoutPolicy.isDockedSplitFeasible(geometry, core, touch))
+                    assertEquals(where, resolved(CREASE_EQUAL_SPLIT).companionHostMode == DOCKED_RIGHT,
+                        DisplayLayoutPolicy.isCreaseEqualSplitFeasible(geometry, core, touch))
+                    // A touch tabletop is the only layout that uses the split deck.
+                    if (touch.isOverlayVisible) {
+                        assertEquals(where, resolved(CLAMSHELL_TABLETOP).touchControlsLayout == TABLETOP_SPLIT_DECK,
+                            DisplayLayoutPolicy.isClamshellTabletopFeasible(geometry, core, touch))
+                    }
+                }
+            }
+        }
+    }
+
     @Test fun tabletopUsesRootHingeAndClipsPillToInsetDeck() {
         val window = WindowGeometrySnapshot(rect(704, 852), 1f,
             InsetsPx(10, 24, 10, 16), InsetsPx(32, 30, 32, 354), fold = horizontal)
@@ -446,7 +499,7 @@ class DisplayLayoutPolicyTest {
             assertEquals(RectPx(10, 24, 694, 438), gamePaneRect)
             assertEquals(RectPx(32, 438, 672, 498), touchControlsRect)
             assertEquals(FLOATING_PEEK_PILL, glanceHudMode)
-            assertEquals(RectPx(292, 438, 412, 486), glanceHudRect)
+            assertEquals(RectPx(242, 438, 462, 486), glanceHudRect)
         }
     }
 

@@ -7,6 +7,7 @@ import android.graphics.drawable.BitmapDrawable
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
+import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -46,6 +47,12 @@ internal class PcBoxScreenView(
         accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
     }
     private val grid = LinearLayout(context).apply { orientation = VERTICAL }
+    // Always the full 6×5 box: narrow rails scroll it sideways instead of crushing the cells.
+    private val gridScroll = HorizontalScrollView(context).apply {
+        isFillViewport = true
+        isHorizontalScrollBarEnabled = true
+    }
+    private var gridMetrics: PcBoxGridMetrics? = null
     private val cells: List<TextView>
     private val detail = DualDexComponents.surfaceCard(context).apply { visibility = View.GONE }
 
@@ -66,14 +73,14 @@ internal class PcBoxScreenView(
         addView(controls)
 
         cells = buildList {
-            repeat(5) { row ->
+            repeat(PcBoxResponsivePolicy.ROWS) { row ->
                 val line = LinearLayout(context)
-                repeat(6) { column ->
-                    val index = row * 6 + column
+                repeat(PcBoxResponsivePolicy.COLUMNS) { column ->
+                    val index = row * PcBoxResponsivePolicy.COLUMNS + column
                     val cell = label("").apply {
                         gravity = Gravity.CENTER
                         textSize = DualDexTheme.Type.micro
-                        minimumHeight = context.dp(DualDexTheme.Spacing.touchTarget)
+                        minimumHeight = context.dp(PcBoxResponsivePolicy.MIN_CELL_HEIGHT_DP)
                         maxLines = 3
                         ellipsize = TextUtils.TruncateAt.END
                         background = DualDexComponents.controlBackground(
@@ -88,8 +95,9 @@ internal class PcBoxScreenView(
                         }
                     }
                     add(cell)
+                    // onMeasure assigns the width; the weight only shares out rounding slack.
                     line.addView(cell, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply {
-                        if (column > 0) marginStart = context.dp(2)
+                        if (column > 0) marginStart = context.dp(PcBoxResponsivePolicy.GAP_DP)
                     })
                 }
                 grid.addView(line, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
@@ -100,11 +108,36 @@ internal class PcBoxScreenView(
         val content = LinearLayout(context).apply {
             orientation = VERTICAL
             addView(status)
-            addView(grid)
+            gridScroll.addView(grid, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+            addView(gridScroll, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
             addView(detail)
         }
         addView(ScrollView(context).apply { addView(content) }, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
         render(snapshot)
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        if (MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.UNSPECIFIED) {
+            val available = (MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight).coerceAtLeast(0)
+            val metrics = PcBoxResponsivePolicy.resolveGridMetrics(
+                available,
+                resources.displayMetrics.density,
+                gapPx = context.dp(PcBoxResponsivePolicy.GAP_DP)
+            )
+            if (metrics != gridMetrics) {
+                gridMetrics = metrics
+                cells.forEach { cell ->
+                    val params = cell.layoutParams
+                    if (params.width != metrics.cellWidthPx) {
+                        params.width = metrics.cellWidthPx
+                        cell.layoutParams = params
+                    }
+                }
+                gridScroll.isHorizontalScrollBarEnabled = metrics.needsHorizontalScroll
+            }
+        }
+        // Before the children are measured, so this pass already uses the resolved cell width.
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
     }
 
     fun open() {
@@ -129,7 +162,7 @@ internal class PcBoxScreenView(
         next.isEnabled = available && snapshot.boxIndex < snapshot.boxCount - 1
         val trusted = renderState.mayReadLiveMemory
         refresh.isEnabled = !loading && trusted
-        grid.visibility = if (available) View.VISIBLE else View.GONE
+        gridScroll.visibility = if (available) View.VISIBLE else View.GONE
         status.text = when (snapshot.availability) {
             PcBoxAvailability.IDLE ->
                 if (trusted) "Press Refresh to read PC Boxes." else "PC Boxes unavailable for this ROM build"

@@ -65,6 +65,7 @@ class BattleChronicleRecorder(
         val slotKey: Int?
     )
 
+    /** @property staleStages the previous battler's stages, until this one's first stage reading. */
     private class Track(seen: Seen, var staleStages: BattleStatStages?) {
         var battler = seen.battler
         var slotKey = seen.slotKey
@@ -246,9 +247,9 @@ class BattleChronicleRecorder(
             known == null -> Track(seen, staleStages = null).also { battle.tracks[key] = it }
             isReplacement(known, seen) -> {
                 emit(battle, BattleChronicleEvent.SwitchEvent(turn, seen.side, known.battler, seen.battler))
-                // The engine clears stages a moment after the slot changes. Until they move, a copy
-                // of the previous battler's stages is not evidence about the new one.
-                Track(seen, staleStages = known.stages.takeIf { it != BattleStatStages() })
+                // The engine clears stages a moment after the slot changes, so the first reading may
+                // still be a copy of the previous battler's stages.
+                Track(seen, staleStages = known.staleStages ?: known.stages.takeIf { it != BattleStatStages() })
                     .also { battle.tracks[key] = it }
             }
             else -> known
@@ -308,8 +309,11 @@ class BattleChronicleRecorder(
 
     private fun applyStages(battle: ActiveBattle, track: Track, seen: Seen, turn: Int?) {
         val stages = seen.stages ?: return
-        if (track.staleStages == stages) return
+        val leftOver = track.staleStages == stages
+        // Only one reading is withheld: a copy is gone by the next one, so if that shows the same
+        // stages they are the new battler's own, raised while no stages could be read.
         track.staleStages = null
+        if (leftOver) return
         val old = byStat(track.stages)
         for ((index, entry) in byStat(stages).withIndex()) {
             val (stat, stage) = entry

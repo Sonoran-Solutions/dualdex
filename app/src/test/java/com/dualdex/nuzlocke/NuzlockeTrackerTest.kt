@@ -1105,4 +1105,77 @@ class NuzlockeTrackerTest {
             assertEquals("$index", EncounterOutcome.PENDING, outcome("0:16"))
         }
     }
+
+    /** Polls of one run during which the debounced `inBattle` never drops. */
+    private inner class DebouncedRun {
+        val starter = mon(species = 25, pid = 101L)
+        val zigzagoon = mon(species = 263, pid = 202L, level = 3)
+        val wurmple = mon(species = 265, pid = 303L, level = 2)
+        val tracker = NuzlockeTracker(NuzlockeRunState(shaA, enabled = true), clockMs = { 1L })
+
+        fun poll(
+            presence: BattlePresence, party: List<ParsedPokemon>?,
+            foe: ParsedPokemon = zigzagoon, location: PlayerLocation = route101
+        ) = tracker.onObservation(
+            party = party, enemyParty = listOf(foe), activeEnemyIndex = 0,
+            battleKind = NuzlockeBattleKind.WILD_SINGLE, inBattle = true, presence = presence,
+            location = location, areaName = null, speciesNameResolver = ::resolver
+        )
+
+        fun outcomes() = tracker.state.encounters.mapValues { it.value.outcome }
+    }
+
+    @Test
+    fun aSingleRawExitSeparatesTwoEncountersWhileTheDebouncedStateStaysInBattle() {
+        with(DebouncedRun()) {
+            val withCatch = listOf(starter, zigzagoon)
+            assertTrue(poll(BattlePresence.OBSERVED, listOf(starter)))
+            assertFalse(poll(BattlePresence.NOT_OBSERVED, party = null))
+            assertFalse("an unreadable probe keeps waiting", poll(BattlePresence.UNKNOWN, withCatch))
+            assertEquals(mapOf("0:16" to EncounterOutcome.MET), outcomes())
+
+            assertTrue(poll(BattlePresence.OBSERVED, withCatch, wurmple, route102))
+            assertEquals(mapOf("0:16" to EncounterOutcome.PENDING, "0:17" to EncounterOutcome.MET), outcomes())
+            assertTrue(poll(BattlePresence.NOT_OBSERVED, withCatch + wurmple, wurmple, route102))
+            assertEquals(mapOf("0:16" to EncounterOutcome.PENDING, "0:17" to EncounterOutcome.CAUGHT), outcomes())
+        }
+        // A readable party resolves the exit at once, and leftovers of that battle never start another.
+        with(DebouncedRun()) {
+            poll(BattlePresence.OBSERVED, listOf(starter))
+            assertTrue(poll(BattlePresence.NOT_OBSERVED, listOf(starter), location = route102))
+            assertFalse(poll(BattlePresence.UNKNOWN, listOf(starter), location = route102))
+            assertEquals(mapOf("0:16" to EncounterOutcome.MISSED), outcomes())
+        }
+    }
+
+    @Test
+    fun anUnreadableProbeMidBattleDoesNotEndTheEncounter() = with(DebouncedRun()) {
+        poll(BattlePresence.OBSERVED, listOf(starter))
+        assertFalse(poll(BattlePresence.UNKNOWN, listOf(starter)))
+        assertFalse(poll(BattlePresence.OBSERVED, listOf(starter)))
+        assertEquals(mapOf("0:16" to EncounterOutcome.MET), outcomes())
+        assertTrue(poll(BattlePresence.NOT_OBSERVED, listOf(starter, zigzagoon)))
+        assertEquals(mapOf("0:16" to EncounterOutcome.CAUGHT), outcomes())
+    }
+
+    @Test
+    fun endingTheSessionKeepsAnUnresolvedEncounterButResettingTheRunDoesNot() {
+        with(DebouncedRun()) {
+            poll(BattlePresence.OBSERVED, listOf(starter))
+            assertTrue(tracker.interruptSession())
+            assertFalse("only once", tracker.interruptSession())
+            assertEquals(mapOf("0:16" to EncounterOutcome.PENDING), outcomes())
+        }
+        with(DebouncedRun()) {
+            poll(BattlePresence.OBSERVED, listOf(starter))
+            assertTrue(tracker.setEnabled(false))
+            assertEquals(mapOf("0:16" to EncounterOutcome.PENDING), outcomes())
+        }
+        with(DebouncedRun()) {
+            poll(BattlePresence.OBSERVED, listOf(starter))
+            assertTrue(tracker.resetRun())
+            assertEquals(emptyMap<String, EncounterOutcome>(), outcomes())
+            assertFalse("nothing is left to interrupt", tracker.interruptSession())
+        }
+    }
 }

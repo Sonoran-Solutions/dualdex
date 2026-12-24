@@ -35,17 +35,27 @@ class NuzlockeTracker(
 
     /**
      * Replaces the tracked state (e.g., on ROM switch) and drops all transient battle/session memory.
+     * Call [interruptSession] first if the replaced state is to be kept.
      */
     fun loadState(nextState: NuzlockeRunState) {
         _state = nextState
-        resetTransientState()
+        dropTransientState()
     }
 
     /**
-     * Drops transient observation tracking (active battle, alive-key cache) without altering the
-     * persisted [NuzlockeRunState]. Called on core reset, state load, ROM unload, or trust drop.
+     * Ends the observation session while the run goes on: core reset, state load, ROM unload, trust
+     * drop, or tracking switched off. A running encounter can no longer be resolved from live reads,
+     * so it is interrupted before the transient tracking (active battle, alive-key cache) is dropped.
+     *
+     * @return true if [state] changed and should be published/persisted.
      */
-    fun resetTransientState() {
+    fun interruptSession(): Boolean {
+        val changed = interruptActiveEncounter()
+        dropTransientState()
+        return changed
+    }
+
+    private fun dropTransientState() {
         observedAlivePartyKeys.clear()
         activeWildEncounter = null
     }
@@ -84,8 +94,10 @@ class NuzlockeTracker(
      * [com.dualdex.chronicle.LiveBattleChronicleFeed]: a party read once the next battle has begun
      * says nothing about the previous one.
      *
-     * @param inBattle debounced over several polls, so it trails [presence] on both ends of a battle.
-     * @param presence what this very poll saw. Only `NOT_OBSERVED` positively means "no battle".
+     * @param inBattle debounced over several polls, so it trails [presence] on both ends of a battle
+     *   and can stay `true` from one battle into the next.
+     * @param presence what this very poll saw. Only `NOT_OBSERVED` positively means "no battle", and
+     *   a single one ends the running battle whatever [inBattle] says.
      * @return true if [state] changed and should be published/persisted.
      */
     fun onObservation(
@@ -103,9 +115,9 @@ class NuzlockeTracker(
 
         var changed = false
         activeWildEncounter?.let { running ->
-            // The next battle may be visible before it is debounced, or only once it is.
-            val nextBattleBegan = if (inBattle) running.exited else presence == BattlePresence.OBSERVED
-            if (nextBattleBegan) changed = interruptActiveEncounter() else running.exited = !inBattle
+            if (!inBattle || presence == BattlePresence.NOT_OBSERVED) running.exited = true
+            // Seeing a battle again after the exit means the next one, debounced or not.
+            if (running.exited && presence == BattlePresence.OBSERVED) changed = interruptActiveEncounter()
         }
         if (party == null) return changed
 
@@ -145,7 +157,7 @@ class NuzlockeTracker(
 
         // 2. Wild encounter capture/miss resolution once the end of the wild battle is confirmed.
         val pending = activeWildEncounter
-        if (pending != null && !inBattle && presence == BattlePresence.NOT_OBSERVED) {
+        if (pending != null && presence == BattlePresence.NOT_OBSERVED) {
             // Fail closed on empty/transient party reads if the player had a party when the battle started.
             if (validParty.isEmpty() && pending.initialPartyKeys.isNotEmpty()) {
                 return changed
@@ -168,8 +180,10 @@ class NuzlockeTracker(
             if (resolveEncounter(pending, resolvedOutcome)) changed = true
         }
 
-        // 3. First wild encounter detection on entry into a verified wild single battle.
+        // 3. First wild encounter detection on entry into a verified wild single battle, which this
+        // very poll must have seen: the debounced flag alone may still belong to the previous one.
         if (inBattle &&
+            presence == BattlePresence.OBSERVED &&
             activeWildEncounter == null &&
             battleKind == NuzlockeBattleKind.WILD_SINGLE &&
             location != null && location.isValid
@@ -213,7 +227,7 @@ class NuzlockeTracker(
     fun setEnabled(enabled: Boolean): Boolean {
         if (_state.enabled == enabled) return false
         _state = _state.copy(enabled = enabled)
-        resetTransientState()
+        interruptSession()
         return true
     }
 
@@ -252,9 +266,10 @@ class NuzlockeTracker(
         return true
     }
 
+    /** The user starts over: unlike [interruptSession], nothing of the run is kept. */
     fun resetRun(): Boolean {
         val changed = _state.encounters.isNotEmpty() || _state.fallen.isNotEmpty()
-        resetTransientState()
+        dropTransientState()
         if (!changed) return false
         _state = _state.copy(encounters = emptyMap(), fallen = emptyMap())
         return true

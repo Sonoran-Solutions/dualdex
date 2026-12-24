@@ -72,8 +72,10 @@ data class LiveChronicleField(
  * One poll tick of verified live memory. Every value must have been read on this very tick: a failed
  * read is `null` (or `UNKNOWN`), never the last known value, which would be logged as confirmed.
  *
- * @property inBattle debounced over several polls, so it trails [presence] on both ends of a battle.
- * @property presence what this very poll saw. Only `NOT_OBSERVED` positively means "no battle".
+ * @property inBattle debounced over several polls, so it trails [presence] on both ends of a battle
+ *   and can stay `true` from one battle into the next.
+ * @property presence what this very poll saw. Only `NOT_OBSERVED` positively means "no battle", and
+ *   a single one ends the running battle whatever [inBattle] says.
  * @property playerSlots party slot per field position; `null` while it cannot be resolved.
  * @property battleKind from the game's battle-type flags or the battlers on the field only. It is
  *   exported, so it must never depend on how many Pokémon the foe has in reserve.
@@ -154,23 +156,23 @@ class LiveBattleChronicleFeed(private val clockMs: () -> Long = System::currentT
         if (sha256 != null && sha256.equals(romSha256, ignoreCase = true)) recorder.log() else BattleChronicleLog()
 
     fun onTick(tick: LiveBattleObservation) {
-        if (!tick.inBattle) {
-            battle?.let { ended ->
-                ended.exitedAtMs = ended.exitedAtMs ?: clockMs()
-                when (tick.presence) {
-                    // Already the next battle, just not debounced yet: its party says nothing about this one.
-                    BattlePresence.OBSERVED -> endBattle(ended, ChronicleBattleOutcome.INTERRUPTED)
-                    // A catch or a wipe can only be told from a fresh party read, so wait for one.
-                    BattlePresence.NOT_OBSERVED ->
-                        if (tick.party != null) endBattle(ended, outcomeOf(ended, tick.party))
-                    BattlePresence.UNKNOWN -> Unit
-                }
+        val outOfBattle = !tick.inBattle || tick.presence == BattlePresence.NOT_OBSERVED
+        battle?.let { running ->
+            if (outOfBattle) running.exitedAtMs = running.exitedAtMs ?: clockMs()
+            if (running.exitedAtMs == null) return@let
+            when (tick.presence) {
+                // Already the next battle, debounced or not: its party says nothing about this one.
+                BattlePresence.OBSERVED -> endBattle(running, ChronicleBattleOutcome.INTERRUPTED)
+                // A catch or a wipe can only be told from a fresh party read, so wait for one.
+                BattlePresence.NOT_OBSERVED ->
+                    if (tick.party != null) endBattle(running, outcomeOf(running, tick.party))
+                BattlePresence.UNKNOWN -> return
             }
-            if (tick.presence == BattlePresence.NOT_OBSERVED) sawOutOfBattle = true
-            return
         }
-        // The next battle began before that read arrived: the two must not be merged.
-        battle?.takeIf { it.exitedAtMs != null }?.let { endBattle(it, ChronicleBattleOutcome.INTERRUPTED) }
+        if (tick.presence == BattlePresence.NOT_OBSERVED) sawOutOfBattle = true
+        if (outOfBattle) return
+        // An unreadable probe continues a running battle but is no evidence of a new one.
+        if (battle == null && tick.presence != BattlePresence.OBSERVED) return
         val current = battle ?: LiveBattle(tick.party, turnsObservable = sawOutOfBattle).also { battle = it }
         sawOutOfBattle = false
         if (tick.battleKind != NuzlockeBattleKind.UNKNOWN) current.kind = tick.battleKind

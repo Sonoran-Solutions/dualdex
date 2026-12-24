@@ -257,6 +257,31 @@ class BattleChronicleRecorderTest {
     }
 
     @Test
+    fun stagesRaisedAfterAnUnreadableSwitchAreTheNewBattlersOwn() {
+        val boosted = BattleStatStages(atk = 2)
+        fun play(vararg afterSwitch: BattleStatStages?): List<BattleChronicleEvent> {
+            val recorder = BattleChronicleRecorder()
+            recorder.observe(battleSnapshot(1, player = listOf(battler("Pikachu", stages = boosted))))
+            for ((index, stages) in afterSwitch.withIndex()) {
+                recorder.observe(battleSnapshot(2L + index, player = listOf(battler("Mudkip", stages = stages))))
+            }
+            val events = recorder.log().battles.single().events
+            assertEquals(1, events.count { it is SwitchEvent })
+            return events.filterIsInstance<StatStageChanged>().filter { it.species == "Mudkip" }
+        }
+        fun attack(from: Int, to: Int) = StatStageChanged(null, player, "Mudkip", ChronicleStat.ATTACK, from, to)
+        val lowered = BattleStatStages(atk = 1)
+
+        // `null`: the stages could not be read on the poll that saw the switch.
+        assertEquals(listOf(attack(0, 2), attack(2, 1)), play(null, boosted, boosted, lowered))
+        assertEquals(listOf(attack(0, 2), attack(2, 1)), play(null, boosted, null, boosted, lowered))
+        // A single leftover reading is still not blamed on the new battler, whenever it is made.
+        assertEquals(emptyList<BattleChronicleEvent>(), play(boosted, BattleStatStages()))
+        assertEquals(emptyList<BattleChronicleEvent>(), play(null, boosted, BattleStatStages()))
+        assertEquals(listOf(attack(0, 1)), play(null, lowered))
+    }
+
+    @Test
     fun doublesTrackBothPositionsOfEachSide() {
         fun pair(a: BattleCombatantSnapshot, b: BattleCombatantSnapshot) = listOf(a, b)
         recorder.observe(

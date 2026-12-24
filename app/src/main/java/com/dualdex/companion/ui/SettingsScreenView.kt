@@ -678,14 +678,19 @@ class SettingsScreenView(
                 })
                 addView(DualDexComponents.destructiveButton(context, "Close Game") {
                     val identity = viewModel.activeRomIdentity.value?.takeIf { it.isValid } ?: return@destructiveButton
+                    // Captured now: by the time the worker runs, the same ROM may have been reopened.
+                    val session = viewModel.romSessionToken
                     DualDexComponents.confirm(context, "Close game?",
                         "The cartridge save and a resume state are written, then the game is unloaded. " +
                             "Opening it again resumes where you left off.",
                         "Close",
                         owner = this@SettingsScreenView,
-                        isCurrent = { viewModel.activeRomIdentity.value?.sha256.equals(identity.sha256, ignoreCase = true) }) {
-                        runSessionAction("Game closed", "Close refused: could not write the cartridge save") {
-                            viewModel.closeGame(SaveStateManager.getInstance(context), identity)
+                        isCurrent = {
+                            viewModel.romSessionToken == session &&
+                                viewModel.activeRomIdentity.value?.sha256.equals(identity.sha256, ignoreCase = true)
+                        }) {
+                        runSessionAction("Game closed", "Close refused: the save could not be written or another game was opened") {
+                            viewModel.closeGame(SaveStateManager.getInstance(context), identity, session)
                         }
                     }
                 }, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f))

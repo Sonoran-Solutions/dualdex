@@ -242,9 +242,19 @@ class CompanionViewModel(
     private var observationSessionRevision = 0L
     private var lastObservedCoreGeneration: Long? = null
 
-    /** Names the published ROM session; every [setRomSession] starts a new one, even for the same ROM. */
+    /**
+     * The published session's [com.dualdex.emulator.SaveStateManager.romSessionGeneration], which
+     * differs for every load, even of the same ROM. 0 when no loaded game stands behind the session.
+     */
     @Volatile internal var romSessionToken = 0L
         private set
+
+    /** Set by [close] under [observationSessionLock]; no session is published afterwards. */
+    private var permanentlyClosed = false
+
+    /** Test seam: lets a test stop inside the verification that [setRomSession] runs unlocked. */
+    internal var openVerifiedRom: (java.io.File, java.io.File, String) -> VerifiedRomFile? =
+        VerifiedRomFile.Companion::open
 
     private val _selectedTab = MutableStateFlow(CompanionTab.HOME)
     val selectedTab: StateFlow<CompanionTab> = _selectedTab.asStateFlow()
@@ -1509,6 +1519,9 @@ class CompanionViewModel(
      * [romFile] is read for party icons only when its tables are known, it lies inside
      * [romTrustedDir] without symlinks, and its content matches [identity]. That check hashes the
      * file, so call this off the main thread.
+     *
+     * [sessionToken] is the generation of the core load being published. Returns false, publishing
+     * nothing, once this view model is closed for good or already shows a newer load.
      */
     fun setRomSession(
         compatibility: RomCompatibility,
@@ -1519,58 +1532,67 @@ class CompanionViewModel(
         romTrustedDir: java.io.File? = null,
         headerTitle: String? = null,
         regionMapRomBytes: ByteArray? = null,
-        regionMapSpecs: Map<RegionId, com.dualdex.pokemon.RegionMapGraphicsSpec> = emptyMap()
-    ) {
+        regionMapSpecs: Map<RegionId, com.dualdex.pokemon.RegionMapGraphicsSpec> = emptyMap(),
+        sessionToken: Long = 0L
+    ): Boolean {
         val trust = RuntimeRomTrust.from(compatibility, identity.sha256)
         val iconTables = RuntimeIconTables.resolve(compatibility.profile, trust)
         // Hashed before taking the monitor so UI snapshots never wait for it.
-        val iconRom = if (iconTables != null && romFile != null && romTrustedDir != null) {
-            VerifiedRomFile.open(romFile, romTrustedDir, identity.sha256)
+        var unownedIconRom = if (iconTables != null && romFile != null && romTrustedDir != null) {
+            openVerifiedRom(romFile, romTrustedDir, identity.sha256)
         } else {
             null
         }
-        synchronized(observationSessionLock) {
-            romSessionToken++
-            unboundMapNames.reset()
-            observationSessionRevision++
-            clearLiveMemoryObservationsLocked()
-
-            _activeProfile.value = compatibility.profile
-            _activeGameId.value = compatibility.profile.gameId
-            publishGameDataPackLocked(compatibility.profile, identity.sha256)
-            if (iconRomBytes != null && iconTableSpec != null) {
-                romIconCache.bindRom(identity.sha256, iconRomBytes, iconTableSpec)
-            } else {
-                romIconCache.bindRom(identity.sha256, null, null)
-            }
-            if (iconRom != null && iconTables != null) {
-                runtimeIconCache.bind(iconRom, iconTables)
-            } else {
-                runtimeIconCache.clear()
-            }
-            // Fail closed: bytes are retained only when a verified spec exists; otherwise the
-            // procedural vector map is used and no ROM reference is held for the map.
-            if (regionMapRomBytes != null && regionMapSpecs.isNotEmpty()) {
-                activeRegionMapSpecs = regionMapSpecs.toMap()
-                romRegionMapCache.bindRom(identity.sha256, regionMapRomBytes)
-            } else {
-                clearRegionMapSessionLocked()
-                romRegionMapCache.bindRom(identity.sha256, null)
-            }
-            _activeRomTitle.value = identity.displayName
-            _activeRomHeaderTitle.value = headerTitle?.trim()?.takeIf { it.isNotEmpty() }
-            _runtimeRomTrust.value = trust
-            _activeRomIdentity.value = identity
-
-            // The strategy follows the newly published profile, and publishing it
-            // drops observations taken under the previous one.
-            publishLocationStrategy()
-            ensureNuzlockeForRomLocked(identity.sha256)
-
-            // A ROM that is not exactly verified never authorizes memory parsing.
-            if (!_runtimeRomTrust.value.mayReadLiveMemory) {
+        try {
+            synchronized(observationSessionLock) {
+                if (permanentlyClosed || sessionToken < romSessionToken) return false
+                romSessionToken = sessionToken
+                unboundMapNames.reset()
+                observationSessionRevision++
                 clearLiveMemoryObservationsLocked()
+
+                _activeProfile.value = compatibility.profile
+                _activeGameId.value = compatibility.profile.gameId
+                publishGameDataPackLocked(compatibility.profile, identity.sha256)
+                if (iconRomBytes != null && iconTableSpec != null) {
+                    romIconCache.bindRom(identity.sha256, iconRomBytes, iconTableSpec)
+                } else {
+                    romIconCache.bindRom(identity.sha256, null, null)
+                }
+                val iconRom = unownedIconRom
+                if (iconRom != null && iconTables != null) {
+                    runtimeIconCache.bind(iconRom, iconTables)
+                    unownedIconRom = null // the cache closes it from here on
+                } else {
+                    runtimeIconCache.clear()
+                }
+                // Fail closed: bytes are retained only when a verified spec exists; otherwise the
+                // procedural vector map is used and no ROM reference is held for the map.
+                if (regionMapRomBytes != null && regionMapSpecs.isNotEmpty()) {
+                    activeRegionMapSpecs = regionMapSpecs.toMap()
+                    romRegionMapCache.bindRom(identity.sha256, regionMapRomBytes)
+                } else {
+                    clearRegionMapSessionLocked()
+                    romRegionMapCache.bindRom(identity.sha256, null)
+                }
+                _activeRomTitle.value = identity.displayName
+                _activeRomHeaderTitle.value = headerTitle?.trim()?.takeIf { it.isNotEmpty() }
+                _runtimeRomTrust.value = trust
+                _activeRomIdentity.value = identity
+
+                // The strategy follows the newly published profile, and publishing it
+                // drops observations taken under the previous one.
+                publishLocationStrategy()
+                ensureNuzlockeForRomLocked(identity.sha256)
+
+                // A ROM that is not exactly verified never authorizes memory parsing.
+                if (!_runtimeRomTrust.value.mayReadLiveMemory) {
+                    clearLiveMemoryObservationsLocked()
+                }
             }
+            return true
+        } finally {
+            unownedIconRom?.close()
         }
     }
 
@@ -1654,16 +1676,23 @@ class CompanionViewModel(
      * Closes [identity]'s game through [saveStates] and ends its session as soon as the core has
      * unloaded it. Runs on the calling worker thread and needs no view, so leaving Settings while
      * the save is still being written cannot postpone the cleanup.
+     *
+     * [expectedSessionToken] is the [romSessionToken] read when the user asked to close. If the core
+     * has loaded a game since, even the same ROM and even before that load is published here, the
+     * request is refused and neither the core nor the newer session is touched.
      */
-    fun closeGame(saveStates: com.dualdex.emulator.SaveStateManager, identity: RomIdentity): Boolean {
-        var closingSession = romSessionToken
+    fun closeGame(
+        saveStates: com.dualdex.emulator.SaveStateManager,
+        identity: RomIdentity,
+        expectedSessionToken: Long
+    ): Boolean {
         val closed = saveStates.closeGame(
             identity,
             pauseEmulation = { stopPolling(); pauseEmulation() },
             resumeEmulation = { resumeEmulation(); startPolling(100L) },
-            onUnloading = { closingSession = romSessionToken }
+            expectedSession = expectedSessionToken
         )
-        if (closed) clearRomSession(closingSession)
+        if (closed) clearRomSession(expectedSessionToken)
         return closed
     }
 
@@ -2300,7 +2329,11 @@ class CompanionViewModel(
     fun close() {
         stopPolling()
         scope.cancel()
-        runtimeIconCache.clear()
+        synchronized(observationSessionLock) {
+            // A ROM still being verified finds this set and closes its own file.
+            permanentlyClosed = true
+            runtimeIconCache.clear()
+        }
         pauseEmulation = {}
         resumeEmulation = {}
     }

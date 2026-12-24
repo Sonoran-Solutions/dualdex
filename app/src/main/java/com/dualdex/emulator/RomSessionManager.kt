@@ -409,6 +409,7 @@ open class RomSessionManager(
                 var switchAbortedDueToFlush = false
                 var switchFailureReason: String? = null
                 var switchAbortedDueToDeadSession = false
+                var sessionGeneration = 0L
 
                 val switchSuccess = synchronized(SaveStateManager.globalSaveLock) {
                     coreCoordinator.executeExclusive {
@@ -430,6 +431,9 @@ open class RomSessionManager(
                         }
 
                         coreMutationStarted = true
+                        // From here on the old game is gone, so a Close Game still waiting for it is
+                        // refused even if this load fails.
+                        saveStateManager.activeIdentity = null
                         oldIdentity?.let { GameDataPackRegistry.clearRuntimePack(it.sha256) }
                         coreCoordinator.unloadRom()
                         coreCoordinator.clearAudio()
@@ -441,7 +445,7 @@ open class RomSessionManager(
                             return@executeExclusive false
                         }
 
-                        saveStateManager.setActiveGame(newIdentity, profile.name, profile.id)
+                        sessionGeneration = saveStateManager.setActiveGame(newIdentity, profile.name, profile.id)
                         val restoredSave = saveStateManager.loadBatterySave(newIdentity, profile.name, profile.id)
                         if (restoredSave) {
                             Log.i(TAG, "Restored existing battery save for ${newIdentity.storageKey}")
@@ -555,7 +559,7 @@ open class RomSessionManager(
                     null
                 }
                 val headerTitle = if (isGba) readGbaHeaderTitle(cachedRomFile) else null
-                viewModel?.setRomSession(
+                val published = viewModel?.setRomSession(
                     compatibility = detection,
                     identity = newIdentity,
                     iconRomBytes = verifiedIconBytes,
@@ -565,8 +569,11 @@ open class RomSessionManager(
                     romTrustedDir = romCacheDir.absoluteFile.parentFile,
                     headerTitle = headerTitle,
                     regionMapRomBytes = verifiedIconBytes,
-                    regionMapSpecs = if (verifiedIconBytes != null) regionMapSpecsForRom else emptyMap()
+                    regionMapSpecs = if (verifiedIconBytes != null) regionMapSpecsForRom else emptyMap(),
+                    sessionToken = sessionGeneration
                 )
+                // The view model was closed for good, or already shows a newer session.
+                if (published == false) return@withLock SwitchResult.Failure(SESSION_ENDED_REASON)
 
                 viewModel?.startPolling(100L)
                 onEmulationResume?.invoke()

@@ -5,7 +5,9 @@ import com.dualdex.companion.CompanionViewModel
 import com.dualdex.emulator.LibretroCoreBridge
 import com.dualdex.emulator.LibretroCoreCoordinator
 import com.dualdex.emulator.RomIdentity
+import com.dualdex.emulator.RomSessionManager
 import com.dualdex.emulator.SaveStateManager
+import com.dualdex.emulator.SwitchResult
 import com.dualdex.pokemon.DecodedIcon
 import com.dualdex.pokemon.RomIconTableSpec
 import com.dualdex.pokemon.VanillaMonIconSpec
@@ -18,15 +20,18 @@ import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Runnable
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -423,10 +428,51 @@ class GbaRomIconExtractorTest {
             assertTrue("the leaf itself is a regular file", Files.isRegularFile(throughLink.toPath(), LinkOption.NOFOLLOW_LINKS))
             assertNull(target.name, open(throughLink, sha, files))
         }
+    }
 
-        // A link above the trusted directory is the system's (/data/user/0 on Android) and is fine.
-        val alias = Files.createSymbolicLink(temp.root.toPath().resolve("alias"), files.toPath()).toFile()
-        open(File(alias, "real/synthetic.bin"), sha, alias)!!.close()
+    @Test
+    fun acceptsARomWhenALinkLiesAboveTheTrustedDirectory() {
+        // Android's own layout: /data/user/0 links to /data/data.
+        val rom = SyntheticIconRom()
+        val user0 = temp.newFolder("user0")
+        File(user0, "app/files/rom_cache").mkdirs()
+        File(user0, "app/files/rom_cache/rom.gba").writeBytes(rom.bytes)
+        val link = Files.createSymbolicLink(temp.root.toPath().resolve("user0_link"), user0.toPath()).toFile()
+        val files = File(link, "app/files")
+        open(File(files, "rom_cache/rom.gba"), shaOf(rom.bytes), files)!!.close()
+    }
+
+    @Test
+    fun refusesARomWhenTheTrustedDirectoryIsItselfALink() {
+        val rom = SyntheticIconRom()
+        val sha = shaOf(rom.bytes)
+        val app = temp.newFolder("app")
+        val elsewhere = temp.newFolder("elsewhere")
+        File(elsewhere, "rom_cache").mkdir()
+        val target = File(elsewhere, "rom_cache/rom.gba").apply { writeBytes(rom.bytes) }
+        open(target, sha, elsewhere)!!.close()
+
+        val files = Files.createSymbolicLink(app.toPath().resolve("files"), elsewhere.toPath()).toFile()
+        assertNull(open(File(files, "rom_cache/rom.gba"), sha, files))
+    }
+
+    @Test
+    fun pathFallbackRefusesTheSameLinks() {
+        // Hosts with SecureDirectoryStream never take this branch through open().
+        val root = temp.root.toPath().toRealPath()
+        val real = File(temp.newFolder("files"), "rom_cache").apply { mkdir() }
+        File(real, "rom.gba").writeBytes(ByteArray(16))
+        fun opens(vararg names: String) =
+            VerifiedRomFile.openByPath(root, names.map { java.nio.file.Paths.get(it) })?.use { true } ?: false
+
+        assertTrue(opens("files", "rom_cache", "rom.gba"))
+        assertFalse("directory", opens("files", "rom_cache"))
+        Files.createSymbolicLink(root.resolve("files_link"), root.resolve("files"))
+        Files.createSymbolicLink(root.resolve("files/cache_link"), real.toPath())
+        Files.createSymbolicLink(root.resolve("files/rom_cache/link.gba"), real.toPath().resolve("rom.gba"))
+        assertFalse("trusted directory", opens("files_link", "rom_cache", "rom.gba"))
+        assertFalse("parent", opens("files", "cache_link", "rom.gba"))
+        assertFalse("file", opens("files", "rom_cache", "link.gba"))
     }
 
     @Test
@@ -458,12 +504,17 @@ class GbaRomIconExtractorTest {
 
     // ---- Session wiring ----
 
-    private fun CompanionViewModel.load(rom: SyntheticIconRom, file: File, profileOf: (RomHackProfile) -> RomHackProfile = { it }) {
+    private fun CompanionViewModel.load(
+        rom: SyntheticIconRom,
+        file: File,
+        sessionToken: Long = 0L,
+        profileOf: (RomHackProfile) -> RomHackProfile = { it }
+    ): Boolean {
         val sha = shaOf(rom.bytes)
         val profile = profileOf(profile(mapOf(sha to rom.spec), sha))
-        setRomSession(
+        return setRomSession(
             RomCompatibility.verified(profile, sha), RomIdentity.create(sha, file.name),
-            romFile = file, romTrustedDir = temp.root
+            romFile = file, romTrustedDir = temp.root, sessionToken = sessionToken
         )
     }
 
@@ -499,7 +550,7 @@ class GbaRomIconExtractorTest {
 
     // ---- Close Game (needs no view, so a detached Settings screen cannot delay it) ----
 
-    private class CloseGameBridge : LibretroCoreBridge {
+    private open class CloseGameBridge : LibretroCoreBridge {
         var onFlush: () -> Unit = {}
         var onUnload: () -> Unit = {}
         override fun getSaveRamSize() = 131072L
@@ -532,15 +583,15 @@ class GbaRomIconExtractorTest {
         val bridge = CloseGameBridge()
         val (saves, core) = saveStates(bridge)
         val vm = CompanionViewModel(scope = CoroutineScope(Dispatchers.Default), coreCoordinator = core)
-        vm.load(rom, romFile(rom))
-        val identity = vm.activeRomIdentity.value!!
-        saves.setActiveGame(identity)
+        val identity = RomIdentity.create(sha, "rom.gba")
+        val session = saves.setActiveGame(identity)
+        assertTrue(vm.load(rom, romFile(rom), session))
         assertPixels(awaitIcon(vm, sha), 0, pattern)
         bridge.onFlush = { saving.countDown(); finishSave.await(5, TimeUnit.SECONDS) }
 
         vm.selectTab(CompanionTab.SETTINGS)
         val closed = AtomicBoolean()
-        val closing = thread { closed.set(vm.closeGame(saves, identity)) }
+        val closing = thread { closed.set(vm.closeGame(saves, identity, session)) }
         assertTrue(saving.await(5, TimeUnit.SECONDS))
         vm.selectTab(CompanionTab.PARTY) // Settings is detached while the save is still running
         assertEquals("still open until the save succeeds", identity, vm.activeRomIdentity.value)
@@ -559,30 +610,160 @@ class GbaRomIconExtractorTest {
 
     @Test
     fun lateCloseGameCleanupNeverEndsANewerSession() {
-        val romA = SyntheticIconRom().addIcon(1, 0, pattern)
-        val romB = SyntheticIconRom().addIcon(1, 2, pattern)
-        val fileA = romFile(romA, "a.gba")
-        val fileB = romFile(romB, "b.gba")
-        val bridge = CloseGameBridge()
-        val (saves, core) = saveStates(bridge)
-        val vm = CompanionViewModel(scope = CoroutineScope(Dispatchers.Default), coreCoordinator = core)
+        val rom = SyntheticIconRom().addIcon(1, 0, pattern)
+        val file = romFile(rom)
+        val vm = CompanionViewModel(scope = CoroutineScope(Dispatchers.Default))
+        assertTrue(vm.load(rom, file, sessionToken = 1))
+        assertTrue(vm.load(rom, file, sessionToken = 2))
+        assertFalse("an older load arriving late", vm.load(rom, file, sessionToken = 1))
+        assertEquals(2L, vm.romSessionToken)
 
-        // Reopening the very same ROM is a new session too.
-        for ((rom, file, palette) in listOf(Triple(romB, fileB, 2), Triple(romA, fileA, 0))) {
-            vm.load(romA, fileA)
-            val identityA = vm.activeRomIdentity.value!!
-            saves.setActiveGame(identityA)
-            bridge.onUnload = { vm.load(rom, file) } // opened before Close Game gets to its cleanup
-            assertTrue(vm.closeGame(saves, identityA))
-            assertEquals(shaOf(rom.bytes), vm.activeRomIdentity.value?.sha256)
-            assertPixels(awaitIcon(vm, shaOf(rom.bytes)), palette, pattern)
-        }
-
-        val current = vm.romSessionToken
-        assertFalse(vm.clearRomSession(current - 1))
+        assertFalse(vm.clearRomSession(1))
         assertNotNull(vm.activeRomIdentity.value)
-        assertTrue(vm.clearRomSession(current))
+        assertPixels(awaitIcon(vm, shaOf(rom.bytes)), 0, pattern)
+        assertTrue(vm.clearRomSession(2))
         assertNull(vm.activeRomIdentity.value)
         vm.close()
+    }
+
+    /** A real [RomSessionManager] switching a real view model, with every core call recorded. */
+    private inner class SwitchRig {
+        val rom = SyntheticIconRom().addIcon(1, 0, pattern)
+        val sha = shaOf(rom.bytes)
+        val source = romFile(rom, "source.gba")
+        val coreEvents = CopyOnWriteArrayList<String>()
+        val bridge = object : CloseGameBridge() {
+            override fun loadRom(romPath: String): Boolean { coreEvents += "load"; return true }
+        }.apply {
+            onFlush = { coreEvents += "flush" }
+            onUnload = { coreEvents += "unload" }
+        }
+        val saves: SaveStateManager
+        val vm: CompanionViewModel
+        private val manager: RomSessionManager
+
+        init {
+            val (saves, core) = saveStates(bridge)
+            this.saves = saves
+            vm = CompanionViewModel(scope = CoroutineScope(Dispatchers.Default), coreCoordinator = core)
+            manager = RomSessionManager(
+                viewModel = vm, saveStateManager = saves, customCoordinator = core, coreBridge = bridge,
+                customRomCacheDir = File(temp.newFolder("files"), "rom_cache").apply { mkdir() }
+            )
+        }
+
+        fun switch(): SwitchResult = runBlocking {
+            manager.switchRomFile(source, listOf(profile(mapOf(sha to rom.spec), sha)), "Synthetic")
+        }
+
+        /** The published session is [token], its core is loaded, and its icons still decode. */
+        fun assertSessionIsLive(token: Long) {
+            assertEquals(token, saves.romSessionGeneration)
+            assertEquals(token, vm.romSessionToken)
+            assertEquals(sha, saves.activeIdentity?.sha256)
+            assertEquals(sha, vm.activeRomIdentity.value?.sha256)
+            assertEquals("load", coreEvents.last { it != "flush" })
+            assertPixels(awaitIcon(vm, sha), 0, pattern)
+        }
+    }
+
+    @Test
+    fun closeDelayedUntilTheSameRomWasReopenedLeavesTheNewSessionAlone() {
+        val rig = SwitchRig()
+        assertTrue(rig.switch() is SwitchResult.Success)
+        val identity = rig.vm.activeRomIdentity.value!!
+        val session1 = rig.vm.romSessionToken
+
+        // Accepted for session 1, but the worker stalls before it reaches the save lock.
+        val resumeWorker = CountDownLatch(1)
+        val closed = AtomicReference<Boolean>()
+        val closing = thread {
+            resumeWorker.await(5, TimeUnit.SECONDS)
+            closed.set(rig.vm.closeGame(rig.saves, identity, session1))
+        }
+        assertTrue(rig.switch() is SwitchResult.Success)
+        val before = rig.coreEvents.toList()
+        resumeWorker.countDown()
+        closing.join(5_000)
+
+        assertEquals("the reopened game was touched", before, rig.coreEvents.toList())
+        assertEquals("refused", false, closed.get())
+        rig.assertSessionIsLive(session1 + 1)
+        // The session's own close still works, and only once.
+        assertTrue(rig.vm.closeGame(rig.saves, identity, session1 + 1))
+        assertNull(rig.vm.activeRomIdentity.value)
+        assertFalse(rig.vm.closeGame(rig.saves, identity, session1 + 1))
+        rig.vm.close()
+    }
+
+    @Test
+    fun closeBetweenTheCoreLoadAndItsPublicationDoesNotUnloadTheNewCore() {
+        val rig = SwitchRig()
+        assertTrue(rig.switch() is SwitchResult.Success)
+        val identity = rig.vm.activeRomIdentity.value!!
+        val session1 = rig.vm.romSessionToken
+
+        // Verification runs after the core load and before publication, so close exactly there.
+        val touched = CopyOnWriteArrayList<String>()
+        var closed: Boolean? = null
+        rig.vm.openVerifiedRom = { file, dir, sha ->
+            assertEquals("not published yet", session1, rig.vm.romSessionToken)
+            assertEquals("already loaded", session1 + 1, rig.saves.romSessionGeneration)
+            rig.vm.pauseEmulation = { touched += "pause" }
+            rig.vm.resumeEmulation = { touched += "resume" }
+            val before = rig.coreEvents.toList()
+            closed = rig.vm.closeGame(rig.saves, identity, session1)
+            assertEquals("the new core was touched", before, rig.coreEvents.toList())
+            VerifiedRomFile.open(file, dir, sha)
+        }
+        assertTrue(rig.switch() is SwitchResult.Success)
+
+        assertEquals("refused", false, closed)
+        assertEquals("a refused close neither pauses nor resumes the new game", emptyList<String>(), touched.toList())
+        rig.assertSessionIsLive(session1 + 1)
+        rig.vm.close()
+    }
+
+    @Test
+    fun permanentCloseDuringVerificationPublishesNothingAndClosesTheRom() {
+        val rig = SwitchRig()
+        val opened = AtomicReference<VerifiedRomFile>()
+        val verifying = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+        rig.vm.openVerifiedRom = { file, dir, sha ->
+            VerifiedRomFile.open(file, dir, sha).also {
+                opened.set(it)
+                verifying.countDown()
+                resume.await(5, TimeUnit.SECONDS)
+            }
+        }
+        val result = AtomicReference<SwitchResult>()
+        val switching = thread { result.set(rig.switch()) }
+        assertTrue(verifying.await(5, TimeUnit.SECONDS))
+        assertTrue("verified and still open", opened.get().isOpen)
+        rig.vm.close()
+        resume.countDown()
+        switching.join(5_000)
+
+        assertEquals(SwitchResult.Failure(RomSessionManager.SESSION_ENDED_REASON), result.get())
+        assertNull(rig.vm.activeRomIdentity.value)
+        assertFalse(rig.vm.runtimeRomTrust.value.hasActiveRom)
+        assertNull(rig.vm.runtimeIconCache.get(rig.sha, 1))
+        assertFalse("leaked channel", opened.get().isOpen)
+    }
+
+    @Test
+    fun supersededPublicationClosesTheVerifiedRom() {
+        val rom = SyntheticIconRom().addIcon(1, 0, pattern)
+        val vm = CompanionViewModel(scope = CoroutineScope(Dispatchers.Default))
+        var opened: VerifiedRomFile? = null
+        vm.openVerifiedRom = { file, dir, sha -> VerifiedRomFile.open(file, dir, sha).also { opened = it } }
+        assertTrue(vm.load(rom, romFile(rom), sessionToken = 2))
+        val current = opened!!
+        assertFalse(vm.load(rom, File(temp.root, "rom.gba"), sessionToken = 1))
+        assertFalse("superseded file closed", opened!!.isOpen)
+        assertTrue("the current session keeps its own", current.isOpen)
+        vm.close()
+        assertFalse(current.isOpen)
     }
 }

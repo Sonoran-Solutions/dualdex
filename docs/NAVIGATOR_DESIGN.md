@@ -115,7 +115,7 @@ icon.
 
 **Verified bytes only.** When a session starts, `VerifiedRomFile` opens the cached ROM read-only,
 hashes it through that open file, and refuses it unless the SHA-256 is the session's. It also
-refuses any symlink from `rom_cache` down to the file. The file stays open for the session and is
+refuses any symlink from the app's files directory down to the file. The file stays open for the session and is
 never reopened by name. Every 64 KiB chunk is checked against a digest taken during that first hash
 each time it is read, so a ROM replaced or overwritten later, even with the same length and
 timestamp, is never decoded.

@@ -236,14 +236,14 @@ internal class EmulationLoopController(
 
 class EmulatorSurfaceView @JvmOverloads constructor(
     context: Context,
-    attrs: AttributeSet? = null
+    attrs: AttributeSet? = null,
+    /** Injected so held-input state can outlive this view when its activity is recreated. */
+    private val inputManager: InputManager = InputManager()
 ) : GLSurfaceView(context, attrs), GLSurfaceView.Renderer {
 
     private companion object {
         const val TAG = "DualDexEmu"
     }
-
-    private val inputManager = InputManager()
 
     fun setShortcutHandler(handler: ((InputManager.Trigger) -> Unit)?) { inputManager.onShortcut = handler }
     fun setTriggerHoldHandler(handler: ((InputManager.Trigger, Boolean) -> Unit)?) { inputManager.onTriggerHold = handler }
@@ -272,6 +272,15 @@ class EmulatorSurfaceView @JvmOverloads constructor(
     @Volatile var smartFastForward: SmartFastForward? = null
     /** Optional callback fired when effective frame speed changes (used by pitch-steady FF audio). */
     @Volatile var onEffectiveSpeedChanged: ((Float) -> Unit)? = null
+
+    /** Written on the GL thread only when the core's frame geometry changes. */
+    private val geometryTracker = CoreVideoGeometryTracker()
+
+    /** Geometry of the most recent core frame; [CoreVideoGeometry.GBA_DEFAULT] before the first one. */
+    val currentVideoGeometry: CoreVideoGeometry get() = geometryTracker.current
+
+    /** Invoked on the main thread when [currentVideoGeometry] changes (never per frame). */
+    @Volatile var onVideoGeometryChanged: ((CoreVideoGeometry) -> Unit)? = null
 
     @Volatile
     private var currentFilter: ShaderFilter = ShaderFilter.NEAREST
@@ -468,17 +477,17 @@ class EmulatorSurfaceView @JvmOverloads constructor(
                  1.0f,  1.0f
             )
         } else {
-            // Authentic 3:2 GBA aspect ratio (240x160 = 1.5)
-            val gbaAspect = 1.5f
+            // The core's display aspect (3:2 for GBA) letterboxed inside the surface
+            val videoAspect = geometryTracker.current.displayAspect
             val screenAspect = if (surfaceHeight > 0) surfaceWidth.toFloat() / surfaceHeight.toFloat() else (16f / 9f)
             val scaleX: Float
             val scaleY: Float
-            if (screenAspect > gbaAspect) {
-                scaleX = gbaAspect / screenAspect
+            if (screenAspect > videoAspect) {
+                scaleX = videoAspect / screenAspect
                 scaleY = 1.0f
             } else {
                 scaleX = 1.0f
-                scaleY = screenAspect / gbaAspect
+                scaleY = screenAspect / videoAspect
             }
             floatArrayOf(
                 -scaleX, -scaleY,
@@ -553,6 +562,12 @@ class EmulatorSurfaceView @JvmOverloads constructor(
             val width = frameMetadata[0]
             val height = frameMetadata[1]
             val pixelFormat = frameMetadata[3] // 2 = RGB565, 1 = XRGB8888
+
+            val previousAspect = geometryTracker.current.displayAspect
+            geometryTracker.update(width, height)?.let { changed ->
+                if (changed.displayAspect != previousAspect) updateVertices()
+                post { onVideoGeometryChanged?.invoke(changed) }
+            }
 
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textureId)
             pixelBuffer.position(0)

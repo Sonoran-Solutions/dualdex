@@ -47,17 +47,33 @@ object GameStatusBarModel {
         else -> BatteryTone.NORMAL
     }
 
-    /** Game rect inside [w]x[h] minus a bar of [barH]: 3:2, as large as fits. Returns (gameW, gameH). */
-    fun gameSize(w: Int, h: Int, barH: Int): Pair<Int, Int> {
+    /**
+     * Game rect inside [w]x[h] minus a bar of [barH], as large as fits at [aspect] (width / height).
+     * Returns (gameW, gameH). The GBA's 3:2 keeps exact integer math.
+     */
+    fun gameSize(
+        w: Int,
+        h: Int,
+        barH: Int,
+        aspect: Float = CoreVideoGeometry.GBA_DEFAULT.displayAspect
+    ): Pair<Int, Int> {
         val availH = (h - barH).coerceAtLeast(0)
-        val gameW = minOf(w, availH * 3 / 2)
-        return gameW to gameW * 2 / 3
+        if (aspect == CoreVideoGeometry.GBA_DEFAULT.displayAspect || !aspect.isFinite() || aspect <= 0f) {
+            val gameW = minOf(w, availH * 3 / 2)
+            return gameW to gameW * 2 / 3
+        }
+        val gameW = minOf(w, (availH * aspect).toInt())
+        return gameW to minOf(availH, (gameW / aspect).toInt())
     }
+
+    /** Status bar height in px: 20dp, rounded. */
+    fun barHeightPx(density: Float): Int = (20f * density + 0.5f).toInt()
 }
 
 /**
  * Hosts the emulator surface and, when enabled in Settings, a status bar exactly as wide as the
- * game directly above it, with the game held at 3:2. Disabled, the surface fills the frame as before.
+ * game directly above it, with the game held at [videoAspect]. Disabled, the surface fills the
+ * frame as before.
  */
 class GameFrameLayout(
     context: Context,
@@ -66,7 +82,26 @@ class GameFrameLayout(
 ) : ViewGroup(context) {
 
     private val bar = StatusBarView(context, viewModel)
-    private val barHeight = (20 * resources.displayMetrics.density).toInt()
+    private var barHeight = GameStatusBarModel.barHeightPx(resources.displayMetrics.density)
+
+    /** The game picture (the emulator surface), or null before [setGameView]. */
+    val gameView: View? get() = getChildAt(1)
+
+    /** Display aspect of the core's video; set on the main thread when the core's geometry changes. */
+    var videoAspect: Float = CoreVideoGeometry.GBA_DEFAULT.displayAspect
+        set(value) {
+            if (field == value || !value.isFinite() || value <= 0f) return
+            field = value
+            requestLayout()
+        }
+
+    /** Re-derives everything sized from display density, after an in-place density change. */
+    fun refreshDensityMetrics() {
+        barHeight = GameStatusBarModel.barHeightPx(resources.displayMetrics.density)
+        bar.refreshDensityMetrics()
+        requestLayout()
+        invalidate()
+    }
 
     private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == SettingsManager.KEY_GAME_STATUS_BAR) applyEnabled()
@@ -109,7 +144,7 @@ class GameFrameLayout(
             game.measure(exactly(w), exactly(h))
             return
         }
-        val (gw, gh) = GameStatusBarModel.gameSize(w, h, barHeight)
+        val (gw, gh) = GameStatusBarModel.gameSize(w, h, barHeight, videoAspect)
         bar.measure(exactly(gw), exactly(barHeight))
         game.measure(exactly(gw), exactly(gh))
     }
@@ -132,11 +167,18 @@ class GameFrameLayout(
 }
 
 private class StatusBarView(context: Context, private val viewModel: CompanionViewModel) : View(context) {
-    private val density = resources.displayMetrics.density
+    private var density = resources.displayMetrics.density
     private val text = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
         textSize = 11 * density
         typeface = Typeface.DEFAULT_BOLD
+    }
+
+    fun refreshDensityMetrics() {
+        density = resources.displayMetrics.density
+        text.textSize = 11 * density
+        requestLayout()
+        invalidate()
     }
     private val fill = Paint()
     private var scope: CoroutineScope? = null

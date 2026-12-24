@@ -110,7 +110,8 @@ open class RomSessionManager(
         preferredTitle: String? = null,
         isDurable: Boolean = true,
         onEmulationPause: (() -> Unit)? = null,
-        onEmulationResume: (() -> Unit)? = null
+        onEmulationResume: (() -> Unit)? = null,
+        isSessionAlive: () -> Boolean = { true }
     ): SwitchResult {
         if (uri == null) return SwitchResult.Failure(
             reason = UserFacingErrorMapper.revokedOrMissingSafUri(UserFacingErrorMapper.SafTarget.ROM),
@@ -123,7 +124,8 @@ open class RomSessionManager(
             preferredTitle = preferredTitle,
             isDurable = isDurable,
             onEmulationPause = onEmulationPause,
-            onEmulationResume = onEmulationResume
+            onEmulationResume = onEmulationResume,
+            isSessionAlive = isSessionAlive
         )
     }
 
@@ -133,7 +135,8 @@ open class RomSessionManager(
         preferredTitle: String? = null,
         isDurable: Boolean = true,
         onEmulationPause: (() -> Unit)? = null,
-        onEmulationResume: (() -> Unit)? = null
+        onEmulationResume: (() -> Unit)? = null,
+        isSessionAlive: () -> Boolean = { true }
     ): SwitchResult {
         return executeSwitch(
             streamProvider = { if (file.exists()) file.inputStream() else null },
@@ -142,7 +145,8 @@ open class RomSessionManager(
             preferredTitle = preferredTitle,
             isDurable = isDurable,
             onEmulationPause = onEmulationPause,
-            onEmulationResume = onEmulationResume
+            onEmulationResume = onEmulationResume,
+            isSessionAlive = isSessionAlive
         )
     }
 
@@ -153,7 +157,8 @@ open class RomSessionManager(
         preferredTitle: String? = null,
         isDurable: Boolean = true,
         onEmulationPause: (() -> Unit)? = null,
-        onEmulationResume: (() -> Unit)? = null
+        onEmulationResume: (() -> Unit)? = null,
+        isSessionAlive: () -> Boolean = { true }
     ): SwitchResult = withContext(Dispatchers.IO) {
         sessionMutex.withLock {
             var coreMutationStarted = false
@@ -343,6 +348,12 @@ open class RomSessionManager(
                     }
                 runtimeHydrator.clearActive()
 
+                // A session torn down (or superseded as core owner) while the ROM was being
+                // prepared must not touch the process-wide core, saves, or audio at all.
+                if (!isSessionAlive()) {
+                    return@withLock SwitchResult.Failure(SESSION_ENDED_REASON)
+                }
+
                 // 2. Pause emulation and memory polling
                 onEmulationPause?.invoke()
                 audioDriver?.stop()
@@ -353,9 +364,16 @@ open class RomSessionManager(
                 // view model can be stale when another entry point switched ROMs meanwhile.
                 var switchAbortedDueToFlush = false
                 var switchFailureReason: String? = null
+                var switchAbortedDueToDeadSession = false
 
                 val switchSuccess = synchronized(SaveStateManager.globalSaveLock) {
                     coreCoordinator.executeExclusive {
+                        // Re-checked under the exclusive lock: the session may have ended while
+                        // this switch waited for it.
+                        if (!isSessionAlive()) {
+                            switchAbortedDueToDeadSession = true
+                            return@executeExclusive false
+                        }
                         val oldIdentity = saveStateManager.activeIdentity
                         if (oldIdentity != null && oldIdentity.isValid) {
                             val flushResult = saveStateManager.flushBatterySave(oldIdentity)
@@ -429,7 +447,13 @@ open class RomSessionManager(
                     }
                 }
 
+                if (switchAbortedDueToDeadSession) {
+                    // Nothing was mutated; the dead session's audio and core stay stopped.
+                    return@withLock SwitchResult.Failure(SESSION_ENDED_REASON)
+                }
+
                 if (switchAbortedDueToFlush) {
+                    if (!isSessionAlive()) return@withLock SwitchResult.Failure(SESSION_ENDED_REASON)
                     audioDriver?.start()
                     viewModel?.startPolling(100L)
                     onEmulationResume?.invoke()
@@ -448,7 +472,9 @@ open class RomSessionManager(
                     )
                 }
 
-                // 4. Post-switch initialization: audio and settings
+                // 4. Post-switch initialization: audio and settings. A session that ended
+                // after the load must never restart audio or resume emulation.
+                if (!isSessionAlive()) return@withLock SwitchResult.Failure(SESSION_ENDED_REASON)
                 audioDriver?.updateSampleRate()
                 audioDriver?.start()
 
@@ -518,6 +544,8 @@ open class RomSessionManager(
 
     companion object {
         private const val TAG = "RomSessionManager"
+        /** Failure reason when the owning session ended before or during the switch. */
+        const val SESSION_ENDED_REASON = "The game session ended before the ROM could load."
 
         /**
          * Reads a ROM file using a strictly capped chunked read so neither read volume nor

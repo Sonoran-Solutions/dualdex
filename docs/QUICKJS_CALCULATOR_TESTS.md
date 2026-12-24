@@ -402,6 +402,34 @@ boundaries, fail-closed inputs, and ruleset isolation, cleanup and
 cross-thread calls. The Gen 1-2 bundle evaluates in its own context, so the
 Gen III / H&S goldens and `calc_bundle.js` are untouched.
 
+## Gen 6-9 (`gen69_calc_bundle.js`) and Champions (`champions_calc_bundle.js`)
+
+`JS_CALC_RULESET_GEN69` and `JS_CALC_RULESET_CHAMPIONS` are further slots of the
+same engine. Both entries (`tools/calc-bundler/gen69_entry.js`,
+`champions_entry.js`) share the fail-closed request parsing in
+`modern-common.js`: an unknown key, name or out-of-range value is an error, and
+anything the engine fills in is listed in `assumptions`.
+
+- `gen69` takes `gen` 6, 7, 8 or 9 and accepts only that generation's mechanics
+  (Mega/Primal in 6-7, Z-Moves in 7, Dynamax in 8, Terastallization in 9).
+  Legends: Arceus is not modelled.
+- `champions` takes `mode: "champions_sp"` (Stat Points: 0-32 per stat, 66 in
+  total, flat Level 50) or `mode: "gen9_ev"` (EVs, IVs, level); a request never
+  mixes them. SP map to `EV = 8 * SP - 4` (0 for 0 SP), which gives exactly
+  `HP = base + SP + 75` and `floor((base + SP + 20) * nature)`.
+- `champions-data.js` holds the Champions Mega registry, move changes and new
+  abilities, with sources in its header. Abilities that 0.11.0 cannot reproduce
+  exactly are refused, not approximated. Tera is accepted but reported as
+  hypothetical in SP mode. Roster and regulation legality are not checked.
+
+```bash
+cd tools/calc-bundler && npm run build:champions && npm run build:gen69   # regenerate; rebuild twice and compare sha256sum
+node tools/calc-bundler/test_champions_and_gen69.js                       # fast check of the shipped artifacts
+```
+
+`native/tests/test_js_calc_modern.c` runs both bundles through the production
+engine, including ruleset isolation. Both checks are part of `calc_test()`.
+
 ## Scope
 
 This suite establishes calculator execution and regression coverage for the

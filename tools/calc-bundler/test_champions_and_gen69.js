@@ -1,0 +1,396 @@
+#!/usr/bin/env node
+// Champions and Gen 6-9 calculator checks against the SHIPPED artifacts
+// (app/src/main/assets/{champions,gen69}_calc_bundle.js), each evaluated in a
+// fresh `vm` context the way QuickJS evaluates it. No npm dependencies.
+//
+//   node tools/calc-bundler/test_champions_and_gen69.js
+//
+// Expected values never come from the bundles. Every damage case states its
+// hand-derived Attack, Defense, power and modifiers, and `rolls()` below is an
+// independent implementation of the published Gen 6+ formula:
+//   base = floor(floor(floor(2*L/5 + 2) * BP * A / D) / 50) + 2
+//        -> spread 3072 -> Parental Bond child -> weather -> crit floor(x1.5)
+//   roll = floor(base * r / 100), r = 85..100 -> STAB -> type -> burn -> final
+// where "-> m" multiplies by m/4096 and rounds half down.
+// Stats: Champions HP = B + SP + 75, other = floor((B + SP + 20) * nature);
+//        main series = floor(floor((2*B + IV + floor(EV/4)) * L / 100 + 5) * nature).
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+
+const ASSETS = path.join(__dirname, '..', '..', 'app', 'src', 'main', 'assets');
+function load(name) {
+  const sandbox = {};
+  vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(path.join(ASSETS, name), 'utf8'), sandbox, { filename: name });
+  return (request) => {
+    const text = sandbox.DualDexCalc.calculateDamage(typeof request === 'string' ? request : JSON.stringify(request));
+    if (typeof text !== 'string') throw new Error('calculateDamage must return a JSON string');
+    return JSON.parse(text);
+  };
+}
+const champions = load('champions_calc_bundle.js');
+const gen69 = load('gen69_calc_bundle.js');
+
+let passed = 0;
+let failed = 0;
+function check(name, condition, detail) {
+  if (condition) {
+    passed++;
+  } else {
+    failed++;
+    console.log('  [FAIL] ' + name + (detail === undefined ? '' : ': ' + detail));
+  }
+}
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+const mul = (x, m) => Math.floor((x * m + 2047) / 4096);
+const chain = (mods) => mods.reduce((acc, m) => Math.floor((acc * m + 2048) / 4096), 4096);
+/** a / d / bp take their own modifier lists, already in application order. */
+function rolls(c) {
+  const bp = Math.max(1, mul(c.bp, chain(c.bpMods || [])));
+  const a = Math.max(1, mul(c.a, chain(c.aMods || [])));
+  const d = Math.max(1, mul(c.d, chain(c.dMods || [])));
+  let base = Math.floor(Math.floor((Math.floor((2 * (c.level || 50)) / 5 + 2) * bp * a) / d) / 50) + 2;
+  if (c.spread) base = mul(base, 3072);
+  if (c.child) base = mul(base, c.child);
+  if (c.weather) base = mul(base, c.weather);
+  if (c.crit) base = Math.floor(base * 1.5);
+  const out = [];
+  for (let r = 85; r <= 100; r++) {
+    let x = Math.floor((base * r) / 100);
+    x = Math.floor(mul(x, c.stab || 4096) * (c.eff === undefined ? 1 : c.eff));
+    if (c.burn) x = Math.floor(x / 2);
+    out.push(mul(Math.max(1, x), chain(c.final || [])) || 1);
+  }
+  return out;
+}
+const STAB = 6144;
+const DOUBLE = 8192;
+
+/** expected: `rolls()` input, or an array of them for multi-strike moves, plus optional field checks. */
+function damageCase(calc, name, request, expected, extra) {
+  const r = calc(request);
+  check(name + ' succeeds', r.success === true, r.error);
+  if (!r.success) return r;
+  const wanted = (Array.isArray(expected) ? expected : [expected]).map(rolls);
+  check(name + ' 16 rolls', same(r.damageByHit, wanted), JSON.stringify(r.damageByHit) + ' expected ' + JSON.stringify(wanted));
+  const min = wanted.reduce((s, w) => s + w[0], 0);
+  const max = wanted.reduce((s, w) => s + w[15], 0);
+  check(name + ' range', r.minDamage === min && r.maxDamage === max && same(r.range, [min, max]));
+  for (const [key, value] of Object.entries(extra || {})) check(name + ' ' + key, same(r[key], value), JSON.stringify(r[key]));
+  return r;
+}
+function rejects(calc, name, request, pattern) {
+  const r = calc(request);
+  check('rejects ' + name, r.success === false && pattern.test(r.error), JSON.stringify(r).slice(0, 200));
+}
+
+// ---------------------------------------------------------------------------
+// Champions: stats
+// ---------------------------------------------------------------------------
+const NEUTRAL = { nature: 'Serious' };
+const mon = (species, ability, extra) => Object.assign({ species, ability }, NEUTRAL, extra);
+const sp = (attacker, defender, move, field) => ({
+  mode: 'champions_sp', attacker, defender, move: typeof move === 'string' ? { name: move } : move, field: field || {},
+});
+const ev = (attacker, defender, move, field) => Object.assign(sp(attacker, defender, move, field), { mode: 'gen9_ev' });
+
+// Garchomp 108/130/95/80/85/102, Jolly 2 HP / 32 Atk / 32 Spe (the classic 32/32/2):
+//   HP 108+2+75 = 185, Atk 130+32+20 = 182, Def 115, SpA floor(100*0.9) = 90, SpD 105, Spe floor(154*1.1) = 169
+const GARCHOMP = mon('Garchomp', 'Rough Skin', { nature: 'Jolly', sps: { hp: 2, atk: 32, spe: 32 } });
+// Incineroar 95/115/90/80/90/60, 32 HP: HP 202, Atk 135, Def 110, SpA 100, SpD 110, Spe 80
+const INCINEROAR = mon('Incineroar', 'Blaze', { sps: { hp: 32 } });
+{
+  const r = champions(sp(GARCHOMP, INCINEROAR, 'Protect'));
+  check('SP 32/32/2 is legal (516 EV equivalent)', r.success === true, r.error);
+  check('SP stats Garchomp', same(r.attacker.stats, { hp: 185, atk: 182, def: 115, spa: 90, spd: 105, spe: 169 }), JSON.stringify(r.attacker));
+  check('SP stats Incineroar', same(r.defender.stats, { hp: 202, atk: 135, def: 110, spa: 100, spd: 110, spe: 80 }), JSON.stringify(r.defender));
+  check('Champions is flat level 50', r.attacker.level === 50 && r.defender.level === 50);
+  check('status move deals 0', r.maxDamage === 0 && r.desc === '');
+}
+{
+  // Every SP value, every nature direction, on both a HP and a non-HP stat.
+  let ok = true;
+  for (let n = 0; n <= 32; n++) {
+    for (const [nature, percent] of [['Adamant', 110], ['Serious', 100], ['Modest', 90]]) {
+      const r = champions(sp(mon('Garchomp', 'Rough Skin', { nature, sps: { hp: n, atk: n } }), INCINEROAR, 'Protect'));
+      ok = ok && r.success && r.attacker.stats.hp === 108 + n + 75 && r.attacker.stats.atk === Math.floor(((130 + n + 20) * percent) / 100);
+    }
+  }
+  check('SP formula for every SP 0..32 x nature +/0/-', ok);
+}
+{
+  const r = champions(sp(mon('Shedinja', 'Wonder Guard', { sps: { hp: 32 } }), INCINEROAR, 'Protect'));
+  check('Shedinja HP is always 1', r.success && r.attacker.stats.hp === 1, JSON.stringify(r));
+}
+
+// ---------------------------------------------------------------------------
+// Champions: Doubles
+// ---------------------------------------------------------------------------
+// Earthquake, 100 BP, STAB, Ground vs Fire/Dark x2: A 182, D 110
+const EQ = { bp: 100, a: 182, d: 110, stab: STAB, eff: 2 };
+const quake = (move, field, atk, def) => sp(Object.assign({}, GARCHOMP, atk), Object.assign({}, INCINEROAR, def), move || 'Earthquake', field);
+damageCase(champions, 'Doubles spread x0.75', quake(), Object.assign({ spread: true }, EQ), { isSpread: true, ruleset: 'champions_sp' });
+damageCase(champions, 'one remaining target is not reduced', quake({ name: 'Earthquake', hitsSingleTarget: true }), EQ, { isSpread: false });
+damageCase(champions, 'Singles is not reduced', quake(null, { gameType: 'Singles' }), EQ, { isSpread: false });
+damageCase(champions, 'single-target move in Doubles', quake('High Horsepower'), Object.assign({}, EQ, { bp: 95 }), { isSpread: false });
+damageCase(champions, 'Helping Hand x1.5', quake(null, { attackerSide: { isHelpingHand: true } }), Object.assign({ spread: true, bpMods: [6144] }, EQ));
+damageCase(champions, 'Friend Guard x0.75', quake(null, { defenderSide: { isFriendGuard: true } }), Object.assign({ spread: true, final: [3072] }, EQ));
+damageCase(champions, 'Doubles Reflect 2732/4096', quake(null, { defenderSide: { isReflect: true } }), Object.assign({ spread: true, final: [2732] }, EQ));
+damageCase(champions, 'Singles Reflect x0.5', quake(null, { gameType: 'Singles', defenderSide: { isReflect: true } }), Object.assign({ final: [2048] }, EQ));
+damageCase(champions, 'Aurora Veil does not stack with Reflect', quake(null, { defenderSide: { isReflect: true, isAuroraVeil: true } }), Object.assign({ spread: true, final: [2732] }, EQ));
+damageCase(champions, 'crit x1.5 ignores Reflect', quake({ name: 'Earthquake', isCrit: true }, { defenderSide: { isReflect: true } }), Object.assign({ spread: true, crit: true }, EQ));
+damageCase(champions, 'burn halves', quake(null, {}, { status: 'brn' }), Object.assign({ spread: true, burn: true }, EQ));
+damageCase(champions, '+1 Attack', quake(null, {}, { boosts: { atk: 1 } }), Object.assign({ spread: true }, EQ, { a: 273 }));
+damageCase(champions, 'Grassy Terrain halves Earthquake', quake(null, { terrain: 'Grassy' }), Object.assign({ spread: true, bpMods: [2048] }, EQ));
+damageCase(champions, 'Life Orb 5324/4096', quake(null, {}, { item: 'Life Orb' }), Object.assign({ spread: true, final: [5324] }, EQ));
+// Ruin: Sword lowers Def, Tablets lowers Atk; both as an ally's field aura
+damageCase(champions, 'Sword of Ruin', quake(null, { isSwordOfRuin: true }), Object.assign({ spread: true, dMods: [3072] }, EQ));
+damageCase(champions, 'Tablets of Ruin', quake(null, { isTabletsOfRuin: true }), Object.assign({ spread: true, aMods: [3072] }, EQ));
+check('Light Screen does not affect a physical hit', same(champions(quake(null, { defenderSide: { isLightScreen: true } })).damage, champions(quake()).damage));
+check('Protect blocks', champions(quake(null, { defenderSide: { isProtected: true } })).maxDamage === 0);
+
+// Chi-Yu 55/80/80/135/120/100, Modest 32 SpA: SpA floor(187*1.1) = 205. Heat Wave 95 BP vs Incineroar SpD 110: Fire resists x0.5
+const CHI_YU = mon('Chi-Yu', 'Beads of Ruin', { nature: 'Modest', sps: { spa: 32 } });
+const HEAT = { bp: 95, a: 205, d: 110, dMods: [3072], spread: true, stab: STAB, eff: 0.5 };
+damageCase(champions, 'Beads of Ruin ability', sp(CHI_YU, INCINEROAR, 'Heat Wave'), HEAT);
+damageCase(champions, 'Beads of Ruin + Vessel of Ruin', sp(CHI_YU, INCINEROAR, 'Heat Wave', { isVesselOfRuin: true }), Object.assign({ aMods: [3072] }, HEAT));
+damageCase(champions, 'Sun x1.5 Fire', sp(CHI_YU, INCINEROAR, 'Heat Wave', { weather: 'Sun' }), Object.assign({ weather: 6144 }, HEAT));
+damageCase(champions, 'Rain x0.5 Fire', sp(CHI_YU, INCINEROAR, 'Heat Wave', { weather: 'Rain' }), Object.assign({ weather: 2048 }, HEAT));
+damageCase(champions, 'Light Screen in Doubles', sp(CHI_YU, INCINEROAR, 'Heat Wave', { defenderSide: { isLightScreen: true } }), Object.assign({ final: [2732] }, HEAT));
+// Snow: Ice-type Def x1.5. Abomasnow Def 75+20 = 95 -> 142; Ground vs Grass/Ice = x0.5
+damageCase(champions, 'Snow x1.5 Ice Def', sp(GARCHOMP, mon('Abomasnow', 'Soundproof'), 'Earthquake', { weather: 'Snow' }),
+  { bp: 100, a: 182, d: 142, spread: true, stab: STAB, eff: 0.5 });
+
+// ---------------------------------------------------------------------------
+// Champions: Tera
+// ---------------------------------------------------------------------------
+const tera = (teraType, move, extra) => sp(Object.assign({ teraType }, GARCHOMP), INCINEROAR, Object.assign({ name: move }, extra));
+{
+  const r = damageCase(champions, 'Tera STAB on an original type x2', tera('Ground', 'Earthquake'), Object.assign({ spread: true }, EQ, { stab: DOUBLE }));
+  check('Tera is flagged as hypothetical', r.assumptions.some((a) => /hypothetical/.test(a)), JSON.stringify(r.assumptions));
+}
+damageCase(champions, 'Tera into another type keeps original STAB x1.5', tera('Fire', 'Earthquake'), Object.assign({ spread: true }, EQ));
+// Rock Slide 75 BP, Rock vs Fire/Dark x2
+damageCase(champions, 'Tera STAB on a new type x1.5', tera('Rock', 'Rock Slide'), { bp: 75, a: 182, d: 110, spread: true, stab: STAB, eff: 2 });
+damageCase(champions, 'Stellar first use, original type x2', tera('Stellar', 'Earthquake', { isStellarFirstUse: true }), Object.assign({ spread: true }, EQ, { stab: DOUBLE }));
+damageCase(champions, 'Stellar first use, other type 4915/4096', tera('Stellar', 'Rock Slide', { isStellarFirstUse: true }), { bp: 75, a: 182, d: 110, spread: true, stab: 4915, eff: 2 });
+damageCase(champions, 'Stellar already used', tera('Stellar', 'Rock Slide'), { bp: 75, a: 182, d: 110, spread: true, eff: 2 });
+damageCase(champions, 'defensive Tera replaces the type chart', sp(GARCHOMP, Object.assign({ teraType: 'Grass' }, INCINEROAR), 'Earthquake'),
+  Object.assign({ spread: true }, EQ, { eff: 0.5 }));
+
+// ---------------------------------------------------------------------------
+// Champions: Mega Evolution and Champions-only data
+// ---------------------------------------------------------------------------
+const mega = (species, megaForm, extra) => Object.assign({ species, megaForm }, NEUTRAL, extra);
+{
+  // Charizard-Mega-X 78/130/111/130/85/100 Fire/Dragon, Tough Claws. Atk 130+32+20 = 182. Flare Blitz 120 BP contact.
+  const r = damageCase(champions, 'Mega Charizard X', sp(mega('Charizard', 'Charizard-Mega-X', { sps: { atk: 32 } }), INCINEROAR, 'Flare Blitz'),
+    { bp: 120, bpMods: [5325], a: 182, d: 110, stab: STAB, eff: 0.5 });
+  check('Mega swaps types, ability and stone', same([r.attacker.types, r.attacker.ability, r.attacker.item], [['Fire', 'Dragon'], 'Tough Claws', 'Charizardite X']), JSON.stringify(r.attacker));
+  check('Mega swaps base stats', same(r.attacker.baseStats, { hp: 78, atk: 130, def: 111, spa: 130, spd: 85, spe: 100 }));
+  check('Mega Y is a different form', same(champions(sp(mega('Charizard', 'Charizard-Mega-Y'), INCINEROAR, 'Protect')).attacker.types, ['Fire', 'Flying']));
+}
+{
+  // Champions Mega Starmie has 100 base Attack (not 140) and Huge Power: 120 x2 = 240. Liquidation 85 BP, Water vs Fire/Dark x2.
+  const r = damageCase(champions, 'Mega Starmie', sp(mega('Starmie', 'Starmie-Mega'), INCINEROAR, 'Liquidation'), { bp: 85, a: 120, aMods: [DOUBLE], d: 110, stab: STAB, eff: 2 });
+  check('Mega Starmie Champions Attack', r.attacker.baseStats.atk === 100);
+}
+{
+  // Dragonize: Mega Feraligatr 160 Atk -> 180, Body Slam 85 BP Normal -> Dragon x1.2, STAB (Water/Dragon) vs Fire/Dark x1
+  const r = damageCase(champions, 'Dragonize', sp(mega('Feraligatr', 'Feraligatr-Mega'), INCINEROAR, 'Body Slam'),
+    { bp: 85, bpMods: [4915], a: 180, d: 110, stab: STAB }, { moveType: 'Dragon' });
+  check('Dragonize reports the real item and ability', r.attacker.item === 'Feraligite' && r.attacker.ability === 'Dragonize' && !/Dragon Fang/.test(r.desc), r.desc);
+}
+{
+  // Fire Mane: Mega Pyroar SpA 129+20 = 149 x1.5. Flamethrower 90 BP vs Garchomp SpD 105: Fire vs Dragon/Ground x0.5
+  const r = damageCase(champions, 'Fire Mane', sp(mega('Pyroar', 'Pyroar-Mega'), GARCHOMP, 'Flamethrower'), { bp: 90, a: 149, aMods: [6144], d: 105, stab: STAB, eff: 0.5 });
+  check('Fire Mane is named in the description', /Fire Mane/.test(r.desc) && !/Flash Fire/.test(r.desc), r.desc);
+}
+// Mega Sol: Mega Meganium (Grass/Fairy) SpA 143+20 = 163. Solar Beam keeps its 120 BP in Sand; Weather Ball becomes a 100 BP Fire move with the sun boost and no STAB.
+damageCase(champions, 'Mega Sol Weather Ball', sp(mega('Meganium', 'Meganium-Mega'), GARCHOMP, 'Weather Ball'), { bp: 100, a: 163, d: 105, weather: 6144, eff: 0.5 }, { moveType: 'Fire' });
+damageCase(champions, 'Mega Sol Solar Beam in Sand', sp(mega('Meganium', 'Meganium-Mega'), GARCHOMP, 'Solar Beam', { weather: 'Sand' }), { bp: 120, a: 163, d: 105, stab: STAB });
+check('Eelevate is immune to Ground', champions(sp(GARCHOMP, mega('Eelektross', 'Eelektross-Mega'), 'Earthquake')).maxDamage === 0);
+// Aura Guard: Mega Lucario Z Def 70+20 = 90, Fighting/Steel: Dragon x0.5. Dragon Claw makes contact.
+damageCase(champions, 'Aura Guard halves contact', sp(GARCHOMP, mega('Lucario', 'Lucario-Mega-Z'), 'Dragon Claw'), { bp: 80, a: 182, d: 90, stab: STAB, eff: 0.5, final: [2048] });
+damageCase(champions, 'Champions move rebalance (Beak Blast 120)', sp(mon('Toucannon', 'Keen Eye'), INCINEROAR, 'Beak Blast'), { bp: 120, a: 140, d: 110, stab: STAB });
+damageCase(champions, 'gen9_ev keeps Beak Blast at 100', ev(mon('Toucannon', 'Keen Eye'), mon('Incineroar', 'Blaze'), 'Beak Blast'), { bp: 100, a: 140, d: 110, stab: STAB }, { ruleset: 'gen9_ev' });
+
+// ---------------------------------------------------------------------------
+// Champions: speed
+// ---------------------------------------------------------------------------
+{
+  // Garchomp 169. Rotom-Wash 86 Spe -> 106. Icy Wind: 169 -> floor(169*2/3) = 112.
+  const rotom = mon('Rotom-Wash', 'Levitate');
+  let s = champions(sp(rotom, GARCHOMP, 'Icy Wind')).speed;
+  check('Icy Wind drops Speed one stage', s.attacker === 106 && s.defender === 169 && s.first === 'defender' && s.defenderAfterMove === 112 && s.firstAfterMove === 'defender', JSON.stringify(s));
+  s = champions(sp(rotom, GARCHOMP, 'Electroweb')).speed;
+  check('Electroweb into a Ground type has no effect', s.defenderAfterMove === undefined, JSON.stringify(s));
+  s = champions(sp(rotom, INCINEROAR, 'Electroweb', { attackerSide: { isTailwind: true } })).speed;
+  check('Electroweb + Tailwind', s.attacker === 212 && s.defender === 80 && s.defenderAfterMove === 53, JSON.stringify(s));
+  s = champions(sp(rotom, Object.assign({}, INCINEROAR, { item: 'Clear Amulet' }), 'Icy Wind')).speed;
+  check('Clear Amulet blocks the drop', s.defenderAfterMove === undefined);
+  s = champions(sp(rotom, GARCHOMP, 'Protect', { isTrickRoom: true })).speed;
+  check('Trick Room reverses the order', s.first === 'attacker' && s.isTrickRoom === true, JSON.stringify(s));
+  s = champions(sp(rotom, rotom, 'Protect')).speed;
+  check('equal Speed is a tie', s.first === 'tie');
+  s = champions(sp(Object.assign({}, GARCHOMP, { item: 'Choice Scarf' }), Object.assign({}, GARCHOMP, { status: 'par' }), 'Protect')).speed;
+  check('Choice Scarf x1.5 (half rounds down) and paralysis x0.5', s.attacker === 253 && s.defender === 84, JSON.stringify(s));
+  // Regieleki 200+32+20 = 252, Timid 277; +6 = 1108; Scarf + Tailwind = 3324. 10000 - 3324 = 6676 stays below 8192, so it moves first in Trick Room.
+  const fast = mon('Regieleki', 'Transistor', { nature: 'Timid', sps: { spe: 32 }, item: 'Choice Scarf', boosts: { spe: 6 } });
+  s = champions(sp(fast, INCINEROAR, 'Protect', { isTrickRoom: true, attackerSide: { isTailwind: true } })).speed;
+  check('Trick Room wraps at 1809 Speed', s.attacker === 3324 && s.first === 'attacker', JSON.stringify(s));
+}
+{
+  // Flutter Mane 55/55/55/135/135/135, 32 Spe: Spe 187 is highest -> x1.5 = 280 (half rounds down) in sun or with Booster Energy
+  const mane = mon('Flutter Mane', 'Protosynthesis', { sps: { spe: 32 } });
+  check('Protosynthesis Speed in sun', champions(sp(mane, INCINEROAR, 'Protect', { weather: 'Sun' })).speed.attacker === 280);
+  check('Protosynthesis inactive without a trigger', champions(sp(mane, INCINEROAR, 'Protect')).speed.attacker === 187);
+  // 32 SpA instead: SpA 187 x5325/4096. Moonblast 95 BP, Fairy vs Fire/Dark: 0.5 * 2 = 1
+  damageCase(champions, 'Protosynthesis SpA', sp(mon('Flutter Mane', 'Protosynthesis', { sps: { spa: 32 }, item: 'Booster Energy' }), INCINEROAR, 'Moonblast'),
+    { bp: 95, a: 187, aMods: [5325], d: 110, stab: STAB });
+  // Iron Hands 154/140/108/50/68/50, 32 Atk = 192 in Electric Terrain. Drain Punch 75 BP, Fighting vs Fire/Dark x2
+  damageCase(champions, 'Quark Drive Atk', sp(mon('Iron Hands', 'Quark Drive', { sps: { atk: 32 } }), INCINEROAR, 'Drain Punch', { terrain: 'Electric' }),
+    { bp: 75, a: 192, aMods: [5325], d: 110, stab: STAB, eff: 2 });
+}
+
+// gen9_ev: level 50 Garchomp 252 Atk Jolly = floor((260+31+63)/2)+5 = 182, same stat as 32 SP
+damageCase(champions, 'gen9_ev mode', ev(mon('Garchomp', 'Rough Skin', { nature: 'Jolly', evs: { atk: 252, spe: 252, hp: 4 } }), mon('Incineroar', 'Blaze', { evs: { hp: 252 } }), 'Earthquake'),
+  Object.assign({ spread: true }, EQ));
+
+// ---------------------------------------------------------------------------
+// Champions: fail closed
+// ---------------------------------------------------------------------------
+const badMon = (extra) => sp(Object.assign({}, GARCHOMP, extra), INCINEROAR, 'Earthquake');
+rejects(champions, '33 SP', badMon({ sps: { atk: 33 } }), /0\.\.32/);
+rejects(champions, 'negative SP', badMon({ sps: { atk: -1 } }), /0\.\.32/);
+rejects(champions, 'fractional SP', badMon({ sps: { atk: 1.5 } }), /0\.\.32/);
+rejects(champions, '67 SP total', badMon({ sps: { atk: 32, spe: 32, hp: 3 } }), /total 67 exceeds 66/);
+rejects(champions, 'EVs in SP mode', badMon({ evs: { atk: 252 } }), /Unsupported attacker field: "evs"/);
+rejects(champions, 'IVs in SP mode', badMon({ ivs: { atk: 0 } }), /Unsupported attacker field: "ivs"/);
+rejects(champions, 'level 100 in SP mode', badMon({ level: 100 }), /always 50/);
+rejects(champions, 'SPs in EV mode', ev(GARCHOMP, mon('Incineroar', 'Blaze'), 'Earthquake'), /Unsupported attacker field: "sps"/);
+rejects(champions, 'EV total 511+', ev(mon('Garchomp', 'Rough Skin', { evs: { atk: 252, spe: 252, hp: 12 } }), mon('Incineroar', 'Blaze'), 'Earthquake'), /exceeds 510/);
+rejects(champions, 'missing mode', { attacker: GARCHOMP, defender: INCINEROAR, move: { name: 'Earthquake' } }, /mode must be one of/);
+rejects(champions, 'unlisted Mega', badMon({ megaForm: 'Garchomp-Mega-X' }), /not a Champions Mega/);
+rejects(champions, 'inherited name as Mega', badMon({ megaForm: 'constructor' }), /not a Champions Mega/);
+rejects(champions, 'Mega of another species', badMon({ megaForm: 'Lucario-Mega', ability: undefined }), /needs species Lucario/);
+rejects(champions, 'Mega with the wrong stone', sp(mega('Charizard', 'Charizard-Mega-X', { item: 'Charizardite Y' }), INCINEROAR, 'Protect'), /needs Charizardite X/);
+rejects(champions, 'Mega with the wrong ability', sp(mega('Charizard', 'Charizard-Mega-X', { ability: 'Blaze' }), INCINEROAR, 'Protect'), /always has Tough Claws/);
+rejects(champions, 'Mega + Tera', sp(mega('Charizard', 'Charizard-Mega-X', { teraType: 'Fire' }), INCINEROAR, 'Protect'), /both Mega Evolved and Terastallized/);
+rejects(champions, 'Mega form as species', sp(mon('Charizard-Mega-X', 'Tough Claws'), INCINEROAR, 'Protect'), /megaForm/);
+rejects(champions, 'Mega in gen9_ev', ev(mega('Charizard', 'Charizard-Mega-X'), mon('Incineroar', 'Blaze'), 'Protect'), /not available in gen9_ev/);
+rejects(champions, 'unknown Tera Type', badMon({ teraType: 'Shadow' }), /Unknown attacker\.teraType/);
+rejects(champions, 'Stellar first use without Stellar', quake({ name: 'Earthquake', isStellarFirstUse: true }), /needs attacker\.teraType Stellar/);
+rejects(champions, 'boostedStat without a Paradox ability', badMon({ boostedStat: 'atk' }), /requires Protosynthesis/);
+rejects(champions, 'Hail', quake(null, { weather: 'Hail' }), /field\.weather must be one of/);
+rejects(champions, 'Helping Hand in Singles', quake(null, { gameType: 'Singles', attackerSide: { isHelpingHand: true } }), /requires Doubles/);
+rejects(champions, 'unknown field flag', quake(null, { isSunny: true }), /Unsupported field field/);
+rejects(champions, 'non-boolean flag', quake(null, { isTrickRoom: 1 }), /must be a boolean/);
+rejects(champions, 'boost +7', badMon({ boosts: { atk: 7 } }), /-6\.\.6/);
+rejects(champions, 'curHP above max', badMon({ curHP: 186 }), /1\.\.185/);
+rejects(champions, 'curHP 0', badMon({ curHP: 0 }), /1\.\.185/);
+rejects(champions, 'unknown species', badMon({ species: 'Missingno-X' }), /Unknown attacker\.species/);
+rejects(champions, 'inherited name as species', badMon({ species: 'constructor' }), /Unknown attacker\.species/);
+rejects(champions, 'unknown item', badMon({ item: 'Not An Item' }), /Unknown attacker\.item/);
+rejects(champions, 'unknown move', quake('Not A Move'), /Unknown move\.name/);
+rejects(champions, 'hits on a single-hit move', quake({ name: 'Earthquake', hits: 3 }), /move\.hits/);
+rejects(champions, 'Piercing Drill through Protect', sp(mega('Excadrill', 'Excadrill-Mega'), INCINEROAR, 'Drill Run', { defenderSide: { isProtected: true } }), /not modelled/);
+for (const raw of ['{not json', 'null', '[]', '']) rejects(champions, 'malformed ' + JSON.stringify(raw), raw, /./);
+
+// ---------------------------------------------------------------------------
+// Gen 6-9 (level 50, 31 IVs, 0 EVs unless stated: other = B + 20, HP = B + 75)
+// ---------------------------------------------------------------------------
+const g = (gen, attacker, defender, move, field) => ({ gen, attacker, defender, move: typeof move === 'string' ? { name: move } : move, field: field || {} });
+const PIXIE = mon('Sylveon', 'Pixilate'); // SpA 110+20 = 130
+const CHOMP = mon('Garchomp', 'Rough Skin'); // Atk 150, Def 115, SpD 105, Dragon/Ground
+
+for (const [gen, ruleset] of [[6, 'gen6_xy_oras'], [7, 'gen7_sm_usum'], [8, 'gen8_swsh_bdsp'], [9, 'gen9_sv']]) {
+  damageCase(gen69, 'Gen ' + gen + ' Fairy hits Dragon x2', g(gen, PIXIE, CHOMP, 'Moonblast'), { bp: 95, a: 130, d: 105, stab: STAB, eff: 2 }, { ruleset, gen });
+  check('Gen ' + gen + ' Dragon cannot hit Fairy', gen69(g(gen, CHOMP, PIXIE, 'Dragon Claw')).maxDamage === 0);
+  // -ate: x1.3 (5325) in Gen 6, x1.2 (4915) from Gen 7. Swift 60 BP Normal -> Fairy
+  damageCase(gen69, 'Gen ' + gen + ' Pixilate', g(gen, PIXIE, CHOMP, 'Swift'), { bp: 60, bpMods: [gen === 6 ? 5325 : 4915], a: 130, d: 105, stab: STAB, eff: 2 }, { moveType: 'Fairy' });
+  damageCase(gen69, 'Gen ' + gen + ' crit x1.5', g(gen, PIXIE, CHOMP, { name: 'Moonblast', isCrit: true }), { bp: 95, a: 130, d: 105, crit: true, stab: STAB, eff: 2 });
+  // Grounded terrain: x1.5 (6144) in Gen 6-7, x1.3 (5325) from Gen 8. Jolteon SpA 130 Thunderbolt 90 vs Sylveon SpD 150
+  damageCase(gen69, 'Gen ' + gen + ' Electric Terrain', g(gen, mon('Jolteon', 'Volt Absorb'), PIXIE, 'Thunderbolt', { terrain: 'Electric' }),
+    { bp: 90, bpMods: [gen <= 7 ? 6144 : 5325], a: 130, d: 150, stab: STAB });
+  damageCase(gen69, 'Gen ' + gen + ' Doubles spread', g(gen, CHOMP, PIXIE, 'Earthquake', { gameType: 'Doubles' }), { bp: 100, a: 150, d: 85, spread: true, stab: STAB });
+}
+for (const [gen, child] of [[6, 2048], [7, 1024]]) {
+  // Mega Kangaskhan Atk 125+20 = 145. Body Slam 85 BP; the child strike is x0.5 in Gen 6, x0.25 in Gen 7
+  const hit = { bp: 85, a: 145, d: 115, stab: STAB };
+  const r = damageCase(gen69, 'Gen ' + gen + ' Parental Bond', g(gen, mega('Kangaskhan', 'Kangaskhan-Mega'), CHOMP, 'Body Slam'), [hit, Object.assign({ child }, hit)]);
+  check('Gen ' + gen + ' two strikes, no single roll table', r.damage === null && r.attacker.item === 'Kangaskhanite');
+}
+{
+  const r = gen69(g(6, mon('Kyogre', 'Drizzle', { item: 'Blue Orb' }), CHOMP, 'Protect'));
+  check('an orb alone does not transform', r.success && r.attacker.species === 'Kyogre');
+  const p = gen69(g(6, { species: 'Kyogre', megaForm: 'Kyogre-Primal', nature: 'Serious' }, CHOMP, 'Protect'));
+  check('Primal Reversion', p.success && p.attacker.ability === 'Primordial Sea' && p.attacker.baseStats.spa === 180, JSON.stringify(p));
+}
+// Gen 7: Z-Moves. Thunderbolt 90 -> Gigavolt Havoc 175. Raichu-Alola SpA 95+20 = 115, Electric/Psychic; Sylveon SpD 150
+damageCase(gen69, 'Gen 7 Z-Move', g(7, mon('Raichu-Alola', 'Surge Surfer', { item: 'Electrium Z' }), PIXIE, { name: 'Thunderbolt', useZ: true }),
+  { bp: 175, a: 115, d: 150, stab: STAB }, { moveName: 'Gigavolt Havoc', movePower: 175 });
+damageCase(gen69, 'Gen 7 signature Z-Move', g(7, mon('Raichu-Alola', 'Surge Surfer', { item: 'Aloraichium Z' }), PIXIE, { name: 'Thunderbolt', useZ: true }),
+  { bp: 175, a: 115, d: 150, stab: STAB }, { moveName: 'Stoked Sparksurfer' });
+damageCase(gen69, 'Gen 7 Aurora Veil', g(7, CHOMP, PIXIE, 'Earthquake', { defenderSide: { isAuroraVeil: true } }), { bp: 100, a: 150, d: 85, stab: STAB, final: [2048] });
+check('Gen 7 Beast Boost holder', gen69(g(7, mon('Kartana', 'Beast Boost', { boosts: { atk: 1 } }), PIXIE, 'Leaf Blade')).success);
+check('Gen 7 Alolan form typing', same(gen69(g(7, mon('Marowak-Alola', 'Rock Head'), PIXIE, 'Protect')).attacker.types, ['Fire', 'Ghost']));
+{
+  // Gen 8: Dynamax doubles HP (Garchomp 183 -> 366). Earthquake 100 -> Max Quake 130
+  const max = mon('Garchomp', 'Rough Skin', { isDynamaxed: true });
+  const r = damageCase(gen69, 'Gen 8 Max Move', g(8, max, mon('Sylveon', 'Pixilate', { isDynamaxed: true }), 'Earthquake'), { bp: 130, a: 150, d: 85, stab: STAB }, { moveName: 'Max Quake' });
+  check('Gen 8 Dynamax HP x2', r.attacker.maxHP === 366 && r.attacker.stats.hp === 183 && r.defender.maxHP === 340, JSON.stringify(r.defender));
+  check('Gen 8 Dynamax Level 0 HP x1.5', gen69(g(8, CHOMP, mon('Sylveon', 'Pixilate', { isDynamaxed: true, dynamaxLevel: 0 }), 'Earthquake')).defender.maxHP === 255);
+  check('Gen 8 G-Max Move', gen69(g(8, mon('Charizard-Gmax', 'Blaze', { isDynamaxed: true }), PIXIE, 'Flamethrower')).moveName === 'G-Max Wildfire');
+}
+// Heavy-Duty Boots keep Multiscale through Stealth Rock. Dragonite Def 115, Dragon Claw 80 BP x2
+const nite = (item) => mon('Dragonite', 'Multiscale', { item });
+damageCase(gen69, 'Gen 8 Heavy-Duty Boots', g(8, CHOMP, nite('Heavy-Duty Boots'), 'Dragon Claw', { defenderSide: { isSR: true } }), { bp: 80, a: 150, d: 115, stab: STAB, eff: 2, final: [2048] });
+damageCase(gen69, 'Gen 8 Stealth Rock breaks Multiscale', g(8, CHOMP, nite('Leftovers'), 'Dragon Claw', { defenderSide: { isSR: true } }), { bp: 80, a: 150, d: 115, stab: STAB, eff: 2 });
+check('Gen 8 Galarian form typing', same(gen69(g(8, mon('Slowbro-Galar', 'Regenerator'), PIXIE, 'Protect')).attacker.types, ['Poison', 'Psychic']));
+// Gen 9
+damageCase(gen69, 'Gen 9 Tera STAB x2', g(9, mon('Garchomp', 'Rough Skin', { teraType: 'Ground' }), PIXIE, 'Earthquake'), { bp: 100, a: 150, d: 85, stab: DOUBLE });
+damageCase(gen69, 'Gen 9 Stellar', g(9, mon('Garchomp', 'Rough Skin', { teraType: 'Stellar' }), PIXIE, { name: 'Iron Head', isStellarFirstUse: true }), { bp: 80, a: 150, d: 85, stab: 4915, eff: 2 });
+damageCase(gen69, 'Gen 9 Supreme Overlord 3 fainted', g(9, mon('Kingambit', 'Supreme Overlord', { alliesFainted: 3 }), PIXIE, 'Iron Head'), { bp: 80, bpMods: [5325], a: 155, d: 85, stab: STAB, eff: 2 });
+damageCase(gen69, 'Gen 9 Sword of Ruin', g(9, mon('Chien-Pao', 'Sword of Ruin'), CHOMP, 'Icicle Crash'), { bp: 85, a: 140, d: 115, dMods: [3072], stab: STAB, eff: 4 });
+damageCase(gen69, 'Gen 9 Snow Def x1.5', g(9, CHOMP, mon('Baxcalibur', 'Thermal Exchange'), 'Earthquake', { weather: 'Snow' }), { bp: 100, a: 150, d: 168, stab: STAB });
+check('Gen 9 Paldean form typing', same(gen69(g(9, mon('Tauros-Paldea-Aqua', 'Intimidate'), PIXIE, 'Protect')).attacker.types, ['Fighting', 'Water']));
+{
+  const par = mon('Garchomp', 'Rough Skin', { status: 'par' }); // Spe 122
+  check('paralysis quarters Speed in Gen 6, halves it from Gen 7', gen69(g(6, par, PIXIE, 'Protect')).speed.attacker === 30 && gen69(g(7, par, PIXIE, 'Protect')).speed.attacker === 61);
+  const r = gen69(g(9, { species: 'Garchomp' }, PIXIE, 'Protect'));
+  check('silent engine defaults are reported', r.assumptions.length === 2 && /ability/.test(r.assumptions[0]) && /nature/.test(r.assumptions[1]), JSON.stringify(r.assumptions));
+}
+
+const zap = (item, extra) => g(7, mon('Raichu-Alola', 'Surge Surfer', { item }), PIXIE, Object.assign({ name: 'Thunderbolt', useZ: true }, extra));
+rejects(gen69, 'gen 5', g(5, CHOMP, PIXIE, 'Earthquake'), /gen must be/);
+rejects(gen69, 'gen "9"', g('9', CHOMP, PIXIE, 'Earthquake'), /gen must be/);
+rejects(gen69, 'Mega in Gen 8', g(8, mega('Charizard', 'Charizard-Mega-X'), PIXIE, 'Protect'), /not available in Gen 8/);
+rejects(gen69, 'Mega in Gen 9', g(9, mega('Charizard', 'Charizard-Mega-X'), PIXIE, 'Protect'), /not available in Gen 9/);
+rejects(gen69, 'later Mega in Gen 6', g(6, mega('Dragonite', 'Dragonite-Mega'), PIXIE, 'Protect'), /Unknown attacker\.megaForm/);
+rejects(gen69, 'non-Mega form as megaForm', g(7, mega('Raichu', 'Raichu-Alola'), PIXIE, 'Protect'), /not a Mega form of/);
+rejects(gen69, 'Primal with the wrong orb', g(6, mega('Kyogre', 'Kyogre-Primal', { item: 'Red Orb' }), PIXIE, 'Protect'), /needs Blue Orb/);
+rejects(gen69, 'Tera in Gen 8', g(8, mon('Garchomp', 'Rough Skin', { teraType: 'Fire' }), PIXIE, 'Protect'), /Unsupported attacker field: "teraType"/);
+rejects(gen69, 'Dynamax in Gen 9', g(9, mon('Garchomp', 'Rough Skin', { isDynamaxed: true }), PIXIE, 'Protect'), /Unsupported attacker field/);
+rejects(gen69, 'Z-Move in Gen 6', g(6, CHOMP, PIXIE, { name: 'Earthquake', useZ: true }), /Unsupported move field/);
+rejects(gen69, 'Z-Move without a crystal', zap('Leftovers'), /hold a damaging Z-Crystal/);
+rejects(gen69, 'Z-Move with another type', zap('Firium Z'), /does not match/);
+rejects(gen69, 'signature crystal on another species', zap('Pikanium Z'), /does not power up/);
+rejects(gen69, 'Max Move without Dynamax', g(8, CHOMP, PIXIE, { name: 'Earthquake', useMax: true }), /must match attacker\.isDynamaxed/);
+rejects(gen69, 'Gigantamax form without Dynamax', g(8, mon('Charizard-Gmax', 'Blaze'), PIXIE, 'Protect'), /needs isDynamaxed/);
+rejects(gen69, 'Psychic Terrain in Gen 6', g(6, CHOMP, PIXIE, 'Earthquake', { terrain: 'Psychic' }), /field\.terrain/);
+rejects(gen69, 'Aurora Veil in Gen 6', g(6, CHOMP, PIXIE, 'Earthquake', { defenderSide: { isAuroraVeil: true } }), /Unsupported field\.defenderSide/);
+rejects(gen69, 'Snow in Gen 8', g(8, CHOMP, PIXIE, 'Earthquake', { weather: 'Snow' }), /field\.weather/);
+rejects(gen69, 'Hail in Gen 9', g(9, CHOMP, PIXIE, 'Earthquake', { weather: 'Hail' }), /field\.weather/);
+rejects(gen69, 'Heavy-Duty Boots in Gen 7', g(7, mon('Garchomp', 'Rough Skin', { item: 'Heavy-Duty Boots' }), PIXIE, 'Protect'), /Unknown attacker\.item/);
+rejects(gen69, 'IV 32', g(9, mon('Garchomp', 'Rough Skin', { ivs: { atk: 32 } }), PIXIE, 'Protect'), /0\.\.31/);
+rejects(gen69, 'EV 253', g(9, mon('Garchomp', 'Rough Skin', { evs: { atk: 253 } }), PIXIE, 'Protect'), /0\.\.252/);
+rejects(gen69, 'SPs outside Champions', g(9, mon('Garchomp', 'Rough Skin', { sps: { atk: 32 } }), PIXIE, 'Protect'), /Unsupported attacker field: "sps"/);
+for (const raw of ['{not json', 'null', '[]', '']) rejects(gen69, 'malformed ' + JSON.stringify(raw), raw, /./);
+
+console.log('champions + gen69 calculators: ' + passed + ' passed, ' + failed + ' failed');
+process.exit(failed === 0 && passed >= 60 ? 0 : 1);

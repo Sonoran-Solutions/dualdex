@@ -52,7 +52,7 @@ object HnsCoverageFactory {
                 }
             )
             clearDialog = dialog
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(DualDexTheme.Color.danger)
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(DualDexTheme.Color.danger)
         })
     }
 }

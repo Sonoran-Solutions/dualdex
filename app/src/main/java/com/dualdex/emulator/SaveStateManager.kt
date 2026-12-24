@@ -281,7 +281,7 @@ open class SaveStateManager(
         profileId: String?,
         explicitStatus: MirrorStatus? = null
     ) {
-        if (!identity.isValid || isStorageSchemaReadOnly()) return
+        if (!identity.isValid || isStorageSchemaReadOnly() || refusesSaveFolder("recordMetadata", identity)) return
         val metaFile = getCanonicalFile(identity, "metadata.json")
         val existing = if (metaFile.exists()) {
             RomSaveMetadata.fromJson(metaFile.readText())
@@ -314,7 +314,7 @@ open class SaveStateManager(
     // ---------------------------------------------------------
 
     fun migrateOldBranchDirIfPresent(identity: RomIdentity): Boolean {
-        if (!identity.isValid || isStorageSchemaReadOnly()) return false
+        if (!identity.isValid || isStorageSchemaReadOnly() || refusesSaveFolder("migrateOldBranch", identity)) return false
         val canonicalDir = getCanonicalRomDir(identity)
 
         // Check fallbackBaseDir for <sanitizedTitle>__<shortHash>
@@ -423,6 +423,7 @@ open class SaveStateManager(
             Log.e(TAG, "Refusing to write $fileName: $LIVE_BATTERY_BLOCKED_MESSAGE")
             return null
         }
+        if (refusesStatePaths("write", identity, fileName)) return null
         val stagingFile = getStagingFile(identity, fileName)
         val ok = nativeSaveState(stagingFile.absolutePath)
         if (!ok || !stagingFile.exists() || stagingFile.length() == 0L) return null
@@ -451,6 +452,8 @@ open class SaveStateManager(
         allowRecovery: Boolean = true
     ): Boolean {
         if (!coreCoordinator.raHardcorePolicy.mayLoadSaveState) return false
+        // Before anything is recovered, cleaned up, read or staged: a link could lead outside the save folders.
+        if (refusesStatePaths("load", identity, fileName)) return false
         val readOnly = isStorageSchemaReadOnly()
         val canonicalFile = if (readOnly) {
             canonicalFilePath(identity, fileName)
@@ -643,7 +646,7 @@ open class SaveStateManager(
     }
 
     private fun deleteDurablePreservedMarkerLocked(identity: RomIdentity) {
-        if (isStorageSchemaReadOnly()) return
+        if (isStorageSchemaReadOnly() || refusesSaveFolder("deletePreservedMarker", identity)) return
         val dir = getCanonicalRomDir(identity)
         val markerFile = File(dir, SaveStateFiles.PRESERVED_AUTO_RESUME)
         markerFile.delete()
@@ -714,7 +717,7 @@ open class SaveStateManager(
     }
 
     private fun readDurablePreservedFileNameLocked(identity: RomIdentity): String? {
-        if (!identity.isValid) return null
+        if (!identity.isValid || refusesSaveFolder("readPreservedMarker", identity)) return null
         val readOnly = isStorageSchemaReadOnly()
         val dir = if (readOnly) canonicalRomDirPath(identity) else getCanonicalRomDir(identity)
         if (readOnly && (!dir.exists() || !dir.isDirectory)) return null
@@ -799,6 +802,12 @@ open class SaveStateManager(
             )
             _preservedAutoResume.value = record
             return PreserveAutoResumeResult.Preserved(record)
+        }
+        if (refusesSaveFolder("preserveSkippedAutoResume", identity)) {
+            // Nothing in there can be resumed, and writeState refuses the folder too.
+            failedAutoResumePreservationGeneration = null
+            _preservedAutoResume.value = null
+            return PreserveAutoResumeResult.None
         }
         val readOnly = isStorageSchemaReadOnly()
         val dir = if (readOnly) canonicalRomDirPath(identity) else getCanonicalRomDir(identity)
@@ -923,7 +932,7 @@ open class SaveStateManager(
      * Returns the loaded file name, or null when nothing was loaded (the game boots normally).
      */
     fun loadNewestResumeState(identity: RomIdentity): String? = synchronized(globalSaveLock) {
-        if (refuse("loadNewestResumeState", identity)) return null
+        if (refuse("loadNewestResumeState", identity) || !hasContainedSaveFolders(identity)) return null
         val readOnly = isStorageSchemaReadOnly()
         val dir = if (readOnly) canonicalRomDirPath(identity) else getCanonicalRomDir(identity)
         if (readOnly && (!dir.exists() || !dir.isDirectory)) return null
@@ -951,6 +960,7 @@ open class SaveStateManager(
      */
     fun clearAutoResume(identity: RomIdentity): Boolean = synchronized(globalSaveLock) {
         if (!identity.isValid || isStorageSchemaReadOnly()) return false
+        if (refusesSaveFolder("clearAutoResume", identity, listOf(SaveStateFiles.RESUME_BARRIER))) return false
         clearPreservedAutoResumeLocked(identity)
         val dir = getCanonicalRomDir(identity)
         val autoResumeFile = File(dir, SaveStateFiles.AUTO_RESUME)
@@ -1053,6 +1063,9 @@ open class SaveStateManager(
 
     private fun getFileInfo(identity: RomIdentity, fileName: String, slotIndex: Int): SaveSlotInfo =
         synchronized(globalSaveLock) {
+            if (refusesSaveFolder("getFileInfo", identity, AtomicSaveFile.siblingNames(fileName))) {
+                return missingFileInfo(slotIndex)
+            }
             val canonicalFile = canonicalFilePath(identity, fileName)
             val validSizes = if (fileName == "battery.sav") {
                 // Another ROM's save must not be judged (and replaced by its .bak) by this cartridge's sizes.
@@ -1074,15 +1087,17 @@ open class SaveStateManager(
                     sizeBytes = canonicalFile.length()
                 )
             } else {
-                SaveSlotInfo(
-                    slotIndex = slotIndex,
-                    exists = false,
-                    timestampMs = 0L,
-                    formattedDate = if (slotIndex == 0) "No .sav file" else "Empty",
-                    sizeBytes = 0L
-                )
+                missingFileInfo(slotIndex)
             }
         }
+
+    private fun missingFileInfo(slotIndex: Int) = SaveSlotInfo(
+        slotIndex = slotIndex,
+        exists = false,
+        timestampMs = 0L,
+        formattedDate = if (slotIndex == 0) "No .sav file" else "Empty",
+        sizeBytes = 0L
+    )
 
     // ---------------------------------------------------------
     // Cartridge Battery Save (.sav) Management
@@ -1127,11 +1142,42 @@ open class SaveStateManager(
         return loaded
     }
 
-    /** Why the ROM's save files may not be written, or null. [extraTargets] are file names checked like the battery's own. */
+    /** Why the ROM's battery files may not be written, or null. [extraTargets] are file names checked like the battery's own. */
     private fun validateActiveSaveContainmentLocked(
         identity: RomIdentity,
         extraTargets: List<String> = emptyList()
-    ): String? {
+    ): String? = validateSaveTargetsLocked(
+        identity,
+        AtomicSaveFile.siblingNames(SaveStateFiles.BATTERY) + AtomicSaveFile.siblingNames(UnifiedSaveArchive.RTC) + extraTargets
+    )
+
+    /** True, with a log entry, when the ROM's save folder or one of [targetNames] in it leads outside the saves root. */
+    private fun refusesSaveFolder(op: String, identity: RomIdentity, targetNames: List<String> = emptyList()): Boolean {
+        val reason = validateSaveTargetsLocked(identity, targetNames) ?: return false
+        Log.e(TAG, "Refusing $op for ${identity.storageKey}: $reason")
+        return true
+    }
+
+    /** Checks every path a load or write of the state [fileName] uses, its staging copy included. */
+    private fun refusesStatePaths(op: String, identity: RomIdentity, fileName: String): Boolean {
+        val reason = validateSaveTargetsLocked(identity, AtomicSaveFile.siblingNames(fileName))
+            ?: validateStagingContainmentLocked(identity, listOf(stagingName(identity, fileName)))
+            ?: return false
+        Log.e(TAG, "Refusing to $op $fileName for ${identity.storageKey}: $reason")
+        return true
+    }
+
+    /** False, with a log entry, when the ROM's save folder or the staging folder is a link: nothing may be resumed through it. */
+    fun hasContainedSaveFolders(identity: RomIdentity): Boolean = synchronized(globalSaveLock) {
+        val reason = validateSaveTargetsLocked(identity, emptyList())
+            ?: validateStagingContainmentLocked(identity, emptyList())
+            ?: return true
+        Log.e(TAG, "Save folders of ${identity.storageKey} are not usable: $reason")
+        return false
+    }
+
+    /** Why [targetNames] in the ROM's save folder may not be used, or null. Checks each folder from the saves root down. */
+    private fun validateSaveTargetsLocked(identity: RomIdentity, targetNames: List<String>): String? {
         if (!SaveBackupExporter.isSafeArchiveComponent(identity.storageKey)) {
             return "Unsafe ROM storage key"
         }
@@ -1157,9 +1203,7 @@ open class SaveStateManager(
                     return "Active ROM save directory escapes canonical saves root"
                 }
             }
-            val protectedTargets = AtomicSaveFile.siblingNames(SaveStateFiles.BATTERY) +
-                AtomicSaveFile.siblingNames(UnifiedSaveArchive.RTC) + extraTargets
-            for (name in protectedTargets) {
+            for (name in targetNames) {
                 val targetPath = romDirPath.resolve(name)
                 if (Files.isSymbolicLink(targetPath)) {
                     return "Save target $name must not be a symbolic link"
@@ -2100,7 +2144,9 @@ open class SaveStateManager(
     }
 
     fun assignLegacyCandidate(candidate: LegacyCandidate, targetIdentity: RomIdentity): MigrationResult = synchronized(globalSaveLock) {
-        if (isStorageSchemaReadOnly()) return MigrationResult.FAILURE
+        if (isStorageSchemaReadOnly() || refusesSaveFolder("assignLegacyCandidate", targetIdentity)) {
+            return MigrationResult.FAILURE
+        }
         val canonicalDir = getCanonicalRomDir(targetIdentity)
         return legacyCatalog.assignCandidateToRom(candidate, targetIdentity, canonicalDir)
     }

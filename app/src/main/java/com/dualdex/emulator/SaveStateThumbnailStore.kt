@@ -76,11 +76,11 @@ class SaveStateThumbnailStore(private val savesRoot: File) {
         }
     }
 
-    /** Null unless the key and slot are valid and nothing below the saves root is a symlink. */
+    /** Null unless the key and slot are valid and neither the saves root nor anything below it is a symlink. */
     private fun thumbnailPath(storageKey: String, slot: Int): Path? {
         if (!STORAGE_KEY.matches(storageKey) || slot !in 1..SaveStateFiles.SLOT_COUNT) return null
         val romDir = savesRoot.toPath().resolve(storageKey)
-        if (!Files.isDirectory(romDir, LinkOption.NOFOLLOW_LINKS)) return null
+        if (Files.isSymbolicLink(savesRoot.toPath()) || !Files.isDirectory(romDir, LinkOption.NOFOLLOW_LINKS)) return null
         return romDir.resolve(SaveStateFiles.slotThumbnail(slot)).takeIf { !Files.isSymbolicLink(it) }
     }
 

@@ -9,6 +9,7 @@ import com.dualdex.emulator.storage.UnifiedSaveArchive.Contents
 import com.dualdex.emulator.storage.UnifiedSaveArchive.ReadResult
 import com.dualdex.settings.SettingsManager
 import com.dualdex.settings.StorageSchemaMigration
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -48,6 +49,7 @@ class SaveStatePolishAndArchiveTest {
     fun tearDown() {
         AtomicSaveFile.syncHook = null
         AtomicSaveFile.backupHook = null
+        AtomicSaveFile.atomicMoveHook = null
     }
 
     // ---- Thumbnails ----
@@ -713,6 +715,131 @@ class SaveStatePolishAndArchiveTest {
             assertEquals(listOf("victim"), outside.list()!!.toList())
             assertEquals("outside", victim.readText())
             assertArrayEquals(otherSram + otherClock, saves.battery().readBytes())
+        }
+    }
+
+    /** Every file below [dir] with its content, so a test can tell that nothing in it changed. */
+    private fun contentsOf(dir: File): Map<String, String> =
+        dir.walkTopDown().filter { it.isFile }.associate { it.relativeTo(dir).path to it.readBytes().contentToString() }
+
+    /** Links [saves]' staging folder, or only its copy of [fileName], to a sentinel outside. Returns the sentinel. */
+    private fun linkStagingOutside(saves: SaveStateManager, rom: RomIdentity, fileName: String, linkFolder: Boolean): File {
+        val staged = saves.getStagingFile(rom, fileName)
+        // Same name as the staged copy, so a copy through a linked folder would land on it.
+        val sentinel = File(tmp.newFolder(), staged.name).apply { writeText("outside") }
+        if (linkFolder) {
+            assertTrue(staged.parentFile!!.deleteRecursively())
+            Files.createSymbolicLink(staged.parentFile!!.toPath(), sentinel.parentFile!!.toPath())
+        } else {
+            Files.deleteIfExists(staged.toPath())
+            Files.createSymbolicLink(staged.toPath(), sentinel.toPath())
+        }
+        return sentinel
+    }
+
+    @Test
+    fun statesAreNeverStagedThroughALink() {
+        for (linkFolder in listOf(true, false)) {
+            val (saves, _) = clockGame()
+            val sentinel = linkStagingOutside(saves, rom, SaveStateFiles.AUTO_RESUME, linkFolder)
+            assertNull(saves.loadNewestResumeState(rom))
+            assertFalse(saves.loadAutoResume(rom))
+            assertFalse(saves.saveAutoResume(rom))
+            assertEquals("outside", sentinel.readText())
+            assertEquals(listOf(sentinel.name), sentinel.parentFile!!.list()!!.toList())
+            assertEquals("resume", saves.canonicalFilePath(rom, SaveStateFiles.AUTO_RESUME).readText())
+        }
+    }
+
+    @Test
+    fun aRomSwitchSkipsBootResumeWhenStagingIsLinked() = runBlocking {
+        val romFile = tmp.newFile("game.gba").apply { writeBytes(ByteArray(2048) { 0x33 }) }
+        val identity = RomIdentity.fromFile(romFile, "Game")
+        val state = ByteArray(RomDurableResumeTest.STATE_SIZE_256K) { 7 }
+        for (link in listOf(null, true, false)) {
+            val bridge = RomDurableResumeTest.TestCoreBridge()
+            val saves = SaveStateManager(customBaseDir = tmp.newFolder(), coreBridge = bridge)
+            saves.getCanonicalFile(identity, SaveStateFiles.AUTO_RESUME).writeBytes(state)
+            val sentinel = link?.let { linkStagingOutside(saves, identity, SaveStateFiles.AUTO_RESUME, linkFolder = it) }
+            val sessions = RomSessionManager(
+                saveStateManager = saves,
+                settingsManager = SettingsManager(FakeSharedPreferences()),
+                customRomCacheDir = tmp.newFolder(),
+                coreBridge = bridge
+            )
+            assertTrue(sessions.switchRomFile(romFile, emptyList(), preferredTitle = "Game") is SwitchResult.Success)
+            if (sentinel == null) {
+                assertArrayEquals("resumes normally", state, saves.getStagingFile(identity, SaveStateFiles.AUTO_RESUME).readBytes())
+            } else {
+                assertEquals("outside", sentinel.readText())
+                assertEquals(listOf(sentinel.name), sentinel.parentFile!!.list()!!.toList())
+            }
+            assertArrayEquals(state, saves.canonicalFilePath(identity, SaveStateFiles.AUTO_RESUME).readBytes())
+        }
+    }
+
+    @Test
+    fun aLinkedSavesRootIsNeverRecoveredReadOrWritten() {
+        val (saves, bridge) = clockGame()
+        val savesRoot = saves.canonicalBaseDirPath()
+        val outside = tmp.newFolder()
+        val outsideRom = File(outside, key).apply { mkdirs() }
+        for (name in listOf(SaveStateFiles.BATTERY, SaveStateFiles.slotState(1), SaveStateFiles.AUTO_RESUME, SaveStateFiles.PRESERVED_AUTO_RESUME)) {
+            File(outsideRom, name).writeText("save")
+            File(outsideRom, "$name.bak").writeText("backup")
+            File(outsideRom, "$name.tmp").writeText("sentinel")
+            File(outsideRom, "$name.${java.util.UUID.randomUUID()}.tmp").writeText("sentinel")
+        }
+        File(outsideRom, SaveStateFiles.slotThumbnail(1)).writeBytes(png)
+        val before = contentsOf(outside)
+        assertTrue(savesRoot.deleteRecursively())
+        Files.createSymbolicLink(savesRoot.toPath(), outside.toPath())
+
+        fun step(name: String, action: () -> Unit) {
+            action()
+            assertEquals(name, before, contentsOf(outside))
+        }
+        step("recovery") {
+            assertEquals(AtomicSaveFile.RecoveryOutcome.UNAVAILABLE, AtomicSaveFile.recoverInterruptedDetailed(saves.battery()))
+        }
+        step("delete") { AtomicSaveFile.deleteWithSiblings(saves.battery()) }
+        step("write") { assertFalse(AtomicSaveFile.writeBytes(File(savesRoot, "new/battery.sav"), gbSram)) }
+        step("save info") {
+            assertFalse(saves.getBatterySaveInfo(rom).exists)
+            assertFalse(saves.getSlotInfo(rom, 1).exists)
+        }
+        step("battery load") { assertFalse(saves.loadBatterySave(rom)) }
+        step("slot load") { assertFalse(saves.loadSlot(rom, 1)) }
+        step("slot save") { assertFalse(saves.saveSlot(rom, 1)) }
+        step("boot resume") { assertNull(saves.loadNewestResumeState(rom)) }
+        step("skipped boot resume") { assertEquals(PreserveAutoResumeResult.None, saves.preserveSkippedAutoResume(rom)) }
+        step("resume barrier") { assertFalse(saves.clearAutoResume(rom)) }
+        step("thumbnails") { SaveStateThumbnailStore(savesRoot).delete(key, 1) }
+        step("ROM load") { saves.setActiveGame(rom) }
+        assertEquals(0, bridge.loads)
+    }
+
+    @Test
+    fun aBackupIsOnlyRestoredByAnAtomicMove() {
+        val sizes = BatterySaveFormat(32L * 1024, 48).acceptedBytes
+        val full = gbSram + rtc
+        val torn = ByteArray(100) { 5 }
+        for (failure in listOf(java.nio.file.AtomicMoveNotSupportedException("a", "b", "injected"), IOException("injected"))) {
+            val dir = tmp.newFolder()
+            val target = File(dir, "battery.sav").apply { writeBytes(torn) }
+            val backup = File(dir, "battery.sav.bak").apply { writeBytes(full) }
+            var refused = 0
+            AtomicSaveFile.atomicMoveHook = { _, to -> if (to == target) { refused++; throw failure } }
+            assertFalse(AtomicSaveFile.restoreBackup(target))
+            assertFalse(AtomicSaveFile.recoverInterrupted(target, sizes))
+            assertEquals(2, refused)
+            assertArrayEquals("target", torn, target.readBytes())
+            assertArrayEquals("backup", full, backup.readBytes())
+            assertFalse(dir.list()!!.any { it.endsWith(".tmp") })
+
+            AtomicSaveFile.atomicMoveHook = null
+            assertTrue(AtomicSaveFile.recoverInterrupted(target, sizes))
+            assertArrayEquals(full, target.readBytes())
         }
     }
 

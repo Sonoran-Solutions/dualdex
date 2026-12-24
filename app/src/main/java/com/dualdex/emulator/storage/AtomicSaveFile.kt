@@ -4,6 +4,7 @@ import android.util.Log
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.file.Files
+import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.util.UUID
 
@@ -29,6 +30,10 @@ object AtomicSaveFile {
 
     @Volatile
     var beforeRestoreCopyHook: ((File) -> Unit)? = null
+
+    /** Runs before every atomic move; throwing makes that move fail. */
+    @Volatile
+    var atomicMoveHook: ((File, File) -> Unit)? = null
 
     fun backupProvenanceFile(targetFile: File): File =
         File(targetFile.parentFile, "${targetFile.name}.bak.mtime")
@@ -58,13 +63,18 @@ object AtomicSaveFile {
     /** Names of [fileName] and every file this object may keep beside it. */
     fun siblingNames(fileName: String): List<String> = SIBLING_SUFFIXES.map { "$fileName$it" }
 
+    /** The target's folder and the one holding it: a save is `saves_v2/<rom>/<file>`, and either may be a link. */
+    private fun foldersOf(targetFile: File): List<Path> =
+        listOfNotNull(targetFile.absoluteFile.parentFile?.parentFile, targetFile.absoluteFile.parentFile).map(File::toPath)
+
     /**
-     * True, with a log entry, when the target's folder, the target or any file kept beside it is a
-     * symbolic link. Following one would read or write outside the folder, so nothing is touched.
+     * True, with a log entry, when the saves root, the target's folder, the target or any file kept
+     * beside it is a symbolic link. Following one would read or write outside the saves root, so
+     * nothing is touched.
      */
     private fun refusesLinks(targetFile: File): Boolean {
         val dir = targetFile.parentFile?.toPath() ?: return true
-        val linked = (listOf(dir) + siblingNames(targetFile.name).map { dir.resolve(it) })
+        val linked = (foldersOf(targetFile) + siblingNames(targetFile.name).map { dir.resolve(it) })
             .firstOrNull(Files::isSymbolicLink) ?: return false
         Log.e(TAG, "Refusing ${targetFile.name}: ${linked.fileName} is a symbolic link")
         return true
@@ -107,7 +117,7 @@ object AtomicSaveFile {
 
     /** Deletes [targetFile] with its backup, sidecars and temp files. Links are removed, not followed. */
     fun deleteWithSiblings(targetFile: File) {
-        if (targetFile.parentFile?.let { Files.isSymbolicLink(it.toPath()) } != false) return
+        if (foldersOf(targetFile).any(Files::isSymbolicLink)) return
         for (name in siblingNames(targetFile.name)) {
             runCatching { Files.deleteIfExists(targetFile.toPath().resolveSibling(name)) }
         }
@@ -123,13 +133,19 @@ object AtomicSaveFile {
         }
     }
 
-    private fun moveFileAtomically(src: File, dst: File): Boolean = try {
+    /** Replaces [dst] with [src] in one step, or throws and leaves both as they were. */
+    private fun moveAtomicallyOrThrow(src: File, dst: File) {
+        atomicMoveHook?.invoke(src, dst)
         Files.move(
             src.toPath(),
             dst.toPath(),
             StandardCopyOption.ATOMIC_MOVE,
             StandardCopyOption.REPLACE_EXISTING
         )
+    }
+
+    private fun moveFileAtomically(src: File, dst: File): Boolean = try {
+        moveAtomicallyOrThrow(src, dst)
         true
     } catch (e: Exception) {
         Log.w(TAG, "Atomic move failed, falling back to REPLACE_EXISTING move: ${e.message}")
@@ -266,12 +282,11 @@ object AtomicSaveFile {
         }
 
         val parent = targetFile.parentFile ?: return false
+        if (refusesLinks(targetFile)) return false
         if (!parent.exists() && !parent.mkdirs()) {
             Log.e(TAG, "Failed to create directory: ${parent.absolutePath}")
             return false
         }
-
-        if (refusesLinks(targetFile)) return false
 
         var tmpFile: File? = null
         val bakFile = File(parent, "${targetFile.name}.bak")
@@ -354,6 +369,7 @@ object AtomicSaveFile {
         }
 
         val parent = targetFile.parentFile ?: return false
+        if (refusesLinks(targetFile)) return false
         if (!parent.exists() && !parent.mkdirs()) {
             Log.e(TAG, "Failed to create directory: ${parent.absolutePath}")
             return false
@@ -361,7 +377,6 @@ object AtomicSaveFile {
 
         val expectedSize = stagingFile.length()
         val sourceMtime = stagingFile.lastModified()
-        if (refusesLinks(targetFile)) return false
 
         var tmpFile: File? = null
         val bakFile = File(parent, "${targetFile.name}.bak")
@@ -449,7 +464,8 @@ object AtomicSaveFile {
      *
      * The backup is copied to a synced, size-checked temp file and then moved into place, so an
      * interrupted restore never leaves a partial `targetFile`: a save cut off before its clock has
-     * the size of a valid save without one, and would pass for it.
+     * the size of a valid save without one, and would pass for it. Only an atomic move will do: when
+     * there is none, the restore fails and both the target and its backup stay as they were.
      *
      * Writes a durable `<target>.no_autoload` exclusion sidecar BEFORE publishing any `.bak` bytes
      * as `targetFile`, and removes it ONLY after verifying both backup provenance (`.bak.mtime`)
@@ -478,12 +494,12 @@ object AtomicSaveFile {
         var tmpFile: File? = null
         return try {
             tmpFile = createStagedFile(targetFile)
-            if (!copyToStaged(bakFile, tmpFile, expectedSize) ||
-                !moveFileAtomically(tmpFile, targetFile) || targetFile.length() != expectedSize
-            ) {
+            if (!copyToStaged(bakFile, tmpFile, expectedSize)) {
                 tmpFile.delete()
                 return RecoveryOutcome.UNAVAILABLE
             }
+            moveAtomicallyOrThrow(tmpFile, targetFile)
+            if (targetFile.length() != expectedSize) return RecoveryOutcome.UNAVAILABLE
             val timestampPreserved = if (verifiedOriginalMtime != null) {
                 applyLastModified(targetFile, verifiedOriginalMtime) &&
                     targetFile.lastModified() == verifiedOriginalMtime

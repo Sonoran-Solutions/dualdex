@@ -451,8 +451,13 @@ open class RomSessionManager(
                         // #153: resume where the player left off (newest of auto-resume and manual states).
                         if (settingsManager?.isBootResumeEnabled != false) {
                             if (coreCoordinator.raHardcorePolicy.mayAutoResumeState) {
-                                saveStateManager.loadNewestResumeState(newIdentity)?.let {
-                                    Log.i(TAG, "Resumed ${newIdentity.storageKey} from $it")
+                                // A resume state is staged like the battery save, which a linked folder just refused.
+                                if (saveStateManager.hasContainedSaveFolders(newIdentity)) {
+                                    saveStateManager.loadNewestResumeState(newIdentity)?.let {
+                                        Log.i(TAG, "Resumed ${newIdentity.storageKey} from $it")
+                                    }
+                                } else {
+                                    Log.w(TAG, "Skipping boot resume for ${newIdentity.storageKey}: save folders are not contained")
                                 }
                             } else {
                                 when (val preserved = saveStateManager.preserveSkippedAutoResume(newIdentity)) {

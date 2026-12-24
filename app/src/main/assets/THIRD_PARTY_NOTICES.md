@@ -136,6 +136,7 @@ Kotlin artifacts come from the same Google / JetBrains Apache-2.0 projects.
 | `androidx.core:core-ktx:1.13.1` | Apache-2.0 | <https://developer.android.com/jetpack/androidx/releases/core> |
 | `androidx.appcompat:appcompat:1.7.0` | Apache-2.0 | <https://developer.android.com/jetpack/androidx/releases/appcompat> |
 | `androidx.documentfile:documentfile:1.0.0` | Apache-2.0 | <https://developer.android.com/jetpack/androidx/releases/documentfile> |
+| `androidx.window:window:1.5.1` | Apache-2.0 | <https://developer.android.com/jetpack/androidx/releases/window> |
 | `com.google.android.material:material:1.12.0` | Apache-2.0 | <https://github.com/material-components/material-components-android> |
 
 The Kotlin standard library (`org.jetbrains.kotlin:kotlin-stdlib`, aligned with

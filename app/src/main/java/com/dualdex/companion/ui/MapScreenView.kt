@@ -546,11 +546,7 @@ class MapScreenView(
     private fun renderLiveHeader(header: MapHeaderState.Live) {
         val section = header.section
         locationTitleView.text = section.name
-        val subtitle = if (section.region != null) {
-            "${section.region.displayName} · ${section.name}"
-        } else {
-            section.name
-        }
+        val subtitle = section.region?.let { "${it.displayName} · ${section.name}" } ?: section.name
         // Named and region-known, but DualDex has no canvas that draws it, so no
         // marker is placed and the sheet must not claim it is current.
         locationSubtitleView.text = if (section.presentable) {
@@ -643,9 +639,10 @@ class MapScreenView(
         }
         detailTypeBadgeView.setTextColor(badgeColor)
 
+        val secRegion = sec.region
         detailDescView.text = when {
             sec.description.isNotEmpty() -> sec.description
-            sec.region != null -> "A location in the ${sec.region.displayName} region."
+            secRegion != null -> "A location in the ${secRegion.displayName} region."
             else -> "This area has no known region."
         }
 

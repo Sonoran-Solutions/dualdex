@@ -99,9 +99,6 @@ data class ParsedPokemon(
         const val SHINY_YES = 2
     }
 
-    fun declaredAbility(pack: GameDataPack): DeclaredAbility =
-        if (abilitySlotKnown) pack.getDeclaredAbilityForSlot(species, abilitySlot) else DeclaredAbility.Absent
-
     val totalEvs: Int get() = hpEv + attackEv + defenseEv + speedEv + spAttackEv + spDefenseEv
     val totalIvs: Int get() = hpIv + attackIv + defenseIv + speedIv + spAttackIv + spDefenseIv
 

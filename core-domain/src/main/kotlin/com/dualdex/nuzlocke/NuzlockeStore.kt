@@ -17,19 +17,19 @@ import java.nio.file.StandardOpenOption
  * using strict canonical SHA-256 validation, fsync'd write-to-temp + atomic rename +
  * parent-directory fsync, and fail-closed rejection on mismatched or corrupt files.
  */
-class NuzlockeStore internal constructor(
+class NuzlockeStore(
     private val baseDir: File,
     private val fileOps: FileOps = DefaultFileOps
 ) {
     constructor(baseDir: File) : this(baseDir, DefaultFileOps)
 
-    internal interface FileOps {
+    interface FileOps {
         fun forceFile(channel: FileChannel)
         fun atomicMove(source: Path, target: Path)
         fun forceDir(dir: Path)
     }
 
-    internal object DefaultFileOps : FileOps {
+    object DefaultFileOps : FileOps {
         override fun forceFile(channel: FileChannel) {
             channel.force(true)
         }

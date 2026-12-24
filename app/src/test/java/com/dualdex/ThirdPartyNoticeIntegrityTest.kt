@@ -48,7 +48,7 @@ class ThirdPartyNoticeIntegrityTest {
             NOTICES,
             ASSET_NOTICES,
             MGBA_PROVENANCE,
-            APP_BUILD,
+            *MODULE_BUILDS.toTypedArray(),
             GITMODULES,
             CALC_PACKAGE_JSON,
             CALC_PACKAGE_LOCK,
@@ -172,13 +172,13 @@ class ThirdPartyNoticeIntegrityTest {
 
     @Test
     fun everyDirectGradleDependencyIsDocumented() {
-        val coordinates = parseDirectDependencies(read(APP_BUILD))
+        val coordinates = MODULE_BUILDS.flatMap { parseDirectDependencies(read(it)) }
         assertTrue(
-            "No implementation(...) coordinates parsed from $APP_BUILD; the parser is out of date",
+            "No implementation(...) coordinates parsed from $MODULE_BUILDS; the parser is out of date",
             coordinates.any { it.first == "implementation" },
         )
         assertTrue(
-            "No testImplementation(...) coordinates parsed from $APP_BUILD; the parser is out of date",
+            "No testImplementation(...) coordinates parsed from $MODULE_BUILDS; the parser is out of date",
             coordinates.any { it.first == "testImplementation" },
         )
         val missing = coordinates.map { it.second }.filterNot { notices.contains("`$it`") }
@@ -190,6 +190,7 @@ class ThirdPartyNoticeIntegrityTest {
         val parsed = parseDirectDependencies(
             """
             dependencies {
+                implementation(project(":core-domain"))
                 implementation("a.b:c:1.0")
                 // implementation("commented:out:9.9")
                 /* testImplementation("block:comment:1.0") */
@@ -225,7 +226,8 @@ class ThirdPartyNoticeIntegrityTest {
         private const val NOTICES = "THIRD_PARTY_NOTICES.md"
         private const val ASSET_NOTICES = "app/src/main/assets/THIRD_PARTY_NOTICES.md"
         private const val MGBA_PROVENANCE = "docs/MGBA_CORE_PROVENANCE.md"
-        private const val APP_BUILD = "app/build.gradle.kts"
+        private val MODULE_BUILDS =
+            listOf("app", "app-champions", "core-calc", "core-domain").map { "$it/build.gradle.kts" }
         private const val GITMODULES = ".gitmodules"
         private const val CALC_PACKAGE_JSON = "tools/calc-bundler/package.json"
         private const val CALC_PACKAGE_LOCK = "tools/calc-bundler/package-lock.json"
@@ -233,13 +235,14 @@ class ThirdPartyNoticeIntegrityTest {
         private val HOST_PATH_MARKERS = listOf("/home/", "/Users/", "/media/", "C:\\Users")
 
         private val CONFIGURATION_CALL =
-            Regex("""^\s*(implementation|testImplementation|androidTestImplementation)\s*\(""")
+            Regex("""^\s*(implementation|api|compileOnly|testImplementation|androidTestImplementation)\s*\((?!\s*project\()""")
         private val LITERAL_COORDINATE =
-            Regex("""^\s*(implementation|testImplementation|androidTestImplementation)\s*\(\s*"([^":\s]+):([^":\s]+):([^"\s]+)"\s*\)""")
+            Regex("""^\s*(implementation|api|compileOnly|testImplementation|androidTestImplementation)\s*\(\s*"([^":\s]+):([^":\s]+):([^"\s]+)"\s*\)""")
 
         /**
          * Returns (configuration, "group:artifact:version") for every direct
-         * dependency in a Gradle Kotlin DSL script, skipping comments. Fails if
+         * dependency in a Gradle Kotlin DSL script, skipping comments and
+         * `project(...)` module dependencies. Fails if
          * a dependency uses notation the notices check cannot verify.
          */
         fun parseDirectDependencies(script: String): List<Pair<String, String>> {

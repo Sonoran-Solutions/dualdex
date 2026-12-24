@@ -26,6 +26,19 @@
 
 ---
 
+## 0. Gradle Modules
+
+| Module | Role |
+|---|---|
+| `:core-domain` | Plain Kotlin/JVM domain code with no Android references |
+| `:core-calc` | QuickJS damage calculator library (`libdualdex_calc.so`) for `:app-champions` |
+| `:app` | The DualDex emulator and companion described below |
+| `:app-champions` | Offline, permission-free DualDex Champions shell for Google Play |
+
+See [docs/PACKAGING_SPLIT_PREP.md](docs/PACKAGING_SPLIT_PREP.md) §0 for what each module contains today.
+
+---
+
 ## 1. System Components & Data Flow
 
 ```mermaid

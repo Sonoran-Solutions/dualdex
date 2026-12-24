@@ -18,8 +18,15 @@ static void f(JNIEnv* env) { (*env)->FindClass(env, "com/dualdex/a/Bar_baz"); (*
 """
 
 
+CALC_RULES = """
+-keepclasseswithmembernames class * { native <methods>; }
+-keep class com.dualdex.calc.Bridge { *; }
+"""
+CALC_SRC = "JNIEXPORT void JNICALL Java_com_dualdex_calc_Bridge_nativeGo(JNIEnv* e, jobject t) {}"
+
+
 class ProguardJniRulesTest(unittest.TestCase):
-    def make(self, rules, src=C_SRC):
+    def make(self, rules, src=C_SRC, calc_rules=CALC_RULES):
         d = tempfile.TemporaryDirectory()
         self.addCleanup(d.cleanup)
         root = Path(d.name)
@@ -28,6 +35,10 @@ class ProguardJniRulesTest(unittest.TestCase):
         (root / "app/src/main/cpp/x.c").write_text(src)
         if rules is not None:
             (root / "app/proguard-rules.pro").write_text(rules)
+        (root / "core-calc/src/main/cpp").mkdir(parents=True)
+        (root / "core-calc/src/main/cpp/y.c").write_text(CALC_SRC)
+        if calc_rules is not None:
+            (root / "core-calc/consumer-rules.pro").write_text(calc_rules)
         return root
 
     def test_valid_passes(self):
@@ -38,6 +49,12 @@ class ProguardJniRulesTest(unittest.TestCase):
         self.assertEqual(len(errs), 1)
         self.assertIn("com.dualdex.a.Foo", errs[0])
         self.assertIn("app/src/main/cpp/x.c", errs[0])
+
+    def test_library_consumer_rules_are_required(self):
+        self.assertIn("core-calc/consumer-rules.pro: file missing", chk.check(self.make(GOOD_RULES, calc_rules=None)))
+        errs = chk.check(self.make(GOOD_RULES, calc_rules=CALC_RULES.replace("Bridge", "Other")))
+        self.assertEqual(len(errs), 1)
+        self.assertIn("com.dualdex.calc.Bridge", errs[0])
 
     def test_missing_rules_file_fails(self):
         self.assertIn("file missing", chk.check(self.make(None))[0])

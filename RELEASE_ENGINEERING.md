@@ -159,12 +159,13 @@ credentials and continue to work.
 ./ci.sh release
 
 # Equivalent underlying Gradle task:
-./gradlew assembleRelease
+./gradlew :app:assembleRelease
 ```
 
 The signed APK is written to `app/build/outputs/apk/release/app-release.apk`.
 
-`./ci.sh build` continues to mean the **debug** APK (`app-debug.apk`), as
+`./ci.sh build` continues to mean **debug** APKs (`app-debug.apk` and
+`app-champions-debug.apk`), as
 documented in the canonical CI contract.
 
 ## Maintainer signing-key setup (manual, outside this repository)

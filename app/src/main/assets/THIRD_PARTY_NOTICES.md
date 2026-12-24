@@ -10,7 +10,9 @@ This file is mirrored byte-for-byte at `app/src/main/assets/THIRD_PARTY_NOTICES.
 so the app can show it. `ThirdPartyNoticeIntegrityTest` (part of `./ci.sh test`)
 fails if the two copies differ, or if any of these drift from their sources: the
 mGBA provenance record, the QuickJS-NG submodule pin, the `@smogon/calc` version,
-or the direct Gradle dependency coordinates in `app/build.gradle.kts`.
+or the direct Gradle dependency coordinates in the module build files.
+`app-champions/src/main/assets/THIRD_PARTY_NOTICES.md` is the Play-clean subset
+for DualDex Champions; `ChampionsNoticeSubsetTest` checks it against this file.
 
 DualDex ships no ROMs, BIOS files, save data, or other copyrighted game assets.
 DualDex is an independent project and is not affiliated with Nintendo, The
@@ -67,7 +69,7 @@ under the Mozilla Public License, v. 2.0. A copy of the MPL is available at
 | License | **MIT**, <https://github.com/quickjs-ng/quickjs/blob/master/LICENSE> |
 | Upstream | <https://github.com/quickjs-ng/quickjs.git> (git submodule `native/quickjs`, see `.gitmodules`) |
 | Pinned submodule commit | `25e19942427cf8a7ea995720a0617c3a4f1f958b` |
-| How it ships | Compiled from source (`quickjs.c`, `libregexp.c`, `libunicode.c`, `dtoa.c`) and statically linked into `libdualdex_native.so` (`app/src/main/cpp/CMakeLists.txt`). Runs the bundled damage calculator. |
+| How it ships | Compiled from source (`quickjs.c`, `libregexp.c`, `libunicode.c`, `dtoa.c`) and statically linked into `libdualdex_native.so` (`app/src/main/cpp/CMakeLists.txt`) and into `libdualdex_calc.so` (`core-calc/src/main/cpp/CMakeLists.txt`, DualDex Champions only). Runs the bundled damage calculator. |
 
 Copyright Fabrice Bellard, Charlie Gordon, Ben Noordhuis, Saúl Ibarra
 Corretgé, and QuickJS-NG contributors. Licensed under the MIT License (full text
@@ -150,12 +152,12 @@ and do not imply endorsement by the licensors.
 
 ## 4. Test & Build Dependencies (not shipped in the APK)
 
-### 4.1 Direct test dependencies (`app/build.gradle.kts`)
+### 4.1 Direct test and compile-only dependencies (all modules)
 
 | Coordinate | Scope | License | Upstream |
 |---|---|---|---|
 | `junit:junit:4.13.2` | `testImplementation` | EPL-1.0, <https://www.eclipse.org/legal/epl-v10.html> | <https://github.com/junit-team/junit4> |
-| `org.json:json:20240303` | `testImplementation` | Public Domain (since `20231013`), <https://github.com/stleary/JSON-java/blob/master/LICENSE> | <https://github.com/stleary/JSON-java> |
+| `org.json:json:20240303` | `testImplementation`, and `compileOnly` in `:core-domain` (Android provides the runtime classes) | Public Domain (since `20231013`), <https://github.com/stleary/JSON-java/blob/master/LICENSE> | <https://github.com/stleary/JSON-java> |
 
 JUnit 4 pulls in `org.hamcrest:hamcrest-core:1.3` (BSD-3-Clause) as a test-only
 transitive dependency. There are currently no `androidTestImplementation`
@@ -166,8 +168,8 @@ dependencies. Any that get added must be listed here.
 | Tool | Version | License | Role |
 |---|---|---|---|
 | `esbuild` | `0.28.2` (with matching `@esbuild/*` platform binaries) | MIT, <https://github.com/evanw/esbuild> | Build-time JS bundler for `tools/calc-bundler/`. Not shipped. |
-| Android Gradle Plugin (`com.android.application`) | `8.5.2` | Apache-2.0 | Build only |
-| Kotlin Gradle Plugin (`org.jetbrains.kotlin.android`) | `1.9.24` | Apache-2.0 | Build only |
+| Android Gradle Plugin (`com.android.application`, `com.android.library`) | `8.5.2` | Apache-2.0 | Build only |
+| Kotlin Gradle Plugin (`org.jetbrains.kotlin.android`, `org.jetbrains.kotlin.jvm`) | `1.9.24` | Apache-2.0 | Build only |
 | Gradle wrapper | `8.8` | Apache-2.0 | Build only |
 | Android NDK / CMake | `27.2.12479018` / `3.22.1` | Apache-2.0 (NDK), BSD-3-Clause (CMake) | Build only (except the `libc++_shared.so` runtime in §1.5) |
 

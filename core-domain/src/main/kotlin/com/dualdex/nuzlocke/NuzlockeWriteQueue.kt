@@ -19,7 +19,7 @@ import kotlin.concurrent.withLock
  * - Failed snapshots and failure errors are retained per canonical SHA-256 until a newer
  *   revision for that ROM succeeds.
  */
-internal class NuzlockeWriteQueue {
+class NuzlockeWriteQueue {
 
     private data class WriteRequest(
         val store: NuzlockeStore,
@@ -259,7 +259,7 @@ internal class NuzlockeWriteQueue {
             return sharedQueues.computeIfAbsent(key) { NuzlockeWriteQueue() }
         }
 
-        internal fun formatError(error: Throwable?): String =
+        fun formatError(error: Throwable?): String =
             error?.message?.takeIf { it.isNotBlank() } ?: "Failed to save Nuzlocke progress."
 
         private fun canonicalDir(dir: File): File =

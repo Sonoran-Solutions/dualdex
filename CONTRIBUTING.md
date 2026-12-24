@@ -25,7 +25,7 @@ cd dualdex
 # (real host execution of the shipped bundle) + Kotlin unit tests
 ./ci.sh test
 
-# Assemble debug APK
+# Assemble and verify both debug APKs (DualDex and DualDex Champions)
 ./ci.sh build
 ```
 
@@ -40,8 +40,8 @@ Ad-hoc equivalents, when you only want one suite:
 # Native reader suite
 gcc -O2 -I native/include native/src/pokemon_reader.c native/src/pokemon_text.c native/tests/test_pokemon_reader.c -o native/test_runner && ./native/test_runner
 
-# Kotlin unit tests
-./gradlew testDebugUnitTest
+# Kotlin unit tests (:core-domain is a plain JVM module, so its task is `test`)
+./gradlew :core-domain:test testDebugUnitTest
 ```
 
 The QuickJS calculator suite is driven by `./ci.sh test` (it needs the pinned
@@ -137,7 +137,7 @@ fun testParseMyCustomHackProfile() {
 
 Run tests to ensure everything builds and passes:
 ```bash
-./gradlew testDebugUnitTest
+./gradlew :core-domain:test testDebugUnitTest
 ```
 
 ---
@@ -145,7 +145,7 @@ Run tests to ensure everything builds and passes:
 ## 4. Pull Request Checklist
 
 1. [ ] Code compiles without warnings (`./gradlew assembleDebug`).
-2. [ ] All unit tests pass (`./gradlew testDebugUnitTest`).
+2. [ ] All unit tests pass (`./gradlew :core-domain:test testDebugUnitTest`).
 3. [ ] Code follows Kotlin and C11 styling standards.
 4. [ ] Any new ROM hack profiles include valid `headerTitles` and verified memory offsets.
 

@@ -52,20 +52,87 @@ data class DiagnosticsSnapshot(
 object DiagnosticsFormatter {
 
     private val SHA256_REGEX = Regex("^[0-9a-fA-F]{64}$")
-    private val SENSITIVE_PATH_OR_URI_REGEX = Regex(
-        pattern = "(?i)(content://|file://|https?://|/storage/|/sdcard/|/data/|/mnt/|/emulated/|[a-z]:\\\\|\\.gba\\b|\\.sav\\b|\\.srm\\b|\\.ss[0-9]\\b)"
-    )
     private val PATH_SEPARATOR_OR_SCHEME_REGEX = Regex("(?i)(://|[a-z]:\\\\|[/\\\\])")
     private val ROM_EXTENSION_SUFFIX_REGEX = Regex("(?i)\\.(gba|gb|gbc|sav|srm|ss[0-9]|zip|bps|ups)$")
 
+    private const val REDACTED = "[redacted]"
+
+    /** Separators and invisible characters that could hide a label from its value. */
+    private val INVISIBLE_OR_SPACE_REGEX = Regex("[\\s\\p{Z}\\p{C}]+")
+
+    /** `=` or `:` after a label, optionally closing its quotes or Markdown; may wrap to the next line. */
+    private const val SEPARATOR = "[\"'`*]*\\s*[:=]\\s*"
+
+    /** A whole quoted value, even across lines or unterminated, plus the rest of the value's line. */
+    private const val VALUE = "(?:\"[^\"\\\\]*+(?:\\\\[\\s\\S][^\"\\\\]*+)*+(?:\"|$)|'[^']*+(?:'|$))?.*"
+
+    /**
+     * Free-text redaction rules, applied in order. A value may contain spaces (paths, headers, and
+     * labelled secrets), so it is removed to the end of its line: losing trailing text is acceptable
+     * in a public report, leaking the rest of a path or password is not.
+     */
+    private val REDACTION_RULES: List<Pair<Regex, String>> = listOf(
+        // Cookie / Authorization headers and bearer tokens.
+        Regex("(?i)\\b((?:set-)?cookie|(?:proxy-)?authorization)$SEPARATOR$VALUE") to "$1: $REDACTED",
+        Regex("(?i)\\b(bearer|basic)\\s+\\S.*") to "$1 $REDACTED",
+        // Labelled secrets: token=, "Password":, api_key=, PHPSESSID=, session id: ...
+        Regex(
+            "(?i)([\\w-]*(?:token|passw(?:or)?d|passphrase|pwd|secret|credential|" +
+                "(?:api|access|private)[ _-]?key|sess(?:ion)?[ _-]?id)[\\w-]*)$SEPARATOR$VALUE"
+        ) to "$1: $REDACTED",
+        // Labelled accounts: user=, "username":, ra_user:, user id =, login: ...
+        Regex("(?i)([\\w-]*(?:user(?:[ _-]?(?:name|id))?|login))$SEPARATOR$VALUE") to "$1: $REDACTED",
+        // RetroAchievements request fields: u/z user, p password, t token, y web API key.
+        Regex("(?i)(?<![A-Za-z0-9])([uptyz])$SEPARATOR$VALUE") to "$1=$REDACTED",
+        // Any URI, including content:// and file://, and percent-encoded SAF document ids.
+        Regex("(?i)\\b[a-z][a-z0-9+.-]*://.*") to REDACTED,
+        Regex("(?i)\\S*%(?:2F|3A|3D|5C|40).*") to REDACTED,
+        // Known Android roots anywhere, then any absolute POSIX path.
+        Regex("(?i)/(?:storage|sdcard|data|mnt|emulated)\\b.*") to REDACTED,
+        Regex("(?<![A-Za-z0-9])/[^\\s/]+/.*") to REDACTED,
+        // Drive, UNC, rooted, and relative Windows paths. Ordinary diagnostics have no backslash.
+        Regex("\\S*\\\\.*") to REDACTED,
+        // ROM, patch, and save file names, which can carry a personal name.
+        Regex("(?i)[^\\r\\n:*\"|]*\\.(?:gba|agb|gbc?|sgb|nds|sav|srm|state|ss\\d|zip|bps|ups)\\b") to REDACTED,
+        Regex("[^\\s@<>\"'()|]+@[^\\s@<>\"'()|]+") to REDACTED,
+        // Unlabelled opaque keys. Pure-hex runs (commit, short ROM hash) are kept.
+        Regex("(?<![\\w-])(?![0-9a-fA-F]+(?![\\w-]))(?=[\\w-]*[0-9])(?=[\\w-]*[A-Za-z])[\\w-]{24,}") to REDACTED
+    )
+
+    /**
+     * Strips file paths, URIs, ROM file names, account names, RetroAchievements credentials, API
+     * keys, cookies, and email-like strings from arbitrary text. Lines without a secret are kept.
+     * Defense in depth for reports users paste in public: callers should still never put such values
+     * in a report, and single values should go through [redactField].
+     */
+    fun redact(text: String): String = REDACTION_RULES.fold(text) { current, (pattern, replacement) ->
+        pattern.replace(current, replacement)
+    }
+
+    /**
+     * One report value on one line, or [REDACTED] as a whole when any part of it looks sensitive.
+     * The raw text is checked before line breaks are flattened, so a value that wraps onto the next
+     * line is still seen as its label's value. The flattened text is checked too, because flattening
+     * can expose a label that invisible characters had split from its value.
+     */
+    internal fun redactField(raw: String?, fallback: String): String {
+        val text = raw.orEmpty()
+        val flat = text.replace(INVISIBLE_OR_SPACE_REGEX, " ").trim()
+        return when {
+            redact(text) != text || redact(flat) != flat -> REDACTED
+            flat.isEmpty() -> fallback
+            else -> flat
+        }
+    }
+
     fun format(snapshot: DiagnosticsSnapshot): String {
-        val versionLine = "${BuildInfoFormatter.versionLabel(sanitizeField(snapshot.versionName, "unknown"))} " +
-            "(versionCode ${snapshot.versionCode}, ${sanitizeField(snapshot.buildType, "unknown")})"
-        val coreLine = sanitizeField(snapshot.coreVersion, "unknown")
-        val androidLine = "${sanitizeField(snapshot.androidRelease, "unknown")} (SDK ${snapshot.androidSdkInt})"
-        val manufacturer = sanitizeField(snapshot.deviceManufacturer, "unknown")
-        val model = sanitizeField(snapshot.deviceModel, "unknown")
-        val abi = sanitizeField(snapshot.cpuAbi, "unknown")
+        val versionLine = "${BuildInfoFormatter.versionLabel(redactField(snapshot.versionName, "unknown"))} " +
+            "(versionCode ${snapshot.versionCode}, ${redactField(snapshot.buildType, "unknown")})"
+        val coreLine = redactField(snapshot.coreVersion, "unknown")
+        val androidLine = "${redactField(snapshot.androidRelease, "unknown")} (SDK ${snapshot.androidSdkInt})"
+        val manufacturer = redactField(snapshot.deviceManufacturer, "unknown")
+        val model = redactField(snapshot.deviceModel, "unknown")
+        val abi = redactField(snapshot.cpuAbi, "unknown")
         val deviceLine = "$manufacturer / $model (ABI: $abi)"
         val displaysLine = formatDisplays(snapshot.displays)
 
@@ -81,8 +148,8 @@ object DiagnosticsFormatter {
         val profileLine = if (!hasRom) {
             "none"
         } else {
-            val id = sanitizeField(snapshot.activeProfileId, "")
-            val name = sanitizeField(snapshot.activeProfileName, "")
+            val id = redactField(snapshot.activeProfileId, "")
+            val name = redactField(snapshot.activeProfileName, "")
             when {
                 name.isNotEmpty() && id.isNotEmpty() -> "$name (`$id`)"
                 name.isNotEmpty() -> name
@@ -99,8 +166,8 @@ object DiagnosticsFormatter {
         val engineBaseLine = if (!hasRom) {
             "none"
         } else {
-            val engine = sanitizeField(snapshot.engine, "Unknown")
-            val baseGame = sanitizeField(snapshot.baseGame, "Unknown")
+            val engine = redactField(snapshot.engine, "Unknown")
+            val baseGame = redactField(snapshot.baseGame, "Unknown")
             "$engine / $baseGame"
         }
 
@@ -135,7 +202,7 @@ object DiagnosticsFormatter {
         }
     }
 
-    private fun formatDisplays(displays: List<DisplayDescriptor>): String {
+    internal fun formatDisplays(displays: List<DisplayDescriptor>): String {
         if (displays.isEmpty()) return "0 (none)"
         val summary = displays
             .sortedBy { it.displayId }
@@ -156,39 +223,15 @@ object DiagnosticsFormatter {
         return if (SHA256_REGEX.matches(trimmed)) trimmed.lowercase() else null
     }
 
-    private fun sanitizeField(raw: String?, fallback: String): String {
-        val cleaned = raw
-            ?.replace('\n', ' ')
-            ?.replace('\r', ' ')
-            ?.trim()
-            .orEmpty()
-        if (cleaned.isEmpty()) return fallback
-        if (SENSITIVE_PATH_OR_URI_REGEX.containsMatchIn(cleaned)) {
-            return "[redacted]"
-        }
-        return cleaned
-    }
-
     /**
-     * Sanitizes a ROM display/header title for privacy-safe diagnostics:
-     * redacts any path or URI, and strips trailing `.gba`/`.sav`/state extensions.
+     * Sanitizes a ROM display/header title for privacy-safe diagnostics: strips a trailing
+     * `.gba`/`.sav`/state extension, then applies [redactField]. Titles never contain a slash.
      */
     internal fun sanitizeRomTitle(raw: String?, fallback: String = "none"): String {
-        val cleaned = raw
-            ?.replace('\n', ' ')
-            ?.replace('\r', ' ')
-            ?.trim()
-            .orEmpty()
-        if (cleaned.isEmpty()) return fallback
-        if (PATH_SEPARATOR_OR_SCHEME_REGEX.containsMatchIn(cleaned)) {
-            return "[redacted]"
-        }
-        val stripped = cleaned.replace(ROM_EXTENSION_SUFFIX_REGEX, "").trim()
-        if (stripped.isEmpty()) return "[redacted]"
-        if (SENSITIVE_PATH_OR_URI_REGEX.containsMatchIn(stripped)) {
-            return "[redacted]"
-        }
-        return stripped
+        val title = raw?.trim().orEmpty()
+        if (title.isEmpty()) return fallback
+        if (PATH_SEPARATOR_OR_SCHEME_REGEX.containsMatchIn(title)) return REDACTED
+        return redactField(title.replace(ROM_EXTENSION_SUFFIX_REGEX, ""), REDACTED)
     }
 
     /**

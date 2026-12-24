@@ -33,8 +33,17 @@ data class RaSessionState(
     val message: String? = null,
     val canRetrySignIn: Boolean = false,
     val showBanners: Boolean = true,
-    val playUnlockSound: Boolean = false
-)
+    val playUnlockSound: Boolean = false,
+    /** The core's ROM load this state describes. It trails the core until the service catches up. */
+    val observedRom: RaRom? = null
+) {
+    /**
+     * Hardcore locks are on and unlocks are being tracked. [hardcorePolicy] alone only says the locks
+     * are on: they also protect a game while saved sign-in is being retried or its set is loading.
+     */
+    val isTrackingHardcore: Boolean
+        get() = hardcorePolicy.isHardcoreActive && account == RaAccountStatus.SIGNED_IN && game == RaGameStatus.ACTIVE
+}
 
 data class RaUnlockBanner(val id: Long, val title: String, val points: Int, internal val sequence: Long = 0)
 
@@ -62,4 +71,8 @@ internal class RaUnlockQueue {
     }
 }
 
-internal data class RaRom(val md5: String, val generation: Long)
+/** One ROM load in the core. [generation] differs for every load, so reloading the same ROM is not equal. */
+data class RaRom(val md5: String, val generation: Long)
+
+/** The loaded ROM and the policy the core enforces for it, published as one value so they always match. */
+internal data class RaCoreSession(val rom: RaRom? = null, val policy: RaHardcorePolicy = RaHardcorePolicy())

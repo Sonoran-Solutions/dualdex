@@ -54,7 +54,8 @@ class RetroAchievementsService internal constructor(
     private val settings: SettingsManager,
     private val native: RaNativeBackend = DefaultRaNativeBackend,
     private val httpExecute: (RaHttpRequest) -> RaHttpResponse = { RaHttp.execute(it) },
-    autoStart: Boolean = true
+    autoStart: Boolean = true,
+    private val now: () -> Long = { TimeUnit.NANOSECONDS.toMillis(System.nanoTime()) }
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val commands = Channel<Command>(Channel.UNLIMITED)
@@ -90,6 +91,8 @@ class RetroAchievementsService internal constructor(
         if (saved != null) retrySignIn()
         if (autoStart) {
             scope.launch { core.raRom.collect { commands.send(Command.Wake) } }
+            // The core can lock a newly loaded ROM while no client session is polling.
+            scope.launch { core.raHardcoreChanges.collect { commands.send(Command.Wake) } }
             scope.launch { drive() }
         }
     }
@@ -130,7 +133,8 @@ class RetroAchievementsService internal constructor(
             tokens.clear()
             core.armRaHardcore(false)
             unlocks.clear()
-            current.value = current.value.signedOut()
+            // The core stays locked until the driver handles Logout, which republishes the policy.
+            current.value = current.value.signedOut(core.raHardcorePolicy)
             commands.trySend(Command.Logout(epoch))
         }
     }
@@ -170,6 +174,7 @@ class RetroAchievementsService internal constructor(
             val command = if (wait == null) commands.receive() else withTimeoutOrNull(wait) { commands.receive() }
             try {
                 handleCommand(command)
+                publishCoreState()
                 if (nativeSession && activeEpoch == epoch) poll()
             } catch (_: LinkageError) {
                 unavailable = true
@@ -177,7 +182,7 @@ class RetroAchievementsService internal constructor(
                 retryLoginAt = Long.MAX_VALUE
                 retryGameAt = Long.MAX_VALUE
                 core.armRaHardcore(false)
-                update { it.signedOut("RetroAchievements is unavailable in this build.") }
+                update { it.signedOut(core.raHardcorePolicy, "RetroAchievements is unavailable in this build.") }
             }
         }
     }
@@ -196,10 +201,12 @@ class RetroAchievementsService internal constructor(
     }
 
     internal suspend fun drainForTest() {
+        resumeScheduledWork()
         while (true) {
             val command = commands.tryReceive().getOrNull() ?: break
             handleCommand(command)
         }
+        publishCoreState()
         if (nativeSession && activeEpoch == epoch) poll()
     }
 
@@ -256,7 +263,7 @@ class RetroAchievementsService internal constructor(
         core.armRaHardcore(enabled && (username != null || tokens.read() != null))
         if (unavailable) return
         withCore {
-            if (!enabled || username != null && observedRom == core.raRom.value && gameStatus == RaGameStatus.ACTIVE) {
+            if (!enabled || username != null && observedRom == core.raSession.rom && gameStatus == RaGameStatus.ACTIVE) {
                 if (enabled) core.cheatReset()
                 core.setRaHardcoreLocked(enabled)
                 if (core.bridge != null) {
@@ -266,7 +273,6 @@ class RetroAchievementsService internal constructor(
                 snapshotAt = 0L
             }
         }
-        update { it.copy(hardcorePolicy = core.raHardcorePolicy) }
     }
 
     private suspend fun complete(command: Command.Response) {
@@ -304,6 +310,7 @@ class RetroAchievementsService internal constructor(
                 retryLoginDelay = (retryLoginDelay * 2).coerceAtMost(MAX_RETRY_DELAY)
             }
             current.value = current.value.signedOut(
+                core.raHardcorePolicy,
                 if (rejected) "Sign-in was rejected. Check your username and password."
                 else "Could not reach RetroAchievements. Try signing in again.",
                 retry
@@ -312,7 +319,7 @@ class RetroAchievementsService internal constructor(
     }
 
     private suspend fun poll() {
-        val rom = core.raRom.value
+        val (rom, policyOfRom) = core.raSession
         if (rom != observedRom) {
             observedRom = rom
             gameStatus = RaGameStatus.NONE
@@ -321,12 +328,12 @@ class RetroAchievementsService internal constructor(
             retryGameAt = Long.MAX_VALUE
             synchronized(authentication) {
                 unlocks.clear()
-                if (epoch == activeEpoch) current.value = current.value.forRom(rom != null, core.raHardcorePolicy)
+                if (epoch == activeEpoch) current.value = current.value.forRom(rom, policyOfRom)
             }
         }
 
         val sample = withCore {
-            if (rom != core.raRom.value) return@withCore null
+            if (rom != core.raSession.rom) return@withCore null
             if (username != null && rom != null &&
                 (gameStatus == RaGameStatus.NONE || retryGameAt <= now())) {
                 retryGameAt = Long.MAX_VALUE
@@ -362,7 +369,7 @@ class RetroAchievementsService internal constructor(
             val banners = buildList {
                 while (true) {
                     val unlock = native.nextUnlock() ?: break
-                    add(RaUnlockBanner(unlock[0]!!.toLong(), unlock[2].orEmpty(), unlock[1]!!.toInt()))
+                    add(RaUnlockBanner(unlock[0]!!.toLong(), unlock[2].orEmpty(), raPoints(unlock[1])))
                 }
             }
             val snapshot = status[1] == NATIVE_ACTIVE && (snapshotAt <= now() || banners.isNotEmpty())
@@ -389,7 +396,7 @@ class RetroAchievementsService internal constructor(
                     username = account.username
                     retryLoginDelay = RETRY_DELAY
                     core.armRaHardcore(current.value.hardcoreRequested)
-                    current.value = current.value.signedIn(account.username).forRom(rom != null, sample.policy)
+                    current.value = current.value.signedIn(account.username).forRom(rom, sample.policy)
                 }
             } finally {
                 token.fill(0)
@@ -413,7 +420,7 @@ class RetroAchievementsService internal constructor(
             RaLeaderboardAttempt(it[0].orEmpty(), it[1].orEmpty())
         }
         synchronized(authentication) {
-            if (epoch != activeEpoch || rom != core.raRom.value || username == null) return
+            if (epoch != activeEpoch || rom != core.raSession.rom || username == null) return
             val previous = current.value
             var policy = sample.policy
             val forcedDrop = next == RaGameStatus.ACTIVE && policy.isHardcoreActive && sample.status[2] == 0
@@ -436,7 +443,7 @@ class RetroAchievementsService internal constructor(
         }
         if (next == RaGameStatus.ACTIVE && sample.policy.isHardcoreActive && sample.status[2] == 0) {
             withCore {
-                if (rom == core.raRom.value) core.setRaHardcoreLocked(false)
+                if (rom == core.raSession.rom) core.setRaHardcoreLocked(false)
             }
         }
     }
@@ -457,6 +464,17 @@ class RetroAchievementsService internal constructor(
             if (epoch == requestEpoch) commands.trySend(Command.Response(requestEpoch, request.id, response))
             else response.body.fill(0)
         }
+    }
+
+    /**
+     * The core enforces the policy with or without a signed-in client, so the UI state follows the core.
+     * Only a signed-in state carries game data. It is dropped in the same update that shows the next
+     * ROM's policy, so one game never appears under another's; [poll] then looks up the new ROM.
+     */
+    private fun publishCoreState() = update {
+        val (rom, policy) = core.raSession
+        if (it.account == RaAccountStatus.SIGNED_IN && it.observedRom != rom) it.forRom(rom, policy)
+        else it.copy(hardcorePolicy = policy, observedRom = rom)
     }
 
     private fun update(transform: (RaSessionState) -> RaSessionState) {
@@ -500,31 +518,33 @@ class RetroAchievementsService internal constructor(
             RetroAchievementsService(LibretroCoreCoordinator.defaultInstance, RaTokenStore(app), SettingsManager(app))
                 .also { instance = it }
         }
-
-        private fun now() = TimeUnit.NANOSECONDS.toMillis(System.nanoTime())
     }
 }
 
-internal fun RaSessionState.signedOut(message: String? = null, canRetry: Boolean = false) =
+/** [policy] is what the core still enforces: a retriable sign-in failure keeps Hardcore protection on. */
+internal fun RaSessionState.signedOut(policy: RaHardcorePolicy, message: String? = null, canRetry: Boolean = false) =
     RaSessionState(
-        hardcoreRequested = hardcoreRequested, message = message, canRetrySignIn = canRetry,
-        showBanners = showBanners, playUnlockSound = playUnlockSound
+        hardcoreRequested = hardcoreRequested, hardcorePolicy = policy, message = message, canRetrySignIn = canRetry,
+        showBanners = showBanners, playUnlockSound = playUnlockSound, observedRom = observedRom
     )
 
 internal fun RaSessionState.signedIn(username: String) =
     copy(account = RaAccountStatus.SIGNED_IN, username = username, message = null, canRetrySignIn = false)
 
-internal fun RaSessionState.forRom(loaded: Boolean, policy: RaHardcorePolicy) = copy(
-    game = if (loaded && account == RaAccountStatus.SIGNED_IN) RaGameStatus.LOADING else RaGameStatus.NONE,
+internal fun RaSessionState.forRom(rom: RaRom?, policy: RaHardcorePolicy) = copy(
+    game = if (rom != null && account == RaAccountStatus.SIGNED_IN) RaGameStatus.LOADING else RaGameStatus.NONE,
     gameTitle = null, richPresence = "", achievements = emptyList(), attempts = emptyList(),
-    hardcorePolicy = policy, message = null
+    hardcorePolicy = policy, message = null, observedRom = rom
 )
+
+/** Native points are unsigned; an invalid, negative, or oversized score must not corrupt the totals. */
+internal fun raPoints(field: String?): Int = (field?.toLongOrNull() ?: 0L).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
 
 private fun Array<String?>.toAchievements(): List<RaAchievement> = asList().chunked(8).mapNotNull { fields ->
     if (fields.size != 8) return@mapNotNull null
     RaAchievement(
         id = fields[0]?.toLongOrNull() ?: return@mapNotNull null,
-        title = fields[1].orEmpty(), description = fields[2].orEmpty(), points = fields[3]?.toIntOrNull() ?: 0,
+        title = fields[1].orEmpty(), description = fields[2].orEmpty(), points = raPoints(fields[3]),
         unlocked = fields[4] == "1", isMissable = fields[5] == "1",
         measuredProgress = fields[6]?.toFloatOrNull()?.takeIf { it.isFinite() }?.coerceIn(0f, 100f),
         category = fields[7]?.toIntOrNull() ?: 0

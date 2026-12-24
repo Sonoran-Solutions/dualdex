@@ -2,6 +2,8 @@ package com.dualdex.companion
 
 import com.dualdex.companion.ui.BattleMode
 
+enum class SecondaryBack { NONE, COLLAPSE_DIAGNOSTICS, RETURN_TO_MORE }
+
 /** Pure mapping between any companion screen and the item highlighted in primary navigation. */
 object CompanionNavigation {
     val primaryTabs = listOf(
@@ -27,6 +29,16 @@ object CompanionNavigation {
         CompanionTab.DOCS,
         CompanionTab.CHEATS,
         CompanionTab.SETTINGS -> CompanionTab.MORE
+    }
+
+    /**
+     * What Back does inside the companion. Diagnostics expands in place on the More list, so it closes
+     * before More gives Back up; any other screen first returns to More.
+     */
+    fun secondaryBack(tab: CompanionTab, achievementsOpen: Boolean, diagnosticsExpanded: Boolean): SecondaryBack = when {
+        tab !in primaryTabs || (tab == CompanionTab.MORE && achievementsOpen) -> SecondaryBack.RETURN_TO_MORE
+        tab == CompanionTab.MORE && diagnosticsExpanded -> SecondaryBack.COLLAPSE_DIAGNOSTICS
+        else -> SecondaryBack.NONE
     }
 
     /** Global Battle navigation always opens the primary Battle mode. */

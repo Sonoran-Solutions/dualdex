@@ -196,6 +196,11 @@ open class SettingsManager(private val prefs: SharedPreferences) {
         get() = prefs.getBoolean(KEY_AUTO_PAUSE_MODAL, true)
         set(value) = editIfWritable { putBoolean(KEY_AUTO_PAUSE_MODAL, value) }
 
+    /** Stops decorative companion motion even when Android's own animations stay on. */
+    var isReduceMotionEnabled: Boolean
+        get() = prefs.getBoolean(KEY_REDUCE_MOTION, false)
+        set(value) = editIfWritable { putBoolean(KEY_REDUCE_MOTION, value) }
+
     var companionToggleShortcut: CompanionToggleShortcut
         get() {
             val stored = prefs.getString(KEY_COMPANION_SHORTCUT, null)
@@ -461,6 +466,7 @@ open class SettingsManager(private val prefs: SharedPreferences) {
         private const val KEY_SWAP_AB = "key_swap_ab"
         private const val KEY_SWAP_AB_MIGRATED = "key_swap_ab_device_default_applied"
         private const val KEY_AUTO_PAUSE_MODAL = "auto_pause_modal_overlay"
+        private const val KEY_REDUCE_MOTION = "reduce_motion"
         private const val KEY_COMPANION_SHORTCUT = "companion_toggle_shortcut"
         const val KEY_MONITOR_ROLE = "external_monitor_role"
         const val KEY_LAYOUT_OVERRIDE = "adaptive_layout_override"

@@ -798,6 +798,18 @@ class SettingsScreenView(
                 initialIndex = if (settingsManager.isGameStatusBarEnabled) 1 else 0,
                 onItemSelected = { idx -> settingsManager.isGameStatusBarEnabled = idx == 1 }
             ))
+            addView(TextView(context).apply {
+                text = "Reduce Motion (Android's \"Remove animations\" also applies)"
+                setTextColor(DualDexTheme.Color.textSecondary)
+                textSize = DualDexTheme.Type.meta
+                setPadding(0, context.dp(DualDexTheme.Spacing.standard), 0, context.dp(DualDexTheme.Spacing.tight))
+            })
+            addView(DualDexComponents.segmentedControl(
+                context = context,
+                items = listOf("Off", "On"),
+                initialIndex = if (settingsManager.isReduceMotionEnabled) 1 else 0,
+                onItemSelected = { idx -> settingsManager.isReduceMotionEnabled = idx == 1 }
+            ))
 
             // Battle move tiles: optional damage % and effectiveness lines
             addView(TextView(context).apply {

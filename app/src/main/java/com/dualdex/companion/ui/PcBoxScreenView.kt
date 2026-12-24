@@ -23,7 +23,7 @@ import com.dualdex.pokemon.resolveMove
 internal class PcBoxScreenView(
     context: Context,
     private val viewModel: CompanionViewModel
-) : LinearLayout(context) {
+) : LinearLayout(context), CompanionBackHandler {
     private val gap = context.dp(4)
     private val cellIconPx = context.dp(24)
     private val detailIconPx = context.dp(40)
@@ -38,14 +38,10 @@ internal class PcBoxScreenView(
     private val previous = DualDexComponents.secondaryButton(context, "‹") { load(snapshot.boxIndex - 1) }
     private val next = DualDexComponents.secondaryButton(context, "›") { load(snapshot.boxIndex + 1) }
     private val refresh = DualDexComponents.secondaryButton(context, "Refresh") { load(requestedBox) }
-    private val boxLabel = label("").apply {
-        gravity = Gravity.CENTER
-        accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-    }
-    private val status = label("").apply {
-        setPadding(0, gap, 0, gap)
-        accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-    }
+    private val boxLabel = label("").apply { gravity = Gravity.CENTER }
+    private val status = label("").apply { setPadding(0, gap, 0, gap) }
+    private val boxLabelText = LiveText(boxLabel)
+    private val statusText = LiveText(status)
     private val grid = LinearLayout(context).apply { orientation = VERTICAL }
     // Always the full 6×5 box: narrow rails scroll it sideways instead of crushing the cells.
     private val gridScroll = HorizontalScrollView(context).apply {
@@ -157,13 +153,13 @@ internal class PcBoxScreenView(
             requestedBox = PcBoxSnapshot.CURRENT_BOX
         }
         val gameBox = if (snapshot.currentBoxIndex == snapshot.boxIndex) " · Current" else ""
-        boxLabel.text = if (available) "Box ${snapshot.boxIndex + 1} / ${snapshot.boxCount}$gameBox" else "PC Boxes"
+        boxLabelText.set(if (available) "Box ${snapshot.boxIndex + 1} / ${snapshot.boxCount}$gameBox" else "PC Boxes")
         previous.isEnabled = available && snapshot.boxIndex > 0
         next.isEnabled = available && snapshot.boxIndex < snapshot.boxCount - 1
         val trusted = renderState.mayReadLiveMemory
         refresh.isEnabled = !loading && trusted
         gridScroll.visibility = if (available) View.VISIBLE else View.GONE
-        status.text = when (snapshot.availability) {
+        val statusMessage = when (snapshot.availability) {
             PcBoxAvailability.IDLE ->
                 if (trusted) "Press Refresh to read PC Boxes." else "PC Boxes unavailable for this ROM build"
             PcBoxAvailability.UNSUPPORTED -> "PC Boxes unavailable for this ROM build"
@@ -171,7 +167,9 @@ internal class PcBoxScreenView(
             PcBoxAvailability.LOADING -> "Reading PC Boxes…"
             PcBoxAvailability.AVAILABLE -> if (snapshot.occupiedSlots().isEmpty()) "This box is empty." else ""
         }
-        status.visibility = if (status.text.isEmpty()) View.GONE else View.VISIBLE
+        status.visibility = if (statusMessage.isEmpty()) View.GONE else View.VISIBLE
+        if (statusMessage.isEmpty()) statusText.clear()
+        else statusText.set(statusMessage, important = snapshot.availability == PcBoxAvailability.UNREADABLE)
 
         val visual = renderState.visual
         lastRenderedState = renderState
@@ -215,6 +213,15 @@ internal class PcBoxScreenView(
             }
         }
         updateSelection(renderState)
+    }
+
+    override val hasBackStep: Boolean get() = detail.visibility == View.VISIBLE
+
+    override fun stepBack() {
+        val origin = selectedSlot?.let(cells::getOrNull)
+        selectedSlot = null
+        updateSelection()
+        origin?.requestFocus()
     }
 
     private fun load(boxIndex: Int) {

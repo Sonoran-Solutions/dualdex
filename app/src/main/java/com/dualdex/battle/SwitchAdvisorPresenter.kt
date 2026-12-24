@@ -311,7 +311,7 @@ class SwitchAdvisorPresenter(
             val response = CalcAuthorizedExecution.calculate(ready.verdict) { request ->
                 calculator.calculate(request)
             }
-            if (!response.success) return@evaluator null
+            if (!response.success || response.isPerHitOnly) return@evaluator null
 
             val targetMaxHp = response.defenderMaxHP.takeIf { it > 0 } ?: defender.maxHp
             if (targetMaxHp <= 0) return@evaluator null

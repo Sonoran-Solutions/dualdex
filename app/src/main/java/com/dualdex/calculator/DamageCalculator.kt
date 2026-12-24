@@ -88,6 +88,40 @@ internal fun expectedAddonDisplayMetadata(request: DamageCalculationRequest): Ad
     else -> null
 }
 
+private enum class DamageShape { VALID, INVALID_ROLL, INCONSISTENT }
+
+/** [value] as a non-empty list of non-negative integers, or null when it is anything else. */
+private fun rollsOrNull(value: Any?): List<Int>? {
+    val array = value as? JSONArray ?: return null
+    return List(array.length()) { (array.opt(it) as? Int)?.takeIf { roll -> roll >= 0 } ?: return null }
+        .takeIf { it.isNotEmpty() }
+}
+
+/** The generic response shapes of `tools/calc-bundler/damage-contract.js`; change both together. */
+private fun damageShape(response: JSONObject, range: List<Int>): DamageShape {
+    fun shape(consistent: Boolean) = if (consistent) DamageShape.VALID else DamageShape.INCONSISTENT
+    val damage = response.optJSONArray("damage")?.takeIf { it.length() > 0 } ?: return DamageShape.INVALID_ROLL
+    if (range.size != 2) return DamageShape.INCONSISTENT
+    if (damage.opt(0) is JSONArray) {
+        // One roll list per hit: the bounds are the first and last hit's rolls and only the range is a total.
+        val hits = List(damage.length()) { rollsOrNull(damage.opt(it)) ?: return DamageShape.INVALID_ROLL }
+        return shape(
+            rollsOrNull(response.opt("minDamage")) == hits.first() &&
+                rollsOrNull(response.opt("maxDamage")) == hits.last() &&
+                range[0].toLong() == hits.sumOf { it.min().toLong() } &&
+                range[1].toLong() == hits.sumOf { it.max().toLong() }
+        )
+    }
+    val rolls = rollsOrNull(damage) ?: return DamageShape.INVALID_ROLL
+    if (response.opt("minDamage") != rolls.min() || response.opt("maxDamage") != rolls.max()) return DamageShape.INCONSISTENT
+    // Fixed damage repeated once per hit (Parental Bond Seismic Toss) also publishes its total as the range.
+    val total = rolls.sumOf { it.toLong() }
+    return shape(
+        range == listOf(rolls.min(), rolls.max()) ||
+            (rolls.size in 2..15 && rolls.min() == rolls.max() && range.all { it.toLong() == total })
+    )
+}
+
 /** Parses the engine response without loading JNI, shared by production and JVM regressions. */
 internal fun parseCalcResponseJson(
     request: DamageCalculationRequest,
@@ -98,12 +132,11 @@ internal fun parseCalcResponseJson(
     val isAddon = isUnbound || isExpansionTierB
     val isTierB = isExpansionTierB ||
         (isUnbound && CalcLimitation.TIER_B_ESTIMATED_ENGINE in request.preparationLimitations)
-    val invalidResultError = if (isUnbound) "Invalid Unbound calculator result" else "Invalid addon calculator result"
-    val invalidRollError = if (isUnbound) "Invalid Unbound damage roll" else "Invalid addon damage roll"
-    val resObj = if (isAddon) {
-        runCatching { JSONObject(resJsonStr) }.getOrNull()
-            ?: return DamageCalculationResponse(success = false, error = invalidResultError)
-    } else JSONObject(resJsonStr)
+    val engine = if (isUnbound) "Unbound " else if (isExpansionTierB) "addon " else ""
+    val invalidResultError = "Invalid ${engine}calculator result"
+    val invalidRollError = "Invalid ${engine}damage roll"
+    val resObj = runCatching { JSONObject(resJsonStr) }.getOrNull()
+        ?: return DamageCalculationResponse(success = false, error = invalidResultError)
     val success = if (isAddon) resObj.opt("success") == true else resObj.optBoolean("success", false)
     if (!success) {
         return DamageCalculationResponse(
@@ -115,12 +148,16 @@ internal fun parseCalcResponseJson(
     val rangeArray = resObj.optJSONArray(if (isAddon) "damage" else "range") ?: JSONArray()
     val rangeList = mutableListOf<Int>()
     for (i in 0 until rangeArray.length()) {
-        if (isAddon) {
-            val roll = rangeArray.opt(i) as? Int
-                ?: return DamageCalculationResponse(success = false, error = invalidRollError)
-            rangeList.add(roll)
-        } else {
-            rangeList.add(rangeArray.getInt(i))
+        val roll = rangeArray.opt(i) as? Int
+            ?: return DamageCalculationResponse(success = false, error = invalidRollError)
+        rangeList.add(roll)
+    }
+    // A repeated-strike response publishes no flat rolls or range; its own parser below is strict.
+    if (!isAddon && !HnsRepeatedStrikeAuthority.isFamily(request)) {
+        when (damageShape(resObj, rangeList)) {
+            DamageShape.INVALID_ROLL -> return DamageCalculationResponse(success = false, error = invalidRollError)
+            DamageShape.INCONSISTENT -> return DamageCalculationResponse(success = false, error = invalidResultError)
+            DamageShape.VALID -> Unit
         }
     }
     var validatedExpansionEffectiveness: Double? = null

@@ -512,7 +512,6 @@ class CalcTabScreenView(
                 setPadding(compact, tight, compact, tight)
                 background = chipBackground(selected = true)
                 isClickable = true
-                isFocusable = true
                 setOnClickListener {
                     viewModel.clearPcBoxCalcAttacker()
                     refreshUI()
@@ -520,6 +519,7 @@ class CalcTabScreenView(
             }
             val boxSpecies = boxedSlot.nationalDex?.let { SpeciesDatabase.get(it).name } ?: "Species #${boxedSlot.pokemon.species}"
             val boxLabel = if (boxedSlot.pokemon.nickname.isNotBlank()) boxedSlot.pokemon.nickname else boxSpecies
+            AccessibilityHelpers.makeControl(boxChip, "PC Box attacker $boxLabel. Clear")
             boxChip.addView(TextView(context).apply {
                 text = "PC: $boxLabel (Est. Lv.${boxedSlot.estimatedLevel ?: "?"})"
                 setTextColor(DualDexTheme.Color.textPrimary)
@@ -545,7 +545,7 @@ class CalcTabScreenView(
                     setPadding(compact, tight, compact, tight)
                     background = chipBackground(isSelected)
                     isClickable = true
-                    isFocusable = true
+                    this.isSelected = isSelected
                     setOnClickListener {
                         viewModel.clearPcBoxCalcAttacker()
                         viewModel.selectMember(idx)
@@ -553,6 +553,10 @@ class CalcTabScreenView(
                     }
                 }
                 val monName = if (mon.nickname.isNotBlank()) mon.nickname else dataPack.resolveSpeciesByRomSpeciesId(mon.species).name
+                AccessibilityHelpers.makeControl(
+                    chip,
+                    "Attacker $monName, level ${mon.level}, ${AccessibilityHelpers.hpDescription(mon.currentHp, mon.maxHp)}"
+                )
                 val nameLabel = TextView(context).apply {
                     text = "$monName (Lv.${mon.level})"
                     setTextColor(if (isSelected) DualDexTheme.Color.textPrimary else DualDexTheme.Color.textSecondary)
@@ -560,7 +564,7 @@ class CalcTabScreenView(
                     typeface = if (isSelected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
                 }
                 val hpLabel = TextView(context).apply {
-                    text = "${mon.currentHp}/${mon.maxHp} HP"
+                    text = "${SemanticBadges.hpText(mon.currentHp, mon.maxHp)} HP"
                     setTextColor(
                         if (mon.maxHp <= 0) DualDexTheme.Color.textDisabled
                         else DualDexComponents.hpColor(mon.currentHp, mon.maxHp)
@@ -679,7 +683,7 @@ class CalcTabScreenView(
                     if (isSelected) DualDexTheme.Color.textPrimary else DualDexTheme.Color.border
                 )
                 isClickable = true
-                isFocusable = true
+                this.isSelected = isSelected
                 setOnClickListener {
                     selectedMoveName = moveInfo.name
                     refreshUI()
@@ -700,6 +704,7 @@ class CalcTabScreenView(
                 textSize = 10.5f
                 setTextColor(if (isSelected) DualDexTheme.Color.onAccent else DualDexTheme.Color.textSecondary)
             }
+            AccessibilityHelpers.makeControl(moveBtn, "Move ${moveInfo.name}, ${subtitleView.text.toString().replace("•", ",")}")
             moveBtn.addView(titleView)
             moveBtn.addView(subtitleView)
 
@@ -861,18 +866,11 @@ class CalcTabScreenView(
         )
 
         if (res.success) {
-            val rangeStr = if (res.range.isNotEmpty()) "${res.minDamage} - ${res.maxDamage} HP" else "N/A"
-            val rollsStr = (res.repeatedStrike?.firstStrikeRolls ?: res.range).joinToString(", ")
-            val koText = if (res.koChanceText.isNotBlank()) "\nKO Chance: ${res.koChanceText}" else ""
-            val critText = if (isCrit) " [Critical Hit!]" else ""
-            val fieldText = CalcLiveFieldResolver.formatAuthorizedFieldSuffix(authorised.request.field)
-
-            resultTextView.text = "${presentation.headline}\n\n" +
-                    "${res.damageScope?.let { "$it\n" } ?: ""}${res.desc}$critText$fieldText\n\n" +
-                    (res.repeatedStrike?.let { "${it.presentation}\n${it.assumptions.joinToString("; ")}\n" } ?: "Damage Range: $rangeStr\n") +
-                    "Move: ${res.moveName} (${res.moveType} ${res.moveCategory}, ${res.movePower} Power)\n" +
-                    "Defender Max HP: ${res.defenderMaxHP} HP$koText\n\n" +
-                    "${if (res.repeatedStrike != null) "First-strike rolls" else "Damage Rolls"} (16): [$rollsStr]"
+            resultTextView.text = presentation.resultText(
+                response = res,
+                isCrit = isCrit,
+                fieldSuffix = CalcLiveFieldResolver.formatAuthorizedFieldSuffix(authorised.request.field)
+            )
         } else {
             resultTextView.text = if (res.error == CalcAuthorizedExecution.ECHO_FAILURE) {
                 "Damage unavailable · ${res.error}"

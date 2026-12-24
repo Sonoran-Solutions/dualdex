@@ -161,6 +161,8 @@ object DualDexTheme {
         val primaryNavigationHeight get() = if (isNavigator) 60 else 56
         const val navigationIcon = 20
         const val focusStroke = 2
+        /** Bright band of the controller focus ring (dp). */
+        const val focusRing = 3
         const val defaultStroke = 1
         /** Navigator outer shell and bezel thickness (dp), per the #133 spike bounds. */
         const val shellInset = 6

@@ -327,6 +327,32 @@ while an explicit canonical `"Singles"` was forwarded unchanged and produced
 `gen3_spread_move_lowercase_singles` (and the equivalence group) but not
 `gen3_spread_move_canonical_singles`.
 
+## Response contract
+
+`entry.js` refuses numeric input the games cannot store (level 1..100, IVs 0..31, EVs 0..255, stages
+-6..+6 including H&S `statStages`, 16-bit HP, raw stats 1..65535 on both the vanilla and H&S paths, and
+nothing beyond 32 bits anywhere) instead of letting it overflow into `null` rolls or be clamped.
+
+Every `success: true` response then has to match one of these shapes or it becomes a failure. Every
+number in it is a finite non-negative integer.
+
+| Shape | `damage` | `minDamage` / `maxDamage` | `range` |
+|---|---|---|---|
+| Single hit | non-empty roll list | its smallest / largest roll | `[minDamage, maxDamage]` |
+| Fixed damage, multi-hit | the same number once per hit (2..15), e.g. `[50, 50]` | that number | their total twice, e.g. `[100, 100]` |
+| Multi-hit | one non-empty roll list per hit | the first / last hit's roll list | `[sum of hit minimums, sum of hit maximums]` |
+| H&S repeated strike | empty | total HP loss bounds | empty; see `repeatedStrike` |
+
+The two multi-hit shapes are `@smogon/calc`'s own output, passed through unchanged. Their totals are not
+cartridge-accurate for Gen III: the library assumes three hits for 2-5 hit moves such as Fury Attack and
+repeats Triple Kick's first 10 BP strike instead of escalating it. The app therefore treats them as
+per-hit only (`DamageCalculationResponse.isPerHitOnly`) and shows no damage range, rolls, engine description or KO
+estimate for them.
+
+The same rules live in `tools/calc-bundler/damage-contract.js`, `parseCalcResponseJson` and the fuzz
+corpus's `check_response`; `test_damage_contract.js`, `CalcResponseContractTest` and the corpus
+self-test hold each one to the same contradictory responses.
+
 ## Regenerating the shipped bundle
 
 `tools/calc-bundler/entry.js` is the source of truth; `calc_bundle.js` is

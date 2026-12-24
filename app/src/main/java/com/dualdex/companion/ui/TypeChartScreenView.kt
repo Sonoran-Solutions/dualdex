@@ -189,27 +189,27 @@ class TypeChartScreenView(
 
         // 4x Weaknesses
         if (profile.weaknesses4x.isNotEmpty()) {
-            addMatchupRow("4× Weak", profile.weaknesses4x)
+            addMatchupRow(4.0, profile.weaknesses4x)
         }
 
         // 2x Weaknesses
         if (profile.weaknesses2x.isNotEmpty()) {
-            addMatchupRow("2× Weak", profile.weaknesses2x)
+            addMatchupRow(2.0, profile.weaknesses2x)
         }
 
         // 0.5x Resistances
         if (profile.resistancesHalf.isNotEmpty()) {
-            addMatchupRow("½× Resist", profile.resistancesHalf)
+            addMatchupRow(0.5, profile.resistancesHalf)
         }
 
         // 0.25x Resistances
         if (profile.resistancesQuarter.isNotEmpty()) {
-            addMatchupRow("¼× Resist", profile.resistancesQuarter)
+            addMatchupRow(0.25, profile.resistancesQuarter)
         }
 
         // Immunities
         if (profile.immunities.isNotEmpty()) {
-            addMatchupRow("Immune", profile.immunities)
+            addMatchupRow(0.0, profile.immunities)
         }
 
         if (resultContainer.childCount == 0) {
@@ -222,14 +222,15 @@ class TypeChartScreenView(
         }
     }
 
-    private fun addMatchupRow(label: String, types: List<PokemonType>) {
+    private fun addMatchupRow(multiplier: Double, types: List<PokemonType>) {
         val row = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(0, context.dp(DualDexTheme.Spacing.tight), 0, context.dp(DualDexTheme.Spacing.tight))
         }
         val labelView = TextView(context).apply {
-            text = label
+            text = SemanticBadges.effectiveness(multiplier).text
+            contentDescription = AccessibilityHelpers.effectivenessDescription(multiplier)
             setTextColor(DualDexTheme.Color.textSecondary)
             textSize = DualDexTheme.Type.meta
             typeface = Typeface.DEFAULT_BOLD
@@ -274,10 +275,9 @@ class TypeChartScreenView(
                 minimumHeight = context.dp(DualDexTheme.Spacing.touchTarget)
                 minWidth = context.dp(DualDexTheme.Spacing.touchTarget)
                 setPadding(chipPadding, 0, chipPadding, 0)
-                isFocusable = true
-                isFocusableInTouchMode = false
                 isClickable = true
                 setOnClickListener { onSelected(t) }
+                AccessibilityHelpers.makeControl(this, "${if (isSecondary) "Secondary" else "Primary"} type ${t.displayName}")
             }
             targetMap[t] = btn
             container.addView(btn)

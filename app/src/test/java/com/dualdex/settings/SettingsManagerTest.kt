@@ -53,6 +53,14 @@ class SettingsManagerTest {
     }
 
     @Test
+    fun reduceMotionDefaultsOffAndPersists() {
+        val prefs = com.dualdex.emulator.RomDurableResumeTest.FakeSharedPreferences()
+        assertFalse(SettingsManager(prefs).isReduceMotionEnabled)
+        SettingsManager(prefs).isReduceMotionEnabled = true
+        assertTrue(SettingsManager(prefs).isReduceMotionEnabled)
+    }
+
+    @Test
     fun removesLegacyAssistantCredentialsAndModel() {
         val prefs = com.dualdex.emulator.RomDurableResumeTest.FakeSharedPreferences().apply {
             edit()

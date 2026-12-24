@@ -35,22 +35,14 @@ import kotlinx.coroutines.launch
 class MapScreenView(
     context: Context,
     private val viewModel: CompanionViewModel
-) : FrameLayout(context) {
+) : FrameLayout(context), CompanionBackHandler {
 
     private val locationTitleView: TextView
     private val locationSubtitleView: TextView
     private val envBadgeView: TextView
 
     private val regionMapView: RegionMapView = RegionMapView(context).apply {
-        onSectionSelected = { section ->
-            // Deliberate browsing selection. The transition lives in the production
-            // state machine so this handler and the tests cannot diverge.
-            state.onTileTapped(
-                section = section,
-                liveSection = viewModel.resolvedLocation.value,
-                hasLiveLocation = hasLiveLocation(),
-            )
-        }
+        onSectionSelected = ::browseTo
     }
 
     // Detail card views
@@ -85,6 +77,21 @@ class MapScreenView(
         strategy = LocationStrategy.UNVERIFIED,
         onEvent = { renderState() },
     )
+
+    private fun browseTo(section: RegionMapSection) {
+        // Deliberate browsing selection. The transition lives in the production
+        // state machine so this handler and the tests cannot diverge.
+        state.onTileTapped(
+            section = section,
+            liveSection = viewModel.resolvedLocation.value,
+            hasLiveLocation = hasLiveLocation(),
+        )
+    }
+
+    private fun browseStep(step: Int) {
+        val sections = MapScreenPresenter.sectionsFor(state.strategy, state.canvas.region)
+        MapScreenPresenter.adjacentSection(sections, state.highlight, step)?.let(::browseTo)
+    }
 
     /** True only when a valid live read produced the resolved section. */
     private fun hasLiveLocation(): Boolean = viewModel.playerLocation.value?.isValid == true
@@ -234,7 +241,7 @@ class MapScreenView(
             gravity = Gravity.CENTER_VERTICAL
             minimumHeight = context.dp(DualDexTheme.Spacing.touchTarget)
             isClickable = true
-            isFocusable = true
+            AccessibilityHelpers.makeControl(this, "Area info")
             setOnClickListener { toggleSheetExpansion() }
         }
 
@@ -287,6 +294,17 @@ class MapScreenView(
             orientation = LinearLayout.VERTICAL
             setPadding(0, context.dp(DualDexTheme.Spacing.compact), 0, context.dp(DualDexTheme.Spacing.tight))
         }
+
+        // The canvas itself answers only to touch; these browse it by controller or TalkBack.
+        expandableContent.addView(LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            for ((text, step) in listOf("Previous area" to -1, "Next area" to 1)) {
+                addView(
+                    DualDexComponents.smallButton(context, text, DualDexButtonStyle.SECONDARY) { browseStep(step) },
+                    LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
+                )
+            }
+        })
 
         detailDescView = TextView(context).apply {
             text = "The Town Where the Winds of a New Beginning Blow."
@@ -390,9 +408,16 @@ class MapScreenView(
         updateSheet()
     }
 
+    override val hasBackStep: Boolean get() = isSheetExpanded
+
+    override fun stepBack() {
+        toggleSheetExpansion()
+        headerRow.requestFocus()
+    }
+
     private fun updateSheet() {
         detailScroll.visibility = if (isSheetExpanded) View.VISIBLE else View.GONE
-        expandToggleView.contentDescription = if (isSheetExpanded) "Collapse area info" else "Expand area info"
+        describeHeader()
         expandToggleView.text = if (isSheetExpanded) "Hide ▼" else "Details ▲"
         areaLabel?.visibility = if (compactArea) View.GONE else View.VISIBLE
         // Inset only the paint, keeping the entire 48 dp header clickable.
@@ -623,6 +648,7 @@ class MapScreenView(
     private fun displayNoSelection() {
         detailNameView.text = "No location selected"
         detailTypeBadgeView.text = "Unknown"
+        describeHeader()
         detailTypeBadgeView.setTextColor(DualDexTheme.Color.textDisabled)
         detailDescView.text = "Tap a map tile to browse it, or load a supported game to see your location."
         gymInfoView.visibility = View.GONE
@@ -630,10 +656,17 @@ class MapScreenView(
         connectionsView.visibility = View.GONE
     }
 
+    /** The row is one control, so it speaks for the labels inside it. */
+    private fun describeHeader() {
+        headerRow.contentDescription = "${detailNameView.text}, ${detailTypeBadgeView.text}, area info " +
+            if (isSheetExpanded) "expanded" else "collapsed"
+    }
+
     private fun displaySectionDetails(sec: RegionMapSection) {
         detailNameView.text = sec.name
         val typeName = sec.nodeType.name.replace("_", " ").lowercase().replaceFirstChar { it.uppercase() }
         detailTypeBadgeView.text = typeName
+        describeHeader()
 
         val badgeColor = when (sec.nodeType) {
             MapNodeType.CITY -> DualDexTheme.Color.accent

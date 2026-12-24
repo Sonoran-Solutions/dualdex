@@ -82,6 +82,17 @@ object PartySlotModel {
         HpBarLevel.RED, HpBarLevel.EMPTY -> DualDexTheme.Color.danger
     }
 
+    /** Symbol counterpart of [hpColor], from the same bands. */
+    fun hpSeverity(hp: Int, maxHp: Int): SemanticBadges.HpSeverity = when {
+        maxHp <= 0 -> SemanticBadges.HpSeverity.UNKNOWN
+        else -> when (hpBarLevel(hp, maxHp)) {
+            HpBarLevel.GREEN -> SemanticBadges.HpSeverity.HEALTHY
+            HpBarLevel.YELLOW -> SemanticBadges.HpSeverity.CAUTION
+            HpBarLevel.RED -> SemanticBadges.HpSeverity.CRITICAL
+            HpBarLevel.EMPTY -> SemanticBadges.HpSeverity.FAINTED
+        }
+    }
+
     /**
      * Status badge text. Uses the same bit layout as the calculator's live read; fainted wins.
      * A non-zero condition matching no known bit shows "???" rather than looking healthy.
@@ -228,8 +239,28 @@ object PartySlotModel {
         else -> fallbackDisplayHeightPx / 2
     }
 
-    fun accessibilityLabel(index: Int, state: PartySlotState?): String {
-        val slot = "Party slot ${index + 1}"
+    /**
+     * Classic mode's tile, with the same semantics as the Navigator slot. Selection is left out: the
+     * tile sets `isSelected`, which TalkBack already speaks.
+     */
+    fun classicAccessibilityLabel(index: Int, mon: ParsedPokemon, displayName: String): String = accessibilityLabel(
+        index,
+        PartySlotState(
+            name = displayName,
+            level = mon.level,
+            currentHp = mon.currentHp,
+            maxHp = mon.maxHp,
+            status = statusLabel(mon),
+            gender = null,
+            shiny = mon.isShiny,
+            isEgg = mon.isEgg,
+            selected = false
+        ),
+        noun = "Party member"
+    )
+
+    fun accessibilityLabel(index: Int, state: PartySlotState?, noun: String = "Party slot"): String {
+        val slot = "$noun ${index + 1}"
         if (state == null) return "$slot, empty"
         if (state.isEgg) {
             return buildString {
@@ -239,11 +270,12 @@ object PartySlotModel {
             }
         }
         return buildString {
-            append("$slot, ${state.name}, level ${state.level}, HP ${state.currentHp} of ${state.maxHp}")
+            append("$slot, ${state.name}, level ${state.level}, ")
+            append(AccessibilityHelpers.hpDescription(state.currentHp, state.maxHp))
             when (state.status) {
                 null -> Unit
                 "FNT" -> append(", fainted")
-                else -> append(", status ${state.status}")
+                else -> append(", ${AccessibilityHelpers.statusDescription(state.status)}")
             }
             if (state.isFallenNuzlocke) append(", fallen (Nuzlocke)")
             if (state.isActiveLead) append(", active lead")

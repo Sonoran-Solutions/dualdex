@@ -7,14 +7,26 @@
 #include <string.h>
 
 #if defined(__GLIBC__)
-extern void* __libc_malloc(size_t size);
 static int g_fail_malloc_countdown = 0;
 
-void* malloc(size_t size) {
+/* Replacing malloc itself would take it away from AddressSanitizer, so the sanitized build links with
+ * -Wl,--wrap=malloc instead: the same injection in front of the sanitizer's own allocator. */
+#if defined(DUALDEX_WRAP_MALLOC)
+extern void* __real_malloc(size_t size);
+#define MALLOC_HOOK __wrap_malloc
+#define MALLOC_NEXT __real_malloc
+void* __wrap_malloc(size_t size);
+#else
+extern void* __libc_malloc(size_t size);
+#define MALLOC_HOOK malloc
+#define MALLOC_NEXT __libc_malloc
+#endif
+
+void* MALLOC_HOOK(size_t size) {
     if (g_fail_malloc_countdown > 0 && --g_fail_malloc_countdown == 0) {
         return NULL;
     }
-    return __libc_malloc(size);
+    return MALLOC_NEXT(size);
 }
 #endif
 

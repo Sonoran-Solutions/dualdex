@@ -277,6 +277,9 @@ class PartyScreenView(
             addView(nuzlockeCapIncBtn)
         })
         controlsRow.addView(nuzlockeResetBtn)
+        controlsRow.addView(
+            buildNuzlockePill(context, "Export Run Summary") { ChronicleExportDialog.open(this, viewModel) }
+        )
         nuzlockePanel.addView(controlsRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
         nuzlockeResetConfirmRow = DualDexComponents.pixelCard(context, elevated = true).apply {

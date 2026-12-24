@@ -1,6 +1,13 @@
 package com.dualdex.companion
 
 import android.net.Uri
+import com.dualdex.chronicle.BattleChronicleLog
+import com.dualdex.chronicle.ChronicleExportTransfer
+import com.dualdex.chronicle.LiveBattleChronicleFeed
+import com.dualdex.chronicle.LiveBattleObservation
+import com.dualdex.chronicle.LiveChronicleField
+import com.dualdex.chronicle.NuzlockeChronicleBuilder
+import com.dualdex.chronicle.RunChronicleReport
 import com.dualdex.emulator.LibretroCoreCoordinator
 import com.dualdex.emulator.LoadedRomStatus
 import com.dualdex.emulator.RomIdentity
@@ -28,6 +35,7 @@ import com.dualdex.pokemon.unbound.UnboundMapNames
 import com.dualdex.romhack.RomCompatibility
 import com.dualdex.romhack.RomHackProfile
 import com.dualdex.romhack.RuntimeRomTrust
+import com.dualdex.state.SnapshotInvalidationReason
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -1058,6 +1066,12 @@ class CompanionViewModel(
     private var nuzlockeTracker: NuzlockeTracker? = null
     private val nuzlockeQueueListener: (String, Long, Result<Unit>) -> Unit = ::onNuzlockeWriteFinished
 
+    /** In-memory battle log of the active Nuzlocke run; guarded by [observationSessionLock]. */
+    private val battleChronicle = LiveBattleChronicleFeed()
+
+    /** Pending run-summary export; retained here so it survives activity recreation. */
+    val chronicleExport = ChronicleExportTransfer()
+
     init {
         coreCoordinator.setInteractiveBattleControlsAllowed(_isInteractiveBattleControlsEnabled.value)
         nuzlockeStore?.let { store ->
@@ -1092,6 +1106,7 @@ class CompanionViewModel(
             clearNuzlockeSessionLocked()
             return
         }
+        battleChronicle.bindRom(normalized)
         val current = nuzlockeTracker
         if (current != null && current.state.romSha256.equals(normalized, ignoreCase = true)) {
             current.resetTransientState()
@@ -1128,6 +1143,7 @@ class CompanionViewModel(
     private fun clearNuzlockeSessionLocked() {
         nuzlockeTracker?.resetTransientState()
         nuzlockeTracker = null
+        battleChronicle.bindRom(null)
         _nuzlockePersistenceError.value = null
         nuzlockeErrorRevision = 0L
         _nuzlockeState.value = null
@@ -1178,7 +1194,43 @@ class CompanionViewModel(
 
     fun reviveNuzlockeFallen(monKey: String) = mutateNuzlocke { it.reviveFallen(monKey) }
 
-    fun resetNuzlockeRun() = mutateNuzlocke { it.resetRun() }
+    fun resetNuzlockeRun() {
+        synchronized(observationSessionLock) { battleChronicle.clear() }
+        mutateNuzlocke { it.resetRun() }
+    }
+
+    /** One consistent view of the active run for the run-summary export; `null` without a run. */
+    class ChronicleSource internal constructor(
+        private val run: NuzlockeRunState,
+        private val party: List<ParsedPokemon>,
+        private val profileTitle: String?,
+        private val badgeCount: Int?,
+        private val battleLog: BattleChronicleLog,
+        private val pack: com.dualdex.pokemon.GameDataPack
+    ) {
+        fun report(isChampion: Boolean): RunChronicleReport = NuzlockeChronicleBuilder.build(
+            run = run,
+            party = party,
+            profileTitle = profileTitle,
+            badgeCount = badgeCount,
+            isChampion = isChampion,
+            battleLog = battleLog,
+            speciesName = { pack.resolveSpeciesByRomSpeciesId(it).name }
+        )
+    }
+
+    fun chronicleSource(): ChronicleSource? = synchronized(observationSessionLock) {
+        val run = _nuzlockeState.value?.takeIf { it.enabled } ?: return null
+        ChronicleSource(
+            run = run,
+            party = _playerParty.value,
+            // The profile name, not the library title: that one can be the user's own file name.
+            profileTitle = _activeProfile.value.takeIf { it != RomHackProfile.UNSUPPORTED }?.name,
+            badgeCount = _trainerCardSnapshot.value?.badgeCount,
+            battleLog = battleChronicle.log(run.romSha256),
+            pack = activeGameDataPack
+        )
+    }
 
     private var pollingJob: Job? = null
     private var generationWatcherJob: Job? = null
@@ -2016,6 +2068,11 @@ class CompanionViewModel(
             if (changed) {
                 publishAndEnqueueNuzlockeLocked(tracker.state)
             }
+            battleChronicle.onTick(
+                chronicleObservation(gameId, inBattle, presence, freshParty, battleKind, pack)
+            )
+        } else {
+            battleChronicle.interrupt(SnapshotInvalidationReason.PROVIDER_DISCONNECT)
         }
 
         // Live Pokédex, Bag, & Trainer Card: read strictly on demand while those tabs are active
@@ -2039,6 +2096,45 @@ class CompanionViewModel(
                 }
             }
         }
+    }
+
+    private fun chronicleObservation(
+        gameId: Int,
+        inBattle: Boolean,
+        presence: com.dualdex.battle.BattlePresence,
+        freshParty: List<ParsedPokemon>?,
+        battleKind: NuzlockeBattleKind,
+        pack: com.dualdex.pokemon.GameDataPack
+    ): LiveBattleObservation {
+        val doubles = _hnsBattlers.value.firstNotNullOfOrNull { it.state.doubles }
+        // Positions alternate sides: 0/2 are the player's, 1/3 the foe's.
+        fun doublesSlots(side: Int) = (0..1).map { flank ->
+            doubles?.battlers?.firstOrNull { it.position == flank * 2 + side && doubles.alive(it.index) }?.partySlot
+        }
+        return LiveBattleObservation(
+            inBattle = inBattle,
+            outOfBattleConfirmed = presence == com.dualdex.battle.BattlePresence.NOT_OBSERVED,
+            party = freshParty,
+            enemyParty = _enemyParty.value,
+            playerSlots = if (doubles != null) doublesSlots(0) else listOf(_activePlayerBattlerIndex.value.takeIf { it >= 0 }),
+            foeSlots = if (doubles != null) doublesSlots(1) else listOf(_activeEnemyMemberIndex.value.takeIf { it >= 0 }),
+            playerStages = _playerStatStages.value,
+            foeStages = _enemyStatStages.value,
+            battleKind = if (battleKind == NuzlockeBattleKind.UNKNOWN && _vanillaIsWildBattle.value) {
+                NuzlockeBattleKind.WILD_SINGLE
+            } else {
+                battleKind
+            },
+            areaName = _resolvedLocation.value?.name,
+            uiState = _battleUiSnapshot.value.state,
+            field = if (gameId == HNS_GAME_ID) {
+                LiveChronicleField.hns(_playerBattlerState.value, _enemyBattlerState.value)
+            } else {
+                LiveChronicleField.other(_activeProfile.value, _livePlayerBattler.value, _liveEnemyBattler.value)
+            },
+            rulesetId = _activeProfile.value.id,
+            speciesName = { pack.resolveSpeciesByRomSpeciesId(it).name }
+        )
     }
 
     private fun inferNuzlockeBattleKind(
@@ -2217,6 +2313,8 @@ class CompanionViewModel(
         playerLocationStabilizer.reset()
         battlePresenceStabilizer.reset()
         nuzlockeTracker?.resetTransientState()
+        // Core reset, state load, ROM change or lost trust: the running battle's continuity is gone.
+        battleChronicle.interrupt(SnapshotInvalidationReason.ROM_RESET)
     }
 
     /** Set by the owning activity: synchronously stop / restart the emulator frame loop. */

@@ -39,7 +39,9 @@ data class BattleHnsCalculationContext(
     val enemyBattlerState: BattlerRuntimeObservation?,
     val activeBattle: Boolean,
     /** Snapshot token prevents delayed Battle jobs from contaminating a later session. */
-    val coverageSession: Long? = null
+    val coverageSession: Long? = null,
+    /** Observed moves of the active non-H&S battler ([PartyMovePp.observedMoves]), null when unread. */
+    val livePlayerMoves: List<Int>? = null
 )
 
 /** Stable, value-based participant key (the ParsedPokemon move/PP fields are primitive arrays). */
@@ -89,7 +91,8 @@ data class BattleMovePresentationCacheKey(
     val activeEnemySlot: Int?,
     val challengeSettings: HnsChallengeSettingsSnapshot?,
     val playerBattlerState: BattlerRuntimeObservation?,
-    val enemyBattlerState: BattlerRuntimeObservation?
+    val enemyBattlerState: BattlerRuntimeObservation?,
+    val livePlayerMoves: List<Int>?
 ) {
     companion object {
         fun from(
@@ -113,7 +116,8 @@ data class BattleMovePresentationCacheKey(
             activeEnemySlot = context.activeEnemySlot,
             challengeSettings = context.challengeSettings,
             playerBattlerState = context.playerBattlerState,
-            enemyBattlerState = context.enemyBattlerState
+            enemyBattlerState = context.enemyBattlerState,
+            livePlayerMoves = context.livePlayerMoves
         )
     }
 }
@@ -130,6 +134,7 @@ data class BattleHnsDamagePresentation(
     val minDamage: Int = 0,
     val maxDamage: Int = 0,
     val range: List<Int> = emptyList(),
+    val damageRolls: List<Int> = emptyList(),
     val koChanceText: String = "",
     val support: CalcSupport? = null,
     val limitations: List<CalcLimitation> = emptyList(),
@@ -297,6 +302,7 @@ object BattleHnsDamagePresenter {
                             minDamage = response.minDamage,
                             maxDamage = response.maxDamage,
                             range = response.range,
+                            damageRolls = response.exactRolls,
                             koChanceText = response.koChanceText,
                             support = outcome.verdict.support,
                             limitations = outcome.verdict.limitations,

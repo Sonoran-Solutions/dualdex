@@ -7732,6 +7732,7 @@ static void test_hns_indexed_doubles_operands(void) {
         BattlerRuntimeState st;
         TEST_ASSERT(read_battler_state(&fx, (BattlerRole)(BATTLER_ROLE_INDEX_0 + i), &st), "indexed battler is observed");
         TEST_ASSERT(st.battler_index == (int)i && st.party_slot == (i < 2 ? 1 : 0), "indices and slots follow memory, not a fixed flank");
+        TEST_ASSERT(st.battler_position_observed && st.battler_position == positions[i], "each battler carries its own position");
         TEST_ASSERT(st.doubles_observed && st.doubles_operands[0] == 1 && st.doubles_operands[1] == 4 &&
                     st.doubles_operands[3] == 2 && st.doubles_operands[4] == 3 && st.doubles_operands[5] == 1,
                     "versioned packet contains current globals");
@@ -7775,6 +7776,24 @@ static void test_hns_indexed_doubles_operands(void) {
     probe.protect_reads = 0; probe.missing = true;
     TEST_ASSERT(pokemon_read_battler_runtime_state_gba(doubles_probe_read, &probe, gba.ewram, sizeof(gba.ewram),
                 cfg, BATTLER_ROLE_INDEX_0, &st) && !st.doubles_observed, "unread partner read cannot publish neutral packet");
+    /* Players at battler indexes 1 and 3: the side survives an unread packet and an invalid stage. */
+    const uint8_t swapped[4] = {1, 0, 3, 2};
+    for (unsigned i = 0; i < 4; i++) {
+        const uint8_t stages[8] = {6,15,6,6,6,6,6,6};
+        hns_battle_set_battler(&fx, i, swapped[i], i / 2);
+        hns_battle_set_battler_stat_stages(&fx, i, stages);
+    }
+    for (unsigned i = 0; i < 4; i++) {
+        TEST_ASSERT(pokemon_read_battler_runtime_state_gba(doubles_probe_read, &probe, gba.ewram, sizeof(gba.ewram),
+                    cfg, (BattlerRole)(BATTLER_ROLE_INDEX_0 + i), &st) && !st.doubles_observed &&
+                    st.status == BATTLER_RUNTIME_STATE_OBSERVED_INVALID &&
+                    st.battler_position_observed && st.battler_position == swapped[i],
+                    "position is published independently of the shared packet");
+    }
+    gba.ewram[cfg->battler_positions_offset + 1] = 0xFF;
+    TEST_ASSERT(!read_battler_state(&fx, BATTLER_ROLE_INDEX_1, &st) && !st.battler_position_observed,
+                "an unusable position publishes neither a battler nor a side");
+    for (unsigned i = 0; i < 4; i++) hns_battle_set_battler(&fx, i, positions[i], i < 2 ? 1 : 0);
     hns_battle_set_counters(&fx, 4, 0, 0);
     TEST_ASSERT(read_battler_state(&fx, BATTLER_ROLE_INDEX_0, &st) && !st.doubles_observed,
                 "four-count without the source IsDoubleBattle flag cannot authorize Doubles arithmetic");

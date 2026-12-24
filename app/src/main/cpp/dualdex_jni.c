@@ -1185,8 +1185,9 @@ Java_com_dualdex_emulator_LibretroHost_nativeReadChallengeSettings(JNIEnv* env, 
  * See read_doubles_operands and HnsDoublesRuntimeState.decode. */
 /* [178] ateBerry observed (Belch party-state authority), [179] PartyState.ateBerry for the
  * authoritative party slot. [180] autotomizeCount observed, [181] Volatiles.autotomizeCount (0..255).
+ * [182] battler position observed, [183] gBattlerPositions value (0..3), independent of [103].
  * Appended; legacy indexes [0..179] are unchanged. */
-#define BATTLER_RUNTIME_STATE_TUPLE_LEN 182
+#define BATTLER_RUNTIME_STATE_TUPLE_LEN 184
 
 /**
  * Live battler ability + effective types + current held item for one authoritative
@@ -1425,6 +1426,8 @@ Java_com_dualdex_emulator_LibretroHost_nativeReadBattlerRuntimeState(JNIEnv* env
     values[179] = state.ate_berry ? 1 : 0;
     values[180] = state.autotomize_count_observed ? 1 : 0;
     values[181] = (jint)state.volatile_autotomize_count;
+    values[182] = state.battler_position_observed ? 1 : 0;
+    values[183] = (jint)state.battler_position;
     jintArray result = (*env)->NewIntArray(env, BATTLER_RUNTIME_STATE_TUPLE_LEN);
     if (!result) return NULL;
     (*env)->SetIntArrayRegion(env, result, 0, BATTLER_RUNTIME_STATE_TUPLE_LEN, values);

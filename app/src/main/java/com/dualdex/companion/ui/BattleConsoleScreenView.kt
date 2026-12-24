@@ -20,11 +20,18 @@ import com.dualdex.companion.CompanionViewModel
 import com.dualdex.calculator.CalcCapabilityPolicy
 import com.dualdex.calculator.CalcSupport
 import com.dualdex.pokemon.MoveCategory
-import com.dualdex.pokemon.MoveDatabase
 import com.dualdex.pokemon.ParsedPokemon
 import com.dualdex.pokemon.PokemonType
 import com.dualdex.romhack.RomHackProfile
 import com.dualdex.romhack.RomCompatibilityMessages
+import com.dualdex.tactics.KoPlannerAssumptions
+import com.dualdex.tactics.KoPlannerAttack
+import com.dualdex.tactics.PublicOpponentObservation
+import com.dualdex.tactics.RevealedFoeMoveTracker
+import com.dualdex.tactics.SwitchInDangerInput
+import com.dualdex.tactics.SwitchInDangerPresenter
+import com.dualdex.tactics.TacticsRules
+import com.dualdex.tactics.TeamMatrixRequest
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collectLatest
 
@@ -192,6 +199,10 @@ class BattleConsoleScreenView(
     private val switchAdvisorCard: LinearLayout
     private val switchAdvisorRowHolders = ArrayList<SwitchAdvisorRowHolder>(MAX_SWITCH_RECOMMENDATIONS)
     private var isSwitchAdvisorExpanded = true
+    private val tacticsPanel: BattleTacticsPanelView
+    private val revealedFoeMoves = RevealedFoeMoveTracker()
+    /** The single active foe and its party slot, or null in doubles and while unresolved. */
+    private var tacticsFoe: Pair<Int, ParsedPokemon>? = null
     private var lastHeaderConfidenceTier: SwitchConfidenceTier? = null
 
     // Details elements
@@ -205,14 +216,11 @@ class BattleConsoleScreenView(
     private val scopeController = AttachedScopeController()
     private val viewScope: CoroutineScope?
         get() = scopeController.currentScope
-    private var calculationJob: Job? = null
+    private val movePresenter = MovePresentationPresenter()
     private val damageCalculator: BattleDamageCalculator = CachingBattleDamageCalculator()
     private val switchAdvisorPresenter = SwitchAdvisorPresenter(calculator = damageCalculator)
+    private val switchInDangerPresenter = SwitchInDangerPresenter(damageCalculator)
     private var lastRenderedSwitchRecommendations: List<SwitchRecommendation>? = null
-    private var lastMovePresentationKey: BattleMovePresentationCacheKey? = null
-    private var latestMovePresentationKey: BattleMovePresentationCacheKey? = null
-    /** Indexed by source move slot (null = empty slot); empty while a calculation is pending. */
-    private var lastCachedMoves: List<MovePresentation?> = emptyList()
 
     init {
         orientation = VERTICAL
@@ -528,6 +536,12 @@ class BattleConsoleScreenView(
         })
         liveBattleContainer.addView(switchAdvisorSection, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             topMargin = context.dp(DualDexTheme.Spacing.compact)
+            bottomMargin = context.dp(DualDexTheme.Spacing.compact)
+        })
+
+        // Collapsed by default: KO plan, switch-in danger, and team types
+        tacticsPanel = BattleTacticsPanelView(context, ::updateTactics)
+        liveBattleContainer.addView(tacticsPanel, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = context.dp(DualDexTheme.Spacing.compact)
         })
 
@@ -1219,6 +1233,7 @@ class BattleConsoleScreenView(
             scope.launch { viewModel.challengeSettings.collectLatest { refreshUI() } }
             scope.launch { viewModel.playerBattlerState.collectLatest { refreshUI() } }
             scope.launch { viewModel.enemyBattlerState.collectLatest { refreshUI() } }
+            scope.launch { viewModel.livePlayerBattler.collectLatest { refreshUI() } }
             scope.launch { viewModel.battleUiSnapshot.collectLatest { refreshUI() } }
             scope.launch { viewModel.isInteractiveBattleControlsEnabled.collectLatest { refreshUI() } }
             scope.launch { viewModel.coreCoordinator.raHardcoreChanges.collectLatest { refreshUI() } }
@@ -1239,9 +1254,9 @@ class BattleConsoleScreenView(
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
         scopeController.onDetach {
-            calculationJob?.cancel()
-            calculationJob = null
             switchAdvisorPresenter.cancel()
+            switchInDangerPresenter.cancel()
+            revealedFoeMoves.invalidateActiveBaseline()
             actionFeedbackResetJob?.cancel()
             actionFeedbackResetJob = null
         }
@@ -1317,14 +1332,26 @@ class BattleConsoleScreenView(
             playerBattlerState = playerBattlerState,
             enemyBattlerState = enemyBattlerState,
             activeBattle = inBattle,
-            coverageSession = com.dualdex.coverage.HnsCoverage.sessionToken()
+            coverageSession = com.dualdex.coverage.HnsCoverage.sessionToken(),
+            livePlayerMoves = PartyMovePp.observedMoves(viewModel.livePlayerBattler.value, activePlayerIdx)
         )
 
         // Cache-aware move presentation calculation
         ensureMovePresentations(attacker, defender, profile, runtimeTrust, playerStages, enemyStages, hnsCalculationContext)
 
+        // Observed even while the Tactics section is closed, or earlier reveals would be missed.
+        if (inBattle) {
+            // Only the one resolved active foe can visibly use a move; doubles are not tracked.
+            val activeSlot = activeEnemyIdx.takeIf { enemyResolution.hasResolvedSlot && viewModel.hnsBattlers.value.isEmpty() }
+            // A one-off refresh while detached is not continuous observation and must not set a baseline.
+            if (viewScope != null) {
+                revealedFoeMoves.observe(viewModel.battleSessionId, activeSlot, activeSlot?.let(enemies::getOrNull))
+            }
+        } else revealedFoeMoves.reset()
         if (!inBattle) foeTeamTracker.reset()
         if (!inBattle || attacker == null) {
+            tacticsFoe = null
+            switchInDangerPresenter.cancel()
             switchAdvisorPresenter.clear()
             lastRenderedSwitchRecommendations = null
             switchAdvisorSection.visibility = View.GONE
@@ -1492,6 +1519,9 @@ class BattleConsoleScreenView(
                 inBattle = inBattle
             )
 
+            tacticsFoe = singleBattleOpponent?.let { activeEnemyIdx to it }
+            updateTactics()
+
             // Update Party Rows
             bindParty(party, activePlayerIdx, inBattle, uiSnap)
         }
@@ -1608,7 +1638,7 @@ class BattleConsoleScreenView(
 
         for (i in 0 until 4) {
             val holder = moveHolders[i]
-            val pres = lastCachedMoves.getOrNull(i)?.takeIf { it.moveId > 0 }
+            val pres = movePresenter.moves.getOrNull(i)?.takeIf { it.moveId > 0 }
             val canSelectMove = hnsSelectable || availability.canSelectMove(i)
 
             if (pres == null) {
@@ -1716,10 +1746,10 @@ class BattleConsoleScreenView(
             }
         }
 
-        val detailsPres = moveDetailsSlot?.let { slot -> lastCachedMoves.getOrNull(slot)?.takeIf { it.moveId > 0 } }
+        val detailsPres = moveDetailsSlot?.let { slot -> movePresenter.moves.getOrNull(slot)?.takeIf { it.moveId > 0 } }
         if (detailsPres == null) {
             // Moves are briefly empty while a recalculation runs; keep the slot open through that.
-            if (lastCachedMoves.isNotEmpty()) moveDetailsSlot = null
+            if (movePresenter.moves.isNotEmpty()) moveDetailsSlot = null
             moveDetailsPanel.visibility = View.GONE
         } else {
             moveDetailsPanel.text = moveDetailsText(detailsPres, defender)
@@ -1907,7 +1937,7 @@ class BattleConsoleScreenView(
 
         // Update Detailed Move Calculations
         moveDetailsContainer.removeAllViews()
-        val knownMoves = lastCachedMoves.filterNotNull()
+        val knownMoves = movePresenter.moves.filterNotNull()
         if (knownMoves.isEmpty()) {
             moveDetailsContainer.addView(TextView(context).apply {
                 text = "No move calculations available."
@@ -1995,10 +2025,7 @@ class BattleConsoleScreenView(
         hnsCalculationContext: BattleHnsCalculationContext
     ) {
         if (attacker == null || attacker.isEmpty) {
-            calculationJob?.cancel()
-            lastCachedMoves = emptyList()
-            lastMovePresentationKey = null
-            latestMovePresentationKey = null
+            movePresenter.clear()
             return
         }
 
@@ -2011,48 +2038,87 @@ class BattleConsoleScreenView(
             enemyStages = enemyStages,
             context = hnsCalculationContext
         )
-        if (key == lastMovePresentationKey) {
-            return
-        }
-        if (key == latestMovePresentationKey && calculationJob?.isActive == true) {
-            return
-        }
-
-        // Do not leave a previous frame's range or category visible while the new live state is
-        // being prepared. refreshUI binds this empty list before the background job completes.
-        lastCachedMoves = emptyList()
-        calculationJob?.cancel()
-        val scope = viewScope ?: return
-        latestMovePresentationKey = key
+        // A new key drops the previous frame's tiles at once; refreshUI binds the empty list until
+        // the background job completes.
         val dataPack = viewModel.activeGameDataPack
-        calculationJob = scope.launch {
-            val presentations = withContext(Dispatchers.Default) {
-                MoveTileModels.bySourceSlot(attacker.moves.asList()) { i, moveId ->
-                    BattlePresentationBuilder.build(
-                        moveInfo = MoveDatabase.get(moveId, dataPack),
-                        currentPp = attacker.pp.getOrNull(i)?.takeIf { it >= 0 },
-                        attacker = attacker,
-                        defender = defender,
-                        profile = profile,
-                        runtimeTrust = runtimeTrust,
-                        calculator = damageCalculator,
-                        attackerStages = playerStages,
-                        defenderStages = enemyStages,
-                        hnsCalculationContext = hnsCalculationContext,
-                        dataPack = dataPack
-                    )
-                }
-            }
-            if (latestMovePresentationKey != key) return@launch
-            lastMovePresentationKey = key
-            lastCachedMoves = presentations
-
+        movePresenter.request(viewScope, key, build = {
+            BattlePresentationBuilder.buildMoveSlots(
+                attacker = attacker,
+                defender = defender,
+                profile = profile,
+                runtimeTrust = runtimeTrust,
+                calculator = damageCalculator,
+                attackerStages = playerStages,
+                defenderStages = enemyStages,
+                context = hnsCalculationContext,
+                dataPack = dataPack
+            )
+        }, onResult = {
             if (activeMode == BattleMode.BATTLE) {
                 bindMoves(defender, viewModel.battleUiSnapshot.value)
+                updateTactics()
             } else if (activeMode == BattleMode.DETAILS) {
                 updateDetailsMode()
             }
+        })
+    }
+
+    /** Binds only the Tactics tab that is on screen; a collapsed section costs nothing. */
+    private fun updateTactics() {
+        val pack = viewModel.activeGameDataPack
+        val profile = viewModel.activeProfile.value
+        val settings = viewModel.challengeSettings.value
+        val foe = tacticsFoe
+        if (tacticsPanel.isShowing(BattleTacticsPanelView.Tab.KO_PLAN)) {
+            tacticsPanel.bindKoPlan(foe?.second?.let { koPlannerInput(it, TacticsRules.of(profile, pack, settings)) })
         }
+        if (tacticsPanel.isShowing(BattleTacticsPanelView.Tab.TEAM_TYPES)) {
+            tacticsPanel.bindTeamTypes(TeamMatrixRequest(viewModel.playerParty.value, profile, pack, settings, healthyOnly = true))
+        }
+        if (!tacticsPanel.isShowing(BattleTacticsPanelView.Tab.SWITCH_INS)) return
+        val scope = viewScope
+        val observation = foe?.let { (slot, mon) ->
+            PublicOpponentObservation.of(mon, viewModel.enemyStatStages.value, revealedFoeMoves.revealedMoves(slot))
+        }
+        if (observation == null || scope == null) {
+            switchInDangerPresenter.cancel()
+            tacticsPanel.bindSwitchIns(null, pack.generation, "Available when one active foe is identified.")
+            return
+        }
+        switchInDangerPresenter.request(scope, SwitchInDangerInput(
+            party = viewModel.playerParty.value,
+            activeSlot = viewModel.activePlayerBattlerIndex.value,
+            foe = observation,
+            profile = profile,
+            pack = pack,
+            trust = viewModel.runtimeRomTrust.value,
+            challengeSettings = settings,
+            hazards = tacticsPanel.hazards
+        ), ::bindSwitchIns)
+        bindSwitchIns()
+    }
+
+    private fun bindSwitchIns() = tacticsPanel.bindSwitchIns(
+        switchInDangerPresenter.report,
+        viewModel.activeGameDataPack.generation,
+        if (switchInDangerPresenter.isPending) "Checking switch-ins…" else "This foe's typing is unknown or randomized, so switch-ins cannot be judged."
+    )
+
+    /** Uses the same authorized rolls as the move tiles; moves without exact rolls are left out. */
+    private fun koPlannerInput(foe: ParsedPokemon, rules: TacticsRules?): KoPlannerInput? {
+        val types = rules?.typesOf(foe)?.ifEmpty { null } ?: return null
+        val moves = movePresenter.moves.filterNotNull().mapNotNull { move -> KoPlannerAttack.of(move, rules.pack)?.let { move to it } }
+        if (moves.isEmpty()) return null
+        return KoPlannerInput(
+            attacks = moves.map { it.second },
+            currentHp = foe.currentHp,
+            maxHp = foe.maxHp,
+            defenderTypes = types,
+            generation = rules.chart.generation,
+            rockEffectiveness = rules.chart.effectiveness(PokemonType.ROCK, types),
+            visibleStatus = KoPlannerAssumptions.visibleStatus(StatusConditionDecoder.decode(foe.statusCondition)),
+            rollsAreEstimated = moves.any { it.first.damageConfidence != DamageConfidence.VERIFIED }
+        )
     }
 
     private fun ensureSwitchRecommendations(

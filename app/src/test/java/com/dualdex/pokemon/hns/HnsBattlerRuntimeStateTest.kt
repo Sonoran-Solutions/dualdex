@@ -36,6 +36,74 @@ class HnsBattlerRuntimeStateTest {
         }
     }
 
+    @Test fun `battler position decodes without the Doubles packet and is never inferred from the index`() {
+        val raw = observedTuple(battler = 1).copyOf(184).also { it[182] = 1 }
+        for ((position, playerSide) in listOf(0 to true, 1 to false, 2 to true, 3 to false)) {
+            val state = HnsBattlerRuntimeState.fromNativeArray(raw.copyOf().also { it[183] = position })
+            assertNull(state.doubles)
+            assertEquals(position, state.battlerPosition)
+            assertEquals(playerSide, state.isPlayerSide)
+        }
+        for (unread in listOf(raw.copyOf(182), raw.copyOf().also { it[182] = 0 },
+            raw.copyOf().also { it[183] = 4 }, raw.copyOf().also { it[183] = -1 })) {
+            val state = HnsBattlerRuntimeState.fromNativeArray(unread)
+            assertNull(state.battlerPosition)
+            assertNull(state.isPlayerSide)
+        }
+    }
+
+    @Test fun `an invalid Group D sibling keeps the observed Transform bit but authorizes no operand`() {
+        // Battler 1 of positions [1, 0, 3, 2], without the shared Doubles packet.
+        val raw = c4eObservedTuple().copyOf(184)
+        raw[0] = 3 // OBSERVED_INVALID
+        raw[1] = 1
+        raw[40] = 4
+        raw[47] = 1 // volatile window read
+        raw[80] = 1 // transformed
+        raw[182] = 1
+        for ((slot, invalid) in listOf(82 to 6, 78 to 8, 79 to 2, 81 to 2, 83 to 2, 84 to 2, 85 to 2, 86 to 2, 95 to 2)) {
+            val state = HnsBattlerRuntimeState.fromNativeArray(raw.copyOf().also { it[slot] = invalid })
+            val case = "raw[$slot] = $invalid"
+            assertEquals(case, HnsBattlerRuntimeStatus.OBSERVED_INVALID, state.status)
+            assertNull(case, state.doubles)
+            assertEquals(case, true, state.isPlayerSide)
+            assertTrue(case, state.volatileTransformed)
+            assertFalse(case, state.groupDVolatilesObserved)
+            assertEquals(case, 0, state.volatileParadoxBoostedStat)
+            assertFalse(case, state.volatileNeutralizingGas)
+        }
+        // The bit still needs its own evidence: a read window, a full tuple and an in-domain set value.
+        for (unread in listOf(raw.copyOf().also { it[47] = 0 }, raw.copyOf(96),
+            raw.copyOf().also { it[80] = 0 }, raw.copyOf().also { it[80] = 2 })) {
+            assertFalse(HnsBattlerRuntimeState.fromNativeArray(unread).volatileTransformed)
+        }
+    }
+
+    /** A full tuple whose volatile window is read, with Transform set and every Group D sibling in domain. */
+    private fun observedTransformTuple(): IntArray = c4eObservedTuple().copyOf(184).also {
+        it[47] = 1
+        it[80] = 1
+        val state = HnsBattlerRuntimeState.fromNativeArray(it)
+        assertTrue(state.volatileTransformed)
+        assertTrue(state.groupDVolatilesObserved)
+    }
+
+    @Test fun `a malformed volatile read flag observes neither Transform nor Group D`() {
+        for (flag in listOf(2, -1)) {
+            val state = HnsBattlerRuntimeState.fromNativeArray(observedTransformTuple().also { it[47] = flag })
+            assertFalse("raw[47] = $flag", state.volatileTransformed)
+            assertFalse("raw[47] = $flag", state.groupDVolatilesObserved)
+        }
+    }
+
+    @Test fun `a malformed Transform bit observes neither Transform nor Group D`() {
+        for (bit in listOf(2, -1)) {
+            val state = HnsBattlerRuntimeState.fromNativeArray(observedTransformTuple().also { it[80] = bit })
+            assertFalse("raw[80] = $bit", state.volatileTransformed)
+            assertFalse("raw[80] = $bit", state.groupDVolatilesObserved)
+        }
+    }
+
     // ------------------------------------------------------------------
     // Tuple decode
     // ------------------------------------------------------------------

@@ -9,6 +9,7 @@ import com.dualdex.pokemon.PokemonType
 import com.dualdex.pokemon.unbound.UnboundDataPack
 import com.dualdex.romhack.RomHackProfile
 import com.dualdex.romhack.RuntimeRomTrust
+import com.dualdex.tactics.TacticsMoveTraits
 import kotlin.math.roundToInt
 
 /** Whether a switch recommendation was driven by authorized calculator damage ranges or type-matchup fallback. */
@@ -102,10 +103,26 @@ object SwitchAdvisor {
 
     private const val PARALYSIS_MASK = 1L shl 6
 
+    private const val DAMAGE_WEIGHT = 0.60
+
+    /**
+     * Most a non-lethal move adds to its owner's score. A guaranteed two-hit KO averages at least 50%
+     * per hit and adds its bonus on top, so it always scores higher.
+     */
+    private const val NON_LETHAL_SCORE_CAP = 50.0 * DAMAGE_WEIGHT
+
     private data class OpponentMoveScan(
         val usableDamagingMoves: List<MoveInfo>,
         val unresolvedMoveCount: Int
     )
+
+    /** What the best move can do to the opponent's current HP, best first: one verdict for the choice, score, and tag. */
+    private enum class KoClaim(val bonus: Double, val tag: String) {
+        OHKO(35.0, "OHKO"),
+        POSSIBLE_OHKO(20.0, "Poss. OHKO"),
+        TWO_HIT_KO(12.0, "2HKO"),
+        POSSIBLE_TWO_HIT_KO(6.0, "Poss. 2HKO")
+    }
 
     private data class OffenseEvaluation(
         val moveId: Int?,
@@ -113,8 +130,8 @@ object SwitchAdvisor {
         val moveType: PokemonType?,
         val minPercent: Double?,
         val maxPercent: Double?,
-        val currentHpMinPercent: Double?,
-        val currentHpMaxPercent: Double?,
+        /** Null when the move cannot KO within two turns, or without calculator damage. */
+        val koClaim: KoClaim?,
         val effectiveness: Double?,
         val isStab: Boolean,
         val power: Int,
@@ -210,8 +227,7 @@ object SwitchAdvisor {
             if (isFaster) {
                 compositeScore += 6.0
                 if (!defense.hasUnmodelledEnemyMoves &&
-                    offense.currentHpMinPercent != null &&
-                    offense.currentHpMinPercent >= 100.0 &&
+                    offense.koClaim == KoClaim.OHKO &&
                     (defense.currentHpMaxPercent == null || defense.currentHpMaxPercent < 100.0)
                 ) {
                     compositeScore += 8.0
@@ -265,6 +281,29 @@ object SwitchAdvisor {
             mon.currentHp > 0 &&
             mon.maxHp > 0
 
+    private fun koClaim(move: MoveInfo, pp: Int, estimate: SwitchDamageEstimate, opponentHp: Int, dataPack: GameDataPack): KoClaim? {
+        val koTurns = TacticsMoveTraits.maxKoTurns(move, pp, dataPack)
+        val hitsVary = TacticsMoveTraits.totalAssumesHitCount(move.name, dataPack)
+        return when {
+            koTurns < 1 -> null
+            estimate.minDamage >= opponentHp && !hitsVary -> KoClaim.OHKO
+            estimate.maxDamage >= opponentHp -> KoClaim.POSSIBLE_OHKO
+            koTurns < 2 -> null
+            estimate.minDamage * 2L >= opponentHp -> KoClaim.TWO_HIT_KO
+            estimate.maxDamage * 2L >= opponentHp -> KoClaim.POSSIBLE_TWO_HIT_KO
+            else -> null
+        }
+    }
+
+    /** Average damage against current HP plus the KO bonus. A move that cannot KO never counts the last HP. */
+    private fun offenseScore(move: MoveInfo, estimate: SwitchDamageEstimate, claim: KoClaim?, opponentHp: Int): Double {
+        val cap = if (TacticsMoveTraits.isNonLethal(move.name)) opponentHp - 1 else Int.MAX_VALUE
+        // Summed as integers first, so equal averages give identical scores and reach the tie-break.
+        val total = estimate.minDamage.coerceIn(0, cap).toLong() + estimate.maxDamage.coerceIn(0, cap)
+        val average = (total * 50.0 / opponentHp).coerceAtMost(150.0)
+        return average * DAMAGE_WEIGHT + (claim?.bonus ?: 0.0)
+    }
+
     private fun evaluateOffense(
         benchMon: ParsedPokemon,
         benchTypes: List<PokemonType>,
@@ -278,6 +317,10 @@ object SwitchAdvisor {
         var bestCalcEstimate: SwitchDamageEstimate? = null
         var bestCalcEff = 1.0
         var bestCalcTier = SwitchConfidenceTier.TYPE_FALLBACK
+        var bestCalcClaim: KoClaim? = null
+        var bestCalcScore = Double.NEGATIVE_INFINITY
+        var topCalcScore = Double.NEGATIVE_INFINITY
+        val opponentHp = opponent.currentHp.coerceAtLeast(1)
 
         var bestFallbackMove: MoveInfo? = null
         var bestFallbackEff = 0.0
@@ -301,11 +344,22 @@ object SwitchAdvisor {
 
             if (estimate != null) {
                 val tier = tierFromSupport(estimate.support, runtimeTrust)
+                val claim = koClaim(moveInfo, pp, estimate, opponentHp, dataPack)
+                val score = offenseScore(moveInfo, estimate, claim, opponentHp)
+                topCalcScore = maxOf(
+                    topCalcScore,
+                    if (TacticsMoveTraits.isNonLethal(moveInfo.name)) score.coerceAtMost(NON_LETHAL_SCORE_CAP) else score
+                )
                 val prev = bestCalcEstimate
-                val better = prev == null ||
-                    estimate.maxPercent > prev.maxPercent ||
-                    (estimate.maxPercent == prev.maxPercent && estimate.minPercent > prev.minPercent)
+                // A better KO outcome comes first, then the score; overkill only breaks ties.
+                val rank = claim?.ordinal ?: KoClaim.entries.size
+                val bestRank = bestCalcClaim?.ordinal ?: KoClaim.entries.size
+                val better = prev == null || rank < bestRank || (rank == bestRank && (score > bestCalcScore ||
+                    (score == bestCalcScore && (estimate.maxPercent > prev.maxPercent ||
+                        (estimate.maxPercent == prev.maxPercent && estimate.minPercent > prev.minPercent)))))
                 if (better) {
+                    bestCalcScore = score
+                    bestCalcClaim = claim
                     bestCalcMove = moveInfo
                     bestCalcEstimate = estimate
                     bestCalcEff = eff
@@ -324,31 +378,19 @@ object SwitchAdvisor {
         }
 
         if (bestCalcMove != null && bestCalcEstimate != null) {
-            val oppCurHp = opponent.currentHp.coerceAtLeast(1)
-            val curMinPct = (bestCalcEstimate.minDamage.coerceAtLeast(0) * 100.0) / oppCurHp
-            val curMaxPct = (bestCalcEstimate.maxDamage.coerceAtLeast(0) * 100.0) / oppCurHp
-            val avgPct = ((curMinPct + curMaxPct) / 2.0).coerceIn(0.0, 150.0)
-            val koBonus = when {
-                curMinPct >= 100.0 -> 35.0
-                curMaxPct >= 100.0 -> 20.0
-                curMinPct >= 50.0 -> 12.0
-                curMaxPct >= 50.0 -> 6.0
-                else -> 0.0
-            }
-            val score = avgPct * 0.60 + koBonus
             return OffenseEvaluation(
                 moveId = bestCalcMove.id,
                 moveName = bestCalcMove.name,
                 moveType = bestCalcMove.type,
                 minPercent = bestCalcEstimate.minPercent,
                 maxPercent = bestCalcEstimate.maxPercent,
-                currentHpMinPercent = curMinPct,
-                currentHpMaxPercent = curMaxPct,
+                koClaim = bestCalcClaim,
                 effectiveness = bestCalcEff,
                 isStab = bestCalcMove.type in benchTypes,
                 power = bestCalcMove.power,
                 tier = bestCalcTier,
-                score = score
+                // A KO move must not rank its owner below a team-mate that only has the stronger non-KO hit.
+                score = topCalcScore
             )
         }
 
@@ -369,8 +411,7 @@ object SwitchAdvisor {
                 moveType = bestFallbackMove.type,
                 minPercent = null,
                 maxPercent = null,
-                currentHpMinPercent = null,
-                currentHpMaxPercent = null,
+                koClaim = null,
                 effectiveness = bestFallbackEff,
                 isStab = bestFallbackStab,
                 power = bestFallbackMove.power,
@@ -385,8 +426,7 @@ object SwitchAdvisor {
             moveType = null,
             minPercent = null,
             maxPercent = null,
-            currentHpMinPercent = null,
-            currentHpMaxPercent = null,
+            koClaim = null,
             effectiveness = null,
             isStab = false,
             power = 0,
@@ -631,16 +671,8 @@ object SwitchAdvisor {
     }
 
     private fun buildReasonTag(offense: OffenseEvaluation, defense: DefenseEvaluation): String {
-        val offenseTag = if (offense.tier != SwitchConfidenceTier.TYPE_FALLBACK &&
-            offense.currentHpMinPercent != null && offense.currentHpMaxPercent != null
-        ) {
-            when {
-                offense.currentHpMinPercent >= 100.0 -> "OHKO"
-                offense.currentHpMaxPercent >= 100.0 -> "Poss. OHKO"
-                offense.currentHpMinPercent >= 50.0 -> "2HKO"
-                offense.currentHpMaxPercent >= 50.0 -> "Poss. 2HKO"
-                else -> null
-            }
+        val offenseTag = if (offense.tier != SwitchConfidenceTier.TYPE_FALLBACK) {
+            offense.koClaim?.tag
         } else {
             val eff = offense.effectiveness ?: 0.0
             when {

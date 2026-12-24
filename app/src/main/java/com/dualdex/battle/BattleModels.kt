@@ -26,6 +26,7 @@ import com.dualdex.pokemon.SpeciesDatabase
 import com.dualdex.pokemon.TypeChart
 import com.dualdex.romhack.RomHackProfile
 import com.dualdex.romhack.RuntimeRomTrust
+import com.dualdex.tactics.KoClaims
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -630,13 +631,18 @@ object MoveEffectiveness {
         dataPack: GameDataPack = GameDataPackRegistry.getForProfile(profile.engine, profile.hasPhysSpecSplit, profile.gameDataPackId)
     ): Pair<PokemonType?, PokemonType?> {
         if (defender == null || defender.isEmpty || !defender.isValid) return null to null
-        val customOverride = profile.customSpecies[defender.species]
+        return speciesTypesOf(defender.species, profile, dataPack)
+    }
+
+    /** Listed typing of one ROM species id; both null when it is not known for this ROM. */
+    fun speciesTypesOf(romSpeciesId: Int, profile: RomHackProfile, dataPack: GameDataPack): Pair<PokemonType?, PokemonType?> {
+        val customOverride = profile.customSpecies[romSpeciesId]
         if (customOverride != null) {
             val t1 = PokemonType.fromString(customOverride.type1)
             val t2 = PokemonType.fromString(customOverride.type2)?.takeIf { it != t1 }
             return t1 to t2
         }
-        val species = dataPack.getSpeciesByRomSpeciesId(defender.species) ?: return null to null
+        val species = dataPack.getSpeciesByRomSpeciesId(romSpeciesId) ?: return null to null
         val t1 = species.type1
         val t2 = species.type2?.takeIf { it != t1 }
         return t1 to t2
@@ -665,6 +671,8 @@ data class MovePresentation(
     val minDamage: Int,
     val maxDamage: Int,
     val damageRange: List<Int>,
+    /** Every damage roll with its multiplicity; empty when no exact single-hit distribution exists. */
+    val damageRolls: List<Int> = emptyList(),
     val koChanceText: String,
     val damageScope: String? = null,
     val isKnown: Boolean = true,
@@ -681,7 +689,9 @@ data class MovePresentation(
     /** Short human-readable reason shown after the generic unavailable label when available. */
     val damageUnavailableReason: String? = null,
     val calculatorSupport: CalcSupport? = null,
-    val variablePowerDescription: String? = null
+    val variablePowerDescription: String? = null,
+    /** A party move listed for a transformed battler whose copied moves were not read: never selectable. */
+    val isCurrentMoveUnread: Boolean = false
 ) {
     val isStatMove: Boolean get() = category == MoveCategory.STATUS
     val hasDamage: Boolean get() = damageConfidence == DamageConfidence.VERIFIED && maxDamage > 0
@@ -945,6 +955,42 @@ object ParticipantSummaryBuilder {
 
 object BattlePresentationBuilder {
 
+    /**
+     * Every current move slot of the active [attacker], as the Battle tab and the glance HUD both
+     * show it. When Transform replaced moves that were not read, the party moves are only listed:
+     * without a target they get no damage, effectiveness or KO claim, and they cannot be selected.
+     */
+    fun buildMoveSlots(
+        attacker: ParsedPokemon,
+        defender: ParsedPokemon?,
+        profile: RomHackProfile,
+        runtimeTrust: RuntimeRomTrust?,
+        calculator: BattleDamageCalculator,
+        attackerStages: StatStages?,
+        defenderStages: StatStages?,
+        context: BattleHnsCalculationContext,
+        dataPack: GameDataPack
+    ): List<MovePresentation?> {
+        val remainingPp = PartyMovePp.ofActiveBattler(attacker, context)
+        val unread = PartyMovePp.areCurrentMovesUnread(context)
+        val target = defender.takeUnless { unread }
+        return MoveTileModels.bySourceSlot(PartyMovePp.currentMoves(attacker, context.livePlayerMoves)) { slot, moveId ->
+            build(
+                moveInfo = MoveDatabase.get(moveId, dataPack),
+                currentPp = remainingPp.getOrNull(slot),
+                attacker = attacker,
+                defender = target,
+                profile = profile,
+                runtimeTrust = runtimeTrust,
+                calculator = calculator,
+                attackerStages = attackerStages,
+                defenderStages = defenderStages,
+                hnsCalculationContext = context,
+                dataPack = dataPack
+            ).copy(isCurrentMoveUnread = unread)
+        }
+    }
+
     fun build(
         moveInfo: MoveInfo,
         currentPp: Int?,
@@ -1009,6 +1055,7 @@ object BattlePresentationBuilder {
         var minDamage = 0
         var maxDamage = 0
         var range: List<Int> = emptyList()
+        var rolls: List<Int> = emptyList()
         var koChance = ""
         var damageScope: String? = null
 
@@ -1031,6 +1078,7 @@ object BattlePresentationBuilder {
             minDamage = hnsDamage.minDamage
             maxDamage = hnsDamage.maxDamage
             range = hnsDamage.range
+            rolls = hnsDamage.damageRolls
             koChance = hnsDamage.koChanceText
             damageScope = hnsDamage.damageScope
         } else if (canCalculate && attackerStages != null && defenderStages != null) {
@@ -1055,6 +1103,7 @@ object BattlePresentationBuilder {
                 minDamage = response.minDamage
                 maxDamage = response.maxDamage
                 range = response.range
+                rolls = response.exactRolls
                 koChance = response.koChanceText
                 damageScope = response.damageScope
             }
@@ -1082,7 +1131,12 @@ object BattlePresentationBuilder {
             minDamage = minDamage,
             maxDamage = maxDamage,
             damageRange = range,
-            koChanceText = koChance,
+            damageRolls = rolls,
+            koChanceText = if (damageConfidence == DamageConfidence.UNAVAILABLE) koChance else KoClaims.text(
+                koChance, resolvedMoveInfo.name, resolvedMoveInfo.id, pack,
+                singleTurnScope = damageScope != null || repeatedStrike != null,
+                pp = currentPp
+            ),
             damageScope = damageScope,
             isKnown = moveKnown,
             damageLimitations = hnsDamage?.limitations.orEmpty(),

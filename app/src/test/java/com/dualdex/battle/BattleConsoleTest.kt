@@ -3,12 +3,17 @@ package com.dualdex.battle
 import com.dualdex.calculator.DamageCalculationRequest
 import com.dualdex.calculator.DamageCalculationResponse
 import com.dualdex.calculator.CalcLimitation
+import com.dualdex.calculator.CalcParticipantPresenter
 import com.dualdex.calculator.CalcSupport
 import com.dualdex.calculator.CalcEngineOperandEcho
 import com.dualdex.calculator.HnsAbilitySide
 import com.dualdex.companion.CompanionViewModel
+import com.dualdex.companion.ui.CalcTabScreenView
+import com.dualdex.companion.ui.BattleGlanceHudModel
 import com.dualdex.pokemon.DeclaredAbility
 import com.dualdex.pokemon.MoveCategory
+import com.dualdex.pokemon.LiveBattlerSnapshot
+import com.dualdex.pokemon.LiveBattlerStatus
 import com.dualdex.pokemon.MoveDatabase
 import com.dualdex.pokemon.ParsedPokemon
 import com.dualdex.pokemon.PokemonType
@@ -21,13 +26,29 @@ import com.dualdex.pokemon.hns.HnsBattlerTypeObservation
 import com.dualdex.pokemon.hns.HnsChallengeField
 import com.dualdex.pokemon.hns.HnsChallengeSettingsSnapshot
 import com.dualdex.pokemon.hns.HnsChallengeSettingsStatus
+import com.dualdex.pokemon.hns.HnsDoublesBattler
+import com.dualdex.pokemon.hns.HnsDoublesRuntimeState
+import com.dualdex.pokemon.hns.HnsGroupDLayout
 import com.dualdex.emulator.InputManager
+import com.dualdex.emulator.LibretroCoreCoordinator
+import com.dualdex.emulator.RomIdentity
+import com.dualdex.emulator.bindSyntheticRom
+import com.dualdex.emulator.syntheticRomBridge
+import com.dualdex.romhack.RomCompatibility
 import com.dualdex.romhack.RomHackProfile
 import com.dualdex.romhack.ProfileMatchMethod
 import com.dualdex.romhack.RuntimeRomTrust
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import com.dualdex.tactics.KoPlannerAttack
+import com.dualdex.tactics.TurnResidualConfig
 import org.junit.Assert.*
 import org.junit.Test
+import kotlin.concurrent.thread
 
 class BattleConsoleTest {
 
@@ -1807,4 +1828,495 @@ class BattleConsoleTest {
         assertNotEquals(key(old), key(new))
     }
 
+    private fun transformTestAttacker(moves: IntArray) =
+        createTestPokemon(species = 152, moves = moves, pp = intArrayOf(9, 1, 0, 0))
+
+    /** The move tiles as the Battle tab and the glance HUD build them; every damaging move rolls 50. */
+    private fun battleTiles(
+        moves: IntArray, context: BattleHnsCalculationContext, profile: RomHackProfile, trust: RuntimeRomTrust? = null
+    ): List<MovePresentation?> = BattlePresentationBuilder.buildMoveSlots(
+        attacker = transformTestAttacker(moves),
+        defender = createTestPokemon(species = 16, nickname = "Pidgey"),
+        profile = profile,
+        runtimeTrust = trust,
+        calculator = BattleDamageCalculator {
+            DamageCalculationResponse(success = true, damageRolls = List(16) { 50 }, minDamage = 50, maxDamage = 50,
+                range = listOf(50, 50), moveCategory = "Physical", koChanceText = "guaranteed 2HKO")
+        },
+        attackerStages = StatStages(),
+        defenderStages = StatStages(),
+        context = context,
+        dataPack = GameDataPackRegistry.getForProfile(profile)
+    )
+
+    /** Rock Slide's battle tile with its KO plan at 80 HP. */
+    private fun rockSlidePlan(
+        moves: IntArray, context: BattleHnsCalculationContext, profile: RomHackProfile, trust: RuntimeRomTrust? = null
+    ): Triple<MovePresentation, KoPlannerAttack, String> {
+        val pack = GameDataPackRegistry.getForProfile(profile)
+        val tile = battleTiles(moves, context, profile, trust)[1]!!
+        val attack = KoPlannerAttack.of(tile, pack)!!
+        return Triple(tile, attack, attack.describe(80, 80, TurnResidualConfig()))
+    }
+
+    private fun assertLastRockSlide(shown: Triple<MovePresentation, KoPlannerAttack, String>) {
+        val (tile, attack, plan) = shown
+        assertEquals(1, tile.currentPp)
+        assertEquals("Only 1 PP left", tile.koChanceText)
+        assertEquals(1, attack.turns)
+        assertEquals("Rock Slide: no KO within 1 hit · Only 1 PP left", plan)
+    }
+
+    private fun assertUnknownRockSlidePp(shown: Triple<MovePresentation, KoPlannerAttack, String>) {
+        val (tile, attack, plan) = shown
+        assertNull(tile.currentPp)
+        assertEquals("guaranteed 2HKO", tile.koChanceText)
+        assertEquals(4, attack.turns)
+        assertTrue(plan, plan.startsWith("Rock Slide: guaranteed 2HKO\n"))
+    }
+
+    @Test
+    fun transformedHnsAttackerGetsNoKoPlanForItsUnreadMoves() {
+        val moves = intArrayOf(144, 157, 0, 0) // Transform, Rock Slide
+        val own = hnsContext()
+        fun observed(partySlot: Int) = hnsBattler(partySlot, 0, listOf(13)).let {
+            own.copy(playerBattlerState = it.copy(state = it.state.copy(volatileTransformed = true)))
+        }
+        assertLastRockSlide(rockSlidePlan(moves, own, hnsProfile, hnsTrust))
+        // H&S does not read the copied moves, so the party's Rock Slide gets no PP, damage or KO plan.
+        val stale = battleTiles(moves, observed(0), hnsProfile, hnsTrust)[1]!!
+        assertNull(stale.currentPp)
+        assertEquals(DamageConfidence.UNAVAILABLE, stale.damageConfidence)
+        assertEquals(0, stale.maxDamage)
+        assertEquals("", stale.koChanceText)
+        assertNull(KoPlannerAttack.of(stale, GameDataPackRegistry.getForProfile(hnsProfile)))
+        // The flag of another party member says nothing about this one.
+        assertEquals(1, PartyMovePp.ofActiveBattler(transformTestAttacker(moves), observed(1))[1])
+        assertFalse(PartyMovePp.areCurrentMovesUnread(observed(1)))
+    }
+
+    @Test
+    fun unreadTransformMovesCannotBeSelected() {
+        fun selectable(tiles: List<MovePresentation?>) = tiles.map { pres ->
+            pres?.let { MoveTileModels.from(it, 100, true, true, selectionAllowed = true).selectable }
+        }
+        val moves = intArrayOf(144, 157, 33, 0) // Transform 9 PP, Rock Slide 1 PP, Tackle 0 PP
+        val own = hnsContext()
+        fun transformed(status: HnsBattlerRuntimeStatus) = own.copy(playerBattlerState = own.playerBattlerState!!.let {
+            it.copy(state = it.state.copy(status = status, volatileTransformed = true))
+        })
+        assertEquals(listOf(true, true, false, null), selectable(battleTiles(moves, own, hnsProfile, hnsTrust)))
+        // An invalid value in another field does not undo the Transform flag.
+        for (status in listOf(HnsBattlerRuntimeStatus.OBSERVED, HnsBattlerRuntimeStatus.OBSERVED_INVALID)) {
+            val unread = battleTiles(moves, transformed(status), hnsProfile, hnsTrust)
+            // The spent Tackle slot has unknown PP now, which must not make it selectable.
+            assertNull(unread[2]!!.currentPp)
+            assertEquals("$status", listOf(false, false, false, null), selectable(unread))
+            assertTrue(MoveTileModels.from(unread[2]!!, 100, true, true, true).contentDescription.endsWith("current move not read"))
+        }
+        // Copied moves that were read stay selectable.
+        assertEquals(listOf(true, true, null, null),
+            selectable(battleTiles(moves, liveMovesContext(33, 55, 0, 0), RomHackProfile.DEFAULT_FIRERED)))
+    }
+
+    /** A non-H&S Singles battle whose active battler was read with the moves [live]. */
+    private fun liveMovesContext(vararg live: Int) = BattleHnsCalculationContext(
+        playerParty = emptyList(), activePlayerSlot = 0, activeEnemySlot = 0, challengeSettings = null,
+        playerBattlerState = null, enemyBattlerState = null, activeBattle = true,
+        livePlayerMoves = PartyMovePp.observedMoves(
+            LiveBattlerSnapshot(status = LiveBattlerStatus.OBSERVED, partySlot = 0, battlersCount = 2, moves = live.toList()), 0
+        )
+    )
+
+    @Test
+    fun transformShowsAndPlansOnlyTheLiveMoves() {
+        val profile = RomHackProfile.DEFAULT_FIRERED
+        val pack = GameDataPackRegistry.getForProfile(profile)
+        val partyMoves = intArrayOf(144, 157, 0, 0) // Transform, Rock Slide
+
+        fun assertShown(names: List<String?>, live: BattleHnsCalculationContext) {
+            val tiles = battleTiles(partyMoves, live, profile)
+            assertEquals(names, tiles.map { it?.name })
+            // Unknown PP sets no limit, and each plan names the move the battler has now.
+            assertTrue(tiles.filterNotNull().all { it.currentPp == null })
+            assertEquals(names.filterNotNull(), tiles.filterNotNull().map { KoPlannerAttack.of(it, pack)!!.name })
+
+            fun hudNames(presentations: List<MovePresentation?>) = BattleGlanceHudModel.buildSnapshot(
+                romTitle = "FireRed", isInBattle = true, party = listOf(transformTestAttacker(partyMoves)),
+                activePlayerIndex = 0, enemy = createTestPokemon(species = 16), playerStages = StatStages(),
+                enemyStages = StatStages(), profile = profile, dataPack = pack,
+                movePresentations = presentations, livePlayerMoves = live.livePlayerMoves
+            ).moves.map { it.moveName }
+            assertEquals(names.filterNotNull(), hudNames(tiles))
+            assertEquals("pending names", names.filterNotNull(), hudNames(emptyList()))
+        }
+        assertShown(listOf("Tackle", "Water Gun", null, null), liveMovesContext(33, 55, 0, 0))
+        // Source slots are kept, including one the party has empty and one the copied moveset leaves empty.
+        assertShown(listOf("Tackle", null, "Water Gun", null), liveMovesContext(33, 0, 55, 0))
+    }
+
+    @Test
+    fun replacedLiveMovesetPlansWithoutItsPartyPp() {
+        fun shown(first: Int, live: BattleHnsCalculationContext) =
+            rockSlidePlan(intArrayOf(first, 157, 0, 0), live, RomHackProfile.DEFAULT_FIRERED)
+
+        val own = liveMovesContext(144, 157, 0, 0)
+        val transformed = liveMovesContext(33, 157, 0, 0)
+        assertLastRockSlide(shown(144, own))
+        assertUnknownRockSlidePp(shown(144, transformed))
+        // Mimic replaces only itself, and an unread moveset replaces nothing.
+        assertLastRockSlide(shown(102, transformed))
+        assertEquals("Tackle", battleTiles(intArrayOf(102, 157, 0, 0), transformed, RomHackProfile.DEFAULT_FIRERED)[0]!!.name)
+        assertLastRockSlide(shown(144, liveMovesContext(0, 0, 0, 0)))
+
+        fun key(c: BattleHnsCalculationContext) = BattleMovePresentationCacheKey.from(
+            createTestPokemon(), null, RomHackProfile.DEFAULT_FIRERED, exactTrust(exactProfile()), StatStages(), StatStages(), c)
+        assertNotEquals("cached tiles must not outlive Transform", key(own), key(transformed))
+    }
+
+    /** A running H&S core at the open move menu, cursor on slot 0. [battlers] is its live battler memory. */
+    private inner class HnsMoveMenuCore(
+        private val party: List<ParsedPokemon>, @Volatile var battlers: List<HnsBattlerRuntimeState>
+    ) : LibretroCoreCoordinator(bridge = syntheticRomBridge()) {
+        val presses = java.util.concurrent.CopyOnWriteArrayList<Int>()
+        @Volatile var uiState = 2 // Move menu
+        @Volatile var uiReads = 0
+        @Volatile var onUiRead: () -> Unit = {}
+        @Volatile var onPress: () -> Unit = {}
+
+        override fun readBattleUiState(gameId: Int): Int {
+            uiReads++
+            onUiRead()
+            return uiState or (1 shl 4) or (1 shl 8) or (1 shl 12) or (1 shl 16)
+        }
+        override fun readBattlePresence(gameId: Int) = 1
+        override fun readPartyFromCore(gameId: Int) = party.toTypedArray()
+        override fun getActiveBattlerSlot(gameId: Int) = if (battlers.size == 4) -1 else 0
+        /** Role reads name nobody in Doubles, as in the native reader. */
+        override fun readBattlerRuntimeState(gameId: Int, role: Int) =
+            if (battlers.size == 4) HnsBattlerRuntimeState(status = HnsBattlerRuntimeStatus.AMBIGUOUS)
+            else battlers[role]
+        override fun readHnsBattlers(gameId: Int) = battlers
+        override fun setInputButtons(buttonMask: Int) {
+            if (buttonMask != 0) { presses += buttonMask; onPress() }
+        }
+    }
+
+    /** A view model with the production adapter and dispatcher, after the polls that detect the battle. */
+    private fun polledHnsSession(core: HnsMoveMenuCore): CompanionViewModel {
+        val profile = hnsProfile.copy(battleUiVerified = true, commandCursorVerified = true,
+            moveCursorVerified = true, moveSelectionVerified = true)
+        val identity = RomIdentity(bundledHnsHash, "H&S test")
+        return CompanionViewModel(coreCoordinator = core).also { vm ->
+            vm.setRomSession(RomCompatibility.verified(profile, bundledHnsHash), identity)
+            bindSyntheticRom(core, identity)
+            vm.setInteractiveBattleControlsEnabled(true)
+            repeat(2) { vm.pollTick() }
+            assertTrue(vm.battleUiSnapshot.value.inputSafe)
+        }
+    }
+
+    /** Taps move slot 0 through the production dispatcher while frames advance, without another poll. */
+    private fun tapWhileRunning(vm: CompanionViewModel, core: HnsMoveMenuCore): BattleInputResult {
+        core.emulationRunning = true
+        val frames = thread { while (core.emulationRunning) { core.stepFrame(); Thread.sleep(1) } }
+        return try {
+            runBlocking { vm.battleInputAdapter.executeSelectMove(0, vm.battleUiSnapshot.value) }
+        } finally {
+            core.emulationRunning = false
+            frames.join(5000)
+        }
+    }
+
+    @Test
+    fun productionWriteReadsTheTransformFlagFromTheLiveCore() {
+        val refused = BattleInputResult.Cancelled(BattleInputAdapter.MOVES_UNREAD)
+        val own = listOf(hnsBattler(0, 0, listOf(13)).state, hnsBattler(0, 1, listOf(1, 3)).state)
+        val party = listOf(transformTestAttacker(intArrayOf(144, 157, 0, 0)))
+        val changed = mapOf(
+            "transformed" to own[0].copy(volatileTransformed = true),
+            "transformed, invalid" to own[0].copy(
+                status = HnsBattlerRuntimeStatus.OBSERVED_INVALID, volatileTransformed = true),
+            "transformed after a switch" to own[0].copy(partySlot = 1, volatileTransformed = true),
+            "volatiles unread" to own[0].copy(groupDVolatilesObserved = false),
+            "unavailable" to HnsBattlerRuntimeState()
+        )
+        // During the tap, UI read 1 is the live menu read and UI read 2 is made inside the locked write
+        // authorization. The UI state and cursor stay the same throughout.
+        for ((name, state) in changed) for (changeOnRead in 1..2) {
+            val case = "$name on UI read $changeOnRead"
+            val core = HnsMoveMenuCore(party, own)
+            val vm = polledHnsSession(core)
+            val polled = core.uiReads
+            core.onUiRead = {
+                if (core.uiReads == polled + changeOnRead) {
+                    // The read itself takes the lock once; a second hold is the dispatcher's own.
+                    assertEquals(case, changeOnRead == 2, core.lock.holdCount > 1)
+                    core.battlers = listOf(state, own[1])
+                }
+            }
+            assertEquals(case, refused, tapWhileRunning(vm, core))
+            assertEquals(case, polled + changeOnRead, core.uiReads)
+            assertFalse("the poll never saw it", vm.playerBattlerState.value!!.state.volatileTransformed)
+            assertEquals(case, emptyList<Int>(), core.presses)
+        }
+        // Unchanged, the same tap confirms, and the player's own Transform afterwards is still a success.
+        val core = HnsMoveMenuCore(party, own)
+        val vm = polledHnsSession(core)
+        core.onPress = {
+            core.uiState = 7 // Turn running
+            core.battlers = listOf(changed.getValue("transformed"), own[1])
+        }
+        assertEquals(BattleInputResult.Success, tapWhileRunning(vm, core))
+        assertEquals(listOf(InputManager.BTN_A), core.presses)
+    }
+
+    /**
+     * Four live Doubles battlers, each side in party slots 0 and 1. [positions] holds each battler's
+     * gBattlerPositions value: even is the player's side. [edit] changes one battler's own record.
+     */
+    private fun doublesBattlers(
+        packetRead: Boolean = true, positions: List<Int> = listOf(0, 1, 2, 3),
+        edit: (HnsBattlerRuntimeState) -> HnsBattlerRuntimeState = { it }
+    ): List<HnsBattlerRuntimeState> {
+        val states = positions.mapIndexed { index, position ->
+            val player = position % 2 == 0
+            edit(hnsBattler(position / 2, index, if (player) listOf(13) else listOf(1, 3), battlersCount = 4,
+                speciesId = if (player) 152 else 16).state.copy(battlerPosition = position))
+        }
+        val packet = HnsDoublesRuntimeState(4, 0, listOf(0, 0), false, states.map {
+            HnsDoublesBattler(it.battlerIndex!!, positions[it.battlerIndex!!], it.partySlot!!, it.hp, it.speciesId!!, 0, 0,
+                false, false, it.volatileTransformed, 0, 0, 0)
+        })
+        assertTrue(packet.valid())
+        return states.map { it.copy(doubles = packet.takeIf { packetRead }) }
+    }
+
+    /** The Battle tab's context for the player in party [slot] against the foe battler 1. */
+    private fun doublesContext(vm: CompanionViewModel, slot: Int) = hnsContext().copy(
+        playerParty = vm.playerParty.value, activePlayerSlot = slot,
+        playerBattlerState = vm.selectedHnsPlayerObservation(slot) ?: vm.playerBattlerState.value,
+        enemyBattlerState = vm.selectedHnsEnemyObservation()
+    )
+
+    @Test
+    fun invalidTransformedDoublesAttackerStaysRefusedAndIsNoCalculatorOperand() {
+        val moves = intArrayOf(33, 157, 0, 0) // Tackle, Rock Slide
+        val party = listOf(transformTestAttacker(moves), transformTestAttacker(moves))
+        fun polled(battlers: List<HnsBattlerRuntimeState>) = HnsMoveMenuCore(party, battlers).let { core ->
+            polledHnsSession(core).also { it.selectHnsEnemyBattler(1) } to core
+        }
+        fun invalid(state: HnsBattlerRuntimeState) = state.copy(
+            status = HnsBattlerRuntimeStatus.OBSERVED_INVALID, statStages = listOf(9) + List(7) { 0 })
+        fun calculatorRequests(context: BattleHnsCalculationContext): Int {
+            val sent = mutableListOf<DamageCalculationRequest>()
+            buildHnsPresentation(33, context, recordingCalculator(sent))
+            return sent.size
+        }
+
+        // Control: with every battler observed, Tackle is calculated and keeps its party PP.
+        val (clean, _) = polled(doublesBattlers())
+        assertEquals(1, calculatorRequests(doublesContext(clean, 0)))
+        assertEquals(9, PartyMovePp.ofActiveBattler(party[0], doublesContext(clean, 0))[0])
+
+        // An invalid field in one record can also leave the shared Doubles packet unread.
+        for (packetRead in listOf(true, false)) {
+            val case = "packet read $packetRead"
+            val (vm, core) = polled(doublesBattlers(packetRead) {
+                if (it.battlerIndex == 0) invalid(it).copy(volatileTransformed = true) else it
+            })
+            val context = doublesContext(vm, 0)
+            assertNull(case, vm.playerBattlerState.value)
+            assertTrue(case, PartyMovePp.areCurrentMovesUnread(context))
+            assertEquals(case, listOf(null, null, null, null), PartyMovePp.ofActiveBattler(party[0], context))
+            for (tile in battleTiles(moves, context, hnsProfile, hnsTrust).filterNotNull()) {
+                assertNull(case, tile.currentPp)
+                assertEquals(case, DamageConfidence.UNAVAILABLE, tile.damageConfidence)
+                assertFalse(case, MoveTileModels.from(tile, 100, true, true, selectionAllowed = true).selectable)
+            }
+            val calcAttacker = CalcParticipantPresenter.attacker(
+                party = vm.playerParty.value, selectedIndex = 0, speciesNameOf = { "Chikorita" },
+                playerBattlerState = context.playerBattlerState, isExactHns = true, activeBattle = true)
+            assertTrue(case, CalcTabScreenView.areAttackerMovesUnread(true, calcAttacker, context.playerBattlerState))
+            assertEquals(case, BattleInputResult.Cancelled(BattleInputAdapter.MOVES_UNREAD), tapWhileRunning(vm, core))
+            assertEquals(case, emptyList<Int>(), core.presses)
+
+            // The refusal evidence authorizes no calculation, even for a caller that ignores it.
+            assertEquals(HnsBattlerRuntimeStatus.OBSERVED_INVALID, context.playerBattlerState!!.state.status)
+            assertEquals(case, 0, calculatorRequests(context))
+            // The untransformed partner keeps its own moves and PP.
+            val partner = doublesContext(vm, 1)
+            assertFalse(case, PartyMovePp.areCurrentMovesUnread(partner))
+            assertEquals(case, 9, PartyMovePp.ofActiveBattler(party[1], partner)[0])
+        }
+
+        // No other invalid battler is published: neither an untransformed player nor a transformed foe.
+        for (index in 0..1) {
+            val (vm, _) = polled(doublesBattlers {
+                if (it.battlerIndex == index) invalid(it).copy(volatileTransformed = index == 1) else it
+            })
+            assertEquals((0..3) - index, vm.hnsBattlers.value.map { it.state.battlerIndex })
+        }
+    }
+
+    private val swappedMoves = intArrayOf(33, 157, 0, 0) // Tackle, Rock Slide
+
+    /** Polls a Doubles battle with players at battler indexes 1 and 3 and no shared packet. */
+    private fun swappedDoublesSession(
+        edit: (HnsBattlerRuntimeState) -> HnsBattlerRuntimeState
+    ): Pair<CompanionViewModel, HnsMoveMenuCore> {
+        val party = List(2) { transformTestAttacker(swappedMoves) }
+        val core = HnsMoveMenuCore(party, doublesBattlers(packetRead = false, positions = listOf(1, 0, 3, 2), edit = edit))
+        return polledHnsSession(core) to core
+    }
+
+    private fun invalidTransformed(state: HnsBattlerRuntimeState) = state.copy(
+        status = HnsBattlerRuntimeStatus.OBSERVED_INVALID, statStages = listOf(9) + List(7) { 0 },
+        volatileTransformed = true)
+
+    /** Every surface refuses the party moves of player [slot], and nothing is sent to the calculator. */
+    private fun assertPlayerMovesRefused(vm: CompanionViewModel, core: HnsMoveMenuCore, slot: Int) {
+        val context = doublesContext(vm, slot)
+        val attacker = vm.playerParty.value[slot]
+        assertTrue(PartyMovePp.areCurrentMovesUnread(context))
+        assertEquals(listOf(null, null, null, null), PartyMovePp.ofActiveBattler(attacker, context))
+        for (tile in battleTiles(swappedMoves, context, hnsProfile, hnsTrust).filterNotNull()) {
+            assertNull(tile.currentPp)
+            assertEquals(DamageConfidence.UNAVAILABLE, tile.damageConfidence)
+            assertFalse(MoveTileModels.from(tile, 100, true, true, selectionAllowed = true).selectable)
+        }
+        val calcAttacker = CalcParticipantPresenter.attacker(
+            party = vm.playerParty.value, selectedIndex = slot, speciesNameOf = { "Chikorita" },
+            playerBattlerState = context.playerBattlerState, isExactHns = true, activeBattle = true)
+        assertTrue(CalcTabScreenView.areAttackerMovesUnread(true, calcAttacker, context.playerBattlerState))
+        val sent = mutableListOf<DamageCalculationRequest>()
+        buildHnsPresentation(33, context, recordingCalculator(sent))
+        assertEquals(emptyList<DamageCalculationRequest>(), sent)
+        assertEquals(BattleInputResult.Cancelled(BattleInputAdapter.MOVES_UNREAD), tapWhileRunning(vm, core))
+        assertEquals(emptyList<Int>(), core.presses)
+    }
+
+    /** Player [slot] keeps its own party moves and PP on every surface. */
+    private fun assertPlayerMovesIntact(vm: CompanionViewModel, slot: Int) {
+        val context = doublesContext(vm, slot)
+        assertNull(context.playerBattlerState)
+        assertFalse(PartyMovePp.areCurrentMovesUnread(context))
+        assertEquals(listOf(9, 1), PartyMovePp.ofActiveBattler(vm.playerParty.value[slot], context).take(2))
+        val tiles = battleTiles(swappedMoves, context, hnsProfile, hnsTrust).take(2)
+        assertEquals(listOf(9, 1), tiles.map { it!!.currentPp })
+        assertTrue(tiles.all { MoveTileModels.from(it!!, 100, true, true, selectionAllowed = true).selectable })
+    }
+
+    @Test
+    fun swappedPositionsKeepAnInvalidTransformedPlayerRefusedWithoutThePacket() {
+        val (vm, core) = swappedDoublesSession { if (it.battlerIndex == 1) invalidTransformed(it) else it }
+        assertEquals(listOf(1), vm.hnsBattlers.value.map { it.state.battlerIndex })
+        assertEquals(1, vm.selectedHnsPlayerObservation(0)!!.state.battlerIndex)
+        assertPlayerMovesRefused(vm, core, slot = 0)
+        assertPlayerMovesIntact(vm, slot = 1)
+    }
+
+    @Test
+    fun swappedPositionsNeverMistakeAnInvalidTransformedFoeForThePlayer() {
+        val (vm, core) = swappedDoublesSession { if (it.battlerIndex == 0) invalidTransformed(it) else it }
+        assertEquals(emptyList<Int>(), vm.hnsBattlers.value.map { it.state.battlerIndex })
+        assertPlayerMovesIntact(vm, slot = 0)
+        assertPlayerMovesIntact(vm, slot = 1)
+        // Write authorization reads the player's own untransformed record, so the foe refuses nothing.
+        assertEquals(BattleInputResult.Success, tapWhileRunning(vm, core.also { it.onPress = { it.uiState = 7 } }))
+        assertEquals(listOf(InputManager.BTN_A), core.presses)
+
+        // The player's own Transform since that poll still refuses, at its swapped index.
+        val (stale, live) = swappedDoublesSession { it }
+        live.battlers = live.battlers.map { if (it.battlerIndex == 1) invalidTransformed(it) else it }
+        assertEquals(BattleInputResult.Cancelled(BattleInputAdapter.MOVES_UNREAD), tapWhileRunning(stale, live))
+        assertEquals(emptyList<Int>(), live.presses)
+    }
+
+    @Test
+    fun transformedBattlerWithAnUnreadSideRefusesOnlyItsOwnPartySlot() {
+        for (index in 0..1) { // Either battler may be the player's.
+            val (vm, core) = swappedDoublesSession {
+                (if (it.battlerIndex == index) invalidTransformed(it) else it).copy(battlerPosition = null)
+            }
+            assertEquals(listOf(index), vm.hnsBattlers.value.map { it.state.battlerIndex })
+            assertNull(vm.hnsBattlers.value.single().state.isPlayerSide)
+            assertPlayerMovesRefused(vm, core, slot = 0)
+            assertPlayerMovesIntact(vm, slot = 1)
+            vm.selectHnsEnemyBattler(index)
+            assertNull("an unread side is no target either", vm.selectedHnsEnemyBattler.value)
+        }
+    }
+
+    /**
+     * The native tuple of a transformed Doubles battler in party slot 0 whose shared packet was not read.
+     * Without a [position] it is the legacy 182-word tuple, which says nothing about the side.
+     */
+    private fun transformedTuple(index: Int, position: Int?): IntArray {
+        val raw = IntArray(if (position == null) 182 else 184)
+        raw[0] = 2 // OBSERVED
+        raw[1] = index
+        raw[3] = 1 // party slot 0 known
+        raw[4] = 1; raw[7] = 1; raw[9] = 1; raw[10] = 13; raw[13] = 1 // ability, one type, item
+        raw[39] = 1; raw[40] = 4; raw[41] = 1 // four battlers
+        raw[42] = 1; raw[43] = 20; raw[44] = 20
+        raw[47] = 1 // volatile window read
+        raw[72] = 1; raw[73] = 152
+        raw[80] = 1 // transformed
+        raw[100] = HnsGroupDLayout.SPECIES_COUNT
+        raw[101] = HnsGroupDLayout.METRONOME_ITEM_COUNTER_WIDTH
+        raw[102] = HnsGroupDLayout.TRANSFORMED_MON_SPECIES_WIDTH
+        if (position != null) { raw[182] = 1; raw[183] = position }
+        return raw
+    }
+
+    @Test
+    fun invalidParadoxStatDoesNotEraseTheObservedTransformOfASwappedPlayer() {
+        val raw = transformedTuple(index = 1, position = 0)
+        raw[0] = 3 // OBSERVED_INVALID
+        raw[82] = 6 // outside NUM_STATS
+        val decoded = HnsBattlerRuntimeState.fromNativeArray(raw)
+        assertFalse("no Group D operand is authorized", decoded.groupDVolatilesObserved)
+
+        val (vm, core) = swappedDoublesSession { if (it.battlerIndex == 1) decoded else it }
+        assertEquals(listOf(1), vm.hnsBattlers.value.map { it.state.battlerIndex })
+        assertNull(vm.hnsBattlers.value.single().state.doubles)
+        assertPlayerMovesRefused(vm, core, slot = 0)
+        assertPlayerMovesIntact(vm, slot = 1)
+    }
+
+    @Test
+    fun selectedFoeIsDroppedWhenItsSideBecomesUnread() {
+        val positions = listOf(1, 0, 3, 2)
+        val party = List(2) { transformTestAttacker(swappedMoves) }
+        val core = HnsMoveMenuCore(party, doublesBattlers(positions = positions))
+        val vm = polledHnsSession(core)
+        vm.selectHnsEnemyBattler(0)
+        vm.pollTick()
+        assertEquals("a foe that is still read stays selected", 0, vm.selectedHnsEnemyBattler.value)
+        assertEquals(false, vm.selectedHnsEnemyObservation()!!.state.isPlayerSide)
+
+        // A view can refresh as soon as the new battlers are published, before the selection is cleared.
+        val targetsOnPublish = mutableListOf<BattlerRuntimeObservation?>()
+        val scope = CoroutineScope(Dispatchers.Unconfined)
+        try {
+            scope.launch { vm.hnsBattlers.drop(1).collect { targetsOnPublish += vm.selectedHnsEnemyObservation() } }
+            val legacy = HnsBattlerRuntimeState.fromNativeArray(transformedTuple(index = 0, position = null))
+            core.battlers = doublesBattlers(packetRead = false, positions = positions) {
+                if (it.battlerIndex == 0) legacy else it.copy(battlerPosition = null)
+            }
+            vm.pollTick()
+        } finally {
+            scope.cancel()
+        }
+
+        val evidence = vm.hnsBattlers.value.single().state
+        assertEquals(0, evidence.battlerIndex)
+        assertNull(evidence.isPlayerSide)
+        assertNull("not retained", vm.selectedHnsEnemyBattler.value)
+        assertNull("not retrieved", vm.selectedHnsEnemyObservation())
+        assertEquals("not retrieved while publishing", listOf(null), targetsOnPublish)
+        assertPlayerMovesRefused(vm, core, slot = 0)
+        assertPlayerMovesIntact(vm, slot = 1)
+    }
 }

@@ -1,13 +1,18 @@
 package com.dualdex.battle
 
+import com.dualdex.calculator.CalcMoveInput
+import com.dualdex.calculator.CalcPokemonInput
 import com.dualdex.calculator.CalcSupport
+import com.dualdex.calculator.DamageCalculationRequest
 import com.dualdex.calculator.DamageCalculationResponse
+import com.dualdex.calculator.StatBlock
 import com.dualdex.pokemon.Gen3VanillaDataPack
 import com.dualdex.pokemon.ParsedPokemon
 import com.dualdex.romhack.ProfileMatchMethod
 import com.dualdex.romhack.RomHackProfile
 import com.dualdex.romhack.RuntimeRomTrust
 import com.dualdex.romhack.SpeciesOverride
+import com.dualdex.tactics.runShippedBundle
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -201,6 +206,208 @@ class SwitchAdvisorTest {
         assertTrue("Expected OHKO reason tag, got: ${ranked[0].reasonTag}", ranked[0].reasonTag.contains("OHKO"))
         assertTrue("Expected Resists reason tag, got: ${ranked[0].reasonTag}", ranked[0].reasonTag.contains("Resists"))
         assertTrue(ranked[0].score > ranked[1].score)
+    }
+
+    @Test
+    fun `KO tags respect non-lethal and one-time moves`() {
+        fun tag(move: Int, damage: Int) = SwitchAdvisor.rankSwitches(
+            playerParty = listOf(mon(species = 3, nickname = "Venusaur"), mon(species = 143, nickname = "Snorlax", moves = intArrayOf(move, 0, 0, 0), pp = intArrayOf(10, 0, 0, 0))),
+            activePlayerSlot = 0,
+            opponent = mon(species = 6, nickname = "Charizard", moves = intArrayOf(53, 0, 0, 0), pp = intArrayOf(15, 0, 0, 0), maxHp = 150, currentHp = 150),
+            profile = verifiedFireRed, dataPack = Gen3VanillaDataPack, runtimeTrust = exactTrust
+        ) { attacker, defender, _ ->
+            SwitchDamageEstimate(if (attacker.species == 143) damage else 1, if (attacker.species == 143) damage else 1,
+                defender.maxHp, CalcSupport.VERIFIED)
+        }.single().reasonTag
+        assertFalse(tag(206, 200).contains("HKO")) // False Swipe
+        assertFalse(tag(206, 100).contains("HKO"))
+        assertTrue(tag(252, 200).contains("OHKO")) // Fake Out
+        assertFalse(tag(252, 100).contains("HKO"))
+        assertTrue(tag(33, 100).contains("2HKO")) // Tackle
+    }
+
+    /**
+     * Ranks one benched [species] against a Snorlax that hits back for 1. [moves] maps each move id,
+     * in slot order, to its PP and damage range.
+     */
+    private fun rankAgainstSnorlax(
+        vararg moves: Pair<Int, Pair<Int, IntRange>>, hp: Int, maxHp: Int = hp, speed: Int = 100, species: Int = 123
+    ): SwitchRecommendation {
+        val damage = moves.associate { (id, spec) -> id to spec.second }
+        return SwitchAdvisor.rankSwitches(
+            playerParty = listOf(
+                mon(species = 3, nickname = "Venusaur"),
+                mon(species = species, nickname = "Bench", speed = speed,
+                    moves = IntArray(4) { moves.getOrNull(it)?.first ?: 0 },
+                    pp = IntArray(4) { moves.getOrNull(it)?.second?.first ?: 0 })
+            ),
+            activePlayerSlot = 0,
+            opponent = mon(species = 143, nickname = "Snorlax", currentHp = hp, maxHp = maxHp),
+            profile = verifiedFireRed, dataPack = Gen3VanillaDataPack, runtimeTrust = exactTrust
+        ) { attacker, defender, moveId ->
+            val range = if (attacker.species == species) damage.getValue(moveId) else 1..1
+            SwitchDamageEstimate(range.first, range.last, defender.maxHp, CalcSupport.VERIFIED)
+        }.single()
+    }
+
+    @Test
+    fun `a move that can KO is chosen and scored over an equal hit that cannot`() {
+        val falseSwipe = FALSE_SWIPE to (40 to 23..28)
+        val quickAttack = QUICK_ATTACK to (30 to 23..28)
+        fun rank(vararg moves: Pair<Int, Pair<Int, IntRange>>, speed: Int = 100) =
+            rankAgainstSnorlax(*moves, hp = 15, maxHp = 160, speed = speed)
+
+        val quickOnly = rank(quickAttack)
+        for (both in listOf(rank(falseSwipe, quickAttack), rank(quickAttack, falseSwipe))) {
+            assertEquals(QUICK_ATTACK, both.bestMoveId)
+            assertTrue(both.reasonTag, both.reasonTag.startsWith("OHKO"))
+            assertEquals(quickOnly.score, both.score, 1e-9)
+        }
+        // Even a stronger False Swipe leaves the foe standing.
+        assertEquals(QUICK_ATTACK, rank(FALSE_SWIPE to (40 to 60..70), quickAttack).bestMoveId)
+
+        val swipeOnly = rank(falseSwipe)
+        assertEquals(FALSE_SWIPE, swipeOnly.bestMoveId)
+        assertFalse(swipeOnly.reasonTag, swipeOnly.reasonTag.contains("HKO"))
+        // A non-lethal move adds 30 points at most, against the capped 150% * 0.6 + 35 of a guaranteed KO.
+        assertEquals(125.0 - 30.0, quickOnly.score - swipeOnly.score, 1e-9)
+        // Being faster is worth 6, and 8 more only with a real KO to land first.
+        assertEquals(6.0, rank(falseSwipe, speed = 101).score - swipeOnly.score, 1e-9)
+        assertEquals(14.0, rank(quickAttack, speed = 101).score - quickOnly.score, 1e-9)
+    }
+
+    @Test
+    fun `a reachable two-hit KO beats a stronger False Swipe in either slot order`() {
+        val falseSwipe = FALSE_SWIPE to (40 to 60..70)
+        fun quickAttack(pp: Int) = QUICK_ATTACK to (pp to 23..28)
+        fun rank(vararg moves: Pair<Int, Pair<Int, IntRange>>) = rankAgainstSnorlax(*moves, hp = 45, maxHp = 160)
+
+        val swipeOnly = rank(falseSwipe)
+        val quickOnly = rank(quickAttack(2))
+        for (both in listOf(rank(falseSwipe, quickAttack(2)), rank(quickAttack(2), falseSwipe))) {
+            assertEquals(QUICK_ATTACK, both.bestMoveId)
+            assertTrue(both.reasonTag, both.reasonTag.startsWith("2HKO"))
+            assertEquals(quickOnly.score, both.score, 1e-9)
+            assertTrue(both.score > swipeOnly.score)
+        }
+        // One PP cannot finish, so the harder hit is the better one again.
+        for (both in listOf(rank(falseSwipe, quickAttack(1)), rank(quickAttack(1), falseSwipe))) {
+            assertEquals(FALSE_SWIPE, both.bestMoveId)
+            assertFalse(both.reasonTag, both.reasonTag.contains("HKO"))
+        }
+    }
+
+    /** Nicknames of two otherwise equal benched Scyther, best first, against a 45-HP Snorlax. */
+    private fun rankedNames(vararg bench: Pair<String, IntArray>, quickAttack: IntRange = 23..28): List<String> =
+        SwitchAdvisor.rankSwitches(
+            playerParty = listOf(mon(species = 3, nickname = "Venusaur")) + bench.map { (name, moves) ->
+                mon(species = 123, nickname = name, moves = moves.copyOf(4), pp = IntArray(4) { if (it < moves.size) 2 else 0 })
+            },
+            activePlayerSlot = 0,
+            opponent = mon(species = 143, nickname = "Snorlax", currentHp = 45, maxHp = 160),
+            profile = verifiedFireRed, dataPack = Gen3VanillaDataPack, runtimeTrust = exactTrust
+        ) { _, defender, moveId ->
+            val range = when (moveId) {
+                FALSE_SWIPE -> 60..70
+                QUICK_ATTACK -> quickAttack
+                else -> 1..1
+            }
+            SwitchDamageEstimate(range.first, range.last, defender.maxHp, CalcSupport.VERIFIED)
+        }.map { it.displayName }
+
+    @Test
+    fun `a teammate with a guaranteed two-hit KO outranks a False Swipe user in either party order`() {
+        val swipe = "Swipe" to intArrayOf(FALSE_SWIPE)
+        for (finisher in listOf(
+            "Quick" to intArrayOf(QUICK_ATTACK),
+            "Both" to intArrayOf(FALSE_SWIPE, QUICK_ATTACK),
+            "Both" to intArrayOf(QUICK_ATTACK, FALSE_SWIPE)
+        )) {
+            // 23 of 45 HP twice is the weakest guaranteed two-hit KO there is.
+            for (damage in listOf(23..28, 23..23)) {
+                val expected = listOf(finisher.first, "Swipe")
+                assertEquals(expected, rankedNames(swipe, finisher, quickAttack = damage))
+                assertEquals(expected, rankedNames(finisher, swipe, quickAttack = damage))
+            }
+        }
+    }
+
+    @Test
+    fun `equal average damage falls through to the higher maximum`() {
+        val rockSlide = ROCK_SLIDE to (10 to 42..50)
+        val seismicToss = SEISMIC_TOSS to (20 to 46..46)
+        fun rank(vararg moves: Pair<Int, Pair<Int, IntRange>>) = rankAgainstSnorlax(*moves, hp = 110, maxHp = 235, species = 68)
+        assertEquals(rank(rockSlide).score, rank(seismicToss).score, 0.0)
+        assertEquals(ROCK_SLIDE, rank(rockSlide, seismicToss).bestMoveId)
+        assertEquals(ROCK_SLIDE, rank(seismicToss, rockSlide).bestMoveId)
+    }
+
+    @Test
+    fun `a total that assumes a hit count is never a guaranteed KO`() {
+        val kicks = rankAgainstSnorlax(TRIPLE_KICK to (10 to 66..78), hp = 60)
+        assertTrue(kicks.reasonTag, kicks.reasonTag.startsWith("Poss. OHKO"))
+        assertTrue(rankAgainstSnorlax(DOUBLE_KICK to (10 to 66..78), hp = 60).reasonTag.startsWith("OHKO"))
+    }
+
+    /** The boundary refuses benched vanilla matchups, so the response is handed over as the presenter would. */
+    @Test
+    fun `the shipped bundle's Double Kick total ranks as a guaranteed KO`() {
+        val spread = StatBlock(31, 31, 31, 31, 31, 31)
+        val response = runShippedBundle(DamageCalculationRequest(
+            attacker = CalcPokemonInput("Hitmonlee", nature = "Hardy", ivs = spread, evs = StatBlock()),
+            defender = CalcPokemonInput("Snorlax", nature = "Hardy", ivs = spread, evs = StatBlock(), curHP = 60),
+            move = CalcMoveInput("Double Kick")
+        ))
+        val kick = rankAgainstSnorlax(
+            DOUBLE_KICK to (1 to response.minDamage..response.maxDamage), hp = 60, maxHp = response.defenderMaxHP, species = 106
+        )
+        assertEquals(DOUBLE_KICK, kick.bestMoveId)
+        assertEquals(114 * 100.0 / 235, kick.offenseMinPercent!!, 1e-9)
+        assertEquals(136 * 100.0 / 235, kick.offenseMaxPercent!!, 1e-9)
+        assertTrue(kick.reasonTag, kick.reasonTag.startsWith("OHKO"))
+    }
+
+    @Test
+    fun `KO tags and bonuses need the PP to finish the job`() {
+        fun tackle(pp: Int, damage: IntRange) = rankAgainstSnorlax(TACKLE to (pp to damage), hp = 100)
+        val twoUses = tackle(2, 60..75)
+        val lastUse = tackle(1, 60..75)
+        assertTrue(twoUses.reasonTag, twoUses.reasonTag.startsWith("2HKO"))
+        assertFalse(lastUse.reasonTag, lastUse.reasonTag.contains("HKO"))
+        assertEquals(12.0, twoUses.score - lastUse.score, 1e-9)
+
+        assertTrue(tackle(2, 45..55).reasonTag.startsWith("Poss. 2HKO"))
+        assertFalse(tackle(1, 45..55).reasonTag.contains("HKO"))
+        assertEquals(6.0, tackle(2, 45..55).score - tackle(1, 45..55).score, 1e-9)
+
+        // One use is enough for a one-hit KO.
+        assertTrue(tackle(1, 100..120).reasonTag.startsWith("OHKO"))
+        assertTrue(tackle(1, 90..110).reasonTag.startsWith("Poss. OHKO"))
+        assertEquals(tackle(2, 100..120).score, tackle(1, 100..120).score, 1e-9)
+
+        val empty = tackle(0, 100..120)
+        assertNull(empty.bestMoveId)
+        assertFalse(empty.reasonTag, empty.reasonTag.contains("HKO"))
+
+        // Both hits of a Double Kick spend the same use.
+        assertFalse(rankAgainstSnorlax(DOUBLE_KICK to (1 to 60..75), hp = 100).reasonTag.contains("HKO"))
+        assertTrue(rankAgainstSnorlax(DOUBLE_KICK to (2 to 60..75), hp = 100).reasonTag.startsWith("2HKO"))
+
+        // A last use that cannot finish loses to an equal hit that can be repeated.
+        val choice = rankAgainstSnorlax(TACKLE to (1 to 60..75), QUICK_ATTACK to (2 to 60..75), hp = 100)
+        assertEquals(QUICK_ATTACK, choice.bestMoveId)
+        assertEquals(twoUses.score, choice.score, 1e-9)
+    }
+
+    @Test
+    fun `Fake Out earns a KO bonus only for a one-hit KO`() {
+        fun fakeOut(damage: IntRange) = rankAgainstSnorlax(FAKE_OUT to (10 to damage), hp = 100)
+        fun tackle(damage: IntRange) = rankAgainstSnorlax(TACKLE to (10 to damage), hp = 100)
+        assertFalse(fakeOut(60..75).reasonTag, fakeOut(60..75).reasonTag.contains("HKO"))
+        assertEquals(12.0, tackle(60..75).score - fakeOut(60..75).score, 1e-9)
+        assertEquals(TACKLE, rankAgainstSnorlax(FAKE_OUT to (10 to 60..75), TACKLE to (10 to 60..75), hp = 100).bestMoveId)
+        assertTrue(fakeOut(100..120).reasonTag.startsWith("OHKO"))
+        assertEquals(tackle(100..120).score, fakeOut(100..120).score, 1e-9)
     }
 
     @Test
@@ -844,5 +1051,16 @@ class SwitchAdvisorTest {
         mainDispatcher.runAll()
         assertEquals(1, delivered.size)
         assertFalse(delivered.single().reasonTag.contains("Safe Pivot"))
+    }
+
+    private companion object {
+        const val DOUBLE_KICK = 24
+        const val TACKLE = 33
+        const val TRIPLE_KICK = 167
+        const val SEISMIC_TOSS = 69
+        const val ROCK_SLIDE = 157
+        const val QUICK_ATTACK = 98
+        const val FALSE_SWIPE = 206
+        const val FAKE_OUT = 252
     }
 }

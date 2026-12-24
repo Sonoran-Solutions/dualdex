@@ -3966,6 +3966,10 @@ bool pokemon_read_battler_runtime_state_gba(
     out_state->battler_index = battler;
     out_state->party_slot = (int8_t)party_slot;
     out_state->party_slot_known = true;
+    if (battle.positions_readable) {
+        out_state->battler_position_observed = true;
+        out_state->battler_position = battle.position[(uint8_t)battler];
+    }
     out_state->ability_observed = true;
     out_state->ability_id = ability;
     out_state->ability_invalid = ability > HNS_BATTLE_POKEMON_ABILITY_ID_MAX;

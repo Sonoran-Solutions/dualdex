@@ -376,6 +376,10 @@ data class HnsBattlerRuntimeState(
     val groupDVolatilesObserved: Boolean = false,
     val volatileSlowStartTimer: Int = 0,
     val volatileFlashFireBoosted: Boolean = false,
+    /**
+     * `volatiles.transformed`, decoded from its own word whenever the volatile window was read: an invalid
+     * sibling must not hide an observed Transform. A calculator operand only with [groupDVolatilesObserved].
+     */
     val volatileTransformed: Boolean = false,
     val volatileBoosterEnergyActivated: Boolean = false,
     val volatileParadoxBoostedStat: Int = 0,
@@ -436,8 +440,18 @@ data class HnsBattlerRuntimeState(
     val volatileTransformedMonSpecies: Int? = null,
     val analyticCurrentMove: Int = 0,
     val analyticTurnOrder: Int = 0,
-    val doubles: HnsDoublesRuntimeState? = null
+    val doubles: HnsDoublesRuntimeState? = null,
+    /** This battler's `gBattlerPositions` value, read independently of [doubles]; null when unread. */
+    val battlerPosition: Int? = null
 ) {
+    /**
+     * Whether this battler is on the player's side, or null when its position was not read. Any battler
+     * index can hold any position, so the index itself says nothing about the side.
+     */
+    val isPlayerSide: Boolean?
+        get() = (battlerPosition ?: battlerIndex?.let { doubles?.battlers?.getOrNull(it)?.position })
+            ?.let { it and 1 == 0 }
+
     /** True when at least one observed type ID is outside the pinned `enum Type` domain. */
     val typesOutOfDomain: Boolean get() = types.any { it.outOfDomain }
 
@@ -534,6 +548,7 @@ data class HnsBattlerRuntimeState(
          * [103] Doubles packet observed; [104] packet version 1, [105] count, [106] absent,
          * [107..108] Follow Me timers, [109] action flags (bit 0 moldBreakerActive, bit 1 pledgeMove), [110..161] four 13-word
          * indexed records (see HnsDoublesRuntimeState). Short/old packets remain unobserved.
+         * [182] battler position observed, [183] gBattlerPositions value, independent of [103].
          *
          * Centralizes the minimum array size with BATTLER_RUNTIME_STATE_TUPLE_LEN so
          * the JNI, native reader, and this decoder can never drift. [TUPLE_LEN] is
@@ -557,6 +572,7 @@ data class HnsBattlerRuntimeState(
         private const val ITEM_VOLATILES_TUPLE_LEN = 103
         private const val ATE_BERRY_TUPLE_LEN = 180
         private const val AUTOTOMIZE_TUPLE_LEN = 182
+        private const val POSITION_TUPLE_LEN = 184
 
         fun fromNativeArray(raw: IntArray?): HnsBattlerRuntimeState {
             if (raw == null || raw.size < 16) return HnsBattlerRuntimeState()
@@ -611,7 +627,7 @@ data class HnsBattlerRuntimeState(
             val c4e = raw.size >= C4E_TUPLE_LEN
             val hpObserved = c4e && raw[42] != 0
             val statusObserved = c4e && raw[45] != 0
-            val volatilesObserved = c4e && raw[47] != 0
+            val volatilesObserved = c4e && raw[47] == 1
             val gimmickObserved = c4e && raw[52] != 0
             val fieldStatusesReadable = c4e && raw[54] != 0
             // Gap C4e correction: weather / defender-side status operands. Decoded only from the
@@ -729,7 +745,7 @@ data class HnsBattlerRuntimeState(
                 groupDVolatilesObserved = groupDVolatilesObserved,
                 volatileSlowStartTimer = if (groupDVolatilesObserved) raw[78] else 0,
                 volatileFlashFireBoosted = groupDVolatilesObserved && raw[79] != 0,
-                volatileTransformed = groupDVolatilesObserved && raw[80] != 0,
+                volatileTransformed = c4eGroupD && volatilesObserved && raw[80] == 1,
                 volatileBoosterEnergyActivated = groupDVolatilesObserved && raw[81] != 0,
                 volatileParadoxBoostedStat = if (groupDVolatilesObserved) raw[82] else 0,
                 volatileVesselOfRuin = groupDVolatilesObserved && raw[83] != 0,
@@ -764,6 +780,7 @@ data class HnsBattlerRuntimeState(
                 volatileTransformedMonSpecies = raw.getOrNull(99)?.takeIf { itemVolatilesObserved },
                 analyticCurrentMove = if (analyticTurnOrderObserved) raw[96] else 0,
                 doubles = HnsDoublesRuntimeState.decode(raw),
+                battlerPosition = if (raw.size >= POSITION_TUPLE_LEN && raw[182] == 1) raw[183].takeIf { it in 0..3 } else null,
                 analyticTurnOrder = if (analyticTurnOrderObserved) raw[94] else 0
             )
             // Defense in depth: the native reader already reports OBSERVED_INVALID for

@@ -80,6 +80,7 @@ class ClassicPartyScreenView(
     )
 
     private val memberSelectorLayout: LinearLayout
+    private val teamSynergy = TeamSynergyView(context)
     private val detailContainer: LinearLayout
     private val chipHolders = ArrayList<MemberHolder>()
     private var detailHolder: DetailHolder? = null
@@ -132,7 +133,14 @@ class ClassicPartyScreenView(
                 context.dp(DualDexTheme.Spacing.major)
             )
         }
-        verticalScroll.addView(detailContainer)
+        verticalScroll.addView(LinearLayout(context).apply {
+            orientation = VERTICAL
+            addView(teamSynergy, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                marginStart = context.dp(DualDexTheme.Spacing.section)
+                marginEnd = context.dp(DualDexTheme.Spacing.section)
+            })
+            addView(detailContainer)
+        })
         addView(verticalScroll)
 
         refreshUI()
@@ -144,6 +152,7 @@ class ClassicPartyScreenView(
         viewScope = CoroutineScope(Dispatchers.Main + SupervisorJob()).also { scope ->
             scope.launch { viewModel.playerParty.collectLatest { refreshUI() } }
             scope.launch { viewModel.selectedMemberIndex.collectLatest { refreshUI() } }
+            scope.launch { viewModel.challengeSettings.collectLatest { refreshUI() } }
             scope.launch { viewModel.runtimeRomTrust.collectLatest { refreshUI() } }
             scope.launch {
                 viewModel.activePlayerBattlerIndex.collectLatest { activeIndex ->
@@ -166,6 +175,7 @@ class ClassicPartyScreenView(
         val party = render.party
         val selected = render.selectedMemberIndex.coerceIn(0, (party.size - 1).coerceAtLeast(0))
         updateSelector(render, party, selected)
+        teamSynergy.bind(party, viewModel.activeProfile.value, render.visual.pack, viewModel.challengeSettings.value)
         updateDetail(render, party, selected)
     }
 

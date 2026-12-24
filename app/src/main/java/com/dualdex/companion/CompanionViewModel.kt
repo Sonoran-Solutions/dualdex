@@ -350,7 +350,8 @@ class CompanionViewModel(
         dispatcher = com.dualdex.battle.DefaultBattleInputDispatcher { coreCoordinator },
         isPaused = { !coreCoordinator.emulationRunning || !coreCoordinator.raHardcorePolicy.mayUseInteractiveBattleControls },
         frameReader = { coreCoordinator.completedFrames },
-        stateReader = { readBattleUiSnapshot() }
+        stateReader = { readBattleUiSnapshot() },
+        areMovesUnread = { areActiveMovesUnread() }
     )
 
     internal val vanillaTouchDispatcher: com.dualdex.battle.BattleInputDispatcher =
@@ -1029,6 +1030,16 @@ class CompanionViewModel(
 
     fun selectedHnsEnemyObservation(): BattlerRuntimeObservation? = _selectedHnsEnemyBattler.value?.let { index ->
         _hnsBattlers.value.singleOrNull { it.state.battlerIndex == index }
+    }
+
+    /** [com.dualdex.battle.PartyMovePp.areCurrentMovesUnread] for the battler whose moves the Battle tab shows. */
+    private fun areActiveMovesUnread(): Boolean {
+        val slot = if (_hnsBattlers.value.isNotEmpty()) selectedMemberIndex.value else activePlayerBattlerIndex.value
+        return com.dualdex.battle.PartyMovePp.areCurrentMovesUnread(
+            observation = selectedHnsPlayerObservation(slot) ?: _playerBattlerState.value,
+            partySlot = slot,
+            liveMoves = com.dualdex.battle.PartyMovePp.observedMoves(_livePlayerBattler.value, slot)
+        )
     }
 
     private val _enemyBattlerState = MutableStateFlow<BattlerRuntimeObservation?>(null)

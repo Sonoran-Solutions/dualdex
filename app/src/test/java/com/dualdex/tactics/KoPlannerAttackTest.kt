@@ -209,6 +209,36 @@ class KoPlannerAttackTest {
     }
 
     @Test
+    fun `the calc screen withholds a live transformed attacker but keeps hypotheticals`() {
+        val transformed = BattlerRuntimeObservation(
+            HnsBattlerRuntimeState(status = HnsBattlerRuntimeStatus.OBSERVED, partySlot = 0, volatileTransformed = true)
+        )
+        val raw = engine("Machamp", "Rock Slide", snorlaxHp = 80)
+        /** The Calc screen's KO plan for Rock Slide; null when it withholds the attacker's moves. */
+        fun plan(
+            slot: Int = 0, inBattle: Boolean = true, boxed: Boolean = false, observation: BattlerRuntimeObservation? = transformed
+        ): KoPlannerAttack? {
+            if (CalcTabScreenView.areAttackerMovesUnread(inBattle, boxed, slot, observation)) return null
+            val pp = CalcTabScreenView.resolveDisplayedMoves(
+                inBattle = inBattle, isExactHns = true, isPcBoxHypothetical = boxed, selectedPartySlot = slot,
+                attackerMoves = intArrayOf(144, 157, 0, 0), attackerPp = intArrayOf(9, 3, 0, 0), livePlayerBattler = null,
+                isTransformed = PartyMovePp.isObservedTransformed(observation, slot)
+            ).single { it.id == 157 }.pp
+            return KoPlannerAttack.of(raw, "Rock Slide", pack, pp)
+        }
+
+        // The active battler no longer has its party's Rock Slide, and what it copied was not read.
+        assertNull(plan())
+        // A benched member, a PC Box attacker and the same member after the battle are hypotheticals.
+        assertEquals(3, plan(slot = 1)!!.turns)
+        assertEquals(4, plan(boxed = true)!!.turns)
+        assertEquals(3, plan(inBattle = false)!!.turns)
+        // Without Transform the live attacker is planned as before.
+        assertEquals(3, plan(observation = transformed.copy(state = transformed.state.copy(volatileTransformed = false)))!!.turns)
+        assertEquals(3, plan(observation = null)!!.turns)
+    }
+
+    @Test
     fun `the calc screen caps claims and plans at the remaining PP`() {
         val raw = engine("Machamp", "Rock Slide", snorlaxHp = 80)
         assertEquals(51 to 60, raw.minDamage to raw.maxDamage)

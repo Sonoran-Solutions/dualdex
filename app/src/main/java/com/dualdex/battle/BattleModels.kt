@@ -689,7 +689,9 @@ data class MovePresentation(
     /** Short human-readable reason shown after the generic unavailable label when available. */
     val damageUnavailableReason: String? = null,
     val calculatorSupport: CalcSupport? = null,
-    val variablePowerDescription: String? = null
+    val variablePowerDescription: String? = null,
+    /** A party move listed for a transformed battler whose copied moves were not read: never selectable. */
+    val isCurrentMoveUnread: Boolean = false
 ) {
     val isStatMove: Boolean get() = category == MoveCategory.STATUS
     val hasDamage: Boolean get() = damageConfidence == DamageConfidence.VERIFIED && maxDamage > 0
@@ -956,7 +958,7 @@ object BattlePresentationBuilder {
     /**
      * Every current move slot of the active [attacker], as the Battle tab and the glance HUD both
      * show it. When Transform replaced moves that were not read, the party moves are only listed:
-     * without a target they get no damage, effectiveness or KO claim.
+     * without a target they get no damage, effectiveness or KO claim, and they cannot be selected.
      */
     fun buildMoveSlots(
         attacker: ParsedPokemon,
@@ -970,7 +972,8 @@ object BattlePresentationBuilder {
         dataPack: GameDataPack
     ): List<MovePresentation?> {
         val remainingPp = PartyMovePp.ofActiveBattler(attacker, context)
-        val target = defender.takeUnless { PartyMovePp.areCurrentMovesUnread(context) }
+        val unread = PartyMovePp.areCurrentMovesUnread(context)
+        val target = defender.takeUnless { unread }
         return MoveTileModels.bySourceSlot(PartyMovePp.currentMoves(attacker, context.livePlayerMoves)) { slot, moveId ->
             build(
                 moveInfo = MoveDatabase.get(moveId, dataPack),
@@ -984,7 +987,7 @@ object BattlePresentationBuilder {
                 defenderStages = defenderStages,
                 hnsCalculationContext = context,
                 dataPack = dataPack
-            )
+            ).copy(isCurrentMoveUnread = unread)
         }
     }
 

@@ -25,8 +25,13 @@ object PartyMovePp {
     fun currentMoves(attacker: ParsedPokemon, liveMoves: List<Int>?): List<Int> = liveMoves ?: attacker.moves.asList()
 
     /** True after an observed Transform whose copied moves were not read: the party moves are then not its moves. */
+    fun areCurrentMovesUnread(
+        observation: BattlerRuntimeObservation?, partySlot: Int, liveMoves: List<Int>?
+    ): Boolean = liveMoves == null && isObservedTransformed(observation, partySlot)
+
+    /** [areCurrentMovesUnread] for the active battler of a battle screen. */
     fun areCurrentMovesUnread(context: BattleHnsCalculationContext): Boolean =
-        context.livePlayerMoves == null && isObservedTransformed(context.playerBattlerState, context.activePlayerSlot)
+        areCurrentMovesUnread(context.playerBattlerState, context.activePlayerSlot, context.livePlayerMoves)
 
     /**
      * PP for each slot of [currentMoves], from the same party slot. A move the party slot does not

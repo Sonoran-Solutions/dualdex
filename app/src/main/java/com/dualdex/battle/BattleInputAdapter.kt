@@ -323,6 +323,8 @@ class BattleInputAdapter(
     private val isPaused: () -> Boolean = { !LibretroCoreCoordinator.defaultInstance.emulationRunning },
     private val frameReader: () -> Long = { LibretroCoreCoordinator.defaultInstance.completedFrames },
     private val macroDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    /** True while Transform has replaced the active battler's moves with ones that were not read. */
+    private val areMovesUnread: () -> Boolean = { false },
     private val stateReader: (() -> BattleUiSnapshot?)? = null
 ) {
     private val actionMutex = Mutex()
@@ -339,6 +341,7 @@ class BattleInputAdapter(
         const val READ_ATTEMPTS = 3
         const val CONFIRM_REGISTRATION_FRAMES = 6L
         const val LOG_TAG = "DualDex_MoveSelect"
+        const val MOVES_UNREAD = "Selection unavailable: the moves copied by Transform were not read"
     }
 
     /**
@@ -419,6 +422,7 @@ class BattleInputAdapter(
         slot: Int, currentUi: BattleUiSnapshot, generation: Long, trace: MoveMacroTrace
     ): BattleInputResult {
         if (slot !in 0..3) return BattleInputResult.IllegalTarget("Move slot $slot out of bounds (0..3)")
+        if (areMovesUnread()) return BattleInputResult.Cancelled(MOVES_UNREAD)
         if (currentUi.state == BattleUiState.ANIMATION_OR_TEXT) return BattleInputResult.Busy
         if (!currentUi.capabilities.selectMove) return BattleInputResult.UnsupportedProfile("Move selection is not verified")
         if (currentUi.state != BattleUiState.COMMAND_MENU && currentUi.state != BattleUiState.MOVE_MENU) {

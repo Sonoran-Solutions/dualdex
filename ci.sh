@@ -353,6 +353,27 @@ calc_test() {
     -lm -ldl -lpthread \
     -o native/build/test_js_calc
   ./native/build/test_js_calc
+
+  # Gen 1-2 cartridge Stat Exp goldens (gen12_calc_bundle.js) and the multi-ruleset
+  # engine API, against the same engine, QuickJS sources and defines.
+  echo "== QuickJS Gen 1-2 calculator + multi-ruleset suite (host) =="
+  "$cc" -O2 -std=c11 -Wall -Wextra \
+    -D_GNU_SOURCE \
+    -DCONFIG_VERSION='"2024-01-13"' \
+    -DCONFIG_BIGNUM \
+    -fno-strict-aliasing \
+    -I native/include \
+    -I native/quickjs \
+    native/quickjs/quickjs.c \
+    native/quickjs/libregexp.c \
+    native/quickjs/libunicode.c \
+    native/quickjs/dtoa.c \
+    native/src/js_calc_engine.c \
+    native/tests/test_js_calc_gen12.c \
+    -lm -ldl -lpthread \
+    -o native/build/test_js_calc_gen12
+  ./native/build/test_js_calc_gen12
+  node tools/calc-bundler/test_gen12_calc.js
 }
 
 # H&S 2.0.5 differential damage oracle (issue #90). ROM-free and upstream-free: the committed golden

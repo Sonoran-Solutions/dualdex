@@ -8,7 +8,7 @@
   "engine": "Vanilla",
   "hasEvs": true,
   "hasIvs": true,
-  "hasPhysSpecSplit": false,
+  "hasPhysSpecSplit": true,
   "steelResistsGhostDark": true,
   "cfruOffsets": false,
   "playerPartyOffset": 0,

@@ -3,6 +3,8 @@ package com.dualdex.calculator
 import com.dualdex.pokemon.GameDataPack
 import com.dualdex.pokemon.GameDataPackRegistry
 import com.dualdex.pokemon.Gen3VanillaDataPack
+import com.dualdex.pokemon.ModernDataPack
+import com.dualdex.pokemon.PokemonType
 import com.dualdex.pokemon.hasMoveByName
 import com.dualdex.pokemon.hasSpeciesByName
 import com.dualdex.pokemon.nextwave.CalcEngineFamily
@@ -82,6 +84,19 @@ enum class CalcLimitation {
 
     /** The hack limits EVs (Run & Bun removes them), so the supplied EVs were lowered to its cap. */
     EV_CAP_ENFORCED,
+
+    /**
+     * The hack has the Fairy type or a per-move physical/special split, but is estimated with the
+     * vanilla Generation III engine, which has neither. Matchups that depend on them are refused with
+     * [VANILLA_GEN3_FAIRY_NOT_MODELLED] or [VANILLA_GEN3_CATEGORY_NOT_MODELLED].
+     */
+    VANILLA_GEN3_HACK_RULES_DIFFER,
+
+    /** A Fairy-type Pokemon or move in a hack whose Generation III engine has no Fairy type. */
+    VANILLA_GEN3_FAIRY_NOT_MODELLED,
+
+    /** The hack's per-move category for this move differs from the engine's type-based one. */
+    VANILLA_GEN3_CATEGORY_NOT_MODELLED,
 
     /** The move is outside the supported Tier-B ordinary-hit Singles schema. */
     TIER_B_MOVE_NOT_MODELLED,
@@ -648,6 +663,7 @@ enum class CalcLimitation {
             VANILLA_LIVE_BADGE_BOOST_UNREAD,
             UNVERIFIED_PROFILE_MANUAL_ONLY,
             EV_CAP_ENFORCED,
+            VANILLA_GEN3_HACK_RULES_DIFFER,
             ROM_NOT_EXACT_VERIFIED,
             BUILDS_NOT_HASH_VERIFIED,
             ABILITY_NOT_MODELLED,
@@ -665,6 +681,8 @@ enum class CalcLimitation {
             UNBOUND_MODIFIER_NOT_MODELLED,
             TIER_B_ROM_NOT_EXACT_VERIFIED,
             VANILLA_GEN3_HACK_ROM_NOT_EXACT_VERIFIED,
+            VANILLA_GEN3_FAIRY_NOT_MODELLED,
+            VANILLA_GEN3_CATEGORY_NOT_MODELLED,
             TIER_B_MOVE_NOT_MODELLED,
             TIER_B_MODIFIER_NOT_MODELLED,
             CHALLENGE_SETTINGS_UNREADABLE,
@@ -996,6 +1014,12 @@ data class CalcCapabilityVerdict(
                 "this hack is not verified, so only manually entered matchups are calculated"
             CalcLimitation.EV_CAP_ENFORCED ->
                 "this hack limits EVs, so the entered EVs were lowered to its cap"
+            CalcLimitation.VANILLA_GEN3_HACK_RULES_DIFFER ->
+                "this hack has the Fairy type or per-move physical/special categories, which the Generation III engine lacks, so matchups that depend on them are refused"
+            CalcLimitation.VANILLA_GEN3_FAIRY_NOT_MODELLED ->
+                "this hack has the Fairy type, which the Generation III engine lacks, so Fairy-type Pokemon and moves cannot be calculated"
+            CalcLimitation.VANILLA_GEN3_CATEGORY_NOT_MODELLED ->
+                "this hack sets physical or special per move, and the Generation III engine would use the wrong category for this move"
             CalcLimitation.TIER_B_MOVE_NOT_MODELLED ->
                 "the move is outside the supported Tier-B ordinary-hit Singles schema"
             CalcLimitation.TIER_B_MODIFIER_NOT_MODELLED ->
@@ -1501,7 +1525,7 @@ object CalcCapabilityPolicy {
         }
         val isVanilla = hack.calcEngineFamily == CalcEngineFamily.VANILLA_GEN3
         if (!profile.engine.trim().equals(engine, ignoreCase = true) ||
-            profile.hasPhysSpecSplit == isVanilla ||
+            profile.hasPhysSpecSplit != hack.hasPhysicalSpecialSplit ||
             (GameDataPackRegistry.getForProfile(profile) === Gen3VanillaDataPack) != isVanilla
         ) return null
         val (ruleset, familyLimitation, family) = when (hack.calcEngineFamily) {
@@ -1517,18 +1541,62 @@ object CalcCapabilityPolicy {
             mechanicsGeneration = hack.defaultGeneration,
             contentSource = if (isVanilla) "gen3_vanilla" else "modern_tier_b",
             ceiling = CalcSupport.ESTIMATED,
-            alwaysLimitations = listOf(familyLimitation, CalcLimitation.UNVERIFIED_PROFILE_MANUAL_ONLY),
+            alwaysLimitations = listOfNotNull(
+                familyLimitation,
+                CalcLimitation.UNVERIFIED_PROFILE_MANUAL_ONLY,
+                CalcLimitation.VANILLA_GEN3_HACK_RULES_DIFFER.takeIf {
+                    isVanilla && (hack.hasFairyType || hack.hasPhysicalSpecialSplit)
+                }
+            ),
             label = "${profile.name} ($family, manual only)"
         )
     }
 
-    /** True when any operand of [request] was read from the running game rather than entered. */
-    private fun hasLiveOperands(request: DamageCalculationRequest): Boolean =
-        request.isFromLiveRead() || request.attacker.unbound != null || request.defender.unbound != null ||
-            request.hnsLiveBattleState != null || request.vanillaLiveBattleState != null
+    /**
+     * [request], marked with [CalcLimitation.LIVE_INPUTS_NOT_VERIFIED] when [profile] is manual-only
+     * and the request carries live evidence. The mark travels with the request, so stripping the
+     * evidence afterwards cannot turn it into an acceptable manual one.
+     */
+    internal fun refuseLiveEvidenceIfManualOnly(
+        profile: RomHackProfile,
+        request: DamageCalculationRequest
+    ): DamageCalculationRequest =
+        if (isManualOnly(profile) && request.carriesLiveEvidence()) {
+            request.copy(
+                preparationLimitations = request.preparationLimitations + CalcLimitation.LIVE_INPUTS_NOT_VERIFIED
+            )
+        } else {
+            request
+        }
 
     /**
-     * The production decision for [request] on [profile], after the hack's own EV rule is applied.
+     * Refuses matchups where a manual-only hack's own rules disagree with the Generation III engine
+     * that estimates it. The modern tables are consulted because the engine's own data has already
+     * dropped the Fairy type and the per-move categories.
+     */
+    private fun collectVanillaEngineRuleConflicts(
+        profile: RomHackProfile,
+        request: DamageCalculationRequest,
+        limitations: MutableSet<CalcLimitation>
+    ) {
+        val hack = NextWaveHackCatalog.forProfile(profile) ?: return
+        val engineMove = Gen3VanillaDataPack.getMoveByName(request.move.name)
+        val hackMove = engineMove?.let { ModernDataPack.getMove(it.id) }
+        if (hack.hasFairyType) {
+            val types = listOf(request.attacker.species, request.defender.species).flatMap { name ->
+                val species = Gen3VanillaDataPack.getSpeciesByName(name)?.let { ModernDataPack.getSpecies(it.id) }
+                listOf(species?.type1, species?.type2)
+            } + hackMove?.type
+            if (PokemonType.FAIRY in types) limitations.add(CalcLimitation.VANILLA_GEN3_FAIRY_NOT_MODELLED)
+        }
+        if (hack.hasPhysicalSpecialSplit && hackMove?.category != engineMove?.category) {
+            limitations.add(CalcLimitation.VANILLA_GEN3_CATEGORY_NOT_MODELLED)
+        }
+    }
+
+    /**
+     * The production decision for [request] on [profile]. Live evidence on a manual-only profile is
+     * refused and the hack's own EV rule applied before anything else reads the request.
      *
      * [trust] is the same runtime trust value the rest of the companion uses. When it is null, or
      * does not hold [RuntimeRomTrust.exactRuntimeVerified] for this profile's hashes, the verdict
@@ -1539,9 +1607,13 @@ object CalcCapabilityPolicy {
         profile: RomHackProfile,
         trust: RuntimeRomTrust?,
         request: DamageCalculationRequest
-    ): CalcCapabilityVerdict = evaluateWithinEvCap(profile, trust, EvCapPolicy.enforce(profile, request))
+    ): CalcCapabilityVerdict = evaluatePrepared(
+        profile,
+        trust,
+        EvCapPolicy.enforce(profile, refuseLiveEvidenceIfManualOnly(profile, request))
+    )
 
-    private fun evaluateWithinEvCap(
+    private fun evaluatePrepared(
         profile: RomHackProfile,
         trust: RuntimeRomTrust?,
         request: DamageCalculationRequest
@@ -1587,11 +1659,7 @@ object CalcCapabilityPolicy {
             val exact = profile.isVerified && profile.memoryLayoutVerified &&
                 profile.customSpecies.isEmpty() &&
                 isExactRuntimeVerified(profile, trust)
-            if (manualOnly) {
-                if (hasLiveOperands(request)) limitations += CalcLimitation.LIVE_INPUTS_NOT_VERIFIED
-            } else if (!exact) {
-                limitations += CalcLimitation.TIER_B_ROM_NOT_EXACT_VERIFIED
-            }
+            if (!manualOnly && !exact) limitations += CalcLimitation.TIER_B_ROM_NOT_EXACT_VERIFIED
             val authorizedRequest = if (limitations.any { it.blocksCalculation }) {
                 null
             } else if (capability.ruleset == CalcRuleset.EXPANSION_TIER_B) {
@@ -1814,7 +1882,9 @@ object CalcCapabilityPolicy {
         }
 
         if (manualOnly) {
-            if (hasLiveOperands(request)) limitations.add(CalcLimitation.LIVE_INPUTS_NOT_VERIFIED)
+            if (capability.ruleset == CalcRuleset.VANILLA_GEN3) {
+                collectVanillaEngineRuleConflicts(profile, request, limitations)
+            }
         } else if (!isExactRuntimeVerified(profile, trust)) {
             if (capability.ruleset == CalcRuleset.VANILLA_GEN3 && capability.ceiling != CalcSupport.VERIFIED) {
                 limitations.add(CalcLimitation.VANILLA_GEN3_HACK_ROM_NOT_EXACT_VERIFIED)

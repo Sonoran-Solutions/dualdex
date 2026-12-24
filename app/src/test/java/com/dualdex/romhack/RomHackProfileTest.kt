@@ -196,7 +196,7 @@ class RomHackProfileTest {
             assertFalse("${profile.id} must have battleStateReadVerified=false", profile.battleStateReadVerified)
             assertTrue("${profile.id} must have empty sha256Hashes", profile.sha256Hashes.isEmpty())
             assertEquals("${profile.id} must have gameId=0", 0, profile.gameId)
-            val expectedPack = if (profile.hasPhysSpecSplit) "modern" else "gen3_vanilla"
+            val expectedPack = if (profile.engine == "Vanilla") "gen3_vanilla" else "modern"
             assertEquals("${profile.id} data pack", expectedPack, profile.gameDataPackId)
         }
 

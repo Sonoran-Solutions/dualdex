@@ -1659,9 +1659,10 @@ object CalcRequestBoundary {
         liveEnemyBattler: com.dualdex.pokemon.LiveBattlerSnapshot? = null
     ): CalcRequestOutcome {
         // An unverified hack has no trusted memory layout, so any sign that the inputs or the battle
-        // came from the running game refuses the calculation. Only typed-in matchups continue.
+        // came from the running game refuses the calculation. Only typed-in matchups continue. This
+        // runs on the request as supplied, before any path below strips or rebinds live state.
         if (CalcCapabilityPolicy.isManualOnly(profile) && (
-                liveReadHint || request.isFromLiveRead() || activeBattle ||
+                liveReadHint || request.carriesLiveEvidence() || activeBattle ||
                     battlePresence == com.dualdex.battle.BattlePresence.OBSERVED ||
                     playerBattlerState != null || enemyBattlerState != null ||
                     livePlayerBattler != null || liveEnemyBattler != null

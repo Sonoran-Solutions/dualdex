@@ -510,6 +510,23 @@ data class DamageCalculationRequest(
     val expansionTierBOperands: CalcExpansionTierBOperands? = null
 )
 
+/**
+ * True when any part of this request was, or claims to have been, read from the running game.
+ *
+ * [CalcPokemonInput.origin] alone is not proof of manual entry: it defaults to
+ * [CalcInputOrigin.MANUAL], so a participant can keep a reader's party slot, numeric IDs, item
+ * provenance or unknown-field record while calling itself manual. A typed-in participant has none
+ * of these. Check this before anything strips or normalizes the request.
+ */
+fun DamageCalculationRequest.carriesLiveEvidence(): Boolean =
+    attacker.carriesLiveEvidence() || defender.carriesLiveEvidence() ||
+        hnsRuntimeRules != null || hnsLiveBattleState != null || vanillaLiveBattleState != null
+
+private fun CalcPokemonInput.carriesLiveEvidence(): Boolean =
+    origin != CalcInputOrigin.MANUAL || partySlot != null || abilityId != null || itemId != null ||
+        itemProvenance != CalcItemProvenance.MANUAL || itemOutOfDomain ||
+        unknownFields.isNotEmpty() || unbound != null
+
 data class DamageCalculationResponse(
     val success: Boolean,
     /** Product scope derived from the trusted move identity, never from response JSON. */

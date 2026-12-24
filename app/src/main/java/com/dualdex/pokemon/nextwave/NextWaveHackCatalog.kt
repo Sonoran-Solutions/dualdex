@@ -17,13 +17,18 @@ data class BossLevelCap(val milestone: String, val level: Int)
 data class NextWaveHack(
     val profileId: String,
     val calcEngineFamily: CalcEngineFamily,
+    /** Generation of the calculator engine, which can lack rules the hack itself has. */
     val defaultGeneration: Int,
+    /** Whether the hack itself has the Fairy type, whatever [calcEngineFamily] supports. */
+    val hasFairyType: Boolean,
+    /** Whether the hack itself sets physical/special per move, whatever [calcEngineFamily] supports. */
+    val hasPhysicalSpecialSplit: Boolean,
     /** Highest EV any single stat may hold, or null when the hack documents no such rule. */
     val evCap: Int? = null,
     val bossLevelCaps: List<BossLevelCap> = emptyList(),
     /** True only when [bossLevelCaps] was checked against published documentation of the hack. */
     val levelCapsDocumented: Boolean = false,
-    /** Where [bossLevelCaps] came from and what is uncertain about it; blank when there are none. */
+    /** Where [bossLevelCaps] came from and what is uncertain, or why a hack's caps are left out. */
     val levelCapNote: String = "",
     val notableMechanics: List<String> = emptyList()
 )
@@ -39,6 +44,8 @@ object NextWaveHackCatalog {
             profileId = "run_and_bun",
             calcEngineFamily = CalcEngineFamily.EXPANSION_TIER_B,
             defaultGeneration = 8,
+            hasFairyType = true,
+            hasPhysicalSpecialSplit = true,
             evCap = 0,
             bossLevelCaps = caps(
                 "Aqua Grunt (Route 104)" to 12,
@@ -80,6 +87,8 @@ object NextWaveHackCatalog {
             profileId = "inflamed_red",
             calcEngineFamily = CalcEngineFamily.CFRU_TIER_B,
             defaultGeneration = 8,
+            hasFairyType = true,
+            hasPhysicalSpecialSplit = true,
             notableMechanics = listOf(
                 "CFRU FireRed base with Generation 1-8 Pokemon",
                 "Per-move physical/special split and Fairy type",
@@ -90,6 +99,8 @@ object NextWaveHackCatalog {
             profileId = "inclement_emerald",
             calcEngineFamily = CalcEngineFamily.EXPANSION_TIER_B,
             defaultGeneration = 8,
+            hasFairyType = true,
+            hasPhysicalSpecialSplit = true,
             bossLevelCaps = caps(
                 "Gym 1" to 16,
                 "Gym 2" to 25,
@@ -109,35 +120,33 @@ object NextWaveHackCatalog {
             notableMechanics = listOf(
                 "Per-move physical/special split and Fairy type",
                 "Mega Evolution is not modelled by the calculator",
-                "EVs apply only on Hard and Challenge; on Normal, enter 0 EVs"
+                "Your own Pokemon keep their EVs on every difficulty, including Normal: enter their real EVs",
+                "Opposing trainers' Pokemon have 0 EVs on Normal and use EVs on Hard and Challenge"
             )
         ),
         NextWaveHack(
             profileId = "firered_rocket_edition",
             calcEngineFamily = CalcEngineFamily.VANILLA_GEN3,
             defaultGeneration = 3,
+            hasFairyType = true,
+            hasPhysicalSpecialSplit = true,
             notableMechanics = listOf(
-                "colonelsalt's FireRed story hack, with vanilla Generation 3 battle mechanics",
-                "Category follows the move's type; there is no Fairy type"
+                "colonelsalt's FireRed story hack, with the Fairy type and a per-move physical/special split",
+                "Estimated with the vanilla Generation 3 engine, which has no Fairy type and sets category " +
+                    "by move type",
+                "Fairy-type Pokemon and moves, and moves whose category differs between the two rules " +
+                    "(such as Dragon Claw), are refused",
+                "Whether Steel still resists Ghost and Dark is unconfirmed; the engine assumes it does"
             )
         ),
         NextWaveHack(
             profileId = "firered_omega",
             calcEngineFamily = CalcEngineFamily.VANILLA_GEN3,
             defaultGeneration = 3,
-            bossLevelCaps = caps(
-                "Gym 1" to 16,
-                "Gym 2" to 23,
-                "Gym 3" to 27,
-                "Gym 4" to 36,
-                "Gym 5" to 48,
-                "Gym 6" to 51,
-                "Gym 7" to 56,
-                "Gym 8" to 61,
-                "Pokemon League" to 68
-            ),
-            levelCapNote = "Unconfirmed: no published FireRed Omega trainer levels were found to check " +
-                "these against.",
+            hasFairyType = false,
+            hasPhysicalSpecialSplit = false,
+            levelCapNote = "Unconfirmed, so no caps are listed: boss levels vary across FireRed Omega " +
+                "releases, and published lists have not been checked against a specific Drayano build.",
             notableMechanics = listOf(
                 "Drayano's original release, with vanilla Generation 3 battle mechanics",
                 "Category follows the move's type; there is no Fairy type",

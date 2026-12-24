@@ -3,8 +3,14 @@ package com.dualdex.pokemon.nextwave
 import com.dualdex.battle.BattlePresence
 import com.dualdex.calculator.CalcAuthorizedExecution
 import com.dualdex.calculator.CalcFieldInput
+import com.dualdex.calculator.CalcHnsLiveBattleState
+import com.dualdex.calculator.CalcHnsRuntimeRules
+import com.dualdex.calculator.CalcInputField
 import com.dualdex.calculator.CalcInputOrigin
+import com.dualdex.calculator.CalcItemProvenance
 import com.dualdex.calculator.CalcCapabilityPolicy
+import com.dualdex.calculator.CalcCapabilityVerdict
+import com.dualdex.calculator.CalcDataOverrides
 import com.dualdex.calculator.CalcLimitation
 import com.dualdex.calculator.CalcMoveInput
 import com.dualdex.calculator.CalcParticipantPresenter
@@ -15,6 +21,7 @@ import com.dualdex.calculator.CalcRequestOutcome
 import com.dualdex.calculator.CalcRuleset
 import com.dualdex.calculator.CalcSupport
 import com.dualdex.calculator.CalcUnboundParticipant
+import com.dualdex.calculator.CalcVanillaLiveBattleState
 import com.dualdex.calculator.DamageCalculationRequest
 import com.dualdex.calculator.DamageCalculationResponse
 import com.dualdex.calculator.StatBlock
@@ -67,11 +74,31 @@ class NextWaveGbaHacksTest {
         unknownSha, catalog, fileName, length
     )
 
-    private fun request(evs: StatBlock? = null) = DamageCalculationRequest(
+    /** Flamethrower is admitted by all three engines, and every hack agrees it is Special. */
+    private fun request(evs: StatBlock? = null, move: String = "Flamethrower") = DamageCalculationRequest(
         attacker = CalcPokemonInput("Salamence", nature = "Hardy", evs = evs),
         defender = CalcPokemonInput("Tyranitar", nature = "Hardy", evs = evs),
-        move = CalcMoveInput("Dragon Claw")
+        move = CalcMoveInput(move)
     )
+
+    private fun assertRefused(message: String, limitation: CalcLimitation, verdict: CalcCapabilityVerdict) {
+        assertEquals(message, CalcSupport.UNSUPPORTED, verdict.support)
+        assertNull(message, verdict.request)
+        assertTrue("$message: ${verdict.limitations}", limitation in verdict.blockingLimitations)
+    }
+
+    /** Asserts that the boundary and the policy each refuse [request] on their own, for [limitation]. */
+    private fun assertRefusedEverywhere(
+        message: String,
+        limitation: CalcLimitation,
+        profile: RomHackProfile,
+        request: DamageCalculationRequest
+    ) {
+        val outcome = CalcRequestBoundary.build(profile, null, request)
+        assertTrue("$message got $outcome", outcome is CalcRequestOutcome.Refused)
+        assertRefused("$message (boundary)", limitation, (outcome as CalcRequestOutcome.Refused).verdict)
+        assertRefused("$message (policy)", limitation, CalcCapabilityPolicy.evaluate(profile, null, request))
+    }
 
     private fun ready(profile: RomHackProfile, request: DamageCalculationRequest): CalcRequestOutcome.Ready {
         val outcome = CalcRequestBoundary.build(profile, null, request)
@@ -221,6 +248,126 @@ class NextWaveGbaHacksTest {
     }
 
     @Test
+    fun `reader evidence is refused even when the participant claims to be manual`() {
+        val stats = CalcRawStats(150, 100, 120, 130, 100)
+        val tampering = mapOf<String, (CalcPokemonInput) -> CalcPokemonInput>(
+            "review reproduction" to {
+                it.copy(
+                    origin = CalcInputOrigin.MANUAL, partySlot = 0, abilityId = 37,
+                    itemProvenance = CalcItemProvenance.BATTLE_EFFECTIVE, itemId = 0
+                )
+            },
+            "party slot" to { it.copy(partySlot = 0) },
+            "ability id" to { it.copy(abilityId = 37) },
+            "item id" to { it.copy(itemId = 0) },
+            "battle item" to { it.copy(itemProvenance = CalcItemProvenance.BATTLE_EFFECTIVE) },
+            "party item" to { it.copy(itemProvenance = CalcItemProvenance.PARTY_STORAGE) },
+            "unknown item" to { it.copy(itemProvenance = CalcItemProvenance.UNKNOWN) },
+            "item out of domain" to { it.copy(itemOutOfDomain = true) },
+            "unknown field" to { it.copy(unknownFields = listOf(CalcInputField.ABILITY)) },
+            "party record" to { it.copy(unbound = CalcUnboundParticipant(373, stats, 170)) }
+        )
+        val limitation = CalcLimitation.LIVE_INPUTS_NOT_VERIFIED
+        for (profile in nextWave) {
+            val manual = request()
+            ready(profile, manual)
+            for ((name, tamper) in tampering) {
+                assertRefusedEverywhere(
+                    "${profile.id} attacker $name", limitation, profile, manual.copy(attacker = tamper(manual.attacker))
+                )
+                assertRefusedEverywhere(
+                    "${profile.id} defender $name", limitation, profile, manual.copy(defender = tamper(manual.defender))
+                )
+            }
+        }
+    }
+
+    @Test
+    fun `supplied live battle state is refused before anything strips it`() {
+        val stats = CalcRawStats(150, 100, 120, 130, 100)
+        val manual = request()
+        val attempts = mapOf(
+            "vanilla state" to manual.copy(
+                vanillaLiveBattleState = CalcVanillaLiveBattleState(stats, 170, listOf("Dragon"), stats, 175, listOf("Rock"))
+            ),
+            "H&S state" to manual.copy(hnsLiveBattleState = CalcHnsLiveBattleState()),
+            "H&S rules" to manual.copy(hnsRuntimeRules = CalcHnsRuntimeRules())
+        )
+        for (profile in nextWave) for ((name, request) in attempts) {
+            val message = "${profile.id} $name"
+            assertRefusedEverywhere(message, CalcLimitation.LIVE_INPUTS_NOT_VERIFIED, profile, request)
+            // Enriching first strips the state, but the refusal survives it.
+            val enriched = CalcDataOverrides.enrichRequest(profile, request)
+            assertNull(message, enriched.vanillaLiveBattleState)
+            assertRefused(
+                "$message (enriched)", CalcLimitation.LIVE_INPUTS_NOT_VERIFIED,
+                CalcCapabilityPolicy.evaluate(profile, null, enriched)
+            )
+        }
+    }
+
+    @Test
+    fun `Rocket Edition keeps its real rules and refuses what the Gen III engine gets wrong`() {
+        val rocket = profiles.single { it.id == "firered_rocket_edition" }
+        val hack = checkNotNull(NextWaveHackCatalog.forProfile(rocket))
+        assertTrue(hack.hasFairyType)
+        assertTrue(hack.hasPhysicalSpecialSplit)
+        assertTrue(rocket.hasPhysSpecSplit)
+        assertEquals(CalcEngineFamily.VANILLA_GEN3, hack.calcEngineFamily)
+        for (each in nextWave) {
+            assertEquals(each.id, each.hasPhysSpecSplit, NextWaveHackCatalog.forProfile(each)!!.hasPhysicalSpecialSplit)
+        }
+
+        for (move in listOf("Earthquake", "Flamethrower")) {
+            val outcome = ready(rocket, request(move = move))
+            assertTrue(move, CalcLimitation.VANILLA_GEN3_HACK_RULES_DIFFER in outcome.verdict.limitations)
+            val response = execute(outcome)
+            assertTrue("$move: ${response.error}", response.success && response.minDamage > 0)
+        }
+
+        // Dragon Claw is the reviewed case; the others cover both directions and more types.
+        for (move in listOf("Dragon Claw", "Crunch", "Waterfall", "Shadow Ball", "Sludge Bomb", "Hidden Power")) {
+            assertRefusedEverywhere(move, CalcLimitation.VANILLA_GEN3_CATEGORY_NOT_MODELLED, rocket, request(move = move))
+        }
+
+        // Gardevoir, Clefable and Mawile exist in Gen III data without their Fairy type.
+        val base = request()
+        val fairy = listOf(
+            base.copy(attacker = CalcPokemonInput("Gardevoir"), move = CalcMoveInput("Psychic")),
+            base.copy(defender = CalcPokemonInput("Clefable")),
+            base.copy(defender = CalcPokemonInput("Mawile")),
+            base.copy(move = CalcMoveInput("Charm")),
+            base.copy(move = CalcMoveInput("Moonblast"))
+        )
+        for (request in fairy.dropLast(1)) {
+            assertRefusedEverywhere("$request", CalcLimitation.VANILLA_GEN3_FAIRY_NOT_MODELLED, rocket, request)
+        }
+        assertRefusedEverywhere("Moonblast", CalcLimitation.MOVE_NOT_IN_PINNED_DATA, rocket, fairy.last())
+
+        // FireRed Omega documents neither rule, so the engine's own rules are the right ones there.
+        val omega = profiles.single { it.id == "firered_omega" }
+        val dragonClaw = ready(omega, request(move = "Dragon Claw"))
+        assertFalse(CalcLimitation.VANILLA_GEN3_HACK_RULES_DIFFER in dragonClaw.verdict.limitations)
+        ready(omega, fairy.first())
+    }
+
+    @Test
+    fun `Inclement Emerald keeps player EVs and says only trainers lose them on Normal`() {
+        val inclement = profiles.single { it.id == "inclement_emerald" }
+        val hack = checkNotNull(NextWaveHackCatalog.forProfile(inclement))
+        assertNull(hack.evCap)
+        val evNotes = hack.notableMechanics.filter { "EVs" in it }
+        assertTrue(evNotes.any { "Your own Pokemon keep their EVs" in it && "including Normal" in it })
+        assertTrue(evNotes.any { "Opposing trainers' Pokemon have 0 EVs on Normal" in it && "Hard and Challenge" in it })
+        assertTrue(evNotes.none { "enter 0 EVs" in it })
+
+        val evs = StatBlock(spa = 252, spe = 252)
+        val outcome = ready(inclement, request(evs))
+        assertEquals(evs, outcome.request.attacker.evs)
+        assertFalse(CalcLimitation.EV_CAP_ENFORCED in outcome.verdict.limitations)
+    }
+
+    @Test
     fun `manual access needs a catalogued id and the matching engine`() {
         for (profile in nextWave) {
             assertNotNull(profile.id, CalcCapabilityPolicy.capabilityFor(profile))
@@ -239,7 +386,7 @@ class NextWaveGbaHacksTest {
         // Level 50, 31 IVs, 0 EVs: Garchomp Atk 150, Tyranitar Def 130 and 175 HP. Base damage is
         // 22*80*150/130/50 + 2 = 42, then 85-100% rolls and x1.5 STAB rounded half down.
         val expected = listOf(52, 54, 54, 54, 55, 55, 57, 57, 58, 58, 58, 60, 60, 61, 61, 63)
-        fun garchomp(evs: StatBlock?) = request(evs).copy(
+        fun garchomp(evs: StatBlock?) = request(evs, move = "Dragon Claw").copy(
             attacker = CalcPokemonInput("Garchomp", nature = "Hardy", evs = evs)
         )
         val spreads = listOf(
@@ -280,20 +427,27 @@ class NextWaveGbaHacksTest {
     }
 
     @Test
-    fun `boss level caps rise strictly and say how well they are sourced`() {
-        val capped = NextWaveHackCatalog.hacks.filter { it.bossLevelCaps.isNotEmpty() }
-        assertEquals(setOf("run_and_bun", "inclement_emerald", "firered_omega"), capped.map { it.profileId }.toSet())
-        for (hack in capped) {
-            val levels = hack.bossLevelCaps.map { it.level }
-            assertTrue(hack.profileId, levels.zipWithNext().all { (low, high) -> low < high })
-            assertTrue(hack.profileId, levels.all { it in 1..100 })
-            assertTrue(hack.profileId, hack.levelCapNote.isNotBlank())
+    fun `boss level caps match their documentation or are left out`() {
+        val byId = NextWaveHackCatalog.hacks.associateBy { it.profileId }
+        val expected = mapOf(
+            "run_and_bun" to listOf(
+                12, 17, 21, 25, 32, 35, 38, 42, 48, 54, 57, 65, 66, 69, 73, 76, 79, 81, 85, 89, 91, 95, 99
+            ),
+            "inclement_emerald" to listOf(16, 25, 38, 50, 54, 70, 85, 92, 95)
+        )
+        assertEquals(expected.keys, byId.values.filter { it.bossLevelCaps.isNotEmpty() }.map { it.profileId }.toSet())
+        for ((id, levels) in expected) {
+            val hack = byId.getValue(id)
+            assertEquals(id, levels, hack.bossLevelCaps.map { it.level })
+            assertTrue(id, levels.zipWithNext().all { (low, high) -> low < high })
+            assertTrue(id, hack.levelCapsDocumented)
+            assertTrue(id, hack.levelCapNote.isNotBlank())
         }
-        val byId = capped.associateBy { it.profileId }
-        assertEquals(23, byId.getValue("run_and_bun").bossLevelCaps.size)
-        assertEquals(9, byId.getValue("inclement_emerald").bossLevelCaps.size)
-        assertEquals(9, byId.getValue("firered_omega").bossLevelCaps.size)
-        assertFalse("no source confirms these levels", byId.getValue("firered_omega").levelCapsDocumented)
-        assertEquals(listOf("run_and_bun"), NextWaveHackCatalog.hacks.filter { it.evCap != null }.map { it.profileId })
+
+        val omega = byId.getValue("firered_omega")
+        assertTrue(omega.bossLevelCaps.isEmpty())
+        assertFalse(omega.levelCapsDocumented)
+        assertTrue(omega.levelCapNote, omega.levelCapNote.startsWith("Unconfirmed") && "vary across" in omega.levelCapNote)
+        assertEquals(listOf("run_and_bun"), byId.values.filter { it.evCap != null }.map { it.profileId })
     }
 }

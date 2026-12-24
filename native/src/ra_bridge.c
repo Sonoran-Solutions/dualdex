@@ -238,28 +238,32 @@ static void RC_CCONV on_game_loaded(int result, const char* error, rc_client_t* 
     }
 }
 
-bool ra_bridge_set_console(RaBridge* bridge, uint32_t console_id) {
-    if (!bridge) return false;
-    switch (console_id) {
-        case RC_CONSOLE_GAMEBOY:
-        case RC_CONSOLE_GAMEBOY_COLOR:
-        case RC_CONSOLE_GAMEBOY_ADVANCE:
-        case RC_CONSOLE_NINTENDO_DS:
-            bridge->console_id = console_id;
-            bridge->memory = rc_console_memory_regions(console_id);
-            return true;
-        default:
-            bridge->console_id = RC_CONSOLE_UNKNOWN;
-            bridge->memory = NULL;
-            return false;
+static uint32_t console_of_system(DualDexSystemId system) {
+    switch (system) {
+        case DUALDEX_SYSTEM_GB: return RC_CONSOLE_GAMEBOY;
+        case DUALDEX_SYSTEM_GBC: return RC_CONSOLE_GAMEBOY_COLOR;
+        case DUALDEX_SYSTEM_GBA: return RC_CONSOLE_GAMEBOY_ADVANCE;
+        case DUALDEX_SYSTEM_NDS: return RC_CONSOLE_NINTENDO_DS;
+        default: return RC_CONSOLE_UNKNOWN;
     }
 }
 
-void ra_bridge_load_game(RaBridge* bridge, const char* md5, uint32_t console_id) {
+bool ra_bridge_set_console(RaBridge* bridge, uint32_t console_id, DualDexSystemId active_system) {
+    if (!bridge) return false;
+    const bool allowed = console_id != RC_CONSOLE_UNKNOWN && console_id == console_of_system(active_system);
+    if (bridge->game == RA_GAME_LOADING || bridge->game == RA_GAME_ACTIVE)
+        return allowed && console_id == bridge->console_id;
+    bridge->console_id = allowed ? console_id : RC_CONSOLE_UNKNOWN;
+    bridge->memory = allowed ? rc_console_memory_regions(console_id) : NULL;
+    return allowed;
+}
+
+void ra_bridge_load_game(RaBridge* bridge, const char* md5, uint32_t console_id,
+                         DualDexSystemId active_system) {
     if (!bridge || bridge->login != RA_LOGIN_READY || !md5 ||
         strlen(md5) != 32 || strspn(md5, "0123456789abcdef") != 32) return;
     ra_bridge_unload_game(bridge);
-    if (!ra_bridge_set_console(bridge, console_id)) {
+    if (!ra_bridge_set_console(bridge, console_id, active_system)) {
         bridge->game = RA_GAME_NO_SET;
         return;
     }

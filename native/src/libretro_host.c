@@ -52,6 +52,9 @@ static _Atomic bool g_ra_hardcore_protected = false;
 // comes first. Only touched by the core owner thread.
 static bool g_core_has_stepped = false;
 static bool g_core_setup_forced = false;
+// Native geometry the core reported at load: which hardware it emulates, before it publishes a map.
+static unsigned g_base_width = 0;
+static unsigned g_base_height = 0;
 #ifdef DUALDEX_WITH_RCHEEVOS
 static RaBridge* g_ra;
 #endif
@@ -178,17 +181,18 @@ DualDexMemoryCapabilities libretro_host_get_memory_capabilities(void) {
 }
 
 size_t libretro_host_effective_ewram_size(DualDexSystemId system_id, DualDexCoreId core_id,
-                                          const void* raw_ptr, size_t reported_size) {
+                                          const void* raw_ptr, size_t reported_size,
+                                          const void* mapped_ewram) {
     if (system_id != DUALDEX_SYSTEM_GBA || !raw_ptr) return 0;
     // mGBA's retro_get_memory_size(RETRO_MEMORY_SYSTEM_RAM) reports the GB working-RAM size
     // (32 KiB) even in GBA mode, while its pointer backs the full 256 KiB GBA EWRAM. The floor is
     // only true for that exact pairing: applied to a GB/GBC/NDS block or another core it would
-    // license reads up to 8x past the real allocation.
+    // license reads up to 8x past the real allocation. system_id comes from a file name, so mGBA
+    // must itself map this very block as GBA EWRAM before the floor (or any access) is granted.
     DualDexMemoryCapabilities caps = libretro_host_get_memory_capabilities_for(system_id, core_id);
-    if (caps.apply_mgba_gba_ewram_size_workaround && reported_size < DUALDEX_MGBA_GBA_EWRAM_BYTES) {
-        return DUALDEX_MGBA_GBA_EWRAM_BYTES;
-    }
-    return reported_size;
+    if (!caps.apply_mgba_gba_ewram_size_workaround) return reported_size;
+    if (mapped_ewram != raw_ptr) return 0;
+    return reported_size < DUALDEX_MGBA_GBA_EWRAM_BYTES ? DUALDEX_MGBA_GBA_EWRAM_BYTES : reported_size;
 }
 
 // ---------------------------------------------------------------------------
@@ -313,6 +317,36 @@ size_t libretro_host_get_gba_region_count(void) {
     size_t n = gba_memory_map_count(&g_gba_memory_map);
     pthread_mutex_unlock(&g_memory_map_mutex);
     return n;
+}
+
+// Backing of the whole 256 KiB GBA EWRAM in the core's map, NULL unless one region covers it.
+static const uint8_t* mapped_gba_ewram(void) {
+    pthread_mutex_lock(&g_memory_map_mutex);
+    const uint8_t* base = gba_memory_map_resolve(&g_gba_memory_map, DUALDEX_GBA_EWRAM_BASE,
+                                                 DUALDEX_GBA_EWRAM_SIZE, NULL);
+    pthread_mutex_unlock(&g_memory_map_mutex);
+    return base;
+}
+
+DualDexSystemId libretro_host_get_confirmed_system(void) {
+    bool gba, gb;
+    if (libretro_host_get_gba_region_count() > 0) {
+        gba = mapped_gba_ewram() != NULL;
+        pthread_mutex_lock(&g_memory_map_mutex);
+        gb = !gba && gba_memory_map_resolve(&g_gba_memory_map, 0xC000u, 0x1000u, NULL) != NULL;
+        pthread_mutex_unlock(&g_memory_map_mutex);
+    } else {
+        gba = g_base_width == 240 && g_base_height == 160;
+        gb = (g_base_width == 160 && g_base_height == 144) ||
+             (g_base_width == 256 && g_base_height == 224);  // with a Super Game Boy border
+    }
+    DualDexSystemId system = libretro_host_get_active_system();
+    switch (system) {
+        case DUALDEX_SYSTEM_GBA: return gba ? system : DUALDEX_SYSTEM_UNKNOWN;
+        case DUALDEX_SYSTEM_GB:
+        case DUALDEX_SYSTEM_GBC: return gb ? system : DUALDEX_SYSTEM_UNKNOWN;
+        default: return DUALDEX_SYSTEM_UNKNOWN;
+    }
 }
 
 bool libretro_host_get_gba_region(size_t index, DualDexGbaMemoryRegion* out_region) {
@@ -821,6 +855,11 @@ bool libretro_host_unload_rom(void) {
     }
     g_core_has_stepped = false;
     g_core_setup_forced = false;
+    g_base_width = g_base_height = 0;
+    // The next session must not be laid out from (or show) this one's last frame.
+    pthread_mutex_lock(&g_video_mutex);
+    memset(&g_current_frame, 0, sizeof(g_current_frame));
+    pthread_mutex_unlock(&g_video_mutex);
     libretro_host_set_active_system(DUALDEX_SYSTEM_UNKNOWN);
     // The core frees its RAM when the game is unloaded, so every captured region base pointer
     // is dangling from here on and must never be dereferenced.
@@ -902,6 +941,8 @@ bool libretro_host_load_rom_for_system(const char* rom_file_path, DualDexSystemI
             struct retro_system_av_info av_info;
             memset(&av_info, 0, sizeof(av_info));
             p_retro_get_system_av_info(&av_info);
+            g_base_width = av_info.geometry.base_width;
+            g_base_height = av_info.geometry.base_height;
             pthread_mutex_lock(&g_timing_mutex);
             if (av_info.timing.fps > 10.0 && av_info.timing.fps < 200.0) {
                 g_target_fps = av_info.timing.fps;
@@ -973,7 +1014,7 @@ void libretro_host_set_input_buttons(uint32_t button_mask) {
 
 uint8_t* libretro_host_get_ewram(size_t* out_size) {
     if (out_size) *out_size = 0;
-    DualDexSystemId system = libretro_host_get_active_system();
+    DualDexSystemId system = libretro_host_get_confirmed_system();
     if (!g_core_handle || !g_is_game_loaded || !p_retro_get_memory_data || !p_retro_get_memory_size ||
         system != DUALDEX_SYSTEM_GBA) {
         return NULL;
@@ -982,9 +1023,8 @@ uint8_t* libretro_host_get_ewram(size_t* out_size) {
     void* ptr = p_retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
     size_t sz = p_retro_get_memory_size(RETRO_MEMORY_SYSTEM_RAM);
 
-    // mGBA reports the GB working-RAM size for RETRO_MEMORY_SYSTEM_RAM even in GBA mode; the
-    // helper applies the 256 KiB floor only for GBA + mGBA and refuses every other system.
-    size_t effective_sz = libretro_host_effective_ewram_size(system, libretro_host_get_active_core(), ptr, sz);
+    size_t effective_sz = libretro_host_effective_ewram_size(
+        system, libretro_host_get_active_core(), ptr, sz, mapped_gba_ewram());
     if (effective_sz == 0) return NULL;
 
     if (out_size) *out_size = effective_sz;
@@ -998,12 +1038,16 @@ size_t libretro_host_get_save_ram_size(void) {
     return p_retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);
 }
 
-size_t libretro_host_get_save_state_size(void) {
-    if (!g_core_handle || !g_is_game_loaded || !p_retro_serialize_size) {
-        return 0;
-    }
+// The only caller of retro_serialize_size: the call makes mGBA run its deferred setup, which
+// libretro_host_load_save_ram() has to know about. 0 when the core cannot serialize.
+static size_t query_serialize_size(void) {
+    if (!p_retro_serialize_size) return 0;
     g_core_setup_forced = true;
     return p_retro_serialize_size();
+}
+
+size_t libretro_host_get_save_state_size(void) {
+    return g_core_handle && g_is_game_loaded ? query_serialize_size() : 0;
 }
 
 bool libretro_host_save_state(const char* save_state_path) {
@@ -1011,7 +1055,7 @@ bool libretro_host_save_state(const char* save_state_path) {
         return false;
     }
 
-    size_t sz = p_retro_serialize_size();
+    size_t sz = query_serialize_size();
     if (sz == 0) return false;
 
     void* buf = malloc(sz);
@@ -1054,7 +1098,7 @@ bool libretro_host_load_state(const char* save_state_path) {
     }
 
     size_t sz = (size_t)file_size;
-    size_t expected_sz = p_retro_serialize_size ? p_retro_serialize_size() : 0;
+    size_t expected_sz = query_serialize_size();
     if (expected_sz > 0 && sz != expected_sz) {
         fprintf(stderr, "Save state size mismatch: file has %zu bytes, core expects %zu bytes\n", sz, expected_sz);
         fclose(f);
@@ -1087,7 +1131,7 @@ bool libretro_host_serialize_state_bytes(uint8_t* out_buf, size_t capacity, size
         return false;
     }
 
-    size_t sz = p_retro_serialize_size();
+    size_t sz = query_serialize_size();
     if (sz == 0 || sz > DUALDEX_MAX_REWIND_STATE_BYTES || capacity < sz) {
         return false;
     }
@@ -1106,7 +1150,7 @@ bool libretro_host_unserialize_state_bytes(const uint8_t* data, size_t size) {
         return false;
     }
 
-    size_t expected_sz = p_retro_serialize_size ? p_retro_serialize_size() : 0;
+    size_t expected_sz = query_serialize_size();
     if (expected_sz == 0 || expected_sz > DUALDEX_MAX_REWIND_STATE_BYTES || size != expected_sz) {
         return false;
     }
@@ -1139,17 +1183,16 @@ bool libretro_host_load_save_ram(const char* save_path) {
     if (!save_path || !query_save_buffers(&ram, &ram_size, &rtc, &rtc_size)) return false;
     LibretroSaveClassification cls = LIBRETRO_SAVE_CLASS_UNKNOWN;
     if (!libretro_rtc_load_save_file(save_path, ram, ram_size, rtc, rtc_size, &cls)) return false;
-    // A save-state size query before the first frame already made the core parse its (then blank)
+    // A serialize-size query before the first frame already made the core parse its (then blank)
     // RTC block. No frame has run, so a reset only makes it parse the one just loaded.
     if (rtc_size > 0 && g_core_setup_forced && !g_core_has_stepped) libretro_host_reset();
     return true;
 }
 
-size_t libretro_host_get_battery_save_size(void) {
+size_t libretro_host_get_rtc_size(void) {
     void *ram, *rtc;
     size_t ram_size, rtc_size;
-    if (!query_save_buffers(&ram, &ram_size, &rtc, &rtc_size)) return 0;
-    return ram_size + rtc_size;
+    return query_save_buffers(&ram, &ram_size, &rtc, &rtc_size) ? rtc_size : 0;
 }
 
 bool libretro_host_flush_save_ram(const char* save_path) {

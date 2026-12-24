@@ -1627,8 +1627,14 @@ JNIEXPORT jlong JNICALL
 Java_com_dualdex_emulator_LibretroHost_nativeGetSaveRamSize(JNIEnv* env, jobject thiz) {
     (void)env;
     (void)thiz;
-    // SRAM plus RTC: SaveStateManager compares this with the .sav files it writes and recovers.
-    return (jlong)libretro_host_get_battery_save_size();
+    return (jlong)libretro_host_get_save_ram_size();
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_dualdex_emulator_LibretroHost_nativeGetRtcSize(JNIEnv* env, jobject thiz) {
+    (void)env;
+    (void)thiz;
+    return (jlong)libretro_host_get_rtc_size();
 }
 
 JNIEXPORT jlong JNICALL
@@ -1925,7 +1931,8 @@ Java_com_dualdex_emulator_LibretroHost_nativeRaLoadGame(JNIEnv* env, jobject thi
         if (hash) (*env)->ReleaseStringUTFChars(env, md5, hash);
         return;
     }
-    ra_bridge_load_game(libretro_host_ra_client(false), hash, (uint32_t)console_id);
+    ra_bridge_load_game(libretro_host_ra_client(false), hash, (uint32_t)console_id,
+                        libretro_host_get_confirmed_system());
     (*env)->ReleaseStringUTFChars(env, md5, hash);
 }
 

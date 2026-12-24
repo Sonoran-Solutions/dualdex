@@ -92,32 +92,9 @@ open class RomSessionManager(
         coreCoordinator.setDirectories(system.absolutePath, save.absolutePath)
     }
 
-    /**
-     * Keeps a byte-identical copy of a battery save the core refused (e.g. an unrecognized size)
-     * beside the original: the next flush replaces battery.sav with this session's blank SRAM.
-     * True when there was nothing to keep or the copy is in place.
-     */
-    private fun preserveRejectedBatterySave(identity: RomIdentity): Boolean {
-        val rejected = saveStateManager.canonicalFilePath(identity, "battery.sav")
-        if (!rejected.isFile || rejected.length() == 0L) return true
-        if (settingsManager?.isSchemaReadOnly == true) return true // battery.sav is never written either
-        return try {
-            val digest = RomIdentity.calculateSha256(rejected)
-            val copy = File(rejected.parentFile, "battery.rejected-${digest.take(16)}.sav")
-            if (!copy.isFile || RomIdentity.calculateSha256(copy) != digest) {
-                val tmp = File(rejected.parentFile, "${copy.name}.tmp")
-                FileOutputStream(tmp).use { out ->
-                    rejected.inputStream().use { it.copyTo(out) }
-                    out.fd.sync()
-                }
-                Files.move(tmp.toPath(), copy.toPath(), StandardCopyOption.REPLACE_EXISTING)
-            }
-            RomIdentity.calculateSha256(copy) == digest
-        } catch (e: java.io.IOException) {
-            Log.e(TAG, "Could not preserve rejected battery save: ${e.message}", e)
-            false
-        }
-    }
+    /** See [SaveStateManager.preserveRejectedBatterySave]; with a read-only store battery.sav is never written either. */
+    private fun preserveRejectedBatterySave(identity: RomIdentity): Boolean =
+        settingsManager?.isSchemaReadOnly == true || saveStateManager.preserveRejectedBatterySave(identity)
 
     protected open fun openRomStream(uri: Uri): java.io.InputStream? {
         if (customStreamOpener != null) {

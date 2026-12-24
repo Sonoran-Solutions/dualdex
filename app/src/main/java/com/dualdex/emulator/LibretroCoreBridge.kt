@@ -9,6 +9,7 @@ interface LibretroCoreBridge {
     fun setDirectories(systemDir: String?, saveDir: String?): Boolean = true
     fun unloadRom(): Boolean = true
     fun getSaveRamSize(): Long = 131072L
+    fun getRtcSize(): Long = 0L
     fun getSaveStateSize(): Long = 262144L
     fun saveState(statePath: String): Boolean = true
     fun loadState(statePath: String): Boolean = true

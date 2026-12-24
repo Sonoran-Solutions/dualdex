@@ -731,6 +731,22 @@ open class LibretroCoreCoordinator(
         }
     }
 
+    /** RTC block the core appends to the battery save; 0 for a cartridge without a clock. */
+    fun getRtcSize(): Long = executeExclusive {
+        onCoreThread {
+            val coreBridge = bridge
+            if (coreBridge != null) {
+                coreBridge.getRtcSize()
+            } else {
+                try {
+                    LibretroHost.nativeGetRtcSize()
+                } catch (_: UnsatisfiedLinkError) {
+                    0L
+                }
+            }
+        }
+    }
+
     fun getSaveStateSize(): Long = executeExclusive {
         onCoreThread {
             bridge?.getSaveStateSize() ?: try {

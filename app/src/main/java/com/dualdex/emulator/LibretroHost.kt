@@ -15,6 +15,10 @@ internal val SystemId?.nativeId: Int
         SystemId.NDS -> 4
     }
 
+/**
+ * Never declare an `external fun` here `internal`: Kotlin mangles internal names on the JVM, so the
+ * `Java_com_dualdex_emulator_LibretroHost_*` symbols in `dualdex_jni.c` would no longer resolve.
+ */
 object LibretroHost {
     init {
         try {
@@ -32,8 +36,10 @@ object LibretroHost {
     /** Directories the core may query; null reports none. */
     external fun nativeSetDirectories(systemDir: String?, saveDir: String?): Boolean
     external fun nativeUnloadRom(): Boolean
-    /** Size of the `.sav` this cartridge writes: battery RAM plus its RTC block, if it has one. */
+    /** Battery RAM alone; the `.sav` this cartridge writes is this followed by [nativeGetRtcSize]. */
     external fun nativeGetSaveRamSize(): Long
+    /** RTC block of an MBC3 clock cartridge, else 0. */
+    external fun nativeGetRtcSize(): Long
     external fun nativeGetSaveStateSize(): Long
     external fun nativeStepFrame()
     external fun nativeSetInputButtons(buttonMask: Int)
@@ -93,17 +99,17 @@ object LibretroHost {
     external fun nativeGetMainStructAddress(gameId: Int): Int
     external fun nativeCleanup()
 
-    internal external fun nativeSetRaHardcoreProtected(protectedSession: Boolean)
-    internal external fun nativeRaLogin(username: ByteArray, secret: ByteArray, useToken: Boolean): Boolean
-    internal external fun nativeRaLogout()
-    internal external fun nativeRaHardcore(enabled: Boolean)
-    internal external fun nativeRaLoadGame(md5: String, consoleId: Int)
-    internal external fun nativeRaIdle()
-    internal external fun nativeRaStatus(): IntArray
-    internal external fun nativeRaUser(): Array<ByteArray>?
-    internal external fun nativeRaNextRequest(): Array<ByteArray?>?
-    internal external fun nativeRaComplete(id: Long, status: Int, body: ByteArray)
-    internal external fun nativeRaGame(): Array<String?>?
-    internal external fun nativeRaAchievements(): Array<String?>?
-    internal external fun nativeRaNextUnlock(): Array<String?>?
+    external fun nativeSetRaHardcoreProtected(protectedSession: Boolean)
+    external fun nativeRaLogin(username: ByteArray, secret: ByteArray, useToken: Boolean): Boolean
+    external fun nativeRaLogout()
+    external fun nativeRaHardcore(enabled: Boolean)
+    external fun nativeRaLoadGame(md5: String, consoleId: Int)
+    external fun nativeRaIdle()
+    external fun nativeRaStatus(): IntArray
+    external fun nativeRaUser(): Array<ByteArray>?
+    external fun nativeRaNextRequest(): Array<ByteArray?>?
+    external fun nativeRaComplete(id: Long, status: Int, body: ByteArray)
+    external fun nativeRaGame(): Array<String?>?
+    external fun nativeRaAchievements(): Array<String?>?
+    external fun nativeRaNextUnlock(): Array<String?>?
 }

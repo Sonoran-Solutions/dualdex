@@ -663,11 +663,13 @@ class EmulatorSurfaceView @JvmOverloads constructor(
             }
         }
 
-        // Lay out for the loaded system before its first frame arrives
+        // Lay out for the loaded system before its first frame arrives, and stay black until then:
+        // the texture still holds the previous session's last frame.
         if (!hasFrame) {
             LibretroCoreCoordinator.defaultInstance.systemVideoGeometry?.let {
                 publishGeometry(it.fbWidth, it.fbHeight, it.displayAspect)
             }
+            return
         }
 
         // Render with active shader filter

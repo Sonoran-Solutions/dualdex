@@ -1221,7 +1221,7 @@ class SaveSafetyFaultInjectionTest {
         return AtomicSaveFile.copyFromStaging(
             stagingFile = staged,
             targetFile = canonical,
-            expectedPriorSize = SRAM_SIZE.toLong()
+            expectedPriorSizes = setOf(SRAM_SIZE.toLong())
         )
     }
 

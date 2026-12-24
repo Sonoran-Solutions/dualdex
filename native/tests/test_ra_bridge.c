@@ -7,7 +7,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-#if defined(__GLIBC__)
+/* AddressSanitizer owns malloc, so the allocation-failure checks are for plain builds. */
+#if defined(__GLIBC__) && !defined(__SANITIZE_ADDRESS__)
+#define CAN_FAIL_MALLOC 1
 extern void* __libc_malloc(size_t size);
 static int g_fail_malloc_countdown = 0;
 
@@ -76,7 +78,7 @@ static void check_client(RaBridge* bridge) {
     assert(ra_bridge_login_status(bridge) == RA_LOGIN_READY);
     assert(strcmp(ra_bridge_user(bridge)->token, "test-token") == 0);
 
-    ra_bridge_load_game(bridge, "0123456789abcdef0123456789abcdef", RC_CONSOLE_GAMEBOY_ADVANCE);
+    ra_bridge_load_game(bridge, "0123456789abcdef0123456789abcdef", RC_CONSOLE_GAMEBOY_ADVANCE, DUALDEX_SYSTEM_GBA);
     assert(ra_bridge_game_status(bridge) == RA_GAME_LOADING);
     reply(bridge, request(bridge, "r=achievementsets&"),
         "{\"Success\":true,\"GameId\":7,\"Title\":\"Synthetic GBA\",\"ConsoleId\":5,"
@@ -124,7 +126,7 @@ static void check_client(RaBridge* bridge) {
     ra_bridge_set_hardcore(bridge, false);
     assert(!ra_bridge_is_hardcore(bridge));
     /* Loading a game in Softcore and then reconciling to Hardcore once active must request a reset. */
-    ra_bridge_load_game(bridge, "0123456789abcdef0123456789abcdef", RC_CONSOLE_GAMEBOY_ADVANCE);
+    ra_bridge_load_game(bridge, "0123456789abcdef0123456789abcdef", RC_CONSOLE_GAMEBOY_ADVANCE, DUALDEX_SYSTEM_GBA);
     assert(ra_bridge_game_status(bridge) == RA_GAME_LOADING);
     reply(bridge, request(bridge, "r=achievementsets&"),
         "{\"Success\":true,\"GameId\":7,\"Title\":\"Synthetic GBA\",\"ConsoleId\":5,"
@@ -160,7 +162,7 @@ static void check_client(RaBridge* bridge) {
 
     ra_bridge_set_hardcore(bridge, false);
     assert(!ra_bridge_is_hardcore(bridge));
-    ra_bridge_load_game(bridge, "abcdef0123456789abcdef0123456789", RC_CONSOLE_GAMEBOY_ADVANCE);
+    ra_bridge_load_game(bridge, "abcdef0123456789abcdef0123456789", RC_CONSOLE_GAMEBOY_ADVANCE, DUALDEX_SYSTEM_GBA);
     reply(bridge, request(bridge, "r=achievementsets&"),
         "{\"Success\":true,\"GameId\":0,\"Title\":\"Unknown\",\"ConsoleId\":5,\"ImageIconUrl\":\"https://media.retroachievements.org/Images/001.png\"}");
     assert(ra_bridge_game_status(bridge) == RA_GAME_NO_SET);
@@ -195,6 +197,10 @@ static void expect_unmapped(RaBridge* bridge, uint32_t address, uint32_t length)
     for (size_t i = 0; i < sizeof(out); i++) assert(out[i] == 0xA5);
 }
 
+static DualDexSystemId gb_system(uint32_t console_id) {
+    return console_id == RC_CONSOLE_GAMEBOY_COLOR ? DUALDEX_SYSTEM_GBC : DUALDEX_SYSTEM_GB;
+}
+
 static void check_gb_memory(uint32_t console_id) {
     const bool cgb = console_id == RC_CONSOLE_GAMEBOY_COLOR;
     /* Distinct from its neighbours in every bank, so a wrong bank cannot pass. */
@@ -213,7 +219,7 @@ static void check_gb_memory(uint32_t console_id) {
     RaBridge* bridge = ra_bridge_create(read_gba, &memory);
     assert(bridge);
     expect_unmapped(bridge, 0xC000, 1); /* no console chosen yet */
-    assert(ra_bridge_set_console(bridge, console_id));
+    assert(ra_bridge_set_console(bridge, console_id, gb_system(console_id)));
 
     expect_byte(bridge, 0xC000, 0x10);
     expect_byte(bridge, 0xCFFF, 0x11);
@@ -257,18 +263,18 @@ static void check_gb_memory(uint32_t console_id) {
     }
 
     /* An unsupported console leaves no layout behind. */
-    assert(!ra_bridge_set_console(bridge, RC_CONSOLE_UNKNOWN));
+    assert(!ra_bridge_set_console(bridge, RC_CONSOLE_UNKNOWN, DUALDEX_SYSTEM_UNKNOWN));
     expect_unmapped(bridge, 0xC000, 1);
-    assert(!ra_bridge_set_console(bridge, RC_CONSOLE_NINTENDO_64));
-    assert(ra_bridge_set_console(bridge, RC_CONSOLE_NINTENDO_DS));
+    assert(!ra_bridge_set_console(bridge, RC_CONSOLE_NINTENDO_64, gb_system(console_id)));
+    assert(ra_bridge_set_console(bridge, RC_CONSOLE_NINTENDO_DS, DUALDEX_SYSTEM_NDS));
     expect_unmapped(bridge, 0x000000, 1); /* 0x02000000 on DS: not in a GB map */
-    assert(!ra_bridge_set_console(NULL, console_id));
+    assert(!ra_bridge_set_console(NULL, console_id, gb_system(console_id)));
     ra_bridge_destroy(bridge);
 }
 
 static void load_synthetic_gb_game(RaBridge* bridge, uint32_t requested, unsigned reported) {
     char body[1024];
-    ra_bridge_load_game(bridge, "0123456789abcdef0123456789abcdef", requested);
+    ra_bridge_load_game(bridge, "0123456789abcdef0123456789abcdef", requested, gb_system(requested));
     assert(ra_bridge_game_status(bridge) == RA_GAME_LOADING);
     int written = snprintf(body, sizeof(body),
         "{\"Success\":true,\"GameId\":9,\"Title\":\"Synthetic GB\",\"ConsoleId\":%u,"
@@ -292,7 +298,7 @@ static void check_gb_game(uint32_t console_id) {
 
     /* No request may leave for a console the bridge cannot read. */
     RaServerRequest none;
-    ra_bridge_load_game(bridge, "0123456789abcdef0123456789abcdef", RC_CONSOLE_NINTENDO_64);
+    ra_bridge_load_game(bridge, "0123456789abcdef0123456789abcdef", RC_CONSOLE_NINTENDO_64, gb_system(console_id));
     assert(ra_bridge_game_status(bridge) == RA_GAME_NO_SET && !ra_bridge_next_request(bridge, &none));
 
     gb_wram[0x1000] = 0;
@@ -356,13 +362,13 @@ static void check_multisubset_bucket_label_oom(RaBridge* bridge) {
         core_title, bonus_title);
     assert(written > 0 && (size_t)written < sizeof(payload));
 
-    ra_bridge_load_game(bridge, "11111111111111111111111111111111", RC_CONSOLE_GAMEBOY_ADVANCE);
+    ra_bridge_load_game(bridge, "11111111111111111111111111111111", RC_CONSOLE_GAMEBOY_ADVANCE, DUALDEX_SYSTEM_GBA);
     assert(ra_bridge_game_status(bridge) == RA_GAME_LOADING);
     reply(bridge, request(bridge, "r=achievementsets&"), payload);
     reply(bridge, request(bridge, "r=startsession&"), "{\"Success\":true}");
     assert(ra_bridge_is_active(bridge));
 
-#if defined(__GLIBC__)
+#ifdef CAN_FAIL_MALLOC
     /* Fail the main list allocation (#1): must return NULL and unlock cleanly. */
     g_fail_malloc_countdown = 1;
     rc_client_achievement_list_t* oom_ach_list = ra_bridge_achievements(bridge);
@@ -422,6 +428,64 @@ static void check_multisubset_bucket_label_oom(RaBridge* bridge) {
     ra_bridge_unload_game(bridge);
 }
 
+/* GBA EWRAM and DS main RAM are both 0x02000000, so a DS layout over a GBA session would read. */
+static void check_console_bound_to_system(DualDexGbaRegionTable* memory) {
+    ewram[0] = 0x21;
+    RaBridge* bridge = ra_bridge_create(read_gba, memory);
+    assert(bridge);
+
+    const DualDexSystemId systems[] = {
+        DUALDEX_SYSTEM_UNKNOWN, DUALDEX_SYSTEM_GBA, DUALDEX_SYSTEM_GB, DUALDEX_SYSTEM_GBC, DUALDEX_SYSTEM_NDS
+    };
+    const uint32_t consoles[] = {
+        RC_CONSOLE_UNKNOWN, RC_CONSOLE_GAMEBOY_ADVANCE, RC_CONSOLE_GAMEBOY, RC_CONSOLE_GAMEBOY_COLOR, RC_CONSOLE_NINTENDO_DS
+    };
+    for (size_t s = 0; s < 5; s++)
+        for (size_t c = 0; c < 5; c++)
+            assert(ra_bridge_set_console(bridge, consoles[c], systems[s]) == (s == c && s != 0));
+
+    /* Control: the overlap is real, only the binding prevents it. */
+    assert(ra_bridge_set_console(bridge, RC_CONSOLE_NINTENDO_DS, DUALDEX_SYSTEM_NDS));
+    expect_byte(bridge, 0x000000, 0x21);
+    assert(!ra_bridge_set_console(bridge, RC_CONSOLE_NINTENDO_DS, DUALDEX_SYSTEM_GBA));
+    expect_unmapped(bridge, 0x000000, 1);
+
+    ra_bridge_begin_login(bridge, "SyntheticUser", "test-token", true);
+    reply(bridge, request(bridge, "r=login2&"), "{\"Success\":true,\"User\":\"SyntheticUser\",\"Token\":\"test-token\"}");
+
+    /* Neither a foreign console nor an unconfirmed system reaches the server or memory. */
+    RaServerRequest none;
+    const char* md5 = "0123456789abcdef0123456789abcdef";
+    ra_bridge_load_game(bridge, md5, RC_CONSOLE_NINTENDO_DS, DUALDEX_SYSTEM_GBA);
+    assert(ra_bridge_game_status(bridge) == RA_GAME_NO_SET && !ra_bridge_next_request(bridge, &none));
+    expect_unmapped(bridge, 0x000000, 1);
+    ra_bridge_load_game(bridge, md5, RC_CONSOLE_GAMEBOY_ADVANCE, DUALDEX_SYSTEM_UNKNOWN);
+    assert(ra_bridge_game_status(bridge) == RA_GAME_NO_SET && !ra_bridge_next_request(bridge, &none));
+
+    /* The layout is fixed from the lookup until the game is unloaded. */
+    ra_bridge_load_game(bridge, md5, RC_CONSOLE_GAMEBOY_ADVANCE, DUALDEX_SYSTEM_GBA);
+    for (int active = 0; active < 2; active++) {
+        assert(ra_bridge_is_active(bridge) == (active == 1));
+        assert(!ra_bridge_set_console(bridge, RC_CONSOLE_NINTENDO_DS, DUALDEX_SYSTEM_NDS));
+        assert(!ra_bridge_set_console(bridge, RC_CONSOLE_UNKNOWN, DUALDEX_SYSTEM_UNKNOWN));
+        assert(ra_bridge_set_console(bridge, RC_CONSOLE_GAMEBOY_ADVANCE, DUALDEX_SYSTEM_GBA));
+        expect_byte(bridge, 0x008000, 0x21); /* EWRAM in the GBA layout */
+        if (active) break;
+        reply(bridge, request(bridge, "r=achievementsets&"),
+            "{\"Success\":true,\"GameId\":7,\"Title\":\"Synthetic GBA\",\"ConsoleId\":5,"
+            "\"ImageIconUrl\":\"https://media.retroachievements.org/Images/001.png\","
+            "\"Sets\":[{\"AchievementSetId\":7,\"GameId\":7,\"Title\":\"Core\",\"Type\":\"core\","
+            "\"ImageIconUrl\":\"https://media.retroachievements.org/Images/001.png\","
+            "\"Achievements\":[{\"ID\":42,\"Title\":\"A\",\"Description\":\"B\",\"Flags\":3,\"Points\":5,"
+            "\"MemAddr\":\"0xH0000=7\",\"Author\":\"Test\",\"BadgeName\":\"1\",\"Created\":1,\"Modified\":1}],"
+            "\"Leaderboards\":[]}]}");
+        reply(bridge, request(bridge, "r=startsession&"), "{\"Success\":true}");
+    }
+    ra_bridge_unload_game(bridge);
+    assert(ra_bridge_set_console(bridge, RC_CONSOLE_GAMEBOY, DUALDEX_SYSTEM_GB));
+    ra_bridge_destroy(bridge);
+}
+
 int main(void) {
     DualDexGbaRegionTable memory = {0};
     assert(gba_memory_map_add(&memory, iwram, DUALDEX_GBA_IWRAM_BASE, sizeof(iwram), 0, 0, 0, 0));
@@ -430,7 +494,7 @@ int main(void) {
 
     RaBridge* bridge = ra_bridge_create(read_gba, &memory);
     assert(bridge);
-    assert(ra_bridge_set_console(bridge, RC_CONSOLE_GAMEBOY_ADVANCE));
+    assert(ra_bridge_set_console(bridge, RC_CONSOLE_GAMEBOY_ADVANCE, DUALDEX_SYSTEM_GBA));
     check_memory(bridge);
     check_client(bridge);
     check_multisubset_bucket_label_oom(bridge);
@@ -443,6 +507,7 @@ int main(void) {
     ra_bridge_destroy(bridge); /* signed out while the request is outstanding */
     ra_bridge_destroy(NULL);
 
+    check_console_bound_to_system(&memory);
     check_gb_memory(RC_CONSOLE_GAMEBOY);
     check_gb_memory(RC_CONSOLE_GAMEBOY_COLOR);
     check_gb_game(RC_CONSOLE_GAMEBOY);

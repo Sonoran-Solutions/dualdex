@@ -104,12 +104,25 @@ DualDexMemoryCapabilities libretro_host_get_memory_capabilities(void);
 /**
  * Size of the EWRAM block that may be dereferenced through @p raw_ptr.
  *
- * Returns 0 (refuse) unless @p system_id is GBA and @p raw_ptr is non-NULL. The 0x40000 floor
- * that works around mGBA reporting the GB WRAM size for RETRO_MEMORY_SYSTEM_RAM is applied only
- * for GBA + mGBA; any other GBA core's @p reported_size is returned unchanged.
+ * Returns 0 (refuse) unless @p system_id is GBA and @p raw_ptr is non-NULL. mGBA reports the GB
+ * WRAM size for RETRO_MEMORY_SYSTEM_RAM whatever it emulates, and @p system_id is only the
+ * frontend's (file name) opinion, so for GBA + mGBA the 0x40000 floor applies only when
+ * @p mapped_ewram, the backing of the full 256 KiB at 0x02000000 in the core's own memory map
+ * (NULL when it published none), is that same block; otherwise the read is refused. Any other GBA
+ * core's @p reported_size is returned unchanged.
  */
 size_t libretro_host_effective_ewram_size(DualDexSystemId system_id, DualDexCoreId core_id,
-                                          const void* raw_ptr, size_t reported_size);
+                                          const void* raw_ptr, size_t reported_size,
+                                          const void* mapped_ewram);
+
+/**
+ * The active system when the running core's own evidence agrees with it, else UNKNOWN. The core
+ * picks its hardware from the ROM contents, so a Game Boy ROM named `.bin` is active as GBA but
+ * never confirmed. Evidence is the published memory map, or, before the core publishes one (mGBA
+ * does on its first frame or serialize call), the native geometry reported at load. NDS is never
+ * confirmed: no supported core provides evidence for it.
+ */
+DualDexSystemId libretro_host_get_confirmed_system(void);
 
 /**
  * Initialize the Libretro host and load the core from shared library path (e.g. mgba_libretro.so).
@@ -131,7 +144,7 @@ bool libretro_host_load_rom(const char* rom_file_path);
 bool libretro_host_load_rom_for_system(const char* rom_file_path, DualDexSystemId system_id);
 
 /**
- * Unload currently loaded ROM from core.
+ * Unload currently loaded ROM from core. Its last video frame is withdrawn with it.
  */
 bool libretro_host_unload_rom(void);
 
@@ -192,6 +205,7 @@ void libretro_host_set_input_buttons(uint32_t button_mask);
 
 /**
  * Get a direct pointer to the 256 KB EWRAM memory block for zero-copy Pokemon parsing.
+ * NULL until the core itself confirms a GBA session (see libretro_host_get_confirmed_system()).
  */
 uint8_t* libretro_host_get_ewram(size_t* out_size);
 
@@ -340,15 +354,15 @@ bool libretro_host_load_save_ram(const char* save_path);
 bool libretro_host_flush_save_ram(const char* save_path);
 
 /**
- * Get active core cartridge battery save RAM size in bytes.
+ * Get active core cartridge battery save RAM size in bytes, without any RTC block.
  */
 size_t libretro_host_get_save_ram_size(void);
 
 /**
- * Size in bytes of the .sav file libretro_host_flush_save_ram() writes: battery RAM plus the
- * RTC block when the cartridge has one. 0 when no battery RAM is available.
+ * Size in bytes of the cartridge's RTC block (48 for MBC3 RTC carts on mGBA), 0 without one.
+ * libretro_host_flush_save_ram() writes save RAM followed by this block.
  */
-size_t libretro_host_get_battery_save_size(void);
+size_t libretro_host_get_rtc_size(void);
 
 /**
  * Get active core serialize state size in bytes.

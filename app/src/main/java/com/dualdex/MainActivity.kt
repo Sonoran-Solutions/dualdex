@@ -47,6 +47,7 @@ import com.dualdex.emulator.AudioDriver
 import com.dualdex.emulator.CoreLocator
 import com.dualdex.emulator.CoreOwner
 import com.dualdex.emulator.DualWindowFocusTracker
+import com.dualdex.emulator.EmulationPauseGate
 import com.dualdex.emulator.EmulatorSurfaceView
 import com.dualdex.emulator.GameFrameLayout
 import com.dualdex.emulator.InputManager
@@ -543,9 +544,9 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         }
     }
     private var activityResumed = false
-    @Volatile private var sessionPaused = false
+    private val pauseGate = EmulationPauseGate { saveStateManager.activeIdentity != null }
 
-    private fun canRunLoop() = !sessionPaused && !stateMenuPaused && exitDialog == null && !isFinishing && !isDestroyed &&
+    private fun canRunLoop() = !pauseGate.isPaused && !stateMenuPaused && exitDialog == null && !isFinishing && !isDestroyed &&
         activityResumed
 
     private fun isGameInteractive() = canRunLoop() && !overlayPause.isPausedByOverlay &&
@@ -789,6 +790,11 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
     private fun resumeIfAllowed() {
         if (!canRunLoop() || overlayPause.isPausedByOverlay) return
         emulatorView?.resumeEmulationLoop()
+        // A worker may have paused since the check above, and its stop may have come before this start.
+        if (pauseGate.isPaused) {
+            emulatorView?.pauseEmulationLoop()
+            return
+        }
         audioDriver.start()
     }
 
@@ -901,13 +907,12 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         // Pause stays synchronous on any thread (callers stop the loop before touching the core);
         // only the view-bound input release is posted.
         viewModel.pauseEmulation = {
-            sessionPaused = true
+            pauseGate.pause()
             emulatorView?.pauseEmulationLoop()
             runOnUiThread { releaseAllEmulationInputs() }
         }
         viewModel.resumeEmulation = {
-            runOnUiThread {
-                sessionPaused = false
+            pauseGate.resume(post = { runOnUiThread(it) }) {
                 if (activityResumed) {
                     updateOverlayPause(resumeOnClose = false)
                     resumeIfAllowed()

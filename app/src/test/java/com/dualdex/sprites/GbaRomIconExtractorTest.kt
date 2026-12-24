@@ -3,6 +3,7 @@ package com.dualdex.sprites
 import com.dualdex.companion.ActiveRomSession
 import com.dualdex.companion.CompanionTab
 import com.dualdex.companion.CompanionViewModel
+import com.dualdex.emulator.EmulationPauseGate
 import com.dualdex.emulator.LibretroCoreBridge
 import com.dualdex.emulator.LibretroCoreCoordinator
 import com.dualdex.emulator.RomIdentity
@@ -605,6 +606,7 @@ class GbaRomIconExtractorTest {
     private open class CloseGameBridge : LibretroCoreBridge {
         var onFlush: () -> Unit = {}
         var onUnload: () -> Unit = {}
+        var flushSucceeds = true
         override fun getSaveRamSize() = 131072L
         override fun getSaveStateSize() = 1024L
         override fun saveState(statePath: String): Boolean {
@@ -613,6 +615,7 @@ class GbaRomIconExtractorTest {
         }
         override fun flushSaveRam(savePath: String): Boolean {
             onFlush()
+            if (!flushSucceeds) return false
             File(savePath).writeBytes(ByteArray(131072) { 5 })
             return true
         }
@@ -704,8 +707,10 @@ class GbaRomIconExtractorTest {
             )
         }
 
-        fun switch(title: String = "Synthetic"): SwitchResult = runBlocking {
-            manager.switchRomFile(source, listOf(profile(mapOf(sha to rom.spec), sha)), title)
+        fun switch(title: String = "Synthetic", onResume: () -> Unit = {}): SwitchResult = runBlocking {
+            manager.switchRomFile(
+                source, listOf(profile(mapOf(sha to rom.spec), sha)), title, onEmulationResume = onResume
+            )
         }
 
         /** The published session is [token], its core is loaded, and its icons still decode. */
@@ -764,6 +769,93 @@ class GbaRomIconExtractorTest {
         assertFalse(rig.vm.closeGame(rig.saves, session.copy(generation = rig.saves.romSessionGeneration)))
         assertEquals("only the first close paused", listOf("pause"), touched.toList())
         assertEquals("the core was touched", before, rig.coreEvents.toList())
+        rig.vm.close()
+    }
+
+    /** The pause callbacks as MainActivity binds them, with a UI thread that runs only on [drain]. */
+    private inner class DeferredUi(rig: SwitchRig) {
+        val gate = EmulationPauseGate { rig.saves.activeIdentity != null }
+        val queue = ArrayDeque<() -> Unit>()
+        var loopRunning = true
+        val resume = { gate.resume(post = { queue.addLast(it) }) { loopRunning = true } }
+
+        init {
+            rig.vm.pauseEmulation = { gate.pause(); loopRunning = false }
+            rig.vm.resumeEmulation = resume
+        }
+
+        fun drain() { while (queue.isNotEmpty()) queue.removeFirst()() }
+    }
+
+    @Test
+    fun resumeOfAFailedCloseCannotRestartTheLoopAfterALaterCloseSucceeded() {
+        val rig = SwitchRig()
+        assertTrue(rig.switch() is SwitchResult.Success)
+        val session = rig.vm.activeRomSession.value!!
+        val ui = DeferredUi(rig)
+
+        rig.bridge.flushSucceeds = false
+        assertFalse("close A cannot save", rig.vm.closeGame(rig.saves, session))
+        assertEquals("close A's resume is queued", 1, ui.queue.size)
+        assertTrue("and has not run", ui.gate.isPaused)
+
+        rig.bridge.flushSucceeds = true
+        assertTrue("close B", rig.vm.closeGame(rig.saves, session))
+        assertNull(rig.saves.activeIdentity)
+
+        ui.drain()
+        assertTrue("the stale resume cleared the pause", ui.gate.isPaused)
+        assertFalse("the stale resume restarted the loop", ui.loopRunning)
+
+        // The next game is not held back by the closed one.
+        assertTrue(rig.switch(onResume = ui.resume) is SwitchResult.Success)
+        ui.drain()
+        assertFalse(ui.gate.isPaused)
+        assertTrue(ui.loopRunning)
+        rig.vm.close()
+    }
+
+    @Test
+    fun failedCloseResumesUnlessAnotherPauseCameFirst() {
+        val rig = SwitchRig()
+        assertTrue(rig.switch() is SwitchResult.Success)
+        val session = rig.vm.activeRomSession.value!!
+        val ui = DeferredUi(rig)
+        rig.bridge.flushSucceeds = false
+
+        assertFalse(rig.vm.closeGame(rig.saves, session))
+        ui.drain()
+        assertFalse("the game goes on after a failed close", ui.gate.isPaused)
+        assertTrue(ui.loopRunning)
+
+        // The epoch alone refuses it: the game is still loaded, as while a later close is saving.
+        assertFalse(rig.vm.closeGame(rig.saves, session))
+        rig.vm.pauseEmulation()
+        assertNotNull(rig.saves.activeIdentity)
+        ui.drain()
+        assertTrue(ui.gate.isPaused)
+        assertFalse(ui.loopRunning)
+        rig.vm.close()
+    }
+
+    @Test
+    fun switchDoesNotResumeAGameClosedRightAfterItsPublication() {
+        val rig = SwitchRig()
+        var closed: Boolean? = null
+        var resumed = false
+        // An unconfined collector runs inside the publishing call, so before the switch resumes.
+        val observer = CoroutineScope(Dispatchers.Unconfined)
+        observer.launch {
+            rig.vm.activeRomIdentity.drop(1).collect {
+                if (closed == null) closed = rig.vm.closeGame(rig.saves, rig.vm.activeRomSession.value!!)
+            }
+        }
+        rig.switch(onResume = { resumed = true })
+        observer.cancel()
+
+        assertEquals(true, closed)
+        assertNull(rig.saves.activeIdentity)
+        assertFalse("the closed game was resumed", resumed)
         rig.vm.close()
     }
 

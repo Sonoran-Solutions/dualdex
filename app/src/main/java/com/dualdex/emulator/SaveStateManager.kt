@@ -134,7 +134,7 @@ open class SaveStateManager(
     private var failedAutoResumePreservationGeneration: Long? = null
     private val shareExportSeqByRom = ConcurrentHashMap<String, AtomicLong>()
 
-    var activeIdentity: RomIdentity? = null
+    @Volatile var activeIdentity: RomIdentity? = null
         set(value) {
             field = value
             if (value == null || !value.isValid ||

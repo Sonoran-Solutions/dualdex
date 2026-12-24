@@ -171,6 +171,17 @@ open class RomSessionManager(
         )
     }
 
+    /**
+     * Restarts polling and the frame loop unless a Close Game has already unloaded the game. Under
+     * the save lock, so the resume cannot be requested in the middle of a close and outlive it.
+     */
+    private fun resumeLoadedGame(onEmulationResume: (() -> Unit)?) = synchronized(SaveStateManager.globalSaveLock) {
+        if (saveStateManager.activeIdentity != null) {
+            viewModel?.startPolling(100L)
+            onEmulationResume?.invoke()
+        }
+    }
+
     private suspend fun executeSwitch(
         streamProvider: () -> java.io.InputStream?,
         identifierStr: String,
@@ -503,8 +514,7 @@ open class RomSessionManager(
                 if (switchAbortedDueToFlush) {
                     if (!isSessionAlive()) return@withLock SwitchResult.Failure(SESSION_ENDED_REASON)
                     audioDriver?.start()
-                    viewModel?.startPolling(100L)
-                    onEmulationResume?.invoke()
+                    resumeLoadedGame(onEmulationResume)
                     return@withLock SwitchResult.Failure(UserFacingErrorMapper.romFlushBeforeSwitchFailed())
                 }
 
@@ -575,8 +585,7 @@ open class RomSessionManager(
                 // The view model was closed for good, or already shows a newer session.
                 if (published == false) return@withLock SwitchResult.Failure(SESSION_ENDED_REASON)
 
-                viewModel?.startPolling(100L)
-                onEmulationResume?.invoke()
+                resumeLoadedGame(onEmulationResume)
 
                 Log.i(TAG, "ROM switch completed successfully to ${newIdentity.displayName} (${newIdentity.storageKey})")
                 return@withLock SwitchResult.Success(newIdentity, profile)

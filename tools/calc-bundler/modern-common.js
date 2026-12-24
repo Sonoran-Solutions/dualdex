@@ -290,15 +290,21 @@ const SPEED_DROPS = {
   'Icy Wind': 1, Electroweb: 1, Bulldoze: 1, 'Rock Tomb': 1, 'Mud Shot': 1, 'Low Sweep': 1, Glaciate: 1, 'Drum Beating': 1, Pounce: 1,
 };
 
+const ignoresAbility = (attacker, defender) => attacker.hasAbility('Mold Breaker', 'Teravolt', 'Turboblaze') && !defender.hasItem('Ability Shield');
+
+/** Stages the move tries to take off the target's Speed, before anything on the target's side. */
+function attemptedSpeedDrop(move, attacker) {
+  // Max Strike's drop is not a secondary effect, so Sheer Force, Shield Dust and Covert Cloak do not stop it.
+  if (move.named('Max Strike')) return 1;
+  return move.isZ || move.isMax || attacker.hasAbility('Sheer Force') ? 0 : SPEED_DROPS[move.originalName] || 0;
+}
+
 function speedDropStages(move, attacker, defender) {
-  // Max Strike's drop is not a secondary effect, so Sheer Force and Shield Dust do not stop it.
   const isMaxStrike = move.named('Max Strike');
-  const stages = isMaxStrike ? 1 : SPEED_DROPS[move.originalName];
-  if (!stages || (!isMaxStrike && (move.isZ || move.isMax || attacker.hasAbility('Sheer Force')))) return 0;
-  if (defender.hasItem('Covert Cloak', 'Clear Amulet')) return 0;
-  const ignored = attacker.hasAbility('Mold Breaker', 'Teravolt', 'Turboblaze') && !defender.hasItem('Ability Shield');
+  const stages = attemptedSpeedDrop(move, attacker);
+  if (!stages || defender.hasItem('Clear Amulet') || (defender.hasItem('Covert Cloak') && !isMaxStrike)) return 0;
   if (defender.hasAbility('Full Metal Body')) return 0;
-  if (!ignored) {
+  if (!ignoresAbility(attacker, defender)) {
     if (defender.hasAbility('Clear Body', 'White Smoke', 'Mirror Armor')) return 0;
     if (defender.hasAbility('Shield Dust') && !isMaxStrike) return 0;
     if (defender.hasAbility('Flower Veil') && defender.hasType('Grass')) return 0;
@@ -315,10 +321,11 @@ function speedRaiseStages(move, attacker) {
   return attacker.hasAbility('Simple') ? 2 : 1;
 }
 
-// Side effects on Speed that are not modelled. Only physical moves are listed: special ones neither
+// Side effects on Speed that are not modelled, and forced switches. Only physical moves are listed: special ones neither
 // break an Ice Face nor, apart from SPEED_DROPS, get a post-move Speed.
 const CHANGES_USER_SPEED = [
-  'Aqua Step', 'Aura Wheel', 'Flame Charge', 'Hammer Arm', 'Ice Hammer', 'Order Up', 'Rapid Spin', 'Scale Shot', 'Spin Out', 'Trailblaze', 'V-create',
+  'Aqua Step', 'Aura Wheel', 'Flame Charge', 'Flip Turn', 'Hammer Arm', 'Ice Hammer', 'Order Up', 'Rapid Spin', 'Scale Shot', 'Spin Out', 'Trailblaze',
+  'U-turn', 'V-create',
 ];
 // Weather and terrain matter to the user's ability only: the target here is an Eiscue with Ice Face.
 const CHANGES_FIELD = [
@@ -326,30 +333,61 @@ const CHANGES_FIELD = [
   'Steel Roller',
 ];
 // Speed stages; Max Hailstorm can restore the Ice Face it has just broken.
-const CHANGES_TARGET_SPEED = ['Constrict', 'G-Max Foam Burst', 'Max Hailstorm', 'Secret Power', 'Spectral Thief'];
+const CHANGES_TARGET_SPEED = ['Circle Throw', 'Constrict', 'Dragon Tail', 'G-Max Foam Burst', 'Max Hailstorm', 'Secret Power', 'Spectral Thief'];
 const MAY_PARALYZE = [
   'Body Slam', 'Bolt Strike', 'Bounce', 'Combat Torque', 'Dire Claw', 'Force Palm', 'Freeze Shock', 'G-Max Befuddle', 'G-Max Stun Shock',
   'G-Max Volt Crash', 'Lick', 'Nuzzle', 'Spark', 'Thunder Fang', 'Thunder Punch', 'Volt Tackle',
 ];
 const TAKES_TARGET_ITEM = ['Bug Bite', 'Covet', 'Knock Off', 'Pluck', 'Thief'];
 
-/** What makes the user's Speed after this hit unpredictable, or undefined. */
-function unknownUserSpeed(move, attacker, defender, raise) {
-  if (move.named(...CHANGES_USER_SPEED) || move.named(...CHANGES_FIELD)) return move.name;
-  if (attacker.hasItem('Salac Berry', 'Starf Berry') || (raise < 0 && attacker.hasItem('White Herb', 'Eject Pack'))) return attacker.item;
-  const reacts = defender.hasAbility('Cotton Down', 'Gulp Missile', 'Sand Spit', 'Seed Sower') || (move.flags.contact
-    && defender.hasAbility('Effect Spore', 'Gooey', 'Lingering Aroma', 'Mummy', 'Pickpocket', 'Static', 'Tangling Hair', 'Wandering Spirit'));
+const changesUserSpeed = (move) => move.named(...CHANGES_USER_SPEED, ...CHANGES_FIELD);
+
+function changesTargetSpeed(move, attacker, defender) {
+  return move.named(...CHANGES_TARGET_SPEED, 'Fling', 'G-Max Replenish') || (move.named(...MAY_PARALYZE) && !defender.status)
+    || (move.named('Smelling Salts') && defender.hasStatus('par')) || (move.named(...TAKES_TARGET_ITEM) && !!defender.item);
+}
+
+/** The Mirror Herb or Opportunist that copies the other side's stat boosts, or undefined. */
+function boostCopier(pokemon) {
+  if (pokemon.hasItem('Mirror Herb')) return pokemon.item;
+  return pokemon.hasAbility('Opportunist') ? pokemon.ability : undefined;
+}
+
+/**
+ * What the Pokemon's own ability or item can do to its Speed, or to its place on the field, whichever side it is on.
+ * `held` is its item even where Magic Room switches that off: losing it still activates Unburden. Which hits use
+ * up or remove an item is not modelled, so any item counts.
+ */
+function ownReaction(pokemon, held, stages) {
+  if (pokemon.hasAbility('Unburden') && !pokemon.abilityOn && held) return pokemon.ability;
+  if (pokemon.hasAbility('Emergency Exit', 'Wimp Out')) return pokemon.ability;
+  if (pokemon.hasItem('Salac Berry', 'Starf Berry', 'Eject Pack')) return pokemon.item;
+  return pokemon.hasItem('White Herb') && (stages < 0 || pokemon.boosts.spe < 0) ? pokemon.item : undefined;
+}
+
+/** The ability or item that makes the user's Speed after this hit unpredictable, or undefined. */
+function userReaction(move, attacker, defender, held, drop, raise) {
+  const own = ownReaction(attacker, held, raise) || (drop > 0 ? boostCopier(attacker) : undefined);
+  if (own) return own;
+  if (defender.hasItem('Red Card')) return defender.item;
+  const reacts = defender.hasAbility('Cotton Down', 'Gulp Missile', 'Sand Spit', 'Seed Sower')
+    || (defender.hasAbility('Mirror Armor') && attemptedSpeedDrop(move, attacker) > 0 && !ignoresAbility(attacker, defender) && !defender.hasItem('Covert Cloak'))
+    || (move.flags.contact && (defender.hasAbility('Effect Spore', 'Gooey', 'Lingering Aroma', 'Mummy', 'Pickpocket', 'Static', 'Tangling Hair', 'Wandering Spirit')
+      || (defender.hasAbility('Flame Body', 'Poison Point') && attacker.hasAbility('Quick Feet') && !attacker.status)));
   return reacts ? defender.ability : undefined;
 }
 
-/** What makes the target's Speed after this hit unpredictable, or undefined. */
-function unknownTargetSpeed(move, attacker, defender, drop) {
-  if (move.named(...CHANGES_TARGET_SPEED, 'Fling', 'G-Max Replenish') || (move.named(...MAY_PARALYZE) && !defender.status)
-    || (move.named('Smelling Salts') && defender.hasStatus('par')) || (move.named(...TAKES_TARGET_ITEM) && defender.item)) return move.name;
+/** The same for the target. `hit` is the engine's move, with its final type and category. */
+function targetReaction(move, hit, attacker, defender, held, drop) {
+  const own = ownReaction(defender, held, drop);
+  if (own) return own;
+  if (defender.hasItem('Eject Button')) return defender.item;
   if (attacker.hasAbility('Magician') && !attacker.item && defender.item) return attacker.ability;
-  if (defender.hasItem('Salac Berry', 'Starf Berry') || (drop < 0 && defender.hasItem('White Herb', 'Eject Pack'))) return defender.item;
-  const reacts = defender.hasAbility('Anger Shell') || (defender.hasAbility('Weak Armor') && move.category === 'Physical')
-    || (defender.hasAbility('Rattled') && move.hasType('Bug', 'Dark', 'Ghost'));
+  const reacts = defender.hasAbility('Anger Shell') || (defender.hasAbility('Weak Armor') && hit.category === 'Physical')
+    || (defender.hasAbility('Rattled') && hit.hasType('Bug', 'Dark', 'Ghost')) || (defender.hasAbility('Steam Engine') && hit.hasType('Fire', 'Water'))
+    || (defender.hasAbility('Steadfast') && (attacker.hasItem("King's Rock", 'Razor Fang') || attacker.hasAbility('Stench')))
+    || (defender.hasAbility('Quick Feet') && !defender.status && attacker.hasAbility('Poison Touch', 'Toxic Chain'))
+    || (defender.hasAbility('Pickpocket', 'Wandering Spirit') && !!move.flags.contact);
   return reacts ? defender.ability : undefined;
 }
 
@@ -433,22 +471,35 @@ function resolveOrder(gens, attacker, defender, move, battle, assumptions) {
     first,
     movePriority: effectivePriority(gens, a, move, field),
   };
-  /** Speeds after a hit that changes a Speed stage or breaks an Ice Face; left out where they are not predictable. */
-  const afterHit = (breaksIceFace) => {
+  /**
+   * Speeds after a hit that changes a Speed stage or breaks an Ice Face; left out where they are not predictable.
+   * An ability or item that can change a Speed is disclosed for every hit. `hit` is the engine's move.
+   */
+  const afterHit = (hit, connects, breaksIceFace) => {
+    const disclose = (causes) => assumptions.push('The turn order after the move is not predicted: ' + causes.join(' and ') + ' can change a Speed or force a switch');
+    if (!connects) {
+      const isAbsorbed = d.hasAbility('Motor Drive') && hit.hasType('Electric') && hit.category !== 'Status' && !field.defenderSide.isProtected;
+      if (isAbsorbed) disclose([d.ability]);
+      return;
+    }
     const drop = speedDropStages(move, a, d);
     const raise = speedRaiseStages(move, a);
-    if (drop === 0 && raise === 0 && !breaksIceFace) return;
+    const isReported = drop !== 0 || raise !== 0 || breaksIceFace;
+    const unknownUser = (isReported && changesUserSpeed(move) ? move.name : undefined) || userReaction(move, a, d, attacker.item, drop, raise);
+    const unknownTarget = (isReported && changesTargetSpeed(move, a, d) ? move.name : undefined) || targetReaction(move, hit, a, d, defender.item, drop)
+      || (raise > 0 || unknownUser || changesUserSpeed(move) ? boostCopier(d) : undefined);
+    const causes = [...new Set([unknownTarget, unknownUser])].filter(Boolean);
+    if (causes.length) disclose(causes);
+    if (!isReported) return;
     const shift = (pokemon, stages, side) => {
       // Protosynthesis / Quark Drive keep the stat they boosted first.
       if (isQPActive(pokemon, field)) pokemon.boostedStat = getQPBoostedStat(pokemon, gens);
       pokemon.boosts.spe = Math.max(-6, Math.min(6, pokemon.boosts.spe + stages));
       return battleSpeed(gens, pokemon, field, side);
     };
-    const unknownTarget = unknownTargetSpeed(move, a, d, drop);
-    const unknown = unknownTarget || unknownUserSpeed(move, a, d, raise);
-    if (unknown) assumptions.push('The turn order after the move is not predicted: ' + unknown + ' can change a Speed');
     if (!unknownTarget) report.defenderAfterMove = shift(breaksIceFace ? toNoiceFace(d) : d, drop, field.defenderSide);
-    if (unknown) return;
+    // An unpredictable target can also change the user's Speed (Mirror Herb, a stolen item).
+    if (causes.length) return;
     const attackerAfterMove = shift(a, raise, field.attackerSide);
     if (raise !== 0) report.attackerAfterMove = attackerAfterMove;
     report.firstAfterMove = late[0] || late[1] ? first : firstBySpeed(attackerAfterMove, report.defenderAfterMove, battle);
@@ -710,7 +761,7 @@ export function runCalculation(spec) {
       koChance = '';
     }
   }
-  if (connects) order.afterHit(breaksIceFace);
+  order.afterHit(result.move, connects, breaksIceFace);
   const maxHP = defender.maxHP();
   return {
     damage: damageByHit.length === 1 ? damageByHit[0] : null,

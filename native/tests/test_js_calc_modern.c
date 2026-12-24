@@ -334,6 +334,28 @@ static void check_champions_stats_and_speed(void) {
     check_json_int("Noice Face", 150, jl_get(speed, "defenderAfterMove"));
     check_json_str("180 > 150", "attacker", jl_get(speed, "firstAfterMove"));
     jl_free(doc);
+
+    /* A popped balloon activates Unburden (92 -> 184), which is not predicted. */
+    g_fixture = "gen8_max_strike_unburden_air_balloon";
+    doc = run(JS_CALC_RULESET_GEN69,
+              GEN(8, NEUTRAL("Cinccino", "Skill Link") ",\"isDynamaxed\":true",
+                  NEUTRAL("Hawlucha", "Unburden") ",\"abilityOn\":false,\"item\":\"Air Balloon\"", "\"name\":\"Tail Slap\"", ""));
+    speed = jl_get(doc, "speed");
+    check_json_int("Hawlucha before the move", 138, jl_get(speed, "defender"));
+    check("no Speed after the move", jl_get(speed, "defenderAfterMove") == NULL);
+    check("no order after the move", jl_get(speed, "firstAfterMove") == NULL);
+    jl_free(doc);
+
+    /* Contrary turns the drop into a boost, which Mirror Herb copies. */
+    g_fixture = "champions_mirror_herb_contrary";
+    doc = run(JS_CALC_RULESET_CHAMPIONS,
+              SP("\"species\":\"Rotom-Wash\",\"ability\":\"Levitate\",\"item\":\"Mirror Herb\",\"nature\":\"Timid\",\"sps\":{\"spe\":32}",
+                 NEUTRAL("Enamorus", "Contrary"), "\"name\":\"Electroweb\"", ""));
+    speed = jl_get(doc, "speed");
+    check_json_int("Rotom-Wash: floor(138 * 1.1)", 151, jl_get(speed, "attacker"));
+    check_json_int("Contrary: 126 * 3 / 2", 189, jl_get(speed, "defenderAfterMove"));
+    check("no order after the copied boost", jl_get(speed, "firstAfterMove") == NULL);
+    jl_free(doc);
 }
 
 /* ------------------------------------------------------------------ */

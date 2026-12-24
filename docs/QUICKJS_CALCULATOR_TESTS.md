@@ -453,13 +453,24 @@ Rules `modern-common.js` adds around the engine, for both bundles:
   including Clear Body and its equivalents, Contrary, Simple and Mold Breaker. Shield Dust and
   Sheer Force do not stop the Max Moves' effects.
   `firstAfterMove` is left out, and `assumptions` names the cause, when something else can
-  change a Speed: moves that change the user's own Speed (Flame Charge, Trailblaze, Rapid Spin,
-  Scale Shot, Aqua Step, Hammer Arm, Ice Hammer, V-create, ...), weather and terrain moves (Max
-  Geyser, Max Flare, Max Lightning, Ice Spinner, ...), possible paralysis (Nuzzle, Body Slam,
-  ...), item removal (Knock Off, Thief, ...), G-Max Foam Burst, reactive abilities (Gooey,
-  Cotton Down, Weak Armor, ...) and items (White Herb, Salac Berry, ...). `defenderAfterMove` is
-  left out too when the target's Speed is the uncertain one; that includes Max Hailstorm, whose
-  hail can restore the Ice Face. The turn order before the move is not affected.
+  change a Speed or force a switch: moves that change the user's own Speed (Flame Charge,
+  Trailblaze, Rapid Spin, Scale Shot, Aqua Step, Hammer Arm, Ice Hammer, V-create, ...), weather
+  and terrain moves (Max Geyser, Max Flare, Max Lightning, Ice Spinner, ...), possible paralysis
+  (Nuzzle, Body Slam, ...), item removal (Knock Off, Thief, ...), switching moves (U-turn, Dragon
+  Tail, ...), G-Max Foam Burst, and reactive abilities and items. `defenderAfterMove` is left out
+  too when the target's Speed is the uncertain one; that includes Max Hailstorm, whose hail can
+  restore the Ice Face. The turn order before the move is not affected.
+- **Reactive abilities and items** are never modelled, only disclosed, and that also happens for
+  hits that have no post-move Speeds to report:
+  - Inactive Unburden on either side while its holder has any item, in Magic Room too. Which hits
+    use up or remove an item is not modelled.
+  - Mirror Herb and Opportunist when the other side's Speed can rise (Max Airstream, Flame Charge,
+    or Contrary turning a drop into a boost).
+  - Weak Armor, Rattled, Steam Engine, Motor Drive (when it absorbs the move), Anger Shell, Gooey,
+    Cotton Down, and Mirror Armor when it reflects a Speed drop.
+  - White Herb, Salac Berry, Eject Button, Eject Pack, Red Card, Emergency Exit and Wimp Out.
+
+  Clear Amulet, Covert Cloak and Shield Dust stop a Speed drop, so there is nothing to report.
 - **Rivalry** needs both genders, but only when the attacker has it and it is not suppressed.
 - **Spicy Spray** burns on every strike, so multi-strike physical moves into it are
   refused unless the attacker cannot be burned: it already has a status, is Fire-type

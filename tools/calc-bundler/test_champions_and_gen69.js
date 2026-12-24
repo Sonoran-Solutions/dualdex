@@ -589,6 +589,71 @@ for (const raw of ['{not json', 'null', '[]', '']) rejects(gen69, 'malformed ' +
     const bundle = mon('Iron Bundle', 'Quark Drive', { item: 'Booster Energy' });
     r = gen69(g(9, mon('Rotom-Wash', 'Levitate'), bundle, 'Electroweb'));
     speeds('Quark Drive keeps its stat after a Speed drop', r, [undefined, 156, 'defender']);
+
+    // Reactive abilities and items (attempt-4 P2-01, P2-02). `because`: what the assumption must name; null: no such assumption.
+    const reactive = (name, result, expected, because) => {
+      speeds(name, result, expected);
+      const said = (result.assumptions || []).filter((text) => notPredicted.test(text));
+      check(name + (because ? ' says why' : ' needs no note'), because ? said.length === 1 && said[0].includes(because) : said.length === 0, JSON.stringify(result.assumptions));
+    };
+    const NONE = [undefined, undefined, undefined];
+    // Hawlucha 118+20 = 138 -> 92, or 184 once the popped balloon activates Unburden.
+    const hawlucha = (extra) => mon('Hawlucha', 'Unburden', Object.assign({ abilityOn: false }, extra));
+    const balloon = hawlucha({ item: 'Air Balloon' });
+    r = strike(max('Cinccino', 'Skill Link'), balloon);
+    reactive('Max Strike pops an Unburden Air Balloon', r, NONE, 'Unburden');
+    check('Max Strike into Hawlucha keeps damage and the order before it', same(r.range, [90, 106]) && r.speed.defender === 138 && r.speed.first === 'defender', JSON.stringify(r));
+    // Hitmonlee 87+20 = 107, 214 once the Gem is used; Noice Face 150 is still known.
+    const hitmonlee = (item) => mon('Hitmonlee', 'Unburden', { abilityOn: false, item });
+    reactive('Normal Gem activates the user\'s Unburden', vsEiscue(hitmonlee('Normal Gem'), 'Fake Out'), [undefined, 150, undefined], 'Unburden');
+    reactive('Unburden without an item is predictable', vsEiscue(hitmonlee(undefined), 'Fake Out'), [undefined, 150, 'defender'], null);
+
+    const rotom = mon('Rotom-Wash', 'Levitate'); // 106
+    const snorlax = (ability, extra) => mon('Snorlax', ability, extra); // 50 -> 33
+    const everywhere = [['Gen 6', gen69, (a, d, m, f) => g(6, a, d, m, f)], ['Gen 7', gen69, (a, d, m, f) => g(7, a, d, m, f)]].concat(systems);
+    for (const [label, calc, request] of everywhere) {
+      const web = (attacker, defender, field) => calc(request(attacker, defender, 'Electroweb', field));
+      reactive(label + ' Electroweb pops an Unburden Air Balloon', web(rotom, balloon), NONE, 'Unburden');
+      reactive(label + ' Unburden with abilityOn not given', web(rotom, mon('Hawlucha', 'Unburden', { item: 'Air Balloon' })), NONE, 'Unburden');
+      reactive(label + ' Magic Room does not keep the item from being lost', web(rotom, balloon, { isMagicRoom: true }), NONE, 'Unburden');
+      reactive(label + ' Electroweb into Unburden without an item', web(rotom, hawlucha()), [undefined, 92, 'attacker'], null);
+      reactive(label + ' Electroweb into active Unburden', web(rotom, hawlucha({ abilityOn: true })), [undefined, 184, 'defender'], null);
+      reactive(label + ' ordinary Electroweb', web(rotom, snorlax('Thick Fat')), [undefined, 33, 'attacker'], null);
+      reactive(label + ' Shield Dust blocks Electroweb', web(rotom, snorlax('Shield Dust')), NONE, null);
+      reactive(label + ' Electroweb into Weak Armor', web(rotom, snorlax('Weak Armor')), [undefined, 33, 'attacker'], null);
+      reactive(label + ' Rock Tomb into Weak Armor', calc(request(cinccino, snorlax('Weak Armor'), 'Rock Tomb')), NONE, 'Weak Armor');
+      reactive(label + ' Motor Drive absorbs Electroweb', web(rotom, snorlax('Motor Drive')), NONE, 'Motor Drive');
+      reactive(label + ' Protect keeps Motor Drive from activating', web(rotom, snorlax('Motor Drive'), { defenderSide: { isProtected: true } }), NONE, null);
+      reactive(label + ' Mold Breaker ignores Motor Drive', web(mon('Rotom-Wash', 'Mold Breaker'), snorlax('Motor Drive')), [undefined, 33, 'attacker'], null);
+      reactive(label + ' Rattled', calc(request(cinccino, snorlax('Rattled'), 'Knock Off')), NONE, 'Rattled');
+    }
+    reactive('suppressed Unburden is predictable', gen69(g(9, mon('Weezing', 'Neutralizing Gas'), balloon, 'Electroweb')), [undefined, 92, 'defender'], null); // 80 < 92
+    for (const [label, calc, request] of systems.slice(1)) {
+      const web = (attacker, defender) => calc(request(attacker, defender, 'Electroweb'));
+      // Rotom-Wash floor((86+20+32) * 1.1) = 151, or 226 with the copied boost; Enamorus 106+20 = 126 -> 189.
+      const fast = (ability, item) => mon('Rotom-Wash', ability, Object.assign({ nature: 'Timid', item }, label === 'Champions' ? { sps: { spe: 32 } } : { evs: { spe: 252 } }));
+      const enamorus = (item) => mon('Enamorus', 'Contrary', { item });
+      r = web(fast('Levitate', 'Mirror Herb'), enamorus());
+      reactive(label + ' Mirror Herb copies a Contrary boost', r, [undefined, 189, undefined], 'Mirror Herb');
+      check(label + ' Speeds before the copied boost', r.speed.attacker === 151 && r.speed.defender === 126, JSON.stringify(r.speed));
+      reactive(label + ' Opportunist copies a Contrary boost', web(fast('Opportunist'), enamorus()), [undefined, 189, undefined], 'Opportunist');
+      reactive(label + ' Contrary boost without a copier', web(fast('Levitate'), enamorus()), [undefined, 189, 'defender'], null);
+      reactive(label + ' Mirror Herb does not copy a drop', web(fast('Levitate', 'Mirror Herb'), mon('Enamorus', 'Healer')), [undefined, 84, 'attacker'], null);
+      for (const item of ['Clear Amulet', 'Covert Cloak']) {
+        reactive(label + ' ' + item + ' blocks the Contrary boost', web(fast('Levitate', 'Mirror Herb'), enamorus(item)), NONE, null);
+      }
+      reactive(label + ' Mirror Herb copies the user\'s Flame Charge', calc(request(cinccino, Object.assign({}, eiscue, { item: 'Mirror Herb' }), 'Flame Charge')), NONE, 'Mirror Herb');
+      reactive(label + ' Mirror Armor reflects Electroweb', web(rotom, snorlax('Mirror Armor')), NONE, 'Mirror Armor');
+      reactive(label + ' Covert Cloak leaves Mirror Armor nothing to reflect', web(rotom, snorlax('Mirror Armor', { item: 'Covert Cloak' })), NONE, null);
+      reactive(label + ' Mold Breaker ignores Mirror Armor', web(mon('Rotom-Wash', 'Mold Breaker'), snorlax('Mirror Armor')), [undefined, 33, 'attacker'], null);
+      reactive(label + ' Steam Engine', calc(request(rotom, snorlax('Steam Engine'), 'Hydro Pump')), NONE, 'Steam Engine');
+      for (const ability of ['Anger Shell', 'Emergency Exit', 'Wimp Out']) reactive(label + ' ' + ability, web(rotom, snorlax(ability)), NONE, ability);
+      for (const item of ['Salac Berry', 'Eject Button', 'Eject Pack', 'White Herb']) {
+        reactive(label + ' ' + item, web(rotom, snorlax('Thick Fat', { item })), NONE, item);
+      }
+      reactive(label + ' Red Card removes the user', web(rotom, snorlax('Thick Fat', { item: 'Red Card' })), [undefined, 33, undefined], 'Red Card');
+      reactive(label + ' U-turn removes the user', calc(request(cinccino, eiscue, 'U-turn')), [undefined, 150, undefined], 'U-turn');
+    }
   }
   {
     // Rivalry genders (attempt-3 P2-02). Luxray Atk 140, Crunch 80 BP, no STAB, vs Weezing Def 140.

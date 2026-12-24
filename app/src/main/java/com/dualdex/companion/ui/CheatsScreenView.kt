@@ -109,7 +109,7 @@ class CheatsScreenView(
                         owner = this@CheatsScreenView,
                         onDismiss = action::cancel
                     )
-                    dialog.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(DualDexTheme.Color.danger)
+                    dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(DualDexTheme.Color.danger)
                 }
             }
             val lpPreset = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1.0f).apply {
@@ -341,7 +341,7 @@ class CheatsScreenView(
                         owner = this@CheatsScreenView,
                         onDismiss = action::cancel
                     )
-                    dialog.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(DualDexTheme.Color.danger)
+                    dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(DualDexTheme.Color.danger)
                 }
                 actionRow.addView(deleteBtn)
                 detailsLayout.addView(actionRow)

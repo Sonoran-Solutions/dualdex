@@ -1,30 +1,24 @@
 # DualDex
 
-DualDex is an open-source Android GBA emulator and live Pokémon companion built primarily for the **AYN Thor** dual-screen handheld.
+DualDex is an open-source Android GBA emulator and live Pokémon companion. It was built first for the **AYN Thor** dual-screen handheld, and it now also adapts to single-screen phones, tablets, foldables and external displays.
 
-The project started from a pretty simple idea: if the Thor already has a second screen, it should be doing something useful while you play. The top display runs the game, while the bottom display can show live party information, battle tools, damage calculations, documentation, saves, and other game-specific companion features.
+The project started from a simple idea: if the Thor already has a second screen, it should be doing something useful while you play. On a dual-screen handheld the top display runs the game and the bottom display shows live party information, battle tools, damage calculations, documentation, saves and other game-specific companion features. On a single screen, DualDex fits the game and the companion into one window (a docked rail, a stacked pane, a modal sheet or a compact battle glance strip), depending on the window's measured size and posture.
 
-DualDex reads game state directly from the emulator for supported ROM profiles, so information like your party or current opponent can be pulled into the companion without having to enter everything by hand.
+For supported ROM profiles, DualDex reads game state directly from the emulator, so your party or current opponent appears in the companion without being entered by hand.
 
-> **Project status:** DualDex is preparing its first Early Access build, **`0.9.0-beta.1`**, which has **not shipped yet** (the development identity is still `0.9.0-dev`).
+> **Project status:** DualDex is preparing its first Early Access build, **`0.9.0-beta.1`**, which has **not shipped yet**. The development identity is still `0.9.0-dev`.
 >
 > **Already on `main`:**
-> - **Heart & Soul 2.0.5** is complete — exact `Release-v2.0.5` (upstream commit `1f42b74dff…`) at ROM SHA-256 `edf76ecf2a1c23a65c62ab63b1c0e775965978c81baeed20e249e96b3417679b` is the only H&S build trusted for live memory reads. Its core live-companion, battle, map and bounded calculator integration is frozen behind a correctness-only freeze, with verified arithmetic/oracle evidence across its admitted set and an `ESTIMATED` live-session calculator ceiling ([docs/HNS_CALCULATOR_FINAL_PREBETA_ACCEPTANCE.md](docs/HNS_CALCULATOR_FINAL_PREBETA_ACCEPTANCE.md)).
+> - **Heart & Soul 2.0.5** is complete. Exact `Release-v2.0.5` (upstream commit `1f42b74dff…`) at ROM SHA-256 `edf76ecf2a1c23a65c62ab63b1c0e775965978c81baeed20e249e96b3417679b` is the only H&S build trusted for live memory reads. Its live companion, battle, map and bounded calculator integration has verified arithmetic/oracle evidence across the admitted set and an `ESTIMATED` live-session calculator ceiling ([docs/HNS_CALCULATOR_FINAL_PREBETA_ACCEPTANCE.md](docs/HNS_CALCULATOR_FINAL_PREBETA_ACCEPTANCE.md)).
+> - **16 exact-hash verified ROM profiles** (plus 1 unverified profile). All 16 have verified live battle-state reads and Battle UI/cursor observation. 15 of the 16 are strictly read-only; only **Heart & Soul 2.0.5** enables Singles tap-to-select move injection (`moveSelectionVerified = true`, through `BattleInputAdapter.executeSelectMove` when enabled in Settings outside RetroAchievements Hardcore). Full interactive touch and party controls (`interactiveControlsVerified` / `partySwitchVerified`) stay fail-closed everywhere (see [ROM profiles](#rom-profiles)).
+> - **Adaptive dual-screen and single-screen UI** (adaptive Phases 0–4): session continuity across rotation and fold changes, `DisplayLayoutPolicy` layouts for phones, tablets, foldables and external monitors, an explicit input-ownership router, touch controls v2, a battle glance HUD and compact companion chrome. Hardware acceptance on phones, tablets and foldables is still pending (see [Adaptive layouts](#adaptive-layouts-dual-screen-and-single-screen)).
 > - **Navigator** companion shell with in-game-style Party slots and a DS-style 2×2 battle move grid with tap-to-select moves.
-> - **Save safety:** SHA-256 ROM identity, atomic battery saves, SAF mirror, session identity binding with stale-observation rejection, and save-only Android backup/device-transfer allowlists.
-> - **Quick wins:** smart fast-forward, hotkey chords, frontend launch, save sharing, GitHub Releases updater, ten save-state slots with thumbnails, status bar, touch overlay, foe-team panel, L2/R2 quick save/load.
-> - **Pokémon Unbound 2.1.1.1:** exact candidate SHA-256 (`7aa25bbf…739f7`), native party/location/map-name reading, 2-boot-verified live battle reads (`battleStateReadVerified = true`, wild single `0x4` + two-opponent trainer double `0x20000D`) and read-only Battle UI + action/move cursors (`battleUiVerified = true`, `commandCursorVerified = true`, `moveCursorVerified = true`, `interactiveControlsVerified = false`), `25 × 30 × 58`-byte CFRU PC Box reading, a host CFRU damage oracle corpus, and production calculator **`ESTIMATED` mode** (Singles ordinary-hit, capped at `ESTIMATED` with `UNBOUND_CFRU_SOURCE_APPROXIMATE`); exact-ROM table/Thumb oracle parity and Thor hardware verification remain open.
-> - **Waves 1–3 differentiators & ROM onboarding pipeline (merged on `main` @ `2b0507d`, pending Thor verification):** declarative `gamedata/` native reader (`#8`, `#152`), Nuzlocke tracker + gravestone Party UI, Calc-Driven Best Switch panel, in-app BPS/UPS ROM patcher, `Copy Diagnostics` + multi-handheld display selection, PC Box viewer + Send-to-Calc, vendored MIT RetroAchievements (`rcheevos v12.5.0`) with Hardcore policy, CFRU/expansion/vanilla-inplace extractors + runtime ROM table hydration, clean-room 4bpp `RomIconDecoder` / `RomIconCache` (runtime decoder landed; production currently renders fallback artwork until verified ROM icon-table layouts are populated) & Live Pokédex, experimental R.O.W.E. v2.1.9.1 player-party support (calculator requests stay fail-closed until verified move categories exist), and CI-enforced mGBA core deduplication (`#19`).
-> - **Wave 4 (`e218316`) & Wave 5 (`7d13aaa` + PR 5, pending Thor verification):**
->   - **Wave 4 (`#219`):** Live Bag & Trainer Card native reader + UI, hint-first spoiler-safe Guide tab (`GuideEngine` / `GuideScreenView`), bounded `RewindBuffer` & WSOLA pitch-steady Fast-Forward audio (`PitchSteadyAudioProcessor`), `VanillaTouchBattleController`, and clean-room LZ77 runtime Region Map extractor (`RomRegionMapExtractor`).
->   - **Wave 5 (`#221`):** GBA pixel-grid Party tab (`PartyScreenView`, `PartySlotModel`) & clean-room procedural pixel chrome (`PixelChrome`, `DualDexTheme`, `DualDexComponents`, `#178`-safe; Thor visual check & optional ROM-art phase 2 remain open).
->   - **Wave 5 (`#222`):** Dedicated single-owner emulator thread (`EmulatorThreadExecutor`) & serialized command queue in `LibretroCoreCoordinator` with mutex-guarded framebuffer & audio snapshot reads that bypass the emulator command queue (`#5`; Thor long-soak gate remains open).
->   - **Wave 5 (`#220`):** Verified mGBA core provenance (`CoreProvenance` + stripped APK SHA-256 verification in `ci.sh`) & safe ROM title in `DiagnosticsFormatter`; reconciled Settings controller mappings (`X/Y -> Turbo A/Turbo B (mGBA core)`, dual-trigger `HoldSpeedState`); `#75` emulator-neutral `Import .sav` wording, pre-staged `Export / Backup All Saves` ZIP with `SecureDirectoryStream` + checksummed `manifest.json`, persistent schema versioning (`StorageSchemaMigration` v1) with read-only downgrade guard, `UserFacingErrorMapper`, serialized `SaveShareStore`; and `OfflineGuideContent` / `DocsWebViewPolicy` HTTPS hardening (`DocsScreenView`).
->   - **Wave 5 (`#223` & PR 5):** Production runtime wiring of `RewindBuffer` (`Select + L1` / `L2` / `Off`, Hardcore enforcement clearing rewind history) and `VanillaTouchBattleController` (`interactivePolicyLock`, tri-state `BattlePresence` Run feedback — **note: while all 16 verified ROM profiles now have `battleStateReadVerified = true` and 12 also have read-only `battleUiVerified = true`, interactive button injection stays fail-closed across vanilla, CFRU, and Expansion profiles with `interactiveControlsVerified = false` and `moveSelectionVerified = false`; only Heart & Soul 2.0.5 enables `moveSelectionVerified = true`**), plus the inline `#178`-safe About section, [Privacy Policy](docs/PRIVACY_POLICY.md), sideloading install instructions, and FAQ/troubleshooting.
+> - **Save safety:** SHA-256 ROM identity, atomic battery saves, SAF mirror, session identity binding with stale-observation rejection, save-only Android backup/device-transfer allowlists, and an `Export / Backup All Saves` ZIP with a checksummed manifest.
+> - **Quick wins and differentiators:** smart fast-forward, hotkey chords, frontend launch, save sharing, GitHub Releases updater, ten save-state slots with thumbnails, status bar, touch overlay, foe-team panel, L2/R2 quick save/load, declarative `gamedata/` native reader, Nuzlocke tracker, Calc-Driven Best Switch panel, in-app BPS/UPS ROM patcher, `Copy Diagnostics`, PC Box viewer + Send-to-Calc, vendored MIT RetroAchievements (`rcheevos v12.5.0`) with Hardcore policy, Live Bag & Trainer Card, a hint-first spoiler-safe Guide tab, bounded rewind, pitch-steady fast-forward audio, a GBA pixel-grid Party tab, and a dedicated single-owner emulator thread.
 >
-> **`0.9.0-beta.1` ROM list (owner-approved):** exact Vanilla FireRed (rev 0/1), exact Vanilla Emerald, exact Heart & Soul 2.0.5, and exact Pokémon Unbound 2.1.1.1. **R.O.W.E. (#59)** and **quota-aware cloud backup (#186/#194)** are deliberately deferred to post-beta. Compatibility tiers are **Tier A** (verified live memory + `VERIFIED` calculator) and **Tier B** (verified live memory + `ESTIMATED` calculator), so new CFRU and pokeemerald-expansion hacks can onboard safely without waiting for a full oracle campaign.
+> **`0.9.0-beta.1` ROM list (owner-approved):** exact Vanilla FireRed (rev 0/1), exact Vanilla Emerald, exact Heart & Soul 2.0.5, and exact Pokémon Unbound 2.1.1.1. **R.O.W.E. (#59)** and **quota-aware cloud backup (#186/#194)** are deliberately deferred to post-beta.
 >
-> Remaining beta gates are hardware/release work, not feature work: AYN Thor hardware acceptance remains at **HOLD** per [docs/THOR_HARDWARE_ACCEPTANCE.md](docs/THOR_HARDWARE_ACCEPTANCE.md) (outstanding §5 matrix rows/subchecks and the continuous `>= 60`-minute soak `F1` remain open, alongside the unrun disposable-device cloud/device-transfer restore checks), and no build has been signed with the permanent production key. The Assistant has been removed from the build (source kept under `disabled/assistant/`), and the [#17 cheat policy](docs/CHEAT_COMPATIBILITY.md) ships no built-in cheats without exact-target evidence.
+> The remaining beta gates are hardware and release work, not feature work. AYN Thor hardware acceptance remains at **HOLD** per [docs/THOR_HARDWARE_ACCEPTANCE.md](docs/THOR_HARDWARE_ACCEPTANCE.md): outstanding §5 matrix rows and subchecks and the continuous `>= 60`-minute soak `F1` are still open, as are the unrun disposable-device cloud/device-transfer restore checks. No build has been signed with the permanent production key yet. The operator procedure for these runs is [docs/QA_SOAK_RUNBOOK.md](docs/QA_SOAK_RUNBOOK.md). The Assistant has been removed from the build (source kept under `disabled/assistant/`), and under the [#17 cheat policy](docs/CHEAT_COMPATIBILITY.md) DualDex ships no built-in cheats without exact-target evidence.
 >
 > See [docs/EARLY_ACCESS_PLAN.md](docs/EARLY_ACCESS_PLAN.md) for the roadmap and parallel execution matrix, and [docs/HNS_ISSUE_40_CLOSURE_AUDIT.md](docs/HNS_ISSUE_40_CLOSURE_AUDIT.md) for exactly what is verified for H&S 2.0.5.
 
@@ -38,180 +32,218 @@ DualDex uses an embedded **mGBA libretro core** for Game Boy Advance emulation.
 
 Current emulator features include:
 
-- Android `arm64-v8a` support for the AYN Thor, plus `x86_64` builds for development/testing
+- Android `arm64-v8a` support for the AYN Thor and other Android devices, plus `x86_64` builds for development and testing
 - OpenGL ES rendering
-- Pixel-perfect, sharp bilinear, LCD-grid, and CRT-style display options
-- Audio through Android `AudioTrack`
-- Fast-forward support
-- Battery saves and save states
-- ROM loading from Android storage
-- Battery-save import/export support
-
-The emulator runs on the Thor's main display while the companion UI is presented on the second display.
+- Pixel-perfect, sharp bilinear, LCD-grid and CRT-style display options
+- Audio through Android `AudioTrack`, with pitch-steady audio during fast-forward
+- Fast-forward, bounded rewind, battery saves and ten save-state slots
+- ROM loading from Android storage (SAF) and from frontends such as ES-DE and Daijisho
+- Battery-save import/export and save sharing with other emulators
 
 ### Live Pokémon companion
 
-For recognized and supported game profiles, DualDex can read Pokémon data directly from emulated memory and surface it in the companion UI.
+For recognized and supported game profiles, DualDex reads Pokémon data directly from emulated memory and shows it in the companion UI.
 
-Depending on the game/profile, that can include:
+Depending on the game and profile, that can include:
 
-- Current party
-- Levels, moves, HP, stats, IVs, and EVs where applicable
-- Active battle opponent
+- Current party, levels, moves, HP, stats, and IVs/EVs where applicable
+- Active battle opponent and stat stages
 - Type matchups
-- Location/map information
+- Location and map information
+- PC Box contents
 - Automatic calculator attacker/defender data
 - ROM-specific mechanics and custom species data
 
-One of the current beta-hardening goals is making sure DualDex never shows confident-looking live data when the exact ROM layout has not been verified. Unsupported or unverified games should still be playable as normal GBA games without unsafe companion parsing.
+DualDex must never show confident-looking live data when the exact ROM layout has not been verified. Unsupported or unverified games still play as normal GBA games, without unsafe companion parsing.
 
 ### Damage calculator
 
-DualDex embeds `@smogon/calc` locally through QuickJS-NG. Calculations run on-device and do not require a network connection.
+DualDex embeds `@smogon/calc` locally through QuickJS-NG. Calculations run on-device and need no network connection.
 
-The calculator can use live party and opponent data when that information is available from the active game profile. It also supports common field settings such as weather, screens, and critical hits.
+The calculator can use live party and opponent data when the active game profile provides it. It also supports common field settings such as weather, screens and critical hits. ROM hacks change much more than species names, so calculator behavior follows explicit per-game rulesets (`VANILLA_GEN3`, `HNS_2_0_5`, `UNBOUND_CFRU`, `EXPANSION_TIER_B`, `CFRU_TIER_B`) instead of assuming every GBA Pokémon game uses vanilla Gen 3 mechanics. Each result is labelled **Verified** or **Approximate**, and requests outside a ruleset's proven scope are refused rather than guessed.
 
-ROM hacks can change a lot more than species names, so calculator behavior is being moved toward explicit per-game/version rules rather than assuming every GBA Pokémon game follows vanilla Gen 3 mechanics.
-
-**H&S calculator status:** The H&S calculator completed its planned pre-beta baseline with verified arithmetic/oracle evidence across 422 admitted move IDs and a 2,523-scenario oracle corpus, while its live-session production ceiling remains **`ESTIMATED`**. On **2026-12-17**, the project owner explicitly waived the post-beta precondition and lifted the pre-beta freeze early (`state: "lifted-by-owner"`) so bounded, source-audited move/ability/item backlog work can proceed while monotonically preserving the 422-move baseline and 14 hash-locked pre-beta evidence artifacts. See [docs/CALCULATOR_BETA_FREEZE.md](docs/CALCULATOR_BETA_FREEZE.md) and [docs/HNS_CALCULATOR_FINAL_PREBETA_ACCEPTANCE.md](docs/HNS_CALCULATOR_FINAL_PREBETA_ACCEPTANCE.md).
+**H&S calculator status:** The H&S calculator completed its planned pre-beta baseline with verified arithmetic/oracle evidence across 422 admitted move IDs and a 2,523-scenario oracle corpus, while its live-session production ceiling remains **`ESTIMATED`**. On **2026-12-17**, the project owner waived the post-beta precondition and lifted the pre-beta freeze early (`state: "lifted-by-owner"`). Bounded, source-audited backlog work has since grown the admitted set to 481 moves ([docs/HNS_POST_BETA_CALC_SLICE.md](docs/HNS_POST_BETA_CALC_SLICE.md)) while monotonically preserving the 422-move baseline and the 14 hash-locked pre-beta evidence artifacts. See [docs/CALCULATOR_BETA_FREEZE.md](docs/CALCULATOR_BETA_FREEZE.md) and [docs/HNS_CALCULATOR_FINAL_PREBETA_ACCEPTANCE.md](docs/HNS_CALCULATOR_FINAL_PREBETA_ACCEPTANCE.md).
 
 ### Companion tools
 
-The bottom-screen companion currently includes tools for things such as:
+The companion currently includes:
 
-- Party information
-- Damage calculations
-- Type matchups
-- Map/location data
-- Save management
-- Game documentation
-- Settings and emulator options
+- Party (GBA pixel-grid party screen, Nuzlocke gravestones)
+- Battle console, foe-team panel and Calc-Driven Best Switch
+- Damage calculator
+- Map/location data and the game's region map
+- PC Box viewer, Bag and Trainer Card
+- Spoiler-safe Guide and game documentation
+- Save management, RetroAchievements, settings and emulator options
 
-**Assistant status:** Removed from the app build, navigation, and Settings. We decided not to use it for now. Its implementation and tests are retained under `disabled/assistant/` for possible future reimplementation.
+**Assistant status:** Removed from the app build, navigation and Settings. Its implementation and tests are kept under `disabled/assistant/` for possible future reimplementation.
+
+## Adaptive layouts (dual-screen and single-screen)
+
+The adaptive architecture is specified in [docs/SINGLE_SCREEN_ADAPTIVE_PLAN.md](docs/SINGLE_SCREEN_ADAPTIVE_PLAN.md) and landed on `main` in adaptive Phases 0–4. Layout decisions come from the pure-JVM `DisplayLayoutPolicy`, which works from live `WindowMetrics`, window insets and `FoldingFeature` bounds rather than hardcoded device names.
+
+**Dual-screen handhelds and external displays**
+
+- **AYN Thor (primary target, zero-regression anchor):** the game runs on Display 0 and `CompanionPresentation` runs on Display 1. While an external companion display is active, `MainActivity` pins landscape.
+- **External monitors (HDMI / USB-C / DeX):** `Settings → Adaptive Display & Touch → External Monitor Role` chooses whether an external monitor shows the **Companion** or the **Game**. Built-in handheld second screens always stay Companion.
+- If the companion presentation detaches (for example after sleep or a display change), a **Restore Companion** button reattaches it without interrupting the game.
+
+**Single-screen phones, tablets and foldables**
+
+- **Phones:** portrait uses an aspect-fitted game, a battle glance strip and a bottom touch-control deck. Landscape defaults to game-dominant fullscreen with an opaque side-sheet companion, and you can opt into a docked rail.
+- **Tablets:** landscape shows a persistent docked companion rail (`320 dp` and wider) beside the game, and portrait stacks the game above the companion. Split-screen and freeform windows re-resolve the layout without restarting.
+- **Foldables (for example the Galaxy Z Fold family):** the cover screen uses the phone solver. The unfolded inner screen uses a rail or stack. Book posture (vertical half-open fold) splits along the crease, and tabletop posture (horizontal half-open fold) puts the game on the top half. Layout presets (**Auto**, **Docked Split**, **50/50 Crease**, **Clamshell Tabletop**, **Fullscreen**) are available from `Settings → Adaptive Display & Touch → Layout Override` and from the in-game **Save / Load** menu.
+
+**Shared building blocks**
+
+- **`EmulationSessionHolder` session continuity:** the running session (core, audio, SRAM/auto-resume, companion state) is retained across rotation, fold/unfold density changes, multi-window resize, display hot-plug and Activity recreation. The single `AdaptiveRootContainer` host never re-parents the live `GLSurfaceView`.
+- **`InputOwnershipRouter`:** game, text entry, WebView, modal overlay and dialog focus are tracked explicitly. Typing in companion text fields never reaches the game, and unplugging a controller releases every held input.
+- **`TouchOverlayView` v2:** dp-bounded controls (portrait deck, landscape pillarbox gutters, corner-anchored on tablets) with per-pointer pass-through and pressed visuals. Mode is **Auto / Always / Off / Hybrid**, and scale and opacity are adjustable.
+- **`BattleGlanceHudView`:** a peek strip that shows the current matchup on single-screen layouts, with TalkBack-friendly matchup nodes.
+- **`ChromeDensity.COMPACT`:** compact companion chrome with responsive Battle, Calc, PC Box, Map, Docs, Party and Settings panes for short (`340 dp`) and narrow (`320 dp`) windows.
+- **Auto-pause:** `Auto-Pause on Modal Overlay` (on by default) pauses play when a full-screen modal sheet covers more than half of the video. Docked rails keep gameplay live.
+
+The app currently targets `compileSdk`/`targetSdk 34` (`minSdk 28`), and both activities are resizeable for Android 16/17 large-screen behavior (owner decision `SD-4`). **Hardware status:** the adaptive work is covered by ROM-free unit and geometry fixture tests, but the plan's phone, tablet, foldable and Android 16/17 hardware acceptance matrix has **not** been signed off yet. Treat single-screen support as pre-beta until [docs/QA_SOAK_RUNBOOK.md](docs/QA_SOAK_RUNBOOK.md) records passing results.
 
 ## ROM profiles
 
-DualDex currently bundles 17 ROM profiles (16 exact-hash verified + 1 unverified):
+DualDex bundles **17 ROM profiles** in [`app/src/main/assets/profiles/`](app/src/main/assets/profiles/): 16 exact-SHA-256 verified profiles and 1 unverified profile. Trust is always by SHA-256, never by filename or header title.
 
-- **Vanilla Gen 3 (Tier A):** Pokémon Emerald (exact), Pokémon FireRed (exact rev 0/1), Pokémon LeafGreen (exact v1.1), Pokémon Ruby (exact v1.0/1.1), Pokémon Sapphire (exact v1.0/1.1) — all 5 have `battleStateReadVerified = true`; Emerald, LeafGreen, Ruby, and Sapphire also have read-only `battleUiVerified = true` / `commandCursorVerified = true` / `moveCursorVerified = true` (`interactiveControlsVerified = false`).
-- **Vanilla In-Place Hacks:** Pokémon Emerald Legacy (exact), Pokémon Emerald Kaizo (exact) — `battleStateReadVerified = true` and read-only `battleUiVerified = true` (`interactiveControlsVerified = false`).
-- **Heart & Soul (Tier B):** Pokémon Heart & Soul (exact `Release-v2.0.5`) — `battleStateReadVerified = true`, `battleUiVerified = true`, `moveSelectionVerified = true`, bounded `ESTIMATED` calculator (422-move monotonic floor).
-- **CFRU Hacks (Tier B):** Pokémon Unbound (exact 2.1.1.1 candidate), Pokémon Radical Red (exact 4.10), Pokémon GS Chronicles (exact 2.7.6), Pokémon Odyssey (exact 4.1) — all 4 have 2-boot-verified `battleStateReadVerified = true`, read-only `battleUiVerified = true` / `commandCursorVerified = true` / `moveCursorVerified = true` (`interactiveControlsVerified = false`), PC Box reading (`25 × 30 × 58` on Unbound/Radical Red/GS Chronicles; `14 × 30 × 80` on Odyssey), and `ESTIMATED` calculators (`UNBOUND_CFRU` / `CFRU_TIER_B`; see [docs/CFRU_LIVE_BATTLE_EVIDENCE.md](docs/CFRU_LIVE_BATTLE_EVIDENCE.md)).
-- **pokeemerald-expansion Hacks (Tier B):** Pokémon R.O.W.E. (exact 2.1.9.1 Experimental — also has read-only `battleUiVerified = true` and `21 × 30 × 52` PC Box), Pokémon Emerald Imperium (exact 1.3.1), Pokémon Emerald Seaglass (exact 3.0), Pokémon Lazarus (exact 2.0) — all 4 have `battleStateReadVerified = true` and `EXPANSION_TIER_B` (`ESTIMATED`).
-- **Unverified:** Pokémon Ghost Grey (`isVerified = false`, no hashes — recognized/unverified, emulation only; no support claimed).
+| Family | Profile (exact build) | Live battle / read-only Battle UI | Calculator | Evidence |
+|---|---|---|---|---|
+| Vanilla Gen 3 | Emerald (USA/Europe), FireRed (USA/Europe Rev 0 and Rev 1), LeafGreen (V1.1), Ruby (V1.1), Sapphire (Rev 2) | `battleStateReadVerified`, `battleUiVerified`, command/move cursors: **true** | `VANILLA_GEN3`, **Verified** ceiling for retail builds; live in-battle forecasts are capped at Approximate because badge boosts are not read | [VANILLA_CALCULATOR_EVIDENCE](docs/VANILLA_CALCULATOR_EVIDENCE.md), [VANILLA_BATTLE_UI_EVIDENCE](docs/VANILLA_BATTLE_UI_EVIDENCE.md) |
+| Vanilla in-place hacks | Emerald Legacy (v1.1.4), Emerald Kaizo | **true** (as above) | `VANILLA_GEN3`, **Approximate** (hack edits not individually audited) | [VANILLA_BATTLE_UI_EVIDENCE](docs/VANILLA_BATTLE_UI_EVIDENCE.md) |
+| Heart & Soul | Heart & Soul `Release-v2.0.5` | **true**, plus `moveSelectionVerified = true` (the only profile with it) | `HNS_2_0_5`, **Approximate** live-session ceiling (422-move monotonic floor, 481 admitted) | [HNS_2_0_5_COMPATIBILITY_EVIDENCE](docs/HNS_2_0_5_COMPATIBILITY_EVIDENCE.md), [HNS_ISSUE_40_CLOSURE_AUDIT](docs/HNS_ISSUE_40_CLOSURE_AUDIT.md) |
+| CFRU | Unbound (2.1.1.1 candidate), Radical Red 4.10, GS Chronicles 2.7.6, Pokémon Odyssey 4.1 | **true** (2-boot verified) | `UNBOUND_CFRU` (Unbound) / `CFRU_TIER_B`, **Approximate**, Singles ordinary hits | [CFRU_LIVE_BATTLE_EVIDENCE](docs/CFRU_LIVE_BATTLE_EVIDENCE.md), [UNBOUND_RELEASE_EVIDENCE](docs/UNBOUND_RELEASE_EVIDENCE.md) |
+| pokeemerald-expansion | R.O.W.E. 2.1.9.1 Experimental, Emerald Imperium 1.3.1, Emerald Seaglass 3.0, Pokémon Lazarus 2.0 | **true** (2-boot verified) | `EXPANSION_TIER_B`, **Approximate**, Singles ordinary hits | [ROWE_LIVE_BATTLE_AND_LOCATION_EVIDENCE](docs/ROWE_LIVE_BATTLE_AND_LOCATION_EVIDENCE.md), [EXPANSION_TRIO_LIVE_EVIDENCE](docs/EXPANSION_TRIO_LIVE_EVIDENCE.md) |
+| Unverified | Ghost Grey | `isVerified = false`, no hashes | none | Emulation only; no companion support claimed |
 
-Profile presence does **not** mean every release of that game or hack is verified. Exact-version detection, memory-layout validation, and calculator accuracy are required before a profile can make authoritative companion claims.
+Notes and limits:
 
-For `0.9.0-beta.1` the owner-approved ROM list is **exact Vanilla FireRed, exact Vanilla Emerald, exact Heart & Soul 2.0.5, and exact Pokémon Unbound 2.1.1.1**.
+- **Interactive controls stay fail-closed.** No shipped profile sets `interactiveControlsVerified = true`, and only Heart & Soul 2.0.5 sets `moveSelectionVerified = true`. Every other profile is read-only for Battle UI and cursor observation.
+- **Live calculator scope is narrow.** Live in-battle forecasts are positively allowlisted per profile and battle kind (`native/src/pokemon_reader.c`):
+  - **Wild and trainer Singles:** Heart & Soul 2.0.5, Radical Red, Emerald Imperium, Emerald Seaglass, R.O.W.E.
+  - **Trainer Singles only:** FireRed, LeafGreen.
+  - **Wild Singles only:** Emerald, Ruby, Sapphire, Emerald Legacy, Emerald Kaizo, Unbound, GS Chronicles, Odyssey, Lazarus.
 
-- **R.O.W.E. (#59)** is **not** a `0.9.0-beta.1` blocker; exact-hash `rowe.json` (`R.O.W.E. v2.1.9.1 Experimental`) ships with verified 76-byte player & enemy party decoding (`PKMN_STORAGE_ROWE_76`), 96-byte `gBattleMons`, `SaveBlock1` location, Singles wild + trainer live battle & read-only Battle UI + cursors (`battleStateReadVerified = true`, `battleUiVerified = true`, `interactiveControlsVerified = false`), `21 × 30 × 52`-byte PC Box storage, and ROM-verified `RoweBaseStatsTable`/`RoweMoveMetaTable` powering `EXPANSION_TIER_B` (`ESTIMATED` Singles ordinary-hit; Doubles and adaptive `split == 3` moves remain fail-closed; Thor hardware testing remains open).
-- **Quota-aware cloud backup (#186/#194)** is deferred to post-beta; local atomic saves, device-to-device allowlists, and save sharing cover Early Access needs.
+  Forecasts fail closed on unmodelled weather, terrain, rooms, volatiles or fainted battlers. Doubles are refused on all 15 non-H&S profiles; Heart & Soul 2.0.5 admits only a settled, ordinary opposing-hit Doubles subset ([docs/HNS_DOUBLES_AUTHORITY.md](docs/HNS_DOUBLES_AUTHORITY.md)). Other unproven shapes are refused.
+- **PC Box reading** is supported on **all 16 verified profiles** (boxes × slots × record bytes):
+  - `14 × 30 × 80`: the 5 retail vanilla builds, Emerald Legacy, Emerald Kaizo, Heart & Soul 2.0.5 (Send-to-Calc intentionally disabled; see [docs/HNS_2_0_5_PC_BOX_EVIDENCE.md](docs/HNS_2_0_5_PC_BOX_EVIDENCE.md)), Emerald Imperium, Emerald Seaglass, Lazarus and Odyssey.
+  - `25 × 30 × 58`: Unbound, Radical Red and GS Chronicles.
+  - `21 × 30 × 52`: R.O.W.E.
+- **Open verification:** Unbound's publisher-patch identity and exact-ROM table/Thumb oracle parity are still open. No profile has completed full Thor hardware acceptance of its live battle/calculator matrix: Heart & Soul 2.0.5 has partial Thor wild-battle and tap-to-select evidence, and the other 15 profiles are headless 2-boot verified only. Lazarus trainer battles are not yet verified.
 
-Compatibility is organised in tiers so new hacks can onboard without a full calculator-oracle campaign first:
+Having a profile does **not** mean every release of that game or hack is verified. Exact-version detection, memory-layout validation and calculator accuracy are required before a profile can make authoritative companion claims.
 
-- **Tier A — Verified Live + Exact Calc.** Verified memory layout and a source/oracle-verified `VERIFIED` damage calculator (or an explicit, fail-closed calculator refusal). Currently the exact Vanilla Gen 3 builds (FireRed, Emerald, LeafGreen, Ruby, Sapphire) hold `VERIFIED` Gen 3 calculator capability with live battle-state reads enabled (`battleStateReadVerified = true`; interactive controls remain `false`). Unbound would require exact-ROM table/Thumb oracle verification before promotion beyond `ESTIMATED`.
-- **Tier B — Verified Live + Estimated Calc.** Verified memory layout plus damage numbers capped at an `ESTIMATED` ceiling. Currently Heart & Soul 2.0.5 (`ESTIMATED` live-session ceiling, 422-move monotonic floor), the 4 CFRU hacks (Unbound 2.1.1.1, Radical Red 4.10, GS Chronicles 2.7.6, Pokémon Odyssey 4.1), and the 4 pokeemerald-expansion hacks (R.O.W.E. 2.1.9.1, Emerald Imperium 1.3.1, Emerald Seaglass 3.0, Pokémon Lazarus 2.0).
+For `0.9.0-beta.1`, the owner-approved ROM list is **exact Vanilla FireRed, exact Vanilla Emerald, exact Heart & Soul 2.0.5, and exact Pokémon Unbound 2.1.1.1**. R.O.W.E. (#59) is not a beta blocker; its Thor hardware testing and interactive battle controls remain post-beta.
 
-Runtime trust still uses three explicit states:
+Compatibility is organized in tiers so new hacks can onboard without first running a full calculator-oracle campaign:
 
-- **Verified** — exact game/version SHA-256 is tested and supported
-- **Recognized / Unverified** — DualDex recognizes the game, but the exact build is not confirmed (emulation only)
-- **Unsupported** — emulation works, but live companion features are disabled
+- **Tier A (Verified Live + Exact Calc):** verified memory layout and a source/oracle-verified `VERIFIED` calculator, or an explicit fail-closed refusal. This tier currently covers the five exact retail vanilla builds.
+- **Tier B (Verified Live + Estimated Calc):** verified memory layout plus damage numbers capped at `ESTIMATED`. This tier currently covers Heart & Soul 2.0.5, the 4 CFRU hacks, the 4 pokeemerald-expansion hacks, and the two vanilla in-place hacks.
 
-See [docs/EARLY_ACCESS_PLAN.md](docs/EARLY_ACCESS_PLAN.md) for the full roadmap and execution matrix.
+At runtime, every ROM falls into one of three trust states:
+
+- **Verified:** the exact game/version SHA-256 is tested and supported.
+- **Recognized / Unverified:** DualDex recognizes the game, but the exact build is not confirmed (emulation only).
+- **Unsupported:** emulation works, but live companion features are disabled.
 
 ## Controls
 
-Standard GBA controls are mapped to the AYN Thor's physical controls: **D-Pad / Left Stick**, **A / B** (with a Settings toggle to swap physical A/B layout on AYN/Retroid handhelds), **L1 / R1**, **Start**, and **Select**. **Button X / Y** are forwarded to libretro (`RETRO_DEVICE_ID_JOYPAD_X` / `Y`), which the shipped mGBA core maps to **Turbo A / Turbo B** (not an app menu shortcut).
+On the AYN Thor and other handhelds, the standard GBA controls map to physical controls: **D-Pad / Left Stick**, **A / B** (Settings can swap the physical A/B layout on AYN/Retroid handhelds), **L1 / R1**, **Start** and **Select**. **Button X / Y** are forwarded to libretro (`RETRO_DEVICE_ID_JOYPAD_X` / `Y`), which the shipped mGBA core maps to **Turbo A / Turbo B**. They are not app menu shortcuts.
 
-App-level shortcuts are implemented on `main`; only the **L2 / R2** trigger mode is configurable in Settings (`Settings -> Controls`):
+**Hardware keyboards** (USB or Bluetooth) can play while the game owns input: arrow keys for the D-Pad, `Z` = A, `X` = B, `C` / `V` = Turbo A / Turbo B, `A` / `S` = L / R, `Enter` = Start, `Space` = Select. When a companion text field, WebView or dialog has focus, `InputOwnershipRouter` keeps those keys out of the game.
 
-- **L2 / R2** — behaviour follows the Settings "L2 / R2 Behavior" mode:
-  - **Quick Save / Load** (default): L2 quick-saves, R2 quick-loads (refuses stale-ROM saves; Quick Load is disabled in RetroAchievements Hardcore mode)
-  - **Speed Down / Up**: L2 steps emulation speed down, R2 steps it up (`1x`–`4x`)
-  - **Hold Slow / Fast**: holding L2 runs at `0.5x` slow-mo; holding R2 runs at `4x` fast-forward (handled via `HoldSpeedState`)
-  - **Disabled**: L2 / R2 perform no action
-- **Select + R1** — fixed hotkey chord (not configurable) that toggles fast-forward between `1x` and your last fast-forward step (with Smart fast-forward optionally dropping to `1x` in menus and on the region map)
-- **Rewind (`Select + L1`, `L2`, or `Off`)** — configurable in `Settings -> Emulation -> Rewind Hotkey` when Rewind is enabled (disabled and history cleared automatically while RetroAchievements Hardcore mode is active; setting Rewind Hotkey to `L2` overrides the `L2 / R2` trigger shortcut for `L2`)
-- Shortcut inputs (**L2**, **R2**, and whichever button completes the **Select + R1** or **Select + L1** chord) are consumed by DualDex and withheld from the GBA core
+App-level shortcuts:
 
-Further remapping and per-game binding options remain post-beta backlog. Shortcut behaviour is still subject to the remaining hardware soak before `0.9.0-beta.1`.
+- **L2 / R2:** behavior follows `Settings → Controls → L2 / R2 Behavior`:
+  - **Quick Save / Load** (default): L2 quick-saves and R2 quick-loads. Stale-ROM saves are refused, and Quick Load is disabled in RetroAchievements Hardcore mode.
+  - **Speed Down / Up:** L2 steps emulation speed down and R2 steps it up (`1x` to `4x`).
+  - **Hold Slow / Fast:** holding L2 runs at `0.5x` slow motion, and holding R2 runs at `4x` fast-forward (`HoldSpeedState`).
+  - **Disabled:** L2 / R2 do nothing.
+- **Select + R1:** a fixed hotkey chord that toggles fast-forward between `1x` and your last fast-forward step. Smart fast-forward can optionally drop to `1x` in menus and on the region map.
+- **Rewind (`Select + L1`, `L2`, or `Off`):** set in `Settings → Emulation → Rewind Hotkey` when Rewind is enabled. Rewind is disabled and its history cleared while RetroAchievements Hardcore mode is active. Setting the Rewind Hotkey to `L2` overrides the L2 / R2 trigger shortcut for `L2`.
+- **Companion Toggle Shortcut (`L3`, `R3`, or `Off`):** set in `Settings → Adaptive Display & Touch`. It opens and closes the companion on single-screen layouts.
+- **Back:** handles the top-most layer first: an open dialog, then a Docs page, then an open companion sheet, then a companion sub-screen. Only after that does it ask before exiting, or return to your frontend if DualDex was launched from one.
+- DualDex consumes the shortcut inputs (**L2**, **R2**, and whichever button completes the **Select + R1** or **Select + L1** chord) and withholds them from the GBA core.
 
-The companion itself can be controlled through the Thor's bottom touchscreen (plus the optional translucent on-screen GBA touch overlay in `Auto` / `Always` / `Never` modes).
+Controller hot-plug is supported: unplugging a USB-C or Bluetooth controller mid-hold releases every held button, and touch controls in **Auto** mode reappear when touch becomes the last input. Further remapping and per-game binding options are post-beta backlog. Shortcut behavior is still subject to the remaining hardware soak before `0.9.0-beta.1`.
 
-## Installing DualDex (Android / AYN Thor Sideloading)
+On the Thor, the companion is controlled from the bottom touchscreen. On single-screen devices, use the companion pane or sheet directly, plus the optional on-screen touch controls.
 
-> **Note:** Pre-beta `0.9.0-beta.1` has not shipped yet. Only install builds compiled from source or official releases published on the [GitHub Releases](https://github.com/Sonoran-Solutions/dualdex/releases) page. Android refuses to install a release-signed APK over a debug-signed APK (or vice versa): switching signers requires **uninstalling** the existing app, which permanently deletes its app-private storage. **More → Saves → Export / Backup All Saves** archives only canonical `.sav` and `.state` files under `saves_v2/` (it does **not** include legacy `saves/` / `saves_fallback/` files or `.bak` recovery copies), so verify you have exported or copied every save you need before uninstalling.
+## Installing DualDex (Android / AYN Thor sideloading)
+
+> **Note:** Pre-beta `0.9.0-beta.1` has not shipped yet. Only install builds you compiled from source or official releases published on the [GitHub Releases](https://github.com/Sonoran-Solutions/dualdex/releases) page. Android refuses to install a release-signed APK over a debug-signed APK (or the reverse). Switching signers requires **uninstalling** the existing app, which permanently deletes its app-private storage. **More → Saves → Export / Backup All Saves** archives only canonical `.sav` and `.state` files under `saves_v2/`. It does **not** include legacy `saves/` / `saves_fallback/` files or `.bak` recovery copies, so make sure you have exported or copied every save you need before uninstalling. Testers should follow the backup preflight in [docs/QA_SOAK_RUNBOOK.md](docs/QA_SOAK_RUNBOOK.md) before installing debug or beta APKs.
 
 1. **Enable sideloading ("Install unknown apps"):**
-   - Download or transfer the DualDex `.apk` onto your AYN Thor or Android handheld.
-   - Open the `.apk` from your file manager or browser. When Android prompts you, tap **Settings** and enable **Allow from this source** for that file manager/browser (or configure **Settings → Apps → Special app access → Install unknown apps**).
-   - If you also use DualDex's built-in GitHub Releases updater later, Android will prompt you to grant **Install unknown apps** to DualDex itself (`Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES`).
-2. **Launch DualDex & verify dual-screen setup:**
-   - Open **DualDex**. On dual-screen handhelds such as the AYN Thor, the main top screen hosts the GBA emulator (`MainActivity`) while the secondary bottom display opens `CompanionPresentation` automatically via `DisplaySelectionPolicy`.
-   - On single-display devices (or if no presentation display is attached), DualDex falls back to a split-screen layout.
+   - Download or transfer the DualDex `.apk` to your device.
+   - Open the `.apk` from your file manager or browser. When Android prompts you, tap **Settings** and enable **Allow from this source** for that file manager or browser (or use **Settings → Apps → Special app access → Install unknown apps**).
+   - If you later use DualDex's built-in GitHub Releases updater, Android will prompt you to grant **Install unknown apps** to DualDex itself (`Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES`).
+2. **Launch DualDex and check the layout:**
+   - On dual-screen handhelds such as the AYN Thor, the top screen hosts the GBA emulator (`MainActivity`) and the bottom display opens `CompanionPresentation` automatically.
+   - On single-screen phones, tablets and foldables, DualDex picks an adaptive single-window layout (see [Adaptive layouts](#adaptive-layouts-dual-screen-and-single-screen)). You can override it in `Settings → Adaptive Display & Touch`.
 3. **Select your ROMs folder (SAF):**
    - DualDex ships **zero ROMs or BIOS files**. Supply your own legally obtained `.gba` ROMs.
-   - On the companion **Library** tab, tap **ROM Folder** (to grant persistent Storage Access Framework read access to a folder of `.gba` files and tap **Refresh**) or **Open ROM File** to pick a single `.gba` file directly.
-4. **Optional: Configure Save Storage mirroring & Save Sharing (SAF):**
-   - By default, DualDex stores canonical SHA-256-keyed battery saves (`.sav`) and save states in private internal app storage.
-   - In **More → Saves** (or **More → Settings → Save Storage**), you can optionally tap **Choose Folder** to mirror saves to a shared external folder (for example in `Documents`) or **Share Folder** under **Share With Other Emulators** to exchange `<rom>.sav` / `<rom>.srm` files with RetroArch/mGBA/Pizza Boy/My Boy.
-   - Use **More → Saves → Export / Backup All Saves** periodically to create a checksummed `.zip` backup archive with `manifest.json`.
+   - On the companion **Library** tab, tap **ROM Folder** to grant persistent Storage Access Framework read access to a folder of `.gba` files, then tap **Refresh**. Or tap **Open ROM File** to pick a single `.gba` file.
+4. **Optional: configure save mirroring and save sharing (SAF):**
+   - By default, DualDex stores canonical SHA-256-keyed battery saves (`.sav`) and save states in private app storage.
+   - In **More → Saves** (or **More → Settings → Save Storage**), tap **Choose Folder** to mirror saves to a shared folder (for example in `Documents`), or tap **Share Folder** under **Share With Other Emulators** to exchange `<rom>.sav` / `<rom>.srm` files with RetroArch, mGBA, Pizza Boy or My Boy.
+   - Use **More → Saves → Export / Backup All Saves** regularly to create a checksummed `.zip` backup with `manifest.json`.
 
-## FAQ & Troubleshooting
+## FAQ & troubleshooting
 
 - **I see an invalid ROM, missing core, or save error message.**
   - DualDex maps internal storage and core errors through `UserFacingErrorMapper` without exposing raw stack traces.
-  - *Missing core (`libmgba_libretro.so`):* Reinstall an APK built for your device ABI (`arm64-v8a` for AYN Thor/Android handhelds, `x86_64` for emulators).
-  - *Invalid ROM:* Confirm the file is an uncompressed, readable `.gba` ROM (use **Patch ROM (.bps/.ups)** in **Library** if you have a base ROM and patch file).
+  - *Missing core (`libmgba_libretro.so`):* reinstall an APK built for your device ABI (`arm64-v8a` for the AYN Thor and Android handhelds/phones, `x86_64` for emulators).
+  - *Invalid ROM:* confirm the file is an uncompressed, readable `.gba` ROM. If you have a base ROM and a patch file, use **Patch ROM (.bps/.ups)** in **Library**.
   - *Invalid battery save (`.sav`):* GBA saves must match the game's expected cartridge save size (for example 64 KiB or 128 KiB). Choose a matching `.sav` exported from a standard GBA emulator.
-- **Why are Rewind, Save-State Loads, Cheats, and Interactive Battle Controls disabled?**
-  - Check **More → Achievements**: when **RetroAchievements Hardcore mode** is active, DualDex enforces Hardcore policy by locking **Rewind** (and clearing rewind history), blocking **Save-State Loads** (including Quick Load and automatic resume states), disabling **Cheats**, and keeping **Interactive Battle Controls** read-only. Switch to Softcore or sign out of RetroAchievements if you want those features unlocked.
-  - Also note: for **Interactive Battle Controls**, **zero** shipped profiles currently enable `interactiveControlsVerified = true`, and only Heart & Soul 2.0.5 enables `moveSelectionVerified = true`. Vanilla, CFRU, and Expansion profiles remain **read-only** for battle UI/cursor observation (`moveSelectionVerified = false`, `interactiveControlsVerified = false`) even when allowed in Settings until per-ROM interactive input proofs are completed.
+- **Why are Rewind, save-state loads, cheats and interactive battle controls disabled?**
+  - Check **More → Achievements**. While **RetroAchievements Hardcore mode** is active, DualDex locks **Rewind** (and clears rewind history), blocks **save-state loads** (including Quick Load from L2/R2 or the on-screen **Save / Load** menu, and automatic resume states), disables **cheats**, and keeps **interactive battle controls** read-only. Switch to Softcore or sign out of RetroAchievements to unlock those features. See [docs/RETROACHIEVEMENTS.md](docs/RETROACHIEVEMENTS.md).
+  - Separately, **no** shipped profile enables `interactiveControlsVerified = true`, and only Heart & Soul 2.0.5 enables `moveSelectionVerified = true`. Vanilla, CFRU and Expansion profiles stay **read-only** for battle UI and cursor observation until per-ROM interactive input proofs are complete.
 - **Why did Save Sharing report a conflict instead of overwriting `<rom>.sav`?**
-  - `SaveShareStore` uses a **never-clobber** rule: DualDex only overwrites the shared `<rom>.sav` / `<rom>.srm` if it is missing, identical to DualDex's save, or unchanged since DualDex's last export. If another emulator modified the shared file, DualDex leaves it untouched and reports a conflict until you open **More → Saves** and tap **LOAD SAVE** under **Share With Other Emulators** (which backs up your current save as `<rom>.backup-<date>.sav` first).
-- **Why did DualDex say my settings/saves are read-only from a newer version?**
-  - DualDex embeds persistent storage and settings schema versions (`StorageSchemaMigration`). If you downgrade to an older DualDex build whose supported schema version is lower than the one on disk, DualDex enters read-only schema protection (`isSchemaReadOnly`) and blocks preference/destructive migration writes to protect your newer data. Reinstall the newer DualDex version (or export your saves first).
-- **The bottom companion display disconnected or disappeared after sleep/lid fold.**
-  - If the secondary `CompanionPresentation` closes or detaches during display transitions, DualDex shows a **Restore Companion** button in the top-right corner of the main emulator screen when a presentation display is available. Tap it to reattach `CompanionPresentation` without interrupting your running game.
+  - `SaveShareStore` follows a **never-clobber** rule. DualDex only overwrites the shared `<rom>.sav` / `<rom>.srm` if it is missing, identical to DualDex's save, or unchanged since DualDex's last export. If another emulator modified the shared file, DualDex leaves it alone and reports a conflict until you open **More → Saves** and tap **LOAD SAVE** under **Share With Other Emulators**, which first backs up your current save as `<rom>.backup-<date>.sav`.
+- **Why did DualDex say my settings or saves are read-only from a newer version?**
+  - DualDex stores persistent storage and settings schema versions (`StorageSchemaMigration`). If you downgrade to an older build whose supported schema version is lower than the one on disk, DualDex enters read-only schema protection (`isSchemaReadOnly`) and blocks preference writes and destructive migrations to protect your newer data. Reinstall the newer DualDex version, or export your saves first.
+- **The companion display disconnected after sleep, a lid fold or a display change.**
+  - If `CompanionPresentation` closes or detaches during a display transition, DualDex shows a **Restore Companion** button on the main emulator screen whenever a presentation display is available. Tap it to reattach the companion without interrupting your game.
+- **The game paused when I opened the companion on my phone.**
+  - That is `Auto-Pause on Modal Overlay`: a full-screen companion sheet covering more than half of the video pauses play. Turn it off in `Settings → Adaptive Display & Touch`, or use a docked layout preset, which keeps the game running.
 - **How do I report a bug without leaking ROMs or saves?**
-  - Open **More → Settings → About & Diagnostics**, tap **Copy Diagnostics** (which copies sanitized version, core provenance, display, ROM SHA-256, and capability flags to your local clipboard—never ROM bytes, file paths, or save contents), then tap **Report a Bug** (or open a [GitHub issue](https://github.com/Sonoran-Solutions/dualdex/issues/new)) and paste the diagnostics block.
+  - Open **More → Settings → About & Diagnostics** and tap **Copy Diagnostics**. It copies sanitized version, core provenance, display, ROM SHA-256 and capability flags to your clipboard, and never ROM bytes, file paths or save contents. Then tap **Report a Bug** (or open a [GitHub issue](https://github.com/Sonoran-Solutions/dualdex/issues/new)) and paste the diagnostics block.
 
 ## Building DualDex
 
 ### Requirements
 
+- OpenJDK 17
 - Android SDK Platform 34 (`android-34`)
 - Android NDK `27.2.12479018`
 - CMake `3.22.1`
-- OpenJDK 17
+- A host C compiler (GCC or Clang) for the native host suites
+- The `native/quickjs` git submodule (`./ci.sh` checks it out at the recorded commit and fails closed if it is missing or stale)
 
-### Clone and build
+### Clone, test and build
 
 ```bash
 git clone https://github.com/Sonoran-Solutions/dualdex.git
 cd dualdex
 
-./ci.sh test     # native reader + H&S tracker + QuickJS calculator + data-pack
-                 # generator tests + Kotlin tests
-./ci.sh build    # assemble the debug APK
-./ci.sh all      # test, then build
-./ci.sh release  # assemble the production-signed release APK (requires
-                 # external signing credentials; fails closed if missing)
+./ci.sh test           # full suite: native reader, memory fixture replay, ROM-evidence
+                       # tooling, H&S tracker, QuickJS calculator, damage oracles,
+                       # data-pack generators, and Kotlin unit tests
+./ci.sh build          # assemble the debug APK
+./ci.sh all            # test, then build (the default)
+
+# Focused targets while iterating:
+./ci.sh fixture-test   # ROM-free production replay, ROWE raw decoder, identity adapter
+./ci.sh rowe-test      # host-only ROWE raw decoder + identity adapter synthetic tests
+./ci.sh rowe-sanitize  # the rowe-test suite under ASan + UBSan
+./ci.sh coverage-test  # H&S debug coverage tests + structural release proof
 ```
 
-`./ci.sh` is the canonical, fail-closed build/test contract and is what GitHub
-Actions runs. The underlying Gradle tasks are `testDebugUnitTest` and
-`assembleDebug`.
+`./ci.sh` is the canonical, deterministic, fail-closed build/test contract, and it is what GitHub Actions runs. The header comment in `ci.sh` lists exactly which suites each target runs. A missing prerequisite, a failing native, calculator or Kotlin test, or a failing build returns a non-zero exit code; nothing is silently skipped. `./ci.sh test` also checks several generated artifacts byte-for-byte against their generators under `tools/`, so change the generator and regenerate rather than hand-editing generated files.
 
-`./ci.sh test` runs five disjoint suites and reports them separately: the
-native reader runner, the H&S tracker selftests, the host QuickJS damage
-calculator suite (the real engine, linked against the pinned QuickJS submodule
-and executing the shipped `calc_bundle.js`), the H&S data-pack generator
-tests (the real extraction code against synthetic fixtures, pinning the
-fail-closed ability-enum parser contract), and the Kotlin unit tests. The
-QuickJS submodule is required by `test` as well as `build`; `ci.sh` initializes
-and verifies it at the recorded commit before compiling.
+`./ci.sh release` also exists, but it is reserved for maintainers holding the external signing credentials, and it fails closed without them. Release builds are covered in [RELEASE_ENGINEERING.md](RELEASE_ENGINEERING.md), which documents the permanent application ID, the versioning policy, the fail-closed release-signing workflow and artifact verification.
 
 The debug APK is written to:
 
@@ -219,39 +251,21 @@ The debug APK is written to:
 app/build/outputs/apk/debug/app-debug.apk
 ```
 
-Release builds are covered in [RELEASE_ENGINEERING.md](RELEASE_ENGINEERING.md),
-which documents the permanent application ID, the versioning policy, the
-fail-closed release-signing workflow, and artifact verification.
-
-### Native parser tests
-
-```bash
-gcc -O2 \
-  -I native/include \
-  native/src/pokemon_reader.c \
-  native/src/pokemon_text.c \
-  native/tests/test_pokemon_reader.c \
-  -o native/test_runner
-
-./native/test_runner
-```
-
 ### QuickJS calculator tests
 
-`./ci.sh test` is the supported way to run the calculator suite; it compiles
-`native/src/js_calc_engine.c` against `native/quickjs` and runs
-`native/tests/test_js_calc.c` against `app/src/main/assets/calc_bundle.js`.
-Fixture coverage, expected-value provenance, the `field.gameType` input
-contract, and the bundle regeneration recipe are documented in
-[docs/QUICKJS_CALCULATOR_TESTS.md](docs/QUICKJS_CALCULATOR_TESTS.md).
+`./ci.sh test` is the supported way to run the calculator suite. It compiles `native/src/js_calc_engine.c` against `native/quickjs` and runs `native/tests/test_js_calc.c` against `app/src/main/assets/calc_bundle.js`. Fixture coverage, expected-value provenance, the `field.gameType` input contract and the bundle regeneration recipe are documented in [docs/QUICKJS_CALCULATOR_TESTS.md](docs/QUICKJS_CALCULATOR_TESTS.md).
 
-## ROMs, saves, and game files
+## ROMs, saves, privacy and game files
 
-DualDex does not include Pokémon ROMs, BIOS files, or other commercial game data. You are responsible for supplying your own legally obtained game files.
+DualDex does not include Pokémon ROMs, BIOS files or other commercial game data. You are responsible for supplying your own legally obtained game files. The repository is ROM-free by policy: ROMs, battery saves and save states (`*.gba`, `*.sav`, `*.srm`, `*.ss0`–`*.ss9`, and so on) are never committed, and all tests and tooling run on ROM-free fixtures and sanitized evidence.
 
-Because DualDex is still pre-beta, keep external backups of any save files you care about (**More → Saves → Export / Backup All Saves** creates a checksummed ZIP archive + `manifest.json` of canonical `.sav` and `.state` files under `saves_v2/`; legacy `saves/` / `saves_fallback/` files and `.bak` recovery copies are outside that archive, so verify every save you need before uninstalling). Save safety and recovery are release blockers for the first public beta.
+**Protect your saves.** DualDex is still pre-beta, so keep external backups of any save you care about:
 
-Android's save-only backup and device-transfer policy, including its cloud-backup limits, is documented in [docs/ANDROID_BACKUP_POLICY.md](docs/ANDROID_BACKUP_POLICY.md). Network and local-data handling are documented in [docs/PRIVACY_POLICY.md](docs/PRIVACY_POLICY.md).
+- **More → Saves → Export / Backup All Saves** creates a checksummed ZIP plus `manifest.json` of canonical `.sav` and `.state` files under `saves_v2/`. Legacy `saves/` / `saves_fallback/` files and `.bak` recovery copies are outside that archive, so check every save you need before uninstalling or switching signers.
+- Before sideloading a debug or beta APK over an existing install, follow the backup preflight in [docs/QA_SOAK_RUNBOOK.md](docs/QA_SOAK_RUNBOOK.md) (based on §4 of [docs/THOR_HARDWARE_ACCEPTANCE.md](docs/THOR_HARDWARE_ACCEPTANCE.md)).
+- RetroAchievements Hardcore mode deliberately blocks save-state loads, so plan Hardcore sessions around battery saves.
+
+Save safety and recovery are release blockers for the first public beta. Android's save-only backup and device-transfer policy, including its cloud-backup limits, is documented in [docs/ANDROID_BACKUP_POLICY.md](docs/ANDROID_BACKUP_POLICY.md). DualDex has zero telemetry, and network access is opt-in. Network and local-data handling are documented in [docs/PRIVACY_POLICY.md](docs/PRIVACY_POLICY.md).
 
 ## Project roadmap
 
@@ -259,62 +273,81 @@ The immediate goal is **`0.9.0-beta.1` Early Access on the AYN Thor**, with the 
 
 ### What is done
 
-1. **Heart & Soul 2.0.5 core integration** — exact trust, live party/battle/map, bounded calculator (`ESTIMATED` ceiling, frozen).
+1. **Heart & Soul 2.0.5 core integration:** exact trust, live party/battle/map, and a bounded `ESTIMATED` calculator.
 2. **Navigator + in-game-style Party slots.**
-3. **Save safety foundations** — SHA-256 ROM identity, atomic saves, SAF mirror, save-only backup/device-transfer allowlists, stale-observation rejection.
-4. **`#153` quick wins** — smart fast-forward, hotkey chords, frontend launch, save sharing, GitHub Releases updater, ten save-state slots, status bar, touch overlay, foe-team panel, L2/R2 quick save/load.
-5. **Unbound 2.1.1.1 & 16-ROM compatibility expansion** — exact candidate SHA-256 trust, native party/location/map-name/PC-Box reads, 2-boot-verified live battle reads (`battleStateReadVerified = true`) and read-only Battle UI + cursors (`battleUiVerified = true`, `interactiveControlsVerified = false`), and `ESTIMATED` Singles ordinary-hit calculator (`UNBOUND_CFRU_SOURCE_APPROXIMATE`); all 16 verified Gen 3 / CFRU / Expansion profiles now have `battleStateReadVerified = true` (with Ghost Grey staying unverified).
+3. **Save safety foundations:** SHA-256 ROM identity, atomic saves, SAF mirror, save-only backup/device-transfer allowlists, and stale-observation rejection.
+4. **`#153` quick wins and Waves 1–5 differentiators** (see the status block above).
+5. **16-profile compatibility expansion:** vanilla Gen 3, the vanilla in-place hacks, CFRU and pokeemerald-expansion profiles, all with 2-boot-verified live battle reads and read-only Battle UI/cursors, plus live Singles calculator snapshots within each ruleset's proven scope.
+6. **Adaptive single-screen and dual-screen architecture (Phases 0–4):** `EmulationSessionHolder`, `AdaptiveRootContainer`, `DisplayLayoutPolicy`, `InputOwnershipRouter`, `TouchOverlayView` v2, foldable postures and presets, `BattleGlanceHudView`, and `ChromeDensity.COMPACT` responsive panes ([docs/SINGLE_SCREEN_ADAPTIVE_PLAN.md](docs/SINGLE_SCREEN_ADAPTIVE_PLAN.md)).
 
 ### What `0.9.0-beta.1` still requires
 
-1. **Finalize Unbound beta posture** — document the current `ESTIMATED` Singles scope (with live battle-state & read-only Battle UI verified, `interactiveControlsVerified = false`) for beta, or complete exact-ROM Thumb oracle verification.
-2. **Complete the general release blockers** — signing, diagnostics, tester rings, upgrade-path testing, and the remaining save-recovery edge cases.
-3. **Clear the AYN Thor hardware `HOLD` and restore gates** — close outstanding §5 matrix rows/subchecks and the continuous `>= 60`-minute soak (`F1`) in [docs/THOR_HARDWARE_ACCEPTANCE.md](docs/THOR_HARDWARE_ACCEPTANCE.md), plus disposable-device cloud/device-transfer restore (`not run`).
+1. **Finalize the Unbound beta posture:** document the current `ESTIMATED` Singles scope for beta, or complete exact-ROM Thumb oracle verification.
+2. **Complete the general release blockers:** signing, diagnostics, tester rings, upgrade-path testing and the remaining save-recovery edge cases.
+3. **Clear the AYN Thor hardware `HOLD` and restore gates:** close the outstanding §5 matrix rows and subchecks and the continuous `>= 60`-minute soak (`F1`) in [docs/THOR_HARDWARE_ACCEPTANCE.md](docs/THOR_HARDWARE_ACCEPTANCE.md), including the adaptive work's Thor zero-regression check, plus disposable-device cloud/device-transfer restore (`not run`). Use [docs/QA_SOAK_RUNBOOK.md](docs/QA_SOAK_RUNBOOK.md).
 4. **Cut `0.9.0-beta.1-rc1` and promote the exact tested artifact** to `0.9.0-beta.1`.
+
+### Pending hardware qualification (not a Thor beta blocker)
+
+- **Adaptive single-screen acceptance:** the phone, tablet, foldable, input hot-plug, accessibility, RetroAchievements Hardcore and Android 16/17 matrix from §6.2 of [docs/SINGLE_SCREEN_ADAPTIVE_PLAN.md](docs/SINGLE_SCREEN_ADAPTIVE_PLAN.md), recorded with [docs/QA_SOAK_RUNBOOK.md](docs/QA_SOAK_RUNBOOK.md).
+- **`targetSdk 36`, AGP and Kotlin upgrades:** a separate post-beta infrastructure PR (owner decision `SD-4`).
 
 ### Deferred to post-beta
 
-- **R.O.W.E. (#59)** — exact-hash `rowe.json` now ships with 76-byte player & enemy party decoding, Singles live battle + read-only Battle UI/cursors, `21 × 30 × 52` PC Box storage, and ROM-verified `EXPANSION_TIER_B` tables, while Thor hardware verification and interactive battle controls remain post-beta (not a `0.9.0-beta.1` blocker).
-- **Quota-aware cloud backup (#186/#194)** — design spike only today.
+- **R.O.W.E. (#59):** exact-hash `rowe.json` already ships with 76-byte party decoding, Singles live battle + read-only Battle UI/cursors, `21 × 30 × 52` PC Box storage and ROM-verified `EXPANSION_TIER_B` tables. Thor hardware verification and interactive battle controls remain post-beta.
+- **Quota-aware cloud backup (#186/#194):** design spike only today.
 
-The compatibility architecture intentionally scales in parallel: the declarative `gamedata/` reader ([#8](https://github.com/Sonoran-Solutions/dualdex/issues/8)), Tier B estimated-calculator onboarding, and the Nuzlocke / best-switch / auto-patcher / diagnostics tracks run alongside the release gates and land in `0.9.0-beta.1` only if green and Thor-verified, otherwise in `0.9.0-beta.2` without delaying the beta.
+The compatibility architecture scales in parallel: the declarative `gamedata/` reader ([#8](https://github.com/Sonoran-Solutions/dualdex/issues/8)), Tier B estimated-calculator onboarding, and the Nuzlocke, best-switch, auto-patcher and diagnostics tracks run alongside the release gates. They land in `0.9.0-beta.1` only if they are green and Thor-verified, and otherwise in `0.9.0-beta.2`, without delaying the beta.
 
 ### Post-beta roadmap
 
-These issues record the longer-term backlog and retain their individual priorities and prerequisites; the one-line summaries below are not a schedule. New feature work does not enter the frozen release candidate. Most of [#153](https://github.com/Sonoran-Solutions/dualdex/issues/153) is now implemented on `main`; remaining polish and any gaps stay governed by [#14](https://github.com/Sonoran-Solutions/dualdex/issues/14) and [#75](https://github.com/Sonoran-Solutions/dualdex/issues/75). [#155](https://github.com/Sonoran-Solutions/dualdex/issues/155) remains post-1.0 research after the medium-effort work in [#154](https://github.com/Sonoran-Solutions/dualdex/issues/154). They came out of an October 2026 review of [PokeDaisey](https://github.com/lidor30/pokedaisey), a comparable dual-screen GBA companion; that project is GPLv3 with an attribution clause, so DualDex re-implements the ideas and transcribes only factual data (addresses, struct offsets) with citation.
+These issues record the longer-term backlog and keep their individual priorities and prerequisites; the summaries below are not a schedule. New feature work does not enter the frozen release candidate. Most of [#153](https://github.com/Sonoran-Solutions/dualdex/issues/153) is now implemented on `main`; remaining polish and gaps stay governed by [#14](https://github.com/Sonoran-Solutions/dualdex/issues/14) and [#75](https://github.com/Sonoran-Solutions/dualdex/issues/75). [#155](https://github.com/Sonoran-Solutions/dualdex/issues/155) remains post-1.0 research after the medium-effort work in [#154](https://github.com/Sonoran-Solutions/dualdex/issues/154). These issues came out of an October 2026 review of [PokeDaisey](https://github.com/lidor30/pokedaisey), a comparable dual-screen GBA companion. That project is GPLv3 with an attribution clause, so DualDex re-implements the ideas and transcribes only factual data (addresses, struct offsets) with citation.
 
 - [#150](https://github.com/Sonoran-Solutions/dualdex/issues/150) **RetroAchievements.** The full achievement list, progress, rich presence and unlock popups live on the companion screen instead of covering the game. Hardcore mode has to disable state loading, cheats and interactive battle controls.
-- [#151](https://github.com/Sonoran-Solutions/dualdex/issues/151) **Party tab in the game's own party-menu style.** Slot frames, backdrop, status icons, mini sprites and small font drawn on the GBA pixel grid at an integer scale; Heart & Soul first because its pinned source already supplies every asset, subject to confirming the H&S authors' licence for any bundled art, otherwise extracted from the player's ROM at runtime as vanilla FireRed/Emerald must be. This is the Party gate for the Navigator shell in [#133](https://github.com/Sonoran-Solutions/dualdex/issues/133).
+- [#151](https://github.com/Sonoran-Solutions/dualdex/issues/151) **Party tab in the game's own party-menu style.** Slot frames, backdrop, status icons, mini sprites and small font drawn on the GBA pixel grid at an integer scale. Heart & Soul comes first because its pinned source already supplies every asset, subject to confirming the H&S authors' licence for any bundled art; otherwise assets are extracted from the player's ROM at runtime, as vanilla FireRed/Emerald require. This is the Party gate for the Navigator shell in [#133](https://github.com/Sonoran-Solutions/dualdex/issues/133).
 - [#152](https://github.com/Sonoran-Solutions/dualdex/issues/152) **Bootstrap additional games.** Make the profile JSON drive the native reader ([#8](https://github.com/Sonoran-Solutions/dualdex/issues/8)), add headless RAM-fixture capture tooling, and use transcribed address data as a head start for [#59](https://github.com/Sonoran-Solutions/dualdex/issues/59) and [#60](https://github.com/Sonoran-Solutions/dualdex/issues/60). Verification stays fixture-backed and exact-hash gated.
-- [#153](https://github.com/Sonoran-Solutions/dualdex/issues/153) **Quick wins — largely shipped on `main`.** Smart fast-forward, hotkey chords, touch overlay, save-state thumbnails, status bar, frontend launch intents, save sharing with other emulators, a GitHub Releases updater, a foe-team panel, and L2/R2 quick save/load. Remaining items (unscoped undo, auto-resume edge cases) stay in the issue rather than on the beta critical path.
-- [#154](https://github.com/Sonoran-Solutions/dualdex/issues/154) **Medium-effort additions.** Touch battle controls without cursor reads, a hint-first spoiler-safe guide, a Pokédex tab, the game's own region map, pixel-style chrome, bag and trainer-card data.
+- [#153](https://github.com/Sonoran-Solutions/dualdex/issues/153) **Quick wins (largely shipped on `main`).** Smart fast-forward, hotkey chords, touch overlay, save-state thumbnails, status bar, frontend launch intents, save sharing with other emulators, a GitHub Releases updater, a foe-team panel, and L2/R2 quick save/load. Remaining items (unscoped undo, auto-resume edge cases) stay in the issue rather than on the beta critical path.
+- [#154](https://github.com/Sonoran-Solutions/dualdex/issues/154) **Medium-effort additions.** Touch battle controls without cursor reads, a hint-first spoiler-safe guide, a Pokédex tab, the game's own region map, pixel-style chrome, and bag and trainer-card data.
 - [#155](https://github.com/Sonoran-Solutions/dualdex/issues/155) **Ambitious or research, post-1.0.** Normal-tempo music during fast-forward, a pixel-exact trainer card, a ROM-side telemetry struct, rewind, and calculator-based switch suggestions.
+
+Related planning documents:
 
 - [Early Access plan and execution matrix](docs/EARLY_ACCESS_PLAN.md)
 - [Public beta release checklist](RELEASE_CHECKLIST.md)
 - [UI design audit](UI_DESIGN_AUDIT.md)
-- [Future platform roadmap](FUTURE_PLATFORM_ROADMAP.md)
+- [Future platform roadmap](FUTURE_PLATFORM_ROADMAP.md) and [long-term platform roadmap](docs/LONG_TERM_PLATFORM_ROADMAP.md)
+- [Next ROM hack candidates](docs/NEXT_ROM_HACKS_CANDIDATES.md)
 - [Post-beta Enhanced Battle Console](POST_BETA_ENHANCED_BATTLE_CONSOLE.md)
 
-Long term, the goal is to make DualDex a multi-generation Pokémon companion platform rather than keeping it permanently tied to GBA. The broader platform roadmap remains separated from this GBA pre-beta sequence so DS/3DS/Switch work does not become feature creep before the first release.
+Long term, the goal is to make DualDex a multi-generation Pokémon companion platform rather than keeping it tied to GBA. GB/GBC, Nintendo DS, a standalone Pokémon Champions companion and later platforms are sequenced in [docs/LONG_TERM_PLATFORM_ROADMAP.md](docs/LONG_TERM_PLATFORM_ROADMAP.md), deliberately behind the GBA `0.9.0-beta.1` release so that platform work does not become feature creep before the first release.
 
 ## Technical documentation
 
-- [ARCHITECTURE.md](ARCHITECTURE.md) — current emulator, native-memory, rendering, and companion architecture
-- [CONTRIBUTING.md](CONTRIBUTING.md) — information for contributing code and ROM profiles
-- [docs/PRIVACY_POLICY.md](docs/PRIVACY_POLICY.md) — zero-telemetry policy, opt-in network behavior, and local storage details
-- [docs/MGBA_CORE_PROVENANCE.md](docs/MGBA_CORE_PROVENANCE.md) — pinned mGBA libretro core digests, build toolchain, and MPL-2.0 provenance
+- [ARCHITECTURE.md](ARCHITECTURE.md): emulator, native-memory, rendering and companion architecture
+- [CONTRIBUTING.md](CONTRIBUTING.md): contributing code and ROM profiles
+- [docs/SINGLE_SCREEN_ADAPTIVE_PLAN.md](docs/SINGLE_SCREEN_ADAPTIVE_PLAN.md): single-screen, tablet, foldable and external-display adaptive architecture and its acceptance matrix
+- [docs/QA_SOAK_RUNBOOK.md](docs/QA_SOAK_RUNBOOK.md): operator runbook for save-safe installs, the AYN Thor soak and the adaptive hardware acceptance matrix
+- [docs/THOR_HARDWARE_ACCEPTANCE.md](docs/THOR_HARDWARE_ACCEPTANCE.md): AYN Thor hardware acceptance gate and recorded results
+- [docs/ROM_SESSION_HARDWARE_ACCEPTANCE.md](docs/ROM_SESSION_HARDWARE_ACCEPTANCE.md): ROM session safety and Thor session evidence
+- [docs/QUICKJS_CALCULATOR_TESTS.md](docs/QUICKJS_CALCULATOR_TESTS.md): calculator golden fixtures and their provenance
+- [docs/ROM_COMPATIBILITY_PIPELINE.md](docs/ROM_COMPATIBILITY_PIPELINE.md): how new ROM profiles are onboarded and verified
+- [docs/RETROACHIEVEMENTS.md](docs/RETROACHIEVEMENTS.md): RetroAchievements integration and Hardcore policy
+- [docs/ANDROID_BACKUP_POLICY.md](docs/ANDROID_BACKUP_POLICY.md): save-only backup and device-transfer allowlist
+- [docs/PRIVACY_POLICY.md](docs/PRIVACY_POLICY.md): zero-telemetry policy, opt-in network behavior and local storage details
+- [docs/MGBA_CORE_PROVENANCE.md](docs/MGBA_CORE_PROVENANCE.md): pinned mGBA libretro core digests, build toolchain and MPL-2.0 provenance
 
 ## Contributing
 
-DualDex is still early, so bug reports and testing feedback are useful, especially around save behavior, ROM compatibility, battle tracking, and AYN Thor hardware behavior.
+DualDex is still early, so bug reports and testing feedback are useful, especially around save behavior, ROM compatibility, battle tracking, AYN Thor hardware behavior, and single-screen phone/tablet/foldable layouts.
 
-If you're reporting a ROM-hack compatibility issue, include the exact hack version whenever possible and paste the **Copy Diagnostics** block from **More → Settings**. Do not upload ROM files to GitHub issues.
+If you're reporting a ROM-hack compatibility issue, include the exact hack version whenever possible and paste the **Copy Diagnostics** block from **More → Settings**. Do not upload ROMs, save files or save states to GitHub issues.
 
 ## License
 
 DualDex is licensed under the [MIT License](LICENSE).
 
-The bundled mGBA libretro core is licensed separately under the [Mozilla Public License 2.0](https://www.mozilla.org/MPL/2.0/) (loaded dynamically at runtime via `dlopen()`). Vendored `rcheevos` (`v12.5.0`), `QuickJS-NG`, and the bundled `@smogon/calc` calculator library are MIT-licensed.
+The bundled mGBA libretro core is licensed separately under the [Mozilla Public License 2.0](https://www.mozilla.org/MPL/2.0/) and is loaded dynamically at runtime via `dlopen()`. Vendored `rcheevos` (`v12.5.0`), `QuickJS-NG` and the bundled `@smogon/calc` calculator library are MIT-licensed.
 
-DualDex is an independent open-source project and is not affiliated with Nintendo, The Pokémon Company, Game Freak, AYN, or individual ROM-hack authors.
+## Non-affiliation
+
+DualDex is an independent, unofficial, open-source fan project. It is **not** affiliated with, endorsed by, or sponsored by Nintendo, The Pokémon Company, Game Freak, Creatures Inc., AYN, Samsung, Google, or any individual ROM-hack author. Pokémon and all related names are trademarks of their respective owners and are used here only to describe compatibility.

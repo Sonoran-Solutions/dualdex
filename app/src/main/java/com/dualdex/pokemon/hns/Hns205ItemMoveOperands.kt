@@ -108,6 +108,48 @@ internal object Hns205ItemMoveOperands {
         580 to NaturalGift("Dark", 100),
     )
 
+    /** Type a held Plate, Drive or Memory gives Judgment, Techno Blast or Multi-Attack. */
+    val typeByItemId: Map<Int, String> = mapOf(
+        250 to "Fire",
+        251 to "Water",
+        252 to "Electric",
+        253 to "Grass",
+        254 to "Ice",
+        255 to "Fighting",
+        256 to "Poison",
+        257 to "Ground",
+        258 to "Flying",
+        259 to "Psychic",
+        260 to "Bug",
+        261 to "Rock",
+        262 to "Ghost",
+        263 to "Dragon",
+        264 to "Dark",
+        265 to "Steel",
+        266 to "Fairy",
+        267 to "Water",
+        268 to "Electric",
+        269 to "Fire",
+        270 to "Ice",
+        271 to "Fire",
+        272 to "Water",
+        273 to "Electric",
+        274 to "Grass",
+        275 to "Ice",
+        276 to "Fighting",
+        277 to "Poison",
+        278 to "Ground",
+        279 to "Flying",
+        280 to "Psychic",
+        281 to "Bug",
+        282 to "Rock",
+        283 to "Ghost",
+        284 to "Dragon",
+        285 to "Dark",
+        286 to "Steel",
+        287 to "Fairy",
+    )
+
     /** Mail, the e-Reader Enigma Berry and Z-Crystals: never removable from any holder. */
     val neverRemovableItemIds: Set<Int> = ids("199-210,357-391,581")
 

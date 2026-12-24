@@ -175,10 +175,10 @@ class BattleHnsWave4PresentationTest {
         val unread = present(311, mon(152, listOf(311, 0, 0, 0))) { it.copy(weatherReadable = false) }
         assertNull(unread.second)
         assertNoType(unread.first)
-        // Natural Gift with no berry.
-        val empty = present(363, mon(152, listOf(363, 0, 0, 0)))
-        assertNull(empty.second)
-        assertNoType(empty.first)
+        // Natural Gift with an unread item.
+        val unknown = present(363, mon(152, listOf(363, 0, 0, 0))) { it.copy(itemId = null) }
+        assertNull(unknown.second)
+        assertNoType(unknown.first)
         // A fixed type stays known when the same kind of refusal hides only the damage.
         val fixed = present(216, mon(152, listOf(216, 0, 0, 0))).first
         assertEquals(DamageConfidence.UNAVAILABLE, fixed.confidence)
@@ -192,5 +192,45 @@ class BattleHnsWave4PresentationTest {
         assertNotNull(sent)
         assertShown(range(120), shown)
         assertEquals(HnsPostBetaMoveAuthority.damageScopeCaveat(248), shown.damageScope)
+    }
+
+    // ------------------------------------------------------------------ Wave 6
+
+    @Test
+    fun `live counters reach the Battle tab and an unread one refuses`() {
+        val rage = present(815, mon(152, listOf(815, 0, 0, 0))) { it.copy(timesGotHit = 2) }
+        assertEquals(150, rage.second?.moveOverride?.basePower)
+        assertEquals(DamageConfidence.ESTIMATE, rage.first.confidence)
+        assertEquals("Ghost cannot touch the Normal/Flying foe", 0 to 0, rage.first.minDamage to rage.first.maxDamage)
+        val fury = present(210, mon(152, listOf(210, 0, 0, 0))) { it.copy(furyCutterCounter = 1) }
+        assertShown(range(80, 0.5), fury.first)
+        assertShown(range(140), present(514, mon(152, listOf(514, 0, 0, 0))) { it.copy(retaliateTimer = 1) }.first)
+        for ((id, unread) in mapOf<Int, (HnsBattlerRuntimeState) -> HnsBattlerRuntimeState>(
+            815 to { it.copy(timesGotHit = null) }, 210 to { it.copy(furyCutterCounter = null) },
+            255 to { it.copy(stockpileCounter = null) }, 497 to { it.copy(echoedVoiceCounter = null) },
+            514 to { it.copy(retaliateTimer = null) }, 661 to { it.copy(stompingTantrumTimer = null) }))
+            assertRefused(present(id, mon(152, listOf(id, 0, 0, 0)), unread))
+    }
+
+    @Test
+    fun `a move that fails in the observed state shows an exact zero and why`() {
+        for ((id, reason) in mapOf(255 to "Fails: the user has no Stockpile.", 363 to "Fails: the user holds no item.",
+            374 to "Fails: the user holds no item.", 737 to "Fails: the target holds no item.")) {
+            val (shown, sent) = present(id, mon(152, listOf(id, 0, 0, 0)))
+            assertNotNull("$id", sent)
+            assertShown(0 to 0, shown)
+            assertEquals(reason, shown.damageScope)
+        }
+    }
+
+    @Test
+    fun `random-power and growing moves explain themselves on the Battle tab`() {
+        val present = present(217, mon(152, listOf(217, 0, 0, 0))).first
+        assertShown(range(40).first to range(120).second, present)
+        assertEquals(HnsPostBetaMoveAuthority.damageScopeCaveat(217), present.damageScope)
+        val kick = present(167, mon(152, listOf(167, 0, 0, 0))).first
+        val sequence = checkNotNull(kick.repeatedStrike)
+        assertEquals(listOf(1, 2, 3), sequence.nominalCounts)
+        assertTrue(sequence.presentation, "Strike 2: " in sequence.presentation && "Strike 3: " in sequence.presentation)
     }
 }

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate the item operands of H&S 2.0.5's item-dependent moves from the pinned source.
 
-Knock Off, Acrobatics, Natural Gift and Fling read the raw held item. The tables they need are
+Knock Off, Acrobatics, Natural Gift, Fling, Judgment, Techno Blast and Multi-Attack read the held item. The tables they need are
 derived from the preprocessed pinned build and written twice, once for the Kotlin capability
 authority and once for the independent QuickJS revalidation:
 
@@ -30,6 +30,9 @@ FORM_METHODS = {
     "FORM_CHANGE_BATTLE_MEGA_EVOLUTION_ITEM", "FORM_CHANGE_BATTLE_PRIMAL_REVERSION",
     "FORM_CHANGE_BATTLE_ULTRA_BURST", "FORM_CHANGE_ITEM_HOLD", "FORM_CHANGE_BEGIN_BATTLE",
 }
+
+# Items whose secondary type becomes the type of Judgment, Techno Blast and Multi-Attack.
+TYPE_ITEM_COUNTS = {"HOLD_EFFECT_PLATE": 17, "HOLD_EFFECT_DRIVE": 4, "HOLD_EFFECT_MEMORY": 17}
 
 
 def fail(message):
@@ -92,7 +95,7 @@ def extract(upstream, cpp):
         power = items._field_value(entry, "power")
         move_power[key] = resolve(power, move_symbols) if power else 0
 
-    fling, berries, effects, gems = {}, set(), {}, {}
+    fling, berries, effects, gems, type_items = {}, set(), {}, {}, {}
     for key, entry in table:
         item = resolve(key, symbols)
         pocket = (items._field_value(entry, "pocket") or "0").strip()
@@ -105,6 +108,12 @@ def extract(upstream, cpp):
             if not gem_type or not param:
                 fail(f"Gem {key} has no pinned type or parameter")
             gems[item] = (gem_type.group(1).capitalize(), resolve(param, symbols))
+        if effects[item] in TYPE_ITEM_COUNTS:
+            # EFFECT_CHANGE_TYPE_ON_ITEM returns GetItemSecondaryId(heldItem) (src/battle_main.c:6284).
+            item_type = re.search(r"\bTYPE_([A-Z]+)\b", items._field_value(entry, "secondaryId") or "")
+            if not item_type:
+                fail(f"{key} has no pinned secondary type")
+            type_items[item] = item_type.group(1).capitalize()
         if item == 0:
             continue
         importance = items._field_value(entry, "importance")
@@ -172,6 +181,9 @@ def extract(upstream, cpp):
                 fail(f"unknown form-change table {name}")
             if form_items[name]:
                 species_by_items.setdefault(form_items[name], set()).add(species)
+    counts = {effect: sum(effects[i] == effect for i in type_items) for effect in TYPE_ITEM_COUNTS}
+    if counts != TYPE_ITEM_COUNTS:
+        fail(f"changed type-changing items: {counts}")
     if len(gems) != 18:
         fail(f"{len(gems)} type Gems, expected 18")
     if not paradox:
@@ -184,6 +196,7 @@ def extract(upstream, cpp):
         "fling": {p: sorted(v) for p, v in sorted(by_power.items())},
         "gifts": dict(sorted(gifts.items())),
         "gems": dict(sorted(gems.items())),
+        "types": dict(sorted(type_items.items())),
         "fixed": sorted(fixed),
         "forms": sorted((sorted(s), sorted(i)) for i, s in species_by_items.items()),
         "booster": booster, "masks": masks, "paradox": sorted(paradox),
@@ -232,6 +245,13 @@ def render_kotlin(d):
     lines += [
         "    )",
         "",
+        "    /** Type a held Plate, Drive or Memory gives Judgment, Techno Blast or Multi-Attack. */",
+        "    val typeByItemId: Map<Int, String> = mapOf(",
+    ]
+    lines += [f'        {i} to "{t}",' for i, t in d["types"].items()]
+    lines += [
+        "    )",
+        "",
         "    /** Mail, the e-Reader Enigma Berry and Z-Crystals: never removable from any holder. */",
         f'    val neverRemovableItemIds: Set<Int> = ids("{ranges(d["fixed"])}")',
         "",
@@ -263,6 +283,7 @@ def render_js(d):
         f"  fling: {dump(fling)},",
         f"  naturalGift: {dump(gifts)},",
         f"  gems: {dump(gems)},",
+        f"  types: {dump({str(i): t for i, t in d['types'].items()})},",
         f"  neverRemovable: {dump(ranges(d['fixed']))},",
         f"  boosterEnergy: {dump(ranges(d['booster']))},",
         f"  ogerponMasks: {dump(ranges(d['masks']))},",

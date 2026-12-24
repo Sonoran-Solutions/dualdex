@@ -18,6 +18,9 @@ object HnsGroupDLayout {
     const val SPECIES_COUNT = 1573
     const val SLOW_START_MAX = 7
     const val FIRST_TURN_MAX = 3
+    const val MOVES_COUNT = 935
+    const val MOVE_SLOTS = 4
+    const val TIMES_GOT_HIT_MAX = 31
     const val STATE_NONE = 0
     const val STATE_UNDERGROUND = 1
     const val STATE_UNDERWATER = 2

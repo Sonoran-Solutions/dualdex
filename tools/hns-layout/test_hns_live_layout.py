@@ -68,7 +68,8 @@ class LayoutTest(unittest.TestCase):
                      'paradoxBoostedStat','vesselOfRuin','swordOfRuin','tabletsOfRuin','beadsOfRuin',
                      'neutralizingGas','isFirstTurn','personality','supremeOverlordCounter',
                      'usableGimmick','playerSelect','healBlock','embargo','metronomeItemCounter',
-                     'transformedMonSpecies']:
+                     'transformedMonSpecies','friendship','stockpileCounter','furyCutterCounter',
+                     'timesGotHit','stompingTantrumTimer','retaliateTimer','echoedVoiceCounter']:
             self.assertIn(name, source)
 
     def test_noncontiguous_bitfield_is_rejected(self):

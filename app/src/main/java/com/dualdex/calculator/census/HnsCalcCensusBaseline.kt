@@ -272,6 +272,14 @@ object HnsCalcCensusBaseline {
                 volatileTransformedMonSpecies = 0,
                 gimmickObserved = true,
                 activeGimmick = 0,
+                // The first menu of a battle: nothing stockpiled, repeated, failed, fainted or hit yet.
+                // Friendship, moves and PP belong to the individual Pokemon, so the caller supplies them.
+                stockpileCounter = 0,
+                furyCutterCounter = 0,
+                timesGotHit = 0,
+                stompingTantrumTimer = 0,
+                retaliateTimer = 0,
+                echoedVoiceCounter = 0,
                 fieldStatusesReadable = true,
                 fieldStatuses = 0,
                 weatherReadable = true,
@@ -293,17 +301,18 @@ object HnsCalcCensusBaseline {
     }
 
     /**
-     * The defender's party record, built through the production factory from a parsed party entry.
-     * Only its slot, personality and moves are consumed; the unused stat words are zero.
+     * A battler's party record, built through the production factory from a parsed party entry.
+     * Only its slot, personality, moves and (for an attacker) IVs are consumed; the unused stat words
+     * are zero. [ivs] is HP, Atk, Def, Sp. Atk, Sp. Def, Speed.
      */
-    fun defenderRecord(speciesId: Int, level: Int, partySlot: Int, moveIds: List<Int>) =
+    fun partyRecord(speciesId: Int, level: Int, partySlot: Int, moveIds: List<Int>, ivs: List<Int> = List(6) { 0 }) =
         com.dualdex.calculator.CalcIvRecord.from(
             com.dualdex.pokemon.ParsedPokemon(
                 isValid = true, isEmpty = false, pid = NEUTRAL_PERSONALITY.toLong(), tid = 0, sid = 0,
                 nickname = "", otName = "", species = speciesId, heldItem = 0, level = level,
                 nature = 0, natureName = "", isShiny = false, abilitySlot = 0, isEgg = false,
                 friendship = 0, experience = 0,
-                hpIv = 0, attackIv = 0, defenseIv = 0, speedIv = 0, spAttackIv = 0, spDefenseIv = 0,
+                hpIv = ivs[0], attackIv = ivs[1], defenseIv = ivs[2], speedIv = ivs[5], spAttackIv = ivs[3], spDefenseIv = ivs[4],
                 hpEv = 0, attackEv = 0, defenseEv = 0, speedEv = 0, spAttackEv = 0, spDefenseEv = 0,
                 moves = moveIds.toIntArray(), pp = IntArray(4),
                 currentHp = NEUTRAL_MAX_HP, maxHp = NEUTRAL_MAX_HP,

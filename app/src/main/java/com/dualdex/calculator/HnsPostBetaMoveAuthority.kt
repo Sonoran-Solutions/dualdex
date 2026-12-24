@@ -32,8 +32,14 @@ import com.dualdex.pokemon.hns.HnsMoveMechanicsRegistry
  *  - Wave 5 (+5 moves): one-hit KOs Guillotine (12), Horn Drill (32), Fissure (90), Sheer Cold (329),
  *    and Psywave (149), all from `DoFixedDamageMoveCalc`.
  *
- * Retaliate (514), Stomping Tantrum (661), Lash Out (736) and Temper Flare (843) stay refused: the
- * runtime reader does not observe retaliateTimer, stompingTantrumTimer or lashOutAffected.
+ *  - Wave 6 (+18 moves; the four item-dependent ones live in [HnsItemDependentMoveAuthority]):
+ *    - Observed counters and timers: Fury Cutter (210), Spit Up (255), Echoed Voice (497), Retaliate (514),
+ *      Stomping Tantrum (661), Rage Fist (815), Temper Flare (843).
+ *    - Power rolled on use, every tier listed: Present (217), Magnitude (222).
+ *    - Growing strikes: Triple Kick (167), Triple Axel (741), sequenced by [HnsRepeatedStrikeAuthority].
+ *    - Ordinary hits: Thief (168), Chloroblast (763), and Lash Out (736) at its undoubled power, because
+ *      `lashOutAffected` can only become true during the turn.
+ *
  * Counter (68), Mirror Coat (243), and Metal Burst (368) remain explicitly deferred/refused because
  * they require live incoming damage taken earlier in the turn, which is absent at the pre-action menu.
  */
@@ -56,14 +62,18 @@ internal object HnsPostBetaMoveAuthority {
     const val MOVE_FLAIL = 175
     const val MOVE_REVERSAL = 179
     const val MOVE_FALSE_SWIPE = 206
+    const val MOVE_FURY_CUTTER = 210
     const val MOVE_RETURN = 216
+    const val MOVE_PRESENT = 217
     const val MOVE_FRUSTRATION = 218
+    const val MOVE_MAGNITUDE = 222
     const val MOVE_PURSUIT = 228
     const val MOVE_HIDDEN_POWER = 237
     const val MOVE_TWISTER = 239
     const val MOVE_FUTURE_SIGHT = 248
     const val MOVE_FAKE_OUT = 252
     const val MOVE_UPROAR = 253
+    const val MOVE_SPIT_UP = 255
     const val MOVE_FACADE = 263
     const val MOVE_FOCUS_PUNCH = 264
     const val MOVE_REVENGE = 279
@@ -88,10 +98,12 @@ internal object HnsPostBetaMoveAuthority {
     const val MOVE_HEAVY_SLAM = 484
     const val MOVE_SYNCHRONOISE = 485
     const val MOVE_FOUL_PLAY = 492
+    const val MOVE_ECHOED_VOICE = 497
     const val MOVE_CHIP_AWAY = 498
     const val MOVE_STORED_POWER = 500
     const val MOVE_SKY_DROP = 507
     const val MOVE_CIRCLE_THROW = 509
+    const val MOVE_RETALIATE = 514
     const val MOVE_DRAGON_TAIL = 525
     const val MOVE_HEAT_CRASH = 535
     const val MOVE_PSYSTRIKE = 540
@@ -105,13 +117,17 @@ internal object HnsPostBetaMoveAuthority {
     const val MOVE_SOLAR_BLADE = 632
     const val MOVE_POWER_TRIP = 644
     const val MOVE_BURN_UP = 645
+    const val MOVE_STOMPING_TANTRUM = 661
     const val MOVE_BODY_PRESS = 704
     const val MOVE_METEOR_BEAM = 728
+    const val MOVE_LASH_OUT = 736
     const val MOVE_STONE_AXE = 758
     const val MOVE_CEASELESS_EDGE = 773
     const val MOVE_MORTAL_SPIN = 794
     const val MOVE_RAGING_BULL = 801
+    const val MOVE_RAGE_FIST = 815
     const val MOVE_DOUBLE_SHOCK = 818
+    const val MOVE_TEMPER_FLARE = 843
     const val MOVE_SUPERCELL_SLAM = 844
 
     /**
@@ -171,7 +187,8 @@ internal object HnsPostBetaMoveAuthority {
         HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_CHARGE_PREVIEW,
         HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_EXACT_FORMULA,
         HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_ALWAYS_CRIT,
-        HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_LIVE_CONDITION
+        HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_LIVE_CONDITION,
+        HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_RANDOM_POWER
     )
 
     private val doublesSelectedTargetCategories = setOf(
@@ -235,14 +252,20 @@ internal object HnsPostBetaMoveAuthority {
         moveId == MOVE_WEATHER_BALL || moveId == MOVE_PUNISHMENT
 
     /**
-     * Moves whose power operand (friendship or PP) QuickJS never sees. The boundary writes the
+     * Moves whose power operand (friendship, PP or a battle counter) QuickJS never sees. The boundary writes the
      * resolved integer into the move override and [limitations] requires exactly that value.
      */
     fun isBoundaryPowerMove(moveId: Int?): Boolean =
-        moveId == MOVE_RETURN || moveId == MOVE_FRUSTRATION || moveId == MOVE_TRUMP_CARD
+        moveId == MOVE_RETURN || moveId == MOVE_FRUSTRATION || moveId == MOVE_TRUMP_CARD ||
+            moveId == MOVE_FURY_CUTTER || moveId == MOVE_SPIT_UP || moveId == MOVE_ECHOED_VOICE || moveId == MOVE_RAGE_FIST
+
+    /** Moves the engine doubles in the first Q12 base-power slot when their observed timer is 1. */
+    private fun doublingTimer(live: CalcHnsLiveBattleState?, moveId: Int): Int? =
+        if (moveId == MOVE_RETALIATE) live?.attackerRetaliateTimer else live?.attackerStompingTantrumTimer
 
     /** Moves whose data-pack type is only a placeholder until [dynamicMoveType] resolves it. */
     fun hasDynamicType(moveId: Int?): Boolean = moveId == HnsItemDependentMoveAuthority.MOVE_NATURAL_GIFT ||
+        moveId in HnsItemDependentMoveAuthority.typeItemHoldEffects ||
         moveId == MOVE_HIDDEN_POWER || moveId == MOVE_WEATHER_BALL || moveId == MOVE_RAGING_BULL
 
     /** [type] is null when a required live operand was not observed. */
@@ -253,7 +276,7 @@ internal object HnsPostBetaMoveAuthority {
      * rewrite; null for a move with no such branch.
      */
     fun dynamicMoveType(request: DamageCalculationRequest, moveId: Int): DynamicType? = when (moveId) {
-        HnsItemDependentMoveAuthority.MOVE_NATURAL_GIFT ->
+        HnsItemDependentMoveAuthority.MOVE_NATURAL_GIFT, in HnsItemDependentMoveAuthority.typeItemHoldEffects ->
             DynamicType(HnsItemDependentMoveAuthority.resolve(request, moveId)?.type)
         MOVE_HIDDEN_POWER -> DynamicType(
             // Transform copies the target's IVs into gBattleMons, which no reader observes.
@@ -298,7 +321,7 @@ internal object HnsPostBetaMoveAuthority {
     fun readsIdentity(request: DamageCalculationRequest, mechanic: IgnoredCalcMechanic): Boolean {
         val moveId = com.dualdex.pokemon.hns.HeartAndSoul205DataPack.getMoveByName(request.move.name)?.id
         val readsAttackerItem = moveId == MOVE_WEATHER_BALL || moveId != HnsItemDependentMoveAuthority.MOVE_KNOCK_OFF &&
-            HnsItemDependentMoveAuthority.isCandidate(moveId)
+            HnsItemDependentMoveAuthority.isCandidate(moveId) && moveId != HnsItemDependentMoveAuthority.MOVE_POLTERGEIST
         return when (mechanic) {
             is IgnoredCalcMechanic.Ability -> when (mechanic.decision.side) {
                 HnsAbilitySide.DEFENDER -> isAlwaysCritMove(moveId) || isOhkoMove(moveId) || moveId == MOVE_DREAM_EATER
@@ -306,7 +329,8 @@ internal object HnsPostBetaMoveAuthority {
                 HnsAbilitySide.ATTACKER -> moveId == MOVE_SNORE || readsAttackerItem && request.attacker.itemId != 0
             }
             is IgnoredCalcMechanic.Item -> when (mechanic.decision.side) {
-                HnsItemSide.DEFENDER -> moveId == HnsItemDependentMoveAuthority.MOVE_KNOCK_OFF
+                HnsItemSide.DEFENDER -> moveId == HnsItemDependentMoveAuthority.MOVE_KNOCK_OFF ||
+                    moveId == HnsItemDependentMoveAuthority.MOVE_POLTERGEIST
                 HnsItemSide.ATTACKER -> readsAttackerItem
             }
             is IgnoredCalcMechanic.Field -> false
@@ -552,6 +576,16 @@ internal object HnsPostBetaMoveAuthority {
                 val left = maxOf(0, pp - if (defenderAbility == ABILITY_PRESSURE) 2 else 1)
                 TRUMP_CARD_POWER_TABLE[minOf(left, TRUMP_CARD_POWER_TABLE.lastIndex)]
             }
+            // CalcFuryCutterBasePower: the counter already holds the earlier consecutive hits.
+            MOVE_FURY_CUTTER -> live.attackerFuryCutterCounter
+                ?.takeIf { it in 0..5 && live.attackerTransformed == false }?.let { minOf(160, 40 shl it) }
+            // 0 is exact: Spit Up fails without a Stockpile.
+            MOVE_SPIT_UP -> live.attackerStockpileCounter
+                ?.takeIf { it in 0..3 && live.attackerTransformed == false }?.let { 100 * it }
+            MOVE_ECHOED_VOICE -> live.echoedVoiceCounter
+                ?.takeIf { it in 0..4 && live.attackerTransformed == false }?.let { minOf(200, 40 + 40 * it) }
+            MOVE_RAGE_FIST -> live.attackerTimesGotHit
+                ?.takeIf { it in 0..31 && live.attackerTransformed == false }?.let { minOf(350, 50 + 50 * it) }
             MOVE_WEATHER_BALL -> effectiveWeather(request)?.let { if (it != 0) 100 else 50 }
             // CountBattlerStatIncreases(battlerDef, FALSE): accuracy and evasion are excluded.
             MOVE_PUNISHMENT -> live.defenderStatStages?.takeIf { it.size >= 8 && it.all { s -> s in -6..6 } }
@@ -625,6 +659,14 @@ internal object HnsPostBetaMoveAuthority {
             "Deals damage only while the target is asleep; an awake target takes none."
         MOVE_SKY_DROP ->
             "Damaging-turn preview. Assumes current conditions when the target is dropped."
+        MOVE_LASH_OUT ->
+            "Base hit (75 BP). Doubles to 150 BP if the user's stats were lowered this turn."
+        MOVE_RAGE_FIST ->
+            "Counts the hits the user has taken so far; gains 50 BP if it is hit again before it moves."
+        MOVE_MAGNITUDE ->
+            "Random power: 10 (5%), 30 (10%), 50 (20%), 70 (30%), 90 (20%), 110 (10%) or 150 (5%)."
+        MOVE_PRESENT ->
+            "Random power: 40 (40%), 80 (30%) or 120 (10%). Otherwise (20%) it heals the target instead; these rolls leave that out."
         else -> null
     }
 
@@ -799,9 +841,14 @@ internal object HnsPostBetaMoveAuthority {
             else -> null
         }
         MOVE_SNORE -> CalcLimitation.HNS_LIVE_STATUS_NOT_MODELLED.takeIf { live?.attackerStatus1 == null }
-        MOVE_RETURN, MOVE_FRUSTRATION, MOVE_TRUMP_CARD -> CalcLimitation.HNS_MOVE_MECHANICS_NOT_MODELLED.takeIf {
+        MOVE_RETURN, MOVE_FRUSTRATION, MOVE_TRUMP_CARD, MOVE_FURY_CUTTER, MOVE_SPIT_UP, MOVE_ECHOED_VOICE,
+        MOVE_RAGE_FIST -> CalcLimitation.HNS_MOVE_MECHANICS_NOT_MODELLED.takeIf {
             val power = dynamicBasePower(request, moveId)
             power == null || request.moveOverride?.basePower != power
+        }
+        // A timer of 2 is written during a turn and is always lowered before the next menu, so it is not a menu state.
+        MOVE_RETALIATE, MOVE_STOMPING_TANTRUM, MOVE_TEMPER_FLARE -> CalcLimitation.HNS_MOVE_MECHANICS_NOT_MODELLED.takeIf {
+            doublingTimer(live, moveId) !in 0..1
         }
         MOVE_HIDDEN_POWER, MOVE_RAGING_BULL -> CalcLimitation.HNS_MOVE_MECHANICS_NOT_MODELLED.takeIf {
             dynamicMoveType(request, moveId)?.let { it.type == null } == true

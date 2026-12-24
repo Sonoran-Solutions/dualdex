@@ -7,7 +7,7 @@ import json
 import subprocess
 from pathlib import Path
 
-from report_move_coverage import CENSUS, ROOT, report
+from report_move_coverage import CENSUS, ROOT, load_inventory, report
 
 START="c91f024ad50f428fdd99b537e2caa6dab3abd431"
 SLICE14="d9aca830d0ebcd89cbf6d1dcb47d19e8040c8bf9"
@@ -18,7 +18,7 @@ REPEATED=set(PLAIN)|{"Scale Shot","Twineedle"}
 p=argparse.ArgumentParser();p.add_argument("--check",action="store_true");args=p.parse_args()
 before=json.loads(gzip.decompress(subprocess.check_output(["git","show",f"{START}:{CENSUS}"],cwd=ROOT)))
 after=json.loads(gzip.decompress(subprocess.check_output(["git","show",f"{SLICE14}:{CENSUS}"],cwd=ROOT)))
-inventory=json.loads((ROOT/"tools/hns-calc-census/trainer_inventory.json").read_text())
+inventory=load_inventory()
 assert inventory==json.loads(subprocess.check_output(["git","show",f"{START}:tools/hns-calc-census/trainer_inventory.json"],cwd=ROOT))
 metadata=json.loads(subprocess.check_output(["git","show",f"{SLICE14}:tools/hns-move-mechanics/hns_move_damage_metadata.json"],cwd=ROOT))
 out=report(before,after,inventory,metadata,"EFFECT_HIT",START,selected_moves=TARGET)

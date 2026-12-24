@@ -9,6 +9,7 @@ import com.dualdex.pokemon.GameDataPackRegistry
 import com.dualdex.pokemon.MoveCategory
 import com.dualdex.pokemon.MoveInfo
 import com.dualdex.pokemon.SpeciesInfo
+import com.dualdex.pokemon.hns.HeartAndSoul205DataPack
 import com.dualdex.pokemon.hns.Hns205ItemCatalogue
 import com.dualdex.pokemon.hns.Hns205StrikeRoleStability
 import com.dualdex.pokemon.hns.HnsAbilityRegistry
@@ -64,6 +65,9 @@ object HnsCalcCensusEngine {
         val item: String?,
         val moves: List<String>,
         val movesSource: String,
+        /** HP, Atk, Def, Sp. Atk, Sp. Def, Speed, as the pinned party entry sets them. */
+        val ivs: List<Int>,
+        val friendship: Int,
         val sourceLine: Int
     )
 
@@ -283,6 +287,8 @@ object HnsCalcCensusEngine {
                     item = if (mon.isNull("item")) null else mon.getString("item"),
                     moves = mon.getJSONArray("moves").toStringList(),
                     movesSource = mon.getString("movesSource"),
+                    ivs = mon.getString("ivs").split("/").map(String::toInt),
+                    friendship = mon.getInt("friendship"),
                     sourceLine = mon.getInt("sourceLine")
                 )
             }
@@ -449,7 +455,8 @@ object HnsCalcCensusEngine {
         move: String,
         gameType: String,
         battlersCount: Int,
-        defenderMoveIds: List<Int>
+        defenderMoveIds: List<Int>,
+        attackerParty: TrainerMon? = null
     ): HnsCensusOutcome {
         // A species the pack refuses to resolve BY NAME is a real production outcome (the
         // calculator cannot tell one form's damage from another's), not a harness failure: the
@@ -471,6 +478,10 @@ object HnsCalcCensusEngine {
             partySlot = partySlot,
             ivRecord = record
         )
+        // A trainer's own IVs, friendship and moves are pinned source facts, at full PP. The reference
+        // fixture declares none of them, so they stay unread for a reference lead.
+        val attackerMoves = attackerParty?.let { mon -> mon.moves.map { requireNotNull(HeartAndSoul205DataPack.getMoveByName(it)) } }
+        val attackerMoveIds = attackerMoves?.let { moves -> List(4) { moves.getOrNull(it)?.id ?: 0 } }
         val attackerObservation = HnsCalcCensusBaseline.observation(
             participant = HnsCalcCensusBaseline.Participant.ATTACKER,
             partySlot = 0,
@@ -482,7 +493,12 @@ object HnsCalcCensusEngine {
             abilityName = attackerAbilityName,
             item = Hns205ItemCatalogue.get(attackerItemId),
             gBattlersCount = battlersCount
-        )
+        ).let { observed ->
+            if (attackerParty == null) observed else observed.copy(state = observed.state.copy(
+                friendship = attackerParty.friendship,
+                moves = attackerMoveIds,
+                pp = List(4) { attackerMoves?.getOrNull(it)?.pp ?: 0 }))
+        }
         val defenderObservation = HnsCalcCensusBaseline.observation(
             participant = HnsCalcCensusBaseline.Participant.DEFENDER,
             partySlot = 1,
@@ -500,9 +516,10 @@ object HnsCalcCensusEngine {
         val outcome = CalcRequestBoundary.build(
             profile = profile,
             trust = HnsCalcCensusBaseline.trust,
-            attacker = participant(attackerSpecies, attackerLevel, attackerAbilityName, attackerAbilityId, attackerItemId, 0, null),
+            attacker = participant(attackerSpecies, attackerLevel, attackerAbilityName, attackerAbilityId, attackerItemId, 0,
+                attackerParty?.let { HnsCalcCensusBaseline.partyRecord(attackerSpeciesId, attackerLevel, 0, checkNotNull(attackerMoveIds), it.ivs) }),
             defender = participant(defenderSpecies, defenderLevel, defenderAbilityName, defenderAbilityId, defenderItemId, 1,
-                HnsCalcCensusBaseline.defenderRecord(defenderSpeciesId, defenderLevel, 1, defenderMoveIds)),
+                HnsCalcCensusBaseline.partyRecord(defenderSpeciesId, defenderLevel, 1, defenderMoveIds)),
             move = com.dualdex.calculator.CalcMoveInput(name = move),
             field = HnsCalcCensusBaseline.field(gameType),
             challengeSettings = HnsCalcCensusBaseline.challengeSettings,
@@ -691,6 +708,7 @@ object HnsCalcCensusEngine {
                             defenderMoveIds = referenceMoveIds,
                             outcome = outcomeFor(
                                 defenderMoveIds = referenceMoveIds,
+                                attackerParty = mon,
                                 profile = profile,
                                 attackerSpecies = mon.species,
                                 attackerLevel = mon.level,

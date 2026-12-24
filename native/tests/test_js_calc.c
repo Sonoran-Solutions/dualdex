@@ -4482,10 +4482,10 @@ static const hns_wave4_case HNS_WAVE4[] = {
     {"w4_natural_gift_cheri", W4_GIFT("Fire"), 0, W4_HELD("514", "HOLD_EFFECT_CURE_PAR"), "", "", 80, 0, 0.5, 0, 0},
     {"w4_natural_gift_forged_type", W4_GIFT("Normal"), 0, W4_HELD("514", "HOLD_EFFECT_CURE_PAR"), "", "", -1, 0, 1.0, 0, 0},
     {"w4_natural_gift_not_a_berry", W4_GIFT("Normal"), 0, W4_HELD("442", "HOLD_EFFECT_CHOICE_BAND"), "", "", -1, 0, 1.0, 0, 0},
-    {"w4_natural_gift_suppressed", W4_GIFT("Fire"), 0, W4_SUPPRESSED("514") "\"hnsEmbargo\":true,", "", "", -1, 0, 0.5, 0, 0},
+    {"w4_natural_gift_suppressed", W4_GIFT("Fire"), 0, W4_SUPPRESSED("514") "\"hnsEmbargo\":true,", "", "", 0, 0, 0.5, 0, 0}, /* fails: see Wave 6 */
     {"w4_fling_berry", W4_FLING, 0, W4_HELD("514", "HOLD_EFFECT_CURE_PAR"), "", "", 10, 0, 1.0, 0, 0},
     {"w4_fling_130", W4_FLING, 0, W4_HELD("484", "HOLD_EFFECT_IRON_BALL"), "", "", 130, 0, 1.0, 0, 0},
-    {"w4_fling_empty", W4_FLING, 0, "", "", "", -1, 0, 1.0, 0, 0},
+    {"w4_fling_empty", W4_FLING, 0, "", "", "", 0, 0, 1.0, 0, 0}, /* fails: see Wave 6 */
     {"w4_fling_z_crystal", W4_FLING, 0, W4_HELD("357", "HOLD_EFFECT_Z_CRYSTAL"), "", "", -1, 0, 1.0, 0, 0},
     /* The raw item, its suppressors and the declared hold state must agree. */
     {"w4_knock_off_exp_share", W4_KNOCK_OFF, 0, "", W4_HELD("877", "HOLD_EFFECT_EXP_SHARE"), "", 97, 0, 1.0, 0, 0},
@@ -4832,6 +4832,77 @@ static const hns_wave4_case HNS_WAVE4[] = {
     {"w5_psywave_level_absent", W5_PSYWAVE, 0, "", "", "", -1, 0, 1.0, 0, 0, "\"level\":50,"},
     {"w5_guillotine_live_max_invalid", W5_GUILLOTINE, 0, "", "\"maxHpAtHit\":199,", "", -1, 0, 1.0, 0, 0},
     {"w5_guillotine_no_guard", W5_GUILLOTINE, 0, "", W4_ABILITY("99", "No Guard"), "", W4_FIXED(200), 0, 1.0, 0, 0},
+    /* ---- Wave 6 ---- */
+    /* Counter powers (src/battle_util.c CalcMoveBasePower): resolved by the boundary, domain-checked here. */
+#define W6_LIVE(ID, NAME, EFFECT, CONTACT, FLAGS, AFLAGS, BP, TYPE, CAT) \
+    W4_MOVE(ID, NAME, EFFECT, W4_FAM("FIXED_SINGLE_HIT_LIVE_CONDITION"), CONTACT, "false", FLAGS, AFLAGS, BP, TYPE, CAT)
+#define W6_FURY_CUTTER(BP) W6_LIVE("210", "Fury Cutter", "EFFECT_FURY_CUTTER", "true", "", "\"slicingMove\"", BP, "Bug", "Physical")
+#define W6_SPIT_UP(BP) W6_LIVE("255", "Spit Up", "EFFECT_SPIT_UP", "false", "", "", BP, "Normal", "Special")
+#define W6_ECHOED_VOICE(BP) W6_LIVE("497", "Echoed Voice", "EFFECT_ECHOED_VOICE", "false", "\"soundMove\"", "", BP, "Normal", "Special")
+#define W6_RAGE_FIST(BP) W6_LIVE("815", "Rage Fist", "EFFECT_RAGE_FIST", "true", "", "\"punchingMove\"", BP, "Ghost", "Physical")
+#define W6_RETALIATE W6_LIVE("514", "Retaliate", "EFFECT_RETALIATE", "true", "", "", "70", "Normal", "Physical")
+#define W6_TANTRUM W6_LIVE("661", "Stomping Tantrum", "EFFECT_STOMPING_TANTRUM", "true", "", "", "75", "Ground", "Physical")
+#define W6_TEMPER_FLARE W6_LIVE("843", "Temper Flare", "EFFECT_STOMPING_TANTRUM", "true", "", "", "75", "Fire", "Physical")
+#define W6_TECHNICIAN W4_ABILITY("101", "Technician")
+    {"w6_fury_cutter_40", W6_FURY_CUTTER("40"), 0, "", "", "", 40, 0, 1.0, 0, 0},
+    {"w6_fury_cutter_160", W6_FURY_CUTTER("160"), 0, "", "", "", 160, 0, 1.0, 0, 0},
+    {"w6_fury_cutter_technician", W6_FURY_CUTTER("40"), 0, W6_TECHNICIAN, "", "", 60, 0, 1.0, 0, 0},
+    {"w6_fury_cutter_technician_80", W6_FURY_CUTTER("80"), 0, W6_TECHNICIAN, "", "", 80, 0, 1.0, 0, 0},
+    {"w6_fury_cutter_120", W6_FURY_CUTTER("120"), 0, "", "", "", -1, 0, 1.0, 0, 0},
+    {"w6_fury_cutter_transformed", W6_FURY_CUTTER("40"), 0, "\"hnsTransformed\":true,", "", "", -1, 0, 1.0, 0, 0},
+    {"w6_spit_up_empty", W6_SPIT_UP("0"), 0, "", "", "", 0, 0, 1.0, 0, 0},
+    {"w6_spit_up_300", W6_SPIT_UP("300"), 0, "", "", "", 300, 0, 1.0, 0, 0},
+    {"w6_spit_up_placeholder", W6_SPIT_UP("1"), 0, "", "", "", -1, 0, 1.0, 0, 0},
+    {"w6_spit_up_400", W6_SPIT_UP("400"), 0, "", "", "", -1, 0, 1.0, 0, 0},
+    {"w6_echoed_voice_200", W6_ECHOED_VOICE("200"), 0, "", "", "", 200, 0, 1.0, 0, 0},
+    {"w6_echoed_voice_soundproof", W6_ECHOED_VOICE("40"), 0, "", W4_ABILITY("43", "Soundproof"), "", 0, 0, 1.0, 0, 0},
+    {"w6_echoed_voice_240", W6_ECHOED_VOICE("240"), 0, "", "", "", -1, 0, 1.0, 0, 0},
+    {"w6_rage_fist_50", W6_RAGE_FIST("50"), 0, "", "", "", 50, 0, 1.0, 0, 0},
+    {"w6_rage_fist_350", W6_RAGE_FIST("350"), 0, "", "", "", 350, 0, 1.0, 0, 0},
+    {"w6_rage_fist_normal_immune", W6_RAGE_FIST("50"), 0, "", W5_TYPES("Normal"), "", 0, 0, 0.0, 0, 0},
+    {"w6_rage_fist_400", W6_RAGE_FIST("400"), 0, "", "", "", -1, 0, 1.0, 0, 0},
+    {"w6_rage_fist_75", W6_RAGE_FIST("75"), 0, "", "", "", -1, 0, 1.0, 0, 0},
+    /* Doubled while the observed timer is 1; an unread or impossible timer refuses. */
+    {"w6_retaliate_0", W6_RETALIATE, 0, "\"hnsRetaliateTimer\":0,", "", "", 70, 0, 1.0, 0, 0},
+    {"w6_retaliate_1", W6_RETALIATE, 0, "\"hnsRetaliateTimer\":1,", "", "", 140, 0, 1.0, 0, 0},
+    {"w6_retaliate_unread", W6_RETALIATE, 0, "", "", "", -1, 0, 1.0, 0, 0},
+    {"w6_retaliate_2", W6_RETALIATE, 0, "\"hnsRetaliateTimer\":2,", "", "", -1, 0, 1.0, 0, 0},
+    {"w6_retaliate_other_timer", W6_RETALIATE, 0, "\"hnsStompingTantrumTimer\":1,", "", "", -1, 0, 1.0, 0, 0},
+    {"w6_stomping_tantrum_0", W6_TANTRUM, 0, "\"hnsStompingTantrumTimer\":0,", "", "", 75, 0, 1.0, 0, 0},
+    {"w6_stomping_tantrum_1", W6_TANTRUM, 0, "\"hnsStompingTantrumTimer\":1,", "", "", 150, 0, 1.0, 0, 0},
+    {"w6_stomping_tantrum_unread", W6_TANTRUM, 0, "\"hnsStompingTantrumTimer\":null,", "", "", -1, 0, 1.0, 0, 0},
+    {"w6_temper_flare_1", W6_TEMPER_FLARE, 0, "\"hnsStompingTantrumTimer\":1,", "", "", 150, 0, 0.5, 0, 0},
+    /* Lash Out's flag is cleared every turn, so the menu always shows the undoubled hit. */
+    {"w6_lash_out", W4_MOVE("736", "Lash Out", "EFFECT_LASH_OUT", W4_FAM("FIXED_SINGLE_HIT_SITUATIONAL"), "true", "false", "", "", "75", "Dark", "Physical"), 0, "", "", "", 75, 0, 1.0, 0, 0},
+    {"w6_lash_out_doubled_claim", W4_MOVE("736", "Lash Out", "EFFECT_LASH_OUT", W4_FAM("FIXED_SINGLE_HIT_SITUATIONAL"), "true", "false", "", "", "150", "Dark", "Physical"), 0, "", "", "", -1, 0, 1.0, 0, 0},
+    /* Ordinary hits followed by a post-damage effect. */
+    {"w6_thief", W4_MOVE("168", "Thief", "EFFECT_STEAL_ITEM", W4_FAM("FIXED_SINGLE_HIT_POST_DAMAGE_EFFECT"), "true", "false", "", "", "60", "Dark", "Physical"), 0, "", "", "", 60, 0, 1.0, 0, 0},
+    {"w6_chloroblast", W4_MOVE("763", "Chloroblast", "EFFECT_CHLOROBLAST", W4_FAM("FIXED_SINGLE_HIT_POST_DAMAGE_EFFECT"), "false", "false", "", "", "150", "Grass", "Special"), 0, "", "", "", 150, 0, 2.0, 0, 0},
+    /* Reckless covers EFFECT_RECOIL and EFFECT_RECOIL_IF_MISS only. */
+    {"w6_chloroblast_reckless", W4_MOVE("763", "Chloroblast", "EFFECT_CHLOROBLAST", W4_FAM("FIXED_SINGLE_HIT_POST_DAMAGE_EFFECT"), "false", "false", "", "", "150", "Grass", "Special"), 0, W4_ABILITY("120", "Reckless"), "", "", 150, 0, 2.0, 0, 0},
+    /* Poltergeist hits only a target whose raw item slot is filled. */
+#define W6_POLTERGEIST W4_MOVE("737", "Poltergeist", "EFFECT_POLTERGEIST", W4_ITEM_FAM, "false", "false", "", "", "110", "Ghost", "Physical")
+    {"w6_poltergeist_item", W6_POLTERGEIST, 0, "", W4_HELD("481", "HOLD_EFFECT_FOCUS_SASH"), "", 110, 0, 1.0, 0, 0},
+    {"w6_poltergeist_suppressed_item", W6_POLTERGEIST, 0, "", W4_SUPPRESSED("481") "\"hnsEmbargo\":true,", "", 110, 0, 1.0, 0, 0},
+    {"w6_poltergeist_empty", W6_POLTERGEIST, 0, "", "", "", 0, 0, 1.0, 0, 0},
+    {"w6_poltergeist_unread", W6_POLTERGEIST, 0, "", "\"hnsRawItemId\":null,", "", -1, 0, 1.0, 0, 0},
+    /* Item-typed moves: Flame Plate (250) makes Judgment Fire and boosts it by 20%. */
+#define W6_JUDGMENT(TYPE) W4_MOVE("449", "Judgment", "EFFECT_CHANGE_TYPE_ON_ITEM", W4_ITEM_FAM, "false", "false", "", "", "100", TYPE, "Special")
+#define W6_FLAME_PLATE W4_HELD("250", "HOLD_EFFECT_PLATE") "\"hnsItemType\":\"Fire\",\"hnsHoldEffectParam\":20,"
+    {"w6_judgment_empty", W6_JUDGMENT("Normal"), 0, "", "", "", 100, 0, 1.0, 0, 0},
+    {"w6_judgment_flame_plate", W6_JUDGMENT("Fire"), 0, W6_FLAME_PLATE, "", "", 120, 0, 0.5, 0, 0},
+    {"w6_judgment_plate_forged_type", W6_JUDGMENT("Normal"), 0, W6_FLAME_PLATE, "", "", -1, 0, 1.0, 0, 0},
+    {"w6_judgment_plate_embargo", W6_JUDGMENT("Normal"), 0, W4_SUPPRESSED("250") "\"hnsEmbargo\":true,", "", "", 100, 0, 1.0, 0, 0},
+    {"w6_judgment_ordinary_item", W6_JUDGMENT("Normal"), 0, W4_HELD("481", "HOLD_EFFECT_FOCUS_SASH"), "", "", 100, 0, 1.0, 0, 0},
+    {"w6_judgment_unread_item", W6_JUDGMENT("Normal"), 0, "\"hnsRawItemId\":null,", "", "", -1, 0, 1.0, 0, 0},
+    {"w6_techno_blast_empty", W4_MOVE("546", "Techno Blast", "EFFECT_CHANGE_TYPE_ON_ITEM", W4_ITEM_FAM, "false", "false", "", "", "120", "Normal", "Special"), 0, "", "", "", 120, 0, 1.0, 0, 0},
+    {"w6_multi_attack_empty", W4_MOVE("672", "Multi-Attack", "EFFECT_CHANGE_TYPE_ON_ITEM", W4_ITEM_FAM, "true", "false", "", "", "120", "Normal", "Physical"), 0, "", "", "", 120, 0, 1.0, 0, 0},
+    /* No usable item: BattleScript_ButItFailed, so exactly no damage. An unread item still refuses. */
+    {"w6_natural_gift_empty", W4_GIFT("Normal"), 0, "", "", "", 0, 0, 1.0, 0, 0},
+    {"w6_natural_gift_magic_room", W4_GIFT("Fire"), 0, W4_SUPPRESSED("514"), W4_SUPPRESSED("0"), W4_MAGIC_ROOM, 0, 0, 0.5, 0, 0},
+    {"w6_natural_gift_unread", W4_GIFT("Normal"), 0, "\"hnsRawItemId\":null,", "", "", -1, 0, 1.0, 0, 0},
+    {"w6_fling_klutz", W4_FLING, 0, W4_KLUTZ W4_SUPPRESSED("484"), "", "", 0, 0, 1.0, 0, 0},
+    {"w6_fling_forged_suppression", W4_FLING, 0, W4_SUPPRESSED("484"), "", "", -1, 0, 1.0, 0, 0},
 };
 
 /* CalcMoveBasePower as the response reports it: never the placeholder, and before every modifier. */
@@ -4840,6 +4911,19 @@ static const struct { const char* id; long power; } HNS_WAVE4_POWER[] = {
     {"w4_acrobatics_empty", 110}, {"w4_acrobatics_held", 55}, {"w4_acrobatics_flying_gem", 110},
     {"w4_weather_ball_clear", 50}, {"w4_weather_ball_rain", 100}, {"w4_punishment_3", 120},
     {"w4_return_102", 102}, {"w4_knock_off_item", 65}, {"w4_dragon_tail_doubles_helped", 60},
+    {"w6_fury_cutter_160", 160}, {"w6_spit_up_300", 300}, {"w6_echoed_voice_200", 200}, {"w6_rage_fist_350", 350},
+    {"w6_retaliate_1", 70}, {"w6_stomping_tantrum_1", 75}, {"w6_judgment_flame_plate", 100},
+};
+
+/* What each Wave 6 result must say about itself. */
+static const struct { const char* id; const char* text; } HNS_WAVE6_SCOPE[] = {
+    {"w6_spit_up_empty", "Fails: the user has no Stockpile."},
+    {"w6_poltergeist_empty", "Fails: the target holds no item."},
+    {"w6_natural_gift_empty", "Fails: the user holds no item."},
+    {"w6_fling_klutz", "Fails: the user cannot use its held item."},
+    {"w4_fling_empty", "Fails: the user holds no item."},
+    {"w6_lash_out", "Base hit (75 BP)."},
+    {"w6_rage_fist_50", "Counts the hits the user has taken so far"},
 };
 
 /* What a one-hit KO result says about itself: the observed 200 HP maximum and a conditional scope. */
@@ -4850,31 +4934,35 @@ static const struct { const char* id; const char* percent; int accuracy; } HNS_W
 };
 
 /* json_lite and QuickJS both keep the LAST duplicate member, so each case's extra members are
- * appended after the neutral ones they override. */
+ * appended after the neutral ones they override. `top` holds extra top-level members. */
+static int hns_wave4_request(const hns_wave4_case* c, const char* top, char* request, size_t size) {
+    return snprintf(request, size,
+        "{\"gen\":3,\"typeSystem\":\"hns_2_0_5\",\"attacker\":{\"species\":\"Machamp\",\"level\":50,"
+        "\"ability\":\"Insomnia\",\"hnsEffectiveAbilityId\":15,\"hp\":200,\"maxHP\":200,"
+        "\"overrides\":{\"types\":[\"Fighting\"]},\"hnsSpeciesId\":68,\"hnsBaseSpeciesId\":68,\"status1\":0,"
+        "\"hnsRawItemId\":0,\"hnsHoldEffectState\":\"ACTIVE_EXACT\",\"hnsEffectiveHoldEffect\":\"HOLD_EFFECT_NONE\",\"hnsEmbargo\":false,"
+        "\"hnsTransformed\":false,\"hnsMultipleTurns\":false,\"hnsAttackerSemiInvulnerableState\":0,"
+        "\"hnsGastroAcid\":false,\"hnsNeutralizingGas\":false,\"hnsAutotomizeCount\":0,\"hnsActiveGimmick\":0,%s"
+        "\"rawStats\":{\"attack\":140,\"defense\":100,\"speed\":100,\"spAttack\":140,\"spDefense\":100}},"
+        "\"defender\":{\"species\":\"Blastoise\",\"level\":50,\"ability\":\"Insomnia\",\"hnsEffectiveAbilityId\":15,"
+        "\"hpAtHit\":200,\"maxHpAtHit\":200,\"overrides\":{\"types\":[\"Water\"]},\"hnsSpeciesId\":9,"
+        "\"hnsBaseSpeciesId\":9,\"status1\":0,\"statStages\":[0,0,0,0,0,0,0,0],\"hnsRawItemId\":0,"
+        "\"hnsHoldEffectState\":\"ACTIVE_EXACT\",\"hnsEffectiveHoldEffect\":\"HOLD_EFFECT_NONE\",\"hnsEmbargo\":false,"
+        "\"hnsSemiInvulnerableState\":0,\"hnsSubstitute\":false,\"hnsMinimize\":false,\"hnsAutotomizeCount\":0,"
+        "\"hnsGastroAcid\":false,\"hnsNeutralizingGas\":false,\"hnsAbilityShield\":false,%s"
+        "\"rawStats\":{\"attack\":100,\"defense\":100,\"speed\":90,\"spAttack\":100,\"spDefense\":100}},"
+        "\"move\":{\"isCrit\":%s,%s},"
+        "\"field\":{\"gameType\":\"Singles\",\"hnsFieldStatuses\":0,\"hnsWeatherWord\":0%s}%s}",
+        c->attacker, c->defender, c->crit ? "true" : "false", c->move, c->field, top);
+}
+
 static void check_hns_wave4_moves(void) {
     static char request[8192];
-    size_t powers_checked = 0, reports_checked = 0;
+    size_t powers_checked = 0, reports_checked = 0, scopes_checked = 0;
     for (size_t i = 0; i < sizeof(HNS_WAVE4) / sizeof(HNS_WAVE4[0]); i++) {
         const hns_wave4_case* c = &HNS_WAVE4[i];
         g_fixture = c->id;
-        int written = snprintf(request, sizeof(request),
-            "{\"gen\":3,\"typeSystem\":\"hns_2_0_5\",\"attacker\":{\"species\":\"Machamp\",\"level\":50,"
-            "\"ability\":\"Insomnia\",\"hnsEffectiveAbilityId\":15,\"hp\":200,\"maxHP\":200,"
-            "\"overrides\":{\"types\":[\"Fighting\"]},\"hnsSpeciesId\":68,\"hnsBaseSpeciesId\":68,\"status1\":0,"
-            "\"hnsRawItemId\":0,\"hnsHoldEffectState\":\"ACTIVE_EXACT\",\"hnsEffectiveHoldEffect\":\"HOLD_EFFECT_NONE\",\"hnsEmbargo\":false,"
-            "\"hnsTransformed\":false,\"hnsMultipleTurns\":false,\"hnsAttackerSemiInvulnerableState\":0,"
-            "\"hnsGastroAcid\":false,\"hnsNeutralizingGas\":false,\"hnsAutotomizeCount\":0,\"hnsActiveGimmick\":0,%s"
-            "\"rawStats\":{\"attack\":140,\"defense\":100,\"speed\":100,\"spAttack\":140,\"spDefense\":100}},"
-            "\"defender\":{\"species\":\"Blastoise\",\"level\":50,\"ability\":\"Insomnia\",\"hnsEffectiveAbilityId\":15,"
-            "\"hpAtHit\":200,\"maxHpAtHit\":200,\"overrides\":{\"types\":[\"Water\"]},\"hnsSpeciesId\":9,"
-            "\"hnsBaseSpeciesId\":9,\"status1\":0,\"statStages\":[0,0,0,0,0,0,0,0],\"hnsRawItemId\":0,"
-            "\"hnsHoldEffectState\":\"ACTIVE_EXACT\",\"hnsEffectiveHoldEffect\":\"HOLD_EFFECT_NONE\",\"hnsEmbargo\":false,"
-            "\"hnsSemiInvulnerableState\":0,\"hnsSubstitute\":false,\"hnsMinimize\":false,\"hnsAutotomizeCount\":0,"
-            "\"hnsGastroAcid\":false,\"hnsNeutralizingGas\":false,\"hnsAbilityShield\":false,%s"
-            "\"rawStats\":{\"attack\":100,\"defense\":100,\"speed\":90,\"spAttack\":100,\"spDefense\":100}},"
-            "\"move\":{\"isCrit\":%s,%s},"
-            "\"field\":{\"gameType\":\"Singles\",\"hnsFieldStatuses\":0,\"hnsWeatherWord\":0%s}}",
-            c->attacker, c->defender, c->crit ? "true" : "false", c->move, c->field);
+        int written = hns_wave4_request(c, "", request, sizeof(request));
         check_condition("request fits its buffer", written > 0 && (size_t)written < sizeof(request));
         if (c->omit) {
             int omitted = 0;
@@ -4909,6 +4997,12 @@ static void check_hns_wave4_moves(void) {
                             scope && (strstr(scope, "Accuracy is") != NULL) == HNS_WAVE5_REPORT[p].accuracy);
             reports_checked++;
         }
+        for (size_t p = 0; p < sizeof(HNS_WAVE6_SCOPE) / sizeof(HNS_WAVE6_SCOPE[0]); p++) {
+            if (strcmp(HNS_WAVE6_SCOPE[p].id, c->id) != 0) continue;
+            const char* scope = jl_str(jl_get(doc, "damageScope"));
+            check_condition("scope text", scope && strncmp(scope, HNS_WAVE6_SCOPE[p].text, strlen(HNS_WAVE6_SCOPE[p].text)) == 0);
+            scopes_checked++;
+        }
         for (size_t p = 0; p < sizeof(HNS_WAVE4_POWER) / sizeof(HNS_WAVE4_POWER[0]); p++) {
             if (strcmp(HNS_WAVE4_POWER[p].id, c->id) != 0) continue;
             check_number("movePower", HNS_WAVE4_POWER[p].power, jl_get(doc, "movePower"));
@@ -4923,6 +5017,156 @@ static void check_hns_wave4_moves(void) {
     g_fixture = "w5_reported_scope";
     check_condition("every one-hit KO report case ran",
                     reports_checked == sizeof(HNS_WAVE5_REPORT) / sizeof(HNS_WAVE5_REPORT[0]));
+    g_fixture = "w6_reported_scope";
+    check_condition("every scope case ran",
+                    scopes_checked == sizeof(HNS_WAVE6_SCOPE) / sizeof(HNS_WAVE6_SCOPE[0]));
+}
+
+static jl_value* hns_wave6_response(const hns_wave4_case* c, const char* top) {
+    static char request[8192];
+    g_fixture = c->id;
+    int written = hns_wave4_request(c, top, request, sizeof(request));
+    check_condition("request fits its buffer", written > 0 && (size_t)written < sizeof(request));
+    char* raw = js_calc_calculate(request);
+    jl_value* doc = raw ? jl_parse(raw) : NULL;
+    free(raw);
+    check_condition("response parses", doc != NULL);
+    return doc;
+}
+
+static int compare_longs(const void* a, const void* b) {
+    long x = *(const long*)a, y = *(const long*)b;
+    return (x > y) - (x < y);
+}
+
+/* Magnitude (src/battle_move_resolution.c:4281) and Present (:1239) roll their power. The response is the
+ * sorted union of every tier's 16 rolls, each repeated by its weight. */
+static void check_hns_wave6_random_power(void) {
+#define W6_RANDOM(ID, NAME, EFFECT, TYPE) \
+    W4_MOVE(ID, NAME, EFFECT, W4_FAM("FIXED_SINGLE_HIT_RANDOM_POWER"), "false", "false", "", "", "1", TYPE, "Physical")
+#define W6_MAGNITUDE W6_RANDOM("222", "Magnitude", "EFFECT_MAGNITUDE", "Ground")
+#define W6_PRESENT W6_RANDOM("217", "Present", "EFFECT_PRESENT", "Normal")
+    typedef struct { int power, weight; } tier;
+    static const tier magnitude[] = {{10,1},{30,2},{50,4},{70,6},{90,4},{110,2},{150,1},{0,0}};
+    static const tier grassy[] = {{5,1},{15,2},{25,4},{35,6},{45,4},{55,2},{75,1},{0,0}};
+    static const tier technician[] = {{15,1},{45,2},{75,4},{70,6},{90,4},{110,2},{150,1},{0,0}};
+    static const tier present[] = {{40,51},{80,38},{120,13},{0,0}};
+    static const struct { hns_wave4_case c; const tier* tiers; int count; long power; const char* scope; } cases[] = {
+        {{"w6_magnitude", W6_MAGNITUDE, 0, "", "", "", 1, 0, 1.0, 0, 0, NULL}, magnitude, 320, 70, "Random power: 10 (5%)"},
+        {{"w6_magnitude_crit", W6_MAGNITUDE, 1, "", "", "", 1, 0, 1.0, 0, 0, NULL}, magnitude, 320, 70, "Random power: 10 (5%)"},
+        {{"w6_magnitude_grassy_terrain", W6_MAGNITUDE, 0, "", "", ",\"hnsFieldStatuses\":64", 1, 0, 1.0, 0, 0, NULL}, grassy, 320, 70, "Random power: 10 (5%)"},
+        {{"w6_magnitude_technician", W6_MAGNITUDE, 0, W6_TECHNICIAN, "", "", 1, 0, 1.0, 0, 0, NULL}, technician, 320, 70, "Random power: 10 (5%)"},
+        {{"w6_present", W6_PRESENT, 0, "", "", "", 1, 0, 1.0, 0, 0, NULL}, present, 1632, 40, "Random power: 40 (40%)"},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        static long expected[1632];
+        int n = 0;
+        for (const tier* t = cases[i].tiers; t->weight; t++) {
+            long rolls[ROLL_COUNT];
+            hns_calc_rolls(50, t->power, 140, 100, 0, 1.0, cases[i].c.crit, 0, 0, 0, rolls);
+            for (int w = 0; w < t->weight; w++) for (int r = 0; r < ROLL_COUNT; r++) expected[n++] = rolls[r];
+        }
+        qsort(expected, n, sizeof(expected[0]), compare_longs);
+        jl_value* doc = hns_wave6_response(&cases[i].c, "");
+        const jl_value* damage = jl_get(doc, "damage");
+        const char* scope = jl_str(jl_get(doc, "damageScope"));
+        check_condition("must be computed", doc && jl_bool(jl_get(doc, "success")));
+        int equal = n == cases[i].count && jl_is_arr(damage) && jl_len(damage) == n;
+        for (int r = 0; equal && r < n; r++) equal = (long)jl_num(jl_at(damage, r)) == expected[r];
+        check_condition("weighted rolls match the independent oracle", equal);
+        check_number("minimum", expected[0], jl_get(doc, "minDamage"));
+        check_number("maximum", expected[n - 1], jl_get(doc, "maxDamage"));
+        check_number("likeliest power", cases[i].power, jl_get(doc, "movePower"));
+        check_condition("scope lists the tiers", scope && strncmp(scope, cases[i].scope, strlen(cases[i].scope)) == 0);
+        jl_free(doc);
+    }
+    static const hns_wave4_case zero = {"w6_magnitude_flying", W6_MAGNITUDE, 0, "", W5_TYPES("Flying"), "", 0, 0, 0.0, 0, 0, NULL};
+    jl_value* doc = hns_wave6_response(&zero, "");
+    check_condition("immune target is computed", doc && jl_bool(jl_get(doc, "success")));
+    check_number("immune target takes nothing", 0, jl_get(doc, "maxDamage"));
+    jl_free(doc);
+    static const hns_wave4_case refused[] = {
+        {"w6_magnitude_claimed_power", W4_MOVE("222", "Magnitude", "EFFECT_MAGNITUDE", W4_FAM("FIXED_SINGLE_HIT_RANDOM_POWER"), "false", "false", "", "", "70", "Ground", "Physical"), 0, "", "", "", -1, 0, 1.0, 0, 0, NULL},
+        {"w6_magnitude_forged_family", W4_MOVE("222", "Magnitude", "EFFECT_MAGNITUDE", W4_FAM("FIXED_SINGLE_HIT_LIVE_CONDITION"), "false", "false", "", "", "1", "Ground", "Physical"), 0, "", "", "", -1, 0, 1.0, 0, 0, NULL},
+        {"w6_random_family_other_move", W6_RANDOM("33", "Tackle", "EFFECT_HIT", "Normal"), 0, "", "", "", -1, 0, 1.0, 0, 0, NULL},
+        {"w6_magnitude_doubles", W6_MAGNITUDE, 0, "", "", ",\"gameType\":\"Doubles\",\"targetCount\":1", -1, 0, 1.0, 0, 0, NULL},
+        {"w6_magnitude_underground", W6_MAGNITUDE, 0, "", "\"hnsSemiInvulnerableState\":1,", "", -1, 0, 1.0, 0, 0, NULL},
+    };
+    for (size_t i = 0; i < sizeof(refused) / sizeof(refused[0]); i++) {
+        doc = hns_wave6_response(&refused[i], "");
+        check_condition("must be refused", doc && !jl_bool(jl_get(doc, "success")));
+        jl_free(doc);
+    }
+}
+
+/* EFFECT_TRIPLE_KICK (src/battle_util.c:6377): strike n has n times the source power, and every strike
+ * rolls accuracy again (src/battle_script_commands.c:1094), so a miss can end the move early. */
+static void check_hns_wave6_growing_strikes(void) {
+#define W6_GROWING(ID, NAME, BP, TYPE) \
+    W4_MOVE(ID, NAME, "EFFECT_TRIPLE_KICK", "\"hnsFixedSingleHit\":false,\"hnsMoveFamily\":\"ESCALATING_THREE_HIT\",", "true", "false", "", "", BP, TYPE, "Physical") \
+    ",\"hnsMoveEffect\":\"EFFECT_TRIPLE_KICK\",\"overrides\":{\"basePower\":" BP ",\"type\":\"" TYPE "\",\"category\":\"Physical\",\"ateBoost\":false}"
+#define W6_TRIPLE_KICK W6_GROWING("167", "Triple Kick", "10", "Fighting")
+#define W6_TRIPLE_AXEL W6_GROWING("741", "Triple Axel", "20", "Ice")
+#define W6_ATK "\"hnsSubstitute\":false,\"hnsEndured\":false,\"hnsAbilityShield\":false,"
+#define W6_DEF W6_ATK "\"hp\":200,\"maxHP\":200,\"hnsActiveGimmick\":0,\"hnsProtectedMethod\":0,\"hnsChosenMove\":33,"
+#define W6_TOP(MODE, COUNTS) ",\"hnsObservedBattlersCount\":2,\"hnsRepeatedStrikePhaseSettled\":true,\"hnsRepeatedStrikeElectrified\":false," \
+    "\"hnsRepeatedStrikeOptionStyle\":\"PER_MOVE_SPLIT\",\"hnsRepeatedStrikeCountMode\":\"" MODE "\",\"hnsRepeatedStrikeNominalCounts\":" COUNTS
+#define W6_PER_STRIKE W6_TOP("ACCURACY_PER_STRIKE", "[1,2,3]")
+#define W6_SKILL_LINK W4_ABILITY("92", "Skill Link")
+    static const struct { hns_wave4_case c; const char* top; int powers[3]; int counts; int hp; } cases[] = {
+        {{"w6_triple_kick", W6_TRIPLE_KICK, 0, W6_ATK, W6_DEF, "", 1, 1, 1.0, 0, 0, NULL}, W6_PER_STRIKE, {10, 20, 30}, 3, 200},
+        {{"w6_triple_kick_crit", W6_TRIPLE_KICK, 1, W6_ATK, W6_DEF, "", 1, 1, 1.0, 0, 0, NULL}, W6_PER_STRIKE, {10, 20, 30}, 3, 200},
+        {{"w6_triple_kick_faints_early", W6_TRIPLE_KICK, 0, W6_ATK, W6_DEF "\"hp\":25,\"hpAtHit\":25,", "", 1, 1, 1.0, 0, 0, NULL}, W6_PER_STRIKE, {10, 20, 30}, 3, 25},
+        {{"w6_triple_axel", W6_TRIPLE_AXEL, 0, W6_ATK, W6_DEF, "", 1, 0, 0.5, 0, 0, NULL}, W6_PER_STRIKE, {20, 40, 60}, 3, 200},
+        {{"w6_triple_axel_technician", W6_TRIPLE_AXEL, 0, W6_ATK W6_TECHNICIAN, W6_DEF, "", 1, 0, 0.5, 0, 0, NULL}, W6_PER_STRIKE, {30, 60, 90}, 3, 200},
+        {{"w6_triple_kick_skill_link", W6_TRIPLE_KICK, 0, W6_ATK W6_SKILL_LINK, W6_DEF, "", 1, 1, 1.0, 0, 0, NULL}, W6_TOP("SKILL_LINK", "[3]"), {10, 20, 30}, 1, 200},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        long strikes[3][ROLL_COUNT];
+        for (int s = 0; s < 3; s++)
+            hns_calc_rolls(50, cases[i].powers[s], 140, 100, cases[i].c.stab, cases[i].c.effectiveness, cases[i].c.crit, 0, 0, 0, strikes[s]);
+        jl_value* doc = hns_wave6_response(&cases[i].c, cases[i].top);
+        check_condition("must be computed", doc && jl_bool(jl_get(doc, "success")));
+        const jl_value* sequence = jl_get(doc, "repeatedStrike");
+        const jl_value* later = jl_get(sequence, "laterStrikeRolls");
+        const jl_value* totals = jl_get(sequence, "totals");
+        check_condition("two later strikes", jl_is_arr(later) && jl_len(later) == 2);
+        check_condition("one total per count", jl_is_arr(totals) && jl_len(totals) == cases[i].counts);
+        for (int s = 0; s < 3; s++) {
+            const jl_value* rolls = s == 0 ? jl_get(sequence, "firstStrikeRolls") : jl_at(later, s - 1);
+            for (int r = 0; r < ROLL_COUNT; r++) check_number("strike roll", strikes[s][r], jl_at(rolls, r));
+        }
+        for (int t = 0; t < cases[i].counts; t++) {
+            int nominal = cases[i].counts == 1 ? 3 : t + 1, least = nominal, most = nominal;
+            long low = 0, high = 0;
+            for (int s = 0; s < nominal; s++) {
+                if (high < cases[i].hp && high + strikes[s][ROLL_COUNT - 1] >= cases[i].hp) least = s + 1;
+                if (low < cases[i].hp && low + strikes[s][0] >= cases[i].hp) most = s + 1;
+                high += strikes[s][ROLL_COUNT - 1];
+                low += strikes[s][0];
+            }
+            const jl_value* total = jl_at(totals, t);
+            check_number("nominal count", nominal, jl_get(total, "nominalCount"));
+            check_number("minimum HP loss", low < cases[i].hp ? low : cases[i].hp, jl_get(total, "minHpLoss"));
+            check_number("maximum HP loss", high < cases[i].hp ? high : cases[i].hp, jl_get(total, "maxHpLoss"));
+            check_number("fewest strikes", least, jl_get(total, "minExecutedHits"));
+            check_number("most strikes", most, jl_get(total, "maxExecutedHits"));
+        }
+        jl_free(doc);
+    }
+    static const struct { hns_wave4_case c; const char* top; } refused[] = {
+        {{"w6_triple_kick_fixed_count_claim", W6_TRIPLE_KICK, 0, W6_ATK, W6_DEF, "", -1, 1, 1.0, 0, 0, NULL}, W6_TOP("SKILL_LINK", "[3]")},
+        {{"w6_triple_kick_wrong_counts", W6_TRIPLE_KICK, 0, W6_ATK, W6_DEF, "", -1, 1, 1.0, 0, 0, NULL}, W6_TOP("ACCURACY_PER_STRIKE", "[3]")},
+        {{"w6_triple_kick_no_authority", W6_TRIPLE_KICK, 0, "", "", "", -1, 1, 1.0, 0, 0, NULL}, ""},
+        {{"w6_triple_kick_wrong_power", W6_GROWING("167", "Triple Kick", "20", "Fighting"), 0, W6_ATK, W6_DEF, "", -1, 1, 1.0, 0, 0, NULL}, W6_PER_STRIKE},
+        {{"w6_triple_kick_beak_blast", W6_TRIPLE_KICK, 0, W6_ATK, W6_DEF "\"hnsChosenMove\":653,", "", -1, 1, 1.0, 0, 0, NULL}, W6_PER_STRIKE},
+        {{"w6_growing_family_other_move", W6_GROWING("33", "Tackle", "40", "Normal"), 0, W6_ATK, W6_DEF, "", -1, 0, 1.0, 0, 0, NULL}, W6_PER_STRIKE},
+    };
+    for (size_t i = 0; i < sizeof(refused) / sizeof(refused[0]); i++) {
+        jl_value* doc = hns_wave6_response(&refused[i].c, refused[i].top);
+        check_condition("must be refused", doc && !jl_bool(jl_get(doc, "success")));
+        jl_free(doc);
+    }
 }
 
 static void check_unbound_cfru(void) {
@@ -5179,6 +5423,8 @@ int main(void) {
 
     printf("-- H&S Wave 4: item-dependent, always-critical, live-condition and Doubles moves --\n");
     check_hns_wave4_moves();
+    check_hns_wave6_random_power();
+    check_hns_wave6_growing_strikes();
 
     printf("-- Gap C2: authoritative effective ability input + conditional ability support --\n");
     check_gap_c2_abilities();

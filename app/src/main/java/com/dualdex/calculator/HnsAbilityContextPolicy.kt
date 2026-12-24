@@ -406,6 +406,10 @@ object HnsAbilityContextPolicy {
                 c.selectedStrikeModelled == true -> proof("fixed_two_skill_link_count_unchanged",
                     "src/battle_move_resolution.c:1915-1944",
                     "Skill Link is checked only in the random multiHit branch; these frozen strikeCount=2 records take the separate fixed-count branch.")
+            abilityId == 92 && HnsRepeatedStrikeCountAuthority.isEscalatingMove(c.moveId) &&
+                c.selectedStrikeModelled == true && abilityObserved(c) -> proof("escalating_skill_link_accuracy_only",
+                    "src/battle_script_commands.c:1094-1110",
+                    "Skill Link only skips the accuracy check of strikes two and three; HnsRepeatedStrikeCountAuthority owns that, and no strike's damage changes.")
             abilityId == 92 && HnsRepeatedStrikeCountAuthority.isVariableCountMove(c.moveId ?: -1) &&
                 c.selectedStrikeModelled == true && abilityObserved(c) -> proof("variable_multi_hit_skill_link_count_only",
                     "src/battle_move_resolution.c:1915-1944",

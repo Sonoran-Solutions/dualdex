@@ -4,10 +4,11 @@ import com.dualdex.pokemon.hns.HeartAndSoul205DataPack
 import com.dualdex.pokemon.hns.Hns205MoveEffects
 import com.dualdex.pokemon.hns.HnsAbilityRegistry
 import com.dualdex.pokemon.hns.HnsBattlerRuntimeStateIds
+import com.dualdex.pokemon.hns.HnsMoveMechanicsRegistry
 
 /** Count selection is resolved separately from selected-strike arithmetic and sequence stability. */
 object HnsRepeatedStrikeCountAuthority {
-    enum class Mode { FIXED_TWO, ORDINARY_RANDOM, SKILL_LINK, LOADED_DICE }
+    enum class Mode { FIXED_TWO, ORDINARY_RANDOM, SKILL_LINK, LOADED_DICE, ACCURACY_PER_STRIKE }
     data class Result(
         val nominalCounts: List<Int>?,
         val mode: Mode?,
@@ -15,7 +16,14 @@ object HnsRepeatedStrikeCountAuthority {
     )
 
     fun isVariableCountMove(moveId: Int): Boolean =
-        moveId in Hns205MoveEffects.variableMultiHitPlainMoveIds || moveId in Hns205MoveEffects.variableMultiHitScaleShotMoveIds
+        moveId in Hns205MoveEffects.variableMultiHitPlainMoveIds || moveId in Hns205MoveEffects.variableMultiHitScaleShotMoveIds ||
+            isEscalatingMove(moveId)
+
+    /**
+     * `EFFECT_TRIPLE_KICK`: up to three strikes whose power grows by the source power each time. Every
+     * strike rolls accuracy again and a miss ends the move, unless Skill Link or Loaded Dice skips it.
+     */
+    fun isEscalatingMove(moveId: Int?): Boolean = moveId in HnsMoveMechanicsRegistry.escalatingThreeHitMoveIds
 
     fun forRequest(request: DamageCalculationRequest): Result {
         if (request.typeSystem != "hns_2_0_5") return unknown()
@@ -44,14 +52,19 @@ object HnsRepeatedStrikeCountAuthority {
                     ?: return unknown()
                 skillLinkActive = abilityShield
             }
-            if (skillLinkActive) return Result(Hns205MoveEffects.variableMultiHitSkillLinkNominalCounts, Mode.SKILL_LINK)
+            if (skillLinkActive) return Result(
+                if (isEscalatingMove(moveId)) ESCALATING_ALL_STRIKES else Hns205MoveEffects.variableMultiHitSkillLinkNominalCounts,
+                Mode.SKILL_LINK)
         }
 
         val hold = HnsHoldEffectAuthority.forRequest(request, HnsItemSide.ATTACKER)
         if (hold.state == HnsHoldEffectState.UNKNOWN || hold.effectiveHoldEffect == null) return unknown()
         // A count override is read from GetBattlerHoldEffect; the raw item label is not authority.
         return if (hold.effectiveHoldEffect == LOADED_DICE_HOLD_EFFECT) {
-            Result(Hns205MoveEffects.variableMultiHitLoadedDiceNominalCounts, Mode.LOADED_DICE)
+            Result(if (isEscalatingMove(moveId)) ESCALATING_ALL_STRIKES else Hns205MoveEffects.variableMultiHitLoadedDiceNominalCounts,
+                Mode.LOADED_DICE)
+        } else if (isEscalatingMove(moveId)) {
+            Result(listOf(1, 2, 3), Mode.ACCURACY_PER_STRIKE)
         } else {
             ordinary()
         }
@@ -93,5 +106,6 @@ object HnsRepeatedStrikeCountAuthority {
     private fun unknown() = Result(null, null, CalcLimitation.HNS_REPEATED_STRIKE_STATE_UNKNOWN)
 
     private const val SKILL_LINK_ABILITY_ID = 92
+    private val ESCALATING_ALL_STRIKES = listOf(3)
     private const val LOADED_DICE_HOLD_EFFECT = "HOLD_EFFECT_LOADED_DICE"
 }

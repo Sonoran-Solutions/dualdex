@@ -249,8 +249,12 @@ internal fun buildCalcRequestJson(request: DamageCalculationRequest): String =
             request.expansionTierBOperands?.toJson()?.toString()
                 ?: JSONObject().put("typeSystem", TierBCalcInputs.EXPANSION_TYPE_SYSTEM).toString()
         else -> JSONObject().apply {
-        val semiInvulnerablePreview = request.typeSystem == "hns_2_0_5" &&
-            com.dualdex.pokemon.hns.HeartAndSoul205DataPack.getMoveByName(request.move.name)?.id in
+        val pinnedHnsMove = if (request.typeSystem == "hns_2_0_5") {
+            com.dualdex.pokemon.hns.HeartAndSoul205DataPack.getMoveByName(request.move.name)
+        } else {
+            null
+        }
+        val semiInvulnerablePreview = pinnedHnsMove?.id in
             com.dualdex.pokemon.hns.Hns205MoveEffects.semiInvulnerablePreviewMoveIds
         put("gen", request.gen)
         if (HnsRepeatedStrikeAuthority.isFamily(request)) {
@@ -371,6 +375,12 @@ internal fun buildCalcRequestJson(request: DamageCalculationRequest): String =
                 live.attackerGimmick?.let { put("hnsActiveGimmick", it) }
                 live.attackerSelectedGimmick?.let { put("hnsSelectedGimmick", it) }
                 live.attackerAteBerry?.let { put("hnsAttackerAteBerry", it) }
+                when (pinnedHnsMove?.id) {
+                    HnsPostBetaMoveAuthority.MOVE_RETALIATE ->
+                        live.attackerRetaliateTimer?.let { put("hnsRetaliateTimer", it) }
+                    HnsPostBetaMoveAuthority.MOVE_STOMPING_TANTRUM, HnsPostBetaMoveAuthority.MOVE_TEMPER_FLARE ->
+                        live.attackerStompingTantrumTimer?.let { put("hnsStompingTantrumTimer", it) }
+                }
                 if (live.attackerAnalyticTurnOrder != HnsAnalyticTurnOrder.UNKNOWN) {
                     put("hnsAnalyticTurnOrder", live.attackerAnalyticTurnOrder.name)
                 }
@@ -538,11 +548,6 @@ internal fun buildCalcRequestJson(request: DamageCalculationRequest): String =
         put("defender", defObj)
 
         // Move
-        val pinnedHnsMove = if (request.typeSystem == "hns_2_0_5") {
-            com.dualdex.pokemon.hns.HeartAndSoul205DataPack.getMoveByName(request.move.name)
-        } else {
-            null
-        }
         val hnsFixedSingleHitMove = pinnedHnsMove?.let { move ->
             move.power > 0 && com.dualdex.pokemon.hns.HnsMoveMechanicsRegistry.classify(move.id).category.isSupportedFixedSingleHit
         }
@@ -707,7 +712,9 @@ internal fun buildCalcRequestJson(request: DamageCalculationRequest): String =
                         put("hnsMoveFamily", com.dualdex.pokemon.hns.HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_BRINE.name)
                     }
                     val postBetaCategory = com.dualdex.pokemon.hns.HnsMoveMechanicsRegistry.classify(moveId).category
-                    if (HnsPostBetaMoveAuthority.isPostBetaCategory(postBetaCategory)) {
+                    if (HnsPostBetaMoveAuthority.isPostBetaCategory(postBetaCategory) ||
+                        postBetaCategory == com.dualdex.pokemon.hns.HnsMoveMechanicsCategory.ESCALATING_THREE_HIT
+                    ) {
                         put("hnsMoveFamily", postBetaCategory.name)
                     }
                     put("hnsIsEarthquake", moveId in com.dualdex.pokemon.hns.Hns205MoveEffects.fixedSingleHitEarthquakeMoveIds)
@@ -851,6 +858,7 @@ internal fun parseRepeatedStrikeResult(response: JSONObject): RepeatedStrikeResu
     }
     fun ints(a: JSONArray) = (0 until a.length()).map { integer(a.get(it)) }
     val totals = s.getJSONArray("totals")
+    val later = s.optJSONArray("laterStrikeRolls") ?: JSONArray()
     require(totals.length() in 1..4 && s.getJSONArray("totalUnavailableReasons").length() == 0)
     val parsedTotals = (0 until totals.length()).map { index ->
         val t = totals.getJSONObject(index)
@@ -860,5 +868,6 @@ internal fun parseRepeatedStrikeResult(response: JSONObject): RepeatedStrikeResu
     val assumptions = s.getJSONArray("assumptions")
     RepeatedStrikeResult(ints(s.getJSONArray("nominalCounts")), ints(s.getJSONArray("firstStrikeRolls")),
         parsedTotals,
-        (0 until assumptions.length()).map(assumptions::getString))
+        (0 until assumptions.length()).map(assumptions::getString),
+        laterStrikeRolls = (0 until later.length()).map { ints(later.getJSONArray(it)) })
 }.getOrNull()

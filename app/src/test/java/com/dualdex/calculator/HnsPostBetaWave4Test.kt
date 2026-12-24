@@ -179,8 +179,7 @@ class HnsPostBetaWave4Test {
         // The static audit still blocks every item-dependent move; only a live request clears one.
         for (id in setOf(282, 363, 374, 512, 737, 449, 546, 672))
             assertTrue(HnsMoveItemInteractionRegistry.classify(id).requiresBlock)
-        for (move in listOf("Retaliate", "Stomping Tantrum", "Lash Out", "Temper Flare", "Surging Strikes",
-            "Counter", "Mirror Coat", "Metal Burst", "Poltergeist", "Judgment", "Techno Blast", "Multi-Attack"))
+        for (move in listOf("Surging Strikes", "Counter", "Mirror Coat", "Metal Burst"))
             refused(move, build(move))
     }
 
@@ -232,13 +231,16 @@ class HnsPostBetaWave4Test {
         assertEquals("Fire", fire.getString("moveType"))
         assertEquals(oracle(80, effectiveness = 0.5),
             (0..15).map(fire.getJSONArray("damage")::getInt))
-        refused("no berry", build("Natural Gift"), CalcLimitation.HNS_ITEM_DEPENDENT_MOVE_NOT_MODELLED)
         refused("not a berry", build("Natural Gift", a = observation(true, itemId = item("Leftovers"))),
             CalcLimitation.HNS_ITEM_DEPENDENT_MOVE_NOT_MODELLED)
-        refused("Embargo", build("Natural Gift",
-            a = observation(true, itemId = item("Cheri Berry")) { it.copy(volatileEmbargo = true) }))
-        refused("Klutz", build("Natural Gift",
-            a = observation(true, itemId = item("Cheri Berry"), ability = "Klutz")))
+        refused("unread item", build("Natural Gift", a = observation(true) { it.copy(itemId = null) }),
+            CalcLimitation.HNS_ITEM_DEPENDENT_MOVE_NOT_MODELLED)
+        // Without a usable berry the move fails, so it does exactly nothing.
+        for ((label, outcome) in listOf(
+            "no berry" to build("Natural Gift"),
+            "Embargo" to build("Natural Gift", a = observation(true, itemId = item("Cheri Berry")) { it.copy(volatileEmbargo = true) }),
+            "Klutz" to build("Natural Gift", a = observation(true, itemId = item("Cheri Berry"), ability = "Klutz"))))
+            assertEquals(label, List(16) { 0 }, rolls(outcome))
     }
 
     @Test
@@ -246,11 +248,13 @@ class HnsPostBetaWave4Test {
         // Literal .flingPower values of the pinned src/data/items.h.
         for ((name, power) in listOf("Leftovers" to 10, "Iron Ball" to 130, "Cheri Berry" to 10))
             assertEquals(name, oracle(power), rolls(build("Fling", a = observation(true, itemId = item(name)))))
-        refused("empty-handed", build("Fling"), CalcLimitation.HNS_ITEM_DEPENDENT_MOVE_NOT_MODELLED)
+        assertEquals("empty-handed", List(16) { 0 }, rolls(build("Fling")))
+        refused("unread item", build("Fling", a = observation(true) { it.copy(itemId = null) }),
+            CalcLimitation.HNS_ITEM_DEPENDENT_MOVE_NOT_MODELLED)
         refused("Z-Crystal", build("Fling", a = observation(true, itemId = 357)))
-        refused("Magic Room", build("Fling",
+        assertEquals("Magic Room", List(16) { 0 }, rolls(build("Fling",
             a = observation(true, itemId = item("Leftovers")) { it.copy(fieldStatuses = HnsFieldStatus.MAGIC_ROOM.mask) },
-            d = observation(false) { it.copy(fieldStatuses = HnsFieldStatus.MAGIC_ROOM.mask) }))
+            d = observation(false) { it.copy(fieldStatuses = HnsFieldStatus.MAGIC_ROOM.mask) })))
     }
 
     // ------------------------------------------------------------------ always-critical moves

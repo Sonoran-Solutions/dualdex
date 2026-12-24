@@ -2,6 +2,7 @@ package com.dualdex.calculator
 
 import com.dualdex.pokemon.hns.HeartAndSoul205DataPack
 import com.dualdex.pokemon.hns.Hns205MoveEffects
+import com.dualdex.pokemon.hns.Hns205StrikeHoldEffectStability
 import com.dualdex.pokemon.hns.Hns205StrikeRoleStability
 import com.dualdex.pokemon.hns.HnsAbilityRegistry
 
@@ -16,8 +17,8 @@ object HnsRepeatedStrikeAuthority {
     fun isFamily(request: DamageCalculationRequest): Boolean {
         val moveId = HeartAndSoul205DataPack.getMoveByName(request.move.name)?.id ?: return false
         return request.typeSystem == "hns_2_0_5" &&
-            (moveId in Hns205MoveEffects.fixedTwoHitPlainMoveIds || moveId in Hns205MoveEffects.variableMultiHitPlainMoveIds ||
-                moveId in Hns205MoveEffects.variableMultiHitScaleShotMoveIds)
+            (moveId in Hns205MoveEffects.fixedTwoHitPlainMoveIds ||
+                HnsRepeatedStrikeCountAuthority.isVariableCountMove(moveId))
     }
 
     fun forRequest(request: DamageCalculationRequest): Result {
@@ -25,7 +26,7 @@ object HnsRepeatedStrikeAuthority {
         fun unsupported() = Result(Stability.UNSUPPORTED_TRANSITION, CalcLimitation.HNS_REPEATED_STRIKE_TRANSITION_NOT_MODELLED)
         if (!isFamily(request)) return unknown()
         val moveId = HeartAndSoul205DataPack.getMoveByName(request.move.name)?.id ?: return unknown()
-        val variable = moveId in Hns205MoveEffects.variableMultiHitPlainMoveIds || moveId in Hns205MoveEffects.variableMultiHitScaleShotMoveIds
+        val variable = HnsRepeatedStrikeCountAuthority.isVariableCountMove(moveId)
         val live = request.hnsLiveBattleState ?: return unknown()
         val hp = live.defenderHp
         val maxHp = live.defenderMaxHp
@@ -64,7 +65,9 @@ object HnsRepeatedStrikeAuthority {
         }
         for (side in HnsItemSide.entries) {
             val effect = HnsHoldEffectAuthority.forRequest(request, side).effectiveHoldEffect ?: return unknown()
-            if (effect !in Hns205MoveEffects.repeatedStrikeStableHoldEffects) return unsupported()
+            val roleStable = if (side == HnsItemSide.ATTACKER) Hns205StrikeHoldEffectStability.attackerStableHoldEffects
+                else Hns205StrikeHoldEffectStability.targetStableHoldEffects
+            if (effect !in Hns205MoveEffects.repeatedStrikeStableHoldEffects && effect !in roleStable) return unsupported()
         }
         return Result(Stability.STABLE)
     }

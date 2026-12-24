@@ -38,7 +38,7 @@ class HnsPostBetaWave5Test {
     private fun build(
         move: String, a: BattlerRuntimeObservation = observation(true), d: BattlerRuntimeObservation = observation(false),
         attackerLevel: Int = 50, defenderLevel: Int = 50,
-        record: CalcIvRecord? = Baseline.defenderRecord(9, defenderLevel, 1, harmless)
+        record: CalcIvRecord? = Baseline.partyRecord(9, defenderLevel, 1, harmless)
     ): CalcRequestOutcome = CalcRequestBoundary.build(
         Baseline.profile, Baseline.trust,
         attacker = CalcParticipantState(species = "Machamp", level = attackerLevel,
@@ -292,11 +292,11 @@ class HnsPostBetaWave5Test {
     @Test
     fun `an uncommitted foe selection is safe only when its own record rules out Beak Blast`() {
         val unknown = CalcLimitation.HNS_REPEATED_STRIKE_STATE_UNKNOWN
-        fun record(vararg moves: Int) = Baseline.defenderRecord(9, 50, 1, moves.toList())
+        fun record(vararg moves: Int) = Baseline.partyRecord(9, 50, 1, moves.toList())
         for (move in listOf("Double Kick", "Fury Attack")) {
             assertTrue(total(build(move)).first > 0)
             refused("$move no record", build(move, record = null), unknown)
-            refused("$move foreign slot", build(move, record = Baseline.defenderRecord(9, 50, 2, harmless)), unknown)
+            refused("$move foreign slot", build(move, record = Baseline.partyRecord(9, 50, 2, harmless)), unknown)
             refused("$move foreign personality",
                 build(move, d = observation(false) { it.copy(personality = 1234) }), unknown)
             refused("$move transformed", build(move, d = observation(false) { it.copy(volatileTransformed = true) }))

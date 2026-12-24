@@ -1102,6 +1102,25 @@ typedef struct {
     bool     ate_berry;
     bool     autotomize_count_observed;
     uint8_t  volatile_autotomize_count;
+    // Live move-power operands (Wave 6). Every group has its own observed flag and is published
+    // only when the read succeeded AND the value is inside the domain the pinned source can
+    // produce, so an unread or corrupt word is never a zero counter, zero PP or zero friendship.
+    bool     friendship_observed;
+    uint8_t  friendship;               // gBattleMons[battler].friendship
+    bool     moves_observed;           // moves[] and pp[] were read together
+    uint16_t moves[4];                 // gBattleMons[battler].moves (MOVE_NONE = empty slot)
+    uint8_t  pp[4];                    // gBattleMons[battler].pp
+    bool     move_counters_observed;
+    uint8_t  volatile_stockpile_counter;   // 0..3
+    uint8_t  volatile_fury_cutter_counter; // 0..5
+    bool     times_got_hit_observed;
+    uint8_t  times_got_hit;            // PartyState.timesGotHit of the authoritative party slot
+    bool     stomping_tantrum_timer_observed;
+    uint8_t  stomping_tantrum_timer;   // 0..2; the damage path tests == 1
+    bool     retaliate_timer_observed;
+    uint8_t  retaliate_timer;          // 0..2 for this battler's own side; tests == 1
+    bool     echoed_voice_counter_observed;
+    uint8_t  echoed_voice_counter;     // 0..4, battle-global
     uint16_t analytic_current_move;
     bool     contact_reaction_state_observed;
     uint16_t chosen_move;

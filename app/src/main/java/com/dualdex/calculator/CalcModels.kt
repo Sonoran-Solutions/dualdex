@@ -385,6 +385,17 @@ data class CalcHnsLiveBattleState(
     val attackerIvs: StatBlock? = null,
     /** The selected move's own `gBattleMons[attacker].pp` slot before this use; null when unread. */
     val attackerSelectedMovePp: Int? = null,
+    /** `volatiles.stockpileCounter` (0..3) and `volatiles.furyCutterCounter` (0..5); null when unread. */
+    val attackerStockpileCounter: Int? = null,
+    val attackerFuryCutterCounter: Int? = null,
+    /** `partyState[side][slot].timesGotHit` for the attacker's authoritative slot; null when unread. */
+    val attackerTimesGotHit: Int? = null,
+    /** `battlerState[attacker].stompingTantrumTimer`: 1 means its previous move failed last turn. */
+    val attackerStompingTantrumTimer: Int? = null,
+    /** `gSideTimers[attacker side].retaliateTimer`: 1 means an ally fainted last turn. */
+    val attackerRetaliateTimer: Int? = null,
+    /** Battle-global `gBattleStruct->echoedVoiceCounter` (0..4); null when unread. */
+    val echoedVoiceCounter: Int? = null,
     val attackerAnalyticTurnOrder: HnsAnalyticTurnOrder = HnsAnalyticTurnOrder.UNKNOWN,
     // --- Gap C4e correction: live field conditions -------------------------------------------
     /**
@@ -566,10 +577,14 @@ data class RepeatedStrikeResult(
     val firstStrikeRolls: List<Int>,
     val totals: List<RepeatedStrikeTotal>,
     val assumptions: List<String>,
-    val totalUnavailableReasons: List<CalcLimitation> = emptyList()
+    val totalUnavailableReasons: List<CalcLimitation> = emptyList(),
+    /** Rolls of strikes 2, 3, ... when each has its own power (Triple Kick, Triple Axel); otherwise empty. */
+    val laterStrikeRolls: List<List<Int>> = emptyList()
 ) {
     val presentation: String get() {
-        val first = "First strike: ${firstStrikeRolls.first()}–${firstStrikeRolls.last()} HP"
+        val first = "First strike: ${firstStrikeRolls.first()}–${firstStrikeRolls.last()} HP" +
+            laterStrikeRolls.mapIndexed { index, rolls -> "\nStrike ${index + 2}: ${rolls.first()}–${rolls.last()} HP" }
+                .joinToString("")
         if (nominalCounts == listOf(2) && totals.size == 1) {
             val total = totals.single()
             val hits = if (total.minExecutedHits == total.maxExecutedHits) "${total.maxExecutedHits} executed hits"

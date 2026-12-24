@@ -3621,6 +3621,22 @@ static uint16_t hns_volatile_field(const uint8_t* bytes, unsigned bit, unsigned 
     return value;
 }
 
+/* One compiled bitfield of the heap-allocated gBattleStruct. Only the bytes holding the field are
+ * read, and a null, stale or out-of-EWRAM address leaves the caller's operand unobserved. */
+static bool read_battle_struct_field(DualDexGbaReadFn read, void* user, size_t ewram_size, uint32_t bs_ptr,
+                                     uint32_t member_offset, uint32_t bit, uint32_t width, uint32_t* out) {
+    uint8_t bytes[3];
+    const uint32_t addr = bs_ptr + member_offset + bit / 8u;
+    const uint32_t length = (bit % 8u + width + 7u) / 8u;
+    if (width == 0 || width > 16 || length > sizeof(bytes) || addr < DUALDEX_GBA_EWRAM_BASE ||
+        (size_t)(addr - DUALDEX_GBA_EWRAM_BASE) + length > ewram_size ||
+        !read(user, addr, bytes, length)) {
+        return false;
+    }
+    *out = hns_volatile_field(bytes, bit % 8u, width);
+    return true;
+}
+
 bool pokemon_read_battler_runtime_state_gba(
     DualDexGbaReadFn read,
     void* user,
@@ -3833,6 +3849,31 @@ bool pokemon_read_battler_runtime_state_gba(
                                  ((uint32_t)personality_bytes[3] << 24);
     }
 
+    /* Move-power operands stored as plain BattlePokemon members. Trump Card reads the PP of the
+     * selected slot and Return / Frustration the friendship byte; the party record is not a
+     * substitute because Transform and mid-battle gains write only one of the two copies. */
+    uint8_t friendship_byte = 0;
+    if (read(user, mon_base + HNS_LIVE_BP_FRIENDSHIP_OFFSET, &friendship_byte, HNS_LIVE_BP_FRIENDSHIP_SIZE)) {
+        out_state->friendship_observed = true;
+        out_state->friendship = friendship_byte;
+    }
+    uint8_t move_bytes[HNS_LIVE_BP_MOVES_SLOTS * HNS_LIVE_BP_MOVES_STRIDE];
+    uint8_t pp_bytes[HNS_LIVE_BP_PP_SLOTS * HNS_LIVE_BP_PP_STRIDE];
+    if (read(user, mon_base + HNS_LIVE_BP_MOVES_OFFSET, move_bytes, sizeof(move_bytes)) &&
+        read(user, mon_base + HNS_LIVE_BP_PP_OFFSET, pp_bytes, sizeof(pp_bytes))) {
+        bool moves_valid = true;
+        uint16_t moves[HNS_LIVE_BP_MOVES_SLOTS];
+        for (unsigned i = 0; i < HNS_LIVE_BP_MOVES_SLOTS; i++) {
+            moves[i] = (uint16_t)(move_bytes[2 * i] | (move_bytes[2 * i + 1] << 8));
+            if (moves[i] >= HNS_LIVE_MOVES_COUNT) moves_valid = false;
+        }
+        if (moves_valid) {
+            out_state->moves_observed = true;
+            memcpy(out_state->moves, moves, sizeof(moves));
+            memcpy(out_state->pp, pp_bytes, sizeof(pp_bytes));
+        }
+    }
+
     /* The damage-relevant volatile bits live in a generated window of `volatiles` (now 42
      * bytes: the ordinary subset needs electrified, glaiveRush, chargeTimer and tarShot, the
      * persistent states the pinned damage path reads — foresight, miracleEye, root,
@@ -3863,6 +3904,15 @@ bool pokemon_read_battler_runtime_state_gba(
             (uint8_t)HNS_LIVE_VOLATILE_FIELD(volatile_bytes,
                                              HNS_LIVE_BP_VOLATILE_AUTOTOMIZE_COUNT_BIT,
                                              HNS_LIVE_BP_VOLATILE_AUTOTOMIZE_COUNT_WIDTH);
+        const uint32_t stockpile = HNS_LIVE_VOLATILE_FIELD(volatile_bytes,
+            HNS_LIVE_BP_VOLATILE_STOCKPILE_COUNTER_BIT, HNS_LIVE_BP_VOLATILE_STOCKPILE_COUNTER_WIDTH);
+        const uint32_t fury_cutter = HNS_LIVE_VOLATILE_FIELD(volatile_bytes,
+            HNS_LIVE_BP_VOLATILE_FURY_CUTTER_COUNTER_BIT, HNS_LIVE_BP_VOLATILE_FURY_CUTTER_COUNTER_WIDTH);
+        if (stockpile <= 3 && fury_cutter <= 5) {
+            out_state->move_counters_observed = true;
+            out_state->volatile_stockpile_counter = (uint8_t)stockpile;
+            out_state->volatile_fury_cutter_counter = (uint8_t)fury_cutter;
+        }
         out_state->volatile_semi_invulnerable =
             HNS_LIVE_VOLATILE_FIELD(volatile_bytes,
                                     HNS_LIVE_BP_VOLATILE_SEMI_INVULNERABLE_BIT,
@@ -4085,6 +4135,18 @@ bool pokemon_read_battler_runtime_state_gba(
         }
     }
 
+    /* `gSideTimers[side].retaliateTimer` for this battler's own side (Retaliate). */
+    if (battle.positions_readable) {
+        const uint32_t retaliate_addr = HNS_LIVE_GSIDETIMERS_GBA_ADDRESS +
+            (uint32_t)(battle.position[battler] & 0x1u) * HNS_LIVE_DOUBLES_SIDE_TIMER_SIZE +
+            HNS_LIVE_SIDE_TIMER_RETALIATE_TIMER_BIT / 8u;
+        uint8_t retaliate = 0;
+        if (read(user, retaliate_addr, &retaliate, 1) && retaliate <= 2) {
+            out_state->retaliate_timer_observed = true;
+            out_state->retaliate_timer = retaliate;
+        }
+    }
+
     /*
      * `GetActiveGimmick(battler) == gBattleStruct->gimmick.activeGimmick[side][partyIndex]`.
      * `gBattleStruct` is a heap pointer, so read the pointer word afresh and require it to fall
@@ -4136,6 +4198,38 @@ bool pokemon_read_battler_runtime_state_gba(
                         out_state->ate_berry_observed = true;
                         out_state->ate_berry = ((flags >> (ate_bit % 8u)) & 1u) != 0;
                     }
+                }
+
+                /* Rage Fist: PartyState.timesGotHit, same authoritative side/slot entry as above. */
+                uint32_t counter_value = 0;
+                if (config->battle_struct_party_state_offset != 0 &&
+                    party_side < config->party_state_side_count &&
+                    (uint32_t)party_slot < config->party_state_party_count &&
+                    read_battle_struct_field(read, user, ewram_size, bs_ptr,
+                        config->battle_struct_party_state_offset +
+                            party_side * config->party_state_side_stride +
+                            (uint32_t)party_slot * config->party_state_entry_size,
+                        HNS_LIVE_PARTY_STATE_TIMES_GOT_HIT_BIT,
+                        HNS_LIVE_PARTY_STATE_TIMES_GOT_HIT_WIDTH, &counter_value)) {
+                    out_state->times_got_hit_observed = true;
+                    out_state->times_got_hit = (uint8_t)counter_value;
+                }
+                /* Stomping Tantrum / Temper Flare and Echoed Voice. */
+                if (read_battle_struct_field(read, user, ewram_size, bs_ptr,
+                        config->battle_struct_battler_state_offset +
+                            (uint32_t)battler * config->battler_state_size,
+                        HNS_LIVE_BATTLER_STATE_STOMPING_TANTRUM_TIMER_BIT,
+                        HNS_LIVE_BATTLER_STATE_STOMPING_TANTRUM_TIMER_WIDTH, &counter_value) &&
+                    counter_value <= 2) {
+                    out_state->stomping_tantrum_timer_observed = true;
+                    out_state->stomping_tantrum_timer = (uint8_t)counter_value;
+                }
+                if (read_battle_struct_field(read, user, ewram_size, bs_ptr, 0,
+                        HNS_LIVE_BATTLE_STRUCT_ECHOED_VOICE_COUNTER_BIT,
+                        HNS_LIVE_BATTLE_STRUCT_ECHOED_VOICE_COUNTER_WIDTH, &counter_value) &&
+                    counter_value <= 4) {
+                    out_state->echoed_voice_counter_observed = true;
+                    out_state->echoed_voice_counter = (uint8_t)counter_value;
                 }
 
                 const uint32_t battler_state_addr = bs_ptr + config->battle_struct_battler_state_offset +

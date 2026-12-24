@@ -275,7 +275,8 @@ object BattleHnsDamagePresenter {
                     ?: resolveCategory(moveInfo, profile, rules, requestTypePresentation.moveType)
                 if (outcome.verdict.support != CalcSupport.ESTIMATED ||
                     authorizedCategory == MoveCategory.STATUS ||
-                    (outcome.request.moveOverride?.basePower ?: moveInfo.power) <= 0
+                    // A damaging move may resolve to exactly 0 (Spit Up with no Stockpile); the engine says why.
+                    maxOf(moveInfo.power, outcome.request.moveOverride?.basePower ?: 0) <= 0
                 ) {
                     BattleHnsDamagePresentation(
                         category = authorizedCategory ?: category,

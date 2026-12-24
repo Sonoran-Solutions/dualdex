@@ -3549,3 +3549,22 @@ Full record: [HNS_POST_BETA_CALC_SLICE.md](HNS_POST_BETA_CALC_SLICE.md) section 
 Singles only for the multi-strike rows. The census lead coverage on its neutral baseline is 1202/1302
 (92.3%); part of the change from 78.6% is the baseline now expressing the observed
 contact-reaction state. Truant's loafing counter and Analytic's action order remain unobserved and refuse.
+
+## Post-beta Wave 6 — live move power, random power, growing strikes and between-strike hold effects
+
+Full record: [HNS_POST_BETA_CALC_SLICE.md](HNS_POST_BETA_CALC_SLICE.md) section 8.
+
+| Mechanic | Now | Required observed operands |
+|---|---|---|
+| Fury Cutter, Spit Up, Echoed Voice, Rage Fist | exact power from the counter | that counter, untransformed user |
+| Retaliate, Stomping Tantrum, Temper Flare | doubled while the timer is 1 | that timer, 0 or 1 |
+| Return, Frustration, Trump Card | now calculate in the app | friendship, or moves and PP |
+| Magnitude, Present | every power tier at its exact weight; Present's healing result excluded and stated | none beyond the ordinary hit |
+| Triple Kick, Triple Axel | rolls per strike, totals for 1 to 3 strikes | as for multi-strike moves |
+| Poltergeist, Judgment, Techno Blast, Multi-Attack | power or type from the held item | the item read in battle |
+| Natural Gift, Fling without a usable item | exact zero with the reason | the item read in battle |
+| Thief, Chloroblast, Lash Out | ordinary hit; Lash Out undoubled and caveated | none beyond the ordinary hit |
+| Multi-strike moves | 58 more attacker and 48 more target hold effects accepted | unchanged |
+
+Singles only. The census lead coverage on its neutral baseline is 1254/1302 (96.3%). 28 of the 52 newly
+covered pairs were unblocked only by moves that fail at a battle's first menu, shown as exact zeros.

@@ -3175,16 +3175,16 @@ class CalcHnsC4eProductionBoundaryTest {
 
     @Test
     fun `the move-item interaction gate stays independent of item relevance`() {
-        // Poltergeist reads the foe's item presence even though Choice Band's own effect is irrelevant.
+        // Natural Gift needs a berry, so a Zoom Lens blocks it even though the lens's own effect is irrelevant.
         val refused = refusedOf(
-            build(trustFor(exactSha), goldenARequest(move = "Poltergeist"), playerObservation(), enemyObservation(itemId = 442)),
-            "Poltergeist is item-dependent"
+            build(trustFor(exactSha), goldenARequest(move = "Natural Gift"), playerObservation(itemId = 482), enemyObservation(itemId = 442)),
+            "Natural Gift is item-dependent"
         )
         assertTrue(refused.verdict.limitations.contains(CalcLimitation.HNS_ITEM_DEPENDENT_MOVE_NOT_MODELLED))
         assertFalse(refused.verdict.limitations.contains(CalcLimitation.HNS_ITEM_EFFECT_NOT_MODELLED))
         // A non-ordinary move is never an operand for clearing an item that needs the ordinary path.
         val scarf = refusedOf(
-            build(trustFor(exactSha), goldenARequest(move = "Poltergeist"), playerObservation(itemId = 444), enemyObservation()),
+            build(trustFor(exactSha), goldenARequest(move = "Misty Explosion"), playerObservation(itemId = 444), enemyObservation()),
             "Choice Scarf needs an ordinary move"
         )
         assertEquals(HnsItemRequestRelevance.UNKNOWN, scarf.verdict.hnsItemDecisions.single().relevance)
@@ -4769,7 +4769,7 @@ class CalcHnsC4eProductionBoundaryTest {
             assertFalse(ohko.verdict.isCaveatedEstimate)
             assertEquals("Sturdy", ohko.request.defender.ability)
         }
-        for (move in listOf("Magnitude", "Return")) {
+        for (move in listOf("Counter", "Return")) {
             refusedOf(build(trustFor(exactSha), goldenARequest(move), playerObservation(),
                 enemyObservation(abilityId = 5, abilityName = "Sturdy")), "move semantics stay independent")
         }

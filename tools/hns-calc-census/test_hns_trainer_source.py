@@ -226,6 +226,18 @@ class PartyReaderTest(FixtureLookupMixin):
         self.assertEqual(139, mon.item_id)
         self.assertEqual("ORAN BERRY", mon.item_name)
 
+    def test_ivs_and_friendship_reach_the_record_with_the_engine_defaults(self):
+        declared, other = resolve(PARTY)[0].party
+        self.assertEqual(((0,) * 6, 0), (declared.ivs, declared.friendship))
+        self.assertEqual((31,) * 6, other.ivs)
+        line = "IVs: 31 HP / 31 Atk / 31 Def / 31 SpA / 31 SpD / 31 Spe\n"
+        changed = resolve(PARTY.replace(line, "Happiness: 254\n", 1))[0].party[1]
+        self.assertEqual(((31,) * 6, 254), (changed.ivs, changed.friendship))
+        self.assertEqual("31/31/31/31/31/31", changed.as_json()["ivs"])
+        for bad in ("256", "-1", "max"):
+            with self.assertRaises(src.SourceError):
+                resolve(PARTY.replace(line, f"Happiness: {bad}\n", 1))
+
     def test_an_omitted_item_is_ITEM_NONE_not_unknown(self):
         mon = resolve(PARTY)[0].party[1]
         self.assertEqual(0, mon.item_id)
@@ -302,7 +314,10 @@ class PartyHelpersTest(FixtureLookupMixin):
         )
         self.assertEqual((31,) * 6, src._parse_ivs("31", "x"))
         self.assertEqual((31,) * 6, src._parse_ivs("31 Spe", "x"))
-        self.assertEqual([0, 31], sorted(set(src._parse_ivs("0 Atk / 31 Spe", "x"))))
+        # trainerproc keeps its default 31 in every stat the line does not name.
+        self.assertEqual((31, 0, 31, 31, 31, 31), src._parse_ivs("0 Atk", "x"))
+        self.assertEqual((31, 0, 31, 31, 31, 0), src._parse_ivs("0 Atk / 0 Spe", "x"))
+        self.assertEqual((1, 2, 3, 4, 5, 6), src._parse_ivs("6 Spe / 1 HP / 2 Atk / 3 Def / 5 SpD / 4 SpA", "x"))
 
     def test_ivs_refuses_an_unparsable_or_out_of_range_value(self):
         for bad in ("lots", "32", "0 Wings", "0 Atk / 0 Atk", ""):

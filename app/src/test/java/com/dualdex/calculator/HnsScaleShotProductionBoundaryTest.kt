@@ -113,7 +113,7 @@ class HnsScaleShotProductionBoundaryTest {
         rejected("fake count mode") { it.put("hnsRepeatedStrikeCountMode","SKILL_LINK") }
         rejected("fake Skill Link") { it.getJSONObject("attacker").put("hnsEffectiveAbilityId",92) }
         rejected("fake Loaded Dice") { it.getJSONObject("attacker").put("hnsEffectiveHoldEffect","HOLD_EFFECT_LOADED_DICE") }
-        for (name in listOf("Twineedle","Triple Kick","Triple Axel","Population Bomb","Beat Up")) {
+        for (name in listOf("Twineedle","Population Bomb","Beat Up")) {
             val r=request().copy(move=CalcMoveInput(name))
             assertTrue(name,CalcRequestBoundary.build(Baseline.profile,Baseline.trust,r,Baseline.challengeSettings,
                 observation(true),observation(false),activeBattle=true) is CalcRequestOutcome.Refused)

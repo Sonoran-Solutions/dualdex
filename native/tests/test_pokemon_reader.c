@@ -7207,6 +7207,129 @@ static void test_hns_belch_party_state_failed_read_and_lifecycle(void) {
     g_tests_passed++;
 }
 
+/* Wave 6 live move-power operands: exact compiled positions, per-side/per-slot ownership, domain
+ * refusal, and "unread is never zero" for every group. */
+static void test_hns_move_power_operands(void) {
+    printf("Running test_hns_move_power_operands...\n");
+    const GameMemoryConfig* cfg = pokemon_get_game_config(GAME_HEART_AND_SOUL);
+    static FakeGba gba;
+    HnsBattleFixture fx;
+    hns_battler_fixture_two_battlers(&fx, &gba, cfg);
+    BattlerRuntimeState st;
+    const uint32_t bs_base = 0x02030000u;
+    write32_le_t(gba.ewram + cfg->battle_struct_ptr_offset, bs_base);
+    uint8_t* bs = gba.ewram + (bs_base - 0x02000000u);
+    uint8_t* mon0 = gba.ewram + cfg->battle_mons_offset;
+    uint8_t* mon1 = mon0 + cfg->battle_mons_size;
+
+    TEST_ASSERT(read_battler_state(&fx, BATTLER_ROLE_PLAYER, &st), "neutral read succeeds");
+    TEST_ASSERT(st.friendship_observed && st.moves_observed && st.move_counters_observed &&
+                st.times_got_hit_observed && st.stomping_tantrum_timer_observed &&
+                st.retaliate_timer_observed && st.echoed_voice_counter_observed,
+                "a complete battle observes every operand group");
+    TEST_ASSERT(st.volatile_stockpile_counter == 0 && st.volatile_fury_cutter_counter == 0 &&
+                st.times_got_hit == 0 && st.stomping_tantrum_timer == 0 && st.retaliate_timer == 0 &&
+                st.echoed_voice_counter == 0, "a fresh battle observes zero counters");
+
+    /* Plain members: the player's words never leak into the opponent's observation. */
+    const uint16_t moves[4] = { 376, 216, 218, 934 };
+    for (int i = 0; i < 4; i++) {
+        write16_le_t(mon0 + HNS_LIVE_BP_MOVES_OFFSET + 2 * i, moves[i]);
+        mon0[HNS_LIVE_BP_PP_OFFSET + i] = (uint8_t)(5 - i);
+    }
+    mon0[HNS_LIVE_BP_FRIENDSHIP_OFFSET] = 255;
+    mon1[HNS_LIVE_BP_FRIENDSHIP_OFFSET] = 70;
+    TEST_ASSERT(read_battler_state(&fx, BATTLER_ROLE_PLAYER, &st) && st.friendship == 255 &&
+                memcmp(st.moves, moves, sizeof(moves)) == 0 &&
+                st.pp[0] == 5 && st.pp[1] == 4 && st.pp[2] == 3 && st.pp[3] == 2,
+                "moves, pp and friendship come from the battler's own gBattleMons entry");
+    TEST_ASSERT(read_battler_state(&fx, BATTLER_ROLE_OPPONENT, &st) && st.friendship == 70 &&
+                st.moves[0] != 376, "the opponent reads its own entry");
+    write16_le_t(mon0 + HNS_LIVE_BP_MOVES_OFFSET, HNS_LIVE_MOVES_COUNT);
+    TEST_ASSERT(read_battler_state(&fx, BATTLER_ROLE_PLAYER, &st) && !st.moves_observed && st.pp[0] == 0,
+                "an out-of-domain move id leaves moves and pp unread");
+
+    /* Volatile counters. */
+    for (uint32_t v = 0; v <= 6; v++) {
+        hns_battle_set_volatile_field(&fx, 0, HNS_LIVE_BP_VOLATILE_STOCKPILE_COUNTER_BIT,
+                                      HNS_LIVE_BP_VOLATILE_STOCKPILE_COUNTER_WIDTH, v < 4 ? v : 3);
+        hns_battle_set_volatile_field(&fx, 0, HNS_LIVE_BP_VOLATILE_FURY_CUTTER_COUNTER_BIT,
+                                      HNS_LIVE_BP_VOLATILE_FURY_CUTTER_COUNTER_WIDTH, v);
+        TEST_ASSERT(read_battler_state(&fx, BATTLER_ROLE_PLAYER, &st), "counter read succeeds");
+        TEST_ASSERT(st.move_counters_observed == (v <= 5) &&
+                    (v > 5 || (st.volatile_fury_cutter_counter == v &&
+                               st.volatile_stockpile_counter == (v < 4 ? v : 3))),
+                    "stockpile and fury cutter counters are exact and refused out of domain");
+    }
+    hns_battle_set_volatile_field(&fx, 0, HNS_LIVE_BP_VOLATILE_FURY_CUTTER_COUNTER_BIT,
+                                  HNS_LIVE_BP_VOLATILE_FURY_CUTTER_COUNTER_WIDTH, 0);
+    hns_battle_set_volatile_field(&fx, 0, HNS_LIVE_BP_VOLATILE_STOCKPILE_COUNTER_BIT,
+                                  HNS_LIVE_BP_VOLATILE_STOCKPILE_COUNTER_WIDTH, 4);
+    TEST_ASSERT(read_battler_state(&fx, BATTLER_ROLE_PLAYER, &st) && !st.move_counters_observed,
+                "a fourth stockpile is not a state the engine produces");
+
+    /* timesGotHit crosses a byte boundary and belongs to the party member, not the battler. */
+    uint8_t* entry = bs + cfg->battle_struct_party_state_offset;
+    write16_le_t(entry, (uint16_t)(31u << HNS_LIVE_PARTY_STATE_TIMES_GOT_HIT_BIT));
+    TEST_ASSERT(read_battler_state(&fx, BATTLER_ROLE_PLAYER, &st) && st.times_got_hit == 31 && !st.ate_berry,
+                "timesGotHit is decoded across the byte boundary without disturbing ateBerry");
+    TEST_ASSERT(read_battler_state(&fx, BATTLER_ROLE_OPPONENT, &st) && st.times_got_hit == 0,
+                "the other side does not inherit the hit count");
+    hns_battle_set_battler(&fx, 0, 0, 1);
+    TEST_ASSERT(read_battler_state(&fx, BATTLER_ROLE_PLAYER, &st) && st.times_got_hit_observed && st.times_got_hit == 0,
+                "a switched-in party member owns its own hit count");
+    hns_battle_set_battler(&fx, 0, 0, 0);
+
+    /* The 2-bit timer sits above other BattlerState flags; 3 is never produced. */
+    uint8_t* battler_state = bs + cfg->battle_struct_battler_state_offset +
+                             HNS_LIVE_BATTLER_STATE_STOMPING_TANTRUM_TIMER_BIT / 8;
+    uint8_t* retaliate = gba.ewram + (HNS_LIVE_GSIDETIMERS_GBA_ADDRESS - 0x02000000u) +
+                         HNS_LIVE_SIDE_TIMER_RETALIATE_TIMER_BIT / 8;
+    uint8_t* echoed = bs + HNS_LIVE_BATTLE_STRUCT_ECHOED_VOICE_COUNTER_BIT / 8;
+    for (uint8_t v = 0; v <= 3; v++) {
+        *battler_state = (uint8_t)(v << (HNS_LIVE_BATTLER_STATE_STOMPING_TANTRUM_TIMER_BIT % 8));
+        *retaliate = v;
+        TEST_ASSERT(read_battler_state(&fx, BATTLER_ROLE_PLAYER, &st), "timer read succeeds");
+        TEST_ASSERT(st.stomping_tantrum_timer_observed == (v <= 2) && st.retaliate_timer_observed == (v <= 2) &&
+                    (v > 2 || (st.stomping_tantrum_timer == v && st.retaliate_timer == v)),
+                    "retaliate and stomping tantrum timers are exact and bounded");
+        TEST_ASSERT(read_battler_state(&fx, BATTLER_ROLE_OPPONENT, &st) && st.retaliate_timer == 0 &&
+                    st.stomping_tantrum_timer == 0, "timers are per side and per battler");
+    }
+    const uint32_t echoed_shift = HNS_LIVE_BATTLE_STRUCT_ECHOED_VOICE_COUNTER_BIT % 8;
+    for (uint32_t v = 0; v <= 5; v++) {
+        write16_le_t(echoed, (uint16_t)(v << echoed_shift));
+        TEST_ASSERT(read_battler_state(&fx, BATTLER_ROLE_OPPONENT, &st) &&
+                    st.echoed_voice_counter_observed == (v <= 4) && (v > 4 || st.echoed_voice_counter == v),
+                    "the battle-global echoed voice counter is exact and bounded");
+    }
+
+    /* A null or out-of-EWRAM gBattleStruct leaves only the struct-backed operands unread. */
+    const uint32_t bad_pointers[2] = { 0, 0x03000000u };
+    for (int i = 0; i < 2; i++) {
+        write32_le_t(gba.ewram + cfg->battle_struct_ptr_offset, bad_pointers[i]);
+        TEST_ASSERT(read_battler_state(&fx, BATTLER_ROLE_PLAYER, &st), "bad struct pointer degrades");
+        TEST_ASSERT(!st.times_got_hit_observed && !st.stomping_tantrum_timer_observed &&
+                    !st.echoed_voice_counter_observed && st.friendship_observed,
+                    "an unread struct is never a zero counter");
+    }
+    write32_le_t(gba.ewram + cfg->battle_struct_ptr_offset, bs_base);
+
+    /* One failed byte leaves exactly its own operand unread. */
+    FailingFlagRead failing = { &gba.table, 0x02000000u + cfg->battle_mons_offset + HNS_LIVE_BP_FRIENDSHIP_OFFSET };
+    memset(&st, 0, sizeof(st));
+    TEST_ASSERT(pokemon_read_battler_runtime_state_gba(failing_flag_read, &failing, gba.ewram,
+                    sizeof(gba.ewram), cfg, BATTLER_ROLE_PLAYER, &st) &&
+                !st.friendship_observed && st.times_got_hit_observed, "a failed friendship byte is unread, not 0");
+
+    hns_battle_set_in_battle(&fx, false);
+    memset(&st, 0, sizeof(st));
+    TEST_ASSERT(!read_battler_state(&fx, BATTLER_ROLE_PLAYER, &st) && !st.friendship_observed &&
+                !st.moves_observed && !st.move_counters_observed && !st.retaliate_timer_observed,
+                "battle teardown publishes no move-power operand");
+    g_tests_passed++;
+}
+
 static void test_hns_analytic_current_action_authority(void) {
     printf("Running test_hns_analytic_current_action_authority...\n");
     const GameMemoryConfig* cfg = pokemon_get_game_config(GAME_HEART_AND_SOUL);
@@ -8208,6 +8331,7 @@ int main(void) {
     test_hns_battler_state_stats_stages_badges();
     test_hns_group_d_operands();
     test_hns_belch_party_state_ate_berry();
+    test_hns_move_power_operands();
     test_hns_belch_party_state_failed_read_and_lifecycle();
     test_hns_rollout_operands();
     test_hns_analytic_current_action_authority();

@@ -96,6 +96,20 @@ BATTLE_POKEMON_GEN_H = "native/src/hns_battle_pokemon_layout_gen.h"
 OUTPUT_HEADER = "native/src/hns_live_battle_layout_gen.h"
 
 
+# Wave 6 live move-power operands. `BP_` counters live in BattlePokemon.volatiles.
+WAVE6_BATTLE_POKEMON_KEYS = ("moves_offset", "moves_stride", "moves_slots",
+                             "pp_offset", "pp_stride", "pp_slots",
+                             "friendship_offset", "friendship_size")
+WAVE6_COUNTERS = (
+    ("volatile_stockpile_counter", "ddx_v_stockpile_counter", "BP_"),
+    ("volatile_fury_cutter_counter", "ddx_v_fury_cutter_counter", "BP_"),
+    ("party_state_times_got_hit", "ddx_p_times_got_hit", ""),
+    ("battler_state_stomping_tantrum_timer", "ddx_battler_stomping_tantrum", ""),
+    ("side_timer_retaliate_timer", "ddx_retaliate_timer", ""),
+    ("battle_struct_echoed_voice_counter", "ddx_echoed_voice_counter", ""),
+)
+
+
 def fail(message: str):
     print(f"error: {message}", file=sys.stderr)
     sys.exit(1)
@@ -198,6 +212,25 @@ def build_probe_c() -> str:
             "const unsigned long ddx_party_state_party_count =",
             "    sizeof(((struct BattleStruct *)0)->partyState[0]) / sizeof(((struct BattleStruct *)0)->partyState[0][0]);",
             "const struct PartyState ddx_p_ate_berry = { .ateBerry = 1 };",
+            # Wave 6: the live move-power operands. BattlePokemon members are ordinary arrays, so
+            # their element widths and counts come from the compiled types; the counters are
+            # designated-initializer probes like every other bitfield.
+            "const unsigned long ddx_moves_offset = __builtin_offsetof(struct BattlePokemon, moves);",
+            "const unsigned long ddx_moves_stride = sizeof(((struct BattlePokemon *)0)->moves[0]);",
+            "const unsigned long ddx_moves_slots =",
+            "    sizeof(((struct BattlePokemon *)0)->moves) / sizeof(((struct BattlePokemon *)0)->moves[0]);",
+            "const unsigned long ddx_pp_offset = __builtin_offsetof(struct BattlePokemon, pp);",
+            "const unsigned long ddx_pp_stride = sizeof(((struct BattlePokemon *)0)->pp[0]);",
+            "const unsigned long ddx_pp_slots =",
+            "    sizeof(((struct BattlePokemon *)0)->pp) / sizeof(((struct BattlePokemon *)0)->pp[0]);",
+            "const unsigned long ddx_friendship_offset = __builtin_offsetof(struct BattlePokemon, friendship);",
+            "const unsigned long ddx_friendship_size = sizeof(((struct BattlePokemon *)0)->friendship);",
+            "const struct Volatiles ddx_v_stockpile_counter = { .stockpileCounter = ~0u };",
+            "const struct Volatiles ddx_v_fury_cutter_counter = { .furyCutterCounter = ~0u };",
+            "const struct PartyState ddx_p_times_got_hit = { .timesGotHit = ~0u };",
+            "const struct BattlerState ddx_battler_stomping_tantrum = { .stompingTantrumTimer = ~0u };",
+            "const struct SideTimer ddx_retaliate_timer = { .retaliateTimer = UINT8_MAX };",
+            "const struct BattleStruct ddx_echoed_voice_counter = { .echoedVoiceCounter = 7 };",
             "const unsigned long ddx_num_stats = NUM_STATS;",
             "const unsigned long ddx_locked_move_stride = sizeof(gLockedMoves[0]);",
             "const unsigned long ddx_chosen_move_stride = sizeof(gChosenMoveByBattler[0]);",
@@ -582,6 +615,15 @@ def render_header(arm_gcc, compiled: dict, pins: dict, previous: str | None) -> 
         f" *   BattleStruct.partyState      = {compiled['party_state_offset']} side stride {compiled['party_state_side_stride']} sides {compiled['party_state_side_count']} party {compiled['party_state_party_count']}",
         f" *   sizeof(struct PartyState)    = {compiled['party_state_entry_size']}",
         f" *   PartyState.ateBerry          = bit {compiled['party_state_ate_berry_bit']}",
+        f" *   BattlePokemon.moves           = {compiled['moves_offset']} stride {compiled['moves_stride']} slots {compiled['moves_slots']}",
+        f" *   BattlePokemon.pp              = {compiled['pp_offset']} stride {compiled['pp_stride']} slots {compiled['pp_slots']}",
+        f" *   BattlePokemon.friendship      = {compiled['friendship_offset']} size {compiled['friendship_size']}",
+        f" *   volatile stockpileCounter     = bit {compiled['volatile_stockpile_counter_bit']} width {compiled['volatile_stockpile_counter_width']}",
+        f" *   volatile furyCutterCounter    = bit {compiled['volatile_fury_cutter_counter_bit']} width {compiled['volatile_fury_cutter_counter_width']}",
+        f" *   PartyState.timesGotHit        = bit {compiled['party_state_times_got_hit_bit']} width {compiled['party_state_times_got_hit_width']}",
+        f" *   BattlerState.stompingTantrumTimer = bit {compiled['battler_state_stomping_tantrum_timer_bit']} width {compiled['battler_state_stomping_tantrum_timer_width']}",
+        f" *   SideTimer.retaliateTimer      = bit {compiled['side_timer_retaliate_timer_bit']} width {compiled['side_timer_retaliate_timer_width']}",
+        f" *   BattleStruct.echoedVoiceCounter = bit {compiled['battle_struct_echoed_voice_counter_bit']} width {compiled['battle_struct_echoed_voice_counter_width']}",
         f" *   gBattleMainFunc (IWRAM)      = 0x{pins['battle_main_func_gba_address']:08X}",
         f" *   action-selection callback  = 0x{pins['action_selection_func_ptr']:08X}",
         f" *   RunTurnActionsFunctions   = 0x{pins['run_turn_actions_func_ptr']:08X}",
@@ -695,6 +737,9 @@ def render_header(arm_gcc, compiled: dict, pins: dict, previous: str | None) -> 
         f"#define HNS_LIVE_BATTLE_PARTY_STATE_SIDE_COUNT {compiled['party_state_side_count']}",
         f"#define HNS_LIVE_BATTLE_PARTY_STATE_PARTY_COUNT {compiled['party_state_party_count']}",
         f"#define HNS_LIVE_PARTY_STATE_ATE_BERRY_BIT {compiled['party_state_ate_berry_bit']}",
+        *[f"#define HNS_LIVE_BP_{key.upper()} {compiled[key]}" for key in WAVE6_BATTLE_POKEMON_KEYS],
+        *[f"#define HNS_LIVE_{prefix}{key.upper()}_{part} {compiled[f'{key}_{part.lower()}']}"
+          for key, _symbol, prefix in WAVE6_COUNTERS for part in ("BIT", "WIDTH")],
         f"#define HNS_LIVE_NUM_STATS {compiled['num_stats']}",
         f"#define HNS_LIVE_BATTLE_STRUCT_SUPREME_OVERLORD_COUNTER_OFFSET {compiled['supreme_overlord_counter_offset']}",
         f"#define HNS_LIVE_SUPREME_OVERLORD_COUNTER_STRIDE {compiled['supreme_overlord_counter_stride']}",
@@ -771,6 +816,21 @@ def render_header(arm_gcc, compiled: dict, pins: dict, previous: str | None) -> 
         "#endif",
         "#if HNS_LIVE_PARTY_STATE_ATE_BERRY_BIT >= 8 * HNS_LIVE_PARTY_STATE_SIZE || HNS_LIVE_BATTLE_PARTY_STATE_PARTY_COUNT * HNS_LIVE_PARTY_STATE_SIZE != HNS_LIVE_BATTLE_PARTY_STATE_SIDE_STRIDE",
         "#error \"PartyState.ateBerry outside its generated entry or side stride disagrees\"",
+        "#endif",
+        "#if HNS_LIVE_BP_MOVES_STRIDE != 2 || HNS_LIVE_BP_PP_STRIDE != 1 || HNS_LIVE_BP_FRIENDSHIP_SIZE != 1 || "
+        "HNS_LIVE_BP_MOVES_SLOTS != 4 || HNS_LIVE_BP_PP_SLOTS != 4 || "
+        "HNS_LIVE_BP_MOVES_OFFSET + 8 > HNS_BATTLE_POKEMON_SIZEOF || "
+        "HNS_LIVE_BP_PP_OFFSET + 4 > HNS_BATTLE_POKEMON_SIZEOF || "
+        "HNS_LIVE_BP_FRIENDSHIP_OFFSET >= HNS_BATTLE_POKEMON_SIZEOF",
+        "#error \"BattlePokemon moves/pp/friendship shape changed\"",
+        "#endif",
+        "#if HNS_LIVE_PARTY_STATE_TIMES_GOT_HIT_BIT + HNS_LIVE_PARTY_STATE_TIMES_GOT_HIT_WIDTH > 8 * HNS_LIVE_PARTY_STATE_SIZE || "
+        "HNS_LIVE_BATTLER_STATE_STOMPING_TANTRUM_TIMER_BIT + HNS_LIVE_BATTLER_STATE_STOMPING_TANTRUM_TIMER_WIDTH > 8 * HNS_LIVE_BATTLER_STATE_SIZE || "
+        "HNS_LIVE_SIDE_TIMER_RETALIATE_TIMER_BIT % 8 != 0 || HNS_LIVE_SIDE_TIMER_RETALIATE_TIMER_WIDTH != 8 || "
+        "HNS_LIVE_SIDE_TIMER_RETALIATE_TIMER_BIT / 8 >= HNS_LIVE_DOUBLES_SIDE_TIMER_SIZE || "
+        "HNS_LIVE_BP_VOLATILE_STOCKPILE_COUNTER_BIT + HNS_LIVE_BP_VOLATILE_STOCKPILE_COUNTER_WIDTH > 8 * HNS_LIVE_BP_VOLATILE_WINDOW_BYTES || "
+        "HNS_LIVE_BP_VOLATILE_FURY_CUTTER_COUNTER_BIT + HNS_LIVE_BP_VOLATILE_FURY_CUTTER_COUNTER_WIDTH > 8 * HNS_LIVE_BP_VOLATILE_WINDOW_BYTES",
+        "#error \"a Wave 6 counter lies outside its generated structure\"",
         "#endif",
         "",
         "#endif /* DUALDEX_HNS_LIVE_BATTLE_LAYOUT_GEN_H */",
@@ -908,7 +968,10 @@ def main() -> None:
             "party_state_party_count": scalar(blob, base_addr, syms, "ddx_party_state_party_count"),
             "party_state_ate_berry_bit": single_bit(blob, base_addr, syms, "ddx_p_ate_berry"),
             "num_stats": scalar(blob, base_addr, syms, "ddx_num_stats"),
+            **{key: scalar(blob, base_addr, syms, "ddx_" + key) for key in WAVE6_BATTLE_POKEMON_KEYS},
         }
+        for key, symbol, _prefix in WAVE6_COUNTERS:
+            compiled[key + "_bit"], compiled[key + "_width"] = multi_bit(blob, base_addr, syms, symbol)
         semibit, semiwidth = multi_bit(blob, base_addr, syms, "ddx_v_semi_invulnerable")
         for key, symbol in (("helping_hand", "ddx_helping_hand"), ("follow_me", "ddx_follow_me")):
             compiled[key + "_bit"], compiled[key + "_width"] = multi_bit(blob, base_addr, syms, symbol)
@@ -1011,6 +1074,8 @@ def main() -> None:
             compiled["volatile_embargo_bit"],
             compiled["volatile_metronome_item_counter_bit"] + compiled["volatile_metronome_item_counter_width"] - 1,
             compiled["volatile_transformed_mon_species_bit"] + compiled["volatile_transformed_mon_species_width"] - 1,
+            compiled["volatile_stockpile_counter_bit"] + compiled["volatile_stockpile_counter_width"] - 1,
+            compiled["volatile_fury_cutter_counter_bit"] + compiled["volatile_fury_cutter_counter_width"] - 1,
         ]
         compiled["volatile_window_bytes"] = max(volatile_last_bits) // 8 + 1
 
@@ -1031,7 +1096,10 @@ def main() -> None:
                "TRANSFORMED_MON_SPECIES_WIDTH": compiled["volatile_transformed_mon_species_width"],
                "SPECIES_COUNT": compiled["num_species"],
                "SLOW_START_MAX": (1 << compiled["volatile_slow_start_timer_width"]) - 1,
-               "FIRST_TURN_MAX": (1 << compiled["battler_state_is_first_turn_width"]) - 1}
+               "FIRST_TURN_MAX": (1 << compiled["battler_state_is_first_turn_width"]) - 1,
+               "MOVES_COUNT": compiled["moves_count"],
+               "MOVE_SLOTS": compiled["moves_slots"],
+               "TIMES_GOT_HIT_MAX": (1 << compiled["party_state_times_got_hit_width"]) - 1}
     domains.update(semi_domain)
     kotlin = "// Generated by tools/hns-layout/generate_hns_live_battle_layout.py; do not edit.\n"
     kotlin += f"// Pinned source: {PINNED_COMMIT}\npackage com.dualdex.pokemon.hns\n\n"

@@ -80,7 +80,7 @@ object AboutSectionSummary {
             offlinePrivacySummary = buildString {
                 appendLine("Offline Privacy Summary:")
                 appendLine("• Zero telemetry, analytics, crash-reporting SDKs, ads, or tracking identifiers.")
-                appendLine("• Android encrypted cloud backup & device transfer exclude ROM caches, credentials, and ordinary settings, and allowlist saves_v2/, saves/, saves_fallback/ (saves, states, thumbnails, ROM metadata, .bak copies) and dualdex_legacy_catalog.xml.")
+                appendLine("• Android encrypted cloud backup & device transfer exclude ROM caches, credentials, and ordinary settings. Device transfer copies saves_v2/, saves/, saves_fallback/ (saves, states, thumbnails, ROM metadata, .bak copies) and dualdex_legacy_catalog.xml. Cloud backup sends battery saves, ROM metadata, Nuzlocke runs, that catalog, and recent states that fit.")
                 appendLine("• RetroAchievements is opt-in only (password sent over HTTPS for sign-in only and never persisted; username & token stored privately). Optional SteamGridDB cover-art lookup sends your API key and title query only if configured and requested.")
                 appendLine("• Release builds automatically check GitHub Releases when Library opens (may retry if interrupted); debug builds check only on tap.")
                 append("• Copy Diagnostics writes only to your local clipboard when tapped; nothing uploads automatically.")

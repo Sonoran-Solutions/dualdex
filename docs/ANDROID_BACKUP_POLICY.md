@@ -1,10 +1,26 @@
 # Android Backup and Device-Transfer Policy
 
-DualDex uses an explicit Android backup allowlist. The allowlist preserves app-private saves and migration recovery data while leaving ROM bytes, credentials, debug data, caches, and ordinary preferences out of automatic transfer. It is implemented by `app/src/main/res/xml/data_extraction_rules.xml` for Android 12+ and `app/src/main/res/xml/backup_rules.xml` for Android 11 and earlier.
+DualDex uses an explicit Android backup allowlist. The allowlist preserves app-private saves and migration recovery data while leaving ROM bytes, credentials, debug data, caches, and ordinary preferences out of automatic transfer. Device transfer follows `app/src/main/res/xml/data_extraction_rules.xml` on Android 12+ and `app/src/main/res/xml/backup_rules.xml` on Android 11 and earlier. Cloud backup is narrower: `DualDexBackupAgent` sends one compact snapshot instead of the allowlisted folders.
+
+## What each transport gets
+
+| | Device transfer | Encrypted cloud backup | Unencrypted cloud backup |
+| --- | --- | --- | --- |
+| `battery.sav`, `metadata.json` per ROM | Yes | Yes; all of them, or the backup is refused | No |
+| Nuzlocke runs (`filesDir/nuzlocke/<sha256>.json`) | No (not in the XML allowlist) | Yes | No |
+| `dualdex_legacy_catalog.xml` | Yes | Yes, if it holds only hash-to-hash assignments | No |
+| Quick save, auto-resume, slots 1–10 | Yes | Newest first, while they fit | No |
+| `.bak` copies, pre-import copies, undo state, thumbnails | Yes | No | No |
+| `saves/` and `saves_fallback/` legacy files | Yes | **No** | No |
+| ROMs, other preferences, RetroAchievements token, logs, temporary files | No | No | No |
+
+A legacy save that was never assigned to a ROM therefore has no cloud copy. Assign it to its ROM, or use device transfer; `Export / Backup All Saves` covers `saves_v2/` only.
+
+For device transfer the agent calls the platform's own `BackupAgent.onFullBackup`, which reads the XML rules, so those rules are live. For cloud the XML `<cloud-backup>` and `clientSideEncryption` entries are only the fallback policy if the agent is ever removed. The agent enforces the encryption requirement itself, because the platform check lives in the code path it replaces. See [ANDROID_CLOUD_BACKUP_DESIGN.md](ANDROID_CLOUD_BACKUP_DESIGN.md) for the snapshot format, budget and restore steps.
 
 ## Storage inventory
 
-| App-owned storage | Purpose and classification | Automatic policy |
+| App-owned storage | Purpose and classification | Device-transfer policy, and XML fallback for cloud |
 | --- | --- | --- |
 | `filesDir/saves_v2/<sha256>/` | Essential canonical battery saves, states, thumbnails, identity/profile metadata, and `.bak` recovery copies. User data; identity is portable because the directory key is the ROM SHA-256. Not a ROM payload. | Included in cloud backup when encryption is supported and in device transfer. |
 | `filesDir/saves/` | Recoverable legacy `.sav` and `.state` files, including original and migrated copies. | Included in both policies. |
@@ -14,6 +30,10 @@ DualDex uses an explicit Android backup allowlist. The allowlist preserves app-p
 | `filesDir/rom_cache/` | Cached ROMs named by hash (`.gba`) and incoming ROM copies (`incoming_*.tmp`). Copyrighted ROM payloads and temporary copies. | Excluded because it is outside the allowlist. |
 | `filesDir/frontend_roms/` | ROM copies received from front-end launchers when the source cannot be read directly. Copyrighted ROM payloads. | Excluded because it is outside the allowlist. |
 | `filesDir/library_scan_cache.json` | Regenerable ROM scan metadata. | Excluded. |
+| `filesDir/nuzlocke/` | Per-ROM Nuzlocke run records. User data. | Outside the XML allowlist; included in the cloud snapshot. |
+| `filesDir/cloud_backup/` | The snapshot while a cloud backup is running; deleted afterwards. | Only the agent sends it. |
+| `filesDir/cloud_restore_staging/` | Restored data waiting for import. | Excluded; saves not yet imported are carried into the next cloud snapshot. |
+| `filesDir/cloud_backup_status.json` | Last backup and restore outcome: fixed event names and numbers. | Excluded. |
 | `filesDir/covers/` | Regenerable cover-art cache. | Excluded. |
 | `filesDir/hns-coverage/log.json` (debug build) | Debug calculator observations. | Excluded. |
 | `sharedpref/dualdex_settings.xml` | Controller, display, resume, folder URI, last-played URI, and other local settings. Retired Gemini key/model names are removed when settings initialize. | Excluded, including any legacy Gemini values still present before initialization. |
@@ -47,11 +67,15 @@ The preserved pre-update Thor manifest contains 65 files matched by the current 
 | Recovery copies, including fallback and prior-generation saves | 31 | 108,324,370 | 103.306 |
 | **Total** | **65** | **118,773,282** | **113.271** |
 
-The primary battery/metadata set fits under the quota on this device, but the existing XML cannot select those filenames across arbitrary ROM-hash directories. A separate quota-aware design should define a bounded cloud snapshot or custom backup agent and retain the broader device-transfer set; it must account for installations whose primary saves alone exceed the quota. The local-transfer policy remains useful for this dataset. Measurement used the protected pre-update per-file manifest (`ed63e0aed3502afd6b5f39da84a671a4bb7f7338e7cd368f8e1a7691f3c9a929`); that manifest stays outside the repository with the device backup because it contains user-data paths and hashes.
+The primary battery/metadata set fits under the quota on this device, but XML cannot select those filenames across arbitrary ROM-hash directories. That is why cloud backup now uses the agent's compact snapshot. A host test rebuilds this category layout with synthetic files: all battery saves, metadata and states fit the default budget, the recovery copies are left out, and with a 2 MiB quota the battery saves still pack. The real dataset has not been run through the agent. Measurement used the protected pre-update per-file manifest (`ed63e0aed3502afd6b5f39da84a671a4bb7f7338e7cd368f8e1a7691f3c9a929`); that manifest stays outside the repository with the device backup because it contains user-data paths and hashes.
 
-The follow-up design spike and host-only policy prototype are documented in [ANDROID_CLOUD_BACKUP_DESIGN.md](ANDROID_CLOUD_BACKUP_DESIGN.md). They do not change the shipping rules above.
+If battery saves and metadata alone exceed the budget (80% of the reported quota, at most 20 MiB, less 256 KiB), the agent refuses rather than drop some ROMs silently. A refused or failed backup can delete the previous cloud copy ([issue #194 analysis](BACKUP_REFUSAL_ISSUE_194_ANALYSIS.md)). Copy Diagnostics reports the last outcome; explicit export remains the dependable backup.
 
 ## Restore behavior and limits
+
+**Cloud snapshot.** Restored snapshots go to `filesDir/cloud_restore_staging/` and are verified there. Live saves are not touched. Importing them needs a call to `CloudBackupRestoreStager`, and **no screen calls it yet**, so a cloud-restored save does not appear in the app until that import step ships. This includes a fresh install.
+
+**Device transfer, and cloud backups made before the agent existed.** Files are restored in place as before. Android does not clear app data before restoring an app that has its own backup agent, so a ROM that already has local saves keeps them, and its restored files are held in `cloud_restore_staging/device_tree/`.
 
 Restore does not require the original ROM to be present: save files and metadata remain in the restored hash-keyed directory. DualDex loads a battery save only after a ROM is selected and computes that ROM's SHA-256. Selecting the same bytes resolves to the same identity; ROMs with similar names but different bytes have separate directories. If the ROM is absent, the save remains stored but cannot be loaded yet. Legacy candidates remain available for explicit review/migration; the included catalog preserves assignments when present.
 
@@ -63,7 +87,7 @@ Safe update checks were run on an AYN Thor running Android 13. The installed `co
 
 After loading the existing ROM, all 17 battery/legacy `.sav` files and all 30 `.state` files remained byte-identical. The app refreshed two active-ROM metadata files during normal startup (`mirrorStatus`, generation, and `updatedAt`); both remained present and valid. Logs confirmed the existing battery save and `auto_resume.state` loaded under the same per-ROM identity. The game rendered, the companion presentation appeared on the second display, and its Team tab showed live party data. The installed APK's manifest and both extracted rule resources contained the expected allowlists.
 
-The app-selected SAF mirror was also found (5 `.sav`, 7 `.state`, and 1 metadata file) and copied to protected local storage. Its device-side modification times predate the app update, but a separate pre-install digest baseline was not recorded for this external folder. Cloud backup restore and device-to-device restore remain **NOT_RUN**; XML, host tests, and a same-device update do not verify Android transport behavior. Keep issue #12 open until those restores are exercised in a disposable device/profile. Do not use an owner's only save data for a destructive restore experiment.
+The app-selected SAF mirror was also found (5 `.sav`, 7 `.state`, and 1 metadata file) and copied to protected local storage. Its device-side modification times predate the app update, but a separate pre-install digest baseline was not recorded for this external folder. Cloud backup restore and device-to-device restore remain **NOT_RUN**, and this validation predates `DualDexBackupAgent`; XML, host tests, and a same-device update do not verify Android transport behavior. Keep issue #12 open until those restores are exercised in a disposable device/profile. Do not use an owner's only save data for a destructive restore experiment.
 
 ## Assistant retirement
 

@@ -295,7 +295,7 @@ The immediate goal is **`0.9.0-beta.1` Early Access on the AYN Thor**, with the 
 ### Deferred to post-beta
 
 - **R.O.W.E. (#59):** exact-hash `rowe.json` already ships with 76-byte party decoding, Singles live battle + read-only Battle UI/cursors, `21 × 30 × 52` PC Box storage and ROM-verified `EXPANSION_TIER_B` tables. Thor hardware verification and interactive battle controls remain post-beta.
-- **Quota-aware cloud backup (#186/#194):** design spike only today.
+- **Quota-aware cloud backup (#186/#194):** the backup agent and snapshot format are implemented and host-tested. The import screen and device QA are still open, so cloud-restored saves are staged but not yet usable.
 
 The compatibility architecture scales in parallel: the declarative `gamedata/` reader ([#8](https://github.com/Sonoran-Solutions/dualdex/issues/8)), Tier B estimated-calculator onboarding, and the Nuzlocke, best-switch, auto-patcher and diagnostics tracks run alongside the release gates. They land in `0.9.0-beta.1` only if they are green and Thor-verified, and otherwise in `0.9.0-beta.2`, without delaying the beta.
 

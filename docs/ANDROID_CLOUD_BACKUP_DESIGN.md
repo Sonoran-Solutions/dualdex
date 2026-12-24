@@ -1,6 +1,45 @@
 # Quota-Aware Android Cloud Backup Design
 
-Status: design spike only. This document and its host-only selector do not add a production `BackupAgent`, change shipping backup rules, or claim that cloud backup works end to end.
+Status: **implemented and registered in the manifest; host-tested only.** No Android transport, real or local, has run this agent. The device gate below is open, and restored snapshots have no import screen yet.
+
+## Implementation
+
+Code is in `com.dualdex.backup`:
+
+| Class | Role |
+| --- | --- |
+| `DualDexBackupAgent` | Android callbacks only. |
+| `DualDexBackupPolicy` | Transport routing, snapshot lifecycle, restore routing. No Android types. |
+| `QuotaBackupSelection` | Path grammar, quota budget, priority packing. |
+| `CloudBackupInventory` | Lists eligible files; throws on symlinks or unreadable folders. |
+| `CloudBackupSnapshotCodec` | Builds and verifies the archive. |
+| `CloudBackupRestoreStager` | Quarantine, `CloudRestorePlan`, import and conflict choices. |
+| `CloudBackupStatus` | Last outcome for Copy Diagnostics: fixed names and numbers only. |
+
+**Backup.** Device transfer calls `super.onFullBackup`, the platform walk used before the agent existed. Encrypted cloud backup lists and copies saves under `SaveStateManager.globalSaveLock`, writes a temp file, syncs it, re-verifies it, renames it, releases the lock, streams that one file, and deletes it. A transport with neither flag gets nothing.
+
+**Archive.** A ZIP of uncompressed entries, then `manifest.json` (format, magic, schema version, and per entry: path, kind, tier, ROM SHA-256, size, SHA-256, modified time), then `manifest.sha256`. The digest detects damage and truncation. It is not a signature, because no key survives a reinstall. Verification rejects compressed, duplicate, unlisted, missing or oversized entries, any path outside the fixed grammar, and any manifest that is not byte-for-byte canonical.
+
+**Priority.** Battery saves and metadata go in together or the backup is refused. Nuzlocke runs and the legacy-assignment file follow, then resume, quick and slot states, newest first. States that do not fit are skipped.
+
+**Restore.** `CloudRestorePlan` marks each ROM's saves, and each Nuzlocke run, `SAFE_TO_IMPORT_NEW`, `CONFLICT_LOCAL_EXISTS` or `REJECTED_INVALID`. `applyNonConflicting` imports only the first kind. `resolveConflict` keeps the local save, or replaces it and keeps the old one in `battery.sav.bak`. Neither writes to a ROM that is loaded. A damaged snapshot is kept as `rejected.zip` and never replaces an earlier good one.
+
+**Changes from the design below**
+
+- One bad record (invalid metadata, an oversized save, a save folder that is not a ROM hash) is left out and counted instead of refusing the whole backup. #194 showed that a refusal can delete the previous cloud copy, so refusing would put every other ROM at risk.
+- Legacy and recovery saves are never in the cloud snapshot, so the portable legacy bindings were dropped. The legacy-assignment file is included as evidence but never imported: its keys hash the old device's absolute paths.
+- Ordinary device-transfer files are still restored in place when nothing local exists, rather than staged. This keeps the shipped behavior. ROMs with local saves are protected.
+- States marked `.no_autoload` are left out, because the marker is not transferred and the state would become eligible for auto-resume.
+- Saves staged from a restore but not yet imported are carried into the next cloud snapshot, which would otherwise replace the only cloud copy of them.
+- Restore problems are recorded, not thrown. In AOSP `android-14.0.0_r75`, `PerformUnifiedRestoreTask` clears the app's data after a failed restore, and `FullRestoreEngine` skips its usual clear beforehand when the app has its own agent.
+
+### Open gates
+
+1. **Import screen.** Nothing in the app calls the stager's apply methods. Until something does, a cloud restore protects data but does not give it back to the user. Owner decision 1 below covers whether a fresh install may import without asking. The caller must pass the loaded ROM's hash and check `SettingsManager.isSchemaReadOnly`.
+2. **Disposable-device QA** on Android 9–11 and 12+: cloud backup and restore on an encrypted transport, device transfer in both directions, `onQuotaExceeded`, and behavior after a refusal. Never use an owner's only saves.
+3. **Previous-copy retention** (#194) on real Google transport is unknown.
+
+The rest of this document is the original design record. Where it differs, the list above wins.
 
 ## Problem and current contract
 
@@ -38,7 +77,7 @@ Inventory discovery must be independent of metadata validity. Walk each allowlis
 
 Selection is deterministic: validate a complete inventory, reject duplicate source records and any normalized source path claimed by different ROM identities, group essential files by full SHA-256, sort identities lexicographically, and test the complete essential set as one unit. A `saves_v2/<hash>/` state or thumbnail must declare that same hash; recovery and legacy entries require a verified assignment. If discovery is incomplete, a save is unassignable, any identity lacks an unambiguous essential save/metadata pair, or the full essential set exceeds the budget, return **REFUSAL**, select no payload, and report all identities that remain unprotected plus unassignable paths. Do not choose a newest global subset that silently leaves one ROM without its only save. If all essentials fit, include optional files in tier then identity then normalized-path order while each complete file fits; skip oversized optional records and continue to later candidates. Return SUCCESS only if all eligible records fit, PARTIAL if every essential is covered but optional records were excluded, and REFUSAL if complete essential coverage cannot be achieved. Report exact selected bytes, budget, inventory completeness, covered/unprotected identities, unassignable paths, and exclusion reasons. Never delete local history to fit.
 
-The prototype in [QuotaBackupSelection.kt](../app/src/test/java/com/dualdex/emulator/QuotaBackupSelection.kt) implements the inventory, ownership, all-essential-or-refuse, and budget contracts over synthetic metadata only. Production archive construction must hash each source's bytes while selecting/copying and compare the copied digest, byte count, and captured mtime against the selected record. The serialized manifest is hashed exactly; the completion marker stores that manifest SHA-256 and a digest of the sorted `(entry path, content SHA-256)` set. Before emission, reread and validate the completed archive, manifest digest, marker binding, and every entry digest. A same-size/same-mtime content change, absent marker, mismatch, malformed manifest, or interrupted temp build makes the snapshot unusable. Only then atomically rename the archive into its backup-visible path.
+The original host-only prototype implemented these contracts over synthetic metadata; its budget, routing and packing rules now live in [QuotaBackupSelection.kt](../app/src/main/java/com/dualdex/backup/QuotaBackupSelection.kt). Production archive construction must hash each source's bytes while selecting/copying and compare the copied digest, byte count, and captured mtime against the selected record. The serialized manifest is hashed exactly; the completion marker stores that manifest SHA-256 and a digest of the sorted `(entry path, content SHA-256)` set. Before emission, reread and validate the completed archive, manifest digest, marker binding, and every entry digest. A same-size/same-mtime content change, absent marker, mismatch, malformed manifest, or interrupted temp build makes the snapshot unusable. Only then atomically rename the archive into its backup-visible path.
 
 ## Restore contract
 
@@ -61,7 +100,7 @@ Corrupt or unsupported archives are rejected without changing existing saves. Mi
 
 The table applies to Android 9–11 (API 28–30) and 12+ (API 31–34); the policy differs only in the platform's XML configuration (`requireFlags` versus `<cloud-backup>` / `<device-transfer>`). `FullBackupDataOutput` transport flags are available from API 28 and quota from API 26. API 36.1 adds `FullRestoreDataInput` with restore transport flags, but it is outside this app's supported API range. For supported releases, restore routing uses the dedicated archive path and validated full-tree format, not an assumed restore transport. Keep `disableIfNoEncryptionCapabilities="true"` for Android 12+ cloud backup and do not rely on XML as a second selector after custom-agent ownership is configured.
 
-If flags identify neither route, refuse and emit no save payload. No cross-platform/iOS transfer is in scope. Before rollout, verify custom-agent/XML behavior and both transports on API 28–30 and 31–34 disposable profiles. Existing XML and manifest are not changed in this spike.
+If flags identify neither route, refuse and emit no save payload. No cross-platform/iOS transfer is in scope. Before rollout, verify custom-agent/XML behavior and both transports on API 28–30 and 31–34 disposable profiles. The design spike did not change the XML or manifest; the implementation registers the agent and leaves the XML rules unchanged.
 
 ## Failure handling and security assumptions
 
@@ -91,4 +130,4 @@ Before implementation, validate archive construction/restore using synthetic fil
 
 ## Follow-up implementation issue
 
-Implementation follow-up: [issue #186](https://github.com/Sonoran-Solutions/dualdex/issues/186), linked to #12. It covers the production agent, bounded archive, staged import, and disposable transport validation. Keep #12 open for the remaining device-to-device/cloud restore checks. Do not treat this design spike as a shipped backup feature.
+Implementation follow-up: [issue #186](https://github.com/Sonoran-Solutions/dualdex/issues/186), linked to #12. It covers the production agent, bounded archive, staged import, and disposable transport validation. Keep #12 open for the remaining device-to-device/cloud restore checks. Do not treat cloud backup as a working user feature until the open gates above are closed.

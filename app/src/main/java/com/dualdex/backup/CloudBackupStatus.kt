@@ -1,0 +1,74 @@
+package com.dualdex.backup
+
+import org.json.JSONObject
+import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+
+/**
+ * Last backup and last restore outcome, for Copy Diagnostics. The API accepts only fixed event
+ * names and numbers, so it cannot hold file names, paths, ROM hashes or exception text.
+ *
+ * No event claims cloud protection: the app cannot see whether Android stored the data. After any
+ * refusal or failure, the previous cloud copy may be gone too (issue #194).
+ */
+class CloudBackupStatus(filesDir: File, private val now: () -> Long = System::currentTimeMillis) {
+    enum class Event(val restore: Boolean, val summary: String) {
+        CLOUD_PREPARED(false, "cloud snapshot handed to Android"),
+        CLOUD_PREPARED_PARTIAL(false, "cloud snapshot handed to Android with some items left out"),
+        CLOUD_NOTHING_TO_BACK_UP(false, "nothing to back up"),
+        CLOUD_REFUSED_UNENCRYPTED(false, "refused: transport is not encrypted"),
+        CLOUD_REFUSED_OVER_BUDGET(false, "refused: battery saves exceed the cloud quota; use Export / Backup All Saves"),
+        CLOUD_FAILED(false, "failed; earlier cloud copy may be lost"),
+        CLOUD_QUOTA_EXCEEDED(false, "rejected by Android: over quota; earlier cloud copy may be lost"),
+        DEVICE_TRANSFER_PREPARED(false, "device transfer handed to Android"),
+        DEVICE_TRANSFER_FAILED(false, "device transfer failed"),
+        RESTORE_PENDING_IMPORT(true, "restored saves are staged and not yet imported"),
+        RESTORE_REJECTED(true, "restored snapshot failed validation and was not imported"),
+        RESTORE_FILES_WRITTEN(true, "device-transfer files restored")
+    }
+
+    data class Record(val event: Event, val atMs: Long, val counts: Map<String, Long>)
+
+    private val file = File(filesDir, FILE_NAME)
+
+    /** Diagnostics must never break a backup or restore, so write errors are ignored. */
+    fun record(event: Event, vararg counts: Pair<Count, Long>) {
+        runCatching {
+            val root = load()
+            root.put(slot(event.restore), JSONObject().apply {
+                put("event", event.name)
+                put("atMs", now())
+                put("counts", JSONObject().apply { counts.forEach { (key, value) -> put(key.name, value) } })
+            })
+            val temp = File(file.parentFile, "$FILE_NAME.tmp")
+            temp.writeText(root.toString())
+            Files.move(temp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        }
+    }
+
+    fun last(restore: Boolean): Record? = runCatching {
+        val item = load().getJSONObject(slot(restore))
+        val counts = item.getJSONObject("counts")
+        Record(
+            Event.valueOf(item.getString("event")), item.getLong("atMs"),
+            Count.entries.filter { counts.has(it.name) }.associate { it.name to counts.getLong(it.name) }
+        )
+    }.getOrNull()
+
+    /** One line of fixed text and numbers. */
+    fun diagnosticsSummary(): String = listOfNotNull(last(restore = false), last(restore = true))
+        .joinToString("; ") { record ->
+            val counts = record.counts.entries.joinToString(", ") { "${it.key.lowercase()}=${it.value}" }
+            record.event.summary + if (counts.isEmpty()) "" else " ($counts)"
+        }.ifEmpty { "not recorded" }
+
+    enum class Count { FILES, ROMS, BYTES, QUOTA_BYTES, LEFT_OUT, UNPROTECTED_ROMS, KEPT_LOCAL }
+
+    private fun slot(restore: Boolean) = if (restore) "restore" else "backup"
+    private fun load(): JSONObject = runCatching { JSONObject(file.readText()) }.getOrDefault(JSONObject())
+
+    companion object {
+        const val FILE_NAME = "cloud_backup_status.json"
+    }
+}

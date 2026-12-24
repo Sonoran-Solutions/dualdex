@@ -18,6 +18,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import com.dualdex.backup.CloudBackupStatus
 import com.dualdex.BuildInfo
 import com.dualdex.BuildInfoFormatter
 import com.dualdex.CompanionCapabilitiesSummary
@@ -285,6 +286,7 @@ class SettingsScreenView(
                 moveTileEffectiveness = viewModel.isMoveTileEffectivenessShown.value
             ),
             coreVersion = resolveCoreVersionSummary(locatedCoreFile, cpuAbi),
+            androidBackupStatus = CloudBackupStatus(context.filesDir).diagnosticsSummary(),
             activeRomTitle = romTitle
         )
     }

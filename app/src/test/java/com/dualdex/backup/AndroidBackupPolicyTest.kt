@@ -114,7 +114,10 @@ class AndroidBackupPolicyTest {
             "hns-coverage/log.json",
             "library_scan_cache.json",
             "covers/rom-sha",
-            "future_cache/index.json"
+            "future_cache/index.json",
+            QuotaBackupSelection.CLOUD_SNAPSHOT_PATH,
+            "${CloudBackupRestoreStager.STAGING_DIR}/pending.zip",
+            CloudBackupStatus.FILE_NAME
         ).forEach { path -> assertFalse(path, policy.allows("file", path)) }
         assertFalse(policy.allows("file", "updates/dualdex.apk"))
     }
@@ -175,6 +178,9 @@ class AndroidBackupPolicyTest {
         assertEquals("true", application.getAttributeNS(android, "allowBackup"))
         assertEquals("@xml/backup_rules", application.getAttributeNS(android, "fullBackupContent"))
         assertEquals("@xml/data_extraction_rules", application.getAttributeNS(android, "dataExtractionRules"))
+        assertEquals(".backup.DualDexBackupAgent", application.getAttributeNS(android, "backupAgent"))
+        assertEquals("com.dualdex.backup.DualDexBackupAgent", DualDexBackupAgent::class.java.name)
+        assertEquals("true", application.getAttributeNS(android, "fullBackupOnly"))
         assertTrue(File(root, "app/src/main/res/xml/backup_rules.xml").isFile)
         assertTrue(File(root, "app/src/main/res/xml/data_extraction_rules.xml").isFile)
     }

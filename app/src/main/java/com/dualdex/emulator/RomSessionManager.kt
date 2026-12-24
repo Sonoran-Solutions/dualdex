@@ -98,21 +98,22 @@ open class RomSessionManager(
     }
 
     /**
-     * Display name used to decide the ROM's system. A URI string that already names a ROM file is
-     * used as is; an opaque SAF `content://` URI (`.../document/msf%3A1234`) is resolved through
-     * its provider's display name. Falls back to the URI string, which routes to GBA.
+     * Display name used to decide the ROM's system and match unverified GB/GBC profiles.
+     * For SAF `content://` URIs, always prefer the provider's display name (matching [LibraryStore])
+     * and fall back to the URI string only when unavailable.
      */
     protected open fun resolveSourceDisplayName(uri: Uri): String? {
-        val uriString = uri.toString()
-        if (SystemDescriptor.fromFilename(uriString) != null) return uriString
         if (uri.scheme.equals("content", ignoreCase = true)) {
-            val resolved = context?.let { ctx ->
-                runCatching { androidx.documentfile.provider.DocumentFile.fromSingleUri(ctx, uri)?.name }.getOrNull()
-            }
+            val resolved = queryProviderDisplayName(uri)
             if (!resolved.isNullOrBlank()) return resolved
         }
-        return uriString
+        return uri.toString()
     }
+
+    internal open fun queryProviderDisplayName(uri: Uri): String? =
+        context?.let { ctx ->
+            runCatching { androidx.documentfile.provider.DocumentFile.fromSingleUri(ctx, uri)?.name }.getOrNull()
+        }
 
     /**
      * Executes a safe, serialized ROM switch transaction.
@@ -672,22 +673,37 @@ open class RomSessionManager(
                 )
                 return detection to sessionTitle(preferredTitle, detection)
             }
+            val sourceName = sourceFileName(sourceDisplayName)
             val sourceTitle = sourceTitleStem(sourceDisplayName)
             val requestedTitle = preferredTitle?.takeIf { it.isNotBlank() }
             val detection = RomHackDetector.detectCompatibilityFromBytes(
                 headerBytes = ByteArray(0),
                 sha256 = sha256,
                 profiles = loadedProfiles,
-                fileName = sourceTitle ?: requestedTitle.orEmpty(),
+                fileName = sourceName ?: requestedTitle.orEmpty(),
                 romLength = cachedRomFile.length(),
                 system = system.id
             )
             return detection to (requestedTitle ?: sourceTitle ?: cachedRomFile.nameWithoutExtension)
         }
 
+        /**
+         * Extracts the filename segment from [sourceDisplayName]. URI strings (`scheme://...`)
+         * are decoded via [SystemDescriptor.lastNameSegment]; plain provider display names and
+         * filesystem paths preserve punctuation such as colons (`Pokemon: Prism.gbc`).
+         */
+        internal fun sourceFileName(sourceDisplayName: String?): String? {
+            val trimmed = sourceDisplayName?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            return if (trimmed.contains("://")) {
+                SystemDescriptor.lastNameSegment(trimmed)
+            } else {
+                trimmed.substringAfterLast('/').substringAfterLast('\\').trim().takeIf { it.isNotEmpty() }
+            }
+        }
+
         /** The source file name without a recognized ROM extension, or null when it names nothing. */
         internal fun sourceTitleStem(sourceDisplayName: String?): String? {
-            val segment = SystemDescriptor.lastNameSegment(sourceDisplayName) ?: return null
+            val segment = sourceFileName(sourceDisplayName) ?: return null
             val stem = if (SystemDescriptor.fromFilename(segment) != null) segment.substringBeforeLast('.') else segment
             return stem.trim().takeIf { it.isNotEmpty() }
         }

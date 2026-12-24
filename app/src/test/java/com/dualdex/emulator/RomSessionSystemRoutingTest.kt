@@ -61,7 +61,7 @@ class RomSessionSystemRoutingTest {
         coreBridge = bridge,
         customStreamOpener = opener
     ) {
-        override fun resolveSourceDisplayName(uri: Uri): String? = displayName
+        override fun queryProviderDisplayName(uri: Uri): String? = displayName
     }
 
     private fun resolvingManager(displayName: String?, opener: (Uri) -> InputStream?): RomSessionManager =
@@ -325,10 +325,51 @@ class RomSessionSystemRoutingTest {
     @Test
     fun sourceTitleStemDropsOnlyARomExtension() {
         assertEquals("Crystal", RomSessionManager.sourceTitleStem("Crystal.gbc"))
+        assertEquals("Pokemon: Prism", RomSessionManager.sourceTitleStem("Pokemon: Prism.gbc"))
         assertEquals("Red", RomSessionManager.sourceTitleStem("content://prov/document/primary%3AROMs%2FRed.gb"))
         assertEquals("Notes.txt", RomSessionManager.sourceTitleStem("/sd/Notes.txt"))
         assertEquals(null, RomSessionManager.sourceTitleStem(null))
         assertEquals(null, RomSessionManager.sourceTitleStem("content://prov/"))
+    }
+
+    @Test
+    fun providerDisplayNameOverridesUriExtensionAndPreservesColonsForLibraryParity() = runBlocking {
+        val profiles = profilesFromAssets()
+        val gbBytes = ByteArray(32 * 1024) { 0x11 }
+        val gbaBytes = ByteArray(1024 * 1024) { 0x22 }
+
+        // 1. Opaque content URI carrying an extension: provider display name wins.
+        val opaqueExt = resolvingManager("Pokemon Prism.gbc") { ByteArrayInputStream(gbBytes) }
+            .switchRom(FakeUri("content://prov/document/42.gbc"), profiles) as SwitchResult.Success
+        assertEquals("gbc_prism", opaqueExt.profile.id)
+        assertFalse(opaqueExt.profile.isVerified)
+        assertTrue(cacheNames().contains("${opaqueExt.identity.sha256.lowercase()}.gbc"))
+
+        // 2. Display name with colon punctuation matches LibraryStore identically.
+        val withColon = resolvingManager("Pokemon: Prism.gbc") { ByteArrayInputStream(gbBytes) }
+            .switchRom(FakeUri("content://prov/document/msf%3A99"), profiles) as SwitchResult.Success
+        assertEquals("gbc_prism", withColon.profile.id)
+        assertEquals("Pokemon: Prism", withColon.identity.displayName)
+        val libraryColon = RomHackDetector.detectCompatibilityFromBytes(
+            ByteArray(192), withColon.identity.sha256, profiles, "Pokemon: Prism.gbc", gbBytes.size.toLong()
+        )
+        assertEquals(libraryColon.detectedProfile?.id, withColon.profile.id)
+
+        // 3. Conflicting extensions: provider says .gba while URI ends in .gbc -> stays GBA and never matches GBC Prism.
+        val conflicting = resolvingManager("Pokemon Prism.gba") { ByteArrayInputStream(gbaBytes) }
+            .switchRom(FakeUri("content://prov/document/Pokemon%20Prism.gbc"), profiles) as SwitchResult.Success
+        assertEquals(RomHackProfile.UNSUPPORTED.id, conflicting.profile.id)
+        assertTrue(cacheNames().contains("${conflicting.identity.sha256.lowercase()}.gba"))
+        val libraryConflict = RomHackDetector.detectCompatibilityFromBytes(
+            ByteArray(192), conflicting.identity.sha256, profiles, "Pokemon Prism.gba", gbaBytes.size.toLong()
+        )
+        assertEquals(RomCompatibilityStatus.UNSUPPORTED, libraryConflict.status)
+
+        // 4. Null provider display name falls back cleanly to the URI string.
+        val fallbackUri = resolvingManager(null) { ByteArrayInputStream(gbBytes) }
+            .switchRom(FakeUri("content://prov/document/primary%3AROMs%2FPokemon%20Prism.gbc"), profiles) as SwitchResult.Success
+        assertEquals("gbc_prism", fallbackUri.profile.id)
+        assertEquals("Pokemon Prism", fallbackUri.identity.displayName)
     }
 
     @Test
